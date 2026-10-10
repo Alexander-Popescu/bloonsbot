@@ -35,6 +35,7 @@ class EventKind(enum.Enum):
     MATCH_ENDED = "match_ended"
     UNKNOWN_FALLBACK = "unknown_fallback"  # an UnknownsConfig fallback was used
     UNIMPLEMENTED = "unimplemented"  # a task type / feature without implementation was reached
+    SEND_PURCHASED = "send_purchased"  # sender paid for a send (SEND_QUEUED = it reached the receiver's queue)  # [WS5]
 
 
 @dataclass(frozen=True, slots=True)

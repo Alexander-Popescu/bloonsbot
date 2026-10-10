@@ -125,6 +125,17 @@ class UnknownsConfig:
     #: Extra random-roll ("lottery") tower allowed in the arena loadout (10_open_questions.md #4).
     extra_lottery_towers: int = 0
 
+    # ---- WS5 additions ----
+    #: Precision of the send price product ``Cost * CamoCostMod * RegenCostMod`` (bloon_sends.md: "Costs are floats",
+    #: e.g. camo BlueGroup1 = 92.4; float vs double arithmetic in CalculateSetCost not traced). "float64" | "float32".
+    send_cost_arithmetic: str = "float64"  # [WS5]
+    #: How "owns a Monkey Town" is detected for MonkeyTownIncomeMultiplier (bloon_sends.md rules table: Monkey
+    #: Village path-1 tier-3; the binary's ownership test was not traced): (tower type, path index, min tier).
+    monkey_town_upgrade: tuple[str, int, int] = ("MonkeyVillage", 0, 3)  # [WS5]
+    #: Targeting options the UI offers when a tower defines no ``AvailableTargetModes`` (the key only appears on
+    #: Sub upgrades, research/towers/_schema_group_a.md; the UI's default list is not in the data).
+    default_target_modes: tuple[str, ...] = ("First", "Last", "Close", "Strong")  # [WS5]
+
     #: Free-form additions while a knob is being designed; the adder must document each key.
     extra: dict[str, Any] = field(default_factory=dict)
 

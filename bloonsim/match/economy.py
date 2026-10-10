@@ -12,12 +12,21 @@ Engine rules (ES §2.3, §1.3, §10; research/economy_and_rules.md §3-5):
 * Network: every ``NET_TICK_INTERVAL_S`` (2.0 s) each player's cash and income are posted as ``net_tick``, which
   feeds the opponent's ``synced_opponent_cash/income`` (what the opponent's mirror knows).
 * Cash sources are tagged (``CashSource``) because sabotage powers act per source.
+
+Sim conventions (not engine facts; the real sender runs in the per-frame ``CPlayerGameController::Process``, so it
+is not tick-exact in the game either):
+* the net-tick timer is a float32 accumulator advanced in the INCOME phase, after the income payout of the same
+  tick, so a net tick on a payout tick carries the post-payout cash;
+* every lives change of the owner's field is posted as a ``lives`` message (network event 9).
 """
 
 from __future__ import annotations
 
 import enum
 from typing import TYPE_CHECKING
+
+from bloonsim.constants import NET_TICK_INTERVAL_S
+from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -35,35 +44,93 @@ class CashSource(enum.Enum):
     OTHER = "other"
 
 
+def _bump(stats: dict, key: str, amount: float) -> None:
+    stats[key] = stats.get(key, 0) + amount
+
+
 def add_cash(ms: "MatchState", ctx: "StepContext", player: int, amount: float, source: CashSource) -> float:
-    """Add cash (float64, after per-source multipliers from active effects); return the amount added."""
-    raise NotImplementedError("WS5")
+    """Add cash (float64, after per-source multipliers from active effects); return the amount added.
+
+    Boosts Only has no power that scales a cash source (the sabotage/eco powers that do are not in the arena), so
+    the multiplier is 1. A WS4 power that needs one adds it here."""
+    from bloonsim.match.events import Event, EventKind
+
+    p = ms.players[player]
+    amount = float(amount)
+    p.cash += amount
+    _bump(p.stats, f"cash_{source.value}", amount)
+    if source is CashSource.INCOME:
+        ctx.emit(Event(kind=EventKind.INCOME_PAID, tick=ctx.tick, player=player,
+                       data={"amount": amount, "cash": p.cash}))
+    else:
+        ctx.emit(Event(kind=EventKind.CASH_CHANGED, tick=ctx.tick, player=player,
+                       data={"amount": amount, "cash": p.cash, "source": source.value}))
+    return amount
 
 
 def spend(ms: "MatchState", ctx: "StepContext", player: int, amount: float) -> bool:
     """Deduct ``amount`` if ``amount <= cash``; False otherwise."""
-    raise NotImplementedError("WS5")
+    p = ms.players[player]
+    amount = float(amount)
+    if not amount <= p.cash:
+        return False
+    p.cash -= amount
+    _bump(p.stats, "spent", amount)
+    return True
+
+
+def clamp_income(gd: "GameData", income: float) -> float:
+    """``CGameProfile::UpdateIncome`` clamp: ``>= MinGiveCashAmount``; ``<= MaxGiveCashAmount`` only if it is > 0."""
+    r = gd.rules
+    income = max(income, float(r.min_give_cash_amount))
+    if r.max_give_cash_amount > 0:
+        income = min(income, float(r.max_give_cash_amount))
+    return income
 
 
 def update_income(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, delta: float) -> None:
-    raise NotImplementedError("WS5")
+    from bloonsim.match.events import Event, EventKind
+
+    p = ms.players[player]
+    before = p.income
+    p.income = clamp_income(gd, p.income + float(delta))
+    _bump(p.stats, "income_delta", p.income - before)
+    ctx.emit(Event(kind=EventKind.INCOME_CHANGED, tick=ctx.tick, player=player,
+                   data={"delta": float(delta), "income": p.income}))
 
 
 def lose_lives(ms: "MatchState", ctx: "StepContext", player: int, amount: int) -> None:
     """The owner of a field loses ``amount`` lives (``CGameProfile::AddHealth(-RBE)``). At <= 0 the player's game is
-    over (``game_over``; END_CHECK builds the MatchResult).
-
-    Wave-1 seam default (so WS2 can test leaks): subtract, set game_over at <= 0, and emit LIVES_LOST."""
+    over (``game_over``; END_CHECK builds the MatchResult). The new total is posted to the opponent (event 9)."""
     from bloonsim.match.events import Event, EventKind
+    from bloonsim.match import network
 
     p = ms.players[player]
-    p.lives -= amount
+    p.lives -= int(amount)
+    _bump(p.stats, "lives_lost", int(amount))
     if p.lives <= 0:
         p.game_over = True
     ctx.emit(Event(kind=EventKind.LIVES_LOST, tick=ctx.tick, player=player, side=player,
-                   data={"amount": amount, "lives": p.lives}))
+                   data={"amount": int(amount), "lives": p.lives}))
+    network.post(ms, ctx, player, "lives", {"lives": p.lives})
 
 
 def process_income(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
     """Phase INCOME for player ``ctx.slot`` (also posts the 2.0 s ``net_tick``)."""
-    raise NotImplementedError("WS5")
+    from bloonsim.match import network
+
+    assert ctx.slot is not None
+    p = ms.players[ctx.slot]
+    if p.game_over:  # FixedProcess stops at game over (+0xe15/+0xe16)
+        return
+    period = f32(gd.rules.give_cash_timer)
+    p.income_timer = f32(p.income_timer + ctx.dt)
+    if p.income_timer >= period:
+        p.income_timer = f32(p.income_timer - period)
+        # CGameProfile::CalculateIncome = income (double) x float multiplier (profile+0x138)
+        add_cash(ms, ctx, ctx.slot, p.income * p.income_multiplier, CashSource.INCOME)
+    p.net_tick_timer = f32(p.net_tick_timer + ctx.dt)
+    if p.net_tick_timer >= f32(NET_TICK_INTERVAL_S):
+        p.net_tick_timer = f32(p.net_tick_timer - f32(NET_TICK_INTERVAL_S))
+        network.post(ms, ctx, ctx.slot, "net_tick",
+                     {"cash": p.cash, "income": p.income, "game_time": p.game_time, "round": ms.round.current})

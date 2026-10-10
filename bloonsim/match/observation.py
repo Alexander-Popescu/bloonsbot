@@ -126,4 +126,221 @@ class Observation:
 
 def build_observation(ms: "MatchState", gd: "GameData", player: int, visibility: "VisibilityConfig",
                       since_tick: int) -> Observation:
-    raise NotImplementedError("WS5")
+    """Builder (WS5). Conventions beyond ARCHITECTURE §10:
+
+    * ``NET_SYNCED`` for cash/income/lives reads ``PlayerState.synced_opponent_*`` (2 s net tick / lives event 9);
+      for board items (towers, bloons, ...) the mirror differs only by the latency, so it is treated as ``EXACT``.
+    * ``my_board.incoming_sends`` (what the opponent queued against me) is gated by ``opponent_send_queue``;
+      ``opponent_board.incoming_sends`` lists my own sends (queued on their field or still in flight), which the
+      sender always knows.
+    * ``bloon_health`` gates the health of every bloon, own ones included (the game draws damage states only).
+    * Events: the observer's own and match-level events are visible; the opponent's are gated per kind
+      (:data:`OPPONENT_EVENT_VISIBILITY`). Events and results are deep copies.
+    * Values another workstream has not implemented yet (route lengths, sell values, ability timers) read as 0.0,
+      ``None`` and ``()`` respectively.
+    """
+    from bloonsim.match.config import Visibility
+    from bloonsim.match.sends import quote
+
+    opp = 1 - player
+    me_p, op_p = ms.players[player], ms.players[opp]
+
+    def gate(v: Visibility, exact: object, synced: object = _SAME) -> object:
+        if v is Visibility.HIDDEN:
+            return None
+        if v is Visibility.NET_SYNCED and synced is not _SAME:
+            return synced
+        return exact
+
+    me = PlayerView(index=player, cash=me_p.cash, income=me_p.income, lives=me_p.lives,
+                    powers=_power_views(ms, gd, player), loadout_towers=tuple(me_p.loadout.towers))
+    opponent = PlayerView(
+        index=opp,
+        cash=gate(visibility.opponent_cash, op_p.cash, me_p.synced_opponent_cash),  # type: ignore[arg-type]
+        income=gate(visibility.opponent_income, op_p.income, me_p.synced_opponent_income),  # type: ignore[arg-type]
+        lives=gate(visibility.opponent_lives, op_p.lives, me_p.synced_opponent_lives),  # type: ignore[arg-type]
+        powers=gate(visibility.opponent_power_state, _power_views(ms, gd, opp)),  # type: ignore[arg-type]
+        loadout_towers=gate(visibility.opponent_loadout, tuple(op_p.loadout.towers)))  # type: ignore[arg-type]
+
+    show_health = visibility.bloon_health is not Visibility.HIDDEN
+    my_board = BoardView(
+        side=player, map_side=ms.sides[player].map_side,
+        towers=_tower_views(ms, gd, player, own=True, show_targeting=True),
+        bloons=_bloon_views(ms, gd, player, show_health),
+        collectables=_collectable_views(ms, player),
+        incoming_sends=gate(visibility.opponent_send_queue, _queue_views(ms, player)))  # type: ignore[arg-type]
+    opp_board = BoardView(
+        side=opp, map_side=ms.sides[opp].map_side,
+        towers=gate(visibility.opponent_towers, _tower_views(  # type: ignore[arg-type]
+            ms, gd, opp, own=False, show_targeting=visibility.opponent_tower_targeting is not Visibility.HIDDEN)),
+        bloons=gate(visibility.opponent_bloons, _bloon_views(ms, gd, opp, show_health)),  # type: ignore[arg-type]
+        collectables=gate(visibility.opponent_collectables, _collectable_views(ms, opp)),  # type: ignore[arg-type]
+        incoming_sends=_queue_views(ms, opp) + _in_flight_views(ms, player))
+
+    menu = []
+    for d in gd.sends:
+        q = quote(ms, gd, player, d.name, False, False)
+        qc = quote(ms, gd, player, d.name, True, False)
+        qr = quote(ms, gd, player, d.name, False, True)
+        menu.append(SendOption(bloonset=d.name, cost=q.cost, camo_cost=qc.cost if qc.modifiers_allowed else None,
+                               regrow_cost=qr.cost if qr.modifiers_allowed else None,
+                               income_change=q.income_change, unlocked=q.unlocked))
+
+    rs = ms.round
+    pending = [t.threshold - t.elapsed for t in rs.timers if t.round > rs.current]
+    if ms.result is not None:
+        phase = "OVER"
+    elif rs.current == 0:
+        phase = "PRE_GAME"
+    elif ms.sides[player].round.active:
+        phase = "ROUND"
+    else:
+        phase = "BETWEEN"
+
+    return Observation(
+        player=player, tick=ms.tick, time=me_p.game_time, round=rs.current, round_phase=phase,
+        next_round_in=max(0.0, min(pending)) if pending else None,
+        next_income_in=max(0.0, float(gd.rules.give_cash_timer) - me_p.income_timer),
+        me=me, opponent=opponent, my_board=my_board, opponent_board=opp_board, send_menu=tuple(menu),
+        events=_visible_events(ms, player, visibility, since_tick),
+        action_results=tuple(_copy_result(r) for r in ms.action_results if r.player == player
+                             and r.tick >= since_tick),
+        match_over=ms.result is not None, winner=ms.result.winner if ms.result is not None else None)
+
+
+_SAME = object()
+
+#: Opponent-owned event kinds -> the VisibilityConfig field that gates them. Kinds not listed stay hidden.
+OPPONENT_EVENT_VISIBILITY: dict[str, str] = {
+    "tower_placed": "opponent_towers", "tower_upgraded": "opponent_towers", "tower_sold": "opponent_towers",
+    "ability_used": "opponent_towers", "targeting_changed": "opponent_tower_targeting",
+    "power_activated": "opponent_power_activations", "power_expired": "opponent_power_activations",
+    "bloon_leaked": "opponent_lives", "lives_lost": "opponent_lives",
+    "income_paid": "opponent_cash", "cash_changed": "opponent_cash", "income_changed": "opponent_income",
+    "send_purchased": "opponent_send_queue", "send_queued": "opponent_send_queue",
+    "send_started": "opponent_send_queue", "collected": "opponent_collectables",
+}
+
+
+def _power_views(ms: "MatchState", gd: "GameData", player: int) -> tuple[PowerView, ...]:
+    from bloonsim.f32 import f32
+    from bloonsim.match import powers
+
+    out = []
+    for t in ms.players[player].powers:
+        try:
+            cd = float(powers.cooldown_of(ms, gd, player, t.power))
+        except NotImplementedError:  # WS4 not merged: raw MaxCooldown, as the PROFILE seam default
+            cd = f32(gd.powers[t.power].max_cooldown)
+        out.append(PowerView(power=t.power, uses_left=max(0, t.max_uses - t.uses),
+                             ready_in=max(0.0, cd - t.elapsed)))
+    return tuple(out)
+
+
+def _tower_views(ms: "MatchState", gd: "GameData", side_idx: int, *, own: bool,
+                 show_targeting: bool) -> tuple[TowerView, ...]:
+    from bloonsim.engine import abilities, towers
+
+    rnd = ms.sides[side_idx].round.round
+    status_fn = getattr(abilities, "ability_status", None)
+    out = []
+    for t in ms.sides[side_idx].towers.values():
+        sell: int | None = None
+        ready: tuple[tuple[int, float], ...] | None = None
+        if own:
+            if t.kind == "tower":
+                try:
+                    sell = int(towers.sell_value(t, gd, rnd))
+                except NotImplementedError:
+                    sell = None
+            ready = ()
+            if status_fn is not None:
+                try:
+                    ready = tuple((int(s), float(v)) for s, v in status_fn(ms, gd, t))
+                except NotImplementedError:
+                    ready = ()
+        out.append(TowerView(id=t.id, type_name=t.type_name, x=t.x, y=t.y, p1=t.p1, p2=t.p2, kind=t.kind,
+                             targeting=t.targeting if show_targeting else None, ability_ready=ready,
+                             sell_value=sell))
+    return tuple(out)
+
+
+def _route_lengths(ms: "MatchState", gd: "GameData", side_idx: int) -> dict[int, float]:
+    from bloonsim.engine import paths
+
+    side = ms.sides[side_idx]
+    try:
+        routes = paths.side_routes(gd, side.map_name, side.map_side, ms.config.unknowns.link_flag_underground_bit)
+    except NotImplementedError:
+        return {}
+    return {k: float(r.length) for k, r in routes.items()}
+
+
+def _bloon_views(ms: "MatchState", gd: "GameData", side_idx: int, show_health: bool) -> tuple[BloonView, ...]:
+    b = ms.sides[side_idx].bloons
+    if b.n == 0:
+        return ()
+    lengths = _route_lengths(ms, gd, side_idx)
+    names = gd.bloon_order
+    cols = (b.id[:b.n].tolist(), b.alive[:b.n].tolist(), b.type_idx[:b.n].tolist(), b.camo[:b.n].tolist(),
+            b.regrow[:b.n].tolist(), b.x[:b.n].tolist(), b.y[:b.n].tolist(), b.route[:b.n].tolist(),
+            b.distance[:b.n].tolist(), b.health[:b.n].tolist())
+    out = []
+    for bid, alive, ti, camo, regrow, x, y, route, dist, hp in zip(*cols):
+        if not alive:
+            continue
+        out.append(BloonView(id=int(bid), type_name=names[ti], camo=bool(camo), regrow=bool(regrow), x=x, y=y,
+                             route=int(route), distance=dist, route_length=lengths.get(int(route), 0.0),
+                             health=hp if show_health else None))
+    return tuple(out)
+
+
+def _collectable_views(ms: "MatchState", side_idx: int) -> tuple[CollectableView, ...]:
+    out = []
+    for task in ms.sides[side_idx].tasks.values():
+        if getattr(task, "kind", None) != "collectable" or not task.alive:
+            continue
+        out.append(CollectableView(id=task.id, x=float(task.x), y=float(task.y), value=float(task.value),
+                                   expires_in=max(0.0, float(task.duration) - float(task.elapsed))))
+    return tuple(out)
+
+
+def _queue_views(ms: "MatchState", side_idx: int) -> tuple[SendView, ...]:
+    return tuple(SendView(bloonset=w.bloonset, camo=bool(w.camo), regrow=bool(w.regrow),
+                          queued_tick=int(getattr(w, "queued_tick", -1)))
+                 for w in ms.sides[side_idx].spawner.send_queue)
+
+
+def _in_flight_views(ms: "MatchState", sender: int) -> tuple[SendView, ...]:
+    return tuple(SendView(bloonset=m.payload["bloonset"], camo=bool(m.payload["camo"]),
+                          regrow=bool(m.payload["regrow"]), queued_tick=m.posted_tick)
+                 for m in ms.network if m.kind == "sent_wave" and m.sender == sender)
+
+
+def _visible_events(ms: "MatchState", player: int, visibility: "VisibilityConfig",
+                    since_tick: int) -> tuple[Event, ...]:
+    import copy
+
+    from bloonsim.match.config import Visibility
+
+    out = []
+    for e in ms.events.since(since_tick):
+        owner = e.player if e.player is not None else e.side
+        if owner is not None and owner != player:
+            field_name = OPPONENT_EVENT_VISIBILITY.get(e.kind.value)
+            if field_name is None:
+                continue
+            v = getattr(visibility, field_name)
+            if v is Visibility.HIDDEN:
+                continue
+            if v is Visibility.NET_SYNCED and field_name in ("opponent_cash", "opponent_income", "opponent_lives"):
+                continue  # the mirror only gets periodic totals, not the individual changes
+        out.append(Event(kind=e.kind, tick=e.tick, player=e.player, side=e.side, data=copy.deepcopy(e.data)))
+    return tuple(out)
+
+
+def _copy_result(r: ActionResult) -> ActionResult:
+    import copy
+
+    return ActionResult(tick=r.tick, player=r.player, seq=r.seq, action=r.action, accepted=r.accepted,
+                        reason=r.reason, info=copy.deepcopy(r.info))
