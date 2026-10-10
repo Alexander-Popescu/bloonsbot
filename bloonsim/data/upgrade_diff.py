@@ -69,7 +69,22 @@ def _flatten(o: Any, prefix: str, out: dict[str, Any]) -> None:
     out[prefix] = tuple(o) if isinstance(o, list) else o
 
 
+_FLAT_CACHE: dict[int, tuple[ResolvedTower, dict[str, Any]]] = {}
+
+
 def flatten_resolved(r: ResolvedTower, prefix: str = "") -> dict[str, Any]:
+    """Path -> leaf value for a resolved tower (memoized per object while a report is built)."""
+    if not prefix:
+        hit = _FLAT_CACHE.get(id(r))
+        if hit is not None and hit[0] is r:
+            return hit[1]
+        out = _flatten_resolved(r, "")
+        _FLAT_CACHE[id(r)] = (r, out)
+        return out
+    return _flatten_resolved(r, prefix)
+
+
+def _flatten_resolved(r: ResolvedTower, prefix: str) -> dict[str, Any]:
     out: dict[str, Any] = {f"{prefix}slots": r.slot_files, f"{prefix}active": r.active_slots}
     for i, w in enumerate(r.weapons):
         if w is not None:
@@ -77,7 +92,7 @@ def flatten_resolved(r: ResolvedTower, prefix: str = "") -> dict[str, Any]:
     fields = {k: v for k, v in r.tower_fields.items() if k not in _COSMETIC_TOWER_KEYS}
     _flatten(_norm(fields), f"{prefix}tower", out)
     if r.aircraft is not None:
-        out.update(flatten_resolved(r.aircraft, prefix + "aircraft."))
+        out.update(_flatten_resolved(r.aircraft, prefix + "aircraft."))
     return out
 
 
@@ -558,6 +573,7 @@ def build_report(gd: Any, policy: ResolutionPolicy = ResolutionPolicy(), with_re
         ords = sorted(ins[m], key=lambda o: (len(o), o))
         W(f"- {m} (in {len(ords)} sequences)")
     W("")
+    _FLAT_CACHE.clear()
     return "\n".join(lines) + "\n", summ
 
 
