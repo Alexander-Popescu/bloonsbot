@@ -89,7 +89,7 @@ def test_sent_wave_spawn_spacing(gd):
     assert log.ticks[-1] - log.ticks[0] < 0.75 * 60  # 0.7 s, not 0.7 x 0.666666 s
 
 
-@pending("ES#17", "const:SEND_QUEUE_SIZE", reason="the head starts ticking on the tick after the enqueue")
+@pending("ES#17", "gap:sent_head_first_tick", reason="the head starts ticking on the tick after the enqueue")
 def test_sent_wave_head_starts_next_tick(gd):
     m = scenario_match(gd)
     enq = m.tick
