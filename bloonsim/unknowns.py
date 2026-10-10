@@ -128,6 +128,19 @@ class UnknownsConfig:
     #: Free-form additions while a knob is being designed; the adder must document each key.
     extra: dict[str, Any] = field(default_factory=dict)
 
+    # ---- upgrade resolution (data/upgrades.py; ES §6.1 says only "incremental"; the op semantics are research) ----
+    #: [WS1] An upgrade ``Adjust`` naming a field the weapon/task/tower lacks. "insert" = treat it as 0 / empty and
+    #: store the delta (group-B generator, research/towers/_schema_group_b.md §7; required for every Monkey Village
+    #: upgrade, whose Modifier keys are absent from the base weapon); "noop" = skip it (group-A generator,
+    #: _schema_group_a.md §4 "absent field ... no-op"). Not traced in CTowerFactory::ApplyUpgrade.
+    adjust_absent_field: str = "insert"  # [WS1]
+    #: [WS1] An ``Adjust`` carrying a string/bool/list on an existing field. "merge" = strings/bools overwrite,
+    #: numeric pairs add element-wise, lists append new items (group-B generator); "ignore" = unchanged (group A).
+    adjust_non_numeric: str = "merge"  # [WS1]
+    #: [WS1] Counters ``RequiresMinUpgradeCounters`` is checked against under incremental application: "after"
+    #: this purchase (upgrades.py docstring, INFERRED) or "before" it. See docs/simulator/upgrade_diff_report.md.
+    rmuc_counters: str = "after"  # [WS1]
+
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:
     """Return ``value``. If it is ``None``: raise in strict mode, return None in lenient mode.

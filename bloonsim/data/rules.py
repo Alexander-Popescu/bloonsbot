@@ -118,12 +118,95 @@ class RulesInfo:
     #: "Section.Key" -> file that last set it
     sources: Mapping[str, str] = field(default_factory=dict)
 
+    def source(self, field_name: str) -> str | None:
+        """File (relative to ``GameModeDefinitions/``) that last set the JSON key behind a typed field."""
+        meta = RulesInfo.__dataclass_fields__[field_name].metadata
+        if "section" not in meta:
+            return None
+        return self.sources.get(f"{meta['section']}.{meta['key']}")
+
+
+SECTIONS: tuple[str, ...] = ("Setup", "Rules", "LobbyRules")
+MODE_DIR = "GameModeDefinitions"
+
+
+class UnknownRuleset(ValueError):
+    """The requested mode or ruleset file does not exist (the game would fall back; we raise)."""
+
+
+def _defs_dir(root: Path) -> Path:
+    """Accept either the JSON root or ``GameModeDefinitions`` itself."""
+    root = Path(root)
+    return root if root.name == MODE_DIR else root / MODE_DIR
+
 
 def mode_file_stack(root: Path, mode: str, ruleset: str) -> tuple[str, ...]:
     """Return the ordered list of .mode files (relative to ``GameModeDefinitions/``) for (mode, ruleset)."""
-    raise NotImplementedError("WS1: Default/Default.mode, Difficulty/Medium.mode, Modes/<mode>.mode, ruleset rules")
+    from bloonsim.constants import MODE_FILE_DEFAULT, MODE_FILE_DIFFICULTY
+    from bloonsim.data import jsonc
+
+    d = _defs_dir(root)
+    rs_path = d / "RuleSets" / f"{ruleset}.ruleset"
+    if not rs_path.is_file():
+        raise UnknownRuleset(f"unknown ruleset {ruleset!r} ({rs_path})")
+    rules = jsonc.load(rs_path).get("rules", [])
+    files = [MODE_FILE_DEFAULT, MODE_FILE_DIFFICULTY, f"Modes/{mode}.mode"] + [f"Modes/{r}.mode" for r in rules]
+    for f in files:
+        if not (d / f).is_file():
+            raise UnknownRuleset(f"mode file {f} missing for ({mode}, {ruleset})")
+    return tuple(files)
+
+
+def _coerce(value: Any, default: Any, is_tuple: bool, is_map: bool) -> Any:
+    if is_tuple:
+        return tuple(value) if isinstance(value, (list, tuple)) else (value,)
+    if is_map:
+        return dict(value) if isinstance(value, dict) else {}
+    if isinstance(default, bool):
+        return bool(value)
+    if isinstance(default, int):
+        return int(value)
+    if isinstance(default, float):
+        return float(value)
+    return value
 
 
 def compose_rules(root: Path, mode: str, ruleset: str) -> RulesInfo:
     """Load and merge the mode stack; fill typed fields from field metadata; keep raw + sources."""
-    raise NotImplementedError("WS1")
+    import dataclasses
+
+    from bloonsim.data import jsonc
+
+    d = _defs_dir(root)
+    files = mode_file_stack(root, mode, ruleset)
+    merged: dict[str, dict[str, Any]] = {s: {} for s in SECTIONS}
+    sources: dict[str, str] = {}
+    round_files: list[str] = []
+    for f in files:
+        data = jsonc.load(d / f)
+        for section in SECTIONS:
+            sec = data.get(section)
+            if not isinstance(sec, dict):
+                continue
+            for key, value in sec.items():
+                if section == "Setup" and key == "RoundFiles":
+                    round_files.extend(value)  # hierarchy: appended (module docstring)
+                    sources[f"{section}.{key}"] = f
+                    continue
+                merged[section][key] = value  # last writer wins, per key
+                sources[f"{section}.{key}"] = f
+    merged["Setup"]["RoundFiles"] = list(round_files)
+
+    kwargs: dict[str, Any] = {}
+    for fld in dataclasses.fields(RulesInfo):
+        meta = fld.metadata
+        if "section" not in meta:
+            continue
+        sec = merged.get(meta["section"], {})
+        if meta["key"] not in sec:
+            continue  # keep the placeholder default (absent from every file)
+        is_tuple = fld.default_factory is tuple  # type: ignore[comparison-overlap]
+        is_map = fld.default_factory is dict  # type: ignore[comparison-overlap]
+        default = None if (is_tuple or is_map) else fld.default
+        kwargs[fld.name] = _coerce(sec[meta["key"]], default, is_tuple, is_map)
+    return RulesInfo(mode=mode, ruleset=ruleset, files=files, raw=merged, sources=sources, **kwargs)
