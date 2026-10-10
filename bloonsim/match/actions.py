@@ -1,0 +1,142 @@
+"""The one action API shared by the human UI, the bot and scripted AIs.  [WS0 contract]
+
+All coordinates are side-local map px of the acting player's own side (240x320). Actions are validated and applied
+by ``match.match`` (WS5) in phase APPLY_ACTIONS of the tick they are stamped for. Invalid actions are rejected
+with a :class:`RejectReason` and have no effect.
+"""
+
+from __future__ import annotations
+
+import enum
+from dataclasses import dataclass, field
+from typing import Any, Union
+
+
+@dataclass(frozen=True, slots=True)
+class PlaceTower:
+    tower: str  # TypeName from the player's loadout
+    x: float
+    y: float
+
+
+@dataclass(frozen=True, slots=True)
+class UpgradeTower:
+    tower_id: int
+    path: int  # 0 = path 1, 1 = path 2
+
+
+@dataclass(frozen=True, slots=True)
+class SellTower:
+    tower_id: int
+
+
+@dataclass(frozen=True, slots=True)
+class SetTargeting:
+    tower_id: int
+    mode: str  # one of the tower's AvailableTargetModes / data modes
+
+
+@dataclass(frozen=True, slots=True)
+class SetAimPoint:
+    """Ground target for ManualActive towers (Mortar) / pointer direction for ManualPassive (Dartling)."""
+
+    tower_id: int
+    x: float
+    y: float
+
+
+@dataclass(frozen=True, slots=True)
+class UseAbility:
+    tower_id: int
+    slot: int | None = None  # None = the tower's first ability slot
+
+
+@dataclass(frozen=True, slots=True)
+class TowerCommand:
+    """Tower-specific UI commands (heli flight mode, redeploy, ...); ``command`` names are defined by WS4."""
+
+    tower_id: int
+    command: str
+    args: tuple[Any, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SendBloons:
+    bloonset: str  # BloonSetDef.name, e.g. "RedGroup1"
+    camo: bool = False
+    regrow: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ActivatePower:
+    power: str  # PowerDef.type_name from the loadout
+    x: float | None = None  # placement position for PlacementMode "Tower" (e.g. Red Hot Spikes)
+    y: float | None = None
+    target_tower_id: int | None = None  # PlacementMode "TargetTower"
+
+
+@dataclass(frozen=True, slots=True)
+class CollectAt:
+    """Pointer collection of pickups (bananas) at a point on the player's own side."""
+
+    x: float
+    y: float
+
+
+@dataclass(frozen=True, slots=True)
+class WithdrawBank:
+    tower_id: int
+
+
+Action = Union[PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand,
+               SendBloons, ActivatePower, CollectAt, WithdrawBank]
+
+ACTION_TYPES: tuple[type, ...] = (PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility,
+                                  TowerCommand, SendBloons, ActivatePower, CollectAt, WithdrawBank)
+
+
+class RejectReason(enum.Enum):
+    INSUFFICIENT_CASH = "insufficient_cash"
+    INVALID_PLACEMENT = "invalid_placement"
+    NOT_IN_LOADOUT = "not_in_loadout"
+    NO_SUCH_TOWER = "no_such_tower"
+    NOT_OWNER = "not_owner"
+    MAX_TIER = "max_tier"
+    ILLEGAL_CROSSPATH = "illegal_crosspath"
+    UPGRADE_LOCKED = "upgrade_locked"  # mode MaxUpgradePath / sabotage
+    SELL_BLOCKED = "sell_blocked"  # Sell Freeze
+    INVALID_TARGET_MODE = "invalid_target_mode"
+    NO_ABILITY = "no_ability"
+    ABILITY_NOT_READY = "ability_not_ready"
+    ABILITIES_BLOCKED = "abilities_blocked"
+    SEND_LOCKED = "send_locked"  # unlock round not reached
+    MODIFIER_LOCKED = "modifier_locked"  # camo / regrow not unlocked / MOAB-class
+    QUEUE_FULL = "queue_full"
+    POWER_NO_USES = "power_no_uses"
+    POWER_NOT_READY = "power_not_ready"
+    POWER_LOCKED = "power_locked"  # global cooldown / Power Lock
+    POWER_INVALID_TARGET = "power_invalid_target"
+    MATCH_OVER = "match_over"
+    UNSUPPORTED = "unsupported"  # recognized but not implemented yet
+
+
+@dataclass(frozen=True, slots=True)
+class StampedAction:
+    """An action scheduled for a tick. ``seq`` = submit order (tie-break within (tick, player))."""
+
+    tick: int
+    player: int
+    seq: int
+    action: Action
+
+
+@dataclass(frozen=True, slots=True)
+class ActionResult:
+    tick: int
+    player: int
+    seq: int
+    action: Action
+    accepted: bool
+    reason: RejectReason | None = None
+    #: e.g. {"tower_id": 12} for PlaceTower, {"cost": 92.4} for SendBloons
+    info: dict[str, Any] = field(default_factory=dict)
