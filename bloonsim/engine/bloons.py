@@ -45,20 +45,51 @@ parent pops into one child.
 Columns other workstreams may READ: ``id, alive, popped, type_idx, health, x, y, distance, route, camo, regrow,
 sent, natural``. WS4's status seam returns per-bloon speed factors and stop flags; it does not write columns.
 Everything else is private to WS2. All float columns are float32.
+
+WS2 implementation notes:
+* **Camo and Regen are columns, not ``StatusInstance`` entries.** ``camo`` mirrors the Camo status (0x800) and
+  ``regrow`` + ``regrow_timer`` + ``spawned_type_idx`` hold the Regen status (0x400): its timer, and the type
+  recorded when it was applied. Neither has a speed effect, so leaving them out of ``statuses`` changes nothing in
+  the ascending-bit speed chain. WS2 copies them to children (Camo: layers -1, INFERRED ES §3.6; Regen: first child
+  inherits the timer, ES §3.3) and filters them with the child's ``StatusImmunity``. Decamo (WS4) clears ``camo``.
+* ``freeplay`` mirrors the Freeplay status (0x400000); see ``UnknownsConfig.freeplay_status_inherited``.
+* The status seam is called only for bloons that have an entry in ``statuses`` (the seam's default for the others
+  is ``NO_EFFECT``), so the move is vectorized over float32 columns. The resolution step (leak / pop / regrow)
+  then walks the affected rows in vector order, which gives the same state as the engine's per-bloon loop: a
+  bloon's leak check, move and pop only read and write its own row, and children are appended after the loop.
+* Pops do not emit events (they are too frequent); ``SideState.stats`` keeps counters.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+import weakref
+from dataclasses import dataclass, field, fields
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from bloonsim.constants import (
+    BLOON_TYPE_FLAGS,
+    CHILD_SPACING_MAX_PX,
+    FREEPLAY_CERAMIC_HEALTH,
+    HIT_MEMORY_RING,
+    LATE_SPEED_RAMP,
+    MOAB_ANCESTOR_RING,
+    REGROW_INTERVAL_S,
+    SENT_MOAB_HEALTH_FACTOR,
+    STATUS_FLAGS,
+    ZOMG_MIN_SPEED_FRACTION,
+)
+from bloonsim.f32 import f32
+
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
+    from bloonsim.engine.paths import RuntimeRoute
     from bloonsim.engine.phases import StepContext
     from bloonsim.engine.state import SideState
     from bloonsim.match.state import MatchState
+
+_F32 = np.float32
 
 
 def _f(n: int = 0) -> np.ndarray:
@@ -102,34 +133,267 @@ class BloonTable:
     hit_ring: dict[int, list[int]] = field(default_factory=dict)  # id -> last <= 20 projectile ids
     moab_ancestors: dict[int, list[int]] = field(default_factory=dict)  # id -> last <= 16 MOAB-ancestor ids
     overflow: dict[int, float] = field(default_factory=dict)  # id -> overkill carried by MultiLayer/RBEDamage
+    # [WS2] mirrors the Freeplay status (0x400000): Ceramic HP 38, a non-MOAB parent pops into one child
+    freeplay: np.ndarray = field(default_factory=_b)
+    #: [WS2] id -> damage type name of the last damaging hit (written by engine.damage, WS3); MultiLayerDamage
+    #: re-applies the overflow with this type (ES §3.4)
+    last_damage_type: dict[int, str] = field(default_factory=dict)
 
     def append(self, **cols: object) -> int:
         """Append one bloon (all columns), return its row index."""
-        raise NotImplementedError("WS2")
+        self.append_rows([cols])
+        return self.n - 1
+
+    def append_rows(self, rows: list[dict[str, Any]]) -> None:
+        """[WS2] Append several bloons at once (columns not given take their zero value)."""
+        if not rows:
+            return
+        k = len(rows)
+        for name, dtype in _ARRAY_COLS:
+            add = np.zeros(k, dtype=dtype)
+            for j, r in enumerate(rows):
+                v = r.get(name)
+                if v is not None:
+                    add[j] = v
+            setattr(self, name, np.concatenate((getattr(self, name)[: self.n], add)))
+        self.n += k
 
     def compact(self) -> None:
         """Stable removal of rows with ``alive == False`` (keeps vector order)."""
-        raise NotImplementedError("WS2")
+        if self.n == 0:
+            return
+        keep = self.alive[: self.n]
+        if keep.all():
+            return
+        dead_ids = self.id[: self.n][~keep]
+        for name, _dtype in _ARRAY_COLS:
+            setattr(self, name, getattr(self, name)[: self.n][keep])
+        self.n = int(keep.sum())
+        for d in (self.statuses, self.hit_ring, self.moab_ancestors, self.overflow, self.last_damage_type):
+            if d:
+                for bid in dead_ids.tolist():
+                    d.pop(bid, None)
 
     def row_of(self, bloon_id: int) -> int:
         """Row of a bloon id (binary search: ids are ascending in vector order)."""
-        raise NotImplementedError("WS2")
+        r = int(np.searchsorted(self.id[: self.n], bloon_id))
+        if r >= self.n or int(self.id[r]) != bloon_id:
+            raise KeyError(bloon_id)
+        return r
+
+
+_ARRAY_COLS: tuple[tuple[str, Any], ...] = tuple(
+    (f.name, {"_f": np.float32, "_i": np.int64, "_b": np.bool_}[f.default_factory.__name__])  # type: ignore[union-attr]
+    for f in fields(BloonTable)
+    if f.default_factory is not None and getattr(f.default_factory, "__name__", "") in ("_f", "_i", "_b")
+)
+
+
+# --------------------------------------------------------------------------------------------------
+# Static per-GameData tables
+# --------------------------------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class BloonTables:
+    """[WS2] Lookup arrays derived from ``GameData.bloons`` (indexed by ``type_idx``)."""
+
+    order: tuple[str, ...]
+    index: dict[str, int]
+    rbe: np.ndarray
+    flag: np.ndarray
+    is_moab: np.ndarray
+    children: tuple[tuple[int, ...], ...]
+    children_rbe: np.ndarray  # sum of the children's file RBE
+    can_go_underground: np.ndarray
+    camo_immune: np.ndarray
+    regen_immune: np.ndarray
+    zomg_idx: int
+    ceramic_idx: int
+    parents: tuple[tuple[int, ...], ...]
+    descendants: tuple[frozenset[int], ...]
+    speed_by_round: dict[int, np.ndarray] = field(default_factory=dict)
+    regrow_next: dict[tuple[int, int, str], int] = field(default_factory=dict)
+    health_cache: dict[tuple[int, int, bool, bool], float] = field(default_factory=dict)
+
+
+_TABLES: "weakref.WeakKeyDictionary[Any, BloonTables]" = weakref.WeakKeyDictionary()
+
+
+def tables(gd: "GameData") -> BloonTables:
+    """[WS2] Memoized lookup tables for ``gd`` (process-level, keyed weakly by the GameData object)."""
+    t = _TABLES.get(gd)
+    if t is not None:
+        return t
+    order = tuple(gd.bloon_order)
+    index = {name: i for i, name in enumerate(order)}
+    defs = [gd.bloons[name] for name in order]
+    children = tuple(tuple(index[_stem(c)] for c in d.children) for d in defs)
+    rbe = np.array([d.rbe for d in defs], dtype=np.int64)
+    parents_l: list[list[int]] = [[] for _ in order]
+    for p, ch in enumerate(children):
+        for c in ch:
+            if p not in parents_l[c]:
+                parents_l[c].append(p)
+    desc: list[frozenset[int]] = []
+    for i in range(len(order)):
+        seen: set[int] = set()
+        stack = list(children[i])
+        while stack:
+            c = stack.pop()
+            if c not in seen:
+                seen.add(c)
+                stack.extend(children[c])
+        desc.append(frozenset(seen))
+    t = BloonTables(
+        order=order,
+        index=index,
+        rbe=rbe,
+        flag=np.array([BLOON_TYPE_FLAGS[name] for name in order], dtype=np.int64),
+        is_moab=np.array([d.is_moab_class for d in defs], dtype=np.bool_),
+        children=children,
+        children_rbe=np.array([int(sum(rbe[c] for c in ch)) for ch in children], dtype=np.int64),
+        can_go_underground=np.array([d.can_go_underground for d in defs], dtype=np.bool_),
+        camo_immune=np.array(["Camo" in d.status_immunity for d in defs], dtype=np.bool_),
+        regen_immune=np.array(["Regen" in d.status_immunity for d in defs], dtype=np.bool_),
+        zomg_idx=index.get("ZOMG", -1),
+        ceramic_idx=index.get("Ceramic", -1),
+        parents=tuple(tuple(sorted(p, key=lambda j: BLOON_TYPE_FLAGS[order[j]])) for p in parents_l),
+        descendants=tuple(desc),
+    )
+    _TABLES[gd] = t
+    return t
+
+
+def _stem(name: str) -> str:
+    """``"Rainbow.bloon"`` -> ``"Rainbow"`` (ChildBloons may be stored with or without the extension)."""
+    return name[:-6] if name.endswith(".bloon") else name
+
+
+# --------------------------------------------------------------------------------------------------
+# Speed and health
+# --------------------------------------------------------------------------------------------------
 
 
 def bloon_speed(gd: "GameData", type_name: str, round_index: int) -> float:
     """``CBloon::GetBloonSpeed`` (float32): base speed before statuses, floor and late ramp."""
-    raise NotImplementedError("WS2")
+    r = gd.rules
+    d = gd.bloons[type_name]
+    ramp = f32(1.0 + f32(f32(float(round_index - r.difficulty_bloon_speed_round))
+                         * f32(r.difficulty_bloon_speed_increase_per_round)))
+    mod = f32(max(1.0, ramp) * f32(r.speed_modifier))
+    return f32(f32(d.base_speed) * f32(f32(d.speed_multiplier) + mod))
 
 
 def late_speed_factor(round_index: int) -> float:
     """``max(1, (round - 85)/115 * 6.6)`` from UpdateMotion (1.0 up to round 102)."""
-    raise NotImplementedError("WS2")
+    v = _LATE.get(round_index)
+    if v is None:
+        a, b, c = LATE_SPEED_RAMP
+        v = max(1.0, f32(f32(f32(float(round_index) - a) / f32(b)) * f32(c)))
+        _LATE[round_index] = v
+    return v
+
+
+_LATE: dict[int, float] = {}
+
+
+def speed_table(gd: "GameData", round_index: int) -> np.ndarray:
+    """[WS2] float32 ``bloon_speed`` per type_idx for a round (memoized)."""
+    t = tables(gd)
+    arr = t.speed_by_round.get(round_index)
+    if arr is None:
+        arr = np.array([bloon_speed(gd, name, round_index) for name in t.order], dtype=np.float32)
+        t.speed_by_round[round_index] = arr
+    return arr
 
 
 def initial_health(gd: "GameData", type_name: str, round_index: int, *, sent: bool, freeplay: bool) -> float:
     """HP of a new layer: MOAB-class round scaling x BloonInitialHealthModifier, x0.5 for sent MOAB-class while
     round < DifficultyMOABFullStrengthRound (``Add`` only, never children); Freeplay Ceramic = 38."""
-    raise NotImplementedError("WS2")
+    r = gd.rules
+    d = gd.bloons[type_name]
+    h = f32(d.initial_health)
+    if d.is_moab_class:
+        over = round_index - r.difficulty_moab_health_round
+        if over > 0:
+            mult = f32(1.0 + f32(f32(float(over)) * f32(r.difficulty_moab_health_increase_per_round)))
+            h = f32(h * mult)
+        mods = r.bloon_initial_health_modifier
+        if mods and type_name in mods:
+            h = f32(h * f32(float(mods[type_name])))
+        if sent and round_index < r.difficulty_moab_full_strength_round:
+            h = f32(h * SENT_MOAB_HEALTH_FACTOR)
+    if freeplay and type_name == "Ceramic":
+        h = f32(FREEPLAY_CERAMIC_HEALTH)
+    return h
+
+
+# --------------------------------------------------------------------------------------------------
+# Routes, spawn nodes
+# --------------------------------------------------------------------------------------------------
+
+
+def field_routes(side: "SideState", gd: "GameData", ctx: "StepContext") -> dict[int, "RuntimeRoute"]:
+    """[WS2] The side's runtime routes, built with the match's UnknownsConfig."""
+    from bloonsim.engine.paths import side_routes
+
+    unk = ctx.unknowns
+    if not unk.path_lengths_euclidean:
+        ctx.report_unknown("path_lengths_euclidean", "only Euclidean segment lengths are implemented")
+    return side_routes(gd, side.map_name, side.map_side, unk.link_flag_underground_bit,
+                       underground_span=unk.underground_span)
+
+
+def _route_lut(side: "SideState", gd: "GameData", ctx: "StepContext") -> np.ndarray:
+    from bloonsim.engine.paths import route_length_lut
+
+    routes = field_routes(side, gd, ctx)
+    key = ("ws2.route_lut", id(routes))
+    lut = _LUTS.get(key)
+    if lut is None:
+        lut = route_length_lut(routes)
+        _LUTS[key] = lut
+    return lut
+
+
+_LUTS: dict[tuple[str, int], np.ndarray] = {}
+
+
+def natural_spawn_node(side: "SideState", gd: "GameData", ctx: "StepContext") -> int:
+    """[WS2] Start node of the next natural bloon (``CPatternedPathModifier``; ES §3.2)."""
+    msd = gd.map(side.map_name).sides[side.map_side]
+    pat = msd.spawn_pattern
+    if pat:
+        inner = pat[side.round.pattern_round % len(pat)]
+        return int(msd.spawn_nodes[inner[side.round.pattern_pos % len(inner)]])
+    policy = ctx.unknowns.natural_spawn_without_pattern
+    if policy != "first_spawn_flagged":
+        ctx.report_unknown("natural_spawn_without_pattern", f"policy {policy!r} not implemented; using the first")
+    return int(msd.spawn_nodes[0])
+
+
+def _advance_pattern(side: "SideState", gd: "GameData") -> None:
+    """``OnBloonSpawned``: rotate the natural spawn node on every spawned bloon (sends included)."""
+    msd = gd.map(side.map_name).sides[side.map_side]
+    pat = msd.spawn_pattern
+    if pat:
+        inner = pat[side.round.pattern_round % len(pat)]
+        side.round.pattern_pos = (side.round.pattern_pos + 1) % len(inner)
+
+
+def reset_pattern_on_round_end(side: "SideState", gd: "GameData") -> None:
+    """[WS2] ``CPatternedPathModifier::OnRoundEnd``: node resets to ``pattern[(round+1) % n][0]``."""
+    msd = gd.map(side.map_name).sides[side.map_side]
+    pat = msd.spawn_pattern
+    if pat:
+        side.round.pattern_round = (side.round.round + 1) % len(pat)
+        side.round.pattern_pos = 0
+
+
+# --------------------------------------------------------------------------------------------------
+# Add / damage / remove
+# --------------------------------------------------------------------------------------------------
 
 
 def add_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: str, *, sent: bool, camo: bool,
@@ -138,25 +402,433 @@ def add_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: 
     included), apply the field's alive spawn modifiers to sent bloons (Bloon Boost speed status with
     ``duration = remaining``), half HP for sent MOAB-class, Camo/Regen statuses, Freeplay status. Natural bloons
     join the natural list. Returns the bloon id."""
-    raise NotImplementedError("WS2")
+    from bloonsim.engine.status import StatusInstance
+
+    t = tables(gd)
+    ti = t.index[type_name]
+    rnd = side.round.round
+    unk = ctx.unknowns
+    routes = field_routes(side, gd, ctx)
+    if sent:
+        node = int(gd.map(side.map_name).sides[side.map_side].bloon_send_path)
+    else:
+        node = natural_spawn_node(side, gd, ctx)
+    _advance_pattern(side, gd)
+    freeplay = rnd > gd.rules.target_round and (not sent or unk.freeplay_status_on_sent)
+    health = initial_health(gd, type_name, rnd, sent=sent, freeplay=freeplay)
+    camo = bool(camo) and not bool(t.camo_immune[ti])
+    regrow = bool(regrow) and not bool(t.regen_immune[ti])
+    bid = ctx.new_id()
+    statuses: dict[int, object] = {}
+    for m in side.spawn_modifiers:
+        if not sent:
+            if m.affects & ~4:
+                ctx.report_unimplemented(f"spawn_modifier_affects:{m.affects}")
+            continue
+        if not (m.affects & 4) or m.persists == 0:
+            continue
+        if m.speed_multiplier != 1.0:
+            bit = STATUS_FLAGS["BloonSpeedBoost"]
+            statuses[bit] = StatusInstance(
+                bit=bit, remaining=f32(m.remaining), layers_left=-1 if m.affects_children else 1,
+                speed_scale=f32(m.speed_multiplier), source_player=m.owner_player,
+                params={"source": m.source, "modifier_id": m.id})
+        if m.health_multiplier != 1.0:
+            health = f32(health * f32(m.health_multiplier))
+        if m.persists > 0:
+            m.persists -= 1
+    r = routes[node]
+    x, y = r.position_at(0.0)
+    ug = bool(t.can_go_underground[ti]) and bool(r.underground_mask(np.zeros(1, dtype=np.float32))[0])
+    b = side.bloons
+    b.append(id=bid, alive=True, popped=False, type_idx=ti, spawned_type_idx=ti, health=health, max_health=health,
+             route=node, distance=0.0, x=x, y=y, camo=camo, regrow=regrow, regrow_timer=0.0, sent=sent,
+             natural=not sent, underground=ug, spawn_round=rnd, freeplay=freeplay)
+    if statuses:
+        b.statuses[bid] = statuses
+    if not sent:
+        side.round.natural_alive += 1
+    st = side.stats
+    st["spawned"] = st.get("spawned", 0) + 1
+    return bid
 
 
 def mark_damage(side: "SideState", row: int, new_health: float) -> None:
     """Set the float32 health; ``<= 0`` marks the bloon popped (called by engine.damage, WS3)."""
-    raise NotImplementedError("WS2")
+    b = side.bloons
+    b.health[row] = _F32(new_health)
+    if b.health[row] <= 0:
+        b.popped[row] = True
+
+
+def _leave_natural_list(side: "SideState", row: int) -> None:
+    b = side.bloons
+    if b.natural[row]:
+        b.natural[row] = False
+        side.round.natural_alive -= 1
 
 
 def remove_bloon(side: "SideState", row: int, *, counts_as_popped: bool) -> None:
     """Delete without children (Bloonchipper suck, Snipe, empty-region removal); leaves the natural list if
     ``counts_as_popped``."""
-    raise NotImplementedError("WS2")
+    b = side.bloons
+    b.alive[row] = False
+    if counts_as_popped:
+        _leave_natural_list(side, row)
 
 
 def remaining_rbe(gd: "GameData", side: "SideState", row: int) -> float:
     """RBE still represented by a bloon (current layer HP + children RBE), for analyzers and observations."""
-    raise NotImplementedError("WS2")
+    t = tables(gd)
+    b = side.bloons
+    ti = int(b.type_idx[row])
+    ch = t.children[ti]
+    if b.freeplay[row] and not t.is_moab[ti]:
+        ch = ch[:1]
+    return float(max(0.0, float(b.health[row]))) + float(sum(int(t.rbe[c]) for c in ch))
+
+
+# --------------------------------------------------------------------------------------------------
+# The BLOONS phase
+# --------------------------------------------------------------------------------------------------
+
+
+def _upkeep_spawn_modifiers(side: "SideState", dt: float) -> None:
+    if not side.spawn_modifiers:
+        return
+    keep = []
+    for m in side.spawn_modifiers:
+        if m.remaining > 0:
+            m.remaining = f32(m.remaining - dt)
+            keep.append(m)
+    side.spawn_modifiers = keep
+
+
+def _update_positions(side: "SideState", routes: dict[int, "RuntimeRoute"], rows: np.ndarray,
+                      ug_ok: np.ndarray) -> None:
+    b = side.bloons
+    if rows.size == 0:
+        return
+    rts = b.route[rows]
+    first = int(rts[0])
+    nodes = [first] if bool((rts == first).all()) else np.unique(rts).tolist()
+    for node in nodes:
+        sel = rows if len(nodes) == 1 else rows[rts == node]
+        r = routes[int(node)]
+        d = b.distance[sel]
+        x, y = r.positions_at(d)
+        b.x[sel] = x
+        b.y[sel] = y
+        if r.underground:
+            b.underground[sel] = r.underground_mask(d) & ug_ok[b.type_idx[sel]]
+        else:
+            b.underground[sel] = False
 
 
 def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
     """Phase BLOONS for field ``ctx.slot`` (see module doc for the exact order)."""
-    raise NotImplementedError("WS2")
+    from bloonsim.engine import status as status_mod
+
+    assert ctx.slot is not None
+    side = ms.sides[ctx.slot]
+    b = side.bloons
+    _upkeep_spawn_modifiers(side, ctx.dt)
+    b.compact()
+    n0 = b.n
+    if n0:
+        t = tables(gd)
+        routes = field_routes(side, gd, ctx)
+        lut = _route_lut(side, gd, ctx)
+        rnd = side.round.round
+        lengths = lut[b.route[:n0]]
+        leak = b.alive[:n0] & (b.distance[:n0] >= lengths)
+        active = b.alive[:n0] & ~leak
+        factor = np.ones(n0, dtype=np.float32)
+        stop = np.zeros(n0, dtype=np.bool_)
+        rate = np.ones(n0, dtype=np.float32)
+        if b.statuses:
+            for bid in sorted(b.statuses):
+                if not b.statuses[bid]:
+                    continue
+                i = int(np.searchsorted(b.id[:n0], bid))
+                if i >= n0 or int(b.id[i]) != bid or not active[i]:
+                    continue
+                st = status_mod.tick_statuses(side, gd, ctx, i)
+                factor[i] = st.speed_factor
+                stop[i] = st.stop
+                if b.regrow[i]:
+                    rate[i] = status_mod.regrow_rate(side, i)
+        # speed (float32): base * statuses, ZOMG floor, late ramp, Euler step
+        base = speed_table(gd, rnd)[b.type_idx[:n0]]
+        s = (base * factor).astype(np.float32)
+        if t.zomg_idx >= 0:
+            z = b.type_idx[:n0] == t.zomg_idx
+            if z.any():
+                s = np.where(z, np.maximum(s, (base * _F32(ZOMG_MIN_SPEED_FRACTION)).astype(np.float32)), s)
+        late = _F32(late_speed_factor(rnd))
+        step = ((late * s).astype(np.float32) * _F32(ctx.dt)).astype(np.float32)
+        mv = active & ~stop
+        mv_rows = np.flatnonzero(mv)
+        if mv_rows.size:
+            b.distance[mv_rows] = (b.distance[mv_rows] + step[mv_rows]).astype(np.float32)
+            _update_positions(side, routes, mv_rows, t.can_go_underground)
+        # regrow timers (the Regen status ticks with the statuses)
+        due = np.zeros(n0, dtype=np.bool_)
+        if b.regrow[:n0].any():
+            eligible = active & b.regrow[:n0]
+            if not ctx.unknowns.regrow_timer_runs_at_spawned_type:
+                eligible &= b.type_idx[:n0] != b.spawned_type_idx[:n0]
+            er = np.flatnonzero(eligible)
+            if er.size:
+                inc = (rate[er] * _F32(ctx.dt)).astype(np.float32)
+                b.regrow_timer[er] = (b.regrow_timer[er] + inc).astype(np.float32)
+                d_rows = er[b.regrow_timer[er] >= _F32(REGROW_INTERVAL_S)]
+                if d_rows.size:
+                    b.regrow_timer[d_rows] = (b.regrow_timer[d_rows] - _F32(REGROW_INTERVAL_S)).astype(np.float32)
+                    due[d_rows] = True
+        # resolution in vector order: leak, else pop, else regrow
+        todo = np.flatnonzero(leak | (active & b.popped[:n0]) | due)
+        if todo.size:
+            pending: list[dict[str, Any]] = []
+            for i in todo.tolist():
+                if leak[i]:
+                    _leak(ms, side, gd, ctx, t, i)
+                elif b.popped[i]:
+                    _pop(side, gd, ctx, t, routes, i, pending)
+                elif due[i]:
+                    _regrow(side, gd, ctx, t, i, pending)
+            _flush(side, pending)
+    _grid_hook(ms, side, gd, ctx)
+
+
+def _flush(side: "SideState", pending: list[dict[str, Any]]) -> None:
+    if pending:
+        side.bloons.append_rows(pending)
+        pending.clear()
+
+
+def _grid_hook(ms: "MatchState", side: "SideState", gd: "GameData", ctx: "StepContext") -> None:
+    """``RebuildGrid`` at the end of the phase. The grid is WS3's derived cache; it is only needed when something
+    on the field can target or collide (towers or live tasks)."""
+    ctx.scratch.pop(("grid", side.index), None)
+    if side.towers or side.tasks:
+        from bloonsim.engine import targeting
+
+        try:
+            targeting.build_grid(side, gd, ctx)
+        except NotImplementedError:
+            ctx.report_unimplemented("engine.targeting.build_grid")
+
+
+def _leak(ms: "MatchState", side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, row: int) -> None:
+    """``CBloonEscapedEvent``: lives -= file RBE (also for a bloon marked popped)."""
+    from bloonsim.match import economy
+    from bloonsim.match.events import Event, EventKind
+
+    b = side.bloons
+    ti = int(b.type_idx[row])
+    rbe = int(t.rbe[ti])
+    natural = bool(b.natural[row])
+    b.alive[row] = False
+    _leave_natural_list(side, row)
+    st = side.stats
+    st["leaks"] = st.get("leaks", 0) + 1
+    st["leaked_rbe"] = st.get("leaked_rbe", 0) + rbe
+    ctx.emit(Event(kind=EventKind.BLOON_LEAKED, tick=ctx.tick, player=side.index, side=side.index,
+                   data={"id": int(b.id[row]), "type": t.order[ti], "rbe": rbe, "sent": bool(b.sent[row]),
+                         "natural": natural}))
+    economy.lose_lives(ms, ctx, side.index, rbe)
+
+
+def child_spacing(ctx: "StepContext", type_name: str) -> float:
+    """[WS2] ``s = min(half sprite width, 20)`` of the parent type (``UnknownsConfig.child_spacing_px``)."""
+    cs = ctx.unknowns.child_spacing_px
+    if cs is None or type_name not in cs:
+        ctx.report_unknown("child_spacing_px", f"no spacing for {type_name}; using 0")
+        return 0.0
+    return f32(min(float(cs[type_name]), CHILD_SPACING_MAX_PX))
+
+
+def _ring(values: list[int], cap: int) -> list[int]:
+    return values[-cap:] if len(values) > cap else values
+
+
+def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, routes: dict[int, "RuntimeRoute"],
+         row: int, pending: list[dict[str, Any]]) -> list[int]:
+    """``PopBloon``: remove the parent, create its children (appended). Returns the child ids."""
+    from bloonsim.engine import status as status_mod
+
+    b = side.bloons
+    pid = int(b.id[row])
+    ti = int(b.type_idx[row])
+    b.alive[row] = False
+    _leave_natural_list(side, row)
+    st = side.stats
+    st["pops"] = st.get("pops", 0) + 1
+    ctypes = t.children[ti]
+    if b.freeplay[row] and not t.is_moab[ti]:
+        ctypes = ctypes[:1]
+    pstat = b.statuses.get(pid) or {}
+    ml = pstat.get(STATUS_FLAGS["MultiLayerDamage"])
+    rbed = pstat.get(STATUS_FLAGS["RBEDamage"])
+    overflow = float(max(_F32(0.0), -b.health[row]))
+    if not ctypes:
+        if pstat:
+            status_mod.on_pop(side, pid, [])
+        return []
+    children_rbe = int(sum(int(t.rbe[c]) for c in ctypes))
+    if ml is not None and overflow > children_rbe and _flag74(ml):
+        ctypes = ()
+    if rbed is not None and overflow >= children_rbe:
+        ctypes = ()
+    if not ctypes:
+        if pstat:
+            status_mod.on_pop(side, pid, [])
+        return []
+    shares: list[float] = [0.0] * len(ctypes)
+    if rbed is not None and overflow > 0:
+        if ctx.unknowns.rbe_damage_spend != "child_rbe_in_order":
+            ctx.report_unknown("rbe_damage_spend", ctx.unknowns.rbe_damage_spend)
+        pool = overflow
+        keep = []
+        for k, c in enumerate(ctypes):
+            share = min(pool, float(t.rbe[c]))
+            pool -= share
+            if share >= float(t.rbe[c]):
+                continue  # fully consumed: not created
+            keep.append((c, share))
+        ctypes = tuple(c for c, _s in keep)
+        shares = [s for _c, s in keep]
+        if not ctypes:
+            if pstat:
+                status_mod.on_pop(side, pid, [])
+            return []
+    n = len(ctypes)
+    sp = child_spacing(ctx, t.order[ti]) if n > 1 else 0.0
+    d = float(b.distance[row])
+    half = n // 2
+    rnd = side.round.round
+    route = int(b.route[row])
+    r = routes[route]
+    child_fp = bool(b.freeplay[row]) and ctx.unknowns.freeplay_status_inherited
+    ring = b.hit_ring.get(pid)
+    anc = list(b.moab_ancestors.get(pid, ()))
+    if t.is_moab[ti]:
+        anc = _ring(anc + [pid], MOAB_ANCESTOR_RING)
+    child_ids: list[int] = []
+    rows_out: list[dict[str, Any]] = []
+    for i, c in enumerate(ctypes):
+        cd = f32(f32(d - f32(half * sp)) + f32(i * sp))
+        cname = t.order[c]
+        hp = initial_health(gd, cname, rnd, sent=False, freeplay=child_fp)
+        if shares[i] > 0:
+            hp_now = f32(hp - shares[i])
+        else:
+            hp_now = hp
+        cid = ctx.new_id()
+        child_ids.append(cid)
+        camo = bool(b.camo[row]) and not bool(t.camo_immune[c])
+        rg = bool(b.regrow[row]) and not bool(t.regen_immune[c])
+        x, y = r.position_at(cd)
+        ug = bool(t.can_go_underground[c]) and bool(r.underground_mask(np.array([cd], dtype=np.float32))[0])
+        rows_out.append(dict(
+            id=cid, alive=True, popped=hp_now <= 0, type_idx=c,
+            spawned_type_idx=int(b.spawned_type_idx[row]) if rg else c,
+            health=hp_now, max_health=hp, route=route, distance=cd, x=x, y=y, camo=camo, regrow=rg,
+            regrow_timer=float(b.regrow_timer[row]) if (rg and i == 0) else 0.0, sent=bool(b.sent[row]),
+            natural=False, underground=ug, spawn_round=rnd, freeplay=child_fp))
+        if ring:
+            b.hit_ring[cid] = list(ring)
+        if anc:
+            b.moab_ancestors[cid] = list(anc)
+    st["children"] = st.get("children", 0) + n
+    if pstat or ml is not None:
+        # the status seam and MultiLayer damage need the children in the table
+        _flush(side, pending)
+        b.append_rows(rows_out)
+        if pstat:
+            status_mod.on_pop(side, pid, child_ids)
+        if ml is not None and overflow > 0:
+            _multilayer(side, gd, ctx, t, routes, pid, child_ids, overflow, pending)
+    else:
+        pending.extend(rows_out)
+    return child_ids
+
+
+def _flag74(ml: Any) -> bool:
+    """MultiLayerDamage effect flag +0x74 ("no children if the overflow exceeds their RBE", ES §3.4). WS4 is
+    expected to expose it as ``StatusInstance.params["flag_0x74"]``."""
+    params = getattr(ml, "params", None) or {}
+    return bool(params.get("flag_0x74", False))
+
+
+def _multilayer(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables,
+                routes: dict[int, "RuntimeRoute"], pid: int, child_ids: list[int], overflow: float,
+                pending: list[dict[str, Any]]) -> None:
+    """Every child takes ``ApplyDamage(overflow, lastDamageType)``; dead children pop at once (``RecursivePop``)."""
+    from bloonsim.engine import damage
+
+    b = side.bloons
+    dtype = b.last_damage_type.get(pid, "")
+    dead: list[int] = []
+    for cid in child_ids:
+        crow = b.row_of(cid)
+        if dtype:
+            b.last_damage_type[cid] = dtype
+        damage.apply_damage(side, gd, ctx, crow, overflow, dtype)  # type: ignore[arg-type]
+        if b.health[crow] <= 0:
+            dead.append(cid)
+    for cid in dead:
+        _pop(side, gd, ctx, t, routes, b.row_of(cid), pending)
+
+
+def regrow_target(t: BloonTables, cur: int, spawned: int, choice: str) -> int | None:
+    """[WS2] The type one layer up from ``cur`` toward ``spawned`` (``UnknownsConfig.regrow_parent_choice``)."""
+    key = (cur, spawned, choice)
+    if key in t.regrow_next:
+        v = t.regrow_next[key]
+        return None if v < 0 else v
+    cands = [p for p in t.parents[cur] if p == spawned or p in t.descendants[spawned]]
+    res: int | None
+    if not cands:
+        res = None
+    elif choice == "highest_flag":
+        res = cands[-1]
+    else:
+        res = cands[0]
+    t.regrow_next[key] = -1 if res is None else res
+    return res
+
+
+def _regrow(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, row: int,
+            pending: list[dict[str, Any]]) -> None:
+    """``UpgradeBloon``: replace with a full-health bloon one layer up, same distance, same memory/statuses."""
+    b = side.bloons
+    cur = int(b.type_idx[row])
+    spawned = int(b.spawned_type_idx[row])
+    if cur == spawned:
+        return
+    choice = ctx.unknowns.regrow_parent_choice
+    if choice not in ("lowest_flag", "highest_flag"):
+        ctx.report_unknown("regrow_parent_choice", choice)
+    nxt = regrow_target(t, cur, spawned, choice)
+    if nxt is None:
+        return
+    old = int(b.id[row])
+    new = ctx.new_id()
+    fp = bool(b.freeplay[row])
+    hp = initial_health(gd, t.order[nxt], side.round.round, sent=False, freeplay=fp)
+    pending.append(dict(
+        id=new, alive=True, popped=False, type_idx=nxt, spawned_type_idx=spawned, health=hp, max_health=hp,
+        route=int(b.route[row]), distance=float(b.distance[row]), x=float(b.x[row]), y=float(b.y[row]),
+        camo=bool(b.camo[row]) and not bool(t.camo_immune[nxt]), regrow=True,
+        regrow_timer=float(b.regrow_timer[row]), sent=bool(b.sent[row]), natural=False,
+        underground=bool(b.underground[row]) and bool(t.can_go_underground[nxt]),
+        spawn_round=int(b.spawn_round[row]), freeplay=fp))
+    for d in (b.hit_ring, b.moab_ancestors, b.statuses, b.last_damage_type):
+        if old in d:
+            d[new] = d.pop(old)
+    b.alive[row] = False
+    _leave_natural_list(side, row)
+    st = side.stats
+    st["regrows"] = st.get("regrows", 0) + 1

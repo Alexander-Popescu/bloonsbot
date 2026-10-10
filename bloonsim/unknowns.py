@@ -139,6 +139,35 @@ class UnknownsConfig:
     #: Free-form additions while a knob is being designed; the adder must document each key.
     extra: dict[str, Any] = field(default_factory=dict)
 
+    # ---- [WS2] bloons / paths / rounds ----
+    #: [WS2] Which stretch of a route counts as "on an underground link" (ES §3.2: "non-MOAB bloons on a link
+    #: flagged underground"; the extent is not traced). "link_gap_and_node" = the gap before the entered node plus
+    #: that node (every node entered through a Flags=3 link is a 2-point tunnel segment, research/maps/_index.md);
+    #: alternatives "node_only", "link_gap_only".
+    underground_span: str = "link_gap_and_node"
+    #: [WS2] Does the regrow timer advance while the bloon is already at its spawned (maximum) type? ES §3.5 says
+    #: the timer is carried over but not whether it runs at the top type. False = it only runs while the bloon is
+    #: below its spawned type (WORK_BREAKDOWN WS2 "damaged to Green regrows after 181 ticks" assumes this).
+    regrow_timer_runs_at_spawned_type: bool = False
+    #: [WS2] "One layer up" when the regrow path is ambiguous (ES §3.5 only says "one layer toward the spawned
+    #: type"). The candidates are the types whose ChildBloons contain the current type and from which the spawned
+    #: type is reachable (e.g. a Pink under a spawned Zebra: Black or White). "lowest_flag" = the candidate with the
+    #: lowest type flag; "highest_flag" the other way.
+    regrow_parent_choice: str = "lowest_flag"
+    #: [WS2] Is the Freeplay status (ES §3.6) copied to the children on pop? ES §3.3: surviving statuses are copied;
+    #: CFreeplayStatusEffect's NumPersists was not read. True = it persists (every non-MOAB descendant of a freeplay
+    #: bloon also pops into one child, Ceramic descendants get HP 38).
+    freeplay_status_inherited: bool = True
+    #: [WS2] Do *sent* bloons get the Freeplay status after TargetRound? ES §8.3 lists the Freeplay step inside
+    #: CBloonWave::SpawnBloon (shared by natural and sent waves); ES §3.6 / research say "natural bloons".
+    #: True follows the code path of ES §8.3.
+    freeplay_status_on_sent: bool = True
+    #: [WS2] How an RBEDamage overflow pool is spent across the children (ES §3.4 only says "spent across the
+    #: children in order; if >= the children's RBE no children are created"). "child_rbe_in_order" = for each child
+    #: in order, share = min(pool, child file RBE), pool -= share; share == RBE -> that child is not created;
+    #: 0 < share < RBE -> the child is created and its health drops by share (marked popped at <= 0).
+    rbe_damage_spend: str = "child_rbe_in_order"
+
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:
     """Return ``value``. If it is ``None``: raise in strict mode, return None in lenient mode.

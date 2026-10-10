@@ -6,53 +6,196 @@ Built from ``bloonsim.data.maps.RouteDef`` (ES §3.2):
 * ``CPath::Move`` places a bloon by linear interpolation between the two bracketing waypoints.
 * Path length = the last cumulative value. A bloon leaks when ``distance >= length``.
 * Underground: non-MOAB bloons on a link flagged underground (bit: ``UnknownsConfig.link_flag_underground_bit``).
-  These are exposed as distance intervals.
+  These are exposed as distance intervals. Which stretch counts as "on the link" (the gap only, the entered node
+  only, or both) is not traced: ``UnknownsConfig.underground_span``.
 Units are map units (= mask px). Everything is float32 (``cum`` is a float32 array).
+
+Implementation notes (WS2):
+* Segment lengths: ``sqrtf(dx*dx + dy*dy)`` with float32 rounding after each operation (MATHS::sqrtf goes through
+  double and rounds to float). ``cum`` is accumulated sequentially in float32 (``np.cumsum`` on float32 is
+  sequential).
+* A link gap (end of node k -> start of node k+1) is a straight segment with Euclidean length, or zero length when
+  the link has the teleport flag (``constants.LINK_FLAG_TELEPORT``).
+* Interpolation: ``p = p0 + (p1 - p0) * ((d - cum0) / seg)`` in float32. Distances outside ``[0, length]`` clamp to
+  the end points (a child placed before the start, or a bloon past the end that leaks next tick).
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
 
+from bloonsim.constants import LINK_FLAG_TELEPORT
 from bloonsim.data.maps import RouteDef
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
+    from bloonsim.data.maps import PathNode
+
+_F32 = np.float32
+
+
+def _seg_len(x0: float, y0: float, x1: float, y1: float) -> float:
+    """float32 Euclidean length, rounding after every operation."""
+    dx = _F32(_F32(x1) - _F32(x0))
+    dy = _F32(_F32(y1) - _F32(y0))
+    sq = _F32(_F32(dx * dx) + _F32(dy * dy))
+    return float(_F32(math.sqrt(float(sq))))
 
 
 @dataclass(slots=True)
 class RuntimeRoute:
     """Polyline with cumulative lengths for O(log n) / vectorized lookup."""
 
-    xs: np.ndarray = field(default_factory=lambda: np.zeros(0))
-    ys: np.ndarray = field(default_factory=lambda: np.zeros(0))
-    cum: np.ndarray = field(default_factory=lambda: np.zeros(0))  # cumulative length at each point
+    xs: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
+    ys: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
+    cum: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))  # cumulative length at each point
     length: float = 0.0
     underground: tuple[tuple[float, float], ...] = ()  # [start, end) distance intervals
+    # [WS2] start node of the route (key in side_routes) and per-point node index (-1 = gap end point)
+    start_node: int = -1
 
     @classmethod
-    def from_def(cls, route: RouteDef, underground_bit: int) -> "RuntimeRoute":
-        raise NotImplementedError("WS2")
+    def from_def(cls, route: RouteDef, underground_bit: int, *, nodes: Sequence["PathNode"] | None = None,
+                 underground_span: str = "link_gap_and_node") -> "RuntimeRoute":
+        """Build the runtime polyline.
+
+        With ``nodes`` (the side's ``PathNode`` list) the route is rebuilt node by node, so teleport links get zero
+        length and underground links become distance intervals. Without it, ``route.points`` is used as one
+        polyline (correct when no link carries the teleport or underground bit).
+        """
+        pts: list[tuple[float, float]] = []
+        seg_zero: list[bool] = []  # per segment (between pts[i] and pts[i+1]): teleport -> zero length
+        # (segment index range, entered via underground link) bookkeeping
+        node_ranges: list[tuple[int, int, int]] = []  # (first point index, last point index, link flags entering)
+        if nodes is not None and route.nodes:
+            for k, node_idx in enumerate(route.nodes):
+                npts = [(float(x), float(y)) for x, y in nodes[node_idx].points]
+                link_flags = route.link_flags[k - 1] if k > 0 else 0
+                if pts:
+                    # the gap segment from the previous node's end to this node's start
+                    seg_zero.append(bool(link_flags & LINK_FLAG_TELEPORT))
+                first = len(pts)
+                pts.extend(npts)
+                seg_zero.extend([False] * (len(npts) - 1))
+                node_ranges.append((first, len(pts) - 1, link_flags))
+        else:
+            pts = [(float(x), float(y)) for x, y in route.points]
+            seg_zero = [False] * max(0, len(pts) - 1)
+            if any(f & (LINK_FLAG_TELEPORT | underground_bit) for f in route.link_flags):
+                raise ValueError("route has teleport/underground links: pass nodes= to RuntimeRoute.from_def")
+        n = len(pts)
+        xs = np.array([p[0] for p in pts], dtype=np.float32)
+        ys = np.array([p[1] for p in pts], dtype=np.float32)
+        seglens = np.zeros(max(0, n - 1), dtype=np.float32)
+        for i in range(n - 1):
+            if not seg_zero[i]:
+                seglens[i] = _seg_len(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1])
+        cum = np.zeros(n, dtype=np.float32)
+        if n > 1:
+            cum[1:] = np.cumsum(seglens, dtype=np.float32)
+        length = float(cum[-1]) if n else 0.0
+        ug: list[tuple[float, float]] = []
+        for k, (first, last, flags) in enumerate(node_ranges):
+            if k > 0 and (flags & underground_bit):
+                if underground_span == "link_gap_and_node":
+                    lo = float(cum[first - 1])
+                    hi = float(cum[last])
+                elif underground_span == "node_only":
+                    lo, hi = float(cum[first]), float(cum[last])
+                elif underground_span == "link_gap_only":
+                    lo, hi = float(cum[first - 1]), float(cum[first])
+                else:
+                    raise ValueError(f"unknown underground_span {underground_span!r}")
+                if hi > lo:
+                    ug.append((lo, hi))
+        start = route.nodes[0] if route.nodes else -1
+        return cls(xs=xs, ys=ys, cum=cum, length=length, underground=tuple(ug), start_node=start)
 
     def position_at(self, distance: float) -> tuple[float, float]:
-        raise NotImplementedError("WS2")
+        x, y = self.positions_at(np.array([distance], dtype=np.float32))
+        return float(x[0]), float(y[0])
 
     def positions_at(self, distances: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Vectorized version (np.interp on ``cum``)."""
-        raise NotImplementedError("WS2")
+        """Vectorized ``CPath::Move`` (linear interpolation between the bracketing waypoints, float32)."""
+        d = np.asarray(distances, dtype=np.float32)
+        n = len(self.cum)
+        if n == 0:
+            return np.zeros_like(d), np.zeros_like(d)
+        if n == 1:
+            return np.full_like(d, self.xs[0]), np.full_like(d, self.ys[0])
+        dc = np.minimum(np.maximum(d, _F32(0.0)), self.cum[-1])
+        # segment k such that cum[k] <= d < cum[k+1] (last segment for d == length)
+        k = np.searchsorted(self.cum, dc, side="right") - 1
+        k = np.minimum(np.maximum(k, 0), n - 2)
+        c0 = self.cum[k]
+        seg = self.cum[k + 1] - c0
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = np.where(seg > 0, (dc - c0) / np.where(seg > 0, seg, _F32(1.0)), _F32(0.0)).astype(np.float32)
+        x0, y0 = self.xs[k], self.ys[k]
+        x1, y1 = self.xs[k + 1], self.ys[k + 1]
+        x = (x0 + ((x1 - x0) * t).astype(np.float32)).astype(np.float32)
+        y = (y0 + ((y1 - y0) * t).astype(np.float32)).astype(np.float32)
+        return x, y
 
     def heading_at(self, distance: float) -> float:
         """Direction of travel in radians (MOAB rotation, UI)."""
-        raise NotImplementedError("WS2")
+        n = len(self.cum)
+        if n < 2:
+            return 0.0
+        d = min(max(float(distance), 0.0), float(self.cum[-1]))
+        k = int(np.searchsorted(self.cum, np.float32(d), side="right")) - 1
+        k = min(max(k, 0), n - 2)
+        # skip zero-length segments forward (teleports / duplicate points)
+        j = k
+        while j < n - 2 and self.cum[j + 1] == self.cum[j]:
+            j += 1
+        return math.atan2(float(self.ys[j + 1] - self.ys[j]), float(self.xs[j + 1] - self.xs[j]))
+
+    def underground_mask(self, distances: np.ndarray) -> np.ndarray:
+        """[WS2] True where a distance lies inside an underground interval (``[start, end)``)."""
+        d = np.asarray(distances, dtype=np.float32)
+        out = np.zeros(d.shape, dtype=np.bool_)
+        for lo, hi in self.underground:
+            out |= (d >= np.float32(lo)) & (d < np.float32(hi))
+        return out
 
 
-def side_routes(gd: "GameData", map_name: str, side: str, underground_bit: int) -> dict[int, RuntimeRoute]:
+#: process-level memo: (fingerprint, id(gd), map, side, bit, span) -> routes
+_ROUTE_CACHE: dict[tuple[str, int, str, str, int, str], dict[int, RuntimeRoute]] = {}
+
+
+def side_routes(gd: "GameData", map_name: str, side: str, underground_bit: int, *,
+                underground_span: str = "link_gap_and_node") -> dict[int, RuntimeRoute]:
     """Runtime routes of one map side, keyed by **start node index**.
 
     ``BloonTable.route`` stores that start node, so routes are static data and are never copied into a
     ``MatchState``. Memoized per (gd.fingerprint, map, side, underground_bit) in a process-level cache.
+    Routes are built for every spawn-flagged node and for the ``BloonSendPath`` node.
     """
-    raise NotImplementedError("WS2")
+    key = (gd.fingerprint, id(gd), map_name, side, underground_bit, underground_span)
+    hit = _ROUTE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    msd = gd.map(map_name).sides[side]
+    starts = list(msd.spawn_nodes)
+    if msd.bloon_send_path not in starts:
+        starts.append(msd.bloon_send_path)
+    routes: dict[int, RuntimeRoute] = {}
+    for node in sorted(starts):
+        rd = msd.route_from(node)
+        routes[node] = RuntimeRoute.from_def(rd, underground_bit, nodes=msd.nodes, underground_span=underground_span)
+    _ROUTE_CACHE[key] = routes
+    return routes
+
+
+def route_length_lut(routes: dict[int, RuntimeRoute]) -> np.ndarray:
+    """[WS2] float32 array indexed by start node -> route length (NaN for nodes without a route)."""
+    size = (max(routes) + 1) if routes else 0
+    lut = np.full(size, np.nan, dtype=np.float32)
+    for node, r in routes.items():
+        lut[node] = np.float32(r.length)
+    return lut
