@@ -20,6 +20,9 @@ bloonsim-ui = "bloonsim.ui.app:main"
 [tool.setuptools.packages.find]
 include = ["bloonsim*"]
 
+[tool.setuptools.package-data]
+"bloonsim.players" = ["strategies/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
