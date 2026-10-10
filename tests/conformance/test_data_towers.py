@@ -165,18 +165,60 @@ def test_bank_deposits_when_path1_follows_the_bank(gd, seq, deposits):
     assert r.weapons[1].params["MaxShots"] == deposits
 
 
-def test_bank_deposits_incremental_when_path1_first(gd):
-    """Under the incremental model More Bananas/Plantation bought *before* Monkey Bank find no slot 1."""
-    assert gd.resolved("BananaFarm", (0, 0, 1, 1, 1)).weapons[1].params["MaxShots"] == 45
+def _policy(**kw):
+    """A ``ResolutionPolicy`` with the given fields; skip on a checkout whose WS1 has no such field yet."""
+    try:
+        from bloonsim.data.upgrades import ResolutionPolicy
+    except ImportError:
+        pytest.skip("WS1 ResolutionPolicy not landed")
+    missing = [k for k in kw if k not in ResolutionPolicy.__dataclass_fields__]
+    if missing:
+        pytest.skip(f"ResolutionPolicy lacks {missing}")
+    return ResolutionPolicy(**kw)
 
 
-@pending("ES#29", "gap:incremental_crosspath_reapply",
-         reason="wiki/rebuild say 63 deposits for 2/3 in every purchase order; incremental gives 45 path-1-first")
+def test_bank_deposits_pure_incremental_when_path1_first(gd):
+    """Under the pure incremental reading (``upgrade_swap_replay = "none"``) More Bananas/Plantation bought *before*
+    Monkey Bank find no slot 1 (upgrade_diff_report.md §0, row "order 11222")."""
+    pol = _policy(swap_replay="none")
+    assert gd.resolved("BananaFarm", (0, 0, 1, 1, 1), pol).weapons[1].params["MaxShots"] == 45
+    assert gd.resolved("BananaFarm", (1, 1, 1, 0, 0), pol).weapons[1].params["MaxShots"] == 63
+
+
+# Wiki numbers that hold only under a swap reading other than pure incremental (upgrade_diff_report.md §0). They
+# stay pending on the ES dynamic check #29 extension (lldb: Ring of Fire CooldownTime after Tack 1,1,1,1; bank
+# MaxShots after Banana Farm 1,1,2,2,2), whatever the current default of the knob is.
+
+
+@pending("ES#29", "knob:upgrade_swap_replay",
+         reason="wiki 45 -> 49 -> 63 deposits for 2/3 in every purchase order; pure incremental gives 45 path-1-first")
 @pytest.mark.parametrize("seq", all_sequences(2, 3))
 def test_bank_2_3_deposits_every_order(gd, seq):
     deposits = gd.resolved("BananaFarm", seq).weapons[1].params["MaxShots"]
     assert deposits == 63
     assert_confirmed("ES#29", deposits)
+
+
+@pending("ES#29", "knob:upgrade_swap_replay", reason="wiki Ring of Fire 0.202 s; RingOfFire.weapon 1.3242857")
+def test_ring_of_fire_cooldown_wiki(gd):
+    cd = gd.resolved("TackTower", (0, 0, 0, 0)).weapons[0].params["CooldownTime"]
+    assert cd == pytest.approx(0.2022857, abs=1e-4)
+    assert_confirmed("ES#29", round(cd, 4))
+
+
+@pending("ES#29", "knob:upgrade_swap_replay", reason="wiki Triple Darts centre pierce 5 (1 + 1 + 3), file has 1")
+def test_triple_darts_centre_pierce_wiki(gd):
+    centre = _first_projectile(gd.resolved("DartMonkey", (1, 1, 1)).weapons[0]).params["NumPersists"]
+    assert centre == 5
+    assert_confirmed("ES#29", centre)
+
+
+@pending("ES#29", "knob:upgrade_swap_replay",
+         reason="research Dart 3/0 range 150 (Long Range Darts and Enhanced Eyesight kept); fresh file has 100")
+def test_spike_o_pult_keeps_path1_range(gd):
+    rng = gd.resolved("DartMonkey", (0, 0, 0)).weapons[0].params["TargetRange"]
+    assert rng == 150
+    assert_confirmed("ES#29", rng)
 
 
 @pytest.mark.parametrize("tower", PLAYER_TOWERS)
@@ -203,14 +245,19 @@ def test_diff_report_detects_the_known_case(gd):
     """The incremental-vs-rebuild diff must flag BananaFarm 2/3 bought path-1-first (WORK_BREAKDOWN §2 WS1)."""
     from bloonsim.data.upgrades import rebuild_model
 
+    pol = _policy(swap_replay="none")
     rb = rebuild_model(gd, "BananaFarm", 2, 3)
     assert rb.weapons[1].params["MaxShots"] == 63
-    assert not _same(gd.resolved("BananaFarm", (0, 0, 1, 1, 1)), rb)
-    assert _same(gd.resolved("BananaFarm", (1, 1, 1, 0, 0)), rb)
+    assert not _same(gd.resolved("BananaFarm", (0, 0, 1, 1, 1), pol), rb)
+    assert _same(gd.resolved("BananaFarm", (1, 1, 1, 0, 0), pol), rb)
 
 
-def test_rebuild_model_matches_incremental_for_single_path_combos(gd):
-    """With one path only there is a single purchase order; both models must agree there."""
+@pending("ES#29", "knob:upgrade_swap_replay",
+         reason="research/wiki stats are the rebuild model; pure incremental differs even for single-path combos "
+                "(Ring of Fire, Spike-o-pult, Triple Darts)")
+def test_rebuild_model_matches_resolution_for_single_path_combos(gd):
+    """With one path only there is a single purchase order. The research tables (rebuild model) and the
+    simulator must agree there unless a weapon swap drops earlier tiers (the open swap question)."""
     from bloonsim.data.upgrades import rebuild_model
 
     bad = []
@@ -220,3 +267,4 @@ def test_rebuild_model_matches_incremental_for_single_path_combos(gd):
             if not _same(gd.resolved(tower, seq), rebuild_model(gd, tower, a, b)):
                 bad.append((tower, a, b))
     assert bad == []
+    assert_confirmed("ES#29", "rebuild")

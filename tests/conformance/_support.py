@@ -27,6 +27,9 @@ from bloonsim.constants import DT
 from bloonsim.unknowns import UnknownsConfig
 
 REPO = Path(__file__).resolve().parents[2]
+#: Root of the ``bloonsim`` package actually imported (source scans must look at the code under test, which is
+#: not necessarily the one next to this file when the suite is overlaid on another checkout).
+PKG = Path(__import__("bloonsim").__file__).resolve().parent
 
 # ---------------------------------------------------------------------------------------------------------------
 # ES "Dynamic confirmation plan" (docs/simulator/engine_semantics.md, last table) and other open checks
@@ -95,10 +98,7 @@ def _rules_fields() -> set[str]:
 #: Behaviours that ES/research leave open but that have NO UnknownsConfig knob or PROVISIONAL constant yet. A
 #: pending test that depends on one names it as ``gap:<key>``; docs/simulator/CONFORMANCE.md lists them as gaps.
 KNOWN_GAPS: dict[str, str] = {
-    "incremental_crosspath_reapply": "ES §6.1 incremental upgrades vs wiki/rebuild numbers (BananaFarm 2/3 = 63 "
-                                     "deposits only when path 1 is bought after Monkey Bank); no knob",
     "first_boost_tick": "ES UNKNOWN 12 (first boost tick 900 vs float32 901): neither knob nor PROVISIONAL",
-    "bloon_boost_child_copy": "ES UNKNOWN 14 (Bloon Boost status on children, GetCopy full duration): no knob",
     "profile_0x240_timer": "ES UNKNOWN 10 (CGameProfile+0x240 timer meaning): no knob",
     "timed_modifier_first_tick": "whether a timed tower modifier created by a power counts its activation tick "
                                  "(Tower Boost active for 720 vs 721 TOWERS phases): sim convention, no knob",
@@ -107,10 +107,28 @@ KNOWN_GAPS: dict[str, str] = {
 }
 
 
+#: Knobs that later workstreams add (WS1 upgrade resolution, WS4 powers). On a checkout where they have not landed
+#: yet, a pending test naming one is skipped instead of failing to import; ``test_registries`` checks that no
+#: other knob name is missing.
+LANDING_KNOBS: dict[str, str] = {
+    "upgrade_swap_replay": "WS1 upgrade resolution (docs/simulator/upgrade_diff_report.md)",
+    "rmuc_counters": "WS1 upgrade resolution",
+    "adjust_absent_field": "WS1 upgrade resolution",
+    "adjust_non_numeric": "WS1 upgrade resolution",
+    "bloon_boost_child_copy": "WS4 powers (ES UNKNOWN 14)",
+    "bank_deposits_capped": "WS4 bank",
+}
+#: Knob names a pending test used that this checkout's UnknownsConfig lacks.
+MISSING_KNOBS: set[str] = set()
+
+
 def validate_pending_name(name: str) -> None:
     """``knob:<UnknownsConfig field>``, ``const:<constants attr>``, ``rule:<RulesInfo field>``, ``gap:<KNOWN_GAPS>``."""
     kind, _, ident = name.partition(":")
     if kind == "knob":
+        if ident not in _UNKNOWN_FIELDS and ident in LANDING_KNOBS:
+            MISSING_KNOBS.add(ident)
+            return
         assert ident in _UNKNOWN_FIELDS, f"no UnknownsConfig knob {ident!r}"
     elif kind == "const":
         assert hasattr(constants, ident), f"no constant {ident!r}"
@@ -129,8 +147,11 @@ def pending(check: str, *names: str, reason: str = "") -> Callable[[Callable[...
     for n in names:
         validate_pending_name(n)
     label = f"pending {check} [{', '.join(names)}]" + (f": {reason}" if reason else "")
+    absent = [n for n in names if n.startswith("knob:") and n[5:] not in _UNKNOWN_FIELDS]
 
     def deco(fn: Callable[..., Any]) -> Callable[..., Any]:
+        if absent:
+            fn = pytest.mark.skip(reason=f"{', '.join(absent)} not in UnknownsConfig yet ({label})")(fn)
         fn = pytest.mark.xfail(strict=True, raises=AssertionError, reason=label)(fn)
         fn = pytest.mark.pending(fn)
         fn = pytest.mark.conformance(fn)
@@ -289,7 +310,22 @@ def submit_and_step(match: Any, player: int, action: Any) -> Any:
     match.step()
     rs = [r for r in match.state.action_results if r.tick == tick and r.player == player and r.action == action]
     assert rs, "no ActionResult recorded for the submitted action"
-    return rs[-1]
+    r = rs[-1]
+    reason = getattr(getattr(r, "reason", None), "name", "")
+    if not r.accepted and reason == "UNSUPPORTED":  # the owning workstream has not landed this action yet
+        raise NotImplementedError(f"{type(action).__name__}: {getattr(r, 'info', {})}")
+    return r
+
+
+def make_status(name: str, **kw: Any) -> Any:
+    """A ``StatusInstance`` for status ``name``. Without ``remaining`` it has no timer (``permanent``, [WS4]);
+    on a pre-WS4 checkout ``remaining=-1`` meant the same."""
+    from bloonsim.engine.status import StatusInstance
+
+    if "remaining" not in kw and "permanent" in {f.name for f in dataclasses.fields(StatusInstance)}:
+        kw["permanent"] = True
+    kw.setdefault("layers_left", -1)
+    return StatusInstance(bit=constants.STATUS_FLAGS[name], remaining=kw.pop("remaining", -1.0), **kw)
 
 
 def find_tasks(tasks: Iterable[Any], type_name: str) -> list[Any]:

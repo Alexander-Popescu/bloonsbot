@@ -33,9 +33,9 @@ def _one_bloon(gd, type_name, distance, *, round=20, route=0, unknowns=None, **k
 
 
 def _status(name, **kw):
-    from bloonsim.engine.status import StatusInstance
+    from ._support import make_status
 
-    return StatusInstance(bit=STATUS_FLAGS[name], remaining=kw.pop("remaining", -1.0), layers_left=-1, **kw)
+    return make_status(name, **kw)
 
 
 def _new_children(side, before: set[int]):
@@ -266,7 +266,8 @@ def _regrow_ticks(gd, status: str | None, max_ticks: int = 900) -> int | None:
     for _ in range(max_ticks):
         t = m.tick
         run(m, 1)
-        yellows = [i for i in bloon_ids(side) if i not in before and bloon_type(gd, side, row_of(side, i)) == "Yellow"]
+        yellows = [i for i in bloon_ids(side) if i not in before and bloon_type(gd, side, row_of(side, i)) == "Yellow"
+                   and int(side.bloons.spawn_round[row_of(side, i)]) == 20]
         if yellows:
             return t - pop_tick
         if not bloon_ids(side):
@@ -298,4 +299,6 @@ def test_regrow_paused_while_frozen(gd):
 def test_regrow_never_above_spawned_type(gd):
     m, side, bid = _one_bloon(gd, "Green", 5.0, regrow=True)
     run(m, 400)
-    assert {bloon_type(gd, side, row_of(side, i)) for i in bloon_ids(side)} <= {"Green"}
+    # the scenario's next round (21) starts after its timer; its bloons are not part of this check
+    mine = [i for i in bloon_ids(side) if int(side.bloons.spawn_round[row_of(side, i)]) == 20]
+    assert {bloon_type(gd, side, row_of(side, i)) for i in mine} == {"Green"}

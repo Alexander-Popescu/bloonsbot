@@ -45,41 +45,51 @@ def test_round1_starts_on_tick_360(gd):
     assert _start_ticks(m, 1, 400) == {1: 360}
 
 
-def test_idle_round2_start(gd):
-    """Each field completes r1 on the tick its last natural red leaks (T). The guest's message reaches the host
-    on T+1 and its 4.0 s timer starts there; the host's own +4.5 s timer races it (ES §2.4)."""
+def test_idle_round2_start_is_the_failsafe(gd):
+    """Idle vs idle on Park: the last red of r1 spawns 11.68 s in and needs ~14.2 s to leak, so neither field
+    completes before the fail-safe (window 11.675 + 10 + 1 = 22.675 s -> 1361 ticks; ES §2.4, UNKNOWN 9)."""
     m = new_match(gd)
-    leaks: dict[int, list[int]] = {0: [], 1: []}
-    starts = {}
+    starts = _start_ticks(m, 2, 4000)
+    window = gd.rounds[1].spawn_window(gd.rules)
+    assert starts == {1: 360, 2: 360 + O.ticks_until(window + 10 + 1)}
+    assert O.ticks_until(window + 10 + 1) == 1361
+    assert _completion_ticks(m) == {}  # bloons of r1 are still on both tracks
+    assert all(any(bool(s.bloons.natural[row_of(s, i)]) for i in bloon_ids(s)) for s in m.state.sides)
 
-    for _ in range(4000):
-        lives = [p.lives for p in m.state.players]
-        cur = m.state.round.current
+
+def _clear_both_until_round(m, target: int, max_ticks: int = 4000) -> None:
+    from bloonsim.engine.bloons import remove_bloon
+
+    for _ in range(max_ticks):
+        for side in m.state.sides:
+            for i in list(bloon_ids(side)):
+                remove_bloon(side, row_of(side, i), counts_as_popped=True)
         m.step()
-        for i in (0, 1):
-            if m.state.players[i].lives < lives[i]:
-                leaks[i].append(m.tick)
-        if m.state.round.current != cur:
-            starts[m.state.round.current] = m.tick
-        if 2 in starts:
-            break
+        if m.state.round.current >= target:
+            return
+
+
+def test_both_cleared_round2_start(gd):
+    """Both fields complete r1 on the tick their last natural red spawns and is cleared (T). The guest's message
+    reaches the host one tick later and starts its 4.0 s timer; the host's own +4.5 s timer races it (ES §2.4)."""
+    m = new_match(gd)
+    _clear_both_until_round(m, 2)
+    start2 = m.tick
     comp = _completion_ticks(m)
     host, guest = comp[(0, 1)], comp[(1, 1)]
-    assert host == leaks[0][-1] and guest == leaks[1][-1]
-    expected = min(host + O.ticks_until(4.5), guest + 1 + O.ticks_until(4.0) - 1)
+    expected = min(host + O.ticks_until(4.5), guest + O.ticks_until(4.0))
     if guest < host:
         expected = min(expected, host + O.ticks_until(2.0))
-    assert abs(starts[2] - expected) <= 1, (host, guest, starts[2], expected)
+    assert abs(start2 - expected) <= 1, (host, guest, start2, expected)
 
 
 @pending("ES#7", "knob:host_slot", reason="which round timer wins and on which exact tick")
-def test_idle_round2_start_exact(gd):
+def test_both_cleared_round2_start_exact(gd):
     m = new_match(gd)
-    starts = _start_ticks(m, 2, 4000)
-    comp = _completion_ticks(m)
-    T = comp[(1, 1)]
-    assert starts[2] == T + O.ticks_until(4.0)
-    assert_confirmed("ES#7", starts[2] - T)
+    _clear_both_until_round(m, 2)
+    T = _completion_ticks(m)[(1, 1)]
+    assert m.tick == T + O.ticks_until(4.0)
+    assert_confirmed("ES#7", m.tick - T)
 
 
 def test_host_only_clear_starts_after_4_5(gd):
@@ -126,26 +136,28 @@ def test_sent_bloons_never_hold_a_round_open(gd):
 
     from ._support import step_ctx
 
+    from bloonsim.engine.bloons import remove_bloon
+
     m = new_match(gd)
-    _start_ticks(m, 1, 400)
-    run(m, 600)
+    _start_ticks(m, 1, 400)  # MOABSpaced1's MOAB spawns ~10 s after this, before r1's last red (11.7 s)
     side = m.state.sides[0]
     assert enqueue_sent_wave(side, gd, step_ctx(m, 0), "MOABSpaced1", camo=False, regrow=False, sender=1)
-    last_leak = None
-    for _ in range(2000):
-        lives = m.state.players[0].lives
+    for _ in range(2000):  # clear the natural bloons only; the sent MOAB keeps walking
+        for i in list(bloon_ids(side)):
+            if bool(side.bloons.natural[row_of(side, i)]):
+                remove_bloon(side, row_of(side, i), counts_as_popped=True)
         m.step()
-        if m.state.players[0].lives < lives:
-            last_leak = m.tick
         if (0, 1) in _completion_ticks(m):
             break
-    assert _completion_ticks(m)[(0, 1)] == last_leak
+    assert (0, 1) in _completion_ticks(m) and m.state.round.current == 1
     assert any(bool(side.bloons.sent[row_of(side, i)]) for i in bloon_ids(side))  # the MOAB is still on track
 
 
 def test_idle_lives_after_round_1(gd):
+    """20 reds of r1 leak (RBE 20, rounds.md): 150 -> 130 once they are all through, before r2's first leak."""
     m = new_match(gd)
-    _start_ticks(m, 2, 4000)
+    run(m, 2500)
+    assert m.state.round.current == 2
     assert [p.lives for p in m.state.players] == [130, 130]
 
 
@@ -207,7 +219,7 @@ def test_freeplay_round_matches_reference_generator(gd, r, seed):
     assert [(w.bloon, w.count) for w in rnd.waves] == [(k, c) for k, c, _ in ref]
     raw_start = 0.0
     for w, (_k, c, interval) in zip(rnd.waves, ref):
-        assert w.start_raw == pytest.approx(raw_start, abs=1e-4)
+        assert w.start_time_raw == pytest.approx(raw_start, abs=1e-4)
         raw_start += c * interval
         assert not w.is_camo and not w.is_regen
 

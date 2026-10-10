@@ -16,11 +16,9 @@ from bloonsim.f32 import f32
 from bloonsim.unknowns import UnknownsConfig
 
 from . import _oracle
-from ._support import DYNAMIC_CHECKS, KNOWN_GAPS, REPO
+from ._support import DYNAMIC_CHECKS, KNOWN_GAPS, LANDING_KNOBS, MISSING_KNOBS, PKG
 
 pytestmark = pytest.mark.conformance
-
-PKG = REPO / "bloonsim"
 
 #: PROVISIONAL as of wave 1. The registry may only shrink (lldb results remove entries; nothing new is added
 #: without an ES reference). If an entry is legitimately added, add it here in the same PR with its ES citation.
@@ -41,8 +39,15 @@ ES_UNKNOWNS = {
     11: "knob:track_power_limited_amount_cap knob:track_power_uses_placement_radius knob:track_power_seed",
     12: "gap:first_boost_tick",
     13: "knob:host_slot const:SLOT_ORDER",
-    14: "gap:bloon_boost_child_copy",
+    14: "knob:bloon_boost_child_copy",
 }
+
+
+def test_missing_knobs_are_only_landing_ones():
+    """Pending tests may name a knob a later workstream adds (then they skip); any other unknown name is a typo."""
+    assert MISSING_KNOBS <= set(LANDING_KNOBS)
+    if MISSING_KNOBS:
+        pytest.skip(f"knobs not landed on this checkout: {sorted(MISSING_KNOBS)}")
 
 
 def test_provisional_only_shrinks():
@@ -57,7 +62,7 @@ def test_es_unknowns_all_have_a_home():
         for h in homes.split():
             kind, _, ident = h.partition(":")
             if kind == "knob":
-                assert ident in knobs, (item, h)
+                assert ident in knobs or ident in LANDING_KNOBS, (item, h)
             elif kind == "const":
                 assert hasattr(constants, ident), (item, h)
             else:
@@ -69,9 +74,7 @@ def test_known_gaps_are_still_gaps(gap):
     """When a knob/PROVISIONAL constant is added for a gap, move it out of KNOWN_GAPS (and ES_UNKNOWNS)."""
     knobs = {f.name for f in dataclasses.fields(UnknownsConfig)}
     candidates = {"profile_0x240_timer": ("profile_timer", "global_power_lock"),
-                  "first_boost_tick": ("first_boost_tick", "power_initial_tick"),
-                  "bloon_boost_child_copy": ("bloon_boost_children", "bloon_boost_child", "spawn_status_on_children"),
-                  "incremental_crosspath_reapply": ("crosspath_reapply", "upgrade_model")}.get(gap, ())
+                  "first_boost_tick": ("first_boost_tick", "power_initial_tick", "power_first_tick")}.get(gap, ())
     assert not any(c in k for k in knobs for c in candidates), f"{gap} now has a knob; update KNOWN_GAPS"
 
 
@@ -284,11 +287,27 @@ def test_no_nondeterministic_imports():
     assert bad == []
 
 
+def _calls_name(node: ast.AST, names: tuple[str, ...]) -> bool:
+    return any((isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in names)
+               or (isinstance(n, ast.Name) and n.id in names and isinstance(n.ctx, ast.Load))
+               for n in ast.walk(node))
+
+
 def test_no_builtin_hash_or_id_ordering():
+    """``hash()`` (salted per process for str) is banned outright. ``id()`` is allowed as an identity-cache key
+    but never as an ordering: not inside a ``sorted``/``.sort``/``min``/``max`` key or argument."""
     bad = []
     for p in _py_files():
         tree = ast.parse(p.read_text())
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("hash", "id"):
-                bad.append(f"{p.relative_to(PKG)}:{node.lineno}: {node.func.id}()")
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name) and node.func.id == "hash":
+                bad.append(f"{p.relative_to(PKG)}:{node.lineno}: hash()")
+            fname = node.func.id if isinstance(node.func, ast.Name) else (
+                node.func.attr if isinstance(node.func, ast.Attribute) else "")
+            if fname in ("sorted", "sort", "min", "max", "heappush", "insort"):
+                parts = list(node.args) + [k.value for k in node.keywords]
+                if any(_calls_name(a, ("id", "hash")) for a in parts):
+                    bad.append(f"{p.relative_to(PKG)}:{node.lineno}: {fname}() ordered by id/hash")
     assert bad == []

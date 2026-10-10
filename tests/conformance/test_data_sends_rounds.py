@@ -153,7 +153,7 @@ def _flags(w) -> str:
 
 @pytest.mark.parametrize("r", range(1, 44))
 def test_round_waves_match_research(gd, r):
-    ours = sorted((w.bloon, _flags(w), w.count, round(w.start_raw, 4), round(w.duration_raw, 4))
+    ours = sorted((w.bloon, _flags(w), w.count, round(w.start_time_raw, 4), round(w.duration_raw, 4))
                   for w in gd.rounds[r].waves)
     theirs = sorted((b, f, c, round(s, 4), round(d, 4)) for (rr, b, f, c, s, d, _last) in WAVES if rr == r)
     assert ours == theirs

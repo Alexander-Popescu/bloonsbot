@@ -45,9 +45,9 @@ def _tower_with_target(gd, tower="DartMonkey", seq=(), target="ZOMG", target_off
 
 
 def _status(name, **kw):
-    from bloonsim.engine.status import StatusInstance
+    from ._support import make_status
 
-    return StatusInstance(bit=STATUS_FLAGS[name], remaining=kw.pop("remaining", -1.0), layers_left=-1, **kw)
+    return make_status(name, **kw)
 
 
 # ---------------------------------------------------------------------------------------------------------------

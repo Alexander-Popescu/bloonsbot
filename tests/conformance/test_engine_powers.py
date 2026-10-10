@@ -315,13 +315,13 @@ def test_rhs_25_reds_20_pop_5_pass(gd):
 
 
 def test_rhs_continual_ceramic_consumes_pierce_every_tick(gd):
-    from bloonsim.engine.status import StatusInstance
     from bloonsim.match.scenario import BloonSpec
+
+    from ._support import make_status
 
     m, side, pile, d = _rhs_scenario(gd, lambda d: [BloonSpec("Ceramic", 0, d, health=1e6)])
     bid = bloon_ids(side)[0]
-    side.bloons.statuses[bid] = {STATUS_FLAGS["Stun"]: StatusInstance(bit=STATUS_FLAGS["Stun"], remaining=-1.0,
-                                                                      layers_left=-1)}
+    side.bloons.statuses[bid] = {STATUS_FLAGS["Stun"]: make_status("Stun")}
     seen = [pile.pierce_left]
     for _ in range(8):
         m.step()
