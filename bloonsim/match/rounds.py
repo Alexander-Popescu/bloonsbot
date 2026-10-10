@@ -42,8 +42,8 @@ WS2 notes:
   (:func:`handle_host_start_round`).
 * Hooks owned by other workstreams that are still ``NotImplemented`` are reported (``UNIMPLEMENTED``) instead of
   aborting the round flow; ``reseed_all_towers`` is skipped when no field has towers (it is a no-op then).
-* WS5's ``match.network.deliver_messages`` must call :func:`handle_round_complete` for ``round_complete`` and
-  :func:`handle_host_start_round` for ``host_start_round``.
+* :func:`handle_round_complete` / :func:`handle_host_start_round` are registered at import time with
+  ``match.network.register_handler`` (WS5's delivery registry) for ``round_complete`` / ``host_start_round``.
 """
 
 from __future__ import annotations
@@ -104,7 +104,7 @@ def _run_hooks(ms: "MatchState", gd: "GameData", ctx: "StepContext", slot: int, 
             try:
                 fn(ms, gd, ctx)
             except NotImplementedError:
-                ctx.report_unimplemented(f"hook:{dotted}")
+                ctx.report_unimplemented(f"phase:hook:{dotted}")
     finally:
         ctx.slot = prev
 
@@ -244,3 +244,18 @@ def handle_host_start_round(ms: "MatchState", gd: "GameData", ctx: "StepContext"
     """[WS2] Delivery of ``host_start_round`` at the guest. No effect in the sim: both fields start on the host's
     timer (synced clocks; ES §2.4 ``max(0.0001, hostTime - myGameTime)``)."""
     return None
+
+
+def _register_network_handlers() -> None:
+    """Register the round messages with WS5's delivery registry (``match.network.register_handler``). Before WS5 is
+    merged the registry does not exist and the caller dispatches to the handlers above itself."""
+    from bloonsim.match import network
+
+    reg = getattr(network, "register_handler", None)
+    if reg is None:
+        return
+    reg("round_complete", replace=True)(handle_round_complete)
+    reg("host_start_round", replace=True)(handle_host_start_round)
+
+
+_register_network_handlers()

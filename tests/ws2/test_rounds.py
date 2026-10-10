@@ -148,6 +148,15 @@ def test_both_complete_host_last_schedules_2_s(harness):
     assert reasons["host_complete"] == 4.5 and reasons["both_host_last"] == 2.0
 
 
+def test_round_messages_registered_with_network():
+    from bloonsim.match import network
+
+    if not hasattr(network, "HANDLERS"):
+        pytest.skip("WS5 network registry not merged in this branch")
+    assert network.HANDLERS["round_complete"] is rounds.handle_round_complete
+    assert network.HANDLERS["host_start_round"] is rounds.handle_host_start_round
+
+
 def test_stale_guest_message_is_ignored(harness):
     from bloonsim.match.state import NetMessage
 

@@ -72,6 +72,8 @@ class WaveRuntime:
     #: sent waves: the bloonset name and attacker, for events/observations
     bloonset: str = ""
     sender: int | None = None
+    #: [WS2] tick in which a sent wave entered the receiver's queue (-1 for natural waves); read by observations
+    queued_tick: int = -1
 
     @property
     def finished(self) -> bool:
@@ -155,17 +157,16 @@ def sent_wave_runtime(gd: "GameData", bloonset: str, *, camo: bool, regrow: bool
 def enqueue_sent_wave(side: "SideState", gd: "GameData", ctx: "StepContext", bloonset: str, *, camo: bool,
                       regrow: bool, sender: int) -> bool:
     """``SendBloonWave`` on the receiving field (called when the network message arrives). Copies the field's
-    alive PlayerSent spawn modifiers as WaveModifiers. Returns False if the queue is full."""
-    from bloonsim.match.events import Event, EventKind
+    alive PlayerSent spawn modifiers as WaveModifiers. Returns False if the queue is full.
 
+    The SEND_QUEUED event is emitted by the caller (WS5's ``sent_wave`` network handler, with ``accepted``)."""
     if is_send_queue_full(side):
         return False
     w = sent_wave_runtime(gd, bloonset, camo=camo, regrow=regrow, sender=sender, modifiers=side.spawn_modifiers)
+    w.queued_tick = ctx.tick
     sp = side.spawner
     was_empty = not sp.send_queue
     sp.send_queue.append(w)
-    ctx.emit(Event(kind=EventKind.SEND_QUEUED, tick=ctx.tick, player=sender, side=side.index,
-                   data={"bloonset": bloonset, "camo": camo, "regrow": regrow, "queue_len": len(sp.send_queue)}))
     if was_empty:
         sp.head_starts_next_tick = True
         _emit_started(side, ctx, w)
@@ -210,6 +211,31 @@ def tick_wave(side: "SideState", gd: "GameData", ctx: "StepContext", w: WaveRunt
         w.remaining_count -= 1
         return add_bloon(side, gd, ctx, w.bloon, sent=w.sent, camo=w.camo, regrow=w.regrow)
     return None
+
+
+def fast_forward_natural_waves(side: "SideState", gd: "GameData", ctx: "StepContext", seconds: float) -> int:
+    """[WS2] Advance this field's natural waves by ``seconds`` of ROUND_SPAWNING ticks without creating the bloons
+    (for ``match.scenario`` ``time_into_round``: the scenario lists the bloons already on the track itself).
+
+    Runs the exact float32 ``CBloonWave`` recurrence for ``round(seconds / dt)`` ticks; every spawn it skips
+    decrements the wave count and advances the spawn-pattern rotation, as a real spawn would. Skipped bloons never
+    join the natural list. Returns the number of bloons skipped."""
+    from bloonsim.engine.bloons import _advance_pattern
+
+    n_ticks = max(0, int(round(float(seconds) / float(ctx.dt))))
+    dt = ctx.dt
+    skipped = 0
+    for _ in range(n_ticks):
+        for w in side.spawner.natural_waves:
+            if w.finished:
+                continue
+            w.timer = f32(w.timer + dt)
+            if w.timer >= w.interval:
+                w.timer = f32(w.timer - w.interval)
+                w.remaining_count -= 1
+                skipped += 1
+                _advance_pattern(side, gd)
+    return skipped
 
 
 def process_spawning(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:

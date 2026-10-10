@@ -125,6 +125,30 @@ def test_next_wave_becomes_head_after_last_spawn(harness):
     assert len(started) == 2
 
 
+def test_queued_tick_recorded(harness):
+    h = harness("park")
+    h.step(7)
+    side = h.ms.sides[0]
+    assert spawning.enqueue_sent_wave(side, h.gd, h.ctx(), "RedGroup1", camo=False, regrow=False, sender=1)
+    assert side.spawner.send_queue[0].queued_tick == 7
+
+
+def test_fast_forward_natural_waves_matches_real_spawning(harness):
+    """Skipping k ticks leaves the waves exactly where k real ticks of spawning would (minus the bloons)."""
+    a, b = harness("shapes"), harness("shapes")
+    for h in (a, b):
+        h.ms.round.current = 13
+        rounds.start_round(h.ms, h.gd, h.ctx(), 14)
+    skipped = spawning.fast_forward_natural_waves(a.ms.sides[0], a.gd, a.ctx(0), 5.0)
+    for _ in range(300):
+        spawning.process_spawning(b.ms, b.gd, b.ctx(0))
+    wa, wb = a.ms.sides[0].spawner.natural_waves, b.ms.sides[0].spawner.natural_waves
+    assert [(w.remaining_count, w.timer) for w in wa] == [(w.remaining_count, w.timer) for w in wb]
+    assert skipped == b.ms.sides[0].bloons.n > 0
+    assert a.ms.sides[0].bloons.n == 0 and a.ms.sides[0].round.natural_alive == 0
+    assert a.ms.sides[0].round.pattern_pos == b.ms.sides[0].round.pattern_pos
+
+
 def test_queue_holds_five_and_sixth_fails(harness):
     h = harness("park")
     side = h.ms.sides[0]
