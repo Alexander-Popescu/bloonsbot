@@ -1,0 +1,781 @@
+# Engine runtime semantics: Bloons TD Battles 1 (Steam/macOS 6.24)
+
+This document covers what the simulator must reproduce that is **not** in the JSON data: the runtime behaviour of the engine. Everything here comes from static analysis of
+`BTDB-Steam.app/Contents/MacOS/BTDB-Steam` (x86_64, unsigned, C++ symbols), using `nm`/`otool`/`objdump` read-only. The game was not run.
+Scope: **Assault mode, Boosts Only arena**. Data-side facts (stats, rules, rounds, maps) are in `research/`. This file only adds or corrects engine behaviour.
+
+Conventions:
+- Addresses are unslid file VAs, with function names from the symbol table.
+- `X+0xNN` is a field offset inside an object.
+- Each claim is tagged:
+  - **CONFIRMED**: read in the disassembly.
+  - **INFERRED**: deduced, with the reasoning given.
+  - **UNKNOWN**: not determined.
+- The helper scripts and raw dumps are in the session scratchpad (`eng/dis.py`, `eng/gd.py`, `eng/vt.py`, `eng/out/*.txt`). They are not part of the repo.
+
+## Summary for the simulator (read this first)
+
+| Topic | Rule | Tag |
+|---|---|---|
+| Timestep | Fixed **dt = 1/60 s (0.016666668f)**. Up to 6 ticks per rendered frame; excess time is dropped. No fast-forward in multiplayer. | CONFIRMED |
+| Network | **No lockstep.** Each client runs its own field authoritatively and a mirror of the opponent's. Commands (builds, sends, powers…) are applied when they arrive, with no tick stamp. Cash, income and lives of the mirror are overwritten from network messages. | CONFIRMED |
+| Tick order per player | bloons (leak → move → pop) → projectiles/tasks → towers (target, then cooldown/fire) → round spawning → aircraft → clean-up → power timers → round-end check; then that player's income timer. Slot 0 runs fully before slot 1. | CONFIRMED |
+| Pops | Damage only marks a bloon popped. The pop (and its children) resolves at the start of the **next** tick, after the bloon moved once more. | CONFIRMED |
+| Children | `n` children spaced `s = min(half sprite width, 20)` along the path, centred on the parent: `d − floor(n/2)·s + i·s`. They inherit the parent's hit memory, so a pierce-once projectile never hits a descendant of a bloon it already hit. | CONFIRMED (spacing values per type UNKNOWN) |
+| Overkill | Discarded unless MultiLayerDamage (every child takes the full overflow) or RBEDamage (overflow pool spent across the children). | CONFIRMED |
+| Weapon timing | State machine: wind-up (FireDelay) → fire → cooldown (Cooldown) → retry. The timer resets to 0 on every transition, so overshoot is lost. Interval in ticks = `max(1,⌈CD'/dt⌉) + max(1,⌈FD'/dt⌉)`, from a float accumulator. No banked shot while idle. | CONFIRMED |
+| Targeting | Re-targets every tick. Range test `d² ≤ (range + HitAddon)²` against the bloon centre (HitAddon: MOAB 45, BFB/ZOMG 65, else 0). First = least remaining path distance (ties → higher RBE). Strong = highest **file** RBE (ties → closer to exit). | CONFIRMED |
+| Collision | Circle–circle `d² ≤ (rProj + rBloon)²`, else a swept segment (previous position → current) against the bloon circle. Collision is tested **before** the projectile moves each tick. Every hit costs 1 pierce, even if immune. | CONFIRMED |
+| Statuses | One per type per bloon, no stacking. Different types multiply speed. ZOMG never below 50 % speed. Freeze adds Piercing immunity. | CONFIRMED |
+| Regrow | +1 layer every 3.0 s (half rate when glued; paused while frozen), never above the spawned type, regrown bloon at full health. | CONFIRMED |
+| Round flow | A round "completes" for a player when its natural waves finished spawning **and** every natural (non-child) bloon is gone (`PauseBetweenRounds` true). The host starts the next round at the earliest of: host-complete + 4.5 s, guest-complete + 4.0 s, both-complete + 2.0 s (when the host finishes last), or the fail-safe start + spawnWindow + 10 + roundIndex s. Round 1 starts `InitialRoundDelay` = 6 s after game start. | CONFIRMED (corrects `research/economy_and_rules.md` §6) |
+| Sends | FIFO, at most 5 queued; one wave at a time; bloon k spawns at (k+1)·Interval after the wave becomes head; no spawn-time multipliers. They reach the receiver's authoritative game one network latency after purchase. | CONFIRMED |
+| Powers (Boosts Only) | Cooldown = raw `MaxCooldown` (30 s); `PowerCooldownMultiplier` is never read. Boosts start half charged (usable at 15 s). No global cooldown, no energy cost, 3 uses each. Tower Boost: CD and FireDelay ×0.55556 for 12 s on towers that exist at cast, effective on running cooldowns at once. Bloon Boost: ×1.2 speed status on sent bloons that *spawn* in the 12 s window, lasting only the window time left. Red Hot Spikes: 20 Continual-collision pierce, never expire. | CONFIRMED |
+| RNG | Per-tower MINSTD (`x·48271 mod 2³¹−1`). Every tower is reseeded at every round start from a fixed sequence (Lehmer 16807 from 1, in tower-list order). New towers are seeded from `clock()` until then. Freeplay rounds use a host-sent seed shared by both players. | CONFIRMED |
+| Precision | float32 for positions, distances, health, all timers. float64 for cash, income, match clock. Integer pierce and damage (truncated after each modifier). | CONFIRMED |
+
+---
+
+## 0. Enumerations used throughout (CONFIRMED)
+
+All of these are bit flags `1 << index`, with the index taken from static string tables.
+
+| Enum | Values | Source |
+|---|---|---|
+| Bloon type (`SBloonInfo+0x30`) | TestBloon 0x1, Red 0x2, Blue 0x4, Green 0x8, Yellow 0x10, Pink 0x20, Black 0x40, White 0x80, Lead 0x100, Zebra 0x200, Rainbow 0x400, Ceramic 0x800, MOAB 0x1000, BFB 0x2000, ZOMG 0x4000 | `CBloonFactory::CBloonFactory` @0x100084cac (name list 0x100084d8b–0x100084ec4) |
+| Status effect | Ice 0x1, Glue 0x2, GlueOnTrack 0x4, Napalm 0x8, MoveToPath 0x10, TempestTornado 0x20, Stun 0x40, CrippleMOAB 0x80, ViralFrost 0x100, IceShards 0x200, Regen 0x400, Camo 0x800, MultiLayerDamage 0x1000, Permafrost 0x2000, Slow 0x4000, Sabotage 0x8000, SignalFlare 0x10000, AbsoluteZero 0x20000, AbsoluteZeroPermafrost 0x40000, Foam 0x80000, BloonSpeedBoost 0x100000, BloonSpeedBoostEffect 0x200000, Freeplay 0x400000, ShredBloon 0x800000, MoveOnCurve 0x1000000, DazeEffect 0x2000000, VacStatus 0x4000000, BloonChipperSuck 0x8000000, DamageOverTime 0x10000000, Misdirection 0x20000000, DiminishingReturns 0x40000000, RBEDamage 0x80000000, HoldBloon 1<<32, DamageMultiplier 1<<33, MOABSlow 1<<34, MOABSpeedBoostEffect 1<<35, MOABHealthBoostEffect 1<<36, StrongGlueTop 1<<37, StrongGlueBottom 1<<38 | `LoadCategory(1, …, 40)` @0x100085301; cross-checked against `CRegenStatusEffect::GetType` @0x1001eab96 (0x400) and `CFreeplayStatusEffect::GetType` @0x1001c779c (0x400000) |
+| Damage type (task+0x1d8; bloon immunity mask `CBloon+0x2a0`) | Piercing 0x1, Fire 0x2, Explosive 0x4, Plasma 0x8, Juggernaut 0x10, MOABMauler 0x20, Ice 0x40, IceViral 0x80, Foam 0x100; 0 = typeless (DoT ticks; bypasses every immunity) | weapon-factory static init 0x1000bea84–0x1000bede3; `CBloon::ApplyDamage` @0x100173696 |
+| Targeting mode | First 0x1, Last 0x2, Close 0x4, Strong 0x8, AnyInRange 0x10, Any 0x20, ManualActive 0x40, ManualPassive 0x80, Arc 0x100, None 0x200, Submerged 0x400 | `CTowerFactory::CTowerFactory` @0x100036a92–0x100036c68 |
+| Projectile CollisionType | Once 1, Continual 2, None 4 | `CBloonManager::HandleCollision(CBloon*,…)` 0x10010c8f5/0x10010ca1c |
+
+Bloon type info (`SBloonInfo`, parsed by `CBloonFactory::Create` @0x100082870): +0x34 RBE (int), +0x38 Radius (default `Scale × 13`), +0x3c HitAddon (default 0), +0x40 BaseSpeed, +0x44 SpeedMultiplier (default 1.0), +0x48 CanGoUnderground (default **true**), +0xb0 InitialHealth. This confirms the earlier inference in `research/bloons.md` that +0x40/+0x44 are BaseSpeed/SpeedMultiplier.
+
+---
+
+## 1. Main loop, timestep, game speed, network model
+
+### 1.1 Fixed timestep (CONFIRMED)
+
+`CGameScreen::Process(SGameTime const&)` @0x1004ce6fe is the per-frame entry point for a match. It runs a fixed-step accumulator loop:
+
+| Field | Meaning | Value |
+|---|---|---|
+| `CGameScreen+0x1120` (float) | step length | **1/60 s = 0.016666668f** (written once in `CGameScreen::CGameScreen` @0x1004bffd0 from the constant @0x100b21bd0 = {0.0166667, 0, 1, 1}; no other writer) |
+| `+0x1124` (float) | accumulator | 0 |
+| `+0x1128` (float) | simulation-speed multiplier | 1.0; written only by `CGameScreen::HandleEvent(CChangeSimulationSpeedEvent*)` @0x1004db02c, and only when `+0x1070 == -1` (spectator) |
+| `+0x112c` (float) | network "process multiplier" | 1.0; written by `CGameScreen::HandleGameNetTick` @0x1004dc335 (time sync, §1.4) and `SetProcessMultiplier` @0x1004ceb00 |
+
+Each frame (0x1004ce7da–0x1004ce90d):
+1. `acc += frameDt × speedMul × processMul` (float).
+2. `acc = min(acc, 6 × step)` (constant 6.0 @0x100b112d0). This allows **at most 6 ticks per frame**; frame time beyond 0.1 s is dropped, so a slow machine runs slower than real time.
+3. `while acc ≥ step`: copy the frame's `SGameTime` with `dt = step`, then:
+   1. `CGameScreen::UpdateRoundStartTimer(step)` @0x1004cc506 (round-start timers, §2.4);
+   2. for player slot 0, then slot 1: `CGame::Process(step)` @0x100213f60 on `CGameScreen+0x1040[i]`, then that slot's controller `+0x1060[i]`, vtable +0x18 = `FixedProcess(step)` (income, §2.3; slot verified in `CPlayerGameController`'s vtable);
+   3. `CGameScreen::ProcessSuddenDeath()`;
+   4. `acc −= step`.
+4. If the remainder is `< 0.001` (0x100b165c8), it is set to 0.
+
+Frame time comes from `CApp::StartFrame` @0x10074833e: `min(now − last, CApp+0x110)`. `CApp+0x110` is DBL_MAX (`CApp::CApp` @0x1007480dd), so the 6-tick clamp is the only cap.
+
+**Consequence:** every gameplay timer advances in exact steps of 0.016666668f. Weapon cooldowns, statuses, wave spawns, income and power timers all resolve on tick boundaries.
+
+### 1.2 Game speed / fast-forward (CONFIRMED code path; INFERRED purpose)
+
+- **No fast-forward in a live match.** The speed multiplier `+0x1128` changes only through `CChangeSimulationSpeedEvent`, and that handler does nothing unless the screen is in spectator mode (`+0x1070 == -1`). `CGameScreen::Process` uses the same `+0x1070 == -1` test to branch to `ProcessSpectating` @0x1004cb506. INFERRED: it is the replay/spectator speed control.
+- **Only multiplier active in a match:** `+0x112c`. It drops below 1 only when this client's clock runs ahead of the opponent's (§1.4).
+
+### 1.3 Two simulations per client, no lockstep (CONFIRMED)
+
+`CGameScreen::Init` @0x1004c41a2 creates one `CGame` per player slot (0x1004c4985–0x1004c4a4e):
+
+| Slot | `eSimulationType` | Role |
+|---|---|---|
+| Local player (`CGameScreen+0x1070`) | 0 | Authoritative simulation of your own field |
+| Other slot | 1 | Mirror of the opponent's field |
+| Spectator (`+0x1070 == -1`) | 1 for both | Two mirrors |
+
+The type is stored at `CGame+0xe10` and gates authority:
+- `CGame::ApplyPlayerDamage` @0x100216e76 returns at once for type 1 (0x100216e95), so leaks in the mirror cost no lives. Type 0 subtracts lives and sends network event 9 with the new total (0x1002170c8–0x100217111).
+- `CGame::Process` @0x100213f85: only type 0 sends periodic updates:
+  - collected-collectable ids every 0.2 s, as event 0x1f;
+  - cash and income every 0.5 s, as event 0x42, only when they changed.
+- `CGame::HandleEvent(CTowerUpgradedEvent)` @0x100218911: only type 0 advances the tower RNG on upgrade (§7).
+
+**What crosses the network.** Each player action is sent as one `SNetworkEventData`. The base class serialises only a 4-byte type (`SNetworkEventData::Serialise` @0x10005db94), with **no timestamp and no tick number**. The opponent slot's controller, `CNetworkGameController`, applies each event when it arrives:
+
+| Type | Struct | Handler | Effect on the mirror |
+|---|---|---|---|
+| 15 | `SOpponentBuiltATower` (type u64; four u32 fields incl. position; upgrade list ≤ 200; flags) | @0x10021c3dc | tower placed immediately, upgrades applied (`CTowerManager::UpgradeTower`) |
+| 16 / 17 | sold / upgraded | @0x10021c7e4 / @0x10021c83c | remove / `UpgradeTower` |
+| 23 / 65 | target mode / switch hand | @0x10021d0b8 / @0x10021d10c | `SetTargetMode` / `SwitchHand` |
+| 24, 26, 27, 28 | flight path, target position, movement position, patrol | @0x10021d16c… | aircraft and manual targets |
+| 29 / 30 | ability used / overclock | @0x10021d55e / @0x10021d9fa | `CWeapon::EnterCooldown` plus the effect |
+| 31 | collected collectables (ids) | @0x10021dad2 | `CCollectableTask::Collect` |
+| 32 / 33 / 49 | Tower Boost / Bloon Boost / Mega Boost activated | @0x10021ea44 / @0x10021eab2 / @0x10021eb1e | `PowerUseTracker::Use` on the mirror's tracker |
+| 51 | `SOpponentPlayedAPower` | @0x10021dd18 | `CPowerFactory::FirePowerTasks` + `PowerUseTracker::Use` |
+| 9 | lives | @0x10021d242 | sets the opponent's lives |
+| 13 / 14 | `SHostStartingARound` / `SOpponentRoundComplete` | `CGameScreen::HandleHostStartingARound` @0x1004dbd36 / `HandleRoundComplete` @0x1004dbe6e | round flow (§2.4) |
+| 0x3a | `SOpponentDeclaredEmptyRegions` | `CGame::HandleDeclaredEmptyRegions` @0x100218e9e | desync repair (below) |
+| 18 | `SOpponentSentBloonWave` (set id, wave id, …, camo, regen; `Deserialise` @0x10005ab02) | @0x10021dc1c → `CGameScreen::HandleSentBloonWave` @0x1004dcf4e | wave queued on the receiver (§8) |
+
+So each client simulates both fields, but applies the opponent's commands one network latency late, at the next tick boundary. The two copies of a field are therefore not bit-identical. The game corrects them in three ways:
+- **Cash and income.** The mirror's values are overwritten from the opponent's `CGameNetTickMessage` every 2.0 s:
+  - sender: `CPlayerGameController::Process` @0x100223032 → `NetworkTick` @0x100223066;
+  - receiver: `CGameScreen::HandleGameNetTick` → `SetMoney` / `SetIncome` @0x1004dc1d5;
+  - the message also carries game time (double), ping, process multiplier and round;
+  - between messages, the mirror runs its own income timer (`CNetworkGameController::FixedProcess` @0x10021c32a).
+- **Lives** come only from event 9.
+- **Empty-region sync.** It runs only once the player has at least `empty_region_sync_min_towers` towers (default 4, `CGame+0xeb4`). The thresholds are server JSON keys `empty_region_sync_enabled/interval/min_towers`, read in `CGame::CGame` @0x1002125c4–0x10021269b.
+  - Sender, type-0 game: for each path, sends a 64-bit mask of which of 64 path segments hold non-MOAB bloons (`CGame::ProcessGame` @0x100214509–0x1002146f6, via `CBloonManager::GetBloonsBetweenDistancesSecondsAgo` @0x10010919e).
+  - Receiver: every mirror bloon that sat in a segment declared empty, back-projected by `speed × message age`, is flagged removed (bloon `+0x2fc = +0x390 = 1`, 0x100218fd6–0x100218fe7).
+
+**For the training simulator:** simulate your own field exactly. It is deterministic given your own inputs plus the opponent's sends, which arrive one network latency late. There is no shared lockstep state to reproduce.
+
+### 1.4 Clock synchronisation (CONFIRMED)
+
+Player branch of `CGameScreen::HandleGameNetTick` @0x1004dc122 (0x1004dc223–0x1004dc2b2):
+- `ahead = myGameTime − (oppPing + myPing) − oppGameTime`, where game time is `CGameProfile+0x28` (double; `CGameProfile::Process` @0x10024aac5 adds dt once the match has started).
+- If `ahead > 0.05`: `processMul = max(0.1, 1 − 0.25 × min(ahead, 2)²)`. Otherwise `processMul = 1`.
+- The leading client slows down; the lagging client never speeds up. Only the number of ticks per real second changes, never dt, so simulation results do not depend on it.
+
+---
+
+## 2. Per-tick update order
+
+### 2.1 Inside one `CGame::Process` (CONFIRMED)
+
+`CGame::Process` @0x100213f60 → `CGame::ProcessGame` @0x10021414a → `CGameSystemPointers::Process` @0x1000c4718. The managers below are identified by `CGameSystemPointers` constructor argument order, and their `Process` vtable slot (+0x28) was checked for each:
+
+1. **`CBloonManager::Process`** @0x10010b8d8:
+   1. Spawn-modifier upkeep (Bloon Boost windows; §8.3).
+   2. `EmptyTrash` (frees bloons deleted last tick).
+   3. For each bloon **in vector order**:
+      1. **leak check** (`IsAtPathEnd` @0x100173a86 → `CBloonEscapedEvent`, lives = file RBE). This comes before the popped check, so a bloon that reached the end and was popped in the same tick still leaks.
+      2. `CBloon::Process(dt)`: statuses tick, speed is computed, the bloon **moves** (it moves even if it was marked popped last tick).
+      3. If marked popped: `PopBloon` / `RecursivePop` creates the children.
+      4. Else, if a regrow is due: `UpgradeBloon`.
+   4. Children and regrown bloons are appended to the **end** of the vector.
+   5. `RebuildGrid` @0x10010c1f0: rebuilds the 24×16 spatial grid used by targeting and collision.
+2. **`CWeaponTaskManager::Process`** @0x100170f20: every live task (projectiles, AoEs, timers, tower modifiers) in insertion order. Tasks created during this pass are queued and appended **after** it, so they first run next tick.
+3. **`CTowerManager::Process`** @0x10016de4c: towers in vector (placement) order. For each tower: recombine modifiers if dirty; for each weapon slot, run `FindTarget` (every tick), then the cooldown/fire state machine. `Fire` creates the tasks immediately; they first move next tick.
+4. **`CRoundManager::Process`** @0x100155f04: `CRound::Process`, then natural waves (`+0x48` list), then sent waves (`+0x60` list), each through `CBloonWave::Process` @0x10034ab98. New bloons are pushed to the back of the bloon vector. They do not move, and cannot be targeted, until the next tick.
+5. **`CAircraftManager`** (vtable slot = `CTowerManager::Process`): aircraft as towers, then `UpdateMotion`.
+6. `CWeaponTaskManager::CleanTargets` @0x1001715da.
+7. `CMap::Process` @0x100228250 (props only).
+8. `CGameProfile::Process` @0x10024aa5e: `PowerUseTracker::Update(dt)` for every power, advance the match clock (`+0x28`), and decrement a profile float timer at `+0x240`/`+0x248` (UNKNOWN meaning).
+9. Sparkle and particle upkeep (visual), the lose-lives grace timer (disabled: `LoseLivesGracePeriod` −1), empty-region sync (type 0 only).
+10. **Round-end check** (0x1002147de–0x1002148c4), §2.4.
+
+Then (`CGame::Process`, type 0 only): network flushes of collectables (0.2 s) and cash/income (0.5 s).
+
+### 2.2 Ordering consequences (CONFIRMED by call order)
+
+- Damage dealt in tick N (projectile or tower phase) becomes a pop at the start of tick N+1. The doomed bloon moves one more dt first, and can leak in N+1 if it reached the end.
+- Children appear in tick N+1's bloon phase and do **not** move in that tick, because they are appended after the loop. `RebuildGrid` runs at the end of the bloon phase, so projectiles can hit them in tick N+1.
+- A projectile fired in tick N first collides in tick N+1, at its spawn point (zero-length sweep), then moves.
+- Towers target positions after the bloons have moved in the current tick, but before the round manager spawns new bloons.
+- Events are dispatched synchronously (`CEventManager::SendEvent` @0x1007180b0 → `_SendEvent` at once), so leak, lives and round-end effects happen inside the raising call.
+
+### 2.3 Income (CONFIRMED)
+
+`CPlayerGameController::FixedProcess` @0x1002232f0 runs right after its own slot's `CGame::Process`, every tick from match start; it stops when the game is over (`+0xe15/+0xe16`):
+
+```
+timer(+0x10, float) += dt
+if timer >= GiveCashTimer (6.0):
+    timer -= 6.0                       # remainder carried over
+    AddMoney(CalculateIncome(), source 4)
+```
+
+It also unlocks card-battle hand cards (irrelevant here). The first payout comes when the float sum of 0.016666668f reaches 6.0f, at about the same time round 1 starts (§2.4). The mirror uses a double timer (`CNetworkGameController+0x268`) and is resynced every 2 s.
+
+### 2.4 Round transitions (CONFIRMED; corrects earlier research)
+
+**Round 1.** `CGameScreen::StartGame` @0x1004cbe60 adds a round timer of `float(CGameRules+0x24)` seconds for round 1.
+- `CGameRules+0x24` = `SGameRulesInfo+0x34` (copied in `CGameRules::CGameRules` @0x10029c42e), which is `InitialRoundDelay` (parsed into `+0x34` at `CGameRuleFactory::Create` 0x1000870f8). It is **6 s**.
+- Both clients set this timer locally.
+
+**Timers.** `CGameScreen::UpdateRoundStartTimer` @0x1004cc506 runs once per tick, before both games:
+- Each timer `{threshold, elapsed, round}` gets `elapsed += dt`.
+- When `elapsed ≥ threshold` and `round > currentRound`, it calls `CGameScreen::StartRound` @0x1004d2c58, which calls `CRoundManager::StartNextRound` on both players' round managers.
+- Timers for rounds that have already started are discarded. When several timers target the same round, the earliest one wins (`AddTimer` @0x1004d2ade).
+
+**When a round "completes" for one player** (`CGame::ProcessGame` 0x1002147de–0x1002148c4, raises `CRoundEndedEvent`). All of these must hold:
+- the round index is ≥ 0;
+- `CRoundManager::HasRoundFinishedSpawning()` is true (every natural wave has spawned all its bloons);
+- the round is active (`CRoundManager+0x40`);
+- the game is not over;
+- `PauseBetweenRounds` (`CGameRules+1` = `SGameRulesInfo+1`, true in `Default.mode`) is set, **so the intrusive list of natural bloons at `CBloonManager+0x30a8` must also be empty**.
+
+That list holds only bloons spawned through `CBloonManager::Add` with `sent = false`. Children and regrown replacements never join it, so the condition means: *every top-level natural bloon of the round has been popped at least once, or has leaked*. Sent bloons and children do not delay the round.
+
+**Scheduling.** The host is slot 0. The guest reports its own completion as event 14.
+
+| Trigger | Timer for round r+1 | Code |
+|---|---|---|
+| Round r starts (host only) | fail-safe: `CRound::GetDuration()` (`CRoundManager+0x3c`, the spawn window) + 10 + r seconds | `StartRound` 0x1004d2cba–0x1004d2d3d |
+| Host completes | +4.5 s (0x100b21230) | `HandleEvent(CRoundEndedEvent)` @0x1004d79b2 |
+| Host completes, guest already complete | +2.0 s (0x100b0f114) | @0x1004d7adb |
+| Guest's completion message arrives at the host | +4.0 s (0x100b14128) | `HandleRoundComplete` @0x1004dbed3 |
+| Guest completes after the host, and `CGameRules+2` is set | +1.0 s | @0x1004dc012. `SGameRulesInfo+2` defaults to false (`SGameRulesInfo::SGameRulesInfo` @0x10008a1d6), and the rule factory never writes it, so this path is effectively dead (INFERRED) |
+
+Each scheduled timer is also sent to the guest as `SHostStartingARound` (event 13). The message carries the start time in host game time (`now + delay`), the round number and the round seed. The guest converts it with `max(0.0001, hostTime − myGameTime)` (`HandleHostStartingARound` @0x1004dbe14).
+
+**Resulting rule:**
+
+    start(r+1) = min( hostDone + 4.5, guestDone + 4.0, [hostDone + 2.0 if guestDone < hostDone], start(r) + window(r) + 10 + r )
+
+This differs from `research/economy_and_rules.md` §6, which says the next round starts 4.5 s after spawning ends whether or not bloons are cleared.
+- In the **Boosts Only** arena, `PauseBetweenRounds` comes from `Default.mode` (true). Neither `Modes/BoostsOnly.mode` nor `Modes/FreePowerups.mode` overrides it. CONFIRMED in the data.
+- The explanation for the 2.0 s branch (both done, host last) is CONFIRMED.
+
+---
+
+## 3. Bloon movement
+
+### 3.1 Speed and integration (CONFIRMED)
+
+- Base speed: `CBloon::GetBloonSpeed` @0x1001729ea = `BaseSpeed × (SpeedMultiplier + CGameRules::GetBloonSpeedModifier(round))`.
+  - `round` is `CRoundManager+0x28`.
+  - In Assault this adds `max(1, 1 + (r − 31)·0.2) × SpeedModifier`. See `research/bloons.md` and `research/rounds.md`, which disagree on whether `SpeedModifier` is 0.05 (Medium.mode) or 0. That is a data question, not an engine one.
+- Status chain in `CBloon::Process` @0x100173012:
+  1. `s = GetBloonSpeed()`.
+  2. For each status in **ascending bit order** (a `std::map` at `CBloon+0x318`): `status->Process(dt)`, then `s = status->CalculateBloonSpeed(s)`. The base implementation returns `s`; `CModifySpeedStatusEffect` returns `s × scale` (@0x1001e1c7c). So different slows multiply.
+  3. Expired statuses are removed after contributing to this tick.
+  4. No movement this tick if a "stop" status is present (Ice), Stun (0x40) is present, or `+0x2fa/+0x2fb` is set.
+  5. **ZOMG floor:** `s = max(s, 0.5 × base)` (0x1001731ad–0x1001731be).
+- Integration: `CBloon::UpdateMotion(dt, s)` @0x1001731f0 does
+  `distance(+0x340, float) += max(1, (round − 85)/115 × 6.6) × s × dt`
+  (constants @0x100b14c7c, @0x100b0f12c, @0x100b14c80). This is explicit Euler with no sub-stepping. The extra factor is 1 up to round 102 and grows after that (≈2.0 at round 120). It is a hidden late-freeplay speed ramp.
+- Units: map units per second, the same space as tower ranges and the `.path` waypoints.
+
+### 3.2 Path following (CONFIRMED structure; INFERRED Euclidean lengths)
+
+- `CPath::Setup` @0x100240d32 builds per-node cumulative-distance arrays. Links flagged 0x4 add zero length (teleports).
+- `CPath::Move` @0x100240866 / @0x1002405fa places the bloon by **linear interpolation** between the two waypoints that bracket the distance (0x10024098a–0x100240a13).
+- Path length = the last cumulative value (`GetPathLength` @0x1002404e2). A bloon leaks when `distance ≥ length`.
+- Segment lengths are INFERRED to be Euclidean (built during graph loading, not traced). They match the lengths in `research/maps/*`.
+- **Spawning.** `CBloonManager::Add(b, sent, flag)` @0x100109612 uses the map's `BloonSendPath` for sends (`mgr+0x30e0`) and the natural path for natural bloons (`+0x30d8`). The bloon starts at distance 0, with no fractional-tick catch-up.
+- **Multi-spawn maps.**
+  - `CPatternedPathModifier::OnBloonSpawned` @0x100243f86 rotates the natural spawn node on every spawned bloon. `CPathManager::HandleEvent(CBloonSpawnedEvent)` @0x10024221e ignores the `sent` flag, so sends advance the rotation too.
+  - At round end the node resets to `pattern[(round+1) % n][0]` (`OnRoundEnd` @0x100243ff6).
+- **Tunnels.** `CBloon::IsUnderground` @0x100173460 is true for non-MOAB bloons on a link flagged underground. Underground bloons are skipped by collision and by targeting, except by weapons with `CanTargetUnderground`. `CanGoUnderground` defaults to true; MOAB-class set it false.
+
+### 3.3 Children on pop (CONFIRMED formula; UNKNOWN numeric spacing)
+
+`CBloonManager::PopBloon` @0x10010b13c:
+
+- **Spacing.** `s = min((spriteMaxX − spriteMinX)/2, 20)` of the parent's compound sprite. The constant 20.0 is @0x100b0dfcc.
+- **Positions.** With `d` the parent's distance, child `i` (0-based, in `ChildBloons` file order) sits at `d − floor(n/2)·s + i·s` on the same path.
+  - n = 2 → {d − s, d}
+  - n = 4 → {d − 2s, d − s, d, d + s}
+  - A child placed beyond the path end leaks on the next tick.
+- **Construction.** Children are built by `CBloonFactory::ConstructChildren` @0x10008406a. They get the round MOAB-health scaling (`CBloonFactory::Instantiate` @0x100083d92), but they **never pass through `CBloonManager::Add`**:
+  - no spawn modifiers (no Bloon Boost speed, no Beefy health);
+  - no sent-MOAB ×0.5 health.
+
+  This settles `research/bloons.md` open question 4: the BFB children of a sent ZOMG have full health.
+- **Freeplay** (`Freeplay` status, non-MOAB parent): only **one** child (0x1000840d0).
+- **Hit memory.** Children copy the parent's ring of projectile ids (20 entries) and its ring of MOAB-ancestor ids (16). If the parent is MOAB-class, its own id is added first. A pierce-once projectile can therefore never hit a descendant of a bloon it already hit.
+- **Statuses on pop.** Every status loses one remaining layer (`ClearStatusEffects` @0x10017270c, using `NumPersists`; −1 = never expires this way). The survivors are copied to every child their filter accepts, and the child's immunities apply.
+  - Only the first child inherits the parent's regrow timer; the other children start at 0.
+
+### 3.4 Overkill / multi-layer damage (CONFIRMED)
+
+- **Default:** the children are created at full health. One hit removes at most one layer, whatever its damage.
+- **MultiLayerDamage on the parent (status 0x1000):** each child takes `ApplyDamage(−parentHealth, lastDamageType)`, i.e. the full overflow to *every* child, subject to the child's own immunities. Children that die from it pop recursively in the same tick (`RecursivePop` @0x10010afcc).
+  - If the effect's flag `+0x74` is set and the overflow is greater than the children's RBE, no children are created at all.
+- **RBEDamage on the parent (status 1<<31):** the overflow is a pool spent across the children in order. If it is ≥ the children's RBE, no children are created.
+
+### 3.5 Regrow (CONFIRMED)
+
+`CRegenStatusEffect` (0x1001ea8f8–0x1001eacc4):
+- The interval is **3.0 s**, with the timer carried over.
+- The timer advances at **half rate while glued** (Glue or StrongGlue).
+- The timer is **paused** under Ice, ShredBloon, MoveOnCurve, VacStatus or Misdirection (mask 0x25800001).
+- Each step goes up **one layer**, towards the type recorded when the status was first applied, which is the spawned type.
+- `CBloonManager::UpgradeBloon` @0x10010bd22 replaces the bloon with a **full-health** bloon of the next type at the same distance, keeping its hit memory and statuses (camo stays).
+
+### 3.6 Camo, MOAB damage states, freeplay (CONFIRMED)
+
+- **Camo** is a status (`CCamoStatusEffect`, 0x800) applied at spawn by `CBloonWave::SpawnBloon` @0x10034ac64.
+  - It blocks targeting by towers without detection, and blocks collision and AoE unless the task `CanHitCamo`.
+  - It is copied to children (layer count INFERRED −1, from the constructor `CCamoStatusEffect::CCamoStatusEffect` @0x1001d0bc8).
+  - Decamo is `RemoveStatusEffect(0x800)`.
+- **MOAB damage states are visual only.** `CBloon::GetSpriteFileForDamageAmount` @0x100172e0e picks the entry with the largest key ≤ trunc(health). The keys are rescaled together with health (`CBloonManager::Add` 0x100109e73–0x10010a0c9).
+- **Freeplay** natural bloons (round > TargetRound) get `CFreeplayStatusEffect`. `CFreeplayStatusEffect::Apply` @0x1001c76a8 sets **Ceramic health and max health to 38**; other types are unchanged. They also spawn a single child (§3.3).
+- Lives lost on a leak are always the file RBE (`CGame::HandleEvent(CBloonEscapedEvent)` @0x1002177d4).
+
+---
+
+## 4. Targeting
+
+### 4.1 When (CONFIRMED)
+
+`CBaseTower::ProcessWeapon` @0x1002b2d96 runs every tick, for every enabled weapon, in every state (cooldown included):
+1. Build the filter: weapon `TargetingFilter`, plus camo exclusion.
+2. `range = CModifierStack::CalculateTargetRange(TargetRange)`.
+3. `FindTarget` @0x1002b338c, from the tower position; store the result in `weapon+0xc8`.
+4. Run the weapon state machine (§6.1).
+
+There is **no sticky target**. It is cleared at round start (`CWeapon::HandleEvent(CRoundStartedEvent)` 0x10036ca48) and when the bloon is flagged dead (0x10036d04e). There is no line of sight anywhere in the code.
+
+### 4.2 Modes (CONFIRMED)
+
+The mode is the weapon's `SelfTargetMode` if that key exists, else the tower's `TargetingMode` (`+0x244`).
+
+| Mode | Function | Selection |
+|---|---|---|
+| First 0x1 | `CBloonManager::GetFirstBloon(pos, r)` @0x10010781c | minimum `distToEnd = pathLength − distance` (the bloon's own path, so it works across paths); tie → higher file RBE (`BloonCompare_DistanceThenStrength` @0x100109397) |
+| Last 0x2 | `GetLastBloon` @0x100107be2 | the reverse of First |
+| Close 0x4, AnyInRange 0x10 | `GetClosestBloon` @0x1001084bc | smallest squared centre distance; exact tie → the bloon scanned later wins (`<=`, 0x1001087cb) |
+| Strong 0x8 | `GetStrongestBloon` @0x100107fbe | highest **file RBE of the type** (`CBloon::GetRBE` @0x100172990), ignoring current HP, camo, regrow and MOAB scaling; tie → smaller distToEnd (`BloonCompare_StrengthThenDistance` @0x100109525) |
+| Any / ManualActive / ManualPassive | `GetFirstBloon()` @0x10010837a | global First, **no range check** |
+| Arc 0x100 | inline 0x1002b3441 | in range, the smallest angular offset from the tower facing, within ½·TargetingArc |
+| None 0x200, Submerged 0x400 | — | no target |
+
+**Aircraft** (`CAircraft::FindTargetFromParentMode` @0x10029de16) use the parent tower's mode with global getters (range 1000).
+
+### 4.3 Range, camo, eligibility (CONFIRMED)
+
+- **Range test** (identical in every getter, e.g. 0x100107a6e–0x100107ac4): `dx² + dy² ≤ (range + HitAddon)²`, from the bloon centre to the tower (or spotter).
+  - HitAddon is MOAB 45, BFB/ZOMG 65, else 0 (`CBloon::GetHitAddon` @0x1001729d8).
+  - The bloon `Radius` is **not** used. The test is inclusive.
+- **Camo detection.** A weapon-level `CanSelfTargetCamo`, if present, overrides the tower's setting. Otherwise `ModifierStack.CalculateCanTargetCamo(tower.CanTargetCamo)` decides (ProcessWeapon 0x1002b2ec9–0x1002b2f22). Camo detection is copied onto the projectiles fired.
+- **Skipped bloons:** flag `+0x2fc` set (popped/removed) or `+0x2f8` set (INFERRED: not targetable / underground); `+0x2f9` (active) must be set. How `CanTargetUnderground` interacts with these: UNKNOWN.
+- **Spotting** (`CanSpotFromOtherTowers`, a Monkey Sub upgrade; 0x1002b2fce–0x1002b31cb): if the tower has no target, it tries other towers that have `CanSpotForTowers` (default true; false for Banana Farm), nearest first, using their position and range. The first hit wins.
+- **Spatial grid.** Candidates are scanned through the 24×16 grid. Cell lists are kept sorted by the comparator, and MOAB-class bloons sit in an overflow list. The exact order between equal keys follows list order (INFERRED: insertion order).
+
+---
+
+## 5. Projectiles, collision, damage, statuses
+
+### 5.1 Per-projectile tick (CONFIRMED)
+
+`CProjectile::Process` @0x10041a702:
+1. Drop the target if it is popped.
+2. **Collide first:** `CBloonManager::HandleCollision(this)` tests the *current* position and the segment back to the previous position (`+0x2cc`).
+3. `prevPos = pos`.
+4. The movement component moves the projectile.
+5. Spin (cosmetic).
+6. Lifetime: `elapsed += dt`; if `elapsed > CalculateProjectileLifetime(LimitedDuration)` → Terminate (strict `>`).
+
+So the move made in the tick a projectile dies is never collision-tested. `FireAt` @0x10041a02e sets `prevPos` to the spawn point, so the first test (next tick) is a zero-length sweep at the spawn point.
+
+### 5.2 Movement types (CONFIRMED unless noted)
+
+| Type | Function | Per-tick behaviour |
+|---|---|---|
+| Forward | `CForwardMovement::Process` @0x1003f4f3e | `pos += dir · Speed' · dt`; `travelled += |Δ|`; at `travelled ≥ CutOffDistance'` → `OnCutOffEnd` (CollisionType None fires its payload here), and Terminate if TerminateOnCutOffEnd; then **`Speed *= SpeedDecay` once per tick**; `KeepOnScreen` reflects off the map rect |
+| Target (homing) | `CTargetMovement::Process` @0x10041195c | keeps its target unless it popped or was already hit; else `FindTarget` within the seek range and `SeekAngle` (mode codes 1 = First, 2 = Last, 4 = Close, 8 = Strong; ties → the last qualifying bloon in list order); turns by at most `TurnSpeed·dt` degrees; cutoff as Forward; `TerminateOnNoTarget` |
+| GoToTarget (ricochet) | `CGoToTargetMovement::Process` @0x1003f9b20, `OnCollision` @0x1003f98da | flies to a stored point; on each hit picks the **nearest** valid bloon within `NextTargetRange` (strict `<`, first wins ties) |
+| MotionCurve (boomerang) | `CMotionCurveMovement::Process` @0x1003fcd82 | arc length along cubic Béziers += Speed·dt; each extra loop gives the projectile a **new id**, so it can hit the same bloons again |
+| RotateAroundTower | `CRotateAroundTowerMovement::Process` @0x10040fdb0 | angle += Speed·dt around the tower at radius Offset |
+| ReturnToSender, MoveToTouch | — | UNKNOWN (not traced) |
+
+Spread: `angle += r·Spread/2³¹ − Spread/2`, with `r` from the **user tower's RNG** (§7).
+
+### 5.3 Collision test (CONFIRMED)
+
+- **Broad phase.** A 24×16 grid. Cell size = `(int)(screenW/24) × (int)(screenH/16)` (INFERRED 20×20 on a 480×320 logical field). Bloons with `Radius > cell` go to an overflow list checked last. Cells are scanned x-major, each cell in distance-sorted order. The scan stops when the projectile is dead or has no pierce left.
+- **Rejections** (`HandleCollision(CBloon*, CProjectile*, …)` @0x10010c8e4): CollisionType None; bloon popped, `+0x2f8` set or `+0x2f9` clear; underground; **camo without `CanHitCamo`**; `CollidesOnlyWithTarget` and the bloon is not the target; the projectile's ignore-status mask matches.
+- **Test.** `CCollisionFunctions::CircleToCircle` @0x1006ea50e: `d² ≤ (rProj + rBloon)²`, inclusive. If that fails, `CircleToLine` @0x1006ea544: the segment (prevPos → pos) against the bloon circle, using the **bloon radius only**. `rBloon` is the `.bloon` Radius; HitAddon is **not** used for projectiles.
+- **Once (1)** (`CBloon::CheckHit` @0x1001739e2, `CProjectile::HaveHitBloonPreviously` @0x10041ab78):
+  - non-MOAB bloons store the projectile id in a 20-entry ring (the oldest entry is overwritten);
+  - MOAB-class bloons are recorded in the projectile's own hit list;
+  - ancestors are checked too.
+- **Continual (2):** no memory; an overlapping bloon is hit every tick, costing pierce each time (INFERRED from the missing check).
+- Each clone gets a fresh id (`GenerateProjID` @0x1004190ca; `Clone` @0x100419b26 does not copy the hit list). Each MultiFire dart is therefore its own "once" identity.
+- **Edge case (INFERRED from the code):** the sweep scans only the cells around the *current* position, so a very fast projectile can miss a bloon near the start of its segment.
+
+### 5.4 Pierce (CONFIRMED)
+
+`CProjectile::OnCollision` @0x10041a932:
+1. Return if pierce == 0, or if OnlyCollidePastCutOff and the projectile has not landed yet (spikes in flight).
+2. Clone each collision sub-task and `FireAt(bloon)` **immediately**: damage applies now, the pop resolves next tick.
+3. `pierce −= 1`, unless pierce is −1 (infinite). **This happens even when the hit did nothing** (Explosive on Black).
+4. `TaskCanDamageBloon` @0x10041ab04: if the bloon is **Lead or frozen**, the damage type is not Juggernaut, and the bloon is immune to it → **pierce := 0** (the projectile bounces off). This ignores `CanPopAllBloons`.
+5. pierce ≤ 0 → Terminate if TerminateOnZeroPersists (default true).
+
+Pierce at fire time: `CModifierStack::CalculatePoppingPower` @0x1002b7870 applies `p = trunc(p·a + b)` for each modifier, then `max(p, 1)`.
+
+### 5.5 AoE (CONFIRMED)
+
+`CAreaOfEffectTask::FireAt` @0x10039bab0 → `CBloonManager::GetBloonsInRange` @0x100108af6:
+- A bloon is included if `dist ≤ Range + HitAddon` (HitAddon, not Radius; inclusive) and it is not popped or inactive.
+- Camo is excluded unless `CanHitCamo`. Lead is excluded only if `CanHitLead` is false (default true).
+- Bloons are taken in grid order, optionally sorted (strength, then distance travelled; `std::sort`, not stable), up to `MaxTargets`.
+- AoE ignores hit memory and consumes no pierce.
+- An AoE with `Duration > 0` fires again **every tick**.
+
+### 5.6 Damage (CONFIRMED)
+
+- `CApplyDamageTask::FireAt` @0x100392d60: `dmg = CalculateDamage(Amount)` (`trunc(d·a + b)` for each modifier, integer), then `CBloon::ApplyDamage(dmg, type, canPopAll)`.
+- `CBloon::ApplyDamage` @0x100173696:
+  1. If immune (`type & immunity`) and not `canPopAll` → nothing.
+  2. Apply the DamageMultiplier status, if any (`d·m + a`, float).
+  3. `health −= d` (float).
+  4. `health ≤ 0` → set the popped flag (`+0x2fc`).
+
+### 5.7 Status effects (CONFIRMED)
+
+- **One effect per type.** `CBloon::AddStatusEffect` @0x100172b26 handles a re-application of the same type as follows:
+  - if `AllowTimeRemainingOverride` is set, the remaining time is reset to the new duration (this **can shorten** it);
+  - otherwise the new effect is discarded.
+  - Statuses never stack.
+- **Application** (`CApplyStatusEffectTask::Apply` @0x100395b16):
+  - Duration and SpeedScale pass through the modifier stack.
+  - `force = (CanPopAllBloons && non-MOAB) || IgnoreImmunity`.
+  - Diminishing returns: `duration × base^n`.
+  - **`PercentageChance` is rolled only in the MoveToPath and TempestTornado branches** (tower RNG). No roll was found for any other status: UNKNOWN whether any other status honours it.
+- **Freeze** (`CIceStatusEffect::Apply` @0x1001daffa): the bloon stops moving and **Piercing is ORed into its immunity mask** (restored on removal). Fire, Explosive, Plasma etc. still damage it, and sharp projectiles lose all pierce on it (§5.4).
+- **Glue** (`CGlueStatusEffect::Process` @0x1001d8766), **DoT** (@0x1000900d6), **Napalm** (@0x1001ea00e):
+  - 1 typeless damage per `DamageRate` period, at most one tick of damage per frame; the timer carries over.
+  - DoT is removed beyond RangeFromTower.
+  - Napalm's threshold is `rate − 0.0001`.
+- **Stun:** the timer only; `CBloon::Process` stops the movement.
+- Slows multiply (§3.1). CrippleMOAB lasts ×0.35 on a ZOMG. StrongGlue on MOAB-class: duration ×0.5, speed scale ×1.33 or ×1.2.
+- A 0-duration MultiLayerDamage status carries damage only if it is applied *after* the Damage task on that hit (INFERRED from `CMultiLayerDamageEffect::Apply` @0x1001e92aa and the removal order).
+
+---
+
+## 6. Towers
+
+### 6.1 Weapon cooldown state machine (CONFIRMED)
+
+The functions are `CWeapon::Process` @0x10036cfd8, `BeginFiring` @0x10036d284, `EnterCooldown` @0x10036cb88 and `BecomeIdle` @0x10036d1e4. Fields: state `+0x60` (0 wind-up, 1 cooldown, 2 idle; the constructor sets idle), timer `+0x68` (float).
+
+```
+state 0 (wind-up):  timer += dt; if timer >= FD' (Mod.FireDelay(FireDelayTime)): Fire(); state = 1; timer = 0
+state 1 (cooldown): timer += dt; CD' = ManuallyFired ? Mod.AbilityCooldown(CooldownTime) : Mod.Cooldown(CooldownTime)
+                    if CD' - timer <= 0:
+                        ManuallyFired         -> state 2, timer 0 (waits for the player)
+                        BeginFiring(target)   -> state 0, timer 0
+                        else                  -> state 2, timer 0
+state 2 (idle):     if !ManuallyFired and the slot is enabled and the mode is not disabled: BeginFiring(target)
+```
+
+- **Overshoot is discarded** (timer = 0 on every transition). The interval in ticks is `max(1, ⌈CD'/dt⌉) + max(1, ⌈FD'/dt⌉)`, evaluated with the float accumulator. So the attack interval is `CooldownTime + FireDelayTime` (confirming `research/README.md`), **rounded up to whole ticks for each phase separately**, with a minimum of 2 ticks per shot. At most one shot per weapon per tick.
+- **No banked shot.** An idle weapon fires `⌈FD'/dt⌉` ticks after it acquires a target.
+- **Wind-up commits.** The shot goes out at the target found in the firing tick, or along the last aim direction if there is none.
+- `BeginFiring` needs: a live target, or `RequiresTargetToFire == false`, or (`CanFireWithNoTargetsAndRoundInProgress` and the round is active); and ammo left.
+- **Between rounds**, weapons that are `ManuallyFired` (abilities) or `StartsOnCooldown` (Sub main weapon, Engineer turret spawn) do **not** advance their timers (0x10036cfe8–0x10036d02f). Every other weapon keeps cycling.
+- `StartsOnCooldown`: `CWeapon::Clone` @0x10036e8a2 puts the weapon in cooldown at creation.
+- **Ability cooldowns** use only the `AbilityCooldown` modifier (0x10036d154–0x10036d162), so Tower Boost does not speed abilities up.
+- A stunned or disabled tower (`CalculateIsEnabled` false) does not process at all, so its timers freeze (`CBaseTower::Process` @0x1002b2658).
+- **FiresWeaponsInSequence:** only the current slot of each sequence group runs, and only ManuallyFired slots outside the sequence run. Other non-sequenced slots **never fire**. This corrects `research/towers/_schema_group_a.md`.
+- **Upgrades** apply incrementally at purchase (`CTowerFactory::ApplyUpgrade` @0x1000a270a), not by rebuilding the tower. A swapped-in weapon is a new `CWeapon` (idle = ready), INFERRED; in-place edits keep the timer.
+
+### 6.2 Buffs / modifier stack (CONFIRMED)
+
+- **Pairs.** Each `[a, b]` pair means `x → x·a + b`. PoppingPower, Damage, FireCount and CollectableMoney are truncated to int after each step.
+- **Stack.** `CModifierStack` is a vector of priority levels, each holding a map keyed by a global insertion id. Evaluation order is ascending priority level, then insertion order (`CalculateCooldown` @0x1002b726c). Several modifiers therefore **multiply**.
+- **Village auras** (PriorityLevel 0, `CTowerManager::RecombineTowerModifiers` @0x10016da5e):
+  - In range: centre distance² ≤ (Mod.TargetRange(Range))², or the Area box.
+  - `CombineModifiers` @0x10016d59c takes, **per stat, the first aura that changes it**. **Village buffs of the same stat do not stack.**
+  - Only these stats carry over: Cost, TargetRange, FireDelay, Cooldown, AbilityCooldown, CashPerPop, PoppingPower, and the CanTargetCamo/CanPopAllBloons flags.
+  - Aura order follows task order (INFERRED: creation order).
+- **Timed modifiers** (`CApplyTowerModifierTask::AddModifier` @0x100398be8): if `ReplacesPriorityLevel` is set or `Stackable` is false, the level is cleared first; otherwise the modifier is added. `Stackable` defaults to **true**.
+- **Duration** counts real time (`+0x22c += dt` in `Process` @0x10039a3c4) and ends at `elapsed ≥ Duration`. It is not paused between rounds (INFERRED from the missing check).
+- **Snapshot.** `CWeapon::Fire` copies the tower's whole modifier stack into each task it creates (0x10036dbe7–0x10036de2c). A buff that starts or ends while a projectile is in flight does not affect that projectile.
+
+### 6.3 Sub-towers and aircraft (partial)
+
+- **Lifetimes.** A tower's real-time `Duration` lifetime runs always. A round-time `TowerLifetime` (sentries; `+0x32c`) counts down only while a round is active (`CBaseTower::Process` 0x1002b26be–0x1002b2707).
+- **Aircraft** (`CAircraft::Process` @0x10029e278): weapons first, then `UpdateMotion` @0x10029e2dc.
+  - Curve flight adds `AircraftSpeed·dt` of arc length per tick along cubic Béziers. Path flight goes through `CPath::Move` (`UpdateMotionOnPath` @0x10029f142).
+  - Heli pursuit: 40-unit stand-off, ×4.8 factor.
+  - Anything beyond this: UNKNOWN.
+
+### 6.4 Banana Farm (CONFIRMED unless noted)
+
+- **Shot timing.** The farm weapon has `AllowFiringOnlyOnRoundStart`, MaxShots 2 and CooldownTime 1.0. `SpreadCooldownOverRound` is absent, so it takes its default, **true**.
+  - At round start (`CWeapon::HandleEvent(CRoundStartedEvent)` @0x10036c9b4) the weapon resets its shot count and sets `CooldownTime = CRound::GetDuration() / MaxShots`, then enters cooldown. The two bunches fire at about **window/2 and window** after round start, plus wind-up ticks.
+  - A farm placed during a round does the same, starting from the placement time.
+  - A farm placed *between* rounds probably fires its 2 bunches at once, 1 s apart (INFERRED; needs checking).
+- **Each shot:**
+  - `RandomFire` (range 120, a random 0–2 s delay) spawns a `Collectable`.
+  - Value: `lerp(MoneyRange…, u)` × CGameRules+0xdc (INFERRED `CollectableIncomeMul`), truncated (`CCollectableTask::FireAt` @0x1003b6218). `u` comes from the **tower RNG**.
+  - Collection (`Collect` @0x1003b6650) pays `trunc(Mod.CollectableMoney(value) × MoneyMultiplier)`.
+- **Expiry.** The collectable expires after 15 s of real time and is lost unless `GivesCashWhenExpired` is set (default false).
+- **Manual collection:** a touch within CollectionRadius 50 of the collectable's current position. The collectable moves Forward at 250 u/s with SpeedDecay 0.95 per tick and KeepOnScreen.
+- Collections are sent to the opponent in batches every 0.2 s (§1.3).
+
+---
+
+## 7. RNG
+
+### 7.1 Generators (CONFIRMED)
+
+| Generator | Formula | State | Consumers |
+|---|---|---|---|
+| Tower RNG (MINSTD) | `x = x·48271 mod (2³¹−1)` (imul 0xbc8f) | `CBaseTower+0x330`; copied to sub-objects in the tower's `+0x128` list | projectile spread and random sprite rotation (`CProjectile::FireAt` @0x10041a1ec / @0x10041a3f8; the cosmetic draw advances the RNG too), `PercentageChance` (`CApplyStatusEffectTask::Apply` @0x100395da7, @0x1003964c5), banana value (`CCollectableTask::FireAt` @0x1003b6304), `CMoneyChangeTask` @0x10059754f, `CIncomeChangeTask` @0x10062e376, `CLaunchAircraftTask` @0x1003e4c2f / @0x1003e5130, `CMotionCurveMovement::OnWeaponFired` @0x1003fcd15, `CChainWeaponTask::ProduceNoise` @0x1003a115a (lightning visuals, still advance it), `CMoveToPathStatusEffect`, `CVacStatusEffect`, `CMoveOnCurveStatusEffect`, `CScreenWipeTask` (`random_shuffle<…, TowerRNG&>` @0x10060c842), power towers (`CPowerFactory::CreatePowerTowerInstance` @0x10012b4b3, `FirePowerTasks` @0x10012b7ad), `CGameScreen::UpgradeTowersFromBoostActivation` @0x1004d0127 |
+| Lehmer (minstd_rand0) | `x = x·16807 mod (2³¹−1)` (imul 0x41a7) | `CRandomFireTask+0x210`, seeded from the tower RNG in `CRandomFireTask::FireAt` @0x10041c001 | random target points: `GenerateRandomPoint` @0x10041beca draws an angle and a radius as `x·4.656613e-10`; also `ReSeedTowers` |
+| Round RNG (MINSTD) | as above | `CRoundFactory+0xa4`; `CRoundFactory::Seed` @0x1000945c8 maps the seed into [1, 2³¹−2] | freeplay generation (`GenerateBloonType` @0x10009310e, `GetBloonCount` @0x10009324f) |
+| `CBloonManager+0x3150` | MINSTD | — | `ApplyBloonAdjustments` @0x10010d3dd (picks 1 of 3; card-battle BloonAdjustment, unused in Assault, INFERRED) |
+| libc `rand()` (stub @0x1009bc12e) | libc | global | gameplay only in `CRandomFireTask::FireSubTasks` @0x10041c3aa (±5 jitter when no path point is found within 100 tries); otherwise visual (particles, pops, SFX) |
+| `clock()` | — | — | seeds a new tower: `CGame::HandleEvent(CTowerSpawnedEvent)` @0x1002184b9 sets `tower+0x330 = clock() mod (2³¹−1)` |
+
+### 7.2 Seeding and sharing (CONFIRMED unless noted)
+
+- **Round seed.** Every `SHostStartingARound` carries a seed (field `+0x1c`, from the host's `CRoundFactory+0xa8`). Both clients seed **both** players' round factories with it (`StartRound` @0x1004d2d92, `HandleEvent(CRoundEndedEvent)` @0x1004d7a33, `HandleHostStartingARound` @0x1004dbdbb / @0x1004dbdd2). Freeplay rounds are therefore identical for both players and on both machines.
+- **Tower reseed at every round start.** `CGameScreen::ReSeedTowers(unsigned)` @0x1004d2998 is called by the host in `StartRound` (@0x1004d2e09) and by the guest in `HandleHostStartingARound` (@0x1004dbe0f).
+  - Its **seed argument is ignored**: `esi` is clobbered before use.
+  - It walks slot 0's tower list, then slot 1's, in container order. Starting from `x = 1`, it steps `x = lehmer16807(x)` (values < 2 become 1), writes `x` to `tower+0x330`, then takes one more step for each entry in the tower's `+0x128` list. The sequence runs continuously across towers and across both players.
+  - **Simulator rule:** after each round start, a tower's RNG state is a pure function of its index in the global tower order (slot 0's towers first, then slot 1's). A tower placed mid-round draws from a `clock()` seed until the next round start, so its random spread and chance rolls are not reproducible in that round.
+  - Which slot (0 = host) the bot occupies decides whether the opponent's towers come before or after its own. INFERRED: slot 0 is the host.
+- **Upgrade.** Buying an upgrade advances that tower's RNG by one MINSTD step and copies the state to its sub-objects (`CGame::HandleEvent(CTowerUpgradedEvent)` @0x100218938–0x10021898b; type-0 games only).
+- **Sharing.** The two players do not share a run-time stream; each tower draws from its own state.
+
+---
+
+## 8. Sends
+
+### 8.1 Sender side (CONFIRMED)
+
+`CBloonSpawningScreen::SendBloons` @0x1004b4bcc:
+1. Refuse the send if the target's queue is full. `CRoundManager::IsBloonSendQueueFull` @0x100157302 checks size(`rm+0x48`) ≥ `CGameRules+0x3a4`, which is 5.
+2. Require cash ≥ cost.
+3. `RemoveMoney(cost)` and `UpdateIncome` on the **sender's** profile, applied at once.
+4. `CRoundManager::SendBloonWave(waveId, set, camo, regen, sendNet = 1, toSelf = 0)` @0x1001567ae on the **mirror** of the opponent's game.
+   - It builds an `SWaveInfo`: type, camo, regen, Quantity (+8), Interval (+0xc), duration = Quantity × Interval (+0x10), `sent = 1` (+0x14).
+   - **No `BloonSpawnTimeMul`/`BloonSpawnGapMul` is applied to sends.**
+   - For every active spawn modifier with the "player sent" flag (4), it copies (IntervalMult, RemainingTime, id) into the wave's modifier list.
+   - It pushes the wave to the back of `rm+0x48` and sends network event 18.
+5. `BloonSpawnSendToSelf` (`CGameRules+0xab`) is false, so nothing is sent to one's own field.
+
+### 8.2 Receiver side (CONFIRMED; handler mapping INFERRED)
+
+`CNetworkGameController::HandleEvent(18)` @0x10021dc1c forwards to `CGameScreen::HandleSentBloonWave` @0x1004dcf4e. That calls `SendBloonWave(…, sendNet = 0)` on the receiver's **own, authoritative** game and charges nobody.
+
+The send therefore enters the receiver's queue **one network latency after it was bought**, at the next tick boundary. The sender's mirror holds the same wave from the moment of purchase. INFERRED: the mapping from vtable slot to function is based on the signature, and this is the only consumer of `SOpponentSentBloonWave`.
+
+### 8.3 Queue processing and spawn timing (CONFIRMED)
+
+**Queue.** `CRoundManager::Process` @0x100155f04:
+- Natural waves of the current round all run in parallel (`CRound::Process`).
+- The sent queue `rm+0x48` processes **only its head**. When the head has spawned everything, it is deleted, and the next wave becomes head and starts ticking on the **next** tick.
+- So the queue is a strict FIFO, one send at a time, and a send waits for the previous one to finish spawning.
+
+**Timing within a wave.**
+- `CBloonWave::CBloonWave` @0x10034aaae sets `interval = duration / count`, which equals `Interval`, and `timer = −Interval`.
+- `CBloonWave::Process` @0x10034ab98, each tick:
+  1. `timer += dt`;
+  2. `mult = Π IntervalMult` of the wave's modifiers; a modifier whose remaining time is below 0 is dropped, otherwise its remaining time is reduced by dt;
+  3. if `timer ≥ interval × mult`: spawn **one** bloon and `timer −= interval × mult` (the remainder is carried).
+- Result: bloon k (1-based) spawns about **(k+1) × Interval** after the wave becomes head. The first comes at 2 × Interval and the last at (Q+1) × Interval, each rounded up to the next tick, with at most one bloon per tick.
+
+**`CBloonWave::SpawnBloon`** @0x10034ac64:
+1. Decrement the count.
+2. Build the bloon, then add the Camo and Regen statuses if flagged.
+3. Add `CFreeplayStatusEffect` when round > `CGameRules+0x2c`.
+4. Call `CBloonManager::Add(b, sent = true)`, which:
+   - applies the spawn modifiers (Bloon Boost, §9.2);
+   - halves the health of sent MOAB-class bloons while round < `CGameRules+0x3c` (DifficultyMOABFullStrengthRound 30);
+   - places the bloon at the start of the map's send path.
+
+Sent bloons are never in the natural-bloon list, so they never hold a round open (§2.4).
+
+## 9. Powers in Boosts Only
+
+### 9.1 Loading, trackers, cooldown, initial charge (CONFIRMED)
+
+**Ruleset.**
+- `RuleSets/FreePowerups_BoostsOnly.ruleset` lists the rules `["FreePowerups", "BoostsOnly"]`, layered on `Default.mode`.
+- `BoostsOnly.mode` sets `PowerGlobalCooldown 0`, `MaximumPowers 3` and `ForcedPowers [TowerPower_Boost, BloonPower_Boost, TrackPower_RedHotSpikes]`. `ForcedPowers` is parsed in `CLobbyRuleFactory::Create` @0x1001e4cee.
+- `FreePowerups.mode` sets `PowerEnergyCost 0`.
+
+**Trackers.** `CGameProfile::StartGame` @0x10024e100 builds one `PowerUseTracker` per power (0x10024e4c3–0x10024e556) with:
+- CDMin = `MinCooldown`, CDMax = `MaxCooldown`, max uses = `Count`;
+- **initial elapsed = `MaxCooldown × 0.5`** when `HasInitialCooldown` (SPowerInfo+0x17c, default true) is set, else `MaxCooldown`.
+
+**Tracker methods.**
+- `GetCooldownDuration` @0x100246b8c = `max(CDMax − Σ reducer towers, CDMin)`. Boosts Only has no reducer towers, so it is **30 s** for both boosts.
+- `Update(dt)` @0x100246a4a: `if elapsed < duration: elapsed += dt`.
+- `IsReady` @0x100246a9e: `elapsed ≥ duration`.
+- `Use(true)` @0x100246988: `uses += 1; elapsed = 0`.
+
+**Initial charge.** Tower Boost and Bloon Boost start at 15/30 and become usable **15 s after game start**. Red Hot Spikes (MaxCooldown 0) is ready at once.
+- `CGameProfile::Process` updates the trackers every tick from game start, including the `InitialRoundDelay` (`CGame::ProcessGame` is not gated on rounds).
+- So the first boost is available about 9 s into round 1. The code path is CONFIRMED; the exact tick should be checked with lldb.
+
+**`PowerCooldownMultiplier` is dead config.** It is stored at `CGameRules+0x2e0` (`GR_PCMult`, `CGameRules::CGameRules` @0x10029c8e9–0x10029c932), but an exhaustive scan of every `0x2e0(` displacement on a `CGameRules` base found no reader. The real cooldown is the raw `MaxCooldown`, **30 s**. This answers the open question in `research/README.md`.
+
+**Global cooldown and energy.** On use, `CPowerButton::UsePower` @0x10046594a:
+1. calls `SpendEnergy` (cost 0 here);
+2. fires `CPowerPlayedEvent`;
+3. calls `tracker.Use(true)`;
+4. sets `profile+0x240/+0x248 = PowerGlobalCooldown` (`CGameRules+0x2f0`), which is **0** in Boosts Only.
+
+`CPowerButton::ButtonPressed` @0x100464f90 refuses use while `profile+0x240 > 0`. INFERRED: it also refuses while the tracker is not ready or uses ≥ Count. **Count = 3** for each of the three powers.
+
+**Dispatch.** `CPowerButton::FirePower` @0x100465736:
+
+| Category | Local call | Network event |
+|---|---|---|
+| 3 (Tower) | `CGameScreen::ActivateTowerBoost` @0x1004d44a8 | 32 |
+| 4 (Bloon) | `ActivateBloonBoost` @0x1004d4eaa | 33 |
+| other (Red Hot Spikes) | `CPowerFactory::FirePowerTasks` @0x10012b5aa | 51 |
+
+The receiver mirrors the effect and consumes a use on its copy of the tracker (§1.3).
+
+### 9.2 Tower Boost (CONFIRMED unless noted)
+
+**Data** (`TowerPower_Boost.weapon`): a TowerModifier with Range 100000, PriorityLevel 1, Duration 12, `ModifyNewlySpawnedTowers` false, `ModifyMovingTowers` false, NumPersists −1, Cooldown `[0.55556, 0]`, FireDelay `[0.55556, 0]`.
+
+**Activation.** `CApplyTowerModifierTask::FireAt` @0x100399e68:
+- Collects towers with `CTowerManager::GetTowersInRange` @0x10016e580 (strict `d² < r²`; with r = 100000 that is every tower of the player).
+- Adds the modifier to each of them and to each of their `+0x128` children (aircraft and sub-towers).
+- Does not subscribe to tower-spawned or tower-moved events, so **towers placed during the 12 s are not boosted**.
+- The modifier applies only to the caster's own towers (TargetingSide Self). INFERRED: the exact owner filter instruction was not isolated.
+
+**Effect.** Cooldown and FireDelay × 0.55556.
+- The weapon state machine re-evaluates `Mod.Cooldown(CooldownTime)` every tick against the elapsed timer (§6.1). **A cooldown already running is shortened at once, and lengthened back at once when the boost ends.** CONFIRMED from the per-tick comparison.
+- Projectiles already in flight keep their fire-time snapshot (§6.2).
+- Abilities are not affected (they use `AbilityCooldown`).
+- Boosts stack multiplicatively with other modifiers on the same level, such as an opponent's Slow. Stackable defaults to true.
+
+**Duration.** `Process` @0x10039a3c4: `elapsed += dt`, and the modifiers are removed when `elapsed ≥ 12.0`. It counts real time, also between rounds.
+
+### 9.3 Bloon Boost (CONFIRMED unless noted)
+
+**Data** (`BloonPower_Boost.weapon`): `ApplyBloonSpawnModifier` with Duration 12, SpeedMultiplier 1.2, Affects `"PlayerSent"` (flag 4). `AffectsChildren` defaults to true and `Persists` to −1.
+
+**Activation.** `CApplyBloonSpawnModifierTask::Apply` @0x10018ebd8 builds an `SBloonSpawnModifier` (constructor @0x100106ece) and calls `CBloonManager::AddBloonSpawnModifier` @0x100109586 and `CRoundManager::ApplyModifierToWaves` @0x100156df2. The latter copies the Interval multiplier, which is 1, so spawn timing does not change.
+- Bloon Boost targets the **opponent's** game.
+- The caster applies it to its mirror of the opponent at once.
+- The opponent applies it to its own, authoritative game when event 33 arrives. The window therefore starts one latency later on the field that matters.
+
+**Lifetime.** `CBloonManager::Process` decrements `RemainingTime` each tick and removes the modifier at ≤ 0. The test is "> 0 before subtracting", so the modifier lives one tick past zero.
+
+**At spawn** (`CBloonManager::Add` @0x100109612, around 0x1001097ba–0x100109838):
+- A sent bloon that **spawns** while the modifier is alive gets `CModifySpeedStatusEffect(BloonSpeedBoost 0x100000, ×1.2, duration = RemainingTime at spawn, layers = AffectsChildren ? −1 : 1)`.
+- Bloons already on the track are not affected.
+- It does not matter when the send was bought, only when the bloon spawns.
+
+**Consequences.**
+- A bloon spawning 10 s into the window is ×1.2 for only 2 s.
+- The boost is a speed status, so it multiplies with slows (§3.1).
+- Children copy the status (`GetCopy` @0x1001e1c90 resets the copy's remaining time to the **full** original duration), so each child gets the whole remaining window again. INFERRED that this is the inheritance path; the copy semantics are CONFIRMED.
+
+### 9.4 Red Hot Spikes (CONFIRMED unless noted)
+
+**Data:**
+- `TrackPower_RedHotSpikes.tower`: FireWeaponAndDestroy, LimitedAmount 3, CanBePlacedOnPath, PlacementRadius 8.
+- `.weapon`: a projectile with NumPersists 20, TerminateOnZeroPersists, RemoveOnRoundEnd false, SpreadAngle 180, **CollisionType Continual**, damage 1 Plasma.
+
+**Placement.** `CPowerButton::BeginPlacingPowerTower` @0x1004654ec → `CPowerButton::HandleEvent(CTowerPlacementDone)` @0x1004663b6 → `UsePower` + `FirePowerTasks`. The placement test is the on-path mask rule in `research/maps/placement.md`. That the PlacementRadius 8 check is applied: UNKNOWN (not traced).
+
+**Lifetime.** The data key `RemoveAfterRoundStart` (value 2) does **not exist as a string in the binary**, so it is never read. With `RemoveOnRoundEnd` false, **the spikes persist across rounds until their 20 pierce is used up.**
+
+**Collision.** Continual collision has no hit memory (§5.3). A bloon overlapping the pile is hit again **every tick** and loses 1 pierce each time. A ceramic sitting on the pile for several ticks consumes several pierce.
+
+**Spread.**
+- The spread is drawn from the power tower's RNG (§5.2). `CPowerFactory::CreatePowerTowerInstance` @0x10012b470 seeds it from its seed argument, normalised, or, if that is 0, takes one MINSTD step from the constructor default state of 1 (`CBaseTower::CBaseTower` @0x1002b12a3 sets `+0x330 = 1`).
+- Which seed `FirePowerTasks` passes for a placed track power: UNKNOWN.
+
+**LimitedAmount 3** is parsed (`CTowerFactory::Create` 0x10009b37b). Its runtime meaning (a cap on simultaneous piles, or redundant with Count 3) is UNKNOWN.
+
+---
+
+## 10. Other exactness details
+
+- **Precision (CONFIRMED).**
+  - float32: positions (`CVec2`), path distances, speeds, ranges, radii, bloon health, every timer (dt, cooldowns, statuses, waves, the income timer `CPlayerGameController+0x10`, power timers).
+  - float64: cash (crypt double, `AddMoney(double, …)`), income (`CalculateIncome`), the match clock `CGameProfile+0x28`, the mirror's income timer.
+  - Integer: lives, round, pierce, damage after modifiers.
+  - Trigonometry goes through `MATHS::sqrtf/cosf/sinf/atan2` wrappers (double internally, rounded to float).
+  - To match tick boundaries the simulator must accumulate in float32 with dt = 0.016666668f. Example: whether a timer reaches 6.0 on tick 360 or 361.
+- **Container orders (CONFIRMED).**
+
+  | Container | Order |
+  |---|---|
+  | bloons | vector, spawn order; children and regrows appended |
+  | tasks | vector, insertion order; new ones appended after the pass |
+  | towers | vector, placement order |
+  | statuses | `std::map`, ascending bit |
+  | modifiers | priority level, then insertion id |
+  | grid cells | x-major, lists sorted by comparator |
+  | AoE sort | not stable |
+- **Lives (CONFIRMED).** Integer, owned by the field's owner. A partly damaged leaking bloon still costs its full file RBE.
+- **Assault rule keys.** As far as these code paths show, the engine reads nothing Assault-specific beyond the data already documented in `research/economy_and_rules.md`.
+
+---
+
+## Corrections to earlier research
+
+| Earlier claim | Engine reality | Where |
+|---|---|---|
+| "Next round starts 4.5 s after spawning finishes, regardless of whether bloons are cleared" (`economy_and_rules.md` §6, README) | With `PauseBetweenRounds` (true in Default.mode) a player's round completes only once all its top-level natural bloons are gone; next start = min(host + 4.5, guest + 4.0, both + 2.0, fail-safe) | §2.4 |
+| "Condition for the 2.0 s delay unknown" | Host finishes after the guest already finished | §2.4 |
+| `FiresWeaponsInSequence`: "slots not listed fire independently" (`_schema_group_a.md`) | They never fire, unless ManuallyFired | §6.1 |
+| Upgrade "rebuild model" | Upgrades are applied incrementally at purchase; the rebuild model is an approximation | §6.1 |
+| Sent-MOAB children half health? (`bloons.md` Q4) | Children never get the ×0.5 or any spawn modifier | §3.3 |
+| `info+0x40/+0x44` inferred to be BaseSpeed/SpeedMultiplier | CONFIRMED from the parser | §0 |
+| "Game tick rate unknown; cooldowns ≤ one tick" | dt = 1/60; minimum 2 ticks per shot (1 wind-up + 1 cooldown) | §1.1, §6.1 |
+| "Is `PowerCooldownMultiplier` 0.5556 applied?" | Never read; the cooldown is the raw 30 s | §9.1 |
+| "Powers start the match about half-charged (inferred)" | CONFIRMED: elapsed = MaxCooldown × 0.5 | §9.1 |
+| "Do Red Hot Spikes expire (`RemoveAfterRoundStart: 2`)?" | The key is never parsed; the spikes persist until their pierce is used | §9.4 |
+| "Sent-MOAB half health while round < 30" | CONFIRMED in `Add` (`CGameRules+0x3c`), sent top layer only | §8.3 |
+| BloonSpawnTimeMul applies to sends? | No, only to natural rounds | §8.1 |
+
+## UNKNOWN list
+
+1. Child spacing per bloon type: half the sprite width, capped at 20. The numbers need the sprite data or an lldb read.
+2. Whether `.path` segment lengths are pure Euclidean (INFERRED yes).
+3. How `CanTargetUnderground` interacts with bloon flags `+0x2f8/+0x2f9`, and what those flags mean exactly.
+4. `PercentageChance` for statuses other than MoveToPath and Tornado.
+5. ReturnToSender / MoveToTouch movement, and aircraft movement beyond the outline in §6.3.
+6. Whether aircraft are excluded from Tower Boost (`ModifyMovingTowers` false).
+7. A Banana Farm placed between rounds (INFERRED: fires immediately).
+8. Grid cell size (INFERRED 20×20).
+9. The fail-safe round timer: whether `CRoundManager+0x3c` is exactly `CRound::GetDuration()` at round start (the tower analysis says yes, @0x100157182).
+10. The meaning of the `CGameProfile+0x240` timer.
+11. Red Hot Spikes: what LimitedAmount 3 does, whether the PlacementRadius check applies, and the seed passed for its spread RNG.
+12. The exact tick of the first boost availability (expected tick 900 = 15 s after `StartGame`).
+13. Which player slot the bot occupies (host = slot 0, INFERRED). This decides tower-reseed order and who schedules rounds.
+14. The child-inheritance path of the Bloon Boost status (`GetCopy`, INFERRED).
+
+## Dynamic confirmation plan
+
+Do **not** run this without the user's approval. These checks need a live game (Sandbox or a private match; for the network checks, a match against a second account).
+
+**Setup:**
+- `lldb -p $(pgrep BTDB-Steam)`.
+- Every address below is an unslid file VA. Get the slide with `image list -o -f BTDB-Steam` and set breakpoints with `breakpoint set -s BTDB-Steam -a <addr>`, which applies the slide. You can also add the slide by hand.
+- Use `breakpoint command add` with `p …` / `continue` to log without stopping. `$rdi` is `this` at function entry. `SGameTime const&` is in `$rsi`, and dt = `*(float*)$rsi`.
+
+| # | Confirms | Breakpoint (file VA) | Read / expected |
+|---|---|---|---|
+| 1 | dt and tick rate (§1.1) | `CGame::Process` 0x100213f60 | `p *(float*)$rsi` → 0.0166667 every hit; ~120 hits/s (2 games × 60) |
+| 2 | step and multipliers (§1.1, §1.4) | `CGameScreen::Process` 0x1004ce6fe | `p *(float*)($rdi+0x1120)` = 0.0166667, `+0x1128` = 1, `+0x112c` (≤ 1; < 1 while ahead) |
+| 3 | simulation types (§1.3) | `CGame::ApplyPlayerDamage` 0x100216e76 | `p *(int*)($rdi+0xe10)`: 0 for own leaks; the mirror returns early |
+| 4 | income cadence and float accumulation (§2.3) | 0x100223355 (payout branch in `CPlayerGameController::FixedProcess`) | `p *(float*)($r14+0x10)` before the subtract; log the tick index |
+| 5 | round-1 delay (§2.4) | `CGameScreen::StartGame` 0x1004cbede (AddTimer call) | `p *(float*)$rdx` = 6.0 |
+| 6 | round-end condition (§2.4) | 0x100214881 (CRoundEndedEvent fire) | at the hit, count bloons on track (`CBloonManager` vector size `(*(long*)(bm+0x10)-*(long*)(bm+8))/8`) vs the natural list head `bm+0x30a8`; children may remain |
+| 7 | which round timer wins (§2.4) | 0x1004d79b2, 0x1004d7adb, 0x1004dbed3, 0x1004dc012, 0x1004d2d3d | `p $xmm0` (4.5/2.0/4.0/1.0/fail-safe), `p *(char*)($rbx+0x1163)`, `+0x1164`; then bp `CGameScreen::StartRound` 0x1004d2c58 to time the actual start |
+| 8 | tower reseed (§7.2) | `CGameScreen::ReSeedTowers` 0x1004d2998, `finish` | dump `*(int*)(tower+0x330)` for each tower in `*(long*)(*(long*)($rdi+0x1050)+0xf0)` vector: expect 16807, 282475249, … in order |
+| 9 | new-tower seed from clock() (§7.2) | 0x1002184e6 | `p $esi` (seed written to the tower) |
+| 10 | weapon state machine and overshoot (§6.1) | `CWeapon::Process` 0x10036cfd8 and the fire branch 0x10036d113 | `*(int*)($rdi+0x60)`, `*(float*)($rdi+0x68)`, `*(float*)($rdi+0x190)`, `*(float*)($rdi+0x194)`; shot spacing = ⌈CD'/dt⌉ + ⌈FD'/dt⌉ ticks |
+| 11 | Tower Boost modifier (§9.2) | `CModifierStack::CalculateCooldown` 0x1002b726c, `finish` | in `*(float*)$rsi`, out `$xmm0` (×0.55556 during the boost; check a cooldown already running shortens at once) |
+| 12 | Tower Boost scope and duration (§9.2) | 0x10039a1f7 (GetTowersInRange result in FireAt), 0x10039a3fa (expiry) | vector in `$rax`; `*(float*)($rdi+0x22c)` reaches 12.0 |
+| 13 | power trackers, initial charge (§9.1) | 0x10024e556 (tracker construction), `PowerUseTracker::IsReady` 0x100246a9e | `$xmm0/$xmm1/$xmm2` (CDMin, CDMax, initial elapsed = 15.0), `$r8d` (Count 3); log the tick when IsReady first returns true (expect 900 ticks after StartGame) |
+| 14 | `PowerCooldownMultiplier` unused (§9.1) | watchpoint `watchpoint set expression -w read -- (rules+0x2e0)` | never triggers |
+| 15 | Bloon Boost at spawn (§9.3) | 0x10010980d / 0x100109812 (CModifySpeedStatusEffect ctor in `Add`) | `$xmm0` = 1.2, `$xmm1` = window time left, `$edx` = layers (−1 expected) |
+| 16 | Bloon Boost on children (§9.3) | `CModifySpeedStatusEffect::GetCopy` 0x1001e1c90 | `*(float*)($rdi+0x14)`, `+0x18`, `*(char*)($rdi+0x84)` |
+| 17 | send queue and spawn timing (§8) | `CRoundManager::SendBloonWave` 0x1001567ae, `CBloonWave::SpawnBloon` 0x10034ac64, `IsBloonSendQueueFull` 0x100157302 | wave `+0x24` (interval), `+0x28` (timer) at each spawn, with the tick index: first spawn at 2·Interval; the queue refuses the 6th |
+| 18 | send arrival latency (§8.2) | `CGameScreen::HandleSentBloonWave` 0x1004dcf4e on the receiver | compare with the sender's purchase time (`CGameProfile+0x28` on both machines) |
+| 19 | bloon movement and dt (§3.1) | `CBloon::UpdateMotion` 0x1001731f0 | `$xmm0` (dt), `$xmm1` (speed), `*(float*)($rdi+0x340)` before and after |
+| 20 | child spacing per type (§3.3) | 0x10010b2ce / 0x10010b330 in `PopBloon` | `$xmm1` / `$xmm2` (half extent, spacing) with the parent type `*(int*)(*(long*)($r14+0x280)+0x30)` |
+| 21 | overkill and multi-layer (§3.4) | 0x10010b178 | `*(float*)($r14+0x300)` (negative = overflow), `*(long*)($r14+0x290)` status mask |
+| 22 | regrow (§3.5) | 0x1001eac0e | `*(float*)($rdi+0xac)` timer, `+0xb0` = 3.0 |
+| 23 | targeting choice (§4) | 0x1002b2fbb (after FindTarget) | `$rax` bloon, `*(float*)($rax+0x340)`, RBE `*(int*)(*(long*)($rax+0x280)+0x34)`, mode `*(int*)($rbx+0x244)` |
+| 24 | range uses HitAddon (§4.3) | 0x100107ac1 | `$xmm0` = (r + HitAddon)², `$xmm1` = d²; test with a MOAB at the range edge |
+| 25 | grid cell size (§5.3) | 0x10010c250 | `*(float*)($r14+0x30b8)`, `+0x30bc` (expected 20, 20) |
+| 26 | pierce on an immune hit (§5.4) | 0x10041aa41 | the projectile's pierce `*(int*)($r14+0x278)` before and after on Black + Explosive |
+| 27 | `PercentageChance` for other statuses (§5.7) | `CApplyStatusEffectTask::Apply` 0x100395b16 | `*(long*)($rdi+0x1f0)` type, `*(float*)($rdi+0x214)` chance |
+| 28 | village non-stacking (§6.2) | `CTowerManager::CombineModifiers` 0x10016d59c | two villages covering one tower; read the combined level-0 modifier |
+| 29 | Banana timing and value (§6.4) | 0x10036cb57 (spread cooldown), `CWeapon::Fire` 0x10036db8e (farm), `CCollectableTask::Collect` 0x1003b6650 | `$xmm1` = window/2; shot timestamps; payout `$xmm0` at 0x1003b6701; also test a farm placed between rounds (`*(int*)($rdi+0x140)`) |
+| 30 | Red Hot Spikes persistence and RNG (§9.4) | 0x1004663b6, then `CProjectile::Process` 0x10041a702 on the spike projectile | pierce across a round change; the seed passed to `CreatePowerTowerInstance` 0x10012b470 (`$r8d`) |
+| 31 | ability freeze between rounds (§6.1) | 0x10036d031 | hits while `roundManager+0x40 == 0` for ability weapons |
+| 32 | empty-region sync (§1.3) | `CGame::HandleDeclaredEmptyRegions` 0x100218e9e | how often it fires, and how many mirror bloons get flagged |
