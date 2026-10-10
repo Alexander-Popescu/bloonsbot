@@ -77,7 +77,10 @@ def test_scripted_beats_idle_on_park(gd):
     bot = ScriptedPlayer(defend_only, gd=gd)
     m, _ = _play(gd, cfg, (ObservationOnly(bot), IdlePlayer()), max_ticks=20 * TICKS_PER_MIN)
     assert m.result is not None and m.result.winner == 0, m.result
-    assert m.result.round == 4
+    # Idle dies to the round-4 natural bloons, but the round counter can already read 5: the next round starts at
+    # min(host-complete + 4.5 s, guest-complete + 4.0 s, ...) (engine_semantics.md §2.4), so a side that clears
+    # round 4 quickly starts round 5 while idle's round-4 bloons are still leaking.
+    assert m.result.round in (4, 5), m.result
     assert _reject_rate(bot) < 0.01, bot.stats
 
     bot = ScriptedPlayer(load_strategy("meta"), gd=gd)
