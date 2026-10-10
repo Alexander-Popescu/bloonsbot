@@ -24,6 +24,9 @@ WS3 implementation notes:
 * Aircraft (``kind == "aircraft"``) carry their parent's ``upgrade_seq`` and ``flags["parent_type"]``; their
   definition is ``gd.resolved(parent_type, seq).aircraft``. The TOWERS phase skips them; WS4's AIRCRAFT phase
   calls :func:`process_tower` with ``global_range=1000``. ``kind == "power"`` towers are skipped too (WS4).
+* A placed tower with an ``AircraftList`` calls ``engine.subtowers.spawn_aircraft(side, gd, ctx, tower)`` (proposed
+  WS4 hook, which should create each aircraft with ``create_tower(kind="aircraft", parent_id=tower.id)``);
+  until it exists, "AircraftList" is reported as UNIMPLEMENTED.
 * Sequence groups: the current position of each ``FiringSequence`` group lives in ``flags["seq_pos"]`` and
   advances when the current slot fires (INFERRED).
 * ``flags["has_aura"]`` is set when an active, non-ability weapon has a root ``TowerModifier`` task without a
@@ -261,6 +264,17 @@ def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_nam
             elif ctx.unknowns.farm_between_rounds != "fire_immediately":
                 ctx.report_unknown("farm_between_rounds", ctx.unknowns.farm_between_rounds)
     _fire_placement_sequence(side, gd, ctx, t, rt)
+    aircraft = rt.tower_fields.get("AircraftList", _base_raw(gd, t, "AircraftList", ())) or ()
+    if aircraft and kind == "tower":
+        from bloonsim.engine import subtowers
+
+        spawn = getattr(subtowers, "spawn_aircraft", None)
+        try:
+            if spawn is None:
+                raise NotImplementedError
+            spawn(side, gd, ctx, t)
+        except NotImplementedError:
+            ctx.report_unimplemented("AircraftList")
     return t
 
 

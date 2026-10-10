@@ -186,7 +186,7 @@ def _select_by_type(root: dict, t: str) -> list[dict]:
 def mini_resolve(root: Path, tower: str, seq: tuple[int, ...], aircraft: str | None = None) -> ResolvedTower:
     """Test-only incremental resolver (TowerUpgrade Weapons/Replace, WeaponUpgrade Adjust/Replace/TaskUpgrade)."""
     traw = load_json(root / "TowerDefinitions" / f"{tower}.tower")
-    ups = load_json(root / "UpgradeDefinitions" / f"{tower}.upgrades")["Upgrades"]
+    ups = load_json(root / "UpgradeDefinitions" / f"{tower}.upgrades")["Upgrades"] if seq else []
     fields = dict(traw)
     weapons: list[dict | None] = [
         (load_json(root / "WeaponDefinitions" / tower / w) if w else None) for w in traw.get("DefaultWeapons", [])]
@@ -296,6 +296,91 @@ class FakeGD:
         if name not in self.maps:
             raise NotImplementedError("fake map")
         return self.maps[name]
+
+
+_ORDER = ("Red", "Blue", "Green", "Yellow", "Pink", "Black", "White", "Lead", "Zebra", "Rainbow", "Ceramic",
+          "MOAB", "BFB", "ZOMG")
+
+
+def real_bloons(root: Path) -> dict[str, BloonDef]:
+    out = {}
+    for n in _ORDER:
+        r = load_json(root / "BloonDefinitions" / f"{n}.bloon")
+        out[n] = BloonDef(name=n, initial_health=float(r.get("InitialHealth", 1)), rbe=int(r.get("RBE", 1)),
+                          children=tuple(c.replace(".bloon", "") for c in r.get("ChildBloons", ())),
+                          base_speed=float(r.get("BaseSpeed", 0)), speed_multiplier=float(r.get("SpeedMultiplier", 1)),
+                          radius=float(r.get("Radius", float(r.get("Scale", 1.0)) * 13.0)),
+                          hit_addon=float(r.get("HitAddon", 0.0)),
+                          damage_immunity=frozenset(r.get("DamageImmunity", ())),
+                          status_immunity=frozenset(r.get("StatusImmunity", ())),
+                          is_moab_class=n in ("MOAB", "BFB", "ZOMG"), can_go_underground=r.get("CanGoUnderground", True),
+                          rotate_to_path_direction=r.get("RotateToPathDirection"), draw_layer=r.get("DrawLayer"),
+                          scale=r.get("Scale"), raw=r)
+    return out
+
+
+class _LazyWeapons(dict):
+    def __init__(self, root: Path) -> None:
+        super().__init__()
+        self.root = root
+
+    def __missing__(self, key: tuple[str, str]) -> WeaponSpec:
+        w = load_weapon_file(self.root, key[0], key[1])
+        self[key] = w
+        return w
+
+
+class _LazyTowers(dict):
+    def __init__(self, root: Path) -> None:
+        super().__init__()
+        self.root = root
+
+    def __missing__(self, key: str) -> TowerDef:
+        p = self.root / "TowerDefinitions" / f"{key}.tower"
+        if not p.exists():
+            raise KeyError(key)
+        t = load_tower_def(self.root, key)
+        self[key] = t
+        return t
+
+    def get(self, key, default=None):  # noqa: ANN001
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+
+def fake_track_map(track_x: int = 120, half_width: int = 8) -> Any:
+    """A 240x320 mask whose only PATH pixels are a vertical strip around ``track_x`` (the test track)."""
+    from bloonsim.constants import MASK_PATH
+    from bloonsim.data.mask import Mask
+
+    px = np.zeros((320, 240), dtype=np.uint8)
+    px[:, track_x - half_width:track_x + half_width + 1] = MASK_PATH
+    side = SimpleNamespace(mask=Mask(width=240, height=320, px=px))
+    return SimpleNamespace(sides={"left": side, "right": side})
+
+
+class RealGD(FakeGD):
+    """FakeGD backed by the real game files through the test-only loader and :func:`mini_resolve`."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__()
+        self.root = root
+        self.bloons = real_bloons(root)
+        self.bloon_order = _ORDER
+        self.towers = _LazyTowers(root)
+        self.weapons = _LazyWeapons(root)
+        self.maps["fake"] = fake_track_map()
+
+    def resolved(self, tower: str, seq: tuple[int, ...] = (), policy: Any = None) -> ResolvedTower:
+        key = (tower, tuple(seq))
+        rt = self.table.get(key)
+        if rt is None:
+            ac = self.towers[tower].raw.get("AircraftList") or []
+            rt = mini_resolve(self.root, tower, tuple(seq), aircraft=ac[0].replace(".tower", "") if ac else None)
+            self.table[key] = rt
+        return rt
 
 
 def simple_tower(gd: FakeGD, name: str, weapon: dict | WeaponSpec, *, camo: bool = False,

@@ -246,9 +246,10 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
     pr["weapon_slot"] = weapon_slot
     m: dict[str, Any] = {"type": mtype}
     pr["mv"] = m
-    if mtype == "Forward" and "Direction" in mv:
-        d = mv["Direction"]
-        p.heading = math.atan2(float(d[0]), -float(d[1]))
+    if mtype == "Forward":
+        if "Direction" in mv:
+            d = mv["Direction"]
+            p.heading = math.atan2(float(d[0]), -float(d[1]))
     elif mtype == "Target":
         pass
     elif mtype == "GoToTarget":
