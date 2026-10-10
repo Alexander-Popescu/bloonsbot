@@ -34,6 +34,20 @@ PriceModifier, village discounts and powers on top.
   which is only a matching hint), a numeric pair adds element-wise, other lists append the new items.
   ``"ignore"`` (group-A generator): leave the field unchanged.
 * ``rmuc_counters`` (``UnknownsConfig.rmuc_counters``): ``"after"`` (default) / ``"before"`` this purchase.
+* ``swap_replay`` (``UnknownsConfig.upgrade_swap_replay``): what a slot swap does to the effects of upgrades bought
+  earlier. ``"none"`` (default, the model above): the fresh weapon file replaces them, so they are lost.
+  ``"replay"``: after the swap, the ``WeaponUpgrade`` entries of every earlier purchase (purchase order, each with
+  the counters it was bought with) are re-applied to the swapped slots only. The data is written for the second
+  reading (RingOfFire.weapon CooldownTime 1.3242857 = 0.2022857 + the three path-1 cuts; TripleDarts.weapon
+  centre NumPersists 1 vs wiki 5; Bloonchipper's Suckier multiplier vs the p1t2 swap; More Bananas' slot-1
+  MaxShots), but ES only says "incremental" and "new CWeapon"; see docs/simulator/upgrade_diff_report.md.
+  ``"rebuild"``: every purchase rebuilds the definition from the base tower, applying the owned upgrades in
+  purchase order (swaps first, then weapon ops; counters = current tiers). This is the research rebuild model
+  with purchase order instead of file order; it also satisfies the cross-path ``RequiresMinUpgradeCounters``
+  fix-ups in either order (Ring of Fire AoE range, Glaive damage type), which ``"replay"`` does not.
+  ``"rebuild_file_order"``: the research rebuild model itself at every purchase (file order; the result depends
+  only on the tiers). It is the only reading consistent with every wiki-checked claim, including Sub "Barbed Darts
+  has no effect when Airburst Darts is purchased, regardless of order".
 
 Ops inside one ``WeaponUpgrade`` run as ``Adjust``, ``Replace``, then ``TaskUpgrade`` (both research generators;
 the engine order is not traced and no 6.24 entry has two of them touching the same field).
@@ -44,7 +58,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
 from bloonsim.data.towers import WeaponSpec, weapon_from_raw
 
@@ -61,13 +75,16 @@ class ResolutionPolicy:
     adjust_absent: str = "insert"  # [WS1] UnknownsConfig.adjust_absent_field: "insert" | "noop"
     adjust_non_numeric: str = "merge"  # [WS1] UnknownsConfig.adjust_non_numeric: "merge" | "ignore"
     rmuc_counters: str = "after"  # [WS1] UnknownsConfig.rmuc_counters: "after" | "before"
+    #: [WS1] UnknownsConfig.upgrade_swap_replay: "none" | "replay" | "rebuild" | "rebuild_file_order"
+    swap_replay: str = "none"
 
     @classmethod
     def from_unknowns(cls, u: "UnknownsConfig") -> "ResolutionPolicy":
         return cls(select_by_type_siblings=u.select_by_type_siblings, nested_replace=u.nested_replace,
                    adjust_absent=getattr(u, "adjust_absent_field", "insert"),
                    adjust_non_numeric=getattr(u, "adjust_non_numeric", "merge"),
-                   rmuc_counters=getattr(u, "rmuc_counters", "after"))
+                   rmuc_counters=getattr(u, "rmuc_counters", "after"),
+                   swap_replay=getattr(u, "upgrade_swap_replay", "none"))
 
 
 #: Policy that reproduces the group-A research generator (research/towers/_gen/gen_towers.py).
@@ -223,17 +240,19 @@ class _Body:
 
 
 class _State:
-    __slots__ = ("body", "aircraft", "noop", "inserted", "swapped")
+    __slots__ = ("body", "aircraft", "noop", "inserted", "swapped", "history")
 
     def __init__(self, body: _Body, aircraft: _Body | None):
         self.body, self.aircraft = body, aircraft
         self.noop: list[str] = []
         self.inserted: list[str] = []
         self.swapped: list[int] = []
+        #: purchases so far: (upgrade, counters used for its RequiresMinUpgradeCounters)
+        self.history: list[tuple["UpgradeDef", tuple[int, int]]] = []
 
     def fork(self) -> "_State":
         s = _State(self.body.fork(), self.aircraft.fork() if self.aircraft is not None else None)
-        s.noop, s.inserted = list(self.noop), list(self.inserted)
+        s.noop, s.inserted, s.history = list(self.noop), list(self.inserted), list(self.history)
         return s
 
 
@@ -429,10 +448,12 @@ def _slot_indices(wu: Mapping[str, Any]) -> list[int]:
     return [0]  # neither -> slot 0 (_schema_group_a.md §4, wiki-checked)
 
 
-def _apply_weapon_upgrade(body: _Body, wu: Mapping[str, Any], ctx: _Ctx) -> None:
+def _apply_weapon_upgrade(body: _Body, wu: Mapping[str, Any], ctx: _Ctx, only: Iterable[int] | None = None) -> None:
     if not _req_ok(wu, ctx.counters):
         return
     for i in _slot_indices(wu):
+        if only is not None and i not in only:
+            continue
         if i >= len(body.slots) or body.slots[i] is None:
             ctx.noop(f"slot {i} is empty")
             continue
@@ -480,12 +501,22 @@ def _apply_purchase(gd: "GameData", st: _State, u: "UpgradeDef", counters: tuple
     if u.is_aircraft_upgrade:
         if st.aircraft is None:
             ctx.noop("IsAircraftUpgrade but the tower has no aircraft")
+            st.history.append((u, counters))
             return
         body = st.aircraft
     for tu in u.tower_upgrades:
         _apply_tower_upgrade(gd, body, tu, ctx, st.swapped)
+    swapped = {i for i in st.swapped if i < len(body.slots) and body.slots[i] is not None}
+    if policy.swap_replay == "replay" and swapped:
+        for prev, prev_counters in st.history:
+            if prev.is_aircraft_upgrade != u.is_aircraft_upgrade:
+                continue  # other body
+            rctx = _Ctx(policy, prev_counters, st, f"replay {_upgrade_label(prev)} onto {_upgrade_label(u)}")
+            for wu in prev.weapon_upgrades:
+                _apply_weapon_upgrade(body, wu, rctx, only=swapped)
     for wu in u.weapon_upgrades:
         _apply_weapon_upgrade(body, wu, ctx)
+    st.history.append((u, counters))
 
 
 # --------------------------------------------------------------------------------------------------
@@ -551,6 +582,26 @@ def _incremental_state(gd: "GameData", tower: str, seq: tuple[int, ...], policy:
         res = (_initial_state(gd, tower), ())
         cache[key] = res
         return res
+    if policy.swap_replay in ("rebuild", "rebuild_file_order"):
+        a, b = tiers_of(seq)
+        owned = []
+        n = [0, 0]
+        for p in seq:
+            n[p] += 1
+            owned.append(gd.upgrades.get((tower, p, n[p])))
+        last = owned[-1]
+        if policy.swap_replay == "rebuild_file_order":
+            owned = [gd.upgrades.get((tower, 0, t)) for t in range(1, a + 1)] + \
+                    [gd.upgrades.get((tower, 1, t)) for t in range(1, b + 1)]
+        st = _rebuild_state(gd, tower, owned, (a, b), policy)
+        sw_slots: tuple[int, ...] = ()
+        if last is not None:
+            sw_slots = tuple(int(k) for tu in last.tower_upgrades if _req_ok(tu, (a, b))
+                             for k in (tu.get("Weapons") or {}))
+        sw = ((), sw_slots) if (last is not None and last.is_aircraft_upgrade) else (sw_slots, ())
+        res = (st, (seq[-1], n[seq[-1]], sw))
+        cache[key] = res
+        return res
     prev, _ = _incremental_state(gd, tower, seq[:-1], policy)
     st = prev.fork()
     a, b = tiers_of(seq)
@@ -594,10 +645,19 @@ def rebuild_model(gd: "GameData", tower: str, p1: int, p2: int,
     ``RequiresMinUpgradeCounters`` is checked against the final combo.
     """
     _check(gd, tower, ())
-    st = _initial_state(gd, tower)
-    counters = (p1, p2)
     owned = [gd.upgrades.get((tower, 0, t)) for t in range(1, p1 + 1)] + \
             [gd.upgrades.get((tower, 1, t)) for t in range(1, p2 + 1)]
+    st = _rebuild_state(gd, tower, owned, (p1, p2), policy)
+    seq = (0,) * p1 + (1,) * p2
+    res = _freeze(gd, tower, seq, st, ())
+    return dataclasses.replace(res, extra={**res.extra, "model": "rebuild"})
+
+
+def _rebuild_state(gd: "GameData", tower: str, owned: list, counters: tuple[int, int],
+                   policy: ResolutionPolicy) -> _State:
+    """Rebuild from the base tower: every owned upgrade's TowerUpgrade(s), then every WeaponUpgrade(s), both in
+    the order of ``owned``; RequiresMinUpgradeCounters against ``counters``."""
+    st = _initial_state(gd, tower)
     for u in owned:
         if u is None:
             continue
@@ -617,6 +677,4 @@ def rebuild_model(gd: "GameData", tower: str, p1: int, p2: int,
             continue
         for wu in u.weapon_upgrades:
             _apply_weapon_upgrade(body, wu, ctx)
-    seq = (0,) * p1 + (1,) * p2
-    res = _freeze(gd, tower, seq, st, ())
-    return dataclasses.replace(res, extra={**res.extra, "model": "rebuild"})
+    return st

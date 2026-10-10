@@ -140,6 +140,15 @@ class UnknownsConfig:
     #: [WS1] Counters ``RequiresMinUpgradeCounters`` is checked against under incremental application: "after"
     #: this purchase (upgrades.py docstring, INFERRED) or "before" it. See docs/simulator/upgrade_diff_report.md.
     rmuc_counters: str = "after"  # [WS1]
+    #: [WS1] What a weapon-slot swap does to the effects of upgrades bought earlier (ES §6.1 says only
+    #: "incremental at purchase" and "a swapped-in weapon is a new CWeapon", INFERRED). "none" = lost (the fresh
+    #: weapon file replaces them; the WS0 model); "replay" = the earlier purchases' WeaponUpgrade entries are
+    #: re-applied to the swapped slots; "rebuild" = every purchase rebuilds from the base tower with the owned
+    #: upgrades in purchase order; "rebuild_file_order" = the research rebuild model (_schema_group_a.md §5) at
+    #: every purchase (fits every wiki-checked number). The data is authored for carry-over
+    #: (RingOfFire.weapon cooldown 1.3242857 = 0.2022857 + the path-1 cuts; Triple Darts centre pierce; bank 2/3 =
+    #: 63): docs/simulator/upgrade_diff_report.md. Needs an lldb check (proposed ES dynamic check #29 extension).
+    upgrade_swap_replay: str = "none"  # [WS1]
 
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:
