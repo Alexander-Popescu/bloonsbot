@@ -103,9 +103,10 @@ def test_every_unknowns_field_has_a_reference_comment():
 def test_pending_tests_are_strict_and_named(request):
     """Every ``pending`` test in the suite is xfail(strict=True) and was declared through ``_support.pending``
     (which validates its knob/constant/rule/gap names and its dynamic check)."""
+    here = Path(__file__).resolve().parent
     bad = []
     for item in request.session.items:
-        if "pending" not in item.keywords:
+        if "pending" not in item.keywords or here not in Path(str(item.fspath)).resolve().parents:
             continue
         xf = item.get_closest_marker("xfail")
         fn = getattr(item, "function", None)

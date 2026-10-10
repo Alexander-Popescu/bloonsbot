@@ -93,6 +93,8 @@ def default_total_spent(gd: "GameData", type_name: str, seq: tuple[int, ...]) ->
 
 
 def build_state(scenario: Scenario, gd: "GameData") -> "MatchState":
+    import numpy as np
+
     from bloonsim.engine import bloons as eb
     from bloonsim.engine import placement, spawning, towers
     from bloonsim.engine.phases import StepContext
@@ -185,6 +187,8 @@ def build_state(scenario: Scenario, gd: "GameData") -> "MatchState":
             row = side.bloons.row_of(bid)
             side.bloons.route[row] = int(bs.route)
             side.bloons.distance[row] = f32(bs.distance)
+            eb._update_positions(side, eb.field_routes(side, gd, ctx), np.array([row]),  # x, y, underground
+                                 eb.tables(gd).can_go_underground)
             if bs.health is not None:
                 side.bloons.health[row] = f32(bs.health)
     return ms

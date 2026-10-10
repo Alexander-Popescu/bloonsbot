@@ -36,7 +36,7 @@ PriceModifier, village discounts and powers on top.
   ``"ignore"`` (group-A generator): leave the field unchanged.
 * ``rmuc_counters`` (``UnknownsConfig.rmuc_counters``): ``"after"`` (default) / ``"before"`` this purchase.
 * ``swap_replay`` (``UnknownsConfig.upgrade_swap_replay``): what a slot swap does to the effects of upgrades bought
-  earlier. ``"none"`` (default, the model above): the fresh weapon file replaces them, so they are lost.
+  earlier. ``"none"`` (the model above): the fresh weapon file replaces them, so they are lost.
   ``"replay"``: after the swap, the ``WeaponUpgrade`` entries of every earlier purchase (purchase order, each with
   the counters it was bought with) are re-applied to the swapped slots only. The data is written for the second
   reading (RingOfFire.weapon CooldownTime 1.3242857 = 0.2022857 + the three path-1 cuts; TripleDarts.weapon
@@ -46,7 +46,7 @@ PriceModifier, village discounts and powers on top.
   purchase order (swaps first, then weapon ops; counters = current tiers). This is the research rebuild model
   with purchase order instead of file order; it also satisfies the cross-path ``RequiresMinUpgradeCounters``
   fix-ups in either order (Ring of Fire AoE range, Glaive damage type), which ``"replay"`` does not.
-  ``"rebuild_file_order"``: the research rebuild model itself at every purchase (file order; the result depends
+  ``"rebuild_file_order"`` (default since 2026-10-10): the research rebuild model itself at every purchase (file order; the result depends
   only on the tiers). It is the only reading consistent with every wiki-checked claim, including Sub "Barbed Darts
   has no effect when Airburst Darts is purchased, regardless of order".
 
