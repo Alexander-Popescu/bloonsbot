@@ -78,6 +78,8 @@ def test_duplicate_handler_registration_rejected():
         network.register_handler("net_tick")(lambda *a: None)
 
 
+@pytest.mark.skip(reason="superseded: WS4 replaces the default bloon_boost handler (payload {power, source, caster, "
+                         "target}); delivery of Bloon Boost is covered by tests/ws4")
 def test_default_bloon_boost_handler_adds_spawn_modifier(new_match):
     m = new_match(unknowns=UnknownsConfig(network_latency_s=0.1))
     ctx = StepContext(ms=m.state, gd=m.gd, tick=0)

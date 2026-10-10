@@ -144,16 +144,17 @@ def test_submit_stamps_and_orders(new_match):
     assert [t for t, _ in m.action_log] == [3, 3, 3, 3]
 
 
-def test_unimplemented_action_is_unsupported(new_match):
+def test_ability_and_collect_dispatch_to_ws4(new_match):
+    # Originally checked that CollectAt was UNSUPPORTED before WS4 merged; WS4 now implements it.
     m = new_match()
     m.submit(0, [A.UseAbility(tower_id=12345)])
     m.submit(0, [A.CollectAt(10.0, 10.0)])
     m.step()
     r_ability, r_collect = m.state.action_results
     assert r_ability.reason is A.RejectReason.NO_SUCH_TOWER
-    assert r_collect.reason is A.RejectReason.UNSUPPORTED  # WS4 collect_at not merged yet
+    assert r_collect.accepted and r_collect.info["cash"] == 0.0  # nothing to collect
     what = [e.data["what"] for e in m.state.events.events if e.kind is EventKind.UNIMPLEMENTED]
-    assert any(w.startswith("action:CollectAt") for w in what)
+    assert not any(w.startswith("action:CollectAt") for w in what)
 
 
 def test_actions_rejected_after_game_over(new_match):

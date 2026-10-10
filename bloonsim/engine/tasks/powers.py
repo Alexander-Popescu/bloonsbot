@@ -19,18 +19,53 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from bloonsim.engine.tasks import TaskContext, register
+from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
     from bloonsim.data.towers import TaskSpec
+    from bloonsim.engine.state import SpawnModifierInstance
 
 
 @register("ApplyBloonSpawnModifier")
-def apply_bloon_spawn_modifier(task: "TaskSpec", tctx: TaskContext) -> None:
-    """Add the SpawnModifierInstance to the field given by ``tctx.side`` (the caller picks the opponent's field)."""
-    raise NotImplementedError("WS4")
+def apply_bloon_spawn_modifier(task: "TaskSpec", tctx: TaskContext) -> "SpawnModifierInstance | None":
+    """Add the SpawnModifierInstance to the field given by ``tctx.side`` (the caller picks the opponent's field).
+
+    ``CApplyBloonSpawnModifierTask::Apply`` (ES §9.3): ``CBloonManager::AddBloonSpawnModifier``, then
+    ``CRoundManager::ApplyModifierToWaves`` copies (IntervalMult, RemainingTime, id) into the queued sent waves
+    (PlayerSent modifiers only touch the sent queue)."""
+    from bloonsim.engine.spawning import WaveModifier
+    from bloonsim.engine.state import SpawnModifierInstance
+    from bloonsim.engine.status import affects_flag
+
+    p = task.params
+    ctx = tctx.ctx
+    side = tctx.side
+    affects_name = p.get("Affects", "PlayerSent")
+    affects = affects_flag(affects_name)
+    if affects == 0:
+        ctx.report_unimplemented(f"ApplyBloonSpawnModifier.Affects:{affects_name}")
+        return None
+    for key in ("UpgradeBloon", "BloonCostMultiplier", "CamoCostMultiplier", "RegrowCostMultiplier",
+                "IncomeNegativeMultiplier", "CompoundEffect", "BonusHealthEffect"):
+        if p.get(key) is not None:
+            ctx.report_unimplemented(f"ApplyBloonSpawnModifier.{key}")
+    m = SpawnModifierInstance(
+        id=ctx.new_id(), source=str(tctx.extra.get("power", "")), owner_player=tctx.owner_player,
+        remaining=f32(float(p.get("Duration", 0.0))), affects=affects,
+        speed_multiplier=float(p.get("SpeedMultiplier", 1.0)),
+        interval_multiplier=float(p.get("IntervalMultiplier", 1.0)),
+        health_multiplier=float(p.get("HealthMultiplier", 1.0)),
+        affects_children=bool(p.get("AffectsChildren", True)), persists=int(p.get("Persists", -1)),
+        params={k: v for k, v in p.items() if k != "Tasks"},
+    )
+    side.spawn_modifiers.append(m)
+    for wave in side.spawner.send_queue:
+        wave.modifiers.append(WaveModifier(modifier_id=m.id, interval_multiplier=m.interval_multiplier,
+                                           remaining=m.remaining))
+    return m
 
 
 @register("CreateAtPathPoint", "ScreenWipe", "FireOverTime")
 def other_power_tasks(task: "TaskSpec", tctx: TaskContext) -> None:
     """Shield / Juggerlanche / Lightning Bolts: not needed for Boosts Only."""
-    raise NotImplementedError("WS4 (not required for Boosts Only)")
+    tctx.ctx.report_unimplemented(task.type)

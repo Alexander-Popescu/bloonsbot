@@ -21,40 +21,291 @@
     and is destroyed.
 * PROFILE phase (``CGameProfile::Process``): ``Update(dt)`` for every tracker, ``game_time += dt`` (float64), and
   ``global_power_lock`` countdown (profile+0x240/+0x248; its other uses are UNKNOWN, ES UNKNOWN 10).
+
+WS4 notes:
+* Rejection order: not in loadout -> ``NOT_IN_LOADOUT``; uses >= Count -> ``POWER_NO_USES``; global lock > 0 ->
+  ``POWER_LOCKED``; tracker not ready -> ``POWER_NOT_READY``; bad placement -> ``POWER_INVALID_TARGET``.
+* Cross-field effects travel as ``NetMessage``\\s: kind ``bloon_boost`` (category Bloon) and ``power_effect`` (any
+  other power with ``TargetingSide: Opponent``), payload ``{power, source, caster, target[, x, y]}``. This module
+  registers :func:`on_message` for both kinds with WS5's ``match.network.register_handler(..., replace=True)``.
+* WS5's action dispatcher checks the loadout before calling :func:`activate_power`; the check is repeated here.
+* Cooldown reducers (COBRA ``BoostReducer``) are read from ``TowerState.flags["boost_reducer"]`` =
+  ``{category: seconds}`` (none exist in Boosts Only; the BoostReducer task itself reports UNIMPLEMENTED).
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from bloonsim.constants import POWER_CATEGORY_BLOON, POWER_CATEGORY_TOWER, POWER_INITIAL_ELAPSED_FRACTION
+from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
+    from bloonsim.data.powers import PowerDef
+    from bloonsim.data.towers import WeaponSpec
     from bloonsim.engine.phases import StepContext
-    from bloonsim.match.actions import ActionResult, ActivatePower
+    from bloonsim.match.actions import ActionResult, ActivatePower, RejectReason
     from bloonsim.match.config import Loadout
-    from bloonsim.match.state import MatchState, PowerTrackerState
+    from bloonsim.match.state import MatchState, NetMessage, PowerTrackerState
+
+#: NetMessage kinds handled by :func:`on_message`.  [WS4]
+POWER_MESSAGE_KINDS: tuple[str, ...] = ("bloon_boost", "power_effect")
 
 
 def effective_powers(gd: "GameData", loadout: "Loadout") -> tuple[str, ...]:
     """Power TypeNames the player actually has (forced powers override the loadout)."""
-    raise NotImplementedError("WS4")
+    rules = gd.rules
+    chosen = tuple(rules.forced_powers) if rules.forced_powers else tuple(loadout.powers)
+    banned = set(rules.banned_powers)
+    out = [p for p in chosen if p not in banned]
+    if rules.maximum_powers and rules.maximum_powers > 0:
+        out = out[: rules.maximum_powers]
+    return tuple(out)
 
 
 def init_trackers(gd: "GameData", powers: tuple[str, ...]) -> list["PowerTrackerState"]:
-    raise NotImplementedError("WS4")
+    from bloonsim.match.state import PowerTrackerState
+
+    out = []
+    for name in powers:
+        pd = gd.powers[name]
+        max_cd = f32(float(pd.max_cooldown))
+        elapsed = f32(max_cd * POWER_INITIAL_ELAPSED_FRACTION) if pd.has_initial_cooldown else max_cd
+        out.append(PowerTrackerState(power=name, max_uses=int(pd.count), uses=0, elapsed=elapsed))
+    return out
+
+
+def _reducers(ms: "MatchState", player: int, category: str) -> float:
+    total = 0.0
+    for t in ms.sides[player].towers.values():
+        red = t.flags.get("boost_reducer")
+        if red:
+            total += float(red.get(category, 0.0))
+    return total
 
 
 def cooldown_of(ms: "MatchState", gd: "GameData", player: int, power: str) -> float:
-    raise NotImplementedError("WS4")
+    """``PowerUseTracker::GetCooldownDuration`` = ``max(CDMax - sum(reducers), CDMin)`` (float32)."""
+    pd = gd.powers[power]
+    max_cd = float(pd.max_cooldown)
+    min_cd = float(getattr(pd, "min_cooldown", 0.0))
+    red = _reducers(ms, player, getattr(pd, "category", "")) if ms is not None else 0.0
+    return f32(max(max_cd - red, min_cd))
+
+
+def tracker(ms: "MatchState", player: int, power: str) -> "PowerTrackerState | None":
+    for t in ms.players[player].powers:
+        if t.power == power:
+            return t
+    return None
 
 
 def is_ready(ms: "MatchState", gd: "GameData", player: int, power: str) -> bool:
-    raise NotImplementedError("WS4")
+    """``IsReady`` (elapsed >= cooldown) and uses left and no global lock (what ``ButtonPressed`` checks)."""
+    t = tracker(ms, player, power)
+    if t is None or t.uses >= t.max_uses:
+        return False
+    if ms.players[player].global_power_lock > 0.0:
+        return False
+    return t.elapsed >= cooldown_of(ms, gd, player, power)
+
+
+def _result(ctx: "StepContext", player: int, seq: int, action: "ActivatePower", accepted: bool,
+            reason: "RejectReason | None" = None, **info: Any) -> "ActionResult":
+    from bloonsim.match.actions import ActionResult
+
+    return ActionResult(tick=ctx.tick, player=player, seq=seq, action=action, accepted=accepted, reason=reason,
+                        info=dict(info))
+
+
+def power_weapon(gd: "GameData", pd: "PowerDef") -> "WeaponSpec | None":
+    """The agent weapon of a power: ``WeaponDefinitions/<TowerType>/<Weapon>``, or the power tower's first default
+    weapon when the .power has no ``Weapon`` (track powers)."""
+    folder = pd.tower_type or pd.type_name
+    file = pd.weapon
+    if not file:
+        td = gd.towers.get(folder)
+        if td is None or not td.default_weapons:
+            return None
+        file = td.default_weapons[0]
+    return gd.weapons.get((folder, file))
+
+
+def _track_power_placement_ok(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, pd: "PowerDef",
+                              x: float, y: float) -> bool:
+    """On-path mask rule for ``PlacementMode: Tower`` powers (research/maps/placement.md §3): ``HitTest(PATH)`` over
+    the PlacementRadius circle (``UnknownsConfig.track_power_uses_placement_radius``) or the single pixel."""
+    from bloonsim.constants import MASK_PATH, SIDE_HEIGHT, SIDE_WIDTH
+    from bloonsim.data.mask import Footprint, mask_allows
+
+    side = ms.sides[player]
+    mask = gd.map(side.map_name).sides[side.map_side].mask
+    td = gd.towers.get(pd.tower_type or pd.type_name)
+    if td is None:
+        return False
+    if ctx.unknowns.track_power_uses_placement_radius:
+        fp = Footprint(in_water=td.can_be_placed_in_water, on_land=td.can_be_placed_on_land,
+                       on_path=td.can_be_placed_on_path, anywhere=td.can_be_placed_anywhere,
+                       can_be_overlapped=td.can_be_overlapped, use_radius=True,
+                       radius=float(td.placement_radius), w=float(td.placement_w), h=float(td.placement_h))
+        ok = mask_allows(mask, fp, x, y)
+    else:
+        ix, iy = int(x), int(y)
+        ok = 0 <= ix < SIDE_WIDTH and 0 <= iy < SIDE_HEIGHT and bool(mask.at(ix, iy) & MASK_PATH)
+    if ok and ctx.unknowns.track_power_checks_overlap:
+        from bloonsim.engine.placement import can_place
+
+        ok = can_place(side, gd, side.map_name, td.type_name, x, y).ok
+    return ok
+
+
+def _power_tower_seed(ctx: "StepContext") -> int:
+    """``CPowerFactory::CreatePowerTowerInstance`` (ES §9.4): seed normalised, or one MINSTD step from 1 when 0.
+    The seed ``FirePowerTasks`` passes is UNKNOWN (``UnknownsConfig.track_power_seed``)."""
+    from bloonsim.rng import MinStdRand, minstd_next
+    from bloonsim.unknowns import require
+
+    seed = require(ctx.unknowns, "track_power_seed", ctx.unknowns.track_power_seed)
+    if seed is None:
+        ctx.report_unknown("track_power_seed", "seed 0 path")
+        seed = 0
+    if seed % (2**31 - 1) == 0:
+        return minstd_next(1)
+    return MinStdRand.seeded(seed).state
+
+
+def _fire_power_tasks(ms: "MatchState", gd: "GameData", ctx: "StepContext", caster: int, field_index: int,
+                      pd: "PowerDef", x: float | None = None, y: float | None = None) -> None:
+    """``CPowerFactory::FirePowerTasks`` / ``ActivateTowerBoost`` / the Bloon Boost arrival: run the power weapon's
+    task tree on ``ms.sides[field_index]``. Placed powers get a transient power tower (``kind="power"``, not
+    inserted in ``side.towers``; FireWeaponAndDestroy) that carries the RNG for the spread."""
+    from bloonsim.engine.tasks import TaskContext, run_tasks
+    from bloonsim.engine.towers import TowerState
+
+    w = power_weapon(gd, pd)
+    if w is None:
+        ctx.report_unimplemented(f"power:{pd.type_name}:no_weapon")
+        return
+    side = ms.sides[field_index]
+    tower = None
+    origin = (0.0, 0.0)
+    if x is not None and y is not None:
+        origin = (f32(x), f32(y))
+        tower = TowerState(id=ctx.new_id(), type_name=pd.tower_type or pd.type_name, x=origin[0], y=origin[1],
+                           kind="power", owner=caster, placed_tick=ctx.tick, rng_state=_power_tower_seed(ctx))
+        side.stats.setdefault("power_towers", []).append(tower.id)
+    tctx = TaskContext(side=side, gd=gd, ctx=ctx, owner_player=caster, tower=tower, weapon_slot=0, origin=origin,
+                       target_point=origin if tower is not None else None, extra={"power": pd.type_name})
+    run_tasks(w.tasks, tctx)
+
+
+def _limited_amount_reached(ms: "MatchState", ctx: "StepContext", player: int) -> bool:
+    cap = ctx.unknowns.track_power_limited_amount_cap
+    if cap is None:
+        return False
+    side = ms.sides[player]
+    owners = set(side.stats.get("power_towers", []))
+    alive = sum(1 for t in side.tasks.values() if t.alive and getattr(t, "owner_tower", None) in owners)
+    return alive >= cap
 
 
 def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, action: "ActivatePower",
                    seq: int) -> "ActionResult":
-    raise NotImplementedError("WS4")
+    from bloonsim.match.actions import RejectReason
+    from bloonsim.match.events import Event, EventKind
+
+    t = tracker(ms, player, action.power)
+    if t is None:
+        return _result(ctx, player, seq, action, False, RejectReason.NOT_IN_LOADOUT)
+    if t.uses >= t.max_uses:
+        return _result(ctx, player, seq, action, False, RejectReason.POWER_NO_USES)
+    p = ms.players[player]
+    if p.global_power_lock > 0.0:
+        return _result(ctx, player, seq, action, False, RejectReason.POWER_LOCKED)
+    if t.elapsed < cooldown_of(ms, gd, player, action.power):
+        return _result(ctx, player, seq, action, False, RejectReason.POWER_NOT_READY)
+    pd = gd.powers[action.power]
+    placed = pd.placement_mode == "Tower"
+    x, y = action.x, action.y
+    if pd.placement_mode == "TargetTower":
+        ctx.report_unimplemented(f"power:{pd.type_name}:TargetTower")
+        return _result(ctx, player, seq, action, False, RejectReason.UNSUPPORTED)
+    if placed:
+        if pd.placement_position is not None and (x is None or y is None):
+            x, y = pd.placement_position
+        if x is None or y is None or not _track_power_placement_ok(ms, gd, ctx, player, pd, x, y):
+            return _result(ctx, player, seq, action, False, RejectReason.POWER_INVALID_TARGET)
+        if _limited_amount_reached(ms, ctx, player):
+            return _result(ctx, player, seq, action, False, RejectReason.POWER_INVALID_TARGET)
+    # CPowerButton::UsePower: energy, CPowerPlayedEvent, tracker.Use, global lock.
+    if float(gd.rules.power_energy_cost) > 0.0:
+        ctx.report_unimplemented("PowerEnergyCost")
+    t.uses += 1
+    t.elapsed = 0.0
+    p.global_power_lock = f32(float(gd.rules.power_global_cooldown))
+    opponent = ms.opponent(player)
+    if pd.category == POWER_CATEGORY_TOWER:
+        _fire_power_tasks(ms, gd, ctx, player, player, pd)  # ActivateTowerBoost on the caster's field
+        target_side = player
+    elif pd.category == POWER_CATEGORY_BLOON:
+        _post(ms, ctx, player, "bloon_boost", {"power": pd.type_name, "source": pd.type_name, "caster": player,
+                                               "target": opponent})
+        target_side = opponent
+    elif pd.targeting_side == "Opponent":
+        _post(ms, ctx, player, "power_effect", {"power": pd.type_name, "caster": player, "target": opponent,
+                                               "x": x, "y": y})
+        target_side = opponent
+    else:
+        if placed and ctx.unknowns.track_power_charges_base_cost:
+            _charge_base_cost(ms, gd, ctx, player, pd)
+        _fire_power_tasks(ms, gd, ctx, player, player, pd, x if placed else None, y if placed else None)
+        target_side = player
+    ctx.emit(Event(kind=EventKind.POWER_ACTIVATED, tick=ctx.tick, player=player, side=target_side,
+                   data={"power": pd.type_name, "category": pd.category, "uses": t.uses, "x": x, "y": y}))
+    return _result(ctx, player, seq, action, True, None, power=pd.type_name, uses=t.uses)
+
+
+def _charge_base_cost(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, pd: "PowerDef") -> None:
+    from bloonsim.match.economy import spend
+
+    td = gd.towers.get(pd.tower_type or pd.type_name)
+    if td is not None and td.base_cost:
+        spend(ms, ctx, player, float(td.base_cost))
+
+
+def _post(ms: "MatchState", ctx: "StepContext", sender: int, kind: str, payload: dict[str, Any]) -> None:
+    from bloonsim.match.network import post
+
+    post(ms, ctx, sender, kind, payload)
+
+
+def on_message(ms: "MatchState", gd: "GameData", ctx: "StepContext", msg: "NetMessage") -> None:
+    """Delivery of a power NetMessage on the receiving field (called by WS5's ``deliver_messages`` for
+    ``POWER_MESSAGE_KINDS``). Bloon Boost: the 12 s window starts now, on the receiver's authoritative field."""
+    payload = msg.payload
+    pd = gd.powers[payload["power"]]
+    target = int(payload.get("target", ms.opponent(msg.sender)))
+    caster = int(payload.get("caster", msg.sender))
+    x, y = payload.get("x"), payload.get("y")
+    placed = pd.placement_mode == "Tower" and x is not None and y is not None
+    _fire_power_tasks(ms, gd, ctx, caster, target, pd, x if placed else None, y if placed else None)
+
+
+def _register_net_handlers() -> None:
+    """Replace WS5's default ``bloon_boost`` handler (which only appends the SpawnModifierInstance) with
+    :func:`on_message`, which runs the power weapon's ``ApplyBloonSpawnModifier`` task on the receiver's field
+    (AddBloonSpawnModifier + ApplyModifierToWaves, ES §9.3), and handle ``power_effect`` the same way. Skipped when
+    ``match.network`` has no handler registry (pre-WS5 skeleton)."""
+    try:
+        from bloonsim.match.network import register_handler
+    except ImportError:
+        return
+    for kind in POWER_MESSAGE_KINDS:
+        register_handler(kind, replace=True)(on_message)
+
+
+_register_net_handlers()
 
 
 def process_profile(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
@@ -62,12 +313,10 @@ def process_profile(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> Non
 
     Wave-1 seam default: advances the float64 clock and float32 tracker elapsed values exactly as described, with
     a raw MaxCooldown read from GameData (WS4 replaces it with the reducer-aware cooldown)."""
-    from bloonsim.f32 import f32
-
     assert ctx.slot is not None
     p = ms.players[ctx.slot]
     for t in p.powers:
-        cd = f32(gd.powers[t.power].max_cooldown)
+        cd = cooldown_of(ms, gd, ctx.slot, t.power)
         if t.elapsed < cd:
             t.elapsed = f32(t.elapsed + ctx.dt)
     if p.global_power_lock > 0.0:
@@ -77,4 +326,4 @@ def process_profile(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> Non
 
 def on_round_start(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
     """Round-start hook for field ``ctx.slot`` (round-scoped power effects; none in Boosts Only)."""
-    raise NotImplementedError("WS4")
+    return None

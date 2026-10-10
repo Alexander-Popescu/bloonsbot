@@ -200,6 +200,37 @@ DEFAULT_MODE: Final[str] = "Assault"
 DEFAULT_RULESET: Final[str] = "FreePowerups_BoostsOnly"
 
 # --------------------------------------------------------------------------------------------------
+# Statuses, modifiers, spawn modifiers, collectables (ES §5.7, §6.2, §6.4, §8.1, §9)  [WS4]
+# --------------------------------------------------------------------------------------------------
+
+#: CONFIRMED (ES §3.1). Statuses that stop movement for the tick (CIceStatusEffect "stop" / Stun 0x40).  [WS4]
+STATUS_STOP: Final[tuple[str, ...]] = ("Ice", "Stun")  # [WS4]
+#: CONFIRMED (ES §3.5). Statuses that halve the regrow timer rate ("Glue or StrongGlue").  [WS4]
+REGROW_GLUE_STATUSES: Final[tuple[str, ...]] = ("Glue", "StrongGlueTop", "StrongGlueBottom")  # [WS4]
+#: CONFIRMED (ES §5.7). Freeze ORs this damage type into the bloon's immunity mask while active.  [WS4]
+FREEZE_EXTRA_IMMUNITY: Final[str] = "Piercing"  # [WS4]
+#: CONFIRMED (ES §5.7). StrongGlue on MOAB-class bloons: duration x this.  [WS4]
+STRONG_GLUE_MOAB_DURATION_MULT: Final[float] = 0.5  # [WS4]
+#: CONFIRMED (ES §3.4, §5.7). Statuses that carry the overkill of the hit into the pop (read by WS2 at pop).  [WS4]
+OVERKILL_STATUSES: Final[tuple[str, ...]] = ("MultiLayerDamage", "RBEDamage")  # [WS4]
+
+#: CONFIRMED (ES §6.2). Modifier stats truncated to int after each [a, b] step.  [WS4]
+MODIFIER_INT_STATS: Final[frozenset[str]] = frozenset({"PoppingPower", "Damage", "FireCount", "CollectableMoney"})  # [WS4]
+#: CONFIRMED (ES §6.2, CTowerManager::CombineModifiers). Only these stats carry over from village auras.  [WS4]
+AURA_CARRY_STATS: Final[tuple[str, ...]] = (  # [WS4]
+    "Cost", "TargetRange", "FireDelay", "Cooldown", "AbilityCooldown", "CashPerPop", "PoppingPower",
+    "CanTargetCamo", "CanPopAllBloons",
+)
+#: CONFIRMED (ES §6.2). Village auras live on priority level 0.  [WS4]
+AURA_PRIORITY_LEVEL: Final[int] = 0  # [WS4]
+
+#: CONFIRMED (ES §8.1, §9.3). Spawn-modifier "Affects" flags ("PlayerSent" = flag 4).  [WS4]
+SPAWN_MODIFIER_AFFECTS_FLAGS: Final[dict[str, int]] = {"PlayerSent": 4}  # [WS4]
+#: CONFIRMED (ES §9.1). Power categories dispatched specially by CPowerButton::FirePower.  [WS4]
+POWER_CATEGORY_TOWER: Final[str] = "Tower"  # [WS4] category 3: CGameScreen::ActivateTowerBoost (event 32)
+POWER_CATEGORY_BLOON: Final[str] = "Bloon"  # [WS4] category 4: CGameScreen::ActivateBloonBoost (event 33)
+
+# --------------------------------------------------------------------------------------------------
 # Registry of PROVISIONAL constants (ES UNKNOWN list / dynamic confirmation plan). It may only shrink.
 # --------------------------------------------------------------------------------------------------
 PROVISIONAL: Final[tuple[str, ...]] = (

@@ -168,6 +168,41 @@ class UnknownsConfig:
     #: 0 < share < RBE -> the child is created and its health drops by share (marked popped at <= 0).
     rbe_damage_spend: str = "child_rbe_in_order"
 
+    # ---- WS4: statuses, modifiers, collectables, bank, powers ----
+    #: How a tower-RNG draw becomes the ``u`` of ``lerp(MoneyRange, u)`` (banana value, IncomeChange). ES §6.4 says
+    #: ``u`` comes from the tower RNG; the scaling is not traced. "x_over_m" = state / (2^31 - 1); "x_over_2_31" =
+    #: state * 4.656613e-10. Every 6.24 MoneyRange has min == max, so only the RNG step matters today.  [WS4]
+    tower_rng_unit: str = "x_over_m"
+    #: Initial heading of a collectable's Forward movement (ES §6.4 gives speed 250, decay 0.95, KeepOnScreen, but
+    #: not the direction). "from_tower" = away from the owner tower (research: "drifts outward"); "none" = 0 rad.  [WS4]
+    collectable_heading: str = "from_tower"
+    #: Collectable expiry test after ``elapsed += dt`` (ES §6.4: "expires after 15 s"; comparator not traced).  [WS4]
+    collectable_expiry_compare: str = ">="
+    #: Bank deposits stop at MaxMoney (research/towers/banana_farm.md: the wiki says it "stops producing at the
+    #: cap"); False = deposits beyond the cap are kept until the interest step.  [WS4]
+    bank_deposits_capped: bool = True
+    #: Rounding of the bank balance after interest: "none" (float64) | "trunc" (whole dollars). Not in ES.  [WS4]
+    bank_interest_rounding: str = "none"
+    #: TowerModifier ``ApplyToUserTower`` default when the key is absent. INFERRED False: every self-buff in the
+    #: data (Range 0, strict d^2 < r^2) sets it true explicitly.  [WS4]
+    apply_to_user_tower_default: bool = False
+    #: CombineModifiers takes "the first aura that changes" a stat (ES §6.2). "key_present" = an aura whose Modifier
+    #: lists the stat; "non_identity" = only pairs other than [1, 0].  [WS4]
+    aura_changes_stat_rule: str = "key_present"
+    #: StrongGlue on MOAB-class: speed scale x1.33 or x1.2 (ES §5.7 does not say which applies when). Per bloon
+    #: type name; None -> report UNKNOWN and keep the data SpeedScale.  [WS4]
+    strong_glue_moab_speed_mult: dict[str, float] | None = None
+    #: Bloon Boost status on children (ES §9.3, UNKNOWN 14): "full_duration" = GetCopy resets the copy to the full
+    #: original duration (copy semantics CONFIRMED, inheritance path INFERRED); "remaining" = keep the parent's
+    #: remaining time.  [WS4]
+    bloon_boost_child_copy: str = "full_duration"
+    #: Track-power placement also runs DoesTowerOverlap against the player's towers (not traced, ES §9.4).  [WS4]
+    track_power_checks_overlap: bool = False
+    #: Diminishing returns on re-applied statuses (Ice: DiminishingReturnsDur/Mult/Max). ES §5.7 gives only
+    #: ``duration * base^n``; how ``n`` is counted is not traced. None -> report UNKNOWN, apply the full duration;
+    #: "ignore" -> apply the full duration silently.  [WS4]
+    diminishing_returns: str | None = None
+
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:
     """Return ``value``. If it is ``None``: raise in strict mode, return None in lenient mode.
