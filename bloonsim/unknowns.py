@@ -203,6 +203,28 @@ class UnknownsConfig:
     #: "ignore" -> apply the full duration silently.  [WS4]
     diminishing_returns: str | None = None
 
+    # ---- upgrade resolution (data/upgrades.py; ES §6.1 says only "incremental"; the op semantics are research) ----
+    #: [WS1] An upgrade ``Adjust`` naming a field the weapon/task/tower lacks. "insert" = treat it as 0 / empty and
+    #: store the delta (group-B generator, research/towers/_schema_group_b.md §7; required for every Monkey Village
+    #: upgrade, whose Modifier keys are absent from the base weapon); "noop" = skip it (group-A generator,
+    #: _schema_group_a.md §4 "absent field ... no-op"). Not traced in CTowerFactory::ApplyUpgrade.
+    adjust_absent_field: str = "insert"  # [WS1]
+    #: [WS1] An ``Adjust`` carrying a string/bool/list on an existing field. "merge" = strings/bools overwrite,
+    #: numeric pairs add element-wise, lists append new items (group-B generator); "ignore" = unchanged (group A).
+    adjust_non_numeric: str = "merge"  # [WS1]
+    #: [WS1] Counters ``RequiresMinUpgradeCounters`` is checked against under incremental application: "after"
+    #: this purchase (upgrades.py docstring, INFERRED) or "before" it. See docs/simulator/upgrade_diff_report.md.
+    rmuc_counters: str = "after"  # [WS1]
+    #: [WS1] What a weapon-slot swap does to the effects of upgrades bought earlier (ES §6.1 says only
+    #: "incremental at purchase" and "a swapped-in weapon is a new CWeapon", INFERRED). "none" = lost (the fresh
+    #: weapon file replaces them; the WS0 model); "replay" = the earlier purchases' WeaponUpgrade entries are
+    #: re-applied to the swapped slots; "rebuild" = every purchase rebuilds from the base tower with the owned
+    #: upgrades in purchase order; "rebuild_file_order" = the research rebuild model (_schema_group_a.md §5) at
+    #: every purchase (fits every wiki-checked number). The data is authored for carry-over
+    #: (RingOfFire.weapon cooldown 1.3242857 = 0.2022857 + the path-1 cuts; Triple Darts centre pierce; bank 2/3 =
+    #: 63): docs/simulator/upgrade_diff_report.md. Needs an lldb check (proposed ES dynamic check #29 extension).
+    upgrade_swap_replay: str = "none"  # [WS1]
+
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:
     """Return ``value``. If it is ``None``: raise in strict mode, return None in lenient mode.

@@ -33,10 +33,73 @@ class BloonDef:
     raw: Mapping[str, Any] = field(default_factory=dict)
 
 
+    @property
+    def type_flag(self) -> int:
+        """Bloon type bit (ES §0)."""
+        from bloonsim.constants import BLOON_TYPE_FLAGS
+
+        return BLOON_TYPE_FLAGS[self.name]
+
+
+BLOON_DIR = "BloonDefinitions"
+#: Default Scale when a file has neither Radius nor Scale. Unreached in 6.24 data (every file sets Radius).
+_DEFAULT_SCALE = 1.0
+#: ES §0: Radius defaults to Scale x 13.
+_RADIUS_PER_SCALE = 13.0
+
+
+def _stem(file_name: str) -> str:
+    return file_name[:-len(".bloon")] if file_name.endswith(".bloon") else file_name
+
+
+def parse_bloon(name: str, raw: Mapping[str, Any]) -> BloonDef:
+    from bloonsim.constants import BLOON_TYPE_FLAGS, MOAB_CLASS_MIN_FLAG
+
+    scale = raw.get("Scale")
+    if "Radius" in raw:
+        radius = float(raw["Radius"])
+    else:
+        radius = (float(scale) if scale is not None else _DEFAULT_SCALE) * _RADIUS_PER_SCALE
+    return BloonDef(
+        name=name,
+        initial_health=float(raw["InitialHealth"]),
+        rbe=int(raw["RBE"]),
+        children=tuple(_stem(c) for c in raw.get("ChildBloons", ())),
+        base_speed=float(raw["BaseSpeed"]),
+        speed_multiplier=float(raw.get("SpeedMultiplier", 1.0)),
+        radius=radius,
+        hit_addon=float(raw.get("HitAddon", 0.0)),
+        damage_immunity=frozenset(raw.get("DamageImmunity", ())),
+        status_immunity=frozenset(raw.get("StatusImmunity", ())),
+        is_moab_class=BLOON_TYPE_FLAGS[name] >= MOAB_CLASS_MIN_FLAG,
+        can_go_underground=bool(raw.get("CanGoUnderground", True)),
+        rotate_to_path_direction=raw.get("RotateToPathDirection"),
+        draw_layer=raw.get("DrawLayer"),
+        scale=float(scale) if scale is not None else None,
+        raw=raw,
+    )
+
+
 def load_bloons(root: Path) -> tuple[dict[str, BloonDef], tuple[str, ...]]:
     """Return (defs by name, rank order Red..ZOMG).
 
     Rank order = ascending ``constants.BLOON_TYPE_FLAGS`` (CONFIRMED, ES §0): Red, Blue, Green, Yellow, Pink, Black,
     White, Lead, Zebra, Rainbow, Ceramic, MOAB, BFB, ZOMG.
+
+    Loaded set: the CacheList files plus every bloon reachable from them through ``ChildBloons`` (this is how
+    ``MOAB.bloon``, absent from CacheList, gets in). ``TestBloon`` is never reachable.
     """
-    raise NotImplementedError("WS1")
+    from bloonsim.constants import BLOON_TYPE_FLAGS
+    from bloonsim.data import jsonc
+
+    d = Path(root) / BLOON_DIR
+    todo = [_stem(f) for f in jsonc.load(d / "CacheList.json")["Files"]]
+    raws: dict[str, Mapping[str, Any]] = {}
+    while todo:
+        name = todo.pop(0)
+        if name in raws or name == "TestBloon":
+            continue
+        raws[name] = jsonc.load(d / f"{name}.bloon")
+        todo.extend(_stem(c) for c in raws[name].get("ChildBloons", ()))
+    order = tuple(sorted(raws, key=lambda n: BLOON_TYPE_FLAGS[n]))
+    return {n: parse_bloon(n, raws[n]) for n in order}, order

@@ -31,9 +31,34 @@ class BloonSetDef:
         The reducer N (a per-player list in CGameProfile, presumably COBRA Offensive Push) is applied by the
         caller in ``match.sends``. Usable when the current round index >= the result.
         """
-        raise NotImplementedError("WS1")
+        return max(0, int((self.unlock_round_file + rules.bloon_unlock_round_offset)
+                          * rules.bloon_unlock_round_multiplier))
+
+
+SEND_DIR = "BloonSetDefinitions"
+
+
+def _strip_ext(name: str, ext: str) -> str:
+    return name[:-len(ext)] if name.endswith(ext) else name
 
 
 def load_sends(root: Path) -> tuple[BloonSetDef, ...]:
     """All sends in menu order (25 in 6.24)."""
-    raise NotImplementedError("WS1")
+    from bloonsim.data import jsonc
+
+    d = Path(root) / SEND_DIR
+    out = []
+    for i, f in enumerate(jsonc.load(d / "CacheList.json")["Files"]):
+        raw = jsonc.load(d / f)
+        out.append(BloonSetDef(
+            name=str(raw.get("Type", _strip_ext(f, ".bloonset"))),
+            menu_index=i,
+            bloon=_strip_ext(str(raw["BloonType"]), ".bloon"),
+            quantity=int(raw["Quantity"]),
+            interval=float(raw["Interval"]),
+            cost=float(raw["Cost"]),
+            income_change=float(raw["IncomeChange"]),
+            unlock_round_file=int(raw["UnlockRound"]),
+            raw=raw,
+        ))
+    return tuple(out)
