@@ -1,0 +1,78 @@
+"""Match configuration: map, sides, loadouts, seed, rules, unknowns, visibility.  [WS0 contract]
+
+Validation against GameData (loadout legality, forced powers, map existence) is implemented by WS5 in
+``match.match.validate_config``. These types only carry the values.
+"""
+
+from __future__ import annotations
+
+import enum
+from dataclasses import dataclass, field
+
+from bloonsim.constants import DEFAULT_MODE, DEFAULT_RULESET
+from bloonsim.unknowns import UnknownsConfig
+
+
+@dataclass(frozen=True, slots=True)
+class Loadout:
+    towers: tuple[str, ...]  # tower TypeNames, SelectableTowerCount (3) [+ extra_lottery_towers]
+    powers: tuple[str, ...] = ()  # empty -> RulesInfo.forced_powers (Boosts Only)
+
+
+class Visibility(enum.Enum):
+    EXACT = "exact"
+    HIDDEN = "hidden"
+    #: The value as of the last CGameNetTickMessage (every 2.0 s, ES §1.3). This is what the client's mirror of
+    #: the opponent holds; whether the HUD displays it is UNKNOWN.
+    NET_SYNCED = "net_synced"
+
+
+@dataclass(frozen=True, slots=True)
+class VisibilityConfig:
+    """What an Observation reveals beyond the observer's own state (ARCHITECTURE §10).
+
+    Defaults are conservative. UNKNOWN items are HIDDEN until docs/strategy/10_open_questions.md #1 is answered.
+    The client does *hold* the opponent's cash and income (2 s sync); a bot that reads memory instead of the screen
+    would use ``NET_SYNCED``.
+    """
+
+    opponent_cash: Visibility = Visibility.HIDDEN  # UNKNOWN whether displayed; NET_SYNCED is what the client holds
+    opponent_income: Visibility = Visibility.HIDDEN  # same
+    opponent_lives: Visibility = Visibility.HIDDEN  # UNKNOWN
+    opponent_towers: Visibility = Visibility.EXACT  # assumed: both halves on screen; verify
+    opponent_tower_targeting: Visibility = Visibility.HIDDEN  # UNKNOWN
+    opponent_bloons: Visibility = Visibility.EXACT  # assumed: both halves on screen; verify
+    opponent_send_queue: Visibility = Visibility.HIDDEN  # UNKNOWN
+    opponent_power_activations: Visibility = Visibility.EXACT  # banners exist; side UNVERIFIED (powers.md §9)
+    opponent_power_state: Visibility = Visibility.HIDDEN  # UNKNOWN
+    opponent_loadout: Visibility = Visibility.HIDDEN  # LobbyRules.ShouldShowOpponentsTowers false (meaning inferred)
+    opponent_collectables: Visibility = Visibility.HIDDEN  # UNKNOWN
+    bloon_health: Visibility = Visibility.HIDDEN  # game shows damage-state sprites only
+
+    @classmethod
+    def conservative(cls) -> "VisibilityConfig":
+        return cls()
+
+    @classmethod
+    def full(cls) -> "VisibilityConfig":
+        """Everything visible (debugging, training oracles). Never the default for a player."""
+        return cls(**{name: Visibility.EXACT for name in cls.__dataclass_fields__})
+
+
+@dataclass(frozen=True, slots=True)
+class MatchConfig:
+    map_name: str  # LevelDefinitions directory name, e.g. "park"
+    loadouts: tuple[Loadout, Loadout]
+    seed: int = 0
+    #: map side of player 0 and player 1 (player 0's side default from UnknownsConfig.player0_side)
+    map_sides: tuple[str, str] = ("left", "right")
+    mode: str = DEFAULT_MODE
+    ruleset: str = DEFAULT_RULESET
+    unknowns: UnknownsConfig = field(default_factory=UnknownsConfig)
+    #: per-player visibility (index = observing player)
+    visibility: tuple[VisibilityConfig, VisibilityConfig] = (VisibilityConfig(), VisibilityConfig())
+    #: optional training limits; None = play until a player has no lives
+    max_round: int | None = None
+    max_ticks: int | None = None
+    #: data fingerprint the config was created for (checked by replays); "" = any
+    data_fingerprint: str = ""
