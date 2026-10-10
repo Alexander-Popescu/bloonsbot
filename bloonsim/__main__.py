@@ -15,6 +15,8 @@ import sys
 
 DEFAULT_TOWERS = "DartMonkey,TackTower,BombTower"
 PLAYER_KINDS = ("idle", "scripted")
+#: sim convention: one hour of game time, so a match that cannot end (e.g. missing phases) still terminates
+SAFETY_MAX_TICKS = 60 * 60 * 60
 
 
 def _make_player(kind: str):  # noqa: ANN202
@@ -83,6 +85,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"replay ok ({len(log.digests)} digests checked)")
         print(_summary(match))
         return 0
+    if args.max_ticks is None and args.max_round is None:
+        args.max_ticks = SAFETY_MAX_TICKS
+        print(f"no --max-ticks/--max-round given: stopping after {SAFETY_MAX_TICKS} ticks at the latest")
     unknowns = UnknownsConfig(strict=args.strict, network_latency_s=args.latency)
     cfg = MatchConfig(map_name=args.map, seed=args.seed, max_round=args.max_round, max_ticks=args.max_ticks,
                       loadouts=(Loadout(tuple(args.towers0.split(","))), Loadout(tuple(args.towers1.split(",")))),

@@ -391,7 +391,10 @@ def apply_pending_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") 
 
 
 def check_match_end(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
-    """Phase END_CHECK: a player with ``game_over`` loses (both -> "both_dead"); config limits -> "limit"."""
+    """Phase END_CHECK: a player with ``game_over`` loses (both -> "both_dead"); config limits -> "limit".
+
+    ``max_round = r`` ends the match when round r+1 starts (round r was played out); ``max_ticks = n`` ends it
+    after n ticks. A limit result has no winner."""
     from bloonsim.match.events import Event, EventKind
     from bloonsim.match.state import MatchResult
 
@@ -534,6 +537,8 @@ def _do_upgrade(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     tiers[a.path] = tier
     if tdef.legal_combos and (tiers[0], tiers[1]) not in tdef.legal_combos:
         return reject(RejectReason.ILLEGAL_CROSSPATH)
+    if r.round_price_modifier:
+        ctx.report_unimplemented("RoundPriceModifier")
     price = tower_price(ms, gd, p, tdef.upgrade_prices[a.path][tier - 1], t.x, t.y)
     if not price <= ms.players[p].cash:
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
