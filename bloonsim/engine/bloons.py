@@ -287,9 +287,15 @@ def bloon_speed(gd: "GameData", type_name: str, round_index: int) -> float:
 
 def late_speed_factor(round_index: int) -> float:
     """``max(1, (round - 85)/115 * 6.6)`` from UpdateMotion (1.0 up to round 102)."""
-    a, b, c = LATE_SPEED_RAMP
-    v = f32(f32(f32(float(round_index) - a) / f32(b)) * f32(c))
-    return max(1.0, v)
+    v = _LATE.get(round_index)
+    if v is None:
+        a, b, c = LATE_SPEED_RAMP
+        v = max(1.0, f32(f32(f32(float(round_index) - a) / f32(b)) * f32(c)))
+        _LATE[round_index] = v
+    return v
+
+
+_LATE: dict[int, float] = {}
 
 
 def speed_table(gd: "GameData", round_index: int) -> np.ndarray:
@@ -504,8 +510,10 @@ def _update_positions(side: "SideState", routes: dict[int, "RuntimeRoute"], rows
     if rows.size == 0:
         return
     rts = b.route[rows]
-    for node in np.unique(rts).tolist():
-        sel = rows[rts == node]
+    first = int(rts[0])
+    nodes = [first] if bool((rts == first).all()) else np.unique(rts).tolist()
+    for node in nodes:
+        sel = rows if len(nodes) == 1 else rows[rts == node]
         r = routes[int(node)]
         d = b.distance[sel]
         x, y = r.positions_at(d)

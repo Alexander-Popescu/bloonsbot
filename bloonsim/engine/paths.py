@@ -127,10 +127,10 @@ class RuntimeRoute:
             return np.zeros_like(d), np.zeros_like(d)
         if n == 1:
             return np.full_like(d, self.xs[0]), np.full_like(d, self.ys[0])
-        dc = np.clip(d, _F32(0.0), self.cum[-1])
+        dc = np.minimum(np.maximum(d, _F32(0.0)), self.cum[-1])
         # segment k such that cum[k] <= d < cum[k+1] (last segment for d == length)
         k = np.searchsorted(self.cum, dc, side="right") - 1
-        k = np.clip(k, 0, n - 2)
+        k = np.minimum(np.maximum(k, 0), n - 2)
         c0 = self.cum[k]
         seg = self.cum[k + 1] - c0
         with np.errstate(divide="ignore", invalid="ignore"):
