@@ -25,38 +25,222 @@ Engine rules (ES §2.4; they correct research/economy_and_rules.md §6), CONFIRM
     +4.0 s;
   * the fail-safe from the round start.
   So ``start(r+1) = min(hostDone+4.5, guestMsg+4.0, hostDone+2.0 if guest already done, start(r)+window+10+r)``.
+
+WS2 notes:
+* Every timer is a float32 accumulator ``{threshold, elapsed, round}``. A timer added during tick t is first
+  advanced in the ROUND_START_TIMERS phase of tick t (if added in PRE before it) or t+1 (if added later in t).
+  Several timers for one round are all kept; the first to fire starts the round and the rest are discarded, which
+  is the same as "the earliest wins".
+* Call order inside ``StartRound`` follows the addresses in ES §2.4 / §7.2: StartNextRound on both fields (slot
+  order; each field's ROUND_START_HOOKS run right after its own load, the events being synchronous), then the
+  fail-safe timer, then the round seed, then ReSeedTowers.
+* Round seed: a round is generated from the seed held when it starts; the next seed is drawn right after
+  (``UnknownsConfig.round_seed_source``; its origin, CRoundFactory+0xa8, is not modelled). Both fields always get
+  the same generated round.
+* The sim keeps both fields in one state, so the guest starts each round at the host's start time (synced
+  clocks). ``host_start_round`` messages are posted for observers and have no effect on arrival
+  (:func:`handle_host_start_round`).
+* Hooks owned by other workstreams that are still ``NotImplemented`` are reported (``UNIMPLEMENTED``) instead of
+  aborting the round flow; ``reseed_all_towers`` is skipped when no field has towers (it is a no-op then).
+* WS5's ``match.network.deliver_messages`` must call :func:`handle_round_complete` for ``round_complete`` and
+  :func:`handle_host_start_round` for ``host_start_round``.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from bloonsim.constants import (
+    FAILSAFE_EXTRA_S,
+    NEXT_ROUND_AFTER_GUEST_COMPLETE_S,
+    NEXT_ROUND_AFTER_HOST_COMPLETE_S,
+    NEXT_ROUND_BOTH_COMPLETE_HOST_LAST_S,
+    SLOT_ORDER,
+)
+from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
     from bloonsim.data.rounds import RoundDef
     from bloonsim.engine.phases import StepContext
-    from bloonsim.match.state import MatchState
+    from bloonsim.match.state import MatchState, NetMessage
 
 
 def round_def(ms: "MatchState", gd: "GameData", round_index: int) -> "RoundDef":
     """File round, or the generated freeplay round for ``round_index`` (consumes the round RNG)."""
-    raise NotImplementedError("WS2")
+    if 0 <= round_index < len(gd.rounds):
+        return gd.rounds[round_index]
+    from bloonsim.engine.freeplay import construct_freeplay_round
+
+    return construct_freeplay_round(round_index, ms.round.round_rng, gd.rules)
+
+
+def _host(ms: "MatchState") -> int:
+    return int(ms.config.unknowns.host_slot)
 
 
 def schedule(ms: "MatchState", ctx: "StepContext", round_index: int, delay: float, reason: str) -> None:
     """Add a round-start timer (host side) and post ``host_start_round`` to the guest."""
-    raise NotImplementedError("WS2")
+    from bloonsim.match import network
+    from bloonsim.match.events import Event, EventKind
+    from bloonsim.match.state import RoundTimer
+
+    thr = f32(delay)
+    ms.round.timers.append(RoundTimer(threshold=thr, elapsed=0.0, round=round_index, reason=reason))
+    ctx.emit(Event(kind=EventKind.ROUND_SCHEDULED, tick=ctx.tick, player=_host(ms),
+                   data={"round": round_index, "delay": thr, "reason": reason}))
+    network.post(ms, ctx, _host(ms), "host_start_round",
+                 {"round": round_index, "start_time": ms.time + thr, "reason": reason})
+
+
+def _run_hooks(ms: "MatchState", gd: "GameData", ctx: "StepContext", slot: int, hooks: tuple[str, ...]) -> None:
+    from bloonsim.engine.phases import resolve
+
+    prev = ctx.slot
+    ctx.slot = slot
+    try:
+        for dotted in hooks:
+            fn = resolve(dotted)
+            try:
+                fn(ms, gd, ctx)
+            except NotImplementedError:
+                ctx.report_unimplemented(f"hook:{dotted}")
+    finally:
+        ctx.slot = prev
+
+
+def _next_round_seed(ms: "MatchState", ctx: "StepContext") -> int:
+    src = ctx.unknowns.round_seed_source
+    if src != "stream":
+        ctx.report_unknown("round_seed_source", f"{src!r} not implemented; using the stream")
+    return ms.rng.get("host.round_seed").minstd_seed()
 
 
 def start_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", round_index: int) -> None:
-    raise NotImplementedError("WS2")
+    from bloonsim.engine import phases
+    from bloonsim.engine.spawning import load_round
+    from bloonsim.match.events import Event, EventKind
+    from bloonsim.rng import MinStdRand
+
+    rs = ms.round
+    rs.current = round_index
+    rs.round_started_at = ms.time
+    rs.host_completed_at = None
+    rs.guest_completed_at = None
+    rs.timers = [t for t in rs.timers if t.round > round_index]
+    # the round is generated from the seed currently held by both round factories
+    rs.round_rng = MinStdRand.seeded(rs.round_seed)
+    rnd = round_def(ms, gd, round_index)
+    ctx.emit(Event(kind=EventKind.ROUND_STARTED, tick=ctx.tick,
+                   data={"round": round_index, "generated": bool(rnd.generated)}))
+    prev = ctx.slot
+    for slot in SLOT_ORDER:
+        side = ms.sides[slot]
+        sr = side.round
+        sr.round = round_index
+        sr.active = True
+        sr.completed_at = None
+        ctx.slot = slot
+        load_round(side, gd, ctx, rnd)
+        ctx.slot = prev
+        _run_hooks(ms, gd, ctx, slot, phases.ROUND_START_HOOKS)
+    # host: fail-safe timer start + window + 10 + r
+    if not ctx.unknowns.failsafe_uses_spawn_window:
+        ctx.report_unknown("failsafe_uses_spawn_window", "only the spawn window is implemented")
+    window = ms.sides[_host(ms)].round.spawn_window
+    schedule(ms, ctx, round_index + 1, f32(f32(window + FAILSAFE_EXTRA_S) + float(round_index)), "failsafe")
+    # host: the next round seed, sent with SHostStartingARound to both round factories
+    rs.round_seed = _next_round_seed(ms, ctx)
+    rs.round_rng = MinStdRand.seeded(rs.round_seed)
+    # host: ReSeedTowers (a no-op without towers)
+    if any(s.towers for s in ms.sides):
+        from bloonsim.engine import towers
+
+        try:
+            towers.reseed_all_towers(ms)
+        except NotImplementedError:
+            ctx.report_unimplemented("engine.towers.reseed_all_towers")
 
 
 def process_round_start_timers(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
     """Phase ROUND_START_TIMERS (match level). On tick 0 it also creates the round-1 timer."""
-    raise NotImplementedError("WS2")
+    from bloonsim.match.events import Event, EventKind
+    from bloonsim.match.state import RoundTimer
+
+    rs = ms.round
+    if ctx.tick == 0 and rs.current == 0 and not any(t.round == 1 for t in rs.timers):
+        thr = f32(gd.rules.initial_round_delay)
+        rs.timers.append(RoundTimer(threshold=thr, elapsed=0.0, round=1, reason="initial"))
+        ctx.emit(Event(kind=EventKind.ROUND_SCHEDULED, tick=ctx.tick,
+                       data={"round": 1, "delay": thr, "reason": "initial"}))
+    if not rs.timers:
+        return
+    dt = ctx.dt
+    fire: int | None = None
+    for t in rs.timers:
+        t.elapsed = f32(t.elapsed + dt)
+        if fire is None and t.elapsed >= t.threshold and t.round > rs.current:
+            fire = t.round
+    if fire is not None:
+        start_round(ms, gd, ctx, fire)
+    rs.timers = [t for t in rs.timers if t.round > rs.current]
+
+
+def complete_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", slot: int) -> None:
+    """[WS2] ``CRoundEndedEvent`` for field ``slot``: hooks, pattern reset, host scheduling / guest message."""
+    from bloonsim.engine import phases
+    from bloonsim.engine.bloons import reset_pattern_on_round_end
+    from bloonsim.match import network
+    from bloonsim.match.events import Event, EventKind
+
+    side = ms.sides[slot]
+    sr = side.round
+    sr.active = False
+    sr.completed_at = ms.time
+    ctx.emit(Event(kind=EventKind.ROUND_COMPLETED, tick=ctx.tick, player=slot, side=slot, data={"round": sr.round}))
+    _run_hooks(ms, gd, ctx, slot, phases.ROUND_END_HOOKS)
+    reset_pattern_on_round_end(side, gd)
+    rs = ms.round
+    if slot == _host(ms):
+        rs.host_completed_at = ms.time
+        schedule(ms, ctx, sr.round + 1, NEXT_ROUND_AFTER_HOST_COMPLETE_S, "host_complete")
+        if rs.guest_completed_at is not None:
+            schedule(ms, ctx, sr.round + 1, NEXT_ROUND_BOTH_COMPLETE_HOST_LAST_S, "both_host_last")
+    else:
+        network.post(ms, ctx, slot, "round_complete", {"round": sr.round})
 
 
 def process_round_end_check(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
     """Phase ROUND_END_CHECK for field ``ctx.slot``."""
-    raise NotImplementedError("WS2")
+    from bloonsim.engine.spawning import has_finished_spawning
+
+    assert ctx.slot is not None
+    slot = ctx.slot
+    side = ms.sides[slot]
+    sr = side.round
+    if sr.round < 0 or not sr.active or ms.players[slot].game_over:
+        return
+    if not has_finished_spawning(side):
+        return
+    if gd.rules.pause_between_rounds and sr.natural_alive > 0:
+        return
+    complete_round(ms, gd, ctx, slot)
+
+
+def handle_round_complete(ms: "MatchState", gd: "GameData", ctx: "StepContext", msg: "NetMessage") -> None:
+    """[WS2] Delivery of the guest's ``round_complete`` at the host (``HandleRoundComplete``): +4.0 s.
+
+    The +1.0 s branch (guest completes after the host, needs ``CGameRules+2``) is dead in this data
+    (``constants.NEXT_ROUND_GUEST_AFTER_HOST_S``) and not modelled."""
+    payload: dict[str, Any] = dict(msg.payload)
+    r = int(payload.get("round", -1))
+    if r != ms.round.current:
+        return  # stale: that round is over
+    ms.round.guest_completed_at = ms.time
+    schedule(ms, ctx, r + 1, NEXT_ROUND_AFTER_GUEST_COMPLETE_S, "guest_complete")
+
+
+def handle_host_start_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", msg: "NetMessage") -> None:
+    """[WS2] Delivery of ``host_start_round`` at the guest. No effect in the sim: both fields start on the host's
+    timer (synced clocks; ES §2.4 ``max(0.0001, hostTime - myGameTime)``)."""
+    return None

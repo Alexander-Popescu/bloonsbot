@@ -16,6 +16,18 @@ Engine rules (ES §2.1 step 4, §8.3; research/rounds.md §2), all CONFIRMED:
 * ``SpawnBloon``: decrement the count, build the bloon, add Camo/Regen if flagged, add the Freeplay status when
   round > TargetRound, then ``engine.bloons.add_bloon(sent=...)``.
 * A field holds at most ``SEND_QUEUE_SIZE`` (5) waiting sent waves (``IsBloonSendQueueFull``).
+
+WS2 notes:
+* The parse-time multipliers are applied here in float32, one rounding per operation (``CRoundFactory::Create``
+  keeps them in float crypt-vars), from the raw ``WaveDef`` fields. Generated (freeplay) rounds skip the 0.1 s
+  duration clamp (``ConstructFreeplayRound`` scales ``count * interval`` directly, research/rounds.md §6), so a
+  non-positive interval spawns one bloon per tick.
+* ``CRoundFactory::ModifyWave`` (natural waves only): ``BloonsForcedCamo`` sets camo, ``DisableRegenBloons`` clears
+  regen; ``BloonLevelOffsets`` is reported as unimplemented when non-empty (empty in every Assault rule file).
+* A wave enqueued into an empty queue becomes head on the tick after it is enqueued
+  (``SideSpawnerState.head_starts_next_tick``; WORK_BREAKDOWN WS2 acceptance).
+* The sent queue is processed every tick, between rounds too (``CRoundManager::Process`` is not gated on the
+  round being active).
 """
 
 from __future__ import annotations
@@ -23,12 +35,19 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from bloonsim.constants import MIN_WAVE_DURATION_S, SEND_QUEUE_SIZE
+from bloonsim.f32 import f32
+
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
-    from bloonsim.data.rounds import RoundDef
+    from bloonsim.data.rounds import RoundDef, WaveDef
+    from bloonsim.data.rules import RulesInfo
     from bloonsim.engine.phases import StepContext
-    from bloonsim.engine.state import SideState
+    from bloonsim.engine.state import SideState, SpawnModifierInstance
     from bloonsim.match.state import MatchState
+
+#: SBloonSpawnModifier "Affects" flag for player-sent bloons (ES §8.1, §9.3)
+AFFECTS_PLAYER_SENT = 4
 
 
 @dataclass(slots=True)
@@ -67,27 +86,148 @@ class SideSpawnerState:
     head_starts_next_tick: bool = False
 
 
+def wave_timing(wave: "WaveDef", rules: "RulesInfo", *, generated: bool = False) -> tuple[float, float]:
+    """[WS2] (eff_start, eff_duration) in float32, as ``CRoundFactory::Create`` / ``ConstructFreeplayRound``."""
+    tm = f32(rules.bloon_spawn_time_mul)
+    gm = f32(rules.bloon_spawn_gap_mul)
+    start = f32(f32(wave.start_time_raw) * tm)
+    d = f32(wave.duration_raw)
+    if not generated:
+        d = d if d > MIN_WAVE_DURATION_S else f32(MIN_WAVE_DURATION_S)
+    dur = f32(f32(d * tm) * gm)
+    return start, dur
+
+
+def spawn_window(rnd: "RoundDef", rules: "RulesInfo") -> float:
+    """[WS2] ``CRound::GetDuration``: max(eff_start + eff_duration) over the waves (float32), 0 for no waves."""
+    w = 0.0
+    for wave in rnd.waves:
+        s, d = wave_timing(wave, rules, generated=rnd.generated)
+        w = max(w, f32(s + d))
+    return w
+
+
+def natural_wave_runtime(wave: "WaveDef", rules: "RulesInfo", *, generated: bool = False,
+                         ctx: "StepContext | None" = None) -> WaveRuntime:
+    """[WS2] A natural ``CBloonWave`` after ``ModifyWave``."""
+    start, dur = wave_timing(wave, rules, generated=generated)
+    count = int(wave.count)
+    interval = f32(dur / float(count)) if count > 0 else 0.0
+    camo = bool(wave.is_camo) or (wave.bloon in tuple(rules.bloons_forced_camo))
+    regrow = bool(wave.is_regen) and not rules.disable_regen_bloons
+    if rules.bloon_level_offsets and ctx is not None:
+        ctx.report_unimplemented("rules.BloonLevelOffsets")
+    return WaveRuntime(bloon=wave.bloon, remaining_count=count, interval=interval, timer=f32(-start), camo=camo,
+                       regrow=regrow, sent=False)
+
+
 def load_round(side: "SideState", gd: "GameData", ctx: "StepContext", rnd: "RoundDef") -> None:
     """Start-of-round: build the natural WaveRuntimes (parse-time multipliers) and set the round's spawn window."""
-    raise NotImplementedError("WS2")
+    rules = gd.rules
+    side.spawner.natural_waves = [natural_wave_runtime(w, rules, generated=rnd.generated, ctx=ctx)
+                                  for w in rnd.waves]
+    side.round.spawn_window = spawn_window(rnd, rules)
 
 
 def has_finished_spawning(side: "SideState") -> bool:
     """``CRoundManager::HasRoundFinishedSpawning``: every natural wave spawned all its bloons."""
-    raise NotImplementedError("WS2")
+    return all(w.finished for w in side.spawner.natural_waves)
 
 
 def is_send_queue_full(side: "SideState") -> bool:
-    raise NotImplementedError("WS2")
+    return len(side.spawner.send_queue) >= SEND_QUEUE_SIZE
+
+
+def sent_wave_runtime(gd: "GameData", bloonset: str, *, camo: bool, regrow: bool, sender: int | None,
+                      modifiers: list["SpawnModifierInstance"] | None = None) -> WaveRuntime:
+    """[WS2] ``SWaveInfo`` of a send: no time multipliers; ``interval = (Quantity*Interval)/Quantity``."""
+    sd = gd.send(bloonset)
+    q = int(sd.quantity)
+    iv = f32(sd.interval)
+    dur = f32(float(q) * iv)
+    interval = f32(dur / float(q)) if q > 0 else 0.0
+    mods = [WaveModifier(m.id, m.interval_multiplier, f32(m.remaining))
+            for m in (modifiers or ()) if m.affects & AFFECTS_PLAYER_SENT]
+    return WaveRuntime(bloon=sd.bloon, remaining_count=q, interval=interval, timer=f32(-interval), camo=camo,
+                       regrow=regrow, sent=True, modifiers=mods, bloonset=bloonset, sender=sender)
 
 
 def enqueue_sent_wave(side: "SideState", gd: "GameData", ctx: "StepContext", bloonset: str, *, camo: bool,
                       regrow: bool, sender: int) -> bool:
     """``SendBloonWave`` on the receiving field (called when the network message arrives). Copies the field's
     alive PlayerSent spawn modifiers as WaveModifiers. Returns False if the queue is full."""
-    raise NotImplementedError("WS2")
+    from bloonsim.match.events import Event, EventKind
+
+    if is_send_queue_full(side):
+        return False
+    w = sent_wave_runtime(gd, bloonset, camo=camo, regrow=regrow, sender=sender, modifiers=side.spawn_modifiers)
+    sp = side.spawner
+    was_empty = not sp.send_queue
+    sp.send_queue.append(w)
+    ctx.emit(Event(kind=EventKind.SEND_QUEUED, tick=ctx.tick, player=sender, side=side.index,
+                   data={"bloonset": bloonset, "camo": camo, "regrow": regrow, "queue_len": len(sp.send_queue)}))
+    if was_empty:
+        sp.head_starts_next_tick = True
+        _emit_started(side, ctx, w)
+    return True
+
+
+def apply_modifier_to_waves(side: "SideState", mod: "SpawnModifierInstance") -> None:
+    """[WS2] ``CRoundManager::ApplyModifierToWaves``: a new PlayerSent spawn modifier is copied into every queued
+    sent wave (called by WS4 when a Bloon Boost arrives)."""
+    if not (mod.affects & AFFECTS_PLAYER_SENT):
+        return
+    for w in side.spawner.send_queue:
+        w.modifiers.append(WaveModifier(mod.id, mod.interval_multiplier, f32(mod.remaining)))
+
+
+def _emit_started(side: "SideState", ctx: "StepContext", w: WaveRuntime) -> None:
+    from bloonsim.match.events import Event, EventKind
+
+    ctx.emit(Event(kind=EventKind.SEND_STARTED, tick=ctx.tick, player=w.sender, side=side.index,
+                   data={"bloonset": w.bloonset, "starts_tick": ctx.tick + 1}))
+
+
+def tick_wave(side: "SideState", gd: "GameData", ctx: "StepContext", w: WaveRuntime) -> int | None:
+    """[WS2] ``CBloonWave::Process`` for one tick; returns the id of the bloon spawned, if any (at most one)."""
+    from bloonsim.engine.bloons import add_bloon
+
+    dt = ctx.dt
+    w.timer = f32(w.timer + dt)
+    mult = 1.0
+    if w.modifiers:
+        keep = []
+        for m in w.modifiers:
+            if m.remaining < 0:
+                continue
+            mult = f32(mult * f32(m.interval_multiplier))
+            m.remaining = f32(m.remaining - dt)
+            keep.append(m)
+        w.modifiers = keep
+    thr = f32(w.interval * mult)
+    if w.timer >= thr:
+        w.timer = f32(w.timer - thr)
+        w.remaining_count -= 1
+        return add_bloon(side, gd, ctx, w.bloon, sent=w.sent, camo=w.camo, regrow=w.regrow)
+    return None
 
 
 def process_spawning(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
     """Phase ROUND_SPAWNING for field ``ctx.slot``."""
-    raise NotImplementedError("WS2")
+    assert ctx.slot is not None
+    side = ms.sides[ctx.slot]
+    sp = side.spawner
+    for w in sp.natural_waves:
+        if not w.finished:
+            tick_wave(side, gd, ctx, w)
+    if sp.send_queue:
+        if sp.head_starts_next_tick:
+            sp.head_starts_next_tick = False
+        else:
+            head = sp.send_queue[0]
+            if not head.finished:
+                tick_wave(side, gd, ctx, head)
+            if head.finished:
+                sp.send_queue.pop(0)
+                if sp.send_queue:
+                    _emit_started(side, ctx, sp.send_queue[0])
