@@ -68,6 +68,19 @@ class BotPlayer:
         return tuple(self.policy.decide(obs))
 
 
+class PlayerPolicy:
+    """Any ``Player`` as a ``BotPolicy`` (e.g. a ScriptedPlayer as the baseline inside ``BotEnv``)."""
+
+    def __init__(self, player: "Player") -> None:
+        self.player = player
+
+    def on_match_start(self, info: "MatchInfo") -> None:
+        self.player.reset(info)
+
+    def decide(self, obs: "Observation") -> Sequence["Action"]:
+        return tuple(self.player.act(obs))
+
+
 def match_info_for(config: "MatchConfig", gd: "GameData", player: int) -> "MatchInfo":
     """The ``MatchInfo`` the runner gives ``player`` (visibility-filtered loadout of the opponent).
 

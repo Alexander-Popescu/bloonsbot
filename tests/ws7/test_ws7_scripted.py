@@ -135,6 +135,26 @@ def test_spot_planner_prefers_path_coverage_and_respects_mask_and_overlap():
     assert math.hypot(farm2[0] - farm[0], farm2[1] - farm[1]) < 60.0  # clustered for collection
 
 
+def test_fine_grid_fallback_and_no_spot_skips_step():
+    from dataclasses import replace as dc_replace
+
+    k = h.knowledge()
+    only = (51.0, 51.0)  # off the 4-px grid (2, 6, ..., 50, 54), on the 2-px grid
+    k.geometry = dc_replace(k.geometry, allows=lambda t, x, y: (x, y) == only)
+    cfg = ScriptConfig(towers=("DartMonkey",), eco=EcoPolicy(enabled=False),
+                       build=(BuildStep("place", "DartMonkey", "d1"), BuildStep("place", "DartMonkey", "d2",
+                                                                                 max_attempts=2)))
+    p = ScriptedPlayer(cfg, knowledge=k)
+    p.reset(h.match_info(("DartMonkey",)))
+    place = p.act(h.obs(tick=0))
+    assert place == (PlaceTower("DartMonkey", 51.0, 51.0),)
+    d1 = h.tower(1, "DartMonkey", 51.0, 51.0)
+    res = [h.accepted(place[0], 1, tower_id=1)]
+    assert p.act(h.obs(tick=1, towers=[d1], results=res)) == ()  # the only spot is taken: attempt 1
+    assert p.act(h.obs(tick=2, towers=[d1])) == ()  # attempt 2 -> skipped
+    assert p._step_skipped[1] and any("no valid spot" in m for m in p.log)
+
+
 def test_route_point_for_red_hot_spikes_is_on_path_near_exit():
     k = h.knowledge()
     sp = SpotPlanner(k.geometry)

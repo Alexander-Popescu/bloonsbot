@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
@@ -257,14 +257,8 @@ def load_strategy(name_or_path: str | Path) -> ScriptConfig:
         data = json.load(fh)
     cfg = config_from_dict(data)
     if not cfg.name:
-        cfg = _replace(cfg, name=p.stem)
+        cfg = replace(cfg, name=p.stem)
     return cfg
-
-
-def _replace(cfg: ScriptConfig, **changes: Any) -> ScriptConfig:
-    kw = {f.name: getattr(cfg, f.name) for f in fields(cfg)}
-    kw.update(changes)
-    return ScriptConfig(**kw)
 
 
 # =====================================================================================================
@@ -663,6 +657,7 @@ class ScriptedPlayer:
                                                           self.cfg.power_names)
         geom = self.knowledge.geometry
         self.planner = SpotPlanner(geom, self.cfg.grid_step) if geom is not None else None
+        self._fine_planner: SpotPlanner | None = None  # half-step grid, built on the first failed search
 
     # ------------------------------------------------------------------ main entry
     def act(self, obs: "Observation") -> Sequence["Action"]:
@@ -1096,7 +1091,12 @@ class ScriptedPlayer:
         if same:
             anchor = (sum(t.x for t in same) / len(same), sum(t.y for t in same) / len(same))
         rng = self.knowledge.tower_range.get(s.tower, 0.0) if self.knowledge is not None else 0.0
-        return planner.choose(s.tower, s.spot, rng, occupied, black, anchor)
+        p = planner.choose(s.tower, s.spot, rng, occupied, black, anchor)
+        if p is None and self.cfg.grid_step > 2.0:
+            if self._fine_planner is None:
+                self._fine_planner = SpotPlanner(planner.geom, self.cfg.grid_step / 2.0)
+            p = self._fine_planner.choose(s.tower, s.spot, rng, occupied, black, anchor)
+        return p
 
     def _build(self, obs: "Observation", budget: _Budget, out: list[_Pending]) -> None:
         i = self._next_step(obs)

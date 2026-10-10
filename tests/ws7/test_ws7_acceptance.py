@@ -1,0 +1,152 @@
+"""WS7 acceptance (docs/simulator/WORK_BREAKDOWN.md §2 WS7): full matches.  [WS7]
+
+These need the whole engine (WS1-WS5, plus WS3/WS4 for towers and powers). Until it lands, every test skips when
+it reaches a ``NotImplementedError``. Remove ``_skip_unimplemented`` once the engine is merged, so that a missing
+piece fails instead of skipping.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from dataclasses import replace
+
+import pytest
+
+from bloonsim.match.config import Loadout, MatchConfig
+from bloonsim.match.observation import Observation
+from bloonsim.players.bot_adapter import BotEnv, BotPlayer, PlayerPolicy, SimBackend, match_info_for
+from bloonsim.players.idle import IdlePlayer
+from bloonsim.players.scripted import EcoPolicy, ScriptedPlayer, load_strategy
+
+MAPS = ("park", "the_rift", "offside", "shipwreck", "hydro_dam")
+DECISION_PERIOD = 6
+TICKS_PER_MIN = 60 * 60
+
+
+@contextlib.contextmanager
+def _skip_unimplemented():
+    try:
+        yield
+    except NotImplementedError as e:
+        pytest.skip(f"engine not implemented yet: {e}")
+
+
+class ObservationOnly:
+    """Wraps a player and checks it is only ever handed Observations (never the MatchState)."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.name = inner.name
+
+    def reset(self, info):
+        self.inner.reset(info)
+
+    def act(self, obs):
+        assert isinstance(obs, Observation), type(obs)
+        return self.inner.act(obs)
+
+
+def _loadout(strategy: str) -> Loadout:
+    return Loadout(load_strategy(strategy).towers)
+
+
+def _play(gd, config: MatchConfig, players, max_ticks: int, chunk: int = 600):
+    from bloonsim.match.match import Match
+    from bloonsim.match.runner import PlayerSlot, drive
+    from bloonsim.match.snapshot import state_digest
+
+    with _skip_unimplemented():
+        m = Match.new(config, gd)
+        for i, p in enumerate(players):
+            p.reset(match_info_for(config, gd, i))
+        slots = tuple(PlayerSlot(player=p, decision_period_ticks=DECISION_PERIOD) for p in players)
+        digests = []
+        while m.result is None and m.tick < max_ticks:
+            drive(m, slots, min(chunk, max_ticks - m.tick))
+            digests.append(state_digest(m.state))
+    return m, digests
+
+
+def _reject_rate(*players: ScriptedPlayer) -> float:
+    issued = sum(p.stats["issued"] for p in players)
+    rejected = sum(p.stats["rejected"] for p in players)
+    return rejected / max(issued, 1)
+
+
+@pytest.mark.needs_game_data
+def test_scripted_beats_idle_on_park(gd):
+    """WS7 acceptance: scripted wins and idle dies in round 4. Idle dies in round 4 to natural rounds alone
+    (cumulative RBE 105 through round 3, 190 through round 4); the scripted side must hold those rounds. With its
+    eco sends (from round 2) the meta preset kills idle no later than that."""
+    cfg = MatchConfig(map_name="park", loadouts=(_loadout("meta"), _loadout("easy")), seed=1)
+    defend_only = replace(load_strategy("meta"), eco=EcoPolicy(enabled=False), rushes=())
+    bot = ScriptedPlayer(defend_only, gd=gd)
+    m, _ = _play(gd, cfg, (ObservationOnly(bot), IdlePlayer()), max_ticks=20 * TICKS_PER_MIN)
+    assert m.result is not None and m.result.winner == 0, m.result
+    assert m.result.round == 4
+    assert _reject_rate(bot) < 0.01, bot.stats
+
+    bot = ScriptedPlayer(load_strategy("meta"), gd=gd)
+    m, _ = _play(gd, cfg, (ObservationOnly(bot), IdlePlayer()), max_ticks=20 * TICKS_PER_MIN)
+    assert m.result is not None and m.result.winner == 0 and m.result.round <= 4, m.result
+    assert _reject_rate(bot) < 0.01, bot.stats
+
+
+@pytest.mark.slow
+@pytest.mark.needs_game_data
+@pytest.mark.parametrize("map_name", MAPS)
+def test_scripted_vs_scripted_long_deterministic_and_clean(gd, map_name):
+    cfg = MatchConfig(map_name=map_name, loadouts=(_loadout("meta"), _loadout("meta")), seed=1, max_round=30)
+    runs = []
+    for _ in range(2):
+        players = (ScriptedPlayer(load_strategy("meta"), gd=gd), ScriptedPlayer(load_strategy("meta"), gd=gd))
+        m, digests = _play(gd, cfg, tuple(ObservationOnly(p) for p in players), max_ticks=60 * TICKS_PER_MIN)
+        runs.append((m.result, digests, players))
+    (r1, d1, p1), (r2, d2, _p2) = runs
+    assert d1 == d2 and r1 == r2  # deterministic
+    assert r1 is not None and r1.round >= 30, r1  # ">= 30 rounds"
+    assert _reject_rate(*p1) < 0.01, [p.stats for p in p1]
+
+
+@pytest.mark.needs_game_data
+def test_scripted_easy_vs_meta_runs(gd):
+    cfg = MatchConfig(map_name="park", loadouts=(_loadout("easy"), _loadout("meta")), seed=2, max_round=15)
+    players = (ScriptedPlayer(load_strategy("easy"), gd=gd), ScriptedPlayer(load_strategy("meta"), gd=gd))
+    m, _ = _play(gd, cfg, players, max_ticks=30 * TICKS_PER_MIN)
+    assert m.result is not None
+    assert _reject_rate(*players) < 0.01, [p.stats for p in players]
+
+
+@pytest.mark.slow
+@pytest.mark.needs_game_data
+def test_bot_env_runs_a_full_match(gd):
+    cfg = MatchConfig(map_name="park", loadouts=(_loadout("meta"), _loadout("easy")), seed=3)
+    env = BotEnv(gd, decision_period_ticks=DECISION_PERIOD, max_ticks=90 * TICKS_PER_MIN)
+    with _skip_unimplemented():
+        obs = env.reset(cfg, ScriptedPlayer(load_strategy("easy"), gd=gd), bot_index=0)
+        bot = BotPlayer(PlayerPolicy(ScriptedPlayer(load_strategy("meta"), gd=gd)))
+        bot.reset(env.info())
+        done = False
+        while not done:
+            step = env.step(bot.act(obs))
+            obs, done = step.obs, step.done
+    assert step.info["result"] is not None or step.info["tick"] >= 90 * TICKS_PER_MIN
+
+
+@pytest.mark.slow
+@pytest.mark.needs_game_data
+def test_sim_backend_parallel_equals_serial(gd):
+    from bloonsim.match.parallel import WhatIfJob, run_what_ifs
+
+    cfg = MatchConfig(map_name="park", loadouts=(_loadout("meta"), _loadout("meta")), seed=4)
+    players = (ScriptedPlayer(load_strategy("meta"), gd=gd), ScriptedPlayer(load_strategy("meta"), gd=gd))
+    m, _ = _play(gd, replace(cfg, max_round=None), players, max_ticks=2 * TICKS_PER_MIN)
+    with _skip_unimplemented():
+        from bloonsim.match.snapshot import to_bytes
+
+        state = to_bytes(m.state)
+        jobs = [WhatIfJob(state_bytes=state, horizon_ticks=60 + 6 * i, tag=f"job{i}") for i in range(100)]
+        parallel = SimBackend(gd, workers=2).run(jobs)
+        serial = run_what_ifs(jobs, workers=0)
+    assert parallel == serial
+    assert [r.tag for r in parallel] == [j.tag for j in jobs]
