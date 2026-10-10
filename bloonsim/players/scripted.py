@@ -63,7 +63,7 @@ FARM_CLUSTER_WEIGHT = 0.05
 ROUTE_SAMPLE_STEP_PX = 2.0
 #: Two positions closer than this (px) count as the same spot (blacklists, tower identification).
 SAME_SPOT_PX = 1.0
-#: Round phases that mean "between rounds" (case-insensitive). WS5 defines the strings; see the WS7 report.
+#: Round phases that mean "between rounds" (case-insensitive). WS5's builder emits PRE_GAME / ROUND / BETWEEN / OVER.
 BETWEEN_ROUND_PHASES = ("pre_game", "pregame", "between", "between_rounds", "waiting", "intermission")
 
 

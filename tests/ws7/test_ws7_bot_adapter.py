@@ -8,11 +8,11 @@ import pytest
 
 import ws7_helpers as h
 from bloonsim.match.actions import SendBloons
-from bloonsim.match.config import Loadout, MatchConfig, Visibility, VisibilityConfig
+from bloonsim.match.config import Loadout, MatchConfig
 from bloonsim.match.parallel import WhatIfResult
 from bloonsim.match.scenario import Scenario, TowerSpec
 from bloonsim.players.base import Player
-from bloonsim.players.bot_adapter import BotEnv, BotPlayer, SimBackend, match_info_for
+from bloonsim.players.bot_adapter import BotEnv, BotPlayer, PlayerPolicy, SimBackend
 
 FAKE_GD = SimpleNamespace(rules=SimpleNamespace(forced_powers=("TowerPower_Boost", "BloonPower_Boost",
                                                                 "TrackPower_RedHotSpikes"),
@@ -54,17 +54,15 @@ def test_bot_player_wraps_policy():
     assert bot.act(h.obs(tick=8, match_over=True)) == ()
 
 
-def test_match_info_for_respects_visibility_and_forced_powers():
-    cfg = _config()
-    info = match_info_for(cfg, FAKE_GD, 1)
-    assert info.player == 1 and info.my_map_side == "right" and info.opponent_map_side == "left"
-    assert info.my_towers == ("DartMonkey", "TackTower", "BananaFarm")
-    assert info.my_powers == FAKE_GD.rules.forced_powers
-    assert info.opponent_towers is None and info.opponent_powers is None  # opponent_loadout HIDDEN by default
-    assert not info.is_host and info.data_fingerprint == "fp"
-    vis = VisibilityConfig(opponent_loadout=Visibility.EXACT)
-    info0 = match_info_for(_config(visibility=(vis, VisibilityConfig())), FAKE_GD, 0)
-    assert info0.is_host and info0.opponent_towers == ("DartMonkey", "TackTower", "BananaFarm")
+def test_player_policy_adapts_any_player():
+    from bloonsim.players.scripted import ScriptedPlayer, load_strategy
+
+    sp = ScriptedPlayer(load_strategy("meta"), knowledge=h.knowledge())
+    bot = BotPlayer(PlayerPolicy(sp))
+    bot.reset(h.match_info())
+    assert sp.info is not None
+    acts = bot.act(h.obs(tick=0))
+    assert len(acts) == 1 and acts[0].tower == "Bloonchipper"
 
 
 def test_scenario_from_world_model_uses_opponent_cash_bound():

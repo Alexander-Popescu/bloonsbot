@@ -14,7 +14,7 @@ import pytest
 
 from bloonsim.match.config import Loadout, MatchConfig
 from bloonsim.match.observation import Observation
-from bloonsim.players.bot_adapter import BotEnv, BotPlayer, PlayerPolicy, SimBackend, match_info_for
+from bloonsim.players.bot_adapter import BotEnv, BotPlayer, PlayerPolicy, SimBackend
 from bloonsim.players.idle import IdlePlayer
 from bloonsim.players.scripted import EcoPolicy, ScriptedPlayer, load_strategy
 
@@ -50,21 +50,15 @@ def _loadout(strategy: str) -> Loadout:
     return Loadout(load_strategy(strategy).towers)
 
 
-def _play(gd, config: MatchConfig, players, max_ticks: int, chunk: int = 600):
-    from bloonsim.match.match import Match
-    from bloonsim.match.runner import PlayerSlot, drive
-    from bloonsim.match.snapshot import state_digest
+def _play(gd, config: MatchConfig, players, max_ticks: int):
+    """Headless match (WS5 ``run_headless_match``) with state digests every 600 ticks."""
+    from bloonsim.match.runner import PlayerSlot, run_headless_match
 
     with _skip_unimplemented():
-        m = Match.new(config, gd)
-        for i, p in enumerate(players):
-            p.reset(match_info_for(config, gd, i))
         slots = tuple(PlayerSlot(player=p, decision_period_ticks=DECISION_PERIOD) for p in players)
-        digests = []
-        while m.result is None and m.tick < max_ticks:
-            drive(m, slots, min(chunk, max_ticks - m.tick))
-            digests.append(state_digest(m.state))
-    return m, digests
+        m = run_headless_match(config, slots, gd, max_ticks=max_ticks, digest_every=600,
+                               tolerate_unimplemented=False)
+    return m, dict(m.digests)
 
 
 def _reject_rate(*players: ScriptedPlayer) -> float:
@@ -121,7 +115,8 @@ def test_scripted_easy_vs_meta_runs(gd):
 @pytest.mark.needs_game_data
 def test_bot_env_runs_a_full_match(gd):
     cfg = MatchConfig(map_name="park", loadouts=(_loadout("meta"), _loadout("easy")), seed=3)
-    env = BotEnv(gd, decision_period_ticks=DECISION_PERIOD, max_ticks=90 * TICKS_PER_MIN)
+    env = BotEnv(gd, decision_period_ticks=DECISION_PERIOD, max_ticks=90 * TICKS_PER_MIN,
+                 match_options={"tolerate_unimplemented": False})
     with _skip_unimplemented():
         obs = env.reset(cfg, ScriptedPlayer(load_strategy("easy"), gd=gd), bot_index=0)
         bot = BotPlayer(PlayerPolicy(ScriptedPlayer(load_strategy("meta"), gd=gd)))
@@ -147,6 +142,6 @@ def test_sim_backend_parallel_equals_serial(gd):
         state = to_bytes(m.state)
         jobs = [WhatIfJob(state_bytes=state, horizon_ticks=60 + 6 * i, tag=f"job{i}") for i in range(100)]
         parallel = SimBackend(gd, workers=2).run(jobs)
-        serial = run_what_ifs(jobs, workers=0)
+        serial = run_what_ifs(jobs, workers=0, gd=gd)
     assert parallel == serial
     assert [r.tag for r in parallel] == [j.tag for j in jobs]

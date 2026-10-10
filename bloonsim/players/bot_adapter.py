@@ -81,38 +81,6 @@ class PlayerPolicy:
         return tuple(self.player.act(obs))
 
 
-def match_info_for(config: "MatchConfig", gd: "GameData", player: int) -> "MatchInfo":
-    """The ``MatchInfo`` the runner gives ``player`` (visibility-filtered loadout of the opponent).
-
-    WS5's runner owns the canonical construction; this mirrors it for ``BotEnv`` (see the WS7 report)."""
-    from bloonsim.constants import DT
-    from bloonsim.match.config import Visibility
-    from bloonsim.players.base import MatchInfo
-
-    opp = 1 - player
-    forced = tuple(gd.rules.forced_powers)
-
-    def powers(i: int) -> tuple[str, ...]:
-        return tuple(config.loadouts[i].powers) or forced
-
-    show_opp = config.visibility[player].opponent_loadout is not Visibility.HIDDEN
-    return MatchInfo(
-        player=player,
-        map_name=config.map_name,
-        my_map_side=config.map_sides[player],
-        opponent_map_side=config.map_sides[opp],
-        my_towers=tuple(config.loadouts[player].towers),
-        my_powers=powers(player),
-        opponent_towers=tuple(config.loadouts[opp].towers) if show_opp else None,
-        opponent_powers=powers(opp) if show_opp else None,
-        mode=config.mode,
-        ruleset=config.ruleset,
-        dt=DT,
-        is_host=player == config.unknowns.host_slot,
-        data_fingerprint=gd.fingerprint,
-    )
-
-
 class _Passive:
     """Placeholder in the bot's runner slot: ``BotEnv`` submits the bot's actions itself."""
 
@@ -138,11 +106,16 @@ class StepResult:
 
 class BotEnv:
     """Gym-style facade: ``reset(config, opponent) -> Observation``; ``step(actions) -> StepResult`` (advances
-    the bot's decision period, letting the opponent act on its own schedule)."""
+    the bot's decision period, letting the opponent act on its own schedule).
+
+    ``match_options`` go to ``Match.new`` (e.g. WS5's ``phase_overrides``). ``max_ticks`` ends an episode early
+    (``done`` without a match result)."""
 
     def __init__(self, gd: "GameData", decision_period_ticks: int = 6, *, opponent_decision_period_ticks: int = 1,
-                 opponent_reaction_delay_ticks: int = 0, max_ticks: int | None = None) -> None:
+                 opponent_reaction_delay_ticks: int = 0, max_ticks: int | None = None,
+                 match_options: dict[str, Any] | None = None) -> None:
         self.gd = gd
+        self.match_options = dict(match_options or {})
         self.decision_period_ticks = decision_period_ticks
         self.opponent_decision_period_ticks = opponent_decision_period_ticks
         self.opponent_reaction_delay_ticks = opponent_reaction_delay_ticks
@@ -159,8 +132,8 @@ class BotEnv:
         if bot_index not in (0, 1):
             raise ValueError("bot_index must be 0 or 1")
         self.bot_index = bot_index
-        self.match = Match.new(config, self.gd)
-        opponent.reset(match_info_for(config, self.gd, 1 - bot_index))
+        self.match = Match.new(config, self.gd, **self.match_options)
+        opponent.reset(self.match.info(1 - bot_index))
         bot_slot = PlayerSlot(player=_Passive(), decision_period_ticks=1, next_decision_tick=_NEVER)
         opp_slot = PlayerSlot(player=opponent, decision_period_ticks=self.opponent_decision_period_ticks,
                               reaction_delay_ticks=self.opponent_reaction_delay_ticks)
@@ -172,7 +145,7 @@ class BotEnv:
         """The bot's MatchInfo (for ``BotPolicy.on_match_start``)."""
         if self.match is None:
             raise RuntimeError("BotEnv.reset first")
-        return match_info_for(self.match.state.config, self.gd, self.bot_index)
+        return self.match.info(self.bot_index)
 
     def _observe(self) -> "Observation":
         m = self.match
@@ -230,9 +203,12 @@ def _get(obj: Any, name: str, default: Any = None) -> Any:
 class SimBackend:
     """What-if service for the bot's analyzers."""
 
-    def __init__(self, gd: "GameData", workers: int | None = None) -> None:
+    def __init__(self, gd: "GameData", workers: int | None = None, *, match_options: dict[str, Any] | None = None,
+                 setup: str | None = None) -> None:
         self.gd = gd
         self.workers = workers
+        self.match_options = dict(match_options or {})  # Match options for every job (picklable)
+        self.setup = setup  # "module:function" run once per worker (WS5 run_what_ifs)
 
     # ---- World Model -> Scenario ----
     @staticmethod
@@ -284,15 +260,15 @@ class SimBackend:
 
     # ---- running ----
     def run(self, jobs: Sequence["WhatIfJob"]) -> list["WhatIfResult"]:
-        """Run jobs through ``match.parallel.run_what_ifs`` (results in job order; ``workers=0`` runs inline)."""
+        """Run jobs through ``match.parallel.run_what_ifs`` with this backend's GameData (pickled once per worker,
+        fingerprint-checked). Results come back in job order and equal a serial run; ``workers=0`` runs inline."""
         from bloonsim.match.parallel import run_what_ifs
 
         if not jobs:
             return []
-        root = getattr(self.gd, "root", None)
-        rules = getattr(self.gd, "rules", None)
-        return run_what_ifs(list(jobs), workers=self.workers, root=str(root) if root is not None else None,
-                            mode=getattr(rules, "mode", None) or None, ruleset=getattr(rules, "ruleset", None) or None)
+        return run_what_ifs(list(jobs), workers=self.workers, gd=self.gd,
+                            fingerprint=getattr(self.gd, "fingerprint", None) or None,
+                            match_options=self.match_options or None, setup=self.setup)
 
     @staticmethod
     def verdict(result: "WhatIfResult", me: int) -> WhatIfVerdict:
