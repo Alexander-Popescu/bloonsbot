@@ -51,6 +51,9 @@ STRATEGY_DIR = Path(__file__).with_name("strategies")
 PENDING_TIMEOUT_TICKS = 600
 #: After a QUEUE_FULL rejection, no sends for this many ticks.
 QUEUE_FULL_BACKOFF_TICKS = 60
+#: Each QUEUE_FULL multiplies the send-occupancy estimate by this (up to the max): the AI learns a slower queue.
+QUEUE_SCALE_STEP = 1.3
+QUEUE_SCALE_MAX = 4.0
 #: After a rejected power activation, wait this many ticks before retrying that power.
 POWER_RETRY_TICKS = 60
 #: Farm spots: prefer at least this distance (px) from the path, then cluster near farms already placed.
@@ -241,7 +244,50 @@ def config_from_dict(data: Mapping[str, Any]) -> ScriptConfig:
             kw[key] = dict(value)
         else:
             kw[key] = _tuplify(value)
-    return _make(ScriptConfig, kw, "strategy")
+    return validate_config(_make(ScriptConfig, kw, "strategy"))
+
+
+STEP_KINDS = ("place", "upgrade", "sell", "target", "withdraw")
+SPOT_POLICIES = ("coverage", "early", "late", "farm", "any")
+STEP_TIMINGS = ("any", "between_rounds")
+ECO_CHOICES = ("throughput", "list")
+
+
+def validate_config(cfg: ScriptConfig) -> ScriptConfig:
+    """Raise ValueError for malformed strategies (unknown kinds/policies, refs used before placement,
+    duplicate refs). Returns ``cfg``."""
+    placed: dict[str, int] = {}
+    for i, s in enumerate(cfg.build):
+        where = f"build[{i}]"
+        if s.kind not in STEP_KINDS:
+            raise ValueError(f"{where}: kind {s.kind!r} not in {STEP_KINDS}")
+        if s.spot not in SPOT_POLICIES:
+            raise ValueError(f"{where}: spot {s.spot!r} not in {SPOT_POLICIES}")
+        if s.timing not in STEP_TIMINGS:
+            raise ValueError(f"{where}: timing {s.timing!r} not in {STEP_TIMINGS}")
+        if s.kind == "place":
+            if not s.tower or not s.ref:
+                raise ValueError(f"{where}: place needs 'tower' and 'ref'")
+            if s.ref in placed:
+                raise ValueError(f"{where}: ref {s.ref!r} already placed by build[{placed[s.ref]}]")
+            placed[s.ref] = i
+        else:
+            if s.ref not in placed:
+                raise ValueError(f"{where}: ref {s.ref!r} used before it is placed")
+            if s.kind == "upgrade" and s.path not in (0, 1):
+                raise ValueError(f"{where}: path must be 0 or 1")
+            if s.kind == "target" and not s.mode:
+                raise ValueError(f"{where}: target needs 'mode'")
+    if cfg.eco.choice not in ECO_CHOICES:
+        raise ValueError(f"eco.choice {cfg.eco.choice!r} not in {ECO_CHOICES}")
+    for r in cfg.all_rushes():
+        for s in r.sends:
+            if s.count < 0:
+                raise ValueError(f"rush {r.name or r.round}: negative count")
+        for ref in r.sell_refs:
+            if ref not in placed:
+                raise ValueError(f"rush {r.name or r.round}: sell_refs {ref!r} is never placed")
+    return cfg
 
 
 def available_strategies() -> tuple[str, ...]:
@@ -431,8 +477,6 @@ class SpotPlanner:
     the route it is) and returns the best mask-valid, non-overlapping one. Deterministic: ties keep grid order
     (rows top to bottom, then x)."""
 
-    POLICIES = ("coverage", "early", "late", "farm", "any")
-
     def __init__(self, geom: FieldGeometry, grid_step: float = 4.0, sample_step: float = ROUTE_SAMPLE_STEP_PX):
         self.geom = geom
         half = grid_step / 2.0
@@ -581,7 +625,7 @@ class ScriptedPlayer:
 
     def __init__(self, cfg: ScriptConfig | None = None, *, gd: "GameData | None" = None,
                  knowledge: GameKnowledge | None = None, name: str | None = None) -> None:
-        self.cfg = cfg or ScriptConfig()
+        self.cfg = validate_config(cfg or ScriptConfig())
         if name:
             self.name = name
         elif self.cfg.name:
@@ -610,6 +654,7 @@ class ScriptedPlayer:
         self._pending: list[_Pending] = []
         self._queue: list[list[int]] = []  # [end_tick] per own send believed queued
         self._send_backoff_until = 0
+        self._occupancy_scale = 1.0
         self._power_retry_at: dict[str, int] = {}
         self._rush_state = [_RushState(remaining=[s.count for s in r.sends]) for r in self._rushes]
         self._round_start_tick: dict[int, int] = {}
@@ -759,6 +804,8 @@ class ScriptedPlayer:
                 if p.queue_entry is not None and p.queue_entry in self._queue:
                     self._queue.remove(p.queue_entry)
                 if reason is RejectReason.QUEUE_FULL:
+                    # the receiver's queue drains slower than estimated: learn it, back off
+                    self._occupancy_scale = min(QUEUE_SCALE_MAX, self._occupancy_scale * QUEUE_SCALE_STEP)
                     self._send_backoff_until = obs.tick + QUEUE_FULL_BACKOFF_TICKS
                     for q in self._queue:
                         q[0] += QUEUE_FULL_BACKOFF_TICKS
@@ -908,7 +955,7 @@ class ScriptedPlayer:
         k = self.knowledge
         occ = k.send_occupancy_s.get(opt.bloonset, 1.0) if k is not None else 1.0
         start = max([obs.tick + 1] + [q[0] for q in self._queue])
-        entry = [start + int(math.ceil(occ / self._dt())) + 1]
+        entry = [start + int(math.ceil(occ * self._occupancy_scale / self._dt())) + 1]
         self._queue.append(entry)
         out.append(_Pending(SendBloons(opt.bloonset, camo=camo, regrow=regrow), obs.tick, "send", cost=cost,
                             queue_entry=entry))

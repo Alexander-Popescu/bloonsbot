@@ -79,6 +79,19 @@ def test_config_rejects_unknown_keys_and_converts_lists():
         config_from_dict({"towers": ["DartMonkey"], "bulid": []})
     with pytest.raises(ValueError, match="unknown keys"):
         config_from_dict({"build": [{"kind": "place", "towr": "DartMonkey"}]})
+    bad = [
+        {"build": [{"kind": "plcae", "tower": "DartMonkey", "ref": "d"}]},
+        {"build": [{"kind": "place", "tower": "DartMonkey", "ref": "d", "spot": "best"}]},
+        {"build": [{"kind": "upgrade", "ref": "d", "path": 0}]},
+        {"build": [{"kind": "place", "tower": "DartMonkey", "ref": "d"}, {"kind": "place", "tower": "DartMonkey",
+                                                                          "ref": "d"}]},
+        {"build": [{"kind": "place", "tower": "DartMonkey", "ref": "d"}, {"kind": "upgrade", "ref": "d", "path": 2}]},
+        {"eco": {"choice": "random"}},
+        {"rushes": [{"round": 5, "sell_refs": ["nope"]}]},
+    ]
+    for d in bad:
+        with pytest.raises(ValueError):
+            config_from_dict(d)
     cfg = config_from_dict({"towers": ["DartMonkey"], "_comment": "ignored",
                             "build": [{"kind": "place", "tower": "DartMonkey", "ref": "d", "position": [10, 20]}],
                             "rushes": [{"round": 5, "sends": [{"bloonset": "RedGroup1", "count": 2}]}],
