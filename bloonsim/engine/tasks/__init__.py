@@ -235,19 +235,19 @@ def weapon_of_ref(gd: "GameData", ref: tuple[Any, ...], policy: Any = None) -> "
 
 def lookup_task(gd: "GameData", ref: tuple[Any, ...], path: tuple[int, ...], policy: Any = None) -> "TaskSpec":
     """``ref`` + index ``path`` -> TaskSpec (``path[0]`` indexes the weapon's root tasks, then ``children``)."""
-    key = (id(gd), ref, path, policy)
-    hit = _LOOKUP_CACHE.get(key)
-    if hit is not None and hit[0] is gd:
-        return hit[1]
-    w = weapon_of_ref(gd, ref, policy)
+    w = weapon_of_ref(gd, ref, policy)  # memoized by GameData; the cache below is keyed on the weapon object
     if w is None:
         raise KeyError(f"empty weapon slot for {ref!r}")
+    key = (id(w), path)
+    hit = _LOOKUP_CACHE.get(key)
+    if hit is not None and hit[0] is w:
+        return hit[1]
     node: Any = None
     tasks = w.tasks
     for i in path:
         node = tasks[i]
         tasks = node.children
-    _LOOKUP_CACHE[key] = (gd, node)
+    _LOOKUP_CACHE[key] = (w, node)
     return node
 
 
