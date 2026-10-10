@@ -355,28 +355,20 @@ class Hud:
             else:
                 ui.regrow_toggle = not ui.regrow_toggle
             return []
+        # No client-side refusal: the Observation the UI holds can be a tick (or a frame of ticks) old, and the real
+        # client checks current state. ``Button.enabled`` only greys the button; the match validates every action
+        # and its ACTION_REJECTED result becomes the message (``observe``). Only a finished match is final.
         if obs.match_over:
             return []
         if kind == "shop":
             if ui.placing == arg:
                 ui.placing = None
-            elif b.enabled:
-                ui.placing, ui.selected_tower = arg, None
             else:
-                self.message(ui, "Not enough cash")
+                ui.placing, ui.selected_tower = arg, None
             return []
         if kind == "send":
-            opt = self._send_option(obs, arg)
-            if not b.enabled:
-                self.message(ui, "Locked" if opt is None or not opt.unlocked or
-                             self.send_price(opt, ui.camo_toggle, ui.regrow_toggle) is None else "Not enough cash")
-                return []
             return [SendBloons(arg, camo=ui.camo_toggle, regrow=ui.regrow_toggle)]
         if kind == "power":
-            pv = next((p for p in obs.me.powers or () if p.power == arg), None)
-            if not b.enabled or pv is None:
-                self.message(ui, "No uses left" if pv is not None and pv.uses_left <= 0 else "Not ready")
-                return []
             pi = self.catalog.power(arg)
             mode = pi.placement_mode if pi else "InstantUse"
             if mode == "InstantUse":
@@ -388,10 +380,6 @@ class Hud:
         if tv is None:
             return []
         if kind == "up":
-            if not b.enabled:
-                nxt = self.catalog.next_upgrade(tv.type_name, tv.p1, tv.p2, int(arg))
-                self.message(ui, "Path closed" if nxt is None else "Not enough cash")
-                return []
             return [UpgradeTower(tv.id, int(arg))]
         if kind == "sell":
             ui.selected_tower = None
@@ -404,7 +392,7 @@ class Hud:
             i = modes.index(tv.targeting) + 1 if tv.targeting in modes else 0
             return [SetTargeting(tv.id, modes[i % len(modes)])]
         if kind == "ability":
-            return [UseAbility(tv.id)] if b.enabled else []
+            return [UseAbility(tv.id)]
         if kind == "withdraw":
             return [WithdrawBank(tv.id)]
         return []
@@ -742,7 +730,7 @@ class Hud:
                 self._text(surface, f"{v:g}x", b.center, 0.6, anchor="center")
         self._text(surface, f"t {obs.time:6.1f}s  tick {obs.tick}", (rx + 10, 558), 0.45, colour=GREY)
         for k, m in enumerate(ui.messages[-MAX_MESSAGES:]):
-            self._text(surface, m[:26], (rx + 8, 578 + k * 15), 0.45, colour=RED)
+            self._text(surface, m[:34], (rx + 6, 578 + k * 15), 0.36, colour=RED)
 
     def _draw_sends(self, surface: Any, obs: "Observation", ui: UiState, btns: dict[str, Button]) -> None:
         import pygame
