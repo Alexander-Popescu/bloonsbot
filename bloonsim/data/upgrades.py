@@ -15,7 +15,8 @@ Per purchased upgrade, in order, against the tower's *current* state:
    ``ResolutionPolicy.select_by_type_siblings``); ``SelectByLocation`` indexes ``Tasks``.
    ``RequiresMinUpgradeCounters [a, b]`` is checked against the counters **after this purchase** (INFERRED: the
    counters at purchase time; WS1 documents any case where the choice matters).
-Empty selections and absent fields are no-ops (count them for the conformance report).
+Empty selections and empty target slots are no-ops (counted in ``ResolvedTower.noop_ops`` for the conformance
+report). [WS1] Absent fields follow ``ResolutionPolicy.adjust_absent`` (default: inserted, see below).
 
 Combo cost = ``BaseCost + sum of the listed prices of the bought tiers`` at PriceModifier 1.0. The match applies
 PriceModifier, village discounts and powers on top.
@@ -68,6 +69,16 @@ if TYPE_CHECKING:
     from bloonsim.unknowns import UnknownsConfig
 
 
+_POLICY_VALUES: dict[str, tuple[str, ...]] = {
+    "select_by_type_siblings": ("all", "first"),
+    "nested_replace": ("deep_merge", "replace"),
+    "adjust_absent": ("insert", "noop"),
+    "adjust_non_numeric": ("merge", "ignore"),
+    "rmuc_counters": ("after", "before"),
+    "swap_replay": ("none", "replay", "rebuild", "rebuild_file_order"),
+}
+
+
 @dataclass(frozen=True, slots=True)
 class ResolutionPolicy:
     select_by_type_siblings: str = "all"  # UnknownsConfig.select_by_type_siblings
@@ -77,6 +88,11 @@ class ResolutionPolicy:
     rmuc_counters: str = "after"  # [WS1] UnknownsConfig.rmuc_counters: "after" | "before"
     #: [WS1] UnknownsConfig.upgrade_swap_replay: "none" | "replay" | "rebuild" | "rebuild_file_order"
     swap_replay: str = "none"
+
+    def __post_init__(self) -> None:
+        for name, allowed in _POLICY_VALUES.items():
+            if getattr(self, name) not in allowed:
+                raise ValueError(f"ResolutionPolicy.{name}={getattr(self, name)!r}; expected one of {allowed}")
 
     @classmethod
     def from_unknowns(cls, u: "UnknownsConfig") -> "ResolutionPolicy":

@@ -168,6 +168,8 @@ def test_policy_from_unknowns():
     alt = dataclasses.replace(u, upgrade_swap_replay="replay", rmuc_counters="before", adjust_absent_field="noop")
     p = ResolutionPolicy.from_unknowns(alt)
     assert (p.swap_replay, p.rmuc_counters, p.adjust_absent) == ("replay", "before", "noop")
+    with pytest.raises(ValueError):
+        ResolutionPolicy(swap_replay="replay_typo")
 
 
 def test_village_modifier_adjust_inserts_absent_keys(gd):
