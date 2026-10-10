@@ -1,0 +1,236 @@
+# Conformance suite (WS8)
+
+`tests/conformance/` pins every number the simulator must reproduce: the WORK_BREAKDOWN §2 acceptance numbers,
+the values in `docs/simulator/engine_semantics.md` ("ES"), and the research tables (`research/**`). This page
+maps each test to its expected value and source, lists the tests that wait on an in-game (lldb) check, and lists
+the gaps: places where the simulator can differ from the game and no workstream covers it.
+
+## Running
+
+```
+python -m pytest -q tests/conformance                 # < 20 s with the real data
+python -m pytest -q tests/conformance -m slow         # + placement sweep of every map, 2-worker what-ifs, perf
+python -m pytest -q tests/conformance -m "not pending" # without the tests that wait on lldb results
+python tools/conformance_report.py [--dynamic] [--all-orders] [--towers A,B] [--md out.md] [--json out.json]
+```
+
+Markers: every test is `conformance`. `pending` tests are `xfail(strict=True, raises=AssertionError)` and declared
+through `_support.pending(check, *names)`, which validates the dynamic check id and every `knob:` (UnknownsConfig
+field), `const:` (constants attribute), `rule:` (RulesInfo field) or `gap:` (`_support.KNOWN_GAPS`) name. A pending
+test ends with `assert_confirmed(check, observed)`, which fails until the in-game value is recorded in
+`_support.CONFIRMED`; recording it turns the test into an XPASS failure, which forces the PR to drop `pending`.
+
+When a workstream has not landed, its seam raises `NotImplementedError` and `conftest.py` turns that into a skip;
+an action the match answers with `RejectReason.UNSUPPORTED` skips too; a `knob:` that a later workstream adds
+(`_support.LANDING_KNOBS`) skips the pending test until the knob exists.
+
+Golden digests (`golden_digests.json`): three scripted matches (WS7 `ScriptedPlayer`, strategies `meta`/`easy`,
+3600 ticks, digest every 600) keyed by match, GameData fingerprint and the set of UNIMPLEMENTED features reached.
+A change of that set (a feature lands) gives a new key and the test skips with "regenerate"; otherwise any digest
+change fails. Regenerate with `BLOONSIM_REGEN_GOLDEN=1` and review.
+
+Results on main (fdba044, WS1-WS7 merged), overlay of this branch's suite: **1182 passed, 27 xfailed (pending),
+2 failed (findings F1, F2 below), 4 slow (all pass with `-m slow`)**. On a checkout without the workstreams the
+suite skips cleanly (419 passed, 811 skipped).
+
+| File | Tests | Area |
+|---|---|---|
+| test_rules.py | 92 | rules layering, typed fields, untyped keys, Boosts Only ruleset |
+| test_data_json_bloons.py | 52 | lenient JSON, bloon table vs research |
+| test_data_sends_rounds.py | 198 | 25 sends, rounds 0-43, wave timing |
+| test_data_towers.py | 95 | 22 towers, 462 combos, costs, incremental resolution, swap reading |
+| test_data_powers.py | 137 | 65 powers, Boosts Only set, boost weapons |
+| test_data_maps.py | 148 | 66 maps, routes, masks, placement |
+| test_gamedata_meta.py | 6 | fingerprint, read-only GameData |
+| test_model_ticks.py | 70 | float32 tick model (the oracle itself) |
+| test_registries.py | 63 | PROVISIONAL, UNKNOWN knobs, task registry, static determinism |
+| test_engine_bloons.py | 103 | speed, HP, pop timing, children, regrow |
+| test_engine_spawning.py | 8 | natural and sent spawning |
+| test_round_flow.py | 71 | round timers, fail-safe, leaks, freeplay |
+| test_engine_towers.py | 93 | weapon timing, damage, pierce, targeting, RNG, top-tier smoke |
+| test_engine_special.py | 18 | farm, bank, village, statuses |
+| test_engine_powers.py | 24 | trackers, Tower Boost, Bloon Boost, Red Hot Spikes |
+| test_match_economy.py | 17 | start state, income, sends, network, observation |
+| test_determinism.py | 18 | digests, fork, clone, pacer, what-ifs, replay, goldens, perf |
+| test_scenario.py | 2 | scenario builder |
+
+## Traceability
+
+Tick convention: "tick N" = `MatchState.tick == N` right after it; action/result ticks are 0-based indices. The
+float32 model (`_oracle.ticks_until`): a float32 timer `t += f32(1/60)` reaches 6 s at 360, 12 s at 721, 3 s at
+181, 4.5 s at 270, 4.0 s at 241, 2.0 s at 121, 30 s from 15 s at 901.
+
+### Rules, data (WS1)
+
+| Test | Expected | Source |
+|---|---|---|
+| test_rules::test_raw_layering_gives_research_values, test_rules_value[*] | StartingCash 650, StartingIncome 250, Lives 150, PriceModifier 1.0, SpeedModifier 0.05, PowerCooldownMultiplier 0.5556, TargetRound 43, ... | ES §2.1-2.2 (rule stack Default.mode -> Assault -> Medium.mode -> FreePowerups_BoostsOnly), research/rules.md |
+| test_rules::test_mode_file_stack, test_rules_files, test_round_files_are_appended | Default/Default.mode, Difficulty/Medium.mode, ruleset FreePowerups_BoostsOnly, round files appended | ES §2.1, constants |
+| test_rules::test_untyped_behaviour_keys_are_neutral_in_this_arena | TowerBoost*/BloonBoost*/LoseLives*/MaxNumberOf* keys untyped and neutral in Assault/Boosts Only | research/rules.md (guards gap G6) |
+| test_rules::test_no_sudden_death_round_in_this_arena | SuddenDeathRound unset | research/rules.md (gap G7) |
+| test_rules::test_speed_modifier_is_game_confirmed (pending) | 0.05 | ARCHITECTURE §14.1 |
+| test_data_json_bloons::test_raw_bloon_matches_research[*], test_bloon_def[*] | 14 bloons: speed, RBE, children, immunities, radius = scale x 13 | research/bloons.md §1-3 |
+| test_data_json_bloons::test_bloon_rbe_recursion_equals_file | RBE = 1 + sum(children RBE) | research/bloons.md |
+| test_data_sends_rounds::test_raw_send_matches_research[25], test_send_def | cost, eco, unlock round, camo/regrow mods, menu order | research/bloon_sends.md |
+| test_data_sends_rounds::test_raw_round_matches_research[44], test_round_waves_match_research[43] | waves (bloon, count, start, duration) for rounds 0-43, RBE, spawn window | research/rounds.md §2-4 |
+| test_data_sends_rounds::test_wave_timing_formula | eff start = start x TimeMul, duration clamped to >= 0.1 s | rounds.md §2 |
+| test_data_sends_rounds::test_round_43_is_a_single_zomg | round 43 = 1 ZOMG | rounds.md |
+| test_data_towers::test_raw_tower_costs_and_combos[22], test_tower_base_cost_and_legal_combos[22] | base cost, 21 legal combos, combo cost and sell = trunc(0.8 x cost) | research/towers/*.md |
+| test_data_towers::test_dart_incremental_breakdown | 1/0 range 125; 3/0 SpikeOPult pierce 50, camo | WORK_BREAKDOWN WS1, research |
+| test_data_towers::test_banana_farm_incremental_breakdown | 2/0 MaxShots 7, 4/0 6 x $600, 0/2 x1.5 for 25 s | banana_farm.md |
+| test_data_towers::test_bank_deposits_when_path1_follows_the_bank | 45 / 49 / 63 / 100 / 118 deposits | banana_farm.md |
+| test_data_towers::test_bank_deposits_pure_incremental_when_path1_first | 45 (path 1 first) under swap_replay "none" | upgrade_diff_report.md §0 |
+| test_data_towers::test_every_purchase_order_resolves[22] | 2002 sequences resolve, cost = combo cost, memoized | ARCHITECTURE §8 |
+| test_data_powers::test_raw_power_matches_research[65], test_power_def | 65 powers: cost, cooldown, uses, initial cooldown | research/powers.md |
+| test_data_powers::test_boosts_only_powers | Tower Boost, Bloon Boost, Red Hot Spikes | ES §9 |
+| test_data_powers::test_boost_weapon_specs | Tower Boost x0.55556 rate 12 s; Bloon Boost x1.2 speed 12 s | ES §9.2-9.3 |
+| test_data_maps::test_raw_route_lengths_match_research, test_map_matches_research[66] | route lengths, spawn nodes, send path, link flags | research/maps/_index.md |
+| test_data_maps::test_all_masks_decode_like_the_reference, test_placement_agrees_with_reference_* | mask decode and placement equal tools/decode_mask.py | placement.md |
+| test_gamedata_meta::* | stable fingerprint; resolving everything / a match never mutates GameData | ARCHITECTURE §6 rule 4 |
+
+### Registries and determinism (static)
+
+| Test | Expected | Source |
+|---|---|---|
+| test_registries::test_provisional_only_shrinks | PROVISIONAL subset of {GRID_CELL_PX, SLOT_ORDER host=slot0} | WORK_BREAKDOWN WS8 |
+| test_registries::test_es_unknowns_all_have_a_home | ES UNKNOWN 1-14 each map to a knob, constant or listed gap | ES UNKNOWN list |
+| test_registries::test_every_unknowns_field_has_a_reference_comment | every knob cites ES/research | WORK_BREAKDOWN WS8 |
+| test_registries::test_pending_tests_are_strict_and_named, test_no_plain_xfail_in_the_suite | pending = strict xfail with names | WORK_BREAKDOWN WS8 |
+| test_registries::test_es_constant[*] | DT f32(1/60), 6 ticks/frame, 0.001 remainder, 4.5/4.0/2.0/1.0 s round timers, fail-safe +10 s, queue 5, net 2 s / 0.5 s / 0.2 s, MINSTD 48271, Lehmer 16807, 240x320 side, 24x16 grid, ... | ES §1-9 |
+| test_registries::test_regrow_pause_mask | 0x25800001 | ES §3.5 |
+| test_registries::test_every_player_tower_task_type_is_registered, test_boosts_only_power_task_types_are_registered, test_conformance_report_tool_static | no task type without a handler | ARCHITECTURE §11 |
+| test_registries::test_no_nondeterministic_imports, test_no_builtin_hash_or_id_ordering | no random/time/uuid; no ordering by hash()/id() | ARCHITECTURE §6 rule 1 |
+
+### Bloons, spawning, rounds (WS2)
+
+| Test | Expected | Source |
+|---|---|---|
+| test_engine_bloons::test_bloon_speed_formula[70], test_red_speed_is_73_5_up_to_round_31 (pending) | base x mult x (1 + SpeedModifier) ramps from round 31; Red 73.5 | ES §3.1 |
+| test_engine_bloons::test_late_speed_factor | 1.0 to r85, x(r-85)/115 x 6.6 later (2.009 at 120) | ES §3.1 |
+| test_engine_bloons::test_move_is_one_euler_step, test_zomg_floor_half_base_speed | d += f32(speed x dt); ZOMG >= 0.5 base | ES §3.1 |
+| test_engine_bloons::test_initial_health[*], test_sent_bfb_children_full_health, test_freeplay_ceramic | MOAB 200 (+ramp), sent MOAB-class x0.5, children full; freeplay Ceramic 38 | ES §3.6, §8.3 |
+| test_engine_bloons::test_pop_resolves_next_tick_after_one_more_move, test_marked_bloon_at_path_end_leaks_first | marked -> pops next tick; leak wins | ES §3.4 |
+| test_engine_bloons::test_children_positions_with_explicit_spacing, test_children_inherit_hit_memory | spacing offsets; hit ring and MOAB ancestors copied | ES §3.3 |
+| test_engine_bloons::test_regrow_three_seconds, test_regrow_glued_takes_twice_as_long, test_regrow_paused_while_frozen, test_regrow_never_above_spawned_type | 181 ticks (+-1), x2 glued, paused frozen, capped at spawned type | ES §3.5 |
+| test_engine_spawning::test_round1_natural_spawn_ticks | round-1 reds at 36, 71, ..., 701 after round start | rounds.md §2, ES §8.3 |
+| test_engine_spawning::test_sent_wave_spawn_spacing | RedGroup1 offsets 13, 19, ..., 55 | bloon_sends.md, ES §8.3 |
+| test_engine_spawning::test_sixth_enqueue_fails | queue of 5 | ES §8.1 |
+| test_round_flow::test_round1_starts_on_tick_360 | 360 | ES §2.4 (InitialRoundDelay 6 s) |
+| test_round_flow::test_idle_round2_start_is_the_failsafe | idle vs idle: round 2 at 360 + 1361 (window 11.675 + 10 + 1 s) | ES §2.4, UNKNOWN 9 |
+| test_round_flow::test_both_cleared_round2_start, test_host_only_clear_starts_after_4_5, test_failsafe_start | min(host + 4.5, guest + 4.0, host-last + 2.0); fail-safe | ES §2.4 |
+| test_round_flow::test_sent_bloons_never_hold_a_round_open | sends don't keep a round open | ES §2.4 |
+| test_round_flow::test_idle_lives_after_round_1 / _3, test_idle_vs_idle_both_dead_in_round_4 (slow) | 130 / 45 lives; both dead in round 4 | rounds.md RBE |
+| test_round_flow::test_freeplay_* | groups 3 + 0.2x, type weights, rainbow 44 / ceramic 23 at r44, same round on both fields | rounds.md §6, ES §7.2 |
+
+### Towers, damage, targeting (WS3)
+
+| Test | Expected | Source |
+|---|---|---|
+| test_engine_towers::test_dart_attack_interval_58_and_first_shot_after_12 | first shot +12, then every 58 (46 + 12) | ES §6.1 |
+| test_engine_towers::test_sniper_attack_interval_110, test_glue_gunner_attack_interval_61 | 110 (98 + 12), 61 (49 + 12) | ES §6.1 |
+| test_engine_towers::test_projectile_collides_next_tick_and_pop_resolves_after | fired N, hits N+1, pops N+2 | ES §5.2, §3.4 |
+| test_engine_towers::test_damage_immunity_matrix[14], test_lead_bounce, test_explosive_on_black_does_nothing, test_frozen_bloon_gains_piercing_immunity, test_can_pop_all_overrides_immunity, test_damage_marks_only | immunity table, bounce, freeze adds Piercing immunity | ES §5.4-5.6, bloons.md §3 |
+| test_engine_towers::test_spike_o_pult_damages_at_most_50_distinct, test_piercing_ball_dies_on_lead, test_once_projectile_never_hits_descendants | pierce 50, lead stops it, Once never hits children | ES §5.4 |
+| test_engine_towers::test_first_*, test_strong_uses_file_rbe_not_hp, test_close_picks_smallest_distance, test_range_includes_hit_addon, test_camo_detection | targeting modes; d^2 <= (range + HitAddon)^2 | ES §4 |
+| test_engine_towers::test_upgrade_advances_rng_one_minstd_step, test_reseed_* | one MINSTD step per upgrade; round-start reseed host first | ES §7.2 |
+| test_engine_towers::test_swapped_in_weapon_is_idle | new CWeapon is idle | ES §6.1 |
+| test_engine_towers::test_dart_overlap, test_sell_value | overlap rule; sell trunc(0.8 x spent) | placement.md, ES §6 |
+| test_engine_towers::test_top_tier_tower_runs_against_a_bloon_column[44] | every 4/2 and 2/4 runs 240 ticks without raising | ARCHITECTURE §11 (UNIMPLEMENTED, never crash) |
+
+### Economy, statuses, powers (WS4)
+
+| Test | Expected | Source |
+|---|---|---|
+| test_engine_special::test_farm_two_shots_at_half_window_and_window | shots at window/2 and window (+ wind-up) | ES §6.4 |
+| test_engine_special::test_banana_value_and_collection, test_valuable_bananas_pay_90 | $60, $90 | ES §6.4, banana_farm.md |
+| test_engine_special::test_uncollected_banana_vanishes_after_15s | 901 ticks, no cash | ES §6.4 |
+| test_engine_special::test_bank_deposits_675_per_round, test_bank_income_change_at_round_completion, test_bank_cap_and_withdraw | 45 x $15; +30 income; cap 5000, x1.1 | banana_farm.md |
+| test_engine_special::test_two_villages_do_not_stack | same-stat auras don't stack | ES §6.2 |
+| test_engine_special::test_moab_class_ignore_glue_and_stun, test_white_zebra_ignore_ice, test_glue_reapply_without_override_is_discarded, test_statuses_process_in_ascending_bit_order | status rules | ES §5.7 |
+| test_engine_powers::test_trackers_start_half_charged, test_boost_first_ready_on_tick_901 | 15 s elapsed at start; boosts ready at 901 | ES §9.1 |
+| test_engine_powers::test_boost_cooldown_is_raw_30s, test_power_cooldown_multiplier_unused | 30 s; multiplier unused | ES §9.1 |
+| test_engine_powers::test_rhs_ready_on_tick_0_and_three_uses, test_both_boosts_same_tick | RHS ready at 0, 3 uses; no global cooldown | ES §9.1, §9.4 |
+| test_engine_powers::test_tower_boost_dart_interval_33, test_tower_boost_shortens_running_cooldown, test_tower_boost_lasts_12s, test_tower_placed_during_boost_is_not_boosted, test_projectile_keeps_fire_time_snapshot | 33 ticks (26 + 7); 12 s; scope; snapshot | ES §9.2 |
+| test_engine_powers::test_bloon_boost_* | arrives 1 tick (latency 0) / 15-16 ticks (0.25 s); only sends spawning in the window; remaining duration | ES §9.3, §8.2 |
+| test_engine_powers::test_rhs_* | path pixels only; pierce 20; 25 reds -> 20 pop, 5 leak; Continual ceramic -1/tick; survives round change | ES §9.4, powers.md |
+
+### Match, network, observation, determinism (WS5-WS7)
+
+| Test | Expected | Source |
+|---|---|---|
+| test_match_economy::test_start_state | 650 / 250 / 150, powers TB, BB, RHS | rules, ES §9 |
+| test_match_economy::test_income_first_payment_at_round_1_start, test_income_after_one_minute, test_income_ticks_follow_float32_timer_with_carry | 900 at 360; 3150 at 3600; pays at 360, 720, 1080 (carry, not 721) | ES §2.3 |
+| test_match_economy::test_send_locked_in_round_1, test_red_group_round_2_price_and_eco | SEND_LOCKED; 625 cash, 251 income | bloon_sends.md |
+| test_match_economy::test_send_arrival_latency | next tick; 15-16 ticks at 0.25 s | ES §8.2 |
+| test_match_economy::test_camo_blue_group_round_12, test_camo_locked_in_round_11 | 92.4; MODIFIER_LOCKED | bloon_sends.md |
+| test_match_economy::test_sixth_send_is_queue_full, test_five_moab_groups_clamp_income_to_zero | QUEUE_FULL; income 0 | ES §8.1 |
+| test_match_economy::test_synced_opponent_cash_is_at_most_one_net_tick_old, test_net_synced_visibility, test_opponent_cash_hidden_by_default, test_observation_is_immutable_and_detached | 2 s net tick; NET_SYNCED; hidden; frozen | ES §1.3, ARCHITECTURE §9 |
+| test_determinism::test_two_runs_equal_digests_every_60_ticks, test_observing_never_changes_the_state, test_fork_*, test_clone_and_bytes_round_trip, test_restored_state_continues_identically | equal digests; fork lockstep 600 ticks | ARCHITECTURE §6-7 |
+| test_determinism::test_pacer_*, test_speed_1_and_8_reach_the_same_digest | <= 6 ticks/frame; 0.25 s -> 6; 60 fps -> 1/frame; speed independence | ES §1.1 |
+| test_determinism::test_what_ifs_* , test_replay_reproduces_every_digest | workers 2 == inline; replay equal digests | WORK_BREAKDOWN WS5 |
+| test_determinism::test_gamedata_unchanged_by_a_match | rules/bloons/rounds/sends bytes unchanged | ARCHITECTURE §6 rule 4 |
+| test_determinism::test_golden_digest[3] | stored digests | this suite |
+| test_determinism::test_idle_match_runs_faster_than_10x_realtime (slow) | >= 600 ticks/s (measured ~16000) | WORK_BREAKDOWN WS8 |
+
+## Pending tests and the dynamic checks they wait on
+
+| Test | Check (ES "Dynamic confirmation plan" #) | Knob / constant | What to read in-game |
+|---|---|---|---|
+| test_rules::test_speed_modifier_is_game_confirmed; test_engine_bloons::test_red_speed_is_73_5_up_to_round_31 | ARCH§14.1 | rule:speed_modifier | Red speed in Assault (73.5 vs 70) |
+| test_data_towers::test_bank_2_3_deposits_every_order[10] | ES#29 extension | knob:upgrade_swap_replay | bank MaxShots after Farm 1,1,2,2,2 (45 / 63) |
+| test_data_towers::test_ring_of_fire_cooldown_wiki | ES#29 extension (with #10) | knob:upgrade_swap_replay | Ring of Fire CooldownTime after Tack 1,1,1,1 (1.324 / 0.202) |
+| test_data_towers::test_triple_darts_centre_pierce_wiki | ES#29 extension | knob:upgrade_swap_replay | centre dart NumPersists after Dart 2,2,2 (1 / 5) |
+| test_data_towers::test_spike_o_pult_keeps_path1_range | ES#29 extension | knob:upgrade_swap_replay | Spike-o-pult TargetRange (100 / 150) |
+| test_data_towers::test_rebuild_model_matches_resolution_for_single_path_combos | ES#29 extension | knob:upgrade_swap_replay | any of the above |
+| test_engine_bloons::test_children_default_spacing_is_game_confirmed[*] | ES#20 | knob:child_spacing_px | child offsets per parent type |
+| test_engine_bloons::test_regrow_exact_181 | ES#22 | const:REGROW_INTERVAL_S | first regrow tick after a pop |
+| test_engine_spawning::test_sent_wave_head_starts_next_tick | ES#17 | gap:sent_head_first_tick | first spawn tick of a sent wave in an empty queue |
+| test_round_flow::test_both_cleared_round2_start_exact | ES#7 | knob:host_slot | which round timer wins, exact tick |
+| test_engine_towers::test_dart_interval_game_confirmed | ES#10 | const:DT | dart interval (58) |
+| test_engine_special::test_farm_shot_ticks_game_confirmed | ES#29 | knob:farm_between_rounds | banana shot ticks; farm placed between rounds |
+| test_engine_special::test_bank_interest_after_first_round | OQ:banana_farm#2 | knob:bank_interest_order | deposit / interest / cap order |
+| test_engine_powers::test_boost_first_ready_game_confirmed | ES#13 | gap:first_boost_tick | first boost tick (900 vs 901) |
+| test_engine_powers::test_tower_boost_lasts_exactly_721 | ES#12 | gap:timed_modifier_first_tick | boosted TOWERS phases (720 vs 721) |
+| test_engine_powers::test_rhs_game_confirmed | ES#30 | knob:track_power_seed, knob:track_power_limited_amount_cap | RHS spread seed, persistence, LimitedAmount |
+
+## Gaps (the simulator can differ from the game; no knob or workstream covers it)
+
+| # | Gap | Where it matters |
+|---|---|---|
+| G1 | ES UNKNOWN 10 (`CGameProfile+0x240` timer): no knob (`gap:profile_0x240_timer`) | unknown; possibly a global power lock |
+| G2 | ES UNKNOWN 12, first boost tick 900 (ES text) vs 901 (float32 model): no knob or PROVISIONAL (`gap:first_boost_tick`) | first Tower/Bloon Boost of a match |
+| G3 | Timed modifier first tick (Tower Boost active 720 vs 721 TOWERS phases): sim convention (`gap:timed_modifier_first_tick`) | one tick of boosted fire |
+| G4 | Sent wave arriving in an empty queue: ticks in its arrival tick or the next (`gap:sent_head_first_tick`) | every send's spawn tick |
+| G5 | `.map` `PathPointDistanceFromEnd` / `SentPathPointDistanceFromEnd`: purpose UNKNOWN, no knob | leak distance / send spawn point |
+| G6 | Untyped rule keys with gameplay meaning (TowerBoost*, BloonBoost*, LoseLives*, MaxNumberOf*, ...): neutral in Assault/Boosts Only, guarded only by test_rules | other rulesets |
+| G7 | `CGameScreen::ProcessSuddenDeath` (per tick) not modelled; SuddenDeathRound unset in this arena | other arenas |
+| G8 | Placement UI dead zones (HUD areas) UNKNOWN and ignored; mask bounds and rect/circle overlap strictness without knobs | edge placements |
+| G9 | Simultaneous death (`both_dead`) in the real two-client game: which client reports first is unknown | match result on a tie |
+| G10 | Per-client round-1 StartGame offset and real latency jitter; the opponent mirror and empty-region sync are not simulated (observe_opponent_field = "authoritative") | visibility, Bloon Boost / send arrival |
+| G11 | Heli Pilot and Monkey Ace: `AircraftList` is UNIMPLEMENTED (ES UNKNOWN 5 movement beyond §6.3); the towers place but never attack | two whole towers |
+| G12 | Stub/partial task handlers reached by player towers (`tools/conformance_report.py`): RestoreAmmo (Boomerang, Dartling, Engineer), BloonAdjustment / BoostReducer / PlayerDamage / TransferGame (Cobra), EnableWeaponSlot (Dartling), ChangeSubtaskEnabled / RedeployTower (Heli), OverclockTask / RBEProjectile / TrapBloon (Engineer), Sacrifice (Super Monkey); statuses BloonChipperSuck, MoveToPath, TempestTornado not moved (ES UNKNOWN 4/5) | the listed upgrades |
+| G13 | Task types used only by non-Boosts-Only powers have no handler (AddCashMult, DisableUIFeature, ForceSellTower, GiveCashForLeaks, GrantCashPerPop, IncomeOverTime, IncomeTax, MoneyChange, ParticleEffect, TargetAlLBloonsInRange, UITowerCostMult, WeaponBurstFire) | other rulesets only |
+
+Formerly listed gaps now covered by knobs: ES UNKNOWN 14 (Bloon Boost on children, `bloon_boost_child_copy`, WS4) and
+the incremental-vs-rebuild upgrade question (`upgrade_swap_replay`, WS1; default `rebuild_file_order`).
+
+## Findings against main (fdba044)
+
+| # | Test | Expected | Actual |
+|---|---|---|---|
+| F1 | test_engine_towers::test_top_tier_tower_runs_against_a_bloon_column[MonkeyBuccaneer-111122] (and every Buccaneer sequence with path-1 tier 4, 21 of 91 in the dynamic report) | runs; unimplemented parts reported as UNIMPLEMENTED | `KeyError: "unknown tower 'AircraftCarrier.tower'"`: the Aircraft Carrier's tower reference keeps its `.tower` file suffix when passed to `gd.resolved` (data/upgrades.py `_check`) |
+| F2 | test_scenario::test_scenario_bloon_position_matches_its_distance | a scenario bloon at distance 150 of route 0 is at the route point (193.9, 99.4) | (208.0, -47.0), the spawn point: `build_state` sets `distance` (and `route`) after `add_bloon` but not `x`/`y`/`underground`; positions are only fixed by the first BLOONS-phase move, so a stunned/frozen scenario bloon stays at the spawn point and observations before the first tick are wrong. Scenario bloons also count as natural and advance the pattern rotation |
+
+Notes from validation (not mismatches): income pays at 360, 720, 1080 (ES §2.3 carry-over timer); idle vs idle
+round 2 starts by the fail-safe at tick 1721, before the round-1 reds have leaked; bank deposits continue after a
+field completes its round (shots spread over `GetDuration()` plus wind-ups and RandomFire delays), so interest at
+completion applies to 39 of the 45 deposits of round 2 in the cleared-field scenario; `ResolutionPolicy` docstring
+in data/upgrades.py still says the default is `none` while the default is `rebuild_file_order`.
+
+## Conformance report snapshot (main fdba044, natural purchase order, 300 ticks)
+
+UNKNOWN fallbacks reached by player towers: `child_spacing_px` (almost every tower: no per-type spacing data),
+`projectile_default_radius`, `random_fire_model` (Farm, Engineer, Mortar, Spike Factory), `chain_tasks_model`
+(Apprentice, Village), `ray_intersect_model` (Dartling 4/x), `strong_glue_moab_speed_mult` (Glue 3/x+),
+`diminishing_returns` (Ice), `return_to_sender_movement` (Bloonchipper). UNIMPLEMENTED: see G11/G12. Regenerate
+with `python tools/conformance_report.py --dynamic --all-orders`.
