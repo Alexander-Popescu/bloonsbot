@@ -207,7 +207,26 @@ def scenario_match(gd: Any, *, round: int = 20, time_into_round: float = 0.0, ma
     sc = Scenario(config=cfg, round=round, time_into_round=time_into_round, players=players,  # type: ignore[arg-type]
                   bloons=bloons, incoming_sends=incoming_sends, natural_waves=natural_waves,
                   trust_positions=trust_positions)
-    return Match.from_state(build_state(sc, gd), gd)
+    m = Match.from_state(build_state(sc, gd), gd)
+    if any(bloons):
+        sync_bloon_positions(m)
+    return m
+
+
+def sync_bloon_positions(match: Any) -> None:
+    """Set x/y of every bloon from its (route, distance). ``build_state`` sets the distance of scenario bloons but
+    leaves x/y at the natural spawn point until the first BLOONS phase moves them (finding reported by WS8,
+    see test_scenario.py); tests that read positions before stepping need the real ones."""
+    from bloonsim.engine.bloons import field_routes
+
+    for slot, side in enumerate(match.state.sides):
+        b = side.bloons
+        if not b.n:
+            continue
+        routes = field_routes(side, match.gd, step_ctx(match, slot))
+        for i in range(b.n):
+            x, y = routes[int(b.route[i])].position_at(float(b.distance[i]))
+            b.x[i], b.y[i] = x, y
 
 
 def step_ctx(match: Any, slot: int | None = 0) -> Any:

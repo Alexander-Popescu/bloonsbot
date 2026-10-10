@@ -107,11 +107,12 @@ def test_valuable_bananas_pay_90(gd):
 def test_uncollected_banana_vanishes_after_15s(gd):
     m, side, farm = _farm_match(gd)
     _until_round(m, 2)
+    old = {id(c) for c in _collectables(side)}  # bananas of the between-round shots (knob farm_between_rounds)
     for _ in range(1200):
         m.step()
-        if _collectables(side):
+        if [c for c in _collectables(side) if id(c) not in old]:
             break
-    c = _collectables(side)[0]
+    c = [c for c in _collectables(side) if id(c) not in old][0]
     born = m.tick
     cash = m.state.players[0].cash
     for _ in range(1000):
@@ -119,7 +120,8 @@ def test_uncollected_banana_vanishes_after_15s(gd):
         if not c.alive or c not in live_tasks(side):
             break
     assert abs((m.tick - born) - O.ticks_until(15.0)) <= 1
-    assert m.state.players[0].cash == cash  # GivesCashWhenExpired defaults to false
+    gained = m.state.players[0].cash - cash  # only income payments: GivesCashWhenExpired defaults to false
+    assert gained % m.state.players[0].income == 0
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -128,35 +130,51 @@ def test_uncollected_banana_vanishes_after_15s(gd):
 
 
 def _bank_round(gd, seq=(1, 1, 1)):
-    """Run round 2 of a bank farm; return (match, farm, income at round start, balance just before this field's
-    round completion)."""
+    """Run round 2 of a bank farm, popping field 0's natural bloons as they appear so the round completes (idle,
+    it would end by the fail-safe instead). Returns (match, farm, income at round start, balance at round start,
+    balance just before this field's round completion)."""
+    from bloonsim.engine.bloons import remove_bloon
     from bloonsim.match.events import EventKind
+
+    from ._support import bloon_ids, row_of
 
     m, side, farm = _farm_match(gd, seq=seq)
     _until_round(m, 2)
-    income0 = m.state.players[0].income
+    income0, b0 = m.state.players[0].income, farm.bank.balance
     for _ in range(4000):
+        for i in list(bloon_ids(side)):
+            remove_bloon(side, row_of(side, i), counts_as_popped=True)
         b, t = farm.bank.balance, m.tick
         m.step()
         if any(e.kind is EventKind.ROUND_COMPLETED and 0 in (e.side, e.player) for e in m.state.events.since(t)):
-            return m, farm, income0, b
+            assert m.state.round.current == 2
+            return m, farm, income0, b0, b
     raise AssertionError("round 2 never completed on field 0")
 
 
 def test_bank_deposits_675_per_round(gd):
-    m, farm, income0, before = _bank_round(gd)
-    assert before == pytest.approx(675.0)
+    """45 deposits of $15 per round. The shots are spread over CRound::GetDuration() plus wind-ups and the
+    RandomFire 0-2 s delays (ES §6.4), so the last ones land after the field completed its round: count every
+    deposit from round 2's start to round 3's start."""
+    from bloonsim.match.events import EventKind
+
+    m, side, farm = _farm_match(gd, seq=(1, 1, 1))
+    start = _until_round(m, 2)
+    _until_round(m, 3, max_ticks=4000)
+    deps = [e.data["amount"] for e in m.state.events.since(start)
+            if e.kind is EventKind.BANK_DEPOSITED and e.data.get("tower") == farm.id and e.tick < m.tick - 1]
+    assert len(deps) == 45 and sum(deps) == pytest.approx(675.0)
 
 
 def test_bank_income_change_at_round_completion(gd):
-    m, farm, income0, before = _bank_round(gd)
+    m, farm, income0, b0, before = _bank_round(gd)
     assert m.state.players[0].income - income0 == pytest.approx(30.0)
 
 
 @pending("OQ:banana_farm#2", "knob:bank_interest_order", reason="deposit, then interest x1.1 at round end, cap 5000")
 def test_bank_interest_after_first_round(gd):
-    m, farm, income0, before = _bank_round(gd)
-    assert farm.bank.balance == pytest.approx(675.0 * 1.1)
+    m, farm, income0, b0, before = _bank_round(gd)
+    assert farm.bank.balance == pytest.approx(before * 1.1)
     assert_confirmed("OQ:banana_farm#2", round(farm.bank.balance, 2))
 
 

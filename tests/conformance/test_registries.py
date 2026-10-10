@@ -247,6 +247,20 @@ def test_boosts_only_power_task_types_are_registered(raw):
     assert used - known == set()
 
 
+def test_conformance_report_tool_static(gd):
+    """tools/conformance_report.py: no player tower reaches a task type without a handler."""
+    import importlib.util
+
+    from ._support import REPO
+
+    spec = importlib.util.spec_from_file_location("conformance_report", REPO / "tools" / "conformance_report.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    rep = mod.static_report(gd, list(mod.PLAYER_TOWERS), False)
+    assert {t: r["missing"] for t, r in rep.items() if r["missing"]} == {}
+    assert all(r["sequences"] == 21 for r in rep.values())
+
+
 def test_live_kinds_registered():
     from bloonsim.engine import tasks
 

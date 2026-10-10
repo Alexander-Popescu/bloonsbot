@@ -297,8 +297,14 @@ def _rhs_scenario(gd, bloons, d0=450.0):
     assert submit_and_step(m, 0, ActivatePower(RHS, x=x, y=y)).accepted
     side = m.state.sides[0]
     piles = [p for p in projectiles(side) if p.alive]
-    assert len(piles) == 1 and piles[0].pierce_left == 20
+    # Pierce 20; a bloon already on the pile is hit in the activation tick (actions apply before the task phase)
+    assert len(piles) == 1 and piles[0].pierce_left <= 20
     return m, side, piles[0], d
+
+
+def test_rhs_pile_has_pierce_20(gd):
+    m, side, pile, d = _rhs_scenario(gd, lambda d: [])
+    assert pile.pierce_left == 20
 
 
 def test_rhs_25_reds_20_pop_5_pass(gd):
