@@ -159,7 +159,8 @@ class UnknownsConfig:
     #: Track-power placement also runs DoesTowerOverlap against the player's towers (not traced, ES §9.4).  [WS4]
     track_power_checks_overlap: bool = False
     #: Diminishing returns on re-applied statuses (Ice: DiminishingReturnsDur/Mult/Max). ES §5.7 gives only
-    #: ``duration * base^n``; how ``n`` is counted is not traced. None -> report UNKNOWN, apply the full duration.  [WS4]
+    #: ``duration * base^n``; how ``n`` is counted is not traced. None -> report UNKNOWN, apply the full duration;
+    #: "ignore" -> apply the full duration silently.  [WS4]
     diminishing_returns: str | None = None
 
 

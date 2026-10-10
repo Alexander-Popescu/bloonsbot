@@ -26,7 +26,9 @@ WS4 notes:
 * Rejection order: not in loadout -> ``NOT_IN_LOADOUT``; uses >= Count -> ``POWER_NO_USES``; global lock > 0 ->
   ``POWER_LOCKED``; tracker not ready -> ``POWER_NOT_READY``; bad placement -> ``POWER_INVALID_TARGET``.
 * Cross-field effects travel as ``NetMessage``\\s: kind ``bloon_boost`` (category Bloon) and ``power_effect`` (any
-  other power with ``TargetingSide: Opponent``). WS5's ``deliver_messages`` hands both to :func:`on_message`.
+  other power with ``TargetingSide: Opponent``), payload ``{power, source, caster, target[, x, y]}``. This module
+  registers :func:`on_message` for both kinds with WS5's ``match.network.register_handler(..., replace=True)``.
+* WS5's action dispatcher checks the loadout before calling :func:`activate_power`; the check is repeated here.
 * Cooldown reducers (COBRA ``BoostReducer``) are read from ``TowerState.flags["boost_reducer"]`` =
   ``{category: seconds}`` (none exist in Boosts Only; the BoostReducer task itself reports UNIMPLEMENTED).
 """
@@ -247,7 +249,8 @@ def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player:
         _fire_power_tasks(ms, gd, ctx, player, player, pd)  # ActivateTowerBoost on the caster's field
         target_side = player
     elif pd.category == POWER_CATEGORY_BLOON:
-        _post(ms, ctx, player, "bloon_boost", {"power": pd.type_name, "caster": player, "target": opponent})
+        _post(ms, ctx, player, "bloon_boost", {"power": pd.type_name, "source": pd.type_name, "caster": player,
+                                               "target": opponent})
         target_side = opponent
     elif pd.targeting_side == "Opponent":
         _post(ms, ctx, player, "power_effect", {"power": pd.type_name, "caster": player, "target": opponent,
@@ -287,6 +290,22 @@ def on_message(ms: "MatchState", gd: "GameData", ctx: "StepContext", msg: "NetMe
     x, y = payload.get("x"), payload.get("y")
     placed = pd.placement_mode == "Tower" and x is not None and y is not None
     _fire_power_tasks(ms, gd, ctx, caster, target, pd, x if placed else None, y if placed else None)
+
+
+def _register_net_handlers() -> None:
+    """Replace WS5's default ``bloon_boost`` handler (which only appends the SpawnModifierInstance) with
+    :func:`on_message`, which runs the power weapon's ``ApplyBloonSpawnModifier`` task on the receiver's field
+    (AddBloonSpawnModifier + ApplyModifierToWaves, ES §9.3), and handle ``power_effect`` the same way. Skipped when
+    ``match.network`` has no handler registry (pre-WS5 skeleton)."""
+    try:
+        from bloonsim.match.network import register_handler
+    except ImportError:
+        return
+    for kind in POWER_MESSAGE_KINDS:
+        register_handler(kind, replace=True)(on_message)
+
+
+_register_net_handlers()
 
 
 def process_profile(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:

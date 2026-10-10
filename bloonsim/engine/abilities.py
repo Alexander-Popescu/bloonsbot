@@ -64,7 +64,6 @@ def use_ability(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: in
     from bloonsim.engine.towers import WeaponPhase
     from bloonsim.engine.weapons import fire
     from bloonsim.match.actions import RejectReason
-    from bloonsim.match.events import Event, EventKind
 
     side = ms.sides[player]
     tower = side.towers.get(tower_id)
@@ -90,6 +89,25 @@ def use_ability(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: in
     fire(side, gd, ctx, tower, ws, w)
     ws.phase = WeaponPhase.COOLDOWN  # CWeapon::EnterCooldown
     ws.timer = 0.0
-    ctx.emit(Event(kind=EventKind.ABILITY_USED, tick=ctx.tick, player=player, side=player,
-                   data={"tower": tower_id, "slot": slot, "type": tower.type_name}))
-    return None
+    return None  # WS5's action dispatcher emits ABILITY_USED
+
+
+def ability_status(ms: "MatchState", gd: "GameData", tower: "TowerState") -> list[tuple[int, float]]:
+    """``(slot, seconds_left)`` per ability slot of a placed tower, for ``TowerView.ability_ready`` (WS5).
+    IDLE (waiting for the player) -> 0.0; COOLDOWN -> ``max(0, Mod.AbilityCooldown(CooldownTime) - timer)``; a slot
+    in wind-up reports 0.0. Between rounds the timer is frozen (ES §6.1), so the value does not decrease then."""
+    from bloonsim.engine.towers import WeaponPhase
+    from bloonsim.f32 import f32
+
+    if tower.kind != "tower":
+        return []
+    out = []
+    for slot in tower_ability_slots(gd, tower):
+        ws = tower.weapons[slot] if slot < len(tower.weapons) else None
+        if ws is None:
+            continue
+        left = 0.0
+        if ws.phase == WeaponPhase.COOLDOWN:
+            left = max(0.0, f32(ability_cooldown(gd, tower, slot) - ws.timer))
+        out.append((slot, float(left)))
+    return out

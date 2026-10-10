@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from bloonsim.engine.state import SideState
     from bloonsim.engine.tasks import TaskContext
     from bloonsim.engine.towers import TowerState
+    from bloonsim.match.actions import RejectReason
     from bloonsim.match.state import MatchState
 
 
@@ -156,8 +157,16 @@ def create_subtower(task: "TaskSpec", tctx: "TaskContext") -> "TowerState | None
 
 
 def tower_command(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, tower_id: int, command: str,
-                  args: tuple[Any, ...] = ()) -> bool:
-    """``TowerCommand`` actions (heli flight mode, redeploy, ...). None is modelled yet; returns False (WS5 maps it
-    to ``UNSUPPORTED``)."""
+                  args: tuple[Any, ...] = ()) -> "RejectReason | None":
+    """``TowerCommand`` actions (heli flight mode, redeploy, ...). None is modelled yet (aircraft motion is not
+    simulated, ES UNKNOWN 5): reports UNIMPLEMENTED and returns ``RejectReason.UNSUPPORTED`` (None = accepted)."""
+    from bloonsim.match.actions import RejectReason
+
+    side = ms.sides[player]
+    t = side.towers.get(tower_id)
+    if t is None:
+        return RejectReason.NO_SUCH_TOWER
+    if t.owner != player:
+        return RejectReason.NOT_OWNER
     ctx.report_unimplemented(f"TowerCommand:{command}")
-    return False
+    return RejectReason.UNSUPPORTED
