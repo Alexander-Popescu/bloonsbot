@@ -84,6 +84,8 @@ def _walk(obj: Any, out: Callable[[bytes], None]) -> None:
             _walk(item, buf.append)
             parts.append(b"".join(buf))
         out(b"S" + str(len(parts)).encode() + b"[" + b"".join(sorted(parts)) + b"]")
+    elif callable(obj):
+        raise TypeError(f"state_digest: callables are not state ({type(obj).__qualname__})")
     elif isinstance(obj, SimpleNamespace) or hasattr(obj, "__dict__"):
         out(b"O" + type(obj).__qualname__.encode() + b"{")
         for k, v in vars(obj).items():
