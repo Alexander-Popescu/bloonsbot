@@ -174,7 +174,8 @@ def dynamic_report(gd: Any, towers: list[str], all_orders: bool, ticks: int) -> 
                 for k in m.state.reported.get("unknown", ()):
                     unknown[k] += 1
         rep[tower] = {"sequences": n, "unimplemented": dict(sorted(unimpl.items())),
-                      "unknown_fallback": dict(sorted(unknown.items())), "errors": errors[:5]}
+                      "unknown_fallback": dict(sorted(unknown.items())), "error_count": len(errors),
+                      "errors": errors[:5]}
     return rep
 
 
@@ -190,7 +191,8 @@ def to_markdown(static: dict[str, Any], dynamic: dict[str, Any] | None) -> str:
         for t, r in dynamic.items():
             u = ", ".join(f"{k} ({v})" for k, v in r["unimplemented"].items()) or "-"
             k = ", ".join(f"{k} ({v})" for k, v in r["unknown_fallback"].items()) or "-"
-            lines.append(f"| {t} | {r['sequences']} | {u} | {k} | {len(r['errors'])} |")
+            err = f"{r['error_count']}: {r['errors'][0]}" if r["errors"] else "0"
+            lines.append(f"| {t} | {r['sequences']} | {u} | {k} | {err} |")
     return "\n".join(lines) + "\n"
 
 

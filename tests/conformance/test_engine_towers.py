@@ -424,3 +424,24 @@ def test_unknown_task_type_reports_once(gd):
     evs = [e for e in m.state.events.events if e.kind is EventKind.UNIMPLEMENTED and e.data["what"] == "WS8_NoSuchTask"]
     assert len(evs) == 1
     run(m, 5)
+
+
+TOP_TIERS = [(t, seq) for t in ("BananaFarm", "Bloonchipper", "BombTower", "BoomerangThrower", "CobraMonkey",
+                                "DartMonkey", "DartlingGun", "GlueGunner", "HeliPilot", "IceTower", "MonkeyAce",
+                                "MonkeyApprentice", "MonkeyBuccaneer", "MonkeyEngineer", "MonkeySub",
+                                "MonkeyVillage", "MortarTower", "NinjaMonkey", "SniperMonkey", "SpikeFactory",
+                                "SuperMonkey", "TackTower")
+             for seq in ((0, 0, 0, 0, 1, 1), (1, 1, 1, 1, 0, 0))]
+
+
+@pytest.mark.parametrize("tower,seq", TOP_TIERS, ids=[f"{t}-{''.join(str(p + 1) for p in s)}" for t, s in TOP_TIERS])
+def test_top_tier_tower_runs_against_a_bloon_column(gd, tower, seq):
+    """Every 4/2 and 2/4 tower runs 240 ticks next to a mixed column of bloons without crashing (unimplemented
+    behaviour must be reported through UNIMPLEMENTED / UNKNOWN_FALLBACK, never raise)."""
+    x, y = _route_xy(gd, D_TOWER)
+    col = [_bloon_spec(b, D_TOWER - 40.0 - 18.0 * i, camo=c, regrow=g)
+           for i, (b, c, g) in enumerate((("Red", False, False), ("Lead", False, False), ("Zebra", True, True),
+                                          ("Ceramic", True, True), ("MOAB", False, False), ("BFB", False, False)))]
+    m = scenario_match(gd, towers=((_tower_spec(tower, x + 20.0, y, seq),), ()), bloons=(tuple(col), ()))
+    run(m, 240)
+    assert m.tick == 240
