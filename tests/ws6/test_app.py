@@ -1,31 +1,84 @@
-"""The app loop headless (SDL dummy): pacing, end-to-end input through the window, CLI, replay recording."""
+"""The app loop headless (SDL dummy): the window on a real WS5 Match, the dev preview, the CLI, replays."""
 
 from __future__ import annotations
 
 import pytest
 
-from bloonsim.constants import DT
-from bloonsim.match.actions import PlaceTower, SendBloons, UpgradeTower
+from bloonsim.match.actions import ActivatePower, PlaceTower, SendBloons, UpgradeTower
 from bloonsim.match.config import Loadout, MatchConfig
 from bloonsim.players.idle import IdlePlayer
-from bloonsim.ui.app import FallbackPacer, UiOptions, main, run_ui
+from bloonsim.ui.app import MatchDriver, UiOptions, main, run_ui
 from bloonsim.ui.dev import FakeDriver
 from bloonsim.ui.human import HumanPlayer
 
 TOWERS = ("DartMonkey", "TackTower", "BananaFarm")
 
 
-def test_fallback_pacer_mirrors_the_game_rule():
-    p = FallbackPacer(dt=DT)
-    assert p.ticks_due(0.25) == 6  # clamp: at most 6 ticks per frame at 1x, excess dropped
-    assert p._carry == 0.0
-    total = sum(p.ticks_due(1 / 60) for _ in range(600))
-    assert 598 <= total <= 600
-    fast = FallbackPacer(dt=DT, speed=8.0)
-    assert fast.ticks_due(1 / 60) in (7, 8)
-    assert fast.ticks_due(0.25) == 48
-    paused = FallbackPacer(dt=DT, paused=True)
-    assert paused.ticks_due(1.0) == 0
+def _post_click(pg, pos):
+    pg.event.post(pg.event.Event(pg.MOUSEMOTION, pos=pos, rel=(0, 0), buttons=(0, 0, 0)))
+    pg.event.post(pg.event.Event(pg.MOUSEBUTTONDOWN, pos=pos, button=1))
+
+
+@pytest.fixture()
+def ws5_fakes(monkeypatch):
+    """WS5's stand-ins for the unmerged engine seams (tests/ws5/_fakes.py): a small hand-built GameData, round
+    timers / sent-wave spawning, inert towers. They only give the real Match something to move."""
+    fakes = pytest.importorskip("ws5._fakes")
+    from bloonsim.engine import placement, spawning, towers
+
+    monkeypatch.setattr(spawning, "enqueue_sent_wave", fakes.fake_enqueue_sent_wave)
+    for name, fn in fakes.TOWER_FAKES:
+        monkeypatch.setattr(towers, name, fn)
+    monkeypatch.setattr(placement, "can_place", fakes.fake_can_place)
+    return fakes
+
+
+def test_window_on_a_real_match_and_replay(pg, catalog, ws5_fakes, tmp_path):
+    """Clicks in the window reach a real WS5 Match through Player/drive; the recorded session replays to the
+    same digests."""
+    from bloonsim.players.replay import ReplayLog, play_back
+
+    gd = ws5_fakes.make_gd()
+    loadout = ("DartMonkey", "TackTower", "BombTower")
+    cfg = MatchConfig(map_name="park", loadouts=(Loadout(loadout), Loadout(loadout)), seed=1)
+    human = HumanPlayer()
+    drv = MatchDriver(cfg, gd, (human, IdlePlayer()), match_options=ws5_fakes.MATCH_OPTIONS)
+    marks: dict[str, object] = {}
+
+    def script(frame, app):
+        obs = app.driver.observation()
+        if frame == 2:
+            _post_click(pg, app.hud.button("shop:DartMonkey", obs, app.ui).center)
+        elif frame == 3:
+            _post_click(pg, app.hud.transform.to_screen("left", 130, 160))
+        elif frame == 6:
+            _post_click(pg, app.hud.transform.to_screen("left", 130, 160))  # select it
+        elif frame == 8:
+            pg.event.post(pg.event.Event(pg.KEYDOWN, key=pg.K_PERIOD, mod=0, unicode="."))
+        elif frame == 125:  # 8x: tick ~1000, round 2 (fake round flow) -> RedGroup1 unlocked, boosts ready
+            marks["round"] = obs.round
+            _post_click(pg, app.hud.button("send:RedGroup1", obs, app.ui).center)
+            pg.event.post(pg.event.Event(pg.KEYDOWN, key=pg.K_5, mod=0, unicode="5"))
+
+    replay = tmp_path / "session.json"
+    shot = tmp_path / "real.png"
+    ui = run_ui(cfg, IdlePlayer(), gd, UiOptions(scale=2.0, speed=8.0, record_replay=str(replay)), driver=drv,
+                catalog=catalog, max_frames=140, screenshot=str(shot), script=script)
+    assert marks["round"] >= 2
+    mine = [sa.action for _, sa in drv.match.action_log if sa.player == 0]
+    assert mine == [PlaceTower("DartMonkey", 130.0, 160.0), UpgradeTower(next(iter(drv.match.state.sides[0].towers)), 1),
+                    SendBloons("RedGroup1"), ActivatePower("TowerPower_Boost")]
+    ms = drv.match.state
+    t = next(iter(ms.sides[0].towers.values()))
+    assert (t.x, t.y, t.upgrade_seq) == (130.0, 160.0, (1,))
+    assert ms.players[0].income == pytest.approx(251.0)  # RedGroup1: +1 eco
+    assert ui.upgrade_orders == {t.id: [1]}
+    assert shot.stat().st_size > 10000
+    # the session file replays exactly
+    log = ReplayLog.load(replay)
+    assert len(log.digests) >= 10 and log.end_tick == drv.match.tick
+    m2 = play_back(log, gd, **ws5_fakes.MATCH_OPTIONS)
+    assert m2.digest() == drv.match.digest()
 
 
 def test_window_end_to_end_with_dev_driver(pg, catalog, tmp_path):
@@ -34,18 +87,14 @@ def test_window_end_to_end_with_dev_driver(pg, catalog, tmp_path):
     cfg = MatchConfig(map_name="park", loadouts=(Loadout(TOWERS), Loadout(TOWERS)))
     seen: list = []
 
-    def post_click(app, pos):
-        pg.event.post(pg.event.Event(pg.MOUSEMOTION, pos=pos, rel=(0, 0), buttons=(0, 0, 0)))
-        pg.event.post(pg.event.Event(pg.MOUSEBUTTONDOWN, pos=pos, button=1))
-
     def script(frame, app):
         obs = app.driver.observation()
         if frame == 2:
-            post_click(app, app.hud.button("shop:DartMonkey", obs, app.ui).center)
+            _post_click(pg, app.hud.button("shop:DartMonkey", obs, app.ui).center)
         elif frame == 3:
-            post_click(app, app.hud.transform.to_screen("left", 130, 160))
+            _post_click(pg, app.hud.transform.to_screen("left", 130, 160))
         elif frame == 5:
-            post_click(app, app.hud.transform.to_screen("left", 130, 160))  # select it
+            _post_click(pg, app.hud.transform.to_screen("left", 130, 160))  # select it
         elif frame == 7:
             pg.event.post(pg.event.Event(pg.KEYDOWN, key=pg.K_PERIOD, mod=0, unicode="."))
         elif frame == 9:
@@ -77,57 +126,3 @@ def test_cli_dev_preview(pg, tmp_path):
 
 def test_cli_unknown_map(pg):
     assert main(["--map", "no_such_map", "--dev", "--frames", "1", "--no-record"]) == 2
-
-
-def test_recording_player_stamps_like_the_runner(catalog):
-    from bloonsim.players.replay import ReplayLog
-    from bloonsim.ui.app import RecordingPlayer
-
-    cfg = MatchConfig(map_name="park", loadouts=(Loadout(TOWERS), Loadout(TOWERS)))
-    log = ReplayLog(config=cfg, data_fingerprint="x")
-    human = HumanPlayer()
-    rec = RecordingPlayer(human, 0, log, reaction_delay_ticks=0)
-    drv = FakeDriver(catalog, "park", (rec, IdlePlayer()), (TOWERS, TOWERS))
-    human.push(PlaceTower("DartMonkey", 130, 160))
-    drv.advance(3)
-    human.push(SendBloons("RedGroup1"))
-    human.push(UpgradeTower(2, 0))
-    drv.advance(2)
-    assert [(s.tick, s.player, s.seq, s.action) for s in log.actions] == [
-        (0, 0, 0, PlaceTower("DartMonkey", 130, 160)), (3, 0, 1, SendBloons("RedGroup1")),
-        (3, 0, 2, UpgradeTower(2, 0))]
-
-
-def test_recorded_session_replays_to_the_same_digest(gd):
-    """Needs WS5 (Match, drive, ReplayPlayer, state_digest); skips until they land."""
-    from bloonsim.match.match import Match
-    from bloonsim.match.runner import PlayerSlot, drive
-    from bloonsim.match.snapshot import state_digest
-    from bloonsim.players.replay import ReplayLog, ReplayPlayer
-    from bloonsim.ui.app import MatchDriver, RecordingPlayer
-
-    cfg = MatchConfig(map_name="park", loadouts=(Loadout(TOWERS), Loadout(TOWERS)), seed=3)
-    log = ReplayLog(config=cfg, data_fingerprint=gd.fingerprint)
-    human = HumanPlayer()
-    try:
-        drv = MatchDriver(cfg, gd, (RecordingPlayer(human, 0, log), RecordingPlayer(IdlePlayer(), 1, log)),
-                          human_index=0, log=log)
-        human.push(PlaceTower("DartMonkey", 130, 160))
-        drv.advance(400)
-        human.push(SendBloons("RedGroup1"))
-        drv.advance(400)
-        final = state_digest(drv.match.state)
-        m2 = Match.new(cfg, gd)
-        slots = (PlayerSlot(ReplayPlayer(log, 0)), PlayerSlot(ReplayPlayer(log, 1)))
-        for i, s in enumerate(slots):
-            s.player.reset(drv.info(i))
-        checked = 0
-        for tick, digest in sorted(log.digests.items()):
-            drive(m2, slots, tick - m2.tick)
-            assert state_digest(m2.state) == digest, tick
-            checked += 1
-        drive(m2, slots, drv.match.tick - m2.tick)
-        assert state_digest(m2.state) == final
-        assert checked >= 10
-    except NotImplementedError as e:
-        pytest.skip(f"engine not available yet: {e}")

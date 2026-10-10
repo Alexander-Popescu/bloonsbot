@@ -5,9 +5,11 @@ many ticks; draw the human's latest Observation (plus an opt-in debug overlay of
 change ``RealtimePacer.speed`` (pause, 1x, 2x, 4x, ...). Speed never changes results. Every session writes a
 ``ReplayLog``.
 
-Drivers: ``MatchDriver`` runs the real match (WS5 ``Match`` + ``runner.drive``). Until the engine lands,
-``main`` falls back to ``bloonsim.ui.dev.FakeDriver`` (a toy preview, clearly bannered) so the window can be used
-and tested. ``--dev`` forces the preview.
+Drivers: ``MatchDriver`` runs the real match (WS5): ``Match.new(config, gd, digest_every=60)``, ``start_players``
+once, then ``drive(match, slots, pacer.ticks_due(frame_dt))`` every frame; the session is saved with
+``ReplayLog.from_match(match).save(path)``. Phases another workstream has not implemented yet are reported once
+(``UNIMPLEMENTED``) and skipped by the Match. Without game data (WS1), ``main`` falls back to
+``bloonsim.ui.dev.FakeDriver`` (a toy preview, clearly bannered). ``--dev`` forces the preview.
 """
 
 from __future__ import annotations
@@ -17,13 +19,12 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
-from bloonsim.constants import DT, FRAME_REMAINDER_EPSILON, MAX_TICKS_PER_FRAME
+from bloonsim.constants import DT
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
-    from bloonsim.match.actions import Action
     from bloonsim.match.config import MatchConfig
     from bloonsim.match.observation import Observation
     from bloonsim.players.base import MatchInfo, Player
@@ -44,134 +45,30 @@ class UiOptions:
     fps: int = 60
 
 
-# --------------------------------------------------------------------------------------------------
-# Pacing
-# --------------------------------------------------------------------------------------------------
-
-
-@dataclass(slots=True)
-class FallbackPacer:
-    """Same rule as ``runner.RealtimePacer`` (ES §1.1), used only while WS5's pacer is a stub:
-    ``acc += frameDt * speed``, ``acc = min(acc, 6*dt*speed)``, run whole ticks, zero a remainder < 0.001."""
-
-    dt: float
-    speed: float = 1.0
-    max_ticks_per_frame: int = MAX_TICKS_PER_FRAME
-    paused: bool = False
-    _carry: float = 0.0
-
-    def ticks_due(self, wall_dt: float) -> int:
-        if self.paused:
-            return 0
-        acc = self._carry + wall_dt * self.speed
-        acc = min(acc, self.max_ticks_per_frame * self.dt * self.speed)
-        n = int(acc / self.dt + 1e-9)
-        acc -= n * self.dt
-        self._carry = 0.0 if acc < FRAME_REMAINDER_EPSILON else acc
-        return n
-
-
-def make_pacer(speed: float) -> Any:
-    from bloonsim.match.runner import RealtimePacer
-
-    pacer = RealtimePacer(dt=DT, speed=speed)
-    try:
-        pacer.ticks_due(0.0)
-    except NotImplementedError:
-        return FallbackPacer(dt=DT, speed=speed)
-    return pacer
-
-
-# --------------------------------------------------------------------------------------------------
-# Players, info, recording
-# --------------------------------------------------------------------------------------------------
-
-
-def build_match_info(config: "MatchConfig", gd: "GameData", player: int) -> "MatchInfo":
-    """MatchInfo from the config (WS5 may provide its own builder; this mirrors MatchInfo's documentation)."""
-    from bloonsim.match.config import Visibility
-    from bloonsim.players.base import MatchInfo
-
-    vis = config.visibility[player]
-    me, opp = config.loadouts[player], config.loadouts[1 - player]
-    forced = tuple(getattr(gd.rules, "forced_powers", ()) or ())
-    show_opp = vis.opponent_loadout == Visibility.EXACT
-    return MatchInfo(player=player, map_name=config.map_name, my_map_side=config.map_sides[player],
-                     opponent_map_side=config.map_sides[1 - player], my_towers=me.towers,
-                     my_powers=me.powers or forced, opponent_towers=opp.towers if show_opp else None,
-                     opponent_powers=(opp.powers or forced) if show_opp else None, mode=config.mode,
-                     ruleset=config.ruleset, dt=DT, is_host=player == config.unknowns.host_slot,
-                     data_fingerprint=gd.fingerprint)
-
-
-class RecordingPlayer:
-    """Wraps a player and logs every returned action as the runner stamps it (obs.tick + reaction delay)."""
-
-    def __init__(self, inner: "Player", index: int, log: "ReplayLog", reaction_delay_ticks: int = 0) -> None:
-        self.inner = inner
-        self.index = index
-        self.log = log
-        self.delay = reaction_delay_ticks
-        self.name = getattr(inner, "name", "player")
-        self._seq = 0
-
-    def reset(self, info: "MatchInfo") -> None:
-        self.inner.reset(info)
-
-    def act(self, obs: "Observation") -> Sequence["Action"]:
-        from bloonsim.match.actions import StampedAction
-
-        actions = tuple(self.inner.act(obs))
-        for a in actions:
-            self.log.actions.append(StampedAction(obs.tick + self.delay, self.index, self._seq, a))
-            self._seq += 1
-        return actions
-
-
-def save_replay(log: "ReplayLog", path: Path) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        log.save(path)
-        return path
-    except NotImplementedError:  # WS5 format not there yet: keep the data as a pickle beside it
-        import pickle
-
-        alt = path.with_suffix(".pkl")
-        with alt.open("wb") as f:
-            pickle.dump(log, f)
-        return alt
-
-
 class MatchDriver:
-    """The real match: ``Match.new`` + ``runner.drive`` (WS5)."""
+    """The real match (WS5): ``Match.new`` + ``start_players`` + ``runner.drive``. The human slot has decision
+    period 1 and reaction delay 0, so a click applies on the next tick."""
 
     dev_preview = False
 
     def __init__(self, config: "MatchConfig", gd: "GameData", players: tuple["Player", "Player"],
-                 human_index: int = 0, log: "ReplayLog | None" = None) -> None:
+                 human_index: int = 0, *, record: bool = True,
+                 match_options: Mapping[str, Any] | None = None) -> None:
         from bloonsim.match.match import Match
-        from bloonsim.match.runner import PlayerSlot
+        from bloonsim.match.runner import PlayerSlot, start_players
 
-        self.match = Match.new(config, gd)
-        self.config = config
-        self.gd = gd
+        opts = dict(match_options or {})
+        if record:
+            opts.setdefault("digest_every", DIGEST_EVERY_TICKS)
+        self.match = Match.new(config, gd, **opts)
         self.human_index = human_index
-        self.log = log
         self.players = players
         self.slots = (PlayerSlot(players[0]), PlayerSlot(players[1]))
-        for i, p in enumerate(players):
-            p.reset(self.info(i))
-        self._initial = self.match.observe(human_index)
-        self._next_digest = 0
+        start_players(self.match, self.slots)
+        self._initial = self.match.observe(human_index, since_tick=self.match.tick)
 
     def info(self, player: int) -> "MatchInfo":
-        builder = getattr(self.match, "info", None)
-        if callable(builder):
-            try:
-                return builder(player)
-            except NotImplementedError:
-                pass
-        return build_match_info(self.config, self.gd, player)
+        return self.match.info(player)
 
     @property
     def tick(self) -> int:
@@ -184,34 +81,29 @@ class MatchDriver:
     def advance(self, n_ticks: int) -> None:
         from bloonsim.match.runner import drive
 
-        while n_ticks > 0 and not self.over:
-            if self.log is not None and self.tick >= self._next_digest:
-                self._digest()
-            step = n_ticks if self.log is None else min(n_ticks, self._next_digest - self.tick)
-            drive(self.match, self.slots, step)
-            n_ticks -= step
-
-    def _digest(self) -> None:
-        from bloonsim.match.snapshot import state_digest
-
-        try:
-            self.log.digests[self.tick] = state_digest(self.match.state)  # type: ignore[union-attr]
-        except NotImplementedError:
-            pass
-        self._next_digest = self.tick + DIGEST_EVERY_TICKS
+        if n_ticks > 0:
+            drive(self.match, self.slots, n_ticks)
 
     def observation(self) -> "Observation":
-        human = self.players[self.human_index]
-        inner = getattr(human, "inner", human)
-        obs = getattr(inner, "last_obs", None)
+        """The human's latest Observation (the one its ``act`` received). After the end, a final one."""
         if self.over:
-            return self.match.observe(self.human_index)
+            return self.match.observe(self.human_index, since_tick=self.match.tick)
+        obs = getattr(self.players[self.human_index], "last_obs", None)
         return obs if obs is not None else self._initial
 
+    def replay_log(self) -> "ReplayLog":
+        from bloonsim.players.replay import ReplayLog
 
-# --------------------------------------------------------------------------------------------------
-# The window
-# --------------------------------------------------------------------------------------------------
+        return ReplayLog.from_match(self.match)
+
+
+def save_replay(driver: Any, path: Path) -> Path | None:
+    log = getattr(driver, "replay_log", None)
+    if log is None or driver.tick <= 0:
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    log().save(path)
+    return path
 
 
 def _fit_scale(requested: float, canvas: tuple[int, int]) -> float:
@@ -237,15 +129,17 @@ def _letterbox(win: tuple[int, int], canvas: tuple[int, int]) -> tuple[float, in
 
 def run_ui(config: "MatchConfig", opponent: "Player", gd: "GameData", options: UiOptions | None = None, *,
            driver: Any = None, catalog: "UiCatalog | None" = None, max_frames: int | None = None,
-           screenshot: str | None = None, script: Callable[[int, Any], None] | None = None) -> Any:
+           screenshot: str | None = None, script: Callable[[int, Any], None] | None = None,
+           match_options: Mapping[str, Any] | None = None) -> Any:
     """Play ``config`` against ``opponent`` in a window.
 
     Test hooks: ``driver`` (e.g. a ``FakeDriver``), ``max_frames`` (stop after N frames, each a fixed 1/60 s of
     wall time so runs are reproducible), ``screenshot`` (save the last frame as PNG), ``script(frame, app)`` (called
-    every frame before input is polled, e.g. to post synthetic events). Returns the final ``UiState``."""
+    every frame before input is polled, e.g. to post synthetic events), ``match_options`` (passed to ``Match.new``,
+    e.g. phase overrides). Returns the final ``UiState``; ``ui.driver`` is not kept, use ``app`` in ``script``."""
     import pygame
 
-    from bloonsim.players.replay import ReplayLog
+    from bloonsim.match.runner import RealtimePacer
     from bloonsim.ui.assets import make_asset_store
     from bloonsim.ui.catalog import make_catalog
     from bloonsim.ui.hud import Hud, UiState
@@ -255,13 +149,11 @@ def run_ui(config: "MatchConfig", opponent: "Player", gd: "GameData", options: U
     options = options or UiOptions()
     catalog = catalog or make_catalog(gd)
     human = HumanPlayer()
-    log: ReplayLog | None = None
     if driver is None:
         h = options.human_player
-        log = ReplayLog(config=config, data_fingerprint=getattr(gd, "fingerprint", ""))
-        wrapped = [RecordingPlayer(human, h, log), RecordingPlayer(opponent, 1 - h, log)]
-        players = (wrapped[0], wrapped[1]) if h == 0 else (wrapped[1], wrapped[0])
-        driver = MatchDriver(config, gd, players, human_index=h, log=log)
+        players = (human, opponent) if h == 0 else (opponent, human)
+        driver = MatchDriver(config, gd, players, human_index=h, record=options.record_replay is not None,
+                             match_options=match_options)
     else:
         human = _find_human(driver) or human
 
@@ -279,7 +171,7 @@ def run_ui(config: "MatchConfig", opponent: "Player", gd: "GameData", options: U
     hud = Hud(assets, catalog, layout)
     renderer = Renderer(canvas, assets, layout.transform(), catalog=catalog, map_name=map_name, layout=layout)
     ui = UiState(speed=options.speed, debug=options.debug_overlay)
-    pacer = make_pacer(options.speed)
+    pacer = RealtimePacer(dt=DT, speed=options.speed)
     clock = pygame.time.Clock()
     app = _App(window, canvas, hud, renderer, ui, human, driver, (cw, ch))
     frame = 0
@@ -302,9 +194,10 @@ def run_ui(config: "MatchConfig", opponent: "Player", gd: "GameData", options: U
             Path(screenshot).parent.mkdir(parents=True, exist_ok=True)
             pygame.image.save(canvas, screenshot)
     finally:
-        if log is not None and options.record_replay and driver.tick > 0:
-            saved = save_replay(log, Path(options.record_replay))
-            print(f"replay saved to {saved}", file=sys.stderr)
+        if options.record_replay:
+            saved = save_replay(driver, Path(options.record_replay))
+            if saved is not None:
+                print(f"replay saved to {saved}", file=sys.stderr)
         pygame.display.quit()
     return ui
 
@@ -357,7 +250,8 @@ class _App:
         import pygame
 
         obs = self.driver.observation()
-        self.hud.observe(obs, self.ui)
+        take = getattr(self.human, "take_results", None)
+        self.hud.observe(obs, self.ui, results=take() if take is not None else None)
         self.canvas.fill((30, 30, 30))
         self.renderer.draw(obs, self.ui)
         self.hud.draw(self.canvas, obs, self.ui)

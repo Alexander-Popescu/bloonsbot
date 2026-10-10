@@ -57,10 +57,31 @@ def test_shift_keeps_placing_and_my_side_can_be_right(hud, catalog):
     assert hud.handle_click(field_px(hud, "left", 80, 60), obs, ui) == []
 
 
-def test_unaffordable_tower_is_not_selected(hud, catalog):
+def test_unaffordable_tower_is_greyed_but_still_placeable(hud, catalog):
+    """The button greys out, but the UI never refuses: the match checks current cash."""
     obs, ui = make_obs(catalog, cash=100), UiState()
+    assert not hud.button("shop:BananaFarm", obs, ui).enabled
     assert click(hud, obs, ui, "shop:BananaFarm") == []
-    assert ui.placing is None and ui.messages
+    assert ui.placing == "BananaFarm"
+    assert hud.handle_click(field_px(hud, "left", 200, 260), obs, ui) == [PlaceTower("BananaFarm", 200.0, 260.0)]
+
+
+def test_stale_observation_never_blocks_an_action(hud, catalog):
+    """With an Observation that says "no cash, nothing unlocked, powers on cooldown, no uses", every control
+    still emits its action: the newest state may allow it, and the match's rejection drives the message."""
+    t = tower(21, "DartMonkey", 130, 160, p1=4, p2=2)
+    powers = (PowerView("TowerPower_Boost", 0, 25.0), PowerView("BloonPower_Boost", 3, 0.01),
+              PowerView("TrackPower_RedHotSpikes", 3, 0.0))
+    obs, ui = make_obs(catalog, cash=0, towers=[t], unlocked=False, powers=powers), UiState(selected_tower=21)
+    assert click(hud, obs, ui, "up:0") == [UpgradeTower(21, 0)]
+    assert click(hud, obs, ui, "up:1") == [UpgradeTower(21, 1)]
+    assert click(hud, obs, ui, "send:ZOMGGroup1") == [SendBloons("ZOMGGroup1")]
+    assert click(hud, obs, ui, "power:TowerPower_Boost") == [ActivatePower("TowerPower_Boost")]
+    assert hud.handle_key("6", obs, ui) == [ActivatePower("BloonPower_Boost")]
+    assert ui.messages == []  # no client-side refusal messages
+    rejected = ActionResult(obs.tick, 0, 9, UpgradeTower(21, 0), False, RejectReason.MAX_TIER)
+    hud.observe(obs, ui, results=[rejected])
+    assert ui.messages == ["UpgradeTower: max tier"]
 
 
 def test_select_upgrade_sell_target(hud, catalog):
@@ -78,15 +99,15 @@ def test_select_upgrade_sell_target(hud, catalog):
     assert hud.handle_click(field_px(hud, "left", 20, 20), obs, ui) == [] and ui.selected_tower is None
 
 
-def test_upgrade_needs_cash_and_a_legal_path(hud, catalog):
+def test_upgrade_buttons_grey_out_without_cash_or_path(hud, catalog):
     t = tower(3, "DartMonkey", 130, 160, p1=4, p2=2)
     obs, ui = make_obs(catalog, cash=50, towers=[t]), UiState(selected_tower=3)
-    assert click(hud, obs, ui, "up:0") == []  # path 1 maxed
-    assert click(hud, obs, ui, "up:1") == []  # 4/3 is not a legal combo
+    assert not hud.button("up:0", obs, ui).enabled  # path 1 maxed
+    assert not hud.button("up:1", obs, ui).enabled  # 4/3 is not a legal combo
     t2 = tower(4, "DartMonkey", 130, 160)
     obs2, ui2 = make_obs(catalog, cash=50, towers=[t2]), UiState(selected_tower=4)
-    assert click(hud, obs2, ui2, "up:0") == []  # $90 > $50
-    assert ui2.messages
+    assert not hud.button("up:0", obs2, ui2).enabled  # $90 > $50
+    assert hud.button("up:0", make_obs(catalog, cash=90, towers=[t2]), ui2).enabled
 
 
 def test_withdraw_button_only_with_a_bank(hud, catalog):
@@ -106,15 +127,16 @@ def test_sends_with_camo_and_regrow(hud, catalog):
     assert click(hud, obs, ui, "send:BlueGroup1") == [SendBloons("BlueGroup1", camo=True, regrow=False)]
     click(hud, obs, ui, "toggle:regrow")
     assert click(hud, obs, ui, "send:PinkSpaced1") == [SendBloons("PinkSpaced1", camo=True, regrow=True)]
-    # MOAB-class has no camo/regrow: blocked while a toggle is on
-    assert click(hud, obs, ui, "send:MOABGroup1") == []
+    # MOAB-class has no camo/regrow: greyed while a toggle is on (the match decides)
+    assert not hud.button("send:MOABGroup1", obs, ui).enabled
 
 
-def test_sends_locked_or_unaffordable(hud, catalog):
+def test_sends_locked_or_unaffordable_are_greyed(hud, catalog):
     obs, ui = make_obs(catalog, cash=10000, unlocked=False), UiState()
-    assert click(hud, obs, ui, "send:RedGroup1") == []
+    assert not hud.button("send:RedGroup1", obs, ui).enabled
     obs2 = make_obs(catalog, cash=10)
-    assert click(hud, obs2, UiState(), "send:RedGroup1") == []
+    assert not hud.button("send:RedGroup1", obs2, UiState()).enabled
+    assert hud.button("send:RedGroup1", make_obs(catalog, cash=25), UiState()).enabled
 
 
 def test_send_menu_has_every_send_in_two_rows(hud, catalog):
@@ -136,13 +158,13 @@ def test_powers_instant_and_placed(hud, catalog):
     assert ui.placing_power is None
 
 
-def test_powers_not_ready_or_used_up(hud, catalog):
+def test_powers_not_ready_or_used_up_are_greyed(hud, catalog):
     powers = (PowerView("TowerPower_Boost", 3, 12.0), PowerView("BloonPower_Boost", 0, 0.0),
               PowerView("TrackPower_RedHotSpikes", 3, 0.0))
     obs, ui = make_obs(catalog, powers=powers), UiState()
-    assert click(hud, obs, ui, "power:TowerPower_Boost") == []
-    assert click(hud, obs, ui, "power:BloonPower_Boost") == []
-    assert hud.handle_key("5", obs, ui) == [] and hud.handle_key("6", obs, ui) == []
+    assert not hud.button("power:TowerPower_Boost", obs, ui).enabled
+    assert not hud.button("power:BloonPower_Boost", obs, ui).enabled
+    assert hud.button("power:TrackPower_RedHotSpikes", obs, ui).enabled
 
 
 def test_hotkeys(hud, catalog):
