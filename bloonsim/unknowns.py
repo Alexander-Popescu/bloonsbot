@@ -128,6 +128,48 @@ class UnknownsConfig:
     #: Free-form additions while a knob is being designed; the adder must document each key.
     extra: dict[str, Any] = field(default_factory=dict)
 
+    # ---- towers / weapons / projectiles (WS3; ES §4-§6) ----
+    #: Grid scan order. ES §5.3 says cells are scanned "x-major"; read as x in the outer loop ("x_major").
+    #: "y_major" = y outer. Only affects which of several overlapping bloons a low-pierce projectile hits.  # [WS3]
+    grid_scan_order: str = "x_major"  # [WS3]
+    #: Cells scanned around a projectile's *current* position for collision (ES §5.3: "the cells around the
+    #: current position"; the neighbourhood size is UNKNOWN). 1 = the 3x3 block.  # [WS3]
+    collision_cell_reach: int = 1  # [WS3]
+    #: Collision radius of a projectile without a ``Radius`` field (Dart, Apprentice bolt, boomerang...). The
+    #: engine default is UNKNOWN. None -> lenient fallback 0.0 (point projectile; the bloon radius alone decides).  # [WS3]
+    projectile_default_radius: float | None = None  # [WS3]
+    #: ``ForcePersists`` on a Projectile (Bomb, Fireball) is not explained by ES. "ignore_popping_power" = the
+    #: projectile's pierce is NumPersists exactly (PoppingPower modifiers are not applied); "none" = no effect.  # [WS3]
+    force_persists_meaning: str = "ignore_popping_power"  # [WS3]
+    #: MotionCurve arc length: Bezier arc length is integrated with this many linear samples per curve (the
+    #: engine's method is UNKNOWN).  # [WS3]
+    motion_curve_samples: int = 64  # [WS3]
+    #: MotionCurve scaling: curves whose control points all lie within [-1.5, 1.5] (Spike Factory) are scaled
+    #: by the distance to the target point ("auto"); larger curves (boomerang) are in map units. "absolute" =
+    #: never scale. INFERRED from the data shapes.  # [WS3]
+    motion_curve_scale: str = "auto"  # [WS3]
+    #: ChainTasks (Lightning Bolt, Energy Beacon) semantics, UNKNOWN (monkey_apprentice.md OQ). None -> fallback
+    #: "nearest_unhit": the target, then up to NumJumps jumps to the nearest not-yet-hit bloon within
+    #: CutOffDistance of the last one, at most NumPersists bloons. The visual-noise RNG draws are not modelled.  # [WS3]
+    chain_tasks_model: str | None = None  # [WS3]
+    #: DamageSpread (First Strike) semantics, UNKNOWN. None -> fallback "pool_in_scan_order": bloons within
+    #: Range+HitAddon of the hit point, scan order, each takes min(pool, health) until the pool is spent.  # [WS3]
+    damage_spread_model: str | None = None  # [WS3]
+    #: RayIntersect (Ray of Doom) geometry, UNKNOWN. None -> fallback "segment_to_edge": the segment from the
+    #: tower through the target to the field edge, tested against each bloon circle.  # [WS3]
+    ray_intersect_model: str | None = None  # [WS3]
+    #: RandomFire point generation details (GenerateRandomPoint): ES gives "an angle and a radius" from a
+    #: Lehmer-16807 RNG seeded from the tower RNG. None -> fallback "angle_radius": seed = one tower-RNG step,
+    #: angle = u1 * 2pi, radius = u2 * Range (FireFullRange) or u2 * (Range - MinimumRange) + MinimumRange;
+    #: path/placement-only options retry up to 100 times. The WaitTimeRange delay draws u3 from the same RNG.  # [WS3]
+    random_fire_model: str | None = None  # [WS3]
+    #: Target movement ``SeekAngle``: the full cone width (a bloon qualifies within SeekAngle/2 of the heading)
+    #: or the half-angle. UNKNOWN.  # [WS3]
+    seek_angle_is_full_cone: bool = True  # [WS3]
+    #: Centre of a collision-triggered AreaOfEffect: ES says sub-tasks are ``FireAt(bloon)``; "bloon" = the hit
+    #: bloon's position (INFERRED), "projectile" = the projectile's position.  # [WS3]
+    aoe_center_on_hit: str = "bloon"  # [WS3]
+
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:
     """Return ``value``. If it is ``None``: raise in strict mode, return None in lenient mode.

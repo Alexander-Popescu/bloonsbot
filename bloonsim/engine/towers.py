@@ -19,17 +19,35 @@ Engine rules (ES §4, §6, §7.2), CONFIRMED unless noted:
   while a round is active.
 
 Fields other workstreams may READ: everything below. WS4 WRITES ``modifiers``/``modifiers_dirty``/``bank``/``store``.
+
+WS3 implementation notes:
+* Aircraft (``kind == "aircraft"``) carry their parent's ``upgrade_seq`` and ``flags["parent_type"]``; their
+  definition is ``gd.resolved(parent_type, seq).aircraft``. The TOWERS phase skips them; WS4's AIRCRAFT phase
+  calls :func:`process_tower` with ``global_range=1000``. ``kind == "power"`` towers are skipped too (WS4).
+* Sequence groups: the current position of each ``FiringSequence`` group lives in ``flags["seq_pos"]`` and
+  advances when the current slot fires (INFERRED).
+* ``flags["has_aura"]`` is set when an active, non-ability weapon has a root ``TowerModifier`` task without a
+  ``Duration`` (the signal the WS4 seam ``recombine_if_dirty`` reads).
+* ``PlacementFiringSequence`` slots fire once on placement and after each upgrade (research schema A §3).
+* Reseed walk: towers of kind "tower"/"subtower" in placement order; each takes one step and then one more step
+  per entry of ``children`` (the +0x128 list); the stepped values go to aircraft children (INFERRED). Power
+  towers are not walked.
+* Events: TOWER_PLACED (create) and TOWER_UPGRADED (upgrade) are emitted here; the match must not emit them again.
 """
 
 from __future__ import annotations
 
 import enum
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from bloonsim.f32 import f32
+
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
-    from bloonsim.data.upgrades import ResolvedTower
+    from bloonsim.data.towers import WeaponSpec
+    from bloonsim.data.upgrades import ResolutionPolicy, ResolvedTower
     from bloonsim.engine.phases import StepContext
     from bloonsim.engine.state import SideState
     from bloonsim.match.state import MatchState
@@ -97,41 +115,364 @@ class TowerState:
         return (self.type_name, self.upgrade_seq)
 
 
-def spec(gd: "GameData", tower: TowerState) -> "ResolvedTower":
+# ----------------------------------------------------------------------------------------------------------
+# static definition access
+# ----------------------------------------------------------------------------------------------------------
+
+
+def _default_policy() -> "ResolutionPolicy":
+    from bloonsim.data.upgrades import ResolutionPolicy
+
+    return ResolutionPolicy()
+
+
+def ctx_policy(ctx: "StepContext") -> "ResolutionPolicy":
+    from bloonsim.engine.projectiles import _policy
+
+    return _policy(ctx)
+
+
+def spec(gd: "GameData", tower: TowerState, policy: "ResolutionPolicy | None" = None) -> "ResolvedTower":
     """The resolved definition of the tower's current purchase sequence (memoized in GameData)."""
-    raise NotImplementedError("WS3")
+    pol = policy if policy is not None else _default_policy()
+    if tower.kind == "aircraft" and tower.flags.get("parent_type"):
+        rt = gd.resolved(tower.flags["parent_type"], tower.upgrade_seq, pol).aircraft
+        if rt is not None:
+            return rt
+    return gd.resolved(tower.type_name, tower.upgrade_seq, pol)
+
+
+def tower_field(gd: "GameData", tower: TowerState, name: str, default: Any = None,
+                policy: "ResolutionPolicy | None" = None) -> Any:
+    """A .tower field after upgrades (``ResolvedTower.tower_fields``), falling back to the base ``TowerDef.raw``."""
+    rt = spec(gd, tower, policy)
+    if name in rt.tower_fields:
+        return rt.tower_fields[name]
+    td = gd.towers.get(tower.type_name)
+    if td is not None and name in td.raw:
+        return td.raw[name]
+    return default
+
+
+def weapon_ref(tower: TowerState, slot: int) -> tuple[Any, ...]:
+    """Task-tree reference of a weapon slot (see ``engine.tasks``)."""
+    if tower.kind == "aircraft" and tower.flags.get("parent_type"):
+        return ("aircraft", tower.flags["parent_type"], tower.upgrade_seq, slot)
+    return ("tower", tower.type_name, tower.upgrade_seq, slot)
+
+
+def _new_weapon(slot: int, w: "WeaponSpec", enabled: bool) -> WeaponState:
+    ws = WeaponState(slot=slot, enabled=enabled)
+    p = w.params
+    if p.get("StartsOnCooldown"):
+        ws.phase = WeaponPhase.COOLDOWN
+    if p.get("TotalAmmo") is not None:
+        ws.ammo = int(p.get("RemainingAmmo", p["TotalAmmo"]))
+    return ws
+
+
+def _slot_active(rt: "ResolvedTower", slot: int) -> bool:
+    return rt.active_slots[slot] if slot < len(rt.active_slots) else True
+
+
+def _has_aura(rt: "ResolvedTower") -> bool:
+    for slot, w in enumerate(rt.weapons):
+        if w is None or not _slot_active(rt, slot) or w.params.get("ManuallyFired"):
+            continue
+        for t in w.tasks:
+            if t.type == "TowerModifier" and not t.params.get("Duration"):
+                return True
+    return False
+
+
+def _sync_weapons(ctx: "StepContext", tower: TowerState, old: "ResolvedTower | None", new: "ResolvedTower",
+                  swapped: tuple[int, ...]) -> list[int]:
+    """Make ``tower.weapons`` match ``new``. Returns the slots that got a new WeaponState."""
+    keep_all = ctx.unknowns.weapon_on_swap == "keep_all"
+    if ctx.unknowns.weapon_on_swap not in ("keep_all", "new_weapon_idle"):
+        ctx.report_unknown("weapon_on_swap", ctx.unknowns.weapon_on_swap)
+    fresh = []
+    out: list[WeaponState | None] = []
+    for slot, w in enumerate(new.weapons):
+        cur = tower.weapons[slot] if slot < len(tower.weapons) else None
+        if w is None:
+            out.append(None)
+            continue
+        old_w = old.weapons[slot] if old is not None and slot < len(old.weapons) else None
+        if cur is None or old_w is None or (slot in swapped and not keep_all):
+            out.append(_new_weapon(slot, w, _slot_active(new, slot)))
+            fresh.append(slot)
+            continue
+        if old is not None and _slot_active(old, slot) != _slot_active(new, slot):
+            cur.enabled = _slot_active(new, slot)
+        out.append(cur)
+    tower.weapons = out
+    return fresh
+
+
+# ----------------------------------------------------------------------------------------------------------
+# lifecycle
+# ----------------------------------------------------------------------------------------------------------
+
+
+def _clock_seed(side: "SideState", ctx: "StepContext") -> int:
+    knob = ctx.unknowns.new_tower_seed
+    if knob != "stream":
+        ctx.report_unknown("new_tower_seed", f"{knob!r} -> stream")
+    return ctx.ms.rng.get(f"side{side.index}.clock_seed").minstd_seed()
 
 
 def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: str, x: float, y: float,
                  *, owner: int, price_paid: float, kind: str = "tower", parent_id: int | None = None) -> TowerState:
     """Insert a tower (the caller validates and pays). Seeds ``rng_state`` per ``UnknownsConfig.new_tower_seed``,
     fires ``PlacementFiringSequence``, and emits the tower-spawned event."""
-    raise NotImplementedError("WS3")
+    from bloonsim.match.events import Event, EventKind
+
+    t = TowerState(id=ctx.new_id(), type_name=type_name, x=f32(x), y=f32(y), owner=owner, placed_tick=ctx.tick,
+                   total_spent=float(price_paid), kind=kind, parent_id=parent_id)
+    parent = side.towers.get(parent_id) if parent_id is not None else None
+    if parent is not None:
+        parent.children.append(t.id)
+        t.rng_state = parent.rng_state  # copied to sub-objects (ES §7.1)
+        if kind == "aircraft":
+            t.upgrade_seq = parent.upgrade_seq
+            t.flags["parent_type"] = parent.type_name
+    else:
+        t.rng_state = _clock_seed(side, ctx)
+    pol = ctx_policy(ctx)
+    rt = spec(gd, t, pol)
+    t.targeting = str(rt.tower_fields.get("TargetingMode", _base_raw(gd, t, "TargetingMode", "First")))
+    dur = rt.tower_fields.get("Duration", _base_raw(gd, t, "Duration", None))
+    if dur is not None and float(dur) > 0:
+        t.lifetime_left = f32(float(dur))
+    _sync_weapons(ctx, t, None, rt, ())
+    t.flags["has_aura"] = _has_aura(rt)
+    side.towers[t.id] = t
+    # Weapons limited to round starts: placed mid-round they start as at a round start; placed between rounds
+    # see UnknownsConfig.farm_between_rounds (ES §6.4, UNKNOWN 7).
+    for ws in t.weapons:
+        if ws is None:
+            continue
+        w = rt.weapons[ws.slot]
+        if w.params.get("AllowFiringOnlyOnRoundStart"):
+            if side.round.active:
+                from bloonsim.engine.weapons import reset_for_round
+
+                reset_for_round(side, ws, w)
+            elif ctx.unknowns.farm_between_rounds != "fire_immediately":
+                ctx.report_unknown("farm_between_rounds", ctx.unknowns.farm_between_rounds)
+    _fire_placement_sequence(side, gd, ctx, t, rt)
+    ctx.emit(Event(kind=EventKind.TOWER_PLACED, tick=ctx.tick, player=owner, side=side.index,
+                   data={"tower": t.id, "type": type_name, "x": t.x, "y": t.y, "kind": kind}))
+    return t
+
+
+def _base_raw(gd: "GameData", tower: TowerState, name: str, default: Any) -> Any:
+    td = gd.towers.get(tower.type_name)
+    return td.raw.get(name, default) if td is not None else default
+
+
+def _fire_placement_sequence(side: "SideState", gd: "GameData", ctx: "StepContext", tower: TowerState,
+                             rt: "ResolvedTower") -> None:
+    from bloonsim.engine.weapons import fire
+
+    seq = rt.tower_fields.get("PlacementFiringSequence", _base_raw(gd, tower, "PlacementFiringSequence", ())) or ()
+    for slot in seq:
+        if slot < len(tower.weapons) and tower.weapons[slot] is not None and rt.weapons[slot] is not None:
+            fire(side, gd, ctx, tower, tower.weapons[slot], rt.weapons[slot])
 
 
 def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: TowerState, path: int,
                   price_paid: float) -> None:
     """Append ``path`` to ``upgrade_seq`` and apply that one upgrade incrementally. Swapped slots get new idle
     weapons; edited slots keep their state. Advance ``rng_state`` one MINSTD step and copy it to the children."""
-    raise NotImplementedError("WS3")
+    from bloonsim.match.events import Event, EventKind
+    from bloonsim.rng import minstd_next
+
+    pol = ctx_policy(ctx)
+    old = spec(gd, tower, pol)
+    tower.upgrade_seq = tower.upgrade_seq + (int(path),)
+    tower.total_spent += float(price_paid)
+    new = spec(gd, tower, pol)
+    _sync_weapons(ctx, tower, old, new, tuple(new.swapped_slots_last))
+    old_mode = old.tower_fields.get("TargetingMode")
+    new_mode = new.tower_fields.get("TargetingMode")
+    avail = new.tower_fields.get("AvailableTargetModes")
+    if new_mode is not None and new_mode != old_mode:
+        tower.targeting = str(new_mode)
+    elif avail and tower.targeting not in avail:
+        tower.targeting = str(new_mode if new_mode is not None else avail[0])
+    tower.flags["has_aura"] = _has_aura(new)
+    tower.modifiers_dirty = True
+    tower.rng_state = minstd_next(tower.rng_state)
+    for cid in tower.children:
+        c = side.towers.get(cid)
+        if c is None:
+            continue
+        c.rng_state = tower.rng_state
+        if c.kind == "aircraft":
+            c_old = spec(gd, c, pol)
+            c.upgrade_seq = tower.upgrade_seq
+            c_new = spec(gd, c, pol)
+            if c_new is not c_old:
+                _sync_weapons(ctx, c, c_old, c_new, tuple(c_new.swapped_slots_last))
+            c.modifiers_dirty = True
+    _fire_placement_sequence(side, gd, ctx, tower, new)
+    ctx.emit(Event(kind=EventKind.TOWER_UPGRADED, tick=ctx.tick, player=tower.owner, side=side.index,
+                   data={"tower": tower.id, "path": int(path), "seq": tower.upgrade_seq}))
 
 
 def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerState:
     """Remove a tower and its dependants (children, and live tasks with TerminateOnTowerRemoved)."""
-    raise NotImplementedError("WS3")
+    t = side.towers.pop(tower_id)
+    for cid in list(t.children):
+        if cid in side.towers:
+            remove_tower(side, ctx, cid)
+    if t.parent_id is not None and t.parent_id in side.towers:
+        par = side.towers[t.parent_id]
+        if tower_id in par.children:
+            par.children.remove(tower_id)
+    for task in list(side.tasks.values()) + list(side.pending_tasks):
+        if getattr(task, "owner_tower", None) != tower_id or not task.alive:
+            continue
+        priv = getattr(task, "private", None)
+        if isinstance(priv, dict) and priv.get("terminate_on_tower_removed"):
+            task.alive = False
+    return t
 
 
-def sell_value(tower: TowerState, gd: "GameData", round_index: int) -> int:
-    """``trunc(value * SellPriceModifier)`` with the round term (``RoundSellPriceModifier`` = 0 here)."""
-    raise NotImplementedError("WS3")
+def sell_value(tower: TowerState, gd: "GameData", round_index: int, *, unknowns: Any = None) -> int:
+    """``trunc(value * SellPriceModifier)`` with the round term (``RoundSellPriceModifier`` = 0 here).
+
+    ``value`` = ``total_spent`` (``UnknownsConfig.sell_value_basis``; research: 0.8 x total spent). A non-zero
+    ``RoundSellPriceModifier`` (not used by Assault) is not modelled and raises."""
+    basis = getattr(unknowns, "sell_value_basis", "total_spent") if unknowns is not None else "total_spent"
+    if basis != "total_spent":
+        raise NotImplementedError(f"sell_value_basis={basis!r}")
+    rules = gd.rules
+    if float(getattr(rules, "round_sell_price_modifier", 0.0) or 0.0) != 0.0:
+        raise NotImplementedError("RoundSellPriceModifier != 0 is not modelled")
+    return int(math.trunc(float(tower.total_spent) * float(rules.sell_price_modifier)))
 
 
 def reseed_all_towers(ms: "MatchState") -> None:
     """``ReSeedTowers`` at round start: ``rng.tower_reseed_states`` over slot 0's towers, then slot 1's (placement
     order; sub-objects from ``children``). Run by the round start (host StartRound / guest HandleHostStartingARound)."""
-    raise NotImplementedError("WS3")
+    from bloonsim.rng import tower_reseed_states
+
+    host = ms.config.unknowns.host_slot
+    order = [host] + [i for i in range(len(ms.sides)) if i != host]
+    walk: list[tuple[Any, TowerState]] = []
+    for i in order:
+        side = ms.sides[i]
+        for t in side.towers.values():
+            if t.kind in ("tower", "subtower"):
+                walk.append((side, t))
+    states = tower_reseed_states([len(t.children) for _, t in walk])
+    for (side, t), (s, subs) in zip(walk, states):
+        t.rng_state = s
+        for cid, cs in zip(t.children, subs):
+            c = side.towers.get(cid)
+            if c is not None and c.kind not in ("tower", "subtower"):
+                c.rng_state = cs
+
+
+# ----------------------------------------------------------------------------------------------------------
+# TOWERS phase
+# ----------------------------------------------------------------------------------------------------------
+
+
+def advance_sequence(tower: TowerState, slot: int) -> None:
+    """After ``slot`` fired: advance every FiringSequence group whose current slot it is (INFERRED)."""
+    groups = tower.flags.get("seq_groups")
+    if not groups:
+        return
+    pos = tower.flags.setdefault("seq_pos", [0] * len(groups))
+    for g, grp in enumerate(groups):
+        if grp and grp[pos[g] % len(grp)] == slot:
+            pos[g] = (pos[g] + 1) % len(grp)
+
+
+def runnable_slots(gd: "GameData", tower: TowerState, rt: "ResolvedTower") -> list[int]:
+    """Slots whose weapon runs this tick (ES §6.1 FiresWeaponsInSequence)."""
+    slots = [ws.slot for ws in tower.weapons if ws is not None]
+    in_seq = rt.tower_fields.get("FiresWeaponsInSequence", _base_raw(gd, tower, "FiresWeaponsInSequence", False))
+    if not in_seq:
+        tower.flags.pop("seq_groups", None)
+        return slots
+    groups = [tuple(g) for g in (rt.tower_fields.get("FiringSequence",
+                                                     _base_raw(gd, tower, "FiringSequence", ())) or ())]
+    if tower.flags.get("seq_groups") != groups:
+        tower.flags["seq_groups"] = groups
+        tower.flags["seq_pos"] = [0] * len(groups)
+    pos = tower.flags["seq_pos"]
+    current = []
+    for g, grp in enumerate(groups):
+        if grp:
+            s = grp[pos[g] % len(grp)]
+            if s not in current:
+                current.append(s)
+    listed = {s for grp in groups for s in grp}
+    out = []
+    for s in slots:
+        if s in current:
+            out.append(s)
+        elif s not in listed:
+            w = rt.weapons[s] if s < len(rt.weapons) else None
+            if w is not None and w.params.get("ManuallyFired"):
+                out.append(s)
+    return out
+
+
+def tick_lifetime(side: "SideState", ctx: "StepContext", tower: TowerState) -> bool:
+    """Advance the tower's lifetimes; remove it and return False when one runs out."""
+    if tower.lifetime_left is not None:
+        tower.lifetime_left = f32(tower.lifetime_left - ctx.dt)
+        if tower.lifetime_left <= 0.0:
+            remove_tower(side, ctx, tower.id)
+            return False
+    if tower.round_lifetime_left is not None and side.round.active:
+        tower.round_lifetime_left = f32(tower.round_lifetime_left - ctx.dt)
+        if tower.round_lifetime_left <= 0.0:
+            remove_tower(side, ctx, tower.id)
+            return False
+    return True
+
+
+def process_tower(side: "SideState", gd: "GameData", ctx: "StepContext", tower: TowerState, *,
+                  global_range: float | None = None) -> None:
+    """One tower's update (lifetimes, modifier recombination, weapons). Used by the TOWERS phase and by WS4's
+    AIRCRAFT phase (``global_range=1000`` for aircraft)."""
+    from bloonsim.engine import modifiers
+    from bloonsim.engine.weapons import process_weapon
+
+    if not tick_lifetime(side, ctx, tower):
+        return
+    if not tower.enabled:
+        return
+    try:
+        modifiers.recombine_if_dirty(side, gd, ctx, tower)
+    except NotImplementedError:
+        ctx.report_unimplemented("modifiers.recombine_if_dirty")
+    rt = spec(gd, tower, ctx_policy(ctx))
+    for slot in runnable_slots(gd, tower, rt):
+        ws = tower.weapons[slot]
+        w = rt.weapons[slot] if slot < len(rt.weapons) else None
+        if ws is None or w is None:
+            continue
+        try:
+            process_weapon(side, gd, ctx, tower, ws, w, global_range=global_range)
+        except NotImplementedError as e:
+            ctx.report_unimplemented(f"weapon:{tower.type_name}:{slot}:{e}")
+        if tower.id not in side.towers:
+            return
 
 
 def process_towers(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
     """Phase TOWERS for field ``ctx.slot``."""
-    raise NotImplementedError("WS3")
+    assert ctx.slot is not None
+    side = ms.sides[ctx.slot]
+    for t in list(side.towers.values()):
+        if t.kind in ("aircraft", "power") or t.id not in side.towers:
+            continue
+        process_tower(side, gd, ctx, t)

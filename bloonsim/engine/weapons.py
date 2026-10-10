@@ -23,11 +23,32 @@ IDLE:     if not ManuallyFired and the slot is enabled and the mode is not disab
   resets, ``CooldownTime = spawn window / MaxShots``, and the weapon enters cooldown.
 * ``Fire`` creates the weapon's tasks immediately (they first run next tick). Each task gets a **snapshot of the
   tower's modifier stack**.
+
+WS3 implementation notes:
+* Base times: ``CooldownTime * CooldownTimeMultiplier`` and ``FireDelayTime * FireDelayTimeMultiplier``
+  (multipliers default 1; float32), or ``WeaponState.cooldown_override`` for farms.
+* ``BeginFiring`` also refuses once ``MaxShots`` shots were fired this round (``shots_this_round``; INFERRED
+  placement of the check). ``FiresOnRoundEnd`` weapons skip the state machine and fire only from
+  :func:`on_round_end` (INFERRED).
+* ``DisabledOnTargetModes`` blocks ``BeginFiring`` from IDLE only (the "mode is not disabled" test); targeting
+  and running timers continue.
+* Fire context: root tasks run with ``origin`` = the tower (or ``aim_point`` with ``TargetIsWeaponOrigin``),
+  ``hit_row`` = the target's row (weapons whose root tasks are Damage/StatusEffect, e.g. the Sniper),
+  ``target_point`` = the target's position or the tower's ``aim_point``, and ``heading`` = the aim direction.
+* ``on_round_start`` for a farm uses ``side.round.spawn_window``; with ``SpreadCooldownOverRound`` false the
+  data ``CooldownTime`` is kept but the weapon still enters cooldown (INFERRED).
+* Ammo: ``TotalAmmo``/``RemainingAmmo`` -> ``WeaponState.ammo``; each shot uses one; ``ReloadOnRoundStart``
+  refills at round start. ``RestoreAmmo`` is WS4's.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import copy
+from typing import TYPE_CHECKING, Any
+
+from bloonsim.engine import modifiers
+from bloonsim.engine.towers import WeaponPhase
+from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -38,23 +59,305 @@ if TYPE_CHECKING:
     from bloonsim.match.state import MatchState
 
 
+# ----------------------------------------------------------------------------------------------------------
+# weapon parameters
+# ----------------------------------------------------------------------------------------------------------
+
+
+def base_cooldown(spec: "WeaponSpec", ws: "WeaponState | None" = None) -> float:
+    if ws is not None and ws.cooldown_override is not None:
+        return ws.cooldown_override
+    p = spec.params
+    return f32(f32(float(p.get("CooldownTime", 0.0))) * f32(float(p.get("CooldownTimeMultiplier", 1.0))))
+
+
+def base_fire_delay(spec: "WeaponSpec") -> float:
+    p = spec.params
+    return f32(f32(float(p.get("FireDelayTime", 0.0))) * f32(float(p.get("FireDelayTimeMultiplier", 1.0))))
+
+
+def effective_cooldown(tower: "TowerState", spec: "WeaponSpec", ws: "WeaponState") -> float:
+    stat = "AbilityCooldown" if spec.params.get("ManuallyFired") else "Cooldown"
+    return f32(modifiers.effective_value(tower, stat, base_cooldown(spec, ws)))
+
+
+def effective_fire_delay(tower: "TowerState", spec: "WeaponSpec") -> float:
+    return f32(modifiers.effective_value(tower, "FireDelay", base_fire_delay(spec)))
+
+
+def interval_ticks(cooldown: float, fire_delay: float, dt: float) -> tuple[int, int]:
+    """(cooldown ticks, wind-up ticks) of one attack cycle with float32 accumulation (ES §6.1)."""
+
+    def n(threshold: float, cmp_le: bool) -> int:
+        t, k = 0.0, 0
+        th = f32(threshold)
+        while True:
+            t, k = f32(t + dt), k + 1
+            if (f32(th - t) <= 0.0) if cmp_le else (t >= th):
+                return k
+
+    return n(cooldown, True), n(fire_delay, False)
+
+
+# ----------------------------------------------------------------------------------------------------------
+# targeting for one weapon
+# ----------------------------------------------------------------------------------------------------------
+
+
+def weapon_mode(tower: "TowerState", spec: "WeaponSpec") -> str:
+    return spec.params.get("SelfTargetMode") or tower.targeting or "First"
+
+
+def weapon_camo(gd: "GameData", tower: "TowerState", spec: "WeaponSpec") -> bool:
+    if "CanSelfTargetCamo" in spec.params:
+        return bool(spec.params["CanSelfTargetCamo"])
+    from bloonsim.engine.towers import tower_field
+
+    return bool(modifiers.has_flag(tower, "CanTargetCamo", bool(tower_field(gd, tower, "CanTargetCamo", False))))
+
+
+def weapon_range(tower: "TowerState", spec: "WeaponSpec") -> float:
+    return f32(modifiers.effective_value(tower, "TargetRange", f32(float(spec.params.get("TargetRange", 0.0)))))
+
+
+def find_weapon_target(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
+                       spec: "WeaponSpec", *, global_range: float | None = None) -> int | None:
+    """``CBaseTower::ProcessWeapon`` steps 1-3 (+ spotting). ``global_range`` (aircraft: 1000) forces the given
+    range with the global getters."""
+    import math
+
+    from bloonsim.engine import targeting as T
+    from bloonsim.engine.towers import tower_field
+
+    mode = weapon_mode(tower, spec)
+    if mode in T.NO_TARGET_MODES:
+        return None
+    camo = weapon_camo(gd, tower, spec)
+    ug = _underground_ok(ctx, spec)
+    flt = spec.params.get("TargetingFilter")
+    if mode in T.GLOBAL_MODES:
+        r = math.inf
+    else:
+        r = weapon_range(tower, spec) if global_range is None else global_range
+    rows = T.rows_in_range(side, gd, ctx, tower.x, tower.y, r, camo_ok=camo, underground_ok=ug)
+    rows = T.apply_filter(side, gd, rows, flt)
+    arc = float(spec.params.get("TargetingArc", 0.0))
+    facing = float(tower.flags.get("facing", 0.0))
+    tgt = T.find_target(side, gd, ctx, rows, mode, (tower.x, tower.y), facing, arc)
+    if tgt is None and spec.params.get("CanSpotFromOtherTowers"):
+        spotters = []
+        for o in side.towers.values():
+            if o.id == tower.id or o.owner != tower.owner or o.kind != "tower":
+                continue
+            if not tower_field(gd, o, "CanSpotForTowers", True):
+                continue
+            d2 = (o.x - tower.x) ** 2 + (o.y - tower.y) ** 2
+            spotters.append((d2, o.id, o))
+        spotters.sort(key=lambda s: (s[0], s[1]))
+        for _, _, o in spotters:
+            from bloonsim.engine.towers import spec as tower_spec
+
+            ows = tower_spec(gd, o, _policy(ctx)).weapons
+            w0 = next((w for w in ows if w is not None), None)
+            if w0 is None:
+                continue
+            rows = T.rows_in_range(side, gd, ctx, o.x, o.y, weapon_range(o, w0), camo_ok=camo, underground_ok=ug)
+            rows = T.apply_filter(side, gd, rows, flt)
+            tgt = T.find_target(side, gd, ctx, rows, mode, (o.x, o.y), facing, arc)
+            if tgt is not None:
+                break
+    return tgt
+
+
+def _underground_ok(ctx: "StepContext", spec: "WeaponSpec") -> bool:
+    if ctx.unknowns.can_target_underground == "weapon_flag_only":
+        return bool(spec.params.get("CanTargetUnderground", False))
+    ctx.report_unknown("can_target_underground", ctx.unknowns.can_target_underground)
+    return bool(spec.params.get("CanTargetUnderground", False))
+
+
+def _policy(ctx: "StepContext") -> Any:
+    from bloonsim.engine.projectiles import _policy as pol
+
+    return pol(ctx)
+
+
+# ----------------------------------------------------------------------------------------------------------
+# state machine
+# ----------------------------------------------------------------------------------------------------------
+
+
+def _round_active(side: "SideState") -> bool:
+    return bool(side.round.active)
+
+
+def begin_firing(side: "SideState", tower: "TowerState", ws: "WeaponState", spec: "WeaponSpec") -> bool:
+    """``CWeapon::BeginFiring``: WINDUP if allowed (ES §6.1)."""
+    p = spec.params
+    ok = ws.target is not None or p.get("RequiresTargetToFire", True) is False or (
+        bool(p.get("CanFireWithNoTargetsAndRoundInProgress")) and _round_active(side))
+    if not ok:
+        return False
+    if ws.ammo is not None and ws.ammo <= 0:
+        return False
+    mx = p.get("MaxShots")
+    if mx is not None and ws.shots_this_round >= int(mx):
+        return False
+    ws.phase = WeaponPhase.WINDUP
+    ws.timer = 0.0
+    return True
+
+
+def enter_cooldown(ws: "WeaponState") -> None:
+    """``CWeapon::EnterCooldown``."""
+    ws.phase = WeaponPhase.COOLDOWN
+    ws.timer = 0.0
+
+
 def process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
-                   ws: "WeaponState", spec: "WeaponSpec") -> None:
+                   ws: "WeaponState", spec: "WeaponSpec", *, global_range: float | None = None) -> None:
     """FindTarget (engine.targeting), then one step of the state machine."""
-    raise NotImplementedError("WS3")
+    if not ws.enabled:
+        return
+    p = spec.params
+    if p.get("FiresOnRoundEnd"):
+        return
+    ws.target = find_weapon_target(side, gd, ctx, tower, spec, global_range=global_range)
+    if ws.target is not None:
+        _update_aim(side, tower, ws)
+    manual = bool(p.get("ManuallyFired"))
+    if (manual or p.get("StartsOnCooldown")) and not _round_active(side):
+        return  # timers frozen between rounds (ES §6.1)
+    dt = ctx.dt
+    if ws.phase == WeaponPhase.WINDUP:
+        ws.timer = f32(ws.timer + dt)
+        if ws.timer >= effective_fire_delay(tower, spec):
+            fire(side, gd, ctx, tower, ws, spec)
+            enter_cooldown(ws)
+        return
+    if ws.phase == WeaponPhase.COOLDOWN:
+        ws.timer = f32(ws.timer + dt)
+        if f32(effective_cooldown(tower, spec, ws) - ws.timer) <= 0.0:
+            if manual or not begin_firing(side, tower, ws, spec):
+                ws.phase = WeaponPhase.IDLE
+                ws.timer = 0.0
+        return
+    # IDLE
+    if manual:
+        return
+    disabled_modes = p.get("DisabledOnTargetModes") or ()
+    if tower.targeting in disabled_modes:
+        return
+    begin_firing(side, tower, ws, spec)
+
+
+def _update_aim(side: "SideState", tower: "TowerState", ws: "WeaponState") -> None:
+    from bloonsim.engine.targeting import heading_to, row_of
+
+    r = row_of(side, ws.target)
+    if r is None:
+        return
+    ws.aim_angle = heading_to(tower.x, tower.y, float(side.bloons.x[r]), float(side.bloons.y[r]))
 
 
 def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState", ws: "WeaponState",
          spec: "WeaponSpec") -> None:
     """Run the weapon's task tree once (creating live tasks with a modifier snapshot)."""
-    raise NotImplementedError("WS3")
+    from bloonsim.engine.tasks import TaskContext, run_task
+    from bloonsim.engine.targeting import heading_to, row_of
+    from bloonsim.engine.towers import tower_field, weapon_ref
+
+    b = side.bloons
+    row = row_of(side, ws.target)
+    if row is not None and not bool(b.alive[row]):
+        row = None
+    target_point = None
+    if row is not None:
+        target_point = (float(b.x[row]), float(b.y[row]))
+        ws.aim_angle = heading_to(tower.x, tower.y, *target_point)
+    elif tower.aim_point is not None:
+        target_point = (float(tower.aim_point[0]), float(tower.aim_point[1]))
+        if target_point != (tower.x, tower.y):
+            ws.aim_angle = heading_to(tower.x, tower.y, *target_point)
+    origin = (tower.x, tower.y)
+    if tower.aim_point is not None and tower_field(gd, tower, "TargetIsWeaponOrigin", False):
+        origin = (float(tower.aim_point[0]), float(tower.aim_point[1]))
+    snapshot = tuple(copy.deepcopy(m) for m in tower.modifiers) if tower.modifiers else ()
+    tctx = TaskContext(side=side, gd=gd, ctx=ctx, owner_player=tower.owner, tower=tower, weapon_slot=ws.slot,
+                       origin=origin, target_bloon=ws.target if row is not None else None,
+                       target_point=target_point, hit_row=row, modifier_snapshot=snapshot,
+                       ref=weapon_ref(tower, ws.slot), heading=ws.aim_angle,
+                       can_hit_camo=weapon_camo(gd, tower, spec))
+    tctx.extra["underground_ok"] = _underground_ok(ctx, spec)
+    disabled = set(spec.params.get("DisabledTasks") or ())
+    for i, task in enumerate(spec.tasks):
+        if i in disabled:
+            continue
+        sub = TaskContext(side=side, gd=gd, ctx=ctx, owner_player=tctx.owner_player, tower=tower,
+                          weapon_slot=ws.slot, origin=origin, target_bloon=tctx.target_bloon,
+                          target_point=target_point, hit_row=row, modifier_snapshot=snapshot, path=(i,),
+                          extra=dict(tctx.extra), ref=tctx.ref, heading=tctx.heading,
+                          can_hit_camo=tctx.can_hit_camo)
+        run_task(task, sub)
+    ws.shots_this_round += 1
+    if ws.ammo is not None:
+        ws.ammo -= 1
+    from bloonsim.engine.towers import advance_sequence
+
+    advance_sequence(tower, ws.slot)
+
+
+def trigger(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState", ws: "WeaponState",
+            spec: "WeaponSpec") -> None:
+    """Fire now and enter cooldown (abilities: WS4's ``use_ability`` calls this; ES §1.3 ``EnterCooldown``)."""
+    ws.target = find_weapon_target(side, gd, ctx, tower, spec)
+    fire(side, gd, ctx, tower, ws, spec)
+    enter_cooldown(ws)
+
+
+# ----------------------------------------------------------------------------------------------------------
+# round hooks
+# ----------------------------------------------------------------------------------------------------------
+
+
+def _iter_weapons(side: "SideState", gd: "GameData", ctx: "StepContext"):  # noqa: ANN202
+    from bloonsim.engine.towers import spec as tower_spec
+
+    pol = _policy(ctx)
+    for t in list(side.towers.values()):
+        rt = tower_spec(gd, t, pol)
+        for ws in t.weapons:
+            if ws is None or ws.slot >= len(rt.weapons) or rt.weapons[ws.slot] is None:
+                continue
+            yield t, ws, rt.weapons[ws.slot]
+
+
+def reset_for_round(side: "SideState", ws: "WeaponState", spec: "WeaponSpec") -> None:
+    """Round-start (or mid-round placement) handling of one weapon (ES §6.4)."""
+    p = spec.params
+    if p.get("ReloadOnRoundStart") and p.get("TotalAmmo") is not None:
+        ws.ammo = int(p["TotalAmmo"])
+    if p.get("AllowFiringOnlyOnRoundStart"):
+        ws.shots_this_round = 0
+        mx = int(p.get("MaxShots", 1) or 1)
+        if p.get("SpreadCooldownOverRound", True):
+            ws.cooldown_override = f32(f32(side.round.spawn_window) / f32(mx))
+        enter_cooldown(ws)
 
 
 def on_round_start(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
     """Round-start hook for field ``ctx.slot``: clear targets; farm reset (see module doc)."""
-    raise NotImplementedError("WS3")
+    assert ctx.slot is not None
+    side = ms.sides[ctx.slot]
+    for _t, ws, spec in _iter_weapons(side, gd, ctx):
+        ws.target = None
+        reset_for_round(side, ws, spec)
 
 
 def on_round_end(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
     """Round-end hook for field ``ctx.slot``: fire ``FiresOnRoundEnd`` weapons (MonkeyBankIncome)."""
-    raise NotImplementedError("WS3")
+    assert ctx.slot is not None
+    side = ms.sides[ctx.slot]
+    for t, ws, spec in _iter_weapons(side, gd, ctx):
+        if spec.params.get("FiresOnRoundEnd") and ws.enabled:
+            fire(side, gd, ctx, t, ws, spec)

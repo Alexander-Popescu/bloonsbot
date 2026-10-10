@@ -16,37 +16,348 @@
 * Candidates are scanned through the 24x16 grid (cell lists sorted by the comparator, MOAB-class in an overflow
   list). Equal keys follow list order (INFERRED: insertion order).
 * There is no line of sight anywhere.
+
+Implementation notes (WS3):
+* The grid is a derived cache in ``ctx.scratch[("grid", side.index)]``. WS2 calls :func:`build_grid` at the end
+  of the BLOONS phase; if it has not, the first query of the tick builds it. Rows appended after the build
+  (bloons spawned later in the tick) are not in the grid, so they can neither be targeted nor hit until the
+  next tick, as in the engine.
+* Cell size ``constants.GRID_CELL_PX`` (PROVISIONAL). Coordinates are side-local; the side's x offset on the
+  480-px screen is a multiple of the cell width, so the scan order is unchanged.
+* Scan order: cells in the order of ``UnknownsConfig.grid_scan_order`` ("x_major": x outer loop, INFERRED from
+  ES "x-major"), each cell sorted by the First comparator (distToEnd ascending, then file RBE descending, then
+  vector order); bloons with ``Radius > cell`` live in the overflow list, scanned last.
+* Angles: radians, heading 0 = up (screen -y), clockwise positive: ``dir(h) = (sin h, -cos h)``. INFERRED from
+  the Tack Shooter ``Offsets`` table, whose i-th offset points along ``InitialOffset + i*AngleIncrement``.
 """
 
 from __future__ import annotations
 
+import math
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Mapping
 
 import numpy as np
+
+from bloonsim import constants as C
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
     from bloonsim.engine.phases import StepContext
     from bloonsim.engine.state import SideState
 
+F32 = np.float32
+
+#: Modes that use the global First getter without a range check (ES §4.2).
+GLOBAL_MODES: frozenset[str] = frozenset({"Any", "ManualActive", "ManualPassive"})
+#: Modes that never pick a target.
+NO_TARGET_MODES: frozenset[str] = frozenset({"None", "Submerged"})
+
+
+# ----------------------------------------------------------------------------------------------------------
+# Static per-type bloon tables (derived from GameData; process-level cache, never in state)
+# ----------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BloonStatic:
+    names: tuple[str, ...]
+    radius: np.ndarray  # float32 per type_idx
+    hit_addon: np.ndarray  # float32
+    rbe: np.ndarray  # int64 (file RBE)
+    immunity: np.ndarray  # int64 damage-immunity mask (constants.DAMAGE_TYPE_FLAGS)
+    status_immunity: tuple[frozenset[str], ...]
+    is_moab: np.ndarray  # bool
+    is_lead: np.ndarray  # bool
+    type_flag: np.ndarray  # int64 constants.BLOON_TYPE_FLAGS
+
+
+_STATIC_CACHE: dict[int, tuple[Any, BloonStatic]] = {}
+
+
+def bloon_static(gd: "GameData") -> BloonStatic:
+    hit = _STATIC_CACHE.get(id(gd))
+    if hit is not None and hit[0] is gd:
+        return hit[1]
+    names = tuple(gd.bloon_order)
+    defs = [gd.bloons[n] for n in names]
+    imm = []
+    for d in defs:
+        m = 0
+        for t in d.damage_immunity:
+            m |= C.DAMAGE_TYPE_FLAGS.get(t, 0)
+        imm.append(m)
+    st = BloonStatic(
+        names=names,
+        radius=np.array([d.radius for d in defs], dtype=F32),
+        hit_addon=np.array([d.hit_addon for d in defs], dtype=F32),
+        rbe=np.array([d.rbe for d in defs], dtype=np.int64),
+        immunity=np.array(imm, dtype=np.int64),
+        status_immunity=tuple(frozenset(d.status_immunity) for d in defs),
+        is_moab=np.array([d.is_moab_class for d in defs], dtype=np.bool_),
+        is_lead=np.array([n == "Lead" for n in names], dtype=np.bool_),
+        type_flag=np.array([C.BLOON_TYPE_FLAGS.get(n, 0) for n in names], dtype=np.int64),
+    )
+    _STATIC_CACHE[id(gd)] = (gd, st)
+    return st
+
+
+# ----------------------------------------------------------------------------------------------------------
+# Route lengths (distToEnd) and the grid
+# ----------------------------------------------------------------------------------------------------------
+
+
+def route_lengths(side: "SideState", gd: "GameData", ctx: "StepContext") -> np.ndarray:
+    """float32 array: route key (start node) -> route length. Cached per tick in ``ctx.scratch``."""
+    key = ("route_len", side.index)
+    arr = ctx.scratch.get(key)
+    if arr is not None:
+        return arr
+    from bloonsim.engine import paths
+
+    routes = paths.side_routes(gd, side.map_name, side.map_side, ctx.unknowns.link_flag_underground_bit)
+    size = (max(routes) + 1) if routes else 1
+    arr = np.zeros(size, dtype=F32)
+    for k in sorted(routes):
+        arr[k] = F32(routes[k].length)
+    ctx.scratch[key] = arr
+    return arr
+
+
+def dist_to_end(side: "SideState", gd: "GameData", ctx: "StepContext", rows: np.ndarray) -> np.ndarray:
+    """``pathLength - distance`` (float32) of each row, on the bloon's own route."""
+    b = side.bloons
+    lens = route_lengths(side, gd, ctx)
+    r = b.route[rows]
+    r = np.clip(r, 0, len(lens) - 1)
+    return (lens[r] - b.distance[rows]).astype(F32)
+
+
+@dataclass
+class Grid:
+    n: int  # rows that existed at build time
+    rows: np.ndarray  # rows in scan order
+    keys: np.ndarray  # cell key of each entry (sorted ascending); overflow entries carry OVERFLOW_KEY
+    x_major: bool
+
+
+def _cell_key(cx: Any, cy: Any, x_major: bool) -> Any:
+    return cx * C.GRID_ROWS + cy if x_major else cy * C.GRID_COLS + cx
+
+
+OVERFLOW_KEY = C.GRID_COLS * C.GRID_ROWS
+
+
+def _cells(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    cw, ch = C.GRID_CELL_PX
+    cx = np.clip(np.floor(x / F32(cw)).astype(np.int64), 0, C.GRID_COLS - 1)
+    cy = np.clip(np.floor(y / F32(ch)).astype(np.int64), 0, C.GRID_ROWS - 1)
+    return cx, cy
+
 
 def build_grid(side: "SideState", gd: "GameData", ctx: "StepContext") -> Any:
     """Rebuild the spatial grid at the end of the BLOONS phase (stored in ``ctx.scratch``; never in state)."""
-    raise NotImplementedError("WS3")
+    b = side.bloons
+    n = int(b.n)
+    x_major = ctx.unknowns.grid_scan_order != "y_major"
+    if n == 0:
+        g = Grid(0, np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64), x_major)
+        ctx.scratch[("grid", side.index)] = g
+        return g
+    st = bloon_static(gd)
+    rows = np.arange(n, dtype=np.int64)
+    tidx = b.type_idx[:n]
+    cx, cy = _cells(b.x[:n], b.y[:n])
+    keys = _cell_key(cx, cy, x_major).astype(np.int64)
+    overflow = st.radius[tidx] > F32(C.GRID_CELL_PX[0])
+    keys = np.where(overflow, OVERFLOW_KEY, keys)
+    d2e = dist_to_end(side, gd, ctx, rows)
+    rbe = st.rbe[tidx]
+    order = np.lexsort((rows, -rbe, d2e, keys))
+    g = Grid(n, rows[order], keys[order], x_major)
+    ctx.scratch[("grid", side.index)] = g
+    return g
+
+
+def get_grid(side: "SideState", gd: "GameData", ctx: "StepContext") -> Grid:
+    g = ctx.scratch.get(("grid", side.index))
+    if g is None:
+        g = build_grid(side, gd, ctx)
+    return g
+
+
+def _eligible(side: "SideState", rows: np.ndarray, camo_ok: bool, underground_ok: bool) -> np.ndarray:
+    b = side.bloons
+    m = b.alive[rows] & ~b.popped[rows]
+    if not camo_ok:
+        m &= ~b.camo[rows]
+    if not underground_ok:
+        m &= ~b.underground[rows]
+    return m
 
 
 def rows_in_range(side: "SideState", gd: "GameData", ctx: "StepContext", x: float, y: float, r: float, *,
                   camo_ok: bool, underground_ok: bool = False) -> np.ndarray:
-    """Eligible bloon rows with ``d^2 <= (r + HitAddon)^2``, in grid scan order."""
-    raise NotImplementedError("WS3")
+    """Eligible bloon rows with ``d^2 <= (r + HitAddon)^2``, in grid scan order. ``r = inf`` = no range check."""
+    g = get_grid(side, gd, ctx)
+    rows = g.rows
+    if rows.size == 0:
+        return rows
+    rows = rows[_eligible(side, rows, camo_ok, underground_ok)]
+    if rows.size == 0 or math.isinf(r):
+        return rows
+    b = side.bloons
+    st = bloon_static(gd)
+    dx = b.x[rows] - F32(x)
+    dy = b.y[rows] - F32(y)
+    d2 = dx * dx + dy * dy
+    rr = F32(r) + st.hit_addon[b.type_idx[rows]]
+    return rows[d2 <= rr * rr]
+
+
+def collision_candidates(side: "SideState", gd: "GameData", ctx: "StepContext", x: float, y: float) -> np.ndarray:
+    """Rows in the cells around ``(x, y)`` (``UnknownsConfig.collision_cell_reach``), in scan order, then the
+    overflow list (ES §5.3: the sweep scans only the cells around the *current* position)."""
+    g = get_grid(side, gd, ctx)
+    if g.rows.size == 0:
+        return g.rows
+    reach = int(ctx.unknowns.collision_cell_reach)
+    cx0, cy0 = _cells(np.array([x], dtype=F32), np.array([y], dtype=F32))
+    cx0, cy0 = int(cx0[0]), int(cy0[0])
+    parts = []
+    xs = range(max(0, cx0 - reach), min(C.GRID_COLS - 1, cx0 + reach) + 1)
+    ys = range(max(0, cy0 - reach), min(C.GRID_ROWS - 1, cy0 + reach) + 1)
+    if g.x_major:
+        for cx in xs:
+            lo = np.searchsorted(g.keys, _cell_key(cx, ys.start, True), "left")
+            hi = np.searchsorted(g.keys, _cell_key(cx, ys.stop - 1, True), "right")
+            if hi > lo:
+                parts.append(g.rows[lo:hi])
+    else:
+        for cy in ys:
+            lo = np.searchsorted(g.keys, _cell_key(xs.start, cy, False), "left")
+            hi = np.searchsorted(g.keys, _cell_key(xs.stop - 1, cy, False), "right")
+            if hi > lo:
+                parts.append(g.rows[lo:hi])
+    lo = np.searchsorted(g.keys, OVERFLOW_KEY, "left")
+    if lo < g.rows.size:
+        parts.append(g.rows[lo:])
+    if not parts:
+        return np.zeros(0, dtype=np.int64)
+    return np.concatenate(parts)
+
+
+# ----------------------------------------------------------------------------------------------------------
+# Filters and target modes
+# ----------------------------------------------------------------------------------------------------------
+
+
+def bloon_has_status(side: "SideState", row: int, status: str) -> bool:
+    """Status membership incl. the mirrored Camo/Regen columns."""
+    b = side.bloons
+    if status == "Camo" and bool(b.camo[row]):
+        return True
+    if status == "Regen" and bool(b.regrow[row]):
+        return True
+    bit = C.STATUS_FLAGS.get(status)
+    if bit is None:
+        return False
+    sts = b.statuses.get(int(b.id[row]))
+    return bool(sts) and bit in sts
+
+
+def filter_accepts(side: "SideState", gd: "GameData", row: int, targeting_filter: Mapping[str, Any] | None) -> bool:
+    """``TargetingFilter {Include/Exclude: {BloonType, StatusEffect}}`` for one bloon row."""
+    if not targeting_filter:
+        return True
+    st = bloon_static(gd)
+    name = st.names[int(side.bloons.type_idx[row])]
+    inc = targeting_filter.get("Include") or {}
+    exc = targeting_filter.get("Exclude") or {}
+    if "BloonType" in inc and name not in inc["BloonType"]:
+        return False
+    if "StatusEffect" in inc and not any(bloon_has_status(side, row, s) for s in inc["StatusEffect"]):
+        return False
+    if "BloonType" in exc and name in exc["BloonType"]:
+        return False
+    if "StatusEffect" in exc and any(bloon_has_status(side, row, s) for s in exc["StatusEffect"]):
+        return False
+    return True
 
 
 def apply_filter(side: "SideState", gd: "GameData", rows: np.ndarray,
                  targeting_filter: Mapping[str, Any] | None) -> np.ndarray:
-    raise NotImplementedError("WS3")
+    if not targeting_filter or rows.size == 0:
+        return rows
+    keep = [filter_accepts(side, gd, int(r), targeting_filter) for r in rows]
+    return rows[np.array(keep, dtype=np.bool_)]
+
+
+def heading_to(x0: float, y0: float, x1: float, y1: float) -> float:
+    """Heading (radians, 0 = up, clockwise) from (x0, y0) towards (x1, y1)."""
+    return math.atan2(x1 - x0, -(y1 - y0))
+
+
+def direction(h: float) -> tuple[float, float]:
+    return math.sin(h), -math.cos(h)
+
+
+def _angle_diff(a: np.ndarray | float, b: float) -> Any:
+    d = (np.asarray(a) - b + math.pi) % (2 * math.pi) - math.pi
+    return np.abs(d)
 
 
 def find_target(side: "SideState", gd: "GameData", ctx: "StepContext", rows: np.ndarray, mode: str,
                 origin: tuple[float, float], facing: float = 0.0, arc: float = 0.0) -> int | None:
-    """Return one bloon id (or None) for ``mode``."""
-    raise NotImplementedError("WS3")
+    """Return one bloon id (or None) for ``mode``. ``rows`` are eligible rows in scan order (already range-tested,
+    or unbounded for the global modes)."""
+    if rows.size == 0 or mode in NO_TARGET_MODES:
+        return None
+    b = side.bloons
+    st = bloon_static(gd)
+    if mode in ("First", "Last") or mode in GLOBAL_MODES:
+        d2e = dist_to_end(side, gd, ctx, rows)
+        rbe = st.rbe[b.type_idx[rows]]
+        if mode == "Last":
+            # the reverse of First (INFERRED: the comparator with swapped arguments): most distToEnd, ties -> lower RBE
+            best = np.lexsort((np.arange(rows.size), rbe, -d2e))[0]
+        else:
+            best = np.lexsort((np.arange(rows.size), -rbe, d2e))[0]
+        return int(b.id[rows[best]])
+    if mode in ("Close", "AnyInRange"):
+        dx = b.x[rows] - F32(origin[0])
+        dy = b.y[rows] - F32(origin[1])
+        d2 = dx * dx + dy * dy
+        m = d2.min()
+        idx = np.flatnonzero(d2 == m)[-1]  # exact tie -> the bloon scanned later (<=)
+        return int(b.id[rows[idx]])
+    if mode == "Strong":
+        d2e = dist_to_end(side, gd, ctx, rows)
+        rbe = st.rbe[b.type_idx[rows]]
+        best = np.lexsort((np.arange(rows.size), d2e, -rbe))[0]
+        return int(b.id[rows[best]])
+    if mode == "Arc":
+        hs = np.arctan2(b.x[rows].astype(np.float64) - origin[0], -(b.y[rows].astype(np.float64) - origin[1]))
+        off = _angle_diff(hs, facing)
+        ok = off <= arc / 2.0
+        if not ok.any():
+            return None
+        cand = np.flatnonzero(ok)
+        best = cand[np.argmin(off[cand])]
+        return int(b.id[rows[best]])
+    ctx.report_unimplemented(f"target_mode:{mode}")
+    return None
+
+
+def row_of(side: "SideState", bloon_id: int | None) -> int | None:
+    """Row of a live bloon id (ids are ascending in vector order), or None."""
+    if bloon_id is None:
+        return None
+    b = side.bloons
+    n = int(b.n)
+    if n == 0:
+        return None
+    i = int(np.searchsorted(b.id[:n], bloon_id))
+    if i < n and int(b.id[i]) == bloon_id:
+        return i
+    return None
