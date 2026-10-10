@@ -32,7 +32,8 @@ WS3 implementation notes:
 * Reseed walk: towers of kind "tower"/"subtower" in placement order; each takes one step and then one more step
   per entry of ``children`` (the +0x128 list); the stepped values go to aircraft children (INFERRED). Power
   towers are not walked.
-* Events: TOWER_PLACED (create) and TOWER_UPGRADED (upgrade) are emitted here; the match must not emit them again.
+* Events: TOWER_PLACED / TOWER_UPGRADED / TOWER_SOLD are emitted by the match layer (WS5), never here.
+* ``sell_value`` feeds both the SellTower action and ``TowerView.sell_value`` (WS5).
 """
 
 from __future__ import annotations
@@ -225,9 +226,7 @@ def _clock_seed(side: "SideState", ctx: "StepContext") -> int:
 def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: str, x: float, y: float,
                  *, owner: int, price_paid: float, kind: str = "tower", parent_id: int | None = None) -> TowerState:
     """Insert a tower (the caller validates and pays). Seeds ``rng_state`` per ``UnknownsConfig.new_tower_seed``,
-    fires ``PlacementFiringSequence``, and emits the tower-spawned event."""
-    from bloonsim.match.events import Event, EventKind
-
+    fires ``PlacementFiringSequence``. Events (TOWER_PLACED) are emitted by the match layer, not here."""
     t = TowerState(id=ctx.new_id(), type_name=type_name, x=f32(x), y=f32(y), owner=owner, placed_tick=ctx.tick,
                    total_spent=float(price_paid), kind=kind, parent_id=parent_id)
     parent = side.towers.get(parent_id) if parent_id is not None else None
@@ -262,8 +261,6 @@ def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_nam
             elif ctx.unknowns.farm_between_rounds != "fire_immediately":
                 ctx.report_unknown("farm_between_rounds", ctx.unknowns.farm_between_rounds)
     _fire_placement_sequence(side, gd, ctx, t, rt)
-    ctx.emit(Event(kind=EventKind.TOWER_PLACED, tick=ctx.tick, player=owner, side=side.index,
-                   data={"tower": t.id, "type": type_name, "x": t.x, "y": t.y, "kind": kind}))
     return t
 
 
@@ -285,8 +282,8 @@ def _fire_placement_sequence(side: "SideState", gd: "GameData", ctx: "StepContex
 def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: TowerState, path: int,
                   price_paid: float) -> None:
     """Append ``path`` to ``upgrade_seq`` and apply that one upgrade incrementally. Swapped slots get new idle
-    weapons; edited slots keep their state. Advance ``rng_state`` one MINSTD step and copy it to the children."""
-    from bloonsim.match.events import Event, EventKind
+    weapons; edited slots keep their state. Advance ``rng_state`` one MINSTD step and copy it to the children.
+    TOWER_UPGRADED is emitted by the match layer."""
     from bloonsim.rng import minstd_next
 
     pol = ctx_policy(ctx)
@@ -318,8 +315,6 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
                 _sync_weapons(ctx, c, c_old, c_new, tuple(c_new.swapped_slots_last))
             c.modifiers_dirty = True
     _fire_placement_sequence(side, gd, ctx, tower, new)
-    ctx.emit(Event(kind=EventKind.TOWER_UPGRADED, tick=ctx.tick, player=tower.owner, side=side.index,
-                   data={"tower": tower.id, "path": int(path), "seq": tower.upgrade_seq}))
 
 
 def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerState:
