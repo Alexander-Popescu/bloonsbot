@@ -311,6 +311,20 @@ def test_compact_and_row_of(harness):
     assert len(b.x) == b.n
 
 
+def test_underground_column_on_tunnel_map(harness):
+    h = harness("mine")
+    side = field(h, 1)
+    msd = h.gd.map("mine").sides["left"]
+    route = bloons.field_routes(side, h.gd, h.ctx(0))[msd.bloon_send_path]
+    lo, hi = route.underground[0]
+    ids = [add(h, "Red"), add(h, "MOAB")]
+    b = side.bloons
+    for bid in ids:
+        b.distance[b.row_of(bid)] = np.float32((lo + hi) / 2)
+    tick(h)
+    assert b.underground[b.row_of(ids[0])] and not b.underground[b.row_of(ids[1])]  # MOAB-class never underground
+
+
 # ---------------------------------------------------------------------------------------------- regrow
 
 
