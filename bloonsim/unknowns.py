@@ -158,6 +158,9 @@ class UnknownsConfig:
     bloon_boost_child_copy: str = "full_duration"
     #: Track-power placement also runs DoesTowerOverlap against the player's towers (not traced, ES §9.4).  [WS4]
     track_power_checks_overlap: bool = False
+    #: Diminishing returns on re-applied statuses (Ice: DiminishingReturnsDur/Mult/Max). ES §5.7 gives only
+    #: ``duration * base^n``; how ``n`` is counted is not traced. None -> report UNKNOWN, apply the full duration.  [WS4]
+    diminishing_returns: str | None = None
 
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:

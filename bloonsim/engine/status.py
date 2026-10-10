@@ -298,8 +298,8 @@ def apply_status(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
     if p.get("Kill"):
         ctx.report_unimplemented("StatusEffect.Kill")
         return False
-    if p.get("DiminishingReturnsMult") is not None:
-        ctx.report_unimplemented("StatusEffect.DiminishingReturns")
+    if p.get("DiminishingReturnsMult") is not None and ctx.unknowns.diminishing_returns is None:
+        ctx.report_unknown("diminishing_returns", name)
     if p.get("PercentageChance") is not None and name not in _CHANCE_ROLLED:
         if ctx.unknowns.percentage_chance_other_statuses != "ignore":
             ctx.report_unknown("percentage_chance_other_statuses", name)
