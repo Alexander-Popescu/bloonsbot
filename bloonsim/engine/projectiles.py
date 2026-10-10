@@ -43,7 +43,10 @@ WS3 implementation choices (each INFERRED or a knob; none is ES-confirmed):
   and runs the on-hit list on it at once (CollidesOnlyWithTarget); otherwise it flies to the target at ``Speed``
   colliding normally. It then returns to the tower at ``ReturnSpeed`` and terminates on arrival; the terminate
   list runs on the carried bloon (Bloonchipper).
-* ``private`` keys: ``radius, collision, on_hit, on_term, dmg_type, only_target, ignore_status, filter,
+* A projectile normally finds its TaskSpec through ``task_ref`` (``engine.tasks.lookup_task``). When the firing
+  context carries no reference (``tctx.ref == ()``, e.g. WS4's power agents such as Red Hot Spikes), the frozen
+  TaskSpec is kept in ``private["task"]`` instead (plain data; it pickles and digests with the state).
+* ``private`` keys: ``task, radius, collision, on_hit, on_term, dmg_type, only_target, ignore_status, filter,
   underground_ok, lifetime, terminate_on_zero, remove_on_round_end, terminate_on_tower_removed,
   only_past_cutoff, payload_fired, mv`` (movement-specific dict).
 """
@@ -114,6 +117,9 @@ def _policy(ctx: "StepContext") -> Any:
 def task_of(gd: "GameData", ctx: "StepContext", p: ProjectileState) -> "TaskSpec":
     from bloonsim.engine.tasks import lookup_task
 
+    embedded = p.private.get("task")
+    if embedded is not None:
+        return embedded
     ref, path = p.task_ref
     return lookup_task(gd, ref, path, _policy(ctx))
 
@@ -229,6 +235,9 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         modifier_snapshot=tctx.modifier_snapshot,
     )
     pr = p.private
+    if not tctx.ref:
+        # The caller gave no task reference (e.g. WS4's power agents): keep the (frozen, plain-data) TaskSpec.
+        pr["task"] = task
     pr["radius"] = f32(float(radius))
     pr["collision"] = coll
     pr["on_hit"] = on_hit

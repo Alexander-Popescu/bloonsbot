@@ -103,6 +103,7 @@ class AoeState:
     kind: str = "aoe"
     alive: bool = True
     remove_on_round_end: bool = True
+    spec: Any = None  # embedded TaskSpec when the firing context had no task reference
 
 
 @dataclass(slots=True)
@@ -130,6 +131,14 @@ class TimerState:
     kind: str = "timer"
     alive: bool = True
     remove_on_round_end: bool = False
+    spec: Any = None  # embedded TaskSpec when the firing context had no task reference
+
+
+def _live_spec(gd, ctx, st: Any) -> "TaskSpec":  # noqa: ANN001
+    if st.spec is not None:
+        return st.spec
+    ref, path = st.task_ref
+    return lookup_task(gd, ref, path, _policy(ctx))
 
 
 def _ctx_from_live(side, gd, ctx, st: Any) -> TaskContext:  # noqa: ANN001
@@ -154,9 +163,7 @@ def live_aoe(side, gd, ctx, task) -> None:  # noqa: ANN001 - LiveProcessor signa
     if task.elapsed >= task.duration:
         task.alive = False
         return
-    ref, path = task.task_ref
-    spec = lookup_task(gd, ref, path, _policy(ctx))
-    _aoe_apply(spec, _ctx_from_live(side, gd, ctx, task), (task.x, task.y))
+    _aoe_apply(_live_spec(gd, ctx, task), _ctx_from_live(side, gd, ctx, task), (task.x, task.y))
 
 
 @register_live("timer")
@@ -167,8 +174,7 @@ def live_timer(side, gd, ctx, task) -> None:  # noqa: ANN001
         return
     from bloonsim.engine.targeting import row_of
 
-    ref, path = task.task_ref
-    spec = lookup_task(gd, ref, path, _policy(ctx))
+    spec = _live_spec(gd, ctx, task)
     tctx = _ctx_from_live(side, gd, ctx, task)
     tctx.origin = task.origin
     tctx.heading = task.heading
@@ -188,7 +194,7 @@ def live_timer(side, gd, ctx, task) -> None:  # noqa: ANN001
 
 def _schedule(tctx: TaskContext, delay: float, indices: tuple[int, ...], *, origin: tuple[float, float],
               heading: float | None = None, target_point: tuple[float, float] | None = None,
-              loops: int = 1, elapsed: float = 0.0) -> TimerState:
+              loops: int = 1, elapsed: float = 0.0, spec: Any = None) -> TimerState:
     side, ctx = tctx.side, tctx.ctx
     hit_bloon = int(side.bloons.id[tctx.hit_row]) if tctx.hit_row is not None else None
     st = TimerState(id=ctx.new_id(), owner_tower=tctx.tower.id if tctx.tower is not None else 0,
@@ -198,7 +204,8 @@ def _schedule(tctx: TaskContext, delay: float, indices: tuple[int, ...], *, orig
                     target_point=target_point if target_point is not None else tctx.target_point,
                     hit_bloon=hit_bloon, can_hit_camo=tctx.can_hit_camo, weapon_slot=tctx.weapon_slot,
                     modifier_snapshot=tctx.modifier_snapshot,
-                    underground_ok=bool(tctx.extra.get("underground_ok", False)))
+                    underground_ok=bool(tctx.extra.get("underground_ok", False)),
+                    spec=None if tctx.ref else spec)
     add_live_task(side, ctx, st)
     return st
 
@@ -239,7 +246,7 @@ def multi_fire(task: "TaskSpec", tctx: TaskContext) -> None:
             dx, dy = _rotate(off, base) if aim_offsets else (float(off[0]), float(off[1]))
             sx, sy = f32(ox + dx), f32(oy + dy)
         if delay > 0.0 and i > 0:
-            _schedule(tctx, f32(delay * i), idx, origin=(sx, sy), heading=h)
+            _schedule(tctx, f32(delay * i), idx, origin=(sx, sy), heading=h, spec=task)
             continue
         for j in idx:
             run_task(task.children[j], child_ctx(tctx, j, heading=h, origin=(sx, sy)))
@@ -288,7 +295,7 @@ def area_of_effect(task: "TaskSpec", tctx: TaskContext) -> None:
         st = AoeState(id=tctx.ctx.new_id(), owner_tower=tctx.tower.id if tctx.tower is not None else 0,
                       owner_player=tctx.owner_player, task_ref=(tctx.ref, tctx.path), x=center[0], y=center[1],
                       duration=f32(dur), can_hit_camo=tctx.can_hit_camo, weapon_slot=tctx.weapon_slot,
-                      modifier_snapshot=tctx.modifier_snapshot)
+                      modifier_snapshot=tctx.modifier_snapshot, spec=None if tctx.ref else task)
         add_live_task(tctx.side, tctx.ctx, st)
 
 
@@ -445,7 +452,7 @@ def timer_fire(task: "TaskSpec", tctx: TaskContext) -> None:
     dis = _disabled(task)
     idx = tuple(i for i in range(len(task.children)) if i not in dis)
     _schedule(tctx, float(p.get("TimeDelay", 0.0)), idx, origin=tctx.origin, heading=tctx.heading,
-              loops=max(loops, 1), elapsed=float(p.get("InitialTime", 0.0) or 0.0))
+              loops=max(loops, 1), elapsed=float(p.get("InitialTime", 0.0) or 0.0), spec=task)
 
 
 def _path_ok(tctx: TaskContext, x: float, y: float) -> bool:
@@ -523,7 +530,7 @@ def random_fire(task: "TaskSpec", tctx: TaskContext) -> None:
     dis = _disabled(task)
     idx = tuple(i for i in range(len(task.children)) if i not in dis)
     if delay > 0.0:
-        _schedule(tctx, delay, idx, origin=tctx.origin, heading=h, target_point=point)
+        _schedule(tctx, delay, idx, origin=tctx.origin, heading=h, target_point=point, spec=task)
         return
     run_children(task, tctx, idx, heading=h, target_point=point)
 

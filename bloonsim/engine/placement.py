@@ -35,6 +35,8 @@ def footprint_of(gd: "GameData", type_name: str) -> "Footprint":
     from bloonsim.data.mask import Footprint
 
     td = gd.towers[type_name]
+    if callable(getattr(td, "footprint", None)):  # WS1's TowerDef.footprint() (single source of truth)
+        return td.footprint()
     return Footprint(in_water=bool(td.can_be_placed_in_water), on_land=bool(td.can_be_placed_on_land),
                      on_path=bool(td.can_be_placed_on_path), anywhere=bool(td.can_be_placed_anywhere),
                      can_be_overlapped=bool(td.can_be_overlapped), use_radius=bool(td.use_radius_placement),

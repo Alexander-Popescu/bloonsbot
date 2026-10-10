@@ -113,9 +113,16 @@ def run_task(task: "TaskSpec", tctx: TaskContext) -> None:
 
 
 def run_tasks(tasks: Iterable["TaskSpec"], tctx: TaskContext) -> None:
-    """Run tasks in list order."""
-    for task in tasks:
-        run_task(task, tctx)
+    """Run tasks in list order. When ``tctx.ref`` is set, ``tctx.path`` is the path of the parent (``()`` for a
+    weapon's root list) and task i runs with ``path + (i,)`` so live tasks can find their spec again; without a
+    reference the context is passed unchanged (live tasks then embed their TaskSpec)."""
+    import dataclasses
+
+    for i, task in enumerate(tasks):
+        if tctx.ref:
+            run_task(task, dataclasses.replace(tctx, path=tctx.path + (i,), extra=dict(tctx.extra)))
+        else:
+            run_task(task, tctx)
 
 
 def add_live_task(side: "SideState", ctx: "StepContext", task: Any) -> None:

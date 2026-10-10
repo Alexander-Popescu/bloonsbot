@@ -307,7 +307,14 @@ def test_unknown_live_kind_and_movement(fgd):
     assert un == ["live:brand_new_kind", "movement:Teleport"]
 
 
-def test_ws4_seam_not_implemented_is_reported(fgd):
+def test_ws4_seam_not_implemented_is_reported(fgd, monkeypatch):
+    from bloonsim.engine import status
+
+    def nyi(*a, **k):  # noqa: ANN002, ANN003
+        raise NotImplementedError("seam not filled")
+
+    monkeypatch.setattr(status, "apply_status", nyi)
+    monkeypatch.setitem(tasks.HANDLERS, "TowerModifier", nyi)
     F.simple_tower(fgd, "T", {"TargetRange": 100.0, "CooldownTime": 0.1, "FireDelayTime": 0.0,
                               "Tasks": [{"Type": "StatusEffect", "Status": "Stun", "Duration": 1},
                                         {"Type": "TowerModifier", "Range": 10, "Duration": 1}]})

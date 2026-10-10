@@ -75,7 +75,7 @@ def test_real_dart_camo_upgrade(rgd):
 
 
 # Expected UNIMPLEMENTED reports: seams owned by WS4 (statuses, tower modifiers, aircraft, abilities).
-WS4_OK = ("StatusEffect:", "TowerModifier", "LaunchAircraft", "CreateTower", "RestoreAmmo", "EnableWeaponSlot",
+WS4_OK = ("StatusEffect:", "status:", "TowerModifier", "LaunchAircraft", "CreateTower", "RestoreAmmo", "EnableWeaponSlot",
           "ChangeSubtaskEnabled", "modifiers.recombine_if_dirty", "BloonSpawnedEvent", "Collectable",
           "CollectCollectables", "IncomeChange", "live:collectable", "live:tower_modifier", "AircraftList")
 
