@@ -162,6 +162,41 @@ STATIC_ROUNDS = {"phase_overrides": {**FAKE_PHASES, Phase.ROUND_START_TIMERS: "w
                  "tolerate_unimplemented": False}
 
 
+# ---- fake WS3 tower seams (no weapons: towers are inert) ----
+
+def fake_create_tower(side, gd, ctx, type_name, x, y, *, owner, price_paid, kind="tower", parent_id=None):  # noqa
+    from bloonsim.engine.towers import TowerState
+
+    t = TowerState(id=ctx.new_id(), type_name=type_name, x=x, y=y, owner=owner, total_spent=price_paid, kind=kind,
+                   placed_tick=ctx.tick, targeting="First", parent_id=parent_id)
+    side.towers[t.id] = t
+    return t
+
+
+def fake_apply_upgrade(side, gd, ctx, tower, path, price_paid) -> None:  # noqa: ANN001
+    tower.upgrade_seq = tower.upgrade_seq + (path,)
+    tower.total_spent += price_paid
+
+
+def fake_remove_tower(side, ctx, tower_id):  # noqa: ANN001, ANN201
+    return side.towers.pop(tower_id)
+
+
+def fake_sell_value(tower, gd, round_index) -> int:  # noqa: ANN001
+    return int(tower.total_spent * gd.rules.sell_price_modifier)
+
+
+def fake_can_place(side, gd, map_name, type_name, x, y):  # noqa: ANN001, ANN201
+    from bloonsim.engine.placement import PlacementCheck
+
+    ok = not any(abs(t.x - x) < 16 and abs(t.y - y) < 16 for t in side.towers.values())
+    return PlacementCheck(ok=ok, reason="" if ok else "overlap")
+
+
+TOWER_FAKES = (("create_tower", fake_create_tower), ("apply_upgrade", fake_apply_upgrade),
+               ("remove_tower", fake_remove_tower), ("sell_value", fake_sell_value))
+
+
 def install() -> None:
     """Worker ``setup`` hook: patch the WS2 seam used by network delivery."""
     from bloonsim.engine import spawning

@@ -171,38 +171,7 @@ def test_power_not_in_loadout(new_match):
     assert m.state.action_results[0].reason is A.RejectReason.NOT_IN_LOADOUT
 
 
-# ---- tower actions against a fake WS3 ----
-
-@pytest.fixture
-def fake_towers(monkeypatch):
-    from bloonsim.engine import placement, towers
-    from bloonsim.engine.towers import TowerState
-
-    def create_tower(side, gd, ctx, type_name, x, y, *, owner, price_paid, kind="tower", parent_id=None):  # noqa
-        t = TowerState(id=ctx.new_id(), type_name=type_name, x=x, y=y, owner=owner, total_spent=price_paid,
-                       kind=kind, placed_tick=ctx.tick, targeting="First")
-        side.towers[t.id] = t
-        return t
-
-    def apply_upgrade(side, gd, ctx, tower, path, price_paid):  # noqa: ANN001
-        tower.upgrade_seq = tower.upgrade_seq + (path,)
-        tower.total_spent += price_paid
-
-    def remove_tower(side, ctx, tower_id):  # noqa: ANN001
-        return side.towers.pop(tower_id)
-
-    def sell_value(tower, gd, round_index):  # noqa: ANN001
-        return int(tower.total_spent * gd.rules.sell_price_modifier)
-
-    def can_place(side, gd, map_name, type_name, x, y):  # noqa: ANN001
-        ok = not any(abs(t.x - x) < 16 and abs(t.y - y) < 16 for t in side.towers.values())
-        return placement.PlacementCheck(ok=ok, reason="" if ok else "overlap")
-
-    for name, fn in (("create_tower", create_tower), ("apply_upgrade", apply_upgrade),
-                     ("remove_tower", remove_tower), ("sell_value", sell_value)):
-        monkeypatch.setattr(towers, name, fn)
-    monkeypatch.setattr(placement, "can_place", can_place)
-
+# ---- tower actions against a fake WS3 (conftest.fake_towers) ----
 
 def test_place_upgrade_target_sell(new_match, fake_towers):
     m = new_match(match_options=_fakes.STATIC_ROUNDS)

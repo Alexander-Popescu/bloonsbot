@@ -22,6 +22,16 @@ def fakes(monkeypatch):
 
 
 @pytest.fixture
+def fake_towers(monkeypatch):
+    """Patch the WS3 tower/placement seams with inert stand-ins (``_fakes.TOWER_FAKES``)."""
+    from bloonsim.engine import placement, towers
+
+    for name, fn in _fakes.TOWER_FAKES:
+        monkeypatch.setattr(towers, name, fn)
+    monkeypatch.setattr(placement, "can_place", _fakes.fake_can_place)
+
+
+@pytest.fixture
 def new_match(fgd, fakes):
     """``new_match(**config_overrides)`` -> Match on the fake data with the fake phases."""
     from bloonsim.match.config import Loadout, MatchConfig
