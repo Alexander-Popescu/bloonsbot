@@ -1,0 +1,242 @@
+"""Round flow, leaks, freeplay (WORK_BREAKDOWN §2 WS2 "Round flow", "Leaks", "Freeplay"; ES §2.4, §3.6, §7.2;
+rounds.md §6). Tick convention: "tick N" = MatchState.tick == N right after it."""
+
+from __future__ import annotations
+
+import pytest
+
+from bloonsim.match.events import EventKind
+from bloonsim.rng import MinStdRand
+
+from . import _oracle as O
+from ._support import assert_confirmed, bloon_ids, new_match, pending, row_of, run, scenario_match
+
+pytestmark = pytest.mark.conformance
+
+
+def _start_ticks(m, rounds: int, max_ticks: int) -> dict[int, int]:
+    """Executed-tick count (MatchState.tick after the step) at which each round started."""
+    out: dict[int, int] = {}
+    cur = m.state.round.current
+    for _ in range(max_ticks):
+        m.step()
+        if m.state.round.current != cur:
+            cur = m.state.round.current
+            out[cur] = m.tick
+            if cur >= rounds:
+                break
+        if m.result is not None:
+            break
+    return out
+
+
+def _completion_ticks(m) -> dict[tuple[int, int], int]:
+    """(side, round) -> executed-tick count of that field's ROUND_COMPLETED."""
+    out = {}
+    for e in m.state.events.events:
+        if e.kind is EventKind.ROUND_COMPLETED:
+            r = e.data.get("round", m.state.round.current)
+            out[(e.side if e.side is not None else e.player, r)] = e.tick + 1
+    return out
+
+
+def test_round1_starts_on_tick_360(gd):
+    m = new_match(gd)
+    assert _start_ticks(m, 1, 400) == {1: 360}
+
+
+def test_idle_round2_start(gd):
+    """Each field completes r1 on the tick its last natural red leaks (T). The guest's message reaches the host
+    on T+1 and its 4.0 s timer starts there; the host's own +4.5 s timer races it (ES §2.4)."""
+    m = new_match(gd)
+    leaks: dict[int, list[int]] = {0: [], 1: []}
+    starts = {}
+
+    for _ in range(4000):
+        lives = [p.lives for p in m.state.players]
+        cur = m.state.round.current
+        m.step()
+        for i in (0, 1):
+            if m.state.players[i].lives < lives[i]:
+                leaks[i].append(m.tick)
+        if m.state.round.current != cur:
+            starts[m.state.round.current] = m.tick
+        if 2 in starts:
+            break
+    comp = _completion_ticks(m)
+    host, guest = comp[(0, 1)], comp[(1, 1)]
+    assert host == leaks[0][-1] and guest == leaks[1][-1]
+    expected = min(host + O.ticks_until(4.5), guest + 1 + O.ticks_until(4.0) - 1)
+    if guest < host:
+        expected = min(expected, host + O.ticks_until(2.0))
+    assert abs(starts[2] - expected) <= 1, (host, guest, starts[2], expected)
+
+
+@pending("ES#7", "knob:host_slot", reason="which round timer wins and on which exact tick")
+def test_idle_round2_start_exact(gd):
+    m = new_match(gd)
+    starts = _start_ticks(m, 2, 4000)
+    comp = _completion_ticks(m)
+    T = comp[(1, 1)]
+    assert starts[2] == T + O.ticks_until(4.0)
+    assert_confirmed("ES#7", starts[2] - T)
+
+
+def test_host_only_clear_starts_after_4_5(gd):
+    """A field cleared on the host only: round 2 starts at hostDone + 4.5 s (before the guest is done)."""
+    from bloonsim.engine.bloons import remove_bloon
+
+    m = new_match(gd)
+    host = m.state.sides[0]
+    for _ in range(4000):
+        for i in list(bloon_ids(host)):
+            remove_bloon(host, row_of(host, i), counts_as_popped=True)
+        m.step()
+        if m.state.round.current == 2:
+            break
+    start2 = m.tick
+    host_done = _completion_ticks(m)[(0, 1)]
+    assert (1, 1) not in _completion_ticks(m) or _completion_ticks(m)[(1, 1)] > host_done
+    assert abs(start2 - (host_done + O.ticks_until(4.5))) <= 1
+
+
+def test_failsafe_start(gd):
+    """Neither field completes (a natural bloon is held at distance 0): round 2 starts on the fail-safe
+    start + window(1) + 10 + 1 s."""
+    m = new_match(gd)
+    starts = _start_ticks(m, 1, 400)
+    for _ in range(3000):
+        for side in m.state.sides:
+            for i in bloon_ids(side):
+                r = row_of(side, i)
+                if bool(side.bloons.natural[r]):
+                    side.bloons.distance[r] = 0.0
+        cur = m.state.round.current
+        m.step()
+        if m.state.round.current != cur:
+            starts[m.state.round.current] = m.tick
+            break
+    window = gd.rounds[1].spawn_window(gd.rules)
+    expected = starts[1] + O.ticks_until(window + 10 + 1)
+    assert abs(starts[2] - expected) <= 1, (starts, expected)
+
+
+def test_sent_bloons_never_hold_a_round_open(gd):
+    from bloonsim.engine.spawning import enqueue_sent_wave
+
+    from ._support import step_ctx
+
+    m = new_match(gd)
+    _start_ticks(m, 1, 400)
+    run(m, 600)
+    side = m.state.sides[0]
+    assert enqueue_sent_wave(side, gd, step_ctx(m, 0), "MOABSpaced1", camo=False, regrow=False, sender=1)
+    last_leak = None
+    for _ in range(2000):
+        lives = m.state.players[0].lives
+        m.step()
+        if m.state.players[0].lives < lives:
+            last_leak = m.tick
+        if (0, 1) in _completion_ticks(m):
+            break
+    assert _completion_ticks(m)[(0, 1)] == last_leak
+    assert any(bool(side.bloons.sent[row_of(side, i)]) for i in bloon_ids(side))  # the MOAB is still on track
+
+
+def test_idle_lives_after_round_1(gd):
+    m = new_match(gd)
+    _start_ticks(m, 2, 4000)
+    assert [p.lives for p in m.state.players] == [130, 130]
+
+
+@pytest.mark.slow
+def test_idle_vs_idle_both_dead_in_round_4(gd):
+    """Cumulative RBE 105 through r3 (45 lives left), 190 through r4 -> both players die in round 4."""
+    m = new_match(gd)
+    starts = _start_ticks(m, 4, 20000)
+    assert 4 in starts
+    run(m, 20000)
+    assert m.result is not None
+    assert (m.result.reason, m.result.round, m.result.winner) == ("both_dead", 4, None)
+
+
+def test_idle_lives_after_round_3(gd):
+    m = new_match(gd)
+    starts = _start_ticks(m, 4, 20000)
+    assert 4 in starts
+    assert [p.lives for p in m.state.players] == [45, 45]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Freeplay (rounds.md §6; ES §7.2)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("r,n", [(44, 3), (53, 5), (73, 9)])
+def test_freeplay_group_count(r, n):
+    from bloonsim.engine.freeplay import group_count
+
+    assert group_count(r) == n
+
+
+@pytest.mark.parametrize("x", range(1, 31))
+def test_freeplay_type_weights(x):
+    from bloonsim.engine.freeplay import type_weights
+
+    w = dict(type_weights(x))
+    ref = O.freeplay_weights(x)
+    assert [w[k] for k in ("Rainbow", "Ceramic", "MOAB", "BFB")] == [ref[k] for k in ("Rainbow", "Ceramic", "MOAB",
+                                                                                       "BFB")]
+    assert 100 - sum(w[k] for k in ("Rainbow", "Ceramic", "MOAB", "BFB")) == ref["ZOMG"]
+
+
+def test_freeplay_type_weights_x1():
+    from bloonsim.engine.freeplay import type_weights
+
+    assert tuple(type_weights(1)) == (("Rainbow", 22), ("Ceramic", 23), ("MOAB", 24), ("BFB", 24))
+
+
+@pytest.mark.parametrize("r", [44, 45, 50, 53, 60, 73])
+@pytest.mark.parametrize("seed", [1, 7, 12345, 2**31 - 2])
+def test_freeplay_round_matches_reference_generator(gd, r, seed):
+    from bloonsim.engine.freeplay import construct_freeplay_round
+
+    rnd = construct_freeplay_round(r, MinStdRand.seeded(seed), gd.rules)
+    ref = O.freeplay_round(r, MinStdRand.seeded(seed).state)
+    assert rnd.generated and rnd.index == r
+    assert [(w.bloon, w.count) for w in rnd.waves] == [(k, c) for k, c, _ in ref]
+    raw_start = 0.0
+    for w, (_k, c, interval) in zip(rnd.waves, ref):
+        assert w.start_raw == pytest.approx(raw_start, abs=1e-4)
+        raw_start += c * interval
+        assert not w.is_camo and not w.is_regen
+
+
+def test_freeplay_rainbow_count_r44(gd):
+    from bloonsim.engine.freeplay import construct_freeplay_round
+
+    seen = {}
+    for seed in range(1, 400):
+        for w in construct_freeplay_round(44, MinStdRand.seeded(seed), gd.rules).waves:
+            seen.setdefault(w.bloon, set()).add(w.count)
+    assert seen["Rainbow"] == {44}
+    assert seen["Ceramic"] == {23}
+    assert seen["MOAB"] <= {3, 4, 5, 6} and seen["BFB"] <= {1, 2} and seen.get("ZOMG", {1}) == {1}
+
+
+def test_freeplay_same_seed_same_round(gd):
+    from bloonsim.engine.freeplay import construct_freeplay_round
+
+    a = construct_freeplay_round(50, MinStdRand.seeded(99), gd.rules)
+    b = construct_freeplay_round(50, MinStdRand.seeded(99), gd.rules)
+    assert a == b
+
+
+def test_freeplay_same_round_on_both_fields(gd):
+    """Both clients seed both round factories with the host's seed (ES §7.2): r44 is identical on both fields."""
+    m = scenario_match(gd, round=43, natural_waves="from_round")
+    starts = _start_ticks(m, 44, 6000)
+    assert 44 in starts
+    w0 = [(w.bloon, w.remaining_count) for w in m.state.sides[0].spawner.natural_waves]
+    w1 = [(w.bloon, w.remaining_count) for w in m.state.sides[1].spawner.natural_waves]
+    assert w0 == w1 and len(w0) == 3
