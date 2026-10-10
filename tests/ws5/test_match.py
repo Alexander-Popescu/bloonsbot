@@ -56,14 +56,14 @@ def test_from_state_checks_fingerprint(fgd):
 
 # ---- stepping ----
 
-def test_real_phase_table_tolerates_unimplemented(fgd):
-    """Before WS2/WS3/WS4 merge, the default phase table still runs: missing phases are reported once."""
-    m = Match.new(cfg(), fgd)
+@pytest.mark.needs_game_data
+def test_real_phase_table_tolerates_unimplemented(gd):
+    """The default phase table runs on the real data; anything still missing is reported once per name."""
+    m = Match.new(cfg(), gd)
     m.step(400)
     assert m.tick == 400 and m.state.players[0].cash == 900.0
     what = [e.data["what"] for e in m.state.events.events if e.kind is EventKind.UNIMPLEMENTED]
     assert len(what) == len(set(what))  # once per name
-    assert all(w.startswith("phase:") for w in what)
 
 
 def test_strict_mode_raises_on_unimplemented(fgd):

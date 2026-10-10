@@ -122,9 +122,12 @@ def test_round_phase_and_timers(new_match):
     assert o.time == m.state.players[0].game_time and o.tick == m.tick
 
 
-def test_boards_with_bloons_and_collectables(new_match):
+def test_boards_with_bloons_and_collectables(new_match, monkeypatch):
     from types import SimpleNamespace
 
+    from bloonsim.match import observation
+
+    monkeypatch.setattr(observation, "_route_lengths", lambda ms, gd, side_idx: {})  # the fake data has no maps
     m = new_match()
     b = m.state.sides[1].bloons
     b.n = 2
