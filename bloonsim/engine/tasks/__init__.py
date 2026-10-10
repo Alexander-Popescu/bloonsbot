@@ -119,8 +119,9 @@ def run_tasks(tasks: Iterable["TaskSpec"], tctx: TaskContext) -> None:
 
 
 def add_live_task(side: "SideState", ctx: "StepContext", task: Any) -> None:
-    """Insert a live task: pending during the TASKS pass (it runs next tick), else directly (ES §2.1-2.2)."""
-    if ctx.scratch.get(("in_tasks", side.index)):
+    """Insert a live task: pending during the TASKS pass (it runs next tick), else directly (ES §2.1-2.2).
+    The pass sets ``ctx.scratch[("in_tasks", slot)]`` and, for WS4's helper, ``ctx.scratch["in_tasks_pass"]``."""
+    if ctx.scratch.get(("in_tasks", side.index)) or ctx.scratch.get("in_tasks_pass"):
         side.pending_tasks.append(task)
     else:
         side.tasks[task.id] = task
@@ -134,6 +135,7 @@ def process_live_tasks(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> 
     assert ctx.slot is not None
     side = ms.sides[ctx.slot]
     ctx.scratch[("in_tasks", side.index)] = True
+    ctx.scratch["in_tasks_pass"] = True
     try:
         for task in list(side.tasks.values()):
             if not task.alive:
@@ -148,6 +150,7 @@ def process_live_tasks(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> 
                 ctx.report_unimplemented(f"live:{task.kind}")
     finally:
         ctx.scratch[("in_tasks", side.index)] = False
+        ctx.scratch["in_tasks_pass"] = False
     if side.pending_tasks:
         for task in side.pending_tasks:
             side.tasks[task.id] = task
@@ -265,12 +268,29 @@ class _SnapshotHolder:
         self.flags: dict[str, Any] = {}
 
 
+def take_snapshot(tower: Any) -> tuple[Any, ...]:
+    """``CWeapon::Fire``'s copy of the tower's modifier stack (WS4 ``modifiers.snapshot`` when available)."""
+    if tower is None or not tower.modifiers:
+        return ()
+    from bloonsim.engine import modifiers
+
+    fn = getattr(modifiers, "snapshot", None)
+    if fn is not None:
+        return fn(tower)
+    import copy
+
+    return tuple(copy.deepcopy(m) for m in tower.modifiers)
+
+
 def snap_value(snapshot: tuple[Any, ...], stat: str, base: float) -> float:
     """``Mod.<stat>(base)`` evaluated on a fire-time modifier snapshot (identity for an empty snapshot)."""
     if not snapshot:
         return base
     from bloonsim.engine import modifiers
 
+    fn = getattr(modifiers, "value_from_snapshot", None)
+    if fn is not None:
+        return fn(snapshot, stat, base)
     return modifiers.effective_value(_SnapshotHolder(snapshot), stat, base)  # type: ignore[arg-type]
 
 
@@ -279,6 +299,9 @@ def snap_flag(snapshot: tuple[Any, ...], flag: str, base: bool) -> bool:
         return base
     from bloonsim.engine import modifiers
 
+    fn = getattr(modifiers, "flag_from_snapshot", None)
+    if fn is not None:
+        return fn(snapshot, flag, base)
     return modifiers.has_flag(_SnapshotHolder(snapshot), flag, base)  # type: ignore[arg-type]
 
 

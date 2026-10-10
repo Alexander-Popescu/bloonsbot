@@ -13,10 +13,10 @@
 * Immunity masks come from ``BloonDef.damage_immunity`` mapped with ``constants.DAMAGE_TYPE_FLAGS``.
 
 WS3 notes:
-* The frozen check reads the Ice status bit (0x1) in ``BloonTable.statuses``; other freeze-like statuses
-  (Permafrost, AbsoluteZero) only count if WS4 stores them under the Ice bit.
-* The DamageMultiplier status is applied when WS4 stores ``params["Multiplier"]``/``params["Additive"]`` on
-  its StatusInstance (proposed contract); otherwise it is reported as UNIMPLEMENTED and ignored.
+* Status-granted immunity, the frozen test and the DamageMultiplier pair come from WS4's
+  ``status.extra_immunity`` / ``status.is_frozen`` / ``status.damage_multiplier`` (fallbacks: the Ice bit; the
+  multiplier is then reported UNIMPLEMENTED).
+* Every applied hit records ``BloonTable.last_damage_type[id]`` (WS2's MultiLayerDamage overflow type).
 * Pops are counted per tower in ``side.stats["damage_by_tower"]`` (layers of damage dealt) and
   ``side.stats["pops_by_tower"]`` (bloons marked popped), for analyzers.
 """
@@ -55,17 +55,27 @@ def damage_flag(damage_type: str | None) -> int:
 
 
 def is_frozen(side: "SideState", row: int) -> bool:
-    sts = side.bloons.statuses.get(int(side.bloons.id[row]))
+    from bloonsim.engine import status
+
+    bid = int(side.bloons.id[row])
+    fn = getattr(status, "is_frozen", None)
+    if fn is not None:
+        return bool(fn(side, bid))
+    sts = side.bloons.statuses.get(bid)
     return bool(sts) and _ICE_BIT in sts
 
 
 def immunity_mask(side: "SideState", gd: "GameData", row: int) -> int:
-    """Type immunity mask plus status-granted bits (Freeze -> Piercing)."""
+    """Type immunity mask plus status-granted bits (Freeze -> Piercing; WS4 ``status.extra_immunity``)."""
+    from bloonsim.engine import status
     from bloonsim.engine.targeting import bloon_static
 
     st = bloon_static(gd)
     m = int(st.immunity[int(side.bloons.type_idx[row])])
-    if is_frozen(side, row):
+    fn = getattr(status, "extra_immunity", None)
+    if fn is not None:
+        m |= int(fn(side, int(side.bloons.id[row])))
+    elif is_frozen(side, row):
         m |= _PIERCING
     return m
 
@@ -102,17 +112,24 @@ def apply_damage(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
     bounce = not task_can_damage_bloon(side, gd, row, damage_type)
     if flag != C.DAMAGE_TYPELESS and (flag & mask) and not can_pop_all:
         return HitResult(damaged=False, marked_popped=False, bounce=bounce)
+    from bloonsim.engine import status
+
     d = float(amount)
-    sts = b.statuses.get(int(b.id[row]))
-    if sts and _DMG_MULT_BIT in sts:
-        inst = sts[_DMG_MULT_BIT]
-        params = getattr(inst, "params", {}) or {}
-        if "Multiplier" in params:
-            d = f32(f32(d * float(params["Multiplier"])) + float(params.get("Additive", 0.0)))
-        else:
-            ctx.report_unimplemented("DamageMultiplier status params")
+    bid = int(b.id[row])
+    dm = getattr(status, "damage_multiplier", None)
+    if dm is not None:
+        ma = dm(side, bid)
+        if ma is not None:
+            d = f32(f32(d * float(ma[0])) + float(ma[1]))
+    else:
+        sts = b.statuses.get(bid)
+        if sts and _DMG_MULT_BIT in sts:
+            ctx.report_unimplemented("DamageMultiplier status")
     was_popped = bool(b.popped[row])
     new_health = f32(float(b.health[row]) - d)
+    ldt = getattr(b, "last_damage_type", None)
+    if ldt is not None:
+        ldt[bid] = damage_type or ""  # WS2 reuses it for MultiLayerDamage overflow into children
     bloons_mod.mark_damage(side, row, new_health)
     marked = new_health <= 0.0
     _stat_add(side, "damage_by_tower", source_tower, d)

@@ -200,6 +200,14 @@ DEFAULT_MODE: Final[str] = "Assault"
 DEFAULT_RULESET: Final[str] = "FreePowerups_BoostsOnly"
 
 # --------------------------------------------------------------------------------------------------
+# Targeting (ES §4.2)  # [WS3]
+# --------------------------------------------------------------------------------------------------
+
+#: CONFIRMED (ES §4.2, CAircraft::FindTargetFromParentMode @0x10029de16): aircraft target with the parent tower's
+#: mode through the global getters with this range.  # [WS3]
+AIRCRAFT_GLOBAL_RANGE: Final[float] = 1000.0  # [WS3]
+
+# --------------------------------------------------------------------------------------------------
 # Registry of PROVISIONAL constants (ES UNKNOWN list / dynamic confirmation plan). It may only shrink.
 # --------------------------------------------------------------------------------------------------
 PROVISIONAL: Final[tuple[str, ...]] = (

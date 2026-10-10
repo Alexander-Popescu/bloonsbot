@@ -39,11 +39,14 @@ WS3 implementation notes:
   data ``CooldownTime`` is kept but the weapon still enters cooldown (INFERRED).
 * Ammo: ``TotalAmmo``/``RemainingAmmo`` -> ``WeaponState.ammo``; each shot uses one; ``ReloadOnRoundStart``
   refills at round start. ``RestoreAmmo`` is WS4's.
+* Aircraft (``kind == "aircraft"``, processed by WS4's AIRCRAFT phase through :func:`process_weapon`) target with
+  the parent tower's mode through the global getters, range ``constants.AIRCRAFT_GLOBAL_RANGE`` (ES §4.2), from
+  the aircraft's own position; a weapon ``SelfTargetMode`` still wins (INFERRED).
+* The modifier snapshot is WS4's ``modifiers.snapshot(tower)`` (``engine.tasks.take_snapshot``).
 """
 
 from __future__ import annotations
 
-import copy
 from typing import TYPE_CHECKING, Any
 
 from bloonsim.engine import modifiers
@@ -130,13 +133,25 @@ def find_weapon_target(side: "SideState", gd: "GameData", ctx: "StepContext", to
     from bloonsim.engine.towers import tower_field
 
     mode = weapon_mode(tower, spec)
+    if tower.kind == "aircraft":
+        # CAircraft::FindTargetFromParentMode: the parent's mode through the global getters (ES §4.2)
+        from bloonsim.constants import AIRCRAFT_GLOBAL_RANGE
+
+        parent = side.towers.get(tower.parent_id) if tower.parent_id is not None else None
+        if "SelfTargetMode" not in spec.params and parent is not None and parent.targeting:
+            mode = parent.targeting
+        if global_range is None:
+            global_range = AIRCRAFT_GLOBAL_RANGE
     if mode in T.NO_TARGET_MODES:
         return None
     camo = weapon_camo(gd, tower, spec)
     ug = _underground_ok(ctx, spec)
     flt = spec.params.get("TargetingFilter")
-    if mode in T.GLOBAL_MODES:
+    if mode in T.GLOBAL_MODES and global_range is None:
         r = math.inf
+    elif mode in T.GLOBAL_MODES:
+        r = global_range
+        mode = "First"  # the global getters of Any/Manual* are First (ES §4.2)
     else:
         r = weapon_range(tower, spec) if global_range is None else global_range
     rows = T.rows_in_range(side, gd, ctx, tower.x, tower.y, r, camo_ok=camo, underground_ok=ug)
@@ -282,7 +297,9 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
     origin = (tower.x, tower.y)
     if tower.aim_point is not None and tower_field(gd, tower, "TargetIsWeaponOrigin", False):
         origin = (float(tower.aim_point[0]), float(tower.aim_point[1]))
-    snapshot = tuple(copy.deepcopy(m) for m in tower.modifiers) if tower.modifiers else ()
+    from bloonsim.engine.tasks import take_snapshot
+
+    snapshot = take_snapshot(tower)
     tctx = TaskContext(side=side, gd=gd, ctx=ctx, owner_player=tower.owner, tower=tower, weapon_slot=ws.slot,
                        origin=origin, target_bloon=ws.target if row is not None else None,
                        target_point=target_point, hit_row=row, modifier_snapshot=snapshot,
@@ -341,7 +358,13 @@ def reset_for_round(side: "SideState", ws: "WeaponState", spec: "WeaponSpec") ->
         ws.shots_this_round = 0
         mx = int(p.get("MaxShots", 1) or 1)
         if p.get("SpreadCooldownOverRound", True):
-            ws.cooldown_override = f32(f32(side.round.spawn_window) / f32(mx))
+            from bloonsim.engine import collectables
+
+            spread = getattr(collectables, "spread_cooldown", None)
+            if spread is not None:
+                ws.cooldown_override = spread(side.round.spawn_window, mx)
+            else:
+                ws.cooldown_override = f32(f32(side.round.spawn_window) / f32(mx))
         enter_cooldown(ws)
 
 

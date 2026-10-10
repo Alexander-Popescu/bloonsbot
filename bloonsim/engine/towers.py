@@ -227,11 +227,13 @@ def _clock_seed(side: "SideState", ctx: "StepContext") -> int:
 
 
 def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: str, x: float, y: float,
-                 *, owner: int, price_paid: float, kind: str = "tower", parent_id: int | None = None) -> TowerState:
+                 *, owner: int, price_paid: float, kind: str = "tower", parent_id: int | None = None,
+                 upgrade_seq: tuple[int, ...] = ()) -> TowerState:
     """Insert a tower (the caller validates and pays). Seeds ``rng_state`` per ``UnknownsConfig.new_tower_seed``,
-    fires ``PlacementFiringSequence``. Events (TOWER_PLACED) are emitted by the match layer, not here."""
+    fires ``PlacementFiringSequence``. Events (TOWER_PLACED) are emitted by the match layer, not here.
+    ``upgrade_seq``: start from this purchase sequence (Engineer sentries with ``UseParentTowerUpgradeLevel``)."""
     t = TowerState(id=ctx.new_id(), type_name=type_name, x=f32(x), y=f32(y), owner=owner, placed_tick=ctx.tick,
-                   total_spent=float(price_paid), kind=kind, parent_id=parent_id)
+                   total_spent=float(price_paid), kind=kind, parent_id=parent_id, upgrade_seq=tuple(upgrade_seq))
     parent = side.towers.get(parent_id) if parent_id is not None else None
     if parent is not None:
         parent.children.append(t.id)
