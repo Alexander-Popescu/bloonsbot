@@ -1,0 +1,1 @@
+Red "tier 4" sentry (lifetime 37.5 s in the spawner task). The spawner task that creates it is **disabled** in `SpawnTurret.weapon` (`DisabledTasks [1]`) and no upgrade re-enables it. Possibly unused in 6.24 (UNKNOWN). Sprockets: cooldown −0.27.

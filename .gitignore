@@ -1,0 +1,15 @@
+# Decrypted game files (Ninja Kiwi assets) — local only, regenerate with tools/extract_jet.py
+game_data/
+assets_local/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+
+# Local Claude settings
+.claude/settings.local.json
+
+# OS
+.DS_Store

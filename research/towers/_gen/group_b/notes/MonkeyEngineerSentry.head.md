@@ -1,0 +1,1 @@
+Spawned by the Engineer's `SpawnTurret` (`CreateTower`, lifetime 25 s, `UseParentTowerUpgradeLevel`). It reuses the parent's upgrade names; only **Sprockets** changes it (cooldown −0.33). Cost 0; cannot be bought directly.
