@@ -166,14 +166,36 @@ def test_sent_bloons_never_hold_a_round_open(harness):
     ctx = h.ctx()
     assert spawning.enqueue_sent_wave(h.ms.sides[0], h.gd, ctx, "ZOMGGroup1", camo=False, regrow=False, sender=1)
     h.tasks.append(_kill_naturals({0, 1}))
-    h.run_until(lambda hh: hh.ms.round.current == 2)
     side = h.ms.sides[0]
-    assert completed_tick(h, 1, 0)
+    h.run_until(lambda hh: any(e.player == 0 for e in hh.events(EventKind.ROUND_COMPLETED)))
     b = side.bloons
-    assert any(b.alive[i] and b.sent[i] for i in range(b.n)) or side.stats.get("leaks", 0) > 0
+    sent_alive = [i for i in range(b.n) if b.alive[i] and b.sent[i]]
+    assert sent_alive and side.stats.get("leaks", 0) == 0  # the ZOMG is still on the track
+    assert side.round.natural_alive == 0 and not side.round.active
 
 
-@pytest.mark.slow
+def test_determinism_and_plain_state(harness):
+    import pickle
+
+    a, b = harness("shapes", seed=3), harness("shapes", seed=3)
+    a.step(2500)
+    b.step(1200)
+    c = pickle.loads(pickle.dumps(b.ms))
+    b.step(1300)
+    from .harness import Harness
+
+    hc = Harness(gd=b.gd, ms=c)
+    hc.step(1300)
+    for x in (b.ms, c):
+        for s in (0, 1):
+            ta, tx = a.ms.sides[s].bloons, x.sides[s].bloons
+            assert ta.n == tx.n and ta.n > 0
+            for col in ("id", "type_idx", "distance", "x", "y", "health", "route"):
+                assert (getattr(ta, col)[: ta.n] == getattr(tx, col)[: tx.n]).all(), col
+        assert [p.lives for p in a.ms.players] == [p.lives for p in x.players]
+        assert a.ms.round.current == x.round.current
+
+
 def test_idle_vs_idle_both_dead_in_round_4(harness):
     """Cumulative natural RBE 105 through round 3 and 190 through round 4: both players reach 0 lives in round 4."""
     h = harness("park")

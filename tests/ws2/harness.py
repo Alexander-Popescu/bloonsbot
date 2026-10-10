@@ -70,6 +70,14 @@ class Harness:
         return StepContext(ms=self.ms, gd=self.gd, tick=self.ms.tick, slot=slot)
 
     def step(self, n: int = 1) -> None:
+        prev = network.post
+        network.post = self.post  # this harness's message queue (several harnesses may coexist in one test)
+        try:
+            self._step(n)
+        finally:
+            network.post = prev
+
+    def _step(self, n: int) -> None:
         gd, ms = self.gd, self.ms
         for _ in range(n):
             ctx = StepContext(ms=ms, gd=gd, tick=ms.tick)
