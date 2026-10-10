@@ -223,7 +223,10 @@ class UnknownsConfig:
     #: every purchase (fits every wiki-checked number). The data is authored for carry-over
     #: (RingOfFire.weapon cooldown 1.3242857 = 0.2022857 + the path-1 cuts; Triple Darts centre pierce; bank 2/3 =
     #: 63): docs/simulator/upgrade_diff_report.md. Needs an lldb check (proposed ES dynamic check #29 extension).
-    upgrade_swap_replay: str = "none"  # [WS1]
+    #: DEFAULT CHOSEN 2026-10-10 (user: "whatever is most likely the observed in-game behaviour"):
+    #: "rebuild_file_order" is the only reading that reproduces every wiki-measured number; revisit after the
+    #: ES dynamic check #29 extension.
+    upgrade_swap_replay: str = "rebuild_file_order"  # [WS1]
 
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:

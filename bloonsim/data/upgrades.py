@@ -87,7 +87,7 @@ class ResolutionPolicy:
     adjust_non_numeric: str = "merge"  # [WS1] UnknownsConfig.adjust_non_numeric: "merge" | "ignore"
     rmuc_counters: str = "after"  # [WS1] UnknownsConfig.rmuc_counters: "after" | "before"
     #: [WS1] UnknownsConfig.upgrade_swap_replay: "none" | "replay" | "rebuild" | "rebuild_file_order"
-    swap_replay: str = "none"
+    swap_replay: str = "rebuild_file_order"  # matches UnknownsConfig.upgrade_swap_replay default
 
     def __post_init__(self) -> None:
         for name, allowed in _POLICY_VALUES.items():
@@ -100,7 +100,7 @@ class ResolutionPolicy:
                    adjust_absent=getattr(u, "adjust_absent_field", "insert"),
                    adjust_non_numeric=getattr(u, "adjust_non_numeric", "merge"),
                    rmuc_counters=getattr(u, "rmuc_counters", "after"),
-                   swap_replay=getattr(u, "upgrade_swap_replay", "none"))
+                   swap_replay=getattr(u, "upgrade_swap_replay", "rebuild_file_order"))
 
 
 #: Policy that reproduces the group-A research generator (research/towers/_gen/gen_towers.py).

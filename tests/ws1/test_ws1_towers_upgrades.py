@@ -114,8 +114,9 @@ def test_incremental_banana_farm(gd):
 def test_bank_order_dependence_under_incremental_model(gd):
     """The documented diff-report case (docs/simulator/upgrade_diff_report.md §1.1): no conditional re-apply in
     the data, so More Bananas / Plantation bought before Monkey Bank find no slot 1."""
-    first = gd.resolved("BananaFarm", (0, 0, 1, 1, 1))
-    last = gd.resolved("BananaFarm", (1, 1, 1, 0, 0))
+    incremental = ResolutionPolicy(swap_replay="none")  # the pure-incremental reading, no longer the default
+    first = gd.resolved("BananaFarm", (0, 0, 1, 1, 1), incremental)
+    last = gd.resolved("BananaFarm", (1, 1, 1, 0, 0), incremental)
     assert first.slot_files == ("", "MonkeyBank.weapon", "MonkeyBankIncome.weapon") == last.slot_files
     assert first.weapons[0] is None
     assert first.weapons[1].params["MaxShots"] == 45
@@ -124,20 +125,19 @@ def test_bank_order_dependence_under_incremental_model(gd):
     assert any("slot 1 is empty" in m for m in first.noop_ops)
 
 
-@pytest.mark.pending
-@pytest.mark.xfail(strict=True, reason="UnknownsConfig.upgrade_swap_replay (default 'none'); ES dynamic check #29")
+# Default upgrade_swap_replay = "rebuild_file_order" (chosen to match observed in-game numbers); these wiki values
+# pin that choice. Still to be confirmed by ES dynamic check #29.
+@pytest.mark.conformance
 def test_bank_2_3_is_63_in_every_order(gd):
     assert gd.resolved("BananaFarm", (0, 0, 1, 1, 1)).weapons[1].params["MaxShots"] == 63
 
 
-@pytest.mark.pending
-@pytest.mark.xfail(strict=True, reason="UnknownsConfig.upgrade_swap_replay (default 'none'); ES dynamic check #29")
+@pytest.mark.conformance
 def test_ring_of_fire_cooldown_wiki(gd):
     assert gd.resolved("TackTower", (0, 0, 0, 0)).weapons[0].params["CooldownTime"] == pytest.approx(0.2023, abs=1e-3)
 
 
-@pytest.mark.pending
-@pytest.mark.xfail(strict=True, reason="UnknownsConfig.upgrade_swap_replay (default 'none'); ES dynamic check #29")
+@pytest.mark.conformance
 def test_triple_darts_centre_pierce_wiki(gd):
     assert _task(gd.resolved("DartMonkey", (1, 1, 1)).weapons[0], 0).params["NumPersists"] == 5
 

@@ -300,8 +300,12 @@ EVIDENCE: tuple[tuple[str, str, tuple[int, ...], str, float, str], ...] = (
 )
 SWAP_READINGS: tuple[str, ...] = ("none", "replay", "rebuild", "rebuild_file_order")
 
+#: The report studies the pure-incremental reading ("none") against the rebuild model. Since 2026-10-10 the simulator
+#: default is "rebuild_file_order" (matches observed in-game numbers), so the report pins "none" explicitly.
+INCREMENTAL_POLICY = ResolutionPolicy(swap_replay="none")
 
-def evidence_rows(gd: Any, policy: ResolutionPolicy = ResolutionPolicy()) -> list[tuple[str, list[Any], float, str]]:
+
+def evidence_rows(gd: Any, policy: ResolutionPolicy = INCREMENTAL_POLICY) -> list[tuple[str, list[Any], float, str]]:
     out = []
     for label, tower, seq, path, expected, source in EVIDENCE:
         vals = []
@@ -323,7 +327,7 @@ def _sequences_by_combo(gd: Any, tower: str) -> dict[tuple[int, int], list[tuple
     return out
 
 
-def build_report(gd: Any, policy: ResolutionPolicy = ResolutionPolicy(), with_research: bool = True) -> tuple[str, DiffSummary]:
+def build_report(gd: Any, policy: ResolutionPolicy = INCREMENTAL_POLICY, with_research: bool = True) -> tuple[str, DiffSummary]:
     lines: list[str] = []
     W = lines.append
     summ = DiffSummary()
