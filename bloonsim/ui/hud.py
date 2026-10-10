@@ -20,7 +20,9 @@ from bloonsim.match.actions import (ActivatePower, PlaceTower, SellTower, SendBl
 from bloonsim.ui.render import BLOON_COLOURS, Layout, draw_text, scaled
 
 if TYPE_CHECKING:
-    from bloonsim.match.actions import Action
+    from typing import Sequence
+
+    from bloonsim.match.actions import Action, ActionResult
     from bloonsim.match.observation import Observation, SendOption, TowerView
     from bloonsim.ui.assets import AssetStore
     from bloonsim.ui.catalog import UiCatalog
@@ -116,13 +118,18 @@ class Hud:
     # ------------------------------------------------------------------------------------------
     # Observation bookkeeping
     # ------------------------------------------------------------------------------------------
-    def observe(self, obs: "Observation", ui: UiState) -> None:
-        """Fold a new observation into UI state once: upgrade purchase order, rejections, stale selection."""
-        if obs.tick == ui.last_obs_tick:
-            return
+    def observe(self, obs: "Observation", ui: UiState, results: "Sequence[ActionResult] | None" = None) -> None:
+        """Fold a new observation into UI state once: upgrade purchase order, rejections, stale selection.
+
+        ``results``: every own ActionResult since the last call (``HumanPlayer.take_results``; several ticks run per
+        frame, each with its own Observation). Default: the results carried by ``obs``."""
+        if results is None:
+            if obs.tick == ui.last_obs_tick:
+                return
+            results = obs.action_results
         ui.last_obs_tick = obs.tick
         self.income_period = max(self.income_period, float(obs.next_income_in or 0.0))
-        for r in obs.action_results:
+        for r in results:
             a = r.action
             if r.accepted:
                 if isinstance(a, PlaceTower) and "tower_id" in (r.info or {}):

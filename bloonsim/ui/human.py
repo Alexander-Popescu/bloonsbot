@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Sequence
 from bloonsim.match.actions import CollectAt
 
 if TYPE_CHECKING:
-    from bloonsim.match.actions import Action
+    from bloonsim.match.actions import Action, ActionResult
     from bloonsim.match.observation import Observation
     from bloonsim.players.base import MatchInfo
 
@@ -30,6 +30,8 @@ class HumanPlayer:
         self.info: "MatchInfo | None" = None
         self.last_obs: "Observation | None" = None
         self._collect_sent: dict[int, tuple[float, float]] = {}  # pickup id -> pointer pos of the last CollectAt
+        #: action results of every observation since the UI last took them (several ticks run per frame)
+        self.unseen_results: list["ActionResult"] = []
 
     def push(self, action: "Action") -> None:
         self.queue.append(action)
@@ -38,11 +40,18 @@ class HumanPlayer:
         self.info = info
         self.queue.clear()
         self._collect_sent.clear()
+        self.unseen_results.clear()
 
     def act(self, obs: "Observation") -> Sequence["Action"]:
         self.last_obs = obs
+        if obs is not None:
+            self.unseen_results.extend(obs.action_results)
         out = tuple(self.queue)
         self.queue.clear()
+        return out
+
+    def take_results(self) -> list["ActionResult"]:
+        out, self.unseen_results = self.unseen_results, []
         return out
 
     def hover(self, hover: tuple[str, float, float] | None, obs: "Observation | None") -> CollectAt | None:

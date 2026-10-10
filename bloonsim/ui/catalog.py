@@ -430,7 +430,11 @@ class UiCatalog:
 
 
 def make_catalog(gd: "GameData | None" = None, json_root: Path | None = None) -> UiCatalog:
-    if json_root is None and gd is None:
+    """``gd.root`` when it is a real data directory, else the located ``game_data/Assets/JSON`` (a hand-built
+    GameData, as in tests, has no files behind it)."""
+    if json_root is None and gd is not None and (Path(gd.root) / "TowerDefinitions").is_dir():
+        json_root = Path(gd.root)
+    if json_root is None:
         from bloonsim.data.locate import try_find_game_data_root
 
         json_root = try_find_game_data_root()
