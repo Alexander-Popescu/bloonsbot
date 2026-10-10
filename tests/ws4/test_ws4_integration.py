@@ -57,7 +57,8 @@ def test_rhs_25_reds_20_pop_5_pass(gd):
     _spawn(m, gd, "Red", 25)
     for _ in range(3000):
         _need(lambda: m.step())
-        if m.state.sides[0].bloons.n == 0:
+        b = m.state.sides[0].bloons
+        if not b.sent[:b.n].any():  # natural rounds keep spawning; stop once the sent Reds are gone
             break
     assert not pile.alive and pile.pierce_left <= 0
     assert lives - m.state.players[0].lives == 5
