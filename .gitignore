@@ -1,6 +1,7 @@
 # Decrypted game files (Ninja Kiwi assets) — local only, regenerate with tools/extract_jet.py
 game_data/
 assets_local/
+ws6_screenshots/
 
 # Python
 __pycache__/
