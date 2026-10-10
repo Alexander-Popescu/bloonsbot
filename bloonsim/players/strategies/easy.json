@@ -1,0 +1,81 @@
+{
+  "_doc": [
+    "Beginner opponent for the user's first games: Dart Monkey - Tack Shooter - Banana Farm.",
+    "It thinks only twice a second, ecos slowly with cheap sends and stops at income 450 or round 18, builds two farms,",
+    "never sends an all-out push (one spaced ceramic on round 15, one spaced MOAB on round 22, no Bloon Boost),",
+    "and uses Tower Boost / Red Hot Spikes only after it has leaked. Defence follows the rush calendar loosely:",
+    "camo darts (2/x) by round 12, Ring of Fire (lead) by round 20, Juggernaut darts for the late game.",
+    "All rounds are HUD rounds (Observation.round). Numbers are untrained priors."
+  ],
+  "name": "easy",
+  "description": "Dart-Tack-Farm beginner AI: slow eco, two farms, small rushes, reactive boosts.",
+  "towers": ["DartMonkey", "TackTower", "BananaFarm"],
+  "think_every_ticks": 30,
+  "queue_limit": 3,
+  "eco_reserve": 150,
+  "eco": {
+    "start_round": 3,
+    "stop_round": 18,
+    "choice": "list",
+    "prefer": ["RedGroup1", "BlueSpaced1", "BlueGroup1", "PinkSpaced1", "GreenGroup1"],
+    "max_income": 450,
+    "max_sends_per_decision": 1
+  },
+  "build": [
+    {"kind": "place", "tower": "DartMonkey", "ref": "dart1", "spot": "coverage", "min_round": 0, "by_round": 0},
+    {"kind": "place", "tower": "TackTower", "ref": "tack1", "spot": "coverage", "min_round": 0, "by_round": 1},
+    {"kind": "upgrade", "ref": "dart1", "path": 1, "min_round": 2, "by_round": 3},
+    {"kind": "upgrade", "ref": "tack1", "path": 0, "min_round": 3, "by_round": 4},
+    {"kind": "place", "tower": "DartMonkey", "ref": "dart2", "spot": "coverage", "min_round": 4, "by_round": 5},
+    {"kind": "upgrade", "ref": "dart1", "path": 1, "min_round": 5, "by_round": 6},
+    {"kind": "place", "tower": "BananaFarm", "ref": "farm1", "spot": "farm", "min_round": 6, "by_round": 7},
+    {"kind": "upgrade", "ref": "dart2", "path": 1, "min_round": 7, "by_round": 8},
+    {"kind": "upgrade", "ref": "tack1", "path": 0, "min_round": 8, "by_round": 9},
+    {"kind": "upgrade", "ref": "farm1", "path": 0, "min_round": 9, "by_round": 10},
+    {"kind": "upgrade", "ref": "dart1", "path": 0, "min_round": 9, "by_round": 10},
+    {"kind": "upgrade", "ref": "dart1", "path": 0, "min_round": 10, "by_round": 11},
+    {"kind": "upgrade", "ref": "dart2", "path": 1, "min_round": 11, "by_round": 12},
+    {"kind": "upgrade", "ref": "dart2", "path": 0, "min_round": 11, "by_round": 12},
+    {"kind": "upgrade", "ref": "dart2", "path": 0, "min_round": 12, "by_round": 13},
+    {"kind": "upgrade", "ref": "tack1", "path": 0, "min_round": 13, "by_round": 14},
+    {"kind": "place", "tower": "BananaFarm", "ref": "farm2", "spot": "farm", "min_round": 14, "by_round": 15},
+    {"kind": "upgrade", "ref": "dart1", "path": 1, "min_round": 15, "by_round": 16},
+    {"kind": "upgrade", "ref": "farm1", "path": 0, "min_round": 16, "by_round": 17},
+    {"kind": "place", "tower": "DartMonkey", "ref": "dart3", "spot": "early", "min_round": 16, "by_round": 18},
+    {"kind": "upgrade", "ref": "dart3", "path": 0, "min_round": 16, "by_round": 18},
+    {"kind": "upgrade", "ref": "dart3", "path": 0, "min_round": 17, "by_round": 18},
+    {"kind": "upgrade", "ref": "dart3", "path": 0, "min_round": 17, "by_round": 18},
+    {"kind": "upgrade", "ref": "tack1", "path": 0, "min_round": 18, "by_round": 20},
+    {"kind": "upgrade", "ref": "dart3", "path": 0, "min_round": 20, "by_round": 22},
+    {"kind": "upgrade", "ref": "dart2", "path": 1, "min_round": 21, "by_round": 23},
+    {"kind": "upgrade", "ref": "farm2", "path": 0, "min_round": 22, "by_round": 24},
+    {"kind": "upgrade", "ref": "farm2", "path": 0, "min_round": 23, "by_round": 25},
+    {"kind": "place", "tower": "TackTower", "ref": "tack2", "spot": "late", "min_round": 24, "by_round": 26},
+    {"kind": "upgrade", "ref": "tack2", "path": 0, "min_round": 24, "by_round": 26},
+    {"kind": "upgrade", "ref": "tack2", "path": 0, "min_round": 24, "by_round": 26},
+    {"kind": "upgrade", "ref": "tack2", "path": 0, "min_round": 25, "by_round": 27},
+    {"kind": "upgrade", "ref": "tack2", "path": 0, "min_round": 26, "by_round": 28},
+    {"kind": "place", "tower": "DartMonkey", "ref": "dart4", "spot": "early", "min_round": 27, "by_round": 29},
+    {"kind": "upgrade", "ref": "dart4", "path": 0, "min_round": 27, "by_round": 29},
+    {"kind": "upgrade", "ref": "dart4", "path": 0, "min_round": 27, "by_round": 29},
+    {"kind": "upgrade", "ref": "dart4", "path": 0, "min_round": 28, "by_round": 30},
+    {"kind": "upgrade", "ref": "dart4", "path": 0, "min_round": 29, "by_round": 31},
+    {"kind": "upgrade", "ref": "farm1", "path": 0, "min_round": 31, "by_round": 33}
+  ],
+  "rushes": [
+    {"name": "r15_ceramic", "round": 15, "delay_s": 5.0, "min_cash": 300, "max_wait_s": 20.0, "window_s": 10.0,
+     "sends": [{"bloonset": "CeramicSpaced1", "count": 1}]},
+    {"name": "r22_moab", "round": 22, "delay_s": 5.0, "min_cash": 1500, "max_wait_s": 40.0, "window_s": 15.0,
+     "sends": [{"bloonset": "MOABSpaced1", "count": 1}]}
+  ],
+  "tower_boost": {
+    "danger_fraction": 0.9, "min_rbe": 1000000, "on_leak": true, "leak_memory_s": 1.0,
+    "keep_one_until_round": 25, "emergency_lives": 25, "min_towers": 1
+  },
+  "red_hot_spikes": {
+    "danger_fraction": 0.95, "min_rbe": 1000000, "on_leak": true, "leak_memory_s": 1.0,
+    "keep_one_until_round": 25, "emergency_lives": 25, "path_fraction": 0.9, "insurance_rounds": []
+  },
+  "collect_bananas": true,
+  "bananas": {"settle_px": 3.0, "click_radius": 35.0, "expiry_margin_s": 3.0, "reclick_ticks": 60}
+}

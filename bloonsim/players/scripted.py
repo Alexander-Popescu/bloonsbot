@@ -1,38 +1,167 @@
 """Baseline scripted AI adversary.  [WS7]
 
-A simple, deterministic, data-driven opponent:
-* plays a build order (towers, positions, upgrades) per map. Positions are found with
-  ``engine.placement.can_place`` near the path, or loaded from a playbook file;
-* uses eco sends while it can afford them and keeps a reserve;
-* sends a fixed rush schedule (e.g. the documented round-13 all-out, research/strategy/rushes.md);
-* uses Tower Boost when bloons are close to leaking, Bloon Boost together with its rushes, and Red Hot Spikes
-  near the exit;
-* collects its own bananas with ``CollectAt``.
-Everything comes from its Observation (it is a fair player). Randomness, if any, uses its own seeded
-``rng.Stream``. It is a sparring partner and a regression opponent, not a strong bot.
+A simple, deterministic, data-driven opponent (docs/strategy/02_base_behavior.md, 07_micro_optimizations.md):
+* plays an explicit **build order**: towers, positions and upgrades in purchase order. Each step has an earliest
+  round (``min_round``) and a deadline (``by_round``). From its deadline on, a step is *urgent*: eco stops until
+  the step is bought. Positions come from the map masks through the data layer's placement test
+  (``data.mask.mask_allows`` / ``footprints_overlap``) and are ranked by path coverage (:class:`SpotPlanner`);
+* runs an **eco policy**: eco sends from a start round, picking the best eco per second of queue time (or a fixed
+  preference list), keeping the 5-slot send queue busy without overfilling it;
+* fires a **rush schedule** (e.g. the round-13 all-out, research/strategy/rushes.md §2.7): save from a round, then
+  send a list of bloonsets, optionally with Bloon Boost and after selling towers;
+* uses **Tower Boost** reactively (bloons deep on the track or a leak), **Red Hot Spikes** near the exit as a leak
+  stopper or insurance, keeping the last use of each until a configured round;
+* **collects its own bananas** with ``CollectAt`` once they have settled.
+
+Strategies are JSON files in ``bloonsim/players/strategies/`` (:func:`load_strategy`). The player sees only its
+``MatchInfo`` and ``Observation``s and never a ``MatchState`` (it imports neither ``match.state`` nor
+``match.match``). Static game knowledge (prices, ranges, map geometry) comes from ``GameData`` through
+:class:`GameKnowledge`, exactly what a human player knows from the game's menus. It uses no randomness: equal
+observations give equal actions. It is a sparring partner and a regression opponent, not a strong bot.
+
+All thresholds here (danger fractions, settle distances, spot weights) are AI tuning parameters, not game
+behaviour; game numbers come from ``GameData``.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Sequence
+import json
+import math
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
+
+import numpy as np
+
+from bloonsim.constants import DT, MASK_PATH
+from bloonsim.match.actions import (ActivatePower, CollectAt, PlaceTower, RejectReason, SellTower, SendBloons,
+                                    SetTargeting, UpgradeTower, WithdrawBank)
+from bloonsim.match.events import EventKind
 
 if TYPE_CHECKING:
-    from bloonsim.match.actions import Action
-    from bloonsim.match.observation import Observation
+    from bloonsim.data.gamedata import GameData
+    from bloonsim.match.actions import Action, ActionResult
+    from bloonsim.match.observation import Observation, PowerView, SendOption, TowerView
     from bloonsim.players.base import MatchInfo
 
+STRATEGY_DIR = Path(__file__).with_name("strategies")
+
+# ---- AI heuristics (tuning, not game behaviour) ----
+#: Pending actions without a result after this many ticks are forgotten (results normally arrive next observation).
+PENDING_TIMEOUT_TICKS = 600
+#: After a QUEUE_FULL rejection, no sends for this many ticks.
+QUEUE_FULL_BACKOFF_TICKS = 60
+#: After a rejected power activation, wait this many ticks before retrying that power.
+POWER_RETRY_TICKS = 60
+#: Farm spots: prefer at least this distance (px) from the path, then cluster near farms already placed.
+FARM_PATH_CLEARANCE_PX = 40.0
+FARM_CLUSTER_WEIGHT = 0.05
+#: Route sampling step (px) for coverage scores.
+ROUTE_SAMPLE_STEP_PX = 2.0
+#: Two positions closer than this (px) count as the same spot (blacklists, tower identification).
+SAME_SPOT_PX = 1.0
+#: Round phases that mean "between rounds" (case-insensitive). WS5 defines the strings; see the WS7 report.
+BETWEEN_ROUND_PHASES = ("pre_game", "pregame", "between", "between_rounds", "waiting", "intermission")
+
+
+# =====================================================================================================
+# Configuration (loaded from strategies/*.json)
+# =====================================================================================================
 
 @dataclass(frozen=True, slots=True)
 class BuildStep:
-    """One build-order step: place or upgrade, gated by round/cash conditions."""
+    """One build-order step: place or upgrade, gated by round/cash conditions.
 
-    kind: str  # "place" | "upgrade" | "sell" | "target"
+    Steps run strictly in list order, so the list is the purchase order (upgrade paths included). A step is
+    *eligible* from ``min_round`` and *urgent* from ``by_round`` (default: ``min_round``). An urgent step that is not
+    affordable reserves its cost: eco stops until it is bought. A non-urgent step is bought only from spare cash.
+    """
+
+    kind: str  # "place" | "upgrade" | "sell" | "target" | "withdraw"
     tower: str = ""  # tower type for "place"
     ref: str = ""  # symbolic name of a placed tower (for later upgrades)
     path: int = 0
     position: tuple[float, float] | None = None  # None = choose automatically
     min_round: int = 0
+    by_round: int | None = None  # deadline (urgent from this round); None = min_round
+    spot: str = "coverage"  # "coverage" | "early" | "late" | "farm" | "any" (SpotPlanner policies)
+    mode: str = ""  # targeting mode for "target"
+    timing: str = "any"  # "any" | "between_rounds" (e.g. farm buys that should pay out next round)
+    max_attempts: int = 4  # rejected/failed attempts before the step is skipped
+
+    def deadline(self) -> int:
+        return self.min_round if self.by_round is None else self.by_round
+
+
+@dataclass(frozen=True, slots=True)
+class RushSend:
+    bloonset: str
+    camo: bool = False
+    regrow: bool = False
+    count: int = 1
+
+
+@dataclass(frozen=True, slots=True)
+class Rush:
+    """A scheduled attack. Eco pauses from ``save_from_round``; firing starts in round ``round`` after ``delay_s``
+    once cash >= ``min_cash`` (or after ``max_wait_s``). Sends go out in list order for ``window_s`` seconds."""
+
+    round: int
+    sends: tuple[RushSend, ...] = ()
+    name: str = ""
+    save_from_round: int | None = None
+    delay_s: float = 0.0
+    min_cash: float = 0.0
+    max_wait_s: float = 30.0
+    window_s: float = 12.0
+    bloon_boost: bool = False
+    sell_refs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class EcoPolicy:
+    enabled: bool = True
+    start_round: int = 0
+    stop_round: int | None = None  # no eco sends from this round on
+    choice: str = "throughput"  # "throughput" (eco per second of queue time) | "list" (``prefer`` order)
+    prefer: tuple[str, ...] = ()
+    min_eco_per_dollar: float = 0.035  # skip poor eco sends (WhiteSpaced, ZebraGroup, LeadGroup, RainbowGroup)
+    max_income: float | None = None  # stop eco at this income
+    max_sends_per_decision: int = 5
+    pause_while_saving: bool = True  # no eco while a rush is saving/firing
+
+
+@dataclass(frozen=True, slots=True)
+class PowerPolicy:
+    """Tower Boost / Red Hot Spikes trigger. ``danger``: RBE of own bloons past ``danger_fraction`` of their route
+    >= ``min_rbe``, or a leak within ``leak_memory_s``. The last use waits until ``keep_one_until_round`` unless
+    lives <= ``emergency_lives``."""
+
+    enabled: bool = True
+    danger_fraction: float = 0.6
+    min_rbe: float = 30.0
+    on_leak: bool = True
+    leak_memory_s: float = 2.0
+    keep_one_until_round: int = 0
+    emergency_lives: int = 0
+    min_towers: int = 1
+    path_fraction: float = 0.85  # Red Hot Spikes: where on the sent route (0 = entrance, 1 = exit)
+    insurance_rounds: tuple[int, ...] = ()  # Red Hot Spikes: place at the start of these rounds regardless
+
+
+@dataclass(frozen=True, slots=True)
+class BananaPolicy:
+    settle_px: float = 3.0  # a pickup that moved less than this since the last observation is clicked
+    click_radius: float = 40.0  # one click is assumed to cover pickups this close (game radius is larger)
+    expiry_margin_s: float = 1.5  # click unsettled pickups this close to expiry
+    reclick_ticks: int = 30
+
+
+@dataclass(frozen=True, slots=True)
+class PowerNames:
+    tower_boost: str = "TowerPower_Boost"
+    bloon_boost: str = "BloonPower_Boost"
+    red_hot_spikes: str = "TrackPower_RedHotSpikes"
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,20 +169,1026 @@ class ScriptConfig:
     towers: tuple[str, ...] = ()
     build: tuple[BuildStep, ...] = ()
     eco_reserve: float = 0.0
-    rush_schedule: tuple[tuple[int, tuple[str, ...]], ...] = ()  # (round, bloonsets)
+    rush_schedule: tuple[tuple[int, tuple[str, ...]], ...] = ()  # (round, bloonsets): shorthand for ``rushes``
     collect_bananas: bool = True
-    seed: int = 0
+    seed: int = 0  # reserved: the baseline uses no randomness
     extra: dict[str, object] = field(default_factory=dict)
+    # ---- [WS7] additions ----
+    name: str = ""
+    description: str = ""
+    eco: EcoPolicy = field(default_factory=EcoPolicy)
+    rushes: tuple[Rush, ...] = ()
+    tower_boost: PowerPolicy = field(default_factory=PowerPolicy)
+    red_hot_spikes: PowerPolicy = field(default_factory=lambda: PowerPolicy(danger_fraction=0.8, min_rbe=20.0))
+    bananas: BananaPolicy = field(default_factory=BananaPolicy)
+    power_names: PowerNames = field(default_factory=PowerNames)
+    think_every_ticks: int = 1  # decide at most this often (slower = easier opponent)
+    queue_limit: int = 4  # own sends assumed queued at once (game limit 5; one slot of slack)
+    price_margin: float = 0.0  # extra cash required before buying (absorbs price-estimate errors)
+    grid_step: float = 4.0  # candidate placement grid (px)
+
+    def all_rushes(self) -> tuple[Rush, ...]:
+        legacy = tuple(Rush(round=r, sends=tuple(RushSend(b) for b in sets), name=f"schedule@{r}")
+                       for r, sets in self.rush_schedule)
+        return tuple(sorted(self.rushes + legacy, key=lambda r: r.round))
+
+    def loadout_towers(self) -> tuple[str, ...]:
+        return self.towers
+
+
+# ---- JSON loading ----
+
+_NESTED: dict[str, type] = {"eco": EcoPolicy, "tower_boost": PowerPolicy, "red_hot_spikes": PowerPolicy,
+                            "bananas": BananaPolicy, "power_names": PowerNames}
+
+
+def _tuplify(v: Any) -> Any:
+    if isinstance(v, list):
+        return tuple(_tuplify(x) for x in v)
+    return v
+
+
+def _make(cls: type, data: Mapping[str, Any], where: str) -> Any:
+    if not isinstance(data, Mapping):
+        raise ValueError(f"{where}: expected an object, got {type(data).__name__}")
+    names = {f.name for f in fields(cls)}
+    unknown = [k for k in data if k not in names and not k.startswith("_")]
+    if unknown:
+        raise ValueError(f"{where}: unknown keys {sorted(unknown)} for {cls.__name__}")
+    kw = {k: _tuplify(v) for k, v in data.items() if not k.startswith("_")}
+    return cls(**kw)
+
+
+def config_from_dict(data: Mapping[str, Any]) -> ScriptConfig:
+    """Build a :class:`ScriptConfig` from a JSON object (keys starting with ``_`` are comments)."""
+    d = {k: v for k, v in data.items() if not k.startswith("_")}
+    kw: dict[str, Any] = {}
+    for key, value in d.items():
+        if key in _NESTED:
+            kw[key] = _make(_NESTED[key], value, key)
+        elif key == "build":
+            kw[key] = tuple(_make(BuildStep, s, f"build[{i}]") for i, s in enumerate(value))
+        elif key == "rushes":
+            rushes = []
+            for i, r in enumerate(value):
+                r = dict(r)
+                sends = tuple(_make(RushSend, s, f"rushes[{i}].sends[{j}]") for j, s in enumerate(r.pop("sends", ())))
+                rushes.append(_make(Rush, {**r, "sends": sends}, f"rushes[{i}]"))
+            kw[key] = tuple(rushes)
+        elif key == "rush_schedule":
+            kw[key] = tuple((int(r), tuple(sets)) for r, sets in value)
+        elif key == "extra":
+            kw[key] = dict(value)
+        else:
+            kw[key] = _tuplify(value)
+    return _make(ScriptConfig, kw, "strategy")
+
+
+def available_strategies() -> tuple[str, ...]:
+    return tuple(sorted(p.stem for p in STRATEGY_DIR.glob("*.json")))
+
+
+def load_strategy(name_or_path: str | Path) -> ScriptConfig:
+    """Load ``strategies/<name>.json`` (e.g. ``"easy"``, ``"meta"``) or a JSON file path."""
+    p = Path(name_or_path)
+    if not p.suffix:
+        p = STRATEGY_DIR / f"{name_or_path}.json"
+    with open(p, encoding="utf-8") as fh:
+        data = json.load(fh)
+    cfg = config_from_dict(data)
+    if not cfg.name:
+        cfg = _replace(cfg, name=p.stem)
+    return cfg
+
+
+def _replace(cfg: ScriptConfig, **changes: Any) -> ScriptConfig:
+    kw = {f.name: getattr(cfg, f.name) for f in fields(cfg)}
+    kw.update(changes)
+    return ScriptConfig(**kw)
+
+
+# =====================================================================================================
+# Static game knowledge (from GameData; tests build it by hand)
+# =====================================================================================================
+
+Point = tuple[float, float]
+
+
+@dataclass(slots=True)
+class FieldGeometry:
+    """Placement geometry of the player's own side (side-local mask px).
+
+    ``routes``: each route is a tuple of polylines (one per path node, teleport gaps excluded); route 0 is the sent
+    route. ``allows(tower, x, y)``: the mask placement test. ``overlaps(fp_new, p_new, fp_old, p_old)``: the pairwise
+    tower overlap test. ``on_path(x, y)``: a track-power placement test (Red Hot Spikes)."""
+
+    routes: tuple[tuple[np.ndarray, ...], ...]
+    allows: Callable[[str, float, float], bool]
+    footprints: dict[str, Any]
+    overlaps: Callable[[Any, Point, Any, Point], bool]
+    on_path: Callable[[float, float], bool]
+    width: float = 240.0
+    height: float = 320.0
+
+    @classmethod
+    def from_game_data(cls, gd: "GameData", map_name: str, side: str, tower_types: Sequence[str],
+                       track_power_tower: str | None = None) -> "FieldGeometry":
+        from bloonsim.data.mask import footprints_overlap, mask_allows
+
+        mside = gd.map(map_name).sides[side]
+        candidates = [mside.sent_route()] + [mside.route_from(n) for n in mside.spawn_nodes]
+        seen: list[tuple[int, ...]] = []
+        routes: list[tuple[np.ndarray, ...]] = []
+        for r in candidates:
+            if r.nodes in seen:
+                continue
+            seen.append(r.nodes)
+            routes.append(tuple(np.asarray(mside.nodes[n].points, dtype=np.float64).reshape(-1, 2) for n in r.nodes))
+        types = [t for t in tower_types if t in gd.towers]
+        if track_power_tower and track_power_tower in gd.towers:
+            types.append(track_power_tower)
+        fps = {t: footprint_for(gd, t) for t in types}
+        mask = mside.mask
+
+        def allows(t: str, x: float, y: float) -> bool:
+            fp = fps.get(t)
+            return fp is not None and bool(mask_allows(mask, fp, x, y))
+
+        def on_path(x: float, y: float) -> bool:
+            if track_power_tower and track_power_tower in fps:
+                return allows(track_power_tower, x, y)
+            xi, yi = int(x), int(y)
+            return 0 <= xi < mask.width and 0 <= yi < mask.height and bool(mask.at(xi, yi) & MASK_PATH)
+
+        return cls(routes=tuple(routes), allows=allows, footprints=fps, overlaps=footprints_overlap,
+                   on_path=on_path, width=float(mask.width), height=float(mask.height))
+
+
+def footprint_for(gd: "GameData", tower: str) -> Any:
+    """Placement footprint of a tower type: ``engine.placement.footprint_of`` (WS3) when implemented, else the
+    same field mapping from the ``TowerDef`` (tools/decode_mask.tower_info)."""
+    try:
+        from bloonsim.engine.placement import footprint_of
+
+        return footprint_of(gd, tower)
+    except NotImplementedError:
+        pass
+    from bloonsim.data.mask import Footprint
+
+    td = gd.towers[tower]
+    return Footprint(in_water=td.can_be_placed_in_water, on_land=td.can_be_placed_on_land,
+                     on_path=td.can_be_placed_on_path, anywhere=td.can_be_placed_anywhere,
+                     can_be_overlapped=td.can_be_overlapped, use_radius=td.use_radius_placement,
+                     radius=td.placement_radius, w=td.placement_w, h=td.placement_h)
+
+
+def _tower_range(gd: "GameData", tower: str) -> float:
+    try:
+        for w in gd.resolved(tower, ()).weapons:
+            if w is not None and "TargetRange" in w.params:
+                return float(w.params["TargetRange"])
+    except NotImplementedError:
+        pass
+    td = gd.towers[tower]
+    for f in td.default_weapons:
+        w = gd.weapons.get((tower, f)) if f else None
+        if w is not None and "TargetRange" in w.params:
+            return float(w.params["TargetRange"])
+    return 0.0
+
+
+@dataclass(slots=True)
+class GameKnowledge:
+    """What a player knows from the menus: prices, ranges, send sizes, bloon RBE, and the map's geometry."""
+
+    tower_cost: dict[str, float]
+    upgrade_prices: dict[str, tuple[tuple[float, ...], tuple[float, ...]]]
+    tower_range: dict[str, float]
+    send_occupancy_s: dict[str, float]  # seconds a send blocks the receiver's queue (estimate)
+    bloon_rbe: dict[str, float]
+    geometry: FieldGeometry | None = None
+    price_modifier: float = 1.0
+    dt: float = DT
+
+    def place_cost(self, tower: str) -> float | None:
+        c = self.tower_cost.get(tower)
+        return None if c is None else c * self.price_modifier
+
+    def upgrade_cost(self, tower: str, path: int, current_tier: int) -> float | None:
+        prices = self.upgrade_prices.get(tower)
+        if prices is None or not 0 <= path < len(prices) or current_tier >= len(prices[path]):
+            return None
+        return prices[path][current_tier] * self.price_modifier
+
+    @classmethod
+    def from_game_data(cls, gd: "GameData", map_name: str, side: str, towers: Sequence[str],
+                       power_names: PowerNames = PowerNames()) -> "GameKnowledge":
+        towers = tuple(t for t in towers if t in gd.towers)
+        rhs = gd.powers.get(power_names.red_hot_spikes)
+        rhs_tower = rhs.tower_type if rhs is not None else None
+        # A send's bloon k spawns at about (k+1) x Interval and the next wave becomes head on the following tick
+        # (WORK_BREAKDOWN §2 WS2, sent waves); the AI uses that as its queue-occupancy estimate.
+        occupancy = {s.name: (s.quantity + 1) * s.interval + DT for s in gd.sends}
+        return cls(
+            tower_cost={t: float(gd.towers[t].base_cost) for t in towers},
+            upgrade_prices={t: tuple(tuple(float(p) for p in path) for path in gd.towers[t].upgrade_prices)
+                            for t in towers},  # type: ignore[misc]
+            tower_range={t: _tower_range(gd, t) for t in towers},
+            send_occupancy_s=occupancy,
+            bloon_rbe={name: float(b.rbe) for name, b in gd.bloons.items()},
+            geometry=FieldGeometry.from_game_data(gd, map_name, side, towers, rhs_tower),
+            price_modifier=float(gd.rules.price_modifier),
+        )
+
+
+# =====================================================================================================
+# Spot planner
+# =====================================================================================================
+
+def _sample_routes(routes: Sequence[Sequence[np.ndarray]], step: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Points every ``step`` px along each route, their route fraction (0..1) and route index."""
+    pts: list[np.ndarray] = []
+    fracs: list[np.ndarray] = []
+    ridx: list[np.ndarray] = []
+    for ri, route in enumerate(routes):
+        segs: list[tuple[np.ndarray, np.ndarray, float]] = []
+        for poly in route:
+            poly = np.asarray(poly, dtype=np.float64).reshape(-1, 2)
+            for a, b in zip(poly[:-1], poly[1:]):
+                segs.append((a, b, float(np.hypot(*(b - a)))))
+        total = sum(s[2] for s in segs)
+        if total <= 0:
+            continue
+        acc = 0.0
+        for a, b, ln in segs:
+            n = max(1, int(math.ceil(ln / step)))
+            t = (np.arange(n) + 0.5) / n
+            pts.append(a[None, :] + (b - a)[None, :] * t[:, None])
+            fracs.append((acc + t * ln) / total)
+            ridx.append(np.full(n, ri))
+            acc += ln
+    if not pts:
+        return np.zeros((0, 2)), np.zeros(0), np.zeros(0, dtype=np.int64)
+    return np.concatenate(pts), np.concatenate(fracs), np.concatenate(ridx)
+
+
+class SpotPlanner:
+    """Ranks candidate tower centres on a grid by path coverage (path length within range, weighted by where on
+    the route it is) and returns the best mask-valid, non-overlapping one. Deterministic: ties keep grid order
+    (rows top to bottom, then x)."""
+
+    POLICIES = ("coverage", "early", "late", "farm", "any")
+
+    def __init__(self, geom: FieldGeometry, grid_step: float = 4.0, sample_step: float = ROUTE_SAMPLE_STEP_PX):
+        self.geom = geom
+        half = grid_step / 2.0
+        xs = np.arange(half, geom.width, grid_step)
+        ys = np.arange(half, geom.height, grid_step)
+        gx, gy = np.meshgrid(xs, ys)
+        self.cand = np.stack([gx.ravel(), gy.ravel()], axis=1)
+        self.samples, self.frac, self.route_index = _sample_routes(geom.routes, sample_step)
+        self.sample_step = sample_step
+        self._valid: dict[str, np.ndarray] = {}
+        self._cov: dict[tuple[float, str], np.ndarray] = {}
+        self._min_dist: np.ndarray | None = None
+
+    # ---- cached per-candidate quantities ----
+    def valid(self, tower: str) -> np.ndarray:
+        v = self._valid.get(tower)
+        if v is None:
+            allows = self.geom.allows
+            v = np.fromiter((bool(allows(tower, float(x), float(y))) for x, y in self.cand), dtype=bool,
+                            count=len(self.cand))
+            self._valid[tower] = v
+        return v
+
+    def _chunks(self, fn: Callable[[np.ndarray], np.ndarray]) -> np.ndarray:
+        out = np.zeros(len(self.cand))
+        if len(self.samples) == 0:
+            return out
+        for i in range(0, len(self.cand), 256):
+            c = self.cand[i:i + 256]
+            d2 = ((c[:, None, :] - self.samples[None, :, :]) ** 2).sum(axis=2)
+            out[i:i + 256] = fn(d2)
+        return out
+
+    def min_dist(self) -> np.ndarray:
+        if self._min_dist is None:
+            if len(self.samples) == 0:
+                self._min_dist = np.full(len(self.cand), np.inf)
+            else:
+                self._min_dist = np.sqrt(self._chunks(lambda d2: d2.min(axis=1)))
+        return self._min_dist
+
+    def coverage(self, rng: float, weighting: str = "coverage") -> np.ndarray:
+        key = (float(rng), weighting)
+        cov = self._cov.get(key)
+        if cov is None:
+            if weighting == "early":
+                w = 1.5 - self.frac
+            elif weighting == "late":
+                w = 0.5 + self.frac
+            else:
+                w = np.ones_like(self.frac)
+            r2 = float(rng) ** 2
+            cov = self._chunks(lambda d2: ((d2 <= r2) * w[None, :]).sum(axis=1)) * self.sample_step
+            self._cov[key] = cov
+        return cov
+
+    def score(self, policy: str, rng: float, anchor: Point | None = None) -> np.ndarray:
+        if policy == "farm":
+            s = np.minimum(self.min_dist(), FARM_PATH_CLEARANCE_PX)
+            if anchor is not None:
+                s = s - FARM_CLUSTER_WEIGHT * np.hypot(self.cand[:, 0] - anchor[0], self.cand[:, 1] - anchor[1])
+            return s
+        if policy == "any":
+            return np.zeros(len(self.cand))
+        return self.coverage(rng, policy if policy in ("early", "late") else "coverage")
+
+    # ---- selection ----
+    def is_free(self, tower: str, p: Point, occupied: Sequence[tuple[Any, Point]]) -> bool:
+        fp = self.geom.footprints.get(tower)
+        if fp is None:
+            return True
+        return not any(self.geom.overlaps(fp, p, ofp, op) for ofp, op in occupied if ofp is not None)
+
+    def choose(self, tower: str, policy: str, rng: float, occupied: Sequence[tuple[Any, Point]] = (),
+               blacklist: Sequence[Point] = (), anchor: Point | None = None) -> Point | None:
+        valid = self.valid(tower)
+        score = self.score(policy, rng, anchor)
+        order = np.argsort(-score, kind="stable")
+        for i in order:
+            if not valid[i]:
+                continue
+            p = (float(self.cand[i, 0]), float(self.cand[i, 1]))
+            if any(math.hypot(p[0] - b[0], p[1] - b[1]) < SAME_SPOT_PX for b in blacklist):
+                continue
+            if self.is_free(tower, p, occupied):
+                return p
+        return None
+
+    def route_point(self, fraction: float, ok: Callable[[float, float], bool], route: int = 0) -> Point | None:
+        """The sample point of ``route`` closest to ``fraction`` that passes ``ok`` (e.g. a path-pixel test)."""
+        if len(self.samples) == 0:
+            return None
+        sel = np.nonzero(self.route_index == route)[0]
+        if len(sel) == 0:
+            sel = np.arange(len(self.samples))
+        order = sel[np.argsort(np.abs(self.frac[sel] - fraction), kind="stable")]
+        for i in order:
+            x, y = float(self.samples[i, 0]), float(self.samples[i, 1])
+            if ok(x, y):
+                return (x, y)
+        return None
+
+
+# =====================================================================================================
+# The player
+# =====================================================================================================
+
+@dataclass(slots=True)
+class _Pending:
+    action: Any
+    tick: int
+    kind: str  # "place" | "upgrade" | "sell" | "target" | "withdraw" | "send" | "power" | "collect"
+    cost: float = 0.0
+    step: int | None = None
+    ref: str = ""
+    queue_entry: list[int] | None = None  # [end_tick] for sends
+
+
+@dataclass(slots=True)
+class _RushState:
+    phase: str = "pending"  # pending -> saving -> waiting -> firing -> done
+    waiting_since: int | None = None
+    fired_at: int | None = None
+    remaining: list[int] = field(default_factory=list)
+
+
+class _Budget:
+    __slots__ = ("cash", "reserve")
+
+    def __init__(self, cash: float) -> None:
+        self.cash = cash
+        self.reserve = 0.0
+
+    @property
+    def free(self) -> float:
+        return self.cash - self.reserve
+
+    def spend(self, amount: float) -> None:
+        self.cash -= amount
 
 
 class ScriptedPlayer:
+    """Data-driven baseline opponent. ``ScriptedPlayer(load_strategy("meta"))``; see the module docstring."""
+
     name = "scripted"
 
-    def __init__(self, cfg: ScriptConfig | None = None) -> None:
+    def __init__(self, cfg: ScriptConfig | None = None, *, gd: "GameData | None" = None,
+                 knowledge: GameKnowledge | None = None, name: str | None = None) -> None:
         self.cfg = cfg or ScriptConfig()
+        if name:
+            self.name = name
+        elif self.cfg.name:
+            self.name = f"scripted:{self.cfg.name}"
+        self._gd = gd
+        self._knowledge_override = knowledge
+        self.knowledge: GameKnowledge | None = knowledge
+        self.planner: SpotPlanner | None = None
+        self.info: "MatchInfo | None" = None
+        self.stats: dict[str, Any] = {}
+        self.log: list[str] = []
+        self._init_state()
+
+    # ------------------------------------------------------------------ lifecycle
+    def _init_state(self) -> None:
+        cfg = self.cfg
+        self._rushes = cfg.all_rushes()
+        self._refs: dict[str, int] = {}
+        self._ref_pos: dict[str, Point] = {}
+        self._dead_refs: dict[str, bool] = {}
+        self._step_done = [False] * len(cfg.build)
+        self._step_skipped = [False] * len(cfg.build)
+        self._step_attempts = [0] * len(cfg.build)
+        self._step_target_tier = self._upgrade_targets(cfg.build)
+        self._blacklist: dict[str, list[Point]] = {}
+        self._pending: list[_Pending] = []
+        self._queue: list[list[int]] = []  # [end_tick] per own send believed queued
+        self._send_backoff_until = 0
+        self._power_retry_at: dict[str, int] = {}
+        self._rush_state = [_RushState(remaining=[s.count for s in r.sends]) for r in self._rushes]
+        self._round_start_tick: dict[int, int] = {}
+        self._last_round = -1
+        self._last_leak_tick: int | None = None
+        self._collect_prev: dict[int, Point] = {}
+        self._clicked: dict[int, int] = {}
+        self._insurance_done: dict[int, bool] = {}
+        self._rhs_point: Point | None = None
+        self._rhs_point_ready = False
+        self._next_think = 0
+        self.stats = {"issued": 0, "accepted": 0, "rejected": 0, "rejects": {}, "by_kind": {}}
+        self.log = []
+
+    @staticmethod
+    def _upgrade_targets(build: Sequence[BuildStep]) -> list[int]:
+        counts: dict[tuple[str, int], int] = {}
+        out = []
+        for s in build:
+            if s.kind == "upgrade":
+                k = (s.ref, s.path)
+                counts[k] = counts.get(k, 0) + 1
+                out.append(counts[k])
+            else:
+                out.append(0)
+        return out
 
     def reset(self, info: "MatchInfo") -> None:
-        raise NotImplementedError("WS7")
+        self.info = info
+        self._init_state()
+        towers = self.cfg.towers or info.my_towers
+        missing = [t for t in self.cfg.towers if t not in info.my_towers]
+        if missing:
+            self._note(f"strategy towers {missing} are not in the loadout {info.my_towers}; their steps are skipped")
+        if self._knowledge_override is not None:
+            self.knowledge = self._knowledge_override
+        else:
+            gd = self._gd
+            if gd is None:
+                from bloonsim.data.gamedata import load_game_data
 
+                gd = load_game_data(mode=info.mode, ruleset=info.ruleset)
+            self.knowledge = GameKnowledge.from_game_data(gd, info.map_name, info.my_map_side,
+                                                          tuple(dict.fromkeys(tuple(towers) + info.my_towers)),
+                                                          self.cfg.power_names)
+        geom = self.knowledge.geometry
+        self.planner = SpotPlanner(geom, self.cfg.grid_step) if geom is not None else None
+
+    # ------------------------------------------------------------------ main entry
     def act(self, obs: "Observation") -> Sequence["Action"]:
-        raise NotImplementedError("WS7")
+        if self.info is None:
+            raise RuntimeError("ScriptedPlayer.act called before reset")
+        self._ingest(obs)
+        if obs.match_over or obs.tick < self._next_think:
+            return ()
+        self._next_think = obs.tick + max(1, self.cfg.think_every_ticks)
+        budget = _Budget(float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending))
+        out: list[_Pending] = []
+        self._powers(obs, out)
+        self._rush(obs, budget, out)
+        self._build(obs, budget, out)
+        self._eco(obs, budget, out)
+        self._bananas(obs, out)
+        self._pending.extend(out)
+        self.stats["issued"] += len(out)
+        for p in out:
+            self.stats["by_kind"][p.kind] = self.stats["by_kind"].get(p.kind, 0) + 1
+        return tuple(p.action for p in out)
+
+    # ------------------------------------------------------------------ observation bookkeeping
+    def _note(self, msg: str) -> None:
+        if len(self.log) < 500:
+            self.log.append(msg)
+
+    def _ingest(self, obs: "Observation") -> None:
+        me = obs.player
+        if obs.round != self._last_round:
+            if obs.round > self._last_round:
+                self._round_start_tick.setdefault(obs.round, obs.tick)
+            self._last_round = obs.round
+        for e in obs.events:
+            if e.kind in (EventKind.LIVES_LOST, EventKind.BLOON_LEAKED) and (e.player == me or e.side == me):
+                self._last_leak_tick = e.tick
+        for r in obs.action_results:
+            if r.player != me:
+                continue
+            if r.accepted:
+                self.stats["accepted"] += 1
+            else:
+                self.stats["rejected"] += 1
+                key = r.reason.value if r.reason is not None else "unknown"
+                self.stats["rejects"][key] = self.stats["rejects"].get(key, 0) + 1
+            for i, p in enumerate(self._pending):
+                if p.action == r.action:
+                    del self._pending[i]
+                    self._on_result(p, r, obs)
+                    break
+        stale = [p for p in self._pending if obs.tick - p.tick > PENDING_TIMEOUT_TICKS]
+        if stale:
+            self._pending = [p for p in self._pending if obs.tick - p.tick <= PENDING_TIMEOUT_TICKS]
+        self._queue = [q for q in self._queue if q[0] > obs.tick]
+        self._resolve_refs(obs)
+
+    def _my_towers(self, obs: "Observation") -> tuple["TowerView", ...]:
+        return obs.my_board.towers or ()
+
+    def _resolve_refs(self, obs: "Observation") -> None:
+        towers = self._my_towers(obs)
+        by_id = {t.id: t for t in towers}
+        taken = {tid: ref for ref, tid in self._refs.items()}
+        for ref, (x, y) in self._ref_pos.items():
+            if ref in self._refs or self._dead_refs.get(ref):
+                continue
+            tower = self._ref_tower_type(ref)
+            for t in towers:
+                if t.id in taken or (tower and t.type_name != tower):
+                    continue
+                if math.hypot(t.x - x, t.y - y) < SAME_SPOT_PX:
+                    self._refs[ref] = t.id
+                    taken[t.id] = ref
+                    break
+        for ref, tid in list(self._refs.items()):
+            if tid not in by_id and not self._dead_refs.get(ref):
+                pending_place = any(p.kind == "place" and p.ref == ref for p in self._pending)
+                if not pending_place:
+                    self._dead_refs[ref] = True
+                    self._note(f"tick {obs.tick}: tower {ref} (id {tid}) is gone")
+
+    def _ref_unavailable(self, ref: str) -> bool:
+        """True when ``ref`` will never name a tower: sold/gone, or its place step is missing or skipped."""
+        if self._dead_refs.get(ref):
+            return True
+        places = [i for i, s in enumerate(self.cfg.build) if s.kind == "place" and s.ref == ref]
+        return not places or all(self._step_skipped[i] for i in places)
+
+    def _ref_tower_type(self, ref: str) -> str:
+        for s in self.cfg.build:
+            if s.kind == "place" and s.ref == ref:
+                return s.tower
+        return ""
+
+    def _on_result(self, p: _Pending, r: "ActionResult", obs: "Observation") -> None:
+        reason = r.reason
+        if p.kind == "send":
+            if not r.accepted:
+                if p.queue_entry is not None and p.queue_entry in self._queue:
+                    self._queue.remove(p.queue_entry)
+                if reason is RejectReason.QUEUE_FULL:
+                    self._send_backoff_until = obs.tick + QUEUE_FULL_BACKOFF_TICKS
+                    for q in self._queue:
+                        q[0] += QUEUE_FULL_BACKOFF_TICKS
+            return
+        if p.kind == "power":
+            if not r.accepted:
+                self._power_retry_at[p.action.power] = obs.tick + POWER_RETRY_TICKS
+            return
+        if p.step is None:
+            return
+        i = p.step
+        if r.accepted:
+            if p.kind == "place":
+                tid = r.info.get("tower_id") if isinstance(r.info, Mapping) else None
+                if isinstance(tid, int):
+                    self._refs[p.ref] = tid
+                    self._dead_refs.pop(p.ref, None)
+            elif p.kind == "sell":
+                self._dead_refs[p.ref] = True
+            if p.kind in ("sell", "target", "withdraw"):
+                self._step_done[i] = True
+            return
+        fatal = {RejectReason.NOT_IN_LOADOUT, RejectReason.MAX_TIER, RejectReason.ILLEGAL_CROSSPATH,
+                 RejectReason.UPGRADE_LOCKED, RejectReason.NOT_OWNER, RejectReason.INVALID_TARGET_MODE,
+                 RejectReason.UNSUPPORTED}
+        if p.kind == "place" and reason is RejectReason.INVALID_PLACEMENT:
+            pa = p.action
+            self._blacklist.setdefault(pa.tower, []).append((pa.x, pa.y))
+            self._ref_pos.pop(p.ref, None)
+        if p.kind in ("sell", "upgrade", "target", "withdraw") and reason is RejectReason.NO_SUCH_TOWER:
+            self._dead_refs[p.ref] = True
+            if p.kind == "sell":
+                self._step_done[i] = True
+                return
+            fatal = fatal | {RejectReason.NO_SUCH_TOWER}
+        if reason in fatal:
+            self._skip(i, f"rejected {reason.value if reason else '?'}")
+        elif reason is not RejectReason.INSUFFICIENT_CASH:
+            self._fail(i, f"rejected {reason.value if reason else '?'}")
+
+    def _fail(self, i: int, why: str) -> None:
+        self._step_attempts[i] += 1
+        if self._step_attempts[i] >= self.cfg.build[i].max_attempts:
+            self._skip(i, f"{why} ({self._step_attempts[i]} attempts)")
+
+    def _skip(self, i: int, why: str) -> None:
+        if not self._step_skipped[i]:
+            self._step_skipped[i] = True
+            self._note(f"build step {i} {self.cfg.build[i]} skipped: {why}")
+
+    # ------------------------------------------------------------------ helpers
+    def _between_rounds(self, obs: "Observation") -> bool:
+        return (obs.round_phase or "").lower() in BETWEEN_ROUND_PHASES or obs.round <= 0
+
+    def _ticks_into_round(self, obs: "Observation") -> int:
+        return obs.tick - self._round_start_tick.get(obs.round, obs.tick)
+
+    def _dt(self) -> float:
+        return self.knowledge.dt if self.knowledge is not None else DT
+
+    def _power_views(self, obs: "Observation") -> dict[str, "PowerView"]:
+        return {p.power: p for p in (obs.me.powers or ())}
+
+    def _pending_kind(self, kind: str, **match: Any) -> bool:
+        for p in self._pending:
+            if p.kind == kind and all(getattr(p, k) == v for k, v in match.items()):
+                return True
+        return False
+
+    def _tower_view(self, obs: "Observation", ref: str) -> "TowerView | None":
+        tid = self._refs.get(ref)
+        if tid is None:
+            return None
+        for t in self._my_towers(obs):
+            if t.id == tid:
+                return t
+        return None
+
+    # ------------------------------------------------------------------ powers
+    def _power_usable(self, pv: "PowerView | None", pol: PowerPolicy, obs: "Observation") -> bool:
+        if pv is None or not pol.enabled or pv.uses_left <= 0 or pv.ready_in > 0:
+            return False
+        if obs.tick < self._power_retry_at.get(pv.power, 0):
+            return False
+        if any(p.kind == "power" and p.action.power == pv.power for p in self._pending):
+            return False
+        if pv.uses_left == 1 and obs.round < pol.keep_one_until_round:
+            lives = obs.me.lives
+            if not (pol.emergency_lives > 0 and lives is not None and lives <= pol.emergency_lives):
+                return False
+        return True
+
+    def _danger(self, obs: "Observation", pol: PowerPolicy) -> bool:
+        k = self.knowledge
+        rbe = 0.0
+        for b in obs.my_board.bloons or ():
+            if b.route_length > 0 and b.distance / b.route_length >= pol.danger_fraction:
+                rbe += k.bloon_rbe.get(b.type_name, 1.0) if k is not None else 1.0
+        if rbe >= pol.min_rbe:
+            return True
+        if pol.on_leak and self._last_leak_tick is not None:
+            return obs.tick - self._last_leak_tick <= pol.leak_memory_s / self._dt()
+        return False
+
+    def _rhs_spot(self) -> Point | None:
+        if not self._rhs_point_ready:
+            self._rhs_point_ready = True
+            if self.planner is not None and self.knowledge is not None and self.knowledge.geometry is not None:
+                self._rhs_point = self.planner.route_point(self.cfg.red_hot_spikes.path_fraction,
+                                                           self.knowledge.geometry.on_path)
+        return self._rhs_point
+
+    def _powers(self, obs: "Observation", out: list[_Pending]) -> None:
+        names = self.cfg.power_names
+        views = self._power_views(obs)
+        tb = views.get(names.tower_boost)
+        pol = self.cfg.tower_boost
+        if (self._power_usable(tb, pol, obs) and len(self._my_towers(obs)) >= pol.min_towers
+                and self._danger(obs, pol)):
+            out.append(_Pending(ActivatePower(names.tower_boost), obs.tick, "power"))
+        rhs = views.get(names.red_hot_spikes)
+        pol = self.cfg.red_hot_spikes
+        if self._power_usable(rhs, pol, obs):
+            insurance = (obs.round in pol.insurance_rounds and not self._insurance_done.get(obs.round)
+                         and not self._between_rounds(obs))
+            if insurance or self._danger(obs, pol):
+                spot = self._rhs_spot()
+                if spot is not None:
+                    if insurance:
+                        self._insurance_done[obs.round] = True
+                    out.append(_Pending(ActivatePower(names.red_hot_spikes, x=spot[0], y=spot[1]), obs.tick, "power"))
+
+    # ------------------------------------------------------------------ sends
+    def _queue_capacity(self, obs: "Observation") -> int:
+        if obs.tick < self._send_backoff_until:
+            return 0
+        visible = obs.opponent_board.incoming_sends
+        if visible is not None:
+            in_flight = sum(1 for p in self._pending if p.kind == "send")
+            used = len(visible) + in_flight
+        else:
+            used = sum(1 for q in self._queue if q[0] > obs.tick)
+        return max(0, self.cfg.queue_limit - used)
+
+    def _issue_send(self, obs: "Observation", opt: "SendOption", camo: bool, regrow: bool, cost: float,
+                    out: list[_Pending]) -> None:
+        k = self.knowledge
+        occ = k.send_occupancy_s.get(opt.bloonset, 1.0) if k is not None else 1.0
+        start = max([obs.tick + 1] + [q[0] for q in self._queue])
+        entry = [start + int(math.ceil(occ / self._dt())) + 1]
+        self._queue.append(entry)
+        out.append(_Pending(SendBloons(opt.bloonset, camo=camo, regrow=regrow), obs.tick, "send", cost=cost,
+                            queue_entry=entry))
+
+    @staticmethod
+    def _send_cost(opt: "SendOption", camo: bool, regrow: bool) -> tuple[float | None, bool, bool]:
+        """Cost of a send with modifiers; modifiers the menu doesn't offer are dropped."""
+        cost = opt.cost
+        if camo and opt.camo_cost is None:
+            camo = False
+        if regrow and opt.regrow_cost is None:
+            regrow = False
+        if camo and regrow:
+            # camo and regrow multiply (research/bloon_sends.md: Cost x CamoCostMod x RegenCostMod)
+            return (opt.camo_cost * opt.regrow_cost / cost if cost > 0 else None), camo, regrow
+        if camo:
+            return opt.camo_cost, camo, regrow
+        if regrow:
+            return opt.regrow_cost, camo, regrow
+        return cost, camo, regrow
+
+    def _eco(self, obs: "Observation", budget: _Budget, out: list[_Pending]) -> None:
+        pol = self.cfg.eco
+        if not pol.enabled or obs.round < pol.start_round:
+            return
+        if pol.stop_round is not None and obs.round >= pol.stop_round:
+            return
+        if pol.pause_while_saving and self._rush_active():
+            return
+        income = obs.me.income
+        if pol.max_income is not None and income is not None and income >= pol.max_income:
+            return
+        cap = self._queue_capacity(obs)
+        if cap <= 0:
+            return
+        options = [o for o in obs.send_menu if o.unlocked and o.cost > 0 and o.income_change > 0
+                   and o.income_change / o.cost >= pol.min_eco_per_dollar]
+        if pol.choice == "list":
+            rank = {name: i for i, name in enumerate(pol.prefer)}
+            options = sorted((o for o in options if o.bloonset in rank), key=lambda o: rank[o.bloonset])
+        else:
+            k = self.knowledge
+            menu_pos = {o.bloonset: i for i, o in enumerate(obs.send_menu)}
+
+            def throughput(o: "SendOption") -> float:
+                occ = k.send_occupancy_s.get(o.bloonset, 1.0) if k is not None else 1.0
+                return o.income_change / max(occ, 1e-6)
+
+            options = sorted(options, key=lambda o: (-throughput(o), menu_pos[o.bloonset]))
+        sent = 0
+        while cap > 0 and sent < pol.max_sends_per_decision:
+            spare = budget.free - self.cfg.eco_reserve
+            pick = next((o for o in options if o.cost <= spare), None)
+            if pick is None:
+                break
+            self._issue_send(obs, pick, False, False, pick.cost, out)
+            budget.spend(pick.cost)
+            cap -= 1
+            sent += 1
+
+    # ------------------------------------------------------------------ rushes
+    def _rush_active(self) -> bool:
+        return any(s.phase in ("saving", "waiting", "firing") for s in self._rush_state)
+
+    def _rush(self, obs: "Observation", budget: _Budget, out: list[_Pending]) -> None:
+        dt = self._dt()
+        for i, rush in enumerate(self._rushes):
+            st = self._rush_state[i]
+            if st.phase == "done":
+                continue
+            if st.phase in ("pending", "saving"):
+                if obs.round > rush.round + 1:
+                    st.phase = "done"
+                    self._note(f"rush {rush.name or rush.round} missed (round {obs.round})")
+                    continue
+                if rush.save_from_round is not None and rush.save_from_round <= obs.round < rush.round:
+                    st.phase = "saving"
+                if (obs.round >= rush.round and not self._between_rounds(obs)
+                        and self._ticks_into_round(obs) * dt >= rush.delay_s):
+                    st.phase = "waiting"
+                    st.waiting_since = obs.tick
+            if st.phase == "waiting":
+                waited = (obs.tick - (st.waiting_since or obs.tick)) * dt
+                if budget.free >= rush.min_cash or waited >= rush.max_wait_s:
+                    self._start_rush(obs, rush, st, out)
+            if st.phase == "firing":
+                self._fire_rush(obs, rush, st, budget, out)
+                if all(n <= 0 for n in st.remaining) or (obs.tick - (st.fired_at or obs.tick)) * dt >= rush.window_s:
+                    st.phase = "done"
+            if st.phase in ("saving", "waiting", "firing"):
+                break  # one rush at a time; later rushes wait
+
+    def _start_rush(self, obs: "Observation", rush: Rush, st: _RushState, out: list[_Pending]) -> None:
+        st.phase = "firing"
+        st.fired_at = obs.tick
+        for ref in rush.sell_refs:
+            tv = self._tower_view(obs, ref)
+            if tv is not None:
+                out.append(_Pending(SellTower(tv.id), obs.tick, "sell", ref=ref))
+                self._dead_refs[ref] = True
+        if rush.bloon_boost:
+            name = self.cfg.power_names.bloon_boost
+            pv = self._power_views(obs).get(name)
+            if pv is not None and pv.uses_left > 0 and pv.ready_in <= 0 and not any(
+                    p.kind == "power" and p.action.power == name for p in self._pending):
+                out.append(_Pending(ActivatePower(name), obs.tick, "power"))
+
+    def _fire_rush(self, obs: "Observation", rush: Rush, st: _RushState, budget: _Budget,
+                   out: list[_Pending]) -> None:
+        cap = self._queue_capacity(obs)
+        menu = {o.bloonset: o for o in obs.send_menu}
+        for j, s in enumerate(rush.sends):
+            while st.remaining[j] > 0 and cap > 0:
+                opt = menu.get(s.bloonset)
+                if opt is None or not opt.unlocked:
+                    self._note(f"rush {rush.name or rush.round}: {s.bloonset} not available, dropped")
+                    st.remaining[j] = 0
+                    break
+                cost, camo, regrow = self._send_cost(opt, s.camo, s.regrow)
+                if cost is None or cost > budget.free:
+                    return  # keep the order: wait for cash for this entry
+                self._issue_send(obs, opt, camo, regrow, cost, out)
+                budget.spend(cost)
+                st.remaining[j] -= 1
+                cap -= 1
+            if st.remaining[j] > 0:
+                return
+
+    # ------------------------------------------------------------------ build order
+    def _step_is_done(self, i: int, obs: "Observation") -> bool:
+        if self._step_done[i]:
+            return True
+        s = self.cfg.build[i]
+        if s.kind == "place":
+            return s.ref in self._refs or bool(self._dead_refs.get(s.ref))
+        if s.kind == "sell":
+            return bool(self._dead_refs.get(s.ref))
+        if s.kind == "upgrade":
+            tv = self._tower_view(obs, s.ref)
+            if tv is None:
+                return False
+            return (tv.p1 if s.path == 0 else tv.p2) >= self._step_target_tier[i]
+        if s.kind == "target":
+            tv = self._tower_view(obs, s.ref)
+            return tv is not None and tv.targeting == s.mode
+        return False
+
+    def _next_step(self, obs: "Observation") -> int | None:
+        for i in range(len(self.cfg.build)):
+            if self._step_skipped[i]:
+                continue
+            if self._step_is_done(i, obs):
+                self._step_done[i] = True
+                continue
+            return i
+        return None
+
+    def _occupied(self, obs: "Observation") -> list[tuple[Any, Point]]:
+        k = self.knowledge
+        fps = k.geometry.footprints if k is not None and k.geometry is not None else {}
+        occ = [(fps.get(t.type_name), (t.x, t.y)) for t in self._my_towers(obs)]
+        for p in self._pending:
+            if p.kind == "place":
+                occ.append((fps.get(p.action.tower), (p.action.x, p.action.y)))
+        return occ
+
+    def _choose_spot(self, obs: "Observation", s: BuildStep) -> Point | None:
+        planner = self.planner
+        if planner is None:
+            return s.position
+        occupied = self._occupied(obs)
+        black = self._blacklist.get(s.tower, [])
+        if s.position is not None:
+            p = (float(s.position[0]), float(s.position[1]))
+            ok = self.knowledge.geometry.allows(s.tower, p[0], p[1]) and planner.is_free(s.tower, p, occupied)
+            if ok and not any(math.hypot(p[0] - b[0], p[1] - b[1]) < SAME_SPOT_PX for b in black):
+                return p
+        anchor = None
+        same = [t for t in self._my_towers(obs) if t.type_name == s.tower]
+        if same:
+            anchor = (sum(t.x for t in same) / len(same), sum(t.y for t in same) / len(same))
+        rng = self.knowledge.tower_range.get(s.tower, 0.0) if self.knowledge is not None else 0.0
+        return planner.choose(s.tower, s.spot, rng, occupied, black, anchor)
+
+    def _build(self, obs: "Observation", budget: _Budget, out: list[_Pending]) -> None:
+        i = self._next_step(obs)
+        if i is None:
+            return
+        s = self.cfg.build[i]
+        if obs.round < s.min_round:
+            return
+        if any(p.step == i for p in self._pending):
+            return
+        if s.timing == "between_rounds" and not self._between_rounds(obs):
+            return
+        urgent = obs.round >= s.deadline()
+        if self._rush_active() and not urgent:
+            return
+        info = self.info
+        if s.kind == "place":
+            if info is not None and s.tower not in info.my_towers:
+                self._skip(i, "tower not in loadout")
+                return
+            cost = self.knowledge.place_cost(s.tower) if self.knowledge is not None else None
+            if cost is None:
+                self._skip(i, "unknown tower cost")
+                return
+            cost += self.cfg.price_margin
+            if cost > budget.free:
+                if urgent:
+                    budget.reserve += cost
+                return
+            spot = self._choose_spot(obs, s)
+            if spot is None:
+                self._fail(i, "no valid spot")
+                return
+            self._ref_pos[s.ref] = spot
+            out.append(_Pending(PlaceTower(s.tower, spot[0], spot[1]), obs.tick, "place", cost=cost, step=i,
+                                ref=s.ref))
+            budget.spend(cost)
+            return
+        tv = self._tower_view(obs, s.ref)
+        if tv is None:
+            if self._ref_unavailable(s.ref):
+                self._skip(i, f"tower {s.ref!r} does not exist")
+            return
+        if s.kind == "upgrade":
+            tier = tv.p1 if s.path == 0 else tv.p2
+            cost = self.knowledge.upgrade_cost(tv.type_name, s.path, tier) if self.knowledge is not None else None
+            if cost is None:
+                self._skip(i, f"no upgrade price for {tv.type_name} path {s.path} tier {tier + 1}")
+                return
+            cost += self.cfg.price_margin
+            if cost > budget.free:
+                if urgent:
+                    budget.reserve += cost
+                return
+            out.append(_Pending(UpgradeTower(tv.id, s.path), obs.tick, "upgrade", cost=cost, step=i, ref=s.ref))
+            budget.spend(cost)
+        elif s.kind == "sell":
+            out.append(_Pending(SellTower(tv.id), obs.tick, "sell", step=i, ref=s.ref))
+        elif s.kind == "target":
+            out.append(_Pending(SetTargeting(tv.id, s.mode), obs.tick, "target", step=i, ref=s.ref))
+        elif s.kind == "withdraw":
+            out.append(_Pending(WithdrawBank(tv.id), obs.tick, "withdraw", step=i, ref=s.ref))
+        else:
+            self._skip(i, f"unknown step kind {s.kind!r}")
+
+    # ------------------------------------------------------------------ bananas
+    def _bananas(self, obs: "Observation", out: list[_Pending]) -> None:
+        if not self.cfg.collect_bananas:
+            return
+        pol = self.cfg.bananas
+        cols = obs.my_board.collectables or ()
+        prev = self._collect_prev
+        seen: dict[int, Point] = {}
+        clicks: list[Point] = []
+        for c in sorted(cols, key=lambda c: (c.expires_in, c.id)):
+            seen[c.id] = (c.x, c.y)
+            p = prev.get(c.id)
+            settled = p is not None and math.hypot(c.x - p[0], c.y - p[1]) <= pol.settle_px
+            if not (settled or c.expires_in <= pol.expiry_margin_s):
+                continue
+            last = self._clicked.get(c.id)
+            if last is not None and obs.tick - last < pol.reclick_ticks:
+                continue
+            self._clicked[c.id] = obs.tick
+            if any(math.hypot(c.x - x, c.y - y) <= pol.click_radius for x, y in clicks):
+                continue
+            clicks.append((c.x, c.y))
+        self._collect_prev = seen
+        self._clicked = {cid: t for cid, t in self._clicked.items() if cid in seen}
+        out.extend(_Pending(CollectAt(x, y), obs.tick, "collect") for x, y in clicks)
+
+
+def scripted_player(strategy: str | Path = "meta", **kwargs: Any) -> ScriptedPlayer:
+    """Convenience: ``ScriptedPlayer(load_strategy(strategy), **kwargs)``."""
+    return ScriptedPlayer(load_strategy(strategy), **kwargs)
