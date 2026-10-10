@@ -56,6 +56,10 @@ class PlayerState:
     synced_opponent_cash: float | None = None
     synced_opponent_income: float | None = None
     stats: dict[str, Any] = field(default_factory=dict)  # spent, sent eco, sends, pops, leaks ...
+    #: float32 accumulator of the 2.0 s CGameNetTickMessage cadence (sender side; ES §1.3)  # [WS5]
+    net_tick_timer: float = 0.0  # [WS5]
+    #: last lives value received from the opponent (network event 9, ES §1.3); None before the first one  # [WS5]
+    synced_opponent_lives: int | None = None  # [WS5]
 
 
 @dataclass(slots=True)
@@ -92,6 +96,8 @@ class NetMessage:
     sender: int
     kind: str  # "sent_wave" | "bloon_boost" | "round_complete" | "net_tick" | ...
     payload: dict[str, Any] = field(default_factory=dict)
+    #: tick during which it was posted; a message is never delivered in its posting tick  # [WS5]
+    posted_tick: int = -1  # [WS5]
 
 
 @dataclass(frozen=True, slots=True)

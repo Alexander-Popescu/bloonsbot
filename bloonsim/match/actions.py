@@ -118,6 +118,8 @@ class RejectReason(enum.Enum):
     POWER_INVALID_TARGET = "power_invalid_target"
     MATCH_OVER = "match_over"
     UNSUPPORTED = "unsupported"  # recognized but not implemented yet
+    UNKNOWN_SEND = "unknown_send"  # bloonset name not in GameData.sends  # [WS5]
+    INVALID_ARGUMENT = "invalid_argument"  # malformed action (path index, past tick, ...)  # [WS5]
 
 
 @dataclass(frozen=True, slots=True)

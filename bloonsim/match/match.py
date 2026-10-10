@@ -12,49 +12,225 @@ state. Players never get the state, only Observations.
 
 Actions: a player's own actions apply to their own field at APPLY_ACTIONS of the stamped tick. Their cross-field
 effects (sends, Bloon Boost) travel through ``match.network``.
+
+Sim conventions:
+* **Unimplemented phases/actions.** While other workstreams are still landing, a phase or action handler that
+  raises ``NotImplementedError`` is reported once (``UNIMPLEMENTED``, ``phase:<name>`` / ``action:<Type>``) and
+  skipped (the action is rejected with ``UNSUPPORTED``); strict mode raises. ``Match(tolerate_unimplemented=False)``
+  re-raises instead.
+* **Phase overrides.** ``Match(..., phase_overrides={Phase.X: fn or "module:function"})`` replaces phase
+  implementations (tests, experiments). Overrides are part of the Match, not the state; ``fork()`` keeps them.
+* **Action log.** Every submitted action is recorded with its submit tick (``Match.action_log``), so
+  ``players.replay`` can reproduce the run exactly (submit order fixes ``seq``). ``digest_every=N`` records
+  ``state_digest`` after every tick that is a multiple of N (``Match.digests``, keyed by ``state.tick``).
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Sequence
+from bisect import insort
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
+
+from bloonsim.constants import POWER_INITIAL_ELAPSED_FRACTION, SLOT_ORDER, TARGET_MODE_FLAGS
+from bloonsim.engine import phases as _phases
+from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
-    from bloonsim.engine.phases import StepContext
-    from bloonsim.match.actions import Action, ActionResult, StampedAction
-    from bloonsim.match.config import MatchConfig
+    from bloonsim.engine.phases import Phase, PhaseFn, StepContext
+    from bloonsim.engine.towers import TowerState
+    from bloonsim.match.actions import Action, ActionResult, RejectReason, StampedAction
+    from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.observation import Observation
-    from bloonsim.match.state import MatchResult, MatchState
+    from bloonsim.match.state import MatchResult, MatchState, PowerTrackerState
+    from bloonsim.players.base import MatchInfo
+
+
+# --------------------------------------------------------------------------------------------------
+# configuration and initial state
+# --------------------------------------------------------------------------------------------------
+
+def effective_powers(gd: "GameData", loadout: "Loadout") -> tuple[str, ...]:
+    """``match.powers.effective_powers`` (WS4), or the documented rule while WS4 is not merged: forced powers
+    override the loadout; otherwise the loadout minus banned powers, at most ``maximum_powers``."""
+    from bloonsim.match import powers
+
+    try:
+        return tuple(powers.effective_powers(gd, loadout))
+    except NotImplementedError:
+        r = gd.rules
+        if r.forced_powers:
+            return tuple(r.forced_powers)
+        chosen = tuple(p for p in loadout.powers if p not in r.banned_powers)
+        return chosen[: r.maximum_powers] if r.maximum_powers > 0 else chosen
+
+
+def initial_trackers(gd: "GameData", names: tuple[str, ...]) -> list["PowerTrackerState"]:
+    """``match.powers.init_trackers`` (WS4), or ES §9.1 directly while WS4 is not merged: ``max_uses = Count``,
+    ``elapsed = MaxCooldown * 0.5`` when HasInitialCooldown, else ``MaxCooldown`` (float32)."""
+    from bloonsim.match import powers
+    from bloonsim.match.state import PowerTrackerState
+
+    try:
+        return list(powers.init_trackers(gd, names))
+    except NotImplementedError:
+        out = []
+        for n in names:
+            pd = gd.powers[n]
+            mx = f32(pd.max_cooldown)
+            elapsed = f32(mx * POWER_INITIAL_ELAPSED_FRACTION) if pd.has_initial_cooldown else mx
+            out.append(PowerTrackerState(power=n, max_uses=int(pd.count), elapsed=elapsed))
+        return out
 
 
 def validate_config(config: "MatchConfig", gd: "GameData") -> None:
     """Raise ValueError for an unknown map/side, an illegal loadout (count, unknown tower, power rules)."""
-    raise NotImplementedError("WS5")
+    r = gd.rules
+    maps = {row[0] for row in gd.map_list}
+    if config.map_name not in maps:
+        raise ValueError(f"unknown map {config.map_name!r}")
+    if sorted(config.map_sides) != ["left", "right"]:
+        raise ValueError(f"map_sides must be a permutation of left/right, got {config.map_sides!r}")
+    if r.mode and config.mode != r.mode:
+        raise ValueError(f"config mode {config.mode!r} != GameData mode {r.mode!r}")
+    if r.ruleset and config.ruleset != r.ruleset:
+        raise ValueError(f"config ruleset {config.ruleset!r} != GameData ruleset {r.ruleset!r}")
+    if config.data_fingerprint and config.data_fingerprint != gd.fingerprint:
+        raise ValueError("config was created for different game data (fingerprint mismatch)")
+    if len(config.loadouts) != 2:
+        raise ValueError("exactly two loadouts are required")
+    max_towers = r.selectable_tower_count + config.unknowns.extra_lottery_towers
+    for i, lo in enumerate(config.loadouts):
+        if not lo.towers:
+            raise ValueError(f"player {i}: empty tower loadout")
+        if max_towers > 0 and len(lo.towers) > max_towers:
+            raise ValueError(f"player {i}: {len(lo.towers)} towers > {max_towers} allowed")
+        if len(set(lo.towers)) != len(lo.towers):
+            raise ValueError(f"player {i}: duplicate towers in loadout")
+        for t in lo.towers:
+            if t not in gd.towers:
+                raise ValueError(f"player {i}: unknown tower {t!r}")
+        if r.forced_powers:
+            if lo.powers and set(lo.powers) != set(r.forced_powers):
+                raise ValueError(f"player {i}: powers are forced to {r.forced_powers!r}")
+        else:
+            if r.maximum_powers > 0 and len(lo.powers) > r.maximum_powers:
+                raise ValueError(f"player {i}: more than {r.maximum_powers} powers")
+            for p in lo.powers:
+                if p not in gd.powers:
+                    raise ValueError(f"player {i}: unknown power {p!r}")
+                if p in r.banned_powers:
+                    raise ValueError(f"player {i}: power {p!r} is banned")
+    if config.max_round is not None and config.max_round < 0:
+        raise ValueError("max_round must be >= 0")
+    if config.max_ticks is not None and config.max_ticks <= 0:
+        raise ValueError("max_ticks must be > 0")
 
 
 def new_state(config: "MatchConfig", gd: "GameData") -> "MatchState":
     """Initial state: Setup.Money, Setup.Health, GiveCashAmount, power trackers, empty sides, RNG from seed."""
-    raise NotImplementedError("WS5")
+    from bloonsim.engine.state import SideState
+    from bloonsim.match.events import Event, EventKind
+    from bloonsim.match.state import MatchState, PlayerState
+    from bloonsim.rng import RngStreams
+
+    validate_config(config, gd)
+    r = gd.rules
+    players = []
+    for i, lo in enumerate(config.loadouts):
+        names = effective_powers(gd, lo)
+        players.append(PlayerState(index=i, loadout=lo, cash=float(r.start_cash), income=float(r.give_cash_amount),
+                                   lives=int(r.start_lives), income_multiplier=float(r.give_cash_amount_modifier),
+                                   powers=initial_trackers(gd, names)))
+    sides = [SideState(index=i, map_name=config.map_name, map_side=config.map_sides[i]) for i in (0, 1)]
+    ms = MatchState(config=config, players=players, sides=sides, rng=RngStreams(seed=int(config.seed)),
+                    data_fingerprint=gd.fingerprint)
+    ms.events.append(Event(kind=EventKind.MATCH_STARTED, tick=0,
+                           data={"map": config.map_name, "seed": int(config.seed)}))
+    return ms
+
+
+def match_info(ms: "MatchState", gd: "GameData", player: int) -> "MatchInfo":
+    """Static, visibility-filtered match description for ``player``."""
+    from bloonsim.constants import DT
+    from bloonsim.match.config import Visibility
+    from bloonsim.players.base import MatchInfo
+
+    cfg = ms.config
+    vis = cfg.visibility[player]
+    opp = 1 - player
+    show_opp = vis.opponent_loadout is not Visibility.HIDDEN
+    return MatchInfo(
+        player=player, map_name=cfg.map_name, my_map_side=cfg.map_sides[player],
+        opponent_map_side=cfg.map_sides[opp], my_towers=tuple(cfg.loadouts[player].towers),
+        my_powers=tuple(t.power for t in ms.players[player].powers),
+        opponent_towers=tuple(cfg.loadouts[opp].towers) if show_opp else None,
+        opponent_powers=tuple(t.power for t in ms.players[opp].powers) if show_opp else None,
+        mode=cfg.mode, ruleset=cfg.ruleset, dt=DT, is_host=(player == cfg.unknowns.host_slot),
+        data_fingerprint=gd.fingerprint)
+
+
+# --------------------------------------------------------------------------------------------------
+# the Match
+# --------------------------------------------------------------------------------------------------
+
+def _bind(order: tuple["Phase", ...], overrides: Mapping["Phase", Any]) -> tuple[tuple["Phase", "PhaseFn"], ...]:
+    out = []
+    for p in order:
+        impl = overrides.get(p, _phases.PHASE_IMPL[p])
+        out.append((p, _phases.resolve(impl) if isinstance(impl, str) else impl))
+    return tuple(out)
+
+
+def _sa_key(sa: "StampedAction") -> tuple[int, int, int]:
+    return (sa.tick, sa.player, sa.seq)
 
 
 class Match:
-    def __init__(self, state: "MatchState", gd: "GameData") -> None:
+    def __init__(self, state: "MatchState", gd: "GameData", *,
+                 phase_overrides: Mapping["Phase", "PhaseFn | str"] | None = None,
+                 tolerate_unimplemented: bool = True, digest_every: int | None = None) -> None:
         self.state = state
         self.gd = gd
+        self.phase_overrides: dict["Phase", Any] = dict(phase_overrides or {})
+        self.tolerate_unimplemented = tolerate_unimplemented
+        self.digest_every = digest_every
+        #: (submit tick, stamped action) in submit order (replays)
+        self.action_log: list[tuple[int, "StampedAction"]] = []
+        #: state.tick -> state_digest, recorded when ``digest_every`` is set
+        self.digests: dict[int, str] = {}
+        self._last_obs_tick: dict[int, int] = {}
+        self._pre = _bind(_phases.PRE_ORDER, self.phase_overrides)
+        self._slot = _bind(_phases.SLOT_PHASE_ORDER, self.phase_overrides)
+        self._post = _bind(_phases.POST_ORDER, self.phase_overrides)
+
+    def options(self) -> dict[str, Any]:
+        """Constructor keyword options (to build an equivalent Match, e.g. in a worker)."""
+        return {"phase_overrides": dict(self.phase_overrides), "tolerate_unimplemented": self.tolerate_unimplemented,
+                "digest_every": self.digest_every}
 
     # ---- construction ----
     @classmethod
-    def new(cls, config: "MatchConfig", gd: "GameData") -> "Match":
-        raise NotImplementedError("WS5")
+    def new(cls, config: "MatchConfig", gd: "GameData", **options: Any) -> "Match":
+        m = cls(new_state(config, gd), gd, **options)
+        m._record_digest()
+        return m
 
     @classmethod
-    def from_state(cls, state: "MatchState", gd: "GameData") -> "Match":
+    def from_state(cls, state: "MatchState", gd: "GameData", **options: Any) -> "Match":
         """Wrap an existing (e.g. cloned or scenario-built) state; checks the data fingerprint."""
-        raise NotImplementedError("WS5")
+        if state.data_fingerprint and gd.fingerprint and state.data_fingerprint != gd.fingerprint:
+            raise ValueError("state was built with different game data (fingerprint mismatch)")
+        return cls(state, gd, **options)
 
     def fork(self) -> "Match":
         """Independent copy (snapshot.clone_state) sharing ``gd``."""
-        raise NotImplementedError("WS5")
+        from bloonsim.match.snapshot import clone_state
+
+        m = Match(clone_state(self.state), self.gd, **self.options())
+        m.action_log = list(self.action_log)
+        m.digests = dict(self.digests)
+        m._last_obs_tick = dict(self._last_obs_tick)
+        return m
 
     # ---- time ----
     @property
@@ -78,24 +254,109 @@ class Match:
     # ---- actions ----
     def submit(self, player: int, actions: Sequence["Action"], at_tick: int | None = None) -> list["StampedAction"]:
         """Stamp actions for ``at_tick`` (default: the next tick to run) in submit order."""
-        raise NotImplementedError("WS5")
+        from bloonsim.match.actions import ACTION_TYPES, StampedAction
+
+        ms = self.state
+        if player not in (0, 1):
+            raise ValueError(f"player must be 0 or 1, got {player!r}")
+        tick = ms.tick if at_tick is None else int(at_tick)
+        if tick < ms.tick:
+            raise ValueError(f"cannot stamp an action for past tick {tick} (next tick is {ms.tick})")
+        out = []
+        for a in actions:
+            if not isinstance(a, ACTION_TYPES):
+                raise TypeError(f"not an Action: {a!r}")
+            sa = StampedAction(tick=tick, player=player, seq=ms.action_seq, action=a)
+            ms.action_seq += 1
+            insort(ms.pending_actions, sa, key=_sa_key)
+            self.action_log.append((ms.tick, sa))
+            out.append(sa)
+        return out
 
     # ---- stepping ----
+    def _run_phase(self, phase: "Phase", fn: "PhaseFn", ctx: "StepContext") -> None:
+        try:
+            fn(self.state, self.gd, ctx)
+        except NotImplementedError as e:
+            if not self.tolerate_unimplemented:
+                raise
+            ctx.report_unimplemented(f"phase:{phase.value}" + (f" ({e})" if str(e) else ""))
+
+    def _step_one(self) -> None:
+        from bloonsim.engine.phases import StepContext
+
+        ms = self.state
+        ctx = StepContext(ms=ms, gd=self.gd, tick=ms.tick)
+        for phase, fn in self._pre:
+            self._run_phase(phase, fn, ctx)
+        for slot in SLOT_ORDER:
+            if ms.players[slot].game_over:
+                continue
+            ctx.slot = slot
+            for phase, fn in self._slot:
+                self._run_phase(phase, fn, ctx)
+        ctx.slot = None
+        for phase, fn in self._post:
+            self._run_phase(phase, fn, ctx)
+        ms.tick += 1
+        self._record_digest()
+
+    def _record_digest(self) -> None:
+        if self.digest_every and self.state.tick % self.digest_every == 0:
+            from bloonsim.match.snapshot import state_digest
+
+            self.digests[self.state.tick] = state_digest(self.state)
+
     def step(self, n: int = 1) -> None:
         """Run ``n`` ticks (stops early when the match ends)."""
-        raise NotImplementedError("WS5")
+        for _ in range(n):
+            if self.state.result is not None:
+                return
+            self._step_one()
 
     def run_until(self, *, tick: int | None = None, time: float | None = None, round_start: int | None = None,
                   max_ticks: int | None = None) -> None:
-        raise NotImplementedError("WS5")
+        """Step until any given condition holds (``state.tick >= tick``, ``time >= time``, round ``round_start``
+        has started), the match ends, or ``max_ticks`` ticks ran in this call."""
+        if tick is None and time is None and round_start is None and max_ticks is None:
+            raise ValueError("run_until needs at least one condition")
+        ms = self.state
+        n = 0
+        while ms.result is None:
+            if tick is not None and ms.tick >= tick:
+                return
+            if time is not None and ms.time >= time:
+                return
+            if round_start is not None and ms.round.current >= round_start:
+                return
+            if max_ticks is not None and n >= max_ticks:
+                return
+            self._step_one()
+            n += 1
 
     # ---- observation ----
     def observe(self, player: int, since_tick: int | None = None) -> "Observation":
-        """Visibility-filtered observation for ``player`` (config.visibility[player])."""
-        raise NotImplementedError("WS5")
+        """Visibility-filtered observation for ``player`` (config.visibility[player]). ``since_tick`` defaults to
+        the tick of this Match's previous observation for the player (events/results since then)."""
+        from bloonsim.match.observation import build_observation
+
+        since = self._last_obs_tick.get(player, 0) if since_tick is None else since_tick
+        obs = build_observation(self.state, self.gd, player, self.state.config.visibility[player], since)
+        self._last_obs_tick[player] = self.state.tick
+        return obs
+
+    def info(self, player: int) -> "MatchInfo":
+        return match_info(self.state, self.gd, player)
+
+    def digest(self) -> str:
+        from bloonsim.match.snapshot import state_digest
+
+        return state_digest(self.state)
 
 
-# ---- phase functions bound by engine.phases.PHASE_IMPL ----
+# --------------------------------------------------------------------------------------------------
+# phase functions bound by engine.phases.PHASE_IMPL
+# --------------------------------------------------------------------------------------------------
 
 def apply_pending_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
     """Phase APPLY_ACTIONS: pop the actions stamped <= tick, order them by (tick, player, seq), then validate,
@@ -107,13 +368,305 @@ def apply_pending_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") 
     * SendBloons -> match.sends;
     * ActivatePower -> match.powers;
     * CollectAt / WithdrawBank -> engine.collectables."""
-    raise NotImplementedError("WS5")
+    from bloonsim.match.events import Event, EventKind
+
+    pend = ms.pending_actions
+    n = 0
+    while n < len(pend) and pend[n].tick <= ctx.tick:
+        n += 1
+    if n == 0:
+        return
+    due = pend[:n]
+    del pend[:n]
+    order = ms.config.unknowns.action_order_within_tick
+    if order != "player_index":
+        ctx.report_unknown("action_order_within_tick", f"unsupported value {order!r}; using player_index")
+    for sa in due:
+        res = apply_action(ms, gd, ctx, sa)
+        ms.action_results.append(res)
+        if not res.accepted:
+            ctx.emit(Event(kind=EventKind.ACTION_REJECTED, tick=ctx.tick, player=sa.player,
+                           data={"action": type(sa.action).__name__, "seq": sa.seq,
+                                 "reason": res.reason.value if res.reason else None}))
 
 
 def check_match_end(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
-    """Phase END_CHECK: a player with ``game_over`` loses (both -> "both_dead"); config limits -> "limit"."""
-    raise NotImplementedError("WS5")
+    """Phase END_CHECK: a player with ``game_over`` loses (both -> "both_dead"); config limits -> "limit".
+
+    ``max_round = r`` ends the match when round r+1 starts (round r was played out); ``max_ticks = n`` ends it
+    after n ticks. A limit result has no winner."""
+    from bloonsim.match.events import Event, EventKind
+    from bloonsim.match.state import MatchResult
+
+    if ms.result is not None:
+        return
+    dead = [p.index for p in ms.players if p.game_over]
+    cfg = ms.config
+    result = None
+    if len(dead) == 2:
+        result = MatchResult(winner=None, reason="both_dead", tick=ctx.tick, round=ms.round.current)
+    elif len(dead) == 1:
+        result = MatchResult(winner=1 - dead[0], reason="lives", tick=ctx.tick, round=ms.round.current)
+    elif cfg.max_round is not None and ms.round.current > cfg.max_round:
+        result = MatchResult(winner=None, reason="limit", tick=ctx.tick, round=ms.round.current)
+    elif cfg.max_ticks is not None and ctx.tick + 1 >= cfg.max_ticks:
+        result = MatchResult(winner=None, reason="limit", tick=ctx.tick, round=ms.round.current)
+    if result is not None:
+        ms.result = result
+        ctx.emit(Event(kind=EventKind.MATCH_ENDED, tick=ctx.tick,
+                       data={"winner": result.winner, "reason": result.reason, "round": result.round}))
+
+
+# ---- action application ----
+
+def _find_tower(ms: "MatchState", player: int, tower_id: int) -> "tuple[TowerState | None, RejectReason | None]":
+    from bloonsim.match.actions import RejectReason
+
+    t = ms.sides[player].towers.get(tower_id)
+    if t is None:
+        if tower_id in ms.sides[1 - player].towers:
+            return None, RejectReason.NOT_OWNER
+        return None, RejectReason.NO_SUCH_TOWER
+    if t.owner != player:
+        return None, RejectReason.NOT_OWNER
+    if t.kind != "tower":
+        return None, RejectReason.NO_SUCH_TOWER
+    return t, None
+
+
+def tower_price(ms: "MatchState", gd: "GameData", player: int, base: float, x: float, y: float) -> float:
+    """Purchase price at a position: ``base * PriceModifier * price_multiplier`` (village discount etc., WS4).
+    ``RoundPriceModifier`` is 0 in Assault; a non-zero value is reported (its formula is not modelled)."""
+    from bloonsim.engine import modifiers
+
+    return float(base) * float(gd.rules.price_modifier) * float(modifiers.price_multiplier(ms, gd, player, x, y))
+
+
+def allowed_target_modes(ms: "MatchState", gd: "GameData", t: "TowerState") -> tuple[str, ...]:
+    """The tower's ``AvailableTargetModes`` after upgrades, else ``UnknownsConfig.default_target_modes``."""
+    modes: Any = None
+    try:
+        modes = gd.resolved(t.type_name, t.upgrade_seq).tower_fields.get("AvailableTargetModes")
+    except NotImplementedError:
+        modes = None
+    if not modes:
+        tdef = gd.towers.get(t.type_name)
+        modes = getattr(tdef, "available_target_modes", None) or ()
+    if not modes:
+        modes = ms.config.unknowns.default_target_modes
+    return tuple(modes)
 
 
 def apply_action(ms: "MatchState", gd: "GameData", ctx: "StepContext", sa: "StampedAction") -> "ActionResult":
-    raise NotImplementedError("WS5")
+    from bloonsim.match import actions as A
+
+    def reject(reason: "RejectReason", **info: object) -> "ActionResult":
+        return A.ActionResult(tick=ctx.tick, player=sa.player, seq=sa.seq, action=sa.action, accepted=False,
+                              reason=reason, info=dict(info))
+
+    if ms.result is not None or ms.players[sa.player].game_over:
+        return reject(A.RejectReason.MATCH_OVER)
+    handler = _DISPATCH.get(type(sa.action))
+    if handler is None:
+        return reject(A.RejectReason.UNSUPPORTED)
+    try:
+        return handler(ms, gd, ctx, sa, reject)
+    except NotImplementedError as e:
+        what = f"action:{type(sa.action).__name__}" + (f" ({e})" if str(e) else "")
+        ctx.report_unimplemented(what)
+        return reject(A.RejectReason.UNSUPPORTED, detail=what)
+
+
+def _ok(ctx: "StepContext", sa: "StampedAction", **info: object) -> "ActionResult":
+    from bloonsim.match.actions import ActionResult
+
+    return ActionResult(tick=ctx.tick, player=sa.player, seq=sa.seq, action=sa.action, accepted=True, info=dict(info))
+
+
+def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    from bloonsim.engine import placement, towers
+    from bloonsim.match import economy
+    from bloonsim.match.actions import RejectReason
+    from bloonsim.match.events import Event, EventKind
+
+    a = sa.action
+    p = sa.player
+    if a.tower not in ms.config.loadouts[p].towers or a.tower not in gd.towers:
+        return reject(RejectReason.NOT_IN_LOADOUT)
+    if gd.rules.round_price_modifier:
+        ctx.report_unimplemented("RoundPriceModifier")
+    x, y = f32(a.x), f32(a.y)
+    price = tower_price(ms, gd, p, gd.towers[a.tower].base_cost, x, y)
+    if not price <= ms.players[p].cash:  # cost is checked before the mask (tower_placement::can_place)
+        return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
+    side = ms.sides[p]
+    chk = placement.can_place(side, gd, ms.config.map_name, a.tower, x, y)
+    if not chk.ok:
+        return reject(RejectReason.INVALID_PLACEMENT, why=chk.reason, blocking_tower=chk.blocking_tower)
+    t = towers.create_tower(side, gd, ctx, a.tower, x, y, owner=p, price_paid=price)
+    economy.spend(ms, ctx, p, price)
+    ctx.emit(Event(kind=EventKind.TOWER_PLACED, tick=ctx.tick, player=p, side=p,
+                   data={"tower_id": t.id, "type": a.tower, "x": x, "y": y, "cost": price}))
+    return _ok(ctx, sa, tower_id=t.id, cost=price)
+
+
+def _do_upgrade(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    from bloonsim.engine import towers
+    from bloonsim.match import economy
+    from bloonsim.match.actions import RejectReason
+    from bloonsim.match.events import Event, EventKind
+
+    a = sa.action
+    p = sa.player
+    t, why = _find_tower(ms, p, a.tower_id)
+    if t is None:
+        return reject(why)
+    if a.path not in (0, 1):
+        return reject(RejectReason.INVALID_ARGUMENT, why="path must be 0 or 1")
+    r = gd.rules
+    if not r.can_upgrade_towers:
+        return reject(RejectReason.UPGRADE_LOCKED)
+    tiers = [t.upgrade_seq.count(0), t.upgrade_seq.count(1)]
+    tier = tiers[a.path] + 1
+    tdef = gd.towers[t.type_name]
+    if tier > len(tdef.upgrade_prices[a.path]):
+        return reject(RejectReason.MAX_TIER)
+    cap = r.max_upgrade_path1 if a.path == 0 else r.max_upgrade_path2
+    if cap >= 0 and tier > cap:
+        return reject(RejectReason.UPGRADE_LOCKED)
+    tiers[a.path] = tier
+    if tdef.legal_combos and (tiers[0], tiers[1]) not in tdef.legal_combos:
+        return reject(RejectReason.ILLEGAL_CROSSPATH)
+    if r.round_price_modifier:
+        ctx.report_unimplemented("RoundPriceModifier")
+    price = tower_price(ms, gd, p, tdef.upgrade_prices[a.path][tier - 1], t.x, t.y)
+    if not price <= ms.players[p].cash:
+        return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
+    towers.apply_upgrade(ms.sides[p], gd, ctx, t, a.path, price)
+    economy.spend(ms, ctx, p, price)
+    ctx.emit(Event(kind=EventKind.TOWER_UPGRADED, tick=ctx.tick, player=p, side=p,
+                   data={"tower_id": t.id, "path": a.path, "tier": tier, "cost": price,
+                         "upgrade_seq": tuple(t.upgrade_seq)}))
+    return _ok(ctx, sa, tower_id=t.id, cost=price, tier=tier)
+
+
+def _do_sell(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    from bloonsim.engine import towers
+    from bloonsim.match import economy
+    from bloonsim.match.actions import RejectReason
+    from bloonsim.match.events import Event, EventKind
+
+    a = sa.action
+    p = sa.player
+    t, why = _find_tower(ms, p, a.tower_id)
+    if t is None:
+        return reject(why)
+    if not gd.rules.can_sell_any_towers:
+        return reject(RejectReason.SELL_BLOCKED)
+    value = towers.sell_value(t, gd, ms.sides[p].round.round)
+    towers.remove_tower(ms.sides[p], ctx, t.id)
+    economy.add_cash(ms, ctx, p, value, economy.CashSource.SELL)
+    ctx.emit(Event(kind=EventKind.TOWER_SOLD, tick=ctx.tick, player=p, side=p,
+                   data={"tower_id": t.id, "type": t.type_name, "value": value}))
+    return _ok(ctx, sa, tower_id=t.id, value=value)
+
+
+def _do_targeting(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    from bloonsim.match.actions import RejectReason
+    from bloonsim.match.events import Event, EventKind
+
+    a = sa.action
+    t, why = _find_tower(ms, sa.player, a.tower_id)
+    if t is None:
+        return reject(why)
+    if a.mode not in TARGET_MODE_FLAGS or a.mode not in allowed_target_modes(ms, gd, t):
+        return reject(RejectReason.INVALID_TARGET_MODE)
+    t.targeting = a.mode
+    ctx.emit(Event(kind=EventKind.TARGETING_CHANGED, tick=ctx.tick, player=sa.player, side=sa.player,
+                   data={"tower_id": t.id, "mode": a.mode}))
+    return _ok(ctx, sa, tower_id=t.id)
+
+
+def _do_aim(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    a = sa.action
+    t, why = _find_tower(ms, sa.player, a.tower_id)
+    if t is None:
+        return reject(why)
+    t.aim_point = (f32(a.x), f32(a.y))
+    return _ok(ctx, sa, tower_id=t.id)
+
+
+def _do_ability(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    from bloonsim.engine import abilities
+    from bloonsim.match.events import Event, EventKind
+
+    a = sa.action
+    t, why = _find_tower(ms, sa.player, a.tower_id)
+    if t is None:
+        return reject(why)
+    reason = abilities.use_ability(ms, gd, ctx, sa.player, a.tower_id, a.slot)
+    if reason is not None:
+        return reject(reason)
+    ctx.emit(Event(kind=EventKind.ABILITY_USED, tick=ctx.tick, player=sa.player, side=sa.player,
+                   data={"tower_id": a.tower_id, "slot": a.slot}))
+    return _ok(ctx, sa, tower_id=a.tower_id)
+
+
+def _do_command(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    from bloonsim.engine import subtowers
+
+    a = sa.action
+    t, why = _find_tower(ms, sa.player, a.tower_id)
+    if t is None:
+        return reject(why)
+    fn = getattr(subtowers, "tower_command", None)
+    if fn is None:
+        raise NotImplementedError("WS4: engine.subtowers.tower_command")
+    reason = fn(ms, gd, ctx, sa.player, a.tower_id, a.command, a.args)
+    if reason is not None:
+        return reject(reason)
+    return _ok(ctx, sa, tower_id=a.tower_id)
+
+
+def _do_send(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    from bloonsim.match import sends
+
+    return sends.buy_send(ms, gd, ctx, sa.player, sa.action, sa.seq)
+
+
+def _do_power(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    from bloonsim.match import powers
+    from bloonsim.match.actions import RejectReason
+
+    if sa.action.power not in (t.power for t in ms.players[sa.player].powers):
+        return reject(RejectReason.NOT_IN_LOADOUT)
+    return powers.activate_power(ms, gd, ctx, sa.player, sa.action, sa.seq)
+
+
+def _do_collect(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    from bloonsim.engine import collectables
+
+    gained = collectables.collect_at(ms, gd, ctx, sa.player, f32(sa.action.x), f32(sa.action.y))
+    return _ok(ctx, sa, cash=gained)
+
+
+def _do_withdraw(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    from bloonsim.engine import collectables
+
+    t, why = _find_tower(ms, sa.player, sa.action.tower_id)
+    if t is None:
+        return reject(why)
+    gained = collectables.withdraw_bank(ms, gd, ctx, sa.player, sa.action.tower_id)
+    return _ok(ctx, sa, cash=gained)
+
+
+def _build_dispatch() -> dict[type, Callable[..., "ActionResult"]]:
+    from bloonsim.match import actions as A
+
+    return {A.PlaceTower: _do_place, A.UpgradeTower: _do_upgrade, A.SellTower: _do_sell,
+            A.SetTargeting: _do_targeting, A.SetAimPoint: _do_aim, A.UseAbility: _do_ability,
+            A.TowerCommand: _do_command, A.SendBloons: _do_send, A.ActivatePower: _do_power,
+            A.CollectAt: _do_collect, A.WithdrawBank: _do_withdraw}
+
+
+_DISPATCH = _build_dispatch()

@@ -4,6 +4,24 @@ Used by the bot's analyzers (turn a World Model, including estimated opponent ca
 state), by tests (one tower vs one bloon), and by the conformance suite. A scenario never bypasses rules that
 matter for the outcome: towers are created with ``engine.towers.create_tower`` and placements are checked
 unless ``trust_positions`` is set.
+
+Construction order (WS5):
+1. ``match.new_state(config)`` (validates the config).
+2. Players: cash, income, lives, income timer; power trackers (``uses``; ``elapsed`` = seconds since the last use,
+   or since the match start for an unused power, as float32).
+3. Towers per side in the given order (= placement order): ``create_tower`` at ``(x, y)`` (placement checked
+   unless ``trust_positions``), then ``apply_upgrade`` for each path of ``upgrade_seq`` in purchase order.
+   ``total_spent`` defaults to base cost + listed upgrade prices x PriceModifier. ``targeting`` is set if given.
+4. Round: with ``round > 0`` the round is started on both fields through ``match.rounds.start_round`` (load the
+   waves, round hooks, reseed every tower in global order) when ``natural_waves == "from_round"``; with
+   ``"none"`` only the round counters are set and no natural wave is loaded. A tower's explicit ``rng_state``
+   is applied after the round start.
+   ``time_into_round > 0`` needs ``engine.spawning.fast_forward_natural_waves(side, gd, ctx, seconds)`` (WS2,
+   proposed): until it exists it is reported as UNIMPLEMENTED and the waves start from the round start. The
+   match clock is set to ``time_into_round`` (the absolute time of a scenario is not meaningful).
+5. Incoming sends: ``engine.spawning.enqueue_sent_wave`` on the receiving side, in order (sender = the other
+   player).
+6. Extra bloons: ``engine.bloons.add_bloon``, then distance/route/health are overwritten from the spec.
 """
 
 from __future__ import annotations
@@ -63,5 +81,110 @@ class Scenario:
     trust_positions: bool = False
 
 
+def default_total_spent(gd: "GameData", type_name: str, seq: tuple[int, ...]) -> float:
+    """Base cost plus the listed price of every bought tier, times PriceModifier (no village discount)."""
+    tdef = gd.towers[type_name]
+    total = float(tdef.base_cost)
+    counts = [0, 0]
+    for path in seq:
+        counts[path] += 1
+        total += float(tdef.upgrade_prices[path][counts[path] - 1])
+    return total * float(gd.rules.price_modifier)
+
+
 def build_state(scenario: Scenario, gd: "GameData") -> "MatchState":
-    raise NotImplementedError("WS5")
+    from bloonsim.engine import bloons as eb
+    from bloonsim.engine import placement, spawning, towers
+    from bloonsim.engine.phases import StepContext
+    from bloonsim.f32 import f32
+    from bloonsim.match import rounds
+    from bloonsim.match.match import new_state
+
+    if scenario.natural_waves not in ("from_round", "none"):
+        raise ValueError(f"natural_waves must be 'from_round' or 'none', got {scenario.natural_waves!r}")
+    ms = new_state(scenario.config, gd)
+    ctx = StepContext(ms=ms, gd=gd, tick=0)
+
+    # 2. players
+    for i, ps in enumerate(scenario.players):
+        p = ms.players[i]
+        p.cash, p.income, p.lives = float(ps.cash), float(ps.income), int(ps.lives)
+        p.income_timer = f32(ps.income_timer)
+        names = {t.power for t in p.powers}
+        for name in list(ps.power_uses) + list(ps.power_elapsed):
+            if name not in names:
+                raise ValueError(f"player {i}: power {name!r} is not in the effective loadout")
+        for t in p.powers:
+            if t.power in ps.power_uses:
+                t.uses = int(ps.power_uses[t.power])
+            if t.power in ps.power_elapsed:
+                t.elapsed = f32(ps.power_elapsed[t.power])
+
+    # 3. towers
+    rng_overrides: list[tuple[int, int, int]] = []
+    for i, ps in enumerate(scenario.players):
+        side = ms.sides[i]
+        for spec in ps.towers:
+            if spec.type_name not in ms.config.loadouts[i].towers:
+                raise ValueError(f"player {i}: tower {spec.type_name!r} is not in the loadout")
+            x, y = f32(spec.x), f32(spec.y)
+            if not scenario.trust_positions:
+                chk = placement.can_place(side, gd, ms.config.map_name, spec.type_name, x, y)
+                if not chk.ok:
+                    raise ValueError(f"player {i}: cannot place {spec.type_name} at ({spec.x}, {spec.y}): "
+                                     f"{chk.reason}")
+            tdef = gd.towers[spec.type_name]
+            base = float(tdef.base_cost) * float(gd.rules.price_modifier)
+            t = towers.create_tower(side, gd, ctx, spec.type_name, x, y, owner=i, price_paid=base)
+            counts = [0, 0]
+            for path in spec.upgrade_seq:
+                counts[path] += 1
+                price = float(tdef.upgrade_prices[path][counts[path] - 1]) * float(gd.rules.price_modifier)
+                towers.apply_upgrade(side, gd, ctx, t, path, price)
+            t.total_spent = float(spec.total_spent) if spec.total_spent is not None else \
+                default_total_spent(gd, spec.type_name, tuple(spec.upgrade_seq))
+            if spec.targeting is not None:
+                t.targeting = spec.targeting
+            if spec.rng_state is not None:
+                rng_overrides.append((i, t.id, int(spec.rng_state)))
+
+    # 4. round
+    if scenario.round > 0:
+        if scenario.natural_waves == "from_round":
+            rounds.start_round(ms, gd, ctx, scenario.round)
+            if scenario.time_into_round > 0:
+                ff = getattr(spawning, "fast_forward_natural_waves", None)
+                if ff is None:
+                    ctx.report_unimplemented("scenario.time_into_round (engine.spawning.fast_forward_natural_waves)")
+                else:
+                    for side in ms.sides:
+                        ff(side, gd, ctx, float(scenario.time_into_round))
+        else:
+            ms.round.current = scenario.round
+            for side in ms.sides:
+                side.round.round = scenario.round
+                side.round.active = True
+    for i, tid, state in rng_overrides:
+        tw = ms.sides[i].towers[tid]
+        tw.rng_state = state
+    for p in ms.players:
+        p.game_time = float(scenario.time_into_round)
+    ms.round.round_started_at = 0.0
+
+    # 5. incoming sends
+    for i, names in enumerate(scenario.incoming_sends):
+        for name in names:
+            if not spawning.enqueue_sent_wave(ms.sides[i], gd, ctx, name, camo=False, regrow=False, sender=1 - i):
+                raise ValueError(f"side {i}: send queue full while adding {name!r}")
+
+    # 6. extra bloons
+    for i, specs in enumerate(scenario.bloons):
+        side = ms.sides[i]
+        for bs in specs:
+            bid = eb.add_bloon(side, gd, ctx, bs.type_name, sent=bs.sent, camo=bs.camo, regrow=bs.regrow)
+            row = side.bloons.row_of(bid)
+            side.bloons.route[row] = int(bs.route)
+            side.bloons.distance[row] = f32(bs.distance)
+            if bs.health is not None:
+                side.bloons.health[row] = f32(bs.health)
+    return ms
