@@ -92,8 +92,19 @@ def _rules_fields() -> set[str]:
     return {f.name for f in dataclasses.fields(RulesInfo)}
 
 
+#: Behaviours that ES/research leave open but that have NO UnknownsConfig knob or PROVISIONAL constant yet. A
+#: pending test that depends on one names it as ``gap:<key>``; docs/simulator/CONFORMANCE.md lists them as gaps.
+KNOWN_GAPS: dict[str, str] = {
+    "incremental_crosspath_reapply": "ES §6.1 incremental upgrades vs wiki/rebuild numbers (BananaFarm 2/3 = 63 "
+                                     "deposits only when path 1 is bought after Monkey Bank); no knob",
+    "first_boost_tick": "ES UNKNOWN 12 (first boost tick 900 vs float32 901): neither knob nor PROVISIONAL",
+    "bloon_boost_child_copy": "ES UNKNOWN 14 (Bloon Boost status on children, GetCopy full duration): no knob",
+    "profile_0x240_timer": "ES UNKNOWN 10 (CGameProfile+0x240 timer meaning): no knob",
+}
+
+
 def validate_pending_name(name: str) -> None:
-    """``knob:<UnknownsConfig field>``, ``const:<constants attr>``, ``rule:<RulesInfo field>``."""
+    """``knob:<UnknownsConfig field>``, ``const:<constants attr>``, ``rule:<RulesInfo field>``, ``gap:<KNOWN_GAPS>``."""
     kind, _, ident = name.partition(":")
     if kind == "knob":
         assert ident in _UNKNOWN_FIELDS, f"no UnknownsConfig knob {ident!r}"
@@ -101,8 +112,10 @@ def validate_pending_name(name: str) -> None:
         assert hasattr(constants, ident), f"no constant {ident!r}"
     elif kind == "rule":
         assert ident in _rules_fields(), f"no RulesInfo field {ident!r}"
+    elif kind == "gap":
+        assert ident in KNOWN_GAPS, f"unregistered gap {ident!r}"
     else:
-        raise AssertionError(f"pending name must be knob:/const:/rule:, got {name!r}")
+        raise AssertionError(f"pending name must be knob:/const:/rule:/gap:, got {name!r}")
 
 
 def pending(check: str, *names: str, reason: str = "") -> Callable[[Callable[..., Any]], Callable[..., Any]]:
@@ -273,6 +286,41 @@ def submit_and_step(match: Any, player: int, action: Any) -> Any:
     rs = [r for r in match.state.action_results if r.tick == tick and r.player == player and r.action == action]
     assert rs, "no ActionResult recorded for the submitted action"
     return rs[-1]
+
+
+def find_tasks(tasks: Iterable[Any], type_name: str) -> list[Any]:
+    """Every TaskSpec of ``type_name`` in a task tree (depth-first, file order)."""
+    out: list[Any] = []
+    for t in tasks:
+        if t.type == type_name:
+            out.append(t)
+        out.extend(find_tasks(t.children, type_name))
+    return out
+
+
+def all_sequences(p1: int, p2: int) -> list[tuple[int, ...]]:
+    """Every purchase order reaching tiers (p1, p2): sequences of path indices (0 = path 1, 1 = path 2)."""
+    from itertools import combinations
+
+    n = p1 + p2
+    out = []
+    for pos in combinations(range(n), p1):
+        seq = [1] * n
+        for i in pos:
+            seq[i] = 0
+        out.append(tuple(seq))
+    return out
+
+
+def every_purchase_sequence(gd: Any) -> list[tuple[str, list[tuple[int, ...]]]]:
+    """(tower, every legal purchase order of every legal combo) for each tower with sprite UpgradeLevels."""
+    out = []
+    for name in sorted(gd.towers):
+        legal = sorted(gd.towers[name].legal_combos)
+        if len(legal) <= 1:
+            continue
+        out.append((name, [s for a, b in legal for s in all_sequences(a, b)]))
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------------------
