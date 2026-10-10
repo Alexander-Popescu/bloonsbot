@@ -3,6 +3,13 @@
 The weapon's ``CooldownTime`` is the ability cooldown. With ``StartsOnCooldown``, the first use waits one full
 cooldown. ``AbilityCooldown`` modifiers (Energy Beacon x0.7) apply. Deactivated Abilities (sabotage) blocks use.
 Readiness is visible to the owner only (VisibilityConfig).
+
+Engine rules used here (ES §6.1, CONFIRMED): a ManuallyFired weapon goes to IDLE when its cooldown ends and waits
+for the player; its cooldown uses only ``Mod.AbilityCooldown(CooldownTime)`` (so Tower Boost does not speed it
+up); between rounds its timer does not advance (WS3's state machine). Using an ability fires the weapon's tasks
+and puts the weapon into COOLDOWN with ``timer = 0`` (``CWeapon::EnterCooldown``; network event 29).
+Deactivated Abilities: ``PlayerState.stats["abilities_blocked"]`` truthy blocks use (sabotage powers are not part
+of Boosts Only).
 """
 
 from __future__ import annotations
@@ -11,17 +18,78 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
+    from bloonsim.data.towers import WeaponSpec
     from bloonsim.engine.phases import StepContext
+    from bloonsim.engine.towers import TowerState
     from bloonsim.match.actions import RejectReason
     from bloonsim.match.state import MatchState
 
 
+def _ability_slots_of(weapons: tuple["WeaponSpec | None", ...]) -> tuple[int, ...]:
+    return tuple(i for i, w in enumerate(weapons) if w is not None and bool(w.params.get("ManuallyFired", False)))
+
+
 def ability_slots(gd: "GameData", tower_type: str, p1: int, p2: int) -> tuple[int, ...]:
-    """Weapon slots that are abilities for this combo."""
-    raise NotImplementedError("WS4")
+    """Weapon slots that are abilities for this combo (resolved with the purchase order p1 tiers, then p2 tiers)."""
+    spec = gd.resolved(tower_type, (0,) * p1 + (1,) * p2)
+    return _ability_slots_of(spec.weapons)
+
+
+def tower_ability_slots(gd: "GameData", tower: "TowerState") -> tuple[int, ...]:
+    """Ability slots of a placed tower (its actual purchase sequence)."""
+    return _ability_slots_of(gd.resolved(tower.type_name, tower.upgrade_seq).weapons)
+
+
+def ability_cooldown(gd: "GameData", tower: "TowerState", slot: int) -> float:
+    """``Mod.AbilityCooldown(CooldownTime)`` of an ability slot (float32)."""
+    from bloonsim.engine.modifiers import effective_value
+    from bloonsim.f32 import f32
+
+    w = gd.resolved(tower.type_name, tower.upgrade_seq).weapons[slot]
+    assert w is not None
+    return effective_value(tower, "AbilityCooldown", f32(float(w.params.get("CooldownTime", 0.0))))
+
+
+def ability_ready(tower: "TowerState", slot: int) -> bool:
+    """A ManuallyFired weapon is usable while it waits in IDLE (ES §6.1)."""
+    from bloonsim.engine.towers import WeaponPhase
+
+    ws = tower.weapons[slot] if 0 <= slot < len(tower.weapons) else None
+    return ws is not None and ws.phase == WeaponPhase.IDLE and ws.enabled
 
 
 def use_ability(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, tower_id: int,
                 slot: int | None) -> "RejectReason | None":
     """Fire an ability now; returns None on success or the rejection reason."""
-    raise NotImplementedError("WS4")
+    from bloonsim.engine.towers import WeaponPhase
+    from bloonsim.engine.weapons import fire
+    from bloonsim.match.actions import RejectReason
+    from bloonsim.match.events import Event, EventKind
+
+    side = ms.sides[player]
+    tower = side.towers.get(tower_id)
+    if tower is None:
+        return RejectReason.NO_SUCH_TOWER
+    if tower.owner != player:
+        return RejectReason.NOT_OWNER
+    spec = gd.resolved(tower.type_name, tower.upgrade_seq)
+    slots = _ability_slots_of(spec.weapons)
+    if not slots:
+        return RejectReason.NO_ABILITY
+    if slot is None:
+        slot = slots[0]
+    if slot not in slots:
+        return RejectReason.NO_ABILITY
+    if ms.players[player].stats.get("abilities_blocked"):
+        return RejectReason.ABILITIES_BLOCKED
+    if not tower.enabled or not ability_ready(tower, slot):
+        return RejectReason.ABILITY_NOT_READY
+    ws = tower.weapons[slot]
+    w = spec.weapons[slot]
+    assert ws is not None and w is not None
+    fire(side, gd, ctx, tower, ws, w)
+    ws.phase = WeaponPhase.COOLDOWN  # CWeapon::EnterCooldown
+    ws.timer = 0.0
+    ctx.emit(Event(kind=EventKind.ABILITY_USED, tick=ctx.tick, player=player, side=player,
+                   data={"tower": tower_id, "slot": slot, "type": tower.type_name}))
+    return None

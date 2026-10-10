@@ -18,19 +18,34 @@
 
 **Seam contract:** WS3 calls ``effective_value`` / ``has_flag`` / ``recombine_if_dirty``. The wave-1 defaults are
 identity / ``base`` / no-op for a tower with no modifiers.
+
+Implementation notes (WS4):
+* A ``TowerModifier`` task with no ``Duration`` on priority level 0 is an **aura**: a persistent live task that
+  ``recombine_if_dirty`` reads (in task order). Without ``Duration`` on another level it is a permanent direct
+  modifier (e.g. a Sub's submerge self-buff). With ``Duration`` it is a timed modifier.
+* ``ModifierInstance`` objects are never mutated after creation, so ``snapshot(tower)`` (a tuple of references) is a
+  faithful copy of the stack for projectiles (``CWeapon::Fire`` copies the stack, ES §6.2).
+* Termination of tower-sourced modifiers (``TerminateOnUserUpgrade``, ``TerminateOnUserTargetChange``, source
+  removed) is detected lazily, both in the live task and when auras are combined, so it needs no hook from WS3.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterable, Mapping
+
+from bloonsim.constants import AURA_CARRY_STATS, AURA_PRIORITY_LEVEL, MODIFIER_INT_STATS
+from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
     from bloonsim.engine.phases import StepContext
     from bloonsim.engine.state import SideState
+    from bloonsim.engine.tasks import TaskContext
     from bloonsim.engine.towers import TowerState
     from bloonsim.match.state import MatchState
+    from bloonsim.data.towers import TaskSpec
 
 
 @dataclass(slots=True)
@@ -43,6 +58,83 @@ class ModifierInstance:
     terminate_on_upgrade: bool = False
     terminate_on_target_change: bool = False
     params: dict[str, Any] = field(default_factory=dict)
+    task_id: int | None = None  # [WS4] live "tower_modifier" task that owns this instance (None = combined aura)
+
+
+@dataclass(slots=True)
+class TowerModifierTask:
+    """Live task of kind "tower_modifier" (``CApplyTowerModifierTask``).  [WS4]
+
+    ``duration is None`` -> permanent: an aura (``is_aura``, level 0, recombined per tower) or a permanent direct
+    modifier. Otherwise ``elapsed += dt`` each TASKS phase and the task ends at ``elapsed >= duration``."""
+
+    id: int
+    owner_player: int
+    source_name: str  # power TypeName or tower type name
+    source_tower: int | None  # None for powers
+    level: int
+    values: dict[str, tuple[Any, Any]]
+    range: float  # float32 task Range
+    origin: tuple[float, float]
+    duration: float | None = None  # float32 seconds; None = permanent
+    elapsed: float = 0.0  # float32
+    is_aura: bool = False
+    use_range_modifier: bool = False
+    replaces_level: bool = False
+    stackable: bool = True
+    terminate_on_upgrade: bool = False
+    terminate_on_target_change: bool = False
+    modify_new_towers: bool = False
+    apply_to_user: bool = False
+    tower_filter: dict[str, Any] = field(default_factory=dict)
+    weapon_slot: int | None = None
+    task_path: tuple[int, ...] = ()
+    created_upgrades: int = 0  # len(source.upgrade_seq) at creation
+    created_targeting: str = ""
+    power: str | None = None
+    targets: list[tuple[int, int]] = field(default_factory=list)  # (tower id, insertion id), in add order
+    seen: list[int] = field(default_factory=list)  # tower ids considered at cast (ModifyNewlySpawnedTowers)
+    kind: str = "tower_modifier"
+    alive: bool = True
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# Stack evaluation
+# ------------------------------------------------------------------------------------------------------------------
+
+def _is_flag_pair(pair: tuple[Any, Any]) -> bool:
+    a, b = pair
+    return isinstance(a, bool) or isinstance(b, bool)
+
+
+def apply_stack(mods: Iterable[ModifierInstance], stat: str, base: float) -> float:
+    """Evaluate ``stat`` through ``mods`` (already in level, insertion order): ``x = x*a + b`` per modifier, float32
+    after every operation; integer stats are truncated after each step (ES §5.4, §5.6, §6.2)."""
+    x = base
+    is_int = stat in MODIFIER_INT_STATS
+    for m in mods:
+        pair = m.values.get(stat)
+        if pair is None or _is_flag_pair(pair):
+            continue
+        a, b = pair
+        if is_int:
+            x = int(math.trunc(f32(f32(x * float(a)) + float(b))))
+        else:
+            x = f32(f32(x * float(a)) + float(b))
+    return x
+
+
+def apply_flag(mods: Iterable[ModifierInstance], flag: str, base: bool) -> bool:
+    """Boolean stats: a pair ``[a, b]`` reads as ``x and a or b`` (``[true, true]`` grants the flag; INFERRED from the
+    ``x*a + b`` reading over booleans)."""
+    x = bool(base)
+    for m in mods:
+        pair = m.values.get(flag)
+        if pair is None:
+            continue
+        a, b = pair
+        x = (x and bool(a)) or bool(b)
+    return x
 
 
 def effective_value(tower: "TowerState", stat: str, base: float) -> float:
@@ -50,29 +142,361 @@ def effective_value(tower: "TowerState", stat: str, base: float) -> float:
     Wave-1 seam default: identity when the tower has no modifiers."""
     if not tower.modifiers:
         return base
-    raise NotImplementedError("WS4")
+    return apply_stack(tower.modifiers, stat, base)
 
 
 def has_flag(tower: "TowerState", flag: str, base: bool) -> bool:
     """Boolean modifiers such as CanTargetCamo / CanPopAllBloons. Wave-1 default: ``base`` when no modifiers."""
     if not tower.modifiers:
         return base
-    raise NotImplementedError("WS4")
+    return apply_flag(tower.modifiers, flag, base)
+
+
+def snapshot(tower: "TowerState | None") -> tuple[ModifierInstance, ...]:
+    """The stack as ``CWeapon::Fire`` copies it into each task (ES §6.2). Store it in ``TaskContext.modifier_snapshot``
+    / ``ProjectileState.modifier_snapshot`` and evaluate it with :func:`value_from_snapshot`."""
+    if tower is None or not tower.modifiers:
+        return ()
+    return tuple(tower.modifiers)
+
+
+def value_from_snapshot(snap: tuple[Any, ...], stat: str, base: float) -> float:
+    """``effective_value`` against a fire-time snapshot (identity for an empty snapshot)."""
+    if not snap:
+        return base
+    return apply_stack(snap, stat, base)
+
+
+def flag_from_snapshot(snap: tuple[Any, ...], flag: str, base: bool) -> bool:
+    if not snap:
+        return base
+    return apply_flag(snap, flag, base)
+
+
+def parse_modifier_values(raw: Mapping[str, Any] | None) -> dict[str, tuple[Any, Any]]:
+    """``Modifier`` dict of a TowerModifier task -> {stat: (a, b)}; non-pair values are kept as (v, v)."""
+    out: dict[str, tuple[Any, Any]] = {}
+    for k, v in (raw or {}).items():
+        if isinstance(v, (list, tuple)) and len(v) == 2:
+            out[k] = (v[0], v[1])
+        else:
+            out[k] = (v, v)
+    return out
+
+
+def _insert(tower: "TowerState", m: ModifierInstance) -> None:
+    tower.modifiers.append(m)
+    tower.modifiers.sort(key=lambda x: (x.level, x.insertion_id))
+
+
+def _d2(ax: float, ay: float, bx: float, by: float) -> float:
+    dx = f32(ax - bx)
+    dy = f32(ay - by)
+    return f32(f32(dx * dx) + f32(dy * dy))
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# Live tasks: helpers
+# ------------------------------------------------------------------------------------------------------------------
+
+def add_live_task(side: "SideState", ctx: "StepContext", task: Any) -> None:
+    """Insert a live task. During the TASKS pass (``ctx.scratch["in_tasks_pass"]``, proposed for WS3) it is queued in
+    ``pending_tasks`` (it first runs next tick); otherwise it is appended to ``side.tasks`` directly, which places it
+    after every existing task, exactly like the engine's vector."""
+    if ctx.scratch.get("in_tasks_pass"):
+        side.pending_tasks.append(task)
+    else:
+        side.tasks[task.id] = task
+
+
+def _iter_live(side: "SideState", kind: str) -> list[Any]:
+    out = [t for t in side.tasks.values() if getattr(t, "kind", None) == kind and t.alive]
+    out.extend(t for t in side.pending_tasks if getattr(t, "kind", None) == kind and t.alive)
+    return out
+
+
+def _source_valid(side: "SideState", task: TowerModifierTask) -> bool:
+    """A tower-sourced modifier ends when its tower is gone, upgraded (TerminateOnUserUpgrade) or retargeted
+    (TerminateOnUserTargetChange)."""
+    if task.source_tower is None:
+        return True
+    src = side.towers.get(task.source_tower)
+    if src is None:
+        return False
+    if task.terminate_on_upgrade and len(src.upgrade_seq) != task.created_upgrades:
+        return False
+    if task.terminate_on_target_change and src.targeting != task.created_targeting:
+        return False
+    return True
+
+
+def live_auras(side: "SideState") -> list[TowerModifierTask]:
+    """Alive, valid aura tasks of the field in task (creation) order."""
+    return [t for t in _iter_live(side, "tower_modifier") if t.is_aura and _source_valid(side, t)]
+
+
+def mark_all_dirty(side: "SideState") -> None:
+    for t in side.towers.values():
+        t.modifiers_dirty = True
+
+
+def _tower_filter_ok(flt: Mapping[str, Any], type_name: str) -> bool:
+    if not flt:
+        return True
+    inc = (flt.get("Include") or {}).get("TowerType")
+    exc = (flt.get("Exclude") or {}).get("TowerType")
+    if inc is not None and type_name not in inc:
+        return False
+    if exc is not None and type_name in exc:
+        return False
+    return True
+
+
+def end_modifier_task(side: "SideState", ctx: "StepContext", task: TowerModifierTask) -> None:
+    """Remove the task's ModifierInstances from its towers and kill it (``elapsed >= Duration`` or termination)."""
+    if not task.alive:
+        return
+    task.alive = False
+    if task.is_aura:
+        mark_all_dirty(side)
+        src = side.towers.get(task.source_tower) if task.source_tower is not None else None
+        if src is not None and not any(a.source_tower == src.id for a in live_auras(side)):
+            src.flags.pop("has_aura", None)
+        return
+    for tid, iid in task.targets:
+        t = side.towers.get(tid)
+        if t is None:
+            continue
+        t.modifiers = [m for m in t.modifiers if m.insertion_id != iid]
+    if task.power is not None:
+        from bloonsim.match.events import Event, EventKind
+
+        ctx.emit(Event(kind=EventKind.POWER_EXPIRED, tick=ctx.tick, player=task.owner_player, side=side.index,
+                       data={"power": task.power, "task": task.id}))
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# Firing a TowerModifier task (handler in engine.tasks.special)
+# ------------------------------------------------------------------------------------------------------------------
+
+def _candidate_towers(side: "SideState") -> list["TowerState"]:
+    """Towers of the tower manager (aircraft live in CAircraftManager; power towers are transient)."""
+    return [t for t in side.towers.values() if t.kind not in ("aircraft", "power")]
+
+
+def _add_to_tower(side: "SideState", ctx: "StepContext", task: TowerModifierTask, tower: "TowerState") -> None:
+    """``CApplyTowerModifierTask::AddModifier`` (ES §6.2): clear the level first if ReplacesPriorityLevel or not
+    Stackable; then add with a fresh global insertion id."""
+    if task.replaces_level or not task.stackable:
+        tower.modifiers = [m for m in tower.modifiers if m.level != task.level]
+    elif task.power is not None and ctx.unknowns.power_reactivation != "stack":
+        tower.modifiers = [m for m in tower.modifiers if not m.source.startswith(f"task:{task.power}:")]
+    iid = ctx.new_id()
+    _insert(tower, ModifierInstance(insertion_id=iid, level=task.level,
+                                    source=f"task:{task.source_name}:#{task.id}", values=task.values,
+                                    terminate_on_upgrade=task.terminate_on_upgrade,
+                                    terminate_on_target_change=task.terminate_on_target_change,
+                                    task_id=task.id))
+    task.targets.append((tower.id, iid))
+
+
+def _targets_in_range(side: "SideState", ctx: "StepContext", task: TowerModifierTask,
+                      exclude: Iterable[int] = ()) -> list["TowerState"]:
+    """``CTowerManager::GetTowersInRange`` (strict ``d^2 < r^2``) plus each tower's ``+0x128`` children."""
+    src = side.towers.get(task.source_tower) if task.source_tower is not None else None
+    r = f32(task.range)
+    if task.use_range_modifier and src is not None:
+        r = effective_value(src, "TargetRange", r)
+    r2 = f32(r * r)
+    ox, oy = task.origin
+    skip = set(exclude)
+    out: list["TowerState"] = []
+    chosen: set[int] = set()
+
+    def take(t: "TowerState") -> None:
+        if t.id in chosen or t.id in skip:
+            return
+        if not _tower_filter_ok(task.tower_filter, t.type_name):
+            return
+        chosen.add(t.id)
+        out.append(t)
+
+    for t in _candidate_towers(side):
+        is_self = src is not None and t.id == src.id
+        if is_self:
+            if task.apply_to_user:
+                take(t)
+            else:
+                continue
+        elif _d2(t.x, t.y, ox, oy) < r2:
+            take(t)
+        else:
+            continue
+        for cid in t.children:
+            c = side.towers.get(cid)
+            if c is None:
+                continue
+            if c.kind == "aircraft" and not ctx.unknowns.boosts_affect_aircraft:
+                continue
+            take(c)
+    return out
+
+
+def fire_tower_modifier(task: "TaskSpec", tctx: "TaskContext") -> TowerModifierTask | None:
+    """``CApplyTowerModifierTask::FireAt``: create the aura / timed / permanent modifier task (ES §6.2, §9.2)."""
+    p = task.params
+    ctx = tctx.ctx
+    side = tctx.side
+    if p.get("RoundDuration") is not None:
+        ctx.report_unimplemented("TowerModifier.RoundDuration")
+        return None
+    if "Area" in p:
+        ctx.report_unimplemented("TowerModifier.Area")
+    src = tctx.tower if (tctx.tower is not None and tctx.tower.kind != "power") else None
+    power = tctx.extra.get("power")
+    level = int(p.get("PriorityLevel", 0))
+    raw_dur = p.get("Duration")
+    duration = f32(float(raw_dur)) if raw_dur is not None and float(raw_dur) > 0 else None
+    is_aura = duration is None and level == AURA_PRIORITY_LEVEL and src is not None
+    origin = tctx.origin
+    if p.get("TargetIsWeaponTaskOrigin") and tctx.target_point is not None:
+        origin = tctx.target_point
+    elif src is not None and tctx.origin == (0.0, 0.0):
+        origin = (src.x, src.y)
+    apply_to_user = p.get("ApplyToUserTower")
+    if apply_to_user is None:
+        apply_to_user = ctx.unknowns.apply_to_user_tower_default
+    mt = TowerModifierTask(
+        id=ctx.new_id(), owner_player=tctx.owner_player,
+        source_name=power or (src.type_name if src is not None else "power"),
+        source_tower=src.id if src is not None else None, level=level,
+        values=parse_modifier_values(p.get("Modifier")), range=f32(float(p.get("Range", 0.0))), origin=origin,
+        duration=duration, is_aura=is_aura, use_range_modifier=bool(p.get("UseRangeModifier", False)),
+        replaces_level=bool(p.get("ReplacesPriorityLevel", False)), stackable=bool(p.get("Stackable", True)),
+        terminate_on_upgrade=bool(p.get("TerminateOnUserUpgrade", False)),
+        terminate_on_target_change=bool(p.get("TerminateOnUserTargetChange", False)),
+        modify_new_towers=bool(p.get("ModifyNewlySpawnedTowers", False)), apply_to_user=bool(apply_to_user),
+        tower_filter=dict(p.get("TargetingFilter") or {}), weapon_slot=tctx.weapon_slot, task_path=tctx.path,
+        created_upgrades=len(src.upgrade_seq) if src is not None else 0,
+        created_targeting=src.targeting if src is not None else "", power=power,
+    )
+    if is_aura:
+        assert src is not None
+        for old in live_auras(side):
+            if old.source_tower == src.id and old.weapon_slot == mt.weapon_slot and old.task_path == mt.task_path:
+                if old.created_upgrades == mt.created_upgrades and old.values == mt.values:
+                    return old  # already active (the aura weapon fired again)
+                end_modifier_task(side, ctx, old)
+        add_live_task(side, ctx, mt)
+        src.flags["has_aura"] = True
+        mark_all_dirty(side)
+        return mt
+    targets = _targets_in_range(side, ctx, mt)
+    mt.seen = [t.id for t in side.towers.values()]
+    for t in targets:
+        _add_to_tower(side, ctx, mt, t)
+    add_live_task(side, ctx, mt)
+    return mt
+
+
+def process_tower_modifier_task(side: "SideState", gd: "GameData", ctx: "StepContext",
+                                task: TowerModifierTask) -> None:
+    """Live processor body for kind "tower_modifier" (registered in engine.tasks.special)."""
+    if not _source_valid(side, task):
+        end_modifier_task(side, ctx, task)
+        return
+    if task.is_aura:
+        return
+    if task.modify_new_towers:
+        new = [t for t in side.towers.values() if t.id not in task.seen]
+        if new:
+            for t in _targets_in_range(side, ctx, task, exclude=task.seen):
+                _add_to_tower(side, ctx, task, t)
+            task.seen.extend(t.id for t in new)
+    if task.duration is None:
+        return
+    task.elapsed = f32(task.elapsed + ctx.dt)
+    if task.elapsed >= task.duration:
+        end_modifier_task(side, ctx, task)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# Village auras
+# ------------------------------------------------------------------------------------------------------------------
+
+def combine_auras(side: "SideState", ctx: "StepContext | None", x: float, y: float, type_name: str | None,
+                  exclude_source: int | None) -> dict[str, tuple[Any, Any]]:
+    """``CTowerManager::CombineModifiers`` for a point: per carried stat, the first aura (task order) in range that
+    changes it (ES §6.2). Range: ``d^2 <= Mod.TargetRange(Range)^2`` with the source tower's stack when
+    UseRangeModifier."""
+    out: dict[str, tuple[Any, Any]] = {}
+    auras = live_auras(side)
+    if not auras:
+        return out
+    rule = ctx.unknowns.aura_changes_stat_rule if ctx is not None else "key_present"
+    for a in auras:
+        src = side.towers.get(a.source_tower) if a.source_tower is not None else None
+        if src is None:
+            continue
+        if exclude_source is not None and src.id == exclude_source and not a.apply_to_user:
+            continue
+        if type_name is not None and not _tower_filter_ok(a.tower_filter, type_name):
+            continue
+        r = f32(a.range)
+        if a.use_range_modifier:
+            r = effective_value(src, "TargetRange", r)
+        if _d2(x, y, src.x, src.y) > f32(r * r):
+            continue
+        for stat in AURA_CARRY_STATS:
+            if stat in out:
+                continue
+            pair = a.values.get(stat)
+            if pair is None:
+                continue
+            if rule == "non_identity" and not _is_flag_pair(pair) and float(pair[0]) == 1.0 and float(pair[1]) == 0.0:
+                continue
+            out[stat] = pair
+    return out
 
 
 def recombine_if_dirty(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState") -> None:
     """Rebuild the tower's level-0 aura modifiers from the field's aura sources when ``modifiers_dirty``.
     Wave-1 seam default: clear the flag when no tower on the field has an aura weapon (WS4 replaces the check)."""
-    if not tower.modifiers and not any(t.flags.get("has_aura") for t in side.towers.values()):
-        tower.modifiers_dirty = False
+    if not tower.modifiers_dirty:
         return
-    raise NotImplementedError("WS4")
+    keep = [m for m in tower.modifiers if not m.is_aura]
+    combined = combine_auras(side, ctx, tower.x, tower.y, tower.type_name, exclude_source=tower.id)
+    if combined:
+        keep.append(ModifierInstance(insertion_id=0, level=AURA_PRIORITY_LEVEL, source="aura", values=combined,
+                                     is_aura=True))
+        keep.sort(key=lambda m: (m.level, m.insertion_id))
+    tower.modifiers = keep
+    tower.modifiers_dirty = False
 
 
-def price_multiplier(ms: "MatchState", gd: "GameData", player: int, x: float, y: float) -> float:
+def price_multiplier(ms: "MatchState", gd: "GameData", player: int, x: float, y: float, *,
+                     tower_id: int | None = None, type_name: str | None = None) -> float:
     """Cost modifier at a position (village discount, Price Gouge). Wave-1 default: 1.0 when no tower has
-    modifiers or auras."""
+    modifiers or auras.
+
+    ``tower_id``: price an upgrade of that tower (its own auras excluded, its non-aura Cost modifiers included).
+    Returns the product of the ``a`` factors; every Cost pair in 6.24 data has ``b == 0``."""
     side = ms.sides[player]
-    if not any(t.modifiers or t.flags.get("has_aura") for t in side.towers.values()):
+    tower = side.towers.get(tower_id) if tower_id is not None else None
+    auras = live_auras(side)
+    if not auras and (tower is None or not tower.modifiers):
         return 1.0
-    raise NotImplementedError("WS4")
+    mult = 1.0
+    if auras:
+        tn = type_name if type_name is not None else (tower.type_name if tower is not None else None)
+        pair = combine_auras(side, None, x, y, tn, exclude_source=tower_id).get("Cost")
+        if pair is not None:
+            mult = f32(mult * float(pair[0]))
+    if tower is not None:
+        for m in tower.modifiers:
+            if m.is_aura:
+                continue
+            pair = m.values.get("Cost")
+            if pair is not None and not _is_flag_pair(pair):
+                mult = f32(mult * float(pair[0]))
+    return mult

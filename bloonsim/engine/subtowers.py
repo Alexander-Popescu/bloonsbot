@@ -6,21 +6,158 @@
   UNKNOWN (``UnknownsConfig.return_to_sender_movement`` and later knobs).
 * Lifetimes: real-time ``Duration`` always; round-time ``TowerLifetime`` only while a round is active.
 * Aircraft target with the parent tower's mode through global getters (range 1000).
+
+WS4 implementation status:
+* Aircraft are ``TowerState(kind="aircraft")`` in ``side.towers`` with ``parent_id`` set and listed in the parent's
+  ``children``. Their weapon specs come from ``GameData.resolved(parent).aircraft``. Weapons run through WS3's
+  ``engine.weapons.process_weapon`` (which must use the parent's target mode with global getters for
+  ``kind == "aircraft"``; proposed to WS3). **Motion is not simulated**: the flight paths (curves, Heli pursuit
+  geometry) are not in ES, so aircraft stay where they were launched and ``return_to_sender_movement`` is reported.
+* Sub-towers (sentries, ``CreateTower``) are ``TowerState(kind="subtower")`` processed by WS3's TOWERS phase like any
+  tower (``round_lifetime_left`` = TowerLifetime counts only while a round is active).
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
+    from bloonsim.data.towers import TaskSpec
+    from bloonsim.data.upgrades import ResolvedTower
     from bloonsim.engine.phases import StepContext
+    from bloonsim.engine.state import SideState
+    from bloonsim.engine.tasks import TaskContext
+    from bloonsim.engine.towers import TowerState
     from bloonsim.match.state import MatchState
+
+
+def aircraft_spec(gd: "GameData", side: "SideState", aircraft: "TowerState") -> "ResolvedTower | None":
+    """Resolved aircraft definition: ``GameData.resolved(parent type, parent purchase sequence).aircraft``."""
+    parent = side.towers.get(aircraft.parent_id) if aircraft.parent_id is not None else None
+    if parent is None:
+        return None
+    return gd.resolved(parent.type_name, parent.upgrade_seq).aircraft
+
+
+def tick_lifetime(side: "SideState", ctx: "StepContext", tower: "TowerState") -> bool:
+    """``CBaseTower::Process`` lifetimes (ES §6.3): the real-time ``Duration`` always runs; the round-time
+    ``TowerLifetime`` only while a round is active. Returns True when the tower expired."""
+    expired = False
+    if tower.lifetime_left is not None:
+        tower.lifetime_left = f32(tower.lifetime_left - ctx.dt)
+        expired = expired or tower.lifetime_left <= 0.0
+    if tower.round_lifetime_left is not None and side.round.active:
+        tower.round_lifetime_left = f32(tower.round_lifetime_left - ctx.dt)
+        expired = expired or tower.round_lifetime_left <= 0.0
+    return expired
+
+
+def update_motion(side: "SideState", gd: "GameData", ctx: "StepContext", aircraft: "TowerState") -> None:
+    """``CAircraft::UpdateMotion``: not simulated (ES §6.3 gives only an outline; ES UNKNOWN 5)."""
+    from bloonsim.unknowns import require
+
+    if require(ctx.unknowns, "return_to_sender_movement", ctx.unknowns.return_to_sender_movement) is None:
+        ctx.report_unknown("return_to_sender_movement", "aircraft motion")
 
 
 def process_aircraft(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
     """Phase AIRCRAFT for field ``ctx.slot``. Wave-1 seam default: a no-op while no aircraft exists."""
     assert ctx.slot is not None
     side = ms.sides[ctx.slot]
-    if any(t.kind == "aircraft" for t in side.towers.values()):
-        raise NotImplementedError("WS4")
+    aircraft = [t for t in side.towers.values() if t.kind == "aircraft"]
+    if not aircraft:
+        return
+    from bloonsim.engine.modifiers import recombine_if_dirty
+    from bloonsim.engine.towers import remove_tower
+    from bloonsim.engine.weapons import process_weapon
+
+    for a in aircraft:
+        if a.id not in side.towers:
+            continue
+        if tick_lifetime(side, ctx, a):
+            remove_tower(side, ctx, a.id)
+            continue
+        spec = aircraft_spec(gd, side, a)
+        if spec is None:
+            ctx.report_unimplemented("aircraft without parent")
+            continue
+        if a.enabled:
+            recombine_if_dirty(side, gd, ctx, a)
+            for ws in a.weapons:
+                if ws is None or ws.slot >= len(spec.weapons):
+                    continue
+                w = spec.weapons[ws.slot]
+                if w is not None:
+                    process_weapon(side, gd, ctx, a, ws, w)
+        update_motion(side, gd, ctx, a)
+
+
+def _create(tctx: "TaskContext", type_name: str, x: float, y: float, kind: str) -> "TowerState":
+    from bloonsim.engine.towers import create_tower
+
+    parent = tctx.tower
+    assert parent is not None
+    t = create_tower(tctx.side, tctx.gd, tctx.ctx, type_name, x, y, owner=parent.owner, price_paid=0.0, kind=kind,
+                     parent_id=parent.id)
+    if t.id not in parent.children:
+        parent.children.append(t.id)
+    t.rng_state = parent.rng_state  # the tower RNG is copied to sub-objects (ES §7.1)
+    return t
+
+
+def launch_aircraft(task: "TaskSpec", tctx: "TaskContext") -> "TowerState | None":
+    """``CLaunchAircraftTask``: create the aircraft (``Aircraft`` type) at the parent, up to ``MaxAircraft``.
+    The launch RNG draws (ES §7.1) and the flight path (``Path``/``PathIndex``/``UseTargetPath``) are not modelled."""
+    p = task.params
+    parent = tctx.tower
+    ctx = tctx.ctx
+    if parent is None or not p.get("Aircraft"):
+        ctx.report_unimplemented("LaunchAircraft")
+        return None
+    type_name = str(p["Aircraft"])
+    alive = [c for c in parent.children if (t := tctx.side.towers.get(c)) is not None and t.type_name == type_name]
+    max_n = int(p.get("MaxAircraft", 1))
+    if max_n >= 0 and len(alive) >= max_n:
+        return None
+    a = _create(tctx, type_name, parent.x, parent.y, "aircraft")
+    td = tctx.gd.towers.get(type_name)
+    if td is not None and td.duration is not None:
+        a.lifetime_left = f32(float(td.duration))
+    ctx.report_unknown("return_to_sender_movement", "aircraft launch RNG/path")
+    return a
+
+
+def create_subtower(task: "TaskSpec", tctx: "TaskContext") -> "TowerState | None":
+    """``CreateTower`` (sentries): a temporary sub-tower at the task point, with ``TowerLifetime`` (round time) and,
+    with ``UseParentTowerUpgradeLevel``, the parent's purchase sequence (research/towers/monkey_engineer.md). The
+    child ``Tasks`` run on the new tower."""
+    from bloonsim.engine.tasks import TaskContext, run_tasks
+
+    p = task.params
+    parent = tctx.tower
+    if parent is None or not p.get("TowerType"):
+        tctx.ctx.report_unimplemented("CreateTower")
+        return None
+    x, y = tctx.target_point if tctx.target_point is not None else tctx.origin
+    t = _create(tctx, str(p["TowerType"]), f32(x), f32(y), "subtower")
+    if p.get("UseParentTowerUpgradeLevel"):
+        t.upgrade_seq = tuple(parent.upgrade_seq)
+        t.modifiers_dirty = True
+    if p.get("TowerLifetime") is not None:
+        t.round_lifetime_left = f32(float(p["TowerLifetime"]))
+    if task.children:
+        sub = TaskContext(side=tctx.side, gd=tctx.gd, ctx=tctx.ctx, owner_player=tctx.owner_player, tower=t,
+                          weapon_slot=None, origin=(t.x, t.y), target_point=(t.x, t.y), extra=dict(tctx.extra))
+        run_tasks(task.children, sub)
+    return t
+
+
+def tower_command(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, tower_id: int, command: str,
+                  args: tuple[Any, ...] = ()) -> bool:
+    """``TowerCommand`` actions (heli flight mode, redeploy, ...). None is modelled yet; returns False (WS5 maps it
+    to ``UNSUPPORTED``)."""
+    ctx.report_unimplemented(f"TowerCommand:{command}")
+    return False
