@@ -78,11 +78,14 @@ class ScreenTransform:
         return int(math.floor(sx + 0.5)), int(math.floor(sy + 0.5))
 
     def to_map(self, sx: int, sy: int) -> tuple[str, float, float] | None:
-        """(map side, x, y) under a screen pixel, or None outside both sides."""
+        """(map side, x, y) under a screen pixel, or None outside both sides.
+
+        The far edges are inclusive so that ``to_map(to_screen(p))`` holds for every point of the side (a point at
+        x = 239.9 can round to the pixel just past the last one)."""
         w, h = SIDE_W * self.scale, SIDE_H * self.scale
         for side in ("left", "right"):
             ox, oy = self._origin(side)
-            if ox <= sx < ox + w and oy <= sy < oy + h:
+            if ox <= sx <= ox + w and oy <= sy <= oy + h:
                 return side, (sx - ox) / self.scale, (sy - oy) / self.scale
         return None
 
