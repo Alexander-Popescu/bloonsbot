@@ -597,6 +597,14 @@ AoE details:
 - Firing loops over **sub-tasks on the outside, bloons on the inside**: every bloon gets the first sub-task before any bloon gets the second. Each child gets `FireAt(centre, dir, bloon)`.
 - At most MaxTargets bloons are hit (unsigned compare: −1 means all, 0 means none).
 
+**RotateAroundTower** (Glaive Lord; `CRotateAroundTowerMovement::OnWeaponFired` @0x10040fd06, `Process` @0x10040fdb0). The fields are +0x14 angle, +0x18 Offset, +0x1c Speed, +0x20 InitialAngle and +0x24 TerminateOnCompletedRevolution. Angles use **game degrees: 0 = screen +x, clockwise**. The old sim used 0 = up, which put the glaives 90° out of phase.
+- At fire: `angle = InitialAngle` (+360 for a left-handed tower); `pos = tower + Offset·GetVector2FromAngle(angle, 1)`.
+- Each tick: `angle += Speed·dt·(+1 right hand / −1 left hand)`, then pos is recomputed from the tower's current position.
+- TerminateOnCompletedRevolution terminates the projectile once `angle ≥ InitialAngle + 360` or `angle < InitialAngle`.
+- With no tower, the projectile runs OnCutOffEnd and then terminates.
+
+**Tower hand** (`CBaseTower+0x33e`, default 0 = right, toggled by `CBaseTower::SwitchHand` @0x1002b452c from the upgrade screen's button and synced over the network by event 65). This is a player action that mirrors MotionCurve and RotateAroundTower projectiles. It is not modelled; it is an open action-space item.
+
 **Homing movement** (`CTargetMovement`: OnWeaponFired @0x1004117c2, Process @0x10041195c, FindTarget @0x100411d0c, OnCollision @0x100411776, HandleEvent(BloonPopped) @0x100411656; `TargetIsValid` @0x100412387; `GetAngleBetweenVectors` @0x1008d720a). The movement has its **own** target at +0x48, separate from the projectile's target.
 
 At fire:

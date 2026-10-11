@@ -244,9 +244,10 @@ def test_rotate_around_tower(fgd):
             "Tasks": [{"Type": "Damage", "DamageType": "Piercing", "Amount": 1}]}
     run(sim, F.parse_task(node), tower=tw)
     p = projs(sim)[0]
-    assert (p.x, p.y) == pytest.approx((100.0, 68.0))
+    # [VERIFY] game angles (CRotateAroundTowerMovement @0x10040fd06): 0 = screen +x, clockwise
+    assert (p.x, p.y) == pytest.approx((132.0, 100.0))
     sim.step(15)
-    assert (p.x, p.y) == pytest.approx((132.0, 100.0), abs=0.01)
+    assert (p.x, p.y) == pytest.approx((100.0, 132.0), abs=0.01)
     sim.step(46)
     assert not p.alive
 

@@ -299,10 +299,10 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         m["center"] = (f32(cx), f32(cy))
         m["angle"] = f32(float(mv.get("InitialAngle", 0.0)))
         m["turned"] = 0.0
-        off = float(mv.get("Offset", 0.0))
-        a = math.radians(m["angle"])
-        p.x = f32(cx + off * math.sin(a))
-        p.y = f32(cy - off * math.cos(a))
+        # [VERIFY] CRotateAroundTowerMovement::OnWeaponFired @0x10040fd06: pos = tower + Offset *
+        # GetVector2FromAngle(angle, 1) -- game angles: 0 = screen +x, clockwise (right hand; the left hand starts
+        # at InitialAngle + 360 and turns the other way: not modelled, the hand flag defaults to right).
+        p.x, p.y = _orbit_pos(cx, cy, m["angle"], float(mv.get("Offset", 0.0)))
         p.prev_x, p.prev_y = p.x, p.y
     elif mtype in ("ReturnToSender", "MoveToTouch"):
         if mtype == "MoveToTouch" and ctx.unknowns.return_to_sender_movement is None:
@@ -983,21 +983,30 @@ def _move_curve(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
     p.x, p.y = nx, ny
 
 
+def _orbit_pos(cx: float, cy: float, angle_deg: float, off: float) -> tuple[float, float]:
+    """``tower + GetVector2FromAngle(angle, 1) * Offset`` in float32 (game angle: 0 = +x, clockwise on screen)."""
+    a = math.radians(float(angle_deg))
+    vx, vy = f32(math.cos(a)), f32(math.sin(a))
+    o = f32(off)
+    return f32(f32(cx) + f32(vx * o)), f32(f32(cy) + f32(vy * o))
+
+
 def _move_rotate(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
+    """``CRotateAroundTowerMovement::Process`` @0x10040fdb0 ([VERIFY] CONFIRMED): angle += Speed*dt (x +1 for the
+    right hand); pos = tower + Offset * (cos, sin)(angle) (game frame); TerminateOnCompletedRevolution -> terminate
+    once angle >= InitialAngle + 360 (or < InitialAngle). No tower -> OnCutOffEnd + Terminate."""
     m = p.private["mv"]
     tower = side.towers.get(p.owner_tower) if p.owner_tower else None
     if tower is not None:
         m["center"] = (f32(tower.x), f32(tower.y))
-    step = f32(float(mv.get("Speed", 0.0)) * ctx.dt)
-    m["angle"] = f32(m["angle"] + step)
+    step = f32(f32(float(mv.get("Speed", 0.0)) * f32(ctx.dt)) * f32(1.0))
+    m["angle"] = f32(step + m["angle"])
     m["turned"] = f32(m["turned"] + abs(step))
-    off = float(mv.get("Offset", 0.0))
-    a = math.radians(m["angle"])
     cx, cy = m["center"]
-    p.x = f32(cx + off * math.sin(a))
-    p.y = f32(cy - off * math.cos(a))
-    p.heading = a + math.pi / 2
-    if mv.get("TerminateOnCompletedRevolution") and m["turned"] >= 360.0:
+    p.x, p.y = _orbit_pos(cx, cy, m["angle"], float(mv.get("Offset", 0.0)))
+    p.heading = math.radians(float(m["angle"])) + math.pi  # tangent (sim frame), cosmetic
+    init = f32(float(mv.get("InitialAngle", 0.0)))
+    if mv.get("TerminateOnCompletedRevolution") and (init > m["angle"] or m["angle"] >= f32(init + f32(360.0))):
         terminate(side, gd, ctx, p, task)
 
 
