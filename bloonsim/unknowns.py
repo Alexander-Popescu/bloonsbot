@@ -232,19 +232,20 @@ class UnknownsConfig:
     upgrade_swap_replay: str = "rebuild_file_order"  # [WS1]
 
     # ---- towers / weapons / projectiles (WS3; ES §4-§6) ----
-    #: Grid scan order. ES §5.3 says cells are scanned "x-major"; read as x in the outer loop ("x_major").
-    #: "y_major" = y outer. Only affects which of several overlapping bloons a low-pierce projectile hits.  # [WS3]
+    #: Grid scan order. CONFIRMED "x_major" (x outer, y inner, then the overflow list:
+    #: ``CBloonManager::HandleCollision(CProjectile*)`` @0x10010c594 and ``GetBloonsInRange`` @0x100108af6;
+    #: ES §5.3). "y_major" = y outer (kept for experiments).  # [WS3]
     grid_scan_order: str = "x_major"  # [WS3]
-    #: Cells scanned around a projectile's *current* position for collision (ES §5.3: "the cells around the
-    #: current position"; the neighbourhood size is UNKNOWN). 1 = the 3x3 block.  # [WS3]
+    #: Extra cells scanned on each side of the projectile's circle: CONFIRMED 1 (x0 = floor((x - r)/cw) - 1,
+    #: x1 = floor((x + r)/cw) + 1, same for y, clamped; r = the projectile radius; @0x10010c594, ES §5.3).  # [WS3]
     collision_cell_reach: int = 1  # [WS3]
     #: Collision radius of a projectile without a ``Radius`` field (Dart, Apprentice bolt, boomerang...).
     #: CONFIRMED (CWeaponFactory::ReadTask @0x1000b621e-0x1000b6241, ES §5.3a): half the untrimmed height of its
     #: ``GraphicName`` InGame frame in logical units (``bloonsim.data.sprites``), else 5.0 (@0x100b0e490).
     #: None = that confirmed rule; a float overrides it for every Radius-less projectile (tests only).  # [WS3]
     projectile_default_radius: float | None = None  # [WS3]
-    #: ``ForcePersists`` on a Projectile (Bomb, Fireball) is not explained by ES. "ignore_popping_power" = the
-    #: projectile's pierce is NumPersists exactly (PoppingPower modifiers are not applied); "none" = no effect.  # [WS3]
+    #: ``ForcePersists`` on a Projectile: CONFIRMED "ignore_popping_power" (``CProjectile::FireAt`` @0x10041a06c:
+    #: pierce = NumPersists verbatim, no PoppingPower modifier and no max(p, 1)); "none" = no effect.  # [WS3]
     force_persists_meaning: str = "ignore_popping_power"  # [WS3]
     #: MotionCurve arc length: Bezier arc length is integrated with this many linear samples per curve (the
     #: engine's method is UNKNOWN).  # [WS3]
@@ -268,12 +269,12 @@ class UnknownsConfig:
     #: angle = u1 * 2pi, radius = u2 * Range (FireFullRange) or u2 * (Range - MinimumRange) + MinimumRange;
     #: path/placement-only options retry up to 100 times. The WaitTimeRange delay draws u3 from the same RNG.  # [WS3]
     random_fire_model: str | None = None  # [WS3]
-    #: Target movement ``SeekAngle``: the full cone width (a bloon qualifies within SeekAngle/2 of the heading)
-    #: or the half-angle. UNKNOWN.  # [WS3]
-    seek_angle_is_full_cone: bool = True  # [WS3]
-    #: Centre of a collision-triggered AreaOfEffect: ES says sub-tasks are ``FireAt(bloon)``; "bloon" = the hit
-    #: bloon's position (INFERRED), "projectile" = the projectile's position.  # [WS3]
-    aoe_center_on_hit: str = "bloon"  # [WS3]
+    #: Target movement ``SeekAngle``: CONFIRMED False = the half-angle (a bloon qualifies when
+    #: acos(clamp(dot(dir, toBloon))) * 180/pi <= SeekAngle; ``CTargetMovement::FindTarget``, ES §5.6).  # [WS3]
+    seek_angle_is_full_cone: bool = False  # [WS3]
+    #: Centre of a collision-triggered sub-task: CONFIRMED "projectile" (``CProjectile::OnCollision`` @0x10041a9e7
+    #: calls ``FireAt(bloon, projectile GetXY, direction)``, ES §5.4). "bloon" = the hit bloon's position.  # [WS3]
+    aoe_center_on_hit: str = "projectile"  # [WS3]
 
     # ---- [WS4b] Bloonchipper, aircraft, sub-towers (ES §5.8) ----
     #: Capacity of a ``UseBloonStore`` weapon without ``BloonStoreCap`` (the base Bloonchipper weapons).

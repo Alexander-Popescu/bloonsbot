@@ -216,7 +216,28 @@ def test_goto_target_ricochet(fgd):
     run(sim, F.parse_task(node), target_bloon=a, target_point=(150.0, 100.0))
     p = projs(sim)[0]
     sim.step(40)
-    assert hp(sim, a) == 9 and hp(sim, b) == 9 and hp(sim, c) == 10
+    # [WS9] CGoToTargetMovement::OnCollision runs before HandleCollision rings the bloon just hit, so an unpopped
+    # bloon re-targets itself; the projectile reaches that point and terminates (Process @0x1003f9b20).
+    assert hp(sim, a) == 9 and hp(sim, b) == 10 and hp(sim, c) == 10
+    assert not p.alive
+
+
+def test_goto_target_ricochet_through_popped_bloons(fgd):
+    sim = F.Sim(fgd)
+    a = F.add_bloon(sim.side, fgd, "Red", 150.0, 100.0, ms=sim.ms)
+    b = F.add_bloon(sim.side, fgd, "Red", 150.0, 160.0, ms=sim.ms)
+    c = F.add_bloon(sim.side, fgd, "Red", 150.0, 400.0, ms=sim.ms)
+    sim.step()
+    node = {"Type": "Projectile", "NumPersists": 5, "Radius": 3, "CollisionType": "Once",
+            "Movement": {"Type": "GoToTarget", "Speed": 500, "NextTargetRange": 180, "DestroyWhenNoTarget": True},
+            "Tasks": [{"Type": "Damage", "DamageType": "Piercing", "Amount": 1}]}
+    run(sim, F.parse_task(node), target_bloon=a, target_point=(150.0, 100.0))
+    p = projs(sim)[0]
+    sim.step(40)
+    bl = sim.side.bloons
+    gone = lambda bid: not any(int(bl.id[r]) == bid and bool(bl.alive[r]) and not bool(bl.popped[r])  # noqa: E731
+                               for r in range(int(bl.n)))
+    assert gone(a) and gone(b) and not gone(c)
     assert not p.alive  # no bloon within NextTargetRange after b -> destroyed
 
 
@@ -330,14 +351,15 @@ def test_status_effect_placeholder_and_filter(fgd, monkeypatch):
     assert calls == [0]
 
 
-def test_round_end_removes_projectiles_by_default(fgd):
+def test_round_end_keeps_projectiles_by_default(fgd):
+    # [WS9] CProjectile ctors set RemoveOnRoundEnd (+0x299) = false; ReadTask uses ReadIfExists @0x1000b6294.
     sim = F.Sim(fgd)
     run(sim, F.parse_task(STILL))
-    run(sim, F.parse_task({**STILL, "RemoveOnRoundEnd": False}))
+    run(sim, F.parse_task({**STILL, "RemoveOnRoundEnd": True}))
     sim.step()
     a, b = projs(sim)
     tasks.on_round_end(sim.ms, fgd, sim.ctx())
-    assert not a.alive and b.alive
+    assert a.alive and not b.alive
 
 
 def test_live_task_created_in_tasks_pass_runs_next_tick(fgd):

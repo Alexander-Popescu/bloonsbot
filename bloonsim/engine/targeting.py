@@ -219,18 +219,27 @@ def rows_in_range(side: "SideState", gd: "GameData", ctx: "StepContext", x: floa
     return rows[d2 <= rr * rr]
 
 
-def collision_candidates(side: "SideState", gd: "GameData", ctx: "StepContext", x: float, y: float) -> np.ndarray:
-    """Rows in the cells around ``(x, y)`` (``UnknownsConfig.collision_cell_reach``), in scan order, then the
-    overflow list (ES §5.3: the sweep scans only the cells around the *current* position)."""
+def collision_candidates(side: "SideState", gd: "GameData", ctx: "StepContext", x: float, y: float,
+                         radius: float = 0.0) -> np.ndarray:
+    """Rows in the cells around ``(x, y)``, in scan order, then the overflow list. [WS9] CONFIRMED
+    (``CBloonManager::HandleCollision(CProjectile*)`` @0x10010c594): x0 = clamp(floor((x - r)/cw) - reach),
+    x1 = clamp(floor((x + r)/cw) + reach), same for y, r = the projectile radius, reach =
+    ``UnknownsConfig.collision_cell_reach`` (1); only the current position is used (ES §5.3)."""
     g = get_grid(side, gd, ctx)
     if g.rows.size == 0:
         return g.rows
     reach = int(ctx.unknowns.collision_cell_reach)
-    cx0, cy0 = _cells(np.array([x], dtype=F32), np.array([y], dtype=F32))
-    cx0, cy0 = int(cx0[0]), int(cy0[0])
+    cw, ch = C.GRID_CELL_PX
+    r = F32(radius)
+    x0 = int(math.floor(float(F32(F32(x) - r) / F32(cw)))) - reach
+    x1 = int(math.floor(float(F32(F32(x) + r) / F32(cw)))) + reach
+    y0 = int(math.floor(float(F32(F32(y) - r) / F32(ch)))) - reach
+    y1 = int(math.floor(float(F32(F32(y) + r) / F32(ch)))) + reach
+    x0, x1 = min(max(x0, 0), C.GRID_COLS - 1), min(max(x1, 0), C.GRID_COLS - 1)
+    y0, y1 = min(max(y0, 0), C.GRID_ROWS - 1), min(max(y1, 0), C.GRID_ROWS - 1)
     parts = []
-    xs = range(max(0, cx0 - reach), min(C.GRID_COLS - 1, cx0 + reach) + 1)
-    ys = range(max(0, cy0 - reach), min(C.GRID_ROWS - 1, cy0 + reach) + 1)
+    xs = range(x0, x1 + 1)
+    ys = range(y0, y1 + 1)
     if g.x_major:
         for cx in xs:
             lo = np.searchsorted(g.keys, _cell_key(cx, ys.start, True), "left")

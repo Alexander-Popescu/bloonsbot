@@ -188,14 +188,20 @@ def on_round_end(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
     """Round-end hook for field ``ctx.slot``: terminate live tasks with ``RemoveOnRoundEnd``. (``RemoveAfterRoundStart``
     is never read by the binary, so Red Hot Spikes persist; ES §9.4.)
 
-    WS3: ``RemoveOnRoundEnd`` defaults to **true** (INFERRED: every persistent ground item - Spike Factory piles,
-    Red Hot Spikes, traps - sets it to false explicitly). Removal is silent (no on-terminate tasks; INFERRED).
-    Live tasks of other kinds opt in with a ``remove_on_round_end`` attribute or ``private``/``params`` key.
+    [WS9] Projectiles follow ``CProjectile::HandleEvent(CRoundEndedEvent)`` @0x100419f20 (``projectiles.on_round_ended``,
+    CONFIRMED): ``RemoveOnRoundEnd`` defaults to **false** (both ctors; ``ReadIfExists`` @0x1000b6294), and removal is
+    ``Terminate`` (runs the terminate tasks). Live tasks of other kinds opt in with a ``remove_on_round_end``
+    attribute or ``private``/``params`` key (silent removal, INFERRED).
     """
     assert ctx.slot is not None
     side = ms.sides[ctx.slot]
     for t in list(side.tasks.values()) + list(side.pending_tasks):
         if not t.alive:
+            continue
+        if getattr(t, "kind", None) == "projectile":
+            from bloonsim.engine.projectiles import on_round_ended
+
+            on_round_ended(side, gd, ctx, t)  # [WS9] CProjectile::HandleEvent(CRoundEndedEvent), CONFIRMED
             continue
         flag = getattr(t, "remove_on_round_end", None)
         if flag is None:
