@@ -244,9 +244,13 @@ def process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower:
     if (manual or p.get("StartsOnCooldown")) and not _round_active(side):
         return  # timers frozen between rounds (ES §6.1)
     dt = ctx.dt
+    use_store = bool(p.get("UseBloonStore"))
+    can_store = store_can_fire(side, gd, ctx, ws, spec) if use_store else True
     if ws.phase == WeaponPhase.WINDUP:
         ws.timer = f32(ws.timer + dt)
-        if ws.timer >= effective_fire_delay(tower, spec):
+        if ws.timer >= effective_fire_delay(tower, spec) and can_store:
+            if use_store and ws.target is not None:
+                ws.private.setdefault("bloon_store", []).append(int(ws.target))
             fire(side, gd, ctx, tower, ws, spec)
             enter_cooldown(ws)
         return
@@ -263,7 +267,40 @@ def process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower:
     disabled_modes = p.get("DisabledOnTargetModes") or ()
     if tower.targeting in disabled_modes:
         return
+    if not can_store:
+        return  # CBloonStore::Process: IDLE begins firing only while CanFire
     begin_firing(side, tower, ws, spec)
+
+
+def store_can_fire(side: "SideState", gd: "GameData", ctx: "StepContext", ws: "WeaponState",
+                   spec: "WeaponSpec") -> bool:
+    """``CBloonStore::CanFire`` @0x100356196 ([WS4b], ES §5.8): False while a MOAB-class bloon is stored; else the
+    stored load (Ceramic 3, other bloons 1) must be below ``BloonStoreCap`` (default:
+    ``UnknownsConfig.bloon_store_default_cap``). The store (``ws.private["bloon_store"]``, bloon ids in grab order)
+    drops a bloon when it pops, leaks (removed rows) or leaves the store (CShredBloon::Remove)."""
+    from bloonsim.constants import BLOON_TYPE_FLAGS
+    from bloonsim.engine.targeting import row_of
+
+    store = ws.private.get("bloon_store")
+    load = 0
+    if store:
+        b = side.bloons
+        keep = []
+        for bid in store:
+            r = row_of(side, bid)
+            if r is None or not bool(b.alive[r]):
+                continue
+            keep.append(bid)
+        store[:] = keep
+        for bid in keep:
+            flag = BLOON_TYPE_FLAGS[gd.bloon_order[int(b.type_idx[row_of(side, bid)])]]
+            if flag >= BLOON_TYPE_FLAGS["MOAB"]:
+                return False
+            load += 3 if flag == BLOON_TYPE_FLAGS["Ceramic"] else 1
+    cap = spec.params.get("BloonStoreCap")
+    if cap is None:
+        cap = ctx.unknowns.bloon_store_default_cap
+    return load < int(cap)
 
 
 def _update_aim(side: "SideState", tower: "TowerState", ws: "WeaponState") -> None:

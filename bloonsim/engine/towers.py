@@ -228,17 +228,22 @@ def _clock_seed(side: "SideState", ctx: "StepContext") -> int:
 
 def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: str, x: float, y: float,
                  *, owner: int, price_paid: float, kind: str = "tower", parent_id: int | None = None,
-                 upgrade_seq: tuple[int, ...] = ()) -> TowerState:
+                 upgrade_seq: tuple[int, ...] = (), own_definition: bool = False) -> TowerState:
     """Insert a tower (the caller validates and pays). Seeds ``rng_state`` per ``UnknownsConfig.new_tower_seed``,
     fires ``PlacementFiringSequence``. Events (TOWER_PLACED) are emitted by the match layer, not here.
-    ``upgrade_seq``: start from this purchase sequence (Engineer sentries with ``UseParentTowerUpgradeLevel``)."""
+    ``upgrade_seq``: start from this purchase sequence (Engineer sentries with ``UseParentTowerUpgradeLevel``).
+    [WS4b] ``own_definition``: an aircraft defined by its own .tower (``LaunchAircraft``: Aircraft Carrier, Phoenix,
+    Supply Drop), not by the parent's resolved ``AircraftList`` body; it keeps ``upgrade_seq`` and is marked
+    ``flags["launched"]``."""
     t = TowerState(id=ctx.new_id(), type_name=type_name, x=f32(x), y=f32(y), owner=owner, placed_tick=ctx.tick,
                    total_spent=float(price_paid), kind=kind, parent_id=parent_id, upgrade_seq=tuple(upgrade_seq))
     parent = side.towers.get(parent_id) if parent_id is not None else None
     if parent is not None:
         parent.children.append(t.id)
         t.rng_state = parent.rng_state  # copied to sub-objects (ES §7.1)
-        if kind == "aircraft":
+        if kind == "aircraft" and own_definition:
+            t.flags["launched"] = True
+        elif kind == "aircraft":
             t.upgrade_seq = parent.upgrade_seq
             t.flags["parent_type"] = parent.type_name
     else:
@@ -323,7 +328,7 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
         if c is None:
             continue
         c.rng_state = tower.rng_state
-        if c.kind == "aircraft":
+        if c.kind == "aircraft" and not c.flags.get("launched"):
             c_old = spec(gd, c, pol)
             c.upgrade_seq = tower.upgrade_seq
             c_new = spec(gd, c, pol)
@@ -349,6 +354,10 @@ def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerS
         priv = getattr(task, "private", None)
         if isinstance(priv, dict) and priv.get("terminate_on_tower_removed"):
             task.alive = False
+    if side.bloons.statuses:
+        from bloonsim.engine.status import on_tower_removed
+
+        on_tower_removed(side, tower_id)  # [WS4b] CShredBloon observes CTowerRemovedEvent
     return t
 
 

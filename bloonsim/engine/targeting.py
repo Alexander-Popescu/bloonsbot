@@ -193,6 +193,10 @@ def _eligible(side: "SideState", rows: np.ndarray, camo_ok: bool, underground_ok
         m &= ~b.camo[rows]
     if not underground_ok:
         m &= ~b.underground[rows]
+    if b.engine_flags:  # [WS4b] locked (+0x2f8) / inactive (+0x2f9 clear) bloons are skipped (ES §4.3, §5.8)
+        from bloonsim.engine.status import untouchable_mask
+
+        m &= ~untouchable_mask(side, rows)
     return m
 
 

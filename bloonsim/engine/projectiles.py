@@ -39,10 +39,11 @@ WS3 implementation choices (each INFERRED or a knob; none is ES-confirmed):
   90 degrees clockwise on screen. Scaling: ``UnknownsConfig.motion_curve_scale``. At the curve end:
   ``TerminateAtEndOfCurve`` -> terminate; ``OnlyCollidePastCutOff`` -> land and stay (Spike Factory piles);
   otherwise loop with a new projectile id.
-* ReturnToSender (knob None -> UNKNOWN_FALLBACK "straight"): ``StartOnTarget`` puts the projectile on its target
-  and runs the on-hit list on it at once (CollidesOnlyWithTarget); otherwise it flies to the target at ``Speed``
-  colliding normally. It then returns to the tower at ``ReturnSpeed`` and terminates on arrival; the terminate
-  list runs on the carried bloon (Bloonchipper).
+* ReturnToSender ([WS4b], traced: ES §5.8): at fire the target is locked; ``StartOnTarget`` puts the projectile on
+  its target and runs the on-hit list on it at once, then it returns along a fixed direction at ``ReturnSpeed``
+  pulling the bloon by the same step, and terminates once it passed its spawn point; the terminate list runs on the
+  carried bloon (Bloonchipper). MoveToTouch (not traced) uses the same model and reports
+  ``return_to_sender_movement``.
 * A projectile normally finds its TaskSpec through ``task_ref`` (``engine.tasks.lookup_task``). When the firing
   context carries no reference (``tctx.ref == ()``, e.g. WS4's power agents such as Red Hot Spikes), the frozen
   TaskSpec is kept in ``private["task"]`` instead (plain data; it pickles and digests with the state).
@@ -281,17 +282,9 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         p.y = f32(cy - off * math.cos(a))
         p.prev_x, p.prev_y = p.x, p.y
     elif mtype in ("ReturnToSender", "MoveToTouch"):
-        model = ctx.unknowns.return_to_sender_movement
-        if model is None:
-            ctx.report_unknown("return_to_sender_movement", f"{mtype} -> fallback 'straight'")
-        m["phase"] = "out"
-        m["home"] = (f32(tower.x), f32(tower.y)) if tower is not None else (x, y)
-        if mv.get("StartOnTarget") and tctx.target_bloon is not None:
-            r = row_of(side, tctx.target_bloon)
-            if r is not None:
-                p.x = p.prev_x = f32(float(side.bloons.x[r]))
-                p.y = p.prev_y = f32(float(side.bloons.y[r]))
-                m["phase"] = "grab"
+        if mtype == "MoveToTouch" and ctx.unknowns.return_to_sender_movement is None:
+            ctx.report_unknown("return_to_sender_movement", "MoveToTouch -> ReturnToSender model")
+        _rts_fire(side, gd, ctx, p, task, mv, tctx)
     elif mtype is not None:
         ctx.report_unimplemented(f"movement:{mtype}")
     add_live_task(side, ctx, p)
@@ -314,11 +307,6 @@ def process_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", p:
         r = row_of(side, p.target_bloon)
         if r is None or not bool(b.alive[r]) or bool(b.popped[r]):
             p.target_bloon = None
-    m = p.private["mv"]
-    if m.get("type") in ("ReturnToSender", "MoveToTouch") and m.get("phase") == "grab":
-        _rts_grab(side, gd, ctx, p, task)
-        if not p.alive:
-            return
     # 2. collide
     _collide(side, gd, ctx, p, task)
     if not p.alive:
@@ -450,6 +438,10 @@ def _collide(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projectil
         msk &= ~b.underground[rows]
     if not p.can_hit_camo:
         msk &= ~b.camo[rows]
+    if b.engine_flags:  # [WS4b] HandleCollision rejects +0x2f8 set / +0x2f9 clear (ES §5.3, §5.8)
+        from bloonsim.engine.status import untouchable_mask
+
+        msk &= ~untouchable_mask(side, rows)
     rows = rows[msk]
     if rows.size == 0:
         return
@@ -811,58 +803,106 @@ def _move_rotate(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
         terminate(side, gd, ctx, p, task)
 
 
-# ---- ReturnToSender (UNKNOWN; fallback "straight") ---------------------------------------------------------
+# ---- ReturnToSender (CReturnToSenderMovement, 0x1004034d4-0x100403da2; ES §5.8) -------------------------------
 
 
-def _rts_grab(side, gd, ctx, p, task) -> None:  # noqa: ANN001
+def _norm(dx: float, dy: float) -> tuple[float, float]:
+    """``v / sqrtf(v.v)`` in float32; a zero vector is left unchanged."""
+    ln = f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy))))
+    if ln == 0.0:
+        return f32(dx), f32(dy)
+    return f32(dx / ln), f32(dy / ln)
+
+
+def _rts_fire(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState, task: "TaskSpec",
+              mv: Any, tctx: "TaskContext") -> None:
+    """``OnWeaponFired`` @0x100403814: origin = the projectile's spawn point; the target bloon is locked (+0x2f8:
+    no Process, untargetable, no collision, no AoE). With ``StartOnTarget`` the projectile jumps onto the bloon, runs
+    its collision tasks on it at once (``CProjectile::OnCollision``: BloonChipperSuck) and turns back
+    (``ReturnToOrigin``)."""
+    from bloonsim.engine.status import BF_LOCKED, set_bloon_flags
     from bloonsim.engine.targeting import row_of
 
     m = p.private["mv"]
-    m["phase"] = "back"
-    if p.target_bloon is None:
+    if "RemoveOnRoundEnd" not in task.params:
+        p.private["remove_on_round_end"] = not ctx.unknowns.return_to_sender_survives_round_end
+    m["origin"] = (f32(p.x), f32(p.y))
+    m["returning"] = False
+    m["start_on_target"] = bool(mv.get("StartOnTarget", False))
+    m["speed"] = f32(float(mv.get("Speed", 0.0)))
+    m["return_speed"] = f32(float(mv.get("ReturnSpeed", mv.get("Speed", 0.0))))
+    m["dir"] = (0.0, 0.0)
+    m["carried"] = None
+    b = side.bloons
+    r = row_of(side, tctx.target_bloon) if tctx.target_bloon is not None else None
+    if r is None or not bool(b.alive[r]):
         return
-    r = row_of(side, p.target_bloon)
-    if r is None or not bool(side.bloons.alive[r]) or bool(side.bloons.popped[r]):
+    m["carried"] = int(b.id[r])
+    set_bloon_flags(side, int(b.id[r]), on=BF_LOCKED)
+    if not m["start_on_target"]:
         return
-    m["carried"] = p.target_bloon
+    p.x = p.prev_x = f32(float(b.x[r]))
+    p.y = p.prev_y = f32(float(b.y[r]))
     on_collision(side, gd, ctx, p, task, r)
+    _rts_return_to_origin(p)
+
+
+def _rts_return_to_origin(p: ProjectileState) -> None:
+    """``ReturnToOrigin`` @0x10040398c: direction = normalize(origin - position), fixed for the way back."""
+    m = p.private["mv"]
+    ox, oy = m["origin"]
+    m["dir"] = _norm(f32(ox - p.x), f32(oy - p.y))
+    m["returning"] = True
 
 
 def _move_rts(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
+    """``Process`` @0x100403a9a: target lost -> Terminate. Out: aim at the target every tick. Step =
+    dir * speed * dt (Speed out, ReturnSpeed back; float32). Back: the carried bloon moves by the same step
+    (``PullTarget``: snapped to the origin once the step passes it); at ``dot(origin - pos, dir) <= 0`` the projectile
+    terminates (its terminate tasks run on the carried bloon: ShredBloon). Out: at the target (radius +0x78 or
+    passed) -> ReturnToOrigin."""
     from bloonsim.engine.targeting import row_of
 
     m = p.private["mv"]
     b = side.bloons
-    if m.get("phase") == "out":
-        if p.target_bloon is None:
-            m["phase"] = "back"
-        else:
-            r = row_of(side, p.target_bloon)
-            tx, ty = float(b.x[r]), float(b.y[r])
-            dist = math.hypot(tx - p.x, ty - p.y)
-            step = f32(float(mv.get("Speed", 0.0)) * ctx.dt)
-            if dist <= step:
-                p.x, p.y = f32(tx), f32(ty)
-                m["phase"] = "back"
-            else:
-                p.heading = math.atan2(tx - p.x, -(ty - p.y))
-                p.speed = f32(float(mv.get("Speed", 0.0)))
-                _advance(p, ctx.dt)
-            return
-    if m.get("phase") == "back":
-        tower = side.towers.get(p.owner_tower) if p.owner_tower else None
-        hx, hy = (tower.x, tower.y) if tower is not None else m["home"]
-        dist = math.hypot(hx - p.x, hy - p.y)
-        step = f32(float(mv.get("ReturnSpeed", mv.get("Speed", 0.0))) * ctx.dt)
-        if dist <= step:
-            p.x, p.y = f32(hx), f32(hy)
+    tgt = m.get("carried")
+    r = row_of(side, tgt) if tgt is not None else None
+    if r is None or not bool(b.alive[r]):
+        m["carried"] = None
+        p.target_bloon = None
+        terminate(side, gd, ctx, p, task)
+        return
+    if not m["returning"]:
+        m["dir"] = _norm(f32(float(b.x[r]) - p.x), f32(float(b.y[r]) - p.y))
+    dx, dy = m["dir"]
+    spd = m["return_speed"] if m["returning"] else m["speed"]
+    step = (f32(f32(dx * spd) * ctx.dt), f32(f32(dy * spd) * ctx.dt))
+    p.x = f32(p.x + step[0])
+    p.y = f32(p.y + step[1])
+    p.travelled = f32(p.travelled + f32(math.hypot(step[0], step[1])))
+    ox, oy = m["origin"]
+    if m["returning"]:
+        b.x[r] = F32(f32(float(b.x[r]) + step[0]))
+        b.y[r] = F32(f32(float(b.y[r]) + step[1]))
+        passed = f32(f32(f32(oy - p.y) * step[1]) + f32(f32(ox - p.x) * step[0]))
+        if passed <= 0.0:
+            b.x[r], b.y[r] = F32(ox), F32(oy)
+        reached = f32(f32(f32(oy - p.y) * dy) + f32(f32(ox - p.x) * dx))
+        if reached <= 0.0:
+            if not m["start_on_target"]:
+                _cutoff_now(side, gd, ctx, p, task)
             terminate(side, gd, ctx, p, task)
-            return
-        p.heading = math.atan2(hx - p.x, -(hy - p.y))
-        p.speed = f32(float(mv.get("ReturnSpeed", mv.get("Speed", 0.0))))
-        _advance(p, ctx.dt)
-        carried = m.get("carried")
-        if carried is not None:
-            r = row_of(side, carried)
-            if r is None or not bool(b.alive[r]):
-                m["carried"] = None
+        return
+    tx, ty = f32(float(b.x[r]) - p.x), f32(float(b.y[r]) - p.y)
+    rad = f32(float(ctx.unknowns.return_to_sender_target_radius))
+    if f32(rad * rad) >= f32(f32(ty * ty) + f32(tx * tx)) or f32(f32(ty * dy) + f32(tx * dx)) <= 0.0:
+        _rts_return_to_origin(p)
+
+
+def _cutoff_now(side, gd, ctx, p, task) -> None:  # noqa: ANN001
+    """``CProjectile::OnCutOffEnd`` for a ReturnToSender projectile without StartOnTarget: CollisionType None fires
+    its payload (as in :func:`_cutoff`)."""
+    p.landed = True
+    if p.private["collision"] == NONE and not p.private.get("payload_fired"):
+        p.private["payload_fired"] = True
+        _run_children(side, gd, ctx, p, task, p.private["on_term"], hit_row=None, at=(p.x, p.y))

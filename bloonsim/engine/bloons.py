@@ -138,6 +138,10 @@ class BloonTable:
     #: [WS2] id -> damage type name of the last damaging hit (written by engine.damage, WS3); MultiLayerDamage
     #: re-applies the overflow with this type (ES §3.4)
     last_damage_type: dict[int, str] = field(default_factory=dict)
+    #: [WS4b] id -> engine flag bits (``engine.status.BF_*``): CBloon +0x2f8 "locked" (carried by a Bloonchipper
+    #: grab: no Process, untargetable, no collision, no AoE), +0x2f9 clear "inactive" (shredding non-MOAB), +0x2fa
+    #: "no move" (shredding / MoveOnCurve). Absent = all clear (the normal bloon). Sparse; written by engine.status.
+    engine_flags: dict[int, int] = field(default_factory=dict)
 
     def append(self, **cols: object) -> int:
         """Append one bloon (all columns), return its row index."""
@@ -169,7 +173,8 @@ class BloonTable:
         for name, _dtype in _ARRAY_COLS:
             setattr(self, name, getattr(self, name)[: self.n][keep])
         self.n = int(keep.sum())
-        for d in (self.statuses, self.hit_ring, self.moab_ancestors, self.overflow, self.last_damage_type):
+        for d in (self.statuses, self.hit_ring, self.moab_ancestors, self.overflow, self.last_damage_type,
+                  self.engine_flags):
             if d:
                 for bid in dead_ids.tolist():
                     d.pop(bid, None)
@@ -546,9 +551,10 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
         factor = np.ones(n0, dtype=np.float32)
         stop = np.zeros(n0, dtype=np.bool_)
         rate = np.ones(n0, dtype=np.float32)
-        if b.statuses:
-            for bid in sorted(b.statuses):
-                if not b.statuses[bid]:
+        if b.statuses or b.engine_flags:
+            # [WS4b] bloons with engine flags (Bloonchipper grab / shred / curve) go through the seam too
+            for bid in sorted(set(b.statuses) | set(b.engine_flags)):
+                if not b.statuses.get(bid) and not b.engine_flags.get(bid):
                     continue
                 i = int(np.searchsorted(b.id[:n0], bid))
                 if i >= n0 or int(b.id[i]) != bid or not active[i]:
@@ -747,7 +753,11 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
         _flush(side, pending)
         b.append_rows(rows_out)
         if pstat:
-            status_mod.on_pop(side, pid, child_ids)
+            # [WS4b] gd/ctx: children's StatusImmunity, and the Apply() of copied ShredBloon / MoveOnCurve
+            if status_mod.on_pop is getattr(status_mod, "on_pop_full", None):
+                status_mod.on_pop(side, pid, child_ids, gd=gd, ctx=ctx)
+            else:  # a test double of the wave-1 seam signature
+                status_mod.on_pop(side, pid, child_ids)
         if ml is not None and overflow > 0:
             _multilayer(side, gd, ctx, t, routes, pid, child_ids, overflow, pending)
     else:
