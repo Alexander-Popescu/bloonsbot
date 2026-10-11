@@ -206,10 +206,16 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
     # Radius.
     radius = params.get("Radius")
     if radius is None:
+        # CONFIRMED (CWeaponFactory::ReadTask 0x1000b61d1-0x1000b6241): GraphicName frame height / 2, else 5.0.
         rad = ctx.unknowns.projectile_default_radius
         if rad is None:
-            ctx.report_unknown("projectile_default_radius", "Projectile without Radius -> 0.0")
-            rad = 0.0
+            from bloonsim.data.sprites import NO_SPRITE_RADIUS, default_projectile_radius
+
+            rad = default_projectile_radius(params)
+            if rad is None:
+                ctx.report_unknown("projectile_default_radius",
+                                   f"GraphicName {params.get('GraphicName')!r} not in the frame table -> 5.0")
+                rad = NO_SPRITE_RADIUS
         radius = rad
     on_hit, on_term = _child_lists(task)
     coll = C.COLLISION_TYPES.get(params.get("CollisionType", "Once"), ONCE)

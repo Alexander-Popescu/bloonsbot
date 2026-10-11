@@ -380,7 +380,7 @@ Spread: `angle += r·Spread/2³¹ − Spread/2`, with `r` from the **user tower'
 
 - **Broad phase.** A 24×16 grid. Cell size = `(int)(screenW/24) × (int)(screenH/16)` (INFERRED 20×20 on a 480×320 logical field). Bloons with `Radius > cell` go to an overflow list checked last. Cells are scanned x-major, each cell in distance-sorted order. The scan stops when the projectile is dead or has no pierce left.
 - **Rejections** (`HandleCollision(CBloon*, CProjectile*, …)` @0x10010c8e4): CollisionType None; bloon popped, `+0x2f8` set or `+0x2f9` clear; underground; **camo without `CanHitCamo`**; `CollidesOnlyWithTarget` and the bloon is not the target; the projectile's ignore-status mask matches.
-- **Test.** `CCollisionFunctions::CircleToCircle` @0x1006ea50e: `d² ≤ (rProj + rBloon)²`, inclusive. If that fails, `CircleToLine` @0x1006ea544: the segment (prevPos → pos) against the bloon circle, using the **bloon radius only**. `rBloon` is the `.bloon` Radius; HitAddon is **not** used for projectiles.
+- **Test.** `CCollisionFunctions::CircleToCircle` @0x1006ea50e: `d² ≤ (rProj + rBloon)²`, inclusive (`rProj` default: §5.3a). If that fails, `CircleToLine` @0x1006ea544: the segment (prevPos → pos) against the bloon circle, using the **bloon radius only**. `rBloon` is the `.bloon` Radius; HitAddon is **not** used for projectiles.
 - **Once (1)** (`CBloon::CheckHit` @0x1001739e2, `CProjectile::HaveHitBloonPreviously` @0x10041ab78):
   - non-MOAB bloons store the projectile id in a 20-entry ring (the oldest entry is overwritten);
   - MOAB-class bloons are recorded in the projectile's own hit list;
@@ -388,6 +388,25 @@ Spread: `angle += r·Spread/2³¹ − Spread/2`, with `r` from the **user tower'
 - **Continual (2):** no memory; an overlapping bloon is hit every tick, costing pierce each time (INFERRED from the missing check).
 - Each clone gets a fresh id (`GenerateProjID` @0x1004190ca; `Clone` @0x100419b26 does not copy the hit list). Each MultiFire dart is therefore its own "once" identity.
 - **Edge case (INFERRED from the code):** the sweep scans only the cells around the *current* position, so a very fast projectile can miss a bloon near the start of its segment.
+
+### 5.3a Projectile radius default (CONFIRMED, WS9)
+
+`CWeaponFactory::ReadTask` @0x1000b0c72 parses `Projectile` (and `Harpoon` 0x10, `RBELimitedProjectile` 0x1f) tasks:
+- The sprite comes first: `GraphicName` → `CTextureManager::GetSpriteInfoPtr("InGame", name)` @0x1000b0e2d (kept at
+  `-0x98`); otherwise `SpriteFile` → `LoadCompound("Assets/JSON/WeaponSprites/", …)` and the sprite-info pointer is 0.
+- `Radius` (0x1000b61d1) is read with `ReadIfExists<float>` into `+0x2ac`. When it is absent **and** the task is
+  being created (the `bool` argument, `-0x2c`, is false; it is true when an existing task is patched), then
+  (0x1000b621e–0x1000b6241): `Radius = spriteInfo ? spriteInfo+0x2c × 0.5 : 5.0` (0.5 @0x100b0daa8, 5.0 @0x100b0e490).
+- `SSpriteInfo+0x2c` is set by `SpriteInformation::GetSpriteInfo` @0x1008e9f90: `|h × scale|` at 0x1008ea216, then
+  replaced at 0x1008eae87 by `|ah × scale|` when the cell has `aw/ah` (the untrimmed frame size). `scale` =
+  `CTextureManager::GetSpriteScale(eTextureSize)` @0x1009201a2, table @0x100b463c0 = {Low 1.0, High 0.5, 0.5, 0.25}
+  (names from `CTexture::TextureSizeToString` @0x1009125c4). So `+0x2c` is the frame height in logical units.
+- **Rule:** a projectile without `Radius` has radius = ½ × (untrimmed `InGame` frame height in logical units) =
+  `ah_High / 4`; without a `GraphicName` frame, 5.0. Examples: `dart_monkey_dart` (ah 40) 10.0, `boomerang` 5.0,
+  `glaive` 13.25, Buccaneer harpoon 3.75, Engineer nail 4.75; Bomb Tower / Mortar scenes (`SpriteFile`) 5.0.
+- A patch that only changes `GraphicName` keeps the radius (merge mode skips the default). The simulator computes the
+  default from the resolved `GraphicName` (`bloonsim/data/sprites.py`); every 6.24 GraphicName swap of a Radius-less
+  projectile (boomerang → boomerang_red, glaive → glaive_red) keeps the same frame height, so the two agree.
 
 ### 5.4 Pierce (CONFIRMED)
 

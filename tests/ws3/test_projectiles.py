@@ -300,12 +300,19 @@ def test_apply_damage_immunity_and_typeless(fgd):
 
 
 def test_unknown_radius_reports_once(fgd):
+    """[WS9] The Radius default is CONFIRMED (ES §5.3a): no GraphicName -> 5.0, no UNKNOWN report; an unknown
+    GraphicName frame still reports once."""
     sim = F.Sim(fgd)
     node = {"Type": "Projectile", "NumPersists": 1, "Movement": {"Type": "Forward", "Speed": 0.0},
             "Tasks": [{"Type": "Damage", "DamageType": "Piercing", "Amount": 1}]}
     t = F.parse_task(node)
     install(sim, t)
-    spawn(sim, t)
-    spawn(sim, t)
+    p = spawn(sim, t)
+    assert p.private["radius"] == 5.0
+    node2 = dict(node, GraphicName="no_such_frame")
+    t2 = F.parse_task(node2)
+    install(sim, t2)
+    spawn(sim, t2)
+    spawn(sim, t2)
     knobs = [e.data["knob"] for e in sim.ms.events.events if e.kind is EventKind.UNKNOWN_FALLBACK]
     assert knobs == ["projectile_default_radius"]

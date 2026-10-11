@@ -235,8 +235,10 @@ class UnknownsConfig:
     #: Cells scanned around a projectile's *current* position for collision (ES §5.3: "the cells around the
     #: current position"; the neighbourhood size is UNKNOWN). 1 = the 3x3 block.  # [WS3]
     collision_cell_reach: int = 1  # [WS3]
-    #: Collision radius of a projectile without a ``Radius`` field (Dart, Apprentice bolt, boomerang...). The
-    #: engine default is UNKNOWN. None -> lenient fallback 0.0 (point projectile; the bloon radius alone decides).  # [WS3]
+    #: Collision radius of a projectile without a ``Radius`` field (Dart, Apprentice bolt, boomerang...).
+    #: CONFIRMED (CWeaponFactory::ReadTask @0x1000b621e-0x1000b6241, ES §5.3a): half the untrimmed height of its
+    #: ``GraphicName`` InGame frame in logical units (``bloonsim.data.sprites``), else 5.0 (@0x100b0e490).
+    #: None = that confirmed rule; a float overrides it for every Radius-less projectile (tests only).  # [WS3]
     projectile_default_radius: float | None = None  # [WS3]
     #: ``ForcePersists`` on a Projectile (Bomb, Fireball) is not explained by ES. "ignore_popping_power" = the
     #: projectile's pierce is NumPersists exactly (PoppingPower modifiers are not applied); "none" = no effect.  # [WS3]
