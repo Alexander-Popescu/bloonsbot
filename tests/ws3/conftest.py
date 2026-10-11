@@ -17,7 +17,7 @@ def _fake_bloon_seams(monkeypatch):
     from bloonsim.engine import bloons, paths
 
     monkeypatch.setattr(bloons, "mark_damage", F.fake_mark_damage)
-    monkeypatch.setattr(paths, "side_routes", lambda gd, m, s, bit: F.fake_routes())
+    monkeypatch.setattr(paths, "side_routes", lambda gd, m, s, bit, **kw: F.fake_routes())
     yield
 
 

@@ -527,6 +527,87 @@ rate, `+0xa0` timer, `+0xa4` elapsed, `+0xa8` layers, `+0xac` amount, `+0xb0` mu
 - `CCubicBezier` (@0x100705f46, @0x100706266, @0x1007061f0): B(t) = u³P0 + 3u²tP1 + 3ut²P2 + t³P3 (float32); a
   300-entry cache of B(i/300), i = 0..299; GetValue(t) returns entry trunc(299 · clamp(t, 0, 1)) (no interpolation).
 
+**WS9 additions to §5.8 (CONFIRMED):**
+- `BloonStoreCap` default **10**: the `CBloonStore` constructor sets +0x1f8 = 10 (@0x100355791); only
+  `CWeaponFactory::ApplyUpgrade` (@0x1000bbc7f) reads the key; `CBloonStore::Clone` (@0x100356316) copies neither the
+  cap nor the stored bloons.
+- `CReturnToSenderMovement` constructor (@0x100403550): +0x74 = 1.0 (origin radius, only with flag +0x71, which is 0),
+  **+0x78 = 10.0** (target-reached radius: `distance² <= 100` or the dot test).
+- Projectiles default `RemoveOnRoundEnd` = false (both `CProjectile` constructors), so the grab survives round end.
+- Tower rotation +0xbc is written only by `CWeapon::RotateToFaceTarget` @0x10036cee6 (direction to the live target in
+  degrees + 90), called at BeginFiring and on every wind-up tick, from `CWeapon` and `CBloonStore`, while tower+0x261 is
+  set (`CBloonStore::Process` @0x100355e1d writes `CanFire()` there every tick) and the mode is not ManualActive.
+  INFERRED (not modelled): a weapon +0x12c test and a cooldown threshold (@0x100b10814) that also clear +0x261.
+- A sold chipper: the shred keeps its tower pointer, which keeps the tower object alive (@0x1001f33dc; towers are
+  freed when unreferenced, @0x10016d408). `CShredBloon::Remove` then adds the normal `MoveOnCurve` from the sold
+  tower's last position and rotation, with two draws from its RNG.
+- `CMultiLayerDamageEffect(bool kill, float duration, bool removeOnPop)` @0x1006eb8bc: +0x74 = kill, +0x18 = duration,
+  +0x75 = removeOnPop, NumPersists 1000. The shred builds `(false, 0, true)`, so +0x74 is **false** for it. From a
+  StatusEffect task the arguments are `Kill` (+0x21c) and `RemoveOnPop` (+0x2ab, default **true**)
+  (@0x100396655). `CBloonManager::Process` @0x10010bb69 drops MultiLayerDamage from new children whose copy has +0x75.
+  `Apply` @0x1001e92aa expires at once when health >= 0 and duration <= 0.
+
+### 5.9 Path-motion and holding statuses, diminishing returns (CONFIRMED, WS9)
+
+`CApplyStatusEffectTask` (parse 0x1000b2a75–0x1000b3125, ctor @0x1003957c4): `PercentageChance` +0x214 default **1.0**;
+`Kill` +0x21c; `RemoveOnPop` +0x2ab default true; `DiminishingReturnsDur/Mult/Max` +0x29c/+0x2a0/+0x2a4 (defaults
+0 / 1.0 / 0). `Apply(bloon)` @0x100395b16: TargetingFilter, then `dur = Mod.StatusDuration`, `scale =
+Mod.StatusSpeedScale`, a switch on the type that builds the effect, the diminishing-returns block, `SetUserTower`,
+`AddStatusEffect(effect, force, AllowTimeRemainingOverride)`. Types with no branch (Misdirection 0x20000000,
+0x40000000, unknown names) create nothing and draw no RNG.
+
+`CBloon::AddStatusEffect` @0x100172b26: immune and not forced → dropped. Type already present → with override (and not
+immune-unforced) the existing effect gets `+0x18 = new+0x14` and `+0x58 = 0`; the new one is always deleted and
+`Apply` does not run again. Otherwise insert, `Apply()`, OR the type into +0x290.
+
+**PercentageChance** is read only in the MoveToPath (0x10) and TempestTornado (0x20) branches (0x100395dec,
+0x10039650a): one MINSTD step on the user tower, `u = f32(state) * 4.656612873e-10f`, effect created iff
+`chance >= u`. The step is taken on every hit (default chance 1.0), also when the effect is then dropped. Every other
+status ignores the key (`percentage_chance_other_statuses = "ignore"` CONFIRMED).
+
+**MoveToPath / TempestTornado** (`CMoveToPathStatusEffect` ctor @0x1001e25a8; Tornado is a subclass with the same
+Apply/Process/Remove, vtable @0x100bf7938): built as `(mask 0x43, (0.6, 0.9), layer 2, speed 0)` @0x100396534 /
+`(0x43, (0.4, 0.7), 2, 0)` @0x100395e16. The JSON `Duration` is not used. NumPersists −1 (never lost on pop). +0x10 = 1
+("stop path movement").
+- `Apply` @0x1001e26da, first time: pos = bloon position; `SelectTargetLocation` @0x1001e2754: one user-tower MINSTD
+  step, `f = lerp(min, max, u)`, **bloon distance = f32(f × distance)** (written at once), target = path position at
+  the new distance, `dir = normalize(target − pos)`. Then `RemoveStatusEffect(0x43)` (Ice, Glue, Stun) and SetXY(pos).
+  So a successful application takes two tower-RNG steps.
+- `Process` @0x1001e28fe: speed 0 → `CBloon::GetBloonSpeed()` (no statuses, no late ramp); `pos += (dir × speed) × dt`;
+  arrival when `(target − pos)·dir <= 0`: SetXY(target), expired.
+- `CBloon::Process`: a live effect with +0x10 suppresses `UpdateMotion`; in the arrival tick it is expired and erased, so
+  the bloon moves from the reduced distance that tick. The bloon stays targetable and hittable while flying.
+- `Remove` @0x1001e29ba: `+0x2fa = +0x2fb = 0` unconditionally. `GetCopy` @0x1001e285e: copies pos, target, dir,
+  initialised and tower; speed 0; the child's Apply skips the target selection (no RNG).
+
+**VacStatus** (Bloonchipper SupaVac; `CVacStatusEffect` @0x1001c52ce, `(duration, persists)`, +0x10 = 1):
+- `Apply` @0x1001c54f2: needs a user tower; pull vector `v = normalize(bloon − tower) × 2 × PlacementRadius` (+0x218;
+  chipper 8 → 16); `RemoveStatusEffect(MoveOnCurve)`; `rem = max(0, duration − timer of the tower's last weapon
+  slot)`; hold = rem (BFB `min(0.5·dur, rem)`, ZOMG `min(0.25·dur, rem)`); hold 0 → expired, `ReleaseBloon((1, 1))`;
+  else remaining = rem + 1.0.
+- `Process` @0x1001c57f0: return if expired; remaining −= dt, hold −= dt, expired at remaining < 0; released → +0x10 = 0;
+  hold < 0 → `ReleaseBloon((0.95, 1.0))`; else target = tower + v: arrived → one tower-RNG step,
+  `f = lerp(−1, 1, u) × 50 × dt`, SetXY(target + (f, f)); not arrived → `|d|² > 5` ? step 50·dt toward it : arrived.
+- `ReleaseBloon(range)` @0x1001c56dc: add `MoveToPath(0x43, range, layer 4, speed 50)` (force, no override; its Apply
+  draws one RNG step), detach, released = 1. Popped (event before ClearStatusEffects, so the MoveToPath is copied to
+  the children) and tower-removed both release with (1, 1).
+
+**HoldBloon** (only `TowerPower_Snipe`): `Apply` @0x1001249b6 `+0x2f9 = 0`, `+0x2fa = 1`; `Remove` @0x100124a40 restores
+them; `Process` is empty (never expires by time).
+
+**Misdirection** is a marker `CEffectStatusEffect(0x20000000, −1, −1)` added only by `CTransferGameTask`; it pauses regrow.
+
+**Diminishing returns** (0x1003967b2–0x10039697e), only when `DiminishingReturnsDur > 0`:
+`n = DR ? DR.count[type] : 0` (DR = the bloon's `CDiminishingReturnsStatusEffect`, type 0x40000000); `n >= Max` →
+dropped; `remaining = remaining × powf(Mult, n)`; an existing effect of the type with `remaining >= ` that → the new
+one is dropped (n unchanged); else `RemoveStatusEffect(type)`, create DR(Dur) if absent (NumPersists 1, force),
+`AddType(type, Dur)` @0x1006780a8 (timer = max(timer, Dur), count += 1 (1 when new), DR remaining/duration raised to
+Dur), then add normally. `Process` @0x100677fa2: each type timer −= dt, erased with its count when < 0; DR remaining −= dt,
+expired at <= 0. Ice (1.43 s, Dur 1.5, Mult 0.5, Max 3): 1.43, 0.715, 0.3575, then refused while the window lasts.
+
+**StrongGlue on MOAB-class** (MOAB, BFB, ZOMG): duration ×0.5; StrongGlueTop SpeedScale ×1.33 (0x10039672c,
+@0x100b1e2a4), StrongGlueBottom ×1.2 (0x10039623f, @0x100b0dfc0).
+
 ---
 
 ## 6. Towers

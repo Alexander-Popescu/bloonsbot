@@ -72,7 +72,8 @@ class UnknownsConfig:
     can_target_underground: str = "weapon_flag_only"
 
     # ---- statuses / combat (ES §5) ----
-    #: PercentageChance for statuses other than MoveToPath/TempestTornado (ES UNKNOWN 4). "ignore" = no roll.
+    #: PercentageChance for statuses other than MoveToPath/TempestTornado (ES UNKNOWN 4). CONFIRMED "ignore":
+    #: +0x214 is read only in the 0x10 / 0x20 branches of CApplyStatusEffectTask::Apply @0x100395b16 (ES §5.9).
     percentage_chance_other_statuses: str = "ignore"
     #: ReturnToSender / MoveToTouch movement and aircraft motion beyond ES §6.3 (ES UNKNOWN 5): None = unimplemented.
     return_to_sender_movement: str | None = None
@@ -189,8 +190,9 @@ class UnknownsConfig:
     #: CombineModifiers takes "the first aura that changes" a stat (ES §6.2). "key_present" = an aura whose Modifier
     #: lists the stat; "non_identity" = only pairs other than [1, 0].  [WS4]
     aura_changes_stat_rule: str = "key_present"
-    #: StrongGlue on MOAB-class: speed scale x1.33 or x1.2 (ES §5.7 does not say which applies when). Per bloon
-    #: type name; None -> report UNKNOWN and keep the data SpeedScale.  [WS4]
+    #: StrongGlue on MOAB-class: speed scale multiplier. CONFIRMED per status (CApplyStatusEffectTask::Apply):
+    #: StrongGlueTop x1.33 (0x10039672c, @0x100b1e2a4), StrongGlueBottom x1.2 (0x10039623f, @0x100b0dfc0), for MOAB,
+    #: BFB and ZOMG. None = that confirmed rule; a {bloon type: mult} dict overrides it (tests only).  [WS4]
     strong_glue_moab_speed_mult: dict[str, float] | None = None
     #: Bloon Boost status on children (ES §9.3, UNKNOWN 14): "full_duration" = GetCopy resets the copy to the full
     #: original duration (copy semantics CONFIRMED, inheritance path INFERRED); "remaining" = keep the parent's
@@ -198,9 +200,10 @@ class UnknownsConfig:
     bloon_boost_child_copy: str = "full_duration"
     #: Track-power placement also runs DoesTowerOverlap against the player's towers (not traced, ES §9.4).  [WS4]
     track_power_checks_overlap: bool = False
-    #: Diminishing returns on re-applied statuses (Ice: DiminishingReturnsDur/Mult/Max). ES §5.7 gives only
-    #: ``duration * base^n``; how ``n`` is counted is not traced. None -> report UNKNOWN, apply the full duration;
-    #: "ignore" -> apply the full duration silently.  [WS4]
+    #: Diminishing returns on re-applied statuses (Ice: DiminishingReturnsDur/Mult/Max). CONFIRMED
+    #: (CApplyStatusEffectTask::Apply 0x1003967b2-0x10039697e, CDiminishingReturnsStatusEffect 0x100677e0e-0x1006781b6;
+    #: ES §5.9): n = applications within Dur of the last one, refused at n >= Max, duration x Mult^n, an existing
+    #: effect with more time left wins. None / "confirmed" = that rule.  [WS4]
     diminishing_returns: str | None = None
 
     # ---- upgrade resolution (data/upgrades.py; ES §6.1 says only "incremental"; the op semantics are research) ----
@@ -273,27 +276,29 @@ class UnknownsConfig:
     aoe_center_on_hit: str = "bloon"  # [WS3]
 
     # ---- [WS4b] Bloonchipper, aircraft, sub-towers (ES §5.8) ----
-    #: Capacity of a ``UseBloonStore`` weapon without ``BloonStoreCap`` (the base Bloonchipper weapons; the cap is
-    #: the CBloonStore constructor default, not read; research/towers/bloonchipper.md OQ 1). ``CBloonStore::CanFire``
-    #: counts Ceramic 3, other non-MOAB 1, and refuses while a MOAB-class bloon is stored (ES §5.8). The upgrades set
-    #: 12 (Faster Shred) and 36 (Triple Barrel); 6 is a guess (half of the first upgrade).  # [WS4b]
-    bloon_store_default_cap: int = 6  # [WS4b]
+    #: Capacity of a ``UseBloonStore`` weapon without ``BloonStoreCap`` (the base Bloonchipper weapons).
+    #: CONFIRMED 10: the CBloonStore constructor sets +0x1f8 = 10 (@0x100355791); only CWeaponFactory::ApplyUpgrade
+    #: (@0x1000bbc7f) reads ``BloonStoreCap``. ``CBloonStore::CanFire`` counts Ceramic 3, other non-MOAB 1, refuses
+    #: while a MOAB-class bloon is stored (ES §5.8).  # [WS4b]
+    bloon_store_default_cap: int = 10  # [WS4b]
     #: Flag +0x74 of the MultiLayerDamage effect the shred adds with ShredsMultipleLayers
-    #: (``CMultiLayerDamageEffect(false, 0, true)``; which constructor argument lands in +0x74 was not traced). True =
-    #: no children when the overflow exceeds their RBE (ES §3.4).  # [WS4b]
+    #: (``CMultiLayerDamageEffect(false, 0, true)``). CONFIRMED False: the constructor @0x1006eb8bc stores its first
+    #: argument (Kill) in +0x74 and the third (RemoveOnPop) in +0x75 (ES §5.9).  # [WS4b]
     shred_multilayer_flag74: bool = False  # [WS4b]
-    #: Tower rotation used by MoveOnCurve (the spit-out curve starts 30 units behind the chipper). The engine reads
-    #: CBaseTower+0xbc, set by ``CWeapon::RotateToFaceTarget`` only while the store can fire; the sim does not model
-    #: that field. "weapon_aim" = the first weapon slot's last aim direction (WS3 ``WeaponState.aim_angle``).  # [WS4b]
-    move_on_curve_tower_rotation: str = "weapon_aim"  # [WS4b]
-    #: A shredding bloon whose chipper was sold: CShredBloon::HandleEvent(CTowerRemovedEvent) expires it at once,
-    #: and Remove() then reads the (deleted) tower. "stay_in_place" = no spit-out curve: the bloon stays where it is
-    #: for the 0.8 s MoveOnCurve and then resumes from its path distance.  # [WS4b]
-    chipper_release_without_tower: str = "stay_in_place"  # [WS4b]
-    #: ``CReturnToSenderMovement`` target-reached radius (+0x78) and origin radius (+0x74, used when flag +0x71 is
-    #: set). The data has no key for them (only Speed/ReturnSpeed/StartOnTarget/TargetShouldFaceWeapon), so the
-    #: defaults are 0 / "dot test" (the projectile passed the point).  # [WS4b]
-    return_to_sender_target_radius: float = 0.0  # [WS4b]
+    #: Tower rotation used by MoveOnCurve (the spit-out curve starts 30 units behind the chipper): CBaseTower+0xbc.
+    #: CONFIRMED "face_target": written by ``CWeapon::RotateToFaceTarget`` @0x10036cee6 (direction to the live target
+    #: in degrees + 90) at BeginFiring and on every wind-up tick while tower+0x261 (= ``CBloonStore::CanFire``, set
+    #: each tick by CBloonStore::Process @0x100355e1d) is set and the mode is not ManualActive; kept in
+    #: ``TowerState.flags["rotation_deg"]``. "weapon_aim" = the old approximation (first slot's last aim).  # [WS4b]
+    move_on_curve_tower_rotation: str = "face_target"  # [WS4b]
+    #: A shredding bloon whose chipper was sold. CONFIRMED "curve_from_sold_tower": the shred expires
+    #: (HandleEvent(CTowerRemovedEvent) @0x1001be4e8) but keeps its reference, which keeps the tower object alive
+    #: (@0x1001f33dc, freed only when unreferenced @0x10016d408); Remove @0x1001be532 then adds the normal MoveOnCurve
+    #: from the sold tower's last position, rotation and RNG. "stay_in_place" = the old approximation.  # [WS4b]
+    chipper_release_without_tower: str = "curve_from_sold_tower"  # [WS4b]
+    #: ``CReturnToSenderMovement`` target-reached radius (+0x78). CONFIRMED 10.0: set by the constructor
+    #: (@0x100403550); the data has no key for it.  # [WS4b]
+    return_to_sender_target_radius: float = 10.0  # [WS4b]
     #: Aircraft created by ``LaunchAircraft`` (Aircraft Carrier, Phoenix, Supply Drop) and by ``AircraftList`` (Ace,
     #: Heli): their flight (curves, Heli pursuit, carrier path) is not in ES. "stay" = they sit where they were created
     #: and fire with the global range; ``return_to_sender_movement`` stays reported for them.  # [WS4b]

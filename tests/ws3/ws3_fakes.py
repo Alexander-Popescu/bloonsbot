@@ -485,4 +485,5 @@ class Sim:
 
 
 def fake_routes(length: float = 1000.0) -> dict[int, Any]:
-    return {0: SimpleNamespace(length=length), 1: SimpleNamespace(length=length)}
+    # [WS9] position_at: a straight horizontal track (MoveToPath reads a path position)
+    return {i: SimpleNamespace(length=length, position_at=lambda d: (f32(float(d)), f32(100.0))) for i in (0, 1)}

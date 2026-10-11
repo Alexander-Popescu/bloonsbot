@@ -187,12 +187,13 @@ def test_unknown_status_reports_unimplemented(fgd):
     assert ev == ["status:StrongGlue"]
 
 
-def test_diminishing_returns_is_an_unknown_knob(fgd):
+def test_diminishing_returns_is_confirmed(fgd):
+    """[WS9] Diminishing returns are CONFIRMED (ES §5.9): no UNKNOWN report, also in strict mode."""
     ms = make_state(fgd)
     put_bloons(ms.sides[0], fgd, [(1, "Red")])
     assert _apply(ms, fgd, 0, _ice(fgd))
-    assert [e.data["knob"] for e in ms.events.events if e.kind is EventKind.UNKNOWN_FALLBACK] == ["diminishing_returns"]
+    assert [e.data["knob"] for e in ms.events.events if e.kind is EventKind.UNKNOWN_FALLBACK] == []
     strict = make_state(fgd, unknowns=UnknownsConfig(strict=True))
     put_bloons(strict.sides[0], fgd, [(1, "Red")])
-    with pytest.raises(UnknownBehaviourError):
-        _apply(strict, fgd, 0, _ice(fgd))
+    assert _apply(strict, fgd, 0, _ice(fgd))
+    assert UnknownBehaviourError  # still imported by the module

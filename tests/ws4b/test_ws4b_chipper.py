@@ -208,7 +208,12 @@ def test_tower_sold_expires_the_shred(gd):
     remove_tower(side, step_ctx(m, 0), chip.id)
     run(m, 1)
     assert SHRED not in b.statuses.get(bid, {}) and CURVE in b.statuses[bid]
-    assert b.statuses[bid][CURVE].params["curve"] is None  # chipper_release_without_tower = "stay_in_place"
+    # [WS9] CONFIRMED: the sold tower object stays alive while referenced; the normal spit-out curve starts at its
+    # last position (chipper_release_without_tower = "curve_from_sold_tower")
+    curve = b.statuses[bid][CURVE].params["curve"]
+    assert curve is not None
+    p0 = curve[0]
+    assert ((p0[0] - chip.x) ** 2 + (p0[1] - chip.y) ** 2) ** 0.5 == pytest.approx(30.0, abs=1e-3)
     run(m, 60)
     assert S.bloon_flags(side, bid) == 0
 
