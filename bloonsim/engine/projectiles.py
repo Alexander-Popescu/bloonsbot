@@ -35,10 +35,11 @@ WS3 implementation choices (each INFERRED or a knob; none is ES-confirmed):
 * The bounce damage type is that of the first ``Damage`` task in the on-hit list (none -> no bounce).
 * Forward/Target: at ``CutOffDistance`` the projectile "lands" (``OnlyCollidePastCutOff``); without
   ``TerminateOnCutOffEnd`` (default true) it then stops moving. CollisionType None fires its payload there.
-* MotionCurve: the curve frame is the launch heading + ``AngleOffset`` (radians); local +x = heading, local +y =
-  90 degrees clockwise on screen. Scaling: ``UnknownsConfig.motion_curve_scale``. At the curve end:
-  ``TerminateAtEndOfCurve`` -> terminate; ``OnlyCollidePastCutOff`` -> land and stay (Spike Factory piles);
-  otherwise loop with a new projectile id.
+* MotionCurve ([VERIFY] CONFIRMED, see ``_move_curve``): the curve frame is the launch heading + ``AngleOffset``
+  (radians); local +x = heading, local +y = 90 degrees clockwise on screen; scaled by the target distance unless
+  ``ScaleCurvesByDirection`` is false. Positions are the game's 300-sample cache, paced by its |point|-change
+  "length". At the end: land (OnCutOffEnd) and terminate if ``TerminateAtEndOfCurve``; curves never loop (no
+  MotionCurveLoops modifier in the data).
 * ReturnToSender ([WS4b], traced: ES §5.8): at fire the target is locked; ``StartOnTarget`` puts the projectile on
   its target and runs the on-hit list on it at once, then it returns along a fixed direction at ``ReturnSpeed``
   pulling the bloon by the same step, and terminates once it passed its spawn point; the terminate list runs on the
@@ -152,6 +153,16 @@ def _child_lists(task: "TaskSpec") -> tuple[tuple[int, ...], tuple[int, ...]]:
     return on_hit, on_term
 
 
+def _damage_types(task: "TaskSpec", on_hit: tuple[int, ...]) -> tuple[str, ...]:
+    return tuple(task.children[i].params.get("DamageType", "") for i in on_hit if task.children[i].type == "Damage")
+
+
+def hid(p: "ProjectileState") -> int:
+    """[VERIFY] The projectile's hit identity (``CProjectile+0x208``): its own id, or the id shared by a
+    ``MarkIDForProjectiles`` burst, or a new id per extra MotionCurve loop."""
+    return int(p.private.get("hid", p.id))
+
+
 def _first_damage_type(task: "TaskSpec", on_hit: tuple[int, ...]) -> str | None:
     for i in on_hit:
         c = task.children[i]
@@ -187,15 +198,14 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
     if heading is None:
         heading = 0.0
     # Spread, then the cosmetic random orientation (both advance the tower RNG; ES §5.2, §7.1).
+    # [VERIFY] CProjectile::FireAt 0x10041a1d0-0x10041a23e: deg += f32(r) / (2^31 / s) + (-0.5 * s), float32.
     spread = params.get("SpreadAngle")
     if spread:
         r = tower_rng_next(tctx)
         if r is not None:
-            s = float(spread)
-            deg = f32(f32(f32(float(r) * s) / _TWO31) - f32(s / 2.0))
+            s = f32(float(spread))
+            deg = f32(f32(f32(float(r)) / f32(_TWO31 / s)) + f32(-0.5 * s))
             heading = heading + math.radians(deg)
-    if params.get("HasRandomOrientation"):
-        tower_rng_next(tctx)
     # Pierce.
     n = int(params.get("NumPersists", 1))
     if n != -1:
@@ -203,14 +213,12 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         if not force:
             n = int(snap_value(tctx.modifier_snapshot, "PoppingPower", n))
         n = max(n, 1)
-    # Radius.
+    # Radius. [VERIFY] CONFIRMED default (ReadTask 0x1000b61d1): 0.5 x the trimmed InGame frame height of the
+    # GraphicName the task had in its weapon file, else 5.0 (bloonsim.data.sprite_sizes).
     radius = params.get("Radius")
     if radius is None:
         rad = ctx.unknowns.projectile_default_radius
-        if rad is None:
-            ctx.report_unknown("projectile_default_radius", "Projectile without Radius -> 0.0")
-            rad = 0.0
-        radius = rad
+        radius = rad if rad is not None else _default_radius(gd, ctx, task, tctx)
     on_hit, on_term = _child_lists(task)
     coll = C.COLLISION_TYPES.get(params.get("CollisionType", "Once"), ONCE)
     lifetime = None
@@ -244,6 +252,7 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
     pr["on_hit"] = on_hit
     pr["on_term"] = on_term
     pr["dmg_type"] = _first_damage_type(task, on_hit)
+    pr["dmg_types"] = _damage_types(task, on_hit)  # [VERIFY] every collision Damage subtask is bounce-checked
     pr["only_target"] = bool(params.get("CollidesOnlyWithTarget", False))
     pr["ignore_status"] = tuple(params.get("IgnoreStatusEffect") or ())
     pr["filter"] = params.get("TargetingFilter")
@@ -260,6 +269,11 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         if "Direction" in mv:
             d = mv["Direction"]
             p.heading = math.atan2(float(d[0]), -float(d[1]))
+        # [VERIFY] CForwardMovement::OnWeaponFired @0x1003f4f14: cut-off = Mod.ProjectileCutOff(CutOffDistance),
+        # stored once at fire time (Process tests it only when > 0).
+        if "CutOffDistance" in mv:
+            m["cutoff"] = f32(snap_value(tctx.modifier_snapshot, "ProjectileCutOff",
+                                         f32(float(mv["CutOffDistance"]))))
     elif mtype == "Target":
         pass
     elif mtype == "GoToTarget":
@@ -287,8 +301,58 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         _rts_fire(side, gd, ctx, p, task, mv, tctx)
     elif mtype is not None:
         ctx.report_unimplemented(f"movement:{mtype}")
+    # [VERIFY] the cosmetic random orientation draws the tower RNG after the movement's OnWeaponFired
+    # (CProjectile::FireAt 0x10041a3bf-0x10041a428).
+    if params.get("HasRandomOrientation"):
+        tower_rng_next(tctx)
+    hid = tctx.extra.get("mark_id")
+    if hid is not None:  # [VERIFY] MultiFire MarkIDForProjectiles: every shot of the burst shares one hit id
+        pr["hid"] = int(hid)
+        mh = tctx.extra.get("mark_moab")
+        if mh is not None:
+            p.hit_moabs.append(int(mh))
     add_live_task(side, ctx, p)
     return p
+
+
+_RADIUS_CACHE: dict[tuple[Any, ...], float] = {}
+
+
+def _default_radius(gd: "GameData", ctx: "StepContext", task: "TaskSpec", tctx: "TaskContext") -> float:
+    """[VERIFY] Default collision radius (CONFIRMED, bloonsim.data.sprite_sizes): from the ``GraphicName`` the task
+    had in the weapon file that created it (upgrades editing the task later never recompute it)."""
+    from bloonsim.data.sprite_sizes import default_projectile_radius
+
+    graphic = task.params.get("GraphicName")
+    if tctx.ref:
+        from bloonsim.engine.tasks import weapon_of_ref
+
+        try:
+            w = weapon_of_ref(gd, tctx.ref, _policy(ctx))
+        except (KeyError, NotImplementedError):
+            w = None
+        if w is not None:
+            key = (w.folder, w.file, tuple(tctx.path), task.type, graphic)
+            hit = _RADIUS_CACHE.get(key)
+            if hit is not None:
+                return hit
+            base = getattr(gd, "weapons", {}).get((w.folder, w.file)) if hasattr(gd, "weapons") else None
+            node: Any = None
+            if base is not None:
+                tasks = base.tasks
+                try:
+                    for i in tctx.path:
+                        node = tasks[i]
+                        tasks = node.children
+                except (IndexError, TypeError):
+                    node = None
+            if node is not None and node.type == task.type:
+                r = default_projectile_radius(node.params.get("GraphicName"))
+            else:
+                r = default_projectile_radius(graphic)
+            _RADIUS_CACHE[key] = r
+            return r
+    return default_projectile_radius(graphic)
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -379,7 +443,7 @@ def hit_before(side: "SideState", gd: "GameData", p: ProjectileState, row: int) 
     if bool(st.is_moab[int(b.type_idx[row])]):
         if bid in p.hit_moabs:
             return True
-    elif p.id in b.hit_ring.get(bid, ()):
+    elif hid(p) in b.hit_ring.get(bid, ()):
         return True
     anc = b.moab_ancestors.get(bid)
     if anc and p.hit_moabs:
@@ -397,10 +461,15 @@ def record_hit(side: "SideState", gd: "GameData", p: ProjectileState, row: int) 
     if bool(bloon_static(gd).is_moab[int(b.type_idx[row])]):
         p.hit_moabs.append(bid)
     else:
-        ring = b.hit_ring.setdefault(bid, [])
-        ring.append(p.id)
-        if len(ring) > C.HIT_MEMORY_RING:
-            del ring[0]
+        ring_add(side, bid, hid(p))
+
+
+def ring_add(side: "SideState", bid: int, proj_hit_id: int) -> None:
+    """A non-MOAB bloon's 20-entry ring of projectile hit ids (oldest overwritten)."""
+    ring = side.bloons.hit_ring.setdefault(bid, [])
+    ring.append(int(proj_hit_id))
+    if len(ring) > C.HIT_MEMORY_RING:
+        del ring[0]
 
 
 def _segment_hits(px: np.ndarray, py: np.ndarray, ax: float, ay: float, bx: float, by: float,
@@ -421,15 +490,22 @@ def _segment_hits(px: np.ndarray, py: np.ndarray, ax: float, ay: float, bx: floa
 
 
 def _collide(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState, task: "TaskSpec") -> None:
+    """``CBloonManager::HandleCollision(CProjectile*)`` @0x10010c594 and ``(CBloon*, CProjectile*)`` @0x10010c8e4.
+
+    [VERIFY] CONFIRMED details: the cells scanned are ``floor((x - r)/cw) - 1 .. floor((x + r)/cw) + 1`` (x-major,
+    clamped) around the *current* position, then the overflow list; the scan stops when the projectile is dead or
+    has 0 pierce. Per bloon: CollisionType None / popped / locked / inactive / underground / camo without CanHitCamo /
+    ``CollidesOnlyWithTarget`` with a *live* target that is another bloon / ignore-status mask -> skip; circle test
+    ``d^2 <= (rP + rB)^2`` else the swept segment with ``rB``; Once: skip if already hit (ring + ancestors). Then
+    ``OnCollision`` runs and, for Once and a non-MOAB bloon, the hit id goes into the bloon's ring **whether or not
+    OnCollision accepted the hit** (a landed-only spike in flight still marks the bloons it overlaps)."""
     from bloonsim.engine.targeting import bloon_has_status, bloon_static, collision_candidates, filter_accepts
 
     pr = p.private
     coll = pr["collision"]
-    if coll == NONE or p.pierce_left == 0:
+    if coll == NONE or not p.alive or p.pierce_left == 0:
         return
-    if pr["only_past_cutoff"] and not p.landed:
-        return
-    rows = collision_candidates(side, gd, ctx, p.x, p.y)
+    rows = collision_candidates(side, gd, ctx, p.x, p.y, float(pr["radius"]))
     if rows.size == 0:
         return
     b = side.bloons
@@ -461,7 +537,7 @@ def _collide(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projectil
         if not bool(b.alive[row]) or bool(b.popped[row]):
             continue
         bid = int(b.id[row])
-        if pr["only_target"] and bid != p.target_bloon:
+        if pr["only_target"] and p.target_bloon is not None and bid != p.target_bloon:
             continue
         if pr["ignore_status"] and any(bloon_has_status(side, row, s) for s in pr["ignore_status"]):
             continue
@@ -470,35 +546,47 @@ def _collide(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projectil
         if coll == ONCE and hit_before(side, gd, p, row):
             continue
         on_collision(side, gd, ctx, p, task, row)
+        if coll == ONCE and not bool(st.is_moab[int(b.type_idx[row])]):
+            ring_add(side, bid, hid(p))
 
 
 def on_collision(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState, task: "TaskSpec",
                  row: int) -> None:
-    """``CProjectile::OnCollision`` (ES §5.4)."""
+    """``CProjectile::OnCollision`` @0x10041a932 (ES §5.4; [VERIFY] re-read).
+
+    Return if pierce == 0 or (OnlyCollidePastCutOff and not landed). Run the collision sub-tasks on the bloon. Then,
+    only for a finite pierce (> 0): ``pierce -= 1``; a Damage sub-task the Lead/frozen bloon is immune to (not
+    Juggernaut) sets pierce 0; at pierce <= 0 with TerminateOnZeroPersists the projectile terminates and stops here.
+    Otherwise: Once + MOAB-class bloon -> the projectile's own hit list (``AddHit``); the movement's OnCollision
+    (GoToTarget retargets). An infinite pierce (-1) never bounces. The non-MOAB ring is written by the caller."""
     from bloonsim.engine.damage import task_can_damage_bloon
+    from bloonsim.engine.targeting import bloon_static
 
     pr = p.private
     if p.pierce_left == 0:
         return
     if pr["only_past_cutoff"] and not p.landed:
         return
-    if pr["collision"] == ONCE:
-        record_hit(side, gd, p, row)
     b = side.bloons
     if ctx.unknowns.aoe_center_on_hit == "projectile":
         at = (p.x, p.y)
     else:
         at = (float(b.x[row]), float(b.y[row]))
     _run_children(side, gd, ctx, p, task, pr["on_hit"], hit_row=row, at=at)
-    if p.pierce_left != -1:
+    if p.pierce_left > 0:
         p.pierce_left -= 1
-    dt_ = pr.get("dmg_type")
-    if dt_ is not None and not task_can_damage_bloon(side, gd, row, dt_):
-        p.pierce_left = 0
+        types = pr.get("dmg_types")
+        if types is None:
+            types = (pr["dmg_type"],) if pr.get("dmg_type") is not None else ()
+        if any(not task_can_damage_bloon(side, gd, row, t) for t in types):
+            p.pierce_left = 0
+        if p.pierce_left <= 0 and pr["terminate_on_zero"]:
+            terminate(side, gd, ctx, p, task)
+            return
+    if pr["collision"] == ONCE and bool(bloon_static(gd).is_moab[int(b.type_idx[row])]):
+        p.hit_moabs.append(int(b.id[row]))
     if pr["mv"].get("type") == "GoToTarget" and p.alive:
         _goto_retarget(side, gd, ctx, p, task)
-    if p.pierce_left == 0 and pr["terminate_on_zero"]:
-        terminate(side, gd, ctx, p, task)
 
 
 # ---- movement ------------------------------------------------------------------------------------------------
@@ -535,8 +623,11 @@ def _advance(p: ProjectileState, dt: float) -> float:
 def _cutoff(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState, task: "TaskSpec",
             mv: Any) -> None:
     """``OnCutOffEnd``: land; CollisionType None fires its payload; terminate if TerminateOnCutOffEnd."""
-    co = mv.get("CutOffDistance")
-    if co is None or p.landed or p.travelled < f32(float(co)):
+    co = p.private["mv"].get("cutoff")
+    if co is None:
+        co = mv.get("CutOffDistance")
+    # [VERIFY] the cut-off is tested only when > 0 (CForwardMovement::Process 0x1003f513c)
+    if co is None or p.landed or float(co) <= 0.0 or p.travelled < f32(float(co)):
         return
     p.landed = True
     if p.private["collision"] == NONE and not p.private.get("payload_fired"):
@@ -544,8 +635,10 @@ def _cutoff(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projectile
         _run_children(side, gd, ctx, p, task, p.private["on_term"], hit_row=None, at=(p.x, p.y))
     if mv.get("TerminateOnCutOffEnd", True):
         terminate(side, gd, ctx, p, task)
-    else:
+    elif p.private["mv"].get("type") != "Forward":
         p.speed = 0.0
+    # [VERIFY] Forward without TerminateOnCutOffEnd keeps flying at its speed after the cut-off (CForwardMovement::
+    # Process never stops it; e.g. Dragon's Breath flames fly for their whole 0.4 s lifetime).
 
 
 def _keep_on_screen(p: ProjectileState) -> None:
@@ -565,15 +658,31 @@ def _keep_on_screen(p: ProjectileState) -> None:
 
 
 def _move_forward(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
-    if p.speed != 0.0:
-        _advance(p, ctx.dt)
+    """``CForwardMovement::Process`` @0x1003f4f3e ([VERIFY] re-read): step = dir * Mod.ProjectileSpeed(speed) * dt
+    (float32); KeepOnScreen; pos += step; travelled += |step|; ``cutoff > 0 and travelled >= cutoff`` ->
+    OnCutOffEnd (+ Terminate if TerminateOnCutOffEnd); then ``speed *= SpeedDecay`` every tick."""
+    spd =f32(snap_value_p(p, "ProjectileSpeed", p.speed))
+    if spd != 0.0:
+        dx, dy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
+        sx, sy = f32(f32(spd * dx) * ctx.dt), f32(f32(spd * dy) * ctx.dt)
+        p.x = f32(p.x + sx)
+        p.y = f32(p.y + sy)
+        if mv.get("KeepOnScreen"):
+            _keep_on_screen(p)
+        p.travelled = f32(p.travelled + f32(math.sqrt(f32(f32(sx * sx) + f32(sy * sy)))))
     _cutoff(side, gd, ctx, p, task, mv)
     if not p.alive:
         return
     if "SpeedDecay" in mv:
-        p.speed = f32(p.speed * float(mv["SpeedDecay"]))
-    if mv.get("KeepOnScreen"):
-        _keep_on_screen(p)
+        p.speed = f32(p.speed * f32(float(mv["SpeedDecay"])))
+
+
+def snap_value_p(p: "ProjectileState", stat: str, base: float) -> float:
+    if not p.modifier_snapshot:
+        return base
+    from bloonsim.engine.tasks import snap_value
+
+    return snap_value(p.modifier_snapshot, stat, base)
 
 
 def _wrap(a: float) -> float:
@@ -646,51 +755,56 @@ def _move_target(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
 
 
 def _move_goto(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
+    """``CGoToTargetMovement::Process`` @0x1003f9b20 ([VERIFY] CONFIRMED): d = point - pos; ``|d|^2 <= 0.001`` ->
+    OnCutOffEnd + Terminate (whatever DestroyWhenNoTarget says); else pos += d/|d| * speed * dt, snapped onto the
+    point when the step passes it. Without a point (no target at fire time) it does not move."""
     m = p.private["mv"]
     pt = m.get("point")
     if pt is None:
-        if p.speed != 0.0:
-            _advance(p, ctx.dt)
         return
-    dx, dy = pt[0] - p.x, pt[1] - p.y
-    dist = math.hypot(dx, dy)
-    step = f32(p.speed * ctx.dt)
-    if dist <= step:
-        p.x, p.y = f32(pt[0]), f32(pt[1])
-        p.travelled = f32(p.travelled + f32(dist))
-        m["point"] = None
-        if mv.get("DestroyWhenNoTarget"):
-            terminate(side, gd, ctx, p, task)
+    dx, dy = f32(pt[0] - p.x), f32(pt[1] - p.y)
+    d2 = f32(f32(dx * dx) + f32(dy * dy))
+    if d2 <= f32(0.001):
+        _cutoff_now(side, gd, ctx, p, task)
+        terminate(side, gd, ctx, p, task)
         return
-    p.heading = math.atan2(dx, -dy)
-    _advance(p, ctx.dt)
+    ln = f32(math.sqrt(d2))
+    ux, uy = f32(dx / ln), f32(dy / ln)
+    spd = f32(p.speed)
+    nx = f32(p.x + f32(f32(spd * ux) * ctx.dt))
+    ny = f32(p.y + f32(f32(spd * uy) * ctx.dt))
+    if f32(f32(f32(pt[0] - nx) * ux) + f32(f32(pt[1] - ny) * uy)) < 0.0:
+        nx, ny = f32(pt[0]), f32(pt[1])
+    p.travelled = f32(p.travelled + f32(math.hypot(nx - p.x, ny - p.y)))
+    p.heading = math.atan2(float(ux), -float(uy))
+    p.x, p.y = nx, ny
 
 
 def _goto_retarget(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState,
                    task: "TaskSpec") -> None:
-    """``CGoToTargetMovement::OnCollision``: nearest valid bloon within NextTargetRange (strict <), first wins."""
+    """``CGoToTargetMovement::OnCollision`` @0x1003f98da ([VERIFY] CONFIRMED): ``GetBloonsInRange(pos,
+    NextTargetRange)`` with an empty filter; skip popped / locked / inactive / underground bloons and those
+    ``CheckHit`` reports (the bloon just hit is **not** in its ring yet: the ring is written after OnCollision, so
+    a surviving bloon is picked again); the nearest (strict <, first wins) becomes the new point (its position
+    now). None: terminate if DestroyWhenNoTarget, else keep the old point."""
     from bloonsim.engine.targeting import rows_in_range
 
     mv = task.params.get("Movement") or {}
     rng = float(mv.get("NextTargetRange", 0.0))
-    rows = rows_in_range(side, gd, ctx, p.x, p.y, math.inf, camo_ok=p.can_hit_camo,
-                         underground_ok=p.private.get("underground_ok", False))
+    rows = rows_in_range(side, gd, ctx, p.x, p.y, rng, camo_ok=True, underground_ok=False)
     b = side.bloons
     best, best_d = None, None
     for r in rows:
         r = int(r)
-        if p.private["collision"] == ONCE and hit_before(side, gd, p, r):
+        if hit_before(side, gd, p, r):
             continue
         dx = F32(b.x[r]) - F32(p.x)
         dy = F32(b.y[r]) - F32(p.y)
         d2 = dx * dx + dy * dy
-        if d2 >= F32(rng) * F32(rng):
-            continue
         if best_d is None or d2 < best_d:
             best, best_d = r, d2
     m = p.private["mv"]
     if best is None:
-        m["point"] = None
         if mv.get("DestroyWhenNoTarget"):
             terminate(side, gd, ctx, p, task)
         return
@@ -700,87 +814,127 @@ def _goto_retarget(side: "SideState", gd: "GameData", ctx: "StepContext", p: Pro
 
 # ---- MotionCurve -----------------------------------------------------------------------------------------------
 
-_CURVE_CACHE: dict[tuple[Any, ...], Any] = {}
+# [VERIFY] CONFIRMED model (CMotionCurveMovement::OnWeaponFired @0x1003fcbdc, ::Process @0x1003fcd82; CCubicBezier
+# ::UpdateCache @0x100705fae, ::GetPointAtValue @0x1007061f0, ::GetValue_internal @0x100706266, ::Rotate @0x100706382,
+# ::Scale @0x100706634):
+# * at fire: each curve (data order P0, P1, P2, P3) is rotated by atan2(fire dir) (+2pi when negative) + AngleOffset
+#   (radians; every point in polar form), then scaled by |fire dir| unless ScaleCurvesByDirection is false (default
+#   true). Origin = the spawn point. One tower-RNG draw always: delay = r * 2^-31 * RandomDelay.
+# * the curve cache: 300 samples B(i/300), i = 0..299, with a running sum of | |B_i| - |B_(i-1)| | (|B_-1| = 0).
+#   "Length" = sum[299] - sum[0]: the change of the distance from the origin, NOT the arc length.
+# * per tick: if delay > waited: waited += dt, no move. Else s += Speed*dt (no modifier); past the last curve:
+#   loops += 1 and, as CalculateMotionCurveLoops(1) = 1 (no data modifier), OnCutOffEnd (land; CollisionType None
+#   fires its payload) and Terminate if TerminateAtEndOfCurve. Else t = s/L: t < 1 -> pos = origin +
+#   B(trunc(299 t)/300); t >= 1 -> s = 0, next curve, no move this tick (the remainder is dropped).
+_TWO_PI_F = 6.2831854820251465
+_INV_2_31 = 4.656612873077393e-10
 
 
-def _bezier(pts: Any, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    (x0, y0), (x1, y1), (x2, y2), (x3, y3) = pts
-    u = 1.0 - t
-    a, b_, c, d = u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t
-    return a * x0 + b_ * x1 + c * x2 + d * x3, a * y0 + b_ * y1 + c * y2 + d * y3
+def _bez_pt(c: Any, t: float) -> tuple[float, float]:
+    """``GetValue_internal`` in float32: ((u^3 P0 + u^2 (t 3P1)) + u (t^2 3P2)) + t^3 P3."""
+    (x0, y0), (x1, y1), (x2, y2), (x3, y3) = c
+    t = f32(t)
+    u = f32(1.0 - t)
+    u2 = f32(u * u)
+    u3 = f32(u * u2)
+    t2 = f32(t * t)
+    t3 = f32(t2 * t)
+    out = []
+    for p0, p1, p2, p3 in ((x0, x1, x2, x3), (y0, y1, y2, y3)):
+        a = f32(f32(u3 * p0) + f32(u2 * f32(t * f32(3.0 * p1))))
+        a = f32(a + f32(u * f32(t2 * f32(3.0 * p2))))
+        out.append(f32(a + f32(t3 * p3)))
+    return out[0], out[1]
 
 
-def _curve_table(curves: Any, samples: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    key = (repr(curves), samples)
-    hit = _CURVE_CACHE.get(key)
-    if hit is not None:
-        return hit
-    xs, ys = [], []
-    t = np.linspace(0.0, 1.0, samples + 1)
-    for i, c in enumerate(curves):
-        cx, cy = _bezier(c, t)
-        if i:
-            cx, cy = cx[1:], cy[1:]
-        xs.append(cx)
-        ys.append(cy)
-    x = np.concatenate(xs)
-    y = np.concatenate(ys)
-    seg = np.hypot(np.diff(x), np.diff(y))
-    cum = np.concatenate([[0.0], np.cumsum(seg)])
-    _CURVE_CACHE[key] = (x, y, cum)
-    return x, y, cum
+def _bez_len(c: Any) -> float:
+    run = f32(0.0)
+    prev = f32(0.0)
+    first = None
+    for i in range(300):
+        x, y = _bez_pt(c, f32(f32(float(i)) / f32(300.0)))
+        mag = f32(math.sqrt(f32(f32(x * x) + f32(y * y))))
+        run = f32(abs(f32(mag - prev)) + run)
+        prev = mag
+        if first is None:
+            first = run
+    return f32(run - first)
+
+
+def _rot_pt(x: float, y: float, rot: float) -> tuple[float, float]:
+    phi = f32(math.atan2(float(y), float(x)))
+    if phi < 0.0:
+        phi = f32(phi + _TWO_PI_F)
+    phi = f32(phi + rot)
+    r = f32(math.sqrt(f32(f32(x * x) + f32(y * y))))
+    return f32(f32(math.cos(phi)) * r), f32(f32(math.sin(phi)) * r)
 
 
 def _init_curve(ctx: "StepContext", p: ProjectileState, mv: Any, tctx: "TaskContext") -> None:
     m = p.private["mv"]
-    curves = mv.get("Curves") or []
-    scale = 1.0
-    if ctx.unknowns.motion_curve_scale == "auto" and curves:
-        mx = max(abs(float(v)) for c in curves for pt in c for v in pt)
-        if mx <= 1.5:
-            tp = tctx.target_point
-            scale = math.hypot(tp[0] - p.x, tp[1] - p.y) if tp is not None else 1.0
-    m["origin"] = (p.x, p.y)
-    m["frame"] = p.heading + float(mv.get("AngleOffset", 0.0))
-    m["scale"] = scale
+    dx, dy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
+    ang = f32(math.atan2(float(dy), float(dx)))
+    if ang < 0.0:
+        ang = f32(ang + _TWO_PI_F)
+    rot = f32(ang + f32(float(mv.get("AngleOffset", 0.0))))
+    scale = None
+    if mv.get("ScaleCurvesByDirection", True) and ctx.unknowns.motion_curve_scale == "auto":
+        tp = tctx.target_point
+        if tp is not None:
+            scale = f32(math.hypot(f32(tp[0]) - p.x, f32(tp[1]) - p.y))
+        else:
+            scale = f32(1.0)  # a unit direction vector
+    curves = []
+    for c in mv.get("Curves") or []:
+        pts = [_rot_pt(f32(float(px)), f32(float(py)), rot) for px, py in c]
+        if scale is not None:
+            pts = [(f32(px * scale), f32(py * scale)) for px, py in pts]
+        curves.append(tuple(pts))
+    m["curves"] = tuple(curves)
+    m["lens"] = tuple(_bez_len(c) for c in curves)
+    m["origin"] = (f32(p.x), f32(p.y))
+    m["idx"] = 0
     m["s"] = 0.0
-
-
-def _curve_pos(p: ProjectileState, x: np.ndarray, y: np.ndarray, cum: np.ndarray, s: float) -> tuple[float, float]:
-    m = p.private["mv"]
-    sc = m["scale"]
-    lx = float(np.interp(s / sc if sc else 0.0, cum, x)) * sc
-    ly = float(np.interp(s / sc if sc else 0.0, cum, y)) * sc
-    h = m["frame"]
-    dx, dy = math.sin(h), -math.cos(h)
-    px, py = math.cos(h), math.sin(h)
-    ox, oy = m["origin"]
-    return f32(ox + lx * dx + ly * px), f32(oy + lx * dy + ly * py)
+    m["waited"] = 0.0
+    r = tower_rng_next(tctx) if tctx.tower is not None else None  # @0x1003fcd15, drawn even without RandomDelay
+    rd = f32(float(mv.get("RandomDelay", 0.0)))
+    m["delay"] = f32(f32(f32(float(r)) * f32(_INV_2_31)) * rd) if r is not None else 0.0
 
 
 def _move_curve(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
     m = p.private["mv"]
-    curves = mv.get("Curves") or []
-    if not curves:
+    dt = f32(ctx.dt)
+    if m["delay"] > m["waited"]:
+        m["waited"] = f32(m["waited"] + dt)
         return
-    x, y, cum = _curve_table(curves, int(ctx.unknowns.motion_curve_samples))
-    total = float(cum[-1]) * m["scale"]
-    if p.landed:
-        return
-    s = f32(m["s"] + f32(float(mv.get("Speed", 0.0)) * ctx.dt))
-    if s >= total:
+    spd = f32(float(mv.get("Speed", 0.0)))
+    s = f32(f32(spd * dt) + m["s"])
+    m["s"] = s
+    curves = m["curves"]
+    i = m["idx"]
+    if i >= len(curves):
+        if p.landed:
+            return
+        _cutoff_now(side, gd, ctx, p, task)
         if mv.get("TerminateAtEndOfCurve"):
             terminate(side, gd, ctx, p, task)
-            return
-        if p.private["only_past_cutoff"] or total <= 0.0:
-            s = f32(total)
-            p.landed = True
-        else:
-            s = f32(s - total)
-            p.id = ctx.new_id()  # each extra loop is a new "once" identity (ES §5.2)
-            p.hit_moabs = []
-    m["s"] = s
-    nx, ny = _curve_pos(p, x, y, cum, s)
+        return
+    ln = m["lens"][i]
+    t = f32(s / ln) if ln != 0.0 else math.inf
+    if not t < 1.0:
+        m["s"] = 0.0
+        m["idx"] = i + 1
+        return
+    c = curves[i]
+    k = int(f32(299.0 * t))
+    lx, ly = _bez_pt(c, f32(f32(float(k)) / f32(300.0)))
+    t2 = f32(f32(f32(spd * dt) + s) / ln)
+    k2 = int(f32(299.0 * min(max(t2, 0.0), 1.0)))
+    nx2, ny2 = _bez_pt(c, f32(f32(float(k2)) / f32(300.0)))
+    if (nx2, ny2) != (lx, ly):
+        p.heading = math.atan2(float(nx2 - lx), -float(ny2 - ly))
+    ox, oy = m["origin"]
+    nx, ny = f32(ox + lx), f32(oy + ly)
     p.travelled = f32(p.travelled + f32(math.hypot(nx - p.x, ny - p.y)))
     p.x, p.y = nx, ny
 

@@ -281,7 +281,9 @@ def test_spread_draws_tower_rng(fgd):
     p = P.spawn_projectile(sim.side, fgd, ctx, t, tctx=tctx)
     r1 = minstd_next(1)
     assert tw.rng_state == minstd_next(r1)  # spread draw + cosmetic orientation draw
-    expected = math.radians(np.float32(np.float32(np.float32(r1 * 30.0) / 2.0**31) - np.float32(15.0)))
+    # [VERIFY] CProjectile::FireAt: f32(r) / (2^31 / s) + (-0.5 * s)
+    f = np.float32
+    expected = math.radians(f(f(f(r1) / f(2.0**31 / 30.0)) + f(-15.0)))
     assert abs(p.heading - float(expected)) < 1e-6
 
 
@@ -299,13 +301,18 @@ def test_apply_damage_immunity_and_typeless(fgd):
     assert bid
 
 
-def test_unknown_radius_reports_once(fgd):
+def test_default_radius_is_confirmed_no_report(fgd):
+    # [VERIFY] CONFIRMED (ReadTask 0x1000b61d1): no graphic -> 5.0; an InGame frame -> trimmed height / 4.
     sim = F.Sim(fgd)
     node = {"Type": "Projectile", "NumPersists": 1, "Movement": {"Type": "Forward", "Speed": 0.0},
             "Tasks": [{"Type": "Damage", "DamageType": "Piercing", "Amount": 1}]}
     t = F.parse_task(node)
     install(sim, t)
-    spawn(sim, t)
-    spawn(sim, t)
+    p = spawn(sim, t)
+    assert p.private["radius"] == 5.0
+    node["GraphicName"] = "dart_monkey_dart"
+    t2 = F.parse_task(node)
+    install(sim, t2)
+    assert spawn(sim, t2).private["radius"] == 10.0
     knobs = [e.data["knob"] for e in sim.ms.events.events if e.kind is EventKind.UNKNOWN_FALLBACK]
-    assert knobs == ["projectile_default_radius"]
+    assert knobs == []

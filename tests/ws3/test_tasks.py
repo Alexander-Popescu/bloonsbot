@@ -51,7 +51,8 @@ def test_tack_multifire_radial_with_offsets(fgd):
     ps = projs(sim)
     assert len(ps) == 8 and len({p.id for p in ps}) == 8
     for i, p in enumerate(ps):
-        assert abs(p.heading - math.radians(45 * i)) < 1e-9
+        # [VERIFY] unaimed shot 0 points at game angle 0 = screen right (CMultiFireTask::FireShots), sim heading 90
+        assert abs(p.heading - math.radians(90 + 45 * i)) < 1e-9
         dx, dy = math.sin(p.heading), -math.cos(p.heading)  # each offset points along its own shot
         assert abs((p.x - 100.0) - 21 * dx) < 0.01 and abs((p.y - 100.0) - 21 * dy) < 0.01
 
@@ -161,17 +162,25 @@ def test_boomerang_curve_returns_and_new_id_per_loop(fgd):
     assert not p.alive
     far = max(math.hypot(x - 100.0, y - 100.0) for x, y in xs)
     assert far > 70.0
-    assert math.hypot(xs[-1][0] - 100.0, xs[-1][1] - 100.0) < 15.0
+    # [VERIFY] the last drawn sample lies before the curve end (t < 1 of the 300-sample cache; the game's
+    # CMotionCurveMovement::Process skips the move on the tick t reaches 1): ~18 u from the hand, not 10.9
+    assert math.hypot(xs[-1][0] - 100.0, xs[-1][1] - 100.0) < 20.0
     # the curve's local +x is the launch heading (0 = up): the far point lies above the tower
     ux, uy = min(xs, key=lambda q: q[1])
     assert uy < 100.0 - 70.0
+    # [VERIFY] CalculateMotionCurveLoops(1) = 1 and no data modifier changes it: a curve never loops. Without
+    # TerminateAtEndOfCurve the projectile lands at its last sample and stays (same hit id).
     looping = {**node, "Movement": {**node["Movement"], "TerminateAtEndOfCurve": False}}
     sim2 = F.Sim(fgd)
     run(sim2, F.parse_task(looping), heading=0.0)
     p2 = projs(sim2)[0]
-    first_id = p2.id
+    from bloonsim.engine.projectiles import hid
+
+    first_id = hid(p2)
     sim2.step(150)
-    assert p2.alive and p2.id != first_id
+    at = (p2.x, p2.y)
+    sim2.step(10)
+    assert p2.alive and p2.landed and hid(p2) == first_id and (p2.x, p2.y) == at
 
 
 def test_spike_curve_scaled_to_target_and_lands(fgd):
@@ -205,8 +214,11 @@ def test_homing_target_movement(fgd):
 
 
 def test_goto_target_ricochet(fgd):
+    # [VERIFY] CGoToTargetMovement::OnCollision runs before the bloon's ring is written: a popped bloon is skipped
+    # and the glaive goes on to the nearest other bloon; a surviving bloon is chosen again (then the glaive reaches
+    # the point and terminates, CGoToTargetMovement::Process).
     sim = F.Sim(fgd)
-    a = F.add_bloon(sim.side, fgd, "Ceramic", 150.0, 100.0, ms=sim.ms)
+    a = F.add_bloon(sim.side, fgd, "Red", 150.0, 100.0, ms=sim.ms)
     b = F.add_bloon(sim.side, fgd, "Ceramic", 150.0, 160.0, ms=sim.ms)
     c = F.add_bloon(sim.side, fgd, "Ceramic", 150.0, 400.0, ms=sim.ms)
     sim.step()
@@ -216,8 +228,8 @@ def test_goto_target_ricochet(fgd):
     run(sim, F.parse_task(node), target_bloon=a, target_point=(150.0, 100.0))
     p = projs(sim)[0]
     sim.step(40)
-    assert hp(sim, a) == 9 and hp(sim, b) == 9 and hp(sim, c) == 10
-    assert not p.alive  # no bloon within NextTargetRange after b -> destroyed
+    assert a in sim.popped_at and hp(sim, b) == 9 and hp(sim, c) == 10
+    assert not p.alive  # b survives -> chosen again -> point reached -> terminated
 
 
 def test_rotate_around_tower(fgd):

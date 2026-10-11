@@ -219,18 +219,33 @@ def rows_in_range(side: "SideState", gd: "GameData", ctx: "StepContext", x: floa
     return rows[d2 <= rr * rr]
 
 
-def collision_candidates(side: "SideState", gd: "GameData", ctx: "StepContext", x: float, y: float) -> np.ndarray:
-    """Rows in the cells around ``(x, y)`` (``UnknownsConfig.collision_cell_reach``), in scan order, then the
-    overflow list (ES §5.3: the sweep scans only the cells around the *current* position)."""
+def collision_candidates(side: "SideState", gd: "GameData", ctx: "StepContext", x: float, y: float,
+                         radius: float | None = None) -> np.ndarray:
+    """Rows in the cells around ``(x, y)``, in scan order, then the overflow list (ES §5.3: the sweep scans only
+    the cells around the *current* position).
+
+    [VERIFY] With ``radius`` (the projectile's): CONFIRMED ``CBloonManager::HandleCollision(CProjectile*)``
+    @0x10010c5c9-0x10010c77e scans columns ``clamp(floor((x - r)/cw) - 1, 0, 23) .. clamp(floor((x + r)/cw) + 1, 0, 23)``
+    and rows likewise (0..15), x outer. Without it: ``UnknownsConfig.collision_cell_reach`` around the cell of (x, y)."""
     g = get_grid(side, gd, ctx)
     if g.rows.size == 0:
         return g.rows
-    reach = int(ctx.unknowns.collision_cell_reach)
-    cx0, cy0 = _cells(np.array([x], dtype=F32), np.array([y], dtype=F32))
-    cx0, cy0 = int(cx0[0]), int(cy0[0])
     parts = []
-    xs = range(max(0, cx0 - reach), min(C.GRID_COLS - 1, cx0 + reach) + 1)
-    ys = range(max(0, cy0 - reach), min(C.GRID_ROWS - 1, cy0 + reach) + 1)
+    if radius is not None:
+        cw, ch = C.GRID_CELL_PX
+        r = F32(radius)
+        fx, fy = F32(x), F32(y)
+        x0 = int(min(max(math.floor(F32(fx - r) / F32(cw)) - 1, 0), C.GRID_COLS - 1))
+        x1 = int(min(max(math.floor(F32(fx + r) / F32(cw)) + 1, 0), C.GRID_COLS - 1))
+        y0 = int(min(max(math.floor(F32(fy - r) / F32(ch)) - 1, 0), C.GRID_ROWS - 1))
+        y1 = int(min(max(math.floor(F32(fy + r) / F32(ch)) + 1, 0), C.GRID_ROWS - 1))
+        xs, ys = range(x0, x1 + 1), range(y0, y1 + 1)
+    else:
+        reach = int(ctx.unknowns.collision_cell_reach)
+        cx0, cy0 = _cells(np.array([x], dtype=F32), np.array([y], dtype=F32))
+        cx0, cy0 = int(cx0[0]), int(cy0[0])
+        xs = range(max(0, cx0 - reach), min(C.GRID_COLS - 1, cx0 + reach) + 1)
+        ys = range(max(0, cy0 - reach), min(C.GRID_ROWS - 1, cy0 + reach) + 1)
     if g.x_major:
         for cx in xs:
             lo = np.searchsorted(g.keys, _cell_key(cx, ys.start, True), "left")

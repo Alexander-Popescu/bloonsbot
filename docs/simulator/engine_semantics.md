@@ -369,7 +369,7 @@ So the move made in the tick a projectile dies is never collision-tested. `FireA
 | Forward | `CForwardMovement::Process` @0x1003f4f3e | `pos += dir · Speed' · dt`; `travelled += |Δ|`; at `travelled ≥ CutOffDistance'` → `OnCutOffEnd` (CollisionType None fires its payload here), and Terminate if TerminateOnCutOffEnd; then **`Speed *= SpeedDecay` once per tick**; `KeepOnScreen` reflects off the map rect |
 | Target (homing) | `CTargetMovement::Process` @0x10041195c | keeps its target unless it popped or was already hit; else `FindTarget` within the seek range and `SeekAngle` (mode codes 1 = First, 2 = Last, 4 = Close, 8 = Strong; ties → the last qualifying bloon in list order); turns by at most `TurnSpeed·dt` degrees; cutoff as Forward; `TerminateOnNoTarget` |
 | GoToTarget (ricochet) | `CGoToTargetMovement::Process` @0x1003f9b20, `OnCollision` @0x1003f98da | flies to a stored point; on each hit picks the **nearest** valid bloon within `NextTargetRange` (strict `<`, first wins ties) |
-| MotionCurve (boomerang) | `CMotionCurveMovement::Process` @0x1003fcd82 | arc length along cubic Béziers += Speed·dt; each extra loop gives the projectile a **new id**, so it can hit the same bloons again |
+| MotionCurve (boomerang) | `CMotionCurveMovement::Process` @0x1003fcd82 | arc length along cubic Béziers += Speed·dt; each extra loop gives the projectile a **new id**, so it can hit the same bloons again. [VERIFY] Corrected in §5.9: the "length" is not the arc length, positions are the 300-sample cache, and curves never loop (loop count 1) |
 | RotateAroundTower | `CRotateAroundTowerMovement::Process` @0x10040fdb0 | angle += Speed·dt around the tower at radius Offset |
 | ReturnToSender | `CReturnToSenderMovement::Process` @0x100403a9a | see §5.8 (WS4b) |
 | MoveToTouch | — | UNKNOWN (not traced) |
@@ -387,7 +387,7 @@ Spread: `angle += r·Spread/2³¹ − Spread/2`, with `r` from the **user tower'
   - ancestors are checked too.
 - **Continual (2):** no memory; an overlapping bloon is hit every tick, costing pierce each time (INFERRED from the missing check).
 - Each clone gets a fresh id (`GenerateProjID` @0x1004190ca; `Clone` @0x100419b26 does not copy the hit list). Each MultiFire dart is therefore its own "once" identity.
-- **Edge case (INFERRED from the code):** the sweep scans only the cells around the *current* position, so a very fast projectile can miss a bloon near the start of its segment.
+- **Edge case (INFERRED from the code):** the sweep scans only the cells around the *current* position, so a very fast projectile can miss a bloon near the start of its segment. [VERIFY] The neighbourhood is CONFIRMED in §5.9.
 
 ### 5.4 Pierce (CONFIRMED)
 
@@ -399,6 +399,8 @@ Spread: `angle += r·Spread/2³¹ − Spread/2`, with `r` from the **user tower'
 5. pierce ≤ 0 → Terminate if TerminateOnZeroPersists (default true).
 
 Pierce at fire time: `CModifierStack::CalculatePoppingPower` @0x1002b7870 applies `p = trunc(p·a + b)` for each modifier, then `max(p, 1)`.
+
+[VERIFY] Correction to steps 3–4: the decrement and the bounce test sit inside `if (pierce > 0)`, so an **infinite-pierce (−1) projectile never bounces** off Lead/frozen bloons (Maelstrom blades). See §5.9.
 
 ### 5.5 AoE (CONFIRMED)
 
@@ -509,6 +511,82 @@ rate, `+0xa0` timer, `+0xa4` elapsed, `+0xa8` layers, `+0xac` amount, `+0xb0` mu
   300-entry cache of B(i/300), i = 0..299; GetValue(t) returns entry trunc(299 · clamp(t, 0, 1)) (no interpolation).
 
 ---
+
+### 5.9 Tower verification pass: projectile/MultiFire details (CONFIRMED, [VERIFY])
+
+Found while checking each tower against the binary (the `tests/verify/` tests measure them).
+
+**Default projectile radius.** `CWeaponFactory` ReadTask 0x1000b61d1–0x1000b6241: a Projectile without `Radius` gets `0.5 · GetSpriteInfo(GraphicName)+0x2c`. `+0x2c` is `|frame height · sprite scale|` (GetSpriteInfo 0x1008ea1f9–0x1008ea216; CreateSpriteInfoFromElement @0x10091c1d8). The scale is 0.5 for the InGame atlas (GetSpriteScale table @0x100b463c0). So radius = trimmed frame height px / 4. With no graphic, the radius is 5.0 (@0x100b0e490). The GraphicName is the one in the task's *weapon file* (an upgrade that only changes other fields keeps it). Values come from `bloonsim/data/sprite_sizes.py`, for example: dart 10, tack 5.75 (Tack has `Radius 1`), boomerang 5, glaive 13.25, Maelstrom blade 9.
+
+**Collision cell range.** `HandleCollision(CProjectile*)` 0x10010c5c9–0x10010c77e scans columns `floor((x−r)/cw)−1 … floor((x+r)/cw)+1` and rows likewise, clamped to 0..23 / 0..15, where r is the projectile radius.
+
+**Order inside one hit** (`HandleCollision(CBloon*, CProjectile*)` @0x10010c8e4):
+- `CollidesOnlyWithTarget` rejects only when the projectile has a target.
+- Otherwise `OnCollision` runs first. Then, for CollisionType Once, a non-MOAB bloon's ring gets the id, **even when OnCollision did nothing**. For example, an `OnlyCollidePastCutOff` spike in flight still marks the bloons it passes, so after landing it does not hit them.
+- MOAB-class bloons go into the projectile's own list inside OnCollision, after the pierce step.
+
+**OnCollision** (@0x10041a932):
+1. Return if pierce == 0, or if the projectile is in flight and has not landed.
+2. Fire the sub-tasks.
+3. Only if `pierce > 0`: decrement it, then run the Lead/frozen bounce test (→ 0), then at ≤ 0 Terminate if TerminateOnZeroPersists. Infinite pierce skips all of this.
+4. Run the movement's OnCollision (GoToTarget retarget).
+
+**MultiFire** (`CMultiFireTask::FireAt` @0x100417c10, `FireShots` @0x100417dc4):
+- Base angle = the aim direction if AimAtTarget, else **0° (screen +x)**. Offsets `(x, y)` are always rotated by the base angle (their parse-time `atan2(y, x)` is added).
+- Shot k of child i: angle = base + InitialOffset + (i·nChildren + k)·AngleIncrement.
+- A FireCount modifier changing the count to m ≥ 2 respreads the increment: `inc · n0/(m−1)`.
+- `MarkIDForProjectiles`: all shots of one volley share a fresh hit id, written into the target's ring (non-MOAB) or into the projectiles' MOAB lists. Bomb frags and Ice shards rely on this.
+- `AcquireTarget` (Rocket Storm): each shot takes the closest bloon within weapon range of the spawn point that this volley has not picked yet; with no bloon left, the volley stops. `AimOffsetsAtTarget`/`AcquireTarget` re-aim each shot from its spawn point.
+- ShotDelay ≥ 0: shot 0 now, the rest one at a time from a single carried timer (Process @0x10041826c).
+
+**Spread** (FireAt 0x10041a1d0–0x10041a23e): `deg = f32(r / f32(2³¹/s)) + (−0.5·s)`, all in float32.
+
+**ForcePersists** (FireAt 0x10041a06c): the PoppingPower modifier is skipped. Pierce = NumPersists.
+
+**Forward** (`CForwardMovement::Process` @0x1003f4f3e, ctor 0x1003f4d6c):
+- Defaults: CutOffDistance −1 (none), TerminateOnCutOffEnd true.
+- Speed comes from `CalculateProjectileSpeed` (modifier slot +0x78) and the cut-off from `CalculateProjectileCutOff` (+0x48). These are the RangeBoost / Tower Blindness / Cripple power hooks.
+- Each step: `f32(f32(spd·d)·dt)`, then KeepOnScreen, `travelled += |Δ|`, cut-off check (only when cut-off > 0), then `Speed *= SpeedDecay`.
+- With TerminateOnCutOffEnd false, the projectile **keeps flying** after the cut-off until its lifetime ends. Dragon's Breath: speed 185, lifetime 0.4 s, so about 74 u instead of stopping at 25.
+
+**OnCutOffEnd** (0x10041abde): CollisionType None fires **all** sub-tasks; TasksToProcessOnTerminate is not consulted. Not yet applied in the sim.
+
+**GoToTarget** (`Process` @0x1003f9b20, `OnCollision` @0x1003f98da):
+- Each tick: d = point − pos. If `|d|² ≤ 0.001` → OnCutOffEnd + Terminate. Otherwise step `speed·dt` along d/|d`, snapping onto the point if the step passes it.
+- Without a point the projectile does not move.
+- Retarget: `GetBloonsInRange(pos, NextTargetRange)`, skipping bloons CheckHit reports; the nearest wins. The bloon just hit is not in its ring yet, so a survivor can be picked again. None found → Terminate if DestroyWhenNoTarget, else keep the old point.
+
+**CWeapon::Fire** @0x10036db8e: each root task gets `FireAt(launch pos, dir, target)`, where:
+- dir = target − tower launch position;
+- with no target, the stored last direction (+0xd0);
+- if the weapon has a launch offset, the weapon launch position is used instead;
+- flag +0xf4 means dir = the tower rotation angle (+0xbc) plus a constant.
+
+**CircleToLine** (0x1006ea544): matches the sim.
+
+**CProjectile::Terminate** (0x10041acea): fires only the explicit `TasksToProcessOnTerminate` list. If `OnlyFireTerminateTasksOnZeroPersists` (+0x2a2) is set, it fires them only when pierce == 0. Then it sets the dead flag (+0xf0). There is no "payload already fired" guard: a CollisionType None projectile with an explicit terminate list would fire both at OnCutOffEnd and at Terminate. The sim's single-payload model gives the same result for every file in the data (Cluster Bombs, Cleansing Foam: no lists; Bloonchipper: ReturnToSender, no cut-off).
+
+**MotionCurve** (`CMotionCurveMovement::OnWeaponFired` @0x1003fcbdc, `Process` @0x1003fcd82; `CCubicBezier` UpdateCache @0x100705fae, GetPointAtValue @0x1007061f0, GetValue_internal @0x100706266, Rotate @0x100706382, Scale @0x100706634, ctor @0x100705f46):
+
+At fire:
+1. If the tower's hand flag (+0x33e, toggled by the upgrade screen's "switch hand" button, default 0) is set, run SwitchHand: mirror every curve (y → −y) and negate AngleOffset.
+2. Origin = the spawn point.
+3. Rotate every curve by `atan2(fire dir)` (+2π when negative) + AngleOffset, in radians, each point in polar form. Rotation is always on (+0x4d = 1, not read from the data).
+4. Scale every curve by `|fire dir|` if ScaleCurvesByDirection (+0x4e, default true). The boomerang files set it false.
+5. **One tower-RNG draw always** (@0x1003fcd15): `delay = r · 2⁻³¹ · RandomDelay`.
+
+Bezier cache: points B(i/300) for i = 0..299 (t never reaches 1), each paired with a running sum of `| |B_i| − |B_(i−1)| |`, starting from |B_−1| = 0. `GetLength = sum[299] − sum[0]`: the change in **distance from the curve origin**, not the arc length. `GetValue(t)` returns the cached point at index `trunc(299·clamp(t))`.
+
+Each tick:
+1. If `delay > waited`: `waited += dt` and return.
+2. `s += Speed·dt` (no modifier).
+3. If past the last curve: `loops += 1`. If `loops < CalculateMotionCurveLoops(1)` (always 1, since no data modifier exists), loop with a new hit id. Otherwise OnCutOffEnd (landed; CollisionType None fires its payload), then Terminate if TerminateAtEndOfCurve. This branch repeats every tick for a surviving projectile.
+4. Else `t = s/L`. If t < 1: `pos = origin + cache[trunc(299t)]`. If t ≥ 1: `s = 0`, move to the next curve, and **do not move this tick** (the remainder is dropped).
+
+Consequences:
+- A boomerang disappears at its last sample, about 18 u from the hand.
+- Spike Factory spikes land on the tick after t reaches 1, at their last sample. The [0, .9, 1, 1] curve eases them out.
+- MOAB-SHREDR spikes (no OnlyCollidePastCutOff, TerminateAtEndOfCurve false) stay where they land. The old sim looped them back to the tower.
 
 ## 6. Towers
 
