@@ -131,6 +131,35 @@ def stream_pops(make: Any, tower: str, seq: tuple[int, ...] = (), kind: str = "R
     return len(s.popped_at)
 
 
+def expected_interval(cd: float, fd: float) -> int:
+    """Ticks between shots from the data alone (ES 6.1, CWeapon::Process @0x10036cfd8): a float32 timer += dt per
+    tick; cooldown ends when CD - timer <= 0, the wind-up fires when timer >= FD; each phase takes >= 1 tick."""
+    import numpy as np
+
+    f = np.float32
+    dt = f(1.0 / 60.0)
+    n = 0
+    t = f(0.0)
+    while True:
+        t = f(t + dt)
+        n += 1
+        if f(f(cd) - t) <= 0.0:
+            break
+    m = 0
+    t = f(0.0)
+    while True:
+        t = f(t + dt)
+        m += 1
+        if t >= f(fd):
+            break
+    return n + m
+
+
+def weapon_interval(gd: Any, tower: str, seq: tuple[int, ...] = (), slot: int = 0) -> int:
+    w = gd.resolved(tower, seq, policy()).weapons[slot]
+    return expected_interval(float(w.params.get("CooldownTime", 0.0)), float(w.params.get("FireDelayTime", 0.0)))
+
+
 def heading_deg(p: Any) -> float:
     """Sim heading in degrees, 0 = up, clockwise, in [0, 360)."""
     return math.degrees(p.heading) % 360.0
