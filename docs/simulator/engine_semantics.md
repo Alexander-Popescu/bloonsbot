@@ -371,7 +371,8 @@ So the move made in the tick a projectile dies is never collision-tested. `FireA
 | GoToTarget (ricochet) | `CGoToTargetMovement::Process` @0x1003f9b20, `OnCollision` @0x1003f98da | flies to a stored point; on each hit picks the **nearest** valid bloon within `NextTargetRange` (strict `<`, first wins ties) |
 | MotionCurve (boomerang) | `CMotionCurveMovement::Process` @0x1003fcd82 | arc length along cubic Béziers += Speed·dt; each extra loop gives the projectile a **new id**, so it can hit the same bloons again |
 | RotateAroundTower | `CRotateAroundTowerMovement::Process` @0x10040fdb0 | angle += Speed·dt around the tower at radius Offset |
-| ReturnToSender, MoveToTouch | — | UNKNOWN (not traced) |
+| ReturnToSender | `CReturnToSenderMovement::Process` @0x100403a9a | see §5.8 (WS4b) |
+| MoveToTouch | — | UNKNOWN (not traced) |
 
 Spread: `angle += r·Spread/2³¹ − Spread/2`, with `r` from the **user tower's RNG** (§7).
 
@@ -436,6 +437,76 @@ Pierce at fire time: `CModifierStack::CalculatePoppingPower` @0x1002b7870 applie
 - **Stun:** the timer only; `CBloon::Process` stops the movement.
 - Slows multiply (§3.1). CrippleMOAB lasts ×0.35 on a ZOMG. StrongGlue on MOAB-class: duration ×0.5, speed scale ×1.33 or ×1.2.
 - A 0-duration MultiLayerDamage status carries damage only if it is applied *after* the Damage task on that hit (INFERRED from `CMultiLayerDamageEffect::Apply` @0x1001e92aa and the removal order).
+
+### 5.8 Bloonchipper: ReturnToSender, BloonStore, BloonChipperSuck, ShredBloon, MoveOnCurve (CONFIRMED, WS4b)
+
+Static reading of the functions below (done by WS4b before the project stopped reading the binary; the values below are
+the only source for `bloonsim/engine/status.py` §5.8 code). Status vtable: `+0x18` GetType, `+0x20` Apply, `+0x28`
+Remove, `+0x30` Process, `+0x40` CalculateBloonSpeed. CProjectile vtable: `+0x1b0` Terminate, `+0x1b8` OnCutOffEnd,
+`+0x1f8` OnCollision.
+
+**Bloon engine flags.** `+0x2f8` "locked": `CBloon::Process` @0x100173012 returns at once (no status ticks, no regrow,
+no move); targeting, `HandleCollision` and `GetBloonsInRange` (0x100108db1–0x100108dd2, which also tests `+0x2fc`
+popped and requires `+0x2f9`) skip it. `+0x2f9` "active". `+0x2fa` (like `+0x2fb`) stops movement for the tick.
+`CBloon::AddStatusEffect` @0x100172b26 calls Apply on insertion (an override only resets `+0x18 = new +0x14` and the
+expired flag). `CBloon::Process` erases a status whose expired flag `+0x58` is set, after its speed contribution and
+after calling its `Remove`; `std::map` iteration then continues with the next higher bit, so a status added by that
+`Remove` with a higher bit is processed in the same tick. `RemoveStatusEffect(mask)` @0x100172cb4 calls `Remove` and
+erases every matching status.
+
+**ReturnToSender** (`CReturnToSenderMovement`, 0x1004034d4–0x100403da2; fields `+0x48` Speed, `+0x4c` ReturnSpeed,
+`+0x50` direction, `+0x58` origin, `+0x60` returning, `+0x68` target, `+0x70` TargetShouldFaceWeapon (MOAB sprite
+rotation only), `+0x72` StartOnTarget, `+0x74`/`+0x78` radii with flag `+0x71`):
+- `OnWeaponFired` @0x100403814: origin = the projectile's spawn position; target bloon `+0x2f8 = 1` (locked). With
+  StartOnTarget: the projectile is moved onto the bloon, `CProjectile::OnCollision(bloon)` runs its collision tasks at
+  once, then `ReturnToOrigin` @0x10040398c: direction = normalize(origin − pos), returning = 1.
+- `Process` @0x100403a9a: no target → Terminate. Not returning: direction = normalize(target − pos) every tick. Step =
+  direction × (returning ? ReturnSpeed : Speed) × dt (float32); pos += step. Returning: `PullTarget` @0x100403c0a moves
+  the bloon by the same step and puts it on the origin once `dot(origin − pos, step) <= 0`; `HasReachedOrigin`
+  @0x100403c9e: `dot(origin − pos, direction) <= 0` (flag `+0x71`: distance² <= `+0x74`²) → (no StartOnTarget:
+  OnCutOffEnd) Terminate. Out: `HasReachedTarget` @0x100403d22 (distance² <= `+0x78`² or dot <= 0) → ReturnToOrigin.
+- Popped / escaped / upgraded target → `OnTargetLost` → Terminate. `CProjectile::Terminate` @0x10041acea fires the
+  terminate tasks at the projectile's target bloon.
+
+**BloonStore** (`CBloonStore`, a CWeapon; store vector `+0x1e0`, cap `+0x1f8` = BloonStoreCap):
+- `CanFire` @0x100356196: false while any stored bloon is MOAB-class; else Σ(Ceramic 3, other 1) < cap.
+- `Process` @0x100355d60: like `CWeapon::Process` (§6.1) except: the wind-up fires only when `timer >= FD'` **and**
+  CanFire (otherwise it keeps waiting in wind-up); at that moment the current target is pushed into the store, then
+  Fire + EnterCooldown. Idle begins firing only while CanFire.
+- A bloon leaves the store on CBloonPoppedEvent, CBloonEscapedEvent or CBloonLeftStoreEvent (all occurrences).
+- The default cap (no `BloonStoreCap` key) is the constructor's: not read (`UnknownsConfig.bloon_store_default_cap`).
+
+**BloonChipperSuck** (0x100187dfc–0x100187f1f): type 0x8000000, empty Apply/Remove/Process (a marker; no duration).
+
+**ShredBloon** (`CShredBloon(duration, rate, amount, multi)` @0x1001bdb58: `+0x14 = +0x18` duration, `+0x98 = +0x9c`
+rate, `+0xa0` timer, `+0xa4` elapsed, `+0xa8` layers, `+0xac` amount, `+0xb0` multi, `+0xc0` accumulated distance):
+- `Apply` @0x1001bdda8: RemoveStatusEffect(0xC000031: Ice, MoveToPath, TempestTornado, VacStatus, BloonChipperSuck);
+  bloon `+0x2fa = 1`, `+0x2fb = 0`, `+0x2f8 = 0`, `+0x2f9 = MOAB-class`; with a user tower the bloon is put on the tower.
+  If rate > remaining: 0 layers. Else Ceramic: layers = trunc(health), remaining = layers × rate, amount = 1; MOAB:
+  rate = max(rate, 0.4), 2 layers, amount 100, remaining 2 × rate; BFB/ZOMG: rate = max(rate, 0.4), 6 layers, amount
+  65, remaining 6 × rate (constant 6.0 @0x100b112d0); other types: 1 layer, remaining = rate.
+- `Process` @0x1001be28a: remaining −= dt; elapsed += dt; remaining < 0 and 0 layers → expired. If rate >= 0, not
+  expired and layers > 0: timer += dt; at timer >= rate − 0.0001: layers −= 1, timer −= rate, (multi and non-MOAB: add
+  `CMultiLayerDamageEffect(false, 0, true)`), `ApplyDamage(amount, Plasma 0x8, canPopAll false)`; a popped MOAB-class
+  bloon with a user tower sets layers = remaining = 0. Always: distance += GetBloonSpeedWithModifiers × dt.
+- `GetCopy` @0x1001be206: new effect (duration, original rate, current amount, multi) keeping the remaining time; its
+  Apply on the child then usually finds rate > remaining (≈ 0 at the pop) → 0 layers → it is spat out next Process.
+- `Remove` @0x1001be532 (not for a popped bloon): CBloonLeftStoreEvent; `+0x18 = 1`, `+0x2fb = 0`, `+0x2f8 = 0`,
+  `+0x2f9 = 1`; RemoveStatusEffect(BloonChipperSuck); AddStatusEffect(MoveOnCurve(0.8, MOAB-class ? 0.75 ×
+  accumulated distance : 0)).
+- Tower removed (`HandleEvent(CTowerRemovedEvent)` @0x1001be4e8): expired, layers 0, remaining 0.
+
+**MoveOnCurve** (`CMoveOnCurveStatusEffect(duration 0.8, dist)`, 0x100185fb2–0x1001865ac; `+0xbc` elapsed, `+0xc0` dist):
+- `Apply` @0x10018610a (only with a user tower): path distance += dist; end = path position there;
+  RemoveStatusEffect(BloonChipperSuck); two tower-RNG MINSTD steps, u = state × 2⁻³¹: r1 = lerp(60, 100, u1),
+  a = lerp(−40, 40, u2) (`MATHS::lerp(a, b, t) = a + (b − a)·t`); with the tower rotation `rot` (degrees, `+0xbc`;
+  `CWeapon::RotateToFaceTarget` @0x10036cee6 sets it to atan2(dy, dx)·180/π + 90 toward the target): P0 = tower +
+  30·(cos, sin)(rot + 180 − 90), P1 = tower + sqrt(r1² + 25)·(cos, sin)(rot + 180 − 90 + a), P2 = P3 = end; the bloon is
+  placed at the curve point for elapsed/0.8; `+0x2fa = 1`.
+- `Process` @0x100186500: remaining −= dt; elapsed += dt; remaining < 0 → expired; position = curve(elapsed / 0.8).
+- `Remove` @0x100186562 (expired, not popped): RemoveStatusEffect(BloonChipperSuck), `+0x2fa = +0x2fb = 0`.
+- `CCubicBezier` (@0x100705f46, @0x100706266, @0x1007061f0): B(t) = u³P0 + 3u²tP1 + 3ut²P2 + t³P3 (float32); a
+  300-entry cache of B(i/300), i = 0..299; GetValue(t) returns entry trunc(299 · clamp(t, 0, 1)) (no interpolation).
 
 ---
 

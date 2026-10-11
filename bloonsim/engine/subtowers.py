@@ -36,11 +36,20 @@ if TYPE_CHECKING:
 
 
 def aircraft_spec(gd: "GameData", side: "SideState", aircraft: "TowerState") -> "ResolvedTower | None":
-    """Resolved aircraft definition: ``GameData.resolved(parent type, parent purchase sequence).aircraft``."""
+    """Resolved aircraft definition: ``GameData.resolved(parent type, parent purchase sequence).aircraft``; a
+    launched aircraft ([WS4b] ``flags["launched"]``) uses its own .tower (no upgrades)."""
+    if aircraft.flags.get("launched"):
+        return gd.resolved(aircraft.type_name, tuple(aircraft.upgrade_seq))
     parent = side.towers.get(aircraft.parent_id) if aircraft.parent_id is not None else None
     if parent is None:
         return None
     return gd.resolved(parent.type_name, parent.upgrade_seq).aircraft
+
+
+def tower_ref_name(ref: Any) -> str:
+    """``"AircraftCarrier.tower"`` -> ``"AircraftCarrier"`` (task data names towers with the file extension)."""
+    s = str(ref)
+    return s[:-6] if s.endswith(".tower") else s
 
 
 def tick_lifetime(side: "SideState", ctx: "StepContext", tower: "TowerState") -> bool:
@@ -96,13 +105,19 @@ def process_aircraft(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> No
         update_motion(side, gd, ctx, a)
 
 
-def _create(tctx: "TaskContext", type_name: str, x: float, y: float, kind: str) -> "TowerState":
+def _create(tctx: "TaskContext", type_name: str, x: float, y: float, kind: str, *,
+            own_definition: bool = False) -> "TowerState":
     from bloonsim.engine.towers import create_tower
 
     parent = tctx.tower
     assert parent is not None
+    import inspect
+
+    kw = {}
+    if own_definition and "own_definition" in inspect.signature(create_tower).parameters:
+        kw["own_definition"] = True  # (test doubles of create_tower may predate the keyword)
     t = create_tower(tctx.side, tctx.gd, tctx.ctx, type_name, x, y, owner=parent.owner, price_paid=0.0, kind=kind,
-                     parent_id=parent.id)
+                     parent_id=parent.id, **kw)
     if t.id not in parent.children:
         parent.children.append(t.id)
     t.rng_state = parent.rng_state  # the tower RNG is copied to sub-objects (ES §7.1)
@@ -110,25 +125,46 @@ def _create(tctx: "TaskContext", type_name: str, x: float, y: float, kind: str) 
 
 
 def launch_aircraft(task: "TaskSpec", tctx: "TaskContext") -> "TowerState | None":
-    """``CLaunchAircraftTask``: create the aircraft (``Aircraft`` type) at the parent, up to ``MaxAircraft``.
-    The launch RNG draws (ES §7.1) and the flight path (``Path``/``PathIndex``/``UseTargetPath``) are not modelled."""
+    """``CLaunchAircraftTask``: create the aircraft (``Aircraft`` type, its own .tower; the data names it with the
+    ``.tower`` extension) at the parent, up to ``MaxAircraft`` alive. The launch RNG draws (ES §7.1) and the flight
+    path (``Path``/``PathIndex``/``UseTargetPath``) are not modelled (``UnknownsConfig.aircraft_motion``)."""
     p = task.params
     parent = tctx.tower
     ctx = tctx.ctx
     if parent is None or not p.get("Aircraft"):
         ctx.report_unimplemented("LaunchAircraft")
         return None
-    type_name = str(p["Aircraft"])
+    type_name = tower_ref_name(p["Aircraft"])
     alive = [c for c in parent.children if (t := tctx.side.towers.get(c)) is not None and t.type_name == type_name]
     max_n = int(p.get("MaxAircraft", 1))
     if max_n >= 0 and len(alive) >= max_n:
         return None
-    a = _create(tctx, type_name, parent.x, parent.y, "aircraft")
+    a = _create(tctx, type_name, parent.x, parent.y, "aircraft", own_definition=True)
     td = tctx.gd.towers.get(type_name)
-    if td is not None and td.duration is not None:
+    if td is not None and td.duration is not None and a.lifetime_left is None:
         a.lifetime_left = f32(float(td.duration))
     ctx.report_unknown("return_to_sender_movement", "aircraft launch RNG/path")
     return a
+
+
+def spawn_aircraft(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState") -> list["TowerState"]:
+    """WS3 hook for a placed tower with an ``AircraftList`` (Monkey Ace, Heli Pilot): one aircraft per entry, at the
+    tower, defined by the parent's resolved aircraft body (``ResolvedTower.aircraft``, IsAircraftUpgrade ops; only
+    ``AircraftList[0]`` is modelled by WS1). Flight is not simulated (``UnknownsConfig.aircraft_motion``)."""
+    from bloonsim.engine.towers import create_tower, tower_field
+
+    names = [tower_ref_name(n) for n in (tower_field(gd, tower, "AircraftList", ()) or ())]
+    out = []
+    for i, name in enumerate(names):
+        if i > 0 or name not in gd.towers:
+            ctx.report_unimplemented(f"AircraftList:{name}")
+            continue
+        a = create_tower(side, gd, ctx, name, tower.x, tower.y, owner=tower.owner, price_paid=0.0, kind="aircraft",
+                         parent_id=tower.id)
+        out.append(a)
+    if out and ctx.unknowns.aircraft_motion == "stay":
+        ctx.report_unknown("return_to_sender_movement", "aircraft motion (aircraft_motion='stay')")
+    return out
 
 
 def create_subtower(task: "TaskSpec", tctx: "TaskContext") -> "TowerState | None":

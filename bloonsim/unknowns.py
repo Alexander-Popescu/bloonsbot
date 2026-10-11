@@ -270,6 +270,39 @@ class UnknownsConfig:
     #: bloon's position (INFERRED), "projectile" = the projectile's position.  # [WS3]
     aoe_center_on_hit: str = "bloon"  # [WS3]
 
+    # ---- [WS4b] Bloonchipper, aircraft, sub-towers (ES §5.8) ----
+    #: Capacity of a ``UseBloonStore`` weapon without ``BloonStoreCap`` (the base Bloonchipper weapons; the cap is
+    #: the CBloonStore constructor default, not read; research/towers/bloonchipper.md OQ 1). ``CBloonStore::CanFire``
+    #: counts Ceramic 3, other non-MOAB 1, and refuses while a MOAB-class bloon is stored (ES §5.8). The upgrades set
+    #: 12 (Faster Shred) and 36 (Triple Barrel); 6 is a guess (half of the first upgrade).  # [WS4b]
+    bloon_store_default_cap: int = 6  # [WS4b]
+    #: Flag +0x74 of the MultiLayerDamage effect the shred adds with ShredsMultipleLayers
+    #: (``CMultiLayerDamageEffect(false, 0, true)``; which constructor argument lands in +0x74 was not traced). True =
+    #: no children when the overflow exceeds their RBE (ES §3.4).  # [WS4b]
+    shred_multilayer_flag74: bool = False  # [WS4b]
+    #: Tower rotation used by MoveOnCurve (the spit-out curve starts 30 units behind the chipper). The engine reads
+    #: CBaseTower+0xbc, set by ``CWeapon::RotateToFaceTarget`` only while the store can fire; the sim does not model
+    #: that field. "weapon_aim" = the first weapon slot's last aim direction (WS3 ``WeaponState.aim_angle``).  # [WS4b]
+    move_on_curve_tower_rotation: str = "weapon_aim"  # [WS4b]
+    #: A shredding bloon whose chipper was sold: CShredBloon::HandleEvent(CTowerRemovedEvent) expires it at once,
+    #: and Remove() then reads the (deleted) tower. "stay_in_place" = no spit-out curve: the bloon stays where it is
+    #: for the 0.8 s MoveOnCurve and then resumes from its path distance.  # [WS4b]
+    chipper_release_without_tower: str = "stay_in_place"  # [WS4b]
+    #: ``CReturnToSenderMovement`` target-reached radius (+0x78) and origin radius (+0x74, used when flag +0x71 is
+    #: set). The data has no key for them (only Speed/ReturnSpeed/StartOnTarget/TargetShouldFaceWeapon), so the
+    #: defaults are 0 / "dot test" (the projectile passed the point).  # [WS4b]
+    return_to_sender_target_radius: float = 0.0  # [WS4b]
+    #: Aircraft created by ``LaunchAircraft`` (Aircraft Carrier, Phoenix, Supply Drop) and by ``AircraftList`` (Ace,
+    #: Heli): their flight (curves, Heli pursuit, carrier path) is not in ES. "stay" = they sit where they were created
+    #: and fire with the global range; ``return_to_sender_movement`` stays reported for them.  # [WS4b]
+    aircraft_motion: str = "stay"  # [WS4b]
+    #: Does a ReturnToSender projectile (the chipper grab, no ``RemoveOnRoundEnd`` key) survive the round end? WS3
+    #: removes projectiles at round end by default (INFERRED). A round can end while a *sent* bloon is being carried
+    #: (sends do not count for completion), and a removed grab would leave that bloon locked (+0x2f8) forever and
+    #: the chipper's store full (CBloonStore only drops a bloon on pop/escape/left-store), i.e. a dead chipper.
+    #: CProjectile::HandleEvent(CRoundEndedEvent) was not traced. True = the grab finishes (most likely).  # [WS4b]
+    return_to_sender_survives_round_end: bool = True  # [WS4b]
+
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:
     """Return ``value``. If it is ``None``: raise in strict mode, return None in lenient mode.
