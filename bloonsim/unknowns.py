@@ -231,6 +231,8 @@ class UnknownsConfig:
     # ---- towers / weapons / projectiles (WS3; ES §4-§6) ----
     #: Grid scan order. ES §5.3 says cells are scanned "x-major"; read as x in the outer loop ("x_major").
     #: "y_major" = y outer. Only affects which of several overlapping bloons a low-pierce projectile hits.  # [WS3]
+    #: [VERIFY] CONFIRMED "x_major": CBloonManager::HandleCollision(CProjectile*) 0x10010c845-0x10010c8de loops
+    #: x (column) outside, y inside (cell = grid + x*0x100 + y*0x10), then the overflow list (+0x3088).
     grid_scan_order: str = "x_major"  # [WS3]
     #: Cells scanned around a projectile's *current* position for collision (ES §5.3: "the cells around the
     #: current position"; the neighbourhood size is UNKNOWN). 1 = the 3x3 block.  # [WS3]

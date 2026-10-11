@@ -603,6 +603,12 @@ AoE details:
 - TerminateOnCompletedRevolution terminates the projectile once `angle ≥ InitialAngle + 360` or `angle < InitialAngle`.
 - With no tower, the projectile runs OnCutOffEnd and then terminates.
 
+**Harpoon** (MOAB Takedown; `CHarpoon`: FireAt @0x1003c7ecc, OnCollision @0x1003c8056, OnCutOffEnd @0x1003c8200).
+- FireAt stores the fired-at bloon as the harpoon target (+0x320). With no bloon, the harpoon terminates at once.
+- **OnCollision fires no sub-tasks.** It only does the pierce decrement (no bounce test) and the MOAB hit list, then calls the movement's OnCollision.
+- When the ReturnToSender movement reaches its origin, it calls OnCutOffEnd. **All** sub-tasks then fire on the target (Damage 20000 Plasma, then MultiLayerDamage Kill), followed by Terminate. If the target is gone, the harpoon just terminates.
+- The old sim fired the sub-tasks on every bloon the harpoon touched, so 20000 damage reached bystanders, and it never damaged the dragged target.
+
 **Tower hand** (`CBaseTower+0x33e`, default 0 = right, toggled by `CBaseTower::SwitchHand` @0x1002b452c from the upgrade screen's button and synced over the network by event 65). This is a player action that mirrors MotionCurve and RotateAroundTower projectiles. It is not modelled; it is an open action-space item.
 
 **Homing movement** (`CTargetMovement`: OnWeaponFired @0x1004117c2, Process @0x10041195c, FindTarget @0x100411d0c, OnCollision @0x100411776, HandleEvent(BloonPopped) @0x100411656; `TargetIsValid` @0x100412387; `GetAngleBetweenVectors` @0x1008d720a). The movement has its **own** target at +0x48, separate from the projectile's target.

@@ -574,9 +574,20 @@ def on_collision(side: "SideState", gd: "GameData", ctx: "StepContext", p: Proje
     pr = p.private
     if p.pierce_left == 0:
         return
+    b = side.bloons
+    if task.type == "Harpoon":
+        # [VERIFY] CHarpoon::OnCollision @0x1003c8056: no sub-tasks on contact (they fire at OnCutOffEnd); pierce
+        # and the MOAB hit list as usual, no bounce test, then the movement's OnCollision.
+        if p.pierce_left > 0:
+            p.pierce_left -= 1
+            if p.pierce_left <= 0 and pr["terminate_on_zero"]:
+                terminate(side, gd, ctx, p, task)
+                return
+        if pr["collision"] == ONCE and bool(bloon_static(gd).is_moab[int(b.type_idx[row])]):
+            p.hit_moabs.append(int(b.id[row]))
+        return
     if pr["only_past_cutoff"] and not p.landed:
         return
-    b = side.bloons
     if ctx.unknowns.aoe_center_on_hit == "projectile":
         at = (p.x, p.y)
     else:
@@ -1108,7 +1119,24 @@ def _move_rts(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
 
 def _cutoff_now(side, gd, ctx, p, task) -> None:  # noqa: ANN001
     """``CProjectile::OnCutOffEnd`` for a ReturnToSender projectile without StartOnTarget: CollisionType None fires
-    its payload (as in :func:`_cutoff`)."""
+    its payload (as in :func:`_cutoff`).
+
+    [VERIFY] ``CHarpoon::OnCutOffEnd`` @0x1003c8200 (MOAB Takedown) overrides it: with its target (the fired-at
+    bloon, +0x320) still there, **every** sub-task fires at that bloon (Damage 20000 + Kill); without it the harpoon
+    terminates."""
+    if task.type == "Harpoon":
+        from bloonsim.engine.targeting import row_of
+
+        tb = p.private["mv"].get("carried", p.target_bloon)
+        r = row_of(side, tb) if tb is not None else None
+        if r is None or not bool(side.bloons.alive[r]):
+            terminate(side, gd, ctx, p, task)
+            return
+        p.landed = True
+        idx = tuple(i for i in range(len(task.children)) if i not in set(task.params.get("DisabledTasks") or ()))
+        _run_children(side, gd, ctx, p, task, idx, hit_row=r,
+                      at=(float(side.bloons.x[r]), float(side.bloons.y[r])))
+        return
     p.landed = True
     if p.private["collision"] == NONE and not p.private.get("payload_fired"):
         p.private["payload_fired"] = True
