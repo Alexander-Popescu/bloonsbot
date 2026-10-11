@@ -748,6 +748,9 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
         if anc:
             b.moab_ancestors[cid] = list(anc)
     st["children"] = st.get("children", 0) + n
+    # [VERIFY] CBloonPoppedEvent (PopBloon @0x10010b26f) carries the first child; CTargetMovement::HandleEvent
+    # @0x100411656 retargets a homing projectile aimed at the parent onto it (engine.projectiles._move_target).
+    ctx.scratch.setdefault(("first_child", side.index), {})[pid] = child_ids[0]
     if pstat or ml is not None:
         # the status seam and MultiLayer damage need the children in the table
         _flush(side, pending)

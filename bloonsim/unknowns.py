@@ -276,10 +276,15 @@ class UnknownsConfig:
     random_fire_model: str | None = None  # [WS3]
     #: Target movement ``SeekAngle``: the full cone width (a bloon qualifies within SeekAngle/2 of the heading)
     #: or the half-angle. UNKNOWN.  # [WS3]
-    seek_angle_is_full_cone: bool = True  # [WS3]
+    #: [VERIFY] CONFIRMED False: CTargetMovement::FindTarget @0x100411f3c-0x100411f6c accepts a bloon when
+    #: |GetAngleBetweenVectors(heading, bloon - pos)| (degrees, 0..180) <= SeekAngle: a half-angle.
+    seek_angle_is_full_cone: bool = False  # [WS3]
     #: Centre of a collision-triggered AreaOfEffect: ES says sub-tasks are ``FireAt(bloon)``; "bloon" = the hit
     #: bloon's position (INFERRED), "projectile" = the projectile's position.  # [WS3]
-    aoe_center_on_hit: str = "bloon"  # [WS3]
+    #: [VERIFY] CONFIRMED "projectile": CProjectile::OnCollision @0x10041a9e1-0x10041aa03 fires every collision
+    #: sub-task with FireAt(projectile position, projectile direction, bloon), and CAreaOfEffectTask::FireAt
+    #: @0x10039bab0 centres on that position (the bloon argument only becomes the children's target).
+    aoe_center_on_hit: str = "projectile"  # [WS3]
 
     # ---- [WS4b] Bloonchipper, aircraft, sub-towers (ES §5.8) ----
     #: Capacity of a ``UseBloonStore`` weapon without ``BloonStoreCap`` (the base Bloonchipper weapons; the cap is

@@ -275,7 +275,16 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
             m["cutoff"] = f32(snap_value(tctx.modifier_snapshot, "ProjectileCutOff",
                                          f32(float(mv["CutOffDistance"]))))
     elif mtype == "Target":
-        pass
+        # [VERIFY] CTargetMovement::OnWeaponFired @0x1004117c2: the movement keeps its own target (+0x48, apart from
+        # the projectile's): the fired-at bloon, unless SeekNewTarget or it lies outside SeekAngle of the heading.
+        m["target"] = None
+        tb = tctx.target_bloon
+        if tb is not None and not mv.get("SeekNewTarget", False):
+            r = row_of(side, tb)
+            if r is not None and _angle_off(p, float(side.bloons.x[r]), float(side.bloons.y[r])) <= f32(
+                    float(mv.get("SeekAngle", 0.0))):
+                m["target"] = int(tb)
+        m["travelled"] = 0.0  # ActivateCutOffFromSpotter (Sub) would start at -1: not modelled (open item)
     elif mtype == "GoToTarget":
         tp = tctx.target_point
         if tp is None and tctx.target_bloon is not None:
@@ -587,6 +596,8 @@ def on_collision(side: "SideState", gd: "GameData", ctx: "StepContext", p: Proje
         p.hit_moabs.append(int(b.id[row]))
     if pr["mv"].get("type") == "GoToTarget" and p.alive:
         _goto_retarget(side, gd, ctx, p, task)
+    elif pr["mv"].get("type") == "Target":
+        pr["mv"]["target"] = None  # [VERIFY] CTargetMovement::OnCollision @0x100411776
 
 
 # ---- movement ------------------------------------------------------------------------------------------------
@@ -689,25 +700,41 @@ def _wrap(a: float) -> float:
     return (a + math.pi) % (2 * math.pi) - math.pi
 
 
+def _angle_off(p: ProjectileState, x: float, y: float) -> float:
+    """``GetAngleBetweenVectors(dir, bloon - pos)`` @0x1008d720a: acos(clamp(dot of the unit vectors)) in degrees,
+    0..180 (float32)."""
+    dx, dy = f32(x - p.x), f32(y - p.y)
+    ln = f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy))))
+    if ln == 0.0:
+        return 0.0
+    hx, hy = math.sin(p.heading), -math.cos(p.heading)
+    c = f32(f32(f32(hx * f32(dx / ln)) + f32(hy * f32(dy / ln))))
+    c = min(1.0, max(-1.0, float(c)))
+    return f32(f32(math.acos(c)) * f32(180.0) / f32(math.pi))
+
+
 def _seek(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState, mv: Any) -> int | None:
-    """``CTargetMovement::FindTarget``: within TargetRange and SeekAngle of the heading; mode First/Last/Close/
-    Strong; ties -> the last qualifying bloon in list order."""
+    """``CTargetMovement::FindTarget`` @0x100411d0c ([VERIFY] CONFIRMED): ``GetBloonsInRange(pos, TargetRange)``
+    (camo only with CanHitCamo); ``TargetIsValid`` @0x100412387 = not popped / inactive / underground and not
+    ``CheckHit``; the angle to the bloon must be within SeekAngle **degrees of the heading** (a half-angle:
+    ``|angle| <= SeekAngle``); mode First (max distance travelled) / Last / Close (min d^2) / Strong (max RBE), ties ->
+    the last qualifying bloon in list order."""
     from bloonsim.engine.targeting import bloon_static, dist_to_end, rows_in_range
 
     rng = float(mv.get("TargetRange", 0.0))
-    rows = rows_in_range(side, gd, ctx, p.x, p.y, rng, camo_ok=p.can_hit_camo,
-                         underground_ok=p.private.get("underground_ok", False))
+    rows = rows_in_range(side, gd, ctx, p.x, p.y, rng, camo_ok=p.can_hit_camo, underground_ok=False)
     if rows.size == 0:
         return None
     b = side.bloons
-    seek = float(mv.get("SeekAngle", 360.0))
-    if seek < 360.0:
-        half = math.radians(seek / 2.0 if ctx.unknowns.seek_angle_is_full_cone else seek)
-        hs = np.arctan2(b.x[rows].astype(np.float64) - p.x, -(b.y[rows].astype(np.float64) - p.y))
-        off = np.abs((hs - p.heading + math.pi) % (2 * math.pi) - math.pi)
-        rows = rows[off <= half]
-    if p.private["collision"] == ONCE:
-        rows = np.array([r for r in rows if not hit_before(side, gd, p, int(r))], dtype=np.int64)
+    rows = np.array([r for r in rows if not bool(b.popped[r]) and not hit_before(side, gd, p, int(r))],
+                    dtype=np.int64)
+    if rows.size == 0:
+        return None
+    seek = float(mv.get("SeekAngle", 0.0))
+    if seek < 180.0:
+        half = seek if not ctx.unknowns.seek_angle_is_full_cone else seek / 2.0
+        ok = [r for r in rows if _angle_off(p, float(b.x[r]), float(b.y[r])) <= f32(half)]
+        rows = np.array(ok, dtype=np.int64)
     if rows.size == 0:
         return None
     mode = mv.get("TargetMode", "First")
@@ -730,28 +757,45 @@ def _seek(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileSt
 
 
 def _move_target(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
+    """``CTargetMovement::Process`` @0x10041195c ([VERIFY] CONFIRMED):
+    * the movement target (its own, not the projectile's) is dropped when popped or ``CheckHit``; a target popped
+      into children was moved to its first child by the pop event (@0x100411656) and is re-checked the same way;
+      none -> FindTarget; still none -> Terminate if TerminateOnNoTarget, else fly straight;
+    * turn towards it by at most DegToRad(TurnSpeed*dt) (the difference wrapped to (-pi, pi]);
+    * move Speed*dt along the heading; travelled += Speed*dt; CutOffDistance > 0 reached -> OnCutOffEnd and
+      Terminate (always: no TerminateOnCutOffEnd here). Any collision clears the target (OnCollision @0x100411776)."""
     from bloonsim.engine.targeting import heading_to, row_of
 
     b = side.bloons
-    if p.target_bloon is not None and p.private["collision"] == ONCE:
-        r = row_of(side, p.target_bloon)
-        if r is not None and hit_before(side, gd, p, r):
-            p.target_bloon = None
-    if p.target_bloon is None:
-        p.target_bloon = _seek(side, gd, ctx, p, mv)
-    if p.target_bloon is None:
-        if mv.get("TerminateOnNoTarget"):
+    m = p.private["mv"]
+    tgt = m.get("target")
+    if tgt is not None:
+        fc = ctx.scratch.get(("first_child", side.index), {})
+        r = row_of(side, tgt)
+        while (r is None or not bool(b.alive[r])) and tgt in fc:
+            tgt = fc[tgt]
+            r = row_of(side, tgt)
+        if r is None or not bool(b.alive[r]) or bool(b.popped[r]) or hit_before(side, gd, p, r):
+            tgt = None
+    if tgt is None:
+        tgt = _seek(side, gd, ctx, p, mv)
+        if tgt is None and mv.get("TerminateOnNoTarget"):
+            m["target"] = None
             terminate(side, gd, ctx, p, task)
             return
-    else:
-        r = row_of(side, p.target_bloon)
+    m["target"] = tgt
+    if tgt is not None:
+        r = row_of(side, tgt)
         want = heading_to(p.x, p.y, float(b.x[r]), float(b.y[r]))
         diff = _wrap(want - p.heading)
         lim = math.radians(f32(float(mv.get("TurnSpeed", 0.0)) * ctx.dt))
         p.heading = p.heading + max(-lim, min(lim, diff))
     if p.speed != 0.0:
         _advance(p, ctx.dt)
-    _cutoff(side, gd, ctx, p, task, mv)
+    co = f32(float(mv.get("CutOffDistance", 0.0)))
+    if co > 0.0 and p.travelled >= co:
+        _cutoff_now(side, gd, ctx, p, task)
+        terminate(side, gd, ctx, p, task)
 
 
 def _move_goto(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001

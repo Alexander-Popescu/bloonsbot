@@ -353,11 +353,23 @@ def _aoe_rows(task: "TaskSpec", tctx: TaskContext, center: tuple[float, float]) 
 
 
 def _aoe_apply(task: "TaskSpec", tctx: TaskContext, center: tuple[float, float]) -> None:
+    """[VERIFY] CONFIRMED ``CAreaOfEffectTask::FireAt`` 0x10039bcbe-0x10039bd8d: for each sub-task (outer loop),
+    FireAt(centre, direction, bloon) on each selected bloon in order (inner loop), so every bloon gets the first
+    sub-task before any gets the second. The children's position is the AoE centre, not the bloon."""
     rows = _aoe_rows(task, tctx, center)
     b = tctx.side.bloons
-    for r in rows:
-        r = int(r)
-        run_children(task, tctx, None, hit_row=r, target_bloon=int(b.id[r]), origin=_bloon_pos(tctx, r))
+    ids = [int(b.id[int(r)]) for r in rows]
+    dis = _disabled(task)
+    for j in range(len(task.children)):
+        if j in dis:
+            continue
+        for bid in ids:
+            from bloonsim.engine.targeting import row_of
+
+            r = row_of(tctx.side, bid)
+            if r is None:
+                continue
+            run_children(task, tctx, (j,), hit_row=r, target_bloon=bid, origin=center)
 
 
 @register("AreaOfEffect")

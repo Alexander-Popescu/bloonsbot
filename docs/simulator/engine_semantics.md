@@ -588,6 +588,34 @@ Consequences:
 - Spike Factory spikes land on the tick after t reaches 1, at their last sample. The [0, .9, 1, 1] curve eases them out.
 - MOAB-SHREDR spikes (no OnlyCollidePastCutOff, TerminateAtEndOfCurve false) stay where they land. The old sim looped them back to the tower.
 
+**Collision sub-task position and the AoE centre** (`CProjectile::OnCollision` 0x10041a9a4–0x10041aa17, `CAreaOfEffectTask::FireAt` @0x10039bab0). Each collision sub-task is cloned and fired with `FireAt(projectile position, projectile direction, bloon)`, followed by `TaskCanDamageBloon` for that sub-task. An AreaOfEffect centres on the position it is given, so a Bomb explodes where the **bomb** is (up to r_proj + r_bloon from the bloon), not on the bloon. The knob `aoe_center_on_hit` is now CONFIRMED as "projectile".
+
+AoE details:
+- Camo bloons are excluded unless the AoE task's CanHitCamo is set; Lead is excluded unless +0x1f1 is set.
+- The range is `Mod.TargetRange(Range)` when +0x1f0 is set, otherwise Range.
+- With +0x1f2, the bloons are sorted by `BloonCompare_StrengthThenDistance`.
+- Firing loops over **sub-tasks on the outside, bloons on the inside**: every bloon gets the first sub-task before any bloon gets the second. Each child gets `FireAt(centre, dir, bloon)`.
+- At most MaxTargets bloons are hit (unsigned compare: −1 means all, 0 means none).
+
+**Homing movement** (`CTargetMovement`: OnWeaponFired @0x1004117c2, Process @0x10041195c, FindTarget @0x100411d0c, OnCollision @0x100411776, HandleEvent(BloonPopped) @0x100411656; `TargetIsValid` @0x100412387; `GetAngleBetweenVectors` @0x1008d720a). The movement has its **own** target at +0x48, separate from the projectile's target.
+
+At fire:
+- The direction is normalised.
+- The fired-at bloon becomes the movement target only if SeekNewTarget is false and the bloon is within SeekAngle.
+- With ActivateCutOffFromSpotter (Sub), travelled starts at −1 and only begins counting inside the spotter tower's range. This is not modelled.
+
+Each tick:
+1. Drop the target if it is popped or `CheckHit`.
+2. If there is no target, FindTarget. Candidates are found with `GetBloonsInRange(pos, TargetRange)` (camo only with CanHitCamo), must not be popped, inactive, underground or CheckHit, and must satisfy `acos(dot)·180/π ≤ SeekAngle` (degrees; **a half-angle**, so the knob `seek_angle_is_full_cone` is now False). The mode picks the winner: First = max +0x340, Last = min, Close = min d², Strong = max GetRBE. On a tie (≥ / ≤), the later bloon in the list wins.
+3. If there is still no target: Terminate if TerminateOnNoTarget, otherwise fly straight.
+4. Turn by at most `DegToRad(TurnSpeed·dt)`; the difference is wrapped to (−π, π].
+5. `pos += dir·Mod.ProjectileSpeed(Speed)·dt`; `travelled += speed·dt`.
+6. If CutOffDistance > 0 and travelled ≥ CutOffDistance: OnCutOffEnd + Terminate (always).
+
+Events:
+- Any collision clears the target.
+- When the target pops into children, the pop event (PopBloon @0x10010b26f, event +0x10) retargets the movement to the **first child**. That child is then dropped by CheckHit if this projectile caused the pop, because the hit ring is inherited.
+
 ## 6. Towers
 
 ### 6.1 Weapon cooldown state machine (CONFIRMED)
