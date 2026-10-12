@@ -168,6 +168,87 @@ def test_goto_target_arrival_terminates(fgd):
     assert not p.alive and p.landed
 
 
+def _hp(sim, bid):
+    b = sim.side.bloons
+    return float(b.health[b.id.tolist().index(bid)])
+
+
+def test_damage_spread_pool_is_raw_amount_and_skips_popped_red(fgd):
+    sim = F.Sim(fgd)
+    a = F.add_bloon(sim.side, fgd, "Red", 100.0, 100.0, ms=sim.ms)
+    sim.step()
+    _run(sim, {"Type": "DamageSpread", "Amount": 5, "DamageType": "Plasma", "Range": 50}, hit_row=0)
+    assert _hp(sim, a) == 0.0  # min(health 1, pool 5); the popped Red is skipped in pass 2
+
+
+def test_damage_spread_popped_layer_gets_child_health_and_mld_kill(fgd):
+    import dataclasses
+
+    from bloonsim.constants import STATUS_FLAGS
+
+    fgd.bloons["Ceramic"] = dataclasses.replace(fgd.bloons["Ceramic"], children=("Red",))
+    sim = F.Sim(fgd)
+    a = F.add_bloon(sim.side, fgd, "Ceramic", 100.0, 100.0, ms=sim.ms)
+    sim.step()
+    _run(sim, {"Type": "DamageSpread", "Amount": 13, "DamageType": "Plasma", "Range": 50}, hit_row=0)
+    # pass 1: 10 (its health); then min(Red InitialHealth 1, pool) per pass until the pool is 0
+    assert _hp(sim, a) == -3.0
+    assert sim.side.bloons.statuses[a][STATUS_FLAGS["MultiLayerDamage"]].params["flag_0x74"] is True
+
+
+def test_random_point_formula():
+    import math
+
+    from bloonsim.engine.tasks import core
+
+    f = np.float32
+    rf = {"lehmer": 1, "full_range": False}
+    x, y = core._random_point(rf, f(105.0), {"MinimumRange": 0})
+    ang = f(f(359.0) * f(f(16807) * f(4.656612873077393e-10)))  # Lehmer 1 -> 16807 -> 282475249
+    r = f(282475249 % 105)
+    rad = f(f(ang * f(math.pi)) / f(180.0))
+    assert (x, y) == (f(f(math.cos(float(rad))) * r), f(f(math.sin(float(rad))) * r))
+    rf2 = {"lehmer": 1, "full_range": True}
+    x2, y2 = core._random_point(rf2, f(105.0), {"MinimumRange": 0})
+    assert abs(math.hypot(float(x2), float(y2)) - 105.0) < 1e-3 and rf2["lehmer"] == 16807
+
+
+def _tower(sim, fgd, x, y):
+    from bloonsim.engine import towers as T
+
+    F.simple_tower(fgd, "G", {"TargetRange": 10.0, "CooldownTime": 1.0, "FireDelayTime": 0.0, "Tasks": []})
+    return T.create_tower(sim.side, fgd, sim.ctx(), "G", x, y, owner=0, price_paid=0.0)
+
+
+_SPIKE = {"Type": "Projectile", "NumPersists": 1, "Radius": 1, "Movement": {"Type": "Forward", "Speed": 0.0}}
+
+
+def test_random_fire_path_only_snaps_to_the_track(fgd):
+    sim = F.Sim(fgd)
+    tw = _tower(sim, fgd, 120.0, 110.0)
+    node = {"Type": "RandomFire", "Range": 60, "OnlyTargetPathLocations": True, "FireFullRange": True,
+            "TargetIsWeaponTaskOrigin": True, "Tasks": [_SPIKE]}
+    _run(sim, node, tower=tw, origin=(120.0, 110.0))
+    ps = _projs(sim)
+    assert len(ps) == 1 and ps[0].y == 100.0  # the nearest track point (y = 100) within 15
+
+
+def test_random_fire_wait_fires_one_tick_after_expiry_from_the_tower(fgd):
+    sim = F.Sim(fgd)
+    tw = _tower(sim, fgd, 120.0, 110.0)
+    node = {"Type": "RandomFire", "Range": 60, "WaitTimeRange": [0.05, 0.05], "TargetIsWeaponTaskOrigin": True,
+            "Tasks": [_SPIKE]}
+    _run(sim, node, tower=tw, origin=(0.0, 0.0))
+    live = [t for t in list(sim.side.tasks.values()) + sim.side.pending_tasks if t.kind == "randomfire"]
+    assert len(live) == 1
+    st = live[0]
+    n = 0
+    while st.alive and n < 10:
+        sim.step()
+        n += 1
+    assert not st.alive and st.origin == (120.0, 110.0) and len(_projs(sim)) == 1
+
+
 def test_goto_target_without_bloon_heads_for_origin_and_is_unarmed(fgd):
     sim = F.Sim(fgd)
     node = {"Type": "Projectile", "NumPersists": 5, "Radius": 1,

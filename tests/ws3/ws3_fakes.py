@@ -485,5 +485,11 @@ class Sim:
 
 
 def fake_routes(length: float = 1000.0) -> dict[int, Any]:
-    # [WS9] position_at: a straight horizontal track (MoveToPath reads a path position)
-    return {i: SimpleNamespace(length=length, position_at=lambda d: (f32(float(d)), f32(100.0))) for i in (0, 1)}
+    # [WS9] a real RuntimeRoute: a straight horizontal track at y = 100 (MoveToPath and RandomFire read it)
+    from bloonsim.engine.paths import RuntimeRoute
+
+    def one() -> Any:
+        return RuntimeRoute(xs=np.array([0.0, length], dtype=np.float32), ys=np.array([100.0, 100.0], dtype=np.float32),
+                            cum=np.array([0.0, length], dtype=np.float32), length=float(length))
+
+    return {i: one() for i in (0, 1)}

@@ -502,6 +502,124 @@ Pierce at fire time: `CModifierStack::CalculatePoppingPower` @0x1002b7870 applie
   - Ricochet chains continue only through bloons the hit **popped**: the popped flag is set at once, and the
     children spawn later.
 
+### 5.6b DamageSpread / First Strike (CONFIRMED, WS9)
+
+**`CDamageSpreadTask::FireAt`** @0x1006eb370:
+- Candidates: `GetBloonsInRange(FireAt position, Range)`, filtered by the weapon's TargetingFilter, plus a camo term
+  unless CanHitCamo.
+- Sorted with `BloonCompare_StrengthThenDistance` (introsort, not stable).
+- `MaxTargets` is read but never used.
+- The pool is the raw unsigned `Amount`. No Damage modifier is applied.
+- After `ApplyDamageWave`, the task terminates.
+
+**`ApplyDamageWave`** @0x1006eb594 repeats passes over the list while the last pass did something and the pool
+is not 0. Each pass handles every bloon in the list:
+- **Live bloon** (not locked, active):
+  - `d = min(health, pool)`;
+  - `ApplyDamage(d, DamageType, canPopAll = false)`;
+  - `pool = trunc(pool − d)`.
+- **Popped bloon** (not Red, has children, not locked, active):
+  - `d = min(first child InitialHealth × GetBloonInitialHealthModifier, pool)`;
+  - `ApplyDamage(d)`;
+  - add `CMultiLayerDamageEffect(Kill = true, RemoveOnPop = true, 0)`;
+  - `pool = trunc(pool − d)`.
+
+The list is fixed, so a bloon popped in pass 1 takes the popped branch in pass 2.
+
+- **INFERRED:** the simulator uses `bloons.initial_health(child, round)` for the health modifier.
+
+### 5.6c ChainTasks (CONFIRMED, WS9)
+
+**`CChainWeaponTask::FireAt`** @0x1003a1632:
+- chainId = `GenerateProjID`.
+- No bloon → Terminate.
+- linger = 0.65.
+- Calls `Path(bloon, null, firePos)` NumPersists times.
+
+**`Path`** @0x1003a124a:
+1. If the bloon is not in the lit list:
+   - every sub-task is cloned and given `FireAt(bloon, bloonPos)`;
+   - a non-MOAB bloon gets chainId in its 20-entry ring;
+   - the bloon is added to the lit list.
+2. `jumps = parent ? parent.jumps : NumJumps`. If `jumps < 0`, return.
+3. Push a node `{timer 0, jumps, bloonPos}` at the back of the list.
+4. A root (no parent) also gets its own line, and `ProduceNoise(firePos, bloonPos)` runs.
+
+**`Process`** @0x1003a17e0:
+- **State 0.** Walk the nodes front to back, including nodes appended during the pass:
+  - `timer = dt + timer`;
+  - `timer > 0.05` → `Attack(node)`, then erase the node;
+  - when the list is empty → state 1.
+- **State 1.** `linger −= dt`; `0 ≥ linger` → Terminate.
+
+**`Attack`** @0x1003a0dcc:
+- No CWeapon → Terminate.
+- Candidates: `GetBloonsInRange(node, CutOffDistance)`, with the weapon filter and the camo term.
+- The **last** candidate that is neither lit nor rung with chainId wins.
+- `ProduceNoise(the line's last point, target)` runs.
+- Then NumJumps times: `node.jumps −= 1; Path(target, node)`.
+- Path fires before it checks `jumps < 0`, so a node with jumps 0 still strikes one more bloon.
+
+**`ProduceNoise`** @0x1003a10a4: when `|end − start|² ≥ 200`, it takes two jittered mid points. Each takes 2 MINSTD
+steps of the user tower's RNG (`% 12 − 6` each).
+
+### 5.6d RandomFire (CONFIRMED, WS9)
+
+**Fields** (`ReadTask` 0x1000b262d–0x1000b287e):
+
+| Field | Offset | Default |
+|---|---|---|
+| OnlyTargetPathLocations | +0x1e0 | |
+| OnlyTargetPlacementLocations | +0x1e1 | |
+| UseRangeModifier | +0x1e2 | |
+| FireFullRange | +0x1e3 | false |
+| PlacementTowerType | +0x1e8 | |
+| TargetIsWeaponTaskOrigin | +0x1f0 | |
+| Range | +0x1f4 | 10 |
+| MinimumRange | +0x1f8 | |
+| WaitTimeRange | +0x1fc/+0x200 | |
+
+**`FireAt`** @0x10041bfe8:
+- One MINSTD step of the owning tower's RNG seeds the task's Lehmer-16807 state (0 → 1).
+- `wait = lerp(WaitMin, WaitMax, u)`, with `u = f32(lehmer) × 4.656613e-10f`.
+- FireFullRange is cleared when OnlyTargetPathLocations is set. This includes every Spike Factory weapon.
+- `0 ≥ wait` → origin = the FireAt position, and `FireSubTasks` runs now.
+
+**`Process`** @0x10041c562:
+- While `wait > 0`: `wait −= dt`. When it reaches ≤ 0, origin = the **user tower's current position**.
+- The next Process runs `FireSubTasks`, one tick later.
+
+**`GenerateRandomPoint(maxR)`** @0x10041beca:
+- `angle = lerp(0, 359, u)` degrees.
+- `base = FireFullRange ? maxR : float(lehmer_next mod (int)maxR)`.
+- `r = |base + MinimumRange|`.
+- Returns `(cos a, sin a) · r`.
+
+**`FireSubTasks`** @0x10041c10a:
+- `maxR = (UseRangeModifier ? Mod.TargetRange(Range) : Range) − 15`.
+- **Path-only:** up to 102 points with `FindNearestPath(origin + off, tolerance 15, skip underground)`.
+  - Nearest point per path. A path wins when `tol > dist`, and tol then shrinks.
+  - Found → off = path point − origin, and the tower's previous-target offset = off.
+  - None found → if the previous offset's x ≠ −1, `off = previous + (rand()%10 − 5, rand()%10 − 5)`.
+- **Placement-only:** up to 31 points with `CanPlaceTower(PlacementTowerType)`.
+- Each sub-task gets `FireAt(bloon, origin + off, 0)` with TargetIsWeaponTaskOrigin, else
+  `FireAt(bloon, origin, off)`. Then Terminate.
+
+**INFERRED:**
+- The previous-target offset starts unset, so the fallback keeps the last random point.
+- Simulator routes in start-node order stand in for the path map order.
+
+### 5.6e RayIntersect (geometry CONFIRMED, radius OPEN, WS9)
+
+- `R = Mod.TargetRange(weapon TargetRange)`.
+- Candidates: `GetBloonsInRange(firePos, R)`, with no camo filter and underground skipped.
+- The segment runs from `firePos` to `firePos + dir·R`.
+- A bloon is hit when `t0·t1 < 0`, `t0 ∈ [0,1]`, or `t1 ∈ [0,1]`. Every bloon hit counts; there is no limit.
+- The circle radius is the compound sprite's bounds height × scale, −20 for MOAB-class, else −3.
+  - The heights are **OPEN**.
+  - Dynamic check: lldb at 0x10042e3b7, print the radius per bloon type.
+  - The simulator uses the file Radius and reports `ray_intersect_model` UNKNOWN.
+
 ### 5.7 Status effects (CONFIRMED)
 
 - **One effect per type.** `CBloon::AddStatusEffect` @0x100172b26 handles a re-application of the same type as follows:

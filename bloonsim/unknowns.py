@@ -254,20 +254,20 @@ class UnknownsConfig:
     #: by the distance to the target point ("auto"); larger curves (boomerang) are in map units. "absolute" =
     #: never scale. INFERRED from the data shapes.  # [WS3]
     motion_curve_scale: str = "auto"  # [WS3]
-    #: ChainTasks (Lightning Bolt, Energy Beacon) semantics, UNKNOWN (monkey_apprentice.md OQ). None -> fallback
-    #: "nearest_unhit": the target, then up to NumJumps jumps to the nearest not-yet-hit bloon within
-    #: CutOffDistance of the last one, at most NumPersists bloons. The visual-noise RNG draws are not modelled.  # [WS3]
+    #: ChainTasks: CONFIRMED (``CChainWeaponTask`` @0x1003a1632 / Path @0x1003a124a / Attack @0x1003a0dcc / Process
+    #: @0x1003a17e0, ES §5.6c). None or "binary" = that rule (including the 4 ProduceNoise MINSTD draws); any other
+    #: value is reported UNIMPLEMENTED.  # [WS3]
     chain_tasks_model: str | None = None  # [WS3]
-    #: DamageSpread (First Strike) semantics, UNKNOWN. None -> fallback "pool_in_scan_order": bloons within
-    #: Range+HitAddon of the hit point, scan order, each takes min(pool, health) until the pool is spent.  # [WS3]
+    #: DamageSpread: CONFIRMED (``CDamageSpreadTask::FireAt`` @0x1006eb370 / ``ApplyDamageWave`` @0x1006eb594,
+    #: ES §5.6b). None or "binary" = that rule.  # [WS3]
     damage_spread_model: str | None = None  # [WS3]
-    #: RayIntersect (Ray of Doom) geometry, UNKNOWN. None -> fallback "segment_to_edge": the segment from the
-    #: tower through the target to the field edge, tested against each bloon circle.  # [WS3]
+    #: RayIntersect: geometry CONFIRMED (TargetRange-long segment from the fire point, GetBloonsInRange, no camo
+    #: filter, underground skipped, every hit); the bloon circle radius (sprite bounds height x scale - 20 MOAB-class /
+    #: - 3) is OPEN (dynamic check: lldb at 0x10042e3b7, print the radius per bloon type). None -> reported UNKNOWN,
+    #: runs "binary_geometry" with the file Radius; "segment_to_edge" = the old WS3 fallback.  # [WS3]
     ray_intersect_model: str | None = None  # [WS3]
-    #: RandomFire point generation details (GenerateRandomPoint): ES gives "an angle and a radius" from a
-    #: Lehmer-16807 RNG seeded from the tower RNG. None -> fallback "angle_radius": seed = one tower-RNG step,
-    #: angle = u1 * 2pi, radius = u2 * Range (FireFullRange) or u2 * (Range - MinimumRange) + MinimumRange;
-    #: path/placement-only options retry up to 100 times. The WaitTimeRange delay draws u3 from the same RNG.  # [WS3]
+    #: RandomFire: CONFIRMED (``CRandomFireTask`` FireAt @0x10041bfe8 / GenerateRandomPoint @0x10041beca /
+    #: FireSubTasks @0x10041c10a / Process @0x10041c562, ES §5.6d). None or "binary" = that rule.  # [WS3]
     random_fire_model: str | None = None  # [WS3]
     #: Target movement ``SeekAngle``: CONFIRMED False = the half-angle (a bloon qualifies when
     #: acos(clamp(dot(dir, toBloon))) * 180/pi <= SeekAngle; ``CTargetMovement::FindTarget``, ES §5.6).  # [WS3]

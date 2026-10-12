@@ -131,15 +131,27 @@ def test_timer_fire_loops(fgd):
     assert len(projs(sim)) == 3
 
 
-def test_chain_tasks_fallback(fgd):
+def test_chain_tasks_binary(fgd):
+    # [WS9] CChainWeaponTask (ES §5.6c): the root is struck at once; each node attacks after 3 ticks (> 0.05 s);
+    # Path fires before it checks jumps < 0, so a node with jumps 0 still strikes its next bloon.
+    from bloonsim.engine import towers as T
+
+    F.simple_tower(fgd, "G", {"TargetRange": 10.0, "CooldownTime": 1.0, "FireDelayTime": 0.0, "Tasks": []})
     sim = F.Sim(fgd)
+    tw = T.create_tower(sim.side, fgd, sim.ctx(), "G", 50.0, 300.0, owner=0, price_paid=0.0)
     ids = [F.add_bloon(sim.side, fgd, "Red", 100.0 + 50.0 * i, 100.0, ms=sim.ms) for i in range(6)]
     far = F.add_bloon(sim.side, fgd, "Red", 100.0, 400.0, ms=sim.ms)
     sim.step()
     node = {"Type": "ChainTasks", "NumPersists": 4, "NumJumps": 3, "CutOffDistance": 60,
             "Tasks": [{"Type": "Damage", "DamageType": "Plasma", "Amount": 1}]}
-    run(sim, F.parse_task(node), hit_row=0)
-    assert [hp(sim, i) for i in ids] == [0, 0, 0, 0, 1, 1] and hp(sim, far) == 1
+    run(sim, F.parse_task(node), hit_row=0, tower=tw)
+    assert [hp(sim, i) for i in ids] == [0, 1, 1, 1, 1, 1]
+    sim.step(30)
+    assert [hp(sim, i) for i in ids] == [0, 0, 0, 0, 0, 1] and hp(sim, far) == 1
+    chain = [t for t in sim.side.tasks.values() if t.kind == "chain"]
+    assert chain and chain[0].alive and chain[0].state == 1  # lingering 0.65 s
+    sim.step(40)
+    assert not chain[0].alive
 
 
 def test_boomerang_curve_returns_and_new_id_per_loop(fgd):
@@ -311,8 +323,13 @@ def test_ray_intersect(fgd):
     on = [F.add_bloon(sim.side, fgd, "Red", 100.0 + 20 * i, 100.0, ms=sim.ms) for i in range(1, 6)]
     off = F.add_bloon(sim.side, fgd, "Red", 150.0, 150.0, ms=sim.ms)
     sim.step()
-    node = {"Type": "RayIntersect", "Tasks": [{"Type": "Damage", "DamageType": "Plasma", "Amount": 1}]}
-    run(sim, F.parse_task(node), heading=math.pi / 2)
+    from bloonsim.data.towers import WeaponSpec
+
+    node = F.parse_task({"Type": "RayIntersect", "Tasks": [{"Type": "Damage", "DamageType": "Plasma", "Amount": 1}]})
+    # [WS9] the ray is TargetRange long (Mod.TargetRange of the weapon)
+    sim.gd.weapons[("X", "x.weapon")] = WeaponSpec(file="x.weapon", folder="X", params={"TargetRange": 200.0},
+                                                   tasks=(node,))
+    tasks.run_task(node, tctx(sim, heading=math.pi / 2))
     assert all(hp(sim, i) == 0 for i in on) and hp(sim, off) == 1
 
 
@@ -388,9 +405,10 @@ def test_unknown_knob_fallbacks_strict(fgd):
 
     sim = F.Sim(fgd, F.make_state(UnknownsConfig(strict=True)))
     F.add_bloon(sim.side, fgd, "Red", 100.0, 100.0, ms=sim.ms)
-    node = {"Type": "ChainTasks", "NumPersists": 1, "NumJumps": 0, "CutOffDistance": 10, "Tasks": []}
+    # [WS9] ChainTasks / DamageSpread / RandomFire are CONFIRMED now; RayIntersect's bloon radius is still open.
+    node = {"Type": "RayIntersect", "Tasks": []}
     with pytest.raises(UnknownBehaviourError):
-        run(sim, F.parse_task(node), hit_row=0)
-    sim2 = F.Sim(fgd, F.make_state(UnknownsConfig(chain_tasks_model="nearest_unhit", strict=True)))
+        run(sim, F.parse_task(node), heading=0.0)
+    sim2 = F.Sim(fgd, F.make_state(UnknownsConfig(ray_intersect_model="binary_geometry", strict=True)))
     F.add_bloon(sim2.side, fgd, "Red", 100.0, 100.0, ms=sim2.ms)
-    run(sim2, F.parse_task(node), hit_row=0)
+    run(sim2, F.parse_task(node), heading=0.0)
