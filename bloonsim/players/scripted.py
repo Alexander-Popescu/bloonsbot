@@ -153,6 +153,26 @@ class PowerPolicy:
 
 
 @dataclass(frozen=True, slots=True)
+class DefencePolicy:
+    """Reactive defence ("alert"). A trigger is a leak (``leak_lives`` or more lives lost within ``leak_window_s``) or
+    own bloons past ``danger_fraction`` of their route with total RBE >= ``danger_rbe``. For ``alert_s`` seconds after
+    the last trigger the player pauses eco (``pause_eco``) and buys defence early: the first not-done build step on a
+    tower outside ``economy_towers`` with ``min_round <= round + pull_rounds`` is treated as urgent (bought before
+    anything else, its cost reserved). ``low_lives``: at or below this many lives the alert never ends."""
+
+    enabled: bool = False
+    leak_lives: int = 1
+    leak_window_s: float = 6.0
+    danger_fraction: float = 0.7
+    danger_rbe: float = 1e9
+    alert_s: float = 12.0
+    pause_eco: bool = True
+    pull_rounds: int = 2
+    low_lives: int = 0
+    economy_towers: tuple[str, ...] = ("BananaFarm",)
+
+
+@dataclass(frozen=True, slots=True)
 class BananaPolicy:
     settle_px: float = 3.0  # a pickup that moved less than this since the last observation is clicked
     click_radius: float = 40.0  # one click is assumed to cover pickups this close (game radius is larger)
@@ -183,6 +203,7 @@ class ScriptConfig:
     rushes: tuple[Rush, ...] = ()
     tower_boost: PowerPolicy = field(default_factory=PowerPolicy)
     red_hot_spikes: PowerPolicy = field(default_factory=lambda: PowerPolicy(danger_fraction=0.8, min_rbe=20.0))
+    defence: DefencePolicy = field(default_factory=DefencePolicy)
     bananas: BananaPolicy = field(default_factory=BananaPolicy)
     power_names: PowerNames = field(default_factory=PowerNames)
     think_every_ticks: int = 1  # decide at most this often (slower = easier opponent)
@@ -202,7 +223,7 @@ class ScriptConfig:
 # ---- JSON loading ----
 
 _NESTED: dict[str, type] = {"eco": EcoPolicy, "tower_boost": PowerPolicy, "red_hot_spikes": PowerPolicy,
-                            "bananas": BananaPolicy, "power_names": PowerNames}
+                            "defence": DefencePolicy, "bananas": BananaPolicy, "power_names": PowerNames}
 
 
 def _tuplify(v: Any) -> Any:
@@ -666,6 +687,9 @@ class ScriptedPlayer:
         self._rhs_point: Point | None = None
         self._rhs_point_ready = False
         self._next_think = 0
+        self._lives_hist: list[tuple[int, int]] = []  # (tick, lives) at each decision, for the alert window
+        self._alert_until = -1
+        self.alerts = 0  # alert triggers (stats)
         self.stats = {"issued": 0, "accepted": 0, "rejected": 0, "rejects": {}, "by_kind": {}}
         self.log = []
 
@@ -714,6 +738,7 @@ class ScriptedPlayer:
         self._next_think = obs.tick + max(1, self.cfg.think_every_ticks)
         budget = _Budget(float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending))
         out: list[_Pending] = []
+        self._update_alert(obs)
         self._powers(obs, out)
         self._rush(obs, budget, out)
         self._build(obs, budget, out)
@@ -938,6 +963,57 @@ class ScriptedPlayer:
                         self._insurance_done[obs.round] = True
                     out.append(_Pending(ActivatePower(names.red_hot_spikes, x=spot[0], y=spot[1]), obs.tick, "power"))
 
+    # ------------------------------------------------------------------ reactive defence
+    def _update_alert(self, obs: "Observation") -> None:
+        pol = self.cfg.defence
+        if not pol.enabled:
+            return
+        lives = obs.me.lives
+        if lives is None:
+            return
+        window = int(round(pol.leak_window_s / self._dt()))
+        hist = self._lives_hist
+        hist.append((obs.tick, int(lives)))
+        while hist and obs.tick - hist[0][0] > window:
+            hist.pop(0)
+        triggered = hist[0][1] - int(lives) >= max(1, pol.leak_lives)
+        if not triggered and pol.danger_rbe < 1e9:
+            k = self.knowledge
+            rbe = 0.0
+            for b in obs.my_board.bloons or ():
+                if b.route_length > 0 and b.distance / b.route_length >= pol.danger_fraction:
+                    rbe += k.bloon_rbe.get(b.type_name, 1.0) if k is not None else 1.0
+            triggered = rbe >= pol.danger_rbe
+        if (pol.low_lives > 0 and lives <= pol.low_lives) or triggered:
+            if obs.tick > self._alert_until:
+                self.alerts += 1
+            self._alert_until = obs.tick + int(round(pol.alert_s / self._dt()))
+
+    def _alerted(self, obs: "Observation") -> bool:
+        return self.cfg.defence.enabled and obs.tick <= self._alert_until
+
+    def _alert_step(self, obs: "Observation") -> int | None:
+        """The defence step to buy now while alerted (see :class:`DefencePolicy`), or None."""
+        pol = self.cfg.defence
+        for i, s in enumerate(self.cfg.build):
+            if self._step_skipped[i] or self._step_done[i]:
+                continue
+            if s.min_round > obs.round + pol.pull_rounds:
+                return None
+            if s.kind not in ("place", "upgrade") or s.timing != "any":
+                continue
+            if self._step_is_done(i, obs):
+                continue
+            if s.kind == "place":
+                if s.tower in pol.economy_towers:
+                    continue
+                return i
+            if self._ref_tower_type(s.ref) in pol.economy_towers:
+                continue
+            if self._tower_view(obs, s.ref) is not None:
+                return i
+        return None
+
     # ------------------------------------------------------------------ sends
     def _queue_capacity(self, obs: "Observation") -> int:
         if obs.tick < self._send_backoff_until:
@@ -984,6 +1060,8 @@ class ScriptedPlayer:
         if pol.stop_round is not None and obs.round >= pol.stop_round:
             return
         if pol.pause_while_saving and self._rush_active():
+            return
+        if self._alerted(obs) and self.cfg.defence.pause_eco:
             return
         income = obs.me.income
         if pol.max_income is not None and income is not None and income >= pol.max_income:
@@ -1147,6 +1225,11 @@ class ScriptedPlayer:
 
     def _build(self, obs: "Observation", budget: _Budget, out: list[_Pending]) -> None:
         i = self._next_step(obs)
+        if self._alerted(obs) and not any(p.kind in ("place", "upgrade") for p in self._pending):
+            j = self._alert_step(obs)
+            if j is not None:
+                self._buy_step(obs, j, True, budget, out)
+                return
         if i is None:
             return
         s = self.cfg.build[i]
@@ -1158,6 +1241,12 @@ class ScriptedPlayer:
             return
         urgent = obs.round >= s.deadline()
         if self._rush_active() and not urgent:
+            return
+        self._buy_step(obs, i, urgent, budget, out)
+
+    def _buy_step(self, obs: "Observation", i: int, urgent: bool, budget: _Budget, out: list[_Pending]) -> None:
+        s = self.cfg.build[i]
+        if any(p.step == i for p in self._pending):
             return
         info = self.info
         if s.kind == "place":

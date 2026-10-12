@@ -14,9 +14,9 @@ from bloonsim.match.actions import (ActivatePower, CollectAt, PlaceTower, Reject
 from bloonsim.match.events import Event, EventKind
 from bloonsim.match.observation import SendView
 from bloonsim.players.base import Player
-from bloonsim.players.scripted import (BuildStep, EcoPolicy, PowerPolicy, Rush, RushSend, ScriptConfig,
-                                       ScriptedPlayer, SpotPlanner, available_strategies, config_from_dict,
-                                       load_strategy)
+from bloonsim.players.scripted import (BuildStep, DefencePolicy, EcoPolicy, PowerPolicy, Rush, RushSend,
+                                       ScriptConfig, ScriptedPlayer, SpotPlanner, available_strategies,
+                                       config_from_dict, load_strategy)
 
 CHIP_FARM_WIZ = ("Bloonchipper", "BananaFarm", "MonkeyApprentice")
 
@@ -58,11 +58,28 @@ def test_meta_follows_base_behavior_milestones():
     cfg = load_strategy("meta")
     assert cfg.towers == CHIP_FARM_WIZ  # 02 loadout rank 1
     assert cfg.eco.start_round <= 2  # eco from the first rounds
-    farms_by_15 = [s for s in cfg.build if s.kind == "place" and s.tower == "BananaFarm" and s.deadline() <= 15]
-    assert len(farms_by_15) >= 4
+    # Farms come late: in the simulator, farms before round ~15 lost win rate against send eco (scratch harness);
+    # the late-game economy still uses them.
+    farms = [s for s in cfg.build if s.kind == "place" and s.tower == "BananaFarm"]
+    assert len(farms) >= 4
+    # defence milestones (rushes.md section 3): a 1/1 Wizard by round 2 against grouped sends, camo by 12,
+    # the MOAB answer (Chipper 3/x) well before the round-18 MOAB
+    tiers: dict[str, list[int]] = {}
+    reached: dict[tuple[str, int, int], int] = {}
+    for s in cfg.build:
+        if s.kind == "place":
+            tiers[s.ref] = [0, 0]
+        elif s.kind == "upgrade":
+            tiers[s.ref][s.path] += 1
+            reached.setdefault((s.ref[:4], s.path, tiers[s.ref][s.path]), s.deadline())
+    assert reached[("wiz1", 1, 1)] <= 2 and reached[("wiz1", 0, 1)] <= 2
+    assert min(v for (r, p, t), v in reached.items() if p == 1 and (r == "chip" or t >= 2)) <= 12
+    assert reached[("chip", 0, 3)] <= 16
+    assert cfg.defence.enabled
     r13 = [r for r in cfg.rushes if r.round == 13]
     assert r13 and r13[0].bloon_boost and any(s.regrow for s in r13[0].sends)
-    assert cfg.tower_boost.keep_one_until_round >= 20
+    # one Tower Boost is still held through the round-13 all-out (spending the others earlier won more harness games)
+    assert cfg.tower_boost.keep_one_until_round >= 13
     assert cfg.collect_bananas
 
 
@@ -190,8 +207,17 @@ def test_meta_opening_places_chipper_then_waits_for_result():
     assert p.stats["accepted"] == 1 and p.stats["rejected"] == 0
 
 
+#: Build-order mechanics fixture (the pre-tuning meta opening): Chipper on 0, Suckier eligible on 2 and due on 3, a
+#: farm eligible on 3; eco from round 2 by throughput with 4 queued sends. Independent of the tuned meta preset.
+MECHANICS = ScriptConfig(
+    towers=CHIP_FARM_WIZ, queue_limit=4, eco=EcoPolicy(start_round=2),
+    build=(BuildStep("place", "Bloonchipper", "chip1", min_round=0, by_round=0),
+           BuildStep("upgrade", ref="chip1", path=0, min_round=2, by_round=3),
+           BuildStep("place", "BananaFarm", "farm1", spot="farm", min_round=3, by_round=5)))
+
+
 def _meta_after_chipper(cash_round2: float):
-    p = make(load_strategy("meta"))
+    p = make(MECHANICS)
     place = p.act(h.obs(tick=0))[0]
     chip = h.tower(1, "Bloonchipper", place.x, place.y)
     p.act(h.obs(tick=6, cash=50, towers=[chip], results=[h.accepted(place, 1, tower_id=1)]))
@@ -234,7 +260,48 @@ def test_upgrade_steps_complete_from_the_board_state():
     chip10 = h.tower(1, "Bloonchipper", chip.x, chip.y, p1=1)
     acts = p.act(h.obs(tick=366, round_=3, phase="in_round", cash=1100, towers=[chip10],
                        results=[h.accepted(up, 361)]))
-    assert of_type(acts, PlaceTower)[0].tower == "BananaFarm"  # step 2 of the meta build
+    assert of_type(acts, PlaceTower)[0].tower == "BananaFarm"  # step 2 of the build
+
+
+def _alert_player(enabled: bool, **kw):
+    off = PowerPolicy(enabled=False)
+    cfg = ScriptConfig(
+        towers=CHIP_FARM_WIZ, queue_limit=4, eco=EcoPolicy(start_round=2), tower_boost=off, red_hot_spikes=off,
+        defence=DefencePolicy(enabled=enabled, leak_lives=1, leak_window_s=6.0, alert_s=10.0, pull_rounds=4, **kw),
+        build=(BuildStep("place", "Bloonchipper", "chip1", min_round=0, by_round=0),
+               BuildStep("place", "BananaFarm", "farm1", spot="farm", min_round=3, by_round=5),
+               BuildStep("place", "MonkeyApprentice", "wiz1", min_round=5, by_round=6)))
+    p = make(cfg)
+    place = p.act(h.obs(tick=0))[0]
+    chip = h.tower(1, "Bloonchipper", place.x, place.y)
+    p.act(h.obs(tick=6, cash=50, towers=[chip], results=[h.accepted(place, 1, tower_id=1)]))
+    return p, chip
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_leak_alert_pauses_eco_and_pulls_defence_forward(enabled):
+    """A leak (lives drop) alerts: eco pauses and the next non-farm step (the Wizard, due on round 6) is bought now,
+    skipping the farm. Without the defence policy the same observations only buy eco."""
+    p, chip = _alert_player(enabled)
+    assert p.act(h.obs(tick=360, round_=2, phase="in_round", cash=0, lives=150, towers=[chip])) == ()
+    acts = p.act(h.obs(tick=366, round_=2, phase="in_round", cash=600, lives=140, towers=[chip]))
+    if enabled:
+        assert [a.tower for a in of_type(acts, PlaceTower)] == ["MonkeyApprentice"]
+        assert not of_type(acts, SendBloons)
+        assert p.alerts == 1
+        # 10 s later with no further leak the alert is over: eco again
+        later = p.act(h.obs(tick=366 + 11 * 60, round_=2, phase="in_round", cash=100, lives=140, towers=[chip]))
+        assert of_type(later, SendBloons)
+    else:
+        assert not of_type(acts, PlaceTower) and of_type(acts, SendBloons)
+
+
+def test_danger_alert_before_any_leak():
+    p, chip = _alert_player(True, danger_fraction=0.5, danger_rbe=20.0)
+    deep = [h.bloon(100 + i, "Green", 0.6) for i in range(7)]  # 21 RBE past half the route
+    acts = p.act(h.obs(tick=360, round_=2, phase="in_round", cash=600, towers=[chip], bloons=deep))
+    assert [a.tower for a in of_type(acts, PlaceTower)] == ["MonkeyApprentice"]
+    assert not of_type(acts, SendBloons)
 
 
 def test_insufficient_cash_rejection_retries_and_invalid_placement_moves():
