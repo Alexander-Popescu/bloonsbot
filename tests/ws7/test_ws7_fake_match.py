@@ -230,7 +230,10 @@ def test_meta_fake_match_hits_build_milestones_and_rushes():
     assert chips and chips[-1] >= (2, 1)  # lead (2/x) and camo (x/1) before round 13
     wiz = [(t["p1"], t["p2"]) for t in ref.towers.values() if t["type"] == "MonkeyApprentice"]
     assert wiz and wiz[0][1] >= 2  # Monkey Sense (camo) by round 11
-    assert sum(1 for t in ref.towers.values() if t["type"] == "BananaFarm") >= 3
+    assert len(wiz) >= 4 and all(w >= (1, 1) for w in wiz)  # Fireball + Intense Magic wizards vs grouped sends
+    ref.run(16)
+    chips = sorted((t["p1"], t["p2"]) for t in ref.towers.values() if t["type"] == "Bloonchipper")
+    assert chips[-1][0] >= 3  # Super Wide Funnel (MOAB answer) before the round-18 MOAB
     r13 = p._rush_state[0]
     assert r13.phase in ("firing", "done") and r13.fired_at is not None
     assert p.stats["by_kind"].get("send", 0) > 0
