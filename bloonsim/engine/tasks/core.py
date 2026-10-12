@@ -223,33 +223,108 @@ def projectile(task: "TaskSpec", tctx: TaskContext) -> None:
 
 @register("MultiFire")
 def multi_fire(task: "TaskSpec", tctx: TaskContext) -> None:
-    """Run the child FireCount times with InitialOffset/AngleIncrement/Offsets/AimAtTarget/ShotDelay."""
+    """``CMultiFireTask::FireAt`` @0x100417c10 / ``FireShots`` @0x100417dc4 ([VERIFY] CONFIRMED).
+
+    The engine's angles are degrees with 0 = +x (screen right), clockwise; the sim heading is that + 90 deg.
+    * ``local`` = the aim angle when ``AimAtTarget`` (default true), else 0 (game frame). The running shot angle
+      starts at ``InitialOffset + local``; ``AngleIncrement`` is added after every child of every shot.
+    * ``Offsets[i % n]`` is stored as (length, atan2(y, x)) and placed at ``origin + length * (cos, sin)(local + 90
+      deg + atan2(y, x))``: always rotated by ``local + 90 deg`` (in the sim frame: by the sim heading of
+      ``local``), even for an unaimed burst. ``AimOffsetsAtTarget`` with a target re-aims each shot from its spawn
+      point at the target.
+    * A ``FireCount`` modifier that changes the count to ``m >= 2`` rescales ``AngleIncrement *= n / (m - 1)``.
+    * ``MarkIDForProjectiles``: one new hit id for the whole burst, written into the target's ring (non-MOAB) or each
+      projectile's own hit list (MOAB-class target), so a bloon can be hit by only one shot of the burst.
+    * ``AcquireTarget``: each shot picks the closest bloon within the weapon range not yet picked by this burst and
+      aims at it; no bloon -> the burst ends.
+    * ``ShotDelay > 0``: one shot now, the rest one per ShotDelay from a live timer (sim: scheduled timers)."""
     p = task.params
-    n = int(snap_value(tctx.modifier_snapshot, "FireCount", int(p.get("FireCount", 1))))
+    n0 = int(p.get("FireCount", 1))
+    n = int(snap_value(tctx.modifier_snapshot, "FireCount", n0))
     if n <= 0:
         return
+    inc_deg = f32(float(p.get("AngleIncrement", 0.0)))
+    if n != n0 and n >= 2:
+        inc_deg = f32(f32(f32(float(n0)) * inc_deg) / f32(float(n - 1)))
     aim = bool(p.get("AimAtTarget", True))
-    base = (tctx.heading or 0.0) if aim else 0.0
+    base = (tctx.heading or 0.0) if aim else math.pi / 2  # sim heading of the game's `local`
     init = math.radians(float(p.get("InitialOffset", 0.0)))
-    inc = math.radians(float(p.get("AngleIncrement", 0.0)))
+    inc = math.radians(float(inc_deg))
     offsets = p.get("Offsets") or ()
     aim_offsets = bool(p.get("AimOffsetsAtTarget", False))
+    acquire = bool(p.get("AcquireTarget", False))
     delay = float(p.get("ShotDelay", 0.0) or 0.0)
     dis = _disabled(task)
     idx = tuple(i for i in range(len(task.children)) if i not in dis)
     ox, oy = tctx.origin
+    extra = dict(tctx.extra)
+    if p.get("MarkIDForProjectiles"):
+        mid = tctx.ctx.new_id()
+        extra["mark_id"] = mid
+        row = tctx.hit_row
+        if row is None and tctx.target_bloon is not None:
+            from bloonsim.engine.targeting import row_of
+
+            row = row_of(tctx.side, tctx.target_bloon)
+        if row is not None and bool(tctx.side.bloons.alive[row]):
+            from bloonsim.engine.projectiles import ring_add
+            from bloonsim.engine.targeting import bloon_static
+
+            bid = int(tctx.side.bloons.id[row])
+            if bool(bloon_static(tctx.gd).is_moab[int(tctx.side.bloons.type_idx[row])]):
+                extra["mark_moab"] = bid
+            else:
+                ring_add(tctx.side, bid, mid)
+    picked: list[int] = []
     for i in range(n):
-        h = base + init + i * inc
+        h = base + init + i * inc * max(len(idx), 1)
         sx, sy = ox, oy
         if offsets:
             off = offsets[i % len(offsets)]
-            dx, dy = _rotate(off, base) if aim_offsets else (float(off[0]), float(off[1]))
+            dx, dy = _rotate(off, base)
             sx, sy = f32(ox + dx), f32(oy + dy)
+        tgt = tctx.target_bloon
+        if acquire:
+            tgt = _acquire(tctx, (sx, sy), picked)
+            if tgt is None:
+                break
+            picked.append(tgt)
+        aim_pt = None
+        if tgt is not None and (aim_offsets or acquire):
+            from bloonsim.engine.targeting import heading_to, row_of
+
+            r = row_of(tctx.side, tgt)
+            if r is not None:
+                aim_pt = (float(tctx.side.bloons.x[r]), float(tctx.side.bloons.y[r]))
+                h = heading_to(sx, sy, *aim_pt)
         if delay > 0.0 and i > 0:
             _schedule(tctx, f32(delay * i), idx, origin=(sx, sy), heading=h, spec=task)
             continue
-        for j in idx:
-            run_task(task.children[j], child_ctx(tctx, j, heading=h, origin=(sx, sy)))
+        for k, j in enumerate(idx):
+            run_task(task.children[j], child_ctx(tctx, j, heading=h + k * inc, origin=(sx, sy), extra=dict(extra),
+                                                 target_bloon=tgt))
+
+
+def _acquire(tctx: TaskContext, at: tuple[float, float], picked: list[int]) -> int | None:
+    """``CMultiFireTask::FindTarget`` @0x100418342: GetClosestBloon from the task position within
+    Mod.TargetRange(weapon range), excluding bloons this burst already picked."""
+    from bloonsim.engine import targeting as T
+
+    side, gd, ctx = tctx.side, tctx.gd, tctx.ctx
+    rng = 0.0
+    if tctx.tower is not None and tctx.weapon_slot is not None:
+        from bloonsim.engine import weapons as W
+        from bloonsim.engine.towers import spec as tower_spec
+
+        rt = tower_spec(gd, tctx.tower, _policy(ctx))
+        if tctx.weapon_slot < len(rt.weapons) and rt.weapons[tctx.weapon_slot] is not None:
+            rng = W.weapon_range(tctx.tower, rt.weapons[tctx.weapon_slot])
+    rows = T.rows_in_range(side, gd, ctx, at[0], at[1], rng, camo_ok=tctx.can_hit_camo,
+                           underground_ok=bool(tctx.extra.get("underground_ok", False)))
+    if picked and rows.size:
+        ids = side.bloons.id[rows]
+        rows = rows[~np.isin(ids, np.array(picked, dtype=ids.dtype))]
+    return T.find_target(side, gd, ctx, rows, "Close", at)
 
 
 def _aoe_rows(task: "TaskSpec", tctx: TaskContext, center: tuple[float, float]) -> np.ndarray:
@@ -278,11 +353,23 @@ def _aoe_rows(task: "TaskSpec", tctx: TaskContext, center: tuple[float, float]) 
 
 
 def _aoe_apply(task: "TaskSpec", tctx: TaskContext, center: tuple[float, float]) -> None:
+    """[VERIFY] CONFIRMED ``CAreaOfEffectTask::FireAt`` 0x10039bcbe-0x10039bd8d: for each sub-task (outer loop),
+    FireAt(centre, direction, bloon) on each selected bloon in order (inner loop), so every bloon gets the first
+    sub-task before any gets the second. The children's position is the AoE centre, not the bloon."""
     rows = _aoe_rows(task, tctx, center)
     b = tctx.side.bloons
-    for r in rows:
-        r = int(r)
-        run_children(task, tctx, None, hit_row=r, target_bloon=int(b.id[r]), origin=_bloon_pos(tctx, r))
+    ids = [int(b.id[int(r)]) for r in rows]
+    dis = _disabled(task)
+    for j in range(len(task.children)):
+        if j in dis:
+            continue
+        for bid in ids:
+            from bloonsim.engine.targeting import row_of
+
+            r = row_of(tctx.side, bid)
+            if r is None:
+                continue
+            run_children(task, tctx, (j,), hit_row=r, target_bloon=bid, origin=center)
 
 
 @register("AreaOfEffect")

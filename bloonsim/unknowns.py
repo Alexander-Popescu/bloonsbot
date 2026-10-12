@@ -231,22 +231,35 @@ class UnknownsConfig:
     # ---- towers / weapons / projectiles (WS3; ES §4-§6) ----
     #: Grid scan order. ES §5.3 says cells are scanned "x-major"; read as x in the outer loop ("x_major").
     #: "y_major" = y outer. Only affects which of several overlapping bloons a low-pierce projectile hits.  # [WS3]
+    #: [VERIFY] CONFIRMED "x_major": CBloonManager::HandleCollision(CProjectile*) 0x10010c845-0x10010c8de loops
+    #: x (column) outside, y inside (cell = grid + x*0x100 + y*0x10), then the overflow list (+0x3088).
     grid_scan_order: str = "x_major"  # [WS3]
     #: Cells scanned around a projectile's *current* position for collision (ES §5.3: "the cells around the
     #: current position"; the neighbourhood size is UNKNOWN). 1 = the 3x3 block.  # [WS3]
+    #: [VERIFY] Only used when a projectile has no radius: CONFIRMED (HandleCollision 0x10010c5c9-0x10010c77e) the
+    #: game scans columns floor((x-r)/cw)-1 .. floor((x+r)/cw)+1 (rows likewise), clamped to the 24x16 grid.
     collision_cell_reach: int = 1  # [WS3]
-    #: Collision radius of a projectile without a ``Radius`` field (Dart, Apprentice bolt, boomerang...). The
-    #: engine default is UNKNOWN. None -> lenient fallback 0.0 (point projectile; the bloon radius alone decides).  # [WS3]
+    #: Collision radius of a projectile without a ``Radius`` field (Dart, Apprentice bolt, boomerang...).
+    #: [VERIFY] CONFIRMED (ReadTask 0x1000b61d1-0x1000b6241, GetSpriteInfo 0x1008ea1f9, constant 5.0 @0x100b0e490):
+    #: 0.5 x the InGame sprite height (trimmed frame px x 0.5 atlas scale) of the task's GraphicName, else 5.0;
+    #: see bloonsim/data/sprite_sizes.py. None = that rule; a float overrides it for every such projectile.  # [WS3]
     projectile_default_radius: float | None = None  # [WS3]
     #: ``ForcePersists`` on a Projectile (Bomb, Fireball) is not explained by ES. "ignore_popping_power" = the
     #: projectile's pierce is NumPersists exactly (PoppingPower modifiers are not applied); "none" = no effect.  # [WS3]
+    #: [VERIFY] CONFIRMED "ignore_popping_power": CProjectile::FireAt 0x10041a06c skips the PoppingPower modifier
+    #: when ForcePersists is set.
     force_persists_meaning: str = "ignore_popping_power"  # [WS3]
     #: MotionCurve arc length: Bezier arc length is integrated with this many linear samples per curve (the
     #: engine's method is UNKNOWN).  # [WS3]
+    #: [VERIFY] UNUSED now: CONFIRMED (CCubicBezier::UpdateCache @0x100705fae) the game samples 300 points
+    #: t = i/300 and its "length" is the summed change of |point| (distance from the curve origin), not the arc
+    #: length; see projectiles._move_curve.
     motion_curve_samples: int = 64  # [WS3]
     #: MotionCurve scaling: curves whose control points all lie within [-1.5, 1.5] (Spike Factory) are scaled
     #: by the distance to the target point ("auto"); larger curves (boomerang) are in map units. "absolute" =
     #: never scale. INFERRED from the data shapes.  # [WS3]
+    #: [VERIFY] CONFIRMED "auto" = CMotionCurveMovement::OnWeaponFired @0x1003fcbdc: Scale(|fire direction|) unless
+    #: ScaleCurvesByDirection is false (default true); the boomerang files set it false, the others leave it.
     motion_curve_scale: str = "auto"  # [WS3]
     #: ChainTasks (Lightning Bolt, Energy Beacon) semantics, UNKNOWN (monkey_apprentice.md OQ). None -> fallback
     #: "nearest_unhit": the target, then up to NumJumps jumps to the nearest not-yet-hit bloon within
@@ -265,10 +278,15 @@ class UnknownsConfig:
     random_fire_model: str | None = None  # [WS3]
     #: Target movement ``SeekAngle``: the full cone width (a bloon qualifies within SeekAngle/2 of the heading)
     #: or the half-angle. UNKNOWN.  # [WS3]
-    seek_angle_is_full_cone: bool = True  # [WS3]
+    #: [VERIFY] CONFIRMED False: CTargetMovement::FindTarget @0x100411f3c-0x100411f6c accepts a bloon when
+    #: |GetAngleBetweenVectors(heading, bloon - pos)| (degrees, 0..180) <= SeekAngle: a half-angle.
+    seek_angle_is_full_cone: bool = False  # [WS3]
     #: Centre of a collision-triggered AreaOfEffect: ES says sub-tasks are ``FireAt(bloon)``; "bloon" = the hit
     #: bloon's position (INFERRED), "projectile" = the projectile's position.  # [WS3]
-    aoe_center_on_hit: str = "bloon"  # [WS3]
+    #: [VERIFY] CONFIRMED "projectile": CProjectile::OnCollision @0x10041a9e1-0x10041aa03 fires every collision
+    #: sub-task with FireAt(projectile position, projectile direction, bloon), and CAreaOfEffectTask::FireAt
+    #: @0x10039bab0 centres on that position (the bloon argument only becomes the children's target).
+    aoe_center_on_hit: str = "projectile"  # [WS3]
 
     # ---- [WS4b] Bloonchipper, aircraft, sub-towers (ES §5.8) ----
     #: Capacity of a ``UseBloonStore`` weapon without ``BloonStoreCap`` (the base Bloonchipper weapons; the cap is
