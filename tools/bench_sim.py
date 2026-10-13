@@ -32,6 +32,8 @@ def _args() -> argparse.Namespace:
     ap.add_argument("--phases", action="store_true")
     ap.add_argument("--profile", action="store_true")
     ap.add_argument("--top", type=int, default=40)
+    ap.add_argument("--rollout", type=int, default=0,
+                    help="match: at each round start, fork and step this many ticks without players (search use)")
     return ap.parse_args()
 
 
@@ -87,9 +89,10 @@ def meta_match(map_name: str, rounds: int, seed: int, **opts) -> tuple[Match, tu
 def run_match() -> None:
     m, slots = meta_match(A.map, A.rounds, A.seed, phase_overrides=phase_overrides())
     prof = cProfile.Profile() if A.profile else None
-    rows, clones = [], []
+    rows, clones, rolls = [], [], []
     last, t0, k0 = m.state.round.current, time.perf_counter(), m.tick
     t_all = time.perf_counter()
+    paused = 0.0
     if prof:
         prof.enable()
     while m.result is None:
@@ -100,16 +103,25 @@ def run_match() -> None:
             rows.append((last, m.tick - k0, now - t0, sum(len(s.towers) for s in m.state.sides)))
             if not prof:
                 clones.append((r, clone_ms(m.state)))
+                if A.rollout:
+                    f = m.fork()
+                    f.digest_every = None
+                    t1 = time.perf_counter()
+                    f.step(A.rollout)
+                    rolls.append((r, f.tick - m.tick, time.perf_counter() - t1))
+            paused += time.perf_counter() - now
             last, t0, k0 = r, time.perf_counter(), m.tick
     if prof:
         prof.disable()
-    total = time.perf_counter() - t_all
+    total = time.perf_counter() - t_all - paused
     print(f"match map={A.map} rounds<={A.rounds} core={os.environ.get('BLOONSIM_CORE', 'default')} "
-          f"ticks={m.tick} wall={total:.2f}s -> {m.tick / total:.0f} ticks/s")
+          f"ticks={m.tick} wall={total:.2f}s -> {m.tick / total:.0f} ticks/s (players included)")
     for rnd, n, s, nt in rows:
         print(f"  round {rnd:3d}: {n:5d} ticks {s:6.2f}s {n / max(s, 1e-9):8.0f} ticks/s  towers={nt}")
     for r, c in clones:
         print(f"  clone at start of round {r:3d}: {c:.3f} ms")
+    for r, n, s in rolls:
+        print(f"  rollout from start of round {r:3d}: {n} ticks, no players: {n / max(s, 1e-9):8.0f} ticks/s")
     report(total, m.tick, prof)
 
 
