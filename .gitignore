@@ -3,6 +3,7 @@ game_data/
 assets_local/
 ws6_screenshots/
 scratch/
+wt/
 
 # Python
 __pycache__/
