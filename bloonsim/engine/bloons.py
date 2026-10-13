@@ -668,12 +668,20 @@ def _move_cpp(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTab
             ov_factor.append(st.speed_factor)
             ov_stop.append(bool(st.stop))
             ov_rate.append(status_mod.regrow_rate(side, i) if b.regrow[i] else 1.0)
+    if ov_rows:
+        ov = (np.array(ov_rows, dtype=np.int64), np.array(ov_factor, dtype=np.float32),
+              np.array(ov_stop, dtype=np.bool_), np.array(ov_rate, dtype=np.float32))
+    else:
+        ov = _NO_OVERRIDES
     todo, due = lib.bloons_move(
         b, n0, leak, _route_pack(routes), speed_table(gd, rnd), t.zomg_idx, ZOMG_MIN_SPEED_FRACTION,
-        late_speed_factor(rnd), ctx.dt, np.array(ov_rows, dtype=np.int64), np.array(ov_factor, dtype=np.float32),
-        np.array(ov_stop, dtype=np.bool_), np.array(ov_rate, dtype=np.float32), t.can_go_underground,
-        not ctx.unknowns.regrow_timer_runs_at_spawned_type, REGROW_INTERVAL_S)
+        late_speed_factor(rnd), ctx.dt, *ov, t.can_go_underground, not ctx.unknowns.regrow_timer_runs_at_spawned_type,
+        REGROW_INTERVAL_S)
     return leak, due, todo
+
+
+_NO_OVERRIDES = (np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.bool_),
+                 np.zeros(0, dtype=np.float32))
 
 
 def _flush(side: "SideState", pending: list[dict[str, Any]]) -> None:

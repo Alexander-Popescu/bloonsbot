@@ -407,6 +407,8 @@ def select_target(side: "SideState", gd: "GameData", ctx: "StepContext", x: floa
     return find_target(side, gd, ctx, rows, mode, origin, facing, arc)
 
 
+_ROW_OF = _core.lib.row_of if _core.PURE_FAST else None
+
 #: ccore.cpp target_scan modes
 _MODE_CODES: dict[str, int] = {"First": 0, "Last": 1, "Close": 2, "AnyInRange": 2, "Strong": 3,
                                **{m: 0 for m in GLOBAL_MODES}}
@@ -465,6 +467,8 @@ def row_of(side: "SideState", bloon_id: int | None) -> int | None:
     if bloon_id is None:
         return None
     b = side.bloons
+    if _ROW_OF is not None and type(bloon_id) is int:  # [perf] same search in C (bloonsim.core.PURE_FAST)
+        return _ROW_OF(b.id, b.n, bloon_id)
     n = int(b.n)
     if n == 0:
         return None

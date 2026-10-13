@@ -28,6 +28,11 @@ except ImportError:  # not built
 CORES = ("py", "cpp")
 _SCRATCH_KEY = "core.cpp"
 
+#: Pure helpers with no state (``bloonsim.f32.f32``, ``engine.targeting.row_of``) use their C version process-wide
+#: whenever it is built, unless ``BLOONSIM_CORE=py`` is set when bloonsim is imported (benchmarks of the pure
+#: reference). They return the same values either way.
+PURE_FAST: bool = lib is not None and os.environ.get("BLOONSIM_CORE", "").strip().lower() != "py"
+
 
 def available() -> bool:
     """True when the C++ extension is built and importable."""

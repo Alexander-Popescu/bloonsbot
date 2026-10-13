@@ -768,7 +768,41 @@ PyObject* collide_rows(PyObject*, PyObject* args) {
     return arr;
 }
 
+// ------------------------------------------------------------------------------------------------------------
+// Pure helpers (bloonsim.f32.f32, engine.targeting.row_of)
+// ------------------------------------------------------------------------------------------------------------
+
+// f32(x): round to float32 exactly like struct.pack('<f') + unpack (PyFloat_Pack4: overflow of a finite value raises)
+PyObject* f32(PyObject*, PyObject* o) {
+    double x = PyFloat_AsDouble(o);
+    if (x == -1.0 && PyErr_Occurred()) return nullptr;
+    float y = (float)x;
+    if (std::isinf(y) && !std::isinf(x)) {
+        PyErr_SetString(PyExc_OverflowError, "float too large to pack with f format");
+        return nullptr;
+    }
+    return PyFloat_FromDouble((double)y);
+}
+
+// row_of(ids, n, bloon_id) -> row or None  (searchsorted(ids[:n], id) and an equality check)
+PyObject* row_of(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
+    if (nargs != 3) { PyErr_SetString(PyExc_TypeError, "row_of(ids, n, bloon_id)"); return nullptr; }
+    if (args[2] == Py_None) Py_RETURN_NONE;
+    Py_ssize_t n = PyLong_AsSsize_t(args[1]);
+    if (n == -1 && PyErr_Occurred()) return nullptr;
+    if (n <= 0) Py_RETURN_NONE;
+    if (!arr_ok(args[0], K_I64, n, "ids")) return nullptr;
+    i64 bid = PyLong_AsLongLong(args[2]);
+    if (bid == -1 && PyErr_Occurred()) return nullptr;
+    const i64* ids = arr_data<i64>(args[0]);
+    const i64* p = std::lower_bound(ids, ids + n, bid);
+    if (p != ids + n && *p == bid) return PyLong_FromSsize_t(p - ids);
+    Py_RETURN_NONE;
+}
+
 PyMethodDef METHODS[] = {
+    {"f32", f32, METH_O, "Round to float32 (struct.pack('<f') semantics)."},
+    {"row_of", (PyCFunction)(void (*)(void))row_of, METH_FASTCALL, "Row of a bloon id in ascending ids[:n]."},
     {"make_routes", make_routes, METH_VARARGS, "Pack runtime routes into a capsule."},
     {"bloons_leak", bloons_leak, METH_VARARGS, "BLOONS phase leak mask."},
     {"bloons_move", bloons_move, METH_VARARGS, "BLOONS phase: speed, move, positions, regrow timers."},

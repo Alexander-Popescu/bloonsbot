@@ -6,6 +6,7 @@ return identical arrays / targets on the same state. See docs/simulator/PERFORMA
 
 from __future__ import annotations
 
+import math
 import random
 
 import numpy as np
@@ -41,6 +42,60 @@ def test_core_is_not_part_of_the_digest(gd):
     b = Match.new(MatchConfig(map_name="park", loadouts=(lo, lo), seed=3, core="cpp"), gd)
     assert a.state.config == b.state.config  # compare=False
     assert a.digest() == b.digest()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# pure helpers: f32 rounding and row_of
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _f32_values() -> list:
+    import struct
+
+    rnd = random.Random(7)
+    vals: list = [0.0, -0.0, 1.0, -1.0, 1 / 3, 0.1, 2.0 ** -149, 2.0 ** -150, 2.0 ** -151, 1.5 * 2.0 ** -149,
+                  3.4028234663852886e38, 3.4028235677973366e38, 3.4028235677973362e38, 1e39, -1e39, 1e300,
+                  float("inf"), float("-inf"), float("nan"), 7, -3, True, np.float32(0.3), np.float64(0.7),
+                  np.int64(5), 16777217.0, 16777219.0, -16777217.0]
+    for _ in range(20000):
+        e = rnd.randint(-160, 130)
+        vals.append(rnd.uniform(-1.0, 1.0) * 2.0 ** e)
+    for _ in range(5000):  # exact ties between two float32 neighbours (round-half-even)
+        f = struct.unpack("<f", struct.pack("<I", rnd.getrandbits(31)))[0]
+        if math.isfinite(f):
+            g = struct.unpack("<f", struct.pack("<I", struct.unpack("<I", struct.pack("<f", f))[0] + 1))[0]
+            if math.isfinite(g):
+                vals.append((f + g) / 2)
+    return vals
+
+
+def test_c_f32_matches_struct(cpp):
+    from bloonsim.f32 import f32_reference
+
+    for v in _f32_values():
+        try:
+            want = ("ok", f32_reference(v))
+        except (OverflowError, TypeError) as e:
+            want = ("err", type(e))
+        try:
+            got = ("ok", cpp.f32(v))
+        except (OverflowError, TypeError) as e:
+            got = ("err", type(e))
+        if want[0] == "ok" and got[0] == "ok" and math.isnan(want[1]):
+            assert math.isnan(got[1])
+        else:
+            assert got == want and (got[0] != "ok" or math.copysign(1, got[1]) == math.copysign(1, want[1])), v
+
+
+def test_c_row_of(cpp):
+    rnd = random.Random(3)
+    for _ in range(300):
+        ids = np.array(sorted(rnd.sample(range(1, 500), rnd.randint(0, 60))), dtype=np.int64)
+        n = rnd.randint(0, len(ids))
+        for bid in (rnd.randint(-2, 510) for _ in range(20)):
+            i = int(np.searchsorted(ids[:n], bid))
+            want = i if (n and i < n and int(ids[i]) == bid) else None
+            assert cpp.row_of(ids, n, bid) == want
 
 
 # ---------------------------------------------------------------------------------------------------------------
