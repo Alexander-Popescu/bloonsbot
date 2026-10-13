@@ -4,6 +4,7 @@ assets_local/
 ws6_screenshots/
 scratch/
 wt/
+bloonsim/maps_ai/cache/
 
 # Python
 __pycache__/
