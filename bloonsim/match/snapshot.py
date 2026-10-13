@@ -63,6 +63,8 @@ def _walk(obj: Any, out: Callable[[bytes], None]) -> None:
     elif dataclasses.is_dataclass(obj) and not isinstance(obj, type):
         out(b"D" + type(obj).__qualname__.encode() + b"{")
         for f in dataclasses.fields(obj):
+            if f.metadata.get("digest", True) is False:
+                continue  # [perf] e.g. MatchConfig.core: how to compute, not what
             out(f.name.encode() + b"=")
             _walk(getattr(obj, f.name), out)
         out(b"}")

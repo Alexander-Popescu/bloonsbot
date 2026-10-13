@@ -154,11 +154,11 @@ def find_weapon_target(side: "SideState", gd: "GameData", ctx: "StepContext", to
         mode = "First"  # the global getters of Any/Manual* are First (ES §4.2)
     else:
         r = weapon_range(tower, spec) if global_range is None else global_range
-    rows = T.rows_in_range(side, gd, ctx, tower.x, tower.y, r, camo_ok=camo, underground_ok=ug)
-    rows = T.apply_filter(side, gd, rows, flt)
     arc = float(spec.params.get("TargetingArc", 0.0))
     facing = float(tower.flags.get("facing", 0.0))
-    tgt = T.find_target(side, gd, ctx, rows, mode, (tower.x, tower.y), facing, arc)
+    # rows_in_range + apply_filter + find_target ([perf] one C++ call with the cpp core)
+    tgt = T.select_target(side, gd, ctx, tower.x, tower.y, r, camo_ok=camo, underground_ok=ug, targeting_filter=flt,
+                          mode=mode, origin=(tower.x, tower.y), facing=facing, arc=arc)
     if tgt is None and spec.params.get("CanSpotFromOtherTowers"):
         spotters = []
         for o in side.towers.values():
@@ -176,9 +176,8 @@ def find_weapon_target(side: "SideState", gd: "GameData", ctx: "StepContext", to
             w0 = next((w for w in ows if w is not None), None)
             if w0 is None:
                 continue
-            rows = T.rows_in_range(side, gd, ctx, o.x, o.y, weapon_range(o, w0), camo_ok=camo, underground_ok=ug)
-            rows = T.apply_filter(side, gd, rows, flt)
-            tgt = T.find_target(side, gd, ctx, rows, mode, (o.x, o.y), facing, arc)
+            tgt = T.select_target(side, gd, ctx, o.x, o.y, weapon_range(o, w0), camo_ok=camo, underground_ok=ug,
+                                  targeting_filter=flt, mode=mode, origin=(o.x, o.y), facing=facing, arc=arc)
             if tgt is not None:
                 break
     return tgt

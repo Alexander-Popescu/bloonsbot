@@ -1,0 +1,261 @@
+"""Differential tests: the C++ core (``core="cpp"``) against the Python reference (``core="py"``).  [perf]
+
+Whole matches and scenarios must produce identical state digests at every checkpoint, and the ported kernels must
+return identical arrays / targets on the same state. See docs/simulator/PERFORMANCE.md.
+"""
+
+from __future__ import annotations
+
+import random
+
+import numpy as np
+import pytest
+
+from bloonsim import core
+from bloonsim.match.match import Match
+
+from .helpers import scripted_match, step_digests, zoo_state, zoo_towers
+
+# ---------------------------------------------------------------------------------------------------------------
+# core selection
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def test_resolve_and_env(monkeypatch):
+    monkeypatch.setenv("BLOONSIM_CORE", "py")
+    assert core.default_core() == "py" and core.resolve(None) == "py"
+    monkeypatch.setenv("BLOONSIM_CORE", "cpp")
+    assert core.resolve(None) == ("cpp" if core.available() else "py")
+    monkeypatch.delenv("BLOONSIM_CORE")
+    assert core.resolve(None) == ("cpp" if core.available() else "py")
+    assert core.resolve("py") == "py"
+    with pytest.raises(ValueError):
+        core.resolve("fortran")
+
+
+def test_core_is_not_part_of_the_digest(gd):
+    from bloonsim.match.config import Loadout, MatchConfig
+
+    lo = Loadout(("DartMonkey", "BananaFarm", "MonkeyVillage"))
+    a = Match.new(MatchConfig(map_name="park", loadouts=(lo, lo), seed=3, core="py"), gd)
+    b = Match.new(MatchConfig(map_name="park", loadouts=(lo, lo), seed=3, core="cpp"), gd)
+    assert a.state.config == b.state.config  # compare=False
+    assert a.digest() == b.digest()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# whole matches: scripted players, digests every 60 ticks
+# ---------------------------------------------------------------------------------------------------------------
+
+MATCHES = [
+    ("park", "meta", "meta", 5),
+    ("hydro_dam", "meta", "meta", 5),
+    ("park", "easy", "meta_v0", 5),
+]
+SLOW_MATCHES = [
+    ("park", "meta", "meta", 15),
+    ("hydro_dam", "meta", "meta", 15),
+    ("park", "early_rush", "eco_rush", 12),
+    ("hydro_dam", "greedy_farm", "easy", 12),
+]
+
+
+def _diff(a: dict, b: dict) -> list:
+    return [k for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+
+
+@pytest.mark.parametrize("map_name,s0,s1,rounds", MATCHES)
+def test_scripted_match_identical(gd, cpp, map_name, s0, s1, rounds):
+    py = scripted_match(gd, "py", map_name, s0, s1, rounds)
+    cc = scripted_match(gd, "cpp", map_name, s0, s1, rounds)
+    assert py.tick == cc.tick and len(py.digests) > 20
+    assert _diff(py.digests, cc.digests) == []
+    assert py.digest() == cc.digest()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("map_name,s0,s1,rounds", SLOW_MATCHES)
+def test_scripted_match_identical_long(gd, cpp, map_name, s0, s1, rounds):
+    py = scripted_match(gd, "py", map_name, s0, s1, rounds)
+    cc = scripted_match(gd, "cpp", map_name, s0, s1, rounds)
+    assert _diff(py.digests, cc.digests) == []
+    assert py.digest() == cc.digest()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# tower zoo: every loadout tower (two upgrade paths) on a dense late round, digests every 30 ticks
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _groups(gd) -> list[tuple[str, str, str]]:
+    names = zoo_towers(gd)
+    out = [tuple(names[i:i + 3]) for i in range(0, len(names), 3)]
+    out[-1] = tuple((list(out[-1]) + names)[:3])
+    return out
+
+
+@pytest.mark.parametrize("group", range(8))
+def test_tower_zoo_identical(gd, cpp, group):
+    groups = _groups(gd)
+    if group >= len(groups):
+        pytest.skip("fewer tower groups")
+    towers = groups[group]
+    res = {}
+    for c in ("py", "cpp"):
+        m = Match.from_state(zoo_state(gd, c, towers), gd)
+        res[c] = step_digests(m, 300, 30)
+    assert _diff(res["py"], res["cpp"]) == [], towers
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("group", range(8))
+@pytest.mark.parametrize("round_index,map_name", [(32, "park"), (20, "hydro_dam")])
+def test_tower_zoo_identical_long(gd, cpp, group, round_index, map_name):
+    groups = _groups(gd)
+    if group >= len(groups):
+        pytest.skip("fewer tower groups")
+    res = {}
+    for c in ("py", "cpp"):
+        m = Match.from_state(zoo_state(gd, c, groups[group], round_index=round_index, map_name=map_name), gd)
+        res[c] = step_digests(m, 1200, 60)
+    assert _diff(res["py"], res["cpp"]) == []
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# kernels on one state: grid, target selection (every mode, filters), range rows, collision rows
+# ---------------------------------------------------------------------------------------------------------------
+
+FILTERS = [
+    None,
+    {"Include": {"BloonType": ["Ceramic", "MOAB", "Lead"]}},
+    {"Exclude": {"StatusEffect": ["Glue", "Camo"]}},
+    {"Include": {"StatusEffect": ["Regen", "Ice", "Glue", "ShredBloon"]}, "Exclude": {"BloonType": ["Red"]}},
+    {"Include": {"BloonType": []}},
+    {"Exclude": {"BloonType": ["Ceramic"], "StatusEffect": ["BloonChipperSuck", "NoSuchStatus"]}},
+]
+MODES = ["First", "Last", "Close", "AnyInRange", "Strong", "Any", "ManualActive", "Arc", "None"]
+
+
+def _ctx(ms, gd, flag: bool):
+    from bloonsim.engine.phases import StepContext
+
+    ctx = StepContext(ms=ms, gd=gd, tick=ms.tick)
+    ctx.scratch["core.cpp"] = flag
+    return ctx
+
+
+@pytest.fixture(scope="module")
+def busy_state(gd):
+    """A zoo field after 150 ticks: many bloons, glue/ice statuses, Bloonchipper engine flags, camo/regrow."""
+    ms = zoo_state(gd, "py", ("GlueGunner", "IceTower", "Bloonchipper"), round_index=30,
+                   sends=("CeramicGroup1", "RainbowGroup1", "ZebraGroup1", "MOABSpaced1", "LeadGroup1"))
+    m = Match.from_state(ms, gd)
+    m.step(150)
+    return m.state
+
+
+def test_grid_identical(gd, cpp, busy_state):
+    from bloonsim.engine import targeting as T
+
+    for side in busy_state.sides:
+        assert side.bloons.n > 10
+        gp = T.build_grid(side, gd, _ctx(busy_state, gd, False))
+        gc = T.build_grid(side, gd, _ctx(busy_state, gd, True))
+        assert gp.n == gc.n and gp.x_major == gc.x_major
+        assert np.array_equal(gp.rows, gc.rows) and np.array_equal(gp.keys, gc.keys)
+        assert gc.rows.dtype == gp.rows.dtype and gc.keys.dtype == gp.keys.dtype
+
+
+def test_targeting_identical(gd, cpp, busy_state):
+    from bloonsim.engine import targeting as T
+
+    rnd = random.Random(1234)
+    statuses = sum(len(s.bloons.statuses) for s in busy_state.sides)
+    assert statuses > 0  # the filters on statuses are exercised
+    n = 0
+    for side in busy_state.sides:
+        cp, cc = _ctx(busy_state, gd, False), _ctx(busy_state, gd, True)
+        for _ in range(400):
+            x, y = np.float32(rnd.uniform(-20, 260)), np.float32(rnd.uniform(-20, 340))
+            r = rnd.choice([0.0, 25.5, 60.0, 112.0, 1000.0, float("inf")])
+            kw = dict(camo_ok=rnd.random() < 0.5, underground_ok=rnd.random() < 0.3)
+            flt = rnd.choice(FILTERS)
+            mode = rnd.choice(MODES)
+            fac, arc = rnd.uniform(-3, 3), rnd.uniform(0, 3)
+            a = T.select_target(side, gd, cp, float(x), float(y), r, targeting_filter=flt, mode=mode,
+                                origin=(float(x), float(y)), facing=fac, arc=arc, **kw)
+            b = T.select_target(side, gd, cc, float(x), float(y), r, targeting_filter=flt, mode=mode,
+                                origin=(float(x), float(y)), facing=fac, arc=arc, **kw)
+            assert a == b, (mode, flt, r, x, y, kw)
+            ra = T.rows_in_range(side, gd, cp, float(x), float(y), r, **kw)
+            rb = T.rows_in_range(side, gd, cc, float(x), float(y), r, **kw)
+            assert np.array_equal(ra, rb) and ra.dtype == rb.dtype
+            n += a is not None
+    assert n > 50  # targets were found
+
+
+def test_collision_rows_identical(gd, cpp, busy_state, monkeypatch):
+    """projectiles._collide's candidate rows: call the loop with both cores and record what it receives."""
+    from bloonsim.engine import projectiles as PJ
+
+    seen: list = []
+    monkeypatch.setattr(PJ, "_collide_loop", lambda side, gd_, ctx, p, task, rows: seen.append(np.array(rows)))
+    rnd = random.Random(99)
+
+    class P:  # the ProjectileState fields _collide reads
+        def __init__(self, x, y, px, py, radius, ug, camo):
+            self.x, self.y, self.prev_x, self.prev_y = x, y, px, py
+            self.alive, self.pierce_left, self.can_hit_camo = True, 3, camo
+            self.private = {"collision": PJ.ONCE, "radius": radius, "underground_ok": ug}
+
+    checked = 0
+    for side in busy_state.sides:
+        cp, cc = _ctx(busy_state, gd, False), _ctx(busy_state, gd, True)
+        for _ in range(500):
+            x, y = float(np.float32(rnd.uniform(0, 240))), float(np.float32(rnd.uniform(0, 320)))
+            stay = rnd.random() < 0.2
+            px = x if stay else float(np.float32(x + rnd.uniform(-30, 30)))
+            py = y if stay else float(np.float32(y + rnd.uniform(-30, 30)))
+            p = P(x, y, px, py, rnd.choice([0.0, 2.0, 5.5, 14.0, 40.0]), rnd.random() < 0.3, rnd.random() < 0.5)
+            seen.clear()
+            PJ._collide(side, gd, cp, p, None)
+            PJ._collide(side, gd, cc, p, None)
+            if not seen:
+                continue  # both returned early (no candidates)
+            assert len(seen) == 2 or (len(seen) == 1 and seen[0].size == 0)
+            if len(seen) == 2:
+                assert np.array_equal(seen[0], seen[1]), (x, y, px, py)
+                checked += seen[0].size > 0
+    assert checked > 50
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# fork with the C++ core, and the golden digests under both cores
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def test_fork_lockstep_cpp(gd, cpp):
+    m = scripted_match(gd, "cpp", "park", "meta", "meta", 3, digest_every=0)
+    f = m.fork()
+    assert f.digest() == m.digest()
+    for _ in range(5):
+        m.step(60)
+        f.step(60)
+        assert f.digest() == m.digest()
+
+
+@pytest.mark.parametrize("name", ["meta_vs_idle", "easy_vs_meta", "meta_vs_meta"])
+def test_golden_digests_both_cores(gd, cpp, monkeypatch, name):
+    from tests.conformance.test_determinism import _load_golden, run_golden
+
+    out = {}
+    for c in ("py", "cpp"):
+        monkeypatch.setenv("BLOONSIM_CORE", c)
+        out[c] = run_golden(gd, name)
+    assert out["py"] == out["cpp"]
+    digests, unimpl = out["cpp"]
+    key = f"{name}|{gd.fingerprint}|{'+'.join(unimpl) or 'complete'}"
+    data = _load_golden()
+    if key not in data:
+        pytest.skip(f"no stored golden for {key!r}")
+    assert digests == data[key]

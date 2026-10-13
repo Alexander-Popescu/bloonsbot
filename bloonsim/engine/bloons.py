@@ -68,6 +68,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from bloonsim import core as _core
 from bloonsim.constants import (
     BLOON_TYPE_FLAGS,
     CHILD_SPACING_MAX_PX,
@@ -540,7 +541,13 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
     _upkeep_spawn_modifiers(side, ctx.dt)
     b.compact()
     n0 = b.n
-    if n0:
+    if n0 and _core.use_cpp(ctx):
+        t = tables(gd)
+        routes = field_routes(side, gd, ctx)
+        leak, due, todo = _move_cpp(side, gd, ctx, t, routes, _route_lut(side, gd, ctx), n0)
+        if todo.size:
+            _resolve(ms, side, gd, ctx, t, routes, todo, leak, due)
+    elif n0:
         t = tables(gd)
         routes = field_routes(side, gd, ctx)
         lut = _route_lut(side, gd, ctx)
@@ -595,16 +602,78 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
         # resolution in vector order: leak, else pop, else regrow
         todo = np.flatnonzero(leak | (active & b.popped[:n0]) | due)
         if todo.size:
-            pending: list[dict[str, Any]] = []
-            for i in todo.tolist():
-                if leak[i]:
-                    _leak(ms, side, gd, ctx, t, i)
-                elif b.popped[i]:
-                    _pop(side, gd, ctx, t, routes, i, pending)
-                elif due[i]:
-                    _regrow(side, gd, ctx, t, i, pending)
-            _flush(side, pending)
+            _resolve(ms, side, gd, ctx, t, routes, todo, leak, due)
     _grid_hook(ms, side, gd, ctx)
+
+
+def _resolve(ms: "MatchState", side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables,
+             routes: dict[int, "RuntimeRoute"], todo: np.ndarray, leak: np.ndarray, due: np.ndarray) -> None:
+    """Resolution in vector order: leak, else pop, else regrow (children/regrows appended after the loop)."""
+    b = side.bloons
+    pending: list[dict[str, Any]] = []
+    for i in todo.tolist():
+        if leak[i]:
+            _leak(ms, side, gd, ctx, t, i)
+        elif b.popped[i]:
+            _pop(side, gd, ctx, t, routes, i, pending)
+        elif due[i]:
+            _regrow(side, gd, ctx, t, i, pending)
+    _flush(side, pending)
+
+
+# [perf] C++ core (bloonsim/cpp/ccore.cpp bloons_leak / bloons_move): the vectorized part of the phase above, bit
+# for bit (same float32 operation order). Statuses still tick in Python, in the same place (after the leak test,
+# before the move).
+_PACKS: dict[int, Any] = {}
+
+
+def _route_pack(routes: dict[int, "RuntimeRoute"]) -> Any:
+    """C++ copy of a side's runtime routes (memoized per routes dict; route dicts are process-level memos)."""
+    key = id(routes)
+    hit = _PACKS.get(key)
+    if hit is not None and hit[0] is routes:
+        return hit[1]
+    nodes = sorted(routes)
+    pack = _core.lib_or_raise().make_routes(
+        list(nodes), [np.ascontiguousarray(routes[k].xs, dtype=np.float32) for k in nodes],
+        [np.ascontiguousarray(routes[k].ys, dtype=np.float32) for k in nodes],
+        [np.ascontiguousarray(routes[k].cum, dtype=np.float32) for k in nodes],
+        [[(float(lo), float(hi)) for lo, hi in routes[k].underground] for k in nodes])
+    _PACKS[key] = (routes, pack)
+    return pack
+
+
+def _move_cpp(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, routes: dict[int, "RuntimeRoute"],
+              lut: np.ndarray, n0: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    from bloonsim.engine import status as status_mod
+
+    lib = _core.lib
+    b = side.bloons
+    rnd = side.round.round
+    leak = lib.bloons_leak(b, n0, lut)
+    ov_rows: list[int] = []
+    ov_factor: list[float] = []
+    ov_stop: list[bool] = []
+    ov_rate: list[float] = []
+    if b.statuses or b.engine_flags:
+        active = b.alive[:n0] & ~leak
+        for bid in sorted(set(b.statuses) | set(b.engine_flags)):
+            if not b.statuses.get(bid) and not b.engine_flags.get(bid):
+                continue
+            i = int(np.searchsorted(b.id[:n0], bid))
+            if i >= n0 or int(b.id[i]) != bid or not active[i]:
+                continue
+            st = status_mod.tick_statuses(side, gd, ctx, i)
+            ov_rows.append(i)
+            ov_factor.append(st.speed_factor)
+            ov_stop.append(bool(st.stop))
+            ov_rate.append(status_mod.regrow_rate(side, i) if b.regrow[i] else 1.0)
+    todo, due = lib.bloons_move(
+        b, n0, leak, _route_pack(routes), speed_table(gd, rnd), t.zomg_idx, ZOMG_MIN_SPEED_FRACTION,
+        late_speed_factor(rnd), ctx.dt, np.array(ov_rows, dtype=np.int64), np.array(ov_factor, dtype=np.float32),
+        np.array(ov_stop, dtype=np.bool_), np.array(ov_rate, dtype=np.float32), t.can_go_underground,
+        not ctx.unknowns.regrow_timer_runs_at_spawned_type, REGROW_INTERVAL_S)
+    return leak, due, todo
 
 
 def _flush(side: "SideState", pending: list[dict[str, Any]]) -> None:

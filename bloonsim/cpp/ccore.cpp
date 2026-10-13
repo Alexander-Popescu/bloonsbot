@@ -1,0 +1,791 @@
+// bloonsim C++ hot loops (CPython extension "bloonsim._ccore").
+//
+// Every function here is a bit-exact port of a Python reference in bloonsim/engine (named in its comment). The
+// Python code stays the reference; bloonsim/core.py selects the implementation (MatchConfig.core / BLOONSIM_CORE).
+//
+// Exactness rules (see docs/simulator/PERFORMANCE.md):
+//  * float32 arithmetic in the same operation order as the numpy/f32 reference, one rounding per operation.
+//    Built with -ffp-contract=off and without fast-math, so a*b+c is never fused into an FMA.
+//  * Ordering follows numpy: lexsort keys, NaN sorts last, stable ties by index.
+//  * No state lives here: inputs are the numpy columns of the Python BloonTable, outputs are new numpy arrays.
+
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+#define NPY_NO_DEPRECATED_API NPY_2_0_API_VERSION
+#include <numpy/arrayobject.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using i64 = long long;
+using u8 = unsigned char;
+
+// ------------------------------------------------------------------------------------------------------------
+// numpy helpers
+// ------------------------------------------------------------------------------------------------------------
+
+enum Kind { K_F32, K_I64, K_BOOL };
+
+bool arr_ok(PyObject* o, Kind k, npy_intp need, const char* what) {
+    if (!PyArray_Check(o)) {
+        PyErr_Format(PyExc_TypeError, "%s: expected a numpy array", what);
+        return false;
+    }
+    PyArrayObject* a = reinterpret_cast<PyArrayObject*>(o);
+    PyArray_Descr* d = PyArray_DESCR(a);
+    char kind = d->kind;
+    npy_intp item = PyArray_ITEMSIZE(a);
+    bool ok = (k == K_F32 && kind == 'f' && item == 4) || (k == K_I64 && kind == 'i' && item == 8) ||
+              (k == K_BOOL && kind == 'b' && item == 1);
+    if (!ok || PyArray_NDIM(a) != 1 || !PyArray_IS_C_CONTIGUOUS(a) || !PyArray_ISNOTSWAPPED(a)) {
+        PyErr_Format(PyExc_TypeError, "%s: wrong dtype/shape/layout", what);
+        return false;
+    }
+    if (PyArray_DIM(a, 0) < need) {
+        PyErr_Format(PyExc_ValueError, "%s: length %zd < %zd", what, (Py_ssize_t)PyArray_DIM(a, 0), (Py_ssize_t)need);
+        return false;
+    }
+    return true;
+}
+
+template <class T>
+T* arr_data(PyObject* o) {
+    return reinterpret_cast<T*>(PyArray_DATA(reinterpret_cast<PyArrayObject*>(o)));
+}
+
+npy_intp arr_len(PyObject* o) { return PyArray_DIM(reinterpret_cast<PyArrayObject*>(o), 0); }
+
+// Column of a Python object (BloonTable attribute). The object keeps the array alive while we run (no Python code
+// runs between this lookup and the use of the pointer).
+template <class T>
+bool column(PyObject* obj, PyObject* name, Kind k, npy_intp need, T** out) {
+    PyObject* o = PyObject_GetAttr(obj, name);
+    if (!o) return false;
+    bool ok = arr_ok(o, k, need, PyUnicode_AsUTF8(name));
+    if (ok) *out = arr_data<T>(o);
+    Py_DECREF(o);
+    return ok;
+}
+
+PyObject* new_arr(Kind k, npy_intp n) {
+    int t = k == K_F32 ? NPY_FLOAT32 : (k == K_I64 ? NPY_INT64 : NPY_BOOL);
+    return PyArray_SimpleNew(1, &n, t);
+}
+
+// float32 helpers with numpy semantics
+inline bool lt_nan_last(float a, float b) {  // numpy sort order: NaN is the largest
+    if (std::isnan(a)) return false;
+    if (std::isnan(b)) return true;
+    return a < b;
+}
+inline bool eq_nan(float a, float b) { return a == b || (std::isnan(a) && std::isnan(b)); }
+inline float np_max(float a, float b) {  // np.maximum (NaN propagates)
+    if (std::isnan(a) || std::isnan(b)) return std::numeric_limits<float>::quiet_NaN();
+    return a >= b ? a : b;
+}
+inline float np_min(float a, float b) {
+    if (std::isnan(a) || std::isnan(b)) return std::numeric_limits<float>::quiet_NaN();
+    return a <= b ? a : b;
+}
+inline float np_clip01(float t) {  // np.clip(t, 0, 1) for float32 (NaN propagates)
+    if (std::isnan(t)) return t;
+    return t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+}
+inline i64 py_index(i64 i, i64 n) {  // numpy fancy-index semantics (negative wraps); -1 = out of range
+    if (i < 0) i += n;
+    return (i < 0 || i >= n) ? -1 : i;
+}
+
+// interned attribute names
+PyObject *S_id, *S_alive, *S_popped, *S_type_idx, *S_spawned_type_idx, *S_route, *S_distance, *S_x, *S_y, *S_camo,
+    *S_regrow, *S_regrow_timer, *S_underground;
+
+bool intern_all() {
+#define I(v, s) if (!(v = PyUnicode_InternFromString(s))) return false;
+    I(S_id, "id") I(S_alive, "alive") I(S_popped, "popped") I(S_type_idx, "type_idx")
+    I(S_spawned_type_idx, "spawned_type_idx") I(S_route, "route") I(S_distance, "distance") I(S_x, "x") I(S_y, "y")
+    I(S_camo, "camo") I(S_regrow, "regrow") I(S_regrow_timer, "regrow_timer") I(S_underground, "underground")
+#undef I
+    return true;
+}
+
+// Sorted (key, value) view of a {int: int} dict (engine_flags) or {int: {bit: ...}} dict (statuses: OR of bits).
+struct IdMap {
+    std::vector<std::pair<i64, i64>> kv;
+    bool load_flags(PyObject* d) {
+        kv.clear();
+        if (d == nullptr || d == Py_None) return true;
+        if (!PyDict_Check(d)) { PyErr_SetString(PyExc_TypeError, "expected a dict"); return false; }
+        Py_ssize_t pos = 0;
+        PyObject *k, *v;
+        kv.reserve(PyDict_GET_SIZE(d));
+        while (PyDict_Next(d, &pos, &k, &v)) {
+            i64 kk = PyLong_AsLongLong(k);
+            i64 vv = PyLong_AsLongLong(v);
+            if (PyErr_Occurred()) return false;
+            kv.emplace_back(kk, vv);
+        }
+        std::sort(kv.begin(), kv.end());
+        return true;
+    }
+    bool load_status_bits(PyObject* d) {
+        kv.clear();
+        if (d == nullptr || d == Py_None) return true;
+        if (!PyDict_Check(d)) { PyErr_SetString(PyExc_TypeError, "expected a dict"); return false; }
+        Py_ssize_t pos = 0;
+        PyObject *k, *v;
+        while (PyDict_Next(d, &pos, &k, &v)) {
+            i64 kk = PyLong_AsLongLong(k);
+            if (PyErr_Occurred()) return false;
+            i64 bits = 0;
+            if (PyDict_Check(v)) {
+                Py_ssize_t p2 = 0;
+                PyObject *k2, *v2;
+                while (PyDict_Next(v, &p2, &k2, &v2)) {
+                    unsigned long long b = PyLong_AsUnsignedLongLong(k2);
+                    if (PyErr_Occurred()) return false;
+                    bits |= (i64)b;
+                }
+            } else if (PyObject_IsTrue(v)) {
+                PyErr_SetString(PyExc_TypeError, "statuses: expected dict values");
+                return false;
+            }
+            kv.emplace_back(kk, bits);
+        }
+        std::sort(kv.begin(), kv.end());
+        return true;
+    }
+    i64 get(i64 key) const {
+        if (kv.empty()) return 0;
+        auto it = std::lower_bound(kv.begin(), kv.end(), std::make_pair(key, std::numeric_limits<i64>::min()));
+        return (it != kv.end() && it->first == key) ? it->second : 0;
+    }
+};
+
+// ------------------------------------------------------------------------------------------------------------
+// Routes (engine.paths.RuntimeRoute), packed once per routes dict
+// ------------------------------------------------------------------------------------------------------------
+
+struct Route {
+    std::vector<float> xs, ys, cum;
+    std::vector<std::pair<float, float>> ug;  // [lo, hi)
+};
+struct RoutePack {
+    std::vector<i64> node_to_route;  // node index -> route index (-1 = none)
+    std::vector<Route> routes;
+};
+
+void routepack_free(PyObject* cap) {
+    delete reinterpret_cast<RoutePack*>(PyCapsule_GetPointer(cap, "bloonsim.RoutePack"));
+}
+
+// make_routes(nodes: list[int], xs: list[f32 arr], ys: list[f32 arr], cum: list[f32 arr], ug: list[list[(lo, hi)]])
+PyObject* make_routes(PyObject*, PyObject* args) {
+    PyObject *nodes, *xs, *ys, *cum, *ug;
+    if (!PyArg_ParseTuple(args, "O!O!O!O!O!", &PyList_Type, &nodes, &PyList_Type, &xs, &PyList_Type, &ys,
+                          &PyList_Type, &cum, &PyList_Type, &ug))
+        return nullptr;
+    Py_ssize_t n = PyList_GET_SIZE(nodes);
+    auto* rp = new RoutePack();
+    i64 maxnode = -1;
+    for (Py_ssize_t i = 0; i < n; i++) maxnode = std::max(maxnode, (i64)PyLong_AsLongLong(PyList_GET_ITEM(nodes, i)));
+    if (PyErr_Occurred()) { delete rp; return nullptr; }
+    rp->node_to_route.assign(maxnode + 1, -1);
+    rp->routes.resize(n);
+    for (Py_ssize_t i = 0; i < n; i++) {
+        i64 node = PyLong_AsLongLong(PyList_GET_ITEM(nodes, i));
+        if (node < 0) { delete rp; PyErr_SetString(PyExc_ValueError, "negative node"); return nullptr; }
+        rp->node_to_route[node] = i;
+        Route& r = rp->routes[i];
+        PyObject* ax = PyList_GET_ITEM(xs, i);
+        PyObject* ay = PyList_GET_ITEM(ys, i);
+        PyObject* ac = PyList_GET_ITEM(cum, i);
+        if (!arr_ok(ax, K_F32, 0, "xs") || !arr_ok(ay, K_F32, 0, "ys") || !arr_ok(ac, K_F32, 0, "cum")) {
+            delete rp;
+            return nullptr;
+        }
+        npy_intp m = arr_len(ac);
+        if (arr_len(ax) != m || arr_len(ay) != m) { delete rp; PyErr_SetString(PyExc_ValueError, "len"); return nullptr; }
+        r.xs.assign(arr_data<float>(ax), arr_data<float>(ax) + m);
+        r.ys.assign(arr_data<float>(ay), arr_data<float>(ay) + m);
+        r.cum.assign(arr_data<float>(ac), arr_data<float>(ac) + m);
+        PyObject* u = PyList_GET_ITEM(ug, i);
+        PyObject* seq = PySequence_Fast(u, "ug intervals");
+        if (!seq) { delete rp; return nullptr; }
+        for (Py_ssize_t j = 0; j < PySequence_Fast_GET_SIZE(seq); j++) {
+            double lo, hi;
+            if (!PyArg_ParseTuple(PySequence_Fast_GET_ITEM(seq, j), "dd", &lo, &hi)) { Py_DECREF(seq); delete rp; return nullptr; }
+            r.ug.emplace_back((float)lo, (float)hi);  // np.float32(lo) / np.float32(hi)
+        }
+        Py_DECREF(seq);
+    }
+    return PyCapsule_New(rp, "bloonsim.RoutePack", routepack_free);
+}
+
+// RuntimeRoute.positions_at for one distance (vectorized numpy semantics, float32)
+inline void position_at(const Route& r, float d, float* ox, float* oy) {
+    size_t n = r.cum.size();
+    if (n == 0) { *ox = 0.0f; *oy = 0.0f; return; }
+    if (n == 1) { *ox = r.xs[0]; *oy = r.ys[0]; return; }
+    float dc = np_min(np_max(d, 0.0f), r.cum[n - 1]);
+    // searchsorted(cum, dc, 'right') - 1   (NaN sorts last -> n)
+    i64 k;
+    if (std::isnan(dc)) {
+        k = (i64)n - 1;
+    } else {
+        k = (i64)(std::upper_bound(r.cum.begin(), r.cum.end(), dc, [](float v, float e) { return lt_nan_last(v, e); }) -
+                  r.cum.begin()) - 1;
+    }
+    if (k < 0) k = 0;
+    if (k > (i64)n - 2) k = (i64)n - 2;
+    float c0 = r.cum[k];
+    float seg = r.cum[k + 1] - c0;
+    float t = (seg > 0.0f) ? (dc - c0) / seg : 0.0f;
+    float x0 = r.xs[k], y0 = r.ys[k], x1 = r.xs[k + 1], y1 = r.ys[k + 1];
+    float dxs = x1 - x0;
+    float dys = y1 - y0;
+    float px = dxs * t;
+    float py = dys * t;
+    *ox = x0 + px;
+    *oy = y0 + py;
+}
+
+inline bool in_underground(const Route& r, float d) {
+    bool out = false;
+    for (auto& iv : r.ug) out = out || (d >= iv.first && d < iv.second);
+    return out;
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// BLOONS phase (engine.bloons.process_bloons, vectorized part)
+// ------------------------------------------------------------------------------------------------------------
+
+// bloons_leak(bt, n0, lut) -> bool[n0]:  alive & (distance >= lut[route])
+PyObject* bloons_leak(PyObject*, PyObject* args) {
+    PyObject *bt, *lut;
+    Py_ssize_t n0;
+    if (!PyArg_ParseTuple(args, "OnO", &bt, &n0, &lut)) return nullptr;
+    u8 *alive;
+    i64* route;
+    float* dist;
+    if (!column(bt, S_alive, K_BOOL, n0, &alive) || !column(bt, S_route, K_I64, n0, &route) ||
+        !column(bt, S_distance, K_F32, n0, &dist) || !arr_ok(lut, K_F32, 0, "lut"))
+        return nullptr;
+    const float* L = arr_data<float>(lut);
+    i64 nl = arr_len(lut);
+    PyObject* out = new_arr(K_BOOL, n0);
+    if (!out) return nullptr;
+    u8* o = arr_data<u8>(out);
+    for (Py_ssize_t i = 0; i < n0; i++) {
+        i64 j = py_index(route[i], nl);
+        if (j < 0) { Py_DECREF(out); PyErr_SetString(PyExc_IndexError, "route out of lut range"); return nullptr; }
+        o[i] = alive[i] && (dist[i] >= L[j]);
+    }
+    return out;
+}
+
+// bloons_move(bt, n0, leak, routes, speed_tab, zomg_idx, zomg_frac, late, dt, ov_rows, ov_factor, ov_stop, ov_rate,
+//             can_ug, regrow_needs_change, regrow_interval) -> (todo int64[], due bool[n0])
+PyObject* bloons_move(PyObject*, PyObject* args) {
+    PyObject *bt, *leak, *routes_cap, *speed_tab, *ov_rows, *ov_factor, *ov_stop, *ov_rate, *can_ug;
+    Py_ssize_t n0;
+    long long zomg_idx;
+    float zomg_frac, late, dt, regrow_interval;
+    int regrow_needs_change;
+    if (!PyArg_ParseTuple(args, "OnOOOLfffOOOOOpf", &bt, &n0, &leak, &routes_cap, &speed_tab, &zomg_idx, &zomg_frac,
+                          &late, &dt, &ov_rows, &ov_factor, &ov_stop, &ov_rate, &can_ug, &regrow_needs_change,
+                          &regrow_interval))
+        return nullptr;
+    auto* rp = reinterpret_cast<RoutePack*>(PyCapsule_GetPointer(routes_cap, "bloonsim.RoutePack"));
+    if (!rp) return nullptr;
+    u8 *alive, *popped, *regrow, *ug, *lk;
+    i64 *type_idx, *spawned, *route;
+    float *dist, *x, *y, *rtimer;
+    if (!column(bt, S_alive, K_BOOL, n0, &alive) || !column(bt, S_popped, K_BOOL, n0, &popped) ||
+        !column(bt, S_regrow, K_BOOL, n0, &regrow) || !column(bt, S_underground, K_BOOL, n0, &ug) ||
+        !column(bt, S_type_idx, K_I64, n0, &type_idx) || !column(bt, S_spawned_type_idx, K_I64, n0, &spawned) ||
+        !column(bt, S_route, K_I64, n0, &route) || !column(bt, S_distance, K_F32, n0, &dist) ||
+        !column(bt, S_x, K_F32, n0, &x) || !column(bt, S_y, K_F32, n0, &y) ||
+        !column(bt, S_regrow_timer, K_F32, n0, &rtimer) || !arr_ok(leak, K_BOOL, n0, "leak") ||
+        !arr_ok(speed_tab, K_F32, 0, "speed_tab") || !arr_ok(can_ug, K_BOOL, 0, "can_ug") ||
+        !arr_ok(ov_rows, K_I64, 0, "ov_rows"))
+        return nullptr;
+    lk = arr_data<u8>(leak);
+    npy_intp nov = arr_len(ov_rows);
+    if (!arr_ok(ov_factor, K_F32, nov, "ov_factor") || !arr_ok(ov_stop, K_BOOL, nov, "ov_stop") ||
+        !arr_ok(ov_rate, K_F32, nov, "ov_rate"))
+        return nullptr;
+    const float* stab = arr_data<float>(speed_tab);
+    i64 nst = arr_len(speed_tab);
+    const u8* cug = arr_data<u8>(can_ug);
+    i64 ncug = arr_len(can_ug);
+
+    std::vector<float> factor(n0, 1.0f), rate(n0, 1.0f);
+    std::vector<u8> stop(n0, 0);
+    const i64* orows = arr_data<i64>(ov_rows);
+    for (npy_intp j = 0; j < nov; j++) {
+        i64 i = py_index(orows[j], n0);
+        if (i < 0) { PyErr_SetString(PyExc_IndexError, "ov row"); return nullptr; }
+        factor[i] = arr_data<float>(ov_factor)[j];
+        stop[i] = arr_data<u8>(ov_stop)[j];
+        rate[i] = arr_data<float>(ov_rate)[j];
+    }
+    bool any_regrow = false;
+    for (Py_ssize_t i = 0; i < n0; i++) any_regrow = any_regrow || regrow[i];
+
+    PyObject* due_arr = new_arr(K_BOOL, n0);
+    if (!due_arr) return nullptr;
+    u8* due = arr_data<u8>(due_arr);
+    std::memset(due, 0, n0);
+    std::vector<i64> todo;
+    for (Py_ssize_t i = 0; i < n0; i++) {
+        bool active = alive[i] && !lk[i];
+        i64 ti = py_index(type_idx[i], nst);
+        if (ti < 0) { Py_DECREF(due_arr); PyErr_SetString(PyExc_IndexError, "type_idx"); return nullptr; }
+        float base = stab[ti];
+        float s = base * factor[i];
+        if (zomg_idx >= 0 && type_idx[i] == zomg_idx) s = np_max(s, base * zomg_frac);
+        float ls = late * s;
+        float step = ls * dt;
+        if (active && !stop[i]) {
+            dist[i] = dist[i] + step;
+            i64 node = route[i];
+            i64 ri = (node >= 0 && node < (i64)rp->node_to_route.size()) ? rp->node_to_route[node] : -1;
+            if (ri < 0) { Py_DECREF(due_arr); PyErr_Format(PyExc_KeyError, "route %lld", node); return nullptr; }
+            const Route& r = rp->routes[ri];
+            position_at(r, dist[i], &x[i], &y[i]);
+            if (!r.ug.empty()) {
+                i64 ci = py_index(type_idx[i], ncug);
+                if (ci < 0) { Py_DECREF(due_arr); PyErr_SetString(PyExc_IndexError, "can_ug"); return nullptr; }
+                ug[i] = in_underground(r, dist[i]) && cug[ci];
+            } else {
+                ug[i] = 0;
+            }
+        }
+        if (any_regrow && active && regrow[i] && (!regrow_needs_change || type_idx[i] != spawned[i])) {
+            float inc = rate[i] * dt;
+            rtimer[i] = rtimer[i] + inc;
+            if (rtimer[i] >= regrow_interval) {
+                rtimer[i] = rtimer[i] - regrow_interval;
+                due[i] = 1;
+            }
+        }
+        if (lk[i] || (active && popped[i]) || due[i]) todo.push_back(i);
+    }
+    PyObject* todo_arr = new_arr(K_I64, (npy_intp)todo.size());
+    if (!todo_arr) { Py_DECREF(due_arr); return nullptr; }
+    if (!todo.empty()) std::memcpy(arr_data<i64>(todo_arr), todo.data(), todo.size() * sizeof(i64));
+    return Py_BuildValue("(NN)", todo_arr, due_arr);
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// Grid (engine.targeting.build_grid)
+// ------------------------------------------------------------------------------------------------------------
+
+inline i64 clip_i(i64 v, i64 lo, i64 hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+// float32 -> int64 the way numpy's astype(int64) does it on this machine (C cast; arm64 fcvtzs saturates, NaN -> 0)
+inline i64 f2i(float f) {
+    volatile float g = f;
+    return (i64)g;
+}
+
+// build_grid(bt, n, radius_tab, rbe_tab, lens, cw, ch, cols, rows, x_major) -> (rows int64[n], keys int64[n])
+PyObject* build_grid(PyObject*, PyObject* args) {
+    PyObject *bt, *radius_tab, *rbe_tab, *lens;
+    Py_ssize_t n;
+    float cw, ch;
+    long long cols, nrows;
+    int x_major;
+    if (!PyArg_ParseTuple(args, "OnOOOffLLp", &bt, &n, &radius_tab, &rbe_tab, &lens, &cw, &ch, &cols, &nrows,
+                          &x_major))
+        return nullptr;
+    i64 *type_idx, *route;
+    float *x, *y, *dist;
+    if (!column(bt, S_type_idx, K_I64, n, &type_idx) || !column(bt, S_route, K_I64, n, &route) ||
+        !column(bt, S_x, K_F32, n, &x) || !column(bt, S_y, K_F32, n, &y) ||
+        !column(bt, S_distance, K_F32, n, &dist) || !arr_ok(radius_tab, K_F32, 0, "radius") ||
+        !arr_ok(rbe_tab, K_I64, 0, "rbe") || !arr_ok(lens, K_F32, 1, "lens"))
+        return nullptr;
+    const float* rad = arr_data<float>(radius_tab);
+    const i64* rbe = arr_data<i64>(rbe_tab);
+    const float* L = arr_data<float>(lens);
+    i64 nrad = arr_len(radius_tab), nrbe = arr_len(rbe_tab), nl = arr_len(lens);
+    const i64 overflow_key = cols * nrows;
+    std::vector<i64> keys(n), rk(n), idx(n);
+    std::vector<float> d2e(n);
+    for (Py_ssize_t i = 0; i < n; i++) {
+        i64 t1 = py_index(type_idx[i], nrad), t2 = py_index(type_idx[i], nrbe);
+        if (t1 < 0 || t2 < 0) { PyErr_SetString(PyExc_IndexError, "type_idx"); return nullptr; }
+        float qx = x[i] / cw;
+        float qy = y[i] / ch;
+        i64 cx = clip_i(f2i(std::floor(qx)), 0, cols - 1);
+        i64 cy = clip_i(f2i(std::floor(qy)), 0, nrows - 1);
+        i64 k = x_major ? cx * nrows + cy : cy * cols + cx;
+        if (rad[t1] > cw) k = overflow_key;
+        keys[i] = k;
+        i64 r = clip_i(route[i], 0, nl - 1);
+        d2e[i] = L[r] - dist[i];
+        rk[i] = -rbe[t2];
+        idx[i] = i;
+    }
+    // np.lexsort((rows, -rbe, d2e, keys)): keys, then d2e (NaN last), then -rbe, then row
+    std::sort(idx.begin(), idx.end(), [&](i64 a, i64 b) {
+        if (keys[a] != keys[b]) return keys[a] < keys[b];
+        if (!eq_nan(d2e[a], d2e[b])) return lt_nan_last(d2e[a], d2e[b]);
+        if (rk[a] != rk[b]) return rk[a] < rk[b];
+        return a < b;
+    });
+    PyObject* orows = new_arr(K_I64, n);
+    PyObject* okeys = new_arr(K_I64, n);
+    if (!orows || !okeys) { Py_XDECREF(orows); Py_XDECREF(okeys); return nullptr; }
+    i64* pr = arr_data<i64>(orows);
+    i64* pk = arr_data<i64>(okeys);
+    for (Py_ssize_t j = 0; j < n; j++) {
+        pr[j] = idx[j];
+        pk[j] = keys[idx[j]];
+    }
+    return Py_BuildValue("(NN)", orows, okeys);
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// Targeting (engine.targeting: rows_in_range + apply_filter + find_target)
+// ------------------------------------------------------------------------------------------------------------
+
+constexpr i64 BF_LOCKED = 0x1, BF_INACTIVE = 0x2;
+
+struct Filter {  // compiled TargetingFilter (engine.targeting.compile_filter)
+    bool active = false;
+    bool has_inc_type = false, has_exc_type = false, has_inc_st = false, has_exc_st = false;
+    std::vector<u8> inc_type, exc_type;  // per type_idx
+    i64 inc_bits = 0, exc_bits = 0;
+    bool inc_camo = false, inc_regen = false, exc_camo = false, exc_regen = false;
+    bool needs_status() const { return (has_inc_st && inc_bits) || (has_exc_st && exc_bits); }
+};
+
+bool parse_types(PyObject* o, std::vector<u8>* out) {
+    if (!arr_ok(o, K_BOOL, 0, "filter types")) return false;
+    out->assign(arr_data<u8>(o), arr_data<u8>(o) + arr_len(o));
+    return true;
+}
+
+// flt = None or (inc_types|None, inc_status|None, exc_types|None, exc_status|None)
+//   *_types: bool[n_types]; *_status: (camo: bool, regen: bool, bits: int)
+bool parse_filter(PyObject* flt, Filter* f) {
+    if (flt == Py_None) return true;
+    PyObject *it, *is, *et, *es;
+    if (!PyArg_ParseTuple(flt, "OOOO", &it, &is, &et, &es)) return false;
+    f->active = true;
+    if (it != Py_None) { f->has_inc_type = true; if (!parse_types(it, &f->inc_type)) return false; }
+    if (et != Py_None) { f->has_exc_type = true; if (!parse_types(et, &f->exc_type)) return false; }
+    if (is != Py_None) {
+        int c, r;
+        unsigned long long b;
+        if (!PyArg_ParseTuple(is, "ppK", &c, &r, &b)) return false;
+        f->has_inc_st = true; f->inc_camo = c; f->inc_regen = r; f->inc_bits = (i64)b;
+    }
+    if (es != Py_None) {
+        int c, r;
+        unsigned long long b;
+        if (!PyArg_ParseTuple(es, "ppK", &c, &r, &b)) return false;
+        f->has_exc_st = true; f->exc_camo = c; f->exc_regen = r; f->exc_bits = (i64)b;
+    }
+    return true;
+}
+
+enum Mode { M_FIRST = 0, M_LAST = 1, M_CLOSE = 2, M_STRONG = 3, M_ROWS = 4 };
+
+// target_scan(bt, grid_rows, hit_addon, rbe_tab, lens, x, y, r, camo_ok, ug_ok, engine_flags, statuses, flt, mode)
+//   mode 0..3 -> bloon id (int) or None; mode 4 -> int64 rows (rows_in_range + filter, scan order)
+PyObject* target_scan(PyObject*, PyObject* args) {
+    PyObject *bt, *grows, *hit_addon, *rbe_tab, *lens, *eflags, *statuses, *flt;
+    double xd, yd, rd;
+    int camo_ok, ug_ok, mode;
+    if (!PyArg_ParseTuple(args, "OOOOOdddppOOOi", &bt, &grows, &hit_addon, &rbe_tab, &lens, &xd, &yd, &rd, &camo_ok,
+                          &ug_ok, &eflags, &statuses, &flt, &mode))
+        return nullptr;
+    if (!arr_ok(grows, K_I64, 0, "grid rows")) return nullptr;
+    npy_intp ng = arr_len(grows);
+    const i64* gr = arr_data<i64>(grows);
+    i64 nmax = 0;
+    for (npy_intp j = 0; j < ng; j++) nmax = std::max(nmax, gr[j] + 1);
+    i64 *bid, *type_idx, *route;
+    u8 *alive, *popped, *camo, *ug, *regrow;
+    float *x, *y, *dist;
+    if (!column(bt, S_id, K_I64, nmax, &bid) || !column(bt, S_type_idx, K_I64, nmax, &type_idx) ||
+        !column(bt, S_alive, K_BOOL, nmax, &alive) || !column(bt, S_popped, K_BOOL, nmax, &popped) ||
+        !column(bt, S_camo, K_BOOL, nmax, &camo) || !column(bt, S_underground, K_BOOL, nmax, &ug) ||
+        !column(bt, S_x, K_F32, nmax, &x) || !column(bt, S_y, K_F32, nmax, &y))
+        return nullptr;
+    Filter f;
+    if (!parse_filter(flt, &f)) return nullptr;
+    bool need_d2e = mode == M_FIRST || mode == M_LAST || mode == M_STRONG;
+    if (need_d2e || f.active) {
+        if (!column(bt, S_route, K_I64, nmax, &route) || !column(bt, S_distance, K_F32, nmax, &dist) ||
+            !column(bt, S_regrow, K_BOOL, nmax, &regrow))
+            return nullptr;
+    }
+    if (!arr_ok(hit_addon, K_F32, 0, "hit_addon") || !arr_ok(rbe_tab, K_I64, 0, "rbe") || !arr_ok(lens, K_F32, 1, "lens"))
+        return nullptr;
+    const float* ha = arr_data<float>(hit_addon);
+    const i64* rbe = arr_data<i64>(rbe_tab);
+    const float* L = arr_data<float>(lens);
+    i64 nha = arr_len(hit_addon), nrbe = arr_len(rbe_tab), nl = arr_len(lens);
+
+    IdMap ef, st;
+    bool have_ef = eflags != Py_None && PyDict_Check(eflags) && PyDict_GET_SIZE(eflags) > 0;
+    if (have_ef && !ef.load_flags(eflags)) return nullptr;
+    if (f.active && f.needs_status() && statuses != Py_None && PyDict_GET_SIZE(statuses) > 0) {
+        if (!st.load_status_bits(statuses)) return nullptr;
+    }
+
+    const float fx = (float)xd, fy = (float)yd;
+    const bool no_range = std::isinf(rd);
+    const float fr = (float)rd;
+
+    std::vector<i64> rows;
+    std::vector<float> d2s;
+    rows.reserve(ng);
+    d2s.reserve(ng);
+    for (npy_intp j = 0; j < ng; j++) {
+        i64 i = gr[j];
+        if (!alive[i] || popped[i]) continue;
+        if (!camo_ok && camo[i]) continue;
+        if (!ug_ok && ug[i]) continue;
+        if (have_ef && (ef.get(bid[i]) & (BF_LOCKED | BF_INACTIVE))) continue;
+        float dx = x[i] - fx;
+        float dy = y[i] - fy;
+        float dxx = dx * dx;
+        float dyy = dy * dy;
+        float d2 = dxx + dyy;
+        if (!no_range) {
+            i64 t = py_index(type_idx[i], nha);
+            if (t < 0) { PyErr_SetString(PyExc_IndexError, "type_idx"); return nullptr; }
+            float rr = fr + ha[t];
+            float rr2 = rr * rr;
+            if (!(d2 <= rr2)) continue;
+        }
+        if (f.active) {
+            i64 t = type_idx[i];
+            auto type_in = [&](const std::vector<u8>& m) { return t >= 0 && t < (i64)m.size() && m[t]; };
+            if (f.has_inc_type && !type_in(f.inc_type)) continue;
+            i64 bits = (f.needs_status() ? st.get(bid[i]) : 0);
+            if (f.has_inc_st) {
+                bool any = (f.inc_camo && camo[i]) || (f.inc_regen && regrow[i]) || (bits & f.inc_bits);
+                if (!any) continue;
+            }
+            if (f.has_exc_type && type_in(f.exc_type)) continue;
+            if (f.has_exc_st) {
+                bool any = (f.exc_camo && camo[i]) || (f.exc_regen && regrow[i]) || (bits & f.exc_bits);
+                if (any) continue;
+            }
+        }
+        rows.push_back(i);
+        d2s.push_back(d2);
+    }
+    if (mode == M_ROWS) {
+        PyObject* out = new_arr(K_I64, (npy_intp)rows.size());
+        if (out && !rows.empty()) std::memcpy(arr_data<i64>(out), rows.data(), rows.size() * sizeof(i64));
+        return out;
+    }
+    if (rows.empty()) Py_RETURN_NONE;
+    size_t best = 0;
+    if (mode == M_CLOSE) {
+        // m = d2.min(); idx = flatnonzero(d2 == m)[-1]   (a NaN makes numpy raise: no match)
+        for (float v : d2s)
+            if (std::isnan(v)) { PyErr_SetString(PyExc_IndexError, "Close: NaN distance"); return nullptr; }
+        float m = d2s[0];
+        for (float v : d2s) m = std::min(m, v);
+        for (size_t k = 0; k < d2s.size(); k++)
+            if (d2s[k] == m) best = k;
+    } else {
+        std::vector<float> d2e(rows.size());
+        std::vector<i64> rb(rows.size());
+        for (size_t k = 0; k < rows.size(); k++) {
+            i64 i = rows[k];
+            d2e[k] = L[clip_i(route[i], 0, nl - 1)] - dist[i];
+            i64 t = py_index(type_idx[i], nrbe);
+            if (t < 0) { PyErr_SetString(PyExc_IndexError, "type_idx"); return nullptr; }
+            rb[k] = rbe[t];
+        }
+        // "is k better than best" with the lexsort keys of engine.targeting.find_target
+        auto better = [&](size_t k, size_t b) -> bool {
+            if (mode == M_FIRST) {  // (d2e asc, rbe desc, index)
+                if (!eq_nan(d2e[k], d2e[b])) return lt_nan_last(d2e[k], d2e[b]);
+                return rb[k] > rb[b];
+            }
+            if (mode == M_LAST) {  // (-d2e asc, rbe asc, index)
+                float a = -d2e[k], c = -d2e[b];
+                if (!eq_nan(a, c)) return lt_nan_last(a, c);
+                return rb[k] < rb[b];
+            }
+            // M_STRONG: (-rbe asc, d2e asc, index)
+            if (rb[k] != rb[b]) return rb[k] > rb[b];
+            if (!eq_nan(d2e[k], d2e[b])) return lt_nan_last(d2e[k], d2e[b]);
+            return false;
+        };
+        for (size_t k = 1; k < rows.size(); k++)
+            if (better(k, best)) best = k;
+    }
+    return PyLong_FromLongLong(bid[rows[best]]);
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// Projectile collision prefilter (engine.projectiles._collide: collision_candidates + masks + circle/segment)
+// ------------------------------------------------------------------------------------------------------------
+
+inline npy_intp lower_bound_i(const i64* a, npy_intp n, i64 v) { return std::lower_bound(a, a + n, v) - a; }
+inline npy_intp upper_bound_i(const i64* a, npy_intp n, i64 v) { return std::upper_bound(a, a + n, v) - a; }
+
+// collide_rows(bt, grid_rows, grid_keys, radius_tab, px, py, prev_x, prev_y, pr, ug_ok, camo_ok, engine_flags,
+//              cw, ch, cols, rows, x_major) -> int64 rows (hit candidates, scan order)
+PyObject* collide_rows(PyObject*, PyObject* args) {
+    PyObject *bt, *grows, *gkeys, *radius_tab, *eflags;
+    double pxd, pyd, prevxd, prevyd, prd;
+    int ug_ok, camo_ok, x_major;
+    float cw, ch;
+    long long cols, nrows;
+    if (!PyArg_ParseTuple(args, "OOOOdddddppOffLLp", &bt, &grows, &gkeys, &radius_tab, &pxd, &pyd, &prevxd, &prevyd,
+                          &prd, &ug_ok, &camo_ok, &eflags, &cw, &ch, &cols, &nrows, &x_major))
+        return nullptr;
+    if (!arr_ok(grows, K_I64, 0, "grid rows") || !arr_ok(gkeys, K_I64, arr_len(grows), "grid keys") ||
+        !arr_ok(radius_tab, K_F32, 0, "radius"))
+        return nullptr;
+    npy_intp ng = arr_len(grows);
+    const i64* gr = arr_data<i64>(grows);
+    const i64* gk = arr_data<i64>(gkeys);
+    std::vector<i64> cand;
+    if (ng == 0) return new_arr(K_I64, 0);
+    // collision_candidates(radius=...)
+    {
+        float r = (float)prd, fx = (float)pxd, fy = (float)pyd;
+        float a0 = fx - r, a1 = fx + r, b0 = fy - r, b1 = fy + r;
+        float qa0 = a0 / cw, qa1 = a1 / cw, qb0 = b0 / ch, qb1 = b1 / ch;
+        i64 x0 = std::min(std::max((i64)std::floor((double)qa0) - 1, (i64)0), cols - 1);
+        i64 x1 = std::min(std::max((i64)std::floor((double)qa1) + 1, (i64)0), cols - 1);
+        i64 y0 = std::min(std::max((i64)std::floor((double)qb0) - 1, (i64)0), nrows - 1);
+        i64 y1 = std::min(std::max((i64)std::floor((double)qb1) + 1, (i64)0), nrows - 1);
+        if (x_major) {
+            for (i64 cx = x0; cx <= x1; cx++) {
+                npy_intp lo = lower_bound_i(gk, ng, cx * nrows + y0);
+                npy_intp hi = upper_bound_i(gk, ng, cx * nrows + y1);
+                for (npy_intp j = lo; j < hi; j++) cand.push_back(gr[j]);
+            }
+        } else {
+            for (i64 cy = y0; cy <= y1; cy++) {
+                npy_intp lo = lower_bound_i(gk, ng, cy * cols + x0);
+                npy_intp hi = upper_bound_i(gk, ng, cy * cols + x1);
+                for (npy_intp j = lo; j < hi; j++) cand.push_back(gr[j]);
+            }
+        }
+        npy_intp lo = lower_bound_i(gk, ng, cols * nrows);
+        for (npy_intp j = lo; j < ng; j++) cand.push_back(gr[j]);
+    }
+    i64 nmax = 0;
+    for (i64 i : cand) nmax = std::max(nmax, i + 1);
+    i64 *bid, *type_idx;
+    u8 *alive, *popped, *camo, *ug;
+    float *x, *y;
+    if (!column(bt, S_id, K_I64, nmax, &bid) || !column(bt, S_type_idx, K_I64, nmax, &type_idx) ||
+        !column(bt, S_alive, K_BOOL, nmax, &alive) || !column(bt, S_popped, K_BOOL, nmax, &popped) ||
+        !column(bt, S_camo, K_BOOL, nmax, &camo) || !column(bt, S_underground, K_BOOL, nmax, &ug) ||
+        !column(bt, S_x, K_F32, nmax, &x) || !column(bt, S_y, K_F32, nmax, &y))
+        return nullptr;
+    const float* rad = arr_data<float>(radius_tab);
+    i64 nrad = arr_len(radius_tab);
+    IdMap ef;
+    bool have_ef = eflags != Py_None && PyDict_Check(eflags) && PyDict_GET_SIZE(eflags) > 0;
+    if (have_ef && !ef.load_flags(eflags)) return nullptr;
+    std::vector<i64> rows;
+    rows.reserve(cand.size());
+    for (i64 i : cand) {
+        if (!alive[i] || popped[i]) continue;
+        if (!ug_ok && ug[i]) continue;
+        if (!camo_ok && camo[i]) continue;
+        if (have_ef && (ef.get(bid[i]) & (BF_LOCKED | BF_INACTIVE))) continue;
+        rows.push_back(i);
+    }
+    std::vector<i64> out;
+    if (!rows.empty()) {
+        const float fpx = (float)pxd, fpy = (float)pyd, fpr = (float)prd;
+        // _segment_hits operands
+        const float ax = (float)prevxd, ay = (float)prevyd, bx = (float)pxd, by = (float)pyd;
+        const float sdx = bx - ax, sdy = by - ay;
+        const float sxx = sdx * sdx, syy = sdy * sdy;
+        const float ll = sxx + syy;
+        std::vector<u8> hit(rows.size());
+        bool all = true;
+        for (size_t k = 0; k < rows.size(); k++) {
+            i64 i = rows[k];
+            i64 t = py_index(type_idx[i], nrad);
+            if (t < 0) { PyErr_SetString(PyExc_IndexError, "type_idx"); return nullptr; }
+            float rb = rad[t];
+            float ex = x[i] - fpx, ey = y[i] - fpy;
+            float rr = rb + fpr;
+            float exx = ex * ex, eyy = ey * ey;
+            float d2 = exx + eyy;
+            float rr2 = rr * rr;
+            hit[k] = d2 <= rr2;
+            all = all && hit[k];
+        }
+        if (!all) {
+            for (size_t k = 0; k < rows.size(); k++) {
+                i64 i = rows[k];
+                float rb = rad[py_index(type_idx[i], nrad)];
+                float px = x[i], py = y[i];
+                float r2 = rb * rb;
+                bool h;
+                if (ll == 0.0f) {
+                    float ex = px - ax, ey = py - ay;
+                    float exx = ex * ex, eyy = ey * ey;
+                    h = (exx + eyy) <= r2;
+                } else {
+                    float u = px - ax, v = py - ay;
+                    float ud = u * sdx, vd = v * sdy;
+                    float num = ud + vd;
+                    float t = np_clip01(num / ll);
+                    float tdx = t * sdx, tdy = t * sdy;
+                    float cx = ax + tdx, cy = ay + tdy;
+                    float ex = px - cx, ey = py - cy;
+                    float exx = ex * ex, eyy = ey * ey;
+                    h = (exx + eyy) <= r2;
+                }
+                hit[k] = hit[k] || h;
+            }
+        }
+        for (size_t k = 0; k < rows.size(); k++)
+            if (hit[k]) out.push_back(rows[k]);
+    }
+    PyObject* arr = new_arr(K_I64, (npy_intp)out.size());
+    if (arr && !out.empty()) std::memcpy(arr_data<i64>(arr), out.data(), out.size() * sizeof(i64));
+    return arr;
+}
+
+PyMethodDef METHODS[] = {
+    {"make_routes", make_routes, METH_VARARGS, "Pack runtime routes into a capsule."},
+    {"bloons_leak", bloons_leak, METH_VARARGS, "BLOONS phase leak mask."},
+    {"bloons_move", bloons_move, METH_VARARGS, "BLOONS phase: speed, move, positions, regrow timers."},
+    {"build_grid", build_grid, METH_VARARGS, "Spatial grid (rows, keys) in scan order."},
+    {"target_scan", target_scan, METH_VARARGS, "rows_in_range + filter + find_target."},
+    {"collide_rows", collide_rows, METH_VARARGS, "Projectile collision candidates that touch the projectile."},
+    {nullptr, nullptr, 0, nullptr}};
+
+PyModuleDef MODULE = {PyModuleDef_HEAD_INIT, "_ccore", "bloonsim C++ hot loops", -1, METHODS};
+
+}  // namespace
+
+PyMODINIT_FUNC PyInit__ccore(void) {
+    import_array();
+    if (!intern_all()) return nullptr;
+    PyObject* m = PyModule_Create(&MODULE);
+    if (!m) return nullptr;
+    PyModule_AddIntConstant(m, "ABI", 1);
+    return m;
+}

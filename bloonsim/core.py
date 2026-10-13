@@ -1,0 +1,64 @@
+"""Engine core selection: the Python reference or the C++ hot loops (``bloonsim._ccore``).
+
+The Python implementation in ``bloonsim.engine`` is the reference. Some hot loops have a bit-identical C++ port
+(``bloonsim/cpp/ccore.cpp``, built by ``tools/build_core.py``). Which one runs is chosen per match:
+
+1. ``MatchConfig.core``: ``"py"`` or ``"cpp"`` (``None`` = the process default);
+2. else the environment variable ``BLOONSIM_CORE`` (``py`` | ``cpp``);
+3. else ``cpp`` when the extension is built, ``py`` otherwise.
+
+``cpp`` silently means ``py`` when the extension is not built (``available()`` tells which). The choice never changes
+results: tests/fast checks both cores against each other, digest for digest. The core is not part of the state
+digest (``MatchConfig.core`` is excluded from ``snapshot.state_digest``).
+"""
+
+from __future__ import annotations
+
+import os
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from bloonsim.engine.phases import StepContext
+
+try:  # pragma: no cover - depends on the local build
+    from bloonsim import _ccore as lib  # type: ignore[attr-defined]
+except ImportError:  # not built
+    lib = None  # type: ignore[assignment]
+
+CORES = ("py", "cpp")
+_SCRATCH_KEY = "core.cpp"
+
+
+def available() -> bool:
+    """True when the C++ extension is built and importable."""
+    return lib is not None
+
+
+def default_core() -> str:
+    env = os.environ.get("BLOONSIM_CORE", "").strip().lower()
+    if env in CORES:
+        return env
+    return "cpp" if lib is not None else "py"
+
+
+def resolve(core: str | None) -> str:
+    """The core that actually runs for a configured value (``None`` = default)."""
+    c = default_core() if core is None else core
+    if c not in CORES:
+        raise ValueError(f"unknown core {core!r} (expected one of {CORES})")
+    return "cpp" if c == "cpp" and lib is not None else "py"
+
+
+def use_cpp(ctx: "StepContext") -> bool:
+    """Whether the C++ loops run for this tick's match (memoized in ``ctx.scratch``)."""
+    v = ctx.scratch.get(_SCRATCH_KEY)
+    if v is None:
+        v = resolve(getattr(ctx.ms.config, "core", None)) == "cpp"
+        ctx.scratch[_SCRATCH_KEY] = v
+    return v
+
+
+def lib_or_raise() -> Any:
+    if lib is None:
+        raise RuntimeError("bloonsim._ccore is not built (run tools/build_core.py)")
+    return lib

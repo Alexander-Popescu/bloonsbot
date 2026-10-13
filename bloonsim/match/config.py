@@ -76,3 +76,6 @@ class MatchConfig:
     max_ticks: int | None = None
     #: data fingerprint the config was created for (checked by replays); "" = any
     data_fingerprint: str = ""
+    #: [perf] engine core: "py" (reference) | "cpp" (C++ hot loops) | None = BLOONSIM_CORE / cpp when built
+    #: (``bloonsim.core``). It never changes results, so it is excluded from equality and from the state digest.
+    core: str | None = field(default=None, compare=False, metadata={"digest": False})
