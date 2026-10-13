@@ -275,7 +275,10 @@ def test_live_kinds_registered():
 
 FORBIDDEN_MODULES = {"random", "time", "uuid", "datetime", "secrets"}
 WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/app.py", "ui/__main__.py", "ui/human.py", "ui/render.py", "ui/hud.py",
-                      "ui/assets.py", "__main__.py"}
+                      "ui/assets.py", "__main__.py",
+                      # analysis only reports query latency; results never depend on the clock
+                      "analysis/_core.py", "analysis/coverage.py", "analysis/weakness.py", "analysis/eco.py",
+                      "analysis/selective_pop.py"}
 
 
 def _py_files():
