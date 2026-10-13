@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
 
+from bloonsim import core as _core
 from bloonsim.constants import LINK_FLAG_TELEPORT
 from bloonsim.data.maps import RouteDef
 
@@ -116,8 +117,19 @@ class RuntimeRoute:
         return cls(xs=xs, ys=ys, cum=cum, length=length, underground=tuple(ug), start_node=start)
 
     def position_at(self, distance: float) -> tuple[float, float]:
+        if _core.PURE_FAST:  # [perf] ccore.cpp route_point: the same float32 interpolation for one distance
+            x, y, _ug = _core.lib.route_point(_pack(self), 0, distance)
+            return x, y
         x, y = self.positions_at(np.array([distance], dtype=np.float32))
         return float(x[0]), float(y[0])
+
+    def point_at(self, distance: float) -> tuple[float, float, bool]:
+        """[perf] ``(*position_at(d), underground_mask([d])[0])`` in one call."""
+        if _core.PURE_FAST:
+            return _core.lib.route_point(_pack(self), 0, distance)
+        d = np.array([distance], dtype=np.float32)
+        x, y = self.positions_at(d)
+        return float(x[0]), float(y[0]), bool(self.underground_mask(d)[0])
 
     def positions_at(self, distances: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Vectorized ``CPath::Move`` (linear interpolation between the bracketing waypoints, float32)."""
@@ -162,6 +174,22 @@ class RuntimeRoute:
         for lo, hi in self.underground:
             out |= (d >= np.float32(lo)) & (d < np.float32(hi))
         return out
+
+
+_PACK_CACHE: dict[int, tuple[RuntimeRoute, object]] = {}
+
+
+def _pack(route: RuntimeRoute) -> object:
+    """[perf] The C++ copy of one route (memoized; routes are immutable process-level memos)."""
+    hit = _PACK_CACHE.get(id(route))
+    if hit is not None and hit[0] is route:
+        return hit[1]
+    pack = _core.lib.make_routes([0], [np.ascontiguousarray(route.xs, dtype=np.float32)],
+                                 [np.ascontiguousarray(route.ys, dtype=np.float32)],
+                                 [np.ascontiguousarray(route.cum, dtype=np.float32)],
+                                 [[(float(lo), float(hi)) for lo, hi in route.underground]])
+    _PACK_CACHE[id(route)] = (route, pack)
+    return pack
 
 
 #: process-level memo: (fingerprint, id(gd), map, side, bit, span) -> routes

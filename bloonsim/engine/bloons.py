@@ -444,8 +444,8 @@ def add_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: 
         if m.persists > 0:
             m.persists -= 1
     r = routes[node]
-    x, y = r.position_at(0.0)
-    ug = bool(t.can_go_underground[ti]) and bool(r.underground_mask(np.zeros(1, dtype=np.float32))[0])
+    x, y, ug_here = r.point_at(0.0)  # position_at + underground_mask at 0
+    ug = bool(t.can_go_underground[ti]) and ug_here
     b = side.bloons
     b.append(id=bid, alive=True, popped=False, type_idx=ti, spawned_type_idx=ti, health=health, max_health=health,
              route=node, distance=0.0, x=x, y=y, camo=camo, regrow=regrow, regrow_timer=0.0, sent=sent,
@@ -815,8 +815,8 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
         child_ids.append(cid)
         camo = bool(b.camo[row]) and not bool(t.camo_immune[c])
         rg = bool(b.regrow[row]) and not bool(t.regen_immune[c])
-        x, y = r.position_at(cd)
-        ug = bool(t.can_go_underground[c]) and bool(r.underground_mask(np.array([cd], dtype=np.float32))[0])
+        x, y, ug_here = r.point_at(cd)  # position_at + underground_mask at cd
+        ug = bool(t.can_go_underground[c]) and ug_here
         rows_out.append(dict(
             id=cid, alive=True, popped=hp_now <= 0, type_idx=c,
             spawned_type_idx=int(b.spawned_type_idx[row]) if rg else c,

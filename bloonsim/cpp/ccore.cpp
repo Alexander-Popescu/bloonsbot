@@ -263,6 +263,22 @@ inline bool in_underground(const Route& r, float d) {
     return out;
 }
 
+// route_point(pack, node, d) -> (x, y, underground): RuntimeRoute.position_at + underground_mask for one distance
+PyObject* route_point(PyObject*, PyObject* args) {
+    PyObject* cap;
+    long long node;
+    float d;
+    if (!PyArg_ParseTuple(args, "OLf", &cap, &node, &d)) return nullptr;
+    auto* rp = reinterpret_cast<RoutePack*>(PyCapsule_GetPointer(cap, "bloonsim.RoutePack"));
+    if (!rp) return nullptr;
+    i64 ri = (node >= 0 && node < (i64)rp->node_to_route.size()) ? rp->node_to_route[node] : -1;
+    if (ri < 0) { PyErr_Format(PyExc_KeyError, "route %lld", node); return nullptr; }
+    const Route& r = rp->routes[ri];
+    float x, y;
+    position_at(r, d, &x, &y);
+    return Py_BuildValue("(ddO)", (double)x, (double)y, in_underground(r, d) ? Py_True : Py_False);
+}
+
 // ------------------------------------------------------------------------------------------------------------
 // BLOONS phase (engine.bloons.process_bloons, vectorized part)
 // ------------------------------------------------------------------------------------------------------------
@@ -809,6 +825,7 @@ PyMethodDef METHODS[] = {
     {"f32", f32, METH_O, "Round to float32 (struct.pack('<f') semantics)."},
     {"row_of", (PyCFunction)(void (*)(void))row_of, METH_FASTCALL, "Row of a bloon id in ascending ids[:n]."},
     {"make_routes", make_routes, METH_VARARGS, "Pack runtime routes into a capsule."},
+    {"route_point", route_point, METH_VARARGS, "Position and underground flag at a distance on a packed route."},
     {"bloons_leak", bloons_leak, METH_VARARGS, "BLOONS phase leak mask."},
     {"bloons_move", bloons_move, METH_VARARGS, "BLOONS phase: speed, move, positions, regrow timers."},
     {"build_grid", build_grid, METH_VARARGS, "Spatial grid (rows, keys) in scan order."},
@@ -826,6 +843,6 @@ PyMODINIT_FUNC PyInit__ccore(void) {
     PyObject* m = PyModule_Create(&MODULE);
     if (!m) return nullptr;
     // bump with every signature change; bloonsim/core.py ignores a stale build (falls back to Python)
-    PyModule_AddIntConstant(m, "ABI", 2);
+    PyModule_AddIntConstant(m, "ABI", 3);
     return m;
 }

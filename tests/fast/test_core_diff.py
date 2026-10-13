@@ -98,6 +98,40 @@ def test_c_row_of(cpp):
             assert cpp.row_of(ids, n, bid) == want
 
 
+def test_c_route_point_matches_numpy(gd, cpp):
+    """RuntimeRoute.point_at (C) against positions_at/underground_mask (numpy) on every route of every map side."""
+    from bloonsim.engine.paths import _pack, side_routes
+    from bloonsim.unknowns import UnknownsConfig
+
+    rnd = random.Random(11)
+    bit = UnknownsConfig().link_flag_underground_bit
+    maps = sorted({row[0] for row in gd.map_list})
+    checked = ug_seen = 0
+    for name in maps:
+        for side in ("left", "right"):
+            try:
+                routes = side_routes(gd, name, side, bit)
+            except Exception:  # noqa: BLE001 - maps the data layer cannot route are not this test's business
+                continue
+            for r in routes.values():
+                L = float(r.length)
+                ds = [0.0, -0.0, -5.0, L, L + 3.0, float(np.nextafter(np.float32(L), np.float32(0)))]
+                ds += [float(c) for c in r.cum[: min(len(r.cum), 40)]]
+                ds += [float(np.float32(rnd.uniform(-10, L + 10))) for _ in range(60)]
+                for lo, hi in r.underground:
+                    ds += [lo, hi, float(np.nextafter(np.float32(hi), np.float32(0))), (lo + hi) / 2]
+                arr = np.array(ds, dtype=np.float32)
+                xs, ys = r.positions_at(arr)
+                ug = r.underground_mask(arr)
+                for k, d in enumerate(ds):
+                    x, y, u = cpp.route_point(_pack(r), 0, d)
+                    assert (np.float32(x), np.float32(y), u) == (xs[k], ys[k], bool(ug[k])), (name, side, d)
+                    assert r.point_at(d) == (float(xs[k]), float(ys[k]), bool(ug[k]))
+                    checked += 1
+                    ug_seen += bool(ug[k])
+    assert checked > 1000
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # whole matches: scripted players, digests every 60 ticks
 # ---------------------------------------------------------------------------------------------------------------

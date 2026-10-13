@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from bloonsim.engine.phases import StepContext
 
 #: ABI of bloonsim/cpp/ccore.cpp this Python code calls; a stale build is ignored (rebuild: tools/build_core.py)
-ABI = 2
+ABI = 3
 
 try:  # pragma: no cover - depends on the local build
     from bloonsim import _ccore as lib  # type: ignore[attr-defined]
