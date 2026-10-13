@@ -7,6 +7,11 @@ replayDumps/
 scratch/
 wt/
 
+# C++ core build artifacts (tools/build_core.py)
+bloonsim/_ccore*.so
+bloonsim/_ccore*.so.tmp
+bloonsim/_ccore*.pyd
+
 # Python
 __pycache__/
 *.pyc

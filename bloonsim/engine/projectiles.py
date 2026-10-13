@@ -62,6 +62,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from bloonsim import constants as C
+from bloonsim import core as _core
 from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
@@ -508,11 +509,23 @@ def _collide(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projectil
     ``d^2 <= (rP + rB)^2`` else the swept segment with ``rB``; Once: skip if already hit (ring + ancestors). Then
     ``OnCollision`` runs and, for Once and a non-MOAB bloon, the hit id goes into the bloon's ring **whether or not
     OnCollision accepted the hit** (a landed-only spike in flight still marks the bloons it overlaps)."""
-    from bloonsim.engine.targeting import bloon_has_status, bloon_static, collision_candidates, filter_accepts
+    from bloonsim.engine.targeting import bloon_static, collision_candidates, get_grid
 
     pr = p.private
     coll = pr["collision"]
     if coll == NONE or not p.alive or p.pierce_left == 0:
+        return
+    if _core.use_cpp(ctx):
+        # [perf] ccore.cpp collide_rows: candidates + masks + circle/segment test below, bit for bit
+        g = get_grid(side, gd, ctx)
+        if g.rows.size == 0:
+            return
+        cw, ch = C.GRID_CELL_PX
+        rows = _core.lib.collide_rows(side.bloons, g.rows, g.keys, bloon_static(gd).radius, float(p.x), float(p.y),
+                                      float(p.prev_x), float(p.prev_y), float(pr["radius"]),
+                                      bool(pr["underground_ok"]), bool(p.can_hit_camo), side.bloons.engine_flags,
+                                      cw, ch, C.GRID_COLS, C.GRID_ROWS, g.x_major)
+        _collide_loop(side, gd, ctx, p, task, rows)
         return
     rows = collision_candidates(side, gd, ctx, p.x, p.y, float(pr["radius"]))
     if rows.size == 0:
@@ -538,7 +551,18 @@ def _collide(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projectil
     hit = ex * ex + ey * ey <= rr * rr
     if not hit.all():
         hit |= _segment_hits(bx, by, p.prev_x, p.prev_y, p.x, p.y, rb)
-    rows = rows[hit]
+    _collide_loop(side, gd, ctx, p, task, rows[hit])
+
+
+def _collide_loop(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState, task: "TaskSpec",
+                  rows: np.ndarray) -> None:
+    """The per-bloon part of :func:`_collide` over the touching candidates, in scan order."""
+    from bloonsim.engine.targeting import bloon_has_status, bloon_static, filter_accepts
+
+    pr = p.private
+    coll = pr["collision"]
+    b = side.bloons
+    st = bloon_static(gd)
     for row in rows:
         row = int(row)
         if not p.alive or p.pierce_left == 0:

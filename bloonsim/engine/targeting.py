@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any, Mapping
 import numpy as np
 
 from bloonsim import constants as C
+from bloonsim import core as _core
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -165,6 +166,13 @@ def build_grid(side: "SideState", gd: "GameData", ctx: "StepContext") -> Any:
         ctx.scratch[("grid", side.index)] = g
         return g
     st = bloon_static(gd)
+    if _core.use_cpp(ctx):  # [perf] C++ port (ccore.cpp build_grid), same arrays bit for bit
+        cw, ch = C.GRID_CELL_PX
+        g_rows, g_keys = _core.lib.build_grid(b, n, st.radius, st.rbe, route_lengths(side, gd, ctx), cw, ch,
+                                              C.GRID_COLS, C.GRID_ROWS, x_major)
+        g = Grid(n, g_rows, g_keys, x_major)
+        ctx.scratch[("grid", side.index)] = g
+        return g
     rows = np.arange(n, dtype=np.int64)
     tidx = b.type_idx[:n]
     cx, cy = _cells(b.x[:n], b.y[:n])
@@ -207,6 +215,11 @@ def rows_in_range(side: "SideState", gd: "GameData", ctx: "StepContext", x: floa
     rows = g.rows
     if rows.size == 0:
         return rows
+    if _core.use_cpp(ctx):  # [perf] ccore.cpp target_scan (mode "rows"), same rows in the same order
+        st = bloon_static(gd)
+        return _core.lib.target_scan(side.bloons, rows, st.hit_addon, st.rbe, route_lengths(side, gd, ctx),
+                                     float(x), float(y), float(r), bool(camo_ok), bool(underground_ok),
+                                     side.bloons.engine_flags, None, None, _SCAN_ROWS)
     rows = rows[_eligible(side, rows, camo_ok, underground_ok)]
     if rows.size == 0 or math.isinf(r):
         return rows
@@ -368,11 +381,94 @@ def find_target(side: "SideState", gd: "GameData", ctx: "StepContext", rows: np.
     return None
 
 
+def select_target(side: "SideState", gd: "GameData", ctx: "StepContext", x: float, y: float, r: float, *,
+                  camo_ok: bool, underground_ok: bool, targeting_filter: Mapping[str, Any] | None, mode: str,
+                  origin: tuple[float, float], facing: float = 0.0, arc: float = 0.0) -> int | None:
+    """``rows_in_range`` + ``apply_filter`` + ``find_target`` in one call (a weapon's FindTarget).
+
+    [perf] With the C++ core the whole scan runs in ``ccore.cpp target_scan`` for the modes First/Last/Close/
+    AnyInRange/Strong/Any/Manual*, filters included; Arc and unknown modes scan in C++ and pick in Python."""
+    if _core.use_cpp(ctx):
+        if mode in NO_TARGET_MODES:
+            return None
+        g = get_grid(side, gd, ctx)
+        if g.rows.size == 0:
+            return None
+        code = _MODE_CODES.get(mode)
+        cf = compile_filter(gd, targeting_filter)
+        if code is not None and cf is not _UNSUPPORTED and origin[0] == x and origin[1] == y:
+            st = bloon_static(gd)
+            b = side.bloons
+            return _core.lib.target_scan(b, g.rows, st.hit_addon, st.rbe, route_lengths(side, gd, ctx), float(x),
+                                         float(y), float(r), bool(camo_ok), bool(underground_ok), b.engine_flags,
+                                         b.statuses, cf, code)
+    rows = rows_in_range(side, gd, ctx, x, y, r, camo_ok=camo_ok, underground_ok=underground_ok)
+    rows = apply_filter(side, gd, rows, targeting_filter)
+    return find_target(side, gd, ctx, rows, mode, origin, facing, arc)
+
+
+_ROW_OF = _core.lib.row_of if _core.PURE_FAST else None
+
+#: ccore.cpp target_scan modes
+_MODE_CODES: dict[str, int] = {"First": 0, "Last": 1, "Close": 2, "AnyInRange": 2, "Strong": 3,
+                               **{m: 0 for m in GLOBAL_MODES}}
+_SCAN_ROWS = 4
+_UNSUPPORTED = object()
+_FILTERS: dict[int, tuple[Any, Any, Any]] = {}
+
+
+def compile_filter(gd: "GameData", targeting_filter: Mapping[str, Any] | None) -> Any:
+    """[perf] ``TargetingFilter`` as ccore.cpp ``target_scan`` takes it: ``None`` (no filter) or
+    ``(inc_types, inc_status, exc_types, exc_status)`` with ``*_types`` a bool mask per type_idx (``None`` = key
+    absent) and ``*_status`` ``(camo, regen, status bits)`` (the semantics of :func:`filter_accepts` /
+    :func:`bloon_has_status`). Returns ``_UNSUPPORTED`` for shapes the C++ side does not model."""
+    if not targeting_filter:
+        return None
+    key = id(targeting_filter)
+    hit = _FILTERS.get(key)
+    if hit is not None and hit[0] is targeting_filter and hit[1] is gd:
+        return hit[2]
+    out: Any
+    try:
+        inc = targeting_filter.get("Include") or {}
+        exc = targeting_filter.get("Exclude") or {}
+        st = bloon_static(gd)
+
+        def types(d: Any) -> Any:
+            if "BloonType" not in d:
+                return None
+            v = d["BloonType"]
+            if not isinstance(v, (list, tuple)):
+                raise TypeError
+            return np.array([n in v for n in st.names], dtype=np.bool_)
+
+        def stats(d: Any) -> Any:
+            if "StatusEffect" not in d:
+                return None
+            v = d["StatusEffect"]
+            if not isinstance(v, (list, tuple)) or not all(isinstance(s, str) for s in v):
+                raise TypeError
+            bits = 0
+            for s in v:
+                bits |= C.STATUS_FLAGS.get(s, 0)
+            return ("Camo" in v, "Regen" in v, bits)
+
+        if not isinstance(inc, Mapping) or not isinstance(exc, Mapping):
+            raise TypeError
+        out = (types(inc), stats(inc), types(exc), stats(exc))
+    except (TypeError, AttributeError):
+        out = _UNSUPPORTED
+    _FILTERS[key] = (targeting_filter, gd, out)
+    return out
+
+
 def row_of(side: "SideState", bloon_id: int | None) -> int | None:
     """Row of a live bloon id (ids are ascending in vector order), or None."""
     if bloon_id is None:
         return None
     b = side.bloons
+    if _ROW_OF is not None and type(bloon_id) is int:  # [perf] same search in C (bloonsim.core.PURE_FAST)
+        return _ROW_OF(b.id, b.n, bloon_id)
     n = int(b.n)
     if n == 0:
         return None
