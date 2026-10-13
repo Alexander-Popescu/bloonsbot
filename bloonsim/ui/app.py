@@ -96,6 +96,11 @@ class MatchDriver:
 
         return ReplayLog.from_match(self.match)
 
+    def price(self, base: float, x: float | None = None, y: float | None = None, **kw: Any) -> float:
+        """The human's price for a listed price at a position, exactly as the match charges it (``Hud.pricer``;
+        ``type_name=`` for a placement, ``tower_id=`` for an upgrade)."""
+        return self.match.price(self.human_index, base, x, y, **kw)
+
 
 def save_replay(driver: Any, path: Path) -> Path | None:
     log = getattr(driver, "replay_log", None)
@@ -169,6 +174,7 @@ def run_ui(config: "MatchConfig", opponent: "Player", gd: "GameData", options: U
     pygame.display.set_caption(f"bloonsim - {catalog.map_display_name(map_name)}"
                                + (" (DEV PREVIEW)" if getattr(driver, "dev_preview", False) else ""))
     hud = Hud(assets, catalog, layout)
+    hud.pricer = getattr(driver, "price", None)  # charged prices (village discount etc.); dev preview: list prices
     renderer = Renderer(canvas, assets, layout.transform(), catalog=catalog, map_name=map_name, layout=layout)
     ui = UiState(speed=options.speed, debug=options.debug_overlay)
     pacer = RealtimePacer(dt=DT, speed=options.speed)

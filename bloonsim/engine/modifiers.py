@@ -107,6 +107,9 @@ def _is_flag_pair(pair: tuple[Any, Any]) -> bool:
     return isinstance(a, bool) or isinstance(b, bool)
 
 
+is_flag_pair = _is_flag_pair  # public name (match.tower_price)
+
+
 def apply_stack(mods: Iterable[ModifierInstance], stat: str, base: float) -> float:
     """Evaluate ``stat`` through ``mods`` (already in level, insertion order): ``x = x*a + b`` per modifier, float32
     after every operation; integer stats are truncated after each step (ES §5.4, §5.6, §6.2)."""
@@ -477,7 +480,8 @@ def recombine_if_dirty(side: "SideState", gd: "GameData", ctx: "StepContext", to
 def price_multiplier(ms: "MatchState", gd: "GameData", player: int, x: float, y: float, *,
                      tower_id: int | None = None, type_name: str | None = None) -> float:
     """Cost modifier at a position (village discount, Price Gouge). Wave-1 default: 1.0 when no tower has
-    modifiers or auras.
+    modifiers or auras. [merge] Purchases no longer use this: ``match.tower_price`` follows the binary (the buying
+    tower's own stack, ``x*a + b`` in float32, then rounding to a multiple of 5).
 
     ``tower_id``: price an upgrade of that tower (its own auras excluded, its non-aura Cost modifiers included).
     Returns the product of the ``a`` factors; every Cost pair in 6.24 data has ``b == 0``."""

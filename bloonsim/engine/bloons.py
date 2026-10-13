@@ -437,7 +437,8 @@ def add_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: 
             statuses[bit] = StatusInstance(
                 bit=bit, remaining=f32(m.remaining), layers_left=-1 if m.affects_children else 1,
                 speed_scale=f32(m.speed_multiplier), source_player=m.owner_player,
-                params={"source": m.source, "modifier_id": m.id})
+                params={"source": m.source, "modifier_id": m.id},
+                duration=f32(m.remaining))  # [CHECK] GetCopy restores this on children (was 0: their boost died)
         if m.health_multiplier != 1.0:
             health = f32(health * f32(m.health_multiplier))
         if m.persists > 0:
@@ -551,6 +552,7 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
         factor = np.ones(n0, dtype=np.float32)
         stop = np.zeros(n0, dtype=np.bool_)
         rate = np.ones(n0, dtype=np.float32)
+        chains: dict[int, Any] = {}  # [CHECK] rows with 2+ speed statuses: float32 chain, not base * product
         if b.statuses or b.engine_flags:
             # [WS4b] bloons with engine flags (Bloonchipper grab / shred / curve) go through the seam too
             for bid in sorted(set(b.statuses) | set(b.engine_flags)):
@@ -561,12 +563,16 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
                     continue
                 st = status_mod.tick_statuses(side, gd, ctx, i)
                 factor[i] = st.speed_factor
+                if len(st.speed_scales) > 1:
+                    chains[i] = st
                 stop[i] = st.stop
                 if b.regrow[i]:
                     rate[i] = status_mod.regrow_rate(side, i)
         # speed (float32): base * statuses, ZOMG floor, late ramp, Euler step
         base = speed_table(gd, rnd)[b.type_idx[:n0]]
         s = (base * factor).astype(np.float32)
+        for i, st in chains.items():  # [CHECK] ES §3.1: s = s * scale per status, float32 each step
+            s[i] = st.scale_speed(float(base[i]))
         if t.zomg_idx >= 0:
             z = b.type_idx[:n0] == t.zomg_idx
             if z.any():

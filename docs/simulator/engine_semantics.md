@@ -243,6 +243,14 @@ This differs from `research/economy_and_rules.md` §6, which says the next round
   2. For each status in **ascending bit order** (a `std::map` at `CBloon+0x318`): `status->Process(dt)`, then `s = status->CalculateBloonSpeed(s)`. The base implementation returns `s`; `CModifySpeedStatusEffect` returns `s × scale` (@0x1001e1c7c). So different slows multiply.
   3. Expired statuses are removed after contributing to this tick.
   4. No movement this tick if a "stop" status is present (Ice), Stun (0x40) is present, or `+0x2fa/+0x2fb` is set.
+     [merge] Re-checked: steps 2–4 are interleaved inside the loop.
+     - The Stun test is on the status **type**: `GetType() == 0x40` sets r14 at 0x1001730b3–0x1001730c0, before the
+       expired flag `+0x58` is tested (0x1001730c4) and the entry erased.
+     - The other stop is the status flag `+0x10` (r15). It is read only for statuses that did **not** expire
+       (0x100173142).
+     - So a Stun stops the bloon on its expiry tick as well (61 stopped ticks for Duration 1), while an expiring
+       Ice/MoveToPath lets it move.
+     - The `[CHECK]` change on main (46b8e47) that treated Stun like Ice is reverted.
   5. **ZOMG floor:** `s = max(s, 0.5 × base)` (0x1001731ad–0x1001731be).
 - Integration: `CBloon::UpdateMotion(dt, s)` @0x1001731f0 does
   `distance(+0x340, float) += max(1, (round − 85)/115 × 6.6) × s × dt`
@@ -966,6 +974,41 @@ state 2 (idle):     if !ManuallyFired and the slot is enabled and the mode is no
 - **Timed modifiers** (`CApplyTowerModifierTask::AddModifier` @0x100398be8): if `ReplacesPriorityLevel` is set or `Stackable` is false, the level is cleared first; otherwise the modifier is added. `Stackable` defaults to **true**.
 - **Duration** counts real time (`+0x22c += dt` in `Process` @0x10039a3c4) and ends at `elapsed ≥ Duration`. It is not paused between rounds (INFERRED from the missing check).
 - **Snapshot.** `CWeapon::Fire` copies the tower's whole modifier stack into each task it creates (0x10036dbe7–0x10036de2c). A buff that starts or ends while a projectile is in flight does not affect that projectile.
+
+### 6.2a Purchase prices (CONFIRMED, merge)
+
+**Buy price.** `CGameRules::CalculateTowerBuyPrice(tower, base, round)` @0x10029cf38, called from
+`tower_placement::buy_tower` @0x10053da78 and `can_place` @0x10053bc71. All arithmetic is float32:
+1. `p = base · PriceModifier` (rules +0x48).
+2. The RoundPriceModifier term (rules +0x68). With `n = max(round, 1) − 1`:
+   - compound flag (+0x88) set: `p += p·RPM`, n times;
+   - otherwise: `p += n·(RPM·p)`.
+   This is 0 in Assault. The round argument (a crypt int at +0x148 of the game object) is not identified, so the
+   sim reports a non-zero RPM.
+3. `p = tower+0x1c8 → CalculateCost(p)`. This is vtable +0x20, i.e. `CModifierStack::CalculateCost` @0x1002b70b0:
+   for every modifier whose Cost flag (+0x30) is set, levels in order, `p = p·a + b`.
+4. Return `(int)(roundf(p/5)·5)` (5.0 @0x100b0e490, `MATHS::roundf` @0x1007daf3a: halves away from zero).
+
+**Upgrade price.** `CGameRules::CalculateUpgradePrice` @0x10029ce36 is the same, except that step 1 is
+`roundf(base · PriceModifier)`. It is called from `CTowerManager::UpgradeTower` @0x10016e82e, which adds the price to
+the total spent (+0x1b4), and from both upgrade-button `CalculateUpgradeCost` functions (@0x1002e7bca, @0x10066b884).
+
+**Whose stack.** The stack is the buying tower's own:
+- **Placement.** The tower being placed sits in `CTowerManager`'s placing list (+0x8). `Process` recombines it when
+  dirty (+0x210, @0x10016decb), so its stack holds the auras that reach its position and **pass their tower
+  TargetingFilter**.
+- **Upgrade.** The tower's current stack: the auras of other sources (its own only with ApplyToUserTower), plus its
+  timed and non-aura Cost modifiers.
+- **Previous model.** The sim used a position-only multiplier with no type filter. It let a village discount its own
+  upgrades and had no rounding: `match.tower_price` now follows the binary.
+
+**Consequence.** Every price is a multiple of 5:
+- 215 next to a 0.9 village costs 195 (193.5 → roundf(38.7) = 39);
+- a 10 stays 10;
+- RoadSpikes (BaseCost 1) costs 0. Whether its base is replaced first by `CTowerPlacementScreen::CalculateTowerBaseCost`
+  @0x10053a000 (rules +0x2d0 when a STowerInfo flag is set) is not traced.
+
+Tests: `tests/ws9/test_ws9_prices.py`.
 
 ### 6.3 Sub-towers and aircraft (partial)
 

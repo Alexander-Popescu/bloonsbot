@@ -259,12 +259,17 @@ def tick_statuses(side: "SideState", gd: "GameData", ctx: "StepContext", row: in
             expired = _process_one(side, gd, ctx, row, st)
         if st.speed_scale != 1.0:
             scales.append(st.speed_scale)
-        if cur == _STUN:
+        if cur == _STUN:  # type 0x40 sets the stop register before the expiry test (@0x1001730b3)
             stun_seen = True
         if expired:  # Remove() first, then erase; it contributed to this tick's speed
             _run_remove(side, gd, ctx, row, st)
             if sts.get(cur) is st:
                 del sts[cur]
+    # [merge] The [CHECK] change (main 46b8e47: "expired statuses are erased before the stop check, for Stun as for
+    # Ice") is REVERTED: CBloon::Process @0x100173012 sets its stop register r14 when the status type == 0x40 (Stun,
+    # 0x1001730b3-0x1001730c0) *before* testing the expired flag +0x58 (0x1001730c4) and erasing it, and skips
+    # UpdateMotion when r14 | bloon+0x2fa (0x10017319d). So a Stun stops the bloon on the tick it expires. Every
+    # other stop comes from the live-status flag +0x10 (r15, 0x100173142), which only non-expired statuses reach.
     stop = stun_seen or any(bit & _STOP_MASK for bit in sts)
     # [WS9] a live status with its "stop path movement" flag (+0x10: MoveToPath / Tornado in flight, an attached Vac)
     # suppresses UpdateMotion; an expired one was erased above, so the arrival tick moves (CBloon::Process).

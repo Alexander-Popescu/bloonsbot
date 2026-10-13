@@ -27,7 +27,9 @@ Sim conventions:
 
 from __future__ import annotations
 
+import math
 from bisect import insort
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 from bloonsim.constants import POWER_INITIAL_ELAPSED_FRACTION, SLOT_ORDER, TARGET_MODE_FLAGS
@@ -348,6 +350,16 @@ class Match:
     def info(self, player: int) -> "MatchInfo":
         return match_info(self.state, self.gd, player)
 
+    def price(self, player: int, base: float, x: float | None = None, y: float | None = None, *,
+              type_name: str | None = None, tower_id: int | None = None) -> float:
+        """What ``player`` pays now for a listed price ``base`` (tower base cost or upgrade tier price) at
+        ``(x, y)``: :func:`tower_price`, as PlaceTower (``type_name``) / UpgradeTower (``tower_id``) charge it (UI
+        display, [CHECK]). Without a position: the price outside every aura (no position-dependent discount)."""
+        if x is None or y is None:
+            x = y = OFF_FIELD_COORD
+        return tower_price(self.state, self.gd, player, base, f32(x), f32(y), type_name=type_name,
+                           tower_id=tower_id)
+
     def digest(self) -> str:
         from bloonsim.match.snapshot import state_digest
 
@@ -434,12 +446,56 @@ def _find_tower(ms: "MatchState", player: int, tower_id: int) -> "tuple[TowerSta
     return t, None
 
 
-def tower_price(ms: "MatchState", gd: "GameData", player: int, base: float, x: float, y: float) -> float:
-    """Purchase price at a position: ``base * PriceModifier * price_multiplier`` (village discount etc., WS4).
-    ``RoundPriceModifier`` is 0 in Assault; a non-zero value is reported (its formula is not modelled)."""
+#: A coordinate far outside both 240x320 fields: no aura reaches it (``Match.price`` without a position).
+OFF_FIELD_COORD = -1.0e6
+
+
+def _roundf(v: float) -> float:
+    """``MATHS::roundf`` @0x1007daf3a (C ``roundf``: halves away from zero) of a float32 value."""
+    return float(math.floor(v + 0.5)) if v >= 0.0 else -float(math.floor(-v + 0.5))
+
+
+def tower_price(ms: "MatchState", gd: "GameData", player: int, base: float, x: float, y: float, *,
+                type_name: str | None = None, tower_id: int | None = None) -> float:
+    """[merge] What a purchase costs, as ``CGameRules::CalculateTowerBuyPrice`` @0x10029cf38 (placement, called from
+    ``tower_placement::buy_tower`` @0x10053da78) and ``CGameRules::CalculateUpgradePrice`` @0x10029ce36 (upgrade,
+    ``CTowerManager::UpgradeTower`` @0x10016e82e and the upgrade buttons) compute it (float32):
+
+    1. ``p = base * PriceModifier`` (rules +0x48); the upgrade price is ``roundf``-ed here, the buy price is not;
+    2. the RoundPriceModifier term (rules +0x68, compound flag +0x88): 0 in Assault, reported when non-zero (the
+       round argument, a counter at +0x148, is not identified);
+    3. ``p = tower.modifierStack.CalculateCost(p)`` (vtable +0x20 on CBaseTower+0x1c8 = ``CModifierStack::
+       CalculateCost`` @0x1002b70b0): ``p = p*a + b`` for every modifier with a Cost pair, levels in order;
+    4. ``int(roundf(p / 5) * 5)``: prices are multiples of 5.
+
+    The stack is the **buying tower's own**. Placement: the tower being placed (``type_name``), recombined at its
+    position by ``CTowerManager::Process`` (@0x10016decb) like any tower, so an aura's TargetingFilter applies and
+    nothing of its own is in it yet. Upgrade (``tower_id``): the tower's current stack, i.e. the auras of *other*
+    sources (its own only with ApplyToUser) plus its timed / non-aura Cost modifiers. Without either (UI preview):
+    the auras at the point with no tower filter."""
     from bloonsim.engine import modifiers
 
-    return float(base) * float(gd.rules.price_modifier) * float(modifiers.price_multiplier(ms, gd, player, x, y))
+    p = f32(f32(float(base)) * f32(float(gd.rules.price_modifier)))
+    side = ms.sides[player]
+    tower = side.towers.get(tower_id) if tower_id is not None else None
+    if tower is not None:
+        p = f32(_roundf(p))
+        pairs = [m.values.get("Cost") for m in tower.modifiers]
+    else:
+        ctx = _PriceCtx(ms.config.unknowns)
+        pairs = [modifiers.combine_auras(side, ctx, x, y, type_name, exclude_source=None).get("Cost")]
+    for pair in pairs:
+        if pair is None or modifiers.is_flag_pair(pair):
+            continue
+        p = f32(f32(p * f32(float(pair[0]))) + f32(float(pair[1])))
+    return float(int(f32(_roundf(f32(p / f32(5.0))) * f32(5.0))))
+
+
+@dataclass(frozen=True)
+class _PriceCtx:
+    """The bit of a StepContext ``modifiers.combine_auras`` reads (``unknowns``) for a price outside a tick."""
+
+    unknowns: Any
 
 
 def allowed_target_modes(ms: "MatchState", gd: "GameData", t: "TowerState") -> tuple[str, ...]:
@@ -496,7 +552,7 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     if gd.rules.round_price_modifier:
         ctx.report_unimplemented("RoundPriceModifier")
     x, y = f32(a.x), f32(a.y)
-    price = tower_price(ms, gd, p, gd.towers[a.tower].base_cost, x, y)
+    price = tower_price(ms, gd, p, gd.towers[a.tower].base_cost, x, y, type_name=a.tower)
     if not price <= ms.players[p].cash:  # cost is checked before the mask (tower_placement::can_place)
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
     side = ms.sides[p]
@@ -529,17 +585,19 @@ def _do_upgrade(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     tiers = [t.upgrade_seq.count(0), t.upgrade_seq.count(1)]
     tier = tiers[a.path] + 1
     tdef = gd.towers[t.type_name]
-    if tier > len(tdef.upgrade_prices[a.path]):
+    # [CHECK] no upgrade levels at all (RoadSpikes, MonkeyFarmer, RoboFarmer list 4 zero-price tiers but no
+    # legal combo): reject instead of letting gd.resolved raise ValueError and abort the tick.
+    if tier > len(tdef.upgrade_prices[a.path]) or not tdef.legal_combos:
         return reject(RejectReason.MAX_TIER)
     cap = r.max_upgrade_path1 if a.path == 0 else r.max_upgrade_path2
     if cap >= 0 and tier > cap:
         return reject(RejectReason.UPGRADE_LOCKED)
     tiers[a.path] = tier
-    if tdef.legal_combos and (tiers[0], tiers[1]) not in tdef.legal_combos:
+    if (tiers[0], tiers[1]) not in tdef.legal_combos:
         return reject(RejectReason.ILLEGAL_CROSSPATH)
     if r.round_price_modifier:
         ctx.report_unimplemented("RoundPriceModifier")
-    price = tower_price(ms, gd, p, tdef.upgrade_prices[a.path][tier - 1], t.x, t.y)
+    price = tower_price(ms, gd, p, tdef.upgrade_prices[a.path][tier - 1], t.x, t.y, tower_id=t.id)
     if not price <= ms.players[p].cash:
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
     towers.apply_upgrade(ms.sides[p], gd, ctx, t, a.path, price)
