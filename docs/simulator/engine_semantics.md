@@ -362,14 +362,28 @@ The mode is the weapon's `SelfTargetMode` if that key exists, else the tower's `
 
 So the move made in the tick a projectile dies is never collision-tested. `FireAt` @0x10041a02e sets `prevPos` to the spawn point, so the first test (next tick) is a zero-length sweep at the spawn point.
 
+### 5.1a Projectile round end (CONFIRMED, WS9)
+
+- Both `CProjectile` constructors set `RemoveOnRoundEnd` (+0x299) to **false**; `ReadTask` reads it with
+  `ReadIfExists<bool>` (@0x1000b6294), so the default is **false** (corrects the WS3 INFERRED "true").
+- `FireAt` @0x10041a0bd subscribes to `CRoundEndedEvent` only when `RemoveOnRoundEnd` or `GrowsOnRoundEnd` is set.
+- `CProjectile::HandleEvent(CRoundEndedEvent)` @0x100419f20:
+  1. GrowsOnRoundEnd: `pierce += AmountToGrow`, then capped at `MaxGrowth` with an **unsigned** compare (a pierce
+     of −1 becomes `MaxGrowth`).
+  2. `pierce > 0` → Terminate if RemoveOnRoundEnd.
+  3. `pierce ≤ 0` (including −1) → Terminate if TerminateOnZeroPersists or RemoveOnRoundEnd.
+- `Terminate` @0x10041acea runs the terminate tasks (unless `OnlyFireTerminateTasksOnZeroPersists` and
+  pierce ≠ 0), so the removal is not silent.
+- Simulator: `projectiles.on_round_ended`, called from `tasks.on_round_end`.
+
 ### 5.2 Movement types (CONFIRMED unless noted)
 
 | Type | Function | Per-tick behaviour |
 |---|---|---|
 | Forward | `CForwardMovement::Process` @0x1003f4f3e | `pos += dir · Speed' · dt`; `travelled += |Δ|`; at `travelled ≥ CutOffDistance'` → `OnCutOffEnd` (CollisionType None fires its payload here), and Terminate if TerminateOnCutOffEnd; then **`Speed *= SpeedDecay` once per tick**; `KeepOnScreen` reflects off the map rect |
 | Target (homing) | `CTargetMovement::Process` @0x10041195c | keeps its target unless it popped or was already hit; else `FindTarget` within the seek range and `SeekAngle` (mode codes 1 = First, 2 = Last, 4 = Close, 8 = Strong; ties → the last qualifying bloon in list order); turns by at most `TurnSpeed·dt` degrees; cutoff as Forward; `TerminateOnNoTarget` |
-| GoToTarget (ricochet) | `CGoToTargetMovement::Process` @0x1003f9b20, `OnCollision` @0x1003f98da | flies to a stored point; on each hit picks the **nearest** valid bloon within `NextTargetRange` (strict `<`, first wins ties) |
-| MotionCurve (boomerang) | `CMotionCurveMovement::Process` @0x1003fcd82 | arc length along cubic Béziers += Speed·dt; each extra loop gives the projectile a **new id**, so it can hit the same bloons again. [VERIFY] Corrected in §5.9: the "length" is not the arc length, positions are the 300-sample cache, and curves never loop (loop count 1) |
+| GoToTarget (ricochet) | `CGoToTargetMovement::Process` @0x1003f9b20, `OnCollision` @0x1003f98da | flies to a stored point; on each hit picks the **nearest** valid bloon within `NextTargetRange` (strict `<`, first wins ties; details in §5.6a) |
+| MotionCurve (boomerang) | `CMotionCurveMovement::Process` @0x1003fcd82 | arc length along cubic Béziers += Speed·dt; each extra loop gives the projectile a **new id**, so it can hit the same bloons again. [VERIFY] Corrected in §5.10: the "length" is not the arc length, positions are the 300-sample cache, and curves never loop (loop count 1) |
 | RotateAroundTower | `CRotateAroundTowerMovement::Process` @0x10040fdb0 | angle += Speed·dt around the tower at radius Offset |
 | ReturnToSender | `CReturnToSenderMovement::Process` @0x100403a9a | see §5.8 (WS4b) |
 | MoveToTouch | — | UNKNOWN (not traced) |
@@ -380,14 +394,55 @@ Spread: `angle += r·Spread/2³¹ − Spread/2`, with `r` from the **user tower'
 
 - **Broad phase.** A 24×16 grid. Cell size = `(int)(screenW/24) × (int)(screenH/16)` (INFERRED 20×20 on a 480×320 logical field). Bloons with `Radius > cell` go to an overflow list checked last. Cells are scanned x-major, each cell in distance-sorted order. The scan stops when the projectile is dead or has no pierce left.
 - **Rejections** (`HandleCollision(CBloon*, CProjectile*, …)` @0x10010c8e4): CollisionType None; bloon popped, `+0x2f8` set or `+0x2f9` clear; underground; **camo without `CanHitCamo`**; `CollidesOnlyWithTarget` and the bloon is not the target; the projectile's ignore-status mask matches.
-- **Test.** `CCollisionFunctions::CircleToCircle` @0x1006ea50e: `d² ≤ (rProj + rBloon)²`, inclusive. If that fails, `CircleToLine` @0x1006ea544: the segment (prevPos → pos) against the bloon circle, using the **bloon radius only**. `rBloon` is the `.bloon` Radius; HitAddon is **not** used for projectiles.
+- **Test.** `CCollisionFunctions::CircleToCircle` @0x1006ea50e: `d² ≤ (rProj + rBloon)²`, inclusive (`rProj` default: §5.3a). If that fails, `CircleToLine` @0x1006ea544: the segment (prevPos → pos) against the bloon circle, using the **bloon radius only**. `rBloon` is the `.bloon` Radius; HitAddon is **not** used for projectiles.
 - **Once (1)** (`CBloon::CheckHit` @0x1001739e2, `CProjectile::HaveHitBloonPreviously` @0x10041ab78):
   - non-MOAB bloons store the projectile id in a 20-entry ring (the oldest entry is overwritten);
   - MOAB-class bloons are recorded in the projectile's own hit list;
   - ancestors are checked too.
 - **Continual (2):** no memory; an overlapping bloon is hit every tick, costing pierce each time (INFERRED from the missing check).
 - Each clone gets a fresh id (`GenerateProjID` @0x1004190ca; `Clone` @0x100419b26 does not copy the hit list). Each MultiFire dart is therefore its own "once" identity.
-- **Edge case (INFERRED from the code):** the sweep scans only the cells around the *current* position, so a very fast projectile can miss a bloon near the start of its segment. [VERIFY] The neighbourhood is CONFIRMED in §5.9.
+- **Edge case (INFERRED from the code):** the sweep scans only the cells around the *current* position, so a very fast projectile can miss a bloon near the start of its segment. [VERIFY] The neighbourhood is CONFIRMED in §5.10 (and below).
+- **WS9 details (CONFIRMED, `HandleCollision(CProjectile*)` @0x10010c594 and per bloon @0x10010c8e4):**
+  - Cell range: `x0 = clamp(floor((x − r)/cw) − 1)`, `x1 = clamp(floor((x + r)/cw) + 1)`, and the same for y, where
+    r is the projectile radius. Scan x outer, y inner, then the overflow list.
+  - Underground bloons are **always** rejected. `CollidesOnlyWithTarget` applies only while the projectile has a
+    target.
+  - `CircleToLine` @0x1006ea544 takes `s = pos` and `d = prevPos − pos` (float32):
+    - `f = s − c`, `a = d·d`, `b = 2(d·f)`, `c = f·f − r²`, `disc = b² − 4ac` (`< 0` → miss);
+    - `t0, t1 = (−b ∓ √disc)/(2a)`;
+    - hit iff `(t1 ≥ 0 or t0·t1 < 0) and t0 ≤ 1 and (t1 ≤ 1 or t0 ≥ 0)`.
+    - A zero sweep gives NaN and never hits.
+  - After `OnCollision` returns, a **Once** projectile's hit id (`CProjectile+0x208`: its own id, or the shared id
+    of a `MarkIDForProjectiles` burst, §5.10) goes into a **non-MOAB** bloon's ring (0x10010ca69–0x10010caba),
+    whatever OnCollision did. This includes an early return for pierce 0 or a projectile that has not landed.
+  - Simulator: `projectiles._collide`, `projectiles.circle_to_line`, `targeting.collision_candidates`.
+
+### 5.3a Projectile radius default (CONFIRMED, WS9)
+
+`CWeaponFactory::ReadTask` @0x1000b0c72 parses `Projectile` (and `Harpoon` 0x10, `RBELimitedProjectile` 0x1f) tasks:
+- The sprite comes first: `GraphicName` → `CTextureManager::GetSpriteInfoPtr("InGame", name)` @0x1000b0e2d (kept at
+  `-0x98`); otherwise `SpriteFile` → `LoadCompound("Assets/JSON/WeaponSprites/", …)` and the sprite-info pointer is 0.
+- `Radius` (0x1000b61d1) is read with `ReadIfExists<float>` into `+0x2ac`. When it is absent **and** the task is
+  being created (the `bool` argument, `-0x2c`, is false; it is true when an existing task is patched), then
+  (0x1000b621e–0x1000b6241): `Radius = spriteInfo ? spriteInfo+0x2c × 0.5 : 5.0` (0.5 @0x100b0daa8, 5.0 @0x100b0e490).
+- `SSpriteInfo+0x2c` is set by `SpriteInformation::GetSpriteInfo` @0x1008e9f90: `|h × scale|` at 0x1008ea216, then
+  replaced at 0x1008eae87 by `|ah × scale|` when the cell has `aw/ah` (the untrimmed frame size). `scale` =
+  `CTextureManager::GetSpriteScale(eTextureSize)` @0x1009201a2, table @0x100b463c0 = {Low 1.0, High 0.5, 0.5, 0.25}
+  (names from `CTexture::TextureSizeToString` @0x1009125c4). So `+0x2c` is the frame height in logical units.
+- **[merge] Re-checked** (the VERIFY pass had stopped at the first store and used the trimmed `h`):
+  - `CTextureManager::CreateSpriteInfoFromElement` @0x10091bdbc reads `x y w h` as floats, and
+    `tw th flipx flipy rotate` and `ax ay aw ah` as ints. `aw/ah` default to `trunc(w)/trunc(h)`
+    (0x10091c08b–0x10091c098).
+  - It passes (x, y, w, h) as the 4 floats, (ax, ay) as xmm5 and (aw, ah) as xmm6 (0x10091c190–0x10091c1d8).
+  - `GetSpriteInfo` keeps `(aw, ah)·scale` unless both are 0 (0x1008ea103–0x1008ea123). Its only exit path stores
+    them at `+0x28/+0x2c` (0x1008eae72–0x1008eae87, single `ret` @0x1008eae9f).
+- **Rule:** a projectile without `Radius` has radius = ½ × (untrimmed `InGame` frame height in logical units) =
+  `ah_High / 4`; without a `GraphicName` frame, 5.0. Examples: `dart_monkey_dart` (ah 40) 10.0, `boomerang` 5.0,
+  `glaive` 13.25, Buccaneer harpoon 3.75, Engineer nail 4.75, `bomb_tower_bomb_01` (ah 51, trimmed h 41) 12.75;
+  Bomb Tower / Mortar scenes (`SpriteFile`) 5.0.
+- A patch that only changes `GraphicName` keeps the radius: merge mode skips the default (`or r13b, [rbp−0x2c]`
+  @0x1000b6200). The simulator takes the `GraphicName` from the weapon file that created the task
+  (`projectiles._default_radius`, table `bloonsim/data/sprite_sizes.py`; `bloonsim/data/sprites.py` only forwards).
 
 ### 5.4 Pierce (CONFIRMED)
 
@@ -400,7 +455,27 @@ Spread: `angle += r·Spread/2³¹ − Spread/2`, with `r` from the **user tower'
 
 Pierce at fire time: `CModifierStack::CalculatePoppingPower` @0x1002b7870 applies `p = trunc(p·a + b)` for each modifier, then `max(p, 1)`.
 
-[VERIFY] Correction to steps 3–4: the decrement and the bounce test sit inside `if (pierce > 0)`, so an **infinite-pierce (−1) projectile never bounces** off Lead/frozen bloons (Maelstrom blades). See §5.9.
+[VERIFY] Correction to steps 3–4: the decrement and the bounce test sit inside `if (pierce > 0)`, so an **infinite-pierce (−1) projectile never bounces** off Lead/frozen bloons (Maelstrom blades). See §5.10.
+
+**WS9 corrections (CONFIRMED, @0x10041a932, `TaskCanDamageBloon` @0x10041ab04, `FireAt` @0x10041a06c):**
+- **Sub-task position.** Each collision sub-task is `FireAt(bloon, projectile GetXY, projectile direction)`, so an
+  AoE is centred on the **projectile** (`aoe_center_on_hit = "projectile"`).
+- **Bounce.** `TaskCanDamageBloon` runs for **every** collision sub-task. A Damage task (type 2) clears the flag when
+  the bloon is Lead (type 0x100) or has the frozen bit (+0x290 & 1), the damage type is not Juggernaut (0x10), and
+  `type & immunity != 0`.
+- **Pierce.** `if pierce > 0: pierce −= 1; if bounced: pierce = 0`. A pierce of −1 skips both, so an infinite
+  projectile never bounces off.
+- **Then:**
+  - pierce ≤ 0 → if TerminateOnZeroPersists, Terminate and return;
+  - otherwise a Once projectile on a MOAB-class bloon gets `AddHit`;
+  - then the movement's `OnCollision` runs: GoToTarget retargets (§5.6a). Target clears **its own** target
+    (`CTargetMovement+0x48`, not the projectile's `+0x2e8`) and, with ActivateCutOffFromSpotter (`+0x76`), resets
+    its distance travelled `+0x6c` to 0 (@0x100411776).
+- **ForcePersists.** Skips `CalculatePoppingPower`, so pierce = NumPersists verbatim with no `max(p, 1)`
+  (@0x10041a06c–0x10041a0b8: the clamp exists only inside `CalculatePoppingPower`).
+- **[merge] Order of the FireAt RNG draws** (@0x10041a14e–0x10041a428): Spread first (+0x2b0, tower RNG +0x330),
+  then the movement's `OnWeaponFired` (vtable +0x28 on +0x178; MotionCurve draws its delay here), then
+  HasRandomOrientation (+0x2bd), a third draw.
 
 ### 5.5 AoE (CONFIRMED)
 
@@ -419,6 +494,147 @@ Pierce at fire time: `CModifierStack::CalculatePoppingPower` @0x1002b7870 applie
   2. Apply the DamageMultiplier status, if any (`d·m + a`, float).
   3. `health −= d` (float).
   4. `health ≤ 0` → set the popped flag (`+0x2fc`).
+
+### 5.6a GoToTarget movement (CONFIRMED, WS9)
+
+- **Constructor** @0x1003f96dc: point = (0, 0). It also builds an empty `CBloonTargetingFilter`, which accepts every
+  bloon (`CTargetingFilter::Filter` @0x1001609ae with no terms).
+- **`OnWeaponFired`** @0x1003f9aca: given a bloon, point = that bloon's position, and `OnCollision` is armed (it
+  stores the bloon manager). The target-point argument is ignored. With no bloon, the projectile flies to (0, 0) and
+  never retargets.
+- **`Process`** @0x1003f9b20:
+  - `d = point − pos`. If `0.001 ≥ d·d`: `OnCutOffEnd` then `Terminate`, whatever `DestroyWhenNoTarget` says.
+  - Otherwise `dir = d/|d|` and `new = pos + (Speed·dir)·dt`, using the raw movement Speed.
+  - If `dir·(point − new) < 0` (overshoot), pos = point; otherwise pos = new.
+  - Neither the heading nor the distance travelled changes.
+- **`OnCollision`** @0x1003f98da:
+  - Candidates: `GetBloonsInRange(pos, NextTargetRange)`. That call is inclusive, adds HitAddon, and skips popped,
+    locked and inactive bloons. There is no camo test.
+  - It skips underground bloons and `CheckHit` bloons, for any collision type.
+  - The nearest bloon by d² wins: best starts at 1e37, the compare is strict `<`, and the first wins ties.
+  - Found → point = that bloon's position. None → Terminate if DestroyWhenNoTarget, and the point is kept.
+  - This runs **before** HandleCollision rings the bloon just hit. A bloon that was hit but not popped therefore
+    retargets itself: the glaive flies to that point and terminates.
+  - Ricochet chains continue only through bloons the hit **popped**: the popped flag is set at once, and the
+    children spawn later.
+
+### 5.6b DamageSpread / First Strike (CONFIRMED, WS9)
+
+**`CDamageSpreadTask::FireAt`** @0x1006eb370:
+- Candidates: `GetBloonsInRange(FireAt position, Range)`, filtered by the weapon's TargetingFilter, plus a camo term
+  unless CanHitCamo.
+- Sorted with `BloonCompare_StrengthThenDistance` (introsort, not stable).
+- `MaxTargets` is read but never used.
+- The pool is the raw unsigned `Amount`. No Damage modifier is applied.
+- After `ApplyDamageWave`, the task terminates.
+
+**`ApplyDamageWave`** @0x1006eb594 repeats passes over the list while the last pass did something and the pool
+is not 0. Each pass handles every bloon in the list:
+- **Live bloon** (not locked, active):
+  - `d = min(health, pool)`;
+  - `ApplyDamage(d, DamageType, canPopAll = false)`;
+  - `pool = trunc(pool − d)`.
+- **Popped bloon** (not Red, has children, not locked, active):
+  - `d = min(first child InitialHealth × GetBloonInitialHealthModifier, pool)`;
+  - `ApplyDamage(d)`;
+  - add `CMultiLayerDamageEffect(Kill = true, RemoveOnPop = true, 0)`;
+  - `pool = trunc(pool − d)`.
+
+The list is fixed, so a bloon popped in pass 1 takes the popped branch in pass 2.
+
+- **INFERRED:** the simulator uses `bloons.initial_health(child, round)` for the health modifier.
+
+### 5.6c ChainTasks (CONFIRMED, WS9)
+
+**`CChainWeaponTask::FireAt`** @0x1003a1632:
+- chainId = `GenerateProjID`.
+- No bloon → Terminate.
+- linger = 0.65.
+- Calls `Path(bloon, null, firePos)` NumPersists times.
+
+**`Path`** @0x1003a124a:
+1. If the bloon is not in the lit list:
+   - every sub-task is cloned and given `FireAt(bloon, bloonPos)`;
+   - a non-MOAB bloon gets chainId in its 20-entry ring;
+   - the bloon is added to the lit list.
+2. `jumps = parent ? parent.jumps : NumJumps`. If `jumps < 0`, return.
+3. Push a node `{timer 0, jumps, bloonPos}` at the back of the list.
+4. A root (no parent) also gets its own line, and `ProduceNoise(firePos, bloonPos)` runs.
+
+**`Process`** @0x1003a17e0:
+- **State 0.** Walk the nodes front to back, including nodes appended during the pass:
+  - `timer = dt + timer`;
+  - `timer > 0.05` → `Attack(node)`, then erase the node;
+  - when the list is empty → state 1.
+- **State 1.** `linger −= dt`; `0 ≥ linger` → Terminate.
+
+**`Attack`** @0x1003a0dcc:
+- No CWeapon → Terminate.
+- Candidates: `GetBloonsInRange(node, CutOffDistance)`, with the weapon filter and the camo term.
+- The **last** candidate that is neither lit nor rung with chainId wins.
+- `ProduceNoise(the line's last point, target)` runs.
+- Then NumJumps times: `node.jumps −= 1; Path(target, node)`.
+- Path fires before it checks `jumps < 0`, so a node with jumps 0 still strikes one more bloon.
+
+**`ProduceNoise`** @0x1003a10a4: when `|end − start|² ≥ 200`, it takes two jittered mid points. Each takes 2 MINSTD
+steps of the user tower's RNG (`% 12 − 6` each).
+
+### 5.6d RandomFire (CONFIRMED, WS9)
+
+**Fields** (`ReadTask` 0x1000b262d–0x1000b287e):
+
+| Field | Offset | Default |
+|---|---|---|
+| OnlyTargetPathLocations | +0x1e0 | |
+| OnlyTargetPlacementLocations | +0x1e1 | |
+| UseRangeModifier | +0x1e2 | |
+| FireFullRange | +0x1e3 | false |
+| PlacementTowerType | +0x1e8 | |
+| TargetIsWeaponTaskOrigin | +0x1f0 | |
+| Range | +0x1f4 | 10 |
+| MinimumRange | +0x1f8 | |
+| WaitTimeRange | +0x1fc/+0x200 | |
+
+**`FireAt`** @0x10041bfe8:
+- One MINSTD step of the owning tower's RNG seeds the task's Lehmer-16807 state (0 → 1).
+- `wait = lerp(WaitMin, WaitMax, u)`, with `u = f32(lehmer) × 4.656613e-10f`.
+- FireFullRange is cleared when OnlyTargetPathLocations is set. This includes every Spike Factory weapon.
+- `0 ≥ wait` → origin = the FireAt position, and `FireSubTasks` runs now.
+
+**`Process`** @0x10041c562:
+- While `wait > 0`: `wait −= dt`. When it reaches ≤ 0, origin = the **user tower's current position**.
+- The next Process runs `FireSubTasks`, one tick later.
+
+**`GenerateRandomPoint(maxR)`** @0x10041beca:
+- `angle = lerp(0, 359, u)` degrees.
+- `base = FireFullRange ? maxR : float(lehmer_next mod (int)maxR)`.
+- `r = |base + MinimumRange|`.
+- Returns `(cos a, sin a) · r`.
+
+**`FireSubTasks`** @0x10041c10a:
+- `maxR = (UseRangeModifier ? Mod.TargetRange(Range) : Range) − 15`.
+- **Path-only:** up to 102 points with `FindNearestPath(origin + off, tolerance 15, skip underground)`.
+  - Nearest point per path. A path wins when `tol > dist`, and tol then shrinks.
+  - Found → off = path point − origin, and the tower's previous-target offset = off.
+  - None found → if the previous offset's x ≠ −1, `off = previous + (rand()%10 − 5, rand()%10 − 5)`.
+- **Placement-only:** up to 31 points with `CanPlaceTower(PlacementTowerType)`.
+- Each sub-task gets `FireAt(bloon, origin + off, 0)` with TargetIsWeaponTaskOrigin, else
+  `FireAt(bloon, origin, off)`. Then Terminate.
+
+**INFERRED:**
+- The previous-target offset starts unset, so the fallback keeps the last random point.
+- Simulator routes in start-node order stand in for the path map order.
+
+### 5.6e RayIntersect (geometry CONFIRMED, radius OPEN, WS9)
+
+- `R = Mod.TargetRange(weapon TargetRange)`.
+- Candidates: `GetBloonsInRange(firePos, R)`, with no camo filter and underground skipped.
+- The segment runs from `firePos` to `firePos + dir·R`.
+- A bloon is hit when `t0·t1 < 0`, `t0 ∈ [0,1]`, or `t1 ∈ [0,1]`. Every bloon hit counts; there is no limit.
+- The circle radius is the compound sprite's bounds height × scale, −20 for MOAB-class, else −3.
+  - The heights are **OPEN**.
+  - Dynamic check: lldb at 0x10042e3b7, print the radius per bloon type.
+  - The simulator uses the file Radius and reports `ray_intersect_model` UNKNOWN.
 
 ### 5.7 Status effects (CONFIRMED)
 
@@ -510,13 +726,94 @@ rate, `+0xa0` timer, `+0xa4` elapsed, `+0xa8` layers, `+0xac` amount, `+0xb0` mu
 - `CCubicBezier` (@0x100705f46, @0x100706266, @0x1007061f0): B(t) = u³P0 + 3u²tP1 + 3ut²P2 + t³P3 (float32); a
   300-entry cache of B(i/300), i = 0..299; GetValue(t) returns entry trunc(299 · clamp(t, 0, 1)) (no interpolation).
 
+**WS9 additions to §5.8 (CONFIRMED):**
+- `BloonStoreCap` default **10**: the `CBloonStore` constructor sets +0x1f8 = 10 (@0x100355791); only
+  `CWeaponFactory::ApplyUpgrade` (@0x1000bbc7f) reads the key; `CBloonStore::Clone` (@0x100356316) copies neither the
+  cap nor the stored bloons.
+- `CReturnToSenderMovement` constructor (@0x100403550): +0x74 = 1.0 (origin radius, only with flag +0x71, which is 0),
+  **+0x78 = 10.0** (target-reached radius: `distance² <= 100` or the dot test).
+- Projectiles default `RemoveOnRoundEnd` = false (both `CProjectile` constructors), so the grab survives round end.
+- Tower rotation +0xbc is written only by `CWeapon::RotateToFaceTarget` @0x10036cee6 (direction to the live target in
+  degrees + 90), called at BeginFiring and on every wind-up tick, from `CWeapon` and `CBloonStore`, while tower+0x261 is
+  set (`CBloonStore::Process` @0x100355e1d writes `CanFire()` there every tick) and the mode is not ManualActive.
+  INFERRED (not modelled): a weapon +0x12c test and a cooldown threshold (@0x100b10814) that also clear +0x261.
+- A sold chipper: the shred keeps its tower pointer, which keeps the tower object alive (@0x1001f33dc; towers are
+  freed when unreferenced, @0x10016d408). `CShredBloon::Remove` then adds the normal `MoveOnCurve` from the sold
+  tower's last position and rotation, with two draws from its RNG.
+- `CMultiLayerDamageEffect(bool kill, float duration, bool removeOnPop)` @0x1006eb8bc: +0x74 = kill, +0x18 = duration,
+  +0x75 = removeOnPop, NumPersists 1000. The shred builds `(false, 0, true)`, so +0x74 is **false** for it. From a
+  StatusEffect task the arguments are `Kill` (+0x21c) and `RemoveOnPop` (+0x2ab, default **true**)
+  (@0x100396655). `CBloonManager::Process` @0x10010bb69 drops MultiLayerDamage from new children whose copy has +0x75.
+  `Apply` @0x1001e92aa expires at once when health >= 0 and duration <= 0.
+
+### 5.9 Path-motion and holding statuses, diminishing returns (CONFIRMED, WS9)
+
+`CApplyStatusEffectTask` (parse 0x1000b2a75–0x1000b3125, ctor @0x1003957c4): `PercentageChance` +0x214 default **1.0**;
+`Kill` +0x21c; `RemoveOnPop` +0x2ab default true; `DiminishingReturnsDur/Mult/Max` +0x29c/+0x2a0/+0x2a4 (defaults
+0 / 1.0 / 0). `Apply(bloon)` @0x100395b16: TargetingFilter, then `dur = Mod.StatusDuration`, `scale =
+Mod.StatusSpeedScale`, a switch on the type that builds the effect, the diminishing-returns block, `SetUserTower`,
+`AddStatusEffect(effect, force, AllowTimeRemainingOverride)`. Types with no branch (Misdirection 0x20000000,
+0x40000000, unknown names) create nothing and draw no RNG.
+
+`CBloon::AddStatusEffect` @0x100172b26: immune and not forced → dropped. Type already present → with override (and not
+immune-unforced) the existing effect gets `+0x18 = new+0x14` and `+0x58 = 0`; the new one is always deleted and
+`Apply` does not run again. Otherwise insert, `Apply()`, OR the type into +0x290.
+
+**PercentageChance** is read only in the MoveToPath (0x10) and TempestTornado (0x20) branches (0x100395dec,
+0x10039650a): one MINSTD step on the user tower, `u = f32(state) * 4.656612873e-10f`, effect created iff
+`chance >= u`. The step is taken on every hit (default chance 1.0), also when the effect is then dropped. Every other
+status ignores the key (`percentage_chance_other_statuses = "ignore"` CONFIRMED).
+
+**MoveToPath / TempestTornado** (`CMoveToPathStatusEffect` ctor @0x1001e25a8; Tornado is a subclass with the same
+Apply/Process/Remove, vtable @0x100bf7938): built as `(mask 0x43, (0.6, 0.9), layer 2, speed 0)` @0x100396534 /
+`(0x43, (0.4, 0.7), 2, 0)` @0x100395e16. The JSON `Duration` is not used. NumPersists −1 (never lost on pop). +0x10 = 1
+("stop path movement").
+- `Apply` @0x1001e26da, first time: pos = bloon position; `SelectTargetLocation` @0x1001e2754: one user-tower MINSTD
+  step, `f = lerp(min, max, u)`, **bloon distance = f32(f × distance)** (written at once), target = path position at
+  the new distance, `dir = normalize(target − pos)`. Then `RemoveStatusEffect(0x43)` (Ice, Glue, Stun) and SetXY(pos).
+  So a successful application takes two tower-RNG steps.
+- `Process` @0x1001e28fe: speed 0 → `CBloon::GetBloonSpeed()` (no statuses, no late ramp); `pos += (dir × speed) × dt`;
+  arrival when `(target − pos)·dir <= 0`: SetXY(target), expired.
+- `CBloon::Process`: a live effect with +0x10 suppresses `UpdateMotion`; in the arrival tick it is expired and erased, so
+  the bloon moves from the reduced distance that tick. The bloon stays targetable and hittable while flying.
+- `Remove` @0x1001e29ba: `+0x2fa = +0x2fb = 0` unconditionally. `GetCopy` @0x1001e285e: copies pos, target, dir,
+  initialised and tower; speed 0; the child's Apply skips the target selection (no RNG).
+
+**VacStatus** (Bloonchipper SupaVac; `CVacStatusEffect` @0x1001c52ce, `(duration, persists)`, +0x10 = 1):
+- `Apply` @0x1001c54f2: needs a user tower; pull vector `v = normalize(bloon − tower) × 2 × PlacementRadius` (+0x218;
+  chipper 8 → 16); `RemoveStatusEffect(MoveOnCurve)`; `rem = max(0, duration − timer of the tower's last weapon
+  slot)`; hold = rem (BFB `min(0.5·dur, rem)`, ZOMG `min(0.25·dur, rem)`); hold 0 → expired, `ReleaseBloon((1, 1))`;
+  else remaining = rem + 1.0.
+- `Process` @0x1001c57f0: return if expired; remaining −= dt, hold −= dt, expired at remaining < 0; released → +0x10 = 0;
+  hold < 0 → `ReleaseBloon((0.95, 1.0))`; else target = tower + v: arrived → one tower-RNG step,
+  `f = lerp(−1, 1, u) × 50 × dt`, SetXY(target + (f, f)); not arrived → `|d|² > 5` ? step 50·dt toward it : arrived.
+- `ReleaseBloon(range)` @0x1001c56dc: add `MoveToPath(0x43, range, layer 4, speed 50)` (force, no override; its Apply
+  draws one RNG step), detach, released = 1. Popped (event before ClearStatusEffects, so the MoveToPath is copied to
+  the children) and tower-removed both release with (1, 1).
+
+**HoldBloon** (only `TowerPower_Snipe`): `Apply` @0x1001249b6 `+0x2f9 = 0`, `+0x2fa = 1`; `Remove` @0x100124a40 restores
+them; `Process` is empty (never expires by time).
+
+**Misdirection** is a marker `CEffectStatusEffect(0x20000000, −1, −1)` added only by `CTransferGameTask`; it pauses regrow.
+
+**Diminishing returns** (0x1003967b2–0x10039697e), only when `DiminishingReturnsDur > 0`:
+`n = DR ? DR.count[type] : 0` (DR = the bloon's `CDiminishingReturnsStatusEffect`, type 0x40000000); `n >= Max` →
+dropped; `remaining = remaining × powf(Mult, n)`; an existing effect of the type with `remaining >= ` that → the new
+one is dropped (n unchanged); else `RemoveStatusEffect(type)`, create DR(Dur) if absent (NumPersists 1, force),
+`AddType(type, Dur)` @0x1006780a8 (timer = max(timer, Dur), count += 1 (1 when new), DR remaining/duration raised to
+Dur), then add normally. `Process` @0x100677fa2: each type timer −= dt, erased with its count when < 0; DR remaining −= dt,
+expired at <= 0. Ice (1.43 s, Dur 1.5, Mult 0.5, Max 3): 1.43, 0.715, 0.3575, then refused while the window lasts.
+
+**StrongGlue on MOAB-class** (MOAB, BFB, ZOMG): duration ×0.5; StrongGlueTop SpeedScale ×1.33 (0x10039672c,
+@0x100b1e2a4), StrongGlueBottom ×1.2 (0x10039623f, @0x100b0dfc0).
+
 ---
 
-### 5.9 Tower verification pass: projectile/MultiFire details (CONFIRMED, [VERIFY])
+### 5.10 Tower verification pass: projectile/MultiFire details (CONFIRMED, [VERIFY])
 
 Found while checking each tower against the binary (the `tests/verify/` tests measure them).
 
-**Default projectile radius.** `CWeaponFactory` ReadTask 0x1000b61d1–0x1000b6241: a Projectile without `Radius` gets `0.5 · GetSpriteInfo(GraphicName)+0x2c`. `+0x2c` is `|frame height · sprite scale|` (GetSpriteInfo 0x1008ea1f9–0x1008ea216; CreateSpriteInfoFromElement @0x10091c1d8). The scale is 0.5 for the InGame atlas (GetSpriteScale table @0x100b463c0). So radius = trimmed frame height px / 4. With no graphic, the radius is 5.0 (@0x100b0e490). The GraphicName is the one in the task's *weapon file* (an upgrade that only changes other fields keeps it). Values come from `bloonsim/data/sprite_sizes.py`, for example: dart 10, tack 5.75 (Tack has `Radius 1`), boomerang 5, glaive 13.25, Maelstrom blade 9.
+**Default projectile radius.** `CWeaponFactory` ReadTask 0x1000b61d1–0x1000b6241: a Projectile without `Radius` gets `0.5 · GetSpriteInfo(GraphicName)+0x2c`. `+0x2c` is `|frame height · sprite scale|` (GetSpriteInfo 0x1008ea1f9–0x1008ea216; CreateSpriteInfoFromElement @0x10091c1d8). The scale is 0.5 for the InGame atlas (GetSpriteScale table @0x100b463c0). So radius = frame height px / 4. **[merge] Correction:** the height is the *untrimmed* `ah`, not the trimmed `h`: GetSpriteInfo overwrites `+0x2c` with `|ah · scale|` on its exit path @0x1008eae87 (§5.3a); only `bomb_tower_bomb_01` differs (12.75, not 10.25). With no graphic, the radius is 5.0 (@0x100b0e490). The GraphicName is the one in the task's *weapon file* (an upgrade that only changes other fields keeps it). Values come from `bloonsim/data/sprite_sizes.py`, for example: dart 10, tack 5.75 (Tack has `Radius 1`), boomerang 5, glaive 13.25, Maelstrom blade 9.
 
 **Collision cell range.** `HandleCollision(CProjectile*)` 0x10010c5c9–0x10010c77e scans columns `floor((x−r)/cw)−1 … floor((x+r)/cw)+1` and rows likewise, clamped to 0..23 / 0..15, where r is the projectile radius.
 
@@ -553,7 +850,7 @@ Found while checking each tower against the binary (the `tests/verify/` tests me
 
 **GoToTarget** (`Process` @0x1003f9b20, `OnCollision` @0x1003f98da):
 - Each tick: d = point − pos. If `|d|² ≤ 0.001` → OnCutOffEnd + Terminate. Otherwise step `speed·dt` along d/|d`, snapping onto the point if the step passes it.
-- Without a point the projectile does not move.
+- [merge] Correction: there is always a point. Without a fired-at bloon it is the constructor's (0, 0) (ctor @0x1003f970a, OnWeaponFired @0x1003f9adc), so the projectile flies to the screen origin (WS9, §5.6a). Process changes neither the heading nor the distance travelled.
 - Retarget: `GetBloonsInRange(pos, NextTargetRange)`, skipping bloons CheckHit reports; the nearest wins. The bloon just hit is not in its ring yet, so a survivor can be picked again. None found → Terminate if DestroyWhenNoTarget, else keep the old point.
 
 **CWeapon::Fire** @0x10036db8e: each root task gets `FireAt(launch pos, dir, target)`, where:

@@ -357,7 +357,7 @@ def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerS
     if side.bloons.statuses:
         from bloonsim.engine.status import on_tower_removed
 
-        on_tower_removed(side, tower_id)  # [WS4b] CShredBloon observes CTowerRemovedEvent
+        on_tower_removed(side, tower_id, ctx=ctx, tower=t)  # [WS4b/WS9] CShredBloon / CVac observe CTowerRemovedEvent
     return t
 
 

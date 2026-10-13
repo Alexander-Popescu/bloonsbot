@@ -42,7 +42,7 @@ def patch_engine(mp: Any) -> None:
     from bloonsim.engine import bloons, paths
 
     mp.setattr(bloons, "mark_damage", F.fake_mark_damage)
-    mp.setattr(paths, "side_routes", lambda gd, m, s, bit: F.fake_routes(10000.0))
+    mp.setattr(paths, "side_routes", lambda gd, m, s, bit, **kw: F.fake_routes(10000.0))
 
 
 class patched:
@@ -53,7 +53,7 @@ class patched:
 
         self._saved = (bloons.mark_damage, paths.side_routes)
         bloons.mark_damage = F.fake_mark_damage
-        paths.side_routes = lambda gd, m, s, bit: F.fake_routes(10000.0)
+        paths.side_routes = lambda gd, m, s, bit, **kw: F.fake_routes(10000.0)
         return self
 
     def __exit__(self, *a: Any) -> None:

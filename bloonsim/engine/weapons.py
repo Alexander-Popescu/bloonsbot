@@ -220,7 +220,28 @@ def begin_firing(side: "SideState", tower: "TowerState", ws: "WeaponState", spec
         return False
     ws.phase = WeaponPhase.WINDUP
     ws.timer = 0.0
+    _rotate_to_face_target(side, tower, ws)
     return True
+
+
+def _rotate_to_face_target(side: "SideState", tower: "TowerState", ws: "WeaponState") -> None:
+    """[WS9] ``CWeapon::RotateToFaceTarget`` @0x10036cee6 (called at BeginFiring and on every wind-up tick): the
+    tower angle (CBaseTower+0xbc) = direction to the live target in degrees + 90, only while tower+0x261 is set (for
+    a Bloonchipper: ``CBloonStore::CanFire`` this tick) and the mode is not ManualActive. Kept in
+    ``tower.flags["rotation_deg"]`` (0 = up, clockwise; read by MoveOnCurve). INFERRED: the weapon +0x12c test and the
+    store's cooldown threshold (@0x100b10814) are not modelled."""
+    import math
+
+    from bloonsim.engine.targeting import heading_to, row_of
+
+    if ws.target is None or not tower.flags.get("can_rotate", True) or tower.targeting == "ManualActive":
+        return
+    r = row_of(side, ws.target)
+    b = side.bloons
+    if r is None or not bool(b.alive[r]) or bool(b.popped[r]):
+        return
+    h = heading_to(tower.x, tower.y, float(b.x[r]), float(b.y[r]))
+    tower.flags["rotation_deg"] = f32(math.degrees(h) % 360.0)
 
 
 def enter_cooldown(ws: "WeaponState") -> None:
@@ -246,7 +267,10 @@ def process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower:
     dt = ctx.dt
     use_store = bool(p.get("UseBloonStore"))
     can_store = store_can_fire(side, gd, ctx, ws, spec) if use_store else True
+    if use_store:
+        tower.flags["can_rotate"] = can_store  # CBloonStore::Process: tower+0x261 = CanFire (every tick)
     if ws.phase == WeaponPhase.WINDUP:
+        _rotate_to_face_target(side, tower, ws)
         ws.timer = f32(ws.timer + dt)
         if ws.timer >= effective_fire_delay(tower, spec) and can_store:
             if use_store and ws.target is not None:

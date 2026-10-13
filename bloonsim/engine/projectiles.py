@@ -153,10 +153,6 @@ def _child_lists(task: "TaskSpec") -> tuple[tuple[int, ...], tuple[int, ...]]:
     return on_hit, on_term
 
 
-def _damage_types(task: "TaskSpec", on_hit: tuple[int, ...]) -> tuple[str, ...]:
-    return tuple(task.children[i].params.get("DamageType", "") for i in on_hit if task.children[i].type == "Damage")
-
-
 def hid(p: "ProjectileState") -> int:
     """[VERIFY] The projectile's hit identity (``CProjectile+0x208``): its own id, or the id shared by a
     ``MarkIDForProjectiles`` burst, or a new id per extra MotionCurve loop."""
@@ -169,6 +165,12 @@ def _first_damage_type(task: "TaskSpec", on_hit: tuple[int, ...]) -> str | None:
         if c.type == "Damage":
             return c.params.get("DamageType", "")
     return None
+
+
+def _damage_types(task: "TaskSpec", on_hit: tuple[int, ...]) -> tuple[str, ...]:
+    """[WS9] Every ApplyDamage collision task: ``CProjectile::OnCollision`` runs ``TaskCanDamageBloon`` @0x10041ab04 on
+    each of them (task kind +0x130 == 2)."""
+    return tuple(task.children[i].params.get("DamageType", "") for i in on_hit if task.children[i].type == "Damage")
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -206,15 +208,19 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
             s = f32(float(spread))
             deg = f32(f32(f32(float(r)) / f32(_TWO31 / s)) + f32(-0.5 * s))
             heading = heading + math.radians(deg)
-    # Pierce.
+    # Pierce. [WS9][merge] CProjectile::FireAt @0x10041a06c-0x10041a0b8 (CONFIRMED): if pierce != -1 and
+    # !ForcePersists (+0x2f0): pierce = CalculatePoppingPower(pierce) (modifiers, then max(p, 1)); ForcePersists
+    # keeps NumPersists verbatim (no max either: the clamp lives only inside CalculatePoppingPower).
     n = int(params.get("NumPersists", 1))
     if n != -1:
         force = bool(params.get("ForcePersists")) and ctx.unknowns.force_persists_meaning == "ignore_popping_power"
         if not force:
             n = int(snap_value(tctx.modifier_snapshot, "PoppingPower", n))
-        n = max(n, 1)
-    # Radius. [VERIFY] CONFIRMED default (ReadTask 0x1000b61d1): 0.5 x the trimmed InGame frame height of the
-    # GraphicName the task had in its weapon file, else 5.0 (bloonsim.data.sprite_sizes).
+            n = max(n, 1)
+    # Radius. [VERIFY][WS9][merge] CONFIRMED (CWeaponFactory::ReadTask 0x1000b61d1-0x1000b6241): radius =
+    # 0.5 * SSpriteInfo+0x2c = 0.5 * |ah * atlas scale| (the untrimmed frame height: GetSpriteInfo's exit store
+    # @0x1008eae87) of the GraphicName the task had in its weapon file (upgrade-mode ReadTask, flag -0x2c, never
+    # recomputes it); else 5.0 (bloonsim.data.sprite_sizes, ES §5.3a).
     radius = params.get("Radius")
     if radius is None:
         rad = ctx.unknowns.projectile_default_radius
@@ -259,7 +265,10 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
     pr["underground_ok"] = underground_ok
     pr["lifetime"] = lifetime
     pr["terminate_on_zero"] = bool(params.get("TerminateOnZeroPersists", True))
-    pr["remove_on_round_end"] = bool(params.get("RemoveOnRoundEnd", True))
+    # [WS9] CONFIRMED: both CProjectile constructors set RemoveOnRoundEnd (+0x299) = false (ES §5.1a)
+    pr["remove_on_round_end"] = bool(params.get("RemoveOnRoundEnd", False))
+    pr["grows_on_round_end"] = bool(params.get("GrowsOnRoundEnd", False))
+    pr["term_tasks_only_at_zero"] = bool(params.get("OnlyFireTerminateTasksOnZeroPersists", False))
     pr["terminate_on_tower_removed"] = bool(params.get("TerminateOnTowerRemoved", False))
     pr["only_past_cutoff"] = bool(params.get("OnlyCollidePastCutOff", False))
     pr["weapon_slot"] = weapon_slot
@@ -286,12 +295,16 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
                 m["target"] = int(tb)
         m["travelled"] = 0.0  # ActivateCutOffFromSpotter (Sub) would start at -1: not modelled (open item)
     elif mtype == "GoToTarget":
-        tp = tctx.target_point
-        if tp is None and tctx.target_bloon is not None:
+        # [WS9] CGoToTargetMovement ctor @0x1003f96dc zeroes the point; OnWeaponFired @0x1003f9aca sets it to the
+        # fired-at bloon's position and arms OnCollision (bloon manager pointer) only when a bloon is given. The
+        # target point argument is ignored (CONFIRMED, ES §5.6a).
+        m["point"] = (0.0, 0.0)
+        m["armed"] = False
+        if tctx.target_bloon is not None:
             r = row_of(side, tctx.target_bloon)
             if r is not None:
-                tp = (float(side.bloons.x[r]), float(side.bloons.y[r]))
-        m["point"] = tp
+                m["point"] = (f32(float(side.bloons.x[r])), f32(float(side.bloons.y[r])))
+                m["armed"] = True
     elif mtype == "MotionCurve":
         _init_curve(ctx, p, mv, tctx)
     elif mtype == "RotateAroundTower":
@@ -396,6 +409,31 @@ def process_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", p:
         terminate(side, gd, ctx, p, task)
 
 
+def on_round_ended(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState) -> None:
+    """[WS9] ``CProjectile::HandleEvent(CRoundEndedEvent)`` @0x100419f20 (CONFIRMED, ES §5.1a). Only projectiles with
+    RemoveOnRoundEnd or GrowsOnRoundEnd listen (``FireAt`` @0x10041a0bd). Grows: pierce += AmountToGrow, capped at
+    MaxGrowth (unsigned compare). Then pierce > 0: Terminate if RemoveOnRoundEnd; pierce <= 0 (incl. -1): Terminate
+    if TerminateOnZeroPersists or RemoveOnRoundEnd. ``Terminate`` runs the terminate tasks (not silent)."""
+    pr = p.private
+    remove = bool(pr.get("remove_on_round_end"))
+    grows = bool(pr.get("grows_on_round_end"))
+    if not (remove or grows) or not p.alive:
+        return
+    task = task_of(gd, ctx, p)
+    if grows:
+        params = task.params
+        n = (p.pierce_left + int(params.get("AmountToGrow", 0))) & 0xFFFFFFFF
+        mx = int(params.get("MaxGrowth", 0)) & 0xFFFFFFFF
+        if n > mx:
+            n = mx
+        p.pierce_left = n - (1 << 32) if n >= (1 << 31) else n
+    if p.pierce_left > 0:
+        if remove:
+            terminate(side, gd, ctx, p, task)
+    elif pr.get("terminate_on_zero") or remove:
+        terminate(side, gd, ctx, p, task)
+
+
 def terminate(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState,
               task: "TaskSpec | None" = None, *, run_tasks: bool = True) -> None:
     """``CProjectile::Terminate``: dies and runs the on-terminate child tasks once (at its position)."""
@@ -404,6 +442,8 @@ def terminate(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projecti
     p.alive = False
     if not run_tasks or p.private.get("payload_fired"):
         return
+    if p.private.get("term_tasks_only_at_zero") and p.pierce_left != 0:
+        return  # [WS9] CProjectile::Terminate @0x10041acea: OnlyFireTerminateTasksOnZeroPersists and pierce != 0
     on_term = p.private.get("on_term") or ()
     if not on_term:
         return
@@ -498,16 +538,39 @@ def _segment_hits(px: np.ndarray, py: np.ndarray, ax: float, ay: float, bx: floa
     return ex * ex + ey * ey <= r * r
 
 
-def _collide(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState, task: "TaskSpec") -> None:
-    """``CBloonManager::HandleCollision(CProjectile*)`` @0x10010c594 and ``(CBloon*, CProjectile*)`` @0x10010c8e4.
+def circle_to_line(px: np.ndarray, py: np.ndarray, sx: float, sy: float, dx: float, dy: float,
+                   r: np.ndarray) -> np.ndarray:
+    """[WS9] ``CCollisionFunctions::CircleToLine`` @0x1006ea544 (float32): segment from ``s`` along ``d`` (the sweep
+    vector) against circles (px, py, r). f = s - c; a = d.d; b = 2(d.f); c = f.f - r^2; disc = b^2 + (-4a)c < 0 -> miss;
+    t0, t1 = (-b -/+ sqrt(disc)) / (a + a); hit iff (t1 >= 0 or t1*t0 < 0) and t0 <= 1 and (t1 <= 1 or t0 >= 0).
+    A zero sweep (a == 0) gives NaN and never hits (the circle test covers it)."""
+    sx, sy, dx, dy = F32(sx), F32(sy), F32(dx), F32(dy)
+    fx = (F32(sx) - px).astype(F32)
+    fy = (F32(sy) - py).astype(F32)
+    a = F32(dy * dy) + F32(dx * dx)
+    bq = (dx * fx + dy * fy).astype(F32)
+    bq = (bq + bq).astype(F32)
+    c = ((fx * fx + fy * fy).astype(F32) - (r * r).astype(F32)).astype(F32)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        disc = (bq * bq + (F32(-4.0) * a) * c).astype(F32)
+        s = np.sqrt(np.maximum(disc, F32(0)).astype(np.float64)).astype(F32)
+        two_a = F32(a + a)
+        t0 = ((-bq - s) / two_a).astype(F32)
+        t1 = ((-bq + s) / two_a).astype(F32)
+        ok = (disc >= 0) & ((t1 >= 0) | (t1 * t0 < 0)) & (t0 <= 1.0) & ((t1 <= 1.0) | (t0 >= 0))
+    return ok
 
-    [VERIFY] CONFIRMED details: the cells scanned are ``floor((x - r)/cw) - 1 .. floor((x + r)/cw) + 1`` (x-major,
-    clamped) around the *current* position, then the overflow list; the scan stops when the projectile is dead or
-    has 0 pierce. Per bloon: CollisionType None / popped / locked / inactive / underground / camo without CanHitCamo /
-    ``CollidesOnlyWithTarget`` with a *live* target that is another bloon / ignore-status mask -> skip; circle test
-    ``d^2 <= (rP + rB)^2`` else the swept segment with ``rB``; Once: skip if already hit (ring + ancestors). Then
-    ``OnCollision`` runs and, for Once and a non-MOAB bloon, the hit id goes into the bloon's ring **whether or not
-    OnCollision accepted the hit** (a landed-only spike in flight still marks the bloons it overlaps)."""
+
+def _collide(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState, task: "TaskSpec") -> None:
+    """``CBloonManager::HandleCollision(CProjectile*)`` @0x10010c594 + per bloon @0x10010c8e4 ([WS9] + [VERIFY]
+    CONFIRMED, ES §5.3): cells x0..x1 = clamp(floor((px -+ r)/cw) -+ 1) around the *current* position, same for y;
+    x outer, y inner, each cell's distance list, then the overflow list. The scan stops when the projectile is dead
+    or its pierce is 0. Per bloon: CollisionType None; popped / locked / inactive; **underground (always)**; camo
+    without CanHitCamo; ``CollidesOnlyWithTarget`` with a *live* target that is another bloon; the ignore-status
+    mask; then CircleToCircle(rProj + rBloon), else CircleToLine(pos, prev - pos, rBloon); Once: CheckHit (ring +
+    ancestors); ``OnCollision``; then, for a Once projectile and a non-MOAB bloon, the projectile's hit id
+    (``CProjectile+0x208``: its id, or a MarkIDForProjectiles burst id) goes into the bloon's ring **whatever
+    OnCollision did** (also when it returned early: pierce 0, or not landed yet)."""
     from bloonsim.engine.targeting import bloon_has_status, bloon_static, collision_candidates, filter_accepts
 
     pr = p.private
@@ -518,9 +581,7 @@ def _collide(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projectil
     if rows.size == 0:
         return
     b = side.bloons
-    msk = b.alive[rows] & ~b.popped[rows]
-    if not pr["underground_ok"]:
-        msk &= ~b.underground[rows]
+    msk = b.alive[rows] & ~b.popped[rows] & ~b.underground[rows]
     if not p.can_hit_camo:
         msk &= ~b.camo[rows]
     if b.engine_flags:  # [WS4b] HandleCollision rejects +0x2f8 set / +0x2f9 clear (ES §5.3, §5.8)
@@ -537,7 +598,8 @@ def _collide(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projectil
     rr = rb + F32(pr["radius"])
     hit = ex * ex + ey * ey <= rr * rr
     if not hit.all():
-        hit |= _segment_hits(bx, by, p.prev_x, p.prev_y, p.x, p.y, rb)
+        sweep = (f32(p.prev_x - p.x), f32(p.prev_y - p.y))
+        hit |= circle_to_line(bx, by, p.x, p.y, sweep[0], sweep[1], rb)
     rows = rows[hit]
     for row in rows:
         row = int(row)
@@ -561,13 +623,13 @@ def _collide(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projectil
 
 def on_collision(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState, task: "TaskSpec",
                  row: int) -> None:
-    """``CProjectile::OnCollision`` @0x10041a932 (ES §5.4; [VERIFY] re-read).
-
-    Return if pierce == 0 or (OnlyCollidePastCutOff and not landed). Run the collision sub-tasks on the bloon. Then,
-    only for a finite pierce (> 0): ``pierce -= 1``; a Damage sub-task the Lead/frozen bloon is immune to (not
-    Juggernaut) sets pierce 0; at pierce <= 0 with TerminateOnZeroPersists the projectile terminates and stops here.
-    Otherwise: Once + MOAB-class bloon -> the projectile's own hit list (``AddHit``); the movement's OnCollision
-    (GoToTarget retargets). An infinite pierce (-1) never bounces. The non-MOAB ring is written by the caller."""
+    """``CProjectile::OnCollision`` @0x10041a932 ([WS9] + [VERIFY] CONFIRMED, ES §5.4): pierce 0, or
+    OnlyCollidePastCutOff and not landed -> return. Each collision task is cloned and ``FireAt(bloon, projectile
+    position, dir)`` (so an AoE is centred on the projectile), then ``TaskCanDamageBloon`` @0x10041ab04 on each Damage
+    task (Lead, or Ice status, immune to a non-Juggernaut type -> bounce). Only for a finite pierce (> 0): pierce -=
+    1, and a bounce sets it to 0 (pierce -1 skips both); pierce <= 0 and TerminateOnZeroPersists -> Terminate, stop.
+    Otherwise: AddHit for a Once projectile on a MOAB-class bloon, then the movement's OnCollision (GoToTarget
+    retargets; Target clears its own target +0x48). The non-MOAB ring is written by the caller."""
     from bloonsim.engine.damage import task_can_damage_bloon
     from bloonsim.engine.targeting import bloon_static
 
@@ -608,7 +670,7 @@ def on_collision(side: "SideState", gd: "GameData", ctx: "StepContext", p: Proje
     if pr["mv"].get("type") == "GoToTarget" and p.alive:
         _goto_retarget(side, gd, ctx, p, task)
     elif pr["mv"].get("type") == "Target":
-        pr["mv"]["target"] = None  # [VERIFY] CTargetMovement::OnCollision @0x100411776
+        _target_on_collision(p)
 
 
 # ---- movement ------------------------------------------------------------------------------------------------
@@ -651,16 +713,22 @@ def _cutoff(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projectile
     # [VERIFY] the cut-off is tested only when > 0 (CForwardMovement::Process 0x1003f513c)
     if co is None or p.landed or float(co) <= 0.0 or p.travelled < f32(float(co)):
         return
-    p.landed = True
-    if p.private["collision"] == NONE and not p.private.get("payload_fired"):
-        p.private["payload_fired"] = True
-        _run_children(side, gd, ctx, p, task, p.private["on_term"], hit_row=None, at=(p.x, p.y))
+    _on_cutoff_end(side, gd, ctx, p, task)
     if mv.get("TerminateOnCutOffEnd", True):
         terminate(side, gd, ctx, p, task)
     elif p.private["mv"].get("type") != "Forward":
         p.speed = 0.0
     # [VERIFY] Forward without TerminateOnCutOffEnd keeps flying at its speed after the cut-off (CForwardMovement::
     # Process never stops it; e.g. Dragon's Breath flames fly for their whole 0.4 s lifetime).
+
+
+def _on_cutoff_end(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState,
+                   task: "TaskSpec") -> None:
+    """``CProjectile::OnCutOffEnd`` @0x10041abde: the cut-off payload, then landed."""
+    if p.private["collision"] == NONE and not p.private.get("payload_fired"):
+        p.private["payload_fired"] = True
+        _run_children(side, gd, ctx, p, task, p.private["on_term"], hit_row=None, at=(p.x, p.y))
+    p.landed = True
 
 
 def _keep_on_screen(p: ProjectileState) -> None:
@@ -767,6 +835,15 @@ def _seek(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileSt
     return int(b.id[rows[best]])
 
 
+def _target_on_collision(p: ProjectileState) -> None:
+    """``CTargetMovement::OnCollision`` @0x100411776: target (+0x48) = null; with ActivateCutOffFromSpotter (+0x76)
+    the distance travelled (+0x6c) is reset to 0."""
+    m = p.private["mv"]
+    m["target"] = None
+    if m.get("spotter") is not None:
+        m["travelled"] = 0.0
+
+
 def _move_target(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
     """``CTargetMovement::Process`` @0x10041195c ([VERIFY] CONFIRMED):
     * the movement target (its own, not the projectile's) is dropped when popped or ``CheckHit``; a target popped
@@ -810,61 +887,65 @@ def _move_target(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
 
 
 def _move_goto(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
-    """``CGoToTargetMovement::Process`` @0x1003f9b20 ([VERIFY] CONFIRMED): d = point - pos; ``|d|^2 <= 0.001`` ->
-    OnCutOffEnd + Terminate (whatever DestroyWhenNoTarget says); else pos += d/|d| * speed * dt, snapped onto the
-    point when the step passes it. Without a point (no target at fire time) it does not move."""
+    """[WS9][merge] ``CGoToTargetMovement::Process`` @0x1003f9b20 (CONFIRMED, ES §5.6a): d = point - pos; if
+    0.001 >= d.d -> ``OnCutOffEnd`` then ``Terminate`` (whatever DestroyWhenNoTarget says). Else dir = d/|d|,
+    new = pos + dt*(Speed*dir) with the raw movement Speed (+0x14); if dir.(point - new) < 0 (overshoot) pos = point,
+    else new (SetPosition, vtable +0x58). Neither the heading nor the distance travelled changes. Without a target
+    at fire time the point stays the constructor's (0, 0) (ctor @0x1003f970a zeroes +0x14..+0x23; OnWeaponFired
+    @0x1003f9adc sets +0x1c only for a bloon), so the projectile flies to the screen origin and terminates there."""
     m = p.private["mv"]
-    pt = m.get("point")
-    if pt is None:
-        return
-    dx, dy = f32(pt[0] - p.x), f32(pt[1] - p.y)
-    d2 = f32(f32(dx * dx) + f32(dy * dy))
-    if d2 <= f32(0.001):
-        _cutoff_now(side, gd, ctx, p, task)
+    px, py = m["point"]
+    dx, dy = F32(F32(px) - F32(p.x)), F32(F32(py) - F32(p.y))
+    d2 = F32(F32(dx * dx) + F32(dy * dy))
+    if F32(0.001) >= d2:
+        _on_cutoff_end(side, gd, ctx, p, task)
         terminate(side, gd, ctx, p, task)
         return
-    ln = f32(math.sqrt(d2))
-    ux, uy = f32(dx / ln), f32(dy / ln)
-    spd = f32(p.speed)
-    nx = f32(p.x + f32(f32(spd * ux) * ctx.dt))
-    ny = f32(p.y + f32(f32(spd * uy) * ctx.dt))
-    if f32(f32(f32(pt[0] - nx) * ux) + f32(f32(pt[1] - ny) * uy)) < 0.0:
-        nx, ny = f32(pt[0]), f32(pt[1])
-    p.travelled = f32(p.travelled + f32(math.hypot(nx - p.x, ny - p.y)))
-    p.heading = math.atan2(float(ux), -float(uy))
-    p.x, p.y = nx, ny
+    ln = F32(np.sqrt(d2))
+    ux, uy = F32(dx / ln), F32(dy / ln)
+    sp = F32(float(mv.get("Speed", 0.0)))
+    dt = F32(ctx.dt)
+    nx = F32(F32(p.x) + F32(dt * F32(sp * ux)))
+    ny = F32(F32(p.y) + F32(dt * F32(sp * uy)))
+    dot = F32(F32(F32(F32(px) - nx) * ux) + F32(F32(F32(py) - ny) * uy))
+    if F32(0.0) > dot:
+        p.x, p.y = f32(px), f32(py)
+    else:
+        p.x, p.y = float(nx), float(ny)
 
 
 def _goto_retarget(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState,
                    task: "TaskSpec") -> None:
-    """``CGoToTargetMovement::OnCollision`` @0x1003f98da ([VERIFY] CONFIRMED): ``GetBloonsInRange(pos,
-    NextTargetRange)`` with an empty filter; skip popped / locked / inactive / underground bloons and those
-    ``CheckHit`` reports (the bloon just hit is **not** in its ring yet: the ring is written after OnCollision, so
-    a surviving bloon is picked again); the nearest (strict <, first wins) becomes the new point (its position
-    now). None: terminate if DestroyWhenNoTarget, else keep the old point."""
+    """[WS9] ``CGoToTargetMovement::OnCollision`` @0x1003f98da (CONFIRMED, ES §5.6a): only when armed (fired at a
+    bloon). ``GetBloonsInRange(pos, NextTargetRange)`` (inclusive, + HitAddon; popped / locked / inactive skipped)
+    with an empty filter (no camo test); skip underground and ``CheckHit`` (any collision type). Nearest by d^2,
+    best starts at 1e37, strict < (first wins). Found -> point = its position; none -> Terminate if
+    DestroyWhenNoTarget, the point is kept. Runs before ``HandleCollision`` rings the bloon just hit, so that bloon
+    (if not popped) is a candidate."""
     from bloonsim.engine.targeting import rows_in_range
 
+    m = p.private["mv"]
+    if not m.get("armed"):
+        return
     mv = task.params.get("Movement") or {}
     rng = float(mv.get("NextTargetRange", 0.0))
-    rows = rows_in_range(side, gd, ctx, p.x, p.y, rng, camo_ok=True, underground_ok=False)
+    rows = rows_in_range(side, gd, ctx, p.x, p.y, rng, camo_ok=True, underground_ok=True)
     b = side.bloons
-    best, best_d = None, None
+    best, best_d = None, F32(1e37)
     for r in rows:
         r = int(r)
-        if hit_before(side, gd, p, r):
+        if bool(b.underground[r]) or hit_before(side, gd, p, r):
             continue
         dx = F32(b.x[r]) - F32(p.x)
         dy = F32(b.y[r]) - F32(p.y)
-        d2 = dx * dx + dy * dy
-        if best_d is None or d2 < best_d:
+        d2 = F32(dx * dx + dy * dy)
+        if best_d > d2:
             best, best_d = r, d2
-    m = p.private["mv"]
     if best is None:
         if mv.get("DestroyWhenNoTarget"):
             terminate(side, gd, ctx, p, task)
         return
-    m["point"] = (float(b.x[best]), float(b.y[best]))
-    p.target_bloon = int(b.id[best])
+    m["point"] = (f32(float(b.x[best])), f32(float(b.y[best])))
 
 
 # ---- MotionCurve -----------------------------------------------------------------------------------------------
@@ -1042,8 +1123,8 @@ def _rts_fire(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projecti
     from bloonsim.engine.targeting import row_of
 
     m = p.private["mv"]
-    if "RemoveOnRoundEnd" not in task.params:
-        p.private["remove_on_round_end"] = not ctx.unknowns.return_to_sender_survives_round_end
+    # [merge] no RemoveOnRoundEnd override: the key defaults to false for every projectile (ES §5.1a), so a grab
+    # without the key survives the round end (the old return_to_sender_survives_round_end knob is settled).
     m["origin"] = (f32(p.x), f32(p.y))
     m["returning"] = False
     m["start_on_target"] = bool(mv.get("StartOnTarget", False))

@@ -680,7 +680,7 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
     overflow = float(max(_F32(0.0), -b.health[row]))
     if not ctypes:
         if pstat:
-            status_mod.on_pop(side, pid, [])
+            _status_pop_no_children(side, gd, ctx, pid)
         return []
     children_rbe = int(sum(int(t.rbe[c]) for c in ctypes))
     if ml is not None and overflow > children_rbe and _flag74(ml):
@@ -689,7 +689,7 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
         ctypes = ()
     if not ctypes:
         if pstat:
-            status_mod.on_pop(side, pid, [])
+            _status_pop_no_children(side, gd, ctx, pid)
         return []
     shares: list[float] = [0.0] * len(ctypes)
     if rbed is not None and overflow > 0:
@@ -707,7 +707,7 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
         shares = [s for _c, s in keep]
         if not ctypes:
             if pstat:
-                status_mod.on_pop(side, pid, [])
+                _status_pop_no_children(side, gd, ctx, pid)
             return []
     n = len(ctypes)
     sp = child_spacing(ctx, t.order[ti]) if n > 1 else 0.0
@@ -766,6 +766,17 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
     else:
         pending.extend(rows_out)
     return child_ids
+
+
+def _status_pop_no_children(side: "SideState", gd: "GameData", ctx: "StepContext", pid: int) -> None:
+    """[WS9] ClearStatusEffects for a pop without children (the CBloonPoppedEvent hooks, e.g. a Vac release, still
+    run and may draw tower RNG)."""
+    from bloonsim.engine import status as status_mod
+
+    if status_mod.on_pop is getattr(status_mod, "on_pop_full", None):
+        status_mod.on_pop(side, pid, [], gd=gd, ctx=ctx)
+    else:
+        status_mod.on_pop(side, pid, [])
 
 
 def _flag74(ml: Any) -> bool:

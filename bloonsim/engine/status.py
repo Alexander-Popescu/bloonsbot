@@ -100,9 +100,30 @@ _ICE = STATUS_FLAGS["Ice"]
 _NAPALM = STATUS_FLAGS["Napalm"]
 _SPEED_BOOST = STATUS_FLAGS["BloonSpeedBoost"]
 _OVERKILL_MASK = sum(STATUS_FLAGS[n] for n in OVERKILL_STATUSES)
-#: Statuses whose behaviour is a movement/holding effect not described in ES (Vac / tornado / path motion).
-#: [WS4b] BloonChipperSuck, ShredBloon and MoveOnCurve are implemented (ES §5.8).
-_MOTION_UNIMPLEMENTED = frozenset({"MoveToPath", "TempestTornado", "VacStatus", "HoldBloon", "Misdirection"})
+#: Statuses whose behaviour is a movement/holding effect not described in ES. [WS4b] BloonChipperSuck, ShredBloon
+#: and MoveOnCurve are implemented (ES §5.8); [WS9] MoveToPath, TempestTornado, VacStatus, HoldBloon (ES §5.9).
+_MOTION_UNIMPLEMENTED: frozenset[str] = frozenset()
+#: [WS9] CApplyStatusEffectTask::Apply @0x100395b16 has no branch for these types: nothing is created and no RNG is
+#: drawn (Misdirection is a marker added only by CTransferGameTask; 0x40000000 is the DR bookkeeping status).
+_NO_APPLY_BRANCH = frozenset({"Misdirection", "DiminishingReturns"})
+_MTP = STATUS_FLAGS["MoveToPath"]
+_TORNADO = STATUS_FLAGS["TempestTornado"]
+_VAC = STATUS_FLAGS["VacStatus"]
+_HOLD = STATUS_FLAGS["HoldBloon"]
+_DR = STATUS_FLAGS["DiminishingReturns"]
+_MOC_BIT = STATUS_FLAGS["MoveOnCurve"]
+#: [WS9] CMoveToPathStatusEffect(mask 0x43, (min, max), layer, speed): MoveToPath (0.6, 0.9) @0x100396534,
+#: TempestTornado (0.4, 0.7) @0x100395e16; mask 0x43 = Ice | Glue | Stun (removed on Apply).
+_MTP_CLEARS = 0x43
+_MTP_RANGE = {_MTP: (f32(0.6), f32(0.9)), _TORNADO: (f32(0.4), f32(0.7))}
+#: [WS9] u = f32(state) * 4.656612873e-10f (CApplyStatusEffectTask chance roll, SelectTargetLocation, CVac jitter).
+_U_SCALE = f32(4.656612873e-10)
+#: [WS9] CVacStatusEffect: pull / jitter speed 50 u/s, arrival when |d|^2 <= 5, ReleaseBloon ranges.
+_VAC_SPEED = f32(50.0)
+_VAC_ARRIVE_D2 = f32(5.0)
+#: [WS9] StrongGlue on MOAB-class (CApplyStatusEffectTask::Apply): Top x1.33 (@0x100b1e2a4), Bottom x1.2
+#: (@0x100b0dfc0); duration x0.5 for both.
+_STRONG_GLUE_MOAB_SPEED = {"StrongGlueTop": f32(1.33), "StrongGlueBottom": f32(1.2)}
 _SHRED = STATUS_FLAGS["ShredBloon"]
 _CURVE = STATUS_FLAGS["MoveOnCurve"]
 _SUCK = STATUS_FLAGS["BloonChipperSuck"]
@@ -226,6 +247,14 @@ def tick_statuses(side: "SideState", gd: "GameData", ctx: "StepContext", row: in
             expired = _shred_process(side, gd, ctx, row, st)
         elif cur == _CURVE:
             expired = _curve_process(side, gd, ctx, row, st)
+        elif cur in (_MTP, _TORNADO):
+            expired = _mtp_process(side, gd, ctx, row, st)
+        elif cur == _VAC:
+            expired = _vac_process(side, gd, ctx, row, st)
+        elif cur == _DR:
+            expired = _dr_process(st, ctx.dt)
+        elif cur == _HOLD:
+            expired = False  # CHoldBloon::Process is empty
         else:
             expired = _process_one(side, gd, ctx, row, st)
         if st.speed_scale != 1.0:
@@ -237,6 +266,10 @@ def tick_statuses(side: "SideState", gd: "GameData", ctx: "StepContext", row: in
             if sts.get(cur) is st:
                 del sts[cur]
     stop = stun_seen or any(bit & _STOP_MASK for bit in sts)
+    # [WS9] a live status with its "stop path movement" flag (+0x10: MoveToPath / Tornado in flight, an attached Vac)
+    # suppresses UpdateMotion; an expired one was erased above, so the arrival tick moves (CBloon::Process).
+    if not stop and any(s.params.get("stop_path") for s in sts.values()):
+        stop = True
     fl = b.engine_flags.get(bid, 0) if b.engine_flags else 0
     if fl & BF_NOMOVE:
         stop = True
@@ -342,11 +375,11 @@ def apply_status(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
         return False
     if name in _MOTION_UNIMPLEMENTED:
         ctx.report_unimplemented(f"status:{name}")
-    if p.get("Kill"):
+    if name in _NO_APPLY_BRANCH:
+        return False  # [WS9] CONFIRMED: no CApplyStatusEffectTask branch (ES §5.9)
+    if p.get("Kill") and not (bit & _OVERKILL_MASK):
         ctx.report_unimplemented("StatusEffect.Kill")
         return False
-    if p.get("DiminishingReturnsMult") is not None and ctx.unknowns.diminishing_returns is None:
-        ctx.report_unknown("diminishing_returns", name)
     if p.get("PercentageChance") is not None and name not in _CHANCE_ROLLED:
         if ctx.unknowns.percentage_chance_other_statuses != "ignore":
             ctx.report_unknown("percentage_chance_other_statuses", name)
@@ -356,9 +389,13 @@ def apply_status(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
     can_pop_all = bool(p.get("CanPopAllBloons", False)) or flag_from_snapshot(modifier_snapshot, "CanPopAllBloons",
                                                                                False)
     force = (can_pop_all and not bdef.is_moab_class) or bool(p.get("IgnoreImmunity", False))
-    if name in bdef.status_immunity and not force:
-        return False
     if not _filter_ok(p.get("TargetingFilter"), type_name, side.bloons.statuses.get(bid)):
+        return False
+    if bit in (_MTP, _TORNADO):
+        # [WS9] the chance roll (tower RNG) comes before the immunity test of AddStatusEffect
+        return _apply_move_to_path(side, gd, ctx, row, bit, p, source_tower, source_player, force,
+                                   name in bdef.status_immunity)
+    if name in bdef.status_immunity and not force:
         return False
     if bit & _OVERKILL_MASK:
         return _apply_overkill(side, bid, row, bit, p, source_tower, source_player)
@@ -374,10 +411,10 @@ def apply_status(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
             duration = f32(duration * STRONG_GLUE_MOAB_DURATION_MULT)
     if name in ("StrongGlueTop", "StrongGlueBottom") and bdef.is_moab_class:
         table = ctx.unknowns.strong_glue_moab_speed_mult
-        if table is None or type_name not in table:
-            ctx.report_unknown("strong_glue_moab_speed_mult", type_name)
-        else:
+        if table is not None and type_name in table:
             speed = f32(speed * float(table[type_name]))
+        else:  # [WS9] CONFIRMED per status (CApplyStatusEffectTask::Apply 0x10039672c / 0x10039623f)
+            speed = f32(speed * _STRONG_GLUE_MOAB_SPEED[name])
     inst = StatusInstance(
         bit=bit, remaining=duration, layers_left=int(p.get("NumPersists", -1)), speed_scale=speed,
         damage_rate=f32(float(p.get("DamageRate", -1.0))), dot_timer=f32(float(p.get("InitialTimer", 0.0))),
@@ -388,10 +425,71 @@ def apply_status(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
     if bit == _SHRED:
         inst = _new_shred(duration, f32(float(p.get("DamageRate", 0.0))), int(p.get("Amount", 1)),
                           bool(p.get("ShredsMultipleLayers", False)), source_tower, source_player)
+    elif bit == _VAC:
+        inst = _new_vac(duration, int(p.get("NumPersists", -1)), source_tower, source_player)
+    elif bit == _HOLD:
+        inst.permanent = True  # CHoldBloon::Process is empty: it never expires by time (ES §5.9)
+    if f32(float(p.get("DiminishingReturnsDur", 0.0) or 0.0)) > 0.0:
+        if ctx.unknowns.diminishing_returns not in (None, "confirmed"):
+            ctx.report_unknown("diminishing_returns", str(ctx.unknowns.diminishing_returns))
+        if not _diminishing_returns(side, gd, ctx, row, inst, p):
+            return False
     added = _add_instance(side, bid, inst, allow_override=bool(p.get("AllowTimeRemainingOverride", False)))
     if added and sts_has(side, bid, inst):
         _run_apply(side, gd, ctx, row, inst)
     return added
+
+
+def _diminishing_returns(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, inst: StatusInstance,
+                         p: Mapping[str, Any]) -> bool:
+    """[WS9] CApplyStatusEffectTask::Apply 0x1003967b2-0x10039697e (ES §5.9), when DiminishingReturnsDur > 0:
+    n = applications counted by the bloon's CDiminishingReturnsStatusEffect (0x40000000) for this type; n >= Max ->
+    refused; the new remaining time is ``remaining * powf(Mult, n)``; an existing effect of the type that has at least
+    that much time left wins (the new one is dropped, n unchanged); otherwise the old effect is removed
+    (RemoveStatusEffect, whatever AllowTimeRemainingOverride says), the DR status is created if needed (force) and
+    ``AddType(type, Dur)`` counts this application. Returns False when the new effect is dropped."""
+    b = side.bloons
+    bid = int(b.id[row])
+    sts = b.statuses.get(bid) or {}
+    dr_dur = f32(float(p.get("DiminishingReturnsDur", 0.0)))
+    mult = f32(float(p.get("DiminishingReturnsMult", 1.0)))
+    mx = int(p.get("DiminishingReturnsMax", 0))
+    existing = sts.get(inst.bit)
+    dr = sts.get(_DR)
+    n = int(dr.params["counts"].get(inst.bit, 0)) if dr is not None else 0
+    if n >= mx:
+        return False
+    if not inst.permanent:
+        inst.remaining = f32(inst.remaining * f32(float(mult) ** n))
+    if existing is not None and existing.remaining >= inst.remaining:
+        return False
+    _remove_mask(side, gd, ctx, row, inst.bit)
+    if dr is None:
+        dr = StatusInstance(bit=_DR, remaining=dr_dur, layers_left=1, duration=dr_dur,
+                            params={"timers": {}, "counts": {}})
+        _add_instance(side, bid, dr, allow_override=False)
+    timers, counts = dr.params["timers"], dr.params["counts"]
+    if inst.bit not in timers or dr_dur > timers[inst.bit]:
+        timers[inst.bit] = dr_dur
+    counts[inst.bit] = counts.get(inst.bit, 0) + 1
+    if dr_dur > dr.remaining:
+        dr.remaining = dr_dur
+    if dr_dur > dr.duration:
+        dr.duration = dr_dur
+    return True
+
+
+def _dr_process(st: StatusInstance, dt: float) -> bool:
+    """[WS9] CDiminishingReturnsStatusEffect::Process @0x100677fa2: each type timer -= dt, erased (with its count)
+    once below 0; its own remaining -= dt, expired at <= 0."""
+    timers, counts = st.params["timers"], st.params["counts"]
+    for t in sorted(timers):
+        timers[t] = f32(timers[t] - dt)
+        if timers[t] < 0.0:
+            del timers[t]
+            counts.pop(t, None)
+    st.remaining = f32(st.remaining - dt)
+    return st.remaining <= 0.0
 
 
 def sts_has(side: "SideState", bid: int, inst: StatusInstance) -> bool:
@@ -409,8 +507,14 @@ def _apply_overkill(side: "SideState", bid: int, row: int, bit: int, p: Mapping[
     if health > 0.0:
         return False
     side.bloons.overflow[bid] = -health
+    params = dict(p)
+    if bit == STATUS_FLAGS["MultiLayerDamage"]:
+        # [WS9] CMultiLayerDamageEffect(Kill, duration, RemoveOnPop) @0x1006eb8bc: +0x74 = Kill (no children when the
+        # overflow exceeds their RBE, PopBloon @0x10010b1e1); +0x75 = RemoveOnPop (default true: the children drop
+        # the copied effect, CBloonManager::Process @0x10010bb69).
+        params["flag_0x74"] = bool(p.get("Kill", False))
     inst = StatusInstance(bit=bit, remaining=-1.0, layers_left=1, source_tower=source_tower,
-                          source_player=source_player, params=dict(p), permanent=True)
+                          source_player=source_player, params=params, permanent=True)
     sts = side.bloons.statuses.setdefault(bid, {})
     sts[bit] = inst
     return True
@@ -425,6 +529,10 @@ def _copy_for_child(st: StatusInstance, ctx: "StepContext | None") -> StatusInst
         return _shred_copy(st)
     if st.bit == _CURVE:
         return _curve_copy(st)
+    if st.bit in (_MTP, _TORNADO):
+        return _mtp_copy(st)
+    if st.bit == _VAC:
+        return _vac_copy(st)
     new = dataclasses.replace(st, params=dict(st.params))
     if st.bit == _SPEED_BOOST and not st.permanent:
         mode = ctx.unknowns.bloon_boost_child_copy if ctx is not None else "full_duration"
@@ -443,6 +551,14 @@ def on_pop(side: "SideState", parent_id: int, child_ids: list[int], *, gd: "Game
     sts = side.bloons.statuses.get(parent_id)
     if not sts:
         return
+    vac = sts.get(_VAC)
+    if vac is not None and gd is not None and ctx is not None and not vac.params.get("released"):
+        # [WS9] PopBloon sends CBloonPoppedEvent (0x10010b287) before ClearStatusEffects: CVacStatusEffect::HandleEvent
+        # @0x1001c59e6 releases the bloon (MoveToPath (1, 1) added to the parent, then copied to the children).
+        prow = side.bloons.row_of(parent_id)
+        if prow is not None:
+            _vac_release(side, gd, ctx, prow, vac, (f32(1.0), f32(1.0)))
+        sts = side.bloons.statuses.get(parent_id) or sts
     survivors: list[StatusInstance] = []
     for bit in sorted(sts):
         st = sts[bit]
@@ -572,6 +688,13 @@ def _run_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, 
         _shred_apply(side, gd, ctx, row, st)
     elif st.bit == _CURVE:
         _curve_apply(side, gd, ctx, row, st)
+    elif st.bit in (_MTP, _TORNADO):
+        _mtp_apply(side, gd, ctx, row, st)
+    elif st.bit == _VAC:
+        _vac_apply(side, gd, ctx, row, st)
+    elif st.bit == _HOLD:
+        # CHoldBloon::Apply @0x1001249b6: +0x2f9 = 0 (inactive), +0x2fa = 1 (no movement)
+        set_bloon_flags(side, int(side.bloons.id[row]), on=BF_INACTIVE | BF_NOMOVE)
 
 
 def _run_remove(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> None:
@@ -581,6 +704,12 @@ def _run_remove(side: "SideState", gd: "GameData", ctx: "StepContext", row: int,
         _shred_remove(side, gd, ctx, row, st)
     elif bit == _CURVE:
         _curve_remove(side, gd, ctx, row, st)
+    elif bit in (_MTP, _TORNADO):
+        # CMoveToPathStatusEffect::Remove @0x1001e29ba: +0x2fa = +0x2fb = 0, unconditionally
+        set_bloon_flags(side, int(side.bloons.id[row]), off=BF_NOMOVE)
+    elif bit == _HOLD:
+        # CHoldBloon::Remove @0x100124a40: +0x2f9 = 1, +0x2fa = 0
+        set_bloon_flags(side, int(side.bloons.id[row]), off=BF_INACTIVE | BF_NOMOVE)
 
 
 def _remove_mask(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, mask: int) -> None:
@@ -748,7 +877,7 @@ def _add_multilayer(side: "SideState", gd: "GameData", ctx: "StepContext", row: 
         return
     inst = StatusInstance(bit=bit, remaining=-1.0, layers_left=1, source_tower=st.source_tower,
                           source_player=st.source_player, permanent=True,
-                          params={"flag_0x74": bool(ctx.unknowns.shred_multilayer_flag74)})
+                          params={"flag_0x74": bool(ctx.unknowns.shred_multilayer_flag74)})  # CONFIRMED False
     _add_instance(side, bid, inst, allow_override=False)
 
 
@@ -764,20 +893,316 @@ def _shred_remove(side: "SideState", gd: "GameData", ctx: "StepContext", row: in
     set_bloon_flags(side, bid, off=BF_LOCKED | BF_INACTIVE)
     dist = f32(st.params["acc"] * f32(0.75)) if _is_moab_row(gd, side, row) else 0.0
     curve = _new_curve(dist, st.source_tower, st.source_player)
+    if "gone_tower" in st.params:
+        curve.params["gone_tower"] = st.params["gone_tower"]
     _remove_mask(side, gd, ctx, row, _SUCK)
     if _add_instance(side, bid, curve, allow_override=False) and sts_has(side, bid, curve):
         _curve_apply(side, gd, ctx, row, curve)
 
 
-def on_tower_removed(side: "SideState", tower_id: int) -> None:
+@dataclass(slots=True)
+class GoneTower:
+    """[WS9] What a status still reads from a removed tower: the CTowerRemovedEvent leaves the object alive while a
+    status references it (@0x1001f33dc; freed only when unreferenced, @0x10016d408), so its last position, rotation
+    and RNG state stay usable (ES §5.8)."""
+
+    id: int
+    x: float
+    y: float
+    rng_state: int
+    rotation_deg: float
+    placement_radius: float = 0.0
+    last_weapon_timer: float = 0.0
+
+
+def _gone_tower(gd: "GameData | None", tower: Any) -> GoneTower:
+    from bloonsim.engine.towers import tower_field
+
+    pr = 0.0
+    if gd is not None:
+        try:
+            pr = float(tower_field(gd, tower, "PlacementRadius", 0.0) or 0.0)
+        except Exception:  # noqa: BLE001 - a test double tower
+            pr = 0.0
+    ws = [w for w in getattr(tower, "weapons", ()) if w is not None]
+    return GoneTower(id=tower.id, x=f32(tower.x), y=f32(tower.y), rng_state=int(tower.rng_state),
+                     rotation_deg=float(tower.flags.get("rotation_deg", 0.0)), placement_radius=pr,
+                     last_weapon_timer=float(ws[-1].timer) if ws else 0.0)
+
+
+def _user_tower(side: "SideState", st: StatusInstance) -> Any:
+    """The status's user tower: live, or the removed tower kept alive by the reference (``GoneTower``)."""
+    if st.source_tower is None:
+        return None
+    t = side.towers.get(st.source_tower)
+    if t is not None:
+        return t
+    return st.params.get("gone_tower")
+
+
+def on_tower_removed(side: "SideState", tower_id: int, *, ctx: "StepContext | None" = None,
+                     tower: Any = None) -> None:
     """``CShredBloon::HandleEvent(CTowerRemovedEvent)`` @0x1001be4e8: a shred whose tower is removed expires
-    (layers 0, remaining 0); it is removed on the bloon's next Process (see ``chipper_release_without_tower``)."""
-    for sts in side.bloons.statuses.values():
-        st = sts.get(_SHRED)
-        if st is not None and st.source_tower == tower_id:
-            st.params["expired"] = True
-            st.params["layers"] = 0
-            st.remaining = 0.0
+    (layers 0, remaining 0) and keeps its tower pointer; on the bloon's next Process its Remove adds the normal
+    MoveOnCurve spit-out from the removed tower's last position, rotation and RNG (CONFIRMED, ES §5.8).
+    [WS9] ``CVacStatusEffect::HandleEvent(CTowerRemovedEvent)`` @0x1001c5a46: the Vac expires and, if still attached,
+    releases the bloon (MoveToPath (1, 1))."""
+    gd = ctx.gd if ctx is not None else None
+    gone = _gone_tower(gd, tower) if tower is not None else None
+    for bid, sts in list(side.bloons.statuses.items()):
+        for st in list(sts.values()):
+            if st.source_tower != tower_id:
+                continue
+            if gone is not None:
+                st.params["gone_tower"] = gone
+            if st.bit == _SHRED:
+                st.params["expired"] = True
+                st.params["layers"] = 0
+                st.remaining = 0.0
+            elif st.bit == _VAC:
+                st.params["expired"] = True
+                if not st.params.get("released") and gd is not None and ctx is not None:
+                    row = side.bloons.row_of(bid)
+                    if row is not None and bool(side.bloons.alive[row]):
+                        _vac_release(side, gd, ctx, row, st, (f32(1.0), f32(1.0)))
+
+
+# ---- MoveToPath / TempestTornado (CMoveToPathStatusEffect 0x1001e25a8-0x1001e2a40; ES §5.9) ------------------------
+
+def _tower_u(tower: Any) -> float:
+    """One MINSTD step of the tower RNG, ``u = f32(state) * 4.656612873e-10f``."""
+    from bloonsim.rng import minstd_next
+
+    tower.rng_state = minstd_next(tower.rng_state)
+    return f32(f32(float(tower.rng_state)) * _U_SCALE)
+
+
+def _lerp(a: float, b: float, t: float) -> float:
+    """``MATHS::lerp(a, b, t) = a + (b - a) * t`` (float32)."""
+    return f32(a + f32(f32(b - a) * t))
+
+
+def _new_mtp(bit: int, rng: tuple[float, float], speed: float, source_tower: int | None,
+             source_player: int | None) -> StatusInstance:
+    """``CMoveToPathStatusEffect(0x43, range, layer, speed)``: NumPersists -1 (never loses layers on pop), no timer,
+    "stop path movement" set."""
+    return StatusInstance(bit=bit, remaining=-1.0, layers_left=-1, source_tower=source_tower,
+                          source_player=source_player, permanent=True,
+                          params={"stop_path": True, "range": (f32(rng[0]), f32(rng[1])), "speed": f32(speed),
+                                  "init": False, "pos": (0.0, 0.0), "target": (0.0, 0.0), "dir": (0.0, 0.0)})
+
+
+def _apply_move_to_path(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, bit: int,
+                        p: Mapping[str, Any], source_tower: int | None, source_player: int | None, force: bool,
+                        immune: bool) -> bool:
+    """CApplyStatusEffectTask::Apply MoveToPath (0x10) / TempestTornado (0x20) branches (0x100395dec / 0x10039650a):
+    one tower-RNG step ``u``; the effect exists only if ``PercentageChance (default 1.0) >= u``. Duration is not
+    passed. Then AddStatusEffect (immunity, one per type: a second one is dropped and Apply does not run again)."""
+    tower = side.towers.get(source_tower) if source_tower is not None else None
+    if tower is None:
+        ctx.report_unknown("move_to_path_without_tower", status_name(bit))
+        return False
+    u = _tower_u(tower)
+    if not (f32(float(p.get("PercentageChance", 1.0))) >= u):
+        return False
+    if immune and not force:
+        return False
+    inst = _new_mtp(bit, _MTP_RANGE[bit], 0.0, source_tower, source_player)
+    bid = int(side.bloons.id[row])
+    added = _add_instance(side, bid, inst, allow_override=False)
+    if added and sts_has(side, bid, inst):
+        _run_apply(side, gd, ctx, row, inst)
+    return added
+
+
+def _mtp_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> None:
+    """``CMoveToPathStatusEffect::Apply`` @0x1001e26da: first time, ``SelectTargetLocation`` @0x1001e2754 (one
+    user-tower RNG step: distance = f32(lerp(min, max, u) * distance), written at once; target = the path position
+    there; dir = normalize(target - pos)); then RemoveStatusEffect(Ice | Glue | Stun) and SetXY(pos)."""
+    from bloonsim.engine.bloons import field_routes
+
+    b = side.bloons
+    p = st.params
+    if not p["init"]:
+        pos = (f32(float(b.x[row])), f32(float(b.y[row])))
+        tower = _user_tower(side, st)
+        if tower is None:
+            ctx.report_unknown("move_to_path_without_tower", "SelectTargetLocation")
+            target = pos
+        else:
+            u = _tower_u(tower)
+            lo, hi = p["range"]
+            f = _lerp(lo, hi, u)
+            nd = f32(f * float(b.distance[row]))
+            b.distance[row] = nd
+            route = field_routes(side, gd, ctx)[int(b.route[row])]
+            tx, ty = route.position_at(nd)
+            target = (f32(tx), f32(ty))
+        p["pos"] = pos
+        p["target"] = target
+        p["dir"] = _norm2(f32(target[0] - pos[0]), f32(target[1] - pos[1]))
+        p["init"] = True
+    _remove_mask(side, gd, ctx, row, _MTP_CLEARS)
+    b.x[row], b.y[row] = p["pos"]
+
+
+def _norm2(dx: float, dy: float) -> tuple[float, float]:
+    import math
+
+    ln = f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy))))
+    if ln == 0.0:
+        return f32(dx), f32(dy)
+    return f32(dx / ln), f32(dy / ln)
+
+
+def _mtp_process(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> bool:
+    """``CMoveToPathStatusEffect::Process`` @0x1001e28fe: speed 0 -> ``CBloon::GetBloonSpeed()`` (no statuses, no
+    late ramp); pos += (dir * speed) * dt; SetXY; arrival when ``(target - pos) . dir <= 0`` -> SetXY(target),
+    expired. The JSON Duration is never used."""
+    from bloonsim.engine.bloons import bloon_speed
+
+    b = side.bloons
+    p = st.params
+    if p["speed"] == 0.0:
+        p["speed"] = f32(bloon_speed(gd, _bloon_type_name(gd, side, row), side.round.round))
+    dx, dy = p["dir"]
+    sp = p["speed"]
+    px = f32(p["pos"][0] + f32(f32(dx * sp) * ctx.dt))
+    py = f32(p["pos"][1] + f32(f32(dy * sp) * ctx.dt))
+    p["pos"] = (px, py)
+    b.x[row], b.y[row] = px, py
+    tx, ty = p["target"]
+    if f32(f32(f32(tx - px) * dx) + f32(f32(ty - py) * dy)) <= 0.0:
+        p["pos"] = (tx, ty)
+        b.x[row], b.y[row] = tx, ty
+        p["stop_path"] = False
+        return True
+    return False
+
+
+def _mtp_copy(st: StatusInstance) -> StatusInstance:
+    """``GetCopy`` @0x1001e285e: copies layers, pos, target, dir, initialised, mask and user tower; speed 0. The child's
+    Apply skips SelectTargetLocation (no RNG) and puts the child at the parent's flight position."""
+    new = _new_mtp(st.bit, st.params["range"], 0.0, st.source_tower, st.source_player)
+    for k in ("pos", "target", "dir", "init", "gone_tower"):
+        if k in st.params:
+            new.params[k] = st.params[k]
+    new.layers_left = st.layers_left
+    return new
+
+
+# ---- VacStatus (CVacStatusEffect 0x1001c52ce-0x1001c5a90; ES §5.9) ------------------------------------------------
+
+def _new_vac(duration: float, persists: int, source_tower: int | None, source_player: int | None) -> StatusInstance:
+    return StatusInstance(bit=_VAC, remaining=f32(duration), layers_left=persists, source_tower=source_tower,
+                          source_player=source_player, duration=f32(duration),
+                          params={"stop_path": True, "v": (0.0, 0.0), "arrived": False, "released": False,
+                                  "hold": 0.0, "expired": False})
+
+
+def _vac_copy(st: StatusInstance) -> StatusInstance:
+    """``GetCopy`` @0x1001c5780: ``CVac(duration, persists)`` with the remaining time and tower; the rest is fresh
+    (its Apply recomputes the pull vector and hold time on the child)."""
+    new = _new_vac(st.duration, st.layers_left, st.source_tower, st.source_player)
+    new.remaining = st.remaining
+    if "gone_tower" in st.params:
+        new.params["gone_tower"] = st.params["gone_tower"]
+    return new
+
+
+def _vac_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> None:
+    """``CVacStatusEffect::Apply`` @0x1001c54f2: pull point = tower + normalize(bloon - tower) * 2 * PlacementRadius;
+    RemoveStatusEffect(MoveOnCurve); remaining = max(0, Duration - timer of the tower's last weapon slot); hold = that
+    (BFB: min(0.5 * Duration, it), ZOMG: min(0.25 * Duration, it)); hold 0 -> released at once (MoveToPath (1, 1));
+    else remaining += 1.0."""
+    from bloonsim.engine.towers import tower_field
+
+    b = side.bloons
+    p = st.params
+    tower = _user_tower(side, st)
+    if tower is None:
+        return
+    if isinstance(tower, GoneTower):
+        p["expired"] = True
+        return
+    pr = f32(float(tower_field(gd, tower, "PlacementRadius", 0.0) or 0.0))
+    n = _norm2(f32(float(b.x[row]) - tower.x), f32(float(b.y[row]) - tower.y))
+    k = f32(f32(2.0) * pr)
+    p["v"] = (f32(n[0] * k), f32(n[1] * k))
+    _remove_mask(side, gd, ctx, row, _MOC_BIT)
+    ws = [w for w in tower.weapons if w is not None]
+    timer = float(ws[-1].timer) if ws else 0.0
+    rem = f32(st.duration - f32(timer))
+    if rem < 0.0:
+        rem = f32(0.0)
+    type_name = _bloon_type_name(gd, side, row)
+    hold = rem
+    if type_name == "BFB":
+        hold = min(f32(f32(0.5) * st.duration), rem)
+    elif type_name == "ZOMG":
+        hold = min(f32(f32(0.25) * st.duration), rem)
+    p["hold"] = f32(hold)
+    if hold == 0.0:
+        st.remaining = f32(0.0)
+        p["expired"] = True
+        _vac_release(side, gd, ctx, row, st, (f32(1.0), f32(1.0)))
+        p["stop_path"] = False
+    else:
+        st.remaining = f32(rem + f32(1.0))
+
+
+def _vac_release(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance,
+                 rng: tuple[float, float]) -> None:
+    """``ReleaseBloon(range)`` @0x1001c56dc: add MoveToPath(0x43, range, speed 50) on the same user tower (force,
+    no override; its Apply draws one RNG step), detach, released = 1."""
+    p = st.params
+    bid = int(side.bloons.id[row])
+    mtp = _new_mtp(_MTP, rng, _VAC_SPEED, st.source_tower, st.source_player)
+    if "gone_tower" in p:
+        mtp.params["gone_tower"] = p["gone_tower"]
+    if _add_instance(side, bid, mtp, allow_override=False) and sts_has(side, bid, mtp):
+        _mtp_apply(side, gd, ctx, row, mtp)
+    p["released"] = True
+    p["stop_path"] = False
+
+
+def _vac_process(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> bool:
+    """``CVacStatusEffect::Process`` @0x1001c57f0: remaining and hold -= dt (expired at remaining < 0); released ->
+    no stop; hold < 0 -> ReleaseBloon((0.95, 1.0)); else pull toward tower + v at 50 u/s until |d|^2 <= 5 (arrived,
+    no move that tick), then jitter both axes by lerp(-1, 1, u) * 50 * dt (one tower-RNG step per tick)."""
+    p = st.params
+    if p["expired"]:
+        return True
+    dt = ctx.dt
+    st.remaining = f32(st.remaining - dt)
+    p["hold"] = f32(p["hold"] - dt)
+    if st.remaining < 0.0:
+        p["expired"] = True
+    if p["released"]:
+        p["stop_path"] = False
+        return bool(p["expired"])
+    if p["hold"] < 0.0:
+        _vac_release(side, gd, ctx, row, st, (f32(0.95), f32(1.0)))
+        return bool(p["expired"])
+    tower = _user_tower(side, st)
+    if tower is None:
+        return bool(p["expired"])
+    b = side.bloons
+    tx = f32(tower.x + p["v"][0])
+    ty = f32(tower.y + p["v"][1])
+    if p["arrived"]:
+        u = _tower_u(tower)
+        f = f32(f32(_lerp(f32(-1.0), f32(1.0), u) * _VAC_SPEED) * dt)
+        b.x[row], b.y[row] = f32(tx + f), f32(ty + f)
+    else:
+        dx, dy = f32(tx - float(b.x[row])), f32(ty - float(b.y[row]))
+        if f32(f32(dx * dx) + f32(dy * dy)) > _VAC_ARRIVE_D2:
+            n = _norm2(dx, dy)
+            b.x[row] = f32(float(b.x[row]) + f32(f32(n[0] * _VAC_SPEED) * dt))
+            b.y[row] = f32(float(b.y[row]) + f32(f32(n[1] * _VAC_SPEED) * dt))
+        else:
+            p["arrived"] = True
+    return bool(p["expired"])
 
 
 # ---- MoveOnCurve (CMoveOnCurveStatusEffect, 0x100185fb2-0x1001865ac) --------------------------------------------
@@ -802,7 +1227,11 @@ def _tower_rotation_deg(ctx: "StepContext", tower: Any) -> float:
     (``UnknownsConfig.move_on_curve_tower_rotation``)."""
     import math
 
+    if isinstance(tower, GoneTower):
+        return f32(tower.rotation_deg)
     mode = ctx.unknowns.move_on_curve_tower_rotation
+    if mode == "face_target":  # [WS9] CONFIRMED: CBaseTower+0xbc as written by CWeapon::RotateToFaceTarget
+        return f32(float(tower.flags.get("rotation_deg", 0.0)))
     if mode != "weapon_aim":
         ctx.report_unknown("move_on_curve_tower_rotation", mode)
     ws = next((w for w in tower.weapons if w is not None), None)
@@ -823,7 +1252,10 @@ def _curve_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
     b = side.bloons
     bid = int(b.id[row])
     p = st.params
-    tower = side.towers.get(st.source_tower) if st.source_tower is not None else None
+    tower = _user_tower(side, st)  # [WS9] a sold chipper's object stays alive while referenced (GoneTower)
+    if isinstance(tower, GoneTower) and ctx.unknowns.chipper_release_without_tower != "curve_from_sold_tower":
+        ctx.report_unknown("chipper_release_without_tower", ctx.unknowns.chipper_release_without_tower)
+        tower = None
     if tower is not None:
         nd = f32(float(b.distance[row]) + p["dist"])
         _remove_mask(side, gd, ctx, row, _SUCK)
@@ -846,8 +1278,6 @@ def _curve_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
         end = (f32(ex), f32(ey))
         p["curve"] = (p0, p1, end, end)
         b.x[row], b.y[row] = curve_point(p["curve"], f32(p["elapsed"] / _CURVE_DURATION))
-    elif ctx.unknowns.chipper_release_without_tower != "stay_in_place":
-        ctx.report_unknown("chipper_release_without_tower", ctx.unknowns.chipper_release_without_tower)
     set_bloon_flags(side, bid, on=BF_NOMOVE)
 
 

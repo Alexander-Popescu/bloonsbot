@@ -302,7 +302,7 @@ def test_apply_damage_immunity_and_typeless(fgd):
 
 
 def test_default_radius_is_confirmed_no_report(fgd):
-    # [VERIFY] CONFIRMED (ReadTask 0x1000b61d1): no graphic -> 5.0; an InGame frame -> trimmed height / 4.
+    # [VERIFY] CONFIRMED (ReadTask 0x1000b61d1): no graphic -> 5.0; an InGame frame -> untrimmed height / 4.
     sim = F.Sim(fgd)
     node = {"Type": "Projectile", "NumPersists": 1, "Movement": {"Type": "Forward", "Speed": 0.0},
             "Tasks": [{"Type": "Damage", "DamageType": "Piercing", "Amount": 1}]}

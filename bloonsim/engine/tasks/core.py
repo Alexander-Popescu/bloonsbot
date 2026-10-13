@@ -401,34 +401,78 @@ def damage(task: "TaskSpec", tctx: TaskContext) -> None:
                  source_tower=tctx.tower.id if tctx.tower is not None else None)
 
 
+def _strength_then_distance(side, gd, rows: np.ndarray) -> np.ndarray:  # noqa: ANN001
+    """``BloonCompare_StrengthThenDistance`` order (file RBE descending, then distance travelled descending). The
+    engine's ``std::sort`` is not stable; ties keep grid order here (INFERRED)."""
+    from bloonsim.engine.targeting import bloon_static
+
+    if rows.size < 2:
+        return rows
+    st = bloon_static(gd)
+    b = side.bloons
+    return rows[np.lexsort((-b.distance[rows].astype(np.float64), -st.rbe[b.type_idx[rows]]))]
+
+
 @register("DamageSpread")
 def damage_spread(task: "TaskSpec", tctx: TaskContext) -> None:
-    """First Strike (UNKNOWN semantics, ``UnknownsConfig.damage_spread_model``)."""
+    """[WS9] First Strike: ``CDamageSpreadTask::FireAt`` @0x1006eb370 + ``ApplyDamageWave`` @0x1006eb594 (CONFIRMED,
+    ES §5.6b). ``GetBloonsInRange(FireAt position, Range)`` (camo filtered unless CanHitCamo), sorted by
+    StrengthThenDistance; MaxTargets is never read. The pool is the raw unsigned ``Amount`` (no Damage modifier).
+    Passes repeat while a pass did something and the pool is not 0:
+
+    * live bloon (not locked, active): d = min(health, pool); ``ApplyDamage(d, DamageType)``; pool = trunc(pool - d);
+    * popped non-Red bloon with children (not locked, active): d = min(first child InitialHealth x
+      GetBloonInitialHealthModifier, pool); ``ApplyDamage(d)``; add ``CMultiLayerDamageEffect(Kill=true, RemoveOnPop=
+      true, 0)``; pool = trunc(pool - d).
+
+    The task then terminates. ``damage_spread_model`` is kept for experiments (None = this rule)."""
+    from bloonsim.engine import status as status_mod
+    from bloonsim.engine.bloons import initial_health
     from bloonsim.engine.damage import apply_damage
+    from bloonsim.engine.targeting import rows_in_range
 
     model = tctx.ctx.unknowns.damage_spread_model
-    if model is None:
-        tctx.ctx.report_unknown("damage_spread_model", "fallback pool_in_scan_order")
-        model = "pool_in_scan_order"
-    if model != "pool_in_scan_order":
+    if model is not None and model != "binary":
         tctx.ctx.report_unimplemented(f"DamageSpread:{model}")
         return
+    side, gd, ctx = tctx.side, tctx.gd, tctx.ctx
     p = task.params
-    center = _bloon_pos(tctx, tctx.hit_row) if tctx.hit_row is not None else tctx.origin
-    rows = _aoe_rows(task, tctx, center)
-    pool = float(snap_value(tctx.modifier_snapshot, "Damage", int(p.get("Amount", 0))))
-    b = tctx.side.bloons
-    for r in rows:
-        if pool <= 0:
-            break
-        r = int(r)
-        take = min(pool, max(float(b.health[r]), 0.0))
-        if take <= 0:
-            continue
-        res = apply_damage(tctx.side, tctx.gd, tctx.ctx, r, int(math.ceil(take)), p.get("DamageType", ""),
-                           source_tower=tctx.tower.id if tctx.tower is not None else None)
-        if res.damaged:
-            pool -= take
+    cx, cy = f32(tctx.origin[0]), f32(tctx.origin[1])
+    rows = rows_in_range(side, gd, ctx, cx, cy, float(p.get("Range", 0.0)), camo_ok=tctx.can_hit_camo,
+                         underground_ok=True)
+    rows = _strength_then_distance(side, gd, rows)
+    pool = int(p.get("Amount", 0)) & 0xFFFFFFFF
+    dtype = p.get("DamageType", "")
+    src = tctx.tower.id if tctx.tower is not None else None
+    b = side.bloons
+    mld_bit = C.STATUS_FLAGS["MultiLayerDamage"]
+    did = True
+    while did and rows.size and pool != 0:
+        did = False
+        for r in rows:
+            r = int(r)
+            if not bool(b.alive[r]):
+                continue
+            if b.engine_flags and bool(status_mod.untouchable_mask(side, np.array([r]))[0]):
+                continue
+            if bool(b.popped[r]):
+                tname = status_mod._bloon_type_name(gd, side, r)
+                if tname == "Red" or not gd.bloons[tname].children:
+                    continue
+                child = gd.bloons[tname].children[0]
+                hp = F32(initial_health(gd, child, side.round.round, sent=False, freeplay=False))
+                d = min(hp, F32(pool))
+                apply_damage(side, gd, ctx, r, float(d), dtype, source_tower=src)
+                if "MultiLayerDamage" not in gd.bloons[tname].status_immunity:
+                    status_mod._apply_overkill(side, int(b.id[r]), r, mld_bit, {"Kill": True}, src,
+                                               tctx.owner_player)
+            else:
+                d = min(F32(b.health[r]), F32(pool))
+                apply_damage(side, gd, ctx, r, float(d), dtype, source_tower=src)
+            pool = int(F32(F32(pool) - F32(d))) & 0xFFFFFFFF
+            did = True
+            if pool == 0:
+                break
 
 
 @register("StatusEffect")
@@ -484,51 +528,158 @@ def remove_status_effect(task: "TaskSpec", tctx: TaskContext) -> None:
         del sts[bit]
 
 
+#: ``CChainWeaponTask``: node delay (``Process`` @0x1003a181e, strict >), linger after the last node (FireAt
+#: @0x1003a1686, 0x3f266666), ProduceNoise distance^2 threshold (@0x1003a10f2).
+_CHAIN_NODE_DELAY = F32(0.05)
+_CHAIN_LINGER = F32(0.65)
+_CHAIN_NOISE_D2 = F32(200.0)
+
+
+@dataclass(slots=True)
+class ChainState:
+    """[WS9] A live ``CChainWeaponTask`` (ES §5.6c)."""
+
+    id: int
+    owner_tower: int
+    owner_player: int
+    task_ref: tuple[Any, ...]
+    origin: tuple[float, float]
+    chain_id: int
+    nodes: list[dict[str, Any]] = field(default_factory=list)  # {timer, jumps, x, y, lines}
+    lit: list[int] = field(default_factory=list)  # bloon ids already struck by this chain
+    lines: dict[int, tuple[float, float]] = field(default_factory=dict)  # lines id -> last point added
+    state: int = 0
+    linger: float = float(_CHAIN_LINGER)
+    can_hit_camo: bool = False
+    weapon_slot: int | None = None
+    modifier_snapshot: tuple[Any, ...] = ()
+    kind: str = "chain"
+    alive: bool = True
+    remove_on_round_end: bool = False
+    spec: Any = None
+
+
+def _chain_noise(st: ChainState, tctx: TaskContext, lines: int, start: tuple[float, float],
+                 end: tuple[float, float]) -> None:
+    """``ProduceNoise`` @0x1003a10a4: two jittered mid points (each two MINSTD steps of the user tower's RNG) when
+    |end - start|^2 >= 200; the last point of the line becomes ``end``."""
+    dx = F32(F32(end[0]) - F32(start[0]))
+    dy = F32(F32(end[1]) - F32(start[1]))
+    if not (_CHAIN_NOISE_D2 > F32(F32(dx * dx) + F32(dy * dy))):
+        for _ in range(4):
+            tower_rng_next(tctx)
+    st.lines[lines] = end
+
+
+def _chain_path(st: ChainState, task: "TaskSpec", tctx: TaskContext, row: int, node: dict[str, Any] | None,
+                pos: tuple[float, float]) -> None:
+    """``Path`` @0x1003a124a."""
+    side = tctx.side
+    b = side.bloons
+    bid = int(b.id[row])
+    bpos = (f32(float(b.x[row])), f32(float(b.y[row])))
+    if bid not in st.lit:
+        run_children(task, tctx, None, hit_row=row, target_bloon=bid, origin=bpos)
+        from bloonsim.engine.targeting import bloon_static
+
+        if not bool(bloon_static(tctx.gd).is_moab[int(b.type_idx[row])]):
+            ring = b.hit_ring.setdefault(bid, [])
+            ring.append(st.chain_id)
+            if len(ring) > C.HIT_MEMORY_RING:
+                del ring[0]
+        st.lit.append(bid)
+    jumps = node["jumps"] if node is not None else int(task.params.get("NumJumps", 0))
+    if jumps < 0:
+        return
+    if node is not None:
+        lines = node["lines"]
+    else:
+        lines = len(st.lines)
+        _chain_noise(st, tctx, lines, pos, bpos)
+    st.nodes.append({"timer": F32(0.0), "jumps": jumps, "x": bpos[0], "y": bpos[1], "lines": lines})
+
+
+def _chain_attack(st: ChainState, task: "TaskSpec", tctx: TaskContext, node: dict[str, Any]) -> None:
+    """``Attack`` @0x1003a0dcc: ``GetBloonsInRange(node, CutOffDistance)`` (camo filtered unless CanHitCamo); the
+    **last** candidate that is neither lit nor rung with the chain id wins; ProduceNoise from the line's last point;
+    then NumJumps times {node.jumps -= 1; Path(target, node)}."""
+    from bloonsim.engine.targeting import rows_in_range
+
+    if tctx.tower is None:  # no CWeapon: Terminate
+        st.alive = False
+        return
+    side = tctx.side
+    b = side.bloons
+    rows = rows_in_range(side, tctx.gd, tctx.ctx, node["x"], node["y"], float(task.params.get("CutOffDistance", 0.0)),
+                         camo_ok=tctx.can_hit_camo, underground_ok=True)
+    best = None
+    for r in rows:
+        r = int(r)
+        bid = int(b.id[r])
+        if bid in st.lit or st.chain_id in b.hit_ring.get(bid, ()):
+            continue
+        best = r
+    if best is None:
+        return
+    end = (f32(float(b.x[best])), f32(float(b.y[best])))
+    _chain_noise(st, tctx, node["lines"], st.lines[node["lines"]], end)
+    for _ in range(int(task.params.get("NumJumps", 0))):
+        node["jumps"] -= 1
+        _chain_path(st, task, tctx, best, node, (0.0, 0.0))
+
+
 @register("ChainTasks")
 def chain_tasks(task: "TaskSpec", tctx: TaskContext) -> None:
-    """Chain lightning (UNKNOWN semantics; ``UnknownsConfig.chain_tasks_model``)."""
-    from bloonsim.engine.targeting import rows_in_range
+    """[WS9] ``CChainWeaponTask::FireAt`` @0x1003a1632 (CONFIRMED, ES §5.6c): a new projectile id for the chain;
+    no bloon -> nothing; ``Path(bloon, null, firePos)`` NumPersists times. Nodes are processed by the live kind
+    "chain". ``chain_tasks_model`` is kept for experiments (None = this rule)."""
+    from bloonsim.engine.targeting import row_of
 
     ctx = tctx.ctx
     model = ctx.unknowns.chain_tasks_model
-    if model is None:
-        ctx.report_unknown("chain_tasks_model", "fallback nearest_unhit")
-        model = "nearest_unhit"
-    if model != "nearest_unhit":
+    if model is not None and model != "binary":
         ctx.report_unimplemented(f"ChainTasks:{model}")
         return
     row = tctx.hit_row
-    if row is None:
+    if row is None and tctx.target_bloon is not None:
+        row = row_of(tctx.side, tctx.target_bloon)
+    if row is None or not bool(tctx.side.bloons.alive[row]):
         return
-    p = task.params
-    side = tctx.side
-    b = side.bloons
-    max_hits = int(p.get("NumPersists", 1))
-    jumps = int(p.get("NumJumps", 0))
-    reach = float(p.get("CutOffDistance", 0.0))
-    hit_ids: list[int] = []
-    cur = row
-    for k in range(jumps + 1):
-        if max_hits != -1 and len(hit_ids) >= max_hits:
-            break
-        if k > 0:
-            cx, cy = _bloon_pos(tctx, cur)
-            rows = rows_in_range(side, tctx.gd, ctx, cx, cy, reach, camo_ok=tctx.can_hit_camo)
-            best, best_d = None, None
-            for r in rows:
-                r = int(r)
-                if int(b.id[r]) in hit_ids:
-                    continue
-                dx = F32(b.x[r]) - F32(cx)
-                dy = F32(b.y[r]) - F32(cy)
-                d2 = dx * dx + dy * dy
-                if best_d is None or d2 < best_d:
-                    best, best_d = r, d2
-            if best is None:
-                break
-            cur = best
-        hit_ids.append(int(b.id[cur]))
-        run_children(task, tctx, None, hit_row=cur, target_bloon=int(b.id[cur]), origin=_bloon_pos(tctx, cur))
+    st = ChainState(id=ctx.new_id(), owner_tower=tctx.tower.id if tctx.tower is not None else 0,
+                    owner_player=tctx.owner_player, task_ref=(tctx.ref, tctx.path),
+                    origin=(f32(tctx.origin[0]), f32(tctx.origin[1])), chain_id=ctx.new_id(),
+                    can_hit_camo=tctx.can_hit_camo, weapon_slot=tctx.weapon_slot,
+                    modifier_snapshot=tctx.modifier_snapshot, spec=None if tctx.ref else task)
+    for _ in range(int(task.params.get("NumPersists", 1))):
+        _chain_path(st, task, tctx, row, None, st.origin)
+    add_live_task(tctx.side, ctx, st)
+
+
+@register_live("chain")
+def live_chain(side, gd, ctx, st) -> None:  # noqa: ANN001
+    """``CChainWeaponTask::Process`` @0x1003a17e0: state 0 - each node (front to back, including nodes appended
+    during the pass) gets timer += dt; timer > 0.05 -> Attack, then the node is erased; no nodes left -> state 1.
+    State 1: linger -= dt; 0 >= linger -> Terminate."""
+    if st.state == 1:
+        st.linger = float(F32(F32(st.linger) - F32(ctx.dt)))
+        if F32(0.0) >= F32(st.linger):
+            st.alive = False
+        return
+    task = _live_spec(gd, ctx, st)
+    tctx = _ctx_from_live(side, gd, ctx, st)
+    i = 0
+    while i < len(st.nodes):
+        node = st.nodes[i]
+        node["timer"] = F32(F32(ctx.dt) + node["timer"])
+        if node["timer"] > _CHAIN_NODE_DELAY:
+            _chain_attack(st, task, tctx, node)
+            del st.nodes[i]
+            if not st.alive:
+                return
+            continue
+        i += 1
+    if not st.nodes:
+        st.state = 1
 
 
 @register("TimerFire")
@@ -566,60 +717,212 @@ def _placement_ok(tctx: TaskContext, x: float, y: float, tower_type: str | None)
         return True
 
 
+_LEHMER_UNIT = F32(4.656612873077393e-10)  # @0x100b15710
+
+
+def _lehmer_u(st: dict[str, Any]) -> np.float32:
+    from bloonsim.rng import lehmer16807_next
+
+    st["lehmer"] = lehmer16807_next(st["lehmer"])
+    return F32(F32(st["lehmer"]) * _LEHMER_UNIT)
+
+
+def _lerp(a: Any, b: Any, t: Any) -> np.float32:
+    """``MATHS::lerp`` @0x1007db145: a + (b - a) * t (float32)."""
+    return F32(F32(F32(F32(b) - F32(a)) * F32(t)) + F32(a))
+
+
+def _random_point(st: dict[str, Any], max_r: np.float32, p: dict[str, Any]) -> tuple[np.float32, np.float32]:
+    """``CRandomFireTask::GenerateRandomPoint`` @0x10041beca: angle = lerp(0, 359, u) degrees; radius =
+    (FireFullRange ? maxR : float(x mod (int)maxR)) + MinimumRange, x a second Lehmer step; returns
+    (cos a, sin a) * |radius|."""
+    from bloonsim.rng import lehmer16807_next
+
+    ang = _lerp(0.0, 359.0, _lehmer_u(st))
+    if st["full_range"]:
+        base = F32(max_r)
+    else:
+        st["lehmer"] = lehmer16807_next(st["lehmer"])
+        m = int(F32(max_r))
+        base = F32(st["lehmer"] % m) if m > 0 else F32(0.0)  # divl by 0 would fault in the game
+    r = F32(base + F32(float(p.get("MinimumRange", 0.0) or 0.0)))
+    rad = F32(F32(ang * F32(math.pi)) / F32(180.0))
+    rr = F32(math.sqrt(float(F32(r * r))))
+    return F32(F32(math.cos(float(rad))) * rr), F32(F32(math.sin(float(rad))) * rr)
+
+
+def _find_nearest_path(tctx: TaskContext, x: float, y: float, tol: float = 15.0) -> tuple[float, float] | None:
+    """``CPathManager::FindNearestPath`` @0x100241e8c (tolerance 15, skip underground) + ``CPath::Move``: per path
+    (map order), ``GetNearestPointOnPath`` @0x10023fd7c (closest point on each non-underground segment, later
+    segment wins ties); a path is taken when tol > its distance (tol then shrinks). Returns the position at the
+    nearest point's distance along the path. Routes are the simulator's ``side_routes`` in start-node order
+    (INFERRED to match the path map order)."""
+    from bloonsim.engine.bloons import field_routes
+
+    try:
+        routes = field_routes(tctx.side, tctx.gd, tctx.ctx)
+    except (NotImplementedError, KeyError, AttributeError):
+        tctx.ctx.report_unimplemented("RandomFire:path_mask")
+        return None
+    px, py = F32(x), F32(y)
+    best_tol = F32(tol)
+    found = None
+    for key in sorted(routes):
+        rt = routes[key]
+        n = len(rt.cum)
+        best_d2 = F32(3.4028234663852886e38)
+        along = None
+        for i in range(n - 1):
+            c0, c1 = rt.cum[i], rt.cum[i + 1]
+            if c1 == c0 and (rt.xs[i] != rt.xs[i + 1] or rt.ys[i] != rt.ys[i + 1]):
+                continue  # teleport gap
+            if rt.underground and bool(rt.underground_mask(np.array([c0], dtype=np.float32))[0]):
+                continue
+            ax, ay, bx, by = rt.xs[i], rt.ys[i], rt.xs[i + 1], rt.ys[i + 1]
+            dx, dy = F32(bx - ax), F32(by - ay)
+            ll = F32(F32(dx * dx) + F32(dy * dy))
+            t = F32(0.0) if ll == 0 else F32(F32(F32(F32(px - ax) * dx) + F32(F32(py - ay) * dy)) / ll)
+            t = min(max(t, F32(0.0)), F32(1.0))
+            cx, cy = F32(ax + F32(dx * t)), F32(ay + F32(dy * t))
+            ex, ey = F32(cx - px), F32(cy - py)
+            d2 = F32(F32(ex * ex) + F32(ey * ey))
+            if best_d2 >= d2:
+                best_d2 = d2
+                seg = F32(math.sqrt(float(ll)))
+                part = F32(math.sqrt(float(F32(F32(F32(cx - ax) ** 2) + F32(F32(cy - ay) ** 2)))))
+                frac = F32(part / seg) if seg != 0 else F32(0.0)
+                along = _lerp(c0, c1, frac)
+        if along is None:
+            continue
+        dist = F32(math.sqrt(float(best_d2)))
+        if best_tol > dist:
+            best_tol = dist
+            found = rt.position_at(float(along))
+    return found
+
+
+@dataclass(slots=True)
+class RandomFireState:
+    """[WS9] A ``CRandomFireTask`` waiting for its WaitTimeRange delay (ES §5.6d)."""
+
+    id: int
+    owner_tower: int
+    owner_player: int
+    task_ref: tuple[Any, ...]
+    origin: tuple[float, float]
+    rf: dict[str, Any]
+    wait: float = 0.0
+    target_bloon: int | None = None
+    can_hit_camo: bool = False
+    weapon_slot: int | None = None
+    modifier_snapshot: tuple[Any, ...] = ()
+    kind: str = "randomfire"
+    alive: bool = True
+    remove_on_round_end: bool = False
+    spec: Any = None
+
+
+def _random_fire_sub_tasks(task: "TaskSpec", tctx: TaskContext, rf: dict[str, Any],
+                           origin: tuple[float, float]) -> None:
+    """``CRandomFireTask::FireSubTasks`` @0x10041c10a."""
+    from bloonsim.engine.targeting import heading_to
+
+    p = task.params
+    rng = F32(float(p.get("Range", 10.0)))
+    if p.get("UseRangeModifier"):
+        rng = F32(snap_value(tctx.modifier_snapshot, "TargetRange", float(rng)))
+    max_r = F32(rng + F32(-15.0))
+    ox, oy = F32(origin[0]), F32(origin[1])
+    off = _random_point(rf, max_r, p)
+    tower = tctx.tower
+    if rf["path_only"]:
+        hit = _find_nearest_path(tctx, F32(off[0] + ox), F32(off[1] + oy))
+        tries = 1
+        while hit is None and tries <= 101:
+            off = _random_point(rf, max_r, p)
+            hit = _find_nearest_path(tctx, F32(off[0] + ox), F32(off[1] + oy))
+            tries += 1
+        if hit is not None:
+            off = (F32(F32(hit[0]) - ox), F32(F32(hit[1]) - oy))
+            if tower is not None:
+                tower.flags["prev_target_pos"] = (float(off[0]), float(off[1]))
+        else:
+            prev = tower.flags.get("prev_target_pos") if tower is not None else None
+            if prev is not None and F32(prev[0]) != F32(-1.0):
+                stream = tctx.ctx.ms.rng.get(f"side{tctx.side.index}.libc_rand")
+                jx = stream.randbelow(10) - 5  # rand() % 10 - 5 (@0x10041c3aa)
+                jy = stream.randbelow(10) - 5
+                off = (F32(F32(prev[0]) + F32(jx)), F32(F32(prev[1]) + F32(jy)))
+    elif rf["place_only"]:
+        place_type = p.get("PlacementTowerType")
+        ok = _placement_ok(tctx, float(F32(off[0] + ox)), float(F32(off[1] + oy)), place_type)
+        tries = 0
+        while not ok and tries < 30:
+            off = _random_point(rf, max_r, p)
+            ok = _placement_ok(tctx, float(F32(off[0] + ox)), float(F32(off[1] + oy)), place_type)
+            tries += 1
+    px, py = float(F32(ox + off[0])), float(F32(oy + off[1]))
+    dis = _disabled(task)
+    idx = tuple(i for i in range(len(task.children)) if i not in dis)
+    tb = rf.get("target_bloon")
+    if p.get("TargetIsWeaponTaskOrigin"):
+        run_children(task, tctx, idx, origin=(px, py), target_point=(px, py), target_bloon=tb)
+    else:
+        h = heading_to(float(ox), float(oy), px, py) if (px, py) != (float(ox), float(oy)) else tctx.heading
+        run_children(task, tctx, idx, origin=(float(ox), float(oy)), heading=h, target_point=(px, py),
+                     target_bloon=tb)
+
+
 @register("RandomFire")
 def random_fire(task: "TaskSpec", tctx: TaskContext) -> None:
-    """Pick a random point (path-only / placement-only options): a Lehmer-16807 RNG seeded from the tower RNG
-    draws an angle and a radius (``x * 4.656613e-10``); the +-5 libc jitter uses ``UnknownsConfig.libc_rand_source``."""
-    from bloonsim.engine.targeting import heading_to
-    from bloonsim.rng import Lehmer16807
-
+    """[WS9] ``CRandomFireTask::FireAt`` @0x10041bfe8 (CONFIRMED, ES §5.6d): one MINSTD step of the owning tower's RNG
+    seeds the task's Lehmer-16807 generator (0 -> 1); one Lehmer draw gives wait = lerp(WaitMin, WaitMax, u);
+    FireFullRange is cleared when OnlyTargetPathLocations is set; wait <= 0 -> FireSubTasks at the FireAt position
+    now, else a live "randomfire" task counts the wait down. ``random_fire_model`` is kept for experiments
+    (None = this rule)."""
     ctx = tctx.ctx
     model = ctx.unknowns.random_fire_model
-    if model is None:
-        ctx.report_unknown("random_fire_model", "fallback angle_radius")
-        model = "angle_radius"
-    if model != "angle_radius":
+    if model is not None and model != "binary":
         ctx.report_unimplemented(f"RandomFire:{model}")
         return
     p = task.params
     seed = tower_rng_next(tctx)
-    rng = Lehmer16807(state=seed if seed and seed > 1 else 1)
-    cx, cy = tctx.origin
-    rmax = float(p.get("Range", 0.0))
-    if p.get("UseRangeModifier"):
-        rmax = float(snap_value(tctx.modifier_snapshot, "TargetRange", rmax))
-    rmin = float(p.get("MinimumRange", 0.0) or 0.0)
-    path_only = bool(p.get("OnlyTargetPathLocations"))
-    place_only = bool(p.get("OnlyTargetPlacementLocations"))
-    place_type = p.get("PlacementTowerType")
-    point = None
-    tries = 100 if (path_only or place_only) else 1
-    px = py = 0.0
-    for _ in range(tries):
-        a = float(rng.unit()) * 2.0 * math.pi
-        r = rmin + float(rng.unit()) * (rmax - rmin)
-        px, py = f32(cx + r * math.sin(a)), f32(cy - r * math.cos(a))
-        if path_only and not _path_ok(tctx, px, py):
-            continue
-        if place_only and not _placement_ok(tctx, px, py, place_type):
-            continue
-        point = (px, py)
-        break
-    if point is None:
-        stream = ctx.ms.rng.get(f"side{tctx.side.index}.libc_rand")
-        point = (f32(px + stream.randbelow(11) - 5), f32(py + stream.randbelow(11) - 5))
-    wait = p.get("WaitTimeRange")
-    delay = 0.0
-    if wait:
-        lo, hi = float(wait[0]), float(wait[1])
-        delay = lo + float(rng.unit()) * (hi - lo)
-    h = heading_to(cx, cy, point[0], point[1]) if (point[0], point[1]) != (cx, cy) else (tctx.heading or 0.0)
-    dis = _disabled(task)
-    idx = tuple(i for i in range(len(task.children)) if i not in dis)
-    if delay > 0.0:
-        _schedule(tctx, delay, idx, origin=tctx.origin, heading=h, target_point=point, spec=task)
+    seed = 1 if seed is None else seed
+    rf = {"lehmer": seed + (1 if seed < 1 else 0), "path_only": bool(p.get("OnlyTargetPathLocations")),
+          "place_only": bool(p.get("OnlyTargetPlacementLocations")),
+          "full_range": bool(p.get("FireFullRange", False)), "target_bloon": tctx.target_bloon}
+    w = p.get("WaitTimeRange") or (0.0, 0.0)
+    wait = _lerp(float(w[0]), float(w[1]) if len(w) > 1 else 0.0, _lehmer_u(rf))
+    if rf["full_range"] and rf["path_only"]:
+        rf["full_range"] = False
+    if F32(0.0) >= wait:
+        _random_fire_sub_tasks(task, tctx, rf, (float(tctx.origin[0]), float(tctx.origin[1])))
         return
-    run_children(task, tctx, idx, heading=h, target_point=point)
+    st = RandomFireState(id=ctx.new_id(), owner_tower=tctx.tower.id if tctx.tower is not None else 0,
+                         owner_player=tctx.owner_player, task_ref=(tctx.ref, tctx.path),
+                         origin=(float(tctx.origin[0]), float(tctx.origin[1])), rf=rf, wait=float(wait),
+                         target_bloon=tctx.target_bloon, can_hit_camo=tctx.can_hit_camo,
+                         weapon_slot=tctx.weapon_slot, modifier_snapshot=tctx.modifier_snapshot,
+                         spec=None if tctx.ref else task)
+    add_live_task(tctx.side, ctx, st)
+
+
+@register_live("randomfire")
+def live_random_fire(side, gd, ctx, st) -> None:  # noqa: ANN001
+    """``CRandomFireTask::Process`` @0x10041c562: wait > 0 -> wait -= dt, and when it reaches <= 0 the origin becomes
+    the user tower's current position; a later Process with wait <= 0 runs FireSubTasks and terminates."""
+    if F32(st.wait) > F32(0.0):
+        st.wait = float(F32(F32(st.wait) - F32(ctx.dt)))
+        if F32(0.0) >= F32(st.wait):
+            tw = side.towers.get(st.owner_tower) if st.owner_tower else None
+            if tw is not None:
+                st.origin = (float(tw.x), float(tw.y))
+        return
+    task = _live_spec(gd, ctx, st)
+    tctx = _ctx_from_live(side, gd, ctx, st)
+    tctx.target_bloon = st.target_bloon
+    _random_fire_sub_tasks(task, tctx, st.rf, st.origin)
+    st.alive = False
 
 
 @register("RayIntersect")
@@ -631,9 +934,10 @@ def ray_intersect(task: "TaskSpec", tctx: TaskContext) -> None:
     ctx = tctx.ctx
     model = ctx.unknowns.ray_intersect_model
     if model is None:
-        ctx.report_unknown("ray_intersect_model", "fallback segment_to_edge")
-        model = "segment_to_edge"
-    if model != "segment_to_edge":
+        ctx.report_unknown("ray_intersect_model", "bloon circle radius (sprite bounds height) not extracted; "
+                           "binary_geometry with the file Radius")
+        model = "binary_geometry"
+    if model not in ("segment_to_edge", "binary_geometry"):
         ctx.report_unimplemented(f"RayIntersect:{model}")
         return
     side = tctx.side
@@ -644,6 +948,34 @@ def ray_intersect(task: "TaskSpec", tctx: TaskContext) -> None:
     if h is None:
         return
     dx, dy = math.sin(h), -math.cos(h)
+    if model == "binary_geometry":
+        # [WS9] CRayIntersectTask (ES §5.6e): R = Mod.TargetRange(weapon TargetRange); candidates =
+        # GetBloonsInRange(firePos, R) with no camo filter, underground skipped; segment firePos -> firePos + dir*R;
+        # a bloon is hit when the segment meets its circle (every hit, no limit). The circle radius is the bloon
+        # sprite's bounds height x scale minus 20 (MOAB-class) or 3 (OPEN: heights not extracted); the file Radius
+        # stands in for it here (INFERRED).
+        from bloonsim.engine.tasks import weapon_of_ref
+        from bloonsim.engine.targeting import rows_in_range
+        from bloonsim.engine.weapons import weapon_range
+
+        try:
+            spec = weapon_of_ref(tctx.gd, tctx.ref) if tctx.ref else None
+        except KeyError:
+            spec = None
+        rr = float(spec.params.get("TargetRange", 0.0)) if spec is not None else 0.0
+        if spec is not None and tctx.tower is not None:
+            rr = float(weapon_range(tctx.tower, spec))
+        rows = rows_in_range(side, tctx.gd, ctx, ox, oy, rr, camo_ok=True, underground_ok=False)
+        if rows.size == 0:
+            return
+        b = side.bloons
+        st = bloon_static(tctx.gd)
+        ex, ey = ox + dx * rr, oy + dy * rr
+        hit = _segment_hits(b.x[rows], b.y[rows], ox, oy, ex, ey, st.radius[b.type_idx[rows]])
+        for r in rows[hit]:
+            r = int(r)
+            run_children(task, tctx, None, hit_row=r, target_bloon=int(b.id[r]), origin=_bloon_pos(tctx, r))
+        return
     length = float(math.hypot(C.SIDE_WIDTH, C.SIDE_HEIGHT)) * 2.0
     ex, ey = ox + dx * length, oy + dy * length
     rows = get_grid(side, tctx.gd, ctx).rows

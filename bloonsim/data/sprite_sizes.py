@@ -4,11 +4,14 @@ CONFIRMED rule (``CWeaponFactory::ReadTask`` 0x1000b61d1-0x1000b6241, creation p
 RBE projectile without a ``Radius`` key gets
 
 * ``0.5 * SSpriteInfo+0x2c`` when its ``GraphicName`` names a frame of the ``InGame`` atlas
-  (``CTextureManager::GetSpriteInfoPtr`` @0x1000b0e2d). ``+0x2c`` is ``|h * scale|``, the **trimmed** cell height
-  ``h`` times the atlas scale (``SpriteInformation::GetSpriteInfo`` @0x1008ea1f9-0x1008ea216, called from
-  ``CTextureManager::CreateSpriteInfoFromElement`` @0x10091c1d8). The scale is 0.5 for the High atlases
-  (``CTextureManager::GetSpriteScale`` table @0x100b463c0 = {1, 0.5, 0.5, 0.25}; High = 2 px per logical unit, see
-  docs/simulator/assets.md §1.4). So the radius is ``h_px / 4`` logical units.
+  (``CTextureManager::GetSpriteInfoPtr`` @0x1000b0e2d). [merge] ``+0x2c`` is first ``|h * scale|`` (the trimmed
+  cell height, @0x1008ea216), but the function's single exit path overwrites +0x28/+0x2c at 0x1008eae87 with
+  ``|(aw, ah) * scale|`` whenever (aw, ah) != (0, 0) (select @0x1008ea103-0x1008ea123).
+  ``CTextureManager::CreateSpriteInfoFromElement`` @0x10091bdbc defaults aw/ah to trunc(w)/trunc(h)
+  (0x10091c08b-0x10091c098) before reading the optional attributes, so ``+0x2c`` is the **untrimmed** frame height
+  ``ah`` times the atlas scale (the VERIFY pass had stopped at the first store; WS9 had it right). The scale is 0.5
+  for the High atlases (``CTextureManager::GetSpriteScale`` table @0x100b463c0 = {1, 0.5, 0.5, 0.25}; High = 2 px
+  per logical unit, see docs/simulator/assets.md §1.4). So the radius is ``ah_px / 4`` logical units.
 * ``5.0`` (constant @0x100b0e490) otherwise: a ``SpriteFile`` scene (compound sprite) or no graphic at all.
 
 An upgrade that edits the task later (``ReadTask`` in upgrade mode, flag ``-0x2c``) never recomputes it: the radius
@@ -60,6 +63,23 @@ FRAME_SIZE_PX: dict[str, tuple[int, int]] = {
     "track_glue": (43, 51),
 }
 
+#: [WS9] Untrimmed frame height ``ah`` (High atlas px, ``Textures/High/InGame.xml``, via
+#: ``assets_local/manifest.json`` ``frames["InGame/<name>"].size[1]``, game 6.24) of every task ``GraphicName``.
+#: Equal to the trimmed ``h`` above except ``bomb_tower_bomb_01`` (51 vs 41).
+UNTRIMMED_HEIGHT_PX: dict[str, int] = {
+    "banana_box": 58, "bananas": 38, "bomb_tower_bomb_01": 51, "boomerang": 20, "boomerang_red": 20,
+    "buccaneer_monkey_pirates_harpoon": 15, "dart_monkey_dart": 40, "dartling_gun_laser": 58,
+    "dartling_gun_rocket": 31, "engineer_nail": 19, "frag_shrapnel": 19, "glaive": 53, "glaive_red": 53,
+    "glue_gunner_glue_green": 24, "glue_gunner_glue_yellow": 24, "glue_splat": 65, "glue_splat_green": 65,
+    "grape": 18, "ice_shard": 40, "monkey_apprentice_dragon_breath_01": 61,
+    "monkey_temple_bomb_tower_projectile": 59, "monkey_temple_glue_tower_projectile": 38,
+    "monkey_temple_ice_tower_projectile": 59, "monkey_temple_supermonkey_projectile": 36,
+    "ninja_throwing_star": 25, "spectre_mortar_bomb": 36, "spikeopult_ball": 26,
+    "supermonkey_laser_vision_projectile_single": 37, "supermonkey_plasma_vision_projectile": 55,
+    "supermonkey_sun_god_projectile": 32, "supermonkey_tech_terror_projectile": 66, "tack_shooter_tack": 23,
+    "track_glue": 51,
+}
+
 #: Atlas scale of the High textures (CTextureManager::GetSpriteScale, eTextureSize High).
 HIGH_ATLAS_SCALE = 0.5
 
@@ -67,7 +87,10 @@ HIGH_ATLAS_SCALE = 0.5
 def default_projectile_radius(graphic_name: str | None) -> float:
     """Radius the engine gives a projectile created without ``Radius`` (rule in the module docstring)."""
     if graphic_name:
-        size = FRAME_SIZE_PX.get(graphic_name)
-        if size is not None:
-            return 0.5 * (size[1] * HIGH_ATLAS_SCALE)
+        ah = UNTRIMMED_HEIGHT_PX.get(graphic_name)
+        if ah is None:
+            size = FRAME_SIZE_PX.get(graphic_name)
+            ah = size[1] if size is not None else None
+        if ah is not None:
+            return 0.5 * (ah * HIGH_ATLAS_SCALE)
     return DEFAULT_PROJECTILE_RADIUS
