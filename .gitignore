@@ -2,6 +2,8 @@
 game_data/
 assets_local/
 ws6_screenshots/
+# Battles TV replays captured locally (tools/replay/capture.py) — never committed or uploaded
+replayDumps/
 scratch/
 wt/
 
