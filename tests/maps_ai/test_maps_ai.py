@@ -236,7 +236,7 @@ def _first_chipper(gd, opening_book: bool):
 
 def test_scripted_player_places_on_the_book_spot_behind_the_flag(gd):
     spot = side_spots(load_book(), "park", "left")["Bloonchipper"][0]
-    assert load_strategy("meta").opening_book is True  # the flag defaults on
+    assert load_strategy("meta").opening_book is False  # off in meta: no measured gain over SpotPlanner (2026-10-13)
     on = _first_chipper(gd, True)
     assert math.hypot(on[0] - spot[0], on[1] - spot[1]) < 1e-3
     off = _first_chipper(gd, False)

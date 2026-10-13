@@ -19,7 +19,7 @@
   "name": "meta",
   "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
   "towers": ["Bloonchipper", "BananaFarm", "MonkeyApprentice"],
-  "opening_book": true,
+  "opening_book": false,
   "think_every_ticks": 6,
   "queue_limit": 4,
   "eco_reserve": 0,
