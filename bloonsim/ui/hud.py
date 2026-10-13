@@ -20,7 +20,7 @@ from bloonsim.match.actions import (ActivatePower, PlaceTower, SellTower, SendBl
 from bloonsim.ui.render import BLOON_COLOURS, Layout, draw_text, scaled
 
 if TYPE_CHECKING:
-    from typing import Sequence
+    from typing import Callable, Sequence
 
     from bloonsim.match.actions import Action, ActionResult
     from bloonsim.match.observation import Observation, SendOption, TowerView
@@ -110,6 +110,9 @@ class Hud:
         self.transform = self.geo.transform()
         self.width, self.height = self.geo.size
         self.income_period = 0.0  # largest next_income_in seen (for the timer fill)
+        #: ``(list price, x, y) -> price the match charges there`` (``MatchDriver.price`` -> ``Match.price`` ->
+        #: ``match.tower_price``: PriceModifier, village discount, ...). None (dev preview, tests): list prices.
+        self.pricer: "Callable[[float, float | None, float | None], float] | None" = None
 
     def layout(self, width: int, height: int) -> None:
         """The canvas has a fixed layout; the app scales it to the window."""
@@ -161,6 +164,29 @@ class Hud:
     def _cash(self, obs: "Observation") -> float:
         return float(obs.me.cash) if obs.me.cash is not None else 0.0
 
+    # ---- prices (what the match charges, not the list price) ----
+    def _charged(self, base: float, x: float | None = None, y: float | None = None) -> float:
+        return float(base) if self.pricer is None else float(self.pricer(base, x, y))
+
+    def shop_price(self, obs: "Observation", ui: UiState, type_name: str) -> float | None:
+        """Price of placing ``type_name`` at the hovered point of the own field (village discount there); with
+        the cursor elsewhere, the price outside every aura. None for an unknown tower."""
+        ti = self.catalog.tower(type_name)
+        if ti is None:
+            return None
+        h = ui.hover
+        if h is not None and h[0] == obs.my_board.map_side:
+            return self._charged(ti.cost, h[1], h[2])
+        return self._charged(ti.cost)
+
+    def upgrade_offer(self, tv: "TowerView", path: int) -> tuple[int, str, float, str | None] | None:
+        """``catalog.next_upgrade`` with the price the match charges at the tower's position."""
+        nxt = self.catalog.next_upgrade(tv.type_name, tv.p1, tv.p2, path)
+        if nxt is None:
+            return None
+        tier, name, base, icon = nxt
+        return tier, name, self._charged(base, tv.x, tv.y), icon
+
     # ------------------------------------------------------------------------------------------
     # Geometry (pure; shared by draw and handle_click)
     # ------------------------------------------------------------------------------------------
@@ -171,16 +197,16 @@ class Hud:
         # tower shop (left panel)
         lx = g.left_panel[0]
         for i, t in enumerate(obs.me.loadout_towers or ()):
-            ti = self.catalog.tower(t)
+            price = self.shop_price(obs, ui, t)
             col, row = i % 2, i // 2
             out.append(Button(f"shop:{t}", (lx + 8 + col * 90, 168 + row * 98, 84, 94),
-                              enabled=ti is None or cash >= ti.cost))
+                              enabled=price is None or cash >= price))
         # upgrade panel (left panel)
         tv = self._own_tower(obs, ui.selected_tower)
         if tv is not None:
             y0 = 372
             for path in (0, 1):
-                nxt = self.catalog.next_upgrade(tv.type_name, tv.p1, tv.p2, path)
+                nxt = self.upgrade_offer(tv, path)
                 out.append(Button(f"up:{path}", (lx + 4, y0 + 34 + path * 90, 180, 86),
                                   enabled=nxt is not None and cash >= nxt[2]))
             out.append(Button("sell", (lx + 4, y0 + 216, 86, 46)))
@@ -564,7 +590,8 @@ class Hud:
                     surface.blit(img, img.get_rect(center=(x + w // 2, y + 37)))
                 else:
                     self._text(surface, t[:8], (x + w // 2, y + 37), 0.5, anchor="center")
-            self._text(surface, _money(ti.cost) if ti else "?", (x + w // 2, y + 74), 0.65,
+            price = self.shop_price(obs, ui, t)
+            self._text(surface, _money(price) if price is not None else "?", (x + w // 2, y + 74), 0.65,
                        colour=GOLD if b.enabled else RED, anchor="midtop")
             if i < len(SHOP_KEYS):
                 self._text(surface, SHOP_KEYS[i], (x + 6, y + 2), 0.55)
@@ -590,7 +617,7 @@ class Hud:
             if b is None:
                 continue
             x, y, w, h = b.rect
-            nxt = self.catalog.next_upgrade(tv.type_name, tv.p1, tv.p2, path)
+            nxt = self.upgrade_offer(tv, path)
             frame = "upgrade_box_grey" if nxt is None else "upgrade_box_green" if b.enabled else "upgrade_box_red"
             if not self._blit(surface, frame, b.rect):
                 col = (120, 120, 120, 230) if nxt is None else (90, 180, 50, 230) if b.enabled else (190, 40, 40, 230)

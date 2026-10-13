@@ -348,6 +348,14 @@ class Match:
     def info(self, player: int) -> "MatchInfo":
         return match_info(self.state, self.gd, player)
 
+    def price(self, player: int, base: float, x: float | None = None, y: float | None = None) -> float:
+        """What ``player`` pays now for a listed price ``base`` (tower base cost or upgrade tier price) at
+        ``(x, y)``: :func:`tower_price`, as PlaceTower / UpgradeTower charge it (UI display, [CHECK]). Without a
+        position: the price outside every aura (no position-dependent discount)."""
+        if x is None or y is None:
+            x = y = OFF_FIELD_COORD
+        return tower_price(self.state, self.gd, player, base, f32(x), f32(y))
+
     def digest(self) -> str:
         from bloonsim.match.snapshot import state_digest
 
@@ -432,6 +440,10 @@ def _find_tower(ms: "MatchState", player: int, tower_id: int) -> "tuple[TowerSta
     if t.kind != "tower":
         return None, RejectReason.NO_SUCH_TOWER
     return t, None
+
+
+#: A coordinate far outside both 240x320 fields: no aura reaches it (``Match.price`` without a position).
+OFF_FIELD_COORD = -1.0e6
 
 
 def tower_price(ms: "MatchState", gd: "GameData", player: int, base: float, x: float, y: float) -> float:
@@ -529,13 +541,15 @@ def _do_upgrade(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     tiers = [t.upgrade_seq.count(0), t.upgrade_seq.count(1)]
     tier = tiers[a.path] + 1
     tdef = gd.towers[t.type_name]
-    if tier > len(tdef.upgrade_prices[a.path]):
+    # [CHECK] no upgrade levels at all (RoadSpikes, MonkeyFarmer, RoboFarmer list 4 zero-price tiers but no
+    # legal combo): reject instead of letting gd.resolved raise ValueError and abort the tick.
+    if tier > len(tdef.upgrade_prices[a.path]) or not tdef.legal_combos:
         return reject(RejectReason.MAX_TIER)
     cap = r.max_upgrade_path1 if a.path == 0 else r.max_upgrade_path2
     if cap >= 0 and tier > cap:
         return reject(RejectReason.UPGRADE_LOCKED)
     tiers[a.path] = tier
-    if tdef.legal_combos and (tiers[0], tiers[1]) not in tdef.legal_combos:
+    if (tiers[0], tiers[1]) not in tdef.legal_combos:
         return reject(RejectReason.ILLEGAL_CROSSPATH)
     if r.round_price_modifier:
         ctx.report_unimplemented("RoundPriceModifier")
