@@ -6,6 +6,7 @@ ws6_screenshots/
 replayDumps/
 scratch/
 wt/
+bloonsim/maps_ai/cache/
 
 # C++ core build artifacts (tools/build_core.py)
 bloonsim/_ccore*.so

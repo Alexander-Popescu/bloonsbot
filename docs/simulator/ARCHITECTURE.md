@@ -65,6 +65,8 @@ bloonsim/
     economy.py sends.py match.py observation.py snapshot.py scenario.py parallel.py runner.py [WS5]
     powers.py            power trackers, activation, the PROFILE phase                  [WS4]
   players/  base.py idle.py [WS0]  replay.py [WS5]  scripted.py bot_adapter.py [WS7]
+  maps_ai/  spots.py (legal grids + path coverage, .npz cache) layout.py (greedy build-order layout)
+            book.py + book.json (opening book, 66 maps x 2 sides, used by ScriptedPlayer) [MAPS]
   ui/       app.py assets.py render.py hud.py human.py __main__.py (pygame imported lazily) [WS6]
 tests/
   conftest.py test_smoke.py [WS0];  data/ engine/ match/ players/ ui/ [owners];  conformance/ [WS8]

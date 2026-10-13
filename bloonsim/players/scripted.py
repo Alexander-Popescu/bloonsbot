@@ -4,7 +4,9 @@ A simple, deterministic, data-driven opponent (docs/strategy/02_base_behavior.md
 * plays an explicit **build order**: towers, positions and upgrades in purchase order. Each step has an earliest
   round (``min_round``) and a deadline (``by_round``). From its deadline on, a step is *urgent*: eco stops until
   the step is bought. Positions come from the map masks through the data layer's placement test
-  (``data.mask.mask_allows`` / ``footprints_overlap``) and are ranked by path coverage (:class:`SpotPlanner`);
+  (``data.mask.mask_allows`` / ``footprints_overlap``) and are ranked by path coverage (:class:`SpotPlanner`).
+  With the strategy flag ``opening_book`` (default on) a place step first tries its spot from the per-map opening
+  book (``bloonsim/maps_ai/book.json``: the k-th place step of a tower type gets that type's k-th book spot);
 * runs an **eco policy**: eco sends from a start round, picking the best eco per second of queue time (or a fixed
   preference list), keeping the 5-slot send queue busy without overfilling it;
 * fires a **rush schedule** (e.g. the round-13 all-out, research/strategy/rushes.md §2.7): save from a round, then
@@ -210,6 +212,9 @@ class ScriptConfig:
     queue_limit: int = 4  # own sends assumed queued at once (game limit 5; one slot of slack)
     price_margin: float = 0.0  # extra cash required before buying (absorbs price-estimate errors)
     grid_step: float = 4.0  # candidate placement grid (px)
+    #: [MAPS] place towers on the opening book's spots (bloonsim/maps_ai/book.json) when the book has one for the
+    #: step's tower type on this map side; other steps, and book spots that are taken or rejected, use SpotPlanner
+    opening_book: bool = True
 
     def all_rushes(self) -> tuple[Rush, ...]:
         legacy = tuple(Rush(round=r, sends=tuple(RushSend(b) for b in sets), name=f"schedule@{r}")
@@ -645,7 +650,8 @@ class ScriptedPlayer:
     name = "scripted"
 
     def __init__(self, cfg: ScriptConfig | None = None, *, gd: "GameData | None" = None,
-                 knowledge: GameKnowledge | None = None, name: str | None = None) -> None:
+                 knowledge: GameKnowledge | None = None, name: str | None = None,
+                 book: Mapping[str, Any] | None = None) -> None:
         self.cfg = validate_config(cfg or ScriptConfig())
         if name:
             self.name = name
@@ -653,6 +659,8 @@ class ScriptedPlayer:
             self.name = f"scripted:{self.cfg.name}"
         self._gd = gd
         self._knowledge_override = knowledge
+        self._book = book  # None = the packaged opening book (maps_ai/book.json)
+        self._book_spots: dict[str, Point] = {}
         self.knowledge: GameKnowledge | None = knowledge
         self.planner: SpotPlanner | None = None
         self.info: "MatchInfo | None" = None
@@ -727,6 +735,13 @@ class ScriptedPlayer:
         geom = self.knowledge.geometry
         self.planner = SpotPlanner(geom, self.cfg.grid_step) if geom is not None else None
         self._fine_planner: SpotPlanner | None = None  # half-step grid, built on the first failed search
+        self._book_spots = {}
+        if self.cfg.opening_book and self._knowledge_override is None and geom is not None:
+            # the book is real-map geometry: only used when the knowledge comes from the game data
+            from bloonsim.maps_ai.book import assign_refs, load_book
+
+            book = self._book if self._book is not None else load_book()
+            self._book_spots = assign_refs(book, info.map_name, info.my_map_side, self.cfg.build)
 
     # ------------------------------------------------------------------ main entry
     def act(self, obs: "Observation") -> Sequence["Action"]:
@@ -1208,6 +1223,11 @@ class ScriptedPlayer:
         black = self._blacklist.get(s.tower, [])
         if s.position is not None:
             p = (float(s.position[0]), float(s.position[1]))
+            ok = self.knowledge.geometry.allows(s.tower, p[0], p[1]) and planner.is_free(s.tower, p, occupied)
+            if ok and not any(math.hypot(p[0] - b[0], p[1] - b[1]) < SAME_SPOT_PX for b in black):
+                return p
+        p = self._book_spots.get(s.ref) if s.position is None else None
+        if p is not None:
             ok = self.knowledge.geometry.allows(s.tower, p[0], p[1]) and planner.is_free(s.tower, p, occupied)
             if ok and not any(math.hypot(p[0] - b[0], p[1] - b[1]) < SAME_SPOT_PX for b in black):
                 return p
