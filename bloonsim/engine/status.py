@@ -214,7 +214,6 @@ def tick_statuses(side: "SideState", gd: "GameData", ctx: "StepContext", row: in
     if not sts:
         return StatusTick(stop=True) if fl & BF_NOMOVE else NO_EFFECT
     scales: list[float] = []
-    stun_seen = False
     cur = -1
     while True:
         nxt = [k for k in sts if k > cur]
@@ -230,13 +229,13 @@ def tick_statuses(side: "SideState", gd: "GameData", ctx: "StepContext", row: in
             expired = _process_one(side, gd, ctx, row, st)
         if st.speed_scale != 1.0:
             scales.append(st.speed_scale)
-        if cur == _STUN:
-            stun_seen = True
         if expired:  # Remove() first, then erase; it contributed to this tick's speed
             _run_remove(side, gd, ctx, row, st)
             if sts.get(cur) is st:
                 del sts[cur]
-    stop = stun_seen or any(bit & _STOP_MASK for bit in sts)
+    # [CHECK] ES §3.1: expired statuses are erased (step 3) before the stop check (step 4), for Stun as for Ice; an
+    # expired Stun used to stop the bloon one extra tick.
+    stop = any(bit & _STOP_MASK for bit in sts)
     fl = b.engine_flags.get(bid, 0) if b.engine_flags else 0
     if fl & BF_NOMOVE:
         stop = True
