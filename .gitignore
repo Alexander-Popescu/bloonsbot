@@ -13,6 +13,9 @@ bloonsim/_ccore*.so
 bloonsim/_ccore*.so.tmp
 bloonsim/_ccore*.pyd
 
+# trace recorder build output (rebuild with tools/trace/build.py)
+tools/trace/build/
+
 # Python
 __pycache__/
 *.pyc

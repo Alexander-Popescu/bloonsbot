@@ -1,0 +1,413 @@
+"""Replay a recorded game in the simulator and report the FIRST divergent tick, entity and field.
+
+Usage (``python -m bloonsim.trace.diff``)::
+
+    diff.py REAL.btrace --map park [--loadout0 DartMonkey,TackShooter,BombTower] [--loadout1 ...]
+            [--powers0 ...] [--powers1 ...] [--mode Assault] [--ruleset ClassicRules] [--seed 0]
+            [--actions inputs.json | --derive-only out.json] [--tick-offset auto|N] [--tol 1e-5]
+            [--ignore 'bloons.*.popped' --ignore projectiles ...] [--max-ticks N] [--show 20]
+    diff.py A.btrace --against B.btrace      # trace vs trace (e.g. two real runs, or real vs sim export)
+
+How it works
+1. Inputs: ``--actions`` (timed-actions JSON or a bloonsim replay, see :mod:`bloonsim.trace.inputs`), else derived
+   from the trace itself (placements, upgrades, sells, targeting, sends, power uses).
+2. Tick alignment: frame tick ``t`` of the trace corresponds to sim ``state.tick == t - offset + 1``. ``auto``
+   aligns the first frame of round 1 with the sim's (both without actions).
+3. The sim steps tick by tick; after each tick that has a recorded frame, both slots are exported with the same
+   encoder as the game recorder and compared through :func:`bloonsim.trace.view.canonical` (positions, not ids).
+   Tower RNG states are copied from the game when a tower first appears (``--no-sync-rng`` disables it): the
+   initial tower seed is not modelled, so this isolates later RNG use.
+4. The first frame with a difference is reported with every differing field of that frame (up to ``--show``),
+   plus sim-rejected actions and unimplemented features reached before it (often the real cause).
+Exit code: 0 = no divergence, 1 = divergence, 2 = usage / input error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import sys
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Sequence
+
+from bloonsim.trace import inputs as I
+from bloonsim.trace.reader import Frame, Trace
+from bloonsim.trace.view import Difference, Names, Xform, canonical, compare
+
+if TYPE_CHECKING:
+    from bloonsim.data.gamedata import GameData
+    from bloonsim.match.config import MatchConfig
+    from bloonsim.match.match import Match
+
+
+# ------------------------------------------------------------------------------------------------------------------
+def group_ticks(frames: Iterable[Frame], lag_limit: int = 600,
+                slots: Sequence[int] = (0, 1)) -> Iterator[tuple[int, dict[int, Frame]]]:
+    """(tick, {slot: frame}) in tick order. Slots may be interleaved unevenly (spectating runs each slot's ticks
+    separately), so a tick is released once every expected slot has reached it; a slot more than ``lag_limit``
+    ticks behind the others (never recorded, or stopped) is no longer waited for."""
+    pending: dict[int, dict[int, Frame]] = {}
+    latest: dict[int, int] = {s: -1 for s in slots}
+    for fr in frames:
+        pending.setdefault(fr.tick, {})[fr.slot] = fr
+        latest[fr.slot] = fr.tick
+        top = max(latest.values())
+        for s in [s for s, v in latest.items() if top - v > lag_limit]:
+            del latest[s]  # that slot stopped recording (e.g. its game ended)
+        ready = min(latest.values())
+        for t in sorted(k for k in pending if k <= ready):
+            yield t, pending.pop(t)
+    for t in sorted(pending):
+        yield t, pending[t]
+
+
+@dataclass
+class DiffReport:
+    diverged: bool
+    tick: int | None = None  # frame tick of the first divergence (trace numbering)
+    sim_tick: int | None = None  # sim state.tick at that point
+    slot: int | None = None
+    differences: list[Difference] = field(default_factory=list)
+    frames_compared: int = 0
+    last_tick: int | None = None
+    offset: int = 0
+    rejected: list[str] = field(default_factory=list)
+    unimplemented: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def first(self) -> Difference | None:
+        return self.differences[0] if self.differences else None
+
+    def format(self, show: int = 20) -> str:
+        L = [f"tick offset {self.offset}; frames compared: {self.frames_compared}"
+             + (f" (up to trace tick {self.last_tick})" if self.last_tick is not None else "")]
+        for n in self.notes:
+            L.append(f"note: {n}")
+        if not self.diverged:
+            L.append("NO DIVERGENCE")
+        else:
+            f = self.first
+            L.append(f"FIRST DIVERGENCE: trace tick {self.tick} (sim state.tick {self.sim_tick}), slot {self.slot}")
+            if f is not None:
+                L.append(f"  entity: {f.label or f.path.split('.')[0]}")
+                L.append(f"  field:  {f.path}")
+                L.append(f"  real={f.real!r}  sim={f.sim!r}")
+            if len(self.differences) > 1:
+                L.append(f"all differences in that frame ({len(self.differences)}):")
+                for d in self.differences[:show]:
+                    L.append(f"  {d}")
+                if len(self.differences) > show:
+                    L.append(f"  ... {len(self.differences) - show} more")
+        if self.rejected:
+            L.append(f"sim rejected {len(self.rejected)} action(s) before that point:")
+            L.extend(f"  {r}" for r in self.rejected[:show])
+        if self.unimplemented:
+            L.append("sim reported unimplemented features: " + ", ".join(sorted(self.unimplemented)[:show]))
+        return "\n".join(L)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+class _RefResolver:
+    """APPLY_ACTIONS override: resolves placement-ordinal tower refs to sim tower ids, then applies as usual."""
+
+    def __init__(self, tower_ref: str) -> None:
+        self.ordinal = tower_ref == I.REF_ORDINAL
+        self.placed: list[list[int | None]] = [[], []]
+
+    def __call__(self, ms: Any, gd: Any, ctx: Any) -> None:
+        from bloonsim.match import actions as A
+        from bloonsim.match.match import apply_pending_actions
+
+        if self.ordinal:
+            for i, sa in enumerate(ms.pending_actions):
+                if sa.tick > ctx.tick:
+                    break
+                tid = getattr(sa.action, "tower_id", None)
+                k = I.ref_ordinal(tid) if isinstance(tid, int) else None
+                if k is not None:
+                    lst = self.placed[sa.player]
+                    real_id = lst[k] if k < len(lst) and lst[k] is not None else 0  # 0 -> NO_SUCH_TOWER
+                    ms.pending_actions[i] = dataclasses.replace(sa, action=dataclasses.replace(sa.action,
+                                                                                               tower_id=real_id))
+        n0 = len(ms.action_results)
+        apply_pending_actions(ms, gd, ctx)
+        for res in ms.action_results[n0:]:
+            if isinstance(res.action, A.PlaceTower):
+                self.placed[res.player].append(res.info.get("tower_id") if res.accepted else None)
+
+
+def _new_match(config: "MatchConfig", gd: "GameData", tower_ref: str) -> tuple["Match", _RefResolver]:
+    from bloonsim.engine.phases import Phase
+    from bloonsim.match.match import Match
+
+    rr = _RefResolver(tower_ref)
+    return Match.new(config, gd, phase_overrides={Phase.APPLY_ACTIONS: rr}), rr
+
+
+def sim_round_start_tick(config: "MatchConfig", gd: "GameData", limit: int = 60 * 600) -> int | None:
+    """Frame tick at which round 1 is first visible in the sim (no actions)."""
+    from bloonsim.match.match import Match
+
+    m = Match.new(config, gd)
+    while m.tick < limit and m.result is None:
+        m.step()
+        if m.state.sides[0].round.round >= 1:
+            return m.tick - 1
+    return None
+
+
+def trace_round_start_tick(frames: Iterable[Frame]) -> int | None:
+    for fr in frames:
+        if fr.round is not None and fr.round["round"] >= 1:
+            return fr.tick
+    return None
+
+
+def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData", config: "MatchConfig",
+             actions: Sequence[I.TimedAction], *, tower_ref: str = I.REF_ORDINAL, offset: int = 0,
+             tol: float = 0.0, ignore: Sequence[str] = (), sync_rng: bool = True, max_ticks: int | None = None,
+             xform: Xform | None = None, notes: Sequence[str] = ()) -> DiffReport:
+    """Step the sim alongside ``frames`` and stop at the first frame with a difference."""
+    from bloonsim.trace.sim_export import SimExporter, sim_frames
+
+    match, rr = _new_match(config, gd, tower_ref)
+    ms = match.state
+    ex = SimExporter(gd)
+    rep = DiffReport(diverged=False, offset=offset, notes=list(notes))
+    queue = sorted(actions, key=lambda a: a.tick)
+    qi = 0
+    seen_towers: list[set[int]] = [set(), set()]
+
+    def submit_due() -> None:
+        nonlocal qi
+        while qi < len(queue) and queue[qi].tick <= ms.tick:
+            ta = queue[qi]
+            if ta.tick < ms.tick:
+                rep.notes.append(f"action stamped {ta.tick} submitted late at {ms.tick}: {ta.action}")
+            match.submit(ta.player, [ta.action], at_tick=ms.tick)
+            qi += 1
+
+    for t, by_slot in group_ticks(frames):
+        target = t - offset + 1
+        if target < 1:
+            continue
+        if max_ticks is not None and target > max_ticks:
+            break
+        while ms.tick < target and ms.result is None:
+            submit_due()
+            match.step()
+        if ms.tick != target:
+            rep.notes.append(f"sim ended at tick {ms.tick} (result {ms.result}) before trace tick {t}")
+            break
+        nm = names()
+        if sync_rng:
+            for s, fr in by_slot.items():
+                real_towers = [tw for tw in fr.towers if not tw["removed"]]
+                for i, st in enumerate(ms.sides[s].towers.values()):
+                    if st.id in seen_towers[s]:
+                        continue
+                    seen_towers[s].add(st.id)
+                    if i < len(real_towers) and nm.tower(real_towers[i]["type"]) == st.type_name:
+                        st.rng_state = int(real_towers[i]["rng"])
+        sims = {fr.slot: fr for fr in sim_frames(ex, ms, tuple(sorted(by_slot)))}
+        simnames = Names(ex.tower_names, ex.power_names, 0, 1)
+        rep.last_tick = t
+        for s in sorted(by_slot):
+            real_v = canonical(by_slot[s], nm, xform)
+            sim_v = canonical(sims[s], simnames)
+            rep.frames_compared += 1
+            diffs = list(compare(real_v, sim_v, tol=tol, ignore=ignore))
+            if diffs:
+                rep.diverged, rep.tick, rep.sim_tick, rep.slot, rep.differences = True, t, ms.tick, s, diffs
+                break
+        if rep.diverged:
+            break
+    for res in ms.action_results:
+        if not res.accepted:
+            rep.rejected.append(f"tick {res.tick} player {res.player} {res.action}: {res.reason.value if res.reason else '?'}"
+                                + (f" {res.info}" if res.info else ""))
+    rep.unimplemented = sorted(ms.reported.get("unimplemented", set()))
+    return rep
+
+
+def diff_traces(a: Trace, b: Trace, *, offset: int = 0, tol: float = 0.0, ignore: Sequence[str] = (),
+                xform: Xform | None = None) -> DiffReport:
+    """Trace vs trace: frame tick t of ``a`` against tick ``t - offset`` of ``b``."""
+    rep = DiffReport(diverged=False, offset=offset)
+    bi = group_ticks(b.frames())
+    buf: dict[int, dict[int, Frame]] = {}
+    for t, by_slot in group_ticks(a.frames()):
+        want = t - offset
+        while want not in buf:
+            nxt = next(bi, None)
+            if nxt is None:
+                break
+            if nxt[0] <= want:
+                buf[nxt[0]] = nxt[1]
+            else:
+                buf[nxt[0]] = nxt[1]
+                break
+        other = buf.get(want)
+        for k in [k for k in buf if k < want]:
+            del buf[k]
+        if other is None:
+            continue
+        rep.last_tick = t
+        for s in sorted(set(by_slot) & set(other)):
+            diffs = list(compare(canonical(by_slot[s], Names.of_trace(a), xform),
+                                 canonical(other[s], Names.of_trace(b)), tol=tol, ignore=ignore))
+            rep.frames_compared += 1
+            if diffs:
+                rep.diverged, rep.tick, rep.sim_tick, rep.slot, rep.differences = True, t, want, s, diffs
+                return rep
+    return rep
+
+
+# ------------------------------------------------------------------------------------------------------------------
+def rect_xform(match_rec: dict[str, Any]) -> Xform:
+    """Map game coordinates to the sim's side-local 240x320 using the CMap rect of each field (UNVERIFIED
+    interpretation: rect = (min x, min y, max x, max y); identity when the rect is degenerate)."""
+    rects = [tuple(match_rec[f"rect{s}_{c}"] for c in "abcd") for s in (0, 1)]
+
+    def xf(slot: int, x: float, y: float) -> tuple[float, float]:
+        a, b, c, d = rects[slot]
+        if not (c > a and d > b):
+            return x, y
+        return (x - a) * 240.0 / (c - a), (y - b) * 320.0 / (d - b)
+
+    return xf
+
+
+def _infer_loadouts(tr: Trace, gd: "GameData") -> tuple[list[list[str]], list[list[str]]]:
+    towers: list[list[str]] = [[], []]
+    powers: list[list[str]] = [[], []]
+    for fr in tr.frames():
+        nm = Names.of_trace(tr)
+        for tw in fr.towers:
+            n = nm.tower(tw["type"])
+            if n in gd.towers and n not in towers[fr.slot]:
+                towers[fr.slot].append(n)
+        for pw in fr.powers:
+            n = nm.power(pw["key"])
+            if n in gd.powers and n not in powers[fr.slot]:
+                powers[fr.slot].append(n)
+    return towers, powers
+
+
+def print_info(tr: Trace) -> int:
+    """Header, match record, notes, frame counts / tick ranges per slot, rounds and entity maxima."""
+    per: dict[int, dict[str, Any]] = {}
+    for fr in tr.frames():
+        d = per.setdefault(fr.slot, {"frames": 0, "first": fr.tick, "last": fr.tick, "round": 0, "bloons": 0,
+                                     "towers": 0, "tasks": 0})
+        d["frames"] += 1
+        d["last"] = fr.tick
+        d["round"] = max(d["round"], fr.round["round"] if fr.round else 0)
+        d["bloons"] = max(d["bloons"], len(fr.bloons))
+        d["towers"] = max(d["towers"], len(fr.towers))
+        d["tasks"] = max(d["tasks"], len(fr.tasks))
+    h = {k: v for k, v in tr.header.items() if k != "records"}
+    print("header:", h)
+    print("match record:", tr.match)
+    for n in tr.notes:
+        print("note:", n)
+    nm = Names.of_trace(tr)
+    print(f"tower names: {len(nm.towers)} (mode {nm.tower_mode}); power names: {len(nm.powers)} "
+          f"(mode {nm.power_mode}); classes: {len(tr.classes)}")
+    for s, d in sorted(per.items()):
+        print(f"slot {s}: {d['frames']} frames, ticks {d['first']}..{d['last']}, max round {d['round']}, "
+              f"max bloons {d['bloons']}, towers {d['towers']}, tasks {d['tasks']}")
+    return 0
+
+
+def _split(s: str | None) -> list[str] | None:
+    return None if s is None else [x for x in s.split(",") if x]
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="bloonsim.trace.diff", description=__doc__.split("\n")[0])
+    ap.add_argument("trace")
+    ap.add_argument("--against", help="compare with a second trace instead of the simulator")
+    ap.add_argument("--map", help="map name (LevelDefinitions directory, e.g. park)")
+    ap.add_argument("--map-sides", default="left,right")
+    ap.add_argument("--mode", default=None)
+    ap.add_argument("--ruleset", default=None)
+    ap.add_argument("--seed", type=int, default=0)
+    for i in (0, 1):
+        ap.add_argument(f"--loadout{i}", help="comma-separated tower TypeNames (default: inferred from the trace)")
+        ap.add_argument(f"--powers{i}", help="comma-separated power TypeNames (default: inferred from the trace)")
+    ap.add_argument("--actions", help="timed-actions JSON or bloonsim replay (default: derived from the trace)")
+    ap.add_argument("--derive-only", metavar="OUT_JSON", help="write the derived actions and exit")
+    ap.add_argument("--send-latency-ticks", type=int, default=1)
+    ap.add_argument("--tick-offset", default="auto")
+    ap.add_argument("--tol", type=float, default=1e-5, help="relative tolerance for floats (0 = exact)")
+    ap.add_argument("--ignore", action="append", default=[], help="glob on generic paths, e.g. 'bloons.*.popped'")
+    ap.add_argument("--coords", choices=("raw", "rect"), default="raw")
+    ap.add_argument("--no-sync-rng", action="store_true")
+    ap.add_argument("--max-ticks", type=int)
+    ap.add_argument("--show", type=int, default=20)
+    ap.add_argument("--info", action="store_true", help="print a summary of the trace and exit")
+    a = ap.parse_args(argv)
+
+    tr = Trace.open(a.trace)
+    if a.info:
+        return print_info(tr)
+    first = next(iter(tr.records()), None)
+    if first is None:
+        print("empty trace")
+        return 2
+    xform = rect_xform(tr.match) if (a.coords == "rect" and tr.match) else None
+    if a.against:
+        off = 0 if a.tick_offset == "auto" else int(a.tick_offset)
+        rep = diff_traces(tr, Trace.open(a.against), offset=off, tol=a.tol, ignore=a.ignore, xform=xform)
+        print(rep.format(a.show))
+        return 1 if rep.diverged else 0
+
+    from bloonsim.constants import DEFAULT_MODE, DEFAULT_RULESET
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.match.config import Loadout, MatchConfig
+
+    if not a.map:
+        print("--map is required when diffing against the simulator")
+        return 2
+    gd = load_game_data(None, a.mode or DEFAULT_MODE, a.ruleset or DEFAULT_RULESET)
+    inf_t, inf_p = _infer_loadouts(tr, gd)
+    loadouts = []
+    for i in (0, 1):
+        t = _split(getattr(a, f"loadout{i}")) or inf_t[i] or ["DartMonkey"]
+        p = _split(getattr(a, f"powers{i}"))
+        loadouts.append(Loadout(tuple(t), tuple(inf_p[i] if p is None else p)))
+    config = MatchConfig(map_name=a.map, loadouts=(loadouts[0], loadouts[1]), seed=a.seed,
+                         map_sides=tuple(a.map_sides.split(",")), mode=a.mode or DEFAULT_MODE,
+                         ruleset=a.ruleset or DEFAULT_RULESET)
+    notes = [f"loadouts: {loadouts[0]} | {loadouts[1]}"]
+    if a.tick_offset == "auto":
+        rt = trace_round_start_tick(tr.frames(0))
+        st = sim_round_start_tick(config, gd)
+        offset = (rt - st) if (rt is not None and st is not None) else 0
+        notes.append(f"auto offset: trace round 1 at frame {rt}, sim at frame {st}")
+    else:
+        offset = int(a.tick_offset)
+    if a.actions:
+        actions, ref = I.load(a.actions)
+    else:
+        actions, dnotes = I.derive_actions(tr.frames(), lambda: Names.of_trace(tr), gd, tick_offset=offset,
+                                           send_latency_ticks=a.send_latency_ticks,
+                                           loadouts=(loadouts[0].towers, loadouts[1].towers))
+        ref = I.REF_ORDINAL
+        notes += dnotes
+        if a.derive_only:
+            I.save(a.derive_only, actions, ref, dnotes)
+            print(f"wrote {len(actions)} actions to {a.derive_only}")
+            return 0
+    notes.append(f"{len(actions)} input actions ({ref})")
+    rep = run_diff(tr.frames(), lambda: Names.of_trace(tr), gd, config, actions, tower_ref=ref, offset=offset,
+                   tol=a.tol, ignore=a.ignore, sync_rng=not a.no_sync_rng, max_ticks=a.max_ticks, xform=xform,
+                   notes=notes)
+    print(rep.format(a.show))
+    return 1 if rep.diverged else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

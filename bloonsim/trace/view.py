@@ -1,0 +1,221 @@
+"""Canonical, comparable view of a frame, and the field-by-field comparison used by ``diff``.
+
+The view keeps only fields that the game and the sim both define, with engine ids replaced by positions (bloon
+ids, task ids and tower ids differ between the game and the sim; container *order* is CONFIRMED identical,
+ES §10). Keys starting with ``_`` are labels (ids, class names): shown in reports, never compared.
+
+Sections, in comparison order::
+
+    player       cash income income_mult lives income_timer global_cd
+    round        round active window
+    powers       {power name: {elapsed, uses}}
+    sent_queue   [{bloon count timer interval camo regen}]          (CRoundManager+0x48 queue)
+    bloons       [{type x y distance health max_health popped statuses}]   (alive, vector order)
+    towers       [{type x y ul0 ul1 target_mode rng weapons: [{slot state timer target shots}]}]
+    projectiles  [{x y px py pierce hits owner target}]             (live CProjectile-derived tasks)
+
+``target``/``owner`` are positions in ``bloons``/``towers`` of the same frame (-1 = none or not found).
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import math
+from dataclasses import dataclass
+from typing import Any, Callable, Iterator, Sequence
+
+from bloonsim.constants import BLOON_TYPE_FLAGS, STATUS_FLAGS, TARGET_MODE_FLAGS
+from bloonsim.trace import format as F
+from bloonsim.trace.reader import Frame, flag_name
+
+_BLOON_BY_FLAG = {v: k for k, v in BLOON_TYPE_FLAGS.items()}
+MODE_BY_FLAG = {v: k for k, v in TARGET_MODE_FLAGS.items()}
+_STATUS_BY_FLAG = {v: k for k, v in STATUS_FLAGS.items()}
+
+#: compared by default; anything else in the view is informational
+SECTIONS = ("player", "round", "powers", "sent_queue", "bloons", "towers", "projectiles")
+
+Xform = Callable[[int, float, float], tuple[float, float]]
+
+
+@dataclass
+class Names:
+    towers: list[str]
+    powers: list[str]
+    tower_mode: int = 0  # CFlagStringConvertor category mode: 0 -> flag 1 << i, else index i
+    power_mode: int = 0
+
+    @classmethod
+    def of_trace(cls, tr: Any) -> "Names":
+        return cls(list(tr.typenames.get(F.CAT_TOWERS, [])), list(tr.typenames.get(F.CAT_POWERS, [])),
+                   tr.typemodes.get(F.CAT_TOWERS, 0), tr.typemodes.get(F.CAT_POWERS, 0))
+
+    def tower(self, flag: int) -> str:
+        return flag_name(self.towers, flag, self.tower_mode)
+
+    def power(self, flag: int) -> str:
+        return flag_name(self.powers, flag, self.power_mode)
+
+
+def bloon_name(flag: int) -> str:
+    return _BLOON_BY_FLAG.get(flag, f"?{flag:#x}")
+
+
+def status_names(mask: int) -> tuple[str, ...]:
+    return tuple(_STATUS_BY_FLAG.get(1 << i, f"bit{i}") for i in range(64) if mask >> i & 1)
+
+
+def canonical(fr: Frame, names: Names, xform: Xform | None = None) -> dict[str, Any]:
+    slot = fr.slot
+
+    def xy(x: float, y: float) -> tuple[float, float]:
+        return xform(slot, x, y) if xform else (x, y)
+
+    p = fr.player or {}
+    r = fr.round or {}
+    view: dict[str, Any] = {
+        "player": {"cash": p.get("cash"), "income": p.get("income"), "income_mult": p.get("income_mult"),
+                   "lives": p.get("lives"), "income_timer": p.get("income_timer"), "global_cd": p.get("global_cd")},
+        "round": {"round": r.get("round"), "active": r.get("active"), "window": r.get("window")},
+        "powers": {names.power(w["key"]): {"elapsed": w["elapsed"], "uses": w["uses"]}
+                   for w in fr.powers},
+        "sent_queue": [{"bloon": bloon_name(w["bloon_type"]), "count": w["count"], "timer": w["timer"],
+                        "interval": w["interval"], "camo": w["camo"], "regen": w["regen"]}
+                       for w in fr.waves if w["queue"] == 0],
+    }
+    bloons = [b for b in fr.bloons if not b["removed"]]
+    bindex = {b["id"]: i for i, b in enumerate(bloons)}
+    vb = []
+    for b in bloons:
+        x, y = xy(b["x"], b["y"])
+        vb.append({"_id": b["id"], "type": bloon_name(b["type"]), "x": x, "y": y, "distance": b["distance"],
+                   "health": b["health"], "max_health": b["max_health"],
+                   "popped": int(b["flags"][F.BLOON_FLAG_POPPED_BYTE] != 0),
+                   "statuses": status_names(b["status_mask"])})
+    view["bloons"] = vb
+    towers = [t for t in fr.towers if not t["removed"]]
+    tindex = {t["id"]: i for i, t in enumerate(towers)}
+    vt = []
+    for t in towers:
+        x, y = xy(t["x"], t["y"])
+        vt.append({"_id": t["id"], "type": names.tower(t["type"]), "x": x, "y": y,
+                   "ul0": t["ul0"], "ul1": t["ul1"], "target_mode": MODE_BY_FLAG.get(t["target_mode"],
+                                                                                       t["target_mode"]),
+                   "rng": t["rng"],
+                   "weapons": [{"slot": w["slot"], "state": w["state"], "timer": w["timer"],
+                                "target": bindex.get(w["target_id"], -1) if w["target_id"] else -1,
+                                "shots": w["shots"]} for w in t["weapons"]]})
+    view["towers"] = vt
+    vp = []
+    for k in fr.tasks:
+        if not k["is_projectile"] or k["dead"]:
+            continue
+        x, y = xy(k["x"], k["y"])
+        px, py = xy(k["px"], k["py"])
+        vp.append({"_id": k["id"], "x": x, "y": y, "px": px, "py": py, "pierce": k["pierce"], "hits": k["hits"],
+                   "owner": tindex.get(k["owner_tower_id"], -1),
+                   "target": bindex.get(k["target_id"], -1) if k["target_id"] else -1})
+    view["projectiles"] = vp
+    return view
+
+
+# ------------------------------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Difference:
+    path: str  # e.g. "bloons[3].x"
+    generic: str  # e.g. "bloons.*.x" (for --ignore)
+    real: Any
+    sim: Any
+    label: str = ""  # entity label, e.g. "bloon #3 (Red, real id 45 / sim id 17)"
+
+    def __str__(self) -> str:
+        lab = f"  [{self.label}]" if self.label else ""
+        return f"{self.path}: real={_fmt(self.real)} sim={_fmt(self.sim)}{lab}"
+
+
+def _fmt(v: Any) -> str:
+    if isinstance(v, float):
+        return repr(v)
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{k}={_fmt(x)}" for k, x in v.items() if not str(k).startswith("_")) + "}"
+    return repr(v)
+
+
+def ignored(generic: str, patterns: Sequence[str]) -> bool:
+    if not patterns:
+        return False
+    parts = generic.split(".")
+    for i in range(1, len(parts) + 1):
+        g = ".".join(parts[:i])
+        if any(fnmatch.fnmatchcase(g, pat) for pat in patterns):
+            return True
+    return False
+
+
+def close(a: Any, b: Any, tol: float) -> bool:
+    if isinstance(a, float) or isinstance(b, float):
+        if a is None or b is None:
+            return True
+        fa, fb = float(a), float(b)
+        if math.isnan(fa) or math.isnan(fb):
+            return True  # not recorded on one side
+        if fa == fb:
+            return True
+        return abs(fa - fb) <= tol * max(1.0, abs(fa), abs(fb))
+    if a is None or b is None:
+        return True
+    return a == b
+
+
+def _label(section: str, i: int, a: dict[str, Any], b: dict[str, Any]) -> str:
+    kind = {"bloons": "bloon", "towers": "tower", "projectiles": "projectile", "sent_queue": "sent wave",
+            "weapons": "weapon slot"}.get(section, section)
+    what = a.get("type") or a.get("bloon") or ""
+    ids = f"real id {a.get('_id')} / sim id {b.get('_id')}" if "_id" in a else ""
+    inner = ", ".join(x for x in (str(what) if what else "", ids) if x)
+    return f"{kind} #{i}" + (f" ({inner})" if inner else "")
+
+
+def compare(real: dict[str, Any], sim: dict[str, Any], *, tol: float = 0.0,
+            ignore: Sequence[str] = (), sections: Sequence[str] = SECTIONS) -> Iterator[Difference]:
+    """Differences between two canonical views, in comparison order."""
+    for sec in sections:
+        if ignored(sec, ignore):
+            continue
+        yield from _cmp(real.get(sec), sim.get(sec), sec, sec, "", tol, ignore, sec)
+
+
+def _cmp(a: Any, b: Any, path: str, generic: str, label: str, tol: float, ignore: Sequence[str],
+         section: str) -> Iterator[Difference]:
+    if isinstance(a, dict) and isinstance(b, dict):
+        keys = list(a) + [k for k in b if k not in a]
+        for k in keys:
+            if str(k).startswith("_"):
+                continue
+            g = f"{generic}.{k}"
+            if ignored(g, ignore):
+                continue
+            if k not in a or k not in b:
+                yield Difference(f"{path}.{k}", g, a.get(k, "<missing>"), b.get(k, "<missing>"), label)
+                continue
+            yield from _cmp(a[k], b[k], f"{path}.{k}", g, label, tol, ignore, section)
+        return
+    if isinstance(a, list) and isinstance(b, list):
+        g = f"{generic}.*"
+        sec = generic.rsplit(".", 1)[-1]
+        for i, (x, y) in enumerate(zip(a, b)):
+            lab = label
+            if isinstance(x, dict) and isinstance(y, dict):
+                lab = (label + " > " if label else "") + _label(sec, i, x, y)
+            yield from _cmp(x, y, f"{path}[{i}]", g, lab, tol, ignore, section)
+        if len(a) != len(b):
+            extra = a[len(b)] if len(a) > len(b) else b[len(a)]
+            yield Difference(f"{path}.length", f"{generic}.length", len(a), len(b),
+                             f"first unmatched: {_fmt(extra)}")
+        return
+    if isinstance(a, tuple) and isinstance(b, tuple):
+        if a != b:
+            yield Difference(path, generic, a, b, label)
+        return
+    if not close(a, b, tol):
+        yield Difference(path, generic, a, b, label)

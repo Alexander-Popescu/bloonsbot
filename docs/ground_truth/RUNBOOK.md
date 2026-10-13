@@ -1,8 +1,176 @@
-# Ground-truth runbook
+# Ground truth runbook: recording the real game and comparing it with bloonsim
 
-Steps the user runs by hand. The agents never launch the game.
+This runbook covers BTD Battles 6.24 (Steam, macOS, x86_64 under Rosetta 2). It explains how to record what the real
+game computes on every tick, how to compare that recording with the simulator, and how to run the lldb checks that
+answer open questions in `docs/simulator/engine_semantics.md`.
 
-## Replay capture (Battles TV)
+Everything here runs on your local copy of the game only. The tools never modify the app bundle. They inject a
+read-only recorder dylib at launch, or attach a debugger.
+
+## 0. Rules (read first)
+
+* **Never** run the recorder or lldb in competitive online matches (matchmaking, ranked, arenas, events).
+* **Never** change gameplay while connected to multiplayer. Online sessions (Battles TV, or a private match against
+  your own second account) may only be recorded read-only.
+* **Never** unlock paid content. Sandbox needs Club membership, and the gate must not be patched or bypassed.
+* The recorder enforces the online rule itself. When it sees a live online match (you are a player, not a spectator,
+  `CGameScreen+0x6c4` is set, and `_g_bSkipGameConnection` is clear), it restores every pointer it swapped, goes
+  dormant until the game restarts, and writes `DORMANT: ...` to `recorder.log`. The only exception is
+  `launch_traced.py --allow-private-match`, which is for a private match against your own second account and is
+  still read-only.
+
+### Ban-risk caveats
+
+* Ninja Kiwi's terms forbid modifying or tampering with the client. Injected code, and a debugger attached to the
+  game, can be detected by client-side or server-side checks even when they only read memory. **The account you use
+  can be flagged or banned.** Prefer an account you can afford to lose, and stay offline whenever possible.
+* The recorder sends no network traffic and changes no game state, but it does change frame timing slightly. lldb
+  breakpoints pause the whole process. Online, a pause can lag, desync or disconnect you. A disconnect can count as a
+  loss, and odd timing patterns may look like cheating. **Do not attach lldb while any online session is open**,
+  Battles TV included, unless you accept that risk.
+* Do not share traces or offsets publicly.
+* If anything looks wrong, quit the game. Nothing persists after a restart: the recorder is only loaded when you
+  launch through `launch_traced.py`.
+
+## 1. Which game modes are safe
+
+| Mode | Online? | Recorder | lldb checks | Notes |
+|---|---|---|---|---|
+| Tutorial / offline practice | no | records | all checks | Scripted local opponent (`CCommandQueueGameController`). Safest choice. Towers are limited by the tutorial. |
+| Sandbox (Club members only) | local | records | all checks; best for `swap29` | Unlimited cash and free choice of towers and upgrades. Use it only if your account has Club; never bypass the gate. |
+| Battles TV (watch replays) | streamed | records read-only (spectating, so not dormant) | read-only checks at your own risk (see caveats) | Both fields are mirrors. Good source of real players' inputs for the diff. |
+| Private match vs your own second account | online | dormant unless `--allow-private-match` | not recommended | Read-only recording only. Never queue for matchmaking in that session. |
+| Matchmaking / ranked / events | online | **dormant (forced)** | **never** | Out of scope. |
+
+## 2. One-time setup (about 1 minute)
+
+Run every command in this runbook from the repository root (`tools/venv_run.py` runs a script or module with the project venv; the `.` argument is the checkout root):
+
+```
+python3 -I tools/venv_run.py . tools/trace/build.py --regen
+```
+
+This command:
+1. Re-verifies every offset and address against the binary copy `game_data/bin/BTDB-Steam`. It expects
+   `176/176 static checks passed`; UUID `6F1F6F1D-B5F9-3757-842F-A9EBAF662F59` is identical to the installed app.
+2. Writes `tools/trace/btdb_layout.h` and `btdb_layout.json`.
+3. Builds `tools/trace/build/btdb_recorder.dylib` (x86_64).
+
+For lldb you also need Xcode (already installed) and permission to attach. Run `DevToolsSecurity -status`. If it
+says disabled, either approve the macOS prompt on the first attach or run `sudo DevToolsSecurity -enable` once. The
+game binary is unsigned and has no hardened runtime, so SIP does not need to change.
+
+## 3. Record a trace (about 5 to 20 minutes, the length of the match)
+
+1. Make sure Steam is running.
+2. Launch the game with the recorder:
+   ```
+   python3 -I tools/venv_run.py . tools/trace/launch_traced.py --wait
+   ```
+   Options: `--every N` records every Nth tick (smaller files; action stamps become approximate), and `--dir DIR`
+   changes the output directory (default `game_data/traces/`, which is git-ignored).
+   If the game relaunches itself through Steam and the recorder is missing (no `recorder loaded` line in
+   `game_data/traces/recorder.log`), set Steam's launch options for the game to
+   `DYLD_INSERT_LIBRARIES="<abs path>/tools/trace/build/btdb_recorder.dylib" %command%`, launch from Steam, and remove
+   the option afterwards.
+3. Play a match in one of the safe modes (section 1). Note the **map** and both **loadouts**. The trace stores tower
+   and power names, but not the map name.
+4. Leave the match or quit. Each match is written to its own file:
+   `game_data/traces/btdb_<date>_<time>_p<pid>_m<n>.btrace`. Expect about 1 to 3 MB per minute.
+5. Check the trace:
+   ```
+   python3 -I tools/venv_run.py . -m bloonsim.trace.diff game_data/traces/<file>.btrace --info
+   ```
+   You should see frames for both slots, increasing ticks and a non-zero round.
+
+`recorder.log` shows what happened: `hooks armed`, `match N detected: local_slot=... online_flag=...`,
+`recording match N to ...`, `match N ended`, or `DORMANT: ...`.
+
+## 4. Compare with the simulator (seconds to a few minutes)
+
+```
+python3 -I tools/venv_run.py . -m bloonsim.trace.diff game_data/traces/<file>.btrace \
+    --map park --loadout0 DartMonkey,TackTower,BananaFarm --loadout1 ... [--mode Assault --ruleset ClassicRules]
+```
+
+* The inputs (placements, upgrades, sells, targeting, sends and power uses) are derived from the trace. To inspect or
+  edit them, write them out with `--derive-only inputs.json`, then pass the file back with `--actions inputs.json`.
+  `--actions` also accepts a bloonsim replay log, and the `bloonsim/replay/` converter output (format
+  `bloonsim-timed-actions`; see `bloonsim/trace/inputs.py`).
+* Tick alignment defaults to `--tick-offset auto`, which aligns the first frame of round 1. You can pass a number
+  instead.
+* The output gives the **first divergent tick** (trace tick and sim tick), the slot, the entity
+  (for example `tower #0 (DartMonkey, real id 7 / sim id 3) > weapon slot #0`), the field, and both values. It also
+  lists every other difference in that frame, the actions the sim rejected before that point, and the sim features
+  that were reached but are not implemented.
+* `--ignore 'bloons.*.popped' --ignore projectiles` skips fields or sections (globs on paths such as
+  `towers.*.weapons.*.timer`). `--tol 0` makes the comparison exact; the default relative tolerance is `1e-5`.
+* `--coords rect` maps game positions through the map rectangle recorded in the trace. Use it if positions are
+  consistently offset or scaled (this interpretation is UNVERIFIED). `--no-sync-rng` stops copying tower RNG seeds
+  from the game.
+* `--against other.btrace` compares two traces, for example two real runs, or a real run against a sim export.
+
+Not derived from traces (they are listed in the notes): tower abilities, banana and bank collection, tower commands,
+aim points, and power targets. Expect the first divergence there when a match uses them.
+
+## 5. lldb checks (each needs a few minutes of play; run them offline)
+
+Start the checker, then start or continue the game:
+
+```
+python3 -I tools/venv_run.py . tools/trace/lldb_checks.py --wait --checks swap29,grid,bloonstore,child_spacing,ray_radii,boost_tick --timeout 1800
+```
+
+You can attach to a running game with `--pid <pid>` instead (`launch_traced.py` prints the pid). The checker sets
+breakpoints and only reads memory. It prints `RESULT <check>: ...` lines and detaches at the end, and the game keeps
+running. While breakpoints are active the game runs slower, `boost_tick` and the swap29 sampling windows in
+particular.
+
+| Check | What to do in game | Time | Answers |
+|---|---|---|---|
+| `swap29` (most important) | Sandbox: buy upgrades in exactly these orders (`1` = path 1): Tack Shooter 1111, Tack Shooter 11112, Dart Monkey 222, Banana Farm 11222 and 22211, Monkey Sub 221, Bloonchipper 11. After the last upgrade of each, let the tower attack bloons for about 30 s. | 10 to 15 min | Every upgrade logs the weapons before and after (swapped or same object, class, FireDelay `+0x190`, CooldownTime `+0x194`, range, MaxShots, ammo, store cap). For the known cases it prints which `upgrade_swap_replay` policies (`none` / `replay` / `rebuild` / `rebuild_file_order`) match the measured value: Ring of Fire cooldown 1.324 vs 0.202; bank MaxShots 45 vs 63; Ring of Fire AoE range 80 vs 90 (read from `GetBloonsInRange` called by `CAreaOfEffectTask::FireAt`); Sub and Dart initial pierce 3 vs 1 and 1 vs 5 (pierce at the first `CProjectile::OnCollision`). |
+| `grid` | any match | under 1 min | Cell size at `CBloonManager+0x30b8/+0x30bc` and the `CGlobalVariables` size it comes from (cell = int(w/24) x int(h/16)). The sim assumes 20 x 20. |
+| `bloonstore` | place a Bloonchipper with bloons on the track (upgrade it too) | 2 min | `BloonStoreCap` (`+0x1f8`). Static result: the default is 10 (`CBloonStore` constructor at 0x100355791). |
+| `child_spacing` | any round with Black, White, Zebra, Rainbow, Ceramic or MOAB-class bloons being popped | 2 to 5 min | Spacing per parent type (xmm2 at 0x10010b330). Static rule: min((maxX - minX) * 0.5, 20). |
+| `ray_radii` | a tower with a RayIntersect weapon must fire | 2 to 5 min | Radius per bloon type (xmm3 at the `Intersects` call 0x10042e3f7). Static rule: sprite height + (-20 for MOAB-class, -3 for others). |
+| `boost_tick` | start lldb **before** the match (in the menu), then start a match with powers and wait about 60 s | 1 to 2 min | Number of `PowerUseTracker` updates before each power first becomes ready. engine_semantics expects 900; the sim currently gives 901. |
+
+Common problems:
+* `attach failed`: enable Developer Tools access (section 2) and make sure only one BTDB-Steam is running.
+* `UUID ... != verified build`: the game was updated. Re-run `build.py --regen` against a new binary copy. If static
+  checks fail, the offsets need to be redone.
+
+## 6. Results already established statically (no game needed)
+
+* `BloonStoreCap` defaults to **10**: the `CBloonStore` constructor writes it at 0x100355791. Only
+  `CWeaponFactory::ApplyUpgrade` (0x1000bbc92) reads the key, and `CBloonStore::Clone` does not copy `+0x1f8`, so a
+  swapped-in clone falls back to 10. The sim knob `bloon_store_default_cap` is currently 6.
+  `CBloonStore::CanFire` (0x100356196) counts stored bloons with Ceramic = 3 and every other type = 1, refuses as
+  soon as it finds a MOAB-class bloon, and allows firing while the count is below the cap.
+* `CWeapon+0x190` is **FireDelayTime** (wind-up) and `+0x194` is **CooldownTime**. `upgrade_diff_report.md` labels
+  `+0x190` as CooldownTime, which is wrong.
+* RayIntersect: the candidates are `GetBloonsInRange(pos, TargetRange)`; the radius is the compound-sprite height
+  plus -20 for MOAB-class or -3 for others; underground bloons are skipped; the hit test is a standard
+  segment-circle intersection (`Intersects` 0x10042e65e).
+* Grid cell = (float)(int)(`CGlobalVariables.w` / 24) x (float)(int)(h / 16) (`RebuildGrid` 0x10010c1f0). It
+  depends on the logical screen size, which the trace records in every `round` record (`cell_w`, `cell_h`) and in
+  the `match` record.
+* Child spacing = min((maxX - minX) * 0.5, 20) (0x10010b330).
+* `CFlagStringConvertor::StringToFlag` returns `1 << i`, or the index `i` when the category mode dword is non-zero.
+  The trace stores the mode next to each name list.
+
+## 7. Reference
+
+* Hooks: data pointers in `__DATA,__const` vtables are swapped; no code is patched (Rosetta-safe). The hooked
+  entries are `CGameScreen::Process` (entry 0x100c2f6c8 -> 0x1004ce6fe) and `FixedProcess` (vptr+0x18) of
+  `CPlayerGameController` (0x100c077f0), `CNetworkGameController` (0x100c05f30), `CCommandQueueGameController`
+  (0x100c07870), `CGhostGameController` (0x100c0be98) and `CGameController` (0x100c05ee0). A frame is the state
+  "at the end of tick n of slot s", which equals the sim state after `step()` with `state.tick == n + 1`.
+* Format: `bloonsim/trace/format.py`. The trace header also carries the schema. The parser is
+  `bloonsim/trace/reader.py`.
+* Every address and offset, with the instruction that proves it: `tools/trace/gen_layout.py` (`EVIDENCE`).
+
+## 8. Replay capture (Battles TV)
 
 Goal: keep a local copy of the Battles TV replays the game **already downloads** while you browse it, then turn them
 into a dataset. Format and addresses: `REPLAY_FORMAT.md`.

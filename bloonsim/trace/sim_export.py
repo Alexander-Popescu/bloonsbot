@@ -1,0 +1,185 @@
+"""Export simulator state as trace records (same schema as the game recorder).
+
+``SimExporter(gd)`` turns ``(MatchState, slot)`` into the record list of one frame. :func:`export_match` writes a
+whole sim run to a ``.btrace`` file, so real and simulated runs are read and compared by the same code.
+Fields the sim does not model are written as NaN (floats) or 0; :mod:`bloonsim.trace.view` skips NaN.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable
+
+from bloonsim.constants import BLOON_TYPE_FLAGS, DT, TARGET_MODE_FLAGS
+from bloonsim.trace import format as F
+from bloonsim.trace.reader import Frame, FrameAssembler, decode_record
+from bloonsim.trace.writer import TraceWriter, encode_record
+
+if TYPE_CHECKING:
+    from bloonsim.data.gamedata import GameData
+    from bloonsim.match.match import Match
+    from bloonsim.match.state import MatchState
+
+NAN = math.nan
+Records = list[tuple[int, dict[str, Any]]]
+
+
+class SimExporter:
+    """Stateful per run: tower/power names are sent once; wave identities are stable serials."""
+
+    def __init__(self, gd: "GameData") -> None:
+        self.gd = gd
+        self.tower_names = list(gd.towers)
+        self.power_names = list(gd.powers)
+        self._tower_flag = {n: 1 << i for i, n in enumerate(self.tower_names)}
+        self._power_flag = {n: i for i, n in enumerate(self.power_names)}  # index mode (more than 64 powers)
+        self._names_sent = False
+        self._wave_ids: dict[int, tuple[Any, int]] = {}  # id(obj) -> (obj kept alive, serial)
+
+    def tower_flag(self, name: str) -> int:
+        if name not in self._tower_flag:  # sub-towers / power towers not in gd.towers
+            self.tower_names.append(name)
+            self._tower_flag[name] = 1 << (len(self.tower_names) - 1)
+            self._names_sent = False
+        return self._tower_flag[name]
+
+    def _wave_serial(self, w: Any) -> int:
+        k = id(w)
+        e = self._wave_ids.get(k)
+        if e is None or e[0] is not w:
+            e = (w, len(self._wave_ids) + 1)
+            self._wave_ids[k] = e
+        return e[1]
+
+    def header_records(self, ms: "MatchState") -> Records:
+        return [(F.R_MATCH, {"match_index": 0, "local_slot": 0, "skip_connection": 1, "step": DT,
+                             **{f"rect{s}_{c}": NAN for s in (0, 1) for c in "abcd"}}),
+                (F.R_NOTE, {"text": f"bloonsim export: map={ms.config.map_name} seed={ms.config.seed}"})]
+
+    def frame_records(self, ms: "MatchState", slot: int) -> Records:
+        gd = self.gd
+        p = ms.players[slot]
+        side = ms.sides[slot]
+        out: Records = []
+        bloon_rows = self._bloon_rows(side)
+        tasks = list(side.tasks.values())
+        # tower names first (types may grow with sub-towers)
+        for t in side.towers.values():
+            self.tower_flag(t.type_name)
+        if not self._names_sent:
+            out.append((F.R_TYPENAMES, {"category": F.CAT_TOWERS, "mode": 0, "names": self.tower_names}))
+            out.append((F.R_TYPENAMES, {"category": F.CAT_POWERS, "mode": 1, "names": self.power_names}))
+            self._names_sent = True
+        out.append((F.R_FRAME, {"slot": slot, "over1": int(p.game_over), "recorded_every": 1, "tick": ms.tick - 1,
+                                "clock": p.game_time, "step": DT, "acc": NAN, "speed": 1.0, "procmul": 1.0,
+                                "n_bloons": len(bloon_rows), "n_towers": len(side.towers), "n_tasks": len(tasks)}))
+        out.append((F.R_PLAYER, {"cash": p.cash, "income": p.income, "income_mult": p.income_multiplier,
+                                 "lives": p.lives, "income_timer": p.income_timer, "net_income_timer": NAN,
+                                 "global_cd": p.global_power_lock, "clock_started": 1}))
+        rs = side.round
+        out.append((F.R_ROUND, {"round": rs.round, "active": int(rs.active), "window": rs.spawn_window, "rbe": 0,
+                                "rf_round": ms.round.current, "rf_rng": ms.round.round_rng.state & 0xFFFFFFFF,
+                                "cell_w": NAN, "cell_h": NAN, "n_sent": len(side.spawner.send_queue)}))
+        if slot == 0:
+            for tm in ms.round.timers:
+                out.append((F.R_TIMER, {"threshold": tm.threshold, "elapsed": tm.elapsed, "round": tm.round}))
+        for tr in p.powers:
+            out.append((F.R_POWER, {"key": self._power_flag.get(tr.power, 0), "elapsed": tr.elapsed,
+                                    "uses": tr.uses}))
+        for i, w in enumerate(side.spawner.send_queue):
+            out.append((F.R_WAVE, {"queue": 0, "camo": int(w.camo), "regen": int(w.regrow), "sent": int(w.sent),
+                                   "index": i, "bloon_type": BLOON_TYPE_FLAGS.get(w.bloon, 0),
+                                   "count": w.remaining_count, "raw_interval": w.interval, "duration": NAN,
+                                   "id": 0, "interval": w.interval, "timer": w.timer, "n_mods": len(w.modifiers),
+                                   "ptr": self._wave_serial(w)}))
+        bt = side.bloons
+        order = gd.bloon_order
+        for i in bloon_rows:
+            bid = int(bt.id[i])
+            sts = bt.statuses.get(bid) or {}
+            mask = 0
+            for bit in sts:
+                mask |= int(bit)
+            flags = bytearray(8)
+            flags[F.BLOON_FLAG_POPPED_BYTE] = 1 if bool(bt.popped[i]) else 0
+            out.append((F.R_BLOON, {"id": bid, "type": BLOON_TYPE_FLAGS.get(order[int(bt.type_idx[i])], 0),
+                                    "x": float(bt.x[i]), "y": float(bt.y[i]), "distance": float(bt.distance[i]),
+                                    "health": float(bt.health[i]), "max_health": float(bt.max_health[i]),
+                                    "flags": bytes(flags), "removed": 0, "n_status": len(sts), "status_mask": mask,
+                                    "path_index": int(bt.route[i])}))
+            for bit in sorted(sts):
+                s = sts[bit]
+                out.append((F.R_STATUS, {"bloon_id": bid, "type": int(bit),
+                                         "duration": float(getattr(s, "duration", NAN)),
+                                         "remaining": float(getattr(s, "remaining", NAN)),
+                                         "layers": int(getattr(s, "layers_left", 0))}))
+        for t in side.towers.values():
+            ul0 = sum(1 for x in t.upgrade_seq if x == 0)
+            weapons = [w for w in t.weapons if w is not None]
+            out.append((F.R_TOWER, {"id": t.id, "type": self.tower_flag(t.type_name), "x": t.x, "y": t.y,
+                                    "ul0": ul0, "ul1": len(t.upgrade_seq) - ul0,
+                                    "spent": int(round(t.total_spent)),
+                                    "target_mode": TARGET_MODE_FLAGS.get(t.targeting, 0),
+                                    "rng": t.rng_state & 0xFFFFFFFF, "n_slots": len(t.weapons),
+                                    "n_children": len(t.children)}))
+            for w in weapons:
+                out.append((F.R_WEAPON, {"tower_id": t.id, "slot": w.slot, "slot_enabled": 1,
+                                         "enabled": int(w.enabled), "state": int(w.phase), "timer": w.timer,
+                                         "target_id": w.target or 0, "fire_delay": NAN,
+                                         "cooldown": NAN if w.cooldown_override is None else w.cooldown_override,
+                                         "range": NAN, "ammo_cap": -1,
+                                         "ammo_left": -1 if w.ammo is None else w.ammo,
+                                         "shots": w.shots_this_round}))
+        for k in tasks:
+            proj = getattr(k, "kind", "") == "projectile"
+            rec: dict[str, Any] = {"owner_tower_id": int(getattr(k, "owner_tower", 0) or 0),
+                                   "dead": int(not getattr(k, "alive", True)), "is_projectile": int(proj),
+                                   "ptr": int(getattr(k, "id", 0))}
+            if proj:
+                rec.update({"id": k.id, "x": k.x, "y": k.y, "px": k.prev_x, "py": k.prev_y, "pierce": k.pierce_left,
+                            "hits": len(k.hit_moabs), "target_id": k.target_bloon or 0, "elapsed": k.elapsed,
+                            "lifetime": NAN})
+            else:
+                rec.update({"x": float(getattr(k, "x", NAN)), "y": float(getattr(k, "y", NAN))})
+            out.append((F.R_TASK, rec))
+        out.append((F.R_FRAME_END, {"slot": slot, "tick": ms.tick - 1}))
+        return out
+
+    @staticmethod
+    def _bloon_rows(side: Any) -> list[int]:
+        bt = side.bloons
+        return [i for i in range(bt.n) if bool(bt.alive[i])]
+
+
+def sim_frames(ex: SimExporter, ms: "MatchState", slots: tuple[int, ...] = (0, 1)) -> list[Frame]:
+    """The current sim state as decoded frames (records go through the binary encoding, so values are rounded
+    exactly like a written trace)."""
+    out = []
+    for slot in slots:
+        fa = FrameAssembler()
+        for t, v in ex.frame_records(ms, slot):
+            fr = fa.feed(t, decode_record(t, encode_record(t, v)[8:]))
+            if fr is not None:
+                out.append(fr)
+    return out
+
+
+def export_match(match: "Match", path: str | Path, ticks: int, *,
+                 before_step: Callable[["Match"], None] | None = None) -> Path:
+    """Run ``match`` for ``ticks`` ticks, writing both slots after every tick (slot 0 then slot 1)."""
+    ex = SimExporter(match.gd)
+    with TraceWriter(path, header_extra={"match": {"index": 0, "local_slot": 0, "spectating": False,
+                                                   "live_online": False, "source": "bloonsim"},
+                                         "config": {"map": match.state.config.map_name,
+                                                    "seed": match.state.config.seed}}) as w:
+        w.records(ex.header_records(match.state))
+        for _ in range(ticks):
+            if match.result is not None:
+                break
+            if before_step is not None:
+                before_step(match)
+            match.step()
+            for slot in (0, 1):
+                w.records(ex.frame_records(match.state, slot))
+    return Path(path)

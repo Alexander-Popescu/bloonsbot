@@ -1,0 +1,499 @@
+"""Static verification of every address / field offset the trace tooling uses, and generation of the layout files.
+
+Reads the BTDB-Steam 6.24 binary copy (read-only) with ``xcrun nm`` / ``xcrun objdump`` / ``xcrun dwarfdump`` and
+checks, for every hook address and every field offset, the instruction or symbol that proves it (the "evidence"
+table below). If every check passes it writes:
+
+* ``tools/trace/btdb_layout.h``  - constants for ``recorder.cpp`` (hook slots, offsets, crypt key tables, UUID,
+  the vtables of every class derived from ``CProjectile``);
+* ``tools/trace/btdb_layout.json`` - the same data for ``lldb_checks.py`` and ``bloonsim.trace``.
+
+Usage (via the project runner, see docs/ground_truth/RUNBOOK.md):
+  python3 -I tools/venv_run.py <worktree> tools/trace/gen_layout.py [--binary PATH] [--check-only]
+
+Exit code 0 = every check passed. ``tests/trace/test_layout_static.py`` runs ``--check-only`` when the binary
+copy is present.
+"""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import json
+import os
+import re
+import struct
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_BINARY = "/Users/alex/Documents/Programming Projects/bloonsBot/game_data/bin/BTDB-Steam"
+EXPECTED_UUID = "6F1F6F1D-B5F9-3757-842F-A9EBAF662F59"
+
+# ------------------------------------------------------------------------------------------------------------------
+# Evidence: (name, address, regex that must match the instruction text at that address, meaning).
+# The offsets below are exactly the ones recorder.cpp / lldb_checks.py read.
+# ------------------------------------------------------------------------------------------------------------------
+EVIDENCE: list[tuple[str, int, str, str]] = [
+    # tick loop (CGameScreen::Process) and the per-tick virtual call we hook
+    ("gs.games", 0x1004CE89B, r"mov\s+rdi, qword ptr \[rbx \+ 8\*r13 \+ 0x1040\]", "CGameScreen+0x1040: CGame*[2]"),
+    ("gs.game_process_call", 0x1004CE8A6, r"call\s+0x100213f60", "CGame::Process per slot per tick"),
+    ("gs.controllers", 0x1004CE8AB, r"mov\s+rdi, qword ptr \[rbx \+ 8\*r13 \+ 0x1060\]", "CGameScreen+0x1060: controller*[2]"),
+    ("gs.fixedprocess_call", 0x1004CE8BE, r"call\s+qword ptr \[rax \+ 0x18\]", "controller vtbl+0x18 FixedProcess, per tick"),
+    ("gs.fixedprocess_call_spectate", 0x1004CBC51, r"call\s+qword ptr \[rax \+ 0x18\]", "same call in ProcessSpectating"),
+    ("gs.local_slot", 0x1004CE715, r"cmp\s+dword ptr \[rdi \+ 0x1070\], -0x1", "CGameScreen+0x1070 local slot (-1 spectator)"),
+    ("gs.step", 0x1004CE83E, r"movss\s+xmm0, dword ptr \[rbx \+ 0x1120\]", "CGameScreen+0x1120 fixed step"),
+    ("gs.speed", 0x1004CE7DF, r"movss\s+xmm1, dword ptr \[rbx \+ 0x1128\]", "CGameScreen+0x1128 speed multiplier"),
+    ("gs.procmul", 0x1004CE7EB, r"mulss\s+xmm1, dword ptr \[rbx \+ 0x112c\]", "CGameScreen+0x112c process multiplier"),
+    ("gs.round_timers", 0x1004CC558, r"mov\s+r15, qword ptr \[rbx \+ 0x1148\]", "CGameScreen+0x1148 round-start timers {thr, elapsed, round}"),
+    ("gs.online_flag", 0x1004CE99E, r"cmp\s+byte ptr \[rbx \+ 0x6c4\], 0x0", "CGameScreen+0x6c4 network-game flag"),
+    ("gs.skip_connection", 0x1004CE993, r"0x100d71d08 <_g_bSkipGameConnection>", "_g_bSkipGameConnection"),
+    ("gs.vcall_process", 0x10074D0DB, r"mov\s+rax, qword ptr \[rax \+ 0x88\]", "CBaseScreen::_Process -> vtbl+0x88 (Process)"),
+    # controller / game
+    ("ctrl.game", 0x1002232FB, r"mov\s+rax, qword ptr \[rdi \+ 0x8\]", "controller+0x8 CGame*"),
+    ("ctrl.income_timer", 0x100223321, r"addss\s+xmm0, dword ptr \[rdi \+ 0x10\]", "CPlayerGameController+0x10 income timer"),
+    ("ctrl.net_income_timer", 0x10021C33B, r"addsd\s+xmm0, qword ptr \[rdi \+ 0x268\]", "CNetworkGameController+0x268 mirror income timer (double)"),
+    ("game.over", 0x1002232FF, r"cmp\s+byte ptr \[rax \+ 0xe15\], 0x0", "CGame+0xe15/+0xe16 game-over flags"),
+    ("game.gsp", 0x10022332B, r"mov\s+r15, qword ptr \[rax \+ 0xe0\]", "CGame+0xe0 CGameSystemPointers*"),
+    ("game.rules", 0x1002177B6, r"mov\s+rax, qword ptr \[rdi \+ 0xe30\]", "CGame+0xe30 CGameRules*"),
+    ("game.map", 0x1002177CB, r"mov\s+rax, qword ptr \[rax \+ 0x1e0\]", "gsp+0x1e0 CMap*"),
+    # CGameSystemPointers (constructor stores)
+    ("gsp.bm", 0x1000C3C6C, r"mov\s+qword ptr \[rbx \+ 0xe0\], r8", "gsp+0xe0 CBloonManager*"),
+    ("gsp.wtm", 0x1000C3C73, r"mov\s+qword ptr \[rbx \+ 0xe8\], r9", "gsp+0xe8 CWeaponTaskManager*"),
+    ("gsp.tm", 0x1000C3C7A, r"mov\s+qword ptr \[rbx \+ 0xf0\], r12", "gsp+0xf0 CTowerManager*"),
+    ("gsp.rm", 0x1000C3C81, r"mov\s+qword ptr \[rbx \+ 0xf8\], rdx", "gsp+0xf8 CRoundManager*"),
+    ("gsp.tf", 0x1000C3CA4, r"mov\s+qword ptr \[rbx \+ 0x120\], rdi", "gsp+0x120 CTowerFactory*"),
+    ("gsp.profile", 0x100223343, r"mov\s+rbx, qword ptr \[r15 \+ 0x1d0\]", "gsp+0x1d0 CGameProfile*"),
+    ("gs.gsp", 0x1004CBB7D, r"mov\s+rax, qword ptr \[rbx \+ 0x1050\]", "CGameScreen+0x1050: CGameSystemPointers*[2]"),
+    ("gs.ghost", 0x1004CE722, r"cmp\s+byte ptr \[rbx \+ 0x1074\], 0x0", "CGameScreen+0x1074 ghost game"),
+    ("gs.acc", 0x1004CE7F3, r"addss\s+xmm1, dword ptr \[rbx \+ 0x1124\]", "CGameScreen+0x1124 accumulator"),
+    ("game.simtype", 0x1002123E0, r"mov\s+dword ptr \[rbx \+ 0xe10\], r15d", "CGame+0xe10 eSimulationType"),
+    ("map.rect", 0x100227959, r"movups\s+xmmword ptr \[r15 \+ 0x68\], xmm0", "CMap+0x68 RectStruct"),
+    ("bm.rng", 0x10010D39B, r"add\s+eax, dword ptr \[rdi \+ 0x3150\]", "CBloonManager+0x3150 adjustment seed/RNG"),
+    ("binfo.rbe", 0x10017299B, r"mov\s+eax, dword ptr \[rax \+ 0x34\]", "SBloonInfo+0x34 RBE"),
+    ("binfo.radius", 0x1001729D1, r"movss\s+xmm0, dword ptr \[rax \+ 0x38\]", "SBloonInfo+0x38 Radius"),
+    ("tower.shots", 0x1002B2827, r"inc\s+dword ptr \[rbx \+ 0x31c\]", "CBaseTower+0x31c shots fired"),
+    ("tower.hand", 0x1002B1317, r"mov\s+byte ptr \[rbx \+ 0x33e\], al", "CBaseTower+0x33e hand"),
+    ("weapon.enabled", 0x1002B27C7, r"mov\s+byte ptr \[r12 \+ 0x48\], al", "CWeapon+0x48 slot enabled copy"),
+    ("task.gsp", 0x10041A715, r"mov\s+rcx, qword ptr \[rdi \+ 0x170\]", "CWeaponTask+0x170 CGameSystemPointers*"),
+    ("proj.lifetime", 0x10041A89B, r"lea\s+rsi, \[rbx \+ 0x2c0\]", "CProjectile+0x2c0 LimitedDuration"),
+    ("rm.spawning", 0x100155F37, r"cmp\s+byte ptr \[rdi \+ 0x41\], 0x0", "CRoundManager+0x41 processing enabled"),
+    ("rf.round", 0x10015709B, r"mov\s+dword ptr \[r15 \+ 0xa0\], eax", "CRoundFactory+0xa0 round"),
+    ("wave.swaveinfo", 0x10034AAC9, r"movups\s+xmmword ptr \[rdi \+ 0x8\], xmm0", "CBloonWave+0x8..+0x1f = SWaveInfo {type, camo, regen, count, Interval, duration, sent}"),
+    ("swaveinfo.camo", 0x1001567EE, r"mov\s+byte ptr \[r12 \+ 0x4\], r13b", "SWaveInfo+0x4 camo (+0x5 regen)"),
+    ("swaveinfo.count", 0x100156808, r"mov\s+dword ptr \[r12 \+ 0x8\], eax", "SWaveInfo+0x8 quantity"),
+    ("conv.root", 0x100084935, r"mov\s+rcx, qword ptr \[rdi \+ 0x10\]", "CFlagStringConvertor+0x8 map begin / +0x10 root"),
+    ("conv.node_value", 0x1000849DD, r"add\s+rax, 0x28", "category node value at +0x28 (key +0x20)"),
+    ("conv.names", 0x100094B62, r"mov\s+rdx, qword ptr \[rax \+ 0x8\]", "category +0x8 vector<std::string> names"),
+    ("gsp.rules", 0x100223337, r"add\s+rdi, qword ptr \[r15 \+ 0x1d8\]", "gsp+0x1d8 CGameRules*"),
+    ("gsp.rf", 0x100157094, r"mov\s+r15, qword ptr \[rcx \+ 0x148\]", "gsp+0x148 CRoundFactory*"),
+    # profile
+    ("profile.cash", 0x10024ED17, r"add\s+rdi, 0xe0", "CGameProfile+0xe0 cash CCryptVar<double>"),
+    ("profile.income", 0x10024ED59, r"add\s+rdi, 0x118", "CGameProfile+0x118 base income CCryptVar<double>"),
+    ("profile.income_mult", 0x10024EF1A, r"add\s+rdi, 0x138", "CGameProfile+0x138 income multiplier CCryptVar<float>"),
+    ("profile.lives", 0x10024804E, r"add\s+r14, 0xbc", "CGameProfile+0xbc lives CCryptVar<int>"),
+    ("profile.clock", 0x10024AACA, r"addsd\s+xmm0, qword ptr \[rbx \+ 0x28\]", "CGameProfile+0x28 match clock (double)"),
+    ("profile.started", 0x10024AABF, r"cmp\s+byte ptr \[rbx \+ 0x38\], 0x0", "CGameProfile+0x38 clock running"),
+    ("profile.trackers", 0x1004DEDBA, r"mov\s+r12, qword ptr \[rdi \+ 0x228\]", "CGameProfile+0x228 map<u64, PowerUseTracker>"),
+    ("profile.global_cd", 0x10024AAD4, r"lea\s+r15, \[rbx \+ 0x240\]", "CGameProfile+0x240 global power cooldown"),
+    ("tracker.elapsed", 0x100246AA7, r"add\s+rdi, 0x40", "PowerUseTracker+0x40 elapsed CCryptVar<float>"),
+    ("tracker.uses", 0x10024699C, r"lea\s+r14, \[rbx \+ 0x70\]", "PowerUseTracker+0x70 uses CCryptVar<long long>"),
+    ("tracker.node", 0x10024AA86, r"lea\s+rdi, \[r12 \+ 0x28\]", "tracker map node value at +0x28 (key at +0x20)"),
+    # bloon manager / bloons
+    ("bm.bloons", 0x10010BA39, r"mov\s+r15, qword ptr \[rbx \+ 0x8\]", "CBloonManager+0x8/+0x10 vector<CBloon*>"),
+    ("bm.cell_w", 0x10010C224, r"movss\s+dword ptr \[r14 \+ 0x30b8\], xmm0", "CBloonManager+0x30b8 grid cell width"),
+    ("bm.cell_h", 0x10010C247, r"movss\s+dword ptr \[r14 \+ 0x30bc\], xmm0", "CBloonManager+0x30bc grid cell height"),
+    ("bloon.id", 0x10017255D, r"mov\s+dword ptr \[rbx \+ 0x1d8\], eax", "CBloon+0x1d8 id (CBloon::iIDPool)"),
+    ("bloon.info", 0x100172984, r"mov\s+rax, qword ptr \[rdi \+ 0x280\]", "CBloon+0x280 SBloonInfo* (type at +0x30)"),
+    ("bloon.type", 0x10017298B, r"mov\s+eax, dword ptr \[rax \+ 0x30\]", "SBloonInfo+0x30 type flag"),
+    ("pos.xy", 0x1000F338C, r"movss\s+dword ptr \[rdi \+ 0xb0\], xmm0", "CBasePositionableObject+0xb0/+0xb4 x,y"),
+    ("bloon.health", 0x100173714, r"movss\s+xmm2, dword ptr \[rbx \+ 0x300\]", "CBloon+0x300 health (float)"),
+    ("bloon.maxhealth", 0x1001729B4, r"cvttss2si\s+rax, dword ptr \[rdi \+ 0x304\]", "CBloon+0x304 max health"),
+    ("bloon.immunity", 0x1001736A8, r"test\s+dword ptr \[rdi \+ 0x2a0\], esi", "CBloon+0x2a0 immunity mask"),
+    ("bloon.popped", 0x100173736, r"mov\s+byte ptr \[rbx \+ 0x2fc\], 0x1", "CBloon+0x2fc popped flag"),
+    ("bloon.statuses", 0x100172A61, r"mov\s+r13, qword ptr \[rbx \+ 0x318\]", "CBloon+0x318 map<u64, CStatusEffect*>"),
+    ("bloon.distance", 0x100173278, r"addss\s+xmm0, dword ptr \[rbx \+ 0x340\]", "CBloon+0x340 path distance"),
+    ("bloon.path", 0x1001731FF, r"cmp\s+qword ptr \[rdi \+ 0x338\], 0x0", "CBloon+0x338 CPath*"),
+    ("bloon.removed", 0x10010B15B, r"mov\s+bl, byte ptr \[rsi \+ 0x390\]", "CBloon+0x390 removed flag"),
+    ("status.timers", 0x1001F329C, r"movsd\s+qword ptr \[rdi \+ 0x14\], xmm0", "CStatusEffect+0x14 duration, +0x18 remaining"),
+    ("status.expired", 0x1001F331F, r"mov\s+byte ptr \[rbx \+ 0x58\], 0x0", "CStatusEffect+0x58 expired"),
+    ("status.layers", 0x1001F332B, r"mov\s+dword ptr \[rbx \+ 0x68\], r14d", "CStatusEffect+0x68 layers (NumPersists)"),
+    # towers / weapons
+    ("tm.towers", 0x10016DE9B, r"mov\s+r15, qword ptr \[rbx \+ 0x8\]", "CTowerManager+0x8/+0x10 vector<CBaseTower*>"),
+    ("tower.id", 0x1002B132B, r"mov\s+dword ptr \[rbx \+ 0x110\], eax", "CBaseTower+0x110 id (s_uiIDPool)"),
+    ("tower.type", 0x10016E742, r"mov\s+rsi, qword ptr \[rsi \+ 0x118\]", "CBaseTower+0x118 type flag (u64)"),
+    ("tower.ul0", 0x10016E771, r"lea\s+rdi, \[r14 \+ 0x190\]", "CBaseTower+0x190 upgrade level path 0 (BT_UL0, crypt uint)"),
+    ("tower.ul1", 0x10016E77F, r"lea\s+r12, \[r14 \+ 0x1a0\]", "CBaseTower+0x1a0 upgrade level path 1 (BT_UL1)"),
+    ("tower.spent", 0x10016E835, r"lea\s+r15, \[r14 \+ 0x1b4\]", "CBaseTower+0x1b4 amount spent (BT_ASOT)"),
+    ("tower.target_mode", 0x1002B123B, r"mov\s+dword ptr \[rbx \+ 0x244\], 0x200", "CBaseTower+0x244 targeting mode"),
+    ("tower.removed", 0x10016DEDE, r"cmp\s+byte ptr \[r12 \+ 0x184\], 0x0", "CBaseTower+0x184 removed"),
+    ("tower.slots", 0x1002B28C8, r"mov\s+rax, qword ptr \[rbx \+ 0x228\]", "CBaseTower+0x228/+0x230 vector<CWeaponSlot*>"),
+    ("tower.children", 0x10016E8C0, r"mov\s+r15, qword ptr \[r14 \+ 0x130\]", "CBaseTower+0x128/+0x130 sub-objects"),
+    ("tower.rng_ctor", 0x1002B12A3, r"mov\s+qword ptr \[rbx \+ 0x32c\], rcx", "CBaseTower+0x330 RNG (=1 at construction)"),
+    ("slot.weapon", 0x1002BE59E, r"mov\s+rax, qword ptr \[rdi \+ 0x8\]", "CWeaponSlot+0x8 CWeapon*"),
+    ("slot.enabled", 0x1002B27AE, r"mov\s+al, byte ptr \[rcx \+ 0x10\]", "CWeaponSlot+0x10 enabled"),
+    ("weapon.tower", 0x10036D094, r"mov\s+rax, qword ptr \[r14 \+ 0x58\]", "CWeapon+0x58 CBaseTower*"),
+    ("weapon.state", 0x10036D064, r"mov\s+eax, dword ptr \[r14 \+ 0x60\]", "CWeapon+0x60 state (0 wind-up, 1 cooldown, 2 idle)"),
+    ("weapon.timer", 0x10036D0CE, r"addss\s+xmm0, dword ptr \[r14 \+ 0x68\]", "CWeapon+0x68 timer"),
+    ("weapon.target", 0x10036D042, r"mov\s+rsi, qword ptr \[r14 \+ 0xc8\]", "CWeapon+0xc8 target CBloon*"),
+    ("weapon.firedelay", 0x10036D0F1, r"lea\s+rsi, \[r14 \+ 0x190\]", "CWeapon+0x190 FireDelayTime (CalculateFireDelay, wind-up)"),
+    ("weapon.firedelay_mod", 0x10036D106, r"call\s+qword ptr \[rax \+ 0x30\]", "modifier vtbl+0x30 = CalculateFireDelay"),
+    ("weapon.cooldown", 0x10036D134, r"lea\s+rsi, \[r14 \+ 0x194\]", "CWeapon+0x194 CooldownTime (CalculateCooldown)"),
+    ("weapon.ammo_cap", 0x10036D2E0, r"lea\s+rdi, \[rbx \+ 0xfc\]", "CWeapon+0xfc ammo capacity CCryptVar<int> (<0 = unlimited)"),
+    ("weapon.ammo_left", 0x10036D2F0, r"cmp\s+dword ptr \[rbx \+ 0x10c\], 0x0", "CWeapon+0x10c ammo left"),
+    ("weapon.max_shots", 0x10036DBBC, r"lea\s+rbx, \[r14 \+ 0x130\]", "CWeapon+0x130 MaxShots CCryptVar<uint> (0 = unlimited)"),
+    ("weapon.shots", 0x10036DBCF, r"mov\s+r15d, dword ptr \[r14 \+ 0x140\]", "CWeapon+0x140 shots this round"),
+    ("weapon.manual", 0x10036D008, r"mov\s+cl, byte ptr \[r14 \+ 0xf7\]", "CWeapon+0xf7 ManuallyFired"),
+    ("weapon.range", 0x10042E27B, r"add\s+rsi, 0x18c", "CWeapon+0x18c TargetRange"),
+    ("bloonstore.cap_default", 0x100355791, r"mov\s+dword ptr \[rbx \+ 0x1f8\], 0xa", "CBloonStore ctor: BloonStoreCap default 10"),
+    ("bloonstore.cap_read", 0x1000BBC92, r"add\s+rbx, 0x1f8", "CWeaponFactory::ApplyUpgrade reads BloonStoreCap into +0x1f8"),
+    # tasks / projectiles
+    ("wtm.tasks", 0x100170F51, r"mov\s+r15, qword ptr \[rdi \+ 0x8\]", "CWeaponTaskManager+0x8/+0x10 vector<CWeaponTask*>"),
+    ("task.dead", 0x100170F6C, r"cmp\s+byte ptr \[r13 \+ 0xf0\], 0x0", "CWeaponTask+0xf0 dead"),
+    ("task.weapon", 0x100170F76, r"mov\s+rdi, qword ptr \[r13 \+ 0xd8\]", "CWeaponTask+0xd8 CWeapon*"),
+    ("proj.id", 0x10041926C, r"mov\s+dword ptr \[rbx \+ 0x208\], eax", "CProjectile+0x208 id"),
+    ("proj.pierce", 0x10041A949, r"lea\s+r15, \[rdi \+ 0x278\]", "CProjectile+0x278 pierce CCryptVar<int>"),
+    ("proj.prev", 0x10041A760, r"movss\s+dword ptr \[rbx \+ 0x2cc\], xmm0", "CProjectile+0x2cc/+0x2d0 previous position"),
+    ("proj.target", 0x10041A71C, r"mov\s+rax, qword ptr \[rdi \+ 0x2e8\]", "CProjectile+0x2e8 target CBloon*"),
+    ("proj.hits", 0x100418532, r"mov\s+rcx, qword ptr \[rdi \+ 0x218\]", "CProjectile+0x210/+0x218 vector<u32> MOAB hit list"),
+    ("proj.collision", 0x10041AAA1, r"cmp\s+dword ptr \[r14 \+ 0x288\], 0x1", "CProjectile+0x288 CollisionType"),
+    ("proj.elapsed", 0x10041A884, r"addss\s+xmm0, dword ptr \[rbx \+ 0x2c4\]", "CProjectile+0x2c4 lifetime elapsed"),
+    # rounds / waves
+    ("rm.round", 0x10015704F, r"add\s+rdi, 0x28", "CRoundManager+0x28 round CCryptVar<int>"),
+    ("rm.window", 0x100157182, r"movss\s+dword ptr \[rbx \+ 0x3c\], xmm0", "CRoundManager+0x3c spawn window"),
+    ("rm.active", 0x10015719D, r"mov\s+byte ptr \[rbx \+ 0x40\], 0x1", "CRoundManager+0x40 round active"),
+    ("rm.rbe", 0x10015719A, r"mov\s+dword ptr \[rbx \+ 0x38\], eax", "CRoundManager+0x38 round RBE"),
+    ("rm.sent_queue", 0x100157323, r"sub\s+rcx, qword ptr \[rbx \+ 0x48\]", "CRoundManager+0x48/+0x50 sent-wave queue"),
+    ("rm.queue2", 0x100155FD8, r"mov\s+rax, qword ptr \[rbx \+ 0x60\]", "CRoundManager+0x60/+0x68 second wave queue"),
+    ("wave.id", 0x10034AACF, r"mov\s+dword ptr \[rdi \+ 0x20\], eax", "CBloonWave+0x20 wave id; +0x8.. SWaveInfo copy"),
+    ("wave.interval", 0x10034AB17, r"movss\s+dword ptr \[rbx \+ 0x24\], xmm1", "CBloonWave+0x24 interval (duration/count)"),
+    ("wave.timer", 0x10034ABAE, r"addss\s+xmm0, dword ptr \[rdi \+ 0x28\]", "CBloonWave+0x28 timer"),
+    ("rf.rng", 0x1000945F0, r"mov\s+dword ptr \[rdi \+ 0xa4\], eax", "CRoundFactory+0xa4 round RNG"),
+    ("tf.convertor", 0x100029DC1, r"lea\s+rsi, \[rdi \+ 0x80\]", "CTowerFactory+0x80 CFlagStringConvertor (category 0 = tower names)"),
+    ("gsp.pf", 0x1000C3CC8, r"mov\s+qword ptr \[rbx \+ 0x140\], rax", "gsp+0x140 CPowerFactory* (ctor stack arg [rbp+0x60])"),
+    ("pf.convertor", 0x10024E496, r"sub\s+rdi, -0x80", "CPowerFactory+0x80 CFlagStringConvertor (category 0 = power names, StringToFlag in CGameProfile::StartGame)"),
+    # lldb check sites
+    ("chk.popbloon_spacing", 0x10010B330, r"movss\s+xmm0, dword ptr \[r14 \+ 0x340\]", "PopBloon: xmm2 = child spacing, r14 = parent"),
+    ("chk.ray_moab_const", 0x10042E32D, r"movss\s+xmm0, dword ptr \[rip \+ 0x6e0157\]", "RayIntersect radius const (MOAB)"),
+    ("chk.ray_other_const", 0x10042E356, r"movss\s+xmm0, dword ptr \[rip \+ 0x6e0d8a\]", "RayIntersect radius const (others)"),
+    ("chk.ray_call", 0x10042E3F7, r"call\s+0x10042e65e", "RayIntersect FireAt -> Intersects(p0, p1, c, r)"),
+    ("chk.ray_radius", 0x10042E3BB, r"addss\s+xmm3, dword ptr \[rbp - 0x44\]", "RayIntersect: xmm3 = sprite height + const = radius; r15 = bloon"),
+    ("chk.grid_read", 0x10010C250, r"movss\s+xmm1, dword ptr \[r14 \+ 0x30b8\]", "RebuildGrid: r14 = CBloonManager, both cell sizes stored"),
+    ("chk.bloonstore_cap", 0x10035620C, r"cmp\s+r15d, dword ptr \[rbx \+ 0x1f8\]", "CBloonStore::CanFire: stored load (Ceramic 3, others 1) < cap"),
+    ("tm.gsp", 0x10016E737, r"mov\s+rax, qword ptr \[rdi \+ 0x20\]", "CTowerManager+0x20 gsp (UpgradeTower entry; next insn reads gsp+0x120)"),
+    ("tm.gsp_tf", 0x10016E73B, r"mov\s+rdi, qword ptr \[rax \+ 0x120\]", "gsp+0x120 CTowerFactory via CTowerManager+0x20"),
+    ("chk.upgrade_exit", 0x10016E94D, r"mov\s+eax, r13d", "UpgradeTower common exit: r14 = tower, r13b = success"),
+]
+
+# Hooked vtable slots: (name, address of the vtable entry, expected function address, function symbol)
+VTABLE_HOOKS: list[tuple[str, int, int, str]] = [
+    ("CGameScreen::Process", 0x100C2F6C8, 0x1004CE6FE, "CGameScreen::Process(SGameTime const&)"),
+    ("CPlayerGameController::FixedProcess", 0x100C077F0, 0x1002232F0, "CPlayerGameController::FixedProcess(SGameTime const&)"),
+    ("CNetworkGameController::FixedProcess", 0x100C05F30, 0x10021C32A, "CNetworkGameController::FixedProcess(SGameTime const&)"),
+    ("CCommandQueueGameController::FixedProcess", 0x100C07870, 0x100224EA0, "CCommandQueueGameController::FixedProcess(SGameTime const&)"),
+    ("CGhostGameController::FixedProcess", 0x100C0BE98, 0x10029A86C, "CGhostGameController::FixedProcess(SGameTime const&)"),
+    ("CGameController::FixedProcess", 0x100C05EE0, 0x10021B0A0, "CGameController::FixedProcess(SGameTime const&)"),
+]
+
+# Data symbols the tooling reads (name -> address); verified against nm.
+DATA_SYMBOLS: dict[str, int] = {
+    "CCryptStoreXORStaticRandKey<int>::s_Key": 0x100C61F90,
+    "CCryptStoreXORStaticRandKey<float>::s_Key": 0x100C61FE0,
+    "CCryptStoreXORStaticRandKey<unsigned long long>::s_Key": 0x100C62030,
+    "CCryptStoreXORStaticRandKey<unsigned int>::s_Key": 0x100C620C0,
+    "CCryptStoreXORStaticRandKey<long long>::s_Key": 0x100C62130,
+    "CCryptStoreXORStaticRandKey<double>::s_Key": 0x100C622C0,
+    "CGlobalVariables::pInstance": 0x100D73208,
+    "_g_bSkipGameConnection": 0x100D71D08,
+    "typeinfo for CProjectile": 0x100C233F8,
+    "vtable for CGameScreen": 0x100C2F630,
+}
+
+# Functions used as lldb breakpoints (name -> address); verified against nm.
+FUNCTIONS: dict[str, int] = {
+    "CGame::Process(SGameTime const&)": 0x100213F60,
+    "CGameScreen::Process(SGameTime const&)": 0x1004CE6FE,
+    "CGameScreen::StartGame()": 0x1004CBE60,
+    "CGameProfile::Process(SGameTime const&)": 0x10024AA5E,
+    "PowerUseTracker::IsReady()": 0x100246A9E,
+    "PowerUseTracker::GetCooldownDuration() const": 0x100246B8C,
+    "CTowerManager::UpgradeTower(CBaseTower*, unsigned int, bool, bool, bool)": 0x10016E70E,
+    "CBloonManager::RebuildGrid()": 0x10010C1F0,
+    "CBloonManager::PopBloon(CBloon*, std::__1::vector<CBloon*, std::__1::allocator<CBloon*>>&)": 0x10010B13C,
+    "CBloonManager::GetBloonsInRange(std::__1::vector<CBloon*, std::__1::allocator<CBloon*>>&, CVec2, float)": 0x100108AF6,
+    "CAreaOfEffectTask::FireAt(CBloon*, CVec2, CVec2)": 0x10039BAB0,
+    "CProjectile::OnCollision(CBloon*)": 0x10041A932,
+    "CRayIntersectionTask::FireAt(CBloon*, CVec2, CVec2)": 0x10042E22E,
+    "CRayIntersectionTask::Intersects(CVec2, CVec2, CVec2, float)": 0x10042E65E,
+    "CBloonStore::CanFire()": 0x100356196,
+    "CWeapon::Process(SGameTime const&)": 0x10036CFD8,
+}
+
+CONSTANTS: dict[str, tuple[int, str, float]] = {
+    # name: (address, struct fmt, expected)
+    "ray_radius_add_moab": (0x100B0E48C, "<f", -20.0),
+    "ray_radius_add_other": (0x100B0F0E8, "<f", -3.0),
+    "child_spacing_cap": (0x100B0DFCC, "<f", 20.0),
+    "child_spacing_half": (0x100B0DAA8, "<f", 0.5),
+}
+
+# The JSON/C++ layout (all offsets in bytes). Keys are referenced by recorder.cpp (as BTDB_<GROUP>_<KEY>) and by
+# lldb_checks.py / bloonsim.trace.
+LAYOUT: dict[str, dict[str, int]] = {
+    "GS": {"GAMES": 0x1040, "GSP": 0x1050, "CONTROLLERS": 0x1060, "LOCAL_SLOT": 0x1070, "GHOST": 0x1074,
+           "STEP": 0x1120, "ACC": 0x1124, "SPEED": 0x1128, "PROCMUL": 0x112C, "TIMERS": 0x1148,
+           "ONLINE": 0x6C4},
+    "CTRL": {"GAME": 0x8, "INCOME_TIMER": 0x10, "NET_INCOME_TIMER": 0x268},
+    "GAME": {"GSP": 0xE0, "SIMTYPE": 0xE10, "OVER1": 0xE15, "OVER2": 0xE16, "RULES": 0xE30},
+    "GSP": {"BM": 0xE0, "WTM": 0xE8, "TM": 0xF0, "RM": 0xF8, "TF": 0x120, "PF": 0x140, "RF": 0x148, "PROFILE": 0x1D0,
+            "RULES": 0x1D8, "MAP": 0x1E0},
+    "MAP": {"RECT": 0x68},
+    "PROFILE": {"CLOCK": 0x28, "STARTED": 0x38, "LIVES": 0xBC, "CASH": 0xE0, "INCOME": 0x118, "INCOME_MULT": 0x138,
+                "TRACKERS": 0x228, "GLOBAL_CD": 0x240},
+    "TRACKER": {"NODE_KEY": 0x20, "NODE_VALUE": 0x28, "ELAPSED": 0x40, "USES": 0x70},
+    "BM": {"BLOONS": 0x8, "CELL_W": 0x30B8, "CELL_H": 0x30BC, "RNG": 0x3150},
+    "BLOON": {"POS": 0xB0, "ID": 0x1D8, "INFO": 0x280, "IMMUNITY": 0x2A0, "FLAGS": 0x2F8, "HEALTH": 0x300,
+              "MAX_HEALTH": 0x304, "STATUSES": 0x318, "PATH": 0x338, "DISTANCE": 0x340, "REMOVED": 0x390},
+    "BINFO": {"TYPE": 0x30, "RBE": 0x34, "RADIUS": 0x38},
+    "STATUS": {"DURATION": 0x14, "REMAINING": 0x18, "EXPIRED": 0x58, "LAYERS": 0x68},
+    "TM": {"TOWERS": 0x8, "GSP": 0x20},
+    "TOWER": {"POS": 0xB0, "ID": 0x110, "TYPE": 0x118, "CHILDREN": 0x128, "REMOVED": 0x184, "UL0": 0x190,
+              "UL1": 0x1A0, "SPENT": 0x1B4, "SLOTS": 0x228, "TARGET_MODE": 0x244, "SHOTS": 0x31C, "RNG": 0x330,
+              "HAND": 0x33E},
+    "SLOT": {"WEAPON": 0x8, "ENABLED": 0x10},
+    "WEAPON": {"ENABLED": 0x48, "TOWER": 0x58, "STATE": 0x60, "TIMER": 0x68, "TARGET": 0xC8, "MANUAL": 0xF7,
+               "AMMO_CAP": 0xFC, "AMMO_LEFT": 0x10C, "MAX_SHOTS": 0x130, "SHOTS": 0x140, "RANGE": 0x18C,
+               "FIRE_DELAY": 0x190, "COOLDOWN": 0x194, "STORE_CAP": 0x1F8},
+    "WTM": {"TASKS": 0x8},
+    "TASK": {"WEAPON": 0xD8, "DEAD": 0xF0, "GSP": 0x170},
+    "PROJ": {"POS": 0xB0, "ID": 0x208, "HITS": 0x210, "PIERCE": 0x278, "COLLISION": 0x288, "LIFETIME": 0x2C0,
+             "ELAPSED": 0x2C4, "PREV": 0x2CC, "TARGET": 0x2E8},
+    "RM": {"ROUND": 0x28, "RBE": 0x38, "WINDOW": 0x3C, "ACTIVE": 0x40, "SPAWNING": 0x41, "SENT": 0x48,
+           "QUEUE2": 0x60},
+    "WAVE": {"BLOON": 0x8, "CAMO": 0xC, "REGEN": 0xD, "COUNT": 0x10, "RAW_INTERVAL": 0x14, "DURATION": 0x18,
+             "SENT": 0x1C, "ID": 0x20, "INTERVAL": 0x24, "TIMER": 0x28},
+    "RF": {"ROUND": 0xA0, "RNG": 0xA4},
+    "TF": {"CONVERTOR": 0x80},
+    "PF": {"CONVERTOR": 0x80},
+    "CONV": {"CATEGORIES": 0x8, "NODE_KEY": 0x20, "NODE_VALUE": 0x28, "CAT_MODE": 0x0, "CAT_NAMES": 0x8},
+}
+
+
+# ------------------------------------------------------------------------------------------------------------------
+def run(args: list[str]) -> str:
+    r = subprocess.run(args, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"{args[0:2]} failed: {r.stderr[:500]}")
+    return r.stdout
+
+
+class Binary:
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.data = open(path, "rb").read()
+        self.segs = self._segments()
+        self.syms: list[tuple[int, str, str]] = []
+        for line in run(["xcrun", "nm", "-n", "-C", "--defined-only", path]).splitlines():
+            parts = line.split(" ", 2)
+            if len(parts) == 3:
+                try:
+                    self.syms.append((int(parts[0], 16), parts[1], parts[2]))
+                except ValueError:
+                    pass
+        self.by_name: dict[str, int] = {}
+        for a, _, n in self.syms:
+            self.by_name.setdefault(n, a)
+        self.addrs = [a for a, _, _ in self.syms]
+
+    def _segments(self) -> list[tuple[int, int, int]]:
+        out = run(["xcrun", "otool", "-l", self.path])
+        segs, cur = [], {}
+        for line in out.splitlines():
+            t = line.split()
+            if len(t) == 2 and t[0] in ("vmaddr", "filesize", "fileoff"):
+                cur[t[0]] = t[1]
+            if line.strip().startswith("cmd "):
+                if {"vmaddr", "filesize", "fileoff"} <= set(cur):
+                    segs.append((int(cur["vmaddr"], 16), int(cur["filesize"], 0), int(cur["fileoff"], 0)))
+                cur = {}
+        if {"vmaddr", "filesize", "fileoff"} <= set(cur):
+            segs.append((int(cur["vmaddr"], 16), int(cur["filesize"], 0), int(cur["fileoff"], 0)))
+        return segs
+
+    def off(self, va: int) -> int:
+        for vm, fs, fo in self.segs:
+            if vm <= va < vm + fs:
+                return va - vm + fo
+        raise ValueError(f"address {va:#x} not in a file-backed segment")
+
+    def read(self, va: int, n: int) -> bytes:
+        o = self.off(va)
+        return self.data[o:o + n]
+
+    def u64(self, va: int) -> int:
+        return struct.unpack("<Q", self.read(va, 8))[0]
+
+    def sym_size(self, va: int) -> int:
+        i = bisect.bisect_right(self.addrs, va) - 1
+        j = i + 1
+        while j < len(self.addrs) and self.addrs[j] == va:
+            j += 1
+        return (self.addrs[j] - va) if j < len(self.addrs) else 0
+
+    def insn(self, va: int) -> str:
+        out = run(["xcrun", "objdump", "-d", "-C", "--no-show-raw-insn", "--x86-asm-syntax=intel",
+                   f"--start-address={va:#x}", f"--stop-address={va + 16:#x}", self.path])
+        for line in out.splitlines():
+            m = re.match(r"^\s*([0-9a-f]+):\s*(.*)$", line)
+            if m and int(m.group(1), 16) == va:
+                return m.group(2).strip()
+        return ""
+
+    def uuid(self) -> str:
+        out = run(["xcrun", "dwarfdump", "--uuid", self.path])
+        m = re.search(r"UUID: ([0-9A-F-]+)", out)
+        return m.group(1) if m else ""
+
+
+def projectile_vtables(b: Binary) -> list[tuple[int, str]]:
+    """Address points (vtable symbol + 0x10) of every class whose typeinfo derives from CProjectile."""
+    ti_addr = {n[len("typeinfo for "):]: a for a, _, n in b.syms if n.startswith("typeinfo for ")}
+    addr_ti = {a: n for n, a in ti_addr.items()}
+    bases: dict[str, list[str]] = {}
+    for name, a in ti_addr.items():
+        size = b.sym_size(a)
+        bl: list[str] = []
+        try:
+            if size >= 0x18:
+                p = b.u64(a + 0x10)
+                if p in addr_ti:  # __si_class_type_info: base at +0x10
+                    bl = [addr_ti[p]]
+                else:  # __vmi_class_type_info: flags u32 +0x10, count u32 +0x14, bases[] at +0x18 (16 bytes each)
+                    cnt = struct.unpack("<I", b.read(a + 0x14, 4))[0]
+                    if 0 < cnt < 16 and size >= 0x18 + 16 * cnt:
+                        for k in range(cnt):
+                            q = b.u64(a + 0x18 + 16 * k)
+                            if q in addr_ti:
+                                bl.append(addr_ti[q])
+        except ValueError:
+            pass
+        bases[name] = bl
+
+    memo: dict[str, bool] = {}
+
+    def derives(n: str, depth: int = 0) -> bool:
+        if n == "CProjectile":
+            return True
+        if n in memo or depth > 20:
+            return memo.get(n, False)
+        memo[n] = any(derives(x, depth + 1) for x in bases.get(n, []))
+        return memo[n]
+
+    out = []
+    for a, _, n in b.syms:
+        if n.startswith("vtable for "):
+            cls = n[len("vtable for "):]
+            if derives(cls):
+                out.append((a + 0x10, cls))
+    return sorted(out)
+
+
+def verify(b: Binary) -> list[str]:
+    errors: list[str] = []
+    uuid = b.uuid()
+    if uuid != EXPECTED_UUID:
+        errors.append(f"UUID {uuid} != expected {EXPECTED_UUID} (different game build)")
+    for name, va, rx, meaning in EVIDENCE:
+        text = b.insn(va)
+        if not re.search(rx, text):
+            errors.append(f"{name} @{va:#x}: expected /{rx}/ ({meaning}), found {text!r}")
+    for name, entry, fn, sym in VTABLE_HOOKS:
+        got = b.u64(entry)
+        if got != fn:
+            errors.append(f"vtable hook {name}: entry {entry:#x} holds {got:#x}, expected {fn:#x}")
+        if b.by_name.get(sym) != fn:
+            errors.append(f"vtable hook {name}: symbol {sym!r} is at {b.by_name.get(sym)}, expected {fn:#x}")
+    for sym, va in {**DATA_SYMBOLS, **FUNCTIONS}.items():
+        if b.by_name.get(sym) != va:
+            errors.append(f"symbol {sym!r} at {b.by_name.get(sym)}, expected {va:#x}")
+    for name, (va, fmt, want) in CONSTANTS.items():
+        got = struct.unpack(fmt, b.read(va, struct.calcsize(fmt)))[0]
+        if got != want:
+            errors.append(f"constant {name} @{va:#x} = {got}, expected {want}")
+    return errors
+
+
+def emit(b: Binary, pvt: list[tuple[int, str]]) -> None:
+    js = {
+        "binary_uuid": EXPECTED_UUID,
+        "game_version": "6.24 (Steam/macOS, x86_64)",
+        "image_base": 0x100000000,
+        "layout": LAYOUT,
+        "vtable_hooks": [{"name": n, "entry": e, "function": f} for n, e, f, _ in VTABLE_HOOKS],
+        "data": DATA_SYMBOLS,
+        "functions": FUNCTIONS,
+        "constants": {k: v[2] for k, v in CONSTANTS.items()},
+        "projectile_vtables": {f"{a:#x}": c for a, c in pvt},
+        "evidence": [{"name": n, "address": f"{a:#x}", "pattern": p, "meaning": m} for n, a, p, m in EVIDENCE],
+    }
+    with open(os.path.join(HERE, "btdb_layout.json"), "w", encoding="utf-8") as f:
+        json.dump(js, f, indent=1, sort_keys=True)
+        f.write("\n")
+
+    L = []
+    L.append("// GENERATED by tools/trace/gen_layout.py from the BTDB-Steam 6.24 binary copy. Do not edit.")
+    L.append("// Every value below was checked statically against the disassembly (see EVIDENCE in gen_layout.py).")
+    L.append("#pragma once")
+    L.append("#include <cstdint>")
+    L.append("namespace btdb {")
+    u = EXPECTED_UUID.replace("-", "")
+    L.append("static const uint8_t kUUID[16] = {" + ", ".join(f"0x{u[i:i + 2]}" for i in range(0, 32, 2)) + "};")
+    L.append("static const uint64_t kImageBase = 0x100000000ULL;")
+    for grp, d in LAYOUT.items():
+        for k, v in d.items():
+            L.append(f"static const uint32_t {grp}_{k} = {v:#x};")
+    for n, e, f, _ in VTABLE_HOOKS:
+        ident = re.sub(r"\W", "_", n)
+        L.append(f"static const uint64_t VT_{ident} = {e:#x}ULL;  // holds {f:#x}")
+        L.append(f"static const uint64_t FN_{ident} = {f:#x}ULL;")
+    for sym, va in DATA_SYMBOLS.items():
+        ident = re.sub(r"\W+", "_", sym).strip("_")
+        L.append(f"static const uint64_t D_{ident} = {va:#x}ULL;")
+    L.append("static const uint64_t kProjectileVtables[] = {")
+    for a, c in pvt:
+        L.append(f"    {a:#x}ULL,  // {c}")
+    L.append("};")
+    L.append(f"static const unsigned kNumProjectileVtables = {len(pvt)};")
+    L.append("}  // namespace btdb")
+    with open(os.path.join(HERE, "btdb_layout.h"), "w", encoding="utf-8") as f:
+        f.write("\n".join(L) + "\n")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--binary", default=DEFAULT_BINARY)
+    ap.add_argument("--check-only", action="store_true")
+    a = ap.parse_args()
+    if not os.path.exists(a.binary):
+        print(f"binary not found: {a.binary}")
+        return 2
+    b = Binary(a.binary)
+    errors = verify(b)
+    pvt = projectile_vtables(b)
+    if not any(c == "CProjectile" for _, c in pvt):
+        errors.append("projectile vtable scan did not find CProjectile itself")
+    for e in errors:
+        print("FAIL", e)
+    n = len(EVIDENCE) + len(VTABLE_HOOKS) + len(DATA_SYMBOLS) + len(FUNCTIONS) + len(CONSTANTS) + 1
+    print(f"{n - len(errors)}/{n} static checks passed; {len(pvt)} projectile classes:",
+          ", ".join(c for _, c in pvt))
+    if errors:
+        return 1
+    if not a.check_only:
+        emit(b, pvt)
+        print("wrote btdb_layout.h and btdb_layout.json")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
