@@ -1,9 +1,9 @@
-# Economy & rules — BTD Battles (multiplatform 6.24), Assault + ClassicRules
+# Economy & rules — BTD Battles (multiplatform 6.24), Assault, Boosts Only (ClassicRules facts are labelled "not our scope")
 
 Paths relative to `game_data/Assets/JSON/`. Binary = `BTDB-Steam` (x86_64), read-only `nm`/`objdump`; function names and
 addresses are cited so each claim can be re-checked. "Inferred" = reasoned from names/structure, not fully traced.
 
-## 1. Which files form "Assault + ClassicRules" and how they merge
+## 1. Which files form "Assault + ruleset" and how they merge (analysed for ClassicRules; not our scope. Our ruleset is Boosts Only: `BoostsOnly.mode` replaces `ClassicRules.mode` in step 4, with PowerEnergyCost 0, PowerGlobalCooldown 0 and forced powers)
 
 **Load order** (binary `CLobbyScreen::EnterGame` @0x100554e82 builds the file list in this order; the same strings are used by
 `CLobbyRuleFactory::InitialiseLobbyRules`, `CGameScreen::EnterGhostGame`, `start_local_game`):
@@ -32,7 +32,7 @@ PowerEnergyCost 0, MaxMapSkips 1, MaxLotteryRolls 2, free skips/rolls) — **not
 `TowerBoostLimit`, `BloonBoostLimit`, `RedHotSpikesLimit`. So Assault.mode's TowerBoostLimit 3 / BloonBoostLimit 3 /
 RedHotSpikesLimit 5 are dead config; per-power use limits come from each power's `Count` (section 9).
 
-## 2. Effective merged values (Assault + ClassicRules)
+## 2. Effective merged values (Assault; power rows below are ClassicRules; not our scope, and Boosts Only sets PowerEnergyCost 0 and PowerGlobalCooldown 0)
 
 | Key | Final value | Set by (last file containing it) | Notes |
 |---|---|---|---|
@@ -159,7 +159,7 @@ Tower buy price: PriceModifier 1.0, RoundPriceModifier 0 → base price (powers/
 ## 7. Send queue
 Max 5 queued sends; processed one at a time FIFO (details in bloon_sends.md).
 
-## 8. Battle energy under ClassicRules (meta-currency, not in-match cash)
+## 8. Battle energy under ClassicRules (ClassicRules; not our scope: Boosts Only has no energy cost) (meta-currency, not in-match cash)
 Binary callers of `CPlayerProfileV1::SpendEnergy`: `CPowerButton::UsePower` @0x10046594a (every in-match power activation; analytics
 field "energy_cost"), `CLobbyModule_Loadout::SkipMapRequested` (map skip), `CLobbyModule_TowerSelect::HandleButton` (random
 rolls), `CLobbyScreen::ChargeEntry` (match entry), `tower_placement::buy_tower` (purpose unknown). Hence (inferred units = energy):

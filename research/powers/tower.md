@@ -32,7 +32,7 @@ The cooldown column is in seconds. "x0.5556" is `MaxCooldown` × `PowerCooldownM
 | `TowerPower_MegaBoost` | (Tower Mega Boost) | special | n/a | - | 3 | 30 | 15 | 16.67 |
 
 Path numbers follow the wiki navbox. Game data defines only the `RequiresUnlocked` chain, not path numbers.
-`TowerPower_MegaBoost` is **banned** by `Default.mode` `LobbyRules.BannedPowers`. It is only forced on in `Modes/MegaBoosts.mode`, so it cannot be used in Assault + ClassicRules.
+`TowerPower_MegaBoost` is **banned** by `Default.mode` `LobbyRules.BannedPowers`. It is only forced on in `Modes/MegaBoosts.mode`, so it cannot be used in Assault, Boosts Only (nor in ClassicRules; not our scope).
 
 ## Exact effects (from weapon files)
 

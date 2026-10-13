@@ -61,7 +61,7 @@ Compiled 2026-10-09. Each definition cites where the usage was observed (keys in
 | **x/y notation** (`2/3`, `2-3`) | Upgrade tiers on path 1 / path 2 | all |
 | **Random / bonus / 4th tower / random roll** | The extra random (lottery) tower slot; disabled in top arenas | [F-STRAT], [G-CLASSIC], [W-MOABPIT] |
 | **Map skip** | Rerolling the map before the match | [G-CLASSIC] |
-| **Battle Energy** | Currency spent to use powers in ClassicRules / quick play | [G-CLASSIC], [F-STRAT] |
+| **Battle Energy** | Currency spent to use powers in ClassicRules / quick play (ClassicRules; not our scope: Boosts Only has no energy cost) | [G-CLASSIC], [F-STRAT] |
 | **Boosts Only** | Ruleset allowing only Tower Boost, Bloon Boost and Red Hot Spikes (free, 3 each); default in MOAB Pit / BFB Colosseum / ZOMG Superdome | [G-BOOSTSONLY], [W-MOABPIT] |
 | **Free Powerups** | Powers cost no energy | [W-BTDBM] (bloonswiki multiplatform rules table) |
 | **Bananza / Speed / Play With Fire / Mega Boosts / Old School / Random Trio / R3** | Club or arena rule modifiers: ×2 cash; faster game; sends hit both players for ×2 income; boosts give free upgrades; no powers and no 4th slot; same random loadout; R3 variants | bloonswiki multiplatform rules table; arena names in videos |

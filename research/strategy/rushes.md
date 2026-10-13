@@ -1,4 +1,4 @@
-# Rushes — Bloons TD Battles (multiplatform / Steam), Assault, ClassicRules (powers on)
+# Rushes — Bloons TD Battles (multiplatform / Steam), Assault, Boosts Only
 
 Scope: the original **Bloons TD Battles** (Steam app 444640 / mobile), installed version **6.24**.
 Flash Battles and Battles 2 are excluded from the conclusions; where something from them is mentioned it is

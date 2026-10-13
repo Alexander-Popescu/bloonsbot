@@ -20,7 +20,7 @@ Upgrade notation is `path1/path2` (BTD5-style, 4 tiers per path), e.g. `2/3` (al
 
 | Fact | Source |
 |---|---|
-| Loadout = 3 chosen towers (+ optional random 4th "bonus/lottery" tower in ClassicRules; 4th slot disabled in top arenas) | [G-CLASSIC], [W-MOABPIT] |
+| Loadout = 3 chosen towers (+ optional random 4th "bonus/lottery" tower in ClassicRules; not our scope; 4th slot disabled in top arenas and in Boosts Only) | [G-CLASSIC], [W-MOABPIT] |
 | Banana Farm costs $1100 (was $1200); `x/2` $3500 (was $4000); `4/x` $12,500 (was $14,000) as of v6.23 (2025-10-06) | [W-623] |
 | Farm upgrade names: More Bananas, Banana Plantation, Banana Republic, **Banana Research Facility** (4/x, "factory"); Long Life Bananas, Valuable Bananas, **Monkey Bank** (x/3), **Banana Investments Advisory** (x/4, "BIA") | local `UpgradeDefinitions/BananaFarm.upgrades` |
 | Sniper `x/4` and Heli `x/4` abilities drop cash crates, fixed at $1,750 per crate since v6.21 (2024-11-21) | [W-621] |
@@ -68,7 +68,7 @@ Upgrade notation is `path1/path2` (BTD5-style, 4 tiers per path), e.g. `2/3` (al
   - **Ninja–Farm–Super** [Y-PWg5] (with Copy Eco, 2026-06-15), [Y-r3EB] (MOAB Pit Speed Bananza, 2025-11-29), [Y-qYGP] (Speed Bananza, 2024-01-16)
 - **Why:** v6.23 cut Super Monkey's base cost from $1800 to $1700 and its `1/x` from $2500 to $2200, but **increased attack cooldowns** on most crosspaths (0.058 s → 0.068 s etc.; the official notes call it "Super Monkey attack speed −20%", per `patch_history.md`), and cut `x/4` from $22,000 to $20,000 [W-623]. Earlier, v6.19 raised `3/x` (Sun God tier) from $15,000 to $17,000 [W-619].
 - **Key tier-3/4:** Temple (`3/x`, built by sacrificing towers), Technological Terror (`x/4`). The "max temple" sacrifice mechanic has dedicated tutorials (e.g. Milk BTD "How To Get A MAX TEMPLE", ~2021) [Y-c4Qi].
-- **Caveat:** several named examples are Speed / Bananza / Speed-with-Fire arenas, not ClassicRules (e.g. [Y-qYGP], [Y-r3EB], [Y-gbhe]).
+- **Caveat:** several named examples are Speed / Bananza / Speed-with-Fire arenas, not Boosts Only (e.g. [Y-qYGP], [Y-r3EB], [Y-gbhe]).
 
 ### 2.3 Heli Pilot loadouts (Heli–Farm–Ice, Heli–Farm–Village): (a) agreed strong, but repeatedly nerfed
 

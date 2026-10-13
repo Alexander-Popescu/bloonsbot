@@ -1,4 +1,4 @@
-# Advanced mechanics & tips — Bloons TD Battles (multiplatform / Steam) v6.24, Assault, ClassicRules
+# Advanced mechanics & tips — Bloons TD Battles (multiplatform / Steam) v6.24, Assault, Boosts Only
 
 Retrieved 2026-10-09. Tags: **[DATA]** installed game files, **[OFFICIAL]** NK patch notes, **[WIKI]** bloonswiki,
 **[COMMUNITY-n]** n agreeing player sources (2016–2021, may be outdated), **[DERIVED]** our inference to verify in-game.

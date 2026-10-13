@@ -7,7 +7,8 @@ Compiled 2026-10-09. Conventions as in `meta_loadouts.md`: **(a)** agreed, **(b)
 - **Powers system:** 5 categories (Track, Tower, Bloon, Sabotage, Eco). Each has 1 default power plus 12 unlockable ones (3 paths × 4 tiers). A player brings **3 powers, at most 1 per category**. Uses are limited (1–20) and most have cooldowns [W-POWER].
 - **The three top arenas run Boosts Only** (non-club MOAB Pit / BFB Colosseum / ZOMG Superdome) [W-MOABPIT], [W-BFB], [W-ZOMG]. Only Tower Boost, Bloon Boost and Red Hot Spikes are allowed there, 3 uses each, free [G-BOOSTSONLY]. Pro tournaments also commonly use "boost-only mode" [Y-douZ] (2023).
   - Consequence: almost all current top-level footage uses only those three powers. The full-power meta is mostly documented by mid-tier creators, older videos and forum complaints.
-- **ClassicRules** (the bot's ruleset) enables all powers but charges **Battle Energy** per use, and adds map skips and the random 4th tower roll [G-CLASSIC]. No source discusses energy-budgeting strategy for ClassicRules specifically; this is an **open gap**.
+- **Boosts Only** (the bot's ruleset) forces Tower Boost, Bloon Boost and Red Hot Spikes, with no energy cost and no global cooldown.
+- (ClassicRules; not our scope) ClassicRules enables all powers but charges **Battle Energy** per use, and adds map skips and the random 4th tower roll [G-CLASSIC]. No source discusses energy-budgeting strategy for it; irrelevant to us.
 
 ---
 
@@ -115,7 +116,7 @@ All points below are **(a) agreed**; they recur across several sources and eras.
   - "Place all your spikes to stop natural bloons, then place a banana farm" (Anti-COBRA) [F-STRAT]
   - Spikes never expire on their own [W-RHS]. The point is to protect a greedy farm-first opening (inference from the cited openings).
 
-## 3. Full-power usage reported by players (ClassicRules / free-powerup arenas)
+## 3. Full-power usage reported by players (ClassicRules / free-powerup arenas; not our scope)
 
 Each item is **(b) single creator or forum source** unless stated otherwise. Dates are video or post dates.
 
@@ -175,5 +176,5 @@ Each item is **(b) single creator or forum source** unless stated otherwise. Dat
 ## 6. Open questions specific to powers
 
 1. What do top players pick when *all* powers are allowed? No 2024–2026 top-3-creator source with a full 3-power loadout was found. Candidates seen in titles: Copy Eco, Power Lock, Quick Shot, Bloon Snipe, Tower Blindness, Rubber to Gold, Big Bloon Slow.
-2. Battle Energy economy in ClassicRules: cost per power use, regeneration, and caps were not researched here. Check local game data.
+2. (ClassicRules; not our scope) Battle Energy economy in ClassicRules: cost per power use, regeneration, and caps were not researched here. Check local game data.
 3. Whether Eco Choke or Eco Nerf interact with the 6-second payout tick as hypothesised.

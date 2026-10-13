@@ -1,6 +1,6 @@
-# Battle Powers: Bloons TD Battles (multiplatform 6.24), Assault + ClassicRules
+# Battle Powers: Bloons TD Battles (multiplatform 6.24), Assault, Boosts Only
 
-Scope: every power the bot may use or face in **Assault** mode with the **ClassicRules** ruleset.
+Scope: the bot's loadout is forced to Tower Boost, Bloon Boost and Red Hot Spikes in **Assault** mode in the **Boosts Only** arena (no energy cost, global cooldown 0). The other powers and the ClassicRules rules below are kept for reference (ClassicRules; not our scope).
 All file paths are relative to `game_data/Assets/JSON/`. Game data wins over the wiki; discrepancies are flagged.
 The wiki cross-check used bloonswiki.com (`Template:BTDB power nav`, the per-power pages, `Power`, `Bloons TD Battles (multiplatform)`), fetched 2026-10-09.
 
@@ -15,7 +15,7 @@ Per-category detail (stats, exact effect values, stacking, counter-play):
 
 ## 1. Inventory of `PowerDefinitions/` (79 files = 78 `.power` + `CacheList.json`)
 
-| Group | Count | Usable in Assault + ClassicRules? |
+| Group | Count | Usable in ClassicRules (not our scope; Boosts Only forces Tower Boost, Bloon Boost, Red Hot Spikes)? |
 |---|---|---|
 | Tower (`Category: Tower`) | 13 + `TowerPower_MegaBoost` | 13 yes. MegaBoost **no** (banned) |
 | Bloon (`Category: Bloon`) | 13 + `BloonPower_MegaBoost` | 13 yes. MegaBoost **no** (banned) |
@@ -27,7 +27,7 @@ Per-category detail (stats, exact effect values, stacking, counter-play):
 
 Each regular category is one tier-1 base power plus three 4-step unlock paths (tiers 2–5). This structure comes from `RequiresUnlocked` in the `.power` files and matches the wiki.
 
-## 2. Effective rules for Assault + ClassicRules
+## 2. Effective rules for Assault + ClassicRules (ClassicRules; not our scope. In Boosts Only: `PowerEnergyCost` 0, `PowerGlobalCooldown` 0, `ForcedPowers` = Tower Boost, Bloon Boost, Red Hot Spikes, from `BoostsOnly.mode`)
 
 How rules are layered: `Default/Default.mode` is the base, then `Modes/Assault.mode`, then the ruleset `RuleSets/ClassicRules.ruleset` (`"rules": ["ClassicRules"]`), which points at `Modes/ClassicRules.mode`.
 ClassicRules.mode only contains LobbyRules (map skip, randomise, lottery). Assault.mode only adds cash and limit values. So **every power parameter except the three `*Limit` keys comes from `Default.mode`.**
@@ -71,7 +71,7 @@ Mode/ruleset bans elsewhere, which do **not** apply to us: Defense bans `Economy
 | Aspect | Finding | Source |
 |---|---|---|
 | In-match cash cost | **None** for Tower/Bloon/Eco/Sabotage powers. Track "towers" have `BaseCost: 1`; whether $1 is charged is **UNKNOWN**. | `.power` files have no cash field; `TowerDefinitions/TrackPower_*.tower` |
-| Battle Energy | `PowerEnergyCost: 1` in ClassicRules (0 in Free Powerups rulesets). The energy regen rate and cap are **not in JSON**: **UNKNOWN**, probably server or binary side. | Default.mode, FreePowerups.mode, RuleSets/*.ruleset UI text |
+| Battle Energy | `PowerEnergyCost: 1` in ClassicRules (ClassicRules; not our scope; 0 in Boosts Only and in Free Powerups rulesets). The energy regen rate and cap are **not in JSON**: **UNKNOWN**, probably server or binary side. | Default.mode, FreePowerups.mode, RuleSets/*.ruleset UI text |
 | Energy purchases | "Free Energy" (watch ad), Small/Large/Tasty/Powerful Energy Potion IAPs ($1.99–$19.99), "Power Cell" IAP: "Triples energy regeneration" (purchase limit 1). Battles Master/Champion packs carry the ENERGY tag. The energy amounts are not in JSON (**UNKNOWN**). | `premium_items.json` |
 | Unlocking | Spend Powers XP per `UnlockCost`, following the `RequiresUnlocked` chain. Wiki: each category has its own XP pool, and Universal XP can unlock any power. XP is earned by finishing games. | PowerDefinitions; wiki "Power" |
 | XP IAPs | "XP Multiplier" x3 for 5/15/50 wins, x10 for 5 wins ("Earn x3 Powers and Universal XP…"). Hidden "XP Converter" products `Powers_Xp_Convert_500…6000`; what they convert is **UNKNOWN**. | `premium_items.json` |
@@ -206,7 +206,7 @@ Banners use `PositionLeft`/`PositionRight` and `FlipLeft`/`FlipRight`, so the si
 Whether the opponent's loadout is shown before or during the match is **UNKNOWN**. The bot should track opponent uses and cooldowns from observed activations (`Count` and `MaxCooldown` from the tables).
 
 ## 10. Summary
-- 65 usable powers (5 categories × 13). Assault + ClassicRules uses Default.mode power rules: 3 slots (one per category per wiki), 1 Battle Energy per use (probable), cooldown multiplier 0.5556 (probably applied, unverified), 4 s global cooldown (inferred). Only the two Mega Boosts are banned.
+- 65 usable powers (5 categories × 13). Assault + ClassicRules (ClassicRules; not our scope; Boosts Only has 0 energy and 0 global cooldown) uses Default.mode power rules: 3 slots (one per category per wiki), 1 Battle Energy per use (probable), cooldown multiplier 0.5556 (probably applied, unverified), 4 s global cooldown (inferred). Only the two Mega Boosts are banned.
 - Uses per match are 1–15 (`Count`). Raw cooldowns are 0–30 s; COBRA can lower Tower/Bloon cooldowns to `MinCooldown`.
 - Unlocks cost Powers XP: 500 / 2500 / 5000 / 7500 for tiers 2–5, along fixed chains. There is no cash cost and no consumable inventory.
 - Key mechanics for the bot: tower buffs and debuffs ignore towers placed afterwards; bloon powers only touch sends made inside their window; Power Lock denies responses; Bloon Snipe deletes the strongest bloon; Shield eats 200 RBE per exit; Salted Wounds punishes leaks.

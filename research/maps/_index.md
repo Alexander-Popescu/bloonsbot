@@ -168,7 +168,7 @@ Lengths: left side (right side shown after `/` when it differs by > 1 px). `Nat.
 3. Link flag bit meanings (underground vs teleport), and whether bloons traverse link gaps (counted in the lengths above) or jump across them.
 4. `PathPointDistanceFromEnd` / `SentPathPointDistanceFromEnd` (read in `TrackList.cpp` from `_left.map`): purpose UNKNOWN; possibly a UI progress marker or the point where bloons count as leaked.
 5. `Effects` (Snowfall/Rainfall) are assumed to be visual only.
-6. Map pool for ClassicRules/Arena matchmaking: not in local data.
+6. Map pool for Boosts Only arena matchmaking: not in local data.
 7. Tower footprint vs mask: how the game tests placement against the mask (centre pixel vs radius) belongs to the tower research. Placeable % here is raw pixel share.
 8. bit3 (value 8) of the mask: set on every non-zero pixel. It is probably the painted/alpha flag from `CMapMask::SetDataFromRGBAImage`; no gameplay meaning found.
 9. Mask values 0xa (path without block bit) and 0xe (water+path without block bit) appear on a few maps (Bloon Circles, Mine, Mondrian, Shapes, Inlets, Wizard's Keep, Sprinkler, Super Monkey Lane, Swan Lake). By the verified rule in `placement.md`, land towers may cover 0xa and water towers 0xe (only bit0 blocks). It is UNKNOWN whether this is intended (e.g. tunnels/bridges) or painting noise.

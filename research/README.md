@@ -1,6 +1,6 @@
 # bloonsBot research: index
 
-Target: **Bloons TD Battles 1, Steam/macOS v6.24**, all 66 maps. Researched for **Assault + ClassicRules**; on 2026-10-09 the scope changed to **Assault + Boosts Only** (forced Tower Boost, Bloon Boost, Red Hot Spikes, no energy cost, 0 s global power cooldown; see `docs/strategy/README.md`). Every rule and stat below still applies unless that file overrides it.
+Target: **Bloons TD Battles 1, Steam/macOS v6.24**, all 66 maps. **Scope: Assault in the Boosts Only arena** (forced Tower Boost, Bloon Boost, Red Hot Spikes; no energy cost; 0 s global power cooldown; see `docs/strategy/README.md`). The files were first written against ClassicRules; ClassicRules-specific facts are labelled "(ClassicRules; not our scope)". Every other rule and stat below applies.
 Source of truth: decrypted game data in `game_data/Assets/JSON/` (read-only; see `tools/extract_jet.py`), plus the game binary for hard-coded rules. Web sources are secondary and cited per claim.
 
 ## Files
@@ -19,9 +19,9 @@ Source of truth: decrypted game data in `game_data/Assets/JSON/` (read-only; see
 | Strategy | `strategy/meta_loadouts.md`, `build_orders.md`, `powers_meta.md`, `rushes.md`, `counters.md`, `mechanics_tips.md`, `patch_history.md`, `terminology.md`, `sources.md` | Online meta, rush calendar, counter matrix, patch history |
 | Generators | `_gen/*.py`, `towers/_gen/` | Scripts that produced the tables. Some `_gen/*.py` still point at the session scratchpad and need path fixes before re-running |
 
-## Core constants (Assault + ClassicRules, confirmed in data/binary)
+## Core constants (Assault, Boosts Only; confirmed in data/binary)
 
-- **Mode loading order:** Default.mode → Medium.mode → Assault.mode → ClassicRules.mode. Each file overrides only the keys it contains.
+- **Mode loading order:** Default.mode → Medium.mode → Assault.mode → ruleset mode (BoostsOnly.mode for us; ClassicRules.mode is not our scope). Each file overrides only the keys it contains.
 - **Starting state:** $650 cash, 150 lives, 250 income.
 - **Income:**
   - Paid every 6 s.
@@ -53,8 +53,8 @@ Source of truth: decrypted game data in `game_data/Assets/JSON/` (read-only; see
   - Plasma hits everything.
   - Juggernaut hurts only ceramics, MOABMauler only MOAB-class, Foam only lead.
 - **Powers:**
-  - Loadout of 3 powers.
-  - Each use costs 1 Battle Energy (energy is out of game, not cash).
+  - Forced loadout of 3 powers: Tower Boost, Bloon Boost, Red Hot Spikes.
+  - No energy cost and 0 s global cooldown. (ClassicRules; not our scope: each use cost 1 Battle Energy, with a 4 s global cooldown.)
   - Uses per match come from each power's own count.
   - Mega Boosts are banned in this mode.
   - Powers start the match about half-charged (inferred).
@@ -72,7 +72,7 @@ Source of truth: decrypted game data in `game_data/Assets/JSON/` (read-only; see
 
 Highest impact for the bot first:
 1. **Screen-to-mask transform** (runtime scale factor, side rectangles) and which of `_left`/`_right` is the local side. Calibrate from known waypoints.
-2. **Power cooldown multiplier.** Does `PowerCooldownMultiplier` 0.5556 apply? Is there a 4 s global power cooldown? Do powers really start the match half-charged?
+2. **Power cooldown multiplier.** Does `PowerCooldownMultiplier` 0.5556 apply? (Global cooldown is 0 in Boosts Only; the 4 s figure is ClassicRules; not our scope.) Do powers really start the match half-charged?
 3. **What the opponent can see/infer mid-match** (cash, income, queued sends). This decides how the bot reads opponent decisions.
 4. **Game tick rate.** It caps every cooldown at or below one tick (Energy Beacon, Tech Terror, Ray of Doom).
 5. **Upgrade resolution edge cases:**
@@ -87,13 +87,13 @@ Highest impact for the bot first:
 9. **Children of sent BFB/ZOMG:** do they also get half health?
 10. **Alternate 2.0 s round delay:** what condition triggers it?
 11. **Map link flags** (underground vs teleport); which spawn node natural bloons use on multi-spawn maps.
-12. **Map pool:** the ClassicRules arena map pool is server-side and not in local data.
+12. **Map pool:** the Boosts Only arena map pool is server-side and not in local data.
 
 Full per-topic open-question lists are at the end of each file.
 
 ## Strategy-source caveat
 
-- **Top-level play mostly uses the Boosts Only arenas**, which allow only Tower Boost, Bloon Boost and Red Hot Spikes. The tower and eco meta transfers to ClassicRules, but the full-power meta is mostly undocumented and must come from simulation.
+- **Top-level play mostly uses the Boosts Only arenas** (our scope), which allow only Tower Boost, Bloon Boost and Red Hot Spikes. Full-power (ClassicRules; not our scope) meta is mostly undocumented and not needed.
 - **Detailed text build orders are from 2016–2018.** The 2025–26 meta comes from video titles and summaries:
   - Chipper loadouts are dominant.
   - Super Temple and Heli loadouts are also strong.

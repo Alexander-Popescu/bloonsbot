@@ -1,4 +1,4 @@
-# Counter matrix — Bloons TD Battles (multiplatform / Steam) v6.24, Assault, ClassicRules
+# Counter matrix — Bloons TD Battles (multiplatform / Steam) v6.24, Assault, Boosts Only
 
 Retrieved 2026-10-09. Reliability tags as in `rushes.md`: **[DATA]** = installed 6.24 game files
 (`game_data/Assets/JSON/`), **[OFFICIAL]** = NK patch notes, **[WIKI]** = bloonswiki, **[COMMUNITY-n]** = n agreeing

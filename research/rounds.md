@@ -1,6 +1,6 @@
 # Natural rounds — Bloons TD Battles (Steam/macOS 6.24, "multiplatform")
 
-Scope: the natural (non-sent) bloon rounds that both players receive in Assault mode with the ClassicRules ruleset. All values come from the decrypted game data unless a row says otherwise. Values taken from the game binary (`BTDB-Steam`, x86_64, inspected read-only with `objdump`/`nm`) give the function and address.
+Scope: the natural (non-sent) bloon rounds that both players receive in Assault mode in the Boosts Only arena (rounds are identical under ClassicRules; not our scope). All values come from the decrypted game data unless a row says otherwise. Values taken from the game binary (`BTDB-Steam`, x86_64, inspected read-only with `objdump`/`nm`) give the function and address.
 
 ## 1. Sources
 

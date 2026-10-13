@@ -1,4 +1,4 @@
-# Bloons — BTD Battles (multiplatform, Steam/macOS 6.24), Assault + ClassicRules
+# Bloons — BTD Battles (multiplatform, Steam/macOS 6.24), Assault, Boosts Only
 
 All paths are relative to `game_data/Assets/JSON/` unless stated. "Binary" means
 `BTDB-Steam.app/Contents/MacOS/BTDB-Steam` (x86_64), inspected read-only with `nm`/`objdump`;
@@ -59,7 +59,7 @@ Raw values from files. The in-game speed formula found in the binary is
 `speed = info[0x40] × (info[0x44] + SpeedRoundFactor(r) × SpeedModifier)` where
 `SpeedRoundFactor(r) = max(1, 1 + (r − DifficultyBloonSpeedRound) × DifficultyBloonSpeedIncreasePerRound)`
 (`CBloon::GetBloonSpeed()` @0x1001729ea, `CGameRules::GetBloonSpeedModifier(int)` @0x10029cd4c; rule offsets verified in
-`CGameRules::CGameRules(SGameRulesInfo const&)` @0x10029c3cc). For Assault+ClassicRules: DifficultyBloonSpeedRound = 31,
+`CGameRules::CGameRules(SGameRulesInfo const&)` @0x10029c3cc). For Assault + Boosts Only (same values under ClassicRules; not our scope): DifficultyBloonSpeedRound = 31,
 DifficultyBloonSpeedIncreasePerRound = 0.2 (`Default/Default.mode`), SpeedModifier = 0.05 (`Difficulty/Medium.mode`, which is
 layered into every Assault game — see economy_and_rules.md). **Inference:** info+0x40 = BaseSpeed and info+0x44 = SpeedMultiplier
 (consecutive fields in file order); not proven by reading the bloon parser.

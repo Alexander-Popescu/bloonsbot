@@ -20,7 +20,7 @@ All sources were retrieved 2026-10-09. Keys match the inline citations in the si
 
 | Key | Source | Date | Notes |
 |---|---|---|---|
-| G-CLASSIC | Local game data `game_data/Assets/JSON/GameModeDefinitions/RuleSets/ClassicRules.ruleset` | v6.24 install | ClassicRules = energy-cost powers, map skips, random rolls (4th tower). The bot's target ruleset |
+| G-CLASSIC | Local game data `game_data/Assets/JSON/GameModeDefinitions/RuleSets/ClassicRules.ruleset` | v6.24 install | ClassicRules = energy-cost powers, map skips, random rolls (4th tower). (ClassicRules; not our scope: the bot's target is Boosts Only) |
 | G-BOOSTSONLY | Local `.../RuleSets/FreePowerups_BoostsOnly.ruleset` | v6.24 install | Boosts Only = free 3× Tower Boost, 3× Bloon Boost, 3× Red Hot Spikes |
 | (local) | `game_data/Assets/JSON/BloonSetDefinitions/YellowGroup1.bloonset`; `UpgradeDefinitions/BananaFarm.upgrades` | v6.24 install | Used for the UnlockRound offset (data 6 = community round 8) and farm upgrade names |
 | A-624 | APKMirror, "What's new in Bloons TD Battles 6.24", https://www.apkmirror.com/apk/ninja-kiwi/bloons-td-battles/bloons-td-battles-6-24-release/ | 2026-05-29 | New map Lily Pads only. `patch_history.md` (another agent) found the Steam announcement dated 2026-06-03 with no balance changes |

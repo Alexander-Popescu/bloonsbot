@@ -6,7 +6,7 @@ Common to all bloon powers:
 - `PlacementMode: InstantUse`. `TargetingSide: Opponent`, except Camo Regrow Efficiency, which is `Self`.
 - The working task is `ApplyBloonSpawnModifier` with `Affects: PlayerSent`. It modifies bloons **you send** (they spawn on the opponent's track) that spawn during the `Duration` window. If a `Persists: N` field is present, only the next N matching bloons are affected. The wiki agrees: "does not apply to Bloons sent before its activation". It never touches natural round bloons.
 - `TargetingFilter.Include.BloonType` limits which sends are affected. MOAB-class means MOAB/BFB/ZOMG.
-- In ClassicRules Assault, `Default.mode` sets `BloonSpawnSendToSelf: false`, so the effects land only on the opponent.
+- In Assault (Boosts Only; same under ClassicRules, not our scope), `Default.mode` sets `BloonSpawnSendToSelf: false`, so the effects land only on the opponent.
 
 ## Base stats
 
