@@ -289,6 +289,26 @@ def test_collision_rows_identical(gd, cpp, busy_state, monkeypatch):
 # ---------------------------------------------------------------------------------------------------------------
 
 
+def test_fast_clone_equals_pickle_clone(gd):
+    from bloonsim.match.snapshot import clone_state, clone_state_pickle, state_digest
+
+    m = scripted_match(gd, "py", "park", "meta", "meta", 2, digest_every=0)
+    ms = m.state
+    assert len(ms.events.events) > 10 and ms.action_results
+    a, b = clone_state(ms), clone_state_pickle(ms)
+    assert state_digest(a) == state_digest(b) == state_digest(ms)
+    assert a.events is not ms.events and a.events.events is not ms.events.events
+    assert a.action_results is not ms.action_results and a.config is ms.config
+    n0, r0 = len(ms.events.events), len(ms.action_results)
+    ma, mb = Match.from_state(a, gd), Match.from_state(b, gd)
+    for _ in range(4):
+        ma.step(150)
+        mb.step(150)
+        assert ma.digest() == mb.digest()
+    assert len(ms.events.events) == n0 and len(ms.action_results) == r0  # the original is untouched
+    assert state_digest(ms) == state_digest(clone_state_pickle(ms))
+
+
 def test_fork_lockstep_cpp(gd, cpp):
     m = scripted_match(gd, "cpp", "park", "meta", "meta", 3, digest_every=0)
     f = m.fork()

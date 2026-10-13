@@ -20,10 +20,19 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from bloonsim.engine.phases import StepContext
 
+#: ABI of bloonsim/cpp/ccore.cpp this Python code calls; a stale build is ignored (rebuild: tools/build_core.py)
+ABI = 2
+
 try:  # pragma: no cover - depends on the local build
     from bloonsim import _ccore as lib  # type: ignore[attr-defined]
 except ImportError:  # not built
     lib = None  # type: ignore[assignment]
+if lib is not None and getattr(lib, "ABI", None) != ABI:  # pragma: no cover
+    import warnings
+
+    warnings.warn(f"bloonsim._ccore ABI {getattr(lib, 'ABI', None)} != {ABI}: stale build ignored, using the "
+                  "Python core (run tools/build_core.py)", RuntimeWarning, stacklevel=1)
+    lib = None
 
 CORES = ("py", "cpp")
 _SCRATCH_KEY = "core.cpp"

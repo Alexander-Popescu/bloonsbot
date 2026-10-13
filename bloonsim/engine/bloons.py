@@ -669,8 +669,11 @@ def _move_cpp(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTab
             ov_stop.append(bool(st.stop))
             ov_rate.append(status_mod.regrow_rate(side, i) if b.regrow[i] else 1.0)
     if ov_rows:
+        k = len(ov_rows)
+        # ov_has_s / ov_s: a per-row speed computed here replaces base * factor (unused by this reference)
         ov = (np.array(ov_rows, dtype=np.int64), np.array(ov_factor, dtype=np.float32),
-              np.array(ov_stop, dtype=np.bool_), np.array(ov_rate, dtype=np.float32))
+              np.array(ov_stop, dtype=np.bool_), np.array(ov_rate, dtype=np.float32), np.zeros(k, dtype=np.bool_),
+              np.zeros(k, dtype=np.float32))
     else:
         ov = _NO_OVERRIDES
     todo, due = lib.bloons_move(
@@ -681,7 +684,7 @@ def _move_cpp(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTab
 
 
 _NO_OVERRIDES = (np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.bool_),
-                 np.zeros(0, dtype=np.float32))
+                 np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.bool_), np.zeros(0, dtype=np.float32))
 
 
 def _flush(side: "SideState", pending: list[dict[str, Any]]) -> None:

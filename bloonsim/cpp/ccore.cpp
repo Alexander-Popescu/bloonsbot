@@ -292,16 +292,18 @@ PyObject* bloons_leak(PyObject*, PyObject* args) {
 }
 
 // bloons_move(bt, n0, leak, routes, speed_tab, zomg_idx, zomg_frac, late, dt, ov_rows, ov_factor, ov_stop, ov_rate,
-//             can_ug, regrow_needs_change, regrow_interval) -> (todo int64[], due bool[n0])
+//             ov_has_s, ov_s, can_ug, regrow_needs_change, regrow_interval) -> (todo int64[], due bool[n0])
+// Per status row j: factor/stop/regrow rate from the Python status seam; ov_has_s[j] replaces base*factor by ov_s[j]
+// (a speed computed in Python, e.g. the per-status float32 chain StatusTick.scale_speed).
 PyObject* bloons_move(PyObject*, PyObject* args) {
-    PyObject *bt, *leak, *routes_cap, *speed_tab, *ov_rows, *ov_factor, *ov_stop, *ov_rate, *can_ug;
+    PyObject *bt, *leak, *routes_cap, *speed_tab, *ov_rows, *ov_factor, *ov_stop, *ov_rate, *ov_has_s, *ov_s, *can_ug;
     Py_ssize_t n0;
     long long zomg_idx;
     float zomg_frac, late, dt, regrow_interval;
     int regrow_needs_change;
-    if (!PyArg_ParseTuple(args, "OnOOOLfffOOOOOpf", &bt, &n0, &leak, &routes_cap, &speed_tab, &zomg_idx, &zomg_frac,
-                          &late, &dt, &ov_rows, &ov_factor, &ov_stop, &ov_rate, &can_ug, &regrow_needs_change,
-                          &regrow_interval))
+    if (!PyArg_ParseTuple(args, "OnOOOLfffOOOOOOOpf", &bt, &n0, &leak, &routes_cap, &speed_tab, &zomg_idx,
+                          &zomg_frac, &late, &dt, &ov_rows, &ov_factor, &ov_stop, &ov_rate, &ov_has_s, &ov_s, &can_ug,
+                          &regrow_needs_change, &regrow_interval))
         return nullptr;
     auto* rp = reinterpret_cast<RoutePack*>(PyCapsule_GetPointer(routes_cap, "bloonsim.RoutePack"));
     if (!rp) return nullptr;
@@ -320,15 +322,16 @@ PyObject* bloons_move(PyObject*, PyObject* args) {
     lk = arr_data<u8>(leak);
     npy_intp nov = arr_len(ov_rows);
     if (!arr_ok(ov_factor, K_F32, nov, "ov_factor") || !arr_ok(ov_stop, K_BOOL, nov, "ov_stop") ||
-        !arr_ok(ov_rate, K_F32, nov, "ov_rate"))
+        !arr_ok(ov_rate, K_F32, nov, "ov_rate") || !arr_ok(ov_has_s, K_BOOL, nov, "ov_has_s") ||
+        !arr_ok(ov_s, K_F32, nov, "ov_s"))
         return nullptr;
     const float* stab = arr_data<float>(speed_tab);
     i64 nst = arr_len(speed_tab);
     const u8* cug = arr_data<u8>(can_ug);
     i64 ncug = arr_len(can_ug);
 
-    std::vector<float> factor(n0, 1.0f), rate(n0, 1.0f);
-    std::vector<u8> stop(n0, 0);
+    std::vector<float> factor(n0, 1.0f), rate(n0, 1.0f), s_over(n0, 0.0f);
+    std::vector<u8> stop(n0, 0), has_s(n0, 0);
     const i64* orows = arr_data<i64>(ov_rows);
     for (npy_intp j = 0; j < nov; j++) {
         i64 i = py_index(orows[j], n0);
@@ -336,6 +339,8 @@ PyObject* bloons_move(PyObject*, PyObject* args) {
         factor[i] = arr_data<float>(ov_factor)[j];
         stop[i] = arr_data<u8>(ov_stop)[j];
         rate[i] = arr_data<float>(ov_rate)[j];
+        has_s[i] = arr_data<u8>(ov_has_s)[j];
+        s_over[i] = arr_data<float>(ov_s)[j];
     }
     bool any_regrow = false;
     for (Py_ssize_t i = 0; i < n0; i++) any_regrow = any_regrow || regrow[i];
@@ -350,7 +355,7 @@ PyObject* bloons_move(PyObject*, PyObject* args) {
         i64 ti = py_index(type_idx[i], nst);
         if (ti < 0) { Py_DECREF(due_arr); PyErr_SetString(PyExc_IndexError, "type_idx"); return nullptr; }
         float base = stab[ti];
-        float s = base * factor[i];
+        float s = has_s[i] ? s_over[i] : base * factor[i];
         if (zomg_idx >= 0 && type_idx[i] == zomg_idx) s = np_max(s, base * zomg_frac);
         float ls = late * s;
         float step = ls * dt;
@@ -820,6 +825,7 @@ PyMODINIT_FUNC PyInit__ccore(void) {
     if (!intern_all()) return nullptr;
     PyObject* m = PyModule_Create(&MODULE);
     if (!m) return nullptr;
-    PyModule_AddIntConstant(m, "ABI", 1);
+    // bump with every signature change; bloonsim/core.py ignores a stale build (falls back to Python)
+    PyModule_AddIntConstant(m, "ABI", 2);
     return m;
 }
