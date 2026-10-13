@@ -4,6 +4,8 @@ assets_local/
 ws6_screenshots/
 scratch/
 wt/
+# trace recorder build output (rebuild with tools/trace/build.py)
+tools/trace/build/
 
 # Python
 __pycache__/

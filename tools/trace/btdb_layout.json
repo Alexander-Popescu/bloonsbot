@@ -1,0 +1,1098 @@
+{
+ "binary_uuid": "6F1F6F1D-B5F9-3757-842F-A9EBAF662F59",
+ "constants": {
+  "child_spacing_cap": 20.0,
+  "child_spacing_half": 0.5,
+  "ray_radius_add_moab": -20.0,
+  "ray_radius_add_other": -3.0
+ },
+ "data": {
+  "CCryptStoreXORStaticRandKey<double>::s_Key": 4307952320,
+  "CCryptStoreXORStaticRandKey<float>::s_Key": 4307951584,
+  "CCryptStoreXORStaticRandKey<int>::s_Key": 4307951504,
+  "CCryptStoreXORStaticRandKey<long long>::s_Key": 4307951920,
+  "CCryptStoreXORStaticRandKey<unsigned int>::s_Key": 4307951808,
+  "CCryptStoreXORStaticRandKey<unsigned long long>::s_Key": 4307951664,
+  "CGlobalVariables::pInstance": 4309070344,
+  "_g_bSkipGameConnection": 4309064968,
+  "typeinfo for CProjectile": 4307694584,
+  "vtable for CGameScreen": 4307744304
+ },
+ "evidence": [
+  {
+   "address": "0x1004ce89b",
+   "meaning": "CGameScreen+0x1040: CGame*[2]",
+   "name": "gs.games",
+   "pattern": "mov\\s+rdi, qword ptr \\[rbx \\+ 8\\*r13 \\+ 0x1040\\]"
+  },
+  {
+   "address": "0x1004ce8a6",
+   "meaning": "CGame::Process per slot per tick",
+   "name": "gs.game_process_call",
+   "pattern": "call\\s+0x100213f60"
+  },
+  {
+   "address": "0x1004ce8ab",
+   "meaning": "CGameScreen+0x1060: controller*[2]",
+   "name": "gs.controllers",
+   "pattern": "mov\\s+rdi, qword ptr \\[rbx \\+ 8\\*r13 \\+ 0x1060\\]"
+  },
+  {
+   "address": "0x1004ce8be",
+   "meaning": "controller vtbl+0x18 FixedProcess, per tick",
+   "name": "gs.fixedprocess_call",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0x18\\]"
+  },
+  {
+   "address": "0x1004cbc51",
+   "meaning": "same call in ProcessSpectating",
+   "name": "gs.fixedprocess_call_spectate",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0x18\\]"
+  },
+  {
+   "address": "0x1004ce715",
+   "meaning": "CGameScreen+0x1070 local slot (-1 spectator)",
+   "name": "gs.local_slot",
+   "pattern": "cmp\\s+dword ptr \\[rdi \\+ 0x1070\\], -0x1"
+  },
+  {
+   "address": "0x1004ce83e",
+   "meaning": "CGameScreen+0x1120 fixed step",
+   "name": "gs.step",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rbx \\+ 0x1120\\]"
+  },
+  {
+   "address": "0x1004ce7df",
+   "meaning": "CGameScreen+0x1128 speed multiplier",
+   "name": "gs.speed",
+   "pattern": "movss\\s+xmm1, dword ptr \\[rbx \\+ 0x1128\\]"
+  },
+  {
+   "address": "0x1004ce7eb",
+   "meaning": "CGameScreen+0x112c process multiplier",
+   "name": "gs.procmul",
+   "pattern": "mulss\\s+xmm1, dword ptr \\[rbx \\+ 0x112c\\]"
+  },
+  {
+   "address": "0x1004cc558",
+   "meaning": "CGameScreen+0x1148 round-start timers {thr, elapsed, round}",
+   "name": "gs.round_timers",
+   "pattern": "mov\\s+r15, qword ptr \\[rbx \\+ 0x1148\\]"
+  },
+  {
+   "address": "0x1004ce99e",
+   "meaning": "CGameScreen+0x6c4 network-game flag",
+   "name": "gs.online_flag",
+   "pattern": "cmp\\s+byte ptr \\[rbx \\+ 0x6c4\\], 0x0"
+  },
+  {
+   "address": "0x1004ce993",
+   "meaning": "_g_bSkipGameConnection",
+   "name": "gs.skip_connection",
+   "pattern": "0x100d71d08 <_g_bSkipGameConnection>"
+  },
+  {
+   "address": "0x10074d0db",
+   "meaning": "CBaseScreen::_Process -> vtbl+0x88 (Process)",
+   "name": "gs.vcall_process",
+   "pattern": "mov\\s+rax, qword ptr \\[rax \\+ 0x88\\]"
+  },
+  {
+   "address": "0x1002232fb",
+   "meaning": "controller+0x8 CGame*",
+   "name": "ctrl.game",
+   "pattern": "mov\\s+rax, qword ptr \\[rdi \\+ 0x8\\]"
+  },
+  {
+   "address": "0x100223321",
+   "meaning": "CPlayerGameController+0x10 income timer",
+   "name": "ctrl.income_timer",
+   "pattern": "addss\\s+xmm0, dword ptr \\[rdi \\+ 0x10\\]"
+  },
+  {
+   "address": "0x10021c33b",
+   "meaning": "CNetworkGameController+0x268 mirror income timer (double)",
+   "name": "ctrl.net_income_timer",
+   "pattern": "addsd\\s+xmm0, qword ptr \\[rdi \\+ 0x268\\]"
+  },
+  {
+   "address": "0x1002232ff",
+   "meaning": "CGame+0xe15/+0xe16 game-over flags",
+   "name": "game.over",
+   "pattern": "cmp\\s+byte ptr \\[rax \\+ 0xe15\\], 0x0"
+  },
+  {
+   "address": "0x10022332b",
+   "meaning": "CGame+0xe0 CGameSystemPointers*",
+   "name": "game.gsp",
+   "pattern": "mov\\s+r15, qword ptr \\[rax \\+ 0xe0\\]"
+  },
+  {
+   "address": "0x1002177b6",
+   "meaning": "CGame+0xe30 CGameRules*",
+   "name": "game.rules",
+   "pattern": "mov\\s+rax, qword ptr \\[rdi \\+ 0xe30\\]"
+  },
+  {
+   "address": "0x1002177cb",
+   "meaning": "gsp+0x1e0 CMap*",
+   "name": "game.map",
+   "pattern": "mov\\s+rax, qword ptr \\[rax \\+ 0x1e0\\]"
+  },
+  {
+   "address": "0x1000c3c6c",
+   "meaning": "gsp+0xe0 CBloonManager*",
+   "name": "gsp.bm",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0xe0\\], r8"
+  },
+  {
+   "address": "0x1000c3c73",
+   "meaning": "gsp+0xe8 CWeaponTaskManager*",
+   "name": "gsp.wtm",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0xe8\\], r9"
+  },
+  {
+   "address": "0x1000c3c7a",
+   "meaning": "gsp+0xf0 CTowerManager*",
+   "name": "gsp.tm",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0xf0\\], r12"
+  },
+  {
+   "address": "0x1000c3c81",
+   "meaning": "gsp+0xf8 CRoundManager*",
+   "name": "gsp.rm",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0xf8\\], rdx"
+  },
+  {
+   "address": "0x1000c3ca4",
+   "meaning": "gsp+0x120 CTowerFactory*",
+   "name": "gsp.tf",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x120\\], rdi"
+  },
+  {
+   "address": "0x100223343",
+   "meaning": "gsp+0x1d0 CGameProfile*",
+   "name": "gsp.profile",
+   "pattern": "mov\\s+rbx, qword ptr \\[r15 \\+ 0x1d0\\]"
+  },
+  {
+   "address": "0x1004cbb7d",
+   "meaning": "CGameScreen+0x1050: CGameSystemPointers*[2]",
+   "name": "gs.gsp",
+   "pattern": "mov\\s+rax, qword ptr \\[rbx \\+ 0x1050\\]"
+  },
+  {
+   "address": "0x1004ce722",
+   "meaning": "CGameScreen+0x1074 ghost game",
+   "name": "gs.ghost",
+   "pattern": "cmp\\s+byte ptr \\[rbx \\+ 0x1074\\], 0x0"
+  },
+  {
+   "address": "0x1004ce7f3",
+   "meaning": "CGameScreen+0x1124 accumulator",
+   "name": "gs.acc",
+   "pattern": "addss\\s+xmm1, dword ptr \\[rbx \\+ 0x1124\\]"
+  },
+  {
+   "address": "0x1002123e0",
+   "meaning": "CGame+0xe10 eSimulationType",
+   "name": "game.simtype",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0xe10\\], r15d"
+  },
+  {
+   "address": "0x100227959",
+   "meaning": "CMap+0x68 RectStruct",
+   "name": "map.rect",
+   "pattern": "movups\\s+xmmword ptr \\[r15 \\+ 0x68\\], xmm0"
+  },
+  {
+   "address": "0x10010d39b",
+   "meaning": "CBloonManager+0x3150 adjustment seed/RNG",
+   "name": "bm.rng",
+   "pattern": "add\\s+eax, dword ptr \\[rdi \\+ 0x3150\\]"
+  },
+  {
+   "address": "0x10017299b",
+   "meaning": "SBloonInfo+0x34 RBE",
+   "name": "binfo.rbe",
+   "pattern": "mov\\s+eax, dword ptr \\[rax \\+ 0x34\\]"
+  },
+  {
+   "address": "0x1001729d1",
+   "meaning": "SBloonInfo+0x38 Radius",
+   "name": "binfo.radius",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rax \\+ 0x38\\]"
+  },
+  {
+   "address": "0x1002b2827",
+   "meaning": "CBaseTower+0x31c shots fired",
+   "name": "tower.shots",
+   "pattern": "inc\\s+dword ptr \\[rbx \\+ 0x31c\\]"
+  },
+  {
+   "address": "0x1002b1317",
+   "meaning": "CBaseTower+0x33e hand",
+   "name": "tower.hand",
+   "pattern": "mov\\s+byte ptr \\[rbx \\+ 0x33e\\], al"
+  },
+  {
+   "address": "0x1002b27c7",
+   "meaning": "CWeapon+0x48 slot enabled copy",
+   "name": "weapon.enabled",
+   "pattern": "mov\\s+byte ptr \\[r12 \\+ 0x48\\], al"
+  },
+  {
+   "address": "0x10041a715",
+   "meaning": "CWeaponTask+0x170 CGameSystemPointers*",
+   "name": "task.gsp",
+   "pattern": "mov\\s+rcx, qword ptr \\[rdi \\+ 0x170\\]"
+  },
+  {
+   "address": "0x10041a89b",
+   "meaning": "CProjectile+0x2c0 LimitedDuration",
+   "name": "proj.lifetime",
+   "pattern": "lea\\s+rsi, \\[rbx \\+ 0x2c0\\]"
+  },
+  {
+   "address": "0x100155f37",
+   "meaning": "CRoundManager+0x41 processing enabled",
+   "name": "rm.spawning",
+   "pattern": "cmp\\s+byte ptr \\[rdi \\+ 0x41\\], 0x0"
+  },
+  {
+   "address": "0x10015709b",
+   "meaning": "CRoundFactory+0xa0 round",
+   "name": "rf.round",
+   "pattern": "mov\\s+dword ptr \\[r15 \\+ 0xa0\\], eax"
+  },
+  {
+   "address": "0x10034aac9",
+   "meaning": "CBloonWave+0x8..+0x1f = SWaveInfo {type, camo, regen, count, Interval, duration, sent}",
+   "name": "wave.swaveinfo",
+   "pattern": "movups\\s+xmmword ptr \\[rdi \\+ 0x8\\], xmm0"
+  },
+  {
+   "address": "0x1001567ee",
+   "meaning": "SWaveInfo+0x4 camo (+0x5 regen)",
+   "name": "swaveinfo.camo",
+   "pattern": "mov\\s+byte ptr \\[r12 \\+ 0x4\\], r13b"
+  },
+  {
+   "address": "0x100156808",
+   "meaning": "SWaveInfo+0x8 quantity",
+   "name": "swaveinfo.count",
+   "pattern": "mov\\s+dword ptr \\[r12 \\+ 0x8\\], eax"
+  },
+  {
+   "address": "0x100084935",
+   "meaning": "CFlagStringConvertor+0x8 map begin / +0x10 root",
+   "name": "conv.root",
+   "pattern": "mov\\s+rcx, qword ptr \\[rdi \\+ 0x10\\]"
+  },
+  {
+   "address": "0x1000849dd",
+   "meaning": "category node value at +0x28 (key +0x20)",
+   "name": "conv.node_value",
+   "pattern": "add\\s+rax, 0x28"
+  },
+  {
+   "address": "0x100094b62",
+   "meaning": "category +0x8 vector<std::string> names",
+   "name": "conv.names",
+   "pattern": "mov\\s+rdx, qword ptr \\[rax \\+ 0x8\\]"
+  },
+  {
+   "address": "0x100223337",
+   "meaning": "gsp+0x1d8 CGameRules*",
+   "name": "gsp.rules",
+   "pattern": "add\\s+rdi, qword ptr \\[r15 \\+ 0x1d8\\]"
+  },
+  {
+   "address": "0x100157094",
+   "meaning": "gsp+0x148 CRoundFactory*",
+   "name": "gsp.rf",
+   "pattern": "mov\\s+r15, qword ptr \\[rcx \\+ 0x148\\]"
+  },
+  {
+   "address": "0x10024ed17",
+   "meaning": "CGameProfile+0xe0 cash CCryptVar<double>",
+   "name": "profile.cash",
+   "pattern": "add\\s+rdi, 0xe0"
+  },
+  {
+   "address": "0x10024ed59",
+   "meaning": "CGameProfile+0x118 base income CCryptVar<double>",
+   "name": "profile.income",
+   "pattern": "add\\s+rdi, 0x118"
+  },
+  {
+   "address": "0x10024ef1a",
+   "meaning": "CGameProfile+0x138 income multiplier CCryptVar<float>",
+   "name": "profile.income_mult",
+   "pattern": "add\\s+rdi, 0x138"
+  },
+  {
+   "address": "0x10024804e",
+   "meaning": "CGameProfile+0xbc lives CCryptVar<int>",
+   "name": "profile.lives",
+   "pattern": "add\\s+r14, 0xbc"
+  },
+  {
+   "address": "0x10024aaca",
+   "meaning": "CGameProfile+0x28 match clock (double)",
+   "name": "profile.clock",
+   "pattern": "addsd\\s+xmm0, qword ptr \\[rbx \\+ 0x28\\]"
+  },
+  {
+   "address": "0x10024aabf",
+   "meaning": "CGameProfile+0x38 clock running",
+   "name": "profile.started",
+   "pattern": "cmp\\s+byte ptr \\[rbx \\+ 0x38\\], 0x0"
+  },
+  {
+   "address": "0x1004dedba",
+   "meaning": "CGameProfile+0x228 map<u64, PowerUseTracker>",
+   "name": "profile.trackers",
+   "pattern": "mov\\s+r12, qword ptr \\[rdi \\+ 0x228\\]"
+  },
+  {
+   "address": "0x10024aad4",
+   "meaning": "CGameProfile+0x240 global power cooldown",
+   "name": "profile.global_cd",
+   "pattern": "lea\\s+r15, \\[rbx \\+ 0x240\\]"
+  },
+  {
+   "address": "0x100246aa7",
+   "meaning": "PowerUseTracker+0x40 elapsed CCryptVar<float>",
+   "name": "tracker.elapsed",
+   "pattern": "add\\s+rdi, 0x40"
+  },
+  {
+   "address": "0x10024699c",
+   "meaning": "PowerUseTracker+0x70 uses CCryptVar<long long>",
+   "name": "tracker.uses",
+   "pattern": "lea\\s+r14, \\[rbx \\+ 0x70\\]"
+  },
+  {
+   "address": "0x10024aa86",
+   "meaning": "tracker map node value at +0x28 (key at +0x20)",
+   "name": "tracker.node",
+   "pattern": "lea\\s+rdi, \\[r12 \\+ 0x28\\]"
+  },
+  {
+   "address": "0x10010ba39",
+   "meaning": "CBloonManager+0x8/+0x10 vector<CBloon*>",
+   "name": "bm.bloons",
+   "pattern": "mov\\s+r15, qword ptr \\[rbx \\+ 0x8\\]"
+  },
+  {
+   "address": "0x10010c224",
+   "meaning": "CBloonManager+0x30b8 grid cell width",
+   "name": "bm.cell_w",
+   "pattern": "movss\\s+dword ptr \\[r14 \\+ 0x30b8\\], xmm0"
+  },
+  {
+   "address": "0x10010c247",
+   "meaning": "CBloonManager+0x30bc grid cell height",
+   "name": "bm.cell_h",
+   "pattern": "movss\\s+dword ptr \\[r14 \\+ 0x30bc\\], xmm0"
+  },
+  {
+   "address": "0x10017255d",
+   "meaning": "CBloon+0x1d8 id (CBloon::iIDPool)",
+   "name": "bloon.id",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0x1d8\\], eax"
+  },
+  {
+   "address": "0x100172984",
+   "meaning": "CBloon+0x280 SBloonInfo* (type at +0x30)",
+   "name": "bloon.info",
+   "pattern": "mov\\s+rax, qword ptr \\[rdi \\+ 0x280\\]"
+  },
+  {
+   "address": "0x10017298b",
+   "meaning": "SBloonInfo+0x30 type flag",
+   "name": "bloon.type",
+   "pattern": "mov\\s+eax, dword ptr \\[rax \\+ 0x30\\]"
+  },
+  {
+   "address": "0x1000f338c",
+   "meaning": "CBasePositionableObject+0xb0/+0xb4 x,y",
+   "name": "pos.xy",
+   "pattern": "movss\\s+dword ptr \\[rdi \\+ 0xb0\\], xmm0"
+  },
+  {
+   "address": "0x100173714",
+   "meaning": "CBloon+0x300 health (float)",
+   "name": "bloon.health",
+   "pattern": "movss\\s+xmm2, dword ptr \\[rbx \\+ 0x300\\]"
+  },
+  {
+   "address": "0x1001729b4",
+   "meaning": "CBloon+0x304 max health",
+   "name": "bloon.maxhealth",
+   "pattern": "cvttss2si\\s+rax, dword ptr \\[rdi \\+ 0x304\\]"
+  },
+  {
+   "address": "0x1001736a8",
+   "meaning": "CBloon+0x2a0 immunity mask",
+   "name": "bloon.immunity",
+   "pattern": "test\\s+dword ptr \\[rdi \\+ 0x2a0\\], esi"
+  },
+  {
+   "address": "0x100173736",
+   "meaning": "CBloon+0x2fc popped flag",
+   "name": "bloon.popped",
+   "pattern": "mov\\s+byte ptr \\[rbx \\+ 0x2fc\\], 0x1"
+  },
+  {
+   "address": "0x100172a61",
+   "meaning": "CBloon+0x318 map<u64, CStatusEffect*>",
+   "name": "bloon.statuses",
+   "pattern": "mov\\s+r13, qword ptr \\[rbx \\+ 0x318\\]"
+  },
+  {
+   "address": "0x100173278",
+   "meaning": "CBloon+0x340 path distance",
+   "name": "bloon.distance",
+   "pattern": "addss\\s+xmm0, dword ptr \\[rbx \\+ 0x340\\]"
+  },
+  {
+   "address": "0x1001731ff",
+   "meaning": "CBloon+0x338 CPath*",
+   "name": "bloon.path",
+   "pattern": "cmp\\s+qword ptr \\[rdi \\+ 0x338\\], 0x0"
+  },
+  {
+   "address": "0x10010b15b",
+   "meaning": "CBloon+0x390 removed flag",
+   "name": "bloon.removed",
+   "pattern": "mov\\s+bl, byte ptr \\[rsi \\+ 0x390\\]"
+  },
+  {
+   "address": "0x1001f329c",
+   "meaning": "CStatusEffect+0x14 duration, +0x18 remaining",
+   "name": "status.timers",
+   "pattern": "movsd\\s+qword ptr \\[rdi \\+ 0x14\\], xmm0"
+  },
+  {
+   "address": "0x1001f331f",
+   "meaning": "CStatusEffect+0x58 expired",
+   "name": "status.expired",
+   "pattern": "mov\\s+byte ptr \\[rbx \\+ 0x58\\], 0x0"
+  },
+  {
+   "address": "0x1001f332b",
+   "meaning": "CStatusEffect+0x68 layers (NumPersists)",
+   "name": "status.layers",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0x68\\], r14d"
+  },
+  {
+   "address": "0x10016de9b",
+   "meaning": "CTowerManager+0x8/+0x10 vector<CBaseTower*>",
+   "name": "tm.towers",
+   "pattern": "mov\\s+r15, qword ptr \\[rbx \\+ 0x8\\]"
+  },
+  {
+   "address": "0x1002b132b",
+   "meaning": "CBaseTower+0x110 id (s_uiIDPool)",
+   "name": "tower.id",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0x110\\], eax"
+  },
+  {
+   "address": "0x10016e742",
+   "meaning": "CBaseTower+0x118 type flag (u64)",
+   "name": "tower.type",
+   "pattern": "mov\\s+rsi, qword ptr \\[rsi \\+ 0x118\\]"
+  },
+  {
+   "address": "0x10016e771",
+   "meaning": "CBaseTower+0x190 upgrade level path 0 (BT_UL0, crypt uint)",
+   "name": "tower.ul0",
+   "pattern": "lea\\s+rdi, \\[r14 \\+ 0x190\\]"
+  },
+  {
+   "address": "0x10016e77f",
+   "meaning": "CBaseTower+0x1a0 upgrade level path 1 (BT_UL1)",
+   "name": "tower.ul1",
+   "pattern": "lea\\s+r12, \\[r14 \\+ 0x1a0\\]"
+  },
+  {
+   "address": "0x10016e835",
+   "meaning": "CBaseTower+0x1b4 amount spent (BT_ASOT)",
+   "name": "tower.spent",
+   "pattern": "lea\\s+r15, \\[r14 \\+ 0x1b4\\]"
+  },
+  {
+   "address": "0x1002b123b",
+   "meaning": "CBaseTower+0x244 targeting mode",
+   "name": "tower.target_mode",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0x244\\], 0x200"
+  },
+  {
+   "address": "0x10016dede",
+   "meaning": "CBaseTower+0x184 removed",
+   "name": "tower.removed",
+   "pattern": "cmp\\s+byte ptr \\[r12 \\+ 0x184\\], 0x0"
+  },
+  {
+   "address": "0x1002b28c8",
+   "meaning": "CBaseTower+0x228/+0x230 vector<CWeaponSlot*>",
+   "name": "tower.slots",
+   "pattern": "mov\\s+rax, qword ptr \\[rbx \\+ 0x228\\]"
+  },
+  {
+   "address": "0x10016e8c0",
+   "meaning": "CBaseTower+0x128/+0x130 sub-objects",
+   "name": "tower.children",
+   "pattern": "mov\\s+r15, qword ptr \\[r14 \\+ 0x130\\]"
+  },
+  {
+   "address": "0x1002b12a3",
+   "meaning": "CBaseTower+0x330 RNG (=1 at construction)",
+   "name": "tower.rng_ctor",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x32c\\], rcx"
+  },
+  {
+   "address": "0x1002be59e",
+   "meaning": "CWeaponSlot+0x8 CWeapon*",
+   "name": "slot.weapon",
+   "pattern": "mov\\s+rax, qword ptr \\[rdi \\+ 0x8\\]"
+  },
+  {
+   "address": "0x1002b27ae",
+   "meaning": "CWeaponSlot+0x10 enabled",
+   "name": "slot.enabled",
+   "pattern": "mov\\s+al, byte ptr \\[rcx \\+ 0x10\\]"
+  },
+  {
+   "address": "0x10036d094",
+   "meaning": "CWeapon+0x58 CBaseTower*",
+   "name": "weapon.tower",
+   "pattern": "mov\\s+rax, qword ptr \\[r14 \\+ 0x58\\]"
+  },
+  {
+   "address": "0x10036d064",
+   "meaning": "CWeapon+0x60 state (0 wind-up, 1 cooldown, 2 idle)",
+   "name": "weapon.state",
+   "pattern": "mov\\s+eax, dword ptr \\[r14 \\+ 0x60\\]"
+  },
+  {
+   "address": "0x10036d0ce",
+   "meaning": "CWeapon+0x68 timer",
+   "name": "weapon.timer",
+   "pattern": "addss\\s+xmm0, dword ptr \\[r14 \\+ 0x68\\]"
+  },
+  {
+   "address": "0x10036d042",
+   "meaning": "CWeapon+0xc8 target CBloon*",
+   "name": "weapon.target",
+   "pattern": "mov\\s+rsi, qword ptr \\[r14 \\+ 0xc8\\]"
+  },
+  {
+   "address": "0x10036d0f1",
+   "meaning": "CWeapon+0x190 FireDelayTime (CalculateFireDelay, wind-up)",
+   "name": "weapon.firedelay",
+   "pattern": "lea\\s+rsi, \\[r14 \\+ 0x190\\]"
+  },
+  {
+   "address": "0x10036d106",
+   "meaning": "modifier vtbl+0x30 = CalculateFireDelay",
+   "name": "weapon.firedelay_mod",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0x30\\]"
+  },
+  {
+   "address": "0x10036d134",
+   "meaning": "CWeapon+0x194 CooldownTime (CalculateCooldown)",
+   "name": "weapon.cooldown",
+   "pattern": "lea\\s+rsi, \\[r14 \\+ 0x194\\]"
+  },
+  {
+   "address": "0x10036d2e0",
+   "meaning": "CWeapon+0xfc ammo capacity CCryptVar<int> (<0 = unlimited)",
+   "name": "weapon.ammo_cap",
+   "pattern": "lea\\s+rdi, \\[rbx \\+ 0xfc\\]"
+  },
+  {
+   "address": "0x10036d2f0",
+   "meaning": "CWeapon+0x10c ammo left",
+   "name": "weapon.ammo_left",
+   "pattern": "cmp\\s+dword ptr \\[rbx \\+ 0x10c\\], 0x0"
+  },
+  {
+   "address": "0x10036dbbc",
+   "meaning": "CWeapon+0x130 MaxShots CCryptVar<uint> (0 = unlimited)",
+   "name": "weapon.max_shots",
+   "pattern": "lea\\s+rbx, \\[r14 \\+ 0x130\\]"
+  },
+  {
+   "address": "0x10036dbcf",
+   "meaning": "CWeapon+0x140 shots this round",
+   "name": "weapon.shots",
+   "pattern": "mov\\s+r15d, dword ptr \\[r14 \\+ 0x140\\]"
+  },
+  {
+   "address": "0x10036d008",
+   "meaning": "CWeapon+0xf7 ManuallyFired",
+   "name": "weapon.manual",
+   "pattern": "mov\\s+cl, byte ptr \\[r14 \\+ 0xf7\\]"
+  },
+  {
+   "address": "0x10042e27b",
+   "meaning": "CWeapon+0x18c TargetRange",
+   "name": "weapon.range",
+   "pattern": "add\\s+rsi, 0x18c"
+  },
+  {
+   "address": "0x100355791",
+   "meaning": "CBloonStore ctor: BloonStoreCap default 10",
+   "name": "bloonstore.cap_default",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0x1f8\\], 0xa"
+  },
+  {
+   "address": "0x1000bbc92",
+   "meaning": "CWeaponFactory::ApplyUpgrade reads BloonStoreCap into +0x1f8",
+   "name": "bloonstore.cap_read",
+   "pattern": "add\\s+rbx, 0x1f8"
+  },
+  {
+   "address": "0x100170f51",
+   "meaning": "CWeaponTaskManager+0x8/+0x10 vector<CWeaponTask*>",
+   "name": "wtm.tasks",
+   "pattern": "mov\\s+r15, qword ptr \\[rdi \\+ 0x8\\]"
+  },
+  {
+   "address": "0x100170f6c",
+   "meaning": "CWeaponTask+0xf0 dead",
+   "name": "task.dead",
+   "pattern": "cmp\\s+byte ptr \\[r13 \\+ 0xf0\\], 0x0"
+  },
+  {
+   "address": "0x100170f76",
+   "meaning": "CWeaponTask+0xd8 CWeapon*",
+   "name": "task.weapon",
+   "pattern": "mov\\s+rdi, qword ptr \\[r13 \\+ 0xd8\\]"
+  },
+  {
+   "address": "0x10041926c",
+   "meaning": "CProjectile+0x208 id",
+   "name": "proj.id",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0x208\\], eax"
+  },
+  {
+   "address": "0x10041a949",
+   "meaning": "CProjectile+0x278 pierce CCryptVar<int>",
+   "name": "proj.pierce",
+   "pattern": "lea\\s+r15, \\[rdi \\+ 0x278\\]"
+  },
+  {
+   "address": "0x10041a760",
+   "meaning": "CProjectile+0x2cc/+0x2d0 previous position",
+   "name": "proj.prev",
+   "pattern": "movss\\s+dword ptr \\[rbx \\+ 0x2cc\\], xmm0"
+  },
+  {
+   "address": "0x10041a71c",
+   "meaning": "CProjectile+0x2e8 target CBloon*",
+   "name": "proj.target",
+   "pattern": "mov\\s+rax, qword ptr \\[rdi \\+ 0x2e8\\]"
+  },
+  {
+   "address": "0x100418532",
+   "meaning": "CProjectile+0x210/+0x218 vector<u32> MOAB hit list",
+   "name": "proj.hits",
+   "pattern": "mov\\s+rcx, qword ptr \\[rdi \\+ 0x218\\]"
+  },
+  {
+   "address": "0x10041aaa1",
+   "meaning": "CProjectile+0x288 CollisionType",
+   "name": "proj.collision",
+   "pattern": "cmp\\s+dword ptr \\[r14 \\+ 0x288\\], 0x1"
+  },
+  {
+   "address": "0x10041a884",
+   "meaning": "CProjectile+0x2c4 lifetime elapsed",
+   "name": "proj.elapsed",
+   "pattern": "addss\\s+xmm0, dword ptr \\[rbx \\+ 0x2c4\\]"
+  },
+  {
+   "address": "0x10015704f",
+   "meaning": "CRoundManager+0x28 round CCryptVar<int>",
+   "name": "rm.round",
+   "pattern": "add\\s+rdi, 0x28"
+  },
+  {
+   "address": "0x100157182",
+   "meaning": "CRoundManager+0x3c spawn window",
+   "name": "rm.window",
+   "pattern": "movss\\s+dword ptr \\[rbx \\+ 0x3c\\], xmm0"
+  },
+  {
+   "address": "0x10015719d",
+   "meaning": "CRoundManager+0x40 round active",
+   "name": "rm.active",
+   "pattern": "mov\\s+byte ptr \\[rbx \\+ 0x40\\], 0x1"
+  },
+  {
+   "address": "0x10015719a",
+   "meaning": "CRoundManager+0x38 round RBE",
+   "name": "rm.rbe",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0x38\\], eax"
+  },
+  {
+   "address": "0x100157323",
+   "meaning": "CRoundManager+0x48/+0x50 sent-wave queue",
+   "name": "rm.sent_queue",
+   "pattern": "sub\\s+rcx, qword ptr \\[rbx \\+ 0x48\\]"
+  },
+  {
+   "address": "0x100155fd8",
+   "meaning": "CRoundManager+0x60/+0x68 second wave queue",
+   "name": "rm.queue2",
+   "pattern": "mov\\s+rax, qword ptr \\[rbx \\+ 0x60\\]"
+  },
+  {
+   "address": "0x10034aacf",
+   "meaning": "CBloonWave+0x20 wave id; +0x8.. SWaveInfo copy",
+   "name": "wave.id",
+   "pattern": "mov\\s+dword ptr \\[rdi \\+ 0x20\\], eax"
+  },
+  {
+   "address": "0x10034ab17",
+   "meaning": "CBloonWave+0x24 interval (duration/count)",
+   "name": "wave.interval",
+   "pattern": "movss\\s+dword ptr \\[rbx \\+ 0x24\\], xmm1"
+  },
+  {
+   "address": "0x10034abae",
+   "meaning": "CBloonWave+0x28 timer",
+   "name": "wave.timer",
+   "pattern": "addss\\s+xmm0, dword ptr \\[rdi \\+ 0x28\\]"
+  },
+  {
+   "address": "0x1000945f0",
+   "meaning": "CRoundFactory+0xa4 round RNG",
+   "name": "rf.rng",
+   "pattern": "mov\\s+dword ptr \\[rdi \\+ 0xa4\\], eax"
+  },
+  {
+   "address": "0x100029dc1",
+   "meaning": "CTowerFactory+0x80 CFlagStringConvertor (category 0 = tower names)",
+   "name": "tf.convertor",
+   "pattern": "lea\\s+rsi, \\[rdi \\+ 0x80\\]"
+  },
+  {
+   "address": "0x1000c3cc8",
+   "meaning": "gsp+0x140 CPowerFactory* (ctor stack arg [rbp+0x60])",
+   "name": "gsp.pf",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x140\\], rax"
+  },
+  {
+   "address": "0x10024e496",
+   "meaning": "CPowerFactory+0x80 CFlagStringConvertor (category 0 = power names, StringToFlag in CGameProfile::StartGame)",
+   "name": "pf.convertor",
+   "pattern": "sub\\s+rdi, -0x80"
+  },
+  {
+   "address": "0x10010b330",
+   "meaning": "PopBloon: xmm2 = child spacing, r14 = parent",
+   "name": "chk.popbloon_spacing",
+   "pattern": "movss\\s+xmm0, dword ptr \\[r14 \\+ 0x340\\]"
+  },
+  {
+   "address": "0x10042e32d",
+   "meaning": "RayIntersect radius const (MOAB)",
+   "name": "chk.ray_moab_const",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rip \\+ 0x6e0157\\]"
+  },
+  {
+   "address": "0x10042e356",
+   "meaning": "RayIntersect radius const (others)",
+   "name": "chk.ray_other_const",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rip \\+ 0x6e0d8a\\]"
+  },
+  {
+   "address": "0x10042e3f7",
+   "meaning": "RayIntersect FireAt -> Intersects(p0, p1, c, r)",
+   "name": "chk.ray_call",
+   "pattern": "call\\s+0x10042e65e"
+  },
+  {
+   "address": "0x10042e3bb",
+   "meaning": "RayIntersect: xmm3 = sprite height + const = radius; r15 = bloon",
+   "name": "chk.ray_radius",
+   "pattern": "addss\\s+xmm3, dword ptr \\[rbp - 0x44\\]"
+  },
+  {
+   "address": "0x10010c250",
+   "meaning": "RebuildGrid: r14 = CBloonManager, both cell sizes stored",
+   "name": "chk.grid_read",
+   "pattern": "movss\\s+xmm1, dword ptr \\[r14 \\+ 0x30b8\\]"
+  },
+  {
+   "address": "0x10035620c",
+   "meaning": "CBloonStore::CanFire: stored load (Ceramic 3, others 1) < cap",
+   "name": "chk.bloonstore_cap",
+   "pattern": "cmp\\s+r15d, dword ptr \\[rbx \\+ 0x1f8\\]"
+  },
+  {
+   "address": "0x10016e737",
+   "meaning": "CTowerManager+0x20 gsp (UpgradeTower entry; next insn reads gsp+0x120)",
+   "name": "tm.gsp",
+   "pattern": "mov\\s+rax, qword ptr \\[rdi \\+ 0x20\\]"
+  },
+  {
+   "address": "0x10016e73b",
+   "meaning": "gsp+0x120 CTowerFactory via CTowerManager+0x20",
+   "name": "tm.gsp_tf",
+   "pattern": "mov\\s+rdi, qword ptr \\[rax \\+ 0x120\\]"
+  },
+  {
+   "address": "0x10016e94d",
+   "meaning": "UpgradeTower common exit: r14 = tower, r13b = success",
+   "name": "chk.upgrade_exit",
+   "pattern": "mov\\s+eax, r13d"
+  }
+ ],
+ "functions": {
+  "CAreaOfEffectTask::FireAt(CBloon*, CVec2, CVec2)": 4298750640,
+  "CBloonManager::GetBloonsInRange(std::__1::vector<CBloon*, std::__1::allocator<CBloon*>>&, CVec2, float)": 4296051446,
+  "CBloonManager::PopBloon(CBloon*, std::__1::vector<CBloon*, std::__1::allocator<CBloon*>>&)": 4296061244,
+  "CBloonManager::RebuildGrid()": 4296065520,
+  "CBloonStore::CanFire()": 4298465686,
+  "CGame::Process(SGameTime const&)": 4297146208,
+  "CGameProfile::Process(SGameTime const&)": 4297370206,
+  "CGameScreen::Process(SGameTime const&)": 4300007166,
+  "CGameScreen::StartGame()": 4299996768,
+  "CProjectile::OnCollision(CBloon*)": 4299270450,
+  "CRayIntersectionTask::FireAt(CBloon*, CVec2, CVec2)": 4299350574,
+  "CRayIntersectionTask::Intersects(CVec2, CVec2, CVec2, float)": 4299351646,
+  "CTowerManager::UpgradeTower(CBaseTower*, unsigned int, bool, bool, bool)": 4296468238,
+  "CWeapon::Process(SGameTime const&)": 4298559448,
+  "PowerUseTracker::GetCooldownDuration() const": 4297354124,
+  "PowerUseTracker::IsReady()": 4297353886
+ },
+ "game_version": "6.24 (Steam/macOS, x86_64)",
+ "image_base": 4294967296,
+ "layout": {
+  "BINFO": {
+   "RADIUS": 56,
+   "RBE": 52,
+   "TYPE": 48
+  },
+  "BLOON": {
+   "DISTANCE": 832,
+   "FLAGS": 760,
+   "HEALTH": 768,
+   "ID": 472,
+   "IMMUNITY": 672,
+   "INFO": 640,
+   "MAX_HEALTH": 772,
+   "PATH": 824,
+   "POS": 176,
+   "REMOVED": 912,
+   "STATUSES": 792
+  },
+  "BM": {
+   "BLOONS": 8,
+   "CELL_H": 12476,
+   "CELL_W": 12472,
+   "RNG": 12624
+  },
+  "CONV": {
+   "CATEGORIES": 8,
+   "CAT_MODE": 0,
+   "CAT_NAMES": 8,
+   "NODE_KEY": 32,
+   "NODE_VALUE": 40
+  },
+  "CTRL": {
+   "GAME": 8,
+   "INCOME_TIMER": 16,
+   "NET_INCOME_TIMER": 616
+  },
+  "GAME": {
+   "GSP": 224,
+   "OVER1": 3605,
+   "OVER2": 3606,
+   "RULES": 3632,
+   "SIMTYPE": 3600
+  },
+  "GS": {
+   "ACC": 4388,
+   "CONTROLLERS": 4192,
+   "GAMES": 4160,
+   "GHOST": 4212,
+   "GSP": 4176,
+   "LOCAL_SLOT": 4208,
+   "ONLINE": 1732,
+   "PROCMUL": 4396,
+   "SPEED": 4392,
+   "STEP": 4384,
+   "TIMERS": 4424
+  },
+  "GSP": {
+   "BM": 224,
+   "MAP": 480,
+   "PF": 320,
+   "PROFILE": 464,
+   "RF": 328,
+   "RM": 248,
+   "RULES": 472,
+   "TF": 288,
+   "TM": 240,
+   "WTM": 232
+  },
+  "MAP": {
+   "RECT": 104
+  },
+  "PF": {
+   "CONVERTOR": 128
+  },
+  "PROFILE": {
+   "CASH": 224,
+   "CLOCK": 40,
+   "GLOBAL_CD": 576,
+   "INCOME": 280,
+   "INCOME_MULT": 312,
+   "LIVES": 188,
+   "STARTED": 56,
+   "TRACKERS": 552
+  },
+  "PROJ": {
+   "COLLISION": 648,
+   "ELAPSED": 708,
+   "HITS": 528,
+   "ID": 520,
+   "LIFETIME": 704,
+   "PIERCE": 632,
+   "POS": 176,
+   "PREV": 716,
+   "TARGET": 744
+  },
+  "RF": {
+   "RNG": 164,
+   "ROUND": 160
+  },
+  "RM": {
+   "ACTIVE": 64,
+   "QUEUE2": 96,
+   "RBE": 56,
+   "ROUND": 40,
+   "SENT": 72,
+   "SPAWNING": 65,
+   "WINDOW": 60
+  },
+  "SLOT": {
+   "ENABLED": 16,
+   "WEAPON": 8
+  },
+  "STATUS": {
+   "DURATION": 20,
+   "EXPIRED": 88,
+   "LAYERS": 104,
+   "REMAINING": 24
+  },
+  "TASK": {
+   "DEAD": 240,
+   "GSP": 368,
+   "WEAPON": 216
+  },
+  "TF": {
+   "CONVERTOR": 128
+  },
+  "TM": {
+   "GSP": 32,
+   "TOWERS": 8
+  },
+  "TOWER": {
+   "CHILDREN": 296,
+   "HAND": 830,
+   "ID": 272,
+   "POS": 176,
+   "REMOVED": 388,
+   "RNG": 816,
+   "SHOTS": 796,
+   "SLOTS": 552,
+   "SPENT": 436,
+   "TARGET_MODE": 580,
+   "TYPE": 280,
+   "UL0": 400,
+   "UL1": 416
+  },
+  "TRACKER": {
+   "ELAPSED": 64,
+   "NODE_KEY": 32,
+   "NODE_VALUE": 40,
+   "USES": 112
+  },
+  "WAVE": {
+   "BLOON": 8,
+   "CAMO": 12,
+   "COUNT": 16,
+   "DURATION": 24,
+   "ID": 32,
+   "INTERVAL": 36,
+   "RAW_INTERVAL": 20,
+   "REGEN": 13,
+   "SENT": 28,
+   "TIMER": 40
+  },
+  "WEAPON": {
+   "AMMO_CAP": 252,
+   "AMMO_LEFT": 268,
+   "COOLDOWN": 404,
+   "ENABLED": 72,
+   "FIRE_DELAY": 400,
+   "MANUAL": 247,
+   "MAX_SHOTS": 304,
+   "RANGE": 396,
+   "SHOTS": 320,
+   "STATE": 96,
+   "STORE_CAP": 504,
+   "TARGET": 200,
+   "TIMER": 104,
+   "TOWER": 88
+  },
+  "WTM": {
+   "TASKS": 8
+  }
+ },
+ "projectile_vtables": {
+  "0x100c1b510": "CRBELimitedProjectile",
+  "0x100c202e0": "CHarpoon",
+  "0x100c230f0": "CProjectile"
+ },
+ "vtable_hooks": [
+  {
+   "entry": 4307744456,
+   "function": 4300007166,
+   "name": "CGameScreen::Process"
+  },
+  {
+   "entry": 4307580912,
+   "function": 4297208560,
+   "name": "CPlayerGameController::FixedProcess"
+  },
+  {
+   "entry": 4307574576,
+   "function": 4297179946,
+   "name": "CNetworkGameController::FixedProcess"
+  },
+  {
+   "entry": 4307581040,
+   "function": 4297215648,
+   "name": "CCommandQueueGameController::FixedProcess"
+  },
+  {
+   "entry": 4307599000,
+   "function": 4297697388,
+   "name": "CGhostGameController::FixedProcess"
+  },
+  {
+   "entry": 4307574496,
+   "function": 4297175200,
+   "name": "CGameController::FixedProcess"
+  }
+ ]
+}
