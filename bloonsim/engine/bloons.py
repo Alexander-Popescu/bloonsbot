@@ -21,20 +21,24 @@ Engine rules (docs/simulator/engine_semantics.md "ES" §2.1, §3; all CONFIRMED 
 **Damage only marks** a bloon popped (``health <= 0``). The pop resolves in the next tick's BLOONS phase.
 
 **Children**: ``n`` children (``ChildBloons`` order) at ``d - floor(n/2)*s + i*s`` with
-``s = min(half sprite width, 20)`` (per-type widths: ``UnknownsConfig.child_spacing_px``). Children get the
+``s = min(half sprite width, 20)`` ([RE-BLOONS] CONFIRMED, :func:`child_spacing`: Scale^2 x 15 for the small bloons,
+20 for MOAB-class). Children get the
 round MOAB-health scaling but never pass through ``Add``: no spawn modifiers, no sent half-health. Under
 Freeplay, a non-MOAB parent makes only one child. Children copy the parent's hit memory (20-entry projectile
 ring and 16-entry MOAB-ancestor ring; a MOAB-class parent adds its own id first). Statuses lose one layer;
 the survivors are copied to the children whose filter accepts them, and only the first child inherits the
 regrow timer.
 
-**Overkill** is discarded unless the parent carries MultiLayerDamage (every child takes the full overflow;
-dead children pop recursively in the same tick) or RBEDamage (an overflow pool spent across the children in
-order). If the overflow is >= the children's RBE, no children are created in those two cases.
+**Overkill** is discarded unless the parent carries MultiLayerDamage (every child takes the full overflow)
+or RBEDamage ([RE-BLOONS] CONFIRMED: pool = overflow, spent child by child with ApplyDamage, minus each popped
+child's TrueRBE). With X = f32(TrueRBE - maxHealth) of the parent: no children when the overflow is >= X
+(RBEDamage) or > X (MultiLayer with Kill). Dead children pop in the same tick, breadth-first
+(``RecursivePop``).
 
-**Regrow**: +1 layer every 3.0 s toward the spawned type. The timer runs at half rate when glued and pauses
+**Regrow**: every 3.0 s the bloon grows back one step of its own type history ([RE-BLOONS] CONFIRMED lineage; the
+timer runs at every type, a one-entry history does nothing). The timer runs at half rate when glued and pauses
 under Ice/Shred/MoveOnCurve/Vac/Misdirection. The regrown bloon is a new full-health bloon appended at the same
-distance, keeping hit memory and statuses.
+distance, keeping hit memory and statuses; its timer restarts at 0 (GetCopy).
 
 **Natural list**: bloons added with ``sent = false`` count in ``SideState.round.natural_alive`` until popped or
 leaked (children never count). Round completion depends on it (``match.rounds``).
@@ -143,6 +147,9 @@ class BloonTable:
     #: grab: no Process, untargetable, no collision, no AoE), +0x2f9 clear "inactive" (shredding non-MOAB), +0x2fa
     #: "no move" (shredding / MoveOnCurve). Absent = all clear (the normal bloon). Sparse; written by engine.status.
     engine_flags: dict[int, int] = field(default_factory=dict)
+    #: [RE-BLOONS] id -> CRegenStatusEffect type history (type_idx, oldest first); the back is the current type.
+    #: Absent for bloons that never had Regen (or were built without one: the graph fallback is used).
+    regrow_history: dict[int, tuple[int, ...]] = field(default_factory=dict)
 
     def append(self, **cols: object) -> int:
         """Append one bloon (all columns), return its row index."""
@@ -175,7 +182,7 @@ class BloonTable:
             setattr(self, name, getattr(self, name)[: self.n][keep])
         self.n = int(keep.sum())
         for d in (self.statuses, self.hit_ring, self.moab_ancestors, self.overflow, self.last_damage_type,
-                  self.engine_flags):
+                  self.engine_flags, self.regrow_history):
             if d:
                 for bid in dead_ids.tolist():
                     d.pop(bid, None)
@@ -453,6 +460,8 @@ def add_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: 
              natural=not sent, underground=ug, spawn_round=rnd, freeplay=freeplay)
     if statuses:
         b.statuses[bid] = statuses
+    if regrow:
+        b.regrow_history[bid] = (ti,)  # [RE-BLOONS] CRegenStatusEffect::Apply pushes the current type
     if not sent:
         side.round.natural_alive += 1
     st = side.stats
@@ -621,7 +630,7 @@ def _resolve(ms: "MatchState", side: "SideState", gd: "GameData", ctx: "StepCont
         if leak[i]:
             _leak(ms, side, gd, ctx, t, i)
         elif b.popped[i]:
-            _pop(side, gd, ctx, t, routes, i, pending)
+            _pop_recursive(side, gd, ctx, t, routes, i, pending)  # [RE-BLOONS] breadth-first RecursivePop
         elif due[i]:
             _regrow(side, gd, ctx, t, i, pending)
     _flush(side, pending)
@@ -736,13 +745,95 @@ def _leak(ms: "MatchState", side: "SideState", gd: "GameData", ctx: "StepContext
         homing_event(side, gd, ctx, "escaped", int(b.id[row]))
 
 
-def child_spacing(ctx: "StepContext", type_name: str) -> float:
-    """[WS2] ``s = min(half sprite width, 20)`` of the parent type (``UnknownsConfig.child_spacing_px``)."""
+def sprite_scene(gd: "GameData", type_name: str, health: float, max_health: float) -> str | None:
+    """[RE-BLOONS] The bloon's current sprite scene: ``SpriteFile``, or for MOAB-class the
+    ``SpriteFilesAtDamageLevels`` entry ``CBloon::GetSpriteFileForDamageAmount`` @0x100172e0e picks for
+    ``trunc(health)`` (the largest threshold <= it, else the smallest threshold). ApplyDamage @0x1001737d2-0x100173863
+    swaps the sprite and copies the new prototype's bounds. ``CBloonManager::Add`` @0x100109e73-0x10010a0c9 rescales the
+    keys to ``trunc(f32(key * GetBloonInitialHealthModifier))``; the sim uses ``max_health / InitialHealth`` as that
+    modifier (exact for natural bloons; for a half-health send the game's modifier excludes the x0.5, PROVISIONAL).
+    INFERRED: an undamaged bloon (health >= max_health) keeps the prototype's sprite, taken as the level for the file
+    InitialHealth."""
+    raw = getattr(gd.bloons[type_name], "raw", None) or {}
+    sf = raw.get("SpriteFile")
+    if sf:
+        return str(sf)
+    levels = raw.get("SpriteFilesAtDamageLevels")
+    if not levels:
+        return None
+    ih = float(gd.bloons[type_name].initial_health)
+    if health >= max_health:
+        h, m = int(ih), 1.0
+    else:
+        h, m = int(health), (f32(max_health / ih) if ih > 0 else 1.0)
+    cands = [(int(f32(float(thr) * m)), str(name)) for name, thr in levels]
+    below = [c for c in cands if c[0] <= h]
+    return (max(below) if below else min(cands))[1]  # trunc() of a float32 product: int() truncates toward 0
+
+
+def sprite_bounds(gd: "GameData", type_name: str, health: float = 0.0,
+                  max_health: float = 0.0) -> tuple[float, float, float, float] | None:
+    """[RE-BLOONS] Local ``(minX, minY, maxX, maxY)`` of a bloon instance relative to its position: the scene bounds
+    (``sprite_sizes.BLOON_SCENE_BOUNDS``) times the .bloon ``Scale`` twice, float32 ``f32(S * f32(S * b))``. The
+    prototype is SetScale'd in CBloonFactory::Create @0x100082d9d, Instantiate @0x100083e02-0x100083e21 copies its
+    world GetMinXY / GetMaxXY (prototype at the origin) into the instance bounds (+0x18c / +0x194) and SetScale
+    @0x100083ec4 scales again (CCompoundSprite::GetMaxXY @0x100173be4 = pos + scale * bound)."""
+    from bloonsim.data.sprite_sizes import BLOON_SCENE_BOUNDS
+
+    scene = sprite_scene(gd, type_name, health, max_health)
+    bb = BLOON_SCENE_BOUNDS.get(scene) if scene else None
+    if bb is None:
+        return None
+    sc = getattr(gd.bloons[type_name], "scale", None)
+    s = f32(sc if sc is not None else 1.0)
+    return tuple(f32(s * f32(s * v)) for v in bb)  # type: ignore[return-value]
+
+
+def child_spacing(ctx: "StepContext", type_name: str, gd: "GameData | None" = None, x: float = 0.0,
+                  health: float = 0.0, max_health: float = 0.0) -> float:
+    """[WS2] Child spacing of the parent.
+
+    [RE-BLOONS] CONFIRMED (PopBloon @0x10010b2a5-0x10010b310): ``s = f32(f32(GetMaxX - GetMinX) * 0.5)`` with
+    ``GetMinX = f32(x + minX)`` / ``GetMaxX = f32(x + maxX)`` (:func:`sprite_bounds`), replaced by 20 when
+    ``20 <= s``. Small bloons: Scale^2 x 15 (Red 9.6 ... Pink 15); MOAB-class: 20. ``UnknownsConfig.child_spacing_px``
+    (a dict) overrides it per type."""
     cs = ctx.unknowns.child_spacing_px
-    if cs is None or type_name not in cs:
-        ctx.report_unknown("child_spacing_px", f"no spacing for {type_name}; using 0")
+    if cs is not None:
+        if type_name not in cs:
+            ctx.report_unknown("child_spacing_px", f"no spacing for {type_name}; using 0")
+            return 0.0
+        return f32(min(float(cs[type_name]), CHILD_SPACING_MAX_PX))
+    bb = sprite_bounds(gd, type_name, health, max_health) if gd is not None else None
+    if bb is None:
+        ctx.report_unknown("child_spacing_px", f"no sprite bounds for {type_name}; using 0")
         return 0.0
-    return f32(min(float(cs[type_name]), CHILD_SPACING_MAX_PX))
+    s = f32(f32(f32(x + bb[2]) - f32(x + bb[0])) * 0.5)
+    return float(CHILD_SPACING_MAX_PX) if float(CHILD_SPACING_MAX_PX) <= s else s
+
+
+#: [RE-BLOONS] CONFIRMED RayIntersect radius offsets (CRayIntersectionTask::FireAt @0x10042e2fd-0x10042e35e):
+#: -20 (@0x100b0e48c) for type flags >= 0x1000 (MOAB-class), else -3 (@0x100b0f0e8).
+RAY_RADIUS_OFFSET_MOAB = -20.0
+RAY_RADIUS_OFFSET = -3.0
+
+
+def ray_radius(gd: "GameData", type_name: str, y: float = 0.0, health: float = 0.0,
+               max_health: float = 0.0) -> float | None:
+    """[RE-BLOONS] Circle radius of a bloon in the RayIntersect test: ``f32(f32(f32(y + maxY) - f32(y + minY)) + c)``,
+    the full bounds **height** plus -20 (MOAB-class) / -3 (FireAt @0x10042e3a9-0x10042e3bb; Intersects @0x10042e65e
+    squares it). Small bloons: Scale^2 x 28.5 - 3 (Red 15.24, Pink 25.5). None when the scene is unknown."""
+    bb = sprite_bounds(gd, type_name, health, max_health)
+    if bb is None:
+        return None
+    c = RAY_RADIUS_OFFSET_MOAB if gd.bloons[type_name].is_moab_class else RAY_RADIUS_OFFSET
+    return f32(f32(f32(y + bb[3]) - f32(y + bb[1])) + c)
+
+
+def true_rbe(gd: "GameData", type_name: str, max_health: float) -> int:
+    """[RE-BLOONS] ``CBloon::GetTrueRBE`` @0x1001729a0 (unsigned): file RBE - trunc(file InitialHealth) +
+    trunc(max health)."""
+    d = gd.bloons[type_name]
+    return (int(d.rbe) - int(d.initial_health) + int(max_health)) & 0xFFFFFFFF
 
 
 def _ring(values: list[int], cap: int) -> list[int]:
@@ -750,8 +841,9 @@ def _ring(values: list[int], cap: int) -> list[int]:
 
 
 def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, routes: dict[int, "RuntimeRoute"],
-         row: int, pending: list[dict[str, Any]]) -> list[int]:
-    """``PopBloon``: remove the parent, create its children (appended). Returns the child ids."""
+         row: int, pending: list[dict[str, Any]]) -> tuple[list[int], bool]:
+    """``PopBloon``: remove the parent, create its children (appended). Returns (child ids, whether the children are
+    already in the table — only those can have died to overkill in this pop)."""
     from bloonsim.engine import status as status_mod
 
     b = side.bloons
@@ -772,21 +864,27 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
         _no_child_event(side, gd, ctx, pid)
         if pstat:
             _status_pop_no_children(side, gd, ctx, pid)
-        return []
-    children_rbe = int(sum(int(t.rbe[c]) for c in ctypes))
-    if ml is not None and overflow > children_rbe and _flag74(ml):
+        return [], False
+    # [RE-BLOONS] CONFIRMED threshold (PopBloon @0x10010b178-0x10010b219): X = f32(float(TrueRBE) - maxHealth) of the
+    # parent, independent of the Freeplay one-child truncation. MultiLayer with Kill (+0x74): no children when
+    # -health > X; RBEDamage: no children when -health >= X.
+    neg_h = f32(-float(b.health[row]))
+    thr = f32(float(true_rbe(gd, t.order[ti], float(b.max_health[row]))) - float(b.max_health[row]))
+    if ml is not None and _flag74(ml) and neg_h > thr:
         ctypes = ()
-    if rbed is not None and overflow >= children_rbe:
+    spend = ctx.unknowns.rbe_damage_spend
+    if rbed is not None and neg_h >= thr:
         ctypes = ()
     if not ctypes:
         _no_child_event(side, gd, ctx, pid)
         if pstat:
             _status_pop_no_children(side, gd, ctx, pid)
-        return []
+        return [], False
     shares: list[float] = [0.0] * len(ctypes)
-    if rbed is not None and overflow > 0:
-        if ctx.unknowns.rbe_damage_spend != "child_rbe_in_order":
-            ctx.report_unknown("rbe_damage_spend", ctx.unknowns.rbe_damage_spend)
+    pool_mode = rbed is not None and overflow > 0 and spend == "true_rbe_pool"
+    if rbed is not None and overflow > 0 and not pool_mode:
+        if spend != "child_rbe_in_order":
+            ctx.report_unknown("rbe_damage_spend", spend)
         pool = overflow
         keep = []
         for k, c in enumerate(ctypes):
@@ -801,10 +899,12 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
             _no_child_event(side, gd, ctx, pid)
             if pstat:
                 _status_pop_no_children(side, gd, ctx, pid)
-            return []
+            return [], False
     n = len(ctypes)
-    sp = child_spacing(ctx, t.order[ti]) if n > 1 else 0.0
+    sp = child_spacing(ctx, t.order[ti], gd, float(b.x[row]), float(b.health[row]),
+                       float(b.max_health[row])) if n > 1 else 0.0
     d = float(b.distance[row])
+    phist = b.regrow_history.get(pid)
     half = n // 2
     rnd = side.round.round
     route = int(b.route[row])
@@ -840,6 +940,10 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
             b.hit_ring[cid] = list(ring)
         if anc:
             b.moab_ancestors[cid] = list(anc)
+        if rg and phist is not None:
+            # [RE-BLOONS] CRegenStatusEffect GetCopy copies the type history; Apply pushes the child's type when it
+            # differs from the back (@0x1001eaa5e..0x1001eac93)
+            b.regrow_history[cid] = phist if phist[-1] == c else phist + (c,)
     st["children"] = st.get("children", 0) + n
     # [WS9] CBloonPoppedEvent (PopBloon 0x10010b287, right after ConstructChildren) carries the first child;
     # CTargetMovement::HandleEvent @0x100411656 retargets a homing projectile aimed at the parent onto it.
@@ -847,10 +951,13 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
         from bloonsim.engine.projectiles import homing_event
 
         homing_event(side, gd, ctx, "popped", pid, child_ids[0])
-    if pstat or ml is not None:
-        # the status seam and MultiLayer damage need the children in the table
+    if pstat or ml is not None or pool_mode:
+        # the status seam and the overkill damage need the children in the table
         _flush(side, pending)
         b.append_rows(rows_out)
+        if pool_mode:
+            # [RE-BLOONS] the RBEDamage pool is spent at child creation, before the status copy
+            _rbe_pool(side, gd, ctx, t, pid, child_ids, overflow)
         if pstat:
             # [WS4b] gd/ctx: children's StatusImmunity, and the Apply() of copied ShredBloon / MoveOnCurve
             if status_mod.on_pop is getattr(status_mod, "on_pop_full", None):
@@ -858,10 +965,50 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
             else:  # a test double of the wave-1 seam signature
                 status_mod.on_pop(side, pid, child_ids)
         if ml is not None and overflow > 0:
-            _multilayer(side, gd, ctx, t, routes, pid, child_ids, overflow, pending)
-    else:
-        pending.extend(rows_out)
-    return child_ids
+            _multilayer(side, gd, ctx, pid, child_ids, overflow)
+        return child_ids, True
+    pending.extend(rows_out)
+    return child_ids, False
+
+
+def _pop_recursive(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables,
+                   routes: dict[int, "RuntimeRoute"], row: int, pending: list[dict[str, Any]]) -> None:
+    """[RE-BLOONS] ``CBloonManager::RecursivePop`` @0x10010afcc: breadth-first. Every popped bloon of a level is
+    popped (PopBloon, in order) before any of the next level; the survivors keep creation order, so the vector holds
+    level-1 survivors, then level-2 survivors, ... (ids ascending)."""
+    level = [row]
+    b = side.bloons
+    while level:
+        nxt: list[int] = []
+        for r in level:
+            kids, in_table = _pop(side, gd, ctx, t, routes, r, pending)
+            if in_table:
+                for cid in kids:
+                    crow = b.row_of(cid)
+                    if b.alive[crow] and b.health[crow] <= 0:
+                        nxt.append(crow)
+        level = nxt
+
+
+def _rbe_pool(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, pid: int,
+              child_ids: list[int], overflow: float) -> None:
+    """[RE-BLOONS] CONFIRMED RBEDamage spend (PopBloon @0x10010b69f-0x10010b6fe): pool = -parentHealth; for each child
+    in order while pool > 0: ``ApplyDamage(child, pool, parent's last damage type)``; if it popped,
+    ``pool = f32(pool - float(GetTrueRBE(child)))``, else pool = 0."""
+    from bloonsim.engine import damage
+
+    b = side.bloons
+    dtype = b.last_damage_type.get(pid, "")
+    pool = f32(overflow)
+    for cid in child_ids:
+        if not pool > 0.0:
+            break
+        crow = b.row_of(cid)
+        damage.apply_damage(side, gd, ctx, crow, pool, dtype)  # type: ignore[arg-type]
+        if b.health[crow] <= 0:
+            pool = f32(pool - float(true_rbe(gd, t.order[int(b.type_idx[crow])], float(b.max_health[crow]))))
+        else:
+            pool = 0.0
 
 
 def _no_child_event(side: "SideState", gd: "GameData", ctx: "StepContext", pid: int) -> None:
@@ -890,24 +1037,19 @@ def _flag74(ml: Any) -> bool:
     return bool(params.get("flag_0x74", False))
 
 
-def _multilayer(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables,
-                routes: dict[int, "RuntimeRoute"], pid: int, child_ids: list[int], overflow: float,
-                pending: list[dict[str, Any]]) -> None:
-    """Every child takes ``ApplyDamage(overflow, lastDamageType)``; dead children pop at once (``RecursivePop``)."""
+def _multilayer(side: "SideState", gd: "GameData", ctx: "StepContext", pid: int, child_ids: list[int],
+                overflow: float) -> None:
+    """Every child takes ``ApplyDamage(overflow, lastDamageType)``; dead children pop in the same tick
+    (:func:`_pop_recursive`, breadth-first)."""
     from bloonsim.engine import damage
 
     b = side.bloons
     dtype = b.last_damage_type.get(pid, "")
-    dead: list[int] = []
     for cid in child_ids:
         crow = b.row_of(cid)
         if dtype:
             b.last_damage_type[cid] = dtype
         damage.apply_damage(side, gd, ctx, crow, overflow, dtype)  # type: ignore[arg-type]
-        if b.health[crow] <= 0:
-            dead.append(cid)
-    for cid in dead:
-        _pop(side, gd, ctx, t, routes, b.row_of(cid), pending)
 
 
 def regrow_target(t: BloonTables, cur: int, spawned: int, choice: str) -> int | None:
@@ -934,28 +1076,43 @@ def _regrow(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTable
     b = side.bloons
     cur = int(b.type_idx[row])
     spawned = int(b.spawned_type_idx[row])
-    if cur == spawned:
-        return
+    old = int(b.id[row])
     choice = ctx.unknowns.regrow_parent_choice
-    if choice not in ("lowest_flag", "highest_flag"):
-        ctx.report_unknown("regrow_parent_choice", choice)
-    nxt = regrow_target(t, cur, spawned, choice)
+    hist = b.regrow_history.get(old) if choice == "lineage" else None
+    new_hist: tuple[int, ...] | None = None
+    if hist is not None:
+        # [RE-BLOONS] CONFIRMED (CRegenStatusEffect @0x1001eaa5e..0x1001eac93): a history of one type does nothing;
+        # else pop_back and grow into the new back (+0x288)
+        if len(hist) < 2:
+            return
+        nxt: int | None = hist[-2]
+        new_hist = hist[:-1]
+    else:
+        if cur == spawned:
+            return
+        if choice not in ("lowest_flag", "highest_flag", "lineage"):
+            ctx.report_unknown("regrow_parent_choice", choice)
+        nxt = regrow_target(t, cur, spawned, "highest_flag" if choice == "highest_flag" else "lowest_flag")
     if nxt is None:
         return
-    old = int(b.id[row])
     new = ctx.new_id()
     fp = bool(b.freeplay[row])
     hp = initial_health(gd, t.order[nxt], side.round.round, sent=False, freeplay=fp)
+    # [RE-BLOONS] CONFIRMED: CBloonManager::UpgradeBloon @0x10010bd22 builds a full-health bloon (Construct) and copies
+    # the statuses with GetCopy, which resets the regen timer (+0xac = 0): the regrown bloon starts at 0.
     pending.append(dict(
         id=new, alive=True, popped=False, type_idx=nxt, spawned_type_idx=spawned, health=hp, max_health=hp,
         route=int(b.route[row]), distance=float(b.distance[row]), x=float(b.x[row]), y=float(b.y[row]),
         camo=bool(b.camo[row]) and not bool(t.camo_immune[nxt]), regrow=True,
-        regrow_timer=float(b.regrow_timer[row]), sent=bool(b.sent[row]), natural=False,
+        regrow_timer=0.0, sent=bool(b.sent[row]), natural=False,
         underground=bool(b.underground[row]) and bool(t.can_go_underground[nxt]),
         spawn_round=int(b.spawn_round[row]), freeplay=fp))
     for d in (b.hit_ring, b.moab_ancestors, b.statuses, b.last_damage_type):
         if old in d:
             d[new] = d.pop(old)
+    b.regrow_history.pop(old, None)
+    if new_hist is not None:
+        b.regrow_history[new] = new_hist
     b.alive[row] = False
     _leave_natural_list(side, row)
     st = side.stats

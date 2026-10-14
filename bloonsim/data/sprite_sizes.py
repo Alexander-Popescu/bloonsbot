@@ -83,6 +83,45 @@ UNTRIMMED_HEIGHT_PX: dict[str, int] = {
 #: Atlas scale of the High textures (CTextureManager::GetSpriteScale, eTextureSize High).
 HIGH_ATLAS_SCALE = 0.5
 
+#: [RE-BLOONS] Local bounds ``(minX, minY, maxX, maxY)`` (float32, logical units) of each bloon scene
+#: (``SpriteFile`` / ``SpriteFilesAtDamageLevels`` of the .bloon files), as ``CCompoundSprite::CalculateBounds(false)``
+#: @0x1008e1f48 computes them (start +-100000 @0x100b44740; CalculateCurrentBounds @0x1008e1fee takes the min/max of
+#: every actor, shown or not). Per sprite actor (CRenderableTextureObject::GetMinY/GetMaxY @0x10039732c/0x100397380,
+#: same for x): ``pos + s*off -/+ |s|*half``, half = 0.5 x the untrimmed frame size x 0.5 (High atlas, SSpriteInfo
+#: +0x28/+0x2c); ``off`` from CRenderableTextureObject::SetVerts @0x10083118e: x Alignment 1 -> +half, 2 -> -half;
+#: y Alignment 3 -> +half, 4 -> -half; 0 -> 0 (its pixel-snap branch needs +0xe0, cleared by CCompoundSprite::Load
+#: @0x1008e1cb7). Per nested compound (CCompoundSprite::GetMaxY @0x100173baa): ``pos + s*bound``.
+#: Generated from ``assets_local/manifest.json`` frame sizes and ``Assets/JSON/BloonSprites`` (game 6.24).
+#: CONFIRMED for the small bloons (one centred actor size defines both extremes). PROVISIONAL for MOAB-class: the
+#: actors' ``Flip`` (1, and 2 on Blimpenginefirecompoundsprite in the *04 scenes) and the animation timelines
+#: applied by CCompoundSprite::Load are not modelled (their spacing is 20 either way; only the RayIntersect radius
+#: depends on these heights).
+BLOON_SCENE_BOUNDS: dict[str, tuple[float, float, float, float]] = {
+    "Bfb01.json": (-58.400001525878906, -47.25, 58.400001525878906, 105.25),
+    "Bfb02.json": (-58.400001525878906, -47.25, 58.400001525878906, 105.25),
+    "Bfb03.json": (-58.400001525878906, -47.25, 65.75, 112.75),
+    "Bfb04.json": (-58.75, -47.25, 65.75, 112.75),
+    "Moab01.json": (-26.5, -32.5, 20.0, 76.5),
+    "Moab02.json": (-26.5, -32.5, 26.799999237060547, 76.5),
+    "Moab03.json": (-30.625, -32.5, 30.625, 94.75),
+    "Moab04.json": (-30.625, -32.5, 30.625, 94.75),
+    "Zomg01.json": (-59.400001525878906, -60.5, 59.400001525878906, 113.0),
+    "Zomg02.json": (-59.400001525878906, -60.5, 59.400001525878906, 113.0),
+    "Zomg03.json": (-59.400001525878906, -60.5, 68.75, 113.0),
+    "Zomg04.json": (-59.400001525878906, -74.75, 68.75, 98.0),
+    "black_bloon": (-15.0, -14.25, 15.0, 14.25),
+    "blue_bloon": (-15.0, -14.25, 15.0, 14.25),
+    "ceramic_bloon": (-15.0, -14.25, 15.0, 14.25),
+    "green_bloon": (-15.0, -14.25, 15.0, 14.25),
+    "lead_bloon": (-15.0, -14.25, 15.0, 14.25),
+    "pink_bloon": (-15.0, -14.25, 15.0, 14.25),
+    "rainbow_bloon": (-15.0, -14.25, 15.0, 14.25),
+    "red_bloon": (-15.0, -14.25, 15.0, 14.25),
+    "white_bloon": (-15.0, -14.25, 15.0, 14.25),
+    "yellow_bloon": (-15.0, -14.25, 15.0, 14.25),
+    "zebra_bloon": (-15.0, -14.25, 15.0, 14.25),
+}
+
 
 def default_projectile_radius(graphic_name: str | None) -> float:
     """Radius the engine gives a projectile created without ``Radius`` (rule in the module docstring)."""

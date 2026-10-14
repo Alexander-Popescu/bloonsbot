@@ -35,22 +35,32 @@ class UnknownsConfig:
     #: parameter defaults to 0. Applied at the next tick boundary after arrival.
     network_latency_s: float = 0.0
     #: Which player slot is the host (schedules rounds; its towers come first in ReSeedTowers). ES UNKNOWN 13:
-    #: INFERRED slot 0.
+    #: INFERRED slot 0. [RE-BLOONS] the host branch of CGameScreen::StartRound @0x1004d2ca1 runs when the local
+    #: slot (+0x1070) is 0 (or +0x1074 is set, written 1 in ResetGame @0x1004c8fef); which lobby player gets local
+    #: slot 0 is decided by the matchmaking layer (OPEN, dynamic only). Default 0 kept.
     host_slot: int = 0
     #: How the opponent's field is observed. The real client shows a *mirror* that lags by the latency and drifts
     #: slightly (corrected by empty-region sync). "authoritative" = observe the true field (sim convention).
     observe_opponent_field: str = "authoritative"
     #: The sender checks queue-full against its mirror of the receiver's queue (ES §8.1). The sim approximates the
-    #: mirror as the receiver's queue plus sends still in flight to it.
+    #: mirror as the receiver's queue plus sends still in flight to it. [RE-BLOONS] CONFIRMED semantic:
+    #: CBloonSendPanel::SendBloons @0x1004b4c06 calls IsBloonSendQueueFull on the CGame passed in (screen+0x2e8, the
+    #: local mirror of the opponent's field); equal to "queue_plus_in_flight" at latency 0, an approximation of the
+    #: mirror's lag otherwise.
     sender_queue_check: str = "queue_plus_in_flight"
 
     # ---- RNG (ES §7) ----
     #: Seed of a tower placed mid-round: the game uses clock() (not reproducible) until the next round-start
     #: reseed. "stream" = draw it from rng stream "side<i>.clock_seed".
     new_tower_seed: str = "stream"
-    #: Seed the host sends with each round (freeplay generation). Its origin (host CRoundFactory+0xa8 state) is
-    #: not modelled; "stream" = rng stream "host.round_seed".
-    round_seed_source: str = "stream"
+    #: Seed the host sends with each round (freeplay generation). [RE-BLOONS] CONFIRMED origin: the global
+    #: CRoundFactory (CBloonsTD5Game::LoadContent @0x10001d84c) stores ``clock()`` in +0xa8 in its constructor
+    #: (@0x10009345c-0x100093461) and nothing writes it again, so every SHostStartingARound (StartRound
+    #: @0x1004d2d6d, HandleEvent(CRoundEndedEvent) @0x1004d7a1a/0x1004d7b37) carries the **same** value for the whole
+    #: app session; CRoundFactory::Seed @0x1000945c8 resets the factory RNG (+0xa4) to it each time. The value
+    #: itself (process CPU time at load) is not reproducible. "constant" (default) = one draw from rng stream
+    #: "host.round_seed" per match, reused every round; "stream" = a fresh draw per round (old behaviour).
+    round_seed_source: str = "constant"
     #: libc rand() jitter in RandomFire.FireSubTasks (+-5 when no path point is found in 100 tries); "stream".
     libc_rand_source: str = "stream"
     #: Seed passed to CreatePowerTowerInstance for a placed track power (Red Hot Spikes spread). ES UNKNOWN 11.
@@ -58,17 +68,27 @@ class UnknownsConfig:
     track_power_seed: int | None = None
 
     # ---- bloons / paths (ES §3) ----
-    #: Child spacing per parent type, px (half the compound-sprite width, capped at 20). ES UNKNOWN 1.
-    #: None -> WS2 derives it from BloonSprites JSON if possible, else reports UNKNOWN and uses 0.
+    #: Child spacing per parent type, px. ES UNKNOWN 1. [RE-BLOONS] CONFIRMED rule (PopBloon
+    #: @0x10010b2a5-0x10010b310): ``s = 0.5 * (GetMaxXY - GetMinXY).x`` of the parent (0.5 @0x100b0daa8), replaced by
+    #: 20 (@0x100b0dfcc) when ``20 <= s``. The bounds are the prototype's CalculateBounds(false) x the .bloon Scale,
+    #: copied into the instance and scaled again (CBloonFactory::Create @0x100082d9d, Instantiate
+    #: @0x100083e02-0x100083ec4): width = Scale^2 x scene width (``engine.bloons.sprite_bounds``). None (default) =
+    #: that rule; a dict {type: px} overrides it per type (tests / experiments).
     child_spacing_px: dict[str, float] | None = None
-    #: Path segment lengths are Euclidean (ES UNKNOWN 2, INFERRED yes).
+    #: Path segment lengths are Euclidean. [RE-BLOONS] CONFIRMED True: float32 sqrtf per segment
+    #: (CSparseGraph::AddNode @0x1002335c3, AddLink @0x100233755, CPath::Setup @0x100240d32; engine.paths).
     path_lengths_euclidean: bool = True
-    #: Path link flag bit meaning "underground" (data has link flags 1 and 3). Hypothesis: bit value 2.
+    #: Path link flag bit meaning "underground". [RE-BLOONS] CONFIRMED 2: CBloon::IsUnderground @0x100173460 =
+    #: type < 0x1000 and (moveFlags & 2) and not (moveFlags & 0x200).
     link_flag_underground_bit: int = 2
-    #: Natural spawn node when a map has no pattern modifier ("first_spawn_flagged"; maps/_index.md).
+    #: Natural spawn node when a map has no pattern modifier. [RE-BLOONS] CONFIRMED "first_spawn_flagged":
+    #: CPathManager::Load @0x100242551-0x100242569 calls GeneratePath(0) on the spawn-flag list (+0x68).
     natural_spawn_without_pattern: str = "first_spawn_flagged"
-    #: How CanTargetUnderground interacts with the bloon flags +0x2f8/+0x2f9 (ES UNKNOWN 3).
-    #: "weapon_flag_only" = underground bloons are targetable iff the weapon has CanTargetUnderground.
+    #: How CanTargetUnderground interacts with targeting (ES UNKNOWN 3). [RE-BLOONS] CONFIRMED "weapon_flag_only":
+    #: CWeaponFactory::Create @0x1000ae1d1-0x1000ae201 adds exclude term 0x40 (IsUnderground, via
+    #: CBloonTargetingFilter::GetFlags @0x1001607bc) when CanTargetUnderground (+0x199) is false; collision
+    #: (@0x10010c934), RayIntersect and the other bloon getters always skip underground bloons. +0x2f8/+0x2f9 are the
+    #: locked / inactive flags (WS4b), unrelated.
     can_target_underground: str = "weapon_flag_only"
 
     # ---- statuses / combat (ES §5) ----
@@ -116,8 +136,13 @@ class UnknownsConfig:
 
     # ---- sends / rounds ----
     #: Do CamoUnlockRound / RegenUnlockRound also get BloonUnlockRoundOffset (+2)? (bloon_sends.md OQ 2)
+    #: [RE-BLOONS] CONFIRMED False: the camo / regen toggles are created with the raw rules values +0x32c / +0x33c
+    #: (InitLayout @0x100674ec2 / 0x10067519a; CToggleButton+0x258 @0x1004b2830) and unlock when round >= value
+    #: (UpdateAvailability @0x1004b33e6-0x1004b33f9); no offset or multiplier.
     camo_regrow_unlock_offset_applies: bool = False
-    #: The fail-safe timer uses CRoundManager+0x3c = CRound::GetDuration() at round start (ES UNKNOWN 9, believed yes).
+    #: The fail-safe timer uses CRoundManager+0x3c = CRound::GetDuration() at round start (ES UNKNOWN 9).
+    #: [RE-BLOONS] CONFIRMED True: CRoundManager::StartRound @0x100157179-0x100157182 stores GetDuration() in +0x3c;
+    #: CGameScreen::StartRound @0x1004d2cc9-0x1004d2d3d adds f32(f32(+0x3c + 10.0 @0x100b0f0e0) + float(round)).
     failsafe_uses_spawn_window: bool = True
 
     # ---- powers (ES §9.4) ----
@@ -130,19 +155,26 @@ class UnknownsConfig:
 
     # ---- match / lobby ----
     #: Player 0's map side in the sim; which .map side is local in the real game is UNKNOWN (placement.md §9).
+    #: [RE-BLOONS] still OPEN: each field's side offset is the map rect centre minus half the mask size
+    #: (CMap::Load @0x100227c58-0x100227c88), which depends on the screen layout, and slot -> side is chosen by the
+    #: lobby; dynamic check only.
     player0_side: str = "left"
     #: Order of actions from different players stamped for the same tick (sim convention: real input is applied
-    #: between frames, outside the fixed-step loop).
+    #: between frames, outside the fixed-step loop). [RE-BLOONS] still OPEN: the two clients apply their own input
+    #: between frames and the opponent's on network delivery, so there is no in-game order to recover statically.
     action_order_within_tick: str = "player_index"
     #: Extra random-roll ("lottery") tower allowed in the arena loadout (10_open_questions.md #4).
     extra_lottery_towers: int = 0
 
     # ---- WS5 additions ----
-    #: Precision of the send price product ``Cost * CamoCostMod * RegenCostMod`` (bloon_sends.md: "Costs are floats",
-    #: e.g. camo BlueGroup1 = 92.4; float vs double arithmetic in CalculateSetCost not traced). "float64" | "float32".
-    send_cost_arithmetic: str = "float64"  # [WS5]
-    #: How "owns a Monkey Town" is detected for MonkeyTownIncomeMultiplier (bloon_sends.md rules table: Monkey
-    #: Village path-1 tier-3; the binary's ownership test was not traced): (tower type, path index, min tier).
+    #: Precision of the send price product ``Cost * CamoCostMod * RegenCostMod``. [RE-BLOONS] CONFIRMED "float32"
+    #: (CBloonSendPanel::CalculateSetCost @0x1004b43b0): m = 1.0 x each spawn-modifier cost mult, then (type <= 0xfff
+    #: only) m = f32(m * CamoCostMod) if camo, m = f32(m * RegenCostMod) if regen, cost = f32(m * Cost); the charge
+    #: is RemoveMoney(double(cost)) after cash >= cost (@0x1004b4c25 / 0x1004b4c9b). "float64" = old approximation.
+    send_cost_arithmetic: str = "float32"  # [WS5]
+    #: How "owns a Monkey Town" is detected for MonkeyTownIncomeMultiplier: (tower type, path index, min tier).
+    #: [RE-BLOONS] CONFIRMED ("MonkeyVillage", 0, 3): CBloonSendPanel::CalculateIncomeChange calls
+    #: GetNumberOfUpgradedTowers(0x2000 = MonkeyVillage, (3, 0)) @0x10016eb5a: towers with type 0x2000, path0 >= 3.
     monkey_town_upgrade: tuple[str, int, int] = ("MonkeyVillage", 0, 3)  # [WS5]
     #: Targeting options of a tower whose upgrades added no target modes and whose base TargetingMode is one of
     #: First/Last/Close/Strong (or absent). Any other base mode offers only itself.
@@ -155,33 +187,37 @@ class UnknownsConfig:
     extra: dict[str, Any] = field(default_factory=dict)
 
     # ---- [WS2] bloons / paths / rounds ----
-    #: [WS2] Which stretch of a route counts as "on an underground link" (ES §3.2: "non-MOAB bloons on a link
-    #: flagged underground"; the extent is not traced). "link_gap_and_node" = the gap before the entered node plus
-    #: that node (every node entered through a Flags=3 link is a 2-point tunnel segment, research/maps/_index.md);
-    #: alternatives "node_only", "link_gap_only".
-    underground_span: str = "link_gap_and_node"
-    #: [WS2] Does the regrow timer advance while the bloon is already at its spawned (maximum) type? ES §3.5 says
-    #: the timer is carried over but not whether it runs at the top type. False = it only runs while the bloon is
-    #: below its spawned type (WORK_BREAKDOWN WS2 "damaged to Green regrows after 181 ticks" assumes this).
-    regrow_timer_runs_at_spawned_type: bool = False
-    #: [WS2] "One layer up" when the regrow path is ambiguous (ES §3.5 only says "one layer toward the spawned
-    #: type"). The candidates are the types whose ChildBloons contain the current type and from which the spawned
-    #: type is reachable (e.g. a Pink under a spawned Zebra: Black or White). "lowest_flag" = the candidate with the
-    #: lowest type flag; "highest_flag" the other way.
-    regrow_parent_choice: str = "lowest_flag"
-    #: [WS2] Is the Freeplay status (ES §3.6) copied to the children on pop? ES §3.3: surviving statuses are copied;
-    #: CFreeplayStatusEffect's NumPersists was not read. True = it persists (every non-MOAB descendant of a freeplay
-    #: bloon also pops into one child, Ceramic descendants get HP 38).
+    #: [WS2] Which stretch of a route counts as "on an underground link". [RE-BLOONS] CONFIRMED "node_only" with
+    #: ``(cum[first], cum[last]]`` bounds: CPath::Move @0x1002405fa / LocatePositionOnPath @0x10024040a give the
+    #: flags of the link entering node k while ``cum[last(k-1)] < d <= cum[last(k)]`` and add 0x200 when the two
+    #: bracketing points lie on different nodes (the gap, including d == cum[first(k)]); IsUnderground
+    #: @0x100173460 is false under 0x200. Alternatives (old fallbacks, ``[lo, hi)``): "link_gap_and_node",
+    #: "link_gap_only".
+    underground_span: str = "node_only"
+    #: [WS2] Does the regrow timer advance while the bloon is already at its spawned (maximum) type?
+    #: [RE-BLOONS] CONFIRMED True: CRegenStatusEffect::Process (@0x1001eaa5e..0x1001eac93) always adds
+    #: dt (x0.5 when glued, mask 0x6000000002; paused under mask 0x25800001) and at >= 3.0 (+0xb0) subtracts 3.0 and
+    #: calls UpgradeBloon, which does nothing when the type history has one entry.
+    regrow_timer_runs_at_spawned_type: bool = True
+    #: [WS2] "One layer up" for a regrow. [RE-BLOONS] CONFIRMED "lineage": CRegenStatusEffect keeps a deque of the
+    #: bloon's own type history (Apply pushes the current type when it differs from the back; GetCopy copies it to
+    #: the children); a regrow pops the back and grows into the new back (+0x288), i.e. the type the bloon actually
+    #: popped from. "lowest_flag" / "highest_flag" = the old graph-based guesses (used only for bloons without a
+    #: recorded history).
+    regrow_parent_choice: str = "lineage"
+    #: [WS2] Is the Freeplay status (ES §3.6) copied to the children on pop? [RE-BLOONS] CONFIRMED True: the
+    #: CFreeplayStatusEffect constructor @0x1001c7603 passes layers -1 and an empty filter.
     freeplay_status_inherited: bool = True
-    #: [WS2] Do *sent* bloons get the Freeplay status after TargetRound? ES §8.3 lists the Freeplay step inside
-    #: CBloonWave::SpawnBloon (shared by natural and sent waves); ES §3.6 / research say "natural bloons".
-    #: True follows the code path of ES §8.3.
+    #: [WS2] Do *sent* bloons get the Freeplay status after TargetRound? [RE-BLOONS] CONFIRMED True:
+    #: CBloonWave::SpawnBloon @0x10034adeb-0x10034ae37 tests only round > rules+0x2c, sent or not.
     freeplay_status_on_sent: bool = True
-    #: [WS2] How an RBEDamage overflow pool is spent across the children (ES §3.4 only says "spent across the
-    #: children in order; if >= the children's RBE no children are created"). "child_rbe_in_order" = for each child
-    #: in order, share = min(pool, child file RBE), pool -= share; share == RBE -> that child is not created;
-    #: 0 < share < RBE -> the child is created and its health drops by share (marked popped at <= 0).
-    rbe_damage_spend: str = "child_rbe_in_order"
+    #: [WS2] How an RBEDamage overflow pool is spent across the children. [RE-BLOONS] CONFIRMED "true_rbe_pool"
+    #: (PopBloon @0x10010b69f-0x10010b6fe): every child is created; pool = -parentHealth; for each child in order
+    #: while pool > 0: ApplyDamage(child, pool, parent's last damage type); popped -> pool = f32(pool -
+    #: GetTrueRBE(child)), else pool = 0. Dead children pop at once (RecursivePop, breadth-first). No children at
+    #: all when -health >= f32(TrueRBE(parent) - maxHealth) (@0x10010b178-0x10010b219). "child_rbe_in_order" = the
+    #: old WS2 guess (shares of the file RBE, fully consumed children not created).
+    rbe_damage_spend: str = "true_rbe_pool"
 
     # ---- WS4: statuses, modifiers, collectables, bank, powers ----
     #: How a tower-RNG draw becomes the ``u`` of ``lerp(MoneyRange, u)`` (banana value, IncomeChange). ES §6.4 says
@@ -301,9 +337,11 @@ class UnknownsConfig:
     #: ES §5.6b). None or "binary" = that rule.  # [WS3]
     damage_spread_model: str | None = None  # [WS3]
     #: RayIntersect: geometry CONFIRMED (TargetRange-long segment from the fire point, GetBloonsInRange, no camo
-    #: filter, underground skipped, every hit); the bloon circle radius (sprite bounds height x scale - 20 MOAB-class /
-    #: - 3) is OPEN (dynamic check: lldb at 0x10042e3b7, print the radius per bloon type). None -> reported UNKNOWN,
-    #: runs "binary_geometry" with the file Radius; "segment_to_edge" = the old WS3 fallback.  # [WS3]
+    #: filter, underground skipped, every hit). [RE-BLOONS] radius CONFIRMED: ``(GetMaxXY - GetMinXY).y`` of the
+    #: bloon (vtable +0x1a8 / +0x1a0, CRayIntersectionTask::FireAt @0x10042e2fd-0x10042e3bb) plus -20
+    #: (@0x100b0e48c, type >= 0x1000) or -3 (@0x100b0f0e8); Intersects @0x10042e65e is the quadratic segment-circle
+    #: test with that r (engine.bloons.ray_radius). None or "binary_geometry" = that rule; "segment_to_edge" = the old
+    #: WS3 fallback.  # [WS3]
     ray_intersect_model: str | None = None  # [WS3]
     #: RandomFire: CONFIRMED (``CRandomFireTask`` FireAt @0x10041bfe8 / GenerateRandomPoint @0x10041beca /
     #: FireSubTasks @0x10041c10a / Process @0x10041c562, ES §5.6d). None or "binary" = that rule.  # [WS3]

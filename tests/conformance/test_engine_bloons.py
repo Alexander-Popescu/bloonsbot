@@ -218,9 +218,10 @@ def test_children_positions_with_explicit_spacing(gd, parent, spacing, offsets):
     assert [bloon_type(gd, side, row_of(side, k)) for k in kids] == list(gd.bloons[parent].children)
 
 
-@pending("ES#20", "knob:child_spacing_px", reason="per-type spacing = half the compound-sprite width, capped at 20")
-@pytest.mark.parametrize("parent", ["Ceramic", "MOAB"])
-def test_children_default_spacing_is_game_confirmed(gd, parent):
+@pytest.mark.parametrize("parent,expect", [("Ceramic", 15.0), ("MOAB", 20.0), ("Zebra", 12.15), ("Rainbow", 15.0)])
+def test_children_default_spacing_is_game_confirmed(gd, parent, expect):
+    # [RE-BLOONS] was pending on ES#20 (lldb); CONFIRMED statically: half the Scale^2-scaled compound-sprite width,
+    # capped at 20 (PopBloon @0x10010b2a5-0x10010b310)
     from bloonsim.engine.bloons import mark_damage
 
     m, side, bid = _one_bloon(gd, parent, 400.0)
@@ -229,7 +230,7 @@ def test_children_default_spacing_is_game_confirmed(gd, parent):
     mark_damage(side, row_of(side, bid), 0.0)
     run(m, 1)
     ds = sorted(float(side.bloons.distance[row_of(side, k)]) for k in _new_children(side, before))
-    assert_confirmed("ES#20", (parent, round(ds[1] - ds[0], 3)))
+    assert ds[1] - ds[0] == pytest.approx(expect, abs=1e-3)
 
 
 def test_children_inherit_hit_memory(gd):
@@ -288,8 +289,10 @@ def test_regrow_exact_181(gd):
 
 
 def test_regrow_glued_takes_twice_as_long(gd):
+    # [RE-BLOONS] the regen timer also runs at the spawned type and while marked popped (CRegenStatusEffect::Process,
+    # CONFIRMED), so the Green inherits one full-rate tick (= two glued ticks) from the popped Yellow
     n = _regrow_ticks(gd, "Glue")
-    assert n is not None and abs(n - 2 * O.ticks_until(3.0)) <= 2
+    assert n is not None and abs(n - (2 * O.ticks_until(3.0) - 4)) <= 2
 
 
 def test_regrow_paused_while_frozen(gd):

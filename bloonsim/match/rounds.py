@@ -34,9 +34,11 @@ WS2 notes:
 * Call order inside ``StartRound`` follows the addresses in ES §2.4 / §7.2: StartNextRound on both fields (slot
   order; each field's ROUND_START_HOOKS run right after its own load, the events being synchronous), then the
   fail-safe timer, then the round seed, then ReSeedTowers.
-* Round seed: a round is generated from the seed held when it starts; the next seed is drawn right after
-  (``UnknownsConfig.round_seed_source``; its origin, CRoundFactory+0xa8, is not modelled). Both fields always get
-  the same generated round.
+* Round seed: a round is generated from the seed held when it starts; the next seed is sent right after
+  (``UnknownsConfig.round_seed_source``). [RE-BLOONS] CONFIRMED the sent value never changes within an app session
+  (CRoundFactory+0xa8 = clock() at construction), so with the default "constant" every round reseeds the factory
+  RNG with the same value. Both fields always get the same generated round (OPEN: on the host, StartRound
+  @0x1004d2d8b reseeds only the opponent slot's factory; the local factory's reseed path was not traced).
 * The sim keeps both fields in one state, so the guest starts each round at the host's start time (synced
   clocks). ``host_start_round`` messages are posted for observers and have no effect on arrival
   (:func:`handle_host_start_round`).
@@ -110,7 +112,15 @@ def _run_hooks(ms: "MatchState", gd: "GameData", ctx: "StepContext", slot: int, 
 
 
 def _next_round_seed(ms: "MatchState", ctx: "StepContext") -> int:
+    """[RE-BLOONS] CONFIRMED: the seed sent with every SHostStartingARound is the global CRoundFactory+0xa8, set once
+    to ``clock()`` in its constructor (@0x10009345c-0x100093461) and never written again (StartRound @0x1004d2d6d,
+    HandleEvent(CRoundEndedEvent) @0x1004d7a1a). "constant": one draw per match (the clock value is not
+    reproducible), reused every round; "stream": a fresh draw per round (old model)."""
     src = ctx.unknowns.round_seed_source
+    if src == "constant":
+        if not ms.round.round_seed:
+            ms.round.round_seed = ms.rng.get("host.round_seed").minstd_seed()
+        return ms.round.round_seed
     if src != "stream":
         ctx.report_unknown("round_seed_source", f"{src!r} not implemented; using the stream")
     return ms.rng.get("host.round_seed").minstd_seed()
@@ -129,6 +139,8 @@ def start_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", round_inde
     rs.guest_completed_at = None
     rs.timers = [t for t in rs.timers if t.round > round_index]
     # the round is generated from the seed currently held by both round factories
+    if ctx.unknowns.round_seed_source == "constant" and not rs.round_seed:
+        rs.round_seed = _next_round_seed(ms, ctx)  # [RE-BLOONS] the app-session constant exists from the start
     rs.round_rng = MinStdRand.seeded(rs.round_seed)
     rnd = round_def(ms, gd, round_index)
     ctx.emit(Event(kind=EventKind.ROUND_STARTED, tick=ctx.tick,

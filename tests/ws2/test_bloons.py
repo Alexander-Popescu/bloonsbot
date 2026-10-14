@@ -194,10 +194,8 @@ def test_moab_children_spacing(harness):
     assert [float(b.distance[i]) for i in kids] == [f32(d - 30), f32(d - 15), d, f32(d + 15)]
 
 
-@pytest.mark.pending
-@pytest.mark.xfail(strict=True, reason="UnknownsConfig.child_spacing_px (ES UNKNOWN 1, lldb #20): no per-type sprite "
-                                      "widths yet, so the documented fallback spacing is 0")
 def test_child_spacing_default_is_known(harness):
+    # [RE-BLOONS] was a strict xfail (ES UNKNOWN 1); the spacing is now CONFIRMED statically (Ceramic: 15)
     h = harness()
     side = field(h, 1)
     bid = add(h, "Ceramic")
@@ -207,10 +205,13 @@ def test_child_spacing_default_is_known(harness):
     tick(h)
     kids = [i for i in range(b.n) if b.alive[i]]
     assert b.distance[kids[0]] < b.distance[kids[1]]
+    assert abs(float(b.distance[kids[1]] - b.distance[kids[0]]) - 15.0) < 1e-3
 
 
 def test_child_spacing_fallback_reports_unknown(harness):
-    h = harness()
+    # [RE-BLOONS] the default (None) is the CONFIRMED rule now; only a per-type override without the parent's type
+    # still falls back to 0 and reports UNKNOWN
+    h = harness(unknowns=UnknownsConfig(child_spacing_px={"Zebra": 6.0}))
     side = field(h, 1)
     bid = add(h, "Black")
     bloons.mark_damage(side, side.bloons.row_of(bid), 0.0)
@@ -346,24 +347,35 @@ def _ticks_to_regrow(h, side, start_types, limit=2000) -> int:
     raise AssertionError("no regrow")
 
 
+def _ticks_from(start: float, inc: float = DT, threshold: float = 3.0) -> int:
+    t, n = f32(start), 0
+    while not t >= f32(threshold):
+        t, n = f32(t + inc), n + 1
+    return n
+
+
+# [RE-BLOONS] expectations updated for the CONFIRMED regen timer (CRegenStatusEffect::Process): it also runs at the
+# spawned type and while the bloon is marked popped, so the popped Yellow ticked once (DT) in the pop tick and its
+# first child inherits that; the regrown bloon restarts at 0 (GetCopy) and keeps cycling at the top type.
+
+
 def test_regrow_after_181_ticks(harness):
     h = harness()
     side, kid = _regrow_child(h)
     assert alive_types(h) == ["Green"]
     b = side.bloons
     r = b.row_of(kid)
-    assert b.regrow[r] and b.regrow_timer[r] == 0 and h.gd.bloon_order[b.spawned_type_idx[r]] == "Yellow"
+    assert b.regrow[r] and b.regrow_timer[r] == f32(DT) and h.gd.bloon_order[b.spawned_type_idx[r]] == "Yellow"
     k = _ticks_to_regrow(h, side, ["Green"])
-    assert k == ticks_until(3.0) == 181
+    assert k == _ticks_from(DT) == 180
     assert alive_types(h) == ["Yellow"]
     r = b.row_of(int(b.id[b.n - 1]))
     assert b.health[r] == 1.0 and b.regrow[r] and int(b.id[r]) > kid
-    # never above the spawned type; the carried remainder stays put at the top type
-    rem = b.regrow_timer[b.n - 1]
-    assert 0 <= rem < DT
+    # never above the spawned type; the timer restarts at 0 and keeps running (a one-type history does nothing)
+    assert b.regrow_timer[b.n - 1] == 0
     tick(h, 60)
     assert alive_types(h) == ["Yellow"]
-    assert b.regrow_timer[b.n - 1] == rem
+    assert b.regrow_timer[b.n - 1] > 0
     assert h.ms.sides[0].stats["regrows"] == 1
 
 
@@ -374,8 +386,8 @@ def test_regrow_glued_takes_twice_as_long(harness, monkeypatch):
     monkeypatch.setattr(status, "tick_statuses", lambda *a: status.NO_EFFECT)
     monkeypatch.setattr(status, "regrow_rate", lambda side, row: 0.5)
     k = _ticks_to_regrow(h, side, ["Green"])
-    assert k == ticks_until(3.0, f32(f32(0.5) * DT))
-    assert 360 <= k <= 363
+    assert k == _ticks_from(DT, f32(f32(0.5) * DT))
+    assert 357 <= k <= 361
 
 
 def test_regrow_frozen_pauses(harness, monkeypatch):
@@ -387,10 +399,10 @@ def test_regrow_frozen_pauses(harness, monkeypatch):
     tick(h, 500)
     assert alive_types(h) == ["Green"]
     b = side.bloons
-    assert b.regrow_timer[b.row_of(kid)] == 0
+    assert b.regrow_timer[b.row_of(kid)] == f32(DT)  # inherited, then paused
     monkeypatch.setattr(status, "tick_statuses", lambda *a: status.NO_EFFECT)
     monkeypatch.setattr(status, "regrow_rate", lambda side, row: 1.0)
-    assert _ticks_to_regrow(h, side, ["Green"]) == 181
+    assert _ticks_to_regrow(h, side, ["Green"]) == 180
 
 
 def test_regrow_climbs_one_layer_at_a_time(harness):
@@ -398,7 +410,8 @@ def test_regrow_climbs_one_layer_at_a_time(harness):
     side, _kid = _regrow_child(h, spawned="Ceramic")
     assert alive_types(h) == ["Rainbow", "Rainbow"]
     k = _ticks_to_regrow(h, side, ["Rainbow", "Rainbow"])
-    assert k == 181  # first child inherited the parent's timer (0 at the top type); second starts at 0
+    assert k == 180  # first child inherited the parent's timer (DT); the second starts at 0
+    tick(h)
     assert sorted(alive_types(h)) == ["Ceramic", "Ceramic"]
     b = side.bloons
     assert all(b.health[i] == 10 for i in range(b.n) if b.alive[i])
@@ -467,11 +480,13 @@ def test_rbe_damage_pool(harness, monkeypatch):
     assert alive_types(h) == []
     small = add(h, "Ceramic")
     b.statuses[small] = {bit: object()}
-    bloons.mark_damage(side, b.row_of(small), -50.0)  # first Rainbow consumed (47), second takes 3 -> marked
+    # [RE-BLOONS] CONFIRMED pool (PopBloon @0x10010b69f): both Rainbows are created; Rainbow 1 takes 50 and pops
+    # (pool 50 - TrueRBE 47 = 3), Rainbow 2 takes 3 and pops; both pop in the same tick (RecursivePop) into Zebras
+    # (the old WS2 guess skipped the consumed Rainbow and left the second one marked)
+    bloons.mark_damage(side, b.row_of(small), -50.0)
     tick(h)
-    assert alive_types(h) == ["Rainbow"]
-    r = [i for i in range(b.n) if b.alive[i]][0]
-    assert b.popped[r]
+    assert alive_types(h) == ["Zebra"] * 4
+    assert not any(b.popped[i] for i in range(b.n) if b.alive[i])
 
 
 # ---------------------------------------------------------------------------------------------- spawn modifiers

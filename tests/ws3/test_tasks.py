@@ -416,10 +416,12 @@ def test_unknown_knob_fallbacks_strict(fgd):
 
     sim = F.Sim(fgd, F.make_state(UnknownsConfig(strict=True)))
     F.add_bloon(sim.side, fgd, "Red", 100.0, 100.0, ms=sim.ms)
-    # [WS9] ChainTasks / DamageSpread / RandomFire are CONFIRMED now; RayIntersect's bloon radius is still open.
+    # [WS9] ChainTasks / DamageSpread / RandomFire are CONFIRMED now. [RE-BLOONS] RayIntersect's bloon radius is
+    # CONFIRMED too (engine.bloons.ray_radius), so the default no longer reports UNKNOWN even in strict mode.
     node = {"Type": "RayIntersect", "Tasks": []}
-    with pytest.raises(UnknownBehaviourError):
-        run(sim, F.parse_task(node), heading=0.0)
+    run(sim, F.parse_task(node), heading=0.0)
+    assert not [e for e in sim.ms.events.events if getattr(e.kind, "name", "") == "UNKNOWN_FALLBACK"]
+    assert UnknownBehaviourError  # strict mode stays importable
     sim2 = F.Sim(fgd, F.make_state(UnknownsConfig(ray_intersect_model="binary_geometry", strict=True)))
     F.add_bloon(sim2.side, fgd, "Red", 100.0, 100.0, ms=sim2.ms)
     run(sim2, F.parse_task(node), heading=0.0)
