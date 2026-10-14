@@ -23,7 +23,7 @@ Collision:
 * Pierce at fire time: ``trunc(p*a + b)`` per modifier, then ``max(p, 1)``.
 * Movement: Forward (``SpeedDecay`` once per tick; KeepOnScreen reflects), Target (homing; TurnSpeed*dt
   degrees), GoToTarget (nearest next bloon within ``NextTargetRange``, strict <), MotionCurve (each loop gets a
-  new id), RotateAroundTower. ReturnToSender/MoveToTouch: ``UnknownsConfig.return_to_sender_movement``.
+  new id), RotateAroundTower, ReturnToSender (ES §5.8), MoveToTouch (ES §5.2).
 * Spread: ``angle += r*Spread/2^31 - Spread/2``, with ``r`` from the firing tower's RNG.
 
 WS3 implementation choices (each INFERRED or a knob; none is ES-confirmed):
@@ -43,8 +43,8 @@ WS3 implementation choices (each INFERRED or a knob; none is ES-confirmed):
 * ReturnToSender ([WS4b], traced: ES §5.8): at fire the target is locked; ``StartOnTarget`` puts the projectile on
   its target and runs the on-hit list on it at once, then it returns along a fixed direction at ``ReturnSpeed``
   pulling the bloon by the same step, and terminates once it passed its spawn point; the terminate list runs on the
-  carried bloon (Bloonchipper). MoveToTouch (not traced) uses the same model and reports
-  ``return_to_sender_movement``.
+  carried bloon (Bloonchipper). MoveToTouch ([RE-AIR] traced, ES §5.2; unused by the 6.24 data): flies at Speed to
+  the (untouched) screen centre, see ``_move_mtt``; ``return_to_sender_movement = None`` restores the old fallback.
 * A projectile normally finds its TaskSpec through ``task_ref`` (``engine.tasks.lookup_task``). When the firing
   context carries no reference (``tctx.ref == ()``, e.g. WS4's power agents such as Red Hot Spikes), the frozen
   TaskSpec is kept in ``private["task"]`` instead (plain data; it pickles and digests with the state).
@@ -344,8 +344,10 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         # at InitialAngle + 360 and turns the other way: not modelled, the hand flag defaults to right).
         p.x, p.y = _orbit_pos(cx, cy, m["angle"], float(mv.get("Offset", 0.0)))
         p.prev_x, p.prev_y = p.x, p.y
+    elif mtype == "MoveToTouch" and ctx.unknowns.return_to_sender_movement is not None:
+        _mtt_fire(side, p)  # [RE-AIR] CMoveToTouchMovement (no 6.24 data uses it)
     elif mtype in ("ReturnToSender", "MoveToTouch"):
-        if mtype == "MoveToTouch" and ctx.unknowns.return_to_sender_movement is None:
+        if mtype == "MoveToTouch":
             ctx.report_unknown("return_to_sender_movement", "MoveToTouch -> ReturnToSender model")
         _rts_fire(side, gd, ctx, p, task, mv, tctx)
     elif mtype is not None:
@@ -815,8 +817,41 @@ def _move(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileSt
         _move_curve(side, gd, ctx, p, task, mv)
     elif t == "RotateAroundTower":
         _move_rotate(side, gd, ctx, p, task, mv)
+    elif t == "MoveToTouch" and "mtt_target" in p.private["mv"]:
+        _move_mtt(ctx, p, mv)
     elif t in ("ReturnToSender", "MoveToTouch"):
         _move_rts(side, gd, ctx, p, task, mv)
+
+
+#: [RE-AIR] INFERRED logical screen (480 x 320, research/maps/placement.md §1) whose centre is the MoveToTouch default
+_MTT_SCREEN = (480, 320)
+
+
+def _mtt_fire(side: "SideState", p: ProjectileState) -> None:
+    """``CMoveToTouchMovement`` (CONFIRMED, ES §5.2): the constructor @0x1003fd9c0 sets the target to the screen
+    centre ``(int(W/2), int(H/2))`` of ``CGlobalVariables``; ``OnWeaponFired`` @0x1003fdaf6 only hooks the HUD (the
+    projectile does not move). The touch point (``RefreshTargetPosition`` @0x1003fdc98: the live touch, x clamped to
+    480) is not modelled: the simulator has no touch, so the target stays the centre (side frame offset INFERRED)."""
+    from bloonsim.engine.aircraft import LOGICAL_ORIGIN
+
+    ox, oy = LOGICAL_ORIGIN.get(getattr(side, "map_side", "left"), (0.0, 0.0))
+    p.private["mv"]["mtt_target"] = (f32(float(_MTT_SCREEN[0] // 2) - ox), f32(float(_MTT_SCREEN[1] // 2) - oy))
+
+
+def _move_mtt(ctx: "StepContext", p: ProjectileState, mv: Any) -> None:
+    """``CMoveToTouchMovement::Process`` @0x1003fdb98 (ReadMovement 0x1000ba0ed: only ``Speed``): d = target - pos,
+    dir = d / (|d| or 1), new = pos + dt * (Speed * dir); dot(dir, target - new) < 0 -> new = target. It never
+    terminates (the projectile's own lifetime / pierce does)."""
+    tx, ty = p.private["mv"]["mtt_target"]
+    dx, dy = f32(tx - p.x), f32(ty - p.y)
+    ln = f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy))))
+    ux, uy = (dx, dy) if ln == 0.0 else (f32(dx / ln), f32(dy / ln))
+    spd = f32(float(mv.get("Speed", 0.0)))
+    nx, ny = f32(p.x + f32(ctx.dt * f32(spd * ux))), f32(p.y + f32(ctx.dt * f32(spd * uy)))
+    if f32(f32(ux * f32(tx - nx)) + f32(uy * f32(ty - ny))) < 0.0:
+        nx, ny = tx, ty
+    p.heading = math.atan2(ux, -uy) if (ux or uy) else p.heading
+    p.x, p.y = nx, ny
 
 
 def _advance(p: ProjectileState, dt: float) -> float:

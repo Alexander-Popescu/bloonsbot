@@ -95,10 +95,16 @@ class UnknownsConfig:
     #: PercentageChance for statuses other than MoveToPath/TempestTornado (ES UNKNOWN 4). CONFIRMED "ignore":
     #: +0x214 is read only in the 0x10 / 0x20 branches of CApplyStatusEffectTask::Apply @0x100395b16 (ES §5.9).
     percentage_chance_other_statuses: str = "ignore"
-    #: ReturnToSender / MoveToTouch movement and aircraft motion beyond ES §6.3 (ES UNKNOWN 5): None = unimplemented.
-    return_to_sender_movement: str | None = None
-    #: Does Tower Boost reach aircraft? ES §9.2 says the modifier is also added to each tower's +0x128 children
-    #: (aircraft and sub-towers); ES UNKNOWN 6 keeps ModifyMovingTowers=false open. Default follows §9.2.
+    #: ReturnToSender / MoveToTouch movement (ES UNKNOWN 5). [RE-AIR] SETTLED "binary": ReturnToSender is CONFIRMED
+    #: (ES §5.8); CMoveToTouchMovement (Process @0x1003fdb98, RefreshTargetPosition @0x1003fdc98, ReadMovement
+    #: 0x1000ba0ed: only Speed) flies at Speed toward the touch point, which with no touch stays at the constructor's
+    #: screen centre (@0x1003fd9c0), snaps on overshoot and never terminates; no 6.24 data uses it (ES §5.2).
+    #: Aircraft flight is ``aircraft_motion``. None = report MoveToTouch as UNKNOWN (old behaviour).
+    return_to_sender_movement: str | None = "binary"
+    #: Does Tower Boost reach aircraft? [RE-AIR] CONFIRMED True: CApplyTowerModifierTask::FireAt @0x100399e68 adds the
+    #: modifier to every in-range tower and to each entry of its +0x128 aircraft vector (0x10039a22e-0x10039a26e, no
+    #: range or filter test); ModifyMovingTowers (+0x24a, ReadJSON 0x1003987b8) only subscribes to CTowerMovedEvent
+    #: (FireAt 0x10039a00e, HandleEvent @0x100399746) and is never tested against aircraft (ES §9.2). False = tests.
     boosts_affect_aircraft: bool = True
     #: Re-activating a power while its effect runs: timed modifiers are Stackable by default (ES §6.2), so a
     #: second Tower Boost adds a second modifier ("stack"). INFERRED.
@@ -381,9 +387,17 @@ class UnknownsConfig:
     #: (@0x100403550); the data has no key for it.  # [WS4b]
     return_to_sender_target_radius: float = 10.0  # [WS4b]
     #: Aircraft created by ``LaunchAircraft`` (Aircraft Carrier, Phoenix, Supply Drop) and by ``AircraftList`` (Ace,
-    #: Heli): their flight (curves, Heli pursuit, carrier path) is not in ES. "stay" = they sit where they were created
-    #: and fire with the global range; ``return_to_sender_movement`` stays reported for them.  # [WS4b]
-    aircraft_motion: str = "stay"  # [WS4b]
+    #: Heli). [RE-AIR] SETTLED "binary" (ES §6.3a, bloonsim/engine/aircraft.py): CAircraft::UpdateMotion
+    #: @0x10029e2dc (FollowPath curves / CPath, FollowPlayer / LockInPlace / Patrol / Pursuit generic move,
+    #: AvoidOtherAircraft, UpdateRotationToTarget), CLaunchAircraftTask::FireAt @0x1003e49d8 / InitialiseAircraft
+    #: @0x1003e4b90. "stay" = the old approximation: aircraft sit where they were created (reported).  # [WS4b]
+    aircraft_motion: str = "binary"  # [WS4b]
+    #: Position of a launched plane (carrier, Phoenix, Supply Drop) before its first UpdateMotion (its weapons run first
+    #: on the launch tick). INFERRED "world_origin": neither CLaunchAircraftTask::FireAt nor InitialiseAircraft sets
+    #: it, so it keeps the constructor default (0, 0) of the logical frame (side frame offset INFERRED,
+    #: research/maps/placement.md §1); "parent" = at the launching tower. Dynamic check: the plane's GetXY when
+    #: InitialiseAircraft returns (lldb after @0x1003e4d18).  # [RE-AIR]
+    aircraft_launch_position: str = "world_origin"  # [RE-AIR]
     #: Does a ReturnToSender projectile (the chipper grab, no ``RemoveOnRoundEnd`` key) survive the round end?
     #: [merge] SETTLED, UNUSED: every CProjectile constructor stores the word 1 at +0x298, so RemoveOnRoundEnd
     #: (+0x299) = false (@0x1004191b1 / @0x100419433 / @0x1004196dd), and ReadTask only overwrites it when the key

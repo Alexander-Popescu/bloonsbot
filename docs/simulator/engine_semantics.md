@@ -361,7 +361,7 @@ The mode is the weapon's `SelfTargetMode` if that key exists, else the tower's `
 | Arc 0x100 | inline 0x1002b3441 | in range, the smallest angular offset from the tower facing, within ½·TargetingArc |
 | None 0x200, Submerged 0x400 | — | no target |
 
-**Aircraft** (`CAircraft::FindTargetFromParentMode` @0x10029de16) use the parent tower's mode with global getters (range 1000).
+**Aircraft weapons** [RE-AIR] have no aircraft-specific targeting: `CBaseTower::FindTarget` runs on the plane with its own mode (`+0x244`), own range and own position. `CAircraft::FindTargetFromParentMode` @0x10029de16 (parent's mode; First/Strong global, Last/Close within 1000 of the parent) only picks the **flight** target of carrier planes (§6.3a).
 
 ### 4.3 Range, camo, eligibility (CONFIRMED)
 
@@ -413,7 +413,7 @@ So the move made in the tick a projectile dies is never collision-tested. `FireA
 | MotionCurve (boomerang) | `CMotionCurveMovement::Process` @0x1003fcd82 | arc length along cubic Béziers += Speed·dt; each extra loop gives the projectile a **new id**, so it can hit the same bloons again. [VERIFY] Corrected in §5.10: the "length" is not the arc length, positions are the 300-sample cache, and curves never loop (loop count 1) |
 | RotateAroundTower | `CRotateAroundTowerMovement::Process` @0x10040fdb0 | angle += Speed·dt around the tower at radius Offset |
 | ReturnToSender | `CReturnToSenderMovement::Process` @0x100403a9a | see §5.8 (WS4b) |
-| MoveToTouch | — | UNKNOWN (not traced) |
+| MoveToTouch | `CMoveToTouchMovement::Process` @0x1003fdb98 | [RE-AIR] only key `Speed` (ReadMovement 0x1000ba0ed). Target = screen centre at construction (@0x1003fd9c0), then the live touch (x clamped to 480). `dir = d/(|d| or 1)`, `pos += dt·Speed·dir`; snaps to the target when `dot(dir, target − pos) < 0`; never terminates. No 6.24 data uses it. INFERRED: the simulator keeps the screen centre (it has no touch) |
 
 Spread: `angle += r·Spread/2³¹ − Spread/2`, with `r` from the **user tower's RNG** (§7).
 
@@ -1277,10 +1277,53 @@ Tests: `tests/ws9/test_ws9_prices.py`.
 ### 6.3 Sub-towers and aircraft (partial)
 
 - **Lifetimes.** A tower's real-time `Duration` lifetime runs always. A round-time `TowerLifetime` (sentries; `+0x32c`) counts down only while a round is active (`CBaseTower::Process` 0x1002b26be–0x1002b2707).
-- **Aircraft** (`CAircraft::Process` @0x10029e278): weapons first, then `UpdateMotion` @0x10029e2dc.
-  - Curve flight adds `AircraftSpeed·dt` of arc length per tick along cubic Béziers. Path flight goes through `CPath::Move` (`UpdateMotionOnPath` @0x10029f142).
-  - Heli pursuit: 40-unit stand-off, ×4.8 factor.
-  - Anything beyond this: UNKNOWN.
+- **Aircraft**: see §6.3a.
+
+### 6.3a Aircraft flight (CONFIRMED unless noted) [RE-AIR]
+
+Code: `bloonsim/engine/aircraft.py`. Tests: `tests/re_air/`.
+
+- **Tick.** `CTowerManager::Process` @0x10016de4c over the aircraft, in insertion order. Per plane: `CBaseTower::Process` (weapons; while enabled `elapsed += dt`, `elapsed ≥ Duration` sets remove `+0x184`), then `CAircraft::Process` @0x10029e278 → `UpdateMotion` @0x10029e2dc (always). A flagged plane is removed the same tick.
+- **Modes** (`+0x340`, bit flags from `CTowerFactory::CTowerFactory` 0x100036b94): FollowPath 1, Patrol 2, FollowPlayer 4, LockInPlace 8, RedeployTower 0x10, Pursuit 0x20. `InitialFlightMode` defaults to FollowPath (0x10009ab8c). Ace, carrier planes, Phoenix and Supply Drop: FollowPath. Heli: FollowPlayer.
+- **FollowPath, unit paths** (`CAircraftManager::GeneratePathPoints` @0x1001015b4; 201 points per loop, angle step 1.8f°, `rad = f32(f32(a/180)·π_f)`):
+  - path 0 = vertical figure-8, upper loop first;
+  - path 1 = horizontal figure-8;
+  - path 2 = circle of radius 0.75.
+  - The unit path is scaled by `AircraftRadius` around the centre `+0x374`.
+- **On the path** (`UpdateMotionOnPath` @0x10029f142):
+  - `dist = f32(f32(f32(speed/radius)·dt) + dist)`.
+  - Past the end: wrap once, or remove if `TerminateAtEndOfPath`.
+  - `pos = centre + R·CPath::Move(dist)` (@0x1002405fa: hi = first cum ≥ d, lo = last cum < d).
+  - Rotation = the raw segment direction angle, wrapped to (−π, π], in degrees, + 90.
+- **Off the path** (`UpdateMotionOffPath` @0x10029f35c): steers to the nearest path point within 45° of the heading (`CPath::GetNearestPointOnPath` @0x1002400ae). Turns at most 0.0533 rad per tick, blend 75 / 0.6. Joins at `d² < 1.5` and `|Δangle| < 0.05`, at the nearest distance along the path (@0x10023fd7c).
+- **Monkey Ace** (`AddAircraft` @0x1000a00ac, `SetupAircraft` @0x1002b415e): starts on the runway, centre = runway, path `DefaultFlightPath`, dist 0.
+  - Changing the path (`ChangeFlightMode` @0x10066b396): `idx = (idx + delta) mod 3`, `SwitchToPath(idx, false)` (off-path join).
+  - Bigger Jets sets speed `+0x434` = 120 (0x1000a41ac).
+- **Generic move** (Patrol, FollowPlayer, LockInPlace, Pursuit; 0x10029eb12):
+  - `s = min(|v|², speed)`, `pos += s·(dt·v/|v|)`, then `CMap::ClampPointToBounds` (clampf).
+  - With `RotatesToTarget`, `UpdateRotationToTarget` @0x10029fa6a turns at most 4.25 rad/s, and not at all when the goal `d² < 7000`.
+  - FollowPlayer / LockInPlace: `v` = movement target `+0x380` − pos, then `AvoidOtherAircraft` @0x10029f8f8. That function looks at other aircraft with `d² < 7000`, takes `w = (d/|d|)·100/|d|`, averages, and moves `avg·35·dt`.
+  - The heli's initial target is pos + (0, −15) (@0x100b10800). The game sets the target from the cursor each frame; the simulator uses `TowerCommand move_target`.
+  - Patrol: flies between two points and switches when `d² < 400`. The points are set by `CAircraftPathScreen::UpdatePoint` @0x1004ad7b6. On a mode change the patrol points become the current position.
+  - Pursuit: `v = bloon − pos + (m, m)`, with `m = f32(1/clamp((double)(40 − |v|), 0.1f, 0.5))·4.8f`. With no target it takes the global `GetStrongestBloon()` @0x100109400 (which uses the First comparator). Filter: not underground; camo only if the plane has camo detection. A popped target passes to its first child; an escaped target is dropped (`SPursuitInfo`).
+  - The Pursuit upgrade adds modes 4/8/0x20/2 and does not switch mode (0x1000a4219).
+- **Weapons.** Aircraft target like towers (§4.2).
+  - `ForwardFiring` (weapon `+0xf4`, `CWeapon::Fire` 0x10036de4e) fires along `DegToRad(rot − 90)`.
+  - `RotateToFaceTarget` @0x10036cee6 rotates the plane only with `RotatesToTarget` and mode ≠ ManualActive.
+  - Ace darts (MultiFire, not AimAtTarget) do not turn with the plane.
+- **LaunchAircraft** (`CLaunchAircraftTask::FireAt` @0x1003e49d8, `InitialiseAircraft` @0x1003e4b90):
+  - Keys: `Aircraft`, `PathIndex` 0, `MaxAircraft` −1 (counts every `+0x128` aircraft), `UseTargetPath`, `PathOrigin` (lerp of the map rect), `Path`.
+  - The plane inherits camo detection. One MINSTD step on the user tower is copied to the plane (+1 if 0).
+  - `Path` (Supply Drop) makes two user-RNG draws per entry.
+  - `UseTargetPath` (carrier planes): target from `FindTargetFromParentMode`, then `GenerateCurveToTarget` @0x10029df00:
+    - C1 = (L, L+(200,−50), (T.x+200, T.y), T);
+    - C2 = (T, (T.x−200, T.y), (L.x−200, L.y), L).
+    - Each tick `dist += speed·dt`; `pos = cache[trunc(299·dist/len)]`.
+    - Bézier length = the summed change of |P| from the logical origin (`CCubicBezier::UpdateCache` @0x100705fae).
+    - After the last curve the plane takes a new target, or is removed.
+  - Otherwise: path `PathIndex` around the task position.
+- INFERRED (`UnknownsConfig.aircraft_launch_position`): a launched plane's position before its first `UpdateMotion` (the constructor's (0,0) world point) and the side-frame logical origin. A dynamic read settles both.
+- Not modelled: RedeployTower (Chinook), the misdirected-bloon pursuit drop.
 
 ### 6.4 Banana Farm (CONFIRMED unless noted)
 
@@ -1488,7 +1531,7 @@ The receiver mirrors the effect and consumes a use on its copy of the tracker (�
 
 **Activation.** `CApplyTowerModifierTask::FireAt` @0x100399e68:
 - Collects towers with `CTowerManager::GetTowersInRange` @0x10016e580 (strict `d² < r²`; with r = 100000 that is every tower of the player).
-- Adds the modifier to each of them and to each of their `+0x128` children (aircraft and sub-towers).
+- Adds the modifier to each of them and to each of their `+0x128` aircraft (0x10039a22e–0x10039a26e, with no range or filter test). [RE-AIR] Aircraft are reached despite `ModifyMovingTowers` false: that flag (`+0x24a`) only subscribes the task to `CTowerMovedEvent`. Sentries are not in `+0x128`; they are tower-manager candidates of their own. `ApplyToUserTower` adds the user tower alone.
 - Does not subscribe to tower-spawned or tower-moved events, so **towers placed during the 12 s are not boosted**.
 - The modifier applies only to the caster's own towers (TargetingSide Self). INFERRED: the exact owner filter instruction was not isolated.
 
@@ -1588,8 +1631,8 @@ The receiver mirrors the effect and consumes a use on its copy of the tracker (�
 2. ~~Whether `.path` segment lengths are pure Euclidean~~ [RE-BLOONS] CONFIRMED float32 Euclidean, per-node cumulative + R (§3.2). The side offset / `CGlobalVariables+0x2c` scale of the node points is still a run-time value (ulp-level effect on lengths).
 3. ~~How `CanTargetUnderground` interacts with `+0x2f8/+0x2f9`~~ [RE-BLOONS] CONFIRMED (§3.2, §4.3).
 4. `PercentageChance` for statuses other than MoveToPath and Tornado.
-5. ReturnToSender / MoveToTouch movement, and aircraft movement beyond the outline in §6.3.
-6. Whether aircraft are excluded from Tower Boost (`ModifyMovingTowers` false).
+5. RESOLVED [RE-AIR]: ReturnToSender is in §5.8, MoveToTouch in §5.2, aircraft flight in §6.3a. Still open: a launched plane's position before its first motion update, and the logical side origin (`aircraft_launch_position`).
+6. RESOLVED [RE-AIR]: aircraft are boosted (§9.2).
 7. A Banana Farm placed between rounds (INFERRED: fires immediately).
 8. Grid cell size (INFERRED 20×20). [RE-BLOONS] formula CONFIRMED (§5.3); the screen size `CGlobalVariables+0/+4` needs a run-time read (check #25).
 9. ~~The fail-safe round timer~~ [RE-BLOONS] CONFIRMED: `CRoundManager::StartRound` @0x100157179–0x100157182 stores `CRound::GetDuration()` in `+0x3c`.
