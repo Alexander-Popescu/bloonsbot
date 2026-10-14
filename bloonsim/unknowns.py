@@ -83,18 +83,29 @@ class UnknownsConfig:
     #: Re-activating a power while its effect runs: timed modifiers are Stackable by default (ES §6.2), so a
     #: second Tower Boost adds a second modifier ("stack"). INFERRED.
     power_reactivation: str = "stack"
-    #: Upgrading: a swapped-in weapon is a new CWeapon (idle = ready); in-place edits keep the timer (ES §6.1,
-    #: INFERRED). "new_weapon_idle" | "keep_all".
+    #: Upgrading: a swapped-in weapon is a new CWeapon (idle = ready); in-place edits keep the timer.
+    #: "new_weapon_idle" | "keep_all".
+    #: [RE-UPG] CONFIRMED "new_weapon_idle": CTowerFactory::AddWeapon @0x10009fd0e builds a fresh CWeapon
+    #: (CBaseFactory::Construct, call @0x10009fdff), resets the slot's active byte (@0x10009fe7c) and SetWeapon;
+    #: weapons not named in "Weapons" are edited in place (CWeaponFactory::ApplyUpgrade @0x1000bb2bc).
     weapon_on_swap: str = "new_weapon_idle"
-    #: SelectByType with several matching siblings at the shallowest depth: "all" or "first" (_schema_group_b §7).
-    select_by_type_siblings: str = "all"
+    #: SelectByType: "dfs_first" = the first task of that Type in depth-first pre-order; legacy readings "all" /
+    #: "first" = every / the first match at the shallowest depth (_schema_group_b §7).
+    #: [RE-UPG] CONFIRMED "dfs_first": ApplyTaskUpgrades @0x1000b04b0 -> SNode::GetFirstChildByTaskType @0x1000c17b0.
+    select_by_type_siblings: str = "dfs_first"
     #: Replace with a nested dict: "deep_merge" (group A) or "replace" (group B).
+    #: [RE-UPG] CONFIRMED "deep_merge" for Movement (ReadTask @0x1000b0c72: the op's Movement is the primary map,
+    #: per-key overwrite on the existing movement; a different Movement Type builds a fresh movement,
+    #: ReadMovement @0x1000b9d86). TowerModifier Modifier is replaced whole (reset @0x100398911).
     nested_replace: str = "deep_merge"
 
     # ---- economy / farms (banana_farm.md, ES §6.4) ----
     #: Banana Farm placed between rounds: INFERRED it fires its shots at once, 1 s apart (ES UNKNOWN 7).
     farm_between_rounds: str = "fire_immediately"
-    #: Sell value basis: trunc(SellPriceModifier x value); the composition of "value" is UNKNOWN.
+    #: Sell value basis: trunc(SellPriceModifier x value).
+    #: [RE-UPG] CONFIRMED "total_spent": CGameRules::CalculateTowerSellPrice @0x10029d020 reads tower +0x1b4
+    #: (f32(uint) x f32 SellPriceModifier), = the charged buy price (tower_placement::buy_tower @0x10053d836) plus
+    #: every charged upgrade price (CTowerManager::UpgradeTower adds CalculateUpgradePrice).
     sell_value_basis: str = "total_spent"
     #: Bank IncomeChange (+30/+80) applied at every round end and cumulative (banana_farm.md OQ 1).
     bank_income_change_cumulative: bool = True
@@ -133,8 +144,11 @@ class UnknownsConfig:
     #: How "owns a Monkey Town" is detected for MonkeyTownIncomeMultiplier (bloon_sends.md rules table: Monkey
     #: Village path-1 tier-3; the binary's ownership test was not traced): (tower type, path index, min tier).
     monkey_town_upgrade: tuple[str, int, int] = ("MonkeyVillage", 0, 3)  # [WS5]
-    #: Targeting options the UI offers when a tower defines no ``AvailableTargetModes`` (the key only appears on
-    #: Sub upgrades, research/towers/_schema_group_a.md; the UI's default list is not in the data).
+    #: Targeting options of a tower whose upgrades added no target modes and whose base TargetingMode is one of
+    #: First/Last/Close/Strong (or absent). Any other base mode offers only itself.
+    #: [RE-UPG] CONFIRMED: CTowerFactory::Create (0x10009cfaf-0x10009d0ef) fills STowerInfo +0x1b0 with
+    #: First, Last, Close, Strong when TargetingMode is in that set (bitmask 0x116), else [TargetingMode];
+    #: CTowerUpgradeScreen_Tablet::ChangeTargetMode @0x1006cc2b2 uses tower +0x248 (upgrade-added) if non-empty.
     default_target_modes: tuple[str, ...] = ("First", "Last", "Close", "Strong")  # [WS5]
 
     #: Free-form additions while a knob is being designed; the adder must document each key.
@@ -189,12 +203,15 @@ class UnknownsConfig:
     bank_deposits_capped: bool = True
     #: Rounding of the bank balance after interest: "none" (float64) | "trunc" (whole dollars). Not in ES.  [WS4]
     bank_interest_rounding: str = "none"
-    #: TowerModifier ``ApplyToUserTower`` default when the key is absent. INFERRED False: every self-buff in the
-    #: data (Range 0, strict d^2 < r^2) sets it true explicitly.  [WS4]
+    #: TowerModifier ``ApplyToUserTower`` default when the key is absent.  [WS4]
+    #: [RE-UPG] CONFIRMED False: CApplyTowerModifierTask ctor @0x100397ec6 (movw $0x100, +0x248 @0x100397f9f:
+    #: ApplyToUserTower=false, ModifyNewlySpawnedTowers=true).
     apply_to_user_tower_default: bool = False
-    #: CombineModifiers takes "the first aura that changes" a stat (ES §6.2). "key_present" = an aura whose Modifier
-    #: lists the stat; "non_identity" = only pairs other than [1, 0].  [WS4]
-    aura_changes_stat_rule: str = "key_present"
+    #: CombineModifiers takes "the first aura that changes" a stat (ES §6.2). "non_identity" = an aura whose
+    #: |f(100) - 100| > 0.01 for that stat (f = the modifier's own calc); "key_present" = whose Modifier lists it.
+    #: [RE-UPG] CONFIRMED "non_identity": CTowerManager::CombineModifiers @0x10016d59c compares |f(100) - 100|
+    #: against 0.01 per stat (A first, then B, else the default); flag stats: the first modifier with the flag set.
+    aura_changes_stat_rule: str = "non_identity"
     #: StrongGlue on MOAB-class: speed scale multiplier. CONFIRMED per status (CApplyStatusEffectTask::Apply):
     #: StrongGlueTop x1.33 (0x10039672c, @0x100b1e2a4), StrongGlueBottom x1.2 (0x10039623f, @0x100b0dfc0), for MOAB,
     #: BFB and ZOMG. None = that confirmed rule; a {bloon type: mult} dict overrides it (tests only).  [WS4]
@@ -213,28 +230,33 @@ class UnknownsConfig:
 
     # ---- upgrade resolution (data/upgrades.py; ES §6.1 says only "incremental"; the op semantics are research) ----
     #: [WS1] An upgrade ``Adjust`` naming a field the weapon/task/tower lacks. "insert" = treat it as 0 / empty and
-    #: store the delta (group-B generator, research/towers/_schema_group_b.md §7; required for every Monkey Village
-    #: upgrade, whose Modifier keys are absent from the base weapon); "noop" = skip it (group-A generator,
-    #: _schema_group_a.md §4 "absent field ... no-op"). Not traced in CTowerFactory::ApplyUpgrade.
+    #: store the delta; "noop" = skip it (group-A generator, _schema_group_a.md §4).
+    #: [RE-UPG] CONFIRMED "insert": the binary re-reads the existing C++ object with the op as the adjust map
+    #: (JSON_PropertyReader: value = current + adjust, ReadFromObject<double> @0x10008b75c), so an absent field adds
+    #: onto the constructor default (taken as 0); a TowerModifier Modifier stat absent from the map is inserted
+    #: (Adjust<map> @0x1008068b6). The C++ ctor defaults of the few absent task fields were not all read.
     adjust_absent_field: str = "insert"  # [WS1]
-    #: [WS1] An ``Adjust`` carrying a string/bool/list on an existing field. "merge" = strings/bools overwrite,
-    #: numeric pairs add element-wise, lists append new items (group-B generator); "ignore" = unchanged (group A).
-    adjust_non_numeric: str = "merge"  # [WS1]
-    #: [WS1] Counters ``RequiresMinUpgradeCounters`` is checked against under incremental application: "after"
-    #: this purchase (upgrades.py docstring, INFERRED) or "before" it. See docs/simulator/upgrade_diff_report.md.
-    rmuc_counters: str = "after"  # [WS1]
-    #: [WS1] What a weapon-slot swap does to the effects of upgrades bought earlier (ES §6.1 says only
-    #: "incremental at purchase" and "a swapped-in weapon is a new CWeapon", INFERRED). "none" = lost (the fresh
-    #: weapon file replaces them; the WS0 model); "replay" = the earlier purchases' WeaponUpgrade entries are
-    #: re-applied to the swapped slots; "rebuild" = every purchase rebuilds from the base tower with the owned
-    #: upgrades in purchase order; "rebuild_file_order" = the research rebuild model (_schema_group_a.md §5) at
-    #: every purchase (fits every wiki-checked number). The data is authored for carry-over
-    #: (RingOfFire.weapon cooldown 1.3242857 = 0.2022857 + the path-1 cuts; Triple Darts centre pierce; bank 2/3 =
-    #: 63): docs/simulator/upgrade_diff_report.md. Needs an lldb check (proposed ES dynamic check #29 extension).
-    #: DEFAULT CHOSEN 2026-10-10 (user: "whatever is most likely the observed in-game behaviour"):
-    #: "rebuild_file_order" is the only reading that reproduces every wiki-measured number; revisit after the
-    #: ES dynamic check #29 extension.
-    upgrade_swap_replay: str = "rebuild_file_order"  # [WS1]
+    #: [WS1] An ``Adjust`` carrying a string/bool/list. "binary" = bools OR, strings append, arrays append (all
+    #: items), TowerModifier Modifier pairs overwrite, Movement Type is a type check; "merge" = strings/bools
+    #: overwrite, numeric pairs add, lists append new items (group-B generator); "ignore" = unchanged (group A).
+    #: [RE-UPG] CONFIRMED "binary": Read<bool> @0x100081cdc ORs, Read<string> @0x100085588 appends, Adjust<JV>
+    #: @0x100806988 (jump table @0x100806c70), TasksToProcessOnCollision append @0x1000b67e3, ReadTowerModifier
+    #: @0x1000a064a sets each pair, ReadMovement @0x1000b9d86 keeps the movement when Type matches.
+    adjust_non_numeric: str = "binary"  # [WS1]
+    #: [WS1] Counters ``RequiresMinUpgradeCounters`` is checked against: "before" this purchase or "after" it.
+    #: [RE-UPG] CONFIRMED "before" for TowerUpgrade / WeaponUpgrade checks: CTowerManager::UpgradeTower calls
+    #: ApplyUpgrade @0x10016e7ae before IncrementUpgradeLevel @0x10016e7c4. TaskUpgrade-op checks (swap_replay
+    #: "binary") use the weapon's own TaskUpgrade counters (CWeapon +0xe0/+0xe4, compare @0x1000b067a).
+    rmuc_counters: str = "before"  # [WS1]
+    #: [WS1] How upgrades are applied (data/upgrades.py). "binary" = the 6.24 engine: incremental at purchase;
+    #: a slot swap loads a fresh weapon and replays the WeaponUpgrade(s) of every owned upgrade (path 0 tiers,
+    #: then path 1; counters before the purchase) on that slot; only whitelisted weapon fields are read; task
+    #: trees are rebuilt from the weapon's TaskUpgrade counters in file order. Legacy readings: "none" (no
+    #: replay), "replay" (purchase-order replay), "rebuild" / "rebuild_file_order" (research rebuild model).
+    #: [RE-UPG] CONFIRMED "binary": CTowerFactory::ApplyUpgrade @0x1000a270a, ApplyTowerUpgrade @0x1000a2f08 (replay
+    #: loop 0x1000a32cc-0x1000a364d), ApplyWeaponUpgrade @0x1000a50ce, CWeaponFactory::ApplyUpgrade @0x1000bb2bc,
+    #: ConstructSubTasks @0x1000afd52, BuildUpgradedTowers @0x1000a246e. See docs/simulator/upgrade_diff_report.md.
+    upgrade_swap_replay: str = "binary"  # [WS1]
 
     # ---- towers / weapons / projectiles (WS3; ES §4-§6) ----
     #: Grid scan order. CONFIRMED "x_major" ([VERIFY] + [WS9]): ``CBloonManager::HandleCollision(CProjectile*)``

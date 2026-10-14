@@ -39,5 +39,7 @@ def test_headline_counts(report):
 
 def test_evidence_rows(gd):
     rows = {label: vals for label, vals, _, _ in evidence_rows(gd)}
-    assert rows["Bank 2/3 deposits, order 11222"] == [45, 63, 63, 63]
+    # [RE-UPG] a fifth column: the CONFIRMED "binary" model
+    assert rows["Bank 2/3 deposits, order 11222"] == [45, 63, 63, 63, 63]
     assert rows["Sub 1/2 Barbed Darts vs Airburst, order 221"][-1] == 1
+    assert rows["Tack 4/1 RoF AoE range, Extra Range Tacks bought last (11112)"][-1] == 90

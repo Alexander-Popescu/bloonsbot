@@ -125,8 +125,7 @@ def test_bank_order_dependence_under_incremental_model(gd):
     assert any("slot 1 is empty" in m for m in first.noop_ops)
 
 
-# Default upgrade_swap_replay = "rebuild_file_order" (chosen to match observed in-game numbers); these wiki values
-# pin that choice. Still to be confirmed by ES dynamic check #29.
+# Default upgrade_swap_replay = "binary" ([RE-UPG] CONFIRMED statically); these wiki values hold under it too.
 @pytest.mark.conformance
 def test_bank_2_3_is_63_in_every_order(gd):
     assert gd.resolved("BananaFarm", (0, 0, 1, 1, 1)).weapons[1].params["MaxShots"] == 63
