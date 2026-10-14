@@ -146,6 +146,8 @@ SLOW_MATCHES = [
     ("hydro_dam", "meta", "meta", 15),
     ("park", "early_rush", "eco_rush", 12),
     ("hydro_dam", "greedy_farm", "easy", 12),
+    ("mine", "meta", "meta", 12),  # underground links
+    ("interchange", "early_rush", "eco_rush", 10),
 ]
 
 
@@ -207,6 +209,110 @@ def test_tower_zoo_identical_long(gd, cpp, group, round_index, map_name):
     for c in ("py", "cpp"):
         m = Match.from_state(zoo_state(gd, c, groups[group], round_index=round_index, map_name=map_name), gd)
         res[c] = step_digests(m, 1200, 60)
+    assert _diff(res["py"], res["cpp"]) == []
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# newer engine behaviours: tier-4 upgrades (Bloon Trap, MOAB Assassin, Spectre, Apache, Tempest Tornado, ...),
+# underground maps, aircraft, homing (Target movement), Cobra Bloon Adjustment, multi-status speed chains
+# ---------------------------------------------------------------------------------------------------------------
+
+
+class _Probe:
+    """Counts what a run exercised: underground bloons, bloons with 2+ speed statuses (StatusTick.scale_speed),
+    aircraft sub-towers, homing projectiles."""
+
+    def __init__(self, monkeypatch):
+        from bloonsim.engine import status as S
+
+        self.underground = self.chains = self.aircraft = self.homing = 0
+        orig = S.tick_statuses
+
+        def tick(side, gd_, ctx, row):
+            st = orig(side, gd_, ctx, row)
+            self.chains += len(st.speed_scales) > 1
+            return st
+
+        monkeypatch.setattr(S, "tick_statuses", tick)
+
+    def look(self, m) -> None:
+        for side in m.state.sides:
+            b = side.bloons
+            self.underground += int(b.underground[: b.n][b.alive[: b.n]].sum())
+            self.homing += sum(len(v) for v in side.homing.values())
+            self.aircraft += sum(1 for t in side.towers.values() if t.kind == "aircraft")
+
+
+def _zoo_both(gd, monkeypatch, towers, ticks, every, boost=False, **kw):
+    """py and cpp digests of one zoo scenario, plus the py run's probe."""
+    from bloonsim.match.actions import ActivatePower
+
+    from .helpers import BLOON_BOOST
+
+    res, probe = {}, None
+    for c in ("py", "cpp"):
+        pr = _Probe(monkeypatch)
+        m = Match.from_state(zoo_state(gd, c, towers, boost_ready=boost, **kw), gd)
+        if boost:
+            for pl in (0, 1):
+                m.submit(pl, [ActivatePower(BLOON_BOOST)])
+        out = {}
+        for k in range(ticks):
+            if m.result is not None:
+                break
+            m.step()
+            if (k + 1) % every == 0:
+                out[m.tick] = m.digest()
+                pr.look(m)
+        out[m.tick] = m.digest()
+        res[c] = out
+        probe = probe or pr
+        monkeypatch.undo()
+    return res, probe
+
+
+@pytest.mark.parametrize("group", range(8))
+def test_tower_zoo_tier4_identical(gd, cpp, monkeypatch, group):
+    """Every loadout tower with its tier-4 upgrade (4/2 and 2/4)."""
+    groups = _groups(gd)
+    if group >= len(groups):
+        pytest.skip("fewer tower groups")
+    res, _ = _zoo_both(gd, monkeypatch, groups[group], 300, 30, tiers=6)
+    assert _diff(res["py"], res["cpp"]) == [], groups[group]
+
+
+#: aircraft + homing, Bloonchipper/Engineer (Bloon Trap)/Ninja (seeking shuriken), Cobra (Bloon Adjustment) + slows
+SPECIAL_GROUPS = [("HeliPilot", "MonkeyAce", "MonkeySub"), ("Bloonchipper", "MonkeyEngineer", "NinjaMonkey"),
+                  ("CobraMonkey", "GlueGunner", "IceTower")]
+
+
+@pytest.mark.parametrize("towers", SPECIAL_GROUPS)
+@pytest.mark.parametrize("map_name", ["mine", "interchange"])
+def test_tower_zoo_underground_identical(gd, cpp, monkeypatch, towers, map_name):
+    """Maps with underground links (node_only span ``(lo, hi]``), with the special towers at tier 4."""
+    res, probe = _zoo_both(gd, monkeypatch, towers, 360, 30, tiers=6, map_name=map_name, round_index=20)
+    assert _diff(res["py"], res["cpp"]) == [], towers
+    assert probe.underground > 0
+    if towers == SPECIAL_GROUPS[0]:
+        assert probe.aircraft > 0 and probe.homing > 0
+
+
+def test_speed_chain_identical(gd, cpp, monkeypatch):
+    """Bloon Boost (BloonSpeedBoost) on glued / slowed bloons: rows with 2+ speed statuses take the float32 chain."""
+    res, probe = _zoo_both(gd, monkeypatch, SPECIAL_GROUPS[2], 600, 30, boost=True, tiers=6)
+    assert _diff(res["py"], res["cpp"]) == []
+    assert probe.chains > 0
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("group", range(8))
+@pytest.mark.parametrize("round_index,map_name", [(30, "mine"), (25, "interchange"), (35, "park")])
+def test_tower_zoo_tier4_identical_long(gd, cpp, monkeypatch, group, round_index, map_name):
+    groups = _groups(gd)
+    if group >= len(groups):
+        pytest.skip("fewer tower groups")
+    res, _ = _zoo_both(gd, monkeypatch, groups[group], 1200, 60, boost=True, tiers=6, round_index=round_index,
+                       map_name=map_name)
     assert _diff(res["py"], res["cpp"]) == []
 
 

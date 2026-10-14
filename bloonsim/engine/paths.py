@@ -212,7 +212,8 @@ def _pack(route: RuntimeRoute) -> object:
     pack = _core.lib.make_routes([0], [np.ascontiguousarray(route.xs, dtype=np.float32)],
                                  [np.ascontiguousarray(route.ys, dtype=np.float32)],
                                  [np.ascontiguousarray(route.cum, dtype=np.float32)],
-                                 [[(float(lo), float(hi)) for lo, hi in route.underground]])
+                                 [[(float(lo), float(hi)) for lo, hi in route.underground]],
+                                 [bool(route.underground_left_open)])
     _PACK_CACHE[id(route)] = (route, pack)
     return pack
 

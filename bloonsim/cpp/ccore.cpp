@@ -175,7 +175,8 @@ struct IdMap {
 
 struct Route {
     std::vector<float> xs, ys, cum;
-    std::vector<std::pair<float, float>> ug;  // [lo, hi)
+    std::vector<std::pair<float, float>> ug;  // [lo, hi), or (lo, hi] when ug_left_open
+    bool ug_left_open = false;                 // RuntimeRoute.underground_left_open ("node_only" span)
 };
 struct RoutePack {
     std::vector<i64> node_to_route;  // node index -> route index (-1 = none)
@@ -186,13 +187,19 @@ void routepack_free(PyObject* cap) {
     delete reinterpret_cast<RoutePack*>(PyCapsule_GetPointer(cap, "bloonsim.RoutePack"));
 }
 
-// make_routes(nodes: list[int], xs: list[f32 arr], ys: list[f32 arr], cum: list[f32 arr], ug: list[list[(lo, hi)]])
+// make_routes(nodes: list[int], xs: list[f32 arr], ys: list[f32 arr], cum: list[f32 arr], ug: list[list[(lo, hi)]],
+//             left_open: list[bool])
 PyObject* make_routes(PyObject*, PyObject* args) {
-    PyObject *nodes, *xs, *ys, *cum, *ug;
-    if (!PyArg_ParseTuple(args, "O!O!O!O!O!", &PyList_Type, &nodes, &PyList_Type, &xs, &PyList_Type, &ys,
-                          &PyList_Type, &cum, &PyList_Type, &ug))
+    PyObject *nodes, *xs, *ys, *cum, *ug, *lopen;
+    if (!PyArg_ParseTuple(args, "O!O!O!O!O!O!", &PyList_Type, &nodes, &PyList_Type, &xs, &PyList_Type, &ys,
+                          &PyList_Type, &cum, &PyList_Type, &ug, &PyList_Type, &lopen))
         return nullptr;
     Py_ssize_t n = PyList_GET_SIZE(nodes);
+    if (PyList_GET_SIZE(xs) != n || PyList_GET_SIZE(ys) != n || PyList_GET_SIZE(cum) != n ||
+        PyList_GET_SIZE(ug) != n || PyList_GET_SIZE(lopen) != n) {
+        PyErr_SetString(PyExc_ValueError, "make_routes: list lengths differ");
+        return nullptr;
+    }
     auto* rp = new RoutePack();
     i64 maxnode = -1;
     for (Py_ssize_t i = 0; i < n; i++) maxnode = std::max(maxnode, (i64)PyLong_AsLongLong(PyList_GET_ITEM(nodes, i)));
@@ -225,6 +232,9 @@ PyObject* make_routes(PyObject*, PyObject* args) {
             r.ug.emplace_back((float)lo, (float)hi);  // np.float32(lo) / np.float32(hi)
         }
         Py_DECREF(seq);
+        int lo_open = PyObject_IsTrue(PyList_GET_ITEM(lopen, i));
+        if (lo_open < 0) { delete rp; return nullptr; }
+        r.ug_left_open = lo_open != 0;
     }
     return PyCapsule_New(rp, "bloonsim.RoutePack", routepack_free);
 }
@@ -257,9 +267,15 @@ inline void position_at(const Route& r, float d, float* ox, float* oy) {
     *oy = y0 + py;
 }
 
+// RuntimeRoute.underground_mask for one distance: (lo, hi] when left-open (the confirmed "node_only" span), else
+// [lo, hi)
 inline bool in_underground(const Route& r, float d) {
     bool out = false;
-    for (auto& iv : r.ug) out = out || (d >= iv.first && d < iv.second);
+    if (r.ug_left_open) {
+        for (auto& iv : r.ug) out = out || (d > iv.first && d <= iv.second);
+    } else {
+        for (auto& iv : r.ug) out = out || (d >= iv.first && d < iv.second);
+    }
     return out;
 }
 
@@ -440,6 +456,8 @@ PyObject* build_grid(PyObject*, PyObject* args) {
     const float* L = arr_data<float>(lens);
     i64 nrad = arr_len(radius_tab), nrbe = arr_len(rbe_tab), nl = arr_len(lens);
     const i64 overflow_key = cols * nrows;
+    // CBloonManager::RebuildGrid: overflow when Radius > min(cellW, cellH) (f32(min(doubles)) == min of the f32s)
+    const float cmin = std::min(cw, ch);
     std::vector<i64> keys(n), rk(n), idx(n);
     std::vector<float> d2e(n);
     for (Py_ssize_t i = 0; i < n; i++) {
@@ -450,7 +468,7 @@ PyObject* build_grid(PyObject*, PyObject* args) {
         i64 cx = clip_i(f2i(std::floor(qx)), 0, cols - 1);
         i64 cy = clip_i(f2i(std::floor(qy)), 0, nrows - 1);
         i64 k = x_major ? cx * nrows + cy : cy * cols + cx;
-        if (rad[t1] > cw) k = overflow_key;
+        if (rad[t1] > cmin) k = overflow_key;
         keys[i] = k;
         i64 r = clip_i(route[i], 0, nl - 1);
         d2e[i] = L[r] - dist[i];
@@ -659,7 +677,7 @@ PyObject* target_scan(PyObject*, PyObject* args) {
 }
 
 // ------------------------------------------------------------------------------------------------------------
-// Projectile collision prefilter (engine.projectiles._collide: collision_candidates + masks + circle/segment)
+// Projectile collision prefilter (engine.projectiles._collide: collision_candidates + masks + circle, CircleToLine)
 // ------------------------------------------------------------------------------------------------------------
 
 inline npy_intp lower_bound_i(const i64* a, npy_intp n, i64 v) { return std::lower_bound(a, a + n, v) - a; }
@@ -736,11 +754,6 @@ PyObject* collide_rows(PyObject*, PyObject* args) {
     std::vector<i64> out;
     if (!rows.empty()) {
         const float fpx = (float)pxd, fpy = (float)pyd, fpr = (float)prd;
-        // _segment_hits operands
-        const float ax = (float)prevxd, ay = (float)prevyd, bx = (float)pxd, by = (float)pyd;
-        const float sdx = bx - ax, sdy = by - ay;
-        const float sxx = sdx * sdx, syy = sdy * sdy;
-        const float ll = sxx + syy;
         std::vector<u8> hit(rows.size());
         bool all = true;
         for (size_t k = 0; k < rows.size(); k++) {
@@ -757,28 +770,37 @@ PyObject* collide_rows(PyObject*, PyObject* args) {
             all = all && hit[k];
         }
         if (!all) {
+            // projectiles.circle_to_line(bx, by, p.x, p.y, f32(prev_x - p.x), f32(prev_y - p.y), rb)
+            // (CCollisionFunctions::CircleToLine, float32, one rounding per numpy operation)
+            const float sx = fpx, sy = fpy;
+            const float dx = (float)(prevxd - pxd), dy = (float)(prevyd - pyd);
+            const float dyy = dy * dy, dxx = dx * dx;
+            const float a = dyy + dxx;
+            const float m4a = -4.0f * a;
+            const float two_a = a + a;
             for (size_t k = 0; k < rows.size(); k++) {
+                if (hit[k]) continue;  // hit |= ...: the line test cannot clear a circle hit
                 i64 i = rows[k];
                 float rb = rad[py_index(type_idx[i], nrad)];
-                float px = x[i], py = y[i];
-                float r2 = rb * rb;
-                bool h;
-                if (ll == 0.0f) {
-                    float ex = px - ax, ey = py - ay;
-                    float exx = ex * ex, eyy = ey * ey;
-                    h = (exx + eyy) <= r2;
-                } else {
-                    float u = px - ax, v = py - ay;
-                    float ud = u * sdx, vd = v * sdy;
-                    float num = ud + vd;
-                    float t = np_clip01(num / ll);
-                    float tdx = t * sdx, tdy = t * sdy;
-                    float cx = ax + tdx, cy = ay + tdy;
-                    float ex = px - cx, ey = py - cy;
-                    float exx = ex * ex, eyy = ey * ey;
-                    h = (exx + eyy) <= r2;
-                }
-                hit[k] = hit[k] || h;
+                float fx = sx - x[i];
+                float fy = sy - y[i];
+                float dfx = dx * fx, dfy = dy * fy;
+                float bq = dfx + dfy;
+                bq = bq + bq;
+                float fxx = fx * fx, fyy = fy * fy;
+                float ff = fxx + fyy;
+                float rr = rb * rb;
+                float c = ff - rr;
+                float bb = bq * bq;
+                float mc = m4a * c;
+                float disc = bb + mc;
+                float dm = np_max(disc, 0.0f);
+                float s = (float)std::sqrt((double)dm);
+                float nb = -bq;
+                float t0 = (nb - s) / two_a;
+                float t1 = (nb + s) / two_a;
+                float tt = t1 * t0;
+                hit[k] = (disc >= 0.0f) && ((t1 >= 0.0f) || (tt < 0.0f)) && (t0 <= 1.0f) && ((t1 <= 1.0f) || (t0 >= 0.0f));
             }
         }
         for (size_t k = 0; k < rows.size(); k++)
@@ -843,6 +865,6 @@ PyMODINIT_FUNC PyInit__ccore(void) {
     PyObject* m = PyModule_Create(&MODULE);
     if (!m) return nullptr;
     // bump with every signature change; bloonsim/core.py ignores a stale build (falls back to Python)
-    PyModule_AddIntConstant(m, "ABI", 3);
+    PyModule_AddIntConstant(m, "ABI", 4);
     return m;
 }
