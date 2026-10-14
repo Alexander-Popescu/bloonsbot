@@ -1,18 +1,17 @@
-"""Sub-towers and aircraft (ES §6.3; partial).  [WS4]
+"""Sub-towers and aircraft (ES §6.3, §6.3a).  [WS4] [RE-AIR]
 
-* AIRCRAFT phase (``CAircraftManager``, run after ROUND_SPAWNING): each aircraft runs its weapons like a tower,
-  then ``UpdateMotion``. Curve flight adds ``AircraftSpeed*dt`` of arc length per tick along cubic Beziers; path
-  flight uses ``CPath::Move``; Heli pursuit uses a 40-unit stand-off with a x4.8 factor. Anything beyond that is
-  UNKNOWN (``UnknownsConfig.return_to_sender_movement`` and later knobs).
-* Lifetimes: real-time ``Duration`` always; round-time ``TowerLifetime`` only while a round is active.
-* Aircraft target with the parent tower's mode through global getters (range 1000).
+* AIRCRAFT phase (``CAircraftManager`` = ``CTowerManager::Process`` @0x10016de4c, after ROUND_SPAWNING), per
+  aircraft in insertion order: ``CBaseTower::Process`` (weapons; then, while enabled, ``elapsed += dt`` and
+  ``elapsed >= Duration`` flags removal), ``CAircraft::Process`` / ``UpdateMotion`` (always), then removal in the
+  same tick when flagged. Flight: ``engine.aircraft`` (``UnknownsConfig.aircraft_motion``, CONFIRMED "binary").
+* Lifetimes of other sub-towers: round-time ``TowerLifetime`` only while a round is active.
+* Aircraft weapons target like any tower (own mode, range and position; ES §4.2).
 
-WS4 implementation status:
+Implementation status:
 * Aircraft are ``TowerState(kind="aircraft")`` in ``side.towers`` with ``parent_id`` set and listed in the parent's
-  ``children``. Their weapon specs come from ``GameData.resolved(parent).aircraft``. Weapons run through WS3's
-  ``engine.weapons.process_weapon`` (which must use the parent's target mode with global getters for
-  ``kind == "aircraft"``; proposed to WS3). **Motion is not simulated**: the flight paths (curves, Heli pursuit
-  geometry) are not in ES, so aircraft stay where they were launched and ``return_to_sender_movement`` is reported.
+  ``children`` (the +0x128 list). AircraftList planes (Ace, Heli) take their weapon specs from
+  ``GameData.resolved(parent).aircraft``; launched planes (carrier, Phoenix, Supply Drop) from their own .tower.
+  Their flight state is ``flags["air"]`` (``engine.aircraft.AirState``).
 * Sub-towers (sentries, ``CreateTower``) are ``TowerState(kind="subtower")`` processed by WS3's TOWERS phase like any
   tower (``round_lifetime_left`` = TowerLifetime counts only while a round is active).
 """
@@ -66,11 +65,49 @@ def tick_lifetime(side: "SideState", ctx: "StepContext", tower: "TowerState") ->
 
 
 def update_motion(side: "SideState", gd: "GameData", ctx: "StepContext", aircraft: "TowerState") -> None:
-    """``CAircraft::UpdateMotion``: not simulated (ES §6.3 gives only an outline; ES UNKNOWN 5)."""
-    from bloonsim.unknowns import require
+    """``CAircraft::UpdateMotion`` @0x10029e2dc (``engine.aircraft``). An aircraft without flight state (test doubles,
+    ``aircraft_motion = "stay"``) stays where it is."""
+    from bloonsim.engine import aircraft as air
 
-    if require(ctx.unknowns, "return_to_sender_movement", ctx.unknowns.return_to_sender_movement) is None:
-        ctx.report_unknown("return_to_sender_movement", "aircraft motion")
+    st = air.state(aircraft)
+    if st is not None and ctx.unknowns.aircraft_motion == "binary":
+        air.update_motion(side, gd, ctx, aircraft, st)
+    elif ctx.unknowns.aircraft_motion != "binary":
+        ctx.report_unknown("aircraft_motion", str(ctx.unknowns.aircraft_motion))
+
+
+def _process_flying(side: "SideState", gd: "GameData", ctx: "StepContext", a: "TowerState",
+                    spec: "ResolvedTower") -> None:
+    """[RE-AIR] One aircraft with flight state: ``CBaseTower::Process`` (weapons in ``runnable_slots`` order; then,
+    while enabled, ``elapsed(+0x180) += dt`` and ``Duration > 0 and elapsed >= Duration`` set +0x184,
+    0x1002b2c67-0x1002b2c91), ``CAircraft::Process`` @0x10029e278 -> ``UpdateMotion`` (always), then removal in the
+    same tick (``CTowerManager::Process`` @0x10016de4c)."""
+    from bloonsim.engine import aircraft as air
+    from bloonsim.engine.modifiers import recombine_if_dirty
+    from bloonsim.engine.towers import remove_tower, runnable_slots
+    from bloonsim.engine.weapons import process_weapon
+
+    st = air.state(a)
+    assert st is not None
+    a.flags["rotates_to_target"] = bool(air._field(gd, a, "RotatesToTarget", False))
+    if a.enabled:
+        recombine_if_dirty(side, gd, ctx, a)
+        for slot in runnable_slots(gd, a, spec):
+            ws = a.weapons[slot] if slot < len(a.weapons) else None
+            w = spec.weapons[slot] if slot < len(spec.weapons) else None
+            if ws is not None and w is not None:
+                process_weapon(side, gd, ctx, a, ws, w)
+            if a.id not in side.towers:
+                return
+        dur = air._field(gd, a, "Duration", None)
+        st.elapsed = f32(st.elapsed + ctx.dt)
+        if dur is not None and float(dur) > 0.0:
+            a.lifetime_left = f32(f32(float(dur)) - st.elapsed)
+            if st.elapsed >= f32(float(dur)):
+                st.remove = True
+    update_motion(side, gd, ctx, a)
+    if st.remove and a.id in side.towers:
+        remove_tower(side, ctx, a.id)
 
 
 def process_aircraft(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
@@ -80,6 +117,7 @@ def process_aircraft(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> No
     aircraft = [t for t in side.towers.values() if t.kind == "aircraft"]
     if not aircraft:
         return
+    from bloonsim.engine import aircraft as air
     from bloonsim.engine.modifiers import recombine_if_dirty
     from bloonsim.engine.towers import remove_tower
     from bloonsim.engine.weapons import process_weapon
@@ -87,12 +125,15 @@ def process_aircraft(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> No
     for a in aircraft:
         if a.id not in side.towers:
             continue
-        if tick_lifetime(side, ctx, a):
-            remove_tower(side, ctx, a.id)
-            continue
         spec = aircraft_spec(gd, side, a)
         if spec is None:
             ctx.report_unimplemented("aircraft without parent")
+            continue
+        if air.state(a) is not None:
+            _process_flying(side, gd, ctx, a, spec)
+            continue
+        if tick_lifetime(side, ctx, a):
+            remove_tower(side, ctx, a.id)
             continue
         if a.enabled:
             recombine_if_dirty(side, gd, ctx, a)
@@ -126,14 +167,19 @@ def _create(tctx: "TaskContext", type_name: str, x: float, y: float, kind: str, 
 
 def launch_aircraft(task: "TaskSpec", tctx: "TaskContext") -> "TowerState | None":
     """``CLaunchAircraftTask``: create the aircraft (``Aircraft`` type, its own .tower; the data names it with the
-    ``.tower`` extension) at the parent, up to ``MaxAircraft`` alive. The launch RNG draws (ES §7.1) and the flight
-    path (``Path``/``PathIndex``/``UseTargetPath``) are not modelled (``UnknownsConfig.aircraft_motion``)."""
+    ``.tower`` extension). [RE-AIR] With ``aircraft_motion = "binary"`` (CONFIRMED): ``engine.aircraft.launch``
+    (MaxAircraft against every aircraft of the user tower, the RNG draws, path / curve set-up). "stay" keeps the
+    old approximation below (at the parent, same-type count, no draws)."""
     p = task.params
     parent = tctx.tower
     ctx = tctx.ctx
     if parent is None or not p.get("Aircraft"):
         ctx.report_unimplemented("LaunchAircraft")
         return None
+    if ctx.unknowns.aircraft_motion == "binary":
+        from bloonsim.engine import aircraft as air
+
+        return air.launch(task, tctx)
     type_name = tower_ref_name(p["Aircraft"])
     alive = [c for c in parent.children if (t := tctx.side.towers.get(c)) is not None and t.type_name == type_name]
     max_n = int(p.get("MaxAircraft", 1))
@@ -143,14 +189,16 @@ def launch_aircraft(task: "TaskSpec", tctx: "TaskContext") -> "TowerState | None
     td = tctx.gd.towers.get(type_name)
     if td is not None and td.duration is not None and a.lifetime_left is None:
         a.lifetime_left = f32(float(td.duration))
-    ctx.report_unknown("return_to_sender_movement", "aircraft launch RNG/path")
+    ctx.report_unknown("aircraft_motion", "stay: aircraft launch RNG/path not modelled")
     return a
 
 
 def spawn_aircraft(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState") -> list["TowerState"]:
     """WS3 hook for a placed tower with an ``AircraftList`` (Monkey Ace, Heli Pilot): one aircraft per entry, at the
     tower, defined by the parent's resolved aircraft body (``ResolvedTower.aircraft``, IsAircraftUpgrade ops; only
-    ``AircraftList[0]`` is modelled by WS1). Flight is not simulated (``UnknownsConfig.aircraft_motion``)."""
+    ``AircraftList[0]`` is modelled by WS1). [RE-AIR] Flight state: ``engine.aircraft.init_list_aircraft``
+    (CTowerFactory::AddAircraft @0x1000a00ac, CBaseTower::SetupAircraft @0x1002b415e)."""
+    from bloonsim.engine import aircraft as air
     from bloonsim.engine.towers import create_tower, tower_field
 
     names = [tower_ref_name(n) for n in (tower_field(gd, tower, "AircraftList", ()) or ())]
@@ -161,9 +209,11 @@ def spawn_aircraft(side: "SideState", gd: "GameData", ctx: "StepContext", tower:
             continue
         a = create_tower(side, gd, ctx, name, tower.x, tower.y, owner=tower.owner, price_paid=0.0, kind="aircraft",
                          parent_id=tower.id)
+        if ctx.unknowns.aircraft_motion == "binary":
+            air.init_list_aircraft(side, gd, ctx, tower, a)
         out.append(a)
-    if out and ctx.unknowns.aircraft_motion == "stay":
-        ctx.report_unknown("return_to_sender_movement", "aircraft motion (aircraft_motion='stay')")
+    if out and ctx.unknowns.aircraft_motion != "binary":
+        ctx.report_unknown("aircraft_motion", str(ctx.unknowns.aircraft_motion))
     return out
 
 
@@ -194,8 +244,11 @@ def create_subtower(task: "TaskSpec", tctx: "TaskContext") -> "TowerState | None
 
 def tower_command(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, tower_id: int, command: str,
                   args: tuple[Any, ...] = ()) -> "RejectReason | None":
-    """``TowerCommand`` actions (heli flight mode, redeploy, ...). None is modelled yet (aircraft motion is not
-    simulated, ES UNKNOWN 5): reports UNIMPLEMENTED and returns ``RejectReason.UNSUPPORTED`` (None = accepted)."""
+    """``TowerCommand`` actions (None = accepted). [RE-AIR] Aircraft commands on a placed tower act on its first
+    aircraft (+0x128[0], as ``CTowerUpgradeScreen_Phone::ChangeFlightMode`` @0x10066b396 does) or on an aircraft id:
+    ``flight_mode <FollowPlayer|LockInPlace|Patrol|Pursuit|...>``, ``move_target x y``, ``patrol ax ay bx by``,
+    ``flight_path delta`` (``engine.aircraft.command``). Anything else (Chinook redeploy, ...) is UNSUPPORTED."""
+    from bloonsim.engine import aircraft as air
     from bloonsim.match.actions import RejectReason
 
     side = ms.sides[player]
@@ -204,5 +257,13 @@ def tower_command(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: 
         return RejectReason.NO_SUCH_TOWER
     if t.owner != player:
         return RejectReason.NOT_OWNER
-    ctx.report_unimplemented(f"TowerCommand:{command}")
-    return RejectReason.UNSUPPORTED
+    plane = t if t.kind == "aircraft" else next(
+        (c for cid in t.children if (c := side.towers.get(cid)) is not None and c.kind == "aircraft"), None)
+    st = air.state(plane) if plane is not None else None
+    if st is None or command not in ("flight_mode", "move_target", "patrol", "flight_path"):
+        ctx.report_unimplemented(f"TowerCommand:{command}")
+        return RejectReason.UNSUPPORTED
+    err = air.command(side, gd, ctx, plane, st, command, tuple(args))
+    if err is None:
+        return None
+    return RejectReason.INVALID_ARGUMENT

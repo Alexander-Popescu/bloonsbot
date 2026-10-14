@@ -85,8 +85,8 @@ def test_process_aircraft(fgd, monkeypatch):
     monkeypatch.setattr(towers_mod, "remove_tower", lambda s, c, tid: removed.append(tid) or s.towers.pop(tid))
     subtowers.process_aircraft(ms, fgd, ctx_for(ms, fgd))
     assert calls == [(2, 0)]
-    assert [e.data["knob"] for e in ms.events.events if e.kind is EventKind.UNKNOWN_FALLBACK] == \
-        ["return_to_sender_movement"]
+    # [RE-AIR] aircraft_motion is settled ("binary"); a plane without flight state just stays put, silently.
+    assert [e.data["knob"] for e in ms.events.events if e.kind is EventKind.UNKNOWN_FALLBACK] == []
     plane.lifetime_left = 0.01
     subtowers.process_aircraft(ms, fgd, ctx_for(ms, fgd))
     assert removed == [2]

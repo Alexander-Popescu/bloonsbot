@@ -358,7 +358,7 @@ def find_target(side: "SideState", gd: "GameData", ctx: "StepContext", rows: np.
     if mode == "Arc":
         hs = np.arctan2(b.x[rows].astype(np.float64) - origin[0], -(b.y[rows].astype(np.float64) - origin[1]))
         off = _angle_diff(hs, facing)
-        ok = off <= arc / 2.0
+        ok = off < arc / 2.0  # [RE-AIR] CONFIRMED 0x1002b3441: best starts at Arc/2, a bloon wins when best > |diff|
         if not ok.any():
             return None
         cand = np.flatnonzero(ok)

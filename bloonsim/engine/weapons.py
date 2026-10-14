@@ -39,9 +39,9 @@ WS3 implementation notes:
   data ``CooldownTime`` is kept but the weapon still enters cooldown (INFERRED).
 * Ammo: ``TotalAmmo``/``RemainingAmmo`` -> ``WeaponState.ammo``; each shot uses one; ``ReloadOnRoundStart``
   refills at round start. ``RestoreAmmo`` is WS4's.
-* Aircraft (``kind == "aircraft"``, processed by WS4's AIRCRAFT phase through :func:`process_weapon`) target with
-  the parent tower's mode through the global getters, range ``constants.AIRCRAFT_GLOBAL_RANGE`` (ES §4.2), from
-  the aircraft's own position; a weapon ``SelfTargetMode`` still wins (INFERRED).
+* Aircraft (``kind == "aircraft"``, processed by the AIRCRAFT phase through :func:`process_weapon`) target like
+  any tower: their own mode, range and live position ([RE-AIR] CONFIRMED, ES §4.2). ``ForwardFiring`` (Heli)
+  fires along the tower's facing.
 * The modifier snapshot is WS4's ``modifiers.snapshot(tower)`` (``engine.tasks.take_snapshot``).
 """
 
@@ -116,7 +116,10 @@ def weapon_camo(gd: "GameData", tower: "TowerState", spec: "WeaponSpec") -> bool
         return bool(spec.params["CanSelfTargetCamo"])
     from bloonsim.engine.towers import tower_field
 
-    return bool(modifiers.has_flag(tower, "CanTargetCamo", bool(tower_field(gd, tower, "CanTargetCamo", False))))
+    # [RE-AIR] CONFIRMED CLaunchAircraftTask::FireAt @0x1003e49d8: a launched plane gets +0x260 = 1 when its user
+    # tower detects camo (flags["can_target_camo"], engine.aircraft.launch)
+    base = bool(tower_field(gd, tower, "CanTargetCamo", False)) or bool(tower.flags.get("can_target_camo"))
+    return bool(modifiers.has_flag(tower, "CanTargetCamo", base))
 
 
 def weapon_range(tower: "TowerState", spec: "WeaponSpec") -> float:
@@ -132,16 +135,11 @@ def find_weapon_target(side: "SideState", gd: "GameData", ctx: "StepContext", to
     from bloonsim.engine import targeting as T
     from bloonsim.engine.towers import tower_field
 
+    # [RE-AIR] CONFIRMED: CBaseTower::ProcessWeapon @0x1002b2d96 / FindTarget @0x1002b338c have no aircraft case
+    # (no +0x100 IsAircraft test, no read of the user tower +0x428): an aircraft's weapon targets like any tower,
+    # with its own mode (+0x244: AcePlane Close, HeliPilotAircraft First, ...), its own range and position.
+    # FindTargetFromParentMode only picks the carrier planes' curve target (engine.aircraft).
     mode = weapon_mode(tower, spec)
-    if tower.kind == "aircraft":
-        # CAircraft::FindTargetFromParentMode: the parent's mode through the global getters (ES §4.2)
-        from bloonsim.constants import AIRCRAFT_GLOBAL_RANGE
-
-        parent = side.towers.get(tower.parent_id) if tower.parent_id is not None else None
-        if "SelfTargetMode" not in spec.params and parent is not None and parent.targeting:
-            mode = parent.targeting
-        if global_range is None:
-            global_range = AIRCRAFT_GLOBAL_RANGE
     if mode in T.NO_TARGET_MODES:
         return None
     camo = weapon_camo(gd, tower, spec)
@@ -236,9 +234,18 @@ def _rotate_to_face_target(side: "SideState", tower: "TowerState", ws: "WeaponSt
 
     if ws.target is None or not tower.flags.get("can_rotate", True) or tower.targeting == "ManualActive":
         return
+    if tower.kind == "aircraft" and not tower.flags.get("rotates_to_target", True):
+        return  # [RE-AIR] tower+0x261 = RotatesToTarget (CTowerFactory::Create 0x10009c5a5); AcePlane false
     r = row_of(side, ws.target)
     b = side.bloons
     if r is None or not bool(b.alive[r]) or bool(b.popped[r]):
+        return
+    if tower.kind == "aircraft":
+        # [RE-AIR] CONFIRMED @0x10036cf54-0x10036cfcc: rot = RadToDeg(atan2(dy, dx) wrapped to [0, 2pi)) + 90 in
+        # float32 (kept exactly for aircraft, whose rotation feeds ForwardFiring and UpdateRotationToTarget)
+        from bloonsim.engine.aircraft import set_rotation, angle_from_dir
+
+        set_rotation(tower, angle_from_dir(f32(float(b.x[r]) - tower.x), f32(float(b.y[r]) - tower.y)))
         return
     h = heading_to(tower.x, tower.y, float(b.x[r]), float(b.y[r]))
     tower.flags["rotation_deg"] = f32(math.degrees(h) % 360.0)
@@ -355,6 +362,13 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
         target_point = (float(tower.aim_point[0]), float(tower.aim_point[1]))
         if target_point != (tower.x, tower.y):
             ws.aim_angle = heading_to(tower.x, tower.y, *target_point)
+    if spec.params.get("ForwardFiring"):
+        # [RE-AIR] CONFIRMED CWeapon::Fire 0x10036de4e-0x10036dec9 (weapon +0xf4, CWeaponFactory::Create
+        # 0x1000ad8ec): the fire direction is the tower's facing, (cosf, sinf)(DegToRad(rot(+0xbc) - 90)), not the
+        # direction to the target (Heli Pilot). Sim heading = that angle + 90 deg.
+        from bloonsim.engine.aircraft import heading_from_rotation
+
+        ws.aim_angle = heading_from_rotation(float(tower.flags.get("rotation_deg", 0.0)))
     origin = (tower.x, tower.y)
     if tower.aim_point is not None and tower_field(gd, tower, "TargetIsWeaponOrigin", False):
         origin = (float(tower.aim_point[0]), float(tower.aim_point[1]))

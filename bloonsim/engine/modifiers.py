@@ -12,7 +12,7 @@
   ``elapsed += dt``; they end at ``elapsed >= Duration``, counting real time (between rounds too). On add: if
   ``ReplacesPriorityLevel`` is set or ``Stackable`` is false, the level is cleared first; ``Stackable`` defaults to
   true. Tower Boost: Range 100000 (strict ``d^2 < r^2``), level 1, the caster's towers existing at cast plus their
-  children (``UnknownsConfig.boosts_affect_aircraft``); towers placed later are not boosted.
+  aircraft ([RE-AIR] CONFIRMED, ``UnknownsConfig.boosts_affect_aircraft``); towers placed later are not boosted.
 * The stack is re-evaluated every tick by the weapon state machine, so a running cooldown changes at once.
   Projectiles keep the stack snapshot taken at fire time. Abilities use only ``AbilityCooldown``.
 
@@ -305,7 +305,14 @@ def _add_to_tower(side: "SideState", ctx: "StepContext", task: TowerModifierTask
 
 def _targets_in_range(side: "SideState", ctx: "StepContext", task: TowerModifierTask,
                       exclude: Iterable[int] = ()) -> list["TowerState"]:
-    """``CTowerManager::GetTowersInRange`` (strict ``d^2 < r^2``) plus each tower's ``+0x128`` children."""
+    """``CTowerManager::GetTowersInRange`` (strict ``d^2 < r^2``) plus each tower's ``+0x128`` aircraft.
+
+    [RE-AIR] CONFIRMED ``CApplyTowerModifierTask::FireAt`` @0x100399e68: ApplyToUserTower adds the user tower alone
+    (0x10039a065, not its aircraft); the candidate loop skips the user tower (0x10039a218); an accepted tower's
+    +0x128 entries (``CAircraft`` only: AircraftList and launched planes, never sentries, which are tower-manager
+    candidates of their own) get the modifier with no range or filter test (0x10039a22e-0x10039a26e). Aircraft are
+    always reached (``UnknownsConfig.boosts_affect_aircraft``, CONFIRMED True; ModifyMovingTowers only subscribes to
+    CTowerMovedEvent). NumPersists counting (moot for -1) is not modelled."""
     src = side.towers.get(task.source_tower) if task.source_tower is not None else None
     r = f32(task.range)
     if task.use_range_modifier and src is not None:
@@ -316,32 +323,29 @@ def _targets_in_range(side: "SideState", ctx: "StepContext", task: TowerModifier
     out: list["TowerState"] = []
     chosen: set[int] = set()
 
-    def take(t: "TowerState") -> None:
+    def take(t: "TowerState", filtered: bool = True) -> None:
         if t.id in chosen or t.id in skip:
             return
-        if not _tower_filter_ok(task.tower_filter, t.type_name):
+        if filtered and not _tower_filter_ok(task.tower_filter, t.type_name):
             return
         chosen.add(t.id)
         out.append(t)
 
+    if src is not None and task.apply_to_user:
+        take(src, filtered=False)
     for t in _candidate_towers(side):
-        is_self = src is not None and t.id == src.id
-        if is_self:
-            if task.apply_to_user:
-                take(t)
-            else:
-                continue
-        elif _d2(t.x, t.y, ox, oy) < r2:
-            take(t)
-        else:
+        if src is not None and t.id == src.id:
             continue
+        if not (_d2(t.x, t.y, ox, oy) < r2) or not _tower_filter_ok(task.tower_filter, t.type_name):
+            continue
+        take(t)
         for cid in t.children:
             c = side.towers.get(cid)
-            if c is None:
+            if c is None or c.kind != "aircraft":
                 continue
-            if c.kind == "aircraft" and not ctx.unknowns.boosts_affect_aircraft:
+            if not ctx.unknowns.boosts_affect_aircraft:
                 continue
-            take(c)
+            take(c, filtered=False)
     return out
 
 
