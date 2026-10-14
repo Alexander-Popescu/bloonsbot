@@ -7,7 +7,8 @@
   variants whose threat tags (camo, regrow, MOAB-class, immunities in the bloon tree) are a superset.
 * :func:`plan_dispatch`: exact purchase ticks for a list of sends, from the sender's cash, income, income timer
   (float32 payout ticks), the receiver's 5-slot queue (current waves, sends in flight, network latency, the
-  float32 ``CBloonWave`` recurrence of every queued wave) and the eco each purchase applies at once.
+  float32 ``CBloonWave`` recurrence of every queued wave, Bloon Boost interval multipliers included:
+  ``engine.spawning.wave_remaining_ticks``) and the eco each purchase applies at once.
 * :func:`affordable_rushes`: per dominant variant, the largest homogeneous rush purchasable within a horizon,
   timed either "greedy" (each send as soon as cash and queue allow) or "burst" (bank, then send everything
   back to back; the start is the earliest tick from which no purchase waits for cash).
@@ -150,15 +151,10 @@ def threat_tags(gd: "GameData", bloon: str, camo: bool, regrow: bool) -> frozens
     return base | frozenset(extra)
 
 
-def _quote_view(ms: "MatchState", player: int, rnd: int) -> Any:
-    """A read-only stand-in for ``MatchState`` that ``match.sends.quote`` accepts, with the round overridden."""
-    side = ms.sides[player]
-    return SimpleNamespace(config=ms.config, players=ms.players,
-                           sides={player: SimpleNamespace(round=SimpleNamespace(round=int(rnd)), towers=side.towers)})
-
-
-def _variants(view: Any, gd: "GameData", player: int, *, include_locked: bool,
+def _variants(view: Any, gd: "GameData", player: int, rnd: int | None, *, include_locked: bool,
               modifiers: Iterable[tuple[bool, bool]]) -> tuple[SendVariant, ...]:
+    """Quote every variant on ``view`` (a ``MatchState``, or a stand-in with the fields ``quote`` reads) at round
+    ``rnd`` (None = the view's own round counter)."""
     from bloonsim.match import sends as msends
 
     reducers = view.players[player].send_unlock_reducers
@@ -170,7 +166,7 @@ def _variants(view: Any, gd: "GameData", player: int, *, include_locked: bool,
         for camo, regrow in mods:
             if moab and (camo or regrow):
                 continue
-            q = msends.quote(view, gd, player, d.name, camo, regrow)
+            q = msends.quote(view, gd, player, d.name, camo, regrow, round=rnd)
             ok = q.unlocked and q.modifiers_allowed
             if not ok and not include_locked:
                 continue
@@ -193,8 +189,7 @@ def catalogue(state: "MatchState", player: int, gd: "GameData | None" = None, *,
     """Send variants for ``player`` (the sender) at its current round counter, or at ``round``."""
     ms = as_state(state)
     gd = get_gd(gd)
-    rnd = ms.sides[player].round.round if round is None else int(round)
-    return _variants(_quote_view(ms, player, rnd), gd, player, include_locked=include_locked, modifiers=modifiers)
+    return _variants(ms, gd, player, round, include_locked=include_locked, modifiers=modifiers)
 
 
 def catalogue_for_round(gd: "GameData", round: int, *, monkey_town: bool = False, unknowns: Any = None,
@@ -208,9 +203,10 @@ def catalogue_for_round(gd: "GameData", round: int, *, monkey_town: bool = False
     if monkey_town:
         tt, path, tier = u.monkey_town_upgrade
         towers = {0: SimpleNamespace(type_name=tt, upgrade_seq=(path,) * tier)}
+    # no match state: the few fields quote() reads (the round goes through quote(round=...))
     view = SimpleNamespace(config=SimpleNamespace(unknowns=u), players={0: SimpleNamespace(send_unlock_reducers=0)},
-                           sides={0: SimpleNamespace(round=SimpleNamespace(round=int(round)), towers=towers)})
-    return _variants(view, gd, 0, include_locked=include_locked, modifiers=modifiers)
+                           sides={0: SimpleNamespace(towers=towers)})
+    return _variants(view, gd, 0, int(round), include_locked=include_locked, modifiers=modifiers)
 
 
 def find_variant(variants: Sequence[SendVariant], key: str) -> SendVariant:
@@ -314,9 +310,34 @@ def _deliver_delay_ticks(latency_s: float) -> int:
     return max(1, int(math.ceil(float(latency_s) / float(DT) - 1e-9)))
 
 
+def _in_flight_ticks(gd: "GameData", rx: Any, bloonset: str, ticks_to_delivery: int) -> int:
+    """Head ticks of a send still in flight. Without a Bloon Boost on the receiving field: the fresh-wave count
+    (:func:`wave_ticks`). With one: the wave copies the field's spawn modifiers still alive at delivery, their
+    remaining time projected ``ticks_to_delivery`` ticks ahead (one float32 BLOONS-phase decrement per tick; +-1
+    tick at the expiry edge), and ``spawning.wave_remaining_ticks`` runs the boosted recurrence."""
+    d = gd.send(bloonset)
+    if not rx.spawn_modifiers:
+        return wave_ticks(int(d.quantity), float(d.interval))
+    from bloonsim.engine.spawning import sent_wave_runtime, wave_remaining_ticks
+
+    mods = []
+    for m in rx.spawn_modifiers:
+        rem = f32(m.remaining)
+        for _ in range(max(0, ticks_to_delivery)):
+            if rem <= 0:
+                break
+            rem = f32(rem - DT)
+        if rem > 0:
+            mods.append(SimpleNamespace(id=m.id, interval_multiplier=m.interval_multiplier, remaining=rem,
+                                        affects=m.affects))
+    w = sent_wave_runtime(gd, bloonset, camo=False, regrow=False, sender=None, modifiers=mods)  # type: ignore[arg-type]
+    return wave_remaining_ticks(w)
+
+
 def sender_view(state: "MatchState", sender: int, gd: "GameData | None" = None, *, cash: float | None = None,
                 income: float | None = None) -> SenderView:
     """Snapshot of the sender's economy and of the receiver's send queue (as the sender's purchases see it)."""
+    from bloonsim.engine.spawning import wave_remaining_ticks
     from bloonsim.match import network
 
     ms = as_state(state)
@@ -327,8 +348,8 @@ def sender_view(state: "MatchState", sender: int, gd: "GameData | None" = None, 
     pops: list[int] = []
     prev = now - 1
     for i, w in enumerate(rx.spawner.send_queue):
-        # queued waves carry their runtime step/timer (Bloon Boost interval multipliers are ignored here)
-        left = runtime_ticks(float(w.interval), float(w.timer), int(w.remaining_count))
+        # queued waves carry their runtime step/timer and their Bloon Boost IntervalMult modifiers (exact)
+        left = wave_remaining_ticks(w)
         if i == 0:
             start = now + (1 if rx.spawner.head_starts_next_tick else 0)
         else:
@@ -339,9 +360,8 @@ def sender_view(state: "MatchState", sender: int, gd: "GameData | None" = None, 
     for msg in network.in_flight(ms, "sent_wave", sender):
         k = max(0, int(math.ceil((msg.deliver_at - ms.time) / float(DT) - 1e-9)))
         deliver = max(now + k, msg.posted_tick + 1)
-        d = gd.send(msg.payload["bloonset"])
         start = max(deliver + 1, prev + 1)
-        pop = start + wave_ticks(int(d.quantity), float(d.interval)) - 1
+        pop = start + _in_flight_ticks(gd, rx, msg.payload["bloonset"], deliver - now) - 1
         pops.append(pop)
         prev = pop
     r = gd.rules

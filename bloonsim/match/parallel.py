@@ -14,6 +14,15 @@ Extra keyword options (WS5):
   pickle).
 * ``setup``: ``"module:function"`` run once in each worker after loading (e.g. to install test fakes).
 
+[hooks] Options for callers with their own job types (``bloonsim.analysis``):
+* ``mp_context``: a ``multiprocessing`` context or start-method name. With the ``"fork"`` method and a ``gd``, the
+  workers inherit ``gd`` and ``state`` from the parent (copy-on-write, nothing pickled); otherwise they are
+  pickled once per worker (initializer). ``None`` = the default context, ``gd`` pickled once per worker (as before).
+* ``state``: a state shared by every job (``WorkerContext.state``); a ``WhatIfJob`` with empty ``state_bytes``
+  runs on a clone of it, so jobs need not carry the state.
+* ``runner``: ``runner(job, ctx: WorkerContext) -> result`` (a top-level callable or ``"module:function"``) run
+  for each job instead of :func:`run_what_if`. Jobs and results must pickle; results come back in job order.
+
 Job semantics: the state is restored with ``snapshot.from_bytes``; the job's actions are submitted in ``seq``
 order (actions stamped before the state's tick are rejected with ValueError); then up to ``horizon_ticks`` ticks
 run (fewer if the match ends, or after the first tick with a leak when ``stop_on_first_leak``). Lives lost and
@@ -26,7 +35,7 @@ import os
 import pickle
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 from bloonsim.match.actions import StampedAction
 
@@ -36,7 +45,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class WhatIfJob:
-    state_bytes: bytes  # snapshot.to_bytes(state)
+    state_bytes: bytes = b""  # snapshot.to_bytes(state); empty = a clone of run_what_ifs(state=...)
     actions: tuple[StampedAction, ...] = ()  # scripted actions for both players
     horizon_ticks: int = 0
     stop_on_first_leak: bool = False
@@ -55,12 +64,38 @@ class WhatIfResult:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-# process-level worker context (set by the initializer, or temporarily by the inline path)
+@dataclass(frozen=True, slots=True)
+class WorkerContext:
+    """What a job runner sees in its process: the GameData, the shared state (``run_what_ifs(state=...)``, None
+    without one; never modify it, clone it) and the ``Match`` options."""
+
+    gd: "GameData"
+    state: Any
+    match_options: dict[str, Any]
+
+
+# process-level worker context (set by the initializer, inherited through fork, or set temporarily inline)
 _WORKER: dict[str, Any] = {}
 
 
+def worker_context() -> WorkerContext:
+    if "gd" not in _WORKER:
+        raise RuntimeError("no GameData in this process: use run_what_ifs (or _init_worker) first")
+    return WorkerContext(gd=_WORKER["gd"], state=_WORKER.get("state"),
+                         match_options=_WORKER.get("match_options", {}))
+
+
+def _resolve_runner(runner: "Callable[..., Any] | str | None") -> "Callable[..., Any] | None":
+    if runner is None or callable(runner):
+        return runner
+    from bloonsim.engine.phases import resolve
+
+    return resolve(runner)
+
+
 def _init_worker(root: str | None, mode: str | None, ruleset: str | None, gd_bytes: bytes | None,
-                 fingerprint: str | None, match_options: dict[str, Any] | None, setup: str | None) -> None:
+                 fingerprint: str | None, match_options: dict[str, Any] | None, setup: str | None,
+                 state_bytes: bytes | None = None, runner: "Callable[..., Any] | str | None" = None) -> None:
     if gd_bytes is not None:
         gd = pickle.loads(gd_bytes)
     else:
@@ -72,22 +107,44 @@ def _init_worker(root: str | None, mode: str | None, ruleset: str | None, gd_byt
         raise RuntimeError("worker GameData fingerprint differs from the caller's")
     _WORKER["gd"] = gd
     _WORKER["match_options"] = dict(match_options or {})
+    _WORKER["state"] = pickle.loads(state_bytes) if state_bytes is not None else None
+    _WORKER["runner"] = _resolve_runner(runner)
     if setup:
         from bloonsim.engine.phases import resolve
 
         resolve(setup)()
 
 
+def _init_inherited(setup: str | None) -> None:
+    """Fork start method: ``_WORKER`` was set in the parent before the workers forked; only ``setup`` runs."""
+    if setup:
+        from bloonsim.engine.phases import resolve
+
+        resolve(setup)()
+
+
+def _run_job(job: Any) -> Any:
+    runner = _WORKER.get("runner")
+    if runner is None:
+        return run_what_if(job)
+    return runner(job, worker_context())
+
+
 def run_what_if(job: WhatIfJob) -> WhatIfResult:
     """Run one job in this process (uses the process-cached GameData)."""
     from bloonsim.match.events import EventKind
     from bloonsim.match.match import Match
-    from bloonsim.match.snapshot import from_bytes, state_digest
+    from bloonsim.match.snapshot import clone_state, from_bytes, state_digest
 
     if "gd" not in _WORKER:
         raise RuntimeError("no GameData in this process: use run_what_ifs (or _init_worker) first")
     gd: GameData = _WORKER["gd"]
-    state = from_bytes(job.state_bytes)
+    if job.state_bytes:
+        state = from_bytes(job.state_bytes)
+    elif _WORKER.get("state") is not None:
+        state = clone_state(_WORKER["state"])
+    else:
+        raise ValueError("WhatIfJob without state_bytes needs run_what_ifs(state=...)")
     match = Match.from_state(state, gd, **_WORKER.get("match_options", {}))
     start_tick = state.tick
     n_events = len(state.events.events)
@@ -119,14 +176,16 @@ def run_what_if(job: WhatIfJob) -> WhatIfResult:
                                "result_reason": res.reason if res is not None else None})
 
 
-def run_what_ifs(jobs: Sequence[WhatIfJob], workers: int | None = None, *, root: str | None = None,
+def run_what_ifs(jobs: Sequence[Any], workers: int | None = None, *, root: str | None = None,
                  mode: str | None = None, ruleset: str | None = None, gd: "GameData | None" = None,
                  fingerprint: str | None = None, match_options: dict[str, Any] | None = None,
-                 setup: str | None = None) -> list[WhatIfResult]:
+                 setup: str | None = None, mp_context: Any = None, state: Any = None,
+                 runner: "Callable[..., Any] | str | None" = None) -> list[Any]:
     jobs = list(jobs)
     if not jobs:
         return []
     fp = fingerprint if fingerprint is not None else (gd.fingerprint if gd is not None else None)
+    rn = _resolve_runner(runner)
     if workers == 0:
         saved = dict(_WORKER)
         try:
@@ -135,12 +194,35 @@ def run_what_ifs(jobs: Sequence[WhatIfJob], workers: int | None = None, *, root:
                 _WORKER["match_options"] = dict(match_options or {})
             else:
                 _init_worker(root, mode, ruleset, None, fp, match_options, None)
-            return [run_what_if(j) for j in jobs]
+            _WORKER["state"] = state
+            _WORKER["runner"] = rn
+            return [_run_job(j) for j in jobs]
         finally:
             _WORKER.clear()
             _WORKER.update(saved)
-    n = workers if workers is not None else (os.cpu_count() or 1)
+    n = max(1, min(workers if workers is not None else (os.cpu_count() or 1), len(jobs)))
+    ctx = mp_context
+    if isinstance(ctx, str):
+        import multiprocessing as mp
+
+        ctx = mp.get_context(ctx)
+    if ctx is not None and gd is not None and ctx.get_start_method() == "fork":
+        # [hooks] the workers inherit everything (copy-on-write): nothing is pickled but the jobs and results
+        if fp and gd.fingerprint != fp:
+            raise RuntimeError("GameData fingerprint differs from the caller's")
+        saved = dict(_WORKER)
+        _WORKER.clear()
+        _WORKER.update(gd=gd, match_options=dict(match_options or {}), state=state, runner=rn)
+        try:
+            with ProcessPoolExecutor(max_workers=n, mp_context=ctx, initializer=_init_inherited,
+                                     initargs=(setup,)) as ex:
+                return list(ex.map(_run_job, jobs))
+        finally:
+            _WORKER.clear()
+            _WORKER.update(saved)
     gd_bytes = pickle.dumps(gd, pickle.HIGHEST_PROTOCOL) if gd is not None else None
-    with ProcessPoolExecutor(max_workers=max(1, n), initializer=_init_worker,
-                             initargs=(root, mode, ruleset, gd_bytes, fp, match_options, setup)) as ex:
-        return list(ex.map(run_what_if, jobs))
+    state_bytes = pickle.dumps(state, pickle.HIGHEST_PROTOCOL) if state is not None else None
+    with ProcessPoolExecutor(max_workers=n, mp_context=ctx, initializer=_init_worker,
+                             initargs=(root, mode, ruleset, gd_bytes, fp, match_options, setup, state_bytes,
+                                       runner)) as ex:
+        return list(ex.map(_run_job, jobs))

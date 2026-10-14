@@ -33,9 +33,10 @@ WS2 notes:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
-from bloonsim.constants import MIN_WAVE_DURATION_S, SEND_QUEUE_SIZE
+from bloonsim.constants import DT, MIN_WAVE_DURATION_S, SEND_QUEUE_SIZE
 from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
@@ -222,6 +223,50 @@ def tick_wave(side: "SideState", gd: "GameData", ctx: "StepContext", w: WaveRunt
                                                               regrow)
         return add_bloon(side, gd, ctx, bloon, sent=w.sent, camo=camo, regrow=regrow)
     return None
+
+
+def wave_remaining_ticks(w: WaveRuntime, dt: float = DT) -> int:
+    """[hooks] Ticks of :func:`tick_wave` this wave still needs to spawn its ``remaining_count`` bloons, counted
+    from its next tick as head: the exact float32 recurrence, Bloon Boost ``IntervalMult`` wave modifiers
+    included (their own remaining time and expiry; a modifier only counts down while its wave ticks). Pure: the
+    wave is not modified. A wave that has just become head (``head_starts_next_tick``) starts one tick later; the
+    caller adds that."""
+    left = w.remaining_count
+    if left <= 0:
+        return 0
+    # interval/timer/remaining are stored float32 already (sent_wave_runtime, tick_wave)
+    mods = tuple((f32(m.interval_multiplier), m.remaining) for m in w.modifiers) if w.modifiers else ()
+    return _remaining_ticks(w.interval, w.timer, left, mods, dt if dt is DT else f32(dt))
+
+
+@lru_cache(maxsize=8192)
+def _remaining_ticks(interval: float, timer: float, left: int, mods: tuple[tuple[float, float], ...],
+                     dt: float) -> int:
+    t = timer
+    rem = [r for _, r in mods]
+    mults = [m for m, _ in mods]
+    live = list(range(len(mods)))
+    ticks = 0
+    while left > 0:
+        ticks += 1
+        t = f32(t + dt)
+        mult = 1.0
+        if live:
+            keep = []
+            for i in live:
+                if rem[i] < 0:
+                    continue
+                mult = f32(mult * mults[i])
+                rem[i] = f32(rem[i] - dt)
+                keep.append(i)
+            live = keep
+        thr = f32(interval * mult)
+        if t >= thr:
+            t = f32(t - thr)
+            left -= 1
+        if ticks > 50_000_000:  # pragma: no cover - defensive (interval far beyond any data)
+            raise ValueError("wave_remaining_ticks: wave never finishes")
+    return ticks
 
 
 #: ``apply_rank_increase`` table @0x100b12210 (10 entries)
