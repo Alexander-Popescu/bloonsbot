@@ -42,8 +42,9 @@ def zoo_towers(gd: Any) -> list[str]:
                   if t.legal_combos and not any(s in n for s in ("Plane", "Aircraft", "Sentry")))
 
 
-def _combo(gd: Any, name: str, prefer: int) -> tuple[int, ...]:
-    """A legal purchase sequence: up to 4 tiers, preferring a crosspath ``3/1`` on path ``prefer``."""
+def _combo(gd: Any, name: str, prefer: int, tiers: int = 4) -> tuple[int, ...]:
+    """A legal purchase sequence: up to ``tiers`` tiers, preferring a crosspath on path ``prefer`` (``3/1`` for 4
+    tiers; ``4/2``, i.e. the tier-4 upgrade, for 6)."""
     tdef = gd.towers[name]
 
     def rank(c: tuple[int, int]) -> tuple[int, ...]:
@@ -51,7 +52,7 @@ def _combo(gd: Any, name: str, prefer: int) -> tuple[int, ...]:
 
     combos = sorted(tdef.legal_combos or [(0, 0)], key=rank)
     for a, b in combos:
-        if a + b <= 4 and a <= len(tdef.upgrade_prices[0]) and b <= len(tdef.upgrade_prices[1]):
+        if a + b <= tiers and a <= len(tdef.upgrade_prices[0]) and b <= len(tdef.upgrade_prices[1]):
             seq: list[int] = []
             ta = tb = 0
             while ta < a or tb < b:  # interleave, the preferred path first
@@ -65,11 +66,16 @@ def _combo(gd: Any, name: str, prefer: int) -> tuple[int, ...]:
     return ()
 
 
+#: the Boosts Only Bloon Boost power (a BloonSpeedBoost status on every bloon spawned in its window)
+BLOON_BOOST = "BloonPower_Boost"
+
+
 def zoo_state(gd: Any, core: str, towers: tuple[str, str, str], round_index: int = 25, map_name: str = "park",
               sends: tuple[str, ...] = ("CeramicGroup1", "RainbowGroup1", "MOABSpaced1", "ZebraGroup1",
-                                        "LeadGroup1")) -> Any:
-    """Both players get ``towers`` (two copies each, different upgrade paths) along their track, natural round
-    ``round_index`` plus a full send queue on both fields."""
+                                        "LeadGroup1"), tiers: int = 4, boost_ready: bool = False) -> Any:
+    """Both players get ``towers`` (two copies each, different upgrade paths, up to ``tiers`` tiers) along their
+    track, natural round ``round_index`` plus a full send queue on both fields. ``boost_ready``: the Bloon Boost
+    power is off cooldown (submit ``ActivatePower(BLOON_BOOST)`` to use it)."""
     from bloonsim.engine.paths import side_routes
     from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state
     from bloonsim.unknowns import UnknownsConfig
@@ -89,10 +95,12 @@ def zoo_state(gd: Any, core: str, towers: tuple[str, str, str], round_index: int
             off = 22.0 if k % 2 == 0 else -22.0
             x = min(max(float(r.xs[j]) - dy / norm * off, 5.0), 235.0)
             y = min(max(float(r.ys[j]) + dx / norm * off, 5.0), 315.0)
-            out.append(TowerSpec(name, x, y, _combo(gd, name, k // len(towers))))
+            out.append(TowerSpec(name, x, y, _combo(gd, name, k // len(towers), tiers)))
         specs.append(tuple(out))
+    elapsed = {BLOON_BOOST: 1000.0} if boost_ready else {}
     sc = Scenario(config=cfg, round=round_index, time_into_round=0.0,
-                  players=tuple(PlayerSpec(cash=0.0, income=250.0, lives=10**6, towers=specs[i]) for i in (0, 1)),
+                  players=tuple(PlayerSpec(cash=0.0, income=250.0, lives=10**6, towers=specs[i],
+                                           power_elapsed=dict(elapsed)) for i in (0, 1)),
                   incoming_sends=(sends, sends), trust_positions=True)
     return build_state(sc, gd)
 

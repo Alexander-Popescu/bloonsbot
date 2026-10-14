@@ -1,11 +1,12 @@
 # bloonsim performance
 
-Status: 2026-10-13, branch `fast`. Goal: at least 1000× real time (60,000 ticks/s) in mid-game, plus a fast clone/fork, for search and training. Chosen approach: C++ hot loops under Python. The Python engine stays the reference, and the C++ core must be bit-identical to it.
+Status: 2026-10-14, branch `cppsync` (C++ core synced with main 162d20a + `hooks`, ABI 4). Goal: at least 1000× real time (60,000 ticks/s) in mid-game, plus a fast clone/fork, for search and training. Chosen approach: C++ hot loops under Python. The Python engine stays the reference, and the C++ core must be bit-identical to it.
 
 **Where it stands:**
-- Mid-game simulation is **~3× faster**: 1.0–1.9k → 2.9–5.7k ticks/s without players.
-- Clone is **~10× faster**: 3–8 ms → 0.3–0.6 ms.
+- Mid-game simulation is **~2.7–3× faster**: 1.0–1.5k → 2.6–4.4k ticks/s without players (park rollouts, rounds 3–15).
+- Clone is 0.2–0.5 ms on both cores (was 3–8 ms before the log sharing).
 - That is still **~15–20× short of 60k ticks/s**. Section 6 explains why the remaining time cannot be removed loop by loop, and what it takes to get there.
+- Between the RE merges and this sync, main ran on Python only: an ABI-3 build is ignored (`core.ABI = 4`). The "py" columns below are therefore what main ran at before this sync.
 
 ## 1. Build, switch, run
 
@@ -34,6 +35,22 @@ Notes on the switch:
 
 Machine: Apple Silicon (arm64), Python 3.14, numpy 2.5. Seed 13, scripted `meta` vs `meta`, players decide every 6 ticks (as in the goldens). "Rollout" means: fork at a round start, then step 600 ticks with no players (the search use case).
 
+2026-10-14 (main 162d20a + hooks, the engine after 46b8e47 / WS9 / RE-*; the meta strategy now differs from 10-13):
+
+| Scenario | py (reference) | cpp | Speed-up |
+|---|---|---|---|
+| park, rounds 0–15, players included | 1,155 ticks/s | 2,550–2,650 ticks/s | 2.2× |
+| hydro_dam, players included (the match ends in round 13) | 1,270 ticks/s | 2,950 ticks/s | 2.3× |
+| mine (underground links), rounds 0–15, players included | 1,120 ticks/s | 2,660 ticks/s | 2.4× |
+| park rollouts, round 1 | 5,000 ticks/s | 12,300 ticks/s | 2.5× |
+| park rollouts, rounds 2–6 | 1,460–3,200 ticks/s | 4,340–8,340 ticks/s | ~2.9× |
+| park rollouts, rounds 9–15 | 960–1,520 ticks/s | 2,560–4,170 ticks/s | ~2.7× |
+| dense: park round 28, 12 towers, 202 bloons at peak, sends queued | 740 ticks/s | 2,280 ticks/s | 3.1× |
+| clone, park rounds 1–16 | 0.22–0.45 ms | 0.22–0.46 ms | — |
+| clone, dense | 0.49 ms | 0.46–0.48 ms | — |
+
+2026-10-13 (branch `fast`, the engine before the RE merges), for reference:
+
 | Scenario | py (reference) | cpp | Speed-up |
 |---|---|---|---|
 | park, rounds 0–15, players included | 990 ticks/s | 2,260–2,300 ticks/s | 2.3× |
@@ -41,27 +58,26 @@ Machine: Apple Silicon (arm64), Python 3.14, numpy 2.5. Seed 13, scripted `meta`
 | park rollouts, rounds 2–6 | 1,220–1,900 ticks/s | 3,650–5,700 ticks/s | ~3× |
 | park rollouts, rounds 9–15 | 770–1,140 ticks/s | 2,100–3,200 ticks/s | ~2.8× |
 | dense: park round 28, 12 towers, 194 bloons at peak, sends queued | 600 ticks/s | 1,980 ticks/s | 3.3× |
-| clone, round 12 of the park match | 7.2 ms | 0.5 ms | 14× |
-| clone, park rounds 1–16 | 0.5–8.4 ms (grows with the logs) | 0.27–0.6 ms | — |
-| clone, dense | 3.9 ms | 0.6 ms | 6.5× |
+| clone, round 12 of the park match | 7.2 ms (before log sharing) | 0.5 ms | 14× |
+| clone, dense | 3.9 ms (before log sharing) | 0.6 ms | 6.5× |
 
 The clone speed-up applies to both cores; it comes from Python-side sharing (section 4).
 
 ### 2.1 Hotspots of the Python reference (baseline)
 
-Per-phase wall time, park rounds 0–15 (`--phases`). Players account for the rest of the wall (~16%).
+Per-phase wall time, park rounds 0–15 (`--phases`), 2026-10-14. Players account for the rest of the wall (~16%).
 
 | Phase | µs/tick | Share of wall |
 |---|---|---|
-| TOWERS (targeting + weapon state machine) | 468 | 44% |
-| BLOONS (statuses, move, pops, grid) | 273 | 26% |
-| TASKS (projectiles, timers) | 109 | 10% |
-| ROUND_SPAWNING | 15 | 1.4% |
-| all other phases | 23 | 2% |
+| TOWERS (targeting + weapon state machine) | 354 | 41% |
+| BLOONS (statuses, move, pops, grid) | 236 | 27% |
+| TASKS (projectiles, timers) | 105 | 12% |
+| ROUND_SPAWNING | 11 | 1.3% |
+| all other phases | 19 | 2% |
 
-Dense scenario: TOWERS 1012, BLOONS 467, TASKS 198 µs/tick (59/27/12%).
+Dense scenario: TOWERS 736, BLOONS 372, TASKS 207 µs/tick (55/28/15%). (2026-10-13: park TOWERS 468, BLOONS 273, TASKS 109; dense 1012 / 467 / 198.)
 
-cProfile, park rounds 0–15 (cumulative time, 40.7 s profiled):
+cProfile, park rounds 0–15 (cumulative time, 40.7 s profiled; 2026-10-13, before the ports):
 
 | Function | Cumulative | Notes |
 |---|---|---|
@@ -78,16 +94,18 @@ cProfile, park rounds 0–15 (cumulative time, 40.7 s profiled):
 
 ### 2.2 Hotspots with the C++ core
 
-Park rounds 0–15, per-phase wall time:
+Park rounds 0–15, per-phase wall time (2026-10-14; 10-13 values in brackets):
 
 | Phase | µs/tick |
 |---|---|
-| TOWERS | 119 |
-| BLOONS | 114 |
-| TASKS | 42 |
-| everything else | 25 |
+| BLOONS | 105 (114) |
+| TOWERS | 98 (119) |
+| TASKS | 35 (42) |
+| everything else | 20 (25) |
 
-That totals ~300 µs/tick, or about 3.3k ticks/s for the simulator alone. Dense scenario: TOWERS 208, BLOONS 204, TASKS 63 µs/tick.
+That totals ~258 µs/tick, or about 3.9k ticks/s for the simulator alone. Dense scenario: BLOONS 174, TOWERS 166, TASKS 74 µs/tick (10-13: 204 / 208 / 63).
+
+cProfile of the dense scenario with the C++ core: `_move_cpp` is ~70% of BLOONS, and most of that is the Python status seam (`tick_statuses` with Bloonchipper shred / MoveOnCurve, ~10 µs per status bloon) plus the per-tick `sorted(set(statuses) | set(engine_flags))` walk. `find_weapon_target` → `select_target` → `target_scan` costs ~11 µs per call, of which the C++ scan is ~1.5 µs.
 
 What is left is Python per-object work:
 - **Weapon state machine and parameter lookups** (`process_weapon`, `weapon_camo`, `tower_field`, `gd.resolved`, `modifiers.effective_value`): ~5–10 µs per weapon per tick.
@@ -103,11 +121,11 @@ All ports live in `bloonsim/cpp/ccore.cpp` (a CPython extension that uses the nu
 | Kernel | Python reference | C++ function |
 |---|---|---|
 | Leak test | `engine.bloons.process_bloons` | `bloons_leak` |
-| Speed (base × status factor, ZOMG floor, late ramp), Euler step, path interpolation, underground, regrow timers, the to-do rows | `process_bloons` (vectorized part) + `RuntimeRoute.positions_at` / `underground_mask` | `bloons_move` (+ `make_routes`) |
-| Spatial grid: cell keys, `lexsort(row, -rbe, distToEnd, key)` | `engine.targeting.build_grid` | `build_grid` |
+| Speed (base × status factor, or the per-status float32 chain from Python; ZOMG floor, late ramp), Euler step, path interpolation, underground (`(lo, hi]` for the "node_only" span, else `[lo, hi)`), regrow timers, the to-do rows | `process_bloons` (vectorized part) + `RuntimeRoute.positions_at` / `underground_mask` | `bloons_move` (+ `make_routes`) |
+| Spatial grid: cell keys, overflow when `Radius > min(cellW, cellH)`, `lexsort(row, -rbe, distToEnd, key)` | `engine.targeting.build_grid` | `build_grid` |
 | Weapon FindTarget: eligibility (alive / popped / camo / underground / engine flags), range test, TargetingFilter (types, statuses, Camo/Regen columns), First / Last / Close / AnyInRange / Strong / Any / Manual* | `rows_in_range` + `apply_filter` + `find_target` (new `targeting.select_target` wraps all three) | `target_scan` |
 | `rows_in_range` (also used by tasks / projectiles) | `targeting.rows_in_range` | `target_scan(mode=rows)` |
-| Projectile broad phase plus narrow prefilter: cell window, overflow list, masks, circle test, swept segment | `projectiles._collide` (lines before the per-bloon loop, now `_collide_loop`) | `collide_rows` |
+| Projectile broad phase plus narrow prefilter: cell window, overflow list, masks (underground always rejected), circle test, then `CircleToLine` along the sweep | `projectiles._collide` (lines before the per-bloon loop, now `_collide_loop`) + `projectiles.circle_to_line` | `collide_rows` |
 | Single-distance path lookups (spawns, children, curves) | `RuntimeRoute.position_at` (+ new `point_at`) | `route_point` |
 | float32 rounding | `bloonsim.f32.f32` (struct) | `f32` |
 | Bloon row by id | `targeting.row_of` | `row_of` |
@@ -117,9 +135,14 @@ Some things still run in Python inside these phases:
 - the resolution loop (leak / pop / regrow);
 - the per-bloon collision loop (`on_collision`, hit memory);
 - Arc and unknown target modes (scanned in C++, picked in Python);
-- `TargetingFilter` shapes that `compile_filter` does not model (e.g. a string instead of a list).
+- target scans whose origin differs from the range centre (aircraft weapons with their own position);
+- weapon target selection on a field with the analysis hook `SideState.target_exclude_types` set (`core.use_cpp_targeting`; the range rows still come from C++);
+- `TargetingFilter` shapes that `compile_filter` does not model (e.g. a string instead of a list);
+- everything from the WS9 / RE work that is not one of the kernels above: aircraft flight, homing (`Target` movement, `side.homing`), Bloon Trap / RBE pool, Cobra Bloon Adjustment, collectables, weapon control and fire modifiers, breadth-first `_pop_recursive`, regrow lineage. They call the ported kernels (`rows_in_range`, the grid) but their own logic stays Python.
 
-**Speed chain (merge note).** Main commit 46b8e47 computes the float32 speed chain for bloons with 2+ speed statuses (`StatusTick.scale_speed`). It is not on this branch yet. `bloons_move` already accepts a per-row speed override (`ov_has_s` / `ov_s`). When merging, set `ov_has_s=True, ov_s=st.scale_speed(float(speed_table[type]))` for rows with `len(st.speed_scales) > 1` in `bloons._move_cpp`. The ZOMG floor and the late ramp then apply as in main.
+**Speed chain.** For bloons with 2+ speed statuses, `bloons._move_cpp` passes `ov_has_s=True, ov_s=st.scale_speed(float(speed_table[type]))` (the float32 chain of `StatusTick.scale_speed`), which replaces `base × factor` in `bloons_move`. The ZOMG floor and the late ramp then apply as in the reference.
+
+**ABI.** `ccore.cpp` exports `ABI`; `bloonsim/core.py` ignores a build whose ABI differs (warning, Python core). ABI 4 (2026-10-14 sync with main 162d20a): `make_routes` takes the per-route `underground_left_open` flags, `build_grid` tests `min(cellW, cellH)`, `collide_rows` uses CircleToLine.
 
 ## 4. Clone and fork
 
@@ -226,7 +249,11 @@ Each stage keeps the Python fallback for what is not yet ported. That needs a tw
 - `row_of`;
 - `route_point` against numpy on every route of every map;
 - py vs cpp digests every 60 ticks for 3 scripted matches (park and hydro_dam meta vs meta, park easy vs meta_v0, 5 rounds);
-- the tower zoo: all 22 loadout towers, two upgrade paths each, round 25 plus a full send queue, digests every 30 ticks;
+- the tower zoo: all 22 loadout towers (MonkeyAce and HeliPilot with their aircraft included), two upgrade paths each (3/1 and 1/3), round 25 plus a full send queue, digests every 30 ticks;
+- the tier-4 zoo: the same towers at 4/2 and 2/4 (Bloon Trap, MOAB Assassin, Spectre, Apache Dartship, Tempest Tornado, Summon Phoenix, ...);
+- the underground zoo on `mine` and `interchange` (node_only spans): aircraft + homing (HeliPilot, MonkeyAce, MonkeySub), Bloonchipper + Engineer + Ninja, Cobra + Glue + Ice, at tier 4. It asserts that underground bloons, aircraft and homing projectiles actually occurred;
+- the speed chain: Cobra + Glue + Ice at tier 4 with Bloon Boost used by both players; it asserts that rows with 2+ speed statuses occurred;
+- the analysis hooks: a zoo with `target_exclude_types` / `damage_exclude_types` set on both fields;
 - the grid arrays;
 - 800 random target selections (every mode, filters, ranges);
 - 1000 random projectile collision prefilters;
@@ -234,8 +261,10 @@ Each stage keeps the Python fallback for what is not yet ported. That needs a tw
 - fast clone against pickle clone;
 - the three golden matches under both cores, against `golden_digests.json`.
 
-**`-m slow`:** rounds 12–15 on park and hydro_dam with four strategy pairs, and the zoo at round 32 on park and round 20 on hydro_dam, for 1200 ticks.
+**`-m slow`:** rounds 10–15 on park, hydro_dam, mine and interchange with six strategy pairs; the zoo at round 32 on park and round 20 on hydro_dam; the tier-4 zoo with Bloon Boost at round 30 on mine, 25 on interchange and 35 on park; all zoos for 1200 ticks.
 
 **Goldens.** The stored goldens were stale on main: the implementation set changed when BloonChipperSuck landed, so all three were skipped. New "complete" goldens were generated from the unmodified HEAD reference (`git archive` of the commit before any port). Both cores reproduce them.
 
-`tests/ws7/test_ws7_meta_strength.py::test_meta_beats_pool_opponent_on_park[eco_rush]` fails on main as well (49 lives), with identical results on both cores. It is a strategy-strength issue, not a core issue.
+`tests/ws7/test_ws7_meta_strength.py::test_meta_survives_standard_early_eco[eco_rush-shipwreck]` (135 lives) and `[eco_rush-hydro_dam]` (113 lives) fail with the same lives on both cores (2026-10-14). These are strategy-strength issues, not core issues.
+
+**Fresh checkout.** Without a build, or with a build whose ABI is not `core.ABI`, `core.available()` is False (a stale build also gets a `RuntimeWarning`). Matches configured with `core="cpp"` then run on Python, and `tests/fast` skips the differential tests.

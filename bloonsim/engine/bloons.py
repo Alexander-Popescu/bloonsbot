@@ -653,7 +653,8 @@ def _route_pack(routes: dict[int, "RuntimeRoute"]) -> Any:
         list(nodes), [np.ascontiguousarray(routes[k].xs, dtype=np.float32) for k in nodes],
         [np.ascontiguousarray(routes[k].ys, dtype=np.float32) for k in nodes],
         [np.ascontiguousarray(routes[k].cum, dtype=np.float32) for k in nodes],
-        [[(float(lo), float(hi)) for lo, hi in routes[k].underground] for k in nodes])
+        [[(float(lo), float(hi)) for lo, hi in routes[k].underground] for k in nodes],
+        [bool(routes[k].underground_left_open) for k in nodes])
     _PACKS[key] = (routes, pack)
     return pack
 
@@ -670,7 +671,10 @@ def _move_cpp(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTab
     ov_factor: list[float] = []
     ov_stop: list[bool] = []
     ov_rate: list[float] = []
+    ov_has_s: list[bool] = []
+    ov_s: list[float] = []
     if b.statuses or b.engine_flags:
+        stab = speed_table(gd, rnd)
         active = b.alive[:n0] & ~leak
         for bid in sorted(set(b.statuses) | set(b.engine_flags)):
             if not b.statuses.get(bid) and not b.engine_flags.get(bid):
@@ -683,12 +687,14 @@ def _move_cpp(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTab
             ov_factor.append(st.speed_factor)
             ov_stop.append(bool(st.stop))
             ov_rate.append(status_mod.regrow_rate(side, i) if b.regrow[i] else 1.0)
+            # 2+ speed statuses: the float32 chain (StatusTick.scale_speed) replaces base * factor, as above
+            chain = len(st.speed_scales) > 1
+            ov_has_s.append(chain)
+            ov_s.append(st.scale_speed(float(stab[b.type_idx[i]])) if chain else 0.0)
     if ov_rows:
-        k = len(ov_rows)
-        # ov_has_s / ov_s: a per-row speed computed here replaces base * factor (unused by this reference)
         ov = (np.array(ov_rows, dtype=np.int64), np.array(ov_factor, dtype=np.float32),
-              np.array(ov_stop, dtype=np.bool_), np.array(ov_rate, dtype=np.float32), np.zeros(k, dtype=np.bool_),
-              np.zeros(k, dtype=np.float32))
+              np.array(ov_stop, dtype=np.bool_), np.array(ov_rate, dtype=np.float32),
+              np.array(ov_has_s, dtype=np.bool_), np.array(ov_s, dtype=np.float32))
     else:
         ov = _NO_OVERRIDES
     todo, due = lib.bloons_move(
