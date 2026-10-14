@@ -94,7 +94,8 @@ def test_lose_lives_game_over_and_end_check(new_match):
     economy.lose_lives(ms, _ctx(ms), 1, 149)
     assert ms.players[1].lives == 1 and not ms.players[1].game_over
     economy.lose_lives(ms, _ctx(ms), 1, 5)
-    assert ms.players[1].game_over and ms.players[1].lives == -4
+    # [WS9] CGame::ApplyPlayerDamage 0x100216f87-0x100216fd3: lives <= 0 are set to 0
+    assert ms.players[1].game_over and ms.players[1].lives == 0
     m.step()
     assert m.result is not None and m.result.winner == 0 and m.result.reason == "lives"
     assert ms.events.events[-1].kind is EventKind.MATCH_ENDED

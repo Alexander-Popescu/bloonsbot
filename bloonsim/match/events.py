@@ -28,6 +28,7 @@ class EventKind(enum.Enum):
     SEND_STARTED = "send_started"
     BLOON_LEAKED = "bloon_leaked"
     LIVES_LOST = "lives_lost"
+    LIVES_GAINED = "lives_gained"  # [WS9] CGiveLivesEvent (collectable lives)
     POWER_ACTIVATED = "power_activated"
     POWER_EXPIRED = "power_expired"
     COLLECTED = "collected"

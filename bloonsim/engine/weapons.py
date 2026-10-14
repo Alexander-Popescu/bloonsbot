@@ -179,8 +179,32 @@ def find_weapon_target(side: "SideState", gd: "GameData", ctx: "StepContext", to
             tgt = T.select_target(side, gd, ctx, o.x, o.y, weapon_range(o, w0), camo_ok=camo, underground_ok=ug,
                                   targeting_filter=flt, mode=mode, origin=(o.x, o.y), facing=facing, arc=arc)
             if tgt is not None:
+                # [WS9] CBaseTower::ProcessWeapon 0x1002b329d: tower+0x148 = the spotter (cleared after the weapon's
+                # Process, 0x1002b3280); read by CTargetMovement::OnWeaponFired (ActivateCutOffFromSpotter).
+                tower.flags["spotter"] = o.id
                 break
     return tgt
+
+
+def draw_target_range(gd: "GameData", ctx: "StepContext", tower: "TowerState") -> float:
+    """[WS9] ``CBaseTower::GetDrawTargetRange`` @0x1002b373a (CONFIRMED): UseDefaultRangeCircle (tower+0x168) ->
+    ``Mod.TargetRange(DefaultRangeSize +0x16c)``; else the largest ``Mod.TargetRange(weapon TargetRange)`` over the
+    slots whose weapon is enabled this tick, not ManuallyFired (+0xf7) and ShowRange (+0x19a, ctor default true
+    @0x10036c74a); 0 without weapons."""
+    from bloonsim.engine.towers import spec as tower_spec, tower_field
+
+    if tower_field(gd, tower, "UseDefaultRangeCircle", False):
+        return f32(modifiers.effective_value(tower, "TargetRange",
+                                             f32(float(tower_field(gd, tower, "DefaultRangeSize", 0.0)))))
+    specs = tower_spec(gd, tower, _policy(ctx)).weapons
+    best = f32(0.0)
+    for i, w in enumerate(specs):
+        if w is None or i >= len(tower.weapons) or tower.weapons[i] is None or not tower.weapons[i].enabled:
+            continue
+        r = weapon_range(tower, w)
+        if r > best and not w.params.get("ManuallyFired", False) and w.params.get("ShowRange", True):
+            best = r
+    return best
 
 
 def _underground_ok(ctx: "StepContext", spec: "WeaponSpec") -> bool:
@@ -219,7 +243,28 @@ def begin_firing(side: "SideState", tower: "TowerState", ws: "WeaponState", spec
         return False
     ws.phase = WeaponPhase.WINDUP
     ws.timer = 0.0
+    _rotate_to_face_target(side, tower, ws)
     return True
+
+
+def _rotate_to_face_target(side: "SideState", tower: "TowerState", ws: "WeaponState") -> None:
+    """[WS9] ``CWeapon::RotateToFaceTarget`` @0x10036cee6 (called at BeginFiring and on every wind-up tick): the
+    tower angle (CBaseTower+0xbc) = direction to the live target in degrees + 90, only while tower+0x261 is set (for
+    a Bloonchipper: ``CBloonStore::CanFire`` this tick) and the mode is not ManualActive. Kept in
+    ``tower.flags["rotation_deg"]`` (0 = up, clockwise; read by MoveOnCurve). INFERRED: the weapon +0x12c test and the
+    store's cooldown threshold (@0x100b10814) are not modelled."""
+    import math
+
+    from bloonsim.engine.targeting import heading_to, row_of
+
+    if ws.target is None or not tower.flags.get("can_rotate", True) or tower.targeting == "ManualActive":
+        return
+    r = row_of(side, ws.target)
+    b = side.bloons
+    if r is None or not bool(b.alive[r]) or bool(b.popped[r]):
+        return
+    h = heading_to(tower.x, tower.y, float(b.x[r]), float(b.y[r]))
+    tower.flags["rotation_deg"] = f32(math.degrees(h) % 360.0)
 
 
 def enter_cooldown(ws: "WeaponState") -> None:
@@ -230,7 +275,16 @@ def enter_cooldown(ws: "WeaponState") -> None:
 
 def process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
                    ws: "WeaponState", spec: "WeaponSpec", *, global_range: float | None = None) -> None:
-    """FindTarget (engine.targeting), then one step of the state machine."""
+    """FindTarget (engine.targeting), then one step of the state machine; the spotter mark is cleared afterwards
+    (``CBaseTower::ProcessWeapon`` 0x1002b3280)."""
+    try:
+        _process_weapon(side, gd, ctx, tower, ws, spec, global_range=global_range)
+    finally:
+        tower.flags.pop("spotter", None)
+
+
+def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
+                    ws: "WeaponState", spec: "WeaponSpec", *, global_range: float | None = None) -> None:
     if not ws.enabled:
         return
     p = spec.params
@@ -245,7 +299,10 @@ def process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower:
     dt = ctx.dt
     use_store = bool(p.get("UseBloonStore"))
     can_store = store_can_fire(side, gd, ctx, ws, spec) if use_store else True
+    if use_store:
+        tower.flags["can_rotate"] = can_store  # CBloonStore::Process: tower+0x261 = CanFire (every tick)
     if ws.phase == WeaponPhase.WINDUP:
+        _rotate_to_face_target(side, tower, ws)
         ws.timer = f32(ws.timer + dt)
         if ws.timer >= effective_fire_delay(tower, spec) and can_store:
             if use_store and ws.target is not None:
@@ -311,6 +368,21 @@ def _update_aim(side: "SideState", tower: "TowerState", ws: "WeaponState") -> No
     ws.aim_angle = heading_to(tower.x, tower.y, float(side.bloons.x[r]), float(side.bloons.y[r]))
 
 
+def with_fire_modifiers(snapshot: tuple[Any, ...], ws: "WeaponState") -> tuple[Any, ...]:
+    """[WS9] ``CWeapon::Fire`` 0x10036dc93-0x10036dcf8 (CONFIRMED): after copying the tower's stack, every entry
+    ``(period, modifier)`` of the weapon's per-fire map (+0x148, ``CWeapon::AddFireCountModifier`` @0x10036db48) with
+    ``shots(+0x140) % period == 0`` is added at level 0 (``CModifierStack::AddModifier(mod, 0)``), i.e. after the
+    level-0 entries already copied. Kept as ``ws.private["fire_modifiers"] = [(period, {stat: (a, b)})]``."""
+    out = list(snapshot)
+    for period, values in ws.private["fire_modifiers"]:
+        if period and ws.shots_this_round % int(period) == 0:
+            mi = modifiers.ModifierInstance(insertion_id=1 << 62, level=0, source=f"fire:slot{ws.slot}",
+                                            values=dict(values))
+            idx = sum(1 for m in out if m.level <= 0)
+            out.insert(idx, mi)
+    return tuple(out)
+
+
 def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState", ws: "WeaponState",
          spec: "WeaponSpec") -> None:
     """Run the weapon's task tree once (creating live tasks with a modifier snapshot)."""
@@ -336,13 +408,15 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
     from bloonsim.engine.tasks import take_snapshot
 
     snapshot = take_snapshot(tower)
+    if ws.private.get("fire_modifiers"):
+        snapshot = with_fire_modifiers(snapshot, ws)
     tctx = TaskContext(side=side, gd=gd, ctx=ctx, owner_player=tower.owner, tower=tower, weapon_slot=ws.slot,
                        origin=origin, target_bloon=ws.target if row is not None else None,
                        target_point=target_point, hit_row=row, modifier_snapshot=snapshot,
                        ref=weapon_ref(tower, ws.slot), heading=ws.aim_angle,
                        can_hit_camo=weapon_camo(gd, tower, spec))
     tctx.extra["underground_ok"] = _underground_ok(ctx, spec)
-    disabled = set(spec.params.get("DisabledTasks") or ())
+    disabled = set(disabled_root_tasks(ws, spec))
     for i, task in enumerate(spec.tasks):
         if i in disabled:
             continue
@@ -360,11 +434,23 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
     advance_sequence(tower, ws.slot)
 
 
+def disabled_root_tasks(ws: "WeaponState", spec: "WeaponSpec") -> tuple[int, ...]:
+    """[WS9] The weapon's ``CEnabledSubtaskFilter`` (+0x90): its ``DisabledTasks`` root-task indices, changed at run
+    time by ChangeSubtaskEnabled (``WeaponState.private["disabled_tasks"]``, ES §6.1a)."""
+    d = ws.private.get("disabled_tasks")
+    if d is not None:
+        return tuple(int(i) for i in d)
+    return tuple(int(i) for i in (spec.params.get("DisabledTasks") or ()))
+
+
 def trigger(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState", ws: "WeaponState",
             spec: "WeaponSpec") -> None:
     """Fire now and enter cooldown (abilities: WS4's ``use_ability`` calls this; ES §1.3 ``EnterCooldown``)."""
     ws.target = find_weapon_target(side, gd, ctx, tower, spec)
-    fire(side, gd, ctx, tower, ws, spec)
+    try:
+        fire(side, gd, ctx, tower, ws, spec)
+    finally:
+        tower.flags.pop("spotter", None)
     enter_cooldown(ws)
 
 

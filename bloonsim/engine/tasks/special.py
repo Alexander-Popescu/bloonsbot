@@ -11,14 +11,17 @@ WS4: handlers whose behaviour is not documented report ``UNIMPLEMENTED`` once pe
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from bloonsim.engine import collectables as _collectables  # noqa: F401  (registers live kind "collectable")
 from bloonsim.engine import modifiers as _modifiers
 from bloonsim.engine.tasks import TaskContext, register, register_live
+from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
     from bloonsim.data.towers import TaskSpec
+    from bloonsim.engine.towers import TowerState, WeaponState
 
 
 @register("TowerModifier")
@@ -92,34 +95,423 @@ def bloon_spawned_event(task: "TaskSpec", tctx: TaskContext) -> None:
     tctx.ctx.report_unimplemented("BloonSpawnedEvent")
 
 
-@register("RestoreAmmo", "EnableWeaponSlot", "ChangeSubtaskEnabled")
-def weapon_control(task: "TaskSpec", tctx: TaskContext) -> None:
-    """``EnableWeaponSlot SlotIndex`` turns a slot on; ``RestoreAmmo SlotIndex Amount`` refills ammo
-    (research/towers/_schema_group_b.md §3-4; INFERRED: adds ``Amount`` to the slot's ammo, Rocket Storm 6).
-    ``ChangeSubtaskEnabled`` and the RoundRobin/Proxied RestoreAmmo of Glaive Lord are not documented."""
+@register("EnableWeaponSlot")
+def enable_weapon_slot(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CEnableWeaponSlotTask::FireAt`` @0x1003c71da (CONFIRMED, ES §6.1a): with a weapon whose user tower
+    exists, ``slots[SlotIndex]+0x10 = Enable`` when SlotIndex < the slot count (ReadTask 0x1000b4789: SlotIndex
+    +0x1dc required; Enable +0x1d8, ctor default true @0x1003c7100), then Terminate. The slot flag is what
+    ``CModifierStack::CalculateWeaponSlotEnabled`` turns into the weapon's per-tick enabled flag (+0x48,
+    CBaseTower::Process 0x1002b27bf-0x1002b27c7): ``WeaponState.enabled`` here."""
     tower = tctx.tower
+    if tower is None:
+        return
+    slot = int(task.params.get("SlotIndex", 0)) & 0xFFFFFFFF
+    if slot < len(tower.weapons) and tower.weapons[slot] is not None:
+        tower.weapons[slot].enabled = bool(task.params.get("Enable", True))
+
+
+def _ammo_cap(tctx: TaskContext, tower: "TowerState", slot: int) -> int:
+    """``CWeapon+0xfc`` TotalAmmo of a slot's weapon (ctor default -1 @0x10036c67e = unlimited)."""
+    from bloonsim.engine.towers import ctx_policy, spec as tower_spec
+
+    ws_specs = tower_spec(tctx.gd, tower, ctx_policy(tctx.ctx)).weapons
+    w = ws_specs[slot] if slot < len(ws_specs) else None
+    total = None if w is None else w.params.get("TotalAmmo")
+    return -1 if total is None else int(total)
+
+
+def _restock(tctx: TaskContext, tower: "TowerState", ws: "WeaponState", amount: int) -> None:
+    """``ammo(+0x10c) += amount`` on a weapon; an unlimited weapon (``ammo is None``, TotalAmmo -1) keeps None."""
+    if ws.ammo is not None:
+        ws.ammo = int(ws.ammo) + int(amount)
+
+
+@register("RestoreAmmo")
+def restore_ammo(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CRestoreAmmoTask::FireAt`` @0x100483ac4 + ``RestockWeapons`` @0x100483b5c (CONFIRMED, ES §6.1a).
+
+    Keys (ReadTask 0x1000b28eb-0x1000b29d6): Proxied +0x1d8, Amount +0x1dc (int), RoundRobin +0x1e0, SlotIndex
+    +0x1e4 (has-SlotIndex +0x1e1). FireAt: no user tower or Amount == 0 -> nothing; Proxied and the user tower an
+    aircraft -> restock its parent tower (+0x428). RestockWeapons(tower), on the slots' weapons (ammo +0x10c, max
+    TotalAmmo +0xfc):
+
+    * SlotIndex: if SlotIndex < slots and ammo < max: ``ammo += Amount`` (no cap) (0x100483b7c-0x100483bd5);
+    * else start = the first slot whose weapon is enabled this tick (+0x48), 0 if none (0x100483bda-0x100483c33);
+      RoundRobin: while Amount > 0 and some slot is not full: ammo < max -> ammo += 1, Amount -= 1, else mark the
+      slot full; next slot (mod n) (0x100483c65-0x100483d45); otherwise ``slots[start].ammo += Amount`` uncapped
+      (0x100483d47-0x100483d60)."""
     p = task.params
-    if task.type == "ChangeSubtaskEnabled" or tower is None or "SlotIndex" not in p or p.get("RoundRobin"):
-        tctx.ctx.report_unimplemented(task.type)
+    tower = tctx.tower
+    amount = int(p.get("Amount", 0))
+    if tower is None or amount == 0:
         return
-    slot = int(p["SlotIndex"])
-    ws = tower.weapons[slot] if 0 <= slot < len(tower.weapons) else None
-    if ws is None:
+    if p.get("Proxied") and tower.kind == "aircraft" and tower.parent_id is not None:
+        parent = tctx.side.towers.get(tower.parent_id)
+        if parent is not None:
+            tower = parent
+    weps = tower.weapons
+    n = len(weps)
+    if "SlotIndex" in p:
+        slot = int(p["SlotIndex"]) & 0xFFFFFFFF
+        if slot < n and weps[slot] is not None:
+            ws = weps[slot]
+            cap = _ammo_cap(tctx, tower, slot)
+            if int(ws.ammo or 0) < cap:
+                _restock(tctx, tower, ws, amount)
         return
-    if task.type == "EnableWeaponSlot":
-        ws.enabled = True
+    start = 0
+    for i, ws in enumerate(weps):
+        if ws is not None and ws.enabled:
+            start = i
+            break
+    if not p.get("RoundRobin"):
+        if start < n and weps[start] is not None:
+            _restock(tctx, tower, weps[start], amount)
+        return
+    if n == 0:
+        return
+    full = [False] * n
+    i = start
+    while amount > 0:
+        ws = weps[i]
+        if ws is not None and int(ws.ammo or 0) < _ammo_cap(tctx, tower, i):
+            _restock(tctx, tower, ws, 1)
+            amount -= 1
+        else:
+            full[i] = True
+        i = (i + 1) % n
+        if all(full):
+            break
+
+
+@register("ChangeSubtaskEnabled")
+def change_subtask_enabled(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CChangeSubtaskEnabledTask::FireAt`` @0x1003b1440 (CONFIRMED, ES §6.1a): for each index in ToEnable
+    (+0x1d8) ``CWeapon::EnableTaskAtIndex`` @0x10036da0e, then for each in ToDisable (+0x1f0)
+    ``DisableTaskAtIndex`` @0x10036da4a, on the firing weapon (+0xd8): they remove / add the term ``1 << i`` of the
+    weapon's ``CEnabledSubtaskFilter`` (+0x90), i.e. which of its root tasks fire (the weapon's own
+    ``DisabledTasks`` seeds it). Kept as ``WeaponState.private["disabled_tasks"]`` (read by ``weapons.fire``)."""
+    tower = tctx.tower
+    slot = tctx.weapon_slot
+    if tower is None or slot is None or not (0 <= slot < len(tower.weapons)) or tower.weapons[slot] is None:
+        return
+    from bloonsim.engine.towers import ctx_policy, spec as tower_spec
+    from bloonsim.engine.weapons import disabled_root_tasks
+
+    ws = tower.weapons[slot]
+    specs = tower_spec(tctx.gd, tower, ctx_policy(tctx.ctx)).weapons
+    if slot >= len(specs) or specs[slot] is None:
+        return
+    cur = set(disabled_root_tasks(ws, specs[slot]))
+    for i in task.params.get("ToEnable") or ():
+        cur.discard(int(i))
+    for i in task.params.get("ToDisable") or ():
+        cur.add(int(i))
+    ws.private["disabled_tasks"] = sorted(cur)
+
+
+@register("TrapBloon")
+def trap_bloon(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CTrapBloonTask::FireAt`` @0x10037e742 (CONFIRMED, ES §5.6g; key RemovesBloon +0x1d8, ReadTask
+    0x1000b2a0a, ctor default false). With a bloon, a user tower and RemovesBloon: ``tower->IncPopCount(file RBE)``
+    (@0x1002b1bc8: parent tower first; kept as the ``pops_by_tower`` statistic), bloon +0x2f8 = 1 (locked),
+    +0x2fd = 0 (meaning open: ``UnknownsConfig.trap_bloon_flag_2fd``), then ``ApplyDamage(f32(RBE * 2000.0f)
+    @0x100b1d838, Plasma, ignore immunity)``; Terminate. The Bloon Trap fires MultiLayerDamage Kill just before, so
+    the pop makes no children. The RBEProjectile itself is a projectile (engine.projectiles._rbe_on_collision)."""
+    from bloonsim.engine import status as status_mod
+    from bloonsim.engine.bloons import tables
+    from bloonsim.engine.damage import _stat_add, apply_damage
+
+    row = tctx.hit_row
+    tower = tctx.tower
+    if row is None or tower is None or not task.params.get("RemovesBloon", False):
+        return
+    side = tctx.side
+    b = side.bloons
+    if not bool(b.alive[row]):
+        return
+    rbe = int(tables(tctx.gd).rbe[int(b.type_idx[row])])
+    if tower.parent_id is not None and tower.parent_id in side.towers:
+        _stat_add(side, "pops_by_tower", tower.parent_id, rbe)
+    _stat_add(side, "pops_by_tower", tower.id, rbe)
+    status_mod.set_bloon_flags(side, int(b.id[row]), on=status_mod.BF_LOCKED)
+    if tctx.ctx.unknowns.trap_bloon_flag_2fd != "ignore":
+        tctx.ctx.report_unknown("trap_bloon_flag_2fd", tctx.ctx.unknowns.trap_bloon_flag_2fd)
+    # source_tower None: the pop is already counted by IncPopCount above
+    apply_damage(side, tctx.gd, tctx.ctx, row, int(f32(f32(float(rbe)) * f32(2000.0))), "Plasma",
+                 can_pop_all=True, source_tower=None)
+
+
+@register("OverclockTask")
+def overclock_task(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``COverclockTowerTask`` (CONFIRMED, ES §6.1c; ReadTask 0x1000b12c1, no keys). FireAt @0x10038caf4 opens
+    the TowerTargetScreen; a pick stores the picked tower's position (+0x1dc) and enters cooldown, a cancel spends
+    nothing (``engine.abilities.use_ability`` validates the pick). Process @0x10038cc7a then fires the children (the
+    two TowerModifiers: Cooldown/FireDelay x0.5, Village TargetRange x1.25; Range 20, level 3, 60 s) at that point.
+    The modifiers skip their user tower (0x10039a218), so overclocking the Engineer itself does nothing.
+    ``UnknownsConfig.overclock_apply_tick`` "action": applied in the action's tick (the game: the task's next
+    Process, at most one tick later)."""
+    import dataclasses
+
+    from bloonsim.engine.tasks import run_tasks
+
+    tower = tctx.tower
+    tid = tower.flags.get("ability_target") if tower is not None else None
+    t = tctx.side.towers.get(tid) if tid is not None else None
+    if t is None:
+        return
+    if tctx.ctx.unknowns.overclock_apply_tick != "action":
+        tctx.ctx.report_unknown("overclock_apply_tick", tctx.ctx.unknowns.overclock_apply_tick)
+    pt = (t.x, t.y)
+    run_tasks(task.children, dataclasses.replace(tctx, origin=pt, target_point=pt, extra=dict(tctx.extra)))
+
+
+@register("BloonAdjustment")
+def bloon_adjustment(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CApplyBloonAdjustmentTask::FireAt`` @0x100145c96 (CONFIRMED, ES §6.1d; no keys): the opponent's
+    ``CBloonManager+0x314c`` += 1 until the Cobra is removed (Terminate @0x100145d5a on CTowerRemovedEvent). Kept on
+    the tower (``flags["bloon_adjustment"]``) and summed by ``engine.spawning.adjustment_count``; removal drops it.
+    The game drives the victim's counter from its mirror of the Cobra (one latency later); the sim applies it at
+    once."""
+    t = tctx.tower
+    if t is not None:
+        t.flags["bloon_adjustment"] = int(t.flags.get("bloon_adjustment", 0)) + 1
+
+
+_BOOST_FLAGS = {"Tower": 1, "Bloon": 2, "BloonRound": 4}  # LoadCategory(9, ...) @0x1000bef0f
+
+
+@register("BoostReducer")
+def boost_reducer(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CBoostReducerTask::FireAt`` @0x1003481e8 (CONFIRMED, ES §6.1d; Boost +0x1e8 default Tower, Amount
+    +0x1ec float default 0, ReadTask 0x1000b1c71). Tower / Bloon: ``AddCooldownReducer(tower, Amount)`` on the
+    owner's PowerUseTracker of that category (@0x100246de0: one entry per tower, replaced on refire); BloonRound:
+    ``AddBloonRoundReducer(tower)`` (@0x10024f244, unique towers; each one unlocks sends a round earlier, Amount
+    unused). Both end with the tower (Terminate @0x10034829c)."""
+    t = tctx.tower
+    if t is None:
+        return
+    b = _BOOST_FLAGS.get(str(task.params.get("Boost", "Tower")), 0)
+    if b in (1, 2):
+        red = dict(t.flags.get("boost_reducer") or {})
+        red["Tower" if b == 1 else "Bloon"] = f32(float(task.params.get("Amount", 0.0)))
+        t.flags["boost_reducer"] = red
+    elif b == 4 and not t.flags.get("bloon_round_reducer"):
+        t.flags["bloon_round_reducer"] = True
+        tctx.ctx.ms.players[t.owner].send_unlock_reducers += 1
+
+
+def player_damage_amount(lives: int, amount: int, min_health: int) -> int:
+    """``CApplyPlayerDamageTask::FireAt`` 0x1006979a2-0x1006979e6 (unsigned compares): 0 when ``lives <=
+    MinHealth``; else Amount, clamped to ``lives - MinHealth`` when ``lives - Amount < MinHealth``; <= 0 -> 0."""
+    m32 = 0xFFFFFFFF
+    if (int(lives) & m32) <= (min_health & m32):
+        return 0
+    a = amount & m32
+    if ((int(lives) - a) & m32) < (min_health & m32):
+        a = int(lives) - min_health
+    a &= m32
+    a = a - (1 << 32) if a >= (1 << 31) else a
+    return a if a > 0 else 0
+
+
+@register("PlayerDamage")
+def player_damage(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CApplyPlayerDamageTask::FireAt`` @0x1006978f0 (CONFIRMED, ES §6.1d; Amount +0x1d8, MinHealth +0x1e8,
+    u32, ReadTask 0x1000b4914). Without CanSendBloons (rules+3): sub-task 0 as is. Else with the opponent's lives as
+    this client knows them (``synced_opponent_lives``, event 9): ``a = player_damage_amount``; a > 0 -> sub-task 0
+    with LivesRange = (a, a), and the victim's own game applies ``ApplyPlayerDamage(a)`` when its mirror of the
+    Cobra fires (net message ``player_damage``; ``UnknownsConfig.player_damage_victim_timing``); else sub-task 1."""
+    import dataclasses
+
+    from bloonsim.engine.tasks import run_task
+    from bloonsim.match import network
+
+    p = task.params
+    ctx = tctx.ctx
+    ms = ctx.ms
+    amt = int(p.get("Amount", 0)) & 0xFFFFFFFF
+    mh = int(p.get("MinHealth", 0)) & 0xFFFFFFFF
+    extra = dict(tctx.extra)
+    if not tctx.gd.rules.can_send_bloons:
+        idx = 0
     else:
-        ws.ammo = int(ws.ammo or 0) + int(p.get("Amount", 0))
+        seen = ms.players[tctx.owner_player].synced_opponent_lives
+        if seen is None:
+            seen = ms.players[1 - tctx.owner_player].lives  # before the first event 9 the mirror holds the start value
+        a = player_damage_amount(int(seen), amt, mh)
+        idx = 0 if a > 0 else 1
+        if a > 0:
+            extra["lives_range_override"] = (float(a), float(a))
+            if ctx.unknowns.player_damage_victim_timing == "network":
+                network.post(ms, ctx, tctx.owner_player, "player_damage", {"amount": amt, "min_health": mh})
+            else:
+                _apply_player_damage(ms, ctx, 1 - tctx.owner_player, amt, mh)
+    if idx < len(task.children):
+        run_task(task.children[idx], dataclasses.replace(tctx, path=tctx.path + (idx,), extra=extra))
 
 
-@register("RBEProjectile", "TrapBloon")
-def rbe_capture(task: "TaskSpec", tctx: TaskContext) -> None:
-    """Bloon Trap (MaxRBE) and similar RBE-absorbing items."""
-    tctx.ctx.report_unimplemented(task.type)
+def _apply_player_damage(ms, ctx, victim: int, amount: int, min_health: int) -> None:  # noqa: ANN001
+    """The victim's ``CGame::ApplyPlayerDamage`` @0x100216e76 with ``a`` recomputed from its real lives."""
+    from bloonsim.match import economy
+
+    a = player_damage_amount(int(ms.players[victim].lives), amount, min_health)
+    if a > 0:
+        economy.lose_lives(ms, ctx, victim, a)
 
 
-@register("Sacrifice", "BloonAdjustment", "BoostReducer", "PlayerDamage", "TransferGame", "OverclockTask",
-          "RedeployTower")
+def _register_player_damage_handler() -> None:
+    from bloonsim.match.network import register_handler
+
+    @register_handler("player_damage", replace=True)
+    def _on_player_damage(ms, gd, ctx, m) -> None:  # noqa: ANN001
+        _apply_player_damage(ms, ctx, 1 - m.sender, int(m.payload["amount"]), int(m.payload["min_health"]))
+
+
+_register_player_damage_handler()
+
+
+#: ``CSacrificeTask::EnableWeapons`` thresholds @0x100b21390 (u32, compared with ``ja``)
+SACRIFICE_THRESHOLDS = (0, 1500, 4000, 10000, 30000)
+#: tower-type flag (+0x118, ``1 << index`` of CTowerFactory's names) -> counter (+0x1e0 + 4c), FireAt 0x100484681:
+#: Bomb/Mortar 0 (Explosion slots 10-14), Ice 1 (Freeze 15-19), Glue 2 (20-24), Apprentice 4 (Wind 30-34), else 3
+#: (Sharp 25-29)
+SACRIFICE_CATEGORY = {"BombTower": 0, "MortarTower": 0, "IceTower": 1, "GlueGunner": 2, "MonkeyApprentice": 4}
+#: ``StartAnimation`` @0x1004848ce: ``PlayTill(length + (-0.005f))``; SuperMonkeyTempleSpawn.json StageLength 1.5
+SACRIFICE_ANIM_TILL = f32(f32(1.5) + f32(-0.005))
+
+
+@dataclass(slots=True)
+class SacrificeState:
+    """Live ``CSacrificeTask`` between FireAt and EnableWeapons (counters +0x1e0..+0x1f0, u32)."""
+
+    id: int
+    owner_tower: int
+    owner_player: int
+    totals: list[int]
+    elapsed: float = 0.0  # float32 animation time
+    kind: str = "sacrifice"
+    alive: bool = True
+    remove_on_round_end: bool = False
+
+
+@register("Sacrifice")
+def sacrifice(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CSacrificeTask::FireAt`` @0x100484556 (CONFIRMED, ES §6.1e; key SpriteFile only). Temple of the Monkey
+    God, fired by ``PlacementFiringSequence [9]`` when the upgrade is bought:
+
+    * all weapon slots of the tower are disabled (slot+0x10 = 0, 0x1004845ca);
+    * ``GetTowersInRange(fire point, Mod.TargetRange(weapon TargetRange))`` @0x10016e580 (strict ``d² < r²``, in
+      the manager's order); each tower other than the Temple whose sell flag (+0x145) is set adds its total spent
+      (+0x1b4, u32) to its category counter, is made unsellable (+0x145 = 0) and is removed (+0x184 = 1: the tower
+      manager drops it; no refund). The sub-tasks (two Effects) are cosmetic;
+    * ``StartAnimation``; the live task's Process enables the bonus weapons when it ends
+      (``UnknownsConfig.sacrifice_enable_delay``).
+
+    Sim: the removal is immediate and emits TOWER_SOLD with value 0 (``sacrificed``)."""
+    from bloonsim.engine import towers as towers_mod
+    from bloonsim.engine.tasks import add_live_task
+    from bloonsim.engine.weapons import weapon_range
+    from bloonsim.match.events import Event, EventKind
+
+    tower = tctx.tower
+    if tower is None:
+        return
+    side, ctx = tctx.side, tctx.ctx
+    for ws in tower.weapons:
+        if ws is not None:
+            ws.enabled = False
+    specs = towers_mod.spec(tctx.gd, tower, towers_mod.ctx_policy(ctx)).weapons
+    slot = tctx.weapon_slot
+    w = specs[slot] if slot is not None and slot < len(specs) else None
+    r = weapon_range(tower, w) if w is not None else f32(0.0)
+    r2 = f32(r * r)
+    cx, cy = tctx.origin
+    kinds = ctx.unknowns.sacrifice_candidate_kinds
+    if tuple(kinds) != ("tower", "subtower"):
+        ctx.report_unknown("sacrifice_candidate_kinds", kinds)
+    totals = [0, 0, 0, 0, 0]
+    for t in list(side.towers.values()):
+        if t.id == tower.id or t.kind not in kinds or t.id not in side.towers:
+            continue
+        dx, dy = f32(t.x - cx), f32(t.y - cy)
+        if not r2 > f32(f32(dx * dx) + f32(dy * dy)):
+            continue
+        c = SACRIFICE_CATEGORY.get(t.type_name, 3)
+        totals[c] = (totals[c] + int(t.total_spent)) & 0xFFFFFFFF
+        towers_mod.remove_tower(side, ctx, t.id)
+        ctx.emit(Event(kind=EventKind.TOWER_SOLD, tick=ctx.tick, player=t.owner, side=side.index,
+                       data={"tower_id": t.id, "type": t.type_name, "value": 0, "sacrificed": True}))
+    st = SacrificeState(id=ctx.new_id(), owner_tower=tower.id, owner_player=tctx.owner_player, totals=totals)
+    if ctx.unknowns.sacrifice_enable_delay == "immediate":
+        sacrifice_enable_weapons(tower, totals)
+        return
+    if ctx.unknowns.sacrifice_enable_delay != "animation":
+        ctx.report_unknown("sacrifice_enable_delay", ctx.unknowns.sacrifice_enable_delay)
+    add_live_task(side, ctx, st)
+
+
+@register_live("sacrifice")
+def live_sacrifice(side, gd, ctx, st) -> None:  # noqa: ANN001 - LiveProcessor signature
+    """``CSacrificeTask::Process`` @0x100484bca: the sprite's animation advances ``time += dt * 1.0`` and ends at
+    ``time >= till`` (CAnimationSystem::Process state 4 @0x100721e76); then EnableWeapons and Terminate."""
+    tower = side.towers.get(st.owner_tower)
+    if tower is None:
+        st.alive = False
+        return
+    st.elapsed = f32(st.elapsed + f32(ctx.dt))
+    if st.elapsed < SACRIFICE_ANIM_TILL:
+        return
+    sacrifice_enable_weapons(tower, st.totals)
+    st.alive = False
+
+
+def sacrifice_level(total: int) -> int:
+    """Highest ``k`` with ``total > SACRIFICE_THRESHOLDS[k]`` (unsigned), -1 for none (0x1004849e3-0x1004849f4)."""
+    for k in range(4, -1, -1):
+        if (total & 0xFFFFFFFF) > SACRIFICE_THRESHOLDS[k]:
+            return k
+    return -1
+
+
+def sacrifice_enable_weapons(tower: "TowerState", totals: list[int]) -> int:
+    """[WS9] ``CSacrificeTask::EnableWeapons`` @0x10048499c (CONFIRMED, ES §6.1e). Per category c with level k:
+    enable slot ``10 + 5c + k`` (only the highest level) and add ``k + 1`` to the bonus. Enable slot 7 (the Temple
+    weapon); slot 18 too when slot 19 is enabled. Slot 7's weapon gets the per-fire modifier ``Damage x1 + bonus``
+    on every shot (``AddFireCountModifier(1, ...)``, +0x80/+0x84 are the Damage pair; ``weapon+0x184 = bonus``).
+    Slot 8 (EvilTemple) is enabled only when the task's fire-time stack enables it (vtable+0xd8
+    CalculateWeaponSlotEnabled); no arena data sets a slot override, so it stays off. Finally every slot from 9 on
+    that is still disabled loses its weapon (``CWeaponSlot::RemoveWeapon``), the sacrifice slot 9 included.
+    Returns the bonus."""
+    weps = tower.weapons
+    bonus = 0
+
+    def _enable(i: int) -> None:
+        if i < len(weps) and weps[i] is not None:
+            weps[i].enabled = True
+
+    for c in range(5):
+        k = sacrifice_level(totals[c])
+        if k >= 0:
+            _enable(10 + 5 * c + k)
+            bonus += k + 1
+    _enable(7)
+    if len(weps) > 19 and weps[19] is not None and weps[19].enabled:
+        _enable(18)
+    if len(weps) > 7 and weps[7] is not None:
+        weps[7].private["fire_modifiers"] = [(1, {"Damage": (1.0, float(f32(float(bonus))))})]
+        weps[7].private["sacrifice_bonus"] = bonus
+    if len(weps) >= 10:
+        removed = set(tower.flags.get("removed_slots") or ())
+        for i in range(9, len(weps)):
+            if weps[i] is not None and not weps[i].enabled:
+                weps[i] = None
+                removed.add(i)
+        tower.flags["removed_slots"] = tuple(sorted(removed))
+    return bonus
+
+
+@register("TransferGame", "RedeployTower")
 def binary_only(task: "TaskSpec", tctx: TaskContext) -> None:
     """Behaviour coded in the binary; implement each only from research (else keep raising)."""
     tctx.ctx.report_unimplemented(task.type)

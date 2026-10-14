@@ -203,8 +203,14 @@ def _sync_weapons(ctx: "StepContext", tower: TowerState, old: "ResolvedTower | N
         ctx.report_unknown("weapon_on_swap", ctx.unknowns.weapon_on_swap)
     fresh = []
     out: list[WeaponState | None] = []
+    removed = tower.flags.get("removed_slots") or ()
     for slot, w in enumerate(new.weapons):
         cur = tower.weapons[slot] if slot < len(tower.weapons) else None
+        if w is None or slot in removed:
+            # [WS9] a slot emptied by CWeaponSlot::RemoveWeapon (Temple sacrifice, @0x100484b6d) stays empty: an
+            # upgrade's in-place Adjust has no weapon to edit (INFERRED)
+            out.append(None)
+            continue
         if w is None:
             out.append(None)
             continue
@@ -347,6 +353,9 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
 def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerState:
     """Remove a tower and its dependants (children, and live tasks with TerminateOnTowerRemoved)."""
     t = side.towers.pop(tower_id)
+    if t.flags.get("bloon_round_reducer") and getattr(ctx, "ms", None) is not None:
+        # [WS9] CBoostReducerTask::Terminate @0x10034829c -> RemoveBloonRoundReducer @0x10024f37a
+        ctx.ms.players[t.owner].send_unlock_reducers -= 1
     for cid in list(t.children):
         if cid in side.towers:
             remove_tower(side, ctx, cid)
@@ -363,7 +372,7 @@ def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerS
     if side.bloons.statuses:
         from bloonsim.engine.status import on_tower_removed
 
-        on_tower_removed(side, tower_id)  # [WS4b] CShredBloon observes CTowerRemovedEvent
+        on_tower_removed(side, tower_id, ctx=ctx, tower=t)  # [WS4b/WS9] CShredBloon / CVac observe CTowerRemovedEvent
     return t
 
 

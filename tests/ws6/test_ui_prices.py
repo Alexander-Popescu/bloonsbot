@@ -145,12 +145,20 @@ def _match(gd, tower: str, village: tuple[float, float] | None = None):
     return m
 
 
+def _r5(v: float) -> float:
+    """[merge] CGameRules::CalculateTowerBuyPrice / CalculateUpgradePrice end with int(roundf(p / 5) * 5)."""
+    from bloonsim.match.match import _roundf
+
+    return _roundf(v / 5.0) * 5.0
+
+
 def test_ui_prices_plain(gd, ui_catalog, shop):
     for tower in shop:
         m = _match(gd, tower)
         seen = _check_tower(m, gd, ui_catalog, tower, None)
         if tower != "MonkeyVillage":  # (a placed village discounts the second copy of itself)
-            assert all(c == pytest.approx(b * gd.rules.price_modifier) for b, c in seen), (tower, seen)
+            # RoadSpikes (BaseCost 1) rounds to 0 like every price: roundf(0.2) * 5
+            assert all(c == pytest.approx(_r5(b * gd.rules.price_modifier)) for b, c in seen), (tower, seen)
 
 
 def test_ui_prices_next_to_village(gd, ui_catalog, shop):
@@ -161,8 +169,12 @@ def test_ui_prices_next_to_village(gd, ui_catalog, shop):
         m = _match(gd, tower, village=v)
         assert modifiers.live_auras(m.state.sides[0]), "village aura not active"
         seen = _check_tower(m, gd, ui_catalog, tower, v)
-        # the discount really applies (else this test would not check the multiplier)
-        assert all(c < b * gd.rules.price_modifier - 1e-3 for b, c in seen if b > 0), (tower, seen)
+        # the discount really applies (else this test would not check the multiplier); every price is a multiple
+        # of 5, so a small listed price can round back up to itself (10 * 0.9 = 9 -> 10)
+        assert all(c <= b * gd.rules.price_modifier for b, c in seen), (tower, seen)
+        assert all(c % 5 == 0 for _b, c in seen), (tower, seen)
+        if any(b >= 50 for b, _c in seen):  # (RoadSpikes: list price 1 only)
+            assert any(c < b * gd.rules.price_modifier for b, c in seen if b >= 50), (tower, seen)
 
 
 def test_buttons_follow_charged_price(gd, ui_catalog):

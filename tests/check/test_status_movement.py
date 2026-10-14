@@ -213,10 +213,11 @@ def test_stun_stops_the_bloon_for_its_duration(gd):
     m, side, bid = one_bloon(gd, "Red")
     assert apply(m, side, bid, task)
     n = timer_ticks(float(task.params["Duration"]))
-    # same rule as Ice (ES §3.1 steps 3-4): the expired Stun is removed before the stop check
-    steps = [0.0] * (n - 1) + [step_len(base_speed(gd, "Red"))] * 20
+    # [merge] unlike Ice, the Stun stops the bloon on its expiry tick too: CBloon::Process @0x100173012 flags type 0x40
+    # (0x1001730b3) before testing the expired flag +0x58 (0x1001730c4) and skips UpdateMotion on it (0x10017319d)
+    steps = [0.0] * n + [step_len(base_speed(gd, "Red"))] * 20
     assert track(m, side, bid, len(steps)) == expected_track(START, steps)
-    assert n == 61  # float32 1.0 - 60 * dt is still > 0: 60 stopped ticks
+    assert n == 61  # float32 1.0 - 60 * dt is still > 0: 61 stopped ticks (60 + the expiry tick)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -230,8 +231,11 @@ def test_strong_glue_on_moab(gd, knob):
     m, side, bid = one_bloon(gd, "MOAB", unknowns=UnknownsConfig(strong_glue_moab_speed_mult=knob))
     assert apply(m, side, bid, task)
     scale = f32(float(task.params["SpeedScale"]))
-    if knob is not None:  # None: ES leaves x1.33 / x1.2 open -> UNKNOWN reported, the data scale is kept
-        scale = f32(scale * knob["MOAB"])
+    # [merge] None = the WS9-confirmed rule: StrongGlueTop x1.33 on MOAB-class (CApplyStatusEffectTask::Apply
+    # 0x10039672c, constant @0x100b1e2a4); a dict overrides it
+    from bloonsim.engine.status import _STRONG_GLUE_MOAB_SPEED
+
+    scale = f32(scale * (knob["MOAB"] if knob is not None else _STRONG_GLUE_MOAB_SPEED["StrongGlueTop"]))
     dur = f32(f32(float(task.params["Duration"])) * 0.5)
     n = timer_ticks(dur)
     base = base_speed(gd, "MOAB")

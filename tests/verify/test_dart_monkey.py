@@ -2,7 +2,7 @@
 
 Data: DartMonkey.weapon (CD 0.75 + FD 0.2, dart v805 cut-off 161, no Radius -> sprite rule: dart_monkey_dart
 40 px tall -> 10.0). Triple Darts: MultiFire InitialOffset -15, AngleIncrement 30, FireCount 2 (aimed) beside the
-centre dart. Binary: CWeapon::Process timers (ES 6.1), ReadTask radius default (ES 5.9).
+centre dart. Binary: CWeapon::Process timers (ES 6.1), ReadTask radius default (ES 5.3a, 5.10).
 """
 
 from __future__ import annotations

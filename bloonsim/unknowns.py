@@ -72,7 +72,8 @@ class UnknownsConfig:
     can_target_underground: str = "weapon_flag_only"
 
     # ---- statuses / combat (ES §5) ----
-    #: PercentageChance for statuses other than MoveToPath/TempestTornado (ES UNKNOWN 4). "ignore" = no roll.
+    #: PercentageChance for statuses other than MoveToPath/TempestTornado (ES UNKNOWN 4). CONFIRMED "ignore":
+    #: +0x214 is read only in the 0x10 / 0x20 branches of CApplyStatusEffectTask::Apply @0x100395b16 (ES §5.9).
     percentage_chance_other_statuses: str = "ignore"
     #: ReturnToSender / MoveToTouch movement and aircraft motion beyond ES §6.3 (ES UNKNOWN 5): None = unimplemented.
     return_to_sender_movement: str | None = None
@@ -172,14 +173,19 @@ class UnknownsConfig:
     #: How a tower-RNG draw becomes the ``u`` of ``lerp(MoneyRange, u)`` (banana value, IncomeChange). ES §6.4 says
     #: ``u`` comes from the tower RNG; the scaling is not traced. "x_over_m" = state / (2^31 - 1); "x_over_2_31" =
     #: state * 4.656613e-10. Every 6.24 MoneyRange has min == max, so only the RNG step matters today.  [WS4]
-    tower_rng_unit: str = "x_over_m"
+    #: [WS9] SETTLED "x_over_2_31": cvtsi2ss(state) * 4.656612873077393e-10f at every tower-RNG use
+    #: (CCollectableTask::FireAt 0x1003b6331, CIncomeChangeTask::FireAt 0x10062e3a3, CLaunchAircraftTask 0x1003e5130).
+    tower_rng_unit: str = "x_over_2_31"
     #: Initial heading of a collectable's Forward movement (ES §6.4 gives speed 250, decay 0.95, KeepOnScreen, but
     #: not the direction). "from_tower" = away from the owner tower (research: "drifts outward"); "none" = 0 rad.  [WS4]
     collectable_heading: str = "from_tower"
     #: Collectable expiry test after ``elapsed += dt`` (ES §6.4: "expires after 15 s"; comparator not traced).  [WS4]
+    #: [WS9] SETTLED ">=": CCollectableTask::Process 0x1003b6823-0x1003b683b (``elapsed += dt; elapsed >= Duration``,
+    #: only when Duration > 0; ctor default Duration -1 = never, 0x1003b5859).
     collectable_expiry_compare: str = ">="
     #: Bank deposits stop at MaxMoney (research/towers/banana_farm.md: the wiki says it "stops producing at the
     #: cap"); False = deposits beyond the cap are kept until the interest step.  [WS4]
+    #: [WS9] SETTLED True: CWeapon::AddFunds @0x10036e1d8 (balance +0x174 += n; > MaxMoney +0x16c -> MaxMoney).
     bank_deposits_capped: bool = True
     #: Rounding of the bank balance after interest: "none" (float64) | "trunc" (whole dollars). Not in ES.  [WS4]
     bank_interest_rounding: str = "none"
@@ -189,8 +195,9 @@ class UnknownsConfig:
     #: CombineModifiers takes "the first aura that changes" a stat (ES §6.2). "key_present" = an aura whose Modifier
     #: lists the stat; "non_identity" = only pairs other than [1, 0].  [WS4]
     aura_changes_stat_rule: str = "key_present"
-    #: StrongGlue on MOAB-class: speed scale x1.33 or x1.2 (ES §5.7 does not say which applies when). Per bloon
-    #: type name; None -> report UNKNOWN and keep the data SpeedScale.  [WS4]
+    #: StrongGlue on MOAB-class: speed scale multiplier. CONFIRMED per status (CApplyStatusEffectTask::Apply):
+    #: StrongGlueTop x1.33 (0x10039672c, @0x100b1e2a4), StrongGlueBottom x1.2 (0x10039623f, @0x100b0dfc0), for MOAB,
+    #: BFB and ZOMG. None = that confirmed rule; a {bloon type: mult} dict overrides it (tests only).  [WS4]
     strong_glue_moab_speed_mult: dict[str, float] | None = None
     #: Bloon Boost status on children (ES §9.3, UNKNOWN 14): "full_duration" = GetCopy resets the copy to the full
     #: original duration (copy semantics CONFIRMED, inheritance path INFERRED); "remaining" = keep the parent's
@@ -198,9 +205,10 @@ class UnknownsConfig:
     bloon_boost_child_copy: str = "full_duration"
     #: Track-power placement also runs DoesTowerOverlap against the player's towers (not traced, ES §9.4).  [WS4]
     track_power_checks_overlap: bool = False
-    #: Diminishing returns on re-applied statuses (Ice: DiminishingReturnsDur/Mult/Max). ES §5.7 gives only
-    #: ``duration * base^n``; how ``n`` is counted is not traced. None -> report UNKNOWN, apply the full duration;
-    #: "ignore" -> apply the full duration silently.  [WS4]
+    #: Diminishing returns on re-applied statuses (Ice: DiminishingReturnsDur/Mult/Max). CONFIRMED
+    #: (CApplyStatusEffectTask::Apply 0x1003967b2-0x10039697e, CDiminishingReturnsStatusEffect 0x100677e0e-0x1006781b6;
+    #: ES §5.9): n = applications within Dur of the last one, refused at n >= Max, duration x Mult^n, an existing
+    #: effect with more time left wins. None / "confirmed" = that rule.  [WS4]
     diminishing_returns: str | None = None
 
     # ---- upgrade resolution (data/upgrades.py; ES §6.1 says only "incremental"; the op semantics are research) ----
@@ -229,25 +237,27 @@ class UnknownsConfig:
     upgrade_swap_replay: str = "rebuild_file_order"  # [WS1]
 
     # ---- towers / weapons / projectiles (WS3; ES §4-§6) ----
-    #: Grid scan order. ES §5.3 says cells are scanned "x-major"; read as x in the outer loop ("x_major").
-    #: "y_major" = y outer. Only affects which of several overlapping bloons a low-pierce projectile hits.  # [WS3]
-    #: [VERIFY] CONFIRMED "x_major": CBloonManager::HandleCollision(CProjectile*) 0x10010c845-0x10010c8de loops
-    #: x (column) outside, y inside (cell = grid + x*0x100 + y*0x10), then the overflow list (+0x3088).
+    #: Grid scan order. CONFIRMED "x_major" ([VERIFY] + [WS9]): ``CBloonManager::HandleCollision(CProjectile*)``
+    #: 0x10010c845-0x10010c8de loops x (column) outside, y inside (cell = grid + x*0x100 + y*0x10), then the overflow
+    #: list (+0x3088); ``GetBloonsInRange`` @0x100108af6 likewise (ES §5.3). "y_major" = y outer (experiments).  # [WS3]
     grid_scan_order: str = "x_major"  # [WS3]
-    #: Cells scanned around a projectile's *current* position for collision (ES §5.3: "the cells around the
-    #: current position"; the neighbourhood size is UNKNOWN). 1 = the 3x3 block.  # [WS3]
-    #: [VERIFY] Only used when a projectile has no radius: CONFIRMED (HandleCollision 0x10010c5c9-0x10010c77e) the
-    #: game scans columns floor((x-r)/cw)-1 .. floor((x+r)/cw)+1 (rows likewise), clamped to the 24x16 grid.
+    #: Extra cells scanned on each side of the projectile's circle. CONFIRMED 1 (HandleCollision 0x10010c5c9-
+    #: 0x10010c77e: columns clamp(floorf((x - r)/cw) + (-1.0 @0x100b0da80)) .. floor((x + r)/cw) + 1, rows likewise,
+    #: clamped to the 24x16 grid). The engine hard-codes the binary's 1 when the projectile radius is known; this
+    #: knob is only read by radius-less callers (ES §5.3).  # [WS3]
     collision_cell_reach: int = 1  # [WS3]
     #: Collision radius of a projectile without a ``Radius`` field (Dart, Apprentice bolt, boomerang...).
-    #: [VERIFY] CONFIRMED (ReadTask 0x1000b61d1-0x1000b6241, GetSpriteInfo 0x1008ea1f9, constant 5.0 @0x100b0e490):
-    #: 0.5 x the InGame sprite height (trimmed frame px x 0.5 atlas scale) of the task's GraphicName, else 5.0;
-    #: see bloonsim/data/sprite_sizes.py. None = that rule; a float overrides it for every such projectile.  # [WS3]
+    #: [VERIFY][merge] CONFIRMED (CWeaponFactory::ReadTask 0x1000b61d1-0x1000b6241; constants 0.5 @0x100b0daa8,
+    #: 5.0 @0x100b0e490): 0.5 * SSpriteInfo+0x2c of the task's GraphicName in the weapon file that created it, else
+    #: 5.0. +0x2c = |ah * atlas scale| with ah the **untrimmed** frame height: GetSpriteInfo first stores the trimmed
+    #: |h * scale| (@0x1008ea216, where the VERIFY pass stopped) but its single exit path overwrites +0x28/+0x2c with
+    #: |(aw, ah) * scale| (@0x1008eae87; aw/ah default to w/h in CreateSpriteInfoFromElement @0x10091c08b), as WS9
+    #: read it. Only bomb_tower_bomb_01 differs (ah 51 vs h 41 px). See bloonsim/data/sprite_sizes.py (ES §5.3a).
+    #: None = that rule; a float overrides it for every Radius-less projectile (tests only).  # [WS3]
     projectile_default_radius: float | None = None  # [WS3]
-    #: ``ForcePersists`` on a Projectile (Bomb, Fireball) is not explained by ES. "ignore_popping_power" = the
-    #: projectile's pierce is NumPersists exactly (PoppingPower modifiers are not applied); "none" = no effect.  # [WS3]
-    #: [VERIFY] CONFIRMED "ignore_popping_power": CProjectile::FireAt 0x10041a06c skips the PoppingPower modifier
-    #: when ForcePersists is set.
+    #: ``ForcePersists`` on a Projectile (Bomb, Fireball). CONFIRMED "ignore_popping_power" ([VERIFY] + [WS9]:
+    #: ``CProjectile::FireAt`` @0x10041a06c skips CalculatePoppingPower when +0x2f0 is set: pierce = NumPersists
+    #: verbatim, no PoppingPower modifier and no max(p, 1)); "none" = no effect.  # [WS3]
     force_persists_meaning: str = "ignore_popping_power"  # [WS3]
     #: MotionCurve arc length: Bezier arc length is integrated with this many linear samples per curve (the
     #: engine's method is UNKNOWN).  # [WS3]
@@ -261,65 +271,94 @@ class UnknownsConfig:
     #: [VERIFY] CONFIRMED "auto" = CMotionCurveMovement::OnWeaponFired @0x1003fcbdc: Scale(|fire direction|) unless
     #: ScaleCurvesByDirection is false (default true); the boomerang files set it false, the others leave it.
     motion_curve_scale: str = "auto"  # [WS3]
-    #: ChainTasks (Lightning Bolt, Energy Beacon) semantics, UNKNOWN (monkey_apprentice.md OQ). None -> fallback
-    #: "nearest_unhit": the target, then up to NumJumps jumps to the nearest not-yet-hit bloon within
-    #: CutOffDistance of the last one, at most NumPersists bloons. The visual-noise RNG draws are not modelled.  # [WS3]
+    #: ChainTasks: CONFIRMED (``CChainWeaponTask`` @0x1003a1632 / Path @0x1003a124a / Attack @0x1003a0dcc / Process
+    #: @0x1003a17e0, ES §5.6c). None or "binary" = that rule (including the 4 ProduceNoise MINSTD draws); any other
+    #: value is reported UNIMPLEMENTED.  # [WS3]
     chain_tasks_model: str | None = None  # [WS3]
-    #: DamageSpread (First Strike) semantics, UNKNOWN. None -> fallback "pool_in_scan_order": bloons within
-    #: Range+HitAddon of the hit point, scan order, each takes min(pool, health) until the pool is spent.  # [WS3]
+    #: DamageSpread: CONFIRMED (``CDamageSpreadTask::FireAt`` @0x1006eb370 / ``ApplyDamageWave`` @0x1006eb594,
+    #: ES §5.6b). None or "binary" = that rule.  # [WS3]
     damage_spread_model: str | None = None  # [WS3]
-    #: RayIntersect (Ray of Doom) geometry, UNKNOWN. None -> fallback "segment_to_edge": the segment from the
-    #: tower through the target to the field edge, tested against each bloon circle.  # [WS3]
+    #: RayIntersect: geometry CONFIRMED (TargetRange-long segment from the fire point, GetBloonsInRange, no camo
+    #: filter, underground skipped, every hit); the bloon circle radius (sprite bounds height x scale - 20 MOAB-class /
+    #: - 3) is OPEN (dynamic check: lldb at 0x10042e3b7, print the radius per bloon type). None -> reported UNKNOWN,
+    #: runs "binary_geometry" with the file Radius; "segment_to_edge" = the old WS3 fallback.  # [WS3]
     ray_intersect_model: str | None = None  # [WS3]
-    #: RandomFire point generation details (GenerateRandomPoint): ES gives "an angle and a radius" from a
-    #: Lehmer-16807 RNG seeded from the tower RNG. None -> fallback "angle_radius": seed = one tower-RNG step,
-    #: angle = u1 * 2pi, radius = u2 * Range (FireFullRange) or u2 * (Range - MinimumRange) + MinimumRange;
-    #: path/placement-only options retry up to 100 times. The WaitTimeRange delay draws u3 from the same RNG.  # [WS3]
+    #: RandomFire: CONFIRMED (``CRandomFireTask`` FireAt @0x10041bfe8 / GenerateRandomPoint @0x10041beca /
+    #: FireSubTasks @0x10041c10a / Process @0x10041c562, ES §5.6d). None or "binary" = that rule.  # [WS3]
     random_fire_model: str | None = None  # [WS3]
-    #: Target movement ``SeekAngle``: the full cone width (a bloon qualifies within SeekAngle/2 of the heading)
-    #: or the half-angle. UNKNOWN.  # [WS3]
-    #: [VERIFY] CONFIRMED False: CTargetMovement::FindTarget @0x100411f3c-0x100411f6c accepts a bloon when
-    #: |GetAngleBetweenVectors(heading, bloon - pos)| (degrees, 0..180) <= SeekAngle: a half-angle.
+    #: Target movement ``SeekAngle``. CONFIRMED False = the half-angle ([VERIFY] + [WS9]: CTargetMovement::FindTarget
+    #: @0x100411f3c-0x100411f6c accepts a bloon when |GetAngleBetweenVectors(heading, bloon - pos)| = acos(clamp(dot
+    #: of the unit vectors)) * 180/pi (0..180) <= SeekAngle; ES §5.6).  # [WS3]
     seek_angle_is_full_cone: bool = False  # [WS3]
-    #: Centre of a collision-triggered AreaOfEffect: ES says sub-tasks are ``FireAt(bloon)``; "bloon" = the hit
-    #: bloon's position (INFERRED), "projectile" = the projectile's position.  # [WS3]
-    #: [VERIFY] CONFIRMED "projectile": CProjectile::OnCollision @0x10041a9e1-0x10041aa03 fires every collision
-    #: sub-task with FireAt(projectile position, projectile direction, bloon), and CAreaOfEffectTask::FireAt
-    #: @0x10039bab0 centres on that position (the bloon argument only becomes the children's target).
+    #: Centre of a collision-triggered sub-task. CONFIRMED "projectile" ([VERIFY] + [WS9]: CProjectile::OnCollision
+    #: @0x10041a9e1-0x10041aa03 fires every collision sub-task with FireAt(bloon, projectile GetXY, direction), and
+    #: CAreaOfEffectTask::FireAt @0x10039bab0 centres on that position; the bloon only becomes the children's
+    #: target; ES §5.4). "bloon" = the hit bloon's position.  # [WS3]
     aoe_center_on_hit: str = "projectile"  # [WS3]
 
     # ---- [WS4b] Bloonchipper, aircraft, sub-towers (ES §5.8) ----
-    #: Capacity of a ``UseBloonStore`` weapon without ``BloonStoreCap`` (the base Bloonchipper weapons; the cap is
-    #: the CBloonStore constructor default, not read; research/towers/bloonchipper.md OQ 1). ``CBloonStore::CanFire``
-    #: counts Ceramic 3, other non-MOAB 1, and refuses while a MOAB-class bloon is stored (ES §5.8). The upgrades set
-    #: 12 (Faster Shred) and 36 (Triple Barrel); 6 is a guess (half of the first upgrade).  # [WS4b]
-    bloon_store_default_cap: int = 6  # [WS4b]
+    #: Capacity of a ``UseBloonStore`` weapon without ``BloonStoreCap`` (the base Bloonchipper weapons).
+    #: CONFIRMED 10: the CBloonStore constructor sets +0x1f8 = 10 (@0x100355791); only CWeaponFactory::ApplyUpgrade
+    #: (@0x1000bbc7f) reads ``BloonStoreCap``. ``CBloonStore::CanFire`` counts Ceramic 3, other non-MOAB 1, refuses
+    #: while a MOAB-class bloon is stored (ES §5.8).  # [WS4b]
+    bloon_store_default_cap: int = 10  # [WS4b]
     #: Flag +0x74 of the MultiLayerDamage effect the shred adds with ShredsMultipleLayers
-    #: (``CMultiLayerDamageEffect(false, 0, true)``; which constructor argument lands in +0x74 was not traced). True =
-    #: no children when the overflow exceeds their RBE (ES §3.4).  # [WS4b]
+    #: (``CMultiLayerDamageEffect(false, 0, true)``). CONFIRMED False: the constructor @0x1006eb8bc stores its first
+    #: argument (Kill) in +0x74 and the third (RemoveOnPop) in +0x75 (ES §5.9).  # [WS4b]
     shred_multilayer_flag74: bool = False  # [WS4b]
-    #: Tower rotation used by MoveOnCurve (the spit-out curve starts 30 units behind the chipper). The engine reads
-    #: CBaseTower+0xbc, set by ``CWeapon::RotateToFaceTarget`` only while the store can fire; the sim does not model
-    #: that field. "weapon_aim" = the first weapon slot's last aim direction (WS3 ``WeaponState.aim_angle``).  # [WS4b]
-    move_on_curve_tower_rotation: str = "weapon_aim"  # [WS4b]
-    #: A shredding bloon whose chipper was sold: CShredBloon::HandleEvent(CTowerRemovedEvent) expires it at once,
-    #: and Remove() then reads the (deleted) tower. "stay_in_place" = no spit-out curve: the bloon stays where it is
-    #: for the 0.8 s MoveOnCurve and then resumes from its path distance.  # [WS4b]
-    chipper_release_without_tower: str = "stay_in_place"  # [WS4b]
-    #: ``CReturnToSenderMovement`` target-reached radius (+0x78) and origin radius (+0x74, used when flag +0x71 is
-    #: set). The data has no key for them (only Speed/ReturnSpeed/StartOnTarget/TargetShouldFaceWeapon), so the
-    #: defaults are 0 / "dot test" (the projectile passed the point).  # [WS4b]
-    return_to_sender_target_radius: float = 0.0  # [WS4b]
+    #: Tower rotation used by MoveOnCurve (the spit-out curve starts 30 units behind the chipper): CBaseTower+0xbc.
+    #: CONFIRMED "face_target": written by ``CWeapon::RotateToFaceTarget`` @0x10036cee6 (direction to the live target
+    #: in degrees + 90) at BeginFiring and on every wind-up tick while tower+0x261 (= ``CBloonStore::CanFire``, set
+    #: each tick by CBloonStore::Process @0x100355e1d) is set and the mode is not ManualActive; kept in
+    #: ``TowerState.flags["rotation_deg"]``. "weapon_aim" = the old approximation (first slot's last aim).  # [WS4b]
+    move_on_curve_tower_rotation: str = "face_target"  # [WS4b]
+    #: A shredding bloon whose chipper was sold. CONFIRMED "curve_from_sold_tower": the shred expires
+    #: (HandleEvent(CTowerRemovedEvent) @0x1001be4e8) but keeps its reference, which keeps the tower object alive
+    #: (@0x1001f33dc, freed only when unreferenced @0x10016d408); Remove @0x1001be532 then adds the normal MoveOnCurve
+    #: from the sold tower's last position, rotation and RNG. "stay_in_place" = the old approximation.  # [WS4b]
+    chipper_release_without_tower: str = "curve_from_sold_tower"  # [WS4b]
+    #: ``CReturnToSenderMovement`` target-reached radius (+0x78). CONFIRMED 10.0: set by the constructor
+    #: (@0x100403550); the data has no key for it.  # [WS4b]
+    return_to_sender_target_radius: float = 10.0  # [WS4b]
     #: Aircraft created by ``LaunchAircraft`` (Aircraft Carrier, Phoenix, Supply Drop) and by ``AircraftList`` (Ace,
     #: Heli): their flight (curves, Heli pursuit, carrier path) is not in ES. "stay" = they sit where they were created
     #: and fire with the global range; ``return_to_sender_movement`` stays reported for them.  # [WS4b]
     aircraft_motion: str = "stay"  # [WS4b]
-    #: Does a ReturnToSender projectile (the chipper grab, no ``RemoveOnRoundEnd`` key) survive the round end? WS3
-    #: removes projectiles at round end by default (INFERRED). A round can end while a *sent* bloon is being carried
-    #: (sends do not count for completion), and a removed grab would leave that bloon locked (+0x2f8) forever and
-    #: the chipper's store full (CBloonStore only drops a bloon on pop/escape/left-store), i.e. a dead chipper.
-    #: CProjectile::HandleEvent(CRoundEndedEvent) was not traced. True = the grab finishes (most likely).  # [WS4b]
+    #: Does a ReturnToSender projectile (the chipper grab, no ``RemoveOnRoundEnd`` key) survive the round end?
+    #: [merge] SETTLED, UNUSED: every CProjectile constructor stores the word 1 at +0x298, so RemoveOnRoundEnd
+    #: (+0x299) = false (@0x1004191b1 / @0x100419433 / @0x1004196dd), and ReadTask only overwrites it when the key
+    #: exists (ReadIfExists @0x1000b6294). A projectile without the key never listens for CRoundEndedEvent
+    #: (FireAt @0x10041a0bd), so the grab finishes (ES §5.1a).  # [WS4b]
     return_to_sender_survives_round_end: bool = True  # [WS4b]
+
+    # ---- [WS9] binary-only task handlers (ES §5.6g, §6.1b-§6.1e) ----
+    #: ``CTrapBloonTask::FireAt`` @0x10037e742 also clears bloon +0x2fd before the kill; what reads it is not traced.
+    #: "ignore" = no effect. lldb: break at 0x10037e78a, ``watchpoint set expression -w read -- $rdi+0x2fd`` and list the
+    #: readers during the following PopBloon.
+    trap_bloon_flag_2fd: str = "ignore"
+    #: Overclock: the tap enters cooldown at once (0x1004a1d83) but ``COverclockTowerTask::Process`` fires the
+    #: modifiers in the task's next Process (0x10038cd06). "action" = applied in the action's tick. lldb: log the tick
+    #: at 0x1004a1d83 and at 0x10038cd06.
+    overclock_apply_tick: str = "action"
+    #: Cobra Attrition: the attacker's client only makes the lives box; the victim loses lives when *its mirror* of
+    #: the Cobra fires (own timer, offset by the build/upgrade latency). "network" = the loss arrives one
+    #: network_latency_s after the attacker's fire; "immediate" = at fire time. lldb: tick at 0x1006978f0 on the
+    #: attacker's client vs 0x100697b0c (ApplyPlayerDamage call) on the victim's client.
+    player_damage_victim_timing: str = "network"
+    #: Value of ``CBloonManager+0x3150`` used by ``ApplyBloonAdjustments`` (written at StartRound, round end, host
+    #: round start and round complete). "current" = ``RoundState.round_seed`` at spawn time. lldb: ``x/wx
+    #: $rdi+0x3150`` at 0x10010d2ea and compare with the round seed sent in SHostStartingARound.
+    bloon_adjustment_seed: str = "current"
+    #: Temple sacrifice: ``CSacrificeTask::Process`` @0x100484bca calls EnableWeapons when the spawn animation's
+    #: ``PlayTill(length - 0.005)`` ends (CAnimationSystem::Process state 4 @0x100721e76: ``time += dt * 1.0`` until
+    #: ``time >= till``). "animation" = length 1.5 s (SuperMonkeyTempleSpawn.json StageLength; that CAnimationSystem+0x0
+    #: holds StageLength is INFERRED), advanced by the fixed dt each TASKS pass; "immediate" = at FireAt. lldb: ticks
+    #: between 0x100484556 (FireAt) and 0x10048499c (EnableWeapons).
+    sacrifice_enable_delay: str = "animation"
+    #: Temple sacrifice candidates: ``CTowerManager::GetTowersInRange`` @0x10016e580 walks the manager's list with
+    #: an empty filter (ctor @0x10016c5f0). Whether aircraft and power towers are in that list is not settled.
+    #: Default: kinds "tower" and "subtower". lldb: at 0x10048464c dump the vector at $rbp-0x60 with a Heli in range.
+    sacrifice_candidate_kinds: tuple[str, ...] = ("tower", "subtower")
 
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:

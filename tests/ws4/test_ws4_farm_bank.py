@@ -55,7 +55,8 @@ def test_bunch_worth_60_and_pays_60_or_90(fgd, fakes):
     farm.rng_state = 16807
     c = _spawn(ms, fgd, farm, (130.0, 150.0))
     assert c.value == 60.0 and c.money_multiplier == 1.0
-    assert farm.rng_state == minstd_next(16807)  # one tower-RNG draw per bunch (ES §6.4)
+    # [WS9] two tower-RNG draws per collectable: money then lives (CCollectableTask::FireAt 0x1003b6328, 0x1003b63fd)
+    assert farm.rng_state == minstd_next(minstd_next(16807))
     assert (c.x, c.y, c.duration, c.collection_radius) == (130.0, 150.0, 15.0, 50.0)
     assert col.collect_at(ms, fgd, ctx_for(ms, fgd), 0, 130.0, 150.0) == 60.0
     assert ms.players[0].cash == 650.0 + 60.0 and not c.alive

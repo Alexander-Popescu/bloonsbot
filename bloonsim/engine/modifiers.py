@@ -107,6 +107,9 @@ def _is_flag_pair(pair: tuple[Any, Any]) -> bool:
     return isinstance(a, bool) or isinstance(b, bool)
 
 
+is_flag_pair = _is_flag_pair  # public name (match.tower_price)
+
+
 def apply_stack(mods: Iterable[ModifierInstance], stat: str, base: float) -> float:
     """Evaluate ``stat`` through ``mods`` (already in level, insertion order): ``x = x*a + b`` per modifier, float32
     after every operation; integer stats are truncated after each step (ES §5.4, §5.6, §6.2)."""
@@ -301,8 +304,9 @@ def _add_to_tower(side: "SideState", ctx: "StepContext", task: TowerModifierTask
 
 
 def _targets_in_range(side: "SideState", ctx: "StepContext", task: TowerModifierTask,
-                      exclude: Iterable[int] = ()) -> list["TowerState"]:
-    """``CTowerManager::GetTowersInRange`` (strict ``d^2 < r^2``) plus each tower's ``+0x128`` children."""
+                      exclude: Iterable[int] = (), *, inclusive: bool = False) -> list["TowerState"]:
+    """``CTowerManager::GetTowersInRange`` (strict ``d^2 < r^2``) plus each tower's ``+0x128`` children. [WS9] The
+    newly-spawned re-test ``IsInRange`` (0x1003994d0) is inclusive (``inclusive=True``)."""
     src = side.towers.get(task.source_tower) if task.source_tower is not None else None
     r = f32(task.range)
     if task.use_range_modifier and src is not None:
@@ -328,7 +332,7 @@ def _targets_in_range(side: "SideState", ctx: "StepContext", task: TowerModifier
                 take(t)
             else:
                 continue
-        elif _d2(t.x, t.y, ox, oy) < r2:
+        elif _d2(t.x, t.y, ox, oy) < r2 or (inclusive and _d2(t.x, t.y, ox, oy) == r2):
             take(t)
         else:
             continue
@@ -371,11 +375,15 @@ def fire_tower_modifier(task: "TaskSpec", tctx: "TaskContext") -> TowerModifierT
         source_name=power or (src.type_name if src is not None else "power"),
         source_tower=src.id if src is not None else None, level=level,
         values=parse_modifier_values(p.get("Modifier")), range=f32(float(p.get("Range", 0.0))), origin=origin,
-        duration=duration, is_aura=is_aura, use_range_modifier=bool(p.get("UseRangeModifier", False)),
+        # [WS9] CApplyTowerModifierTask::FireAt 0x10039a1a8-0x10039a1c3 always scales Range by the task's
+        # Mod.TargetRange (UseRangeModifier is not one of its keys: ReadJSON @0x1003984c2); only an Area rect
+        # (+0x258) bypasses it.
+        duration=duration, is_aura=is_aura, use_range_modifier=True,
         replaces_level=bool(p.get("ReplacesPriorityLevel", False)), stackable=bool(p.get("Stackable", True)),
         terminate_on_upgrade=bool(p.get("TerminateOnUserUpgrade", False)),
         terminate_on_target_change=bool(p.get("TerminateOnUserTargetChange", False)),
-        modify_new_towers=bool(p.get("ModifyNewlySpawnedTowers", False)), apply_to_user=bool(apply_to_user),
+        # [WS9] ctor @0x100397f9f: ModifyNewlySpawnedTowers (+0x249) and ModifyMovingTowers (+0x24a) default true
+        modify_new_towers=bool(p.get("ModifyNewlySpawnedTowers", True)), apply_to_user=bool(apply_to_user),
         tower_filter=dict(p.get("TargetingFilter") or {}), weapon_slot=tctx.weapon_slot, task_path=tctx.path,
         created_upgrades=len(src.upgrade_seq) if src is not None else 0,
         created_targeting=src.targeting if src is not None else "", power=power,
@@ -410,7 +418,7 @@ def process_tower_modifier_task(side: "SideState", gd: "GameData", ctx: "StepCon
     if task.modify_new_towers:
         new = [t for t in side.towers.values() if t.id not in task.seen]
         if new:
-            for t in _targets_in_range(side, ctx, task, exclude=task.seen):
+            for t in _targets_in_range(side, ctx, task, exclude=task.seen, inclusive=True):
                 _add_to_tower(side, ctx, task, t)
             task.seen.extend(t.id for t in new)
     if task.duration is None:
@@ -477,7 +485,8 @@ def recombine_if_dirty(side: "SideState", gd: "GameData", ctx: "StepContext", to
 def price_multiplier(ms: "MatchState", gd: "GameData", player: int, x: float, y: float, *,
                      tower_id: int | None = None, type_name: str | None = None) -> float:
     """Cost modifier at a position (village discount, Price Gouge). Wave-1 default: 1.0 when no tower has
-    modifiers or auras.
+    modifiers or auras. [merge] Purchases no longer use this: ``match.tower_price`` follows the binary (the buying
+    tower's own stack, ``x*a + b`` in float32, then rounding to a multiple of 5).
 
     ``tower_id``: price an upgrade of that tower (its own auras excluded, its non-aura Cost modifiers included).
     Returns the product of the ``a`` factors; every Cost pair in 6.24 data has ``b == 0``."""

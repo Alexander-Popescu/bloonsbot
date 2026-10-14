@@ -96,9 +96,10 @@ class MatchDriver:
 
         return ReplayLog.from_match(self.match)
 
-    def price(self, base: float, x: float | None = None, y: float | None = None) -> float:
-        """The human's price for a listed price at a position, exactly as the match charges it (``Hud.pricer``)."""
-        return self.match.price(self.human_index, base, x, y)
+    def price(self, base: float, x: float | None = None, y: float | None = None, **kw: Any) -> float:
+        """The human's price for a listed price at a position, exactly as the match charges it (``Hud.pricer``;
+        ``type_name=`` for a placement, ``tower_id=`` for an upgrade)."""
+        return self.match.price(self.human_index, base, x, y, **kw)
 
 
 def save_replay(driver: Any, path: Path) -> Path | None:

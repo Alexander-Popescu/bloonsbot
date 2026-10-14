@@ -112,7 +112,7 @@ class Hud:
         self.income_period = 0.0  # largest next_income_in seen (for the timer fill)
         #: ``(list price, x, y) -> price the match charges there`` (``MatchDriver.price`` -> ``Match.price`` ->
         #: ``match.tower_price``: PriceModifier, village discount, ...). None (dev preview, tests): list prices.
-        self.pricer: "Callable[[float, float | None, float | None], float] | None" = None
+        self.pricer: "Callable[..., float] | None" = None
 
     def layout(self, width: int, height: int) -> None:
         """The canvas has a fixed layout; the app scales it to the window."""
@@ -165,8 +165,10 @@ class Hud:
         return float(obs.me.cash) if obs.me.cash is not None else 0.0
 
     # ---- prices (what the match charges, not the list price) ----
-    def _charged(self, base: float, x: float | None = None, y: float | None = None) -> float:
-        return float(base) if self.pricer is None else float(self.pricer(base, x, y))
+    def _charged(self, base: float, x: float | None = None, y: float | None = None, **kw: object) -> float:
+        """``kw``: ``type_name=`` (placement) or ``tower_id=`` (upgrade): the price uses the buying tower's own
+        modifier stack ([merge] CGameRules::CalculateTowerBuyPrice / CalculateUpgradePrice)."""
+        return float(base) if self.pricer is None else float(self.pricer(base, x, y, **kw))
 
     def shop_price(self, obs: "Observation", ui: UiState, type_name: str) -> float | None:
         """Price of placing ``type_name`` at the hovered point of the own field (village discount there); with
@@ -176,8 +178,8 @@ class Hud:
             return None
         h = ui.hover
         if h is not None and h[0] == obs.my_board.map_side:
-            return self._charged(ti.cost, h[1], h[2])
-        return self._charged(ti.cost)
+            return self._charged(ti.cost, h[1], h[2], type_name=type_name)
+        return self._charged(ti.cost, type_name=type_name)
 
     def upgrade_offer(self, tv: "TowerView", path: int) -> tuple[int, str, float, str | None] | None:
         """``catalog.next_upgrade`` with the price the match charges at the tower's position."""
@@ -185,7 +187,7 @@ class Hud:
         if nxt is None:
             return None
         tier, name, base, icon = nxt
-        return tier, name, self._charged(base, tv.x, tv.y), icon
+        return tier, name, self._charged(base, tv.x, tv.y, tower_id=tv.id), icon
 
     # ------------------------------------------------------------------------------------------
     # Geometry (pure; shared by draw and handle_click)

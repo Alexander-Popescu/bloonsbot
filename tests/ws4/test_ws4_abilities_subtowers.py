@@ -144,8 +144,7 @@ def test_tower_command_unsupported(fgd):
     assert subtowers.tower_command(ms, fgd, ctx, 0, 9, "x") is RejectReason.NO_SUCH_TOWER
 
 
-@pytest.mark.parametrize("ttype", ["TrapBloon", "RBEProjectile", "Sacrifice", "BoostReducer", "OverclockTask",
-                                   "CollectCollectables", "BloonSpawnedEvent", "ChangeSubtaskEnabled",
+@pytest.mark.parametrize("ttype", ["CollectCollectables", "BloonSpawnedEvent",
                                    "ScreenWipe", "CreateAtPathPoint", "FireOverTime"])
 def test_binary_only_types_report_once_and_do_not_crash(fgd, ttype):
     ms = make_state(fgd)
@@ -159,10 +158,15 @@ def test_binary_only_types_report_once_and_do_not_crash(fgd, ttype):
                  TaskContext(side=strict.sides[0], gd=fgd, ctx=ctx_for(strict, fgd), owner_player=0))
 
 
-def test_enable_slot_and_restore_ammo(fgd):
+def test_enable_slot_and_restore_ammo(fgd, monkeypatch):
+    from bloonsim.engine.tasks import special
+
     ms = make_state(fgd)
     t = add_tower(ms.sides[0], 1, "DartlingGun", 50, 50, slots=4)
     t.weapons[3].enabled = False
+    # [WS9] RestockWeapons adds only below TotalAmmo (RocketStormRockets: 6) to an int ammo count (+0x10c)
+    t.weapons[3].ammo = 0
+    monkeypatch.setattr(special, "_ammo_cap", lambda tctx, tower, slot: 6)
     tctx = TaskContext(side=ms.sides[0], gd=fgd, ctx=ctx_for(ms, fgd), owner_player=0, tower=t)
     for task in fgd.weapon("DartlingGun", "RocketStorm.weapon").tasks:
         run_task(task, tctx)

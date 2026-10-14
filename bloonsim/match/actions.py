@@ -49,6 +49,8 @@ class SetAimPoint:
 class UseAbility:
     tower_id: int
     slot: int | None = None  # None = the tower's first ability slot
+    #: [WS9] target tower of a tower-targeted ability (Engineer Overclock: the TowerTargetScreen pick)
+    target_tower_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
