@@ -644,6 +644,42 @@ steps of the user tower's RNG (`% 12 − 6` each).
   - Dynamic check: lldb at 0x10042e3b7, print the radius per bloon type.
   - The simulator uses the file Radius and reports `ray_intersect_model` UNKNOWN.
 
+### 5.6f Target (homing) movement (CONFIRMED, WS9)
+
+`CTargetMovement` fields: +0x48 target, +0x54 SeekAngle, +0x58 TurnSpeed, +0x5c Speed, +0x60 dir, +0x68 TargetMode
+(ctor 1), +0x6c travelled (ctor 0), +0x70 CutOffDistance (ctor −1), +0x74 TerminateOnNoTarget, +0x75 SeekNewTarget,
++0x76 ActivateCutOffFromSpotter, +0x78 spotter position, +0x80 spotter range² (ctor @0x1004114d8).
+
+- **OnWeaponFired** @0x1004117c2: dir = the fire direction, normalised. With ActivateCutOffFromSpotter and a spotter
+  tower (tower+0x148, which `CBaseTower::ProcessWeapon` sets only when the target came from a spotter, 0x1002b329d,
+  and clears after the weapon's Process, 0x1002b3280): travelled = −1, spotter position and
+  `GetDrawTargetRange()²`. It subscribes to the popped / escaped / upgraded events. Target = the fired-at bloon
+  unless SeekNewTarget or `|GetAngleBetweenVectors(dir, bloon − pos)| > SeekAngle`.
+- **Events** (dispatched when they happen):
+  - popped (@0x100411656): target = event+0x10, the first child or null. `PopBloon` sends it right after
+    `ConstructChildren` (0x10010b287), before any child pops;
+  - upgraded (@0x100411686): target = the new bloon;
+  - escaped → `OnTargetLost` @0x100411792: target = null; travelled = 0 with ActivateCutOffFromSpotter; Terminate with
+    TerminateOnNoTarget.
+- **OnCollision** @0x100411776: target = null; travelled = 0 whenever ActivateCutOffFromSpotter is set.
+- **Process** @0x10041195c:
+  1. A stored target that is popped (+0x2fc) or `CheckHit` is cleared. Otherwise it is this tick's target.
+  2. Else `FindTarget()` (§5.10). **Its result is used but not stored.** None: Terminate with TerminateOnNoTarget
+     (no move), else fly straight.
+  3. Turn (float32): `lim = DegToRad(TurnSpeed·dt)` (`(d·π)/180`, @0x1007db0ff); `want = atan2f(target − pos)`;
+     `cur = atan2(dir)` (double → float) plus 2π if negative; `diff = WrapAngle(want − cur)` (loops at ±π,
+     @0x100412320); `delta = lim < diff ? lim : max(−lim, diff)`; `dir = (cosf, sinf)(WrapAngle(cur + delta)) · |dir|`.
+  4. `s = Mod.ProjectileSpeed(Speed)·dt`. travelled ≥ 0: `travelled += s`; else, with ActivateCutOffFromSpotter,
+     travelled = 0 once `range² ≥ |spotter − pos|²` (position before the move).
+  5. `pos += s·dir`; `SetDirection(dir)`.
+  6. CutOffDistance > 0 and travelled ≥ it: OnCutOffEnd, then Terminate.
+- `GetDrawTargetRange` @0x1002b373a: UseDefaultRangeCircle (tower+0x168) → `Mod.TargetRange(DefaultRangeSize)`;
+  else the largest `Mod.TargetRange` over the enabled slots whose weapon is not ManuallyFired (+0xf7) and has
+  ShowRange (+0x19a, default true).
+
+Code: `engine/projectiles._move_target`, `homing_event`, `SideState.homing`; `engine/weapons.draw_target_range`.
+Tests: `tests/ws9/test_ws9_homing.py`.
+
 ### 5.7 Status effects (CONFIRMED)
 
 - **One effect per type.** `CBloon::AddStatusEffect` @0x100172b26 handles a re-application of the same type as follows:

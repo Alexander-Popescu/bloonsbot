@@ -730,6 +730,10 @@ def _leak(ms: "MatchState", side: "SideState", gd: "GameData", ctx: "StepContext
                    data={"id": int(b.id[row]), "type": t.order[ti], "rbe": rbe, "sent": bool(b.sent[row]),
                          "natural": natural}))
     economy.lose_lives(ms, ctx, side.index, rbe)
+    if side.homing:  # [WS9] CBloonEscapedEvent -> CTargetMovement::OnTargetLost @0x100411792
+        from bloonsim.engine.projectiles import homing_event
+
+        homing_event(side, gd, ctx, "escaped", int(b.id[row]))
 
 
 def child_spacing(ctx: "StepContext", type_name: str) -> float:
@@ -765,6 +769,7 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
     rbed = pstat.get(STATUS_FLAGS["RBEDamage"])
     overflow = float(max(_F32(0.0), -b.health[row]))
     if not ctypes:
+        _no_child_event(side, gd, ctx, pid)
         if pstat:
             _status_pop_no_children(side, gd, ctx, pid)
         return []
@@ -774,6 +779,7 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
     if rbed is not None and overflow >= children_rbe:
         ctypes = ()
     if not ctypes:
+        _no_child_event(side, gd, ctx, pid)
         if pstat:
             _status_pop_no_children(side, gd, ctx, pid)
         return []
@@ -792,6 +798,7 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
         ctypes = tuple(c for c, _s in keep)
         shares = [s for _c, s in keep]
         if not ctypes:
+            _no_child_event(side, gd, ctx, pid)
             if pstat:
                 _status_pop_no_children(side, gd, ctx, pid)
             return []
@@ -834,9 +841,12 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
         if anc:
             b.moab_ancestors[cid] = list(anc)
     st["children"] = st.get("children", 0) + n
-    # [VERIFY] CBloonPoppedEvent (PopBloon @0x10010b26f) carries the first child; CTargetMovement::HandleEvent
-    # @0x100411656 retargets a homing projectile aimed at the parent onto it (engine.projectiles._move_target).
-    ctx.scratch.setdefault(("first_child", side.index), {})[pid] = child_ids[0]
+    # [WS9] CBloonPoppedEvent (PopBloon 0x10010b287, right after ConstructChildren) carries the first child;
+    # CTargetMovement::HandleEvent @0x100411656 retargets a homing projectile aimed at the parent onto it.
+    if side.homing:
+        from bloonsim.engine.projectiles import homing_event
+
+        homing_event(side, gd, ctx, "popped", pid, child_ids[0])
     if pstat or ml is not None:
         # the status seam and MultiLayer damage need the children in the table
         _flush(side, pending)
@@ -852,6 +862,14 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
     else:
         pending.extend(rows_out)
     return child_ids
+
+
+def _no_child_event(side: "SideState", gd: "GameData", ctx: "StepContext", pid: int) -> None:
+    """[WS9] CBloonPoppedEvent without children: a homing projectile aimed at the bloon gets a null target."""
+    if side.homing:
+        from bloonsim.engine.projectiles import homing_event
+
+        homing_event(side, gd, ctx, "popped", pid, None)
 
 
 def _status_pop_no_children(side: "SideState", gd: "GameData", ctx: "StepContext", pid: int) -> None:
@@ -942,3 +960,7 @@ def _regrow(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTable
     _leave_natural_list(side, row)
     st = side.stats
     st["regrows"] = st.get("regrows", 0) + 1
+    if side.homing:  # [WS9] CBloonUpgradedEvent: a homing projectile follows the new bloon (@0x100411686)
+        from bloonsim.engine.projectiles import homing_event
+
+        homing_event(side, gd, ctx, "upgraded", old, new)

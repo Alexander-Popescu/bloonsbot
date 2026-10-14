@@ -179,8 +179,32 @@ def find_weapon_target(side: "SideState", gd: "GameData", ctx: "StepContext", to
             tgt = T.select_target(side, gd, ctx, o.x, o.y, weapon_range(o, w0), camo_ok=camo, underground_ok=ug,
                                   targeting_filter=flt, mode=mode, origin=(o.x, o.y), facing=facing, arc=arc)
             if tgt is not None:
+                # [WS9] CBaseTower::ProcessWeapon 0x1002b329d: tower+0x148 = the spotter (cleared after the weapon's
+                # Process, 0x1002b3280); read by CTargetMovement::OnWeaponFired (ActivateCutOffFromSpotter).
+                tower.flags["spotter"] = o.id
                 break
     return tgt
+
+
+def draw_target_range(gd: "GameData", ctx: "StepContext", tower: "TowerState") -> float:
+    """[WS9] ``CBaseTower::GetDrawTargetRange`` @0x1002b373a (CONFIRMED): UseDefaultRangeCircle (tower+0x168) ->
+    ``Mod.TargetRange(DefaultRangeSize +0x16c)``; else the largest ``Mod.TargetRange(weapon TargetRange)`` over the
+    slots whose weapon is enabled this tick, not ManuallyFired (+0xf7) and ShowRange (+0x19a, ctor default true
+    @0x10036c74a); 0 without weapons."""
+    from bloonsim.engine.towers import spec as tower_spec, tower_field
+
+    if tower_field(gd, tower, "UseDefaultRangeCircle", False):
+        return f32(modifiers.effective_value(tower, "TargetRange",
+                                             f32(float(tower_field(gd, tower, "DefaultRangeSize", 0.0)))))
+    specs = tower_spec(gd, tower, _policy(ctx)).weapons
+    best = f32(0.0)
+    for i, w in enumerate(specs):
+        if w is None or i >= len(tower.weapons) or tower.weapons[i] is None or not tower.weapons[i].enabled:
+            continue
+        r = weapon_range(tower, w)
+        if r > best and not w.params.get("ManuallyFired", False) and w.params.get("ShowRange", True):
+            best = r
+    return best
 
 
 def _underground_ok(ctx: "StepContext", spec: "WeaponSpec") -> bool:
@@ -251,7 +275,16 @@ def enter_cooldown(ws: "WeaponState") -> None:
 
 def process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
                    ws: "WeaponState", spec: "WeaponSpec", *, global_range: float | None = None) -> None:
-    """FindTarget (engine.targeting), then one step of the state machine."""
+    """FindTarget (engine.targeting), then one step of the state machine; the spotter mark is cleared afterwards
+    (``CBaseTower::ProcessWeapon`` 0x1002b3280)."""
+    try:
+        _process_weapon(side, gd, ctx, tower, ws, spec, global_range=global_range)
+    finally:
+        tower.flags.pop("spotter", None)
+
+
+def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
+                    ws: "WeaponState", spec: "WeaponSpec", *, global_range: float | None = None) -> None:
     if not ws.enabled:
         return
     p = spec.params
@@ -397,7 +430,10 @@ def trigger(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "Tower
             spec: "WeaponSpec") -> None:
     """Fire now and enter cooldown (abilities: WS4's ``use_ability`` calls this; ES §1.3 ``EnterCooldown``)."""
     ws.target = find_weapon_target(side, gd, ctx, tower, spec)
-    fire(side, gd, ctx, tower, ws, spec)
+    try:
+        fire(side, gd, ctx, tower, ws, spec)
+    finally:
+        tower.flags.pop("spotter", None)
     enter_cooldown(ws)
 
 

@@ -285,16 +285,33 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
             m["cutoff"] = f32(snap_value(tctx.modifier_snapshot, "ProjectileCutOff",
                                          f32(float(mv["CutOffDistance"]))))
     elif mtype == "Target":
-        # [VERIFY] CTargetMovement::OnWeaponFired @0x1004117c2: the movement keeps its own target (+0x48, apart from
-        # the projectile's): the fired-at bloon, unless SeekNewTarget or it lies outside SeekAngle of the heading.
+        # [WS9] CTargetMovement::OnWeaponFired @0x1004117c2 (CONFIRMED, ES §5.6f): dir (+0x60) = the normalised fire
+        # direction; with ActivateCutOffFromSpotter (+0x76) and a spotter tower (tower+0x148, set by ProcessWeapon
+        # only when the target came from a spotter): travelled (+0x6c) = -1, spotter position (+0x78) and
+        # GetDrawTargetRange^2 (+0x80); then the movement target (+0x48) = the fired-at bloon unless SeekNewTarget
+        # (+0x75) or |angle(dir, bloon - pos)| > SeekAngle.
+        hx, hy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
+        hl = f32(math.sqrt(f32(f32(hx * hx) + f32(hy * hy))))
+        m["dir"] = (f32(hx / hl), f32(hy / hl)) if hl != 0.0 else (hx, hy)
         m["target"] = None
+        m["travelled"] = 0.0  # ctor 0 (0x10041153b)
+        m["acs"] = bool(mv.get("ActivateCutOffFromSpotter", False))
+        m["term_no_target"] = bool(mv.get("TerminateOnNoTarget", False))
+        sp_id = tower.flags.get("spotter") if tower is not None else None
+        sp = side.towers.get(sp_id) if sp_id is not None else None
+        if m["acs"] and sp is not None:
+            from bloonsim.engine.weapons import draw_target_range
+
+            m["travelled"] = -1.0
+            m["spot"] = (f32(sp.x), f32(sp.y))
+            rr = draw_target_range(gd, ctx, sp)
+            m["spot_r2"] = f32(rr * rr)
         tb = tctx.target_bloon
         if tb is not None and not mv.get("SeekNewTarget", False):
             r = row_of(side, tb)
             if r is not None and _angle_off(p, float(side.bloons.x[r]), float(side.bloons.y[r])) <= f32(
                     float(mv.get("SeekAngle", 0.0))):
-                m["target"] = int(tb)
-        m["travelled"] = 0.0  # ActivateCutOffFromSpotter (Sub) would start at -1: not modelled (open item)
+                homing_set(side, p, int(tb))
     elif mtype == "GoToTarget":
         # [WS9] CGoToTargetMovement ctor @0x1003f96dc zeroes the point; OnWeaponFired @0x1003f9aca sets it to the
         # fired-at bloon's position and arms OnCollision (bloon manager pointer) only when a bloon is given. The
@@ -804,6 +821,24 @@ def _wrap(a: float) -> float:
     return (a + math.pi) % (2 * math.pi) - math.pi
 
 
+_PI_F = f32(math.pi)  # 3.1415927410125732 @0x100b1205c
+_TWO_PI_F = f32(2.0 * math.pi)  # 6.2831854820251465 @0x100b1119c
+
+
+def _w0(a: float) -> float:
+    """``a < 0 ? a + 2pi : a`` in float32 (CTargetMovement::Process 0x100411a5e-0x100411a7b)."""
+    return f32(a + _TWO_PI_F) if a < 0.0 else a
+
+
+def _wrap_f(a: float) -> float:
+    """``CTargetMovement::WrapAngle`` @0x100412320: while -pi > a: a += 2pi; while a > pi: a -= 2pi (float32)."""
+    while -_PI_F > a:
+        a = f32(a + _TWO_PI_F)
+    while a > _PI_F:
+        a = f32(a - _TWO_PI_F)
+    return a
+
+
 def _angle_off(p: ProjectileState, x: float, y: float) -> float:
     """``GetAngleBetweenVectors(dir, bloon - pos)`` @0x1008d720a: acos(clamp(dot of the unit vectors)) in degrees,
     0..180 (float32)."""
@@ -862,52 +897,123 @@ def _seek(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileSt
 
 def _target_on_collision(p: ProjectileState) -> None:
     """``CTargetMovement::OnCollision`` @0x100411776: target (+0x48) = null; with ActivateCutOffFromSpotter (+0x76)
-    the distance travelled (+0x6c) is reset to 0."""
+    the distance travelled (+0x6c) is reset to 0 (whether or not a spotter was used)."""
     m = p.private["mv"]
     m["target"] = None
-    if m.get("spotter") is not None:
+    if m.get("acs"):
         m["travelled"] = 0.0
 
 
+def homing_set(side: "SideState", p: ProjectileState, bid: int | None) -> None:
+    """Set a Target movement's own target (+0x48) and register it as an observer of that bloon's events."""
+    m = p.private["mv"]
+    m["target"] = bid
+    if bid is not None:
+        side.homing.setdefault(int(bid), []).append(p.id)
+
+
+def _live_task(side: "SideState", tid: int) -> Any:
+    t = side.tasks.get(tid)
+    if t is not None:
+        return t
+    for q in side.pending_tasks:
+        if q.id == tid:
+            return q
+    return None
+
+
+def homing_event(side: "SideState", gd: "GameData", ctx: "StepContext", kind: str, bid: int,
+                 new_bid: int | None = None) -> None:
+    """[WS9] The bloon events a Target movement observes (CONFIRMED, ES §5.6f), dispatched when they happen:
+
+    * ``"popped"`` (``HandleEvent(CBloonPoppedEvent)`` @0x100411656): target == the popped bloon -> target = the
+      event's +0x10, the first child (null without children; ``PopBloon`` sends it right after ConstructChildren,
+      0x10010b287, before any child pops);
+    * ``"upgraded"`` (@0x100411686, regrow): target = the new bloon;
+    * ``"escaped"`` (@0x1004116b6 -> ``OnTargetLost`` @0x100411792): target = null; ActivateCutOffFromSpotter ->
+      travelled = 0; TerminateOnNoTarget -> Terminate."""
+    pids = side.homing.pop(int(bid), None)
+    if not pids:
+        return
+    for pid in pids:
+        p = _live_task(side, pid)
+        if p is None or not p.alive or getattr(p, "kind", None) != "projectile":
+            continue
+        m = p.private.get("mv") or {}
+        if m.get("type") != "Target" or m.get("target") != bid:
+            continue
+        if kind == "escaped":
+            m["target"] = None
+            if m.get("acs"):
+                m["travelled"] = 0.0
+            if m.get("term_no_target"):
+                terminate(side, gd, ctx, p, task_of(gd, ctx, p))
+        else:
+            homing_set(side, p, new_bid)
+
+
 def _move_target(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
-    """``CTargetMovement::Process`` @0x10041195c ([VERIFY] CONFIRMED):
-    * the movement target (its own, not the projectile's) is dropped when popped or ``CheckHit``; a target popped
-      into children was moved to its first child by the pop event (@0x100411656) and is re-checked the same way;
-      none -> FindTarget; still none -> Terminate if TerminateOnNoTarget, else fly straight;
-    * turn towards it by at most DegToRad(TurnSpeed*dt) (the difference wrapped to (-pi, pi]);
-    * move Speed*dt along the heading; travelled += Speed*dt; CutOffDistance > 0 reached -> OnCutOffEnd and
-      Terminate (always: no TerminateOnCutOffEnd here). Any collision clears the target (OnCollision @0x100411776)."""
-    from bloonsim.engine.targeting import heading_to, row_of
+    """[WS9] ``CTargetMovement::Process`` @0x10041195c (CONFIRMED, ES §5.6f):
+    * the stored target (+0x48; moved by the bloon events, :func:`homing_event`) is dropped when popped or
+      ``CheckHit``; then ``FindTarget`` gives this tick's target without storing it; none -> Terminate if
+      TerminateOnNoTarget (no move), else fly straight;
+    * turn: ``cur = w0(atan2(dir))``, ``diff = WrapAngle(atan2f(target - pos) - cur)``, clamped to
+      +-DegToRad(TurnSpeed*dt); ``dir = (cosf, sinf)(WrapAngle(cur + delta)) * |dir|``;
+    * ``s = Mod.ProjectileSpeed(Speed) * dt``; travelled >= 0 -> travelled += s, else (spotter mode) travelled = 0
+      once the projectile is within the spotter's draw range; ``pos += s * dir``; SetDirection(dir);
+    * CutOffDistance > 0 and travelled >= it -> OnCutOffEnd and Terminate. Any collision clears the target and,
+      with ActivateCutOffFromSpotter, resets travelled (OnCollision @0x100411776)."""
+    from bloonsim.engine.targeting import row_of
 
     b = side.bloons
     m = p.private["mv"]
     tgt = m.get("target")
+    row = None
     if tgt is not None:
-        fc = ctx.scratch.get(("first_child", side.index), {})
         r = row_of(side, tgt)
-        while (r is None or not bool(b.alive[r])) and tgt in fc:
-            tgt = fc[tgt]
-            r = row_of(side, tgt)
         if r is None or not bool(b.alive[r]) or bool(b.popped[r]) or hit_before(side, gd, p, r):
-            tgt = None
-    if tgt is None:
-        tgt = _seek(side, gd, ctx, p, mv)
-        if tgt is None and mv.get("TerminateOnNoTarget"):
-            m["target"] = None
-            terminate(side, gd, ctx, p, task)
-            return
-    m["target"] = tgt
-    if tgt is not None:
-        r = row_of(side, tgt)
-        want = heading_to(p.x, p.y, float(b.x[r]), float(b.y[r]))
-        diff = _wrap(want - p.heading)
-        lim = math.radians(f32(float(mv.get("TurnSpeed", 0.0)) * ctx.dt))
-        p.heading = p.heading + max(-lim, min(lim, diff))
-    if p.speed != 0.0:
-        _advance(p, ctx.dt)
-    co = f32(float(mv.get("CutOffDistance", 0.0)))
-    if co > 0.0 and p.travelled >= co:
-        _cutoff_now(side, gd, ctx, p, task)
+            m["target"] = None  # 0x1004119bc
+        else:
+            row = r
+    if row is None:
+        # FindTarget @0x100411d0c every tick; the result is used but NOT stored in +0x48 (0x1004119c7-0x1004119d2)
+        found = _seek(side, gd, ctx, p, mv)
+        if found is None:
+            if m.get("term_no_target"):
+                terminate(side, gd, ctx, p, task)  # 0x100411cd6: no move this tick
+                return
+        else:
+            row = row_of(side, found)
+    dx, dy = m["dir"]
+    if row is not None:
+        # turn (0x1004119d8-0x100411bd5): float32 throughout, atan2 in double -> float
+        lim = f32(f32(f32(f32(float(mv.get("TurnSpeed", 0.0))) * ctx.dt) * _PI_F) / f32(180.0))
+        want = f32(math.atan2(float(f32(float(b.y[row]) - p.y)), float(f32(float(b.x[row]) - p.x))))
+        cur = _w0(f32(math.atan2(float(dy), float(dx))))
+        diff = _wrap_f(f32(want - cur))
+        lo = max(f32(-lim), diff)  # maxss(-lim, diff)
+        delta = lim if lim < diff else lo
+        ang = _wrap_f(f32(cur + delta))
+        ln = f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy))))
+        dx, dy = f32(f32(math.cos(ang)) * ln), f32(f32(math.sin(ang)) * ln)
+        m["dir"] = (dx, dy)
+    # move (0x100411bda-0x100411c92): s = Mod.ProjectileSpeed(Speed) * dt; step = s * dir
+    s = f32(f32(snap_value_p(p, "ProjectileSpeed", p.speed)) * ctx.dt)
+    tr = m["travelled"]
+    if tr >= 0.0:
+        m["travelled"] = f32(s + tr)
+    elif m.get("acs"):
+        sx, sy = m["spot"]
+        ex, ey = f32(sx - p.x), f32(sy - p.y)
+        if m["spot_r2"] >= f32(f32(ex * ex) + f32(ey * ey)):
+            m["travelled"] = 0.0
+    p.x = f32(p.x + f32(s * dx))
+    p.y = f32(p.y + f32(s * dy))
+    p.heading = math.atan2(float(dx), -float(dy))  # SetDirection(dir) (vtable +0x190)
+    p.travelled = m["travelled"]
+    co = f32(float(mv.get("CutOffDistance", -1.0)))  # ctor -1 (0x10041153b)
+    if co > 0.0 and m["travelled"] >= co:
+        _cutoff_now(side, gd, ctx, p, task)  # OnCutOffEnd (vtable +0x1b8)
         terminate(side, gd, ctx, p, task)
 
 

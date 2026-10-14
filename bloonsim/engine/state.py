@@ -90,3 +90,6 @@ class SideState:
     round: RoundSlotState = field(default_factory=RoundSlotState)
     #: per-field statistics (pops per tower id, leaks, RBE leaked ...) for analyzers and tests
     stats: dict[str, Any] = field(default_factory=dict)
+    #: [WS9] bloon id -> ids of Target-movement projectiles whose movement target (+0x48) it is: the observers of
+    #: CBloonPopped/Upgraded/EscapedEvent (CTargetMovement::HandleEvent @0x100411656 / 0x100411686 / 0x1004116b6).
+    homing: dict[int, list[int]] = field(default_factory=dict)
