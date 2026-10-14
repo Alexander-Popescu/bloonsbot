@@ -669,7 +669,8 @@ def _do_ability(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     t, why = _find_tower(ms, sa.player, a.tower_id)
     if t is None:
         return reject(why)
-    reason = abilities.use_ability(ms, gd, ctx, sa.player, a.tower_id, a.slot)
+    reason = abilities.use_ability(ms, gd, ctx, sa.player, a.tower_id, a.slot,
+                                   target_tower_id=getattr(a, "target_tower_id", None))
     if reason is not None:
         return reject(reason)
     ctx.emit(Event(kind=EventKind.ABILITY_USED, tick=ctx.tick, player=sa.player, side=sa.player,

@@ -331,6 +331,16 @@ class UnknownsConfig:
     #: (FireAt @0x10041a0bd), so the grab finishes (ES §5.1a).  # [WS4b]
     return_to_sender_survives_round_end: bool = True  # [WS4b]
 
+    # ---- [WS9] binary-only task handlers (ES §5.6g, §6.1b-§6.1e) ----
+    #: ``CTrapBloonTask::FireAt`` @0x10037e742 also clears bloon +0x2fd before the kill; what reads it is not traced.
+    #: "ignore" = no effect. lldb: break at 0x10037e78a, ``watchpoint set expression -w read -- $rdi+0x2fd`` and list the
+    #: readers during the following PopBloon.
+    trap_bloon_flag_2fd: str = "ignore"
+    #: Overclock: the tap enters cooldown at once (0x1004a1d83) but ``COverclockTowerTask::Process`` fires the
+    #: modifiers in the task's next Process (0x10038cd06). "action" = applied in the action's tick. lldb: log the tick
+    #: at 0x1004a1d83 and at 0x10038cd06.
+    overclock_apply_tick: str = "action"
+
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:
     """Return ``value``. If it is ``None``: raise in strict mode, return None in lenient mode.

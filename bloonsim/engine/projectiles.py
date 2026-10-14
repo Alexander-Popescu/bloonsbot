@@ -273,6 +273,15 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
     pr["terminate_on_tower_removed"] = bool(params.get("TerminateOnTowerRemoved", False))
     pr["only_past_cutoff"] = bool(params.get("OnlyCollidePastCutOff", False))
     pr["weapon_slot"] = weapon_slot
+    if task.type == "RBEProjectile":
+        # [WS9] CRBELimitedProjectile (ReadTask type 0x1f, 0x1000b5a07-0x1000b5d1f; ctor @0x10038d6be): MaxRBE
+        # (uint, +0x318), captured RBE (+0x328) = 0, MinRequiredPathTraversal (float, +0x338) and its own
+        # TargetingFilter (+0x350), checked inside OnCollision rather than by the generic collision filter.
+        pr["rbe_max"] = int(params.get("MaxRBE", 0)) & 0xFFFFFFFF
+        pr["rbe_cur"] = 0
+        pr["rbe_min_trav"] = f32(float(params.get("MinRequiredPathTraversal", 0.0)))
+        pr["rbe_filter"] = params.get("TargetingFilter")
+        pr["filter"] = None
     m: dict[str, Any] = {"type": mtype}
     pr["mv"] = m
     if mtype == "Forward":
@@ -458,6 +467,15 @@ def terminate(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projecti
     if not p.alive:
         return
     p.alive = False
+    if "rbe_max" in p.private:
+        # [WS9] CRBELimitedProjectile::Terminate @0x10038e23c replaces the base one: every on-terminate task is fired
+        # at the projectile (no pierce / payload tests); a Collectable gets MoneyRange = (cur, cur) first.
+        if run_tasks and p.private.get("on_term"):
+            if task is None:
+                task = task_of(gd, ctx, p)
+            _run_children(side, gd, ctx, p, task, p.private["on_term"], hit_row=None, at=(p.x, p.y),
+                          extra={"rbe_money": float(p.private["rbe_cur"])})
+        return
     if not run_tasks or p.private.get("payload_fired"):
         return
     if p.private.get("term_tasks_only_at_zero") and p.pierce_left != 0:
@@ -480,7 +498,8 @@ def terminate(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projecti
 
 
 def _run_children(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState, task: "TaskSpec",
-                  indices: tuple[int, ...], *, hit_row: int | None, at: tuple[float, float]) -> None:
+                  indices: tuple[int, ...], *, hit_row: int | None, at: tuple[float, float],
+                  extra: dict[str, Any] | None = None) -> None:
     from bloonsim.engine.tasks import TaskContext, run_task
 
     ref, path = p.task_ref
@@ -494,6 +513,8 @@ def _run_children(side: "SideState", gd: "GameData", ctx: "StepContext", p: Proj
                            modifier_snapshot=p.modifier_snapshot, path=path + (i,), ref=ref,
                            heading=p.heading, can_hit_camo=p.can_hit_camo, projectile=p)
         tctx.extra["underground_ok"] = p.private.get("underground_ok", False)
+        if extra:
+            tctx.extra.update(extra)
         run_task(child, tctx)
 
 
@@ -676,6 +697,9 @@ def on_collision(side: "SideState", gd: "GameData", ctx: "StepContext", p: Proje
     from bloonsim.engine.targeting import bloon_static
 
     pr = p.private
+    if "rbe_max" in pr:
+        _rbe_on_collision(side, gd, ctx, p, task, row)
+        return
     if p.pierce_left == 0:
         return
     b = side.bloons
@@ -712,6 +736,64 @@ def on_collision(side: "SideState", gd: "GameData", ctx: "StepContext", p: Proje
     if pr["mv"].get("type") == "GoToTarget" and p.alive:
         _goto_retarget(side, gd, ctx, p, task)
     elif pr["mv"].get("type") == "Target":
+        _target_on_collision(p)
+
+
+def true_rbe(gd: "GameData", side: "SideState", row: int) -> int:
+    """``CBloon::GetTrueRBE`` @0x1001729a0: type RBE (+0x34) - trunc(type InitialHealth +0xb0) + trunc(max health
+    +0x304)."""
+    from bloonsim.engine.bloons import tables
+
+    t = tables(gd)
+    ti = int(side.bloons.type_idx[row])
+    base = float(gd.bloons[t.order[ti]].initial_health)
+    return int(t.rbe[ti]) - math.trunc(f32(base)) + math.trunc(float(side.bloons.max_health[row]))
+
+
+def _rbe_on_collision(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileState, task: "TaskSpec",
+                      row: int) -> None:
+    """[WS9] ``CRBELimitedProjectile::OnCollision`` @0x10038deb2 (CONFIRMED, ES §5.6g). Replaces the base OnCollision
+    (no pierce, no bounce test):
+
+    1. captured >= MaxRBE -> Terminate;
+    2. ``MinRequiredPathTraversal > f32(distance / path length)`` -> skip;
+    3. its own TargetingFilter (+0x350) rejects -> skip;
+    4. ``rbe = (uint)trunc(f32(f32(TrueRBE + health) - maxHealth))``; ``remaining = max(MaxRBE - captured, 0)``
+       (before the add); ``captured += rbe`` (no clamp);
+    5. every collision task is fired at the bloon from the projectile's position; an InformDamageFromParentTask
+       Damage first gets ``Amount = min(rbe, remaining)``;
+    6. captured >= MaxRBE -> Terminate (0x10038e0cf); else Once + MOAB-class -> hit list (+0x210), then the
+       movement's OnCollision."""
+    from bloonsim.engine.targeting import bloon_static, filter_accepts, route_lengths
+
+    pr = p.private
+    b = side.bloons
+    if pr["rbe_cur"] >= pr["rbe_max"]:
+        terminate(side, gd, ctx, p, task)
+        return
+    lens = route_lengths(side, gd, ctx)
+    ri = min(max(int(b.route[row]), 0), len(lens) - 1)
+    plen = f32(float(lens[ri]))
+    frac = f32(float(b.distance[row]) / float(plen)) if plen != 0.0 else f32(0.0)
+    if pr["rbe_min_trav"] > frac:
+        return
+    if pr["rbe_filter"] and not filter_accepts(side, gd, row, pr["rbe_filter"]):
+        return
+    rbe = math.trunc(f32(f32(f32(float(true_rbe(gd, side, row))) + float(b.health[row])) - float(b.max_health[row])))
+    rbe &= 0xFFFFFFFF
+    remaining = pr["rbe_max"] - pr["rbe_cur"] if pr["rbe_max"] > pr["rbe_cur"] else 0
+    pr["rbe_cur"] = (pr["rbe_cur"] + rbe) & 0xFFFFFFFF
+    _run_children(side, gd, ctx, p, task, pr["on_hit"], hit_row=row, at=(p.x, p.y),
+                  extra={"inform_damage_amount": min(rbe, remaining)})
+    if pr["rbe_cur"] >= pr["rbe_max"]:
+        terminate(side, gd, ctx, p, task)
+        return
+    if pr["collision"] == ONCE and bool(bloon_static(gd).is_moab[int(b.type_idx[row])]):
+        p.hit_moabs.append(int(b.id[row]))
+    t = pr["mv"].get("type")
+    if t == "GoToTarget" and p.alive:
+        _goto_retarget(side, gd, ctx, p, task)
+    elif t == "Target":
         _target_on_collision(p)
 
 

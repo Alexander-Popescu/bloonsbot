@@ -215,7 +215,7 @@ def _schedule(tctx: TaskContext, delay: float, indices: tuple[int, ...], *, orig
 # ----------------------------------------------------------------------------------------------------------
 
 
-@register("Projectile", "Harpoon")
+@register("Projectile", "Harpoon", "RBEProjectile")
 def projectile(task: "TaskSpec", tctx: TaskContext) -> None:
     """Spawn a projectile (engine.projectiles.spawn_projectile); children run on collision/terminate."""
     spawn_projectile(tctx.side, tctx.gd, tctx.ctx, task, tctx=tctx)
@@ -395,7 +395,12 @@ def damage(task: "TaskSpec", tctx: TaskContext) -> None:
     if row is None or not bool(tctx.side.bloons.alive[row]):
         return
     p = task.params
-    amount = int(snap_value(tctx.modifier_snapshot, "Damage", int(p.get("Amount", 0))))
+    base = int(p.get("Amount", 0))
+    if p.get("InformDamageFromParentTask") and "inform_damage_amount" in tctx.extra:
+        # [WS9] CRBELimitedProjectile::OnCollision sets Amount (+0x1dc) = min(rbe, remaining) on such a clone
+        # (ReadTask 0x1000b3a6b-0x1000b3acd: InformDamageFromParentTask +0x1e0)
+        base = int(tctx.extra["inform_damage_amount"])
+    amount = int(snap_value(tctx.modifier_snapshot, "Damage", base))
     can_pop_all = snap_flag(tctx.modifier_snapshot, "CanPopAllBloons", False)
     apply_damage(tctx.side, tctx.gd, tctx.ctx, row, amount, p.get("DamageType", ""), can_pop_all=can_pop_all,
                  source_tower=tctx.tower.id if tctx.tower is not None else None)

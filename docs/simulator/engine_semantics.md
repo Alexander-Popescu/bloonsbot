@@ -680,6 +680,42 @@ steps of the user tower's RNG (`% 12 − 6` each).
 Code: `engine/projectiles._move_target`, `homing_event`, `SideState.homing`; `engine/weapons.draw_target_range`.
 Tests: `tests/ws9/test_ws9_homing.py`.
 
+### 5.6g Bloon Trap: RBEProjectile and TrapBloon (CONFIRMED, WS9)
+
+**RBEProjectile** (`CRBELimitedProjectile`, ReadTask type 0x1f 0x1000b5a07–0x1000b5d1f, ctor @0x10038d6be). On top of
+the CProjectile keys: MaxRBE (uint, +0x318), MinRequiredPathTraversal (float, +0x338) and its own TargetingFilter
+(+0x350). The captured RBE (+0x328) starts at 0. FireAt @0x10038de66 = `CProjectile::FireAt` plus a collectable UID.
+
+**OnCollision** @0x10038deb2 replaces the base one (no pierce, no bounce test):
+1. captured ≥ MaxRBE → Terminate.
+2. `MinRequiredPathTraversal > f32(distance / path length)` → skip (an equal value passes).
+3. Its own filter rejects → skip.
+4. `rbe = (uint)trunc(f32(f32(TrueRBE + health) − maxHealth))`, with `GetTrueRBE` @0x1001729a0 = type RBE −
+   trunc(type InitialHealth) + trunc(max health). `remaining = MaxRBE > captured ? MaxRBE − captured : 0`, taken
+   before the add; `captured += rbe`, **no clamp**.
+5. Every collision task is cloned and fired at the bloon from the projectile position. A Damage with
+   InformDamageFromParentTask (+0x1e0, ReadTask 0x1000b3a6b) first gets `Amount = min(rbe, remaining)`.
+6. captured ≥ MaxRBE → Terminate (0x10038e0cf). Otherwise a Once projectile records a MOAB-class bloon (+0x210), then
+   the movement's OnCollision. The generic HandleCollision rejections and the non-MOAB ring write still apply.
+
+**Terminate** @0x10038e23c replaces the base one: every on-terminate task is fired at the projectile, a Collectable
+first getting MoneyRange = (captured, captured). So the trap pays `trunc(captured · CollectableIncomeMul)`, which can
+exceed MaxRBE because the last bloon counts in full (the tower-RNG draws still happen, §6.4a).
+
+**TrapBloon** (`CTrapBloonTask::FireAt` @0x10037e742; RemovesBloon +0x1d8, ReadTask 0x1000b2a0a, default false). With
+a bloon, a user tower and RemovesBloon: `tower->IncPopCount(file RBE)` (@0x1002b1bc8, parent tower first), bloon
++0x2f8 = 1 (locked), +0x2fd = 0 (meaning open: knob `trap_bloon_flag_2fd`), `ApplyDamage(f32(RBE · 2000.0f)`
+(@0x100b1d838), Plasma, ignore immunity), Terminate. The Bloon Trap applies MultiLayerDamage Kill first, so the bloon
+pops without children.
+
+Data (`BloonTrap.weapon`): MaxRBE 250, NumPersists −1, CollisionType Once, MOAB/BFB/ZOMG excluded; collision tasks
+[MultiLayerDamage Kill, TrapBloon, 2 Effects]; terminate task a ClickOnly Collectable (Duration 15,
+GivesCashWhenExpired, BonusMultiplierForManualCollection 0.1) whose subtask RestoreAmmo SlotIndex 3 refills the trap
+weapon.
+
+Code: `engine/projectiles._rbe_on_collision`, `terminate`; `engine/tasks/special.trap_bloon`; `tasks/core.damage`.
+Tests: `tests/ws9/test_ws9_trap.py`.
+
 ### 5.7 Status effects (CONFIRMED)
 
 - **One effect per type.** `CBloon::AddStatusEffect` @0x100172b26 handles a re-application of the same type as follows:
@@ -1022,6 +1058,29 @@ state 2 (idle):     if !ManuallyFired and the slot is enabled and the mode is no
   `CModifierStack::CalculateSubtaskEnabled` @0x1002b7ffe also exists (modifiers can gate subtasks); no data uses it.
 
 Code: `engine/tasks/special.py`, `engine/weapons.disabled_root_tasks`. Tests: `tests/ws9/test_ws9_weapon_control.py`.
+
+### 6.1c Overclock and the TowerModifier task defaults (CONFIRMED, WS9)
+
+- **COverclockTowerTask** (ReadTask 0x1000b12c1, no keys). FireAt @0x10038caf4 only opens the TowerTargetScreen.
+  - While the screen is open the cooldown is refunded (weapon+0x68 = Mod.AbilityCooldown(CD), 0x1004a1e5e).
+  - A tap picks the nearest own non-aircraft tower within 65 px of the tap (`GetValidTowers` @0x1004a193c,
+    d² < 4225), at any distance from the Engineer, **the Engineer included**. A pick stores that tower's position
+    (+0x1dc) and calls EnterCooldown; a miss cancels without cooldown.
+  - Process @0x10038cc7a sends SOpponentOverclock (0x1e), fires the children at the stored point and terminates.
+  - The children are TowerModifiers (Range 20, level 3, ReplacesPriorityLevel, 60 s; Cooldown/FireDelay ×0.5; for
+    Villages TargetRange ×1.25). They skip their user tower (0x10039a218) and CanApplyToUserTower is never read, so
+    overclocking the Engineer itself spends the cooldown for nothing.
+  - Sim: `UseAbility.target_tower_id`; an invalid or missing target is rejected (no fire, no cooldown). The game
+    applies the modifiers in the task's next Process (knob `overclock_apply_tick`, lldb ticks at 0x1004a1d83 and
+    0x10038cd06).
+- **CApplyTowerModifierTask** (ReadJSON @0x1003984c2, ctor @0x100397ec6):
+  - ModifyNewlySpawnedTowers (+0x249) and ModifyMovingTowers (+0x24a) **default true** (0x100397f9f, 0x100397fa8);
+    the sim had ModifyNewlySpawnedTowers false.
+  - FireAt always scales Range by the task's own Mod.TargetRange (0x10039a1a8–0x10039a1c3); only an Area rect
+    (+0x258) bypasses it. UseRangeModifier is not one of its keys.
+  - The fire-time query is strict (d² < r²); the newly-spawned re-test `IsInRange` (0x1003994d0) is inclusive.
+
+Tests: `tests/ws9/test_ws9_overclock.py`.
 
 ### 6.2 Buffs / modifier stack (CONFIRMED)
 

@@ -58,9 +58,22 @@ def ability_ready(tower: "TowerState", slot: int) -> bool:
     return ws is not None and ws.phase == WeaponPhase.IDLE and ws.enabled
 
 
+def _tower_targeted(w: "WeaponSpec") -> bool:
+    return any(t.type == "OverclockTask" for t in w.tasks)
+
+
+def overclock_target_ok(side, caster: "TowerState", t: "TowerState | None") -> bool:  # noqa: ANN001
+    """[WS9] ``CTowerTargetScreen::GetValidTowers`` @0x1004a193c: any own non-aircraft tower, at any distance from the
+    Engineer, the Engineer itself included (the tap picks the nearest such tower within 65 px)."""
+    return t is not None and t.owner == caster.owner and t.kind in ("tower", "subtower")
+
+
 def use_ability(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, tower_id: int,
-                slot: int | None) -> "RejectReason | None":
-    """Fire an ability now; returns None on success or the rejection reason."""
+                slot: int | None, *, target_tower_id: int | None = None) -> "RejectReason | None":
+    """Fire an ability now; returns None on success or the rejection reason.
+
+    [WS9] A tower-targeted ability (OverclockTask) needs ``target_tower_id``: an invalid or missing target is a
+    cancelled screen, so nothing fires and no cooldown is spent (ES §6.1c)."""
     from bloonsim.engine.towers import WeaponPhase
     from bloonsim.engine.weapons import fire
     from bloonsim.match.actions import RejectReason
@@ -86,6 +99,18 @@ def use_ability(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: in
     ws = tower.weapons[slot]
     w = spec.weapons[slot]
     assert ws is not None and w is not None
+    if _tower_targeted(w):
+        tgt = side.towers.get(target_tower_id) if target_tower_id is not None else None
+        if not overclock_target_ok(side, tower, tgt):
+            return RejectReason.INVALID_ARGUMENT
+        tower.flags["ability_target"] = int(target_tower_id)  # type: ignore[arg-type]
+        try:
+            fire(side, gd, ctx, tower, ws, w)
+        finally:
+            tower.flags.pop("ability_target", None)
+        ws.phase = WeaponPhase.COOLDOWN
+        ws.timer = 0.0
+        return None
     fire(side, gd, ctx, tower, ws, w)
     ws.phase = WeaponPhase.COOLDOWN  # CWeapon::EnterCooldown
     ws.timer = 0.0

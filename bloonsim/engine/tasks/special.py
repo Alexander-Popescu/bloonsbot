@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from bloonsim.engine import collectables as _collectables  # noqa: F401  (registers live kind "collectable")
 from bloonsim.engine import modifiers as _modifiers
 from bloonsim.engine.tasks import TaskContext, register, register_live
+from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
     from bloonsim.data.towers import TaskSpec
@@ -208,14 +209,63 @@ def change_subtask_enabled(task: "TaskSpec", tctx: TaskContext) -> None:
     ws.private["disabled_tasks"] = sorted(cur)
 
 
-@register("RBEProjectile", "TrapBloon")
-def rbe_capture(task: "TaskSpec", tctx: TaskContext) -> None:
-    """Bloon Trap (MaxRBE) and similar RBE-absorbing items."""
-    tctx.ctx.report_unimplemented(task.type)
+@register("TrapBloon")
+def trap_bloon(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CTrapBloonTask::FireAt`` @0x10037e742 (CONFIRMED, ES §5.6g; key RemovesBloon +0x1d8, ReadTask
+    0x1000b2a0a, ctor default false). With a bloon, a user tower and RemovesBloon: ``tower->IncPopCount(file RBE)``
+    (@0x1002b1bc8: parent tower first; kept as the ``pops_by_tower`` statistic), bloon +0x2f8 = 1 (locked),
+    +0x2fd = 0 (meaning open: ``UnknownsConfig.trap_bloon_flag_2fd``), then ``ApplyDamage(f32(RBE * 2000.0f)
+    @0x100b1d838, Plasma, ignore immunity)``; Terminate. The Bloon Trap fires MultiLayerDamage Kill just before, so
+    the pop makes no children. The RBEProjectile itself is a projectile (engine.projectiles._rbe_on_collision)."""
+    from bloonsim.engine import status as status_mod
+    from bloonsim.engine.bloons import tables
+    from bloonsim.engine.damage import _stat_add, apply_damage
+
+    row = tctx.hit_row
+    tower = tctx.tower
+    if row is None or tower is None or not task.params.get("RemovesBloon", False):
+        return
+    side = tctx.side
+    b = side.bloons
+    if not bool(b.alive[row]):
+        return
+    rbe = int(tables(tctx.gd).rbe[int(b.type_idx[row])])
+    if tower.parent_id is not None and tower.parent_id in side.towers:
+        _stat_add(side, "pops_by_tower", tower.parent_id, rbe)
+    _stat_add(side, "pops_by_tower", tower.id, rbe)
+    status_mod.set_bloon_flags(side, int(b.id[row]), on=status_mod.BF_LOCKED)
+    if tctx.ctx.unknowns.trap_bloon_flag_2fd != "ignore":
+        tctx.ctx.report_unknown("trap_bloon_flag_2fd", tctx.ctx.unknowns.trap_bloon_flag_2fd)
+    # source_tower None: the pop is already counted by IncPopCount above
+    apply_damage(side, tctx.gd, tctx.ctx, row, int(f32(f32(float(rbe)) * f32(2000.0))), "Plasma",
+                 can_pop_all=True, source_tower=None)
 
 
-@register("Sacrifice", "BloonAdjustment", "BoostReducer", "PlayerDamage", "TransferGame", "OverclockTask",
-          "RedeployTower")
+@register("OverclockTask")
+def overclock_task(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``COverclockTowerTask`` (CONFIRMED, ES §6.1c; ReadTask 0x1000b12c1, no keys). FireAt @0x10038caf4 opens
+    the TowerTargetScreen; a pick stores the picked tower's position (+0x1dc) and enters cooldown, a cancel spends
+    nothing (``engine.abilities.use_ability`` validates the pick). Process @0x10038cc7a then fires the children (the
+    two TowerModifiers: Cooldown/FireDelay x0.5, Village TargetRange x1.25; Range 20, level 3, 60 s) at that point.
+    The modifiers skip their user tower (0x10039a218), so overclocking the Engineer itself does nothing.
+    ``UnknownsConfig.overclock_apply_tick`` "action": applied in the action's tick (the game: the task's next
+    Process, at most one tick later)."""
+    import dataclasses
+
+    from bloonsim.engine.tasks import run_tasks
+
+    tower = tctx.tower
+    tid = tower.flags.get("ability_target") if tower is not None else None
+    t = tctx.side.towers.get(tid) if tid is not None else None
+    if t is None:
+        return
+    if tctx.ctx.unknowns.overclock_apply_tick != "action":
+        tctx.ctx.report_unknown("overclock_apply_tick", tctx.ctx.unknowns.overclock_apply_tick)
+    pt = (t.x, t.y)
+    run_tasks(task.children, dataclasses.replace(tctx, origin=pt, target_point=pt, extra=dict(tctx.extra)))
+
+
+@register("Sacrifice", "BloonAdjustment", "BoostReducer", "PlayerDamage", "TransferGame", "RedeployTower")
 def binary_only(task: "TaskSpec", tctx: TaskContext) -> None:
     """Behaviour coded in the binary; implement each only from research (else keep raising)."""
     tctx.ctx.report_unimplemented(task.type)
