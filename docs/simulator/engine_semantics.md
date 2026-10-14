@@ -1164,6 +1164,39 @@ category from slot 10 on. `PlacementFiringSequence [9]` fires the sacrifice once
 Code: `engine/tasks/special.py` (`sacrifice`, `sacrifice_enable_weapons`), `engine/weapons.with_fire_modifiers`.
 Tests: `tests/ws9/test_ws9_sacrifice.py`.
 
+### 6.1f Cobra Misdirection: CTransferGameTask (CONFIRMED static; NOT IMPLEMENTED, WS9)
+
+The sim still reports `TransferGame` as UNIMPLEMENTED. The bloon flight crosses the two fields' screen layout,
+whose edge values are not known.
+
+- **Key.** CooldownTimes is a map (+0x1d8) from bloon type flag to float.
+- **FireAt @0x100615e38**, with the AoE's single Strong target bloon (+0x1f0; no bloon means Process terminates):
+  1. Sends an event (vtable 0x100c3dbf8).
+  2. Finds the other game: GameScreen+0x1050 + 8·(local index == 0). Its natural path start becomes both the
+     flight target (+0x200) and the arrival point (+0x208).
+  3. Clamps the target's x to a screen object (+0x1e0): to at most +0x68 for local index 1, or at least +0x6c for
+     local index 0.
+  4. `RemoveStatusEffect(~0xc00)` strips every status except Regen and Camo, then adds the Misdirection marker
+     (0x20000000, an Effect status with duration −1).
+  5. Sets **the weapon's CooldownTime (+0x194)** to `CooldownTimes[bloon type]`, which stays until the next fire.
+  6. Sets the bloon's word at +0x2f9 to 0x100 (held).
+- **Process @0x10061611a.** Each tick the bloon moves `f32(dt·315)` toward its current target.
+  - Before the transfer: once x passes the edge (`x ≤ +0x68` for index 1, `x ≥ +0x6c` for index 0), it calls
+    `TransferGame()`.
+  - After the transfer: it moves toward the arrival point. Once the remaining vector's dot product with the
+    direction is < 0, it snaps to that point, sets +0x2f9 to 1 (released), strips statuses again and terminates.
+- **TransferGame() @0x1006164f4:**
+  - Removes the bloon from its own CBloonManager (vtable+0x18) and unlinks it from three lists (+0x1a8, +0x1b8,
+    +0x1c8).
+  - Adds it to the opponent's manager through vtable+0x10. This is `Add(CBloon*)` → `Add(b, false, false)`
+    @0x100109612, i.e. a natural (not sent) bloon, so natural spawn modifiers apply. The rank increase is skipped
+    while the 0x20000000 marker is present (0x1001096d7).
+  - Resets the path distance (+0x340 = 0) and sets the arrival point to the start of its path (+0x338).
+- **Open knobs** for an implementation: the field edges (+0x68/+0x6c of GameScreen+0x1e0, in shared screen
+  coordinates where the sim stores each field locally), and what happens if the Cobra is removed mid-flight. The
+  Cobra's mirror on the victim's client runs the same task, so who performs the transfer in a networked match also
+  needs checking.
+
 ### 6.2 Buffs / modifier stack (CONFIRMED)
 
 - **Pairs.** Each `[a, b]` pair means `x → x·a + b`. PoppingPower, Damage, FireCount and CollectableMoney are truncated to int after each step.
