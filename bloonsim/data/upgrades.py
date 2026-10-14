@@ -1,5 +1,24 @@
 """Upgrade application: (tower, purchase sequence) -> :class:`ResolvedTower`.  [WS1]
 
+**[RE-UPG] Default model ``swap_replay="binary"``, CONFIRMED statically in BTDB-Steam 6.24** (supersedes the
+model notes below, which describe the legacy readings kept for the diff report):
+
+* ``CTowerManager::UpgradeTower`` calls ``ApplyUpgrade`` (@0x10016e7ae) *before* ``IncrementUpgradeLevel``
+  (@0x10016e7c4): every TowerUpgrade / WeaponUpgrade RMUC sees the tiers before the purchase.
+* ``CTowerFactory::ApplyUpgrade`` @0x1000a270a: IsAircraftUpgrade -> the aircraft, else the tower; TowerUpgrade,
+  TowerUpgrades, WeaponUpgrade, WeaponUpgrades in that order.
+* ``ApplyTowerUpgrade`` @0x1000a2f08: RMUC fail skips it all; ``Weapons`` slots 0..34 ascending: a file loads a
+  fresh weapon (``AddWeapon`` @0x10009fd0e; slot active reset to ActiveWeaponSlots) and replays every owned
+  upgrade's WeaponUpgrade(s) on that slot, path 0 tiers then path 1 (0x1000a32cc-0x1000a364d); ``""`` removes
+  it. Then EnableSlot, TargetingMode (appends First/Last/Close/Strong[/Submerged] or the mode), AvailableTargetModes
+  (appended) and a fixed list of .tower fields; ``TargetRange`` is not read.
+* ``CWeaponFactory::ApplyUpgrade`` @0x1000bb2bc: a TaskUpgrade bumps the weapon's per-path counter and is
+  recorded (before the RMUC check); RMUC (from Replace, else the WU map) gates the fields; only the
+  ``_BIN_WU_FIELDS`` are read (Replace sets, Adjust adds / ORs / appends); multipliers are multiplied in at once.
+* Task trees (``ConstructSubTasks`` @0x1000afd52): file tasks + the weapon file's TaskUpgrade lists path 0
+  [0, e0) then path 1 [0, e1) (lists filled first-writer-wins by ``BuildUpgradedTowers`` @0x1000a246e); op RMUC
+  against (e0, e1); SelectByType = first match depth-first (``GetFirstChildByTaskType`` @0x1000c17b0).
+
 **Engine model (ES §6.1, CONFIRMED; it wins over research):** ``CTowerFactory::ApplyUpgrade`` applies each upgrade
 **incrementally at purchase time**, in purchase order. The research "rebuild model" (research/towers/
 _schema_group_a.md §5, _schema_group_b.md §7) is an approximation: where it differs, the incremental result is
@@ -62,6 +81,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
 from bloonsim.data.towers import WeaponSpec, weapon_from_raw
+from bloonsim.data.units import scale_task_op, scale_weapon_upgrade_adjust
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -70,24 +90,25 @@ if TYPE_CHECKING:
 
 
 _POLICY_VALUES: dict[str, tuple[str, ...]] = {
-    "select_by_type_siblings": ("all", "first"),
+    "select_by_type_siblings": ("dfs_first", "all", "first"),
     "nested_replace": ("deep_merge", "replace"),
     "adjust_absent": ("insert", "noop"),
-    "adjust_non_numeric": ("merge", "ignore"),
-    "rmuc_counters": ("after", "before"),
-    "swap_replay": ("none", "replay", "rebuild", "rebuild_file_order"),
+    "adjust_non_numeric": ("binary", "merge", "ignore"),
+    "rmuc_counters": ("before", "after"),
+    "swap_replay": ("binary", "none", "replay", "rebuild", "rebuild_file_order"),
 }
 
 
 @dataclass(frozen=True, slots=True)
 class ResolutionPolicy:
-    select_by_type_siblings: str = "all"  # UnknownsConfig.select_by_type_siblings
+    # [RE-UPG] defaults = the values CONFIRMED from the 6.24 binary (see the module docstring)
+    select_by_type_siblings: str = "dfs_first"  # UnknownsConfig.select_by_type_siblings
     nested_replace: str = "deep_merge"  # UnknownsConfig.nested_replace
     adjust_absent: str = "insert"  # [WS1] UnknownsConfig.adjust_absent_field: "insert" | "noop"
-    adjust_non_numeric: str = "merge"  # [WS1] UnknownsConfig.adjust_non_numeric: "merge" | "ignore"
-    rmuc_counters: str = "after"  # [WS1] UnknownsConfig.rmuc_counters: "after" | "before"
-    #: [WS1] UnknownsConfig.upgrade_swap_replay: "none" | "replay" | "rebuild" | "rebuild_file_order"
-    swap_replay: str = "rebuild_file_order"  # matches UnknownsConfig.upgrade_swap_replay default
+    adjust_non_numeric: str = "binary"  # [WS1] UnknownsConfig.adjust_non_numeric: "binary" | "merge" | "ignore"
+    rmuc_counters: str = "before"  # [WS1] UnknownsConfig.rmuc_counters: "before" | "after"
+    #: [WS1] UnknownsConfig.upgrade_swap_replay: "binary" | "none" | "replay" | "rebuild" | "rebuild_file_order"
+    swap_replay: str = "binary"  # matches UnknownsConfig.upgrade_swap_replay default
 
     def __post_init__(self) -> None:
         for name, allowed in _POLICY_VALUES.items():
@@ -98,9 +119,9 @@ class ResolutionPolicy:
     def from_unknowns(cls, u: "UnknownsConfig") -> "ResolutionPolicy":
         return cls(select_by_type_siblings=u.select_by_type_siblings, nested_replace=u.nested_replace,
                    adjust_absent=getattr(u, "adjust_absent_field", "insert"),
-                   adjust_non_numeric=getattr(u, "adjust_non_numeric", "merge"),
-                   rmuc_counters=getattr(u, "rmuc_counters", "after"),
-                   swap_replay=getattr(u, "upgrade_swap_replay", "rebuild_file_order"))
+                   adjust_non_numeric=getattr(u, "adjust_non_numeric", "binary"),
+                   rmuc_counters=getattr(u, "rmuc_counters", "before"),
+                   swap_replay=getattr(u, "upgrade_swap_replay", "binary"))
 
 
 #: Policy that reproduces the group-A research generator (research/towers/_gen/gen_towers.py).
@@ -198,7 +219,8 @@ def combo_cost(gd: "GameData", tower: str, p1: int, p2: int) -> float:
 class _Body:
     """One tower body being upgraded (the placed tower, or its aircraft)."""
 
-    __slots__ = ("type_name", "folder", "fields", "slots", "files", "active", "specs", "_own_fields", "_own")
+    __slots__ = ("type_name", "folder", "fields", "slots", "files", "active", "specs", "_own_fields", "_own",
+                 "wcount")
 
     def __init__(self, type_name: str, folder: str, fields: dict, slots: list, files: list, active: list):
         self.type_name, self.folder = type_name, folder
@@ -206,6 +228,8 @@ class _Body:
         self.specs: list[WeaponSpec | None | bool] = [False] * len(slots)  # False = not converted yet
         self._own_fields = True
         self._own = set(range(len(slots)))
+        #: [RE-UPG] per slot: the weapon's TaskUpgrade counters (CWeapon +0xe0 path 0, +0xe4 path 1)
+        self.wcount: list[tuple[int, int]] = [(0, 0)] * len(slots)
 
     def fork(self) -> "_Body":
         b = _Body.__new__(_Body)
@@ -214,6 +238,7 @@ class _Body:
         b.specs = list(self.specs)
         b._own_fields = False
         b._own = set()
+        b.wcount = list(self.wcount)
         return b
 
     def mutable_fields(self) -> dict:
@@ -227,6 +252,7 @@ class _Body:
             self.slots.append(None)
             self.files.append("")
             self.specs.append(False)
+            self.wcount.append((0, 0))
         while len(self.active) < n:
             self.active.append(True)  # slots past ActiveWeaponSlots / installed by upgrades are active
 
@@ -244,6 +270,7 @@ class _Body:
         self.slots[i] = raw
         self.files[i] = file
         self.specs[i] = False
+        self.wcount[i] = (0, 0)  # a fresh CWeapon starts with zero TaskUpgrade counters
         self._own.add(i)
 
     def spec(self, i: int) -> WeaponSpec | None:
@@ -256,7 +283,7 @@ class _Body:
 
 
 class _State:
-    __slots__ = ("body", "aircraft", "noop", "inserted", "swapped", "history")
+    __slots__ = ("body", "aircraft", "noop", "inserted", "swapped", "history", "tu_events")
 
     def __init__(self, body: _Body, aircraft: _Body | None):
         self.body, self.aircraft = body, aircraft
@@ -265,10 +292,13 @@ class _State:
         self.swapped: list[int] = []
         #: purchases so far: (upgrade, counters used for its RequiresMinUpgradeCounters)
         self.history: list[tuple["UpgradeDef", tuple[int, int]]] = []
+        #: [RE-UPG] TaskUpgrade pushes in order: (folder, file, path, weapon counter after the increment, ops)
+        self.tu_events: list[tuple[str, str, int, int, list]] = []
 
     def fork(self) -> "_State":
         s = _State(self.body.fork(), self.aircraft.fork() if self.aircraft is not None else None)
         s.noop, s.inserted, s.history = list(self.noop), list(self.inserted), list(self.history)
+        s.tu_events = list(self.tu_events)
         return s
 
 
@@ -342,6 +372,17 @@ def _adjust(target: dict, delta: Mapping[str, Any], ctx: _Ctx, where: str, neste
         elif k == "Type":
             if cur != v:
                 ctx.noop(f"Adjust Type hint {v!r} differs from {where}.Type={cur!r}")
+        elif ctx.policy.adjust_non_numeric == "binary":
+            # [RE-UPG] CONFIRMED JSON_PropertyReader adjust semantics: bool ORs (@0x100081cdc), string appends
+            # (@0x100085588), arrays append (Adjust<vector> @0x100806844; TasksToProcessOnCollision @0x1000b67e3)
+            if isinstance(v, bool):
+                target[k] = bool(cur) or v
+            elif isinstance(v, str):
+                target[k] = (cur if isinstance(cur, str) else "") + v
+            elif isinstance(v, list) and isinstance(cur, list):
+                target[k] = list(cur) + copy.deepcopy(v)
+            else:
+                ctx.noop(f"Adjust {v!r} onto {where}.{k}={cur!r} (type mismatch)")
         elif cur == v:
             continue
         elif ctx.policy.adjust_non_numeric == "ignore":
@@ -378,8 +419,24 @@ def _children(t: Any) -> list:
     return []
 
 
+def _dfs_first(node: Any, typ: str) -> dict | None:
+    for c in _children(node):
+        if isinstance(c, dict):
+            if c.get("Type") == typ:
+                return c
+            hit = _dfs_first(c, typ)
+            if hit is not None:
+                return hit
+    return None
+
+
 def _select_by_type(weapon: dict, typ: str, siblings: str) -> list[dict]:
-    """Breadth-first: all tasks of ``typ`` at the shallowest depth where any exists ("first": only the first)."""
+    """``"dfs_first"`` ([RE-UPG] CONFIRMED ``SNode::GetFirstChildByTaskType`` @0x1000c17b0): the first task of
+    ``typ`` in depth-first pre-order (file order). Legacy readings: breadth-first, all tasks of ``typ`` at the
+    shallowest depth where any exists (``"all"``) or only the first of them (``"first"``)."""
+    if siblings == "dfs_first":
+        hit = _dfs_first(weapon, typ)
+        return [hit] if hit is not None else []
     level = [t for t in _children(weapon) if isinstance(t, dict)]
     while level:
         hits = [t for t in level if t.get("Type") == typ]
@@ -420,10 +477,11 @@ def _apply_task_upgrade(w: dict, ops: list, ctx: _Ctx, where: str) -> None:
             if not _req_ok(op, ctx.counters):
                 continue
             for t in sel:
+                sop = scale_task_op(t, op)  # ES §1.5: the 0.625 keys of the selected task's type
                 if o == "Adjust":
-                    _adjust(t, op, ctx, f"{where}/{t.get('Type')}")
+                    _adjust(t, sop, ctx, f"{where}/{t.get('Type')}")
                 else:
-                    _replace(t, op, ctx)
+                    _replace(t, sop, ctx)
         else:
             ctx.noop(f"{where}: unknown TaskUpgrade operation {o!r}")
 
@@ -476,7 +534,7 @@ def _apply_weapon_upgrade(body: _Body, wu: Mapping[str, Any], ctx: _Ctx, only: I
         w = body.mutable_slot(i)
         where = f"slot{i}:{body.files[i]}"
         if isinstance(wu.get("Adjust"), Mapping) and _req_ok(wu["Adjust"], ctx.counters):
-            _adjust(w, wu["Adjust"], ctx, where)
+            _adjust(w, scale_weapon_upgrade_adjust(wu["Adjust"]), ctx, where)  # ES §1.5
         if isinstance(wu.get("Replace"), Mapping) and _req_ok(wu["Replace"], ctx.counters):
             _replace(w, wu["Replace"], ctx)
         if isinstance(wu.get("TaskUpgrade"), list):
@@ -536,16 +594,364 @@ def _apply_purchase(gd: "GameData", st: _State, u: "UpgradeDef", counters: tuple
 
 
 # --------------------------------------------------------------------------------------------------
+# [RE-UPG] The binary model (swap_replay="binary"), traced statically in BTDB-Steam 6.24
+# --------------------------------------------------------------------------------------------------
+
+#: CWeaponFactory::ApplyUpgrade @0x1000bb2bc reads only these WeaponUpgrade fields, in this order. Any other key is
+#: ignored. The two multipliers are baked into the stat right away (``CooldownTime *= mult`` in float).
+_BIN_WU_FIELDS = ("TargetRange", "CooldownTime", "CooldownTimeMultiplier", "FireDelayTime",
+                  "FireDelayTimeMultiplier", "ManuallyFired", "TotalAmmo", "MaxMoney", "MaxShots",
+                  "InterestMultiplier", "CanSpotFromOtherTowers", "DefaultSprite", "BloonStoreCap")
+_BIN_MULTIPLIERS = {"CooldownTimeMultiplier": "CooldownTime", "FireDelayTimeMultiplier": "FireDelayTime"}
+#: CTowerFactory::ApplyTowerUpgrade @0x1000a2f08 reads these .tower fields (Replace = primary, Adjust = adjust).
+#: ``TargetRange`` is not read (Monkey Town / MIB tower-level Adjust TargetRange has no effect).
+_BIN_TOWER_FIELDS = ("SkipFirstFrameWhenFiring", "UseDefaultRangeCircle", "DrawWeaponsOnTop", "InitialAngle",
+                     "PlacementFiringSequence", "FiringSequence", "AircraftSpeed", "FlightMode",
+                     "AvailableFlightModes")
+#: ... and these only when the TowerUpgrade has a ``Replace`` map.
+_BIN_TOWER_REPLACE_ONLY = ("CanTargetCamo", "RotatesToTarget", "FiresWeaponsInSequence", "DontResetAnimation")
+_FOUR_MODES = ("First", "Last", "Close", "Strong")  # flags 1, 2, 4, 8 (bitmask 0x116 test @0x1000a3a54)
+_MAX_WEAPON_SLOTS = 35  # ApplyTowerUpgrade walks "Weapons" keys 0..34
+
+
+def _bin_value(cur: Any, prim: Mapping[str, Any], adj: Mapping[str, Any], k: str) -> Any:
+    """JSON_PropertyReader: the primary value replaces, then the adjust value is added (numbers; computed in
+    double), ORed (bools), appended (strings, arrays)."""
+    v = copy.deepcopy(prim[k]) if k in prim else cur
+    if k in adj:
+        a = adj[k]
+        if isinstance(a, bool):
+            v = bool(v) or a
+        elif _is_num(a):
+            v = (v if _is_num(v) else 0) + a
+        elif isinstance(a, str):
+            v = (v if isinstance(v, str) else "") + a
+        elif isinstance(a, list):
+            v = (list(v) if isinstance(v, list) else []) + copy.deepcopy(a)
+        else:
+            v = copy.deepcopy(a)
+    return v
+
+
+def _bin_weapon_upgrade(st: _State, body: _Body, wu: Mapping[str, Any], path: int, ctx: _Ctx,
+                        only: int | None = None) -> None:
+    """CTowerFactory::ApplyWeaponUpgrade @0x1000a50ce (slot list; ``only`` = the replay's slot filter) ->
+    CWeaponFactory::ApplyUpgrade @0x1000bb2bc per weapon."""
+    for i in _slot_indices(wu):
+        if only is not None and i != only:
+            continue
+        if i < 0 or i >= len(body.slots) or body.slots[i] is None:
+            ctx.noop(f"slot {i} is empty")
+            continue
+        w = body.mutable_slot(i)
+        where = f"slot{i}:{body.files[i]}"
+        tu = wu.get("TaskUpgrade")
+        if isinstance(tu, list):
+            # +0xe0/+0xe4 counter, then push into SWeaponInfo +0x110/+0x128 (before the RMUC check)
+            e = list(body.wcount[i])
+            e[path] += 1
+            body.wcount[i] = (e[0], e[1])
+            st.tu_events.append((body.folder, body.files[i], path, e[path], tu))
+        prim = wu["Replace"] if isinstance(wu.get("Replace"), Mapping) else wu
+        # [merge] ES §1.5: ApplyUpgrade reads the TargetRange adjust with the 0.625 scale (@0x1000bb692)
+        adj = scale_weapon_upgrade_adjust(wu["Adjust"]) if isinstance(wu.get("Adjust"), Mapping) else {}
+        if not _req_ok(prim, ctx.counters):
+            ctx.noop(f"{where}: RequiresMinUpgradeCounters {prim['RequiresMinUpgradeCounters']} not met by "
+                     f"{ctx.counters}; WeaponUpgrade fields skipped")
+            continue
+        for k in list(prim) + list(adj):
+            if k not in _BIN_WU_FIELDS and k not in _META_KEYS and k not in (
+                    "SlotIndex", "SlotIndices", "TaskUpgrade", "Replace", "Adjust"):
+                ctx.noop(f"{where}: WeaponUpgrade field {k} is not read by the binary")
+        for k in _BIN_WU_FIELDS:
+            if k not in prim and k not in adj:
+                continue
+            if k in _BIN_MULTIPLIERS:
+                m = _bin_value(1.0, prim, adj, k)
+                stat = _BIN_MULTIPLIERS[k]
+                w[stat] = float(w.get(stat, 0.0)) * float(m)
+                continue
+            if k not in w and k not in prim:
+                if ctx.policy.adjust_absent == "noop":
+                    ctx.noop(f"Adjust of absent field {where}.{k}")
+                    continue
+                ctx.inserted(f"Adjust of absent field {where}.{k} = {adj[k]!r}")
+            w[k] = _bin_value(w.get(k), prim, adj, k)
+
+
+def _bin_tower_upgrade(gd: "GameData", st: _State, body: _Body, tu: Mapping[str, Any], ctx: _Ctx,
+                       parent: str) -> None:
+    """CTowerFactory::ApplyTowerUpgrade @0x1000a2f08."""
+    if not _req_ok(tu, ctx.counters):
+        ctx.noop(f"TowerUpgrade RequiresMinUpgradeCounters {tu['RequiresMinUpgradeCounters']} not met by "
+                 f"{ctx.counters}; skipped")
+        return
+    weapons = {int(k): f for k, f in (tu.get("Weapons") or {}).items()}
+    pdef = gd.towers[parent]
+    for i in range(_MAX_WEAPON_SLOTS):
+        if i not in weapons:
+            continue
+        f = weapons[i]
+        if not f:
+            body.set_slot(i, None, "")  # CWeaponSlot::RemoveWeapon
+            st.swapped.append(i)
+            continue
+        raw = _load_raw_weapon(gd, body.folder, f)
+        if raw is None:
+            ctx.noop(f"weapon file {body.folder}/{f} missing (slot {i} left empty)")
+        body.set_slot(i, raw, f)  # AddWeapon @0x10009fd0e: a fresh CWeapon
+        aws = pdef.active_weapon_slots
+        body.active[i] = bool(aws[i]) if i < len(aws) else True  # slot active byte reset @0x10009fe7c
+        st.swapped.append(i)
+        if raw is None:
+            continue
+        # replay @0x1000a32cc: every owned upgrade (path 0 tiers, then path 1; counters before this purchase),
+        # its WeaponUpgrade(s) restricted to this slot, with that upgrade's path. No IsAircraftUpgrade filter.
+        for j in (0, 1):
+            for k in range(1, ctx.counters[j] + 1):
+                pu = gd.upgrades.get((parent, j, k))
+                if pu is None:
+                    continue
+                rctx = _Ctx(ctx.policy, ctx.counters, st, f"{ctx.label} replay {_upgrade_label(pu)}")
+                for wu in pu.weapon_upgrades:
+                    _bin_weapon_upgrade(st, body, wu, j, rctx, only=i)
+    if "EnableSlot" in tu and int(tu["EnableSlot"]) != -1:
+        i = int(tu["EnableSlot"])
+        body.ensure_len(i + 1)
+        body.active[i] = True
+    prim = tu["Replace"] if isinstance(tu.get("Replace"), Mapping) else {}
+    adj = tu["Adjust"] if isinstance(tu.get("Adjust"), Mapping) else {}
+    if not prim and not adj:
+        return
+    fields = body.mutable_fields()
+    if "TargetingMode" in prim or "TargetingMode" in adj:
+        mode = str(prim.get("TargetingMode", adj.get("TargetingMode")))
+        avail = list(fields.get("AvailableTargetModes") or [])
+        if mode in _FOUR_MODES:
+            avail += list(_FOUR_MODES)
+        elif mode == "Submerged":
+            avail += list(_FOUR_MODES) + ["Submerged"]
+        else:
+            avail.append(mode)
+        fields["AvailableTargetModes"] = avail
+        fields["TargetingMode"] = mode
+    if "AvailableTargetModes" in prim or "AvailableTargetModes" in adj:
+        extra = list(prim.get("AvailableTargetModes") or []) + list(adj.get("AvailableTargetModes") or [])
+        fields["AvailableTargetModes"] = list(fields.get("AvailableTargetModes") or []) + [str(m) for m in extra]
+    names = _BIN_TOWER_FIELDS + (_BIN_TOWER_REPLACE_ONLY if prim else ())
+    for k in names:
+        if k in prim or k in adj:
+            fields[k] = _bin_value(fields.get(k), prim, adj, k)
+    for k in list(prim) + list(adj):
+        if k not in names and k not in ("TargetingMode", "AvailableTargetModes") and k not in _META_KEYS:
+            ctx.noop(f"tower field {k} is not read by ApplyTowerUpgrade (ignored)")
+
+
+def _apply_purchase_binary(gd: "GameData", st: _State, u: "UpgradeDef", counters: tuple[int, int],
+                           policy: ResolutionPolicy, tower: str) -> None:
+    """CTowerFactory::ApplyUpgrade @0x1000a270a, called by CTowerManager::UpgradeTower before
+    IncrementUpgradeLevel: ``counters`` = the tiers before this purchase."""
+    ctx = _Ctx(policy, counters, st, _upgrade_label(u))
+    body = st.body
+    if u.is_aircraft_upgrade:
+        if st.aircraft is None:
+            ctx.noop("IsAircraftUpgrade but the tower has no aircraft")
+            return
+        body = st.aircraft
+    for tu in u.tower_upgrades:
+        _bin_tower_upgrade(gd, st, body, tu, ctx, tower)
+    for wu in u.weapon_upgrades:
+        _bin_weapon_upgrade(st, body, wu, u.path, ctx)
+    st.history.append((u, counters))
+
+
+def _bin_caches(gd: "GameData") -> dict:
+    c = getattr(gd, "_bin_upg_caches", None)
+    if c is None:
+        c = {"registry": {}, "built": set(), "trees": {}}
+        try:
+            gd._bin_upg_caches = c  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+    return c
+
+
+def _tu_registry(gd: "GameData", tower: str, policy: ResolutionPolicy) -> dict:
+    """SWeaponInfo TaskUpgrade lists (+0x110 path 0, +0x128 path 1), filled at load by
+    CTowerFactory::BuildUpgradedTowers @0x1000a246e: p1 0..4 outer, p2 0..4 inner (skipping p1>=3 and p2>2), each
+    combo a fresh tower bought path 0 then path 1; a list entry is only pushed while the list is shorter than the
+    weapon's counter, so the first writer wins. Key (folder, file, path, n) -> ops of the n-th entry."""
+    c = _bin_caches(gd)
+    reg = c["registry"].setdefault(policy, {})
+    if (tower, policy) in c["built"]:
+        return reg
+    c["built"].add((tower, policy))
+    for p1 in range(5):
+        for p2 in range(5):
+            if p1 >= 3 and p2 > 2:
+                continue
+            st, _ = _incremental_state(gd, tower, (0,) * p1 + (1,) * p2, policy)
+            for folder, file, path, n, ops in st.tu_events:
+                reg.setdefault((folder, file, path, n), ops)
+    return reg
+
+
+def _bin_task_adjust(node: dict, op: Mapping[str, Any], ctx: _Ctx, where: str) -> None:
+    """ReadTask(op, node, 1, 4): ``op`` is the adjust map."""
+    for k, v in op.items():
+        if k in _META_KEYS or k == "Type":
+            continue
+        if k == "Modifier" and node.get("Type") == "TowerModifier" and isinstance(v, Mapping):
+            # ReadTowerModifier @0x1000a064a: each stat pair is *set* from the merged map
+            mod = node.setdefault("Modifier", {})
+            for s, pair in v.items():
+                if s not in mod:
+                    if ctx.policy.adjust_absent == "noop":
+                        ctx.noop(f"Adjust of absent field {where}.Modifier.{s}")
+                        continue
+                    ctx.inserted(f"Adjust of absent field {where}.Modifier.{s} = {pair!r}")
+                mod[s] = copy.deepcopy(pair)
+            continue
+        if k == "Movement" and isinstance(v, Mapping):
+            mv = node.get("Movement")
+            if not isinstance(mv, dict):
+                mv = node["Movement"] = {}
+            t = v.get("Type")
+            if t is not None and mv.get("Type") not in (None, t):
+                # ReadMovement @0x1000b9d86: a different Type builds a fresh movement (C++ defaults)
+                ctx.noop(f"Adjust {where}.Movement.Type {mv.get('Type')!r} -> {t!r}: fresh movement")
+                mv.clear()
+                mv["Type"] = t
+            _adjust(mv, {kk: vv for kk, vv in v.items() if kk != "Type"}, ctx, f"{where}.Movement", nested=True)
+            continue
+        _adjust(node, {k: v}, ctx, where)
+
+
+def _bin_task_replace(node: dict, op: Mapping[str, Any], ctx: _Ctx, where: str) -> None:
+    """ReadTask(op, node, 1, 8): ``op`` is the primary map (each present field overwrites)."""
+    for k, v in op.items():
+        if k in _META_KEYS or k == "Type":
+            continue
+        if k == "Modifier" and node.get("Type") == "TowerModifier":
+            node["Modifier"] = copy.deepcopy(v)  # +0x260 reset to default @0x100398911, then read
+            continue
+        cur = node.get(k)
+        if k == "Movement" and isinstance(v, Mapping) and isinstance(cur, dict):
+            t = v.get("Type")
+            if t is not None and cur.get("Type") not in (None, t):
+                node[k] = copy.deepcopy(v)  # a different Type builds a fresh movement
+            else:
+                _replace(cur, v, ctx)  # per-key overwrite on the existing movement
+            continue
+        if isinstance(v, Mapping) and isinstance(cur, dict) and ctx.policy.nested_replace == "deep_merge":
+            _replace(cur, v, ctx)
+        else:
+            node[k] = copy.deepcopy(v)
+
+
+def _bin_task_ops(root: dict, ops: list, ctx: _Ctx, where: str) -> None:
+    """CWeaponFactory::ApplyTaskUpgrades @0x1000b04b0; op RMUC against the weapon's own TaskUpgrade counters."""
+    sel: list[dict] = []
+    for op in ops:
+        if not isinstance(op, Mapping):
+            continue
+        o = op.get("Operation")
+        if o == "SelectByType":
+            sel = _select_by_type(root, str(op.get("Type")), ctx.policy.select_by_type_siblings)
+            if not sel:
+                ctx.noop(f"{where}: SelectByType {op.get('Type')} selected nothing")
+        elif o == "SelectByLocation":
+            sel = _select_by_location(root, list(op.get("Location") or ()))
+            if not sel:
+                ctx.noop(f"{where}: SelectByLocation {op.get('Location')} selected nothing")
+        elif o in ("Adjust", "Replace"):
+            if not _req_ok(op, ctx.counters):
+                continue
+            for t in sel:
+                w2 = f"{where}/{t.get('Type')}"
+                sop = scale_task_op(t, op)  # [merge] ES §1.5: ReadTask/ReadMovement 0.625 keys of this task
+                if o == "Adjust":
+                    if ctx.policy.adjust_non_numeric == "binary":
+                        _bin_task_adjust(t, sop, ctx, w2)
+                    else:
+                        _adjust(t, sop, ctx, w2)
+                else:
+                    _bin_task_replace(t, sop, ctx, w2)
+        else:
+            ctx.noop(f"{where}: unknown TaskUpgrade operation {o!r}")
+
+
+class _Sink:
+    __slots__ = ("noop", "inserted")
+
+    def __init__(self) -> None:
+        self.noop: list[str] = []
+        self.inserted: list[str] = []
+
+
+def _bin_tasks(gd: "GameData", tower: str, policy: ResolutionPolicy, folder: str, file: str,
+               base_tasks: Any, e: tuple[int, int], st: _State) -> tuple[tuple, tuple[str, ...], tuple[str, ...]]:
+    """ConstructSubTasks @0x1000afd52: the file's task tree plus TaskUpgrade lists path 0 [0, e0), then path 1
+    [0, e1) (file order whatever the purchase order). Cached per (folder, file, e0, e1) like SWeaponInfo +0x48."""
+    from bloonsim.data.towers import parse_task
+
+    reg = _tu_registry(gd, tower, policy)
+    lists = []
+    own = {(f, fi, p, n): ops for f, fi, p, n, ops in st.tu_events}
+    fallback = False
+    for j in (0, 1):
+        for n in range(1, e[j] + 1):
+            ops = reg.get((folder, file, j, n))
+            if ops is None:  # pushed in this game only (not reached by the load-time build)
+                ops = own.get((folder, file, j, n))
+                fallback = True
+            lists.append((j, n, ops))
+    trees = _bin_caches(gd)["trees"]
+    key = (policy, folder, file, e)
+    if not fallback and key in trees:
+        return trees[key]
+    sink = _Sink()
+    root = {"Tasks": copy.deepcopy(list(base_tasks or []))}
+    for j, n, ops in lists:
+        if not ops:
+            continue
+        ctx = _Ctx(policy, e, sink, f"{file} TaskUpgrade p{j + 1}#{n}")  # type: ignore[arg-type]
+        _bin_task_ops(root, ops, ctx, f"{folder}/{file}")
+    res = (tuple(parse_task(t) for t in root["Tasks"] if isinstance(t, Mapping)), tuple(sink.noop),
+           tuple(sink.inserted))
+    if not fallback:
+        trees[key] = res
+    return res
+
+
+def _bin_freeze_weapons(gd: "GameData", tower: str, policy: ResolutionPolicy, body: _Body, st: _State,
+                        noop: list[str], inserted: list[str]) -> tuple[WeaponSpec | None, ...]:
+    out: list[WeaponSpec | None] = []
+    for i, w in enumerate(body.slots):
+        if w is None:
+            out.append(None)
+            continue
+        params = {k: v for k, v in w.items() if k != "Tasks" and k not in _BIN_MULTIPLIERS}
+        tasks, n1, n2 = _bin_tasks(gd, tower, policy, body.folder, body.files[i], w.get("Tasks"),
+                                   body.wcount[i], st)
+        noop.extend(n1)
+        inserted.extend(n2)
+        out.append(WeaponSpec(file=body.files[i], folder=body.folder, params=params, tasks=tasks))
+    return tuple(out)
+
+
+# --------------------------------------------------------------------------------------------------
 # Freezing
 # --------------------------------------------------------------------------------------------------
 
 def _freeze_body(body: _Body, key: ResolvedKey, tiers: tuple[int, int], cost: float, swapped: tuple[int, ...],
-                 noop: tuple[str, ...], inserted: tuple[str, ...], aircraft: ResolvedTower | None) -> ResolvedTower:
+                 noop: tuple[str, ...], inserted: tuple[str, ...], aircraft: ResolvedTower | None,
+                 weapons: tuple[WeaponSpec | None, ...] | None = None) -> ResolvedTower:
     return ResolvedTower(
         key=key,
         tiers=tiers,
         tower_fields=body.fields,
-        weapons=tuple(body.spec(i) for i in range(len(body.slots))),
+        weapons=weapons if weapons is not None else tuple(body.spec(i) for i in range(len(body.slots))),
         active_slots=tuple(body.active),
         swapped_slots_last=swapped,
         aircraft=aircraft,
@@ -555,17 +961,26 @@ def _freeze_body(body: _Body, key: ResolvedKey, tiers: tuple[int, int], cost: fl
     )
 
 
-def _freeze(gd: "GameData", tower: str, seq: tuple[int, ...], st: _State, last_swapped: tuple[int, int, tuple]) -> ResolvedTower:
+def _freeze(gd: "GameData", tower: str, seq: tuple[int, ...], st: _State, last_swapped: tuple[int, int, tuple],
+            policy: ResolutionPolicy | None = None) -> ResolvedTower:
     tiers = tiers_of(seq)
-    noop, inserted = tuple(st.noop), tuple(st.inserted)
-    air = None
     sw_body, sw_air = last_swapped[2] if last_swapped else ((), ())
+    wb = wa = None
+    if policy is not None and policy.swap_replay == "binary":
+        n_list, i_list = list(st.noop), list(st.inserted)
+        wb = _bin_freeze_weapons(gd, tower, policy, st.body, st, n_list, i_list)
+        if st.aircraft is not None:
+            wa = _bin_freeze_weapons(gd, tower, policy, st.aircraft, st, n_list, i_list)
+        noop, inserted = tuple(n_list), tuple(i_list)
+    else:
+        noop, inserted = tuple(st.noop), tuple(st.inserted)
+    air = None
     if st.aircraft is not None:
         at = gd.towers[st.aircraft.type_name]
         air = _freeze_body(st.aircraft, (st.aircraft.type_name, seq), tiers, float(at.base_cost), tuple(sw_air),
-                           noop, inserted, None)
+                           noop, inserted, None, wa)
     return _freeze_body(st.body, (tower, seq), tiers, combo_cost(gd, tower, *tiers), tuple(sw_body),
-                        noop, inserted, air)
+                        noop, inserted, air, wb)
 
 
 def _check(gd: "GameData", tower: str, seq: tuple[int, ...]) -> None:
@@ -629,6 +1044,10 @@ def _incremental_state(gd: "GameData", tower: str, seq: tuple[int, ...], policy:
     if u is None:
         st.noop.append(f"p{path + 1}t{tier}: no upgrade entry")
         sw: tuple = ((), ())
+    elif policy.swap_replay == "binary":
+        # [RE-UPG] CONFIRMED ApplyUpgrade (@0x10016e7ae) runs before IncrementUpgradeLevel (@0x10016e7c4)
+        _apply_purchase_binary(gd, st, u, tiers_of(seq[:-1]), policy, tower)
+        sw = (tuple(st.swapped), ()) if not u.is_aircraft_upgrade else ((), tuple(st.swapped))
     else:
         _apply_purchase(gd, st, u, counters, policy)
         sw = (tuple(st.swapped), ()) if not u.is_aircraft_upgrade else ((), tuple(st.swapped))
@@ -648,7 +1067,7 @@ def resolve_tower(gd: "GameData", tower: str, seq: tuple[int, ...],
     seq = tuple(int(p) for p in seq)
     _check(gd, tower, seq)
     st, last = _incremental_state(gd, tower, seq, policy)
-    return _freeze(gd, tower, seq, st, last)
+    return _freeze(gd, tower, seq, st, last, policy)
 
 
 def rebuild_model(gd: "GameData", tower: str, p1: int, p2: int,

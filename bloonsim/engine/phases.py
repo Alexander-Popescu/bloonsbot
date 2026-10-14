@@ -95,15 +95,16 @@ PHASE_IMPL: dict[Phase, str] = {
 
 #: Run for one slot when its round manager starts a round (CRoundStartedEvent), in this order (order INFERRED).
 ROUND_START_HOOKS: tuple[str, ...] = (
-    "bloonsim.engine.weapons:on_round_start",  # WS3: clear targets; farms: shot count, CooldownTime = window/MaxShots
+    # WS3: clear targets; farms: shot count, CooldownTime = window/MaxShots. [RE-ECO] also bank interest and the
+    # FiresOnRoundEnd weapons (bank IncomeChange): CWeapon::HandleEvent(CRoundStartedEvent) @0x10036c9b4.
+    "bloonsim.engine.weapons:on_round_start",
     "bloonsim.match.powers:on_round_start",  # WS4: round-scoped power effects (none in Boosts Only)
 )
 
 #: Run for one slot when that slot's round completes (CRoundEndedEvent), in this order (order INFERRED).
+#: [RE-ECO] CWeapon::HandleEvent(CRoundEndedEvent) @0x10036cbc8 is empty: no weapon or bank work at round end.
 ROUND_END_HOOKS: tuple[str, ...] = (
-    "bloonsim.engine.weapons:on_round_end",  # WS3: FiresOnRoundEnd weapons (bank IncomeChange)
     "bloonsim.engine.tasks:on_round_end",  # WS3: RemoveOnRoundEnd live tasks
-    "bloonsim.engine.collectables:on_round_end",  # WS4: bank interest
 )
 
 PhaseFn = Callable[["MatchState", "GameData", "StepContext"], None]

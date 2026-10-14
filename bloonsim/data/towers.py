@@ -174,9 +174,12 @@ def weapon_to_raw(w: WeaponSpec) -> dict[str, Any]:
 
 
 def load_weapon(root: Path, folder: str, file: str) -> WeaponSpec:
+    """A ``.weapon`` file in world units: the keys the game scales by 0.625 at load are scaled here once
+    (``data.units``, ES §1.5)."""
     from bloonsim.data import jsonc
+    from bloonsim.data.units import scale_weapon_raw
 
-    return weapon_from_raw(jsonc.load(Path(root) / WEAPON_DIR / folder / file), folder, file)
+    return weapon_from_raw(scale_weapon_raw(jsonc.load(Path(root) / WEAPON_DIR / folder / file)), folder, file)
 
 
 def load_weapons(root: Path) -> dict[tuple[str, str], WeaponSpec]:

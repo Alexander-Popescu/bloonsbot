@@ -177,7 +177,10 @@ def build_grid(side: "SideState", gd: "GameData", ctx: "StepContext") -> Any:
     tidx = b.type_idx[:n]
     cx, cy = _cells(b.x[:n], b.y[:n])
     keys = _cell_key(cx, cy, x_major).astype(np.int64)
-    overflow = st.radius[tidx] > F32(C.GRID_CELL_PX[0])
+    # [RE-BLOONS] CONFIRMED CBloonManager::RebuildGrid @0x10010c1f0: cell = (float(int(screenW / 24)),
+    # float(int(screenH / 16))) from CGlobalVariables+0/+4; overflow when GetRadius() > min(cellW, cellH)
+    # (@0x10010c358-0x10010c37f); else cell = clamp(floor(x / cellW), 0, 23) x clamp(floor(y / cellH), 0, 15).
+    overflow = st.radius[tidx] > F32(min(C.GRID_CELL_PX))
     keys = np.where(overflow, OVERFLOW_KEY, keys)
     d2e = dist_to_end(side, gd, ctx, rows)
     rbe = st.rbe[tidx]
@@ -371,7 +374,7 @@ def find_target(side: "SideState", gd: "GameData", ctx: "StepContext", rows: np.
     if mode == "Arc":
         hs = np.arctan2(b.x[rows].astype(np.float64) - origin[0], -(b.y[rows].astype(np.float64) - origin[1]))
         off = _angle_diff(hs, facing)
-        ok = off <= arc / 2.0
+        ok = off < arc / 2.0  # [RE-AIR] CONFIRMED 0x1002b3441: best starts at Arc/2, a bloon wins when best > |diff|
         if not ok.any():
             return None
         cand = np.flatnonzero(ok)

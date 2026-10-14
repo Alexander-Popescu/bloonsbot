@@ -1,7 +1,7 @@
 """Sniper Monkey and Ice Tower measured behaviour (root Damage / root AoE weapons).  [VERIFY]
 
 Sniper: root Damage 2 (+ MultiLayerDamage on non-MOABs) fired at the target; the interval is the data's
-CD 1.618 + FD 0.2 with the float32 timer. Ice: root AoE Range 60 (UseRangeModifier) centred on the tower
+CD 1.618 + FD 0.2 with the float32 timer. Ice: root AoE Range 60 (x 0.625 = 37.5, ES §1.5; UseRangeModifier) centred on the tower
 (CWeapon::Fire passes the launch position, @0x10036de45), inclusive dist <= Range + HitAddon (ES 5.5).
 """
 
@@ -36,8 +36,8 @@ def test_sniper_interval_and_damage(vsim, gd):
 def test_ice_freezes_inside_range_only(vsim):
     s = vsim()
     s.place("IceTower", 100.0, 160.0)
-    near = s.bloon("Red", 159.0, 160.0, health=1000.0)  # 59 < 60
-    far = s.bloon("Red", 100.0, 75.0, health=1000.0)  # 85 > 60 + HitAddon 0
+    near = s.bloon("Red", 137.0, 160.0, health=1000.0)  # 37 < 37.5
+    far = s.bloon("Red", 100.0, 120.0, health=1000.0)  # 40 > 37.5 + HitAddon 0
     frozen = set()
     for _ in range(40):
         s.step()

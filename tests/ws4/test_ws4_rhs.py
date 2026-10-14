@@ -54,8 +54,8 @@ def test_activation_fires_continual_20_pierce_pile(fgd, fakes):
     assert task.children[0].type == "Damage" and task.children[0].params["DamageType"] == "Plasma"
     assert tctx.side is ms.sides[0] and tctx.origin == (208.0, 20.0) and tctx.target_point == (208.0, 20.0)
     assert tctx.tower.kind == "power" and tctx.tower.id not in ms.sides[0].towers  # FireWeaponAndDestroy
-    assert tctx.tower.rng_state == minstd_next(1)  # seed 0 path (UnknownsConfig.track_power_seed = None)
-    assert [e.data["knob"] for e in ms.events.events if e.kind is EventKind.UNKNOWN_FALLBACK] == ["track_power_seed"]
+    assert tctx.tower.rng_state == minstd_next(1)  # [RE-ECO] seed 0 CONFIRMED (0x1004664a5): one step from 1
+    assert [e.data["knob"] for e in ms.events.events if e.kind is EventKind.UNKNOWN_FALLBACK] == []
     act = [e for e in ms.events.events if e.kind is EventKind.POWER_ACTIVATED]
     assert act[0].data["x"] == 208 and act[0].side == 0
 
@@ -65,8 +65,11 @@ def test_seed_knob_and_strict(fgd, fakes):
     fired = _capture(fakes)
     ms = make_state(fgd, unknowns=UnknownsConfig(track_power_seed=12345))
     assert mp.activate_power(ms, fgd, ctx_for(ms, fgd), 0, ActivatePower(RHS, 208, 20), 1).accepted
-    assert fired[0][1].tower.rng_state == MinStdRand.seeded(12345).state
-    strict = make_state(fgd, unknowns=UnknownsConfig(strict=True))
+    # [RE-ECO] FirePowerTasks' tower-factory path (PlacementMode Tower) keeps the ctor state 1 for a non-zero seed
+    # (0x10012b7a0); only CreatePowerTowerInstance normalises it (was MinStdRand.seeded(12345).state).
+    assert fired[0][1].tower.rng_state == 1
+    assert MinStdRand.seeded(12345).state == 12345
+    strict = make_state(fgd, unknowns=UnknownsConfig(strict=True, track_power_seed=None))
     with pytest.raises(UnknownBehaviourError):
         mp.activate_power(strict, fgd, ctx_for(strict, fgd), 0, ActivatePower(RHS, 208, 20), 1)
 

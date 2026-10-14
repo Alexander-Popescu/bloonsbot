@@ -89,7 +89,9 @@ def test_freeplay_round_on_both_fields(harness):
     assert w0 == w1 and len(w0) == 3
     expect = freeplay.construct_freeplay_round(44, MinStdRand.seeded(424242), h.gd.rules)
     assert [w.bloon for w in expect.waves] == [w[0] for w in w0]
-    assert ms.round.round_seed != 424242  # the next seed was drawn after generating
+    # [RE-BLOONS] CONFIRMED: the seed sent each round is the app-session constant CRoundFactory+0xa8 (clock() at
+    # construction), so the default "constant" keeps it; the old "stream" model drew a new one after generating
+    assert ms.round.round_seed == 424242
     h.run_until(lambda hh: hh.ms.sides[0].bloons.n > 0)
     b = ms.sides[0].bloons
     assert b.freeplay[0] and b.natural[0]

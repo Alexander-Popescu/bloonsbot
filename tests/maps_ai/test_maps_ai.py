@@ -114,12 +114,13 @@ def test_known_spot_covers_more_than_a_far_one(gd):
 def test_tier_and_weapon_reach(gd):
     from bloonsim.maps_ai.spots import tier_ranges, weapon_reach_profile
 
-    assert tier_ranges(gd, "Bloonchipper")[(0, 0)] == 110.0 and tier_ranges(gd, "Bloonchipper")[(0, 1)] == 140.0
-    # base Apprentice bolt: TargetRange 120 (+45 MOAB HitAddon), the bolt flies 240
-    assert {(n, m) for n, m, _ in weapon_reach_profile(gd, "MonkeyApprentice", ())} == {(120.0, 165.0)}
-    # Dragon's Breath flames live 0.4 s at 185 px/s: 74 px + projectile + bloon radius, far below the 120 range
-    dragon = [(n, m, w) for n, m, w in weapon_reach_profile(gd, "MonkeyApprentice", (1, 1, 1)) if n < 120]
-    assert len(dragon) == 1 and 74 < dragon[0][0] < 100 and dragon[0][0] < dragon[0][1] < 165
+    # [merge] world units (ES §1.5): file ranges x 0.625 (110 -> 68.75, 140 -> 87.5), MOAB HitAddon 45 -> 28.125
+    assert tier_ranges(gd, "Bloonchipper")[(0, 0)] == 68.75 and tier_ranges(gd, "Bloonchipper")[(0, 1)] == 87.5
+    # base Apprentice bolt: TargetRange 75 (+28.125 MOAB HitAddon, rounded), the bolt flies 150
+    assert {(n, m) for n, m, _ in weapon_reach_profile(gd, "MonkeyApprentice", ())} == {(75.0, 103.0)}
+    # Dragon's Breath flames live 0.4 s at 115.625 u/s: 46.25 + projectile + bloon radius, below the 75 range
+    dragon = [(n, m, w) for n, m, w in weapon_reach_profile(gd, "MonkeyApprentice", (1, 1, 1)) if n < 75]
+    assert len(dragon) == 1 and 46 < dragon[0][0] < 75 and dragon[0][0] < dragon[0][1] < 103
     assert dragon[0][2] == max(w for _, _, w in weapon_reach_profile(gd, "MonkeyApprentice", (1, 1, 1)))
 
 

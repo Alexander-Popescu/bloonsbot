@@ -52,8 +52,9 @@ def test_temple_sacrifice_end_to_end(gd):
     sm = _place(sim, gd, "SuperMonkey", 200.0, 200.0, 1700.0)
     bomb = _place(sim, gd, "BombTower", 230.0, 200.0, 2000.0)  # Explosion level 1 -> slot 11
     ice = _place(sim, gd, "IceTower", 200.0, 250.0, 500.0)  # Freeze level 0 -> slot 15
-    dart = _place(sim, gd, "DartMonkey", 200.0, 339.9, 30000.0)  # Sharp: 30000 is not > 30000 -> level 3, slot 28
-    edge = _place(sim, gd, "DartMonkey", 340.0, 200.0, 50.0)  # d = 140: strict test keeps it
+    # TempleSacrifice TargetRange 140 is read x 0.625 = 87.5 world units (ES §1.5)
+    dart = _place(sim, gd, "DartMonkey", 200.0, 287.4, 30000.0)  # Sharp: 30000 is not > 30000 -> level 3, slot 28
+    edge = _place(sim, gd, "DartMonkey", 287.5, 200.0, 50.0)  # d = 87.5: strict test keeps it
     for _ in range(3):
         T.apply_upgrade(sim.side, gd, sim.ctx(), sm, 0, 0.0)
     T.apply_upgrade(sim.side, gd, sim.ctx(), sm, 0, 100000.0)  # Temple: PlacementFiringSequence [9] fires

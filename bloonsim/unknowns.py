@@ -35,139 +35,233 @@ class UnknownsConfig:
     #: parameter defaults to 0. Applied at the next tick boundary after arrival.
     network_latency_s: float = 0.0
     #: Which player slot is the host (schedules rounds; its towers come first in ReSeedTowers). ES UNKNOWN 13:
-    #: INFERRED slot 0.
+    #: INFERRED slot 0. [RE-BLOONS] the host branch of CGameScreen::StartRound @0x1004d2ca1 runs when the local
+    #: slot (+0x1070) is 0 (or +0x1074 is set, written 1 in ResetGame @0x1004c8fef); which lobby player gets local
+    #: slot 0 is decided by the matchmaking layer (OPEN, dynamic only). Default 0 kept.
     host_slot: int = 0
     #: How the opponent's field is observed. The real client shows a *mirror* that lags by the latency and drifts
     #: slightly (corrected by empty-region sync). "authoritative" = observe the true field (sim convention).
     observe_opponent_field: str = "authoritative"
     #: The sender checks queue-full against its mirror of the receiver's queue (ES §8.1). The sim approximates the
-    #: mirror as the receiver's queue plus sends still in flight to it.
+    #: mirror as the receiver's queue plus sends still in flight to it. [RE-BLOONS] CONFIRMED semantic:
+    #: CBloonSendPanel::SendBloons @0x1004b4c06 calls IsBloonSendQueueFull on the CGame passed in (screen+0x2e8, the
+    #: local mirror of the opponent's field); equal to "queue_plus_in_flight" at latency 0, an approximation of the
+    #: mirror's lag otherwise.
     sender_queue_check: str = "queue_plus_in_flight"
 
     # ---- RNG (ES §7) ----
     #: Seed of a tower placed mid-round: the game uses clock() (not reproducible) until the next round-start
     #: reseed. "stream" = draw it from rng stream "side<i>.clock_seed".
+    #: [RE-ECO] CONFIRMED (not reproducible): CGame::HandleEvent(CTowerSpawnedEvent) 0x1002184b9-0x1002184e6 sets
+    #: tower+0x330 = clock() mod (2^31-1), 0 -> 1 (libc ``_clock`` stub @0x1009bbc66; CPU time of the process). A tower
+    #: added with +0x33c set (power towers, CTowerManager::Add @0x10016cafa) gets no CTowerSpawnedEvent. Only an lldb
+    #: read can give real values; "stream" stays the sim stand-in.
     new_tower_seed: str = "stream"
-    #: Seed the host sends with each round (freeplay generation). Its origin (host CRoundFactory+0xa8 state) is
-    #: not modelled; "stream" = rng stream "host.round_seed".
-    round_seed_source: str = "stream"
+    #: Seed the host sends with each round (freeplay generation). [RE-BLOONS] CONFIRMED origin: the global
+    #: CRoundFactory (CBloonsTD5Game::LoadContent @0x10001d84c) stores ``clock()`` in +0xa8 in its constructor
+    #: (@0x10009345c-0x100093461) and nothing writes it again, so every SHostStartingARound (StartRound
+    #: @0x1004d2d6d, HandleEvent(CRoundEndedEvent) @0x1004d7a1a/0x1004d7b37) carries the **same** value for the whole
+    #: app session; CRoundFactory::Seed @0x1000945c8 resets the factory RNG (+0xa4) to it each time. The value
+    #: itself (process CPU time at load) is not reproducible. "constant" (default) = one draw from rng stream
+    #: "host.round_seed" per match, reused every round; "stream" = a fresh draw per round (old behaviour).
+    round_seed_source: str = "constant"
     #: libc rand() jitter in RandomFire.FireSubTasks (+-5 when no path point is found in 100 tries); "stream".
+    #: [RE-ECO] CONFIRMED (not reproducible): libc ``rand()`` (stub @0x1009bc12e), seeded once per process with
+    #: ``srand(time(NULL))`` (CApp::PreRenderInit 0x1007487a1-0x1007487aa, CBloonsTD5Game::LoadContent
+    #: 0x10001d3c7-0x10001d3d0) and shared with every cosmetic rand() caller (particles, pops, SFX), so its state at a
+    #: RandomFire fallback depends on wall-clock time and everything drawn before. "stream" stays the sim stand-in.
     libc_rand_source: str = "stream"
     #: Seed passed to CreatePowerTowerInstance for a placed track power (Red Hot Spikes spread). ES UNKNOWN 11.
-    #: None -> lenient: seed 0 path (one MINSTD step from state 1).
-    track_power_seed: int | None = None
+    #: [RE-ECO] CONFIRMED 0: CPowerButton::HandleEvent(CTowerPlacementDone) passes r8d = 0 to FirePowerTasks
+    #: (0x1004664a5), as does CPowerButton::FirePower (0x1004658a3). Red Hot Spikes (tower type 1<<37, PlacementMode
+    #: Tower = 2) takes FirePowerTasks' tower-factory path (0x10012b77f): CTowerFactory::Instantiate leaves +0x330 = 1
+    #: (CBaseTower ctor @0x1002b12a3) and, the seed being 0, one MINSTD step is taken (0x10012b7a6-0x10012b7d5):
+    #: state 48271. A non-zero seed (only replayed copies) leaves the state at 1 on that path.
+    track_power_seed: int | None = 0
 
     # ---- bloons / paths (ES §3) ----
-    #: Child spacing per parent type, px (half the compound-sprite width, capped at 20). ES UNKNOWN 1.
-    #: None -> WS2 derives it from BloonSprites JSON if possible, else reports UNKNOWN and uses 0.
+    #: Child spacing per parent type, px. ES UNKNOWN 1. [RE-BLOONS] CONFIRMED rule (PopBloon
+    #: @0x10010b2a5-0x10010b310): ``s = 0.5 * (GetMaxXY - GetMinXY).x`` of the parent (0.5 @0x100b0daa8), replaced by
+    #: 20 (@0x100b0dfcc) when ``20 <= s``. The bounds are the prototype's CalculateBounds(false) x the .bloon Scale,
+    #: copied into the instance and scaled again (CBloonFactory::Create @0x100082d9d, Instantiate
+    #: @0x100083e02-0x100083ec4): width = Scale^2 x scene width (``engine.bloons.sprite_bounds``). None (default) =
+    #: that rule; a dict {type: px} overrides it per type (tests / experiments).
     child_spacing_px: dict[str, float] | None = None
-    #: Path segment lengths are Euclidean (ES UNKNOWN 2, INFERRED yes).
+    #: Path segment lengths are Euclidean. [RE-BLOONS] CONFIRMED True: float32 sqrtf per segment
+    #: (CSparseGraph::AddNode @0x1002335c3, AddLink @0x100233755, CPath::Setup @0x100240d32; engine.paths).
     path_lengths_euclidean: bool = True
-    #: Path link flag bit meaning "underground" (data has link flags 1 and 3). Hypothesis: bit value 2.
+    #: Path link flag bit meaning "underground". [RE-BLOONS] CONFIRMED 2: CBloon::IsUnderground @0x100173460 =
+    #: type < 0x1000 and (moveFlags & 2) and not (moveFlags & 0x200).
     link_flag_underground_bit: int = 2
-    #: Natural spawn node when a map has no pattern modifier ("first_spawn_flagged"; maps/_index.md).
+    #: Natural spawn node when a map has no pattern modifier. [RE-BLOONS] CONFIRMED "first_spawn_flagged":
+    #: CPathManager::Load @0x100242551-0x100242569 calls GeneratePath(0) on the spawn-flag list (+0x68).
     natural_spawn_without_pattern: str = "first_spawn_flagged"
-    #: How CanTargetUnderground interacts with the bloon flags +0x2f8/+0x2f9 (ES UNKNOWN 3).
-    #: "weapon_flag_only" = underground bloons are targetable iff the weapon has CanTargetUnderground.
+    #: How CanTargetUnderground interacts with targeting (ES UNKNOWN 3). [RE-BLOONS] CONFIRMED "weapon_flag_only":
+    #: CWeaponFactory::Create @0x1000ae1d1-0x1000ae201 adds exclude term 0x40 (IsUnderground, via
+    #: CBloonTargetingFilter::GetFlags @0x1001607bc) when CanTargetUnderground (+0x199) is false; collision
+    #: (@0x10010c934), RayIntersect and the other bloon getters always skip underground bloons. +0x2f8/+0x2f9 are the
+    #: locked / inactive flags (WS4b), unrelated.
     can_target_underground: str = "weapon_flag_only"
 
     # ---- statuses / combat (ES §5) ----
     #: PercentageChance for statuses other than MoveToPath/TempestTornado (ES UNKNOWN 4). CONFIRMED "ignore":
     #: +0x214 is read only in the 0x10 / 0x20 branches of CApplyStatusEffectTask::Apply @0x100395b16 (ES §5.9).
     percentage_chance_other_statuses: str = "ignore"
-    #: ReturnToSender / MoveToTouch movement and aircraft motion beyond ES §6.3 (ES UNKNOWN 5): None = unimplemented.
-    return_to_sender_movement: str | None = None
-    #: Does Tower Boost reach aircraft? ES §9.2 says the modifier is also added to each tower's +0x128 children
-    #: (aircraft and sub-towers); ES UNKNOWN 6 keeps ModifyMovingTowers=false open. Default follows §9.2.
+    #: ReturnToSender / MoveToTouch movement (ES UNKNOWN 5). [RE-AIR] SETTLED "binary": ReturnToSender is CONFIRMED
+    #: (ES §5.8); CMoveToTouchMovement (Process @0x1003fdb98, RefreshTargetPosition @0x1003fdc98, ReadMovement
+    #: 0x1000ba0ed: only Speed) flies at Speed toward the touch point, which with no touch stays at the constructor's
+    #: screen centre (@0x1003fd9c0), snaps on overshoot and never terminates; no 6.24 data uses it (ES §5.2).
+    #: Aircraft flight is ``aircraft_motion``. None = report MoveToTouch as UNKNOWN (old behaviour).
+    return_to_sender_movement: str | None = "binary"
+    #: Does Tower Boost reach aircraft? [RE-AIR] CONFIRMED True: CApplyTowerModifierTask::FireAt @0x100399e68 adds the
+    #: modifier to every in-range tower and to each entry of its +0x128 aircraft vector (0x10039a22e-0x10039a26e, no
+    #: range or filter test); ModifyMovingTowers (+0x24a, ReadJSON 0x1003987b8) only subscribes to CTowerMovedEvent
+    #: (FireAt 0x10039a00e, HandleEvent @0x100399746) and is never tested against aircraft (ES §9.2). False = tests.
     boosts_affect_aircraft: bool = True
     #: Re-activating a power while its effect runs: timed modifiers are Stackable by default (ES §6.2), so a
     #: second Tower Boost adds a second modifier ("stack"). INFERRED.
+    #: [RE-ECO] CONFIRMED "stack": CApplyTowerModifierTask::AddModifier @0x100398be8 clears the priority level only
+    #: when ReplacesPriorityLevel (+0x3eb) is set or Stackable (+0x3ec) is clear (0x100398c24-0x100398ce3); ctor
+    #: defaults +0x3eb = 0, +0x3ec = 1 (0x100398018/0x100398022, keys read at 0x100398885/0x1003988bd) and
+    #: TowerPower_Boost.weapon sets neither. (With a 30 s cooldown and a 12 s boost it cannot overlap itself here.)
     power_reactivation: str = "stack"
-    #: Upgrading: a swapped-in weapon is a new CWeapon (idle = ready); in-place edits keep the timer (ES §6.1,
-    #: INFERRED). "new_weapon_idle" | "keep_all".
+    #: Upgrading: a swapped-in weapon is a new CWeapon (idle = ready); in-place edits keep the timer.
+    #: "new_weapon_idle" | "keep_all".
+    #: [RE-UPG] CONFIRMED "new_weapon_idle": CTowerFactory::AddWeapon @0x10009fd0e builds a fresh CWeapon
+    #: (CBaseFactory::Construct, call @0x10009fdff), resets the slot's active byte (@0x10009fe7c) and SetWeapon;
+    #: weapons not named in "Weapons" are edited in place (CWeaponFactory::ApplyUpgrade @0x1000bb2bc).
     weapon_on_swap: str = "new_weapon_idle"
-    #: SelectByType with several matching siblings at the shallowest depth: "all" or "first" (_schema_group_b §7).
-    select_by_type_siblings: str = "all"
+    #: SelectByType: "dfs_first" = the first task of that Type in depth-first pre-order; legacy readings "all" /
+    #: "first" = every / the first match at the shallowest depth (_schema_group_b §7).
+    #: [RE-UPG] CONFIRMED "dfs_first": ApplyTaskUpgrades @0x1000b04b0 -> SNode::GetFirstChildByTaskType @0x1000c17b0.
+    select_by_type_siblings: str = "dfs_first"
     #: Replace with a nested dict: "deep_merge" (group A) or "replace" (group B).
+    #: [RE-UPG] CONFIRMED "deep_merge" for Movement (ReadTask @0x1000b0c72: the op's Movement is the primary map,
+    #: per-key overwrite on the existing movement; a different Movement Type builds a fresh movement,
+    #: ReadMovement @0x1000b9d86). TowerModifier Modifier is replaced whole (reset @0x100398911).
     nested_replace: str = "deep_merge"
 
     # ---- economy / farms (banana_farm.md, ES §6.4) ----
     #: Banana Farm placed between rounds: INFERRED it fires its shots at once, 1 s apart (ES UNKNOWN 7).
+    #: [RE-ECO] CONFIRMED "fire_immediately": CWeapon::HandleEvent(CTowerSpawnedEvent) @0x10036cbd4 only resets the
+    #: AllowFiringOnlyOnRoundStart weapon while a round is active (rm+0x40, 0x10036cbf9); otherwise the new weapon keeps
+    #: its ctor state IDLE (+0x60 = 2 @0x10036c5c6), CWeapon::Process (frozen only for ManuallyFired/+0x188 weapons,
+    #: 0x10036d00f-0x10036d02f) begins firing (RequiresTargetToFire false) and CWeapon::Fire @0x10036db8e fires while
+    #: shots(+0x140) < MaxShots(+0x130): MaxShots shots, the data CooldownTime (1.0 s) + wind-up apart.
     farm_between_rounds: str = "fire_immediately"
-    #: Sell value basis: trunc(SellPriceModifier x value); the composition of "value" is UNKNOWN.
+    #: Sell value basis: trunc(SellPriceModifier x value).
+    #: [RE-UPG] CONFIRMED "total_spent": CGameRules::CalculateTowerSellPrice @0x10029d020 reads tower +0x1b4
+    #: (f32(uint) x f32 SellPriceModifier), = the charged buy price (tower_placement::buy_tower @0x10053d836) plus
+    #: every charged upgrade price (CTowerManager::UpgradeTower adds CalculateUpgradePrice).
     sell_value_basis: str = "total_spent"
     #: Bank IncomeChange (+30/+80) applied at every round end and cumulative (banana_farm.md OQ 1).
+    #: [RE-ECO] CONFIRMED True, but at ROUND START: "FiresOnRoundEnd" (+0x160, CWeaponFactory::Create 0x1000adbbc)
+    #: weapons fire from CWeapon::HandleEvent(CRoundStartedEvent) 0x10036ca53-0x10036caa3 (enabled, IDLE, counter
+    #: +0x168 >= NumberOfRoundsBetweenShots +0x164, default 0); the CRoundEndedEvent handler @0x10036cbc8 is empty.
+    #: CIncomeChangeTask::FireAt @0x10062e31e -> CGameProfile::UpdateIncome @0x10024edd0 adds (income += delta).
     bank_income_change_cumulative: bool = True
     #: Bank round order: "deposit_then_interest" (assumed in banana_farm.md).
+    #: [RE-ECO] CONFIRMED "deposit_then_interest": the interest runs at the next ROUND START on the whole balance
+    #: (CWeapon::HandleEvent(CRoundStartedEvent) 0x10036c9c6-0x10036ca43), after every deposit of the round
+    #: (CWeapon::AddFunds @0x10036e1d8 during the round), then the MaxMoney cap.
     bank_interest_order: str = "deposit_then_interest"
     #: Non-faithful convenience: collect pickups automatically (off for faithful play).
     assist_auto_collect: bool = False
 
     # ---- sends / rounds ----
     #: Do CamoUnlockRound / RegenUnlockRound also get BloonUnlockRoundOffset (+2)? (bloon_sends.md OQ 2)
+    #: [RE-BLOONS] CONFIRMED False: the camo / regen toggles are created with the raw rules values +0x32c / +0x33c
+    #: (InitLayout @0x100674ec2 / 0x10067519a; CToggleButton+0x258 @0x1004b2830) and unlock when round >= value
+    #: (UpdateAvailability @0x1004b33e6-0x1004b33f9); no offset or multiplier.
     camo_regrow_unlock_offset_applies: bool = False
-    #: The fail-safe timer uses CRoundManager+0x3c = CRound::GetDuration() at round start (ES UNKNOWN 9, believed yes).
+    #: The fail-safe timer uses CRoundManager+0x3c = CRound::GetDuration() at round start (ES UNKNOWN 9).
+    #: [RE-BLOONS] CONFIRMED True: CRoundManager::StartRound @0x100157179-0x100157182 stores GetDuration() in +0x3c;
+    #: CGameScreen::StartRound @0x1004d2cc9-0x1004d2d3d adds f32(f32(+0x3c + 10.0 @0x100b0f0e0) + float(round)).
     failsafe_uses_spawn_window: bool = True
 
     # ---- powers (ES §9.4) ----
     #: Red Hot Spikes "LimitedAmount 3": None = no extra cap beyond Count (meaning UNKNOWN, ES UNKNOWN 11).
+    #: [RE-ECO] CONFIRMED None: LimitedAmount is stored at STowerInfo+0x4c/+0x54 (CTowerFactory::Create
+    #: 0x10009b37b-0x10009b3e3) and nothing else in __text reads those offsets (only the STowerInfo ctor 0x1000a6a11).
     track_power_limited_amount_cap: int | None = None
     #: Whether the PlacementRadius 8 footprint is used for track-power placement (ES UNKNOWN 11).
+    #: [RE-ECO] CONFIRMED True: the power tower is placed through CTowerPlacementScreen (BeginPlacingPowerTower
+    #: @0x1004654ec) -> tower_placement::can_place @0x10053bc10 -> CMap::CanPlaceTower(CBaseTower*) @0x1002273ce:
+    #: UseRadiusPlacement (+0x217) -> HitTest(PATH) over the +0x218 radius (0x100227402-0x10022752a).
     track_power_uses_placement_radius: bool = True
     #: Track-power tower BaseCost (1) charged in cash? (powers.md OQ 6)
+    #: [RE-ECO] CONFIRMED False: BeginPlacingPowerTower sets the placement data's "pay with energy" byte (data+0x39 =
+    #: 1, 0x100465547), copied to CTowerPlacementScreen+0x27b (Init 0x100539a25); CalculateTowerBaseCost @0x10053a000
+    #: then returns PowerEnergyCost (CGameRules+0x2d0, 0 in FreePowerups) for tower types >= 1<<37, and buy_tower
+    #: @0x10053d749 spends it as energy
+    #: (SpendEnergy, 0x10053d887-0x10053d90d), never RemoveMoney. BaseCost is not charged.
     track_power_charges_base_cost: bool = False
 
     # ---- match / lobby ----
     #: Player 0's map side in the sim; which .map side is local in the real game is UNKNOWN (placement.md §9).
+    #: [RE-BLOONS] still OPEN: each field's side offset is the map rect centre minus half the mask size
+    #: (CMap::Load @0x100227c58-0x100227c88), which depends on the screen layout, and slot -> side is chosen by the
+    #: lobby; dynamic check only.
     player0_side: str = "left"
     #: Order of actions from different players stamped for the same tick (sim convention: real input is applied
-    #: between frames, outside the fixed-step loop).
+    #: between frames, outside the fixed-step loop). [RE-BLOONS] still OPEN: the two clients apply their own input
+    #: between frames and the opponent's on network delivery, so there is no in-game order to recover statically.
     action_order_within_tick: str = "player_index"
     #: Extra random-roll ("lottery") tower allowed in the arena loadout (10_open_questions.md #4).
     extra_lottery_towers: int = 0
 
     # ---- WS5 additions ----
-    #: Precision of the send price product ``Cost * CamoCostMod * RegenCostMod`` (bloon_sends.md: "Costs are floats",
-    #: e.g. camo BlueGroup1 = 92.4; float vs double arithmetic in CalculateSetCost not traced). "float64" | "float32".
-    send_cost_arithmetic: str = "float64"  # [WS5]
-    #: How "owns a Monkey Town" is detected for MonkeyTownIncomeMultiplier (bloon_sends.md rules table: Monkey
-    #: Village path-1 tier-3; the binary's ownership test was not traced): (tower type, path index, min tier).
+    #: Precision of the send price product ``Cost * CamoCostMod * RegenCostMod``. [RE-BLOONS] CONFIRMED "float32"
+    #: (CBloonSendPanel::CalculateSetCost @0x1004b43b0): m = 1.0 x each spawn-modifier cost mult, then (type <= 0xfff
+    #: only) m = f32(m * CamoCostMod) if camo, m = f32(m * RegenCostMod) if regen, cost = f32(m * Cost); the charge
+    #: is RemoveMoney(double(cost)) after cash >= cost (@0x1004b4c25 / 0x1004b4c9b). "float64" = old approximation.
+    send_cost_arithmetic: str = "float32"  # [WS5]
+    #: How "owns a Monkey Town" is detected for MonkeyTownIncomeMultiplier: (tower type, path index, min tier).
+    #: [RE-BLOONS] CONFIRMED ("MonkeyVillage", 0, 3): CBloonSendPanel::CalculateIncomeChange calls
+    #: GetNumberOfUpgradedTowers(0x2000 = MonkeyVillage, (3, 0)) @0x10016eb5a: towers with type 0x2000, path0 >= 3.
     monkey_town_upgrade: tuple[str, int, int] = ("MonkeyVillage", 0, 3)  # [WS5]
-    #: Targeting options the UI offers when a tower defines no ``AvailableTargetModes`` (the key only appears on
-    #: Sub upgrades, research/towers/_schema_group_a.md; the UI's default list is not in the data).
+    #: Targeting options of a tower whose upgrades added no target modes and whose base TargetingMode is one of
+    #: First/Last/Close/Strong (or absent). Any other base mode offers only itself.
+    #: [RE-UPG] CONFIRMED: CTowerFactory::Create (0x10009cfaf-0x10009d0ef) fills STowerInfo +0x1b0 with
+    #: First, Last, Close, Strong when TargetingMode is in that set (bitmask 0x116), else [TargetingMode];
+    #: CTowerUpgradeScreen_Tablet::ChangeTargetMode @0x1006cc2b2 uses tower +0x248 (upgrade-added) if non-empty.
     default_target_modes: tuple[str, ...] = ("First", "Last", "Close", "Strong")  # [WS5]
 
     #: Free-form additions while a knob is being designed; the adder must document each key.
     extra: dict[str, Any] = field(default_factory=dict)
 
     # ---- [WS2] bloons / paths / rounds ----
-    #: [WS2] Which stretch of a route counts as "on an underground link" (ES §3.2: "non-MOAB bloons on a link
-    #: flagged underground"; the extent is not traced). "link_gap_and_node" = the gap before the entered node plus
-    #: that node (every node entered through a Flags=3 link is a 2-point tunnel segment, research/maps/_index.md);
-    #: alternatives "node_only", "link_gap_only".
-    underground_span: str = "link_gap_and_node"
-    #: [WS2] Does the regrow timer advance while the bloon is already at its spawned (maximum) type? ES §3.5 says
-    #: the timer is carried over but not whether it runs at the top type. False = it only runs while the bloon is
-    #: below its spawned type (WORK_BREAKDOWN WS2 "damaged to Green regrows after 181 ticks" assumes this).
-    regrow_timer_runs_at_spawned_type: bool = False
-    #: [WS2] "One layer up" when the regrow path is ambiguous (ES §3.5 only says "one layer toward the spawned
-    #: type"). The candidates are the types whose ChildBloons contain the current type and from which the spawned
-    #: type is reachable (e.g. a Pink under a spawned Zebra: Black or White). "lowest_flag" = the candidate with the
-    #: lowest type flag; "highest_flag" the other way.
-    regrow_parent_choice: str = "lowest_flag"
-    #: [WS2] Is the Freeplay status (ES §3.6) copied to the children on pop? ES §3.3: surviving statuses are copied;
-    #: CFreeplayStatusEffect's NumPersists was not read. True = it persists (every non-MOAB descendant of a freeplay
-    #: bloon also pops into one child, Ceramic descendants get HP 38).
+    #: [WS2] Which stretch of a route counts as "on an underground link". [RE-BLOONS] CONFIRMED "node_only" with
+    #: ``(cum[first], cum[last]]`` bounds: CPath::Move @0x1002405fa / LocatePositionOnPath @0x10024040a give the
+    #: flags of the link entering node k while ``cum[last(k-1)] < d <= cum[last(k)]`` and add 0x200 when the two
+    #: bracketing points lie on different nodes (the gap, including d == cum[first(k)]); IsUnderground
+    #: @0x100173460 is false under 0x200. Alternatives (old fallbacks, ``[lo, hi)``): "link_gap_and_node",
+    #: "link_gap_only".
+    underground_span: str = "node_only"
+    #: [WS2] Does the regrow timer advance while the bloon is already at its spawned (maximum) type?
+    #: [RE-BLOONS] CONFIRMED True: CRegenStatusEffect::Process (@0x1001eaa5e..0x1001eac93) always adds
+    #: dt (x0.5 when glued, mask 0x6000000002; paused under mask 0x25800001) and at >= 3.0 (+0xb0) subtracts 3.0 and
+    #: calls UpgradeBloon, which does nothing when the type history has one entry.
+    regrow_timer_runs_at_spawned_type: bool = True
+    #: [WS2] "One layer up" for a regrow. [RE-BLOONS] CONFIRMED "lineage": CRegenStatusEffect keeps a deque of the
+    #: bloon's own type history (Apply pushes the current type when it differs from the back; GetCopy copies it to
+    #: the children); a regrow pops the back and grows into the new back (+0x288), i.e. the type the bloon actually
+    #: popped from. "lowest_flag" / "highest_flag" = the old graph-based guesses (used only for bloons without a
+    #: recorded history).
+    regrow_parent_choice: str = "lineage"
+    #: [WS2] Is the Freeplay status (ES §3.6) copied to the children on pop? [RE-BLOONS] CONFIRMED True: the
+    #: CFreeplayStatusEffect constructor @0x1001c7603 passes layers -1 and an empty filter.
     freeplay_status_inherited: bool = True
-    #: [WS2] Do *sent* bloons get the Freeplay status after TargetRound? ES §8.3 lists the Freeplay step inside
-    #: CBloonWave::SpawnBloon (shared by natural and sent waves); ES §3.6 / research say "natural bloons".
-    #: True follows the code path of ES §8.3.
+    #: [WS2] Do *sent* bloons get the Freeplay status after TargetRound? [RE-BLOONS] CONFIRMED True:
+    #: CBloonWave::SpawnBloon @0x10034adeb-0x10034ae37 tests only round > rules+0x2c, sent or not.
     freeplay_status_on_sent: bool = True
-    #: [WS2] How an RBEDamage overflow pool is spent across the children (ES §3.4 only says "spent across the
-    #: children in order; if >= the children's RBE no children are created"). "child_rbe_in_order" = for each child
-    #: in order, share = min(pool, child file RBE), pool -= share; share == RBE -> that child is not created;
-    #: 0 < share < RBE -> the child is created and its health drops by share (marked popped at <= 0).
-    rbe_damage_spend: str = "child_rbe_in_order"
+    #: [WS2] How an RBEDamage overflow pool is spent across the children. [RE-BLOONS] CONFIRMED "true_rbe_pool"
+    #: (PopBloon @0x10010b69f-0x10010b6fe): every child is created; pool = -parentHealth; for each child in order
+    #: while pool > 0: ApplyDamage(child, pool, parent's last damage type); popped -> pool = f32(pool -
+    #: GetTrueRBE(child)), else pool = 0. Dead children pop at once (RecursivePop, breadth-first). No children at
+    #: all when -health >= f32(TrueRBE(parent) - maxHealth) (@0x10010b178-0x10010b219). "child_rbe_in_order" = the
+    #: old WS2 guess (shares of the file RBE, fully consumed children not created).
+    rbe_damage_spend: str = "true_rbe_pool"
 
     # ---- WS4: statuses, modifiers, collectables, bank, powers ----
     #: How a tower-RNG draw becomes the ``u`` of ``lerp(MoneyRange, u)`` (banana value, IncomeChange). ES §6.4 says
@@ -178,7 +272,13 @@ class UnknownsConfig:
     tower_rng_unit: str = "x_over_2_31"
     #: Initial heading of a collectable's Forward movement (ES §6.4 gives speed 250, decay 0.95, KeepOnScreen, but
     #: not the direction). "from_tower" = away from the owner tower (research: "drifts outward"); "none" = 0 rad.  [WS4]
-    collectable_heading: str = "from_tower"
+    #: [RE-ECO] CONFIRMED "fire_direction": CCollectableTask::FireAt calls the movement's OnWeaponFired with its FireAt
+    #: position and direction (0x1003b655a-0x1003b656c); CForwardMovement::OnWeaponFired @0x1003f4e76 uses the
+    #: movement's Direction key if set, else the fire direction, normalised (zero stays zero = no movement), and puts
+    #: the task at the FireAt POSITION (vtable +0x58). A banana's RandomFire passes (origin, random offset)
+    #: (CRandomFireTask::FireSubTasks, no TargetIsWeaponTaskOrigin), so it starts at the tower and flies outward.
+    #: "from_tower" = the old WS4 model (start at the random point, heading away from the tower).
+    collectable_heading: str = "fire_direction"
     #: Collectable expiry test after ``elapsed += dt`` (ES §6.4: "expires after 15 s"; comparator not traced).  [WS4]
     #: [WS9] SETTLED ">=": CCollectableTask::Process 0x1003b6823-0x1003b683b (``elapsed += dt; elapsed >= Duration``,
     #: only when Duration > 0; ctor default Duration -1 = never, 0x1003b5859).
@@ -188,13 +288,19 @@ class UnknownsConfig:
     #: [WS9] SETTLED True: CWeapon::AddFunds @0x10036e1d8 (balance +0x174 += n; > MaxMoney +0x16c -> MaxMoney).
     bank_deposits_capped: bool = True
     #: Rounding of the bank balance after interest: "none" (float64) | "trunc" (whole dollars). Not in ES.  [WS4]
-    bank_interest_rounding: str = "none"
-    #: TowerModifier ``ApplyToUserTower`` default when the key is absent. INFERRED False: every self-buff in the
-    #: data (Range 0, strict d^2 < r^2) sets it true explicitly.  [WS4]
+    #: [RE-ECO] CONFIRMED "trunc": the balance is a CCryptVar<unsigned> (+0x174); at round start
+    #: ``balance = cvttss2si(f32(balance) * f32(InterestMultiplier +0x170))`` (0x10036c9e4-0x10036c9f1), then
+    #: ``balance > MaxMoney (+0x16c) -> MaxMoney`` (unsigned compare, 0x10036ca23). "trunc" = that float32 product.
+    bank_interest_rounding: str = "trunc"
+    #: TowerModifier ``ApplyToUserTower`` default when the key is absent.  [WS4]
+    #: [RE-UPG] CONFIRMED False: CApplyTowerModifierTask ctor @0x100397ec6 (movw $0x100, +0x248 @0x100397f9f:
+    #: ApplyToUserTower=false, ModifyNewlySpawnedTowers=true).
     apply_to_user_tower_default: bool = False
-    #: CombineModifiers takes "the first aura that changes" a stat (ES §6.2). "key_present" = an aura whose Modifier
-    #: lists the stat; "non_identity" = only pairs other than [1, 0].  [WS4]
-    aura_changes_stat_rule: str = "key_present"
+    #: CombineModifiers takes "the first aura that changes" a stat (ES §6.2). "non_identity" = an aura whose
+    #: |f(100) - 100| > 0.01 for that stat (f = the modifier's own calc); "key_present" = whose Modifier lists it.
+    #: [RE-UPG] CONFIRMED "non_identity": CTowerManager::CombineModifiers @0x10016d59c compares |f(100) - 100|
+    #: against 0.01 per stat (A first, then B, else the default); flag stats: the first modifier with the flag set.
+    aura_changes_stat_rule: str = "non_identity"
     #: StrongGlue on MOAB-class: speed scale multiplier. CONFIRMED per status (CApplyStatusEffectTask::Apply):
     #: StrongGlueTop x1.33 (0x10039672c, @0x100b1e2a4), StrongGlueBottom x1.2 (0x10039623f, @0x100b0dfc0), for MOAB,
     #: BFB and ZOMG. None = that confirmed rule; a {bloon type: mult} dict overrides it (tests only).  [WS4]
@@ -202,9 +308,15 @@ class UnknownsConfig:
     #: Bloon Boost status on children (ES §9.3, UNKNOWN 14): "full_duration" = GetCopy resets the copy to the full
     #: original duration (copy semantics CONFIRMED, inheritance path INFERRED); "remaining" = keep the parent's
     #: remaining time.  [WS4]
+    #: [RE-ECO] CONFIRMED "full_duration": CBloonManager::PopBloon copies every surviving status to each child with
+    #: GetCopy (vtable +0x10, 0x10010b7ce) + AddStatusEffect (0x10010b80c); CModifySpeedStatusEffect::GetCopy
+    #: @0x1001e1c90 sets the copy's remaining (+0x18) to the original duration (+0x14) unless +0x84 is set, and the
+    #: Bloon Boost status is built with +0x84 = 0 (CBloonManager::Add 0x10010980a). Process @0x1001e1d54 counts +0x18.
     bloon_boost_child_copy: str = "full_duration"
     #: Track-power placement also runs DoesTowerOverlap against the player's towers (not traced, ES §9.4).  [WS4]
-    track_power_checks_overlap: bool = False
+    #: [RE-ECO] CONFIRMED True: CMap::CanPlaceTower(CBaseTower*) ends with !CTowerManager::DoesTowerOverlap
+    #: (0x10022746a-0x10022747d) for every tower, power towers included (placement screen path, see above).
+    track_power_checks_overlap: bool = True
     #: Diminishing returns on re-applied statuses (Ice: DiminishingReturnsDur/Mult/Max). CONFIRMED
     #: (CApplyStatusEffectTask::Apply 0x1003967b2-0x10039697e, CDiminishingReturnsStatusEffect 0x100677e0e-0x1006781b6;
     #: ES §5.9): n = applications within Dur of the last one, refused at n >= Max, duration x Mult^n, an existing
@@ -213,28 +325,33 @@ class UnknownsConfig:
 
     # ---- upgrade resolution (data/upgrades.py; ES §6.1 says only "incremental"; the op semantics are research) ----
     #: [WS1] An upgrade ``Adjust`` naming a field the weapon/task/tower lacks. "insert" = treat it as 0 / empty and
-    #: store the delta (group-B generator, research/towers/_schema_group_b.md §7; required for every Monkey Village
-    #: upgrade, whose Modifier keys are absent from the base weapon); "noop" = skip it (group-A generator,
-    #: _schema_group_a.md §4 "absent field ... no-op"). Not traced in CTowerFactory::ApplyUpgrade.
+    #: store the delta; "noop" = skip it (group-A generator, _schema_group_a.md §4).
+    #: [RE-UPG] CONFIRMED "insert": the binary re-reads the existing C++ object with the op as the adjust map
+    #: (JSON_PropertyReader: value = current + adjust, ReadFromObject<double> @0x10008b75c), so an absent field adds
+    #: onto the constructor default (taken as 0); a TowerModifier Modifier stat absent from the map is inserted
+    #: (Adjust<map> @0x1008068b6). The C++ ctor defaults of the few absent task fields were not all read.
     adjust_absent_field: str = "insert"  # [WS1]
-    #: [WS1] An ``Adjust`` carrying a string/bool/list on an existing field. "merge" = strings/bools overwrite,
-    #: numeric pairs add element-wise, lists append new items (group-B generator); "ignore" = unchanged (group A).
-    adjust_non_numeric: str = "merge"  # [WS1]
-    #: [WS1] Counters ``RequiresMinUpgradeCounters`` is checked against under incremental application: "after"
-    #: this purchase (upgrades.py docstring, INFERRED) or "before" it. See docs/simulator/upgrade_diff_report.md.
-    rmuc_counters: str = "after"  # [WS1]
-    #: [WS1] What a weapon-slot swap does to the effects of upgrades bought earlier (ES §6.1 says only
-    #: "incremental at purchase" and "a swapped-in weapon is a new CWeapon", INFERRED). "none" = lost (the fresh
-    #: weapon file replaces them; the WS0 model); "replay" = the earlier purchases' WeaponUpgrade entries are
-    #: re-applied to the swapped slots; "rebuild" = every purchase rebuilds from the base tower with the owned
-    #: upgrades in purchase order; "rebuild_file_order" = the research rebuild model (_schema_group_a.md §5) at
-    #: every purchase (fits every wiki-checked number). The data is authored for carry-over
-    #: (RingOfFire.weapon cooldown 1.3242857 = 0.2022857 + the path-1 cuts; Triple Darts centre pierce; bank 2/3 =
-    #: 63): docs/simulator/upgrade_diff_report.md. Needs an lldb check (proposed ES dynamic check #29 extension).
-    #: DEFAULT CHOSEN 2026-10-10 (user: "whatever is most likely the observed in-game behaviour"):
-    #: "rebuild_file_order" is the only reading that reproduces every wiki-measured number; revisit after the
-    #: ES dynamic check #29 extension.
-    upgrade_swap_replay: str = "rebuild_file_order"  # [WS1]
+    #: [WS1] An ``Adjust`` carrying a string/bool/list. "binary" = bools OR, strings append, arrays append (all
+    #: items), TowerModifier Modifier pairs overwrite, Movement Type is a type check; "merge" = strings/bools
+    #: overwrite, numeric pairs add, lists append new items (group-B generator); "ignore" = unchanged (group A).
+    #: [RE-UPG] CONFIRMED "binary": Read<bool> @0x100081cdc ORs, Read<string> @0x100085588 appends, Adjust<JV>
+    #: @0x100806988 (jump table @0x100806c70), TasksToProcessOnCollision append @0x1000b67e3, ReadTowerModifier
+    #: @0x1000a064a sets each pair, ReadMovement @0x1000b9d86 keeps the movement when Type matches.
+    adjust_non_numeric: str = "binary"  # [WS1]
+    #: [WS1] Counters ``RequiresMinUpgradeCounters`` is checked against: "before" this purchase or "after" it.
+    #: [RE-UPG] CONFIRMED "before" for TowerUpgrade / WeaponUpgrade checks: CTowerManager::UpgradeTower calls
+    #: ApplyUpgrade @0x10016e7ae before IncrementUpgradeLevel @0x10016e7c4. TaskUpgrade-op checks (swap_replay
+    #: "binary") use the weapon's own TaskUpgrade counters (CWeapon +0xe0/+0xe4, compare @0x1000b067a).
+    rmuc_counters: str = "before"  # [WS1]
+    #: [WS1] How upgrades are applied (data/upgrades.py). "binary" = the 6.24 engine: incremental at purchase;
+    #: a slot swap loads a fresh weapon and replays the WeaponUpgrade(s) of every owned upgrade (path 0 tiers,
+    #: then path 1; counters before the purchase) on that slot; only whitelisted weapon fields are read; task
+    #: trees are rebuilt from the weapon's TaskUpgrade counters in file order. Legacy readings: "none" (no
+    #: replay), "replay" (purchase-order replay), "rebuild" / "rebuild_file_order" (research rebuild model).
+    #: [RE-UPG] CONFIRMED "binary": CTowerFactory::ApplyUpgrade @0x1000a270a, ApplyTowerUpgrade @0x1000a2f08 (replay
+    #: loop 0x1000a32cc-0x1000a364d), ApplyWeaponUpgrade @0x1000a50ce, CWeaponFactory::ApplyUpgrade @0x1000bb2bc,
+    #: ConstructSubTasks @0x1000afd52, BuildUpgradedTowers @0x1000a246e. See docs/simulator/upgrade_diff_report.md.
+    upgrade_swap_replay: str = "binary"  # [WS1]
 
     # ---- towers / weapons / projectiles (WS3; ES §4-§6) ----
     #: Grid scan order. CONFIRMED "x_major" ([VERIFY] + [WS9]): ``CBloonManager::HandleCollision(CProjectile*)``
@@ -279,9 +396,11 @@ class UnknownsConfig:
     #: ES §5.6b). None or "binary" = that rule.  # [WS3]
     damage_spread_model: str | None = None  # [WS3]
     #: RayIntersect: geometry CONFIRMED (TargetRange-long segment from the fire point, GetBloonsInRange, no camo
-    #: filter, underground skipped, every hit); the bloon circle radius (sprite bounds height x scale - 20 MOAB-class /
-    #: - 3) is OPEN (dynamic check: lldb at 0x10042e3b7, print the radius per bloon type). None -> reported UNKNOWN,
-    #: runs "binary_geometry" with the file Radius; "segment_to_edge" = the old WS3 fallback.  # [WS3]
+    #: filter, underground skipped, every hit). [RE-BLOONS] radius CONFIRMED: ``(GetMaxXY - GetMinXY).y`` of the
+    #: bloon (vtable +0x1a8 / +0x1a0, CRayIntersectionTask::FireAt @0x10042e2fd-0x10042e3bb) plus -20
+    #: (@0x100b0e48c, type >= 0x1000) or -3 (@0x100b0f0e8); Intersects @0x10042e65e is the quadratic segment-circle
+    #: test with that r (engine.bloons.ray_radius). None or "binary_geometry" = that rule; "segment_to_edge" = the old
+    #: WS3 fallback.  # [WS3]
     ray_intersect_model: str | None = None  # [WS3]
     #: RandomFire: CONFIRMED (``CRandomFireTask`` FireAt @0x10041bfe8 / GenerateRandomPoint @0x10041beca /
     #: FireSubTasks @0x10041c10a / Process @0x10041c562, ES §5.6d). None or "binary" = that rule.  # [WS3]
@@ -321,9 +440,17 @@ class UnknownsConfig:
     #: (@0x100403550); the data has no key for it.  # [WS4b]
     return_to_sender_target_radius: float = 10.0  # [WS4b]
     #: Aircraft created by ``LaunchAircraft`` (Aircraft Carrier, Phoenix, Supply Drop) and by ``AircraftList`` (Ace,
-    #: Heli): their flight (curves, Heli pursuit, carrier path) is not in ES. "stay" = they sit where they were created
-    #: and fire with the global range; ``return_to_sender_movement`` stays reported for them.  # [WS4b]
-    aircraft_motion: str = "stay"  # [WS4b]
+    #: Heli). [RE-AIR] SETTLED "binary" (ES §6.3a, bloonsim/engine/aircraft.py): CAircraft::UpdateMotion
+    #: @0x10029e2dc (FollowPath curves / CPath, FollowPlayer / LockInPlace / Patrol / Pursuit generic move,
+    #: AvoidOtherAircraft, UpdateRotationToTarget), CLaunchAircraftTask::FireAt @0x1003e49d8 / InitialiseAircraft
+    #: @0x1003e4b90. "stay" = the old approximation: aircraft sit where they were created (reported).  # [WS4b]
+    aircraft_motion: str = "binary"  # [WS4b]
+    #: Position of a launched plane (carrier, Phoenix, Supply Drop) before its first UpdateMotion (its weapons run first
+    #: on the launch tick). INFERRED "world_origin": neither CLaunchAircraftTask::FireAt nor InitialiseAircraft sets
+    #: it, so it keeps the constructor default (0, 0) of the logical frame (side frame offset INFERRED,
+    #: research/maps/placement.md §1); "parent" = at the launching tower. Dynamic check: the plane's GetXY when
+    #: InitialiseAircraft returns (lldb after @0x1003e4d18).  # [RE-AIR]
+    aircraft_launch_position: str = "world_origin"  # [RE-AIR]
     #: Does a ReturnToSender projectile (the chipper grab, no ``RemoveOnRoundEnd`` key) survive the round end?
     #: [merge] SETTLED, UNUSED: every CProjectile constructor stores the word 1 at +0x298, so RemoveOnRoundEnd
     #: (+0x299) = false (@0x1004191b1 / @0x100419433 / @0x1004196dd), and ReadTask only overwrites it when the key

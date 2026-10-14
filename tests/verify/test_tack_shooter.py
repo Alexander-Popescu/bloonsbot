@@ -2,7 +2,8 @@
 
 Binary: CMultiFireTask::FireAt @0x100417c10 (unaimed base angle = +x screen, offsets rotated with it),
 CProjectile radius default (ReadTask 0x1000b61d1, sprite height/4 or 5.0), CForwardMovement::Process @0x1003f4f3e.
-Data: research/towers/tack_shooter.md.
+Data: research/towers/tack_shooter.md. [merge] World units (ES §1.5): TargetRange 70, Speed 350 and CutOffDistance 49
+are read x 0.625 (43.75, 218.75, 30.625); the MultiFire offset 21 and the radii are unscaled.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import pytest
 import vharness as V
 
 
-def _reach(make, seq, lo=60, hi=130):
+def _reach(make, seq, lo=30, hi=130):
     reach = None
     for d in range(lo, hi):
         s = make()
@@ -29,7 +30,7 @@ def _reach(make, seq, lo=60, hi=130):
 
 
 def test_base_volley_geometry(vsim):
-    s, ticks, first = V.volley(vsim, "TackTower", (), target=(0.9 * 70.0, 0.0))
+    s, ticks, first = V.volley(vsim, "TackTower", (), target=(0.9 * 43.75, 0.0))
     assert len(first) == 8
     angs = sorted(round(V.heading_deg(p), 3) for p in first)
     assert angs == sorted(round((90.0 + 45.0 * i) % 360.0, 3) for i in range(8))
@@ -38,19 +39,19 @@ def test_base_volley_geometry(vsim):
         assert math.hypot(x - 100.0, y - 160.0) == pytest.approx(21.0, abs=1e-2)  # float32 rotation
         assert pierce == 1
         assert p.private["radius"] == 1.0
-        assert p.speed == 350.0
-        assert p.private["mv"]["cutoff"] == 49.0
+        assert p.speed == 218.75
+        assert p.private["mv"]["cutoff"] == 30.625
     assert V.intervals(ticks) == {101}  # 1.66 s * 60 ~ 99.6 -> fire-timer granularity
 
 
 def test_base_reach_on_tack_line(vsim):
-    # cutoff 49 + spawn 21 + tack radius 1 + Red radius ~10.4 (last tested position 67.67)
-    assert _reach(vsim, ()) == 79
+    # cutoff 30.625 + spawn 21 + tack radius 1 + Red radius ~10.4 = 63.0, less the tick granularity (3.65 u/tick)
+    assert _reach(vsim, ()) == 61
 
 
 @pytest.mark.parametrize("seq,interval,n", [((0,), 75, 8), ((0, 0), 41, 8), ((0, 0, 0), 34, 16)])
 def test_path1_fire_rate_and_count(vsim, seq, interval, n):
-    _s, ticks, first = V.volley(vsim, "TackTower", seq, target=(50.0, 0.0))
+    _s, ticks, first = V.volley(vsim, "TackTower", seq, target=(30.0, 0.0))
     assert V.intervals(ticks) == {interval}
     assert len(first) == n
     if n == 16:
@@ -58,7 +59,7 @@ def test_path1_fire_rate_and_count(vsim, seq, interval, n):
         assert angs == sorted(round((90.0 + 22.5 * i) % 360.0, 3) for i in range(16))
 
 
-@pytest.mark.parametrize("seq,reach", [((1,), 88), ((1, 1), 97)])
+@pytest.mark.parametrize("seq,reach", [((1,), 67), ((1, 1), 73)])
 def test_path2_range_reach(vsim, seq, reach):
     assert _reach(vsim, seq) == reach
 
@@ -80,4 +81,4 @@ def test_maelstrom_blades_radius_and_infinite_pierce(vsim, gd):
 
 
 def test_base_pops_dense_stream(vsim):
-    assert V.stream_pops(vsim, "TackTower", ()) == 48
+    assert V.stream_pops(vsim, "TackTower", ()) == 49

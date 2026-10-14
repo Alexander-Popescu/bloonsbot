@@ -2,7 +2,8 @@
 
 [VERIFY] Binary: CMotionCurveMovement::OnWeaponFired @0x1003fcbdc (scale by |fire dir|, one tower-RNG draw),
 ::Process @0x1003fcd82 (300-sample cache, a skipped tick when t reaches 1, OnCutOffEnd -> landed the tick after).
-Data: SpikeFactory.weapon spike, curve [(0,0),(0.9,0),(1,0),(1,0)], Speed 115, OnlyCollidePastCutOff.
+Data: SpikeFactory.weapon spike, curve [(0,0),(0.9,0),(1,0),(1,0)], Speed 115 (read x 0.625 = 71.875, ES §1.5),
+OnlyCollidePastCutOff.
 """
 
 from __future__ import annotations
@@ -35,9 +36,9 @@ def test_spike_eases_out_and_lands_at_its_last_sample(vsim, gd):
     # the delay draw (RandomDelay absent) and HasRandomOrientation: two tower-RNG steps at fire
     assert tw.rng_state == minstd_next(minstd_next(rng0))
     xs = []
-    for _ in range(33):
+    for _ in range(52):
         s.step()
         xs.append((p.x, p.landed))
-    assert xs[0][0] == pytest.approx(104.7315, abs=1e-3)  # eased: the first step is 4.73 u, not 1.92
-    assert [lnd for _x, lnd in xs].index(True) == 32  # moves 31 ticks, skips 1, lands on the 33rd
-    assert xs[-1][0] == pytest.approx(159.9967, abs=1e-3)
+    assert xs[0][0] == pytest.approx(102.6602, abs=1e-3)  # eased: the first step is 2.66 u, not 1.20
+    assert [lnd for _x, lnd in xs].index(True) == 51  # moves 50 ticks, skips 1, lands on the 52nd
+    assert xs[-1][0] == pytest.approx(159.9992, abs=1e-3)

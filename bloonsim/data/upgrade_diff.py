@@ -12,7 +12,8 @@ Usage (writes the committed report)::
 
     python -m bloonsim.data.upgrade_diff --out docs/simulator/upgrade_diff_report.md
 
-Not imported by the engine; analysis only.
+Not imported by the engine; analysis only. Values are in **file units**: the resolved weapons are converted back
+with :func:`bloonsim.data.units.unscale_weapon_raw` (the engine works in world units, ES §1.5).
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from typing import Any, Iterable, Mapping
 
 from bloonsim.data.upgrades import (RESEARCH_GROUP_A_POLICY, RESEARCH_GROUP_B_POLICY, ResolutionPolicy,
                                     ResolvedTower, legal_sequences, rebuild_model, resolve_tower, tiers_of)
+from bloonsim.data.units import unscale_weapon_raw
 
 #: research/towers/_schema_group_a.md scope (group-A generator TOWERS list)
 GROUP_A: tuple[str, ...] = ("DartMonkey", "TackTower", "BoomerangThrower", "BombTower", "SniperMonkey",
@@ -88,7 +90,7 @@ def _flatten_resolved(r: ResolvedTower, prefix: str) -> dict[str, Any]:
     out: dict[str, Any] = {f"{prefix}slots": r.slot_files, f"{prefix}active": r.active_slots}
     for i, w in enumerate(r.weapons):
         if w is not None:
-            _flatten(_norm(w.to_raw()), f"{prefix}slot{i}", out)
+            _flatten(_norm(unscale_weapon_raw(w.to_raw())), f"{prefix}slot{i}", out)
     fields = {k: v for k, v in r.tower_fields.items() if k not in _COSMETIC_TOWER_KEYS}
     _flatten(_norm(fields), f"{prefix}tower", out)
     if r.aircraft is not None:
@@ -176,7 +178,7 @@ def _ours_for_research(r: ResolvedTower, aircraft_body: bool) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for i, w in enumerate(body.weapons):
         if w is not None:
-            _flatten(_norm(w.to_raw()), f"slot{i}", out)
+            _flatten(_norm(unscale_weapon_raw(w.to_raw())), f"slot{i}", out)
     fields = {k: v for k, v in body.tower_fields.items() if k not in _COSMETIC_TOWER_KEYS}
     _flatten(_norm(fields), "tower", out)
     return out
@@ -291,18 +293,35 @@ EVIDENCE: tuple[tuple[str, str, tuple[int, ...], str, float, str], ...] = (
      "wiki 45 -> 49 -> 63 (_schema_group_b.md §7)"),
     ("Bank 2/3 deposits, order 22211", "BananaFarm", (1, 1, 1, 0, 0), "slot1.MaxShots", 63,
      "wiki 45 -> 49 -> 63 (_schema_group_b.md §7)"),
-    ("Bloonchipper 2/0 Suckier speed kept after the p1t2 swap", "Bloonchipper", (0, 0),
-     "slot0.CooldownTimeMultiplier", 0.75, "Suckier is never re-specified by the swapping tiers"),
+    ("Bloonchipper 2/0 Suckier speed kept after the p1t2 swap (CooldownTime x multiplier)", "Bloonchipper", (0, 0),
+     "eff:slot0.CooldownTime", 0.2025, "base 0.27 x Suckier 0.75; never re-specified by the swapping tiers"),
     ("Tack 4/1 RoF AoE range, Extra Range Tacks bought last (11112)", "TackTower", (0, 0, 0, 0, 1),
      "slot0.Tasks[0:AreaOfEffect].Range", 90, "RoF's own RMUC [0,1] fix-up (data design; no wiki number)"),
     ("Sub 1/2 Barbed Darts vs Airburst, order 221", "MonkeySub", (1, 1, 0), "slot0.Tasks[0:Projectile].NumPersists",
      1, "wiki: Barbed Darts has no effect with Airburst Darts, regardless of order (_schema_group_a.md §5)"),
 )
-SWAP_READINGS: tuple[str, ...] = ("none", "replay", "rebuild", "rebuild_file_order")
+SWAP_READINGS: tuple[str, ...] = ("none", "replay", "rebuild", "rebuild_file_order", "binary")
 
-#: The report studies the pure-incremental reading ("none") against the rebuild model. Since 2026-10-10 the simulator
-#: default is "rebuild_file_order" (matches observed in-game numbers), so the report pins "none" explicitly.
-INCREMENTAL_POLICY = ResolutionPolicy(swap_replay="none")
+#: [RE-UPG] The engine model, CONFIRMED statically in the 6.24 binary (the ``ResolutionPolicy`` defaults).
+BINARY_POLICY = ResolutionPolicy()
+#: The pre-RE knob values (op semantics of the research generators). §1-§2 study the pure-incremental reading
+#: ("none") against the rebuild model under these values; the "legacy" readings of §0 use them too.
+LEGACY_POLICY = ResolutionPolicy(select_by_type_siblings="all", adjust_non_numeric="merge", rmuc_counters="after",
+                                 swap_replay="none")
+INCREMENTAL_POLICY = LEGACY_POLICY
+#: The simulator default before the binary trace (2026-10-10 .. 2026-10-14).
+PREVIOUS_DEFAULT_POLICY = dataclasses.replace(LEGACY_POLICY, swap_replay="rebuild_file_order")
+
+
+def _flat_value(flat: Mapping[str, Any], path: str) -> Any:
+    """``eff:<p>.CooldownTime`` = CooldownTime x CooldownTimeMultiplier (the legacy models keep the multiplier as a
+    separate key; the binary bakes it in)."""
+    if path.startswith("eff:"):
+        p = path[4:]
+        v = flat.get(p, "<absent>")
+        m = flat.get(p + "Multiplier", 1.0)
+        return v * m if isinstance(v, (int, float)) and isinstance(m, (int, float)) else v
+    return flat.get(path, "<absent>")
 
 
 def evidence_rows(gd: Any, policy: ResolutionPolicy = INCREMENTAL_POLICY) -> list[tuple[str, list[Any], float, str]]:
@@ -310,10 +329,54 @@ def evidence_rows(gd: Any, policy: ResolutionPolicy = INCREMENTAL_POLICY) -> lis
     for label, tower, seq, path, expected, source in EVIDENCE:
         vals = []
         for reading in SWAP_READINGS:
-            r = gd.resolved(tower, seq, dataclasses.replace(policy, swap_replay=reading))
-            vals.append(flatten_resolved(r).get(path, "<absent>"))
+            pol = BINARY_POLICY if reading == "binary" else dataclasses.replace(policy, swap_replay=reading)
+            vals.append(_flat_value(flatten_resolved(gd.resolved(tower, seq, pol)), path))
         out.append((label, vals, expected, source))
     return out
+
+
+def _compare_binary(gd: Any, towers: list[str]) -> tuple[list[tuple[str, int, int, int]], list[str], list[str]]:
+    """Binary model vs the previous default (``rebuild_file_order`` with the research op semantics), every legal
+    sequence. Returns (per tower: (tower, sequences, differing, natural combos differing), natural-order details,
+    order-dependence list)."""
+    per, nat, order_dep = [], [], []
+    for t in towers:
+        seqs = _sequences_by_combo(gd, t)
+        n = d = nd = 0
+        for combo in _combos(gd, t):
+            natural = (0,) * combo[0] + (1,) * combo[1]
+            flats = {}
+            for s in seqs.get(combo, []):
+                n += 1
+                fb = flatten_resolved(gd.resolved(t, s, BINARY_POLICY))
+                flats[s] = fb
+                diff = diff_flat(fb, flatten_resolved(gd.resolved(t, s, PREVIOUS_DEFAULT_POLICY)))
+                if not diff:
+                    continue
+                d += 1
+                if s == natural:
+                    nd += 1
+                    real = [(p, x, y) for p, x, y in diff if not _is_rounding(x, y)]
+                    if real:
+                        nat.append(f"- {t} {combo[0]}/{combo[1]}: " + "; ".join(
+                            f"`{p}` {_fmt(x)} (was {_fmt(y)})" for p, x, y in real[:8])
+                            + (f"; (+{len(real) - 8} more)" if len(real) > 8 else ""))
+            ref = flats.get(natural)
+            if ref is not None:
+                groups: dict[tuple, list[str]] = {}
+                for s, fb in flats.items():
+                    if s == natural:
+                        continue
+                    diff = [(p, x, y) for p, x, y in diff_flat(fb, ref) if not _is_rounding(x, y)]
+                    if diff:
+                        groups.setdefault(tuple(diff), []).append(order_str(s))
+                for diff, ords in sorted(groups.items(), key=lambda kv: kv[1]):
+                    order_dep.append(f"- {t} {combo[0]}/{combo[1]}, orders {', '.join(ords)} vs "
+                                     f"{order_str(natural)}: " + "; ".join(
+                                         f"`{p}` {_fmt(x)} vs {_fmt(y)}" for p, x, y in diff[:6])
+                                     + (f"; (+{len(diff) - 6} more)" if len(diff) > 6 else ""))
+        per.append((t, n, d, nd))
+    return per, nat, order_dep
 
 
 def _combos(gd: Any, tower: str) -> list[tuple[int, int]]:
@@ -383,25 +446,29 @@ def build_report(gd: Any, policy: ResolutionPolicy = INCREMENTAL_POLICY, with_re
             research_rows.append(f"| {t} | {grp} | {len(_combos(gd, t)) - len(bad)}/{len(_combos(gd, t))} combos identical | "
                                  f"{'<br>'.join(bad) if bad else ''} |")
 
-    # ---- 3. policy sensitivity of the incremental model ----
+    # ---- 0b. binary model vs the previous default ----
+    bin_per, bin_nat, bin_order = _compare_binary(gd, towers)
+
+    # ---- 3. sensitivity of the binary model to each knob's legacy value ----
     alts = [
-        ("swap_replay", "replay", "earlier purchases' weapon ops re-applied to a swapped-in weapon"),
-        ("swap_replay", "rebuild", "rebuild from the base tower on every purchase, purchase order"),
-        ("rmuc_counters", "before", "RequiresMinUpgradeCounters checked before the purchase"),
+        ("swap_replay", "rebuild_file_order", "research rebuild model at every purchase (previous default)"),
+        ("swap_replay", "none", "no replay onto a swapped-in weapon"),
+        ("rmuc_counters", "after", "RequiresMinUpgradeCounters checked after the purchase"),
         ("adjust_absent", "noop", "Adjust of an absent field skipped (group-A reading)"),
-        ("adjust_non_numeric", "ignore", "non-numeric Adjust ignored (group-A reading)"),
-        ("select_by_type_siblings", "first", "SelectByType takes only the first sibling"),
+        ("adjust_non_numeric", "merge", "non-numeric Adjust: overwrite / pair add / dedupe append (group B)"),
+        ("select_by_type_siblings", "all", "SelectByType: every match at the shallowest depth (research)"),
         ("nested_replace", "replace", "Replace with a nested dict replaces the whole dict"),
     ]
     sens_rows: list[str] = []
     sens_details: list[str] = []
     for fld, val, desc in alts:
-        alt = dataclasses.replace(policy, **{fld: val})
+        alt = dataclasses.replace(BINARY_POLICY, **{fld: val})
         hit: dict[str, list[str]] = {}
         n = 0
         for t in towers:
             for s in legal_sequences(gd, t):
-                d = diff_flat(flatten_resolved(gd.resolved(t, s, alt)), flatten_resolved(gd.resolved(t, s, policy)))
+                d = diff_flat(flatten_resolved(gd.resolved(t, s, alt)),
+                              flatten_resolved(gd.resolved(t, s, BINARY_POLICY)))
                 if d:
                     n += 1
                     paths = sorted({p for p, _, _ in d})
@@ -415,31 +482,49 @@ def build_report(gd: Any, policy: ResolutionPolicy = INCREMENTAL_POLICY, with_re
                 sens_details.append(f"- {key}: orders {shown}")
             sens_details.append("")
 
-    # ---- 4. diagnostics inventory (default policy) ----
+    # ---- 4. diagnostics inventory (binary model) ----
     noop: dict[str, set[str]] = {}
     ins: dict[str, set[str]] = {}
     for t in towers:
         for s in legal_sequences(gd, t):
-            r = gd.resolved(t, s, policy)
+            r = gd.resolved(t, s, BINARY_POLICY)
             for m in r.noop_ops:
                 noop.setdefault(f"{t}: {m}", set()).add(order_str(s))
             for m in r.extra.get("inserted_ops", ()):
                 ins.setdefault(f"{t}: {m}", set()).add(order_str(s))
 
     # ---- assemble ----
-    W("# Upgrade resolution: incremental (purchase order) vs rebuild model")
+    W("# Upgrade resolution: the binary model, and incremental (purchase order) vs rebuild")
     W("")
-    W("Generated by `python -m bloonsim.data.upgrade_diff --out docs/simulator/upgrade_diff_report.md` (WS1). "
-      "Do not edit by hand; `tests/ws1/test_ws1_upgrade_diff.py` checks that this file is current.")
+    W("Generated by `python -m bloonsim.data.upgrade_diff --out docs/simulator/upgrade_diff_report.md` (WS1, "
+      "updated by RE-UPG). Do not edit by hand; `tests/ws1/test_ws1_upgrade_diff.py` checks that this file is current.")
     W("")
     W(f"- Game data fingerprint: `{gd.fingerprint[:16]}`")
-    W(f"- Policy: `{policy}`")
+    W(f"- Engine model (simulator default, §0): `{BINARY_POLICY}`")
+    W(f"- Legacy study policy (§1-§2): `{policy}`")
     W("- Incremental model: `bloonsim.data.upgrades.resolve_tower` (ES §6.1, CONFIRMED: upgrades apply at purchase, "
       "in purchase order). Rebuild model: `rebuild_model` (research/towers/_schema_group_a.md §5, "
       "_schema_group_b.md §7: swaps first, then weapon ops in file order, counters = final combo).")
     W("- Order notation: one digit per purchase, `1` = path 1, `2` = path 2 (`1122` = p1, p1, p2, p2).")
     W("")
-    W("## Headline")
+    W("## Headline (RE-UPG, 2026-10-14)")
+    W("")
+    W("- **`upgrade_swap_replay = \"binary\"` is CONFIRMED** by a static trace of BTDB-Steam 6.24 and is the default "
+      "(ES §6.1). Per purchase, *before* the tier counters are incremented: TowerUpgrade(s) (RMUC vs the old "
+      "counters; a `Weapons` swap loads a fresh weapon, resets the slot's active flag and **replays the "
+      "WeaponUpgrade(s) of every owned upgrade, path 1 tiers then path 2, on that slot only**), then the "
+      "WeaponUpgrade(s). Only whitelisted weapon fields are read; `CooldownTimeMultiplier` / "
+      "`FireDelayTimeMultiplier` are multiplied into the stat at once. Task trees are rebuilt from the weapon's own "
+      "TaskUpgrade counters in **file order** (path 1 lists, then path 2), with op RMUC against those counters "
+      "and `SelectByType` = first match in depth-first order.")
+    W(f"- Binary vs the previous default (`rebuild_file_order` with research op semantics): "
+      f"{sum(r[2] for r in bin_per)} of {sum(r[1] for r in bin_per)} sequences differ; "
+      f"{sum(r[3] for r in bin_per)} combos differ in the natural order (§0.1). Order dependence that remains "
+      f"in the binary model is listed in §0.2.")
+    W("- Weapon timer offsets: `CWeapon` +0x190 is `FireDelayTime`, +0x194 is `CooldownTime` (earlier revisions of "
+      "this report called +0x190 the cooldown).")
+    W("")
+    W("### Legacy study (pre-RE): incremental `none` vs the research rebuild model")
     W("")
     W(f"- {summ.towers} player towers, {summ.combos} legal combos, {summ.sequences} purchase sequences.")
     W(f"- **{summ.combos_differing} of {summ.combos} combos** have at least one purchase order whose incremental "
@@ -465,12 +550,11 @@ def build_report(gd: Any, policy: ResolutionPolicy = INCREMENTAL_POLICY, with_re
       f"{summ.rebuild_natural_order_differing}); what remains is Replace-vs-Replace order (Bloonchipper Suckier "
       f"vs Triple Barrel) and float rounding. This reading satisfies every cross-path fix-up in the data in either "
       f"order, but contradicts ES §6.1 (\"incremental at purchase, not by rebuilding the tower\").")
-    W("- **Default kept at `none`** (ES §6.1 / WS0 model). The swap question goes to the engine-RE agent as an "
-      "extension of ES dynamic check #29: (a) buy Tack 1,1,1,1 and read the Ring of Fire weapon's `CooldownTime` "
-      "(+0x190 in `CWeapon::Process`, check #10): 1.324 = `none`, 0.202 = `replay`/`rebuild`; (b) buy Tack "
-      "1,1,1,1 then 2 and read the AoE task `Range`: 80 = `none`/`replay`, 90 = `rebuild`; (c) buy Banana Farm "
-      "1,1,2,2,2 and read bank `MaxShots`: 45 = `none`, 63 = `replay`/`rebuild`; (d) buy Sub 2,2,1 and read the "
-      "dart's `NumPersists`: 3 = purchase order, 1 = `rebuild_file_order`.")
+    W("- The dynamic checks once proposed for this question (ES #29 extension) are no longer needed for the model; "
+      "they remain useful as confirmation: (a) buy Tack 1,1,1,1 and read the Ring of Fire weapon's `CooldownTime` "
+      "(CWeapon +0x194): 1.324 = `none`, 0.202 = `replay`/`rebuild`/`binary`; (b) buy Tack 1,1,1,1 then 2 and "
+      "read the AoE task `Range` (§0 table); (c) buy Banana Farm 1,1,2,2,2 and read bank `MaxShots`: 45 = `none`, "
+      "63 = the others; (d) buy Sub 2,2,1 and read the dart's `NumPersists` (§0 table).")
     if with_research:
         W(f"- Rebuild-model port vs the research generators: {summ.research_checked - summ.research_mismatches} of "
           f"{summ.research_checked} combos identical ({summ.research_mismatches} mismatches; see §2). The research "
@@ -490,14 +574,32 @@ def build_report(gd: Any, policy: ResolutionPolicy = INCREMENTAL_POLICY, with_re
             cells.append(f"{_fmt(v)} {'✓' if ok else '✗'}")
         W(f"| {label} | {_fmt(expected)} | " + " | ".join(cells) + f" | {source} |")
     W("")
-    W("ES §6.1 (CONFIRMED in the binary: `CTowerFactory::ApplyUpgrade` applies an upgrade at purchase, \"not by "
-      "rebuilding the tower\") supports `none` or `replay`; only the rebuild readings satisfy every row. "
-      "`rebuild_file_order` equals the research model at every purchase. Default: `none`, pending the lldb checks "
-      "listed in the headline.")
+    W("`none` .. `rebuild_file_order` use the legacy op semantics; `binary` is the default `ResolutionPolicy()`. "
+      "Binary addresses: `CTowerManager::UpgradeTower` @0x10016e70e (ApplyUpgrade @0x10016e7ae before "
+      "IncrementUpgradeLevel @0x10016e7c4), `CTowerFactory::ApplyUpgrade` @0x1000a270a, `ApplyTowerUpgrade` "
+      "@0x1000a2f08 (replay loop 0x1000a32cc-0x1000a364d), `ApplyWeaponUpgrade` @0x1000a50ce, "
+      "`CWeaponFactory::ApplyUpgrade` @0x1000bb2bc, `ConstructSubTasks` @0x1000afd52, `ApplyTaskUpgrades` "
+      "@0x1000b04b0, `SNode::GetFirstChildByTaskType` @0x1000c17b0, `BuildUpgradedTowers` @0x1000a246e.")
+    W("")
+    W("### 0.1 Binary vs the previous default, natural order (all path-1 tiers, then path 2)")
+    W("")
+    W("| Tower | Sequences | Differing | Natural-order combos differing |")
+    W("|---|---|---|---|")
+    for t, n, d, nd in bin_per:
+        W(f"| {t} | {n} | {d} | {nd} |")
+    W("")
+    lines.extend(bin_nat or ["(none)"])
+    W("")
+    W("### 0.2 Order dependence left in the binary model (each order vs the natural order)")
+    W("")
+    W("Sources: RMUC checked against the counters before the purchase (Cobra, Twin Guns), WeaponUpgrades that hit "
+      "a slot only while it holds a given weapon, and Replace-vs-Replace order on a non-swapped weapon.")
+    W("")
+    lines.extend(bin_order or ["(none)"])
     W("")
     W("## 1. Per tower")
     W("")
-    W("Columns: default policy (`swap_replay = none`) vs the file-order rebuild model, then `replay` and "
+    W("Columns: legacy policy (`swap_replay = none`) vs the file-order rebuild model, then `replay` and "
       "`rebuild` (purchase order) vs the same.")
     W("")
     W("| Tower | Combos | Sequences | Combos differing | Sequences differing | of which rounding only "
@@ -518,7 +620,7 @@ def build_report(gd: Any, policy: ResolutionPolicy = INCREMENTAL_POLICY, with_re
       "list** (read `MaxShots` of slot 1 after buying 1,1 then 2,2,2). The same applies to 1/3 (45 vs 49) and "
       "x/4 (100 vs 104/118).")
     W("")
-    W("### 1.2 Natural-order differences (default policy)")
+    W("### 1.2 Natural-order differences (legacy `none`)")
     W("")
     for ex in cmp_none.natural_examples:
         W(f"- {ex}")
@@ -534,7 +636,7 @@ def build_report(gd: Any, policy: ResolutionPolicy = INCREMENTAL_POLICY, with_re
     W("### 1.3b Remaining differences under `rebuild` (purchase order)")
     W("")
     lines.extend(cmp_rebuild.details or ["(none)\n"])
-    W("### 1.4 All differences by combo (default policy)")
+    W("### 1.4 All differences by combo (legacy `none`)")
     W("")
     W("Each entry lists the purchase orders that differ, grouped by identical difference; `<absent>` = the field "
       "or slot does not exist in that model.")
@@ -553,19 +655,19 @@ def build_report(gd: Any, policy: ResolutionPolicy = INCREMENTAL_POLICY, with_re
     else:
         W("(skipped)")
     W("")
-    W("## 3. Sensitivity to the open resolution knobs")
+    W("## 3. Sensitivity of the binary model to the legacy knob values")
     W("")
-    W("Sequences whose incremental result changes when one `ResolutionPolicy` field (= `UnknownsConfig` knob) takes "
-      "its alternative value.")
+    W("Sequences whose binary-model result changes when one `ResolutionPolicy` field (= `UnknownsConfig` knob) takes "
+      "its legacy (research) value. Every default is CONFIRMED (RE-UPG), so this measures what the trace changed.")
     W("")
     W("| Knob | Alternative | Sequences changed |")
     W("|---|---|---|")
     lines.extend(sens_rows)
     W("")
     lines.extend(sens_details)
-    W("## 4. Diagnostics inventory (default policy)")
+    W("## 4. Diagnostics inventory (binary model)")
     W("")
-    W("### 4.1 No-op operations (empty selection, empty slot, missing file)")
+    W("### 4.1 No-op operations (empty selection, empty slot, missing file, failed RMUC, fields the binary ignores)")
     W("")
     for m in sorted(noop):
         ords = sorted(noop[m], key=lambda o: (len(o), o))

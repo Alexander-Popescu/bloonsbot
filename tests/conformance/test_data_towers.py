@@ -72,7 +72,7 @@ def test_dart_monkey_def(gd):
     assert not t.can_target_camo
     r = gd.resolved("DartMonkey", ())
     w0 = r.weapons[0]
-    assert w0.params["TargetRange"] == 100
+    assert w0.params["TargetRange"] == 100 * 0.625  # file 100, read x 0.625 (ES §1.5)
     assert w0.nominal_interval() == pytest.approx(0.95)
 
 
@@ -129,7 +129,7 @@ def _first_projectile(weapon):
 
 
 def test_dart_incremental_breakdown(gd):
-    assert gd.resolved("DartMonkey", (0,)).weapons[0].params["TargetRange"] == 125
+    assert gd.resolved("DartMonkey", (0,)).weapons[0].params["TargetRange"] == 125 * 0.625  # ES §1.5
     r = gd.resolved("DartMonkey", (0, 0, 0))
     assert r.weapons[0].file == "SpikeOPult.weapon"
     assert _first_projectile(r.weapons[0]).params["NumPersists"] == 50

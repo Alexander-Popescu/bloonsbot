@@ -16,7 +16,7 @@ from bloonsim.engine.tasks import TaskContext
 
 def test_base_shot(vsim):
     s, ticks, first = V.volley(vsim, "MonkeyBuccaneer", (), target=(60.0, 0.0))
-    assert len(first) == 1 and first[0].speed == 525.0 and first[0].private["radius"] == 10.0
+    assert len(first) == 1 and first[0].speed == 525.0 * 0.625 and first[0].private["radius"] == 10.0
     assert s.spawn_state[first[0].id][3] == 5
 
 

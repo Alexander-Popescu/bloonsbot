@@ -93,7 +93,8 @@ def test_only_shield_has_no_initial_cooldown(gd):
 def test_boost_weapon_specs(gd):
     tw = gd.weapons[("TowerPower", "TowerPower_Boost.weapon")]
     tm = find_tasks(tw.tasks, "TowerModifier")[0]
-    assert (tm.params["Range"], tm.params["PriorityLevel"], tm.params["Duration"]) == (100000, 1, 12)
+    # Range 100000 in the file; TowerModifier Range is read x 0.625 (ES §1.5)
+    assert (tm.params["Range"], tm.params["PriorityLevel"], tm.params["Duration"]) == (62500, 1, 12)
     assert [list(v) for v in (tm.params["Modifier"]["Cooldown"], tm.params["Modifier"]["FireDelay"])] == \
         [[0.55556, 0], [0.55556, 0]]
     bw = gd.weapons[("BloonPower", "BloonPower_Boost.weapon")]

@@ -257,7 +257,9 @@ class UiCatalog:
             wr = self.raw(f"WeaponDefinitions/{type_name}/{w}")
             if isinstance(wr, dict) and "TargetRange" in wr:
                 try:
-                    return float(wr["TargetRange"])
+                    from bloonsim.data.units import scaled
+
+                    return float(scaled(float(wr["TargetRange"])))  # world units (ES §1.5)
                 except (TypeError, ValueError):
                     return None
             return None

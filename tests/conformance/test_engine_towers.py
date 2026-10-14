@@ -301,13 +301,13 @@ def test_close_picks_smallest_distance(gd):
     assert _find(gd, side, ctx, "Close", origin) == "Blue"
 
 
-@pytest.mark.parametrize("bloon,offset,inside", [("MOAB", 140.0, True), ("MOAB", 145.0, True),
-                                                 ("MOAB", 145.5, False), ("Ceramic", 100.0, True),
-                                                 ("Ceramic", 100.5, False), ("ZOMG", 165.0, True),
-                                                 ("BFB", 165.5, False)])
+@pytest.mark.parametrize("bloon,offset,inside", [("MOAB", 125.0, True), ("MOAB", 128.125, True),
+                                                 ("MOAB", 128.5, False), ("Ceramic", 100.0, True),
+                                                 ("Ceramic", 100.5, False), ("ZOMG", 140.625, True),
+                                                 ("BFB", 141.0, False)])
 def test_range_includes_hit_addon(gd, bloon, offset, inside):
-    """d^2 <= (range + HitAddon)^2 from the bloon centre (inclusive; radius unused): a MOAB 140 from a
-    range-100 Dart is in range."""
+    """d^2 <= (range + HitAddon)^2 from the bloon centre (inclusive; radius unused): a MOAB 125 from range 100 is in
+    range. [merge] HitAddon is world units (MOAB 45 x 0.625 = 28.125, BFB/ZOMG 65 x 0.625 = 40.625; ES §1.5)."""
     from bloonsim.engine.targeting import rows_in_range
 
     m, side, ctx = _targeting_fixture(gd, [_bloon_spec(bloon, 300.0)])
