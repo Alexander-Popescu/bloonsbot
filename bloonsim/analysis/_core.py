@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Hashable, Iterable, Sequence
 
 from bloonsim.constants import DT, SEND_QUEUE_SIZE
+from bloonsim.match.match import KEEP_ALIVE_LIVES  # noqa: F401  (lives of a kept-alive player in a fork)
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -33,8 +34,6 @@ if TYPE_CHECKING:
     from bloonsim.match.match import Match
     from bloonsim.match.state import MatchState
 
-#: Lives given to the attacker in a fork (their leaks must not end the match early).
-KEEP_ALIVE_LIVES = 10 ** 9
 #: Extra cash given to the attacker in a fork (the catalogue decides affordability).
 CASH_BONUS = 1.0e9
 
@@ -121,12 +120,7 @@ def state_key(state: "MatchState") -> str:
     stale results."""
     from bloonsim.match.snapshot import state_digest
 
-    saved = state.events.events
-    state.events.events = []
-    try:
-        return state_digest(state)
-    finally:
-        state.events.events = saved
+    return state_digest(state, events=False)
 
 
 def clear_caches() -> None:
@@ -149,28 +143,16 @@ def prepare_fork(state: "MatchState", *, keep_alive: Iterable[int] = (), cash_bo
     * ``clear_limits``: drop ``max_round``/``max_ticks`` training limits from the config and a "limit" result (a
       fork must not stop on a limit that the real match will not have). A match that really ended (lives) raises
       ValueError.
-    * ``clear_events``: start the fork with an empty event log (history is not needed and costs pickling).
+    * ``clear_events``: start the fork with an empty event log (``clone_state(drop_events=True)``).
     """
+    from bloonsim.match.match import apply_fork_options
     from bloonsim.match.snapshot import clone_state
 
     if state.result is not None and state.result.reason != "limit":
         raise ValueError(f"the match is over ({state.result.reason}, winner {state.result.winner}); "
                          "nothing to analyse")
-    if clear_events and state.events.events:
-        saved = state.events.events
-        state.events.events = []
-        try:
-            ms = clone_state(state)
-        finally:
-            state.events.events = saved
-    else:
-        ms = clone_state(state)
-    for p in keep_alive:
-        pl = ms.players[p]
-        pl.lives = KEEP_ALIVE_LIVES
-        pl.game_over = False
-    for p, amount in (cash_bonus or {}).items():
-        ms.players[p].cash += float(amount)
+    ms = clone_state(state, drop_events=clear_events)
+    apply_fork_options(ms, keep_alive=keep_alive, cash_bonus=cash_bonus)
     if clear_limits:
         if ms.config.max_round is not None or ms.config.max_ticks is not None:
             ms.config = dataclasses.replace(ms.config, max_round=None, max_ticks=None)
@@ -271,65 +253,28 @@ class ForkResult:
 
 
 # ------------------------------------------------------------------------------------------------------------------
-# selective-popping patches (process-local; see analysis.selective_pop)
+# selective popping (see analysis.selective_pop): the engine hook SideState.target/damage_exclude_types
 # ------------------------------------------------------------------------------------------------------------------
 
-class _Exclusion:
-    """Context manager: on field ``side_index`` towers ignore bloon types ``types``.
+def set_exclusion(ms: "MatchState", gd: "GameData", side_index: int, types: Sequence[str], mode: str) -> None:
+    """On field ``side_index`` of a (private, forked) state, towers ignore bloon types ``types``:
 
-    * ``mode="target"``: weapons never *choose* those bloons as a target (``targeting.apply_filter`` is wrapped;
-      it is called only by tower target selection). Projectiles, AoE and DoT can still damage them.
-    * ``mode="immune"``: those bloons take no damage at all on that field (``damage.apply_damage`` is wrapped).
-
-    The engine modules call these functions through module attributes at call time, so wrapping the attribute is
-    enough; the original is restored on exit. Proposed engine hook instead of patching: see the package report.
+    * ``mode="target"``: weapons never *choose* those bloons as a target (``SideState.target_exclude_types``,
+      read by ``targeting.apply_filter``). Projectiles, AoE and DoT can still damage them.
+    * ``mode="immune"``: those bloons take no damage at all on that field (``SideState.damage_exclude_types``,
+      read by ``damage.apply_damage``).
     """
-
-    def __init__(self, gd: "GameData", side_index: int, types: Sequence[str], mode: str) -> None:
-        if mode not in ("target", "immune"):
-            raise ValueError(f"exclude_mode must be 'target' or 'immune', got {mode!r}")
-        unknown = [t for t in types if t not in gd.bloons]
-        if unknown:
-            raise ValueError(f"unknown bloon types {unknown!r}")
-        self.side_index = side_index
-        self.idx = sorted(gd.bloon_order.index(t) for t in types)
-        self.mode = mode
-        self._saved: list[tuple[Any, str, Any]] = []
-
-    def __enter__(self) -> "_Exclusion":
-        import numpy as np
-
-        from bloonsim.engine import damage, targeting
-
-        idx = np.array(self.idx, dtype=np.int64)
-        side_index = self.side_index
-        if self.mode == "target":
-            orig = targeting.apply_filter
-
-            def apply_filter(side, gd, rows, targeting_filter):  # noqa: ANN001, ANN202
-                rows = orig(side, gd, rows, targeting_filter)
-                if side.index != side_index or rows.size == 0:
-                    return rows
-                return rows[~np.isin(side.bloons.type_idx[rows], idx)]
-
-            self._saved.append((targeting, "apply_filter", orig))
-            targeting.apply_filter = apply_filter
-        else:
-            orig_d = damage.apply_damage
-
-            def apply_damage(side, gd, ctx, row, amount, damage_type, **kw):  # noqa: ANN001, ANN202
-                if side.index == side_index and int(side.bloons.type_idx[row]) in self.idx:
-                    return damage.HitResult(damaged=False, marked_popped=False, bounce=False)
-                return orig_d(side, gd, ctx, row, amount, damage_type, **kw)
-
-            self._saved.append((damage, "apply_damage", orig_d))
-            damage.apply_damage = apply_damage
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        for mod, name, fn in reversed(self._saved):
-            setattr(mod, name, fn)
-        self._saved.clear()
+    if mode not in ("target", "immune"):
+        raise ValueError(f"exclude_mode must be 'target' or 'immune', got {mode!r}")
+    unknown = [t for t in types if t not in gd.bloons]
+    if unknown:
+        raise ValueError(f"unknown bloon types {unknown!r}")
+    tps = tuple(sorted(set(types), key=gd.bloon_order.index))
+    side = ms.sides[side_index]
+    if mode == "target":
+        side.target_exclude_types = tps
+    else:
+        side.damage_exclude_types = tps
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -387,72 +332,67 @@ def run_fork(state: "MatchState", gd: "GameData", job: ForkJob, *, match_options
     decided = False
     sent_seen = False
     side_d = ms.sides[d]
-    excl = _Exclusion(gd, d, job.exclude_types, job.exclude_mode) if job.exclude_types else None
-    if excl is not None:
-        excl.__enter__()
-    try:
-        for k in range(max(0, job.horizon_ticks)):
-            if ms.result is not None:
-                reason = "match_over"
-                decided = True
+    if job.exclude_types:
+        set_exclusion(ms, gd, d, job.exclude_types, job.exclude_mode)
+    for k in range(max(0, job.horizon_ticks)):
+        if ms.result is not None:
+            reason = "match_over"
+            decided = True
+            break
+        rel = ms.tick - start
+        # timed actions (offsets relative to the fork point)
+        while ti < len(timed) and timed[ti][0] <= rel:
+            _, p, act = timed[ti]
+            m.submit(p, [act])
+            ti += 1
+        # rush sends: fill the free slots of the queue
+        if pending and rel >= pending[0][1]:
+            room = SEND_QUEUE_SIZE - queued_against(ms, a)
+            while room > 0 and pending and rel >= pending[0][1]:
+                so, t_nb = pending.pop(0)
+                sa = m.submit(a, [SendBloons(so.bloonset, camo=so.camo, regrow=so.regrow)])[0]
+                our_seqs[sa.seq] = (so, t_nb)
+                room -= 1
+        # reaction: Tower Boost when the first rush bloon is on the field
+        if not boost_fired and sent_seen:
+            boost_fired = True
+            if mpowers.is_ready(ms, gd, d, TOWER_BOOST):
+                m.submit(d, [ActivatePower(TOWER_BOOST)])
+        m.step()
+        # results of our sends (queue races put the send back at the front)
+        ar = ms.action_results
+        while res_i < len(ar):
+            r = ar[res_i]
+            res_i += 1
+            entry = our_seqs.pop(r.seq, None)
+            if entry is None:
+                continue
+            if r.accepted:
+                bought += 1
+            elif r.reason is RejectReason.QUEUE_FULL:
+                pending.insert(0, entry)
+            else:
+                rejected += 1
+                reasons.append(f"{entry[0].key}:{r.reason.value if r.reason else '?'}")
+        if not sent_seen and job.sends and _sent_alive(side_d):
+            sent_seen = True
+        for p in (0, 1):
+            pl = ms.players[p]
+            if first[p] is None and pl.lives < lives0[p]:
+                first[p] = ms.tick - 1
+            if death[p] is None and pl.game_over:
+                death[p] = ms.tick - 1
+        if death[0] is not None or death[1] is not None:
+            reason, decided = "death", True
+            break
+        if job.stop == "first_leak" and lives0[d] - ms.players[d].lives > job.tolerance:
+            reason, decided = "leak", True
+            break
+        if job.stop != "horizon" and job.sends and not pending and not our_seqs and (k & 7) == 7:
+            if (not side_d.spawner.send_queue and not network.in_flight(ms, "sent_wave", a)
+                    and not _sent_alive(side_d)):
+                reason, decided = "cleared", True
                 break
-            rel = ms.tick - start
-            # timed actions (offsets relative to the fork point)
-            while ti < len(timed) and timed[ti][0] <= rel:
-                _, p, act = timed[ti]
-                m.submit(p, [act])
-                ti += 1
-            # rush sends: fill the free slots of the queue
-            if pending and rel >= pending[0][1]:
-                room = SEND_QUEUE_SIZE - queued_against(ms, a)
-                while room > 0 and pending and rel >= pending[0][1]:
-                    so, t_nb = pending.pop(0)
-                    sa = m.submit(a, [SendBloons(so.bloonset, camo=so.camo, regrow=so.regrow)])[0]
-                    our_seqs[sa.seq] = (so, t_nb)
-                    room -= 1
-            # reaction: Tower Boost when the first rush bloon is on the field
-            if not boost_fired and sent_seen:
-                boost_fired = True
-                if mpowers.is_ready(ms, gd, d, TOWER_BOOST):
-                    m.submit(d, [ActivatePower(TOWER_BOOST)])
-            m.step()
-            # results of our sends (queue races put the send back at the front)
-            ar = ms.action_results
-            while res_i < len(ar):
-                r = ar[res_i]
-                res_i += 1
-                entry = our_seqs.pop(r.seq, None)
-                if entry is None:
-                    continue
-                if r.accepted:
-                    bought += 1
-                elif r.reason is RejectReason.QUEUE_FULL:
-                    pending.insert(0, entry)
-                else:
-                    rejected += 1
-                    reasons.append(f"{entry[0].key}:{r.reason.value if r.reason else '?'}")
-            if not sent_seen and job.sends and _sent_alive(side_d):
-                sent_seen = True
-            for p in (0, 1):
-                pl = ms.players[p]
-                if first[p] is None and pl.lives < lives0[p]:
-                    first[p] = ms.tick - 1
-                if death[p] is None and pl.game_over:
-                    death[p] = ms.tick - 1
-            if death[0] is not None or death[1] is not None:
-                reason, decided = "death", True
-                break
-            if job.stop == "first_leak" and lives0[d] - ms.players[d].lives > job.tolerance:
-                reason, decided = "leak", True
-                break
-            if job.stop != "horizon" and job.sends and not pending and not our_seqs and (k & 7) == 7:
-                if (not side_d.spawner.send_queue and not network.in_flight(ms, "sent_wave", a)
-                        and not _sent_alive(side_d)):
-                    reason, decided = "cleared", True
-                    break
-    finally:
-        if excl is not None:
-            excl.__exit__(None, None, None)
     res = ms.result
     return ForkResult(
         lives_lost=(max(0, lives0[0] - ms.players[0].lives), max(0, lives0[1] - ms.players[1].lives)),
@@ -468,13 +408,9 @@ def run_fork(state: "MatchState", gd: "GameData", job: ForkJob, *, match_options
 # fork pool
 # ------------------------------------------------------------------------------------------------------------------
 
-#: state + data inherited by forked pool workers (set just before the pool is created)
-_POOL_CTX: dict[str, Any] = {}
-
-
-def _pool_run(i: int) -> tuple[int, ForkResult]:
-    ctx = _POOL_CTX
-    return i, run_fork(ctx["state"], ctx["gd"], ctx["jobs"][i], match_options=ctx.get("match_options"))
+def _pool_run(job: ForkJob, wctx: Any) -> ForkResult:
+    """``match.parallel.run_what_ifs`` runner: one fork job on the shared (inherited) state."""
+    return run_fork(wctx.state, wctx.gd, job, match_options=wctx.match_options or None)
 
 
 def default_workers(n_jobs: int) -> int:
@@ -509,10 +445,12 @@ def run_jobs(state: "MatchState", gd: "GameData", jobs: Sequence[ForkJob], *, wo
              stats: BatchStats | None = None) -> list[ForkResult]:
     """Run fork jobs on one state, in parallel on a fork-start process pool, memoised by state digest.
 
-    Workers inherit the state and GameData through ``fork()`` (copy-on-write), so a job ships only its index.
-    ``workers=0`` (or a single job) runs inline. Platforms without the fork start method run inline."""
+    The pool is ``match.parallel.run_what_ifs`` with the fork context: workers inherit the state and GameData
+    (copy-on-write), so only the small jobs and results are pickled. ``workers=0`` (or a single job) runs inline.
+    Platforms without the fork start method run inline."""
     import multiprocessing as mp
-    from concurrent.futures import ProcessPoolExecutor
+
+    from bloonsim.match.parallel import run_what_ifs
 
     t0 = time.perf_counter()
     st = stats if stats is not None else BatchStats()
@@ -538,14 +476,10 @@ def run_jobs(state: "MatchState", gd: "GameData", jobs: Sequence[ForkJob], *, wo
             out[i] = run_fork(state, gd, jobs[i], match_options=match_options)
     elif todo:
         st.workers = max(st.workers, min(n, len(todo)))
-        _POOL_CTX.clear()
-        _POOL_CTX.update(state=state, gd=gd, jobs=list(jobs), match_options=match_options)
-        try:
-            with ProcessPoolExecutor(max_workers=min(n, len(todo)), mp_context=ctx) as ex:
-                for i, r in ex.map(_pool_run, todo):
-                    out[i] = r
-        finally:
-            _POOL_CTX.clear()
+        res = run_what_ifs([jobs[i] for i in todo], workers=min(n, len(todo)), gd=gd, mp_context=ctx, state=state,
+                           runner=_pool_run, match_options=match_options)
+        for i, r in zip(todo, res):
+            out[i] = r
     for i in todo:
         r = out[i]
         assert r is not None

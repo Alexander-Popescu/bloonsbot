@@ -99,14 +99,18 @@ def _mul(a: float, b: float, use_f32: bool) -> float:
     return f32(a * b) if use_f32 else a * b
 
 
-def quote(ms: "MatchState", gd: "GameData", player: int, bloonset: str, camo: bool, regrow: bool) -> SendQuote:
-    """Price/eco/unlock of a send for ``player`` right now (also used by observations and the UI)."""
+def quote(ms: "MatchState", gd: "GameData", player: int, bloonset: str, camo: bool, regrow: bool, *,
+          round: int | None = None) -> SendQuote:  # noqa: A002
+    """Price/eco/unlock of a send for ``player`` right now (also used by observations and the UI).
+
+    ``round``: quote as if the sender's round counter were ``round`` (unlocks only; price and eco do not depend
+    on the round). Everything else (Monkey Town, reducers, rules) is read from ``ms`` as is. Never mutates."""
     d = find_send(gd, bloonset)
     if d is None:
         raise KeyError(f"unknown bloonset {bloonset!r}")
     rules = gd.rules
     u = ms.config.unknowns
-    rnd = ms.sides[player].round.round
+    rnd = ms.sides[player].round.round if round is None else int(round)
     unlocked = bool(rules.can_send_bloons) and rnd >= unlock_round(gd, d, ms.players[player].send_unlock_reducers)
 
     moab = is_moab_class(gd, d.bloon)

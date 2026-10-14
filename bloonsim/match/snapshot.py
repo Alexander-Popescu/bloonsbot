@@ -28,18 +28,22 @@ if TYPE_CHECKING:
 _MAGIC = b"BLOONSIM-STATE-1\n"
 
 
-def clone_state(state: "MatchState") -> "MatchState":
+def clone_state(state: "MatchState", *, drop_events: bool = False) -> "MatchState":
     """Independent deep copy (the pickle round trip), except that the append-only logs of frozen records
     (``events`` and ``action_results``) and the frozen ``config`` are shared, not copied: the clone gets new lists
     holding the same immutable ``Event``/``ActionResult`` objects. [perf] These logs grow all match long and were
-    ~90% of the clone time; the result is digest-identical to :func:`clone_state_pickle`."""
+    ~90% of the clone time; the result is digest-identical to :func:`clone_state_pickle`.
+
+    ``drop_events=True`` (lighter what-if forks): the clone starts with an empty event log (same ``keep_all``). The
+    history never changes the future, so stepping it gives the same states, digest-identical except the log
+    (``state_digest(..., events=False)``)."""
     events, results, config = state.events, state.action_results, state.config
     state.events, state.action_results, state.config = _EMPTY_LOG, _EMPTY_LIST, _CONFIG_PLACEHOLDER
     try:
         c = pickle.loads(pickle.dumps(state, pickle.HIGHEST_PROTOCOL))
     finally:
         state.events, state.action_results, state.config = events, results, config
-    c.events = type(events)(events=list(events.events), keep_all=events.keep_all)
+    c.events = type(events)(events=[] if drop_events else list(events.events), keep_all=events.keep_all)
     c.action_results = list(results)
     c.config = config
     return c
@@ -88,8 +92,12 @@ def _walk(obj: Any, out: Callable[[bytes], None]) -> None:
     elif dataclasses.is_dataclass(obj) and not isinstance(obj, type):
         out(b"D" + type(obj).__qualname__.encode() + b"{")
         for f in dataclasses.fields(obj):
-            if f.metadata.get("digest", True) is False:
-                continue  # [perf] e.g. MatchConfig.core: how to compute, not what
+            dg = f.metadata.get("digest", True)
+            if dg is not True:
+                if dg is False:
+                    continue  # [perf] e.g. MatchConfig.core: how to compute, not what
+                if dg == "unless_default" and getattr(obj, f.name) == f.default:
+                    continue  # [hooks] e.g. SideState.target_exclude_types: digested only when set
             out(f.name.encode() + b"=")
             _walk(getattr(obj, f.name), out)
         out(b"}")
@@ -130,9 +138,24 @@ def _walk(obj: Any, out: Callable[[bytes], None]) -> None:
         raise TypeError(f"state_digest: unsupported type {type(obj).__qualname__}")
 
 
-def state_digest(state: "MatchState") -> str:
+def state_digest(state: "MatchState", *, events: bool = True) -> str:
+    """sha256 of the canonical walk. ``events=False`` digests the state as if its event log were empty (the
+    history does not change the future: a memo key for what-ifs). Never mutates ``state``."""
     h = hashlib.sha256()
-    _walk(state, h.update)
+    if events or not state.events.events:
+        _walk(state, h.update)
+        return h.hexdigest()
+    out = h.update
+    empty = type(state.events)(events=[], keep_all=state.events.keep_all)
+    out(b"D" + type(state).__qualname__.encode() + b"{")  # the dataclass branch of _walk, events swapped
+    for f in dataclasses.fields(state):
+        v = empty if f.name == "events" else getattr(state, f.name)
+        dg = f.metadata.get("digest", True)
+        if dg is False or (dg == "unless_default" and v == f.default):
+            continue
+        out(f.name.encode() + b"=")
+        _walk(v, out)
+    out(b"}")
     return h.hexdigest()
 
 

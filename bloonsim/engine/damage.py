@@ -102,11 +102,22 @@ def _stat_add(side: "SideState", key: str, tower: int | None, v: float) -> None:
     d[tower] = d.get(tower, 0) + v
 
 
+_NO_HIT = HitResult(damaged=False, marked_popped=False, bounce=False)
+
+
+def _excluded(side: "SideState", gd: "GameData", row: int) -> bool:
+    from bloonsim.engine.targeting import type_mask
+
+    return bool(type_mask(gd, side.damage_exclude_types)[int(side.bloons.type_idx[row])])
+
+
 def apply_damage(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, amount: int,
                  damage_type: str, *, can_pop_all: bool = False, source_tower: int | None = None) -> HitResult:
     from bloonsim.engine import bloons as bloons_mod
 
     b = side.bloons
+    if side.damage_exclude_types and _excluded(side, gd, row):
+        return _NO_HIT  # analysis hook (SideState.damage_exclude_types): this type takes no damage on this field
     flag = damage_flag(damage_type)
     mask = immunity_mask(side, gd, row)
     bounce = not task_can_damage_bloon(side, gd, row, damage_type)
