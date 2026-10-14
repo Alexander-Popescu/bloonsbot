@@ -198,6 +198,8 @@ def test_farm_placed_mid_round_starts_from_placement(fgd):
 
 
 def test_fires_on_round_end_only_from_hook(fgd):
+    """[RE-ECO] FiresOnRoundEnd weapons fire from the ROUND START hook (CWeapon::HandleEvent(CRoundStartedEvent)
+    0x10036ca53; the round-end handler is empty): was ``W.on_round_end``."""
     bank = {"TargetRange": 120, "CooldownTime": 1.0, "FireDelayTime": 0.0, "RequiresTargetToFire": False,
             "FiresOnRoundEnd": True, "Tasks": [{"Type": "Effect"}]}
     F.simple_tower(fgd, "Bank", bank)
@@ -208,7 +210,7 @@ def test_fires_on_round_end_only_from_hook(fgd):
     orig = W.fire
     W.fire = lambda *a, **k: (fired.append(1), orig(*a, **k))
     try:
-        W.on_round_end(sim.ms, fgd, sim.ctx())
+        W.on_round_start(sim.ms, fgd, sim.ctx())
     finally:
         W.fire = orig
     assert fired == [1]

@@ -59,16 +59,11 @@ def test_boosts_first_ready_on_tick_901(fgd):
     ms = make_state(fgd)
     assert not mp.is_ready(ms, fgd, 0, "TowerPower_Boost")
     # 901 PROFILE updates (ticks 0..900) bring 15.0 to >= 30.0 with float32 accumulation.
+    # [RE-ECO] CONFIRMED arithmetic (PowerUseTracker::Update @0x100246a4a addss, IsReady setae @0x100246ac5): 900
+    # additions leave 29.99977, so the ES "900" expectation (old xfail test, removed) was rounding, not the game.
     assert _first_ready_tick(ms, fgd, "TowerPower_Boost") == 901 == ticks_until(30.0, 15.0)
     ms2 = make_state(fgd)
     assert _first_ready_tick(ms2, fgd, "BloonPower_Boost", slot=1) == 901
-
-
-@pytest.mark.pending
-@pytest.mark.xfail(strict=True, reason="ES expects ~900 (lldb #13, ES UNKNOWN 12); float32 model gives 901")
-def test_boosts_first_ready_on_tick_900_es_expectation(fgd):
-    ms = make_state(fgd)
-    assert _first_ready_tick(ms, fgd, "TowerPower_Boost") == 900
 
 
 @pytest.mark.conformance

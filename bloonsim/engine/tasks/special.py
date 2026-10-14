@@ -65,7 +65,8 @@ def income_change(task: "TaskSpec", tctx: TaskContext) -> None:
     """Owner income += MoneyRange (match.economy.update_income).
 
     ``CIncomeChangeTask`` draws ``u`` from the tower RNG (ES §7.1, @0x10062e376): ``delta = lerp(MoneyRange, u) *
-    MoneyMultiplier``. Bank income (+30/+80) fires at this field's round completion (``FiresOnRoundEnd``).
+    MoneyMultiplier``. Bank income (+30/+80, ``FiresOnRoundEnd``) fires at this field's ROUND START ([RE-ECO]
+    CONFIRMED, ``engine.weapons._fire_on_round_start``); UpdateIncome @0x10024edd0 adds it (cumulative).
     ``UnknownsConfig.bank_income_change_cumulative`` False applies it once per tower."""
     from bloonsim.match.economy import update_income
 

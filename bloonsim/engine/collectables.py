@@ -12,8 +12,9 @@ Sources: ES §6.4 (wins on conflicts) and research/towers/banana_farm.md.
   and KeepOnScreen, and expire after 15 s of real time unless collected (cash lost unless
   ``GivesCashWhenExpired``). Manual collection is a touch within CollectionRadius 50 of the current position.
 * Bank: deposits (``Bank: true``) go to the bank balance. Interest ``InterestMultiplier`` per round, capped at
-  ``MaxMoney``. ``FiresOnRoundEnd`` IncomeChange (+30/+80) runs at this field's round completion. Order and
-  cumulativeness: UnknownsConfig.
+  ``MaxMoney``. [RE-ECO] CONFIRMED: both the interest and the ``FiresOnRoundEnd`` IncomeChange (+30/+80, cumulative)
+  run at the field's ROUND START (``CWeapon::HandleEvent(CRoundStartedEvent)`` @0x10036c9b4, called from
+  ``engine.weapons.on_round_start``); nothing happens at round end.
 
 WS4 notes:
 * The tower-RNG draw ``u`` (one MINSTD step of the owner tower) is scaled per ``UnknownsConfig.tower_rng_unit``.
@@ -21,7 +22,7 @@ WS4 notes:
   ``trunc(Mod.CollectableMoney(value) * MoneyMultiplier)`` at once (INFERRED: research says Bank pickups go
   "straight into the bank"); it is capped at MaxMoney per ``UnknownsConfig.bank_deposits_capped``.
 * Initial heading, expiry comparator and interest rounding are knobs (``collectable_heading``,
-  ``collectable_expiry_compare``, ``bank_interest_rounding``).
+  ``collectable_expiry_compare``, ``bank_interest_rounding``), all settled by the binary ([RE-ECO], [WS9]).
 """
 
 from __future__ import annotations
@@ -165,6 +166,42 @@ def _collect_amount(tower: "TowerState | None", value: float, money_multiplier: 
     return float(math.trunc(f32(float(v) * float(money_multiplier))))
 
 
+def _spawn_motion(tctx: "TaskContext", tower: "TowerState | None",
+                  mv: dict[str, Any]) -> tuple[float, float, float, dict[str, Any]]:
+    """Start position, heading and Movement of a pickup: ``(x, y, heading, movement)``.
+
+    [RE-ECO] CONFIRMED ("fire_direction"): CCollectableTask::FireAt hands its FireAt position and direction to the
+    movement (0x1003b655a-0x1003b656c). ``CForwardMovement::OnWeaponFired`` @0x1003f4e76: direction = the movement's
+    ``Direction`` key if present (+0x2c), else the fire direction; normalised unless its length is 0 (then it stays
+    zero and the pickup never moves); the task is put at the FireAt POSITION (vtable +0x58). The sim's FireAt
+    direction is ``target_point - origin`` (RandomFire: origin = tower, target = the random point) or, without a
+    target point, the context heading. A zero direction is returned as Speed 0."""
+    mode = tctx.ctx.unknowns.collectable_heading
+    if mode == "from_tower":  # old WS4 model: start at the target point, heading away from the tower
+        x, y = tctx.target_point if tctx.target_point is not None else tctx.origin
+        heading = 0.0
+        if tower is not None:
+            dx, dy = f32(x - tower.x), f32(y - tower.y)
+            if dx != 0.0 or dy != 0.0:
+                heading = f32(math.atan2(dy, dx))
+        return x, y, heading, mv
+    x, y = tctx.origin
+    if mode == "none":
+        return x, y, 0.0, mv
+    if mode != "fire_direction":
+        tctx.ctx.report_unknown("collectable_heading", f"{mode!r} -> fire_direction")
+    if mv.get("Direction") is not None:
+        dx, dy = f32(float(mv["Direction"][0])), f32(float(mv["Direction"][1]))
+    elif tctx.target_point is not None:
+        dx, dy = f32(f32(tctx.target_point[0]) - f32(x)), f32(f32(tctx.target_point[1]) - f32(y))
+    else:
+        h = float(tctx.heading or 0.0)
+        dx, dy = f32(math.cos(h)), f32(math.sin(h))
+    if dx == 0.0 and dy == 0.0:
+        return x, y, 0.0, {**mv, "Speed": 0.0}
+    return x, y, f32(math.atan2(dy, dx)), mv
+
+
 def fire_collectable(task: "TaskSpec", tctx: "TaskContext") -> CollectableState | None:
     """Collectable task: a pickup live task, or a direct bank deposit when ``Bank`` is true."""
     from bloonsim.engine.modifiers import add_live_task
@@ -183,13 +220,7 @@ def fire_collectable(task: "TaskSpec", tctx: "TaskContext") -> CollectableState 
             return None
         deposit_to_bank(side, tctx.gd, ctx, tower, _collect_amount(tower, value, 1.0), weapon_slot=tctx.weapon_slot)
         return None
-    x, y = tctx.target_point if tctx.target_point is not None else tctx.origin
-    mv = p.get("Movement") or {}
-    heading = 0.0
-    if ctx.unknowns.collectable_heading == "from_tower" and tower is not None:
-        dx, dy = f32(x - tower.x), f32(y - tower.y)
-        if dx != 0.0 or dy != 0.0:
-            heading = f32(math.atan2(dy, dx))
+    x, y, heading, mv = _spawn_motion(tctx, tower, p.get("Movement") or {})
     c = CollectableState(
         id=ctx.new_id(), owner_tower=tower.id if tower is not None else 0, owner_player=tctx.owner_player,
         x=f32(x), y=f32(y), value=value, money_multiplier=mm,
@@ -222,10 +253,16 @@ def fire_collectable(task: "TaskSpec", tctx: "TaskContext") -> CollectableState 
 # ------------------------------------------------------------------------------------------------------------------
 
 def _reflect(v: float, d: float, hi: float) -> tuple[float, float]:
+    """KeepOnScreen. [RE-ECO] CONFIRMED rule (CForwardMovement::Process 0x1003f4fae-0x1003f50fd): a coordinate
+    outside ``[lo, hi]`` (strict compares) is CLAMPED to the bound and that direction component negated (no mirrored
+    overshoot). The bounds are the field's map-area rect (CMap+0x68/+0x70, the RectStruct given to CMap::Load
+    @0x100227955): x in [left, right] with the inner edge moved 10 toward the own side (+10 for slot 1, -10 for
+    slot 0, @0x100b16c90), y in [top + 30 (@0x100b0f0f0), bottom]. The rect values are runtime layout (dynamic check);
+    the sim uses its side rect [0, SIDE_WIDTH] x [0, SIDE_HEIGHT]."""
     if v < 0.0:
-        return f32(-v), -d
+        return 0.0, -d
     if v > hi:
-        return f32(2.0 * hi - v), -d
+        return f32(hi), -d
     return v, d
 
 
@@ -399,9 +436,20 @@ def deposit_to_bank(side: "SideState", gd: "GameData", ctx: "StepContext", tower
     return added
 
 
+def _interest(balance: float, mult: float, rounding: str) -> float:
+    """[RE-ECO] "trunc" = ``cvttss2si(f32(balance) * f32(InterestMultiplier))`` (0x10036c9e4-0x10036c9f1)."""
+    if rounding == "trunc":
+        return float(math.trunc(f32(f32(float(balance)) * f32(float(mult)))))
+    return balance * mult
+
+
 def apply_bank_interest(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState") -> None:
-    """Round-end interest of one bank (``InterestMultiplier``, cap ``MaxMoney``; order per
-    ``UnknownsConfig.bank_interest_order``)."""
+    """Interest of one bank (``InterestMultiplier``, cap ``MaxMoney``; order per
+    ``UnknownsConfig.bank_interest_order``).
+
+    [RE-ECO] CONFIRMED: ``CWeapon::HandleEvent(CRoundStartedEvent)`` @0x10036c9b4 at every ROUND START of the field
+    (called from ``engine.weapons.on_round_start``): ``balance = trunc(f32(balance) * f32(InterestMultiplier))``
+    (uint, +0x174 / +0x170), then ``balance > MaxMoney`` (+0x16c, unsigned) -> MaxMoney (0x10036ca23)."""
     from bloonsim.match.events import Event, EventKind
 
     bank = _sync_bank(gd, tower)
@@ -410,16 +458,16 @@ def apply_bank_interest(side: "SideState", gd: "GameData", ctx: "StepContext", t
     before = bank.balance
     cap = bank.max_money if bank.max_money > 0 else math.inf
     order = ctx.unknowns.bank_interest_order
+    rounding = ctx.unknowns.bank_interest_rounding
     if order == "deposit_then_interest":
-        new = min(bank.balance * bank.interest_multiplier, cap)
+        new = min(_interest(bank.balance, bank.interest_multiplier, rounding), cap)
     elif order == "interest_then_deposit":
         deposits = bank.balance - bank.last_round_end_balance
-        new = min(min(bank.last_round_end_balance * bank.interest_multiplier, cap) + deposits, cap)
+        new = min(min(_interest(bank.last_round_end_balance, bank.interest_multiplier, rounding), cap) + deposits,
+                  cap)
     else:
         ctx.report_unknown("bank_interest_order", order)
-        new = min(bank.balance * bank.interest_multiplier, cap)
-    if ctx.unknowns.bank_interest_rounding == "trunc":
-        new = float(math.trunc(new))
+        new = min(_interest(bank.balance, bank.interest_multiplier, rounding), cap)
     bank.balance = float(new)
     bank.last_round_end_balance = bank.balance
     ctx.emit(Event(kind=EventKind.BANK_INTEREST, tick=ctx.tick, player=tower.owner, side=side.index,
@@ -443,12 +491,3 @@ def withdraw_bank(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: 
     ctx.emit(Event(kind=EventKind.BANK_WITHDRAWN, tick=ctx.tick, player=player, side=player,
                    data={"tower": tower_id, "amount": amount}))
     return amount
-
-
-def on_round_end(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
-    """Round-end hook for field ``ctx.slot``: bank interest (order per UnknownsConfig.bank_interest_order)."""
-    assert ctx.slot is not None
-    side = ms.sides[ctx.slot]
-    for tower in list(side.towers.values()):
-        if tower.bank is not None:
-            apply_bank_interest(side, gd, ctx, tower)

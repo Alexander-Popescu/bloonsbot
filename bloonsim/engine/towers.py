@@ -270,7 +270,9 @@ def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_nam
     t.flags["has_aura"] = _has_aura(rt)
     side.towers[t.id] = t
     # Weapons limited to round starts: placed mid-round they start as at a round start; placed between rounds
-    # see UnknownsConfig.farm_between_rounds (ES §6.4, UNKNOWN 7).
+    # see UnknownsConfig.farm_between_rounds (ES §6.4, UNKNOWN 7). [RE-ECO] CONFIRMED "fire_immediately":
+    # CWeapon::HandleEvent(CTowerSpawnedEvent) @0x10036cbd4 resets only while the round is active; between rounds the
+    # fresh IDLE weapon fires its MaxShots shots through the normal state machine (data CooldownTime apart).
     for ws in t.weapons:
         if ws is None:
             continue

@@ -40,7 +40,7 @@ class EventKind(enum.Enum):
     COLLECTABLE_SPAWNED = "collectable_spawned"  # [WS4] a pickup appeared (data: id, value, x, y, tower)
     COLLECTABLE_EXPIRED = "collectable_expired"  # [WS4] a pickup vanished uncollected (data: id, value)
     BANK_DEPOSITED = "bank_deposited"  # [WS4] Bank:true collectable went into a tower's bank (data: tower, amount)
-    BANK_INTEREST = "bank_interest"  # [WS4] round-end interest (data: tower, before, after)
+    BANK_INTEREST = "bank_interest"  # [WS4] interest, at ROUND START [RE-ECO] (data: tower, before, after)
     BANK_WITHDRAWN = "bank_withdrawn"  # [WS4] WithdrawBank paid the balance (data: tower, amount)
 
 
