@@ -93,3 +93,9 @@ class SideState:
     #: [WS9] bloon id -> ids of Target-movement projectiles whose movement target (+0x48) it is: the observers of
     #: CBloonPopped/Upgraded/EscapedEvent (CTargetMovement::HandleEvent @0x100411656 / 0x100411686 / 0x1004116b6).
     homing: dict[int, list[int]] = field(default_factory=dict)
+    #: [hooks] Analysis experiments (selective popping, ``bloonsim.analysis``), never set in a real match. Bloon type
+    #: names this field's weapons never pick as a target (``targeting.apply_filter``; projectiles, AoE and DoT can
+    #: still hit them), and type names that take no damage at all on this field (``damage.apply_damage``). They
+    #: change the future, so they are digested, but only when non-empty: a default state's digest is unchanged.
+    target_exclude_types: tuple[str, ...] = field(default=(), metadata={"digest": "unless_default"})
+    damage_exclude_types: tuple[str, ...] = field(default=(), metadata={"digest": "unless_default"})

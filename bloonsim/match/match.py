@@ -30,7 +30,7 @@ from __future__ import annotations
 import math
 from bisect import insort
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
 from bloonsim.constants import POWER_INITIAL_ELAPSED_FRACTION, SLOT_ORDER, TARGET_MODE_FLAGS
 from bloonsim.engine import phases as _phases
@@ -175,6 +175,23 @@ def match_info(ms: "MatchState", gd: "GameData", player: int) -> "MatchInfo":
 # the Match
 # --------------------------------------------------------------------------------------------------
 
+#: Lives of a player kept alive in a what-if fork (``Match.fork(keep_alive=...)``, ``apply_fork_options``).
+KEEP_ALIVE_LIVES = 10 ** 9
+
+
+def apply_fork_options(ms: "MatchState", *, keep_alive: Iterable[int] = (),
+                       cash_bonus: Mapping[int, float] | None = None) -> None:
+    """What-if conventions on a (private, forked) state: each ``keep_alive`` player gets :data:`KEEP_ALIVE_LIVES`
+    lives and ``game_over`` cleared, so leaks on their field cannot end the fork; ``cash_bonus`` adds cash per
+    player."""
+    for p in keep_alive:
+        pl = ms.players[p]
+        pl.lives = KEEP_ALIVE_LIVES
+        pl.game_over = False
+    for p, amount in (cash_bonus or {}).items():
+        ms.players[p].cash += float(amount)
+
+
 def _bind(order: tuple["Phase", ...], overrides: Mapping["Phase", Any]) -> tuple[tuple["Phase", "PhaseFn"], ...]:
     out = []
     for p in order:
@@ -224,14 +241,20 @@ class Match:
             raise ValueError("state was built with different game data (fingerprint mismatch)")
         return cls(state, gd, **options)
 
-    def fork(self) -> "Match":
-        """Independent copy (snapshot.clone_state) sharing ``gd``."""
+    def fork(self, *, drop_events: bool = False, keep_alive: Iterable[int] = (),
+             cash_bonus: Mapping[int, float] | None = None) -> "Match":
+        """Independent copy (snapshot.clone_state) sharing ``gd``.
+
+        What-if options (all off by default = an exact copy): ``drop_events`` starts the fork with an empty event
+        log (cheaper; history does not change the future); ``keep_alive`` and ``cash_bonus`` apply
+        :func:`apply_fork_options` to the fork (the fork then no longer replays the same match)."""
         from bloonsim.match.snapshot import clone_state
 
-        m = Match(clone_state(self.state), self.gd, **self.options())
+        m = Match(clone_state(self.state, drop_events=drop_events), self.gd, **self.options())
         m.action_log = list(self.action_log)
         m.digests = dict(self.digests)
         m._last_obs_tick = dict(self._last_obs_tick)
+        apply_fork_options(m.state, keep_alive=keep_alive, cash_bonus=cash_bonus)
         return m
 
     # ---- time ----

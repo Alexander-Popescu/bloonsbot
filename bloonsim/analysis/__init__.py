@@ -15,8 +15,12 @@ Modules:
 Fork conventions (``bloonsim.analysis._core``): the whole ``MatchState`` is cloned (round start depends on both
 fields); the attacker is kept alive and given cash; sends enter as real ``SendBloons`` through the queue and the
 network delay; a private driver loop stops as soon as the answer is decided. Results are memoised by state digest
-and batches run on a fork-start process pool (``BLOONSIM_ANALYSIS_WORKERS`` overrides the worker count).
-The engine, data and match packages are only read, never modified.
+and batches run on a fork-start process pool (``match.parallel.run_what_ifs`` with ``mp_context="fork"``;
+``BLOONSIM_ANALYSIS_WORKERS`` overrides the worker count). The engine, data and match packages are only read, never
+modified or patched; the analysis uses their hooks: ``SideState.target_exclude_types``/``damage_exclude_types``
+(selective popping), ``match.sends.quote(round=)``, ``snapshot.clone_state(drop_events=)`` /
+``match.apply_fork_options``, ``snapshot.state_digest(events=False)`` (memo key) and
+``engine.spawning.wave_remaining_ticks`` (boosted queue timing).
 """
 
 from bloonsim.analysis._core import BatchStats, ForkJob, ForkResult, SendOrder, clear_caches, run_fork, run_jobs

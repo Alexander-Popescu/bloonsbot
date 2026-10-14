@@ -77,6 +77,13 @@ def use_cpp(ctx: "StepContext") -> bool:
     return v
 
 
+def use_cpp_targeting(ctx: "StepContext", side: Any) -> bool:
+    """``use_cpp`` for a weapon's target selection on ``side``. The C++ ``target_scan`` does not model the analysis
+    hook ``SideState.target_exclude_types``, so a field with exclusions selects targets in Python (same results
+    as the reference by construction; the C++ core is untouched)."""
+    return use_cpp(ctx) and not side.target_exclude_types
+
+
 def lib_or_raise() -> Any:
     if lib is None:
         raise RuntimeError("bloonsim._ccore is not built (run tools/build_core.py)")

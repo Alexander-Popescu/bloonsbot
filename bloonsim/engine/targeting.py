@@ -320,8 +320,27 @@ def filter_accepts(side: "SideState", gd: "GameData", row: int, targeting_filter
     return True
 
 
+_TYPE_MASKS: dict[tuple[int, tuple[str, ...]], tuple[Any, np.ndarray]] = {}
+
+
+def type_mask(gd: "GameData", types: tuple[str, ...]) -> np.ndarray:
+    """Bool mask per ``type_idx``: the bloon type is in ``types`` (unknown names match nothing). Cached."""
+    key = (id(gd), types)
+    hit = _TYPE_MASKS.get(key)
+    if hit is not None and hit[0] is gd:
+        return hit[1]
+    m = np.array([n in types for n in bloon_static(gd).names], dtype=np.bool_)
+    _TYPE_MASKS[key] = (gd, m)
+    return m
+
+
 def apply_filter(side: "SideState", gd: "GameData", rows: np.ndarray,
                  targeting_filter: Mapping[str, Any] | None) -> np.ndarray:
+    """A weapon's ``TargetingFilter``, plus the analysis hook ``SideState.target_exclude_types`` (empty in a real
+    match: those types are never chosen as a target on this field)."""
+    excl = side.target_exclude_types
+    if excl and rows.size:
+        rows = rows[~type_mask(gd, excl)[side.bloons.type_idx[rows]]]
     if not targeting_filter or rows.size == 0:
         return rows
     keep = [filter_accepts(side, gd, int(r), targeting_filter) for r in rows]
@@ -390,8 +409,9 @@ def select_target(side: "SideState", gd: "GameData", ctx: "StepContext", x: floa
     """``rows_in_range`` + ``apply_filter`` + ``find_target`` in one call (a weapon's FindTarget).
 
     [perf] With the C++ core the whole scan runs in ``ccore.cpp target_scan`` for the modes First/Last/Close/
-    AnyInRange/Strong/Any/Manual*, filters included; Arc and unknown modes scan in C++ and pick in Python."""
-    if _core.use_cpp(ctx):
+    AnyInRange/Strong/Any/Manual*, filters included; Arc and unknown modes scan in C++ and pick in Python. A field
+    with ``target_exclude_types`` set (analysis hook) always takes the Python path (``core.use_cpp_targeting``)."""
+    if _core.use_cpp_targeting(ctx, side):
         if mode in NO_TARGET_MODES:
             return None
         g = get_grid(side, gd, ctx)

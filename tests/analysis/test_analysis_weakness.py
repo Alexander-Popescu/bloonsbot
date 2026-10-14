@@ -44,10 +44,7 @@ def test_selective_pop_immune_reds_leak_more(gd, scenario, wizard_22):
                                rush=Rush.homogeneous("RedGroup1", 3), workers=0)
     assert rep.excluded.our_lives_lost > rep.normal.our_lives_lost
     assert rep.avoid is False and rep.normal.score > rep.excluded.score
-    # targeting-only exclusion is a different (weaker) experiment, and the patch is gone afterwards
-    from bloonsim.engine import damage, targeting
-
+    # targeting-only exclusion is a different (weaker) experiment; the caller's state never carries the hook
     rep2 = should_avoid_popping(ms, 0, "Red", gd, horizon_s=20.0, mode="target", workers=0)
     assert rep2.normal.result.lives_end[0] >= rep2.excluded.result.lives_end[0]
-    assert targeting.apply_filter.__module__ == "bloonsim.engine.targeting"
-    assert damage.apply_damage.__module__ == "bloonsim.engine.damage"
+    assert all(not s.target_exclude_types and not s.damage_exclude_types for s in ms.sides)
