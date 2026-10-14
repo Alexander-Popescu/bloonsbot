@@ -62,7 +62,7 @@ def test_swap_replays_owned_upgrades_in_file_order(gd):
     """Ring of Fire (Tack p1t4) gets the three earlier path-1 cooldown cuts replayed: 1.3242857 -> 0.2022857."""
     w = _w(_r(gd, "TackTower", 4, 0), "RingOfFire.weapon")
     assert w.params["CooldownTime"] == pytest.approx(0.2022857, abs=1e-6)
-    assert w.params["TargetRange"] == 80
+    assert w.params["TargetRange"] == 80 * 0.625  # world units (ES §1.5)
 
 
 @pytest.mark.parametrize("seq", [(0, 0, 0, 0, 1), (0, 1, 0, 0, 0), (1, 0, 0, 0, 0)])
@@ -70,7 +70,7 @@ def test_task_rmuc_uses_weapon_taskupgrade_counters(gd, seq):
     """RoF's AoE range fix-up [0,1] is checked at tree build against the weapon's own TaskUpgrade counters, so it
     holds in every order (90 = 80 + Extra Range)."""
     w = _w(resolve_tower(gd, "TackTower", seq, BIN), "RingOfFire.weapon")
-    assert _tasks(w, "AreaOfEffect")[0].params["Range"] == 90
+    assert _tasks(w, "AreaOfEffect")[0].params["Range"] == 90 * 0.625  # ES §1.5
 
 
 def test_select_by_type_is_dfs_first(gd):
@@ -156,7 +156,7 @@ def test_sell_value_is_f32_total_spent(gd):
 
 def test_bloonchipper_tier34(gd):
     w = _w(_r(gd, "Bloonchipper", 4, 0), "BloonchipperZomg.weapon")
-    assert w.params["CooldownTime"] == pytest.approx(0.2025) and w.params["TargetRange"] == 110
+    assert w.params["CooldownTime"] == pytest.approx(0.2025) and w.params["TargetRange"] == 110 * 0.625
     assert _tasks(w, "StatusEffect")[0].params["Amount"] == 3
     w = _w(_r(gd, "Bloonchipper", 0, 4), "BloonchipperSupaVac.weapon")
     assert w.params["CooldownTime"] == 40.0
@@ -169,7 +169,7 @@ def test_apprentice_tier34(gd):
     assert _tasks(w, "Projectile")[0].params["NumPersists"] == 70
     assert _w(r, "MonkeyApprentice.weapon").params["CooldownTime"] == pytest.approx(0.885714, abs=1e-6)
     w = _w(_r(gd, "MonkeyApprentice", 0, 3), "Fireball.weapon")
-    assert _tasks(w, "AreaOfEffect")[0].params["Range"] == 72
+    assert _tasks(w, "AreaOfEffect")[0].params["Range"] == 72 * 0.625  # ES §1.5
 
 
 def test_banana_farm_tier34(gd):
@@ -192,7 +192,7 @@ def test_dartling_tier34(gd):
 
 def test_super_monkey_tier34(gd):
     w = _w(_r(gd, "SuperMonkey", 3, 0), "SunGod.weapon")
-    assert w.params["TargetRange"] == 140.0 and w.params["CooldownTime"] == pytest.approx(0.068)
+    assert w.params["TargetRange"] == 140.0 * 0.625 and w.params["CooldownTime"] == pytest.approx(0.068)
     assert _tasks(w, "Projectile")[0].params["NumPersists"] == 15
     w = _w(_r(gd, "SuperMonkey", 0, 4), "TechTerrorLeft.weapon")
     assert w.params["CooldownTime"] == pytest.approx(0.017)
@@ -210,7 +210,7 @@ def test_ninja_tier34(gd):
 
 def test_ice_tier34(gd):
     w = _w(_r(gd, "IceTower", 4, 0), "IceTower.weapon")
-    assert w.params["TargetRange"] == 105.0
+    assert w.params["TargetRange"] == 105.0 * 0.625  # ES §1.5
     assert _tasks(w, "AreaOfEffect")[0].params["MaxTargets"] == 750
     assert _tasks(w, "StatusEffect")[0].params["Duration"] == pytest.approx(2.0)
     w = _w(_r(gd, "IceTower", 0, 3), "IceTower.weapon")
@@ -220,7 +220,7 @@ def test_ice_tier34(gd):
 def test_glue_tier34(gd):
     w = _w(_r(gd, "GlueGunner", 4, 0), "GlueGunnerStrongTop.weapon")
     aoe = _tasks(w, "AreaOfEffect")[0]
-    assert (aoe.params["Range"], aoe.params["MaxTargets"]) == (82.5, 9)
+    assert (aoe.params["Range"], aoe.params["MaxTargets"]) == (82.5 * 0.625, 9)
     w = _w(_r(gd, "GlueGunner", 0, 3), "GlueGunnerStrongBottom.weapon")
     assert w.params["CooldownTime"] == pytest.approx(0.085714, abs=1e-6)
     assert _tasks(w, "StatusEffect")[0].params["Duration"] == pytest.approx(22.856)
@@ -231,7 +231,7 @@ def test_tack_tier34(gd):
     assert w.params["CooldownTime"] == pytest.approx(0.538)
     assert _tasks(w, "MultiFire")[0].params["FireCount"] == 16
     w = _w(_r(gd, "TackTower", 0, 3), "TackTower.weapon")
-    assert w.params["TargetRange"] == 88.0
+    assert w.params["TargetRange"] == 88.0 * 0.625  # ES §1.5
     assert _tasks(w, "Projectile")[0].params["NumPersists"] == 3
 
 

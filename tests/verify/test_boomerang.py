@@ -3,7 +3,8 @@
 Binary: CMotionCurveMovement::OnWeaponFired @0x1003fcbdc / ::Process @0x1003fcd82, CCubicBezier::UpdateCache
 @0x100705fae (300 samples, "length" = summed change of |point|). Data: BoomerangThrower.weapon, curves
 [(0,0),(0,0),(71.68,35.2),(83.84,-17.28)] + [(83.84,-17.28),(96.64,-69.76),(28.8,-101.76),(-8.32,-7.04)],
-Speed 360, AngleOffset -0.13 rad, ScaleCurvesByDirection false, TerminateAtEndOfCurve.
+Speed 360 (read x 0.625 = 225 world units/s, ES §1.5), AngleOffset -0.13 rad, ScaleCurvesByDirection false,
+TerminateAtEndOfCurve.
 """
 
 from __future__ import annotations
@@ -39,9 +40,9 @@ def test_flight_and_rng(vsim):
     assert ticks[:3] == [13, 99, 185] and V.intervals(ticks[:3]) == {86}
     p = s.new_projectiles(ticks[0])[0]
     tr = track[p.id]
-    # 14 moves on curve 1, a skipped tick, 15 moves on curve 2, a skipped tick, the end tick
-    assert len(tr) == 32
-    assert max(math.hypot(x - 100.0, y - 160.0) for x, y in tr) == pytest.approx(95.02, abs=0.01)
+    # 3.75 per tick: 22 moves on curve 1, a skipped tick, 24 moves on curve 2, a skipped tick, the end tick
+    assert len(tr) == 49
+    assert max(math.hypot(x - 100.0, y - 160.0) for x, y in tr) == pytest.approx(95.05, abs=0.01)
     assert math.hypot(tr[-1][0] - 100.0, tr[-1][1] - 160.0) == pytest.approx(18.19, abs=0.01)
     # one tower-RNG draw per throw (RandomDelay delay, drawn even when RandomDelay is absent)
     r = rng0

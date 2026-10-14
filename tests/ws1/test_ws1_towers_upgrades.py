@@ -32,7 +32,7 @@ def test_dart_monkey_base(gd):
     assert t.base_cost == 200
     assert t.use_radius_placement and t.placement_radius == 8 and t.can_be_placed_on_land
     w = gd.weapons[("DartMonkey", "DartMonkey.weapon")]
-    assert w.params["TargetRange"] == 100
+    assert w.params["TargetRange"] == 100 * 0.625  # world units (ES §1.5)
     assert w.nominal_interval() == pytest.approx(0.95)
     assert t.default_weapons == ("DartMonkey.weapon", "FanClubDart.weapon")
     assert t.active_weapon_slots == (True, False)
@@ -86,9 +86,9 @@ def test_upgrade_table(gd):
 @pytest.mark.conformance
 def test_incremental_dart(gd):
     r = gd.resolved("DartMonkey", (0,))
-    assert r.weapons[0].params["TargetRange"] == 125
+    assert r.weapons[0].params["TargetRange"] == 125 * 0.625  # ES §1.5
     fan = gd.weapons[("DartMonkey", "FanClubDart.weapon")].params["TargetRange"]
-    assert r.weapons[1].params["TargetRange"] == fan + 25  # SlotIndices [0, 1]
+    assert r.weapons[1].params["TargetRange"] == fan + 25 * 0.625  # SlotIndices [0, 1]
     r = gd.resolved("DartMonkey", (0, 0, 0))
     assert r.slot_files[0] == "SpikeOPult.weapon"
     assert r.weapons[0].file == "SpikeOPult.weapon" and r.weapons[0].folder == "DartMonkey"
@@ -202,7 +202,7 @@ def test_memoization_and_prefix_sharing(gd):
     before = gd.resolved("DartMonkey", (0, 0)).weapons[0]
     gd.resolved("DartMonkey", (0, 0, 1, 1))
     assert gd.resolved("DartMonkey", (0, 0)).weapons[0] == before
-    assert before.params["TargetRange"] == 150
+    assert before.params["TargetRange"] == 150 * 0.625  # ES §1.5
 
 
 def test_resolution_never_mutates_game_data(gd):

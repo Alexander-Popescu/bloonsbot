@@ -24,7 +24,8 @@ Conventions:
 | Children | `n` children spaced `s = min(half sprite width, 20)` along the path, centred on the parent: `d − floor(n/2)·s + i·s`. Small bloons: `s = Scale²·15` (Red 9.6 … Pink/Rainbow/Ceramic 15); MOAB-class 20. They inherit the parent's hit memory, so a pierce-once projectile never hits a descendant of a bloon it already hit. | CONFIRMED ([RE-BLOONS] values) |
 | Overkill | Discarded unless MultiLayerDamage (every child takes the full overflow) or RBEDamage (pool = overflow; each child in order takes the pool, a popped child removes its TrueRBE from it). No children when the overflow reaches `TrueRBE − maxHealth` of the parent. Dead children pop in the same tick, breadth-first. | CONFIRMED |
 | Weapon timing | State machine: wind-up (FireDelay) → fire → cooldown (Cooldown) → retry. The timer resets to 0 on every transition, so overshoot is lost. Interval in ticks = `max(1,⌈CD'/dt⌉) + max(1,⌈FD'/dt⌉)`, from a float accumulator. No banked shot while idle. | CONFIRMED |
-| Targeting | Re-targets every tick. Range test `d² ≤ (range + HitAddon)²` against the bloon centre (HitAddon: MOAB 45, BFB/ZOMG 65, else 0). First = least remaining path distance (ties → higher RBE). Strong = highest **file** RBE (ties → closer to exit). | CONFIRMED |
+| Units | World units = map/mask units = logical sprite units. Weapon `TargetRange`, AoE/DamageSpread/RandomFire/TowerModifier `Range`, projectile movement speeds and cut-offs, `TurnSpeed` and bloon `HitAddon` are multiplied by **0.625** when the game reads the JSON; everything else (bloon speed and radius, projectile radius, placement, aircraft speed/radius, sprite sizes, literals) is not (§1.5). | CONFIRMED [merge] |
+| Targeting | Re-targets every tick. Range test `d² ≤ (range + HitAddon)²` against the bloon centre (HitAddon file values MOAB 45, BFB/ZOMG 65, else 0; ×0.625 in world units, §1.5). First = least remaining path distance (ties → higher RBE). Strong = highest **file** RBE (ties → closer to exit). | CONFIRMED |
 | Collision | Circle–circle `d² ≤ (rProj + rBloon)²`, else a swept segment (previous position → current) against the bloon circle. Collision is tested **before** the projectile moves each tick. Every hit costs 1 pierce, even if immune. | CONFIRMED |
 | Statuses | One per type per bloon, no stacking. Different types multiply speed. ZOMG never below 50 % speed. Freeze adds Piercing immunity. | CONFIRMED |
 | Regrow | Every 3.0 s (half rate when glued; paused while frozen) the bloon grows back one step of its **own type history** (the type it popped from), never above the spawned type; the timer also runs at the spawned type. Regrown bloon at full health, timer 0. | CONFIRMED |
@@ -137,6 +138,64 @@ Player branch of `CGameScreen::HandleGameNetTick` @0x1004dc122 (0x1004dc223–0x
 - `ahead = myGameTime − (oppPing + myPing) − oppGameTime`, where game time is `CGameProfile+0x28` (double; `CGameProfile::Process` @0x10024aac5 adds dt once the match has started).
 - If `ahead > 0.05`: `processMul = max(0.1, 1 − 0.25 × min(ahead, 2)²)`. Otherwise `processMul = 1`.
 - The leading client slows down; the lagging client never speeds up. Only the number of ticks per real second changes, never dt, so simulation results do not depend on it.
+
+### 1.5 World units and the 0.625 load-time distance scale (CONFIRMED, [merge])
+
+**World units.** Positions live in one coordinate system: the logical 480×320 layout, a field side being 240×320.
+- Path points: `CSparseGraphHelper::JSONToNode` @0x100234ce1 multiplies the `.path` points by `CGlobalVariables+0x2c`.
+  The constructor (`CGlobalVariables::CGlobalVariables` @0x100821782) stores +0x24..+0x33 = {7, 0, **1.0**, 1.0}
+  (from 0x100b40840) and no code writes +0x2c afterwards: every `CGlobalVariables::Instance()` use was checked, and the
+  only stores into the object are the screen size +0/+4 (`OSXRenderLayer::BeginFrame` @0x100804990), +0x30, +0x44
+  and +0x48 (`-[NSGLView reshape]` @0x1008b889a). So path points, the placement masks and the sim's map coordinates
+  are file units ×1.
+- Sprite quantities are logical units: High atlas px × 0.5 (`CTextureManager::GetSpriteScale` table @0x100b463c0;
+  `CGlobalVariables::GetDefaultSpriteScale` @0x100821884 reads index +0x3c = 0 → 1.0). Projectile default radius
+  (§5.3a), bloon scene bounds (child spacing §3.3, RayIntersect radius §5.6e) are therefore world units already.
+- Hard-coded literals (child spacing cap 20, RayIntersect −20/−3, aircraft stand-off 40, patrol `d² < 400`, avoidance
+  7000, Overclock tap 65, aircraft global range 1000, MoveToTouch screen centre) are world units.
+
+**The 0.625 data scale.** `JSON_PropertyReader::ReadFromObject<double>` @0x10008b75c reads a number as
+`primary × (double)scale_p` (reader +0x28) and `+= adjust × (double)scale_a` (reader +0x24); `Read<float>`
+@0x1008066c4 rounds to float32. Both scales are 1.0 (`JSON_PropertyReader::JSON_PropertyReader` 0x1008060b8; each
+scaled read is followed by a reset to the pair (1.0, 1.0) @0x100b0da40) except around these reads, where they are 0.625 (`movl $0x3f200000` or the pair
+(0.625, 0.625) @0x100b10b10):
+
+| Key | Reader | Address | Scaled |
+|---|---|---|---|
+| weapon `TargetRange` | `CWeaponFactory::Create` | 0x1000ad3a6 (primary only) | yes |
+| WeaponUpgrade `TargetRange` (the `Adjust` delta) | `CWeaponFactory::ApplyUpgrade` | 0x1000bb692 (adjust only; a primary `TargetRange` in a WeaponUpgrade map would not be scaled; no 6.24 data has one) | yes |
+| `Range` of DamageSpread / AreaOfEffect / RandomFire | `CWeaponFactory::ReadTask` | 0x1000b1660 / 0x1000b244a / 0x1000b26ed | yes |
+| `RangeFromTower` (StatusEffect) | `ReadTask` | 0x1000b3125 | yes |
+| `CutOffDistance` (ChainTasks) | `ReadTask` | 0x1000b48af | yes |
+| TowerModifier `Range` | `CApplyTowerModifierTask::ReadJSON` | 0x1003984f1 | yes |
+| Forward `Speed`, `CutOffDistance` | `CWeaponFactory::ReadMovement` | 0x1000b9eff | yes |
+| MoveToTouch `Speed` | `ReadMovement` | 0x1000ba121 | yes |
+| GoToTarget `Speed`, `NextTargetRange` | `ReadMovement` | 0x1000ba1b3 | yes |
+| Target `Speed`, `CutOffDistance`, `TurnSpeed`, `TargetRange` | `ReadMovement` | 0x1000ba30b | yes (also the angular `TurnSpeed`) |
+| MotionCurve `Speed` (not `Curves`) | `ReadMovement` | 0x1000ba6d4 | yes |
+| ReturnToSender `Speed`, `ReturnSpeed` | `ReadMovement` | 0x1000ba8ad | yes |
+| bloon `HitAddon` | `CBloonFactory::Create` | 0x100082dfd | yes |
+| `Range` of ForceSellTower / CollectCollectables / TargetAllBloonsInRange | `ReadTask` | 0x1000b156b / 0x1000b2256 / 0x1000b4a0a (scales 1.0) | no |
+| bloon `BaseSpeed`, `SpeedMultiplier`, `Radius` | `CBloonFactory::Create` | 0x100082bba–0x100082da3 | no |
+| projectile `Radius`, RotateAroundTower `Offset`/`Speed`/`InitialAngle`, Forward `SpeedDecay`/`Direction`, MotionCurve `Curves`, MultiFire offsets, Collectable `CollectionRadius` | `ReadTask` / `ReadMovement` | (no scale store) | no |
+| tower `PlacementRadius`/`PlacementW`/`PlacementH`, `AircraftSpeed`, `AircraftRadius`; modifier pairs (`ReadTowerModifier` @0x1000a064a) | `CTowerFactory` | (no scale store) | no |
+
+C++ constructor defaults (keys absent) are never scaled. A TaskUpgrade `Adjust` or `Replace` op goes through `ReadTask`
+again (`ReadTask(…, 4/8)`, §6.1), so its delta or replacement is scaled like the base value.
+
+**Simulator.** The sim keeps world units and applies the same conversion once, at load
+(`bloonsim/data/units.py`): `data.towers.load_weapon` scales every weapon file (`TargetRange`, each task's keys by its
+`Type`, each movement's keys by its `Type`), `data.bloons` scales `HitAddon`, and `data.upgrades` scales WeaponUpgrade
+`Adjust.TargetRange` and every TaskUpgrade op (by the selected task's type; a type-less Movement op by the task
+movement's type). The value is `f32(0.625 × x)` with `x` the JSON double, exactly as the reader computes it. Every
+scaled base value and delta in the 6.24 data is dyadic with `0.625·x` exact in float32 (`tests/units`), so scaling the
+merged value equals the game's per-read scaling bit for bit. Engine code, AI and UI read world-unit values;
+`data.upgrade_diff` converts back to file units for its file-level report.
+
+Consequences (file → world): Dart range 100 → 62.5, dart speed 805 → 503.125, MOAB HitAddon 45 → 28.125, Tower Boost
+range 100000 → 62500, Overclock modifier range 20 → 12.5, banana speed 250 → 156.25.
+
+Values quoted elsewhere in this document are **file values** unless marked as world units.
 
 ---
 
@@ -263,7 +322,7 @@ This differs from `research/economy_and_rules.md` §6, which says the next round
 - `CPath::Move` @0x100240866 / @0x1002405fa places the bloon by **linear interpolation** between the two waypoints that bracket the distance (0x10024098a–0x100240a13).
 - Path length = the last cumulative value (`GetPathLength` @0x1002404e2). A bloon leaks when `distance ≥ length`.
 - **Lengths ([RE-BLOONS] CONFIRMED, all float32).**
-  - Node points = `f32(json) · CGlobalVariables+0x2c` (`JSONToNode` @0x100234ce1), plus the side offset (`CSparseGraphHelper::Load` @0x1002349b2; offset = map rect centre − mask size/2, `CMap::Load` @0x100227c58–0x100227c88, screen-layout dependent).
+  - Node points = `f32(json) · CGlobalVariables+0x2c` (`JSONToNode` @0x100234ce1; +0x2c is 1.0, never written, [merge] §1.5), plus the side offset (`CSparseGraphHelper::Load` @0x1002349b2; offset = map rect centre − mask size/2, `CMap::Load` @0x100227c58–0x100227c88, screen-layout dependent).
   - Per node: cumulative from 0, `+= sqrtf(dx² + dy²)` per segment (`CSparseGraph::AddNode` @0x1002335c3–0x10023360c).
   - Link length = distance from the from-node's last point to the to-node's first point (`AddLink` @0x100233755–0x1002337b1); stored link flags = file | 1.
   - `CPath::Setup`: each point's value is `f32(nodeCum + R)`; after node k, `R = f32(f32(R + nodeLast_k) + linkLen)`, adding 0 (@0x100b10aa0) for a flag-0x4 link. This is not a single sequential cumsum over the whole route (the sim now follows it: `engine.paths.RuntimeRoute.from_def`).
@@ -1059,7 +1118,7 @@ state 2 (idle):     if !ManuallyFired and the slot is enabled and the mode is no
   - Reader semantics (`JSON_PropertyReader`): primary sets, adjust adds (numbers, double then float), ORs (bools, @0x100081cdc), appends (strings @0x100085588, arrays `Adjust<vector>` @0x100806844); maps merge (`Adjust<map>` @0x1008068b6 inserts missing keys).
   - Task trees (`ConstructSubTasks` @0x1000afd52, cached per (e0, e4)): the file tree + the weapon file's TaskUpgrade lists path 0 [0, e0) then path 1 [0, e4) — **file order whatever the purchase order** (lists filled first-writer-wins at load by `BuildUpgradedTowers` @0x1000a246e). `ApplyTaskUpgrades` @0x1000b04b0: op RMUC against (e0, e4) (@0x1000b067a); `SelectByType` = `GetFirstChildByTaskType` @0x1000c17b0, first match in depth-first pre-order; Adjust = `ReadTask(...,4)` with the op as adjust map, Replace = `ReadTask(...,8)` with the op as primary map; Movement merges per key (a different Type builds a fresh movement, `ReadMovement` @0x1000b9d86); `TasksToProcessOnCollision` Adjust appends (@0x1000b67e3); TowerModifier Replace resets `Modifier` (@0x100398911), Adjust sets each listed pair.
   - In-place edits keep the weapon's timer; a swapped-in weapon is new (idle = ready; `Clone` handles StartsOnCooldown).
-  - Cross-cutting (not modelled, reported): the binary scales many distances by 0.625 at load (weapon TargetRange in `CWeaponFactory::Create` @0x1000ad3a6; task Range/CutOffDistance and Movement Speed/TargetRange via the (0.625, 0.625) literal @0x100b10b10; `CApplyTowerModifierTask::ReadJSON` Range; bloon HitAddon; path points via `CGlobalVariables+0x2c`). The sim uses file units throughout, which is consistent as long as every distance is in the same units.
+  - Cross-cutting: the binary scales many distances by 0.625 at load (weapon TargetRange in `CWeaponFactory::Create` @0x1000ad3a6, WeaponUpgrade TargetRange adjust @0x1000bb692; task Range/CutOffDistance and Movement Speed/TargetRange via the (0.625, 0.625) literal @0x100b10b10; `CApplyTowerModifierTask::ReadJSON` Range; bloon HitAddon). Path points use `CGlobalVariables+0x2c` = 1.0. [merge] Audited and modelled in §1.5 (the sim scales the same keys at load).
   - Target modes offered (`ChangeTargetMode` @0x1006cc2b2): tower +0x248 (upgrade-added) if non-empty, else STowerInfo +0x1b0 = the four modes when the base TargetingMode is one of them, else [TargetingMode] (`CTowerFactory::Create` 0x10009cfaf).
   - Sell price (`CGameRules::CalculateTowerSellPrice` @0x10029d020): `trunc(f32(+0x1b4) × f32 SellPriceModifier)` (+ the round term), +0x1b4 = charged buy price + charged upgrade prices.
 - `CWeapon+0x194` is CooldownTime and `+0x190` is FireDelayTime (`CWeaponFactory::Create` 0x1000ad408 /
@@ -1542,7 +1601,7 @@ The receiver mirrors the effect and consumes a use on its copy of the tracker (�
 **Data** (`TowerPower_Boost.weapon`): a TowerModifier with Range 100000, PriorityLevel 1, Duration 12, `ModifyNewlySpawnedTowers` false, `ModifyMovingTowers` false, NumPersists −1, Cooldown `[0.55556, 0]`, FireDelay `[0.55556, 0]`.
 
 **Activation.** `CApplyTowerModifierTask::FireAt` @0x100399e68:
-- Collects towers with `CTowerManager::GetTowersInRange` @0x10016e580 (strict `d² < r²`; with r = 100000 that is every tower of the player).
+- Collects towers with `CTowerManager::GetTowersInRange` @0x10016e580 (strict `d² < r²`; with r = 100000 × 0.625 = 62500 world units, §1.5, that is every tower of the player).
 - Adds the modifier to each of them and to each of their `+0x128` aircraft (0x10039a22e–0x10039a26e, with no range or filter test). [RE-AIR] Aircraft are reached despite `ModifyMovingTowers` false: that flag (`+0x24a`) only subscribes the task to `CTowerMovedEvent`. Sentries are not in `+0x128`; they are tower-manager candidates of their own. `ApplyToUserTower` adds the user tower alone.
 - Does not subscribe to tower-spawned or tower-moved events, so **towers placed during the 12 s are not boosted**.
 - The modifier applies only to the caster's own towers (TargetingSide Self). INFERRED: the exact owner filter instruction was not isolated.
@@ -1645,7 +1704,7 @@ The receiver mirrors the effect and consumes a use on its copy of the tracker (�
 ## UNKNOWN list
 
 1. ~~Child spacing per bloon type~~ [RE-BLOONS] CONFIRMED statically (§3.3).
-2. ~~Whether `.path` segment lengths are pure Euclidean~~ [RE-BLOONS] CONFIRMED float32 Euclidean, per-node cumulative + R (§3.2). The side offset / `CGlobalVariables+0x2c` scale of the node points is still a run-time value (ulp-level effect on lengths).
+2. ~~Whether `.path` segment lengths are pure Euclidean~~ [RE-BLOONS] CONFIRMED float32 Euclidean, per-node cumulative + R (§3.2). The side offset of the node points is still a run-time value (ulp-level effect on lengths); [merge] the scale `CGlobalVariables+0x2c` is CONFIRMED 1.0 (§1.5).
 3. ~~How `CanTargetUnderground` interacts with `+0x2f8/+0x2f9`~~ [RE-BLOONS] CONFIRMED (§3.2, §4.3).
 4. `PercentageChance` for statuses other than MoveToPath and Tornado.
 5. RESOLVED [RE-AIR]: ReturnToSender is in §5.8, MoveToTouch in §5.2, aircraft flight in §6.3a. Still open: a launched plane's position before its first motion update, and the logical side origin (`aircraft_launch_position`).
@@ -1703,4 +1762,4 @@ Do **not** run this without the user's approval. These checks need a live game (
 | 31 | ability freeze between rounds (§6.1) | 0x10036d031 | hits while `roundManager+0x40 == 0` for ability weapons |
 | 32 | empty-region sync (§1.3) | `CGame::HandleDeclaredEmptyRegions` 0x100218e9e | how often it fires, and how many mirror bloons get flagged |
 | 33 | [RE-BLOONS] MOAB-class RayIntersect radius (§5.6e) | 0x10042e3bb in `CRayIntersectionTask::FireAt` | `$xmm3` (radius) per MOAB/BFB/ZOMG damage state; small bloons should read Scale²·28.5 − 3 |
-| 34 | [RE-BLOONS] side offset and node scale (§3.2) | `CMap::Load` 0x100227c88, `JSONToNode` 0x100234ce1 | offset vector per side and `CGlobalVariables+0x2c`; with #25 this fixes `player0_side` geometry and the ulp-level path lengths |
+| 34 | [RE-BLOONS] side offset and node scale (§3.2) | `CMap::Load` 0x100227c88, `JSONToNode` 0x100234ce1 | offset vector per side (`CGlobalVariables+0x2c` = 1.0 is settled statically, §1.5); with #25 this fixes `player0_side` geometry and the ulp-level path lengths |

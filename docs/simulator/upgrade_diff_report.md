@@ -198,42 +198,42 @@ More Bananas (p1t1) and Banana Plantation (p1t2) adjust `MaxShots` on slot 0 (ba
 - Bloonchipper 4/0: `slot0.CooldownTimeMultiplier` '<absent>' vs 0.75; `slot0.FireDelayTimeMultiplier` '<absent>' vs 0.75; `slot0.Tasks[0:Projectile].Tasks[0:StatusEffect].Amount` 2 vs 3; `slot0.Tasks[1:Projectile].Tasks[0:StatusEffect].Amount` 1 vs 3; `slot0.Tasks[1:Projectile].Tasks[0:StatusEffect].ShredsMultipleLayers` False vs True
 - Bloonchipper 4/1: `slot0.CooldownTimeMultiplier` '<absent>' vs 0.75; `slot0.FireDelayTimeMultiplier` '<absent>' vs 0.75; `slot0.Tasks[0:Projectile].Tasks[0:StatusEffect].Amount` 2 vs 3; `slot0.Tasks[1:Projectile].Tasks[0:StatusEffect].Amount` 1 vs 3; `slot0.Tasks[1:Projectile].Tasks[0:StatusEffect].ShredsMultipleLayers` False vs True
 - Bloonchipper 4/2: `slot0.CooldownTimeMultiplier` '<absent>' vs 0.75; `slot0.FireDelayTimeMultiplier` '<absent>' vs 0.75; `slot0.Tasks[0:Projectile].Tasks[0:StatusEffect].Amount` 2 vs 3; `slot0.Tasks[1:Projectile].Tasks[0:StatusEffect].Amount` 1 vs 3; `slot0.Tasks[1:Projectile].Tasks[0:StatusEffect].ShredsMultipleLayers` False vs True
-- BombTower 0/3: `slot0.CooldownTime` 0.965714 vs 0.737143; `slot0.TargetRange` 125.0 vs 130.0; `slot0.Tasks[0:Projectile].Movement.Speed` 600.0 vs 1000; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets` 23 vs 38; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range` 50 vs 80; (+1 more)
-- BombTower 0/4: `slot0.CooldownTime` 0.965714 vs 0.737143; `slot0.TargetRange` 125.0 vs 130.0; `slot0.Tasks[0:Projectile].Movement.Speed` 600.0 vs 1000; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets` 23 vs 38; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range` 50 vs 80; (+1 more)
-- BombTower 1/3: `slot0.CooldownTime` 0.965714 vs 0.737143; `slot0.TargetRange` 125.0 vs 150.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Movement.Speed` 600.0 vs 1000; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets` 23 vs 38; (+2 more)
-- BombTower 1/4: `slot0.CooldownTime` 0.965714 vs 0.737143; `slot0.TargetRange` 125.0 vs 150.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Movement.Speed` 600.0 vs 1000; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets` 23 vs 38; (+2 more)
-- BombTower 2/3: `slot0.CooldownTime` 0.965714 vs 0.737143; `slot0.TargetRange` 125.0 vs 160.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Movement.Speed` 600.0 vs 1000; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets` 23 vs 38; (+4 more)
-- BombTower 2/4: `slot0.CooldownTime` 0.965714 vs 0.737143; `slot0.TargetRange` 125.0 vs 160.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Movement.Speed` 600.0 vs 1000; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets` 23 vs 38; (+4 more)
-- BombTower 3/0: `slot0.TargetRange` 125.0 vs 155.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount` 1 vs 8; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance` '<absent>' vs 10
-- BombTower 3/1: `slot0.TargetRange` 125.0 vs 155.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount` 1 vs 8; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance` '<absent>' vs 10
-- BombTower 3/2: `slot0.TargetRange` 130.0 vs 160.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount` 1 vs 8; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance` '<absent>' vs 10
-- BombTower 4/0: `slot0.TargetRange` 125.0 vs 155.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount` 1 vs 8; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance` '<absent>' vs 10
-- BombTower 4/1: `slot0.TargetRange` 125.0 vs 155.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount` 1 vs 8; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance` '<absent>' vs 10
-- BombTower 4/2: `slot0.TargetRange` 130.0 vs 160.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount` 1 vs 8; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance` '<absent>' vs 10
+- BombTower 0/3: `slot0.CooldownTime` 0.965714 vs 0.737143; `slot0.TargetRange` 125 vs 130; `slot0.Tasks[0:Projectile].Movement.Speed` 600 vs 1000; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets` 23 vs 38; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range` 50 vs 80; (+1 more)
+- BombTower 0/4: `slot0.CooldownTime` 0.965714 vs 0.737143; `slot0.TargetRange` 125 vs 130; `slot0.Tasks[0:Projectile].Movement.Speed` 600 vs 1000; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets` 23 vs 38; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range` 50 vs 80; (+1 more)
+- BombTower 1/3: `slot0.CooldownTime` 0.965714 vs 0.737143; `slot0.TargetRange` 125 vs 150; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Movement.Speed` 600 vs 1000; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets` 23 vs 38; (+2 more)
+- BombTower 1/4: `slot0.CooldownTime` 0.965714 vs 0.737143; `slot0.TargetRange` 125 vs 150; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Movement.Speed` 600 vs 1000; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets` 23 vs 38; (+2 more)
+- BombTower 2/3: `slot0.CooldownTime` 0.965714 vs 0.737143; `slot0.TargetRange` 125 vs 160; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Movement.Speed` 600 vs 1000; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets` 23 vs 38; (+4 more)
+- BombTower 2/4: `slot0.CooldownTime` 0.965714 vs 0.737143; `slot0.TargetRange` 125 vs 160; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Movement.Speed` 600 vs 1000; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets` 23 vs 38; (+4 more)
+- BombTower 3/0: `slot0.TargetRange` 125 vs 155; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount` 1 vs 8; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance` '<absent>' vs 10
+- BombTower 3/1: `slot0.TargetRange` 125 vs 155; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount` 1 vs 8; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance` '<absent>' vs 10
+- BombTower 3/2: `slot0.TargetRange` 130 vs 160; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount` 1 vs 8; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance` '<absent>' vs 10
+- BombTower 4/0: `slot0.TargetRange` 125 vs 155; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount` 1 vs 8; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance` '<absent>' vs 10
+- BombTower 4/1: `slot0.TargetRange` 125 vs 155; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount` 1 vs 8; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance` '<absent>' vs 10
+- BombTower 4/2: `slot0.TargetRange` 130 vs 160; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 234 vs 254; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount` 1 vs 8; `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance` '<absent>' vs 10
 - BoomerangThrower 3/0: `slot0.CooldownTime` 1.228571 vs 1.142857; `slot0.Tasks[0:Projectile].GraphicName` 'boomerang' vs 'glaive'; `slot0.Tasks[1:Projectile].GraphicName` 'boomerang' vs 'glaive'; `slot0.Tasks[1:Projectile].NumPersists` 1 vs 2
 - BoomerangThrower 3/1: `slot0.CooldownTime` 1.228571 vs 1.142857; `slot0.Tasks[0:Projectile].GraphicName` 'boomerang' vs 'glaive'; `slot0.Tasks[0:Projectile].Tasks[0:Projectile].Tasks[0:Damage].DamageType` 'Piercing' vs 'Fire'; `slot0.Tasks[1:Projectile].GraphicName` 'boomerang' vs 'glaive'; `slot0.Tasks[1:Projectile].NumPersists` 1 vs 2; (+1 more)
 - BoomerangThrower 3/2: `slot0.CooldownTime` 1.228571 vs 1.142857; `slot0.Tasks[0:Projectile].Tasks[0:Projectile].GraphicName` 'glaive' vs 'glaive_red'; `slot0.Tasks[0:Projectile].Tasks[0:Projectile].Tasks[0:Damage].DamageType` 'Piercing' vs 'Plasma'; `slot0.Tasks[1:Projectile].NumPersists` 1 vs 2; `slot0.Tasks[1:Projectile].Tasks[0:Projectile].GraphicName` 'glaive' vs 'glaive_red'; (+1 more)
 - BoomerangThrower 4/0: `slot0.CooldownTime` 1.228571 vs 1.142857; `slot0.Tasks[0:Projectile].GraphicName` 'boomerang' vs 'glaive'; `slot0.Tasks[1:Projectile].GraphicName` 'boomerang' vs 'glaive'; `slot0.Tasks[1:Projectile].NumPersists` 1 vs 2
 - BoomerangThrower 4/1: `slot0.CooldownTime` 1.228571 vs 1.142857; `slot0.Tasks[0:Projectile].GraphicName` 'boomerang' vs 'glaive'; `slot0.Tasks[0:Projectile].Tasks[0:Projectile].Tasks[0:Damage].DamageType` 'Piercing' vs 'Fire'; `slot0.Tasks[1:Projectile].GraphicName` 'boomerang' vs 'glaive'; `slot0.Tasks[1:Projectile].NumPersists` 1 vs 2; (+1 more)
 - BoomerangThrower 4/2: `slot0.CooldownTime` 1.228571 vs 1.142857; `slot0.Tasks[0:Projectile].Tasks[0:Projectile].GraphicName` 'glaive' vs 'glaive_red'; `slot0.Tasks[0:Projectile].Tasks[0:Projectile].Tasks[0:Damage].DamageType` 'Piercing' vs 'Plasma'; `slot0.Tasks[1:Projectile].NumPersists` 1 vs 2; `slot0.Tasks[1:Projectile].Tasks[0:Projectile].GraphicName` 'glaive' vs 'glaive_red'; (+1 more)
-- DartlingGun 0/3: `slot0.Tasks[0:Projectile].Movement.Speed` 1225.0 vs 1575.0; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Tasks[0:Damage].DamageType` 'Explosive' vs 'Plasma'
+- DartlingGun 0/3: `slot0.Tasks[0:Projectile].Movement.Speed` 1225 vs 1575; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Tasks[0:Damage].DamageType` 'Explosive' vs 'Plasma'
 - DartlingGun 0/4: `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.Speed` 875 vs 1225
-- DartlingGun 1/3: `slot0.Tasks[0:Projectile].Movement.Speed` 1225.0 vs 1575.0; `slot0.Tasks[0:Projectile].SpreadAngle` 23 vs 8; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Tasks[0:Damage].DamageType` 'Explosive' vs 'Plasma'
+- DartlingGun 1/3: `slot0.Tasks[0:Projectile].Movement.Speed` 1225 vs 1575; `slot0.Tasks[0:Projectile].SpreadAngle` 23 vs 8; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Tasks[0:Damage].DamageType` 'Explosive' vs 'Plasma'
 - DartlingGun 1/4: `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.Speed` 875 vs 1225; `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].SpreadAngle` 23 vs 8
-- DartlingGun 2/3: `slot0.CooldownTime` 0.2 vs 0.114286; `slot0.Tasks[0:Projectile].Movement.Speed` 1225.0 vs 1575.0; `slot0.Tasks[0:Projectile].SpreadAngle` 23 vs 8; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Tasks[0:Damage].DamageType` 'Explosive' vs 'Plasma'
+- DartlingGun 2/3: `slot0.CooldownTime` 0.2 vs 0.114286; `slot0.Tasks[0:Projectile].Movement.Speed` 1225 vs 1575; `slot0.Tasks[0:Projectile].SpreadAngle` 23 vs 8; `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Tasks[0:Damage].DamageType` 'Explosive' vs 'Plasma'
 - DartlingGun 2/4: `slot0.CooldownTime` 0.2 vs 0.114286; `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.Speed` 875 vs 1225; `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].SpreadAngle` 23 vs 8
 - DartMonkey 0/3: `slot0.Tasks[0:Projectile].NumPersists` 1 vs 5
 - DartMonkey 0/4: `slot0.Tasks[0:Projectile].NumPersists` 1 vs 5
-- DartMonkey 1/3: `slot0.TargetRange` 100.0 vs 125.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 161 vs 186; `slot0.Tasks[0:Projectile].NumPersists` 1 vs 5
-- DartMonkey 1/4: `slot0.TargetRange` 100.0 vs 125.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 161 vs 186; `slot0.Tasks[0:Projectile].NumPersists` 1 vs 5
-- DartMonkey 2/3: `slot0.TargetRange` 100.0 vs 150.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 161 vs 211; `slot0.Tasks[0:Projectile].NumPersists` 1 vs 5
-- DartMonkey 2/4: `slot0.TargetRange` 100.0 vs 150.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 161 vs 211; `slot0.Tasks[0:Projectile].NumPersists` 1 vs 5
-- DartMonkey 3/0: `slot0.TargetRange` 100.0 vs 150.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 440 vs 490
-- DartMonkey 3/1: `slot0.TargetRange` 100.0 vs 150.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 440 vs 490
-- DartMonkey 3/2: `slot0.TargetRange` 100.0 vs 150.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 440 vs 490
-- DartMonkey 4/0: `slot0.TargetRange` 125.0 vs 175.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 440 vs 490
-- DartMonkey 4/1: `slot0.TargetRange` 125.0 vs 175.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 440 vs 490
-- DartMonkey 4/2: `slot0.TargetRange` 125.0 vs 175.0; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 440 vs 490
+- DartMonkey 1/3: `slot0.TargetRange` 100 vs 125; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 161 vs 186; `slot0.Tasks[0:Projectile].NumPersists` 1 vs 5
+- DartMonkey 1/4: `slot0.TargetRange` 100 vs 125; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 161 vs 186; `slot0.Tasks[0:Projectile].NumPersists` 1 vs 5
+- DartMonkey 2/3: `slot0.TargetRange` 100 vs 150; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 161 vs 211; `slot0.Tasks[0:Projectile].NumPersists` 1 vs 5
+- DartMonkey 2/4: `slot0.TargetRange` 100 vs 150; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 161 vs 211; `slot0.Tasks[0:Projectile].NumPersists` 1 vs 5
+- DartMonkey 3/0: `slot0.TargetRange` 100 vs 150; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 440 vs 490
+- DartMonkey 3/1: `slot0.TargetRange` 100 vs 150; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 440 vs 490
+- DartMonkey 3/2: `slot0.TargetRange` 100 vs 150; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 440 vs 490
+- DartMonkey 4/0: `slot0.TargetRange` 125 vs 175; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 440 vs 490
+- DartMonkey 4/1: `slot0.TargetRange` 125 vs 175; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 440 vs 490
+- DartMonkey 4/2: `slot0.TargetRange` 125 vs 175; `slot0.Tasks[0:Projectile].Movement.CutOffDistance` 440 vs 490
 - GlueGunner 0/3: `slot0.Tasks[0:Projectile].TasksToProcessOnCollision` [0, 2] vs [0, 2, 1]; `slot0.Tasks[0:Projectile].Tasks[0:StatusEffect].Duration` 11.428 vs 22.856; `slot0.Tasks[0:Projectile].Tasks[1:AreaOfEffect].Tasks[0:StatusEffect].Duration` 11.428 vs 22.856
 - GlueGunner 0/4: `slot0.Tasks[0:Projectile].TasksToProcessOnCollision` [0, 2] vs [0, 2, 1]; `slot0.Tasks[0:Projectile].Tasks[0:StatusEffect].Duration` 11.428 vs 22.856; `slot0.Tasks[0:Projectile].Tasks[1:AreaOfEffect].Tasks[0:StatusEffect].Duration` 11.428 vs 22.856
 - GlueGunner 1/3: `slot0.Tasks[0:Projectile].TasksToProcessOnCollision` [0, 2] vs [0, 2, 1]; `slot0.Tasks[0:Projectile].Tasks[0:StatusEffect].Duration` 11.428 vs 22.856; `slot0.Tasks[0:Projectile].Tasks[0:StatusEffect].NumPersists` 1 vs -1; `slot0.Tasks[0:Projectile].Tasks[1:AreaOfEffect].Tasks[0:StatusEffect].Duration` 11.428 vs 22.856; `slot0.Tasks[0:Projectile].Tasks[1:AreaOfEffect].Tasks[0:StatusEffect].NumPersists` 1 vs -1
@@ -246,12 +246,12 @@ More Bananas (p1t1) and Banana Plantation (p1t2) adjust `MaxShots` on slot 0 (ba
 - GlueGunner 4/0: `slot0.Tasks[0:Projectile].Tasks[0:StatusEffect].NumPersists` 1 vs -1; `slot0.Tasks[0:Projectile].Tasks[1:AreaOfEffect].Tasks[0:StatusEffect].NumPersists` 1 vs -1
 - GlueGunner 4/1: `slot0.Tasks[0:Projectile].Tasks[0:StatusEffect].NumPersists` 1 vs -1; `slot0.Tasks[0:Projectile].Tasks[1:AreaOfEffect].Tasks[0:StatusEffect].NumPersists` 1 vs -1
 - GlueGunner 4/2: `slot0.Tasks[0:Projectile].Tasks[0:StatusEffect].NumPersists` 1 vs -1; `slot0.Tasks[0:Projectile].Tasks[1:AreaOfEffect].Tasks[0:StatusEffect].NumPersists` 1 vs -1
-- IceTower 3/0: `slot1.TargetRange` 100.0 vs 115.0; `slot1.Tasks[0:AreaOfEffect].Range` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration` 2 vs 2.57
-- IceTower 3/1: `slot1.TargetRange` 100.0 vs 115.0; `slot1.Tasks[0:AreaOfEffect].Range` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration` 2 vs 2.57
-- IceTower 3/2: `slot1.TargetRange` 100.0 vs 115.0; `slot1.Tasks[0:AreaOfEffect].Range` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration` 2 vs 2.57
-- IceTower 4/0: `slot1.TargetRange` 100.0 vs 115.0; `slot1.Tasks[0:AreaOfEffect].Range` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration` 2 vs 2.57
-- IceTower 4/1: `slot1.TargetRange` 100.0 vs 115.0; `slot1.Tasks[0:AreaOfEffect].Range` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration` 2 vs 2.57
-- IceTower 4/2: `slot1.TargetRange` 100.0 vs 115.0; `slot1.Tasks[0:AreaOfEffect].Range` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration` 2 vs 2.57
+- IceTower 3/0: `slot1.TargetRange` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Range` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration` 2 vs 2.57
+- IceTower 3/1: `slot1.TargetRange` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Range` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration` 2 vs 2.57
+- IceTower 3/2: `slot1.TargetRange` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Range` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration` 2 vs 2.57
+- IceTower 4/0: `slot1.TargetRange` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Range` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration` 2 vs 2.57
+- IceTower 4/1: `slot1.TargetRange` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Range` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration` 2 vs 2.57
+- IceTower 4/2: `slot1.TargetRange` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Range` 100 vs 115; `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration` 2 vs 2.57
 - MonkeyAce 1/3: `aircraft.slot1.CooldownTime` 1.0 vs 0.7
 - MonkeyAce 1/4: `aircraft.slot1.CooldownTime` 1.0 vs 0.7
 - MonkeyAce 2/3: `aircraft.slot1.CooldownTime` 1.0 vs 0.7; `aircraft.slot1.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists` 13 vs 17
@@ -260,14 +260,14 @@ More Bananas (p1t1) and Banana Plantation (p1t2) adjust `MaxShots` on slot 0 (ba
 - MonkeyBuccaneer 1/2: `slot1.CooldownTime` 0.75 vs 0.52
 - MonkeyBuccaneer 1/3: `slot1.CooldownTime` 0.75 vs 0.52; `slot2.CooldownTime` 1.3 vs 1.07
 - MonkeyBuccaneer 1/4: `slot1.CooldownTime` 0.75 vs 0.52; `slot2.CooldownTime` 1.3 vs 1.07
-- MonkeyBuccaneer 2/1: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180.0 vs 210.0; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380
-- MonkeyBuccaneer 2/2: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180.0 vs 210.0; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380
-- MonkeyBuccaneer 2/3: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180.0 vs 210.0; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot2.CooldownTime` 1.3 vs 1.07; (+2 more)
-- MonkeyBuccaneer 2/4: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180.0 vs 210.0; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot2.CooldownTime` 1.3 vs 1.07; (+2 more)
-- MonkeyBuccaneer 3/1: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180.0 vs 210.0; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380
-- MonkeyBuccaneer 3/2: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180.0 vs 210.0; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380
-- MonkeyBuccaneer 4/1: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180.0 vs 210.0; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380
-- MonkeyBuccaneer 4/2: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180.0 vs 210.0; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380
+- MonkeyBuccaneer 2/1: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180 vs 210; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380
+- MonkeyBuccaneer 2/2: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180 vs 210; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380
+- MonkeyBuccaneer 2/3: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180 vs 210; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot2.CooldownTime` 1.3 vs 1.07; (+2 more)
+- MonkeyBuccaneer 2/4: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180 vs 210; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot2.CooldownTime` 1.3 vs 1.07; (+2 more)
+- MonkeyBuccaneer 3/1: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180 vs 210; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380
+- MonkeyBuccaneer 3/2: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180 vs 210; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380
+- MonkeyBuccaneer 4/1: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180 vs 210; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380
+- MonkeyBuccaneer 4/2: `slot1.CooldownTime` 0.75 vs 0.52; `slot1.TargetRange` 180 vs 210; `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380; `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance` 350 vs 380
 - MonkeySub 1/1: `slot1.Tasks[0:Projectile].NumPersists` 2 vs 4; `slot1.Tasks[0:Projectile].SpriteFile` 'submarine_dart.json' vs 'barbed_dart.json'
 - MonkeySub 1/2: `slot1.Tasks[0:Projectile].SpriteFile` 'submarine_dart.json' vs 'barbed_dart.json'
 - MonkeySub 1/3: `slot1.Tasks[0:Projectile].SpriteFile` 'submarine_dart.json' vs 'barbed_dart.json'
@@ -280,16 +280,16 @@ More Bananas (p1t1) and Banana Plantation (p1t2) adjust `MaxShots` on slot 0 (ba
 - MonkeySub 3/2: `slot1.CanSpotFromOtherTowers` False vs True; `slot1.Tasks[0:Projectile].SpriteFile` 'submarine_dart.json' vs 'barbed_dart.json'
 - MonkeySub 4/1: `slot1.CanSpotFromOtherTowers` False vs True; `slot1.Tasks[0:Projectile].NumPersists` 2 vs 4; `slot1.Tasks[0:Projectile].SpriteFile` 'submarine_dart.json' vs 'barbed_dart.json'
 - MonkeySub 4/2: `slot1.CanSpotFromOtherTowers` False vs True; `slot1.Tasks[0:Projectile].SpriteFile` 'submarine_dart.json' vs 'barbed_dart.json'
-- NinjaMonkey 1/3: `slot1.CooldownTime` 0.6 vs 0.475; `slot1.TargetRange` 120.0 vs 140.0
-- NinjaMonkey 1/4: `slot1.CooldownTime` 0.6 vs 0.475; `slot1.TargetRange` 120.0 vs 140.0
-- NinjaMonkey 2/3: `slot1.CooldownTime` 0.6 vs 0.475; `slot1.TargetRange` 120.0 vs 140.0
-- NinjaMonkey 2/4: `slot1.CooldownTime` 0.6 vs 0.475; `slot1.TargetRange` 120.0 vs 140.0
-- NinjaMonkey 3/0: `slot0.CooldownTime` 0.6 vs 0.475; `slot0.TargetRange` 120.0 vs 140.0; `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists` 2 vs 4
-- NinjaMonkey 3/1: `slot0.CooldownTime` 0.6 vs 0.475; `slot0.TargetRange` 120.0 vs 140.0; `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists` 2 vs 4
-- NinjaMonkey 3/2: `slot0.CooldownTime` 0.6 vs 0.475; `slot0.TargetRange` 120.0 vs 140.0; `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists` 2 vs 4
-- NinjaMonkey 4/0: `slot0.CooldownTime` 0.5 vs 0.375; `slot0.TargetRange` 120.0 vs 140.0; `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists` 2 vs 4
-- NinjaMonkey 4/1: `slot0.CooldownTime` 0.5 vs 0.375; `slot0.TargetRange` 120.0 vs 140.0; `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists` 2 vs 4
-- NinjaMonkey 4/2: `slot0.CooldownTime` 0.5 vs 0.375; `slot0.TargetRange` 120.0 vs 140.0; `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists` 2 vs 4
+- NinjaMonkey 1/3: `slot1.CooldownTime` 0.6 vs 0.475; `slot1.TargetRange` 120 vs 140
+- NinjaMonkey 1/4: `slot1.CooldownTime` 0.6 vs 0.475; `slot1.TargetRange` 120 vs 140
+- NinjaMonkey 2/3: `slot1.CooldownTime` 0.6 vs 0.475; `slot1.TargetRange` 120 vs 140
+- NinjaMonkey 2/4: `slot1.CooldownTime` 0.6 vs 0.475; `slot1.TargetRange` 120 vs 140
+- NinjaMonkey 3/0: `slot0.CooldownTime` 0.6 vs 0.475; `slot0.TargetRange` 120 vs 140; `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists` 2 vs 4
+- NinjaMonkey 3/1: `slot0.CooldownTime` 0.6 vs 0.475; `slot0.TargetRange` 120 vs 140; `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists` 2 vs 4
+- NinjaMonkey 3/2: `slot0.CooldownTime` 0.6 vs 0.475; `slot0.TargetRange` 120 vs 140; `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists` 2 vs 4
+- NinjaMonkey 4/0: `slot0.CooldownTime` 0.5 vs 0.375; `slot0.TargetRange` 120 vs 140; `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists` 2 vs 4
+- NinjaMonkey 4/1: `slot0.CooldownTime` 0.5 vs 0.375; `slot0.TargetRange` 120 vs 140; `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists` 2 vs 4
+- NinjaMonkey 4/2: `slot0.CooldownTime` 0.5 vs 0.375; `slot0.TargetRange` 120 vs 140; `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists` 2 vs 4
 - SpikeFactory 0/3: `slot1.CooldownTime` 1.725 vs 0.675
 - SpikeFactory 0/4: `slot1.CooldownTime` 1.725 vs 0.675
 - SpikeFactory 1/3: `slot1.CooldownTime` 1.725 vs 0.675; `slot1.Tasks[0:RandomFire].Tasks[0:Projectile].NumPersists` 5 vs 10
@@ -299,12 +299,12 @@ More Bananas (p1t1) and Banana Plantation (p1t2) adjust `MaxShots` on slot 0 (ba
 - SpikeFactory 3/0: `slot0.Tasks[0:RandomFire].Tasks[0:Projectile].NumPersists` 15 vs 20; `slot0.Tasks[0:RandomFire].Tasks[0:Projectile].Tasks[1:Damage].DamageType` 'Juggernaut' vs 'Plasma'
 - SpikeFactory 3/1: `slot0.Tasks[0:RandomFire].Tasks[0:Projectile].NumPersists` 15 vs 20; `slot0.Tasks[0:RandomFire].Tasks[0:Projectile].Tasks[1:Damage].DamageType` 'Juggernaut' vs 'Plasma'
 - SpikeFactory 3/2: `slot0.Tasks[0:RandomFire].Tasks[0:Projectile].NumPersists` 15 vs 20; `slot0.Tasks[0:RandomFire].Tasks[0:Projectile].Tasks[1:Damage].DamageType` 'Juggernaut' vs 'Plasma'
-- SuperMonkey 0/3: `slot2.TargetRange` 140.0 vs 210.0; `slot2.Tasks[0:Projectile].Movement.CutOffDistance` 400 vs 470; `slot2.Tasks[0:Projectile].NumPersists` 3 vs 4; `slot3.TargetRange` 140.0 vs 210.0; `slot3.Tasks[0:Projectile].Movement.CutOffDistance` 400 vs 470; (+1 more)
-- SuperMonkey 0/4: `slot4.TargetRange` 140.0 vs 210.0; `slot4.Tasks[0:Projectile].Movement.CutOffDistance` 210 vs 280; `slot4.Tasks[0:Projectile].NumPersists` 5 vs 6; `slot5.TargetRange` 140.0 vs 210.0; `slot5.Tasks[0:Projectile].Movement.CutOffDistance` 210 vs 280; (+1 more)
-- SuperMonkey 1/3: `slot2.TargetRange` 140.0 vs 210.0; `slot2.Tasks[0:Projectile].GraphicName` 'dart_monkey_dart' vs 'supermonkey_laser_vision_projectile_single'; `slot2.Tasks[0:Projectile].Movement.CutOffDistance` 400 vs 470; `slot2.Tasks[0:Projectile].NumPersists` 3 vs 5; `slot3.TargetRange` 140.0 vs 210.0; (+3 more)
-- SuperMonkey 1/4: `slot4.TargetRange` 140.0 vs 210.0; `slot4.Tasks[0:Projectile].Movement.CutOffDistance` 210 vs 280; `slot4.Tasks[0:Projectile].NumPersists` 5 vs 7; `slot5.TargetRange` 140.0 vs 210.0; `slot5.Tasks[0:Projectile].Movement.CutOffDistance` 210 vs 280; (+1 more)
-- SuperMonkey 2/3: `slot2.CooldownTime` 0.06 vs 0.026; `slot2.TargetRange` 140.0 vs 210.0; `slot2.Tasks[0:Projectile].GraphicName` 'dart_monkey_dart' vs 'supermonkey_plasma_vision_projectile'; `slot2.Tasks[0:Projectile].Movement.CutOffDistance` 400 vs 470; `slot2.Tasks[0:Projectile].NumPersists` 3 vs 6; (+5 more)
-- SuperMonkey 2/4: `slot4.CooldownTime` 0.017 vs -0.017; `slot4.TargetRange` 140.0 vs 210.0; `slot4.Tasks[0:Projectile].Movement.CutOffDistance` 210 vs 280; `slot4.Tasks[0:Projectile].NumPersists` 5 vs 8; `slot5.CooldownTime` 0.017 vs -0.017; (+3 more)
+- SuperMonkey 0/3: `slot2.TargetRange` 140 vs 210; `slot2.Tasks[0:Projectile].Movement.CutOffDistance` 400 vs 470; `slot2.Tasks[0:Projectile].NumPersists` 3 vs 4; `slot3.TargetRange` 140 vs 210; `slot3.Tasks[0:Projectile].Movement.CutOffDistance` 400 vs 470; (+1 more)
+- SuperMonkey 0/4: `slot4.TargetRange` 140 vs 210; `slot4.Tasks[0:Projectile].Movement.CutOffDistance` 210 vs 280; `slot4.Tasks[0:Projectile].NumPersists` 5 vs 6; `slot5.TargetRange` 140 vs 210; `slot5.Tasks[0:Projectile].Movement.CutOffDistance` 210 vs 280; (+1 more)
+- SuperMonkey 1/3: `slot2.TargetRange` 140 vs 210; `slot2.Tasks[0:Projectile].GraphicName` 'dart_monkey_dart' vs 'supermonkey_laser_vision_projectile_single'; `slot2.Tasks[0:Projectile].Movement.CutOffDistance` 400 vs 470; `slot2.Tasks[0:Projectile].NumPersists` 3 vs 5; `slot3.TargetRange` 140 vs 210; (+3 more)
+- SuperMonkey 1/4: `slot4.TargetRange` 140 vs 210; `slot4.Tasks[0:Projectile].Movement.CutOffDistance` 210 vs 280; `slot4.Tasks[0:Projectile].NumPersists` 5 vs 7; `slot5.TargetRange` 140 vs 210; `slot5.Tasks[0:Projectile].Movement.CutOffDistance` 210 vs 280; (+1 more)
+- SuperMonkey 2/3: `slot2.CooldownTime` 0.06 vs 0.026; `slot2.TargetRange` 140 vs 210; `slot2.Tasks[0:Projectile].GraphicName` 'dart_monkey_dart' vs 'supermonkey_plasma_vision_projectile'; `slot2.Tasks[0:Projectile].Movement.CutOffDistance` 400 vs 470; `slot2.Tasks[0:Projectile].NumPersists` 3 vs 6; (+5 more)
+- SuperMonkey 2/4: `slot4.CooldownTime` 0.017 vs -0.017; `slot4.TargetRange` 140 vs 210; `slot4.Tasks[0:Projectile].Movement.CutOffDistance` 210 vs 280; `slot4.Tasks[0:Projectile].NumPersists` 5 vs 8; `slot5.CooldownTime` 0.017 vs -0.017; (+3 more)
 - TackTower 4/0: `slot0.CooldownTime` 1.324286 vs 0.202286
 - TackTower 4/1: `slot0.CooldownTime` 1.324286 vs 0.202286; `slot0.Tasks[0:AreaOfEffect].Range` 80 vs 90; `slot0.Tasks[1:Effect].Scale` 1.3 vs 1.425
 - TackTower 4/2: `slot0.CooldownTime` 1.324286 vs 0.202286; `slot0.Tasks[0:AreaOfEffect].Range` 80 vs 98; `slot0.Tasks[1:Effect].Scale` 1.3 vs 1.525
@@ -947,8 +947,8 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 222:
   - `slot0.CooldownTime`: incremental 0.965714, rebuild 0.737143
-  - `slot0.TargetRange`: incremental 125.0, rebuild 130.0
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600.0, rebuild 1000
+  - `slot0.TargetRange`: incremental 125, rebuild 130
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600, rebuild 1000
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 23, rebuild 38
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 50, rebuild 80
   - `slot0.Tasks[0:Projectile].Tasks[2:Effect].Scale`: incremental 0.735, rebuild 0.935
@@ -958,8 +958,8 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 2222:
   - `slot0.CooldownTime`: incremental 0.965714, rebuild 0.737143
-  - `slot0.TargetRange`: incremental 125.0, rebuild 130.0
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600.0, rebuild 1000
+  - `slot0.TargetRange`: incremental 125, rebuild 130
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600, rebuild 1000
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 23, rebuild 38
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 50, rebuild 80
   - `slot0.Tasks[0:Projectile].Tasks[2:Effect].Scale`: incremental 0.735, rebuild 0.935
@@ -969,16 +969,16 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 1222, 2122, 2212:
   - `slot0.CooldownTime`: incremental 0.965714, rebuild 0.737143
-  - `slot0.TargetRange`: incremental 125.0, rebuild 150.0
+  - `slot0.TargetRange`: incremental 125, rebuild 150
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600.0, rebuild 1000
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600, rebuild 1000
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 23, rebuild 38
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 50, rebuild 80
   - `slot0.Tasks[0:Projectile].Tasks[2:Effect].Scale`: incremental 0.735, rebuild 0.935
 - orders 2221:
   - `slot0.CooldownTime`: incremental 0.965714, rebuild 0.737143
-  - `slot0.TargetRange`: incremental 145.0, rebuild 150.0
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600.0, rebuild 1000
+  - `slot0.TargetRange`: incremental 145, rebuild 150
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600, rebuild 1000
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 23, rebuild 38
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 50, rebuild 80
   - `slot0.Tasks[0:Projectile].Tasks[2:Effect].Scale`: incremental 0.735, rebuild 0.935
@@ -988,16 +988,16 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 12222, 21222, 22122:
   - `slot0.CooldownTime`: incremental 0.965714, rebuild 0.737143
-  - `slot0.TargetRange`: incremental 125.0, rebuild 150.0
+  - `slot0.TargetRange`: incremental 125, rebuild 150
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600.0, rebuild 1000
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600, rebuild 1000
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 23, rebuild 38
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 50, rebuild 80
   - `slot0.Tasks[0:Projectile].Tasks[2:Effect].Scale`: incremental 0.735, rebuild 0.935
 - orders 22212, 22221:
   - `slot0.CooldownTime`: incremental 0.965714, rebuild 0.737143
-  - `slot0.TargetRange`: incremental 145.0, rebuild 150.0
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600.0, rebuild 1000
+  - `slot0.TargetRange`: incremental 145, rebuild 150
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600, rebuild 1000
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 23, rebuild 38
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 50, rebuild 80
   - `slot0.Tasks[0:Projectile].Tasks[2:Effect].Scale`: incremental 0.735, rebuild 0.935
@@ -1007,9 +1007,9 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 11222, 12122, 12212, 21122, 21212, 22112:
   - `slot0.CooldownTime`: incremental 0.965714, rebuild 0.737143
-  - `slot0.TargetRange`: incremental 125.0, rebuild 160.0
+  - `slot0.TargetRange`: incremental 125, rebuild 160
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600.0, rebuild 1000
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600, rebuild 1000
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 23, rebuild 38
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 50, rebuild 80
   - `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount`: incremental 0, rebuild 8
@@ -1017,16 +1017,16 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
   - `slot0.Tasks[0:Projectile].Tasks[2:Effect].Scale`: incremental 0.735, rebuild 0.935
 - orders 12221, 21221, 22121:
   - `slot0.CooldownTime`: incremental 0.965714, rebuild 0.737143
-  - `slot0.TargetRange`: incremental 135.0, rebuild 160.0
+  - `slot0.TargetRange`: incremental 135, rebuild 160
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600.0, rebuild 1000
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600, rebuild 1000
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 23, rebuild 38
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 50, rebuild 80
   - `slot0.Tasks[0:Projectile].Tasks[2:Effect].Scale`: incremental 0.735, rebuild 0.935
 - orders 22211:
   - `slot0.CooldownTime`: incremental 0.965714, rebuild 0.737143
-  - `slot0.TargetRange`: incremental 155.0, rebuild 160.0
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600.0, rebuild 1000
+  - `slot0.TargetRange`: incremental 155, rebuild 160
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600, rebuild 1000
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 23, rebuild 38
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 50, rebuild 80
   - `slot0.Tasks[0:Projectile].Tasks[2:Effect].Scale`: incremental 0.735, rebuild 0.935
@@ -1036,9 +1036,9 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 112222, 121222, 122122, 211222, 212122, 221122:
   - `slot0.CooldownTime`: incremental 0.965714, rebuild 0.737143
-  - `slot0.TargetRange`: incremental 125.0, rebuild 160.0
+  - `slot0.TargetRange`: incremental 125, rebuild 160
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600.0, rebuild 1000
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600, rebuild 1000
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 23, rebuild 38
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 50, rebuild 80
   - `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount`: incremental 0, rebuild 8
@@ -1046,16 +1046,16 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
   - `slot0.Tasks[0:Projectile].Tasks[2:Effect].Scale`: incremental 0.735, rebuild 0.935
 - orders 122212, 122221, 212212, 212221, 221212, 221221:
   - `slot0.CooldownTime`: incremental 0.965714, rebuild 0.737143
-  - `slot0.TargetRange`: incremental 135.0, rebuild 160.0
+  - `slot0.TargetRange`: incremental 135, rebuild 160
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600.0, rebuild 1000
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600, rebuild 1000
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 23, rebuild 38
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 50, rebuild 80
   - `slot0.Tasks[0:Projectile].Tasks[2:Effect].Scale`: incremental 0.735, rebuild 0.935
 - orders 222112, 222121, 222211:
   - `slot0.CooldownTime`: incremental 0.965714, rebuild 0.737143
-  - `slot0.TargetRange`: incremental 155.0, rebuild 160.0
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600.0, rebuild 1000
+  - `slot0.TargetRange`: incremental 155, rebuild 160
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600, rebuild 1000
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 23, rebuild 38
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 50, rebuild 80
   - `slot0.Tasks[0:Projectile].Tasks[2:Effect].Scale`: incremental 0.735, rebuild 0.935
@@ -1064,7 +1064,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### BombTower 3/0  (1 of 1 orders differ)
 
 - orders 111:
-  - `slot0.TargetRange`: incremental 125.0, rebuild 155.0
+  - `slot0.TargetRange`: incremental 125, rebuild 155
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
   - `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount`: incremental 1, rebuild 8
   - `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance`: incremental '<absent>', rebuild 10
@@ -1073,12 +1073,12 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### BombTower 3/1  (4 of 4 orders differ)
 
 - orders 1112:
-  - `slot0.TargetRange`: incremental 125.0, rebuild 155.0
+  - `slot0.TargetRange`: incremental 125, rebuild 155
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
   - `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount`: incremental 1, rebuild 8
   - `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance`: incremental '<absent>', rebuild 10
 - orders 1121, 1211, 2111:
-  - `slot0.TargetRange`: incremental 125.0, rebuild 155.0
+  - `slot0.TargetRange`: incremental 125, rebuild 155
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 40, rebuild 50
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 85, rebuild 115
@@ -1090,12 +1090,12 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### BombTower 3/2  (10 of 10 orders differ)
 
 - orders 11122:
-  - `slot0.TargetRange`: incremental 130.0, rebuild 160.0
+  - `slot0.TargetRange`: incremental 130, rebuild 160
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
   - `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount`: incremental 1, rebuild 8
   - `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance`: incremental '<absent>', rebuild 10
 - orders 11212, 12112, 21112:
-  - `slot0.TargetRange`: incremental 130.0, rebuild 160.0
+  - `slot0.TargetRange`: incremental 130, rebuild 160
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 45, rebuild 55
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 85, rebuild 115
@@ -1104,9 +1104,9 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
   - `slot0.Tasks[0:Projectile].Tasks[2:Effect].Scale`: incremental 0.635, rebuild 0.935
 - orders 11221, 12121, 12211, 21121, 21211, 22111:
   - `slot0.CooldownTime`: incremental 1.34, rebuild 1.111429
-  - `slot0.TargetRange`: incremental 125.0, rebuild 160.0
+  - `slot0.TargetRange`: incremental 125, rebuild 160
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600.0, rebuild 1000
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600, rebuild 1000
   - `slot0.Tasks[0:Projectile].SpriteFile`: incremental 'BombProjectile.json', rebuild 'BombTowerMissile.json'
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 40, rebuild 55
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 85, rebuild 115
@@ -1118,7 +1118,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### BombTower 4/0  (1 of 1 orders differ)
 
 - orders 1111:
-  - `slot0.TargetRange`: incremental 125.0, rebuild 155.0
+  - `slot0.TargetRange`: incremental 125, rebuild 155
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
   - `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount`: incremental 1, rebuild 8
   - `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance`: incremental '<absent>', rebuild 10
@@ -1127,12 +1127,12 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### BombTower 4/1  (5 of 5 orders differ)
 
 - orders 11112, 11121:
-  - `slot0.TargetRange`: incremental 125.0, rebuild 155.0
+  - `slot0.TargetRange`: incremental 125, rebuild 155
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
   - `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount`: incremental 1, rebuild 8
   - `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance`: incremental '<absent>', rebuild 10
 - orders 11211, 12111, 21111:
-  - `slot0.TargetRange`: incremental 125.0, rebuild 155.0
+  - `slot0.TargetRange`: incremental 125, rebuild 155
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 60, rebuild 70
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 85, rebuild 115
@@ -1144,12 +1144,12 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### BombTower 4/2  (15 of 15 orders differ)
 
 - orders 111122, 111212, 111221:
-  - `slot0.TargetRange`: incremental 130.0, rebuild 160.0
+  - `slot0.TargetRange`: incremental 130, rebuild 160
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
   - `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].FireCount`: incremental 1, rebuild 8
   - `slot0.Tasks[0:Projectile].Tasks[1:MultiFire].Movement.CutOffDistance`: incremental '<absent>', rebuild 10
 - orders 112112, 112121, 121112, 121121, 211112, 211121:
-  - `slot0.TargetRange`: incremental 130.0, rebuild 160.0
+  - `slot0.TargetRange`: incremental 130, rebuild 160
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 65, rebuild 75
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 85, rebuild 115
@@ -1158,9 +1158,9 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
   - `slot0.Tasks[0:Projectile].Tasks[2:Effect].Scale`: incremental 0.635, rebuild 0.935
 - orders 112211, 121211, 122111, 211211, 212111, 221111:
   - `slot0.CooldownTime`: incremental 1.34, rebuild 1.111429
-  - `slot0.TargetRange`: incremental 125.0, rebuild 160.0
+  - `slot0.TargetRange`: incremental 125, rebuild 160
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 254
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600.0, rebuild 1000
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 600, rebuild 1000
   - `slot0.Tasks[0:Projectile].SpriteFile`: incremental 'BombProjectile.json', rebuild 'BombTowerMissile.json'
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].MaxTargets`: incremental 60, rebuild 75
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Range`: incremental 85, rebuild 115
@@ -1400,7 +1400,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### DartlingGun 0/3  (1 of 1 orders differ)
 
 - orders 222:
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 1225.0, rebuild 1575.0
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 1225, rebuild 1575
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Tasks[0:Damage].DamageType`: incremental 'Explosive', rebuild 'Plasma'
 - orders equal to rebuild: none
 
@@ -1413,11 +1413,11 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### DartlingGun 1/3  (4 of 4 orders differ)
 
 - orders 1222, 2122, 2212:
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 1225.0, rebuild 1575.0
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 1225, rebuild 1575
   - `slot0.Tasks[0:Projectile].SpreadAngle`: incremental 23, rebuild 8
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Tasks[0:Damage].DamageType`: incremental 'Explosive', rebuild 'Plasma'
 - orders 2221:
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 1225.0, rebuild 1575.0
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 1225, rebuild 1575
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Tasks[0:Damage].DamageType`: incremental 'Explosive', rebuild 'Plasma'
 - orders equal to rebuild: none
 
@@ -1434,15 +1434,15 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 11222, 12122, 12212, 21122, 21212, 22112:
   - `slot0.CooldownTime`: incremental 0.2, rebuild 0.114286
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 1225.0, rebuild 1575.0
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 1225, rebuild 1575
   - `slot0.Tasks[0:Projectile].SpreadAngle`: incremental 23, rebuild 8
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Tasks[0:Damage].DamageType`: incremental 'Explosive', rebuild 'Plasma'
 - orders 12221, 21221, 22121:
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 1225.0, rebuild 1575.0
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 1225, rebuild 1575
   - `slot0.Tasks[0:Projectile].SpreadAngle`: incremental 23, rebuild 8
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Tasks[0:Damage].DamageType`: incremental 'Explosive', rebuild 'Plasma'
 - orders 22211:
-  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 1225.0, rebuild 1575.0
+  - `slot0.Tasks[0:Projectile].Movement.Speed`: incremental 1225, rebuild 1575
   - `slot0.Tasks[0:Projectile].Tasks[0:AreaOfEffect].Tasks[0:Damage].DamageType`: incremental 'Explosive', rebuild 'Plasma'
 - orders equal to rebuild: none
 
@@ -1480,7 +1480,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### DartMonkey 1/3  (4 of 4 orders differ)
 
 - orders 1222, 2122, 2212:
-  - `slot0.TargetRange`: incremental 100.0, rebuild 125.0
+  - `slot0.TargetRange`: incremental 100, rebuild 125
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 161, rebuild 186
   - `slot0.Tasks[0:Projectile].NumPersists`: incremental 1, rebuild 5
 - orders 2221:
@@ -1491,7 +1491,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### DartMonkey 1/4  (5 of 5 orders differ)
 
 - orders 12222, 21222, 22122:
-  - `slot0.TargetRange`: incremental 100.0, rebuild 125.0
+  - `slot0.TargetRange`: incremental 100, rebuild 125
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 161, rebuild 186
   - `slot0.Tasks[0:Projectile].NumPersists`: incremental 1, rebuild 5
 - orders 22212, 22221:
@@ -1502,11 +1502,11 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### DartMonkey 2/3  (10 of 10 orders differ)
 
 - orders 11222, 12122, 12212, 21122, 21212, 22112:
-  - `slot0.TargetRange`: incremental 100.0, rebuild 150.0
+  - `slot0.TargetRange`: incremental 100, rebuild 150
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 161, rebuild 211
   - `slot0.Tasks[0:Projectile].NumPersists`: incremental 1, rebuild 5
 - orders 12221, 21221, 22121:
-  - `slot0.TargetRange`: incremental 125.0, rebuild 150.0
+  - `slot0.TargetRange`: incremental 125, rebuild 150
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 186, rebuild 211
   - `slot0.Tasks[0:Projectile].NumPersists`: incremental 1, rebuild 5
   - `slot0.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 186, rebuild 211
@@ -1518,11 +1518,11 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### DartMonkey 2/4  (15 of 15 orders differ)
 
 - orders 112222, 121222, 122122, 211222, 212122, 221122:
-  - `slot0.TargetRange`: incremental 100.0, rebuild 150.0
+  - `slot0.TargetRange`: incremental 100, rebuild 150
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 161, rebuild 211
   - `slot0.Tasks[0:Projectile].NumPersists`: incremental 1, rebuild 5
 - orders 122212, 122221, 212212, 212221, 221212, 221221:
-  - `slot0.TargetRange`: incremental 125.0, rebuild 150.0
+  - `slot0.TargetRange`: incremental 125, rebuild 150
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 186, rebuild 211
   - `slot0.Tasks[0:Projectile].NumPersists`: incremental 1, rebuild 5
   - `slot0.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 186, rebuild 211
@@ -1534,17 +1534,17 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### DartMonkey 3/0  (1 of 1 orders differ)
 
 - orders 111:
-  - `slot0.TargetRange`: incremental 100.0, rebuild 150.0
+  - `slot0.TargetRange`: incremental 100, rebuild 150
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 440, rebuild 490
 - orders equal to rebuild: none
 
 #### DartMonkey 3/1  (4 of 4 orders differ)
 
 - orders 1112:
-  - `slot0.TargetRange`: incremental 100.0, rebuild 150.0
+  - `slot0.TargetRange`: incremental 100, rebuild 150
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 440, rebuild 490
 - orders 1121, 1211, 2111:
-  - `slot0.TargetRange`: incremental 100.0, rebuild 150.0
+  - `slot0.TargetRange`: incremental 100, rebuild 150
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 440, rebuild 490
   - `slot0.Tasks[0:Projectile].NumPersists`: incremental 50, rebuild 51
 - orders equal to rebuild: none
@@ -1552,14 +1552,14 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### DartMonkey 3/2  (10 of 10 orders differ)
 
 - orders 11122:
-  - `slot0.TargetRange`: incremental 100.0, rebuild 150.0
+  - `slot0.TargetRange`: incremental 100, rebuild 150
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 440, rebuild 490
 - orders 11212, 12112, 21112:
-  - `slot0.TargetRange`: incremental 100.0, rebuild 150.0
+  - `slot0.TargetRange`: incremental 100, rebuild 150
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 440, rebuild 490
   - `slot0.Tasks[0:Projectile].NumPersists`: incremental 53, rebuild 54
 - orders 11221, 12121, 12211, 21121, 21211, 22111:
-  - `slot0.TargetRange`: incremental 100.0, rebuild 150.0
+  - `slot0.TargetRange`: incremental 100, rebuild 150
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 440, rebuild 490
   - `slot0.Tasks[0:Projectile].NumPersists`: incremental 50, rebuild 54
 - orders equal to rebuild: none
@@ -1567,17 +1567,17 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### DartMonkey 4/0  (1 of 1 orders differ)
 
 - orders 1111:
-  - `slot0.TargetRange`: incremental 125.0, rebuild 175.0
+  - `slot0.TargetRange`: incremental 125, rebuild 175
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 440, rebuild 490
 - orders equal to rebuild: none
 
 #### DartMonkey 4/1  (5 of 5 orders differ)
 
 - orders 11112:
-  - `slot0.TargetRange`: incremental 125.0, rebuild 175.0
+  - `slot0.TargetRange`: incremental 125, rebuild 175
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 440, rebuild 490
 - orders 11121, 11211, 12111, 21111:
-  - `slot0.TargetRange`: incremental 125.0, rebuild 175.0
+  - `slot0.TargetRange`: incremental 125, rebuild 175
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 440, rebuild 490
   - `slot0.Tasks[0:Projectile].NumPersists`: incremental 100, rebuild 101
 - orders equal to rebuild: none
@@ -1585,14 +1585,14 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### DartMonkey 4/2  (15 of 15 orders differ)
 
 - orders 111122:
-  - `slot0.TargetRange`: incremental 125.0, rebuild 175.0
+  - `slot0.TargetRange`: incremental 125, rebuild 175
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 440, rebuild 490
 - orders 111212, 112112, 121112, 211112:
-  - `slot0.TargetRange`: incremental 125.0, rebuild 175.0
+  - `slot0.TargetRange`: incremental 125, rebuild 175
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 440, rebuild 490
   - `slot0.Tasks[0:Projectile].NumPersists`: incremental 103, rebuild 104
 - orders 111221, 112121, 112211, 121121, 121211, 122111, 211121, 211211, 212111, 221111:
-  - `slot0.TargetRange`: incremental 125.0, rebuild 175.0
+  - `slot0.TargetRange`: incremental 125, rebuild 175
   - `slot0.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 440, rebuild 490
   - `slot0.Tasks[0:Projectile].NumPersists`: incremental 100, rebuild 104
 - orders equal to rebuild: none
@@ -1790,7 +1790,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### IceTower 3/0  (1 of 1 orders differ)
 
 - orders 111:
-  - `slot1.TargetRange`: incremental 100.0, rebuild 115.0
+  - `slot1.TargetRange`: incremental 100, rebuild 115
   - `slot1.Tasks[0:AreaOfEffect].Range`: incremental 100, rebuild 115
   - `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration`: incremental 2, rebuild 2.57
 - orders equal to rebuild: none
@@ -1798,7 +1798,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### IceTower 3/1  (4 of 4 orders differ)
 
 - orders 1112, 1121, 1211, 2111:
-  - `slot1.TargetRange`: incremental 100.0, rebuild 115.0
+  - `slot1.TargetRange`: incremental 100, rebuild 115
   - `slot1.Tasks[0:AreaOfEffect].Range`: incremental 100, rebuild 115
   - `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration`: incremental 2, rebuild 2.57
 - orders equal to rebuild: none
@@ -1806,7 +1806,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### IceTower 3/2  (10 of 10 orders differ)
 
 - orders 11122, 11212, 11221, 12112, 12121, 12211, 21112, 21121, 21211, 22111:
-  - `slot1.TargetRange`: incremental 100.0, rebuild 115.0
+  - `slot1.TargetRange`: incremental 100, rebuild 115
   - `slot1.Tasks[0:AreaOfEffect].Range`: incremental 100, rebuild 115
   - `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration`: incremental 2, rebuild 2.57
 - orders equal to rebuild: none
@@ -1814,7 +1814,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### IceTower 4/0  (1 of 1 orders differ)
 
 - orders 1111:
-  - `slot1.TargetRange`: incremental 100.0, rebuild 115.0
+  - `slot1.TargetRange`: incremental 100, rebuild 115
   - `slot1.Tasks[0:AreaOfEffect].Range`: incremental 100, rebuild 115
   - `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration`: incremental 2, rebuild 2.57
 - orders equal to rebuild: none
@@ -1822,7 +1822,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### IceTower 4/1  (5 of 5 orders differ)
 
 - orders 11112, 11121, 11211, 12111, 21111:
-  - `slot1.TargetRange`: incremental 100.0, rebuild 115.0
+  - `slot1.TargetRange`: incremental 100, rebuild 115
   - `slot1.Tasks[0:AreaOfEffect].Range`: incremental 100, rebuild 115
   - `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration`: incremental 2, rebuild 2.57
 - orders equal to rebuild: none
@@ -1830,7 +1830,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### IceTower 4/2  (15 of 15 orders differ)
 
 - orders 111122, 111212, 111221, 112112, 112121, 112211, 121112, 121121, 121211, 122111, 211112, 211121, 211211, 212111, 221111:
-  - `slot1.TargetRange`: incremental 100.0, rebuild 115.0
+  - `slot1.TargetRange`: incremental 100, rebuild 115
   - `slot1.Tasks[0:AreaOfEffect].Range`: incremental 100, rebuild 115
   - `slot1.Tasks[0:AreaOfEffect].Tasks[0:StatusEffect].Duration`: incremental 2, rebuild 2.57
 - orders equal to rebuild: none
@@ -1899,7 +1899,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 112:
   - `slot1.CooldownTime`: incremental 0.75, rebuild 0.52
-  - `slot1.TargetRange`: incremental 180.0, rebuild 210.0
+  - `slot1.TargetRange`: incremental 180, rebuild 210
   - `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
   - `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
 - orders 121:
@@ -1910,7 +1910,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 1122:
   - `slot1.CooldownTime`: incremental 0.75, rebuild 0.52
-  - `slot1.TargetRange`: incremental 180.0, rebuild 210.0
+  - `slot1.TargetRange`: incremental 180, rebuild 210
   - `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
   - `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
 - orders 1212, 1221:
@@ -1921,23 +1921,23 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 11222:
   - `slot1.CooldownTime`: incremental 0.75, rebuild 0.52
-  - `slot1.TargetRange`: incremental 180.0, rebuild 210.0
+  - `slot1.TargetRange`: incremental 180, rebuild 210
   - `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
   - `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
   - `slot2.CooldownTime`: incremental 1.3, rebuild 1.07
-  - `slot2.TargetRange`: incremental 180.0, rebuild 210.0
+  - `slot2.TargetRange`: incremental 180, rebuild 210
   - `slot2.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 264
 - orders 12122, 12212:
   - `slot1.CooldownTime`: incremental 0.75, rebuild 0.52
   - `slot2.CooldownTime`: incremental 1.3, rebuild 1.07
-  - `slot2.TargetRange`: incremental 180.0, rebuild 210.0
+  - `slot2.TargetRange`: incremental 180, rebuild 210
   - `slot2.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 264
 - orders 12221:
   - `slot1.CooldownTime`: incremental 0.75, rebuild 0.52
   - `slot2.CooldownTime`: incremental 1.3, rebuild 1.07
 - orders 21122, 21212, 22112:
   - `slot2.CooldownTime`: incremental 1.3, rebuild 1.07
-  - `slot2.TargetRange`: incremental 180.0, rebuild 210.0
+  - `slot2.TargetRange`: incremental 180, rebuild 210
   - `slot2.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 264
 - orders 21221, 22121:
   - `slot2.CooldownTime`: incremental 1.3, rebuild 1.07
@@ -1947,23 +1947,23 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 112222:
   - `slot1.CooldownTime`: incremental 0.75, rebuild 0.52
-  - `slot1.TargetRange`: incremental 180.0, rebuild 210.0
+  - `slot1.TargetRange`: incremental 180, rebuild 210
   - `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
   - `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
   - `slot2.CooldownTime`: incremental 1.3, rebuild 1.07
-  - `slot2.TargetRange`: incremental 180.0, rebuild 210.0
+  - `slot2.TargetRange`: incremental 180, rebuild 210
   - `slot2.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 264
 - orders 121222, 122122:
   - `slot1.CooldownTime`: incremental 0.75, rebuild 0.52
   - `slot2.CooldownTime`: incremental 1.3, rebuild 1.07
-  - `slot2.TargetRange`: incremental 180.0, rebuild 210.0
+  - `slot2.TargetRange`: incremental 180, rebuild 210
   - `slot2.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 264
 - orders 122212, 122221:
   - `slot1.CooldownTime`: incremental 0.75, rebuild 0.52
   - `slot2.CooldownTime`: incremental 1.3, rebuild 1.07
 - orders 211222, 212122, 221122:
   - `slot2.CooldownTime`: incremental 1.3, rebuild 1.07
-  - `slot2.TargetRange`: incremental 180.0, rebuild 210.0
+  - `slot2.TargetRange`: incremental 180, rebuild 210
   - `slot2.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 234, rebuild 264
 - orders 212212, 212221, 221212, 221221:
   - `slot2.CooldownTime`: incremental 1.3, rebuild 1.07
@@ -1973,7 +1973,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 1112, 1121:
   - `slot1.CooldownTime`: incremental 0.75, rebuild 0.52
-  - `slot1.TargetRange`: incremental 180.0, rebuild 210.0
+  - `slot1.TargetRange`: incremental 180, rebuild 210
   - `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
   - `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
 - orders 1211:
@@ -1984,7 +1984,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 11122, 11212, 11221:
   - `slot1.CooldownTime`: incremental 0.75, rebuild 0.52
-  - `slot1.TargetRange`: incremental 180.0, rebuild 210.0
+  - `slot1.TargetRange`: incremental 180, rebuild 210
   - `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
   - `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
 - orders 12112, 12121, 12211:
@@ -1995,7 +1995,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 11112, 11121, 11211:
   - `slot1.CooldownTime`: incremental 0.75, rebuild 0.52
-  - `slot1.TargetRange`: incremental 180.0, rebuild 210.0
+  - `slot1.TargetRange`: incremental 180, rebuild 210
   - `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
   - `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
 - orders 12111:
@@ -2006,7 +2006,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 111122, 111212, 111221, 112112, 112121, 112211:
   - `slot1.CooldownTime`: incremental 0.75, rebuild 0.52
-  - `slot1.TargetRange`: incremental 180.0, rebuild 210.0
+  - `slot1.TargetRange`: incremental 180, rebuild 210
   - `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
   - `slot1.Tasks[1:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 350, rebuild 380
 - orders 121112, 121121, 121211, 122111:
@@ -2016,19 +2016,19 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### MonkeyEngineer 3/2  (6 of 10 orders differ)
 
 - orders 11221, 12121, 12211, 21121, 21211, 22111:
-  - `slot2.TargetRange`: incremental 5.0, rebuild 37.5
+  - `slot2.TargetRange`: incremental 5, rebuild 37.5
   - `slot2.Tasks[0:RandomFire].Range`: incremental 130, rebuild 162.5
 - orders equal to rebuild: 11122, 11212, 12112, 21112
 
 #### MonkeyEngineer 4/2  (10 of 15 orders differ)
 
 - orders 111221, 112121, 121121, 211121:
-  - `slot3.TargetRange`: incremental 130.0, rebuild 162.5
+  - `slot3.TargetRange`: incremental 130, rebuild 162.5
   - `slot3.Tasks[0:RandomFire].Range`: incremental 130, rebuild 162.5
 - orders 112211, 121211, 122111, 211211, 212111, 221111:
-  - `slot2.TargetRange`: incremental 5.0, rebuild 37.5
+  - `slot2.TargetRange`: incremental 5, rebuild 37.5
   - `slot2.Tasks[0:RandomFire].Range`: incremental 130, rebuild 162.5
-  - `slot3.TargetRange`: incremental 130.0, rebuild 162.5
+  - `slot3.TargetRange`: incremental 130, rebuild 162.5
   - `slot3.Tasks[0:RandomFire].Range`: incremental 130, rebuild 162.5
 - orders equal to rebuild: 111122, 111212, 112112, 121112, 211112
 
@@ -2233,35 +2233,35 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 1222, 2122, 2212:
   - `slot1.CooldownTime`: incremental 0.6, rebuild 0.475
-  - `slot1.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot1.TargetRange`: incremental 120, rebuild 140
 - orders equal to rebuild: 2221
 
 #### NinjaMonkey 1/4  (3 of 5 orders differ)
 
 - orders 12222, 21222, 22122:
   - `slot1.CooldownTime`: incremental 0.6, rebuild 0.475
-  - `slot1.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot1.TargetRange`: incremental 120, rebuild 140
 - orders equal to rebuild: 22212, 22221
 
 #### NinjaMonkey 2/3  (9 of 10 orders differ)
 
 - orders 11222, 12122, 12212, 12221, 21122, 21212, 21221, 22112, 22121:
   - `slot1.CooldownTime`: incremental 0.6, rebuild 0.475
-  - `slot1.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot1.TargetRange`: incremental 120, rebuild 140
 - orders equal to rebuild: 22211
 
 #### NinjaMonkey 2/4  (12 of 15 orders differ)
 
 - orders 112222, 121222, 122122, 122212, 122221, 211222, 212122, 212212, 212221, 221122, 221212, 221221:
   - `slot1.CooldownTime`: incremental 0.6, rebuild 0.475
-  - `slot1.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot1.TargetRange`: incremental 120, rebuild 140
 - orders equal to rebuild: 222112, 222121, 222211
 
 #### NinjaMonkey 3/0  (1 of 1 orders differ)
 
 - orders 111:
   - `slot0.CooldownTime`: incremental 0.6, rebuild 0.475
-  - `slot0.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot0.TargetRange`: incremental 120, rebuild 140
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists`: incremental 2, rebuild 4
 - orders equal to rebuild: none
 
@@ -2269,11 +2269,11 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 1112:
   - `slot0.CooldownTime`: incremental 0.6, rebuild 0.475
-  - `slot0.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot0.TargetRange`: incremental 120, rebuild 140
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists`: incremental 2, rebuild 4
 - orders 1121, 1211, 2111:
   - `slot0.CooldownTime`: incremental 0.6, rebuild 0.475
-  - `slot0.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot0.TargetRange`: incremental 120, rebuild 140
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 360, rebuild 500
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.SeekAngle`: incremental '<absent>', rebuild 144
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.TargetRange`: incremental '<absent>', rebuild 180
@@ -2286,11 +2286,11 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 11122:
   - `slot0.CooldownTime`: incremental 0.6, rebuild 0.475
-  - `slot0.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot0.TargetRange`: incremental 120, rebuild 140
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists`: incremental 2, rebuild 4
 - orders 11212, 12112, 21112:
   - `slot0.CooldownTime`: incremental 0.6, rebuild 0.475
-  - `slot0.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot0.TargetRange`: incremental 120, rebuild 140
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 360, rebuild 500
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.SeekAngle`: incremental '<absent>', rebuild 144
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.TargetRange`: incremental '<absent>', rebuild 180
@@ -2299,7 +2299,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists`: incremental 2, rebuild 4
 - orders 11221, 12121, 12211, 21121, 21211, 22111:
   - `slot0.CooldownTime`: incremental 0.6, rebuild 0.475
-  - `slot0.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot0.TargetRange`: incremental 120, rebuild 140
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 360, rebuild 500
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.SeekAngle`: incremental '<absent>', rebuild 144
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.TargetRange`: incremental '<absent>', rebuild 180
@@ -2314,7 +2314,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 1111:
   - `slot0.CooldownTime`: incremental 0.5, rebuild 0.375
-  - `slot0.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot0.TargetRange`: incremental 120, rebuild 140
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists`: incremental 2, rebuild 4
 - orders equal to rebuild: none
 
@@ -2322,11 +2322,11 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 11112, 11121:
   - `slot0.CooldownTime`: incremental 0.5, rebuild 0.375
-  - `slot0.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot0.TargetRange`: incremental 120, rebuild 140
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists`: incremental 2, rebuild 4
 - orders 11211, 12111, 21111:
   - `slot0.CooldownTime`: incremental 0.5, rebuild 0.375
-  - `slot0.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot0.TargetRange`: incremental 120, rebuild 140
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 360, rebuild 500
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.SeekAngle`: incremental '<absent>', rebuild 144
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.TargetRange`: incremental '<absent>', rebuild 180
@@ -2339,11 +2339,11 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 111122, 111212, 111221:
   - `slot0.CooldownTime`: incremental 0.5, rebuild 0.375
-  - `slot0.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot0.TargetRange`: incremental 120, rebuild 140
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists`: incremental 2, rebuild 4
 - orders 112112, 112121, 121112, 121121, 211112, 211121:
   - `slot0.CooldownTime`: incremental 0.5, rebuild 0.375
-  - `slot0.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot0.TargetRange`: incremental 120, rebuild 140
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 360, rebuild 500
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.SeekAngle`: incremental '<absent>', rebuild 144
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.TargetRange`: incremental '<absent>', rebuild 180
@@ -2352,7 +2352,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists`: incremental 2, rebuild 4
 - orders 112211, 121211, 122111, 211211, 212111, 221111:
   - `slot0.CooldownTime`: incremental 0.5, rebuild 0.375
-  - `slot0.TargetRange`: incremental 120.0, rebuild 140.0
+  - `slot0.TargetRange`: incremental 120, rebuild 140
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 360, rebuild 500
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.SeekAngle`: incremental '<absent>', rebuild 144
   - `slot0.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.TargetRange`: incremental '<absent>', rebuild 180
@@ -2498,10 +2498,10 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### SuperMonkey 0/3  (1 of 1 orders differ)
 
 - orders 222:
-  - `slot2.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot2.TargetRange`: incremental 140, rebuild 210
   - `slot2.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 400, rebuild 470
   - `slot2.Tasks[0:Projectile].NumPersists`: incremental 3, rebuild 4
-  - `slot3.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot3.TargetRange`: incremental 140, rebuild 210
   - `slot3.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 400, rebuild 470
   - `slot3.Tasks[0:Projectile].NumPersists`: incremental 3, rebuild 4
 - orders equal to rebuild: none
@@ -2509,10 +2509,10 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### SuperMonkey 0/4  (1 of 1 orders differ)
 
 - orders 2222:
-  - `slot4.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot4.TargetRange`: incremental 140, rebuild 210
   - `slot4.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 210, rebuild 280
   - `slot4.Tasks[0:Projectile].NumPersists`: incremental 5, rebuild 6
-  - `slot5.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot5.TargetRange`: incremental 140, rebuild 210
   - `slot5.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 210, rebuild 280
   - `slot5.Tasks[0:Projectile].NumPersists`: incremental 5, rebuild 6
 - orders equal to rebuild: none
@@ -2520,19 +2520,19 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### SuperMonkey 1/3  (4 of 4 orders differ)
 
 - orders 1222, 2122, 2212:
-  - `slot2.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot2.TargetRange`: incremental 140, rebuild 210
   - `slot2.Tasks[0:Projectile].GraphicName`: incremental 'dart_monkey_dart', rebuild 'supermonkey_laser_vision_projectile_single'
   - `slot2.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 400, rebuild 470
   - `slot2.Tasks[0:Projectile].NumPersists`: incremental 3, rebuild 5
-  - `slot3.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot3.TargetRange`: incremental 140, rebuild 210
   - `slot3.Tasks[0:Projectile].GraphicName`: incremental 'dart_monkey_dart', rebuild 'supermonkey_laser_vision_projectile_single'
   - `slot3.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 400, rebuild 470
   - `slot3.Tasks[0:Projectile].NumPersists`: incremental 3, rebuild 5
 - orders 2221:
-  - `slot2.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot2.TargetRange`: incremental 140, rebuild 210
   - `slot2.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 400, rebuild 470
   - `slot2.Tasks[0:Projectile].NumPersists`: incremental 4, rebuild 5
-  - `slot3.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot3.TargetRange`: incremental 140, rebuild 210
   - `slot3.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 400, rebuild 470
   - `slot3.Tasks[0:Projectile].NumPersists`: incremental 4, rebuild 5
 - orders equal to rebuild: none
@@ -2540,17 +2540,17 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### SuperMonkey 1/4  (5 of 5 orders differ)
 
 - orders 12222, 21222, 22122, 22212:
-  - `slot4.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot4.TargetRange`: incremental 140, rebuild 210
   - `slot4.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 210, rebuild 280
   - `slot4.Tasks[0:Projectile].NumPersists`: incremental 5, rebuild 7
-  - `slot5.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot5.TargetRange`: incremental 140, rebuild 210
   - `slot5.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 210, rebuild 280
   - `slot5.Tasks[0:Projectile].NumPersists`: incremental 5, rebuild 7
 - orders 22221:
-  - `slot4.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot4.TargetRange`: incremental 140, rebuild 210
   - `slot4.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 210, rebuild 280
   - `slot4.Tasks[0:Projectile].NumPersists`: incremental 6, rebuild 7
-  - `slot5.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot5.TargetRange`: incremental 140, rebuild 210
   - `slot5.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 210, rebuild 280
   - `slot5.Tasks[0:Projectile].NumPersists`: incremental 6, rebuild 7
 - orders equal to rebuild: none
@@ -2559,27 +2559,27 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 11222, 12122, 12212, 21122, 21212, 22112:
   - `slot2.CooldownTime`: incremental 0.06, rebuild 0.026
-  - `slot2.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot2.TargetRange`: incremental 140, rebuild 210
   - `slot2.Tasks[0:Projectile].GraphicName`: incremental 'dart_monkey_dart', rebuild 'supermonkey_plasma_vision_projectile'
   - `slot2.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 400, rebuild 470
   - `slot2.Tasks[0:Projectile].NumPersists`: incremental 3, rebuild 6
   - `slot3.CooldownTime`: incremental 0.06, rebuild 0.026
-  - `slot3.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot3.TargetRange`: incremental 140, rebuild 210
   - `slot3.Tasks[0:Projectile].GraphicName`: incremental 'dart_monkey_dart', rebuild 'supermonkey_plasma_vision_projectile'
   - `slot3.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 400, rebuild 470
   - `slot3.Tasks[0:Projectile].NumPersists`: incremental 3, rebuild 6
 - orders 12221, 21221, 22121:
-  - `slot2.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot2.TargetRange`: incremental 140, rebuild 210
   - `slot2.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 400, rebuild 470
   - `slot2.Tasks[0:Projectile].NumPersists`: incremental 4, rebuild 6
-  - `slot3.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot3.TargetRange`: incremental 140, rebuild 210
   - `slot3.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 400, rebuild 470
   - `slot3.Tasks[0:Projectile].NumPersists`: incremental 4, rebuild 6
 - orders 22211:
-  - `slot2.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot2.TargetRange`: incremental 140, rebuild 210
   - `slot2.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 400, rebuild 470
   - `slot2.Tasks[0:Projectile].NumPersists`: incremental 5, rebuild 6
-  - `slot3.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot3.TargetRange`: incremental 140, rebuild 210
   - `slot3.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 400, rebuild 470
   - `slot3.Tasks[0:Projectile].NumPersists`: incremental 5, rebuild 6
 - orders equal to rebuild: none
@@ -2588,28 +2588,28 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 
 - orders 112222, 121222, 122122, 122212, 211222, 212122, 212212, 221122, 221212, 222112:
   - `slot4.CooldownTime`: incremental 0.017, rebuild -0.017
-  - `slot4.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot4.TargetRange`: incremental 140, rebuild 210
   - `slot4.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 210, rebuild 280
   - `slot4.Tasks[0:Projectile].NumPersists`: incremental 5, rebuild 8
   - `slot5.CooldownTime`: incremental 0.017, rebuild -0.017
-  - `slot5.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot5.TargetRange`: incremental 140, rebuild 210
   - `slot5.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 210, rebuild 280
   - `slot5.Tasks[0:Projectile].NumPersists`: incremental 5, rebuild 8
 - orders 122221, 212221, 221221, 222121:
-  - `slot4.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot4.TargetRange`: incremental 140, rebuild 210
   - `slot4.Tasks[0:Projectile].GraphicName`: incremental 'supermonkey_plasma_vision_projectile', rebuild 'supermonkey_tech_terror_projectile'
   - `slot4.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 210, rebuild 280
   - `slot4.Tasks[0:Projectile].NumPersists`: incremental 6, rebuild 8
-  - `slot5.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot5.TargetRange`: incremental 140, rebuild 210
   - `slot5.Tasks[0:Projectile].GraphicName`: incremental 'supermonkey_plasma_vision_projectile', rebuild 'supermonkey_tech_terror_projectile'
   - `slot5.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 210, rebuild 280
   - `slot5.Tasks[0:Projectile].NumPersists`: incremental 6, rebuild 8
 - orders 222211:
-  - `slot4.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot4.TargetRange`: incremental 140, rebuild 210
   - `slot4.Tasks[0:Projectile].GraphicName`: incremental 'supermonkey_plasma_vision_projectile', rebuild 'supermonkey_tech_terror_projectile'
   - `slot4.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 210, rebuild 280
   - `slot4.Tasks[0:Projectile].NumPersists`: incremental 7, rebuild 8
-  - `slot5.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot5.TargetRange`: incremental 140, rebuild 210
   - `slot5.Tasks[0:Projectile].GraphicName`: incremental 'supermonkey_plasma_vision_projectile', rebuild 'supermonkey_tech_terror_projectile'
   - `slot5.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 210, rebuild 280
   - `slot5.Tasks[0:Projectile].NumPersists`: incremental 7, rebuild 8
@@ -2618,17 +2618,17 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### SuperMonkey 3/1  (3 of 4 orders differ)
 
 - orders 1121, 1211, 2111:
-  - `slot1.TargetRange`: incremental 140.0, rebuild 180.0
+  - `slot1.TargetRange`: incremental 140, rebuild 180
   - `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 500, rebuild 540
 - orders equal to rebuild: 1112
 
 #### SuperMonkey 3/2  (9 of 10 orders differ)
 
 - orders 11212, 12112, 21112:
-  - `slot1.TargetRange`: incremental 170.0, rebuild 210.0
+  - `slot1.TargetRange`: incremental 170, rebuild 210
   - `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 530, rebuild 570
 - orders 11221, 12121, 12211, 21121, 21211, 22111:
-  - `slot1.TargetRange`: incremental 140.0, rebuild 210.0
+  - `slot1.TargetRange`: incremental 140, rebuild 210
   - `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].Movement.CutOffDistance`: incremental 500, rebuild 570
   - `slot1.Tasks[0:MultiFire].Tasks[0:Projectile].NumPersists`: incremental 15, rebuild 16
 - orders equal to rebuild: 11122
@@ -2636,15 +2636,15 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### SuperMonkey 4/1  (4 of 5 orders differ)
 
 - orders 11121, 11211, 12111, 21111:
-  - `slot10.TargetRange`: incremental 240.0, rebuild 280.0
+  - `slot10.TargetRange`: incremental 240, rebuild 280
   - `slot10.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1040
-  - `slot11.TargetRange`: incremental 240.0, rebuild 280.0
+  - `slot11.TargetRange`: incremental 240, rebuild 280
   - `slot11.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1040
-  - `slot12.TargetRange`: incremental 240.0, rebuild 280.0
+  - `slot12.TargetRange`: incremental 240, rebuild 280
   - `slot12.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1040
   - `slot12.Tasks[1:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1040
   - `slot12.Tasks[2:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1040
-  - `slot13.TargetRange`: incremental 240.0, rebuild 280.0
+  - `slot13.TargetRange`: incremental 240, rebuild 280
   - `slot13.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1040
   - `slot13.Tasks[1:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1040
   - `slot13.Tasks[2:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1040
@@ -2654,29 +2654,29 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
 #### SuperMonkey 4/2  (14 of 15 orders differ)
 
 - orders 111212, 112112, 121112, 211112:
-  - `slot10.TargetRange`: incremental 270.0, rebuild 310.0
+  - `slot10.TargetRange`: incremental 270, rebuild 310
   - `slot10.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 1030, rebuild 1070
-  - `slot11.TargetRange`: incremental 270.0, rebuild 310.0
+  - `slot11.TargetRange`: incremental 270, rebuild 310
   - `slot11.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 1030, rebuild 1070
-  - `slot12.TargetRange`: incremental 270.0, rebuild 310.0
+  - `slot12.TargetRange`: incremental 270, rebuild 310
   - `slot12.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 1030, rebuild 1070
   - `slot12.Tasks[1:Projectile].Movement.CutOffDistance`: incremental 1030, rebuild 1070
   - `slot12.Tasks[2:Projectile].Movement.CutOffDistance`: incremental 1030, rebuild 1070
-  - `slot13.TargetRange`: incremental 270.0, rebuild 310.0
+  - `slot13.TargetRange`: incremental 270, rebuild 310
   - `slot13.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 1030, rebuild 1070
   - `slot13.Tasks[1:Projectile].Movement.CutOffDistance`: incremental 1030, rebuild 1070
   - `slot13.Tasks[2:Projectile].Movement.CutOffDistance`: incremental 1030, rebuild 1070
   - ... 49 more paths
 - orders 111221, 112121, 112211, 121121, 121211, 122111, 211121, 211211, 212111, 221111:
-  - `slot10.TargetRange`: incremental 240.0, rebuild 310.0
+  - `slot10.TargetRange`: incremental 240, rebuild 310
   - `slot10.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1070
-  - `slot11.TargetRange`: incremental 240.0, rebuild 310.0
+  - `slot11.TargetRange`: incremental 240, rebuild 310
   - `slot11.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1070
-  - `slot12.TargetRange`: incremental 240.0, rebuild 310.0
+  - `slot12.TargetRange`: incremental 240, rebuild 310
   - `slot12.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1070
   - `slot12.Tasks[1:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1070
   - `slot12.Tasks[2:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1070
-  - `slot13.TargetRange`: incremental 240.0, rebuild 310.0
+  - `slot13.TargetRange`: incremental 240, rebuild 310
   - `slot13.Tasks[0:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1070
   - `slot13.Tasks[1:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1070
   - `slot13.Tasks[2:Projectile].Movement.CutOffDistance`: incremental 1000, rebuild 1070
@@ -2709,7 +2709,7 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
   - `slot0.Tasks[1:Effect].Scale`: incremental 1.3, rebuild 1.425
 - orders 11121, 11211, 12111, 21111:
   - `slot0.CooldownTime`: incremental 1.324286, rebuild 0.202286
-  - `slot0.TargetRange`: incremental 80.0, rebuild 90.0
+  - `slot0.TargetRange`: incremental 80, rebuild 90
 - orders equal to rebuild: none
 
 #### TackTower 4/2  (15 of 15 orders differ)
@@ -2720,12 +2720,12 @@ Each entry lists the purchase orders that differ, grouped by identical differenc
   - `slot0.Tasks[1:Effect].Scale`: incremental 1.3, rebuild 1.525
 - orders 111212, 112112, 121112, 211112:
   - `slot0.CooldownTime`: incremental 1.324286, rebuild 0.202286
-  - `slot0.TargetRange`: incremental 88.0, rebuild 98.0
+  - `slot0.TargetRange`: incremental 88, rebuild 98
   - `slot0.Tasks[0:AreaOfEffect].Range`: incremental 90, rebuild 98
   - `slot0.Tasks[1:Effect].Scale`: incremental 1.425, rebuild 1.525
 - orders 111221, 112121, 112211, 121121, 121211, 122111, 211121, 211211, 212111, 221111:
   - `slot0.CooldownTime`: incremental 1.324286, rebuild 0.202286
-  - `slot0.TargetRange`: incremental 80.0, rebuild 98.0
+  - `slot0.TargetRange`: incremental 80, rebuild 98
 - orders equal to rebuild: none
 
 ## 2. Rebuild-model port vs research generators

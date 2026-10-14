@@ -16,7 +16,8 @@ Implementation notes (WS2):
   double and rounds to float). [RE-BLOONS] ``cum`` follows CPath::Setup exactly: per-node sequential float32
   cumulative plus the running offset R (see ``RuntimeRoute.from_def``). The engine's node points are
   ``f32(json) * CGlobalVariables+0x2c + side offset`` (JSONToNode @0x100234ce1, CSparseGraphHelper::Load
-  @0x1002349b2); the sim uses side-local map units, so float rounding may differ by an ulp (OPEN, dynamic).
+  @0x1002349b2); [merge] +0x2c is 1.0 (never written, ES §1.5), so only the side offset remains: the sim uses
+  side-local map units, so float rounding may differ by an ulp (OPEN, dynamic).
 * A link gap (end of node k -> start of node k+1) is a straight segment with Euclidean length, or zero length when
   the link has the teleport flag (``constants.LINK_FLAG_TELEPORT``).
 * Interpolation: ``p = p0 + (p1 - p0) * ((d - cum0) / seg)`` in float32. Distances outside ``[0, length]`` clamp to

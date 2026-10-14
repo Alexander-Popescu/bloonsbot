@@ -21,7 +21,12 @@ if TYPE_CHECKING:
     from bloonsim.engine.phases import StepContext
 
 #: ABI of bloonsim/cpp/ccore.cpp this Python code calls; a stale build is ignored (rebuild: tools/build_core.py)
-ABI = 3
+#: [merge] 4: the RE-BLOONS merge changed the Python reference in ways ccore.cpp (ABI 3) does not implement yet, so
+#: an ABI-3 build is ignored and the Python core runs: underground intervals are ``(lo, hi]`` for the confirmed
+#: "node_only" span (``RuntimeRoute.underground_left_open``; ccore ``in_underground`` / ``route_point`` /
+#: ``bloons_move`` test ``[lo, hi)``), and the grid overflow test is ``radius > min(cellW, cellH)`` (ccore
+#: ``rad > cw``; equal while cells are square). The C++ sync must port these and set ``ABI = 4`` in ccore.cpp.
+ABI = 4
 
 try:  # pragma: no cover - depends on the local build
     from bloonsim import _ccore as lib  # type: ignore[attr-defined]

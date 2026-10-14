@@ -33,7 +33,7 @@ def test_first_volley(vsim, gd, tower, seq, n, pierce, radius, speed):
     assert len(first) == n
     assert {s.spawn_state[p.id][3] for p in first} == {pierce}
     assert {p.private["radius"] for p in first} == {radius}
-    assert {p.speed for p in first} == {speed}
+    assert {p.speed for p in first} == {speed * 0.625}  # file Speed, read x 0.625 (ES §1.5)
     slot = first[0].private["weapon_slot"]
     if tower != "GlueGunner":  # the Glue Gunner does not re-target a glued bloon
         assert min(V.intervals(ticks)) == V.weapon_interval(gd, tower, seq, slot)

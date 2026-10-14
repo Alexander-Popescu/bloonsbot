@@ -132,13 +132,14 @@ def test_banana_starts_at_the_fire_position_and_flies_along_the_offset(gd):
                        origin=(farm.x, farm.y), target_point=(farm.x, farm.y + 105.0))
     run_task(_banana(gd), tctx)
     c = [t for t in side.tasks.values() if getattr(t, "kind", None) == "collectable"][-1]
-    assert (c.x, c.y) == (farm.x, farm.y) and c.heading == f32(math.pi / 2) and c.speed == 250.0
+    # [merge] Forward Speed 250 is read x 0.625 (ReadMovement @0x1000b9eff, ES §1.5): 156.25 world units/s
+    assert (c.x, c.y) == (farm.x, farm.y) and c.heading == f32(math.pi / 2) and c.speed == 156.25
     total = 0.0
     for _ in range(400):
         y0 = c.y
         col.process_collectable(side, gd, step_ctx(m), c)
         total += c.y - y0
-    assert 80.0 < total < 84.0  # 250 x dt x 1/(1-0.95) = 83.3: the offset length (105) does not matter
+    assert 50.0 < total < 53.0  # 156.25 x dt x 1/(1-0.95) = 52.1: the offset length (105) does not matter
 
 
 def test_zero_direction_pickup_does_not_move(gd):

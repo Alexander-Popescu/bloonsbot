@@ -22,7 +22,7 @@ class BloonDef:
     base_speed: float  # BaseSpeed
     speed_multiplier: float  # SpeedMultiplier
     radius: float  # Radius (projectile collision); default Scale * 13 when absent (ES §0)
-    hit_addon: float  # HitAddon: added to tower range and AoE radius (ES §4.3, §5.5); default 0
+    hit_addon: float  # HitAddon x 0.625 (world units, ES §1.5): added to tower range and AoE radius (§4.3, §5.5)
     damage_immunity: frozenset[str]  # DamageImmunity (membership tests only)
     status_immunity: frozenset[str]  # StatusImmunity
     is_moab_class: bool  # type flag >= constants.MOAB_CLASS_MIN_FLAG (MOAB/BFB/ZOMG)
@@ -54,6 +54,7 @@ def _stem(file_name: str) -> str:
 
 def parse_bloon(name: str, raw: Mapping[str, Any]) -> BloonDef:
     from bloonsim.constants import BLOON_TYPE_FLAGS, MOAB_CLASS_MIN_FLAG
+    from bloonsim.data.units import scale_hit_addon
 
     scale = raw.get("Scale")
     if "Radius" in raw:
@@ -68,7 +69,8 @@ def parse_bloon(name: str, raw: Mapping[str, Any]) -> BloonDef:
         base_speed=float(raw["BaseSpeed"]),
         speed_multiplier=float(raw.get("SpeedMultiplier", 1.0)),
         radius=radius,
-        hit_addon=float(raw.get("HitAddon", 0.0)),
+        # [merge] ES §1.5: CBloonFactory::Create @0x100082dfd reads HitAddon with the 0.625 scale (MOAB 45 -> 28.125)
+        hit_addon=scale_hit_addon(raw.get("HitAddon", 0.0)),
         damage_immunity=frozenset(raw.get("DamageImmunity", ())),
         status_immunity=frozenset(raw.get("StatusImmunity", ())),
         is_moab_class=BLOON_TYPE_FLAGS[name] >= MOAB_CLASS_MIN_FLAG,

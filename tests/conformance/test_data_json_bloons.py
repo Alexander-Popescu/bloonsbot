@@ -133,7 +133,7 @@ def test_bloon_def(gd, name):
     assert b.name == name
     assert b.rbe == RBE[name]
     assert b.initial_health == HP[name]
-    assert b.hit_addon == HIT_ADDON[name]
+    assert b.hit_addon == HIT_ADDON[name] * 0.625  # [merge] world units: HitAddon x 0.625 at load (ES §1.5)
     assert tuple(b.children) == CHILDREN[name]
     assert (b.base_speed, b.speed_multiplier) == (70, pytest.approx(SPEED_MULT[name]))
     assert b.radius == pytest.approx(RADIUS[name], abs=1e-4)

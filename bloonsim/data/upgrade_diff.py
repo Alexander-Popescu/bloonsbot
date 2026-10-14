@@ -12,7 +12,8 @@ Usage (writes the committed report)::
 
     python -m bloonsim.data.upgrade_diff --out docs/simulator/upgrade_diff_report.md
 
-Not imported by the engine; analysis only.
+Not imported by the engine; analysis only. Values are in **file units**: the resolved weapons are converted back
+with :func:`bloonsim.data.units.unscale_weapon_raw` (the engine works in world units, ES §1.5).
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from typing import Any, Iterable, Mapping
 
 from bloonsim.data.upgrades import (RESEARCH_GROUP_A_POLICY, RESEARCH_GROUP_B_POLICY, ResolutionPolicy,
                                     ResolvedTower, legal_sequences, rebuild_model, resolve_tower, tiers_of)
+from bloonsim.data.units import unscale_weapon_raw
 
 #: research/towers/_schema_group_a.md scope (group-A generator TOWERS list)
 GROUP_A: tuple[str, ...] = ("DartMonkey", "TackTower", "BoomerangThrower", "BombTower", "SniperMonkey",
@@ -88,7 +90,7 @@ def _flatten_resolved(r: ResolvedTower, prefix: str) -> dict[str, Any]:
     out: dict[str, Any] = {f"{prefix}slots": r.slot_files, f"{prefix}active": r.active_slots}
     for i, w in enumerate(r.weapons):
         if w is not None:
-            _flatten(_norm(w.to_raw()), f"{prefix}slot{i}", out)
+            _flatten(_norm(unscale_weapon_raw(w.to_raw())), f"{prefix}slot{i}", out)
     fields = {k: v for k, v in r.tower_fields.items() if k not in _COSMETIC_TOWER_KEYS}
     _flatten(_norm(fields), f"{prefix}tower", out)
     if r.aircraft is not None:
@@ -176,7 +178,7 @@ def _ours_for_research(r: ResolvedTower, aircraft_body: bool) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for i, w in enumerate(body.weapons):
         if w is not None:
-            _flatten(_norm(w.to_raw()), f"slot{i}", out)
+            _flatten(_norm(unscale_weapon_raw(w.to_raw())), f"slot{i}", out)
     fields = {k: v for k, v in body.tower_fields.items() if k not in _COSMETIC_TOWER_KEYS}
     _flatten(_norm(fields), "tower", out)
     return out

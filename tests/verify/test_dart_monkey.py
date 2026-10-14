@@ -1,7 +1,7 @@
 """Dart Monkey measured behaviour.  [VERIFY]
 
-Data: DartMonkey.weapon (CD 0.75 + FD 0.2, dart v805 cut-off 161, no Radius -> sprite rule: dart_monkey_dart
-40 px tall -> 10.0). Triple Darts: MultiFire InitialOffset -15, AngleIncrement 30, FireCount 2 (aimed) beside the
+Data: DartMonkey.weapon (CD 0.75 + FD 0.2, dart v805 cut-off 161 (x 0.625 in world units, ES §1.5), no Radius ->
+sprite rule: dart_monkey_dart 40 px tall -> 10.0). Triple Darts: MultiFire InitialOffset -15, AngleIncrement 30, FireCount 2 (aimed) beside the
 centre dart. Binary: CWeapon::Process timers (ES 6.1), ReadTask radius default (ES 5.3a, 5.10).
 """
 
@@ -17,7 +17,8 @@ def test_base_dart(vsim):
     assert len(first) == 1
     p = first[0]
     assert round(V.heading_deg(p), 3) == 90.0
-    assert p.speed == 805.0 and p.private["radius"] == 10.0 and s.spawn_state[p.id][3] == 1
+    # Speed 805 is read x 0.625 (world units, ES §1.5)
+    assert p.speed == 805.0 * 0.625 and p.private["radius"] == 10.0 and s.spawn_state[p.id][3] == 1
 
 
 def test_triple_darts_spread(vsim):

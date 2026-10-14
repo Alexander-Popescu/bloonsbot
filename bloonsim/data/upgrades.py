@@ -81,6 +81,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
 from bloonsim.data.towers import WeaponSpec, weapon_from_raw
+from bloonsim.data.units import scale_task_op, scale_weapon_upgrade_adjust
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -476,10 +477,11 @@ def _apply_task_upgrade(w: dict, ops: list, ctx: _Ctx, where: str) -> None:
             if not _req_ok(op, ctx.counters):
                 continue
             for t in sel:
+                sop = scale_task_op(t, op)  # ES §1.5: the 0.625 keys of the selected task's type
                 if o == "Adjust":
-                    _adjust(t, op, ctx, f"{where}/{t.get('Type')}")
+                    _adjust(t, sop, ctx, f"{where}/{t.get('Type')}")
                 else:
-                    _replace(t, op, ctx)
+                    _replace(t, sop, ctx)
         else:
             ctx.noop(f"{where}: unknown TaskUpgrade operation {o!r}")
 
@@ -532,7 +534,7 @@ def _apply_weapon_upgrade(body: _Body, wu: Mapping[str, Any], ctx: _Ctx, only: I
         w = body.mutable_slot(i)
         where = f"slot{i}:{body.files[i]}"
         if isinstance(wu.get("Adjust"), Mapping) and _req_ok(wu["Adjust"], ctx.counters):
-            _adjust(w, wu["Adjust"], ctx, where)
+            _adjust(w, scale_weapon_upgrade_adjust(wu["Adjust"]), ctx, where)  # ES §1.5
         if isinstance(wu.get("Replace"), Mapping) and _req_ok(wu["Replace"], ctx.counters):
             _replace(w, wu["Replace"], ctx)
         if isinstance(wu.get("TaskUpgrade"), list):
@@ -651,7 +653,8 @@ def _bin_weapon_upgrade(st: _State, body: _Body, wu: Mapping[str, Any], path: in
             body.wcount[i] = (e[0], e[1])
             st.tu_events.append((body.folder, body.files[i], path, e[path], tu))
         prim = wu["Replace"] if isinstance(wu.get("Replace"), Mapping) else wu
-        adj = wu["Adjust"] if isinstance(wu.get("Adjust"), Mapping) else {}
+        # [merge] ES §1.5: ApplyUpgrade reads the TargetRange adjust with the 0.625 scale (@0x1000bb692)
+        adj = scale_weapon_upgrade_adjust(wu["Adjust"]) if isinstance(wu.get("Adjust"), Mapping) else {}
         if not _req_ok(prim, ctx.counters):
             ctx.noop(f"{where}: RequiresMinUpgradeCounters {prim['RequiresMinUpgradeCounters']} not met by "
                      f"{ctx.counters}; WeaponUpgrade fields skipped")
@@ -866,13 +869,14 @@ def _bin_task_ops(root: dict, ops: list, ctx: _Ctx, where: str) -> None:
                 continue
             for t in sel:
                 w2 = f"{where}/{t.get('Type')}"
+                sop = scale_task_op(t, op)  # [merge] ES §1.5: ReadTask/ReadMovement 0.625 keys of this task
                 if o == "Adjust":
                     if ctx.policy.adjust_non_numeric == "binary":
-                        _bin_task_adjust(t, op, ctx, w2)
+                        _bin_task_adjust(t, sop, ctx, w2)
                     else:
-                        _adjust(t, op, ctx, w2)
+                        _adjust(t, sop, ctx, w2)
                 else:
-                    _bin_task_replace(t, op, ctx, w2)
+                    _bin_task_replace(t, sop, ctx, w2)
         else:
             ctx.noop(f"{where}: unknown TaskUpgrade operation {o!r}")
 

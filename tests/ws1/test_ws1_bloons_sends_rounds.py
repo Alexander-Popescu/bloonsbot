@@ -23,7 +23,7 @@ def test_bloon_health_hitaddon_radius(gd):
     hp = {n: b.initial_health for n, b in gd.bloons.items()}
     assert (hp["Ceramic"], hp["MOAB"], hp["BFB"], hp["ZOMG"]) == (10, 200, 700, 4000)
     for n, b in gd.bloons.items():
-        assert b.hit_addon == {"MOAB": 45, "BFB": 65, "ZOMG": 65}.get(n, 0)
+        assert b.hit_addon == {"MOAB": 45, "BFB": 65, "ZOMG": 65}.get(n, 0) * 0.625  # ES §1.5 world units
         if "Radius" not in b.raw:
             assert b.radius == b.raw.get("Scale", 1.0) * 13
     assert gd.bloons["MOAB"].is_moab_class and not gd.bloons["Ceramic"].is_moab_class

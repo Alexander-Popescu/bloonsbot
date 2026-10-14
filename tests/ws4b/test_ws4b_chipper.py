@@ -71,10 +71,10 @@ def test_grab_locks_carries_and_shreds_a_red(gd):
     r = _row(side, bid)
     assert float(b.distance[r]) == d0
     pos1 = (float(b.x[r]), float(b.y[r]))
-    # pulled toward the tower at ReturnSpeed 420 (one step = 7 units per tick)
+    # pulled toward the tower at ReturnSpeed 420 x 0.625 = 262.5 (ES §1.5; one step = 4.375 units per tick)
     d_before = ((pos0[0] - chip.x) ** 2 + (pos0[1] - chip.y) ** 2) ** 0.5
     d_after = ((pos1[0] - chip.x) ** 2 + (pos1[1] - chip.y) ** 2) ** 0.5
-    assert d_before - d_after == pytest.approx(2 * 420.0 * DT, abs=0.05)
+    assert d_before - d_after == pytest.approx(2 * 262.5 * DT, abs=0.05)
     # arrival: ShredBloon, stopped + inactive, sitting on the tower
     _until(m, lambda: SHRED in b.statuses.get(bid, {}))
     r = _row(side, bid)
