@@ -1,0 +1,235 @@
+"""Timed player inputs ``(tick, player, action)``: derived from a trace, or loaded from JSON / a replay.
+
+This is the hand-off format shared with ``bloonsim/replay/`` (Battles TV replay converter)::
+
+    {"format": "bloonsim-timed-actions", "version": 1,
+     "tower_ref": "placement_ordinal",          # or "sim_id"
+     "actions": [{"tick": 120, "player": 0, "type": "PlaceTower", "args": {"tower": "DartMonkey", "x": 60, "y": 90}},
+                 {"tick": 300, "player": 0, "type": "UpgradeTower", "args": {"tower_id": -1, "path": 0}}, ...],
+     "notes": ["..."]}
+
+* ``tick`` is the sim stamp (``Match.submit(at_tick=tick)``): the action applies during the step that starts at
+  ``state.tick == tick``, so its effect is first visible in the frame of tick ``tick`` (trace semantics).
+* ``player`` is the acting player (= engine slot of their own field).
+* With ``tower_ref = "placement_ordinal"``, tower ids in actions are ``-(k + 1)`` for the player's k-th placed
+  tower (0-based, in PlaceTower order); the diff resolves them to sim tower ids as placements are accepted.
+  ``"sim_id"`` means real sim tower ids (e.g. a bloonsim replay log).
+
+:func:`derive_actions` recovers the inputs from consecutive frames of a trace (see its docstring for limits).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Iterable
+
+from bloonsim.match import actions as A
+from bloonsim.trace.reader import Frame
+from bloonsim.trace.view import MODE_BY_FLAG, Names, bloon_name
+
+if TYPE_CHECKING:
+    from bloonsim.data.gamedata import GameData
+
+FORMAT = "bloonsim-timed-actions"
+VERSION = 1
+REF_ORDINAL = "placement_ordinal"
+REF_SIM_ID = "sim_id"
+
+_ACTIONS = {c.__name__: c for c in A.ACTION_TYPES}
+
+
+@dataclass(frozen=True)
+class TimedAction:
+    tick: int
+    player: int
+    action: A.Action
+
+
+def ordinal_ref(k: int) -> int:
+    """Tower reference for the player's k-th placement (0-based)."""
+    return -(k + 1)
+
+
+def ref_ordinal(tower_id: int) -> int | None:
+    return -tower_id - 1 if tower_id < 0 else None
+
+
+def to_json(actions: Iterable[TimedAction], tower_ref: str = REF_ORDINAL, notes: Iterable[str] = ()) -> dict:
+    out = []
+    for ta in actions:
+        args = {f.name: _plain(getattr(ta.action, f.name)) for f in dataclasses.fields(ta.action)}
+        out.append({"tick": ta.tick, "player": ta.player, "type": type(ta.action).__name__, "args": args})
+    return {"format": FORMAT, "version": VERSION, "tower_ref": tower_ref, "actions": out, "notes": list(notes)}
+
+
+def _plain(v: Any) -> Any:
+    return list(v) if isinstance(v, tuple) else v
+
+
+def from_json(d: dict) -> tuple[list[TimedAction], str]:
+    if d.get("format") != FORMAT:
+        raise ValueError("not a bloonsim timed-actions file")
+    out = []
+    for e in d["actions"]:
+        cls = _ACTIONS.get(e["type"])
+        if cls is None:
+            raise ValueError(f"unknown action type {e['type']!r}")
+        args = {k: tuple(v) if isinstance(v, list) else v for k, v in e.get("args", {}).items()}
+        out.append(TimedAction(int(e["tick"]), int(e["player"]), cls(**args)))
+    return out, str(d.get("tower_ref", REF_ORDINAL))
+
+
+def save(path: str | Path, actions: Iterable[TimedAction], tower_ref: str = REF_ORDINAL,
+         notes: Iterable[str] = ()) -> None:
+    Path(path).write_text(json.dumps(to_json(actions, tower_ref, notes), indent=1), encoding="utf-8")
+
+
+def load(path: str | Path) -> tuple[list[TimedAction], str]:
+    """Timed-actions JSON, or a ``bloonsim-replay`` log (sim tower ids)."""
+    d = json.loads(Path(path).read_text(encoding="utf-8"))
+    if d.get("format") == "bloonsim-replay":
+        from bloonsim.players.replay import ReplayLog
+
+        log = ReplayLog.from_json(d)
+        return [TimedAction(sa.tick, sa.player, sa.action) for sa in log.actions], REF_SIM_ID
+    return from_json(d)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+@dataclass
+class _TowerTrack:
+    ref: int | None  # ordinal ref, None for towers not placed by the player (sub-towers, power towers)
+    ul0: int
+    ul1: int
+    target_mode: int
+
+
+def _find_send(gd: "GameData | None", bloon: str, count: int, interval: float) -> str:
+    if gd is not None:
+        best, err = None, 1e9
+        sends = gd.sends.values() if isinstance(gd.sends, dict) else gd.sends
+        for s in sends:
+            if s.bloon == bloon and int(s.quantity) == int(count):
+                e = abs(float(s.interval) - float(interval))
+                if e < err:
+                    best, err = s.name, e
+        if best is not None:
+            return best
+    return f"?{bloon}x{count}@{interval:g}"
+
+
+def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | None" = None, *,
+                   tick_offset: int = 0, send_latency_ticks: int = 1,
+                   loadouts: tuple[tuple[str, ...], tuple[str, ...]] | None = None
+                   ) -> tuple[list[TimedAction], list[str]]:
+    """Recover player inputs from a trace. Returns (actions sorted by (tick, player), notes).
+
+    ``names`` is a :class:`Names` or a callable returning one (a Trace's names grow while it is read, so
+    pass ``lambda: Names.of_trace(tr)``). Effects seen first in frame ``t`` of field ``s`` become:
+
+    * new tower (TypeName in the loadout / ``gd.towers``) -> ``PlaceTower`` by player s at ``t``;
+      a new tower whose TypeName is a power -> ``ActivatePower(power, x, y)``;
+    * ``ul0`` / ``ul1`` increments -> ``UpgradeTower(path 0 / 1)``; target-mode change -> ``SetTargeting``;
+    * a placed tower that disappears -> ``SellTower``;
+    * a new wave object in field s's sent queue -> ``SendBloons`` by player ``1 - s`` at ``t - send_latency_ticks``
+      (the sim delivers the network message after ``network_latency_s``; 1 tick by default);
+    * a power tracker ``uses`` increment without a power tower -> ``ActivatePower(power)`` (no target: tower
+      boosts that need a target are reported in the notes).
+    Not derived (noted): tower abilities, banana / bank collection, tower commands, aim points.
+    The sim stamp is ``t - tick_offset``. With subsampled traces (``every > 1``) stamps are only accurate to the
+    sampling period.
+    """
+    get_names = names if callable(names) else (lambda: names)
+    out: list[tuple[int, int, int, TimedAction]] = []
+    notes: list[str] = []
+    seq = 0
+    towers: list[dict[int, _TowerTrack]] = [{}, {}]
+    placed = [0, 0]
+    waves_seen: list[set[int]] = [set(), set()]
+    uses: list[dict[int, int]] = [{}, {}]
+    every = 1
+
+    def add(tick: int, player: int, action: A.Action) -> None:
+        nonlocal seq
+        out.append((tick - tick_offset, player, seq, TimedAction(tick - tick_offset, player, action)))
+        seq += 1
+
+    for fr in frames:
+        s = fr.slot
+        if s not in (0, 1):
+            continue
+        every = max(every, int(fr.frame.get("recorded_every", 1) or 1))
+        nm = get_names()
+        t = fr.tick
+        cur_towers = {tw["id"]: tw for tw in fr.towers if not tw["removed"]}
+        power_towers_now: set[str] = set()
+        for tid, tw in cur_towers.items():
+            tr = towers[s].get(tid)
+            tname = nm.tower(tw["type"])
+            if tr is None:
+                ref = None
+                if gd is not None and tname in gd.powers:
+                    add(t, s, A.ActivatePower(tname, float(tw["x"]), float(tw["y"])))
+                    power_towers_now.add(tname)
+                elif _placeable(tname, s, gd, loadouts):
+                    ref = ordinal_ref(placed[s])
+                    placed[s] += 1
+                    add(t, s, A.PlaceTower(tname, float(tw["x"]), float(tw["y"])))
+                tr = _TowerTrack(ref, 0, 0, tw["target_mode"])  # the initial mode comes with the tower
+                towers[s][tid] = tr
+            if tr.ref is not None:
+                for path, key in ((0, "ul0"), (1, "ul1")):
+                    have = tr.ul0 if path == 0 else tr.ul1
+                    for _ in range(max(0, int(tw[key]) - have)):
+                        add(t, s, A.UpgradeTower(tr.ref, path))
+                tr.ul0, tr.ul1 = int(tw["ul0"]), int(tw["ul1"])
+                if tw["target_mode"] != tr.target_mode:
+                    mode = MODE_BY_FLAG.get(tw["target_mode"])
+                    if mode is None:
+                        notes.append(f"tick {t}: unknown target mode flag {tw['target_mode']:#x}")
+                    else:
+                        add(t, s, A.SetTargeting(tr.ref, mode))
+                    tr.target_mode = tw["target_mode"]
+        for tid in [k for k in towers[s] if k not in cur_towers]:
+            tr = towers[s].pop(tid)
+            if tr.ref is not None:
+                add(t, s, A.SellTower(tr.ref))
+        for w in fr.waves:
+            if w["queue"] != 0 or w["ptr"] in waves_seen[s]:
+                continue
+            waves_seen[s].add(w["ptr"])
+            bname = bloon_name(w["bloon_type"])
+            send = _find_send(gd, bname, w["count"], w["raw_interval"])
+            if send.startswith("?"):
+                notes.append(f"tick {t}: no BloonSetDef for sent wave {bname} x{w['count']} "
+                             f"interval {w['raw_interval']:g} on field {s}")
+            add(t - send_latency_ticks, 1 - s, A.SendBloons(send, bool(w["camo"]), bool(w["regen"])))
+        for pw in fr.powers:
+            prev = uses[s].get(pw["key"])
+            uses[s][pw["key"]] = pw["uses"]
+            if prev is None or pw["uses"] <= prev:
+                continue
+            pname = nm.power(pw["key"])
+            for _ in range(pw["uses"] - prev):
+                if pname in power_towers_now:
+                    power_towers_now.discard(pname)
+                    continue
+                add(t, s, A.ActivatePower(pname))
+                notes.append(f"tick {t}: power {pname} used by player {s}; target/position not derived")
+    if every > 1:
+        notes.append(f"trace recorded every {every} ticks: action stamps are accurate to {every} ticks only")
+    notes.append("not derived: tower abilities, collection (bananas/bank), tower commands, aim points")
+    out.sort(key=lambda e: (e[0], e[1], e[2]))
+    return [e[3] for e in out], notes
+
+
+def _placeable(name: str, slot: int, gd: "GameData | None",
+               loadouts: tuple[tuple[str, ...], tuple[str, ...]] | None) -> bool:
+    if loadouts is not None:
+        return name in loadouts[slot]
+    if gd is not None:
+        return name in gd.towers
+    return not name.startswith("?")

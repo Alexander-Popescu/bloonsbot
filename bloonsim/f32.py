@@ -20,6 +20,22 @@ def f32(x: float) -> float:
     return _PACK.unpack(_PACK.pack(x))[0]
 
 
+f32_reference = f32
+
+
+def _use_c_f32() -> None:
+    """[perf] ``bloonsim._ccore.f32``: the same rounding (``(float)x``, OverflowError like ``struct``), ~10x faster.
+    Selected by ``bloonsim.core.PURE_FAST``."""
+    global f32
+    from bloonsim import core
+
+    if core.PURE_FAST:
+        f32 = core.lib.f32
+
+
+_use_c_f32()
+
+
 def add(a: float, b: float) -> float:
     return f32(a + b)
 

@@ -2,8 +2,19 @@
 game_data/
 assets_local/
 ws6_screenshots/
+# Battles TV replays captured locally (tools/replay/capture.py) — never committed or uploaded
+replayDumps/
 scratch/
 wt/
+bloonsim/maps_ai/cache/
+
+# C++ core build artifacts (tools/build_core.py)
+bloonsim/_ccore*.so
+bloonsim/_ccore*.so.tmp
+bloonsim/_ccore*.pyd
+
+# trace recorder build output (rebuild with tools/trace/build.py)
+tools/trace/build/
 
 # Python
 __pycache__/

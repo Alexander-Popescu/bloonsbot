@@ -125,9 +125,15 @@ class TowerState:
 
 
 def _default_policy() -> "ResolutionPolicy":
-    from bloonsim.data.upgrades import ResolutionPolicy
+    global _DEFAULT_POLICY
+    if _DEFAULT_POLICY is None:  # [perf] frozen value object: build it once
+        from bloonsim.data.upgrades import ResolutionPolicy
 
-    return ResolutionPolicy()
+        _DEFAULT_POLICY = ResolutionPolicy()
+    return _DEFAULT_POLICY
+
+
+_DEFAULT_POLICY: "ResolutionPolicy | None" = None
 
 
 def ctx_policy(ctx: "StepContext") -> "ResolutionPolicy":

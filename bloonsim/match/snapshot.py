@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 
+from bloonsim.match.events import EventLog
+
 if TYPE_CHECKING:
     from bloonsim.match.state import MatchState
 
@@ -27,7 +29,30 @@ _MAGIC = b"BLOONSIM-STATE-1\n"
 
 
 def clone_state(state: "MatchState") -> "MatchState":
+    """Independent deep copy (the pickle round trip), except that the append-only logs of frozen records
+    (``events`` and ``action_results``) and the frozen ``config`` are shared, not copied: the clone gets new lists
+    holding the same immutable ``Event``/``ActionResult`` objects. [perf] These logs grow all match long and were
+    ~90% of the clone time; the result is digest-identical to :func:`clone_state_pickle`."""
+    events, results, config = state.events, state.action_results, state.config
+    state.events, state.action_results, state.config = _EMPTY_LOG, _EMPTY_LIST, _CONFIG_PLACEHOLDER
+    try:
+        c = pickle.loads(pickle.dumps(state, pickle.HIGHEST_PROTOCOL))
+    finally:
+        state.events, state.action_results, state.config = events, results, config
+    c.events = type(events)(events=list(events.events), keep_all=events.keep_all)
+    c.action_results = list(results)
+    c.config = config
+    return c
+
+
+def clone_state_pickle(state: "MatchState") -> "MatchState":
+    """The reference clone: a full pickle round trip."""
     return pickle.loads(pickle.dumps(state, pickle.HIGHEST_PROTOCOL))
+
+
+_EMPTY_LIST: list = []
+_EMPTY_LOG = EventLog()
+_CONFIG_PLACEHOLDER: Any = None
 
 
 def _walk(obj: Any, out: Callable[[bytes], None]) -> None:
@@ -63,6 +88,8 @@ def _walk(obj: Any, out: Callable[[bytes], None]) -> None:
     elif dataclasses.is_dataclass(obj) and not isinstance(obj, type):
         out(b"D" + type(obj).__qualname__.encode() + b"{")
         for f in dataclasses.fields(obj):
+            if f.metadata.get("digest", True) is False:
+                continue  # [perf] e.g. MatchConfig.core: how to compute, not what
             out(f.name.encode() + b"=")
             _walk(getattr(obj, f.name), out)
         out(b"}")

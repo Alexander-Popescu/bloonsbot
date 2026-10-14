@@ -1,0 +1,79 @@
+"""Launch the real game with the trace recorder injected (DYLD_INSERT_LIBRARIES). The app itself is never modified.
+
+    python3 tools/trace/launch_traced.py [--every N] [--dir DIR] [--no-recorder] [--wait]
+
+* Builds nothing: run ``tools/trace/build.py`` first (it checks the dylib).
+* Environment passed to the game: DYLD_INSERT_LIBRARIES, BTDB_TRACE_DIR, BTDB_TRACE_EVERY, SteamAppId /
+  SteamGameId = 444640 (so the Steam API initialises without relaunching through Steam; Steam must be running).
+* The recorder writes ``<dir>/btdb_<time>_p<pid>_m<n>.btrace`` per match and ``<dir>/recorder.log``. It goes
+  dormant (restores every hooked pointer, records nothing) when it detects a live online match.
+* ``--wait`` waits for the game to exit and lists the traces written during the session.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+APP = "/Users/alex/Library/Application Support/Steam/steamapps/common/Bloons TD Battles/BTDB-Steam.app"
+APP_BIN = os.path.join(APP, "Contents", "MacOS", "BTDB-Steam")
+DYLIB = os.path.join(HERE, "build", "btdb_recorder.dylib")
+DEFAULT_DIR = "/Users/alex/Documents/Programming Projects/bloonsBot/game_data/traces"
+STEAM_APP_ID = "444640"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--dir", default=DEFAULT_DIR, help="trace output directory")
+    ap.add_argument("--every", type=int, default=1, help="record every N-th tick")
+    ap.add_argument("--no-recorder", action="store_true", help="launch without the recorder (e.g. lldb checks only)")
+    ap.add_argument("--wait", action="store_true", help="wait for the game to exit, then list new traces")
+    ap.add_argument("--allow-private-match", action="store_true",
+                    help="record (read-only) a live PRIVATE match against your own second account; never use it "
+                         "for matchmaking / competitive games")
+    a = ap.parse_args(argv)
+
+    if not os.path.exists(APP_BIN):
+        print(f"game binary not found: {APP_BIN}")
+        return 2
+    env = dict(os.environ)
+    env["SteamAppId"] = STEAM_APP_ID
+    env["SteamGameId"] = STEAM_APP_ID
+    if not a.no_recorder:
+        if not os.path.exists(DYLIB):
+            print(f"recorder not built: run tools/trace/build.py ({DYLIB} missing)")
+            return 2
+        os.makedirs(a.dir, exist_ok=True)
+        env["DYLD_INSERT_LIBRARIES"] = DYLIB
+        env["BTDB_TRACE_DIR"] = a.dir
+        env["BTDB_TRACE_EVERY"] = str(max(1, a.every))
+        env.pop("BTDB_TRACE_ALLOW_ONLINE", None)  # never inherited; only the explicit flag below sets it
+        if a.allow_private_match:
+            env["BTDB_TRACE_ALLOW_ONLINE"] = "private"
+            print("WARNING: live online recording enabled for a PRIVATE match against your own second account only. "
+                  "Never queue for matchmaking in this session.")
+    before = set(os.listdir(a.dir)) if os.path.isdir(a.dir) else set()
+    t0 = time.time()
+    p = subprocess.Popen([APP_BIN], cwd=os.path.dirname(APP_BIN), env=env,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    print(f"launched pid {p.pid}" + ("" if a.no_recorder else f" with the recorder; traces -> {a.dir}"))
+    print(f"recorder log: {os.path.join(a.dir, 'recorder.log')}")
+    print(f"lldb checks can attach with: python3 tools/trace/lldb_checks.py --pid {p.pid}")
+    if not a.wait:
+        return 0
+    rc = p.wait()
+    new = sorted(f for f in os.listdir(a.dir) if f.endswith(".btrace") and f not in before) \
+        if os.path.isdir(a.dir) else []
+    print(f"game exited (code {rc}) after {time.time() - t0:.0f} s; new traces:")
+    for f in new:
+        fp = os.path.join(a.dir, f)
+        print(f"  {fp}  ({os.path.getsize(fp) / 1e6:.1f} MB)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
