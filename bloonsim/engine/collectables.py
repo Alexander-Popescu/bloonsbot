@@ -146,6 +146,8 @@ def _values_at_fire(task: "TaskSpec", tctx: "TaskContext") -> tuple[float, int]:
     mul = f32(float(getattr(tctx.gd.rules, "collectable_income_mul", 1.0)))
     money = float(math.trunc(f32(lerp_range((lo, hi), u1) * mul)))
     lr = p.get("LivesRange") or (0, 0)
+    if "lives_range_override" in tctx.extra:  # CApplyPlayerDamageTask sets +0x248/+0x254 = (a, a) first
+        lr = tctx.extra["lives_range_override"]
     lives = int(math.trunc(lerp_range((f32(float(lr[0])), f32(float(lr[1]))), u2)))
     return money, max(lives, 0)
 

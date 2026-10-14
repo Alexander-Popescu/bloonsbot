@@ -1082,6 +1082,45 @@ Code: `engine/tasks/special.py`, `engine/weapons.disabled_root_tasks`. Tests: `t
 
 Tests: `tests/ws9/test_ws9_overclock.py`.
 
+### 6.1d Cobra tasks: BloonAdjustment, BoostReducer, PlayerDamage (CONFIRMED, WS9)
+
+- **CApplyBloonAdjustmentTask** (no keys). FireAt @0x100145c96 does `opponent CBloonManager+0x314c += 1`;
+  Terminate @0x100145d5a (on CTowerRemovedEvent) undoes it.
+  - `CBloonWave::SpawnBloon` 0x10034acbb–0x10034acce counts natural spawns only: the counter is +0x3148.
+  - Each spawn calls `ApplyBloonAdjustments` @0x10010d2ea on a copy of the wave info. With `m = counter % 5`,
+    every `k < count` where `m == ((5 − k) mod 2³²) % 5` seeds a MINSTD with `(counter + CBloonManager+0x3150)`
+    (0 becomes 1) and makes `k // 5 + 1` draws.
+  - Each draw picks by `state % 3`:
+    - 0: camo;
+    - 1: regen, except on a Red (flag 0x2, 0x10010d3cc), where it is a rank-up instead;
+    - 2: rank-up, using the table @0x100b12210 (Red→Blue→Green→Yellow→Pink→Black→Zebra, White→Zebra,
+      Lead→Rainbow, Zebra→Rainbow, Rainbow→Ceramic).
+  - **Correction to §7.1:** +0x3150 is not a generator. It is the round seed (the current round's seed, knob
+    `bloon_adjustment_seed`).
+  - The victim's counter follows its mirror of the Cobra, so the effect starts one latency later. The sim applies
+    it at once.
+- **CBoostReducerTask** (ReadTask 0x1000b1c71: Boost +0x1e8, default Tower, categories @0x1000bef0f; Amount
+  +0x1ec, float, default 0). FireAt @0x1003481e8 handles each Boost category:
+  - Tower or Bloon: `AddCooldownReducer(tower, Amount)` @0x100246de0 on the owner's PowerUseTracker for that
+    category. There is one entry per tower, and a refire replaces it.
+  - BloonRound: `AddBloonRoundReducer(tower)` @0x10024f244. Each listed tower is unique and makes sends unlock one
+    round earlier.
+  - Both entries go away with the tower (Terminate @0x10034829c).
+- **CApplyPlayerDamageTask** (ReadTask 0x1000b4914: Amount +0x1d8 and MinHealth +0x1e8, both u32). FireAt
+  @0x1006978f0:
+  - Without CanSendBloons (rules+3), it runs sub-task 0.
+  - Otherwise it takes the opponent's lives as this client knows them (network event 9) and computes `a`
+    (0x1006979a2–0x1006979e6, unsigned compares):
+    - 0 if `lives ≤ MinHealth`;
+    - else Amount, clamped to `lives − MinHealth` when `lives − Amount < MinHealth`.
+  - If `a > 0`, it runs sub-task 0 (the Collectable) with LivesRange (a, a). Otherwise it runs sub-task 1.
+  - The victim's own game applies `CGame::ApplyPlayerDamage` @0x100216e76 when its mirror fires. It recomputes `a`
+    from its real lives, and any lives total ≤ 0 is set to 0 (0x100216f87–0x100216fd3); this also applies to
+    leaks (`economy.lose_lives`).
+  - Sim: net message `player_damage` (knob `player_damage_victim_timing`).
+
+Code: `engine/tasks/special.py`, `engine/spawning.apply_bloon_adjustments`. Tests: `tests/ws9/test_ws9_cobra.py`.
+
 ### 6.2 Buffs / modifier stack (CONFIRMED)
 
 - **Pairs.** Each `[a, b]` pair means `x → x·a + b`. PoppingPower, Damage, FireCount and CollectableMoney are truncated to int after each step.
@@ -1224,7 +1263,7 @@ Code: `engine/collectables.py`, `match/economy.give_lives`. Tests: `tests/ws9/te
 | Tower RNG (MINSTD) | `x = x·48271 mod (2³¹−1)` (imul 0xbc8f) | `CBaseTower+0x330`; copied to sub-objects in the tower's `+0x128` list | projectile spread and random sprite rotation (`CProjectile::FireAt` @0x10041a1ec / @0x10041a3f8; the cosmetic draw advances the RNG too), `PercentageChance` (`CApplyStatusEffectTask::Apply` @0x100395da7, @0x1003964c5), banana value (`CCollectableTask::FireAt` @0x1003b6304), `CMoneyChangeTask` @0x10059754f, `CIncomeChangeTask` @0x10062e376, `CLaunchAircraftTask` @0x1003e4c2f / @0x1003e5130, `CMotionCurveMovement::OnWeaponFired` @0x1003fcd15, `CChainWeaponTask::ProduceNoise` @0x1003a115a (lightning visuals, still advance it), `CMoveToPathStatusEffect`, `CVacStatusEffect`, `CMoveOnCurveStatusEffect`, `CScreenWipeTask` (`random_shuffle<…, TowerRNG&>` @0x10060c842), power towers (`CPowerFactory::CreatePowerTowerInstance` @0x10012b4b3, `FirePowerTasks` @0x10012b7ad), `CGameScreen::UpgradeTowersFromBoostActivation` @0x1004d0127 |
 | Lehmer (minstd_rand0) | `x = x·16807 mod (2³¹−1)` (imul 0x41a7) | `CRandomFireTask+0x210`, seeded from the tower RNG in `CRandomFireTask::FireAt` @0x10041c001 | random target points: `GenerateRandomPoint` @0x10041beca draws an angle and a radius as `x·4.656613e-10`; also `ReSeedTowers` |
 | Round RNG (MINSTD) | as above | `CRoundFactory+0xa4`; `CRoundFactory::Seed` @0x1000945c8 maps the seed into [1, 2³¹−2] | freeplay generation (`GenerateBloonType` @0x10009310e, `GetBloonCount` @0x10009324f) |
-| `CBloonManager+0x3150` | MINSTD | — | `ApplyBloonAdjustments` @0x10010d3dd (picks 1 of 3; card-battle BloonAdjustment, unused in Assault, INFERRED) |
+| Local MINSTD in `ApplyBloonAdjustments` | MINSTD | seeded per spawn with counter + `CBloonManager+0x3150` (the round seed, not a generator; corrected WS9) | Cobra BloonAdjustment @0x10010d3dd (picks 1 of 3), ES §6.1d |
 | libc `rand()` (stub @0x1009bc12e) | libc | global | gameplay only in `CRandomFireTask::FireSubTasks` @0x10041c3aa (±5 jitter when no path point is found within 100 tries); otherwise visual (particles, pops, SFX) |
 | `clock()` | — | — | seeds a new tower: `CGame::HandleEvent(CTowerSpawnedEvent)` @0x1002184b9 sets `tower+0x330 = clock() mod (2³¹−1)` |
 

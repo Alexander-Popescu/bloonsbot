@@ -340,6 +340,15 @@ class UnknownsConfig:
     #: modifiers in the task's next Process (0x10038cd06). "action" = applied in the action's tick. lldb: log the tick
     #: at 0x1004a1d83 and at 0x10038cd06.
     overclock_apply_tick: str = "action"
+    #: Cobra Attrition: the attacker's client only makes the lives box; the victim loses lives when *its mirror* of
+    #: the Cobra fires (own timer, offset by the build/upgrade latency). "network" = the loss arrives one
+    #: network_latency_s after the attacker's fire; "immediate" = at fire time. lldb: tick at 0x1006978f0 on the
+    #: attacker's client vs 0x100697b0c (ApplyPlayerDamage call) on the victim's client.
+    player_damage_victim_timing: str = "network"
+    #: Value of ``CBloonManager+0x3150`` used by ``ApplyBloonAdjustments`` (written at StartRound, round end, host
+    #: round start and round complete). "current" = ``RoundState.round_seed`` at spawn time. lldb: ``x/wx
+    #: $rdi+0x3150`` at 0x10010d2ea and compare with the round seed sent in SHostStartingARound.
+    bloon_adjustment_seed: str = "current"
 
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:

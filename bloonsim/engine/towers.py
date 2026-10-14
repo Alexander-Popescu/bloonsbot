@@ -347,6 +347,9 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
 def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerState:
     """Remove a tower and its dependants (children, and live tasks with TerminateOnTowerRemoved)."""
     t = side.towers.pop(tower_id)
+    if t.flags.get("bloon_round_reducer") and getattr(ctx, "ms", None) is not None:
+        # [WS9] CBoostReducerTask::Terminate @0x10034829c -> RemoveBloonRoundReducer @0x10024f37a
+        ctx.ms.players[t.owner].send_unlock_reducers -= 1
     for cid in list(t.children):
         if cid in side.towers:
             remove_tower(side, ctx, cid)

@@ -109,6 +109,7 @@ def lose_lives(ms: "MatchState", ctx: "StepContext", player: int, amount: int) -
     p.lives -= int(amount)
     _bump(p.stats, "lives_lost", int(amount))
     if p.lives <= 0:
+        p.lives = 0  # [WS9] CGame::ApplyPlayerDamage 0x100216f87-0x100216fd3 sets lives to 0 at <= 0
         p.game_over = True
     ctx.emit(Event(kind=EventKind.LIVES_LOST, tick=ctx.tick, player=player, side=player,
                    data={"amount": int(amount), "lives": p.lives}))

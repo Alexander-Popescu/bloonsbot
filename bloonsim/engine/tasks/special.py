@@ -265,7 +265,112 @@ def overclock_task(task: "TaskSpec", tctx: TaskContext) -> None:
     run_tasks(task.children, dataclasses.replace(tctx, origin=pt, target_point=pt, extra=dict(tctx.extra)))
 
 
-@register("Sacrifice", "BloonAdjustment", "BoostReducer", "PlayerDamage", "TransferGame", "RedeployTower")
+@register("BloonAdjustment")
+def bloon_adjustment(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CApplyBloonAdjustmentTask::FireAt`` @0x100145c96 (CONFIRMED, ES §6.1d; no keys): the opponent's
+    ``CBloonManager+0x314c`` += 1 until the Cobra is removed (Terminate @0x100145d5a on CTowerRemovedEvent). Kept on
+    the tower (``flags["bloon_adjustment"]``) and summed by ``engine.spawning.adjustment_count``; removal drops it.
+    The game drives the victim's counter from its mirror of the Cobra (one latency later); the sim applies it at
+    once."""
+    t = tctx.tower
+    if t is not None:
+        t.flags["bloon_adjustment"] = int(t.flags.get("bloon_adjustment", 0)) + 1
+
+
+_BOOST_FLAGS = {"Tower": 1, "Bloon": 2, "BloonRound": 4}  # LoadCategory(9, ...) @0x1000bef0f
+
+
+@register("BoostReducer")
+def boost_reducer(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CBoostReducerTask::FireAt`` @0x1003481e8 (CONFIRMED, ES §6.1d; Boost +0x1e8 default Tower, Amount
+    +0x1ec float default 0, ReadTask 0x1000b1c71). Tower / Bloon: ``AddCooldownReducer(tower, Amount)`` on the
+    owner's PowerUseTracker of that category (@0x100246de0: one entry per tower, replaced on refire); BloonRound:
+    ``AddBloonRoundReducer(tower)`` (@0x10024f244, unique towers; each one unlocks sends a round earlier, Amount
+    unused). Both end with the tower (Terminate @0x10034829c)."""
+    t = tctx.tower
+    if t is None:
+        return
+    b = _BOOST_FLAGS.get(str(task.params.get("Boost", "Tower")), 0)
+    if b in (1, 2):
+        red = dict(t.flags.get("boost_reducer") or {})
+        red["Tower" if b == 1 else "Bloon"] = f32(float(task.params.get("Amount", 0.0)))
+        t.flags["boost_reducer"] = red
+    elif b == 4 and not t.flags.get("bloon_round_reducer"):
+        t.flags["bloon_round_reducer"] = True
+        tctx.ctx.ms.players[t.owner].send_unlock_reducers += 1
+
+
+def player_damage_amount(lives: int, amount: int, min_health: int) -> int:
+    """``CApplyPlayerDamageTask::FireAt`` 0x1006979a2-0x1006979e6 (unsigned compares): 0 when ``lives <=
+    MinHealth``; else Amount, clamped to ``lives - MinHealth`` when ``lives - Amount < MinHealth``; <= 0 -> 0."""
+    m32 = 0xFFFFFFFF
+    if (int(lives) & m32) <= (min_health & m32):
+        return 0
+    a = amount & m32
+    if ((int(lives) - a) & m32) < (min_health & m32):
+        a = int(lives) - min_health
+    a &= m32
+    a = a - (1 << 32) if a >= (1 << 31) else a
+    return a if a > 0 else 0
+
+
+@register("PlayerDamage")
+def player_damage(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CApplyPlayerDamageTask::FireAt`` @0x1006978f0 (CONFIRMED, ES §6.1d; Amount +0x1d8, MinHealth +0x1e8,
+    u32, ReadTask 0x1000b4914). Without CanSendBloons (rules+3): sub-task 0 as is. Else with the opponent's lives as
+    this client knows them (``synced_opponent_lives``, event 9): ``a = player_damage_amount``; a > 0 -> sub-task 0
+    with LivesRange = (a, a), and the victim's own game applies ``ApplyPlayerDamage(a)`` when its mirror of the
+    Cobra fires (net message ``player_damage``; ``UnknownsConfig.player_damage_victim_timing``); else sub-task 1."""
+    import dataclasses
+
+    from bloonsim.engine.tasks import run_task
+    from bloonsim.match import network
+
+    p = task.params
+    ctx = tctx.ctx
+    ms = ctx.ms
+    amt = int(p.get("Amount", 0)) & 0xFFFFFFFF
+    mh = int(p.get("MinHealth", 0)) & 0xFFFFFFFF
+    extra = dict(tctx.extra)
+    if not tctx.gd.rules.can_send_bloons:
+        idx = 0
+    else:
+        seen = ms.players[tctx.owner_player].synced_opponent_lives
+        if seen is None:
+            seen = ms.players[1 - tctx.owner_player].lives  # before the first event 9 the mirror holds the start value
+        a = player_damage_amount(int(seen), amt, mh)
+        idx = 0 if a > 0 else 1
+        if a > 0:
+            extra["lives_range_override"] = (float(a), float(a))
+            if ctx.unknowns.player_damage_victim_timing == "network":
+                network.post(ms, ctx, tctx.owner_player, "player_damage", {"amount": amt, "min_health": mh})
+            else:
+                _apply_player_damage(ms, ctx, 1 - tctx.owner_player, amt, mh)
+    if idx < len(task.children):
+        run_task(task.children[idx], dataclasses.replace(tctx, path=tctx.path + (idx,), extra=extra))
+
+
+def _apply_player_damage(ms, ctx, victim: int, amount: int, min_health: int) -> None:  # noqa: ANN001
+    """The victim's ``CGame::ApplyPlayerDamage`` @0x100216e76 with ``a`` recomputed from its real lives."""
+    from bloonsim.match import economy
+
+    a = player_damage_amount(int(ms.players[victim].lives), amount, min_health)
+    if a > 0:
+        economy.lose_lives(ms, ctx, victim, a)
+
+
+def _register_player_damage_handler() -> None:
+    from bloonsim.match.network import register_handler
+
+    @register_handler("player_damage", replace=True)
+    def _on_player_damage(ms, gd, ctx, m) -> None:  # noqa: ANN001
+        _apply_player_damage(ms, ctx, 1 - m.sender, int(m.payload["amount"]), int(m.payload["min_health"]))
+
+
+_register_player_damage_handler()
+
+
+@register("Sacrifice", "TransferGame", "RedeployTower")
 def binary_only(task: "TaskSpec", tctx: TaskContext) -> None:
     """Behaviour coded in the binary; implement each only from research (else keep raising)."""
     tctx.ctx.report_unimplemented(task.type)

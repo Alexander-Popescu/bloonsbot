@@ -86,6 +86,8 @@ class SideSpawnerState:
     #: Sent queue (``rm+0x48``). Index 0 is the head: it is spawning, or starts ticking next tick if just promoted.
     send_queue: list[WaveRuntime] = field(default_factory=list)
     head_starts_next_tick: bool = False
+    #: [WS9] CBloonManager+0x3148: natural spawns so far (match-cumulative; IncreaseSpawnCounter @0x10010d488)
+    spawn_counter: int = 0
 
 
 def wave_timing(wave: "WaveDef", rules: "RulesInfo", *, generated: bool = False) -> tuple[float, float]:
@@ -209,8 +211,62 @@ def tick_wave(side: "SideState", gd: "GameData", ctx: "StepContext", w: WaveRunt
     if w.timer >= thr:
         w.timer = f32(w.timer - thr)
         w.remaining_count -= 1
-        return add_bloon(side, gd, ctx, w.bloon, sent=w.sent, camo=w.camo, regrow=w.regrow)
+        bloon, camo, regrow = w.bloon, w.camo, w.regrow
+        if not w.sent:
+            # [WS9] CBloonWave::SpawnBloon 0x10034acbb-0x10034acce: natural spawns only, on a copy of the wave info
+            sp = side.spawner
+            sp.spawn_counter = (sp.spawn_counter + 1) & 0xFFFFFFFF
+            cnt = adjustment_count(ctx.ms, side.index)
+            if cnt:
+                bloon, camo, regrow = apply_bloon_adjustments(sp.spawn_counter, cnt, _adjust_seed(ctx), bloon, camo,
+                                                              regrow)
+        return add_bloon(side, gd, ctx, bloon, sent=w.sent, camo=camo, regrow=regrow)
     return None
+
+
+#: ``apply_rank_increase`` table @0x100b12210 (10 entries)
+RANK_UP: dict[str, str] = {"Red": "Blue", "Blue": "Green", "Green": "Yellow", "Yellow": "Pink", "Pink": "Black",
+                           "Black": "Zebra", "White": "Zebra", "Lead": "Rainbow", "Zebra": "Rainbow",
+                           "Rainbow": "Ceramic"}
+
+
+def adjustment_count(ms: "Any", field_index: int) -> int:
+    """``CBloonManager+0x314c`` of a field: the opponent's live Cobra BloonAdjustment tasks (engine.tasks.special)."""
+    if ms is None or len(ms.sides) < 2:
+        return 0
+    other = ms.sides[1 - field_index]
+    return sum(int(t.flags.get("bloon_adjustment", 0)) for t in other.towers.values())
+
+
+def _adjust_seed(ctx: "StepContext") -> int:
+    if ctx.unknowns.bloon_adjustment_seed != "current":
+        ctx.report_unknown("bloon_adjustment_seed", ctx.unknowns.bloon_adjustment_seed)
+    return int(ctx.ms.round.round_seed)
+
+
+def apply_bloon_adjustments(counter: int, count: int, seed: int, bloon: str, camo: bool,
+                            regrow: bool) -> tuple[str, bool, bool]:
+    """[WS9] ``CBloonManager::ApplyBloonAdjustments`` @0x10010d2ea (CONFIRMED, ES §6.1d): ``m = counter % 5``; for
+    each ``k < count`` with ``m == ((5 - k) mod 2^32) % 5``: MINSTD seeded with ``(counter + seed) mod 2^32`` (0 ->
+    1), then ``k // 5 + 1`` draws; ``state % 3`` picks camo / (Red ? rank-up : regen) / rank-up (table
+    @0x100b12210)."""
+    from bloonsim.rng import MinStdRand, minstd_next
+
+    m = counter % 5
+    for k in range(count):
+        if m != ((5 - k) & 0xFFFFFFFF) % 5:
+            continue
+        s = MinStdRand.seeded((counter + seed) & 0xFFFFFFFF).state
+        for _ in range(k // 5 + 1):
+            s = minstd_next(s)
+            pick = s % 3
+            if pick == 0:
+                camo = True
+            elif pick == 1 and bloon != "Red":
+                regrow = True
+            else:
+                bloon = RANK_UP.get(bloon, bloon)
+    return bloon, camo, regrow
 
 
 def fast_forward_natural_waves(side: "SideState", gd: "GameData", ctx: "StepContext", seconds: float) -> int:
