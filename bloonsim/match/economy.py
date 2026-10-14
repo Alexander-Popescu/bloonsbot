@@ -115,6 +115,32 @@ def lose_lives(ms: "MatchState", ctx: "StepContext", player: int, amount: int) -
     network.post(ms, ctx, player, "lives", {"lives": p.lives})
 
 
+def give_lives(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, amount: int, limit: bool) -> int:
+    """[WS9] ``CGame::HandleEvent(CGiveLivesEvent*)`` @0x100217dd0 (CONFIRMED). Nothing once the game is over
+    (+0xe16) or on a mirror (+0xe10 != 0). With the event's limit flag (Collectable ``LimitHealth``) and
+    ``lives + n > HealthLimit`` (unsigned compare, 0x100217e3f) ``n = HealthLimit - lives``: may be negative when the
+    player is already above the limit. ``CGameProfile::AddHealth`` @0x100247fa4 turns ``n >= 1001`` into -2
+    (anti-cheat). Then network event 9 with the new total. Returns the lives added."""
+    from bloonsim.match.events import Event, EventKind
+    from bloonsim.match import network
+
+    p = ms.players[player]
+    if p.game_over:
+        return 0
+    n = int(amount)
+    if limit:
+        cap = int(gd.rules.health_limit) & 0xFFFFFFFF
+        if ((int(p.lives) + n) & 0xFFFFFFFF) > cap:
+            n = cap - int(p.lives)
+    if n >= 0x3E9:
+        n = -2
+    p.lives += n
+    ctx.emit(Event(kind=EventKind.LIVES_GAINED, tick=ctx.tick, player=player, side=player,
+                   data={"amount": n, "lives": p.lives}))
+    network.post(ms, ctx, player, "lives", {"lives": p.lives})
+    return n
+
+
 def process_income(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
     """Phase INCOME for player ``ctx.slot`` (also posts the 2.0 s ``net_tick``)."""
     from bloonsim.match import network

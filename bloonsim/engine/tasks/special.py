@@ -19,6 +19,7 @@ from bloonsim.engine.tasks import TaskContext, register, register_live
 
 if TYPE_CHECKING:
     from bloonsim.data.towers import TaskSpec
+    from bloonsim.engine.towers import TowerState, WeaponState
 
 
 @register("TowerModifier")
@@ -92,24 +93,119 @@ def bloon_spawned_event(task: "TaskSpec", tctx: TaskContext) -> None:
     tctx.ctx.report_unimplemented("BloonSpawnedEvent")
 
 
-@register("RestoreAmmo", "EnableWeaponSlot", "ChangeSubtaskEnabled")
-def weapon_control(task: "TaskSpec", tctx: TaskContext) -> None:
-    """``EnableWeaponSlot SlotIndex`` turns a slot on; ``RestoreAmmo SlotIndex Amount`` refills ammo
-    (research/towers/_schema_group_b.md §3-4; INFERRED: adds ``Amount`` to the slot's ammo, Rocket Storm 6).
-    ``ChangeSubtaskEnabled`` and the RoundRobin/Proxied RestoreAmmo of Glaive Lord are not documented."""
+@register("EnableWeaponSlot")
+def enable_weapon_slot(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CEnableWeaponSlotTask::FireAt`` @0x1003c71da (CONFIRMED, ES §6.1a): with a weapon whose user tower
+    exists, ``slots[SlotIndex]+0x10 = Enable`` when SlotIndex < the slot count (ReadTask 0x1000b4789: SlotIndex
+    +0x1dc required; Enable +0x1d8, ctor default true @0x1003c7100), then Terminate. The slot flag is what
+    ``CModifierStack::CalculateWeaponSlotEnabled`` turns into the weapon's per-tick enabled flag (+0x48,
+    CBaseTower::Process 0x1002b27bf-0x1002b27c7): ``WeaponState.enabled`` here."""
     tower = tctx.tower
+    if tower is None:
+        return
+    slot = int(task.params.get("SlotIndex", 0)) & 0xFFFFFFFF
+    if slot < len(tower.weapons) and tower.weapons[slot] is not None:
+        tower.weapons[slot].enabled = bool(task.params.get("Enable", True))
+
+
+def _ammo_cap(tctx: TaskContext, tower: "TowerState", slot: int) -> int:
+    """``CWeapon+0xfc`` TotalAmmo of a slot's weapon (ctor default -1 @0x10036c67e = unlimited)."""
+    from bloonsim.engine.towers import ctx_policy, spec as tower_spec
+
+    ws_specs = tower_spec(tctx.gd, tower, ctx_policy(tctx.ctx)).weapons
+    w = ws_specs[slot] if slot < len(ws_specs) else None
+    total = None if w is None else w.params.get("TotalAmmo")
+    return -1 if total is None else int(total)
+
+
+def _restock(tctx: TaskContext, tower: "TowerState", ws: "WeaponState", amount: int) -> None:
+    """``ammo(+0x10c) += amount`` on a weapon; an unlimited weapon (``ammo is None``, TotalAmmo -1) keeps None."""
+    if ws.ammo is not None:
+        ws.ammo = int(ws.ammo) + int(amount)
+
+
+@register("RestoreAmmo")
+def restore_ammo(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CRestoreAmmoTask::FireAt`` @0x100483ac4 + ``RestockWeapons`` @0x100483b5c (CONFIRMED, ES §6.1a).
+
+    Keys (ReadTask 0x1000b28eb-0x1000b29d6): Proxied +0x1d8, Amount +0x1dc (int), RoundRobin +0x1e0, SlotIndex
+    +0x1e4 (has-SlotIndex +0x1e1). FireAt: no user tower or Amount == 0 -> nothing; Proxied and the user tower an
+    aircraft -> restock its parent tower (+0x428). RestockWeapons(tower), on the slots' weapons (ammo +0x10c, max
+    TotalAmmo +0xfc):
+
+    * SlotIndex: if SlotIndex < slots and ammo < max: ``ammo += Amount`` (no cap) (0x100483b7c-0x100483bd5);
+    * else start = the first slot whose weapon is enabled this tick (+0x48), 0 if none (0x100483bda-0x100483c33);
+      RoundRobin: while Amount > 0 and some slot is not full: ammo < max -> ammo += 1, Amount -= 1, else mark the
+      slot full; next slot (mod n) (0x100483c65-0x100483d45); otherwise ``slots[start].ammo += Amount`` uncapped
+      (0x100483d47-0x100483d60)."""
     p = task.params
-    if task.type == "ChangeSubtaskEnabled" or tower is None or "SlotIndex" not in p or p.get("RoundRobin"):
-        tctx.ctx.report_unimplemented(task.type)
+    tower = tctx.tower
+    amount = int(p.get("Amount", 0))
+    if tower is None or amount == 0:
         return
-    slot = int(p["SlotIndex"])
-    ws = tower.weapons[slot] if 0 <= slot < len(tower.weapons) else None
-    if ws is None:
+    if p.get("Proxied") and tower.kind == "aircraft" and tower.parent_id is not None:
+        parent = tctx.side.towers.get(tower.parent_id)
+        if parent is not None:
+            tower = parent
+    weps = tower.weapons
+    n = len(weps)
+    if "SlotIndex" in p:
+        slot = int(p["SlotIndex"]) & 0xFFFFFFFF
+        if slot < n and weps[slot] is not None:
+            ws = weps[slot]
+            cap = _ammo_cap(tctx, tower, slot)
+            if int(ws.ammo or 0) < cap:
+                _restock(tctx, tower, ws, amount)
         return
-    if task.type == "EnableWeaponSlot":
-        ws.enabled = True
-    else:
-        ws.ammo = int(ws.ammo or 0) + int(p.get("Amount", 0))
+    start = 0
+    for i, ws in enumerate(weps):
+        if ws is not None and ws.enabled:
+            start = i
+            break
+    if not p.get("RoundRobin"):
+        if start < n and weps[start] is not None:
+            _restock(tctx, tower, weps[start], amount)
+        return
+    if n == 0:
+        return
+    full = [False] * n
+    i = start
+    while amount > 0:
+        ws = weps[i]
+        if ws is not None and int(ws.ammo or 0) < _ammo_cap(tctx, tower, i):
+            _restock(tctx, tower, ws, 1)
+            amount -= 1
+        else:
+            full[i] = True
+        i = (i + 1) % n
+        if all(full):
+            break
+
+
+@register("ChangeSubtaskEnabled")
+def change_subtask_enabled(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CChangeSubtaskEnabledTask::FireAt`` @0x1003b1440 (CONFIRMED, ES §6.1a): for each index in ToEnable
+    (+0x1d8) ``CWeapon::EnableTaskAtIndex`` @0x10036da0e, then for each in ToDisable (+0x1f0)
+    ``DisableTaskAtIndex`` @0x10036da4a, on the firing weapon (+0xd8): they remove / add the term ``1 << i`` of the
+    weapon's ``CEnabledSubtaskFilter`` (+0x90), i.e. which of its root tasks fire (the weapon's own
+    ``DisabledTasks`` seeds it). Kept as ``WeaponState.private["disabled_tasks"]`` (read by ``weapons.fire``)."""
+    tower = tctx.tower
+    slot = tctx.weapon_slot
+    if tower is None or slot is None or not (0 <= slot < len(tower.weapons)) or tower.weapons[slot] is None:
+        return
+    from bloonsim.engine.towers import ctx_policy, spec as tower_spec
+    from bloonsim.engine.weapons import disabled_root_tasks
+
+    ws = tower.weapons[slot]
+    specs = tower_spec(tctx.gd, tower, ctx_policy(tctx.ctx)).weapons
+    if slot >= len(specs) or specs[slot] is None:
+        return
+    cur = set(disabled_root_tasks(ws, specs[slot]))
+    for i in task.params.get("ToEnable") or ():
+        cur.discard(int(i))
+    for i in task.params.get("ToDisable") or ():
+        cur.add(int(i))
+    ws.private["disabled_tasks"] = sorted(cur)
 
 
 @register("RBEProjectile", "TrapBloon")

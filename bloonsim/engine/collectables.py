@@ -66,6 +66,16 @@ class CollectableState:
     speed_decay: float = 1.0  # [WS4] Movement.SpeedDecay, applied once per tick
     keep_on_screen: bool = False  # [WS4] Movement.KeepOnScreen: reflect off the side rect
     gives_cash_when_expired: bool = False  # [WS4] GivesCashWhenExpired (default false)
+    # ---- [WS9] CCollectableTask fields (ReadTask 0x1000b6d7d-0x1000b70e1, ctor 0x1003b576c) ----
+    lives: int = 0  # +0x238: trunc(lerp(LivesRange, u2)) at FireAt
+    lives_multiplier: float = 1.0  # +0x260 LivesMultiplier (ctor 1.0)
+    limit_health: bool = False  # +0x271 LimitHealth
+    bonus_manual: float = 0.0  # +0x278 BonusMultiplierForManualCollection
+    click_only: bool = False  # +0x27d ClickOnly (only read by collection UI paths)
+    ref: tuple[Any, ...] = ()  # task-tree reference of this Collectable task (CreateSubTasks)
+    path: tuple[int, ...] = ()
+    weapon_slot: int | None = None
+    children: tuple[Any, ...] = ()  # only when there is no ref (tower-less fire)
 
 
 @dataclass(slots=True)
@@ -81,10 +91,13 @@ class BankState:
 # ------------------------------------------------------------------------------------------------------------------
 
 def draw_unit(tower: "TowerState", ctx: "StepContext") -> float:
-    """Advance the tower's MINSTD state one step (ES §7.1) and return ``u`` in [0, 1) as float32."""
+    """Advance the tower's MINSTD state one step (ES §7.1) and return ``u`` in [0, 1) as float32.
+
+    [WS9] CONFIRMED "x_over_2_31": ``cvtsi2ss(state) * 4.656612873077393e-10f`` (CCollectableTask::FireAt
+    0x1003b6331-0x1003b6335, CIncomeChangeTask::FireAt 0x10062e3a3-0x10062e3a7; constant @0x100b15710)."""
     tower.rng_state = minstd_next(tower.rng_state)
     if ctx.unknowns.tower_rng_unit == "x_over_2_31":
-        return f32(tower.rng_state * LEHMER_TO_UNIT)
+        return f32(f32(float(tower.rng_state)) * f32(LEHMER_TO_UNIT))
     return f32(tower.rng_state / MINSTD_MODULUS)
 
 
@@ -104,19 +117,42 @@ def spread_cooldown(window: float, max_shots: int) -> float:
 # Spawning (from the Collectable task handler in engine.tasks.special)
 # ------------------------------------------------------------------------------------------------------------------
 
-def _value_at_fire(task: "TaskSpec", tctx: "TaskContext") -> float:
-    """``CCollectableTask::FireAt``: ``trunc(lerp(MoneyRange, u) * CollectableIncomeMul)``, ``u`` from the tower RNG."""
+def _values_at_fire(task: "TaskSpec", tctx: "TaskContext") -> tuple[float, int]:
+    """[WS9] ``CCollectableTask::FireAt`` @0x1003b6218 (CONFIRMED). Two tower-RNG draws, always both:
+
+    * money (+0x1e8) = ``trunc(f32(lerp(lo, hi, u1) * CollectableIncomeMul))`` with ``lo/hi = MoneyRange +
+      round * MoneyRangeIncreasePerRound`` (0x1003b6283-0x1003b62e7; round = profile+0x148, the CRoundManager+0x28
+      value copied at each CRoundStartedEvent, CGame::HandleEvent @0x1002178db);
+    * lives (+0x238) = ``trunc(lerp(LivesRange, u2))`` (0x1003b63c5-0x1003b641f).
+
+    An RBE projectile's terminate sets MoneyRange to ``[cur, cur]`` before FireAt (``tctx.extra["rbe_money"]``)."""
     p = task.params
     rng = p.get("MoneyRange", [0, 0])
+    if "rbe_money" in tctx.extra:
+        m = float(tctx.extra["rbe_money"])
+        rng = [m, m]
+    lo, hi = f32(float(rng[0])), f32(float(rng[1]))
+    inc = p.get("MoneyRangeIncreasePerRound")
+    if inc is not None:
+        r = f32(float(int(tctx.side.round.round)))
+        lo = f32(f32(r * f32(float(inc[0]))) + lo)
+        hi = f32(f32(r * f32(float(inc[1]))) + hi)
     if tctx.tower is not None:
-        u = draw_unit(tctx.tower, tctx.ctx)
+        u1 = draw_unit(tctx.tower, tctx.ctx)
+        u2 = draw_unit(tctx.tower, tctx.ctx)
     else:
         tctx.ctx.report_unimplemented("Collectable without tower")
-        u = 0.0
-    if p.get("MoneyRangeIncreasePerRound") is not None:
-        tctx.ctx.report_unimplemented("Collectable.MoneyRangeIncreasePerRound")
-    mul = float(getattr(tctx.gd.rules, "collectable_income_mul", 1.0))
-    return float(math.trunc(f32(lerp_range(rng, u) * mul)))
+        u1 = u2 = 0.0
+    mul = f32(float(getattr(tctx.gd.rules, "collectable_income_mul", 1.0)))
+    money = float(math.trunc(f32(lerp_range((lo, hi), u1) * mul)))
+    lr = p.get("LivesRange") or (0, 0)
+    lives = int(math.trunc(lerp_range((f32(float(lr[0])), f32(float(lr[1]))), u2)))
+    return money, max(lives, 0)
+
+
+def _value_at_fire(task: "TaskSpec", tctx: "TaskContext") -> float:
+    """Money part of :func:`_values_at_fire` (kept for callers/tests)."""
+    return _values_at_fire(task, tctx)[0]
 
 
 def _collect_amount(tower: "TowerState | None", value: float, money_multiplier: float) -> float:
@@ -135,18 +171,15 @@ def fire_collectable(task: "TaskSpec", tctx: "TaskContext") -> CollectableState 
     p = task.params
     ctx = tctx.ctx
     side = tctx.side
-    if p.get("LivesRange") is not None:
-        ctx.report_unimplemented("Collectable.LivesRange")
-    if p.get("BonusMultiplierForManualCollection") is not None:
-        ctx.report_unimplemented("Collectable.BonusMultiplierForManualCollection")
-    value = _value_at_fire(task, tctx)
+    value, lives = _values_at_fire(task, tctx)
     mm = float(p.get("MoneyMultiplier", 1.0))
     tower = tctx.tower
     if p.get("Bank"):
+        # [WS9] FireAt 0x1003b644c-0x1003b6497: AddFunds(Mod.CollectableMoney(money)) (no MoneyMultiplier), Terminate.
         if tower is None:
             ctx.report_unimplemented("Collectable.Bank without tower")
             return None
-        deposit_to_bank(side, tctx.gd, ctx, tower, _collect_amount(tower, value, mm), weapon_slot=tctx.weapon_slot)
+        deposit_to_bank(side, tctx.gd, ctx, tower, _collect_amount(tower, value, 1.0), weapon_slot=tctx.weapon_slot)
         return None
     x, y = tctx.target_point if tctx.target_point is not None else tctx.origin
     mv = p.get("Movement") or {}
@@ -158,16 +191,27 @@ def fire_collectable(task: "TaskSpec", tctx: "TaskContext") -> CollectableState 
     c = CollectableState(
         id=ctx.new_id(), owner_tower=tower.id if tower is not None else 0, owner_player=tctx.owner_player,
         x=f32(x), y=f32(y), value=value, money_multiplier=mm,
-        duration=f32(float(p.get("Duration", 15.0))), collection_radius=f32(float(p.get("CollectionRadius", 50.0))),
+        # [WS9] ctor defaults: Duration -1 (never expires), CollectionRadius 0 (0x1003b5851-0x1003b5869)
+        duration=f32(float(p.get("Duration", -1.0))), collection_radius=f32(float(p.get("CollectionRadius", 0.0))),
         speed=f32(float(mv.get("Speed", 0.0))) if mv.get("Type", "Forward") == "Forward" else 0.0,
         heading=heading, speed_decay=f32(float(mv.get("SpeedDecay", 1.0))),
         keep_on_screen=bool(mv.get("KeepOnScreen", False)),
         gives_cash_when_expired=bool(p.get("GivesCashWhenExpired", False)),
         params={k: v for k, v in p.items() if k not in ("Tasks", "Movement")},
+        lives=lives, lives_multiplier=f32(float(p.get("LivesMultiplier", 1.0))),
+        limit_health=bool(p.get("LimitHealth", False)),
+        bonus_manual=f32(float(p.get("BonusMultiplierForManualCollection", 0.0))),
+        click_only=bool(p.get("ClickOnly", False)),
+        ref=tuple(tctx.ref), path=tuple(tctx.path), weapon_slot=tctx.weapon_slot,
+        children=() if tctx.ref else tuple(task.children),
     )
     add_live_task(side, ctx, c)
     ctx.emit(Event(kind=EventKind.COLLECTABLE_SPAWNED, tick=ctx.tick, player=c.owner_player, side=side.index,
-                   data={"id": c.id, "value": value, "x": c.x, "y": c.y, "tower": c.owner_tower}))
+                   data={"id": c.id, "value": value, "lives": lives, "x": c.x, "y": c.y, "tower": c.owner_tower}))
+    if p.get("AutoCollect"):
+        # [WS9] FireAt 0x1003b65d6-0x1003b6605: AutoCollect (+0x272) -> Collect() at once (the not-collected flag
+        # +0x274 is still set). Without it, RemovePendingCollectable only matters for network-collected mirrors.
+        _collect(ctx.ms, tctx.gd, ctx, side, c)
     return c
 
 
@@ -185,12 +229,27 @@ def _reflect(v: float, d: float, hi: float) -> tuple[float, float]:
 
 @register_live("collectable")
 def process_collectable(side, gd, ctx, c) -> None:  # noqa: ANN001 - LiveProcessor signature
-    """Move, decay speed, expire."""
+    """[WS9] ``CCollectableTask::Process`` @0x1003b67f8: with Duration > 0, ``elapsed += dt`` and at ``elapsed >=
+    Duration`` Collect() (GivesCashWhenExpired, +0x275) or Terminate, without moving; otherwise the movement runs
+    (move, decay speed)."""
     if not c.alive:
         return
     if ctx.unknowns.assist_auto_collect:
         _collect(ctx.ms, gd, ctx, side, c)
         return
+    if c.duration > 0.0:
+        c.elapsed = f32(c.elapsed + ctx.dt)
+        over = c.elapsed > c.duration if ctx.unknowns.collectable_expiry_compare == ">" else c.elapsed >= c.duration
+        if over:
+            from bloonsim.match.events import Event, EventKind
+
+            if c.gives_cash_when_expired:
+                _collect(ctx.ms, gd, ctx, side, c)
+            else:
+                c.alive = False
+            ctx.emit(Event(kind=EventKind.COLLECTABLE_EXPIRED, tick=ctx.tick, player=c.owner_player,
+                           side=side.index, data={"id": c.id, "value": c.value}))
+            return
     if c.speed != 0.0:
         dx = f32(math.cos(c.heading))
         dy = f32(math.sin(c.heading))
@@ -202,16 +261,6 @@ def process_collectable(side, gd, ctx, c) -> None:  # noqa: ANN001 - LiveProcess
             if dx2 != dx or dy2 != dy:
                 c.heading = f32(math.atan2(dy2, dx2))
         c.speed = f32(c.speed * c.speed_decay)
-    c.elapsed = f32(c.elapsed + ctx.dt)
-    over = c.elapsed > c.duration if ctx.unknowns.collectable_expiry_compare == ">" else c.elapsed >= c.duration
-    if over:
-        c.alive = False
-        from bloonsim.match.events import Event, EventKind
-
-        if c.gives_cash_when_expired:
-            _pay(ctx.ms, ctx, side, c)
-        ctx.emit(Event(kind=EventKind.COLLECTABLE_EXPIRED, tick=ctx.tick, player=c.owner_player, side=side.index,
-                       data={"id": c.id, "value": c.value}))
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -228,13 +277,55 @@ def _pay(ms: "MatchState", ctx: "StepContext", side: "SideState", c: Collectable
     return amount
 
 
+def collected_lives(gd: "GameData", c: CollectableState) -> int:
+    """``GetLives`` as Collect() sends it (0x1003b675c-0x1003b6799): ``trunc(f32(f32(LivesMultiplier * lives) *
+    health_gain))``; health gain = profile+0xcc ("GP_HG", 1.0; 0 under UseSingleLife, CGame::LoadGameProfile
+    0x100215f0c; CGame::DisableHealthGain from ProcessSuddenDeath is not modelled, CONFORMANCE G7)."""
+    gain = f32(0.0) if getattr(gd.rules, "use_single_life", False) else f32(1.0)
+    return int(math.trunc(f32(f32(c.lives_multiplier * f32(float(c.lives))) * gain)))
+
+
+def _run_subtasks(gd: "GameData", ctx: "StepContext", side: "SideState", c: CollectableState) -> None:
+    """``CCollectableTask::CreateSubTasks`` @0x1003b6a08: every child (no subtask filter: ConstructSubTasks(.., null)),
+    each fired with ``FireAt(nullptr, position, direction)`` in list order (TextEffect text is visual only)."""
+    from bloonsim.engine.tasks import TaskContext, lookup_task, run_tasks
+
+    children: tuple[Any, ...] = c.children
+    if c.ref:
+        try:
+            from bloonsim.engine.towers import ctx_policy
+
+            children = tuple(lookup_task(gd, c.ref, c.path, ctx_policy(ctx)).children)
+        except (KeyError, IndexError):
+            return
+    if not children:
+        return
+    tower = side.towers.get(c.owner_tower)
+    tctx = TaskContext(side=side, gd=gd, ctx=ctx, owner_player=c.owner_player, tower=tower,
+                       weapon_slot=c.weapon_slot, origin=(c.x, c.y), target_point=(c.x, c.y),
+                       path=c.path, ref=c.ref)
+    run_tasks(children, tctx)
+
+
 def _collect(ms: "MatchState", gd: "GameData", ctx: "StepContext", side: "SideState", c: CollectableState) -> float:
+    """[WS9] ``CCollectableTask::Collect`` @0x1003b6650 (CONFIRMED): BonusMultiplierForManualCollection (+0x278) > 0
+    and not ``Duration < elapsed`` -> MoneyMultiplier += bonus (0x1003b6676-0x1003b66a5); money event
+    (``trunc(Mod.CollectableMoney(money) * MoneyMultiplier)``); lives event if lives != 0 (``CGiveLivesEvent`` with
+    LimitHealth, :func:`match.economy.give_lives`); CreateSubTasks; Terminate."""
+    from bloonsim.match.economy import give_lives
     from bloonsim.match.events import Event, EventKind
 
+    if not c.alive:
+        return 0.0
     c.alive = False
+    if c.bonus_manual > 0.0 and not (c.duration < c.elapsed):
+        c.money_multiplier = f32(f32(c.money_multiplier) + c.bonus_manual)
     amount = _pay(ms, ctx, side, c)
+    if c.lives != 0:
+        give_lives(ms, gd, ctx, c.owner_player, collected_lives(gd, c), c.limit_health)
     ctx.emit(Event(kind=EventKind.COLLECTED, tick=ctx.tick, player=c.owner_player, side=side.index,
                    data={"id": c.id, "amount": amount, "x": c.x, "y": c.y}))
+    _run_subtasks(gd, ctx, side, c)
     return amount
 
 

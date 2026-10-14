@@ -961,6 +961,31 @@ state 2 (idle):     if !ManuallyFired and the slot is enabled and the mode is no
 - A stunned or disabled tower (`CalculateIsEnabled` false) does not process at all, so its timers freeze (`CBaseTower::Process` @0x1002b2658).
 - **FiresWeaponsInSequence:** only the current slot of each sequence group runs, and only ManuallyFired slots outside the sequence run. Other non-sequenced slots **never fire**. This corrects `research/towers/_schema_group_a.md`.
 - **Upgrades** apply incrementally at purchase (`CTowerFactory::ApplyUpgrade` @0x1000a270a), not by rebuilding the tower. A swapped-in weapon is a new `CWeapon` (idle = ready), INFERRED; in-place edits keep the timer.
+- `CWeapon+0x194` is CooldownTime and `+0x190` is FireDelayTime (`CWeaponFactory::Create` 0x1000ad408 /
+  0x1000ad447; CONFIRMED, WS9). `docs/upgrade_diff_report.md` labels +0x190 as cooldown, which is wrong.
+
+### 6.1a Weapon-control tasks (CONFIRMED, WS9)
+
+- **EnableWeaponSlot** (`CEnableWeaponSlotTask::FireAt` @0x1003c71da; ReadTask 0x1000b4789: SlotIndex +0x1dc
+  required, Enable +0x1d8 with ctor default **true** @0x1003c7100). With a weapon whose user tower exists and
+  `SlotIndex < slot count`: `slots[SlotIndex]+0x10 = Enable`, then Terminate. The slot flag is what
+  `CModifierStack::CalculateWeaponSlotEnabled` turns into the weapon's per-tick enabled flag (+0x48,
+  `CBaseTower::Process` 0x1002b27bf–0x1002b27c7).
+- **RestoreAmmo** (`CRestoreAmmoTask::FireAt` @0x100483ac4, `RestockWeapons` @0x100483b5c; keys Proxied +0x1d8,
+  Amount +0x1dc, RoundRobin +0x1e0, SlotIndex +0x1e4 with has-SlotIndex +0x1e1, ReadTask 0x1000b28eb–0x1000b29d6).
+  No user tower or Amount 0: nothing. Proxied with an aircraft user tower: restock its parent (+0x428). Ammo is
+  +0x10c, max is TotalAmmo +0xfc (−1 = unlimited).
+  - SlotIndex: if `SlotIndex < slots` and `ammo < max`: `ammo += Amount`, **uncapped** (0x100483b7c–0x100483bd5).
+  - Else start = the first slot whose weapon is enabled this tick, 0 if none (0x100483bda–0x100483c33).
+    RoundRobin: while Amount > 0 and not every slot is full: `ammo < max` → +1 and Amount −1, else mark the slot
+    full; next slot mod n (0x100483c65–0x100483d45). Without RoundRobin: `slots[start].ammo += Amount`, uncapped.
+- **ChangeSubtaskEnabled** (`CChangeSubtaskEnabledTask::FireAt` @0x1003b1440): for each ToEnable (+0x1d8) index
+  `CWeapon::EnableTaskAtIndex` @0x10036da0e, then each ToDisable (+0x1f0) `DisableTaskAtIndex` @0x10036da4a, on the
+  firing weapon (+0xd8). They remove / add the term `1 << i` of the weapon's `CEnabledSubtaskFilter` (+0x90), i.e.
+  which root tasks fire; the weapon's own `DisabledTasks` seeds it. Reached from Collectable children (§6.4a).
+  `CModifierStack::CalculateSubtaskEnabled` @0x1002b7ffe also exists (modifiers can gate subtasks); no data uses it.
+
+Code: `engine/tasks/special.py`, `engine/weapons.disabled_root_tasks`. Tests: `tests/ws9/test_ws9_weapon_control.py`.
 
 ### 6.2 Buffs / modifier stack (CONFIRMED)
 
@@ -983,8 +1008,8 @@ state 2 (idle):     if !ManuallyFired and the slot is enabled and the mode is no
 2. The RoundPriceModifier term (rules +0x68). With `n = max(round, 1) − 1`:
    - compound flag (+0x88) set: `p += p·RPM`, n times;
    - otherwise: `p += n·(RPM·p)`.
-   This is 0 in Assault. The round argument (a crypt int at +0x148 of the game object) is not identified, so the
-   sim reports a non-zero RPM.
+   This is 0 in Assault. [WS9] The round argument (profile+0x148) is the `CRoundManager+0x28` round copied at each
+   round start (§6.4a); the sim implements the term with `SideState.round.round`.
 3. `p = tower+0x1c8 → CalculateCost(p)`. This is vtable +0x20, i.e. `CModifierStack::CalculateCost` @0x1002b70b0:
    for every modifier whose Cost flag (+0x30) is set, levels in order, `p = p·a + b`.
 4. Return `(int)(roundf(p/5)·5)` (5.0 @0x100b0e490, `MATHS::roundf` @0x1007daf3a: halves away from zero).
@@ -1031,6 +1056,67 @@ Tests: `tests/ws9/test_ws9_prices.py`.
 - **Expiry.** The collectable expires after 15 s of real time and is lost unless `GivesCashWhenExpired` is set (default false).
 - **Manual collection:** a touch within CollectionRadius 50 of the collectable's current position. The collectable moves Forward at 250 u/s with SpeedDecay 0.95 per tick and KeepOnScreen.
 - Collections are sent to the opponent in batches every 0.2 s (§1.3).
+
+### 6.4a CCollectableTask in full (CONFIRMED, WS9)
+
+**Keys** (`CWeaponFactory::ReadTask` 0x1000b6c80–0x1000b70e1) and ctor defaults (@0x1003b576c):
+
+| Key | Offset | Default |
+|---|---|---|
+| MoneyRange | +0x1f8 | (0, 0) |
+| MoneyRangeIncreasePerRound | +0x210 | (0, 0) |
+| LivesRange | +0x248 | (0, 0) |
+| MoneyMultiplier | +0x228 | 1.0 |
+| LivesMultiplier | +0x260 | 1.0 |
+| Duration | +0x264 | **−1 (never expires)** |
+| CollectionRadius | +0x26c | **0** |
+| Bank / LimitHealth / AutoCollect | +0x270 / +0x271 / +0x272 | false |
+| GivesCashWhenExpired | +0x275 | false |
+| BonusMultiplierForManualCollection | +0x278 | 0 |
+| LoopAnimation / ClickOnly | +0x27c / +0x27d | false |
+
+Runtime: +0x268 elapsed, +0x273 movement on (1), +0x274 not-yet-collected (1), +0x280 UID.
+
+**FireAt** @0x1003b6218:
+1. `lo/hi = MoneyRange + round · MoneyRangeIncreasePerRound` (float32). `round` is profile+0x148, which
+   `CGame::HandleEvent(CRoundStartedEvent)` @0x1002178db copies from `CRoundManager+0x28` at each round start
+   (`CGameProfile::StartGame` 0x10024e1b5 seeds it from the setup). This also identifies the round argument of §6.2a.
+2. **Two tower-RNG draws, always** (0x1003b6328, 0x1003b63fd). `u = cvtsi2ss(state) · 4.656612873077393e-10f`
+   (same scaling in `CIncomeChangeTask::FireAt` 0x10062e3a3; knob `tower_rng_unit` settled to "x_over_2_31").
+   - money (+0x1e8) = `trunc(lerp(lo, hi, u1) · CGameRules+0xdc)`;
+   - lives (+0x238) = `trunc(lerp(LivesRange, u2))`.
+3. Bank: `CWeapon::AddFunds(Mod.CollectableMoney(money))` then Terminate. **No MoneyMultiplier.** `AddFunds`
+   @0x10036e1d8 caps the balance at MaxMoney (knob `bank_deposits_capped` settled).
+4. The movement's OnWeaponFired gets the FireAt position and direction.
+5. AutoCollect (+0x272): `Collect()` at once (0x1003b65d6–0x1003b6605). Without it, `RemovePendingCollectable(uid)`
+   only collects a copy that the network already reported as collected.
+
+**Process** @0x1003b67f8: only when Duration > 0, `elapsed += dt`; at `elapsed ≥ Duration` it calls `Collect()` if
+GivesCashWhenExpired (and not yet collected), otherwise Terminate, **without moving that tick**. Otherwise the
+movement runs. Knob `collectable_expiry_compare` settled to ">=".
+
+**Collect** @0x1003b6650:
+1. Clear +0x274.
+2. If BonusMultiplierForManualCollection > 0 and **not** `Duration < elapsed`: `MoneyMultiplier += bonus`. A
+   collectable with Duration −1 never gets the bonus; one collected on its expiry tick gets it only when
+   `elapsed == Duration` exactly.
+3. If `Mod.CollectableMoney(money) != 0`: money event `trunc(float(Mod(money)) · MoneyMultiplier)` (`GetMoney`
+   @0x1003b6952). `CModifierStack::CalculateCollectableMoney` @0x1002b821e truncates after every `x·a + b`.
+4. If lives != 0: `CGiveLivesEvent(limit = LimitHealth, n = trunc(LivesMultiplier · lives · profile+0xcc))`.
+   profile+0xcc ("GP_HG") is 1.0, set to 0 by `UseSingleLife` (rules+0x3b4, `CGame::LoadGameProfile` 0x100215f0c)
+   and by `CGame::DisableHealthGain` from `ProcessSuddenDeath` (not modelled; CONFORMANCE G7).
+5. `CreateSubTasks` @0x1003b6a08: every child (`ConstructSubTasks(this, v, nullptr)`, no subtask filter), fired with
+   `FireAt(nullptr, position, direction)` in order. TextEffects only get their text. This is how Heli Vital Supplies
+   alternates its money and lives drops (ChangeSubtaskEnabled children).
+6. Terminate.
+
+**Lives** (`CGame::HandleEvent(CGiveLivesEvent*)` @0x100217dd0): ignored once the game is over (+0xe16) and on the
+mirror (+0xe10). With the limit flag and `lives + n > HealthLimit` (unsigned; rules+0x130 "GR_HLim" = `HealthLimit`,
+default 150 from `SGameRulesInfo` 0x10008a412) it sets `n = HealthLimit − lives`, which **lowers** lives that are
+already above the limit. `CGameProfile::AddHealth` @0x100247fa4 turns `n ≥ 1001` into −2 (anti-cheat), then
+network event 9 sends the new total.
+
+Code: `engine/collectables.py`, `match/economy.give_lives`. Tests: `tests/ws9/test_ws9_collectables.py`.
 
 ---
 

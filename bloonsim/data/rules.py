@@ -60,6 +60,12 @@ class RulesInfo:
     compound_round_price: bool = _k("Rules", "CompoundRoundPrice", False)
     compound_round_sell_price: bool = _k("Rules", "CompoundRoundSellPrice", False)
     opponent_initial_health: int = _k("Rules", "OpponentInitialHealth", 0)
+    #: [WS9] SGameRulesInfo+0x1e4 (CGameRuleFactory::Create 0x100088073), ctor default 150 (0x10008a412); CGameRules
+    #: +0x130 "GR_HLim": the cap of a LimitHealth lives gift (CGame::HandleEvent(CGiveLivesEvent) @0x100217dd0).
+    health_limit: int = _k("Rules", "HealthLimit", 150)
+    #: [WS9] SGameRulesInfo+0x218 (0x1000880b1), default false; CGameRules+0x3b4: true sets the profile's health gain
+    #: (+0xcc "GP_HG", default 1.0) to 0 (CGame::LoadGameProfile 0x100215ee3-0x100215f16).
+    use_single_life: bool = _k("Rules", "UseSingleLife", False)
 
     # ---- Rules: rounds / bloons ----
     initial_round_delay: float = _k("Rules", "InitialRoundDelay", 0.0)

@@ -462,8 +462,8 @@ def tower_price(ms: "MatchState", gd: "GameData", player: int, base: float, x: f
     ``CTowerManager::UpgradeTower`` @0x10016e82e and the upgrade buttons) compute it (float32):
 
     1. ``p = base * PriceModifier`` (rules +0x48); the upgrade price is ``roundf``-ed here, the buy price is not;
-    2. the RoundPriceModifier term (rules +0x68, compound flag +0x88): 0 in Assault, reported when non-zero (the
-       round argument, a counter at +0x148, is not identified);
+    2. the RoundPriceModifier term (rules +0x68, compound flag +0x88; 0 in Assault). [WS9] The round argument
+       (profile+0x148) is the round at the last round start, i.e. ``SideState.round.round``;
     3. ``p = tower.modifierStack.CalculateCost(p)`` (vtable +0x20 on CBaseTower+0x1c8 = ``CModifierStack::
        CalculateCost`` @0x1002b70b0): ``p = p*a + b`` for every modifier with a Cost pair, levels in order;
     4. ``int(roundf(p / 5) * 5)``: prices are multiples of 5.
@@ -480,6 +480,17 @@ def tower_price(ms: "MatchState", gd: "GameData", player: int, base: float, x: f
     tower = side.towers.get(tower_id) if tower_id is not None else None
     if tower is not None:
         p = f32(_roundf(p))
+    rpm = f32(float(gd.rules.round_price_modifier))
+    if rpm:
+        # [WS9] round = profile+0x148, the CRoundManager+0x28 value copied at each round start
+        # (CGame::HandleEvent(CRoundStartedEvent) @0x1002178db); n = max(round, 1) - 1.
+        n = max(int(side.round.round), 1) - 1
+        if gd.rules.compound_round_price:
+            for _ in range(n):
+                p = f32(p + f32(p * rpm))
+        else:
+            p = f32(p + f32(f32(float(n)) * f32(rpm * p)))
+    if tower is not None:
         pairs = [m.values.get("Cost") for m in tower.modifiers]
     else:
         ctx = _PriceCtx(ms.config.unknowns)
@@ -549,8 +560,6 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     p = sa.player
     if a.tower not in ms.config.loadouts[p].towers or a.tower not in gd.towers:
         return reject(RejectReason.NOT_IN_LOADOUT)
-    if gd.rules.round_price_modifier:
-        ctx.report_unimplemented("RoundPriceModifier")
     x, y = f32(a.x), f32(a.y)
     price = tower_price(ms, gd, p, gd.towers[a.tower].base_cost, x, y, type_name=a.tower)
     if not price <= ms.players[p].cash:  # cost is checked before the mask (tower_placement::can_place)
@@ -595,8 +604,6 @@ def _do_upgrade(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     tiers[a.path] = tier
     if (tiers[0], tiers[1]) not in tdef.legal_combos:
         return reject(RejectReason.ILLEGAL_CROSSPATH)
-    if r.round_price_modifier:
-        ctx.report_unimplemented("RoundPriceModifier")
     price = tower_price(ms, gd, p, tdef.upgrade_prices[a.path][tier - 1], t.x, t.y, tower_id=t.id)
     if not price <= ms.players[p].cash:
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)

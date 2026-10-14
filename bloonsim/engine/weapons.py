@@ -367,7 +367,7 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
                        ref=weapon_ref(tower, ws.slot), heading=ws.aim_angle,
                        can_hit_camo=weapon_camo(gd, tower, spec))
     tctx.extra["underground_ok"] = _underground_ok(ctx, spec)
-    disabled = set(spec.params.get("DisabledTasks") or ())
+    disabled = set(disabled_root_tasks(ws, spec))
     for i, task in enumerate(spec.tasks):
         if i in disabled:
             continue
@@ -383,6 +383,15 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
     from bloonsim.engine.towers import advance_sequence
 
     advance_sequence(tower, ws.slot)
+
+
+def disabled_root_tasks(ws: "WeaponState", spec: "WeaponSpec") -> tuple[int, ...]:
+    """[WS9] The weapon's ``CEnabledSubtaskFilter`` (+0x90): its ``DisabledTasks`` root-task indices, changed at run
+    time by ChangeSubtaskEnabled (``WeaponState.private["disabled_tasks"]``, ES §6.1a)."""
+    d = ws.private.get("disabled_tasks")
+    if d is not None:
+        return tuple(int(i) for i in d)
+    return tuple(int(i) for i in (spec.params.get("DisabledTasks") or ()))
 
 
 def trigger(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState", ws: "WeaponState",

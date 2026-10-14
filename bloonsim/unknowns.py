@@ -173,14 +173,19 @@ class UnknownsConfig:
     #: How a tower-RNG draw becomes the ``u`` of ``lerp(MoneyRange, u)`` (banana value, IncomeChange). ES §6.4 says
     #: ``u`` comes from the tower RNG; the scaling is not traced. "x_over_m" = state / (2^31 - 1); "x_over_2_31" =
     #: state * 4.656613e-10. Every 6.24 MoneyRange has min == max, so only the RNG step matters today.  [WS4]
-    tower_rng_unit: str = "x_over_m"
+    #: [WS9] SETTLED "x_over_2_31": cvtsi2ss(state) * 4.656612873077393e-10f at every tower-RNG use
+    #: (CCollectableTask::FireAt 0x1003b6331, CIncomeChangeTask::FireAt 0x10062e3a3, CLaunchAircraftTask 0x1003e5130).
+    tower_rng_unit: str = "x_over_2_31"
     #: Initial heading of a collectable's Forward movement (ES §6.4 gives speed 250, decay 0.95, KeepOnScreen, but
     #: not the direction). "from_tower" = away from the owner tower (research: "drifts outward"); "none" = 0 rad.  [WS4]
     collectable_heading: str = "from_tower"
     #: Collectable expiry test after ``elapsed += dt`` (ES §6.4: "expires after 15 s"; comparator not traced).  [WS4]
+    #: [WS9] SETTLED ">=": CCollectableTask::Process 0x1003b6823-0x1003b683b (``elapsed += dt; elapsed >= Duration``,
+    #: only when Duration > 0; ctor default Duration -1 = never, 0x1003b5859).
     collectable_expiry_compare: str = ">="
     #: Bank deposits stop at MaxMoney (research/towers/banana_farm.md: the wiki says it "stops producing at the
     #: cap"); False = deposits beyond the cap are kept until the interest step.  [WS4]
+    #: [WS9] SETTLED True: CWeapon::AddFunds @0x10036e1d8 (balance +0x174 += n; > MaxMoney +0x16c -> MaxMoney).
     bank_deposits_capped: bool = True
     #: Rounding of the bank balance after interest: "none" (float64) | "trunc" (whole dollars). Not in ES.  [WS4]
     bank_interest_rounding: str = "none"
