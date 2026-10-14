@@ -364,15 +364,17 @@ def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerS
 def sell_value(tower: TowerState, gd: "GameData", round_index: int, *, unknowns: Any = None) -> int:
     """``trunc(value * SellPriceModifier)`` with the round term (``RoundSellPriceModifier`` = 0 here).
 
-    ``value`` = ``total_spent`` (``UnknownsConfig.sell_value_basis``; research: 0.8 x total spent). A non-zero
-    ``RoundSellPriceModifier`` (not used by Assault) is not modelled and raises."""
+    ``value`` = ``total_spent`` (``UnknownsConfig.sell_value_basis``). A non-zero ``RoundSellPriceModifier`` (not
+    used by Assault) is not modelled and raises.
+    [RE-UPG] CONFIRMED CGameRules::CalculateTowerSellPrice @0x10029d020: ``trunc(f32(f32(uint +0x1b4) x f32
+    SellPriceModifier))``; +0x1b4 = charged buy price + charged upgrade prices."""
     basis = getattr(unknowns, "sell_value_basis", "total_spent") if unknowns is not None else "total_spent"
     if basis != "total_spent":
         raise NotImplementedError(f"sell_value_basis={basis!r}")
     rules = gd.rules
     if float(getattr(rules, "round_sell_price_modifier", 0.0) or 0.0) != 0.0:
         raise NotImplementedError("RoundSellPriceModifier != 0 is not modelled")
-    return int(math.trunc(float(tower.total_spent) * float(rules.sell_price_modifier)))
+    return int(math.trunc(f32(f32(float(tower.total_spent)) * f32(float(rules.sell_price_modifier)))))
 
 
 def reseed_all_towers(ms: "MatchState") -> None:

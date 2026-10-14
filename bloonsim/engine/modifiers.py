@@ -427,6 +427,17 @@ def process_tower_modifier_task(side: "SideState", gd: "GameData", ctx: "StepCon
 # Village auras
 # ------------------------------------------------------------------------------------------------------------------
 
+def _changes_stat(stat: str, pair: tuple[Any, Any]) -> bool:
+    """[RE-UPG] CONFIRMED CTowerManager::CombineModifiers @0x10016d59c: a modifier "changes" a numeric stat when
+    ``|f(100) - 100| > 0.01``, f = its own calc (``x*a + b``; PoppingPower as an int)."""
+    a, b = pair
+    if stat in MODIFIER_INT_STATS:
+        v = float(int(math.trunc(f32(f32(100 * float(a)) + float(b)))))
+    else:
+        v = f32(f32(100.0 * float(a)) + float(b))
+    return abs(v - 100.0) > 0.01
+
+
 def combine_auras(side: "SideState", ctx: "StepContext | None", x: float, y: float, type_name: str | None,
                   exclude_source: int | None) -> dict[str, tuple[Any, Any]]:
     """``CTowerManager::CombineModifiers`` for a point: per carried stat, the first aura (task order) in range that
@@ -436,7 +447,7 @@ def combine_auras(side: "SideState", ctx: "StepContext | None", x: float, y: flo
     auras = live_auras(side)
     if not auras:
         return out
-    rule = ctx.unknowns.aura_changes_stat_rule if ctx is not None else "key_present"
+    rule = ctx.unknowns.aura_changes_stat_rule if ctx is not None else "non_identity"
     for a in auras:
         src = side.towers.get(a.source_tower) if a.source_tower is not None else None
         if src is None:
@@ -456,7 +467,7 @@ def combine_auras(side: "SideState", ctx: "StepContext | None", x: float, y: flo
             pair = a.values.get(stat)
             if pair is None:
                 continue
-            if rule == "non_identity" and not _is_flag_pair(pair) and float(pair[0]) == 1.0 and float(pair[1]) == 0.0:
+            if rule == "non_identity" and not _is_flag_pair(pair) and not _changes_stat(stat, pair):
                 continue
             out[stat] = pair
     return out

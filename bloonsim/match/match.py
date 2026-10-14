@@ -499,15 +499,21 @@ class _PriceCtx:
 
 
 def allowed_target_modes(ms: "MatchState", gd: "GameData", t: "TowerState") -> tuple[str, ...]:
-    """The tower's ``AvailableTargetModes`` after upgrades, else ``UnknownsConfig.default_target_modes``."""
+    """The tower's ``AvailableTargetModes`` added by upgrades (tower +0x248), else the base list (STowerInfo +0x1b0):
+    ``UnknownsConfig.default_target_modes`` when the base TargetingMode is First/Last/Close/Strong (or absent),
+    else only that mode ([RE-UPG] CONFIRMED CTowerFactory::Create 0x10009cfaf, ChangeTargetMode @0x1006cc2b2)."""
     modes: Any = None
     try:
         modes = gd.resolved(t.type_name, t.upgrade_seq).tower_fields.get("AvailableTargetModes")
     except NotImplementedError:
         modes = None
+    tdef = gd.towers.get(t.type_name)
     if not modes:
-        tdef = gd.towers.get(t.type_name)
         modes = getattr(tdef, "available_target_modes", None) or ()
+    if not modes:
+        base = (getattr(tdef, "raw", None) or {}).get("TargetingMode")
+        if base is not None and str(base) not in ("First", "Last", "Close", "Strong"):
+            modes = (str(base),)
     if not modes:
         modes = ms.config.unknowns.default_target_modes
     return tuple(modes)
