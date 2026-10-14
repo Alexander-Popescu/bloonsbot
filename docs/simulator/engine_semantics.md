@@ -21,17 +21,17 @@ Conventions:
 | Network | **No lockstep.** Each client runs its own field authoritatively and a mirror of the opponent's. Commands (builds, sends, powers…) are applied when they arrive, with no tick stamp. Cash, income and lives of the mirror are overwritten from network messages. | CONFIRMED |
 | Tick order per player | bloons (leak → move → pop) → projectiles/tasks → towers (target, then cooldown/fire) → round spawning → aircraft → clean-up → power timers → round-end check; then that player's income timer. Slot 0 runs fully before slot 1. | CONFIRMED |
 | Pops | Damage only marks a bloon popped. The pop (and its children) resolves at the start of the **next** tick, after the bloon moved once more. | CONFIRMED |
-| Children | `n` children spaced `s = min(half sprite width, 20)` along the path, centred on the parent: `d − floor(n/2)·s + i·s`. They inherit the parent's hit memory, so a pierce-once projectile never hits a descendant of a bloon it already hit. | CONFIRMED (spacing values per type UNKNOWN) |
-| Overkill | Discarded unless MultiLayerDamage (every child takes the full overflow) or RBEDamage (overflow pool spent across the children). | CONFIRMED |
+| Children | `n` children spaced `s = min(half sprite width, 20)` along the path, centred on the parent: `d − floor(n/2)·s + i·s`. Small bloons: `s = Scale²·15` (Red 9.6 … Pink/Rainbow/Ceramic 15); MOAB-class 20. They inherit the parent's hit memory, so a pierce-once projectile never hits a descendant of a bloon it already hit. | CONFIRMED ([RE-BLOONS] values) |
+| Overkill | Discarded unless MultiLayerDamage (every child takes the full overflow) or RBEDamage (pool = overflow; each child in order takes the pool, a popped child removes its TrueRBE from it). No children when the overflow reaches `TrueRBE − maxHealth` of the parent. Dead children pop in the same tick, breadth-first. | CONFIRMED |
 | Weapon timing | State machine: wind-up (FireDelay) → fire → cooldown (Cooldown) → retry. The timer resets to 0 on every transition, so overshoot is lost. Interval in ticks = `max(1,⌈CD'/dt⌉) + max(1,⌈FD'/dt⌉)`, from a float accumulator. No banked shot while idle. | CONFIRMED |
 | Targeting | Re-targets every tick. Range test `d² ≤ (range + HitAddon)²` against the bloon centre (HitAddon: MOAB 45, BFB/ZOMG 65, else 0). First = least remaining path distance (ties → higher RBE). Strong = highest **file** RBE (ties → closer to exit). | CONFIRMED |
 | Collision | Circle–circle `d² ≤ (rProj + rBloon)²`, else a swept segment (previous position → current) against the bloon circle. Collision is tested **before** the projectile moves each tick. Every hit costs 1 pierce, even if immune. | CONFIRMED |
 | Statuses | One per type per bloon, no stacking. Different types multiply speed. ZOMG never below 50 % speed. Freeze adds Piercing immunity. | CONFIRMED |
-| Regrow | +1 layer every 3.0 s (half rate when glued; paused while frozen), never above the spawned type, regrown bloon at full health. | CONFIRMED |
+| Regrow | Every 3.0 s (half rate when glued; paused while frozen) the bloon grows back one step of its **own type history** (the type it popped from), never above the spawned type; the timer also runs at the spawned type. Regrown bloon at full health, timer 0. | CONFIRMED |
 | Round flow | A round "completes" for a player when its natural waves finished spawning **and** every natural (non-child) bloon is gone (`PauseBetweenRounds` true). The host starts the next round at the earliest of: host-complete + 4.5 s, guest-complete + 4.0 s, both-complete + 2.0 s (when the host finishes last), or the fail-safe start + spawnWindow + 10 + roundIndex s. Round 1 starts `InitialRoundDelay` = 6 s after game start. | CONFIRMED (corrects `research/economy_and_rules.md` §6) |
 | Sends | FIFO, at most 5 queued; one wave at a time; bloon k spawns at (k+1)·Interval after the wave becomes head; no spawn-time multipliers. They reach the receiver's authoritative game one network latency after purchase. | CONFIRMED |
 | Powers (Boosts Only) | Cooldown = raw `MaxCooldown` (30 s); `PowerCooldownMultiplier` is never read. Boosts start half charged (usable at 15 s). No global cooldown, no energy cost, 3 uses each. Tower Boost: CD and FireDelay ×0.55556 for 12 s on towers that exist at cast, effective on running cooldowns at once. Bloon Boost: ×1.2 speed status on sent bloons that *spawn* in the 12 s window, lasting only the window time left. Red Hot Spikes: 20 Continual-collision pierce, never expire. | CONFIRMED |
-| RNG | Per-tower MINSTD (`x·48271 mod 2³¹−1`). Every tower is reseeded at every round start from a fixed sequence (Lehmer 16807 from 1, in tower-list order). New towers are seeded from `clock()` until then. Freeplay rounds use a host-sent seed shared by both players. | CONFIRMED |
+| RNG | Per-tower MINSTD (`x·48271 mod 2³¹−1`). Every tower is reseeded at every round start from a fixed sequence (Lehmer 16807 from 1, in tower-list order). New towers are seeded from `clock()` until then. Freeplay rounds use a host-sent seed shared by both players; it is the same value every round (`clock()` at app start). | CONFIRMED |
 | Precision | float32 for positions, distances, health, all timers. float64 for cash, income, match clock. Integer pierce and damage (truncated after each modifier). | CONFIRMED |
 
 ---
@@ -257,23 +257,32 @@ This differs from `research/economy_and_rules.md` §6, which says the next round
   (constants @0x100b14c7c, @0x100b0f12c, @0x100b14c80). This is explicit Euler with no sub-stepping. The extra factor is 1 up to round 102 and grows after that (≈2.0 at round 120). It is a hidden late-freeplay speed ramp.
 - Units: map units per second, the same space as tower ranges and the `.path` waypoints.
 
-### 3.2 Path following (CONFIRMED structure; INFERRED Euclidean lengths)
+### 3.2 Path following (CONFIRMED)
 
 - `CPath::Setup` @0x100240d32 builds per-node cumulative-distance arrays. Links flagged 0x4 add zero length (teleports).
 - `CPath::Move` @0x100240866 / @0x1002405fa places the bloon by **linear interpolation** between the two waypoints that bracket the distance (0x10024098a–0x100240a13).
 - Path length = the last cumulative value (`GetPathLength` @0x1002404e2). A bloon leaks when `distance ≥ length`.
-- Segment lengths are INFERRED to be Euclidean (built during graph loading, not traced). They match the lengths in `research/maps/*`.
+- **Lengths ([RE-BLOONS] CONFIRMED, all float32).**
+  - Node points = `f32(json) · CGlobalVariables+0x2c` (`JSONToNode` @0x100234ce1), plus the side offset (`CSparseGraphHelper::Load` @0x1002349b2; offset = map rect centre − mask size/2, `CMap::Load` @0x100227c58–0x100227c88, screen-layout dependent).
+  - Per node: cumulative from 0, `+= sqrtf(dx² + dy²)` per segment (`CSparseGraph::AddNode` @0x1002335c3–0x10023360c).
+  - Link length = distance from the from-node's last point to the to-node's first point (`AddLink` @0x100233755–0x1002337b1); stored link flags = file | 1.
+  - `CPath::Setup`: each point's value is `f32(nodeCum + R)`; after node k, `R = f32(f32(R + nodeLast_k) + linkLen)`, adding 0 (@0x100b10aa0) for a flag-0x4 link. This is not a single sequential cumsum over the whole route (the sim now follows it: `engine.paths.RuntimeRoute.from_def`).
 - **Spawning.** `CBloonManager::Add(b, sent, flag)` @0x100109612 uses the map's `BloonSendPath` for sends (`mgr+0x30e0`) and the natural path for natural bloons (`+0x30d8`). The bloon starts at distance 0, with no fractional-tick catch-up.
 - **Multi-spawn maps.**
   - `CPatternedPathModifier::OnBloonSpawned` @0x100243f86 rotates the natural spawn node on every spawned bloon. `CPathManager::HandleEvent(CBloonSpawnedEvent)` @0x10024221e ignores the `sent` flag, so sends advance the rotation too.
   - At round end the node resets to `pattern[(round+1) % n][0]` (`OnRoundEnd` @0x100243ff6).
 - **Tunnels.** `CBloon::IsUnderground` @0x100173460 is true for non-MOAB bloons on a link flagged underground. Underground bloons are skipped by collision and by targeting, except by weapons with `CanTargetUnderground`. `CanGoUnderground` defaults to true; MOAB-class set it false.
+  - [RE-BLOONS] CONFIRMED: `IsUnderground` = type < 0x1000 and `(moveFlags & 2)` and not `(moveFlags & 0x200)`. `CPath::Move` / `LocatePositionOnPath` @0x10024040a give the flags of the link **entering** node k while `cum[last(k−1)] < d ≤ cum[last(k)]`, and add 0x200 when the two bracketing points are on different nodes (the link gap, including `d == cum[first(k)]`). So a bloon is underground on `(cum[first(k)], cum[last(k)]]` of every node entered through a flag-2 link (`underground_span = "node_only"`).
+  - `CanTargetUnderground` false adds exclude term 0x40 (IsUnderground, `CBloonTargetingFilter::GetFlags` @0x1001607bc) to the weapon's filter (`CWeaponFactory::Create` @0x1000ae1d1–0x1000ae201). Collision (@0x10010c934), `TargetIsValid`, GoToTarget and RayIntersect skip underground bloons regardless.
+- [RE-BLOONS] **No pattern modifier:** `CPathManager::Load` @0x100242551–0x100242569 calls `GeneratePath(0)` on the spawn-flag list (+0x68): the first spawn-flagged node.
 
-### 3.3 Children on pop (CONFIRMED formula; UNKNOWN numeric spacing)
+### 3.3 Children on pop (CONFIRMED)
 
 `CBloonManager::PopBloon` @0x10010b13c:
 
 - **Spacing.** `s = min((spriteMaxX − spriteMinX)/2, 20)` of the parent's compound sprite. The constant 20.0 is @0x100b0dfcc.
+  - [RE-BLOONS] CONFIRMED values (@0x10010b2a5–0x10010b310): `s = f32(f32(GetMaxX − GetMinX) · 0.5)` (0.5 @0x100b0daa8), replaced by 20 when `20 ≤ s`. `GetMinX = X + scaleX · bound` (`CCompoundSprite::GetMinXY` @0x1008e32dc / `GetMaxXY` @0x100173be4) on world coordinates.
+  - The bounds are `CCompoundSprite::CalculateBounds(false)` @0x1008e1f48 of the prototype (every actor, shown or not; per-sprite extents from the untrimmed frame size, `CRenderableTextureObject::GetMinX/Y`), scaled by the .bloon `Scale` in `CBloonFactory::Create` @0x100082d9d; `Instantiate` @0x100083e02–0x100083e21 copies the prototype's world bounds into the instance and `SetScale` @0x100083ec4 scales again. Width = `Scale² · 30` for every small bloon scene, so: Red 9.6, Blue 10.8375, Green 12.15, Yellow 13.5375, Pink 15, Black/White 8.4375, Lead/Zebra 12.15, Rainbow/Ceramic 15; MOAB/BFB/ZOMG 20 (every damage scene is ≥ 40 wide). Table: `bloonsim/data/sprite_sizes.BLOON_SCENE_BOUNDS`.
 - **Positions.** With `d` the parent's distance, child `i` (0-based, in `ChildBloons` file order) sits at `d − floor(n/2)·s + i·s` on the same path.
   - n = 2 → {d − s, d}
   - n = 4 → {d − 2s, d − s, d, d + s}
@@ -294,6 +303,11 @@ This differs from `research/economy_and_rules.md` §6, which says the next round
 - **MultiLayerDamage on the parent (status 0x1000):** each child takes `ApplyDamage(−parentHealth, lastDamageType)`, i.e. the full overflow to *every* child, subject to the child's own immunities. Children that die from it pop recursively in the same tick (`RecursivePop` @0x10010afcc).
   - If the effect's flag `+0x74` is set and the overflow is greater than the children's RBE, no children are created at all.
 - **RBEDamage on the parent (status 1<<31):** the overflow is a pool spent across the children in order. If it is ≥ the children's RBE, no children are created.
+- [RE-BLOONS] CONFIRMED details:
+  - **Threshold** (@0x10010b178–0x10010b219): `X = f32(float(GetTrueRBE) − maxHealth(+0x304))` of the parent, with `GetTrueRBE` @0x1001729a0 = file RBE − trunc(file InitialHealth) + trunc(maxHealth) (unsigned). MultiLayer with +0x74: no children when `−health > X`; RBEDamage: no children when `−health ≥ X`. X ignores the Freeplay one-child truncation.
+  - **RBEDamage pool** (@0x10010b69f–0x10010b6fe): every child is created; `pool = −parentHealth`; for each child in order while `pool > 0`: `ApplyDamage(child, pool, parent's last damage type)`; if the child popped, `pool = f32(pool − float(TrueRBE(child)))`, else `pool = 0`. This happens at child creation, before the statuses are copied.
+  - **`RecursivePop`** is breadth-first: each level's popped bloons are popped in order (their children collected), deleted and removed from the list; then the collected children recurse, and the survivors of each level are appended after the previous level's. Vector order = level-1 survivors, level-2 survivors, … (ids ascending).
+  - After the recursion, `CBloonManager::Process` @0x10010bb32 removes MultiLayer (0x1000) from the final children whose effect has `+0x75` (RemoveOnPop) set.
 
 ### 3.5 Regrow (CONFIRMED)
 
@@ -303,6 +317,10 @@ This differs from `research/economy_and_rules.md` §6, which says the next round
 - The timer is **paused** under Ice, ShredBloon, MoveOnCurve, VacStatus or Misdirection (mask 0x25800001).
 - Each step goes up **one layer**, towards the type recorded when the status was first applied, which is the spawned type.
 - `CBloonManager::UpgradeBloon` @0x10010bd22 replaces the bloon with a **full-health** bloon of the next type at the same distance, keeping its hit memory and statuses (camo stays).
+- [RE-BLOONS] CONFIRMED details (@0x1001eaa5e..0x1001eac93):
+  - The effect keeps a **deque of the bloon's type history**: `Apply` pushes the current type when it differs from the back; `GetCopy` copies it to the children (so a child's history is the parent's plus its own type).
+  - `Process`: `timer += dt` (×0.5 when glued, mask 0x6000000002) unless paused (mask 0x25800001). At `timer ≥ 3.0` (+0xb0): `timer −= 3.0`, then `UpgradeBloon`: with ≥ 2 entries it pops the back and grows into the **new back** (+0x288), i.e. the type the bloon actually popped from (a Pink from a White under a spawned Zebra regrows into White, not Black); with one entry nothing happens. So the timer **runs at the spawned type too** (and while the bloon is marked popped, which is why the first child inherits a non-zero timer).
+  - `GetCopy` resets the timer (+0xac = 0); `PopBloon` copies the timer to the first child only. `UpgradeBloon` runs `ClearStatusEffects(true)` and copies the statuses with `GetCopy`, so the regrown bloon's timer is **0** (no carried remainder).
 
 ### 3.6 Camo, MOAB damage states, freeplay (CONFIRMED)
 
@@ -312,6 +330,7 @@ This differs from `research/economy_and_rules.md` §6, which says the next round
   - Decamo is `RemoveStatusEffect(0x800)`.
 - **MOAB damage states are visual only.** `CBloon::GetSpriteFileForDamageAmount` @0x100172e0e picks the entry with the largest key ≤ trunc(health). The keys are rescaled together with health (`CBloonManager::Add` 0x100109e73–0x10010a0c9).
 - **Freeplay** natural bloons (round > TargetRound) get `CFreeplayStatusEffect`. `CFreeplayStatusEffect::Apply` @0x1001c76a8 sets **Ceramic health and max health to 38**; other types are unchanged. They also spawn a single child (§3.3).
+  - [RE-BLOONS] CONFIRMED: sent bloons get it too (`CBloonWave::SpawnBloon` @0x10034adeb–0x10034ae37 only tests round > rules+0x2c), and it is inherited by every child (constructor @0x1001c7603: layers −1, empty filter). Edge: a Freeplay Ceramic child that took RBE-pool damage gets HP 38 when the copied status is applied afterwards (not modelled: the sim creates it at 38 before the pool).
 - Lives lost on a leak are always the file RBE (`CGame::HandleEvent(CBloonEscapedEvent)` @0x1002177d4).
 
 ---
@@ -350,7 +369,7 @@ The mode is the weapon's `SelfTargetMode` if that key exists, else the tower's `
   - HitAddon is MOAB 45, BFB/ZOMG 65, else 0 (`CBloon::GetHitAddon` @0x1001729d8).
   - The bloon `Radius` is **not** used. The test is inclusive.
 - **Camo detection.** A weapon-level `CanSelfTargetCamo`, if present, overrides the tower's setting. Otherwise `ModifierStack.CalculateCanTargetCamo(tower.CanTargetCamo)` decides (ProcessWeapon 0x1002b2ec9–0x1002b2f22). Camo detection is copied onto the projectiles fired.
-- **Skipped bloons:** flag `+0x2fc` set (popped/removed) or `+0x2f8` set (INFERRED: not targetable / underground); `+0x2f9` (active) must be set. How `CanTargetUnderground` interacts with these: UNKNOWN.
+- **Skipped bloons:** flag `+0x2fc` set (popped/removed) or `+0x2f8` set (INFERRED: not targetable / underground); `+0x2f9` (active) must be set. [RE-BLOONS] CONFIRMED: `+0x2f8/+0x2f9` are the locked / active flags (WS4b), not underground; underground is the filter term 0x40, added only when the weapon lacks `CanTargetUnderground` (§3.2).
 - **Spotting** (`CanSpotFromOtherTowers`, a Monkey Sub upgrade; 0x1002b2fce–0x1002b31cb): if the tower has no target, it tries other towers that have `CanSpotForTowers` (default true; false for Banana Farm), nearest first, using their position and range. The first hit wins.
 - **Spatial grid.** Candidates are scanned through the 24×16 grid. Cell lists are kept sorted by the comparator, and MOAB-class bloons sit in an overflow list. The exact order between equal keys follows list order (INFERRED: insertion order).
 
@@ -400,7 +419,7 @@ Spread: `angle += r·Spread/2³¹ − Spread/2`, with `r` from the **user tower'
 
 ### 5.3 Collision test (CONFIRMED)
 
-- **Broad phase.** A 24×16 grid. Cell size = `(int)(screenW/24) × (int)(screenH/16)` (INFERRED 20×20 on a 480×320 logical field). Bloons with `Radius > cell` go to an overflow list checked last. Cells are scanned x-major, each cell in distance-sorted order. The scan stops when the projectile is dead or has no pierce left.
+- **Broad phase.** A 24×16 grid. Cell size = `(int)(screenW/24) × (int)(screenH/16)` (INFERRED 20×20 on a 480×320 logical field). Bloons with `Radius > cell` go to an overflow list checked last. [RE-BLOONS] CONFIRMED formula (`RebuildGrid` @0x10010c204–0x10010c247: `float(int(GV+0 / 24))`, `float(int(GV+4 / 16))`); overflow when `GetRadius() > min(cellW, cellH)` (@0x10010c358–0x10010c37f); cell = `clamp(floor(x/cellW), 0, 23)`, `clamp(floor(y/cellH), 0, 15)`. The screen size (Steam has widescreen layouts) is a run-time value: 20×20 stays PROVISIONAL. Cells are scanned x-major, each cell in distance-sorted order. The scan stops when the projectile is dead or has no pierce left.
 - **Rejections** (`HandleCollision(CBloon*, CProjectile*, …)` @0x10010c8e4): CollisionType None; bloon popped, `+0x2f8` set or `+0x2f9` clear; underground; **camo without `CanHitCamo`**; `CollidesOnlyWithTarget` and the bloon is not the target; the projectile's ignore-status mask matches.
 - **Test.** `CCollisionFunctions::CircleToCircle` @0x1006ea50e: `d² ≤ (rProj + rBloon)²`, inclusive (`rProj` default: §5.3a). If that fails, `CircleToLine` @0x1006ea544: the segment (prevPos → pos) against the bloon circle, using the **bloon radius only**. `rBloon` is the `.bloon` Radius; HitAddon is **not** used for projectiles.
 - **Once (1)** (`CBloon::CheckHit` @0x1001739e2, `CProjectile::HaveHitBloonPreviously` @0x10041ab78):
@@ -633,16 +652,16 @@ steps of the user tower's RNG (`% 12 − 6` each).
 - The previous-target offset starts unset, so the fallback keeps the last random point.
 - Simulator routes in start-node order stand in for the path map order.
 
-### 5.6e RayIntersect (geometry CONFIRMED, radius OPEN, WS9)
+### 5.6e RayIntersect (CONFIRMED, WS9 + [RE-BLOONS])
 
 - `R = Mod.TargetRange(weapon TargetRange)`.
 - Candidates: `GetBloonsInRange(firePos, R)`, with no camo filter and underground skipped.
 - The segment runs from `firePos` to `firePos + dir·R`.
 - A bloon is hit when `t0·t1 < 0`, `t0 ∈ [0,1]`, or `t1 ∈ [0,1]`. Every bloon hit counts; there is no limit.
 - The circle radius is the compound sprite's bounds height × scale, −20 for MOAB-class, else −3.
-  - The heights are **OPEN**.
-  - Dynamic check: lldb at 0x10042e3b7, print the radius per bloon type.
-  - The simulator uses the file Radius and reports `ray_intersect_model` UNKNOWN.
+  - [RE-BLOONS] CONFIRMED (`FireAt` @0x10042e2fd–0x10042e3bb): `r = f32((GetMaxXY − GetMinXY).y + c)`, vtable +0x1a8 / +0x1a0 of the bloon (`CCompoundSprite::GetMaxXY` / `GetMinXY`), `c = −20` (@0x100b0e48c) when type ≥ 0x1000, else −3 (@0x100b0f0e8). `Intersects` @0x10042e65e squares r (quadratic with −4 @0x100b0f0ec). This is the **full** height, not a half.
+  - Heights (same bounds machinery as §3.3, `Scale²` × scene height): small bloons `Scale² · 28.5 − 3` (Red 15.24, Black/White 13.03, Pink/Rainbow/Ceramic 25.5). MOAB-class follow the current damage scene (ApplyDamage swaps sprite and bounds, @0x1001737d2–0x100173863): MOAB 89 (undamaged) … 107.25; PROVISIONAL because actor `Flip` and animation timelines are not modelled.
+  - Simulator: `engine.bloons.ray_radius`; `ray_intersect_model` None = this rule.
 
 ### 5.7 Status effects (CONFIRMED)
 
@@ -1050,6 +1069,7 @@ Tests: `tests/ws9/test_ws9_prices.py`.
 ### 7.2 Seeding and sharing (CONFIRMED unless noted)
 
 - **Round seed.** Every `SHostStartingARound` carries a seed (field `+0x1c`, from the host's `CRoundFactory+0xa8`). Both clients seed **both** players' round factories with it (`StartRound` @0x1004d2d92, `HandleEvent(CRoundEndedEvent)` @0x1004d7a33, `HandleHostStartingARound` @0x1004dbdbb / @0x1004dbdd2). Freeplay rounds are therefore identical for both players and on both machines.
+  - [RE-BLOONS] CONFIRMED: the global `CRoundFactory` (created in `CBloonsTD5Game::LoadContent` @0x10001d84c) stores `clock()` in `+0xa8` in its constructor (@0x10009345c–0x100093461) and nothing writes it again, so the seed is the **same value for every round** of the app session, and every round start / end resets the factory RNG (`+0xa4`, `Seed` @0x1000945c8) to it. The value (CPU time at load) is not reproducible: the sim draws it once per match (`round_seed_source = "constant"`). It also goes to both bloon managers' `+0x3150`. OPEN detail: on the host, `StartRound` @0x1004d2d8b reseeds only the opponent slot's factory; `HandleHostStartingARound` reseeds both only for rounds ≤ 1 (@0x1004dbd9b).
 - **Tower reseed at every round start.** `CGameScreen::ReSeedTowers(unsigned)` @0x1004d2998 is called by the host in `StartRound` (@0x1004d2e09) and by the guest in `HandleHostStartingARound` (@0x1004dbe0f).
   - Its **seed argument is ignored**: `esi` is clobbered before use.
   - It walks slot 0's tower list, then slot 1's, in container order. Starting from `x = 1`, it steps `x = lehmer16807(x)` (values < 2 become 1), writes `x` to `tower+0x330`, then takes one more step for each entry in the tower's `+0x128` list. The sequence runs continuously across towers and across both players.
@@ -1074,6 +1094,12 @@ Tests: `tests/ws9/test_ws9_prices.py`.
    - For every active spawn modifier with the "player sent" flag (4), it copies (IntervalMult, RemainingTime, id) into the wave's modifier list.
    - It pushes the wave to the back of `rm+0x48` and sends network event 18.
 5. `BloonSpawnSendToSelf` (`CGameRules+0xab`) is false, so nothing is sent to one's own field.
+
+[RE-BLOONS] CONFIRMED arithmetic and checks:
+- **Price** (`CalculateSetCost` @0x1004b43b0, float32): `m = 1.0` × each spawn-modifier cost mult (none in Boosts Only); only for type ≤ 0xfff: `m = f32(m · CamoCostMod)` (rules+0x34c) if camo, then `m = f32(m · RegenCostMod)` (rules+0x35c) if regen; `cost = f32(m · Cost)`. The check is `cash ≥ cost` (@0x1004b4c25) and the charge `RemoveMoney(double(cost))` (@0x1004b4c9b). Camo/regen toggles are global, so a MOAB-class send simply ignores them (the sim rejects such a request).
+- **Income change** (`CalculateIncomeChange` @0x1004b4056): `mul = rules+0xac` (float32). With a Monkey Town (`GetNumberOfUpgradedTowers(0x2000 = MonkeyVillage, (3, 0))` @0x10016eb5a: path 0 tier ≥ 3): `f32((1 ± MTIM) · base · mul)` in double, MTIM = double rules+0x160, sign test on `base ≥ 0`; else `f32(mul · base)`; then × the spawn-modifier income mults.
+- **Unlock round** (`SBloonSetInfo::CalculateUnlockRound` @0x1000c1cec): `v = max(file + offset (rules+0x30c), 0)` (signed), `r = trunc(f32(float(v) · mult (rules+0x31c))) − reducers`, clamped at 0. Camo / regen toggles use the raw `CamoUnlockRound` (+0x32c) / `RegenUnlockRound` (+0x33c) with no offset (InitLayout @0x100674ec2 / 0x10067519a; `UpdateAvailability` @0x1004b33e6: `round ≥ value`).
+- **Queue check:** `SendBloons` @0x1004b4c06 calls `IsBloonSendQueueFull` on the CGame it was given (screen+0x2e8, the local mirror of the opponent's field).
 
 ### 8.2 Receiver side (CONFIRMED; handler mapping INFERRED)
 
@@ -1252,19 +1278,19 @@ The receiver mirrors the effect and consumes a use on its copy of the tracker (�
 
 ## UNKNOWN list
 
-1. Child spacing per bloon type: half the sprite width, capped at 20. The numbers need the sprite data or an lldb read.
-2. Whether `.path` segment lengths are pure Euclidean (INFERRED yes).
-3. How `CanTargetUnderground` interacts with bloon flags `+0x2f8/+0x2f9`, and what those flags mean exactly.
+1. ~~Child spacing per bloon type~~ [RE-BLOONS] CONFIRMED statically (§3.3).
+2. ~~Whether `.path` segment lengths are pure Euclidean~~ [RE-BLOONS] CONFIRMED float32 Euclidean, per-node cumulative + R (§3.2). The side offset / `CGlobalVariables+0x2c` scale of the node points is still a run-time value (ulp-level effect on lengths).
+3. ~~How `CanTargetUnderground` interacts with `+0x2f8/+0x2f9`~~ [RE-BLOONS] CONFIRMED (§3.2, §4.3).
 4. `PercentageChance` for statuses other than MoveToPath and Tornado.
 5. ReturnToSender / MoveToTouch movement, and aircraft movement beyond the outline in §6.3.
 6. Whether aircraft are excluded from Tower Boost (`ModifyMovingTowers` false).
 7. A Banana Farm placed between rounds (INFERRED: fires immediately).
-8. Grid cell size (INFERRED 20×20).
-9. The fail-safe round timer: whether `CRoundManager+0x3c` is exactly `CRound::GetDuration()` at round start (the tower analysis says yes, @0x100157182).
+8. Grid cell size (INFERRED 20×20). [RE-BLOONS] formula CONFIRMED (§5.3); the screen size `CGlobalVariables+0/+4` needs a run-time read (check #25).
+9. ~~The fail-safe round timer~~ [RE-BLOONS] CONFIRMED: `CRoundManager::StartRound` @0x100157179–0x100157182 stores `CRound::GetDuration()` in `+0x3c`.
 10. The meaning of the `CGameProfile+0x240` timer.
 11. Red Hot Spikes: what LimitedAmount 3 does, whether the PlacementRadius check applies, and the seed passed for its spread RNG.
 12. The exact tick of the first boost availability (expected tick 900 = 15 s after `StartGame`).
-13. Which player slot the bot occupies (host = slot 0, INFERRED). This decides tower-reseed order and who schedules rounds.
+13. Which player slot the bot occupies (host = slot 0, INFERRED). This decides tower-reseed order and who schedules rounds. [RE-BLOONS] the host branch of `StartRound` runs for local slot `+0x1070 == 0` (or `+0x1074` set); which lobby player gets slot 0 is decided outside the game simulation (dynamic only). The map side of each slot and the order of same-tick actions from the two players are likewise run-time/network properties.
 14. The child-inheritance path of the Bloon Boost status (`GetCopy`, INFERRED).
 
 ## Dynamic confirmation plan
@@ -1297,7 +1323,7 @@ Do **not** run this without the user's approval. These checks need a live game (
 | 17 | send queue and spawn timing (§8) | `CRoundManager::SendBloonWave` 0x1001567ae, `CBloonWave::SpawnBloon` 0x10034ac64, `IsBloonSendQueueFull` 0x100157302 | wave `+0x24` (interval), `+0x28` (timer) at each spawn, with the tick index: first spawn at 2·Interval; the queue refuses the 6th |
 | 18 | send arrival latency (§8.2) | `CGameScreen::HandleSentBloonWave` 0x1004dcf4e on the receiver | compare with the sender's purchase time (`CGameProfile+0x28` on both machines) |
 | 19 | bloon movement and dt (§3.1) | `CBloon::UpdateMotion` 0x1001731f0 | `$xmm0` (dt), `$xmm1` (speed), `*(float*)($rdi+0x340)` before and after |
-| 20 | child spacing per type (§3.3) | 0x10010b2ce / 0x10010b330 in `PopBloon` | `$xmm1` / `$xmm2` (half extent, spacing) with the parent type `*(int*)(*(long*)($r14+0x280)+0x30)` |
+| 20 | child spacing per type (§3.3; [RE-BLOONS] statically CONFIRMED, optional cross-check) | 0x10010b2ce / 0x10010b330 in `PopBloon` | `$xmm1` / `$xmm2` (half extent, spacing) with the parent type `*(int*)(*(long*)($r14+0x280)+0x30)`; expect Red 9.6, Ceramic 15, MOAB 20 |
 | 21 | overkill and multi-layer (§3.4) | 0x10010b178 | `*(float*)($r14+0x300)` (negative = overflow), `*(long*)($r14+0x290)` status mask |
 | 22 | regrow (§3.5) | 0x1001eac0e | `*(float*)($rdi+0xac)` timer, `+0xb0` = 3.0 |
 | 23 | targeting choice (§4) | 0x1002b2fbb (after FindTarget) | `$rax` bloon, `*(float*)($rax+0x340)`, RBE `*(int*)(*(long*)($rax+0x280)+0x34)`, mode `*(int*)($rbx+0x244)` |
@@ -1310,3 +1336,5 @@ Do **not** run this without the user's approval. These checks need a live game (
 | 30 | Red Hot Spikes persistence and RNG (§9.4) | 0x1004663b6, then `CProjectile::Process` 0x10041a702 on the spike projectile | pierce across a round change; the seed passed to `CreatePowerTowerInstance` 0x10012b470 (`$r8d`) |
 | 31 | ability freeze between rounds (§6.1) | 0x10036d031 | hits while `roundManager+0x40 == 0` for ability weapons |
 | 32 | empty-region sync (§1.3) | `CGame::HandleDeclaredEmptyRegions` 0x100218e9e | how often it fires, and how many mirror bloons get flagged |
+| 33 | [RE-BLOONS] MOAB-class RayIntersect radius (§5.6e) | 0x10042e3bb in `CRayIntersectionTask::FireAt` | `$xmm3` (radius) per MOAB/BFB/ZOMG damage state; small bloons should read Scale²·28.5 − 3 |
+| 34 | [RE-BLOONS] side offset and node scale (§3.2) | `CMap::Load` 0x100227c88, `JSONToNode` 0x100234ce1 | offset vector per side and `CGlobalVariables+0x2c`; with #25 this fixes `player0_side` geometry and the ulp-level path lengths |

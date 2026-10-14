@@ -934,9 +934,7 @@ def ray_intersect(task: "TaskSpec", tctx: TaskContext) -> None:
     ctx = tctx.ctx
     model = ctx.unknowns.ray_intersect_model
     if model is None:
-        ctx.report_unknown("ray_intersect_model", "bloon circle radius (sprite bounds height) not extracted; "
-                           "binary_geometry with the file Radius")
-        model = "binary_geometry"
+        model = "binary_geometry"  # [RE-BLOONS] radius CONFIRMED (engine.bloons.ray_radius)
     if model not in ("segment_to_edge", "binary_geometry"):
         ctx.report_unimplemented(f"RayIntersect:{model}")
         return
@@ -951,9 +949,10 @@ def ray_intersect(task: "TaskSpec", tctx: TaskContext) -> None:
     if model == "binary_geometry":
         # [WS9] CRayIntersectTask (ES §5.6e): R = Mod.TargetRange(weapon TargetRange); candidates =
         # GetBloonsInRange(firePos, R) with no camo filter, underground skipped; segment firePos -> firePos + dir*R;
-        # a bloon is hit when the segment meets its circle (every hit, no limit). The circle radius is the bloon
-        # sprite's bounds height x scale minus 20 (MOAB-class) or 3 (OPEN: heights not extracted); the file Radius
-        # stands in for it here (INFERRED).
+        # a bloon is hit when the segment meets its circle (every hit, no limit). [RE-BLOONS] CONFIRMED radius
+        # (FireAt @0x10042e2fd-0x10042e3bb): (GetMaxXY - GetMinXY).y of the bloon + (-20 MOAB-class | -3), see
+        # engine.bloons.ray_radius (file Radius only if the sprite scene is unknown).
+        from bloonsim.engine.bloons import ray_radius
         from bloonsim.engine.tasks import weapon_of_ref
         from bloonsim.engine.targeting import rows_in_range
         from bloonsim.engine.weapons import weapon_range
@@ -971,7 +970,13 @@ def ray_intersect(task: "TaskSpec", tctx: TaskContext) -> None:
         b = side.bloons
         st = bloon_static(tctx.gd)
         ex, ey = ox + dx * rr, oy + dy * rr
-        hit = _segment_hits(b.x[rows], b.y[rows], ox, oy, ex, ey, st.radius[b.type_idx[rows]])
+        names = tctx.gd.bloon_order
+        rad = np.zeros(rows.size, dtype=np.float32)
+        for j, r in enumerate(rows.tolist()):
+            v = ray_radius(tctx.gd, names[int(b.type_idx[r])], float(b.y[r]), float(b.health[r]),
+                           float(b.max_health[r]))
+            rad[j] = float(st.radius[b.type_idx[r]]) if v is None else v
+        hit = _segment_hits(b.x[rows], b.y[rows], ox, oy, ex, ey, rad)
         for r in rows[hit]:
             r = int(r)
             run_children(task, tctx, None, hit_row=r, target_bloon=int(b.id[r]), origin=_bloon_pos(tctx, r))

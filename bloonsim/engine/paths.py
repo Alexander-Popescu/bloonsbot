@@ -1,19 +1,22 @@
 """Runtime routes: distance along a route -> position.  [WS2]
 
 Built from ``bloonsim.data.maps.RouteDef`` (ES §3.2):
-* ``CPath::Setup`` builds per-node cumulative distances. Segment lengths are Euclidean (INFERRED;
+* ``CPath::Setup`` builds per-node cumulative distances. Segment lengths are Euclidean ([RE-BLOONS] CONFIRMED,
   ``UnknownsConfig.path_lengths_euclidean``). Links flagged 0x4 (teleport) add zero length.
 * ``CPath::Move`` places a bloon by linear interpolation between the two bracketing waypoints.
 * Path length = the last cumulative value. A bloon leaks when ``distance >= length``.
-* Underground: non-MOAB bloons on a link flagged underground (bit: ``UnknownsConfig.link_flag_underground_bit``).
-  These are exposed as distance intervals. Which stretch counts as "on the link" (the gap only, the entered node
-  only, or both) is not traced: ``UnknownsConfig.underground_span``.
+* Underground: non-MOAB bloons on a link flagged underground (bit 2, CONFIRMED
+  ``UnknownsConfig.link_flag_underground_bit``). [RE-BLOONS] CONFIRMED span (``CBloon::IsUnderground``
+  @0x100173460, ``CPath::LocatePositionOnPath`` @0x10024040a): the entered node only, ``(cum[first], cum[last]]``
+  (``UnknownsConfig.underground_span = "node_only"``); in the link gap the move flags carry 0x200, which cancels it.
 Units are map units (= mask px). Everything is float32 (``cum`` is a float32 array).
 
 Implementation notes (WS2):
 * Segment lengths: ``sqrtf(dx*dx + dy*dy)`` with float32 rounding after each operation (MATHS::sqrtf goes through
-  double and rounds to float). ``cum`` is accumulated sequentially in float32 (``np.cumsum`` on float32 is
-  sequential).
+  double and rounds to float). [RE-BLOONS] ``cum`` follows CPath::Setup exactly: per-node sequential float32
+  cumulative plus the running offset R (see ``RuntimeRoute.from_def``). The engine's node points are
+  ``f32(json) * CGlobalVariables+0x2c + side offset`` (JSONToNode @0x100234ce1, CSparseGraphHelper::Load
+  @0x1002349b2); the sim uses side-local map units, so float rounding may differ by an ulp (OPEN, dynamic).
 * A link gap (end of node k -> start of node k+1) is a straight segment with Euclidean length, or zero length when
   the link has the teleport flag (``constants.LINK_FLAG_TELEPORT``).
 * Interpolation: ``p = p0 + (p1 - p0) * ((d - cum0) / seg)`` in float32. Distances outside ``[0, length]`` clamp to
@@ -57,6 +60,8 @@ class RuntimeRoute:
     underground: tuple[tuple[float, float], ...] = ()  # [start, end) distance intervals
     # [WS2] start node of the route (key in side_routes) and per-point node index (-1 = gap end point)
     start_node: int = -1
+    #: [RE-BLOONS] True: intervals are ``(start, end]`` (the "node_only" span, CONFIRMED); False: ``[start, end)``
+    underground_left_open: bool = False
 
     @classmethod
     def from_def(cls, route: RouteDef, underground_bit: int, *, nodes: Sequence["PathNode"] | None = None,
@@ -68,37 +73,51 @@ class RuntimeRoute:
         polyline (correct when no link carries the teleport or underground bit).
         """
         pts: list[tuple[float, float]] = []
-        seg_zero: list[bool] = []  # per segment (between pts[i] and pts[i+1]): teleport -> zero length
         # (segment index range, entered via underground link) bookkeeping
         node_ranges: list[tuple[int, int, int]] = []  # (first point index, last point index, link flags entering)
+        cum_l: list[float] = []
         if nodes is not None and route.nodes:
+            # [RE-BLOONS] CONFIRMED game-exact cumulative distances (all float32):
+            # * CSparseGraph::AddNode @0x1002335c3-0x10023360c: per-node cumulative, sequential from 0 with
+            #   sqrtf(dx*dx + dy*dy) per segment;
+            # * CSparseGraph::AddLink @0x100233755-0x1002337b1: link length = distance from the last point of the
+            #   from-node to the first point of the to-node;
+            # * CPath::Setup @0x100240d32: point value = f32(nodeCum + R); after node k,
+            #   R = f32(f32(R + nodeLast_k) + linkLen), the link adding 0 (const @0x100b10aa0) when it has flag 0x4.
+            r_acc = _F32(0.0)
+            prev_last = _F32(0.0)
             for k, node_idx in enumerate(route.nodes):
                 npts = [(float(x), float(y)) for x, y in nodes[node_idx].points]
                 link_flags = route.link_flags[k - 1] if k > 0 else 0
-                if pts:
-                    # the gap segment from the previous node's end to this node's start
-                    seg_zero.append(bool(link_flags & LINK_FLAG_TELEPORT))
+                if pts and npts:
+                    link_len = _F32(0.0) if (link_flags & LINK_FLAG_TELEPORT) else _F32(
+                        _seg_len(pts[-1][0], pts[-1][1], npts[0][0], npts[0][1]))
+                    r_acc = _F32(_F32(r_acc + _F32(prev_last)) + link_len)
                 first = len(pts)
+                node_cum = _F32(0.0)
+                for i, p in enumerate(npts):
+                    if i > 0:
+                        node_cum = _F32(node_cum + _F32(_seg_len(npts[i - 1][0], npts[i - 1][1], p[0], p[1])))
+                    cum_l.append(float(_F32(node_cum + r_acc)))
+                prev_last = node_cum
                 pts.extend(npts)
-                seg_zero.extend([False] * (len(npts) - 1))
                 node_ranges.append((first, len(pts) - 1, link_flags))
         else:
             pts = [(float(x), float(y)) for x, y in route.points]
-            seg_zero = [False] * max(0, len(pts) - 1)
             if any(f & (LINK_FLAG_TELEPORT | underground_bit) for f in route.link_flags):
                 raise ValueError("route has teleport/underground links: pass nodes= to RuntimeRoute.from_def")
+            acc = _F32(0.0)
+            for i, p in enumerate(pts):
+                if i > 0:
+                    acc = _F32(acc + _F32(_seg_len(pts[i - 1][0], pts[i - 1][1], p[0], p[1])))
+                cum_l.append(float(acc))
         n = len(pts)
         xs = np.array([p[0] for p in pts], dtype=np.float32)
         ys = np.array([p[1] for p in pts], dtype=np.float32)
-        seglens = np.zeros(max(0, n - 1), dtype=np.float32)
-        for i in range(n - 1):
-            if not seg_zero[i]:
-                seglens[i] = _seg_len(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1])
-        cum = np.zeros(n, dtype=np.float32)
-        if n > 1:
-            cum[1:] = np.cumsum(seglens, dtype=np.float32)
+        cum = np.array(cum_l, dtype=np.float32)
         length = float(cum[-1]) if n else 0.0
         ug: list[tuple[float, float]] = []
+        left_open = underground_span == "node_only"
         for k, (first, last, flags) in enumerate(node_ranges):
             if k > 0 and (flags & underground_bit):
                 if underground_span == "link_gap_and_node":
@@ -113,7 +132,8 @@ class RuntimeRoute:
                 if hi > lo:
                     ug.append((lo, hi))
         start = route.nodes[0] if route.nodes else -1
-        return cls(xs=xs, ys=ys, cum=cum, length=length, underground=tuple(ug), start_node=start)
+        return cls(xs=xs, ys=ys, cum=cum, length=length, underground=tuple(ug), start_node=start,
+                   underground_left_open=left_open)
 
     def position_at(self, distance: float) -> tuple[float, float]:
         x, y = self.positions_at(np.array([distance], dtype=np.float32))
@@ -156,11 +176,15 @@ class RuntimeRoute:
         return math.atan2(float(self.ys[j + 1] - self.ys[j]), float(self.xs[j + 1] - self.xs[j]))
 
     def underground_mask(self, distances: np.ndarray) -> np.ndarray:
-        """[WS2] True where a distance lies inside an underground interval (``[start, end)``)."""
+        """[WS2] True where a distance lies inside an underground interval (``(start, end]`` when
+        ``underground_left_open``, else ``[start, end)``)."""
         d = np.asarray(distances, dtype=np.float32)
         out = np.zeros(d.shape, dtype=np.bool_)
         for lo, hi in self.underground:
-            out |= (d >= np.float32(lo)) & (d < np.float32(hi))
+            if self.underground_left_open:
+                out |= (d > np.float32(lo)) & (d <= np.float32(hi))
+            else:
+                out |= (d >= np.float32(lo)) & (d < np.float32(hi))
         return out
 
 

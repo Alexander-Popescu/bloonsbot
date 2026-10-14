@@ -9,12 +9,14 @@
    latency later (``engine.spawning.enqueue_sent_wave``). No ``BloonSpawnTimeMul``/``GapMul`` is applied to sends.
 
 * cost = ``Cost * prod(general cost factors) * (camo ? CamoCostMod * prod(camo factors) : 1)
-  * (regrow ? RegenCostMod * prod(regrow factors) : 1)``. Camo/regrow are not offered for MOAB-class. Costs are
-  floats (camo BlueGroup1 = 92.4); float32 vs float64 arithmetic: ``UnknownsConfig.send_cost_arithmetic``.
-* eco = ``IncomeChange * BloonSpawnIncomeMul * (MonkeyTown: x(1 + m) if > 0 else x(1 - m)) * power factors``;
-  camo/regrow don't change it. Monkey Town ownership: ``UnknownsConfig.monkey_town_upgrade``.
-* unlocked iff ``round >= max(0, trunc((UnlockRound + offset) * mult) - N)``. Camo needs CamoUnlockRound and regrow
-  needs RegenUnlockRound (offset: ``UnknownsConfig.camo_regrow_unlock_offset_applies``).
+  * (regrow ? RegenCostMod * prod(regrow factors) : 1)``. Camo/regrow are not offered for MOAB-class. [RE-BLOONS]
+  CONFIRMED float32 in the order of CalculateSetCost (``UnknownsConfig.send_cost_arithmetic = "float32"``).
+  The game itself ignores camo/regrow for MOAB-class prices; the sim rejects such a request (MODIFIER_LOCKED).
+* eco = ``IncomeChange * BloonSpawnIncomeMul * (MonkeyTown: x(1 + m) if IncomeChange >= 0 else x(1 - m)) * power
+  factors`` ([RE-BLOONS] CONFIRMED float32 result of double math); camo/regrow don't change it. Monkey Town
+  ownership: ``UnknownsConfig.monkey_town_upgrade`` (CONFIRMED MonkeyVillage path 0 tier >= 3).
+* unlocked iff ``round >= max(0, trunc(f32(max(UnlockRound + offset, 0) * mult)) - N)``. Camo needs CamoUnlockRound
+  and regrow needs RegenUnlockRound, raw (CONFIRMED: ``UnknownsConfig.camo_regrow_unlock_offset_applies = False``).
 * The round is the sender's own round counter (``SideState.round.round``, ``CRoundManager+0x28``).
 * Bloon Boost does **not** attach to the purchase. It acts on the receiving field when the bloons spawn
   (``engine.bloons.add_bloon``).
@@ -69,10 +71,13 @@ def is_moab_class(gd: "GameData", bloon: str) -> bool:
 
 
 def unlock_round(gd: "GameData", d: "BloonSetDef", reducers: int = 0) -> int:
-    """``SBloonSetInfo::CalculateUnlockRound`` minus the profile reducer list (``CheckAvailability``)."""
+    """``SBloonSetInfo::CalculateUnlockRound`` minus the profile reducer list (``CheckAvailability``).
+
+    [RE-BLOONS] CONFIRMED @0x1000c1cec: v = max(offset (rules+0x30c) + file, 0) (signed int);
+    r = trunc(f32(float(v) * mult (rules+0x31c))) - reducers, clamped at 0."""
     r = gd.rules
-    return max(0, math.trunc((d.unlock_round_file + r.bloon_unlock_round_offset) * r.bloon_unlock_round_multiplier)
-               - reducers)
+    v = max(int(d.unlock_round_file) + int(r.bloon_unlock_round_offset), 0)
+    return max(0, math.trunc(f32(f32(float(v)) * f32(r.bloon_unlock_round_multiplier))) - reducers)
 
 
 def modifier_unlock_rounds(ms: "MatchState", gd: "GameData") -> tuple[int, int]:
@@ -110,17 +115,34 @@ def quote(ms: "MatchState", gd: "GameData", player: int, bloonset: str, camo: bo
     regrow_ok = not moab and not rules.disable_regen_bloons and rnd >= regrow_round
     modifiers_allowed = (not camo or camo_ok) and (not regrow or regrow_ok)
 
-    use_f32 = u.send_cost_arithmetic == "float32"
-    cost = f32(d.cost) if use_f32 else float(d.cost)
-    if camo and not moab:
-        cost = _mul(cost, rules.camo_cost_mod, use_f32)
-    if regrow and not moab:
-        cost = _mul(cost, rules.regen_cost_mod, use_f32)
+    if u.send_cost_arithmetic == "float32":
+        # [RE-BLOONS] CONFIRMED CBloonSpawningScreen::CalculateSetCost @0x1004b43b0 (float32, this order): m = 1.0
+        # (@0x100b0dfb0) x spawn-modifier cost mults (none here); type <= 0xfff only: m = f32(m * CamoCostMod
+        # rules+0x34c), then m = f32(m * RegenCostMod rules+0x35c); cost = f32(m * Cost(set+0x40)).
+        m = 1.0
+        if camo and not moab:
+            m = f32(m * f32(rules.camo_cost_mod))
+        if regrow and not moab:
+            m = f32(m * f32(rules.regen_cost_mod))
+        cost = f32(m * f32(d.cost))
+    else:
+        cost = float(d.cost)
+        if camo and not moab:
+            cost = _mul(cost, rules.camo_cost_mod, False)
+        if regrow and not moab:
+            cost = _mul(cost, rules.regen_cost_mod, False)
 
-    eco = float(d.income_change) * float(rules.bloon_spawn_income_mul)
-    if eco != 0.0 and owns_monkey_town(ms, gd, player):
-        m = float(rules.monkey_town_income_multiplier)
-        eco *= (1.0 + m) if eco > 0 else (1.0 - m)
+    # [RE-BLOONS] CONFIRMED CBloonSpawningScreen::CalculateIncomeChange @0x1004b4056: mul = rules+0xac (float32);
+    # Monkey Town owned (GetNumberOfUpgradedTowers(0x2000, (3, 0)) @0x1004b4236): in double,
+    # f32((1 +/- MTIM(double rules+0x160)) * base * mul) with the sign test on base (>= 0 -> 1 + MTIM, 1.0 @0x100b0dab0);
+    # else f32(mul * base); then x the spawn-modifier income mults (none here).
+    base = f32(d.income_change)
+    mul = f32(rules.bloon_spawn_income_mul)
+    if owns_monkey_town(ms, gd, player):
+        mt = float(rules.monkey_town_income_multiplier)
+        eco = f32(((1.0 + mt) if base >= 0.0 else (1.0 - mt)) * base * mul)
+    else:
+        eco = f32(mul * base)
     return SendQuote(bloonset=bloonset, camo=camo, regrow=regrow, cost=cost, income_change=eco,
                      unlocked=unlocked, modifiers_allowed=modifiers_allowed)
 

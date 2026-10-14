@@ -85,7 +85,9 @@ MASK_PAINTED: Final[int] = 8
 #: CONFIRMED. Path link flag 0x4 = teleport (adds zero length) (ES §3.2). The underground bit is in unknowns.py.
 LINK_FLAG_TELEPORT: Final[int] = 0x4
 #: CONFIRMED structure / PROVISIONAL size. Spatial grid 24x16 cells; cell = (int)(screenW/24) x (int)(screenH/16),
-#: INFERRED 20x20 on the 480x320 field (ES §5.3, UNKNOWN 8).
+#: INFERRED 20x20 on the 480x320 field (ES §5.3, UNKNOWN 8). [RE-BLOONS] formula CONFIRMED
+#: (CBloonManager::RebuildGrid @0x10010c204-0x10010c247, CGlobalVariables+0 / +4); the Steam build's screen size
+#: (widescreen layouts exist) is only known at run time, so the 20x20 value stays PROVISIONAL (dynamic check).
 GRID_COLS: Final[int] = 24
 GRID_ROWS: Final[int] = 16
 GRID_CELL_PX: Final[tuple[float, float]] = (20.0, 20.0)
