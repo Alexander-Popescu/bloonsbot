@@ -7,8 +7,11 @@
   * Cooldown = ``max(MaxCooldown - sum(reducer towers), MinCooldown)``, i.e. **30 s** for both boosts.
   * ``PowerCooldownMultiplier`` is never read.
   * ``Update(dt)``: ``if elapsed < cooldown: elapsed += dt`` (float32), every tick from match start (InitialRoundDelay
-    included). The first boost is therefore ready at tick 901 with float32 accumulation (ES expects ~900; lldb check
-    pending).
+    included). The first boost is therefore ready at tick 901 with float32 accumulation. [RE-ECO] CONFIRMED
+    arithmetic: CGameProfile::Process @0x10024aa5e calls PowerUseTracker::Update for every tracker each tick
+    (0x10024aa8e); Update @0x100246a4a adds dt only while ``elapsed < duration`` (jae 0x100246a7b) through
+    ``CCryptVar<float>::operator+=`` (addss, 0x100246ae6); IsReady @0x100246a9e is ``elapsed >= duration`` (setae
+    0x100246ac5). 15.0f + 900 float32 additions of 0.016666668f = 29.99977 < 30, so 901 updates are needed.
   * Red Hot Spikes (MaxCooldown 0) is ready at once.
 * Use (``CPowerButton::UsePower``): energy (0), ``CPowerPlayedEvent``, ``tracker.Use`` (uses += 1, elapsed = 0),
   ``global_power_lock = PowerGlobalCooldown`` (0 in Boosts Only). Refused while the lock > 0, the tracker is not
@@ -160,19 +163,28 @@ def _track_power_placement_ok(ms: "MatchState", gd: "GameData", ctx: "StepContex
     return ok
 
 
-def _power_tower_seed(ctx: "StepContext") -> int:
-    """``CPowerFactory::CreatePowerTowerInstance`` (ES §9.4): seed normalised, or one MINSTD step from 1 when 0.
-    The seed ``FirePowerTasks`` passes is UNKNOWN (``UnknownsConfig.track_power_seed``)."""
-    from bloonsim.rng import MinStdRand, minstd_next
+def _power_tower_seed(ctx: "StepContext", pd: "PowerDef | None" = None) -> int:
+    """RNG state of the transient power tower (``CPowerFactory::FirePowerTasks`` @0x10012b5aa, ES §9.4).
+
+    [RE-ECO] CONFIRMED: the local placement passes seed 0 (``UnknownsConfig.track_power_seed``, 0x1004664a5).
+    * ``PlacementMode`` InstantUse/Tower (Red Hot Spikes, tower type 1<<37): the tower comes from
+      ``CTowerFactory::Instantiate`` (state 1, CBaseTower ctor @0x1002b12a3); seed 0 -> one MINSTD step (48271,
+      0x10012b7a6-0x10012b7d5); a non-zero seed leaves state 1.
+    * TargetTower / tower type ``Power``: ``CreatePowerTowerInstance`` @0x10012b470: seed 0 -> one MINSTD step from
+      1; any seed is then normalised (mod 2^31-1, 0 -> 1, 0x10012b4e0-0x10012b508)."""
+    from bloonsim.rng import minstd_next
     from bloonsim.unknowns import require
 
     seed = require(ctx.unknowns, "track_power_seed", ctx.unknowns.track_power_seed)
     if seed is None:
         ctx.report_unknown("track_power_seed", "seed 0 path")
         seed = 0
-    if seed % (2**31 - 1) == 0:
-        return minstd_next(1)
-    return MinStdRand.seeded(seed).state
+    seed = int(seed) & 0xFFFFFFFF
+    if pd is not None and pd.placement_mode in ("InstantUse", "Tower"):
+        return minstd_next(1) if seed == 0 else 1
+    if seed == 0:
+        seed = minstd_next(1)
+    return seed % (2**31 - 1) or 1
 
 
 def _fire_power_tasks(ms: "MatchState", gd: "GameData", ctx: "StepContext", caster: int, field_index: int,
@@ -193,7 +205,7 @@ def _fire_power_tasks(ms: "MatchState", gd: "GameData", ctx: "StepContext", cast
     if x is not None and y is not None:
         origin = (f32(x), f32(y))
         tower = TowerState(id=ctx.new_id(), type_name=pd.tower_type or pd.type_name, x=origin[0], y=origin[1],
-                           kind="power", owner=caster, placed_tick=ctx.tick, rng_state=_power_tower_seed(ctx))
+                           kind="power", owner=caster, placed_tick=ctx.tick, rng_state=_power_tower_seed(ctx, pd))
         side.stats.setdefault("power_towers", []).append(tower.id)
     tctx = TaskContext(side=side, gd=gd, ctx=ctx, owner_player=caster, tower=tower, weapon_slot=0, origin=origin,
                        target_point=origin if tower is not None else None, extra={"power": pd.type_name})

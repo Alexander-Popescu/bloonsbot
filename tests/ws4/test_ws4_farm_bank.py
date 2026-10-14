@@ -32,8 +32,11 @@ def _banana_task(fgd, **over):  # noqa: ANN001
 
 
 def _spawn(ms, fgd, farm, point, task=None, slot=0):  # noqa: ANN001
+    # [RE-ECO] FireAt(position = point, direction = point - farm): the pickup starts at the FireAt position and drifts
+    # away from the farm (CForwardMovement::OnWeaponFired @0x1003f4e76; knob collectable_heading "fire_direction").
+    away = (point[0] + (point[0] - farm.x), point[1] + (point[1] - farm.y))
     tctx = TaskContext(side=ms.sides[slot], gd=fgd, ctx=ctx_for(ms, fgd, slot=slot), owner_player=farm.owner,
-                       tower=farm, weapon_slot=0, origin=(farm.x, farm.y), target_point=point)
+                       tower=farm, weapon_slot=0, origin=point, target_point=away)
     run_task(task or _banana_task(fgd), tctx)
     return [t for t in ms.sides[slot].tasks.values() if t.kind == "collectable"][-1]
 
@@ -165,19 +168,17 @@ def test_bank_deposits_675_per_round_then_interest(fgd, fakes):
     assert bank.bank.balance == 675.0 and bank.bank.max_money == 5000.0 and bank.bank.interest_multiplier == 1.1
     assert ms.players[0].cash == 650.0  # into the balance, not the wallet
     assert not [t for t in ms.sides[0].tasks.values() if t.kind == "collectable"]
-    # this field's round completion: IncomeChange +30 (WS3 fires FiresOnRoundEnd weapons), then interest
+    # [RE-ECO] the next ROUND START (engine.weapons.on_round_start): interest, then the FiresOnRoundEnd IncomeChange +30
     income = fgd.weapon("BananaFarm", "MonkeyBankIncome.weapon")
     assert income.params["FiresOnRoundEnd"] is True
     run_task(income.tasks[0], TaskContext(side=ms.sides[0], gd=fgd, ctx=ctx_for(ms, fgd), owner_player=0,
                                           tower=bank, weapon_slot=2))
     assert ms.players[0].income == 280.0
-    other = add_tower(ms.sides[1], 2, "BananaFarm", 100, 150, seq=(1, 1, 1), slots=3, owner=1)
-    other.bank = col.BankState(balance=100.0, max_money=5000.0, interest_multiplier=1.1)
-    col.on_round_end(ms, fgd, ctx_for(ms, fgd, slot=0))
-    assert bank.bank.balance == pytest.approx(742.5) and other.bank.balance == 100.0
+    col.apply_bank_interest(ms.sides[0], fgd, ctx_for(ms, fgd, slot=0), bank)
+    assert bank.bank.balance == 742.0  # [RE-ECO] trunc(f32(675) * 1.1f), was 742.5 (float64, no rounding)
     # withdraw
     got = col.withdraw_bank(ms, fgd, ctx_for(ms, fgd), 0, 1)
-    assert got == pytest.approx(742.5) and bank.bank.balance == 0.0 and ms.players[0].cash == pytest.approx(1392.5)
+    assert got == 742.0 and bank.bank.balance == 0.0 and ms.players[0].cash == pytest.approx(1392.0)
     assert col.withdraw_bank(ms, fgd, ctx_for(ms, fgd), 0, 1) == 0.0
     assert col.withdraw_bank(ms, fgd, ctx_for(ms, fgd), 1, 1) == 0.0  # not the owner's field
 
@@ -190,23 +191,24 @@ def test_bank_cap_and_bia(fgd, fakes):
     col.deposit_to_bank(ms.sides[0], fgd, ctx, b, 4990.0)
     col.deposit_to_bank(ms.sides[0], fgd, ctx, b, 15.0)
     assert b.bank.balance == 5000.0
-    col.on_round_end(ms, fgd, ctx)
+    col.apply_bank_interest(ms.sides[0], fgd, ctx, b)  # [RE-ECO] at round start (was col.on_round_end)
     assert b.bank.balance == 5000.0
     # Banana Investments Advisory: +15000 capacity, +0.1 interest
     b.upgrade_seq = (1, 1, 1, 1)
     fgd.resolved_table[("BananaFarm", (1, 1, 1, 1))] = _bank_spec(fgd, 55, 15000.0, 0.1)
-    col.on_round_end(ms, fgd, ctx)
+    col.apply_bank_interest(ms.sides[0], fgd, ctx, b)
     assert b.bank.max_money == 20000.0 and b.bank.balance == pytest.approx(6000.0)
 
 
-@pytest.mark.parametrize("order,expected", [("deposit_then_interest", 1842.5), ("interest_then_deposit", 1775.0)])
+# [RE-ECO] "deposit_then_interest" is CONFIRMED and the product is truncated: trunc(f32(1675) * 1.1f) = 1842 (was 1842.5)
+@pytest.mark.parametrize("order,expected", [("deposit_then_interest", 1842.0), ("interest_then_deposit", 1775.0)])
 def test_bank_interest_order_knob(fgd, fakes, order, expected):
     ms = make_state(fgd, unknowns=UnknownsConfig(bank_interest_order=order))
     b = add_tower(ms.sides[0], 1, "BananaFarm", 100, 150, seq=(1, 1, 1), slots=3)
     fgd.resolved_table[("BananaFarm", (1, 1, 1))] = _bank_spec(fgd)
     b.bank = col.BankState(balance=1000.0, max_money=5000.0, interest_multiplier=1.1, last_round_end_balance=1000.0)
     col.deposit_to_bank(ms.sides[0], fgd, ctx_for(ms, fgd), b, 675.0)
-    col.on_round_end(ms, fgd, ctx_for(ms, fgd))
+    col.apply_bank_interest(ms.sides[0], fgd, ctx_for(ms, fgd), b)
     assert b.bank.balance == pytest.approx(expected)
 
 

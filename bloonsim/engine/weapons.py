@@ -29,7 +29,8 @@ WS3 implementation notes:
   (multipliers default 1; float32), or ``WeaponState.cooldown_override`` for farms.
 * ``BeginFiring`` also refuses once ``MaxShots`` shots were fired this round (``shots_this_round``; INFERRED
   placement of the check). ``FiresOnRoundEnd`` weapons skip the state machine and fire only from
-  :func:`on_round_end` (INFERRED).
+  :func:`on_round_start` ([RE-ECO] CONFIRMED: despite the name they fire at ROUND START, see
+  ``_fire_on_round_start``).
 * ``DisabledOnTargetModes`` blocks ``BeginFiring`` from IDLE only (the "mode is not disabled" test); targeting
   and running timers continue.
 * Fire context: root tasks run with ``origin`` = the tower (or ``aim_point`` with ``TargetIsWeaponOrigin``),
@@ -430,18 +431,42 @@ def reset_for_round(side: "SideState", ws: "WeaponState", spec: "WeaponSpec") ->
 
 
 def on_round_start(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
-    """Round-start hook for field ``ctx.slot``: clear targets; farm reset (see module doc)."""
+    """Round-start hook for field ``ctx.slot``: per weapon, in the order of ``CWeapon::HandleEvent(CRoundStartedEvent)``
+    @0x10036c9b4 ([RE-ECO] CONFIRMED):
+
+    1. bank interest on a ``MaxMoney`` weapon (0x10036c9c6-0x10036ca43, ``collectables.apply_bank_interest``);
+    2. ``FiresOnRoundEnd`` weapons fire here, not at round end (0x10036ca53-0x10036caa3; the CRoundEndedEvent handler
+       @0x10036cbc8 is empty): see :func:`_fire_on_round_start`;
+    3. clear the target; farm reset (see module doc)."""
+    from bloonsim.engine.collectables import apply_bank_interest
+
     assert ctx.slot is not None
     side = ms.sides[ctx.slot]
-    for _t, ws, spec in _iter_weapons(side, gd, ctx):
+    for t, ws, spec in _iter_weapons(side, gd, ctx):
+        if "MaxMoney" in spec.params and t.bank is not None:
+            apply_bank_interest(side, gd, ctx, t)
+        if spec.params.get("FiresOnRoundEnd"):
+            _fire_on_round_start(side, gd, ctx, t, ws, spec)
         ws.target = None
         reset_for_round(side, ws, spec)
 
 
-def on_round_end(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
-    """Round-end hook for field ``ctx.slot``: fire ``FiresOnRoundEnd`` weapons (MonkeyBankIncome)."""
-    assert ctx.slot is not None
-    side = ms.sides[ctx.slot]
-    for t, ws, spec in _iter_weapons(side, gd, ctx):
-        if spec.params.get("FiresOnRoundEnd") and ws.enabled:
-            fire(side, gd, ctx, t, ws, spec)
+def _fire_on_round_start(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
+                         ws: "WeaponState", spec: "WeaponSpec") -> None:
+    """[RE-ECO] CONFIRMED (CWeapon::HandleEvent(CRoundStartedEvent) 0x10036ca53-0x10036caa3): an enabled IDLE
+    ``FiresOnRoundEnd`` (+0x160) weapon counts the round (+0x168); once the count reaches
+    ``NumberOfRoundsBetweenShots`` (+0x164, ctor default 0 @0x10036c71b) it runs BeginFiring(null) and, if that
+    started the wind-up, Fire + EnterCooldown at once; the count restarts at 0. CWeapon::Process never begins firing
+    such a weapon from IDLE and returns it to IDLE after its cooldown (0x10036d0ab, 0x10036d1d7), which
+    ``process_weapon`` models by skipping it: the sim keeps it IDLE."""
+    if not ws.enabled or ws.phase != WeaponPhase.IDLE:
+        return
+    n = int(ws.private.get("rounds_since_shot", 0)) + 1
+    ws.private["rounds_since_shot"] = n
+    if n < int(spec.params.get("NumberOfRoundsBetweenShots", 0) or 0):
+        return
+    if begin_firing(side, tower, ws, spec):
+        fire(side, gd, ctx, tower, ws, spec)
+        ws.phase = WeaponPhase.IDLE
+        ws.timer = 0.0
+    ws.private["rounds_since_shot"] = 0

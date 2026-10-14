@@ -166,16 +166,34 @@ def test_bank_deposits_675_per_round(gd):
     assert len(deps) == 45 and sum(deps) == pytest.approx(675.0)
 
 
-def test_bank_income_change_at_round_completion(gd):
+def test_bank_income_change_at_round_start(gd):
+    """[RE-ECO] CONFIRMED: the FiresOnRoundEnd IncomeChange (+30) fires at the ROUND START
+    (CWeapon::HandleEvent(CRoundStartedEvent) 0x10036ca53; the CRoundEndedEvent handler @0x10036cbc8 is empty).
+    Was test_bank_income_change_at_round_completion (the WS3/WS4 round-end model)."""
     m, farm, income0, b0, before = _bank_round(gd)
-    assert m.state.players[0].income - income0 == pytest.approx(30.0)
+    assert m.state.players[0].income == income0  # nothing at this field's round completion
+    inc = m.state.players[0].income
+    _until_round(m, 3, max_ticks=4000)
+    assert m.state.players[0].income - inc == pytest.approx(30.0)
 
 
-@pending("OQ:banana_farm#2", "knob:bank_interest_order", reason="deposit, then interest x1.1 at round end, cap 5000")
-def test_bank_interest_after_first_round(gd):
+def test_bank_interest_at_next_round_start(gd):
+    """[RE-ECO] CONFIRMED (was the pending OQ:banana_farm#2 test): interest at the next ROUND START on the whole
+    balance, ``trunc(f32(balance) * 1.1f)``, then the 5000 cap (CWeapon::HandleEvent(CRoundStartedEvent)
+    0x10036c9c6-0x10036ca43); nothing at round completion."""
+    import math
+
+    from bloonsim.f32 import f32
+    from bloonsim.match.events import EventKind
+
     m, farm, income0, b0, before = _bank_round(gd)
-    assert farm.bank.balance == pytest.approx(before * 1.1)
-    assert_confirmed("OQ:banana_farm#2", round(farm.bank.balance, 2))
+    assert farm.bank.balance >= before  # the round completion added no interest
+    start = m.tick
+    r3 = _until_round(m, 3, max_ticks=4000)
+    ev = [e for e in m.state.events.since(start) if e.kind is EventKind.BANK_INTEREST and e.data["tower"] == farm.id]
+    assert len(ev) == 1 and ev[0].data["before"] > 0 and ev[0].tick == r3 - 1
+    b = ev[0].data["before"]
+    assert ev[0].data["after"] == min(float(math.trunc(f32(f32(b) * f32(1.1)))), 5000.0)
 
 
 def test_bank_cap_and_withdraw(gd):

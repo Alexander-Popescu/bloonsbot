@@ -1023,13 +1023,22 @@ Tests: `tests/ws9/test_ws9_prices.py`.
 - **Shot timing.** The farm weapon has `AllowFiringOnlyOnRoundStart`, MaxShots 2 and CooldownTime 1.0. `SpreadCooldownOverRound` is absent, so it takes its default, **true**.
   - At round start (`CWeapon::HandleEvent(CRoundStartedEvent)` @0x10036c9b4) the weapon resets its shot count and sets `CooldownTime = CRound::GetDuration() / MaxShots`, then enters cooldown. The two bunches fire at about **window/2 and window** after round start, plus wind-up ticks.
   - A farm placed during a round does the same, starting from the placement time.
-  - A farm placed *between* rounds probably fires its 2 bunches at once, 1 s apart (INFERRED; needs checking).
+  - **A farm placed *between* rounds fires its 2 bunches at once, 1 s apart (CONFIRMED, RE-ECO).** The constructor leaves the weapon IDLE (@0x10036c5c6); `HandleEvent(CTowerSpawnedEvent)` @0x10036cbd4 resets the weapon only while a round is active (0x10036cbf9); `Process` @0x10036cfd8 freezes only ManuallyFired weapons; `Fire` @0x10036db8e stops at MaxShots (0x10036dbbc). So the farm fires on its normal CooldownTime 1.0 (61 float32 ticks + 1 wind-up = 62 ticks apart) until MaxShots, then waits for the next round start.
+- **Bank (CONFIRMED, RE-ECO).** All bank and IncomeChange effects happen at **round start**, not round end. `CWeapon::HandleEvent(CRoundEndedEvent)` @0x10036cbc8 is an empty function.
+  - `HandleEvent(CRoundStartedEvent)` @0x10036c9b4, per weapon, in this order:
+    1. Interest: `balance = cvttss2si(f32(balance) × f32(InterestMultiplier))`, so the result is **truncated** (0x10036c9c6–0x10036c9f1). It is then capped at MaxMoney with an unsigned compare (0x10036ca23).
+    2. `FiresOnRoundEnd` weapons fire here (0x10036ca53–0x10036caa3), honouring `NumberOfRoundsBetweenShots` (+0x164, counter +0x168).
+    3. The farm reset described above.
+  - Deposits: `AddFunds` @0x10036e1d8 caps at MaxMoney. `GivePlayerBankedMoney` @0x10036e23c pays the balance.
+  - IncomeChange: `CIncomeChangeTask::FireAt` @0x10062e31e → `CGameProfile::UpdateIncome` @0x10024edd0 **adds** the delta, so changes are cumulative. The delta is multiplied by BonusIncomeMul (`CGameRules+0xec`).
 - **Each shot:**
   - `RandomFire` (range 120, a random 0–2 s delay) spawns a `Collectable`.
   - Value: `lerp(MoneyRange…, u)` × CGameRules+0xdc (INFERRED `CollectableIncomeMul`), truncated (`CCollectableTask::FireAt` @0x1003b6218). `u` comes from the **tower RNG**.
   - Collection (`Collect` @0x1003b6650) pays `trunc(Mod.CollectableMoney(value) × MoneyMultiplier)`.
 - **Expiry.** The collectable expires after 15 s of real time and is lost unless `GivesCashWhenExpired` is set (default false).
 - **Manual collection:** a touch within CollectionRadius 50 of the collectable's current position. The collectable moves Forward at 250 u/s with SpeedDecay 0.95 per tick and KeepOnScreen.
+- **Spawn motion (CONFIRMED, RE-ECO).** `CCollectableTask::FireAt` calls the movement at 0x1003b655a–0x1003b656c. `CForwardMovement::OnWeaponFired` @0x1003f4e76 places the collectable at the **fire position** (the farm, not the RandomFire target) and normalises the fire direction (origin → target point). It then decelerates towards the target. A zero direction does not move.
+- **KeepOnScreen (CONFIRMED structure, values OPEN).** `CForwardMovement::Process` @0x1003f4f3e **clamps** the position to the bound and negates that velocity component; it does not mirror. The bounds come from the map-area rect `CMap+0x68/+0x70` (`CMap::Load` @0x100227955), with the inner x edge moved by ±10 (@0x100b16c90) and the y top by +30 (@0x100b0f0f0). The rect values need a dynamic read.
 - Collections are sent to the opponent in batches every 0.2 s (§1.3).
 
 ---
@@ -1045,7 +1054,9 @@ Tests: `tests/ws9/test_ws9_prices.py`.
 | Round RNG (MINSTD) | as above | `CRoundFactory+0xa4`; `CRoundFactory::Seed` @0x1000945c8 maps the seed into [1, 2³¹−2] | freeplay generation (`GenerateBloonType` @0x10009310e, `GetBloonCount` @0x10009324f) |
 | `CBloonManager+0x3150` | MINSTD | — | `ApplyBloonAdjustments` @0x10010d3dd (picks 1 of 3; card-battle BloonAdjustment, unused in Assault, INFERRED) |
 | libc `rand()` (stub @0x1009bc12e) | libc | global | gameplay only in `CRandomFireTask::FireSubTasks` @0x10041c3aa (±5 jitter when no path point is found within 100 tries); otherwise visual (particles, pops, SFX) |
-| `clock()` | — | — | seeds a new tower: `CGame::HandleEvent(CTowerSpawnedEvent)` @0x1002184b9 sets `tower+0x330 = clock() mod (2³¹−1)` |
+| `clock()` (stub @0x1009bbc66) | — | — | seeds a new tower: `CGame::HandleEvent(CTowerSpawnedEvent)` 0x1002184b9–0x1002184e6 sets `tower+0x330 = clock() mod (2³¹−1)`, with 0 → 1. CPU time since process start, so **not reproducible** (sim: `new_tower_seed = "stream"`) |
+
+libc `rand()` is seeded by `srand(time(NULL))` in `CApp::PreRenderInit` (0x1007487a1) and `LoadContent` (0x10001d3c7). It is **not reproducible** either (sim: `libc_rand_source = "stream"`). CONFIRMED, RE-ECO.
 
 ### 7.2 Seeding and sharing (CONFIRMED unless noted)
 
@@ -1128,7 +1139,8 @@ Sent bloons are never in the natural-bloon list, so they never hold a round open
 
 **Initial charge.** Tower Boost and Bloon Boost start at 15/30 and become usable **15 s after game start**. Red Hot Spikes (MaxCooldown 0) is ready at once.
 - `CGameProfile::Process` updates the trackers every tick from game start, including the `InitialRoundDelay` (`CGame::ProcessGame` is not gated on rounds).
-- So the first boost is available about 9 s into round 1. The code path is CONFIRMED; the exact tick should be checked with lldb.
+- So the first boost is available about 9 s into round 1.
+- **Exact tick (CONFIRMED arithmetic, RE-ECO): 901 updates, not 900.** `Update` @0x100246a4a adds float32 dt (addss at 0x100246ae6) while `elapsed < duration` (jae at 0x100246a7b), and `IsReady` uses `≥` (setae at 0x100246ac5). 15.0f plus 900 additions of 0.016666668f is 29.99977, so the 901st update reaches 30. `CGameProfile::Process` @0x10024aa5e calls `Update` at 0x10024aa8e from `CGame::ProcessGame` (0x100214194), after systems and map. The frame offset of the first tick relative to `StartGame` still needs a dynamic check.
 
 **`PowerCooldownMultiplier` is dead config.** It is stored at `CGameRules+0x2e0` (`GR_PCMult`, `CGameRules::CGameRules` @0x10029c8e9–0x10029c932), but an exhaustive scan of every `0x2e0(` displacement on a `CGameRules` base found no reader. The real cooldown is the raw `MaxCooldown`, **30 s**. This answers the open question in `research/README.md`.
 
@@ -1165,6 +1177,7 @@ The receiver mirrors the effect and consumes a use on its copy of the tracker (�
 - Projectiles already in flight keep their fire-time snapshot (§6.2).
 - Abilities are not affected (they use `AbilityCooldown`).
 - Boosts stack multiplicatively with other modifiers on the same level, such as an opponent's Slow. Stackable defaults to true.
+- **Re-activation stacks (CONFIRMED, RE-ECO).** `CApplyTowerModifierTask::AddModifier` @0x100398be8; the constructor defaults are ReplacesPriorityLevel (+0x3eb) = 0 and Stackable (+0x3ec) = 1 (0x100398022), and the data keys are read at 0x100398885 / 0x1003988bd. A second Tower Boost during the first adds another ×0.55556 modifier (sim: `power_reactivation = "stack"`).
 
 **Duration.** `Process` @0x10039a3c4: `elapsed += dt`, and the modifiers are removed when `elapsed ≥ 12.0`. It counts real time, also between rounds.
 
@@ -1187,7 +1200,7 @@ The receiver mirrors the effect and consumes a use on its copy of the tracker (�
 **Consequences.**
 - A bloon spawning 10 s into the window is ×1.2 for only 2 s.
 - The boost is a speed status, so it multiplies with slows (§3.1).
-- Children copy the status (`GetCopy` @0x1001e1c90 resets the copy's remaining time to the **full** original duration), so each child gets the whole remaining window again. INFERRED that this is the inheritance path; the copy semantics are CONFIRMED.
+- Children copy the status (`GetCopy` @0x1001e1c90 resets the copy's remaining time (+0x18) to the **full** original duration (+0x14) unless +0x84 is set), so each child gets the whole remaining window again. **CONFIRMED (RE-ECO):** `PopBloon` calls `GetCopy` at 0x10010b7ce, and `CBloonManager::Add` creates the status with +0x84 = 0 (0x10010980a).
 
 ### 9.4 Red Hot Spikes (CONFIRMED unless noted)
 
@@ -1195,7 +1208,9 @@ The receiver mirrors the effect and consumes a use on its copy of the tracker (�
 - `TrackPower_RedHotSpikes.tower`: FireWeaponAndDestroy, LimitedAmount 3, CanBePlacedOnPath, PlacementRadius 8.
 - `.weapon`: a projectile with NumPersists 20, TerminateOnZeroPersists, RemoveOnRoundEnd false, SpreadAngle 180, **CollisionType Continual**, damage 1 Plasma.
 
-**Placement.** `CPowerButton::BeginPlacingPowerTower` @0x1004654ec → `CPowerButton::HandleEvent(CTowerPlacementDone)` @0x1004663b6 → `UsePower` + `FirePowerTasks`. The placement test is the on-path mask rule in `research/maps/placement.md`. That the PlacementRadius 8 check is applied: UNKNOWN (not traced).
+**Placement.** `CPowerButton::BeginPlacingPowerTower` @0x1004654ec → `CPowerButton::HandleEvent(CTowerPlacementDone)` @0x1004663b6 → `UsePower` + `FirePowerTasks`. The placement test is the on-path mask rule in `research/maps/placement.md`.
+- **CONFIRMED (RE-ECO):** placement goes through `CTowerPlacementScreen` → `tower_placement::can_place` @0x10053bc10 → `CMap::CanPlaceTower` @0x1002273ce. That function does the PlacementRadius 8 HitTest and then `DoesTowerOverlap` @0x10016cfa6 (at 0x10022746a). So the radius applies and **the pile cannot overlap a tower**.
+- **No cash cost (CONFIRMED):** `CalculateTowerBaseCost` @0x10053a000 returns PowerEnergyCost (`CGameRules+0x2d0`, 0 here) for types ≥ 1<<37. `buy_tower` @0x10053d749 spends energy, not cash (0x10053d887–0x10053d90d).
 
 **Lifetime.** The data key `RemoveAfterRoundStart` (value 2) does **not exist as a string in the binary**, so it is never read. With `RemoveOnRoundEnd` false, **the spikes persist across rounds until their 20 pierce is used up.**
 
@@ -1203,9 +1218,9 @@ The receiver mirrors the effect and consumes a use on its copy of the tracker (�
 
 **Spread.**
 - The spread is drawn from the power tower's RNG (§5.2). `CPowerFactory::CreatePowerTowerInstance` @0x10012b470 seeds it from its seed argument, normalised, or, if that is 0, takes one MINSTD step from the constructor default state of 1 (`CBaseTower::CBaseTower` @0x1002b12a3 sets `+0x330 = 1`).
-- Which seed `FirePowerTasks` passes for a placed track power: UNKNOWN.
+- **Seed (CONFIRMED, RE-ECO): 0.** `CPowerButton::HandleEvent(CTowerPlacementDone)` passes r8 = 0 to `FirePowerTasks` (0x1004664a5); `FirePower` also passes 0 (0x1004658a3). On the tower-factory path (0x10012b77f) a 0 seed takes one MINSTD step from 1, so the state is `48271`. A non-zero seed on that path keeps the constructor state 1; on the `CreatePowerTowerInstance` path it is normalised to `seed mod (2³¹−1)` or 1. The power tower has +0x33c set, so `CTowerManager::Add` @0x10016cafa sends no spawned event and the `clock()` reseed never runs.
 
-**LimitedAmount 3** is parsed (`CTowerFactory::Create` 0x10009b37b). Its runtime meaning (a cap on simultaneous piles, or redundant with Count 3) is UNKNOWN.
+**LimitedAmount 3** is parsed (`CTowerFactory::Create` 0x10009b37b, into STowerInfo+0x4c/+0x54) but **never read** (CONFIRMED, RE-ECO): no cap on simultaneous piles (sim: `track_power_limited_amount_cap = None`).
 
 ---
 
@@ -1249,6 +1264,8 @@ The receiver mirrors the effect and consumes a use on its copy of the tracker (�
 | "Do Red Hot Spikes expire (`RemoveAfterRoundStart: 2`)?" | The key is never parsed; the spikes persist until their pierce is used | §9.4 |
 | "Sent-MOAB half health while round < 30" | CONFIRMED in `Add` (`CGameRules+0x3c`), sent top layer only | §8.3 |
 | BloonSpawnTimeMul applies to sends? | No, only to natural rounds | §8.1 |
+| Bank interest and bank IncomeChange at round end (earlier ES / sim) | Both run at the **next round start** (`CRoundStartedEvent` handler); the round-end handler is empty; interest is truncated to an integer | §6.4 |
+| First boost ready on tick 900 | 901 float32 updates (15 + 900·dt = 29.99977 < 30) | §9.1 |
 
 ## UNKNOWN list
 
@@ -1258,14 +1275,14 @@ The receiver mirrors the effect and consumes a use on its copy of the tracker (�
 4. `PercentageChance` for statuses other than MoveToPath and Tornado.
 5. ReturnToSender / MoveToTouch movement, and aircraft movement beyond the outline in §6.3.
 6. Whether aircraft are excluded from Tower Boost (`ModifyMovingTowers` false).
-7. A Banana Farm placed between rounds (INFERRED: fires immediately).
+7. ~~A Banana Farm placed between rounds (INFERRED: fires immediately).~~ RESOLVED (RE-ECO, §6.4): it fires immediately, 1 s apart, up to MaxShots.
 8. Grid cell size (INFERRED 20×20).
 9. The fail-safe round timer: whether `CRoundManager+0x3c` is exactly `CRound::GetDuration()` at round start (the tower analysis says yes, @0x100157182).
 10. The meaning of the `CGameProfile+0x240` timer.
-11. Red Hot Spikes: what LimitedAmount 3 does, whether the PlacementRadius check applies, and the seed passed for its spread RNG.
-12. The exact tick of the first boost availability (expected tick 900 = 15 s after `StartGame`).
+11. ~~Red Hot Spikes: what LimitedAmount 3 does, whether the PlacementRadius check applies, and the seed passed for its spread RNG.~~ RESOLVED (RE-ECO, §9.4): LimitedAmount is never read, the radius and overlap checks apply, and the seed is 0.
+12. The exact tick of the first boost availability. Partly RESOLVED (RE-ECO, §9.1): 901 tracker updates; the frame offset of the first update relative to `StartGame` still needs a dynamic check.
 13. Which player slot the bot occupies (host = slot 0, INFERRED). This decides tower-reseed order and who schedules rounds.
-14. The child-inheritance path of the Bloon Boost status (`GetCopy`, INFERRED).
+14. ~~The child-inheritance path of the Bloon Boost status (`GetCopy`, INFERRED).~~ RESOLVED (RE-ECO, §9.3): `PopBloon` → `GetCopy` resets to the full duration.
 
 ## Dynamic confirmation plan
 

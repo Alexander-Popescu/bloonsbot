@@ -47,15 +47,27 @@ class UnknownsConfig:
     # ---- RNG (ES §7) ----
     #: Seed of a tower placed mid-round: the game uses clock() (not reproducible) until the next round-start
     #: reseed. "stream" = draw it from rng stream "side<i>.clock_seed".
+    #: [RE-ECO] CONFIRMED (not reproducible): CGame::HandleEvent(CTowerSpawnedEvent) 0x1002184b9-0x1002184e6 sets
+    #: tower+0x330 = clock() mod (2^31-1), 0 -> 1 (libc ``_clock`` stub @0x1009bbc66; CPU time of the process). A tower
+    #: added with +0x33c set (power towers, CTowerManager::Add @0x10016cafa) gets no CTowerSpawnedEvent. Only an lldb
+    #: read can give real values; "stream" stays the sim stand-in.
     new_tower_seed: str = "stream"
     #: Seed the host sends with each round (freeplay generation). Its origin (host CRoundFactory+0xa8 state) is
     #: not modelled; "stream" = rng stream "host.round_seed".
     round_seed_source: str = "stream"
     #: libc rand() jitter in RandomFire.FireSubTasks (+-5 when no path point is found in 100 tries); "stream".
+    #: [RE-ECO] CONFIRMED (not reproducible): libc ``rand()`` (stub @0x1009bc12e), seeded once per process with
+    #: ``srand(time(NULL))`` (CApp::PreRenderInit 0x1007487a1-0x1007487aa, CBloonsTD5Game::LoadContent
+    #: 0x10001d3c7-0x10001d3d0) and shared with every cosmetic rand() caller (particles, pops, SFX), so its state at a
+    #: RandomFire fallback depends on wall-clock time and everything drawn before. "stream" stays the sim stand-in.
     libc_rand_source: str = "stream"
     #: Seed passed to CreatePowerTowerInstance for a placed track power (Red Hot Spikes spread). ES UNKNOWN 11.
-    #: None -> lenient: seed 0 path (one MINSTD step from state 1).
-    track_power_seed: int | None = None
+    #: [RE-ECO] CONFIRMED 0: CPowerButton::HandleEvent(CTowerPlacementDone) passes r8d = 0 to FirePowerTasks
+    #: (0x1004664a5), as does CPowerButton::FirePower (0x1004658a3). Red Hot Spikes (tower type 1<<37, PlacementMode
+    #: Tower = 2) takes FirePowerTasks' tower-factory path (0x10012b77f): CTowerFactory::Instantiate leaves +0x330 = 1
+    #: (CBaseTower ctor @0x1002b12a3) and, the seed being 0, one MINSTD step is taken (0x10012b7a6-0x10012b7d5):
+    #: state 48271. A non-zero seed (only replayed copies) leaves the state at 1 on that path.
+    track_power_seed: int | None = 0
 
     # ---- bloons / paths (ES §3) ----
     #: Child spacing per parent type, px (half the compound-sprite width, capped at 20). ES UNKNOWN 1.
@@ -82,6 +94,10 @@ class UnknownsConfig:
     boosts_affect_aircraft: bool = True
     #: Re-activating a power while its effect runs: timed modifiers are Stackable by default (ES §6.2), so a
     #: second Tower Boost adds a second modifier ("stack"). INFERRED.
+    #: [RE-ECO] CONFIRMED "stack": CApplyTowerModifierTask::AddModifier @0x100398be8 clears the priority level only
+    #: when ReplacesPriorityLevel (+0x3eb) is set or Stackable (+0x3ec) is clear (0x100398c24-0x100398ce3); ctor
+    #: defaults +0x3eb = 0, +0x3ec = 1 (0x100398018/0x100398022, keys read at 0x100398885/0x1003988bd) and
+    #: TowerPower_Boost.weapon sets neither. (With a 30 s cooldown and a 12 s boost it cannot overlap itself here.)
     power_reactivation: str = "stack"
     #: Upgrading: a swapped-in weapon is a new CWeapon (idle = ready); in-place edits keep the timer (ES §6.1,
     #: INFERRED). "new_weapon_idle" | "keep_all".
@@ -93,12 +109,24 @@ class UnknownsConfig:
 
     # ---- economy / farms (banana_farm.md, ES §6.4) ----
     #: Banana Farm placed between rounds: INFERRED it fires its shots at once, 1 s apart (ES UNKNOWN 7).
+    #: [RE-ECO] CONFIRMED "fire_immediately": CWeapon::HandleEvent(CTowerSpawnedEvent) @0x10036cbd4 only resets the
+    #: AllowFiringOnlyOnRoundStart weapon while a round is active (rm+0x40, 0x10036cbf9); otherwise the new weapon keeps
+    #: its ctor state IDLE (+0x60 = 2 @0x10036c5c6), CWeapon::Process (frozen only for ManuallyFired/+0x188 weapons,
+    #: 0x10036d00f-0x10036d02f) begins firing (RequiresTargetToFire false) and CWeapon::Fire @0x10036db8e fires while
+    #: shots(+0x140) < MaxShots(+0x130): MaxShots shots, the data CooldownTime (1.0 s) + wind-up apart.
     farm_between_rounds: str = "fire_immediately"
     #: Sell value basis: trunc(SellPriceModifier x value); the composition of "value" is UNKNOWN.
     sell_value_basis: str = "total_spent"
     #: Bank IncomeChange (+30/+80) applied at every round end and cumulative (banana_farm.md OQ 1).
+    #: [RE-ECO] CONFIRMED True, but at ROUND START: "FiresOnRoundEnd" (+0x160, CWeaponFactory::Create 0x1000adbbc)
+    #: weapons fire from CWeapon::HandleEvent(CRoundStartedEvent) 0x10036ca53-0x10036caa3 (enabled, IDLE, counter
+    #: +0x168 >= NumberOfRoundsBetweenShots +0x164, default 0); the CRoundEndedEvent handler @0x10036cbc8 is empty.
+    #: CIncomeChangeTask::FireAt @0x10062e31e -> CGameProfile::UpdateIncome @0x10024edd0 adds (income += delta).
     bank_income_change_cumulative: bool = True
     #: Bank round order: "deposit_then_interest" (assumed in banana_farm.md).
+    #: [RE-ECO] CONFIRMED "deposit_then_interest": the interest runs at the next ROUND START on the whole balance
+    #: (CWeapon::HandleEvent(CRoundStartedEvent) 0x10036c9c6-0x10036ca43), after every deposit of the round
+    #: (CWeapon::AddFunds @0x10036e1d8 during the round), then the MaxMoney cap.
     bank_interest_order: str = "deposit_then_interest"
     #: Non-faithful convenience: collect pickups automatically (off for faithful play).
     assist_auto_collect: bool = False
@@ -111,10 +139,20 @@ class UnknownsConfig:
 
     # ---- powers (ES §9.4) ----
     #: Red Hot Spikes "LimitedAmount 3": None = no extra cap beyond Count (meaning UNKNOWN, ES UNKNOWN 11).
+    #: [RE-ECO] CONFIRMED None: LimitedAmount is stored at STowerInfo+0x4c/+0x54 (CTowerFactory::Create
+    #: 0x10009b37b-0x10009b3e3) and nothing else in __text reads those offsets (only the STowerInfo ctor 0x1000a6a11).
     track_power_limited_amount_cap: int | None = None
     #: Whether the PlacementRadius 8 footprint is used for track-power placement (ES UNKNOWN 11).
+    #: [RE-ECO] CONFIRMED True: the power tower is placed through CTowerPlacementScreen (BeginPlacingPowerTower
+    #: @0x1004654ec) -> tower_placement::can_place @0x10053bc10 -> CMap::CanPlaceTower(CBaseTower*) @0x1002273ce:
+    #: UseRadiusPlacement (+0x217) -> HitTest(PATH) over the +0x218 radius (0x100227402-0x10022752a).
     track_power_uses_placement_radius: bool = True
     #: Track-power tower BaseCost (1) charged in cash? (powers.md OQ 6)
+    #: [RE-ECO] CONFIRMED False: BeginPlacingPowerTower sets the placement data's "pay with energy" byte (data+0x39 =
+    #: 1, 0x100465547), copied to CTowerPlacementScreen+0x27b (Init 0x100539a25); CalculateTowerBaseCost @0x10053a000
+    #: then returns PowerEnergyCost (CGameRules+0x2d0, 0 in FreePowerups) for tower types >= 1<<37, and buy_tower
+    #: @0x10053d749 spends it as energy
+    #: (SpendEnergy, 0x10053d887-0x10053d90d), never RemoveMoney. BaseCost is not charged.
     track_power_charges_base_cost: bool = False
 
     # ---- match / lobby ----
@@ -176,14 +214,23 @@ class UnknownsConfig:
     tower_rng_unit: str = "x_over_m"
     #: Initial heading of a collectable's Forward movement (ES §6.4 gives speed 250, decay 0.95, KeepOnScreen, but
     #: not the direction). "from_tower" = away from the owner tower (research: "drifts outward"); "none" = 0 rad.  [WS4]
-    collectable_heading: str = "from_tower"
+    #: [RE-ECO] CONFIRMED "fire_direction": CCollectableTask::FireAt calls the movement's OnWeaponFired with its FireAt
+    #: position and direction (0x1003b655a-0x1003b656c); CForwardMovement::OnWeaponFired @0x1003f4e76 uses the
+    #: movement's Direction key if set, else the fire direction, normalised (zero stays zero = no movement), and puts
+    #: the task at the FireAt POSITION (vtable +0x58). A banana's RandomFire passes (origin, random offset)
+    #: (CRandomFireTask::FireSubTasks, no TargetIsWeaponTaskOrigin), so it starts at the tower and flies outward.
+    #: "from_tower" = the old WS4 model (start at the random point, heading away from the tower).
+    collectable_heading: str = "fire_direction"
     #: Collectable expiry test after ``elapsed += dt`` (ES §6.4: "expires after 15 s"; comparator not traced).  [WS4]
     collectable_expiry_compare: str = ">="
     #: Bank deposits stop at MaxMoney (research/towers/banana_farm.md: the wiki says it "stops producing at the
     #: cap"); False = deposits beyond the cap are kept until the interest step.  [WS4]
     bank_deposits_capped: bool = True
     #: Rounding of the bank balance after interest: "none" (float64) | "trunc" (whole dollars). Not in ES.  [WS4]
-    bank_interest_rounding: str = "none"
+    #: [RE-ECO] CONFIRMED "trunc": the balance is a CCryptVar<unsigned> (+0x174); at round start
+    #: ``balance = cvttss2si(f32(balance) * f32(InterestMultiplier +0x170))`` (0x10036c9e4-0x10036c9f1), then
+    #: ``balance > MaxMoney (+0x16c) -> MaxMoney`` (unsigned compare, 0x10036ca23). "trunc" = that float32 product.
+    bank_interest_rounding: str = "trunc"
     #: TowerModifier ``ApplyToUserTower`` default when the key is absent. INFERRED False: every self-buff in the
     #: data (Range 0, strict d^2 < r^2) sets it true explicitly.  [WS4]
     apply_to_user_tower_default: bool = False
@@ -197,9 +244,15 @@ class UnknownsConfig:
     #: Bloon Boost status on children (ES §9.3, UNKNOWN 14): "full_duration" = GetCopy resets the copy to the full
     #: original duration (copy semantics CONFIRMED, inheritance path INFERRED); "remaining" = keep the parent's
     #: remaining time.  [WS4]
+    #: [RE-ECO] CONFIRMED "full_duration": CBloonManager::PopBloon copies every surviving status to each child with
+    #: GetCopy (vtable +0x10, 0x10010b7ce) + AddStatusEffect (0x10010b80c); CModifySpeedStatusEffect::GetCopy
+    #: @0x1001e1c90 sets the copy's remaining (+0x18) to the original duration (+0x14) unless +0x84 is set, and the
+    #: Bloon Boost status is built with +0x84 = 0 (CBloonManager::Add 0x10010980a). Process @0x1001e1d54 counts +0x18.
     bloon_boost_child_copy: str = "full_duration"
     #: Track-power placement also runs DoesTowerOverlap against the player's towers (not traced, ES §9.4).  [WS4]
-    track_power_checks_overlap: bool = False
+    #: [RE-ECO] CONFIRMED True: CMap::CanPlaceTower(CBaseTower*) ends with !CTowerManager::DoesTowerOverlap
+    #: (0x10022746a-0x10022747d) for every tower, power towers included (placement screen path, see above).
+    track_power_checks_overlap: bool = True
     #: Diminishing returns on re-applied statuses (Ice: DiminishingReturnsDur/Mult/Max). CONFIRMED
     #: (CApplyStatusEffectTask::Apply 0x1003967b2-0x10039697e, CDiminishingReturnsStatusEffect 0x100677e0e-0x1006781b6;
     #: ES §5.9): n = applications within Dur of the last one, refused at n >= Max, duration x Mult^n, an existing
