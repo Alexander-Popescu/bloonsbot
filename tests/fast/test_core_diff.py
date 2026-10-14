@@ -304,6 +304,19 @@ def test_speed_chain_identical(gd, cpp, monkeypatch):
     assert probe.chains > 0
 
 
+def test_analysis_exclusions_identical(gd, cpp):
+    """The analysis hooks ``target_exclude_types`` / ``damage_exclude_types`` (C++ targeting routes such a field to
+    the Python scan, ``core.use_cpp_targeting``)."""
+    res = {}
+    for c in ("py", "cpp"):
+        ms = zoo_state(gd, c, ("DartMonkey", "BombTower", "NinjaMonkey"))
+        for side in ms.sides:
+            side.target_exclude_types = ("Ceramic", "Zebra")
+            side.damage_exclude_types = ("Lead",)
+        res[c] = step_digests(Match.from_state(ms, gd), 300, 30)
+    assert _diff(res["py"], res["cpp"]) == []
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("group", range(8))
 @pytest.mark.parametrize("round_index,map_name", [(30, "mine"), (25, "interchange"), (35, "park")])
