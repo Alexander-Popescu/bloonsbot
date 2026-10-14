@@ -368,6 +368,21 @@ def _update_aim(side: "SideState", tower: "TowerState", ws: "WeaponState") -> No
     ws.aim_angle = heading_to(tower.x, tower.y, float(side.bloons.x[r]), float(side.bloons.y[r]))
 
 
+def with_fire_modifiers(snapshot: tuple[Any, ...], ws: "WeaponState") -> tuple[Any, ...]:
+    """[WS9] ``CWeapon::Fire`` 0x10036dc93-0x10036dcf8 (CONFIRMED): after copying the tower's stack, every entry
+    ``(period, modifier)`` of the weapon's per-fire map (+0x148, ``CWeapon::AddFireCountModifier`` @0x10036db48) with
+    ``shots(+0x140) % period == 0`` is added at level 0 (``CModifierStack::AddModifier(mod, 0)``), i.e. after the
+    level-0 entries already copied. Kept as ``ws.private["fire_modifiers"] = [(period, {stat: (a, b)})]``."""
+    out = list(snapshot)
+    for period, values in ws.private["fire_modifiers"]:
+        if period and ws.shots_this_round % int(period) == 0:
+            mi = modifiers.ModifierInstance(insertion_id=1 << 62, level=0, source=f"fire:slot{ws.slot}",
+                                            values=dict(values))
+            idx = sum(1 for m in out if m.level <= 0)
+            out.insert(idx, mi)
+    return tuple(out)
+
+
 def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState", ws: "WeaponState",
          spec: "WeaponSpec") -> None:
     """Run the weapon's task tree once (creating live tasks with a modifier snapshot)."""
@@ -393,6 +408,8 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
     from bloonsim.engine.tasks import take_snapshot
 
     snapshot = take_snapshot(tower)
+    if ws.private.get("fire_modifiers"):
+        snapshot = with_fire_modifiers(snapshot, ws)
     tctx = TaskContext(side=side, gd=gd, ctx=ctx, owner_player=tower.owner, tower=tower, weapon_slot=ws.slot,
                        origin=origin, target_bloon=ws.target if row is not None else None,
                        target_point=target_point, hit_row=row, modifier_snapshot=snapshot,

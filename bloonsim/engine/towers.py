@@ -203,8 +203,14 @@ def _sync_weapons(ctx: "StepContext", tower: TowerState, old: "ResolvedTower | N
         ctx.report_unknown("weapon_on_swap", ctx.unknowns.weapon_on_swap)
     fresh = []
     out: list[WeaponState | None] = []
+    removed = tower.flags.get("removed_slots") or ()
     for slot, w in enumerate(new.weapons):
         cur = tower.weapons[slot] if slot < len(tower.weapons) else None
+        if w is None or slot in removed:
+            # [WS9] a slot emptied by CWeaponSlot::RemoveWeapon (Temple sacrifice, @0x100484b6d) stays empty: an
+            # upgrade's in-place Adjust has no weapon to edit (INFERRED)
+            out.append(None)
+            continue
         if w is None:
             out.append(None)
             continue

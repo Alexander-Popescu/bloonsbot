@@ -349,6 +349,16 @@ class UnknownsConfig:
     #: round start and round complete). "current" = ``RoundState.round_seed`` at spawn time. lldb: ``x/wx
     #: $rdi+0x3150`` at 0x10010d2ea and compare with the round seed sent in SHostStartingARound.
     bloon_adjustment_seed: str = "current"
+    #: Temple sacrifice: ``CSacrificeTask::Process`` @0x100484bca calls EnableWeapons when the spawn animation's
+    #: ``PlayTill(length - 0.005)`` ends (CAnimationSystem::Process state 4 @0x100721e76: ``time += dt * 1.0`` until
+    #: ``time >= till``). "animation" = length 1.5 s (SuperMonkeyTempleSpawn.json StageLength; that CAnimationSystem+0x0
+    #: holds StageLength is INFERRED), advanced by the fixed dt each TASKS pass; "immediate" = at FireAt. lldb: ticks
+    #: between 0x100484556 (FireAt) and 0x10048499c (EnableWeapons).
+    sacrifice_enable_delay: str = "animation"
+    #: Temple sacrifice candidates: ``CTowerManager::GetTowersInRange`` @0x10016e580 walks the manager's list with
+    #: an empty filter (ctor @0x10016c5f0). Whether aircraft and power towers are in that list is not settled.
+    #: Default: kinds "tower" and "subtower". lldb: at 0x10048464c dump the vector at $rbp-0x60 with a Heli in range.
+    sacrifice_candidate_kinds: tuple[str, ...] = ("tower", "subtower")
 
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:

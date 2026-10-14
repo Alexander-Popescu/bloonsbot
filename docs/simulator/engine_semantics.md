@@ -1121,6 +1121,49 @@ Tests: `tests/ws9/test_ws9_overclock.py`.
 
 Code: `engine/tasks/special.py`, `engine/spawning.apply_bloon_adjustments`. Tests: `tests/ws9/test_ws9_cobra.py`.
 
+### 6.1e Temple of the Monkey God: CSacrificeTask (CONFIRMED, WS9)
+
+The Temple upgrade fills slots 7–34: 7 Temple, 8 EvilTemple, 9 TempleSacrifice, and five bonus weapons per
+category from slot 10 on. `PlacementFiringSequence [9]` fires the sacrifice once, when the upgrade is bought.
+
+- **FireAt @0x100484556:**
+  - It disables every slot of the tower (slot+0x10 = 0).
+  - It takes `CTowerManager::GetTowersInRange(point, Mod.TargetRange)` @0x10016e580 (strict `d² < r²`, manager
+    order, empty filter). It skips the Temple itself and towers whose sell flag +0x145 is clear.
+  - For each remaining tower it adds the tower's total spent (+0x1b4, u32) to a counter chosen by the tower-type
+    flag (+0x118):
+    - +0x1e0: Bomb or Mortar;
+    - +0x1e4: Ice;
+    - +0x1e8: Glue;
+    - +0x1f0: Apprentice;
+    - +0x1ec: everything else.
+  - It clears the tower's +0x145 and sets +0x184, so the tower manager removes it without a refund. The two Effect
+    sub-tasks are cosmetic.
+  - Last, it calls StartAnimation, which runs `PlayTill(length − 0.005)` on the spawn sprite.
+- **Process @0x100484bca:** advances the sprite (`CAnimationSystem::Process` state 4: `time += dt`, ending at
+  `time ≥ till`). When the animation ends it calls EnableWeapons and terminates. The sim uses 1.5 s, the StageLength
+  of SuperMonkeyTempleSpawn.json (knob `sacrifice_enable_delay`).
+- **EnableWeapons @0x10048499c:**
+  - For each category c it takes the highest k with `counter > [0, 1500, 4000, 10000, 30000][k]` (table
+    @0x100b21390, unsigned). It enables slot `10 + 5c + k` (only that one) and adds `k + 1` to the bonus.
+  - It enables slot 7, and enables slot 18 if slot 19 is enabled.
+  - Slot 7's weapon gets a per-fire modifier: `AddFireCountModifier(1, …)` stores the pair `(1.0, bonus)` at
+    +0x80/+0x84, which is the Damage pair (`CalculateDamage` @0x1002b6a28).
+  - `CWeapon::Fire` adds each per-fire modifier at level 0 when `shots % key == 0` (0x10036dcad). With key 1 that is
+    every shot, so Temple damage is 4 + bonus.
+  - Slot 8 is enabled only if the task's fire-time stack enables it (`CalculateWeaponSlotEnabled`). No arena data
+    sets a slot override.
+  - Every slot from 9 on that is still disabled loses its weapon (`CWeaponSlot::RemoveWeapon`). Slots 0–8 keep
+    theirs, disabled.
+- Sim:
+  - Candidate kinds are set by the knob `sacrifice_candidate_kinds`. Removal is immediate (TOWER_SOLD with value 0
+    and `sacrificed`).
+  - Emptied slots are kept in `tower.flags["removed_slots"]` and stay empty after later upgrades (INFERRED: an
+    in-place Adjust has no weapon to edit).
+
+Code: `engine/tasks/special.py` (`sacrifice`, `sacrifice_enable_weapons`), `engine/weapons.with_fire_modifiers`.
+Tests: `tests/ws9/test_ws9_sacrifice.py`.
+
 ### 6.2 Buffs / modifier stack (CONFIRMED)
 
 - **Pairs.** Each `[a, b]` pair means `x → x·a + b`. PoppingPower, Damage, FireCount and CollectableMoney are truncated to int after each step.

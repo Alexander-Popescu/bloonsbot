@@ -11,6 +11,7 @@ WS4: handlers whose behaviour is not documented report ``UNIMPLEMENTED`` once pe
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from bloonsim.engine import collectables as _collectables  # noqa: F401  (registers live kind "collectable")
@@ -370,7 +371,147 @@ def _register_player_damage_handler() -> None:
 _register_player_damage_handler()
 
 
-@register("Sacrifice", "TransferGame", "RedeployTower")
+#: ``CSacrificeTask::EnableWeapons`` thresholds @0x100b21390 (u32, compared with ``ja``)
+SACRIFICE_THRESHOLDS = (0, 1500, 4000, 10000, 30000)
+#: tower-type flag (+0x118, ``1 << index`` of CTowerFactory's names) -> counter (+0x1e0 + 4c), FireAt 0x100484681:
+#: Bomb/Mortar 0 (Explosion slots 10-14), Ice 1 (Freeze 15-19), Glue 2 (20-24), Apprentice 4 (Wind 30-34), else 3
+#: (Sharp 25-29)
+SACRIFICE_CATEGORY = {"BombTower": 0, "MortarTower": 0, "IceTower": 1, "GlueGunner": 2, "MonkeyApprentice": 4}
+#: ``StartAnimation`` @0x1004848ce: ``PlayTill(length + (-0.005f))``; SuperMonkeyTempleSpawn.json StageLength 1.5
+SACRIFICE_ANIM_TILL = f32(f32(1.5) + f32(-0.005))
+
+
+@dataclass(slots=True)
+class SacrificeState:
+    """Live ``CSacrificeTask`` between FireAt and EnableWeapons (counters +0x1e0..+0x1f0, u32)."""
+
+    id: int
+    owner_tower: int
+    owner_player: int
+    totals: list[int]
+    elapsed: float = 0.0  # float32 animation time
+    kind: str = "sacrifice"
+    alive: bool = True
+    remove_on_round_end: bool = False
+
+
+@register("Sacrifice")
+def sacrifice(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[WS9] ``CSacrificeTask::FireAt`` @0x100484556 (CONFIRMED, ES §6.1e; key SpriteFile only). Temple of the Monkey
+    God, fired by ``PlacementFiringSequence [9]`` when the upgrade is bought:
+
+    * all weapon slots of the tower are disabled (slot+0x10 = 0, 0x1004845ca);
+    * ``GetTowersInRange(fire point, Mod.TargetRange(weapon TargetRange))`` @0x10016e580 (strict ``d² < r²``, in
+      the manager's order); each tower other than the Temple whose sell flag (+0x145) is set adds its total spent
+      (+0x1b4, u32) to its category counter, is made unsellable (+0x145 = 0) and is removed (+0x184 = 1: the tower
+      manager drops it; no refund). The sub-tasks (two Effects) are cosmetic;
+    * ``StartAnimation``; the live task's Process enables the bonus weapons when it ends
+      (``UnknownsConfig.sacrifice_enable_delay``).
+
+    Sim: the removal is immediate and emits TOWER_SOLD with value 0 (``sacrificed``)."""
+    from bloonsim.engine import towers as towers_mod
+    from bloonsim.engine.tasks import add_live_task
+    from bloonsim.engine.weapons import weapon_range
+    from bloonsim.match.events import Event, EventKind
+
+    tower = tctx.tower
+    if tower is None:
+        return
+    side, ctx = tctx.side, tctx.ctx
+    for ws in tower.weapons:
+        if ws is not None:
+            ws.enabled = False
+    specs = towers_mod.spec(tctx.gd, tower, towers_mod.ctx_policy(ctx)).weapons
+    slot = tctx.weapon_slot
+    w = specs[slot] if slot is not None and slot < len(specs) else None
+    r = weapon_range(tower, w) if w is not None else f32(0.0)
+    r2 = f32(r * r)
+    cx, cy = tctx.origin
+    kinds = ctx.unknowns.sacrifice_candidate_kinds
+    if tuple(kinds) != ("tower", "subtower"):
+        ctx.report_unknown("sacrifice_candidate_kinds", kinds)
+    totals = [0, 0, 0, 0, 0]
+    for t in list(side.towers.values()):
+        if t.id == tower.id or t.kind not in kinds or t.id not in side.towers:
+            continue
+        dx, dy = f32(t.x - cx), f32(t.y - cy)
+        if not r2 > f32(f32(dx * dx) + f32(dy * dy)):
+            continue
+        c = SACRIFICE_CATEGORY.get(t.type_name, 3)
+        totals[c] = (totals[c] + int(t.total_spent)) & 0xFFFFFFFF
+        towers_mod.remove_tower(side, ctx, t.id)
+        ctx.emit(Event(kind=EventKind.TOWER_SOLD, tick=ctx.tick, player=t.owner, side=side.index,
+                       data={"tower_id": t.id, "type": t.type_name, "value": 0, "sacrificed": True}))
+    st = SacrificeState(id=ctx.new_id(), owner_tower=tower.id, owner_player=tctx.owner_player, totals=totals)
+    if ctx.unknowns.sacrifice_enable_delay == "immediate":
+        sacrifice_enable_weapons(tower, totals)
+        return
+    if ctx.unknowns.sacrifice_enable_delay != "animation":
+        ctx.report_unknown("sacrifice_enable_delay", ctx.unknowns.sacrifice_enable_delay)
+    add_live_task(side, ctx, st)
+
+
+@register_live("sacrifice")
+def live_sacrifice(side, gd, ctx, st) -> None:  # noqa: ANN001 - LiveProcessor signature
+    """``CSacrificeTask::Process`` @0x100484bca: the sprite's animation advances ``time += dt * 1.0`` and ends at
+    ``time >= till`` (CAnimationSystem::Process state 4 @0x100721e76); then EnableWeapons and Terminate."""
+    tower = side.towers.get(st.owner_tower)
+    if tower is None:
+        st.alive = False
+        return
+    st.elapsed = f32(st.elapsed + f32(ctx.dt))
+    if st.elapsed < SACRIFICE_ANIM_TILL:
+        return
+    sacrifice_enable_weapons(tower, st.totals)
+    st.alive = False
+
+
+def sacrifice_level(total: int) -> int:
+    """Highest ``k`` with ``total > SACRIFICE_THRESHOLDS[k]`` (unsigned), -1 for none (0x1004849e3-0x1004849f4)."""
+    for k in range(4, -1, -1):
+        if (total & 0xFFFFFFFF) > SACRIFICE_THRESHOLDS[k]:
+            return k
+    return -1
+
+
+def sacrifice_enable_weapons(tower: "TowerState", totals: list[int]) -> int:
+    """[WS9] ``CSacrificeTask::EnableWeapons`` @0x10048499c (CONFIRMED, ES §6.1e). Per category c with level k:
+    enable slot ``10 + 5c + k`` (only the highest level) and add ``k + 1`` to the bonus. Enable slot 7 (the Temple
+    weapon); slot 18 too when slot 19 is enabled. Slot 7's weapon gets the per-fire modifier ``Damage x1 + bonus``
+    on every shot (``AddFireCountModifier(1, ...)``, +0x80/+0x84 are the Damage pair; ``weapon+0x184 = bonus``).
+    Slot 8 (EvilTemple) is enabled only when the task's fire-time stack enables it (vtable+0xd8
+    CalculateWeaponSlotEnabled); no arena data sets a slot override, so it stays off. Finally every slot from 9 on
+    that is still disabled loses its weapon (``CWeaponSlot::RemoveWeapon``), the sacrifice slot 9 included.
+    Returns the bonus."""
+    weps = tower.weapons
+    bonus = 0
+
+    def _enable(i: int) -> None:
+        if i < len(weps) and weps[i] is not None:
+            weps[i].enabled = True
+
+    for c in range(5):
+        k = sacrifice_level(totals[c])
+        if k >= 0:
+            _enable(10 + 5 * c + k)
+            bonus += k + 1
+    _enable(7)
+    if len(weps) > 19 and weps[19] is not None and weps[19].enabled:
+        _enable(18)
+    if len(weps) > 7 and weps[7] is not None:
+        weps[7].private["fire_modifiers"] = [(1, {"Damage": (1.0, float(f32(float(bonus))))})]
+        weps[7].private["sacrifice_bonus"] = bonus
+    if len(weps) >= 10:
+        removed = set(tower.flags.get("removed_slots") or ())
+        for i in range(9, len(weps)):
+            if weps[i] is not None and not weps[i].enabled:
+                weps[i] = None
+                removed.add(i)
+        tower.flags["removed_slots"] = tuple(sorted(removed))
+    return bonus
+
+
+@register("TransferGame", "RedeployTower")
 def binary_only(task: "TaskSpec", tctx: TaskContext) -> None:
     """Behaviour coded in the binary; implement each only from research (else keep raising)."""
     tctx.ctx.report_unimplemented(task.type)
