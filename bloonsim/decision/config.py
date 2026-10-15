@@ -1,0 +1,92 @@
+"""SearchPlayer tunables and presets.
+
+Every number here is a decision-layer tuning parameter (work budgets, margins, horizons), not game behaviour; game
+numbers come from ``GameData``. Work budgets are counted in fork rollouts and simulated ticks, never in wall time,
+so a decision depends only on the state and the configuration (reproducible); the wall-clock latency of a think on
+the worker pool is measured by :mod:`bloonsim.decision.latency`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+
+@dataclass(frozen=True, slots=True)
+class SearchConfig:
+    name: str = "default"
+    #: the scripted plan the search overlays steer, and the fallback when no search result is available
+    base: str = "meta"
+    #: keep the base plan's own scheduled rushes (the kill search fires on top of them)
+    base_rushes: bool = True
+    #: think results are applied this many ticks after the think started (virtual latency of the async search)
+    latency_ticks: int = 30
+
+    # ---- defence: does our board hold what the opponent can afford? ----
+    defence: bool = True
+    threat_from_round: int = 2
+    threat_period_s: float = 4.0  # re-check at most this often
+    threat_skip_max: int = 3  # a safe check is repeated only when its inputs changed, or after this many periods
+    threat_horizon_s: float = 6.0  # rushes the opponent can buy within this many seconds
+    threat_sim_s: float = 15.0  # seconds simulated after the last send spawned
+    threat_variants: int = 6  # dominant send variants (reduced Pareto front)
+    threat_boosted: int = 2  # the largest ones also with Bloon Boost
+    #: a rush "breaks" us if it kills us or costs more than this fraction of our lives (lives only matter at 0;
+    #: a lower tolerance buys defence the opponent's real plan never tests, and loses the eco race)
+    threat_tolerance_frac: float = 0.30
+    threat_tolerance_max: int = 1000
+    fix_candidates: int = 7  # defence purchases tried per think (x fix_threats forks: one pool batch)
+    #: steps of the base plan are bought anyway later: rank them at this fraction of their cost
+    fix_plan_discount: float = 0.5
+    fix_threats: int = 2  # against the worst failing threats
+    fix_max_plan_steps: int = 3  # base-plan prefixes (1..n next defence steps) among the candidates
+    fix_cash_payouts: int = 2  # candidates may cost up to cash + this many income payouts
+    defence_order_s: float = 20.0  # an unfulfilled defence order expires after this
+    #: opponent cash upper bound = estimate x (1 + margin) + abs (covers unseen sends' timing, farms, discounts)
+    opp_cash_margin: float = 0.10
+    opp_cash_abs: float = 100.0
+
+    # ---- attack: is there a lethal rush we can afford now? ----
+    attack: bool = True
+    kill_from_round: int = 2
+    kill_period_s: float = 3.0
+    kill_horizon_s: float = 2.0  # rushes we can buy within this many seconds (cash now + at most one payout)
+    kill_sim_s: float = 30.0
+    kill_variants: int = 8
+    kill_boosted: int = 3
+    kill_lives_margin: float = 0.35  # the rush must kill an opponent with (1 + margin) x their lives
+    kill_min_cash: float = 300.0
+    kill_refine: int = 4  # one batch of smaller counts of the winning variant
+    kill_order_s: float = 15.0
+    #: if nothing is lethal now: also try the rushes affordable after saving up to this many seconds (0 = off); a
+    #: lethal one becomes a kill order whose sends wait for the cash (eco and plan purchases pause meanwhile)
+    kill_save_horizon_s: float = 0.0
+
+    def with_(self, **kw: object) -> "SearchConfig":
+        return replace(self, **kw)
+
+
+PRESETS: dict[str, SearchConfig] = {
+    "default": SearchConfig(),
+    "defence_only": SearchConfig(name="defence_only", attack=False),
+    "attack_only": SearchConfig(name="attack_only", defence=False),
+    "off": SearchConfig(name="off", defence=False, attack=False),
+}
+
+
+def preset(name: str) -> SearchConfig:
+    """A named preset; ``name`` may carry overrides: ``"default,kill_lives_margin=0.5,attack=0"``."""
+    parts = name.split(",")
+    base = PRESETS[parts[0] or "default"]
+    kw: dict[str, object] = {}
+    for p in parts[1:]:
+        k, v = p.split("=", 1)
+        cur = getattr(base, k)
+        if isinstance(cur, bool):
+            kw[k] = v.lower() in ("1", "true", "yes", "on")
+        elif isinstance(cur, int):
+            kw[k] = int(v)
+        elif isinstance(cur, float):
+            kw[k] = float(v)
+        else:
+            kw[k] = v
+    return replace(base, **kw) if kw else base

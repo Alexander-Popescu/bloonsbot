@@ -1,0 +1,228 @@
+"""The opponent model: their cash and income from what a player can observe.
+
+The opponent's cash and income are hidden (``VisibilityConfig`` default), so the model keeps a ledger of the facts
+a player sees on screen and replays the economy rules on it:
+
+* **payouts**: both income timers start at 0 and advance identically, so the opponent is paid on our payout ticks
+  (``analysis.eco.payout_ticks``), ``income x multiplier`` each time;
+* **towers**: the opponent's board is visible (``opponent_towers`` EXACT): every new tower costs its base price,
+  every new tier its upgrade price, a tower that disappears was sold for ``SellPriceModifier`` x what it cost;
+* **sends**: a send starts spawning on *our* track (``SEND_STARTED`` on our side): its bloons are visible, so the
+  bloonset is known; its price and eco come from the send menu rules (``match.sends.quote``, Monkey Town from their
+  visible board), camo/regrow read from the spawning wave (when it is still spawning at the next decision;
+  otherwise the plain price is used, which keeps cash an upper bound);
+* **farms**: a visible Banana Farm pays at most ``MaxShots x value`` per round; credited at the round start (upper
+  bound: assumes every banana is collected).
+
+What the ledger cannot see: sends bought but still queued or in flight (they lower the real cash and raise the real
+income), village discounts, banks. Hence the interval used by the search: ``cash_hi = cash_est x (1 + margin) +
+abs``, ``income_hi = income_est + 5 x the best eco send`` (the 5-slot queue bounds the unseen sends).
+
+The only input taken from the match beyond the ``Observation`` is the list of ``SEND_STARTED`` events on our own
+field, i.e. bloons physically appearing on our track (``SearchPlayer.bind_match``); a live bot gets the same fact
+from perception plus the known natural round schedule.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from bloonsim.data.gamedata import GameData
+    from bloonsim.match.observation import Observation
+    from bloonsim.match.state import MatchState
+
+
+@dataclass(slots=True)
+class _TowerEntry:
+    type_name: str
+    p1: int
+    p2: int
+    spent: float
+
+
+_FARM_CACHE: dict[tuple[int, str, int, int], float] = {}
+
+
+def _farm_value_per_round(gd_id: int, gd: "GameData", type_name: str, p1: int, p2: int) -> float:
+    key = (gd_id, type_name, p1, p2)
+    v = _FARM_CACHE.get(key)
+    if v is None:
+        v = _FARM_CACHE[key] = _farm_value_uncached(gd, type_name, p1, p2)
+    return v
+
+
+def _farm_value_uncached(gd: "GameData", type_name: str, p1: int, p2: int) -> float:
+    """Upper bound of a tower's collectable cash per round: sum over its weapons of MaxShots x money x multiplier
+    (canonical purchase order: path 1 tiers first)."""
+    try:
+        rt = gd.resolved(type_name, (0,) * p1 + (1,) * p2)
+    except Exception:  # noqa: BLE001 - illegal/unknown combo: no farm income assumed
+        return 0.0
+    total = 0.0
+    for w in rt.weapons:
+        if w is None:
+            continue
+        shots = w.params.get("MaxShots")
+        for t in w.walk():
+            if t.type != "Collectable":
+                continue
+            mr = t.params.get("MoneyRange") or [0, 0]
+            try:
+                value = 0.5 * (float(mr[0]) + float(mr[-1])) * float(t.params.get("MoneyMultiplier", 1.0) or 1.0)
+            except (TypeError, ValueError, IndexError):
+                value = 0.0
+            total += value * float(shots or 1)
+    return total
+
+
+@dataclass(slots=True)
+class OpponentModel:
+    gd: "GameData"
+    me: int
+    cash_est: float = 0.0
+    income_est: float = 0.0
+    towers: dict[int, _TowerEntry] = field(default_factory=dict)
+    last_tick: int = 0
+    payouts: list[int] = field(default_factory=list)
+    payout_i: int = 0
+    sends_seen: int = 0
+    send_spend: float = 0.0
+    tower_spend: float = 0.0
+    farm_credit: float = 0.0
+    last_round: int = 0
+    #: diagnostics: (tick, est, true) samples when ``audit`` is given the true state
+    errors: list[tuple[int, float, float, float, float]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        from bloonsim.analysis.eco import payout_ticks
+
+        r = self.gd.rules
+        self.cash_est = float(r.start_cash)
+        self.income_est = float(r.give_cash_amount)
+        self.payouts = payout_ticks(0.0, 0, 60 * 3600, period=float(r.give_cash_timer))
+
+    @property
+    def opp(self) -> int:
+        return 1 - self.me
+
+    # ------------------------------------------------------------------ update
+    def update(self, obs: "Observation", ms: "MatchState | None") -> None:
+        """Advance the ledger to ``obs.tick``. ``ms`` (optional) is read only for ``SEND_STARTED`` events on our
+        own field (bloons appearing on our track)."""
+        from bloonsim.match.economy import clamp_income
+
+        gd = self.gd
+        mult = float(gd.rules.give_cash_amount_modifier)
+        # 1. sends that started on our field since the last update (purchased before they started)
+        if ms is not None:
+            for e in ms.events.since(self.last_tick):
+                if e.tick < self.last_tick or e.tick >= obs.tick:
+                    continue
+                if e.kind.value == "send_started" and e.side == self.me and e.player == self.opp:
+                    name = e.data.get("bloonset")
+                    if not name:
+                        continue
+                    # camo/regrow are visible on the spawning bloons: read them from the wave now spawning
+                    camo = regrow = False
+                    q = ms.sides[self.me].spawner.send_queue
+                    if q and q[0].bloonset == name and q[0].sender == self.opp:
+                        camo, regrow = bool(q[0].camo), bool(q[0].regrow)
+                    cost, eco = self._quote(ms, name, camo, regrow)
+                    self.cash_est -= cost
+                    self.send_spend += cost
+                    self.income_est = clamp_income(gd, self.income_est + eco)
+                    self.sends_seen += 1
+        # 2. payouts strictly before obs.tick
+        while self.payout_i < len(self.payouts) and self.payouts[self.payout_i] < obs.tick:
+            self.cash_est += self.income_est * mult
+            self.payout_i += 1
+        # 3. the visible board: purchases, upgrades, sells
+        towers = obs.opponent_board.towers
+        if towers is not None:
+            seen = set()
+            for t in towers:
+                if t.kind != "tower":
+                    continue
+                seen.add(t.id)
+                cur = self.towers.get(t.id)
+                if cur is None:
+                    spent = self._price(t.type_name, 0, 0, t.p1, t.p2, new=True)
+                    self.towers[t.id] = _TowerEntry(t.type_name, t.p1, t.p2, spent)
+                    self.cash_est -= spent
+                    self.tower_spend += spent
+                elif (t.p1, t.p2) != (cur.p1, cur.p2):
+                    extra = self._price(t.type_name, cur.p1, cur.p2, t.p1, t.p2, new=False)
+                    cur.p1, cur.p2 = t.p1, t.p2
+                    cur.spent += extra
+                    self.cash_est -= extra
+                    self.tower_spend += extra
+            for tid in [k for k in self.towers if k not in seen]:
+                entry = self.towers.pop(tid)
+                self.cash_est += math.trunc(entry.spent * float(gd.rules.sell_price_modifier))
+        # 4. farms: credit a round's bananas at its start
+        if obs.round > self.last_round:
+            for _ in range(obs.round - self.last_round):
+                credit = sum(_farm_value_per_round(id(gd), gd, e.type_name, e.p1, e.p2) for e in self.towers.values())
+                self.cash_est += credit
+                self.farm_credit += credit
+            self.last_round = obs.round
+        self.last_tick = obs.tick
+
+    def _quote(self, ms: "MatchState", name: str, camo: bool = False, regrow: bool = False) -> tuple[float, float]:
+        from bloonsim.match.sends import quote
+
+        try:
+            q = quote(ms, self.gd, self.opp, name, camo, regrow)
+            if not q.modifiers_allowed:
+                q = quote(ms, self.gd, self.opp, name, False, False)
+        except KeyError:
+            return 0.0, 0.0
+        return float(q.cost), float(q.income_change)
+
+    def _price(self, type_name: str, p1a: int, p2a: int, p1b: int, p2b: int, *, new: bool) -> float:
+        tdef = self.gd.towers.get(type_name)
+        if tdef is None:
+            return 0.0
+        pm = float(self.gd.rules.price_modifier)
+        total = float(tdef.base_cost) * pm if new else 0.0
+        for path, (a, b) in enumerate(((p1a, p1b), (p2a, p2b))):
+            prices = tdef.upgrade_prices[path]
+            for tier in range(a, min(b, len(prices))):
+                total += float(prices[tier]) * pm
+        return total
+
+    # ------------------------------------------------------------------ bounds
+    def cash_hi(self, margin: float, abs_margin: float) -> float:
+        return max(0.0, self.cash_est) * (1.0 + margin) + abs_margin
+
+    def income_hi(self, ms: "MatchState") -> float:
+        """Income estimate plus the eco of five unseen sends of the best eco send they have unlocked."""
+        best = 0.0
+        try:
+            from bloonsim.analysis.sends import catalogue
+
+            for v in catalogue(ms, self.opp, self.gd, modifiers=((False, False),)):
+                best = max(best, v.eco)
+        except Exception:  # noqa: BLE001 - diagnostics only
+            best = 0.0
+        return self.income_est + 5.0 * best
+
+    # ------------------------------------------------------------------ diagnostics
+    def audit(self, ms: "MatchState") -> None:
+        """Record the estimate against the true values (tests and reports only; never used for decisions)."""
+        p = ms.players[self.opp]
+        self.errors.append((ms.tick, self.cash_est, float(p.cash), self.income_est, float(p.income)))
+
+    def error_summary(self) -> dict[str, Any]:
+        if not self.errors:
+            return {}
+        dc = [e[1] - e[2] for e in self.errors]
+        di = [e[3] - e[4] for e in self.errors]
+        return {"samples": len(dc), "cash_mean_err": round(sum(dc) / len(dc), 1),
+                "cash_mean_abs_err": round(sum(abs(x) for x in dc) / len(dc), 1),
+                "cash_under_frac": round(sum(1 for x in dc if x < 0) / len(dc), 3),
+                "income_mean_err": round(sum(di) / len(di), 2),
+                "income_mean_abs_err": round(sum(abs(x) for x in di) / len(di), 2)}
