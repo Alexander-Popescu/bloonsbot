@@ -1,0 +1,136 @@
+"""Synthetic benchmark: a real bloonsim match drawn with the real art, degraded, read back by the estimator.  [IO]
+
+Measures what docs/io/README.md reports: calibration error, HUD number accuracy, bloon detection (recall,
+precision, type / variant accuracy, position error), opponent tower identification and per-frame latency.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import numpy as np
+
+
+def build_match(gd: Any, map_name: str = "park", seed: int = 3) -> Any:
+    from bloonsim.match.actions import PlaceTower, SendBloons, UpgradeTower
+    from bloonsim.match.config import Loadout, MatchConfig, VisibilityConfig
+    from bloonsim.match.match import Match
+    from bloonsim.screen.synth import free_spots
+
+    lo = (("DartMonkey", "TackTower", "BananaFarm"), ("NinjaMonkey", "BombTower", "IceTower"))
+    cfg = MatchConfig(map_name=map_name, loadouts=(Loadout(lo[0]), Loadout(lo[1])), seed=seed,
+                      visibility=(VisibilityConfig.full(), VisibilityConfig.full()))
+    m = Match.new(cfg, gd)
+    for p in m.state.players:
+        p.cash, p.lives = 1e6, 100000
+    sides = [m.state.sides[i].map_side for i in (0, 1)]
+    for i in (0, 1):
+        spots = free_spots(gd, map_name, sides[i], "DartMonkey", 5, seed=seed + i, min_gap=36, margin=24)
+        for k, (x, y) in enumerate(spots):
+            m.submit(i, [PlaceTower(lo[i][k % 3], x, y)])
+    m.step(2)
+    rng = np.random.default_rng(seed)
+    for i in (0, 1):
+        for tid in list(m.state.sides[i].towers):
+            for _ in range(int(rng.integers(0, 4))):
+                m.submit(i, [UpgradeTower(tid, int(rng.integers(0, 2)))])
+    m.step(60 * 25)
+    sends = ["PinkGroup1", "BlackSpaced1", "ZebraGroup1", "WhiteGroup1", "LeadSpaced1", "RainbowSpaced1",
+             "CeramicSpaced1", "MOABSpaced1", "YellowGroup1", "GreenGroup1"]
+    for k, s in enumerate(sends):
+        m.state.round.current = max(m.state.round.current, 14)
+        for sd in m.state.sides:
+            sd.round.round = max(sd.round.round, 14)
+        mod = "MOAB" not in s
+        m.submit(1, [SendBloons(s, camo=mod and k % 3 == 1, regrow=mod and k % 3 == 2)])
+        m.submit(0, [SendBloons(s, regrow=mod and k % 4 == 1)])
+        m.step(55)
+    return m
+
+
+def run_bench(gd: Any, map_name: str = "park", frames: int = 20, scale: float = 1.3, noise: float = 4.0,
+              seed: int = 3, parallel: bool | str = True) -> dict:
+    from bloonsim.screen.calibrate import calibrate
+    from bloonsim.screen.estimator import StateEstimator
+    from bloonsim.screen.evaluate import DetectionScore, score_bloons
+    from bloonsim.screen.layout import sim_ui_layout
+    from bloonsim.screen.synth import SIM_UI_OCCLUDERS, Degrade, SimUiRenderer, embed
+
+    m = build_match(gd, map_name, seed)
+    rend = SimUiRenderer(map_name, gd=gd)
+    occl = list(SIM_UI_OCCLUDERS)  # the bloonsim UI's YOU / OPPONENT banners
+
+    def frame_at(i: int) -> tuple[np.ndarray, Any, Any]:
+        obs = m.observe(0)
+        canvas = rend.render(obs)
+        f, geo = embed(canvas, Degrade(scale, (17, 33), (9, 9), noise=noise, seed=seed + i))
+        return f, geo, obs
+
+    f0, geo0, _ = frame_at(0)
+    t0 = time.perf_counter()
+    cal = calibrate(f0, map_name, sim_ui_layout(), my_map_side=m.state.sides[0].map_side)
+    calib_s = time.perf_counter() - t0
+    origin_err = max(abs(a - b) for s in ("left", "right")
+                     for a, b in zip(cal.geometry.field_origin[s], geo0.field_origin[s])) / 2.0  # units
+    est = StateEstimator(gd, cal, m.state.players[0].loadout.towers, start_t=0.0, field_occluders=occl,
+                         opponent_loadout=None, parallel=parallel)
+    # own towers are known to a real bot (it placed them); book the match's ones
+    from bloonsim.match.actions import PlaceTower, UpgradeTower
+
+    for t in m.state.sides[0].towers.values():
+        tid = est.note_action(PlaceTower(t.type_name, float(t.x), float(t.y)), 0.0)
+        for _ in range(t.p1):
+            est.note_action(UpgradeTower(tid, 0), 0.0)
+        for _ in range(t.p2):
+            est.note_action(UpgradeTower(tid, 1), 0.0)
+    est.cash.value = None  # bookkeeping above is not real spending
+    t_start = m.time
+    bl = DetectionScore()
+    nums = {"cash": 0, "lives": 0, "round": 0}
+    lat = []
+    stages: dict[str, list[float]] = {}
+    for i in range(frames):
+        m.step(6)  # 10 Hz of game time
+        f, geo, obs = frame_at(i + 1)
+        t1 = time.perf_counter()
+        e = est.update(f, m.time - t_start)
+        lat.append(time.perf_counter() - t1)
+        for k, v in e.timings_ms.items():
+            stages.setdefault(k, []).append(v)
+        me = obs.me
+        nums["cash"] += int(e.observation.me.cash is not None and abs(e.observation.me.cash - int(me.cash)) < 1)
+        nums["lives"] += int(e.observation.me.lives == me.lives)
+        nums["round"] += int(e.observation.round == obs.round)
+        for board in (obs.my_board, obs.opponent_board):
+            side = board.map_side
+            sm = est.sides[side]
+
+            def vis(b: Any, sm: Any = sm) -> bool:
+                ix, iy = int(b.x), int(b.y)
+                if not (0 <= ix < 240 and 0 <= iy < 320) or sm.occluded[iy, ix]:
+                    return False
+                return not (sm.extra_occluders is not None and sm.extra_occluders[iy, ix])
+
+            bl.add(score_bloons(board.bloons or (), e.detections.get(side, ()), visible=vis))
+    opp_truth = list(obs.opponent_board.towers or ())
+    opp_est = list(e.observation.opponent_board.towers or ())
+    tower_ok = 0
+    for tv in opp_truth:
+        best = min(opp_est, key=lambda o: (o.x - tv.x) ** 2 + (o.y - tv.y) ** 2, default=None)
+        if best is not None and (best.x - tv.x) ** 2 + (best.y - tv.y) ** 2 < 36 and best.type_name == tv.type_name:
+            tower_ok += 1
+    est.close()
+    lat_ms = np.array(lat[2:] or lat) * 1000
+    return {
+        "map": map_name, "frames": frames, "frame_size": list(f0.shape[:2]), "scale": scale, "noise": noise,
+        "parallel": parallel,
+        "calibration_s": round(calib_s, 2), "field_origin_err_units": round(float(origin_err), 3),
+        "hud_accuracy": {k: v / frames for k, v in nums.items()},
+        "bloons": {"truth": bl.truth, "recall": round(bl.recall, 3), "precision": round(bl.precision, 3),
+                   "type_acc": round(bl.type_accuracy, 3), "variant_acc": round(bl.variant_accuracy, 3),
+                   "pos_err_units": round(bl.mean_pos_err, 2)},
+        "opp_towers": {"truth": len(opp_truth), "tracked": len(opp_est), "type_ok": tower_ok},
+        "latency_ms": {"mean": round(float(lat_ms.mean()), 1), "p95": round(float(np.percentile(lat_ms, 95)), 1),
+                       "stages_mean": {k: round(float(np.mean(v[2:] or v)), 1) for k, v in stages.items()}},
+    }
