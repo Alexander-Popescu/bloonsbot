@@ -268,3 +268,41 @@ Each stage keeps the Python fallback for what is not yet ported. That needs a tw
 `tests/ws7/test_ws7_meta_strength.py::test_meta_survives_standard_early_eco[eco_rush-shipwreck]` (135 lives) and `[eco_rush-hydro_dam]` (113 lives) fail with the same lives on both cores (2026-10-14). These are strategy-strength issues, not core issues.
 
 **Fresh checkout.** Without a build, or with a build whose ABI is not `core.ABI`, `core.available()` is False (a stale build also gets a `RuntimeWarning`). Matches configured with `core="cpp"` then run on Python, and `tests/fast` skips the differential tests.
+
+## 8. Full-tick engine (`bloonsim._cfull`, branch `fulltick`)
+
+Section 6, being built. The whole tick runs in C++ on C++-owned state; Python imports / exports a `MatchState`.
+
+**Layout.**
+- `bloonsim/cpp/full/`: a unity build (`fullsim.cpp` includes `fs_io.cpp`, `fs_bloons.cpp`, `fs_round.cpp`, `fs_match.cpp`; shared types in `fs.h`). Module `bloonsim._cfull`, its own ABI (`bloonsim.fast.ABI`). `python tools/build_core.py` builds both extensions (`--only full` for this one); the same FMA scan applies.
+- `bloonsim/fast/static.py`: GameData → `_cfull.Data` (bloon table, rules, rounds with their precomputed wave timings, sends, powers, routes per map side). Memoized per GameData.
+- `bloonsim/fast/bridge.py`: `check_supported(ms, gd)` (None or the reason), `to_sim` (import), `export_into` (export **in place**: same `PlayerState` / `SideState` objects, events and action results appended to the logs).
+- `bloonsim/fast/drive.py`: `Match.step` for `MatchConfig.core == "cpp_full"`.
+- `bloonsim/fast/rollout.py`: `Rollout`, the search stepper.
+
+**State.** Bloon columns are `std::vector`s; per-bloon dicts (statuses, hit rings, ancestors, regrow history ...) are sparse columns with a global insertion stamp, so the export reproduces Python dict insertion order exactly (`state_digest` hashes dicts in order). Python values that are only passed through (loadouts, action objects, status / modifier params) are kept as refcounted objects or a small `Val` variant. `Sim.clone()` is a C++ copy constructor.
+
+**Exactness.** As section 5: float32 operations as C `float` operations in reference order, Python floats as `double`, NEP-50 scalar promotion reproduced, Python `%` / `max` / `min` semantics, same libm. Freeplay rounds, the round RNG and the RNG streams (SplitMix64, MINSTD) are ported.
+
+**Opt-in, with automatic fallback.**
+- `MatchConfig.core = "cpp_full"` (or `BLOONSIM_CORE=cpp_full`): `Match.step(n)` imports the state, runs the ticks in C++ in chunks ending at the digest ticks, and exports after each chunk. A tick the C++ engine cannot run runs on the Python engine (hot loops in C++, as `"cpp"`): a state with something unsupported (`check_supported`), or a due action other than SendBloons / a Bloon-category ActivatePower. The Python default (`py` / `cpp`) is unchanged.
+- `bloonsim.fast.Rollout(state, gd)`: a private copy whose live state stays in C++ between calls (`step`, `submit`, `clone`, `lives`, `cash`, `queued_against`, `sent_alive`, `poll_results`, `state` exports on demand). It falls back to Python per tick the same way and goes back to C++ when the state is supported again.
+- `analysis.run_fork` runs on a `Rollout` when the extension is built (`analysis._core.use_fast_forks`; `BLOONSIM_ANALYSIS_FAST=0` turns it off; phase overrides force the Match path). Identical `ForkResult`s are tested.
+
+**Stage 1 (done): bloons, spawning, rounds, cash, network, sends, Bloon Boost.** Native: NETWORK, ROUND_START_TIMERS, BLOONS (leak, statuses with the generic expiry path, BloonSpeedBoost, speed chain, ZOMG floor, late ramp, move, underground, regrow timers, pops of leaked / regrown bloons with children placement, regrow lineage), ROUND_SPAWNING (natural, freeplay, sent waves, spawn modifiers), ROUND_END_CHECK, INCOME, PROFILE, END_CHECK, sends (`buy_send`) and Bloon Boost (`activate_power`, `ApplyBloonSpawnModifier`). Unsupported, so Python: any tower, live task, homing projectile, status other than BloonSpeedBoost, engine flag, non-default `UnknownsConfig` (other than `network_latency_s`), message kinds other than the stage-1 ones, every other action.
+
+Measurements (`tools/bench_sim.py idle`, park, natural round 28 plus 5 queued sends per field and Bloon Boost on both, no towers, 6000 ticks; same digests on all four):
+
+| Engine | ticks/s |
+|---|---|
+| `Match(core="py")` | 10,800 |
+| `Match(core="cpp")` (hot loops) | 37,400 |
+| `Match(core="cpp_full")` (chunked import / run / export) | 541,000 |
+| `Rollout` (state stays in C++) | 704,000 |
+| clone: `clone_state` / `Rollout.clone` | 0.24 ms / 0.026 ms |
+
+Idle fields over whole matches (7 maps, 45,000 ticks, 400 sends and 7 Bloon Boosts submitted, digests every 60 ticks): Python 4.4–9.6 s, C++ 0.09–0.21 s.
+
+**Tests** (`tests/fast/test_full_tick.py`): digest-equal every 60 ticks against `core="py"` for idle matches with sends and Bloon Boost (park and mine by default; all 7 competitive maps for 45,000 ticks with `-m slow`), freeplay past the last file round (slow), the game-over tick, scripted matches that place towers (C++ until the first tower, Python after it), import → export round trip, Rollout lockstep with a Python match and with its clones, the Python fallback inside a Rollout, and `analysis.run_fork` fast vs reference on idle and tower states.
+
+**Next (stage 2):** towers, weapons, targeting and the grid, projectiles, the common tasks and statuses of the competitive towers, modifiers (Tower Boost), Red Hot Spikes; then the rare behaviours (stage 3). Until then a field with towers runs on Python, so mid-game speed is unchanged.

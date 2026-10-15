@@ -12,6 +12,9 @@ bloonsim/maps_ai/cache/
 bloonsim/_ccore*.so
 bloonsim/_ccore*.so.tmp
 bloonsim/_ccore*.pyd
+bloonsim/_cfull*.so
+bloonsim/_cfull*.so.tmp
+bloonsim/_cfull*.pyd
 
 # trace recorder build output (rebuild with tools/trace/build.py)
 tools/trace/build/

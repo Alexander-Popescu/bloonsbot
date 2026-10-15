@@ -3,11 +3,13 @@
 The Python implementation in ``bloonsim.engine`` is the reference. Some hot loops have a bit-identical C++ port
 (``bloonsim/cpp/ccore.cpp``, built by ``tools/build_core.py``). Which one runs is chosen per match:
 
-1. ``MatchConfig.core``: ``"py"`` or ``"cpp"`` (``None`` = the process default);
-2. else the environment variable ``BLOONSIM_CORE`` (``py`` | ``cpp``);
+1. ``MatchConfig.core``: ``"py"``, ``"cpp"`` or ``"cpp_full"`` (``None`` = the process default);
+2. else the environment variable ``BLOONSIM_CORE`` (``py`` | ``cpp`` | ``cpp_full``);
 3. else ``cpp`` when the extension is built, ``py`` otherwise.
 
-``cpp`` silently means ``py`` when the extension is not built (``available()`` tells which). The choice never changes
+``cpp_full`` [perf] runs whole ticks in the full-tick engine ``bloonsim._cfull`` (``bloonsim.fast``) while the
+state is one it supports, else the ``cpp`` path. ``cpp`` silently means ``py`` when the extension is not built
+(``available()`` tells which). The choice never changes
 results: tests/fast checks both cores against each other, digest for digest. The core is not part of the state
 digest (``MatchConfig.core`` is excluded from ``snapshot.state_digest``).
 """
@@ -36,7 +38,7 @@ if lib is not None and getattr(lib, "ABI", None) != ABI:  # pragma: no cover
                   "Python core (run tools/build_core.py)", RuntimeWarning, stacklevel=1)
     lib = None
 
-CORES = ("py", "cpp")
+CORES = ("py", "cpp", "cpp_full")
 _SCRATCH_KEY = "core.cpp"
 
 #: Pure helpers with no state (``bloonsim.f32.f32``, ``engine.targeting.row_of``) use their C version process-wide
@@ -58,11 +60,23 @@ def default_core() -> str:
 
 
 def resolve(core: str | None) -> str:
-    """The core that actually runs for a configured value (``None`` = default)."""
+    """The core that actually runs a Python-engine tick for a configured value (``None`` = default).
+    ``"cpp_full"`` runs whole ticks in ``bloonsim._cfull`` when it can (``Match.step``, see :func:`full_tick`);
+    the ticks it falls back to Python for use the C++ hot loops, like ``"cpp"``."""
     c = default_core() if core is None else core
     if c not in CORES:
         raise ValueError(f"unknown core {core!r} (expected one of {CORES})")
-    return "cpp" if c == "cpp" and lib is not None else "py"
+    return "cpp" if c in ("cpp", "cpp_full") and lib is not None else "py"
+
+
+def full_tick(core: str | None) -> bool:
+    """[perf] True when ``core`` asks for the full-tick C++ engine and ``bloonsim._cfull`` is built."""
+    c = default_core() if core is None else core
+    if c != "cpp_full":
+        return False
+    from bloonsim import fast
+
+    return fast.available()
 
 
 def use_cpp(ctx: "StepContext") -> bool:

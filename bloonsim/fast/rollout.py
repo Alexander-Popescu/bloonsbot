@@ -1,0 +1,260 @@
+"""Rollout: a fast match stepper for lookahead search.  [perf]
+
+A :class:`Rollout` holds a private copy of a ``MatchState``. While the state is supported by the full-tick C++
+engine the live state is the C++ one (``bloonsim._cfull.Sim``): ``step`` runs ticks without touching Python
+objects, ``clone`` copies flat arrays, and the accessors (``lives``, ``cash``, ``queued_against`` ...) read C++
+fields. SendBloons and Bloon-category ActivatePower actions are applied natively; any other action (or a state the
+C++ engine does not model) makes the Rollout export its state and run those ticks on the Python engine, then go back
+to C++ as soon as the state is supported again. Results are bit-identical to ``Match.step`` with ``core="py"``.
+
+    r = Rollout(match.state, gd)       # private copy
+    r.submit(1, SendBloons("CeramicGroup1"))
+    r.step(600)
+    r2 = r.clone()
+    ms = r.state                       # exported MatchState (read it; call invalidate() after editing it)
+"""
+
+from __future__ import annotations
+
+from bisect import insort
+from typing import TYPE_CHECKING, Any
+
+from bloonsim.fast import Unsupported, available, bridge
+
+if TYPE_CHECKING:
+    from bloonsim.data.gamedata import GameData
+    from bloonsim.match.actions import Action, ActionResult, StampedAction
+    from bloonsim.match.state import MatchState
+
+
+def _sa_key(sa: "StampedAction") -> tuple[int, int, int]:
+    return (sa.tick, sa.player, sa.seq)
+
+
+class Rollout:
+    """See the module docstring. ``copy=False`` adopts ``state`` (it then belongs to the Rollout)."""
+
+    __slots__ = ("gd", "_ms", "_sim", "_dirty", "_match", "python_ticks", "native", "options", "_py_i", "_sim_i")
+
+    def __init__(self, state: "MatchState", gd: "GameData", *, copy: bool = True, native: bool = True,
+                 options: dict[str, Any] | None = None) -> None:
+        from bloonsim.match.snapshot import clone_state
+
+        self.gd = gd
+        self._ms = clone_state(state) if copy else state
+        self._sim: Any = None
+        self._dirty = False  # the Sim is ahead of _ms
+        self._match: Any = None
+        #: ticks run on the Python engine (fallback) so far
+        self.python_ticks = 0
+        #: Match options of the Python fallback ticks (``Match.options()``); phase overrides disable the C++ engine
+        self.options = dict(options or {})
+        #: False: never use the C++ engine (a pure-Python Rollout, e.g. for comparisons)
+        self.native = native and available() and not self.options.get("phase_overrides")
+        self._py_i = len(self._ms.action_results)  # poll_results cursors
+        self._sim_i = 0
+        self._attach()
+
+    # ---- C++ <-> Python ----
+    def _attach(self) -> bool:
+        if self._sim is None and self.native and bridge.check_supported(self._ms, self.gd) is None:
+            try:
+                self._sim = bridge.to_sim(self._ms, self.gd, check=False)
+                self._dirty = False
+            except Unsupported:
+                self._sim = None
+        return self._sim is not None
+
+    def _sync(self) -> None:
+        if self._sim is not None and self._dirty:
+            before = len(self._ms.action_results)
+            bridge.export_into(self._sim, self._ms)
+            self._sim.clear_log()
+            self._dirty = False
+            if self._sim_i:  # poll_results drains the Python list first, so _py_i == before here
+                self._py_i = before + self._sim_i
+                self._sim_i = 0
+
+    def _detach(self) -> None:
+        self._sync()
+        self._sim = None
+
+    def invalidate(self) -> None:
+        """Call after editing :attr:`state` in place: the C++ copy is rebuilt from it."""
+        self._sync()
+        self._sim = None
+        self._attach()
+
+    @property
+    def is_native(self) -> bool:
+        """True while the live state is the C++ one."""
+        return self._sim is not None
+
+    @property
+    def state(self) -> "MatchState":
+        """The current state as a ``MatchState`` (exported on demand)."""
+        self._sync()
+        return self._ms
+
+    def _py_match(self) -> Any:
+        from bloonsim.match.match import Match
+
+        if self._match is None or self._match.state is not self._ms:
+            self._match = Match(self._ms, self.gd, **self.options)
+        return self._match
+
+    # ---- copying ----
+    def clone(self) -> "Rollout":
+        """Independent copy (a C++ copy while native, else ``clone_state``)."""
+        from bloonsim.match.snapshot import clone_state
+
+        r = Rollout.__new__(Rollout)
+        r.gd = self.gd
+        r.native = self.native
+        r.options = self.options
+        r.python_ticks = 0
+        r._match = None
+        r._py_i = self._py_i
+        r._sim_i = self._sim_i
+        if self._sim is not None:
+            # the Python mirror is only a template for exports (every simulated field is overwritten by the next
+            # export; the logs are copied as of the last export, the Sim holds the rest)
+            r._sim = self._sim.clone()
+            r._dirty = True
+            r._ms = bridge.template_like(self._ms)
+        else:
+            r._ms = clone_state(self._ms)
+            r._sim = None
+            r._dirty = False
+            r._attach()
+        return r
+
+    # ---- actions ----
+    def submit(self, player: int, action: "Action", at_tick: int | None = None) -> "StampedAction":
+        """Stamp ``action`` for ``at_tick`` (default: the next tick), like ``Match.submit``."""
+        from bloonsim.match.actions import ACTION_TYPES, StampedAction
+
+        if player not in (0, 1):
+            raise ValueError(f"player must be 0 or 1, got {player!r}")
+        if not isinstance(action, ACTION_TYPES):
+            raise TypeError(f"not an Action: {action!r}")
+        tick = self.tick if at_tick is None else int(at_tick)
+        if tick < self.tick:
+            raise ValueError(f"cannot stamp an action for past tick {tick} (next tick is {self.tick})")
+        sim = self._sim
+        if sim is not None:
+            sa = StampedAction(tick=tick, player=player, seq=sim.action_seq, action=action)
+            sim.submit(*bridge.pending_pack(sa))
+            sim.action_seq = sa.seq + 1
+            self._dirty = True
+            return sa
+        ms = self._ms
+        sa = StampedAction(tick=tick, player=player, seq=ms.action_seq, action=action)
+        ms.action_seq += 1
+        insort(ms.pending_actions, sa, key=_sa_key)
+        return sa
+
+    # ---- stepping ----
+    def step(self, n: int = 1) -> int:
+        """Run up to ``n`` ticks (stops when the match ends); returns the ticks run."""
+        done = 0
+        while done < n:
+            if self._sim is None and not self._attach():
+                if self._ms.result is not None:
+                    break
+                self._py_match()._step_one()
+                self.python_ticks += 1
+                done += 1
+                continue
+            ran, code = self._sim.step(n - done)
+            done += ran
+            if ran:
+                self._dirty = True
+            if code == 1:
+                break
+            if code == 2:  # a due action needs the Python engine: run that tick there
+                self._detach()
+                if self._ms.result is not None:
+                    break
+                self._py_match()._step_one()
+                self.python_ticks += 1
+                done += 1
+        return done
+
+    # ---- accessors ----
+    @property
+    def tick(self) -> int:
+        return self._sim.tick if self._sim is not None else self._ms.tick
+
+    @property
+    def round(self) -> int:
+        return self._sim.round if self._sim is not None else self._ms.round.current
+
+    @property
+    def result(self) -> Any:
+        if self._sim is None:
+            return self._ms.result
+        if self._sim.result() is None:
+            return None
+        return self.state.result
+
+    @property
+    def over(self) -> bool:
+        return (self._sim.result() is not None) if self._sim is not None else self._ms.result is not None
+
+    def lives(self, p: int) -> int:
+        return self._sim.lives(p) if self._sim is not None else self._ms.players[p].lives
+
+    def game_over(self, p: int) -> bool:
+        return self._sim.game_over(p) if self._sim is not None else self._ms.players[p].game_over
+
+    def cash(self, p: int) -> float:
+        return self._sim.cash(p) if self._sim is not None else self._ms.players[p].cash
+
+    def income(self, p: int) -> float:
+        return self._sim.income(p) if self._sim is not None else self._ms.players[p].income
+
+    def queued_against(self, sender: int) -> int:
+        """``match.sends.queued_against``: the receiver's queue plus the sender's sends in flight."""
+        if self._sim is not None:
+            return self._sim.queue_len(1 - sender) + self._sim.inflight_sends(sender)
+        from bloonsim.match.sends import queued_against
+
+        return queued_against(self._ms, sender)
+
+    def queue_len(self, side: int) -> int:
+        return self._sim.queue_len(side) if self._sim is not None else len(self._ms.sides[side].spawner.send_queue)
+
+    def inflight_sends(self, sender: int) -> int:
+        if self._sim is not None:
+            return self._sim.inflight_sends(sender)
+        return sum(1 for m in self._ms.network if m.kind == "sent_wave" and m.sender == sender)
+
+    def sent_alive(self, side: int) -> bool:
+        """Whether a sent bloon is alive on ``side``."""
+        if self._sim is not None:
+            return self._sim.sent_alive(side)
+        b = self._ms.sides[side].bloons
+        n = int(b.n)
+        return bool(n and (b.sent[:n] & b.alive[:n]).any())
+
+    def results_since(self, index: int) -> list["ActionResult"]:
+        """Action results from position ``index`` of ``state.action_results`` on (exports while native)."""
+        return self.state.action_results[index:]
+
+    def poll_results(self) -> list[tuple[int, bool, str | None]]:
+        """``(seq, accepted, reject reason value)`` of the action results recorded since the previous poll (or
+        since the Rollout was made), without exporting the state."""
+        ar = self._ms.action_results
+        out = [(r.seq, r.accepted, r.reason.value if r.reason is not None else None) for r in ar[self._py_i:]]
+        self._py_i = len(ar)
+        sim = self._sim
+        if sim is not None and sim.n_results > self._sim_i:
+            out.extend((seq, acc, reason) for _t, _p, seq, acc, reason in sim.results_since(self._sim_i))
+            self._sim_i = sim.n_results
+        return out
+
+    def digest(self, **kw: Any) -> str:
+        from bloonsim.match.snapshot import state_digest
+
+        return state_digest(self.state, **kw)

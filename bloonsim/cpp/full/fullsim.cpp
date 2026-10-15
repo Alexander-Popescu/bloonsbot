@@ -1,0 +1,280 @@
+// bloonsim full-tick C++ engine: the CPython module "bloonsim._cfull" (unity build of the fs_*.cpp files).
+//
+//   Data(pack)                    static GameData tables (bloonsim/fast/static.py)
+//   Data.add_map(...)             one map side's routes
+//   Sim(data, state_pack)         a MatchState imported by bloonsim/fast/bridge.py
+//   Sim.step(n, skip_apply)       up to n ticks -> (ticks run, code): 0 done, 1 match over, 2 a due action needs Python
+//   Sim.clone() / Sim.dump()      copy / export pack
+//   Sim.submit(...)               queue a natively applied action (SendBloons, Bloon Boost)
+//   accessors for rollouts: tick, lives(p), game_over(p), cash(p), result(), queue_len(side), ...
+#include "fs.h"
+
+#include "fs_io.cpp"
+#include "fs_bloons.cpp"
+#include "fs_round.cpp"
+#include "fs_match.cpp"
+
+namespace fs {
+
+u64 next_stamp() { return stamp(); }
+
+bool data_from_pack(PyObject* pack, Data* D);
+bool data_add_map(Data* D, PyObject* args);
+bool state_from_pack(std::shared_ptr<const Data> data, PyObject* pack, State* s);
+PyObject* state_to_pack(const State& s);
+
+// ------------------------------------------------------------------------------------------------------------
+// Data type
+// ------------------------------------------------------------------------------------------------------------
+
+struct PyData {
+    PyObject_HEAD
+    std::shared_ptr<Data>* d;
+};
+
+static PyObject* data_new(PyTypeObject* type, PyObject* args, PyObject*) {
+    PyObject* pack;
+    if (!PyArg_ParseTuple(args, "O", &pack)) return nullptr;
+    PyData* self = (PyData*)type->tp_alloc(type, 0);
+    if (!self) return nullptr;
+    self->d = new std::shared_ptr<Data>(std::make_shared<Data>());
+    if (!data_from_pack(pack, self->d->get())) {
+        Py_DECREF(self);
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "bad static pack");
+        return nullptr;
+    }
+    return (PyObject*)self;
+}
+static void data_dealloc(PyData* self) {
+    delete self->d;
+    Py_TYPE(self)->tp_free((PyObject*)self);
+}
+static PyObject* data_add_map_py(PyData* self, PyObject* args) {
+    if (!data_add_map(self->d->get(), args)) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "bad map pack");
+        return nullptr;
+    }
+    Py_RETURN_NONE;
+}
+static PyObject* data_has_map(PyData* self, PyObject* args) {
+    PyObject *m, *s;
+    if (!PyArg_ParseTuple(args, "UU", &m, &s)) return nullptr;
+    return PyBool_FromLong((*self->d)->map(intern(m), intern(s)) != nullptr);
+}
+
+static PyMethodDef DATA_METHODS[] = {
+    {"add_map", (PyCFunction)data_add_map_py, METH_VARARGS, "Add one map side (routes, spawn nodes)."},
+    {"has_map", (PyCFunction)data_has_map, METH_VARARGS, "Whether a map side is loaded."},
+    {nullptr, nullptr, 0, nullptr}};
+
+static PyTypeObject DataType = {PyVarObject_HEAD_INIT(nullptr, 0)};
+
+// ------------------------------------------------------------------------------------------------------------
+// Sim type
+// ------------------------------------------------------------------------------------------------------------
+
+struct PySim {
+    PyObject_HEAD
+    State* s;
+};
+static PyTypeObject SimType = {PyVarObject_HEAD_INIT(nullptr, 0)};
+
+static PyObject* sim_new(PyTypeObject* type, PyObject* args, PyObject*) {
+    PyObject *data, *pack;
+    if (!PyArg_ParseTuple(args, "O!O", &DataType, &data, &pack)) return nullptr;
+    PySim* self = (PySim*)type->tp_alloc(type, 0);
+    if (!self) return nullptr;
+    self->s = new State();
+    if (!state_from_pack(*((PyData*)data)->d, pack, self->s)) {
+        Py_DECREF(self);
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "bad state pack");
+        return nullptr;
+    }
+    return (PyObject*)self;
+}
+static void sim_dealloc(PySim* self) {
+    delete self->s;
+    Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+static PyObject* sim_step(PySim* self, PyObject* args) {
+    long long n;
+    int skip_first = 0;
+    if (!PyArg_ParseTuple(args, "L|p", &n, &skip_first)) return nullptr;
+    State& s = *self->s;
+    long long ran = 0;
+    int code = 0;
+    while (ran < n) {
+        if (s.result.set) { code = 1; break; }
+        bool skip = skip_first && ran == 0;
+        if (!skip && !due_actions_native(s)) { code = 2; break; }
+        step_tick(s, skip);
+        if (PyErr_Occurred()) return nullptr;
+        ran++;
+    }
+    if (code == 0 && s.result.set) code = 1;
+    return Py_BuildValue("(Li)", ran, code);
+}
+
+static PyObject* sim_clone(PySim* self, PyObject*) {
+    PySim* o = (PySim*)SimType.tp_alloc(&SimType, 0);
+    if (!o) return nullptr;
+    o->s = new State(*self->s);
+    return (PyObject*)o;
+}
+
+static PyObject* sim_dump(PySim* self, PyObject*) { return state_to_pack(*self->s); }
+
+static PyObject* sim_clear_log(PySim* self, PyObject*) {
+    State& s = *self->s;
+    s.new_events.clear();
+    for (auto& r : s.new_results) Py_XDECREF(r.action);
+    s.new_results.clear();
+    Py_RETURN_NONE;
+}
+
+// submit(stamped, tick, player, seq, kind, bloonset|None, camo, regrow, power|None)
+static PyObject* sim_submit(PySim* self, PyObject* args) {
+    PyObject *obj, *bs, *pw;
+    long long tick, player, seq;
+    int kind, camo, regrow;
+    if (!PyArg_ParseTuple(args, "OLLLiOppO", &obj, &tick, &player, &seq, &kind, &bs, &camo, &regrow, &pw)) return nullptr;
+    PendingAction a;
+    a.obj = obj;
+    Py_INCREF(obj);
+    a.tick = tick; a.player = player; a.seq = seq; a.kind = kind;
+    a.bloonset = bs == Py_None ? -1 : intern(bs);
+    a.camo = camo; a.regrow = regrow;
+    a.power = pw == Py_None ? -1 : intern(pw);
+    auto& v = self->s->pending;
+    size_t pos = v.size();
+    for (size_t i = 0; i < v.size(); i++) {
+        const auto& b = v[i];
+        if (std::make_tuple(b.tick, b.player, b.seq) > std::make_tuple(a.tick, a.player, a.seq)) { pos = i; break; }
+    }
+    v.insert(v.begin() + pos, a);
+    Py_RETURN_NONE;
+}
+
+static PyObject* sim_lives(PySim* self, PyObject* a) { return PyLong_FromLongLong(self->s->players[PyLong_AsLong(a) & 1].lives); }
+static PyObject* sim_game_over(PySim* self, PyObject* a) { return PyBool_FromLong(self->s->players[PyLong_AsLong(a) & 1].game_over); }
+static PyObject* sim_cash(PySim* self, PyObject* a) { return PyFloat_FromDouble(self->s->players[PyLong_AsLong(a) & 1].cash); }
+static PyObject* sim_income(PySim* self, PyObject* a) { return PyFloat_FromDouble(self->s->players[PyLong_AsLong(a) & 1].income); }
+static PyObject* sim_queue_len(PySim* self, PyObject* a) {
+    return PyLong_FromSize_t(self->s->sides[PyLong_AsLong(a) & 1].spawner.send_queue.size());
+}
+static PyObject* sim_inflight_sends(PySim* self, PyObject* a) {
+    long sender = PyLong_AsLong(a);
+    long long q = 0;
+    for (auto& m : self->s->network)
+        if (m.kind == K::sent_wave && m.sender == sender) q++;
+    return PyLong_FromLongLong(q);
+}
+static PyObject* sim_sent_alive(PySim* self, PyObject* a) {
+    const Bloons& b = self->s->sides[PyLong_AsLong(a) & 1].bloons;
+    for (i64 i = 0; i < b.n; i++)
+        if (b.sent[i] && b.alive[i]) Py_RETURN_TRUE;
+    Py_RETURN_FALSE;
+}
+static PyObject* sim_n_bloons(PySim* self, PyObject* a) {
+    return PyLong_FromLongLong(self->s->sides[PyLong_AsLong(a) & 1].bloons.n);
+}
+static PyObject* sim_result(PySim* self, PyObject*) {
+    const ResultRec& r = self->s->result;
+    if (!r.set) Py_RETURN_NONE;
+    PyObject* w = r.has_winner ? PyLong_FromLongLong(r.winner) : (Py_INCREF(Py_None), Py_None);
+    return Py_BuildValue("(NOLL)", w, pystr(r.reason), r.tick, r.round);
+}
+static PyObject* sim_results_since(PySim* self, PyObject* a) {
+    // (index -> (tick, player, seq, accepted, reason|None)) for new results from `index` on
+    Py_ssize_t start = PyLong_AsSsize_t(a);
+    const auto& v = self->s->new_results;
+    PyObject* l = PyList_New(0);
+    for (size_t i = (size_t)std::max<Py_ssize_t>(start, 0); i < v.size(); i++) {
+        PyObject* reason = v[i].reason >= 0 ? pystr(v[i].reason) : Py_None;
+        PyObject* t = Py_BuildValue("(LLLOO)", v[i].tick, v[i].player, v[i].seq, v[i].accepted ? Py_True : Py_False, reason);
+        PyList_Append(l, t);
+        Py_DECREF(t);
+    }
+    return l;
+}
+
+static PyObject* sim_get_tick(PySim* self, void*) { return PyLong_FromLongLong(self->s->tick); }
+static PyObject* sim_get_action_seq(PySim* self, void*) { return PyLong_FromLongLong(self->s->action_seq); }
+static int sim_set_action_seq(PySim* self, PyObject* v, void*) {
+    long long x = PyLong_AsLongLong(v);
+    if (x == -1 && PyErr_Occurred()) return -1;
+    self->s->action_seq = x;
+    return 0;
+}
+static PyObject* sim_get_round(PySim* self, void*) { return PyLong_FromLongLong(self->s->round.current); }
+static PyObject* sim_get_n_results(PySim* self, void*) { return PyLong_FromSize_t(self->s->new_results.size()); }
+static PyObject* sim_get_n_pending(PySim* self, void*) { return PyLong_FromSize_t(self->s->pending.size()); }
+static PyObject* sim_get_next_pending_tick(PySim* self, void*) {
+    if (self->s->pending.empty()) Py_RETURN_NONE;
+    return PyLong_FromLongLong(self->s->pending.front().tick);
+}
+
+static PyMethodDef SIM_METHODS[] = {
+    {"step", (PyCFunction)sim_step, METH_VARARGS, "Run up to n ticks -> (ticks run, code)."},
+    {"clone", (PyCFunction)sim_clone, METH_NOARGS, "Independent copy."},
+    {"dump", (PyCFunction)sim_dump, METH_NOARGS, "Export pack (bloonsim/fast/bridge.py)."},
+    {"clear_log", (PyCFunction)sim_clear_log, METH_NOARGS, "Forget the new events / action results."},
+    {"submit", (PyCFunction)sim_submit, METH_VARARGS, "Queue a natively applied action."},
+    {"lives", (PyCFunction)sim_lives, METH_O, ""},
+    {"game_over", (PyCFunction)sim_game_over, METH_O, ""},
+    {"cash", (PyCFunction)sim_cash, METH_O, ""},
+    {"income", (PyCFunction)sim_income, METH_O, ""},
+    {"queue_len", (PyCFunction)sim_queue_len, METH_O, ""},
+    {"inflight_sends", (PyCFunction)sim_inflight_sends, METH_O, ""},
+    {"sent_alive", (PyCFunction)sim_sent_alive, METH_O, ""},
+    {"n_bloons", (PyCFunction)sim_n_bloons, METH_O, ""},
+    {"result", (PyCFunction)sim_result, METH_NOARGS, ""},
+    {"results_since", (PyCFunction)sim_results_since, METH_O, ""},
+    {nullptr, nullptr, 0, nullptr}};
+
+static PyGetSetDef SIM_GETSET[] = {
+    {"tick", (getter)sim_get_tick, nullptr, nullptr, nullptr},
+    {"action_seq", (getter)sim_get_action_seq, (setter)sim_set_action_seq, nullptr, nullptr},
+    {"round", (getter)sim_get_round, nullptr, nullptr, nullptr},
+    {"n_results", (getter)sim_get_n_results, nullptr, nullptr, nullptr},
+    {"n_pending", (getter)sim_get_n_pending, nullptr, nullptr, nullptr},
+    {"next_pending_tick", (getter)sim_get_next_pending_tick, nullptr, nullptr, nullptr},
+    {nullptr, nullptr, nullptr, nullptr, nullptr}};
+
+}  // namespace fs
+
+// ------------------------------------------------------------------------------------------------------------
+// module
+// ------------------------------------------------------------------------------------------------------------
+
+static PyModuleDef MODULE = {PyModuleDef_HEAD_INIT, "_cfull", "bloonsim full-tick C++ engine", -1, nullptr};
+
+PyMODINIT_FUNC PyInit__cfull(void) {
+    using namespace fs;
+    init_keys();
+    DataType.tp_name = "bloonsim._cfull.Data";
+    DataType.tp_basicsize = sizeof(PyData);
+    DataType.tp_flags = Py_TPFLAGS_DEFAULT;
+    DataType.tp_new = data_new;
+    DataType.tp_dealloc = (destructor)data_dealloc;
+    DataType.tp_methods = DATA_METHODS;
+    if (PyType_Ready(&DataType) < 0) return nullptr;
+    SimType.tp_name = "bloonsim._cfull.Sim";
+    SimType.tp_basicsize = sizeof(PySim);
+    SimType.tp_flags = Py_TPFLAGS_DEFAULT;
+    SimType.tp_new = sim_new;
+    SimType.tp_dealloc = (destructor)sim_dealloc;
+    SimType.tp_methods = SIM_METHODS;
+    SimType.tp_getset = SIM_GETSET;
+    if (PyType_Ready(&SimType) < 0) return nullptr;
+    PyObject* m = PyModule_Create(&MODULE);
+    if (!m) return nullptr;
+    Py_INCREF(&DataType);
+    PyModule_AddObject(m, "Data", (PyObject*)&DataType);
+    Py_INCREF(&SimType);
+    PyModule_AddObject(m, "Sim", (PyObject*)&SimType);
+    // bump with every pack-format change; bloonsim/fast ignores a stale build
+    PyModule_AddIntConstant(m, "ABI", 1);
+    return m;
+}

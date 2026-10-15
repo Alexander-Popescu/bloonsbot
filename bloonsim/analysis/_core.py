@@ -289,15 +289,89 @@ def _sent_alive(side: Any) -> bool:
     return bool((b.sent[:n] & b.alive[:n]).any())
 
 
+class _MatchDriver:
+    """[perf] The accessors of ``bloonsim.fast.Rollout`` over a plain Python ``Match`` (the reference fork path)."""
+
+    __slots__ = ("m", "ms", "_res_i")
+
+    def __init__(self, m: "Match") -> None:
+        self.m = m
+        self.ms = m.state
+        self._res_i = len(m.state.action_results)
+
+    @property
+    def state(self) -> "MatchState":
+        return self.ms
+
+    @property
+    def tick(self) -> int:
+        return self.ms.tick
+
+    @property
+    def round(self) -> int:
+        return self.ms.round.current
+
+    @property
+    def result(self) -> Any:
+        return self.ms.result
+
+    def submit(self, p: int, act: Any) -> Any:
+        return self.m.submit(p, [act])[0]
+
+    def step(self, n: int = 1) -> int:
+        t = self.ms.tick
+        self.m.step(n)
+        return self.ms.tick - t
+
+    def lives(self, p: int) -> int:
+        return self.ms.players[p].lives
+
+    def game_over(self, p: int) -> bool:
+        return self.ms.players[p].game_over
+
+    def queued_against(self, sender: int) -> int:
+        from bloonsim.match.sends import queued_against
+
+        return queued_against(self.ms, sender)
+
+    def queue_len(self, side: int) -> int:
+        return len(self.ms.sides[side].spawner.send_queue)
+
+    def inflight_sends(self, sender: int) -> int:
+        from bloonsim.match import network
+
+        return len(network.in_flight(self.ms, "sent_wave", sender))
+
+    def sent_alive(self, side: int) -> bool:
+        return _sent_alive(self.ms.sides[side])
+
+    def poll_results(self) -> list[tuple[int, bool, str | None]]:
+        ar = self.ms.action_results
+        out = [(r.seq, r.accepted, r.reason.value if r.reason is not None else None) for r in ar[self._res_i:]]
+        self._res_i = len(ar)
+        return out
+
+
+def use_fast_forks(match_options: dict[str, Any] | None = None) -> bool:
+    """[perf] Whether forks run on ``bloonsim.fast.Rollout`` (the full-tick C++ engine while the fork state is
+    supported, the Python engine otherwise; identical results): the extension is built, no phase overrides, and
+    ``BLOONSIM_ANALYSIS_FAST`` is not ``0``."""
+    if os.environ.get("BLOONSIM_ANALYSIS_FAST", "1").strip() == "0":
+        return False
+    if match_options and match_options.get("phase_overrides"):
+        return False
+    from bloonsim import fast
+
+    return fast.available()
+
+
 def run_fork(state: "MatchState", gd: "GameData", job: ForkJob, *, match_options: dict[str, Any] | None = None,
              prepared: bool = False) -> ForkResult:
     """Run one fork of ``state`` (the caller's state is never modified unless ``prepared`` says it is already a
-    private clone)."""
-    from bloonsim.match import network
+    private clone). [perf] Runs on ``bloonsim.fast.Rollout`` when :func:`use_fast_forks` (same results)."""
     from bloonsim.match import powers as mpowers
     from bloonsim.match.actions import ActivatePower, RejectReason, SendBloons
     from bloonsim.match.match import Match
-    from bloonsim.match.sends import queued_against
 
     t0 = time.perf_counter()
     d, a = job.defender, job.attacker
@@ -311,7 +385,16 @@ def run_fork(state: "MatchState", gd: "GameData", job: ForkJob, *, match_options
             keep.append(d)
         bonus = {a: job.attacker_cash_bonus} if job.sends and job.attacker_cash_bonus else {}
         ms = prepare_fork(state, keep_alive=keep, cash_bonus=bonus)
-    m = Match.from_state(ms, gd, **(match_options or {}))
+    if job.exclude_types:
+        set_exclusion(ms, gd, d, job.exclude_types, job.exclude_mode)
+    if ms.data_fingerprint and gd.fingerprint and ms.data_fingerprint != gd.fingerprint:
+        raise ValueError("state was built with different game data (fingerprint mismatch)")
+    if use_fast_forks(match_options):
+        from bloonsim.fast.rollout import Rollout
+
+        drv: Any = Rollout(ms, gd, copy=False, options=match_options)
+    else:
+        drv = _MatchDriver(Match.from_state(ms, gd, **(match_options or {})))
     start = ms.tick
     lives0 = [p.lives for p in ms.players]
     first: list[int | None] = [None, None]
@@ -326,73 +409,69 @@ def run_fork(state: "MatchState", gd: "GameData", job: ForkJob, *, match_options
     our_seqs: dict[int, tuple[SendOrder, int]] = {}
     bought = rejected = 0
     reasons: list[str] = []
-    res_i = len(ms.action_results)
+    queue_full = RejectReason.QUEUE_FULL.value
     boost_fired = not job.react_tower_boost
     reason = "horizon"
     decided = False
     sent_seen = False
-    side_d = ms.sides[d]
-    if job.exclude_types:
-        set_exclusion(ms, gd, d, job.exclude_types, job.exclude_mode)
     for k in range(max(0, job.horizon_ticks)):
-        if ms.result is not None:
+        if drv.result is not None:
             reason = "match_over"
             decided = True
             break
-        rel = ms.tick - start
+        tick = drv.tick
+        rel = tick - start
         # timed actions (offsets relative to the fork point)
         while ti < len(timed) and timed[ti][0] <= rel:
             _, p, act = timed[ti]
-            m.submit(p, [act])
+            drv.submit(p, act)
             ti += 1
         # rush sends: fill the free slots of the queue
         if pending and rel >= pending[0][1]:
-            room = SEND_QUEUE_SIZE - queued_against(ms, a)
+            room = SEND_QUEUE_SIZE - drv.queued_against(a)
             while room > 0 and pending and rel >= pending[0][1]:
                 so, t_nb = pending.pop(0)
-                sa = m.submit(a, [SendBloons(so.bloonset, camo=so.camo, regrow=so.regrow)])[0]
+                sa = drv.submit(a, SendBloons(so.bloonset, camo=so.camo, regrow=so.regrow))
                 our_seqs[sa.seq] = (so, t_nb)
                 room -= 1
         # reaction: Tower Boost when the first rush bloon is on the field
         if not boost_fired and sent_seen:
             boost_fired = True
-            if mpowers.is_ready(ms, gd, d, TOWER_BOOST):
-                m.submit(d, [ActivatePower(TOWER_BOOST)])
-        m.step()
+            if mpowers.is_ready(drv.state, gd, d, TOWER_BOOST):
+                drv.submit(d, ActivatePower(TOWER_BOOST))
+        drv.step(1)
+        tick = drv.tick
         # results of our sends (queue races put the send back at the front)
-        ar = ms.action_results
-        while res_i < len(ar):
-            r = ar[res_i]
-            res_i += 1
-            entry = our_seqs.pop(r.seq, None)
-            if entry is None:
-                continue
-            if r.accepted:
-                bought += 1
-            elif r.reason is RejectReason.QUEUE_FULL:
-                pending.insert(0, entry)
-            else:
-                rejected += 1
-                reasons.append(f"{entry[0].key}:{r.reason.value if r.reason else '?'}")
-        if not sent_seen and job.sends and _sent_alive(side_d):
+        if our_seqs:
+            for seq, accepted, why in drv.poll_results():
+                entry = our_seqs.pop(seq, None)
+                if entry is None:
+                    continue
+                if accepted:
+                    bought += 1
+                elif why == queue_full:
+                    pending.insert(0, entry)
+                else:
+                    rejected += 1
+                    reasons.append(f"{entry[0].key}:{why or '?'}")
+        if not sent_seen and job.sends and drv.sent_alive(d):
             sent_seen = True
         for p in (0, 1):
-            pl = ms.players[p]
-            if first[p] is None and pl.lives < lives0[p]:
-                first[p] = ms.tick - 1
-            if death[p] is None and pl.game_over:
-                death[p] = ms.tick - 1
+            if first[p] is None and drv.lives(p) < lives0[p]:
+                first[p] = tick - 1
+            if death[p] is None and drv.game_over(p):
+                death[p] = tick - 1
         if death[0] is not None or death[1] is not None:
             reason, decided = "death", True
             break
-        if job.stop == "first_leak" and lives0[d] - ms.players[d].lives > job.tolerance:
+        if job.stop == "first_leak" and lives0[d] - drv.lives(d) > job.tolerance:
             reason, decided = "leak", True
             break
         if job.stop != "horizon" and job.sends and not pending and not our_seqs and (k & 7) == 7:
-            if (not side_d.spawner.send_queue and not network.in_flight(ms, "sent_wave", a)
-                    and not _sent_alive(side_d)):
+            if not drv.queue_len(d) and not drv.inflight_sends(a) and not drv.sent_alive(d):
                 reason, decided = "cleared", True
                 break
+    ms = drv.state
     res = ms.result
     return ForkResult(
         lives_lost=(max(0, lives0[0] - ms.players[0].lives), max(0, lives0[1] - ms.players[1].lives)),
