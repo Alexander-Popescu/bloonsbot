@@ -255,4 +255,8 @@ def test_goto_target_without_bloon_heads_for_origin_and_is_unarmed(fgd):
             "Movement": {"Type": "GoToTarget", "Speed": 600, "NextTargetRange": 180}}
     _run(sim, node, target_point=(300.0, 300.0))
     p = _projs(sim)[0]
-    assert p.private["mv"]["point"] == (0.0, 0.0) and not p.private["mv"]["armed"]
+    # [verify2] the constructor's (0, 0) is the world origin: side-local -FIELD_ORIGIN
+    from bloonsim.engine.targeting import field_origin
+
+    ox, oy = field_origin(sim.side)
+    assert p.private["mv"]["point"] == (-ox, -oy) and not p.private["mv"]["armed"]
