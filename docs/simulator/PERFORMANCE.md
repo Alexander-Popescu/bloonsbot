@@ -1,5 +1,7 @@
 # bloonsim performance
 
+Current status and plan: section 9, "Plan (2026-10-17)" (`NATIVE_TOWERS = False` on main: towers run on Python).
+
 Status: 2026-10-14, branch `cppsync` (C++ core synced with main 162d20a + `hooks`, ABI 4). Goal: at least 1000× real time (60,000 ticks/s) in mid-game, plus a fast clone/fork, for search and training. Chosen approach: C++ hot loops under Python. The Python engine stays the reference, and the C++ core must be bit-identical to it.
 
 **Where it stands:**
@@ -322,4 +324,42 @@ Other zoos (scratch, 1800 ticks, digest-equal): Dart / Tack / Super on hydro_dam
 
 **Tests** add `test_native_tower_zoo` (two zoos for 600 ticks, digest-equal every 10 ticks; under `-m slow` four zoos for 3600 ticks with Bloon Boost, every 30 ticks, and the Rollout must never fall back), plus the per-tower fallback (a zoo with an unsupported tower runs every tick on Python and returns to C++ once the field is supported).
 
-**Next (stage 2b):** MultiLayerDamage / RBE statuses (Bomb), TowerModifier (Village aura, Tower Boost), Red Hot Spikes, Ice / Glue / Stun statuses, Target / MotionCurve / GoToTarget movements, timer tasks (ShotDelay, AoE Duration, TimerFire), Collectables, aircraft; then the rare behaviours (stage 3), and allocation-free hot paths.
+**Next (stage 2b):** MultiLayerDamage / RBE statuses (Bomb), TowerModifier (Village aura, Tower Boost), Red Hot Spikes, Ice / Glue / Stun statuses, Target / MotionCurve / GoToTarget movements, timer tasks (ShotDelay, AoE Duration, TimerFire), Collectables, aircraft; then the rare behaviours (stage 3), and allocation-free hot paths. (Superseded by the plan below.)
+
+## 9. Plan (2026-10-17)
+
+Source: `docs/review/strategic_review_2.md` §2.4 and `docs/ROADMAP.md` Phase C (items C1-C7 there, with "done when"
+criteria).
+
+**Status on main (2026-10-17):** `bloonsim/fast/bridge.py` sets `NATIVE_TOWERS = False` (since the real-trace
+verification; checked in `36e50b4`). Every state with a tower or a live task, and every Sandbox match, runs the
+Python tick; only bloons, spawning, rounds, cash, sends and Bloon Boost run natively. The stage 1 idle-field numbers
+(541k / 704k ticks/s) therefore do not describe any match with towers, and the stage 2a tower port (five towers at
+low tiers) predates the 2026-10-17 trace fixes (`engine_semantics.md` "Verified against real trace 2026-10-17").
+
+**Decisions:** the C++ engine is exact to the game. The Python engine stays the spec, verified by real traces; the
+C++ engine targets a frozen semantics snapshot. float32 semantics are kept exactly; no fixed point, no SoA layout
+for towers or projectiles (counts are tens), no more work on the `_ccore` hot-loop kernels, no libm work
+(double-rounded trig stays).
+
+**Order of work:**
+1. **C1 Semantics snapshot.** Branch pointer `semantics-v1` on main after the repository cleanup. The C++ engine
+   targets it; the pointer moves only when a trace-verified engine change lands; every engine commit is gated on
+   `tests/fast`.
+2. **C2 Per-tower native set** instead of the global `NATIVE_TOWERS` flag. Re-sync `fs_towers.cpp` once against
+   the snapshot. Port in order of bot usage: meta loadout towers, Banana Farm and bank, Village, Bomb, the three
+   Boosts Only powers. Training loadouts may not use unported towers (rather than porting Heli, the Bloonchipper
+   store, Engineer sentries and Cobra first).
+3. **C3 Native actions** (place, upgrade, sell, targeting, ability) with validation (map mask in `Data`), and native
+   stop conditions (lives drop, round reached, tick budget). Today any non-send action forces a full export, a
+   Python tick and a re-import (`fast/rollout.py:170-191`).
+4. **C4 Runtime layout separate from export layout.** Typed projectile and status records, scratch buffers (no
+   per-call allocations in `rows_in_range`, `find_target`, `do_multifire`, `process_bloons`; `Side::tower` lookup
+   not O(n)), dicts synthesized only on export; no `PyObject*` in the live state, so `step` can release the GIL.
+   Target: 100k ticks/s on busy fields.
+5. **C5 Processes** with a forked, inherited data pack; the training entry point fails hard on a Python fallback
+   (today a stale or missing build silently falls back with a warning, a 50x slowdown) and logs the reasons.
+6. **C6 Differential tests on bot-generated action streams**; digest a 1 % sample of training matches against
+   Python.
+7. **C7 Pinned toolchain**: compiler version pinned and recorded; this machine is the reference platform
+   (cross-platform bit identity of `std::atan2/sin/cos` in `fs_towers.cpp` is not a goal).
