@@ -666,8 +666,25 @@ static void move_forward(Ctx& c, Side& side, Projectile& p, Task& task) {
     if (spd != 0.0) {
         double dx = f32(std::sin(p.heading)), dy = f32(-std::cos(p.heading));
         double sx = f32(f32(spd * dx) * DT), sy = f32(f32(spd * dy) * DT);
-        p.x = f32(p.x + sx);
-        p.y = f32(p.y + sy);
+        // [tv2-dart] engine.projectiles._step_world: the game steps the WORLD position (side-local + field
+        // origin) on the world float32 grid; the exact world position is shadowed in wx/wy
+        float gox, goy;
+        field_origin(side, &gox, &goy);
+        if (gox == 0.0f && goy == 0.0f) {
+            p.x = f32(p.x + sx);
+            p.y = f32(p.y + sy);
+        } else {
+            const double ox = gox, oy = goy;
+            if (!p.has_w || f32(p.wx - ox) != p.x || f32(p.wy - oy) != p.y) {
+                p.wx = f32(p.x + ox);
+                p.wy = f32(p.y + oy);
+            }
+            p.wx = f32(p.wx + sx);
+            p.wy = f32(p.wy + sy);
+            p.has_w = true;
+            p.x = f32(p.wx - ox);
+            p.y = f32(p.wy - oy);
+        }
         if (n.keep_on_screen) keep_on_screen(p);
         p.travelled = f32(p.travelled + f32(std::sqrt(f32(f32(sx * sx) + f32(sy * sy)))));
     }

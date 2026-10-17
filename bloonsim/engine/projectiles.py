@@ -944,6 +944,29 @@ def _keep_on_screen(p: ProjectileState) -> None:
         p.heading = math.atan2(dx, -dy)
 
 
+def _step_world(side: "SideState", p: ProjectileState, sx: float, sy: float) -> None:
+    """[tv2-dart] ``pos += step`` as the game does it: on the WORLD position (CForwardMovement::Process
+    0x1003f4fa0-0x1003f510c: GetPosition (vfunc +0x108, world) ``addps`` step, SetPosition +0x58), float32. The side
+    frame (local = world - field origin) cannot hold every world float32 (a projectile over the other field, world
+    x < 128 on the right field, needs a finer grid than local x < -128 has), so the exact world position is kept in
+    ``private["wpos"]`` and ``p.x/p.y`` = its local rounding; the shadow is re-seeded from ``p.x/p.y`` whenever
+    something else moved the projectile (KeepOnScreen, re-aim, SetPosition). Real trace wattle_resorts m1: 0/4 and
+    4/x darts were 1e-4..8e-4 px off after 12..53 steps in the local frame, exact on the world grid."""
+    from bloonsim.engine.targeting import field_origin
+
+    ox, oy = field_origin(side)
+    if not ox and not oy:
+        p.x = f32(p.x + sx)
+        p.y = f32(p.y + sy)
+        return
+    sh = p.private.get("wpos")
+    if sh is None or f32(sh[0] - ox) != p.x or f32(sh[1] - oy) != p.y:
+        sh = (f32(p.x + ox), f32(p.y + oy))
+    wx, wy = f32(sh[0] + sx), f32(sh[1] + sy)
+    p.private["wpos"] = (wx, wy)
+    p.x, p.y = f32(wx - ox), f32(wy - oy)
+
+
 def _move_forward(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
     """``CForwardMovement::Process`` @0x1003f4f3e ([VERIFY] re-read): step = dir * Mod.ProjectileSpeed(speed) * dt
     (float32); KeepOnScreen; pos += step; travelled += |step|; ``cutoff > 0 and travelled >= cutoff`` ->
@@ -956,8 +979,7 @@ def _move_forward(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
         else:
             dx, dy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
         sx, sy = f32(f32(spd * dx) * ctx.dt), f32(f32(spd * dy) * ctx.dt)
-        p.x = f32(p.x + sx)
-        p.y = f32(p.y + sy)
+        _step_world(side, p, sx, sy)
         if mv.get("KeepOnScreen"):
             _keep_on_screen(p)
         p.travelled = f32(p.travelled + f32(math.sqrt(f32(f32(sx * sx) + f32(sy * sy)))))
