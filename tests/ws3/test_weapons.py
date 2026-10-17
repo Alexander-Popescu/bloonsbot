@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 import ws3_fakes as F
@@ -144,6 +146,39 @@ def test_can_fire_with_no_targets_only_while_round_active(fgd):
     assert _fire_ticks(sim, 120) == []
     sim.side.round.active = True
     assert len(_fire_ticks(sim, 120)) >= 1
+
+
+def test_manual_passive_fires_on_empty_field_while_round_active(fgd):
+    """[fix-manual] A ManualPassive tower (Dartling-like weapon: CooldownTime 0.2, FireDelayTime 0,
+    CanFireWithNoTargetsAndRoundInProgress) keeps its 13-tick cycle with no bloon on the field while the round flag is
+    set (CWeapon::BeginFiring 0x10036d2ac-0x10036d2de; no target-mode branch in CWeapon::Process / ProcessWeapon), and
+    goes IDLE at the next cooldown end once the flag is clear (the park trace 5296-5340 pattern)."""
+    w = {**DART, "CooldownTime": 0.2, "FireDelayTime": 0.0, "CanFireWithNoTargetsAndRoundInProgress": True}
+    F.simple_tower(fgd, "Dartling", w, mode="ManualPassive")
+    sim = F.Sim(fgd)
+    tw = _place(sim, "Dartling")
+    assert tw.targeting == "ManualPassive" and tw.aim_point == (101.0, 100.0)  # placement default aim pos + (1, 0)
+    ws = tw.weapons[0]
+    seq = []
+    for _ in range(2 + 13 * 3):
+        sim.step()
+        assert ws.target is None
+        seq.append((int(ws.phase), round(float(ws.timer), 4), ws.shots_this_round))
+    # IDLE -> BeginFiring (no target, round active) -> WINDUP; the 0-length wind-up fires on the next tick
+    assert seq[:2] == [(0, 0.0, 0), (1, 0.0, 1)]
+    cycle = [(1, round(k * float(DT), 4)) for k in range(12)] + [(0, 0.0)]
+    for n in range(3):  # cooldown 12 ticks (timer 0 .. 11 dt), wind-up 1 tick, then the next shot
+        got = seq[1 + 13 * n:1 + 13 * (n + 1)]
+        assert [(s, t) for s, t, _ in got] == cycle and {k for _, _, k in got} == {n + 1}
+    assert seq[1 + 13 * 3] == (1, 0.0, 4)
+    # every shot flies towards the manual aim point (+x from the tower)
+    assert sim.projectiles() and all(abs(p.heading - math.pi / 2) < 1e-6 for p in sim.projectiles())
+    # round flag cleared (outside Sandbox): the cooldown runs out and the weapon goes IDLE, no more shots
+    sim.side.round.active = False
+    sim.step(13)
+    assert int(ws.phase) == int(WeaponPhase.IDLE) and ws.timer == 0.0 and ws.shots_this_round == 4
+    sim.step(40)
+    assert int(ws.phase) == int(WeaponPhase.IDLE) and ws.shots_this_round == 4
 
 
 def test_fires_weapons_in_sequence(fgd):

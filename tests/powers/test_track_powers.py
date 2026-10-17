@@ -275,6 +275,37 @@ def test_glue_blob(sgd, power):
     assert p.private["lifetime"] is None  # HasLimitedDuration false: the 70 s limit is off
 
 
+@pytest.mark.parametrize("power", ["TrackPower_MonkeyAcid", "TrackPower_MonkeyGlue", "TrackPower_BestBundles"])
+def test_root_projectile_has_no_target(sgd, power, monkeypatch):
+    """[fix-manual] The power weapon's GetFirstBloon finds a bloon next to the drop point, but the root projectile is
+    fired with none (park trace: every Monkey Acid blob has CProjectile+0x2e8 = 0 at creation with bloons in range;
+    powers_track.root_task_context)."""
+    from bloonsim.engine.tasks import powers_track as PT
+
+    seen = []
+    orig = PT.root_task_context
+
+    def spy(task, tctx):  # noqa: ANN001, ANN202
+        out = orig(task, tctx)
+        seen.append((task.type, tctx.target_bloon, out.target_bloon))
+        return out
+
+    monkeypatch.setattr(PT, "root_task_context", spy)
+    freeze_bloons(monkeypatch)
+    m = sandbox_match(sgd, power, core="py")
+    d0 = mid(m)
+    bid = put(m, 0, "Red", d0 + 2)
+    m.step()
+    x, y = point(m, d0)
+    assert activate(m, 0, power, x, y).accepted
+    (p,) = projectiles(m)
+    assert p.target_bloon is None
+    assert ("Projectile", bid, None) in seen  # the weapon target existed and was dropped for the projectile
+    m.step(3)  # the blob / pile still collides as before
+    task = next(t for t in weapon(sgd, power).tasks if t.type == "Projectile")
+    assert p.target_bloon is None and p.pierce_left < task.params["NumPersists"]
+
+
 def test_acid_on_moab_spends_pierce_every_tick(sgd, monkeypatch):
     """MOAB-class bloons are immune to Glue, so the blob never ignores them: Continual collision costs a pierce every
     tick the MOAB overlaps it."""

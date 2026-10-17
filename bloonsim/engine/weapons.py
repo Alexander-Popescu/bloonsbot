@@ -256,7 +256,17 @@ def _round_active(side: "SideState", sandbox: bool = False) -> bool:
 
 def begin_firing(side: "SideState", tower: "TowerState", ws: "WeaponState", spec: "WeaponSpec", *,
                  sandbox: bool = False) -> bool:
-    """``CWeapon::BeginFiring``: WINDUP if allowed (ES §6.1)."""
+    """``CWeapon::BeginFiring``: WINDUP if allowed (ES §6.1).
+
+    [fix-manual] CONFIRMED @0x10036d284-0x10036d2de: allowed with a live target (+0xc8 set, +0x2fc clear), or
+    ``RequiresTargetToFire`` (+0xf6) false, or ``CanFireWithNoTargetsAndRoundInProgress`` (+0x12d) and
+    (``CRoundManager+0x40`` set or SandboxGame == 1). The target mode plays no part: neither ``CWeapon::Process``
+    @0x10036cfd8 (+0x244 only meets DisabledOnTargetModes) nor ``CBaseTower::ProcessWeapon`` @0x1002b2d96 has a
+    ManualActive / ManualPassive branch, and ``CBaseTower::FindTarget`` gives those modes the global
+    ``GetFirstBloon()`` (null on an empty field). The Dartling Gun and Mortar weapons fire on an empty field only
+    because their files set ``CanFireWithNoTargetsAndRoundInProgress``: park trace slot 1 ticks 5296-5548 (Dartling
+    717 keeps its 13-tick cycle with no bloon, round flag 1), wattle_resorts Sandbox trace (Mortar 636 cycles on an
+    empty field between rounds)."""
     p = spec.params
     ok = ws.target is not None or p.get("RequiresTargetToFire", True) is False or (
         bool(p.get("CanFireWithNoTargetsAndRoundInProgress")) and _round_active(side, sandbox))

@@ -210,9 +210,11 @@ def _fire_power_tasks(ms: "MatchState", gd: "GameData", ctx: "StepContext", cast
     tctx = TaskContext(side=side, gd=gd, ctx=ctx, owner_player=caster, tower=tower, weapon_slot=0, origin=origin,
                        target_point=origin if tower is not None else None, extra={"power": pd.type_name})
     if pd.category == "Track":  # [pw-track] FirePowerTasks / CWeapon::Fire context (engine.tasks.powers_track)
-        from bloonsim.engine.tasks.powers_track import power_context
+        from bloonsim.engine.tasks.powers_track import power_context, run_root_tasks
 
-        tctx = power_context(ms, gd, ctx, pd, w, tctx)
+        # [fix-manual] root projectiles are fired with no bloon (powers_track.root_task_context)
+        run_root_tasks(w.tasks, power_context(ms, gd, ctx, pd, w, tctx))
+        return
     run_tasks(w.tasks, tctx)
 
 
