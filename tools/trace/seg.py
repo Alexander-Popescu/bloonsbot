@@ -4,12 +4,18 @@ Step the sim without comparing up to trace tick T, wipe the sim's slot-1 field t
 (towers at the same spot kept, bloons rebuilt), and rebuild each live real projectile from a sim projectile of the
 same owner tower type/upgrades (deepcopy of the last one the sim had; position / elapsed / pierce from the real
 frame). Then compare from T on and report the first divergence (like bloonsim.trace.diff).
-Env: STOPAT=tick (stop comparing after it), DUMP=1 (print sim projectiles at T)."""
+Env: STOPAT=tick (stop comparing after it), DUMP=1 (print sim projectiles at T), PIN_AIR=0 (no airpin.py),
+SEG_EXTRA_ACTIONS=path (extra timed inputs, default <repo>/scratch/seg_extra_actions.json if present).
+
+Run from the repo root: python3 -I tools/venv_run.py <repo> tools/trace/seg.py TRACE T [diff args]
+(or through tools/trace/seg_run.py)."""
 import copy
 import os
 import sys
 
-sys.path[0] = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # not scratch/ (its dis.py shadows stdlib)
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path[0] = ROOT  # the repo root, not this directory
 import bloonsim.trace.diff as D
 from bloonsim.trace.view import canonical, compare, Names
 
@@ -59,8 +65,7 @@ PRINTED = []
 PIN = None
 if os.environ.get('PIN_AIR', '1') == '1':  # pin FollowPlayer aircraft to the real volley origins (cursor = input)
     import importlib.util
-    _spec = importlib.util.spec_from_file_location(
-        'airpin', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'airpin.py'))
+    _spec = importlib.util.spec_from_file_location('airpin', os.path.join(HERE, 'airpin.py'))
     airpin = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(airpin)
     PIN = airpin.AirPin(trace, T)
@@ -180,7 +185,7 @@ def run_diff(frames, names, gd, config, actions, *, tower_ref, offset, tol, igno
     STATE['ms'] = ms
     ex = SimExporter(gd, dead=match.phase_overrides[Phase.CLEAN_TARGETS])
     rep = D.DiffReport(diverged=False, offset=offset, notes=list(notes))
-    extra = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'seg_extra_actions.json')
+    extra = os.environ.get('SEG_EXTRA_ACTIONS') or os.path.join(ROOT, 'scratch', 'seg_extra_actions.json')
     if os.path.exists(extra):  # hub workaround inputs not yet derived: [[tick, player, "Type", {args}], ...]
         import json
         from bloonsim.match import actions as A
