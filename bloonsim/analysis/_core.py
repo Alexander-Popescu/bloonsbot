@@ -191,7 +191,10 @@ class ForkJob:
     * ``horizon_ticks``: maximum ticks simulated.
     * ``stop``: "first_leak" (decided at the first leak beyond ``tolerance``, or when the rush is cleared),
       "death" (run until a player dies or the rush is cleared), "horizon" (run the full horizon unless a player
-      dies; the race metric of ``analysis.selective_pop``). A death always ends the run.
+      dies; the race metric of ``analysis.selective_pop``). A death always ends the run. "cleared" is the "rush
+      gone" stop: every send bought and spawned, nothing queued or in flight, no sent bloon (or child) alive on the
+      defender's field (checked every 8 ticks). ``ForkResult.resolved`` reports whether a run ended with its answer
+      known.
     * ``keep_attacker_alive``/``keep_defender_alive``/``attacker_cash_bonus``: fork conventions.
     * ``exclude_types``/``exclude_mode``: selective-popping experiments (``analysis.selective_pop``).
     * ``tag``: caller's label (not part of the memo key).
@@ -246,6 +249,12 @@ class ForkResult:
     wall_s: float
     winner: int | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    #: the answer is known at the end of the run: the stop condition was reached (``decided``: leak, death,
+    #: cleared, match over) or, at the horizon, every send was bought and no rush bloon (or child) is queued, in
+    #: flight or alive on the defender's field. False = the horizon cut the rush short: lives lost so far are a
+    #: lower bound, not a hold (``decision.search`` treats an unresolved threat as failing). A job without sends
+    #: is resolved by definition (there is no rush to wait for).
+    resolved: bool = True
 
     @property
     def ticks_run(self) -> int:
@@ -471,6 +480,9 @@ def run_fork(state: "MatchState", gd: "GameData", job: ForkJob, *, match_options
             if not drv.queue_len(d) and not drv.inflight_sends(a) and not drv.sent_alive(d):
                 reason, decided = "cleared", True
                 break
+    resolved = decided or not job.sends or (
+        not pending and not our_seqs and not drv.queue_len(d) and not drv.inflight_sends(a)
+        and not drv.sent_alive(d))
     ms = drv.state
     res = ms.result
     return ForkResult(
@@ -480,7 +492,7 @@ def run_fork(state: "MatchState", gd: "GameData", job: ForkJob, *, match_options
         sends_bought=bought, sends_rejected=rejected + len(pending), rejected_reasons=tuple(reasons),
         lives_end=(ms.players[0].lives, ms.players[1].lives), wall_s=time.perf_counter() - t0,
         winner=res.winner if res is not None else None,
-        extra={"round_end": ms.round.current, "unsent": len(pending)})
+        extra={"round_end": ms.round.current, "unsent": len(pending)}, resolved=bool(resolved))
 
 
 # ------------------------------------------------------------------------------------------------------------------
