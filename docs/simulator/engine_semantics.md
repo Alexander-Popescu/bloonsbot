@@ -1687,6 +1687,7 @@ The receiver mirrors the effect and consumes a use on its copy of the tracker (�
 - Bloon Boost targets the **opponent's** game.
 - The caster applies it to its mirror of the opponent at once.
 - The opponent applies it to its own, authoritative game when event 33 arrives. The window therefore starts one latency later on the field that matters.
+- **[fix-sends] A spectator** receives the cast as one message and fires the power on its mirror at once (`HandleActivatedBloonBoost` @0x1004db6aa → `ActivateBloonBoost` @0x1004d4e46 → `FirePowerTasks` @0x1004d52b3): the window starts before the BLOONS upkeep of the tick whose frame first shows the caster's new use. The sim does this under `MatchConfig.spectator` (`match.powers.activate_power`; a normal match keeps the `bloon_boost` message). Swamp trace (field 1): use in frame 1438; the Red spawned in frame 1440 carries 11.950001 = 12 − 3 dt; the whole group loses BloonSpeedBoost in frame 2158 (the old one-tick-late window expired everything one tick late, the survey's "status lives one tick too long"). The status rule itself (duration = remaining at spawn, `remaining −= dt`, expired at ≤ 0 by `CModifySpeedStatusEffect::Process` @0x1001e1d54, children get the full duration back) matches the trace exactly and is unchanged.
 
 **Lifetime.** `CBloonManager::Process` decrements `RemainingTime` each tick and removes the modifier at ≤ 0. The test is "> 0 before subtracting", so the modifier lives one tick past zero.
 

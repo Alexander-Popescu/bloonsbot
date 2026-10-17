@@ -133,6 +133,28 @@ def test_arrives_on_opponent_field_one_latency_later(gdf, power):
     assert f32(float(p["Duration"])) - sm.remaining <= 2 * DT + 1e-6  # the window starts on arrival
 
 
+def test_spectator_applies_the_boost_in_the_cast_tick(gdf):
+    """[spectator] one message carries the cast (HandleActivatedBloonBoost @0x1004db6aa -> ActivateBloonBoost fires the
+    tasks on the target mirror at once): the window starts before the cast tick's BLOONS upkeep. A normal match still
+    delivers the bloon_boost message one tick later (match.network)."""
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import Match
+
+    lo = Loadout(TOWERS, ("BloonPower_Boost",))
+    m = Match.new(MatchConfig(map_name="park", loadouts=(lo, lo), ruleset=RULESET, spectator=True), gdf)
+    for t in m.state.players[0].powers:
+        t.elapsed = 1000.0
+    _activate(m, "BloonPower_Boost")
+    (sm,) = m.state.sides[1].spawn_modifiers
+    assert sm.remaining == f32(f32(12.0) - DT)
+    assert not [x for x in m.state.network if x.kind == "bloon_boost"]
+    n = _match(gdf, "BloonPower_Boost")
+    _activate(n, "BloonPower_Boost")
+    assert not n.state.sides[1].spawn_modifiers
+    n.step()
+    assert n.state.sides[1].spawn_modifiers[0].remaining == f32(f32(12.0) - DT)
+
+
 @pytest.mark.parametrize("power", OPPONENT_POWERS)
 def test_no_unimplemented_events(gdf, power):
     from bloonsim.match.events import EventKind

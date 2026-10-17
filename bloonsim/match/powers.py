@@ -300,8 +300,16 @@ def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player:
     elif pd.category == POWER_CATEGORY_BLOON and pd.targeting_side != "Self":
         # [pw-bloon] ActivateBloonBoost @0x1004d4eaa fires TargetingSide Self powers (Camo Regrow Efficiency) on the
         # caster's own field (0x1004d51a5): they take the generic branch below, at once, like Tower Boost
-        _post(ms, ctx, player, "bloon_boost", {"power": pd.type_name, "source": pd.type_name, "caster": player,
-                                               "target": opponent})
+        payload = {"power": pd.type_name, "source": pd.type_name, "caster": player, "target": opponent}
+        if getattr(ms.config, "spectator", False):
+            # [spectator] a spectator learns of the boost from one message, handled between frames before the tick
+            # whose frame first shows the caster's new use: HandleActivatedBloonBoost @0x1004db6aa ->
+            # ActivateBloonBoost @0x1004d4e46 fires the power tasks on the target mirror at once (FirePowerTasks
+            # @0x1004d52b3); there is no second hop. Swamp trace: player 0's use at tick 1438, its group loses
+            # BloonSpeedBoost at 2158 = 1438 + 720 (one tick later when the window started in tick 1439).
+            _apply_power_message(ms, gd, ctx, player, payload)
+        else:
+            _post(ms, ctx, player, "bloon_boost", payload)
         target_side = opponent
     elif pd.category == "Sabotage":  # [pw-sabotage] event 51 -> FirePowerTasks on the victim's own field
         sab.post_activation(ms, ctx, player, pd.type_name, x, y, target_tower_id)
@@ -343,10 +351,14 @@ def _post(ms: "MatchState", ctx: "StepContext", sender: int, kind: str, payload:
 def on_message(ms: "MatchState", gd: "GameData", ctx: "StepContext", msg: "NetMessage") -> None:
     """Delivery of a power NetMessage on the receiving field (called by WS5's ``deliver_messages`` for
     ``POWER_MESSAGE_KINDS``). Bloon Boost: the 12 s window starts now, on the receiver's authoritative field."""
-    payload = msg.payload
+    _apply_power_message(ms, gd, ctx, msg.sender, msg.payload)
+
+
+def _apply_power_message(ms: "MatchState", gd: "GameData", ctx: "StepContext", sender: int,
+                         payload: dict[str, Any]) -> None:
     pd = gd.powers[payload["power"]]
-    target = int(payload.get("target", ms.opponent(msg.sender)))
-    caster = int(payload.get("caster", msg.sender))
+    target = int(payload.get("target", ms.opponent(sender)))
+    caster = int(payload.get("caster", sender))
     x, y = payload.get("x"), payload.get("y")
     placed = pd.placement_mode == "Tower" and x is not None and y is not None
     if pd.type_name == "BloonPower_MegaBoost":  # [pw-bloon] hard-coded modifier, ActivateBloonBoost @0x1004d4f36
