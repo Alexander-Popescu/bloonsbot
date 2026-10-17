@@ -852,6 +852,162 @@
    "meaning": "UpgradeTower common exit: r14 = tower, r13b = success",
    "name": "chk.upgrade_exit",
    "pattern": "mov\\s+eax, r13d"
+  },
+  {
+   "address": "0x10021382c",
+   "meaning": "CGame::Init: SGameScreenPacket::operator= into CGame+0xe8",
+   "name": "game.packet_copy",
+   "pattern": "add\\s+rdi, 0xe8"
+  },
+  {
+   "address": "0x100214962",
+   "meaning": "CGame::ResetGame: CGame+0xe8 packet -> LoadRules, LoadSetup, LoadMap, LoadGameProfile",
+   "name": "game.packet_reset",
+   "pattern": "lea\\s+r14, \\[rbx \\+ 0xe8\\]"
+  },
+  {
+   "address": "0x100214981",
+   "meaning": "CGame::ResetGame: CGame+0x438 (packet+0x350) std::string = map name argument of CGame::LoadMap",
+   "name": "game.map_name",
+   "pattern": "lea\\s+rsi, \\[rbx \\+ 0x438\\]"
+  },
+  {
+   "address": "0x100214990",
+   "meaning": "CGame::ResetGame calls CGame::LoadMap(name, packet, false) (its only caller)",
+   "name": "game.loadmap_call",
+   "pattern": "call\\s+0x100215a92"
+  },
+  {
+   "address": "0x100215b00",
+   "meaning": "CGame::LoadMap: packet+0x8 (int) = CMap::eSide argument",
+   "name": "loadmap.side",
+   "pattern": "mov\\s+r8d, dword ptr \\[r14 \\+ 0x8\\]"
+  },
+  {
+   "address": "0x100215b21",
+   "meaning": "CGame::LoadMap: its name argument -> CMap::Load",
+   "name": "loadmap.name",
+   "pattern": "mov\\s+rsi, rbx"
+  },
+  {
+   "address": "0x100215b27",
+   "meaning": "CGame::LoadMap -> CMap::Load(name, flag, rect, side, bool)",
+   "name": "loadmap.cmap_load",
+   "pattern": "call\\s+0x100227926"
+  },
+  {
+   "address": "0x100227993",
+   "meaning": "CMap::Load: ebx = eSide; 0 -> \"left\", else \"right\"",
+   "name": "cmap.side_test",
+   "pattern": "test\\s+ebx, ebx"
+  },
+  {
+   "address": "0x100227995",
+   "meaning": "CMap::Load: \"left\" (cmove when eSide == 0)",
+   "name": "cmap.side_left",
+   "pattern": "0x100b62c6a"
+  },
+  {
+   "address": "0x10022799c",
+   "meaning": "CMap::Load: \"right\"",
+   "name": "cmap.side_right",
+   "pattern": "0x100b62c6f"
+  },
+  {
+   "address": "0x1002279b3",
+   "meaning": "CMap::Load: \"Assets/JSON/LevelDefinitions/\" + name (LevelDefinitions directory name)",
+   "name": "cmap.leveldefs",
+   "pattern": "0x100b6799c"
+  },
+  {
+   "address": "0x100214d22",
+   "meaning": "CGame::LoadRules: packet+0x320 vector<std::string> rule (mode file) names -> CGameRuleFactory::GetInfo",
+   "name": "packet.rule_names",
+   "pattern": "mov\\s+rax, qword ptr \\[r14 \\+ 0x320\\]"
+  },
+  {
+   "address": "0x100213b26",
+   "meaning": "SGameScreenPacket::operator= copies the vector<std::string> at +0x320",
+   "name": "packet.rule_names_copy",
+   "pattern": "lea\\s+rdi, \\[rbx \\+ 0x320\\]"
+  },
+  {
+   "address": "0x100215e99",
+   "meaning": "CGame::LoadGameProfile: packet+0x54 eGameModes -> CGameProfile::StartGame",
+   "name": "packet.mode_arg",
+   "pattern": "mov\\s+r9d, dword ptr \\[r15 \\+ 0x54\\]"
+  },
+  {
+   "address": "0x10024e114",
+   "meaning": "CGameProfile::StartGame: r14d = eGameModes argument",
+   "name": "profile.mode_reg",
+   "pattern": "mov\\s+r14d, r9d"
+  },
+  {
+   "address": "0x10024e140",
+   "meaning": "CGameProfile+0x94 eGameModes",
+   "name": "profile.game_mode",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0x94\\], r14d"
+  },
+  {
+   "address": "0x10024e147",
+   "meaning": "CGameProfile+0x90 eGameType (packet+0x5c)",
+   "name": "profile.game_type",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0x90\\], r12d"
+  },
+  {
+   "address": "0x10024e14e",
+   "meaning": "CGameProfile+0x98 eGameDifficulty (packet+0x50)",
+   "name": "profile.difficulty",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0x98\\], r15d"
+  },
+  {
+   "address": "0x10024e1d3",
+   "meaning": "CGameProfile::StartGame: CGameProfile+0x188 vector<std::string> = SGameSetup+0x70",
+   "name": "profile.towers",
+   "pattern": "lea\\s+r14, \\[rbx \\+ 0x188\\]"
+  },
+  {
+   "address": "0x10024e1ed",
+   "meaning": "CGameProfile::StartGame: SGameSetup+0x70 (tower loadout names)",
+   "name": "setup.towers",
+   "pattern": "lea\\s+rax, \\[r15 \\+ 0x70\\]"
+  },
+  {
+   "address": "0x1002154bc",
+   "meaning": "CGame::LoadSetup: SGameSetup+0x70 names -> CTowerFactory StringToFlag (tower TypeNames)",
+   "name": "setup.towers_flag",
+   "pattern": "mov\\s+rax, qword ptr \\[rcx \\+ 0x70\\]"
+  },
+  {
+   "address": "0x1002154db",
+   "meaning": "CGame::LoadSetup: rdi = CTowerFactory (gsp+0x120) + 0x80 convertor",
+   "name": "setup.towers_conv",
+   "pattern": "sub\\s+rdi, -0x80"
+  },
+  {
+   "address": "0x10024e222",
+   "meaning": "CGameProfile::StartGame: CGameProfile+0x1a0 vector<std::string> = SGameSetup+0x88",
+   "name": "profile.powers",
+   "pattern": "lea\\s+r14, \\[rax \\+ 0x1a0\\]"
+  },
+  {
+   "address": "0x10024e238",
+   "meaning": "CGameProfile::StartGame: SGameSetup+0x88 (power loadout names)",
+   "name": "setup.powers",
+   "pattern": "lea\\s+rax, \\[r15 \\+ 0x88\\]"
+  },
+  {
+   "address": "0x10024e457",
+   "meaning": "CGameProfile::StartGame: SGameSetup+0x88 names -> CPowerFactory StringToFlag -> power trackers",
+   "name": "setup.powers_flag",
+   "pattern": "mov\\s+rdx, qword ptr \\[r14 \\+ 0x88\\]"
+  },
+  {
+   "address": "0x100246fdd",
+   "meaning": "ToString(eGameModes): name table",
+   "name": "modes.table",
+   "pattern": "0x100c0ad30 <eGameModesStrings>"
   }
  ],
  "functions": {
@@ -860,17 +1016,27 @@
   "CBloonManager::PopBloon(CBloon*, std::__1::vector<CBloon*, std::__1::allocator<CBloon*>>&)": 4296061244,
   "CBloonManager::RebuildGrid()": 4296065520,
   "CBloonStore::CanFire()": 4298465686,
+  "CGame::Init(SGameScreenPacket*)": 4297144350,
+  "CGame::LoadGameProfile(SGameScreenPacket*)": 4297153992,
+  "CGame::LoadMap(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, SGameScreenPacket*, bool)": 4297153170,
+  "CGame::LoadRules(SGameScreenPacket*)": 4297149658,
+  "CGame::LoadSetup(SGameScreenPacket*, bool)": 4297150612,
   "CGame::Process(SGameTime const&)": 4297146208,
+  "CGame::ResetGame()": 4297148740,
   "CGameProfile::Process(SGameTime const&)": 4297370206,
+  "CGameProfile::StartGame(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, eGameType, eGameDifficulty, eGameModes, SGameSetup const&)": 4297384192,
   "CGameScreen::Process(SGameTime const&)": 4300007166,
   "CGameScreen::StartGame()": 4299996768,
+  "CMap::Load(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, CMap::eLoadFlag, RectStruct const&, CMap::eSide, bool)": 4297226534,
   "CProjectile::OnCollision(CBloon*)": 4299270450,
   "CRayIntersectionTask::FireAt(CBloon*, CVec2, CVec2)": 4299350574,
   "CRayIntersectionTask::Intersects(CVec2, CVec2, CVec2, float)": 4299351646,
   "CTowerManager::UpgradeTower(CBaseTower*, unsigned int, bool, bool, bool)": 4296468238,
   "CWeapon::Process(SGameTime const&)": 4298559448,
   "PowerUseTracker::GetCooldownDuration() const": 4297354124,
-  "PowerUseTracker::IsReady()": 4297353886
+  "PowerUseTracker::IsReady()": 4297353886,
+  "SGameScreenPacket::operator=(SGameScreenPacket const&)": 4297144988,
+  "ToString(eGameModes)": 4297355202
  },
  "game_version": "6.24 (Steam/macOS, x86_64)",
  "image_base": 4294967296,
@@ -915,6 +1081,7 @@
    "GSP": 224,
    "OVER1": 3605,
    "OVER2": 3606,
+   "PACKET": 232,
    "RULES": 3632,
    "SIMTYPE": 3600
   },
@@ -946,17 +1113,28 @@
   "MAP": {
    "RECT": 104
   },
+  "PACKET": {
+   "GAME_MODE": 84,
+   "MAP_NAME": 848,
+   "RULE_NAMES": 800,
+   "SIDE": 8
+  },
   "PF": {
    "CONVERTOR": 128
   },
   "PROFILE": {
    "CASH": 224,
    "CLOCK": 40,
+   "DIFFICULTY": 152,
+   "GAME_MODE": 148,
+   "GAME_TYPE": 144,
    "GLOBAL_CD": 576,
    "INCOME": 280,
    "INCOME_MULT": 312,
    "LIVES": 188,
+   "POWERS": 416,
    "STARTED": 56,
+   "TOWERS": 392,
    "TRACKERS": 552
   },
   "PROJ": {
@@ -1062,6 +1240,24 @@
   "0x100c1b510": "CRBELimitedProjectile",
   "0x100c202e0": "CHarpoon",
   "0x100c230f0": "CProjectile"
+ },
+ "string_tables": {
+  "eGameModesStrings": {
+   "address": "0x100c0ad30",
+   "values": [
+    "Assault",
+    "Defense",
+    "Arena",
+    "CardBattle",
+    "Training",
+    "Sandbox"
+   ]
+  }
+ },
+ "strings": {
+  "0x100b62c6a": "left",
+  "0x100b62c6f": "right",
+  "0x100b6799c": "Assets/JSON/LevelDefinitions/"
  },
  "vtable_hooks": [
   {

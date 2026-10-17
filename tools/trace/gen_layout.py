@@ -183,7 +183,46 @@ EVIDENCE: list[tuple[str, int, str, str]] = [
     ("tm.gsp", 0x10016E737, r"mov\s+rax, qword ptr \[rdi \+ 0x20\]", "CTowerManager+0x20 gsp (UpgradeTower entry; next insn reads gsp+0x120)"),
     ("tm.gsp_tf", 0x10016E73B, r"mov\s+rdi, qword ptr \[rax \+ 0x120\]", "gsp+0x120 CTowerFactory via CTowerManager+0x20"),
     ("chk.upgrade_exit", 0x10016E94D, r"mov\s+eax, r13d", "UpgradeTower common exit: r14 = tower, r13b = success"),
+    # match setup (setup record): map, field side, rule names, game mode / type / difficulty, loadouts
+    ("game.packet_copy", 0x10021382C, r"add\s+rdi, 0xe8", "CGame::Init: SGameScreenPacket::operator= into CGame+0xe8"),
+    ("game.packet_reset", 0x100214962, r"lea\s+r14, \[rbx \+ 0xe8\]", "CGame::ResetGame: CGame+0xe8 packet -> LoadRules, LoadSetup, LoadMap, LoadGameProfile"),
+    ("game.map_name", 0x100214981, r"lea\s+rsi, \[rbx \+ 0x438\]", "CGame::ResetGame: CGame+0x438 (packet+0x350) std::string = map name argument of CGame::LoadMap"),
+    ("game.loadmap_call", 0x100214990, r"call\s+0x100215a92", "CGame::ResetGame calls CGame::LoadMap(name, packet, false) (its only caller)"),
+    ("loadmap.side", 0x100215B00, r"mov\s+r8d, dword ptr \[r14 \+ 0x8\]", "CGame::LoadMap: packet+0x8 (int) = CMap::eSide argument"),
+    ("loadmap.name", 0x100215B21, r"mov\s+rsi, rbx", "CGame::LoadMap: its name argument -> CMap::Load"),
+    ("loadmap.cmap_load", 0x100215B27, r"call\s+0x100227926", "CGame::LoadMap -> CMap::Load(name, flag, rect, side, bool)"),
+    ("cmap.side_test", 0x100227993, r"test\s+ebx, ebx", "CMap::Load: ebx = eSide; 0 -> \"left\", else \"right\""),
+    ("cmap.side_left", 0x100227995, r"0x100b62c6a", "CMap::Load: \"left\" (cmove when eSide == 0)"),
+    ("cmap.side_right", 0x10022799C, r"0x100b62c6f", "CMap::Load: \"right\""),
+    ("cmap.leveldefs", 0x1002279B3, r"0x100b6799c", "CMap::Load: \"Assets/JSON/LevelDefinitions/\" + name (LevelDefinitions directory name)"),
+    ("packet.rule_names", 0x100214D22, r"mov\s+rax, qword ptr \[r14 \+ 0x320\]", "CGame::LoadRules: packet+0x320 vector<std::string> rule (mode file) names -> CGameRuleFactory::GetInfo"),
+    ("packet.rule_names_copy", 0x100213B26, r"lea\s+rdi, \[rbx \+ 0x320\]", "SGameScreenPacket::operator= copies the vector<std::string> at +0x320"),
+    ("packet.mode_arg", 0x100215E99, r"mov\s+r9d, dword ptr \[r15 \+ 0x54\]", "CGame::LoadGameProfile: packet+0x54 eGameModes -> CGameProfile::StartGame"),
+    ("profile.mode_reg", 0x10024E114, r"mov\s+r14d, r9d", "CGameProfile::StartGame: r14d = eGameModes argument"),
+    ("profile.game_mode", 0x10024E140, r"mov\s+dword ptr \[rbx \+ 0x94\], r14d", "CGameProfile+0x94 eGameModes"),
+    ("profile.game_type", 0x10024E147, r"mov\s+dword ptr \[rbx \+ 0x90\], r12d", "CGameProfile+0x90 eGameType (packet+0x5c)"),
+    ("profile.difficulty", 0x10024E14E, r"mov\s+dword ptr \[rbx \+ 0x98\], r15d", "CGameProfile+0x98 eGameDifficulty (packet+0x50)"),
+    ("profile.towers", 0x10024E1D3, r"lea\s+r14, \[rbx \+ 0x188\]", "CGameProfile::StartGame: CGameProfile+0x188 vector<std::string> = SGameSetup+0x70"),
+    ("setup.towers", 0x10024E1ED, r"lea\s+rax, \[r15 \+ 0x70\]", "CGameProfile::StartGame: SGameSetup+0x70 (tower loadout names)"),
+    ("setup.towers_flag", 0x1002154BC, r"mov\s+rax, qword ptr \[rcx \+ 0x70\]", "CGame::LoadSetup: SGameSetup+0x70 names -> CTowerFactory StringToFlag (tower TypeNames)"),
+    ("setup.towers_conv", 0x1002154DB, r"sub\s+rdi, -0x80", "CGame::LoadSetup: rdi = CTowerFactory (gsp+0x120) + 0x80 convertor"),
+    ("profile.powers", 0x10024E222, r"lea\s+r14, \[rax \+ 0x1a0\]", "CGameProfile::StartGame: CGameProfile+0x1a0 vector<std::string> = SGameSetup+0x88"),
+    ("setup.powers", 0x10024E238, r"lea\s+rax, \[r15 \+ 0x88\]", "CGameProfile::StartGame: SGameSetup+0x88 (power loadout names)"),
+    ("setup.powers_flag", 0x10024E457, r"mov\s+rdx, qword ptr \[r14 \+ 0x88\]", "CGameProfile::StartGame: SGameSetup+0x88 names -> CPowerFactory StringToFlag -> power trackers"),
+    ("modes.table", 0x100246FDD, r"0x100c0ad30 <eGameModesStrings>", "ToString(eGameModes): name table"),
 ]
+
+# NUL-terminated strings the evidence above refers to (address -> text)
+STRINGS: dict[int, str] = {
+    0x100B6799C: "Assets/JSON/LevelDefinitions/",
+    0x100B62C6A: "left",
+    0x100B62C6F: "right",
+}
+
+# Pointer tables of strings: name -> (address, expected strings in index order)
+STRING_TABLES: dict[str, tuple[int, tuple[str, ...]]] = {
+    "eGameModesStrings": (0x100C0AD30, ("Assault", "Defense", "Arena", "CardBattle", "Training", "Sandbox")),
+}
 
 # Hooked vtable slots: (name, address of the vtable entry, expected function address, function symbol)
 VTABLE_HOOKS: list[tuple[str, int, int, str]] = [
@@ -227,6 +266,20 @@ FUNCTIONS: dict[str, int] = {
     "CRayIntersectionTask::Intersects(CVec2, CVec2, CVec2, float)": 0x10042E65E,
     "CBloonStore::CanFire()": 0x100356196,
     "CWeapon::Process(SGameTime const&)": 0x10036CFD8,
+    "CGame::Init(SGameScreenPacket*)": 0x10021381E,
+    "CGame::ResetGame()": 0x100214944,
+    "CGame::LoadRules(SGameScreenPacket*)": 0x100214CDA,
+    "CGame::LoadSetup(SGameScreenPacket*, bool)": 0x100215094,
+    "CGame::LoadMap(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, "
+    "SGameScreenPacket*, bool)": 0x100215A92,
+    "CGame::LoadGameProfile(SGameScreenPacket*)": 0x100215DC8,
+    "CMap::Load(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, "
+    "CMap::eLoadFlag, RectStruct const&, CMap::eSide, bool)": 0x100227926,
+    "CGameProfile::StartGame(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> "
+    "const&, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, eGameType, "
+    "eGameDifficulty, eGameModes, SGameSetup const&)": 0x10024E100,
+    "SGameScreenPacket::operator=(SGameScreenPacket const&)": 0x100213A9C,
+    "ToString(eGameModes)": 0x100246FC2,
 }
 
 CONSTANTS: dict[str, tuple[int, str, float]] = {
@@ -244,11 +297,14 @@ LAYOUT: dict[str, dict[str, int]] = {
            "STEP": 0x1120, "ACC": 0x1124, "SPEED": 0x1128, "PROCMUL": 0x112C, "TIMERS": 0x1148,
            "ONLINE": 0x6C4},
     "CTRL": {"GAME": 0x8, "INCOME_TIMER": 0x10, "NET_INCOME_TIMER": 0x268},
-    "GAME": {"GSP": 0xE0, "SIMTYPE": 0xE10, "OVER1": 0xE15, "OVER2": 0xE16, "RULES": 0xE30},
+    "GAME": {"GSP": 0xE0, "PACKET": 0xE8, "SIMTYPE": 0xE10, "OVER1": 0xE15, "OVER2": 0xE16, "RULES": 0xE30},
+    # SGameScreenPacket (the copy at CGame+0xe8): CGame+0xe8+0x350 = CGame+0x438 map name
+    "PACKET": {"SIDE": 0x8, "GAME_MODE": 0x54, "RULE_NAMES": 0x320, "MAP_NAME": 0x350},
     "GSP": {"BM": 0xE0, "WTM": 0xE8, "TM": 0xF0, "RM": 0xF8, "TF": 0x120, "PF": 0x140, "RF": 0x148, "PROFILE": 0x1D0,
             "RULES": 0x1D8, "MAP": 0x1E0},
     "MAP": {"RECT": 0x68},
-    "PROFILE": {"CLOCK": 0x28, "STARTED": 0x38, "LIVES": 0xBC, "CASH": 0xE0, "INCOME": 0x118, "INCOME_MULT": 0x138,
+    "PROFILE": {"CLOCK": 0x28, "STARTED": 0x38, "GAME_TYPE": 0x90, "GAME_MODE": 0x94, "DIFFICULTY": 0x98,
+                "LIVES": 0xBC, "CASH": 0xE0, "INCOME": 0x118, "INCOME_MULT": 0x138, "TOWERS": 0x188, "POWERS": 0x1A0,
                 "TRACKERS": 0x228, "GLOBAL_CD": 0x240},
     "TRACKER": {"NODE_KEY": 0x20, "NODE_VALUE": 0x28, "ELAPSED": 0x40, "USES": 0x70},
     "BM": {"BLOONS": 0x8, "CELL_W": 0x30B8, "CELL_H": 0x30BC, "RNG": 0x3150},
@@ -332,6 +388,9 @@ class Binary:
 
     def u64(self, va: int) -> int:
         return struct.unpack("<Q", self.read(va, 8))[0]
+
+    def cstr(self, va: int, limit: int = 256) -> str:
+        return self.read(va, limit).split(b"\0", 1)[0].decode("utf-8", "replace")
 
     def sym_size(self, va: int) -> int:
         i = bisect.bisect_right(self.addrs, va) - 1
@@ -420,7 +479,23 @@ def verify(b: Binary) -> list[str]:
         got = struct.unpack(fmt, b.read(va, struct.calcsize(fmt)))[0]
         if got != want:
             errors.append(f"constant {name} @{va:#x} = {got}, expected {want}")
+    for va, want in STRINGS.items():
+        got = b.cstr(va)
+        if got != want:
+            errors.append(f"string @{va:#x} = {got!r}, expected {want!r}")
+    for name, (va, want) in STRING_TABLES.items():
+        try:
+            got = tuple(b.cstr(b.u64(va + 8 * i)) for i in range(len(want)))
+        except ValueError as e:
+            got = (str(e),)
+        if got != want:
+            errors.append(f"string table {name} @{va:#x} = {got}, expected {want}")
     return errors
+
+
+def n_checks() -> int:
+    return (len(EVIDENCE) + len(VTABLE_HOOKS) + len(DATA_SYMBOLS) + len(FUNCTIONS) + len(CONSTANTS) + len(STRINGS)
+            + len(STRING_TABLES) + 1)
 
 
 def emit(b: Binary, pvt: list[tuple[int, str]]) -> None:
@@ -433,6 +508,8 @@ def emit(b: Binary, pvt: list[tuple[int, str]]) -> None:
         "data": DATA_SYMBOLS,
         "functions": FUNCTIONS,
         "constants": {k: v[2] for k, v in CONSTANTS.items()},
+        "strings": {f"{a:#x}": s for a, s in STRINGS.items()},
+        "string_tables": {k: {"address": f"{a:#x}", "values": list(v)} for k, (a, v) in STRING_TABLES.items()},
         "projectile_vtables": {f"{a:#x}": c for a, c in pvt},
         "evidence": [{"name": n, "address": f"{a:#x}", "pattern": p, "meaning": m} for n, a, p, m in EVIDENCE],
     }
@@ -484,7 +561,7 @@ def main() -> int:
         errors.append("projectile vtable scan did not find CProjectile itself")
     for e in errors:
         print("FAIL", e)
-    n = len(EVIDENCE) + len(VTABLE_HOOKS) + len(DATA_SYMBOLS) + len(FUNCTIONS) + len(CONSTANTS) + 1
+    n = n_checks()
     print(f"{n - len(errors)}/{n} static checks passed; {len(pvt)} projectile classes:",
           ", ".join(c for _, c in pvt))
     if errors:

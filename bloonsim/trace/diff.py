@@ -2,13 +2,18 @@
 
 Usage (``python -m bloonsim.trace.diff``)::
 
-    diff.py REAL.btrace --map park [--loadout0 DartMonkey,TackShooter,BombTower] [--loadout1 ...]
-            [--powers0 ...] [--powers1 ...] [--mode Assault] [--ruleset ClassicRules] [--seed 0]
+    diff.py REAL.btrace [--map park] [--map-sides left,right] [--loadout0 DartMonkey,TackShooter,BombTower]
+            [--loadout1 ...] [--powers0 ...] [--powers1 ...] [--mode Assault] [--ruleset ClassicRules] [--seed 0]
             [--actions inputs.json | --derive-only out.json] [--tick-offset auto|N] [--tol 1e-5]
-            [--ignore 'bloons.*.popped' --ignore projectiles ...] [--max-ticks N] [--show 20]
+            [--ignore 'bloons.*.popped' --ignore projectiles ...] [--coords auto|raw|rect] [--max-ticks N]
+            [--show 20]
+    diff.py REAL.btrace --info              # header, setup (map / mode / loadouts) and per-slot summary
     diff.py A.btrace --against B.btrace      # trace vs trace (e.g. two real runs, or real vs sim export)
 
 How it works
+0. Configuration: map, field sides, mode / ruleset and loadouts come from the trace's ``setup`` records (version 2,
+   :mod:`bloonsim.trace.setup`); a version-1 trace gets its map fitted from bloon positions and its loadouts from
+   the towers / powers seen. Every CLI flag overrides the recorded value.
 1. Inputs: ``--actions`` (timed-actions JSON or a bloonsim replay, see :mod:`bloonsim.trace.inputs`), else derived
    from the trace itself (placements, upgrades, sells, targeting, sends, power uses).
 2. Tick alignment: frame tick ``t`` of the trace corresponds to sim ``state.tick == t - offset + 1``. ``auto``
@@ -265,37 +270,36 @@ def diff_traces(a: Trace, b: Trace, *, offset: int = 0, tol: float = 0.0, ignore
 
 
 # ------------------------------------------------------------------------------------------------------------------
+def _rects(match_rec: dict[str, Any]) -> list[tuple[float, float, float, float]]:
+    return [tuple(float(match_rec.get(f"rect{s}_{c}", float("nan"))) for c in "abcd") for s in (0, 1)]
+
+
+def rect_usable(match_rec: dict[str, Any] | None) -> bool:
+    """Both CMap rects are proper boxes (x0 < x1, y0 < y1)."""
+    if not match_rec:
+        return False
+    return all(b > a and d > c for a, b, c, d in _rects(match_rec))
+
+
 def rect_xform(match_rec: dict[str, Any]) -> Xform:
-    """Map game coordinates to the sim's side-local 240x320 using the CMap rect of each field (UNVERIFIED
-    interpretation: rect = (min x, min y, max x, max y); identity when the rect is degenerate)."""
-    rects = [tuple(match_rec[f"rect{s}_{c}"] for c in "abcd") for s in (0, 1)]
+    """Map game (screen) coordinates to the sim's side-local 240x320 through the CMap rect of each field.
+
+    The rect (CMap+0x68, ``rect{slot}_{a,b,c,d}``) is ``(x0, x1, y0, y1)``: a real 512x384 trace records
+    (16, 256, 0, 320) and (256, 496, 0, 320), two 240x320 fields, and the bloon-path fit (``bloonsim.trace.setup``)
+    finds the game - map offset of the right field to be exactly ``(rect1_a, rect1_c) = (256, 0)`` (99.7 % of the
+    samples within 1 px). Identity when the rect is degenerate."""
+    rects = _rects(match_rec)
 
     def xf(slot: int, x: float, y: float) -> tuple[float, float]:
         a, b, c, d = rects[slot]
-        if not (c > a and d > b):
+        if not (b > a and d > c):
             return x, y
-        return (x - a) * 240.0 / (c - a), (y - b) * 320.0 / (d - b)
+        return (x - a) * 240.0 / (b - a), (y - c) * 320.0 / (d - c)
 
     return xf
 
 
-def _infer_loadouts(tr: Trace, gd: "GameData") -> tuple[list[list[str]], list[list[str]]]:
-    towers: list[list[str]] = [[], []]
-    powers: list[list[str]] = [[], []]
-    for fr in tr.frames():
-        nm = Names.of_trace(tr)
-        for tw in fr.towers:
-            n = nm.tower(tw["type"])
-            if n in gd.towers and n not in towers[fr.slot]:
-                towers[fr.slot].append(n)
-        for pw in fr.powers:
-            n = nm.power(pw["key"])
-            if n in gd.powers and n not in powers[fr.slot]:
-                powers[fr.slot].append(n)
-    return towers, powers
-
-
-def print_info(tr: Trace) -> int:
+def print_info(tr: Trace, gd: "GameData | None" = None) -> int:
     """Header, match record, notes, frame counts / tick ranges per slot, rounds and entity maxima."""
     per: dict[int, dict[str, Any]] = {}
     for fr in tr.frames():
@@ -318,7 +322,31 @@ def print_info(tr: Trace) -> int:
     for s, d in sorted(per.items()):
         print(f"slot {s}: {d['frames']} frames, ticks {d['first']}..{d['last']}, max round {d['round']}, "
               f"max bloons {d['bloons']}, towers {d['towers']}, tasks {d['tasks']}")
+    from bloonsim.trace.setup import describe, setup_dict, trace_setup
+
+    for s in (0, 1):
+        r = tr.setup(s)
+        print(f"setup record slot {s}:", setup_dict(r) if r else "none (trace version 1)")
+    if gd is not None:
+        for line in describe(trace_setup(tr, gd)):
+            print("setup:", line)
     return 0
+
+
+def _rules_powers(powers: list[str], gd: "GameData", slot: int, notes: list[str]) -> list[str]:
+    """Recorded / inferred powers made legal for the composed rules (forced powers win; banned, unknown and surplus
+    powers are dropped, with a note). CLI ``--powersN`` values are passed through unchanged."""
+    r = gd.rules
+    if r.forced_powers:
+        if powers and set(powers) != set(r.forced_powers):
+            notes.append(f"slot {slot}: powers {powers} replaced by the forced powers of {r.ruleset}")
+        return list(r.forced_powers) if powers else []
+    out = [p for p in powers if p in gd.powers and p not in r.banned_powers]
+    if r.maximum_powers > 0 and len(out) > r.maximum_powers:
+        out = out[: r.maximum_powers]
+    if out != powers:
+        notes.append(f"slot {slot}: powers {powers} -> {out} (rules of {r.mode}/{r.ruleset})")
+    return out
 
 
 def _split(s: str | None) -> list[str] | None:
@@ -329,21 +357,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="bloonsim.trace.diff", description=__doc__.split("\n")[0])
     ap.add_argument("trace")
     ap.add_argument("--against", help="compare with a second trace instead of the simulator")
-    ap.add_argument("--map", help="map name (LevelDefinitions directory, e.g. park)")
-    ap.add_argument("--map-sides", default="left,right")
-    ap.add_argument("--mode", default=None)
-    ap.add_argument("--ruleset", default=None)
+    ap.add_argument("--map", help="map name (LevelDefinitions directory, e.g. park; default: recorded in the trace, "
+                                  "or fitted from bloon positions for version-1 traces)")
+    ap.add_argument("--map-sides", default=None, help="field side of slot 0,1 (default: recorded / fitted, else "
+                                                      "left,right)")
+    ap.add_argument("--mode", default=None, help="default: recorded game mode")
+    ap.add_argument("--ruleset", default=None, help="default: the ruleset matching the recorded rule names")
     ap.add_argument("--seed", type=int, default=0)
     for i in (0, 1):
-        ap.add_argument(f"--loadout{i}", help="comma-separated tower TypeNames (default: inferred from the trace)")
-        ap.add_argument(f"--powers{i}", help="comma-separated power TypeNames (default: inferred from the trace)")
+        ap.add_argument(f"--loadout{i}", help="comma-separated tower TypeNames (default: recorded, else inferred)")
+        ap.add_argument(f"--powers{i}", help="comma-separated power TypeNames (default: recorded, else inferred)")
     ap.add_argument("--actions", help="timed-actions JSON or bloonsim replay (default: derived from the trace)")
     ap.add_argument("--derive-only", metavar="OUT_JSON", help="write the derived actions and exit")
     ap.add_argument("--send-latency-ticks", type=int, default=1)
     ap.add_argument("--tick-offset", default="auto")
     ap.add_argument("--tol", type=float, default=1e-5, help="relative tolerance for floats (0 = exact)")
     ap.add_argument("--ignore", action="append", default=[], help="glob on generic paths, e.g. 'bloons.*.popped'")
-    ap.add_argument("--coords", choices=("raw", "rect"), default="raw")
+    ap.add_argument("--coords", choices=("auto", "raw", "rect"), default="auto",
+                    help="auto (default): rect when the trace has both field rects, else raw")
     ap.add_argument("--no-sync-rng", action="store_true")
     ap.add_argument("--max-ticks", type=int)
     ap.add_argument("--show", type=int, default=20)
@@ -352,12 +383,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     tr = Trace.open(a.trace)
     if a.info:
-        return print_info(tr)
+        from bloonsim.data.gamedata import load_game_data
+
+        try:
+            gd_info = load_game_data()
+        except Exception as e:  # game data missing: print what the trace itself says
+            print(f"(game data not loaded: {e})")
+            gd_info = None
+        return print_info(tr, gd_info)
     first = next(iter(tr.records()), None)
     if first is None:
         print("empty trace")
         return 2
-    xform = rect_xform(tr.match) if (a.coords == "rect" and tr.match) else None
+    use_rect = a.coords == "rect" or (a.coords == "auto" and rect_usable(tr.match))
+    xform = rect_xform(tr.match) if (use_rect and tr.match) else None
     if a.against:
         off = 0 if a.tick_offset == "auto" else int(a.tick_offset)
         rep = diff_traces(tr, Trace.open(a.against), offset=off, tol=a.tol, ignore=a.ignore, xform=xform)
@@ -367,21 +406,34 @@ def main(argv: Sequence[str] | None = None) -> int:
     from bloonsim.constants import DEFAULT_MODE, DEFAULT_RULESET
     from bloonsim.data.gamedata import load_game_data
     from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.trace.setup import describe, trace_setup
 
-    if not a.map:
-        print("--map is required when diffing against the simulator")
+    st = trace_setup(tr, load_game_data(), fit_map=not a.map)
+    map_name = a.map or st.map_name
+    if not map_name:
+        print("no map recorded and none could be fitted from bloon positions: pass --map")
+        for line in describe(st):
+            print("setup:", line)
         return 2
-    gd = load_game_data(None, a.mode or DEFAULT_MODE, a.ruleset or DEFAULT_RULESET)
-    inf_t, inf_p = _infer_loadouts(tr, gd)
+    mode = a.mode or st.mode or DEFAULT_MODE
+    ruleset = a.ruleset or st.ruleset or DEFAULT_RULESET
+    gd = load_game_data(None, mode, ruleset)
     loadouts = []
+    adapt_notes: list[str] = []
     for i in (0, 1):
-        t = _split(getattr(a, f"loadout{i}")) or inf_t[i] or ["DartMonkey"]
+        t = _split(getattr(a, f"loadout{i}")) or st.towers[i] or ["DartMonkey"]
         p = _split(getattr(a, f"powers{i}"))
-        loadouts.append(Loadout(tuple(t), tuple(inf_p[i] if p is None else p)))
-    config = MatchConfig(map_name=a.map, loadouts=(loadouts[0], loadouts[1]), seed=a.seed,
-                         map_sides=tuple(a.map_sides.split(",")), mode=a.mode or DEFAULT_MODE,
-                         ruleset=a.ruleset or DEFAULT_RULESET)
-    notes = [f"loadouts: {loadouts[0]} | {loadouts[1]}"]
+        if p is None:
+            p = _rules_powers(list(st.powers[i]), gd, i, adapt_notes)
+        loadouts.append(Loadout(tuple(t), tuple(p)))
+    sides = tuple(a.map_sides.split(",")) if a.map_sides else st.map_sides
+    config = MatchConfig(map_name=map_name, loadouts=(loadouts[0], loadouts[1]), seed=a.seed,
+                         map_sides=sides, mode=mode, ruleset=ruleset)
+    notes = [f"setup: {line}" for line in describe(st)]
+    notes.append(f"using map {map_name} sides {','.join(sides)}, mode {mode}, ruleset {ruleset}, coords "
+                 f"{'rect' if xform else 'raw'}")
+    notes.append(f"loadouts: {loadouts[0]} | {loadouts[1]}")
+    notes += adapt_notes
     if a.tick_offset == "auto":
         rt = trace_round_start_tick(tr.frames(0))
         st = sim_round_start_tick(config, gd)

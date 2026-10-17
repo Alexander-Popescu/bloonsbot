@@ -13,6 +13,10 @@ back to :data:`SCHEMAS`. Keep this table in sync with ``kSchemas`` in recorder.c
 Frames: one snapshot of one slot = records between ``frame`` and ``frame_end``. Semantics: the state at the end of
 tick ``tick`` of that slot (after ``CGame::Process`` and the controller ``FixedProcess``), which equals the sim
 state after ``Match.step`` with ``state.tick == tick + 1``.
+
+Versions: 1 = no ``setup`` record; 2 = adds the ``setup`` record (one per slot, before that slot's first frame and
+again if the slot's CGameProfile is replaced): map name, field side, game mode / type / difficulty, the rule (mode
+file) names and the slot's tower and power loadout. Readers accept every version in :data:`SUPPORTED_VERSIONS`.
 """
 
 from __future__ import annotations
@@ -23,11 +27,13 @@ from dataclasses import dataclass
 MAGIC = b"BTDBTRC1"
 CHUNK_MAGIC = b"CHNK"
 FORMAT_NAME = "btdb-trace"
-VERSION = 1
+VERSION = 2
+SUPPORTED_VERSIONS = (1, 2)
 
 R_MATCH = 1
 R_TYPENAMES = 2
 R_CLASS = 3
+R_SETUP = 4
 R_FRAME = 10
 R_PLAYER = 11
 R_ROUND = 12
@@ -71,6 +77,8 @@ SCHEMAS: dict[int, Schema] = {s.type: s for s in (
        "rect0_a rect0_b rect0_c rect0_d rect1_a rect1_b rect1_c rect1_d ctrl_vtable0 ctrl_vtable1 simtype0 simtype1"),
     _s(R_TYPENAMES, "typenames", "<III", "category count mode"),
     _s(R_CLASS, "class", "<QH", "vtable name_len"),
+    _s(R_SETUP, "setup", "<BBHiiiiHHHH",
+       "slot pad0 pad1 side game_mode game_type difficulty map_len n_rules n_towers n_powers"),
     _s(R_FRAME, "frame", "<BBBBIdffffIII",
        "slot over1 over2 recorded_every tick clock step acc speed procmul n_bloons n_towers n_tasks"),
     _s(R_PLAYER, "player", "<ddfifdfB",
@@ -97,7 +105,10 @@ SCHEMAS: dict[int, Schema] = {s.type: s for s in (
 )}
 
 #: types whose payload continues after the fixed struct
-VARIABLE = {R_TYPENAMES, R_CLASS, R_NOTE}
+VARIABLE = {R_TYPENAMES, R_CLASS, R_NOTE, R_SETUP}
+
+#: eGameModes (ToString(eGameModes) 0x100246fc2, table eGameModesStrings 0x100c0ad30); ``setup.game_mode``
+GAME_MODES = ("Assault", "Defense", "Arena", "CardBattle", "Training", "Sandbox")
 
 #: CBloon flags byte (record field ``flags``, 8 raw bytes from CBloon+0x2f8): index 4 = popped (+0x2fc)
 BLOON_FLAG_POPPED_BYTE = 4
