@@ -657,13 +657,13 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     elif a.tower not in ms.config.loadouts[p].towers or a.tower not in gd.towers:
         return reject(RejectReason.NOT_IN_LOADOUT)
     x, y = f32(a.x), f32(a.y)
+    from bloonsim.engine.tasks import powers_sabotage as _sab
+
     if farmer:
         # the farmer is a lobby-declared inventory tower: tower_placement::buy_tower 0x10053d7c8 TryUseInventoryTower
         # succeeds and returns before RemoveMoney, so it costs nothing (ES §6.4b); no Price Gouge gate either
         price = 0.0
     else:
-        from bloonsim.engine.tasks import powers_sabotage as _sab
-
         gate = _sab.ui_gate_price(ms, gd, p, gd.towers[a.tower].base_cost)
         if gate is not None and not gate <= ms.players[p].cash and not ms.config.sandbox:
             # [pw-sabotage] Price Gouge: CTowerSelectionScreen::CanAffordTower @0x100576e96 (UITowerCostMult price)

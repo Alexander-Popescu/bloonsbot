@@ -122,16 +122,25 @@ def quote(ms: "MatchState", gd: "GameData", player: int, bloonset: str, camo: bo
     regrow_ok = not moab and not rules.disable_regen_bloons and rnd >= regrow_round
     modifiers_allowed = (not camo or camo_ok) and (not regrow or regrow_ok)
 
-    mods = ms.sides[player].spawn_modifiers  # [pw-eco] the sender's own CBloonManager (SendBloons sys+0xe0)
+    side = ms.sides[player]
+    # [pw-eco] the sender's own CBloonManager (SendBloons sys+0xe0); analysis views may be bare namespaces
+    mods = getattr(side, "spawn_modifiers", ())
     if u.send_cost_arithmetic == "float32":
         # [RE-BLOONS] CONFIRMED CBloonSpawningScreen::CalculateSetCost @0x1004b43b0 (float32, this order): m = 1.0
         # (@0x100b0dfb0) x spawn-modifier cost mults (none here); type <= 0xfff only: m = f32(m * CamoCostMod
         # rules+0x34c), then m = f32(m * RegenCostMod rules+0x35c); cost = f32(m * Cost(set+0x40)).
         # [pw-bloon] the spawn-modifier cost mults of the sender's own field (Camo Regrow Efficiency, Budget Bloons):
         # engine.tasks.powers_bloon.send_cost_multiplier (identical to the plain product without modifiers)
-        from bloonsim.engine.tasks.powers_bloon import send_cost_multiplier
+        if hasattr(side, "spawn_modifiers"):
+            from bloonsim.engine.tasks.powers_bloon import send_cost_multiplier
 
-        m = send_cost_multiplier(ms.sides[player], rules, camo=camo, regrow=regrow, moab=moab)
+            m = send_cost_multiplier(side, rules, camo=camo, regrow=regrow, moab=moab)
+        else:
+            m = 1.0
+            if camo and not moab:
+                m = f32(m * f32(rules.camo_cost_mod))
+            if regrow and not moab:
+                m = f32(m * f32(rules.regen_cost_mod))
         cost = f32(m * f32(d.cost))
     else:
         cost = float(d.cost)
