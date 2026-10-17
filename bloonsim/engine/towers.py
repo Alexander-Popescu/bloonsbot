@@ -474,7 +474,7 @@ def _upgrade_sets_target_mode(gd: "GameData", tower: TowerState, path: int) -> b
     """The just-bought upgrade's TowerUpgrade has a ``TargetingMode`` (``CTowerFactory::ApplyTowerUpgrade``
     0x1000a39e9-0x1000a3a43: ReadIfExists, then SetTargetMode)."""
     tier = tower.upgrade_seq.count(int(path))
-    u = gd.upgrades.get((tower.type_name, int(path), tier))
+    u = (getattr(gd, "upgrades", None) or {}).get((tower.type_name, int(path), tier))  # test doubles: no upgrades
     if u is None or u.is_aircraft_upgrade:
         return False
     for tu in u.tower_upgrades:
