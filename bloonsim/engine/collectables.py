@@ -81,6 +81,10 @@ class CollectableState:
     # [tv2-farm] CForwardMovement +0x24/+0x28: the normalised fire direction (OnWeaponFired @0x1003f4ec0-0x1003f4eef)
     dir_x: float = 0.0
     dir_y: float = 0.0
+    # [tv2-farm] +0x274 "not collected / not claimed" (a cursor pull clears it on claim) and +0x273 "own movement
+    # runs" (cleared by the pull, CCollectCollectableTask::Process 0x1003b7b95)
+    uncollected: bool = True
+    moving: bool = True
 
 
 @dataclass(slots=True)
@@ -318,14 +322,14 @@ def process_collectable(side, gd, ctx, c) -> None:  # noqa: ANN001 - LiveProcess
         if over:
             from bloonsim.match.events import Event, EventKind
 
-            if c.gives_cash_when_expired:
+            if c.gives_cash_when_expired and c.uncollected:  # 0x1003b6877-0x1003b6887: +0x275 and +0x274
                 _collect(ctx.ms, gd, ctx, side, c)
             else:
                 c.alive = False
             ctx.emit(Event(kind=EventKind.COLLECTABLE_EXPIRED, tick=ctx.tick, player=c.owner_player,
                            side=side.index, data={"id": c.id, "value": c.value}))
             return
-    if c.speed != 0.0:
+    if c.speed != 0.0 and c.moving:  # [tv2-farm] the movement runs only while +0x273 is set (0x1003b6849)
         # [tv2-farm] CForwardMovement::Process 0x1003f4f7e-0x1003f4faa: pos += dt * (speed * dir), dir = the stored
         # unit vector (+0x24/+0x28; a component is negated when KeepOnScreen clamps it)
         if c.dir_x == 0.0 and c.dir_y == 0.0:  # built from a heading only (a zero fire direction has Speed 0)
@@ -429,20 +433,116 @@ def collect_at(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int
     [tv2-farm] CONFIRMED ``CGameHudScreen::CollectableInput`` @0x10056b846 (touch path, 0x10056b91f-0x10056b9cf):
     ``CWeaponTaskManager::FindTasksInRange`` @0x1001716a6 keeps tasks with ``(dx*dx + dy*dy) <= 50*50`` (float32,
     dx = task - point) in task order, and each still-uncollected one (+0x274) is ``Collect()``ed.
-    NOT MODELLED: the mouse-hover path of the same function (input mode 1, 0x10056b865): every frame a
-    ``CCollectCollectableTask`` at the cursor claims the first uncollected pickup within Mod.TargetRange(20)
-    (FindTarget @0x1003b7a0c), moves it toward the cursor at 600/s (MoveTarget @0x1003b7bbe, constants @0x100b23de0)
-    and collects it when within 2 (dist^2 <= 4, @0x100b14128) or past the cursor -- one pickup per task, 1-3 ticks
-    later than a click. Trace btdb_20261017_030424 shows only hover collections (CCollectCollectableTask records)."""
+    The mouse-hover path of the same function is :func:`hover_collect` (action ``HoverCollect``)."""
     side = ms.sides[player]
     total = 0.0
     px, py = f32(x), f32(y)
     r2 = f32(CLICK_COLLECT_RADIUS * CLICK_COLLECT_RADIUS)
     for c in collectables_of(side, player):
+        if not c.uncollected:  # claimed by a cursor pull (+0x274 test, 0x10056b9bd)
+            continue
         dx, dy = f32(c.x - px), f32(c.y - py)
         if f32(f32(dx * dx) + f32(dy * dy)) <= r2:
             total += _collect(ms, gd, ctx, side, c)
     return total
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# Cursor (mouse-hover) collection: CCollectCollectableTask
+# ------------------------------------------------------------------------------------------------------------------
+
+#: [tv2-farm] CGameHudScreen::CollectableInput 0x10056b892 stores the pair @0x100b23de0 = (600, 20) at +0x1e8/+0x1ec:
+#: pull speed (MoveTarget 0x1003b7c4e) and claim range (FindTarget: Mod.TargetRange(+0x1ec), 0x1003b7a53)
+HOVER_PULL_SPEED = 600.0
+HOVER_CLAIM_RANGE = 20.0
+#: MoveTarget 0x1003b7cb1: arrival when (cursor - pos)^2 <= 4.0 (@0x100b14128)
+_HOVER_ARRIVE_D2 = 4.0
+
+
+@dataclass(slots=True)
+class HoverCollectState:
+    """A ``CCollectCollectableTask`` (ctor @0x1003b7742) made by a cursor sample: +0x1d8 target pickup, +0x1e0
+    cursor, +0x20c delay (0), +0x210 elapsed. Follows the player's cursor (+0x214 set by the HUD)."""
+
+    id: int
+    owner_player: int
+    target: int
+    cx: float
+    cy: float
+    elapsed: float = 0.0
+    delay: float = 0.0
+    owner_tower: int = 0
+    kind: str = "hover_collect"
+    alive: bool = True
+    remove_on_round_end: bool = False
+
+
+def hover_collect(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, x: float, y: float) -> bool:
+    """The cursor at (x, y): ``CGameHudScreen::CollectableInput`` @0x10056b846, mouse input mode ([input+0x54] == 1):
+    a new ``CCollectCollectableTask`` whose ``FireAt`` @0x1003b7936 takes the cursor as its position and runs
+    ``FindTarget`` @0x1003b7a0c: ``FindTasksInRange(collectables, cursor, Mod.TargetRange(20))`` (task order,
+    ``dx*dx + dy*dy <= r*r``), the first pickup that is alive and uncollected (+0x274) -- ClickOnly (+0x27d) pickups
+    pass too, the task being a cursor one (+0x214). Claimed -> its +0x274 is cleared and the task is added (it runs in
+    this tick's task pass, after the pickup's own Process); none -> the task terminates at once. The player's other
+    running pulls follow the cursor (Process 0x1003b7b0b re-reads it every tick). Returns whether a pickup was claimed.
+    """
+    from bloonsim.engine.modifiers import add_live_task
+
+    side = ms.sides[player]
+    px, py = f32(x), f32(y)
+    for t in list(side.tasks.values()) + list(side.pending_tasks):
+        if getattr(t, "kind", None) == "hover_collect" and t.alive and t.owner_player == player:
+            t.cx, t.cy = px, py
+    r2 = f32(f32(HOVER_CLAIM_RANGE) * f32(HOVER_CLAIM_RANGE))
+    for c in [t for t in side.tasks.values() if getattr(t, "kind", None) == "collectable"]:
+        if not c.alive or not c.uncollected or c.owner_player != player:
+            continue
+        dx, dy = f32(c.x - px), f32(c.y - py)
+        if f32(f32(dx * dx) + f32(dy * dy)) <= r2:
+            c.uncollected = False
+            add_live_task(side, ctx, HoverCollectState(id=ctx.new_id(), owner_player=player, target=c.id, cx=px, cy=py))
+            return True
+    return False
+
+
+def _move_target(st: HoverCollectState, c: CollectableState, dt: float) -> bool:
+    """``CCollectCollectableTask::MoveTarget`` @0x1003b7bbe (float32): ``d = cursor - pos``, ``dir = d / sqrtf(dx*dx +
+    dy*dy)`` (divisor 1 when 0, @0x100b0da40); ``pos += dt * (600 * dir)``; then ``e = cursor - pos``: arrived when
+    ``e.x*e.x + e.y*e.y <= 4`` or ``e.x*dir.x + dir.y*e.y < 0`` (passed the cursor) -> pos = cursor."""
+    dx, dy = f32(st.cx - c.x), f32(st.cy - c.y)
+    ln = f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy))))
+    if ln == 0.0:
+        ln = f32(1.0)
+    ux, uy = f32(dx / ln), f32(dy / ln)
+    sp = f32(HOVER_PULL_SPEED)
+    c.x = f32(c.x + f32(f32(dt) * f32(sp * ux)))
+    c.y = f32(c.y + f32(f32(dt) * f32(sp * uy)))
+    ex, ey = f32(st.cx - c.x), f32(st.cy - c.y)
+    if f32(_HOVER_ARRIVE_D2) >= f32(f32(ex * ex) + f32(ey * ey)) or f32(f32(ex * ux) + f32(uy * ey)) < 0.0:
+        c.x, c.y = f32(st.cx), f32(st.cy)
+        return True
+    return False
+
+
+@register_live("hover_collect")
+def process_hover_collect(side, gd, ctx, st) -> None:  # noqa: ANN001 - LiveProcessor signature
+    """``CCollectCollectableTask::Process`` @0x1003b7afa: target gone or dead -> Terminate; ``elapsed += dt``; once
+    ``elapsed >= delay``: the pickup's own movement stops (+0x273 = 0), MoveTarget, and on arrival
+    ``CCollectCollectableTask::Collect`` @0x1003b7cfe (``CCollectableTask::Collect`` + the network event) and
+    Terminate."""
+    if not st.alive:
+        return
+    c = side.tasks.get(st.target)
+    if c is None or not getattr(c, "alive", False):
+        st.alive = False
+        return
+    st.elapsed = f32(st.elapsed + ctx.dt)
+    if st.elapsed < st.delay:
+        return
+    c.moving = False
+    if _move_target(st, c, ctx.dt):
+        _collect(ctx.ms, gd, ctx, side, c)
+        st.alive = False
 
 
 # ------------------------------------------------------------------------------------------------------------------

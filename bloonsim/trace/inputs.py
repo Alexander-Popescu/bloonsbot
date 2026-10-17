@@ -177,7 +177,12 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       shot implies (explosion - RandomFire offset, :data:`AIM_DERIVERS`) moved; needs ``gd``. ``classes`` (the
       trace's vtable -> class name map, or a callable returning it) picks the explosion task (CAreaOfEffectTask);
       without it the first new positioned non-projectile task of the tower is used.
-    Not derived (noted): banana / bank collection, tower commands, ManualPassive aim points, ability targets
+    * [tv2-farm] a new live ``CCollectCollectableTask`` (needs ``names.classes``) -> ``HoverCollect(x, y)`` by player
+      s at ``t``, (x, y) = its position = the cursor when ``CGameHudScreen::CollectableInput`` made it (only the
+      tasks that claimed a pickup are ever seen, dead already when the pull ended in the same tick; the cursor
+      between samples is not recorded); when such a pull ends, one more ``HoverCollect`` at the collected pickup's
+      final position (= the cursor at that moment).
+    Not derived (noted): click collection, bank withdrawal, tower commands, ManualPassive aim points, ability targets
     (Overclock).
     The sim stamp is ``t - tick_offset``. With subsampled traces (``every > 1``) stamps are only accurate to the
     sampling period.
@@ -207,6 +212,9 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     def cls_of(vt: int) -> str | None:
         c = get_classes()
         return c.get(vt) if c else None
+
+    hover_seen: list[dict[int, bool]] = [{}, {}]  # CCollectCollectableTask pointer -> dead, previous frame
+    pick_seen: list[dict[int, bool]] = [{}, {}]  # CCollectableTask pointer -> dead, previous frame
 
     for fr in frames:
         s = fr.slot
@@ -311,6 +319,39 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                 spawn = _sandbox_spawn(b, gd, first_step)
                 if spawn is not None:
                     add(t, s, spawn)
+        classes = getattr(nm, "classes", None)
+        if classes:
+            cur_hover: dict[int, bool] = {}
+            cur_pick: dict[int, bool] = {}
+            ended = 0
+            for k in fr.tasks:
+                cname = classes.get(k["vtable"], "")
+                if cname.endswith("CCollectCollectableTask"):
+                    cur_hover[k["ptr"]] = bool(k["dead"])
+                    # (a pull that reaches its cursor in its first tick is first seen dead: trace 030424 t21163)
+                    if k["ptr"] not in hover_seen[s]:
+                        hx, hy = _xy(xform, s, k)
+                        add(t, s, A.HoverCollect(hx, hy))
+                    if k["dead"] and not hover_seen[s].get(k["ptr"], False):
+                        ended += 1
+                elif cname.endswith("CCollectableTask"):
+                    cur_pick[k["ptr"]] = bool(k["dead"])
+            # A pull that ended this tick left its pickup at the cursor of that moment (MoveTarget 0x1003b7cda): one
+            # more cursor sample there, so the running pull aims where the game's cursor was (it moves between the
+            # HUD sample that made the task and the task's Process; trace 030424 t21163: 12.4 from the first sample,
+            # 11.5 from the second -> collected in the same tick)
+            if ended:
+                spots = []
+                for k in fr.tasks:
+                    if (k["dead"] and classes.get(k["vtable"], "").endswith("CCollectableTask")
+                            and pick_seen[s].get(k["ptr"]) is False):
+                        xy = _xy(xform, s, k)
+                        if xy not in spots:
+                            spots.append(xy)
+                for hx, hy in spots[:ended]:
+                    add(t, s, A.HoverCollect(hx, hy))
+            hover_seen[s] = cur_hover
+            pick_seen[s] = cur_pick
         for w in fr.waves:
             if w["queue"] != 0 or w["ptr"] in waves_seen[s]:
                 continue
@@ -336,8 +377,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         prev_ptrs[s] = {k.get("ptr") for k in fr.tasks}
     if every > 1:
         notes.append(f"trace recorded every {every} ticks: action stamps are accurate to {every} ticks only")
-    notes.append("not derived: collection (bananas/bank), tower commands, aim points of ManualPassive towers, "
-                 "ability tower targets")
+    notes.append("not derived: click collection, bank withdrawal, tower commands, aim points of ManualPassive "
+                 "towers, ability tower targets")
     out.sort(key=lambda e: (e[0], e[1], e[2]))
     return [e[3] for e in out], notes
 

@@ -86,6 +86,17 @@ class CollectAt:
 
 
 @dataclass(frozen=True, slots=True)
+class HoverCollect:
+    """[tv2-farm] The mouse cursor over the player's own field at (x, y) this tick (mouse input mode): one
+    ``CCollectCollectableTask`` (``CGameHudScreen::CollectableInput`` @0x10056b846, input mode 1) claims the first
+    uncollected pickup within 20, pulls it toward the cursor at 600/s and collects it on arrival
+    (engine.collectables.hover_collect). The cursor of the player's running pulls moves to (x, y) too."""
+
+    x: float
+    y: float
+
+
+@dataclass(frozen=True, slots=True)
 class WithdrawBank:
     tower_id: int
 
@@ -113,11 +124,11 @@ class SandboxStartRound:
 
 
 Action = Union[PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand,
-               SendBloons, ActivatePower, CollectAt, WithdrawBank, SandboxSpawn, SandboxStartRound]
+               SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank, SandboxSpawn, SandboxStartRound]
 
 ACTION_TYPES: tuple[type, ...] = (PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility,
-                                  TowerCommand, SendBloons, ActivatePower, CollectAt, WithdrawBank, SandboxSpawn,
-                                  SandboxStartRound)
+                                  TowerCommand, SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank,
+                                  SandboxSpawn, SandboxStartRound)
 
 
 class RejectReason(enum.Enum):

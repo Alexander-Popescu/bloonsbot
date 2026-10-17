@@ -143,8 +143,30 @@ def _frames():  # noqa: ANN202
     return _CACHE["f"]
 
 
-def _replay(gd, tid, S, E, seq):  # noqa: ANN001, ANN202
-    """Replay farm ``tid`` from frame S: upgrades/sell as actions, hover collections as direct collects."""
+def _hover_actions(lo, hi):  # noqa: ANN001, ANN202
+    """HoverCollect actions derived by trace.inputs from the CCollectCollectableTask records of field 1."""
+    if "h" not in _CACHE:
+        from bloonsim.match.actions import HoverCollect
+        from bloonsim.trace.inputs import derive_actions
+        from bloonsim.trace.reader import Trace
+        from bloonsim.trace.view import Names
+
+        tr = Trace.open(TRACE)
+        frames = []
+        for fr in tr.frames(1):
+            if fr.tick < 20887:
+                continue
+            if fr.tick > 21620:
+                break
+            frames.append(fr)
+        acts, _ = derive_actions(frames, lambda: Names.of_trace(tr), None, xform=lambda s, x, y: (x - OX, y))
+        _CACHE["h"] = [(a.tick, a.action) for a in acts if isinstance(a.action, HoverCollect)]
+    return {t: [a for t2, a in _CACHE["h"] if t2 == t] for t, _ in _CACHE["h"] if lo <= t <= hi}
+
+
+def _replay(gd, tid, S, E, seq, hover=None):  # noqa: ANN001, ANN202
+    """Replay farm ``tid`` from frame S: upgrades/sell as actions; collections as the derived ``HoverCollect``
+    actions (``hover``: tick -> actions) or, without them, as direct collects of the matching pickup."""
     from bloonsim.engine import collectables as col
     from bloonsim.engine.phases import StepContext
     from bloonsim.engine.towers import WeaponPhase
@@ -173,11 +195,14 @@ def _replay(gd, tid, S, E, seq):  # noqa: ANN001, ANN202
                     for k in F[t]["tasks"])
         for k in F[t]["tasks"]:
             pk = next((x for x in F[t - 1]["tasks"] if x["ptr"] == k["ptr"] and x["cls"] == k["cls"]), None)
-            if k["cls"] == "CCollectableTask" and k["dead"] and pk is not None and not pk["dead"] and texts:
+            if (hover is None and k["cls"] == "CCollectableTask" and k["dead"] and pk is not None and not pk["dead"]
+                    and texts):
                 i = next((i for i, (_, p) in enumerate(out["real_c"]) if p == k["ptr"]), None)
                 if i is not None and i < len(out["sim_c"]):
                     sc = next(x for x in _kind(side, "collectable") if x.id == out["sim_c"][i][1])
                     col._collect(m.state, gd, StepContext(ms=m.state, gd=gd, tick=m.state.tick), side, sc)
+        if hover is not None:
+            acts += hover.get(t, [])
         if acts:
             m.submit(1, acts, at_tick=m.state.tick)
         m.step()
@@ -230,6 +255,50 @@ def test_farm_634_upgrades_crates_and_sale_match_the_trace(gd):
     assert [(t, d) for t, _, d in r["cash"] if d > 0] == [(21036, 60.0), (21041, 60.0), (21163, 900.0),
                                                           (21178, 900.0), (21240, 17960.0), (21459, 900.0),
                                                           (21467, 900.0)]
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not TRACE.exists(), reason="real Sandbox trace not present (git-ignored)")
+def test_derived_hover_collects_pay_at_the_real_ticks(gd):
+    """[tv2-farm] trace.inputs derives one HoverCollect per CCollectCollectableTask record; replayed, every pickup of
+    farm 634 is claimed in the record's tick, pulled 10 per tick and collected in the same tick as in the game."""
+    hover = _hover_actions(20888, 21480)
+    # task records (21163/21178: pulled in within one tick) + the cursor where each pull ended
+    assert sorted(hover) == [21035, 21036, 21040, 21041, 21163, 21178, 21458, 21459, 21466, 21467]
+    assert len(hover[21458]) == 2  # two cursor samples in one tick (one claims 635's orphan bunch in the game)
+    assert len(hover[21163]) == 2 and len(hover[21178]) == 2
+    r = _replay(gd, 634, 20888, 21480, (0, 0, 0, 0, 1, 1), hover=hover)
+    assert r["weapon_mismatch"] == []
+    real = [(t, rc) for t, rc, d in r["cash"] if d > 0]
+    assert [(t, d) for t, _, d in r["cash"] if d > 0] == [(21036, 60.0), (21041, 60.0), (21163, 900.0),
+                                                          (21178, 900.0), (21240, 17960.0), (21459, 900.0),
+                                                          (21467, 900.0)]
+    assert [t for t, _ in real] == [21036, 21041, 21163, 21178, 21240, 21459, 21467]
+
+
+def test_hover_collect_claims_one_pickup_within_20_and_pulls_it_at_600(gd):
+    from bloonsim.engine import collectables as col
+    from bloonsim.engine.phases import StepContext
+    from bloonsim.engine.tasks import add_live_task
+    from bloonsim.match.actions import CollectAt, HoverCollect
+
+    m, farm = _match(gd, 120.0, 160.0)
+    side = m.state.sides[1]
+    ctx = StepContext(ms=m.state, gd=gd, tick=0)
+    far = col.CollectableState(id=990, owner_tower=farm.id, owner_player=1, x=f32(60.0), y=f32(119.0), value=60.0)
+    a = col.CollectableState(id=991, owner_tower=farm.id, owner_player=1, x=f32(60.0), y=f32(118.0), value=60.0)
+    b = col.CollectableState(id=992, owner_tower=farm.id, owner_player=1, x=f32(60.0), y=f32(82.0), value=60.0)
+    for c in (far, a, b):
+        add_live_task(side, ctx, c)
+    far.x = f32(200.0)  # out of range
+    cash0 = m.state.players[1].cash
+    m.submit(1, [HoverCollect(60.0, 100.0)], at_tick=m.state.tick)
+    m.step()  # claims a (first in task order within 20; b is 18 away too), pulls it 10 toward the cursor
+    assert not a.uncollected and b.uncollected and a.alive and (a.x, a.y) == (60.0, f32(108.0)) and not a.moving
+    m.submit(1, [CollectAt(60.0, 100.0)], at_tick=m.state.tick)  # a click takes b but not the claimed a
+    m.step()  # a: 8 left < 10 -> passes the cursor -> snapped and collected
+    assert not a.alive and not b.alive and m.state.players[1].cash == cash0 + 120.0
+    assert (a.x, a.y) == (60.0, 100.0)
 
 
 @pytest.mark.slow
