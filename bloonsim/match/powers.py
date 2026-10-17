@@ -212,6 +212,26 @@ def _fire_power_tasks(ms: "MatchState", gd: "GameData", ctx: "StepContext", cast
     run_tasks(w.tasks, tctx)
 
 
+#: [pw-eco] Task types of an Opponent-targeted power whose copy in the caster's mirror of the victim's game acts on
+#: the caster's own game (``CGiveCashForLeaksTask``: the mirror copy, +0x2b8 = 0, pays the caster on network event 63;
+#: FireAt @0x100103078). The real client fires the whole task tree into its mirror at activation; the sim keeps no
+#: mirror, so only these types run there, on the caster's field with ``extra["mirror"] = True``.
+MIRROR_TASK_TYPES: frozenset[str] = frozenset({"GiveCashForLeaks"})
+
+
+def _fire_mirror_tasks(ms: "MatchState", gd: "GameData", ctx: "StepContext", caster: int, pd: "PowerDef") -> None:
+    """[pw-eco] The caster-side copy of an Opponent power's :data:`MIRROR_TASK_TYPES` tasks (at activation)."""
+    from bloonsim.engine.tasks import TaskContext, run_task
+
+    w = power_weapon(gd, pd)
+    if w is None:
+        return
+    for task in w.tasks:
+        if task.type in MIRROR_TASK_TYPES:
+            run_task(task, TaskContext(side=ms.sides[caster], gd=gd, ctx=ctx, owner_player=caster, weapon_slot=0,
+                                       extra={"power": pd.type_name, "mirror": True}))
+
+
 def _limited_amount_reached(ms: "MatchState", ctx: "StepContext", player: int) -> bool:
     cap = ctx.unknowns.track_power_limited_amount_cap
     if cap is None:
@@ -283,6 +303,7 @@ def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player:
     elif pd.targeting_side == "Opponent":
         _post(ms, ctx, player, "power_effect", {"power": pd.type_name, "caster": player, "target": opponent,
                                                "x": x, "y": y})
+        _fire_mirror_tasks(ms, gd, ctx, player, pd)  # [pw-eco]
         target_side = opponent
     else:
         if placed and ctx.unknowns.track_power_charges_base_cost:

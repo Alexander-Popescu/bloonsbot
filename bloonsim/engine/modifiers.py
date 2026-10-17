@@ -361,9 +361,6 @@ def fire_tower_modifier(task: "TaskSpec", tctx: "TaskContext") -> TowerModifierT
     p = task.params
     ctx = tctx.ctx
     side = tctx.side
-    if p.get("RoundDuration") is not None:
-        ctx.report_unimplemented("TowerModifier.RoundDuration")
-        return None
     if "Area" in p:
         ctx.report_unimplemented("TowerModifier.Area")
     src = tctx.tower if (tctx.tower is not None and tctx.tower.kind != "power") else None
@@ -415,6 +412,11 @@ def fire_tower_modifier(task: "TaskSpec", tctx: "TaskContext") -> TowerModifierT
     for t in targets:
         _add_to_tower(side, ctx, mt, t)
     add_live_task(side, ctx, mt)
+    if p.get("RoundDuration") is not None:
+        # [pw-eco] end round (CApplyTowerModifierTask +0x234): a companion live task (engine.tasks.powers_economy)
+        from bloonsim.engine.tasks.powers_economy import attach_round_duration
+
+        attach_round_duration(task, tctx, mt)
     return mt
 
 

@@ -46,10 +46,9 @@ def apply_bloon_spawn_modifier(task: "TaskSpec", tctx: TaskContext) -> "SpawnMod
         ctx.report_unimplemented(f"ApplyBloonSpawnModifier.Affects:{affects_name}")
         return None
     # [pw-bloon] UpgradeBloon(Max), TargetingFilter, Persists and the Bloon/Camo/Regrow cost multipliers are applied
-    # by engine.tasks.powers_bloon (spawn, upkeep, send price); CompoundEffect / BonusHealthEffect are visual only
-    for key in ("IncomeNegativeMultiplier", "IncomePositiveMultiplier"):
-        if p.get(key) is not None:
-            ctx.report_unimplemented(f"ApplyBloonSpawnModifier.{key}")
+    # by engine.tasks.powers_bloon (spawn, upkeep, send price); CompoundEffect / BonusHealthEffect are visual only.
+    # [pw-eco] IncomeNegativeMultiplier / IncomePositiveMultiplier are read from ``side.spawn_modifiers[*].params``
+    # by match.sends.quote (the sender's own bloon manager, ES §8.1). Nothing is left unimplemented here.
     m = SpawnModifierInstance(
         id=ctx.new_id(), source=str(tctx.extra.get("power", "")), owner_player=tctx.owner_player,
         remaining=f32(float(p.get("Duration", 0.0))), affects=affects,
