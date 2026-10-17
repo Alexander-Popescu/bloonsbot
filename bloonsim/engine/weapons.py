@@ -18,7 +18,8 @@ IDLE:     if not ManuallyFired and the slot is enabled and the mode is not disab
   ``CanFireWithNoTargetsAndRoundInProgress`` while the round is active. It also needs ammo left. A committed
   wind-up fires at the target found in the firing tick, or along the last aim direction.
 * Between rounds, ManuallyFired and StartsOnCooldown weapons don't advance their timers. ``StartsOnCooldown``
-  weapons are created in COOLDOWN.
+  weapons are created in COOLDOWN. [fix-farm] "Between rounds" = ``side.round.active`` (CRoundManager+0x40) clear,
+  which outside Sandbox is only before round 1 (it is never cleared at a round end, ES §2.4).
 * Farms (``AllowFiringOnlyOnRoundStart``, ``SpreadCooldownOverRound`` default true): at round start the shot count
   resets, ``CooldownTime = spawn window / MaxShots``, and the weapon enters cooldown. [fix-farm] An upgrade during a
   round re-spreads ``CooldownTime`` with the new MaxShots and rescales the shot count (:func:`on_tower_upgraded`).

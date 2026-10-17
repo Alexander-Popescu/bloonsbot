@@ -192,7 +192,8 @@ def build_observation(ms: "MatchState", gd: "GameData", player: int, visibility:
         phase = "OVER"
     elif rs.current == 0:
         phase = "PRE_GAME"
-    elif ms.sides[player].round.active:
+    elif ms.sides[player].round.active and ms.sides[player].round.completed_at is None:
+        # [fix-farm] round.active (CRoundManager+0x40) stays set after a non-Sandbox round end: completed_at decides
         phase = "ROUND"
     else:
         phase = "BETWEEN"

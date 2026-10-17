@@ -21,7 +21,9 @@ from bloonsim.f32 import f32
 from tests.conftest import needs_trace, trace_path
 
 TRACE = trace_path("battles_tv/btdb_20261017_164552_swamp_Arena_m1.btrace")
-WINDOW_R1 = 5.7207441329956055  # the trace's round.window (CRound::GetDuration, rm+0x3c) in round 1
+PARK = trace_path("battles_tv/btdb_20261017_170603_park_Arena_m1.btrace")
+MINE = trace_path("battles_tv/btdb_20261017_163720_mine_Arena_m1.btrace")
+WINDOW_R1 =5.7207441329956055  # the trace's round.window (CRound::GetDuration, rm+0x3c) in round 1
 WINDOW_R2 = 5.6757330894470215
 
 
@@ -87,13 +89,13 @@ def test_upgrade_between_rounds_changes_nothing(vsim):
 _CACHE: dict = {}
 
 
-def _frames(slot: int, tid: int, lo: int, hi: int) -> dict[int, dict]:
-    key = (slot, tid, lo, hi)
+def _frames(slot: int, tid: int, lo: int, hi: int, trace=TRACE) -> dict[int, dict]:  # noqa: ANN001
+    key = (str(trace), slot, tid, lo, hi)
     if key not in _CACHE:
         from bloonsim.trace.reader import Trace
 
         out = {}
-        for fr in Trace.open(TRACE).frames(slot):
+        for fr in Trace.open(trace).frames(slot):
             if fr.tick < lo:
                 continue
             if fr.tick > hi:
@@ -162,6 +164,68 @@ def test_farm_762_upgrade_with_all_shots_fired_rescales_the_count(vsim):
     assert fr[2141]["ul0"] == 1 and fr[2141]["w"][0][3] == 3 and fr[2142]["ul0"] == 2 and fr[2142]["round"] == 2
     assert fr[2142]["w"] == [(0, 0, 0.0, 7)]  # shots 3 -> 7, the cooldown 5.6757 / 7 ended in the upgrade tick
     assert _replay(vsim, fr, WINDOW_R2, 2125, 2200, place_at_t0=False) == []
+
+
+@pytest.mark.slow
+@needs_trace(MINE)
+@pytest.mark.parametrize("t0,t1,up,window,before,after", [
+    # round 4: 0/0 -> 1/0 with 2 of 2 shots: shots 2 -> 3, timer carries on (0.85), cooldown 17.8746 / 3
+    (4770, 4800, 4792, 17.87464714050293, (0, 1, 2), (0, 1, 0.85, 3)),
+    # round 6: 1/0 -> 2/0 with 3 of 3 shots (in place, not a new weapon): shots 3 -> 7; the running cooldown (3.18 s)
+    # is past 12.13 / 7 = 1.7329, so it ends in the upgrade tick (WINDUP), the refused Fire follows at 6935, then the
+    # weapon cycles every 105 ticks (7039, 7144)
+    (6900, 7150, 6934, 12.129986763000488, (0, 1, 3), (0, 0, 0.0, 7)),
+])
+def test_mine_farm_935_upgrades_match_the_trace(vsim, t0, t1, up, window, before, after):
+    fr = _frames(0, 935, t0, t1, MINE)
+    assert fr[up]["ul0"] == fr[up - 1]["ul0"] + 1 and fr[up]["active"] == 1
+    assert (fr[up - 1]["w"][0][0], fr[up - 1]["w"][0][1], fr[up - 1]["w"][0][3]) == before
+    assert fr[up]["w"] == [after]
+    assert _replay(vsim, fr, window, t0, t1, place_at_t0=False) == []
+
+
+@pytest.mark.slow
+@needs_trace(PARK)
+@pytest.mark.parametrize("slot,tid,t0,t1,window", [
+    # round 1, 0/0 with 1 of 2 shots, bought 1/0 between 1440 and 1463: shots 1 -> roundf(1.5) = 2, the running
+    # cooldown (5.08 s) is past 11.675 / 3 = 3.89 s: WINDUP in the upgrade tick, third and last shot at 1464
+    (1, 712, 1440, 1710, 11.674988746643066),
+    # round 2, 0/0 with 0 shots, 1/0 bought between 1800 and 1830: cooldown 9.136 / 3 ends at timer 3.05 (tick 1902)
+    (0, 1079, 1800, 1910, 9.13598918914795),
+])
+def test_park_farm_upgrades_match_the_trace(vsim, slot, tid, t0, t1, window):
+    fr = _frames(slot, tid, t0, t1, PARK)
+    assert fr[t0]["ul0"] == 0 and fr[t1]["ul0"] == 1 and all(fr[t]["active"] == 1 for t in fr)
+    if tid == 712:
+        assert fr[1463]["w"] == [(0, 0, 0.0, 2)] and fr[1464]["w"] == [(0, 1, 0.0, 3)]
+    else:
+        assert fr[1902]["w"] == [(0, 0, 0.0, 0)] and fr[1903]["w"] == [(0, 1, 0.0, 1)]
+    assert _replay(vsim, fr, window, t0, t1, place_at_t0=False) == []
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ["btdb_20261017_163720_mine_Arena_m1", "btdb_20261017_164552_swamp_Arena_m1",
+                                  "btdb_20261017_170603_park_Arena_m1"])
+def test_round_active_never_clears_after_round_1_outside_sandbox(name):
+    """[fix-farm] CRoundManager+0x40 (round.active) is cleared at a round end only when SandboxGame == 1
+    (CGame::HandleEvent(CRoundEndedEvent) 0x100217994-0x1002179a0): on every Battles TV trace it is 0 before round 1
+    and 1 on every frame from the round-1 start on, through every round end."""
+    from tests.conftest import require_trace
+
+    from bloonsim.trace.reader import Trace
+
+    path = require_trace(trace_path(f"battles_tv/{name}.btrace"))
+    for slot in (0, 1):
+        seen_r1, rounds = False, set()
+        for fr in Trace.open(path).frames(slot):
+            r = fr.round
+            if r["round"] >= 1:
+                seen_r1 = True
+                rounds.add(r["round"])
+                assert r["active"] == 1, (slot, fr.tick, r)
+            else:
+                assert r["active"] == 0, (slot, fr.tick, r)
+        assert seen_r1 and len(rounds) >= 3
 
 
 @pytest.mark.slow

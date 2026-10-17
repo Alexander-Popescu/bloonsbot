@@ -151,6 +151,9 @@ class UnknownsConfig:
     #: [fix-farm] Real trace btdb_20261017_164552_swamp_Arena_m1 field 0: farm 799 placed at tick 134 (round 0) fires at
     #: 135 and 197 (62 ticks apart), its Fire is refused at 259; a between-round 1/0 (MaxShots 3) keeps shots 2 (the
     #: CTowerUpgradedEvent rescale runs only during a round, engine.weapons.on_tower_upgraded) and fires again at 321.
+    #: Outside Sandbox "between rounds" here means before round 1 only: CRoundManager+0x40 (round.active) is never
+    #: cleared at a round end (CGame::HandleEvent(CRoundEndedEvent) 0x100217994-0x1002179a0, ES §2.4), so a farm placed
+    #: between later rounds takes the mid-round reset.
     farm_between_rounds: str = "fire_immediately"
     #: Sell value basis: trunc(SellPriceModifier x value).
     #: [RE-UPG] CONFIRMED "total_spent": CGameRules::CalculateTowerSellPrice @0x10029d020 reads tower +0x1b4

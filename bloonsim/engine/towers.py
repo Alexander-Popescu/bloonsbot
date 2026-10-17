@@ -641,6 +641,13 @@ def runnable_slots(gd: "GameData", tower: TowerState, rt: "ResolvedTower") -> li
     return out
 
 
+def _lifetime_runs(side: "SideState", ctx: "StepContext") -> bool:
+    """[fix-farm] ``CBaseTower::Process`` 0x1002b26c7-0x1002b26e8: TowerLifetime (+0x32c) counts down while
+    CRoundManager+0x40 is set (outside Sandbox: from round 1 on, it is never cleared) or SandboxGame == 1."""
+    ms = getattr(ctx, "ms", None)
+    return bool(side.round.active) or bool(getattr(getattr(ms, "config", None), "sandbox", False))
+
+
 def tick_lifetime(side: "SideState", ctx: "StepContext", tower: TowerState) -> bool:
     """Advance the tower's lifetimes; remove it and return False when one runs out."""
     if tower.lifetime_left is not None:
@@ -648,7 +655,7 @@ def tick_lifetime(side: "SideState", ctx: "StepContext", tower: TowerState) -> b
         if tower.lifetime_left <= 0.0:
             remove_tower(side, ctx, tower.id)
             return False
-    if tower.round_lifetime_left is not None and side.round.active:
+    if tower.round_lifetime_left is not None and _lifetime_runs(side, ctx):
         tower.round_lifetime_left = f32(tower.round_lifetime_left - ctx.dt)
         if tower.round_lifetime_left <= 0.0:
             remove_tower(side, ctx, tower.id)
