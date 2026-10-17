@@ -121,6 +121,8 @@ def _task_reason(gd: "GameData", task: Any) -> str | None:
 
 def check_supported(ms: "MatchState", gd: "GameData") -> str | None:
     """None when the C++ engine simulates ``ms`` exactly, else the reason it cannot (yet)."""
+    from bloonsim.engine.tasks.powers_bloon import native_bloon_power
+
     for side in ms.sides:
         if side.homing:
             return "homing"
@@ -160,11 +162,17 @@ def check_supported(ms: "MatchState", gd: "GameData") -> str | None:
         for v in b.overflow.values():
             if type(v) is not float:
                 return "overflow type"
+        r = _bloon_power_reason(side)
+        if r:
+            return r
         r = _stats_ok(side.stats)
         if r:
             return r
-    for p in ms.players:
+    for i, p in enumerate(ms.players):
         r = _stats_ok(p.stats)
+        if r:
+            return r
+        r = _bloon_loadout_reason(ms, gd, i)
         if r:
             return r
     for m in ms.network:
@@ -174,8 +182,52 @@ def check_supported(ms: "MatchState", gd: "GameData") -> str | None:
             pd = gd.powers.get(m.payload.get("power"))
             if pd is None or pd.category != "Bloon" or "x" in m.payload or "y" in m.payload:
                 return "bloon_boost payload"
+            if not native_bloon_power(gd, pd.type_name):
+                return f"bloon power {pd.type_name} (Python only)"
     if ms.round.round_seed and not isinstance(ms.round.round_seed, int):
         return "round seed type"
+    return None
+
+
+def _bloon_power_reason(side: Any) -> str | None:
+    """[pw-bloon] The C++ engine implements Bloon Boost-like spawn modifiers only (speed, PlayerSent, unlimited, no
+    filter; a second speed modifier replaces the first, the game keeps the first; no CRoundManager::RemoveModifier;
+    no empty Regen history)."""
+    from bloonsim.engine.tasks.powers_bloon import native_spawn_modifier
+
+    speed = 0
+    for m in side.spawn_modifiers:
+        if not native_spawn_modifier(m):
+            return f"spawn modifier {m.source} (Python only)"
+        speed += m.speed_multiplier != 1.0
+    if speed > 1:
+        return "overlapping speed spawn modifiers"
+    for w in side.spawner.send_queue:
+        for wm in w.modifiers:
+            if wm.interval_multiplier != 1.0:
+                return "wave interval modifier"
+    for h in side.bloons.regrow_history.values():
+        if not h:
+            return "empty regrow history"
+    return None
+
+
+def _bloon_loadout_reason(ms: "MatchState", gd: "GameData", player: int) -> str | None:
+    """[pw-bloon] Native Bloon powers run in C++ only while two of their windows can never overlap on one field."""
+    from bloonsim.engine.tasks.powers_bloon import native_bloon_power
+    from bloonsim.match.powers import cooldown_of, power_weapon
+
+    bloon = [t.power for t in ms.players[player].powers
+             if (pd := gd.powers.get(t.power)) is not None and pd.category == "Bloon"]
+    if len(bloon) > 1:
+        return "several bloon powers"
+    for name in bloon:
+        if not native_bloon_power(gd, name):
+            continue
+        w = power_weapon(gd, gd.powers[name])
+        dur = max(float(t.params.get("Duration", 0.0)) for t in w.tasks if t.type == "ApplyBloonSpawnModifier")
+        if cooldown_of(ms, gd, player, name) < dur + 0.1:
+            return f"bloon power {name} can overlap itself"
     return None
 
 
@@ -282,14 +334,23 @@ def _player_pack(p: Any) -> tuple:
             _stats_pack(p.stats), p.net_tick_timer, p.synced_opponent_lives)
 
 
-def pending_pack(sa: Any) -> tuple:
+def pending_pack(sa: Any, gd: "GameData | None" = None) -> tuple:
     from bloonsim.match.actions import ActivatePower, SendBloons
 
     a = sa.action
     if type(a) is SendBloons:
         return (sa, sa.tick, sa.player, sa.seq, 1, a.bloonset, bool(a.camo), bool(a.regrow), None)
     if type(a) is ActivatePower:
-        return (sa, sa.tick, sa.player, sa.seq, 2, None, False, False, a.power)
+        kind = 2
+        if gd is not None:
+            # [pw-bloon] fs_match native_kind applies every Bloon-category power as Bloon Boost; only the pure speed
+            # boosts are exact there, the others are applied by Python (kind 0 = not native)
+            from bloonsim.engine.tasks.powers_bloon import native_bloon_power
+
+            pd = gd.powers.get(a.power)
+            if pd is not None and pd.category == "Bloon" and not native_bloon_power(gd, a.power):
+                kind = 0
+        return (sa, sa.tick, sa.player, sa.seq, kind, None, False, False, a.power)
     return (sa, sa.tick, sa.player, sa.seq, 0, None, False, False, None)
 
 
@@ -301,7 +362,7 @@ def state_pack(ms: "MatchState", gd: "GameData") -> tuple:
             (rs.current, [(t.threshold, t.elapsed, t.round, t.reason) for t in rs.timers], int(rs.round_seed),
              int(rs.round_rng.state), rs.host_completed_at, rs.guest_completed_at, rs.round_started_at),
             [_player_pack(p) for p in ms.players], [_side_pack(s, gd) for s in ms.sides],
-            [pending_pack(sa) for sa in ms.pending_actions],
+            [pending_pack(sa, gd) for sa in ms.pending_actions],
             [(m.deliver_at, m.seq, m.sender, m.kind, m.payload, m.posted_tick) for m in ms.network],
             None if ms.result is None else (ms.result.winner, ms.result.reason, ms.result.tick, ms.result.round),
             [(k, sorted(v)) for k, v in ms.reported.items()],

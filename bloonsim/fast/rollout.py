@@ -144,7 +144,7 @@ class Rollout:
         sim = self._sim
         if sim is not None:
             sa = StampedAction(tick=tick, player=player, seq=sim.action_seq, action=action)
-            sim.submit(*bridge.pending_pack(sa))
+            sim.submit(*bridge.pending_pack(sa, self.gd))
             sim.action_seq = sa.seq + 1
             self._dirty = True
             return sa
