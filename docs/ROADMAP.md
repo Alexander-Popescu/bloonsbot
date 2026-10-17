@@ -57,8 +57,17 @@ Status: H1, H2, H3, H5, H6 done 2026-10-17 (merged to main; CI green: 1487 passe
 
 ## Phase A: ground truth for the Battles layer (first)
 
-Status: not started. Combat (bloons, paths, targeting, weapons, projectiles, statuses, all 21 towers) is verified
-against two real Sandbox traces; the Battles layer (economy, rounds, sends, powers) has zero dynamic evidence.
+Status (2026-10-17, evening): started. Three Battles TV traces recorded (mine Arena, swamp Speed Bananza to round
+34, park MOAB Pit to round 20) plus a Training trace. They showed that top-arena games use Arena + FreePowerups
+rules with free power choice, a random-roll 4th tower (`LobbyRules.CanRollLottery`), Speed/Bananza variants and
+the Monkey Farmer, so all of those are now in the sim: lottery tower (`ea45239`), Bananza/Speed economy keys
+(`166291f`), A4 send arrival tick (`e07945b`), Farmer (`c6c523d`), and **all 65 usable powers + the two Mega
+Boosts** (branches pw-tower/bloon/eco/sabotage/track, merged `6d07a41`; per-category evidence in
+`docs/simulator/powers/*.md`). Spectator traces are mirrors: cash/income/global lock are network copies and round
+flow comes from the host's messages (reseed 7 ticks late), so they verify combat and powers, not the economy; A2,
+A5, A6 still need the private match. Open from the replays: a farm placed mid-round sits idle until the next
+round start (fix in progress), spectator round driving in the diff (in progress), Red Hot Spikes should detect
+camo per the binary (goldens change; decide), Juggerlanche's out-of-bounds shuffle slot (knob).
 Recording policy decided 2026-10-17: every match type is recorded with the read-only recorder. How to record and
 what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklist".
 
