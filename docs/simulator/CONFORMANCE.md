@@ -184,7 +184,6 @@ float32 model (`_oracle.ticks_until`): a float32 timer `t += f32(1/60)` reaches 
 | test_data_towers::test_rebuild_model_matches_resolution_for_single_path_combos | ES#29 extension | knob:upgrade_swap_replay | any of the above |
 | test_engine_bloons::test_children_default_spacing_is_game_confirmed[*] | ES#20 | knob:child_spacing_px | child offsets per parent type |
 | test_engine_bloons::test_regrow_exact_181 | ES#22 | const:REGROW_INTERVAL_S | first regrow tick after a pop |
-| test_engine_spawning::test_sent_wave_head_starts_next_tick | ES#17 | gap:sent_head_first_tick | first spawn tick of a sent wave in an empty queue |
 | test_round_flow::test_both_cleared_round2_start_exact | ES#7 | knob:host_slot | which round timer wins, exact tick |
 | test_engine_towers::test_dart_interval_game_confirmed | ES#10 | const:DT | dart interval (58) |
 | test_engine_special::test_farm_shot_ticks_game_confirmed | ES#29 | knob:farm_between_rounds | banana shot ticks; farm placed between rounds |
@@ -195,15 +194,15 @@ float32 model (`_oracle.ticks_until`): a float32 timer `t += f32(1/60)` reaches 
 
 ## Gaps (the simulator can differ from the game; no knob or workstream covers it)
 
-Refreshed 2026-10-17 (G11, G12) against main `36e50b4`. G2, G3, G4 and G10 are Phase A targets in
-`docs/ROADMAP.md` (A4-A6, B4b).
+Refreshed 2026-10-17 (G11, G12) against main `36e50b4`; G4 closed 2026-10-17 (A4). G2, G3 and G10 are Phase A
+targets in `docs/ROADMAP.md` (A6, B4b).
 
 | # | Gap | Where it matters |
 |---|---|---|
 | G1 | ES UNKNOWN 10 (`CGameProfile+0x240` timer): no knob (`gap:profile_0x240_timer`) | unknown; possibly a global power lock |
 | G2 | ES UNKNOWN 12, first boost tick 900 (ES text) vs 901 (float32 model): no knob or PROVISIONAL (`gap:first_boost_tick`) | first Tower/Bloon Boost of a match |
 | G3 | Timed modifier first tick (Tower Boost active 720 vs 721 TOWERS phases): sim convention (`gap:timed_modifier_first_tick`) | one tick of boosted fire |
-| G4 | Sent wave arriving in an empty queue: ticks in its arrival tick or the next (`gap:sent_head_first_tick`) | every send's spawn tick |
+| ~~G4~~ | CLOSED 2026-10-17 (ROADMAP A4): a sent wave arriving in an empty queue **ticks in its arrival tick**. Evidence: Battles TV trace `btdb_20261017_164552_swamp_Arena_m1`, field 1 frames 38 and 1239: the wave is first seen with timer −Interval + dt (−0.0833333 for Interval 0.1) and the frame before has no wave, while waves queued behind a head are first seen at −Interval. Implemented in `engine/spawning.py` and `cpp/full/fs_round.cpp` (`head_starts_next_tick` and `gap:sent_head_first_tick` deleted); test `test_engine_spawning::test_sent_wave_head_ticks_in_its_arrival_tick`. Caveat: observed on mirrors; the private-match trace (A5) should confirm it on an authoritative receiver | every send's spawn tick |
 | G5 | `.map` `PathPointDistanceFromEnd` / `SentPathPointDistanceFromEnd`: purpose UNKNOWN, no knob | leak distance / send spawn point |
 | G6 | Untyped rule keys with gameplay meaning (TowerBoost*, BloonBoost*, LoseLives*, MaxNumberOf*, ...): neutral in Assault/Boosts Only, guarded only by test_rules | other rulesets |
 | G7 | `CGameScreen::ProcessSuddenDeath` (per tick) not modelled; SuddenDeathRound unset in this arena | other arenas |

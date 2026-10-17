@@ -266,7 +266,7 @@ def _side_pack(side: Any, gd: "GameData") -> tuple:
     r = side.round
     return (side.index, side.map_name, side.map_side, _bloons_pack(side.bloons),
             ([_wave_pack(w) for w in sp.natural_waves], [_wave_pack(w) for w in sp.send_queue],
-             bool(sp.head_starts_next_tick), int(sp.spawn_counter)),
+             int(sp.spawn_counter)),
             [(m.id, m.source, m.owner_player, m.remaining, m.affects, m.speed_multiplier, m.interval_multiplier,
               m.health_multiplier, bool(m.affects_children), m.persists, m.params) for m in side.spawn_modifiers],
             (r.round, bool(r.active), r.natural_alive, r.completed_at, r.spawn_window, r.pattern_round, r.pattern_pos),
@@ -377,11 +377,10 @@ def _side_unpack(side: Any, t: tuple) -> None:
     from bloonsim.engine.state import SpawnModifierInstance
 
     _bloons_unpack(side.bloons, t[3])
-    nw, sq, head, counter = t[4]
+    nw, sq, counter = t[4]
     sp = side.spawner
     sp.natural_waves = [_wave_unpack(w) for w in nw]
     sp.send_queue = [_wave_unpack(w) for w in sq]
-    sp.head_starts_next_tick = head
     sp.spawn_counter = counter
     side.spawn_modifiers = [SpawnModifierInstance(id=m[0], source=m[1], owner_player=m[2], remaining=m[3], affects=m[4],
                                                   speed_multiplier=m[5], interval_multiplier=m[6],

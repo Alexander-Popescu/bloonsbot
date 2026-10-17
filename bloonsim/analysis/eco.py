@@ -423,7 +423,7 @@ def max_cash_at(state: "MatchState", player: int, horizon_s: float, gd: "GameDat
                 actions.append(a)
                 sends.append((t, v.key, v.cost, v.eco))
                 deliver = t + view.latency_ticks
-                start = max(deliver + 1, (pops[-1] + 1) if pops else deliver + 1)
+                start = max(deliver, (pops[-1] + 1) if pops else deliver)  # G4: arrival tick into an empty queue
                 pops.append(start + v.occupancy_ticks - 1)
                 cur = p
                 bought = True

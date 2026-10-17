@@ -102,8 +102,6 @@ KNOWN_GAPS: dict[str, str] = {
     "profile_0x240_timer": "ES UNKNOWN 10 (CGameProfile+0x240 timer meaning): no knob",
     "timed_modifier_first_tick": "whether a timed tower modifier created by a power counts its activation tick "
                                  "(Tower Boost active for 720 vs 721 TOWERS phases): sim convention, no knob",
-    "sent_head_first_tick": "whether a sent wave arriving in an empty queue ticks in its arrival tick or the next "
-                            "(WORK_BREAKDOWN says the next; ES §8.3 only states it for promoted waves): no knob",
 }
 
 

@@ -542,7 +542,6 @@ struct WaveRuntime {
 struct Spawner {
     std::vector<WaveRuntime> natural_waves;
     std::vector<WaveRuntime> send_queue;
-    bool head_starts_next_tick = false;
     i64 spawn_counter = 0;
 };
 

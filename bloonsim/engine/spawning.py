@@ -12,7 +12,9 @@ Engine rules (ES §2.1 step 4, §8.3; research/rounds.md §2), all CONFIRMED:
     (multipliers applied at parse time) -> bloon i at ``eff_start + i*interval``.
   * Sent waves: ``timer = -Interval``, ``duration = Quantity*Interval``, **no** time multipliers -> bloon k
     (1-based) at about ``(k+1)*Interval`` after the wave becomes head. When the head finishes, it is deleted;
-    the next wave becomes head and starts ticking on the **next** tick.
+    the next wave becomes head and starts ticking on the **next** tick. A wave that arrives in an empty queue
+    is head at once and ticks in its arrival tick (G4, ES §8.3: the network message is applied before that
+    tick's ``CRoundManager::Process``; observed on Battles TV mirrors).
 * ``SpawnBloon``: decrement the count, build the bloon, add Camo/Regen if flagged, add the Freeplay status when
   round > TargetRound, then ``engine.bloons.add_bloon(sent=...)``.
 * A field holds at most ``SEND_QUEUE_SIZE`` (5) waiting sent waves (``IsBloonSendQueueFull``).
@@ -24,8 +26,8 @@ WS2 notes:
   non-positive interval spawns one bloon per tick.
 * ``CRoundFactory::ModifyWave`` (natural waves only): ``BloonsForcedCamo`` sets camo, ``DisableRegenBloons`` clears
   regen; ``BloonLevelOffsets`` is reported as unimplemented when non-empty (empty in every Assault rule file).
-* A wave enqueued into an empty queue becomes head on the tick after it is enqueued
-  (``SideSpawnerState.head_starts_next_tick``; WORK_BREAKDOWN WS2 acceptance).
+* A wave enqueued into an empty queue is head at once; phase NETWORK (which enqueues it) runs before
+  ROUND_SPAWNING, so it ticks in its arrival tick (G4 closed; the old WORK_BREAKDOWN WS2 one-tick wait is gone).
 * The sent queue is processed every tick, between rounds too (``CRoundManager::Process`` is not gated on the
   round being active).
 """
@@ -86,7 +88,6 @@ class SideSpawnerState:
     natural_waves: list[WaveRuntime] = field(default_factory=list)  # current round
     #: Sent queue (``rm+0x48``). Index 0 is the head: it is spawning, or starts ticking next tick if just promoted.
     send_queue: list[WaveRuntime] = field(default_factory=list)
-    head_starts_next_tick: bool = False
     #: [WS9] CBloonManager+0x3148: natural spawns so far (match-cumulative; IncreaseSpawnCounter @0x10010d488)
     spawn_counter: int = 0
 
@@ -171,8 +172,8 @@ def enqueue_sent_wave(side: "SideState", gd: "GameData", ctx: "StepContext", blo
     was_empty = not sp.send_queue
     sp.send_queue.append(w)
     if was_empty:
-        sp.head_starts_next_tick = True
-        _emit_started(side, ctx, w)
+        # G4: head at once, ticked by this tick's ROUND_SPAWNING (NETWORK runs before it)
+        _emit_started(side, ctx, w, starts_tick=ctx.tick)
     return True
 
 
@@ -185,11 +186,11 @@ def apply_modifier_to_waves(side: "SideState", mod: "SpawnModifierInstance") -> 
         w.modifiers.append(WaveModifier(mod.id, mod.interval_multiplier, f32(mod.remaining)))
 
 
-def _emit_started(side: "SideState", ctx: "StepContext", w: WaveRuntime) -> None:
+def _emit_started(side: "SideState", ctx: "StepContext", w: WaveRuntime, *, starts_tick: int) -> None:
     from bloonsim.match.events import Event, EventKind
 
     ctx.emit(Event(kind=EventKind.SEND_STARTED, tick=ctx.tick, player=w.sender, side=side.index,
-                   data={"bloonset": w.bloonset, "starts_tick": ctx.tick + 1}))
+                   data={"bloonset": w.bloonset, "starts_tick": starts_tick}))
 
 
 def tick_wave(side: "SideState", gd: "GameData", ctx: "StepContext", w: WaveRuntime) -> int | None:
@@ -229,7 +230,7 @@ def wave_remaining_ticks(w: WaveRuntime, dt: float = DT) -> int:
     """[hooks] Ticks of :func:`tick_wave` this wave still needs to spawn its ``remaining_count`` bloons, counted
     from its next tick as head: the exact float32 recurrence, Bloon Boost ``IntervalMult`` wave modifiers
     included (their own remaining time and expiry; a modifier only counts down while its wave ticks). Pure: the
-    wave is not modified. A wave that has just become head (``head_starts_next_tick``) starts one tick later; the
+    wave is not modified. A queued wave behind the head starts on the tick after the head's last spawn; the
     caller adds that."""
     left = w.remaining_count
     if left <= 0:
@@ -348,13 +349,10 @@ def process_spawning(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> No
         if not w.finished:
             tick_wave(side, gd, ctx, w)
     if sp.send_queue:
-        if sp.head_starts_next_tick:
-            sp.head_starts_next_tick = False
-        else:
-            head = sp.send_queue[0]
-            if not head.finished:
-                tick_wave(side, gd, ctx, head)
-            if head.finished:
-                sp.send_queue.pop(0)
-                if sp.send_queue:
-                    _emit_started(side, ctx, sp.send_queue[0])
+        head = sp.send_queue[0]
+        if not head.finished:
+            tick_wave(side, gd, ctx, head)
+        if head.finished:
+            sp.send_queue.pop(0)
+            if sp.send_queue:
+                _emit_started(side, ctx, sp.send_queue[0], starts_tick=ctx.tick + 1)

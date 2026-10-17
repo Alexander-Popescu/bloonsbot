@@ -7,10 +7,10 @@ namespace fs {
 // waves
 // ------------------------------------------------------------------------------------------------------------
 
-static void emit_started(Ctx& c, Side& side, const WaveRuntime& w) {
+static void emit_started(Ctx& c, Side& side, const WaveRuntime& w, i64 starts_tick) {
     Dict data;
     data.push_back(KV{K::bloonset, Val::st(w.bloonset)});
-    data.push_back(KV{K::starts_tick, Val::in(c.tick + 1)});
+    data.push_back(KV{K::starts_tick, Val::in(starts_tick)});
     c.emit(K::EV_SEND_STARTED, w.has_sender ? (int)w.sender : -1, (int)side.index, std::move(data));
 }
 
@@ -49,15 +49,11 @@ void process_spawning(Ctx& c) {
     for (auto& w : sp.natural_waves)
         if (w.remaining_count > 0) tick_wave(c, side, w);
     if (!sp.send_queue.empty()) {
-        if (sp.head_starts_next_tick) {
-            sp.head_starts_next_tick = false;
-        } else {
-            WaveRuntime& head = sp.send_queue[0];
-            if (head.remaining_count > 0) tick_wave(c, side, head);
-            if (sp.send_queue[0].remaining_count <= 0) {
-                sp.send_queue.erase(sp.send_queue.begin());
-                if (!sp.send_queue.empty()) emit_started(c, side, sp.send_queue[0]);
-            }
+        WaveRuntime& head = sp.send_queue[0];
+        if (head.remaining_count > 0) tick_wave(c, side, head);
+        if (sp.send_queue[0].remaining_count <= 0) {
+            sp.send_queue.erase(sp.send_queue.begin());
+            if (!sp.send_queue.empty()) emit_started(c, side, sp.send_queue[0], c.tick + 1);
         }
     }
 }
@@ -86,10 +82,7 @@ bool enqueue_sent_wave(Ctx& c, Side& side, int bloonset, bool camo, bool regrow,
     Spawner& sp = side.spawner;
     bool was_empty = sp.send_queue.empty();
     sp.send_queue.push_back(std::move(w));
-    if (was_empty) {
-        sp.head_starts_next_tick = true;
-        emit_started(c, side, sp.send_queue.back());
-    }
+    if (was_empty) emit_started(c, side, sp.send_queue.back(), c.tick);  // G4: ticks in its arrival tick
     return true;
 }
 

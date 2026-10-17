@@ -350,17 +350,15 @@ def sender_view(state: "MatchState", sender: int, gd: "GameData | None" = None, 
     for i, w in enumerate(rx.spawner.send_queue):
         # queued waves carry their runtime step/timer and their Bloon Boost IntervalMult modifiers (exact)
         left = wave_remaining_ticks(w)
-        if i == 0:
-            start = now + (1 if rx.spawner.head_starts_next_tick else 0)
-        else:
-            start = prev + 1
+        start = now if i == 0 else prev + 1
         pop = start + max(left, 1) - 1
         pops.append(pop)
         prev = pop
     for msg in network.in_flight(ms, "sent_wave", sender):
         k = max(0, int(math.ceil((msg.deliver_at - ms.time) / float(DT) - 1e-9)))
         deliver = max(now + k, msg.posted_tick + 1)
-        start = max(deliver + 1, prev + 1)
+        # G4: into an empty queue the wave ticks in its arrival tick; behind a head, from the tick after its pop
+        start = max(deliver, prev + 1)
         pop = start + _in_flight_ticks(gd, rx, msg.payload["bloonset"], deliver - now) - 1
         pops.append(pop)
         prev = pop
@@ -396,7 +394,7 @@ def plan_dispatch(view: SenderView, sends: Sequence[SendVariant], *, start_tick:
     """Exact purchase ticks for ``sends`` in order, buying each at the first tick (>= ``start_tick``) where the
     receiver's queue has a free slot and cash covers it. Purchases in a tick happen in APPLY_ACTIONS, before that
     tick's INCOME payout; a payout at tick p is spendable from tick p + 1. A wave bought at t is enqueued at
-    ``t + latency_ticks``, ticks from ``max(enqueue + 1, previous pop + 1)`` for ``occupancy_ticks`` ticks and frees
+    ``t + latency_ticks``, ticks from ``max(enqueue, previous pop + 1)`` (G4) for ``occupancy_ticks`` ticks and frees
     its slot after its pop tick."""
     from bloonsim.analysis.eco import payout_ticks
 
@@ -422,7 +420,7 @@ def plan_dispatch(view: SenderView, sends: Sequence[SendVariant], *, start_tick:
             cash -= v.cost
             income = view.clamp(income + v.eco)
             deliver = t + view.latency_ticks
-            start = max(deliver + 1, (pops[-1] + 1) if pops else deliver + 1)
+            start = max(deliver, (pops[-1] + 1) if pops else deliver)  # G4: arrival tick into an empty queue
             pops.append(start + v.occupancy_ticks - 1)
             bought.append(t)
             room -= 1

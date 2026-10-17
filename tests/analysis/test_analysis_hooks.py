@@ -188,7 +188,6 @@ def test_wave_remaining_ticks_matches_the_engine(gd, scenario, mult, remaining):
     for name in ("RedGroup1", "BlueSpaced1"):
         rx.spawner.send_queue.append(sent_wave_runtime(gd, name, camo=False, regrow=False, sender=0,
                                                        modifiers=[boost]))
-    rx.spawner.head_starts_next_tick = False
     w0 = rx.spawner.send_queue[0]
     pred = wave_remaining_ticks(w0)
     assert wave_remaining_ticks(w0) == pred and len(w0.modifiers) == 1  # pure

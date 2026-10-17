@@ -65,13 +65,9 @@ def build_belief(ms: "MatchState", gd: "GameData", me: int, model: "OpponentMode
         p.global_power_lock = max(0.0, pgc - (b.tick - last) * float(DT))
     b.players[me].synced_opponent_cash = None
     b.players[me].synced_opponent_income = None
-    # sends against us that have not started spawning (the head wave is spawning once it was promoted)
+    # sends against us that have not started spawning (the head wave is spawning: it ticks from its arrival, G4)
     sp = b.sides[me].spawner
-    if sp.send_queue:
-        keep_head = not sp.head_starts_next_tick
-        sp.send_queue = sp.send_queue[:1] if keep_head else []
-        if not keep_head:
-            sp.head_starts_next_tick = False
+    sp.send_queue = sp.send_queue[:1]
     b.network = [m for m in b.network if not (m.sender == opp and m.kind in ("sent_wave", "bloon_boost"))]
     b.pending_actions = [a for a in b.pending_actions if a.player == me]
     b.action_results = []

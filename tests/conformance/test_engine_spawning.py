@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from . import _oracle as O
-from ._support import assert_confirmed, bloon_ids, bloon_type, new_match, pending, row_of, run, scenario_match, step_ctx
+from ._support import bloon_ids, bloon_type, new_match, row_of, run, scenario_match, step_ctx
 
 pytestmark = pytest.mark.conformance
 
@@ -85,20 +85,33 @@ def test_sent_wave_spawn_spacing(gd):
     assert log.types == ["Red"] * 8
     rel = [t - log.ticks[0] for t in log.ticks]
     assert rel == [o - offs[0] for o in offs]  # the remainder carries: 6-tick spacing after the first
-    assert log.ticks[0] - enq in (offs[0] - 1, offs[0])  # head ticks in the arrival tick or the next one
+    assert log.ticks[0] - enq == offs[0] - 1  # the head ticks in the tick it was enqueued for (G4)
     assert log.ticks[-1] - log.ticks[0] < 0.75 * 60  # 0.7 s, not 0.7 x 0.666666 s
 
 
-@pending("ES#17", "gap:sent_head_first_tick", reason="the head starts ticking on the tick after the enqueue")
-def test_sent_wave_head_starts_next_tick(gd):
-    m = scenario_match(gd)
-    enq = m.tick
-    assert _enqueue(m, 0, "RedGroup1")
-    log = SpawnLog(gd, m.state.sides[0], sent=True)
-    run(m, 120, log)
-    first = log.ticks[0] - enq
-    assert first == O.sent_wave_offsets(8, 0.1)[0]
-    assert_confirmed("ES#17", first)
+def test_sent_wave_head_ticks_in_its_arrival_tick(gd):
+    """G4 (closed, ES §8.3): a send that arrives in an empty queue is processed by its arrival tick's
+    ROUND_SPAWNING (phase NETWORK runs first). The wave is first seen with timer -Interval + dt and its first bloon
+    comes offs[0] - 1 ticks after the arrival tick. Evidence: Battles TV trace btdb_20261017_164552_swamp_Arena_m1,
+    field 1 frames 38 and 1239 (timer -0.0833333 for Interval 0.1; the frame before holds no wave)."""
+    from bloonsim.match.actions import SendBloons
+
+    m = scenario_match(gd, round=2, cash=(650.0, 650.0), income=(250.0, 250.0), natural_waves="none")
+    rx = m.state.sides[1]
+    m.submit(0, [SendBloons("RedGroup1")])
+    log = SpawnLog(gd, rx, sent=True)
+    arrival = None
+    for _ in range(200):
+        t = m.tick
+        m.step()
+        log(t)
+        if arrival is None and rx.spawner.send_queue:
+            arrival = t
+            assert rx.spawner.send_queue[0].timer == pytest.approx(-0.0833333358168602, abs=1e-9)
+        if len(log.ticks) == 8:
+            break
+    assert arrival is not None and len(log.ticks) == 8
+    assert log.ticks[0] - arrival == O.sent_wave_offsets(8, 0.1)[0] - 1
 
 
 def test_next_wave_becomes_head_after_last_spawn(gd):

@@ -94,8 +94,8 @@ def test_sent_redgroup1_timing(harness):
     assert head.timer == -f32(0.1)
     got = spawn_ticks(h, 1, 120)
     assert len(got) == 8
-    # it becomes head on the tick after it is enqueued: increments start at 1-based tick e + 2
-    rel = [g - (e + 1) for g in got]
+    # head at once, ticked in the tick it was enqueued for (G4): increments start at 1-based tick e + 1
+    rel = [g - e for g in got]
     assert rel == reference_spawn_ticks(f32(0.1), -f32(0.1), 8)
     # bloon k at about (k+1)*0.1 s, rounded up to a tick (float32 accumulation can add one tick: the first spawn
     # needs 13 increments because -0.1 + 12*dt stays just below 0.1 in float32)
@@ -120,9 +120,11 @@ def test_next_wave_becomes_head_after_last_spawn(harness):
     last_first = got[7]
     ref = reference_spawn_ticks(f32(0.1), -f32(0.1), 8)
     assert [g - last_first for g in got[8:]] == ref
-    assert got[0] - (e + 1) == ref[0]
+    assert got[0] - e == ref[0]
     started = [ev for ev in h.events(EventKind.SEND_STARTED)]
     assert len(started) == 2
+    assert started[0].data["starts_tick"] == e  # arrival tick (G4)
+    assert started[1].data["starts_tick"] == started[1].tick + 1  # promoted: the tick after the head's last spawn
 
 
 def test_queued_tick_recorded(harness):

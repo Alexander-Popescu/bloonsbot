@@ -1146,7 +1146,7 @@ static bool side_from(const Data& d, PyObject* o, Side& sd) {
     if (!bloons_from(t[3], sd.bloons)) return false;
     {
         Seq sp(t[4]);
-        if (!sp.ok() || sp.size() != 4) return false;
+        if (!sp.ok() || sp.size() != 3) return false;
         Seq nw(sp[0]), sq(sp[1]);
         if (!nw.ok() || !sq.ok()) return false;
         for (Py_ssize_t i = 0; i < nw.size(); i++) {
@@ -1159,7 +1159,7 @@ static bool side_from(const Data& d, PyObject* o, Side& sd) {
             if (!wave_from(sq[i], &w)) return false;
             sd.spawner.send_queue.push_back(std::move(w));
         }
-        if (!as_bool(sp[2], &sd.spawner.head_starts_next_tick) || !as_i64(sp[3], &sd.spawner.spawn_counter)) return false;
+        if (!as_i64(sp[2], &sd.spawner.spawn_counter)) return false;
     }
     {
         Seq ms(t[5]);
@@ -1218,8 +1218,7 @@ static PyObject* side_to(const Data& d, const Side& sd) {
     for (size_t i = 0; i < sd.spawner.natural_waves.size(); i++) PyList_SET_ITEM(nw, i, wave_to(sd.spawner.natural_waves[i]));
     PyObject* sq = PyList_New((Py_ssize_t)sd.spawner.send_queue.size());
     for (size_t i = 0; i < sd.spawner.send_queue.size(); i++) PyList_SET_ITEM(sq, i, wave_to(sd.spawner.send_queue[i]));
-    PyObject* sp = Py_BuildValue("(NNOL)", nw, sq, sd.spawner.head_starts_next_tick ? Py_True : Py_False,
-                                 sd.spawner.spawn_counter);
+    PyObject* sp = Py_BuildValue("(NNL)", nw, sq, sd.spawner.spawn_counter);
     PyObject* mods = PyList_New((Py_ssize_t)sd.spawn_modifiers.size());
     for (size_t i = 0; i < sd.spawn_modifiers.size(); i++) {
         const SpawnModifier& m = sd.spawn_modifiers[i];

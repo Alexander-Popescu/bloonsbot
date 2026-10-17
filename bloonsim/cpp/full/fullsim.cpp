@@ -300,6 +300,6 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     Py_INCREF(&SimType);
     PyModule_AddObject(m, "Sim", (PyObject*)&SimType);
     // bump with every pack-format change; bloonsim/fast ignores a stale build
-    PyModule_AddIntConstant(m, "ABI", 2);
+    PyModule_AddIntConstant(m, "ABI", 3);  // 3: spawner tuple without head_starts_next_tick (G4)
     return m;
 }
