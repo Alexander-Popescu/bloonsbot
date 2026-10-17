@@ -14,14 +14,19 @@
     "Tower Boost / Red Hot Spikes fire on danger or leaks; only the last use is kept (until 14 / 12): spending them",
     "earlier won more harness games than hoarding them. Rushes: boosted regrow grouped zebras on 13, MOAB on 18,",
     "blimp pushes after.",
-    "All rounds are HUD rounds (Observation.round)."
+    "All rounds are HUD rounds (Observation.round).",
+    "2026-10 (strategy2, after the 0.625 range scale): towers reach 69-103 px, so placement decides the early game;",
+    "the opening book (maps_ai/book.json, BOOK_PARAMS: cone term + weapon reach) is on again. It holds rounds 2-6",
+    "against max eco on all 5 maps (SpotPlanner leaked to 135/113 lives on shipwreck/hydro_dam) and beat the",
+    "SpotPlanner meta 27-20-3 and eco_rush 41-9 over 25 maps x 2 sides."
   ],
   "name": "meta",
   "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
   "towers": ["Bloonchipper", "BananaFarm", "MonkeyApprentice"],
-  "opening_book": false,
+  "opening_book": true,
   "think_every_ticks": 6,
   "queue_limit": 4,
+  "sends_per_decision": 1,
   "eco_reserve": 0,
   "eco": {"start_round": 2, "stop_round": 60, "choice": "throughput", "min_eco_per_dollar": 0.035, "max_sends_per_decision": 5},
   "build": [
