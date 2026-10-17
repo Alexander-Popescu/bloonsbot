@@ -57,6 +57,12 @@ def add_cash(ms: "MatchState", ctx: "StepContext", player: int, amount: float, s
 
     p = ms.players[player]
     amount = float(amount)
+    # [pw-sabotage] CGameProfile::AddMoney @0x10024e97e: amount * (double)GetMoneyMult(source) (Eco Nerf / Eco Choke)
+    from bloonsim.engine.tasks.powers_sabotage import money_multiplier
+
+    mult = money_multiplier(ms, player, source)
+    if mult != 1.0:
+        amount = amount * float(mult)
     p.cash += amount
     _bump(p.stats, f"cash_{source.value}", amount)
     if source is CashSource.INCOME:

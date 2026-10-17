@@ -576,6 +576,9 @@ def tower_price(ms: "MatchState", gd: "GameData", player: int, base: float, x: f
     else:
         ctx = _PriceCtx(ms.config.unknowns)
         pairs = [modifiers.combine_auras(side, ctx, x, y, type_name, exclude_source=None).get("Cost")]
+        from bloonsim.engine.tasks.powers_sabotage import placing_cost_pairs
+
+        pairs += placing_cost_pairs(side, x, y, type_name)  # [pw-sabotage] Price Gouge Cost x1.5 (CTowerMovedEvent)
     for pair in pairs:
         if pair is None or modifiers.is_flag_pair(pair):
             continue
@@ -654,9 +657,18 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     elif a.tower not in ms.config.loadouts[p].towers or a.tower not in gd.towers:
         return reject(RejectReason.NOT_IN_LOADOUT)
     x, y = f32(a.x), f32(a.y)
-    # the farmer is a lobby-declared inventory tower: tower_placement::buy_tower 0x10053d7c8 TryUseInventoryTower
-    # succeeds and returns before RemoveMoney, so it costs nothing (ES §6.4b)
-    price = 0.0 if farmer else tower_price(ms, gd, p, gd.towers[a.tower].base_cost, x, y, type_name=a.tower)
+    if farmer:
+        # the farmer is a lobby-declared inventory tower: tower_placement::buy_tower 0x10053d7c8 TryUseInventoryTower
+        # succeeds and returns before RemoveMoney, so it costs nothing (ES §6.4b); no Price Gouge gate either
+        price = 0.0
+    else:
+        from bloonsim.engine.tasks import powers_sabotage as _sab
+
+        gate = _sab.ui_gate_price(ms, gd, p, gd.towers[a.tower].base_cost)
+        if gate is not None and not gate <= ms.players[p].cash and not ms.config.sandbox:
+            # [pw-sabotage] Price Gouge: CTowerSelectionScreen::CanAffordTower @0x100576e96 (UITowerCostMult price)
+            return reject(RejectReason.INSUFFICIENT_CASH, cost=gate)
+        price = tower_price(ms, gd, p, gd.towers[a.tower].base_cost, x, y, type_name=a.tower)
     # cost is checked before the mask (tower_placement::can_place); [sandbox] never blocked on cash
     if not price <= ms.players[p].cash and not ms.config.sandbox:
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
@@ -665,6 +677,7 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     if not chk.ok:
         return reject(RejectReason.INVALID_PLACEMENT, why=chk.reason, blocking_tower=chk.blocking_tower)
     t = towers.create_tower(side, gd, ctx, a.tower, x, y, owner=p, price_paid=price)
+    _sab.on_tower_placed(side, ctx, t)  # [pw-sabotage] moving power modifiers reached the placing tower
     towers.draw_sort_towers(side, gd)  # [verify1] complete_placement 0x10053db6d
     economy.spend(ms, ctx, p, price)
     ctx.emit(Event(kind=EventKind.TOWER_PLACED, tick=ctx.tick, player=p, side=p,
@@ -725,6 +738,11 @@ def _do_sell(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
         return reject(why)
     if not gd.rules.can_sell_any_towers:
         return reject(RejectReason.SELL_BLOCKED)
+    from bloonsim.engine.tasks import powers_sabotage as _sab
+
+    if _sab.ui_feature_disabled(ms, p, _sab.FEATURE_SELLING):
+        # [pw-sabotage] Sell Freeze: the Sell button acts only while profile+0x368 == 0 (0x100669920 / 0x1006cac3f)
+        return reject(RejectReason.SELL_BLOCKED)
     value = towers.sell_value(t, gd, ms.sides[p].round.round)
     if t.flags.get("sold"):
         return reject(RejectReason.NO_SUCH_TOWER)
@@ -783,6 +801,13 @@ def _do_ability(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     t, why = _find_tower(ms, sa.player, a.tower_id)
     if t is None:
         return reject(why)
+    from bloonsim.engine.tasks import powers_sabotage as _sab
+    from bloonsim.match.actions import RejectReason
+
+    if _sab.ui_feature_disabled(ms, sa.player, _sab.FEATURE_ABILITIES):
+        # [pw-sabotage] Deactivated Abilities: CAbilityButton::Process @0x10033c2b8 disables the ability buttons while
+        # profile+0x360 > 0 (also CTowerSelectionScreen::ButtonPressed 0x100576e30)
+        return reject(RejectReason.ABILITIES_BLOCKED)
     reason = abilities.use_ability(ms, gd, ctx, sa.player, a.tower_id, a.slot,
                                    target_tower_id=getattr(a, "target_tower_id", None), begin=True)
     if reason is not None:

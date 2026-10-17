@@ -230,6 +230,12 @@ def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player:
     t = tracker(ms, player, action.power)
     if t is None:
         return _result(ctx, player, seq, action, False, RejectReason.NOT_IN_LOADOUT)
+    from bloonsim.engine.tasks import powers_sabotage as sab  # [pw-sabotage]
+
+    if sab.ui_feature_disabled(ms, player, sab.FEATURE_POWERS):
+        # [pw-sabotage] Power Lock: CPowerButton::Process @0x100464e5b disables every power button while the profile
+        # counter +0x364 > 0; ButtonPressed ignores a disabled button (0x100464f8a)
+        return _result(ctx, player, seq, action, False, RejectReason.POWER_LOCKED)
     if t.uses >= t.max_uses:
         return _result(ctx, player, seq, action, False, RejectReason.POWER_NO_USES)
     p = ms.players[player]
@@ -240,9 +246,14 @@ def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player:
     pd = gd.powers[action.power]
     placed = pd.placement_mode == "Tower"
     x, y = action.x, action.y
+    target_tower_id = None
     if pd.placement_mode == "TargetTower":
-        ctx.report_unimplemented(f"power:{pd.type_name}:TargetTower")
-        return _result(ctx, player, seq, action, False, RejectReason.UNSUPPORTED)
+        # [pw-sabotage] Knock Out: the picked tower's position (CPowerButton::HandleEvent(CPickedTowerTargetEvent))
+        side_of = ms.opponent(player) if pd.targeting_side == "Opponent" else player
+        tt = sab.knock_out_target(ms, side_of, getattr(action, "target_tower_id", None))
+        if tt is None:
+            return _result(ctx, player, seq, action, False, RejectReason.POWER_INVALID_TARGET)
+        x, y, target_tower_id = tt.x, tt.y, tt.id
     if placed:
         if pd.placement_position is not None and (x is None or y is None):
             x, y = pd.placement_position
@@ -263,6 +274,9 @@ def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player:
     elif pd.category == POWER_CATEGORY_BLOON:
         _post(ms, ctx, player, "bloon_boost", {"power": pd.type_name, "source": pd.type_name, "caster": player,
                                                "target": opponent})
+        target_side = opponent
+    elif pd.category == "Sabotage":  # [pw-sabotage] event 51 -> FirePowerTasks on the victim's own field
+        sab.post_activation(ms, ctx, player, pd.type_name, x, y, target_tower_id)
         target_side = opponent
     elif pd.targeting_side == "Opponent":
         _post(ms, ctx, player, "power_effect", {"power": pd.type_name, "caster": player, "target": opponent,

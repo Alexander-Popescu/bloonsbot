@@ -181,6 +181,11 @@ def find_weapon_target(side: "SideState", gd: "GameData", ctx: "StepContext", to
                 continue
             if not tower_field(gd, o, "CanSpotForTowers", True):
                 continue
+            if o.modifiers:  # [pw-sabotage] ProcessWeapon 0x1002b309d: a disabled tower does not spot
+                from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
+
+                if not functionally_enabled(o):
+                    continue
             d2 = (o.x - tower.x) ** 2 + (o.y - tower.y) ** 2
             spotters.append((d2, o.id, o))
         spotters.sort(key=lambda s: (s[0], s[1]))

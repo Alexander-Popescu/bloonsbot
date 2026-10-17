@@ -8,6 +8,7 @@ at the next tick boundary:
 |---|---|---|
 | ``sent_wave`` | ``match.sends.buy_send`` (sender already paid, eco applied) | ``engine.spawning.enqueue_sent_wave`` on the receiver's field |
 | ``bloon_boost`` | ``match.powers`` (caster) | ``SpawnModifierInstance`` added to the receiver's field (window starts on arrival) |
+| ``sabotage_power`` | ``match.powers`` (caster, category Sabotage) | the power's task tree runs on the receiver's field (``engine.tasks.powers_sabotage``, event 51) |
 | ``round_complete`` | ``match.rounds`` (guest completed) | host schedules the +4.0 s timer (or 2.0 s logic) |
 | ``host_start_round`` | ``match.rounds`` (host scheduled a timer) | guest-side start time ``max(0.0001, hostTime - myTime)``; with synced clocks it equals the host's |
 | ``net_tick`` | ``match.economy`` every 2.0 s per player | receiver's ``PlayerState.synced_opponent_cash/income`` (what its mirror knows) |

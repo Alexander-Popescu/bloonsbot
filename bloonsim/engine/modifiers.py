@@ -94,6 +94,11 @@ class TowerModifierTask:
     power: str | None = None
     targets: list[tuple[int, int]] = field(default_factory=list)  # (tower id, insertion id), in add order
     seen: list[int] = field(default_factory=list)  # tower ids considered at cast (ModifyNewlySpawnedTowers)
+    #: [pw-sabotage] a power task with ModifyMovingTowers (+0x24a, ctor default true @0x100397fa8): moved / placed
+    #: towers pick it up (engine.tasks.powers_sabotage). Digested only when set.
+    moving_power: bool = field(default=False, metadata={"digest": "unless_default"})
+    #: [pw-sabotage] +0x3fc: the source tower's IsFunctionallyEnabled at the last Process (ctor 1)
+    src_enabled: bool = field(default=True, metadata={"digest": "unless_default"})
     kind: str = "tower_modifier"
     alive: bool = True
 
@@ -389,6 +394,7 @@ def fire_tower_modifier(task: "TaskSpec", tctx: "TaskContext") -> TowerModifierT
         terminate_on_target_change=bool(p.get("TerminateOnUserTargetChange", False)),
         # [WS9] ctor @0x100397f9f: ModifyNewlySpawnedTowers (+0x249) and ModifyMovingTowers (+0x24a) default true
         modify_new_towers=bool(p.get("ModifyNewlySpawnedTowers", True)), apply_to_user=bool(apply_to_user),
+        moving_power=power is not None and bool(p.get("ModifyMovingTowers", True)),  # [pw-sabotage]
         tower_filter=dict(p.get("TargetingFilter") or {}), weapon_slot=tctx.weapon_slot, task_path=tctx.path,
         created_upgrades=len(src.upgrade_seq) if src is not None else 0,
         created_targeting=src.targeting if src is not None else "", power=power,
@@ -418,6 +424,11 @@ def process_tower_modifier_task(side: "SideState", gd: "GameData", ctx: "StepCon
     if not _source_valid(side, task):
         end_modifier_task(side, ctx, task)
         return
+    if task.source_tower is not None or task.moving_power:
+        # [pw-sabotage] source IsFunctionallyEnabled transitions; moving power modifiers pick up moved aircraft
+        from bloonsim.engine.tasks.powers_sabotage import on_modifier_task_process
+
+        on_modifier_task_process(side, ctx, task)
     if task.is_aura:
         return
     if task.modify_new_towers:
@@ -464,6 +475,12 @@ def combine_auras(side: "SideState", ctx: "StepContext | None", x: float, y: flo
             continue
         if exclude_source is not None and src.id == exclude_source and not a.apply_to_user:
             continue
+        if src.modifiers:
+            # [pw-sabotage] RecombineTowerModifiers 0x10016db5c: an aura whose source is not functionally enabled
+            from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
+
+            if not functionally_enabled(src):
+                continue
         if type_name is not None and not _tower_filter_ok(a.tower_filter, type_name):
             continue
         r = f32(a.range)
