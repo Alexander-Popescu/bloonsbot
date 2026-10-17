@@ -52,7 +52,7 @@ python3 -I tools/venv_run.py . tools/trace/build.py --regen
 
 This command:
 1. Re-verifies every offset and address against the binary copy `game_data/bin/BTDB-Steam`. It expects
-   `216/216 static checks passed`; UUID `6F1F6F1D-B5F9-3757-842F-A9EBAF662F59` is identical to the installed app.
+   `245/245 static checks passed`; UUID `6F1F6F1D-B5F9-3757-842F-A9EBAF662F59` is identical to the installed app.
 2. Writes `tools/trace/btdb_layout.h` and `btdb_layout.json`.
 3. Builds `tools/trace/build/btdb_recorder.dylib` (x86_64).
 
@@ -170,7 +170,9 @@ Common problems:
   (0x100c07870), `CGhostGameController` (0x100c0be98) and `CGameController` (0x100c05ee0). A frame is the state
   "at the end of tick n of slot s", which equals the sim state after `step()` with `state.tick == n + 1`.
 * Format: `bloonsim/trace/format.py`. The trace header also carries the schema. The parser is
-  `bloonsim/trace/reader.py`.
+  `bloonsim/trace/reader.py`. Format v3 adds per tower the manual target point (`manual_x/y`, CBaseTower+0x264,
+  so `trace.inputs` takes SetAimPoint from it directly), the facing `angle` (+0xbc) and launch offset, and per player
+  the local cursor (`cursor_x/y`, CInput at gsp+0x18). v1/v2 traces still read; they just lack these fields.
 * Every address and offset, with the instruction that proves it: `tools/trace/gen_layout.py` (`EVIDENCE`).
 
 ## 8. Replay capture (Battles TV)

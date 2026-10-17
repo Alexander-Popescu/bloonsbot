@@ -185,6 +185,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     * [tv2-dartling] a ManualPassive tower (Dartling) the same way, from the direction of its new projectiles at its
       launch point (``tower + 100 * direction``: only the direction is known; Ray of Doom shots leave no position, so
       the last aim stays).
+    * [recaim] when the trace records the target point (version 3, :func:`recorded_aim`), a manual-aim tower's
+      ``SetAimPoint`` comes from it directly at the first frame showing a new point (AIM_DERIVERS is skipped).
     Not derived (noted): click collection, bank withdrawal, tower commands, ability targets (Overclock).
     The sim stamp is ``t - tick_offset``. With subsampled traces (``every > 1``) stamps are only accurate to the
     sampling period.
@@ -276,6 +278,13 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     tr.target_mode = tw["target_mode"]
                 # [tv2-mortar] aim points of manual-aim towers, from their shots (AIM_DERIVERS)
                 deriver = AIM_DERIVERS.get(MODE_BY_FLAG.get(tw["target_mode"], ""))
+                rec = recorded_aim(tw)  # [recaim] trace v3 records the point itself: exact, every change
+                if deriver is not None and rec is not None:
+                    deriver = None
+                    if tr.aim != rec:
+                        ax, ay = xform(s, rec[0], rec[1]) if xform is not None else rec
+                        add(t, s, A.SetAimPoint(tr.ref, float(ax), float(ay)))
+                        tr.aim = rec
                 for wp in tw.get("weapons") or ():
                     if wp.get("manual"):
                         continue
@@ -542,6 +551,16 @@ def _aim_launch_direction(sh: AimShot) -> tuple[float, float] | None:
 
 
 AIM_DERIVERS: dict[str, Any] = {"ManualActive": _aim_random_fire, "ManualPassive": _aim_launch_direction}
+
+
+def recorded_aim(tw: dict[str, Any]) -> tuple[float, float] | None:
+    """[recaim] The tower's manual target point when the trace records it (version 3: ``manual_x/y`` =
+    CBaseTower+0x264/+0x268, written by SetManualTargetPosition @0x1002b2430), else None (older traces, NaN =
+    not recorded). derive_actions then emits ``SetAimPoint`` whenever it changes instead of using AIM_DERIVERS."""
+    x, y = tw.get("manual_x"), tw.get("manual_y")
+    if x is None or y is None or not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return float(x), float(y)
 
 
 def _placeable(name: str, slot: int, gd: "GameData | None",

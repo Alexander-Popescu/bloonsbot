@@ -12,7 +12,8 @@ from bloonsim.trace import format as F
 
 
 def encode_record(t: int, values: Mapping[str, Any]) -> bytes:
-    """One record (header + payload) from a dict with every schema field (missing fields default to 0)."""
+    """One record (header + payload) from a dict with every schema field (missing fields default to 0, or to
+    :data:`format.FIELD_DEFAULTS`: NaN for the version-3 aim / cursor floats)."""
     s = F.SCHEMAS[t]
     if t in F.VARIABLE:
         values = dict(values)
@@ -27,8 +28,9 @@ def encode_record(t: int, values: Mapping[str, Any]) -> bytes:
         else:
             values["len"] = len(values["text"].encode("utf-8"))
     vals = []
+    dflt = F.FIELD_DEFAULTS.get(t, {})
     for name, code in zip(s.fields, _codes(s.fmt)):
-        v = values.get(name, 0)
+        v = values.get(name, dflt.get(name, 0))
         if code == "s":
             v = bytes(v) if v else b""
         elif code in "fd":
