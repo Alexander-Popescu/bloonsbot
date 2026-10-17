@@ -108,11 +108,14 @@ def canonical(fr: Frame, names: Names, xform: Xform | None = None) -> dict[str, 
     view["towers"] = vt
     vp = []
     for k in fr.tasks:
-        if not k["is_projectile"] or k["dead"]:
+        # a projectile is listed for one more frame with dead = 1 after it dies (the sim export lists it too:
+        # sim_export.DeadTaskRecorder), so that last frame is compared as well
+        if not k["is_projectile"]:
             continue
         x, y = xy(k["x"], k["y"])
         px, py = xy(k["px"], k["py"])
-        vp.append({"_id": k["id"], "x": x, "y": y, "px": px, "py": py, "pierce": k["pierce"], "hits": k["hits"],
+        vp.append({"_id": k["id"], "dead": int(bool(k["dead"])), "x": x, "y": y, "px": px, "py": py,
+                   "pierce": k["pierce"], "hits": k["hits"],
                    "owner": tindex.get(k["owner_tower_id"], -1),
                    "target": bindex.get(k["target_id"], -1) if k["target_id"] else -1})
     view["projectiles"] = vp

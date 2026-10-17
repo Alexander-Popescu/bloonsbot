@@ -290,7 +290,9 @@ SPECIAL_GROUPS = [("HeliPilot", "MonkeyAce", "MonkeySub"), ("Bloonchipper", "Mon
 @pytest.mark.parametrize("map_name", ["mine", "interchange"])
 def test_tower_zoo_underground_identical(gd, cpp, monkeypatch, towers, map_name):
     """Maps with underground links (node_only span ``(lo, hi]``), with the special towers at tier 4."""
-    res, probe = _zoo_both(gd, monkeypatch, towers, 360, 30, tiers=6, map_name=map_name, round_index=20)
+    # 810 ticks (was 360): BaseSpeed x9/14 at load (CBloonFactory::Create 0x100082bb3) -- bloons reach the
+    # underground links later (interchange + aircraft: first underground bloon at tick ~786)
+    res, probe = _zoo_both(gd, monkeypatch, towers, 810, 30, tiers=6, map_name=map_name, round_index=20)
     assert _diff(res["py"], res["cpp"]) == [], towers
     assert probe.underground > 0
     if towers == SPECIAL_GROUPS[0]:

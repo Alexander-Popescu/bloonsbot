@@ -102,7 +102,9 @@ def test_unsupported_states_are_detected(gd, cfull):
 
     ms = zoo_state(gd, "py", ("DartMonkey", "BombTower", "NinjaMonkey"))
     why = bridge.check_supported(ms, gd)
-    assert why is not None and why.startswith(("BombTower", "NinjaMonkey"))
+    # towers are routed to Python while bridge.NATIVE_TOWERS is off (C++ towers predate the 2026-10-17 trace fixes)
+    assert why is not None and why.startswith(("BombTower", "NinjaMonkey") if bridge.NATIVE_TOWERS
+                                              else (bridge._TOWERS_ROUTED,))
     with pytest.raises(Unsupported):
         bridge.to_sim(ms, gd)
     m = _idle_match(gd, "py", "park")
@@ -227,15 +229,48 @@ def _native_zoo(gd, towers, tiers, rnd, map_name, ticks, every, boost=False, sen
     return m, r
 
 
+def _native_towers() -> bool:
+    from bloonsim.fast import bridge
+
+    return bridge.NATIVE_TOWERS
+
+
+#: the C++ tower engine predates the 2026-10-17 trace fixes: towers are routed to Python (bridge.NATIVE_TOWERS)
+needs_native_towers = pytest.mark.skipif("not __import__('bloonsim.fast.bridge', fromlist=['x']).NATIVE_TOWERS",
+                                         reason="towers routed to Python (bridge.NATIVE_TOWERS off)")
+
+
+@needs_native_towers
 @pytest.mark.parametrize("towers,tiers,rnd,map_name", NATIVE_ZOOS[:2])
 def test_native_tower_zoo(gd, cfull, towers, tiers, rnd, map_name):
     _native_zoo(gd, towers, tiers, rnd, map_name, 600, 10)
 
 
+@needs_native_towers
 @pytest.mark.slow
 @pytest.mark.parametrize("towers,tiers,rnd,map_name", NATIVE_ZOOS)
 def test_native_tower_zoo_long(gd, cfull, towers, tiers, rnd, map_name):
     _native_zoo(gd, towers, tiers, rnd, map_name, 3600, 30, boost=True)
+
+
+@pytest.mark.parametrize("towers,tiers,rnd,map_name", NATIVE_ZOOS[:2])
+def test_tower_zoo_routed_to_python_identical(gd, cfull, towers, tiers, rnd, map_name):
+    """While bridge.NATIVE_TOWERS is off, a Rollout with towers runs every tick on Python: digests stay equal."""
+    from bloonsim.fast import Rollout
+
+    from .helpers import zoo_state
+
+    if _native_towers():
+        pytest.skip("towers are native")
+    ms = zoo_state(gd, "py", towers, tiers=tiers, round_index=rnd, map_name=map_name)
+    m = Match.from_state(ms, gd)
+    r = Rollout(ms, gd)
+    assert not r.is_native
+    for _ in range(6):
+        m.step(50)
+        r.step(50)
+        assert r.digest() == m.digest(), (towers, m.tick)
+    assert r.python_ticks == 300
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -315,7 +350,8 @@ def test_rollout_python_fallback(gd, cfull):
     m.step(600)
     r.step(600)
     assert r.digest() == m.digest()
-    assert r.python_ticks > 0 and r.is_native
+    # with bridge.NATIVE_TOWERS off the tower keeps the Rollout on Python from the placement on
+    assert r.python_ticks > 0 and r.is_native == _native_towers()
     assert len(r.state.sides[0].towers) == 1
     # a field with an unsupported tower runs on Python, tick by tick
     from .helpers import zoo_state

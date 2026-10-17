@@ -131,7 +131,8 @@ def test_timer_fire_loops(fgd):
     node = {"Type": "TimerFire", "TimeDelay": 0.05, "Loops": True, "NumLoops": 3, "Tasks": [STILL]}
     run(sim, F.parse_task(node))
     sim.step(30)
-    assert len(projs(sim)) == 3
+    # TimerFire counts down (CTimerFireTask::Process 0x100497b48): fires once, then once per NumLoops -> 1 + 3
+    assert len(projs(sim)) == 4
 
 
 def test_chain_tasks_binary(fgd):
@@ -394,8 +395,11 @@ def test_round_end_keeps_projectiles_by_default(fgd):
 
 def test_live_task_created_in_tasks_pass_runs_next_tick(fgd):
     sim = F.Sim(fgd)
-    node = {"Type": "TimerFire", "TimeDelay": 0.0, "Tasks": [STILL]}
+    # TimeDelay 0.01 (was 0): TimerFire counts down and FireAt runs Process(0) at once (CTimerFireTask::Process
+    # 0x100497b48), so a 0 delay fires at creation; 0.01 < dt fires in the next TASKS pass
+    node = {"Type": "TimerFire", "TimeDelay": 0.01, "Tasks": [STILL]}
     run(sim, F.parse_task(node))
+    assert projs(sim) == []
     sim.step()  # the timer fires during TASKS: its projectile is pending, appended after the pass
     p = projs(sim)[0]
     assert p.elapsed == 0.0

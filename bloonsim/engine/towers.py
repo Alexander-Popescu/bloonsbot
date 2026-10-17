@@ -238,6 +238,20 @@ def _clock_seed(side: "SideState", ctx: "StepContext") -> int:
     return ctx.ms.rng.get(f"side{side.index}.clock_seed").minstd_seed()
 
 
+def _default_manual_target(t: TowerState) -> None:
+    """[tv2-mortar] CONFIRMED ``tower_placement::set_tower_position`` @0x10053b5d0 (called by make_tower /
+    TryPlaceTower when a tower is placed): a ManualActive tower (mode +0x244 == 0x40, Mortar) gets
+    ``SetManualTargetPosition((x, y + -1.0))`` (float @0x100b0da80), a ManualPassive one (0x80, Dartling)
+    ``((x + 1.0, y + 0.0))`` (float @0x100b0dfb0). So a fresh Mortar shells the point 1 px above itself until the
+    player moves its target (real Sandbox trace: first shot = (x, y - 1) + RandomFire offset). [tv2-dartling] The
+    same in CNetworkGameController::HandleEvent(event 15) 0x10021c6a3-0x10021c70b; SetManualTargetPosition also
+    turns the tower (``set_manual_target``): a fresh Dartling faces +x (launch point pos + (35, 0))."""
+    if t.targeting == "ManualActive":
+        set_manual_target(t, f32(t.x), f32(f32(t.y) + f32(-1.0)))
+    elif t.targeting == "ManualPassive":
+        set_manual_target(t, f32(f32(t.x) + f32(1.0)), f32(f32(t.y) + f32(0.0)))
+
+
 def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: str, x: float, y: float,
                  *, owner: int, price_paid: float, kind: str = "tower", parent_id: int | None = None,
                  upgrade_seq: tuple[int, ...] = (), own_definition: bool = False) -> TowerState:
@@ -263,6 +277,8 @@ def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_nam
     pol = ctx_policy(ctx)
     rt = spec(gd, t, pol)
     t.targeting = str(rt.tower_fields.get("TargetingMode", _base_raw(gd, t, "TargetingMode", "First")))
+    if kind == "tower" and parent is None:
+        _default_manual_target(t)
     dur = rt.tower_fields.get("Duration", _base_raw(gd, t, "Duration", None))
     if dur is not None and float(dur) > 0:
         t.lifetime_left = f32(float(dur))
@@ -270,14 +286,6 @@ def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_nam
     t.flags["has_aura"] = _has_aura(rt)
     if kind == "tower":
         _sync_rotates_to_target(gd, t, rt)
-        if parent is None and t.targeting in ("ManualPassive", "ManualActive"):
-            # [tv2-dartling] CNetworkGameController::HandleEvent(event 15, tower placed) 0x10021c6a3-0x10021c70b:
-            # ManualPassive (0x80) -> SetManualTargetPosition(pos + (1, 0)), ManualActive (0x40) -> (pos + (0, -1))
-            # (constants 1.0 @0x100b0dfb0, -1.0 @0x100b0da80, float32)
-            if t.targeting == "ManualPassive":
-                set_manual_target(t, f32(t.x + 1.0), t.y)
-            else:
-                set_manual_target(t, t.x, f32(t.y - 1.0))
     side.towers[t.id] = t
     # Weapons limited to round starts: placed mid-round they start as at a round start; placed between rounds
     # see UnknownsConfig.farm_between_rounds (ES §6.4, UNKNOWN 7). [RE-ECO] CONFIRMED "fire_immediately":
@@ -611,3 +619,7 @@ def process_towers(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
         if t.kind in ("aircraft", "power") or t.id not in side.towers:
             continue
         process_tower(side, gd, ctx, t)
+        if t.flags.get("sold") and t.id in side.towers:
+            # [verify2] CTowerManager::Process 0x10016dede: a tower flagged for removal (+0x184, the sell button)
+            # still runs its Process this tick, then CTowerRemovedEvent and removal
+            remove_tower(side, ctx, t.id)
