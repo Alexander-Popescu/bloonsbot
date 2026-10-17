@@ -657,7 +657,7 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
 
 
 def fire_from_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState", slot: int,
-                    row: int) -> bool:
+                    row: int, src_status: int | None = None) -> bool:
     """[tv2-ice] Fire of a weapon status effect's copy of ``tower``'s weapon ``slot`` at bloon ``row``
     (``CWeaponStatusEffect::FireWeapon`` @0x1001f918a, ``CViralFrostStatusEffect::FireWeapon`` @0x1001f84ab): the
     copy (``CWeapon::Clone`` @0x10036e542) gets +0xdc = 1 and target +0xc8 = the bloon, then ``CWeapon::Fire``. With
@@ -681,6 +681,7 @@ def fire_from_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
     bid = int(b.id[row])
     extra = {"underground_ok": _underground_ok(ctx, spec),
              "dir": (f32(f32(bx) - f32(launch[0])), f32(f32(by) - f32(launch[1])), heading)}
+    before = set(side.tasks) | {getattr(k, "id", None) for k in side.pending_tasks}
     ws = tower.weapons[slot] if slot < len(tower.weapons) else None
     disabled = set(disabled_root_tasks(ws, spec)) if ws is not None else set(
         int(i) for i in (spec.params.get("DisabledTasks") or ()))
@@ -692,6 +693,13 @@ def fire_from_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
                           modifier_snapshot=snapshot, path=(i,), extra=dict(extra), ref=weapon_ref(tower, slot),
                           heading=heading, can_hit_camo=weapon_camo(gd, tower, spec))
         run_task(task, sub)
+    if src_status is not None:
+        # [tv2-ice] the tasks belong to the clone, which the status effect deletes with itself
+        # (~CWeaponStatusEffect @0x1001f8f23): the recorder's owner (through the weapon) reads 0 afterwards
+        # (real trace wattle_resorts tick 12546: shards 1729 of a bloon popped at 12546 have owner 0)
+        for k in list(side.tasks.values()) + list(side.pending_tasks):
+            if getattr(k, "id", None) not in before and isinstance(getattr(k, "private", None), dict):
+                k.private["wse_src"] = (bid, int(src_status))
     return True
 
 

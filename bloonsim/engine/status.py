@@ -1556,7 +1556,7 @@ def _wse_fire(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, s
 
     tower = _wse_tower(side, ctx, st)
     if tower is not None:
-        fire_from_bloon(side, gd, ctx, tower, _WEAPON_STATUS_SLOT[st.bit], row)
+        fire_from_bloon(side, gd, ctx, tower, _WEAPON_STATUS_SLOT[st.bit], row, src_status=st.bit)
 
 
 def _last_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", x: float, y: float, r: float,
