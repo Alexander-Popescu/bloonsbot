@@ -16,7 +16,9 @@ def test_base_dart(vsim):
     assert V.intervals(ticks) == {58}  # 45 + 12 ticks with the float32 accumulator (+1 from the f32 sum)
     assert len(first) == 1
     p = first[0]
-    assert round(V.heading_deg(p), 3) == 90.0
+    # [verify1] aimed from the sprite FirePosition launch point (CBaseTower::GetLaunchPosition @0x1002b25ac, CWeapon::
+    # Fire 0x10036e019), not from the tower centre: 81.87 deg instead of 90 for a target 60 px to the right
+    assert round(V.heading_deg(p), 2) == 81.87
     # Speed 805 is read x 0.625 (world units, ES §1.5)
     assert p.speed == 805.0 * 0.625 and p.private["radius"] == 10.0 and s.spawn_state[p.id][3] == 1
 
@@ -24,7 +26,7 @@ def test_base_dart(vsim):
 def test_triple_darts_spread(vsim):
     s, _ticks, first = V.volley(vsim, "DartMonkey", (1, 1, 1), target=(60.0, 0.0))
     heads = sorted(round(V.heading_deg(p), 3) for p in first)
-    assert heads == [75.0, 90.0, 105.0]
+    assert heads == [66.87, 81.87, 96.87]  # [verify1] +-15 deg around the dart aimed from the launch point
     assert sorted(s.spawn_state[p.id][3] for p in first) == [4, 4, 5]
 
 

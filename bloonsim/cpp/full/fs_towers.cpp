@@ -47,7 +47,7 @@ void init_keys2() {
 static const double PI_D = 3.141592653589793;
 static const double DEG_TO_RAD = PI_D / 180.0;  // CPython math.radians: x * (pi / 180)
 static const double RAD_TO_DEG = 180.0 / PI_D;  // math.degrees
-static const float CELL_W = 20.0f, CELL_H = 20.0f;  // constants.GRID_CELL_PX
+static const float CELL_W = 21.0f, CELL_H = 24.0f;  // constants.GRID_CELL_PX (512x384 layout)
 static const i64 GRID_COLS = 24, GRID_ROWS = 16;
 static const double SIDE_W = 240.0, SIDE_H = 320.0;
 static const i64 BF_INACTIVE = 0x2;  // BF_LOCKED, HIT_MEMORY_RING: fs_bloons.cpp
@@ -108,8 +108,20 @@ static bool filter_accepts_status_any(const Bloons& b, i64 row, const Filter& f)
 // grid (engine.targeting.build_grid / get_grid)
 // ------------------------------------------------------------------------------------------------------------
 
+// field origin (constants.FIELD_ORIGIN, carried by the side's routes): grid cells are taken on world coordinates
+static inline void field_origin(const Side& side, float* ox, float* oy) {
+    *ox = 0.0f;
+    *oy = 0.0f;
+    if (side.ms && !side.ms->routes.empty()) {
+        *ox = side.ms->routes[0].ox;
+        *oy = side.ms->routes[0].oy;
+    }
+}
+
 static void build_grid(const Data& d, Side& side) {
     Bloons& b = side.bloons;
+    float gox, goy;
+    field_origin(side, &gox, &goy);
     Grid& g = side.grid;
     g.valid = true;
     g.n = b.n;
@@ -125,8 +137,9 @@ static void build_grid(const Data& d, Side& side) {
     std::vector<float> d2e(n);
     for (i64 i = 0; i < n; i++) {
         const BloonType& bt = d.bloons[b.type_idx[i]];
-        float qx = b.x[i] / CELL_W;
-        float qy = b.y[i] / CELL_H;
+        float wx = b.x[i] + gox, wy = b.y[i] + goy;
+        float qx = wx / CELL_W;
+        float qy = wy / CELL_H;
         i64 cx = clip_i(f2i(std::floor(qx)), 0, GRID_COLS - 1);
         i64 cy = clip_i(f2i(std::floor(qy)), 0, GRID_ROWS - 1);
         i64 k = cx * GRID_ROWS + cy;  // x_major
@@ -513,7 +526,9 @@ static void collide_rows(const Data& d, Side& side, const Projectile& p, double 
     const Bloons& b = side.bloons;
     std::vector<i64> cand;
     {
-        float r = (float)pr_radius, fx = (float)p.x, fy = (float)p.y;
+        float gox, goy;
+        field_origin(side, &gox, &goy);
+        float r = (float)pr_radius, fx = (float)p.x + gox, fy = (float)p.y + goy;  // world position (cells)
         float a0 = fx - r, a1 = fx + r, b0 = fy - r, b1 = fy + r;
         float qa0 = a0 / CELL_W, qa1 = a1 / CELL_W, qb0 = b0 / CELL_H, qb1 = b1 / CELL_H;
         i64 x0 = std::min(std::max((i64)std::floor((double)qa0) - 1, (i64)0), GRID_COLS - 1);

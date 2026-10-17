@@ -6,7 +6,8 @@ Source: docs/simulator/engine_semantics.md ("ES") §1.1, §2.1-2.4 (CONFIRMED). 
    ``UpdateRoundStartTimer`` (``CGameScreen::Process`` runs it before both games).
 2. For each slot in ``constants.SLOT_ORDER`` (slot 0 fully, then slot 1): ``SLOT_ORDER_PHASES``, which is
    ``CGame::Process`` followed by that slot's income ``FixedProcess``.
-3. ``POST_ORDER`` (match level): end-of-match check.
+3. ``POST_ORDER`` (match level): end-of-match check, then the late actions (tower abilities: the real game
+   handles the ability button after the fixed-step loop; verified against the real trace).
 
 Phase functions all have the signature ``fn(ms: MatchState, gd: GameData, ctx: StepContext) -> None``. For slot
 phases ``ctx.slot`` is the slot being processed (its field is ``ms.sides[slot]``, its profile ``ms.players[slot]``);
@@ -54,6 +55,7 @@ class Phase(enum.Enum):
     INCOME = "income"  # CPlayerGameController::FixedProcess
     # ---- match level, after both slots ----
     END_CHECK = "end_check"
+    LATE_ACTIONS = "late_actions"  # [verify1] UI input handled after the fixed-step loop (tower abilities)
 
 
 PRE_ORDER: tuple[Phase, ...] = (Phase.APPLY_ACTIONS, Phase.NETWORK, Phase.ROUND_START_TIMERS)
@@ -71,7 +73,7 @@ SLOT_PHASE_ORDER: tuple[Phase, ...] = (
     Phase.INCOME,
 )
 
-POST_ORDER: tuple[Phase, ...] = (Phase.END_CHECK,)
+POST_ORDER: tuple[Phase, ...] = (Phase.END_CHECK, Phase.LATE_ACTIONS)
 
 #: Full order, kept for the smoke test and for documentation.
 UPDATE_ORDER: tuple[Phase, ...] = PRE_ORDER + SLOT_PHASE_ORDER + POST_ORDER
@@ -91,6 +93,7 @@ PHASE_IMPL: dict[Phase, str] = {
     Phase.ROUND_END_CHECK: "bloonsim.match.rounds:process_round_end_check",  # WS2
     Phase.INCOME: "bloonsim.match.economy:process_income",  # WS5
     Phase.END_CHECK: "bloonsim.match.match:check_match_end",  # WS5
+    Phase.LATE_ACTIONS: "bloonsim.match.match:apply_late_actions",  # [verify1]
 }
 
 #: Run for one slot when its round manager starts a round (CRoundStartedEvent), in this order (order INFERRED).

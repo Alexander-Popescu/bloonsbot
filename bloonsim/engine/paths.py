@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Sequence
 import numpy as np
 
 from bloonsim import core as _core
-from bloonsim.constants import LINK_FLAG_TELEPORT
+from bloonsim.constants import FIELD_ORIGIN, LINK_FLAG_TELEPORT
 from bloonsim.data.maps import RouteDef
 
 if TYPE_CHECKING:
@@ -64,16 +64,29 @@ class RuntimeRoute:
     start_node: int = -1
     #: [RE-BLOONS] True: intervals are ``(start, end]`` (the "node_only" span, CONFIRMED); False: ``[start, end)``
     underground_left_open: bool = False
+    #: [verify1] the points in world units (``f32(local + origin)``) and the field origin: lengths and interpolation
+    #: run in world units like the game; positions are returned side-local (``f32(world - origin)``, exact)
+    wxs: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
+    wys: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
+    ox: float = 0.0
+    oy: float = 0.0
 
     @classmethod
     def from_def(cls, route: RouteDef, underground_bit: int, *, nodes: Sequence["PathNode"] | None = None,
-                 underground_span: str = "link_gap_and_node") -> "RuntimeRoute":
+                 underground_span: str = "link_gap_and_node",
+                 origin: tuple[float, float] = (0.0, 0.0)) -> "RuntimeRoute":
         """Build the runtime polyline.
 
         With ``nodes`` (the side's ``PathNode`` list) the route is rebuilt node by node, so teleport links get zero
         length and underground links become distance intervals. Without it, ``route.points`` is used as one
-        polyline (correct when no link carries the teleport or underground bit).
+        polyline (correct when no link carries the teleport or underground bit). ``origin``: the field's world
+        origin (``constants.FIELD_ORIGIN``); segment lengths are measured between world points.
         """
+        ox, oy = _F32(origin[0]), _F32(origin[1])
+
+        def w(p: tuple[float, float]) -> tuple[float, float]:
+            return float(_F32(_F32(p[0]) + ox)), float(_F32(_F32(p[1]) + oy))
+
         pts: list[tuple[float, float]] = []
         # (segment index range, entered via underground link) bookkeeping
         node_ranges: list[tuple[int, int, int]] = []  # (first point index, last point index, link flags entering)
@@ -93,13 +106,13 @@ class RuntimeRoute:
                 link_flags = route.link_flags[k - 1] if k > 0 else 0
                 if pts and npts:
                     link_len = _F32(0.0) if (link_flags & LINK_FLAG_TELEPORT) else _F32(
-                        _seg_len(pts[-1][0], pts[-1][1], npts[0][0], npts[0][1]))
+                        _seg_len(*w(pts[-1]), *w(npts[0])))
                     r_acc = _F32(_F32(r_acc + _F32(prev_last)) + link_len)
                 first = len(pts)
                 node_cum = _F32(0.0)
                 for i, p in enumerate(npts):
                     if i > 0:
-                        node_cum = _F32(node_cum + _F32(_seg_len(npts[i - 1][0], npts[i - 1][1], p[0], p[1])))
+                        node_cum = _F32(node_cum + _F32(_seg_len(*w(npts[i - 1]), *w(p))))
                     cum_l.append(float(_F32(node_cum + r_acc)))
                 prev_last = node_cum
                 pts.extend(npts)
@@ -111,7 +124,7 @@ class RuntimeRoute:
             acc = _F32(0.0)
             for i, p in enumerate(pts):
                 if i > 0:
-                    acc = _F32(acc + _F32(_seg_len(pts[i - 1][0], pts[i - 1][1], p[0], p[1])))
+                    acc = _F32(acc + _F32(_seg_len(*w(pts[i - 1]), *w(p))))
                 cum_l.append(float(acc))
         n = len(pts)
         xs = np.array([p[0] for p in pts], dtype=np.float32)
@@ -134,8 +147,11 @@ class RuntimeRoute:
                 if hi > lo:
                     ug.append((lo, hi))
         start = route.nodes[0] if route.nodes else -1
+        wpts = [w(p) for p in pts]
+        wxs = np.array([p[0] for p in wpts], dtype=np.float32)
+        wys = np.array([p[1] for p in wpts], dtype=np.float32)
         return cls(xs=xs, ys=ys, cum=cum, length=length, underground=tuple(ug), start_node=start,
-                   underground_left_open=left_open)
+                   underground_left_open=left_open, wxs=wxs, wys=wys, ox=float(ox), oy=float(oy))
 
     def position_at(self, distance: float) -> tuple[float, float]:
         if _core.PURE_FAST:  # [perf] ccore.cpp route_point: the same float32 interpolation for one distance
@@ -160,6 +176,7 @@ class RuntimeRoute:
             return np.zeros_like(d), np.zeros_like(d)
         if n == 1:
             return np.full_like(d, self.xs[0]), np.full_like(d, self.ys[0])
+        wx, wy, ox, oy = self._world()
         dc = np.minimum(np.maximum(d, _F32(0.0)), self.cum[-1])
         # segment k such that cum[k] <= d < cum[k+1] (last segment for d == length)
         k = np.searchsorted(self.cum, dc, side="right") - 1
@@ -168,11 +185,26 @@ class RuntimeRoute:
         seg = self.cum[k + 1] - c0
         with np.errstate(divide="ignore", invalid="ignore"):
             t = np.where(seg > 0, (dc - c0) / np.where(seg > 0, seg, _F32(1.0)), _F32(0.0)).astype(np.float32)
-        x0, y0 = self.xs[k], self.ys[k]
-        x1, y1 = self.xs[k + 1], self.ys[k + 1]
+        x0, y0 = wx[k], wy[k]
+        x1, y1 = wx[k + 1], wy[k + 1]
         x = (x0 + ((x1 - x0) * t).astype(np.float32)).astype(np.float32)
         y = (y0 + ((y1 - y0) * t).astype(np.float32)).astype(np.float32)
+        if ox or oy:  # [verify1] world -> side-local (exact: subtracting the field origin)
+            x = (x - ox).astype(np.float32)
+            y = (y - oy).astype(np.float32)
         return x, y
+
+    def _world(self) -> tuple[np.ndarray, np.ndarray, np.float32, np.float32]:
+        """[verify1] World points and origin (the local points with origin 0 for routes built without one)."""
+        if len(self.wxs) == len(self.xs) and len(self.wxs):
+            return self.wxs, self.wys, _F32(self.ox), _F32(self.oy)
+        return self.xs, self.ys, _F32(0.0), _F32(0.0)
+
+    def c_arrays(self) -> tuple[np.ndarray, np.ndarray, tuple[float, float]]:
+        """[perf] The arrays and origin the C++ cores interpolate with (world points + field origin)."""
+        wx, wy, ox, oy = self._world()
+        return (np.ascontiguousarray(wx, dtype=np.float32), np.ascontiguousarray(wy, dtype=np.float32),
+                (float(ox), float(oy)))
 
     def heading_at(self, distance: float) -> float:
         """Direction of travel in radians (MOAB rotation, UI)."""
@@ -209,11 +241,10 @@ def _pack(route: RuntimeRoute) -> object:
     hit = _PACK_CACHE.get(id(route))
     if hit is not None and hit[0] is route:
         return hit[1]
-    pack = _core.lib.make_routes([0], [np.ascontiguousarray(route.xs, dtype=np.float32)],
-                                 [np.ascontiguousarray(route.ys, dtype=np.float32)],
-                                 [np.ascontiguousarray(route.cum, dtype=np.float32)],
+    wx, wy, org = route.c_arrays()
+    pack = _core.lib.make_routes([0], [wx], [wy], [np.ascontiguousarray(route.cum, dtype=np.float32)],
                                  [[(float(lo), float(hi)) for lo, hi in route.underground]],
-                                 [bool(route.underground_left_open)])
+                                 [bool(route.underground_left_open)], [org])
     _PACK_CACHE[id(route)] = (route, pack)
     return pack
 
@@ -241,7 +272,8 @@ def side_routes(gd: "GameData", map_name: str, side: str, underground_bit: int, 
     routes: dict[int, RuntimeRoute] = {}
     for node in sorted(starts):
         rd = msd.route_from(node)
-        routes[node] = RuntimeRoute.from_def(rd, underground_bit, nodes=msd.nodes, underground_span=underground_span)
+        routes[node] = RuntimeRoute.from_def(rd, underground_bit, nodes=msd.nodes, underground_span=underground_span,
+                                             origin=FIELD_ORIGIN.get(side, (0.0, 0.0)))
     _ROUTE_CACHE[key] = routes
     return routes
 

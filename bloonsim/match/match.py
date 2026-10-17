@@ -10,7 +10,8 @@ state. Players never get the state, only Observations.
 3. ``phases.POST_ORDER``. Then ``tick += 1``.
 ``dt`` is always ``constants.DT`` (float32 1/60).
 
-Actions: a player's own actions apply to their own field at APPLY_ACTIONS of the stamped tick. Their cross-field
+Actions: a player's own actions apply to their own field at APPLY_ACTIONS of the stamped tick (UseAbility at
+LATE_ACTIONS, after that tick's update, like the real game's ability button). Their cross-field
 effects (sends, Bloon Boost) travel through ``match.network``.
 
 Sim conventions:
@@ -104,7 +105,7 @@ def validate_config(config: "MatchConfig", gd: "GameData") -> None:
     for i, lo in enumerate(config.loadouts):
         if not lo.towers:
             raise ValueError(f"player {i}: empty tower loadout")
-        if max_towers > 0 and len(lo.towers) > max_towers:
+        if max_towers > 0 and len(lo.towers) > max_towers and not config.sandbox:
             raise ValueError(f"player {i}: {len(lo.towers)} towers > {max_towers} allowed")
         if len(set(lo.towers)) != len(lo.towers):
             raise ValueError(f"player {i}: duplicate towers in loadout")
@@ -347,7 +348,7 @@ class Match:
     def _full_tick(self) -> bool:
         """[perf] Whether ``step`` goes through the full-tick C++ engine (``MatchConfig.core == "cpp_full"``, the
         extension built, no phase overrides). Each tick still falls back to Python when the state is not supported."""
-        if self.phase_overrides:
+        if self.phase_overrides or self.state.config.sandbox:  # [sandbox] Python reference only
             return False
         from bloonsim.core import full_tick
 
@@ -422,7 +423,28 @@ def apply_pending_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") 
     * UseAbility / TowerCommand -> engine.abilities / subtowers;
     * SendBloons -> match.sends;
     * ActivatePower -> match.powers;
-    * CollectAt / WithdrawBank -> engine.collectables."""
+    * CollectAt / WithdrawBank -> engine.collectables.
+
+    :func:`is_late_action` actions (UseAbility) stay pending for LATE_ACTIONS of the same tick."""
+    _apply_due(ms, gd, ctx, late=False)
+
+
+def is_late_action(action: "Action") -> bool:
+    """[verify1] Actions the real game applies *after* the tick's update (LATE_ACTIONS): the ability button is
+    handled after the fixed-step loop, so the frame of the click already shows the ability weapon in cooldown with
+    timer 0 and its new tasks unmoved at the launch point (real Sandbox trace frame 4545, MOAB Assassin). Placements,
+    upgrades, sells and targeting match the trace at APPLY_ACTIONS."""
+    from bloonsim.match.actions import UseAbility
+
+    return isinstance(action, UseAbility)
+
+
+def apply_late_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
+    """Phase LATE_ACTIONS (after END_CHECK): apply the :func:`is_late_action` actions stamped <= tick."""
+    _apply_due(ms, gd, ctx, late=True)
+
+
+def _apply_due(ms: "MatchState", gd: "GameData", ctx: "StepContext", *, late: bool) -> None:
     from bloonsim.match.events import Event, EventKind
 
     pend = ms.pending_actions
@@ -431,8 +453,10 @@ def apply_pending_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") 
         n += 1
     if n == 0:
         return
-    due = pend[:n]
-    del pend[:n]
+    due = [sa for sa in pend[:n] if is_late_action(sa.action) == late]
+    if not due:
+        return
+    pend[:n] = [sa for sa in pend[:n] if is_late_action(sa.action) != late]
     order = ms.config.unknowns.action_order_within_tick
     if order != "player_index":
         ctx.report_unknown("action_order_within_tick", f"unsupported value {order!r}; using player_index")
@@ -611,13 +635,15 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
         return reject(RejectReason.NOT_IN_LOADOUT)
     x, y = f32(a.x), f32(a.y)
     price = tower_price(ms, gd, p, gd.towers[a.tower].base_cost, x, y, type_name=a.tower)
-    if not price <= ms.players[p].cash:  # cost is checked before the mask (tower_placement::can_place)
+    # cost is checked before the mask (tower_placement::can_place); [sandbox] never blocked on cash
+    if not price <= ms.players[p].cash and not ms.config.sandbox:
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
     side = ms.sides[p]
     chk = placement.can_place(side, gd, ms.config.map_name, a.tower, x, y)
     if not chk.ok:
         return reject(RejectReason.INVALID_PLACEMENT, why=chk.reason, blocking_tower=chk.blocking_tower)
     t = towers.create_tower(side, gd, ctx, a.tower, x, y, owner=p, price_paid=price)
+    towers.draw_sort_towers(side, gd)  # [verify1] complete_placement 0x10053db6d
     economy.spend(ms, ctx, p, price)
     ctx.emit(Event(kind=EventKind.TOWER_PLACED, tick=ctx.tick, player=p, side=p,
                    data={"tower_id": t.id, "type": a.tower, "x": x, "y": y, "cost": price}))
@@ -654,7 +680,7 @@ def _do_upgrade(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     if (tiers[0], tiers[1]) not in tdef.legal_combos:
         return reject(RejectReason.ILLEGAL_CROSSPATH)
     price = tower_price(ms, gd, p, tdef.upgrade_prices[a.path][tier - 1], t.x, t.y, tower_id=t.id)
-    if not price <= ms.players[p].cash:
+    if not price <= ms.players[p].cash and not ms.config.sandbox:  # [sandbox] never blocked on cash
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
     towers.apply_upgrade(ms.sides[p], gd, ctx, t, a.path, price)
     economy.spend(ms, ctx, p, price)
@@ -775,13 +801,29 @@ def _do_withdraw(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     return _ok(ctx, sa, cash=gained)
 
 
+def _do_sandbox_spawn(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    """[sandbox] ``CSandboxHud::SendBloons`` @0x10035a4fa: build the bloon, Camo / Regen when toggled, then
+    ``CBloonManager::Add(b, sent=true, true)`` on the player's own field during input, i.e. before this tick's
+    BLOONS phase (so it moves in the tick it is added)."""
+    from bloonsim.engine.bloons import add_bloon
+    from bloonsim.match.actions import RejectReason
+
+    a = sa.action
+    if not ms.config.sandbox:
+        return reject(RejectReason.UNSUPPORTED, why="SandboxSpawn needs MatchConfig.sandbox")
+    if a.bloon not in gd.bloons:
+        return reject(RejectReason.INVALID_ARGUMENT, why=f"unknown bloon {a.bloon!r}")
+    bid = add_bloon(ms.sides[sa.player], gd, ctx, a.bloon, sent=True, camo=bool(a.camo), regrow=bool(a.regrow))
+    return _ok(ctx, sa, bloon_id=bid)
+
+
 def _build_dispatch() -> dict[type, Callable[..., "ActionResult"]]:
     from bloonsim.match import actions as A
 
     return {A.PlaceTower: _do_place, A.UpgradeTower: _do_upgrade, A.SellTower: _do_sell,
             A.SetTargeting: _do_targeting, A.SetAimPoint: _do_aim, A.UseAbility: _do_ability,
             A.TowerCommand: _do_command, A.SendBloons: _do_send, A.ActivatePower: _do_power,
-            A.CollectAt: _do_collect, A.WithdrawBank: _do_withdraw}
+            A.CollectAt: _do_collect, A.WithdrawBank: _do_withdraw, A.SandboxSpawn: _do_sandbox_spawn}
 
 
 _DISPATCH = _build_dispatch()

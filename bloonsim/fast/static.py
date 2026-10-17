@@ -373,12 +373,11 @@ def ensure_map(gd: "GameData", data: Any, map_name: str, side: str, unknowns: An
     packs = []
     for node in sorted(routes):
         rt = routes[node]
-        xs = np.ascontiguousarray(rt.xs, dtype=np.float32)
-        ys = np.ascontiguousarray(rt.ys, dtype=np.float32)
+        xs, ys, (ox, oy) = rt.c_arrays()  # [verify1] world points + field origin
         cum = np.ascontiguousarray(rt.cum, dtype=np.float32)
         packs.append((int(node), xs.tobytes(), ys.tobytes(), cum.tobytes(), int(len(cum)),
                       [(float(lo), float(hi)) for lo, hi in rt.underground], bool(rt.underground_left_open),
-                      float(rt.length)))
+                      float(rt.length), float(ox), float(oy)))
     msd = gd.map(map_name).sides[side]
     pat = [tuple(int(i) for i in row) for row in msd.spawn_pattern] if msd.spawn_pattern else None
     lut = np.ascontiguousarray(route_length_lut(routes), dtype=np.float32)

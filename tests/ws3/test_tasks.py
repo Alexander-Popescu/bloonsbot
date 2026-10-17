@@ -118,7 +118,9 @@ def test_timer_fire(fgd):
     sim = F.Sim(fgd)
     node = {"Type": "TimerFire", "TimeDelay": 0.1, "Tasks": [STILL]}
     run(sim, F.parse_task(node))
-    sim.step(5)
+    # [tv-bomb] CTimerFireTask::Process counts 0.1 down by f32 dt: still > 0 after 6 ticks, fires on the 7th
+    # (real trace: MOAB Assassin AoE 7 ticks after the hit)
+    sim.step(6)
     assert projs(sim) == []
     sim.step(1)
     assert len(projs(sim)) == 1

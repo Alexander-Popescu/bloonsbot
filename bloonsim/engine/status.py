@@ -509,6 +509,28 @@ def _apply_overkill(side: "SideState", bid: int, row: int, bit: int, p: Mapping[
     *after* the Damage task of the hit (INFERRED from ``CMultiLayerDamageEffect::Apply``). The overflow is recorded in
     ``BloonTable.overflow`` for WS2's pop; the status lasts until that pop (one layer)."""
     health = float(side.bloons.health[row])
+    cur = (side.bloons.statuses.get(bid) or {}).get(bit)
+    if cur is not None:
+        # [verify1] CBloon::AddStatusEffect @0x100172b26: one effect per type. A second one is discarded (no Apply);
+        # with AllowTimeRemainingOverride the existing one gets remaining = duration and expired (+0x58) = 0, i.e.
+        # it carries again. Real trace tick 6782: a Ceramic hit by a MultiLayer shot while alive (expired effect)
+        # and then popped by a second one keeps the expired effect and its children get no overflow.
+        if p.get("AllowTimeRemainingOverride") and not cur.permanent:
+            cur.permanent = True
+            cur.remaining = -1.0
+            if health <= 0.0:
+                side.bloons.overflow[bid] = -health
+        return False
+    if bit == STATUS_FLAGS["MultiLayerDamage"] and health >= 0.0:
+        # [verify1] CMultiLayerDamageEffect::Apply @0x1001e92aa: health >= 0 and remaining <= 0 -> expired at once
+        # (+0x58). It still sits in the bloon's status map (and mask) until that bloon's next CBloon::Process drops
+        # expired effects, so it shows in this tick's frame only (real trace: BFB hit by a strafe, one frame) and
+        # carries nothing into a later pop.
+        sts = side.bloons.statuses.setdefault(bid, {})
+        if bit not in sts:
+            sts[bit] = StatusInstance(bit=bit, remaining=0.0, layers_left=1, source_tower=source_tower,
+                                      source_player=source_player, params=dict(p), duration=0.0)
+        return False
     if health > 0.0:
         return False
     side.bloons.overflow[bid] = -health

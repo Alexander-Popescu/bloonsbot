@@ -178,6 +178,23 @@ def test_multilayer_overkill_recorded_only_after_damage(fgd):
     assert 2 not in side.bloons.overflow
 
 
+def test_multilayer_one_effect_per_type(fgd):
+    """[verify1] CBloon::AddStatusEffect @0x100172b26 keeps one effect per type (real trace tick 6782): an expired
+    MultiLayerDamage from a hit that left the bloon alive blocks a second one, so the pop carries no overflow; with
+    AllowTimeRemainingOverride the existing effect is re-armed and carries."""
+    ms = make_state(fgd)
+    side = ms.sides[0]
+    put_bloons(side, fgd, [(1, "Ceramic"), (2, "Ceramic")], health=[5.0, 5.0])
+    for row in (0, 1):
+        assert not _apply(ms, fgd, row, _st("MultiLayerDamage", Duration=0))  # alive: expired at once
+    side.bloons.health[0] = -3.0
+    side.bloons.health[1] = -3.0
+    assert not _apply(ms, fgd, 0, _st("MultiLayerDamage", Duration=0))
+    assert 1 not in side.bloons.overflow
+    assert not _apply(ms, fgd, 1, _st("MultiLayerDamage", Duration=0, AllowTimeRemainingOverride=True))
+    assert side.bloons.overflow[2] == 3.0
+
+
 def test_unknown_status_reports_unimplemented(fgd):
     ms = make_state(fgd)
     put_bloons(ms.sides[0], fgd, [(1, "Red")])

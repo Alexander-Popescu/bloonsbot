@@ -180,7 +180,8 @@ def process_round_start_timers(ms: "MatchState", gd: "GameData", ctx: "StepConte
     from bloonsim.match.state import RoundTimer
 
     rs = ms.round
-    if ctx.tick == 0 and rs.current == 0 and not any(t.round == 1 for t in rs.timers):
+    # [sandbox] CGameScreen::Process never calls StartGame when SandboxGame == 1 (0x1004ce9b5-0x1004ce9c9): no round 1
+    if ctx.tick == 0 and rs.current == 0 and not ms.config.sandbox and not any(t.round == 1 for t in rs.timers):
         thr = f32(gd.rules.initial_round_delay)
         rs.timers.append(RoundTimer(threshold=thr, elapsed=0.0, round=1, reason="initial"))
         ctx.emit(Event(kind=EventKind.ROUND_SCHEDULED, tick=ctx.tick,

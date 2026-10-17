@@ -69,10 +69,10 @@ def add_cash(ms: "MatchState", ctx: "StepContext", player: int, amount: float, s
 
 
 def spend(ms: "MatchState", ctx: "StepContext", player: int, amount: float) -> bool:
-    """Deduct ``amount`` if ``amount <= cash``; False otherwise."""
+    """Deduct ``amount`` if ``amount <= cash``; False otherwise. [sandbox] Always deducts (cash may go negative)."""
     p = ms.players[player]
     amount = float(amount)
-    if not amount <= p.cash:
+    if not amount <= p.cash and not ms.config.sandbox:
         return False
     p.cash -= amount
     _bump(p.stats, "spent", amount)
@@ -110,7 +110,8 @@ def lose_lives(ms: "MatchState", ctx: "StepContext", player: int, amount: int) -
     _bump(p.stats, "lives_lost", int(amount))
     if p.lives <= 0:
         p.lives = 0  # [WS9] CGame::ApplyPlayerDamage 0x100216f87-0x100216fd3 sets lives to 0 at <= 0
-        p.game_over = True
+        # [sandbox] no CLostGameEvent when CGameRules SandboxGame (+0x3b8) == 1 (0x100216fe5-0x100216ff9)
+        p.game_over = not ms.config.sandbox
     ctx.emit(Event(kind=EventKind.LIVES_LOST, tick=ctx.tick, player=player, side=player,
                    data={"amount": int(amount), "lives": p.lives}))
     network.post(ms, ctx, player, "lives", {"lives": p.lives})

@@ -311,7 +311,63 @@ def _fire_placement_sequence(side: "SideState", gd: "GameData", ctx: "StepContex
     seq = rt.tower_fields.get("PlacementFiringSequence", _base_raw(gd, tower, "PlacementFiringSequence", ())) or ()
     for slot in seq:
         if slot < len(tower.weapons) and tower.weapons[slot] is not None and rt.weapons[slot] is not None:
-            fire(side, gd, ctx, tower, tower.weapons[slot], rt.weapons[slot])
+            # [tv-bucc] CONFIRMED CBaseTower::FirePlacementSequence @0x1002b1cfc: skipped when the weapon's
+            # DisabledOnTargetModes mask (+0x1a0) has the tower's mode (+0x244); else target (+0xc8) = null, then
+            # Fire (vfunc +0x70) without any state change
+            ws, w = tower.weapons[slot], rt.weapons[slot]
+            if tower.targeting in (w.params.get("DisabledOnTargetModes") or ()):
+                continue
+            ws.target = None
+            fire(side, gd, ctx, tower, ws, w)
+
+
+def draw_sort_towers(side: "SideState", gd: "GameData") -> None:
+    """[verify1] ``CTowerManager::DrawSortTowers`` @0x10016e14e, called by ``tower_placement::complete_placement``
+    (0x10053db6d) after every placement: the tower vector (which is also the processing order, ES §2.1) is sorted
+    with ``TowerDrawSort`` @0x10016f064: towers of different types with ``CanBeOverlapped`` (+0x215) first, otherwise
+    ascending ``GetY()`` (vfunc +0x118, CBasePositionableObject::GetY @0x1000f34d4). libc++ ``std::sort`` on a few
+    towers is an insertion sort (stable); a stable sort is used. Aircraft (CAircraftManager) keep their slots."""
+    import functools
+
+    def cbo(t: TowerState) -> bool:
+        td = gd.towers.get(t.type_name)
+        return bool((getattr(td, "raw", None) or {}).get("CanBeOverlapped", False))
+
+    def less(a: TowerState, b: TowerState) -> bool:
+        if a.type_name != b.type_name:
+            if cbo(a):
+                return True
+            if cbo(b):
+                return False
+        return b.y > a.y
+
+    def cmp(a: TowerState, b: TowerState) -> int:
+        return -1 if less(a, b) else (1 if less(b, a) else 0)
+
+    items = list(side.towers.values())
+    tm = [t for t in items if t.kind != "aircraft"]
+    ordered = iter(sorted(tm, key=functools.cmp_to_key(cmp)))
+    new = [next(ordered) if t.kind != "aircraft" else t for t in items]
+    if [t.id for t in new] != [t.id for t in items]:
+        side.towers.clear()
+        for t in new:
+            side.towers[t.id] = t
+
+
+def _detach_tasks(side: "SideState", tower: TowerState, slots: set[int]) -> None:
+    """[verify1] A swapped weapon slot gets a new CWeapon; the live tasks the old one fired keep a pointer to the
+    deleted weapon (CWeaponTask+weapon), so the recorder reads their owner tower as 0 (real trace, Buccaneer 3/0 ->
+    4/0). Marked ``private["weapon_detached"]`` for the trace export only; behaviour is unchanged."""
+    if not slots:
+        return
+    for k in side.tasks.values():
+        ref = getattr(k, "task_ref", None)
+        priv = getattr(k, "private", None)
+        if getattr(k, "owner_tower", None) != tower.id or not ref or priv is None:
+            continue
+        wref = ref[0] if isinstance(ref, tuple) and ref else None
+        if isinstance(wref, tuple) and len(wref) >= 4 and wref[0] == "tower" and wref[3] in slots:
+            priv["weapon_detached"] = True
 
 
 def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: TowerState, path: int,
@@ -326,7 +382,11 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
     tower.upgrade_seq = tower.upgrade_seq + (int(path),)
     tower.total_spent += float(price_paid)
     new = spec(gd, tower, pol)
+    had = {i: w for i, w in enumerate(tower.weapons) if w is not None}
     _sync_weapons(ctx, tower, old, new, tuple(new.swapped_slots_last))
+    # slots whose weapon object was replaced or removed by this upgrade
+    _detach_tasks(side, tower, {i for i, w in had.items()
+                                if i >= len(tower.weapons) or tower.weapons[i] is not w})
     old_mode = old.tower_fields.get("TargetingMode")
     new_mode = new.tower_fields.get("TargetingMode")
     avail = new.tower_fields.get("AvailableTargetModes")

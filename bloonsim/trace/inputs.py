@@ -105,6 +105,26 @@ class _TowerTrack:
     ul0: int
     ul1: int
     target_mode: int
+    seq: list[int] = dataclasses.field(default_factory=list)  # upgrade purchase sequence (paths)
+
+
+def _has_task(tasks: Iterable[Any], name: str) -> bool:
+    for t in tasks or ():
+        if getattr(t, "type", None) == name or _has_task(getattr(t, "children", ()), name):
+            return True
+    return False
+
+
+def _sacrifices(gd: "GameData | None", tname: str, seq: list[int]) -> bool:
+    """Whether the tower bought at ``seq`` has a Sacrifice task (Temple of the Monkey God: ``CSacrificeTask::FireAt``
+    @0x100484556 removes the towers in range when the upgrade is bought; they vanish without a sale)."""
+    if gd is None or tname not in gd.towers:
+        return False
+    try:
+        rt = gd.resolved(tname, tuple(seq))
+    except Exception:  # noqa: BLE001 - an illegal sequence: not a temple
+        return False
+    return any(w is not None and _has_task(w.tasks, "Sacrifice") for w in rt.weapons)
 
 
 def _find_send(gd: "GameData | None", bloon: str, count: int, interval: float) -> str:
@@ -123,8 +143,8 @@ def _find_send(gd: "GameData | None", bloon: str, count: int, interval: float) -
 
 def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | None" = None, *,
                    tick_offset: int = 0, send_latency_ticks: int = 1,
-                   loadouts: tuple[tuple[str, ...], tuple[str, ...]] | None = None
-                   ) -> tuple[list[TimedAction], list[str]]:
+                   loadouts: tuple[tuple[str, ...], tuple[str, ...]] | None = None,
+                   sandbox: bool = False, xform: Any = None) -> tuple[list[TimedAction], list[str]]:
     """Recover player inputs from a trace. Returns (actions sorted by (tick, player), notes).
 
     ``names`` is a :class:`Names` or a callable returning one (a Trace's names grow while it is read, so
@@ -133,12 +153,19 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     * new tower (TypeName in the loadout / ``gd.towers``) -> ``PlaceTower`` by player s at ``t``;
       a new tower whose TypeName is a power -> ``ActivatePower(power, x, y)``;
     * ``ul0`` / ``ul1`` increments -> ``UpgradeTower(path 0 / 1)``; target-mode change -> ``SetTargeting``;
-    * a placed tower that disappears -> ``SellTower``;
+    * a placed tower that disappears -> ``SellTower`` (unless a Temple upgrade, which sacrifices the towers in its
+      range, was bought on that field in the same frame);
     * a new wave object in field s's sent queue -> ``SendBloons`` by player ``1 - s`` at ``t - send_latency_ticks``
       (the sim delivers the network message after ``network_latency_s``; 1 tick by default);
     * a power tracker ``uses`` increment without a power tower -> ``ActivatePower(power)`` (no target: tower
       boosts that need a target are reported in the notes).
-    Not derived (noted): tower abilities, banana / bank collection, tower commands, aim points.
+    * ``sandbox``: a new bloon whose distance is exactly one tick of its base speed from the start
+      (Sandbox HUD bloons are added before the tick's bloon phase, so they move in their first frame; children and
+      regrows never move in theirs) -> ``SandboxSpawn(type, camo, regen)`` by player s at ``t``.
+    * a ManuallyFired weapon whose shot count goes up -> ``UseAbility(tower, slot)`` at ``t`` (the sim applies it in
+      LATE_ACTIONS, after the step, like the game's ability button: frame ``t`` already shows the weapon in cooldown
+      with timer 0 and the new tasks unmoved).
+    Not derived (noted): banana / bank collection, tower commands, aim points, ability targets (Overclock).
     The sim stamp is ``t - tick_offset``. With subsampled traces (``every > 1``) stamps are only accurate to the
     sampling period.
     """
@@ -146,6 +173,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     out: list[tuple[int, int, int, TimedAction]] = []
     notes: list[str] = []
     seq = 0
+    bloons_seen: list[set[int]] = [set(), set()]
+    first_step: dict[str, float] = {}
     towers: list[dict[int, _TowerTrack]] = [{}, {}]
     placed = [0, 0]
     waves_seen: list[set[int]] = [set(), set()]
@@ -157,6 +186,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         out.append((tick - tick_offset, player, seq, TimedAction(tick - tick_offset, player, action)))
         seq += 1
 
+    manual_shots: list[dict[tuple[int, int], int]] = [{}, {}]
+
     for fr in frames:
         s = fr.slot
         if s not in (0, 1):
@@ -166,26 +197,44 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         t = fr.tick
         cur_towers = {tw["id"]: tw for tw in fr.towers if not tw["removed"]}
         power_towers_now: set[str] = set()
+        sacrifice = False  # a Temple upgrade bought in this frame on field s
         for tid, tw in cur_towers.items():
             tr = towers[s].get(tid)
             tname = nm.tower(tw["type"])
             if tr is None:
                 ref = None
                 if gd is not None and tname in gd.powers:
-                    add(t, s, A.ActivatePower(tname, float(tw["x"]), float(tw["y"])))
+                    px, py = _xy(xform, s, tw)
+                    add(t, s, A.ActivatePower(tname, px, py))
                     power_towers_now.add(tname)
                 elif _placeable(tname, s, gd, loadouts):
                     ref = ordinal_ref(placed[s])
                     placed[s] += 1
-                    add(t, s, A.PlaceTower(tname, float(tw["x"]), float(tw["y"])))
+                    px, py = _xy(xform, s, tw)
+                    add(t, s, A.PlaceTower(tname, px, py))
                 tr = _TowerTrack(ref, 0, 0, tw["target_mode"])  # the initial mode comes with the tower
                 towers[s][tid] = tr
             if tr.ref is not None:
+                bought = False
                 for path, key in ((0, "ul0"), (1, "ul1")):
                     have = tr.ul0 if path == 0 else tr.ul1
                     for _ in range(max(0, int(tw[key]) - have)):
                         add(t, s, A.UpgradeTower(tr.ref, path))
+                        tr.seq.append(path)
+                        bought = True
                 tr.ul0, tr.ul1 = int(tw["ul0"]), int(tw["ul1"])
+                if bought and _sacrifices(gd, tname, tr.seq):
+                    sacrifice = True
+                # [verify1] a ManuallyFired weapon (ability) whose shot count goes up was used this tick
+                for wp in tw.get("weapons") or ():
+                    if not wp.get("manual"):
+                        continue
+                    key = (tid, int(wp["slot"]))
+                    prev_shots = manual_shots[s].get(key)
+                    manual_shots[s][key] = int(wp["shots"])
+                    if prev_shots is not None and int(wp["shots"]) > prev_shots:
+                        for _ in range(int(wp["shots"]) - prev_shots):
+                            add(t, s, A.UseAbility(tr.ref, int(wp["slot"])))
                 if tw["target_mode"] != tr.target_mode:
                     mode = MODE_BY_FLAG.get(tw["target_mode"])
                     if mode is None:
@@ -196,7 +245,20 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         for tid in [k for k in towers[s] if k not in cur_towers]:
             tr = towers[s].pop(tid)
             if tr.ref is not None:
+                if sacrifice:  # [verify1] taken by the Temple bought this frame (real trace tick 5955), not sold
+                    notes.append(f"tick {t}: tower {tid} on field {s} sacrificed (not a sale)")
+                    continue
                 add(t, s, A.SellTower(tr.ref))
+        if sandbox:
+            for b in fr.bloons:
+                if b["id"] in bloons_seen[s]:
+                    continue
+                bloons_seen[s].add(b["id"])
+                if b["removed"]:
+                    continue
+                spawn = _sandbox_spawn(b, gd, first_step)
+                if spawn is not None:
+                    add(t, s, spawn)
         for w in fr.waves:
             if w["queue"] != 0 or w["ptr"] in waves_seen[s]:
                 continue
@@ -221,9 +283,44 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                 notes.append(f"tick {t}: power {pname} used by player {s}; target/position not derived")
     if every > 1:
         notes.append(f"trace recorded every {every} ticks: action stamps are accurate to {every} ticks only")
-    notes.append("not derived: tower abilities, collection (bananas/bank), tower commands, aim points")
+    notes.append("not derived: collection (bananas/bank), tower commands, aim points, ability tower targets")
     out.sort(key=lambda e: (e[0], e[1], e[2]))
     return [e[3] for e in out], notes
+
+
+def _xy(xform: Any, slot: int, tw: dict[str, Any]) -> tuple[float, float]:
+    """A recorded tower position in the sim's side-local coordinates (``xform``: game -> local, see
+    ``trace.diff.rect_xform``; None = the trace already holds local coordinates)."""
+    x, y = float(tw["x"]), float(tw["y"])
+    if xform is not None:
+        x, y = xform(slot, x, y)
+    return float(x), float(y)
+
+
+def sandbox_first_step(gd: "GameData", bloon: str) -> float:
+    """Distance a bloon added at distance 0 has after its first BLOONS phase at round 0 (no statuses): the float32
+    ``late * speed * dt`` step of ``engine.bloons.process_bloons``."""
+    from bloonsim.constants import DT
+    from bloonsim.engine.bloons import bloon_speed, late_speed_factor
+    from bloonsim.f32 import f32
+
+    return f32(f32(f32(late_speed_factor(0)) * bloon_speed(gd, bloon, 0)) * f32(DT))
+
+
+def _sandbox_spawn(b: dict[str, Any], gd: "GameData | None", cache: dict[str, float]) -> A.SandboxSpawn | None:
+    from bloonsim.constants import STATUS_FLAGS
+
+    name = bloon_name(b["type"])
+    # (no full-health test: a spawn can be hit, even popped, in its first tick; real trace tick 6411)
+    if gd is None or name not in gd.bloons:
+        return None
+    step = cache.get(name)
+    if step is None:
+        step = cache[name] = sandbox_first_step(gd, name)
+    if abs(float(b["distance"]) - step) > 1e-5 * max(1.0, step):
+        return None
+    mask = int(b["status_mask"])
+    return A.SandboxSpawn(name, bool(mask & STATUS_FLAGS["Camo"]), bool(mask & STATUS_FLAGS["Regen"]))
 
 
 def _placeable(name: str, slot: int, gd: "GameData | None",

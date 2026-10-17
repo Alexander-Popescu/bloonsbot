@@ -123,7 +123,7 @@ static void flush(Bloons& b, std::vector<NewRow>& pending) {
 void route_point(const Route& r, float d, float* ox, float* oy, bool* ug) {
     size_t n = r.cum.size();
     if (n == 0) { *ox = 0.0f; *oy = 0.0f; }
-    else if (n == 1) { *ox = r.xs[0]; *oy = r.ys[0]; }
+    else if (n == 1) { *ox = r.xs[0] - r.ox; *oy = r.ys[0] - r.oy; }
     else {
         float dc = np_min(np_max(d, 0.0f), r.cum[n - 1]);
         i64 k;
@@ -138,8 +138,9 @@ void route_point(const Route& r, float d, float* ox, float* oy, bool* ug) {
         float x0 = r.xs[k], y0 = r.ys[k], x1 = r.xs[k + 1], y1 = r.ys[k + 1];
         float dxs = x1 - x0, dys = y1 - y0;
         float px = dxs * t, py = dys * t;
-        *ox = x0 + px;
-        *oy = y0 + py;
+        float wx = x0 + px, wy = y0 + py;  // world (the game's arithmetic), then exactly back to side-local
+        *ox = wx - r.ox;
+        *oy = wy - r.oy;
     }
     if (ug) {
         bool out = false;
@@ -532,7 +533,10 @@ static std::pair<std::vector<i64>, bool> pop_one(Ctx& c, Side& side, i64 row, st
     }
     // MultiLayerDamage / RBEDamage: not carried by the statuses ported so far (support check)
     i64 n = (i64)ctypes.size();
-    double sp = n > 1 ? child_spacing(c, ti, (double)b.x[row], (double)b.health[row], (double)b.max_health[row]) : 0.0;
+    // world x (side-local + field origin, carried by the routes): GetMinX / GetMaxX are world coordinates
+    float wox = (side.ms && !side.ms->routes.empty()) ? side.ms->routes[0].ox : 0.0f;
+    float wx = b.x[row] + wox;
+    double sp = n > 1 ? child_spacing(c, ti, (double)wx, (double)b.health[row], (double)b.max_health[row]) : 0.0;
     double dist = (double)b.distance[row];
     bool has_hist = b.regrow_history.st[row] != 0;
     std::vector<i64> phist = has_hist ? b.regrow_history.v[row] : std::vector<i64>();

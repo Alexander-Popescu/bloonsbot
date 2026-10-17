@@ -76,6 +76,13 @@ class MatchConfig:
     max_ticks: int | None = None
     #: data fingerprint the config was created for (checked by replays); "" = any
     data_fingerprint: str = ""
+    #: [sandbox] Sandbox-mode special case for comparing real Sandbox traces (``bloonsim.trace.diff --mode Sandbox``),
+    #: deliberately NOT a model of the game's Sandbox HUD: any number of tower types in a loadout, placements and
+    #: upgrades never blocked on cash (cash may go negative; the diff does not compare cash/income), no natural rounds
+    #: (round 0 forever), lives stop at 0 without ending the game, and ``SandboxSpawn`` puts one bloon on the
+    #: player's own track (``CSandboxHud::SendBloons`` @0x10035a4fa: ``CBloonManager::Add(b, sent=true)``). Off in
+    #: every normal match.
+    sandbox: bool = field(default=False, metadata={"digest": "unless_default"})
     #: [perf] engine core: "py" (reference) | "cpp" (C++ hot loops) | "cpp_full" (whole ticks in C++ while the state
     #: is supported, ``bloonsim.fast``) | None = BLOONSIM_CORE / cpp when built
     #: (``bloonsim.core``). It never changes results, so it is excluded from equality and from the state digest.

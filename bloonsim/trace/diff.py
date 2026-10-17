@@ -114,20 +114,33 @@ class DiffReport:
 
 # ------------------------------------------------------------------------------------------------------------------
 class _RefResolver:
-    """APPLY_ACTIONS override: resolves placement-ordinal tower refs to sim tower ids, then applies as usual."""
+    """APPLY_ACTIONS / LATE_ACTIONS override: resolves placement-ordinal tower refs to sim tower ids, then applies
+    as usual."""
 
     def __init__(self, tower_ref: str) -> None:
         self.ordinal = tower_ref == I.REF_ORDINAL
         self.placed: list[list[int | None]] = [[], []]
 
     def __call__(self, ms: Any, gd: Any, ctx: Any) -> None:
-        from bloonsim.match import actions as A
         from bloonsim.match.match import apply_pending_actions
+
+        self._run(ms, gd, ctx, apply_pending_actions, late=False)
+
+    def late(self, ms: Any, gd: Any, ctx: Any) -> None:
+        from bloonsim.match.match import apply_late_actions
+
+        self._run(ms, gd, ctx, apply_late_actions, late=True)
+
+    def _run(self, ms: Any, gd: Any, ctx: Any, apply: Callable[[Any, Any, Any], None], *, late: bool) -> None:
+        from bloonsim.match import actions as A
+        from bloonsim.match.match import is_late_action
 
         if self.ordinal:
             for i, sa in enumerate(ms.pending_actions):
                 if sa.tick > ctx.tick:
                     break
+                if is_late_action(sa.action) != late:
+                    continue
                 tid = getattr(sa.action, "tower_id", None)
                 k = I.ref_ordinal(tid) if isinstance(tid, int) else None
                 if k is not None:
@@ -136,7 +149,7 @@ class _RefResolver:
                     ms.pending_actions[i] = dataclasses.replace(sa, action=dataclasses.replace(sa.action,
                                                                                                tower_id=real_id))
         n0 = len(ms.action_results)
-        apply_pending_actions(ms, gd, ctx)
+        apply(ms, gd, ctx)
         for res in ms.action_results[n0:]:
             if isinstance(res.action, A.PlaceTower):
                 self.placed[res.player].append(res.info.get("tower_id") if res.accepted else None)
@@ -147,7 +160,7 @@ def _new_match(config: "MatchConfig", gd: "GameData", tower_ref: str) -> tuple["
     from bloonsim.match.match import Match
 
     rr = _RefResolver(tower_ref)
-    return Match.new(config, gd, phase_overrides={Phase.APPLY_ACTIONS: rr}), rr
+    return Match.new(config, gd, phase_overrides={Phase.APPLY_ACTIONS: rr, Phase.LATE_ACTIONS: rr.late}), rr
 
 
 def sim_round_start_tick(config: "MatchConfig", gd: "GameData", limit: int = 60 * 600) -> int | None:
@@ -162,6 +175,24 @@ def sim_round_start_tick(config: "MatchConfig", gd: "GameData", limit: int = 60 
     return None
 
 
+#: [sandbox] paths not compared in a Sandbox diff (see ``MatchConfig.sandbox``)
+SANDBOX_IGNORE: tuple[str, ...] = ("player.cash", "player.income", "powers")
+
+
+def sandbox_offset(frames: Iterable[Frame]) -> int:
+    """Tick offset for a trace without rounds: the first frame's income timer counts the ticks run so far
+    (``CPlayerGameController::FixedProcess`` adds dt every tick from match start), and the sim's frame after
+    ``n`` ticks has ``state.tick == n``, so ``offset = t - n + 1``. Falls back to 1 (trace tick 1 = first tick)."""
+    from bloonsim.constants import DT
+
+    for fr in frames:
+        it = (fr.player or {}).get("income_timer")
+        if it is None or it != it:  # NaN: not recorded for this slot
+            continue
+        return int(fr.tick - round(float(it) / float(DT)) + 1)
+    return 1
+
+
 def trace_round_start_tick(frames: Iterable[Frame]) -> int | None:
     for fr in frames:
         if fr.round is not None and fr.round["round"] >= 1:
@@ -172,8 +203,10 @@ def trace_round_start_tick(frames: Iterable[Frame]) -> int | None:
 def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData", config: "MatchConfig",
              actions: Sequence[I.TimedAction], *, tower_ref: str = I.REF_ORDINAL, offset: int = 0,
              tol: float = 0.0, ignore: Sequence[str] = (), sync_rng: bool = True, max_ticks: int | None = None,
-             xform: Xform | None = None, notes: Sequence[str] = ()) -> DiffReport:
-    """Step the sim alongside ``frames`` and stop at the first frame with a difference."""
+             xform: Xform | None = None, notes: Sequence[str] = (),
+             sim_xform: Xform | None = None) -> DiffReport:
+    """Step the sim alongside ``frames`` and stop at the first frame with a difference. ``xform`` maps the real
+    frame's coordinates, ``sim_xform`` the sim's (``main`` uses the latter: sim local -> game coordinates)."""
     from bloonsim.trace.sim_export import SimExporter, sim_frames
 
     match, rr = _new_match(config, gd, tower_ref)
@@ -220,7 +253,7 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
         rep.last_tick = t
         for s in sorted(by_slot):
             real_v = canonical(by_slot[s], nm, xform)
-            sim_v = canonical(sims[s], simnames)
+            sim_v = canonical(sims[s], simnames, sim_xform)
             rep.frames_compared += 1
             diffs = list(compare(real_v, sim_v, tol=tol, ignore=ignore))
             if diffs:
@@ -299,6 +332,26 @@ def rect_xform(match_rec: dict[str, Any]) -> Xform:
     return xf
 
 
+def rect_inverse_xform(match_rec: dict[str, Any]) -> Xform:
+    """The inverse of :func:`rect_xform`, rounded to float32: sim side-local -> game (screen) coordinates.
+
+    The game keeps positions in screen coordinates (the right field's path points are offset by 256), so a recorded
+    x near 257 carries float32 resolution 3e-5 while the same point in local units (~1) would carry 1e-7. Comparing
+    in the game's coordinates (sim mapped forward) makes the relative tolerance act on the magnitude the game
+    actually computes with. Identity when the rect is degenerate."""
+    from bloonsim.f32 import f32
+
+    rects = _rects(match_rec)
+
+    def xf(slot: int, x: float, y: float) -> tuple[float, float]:
+        a, b, c, d = rects[slot]
+        if not (b > a and d > c):
+            return x, y
+        return f32(f32(x * f32((b - a) / 240.0)) + f32(a)), f32(f32(y * f32((d - c) / 320.0)) + f32(c))
+
+    return xf
+
+
 def print_info(tr: Trace, gd: "GameData | None" = None) -> int:
     """Header, match record, notes, frame counts / tick ranges per slot, rounds and entity maxima."""
     per: dict[int, dict[str, Any]] = {}
@@ -373,6 +426,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--tick-offset", default="auto")
     ap.add_argument("--tol", type=float, default=1e-5, help="relative tolerance for floats (0 = exact)")
     ap.add_argument("--ignore", action="append", default=[], help="glob on generic paths, e.g. 'bloons.*.popped'")
+    ap.add_argument("--pos-tol", type=float, default=None,
+                    help="absolute tolerance floor for x/y/px/py (default: view.POS_ABS_TOL, 4 float32 ulps of 512)")
     ap.add_argument("--coords", choices=("auto", "raw", "rect"), default="auto",
                     help="auto (default): rect when the trace has both field rects, else raw")
     ap.add_argument("--no-sync-rng", action="store_true")
@@ -382,6 +437,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     a = ap.parse_args(argv)
 
     tr = Trace.open(a.trace)
+    if a.pos_tol is not None:
+        from bloonsim.trace import view as _view
+
+        _view.POS_ABS_TOL = float(a.pos_tol)
     if a.info:
         from bloonsim.data.gamedata import load_game_data
 
@@ -427,14 +486,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             p = _rules_powers(list(st.powers[i]), gd, i, adapt_notes)
         loadouts.append(Loadout(tuple(t), tuple(p)))
     sides = tuple(a.map_sides.split(",")) if a.map_sides else st.map_sides
+    sandbox = mode == "Sandbox"
     config = MatchConfig(map_name=map_name, loadouts=(loadouts[0], loadouts[1]), seed=a.seed,
-                         map_sides=sides, mode=mode, ruleset=ruleset)
+                         map_sides=sides, mode=mode, ruleset=ruleset, sandbox=sandbox)
+    ignore = list(a.ignore)
+    if sandbox:
+        # [sandbox] MatchConfig.sandbox does not model the Sandbox HUD's cash top-up (CSandboxHud::Process
+        # @0x10035a266: +300000 whenever cash < 300000) nor the Sandbox power trackers: not compared
+        ignore += [p for p in SANDBOX_IGNORE if p not in ignore]
     notes = [f"setup: {line}" for line in describe(st)]
     notes.append(f"using map {map_name} sides {','.join(sides)}, mode {mode}, ruleset {ruleset}, coords "
                  f"{'rect' if xform else 'raw'}")
     notes.append(f"loadouts: {loadouts[0]} | {loadouts[1]}")
     notes += adapt_notes
-    if a.tick_offset == "auto":
+    if sandbox:
+        notes.append(f"sandbox: not compared {', '.join(SANDBOX_IGNORE)}")
+    if a.tick_offset == "auto" and sandbox:
+        offset = sandbox_offset(tr.frames())
+        notes.append(f"auto offset (sandbox, no rounds): from the first frame's income timer -> {offset}")
+    elif a.tick_offset == "auto":
         rt = trace_round_start_tick(tr.frames(0))
         st = sim_round_start_tick(config, gd)
         offset = (rt - st) if (rt is not None and st is not None) else 0
@@ -446,7 +516,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         actions, dnotes = I.derive_actions(tr.frames(), lambda: Names.of_trace(tr), gd, tick_offset=offset,
                                            send_latency_ticks=a.send_latency_ticks,
-                                           loadouts=(loadouts[0].towers, loadouts[1].towers))
+                                           loadouts=(loadouts[0].towers, loadouts[1].towers), sandbox=sandbox,
+                                           xform=xform)
         ref = I.REF_ORDINAL
         notes += dnotes
         if a.derive_only:
@@ -455,8 +526,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
     notes.append(f"{len(actions)} input actions ({ref})")
     rep = run_diff(tr.frames(), lambda: Names.of_trace(tr), gd, config, actions, tower_ref=ref, offset=offset,
-                   tol=a.tol, ignore=a.ignore, sync_rng=not a.no_sync_rng, max_ticks=a.max_ticks, xform=xform,
-                   notes=notes)
+                   tol=a.tol, ignore=ignore, sync_rng=not a.no_sync_rng, max_ticks=a.max_ticks, xform=None,
+                   notes=notes, sim_xform=rect_inverse_xform(tr.match) if xform else None)
     print(rep.format(a.show))
     return 1 if rep.diverged else 0
 
