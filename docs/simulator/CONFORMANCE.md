@@ -195,6 +195,9 @@ float32 model (`_oracle.ticks_until`): a float32 timer `t += f32(1/60)` reaches 
 
 ## Gaps (the simulator can differ from the game; no knob or workstream covers it)
 
+Refreshed 2026-10-17 (G11, G12) against main `36e50b4`. G2, G3, G4 and G10 are Phase A targets in
+`docs/ROADMAP.md` (A4-A6, B4b).
+
 | # | Gap | Where it matters |
 |---|---|---|
 | G1 | ES UNKNOWN 10 (`CGameProfile+0x240` timer): no knob (`gap:profile_0x240_timer`) | unknown; possibly a global power lock |
@@ -207,14 +210,17 @@ float32 model (`_oracle.ticks_until`): a float32 timer `t += f32(1/60)` reaches 
 | G8 | Placement UI dead zones (HUD areas) UNKNOWN and ignored; mask bounds and rect/circle overlap strictness without knobs | edge placements |
 | G9 | Simultaneous death (`both_dead`) in the real two-client game: which client reports first is unknown | match result on a tie |
 | G10 | Per-client round-1 StartGame offset and real latency jitter; the opponent mirror and empty-region sync are not simulated (observe_opponent_field = "authoritative") | visibility, Bloon Boost / send arrival |
-| G11 | Heli Pilot and Monkey Ace: `AircraftList` is UNIMPLEMENTED (ES UNKNOWN 5 movement beyond §6.3); the towers place but never attack | two whole towers |
-| G12 | Stub/partial task handlers reached by player towers (`tools/conformance_report.py`): RestoreAmmo (Boomerang, Dartling, Engineer), BloonAdjustment / BoostReducer / PlayerDamage / TransferGame (Cobra), EnableWeaponSlot (Dartling), ChangeSubtaskEnabled / RedeployTower (Heli), OverclockTask / RBEProjectile / TrapBloon (Engineer), Sacrifice (Super Monkey); statuses BloonChipperSuck, MoveToPath, TempestTornado not moved (ES UNKNOWN 4/5) | the listed upgrades |
+| ~~G11~~ | FIXED (RE-AIR, verify2). Heli Pilot and Monkey Ace fly and attack: `bloonsim/engine/aircraft.py` (ES §6.3a; flight modes FollowPath, Patrol, FollowPlayer, LockInPlace, Pursuit; `SetCursor` drives FollowPlayer from v3 traces' recorded cursor). Both are among the 21 towers verified against the full-roster Sandbox trace (main `36e50b4`; `engine_semantics.md` "Verified against real trace 2026-10-17"). Left: flight mode RedeployTower (0x10) reports `aircraft:RedeployTower` | Heli redeploy only |
+| G12 | Handlers still stubbed (checked 2026-10-17 in `bloonsim/engine/tasks/special.py` and `aircraft.py`): **TransferGame** (Cobra) and **RedeployTower** (Heli task and flight mode) report UNIMPLEMENTED. Implemented since this table was written: RestoreAmmo, BloonAdjustment, BoostReducer, PlayerDamage, EnableWeaponSlot, ChangeSubtaskEnabled, OverclockTask (`engine/abilities.py`), RBEProjectile (`engine/projectiles.py`), TrapBloon, Sacrifice; statuses BloonChipperSuck, MoveToPath, TempestTornado move (`engine/status.py`, ES §5.8/§5.9). `PercentageChance` for statuses other than MoveToPath/Tornado is still ES UNKNOWN 4 | Cobra TransferGame upgrade; Heli redeploy |
 | G13 | Task types used only by non-Boosts-Only powers have no handler (AddCashMult, DisableUIFeature, ForceSellTower, GiveCashForLeaks, GrantCashPerPop, IncomeOverTime, IncomeTax, MoneyChange, ParticleEffect, TargetAlLBloonsInRange, UITowerCostMult, WeaponBurstFire) | other rulesets only |
 
 Formerly listed gaps now covered by knobs: ES UNKNOWN 14 (Bloon Boost on children, `bloon_boost_child_copy`, WS4) and
 the incremental-vs-rebuild upgrade question (`upgrade_swap_replay`, WS1; default `rebuild_file_order`).
 
 ## Findings against main (fdba044)
+
+> **Historical (marked 2026-10-17).** Findings from the WS8 validation against `fdba044`; not re-checked against
+> current main. Kept for the record.
 
 | # | Test | Expected | Actual |
 |---|---|---|---|
@@ -228,6 +234,10 @@ completion applies to 39 of the 45 deposits of round 2 in the cleared-field scen
 in data/upgrades.py still says the default is `none` while the default is `rebuild_file_order`.
 
 ## Conformance report snapshot (main fdba044, natural purchase order, 300 ticks)
+
+> **Historical (marked 2026-10-17).** Snapshot from `fdba044`; several fallbacks listed here (for example
+> `child_spacing_px`, now from world-x sprite bounds) were resolved by the real-trace fixes. Regenerate with the
+> command below for the current state.
 
 UNKNOWN fallbacks reached by player towers: `child_spacing_px` (almost every tower: no per-type spacing data),
 `projectile_default_radius`, `random_fire_model` (Farm, Engineer, Mortar, Spike Factory), `chain_tasks_model`
