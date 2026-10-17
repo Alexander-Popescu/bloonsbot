@@ -176,6 +176,13 @@ def test_idle_lives_after_round_3(gd):
     m = new_match(gd)
     starts = _start_ticks(m, 4, 20000)
     assert 4 in starts
+    # BaseSpeed x9/14 at load (CBloonFactory::Create 0x100082bb3): round-3 bloons are still on the track when
+    # round 4 starts, so wait until every bloon spawned in rounds <= 3 has leaked
+    for _ in range(3000):
+        if not any((s.bloons.alive[: s.bloons.n] & (s.bloons.spawn_round[: s.bloons.n] <= 3)).any()
+                   for s in m.state.sides):
+            break
+        m.step()
     assert [p.lives for p in m.state.players] == [45, 45]
 
 
