@@ -715,10 +715,16 @@ def _do_upgrade(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     tiers[a.path] = tier
     if (tiers[0], tiers[1]) not in tdef.legal_combos:
         return reject(RejectReason.ILLEGAL_CROSSPATH)
+    spectator = bool(ms.config.spectator)
+    if a.rng_state is not None and not spectator:
+        return reject(RejectReason.UNSUPPORTED, why="UpgradeTower.rng_state needs MatchConfig.spectator")
     price = tower_price(ms, gd, p, tdef.upgrade_prices[a.path][tier - 1], t.x, t.y, tower_id=t.id)
     if not price <= ms.players[p].cash and economy.cash_gated(ms):  # [sandbox] / [spectator] never blocked on cash
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
-    towers.apply_upgrade(ms.sides[p], gd, ctx, t, a.path, price)
+    if spectator:  # [spectator] a mirror's upgrade (network event 17): no RNG step, the owner's RNG from the message
+        towers.apply_upgrade(ms.sides[p], gd, ctx, t, a.path, price, mirror=True, mirror_rng=a.rng_state)
+    else:
+        towers.apply_upgrade(ms.sides[p], gd, ctx, t, a.path, price)
     economy.spend(ms, ctx, p, price)
     ctx.emit(Event(kind=EventKind.TOWER_UPGRADED, tick=ctx.tick, player=p, side=p,
                    data={"tower_id": t.id, "path": a.path, "tier": tier, "cost": price,

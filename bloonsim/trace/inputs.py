@@ -206,7 +206,9 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       the first frame of a new round on field s (the same round-record rule as the Sandbox start) ->
       ``HostStartRound(round)`` by player s at ``t``; every ``SHostStartingARound`` arrival found by
       :class:`SpectatorMessageScan` -> ``HostRoundScheduled(round)`` by player 0 at ``t`` (tower reseed); a change
-      of the recorded lives of field s -> ``SetLives(lives)`` by player s at ``t`` (network event 9).
+      of the recorded lives of field s -> ``SetLives(lives)`` by player s at ``t`` (network event 9); every
+      ``UpgradeTower`` carries the frame's tower RNG as ``rng_state`` (the owner's RNG from the event-17 message;
+      off by the draws when the tower also draws after the upgrade in that tick).
       Further mirror inputs (all ``spectator`` only, see RUNBOOK §4):
 
       - [spec-cash] a change of the recorded (cash, income) of field s in frame ``t`` (and the first frame) ->
@@ -313,10 +315,14 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             if tr.ref is not None:
                 n_bought = max(0, int(tw["ul0"]) - tr.ul0) + max(0, int(tw["ul1"]) - tr.ul1)
                 bought = False
+                # [spectator] a mirror's upgrade takes the owner's tower RNG from the SOpponentUpgradedATower message
+                # (event 17 @0x10021ce6c): the frame's RNG is that value, assuming nothing draws after the upgrade in
+                # the same tick (A.UpgradeTower.rng_state)
+                up_rng = int(tw["rng"]) if spectator else None
                 for path, key in ((0, "ul0"), (1, "ul1")):
                     have = tr.ul0 if path == 0 else tr.ul1
                     for _ in range(max(0, int(tw[key]) - have)):
-                        add(t, s, A.UpgradeTower(tr.ref, path))
+                        add(t, s, A.UpgradeTower(tr.ref, path, rng_state=up_rng))
                         tr.seq.append(path)
                         bought = True
                 tr.ul0, tr.ul1 = int(tw["ul0"]), int(tw["ul1"])

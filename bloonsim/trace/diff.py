@@ -254,10 +254,11 @@ SPECTATOR_IGNORE: tuple[str, ...] = ("player.global_cd",)
 
 #: [spectator] printed when a spectating trace runs with ``MatchConfig.spectator`` (the default for such traces)
 SPECTATOR_NOTE = ("spectator mode (MatchConfig.spectator): both fields are mirrors; round starts (HostStartRound, from "
-                  "the round records), tower reseeds (HostRoundScheduled, SHostStartingARound arrivals) and lives "
-                  "(SetLives, network event 9) come from the trace instead of the host scheduler / leaks; cash is "
-                  "synced from the recording (SetCash) and never gates a purchase; sends skip the sender-side queue "
-                  "check; the owner's collections (CollectAt), empty-region removals (RemoveBloon, mirror-only) and "
+                  "the round records), tower reseeds (HostRoundScheduled, SHostStartingARound arrivals), lives "
+                  "(SetLives, network event 9) and upgrade RNGs (UpgradeTower.rng_state, network event 17) come from "
+                  "the trace instead of the host scheduler / leaks / the upgrade step; cash is synced from the "
+                  "recording (SetCash) and never gates a purchase; sends skip the sender-side queue check; the "
+                  "owner's collections (CollectAt), empty-region removals (RemoveBloon, mirror-only) and "
                   "FollowPlayer aircraft cursors (SetCursor) are derived; Track powers apply after the tick "
                   "(--no-spectator turns it off)")
 
