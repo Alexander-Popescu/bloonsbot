@@ -91,8 +91,8 @@ def income_change(task: "TaskSpec", tctx: TaskContext) -> None:
 
 @register("CollectCollectables")
 def collect_collectables(task: "TaskSpec", tctx: TaskContext) -> None:
-    """Farmers / the chipper's unused slot: the pickup flight (Speed, CollectionDelay) is not in ES."""
-    tctx.ctx.report_unimplemented("CollectCollectables")
+    """Farmers / the chipper's unused slot: ``CCollectCollectableTask`` (ES §6.4b; engine.collectables)."""
+    _collectables.fire_collect_collectables(task, tctx)
 
 
 @dataclass(slots=True)

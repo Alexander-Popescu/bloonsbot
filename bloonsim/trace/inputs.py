@@ -686,8 +686,15 @@ def _created_by_tower(name: str, tw: dict[str, Any], gd: "GameData | None") -> b
         int(tw.get("ul0", 0)) + int(tw.get("ul1", 0)) > 0
 
 
+#: Towers a player places without a loadout slot: the lobby-declared Monkey Farmer (LobbyRules.ShouldAllowMonkeyFarmer,
+#: ``match.farmer_refusal``); trace btdb_20261017_164552 tick 250, field 1
+LOBBY_TOWERS: frozenset[str] = frozenset({"MonkeyFarmer"})
+
+
 def _placeable(name: str, slot: int, gd: "GameData | None",
                loadouts: tuple[tuple[str, ...], tuple[str, ...]] | None) -> bool:
+    if name in LOBBY_TOWERS:
+        return True
     if loadouts is not None:
         return name in loadouts[slot]
     if gd is not None:

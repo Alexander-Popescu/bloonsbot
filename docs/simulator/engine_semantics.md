@@ -1475,6 +1475,46 @@ network event 9 sends the new total.
 
 Code: `engine/collectables.py`, `match/economy.give_lives`. Tests: `tests/ws9/test_ws9_collectables.py`.
 
+### 6.4b Monkey Farmer: CCollectCollectableTask from a weapon (CONFIRMED unless noted)
+
+**Data.** `TowerDefinitions/MonkeyFarmer.tower`: BaseCost 1, PlacementRadius 10 (land only), no upgrades
+(`CanUpgradeInMenu` false), `CanBePlacedMultipleTimes` false, slot 0 active. `MonkeyFarmer.weapon`: TargetRange 160
+(× 0.625 = 100, the trace's weapon range), CooldownTime 0, FireDelay 0, `RequiresTargetToFire` false, one task
+`CollectCollectables` {Range 100, Speed 300, CollectionDelay 0.5, AnimateOnCollection}. RoboFarmer is the same with
+Range 100000, Speed 900.
+
+**Lobby and price.**
+- `LobbyRules.ShouldAllowMonkeyFarmer` (Default.mode true, CardBattle.mode false) lets a player bring farmers; the
+  farmer is not a loadout slot (sim: `RulesInfo.should_allow_monkey_farmer`, `match.farmer_refusal`).
+- **Free:** `tower_placement::buy_tower` @0x10053d749 calls `CGameProfile::TryUseInventoryTower` (0x10053d7c8);
+  a lobby-declared farmer is in the game profile's inventory, so it succeeds and returns before `RemoveMoney`.
+- INFERRED: the player's loadout must hold a BananaFarm (Description "You must have a Banana Farm to use him";
+  `AbilityIcons.json` lists the farmers under BananaFarm).
+- **No count limit** despite `CanBePlacedMultipleTimes` false: the Battles TV trace has three farmers on field 0
+  (ticks 393, 499, 604) and two on field 1 (250, 1138). The lobby-declared count (`SOpponentDeclaredMonkeyFarmers`)
+  is not modelled.
+
+**Task** (`CWeaponFactory::ReadTask` 0x1000b2241–0x1000b2386, all keys read raw, no 0.625 scale): `Range` → +0x1ec,
+`Speed` → +0x1e8, `CollectionDelay` → +0x20c (optional), `AnimateOnCollection` → +0x208 (visual). The ctor
+(@0x1003b7742) zeroes +0x1d8..+0x214, so +0x214 ("cursor task", set only by `CGameHudScreen::CollectableInput`) is 0.
+- `FireAt` @0x1003b7936 (+0x214 clear): the point +0x1e0 = `CWeapon::GetUserTower()->GetPosition()` (the farmer,
+  not the launch point); the task moves there; `FindTarget` @0x1003b7a0c runs
+  `FindTasksInRange(collectables, position, Mod.TargetRange(Range))` (the task's modifier stack +0x180) and takes
+  the first pickup in task order that is alive (+0xf0 clear), uncollected (+0x274) and not ClickOnly (+0x27d; only
+  cursor tasks accept those). Claimed: the pickup's +0x274 is cleared and the task lives. None: Terminate at once.
+- `Process` @0x1003b7afa: target gone or dead → Terminate; `elapsed += dt`; once `elapsed ≥ CollectionDelay` the
+  pickup's own movement stops (+0x273 = 0) and `MoveTarget` @0x1003b7bbe pulls it toward +0x1e0 at `Speed`
+  (+0x1e8, raw); arrival (`|e|² ≤ 4` or passed) snaps it there and `Collect` @0x1003b7cfe pays it
+  (`CCollectableTask::Collect`) and terminates. Same code as the cursor pull (§6.4, `engine/collectables.py`).
+- **Verified (Battles TV trace `btdb_20261017_164552_swamp_Arena_m1`, field 1):** the farmer placed at tick 250
+  fires every 2 ticks from 251 (CooldownTime 0 through the weapon state machine); a pull that claims a pickup is
+  listed alive, the others are listed once, already dead. Claims at frames 251 and 259, collections at 296 and 294,
+  the next claim at 337: the sim matches all of them tick for tick.
+
+Code: `engine/collectables.fire_collect_collectables` (registered as task `CollectCollectables` in
+`engine/tasks/special.py`), `match/match.py` `farmer_refusal` / `_do_place`, `trace/inputs.py` `LOBBY_TOWERS`.
+Tests: `tests/verify/test_monkey_farmer.py`.
+
 ---
 
 ## 7. RNG
@@ -1722,7 +1762,12 @@ The Sandbox trace `game_data/traces/btdb_20261017_001524_p99111_m1.btrace` (snow
 
 - **Bananza income representation** (§2.3): frame 1 shows cash 1300, income 500, income_mult 1.0 on both fields. `GiveCashAmountModifier` scales the starting income (CGameRules ctor 0x10029cae4), `MoneyModifier` the starting cash (`CGameProfile::StartGame` 0x10024e177); the payout multiplier profile+0x138 stays 1.0. Five RedGroup1 sends move the (lagging) income 500 → 510, i.e. +2 each = IncomeChange 1 × BloonSpawnIncomeMul 2 added to the unscaled 500.
 - **Speed.mode has no sent-wave multiplier** (§8.1): BloonSpawnTimeMul 0.4666662 / BloonSpawnGapMul 0.7 leave a sent RedGroup1 at interval 0.1, duration 0.8. The apparent 5/6 ratio in the first diff (real −0.0833 vs sim −0.1) is one tick of dt, not a multiplier: the G4 queue-head timing (§8.3).
-- Matched (committed sim): ticks 1-37 on both fields (76 frames compared); first divergence trace tick 38, slot 1, `sent_queue[0].timer` (G4).
+- Matched (committed sim, before A4): ticks 1-37 on both fields (76 frames compared); first divergence trace tick 38, slot 1, `sent_queue[0].timer` (G4).
+- **G4 closed (§8.3, ROADMAP A4):** a send arriving in an empty queue ticks in its arrival tick (first seen at −Interval + dt); waves behind a head are first seen at −Interval. After the change ticks 1-181 match.
+- **Red Hot Spikes placement** (§9.4): the power tower is never listed (FireWeaponAndDestroy in its placement tick); the use shows as a tracker `uses` increment plus a new owner-less projectile with pierce 20 at the placement point (tick 182, field 0: (58, 90), stationary). `trace/inputs.py` derives `ActivatePower(power, x, y)` from it.
+- **A mirror never sets the global power lock:** `player.global_cd` stays 0.0 through every power use on both (mirror) fields, while Speed_Bananza's PowerGlobalCooldown makes the sim's lock 3.98 s after the tick-182 use. `trace.diff` skips `player.global_cd` in spectating traces by default (`SPECTATOR_IGNORE`).
+- **Monkey Farmer** (§6.4b): placed outside the loadout (field 1 tick 250; field 0 ticks 393, 499, 604: no count limit), free; fires every 2 ticks from the tick after placement; claims and collections match tick for tick.
+- **Tower reseed on a spectator is 7 ticks after the round start (NOT modelled):** round 1 starts at tick 360 on both mirrors, but the towers keep their clock-seeded states until tick 367, where 743 = 282475249 (ReSeedTowers value #2), 744 = 1622650073 (#3) and 799 = #1 (16807) + 2 MINSTD draws (a pending banana's FireAt in the same tick). The order (field 0's towers first, then field 1's) confirms §7.2; the delay fits `HandleHostStartingARound` arriving one latency after the round start. The sim reseeds at its round start (tick 360), which is now the first divergence (tick 360, slot 0, `towers[0].rng` real 821756967 sim 16807). Ticks 1-359 match (719 frames).
 
 C++ status: `bloonsim/cpp/ccore.cpp` (movement, grid, targeting scan, collision prefilter) has the speed, world-path and world-grid changes and matches Python bit for bit; the full-tick engine (`bloonsim/cpp/full`) runs bloons / spawning / rounds / sends natively but routes every state with a tower or live task, and Sandbox matches, to Python (`bloonsim.fast.bridge.NATIVE_TOWERS = False`) until `fs_towers.cpp` is re-synced with the tower fixes above.
 

@@ -475,6 +475,11 @@ class HoverCollectState:
     kind: str = "hover_collect"
     alive: bool = True
     remove_on_round_end: bool = False
+    #: +0x1e8 pull speed: 600 for the cursor (HUD), the task's ``Speed`` for a farmer (ReadTask 0x1000b22af)
+    speed: float = HOVER_PULL_SPEED
+    #: +0x214 "cursor task": Process re-reads the cursor every tick; False for a weapon-fired (farmer) task, whose
+    #: point is the farmer's position
+    follows_cursor: bool = True
 
 
 def hover_collect(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, x: float, y: float) -> bool:
@@ -491,7 +496,7 @@ def hover_collect(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: 
     side = ms.sides[player]
     px, py = f32(x), f32(y)
     for t in list(side.tasks.values()) + list(side.pending_tasks):
-        if getattr(t, "kind", None) == "hover_collect" and t.alive and t.owner_player == player:
+        if getattr(t, "kind", None) == "hover_collect" and t.alive and t.owner_player == player and t.follows_cursor:
             t.cx, t.cy = px, py
     r2 = f32(f32(HOVER_CLAIM_RANGE) * f32(HOVER_CLAIM_RANGE))
     for c in [t for t in side.tasks.values() if getattr(t, "kind", None) == "collectable"]:
@@ -505,16 +510,59 @@ def hover_collect(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: 
     return False
 
 
+def fire_collect_collectables(task: "TaskSpec", tctx: "TaskContext") -> bool:
+    """Weapon task ``CollectCollectables`` (Monkey Farmer, Robo Farmer; the Bloonchipper's inactive slot): one
+    ``CCollectCollectableTask`` per weapon fire. ES §6.4b, CONFIRMED from the binary:
+
+    * ReadTask 0x1000b2256-0x1000b2386: ``Range`` -> +0x1ec, ``Speed`` -> +0x1e8, ``CollectionDelay`` -> +0x20c
+      (optional), ``AnimateOnCollection`` -> +0x208 (visual); all read raw (no 0.625 scale, ``data.units``). The
+      ctor (@0x1003b7742) zeroes everything, so +0x214 "cursor task" is 0.
+    * ``FireAt`` @0x1003b7936 with +0x214 clear: the point +0x1e0 = ``CWeapon::GetUserTower()->GetPosition()`` (the
+      farmer itself, not the launch point), the task moves there, then ``FindTarget`` @0x1003b7a0c:
+      ``FindTasksInRange(collectables, position, Mod.TargetRange(Range))`` (the task's modifier stack +0x180, the
+      fire-time snapshot) and the first pickup in task order that is alive (+0xf0 clear), uncollected (+0x274) and
+      not ClickOnly (+0x27d; only cursor tasks take those). Claimed -> its +0x274 is cleared and the task lives;
+      none -> Terminate at once.
+    * Process / MoveTarget / Collect as the cursor pull (:func:`process_hover_collect`) with delay CollectionDelay,
+      speed Speed and the farmer's position as the fixed end point.
+
+    Returns whether a pickup was claimed. Trace btdb_20261017_164552 (field 1): the farmer placed at tick 250 fires
+    every 2 ticks from 251; a claimed pull is listed alive, the others are listed once, already dead."""
+    from bloonsim.engine.tasks import add_live_task, snap_value
+
+    side, ctx = tctx.side, tctx.ctx
+    tower = tctx.tower
+    if tower is None:
+        ctx.report_unimplemented("CollectCollectables without tower")
+        return False
+    p = task.params
+    px, py = f32(tower.x), f32(tower.y)
+    rng = f32(float(snap_value(tctx.modifier_snapshot, "TargetRange", f32(float(p.get("Range", 0.0))))))
+    r2 = f32(rng * rng)
+    for c in collectables_of(side):
+        if not c.uncollected or c.click_only:
+            continue
+        dx, dy = f32(c.x - px), f32(c.y - py)
+        if f32(f32(dx * dx) + f32(dy * dy)) <= r2:
+            c.uncollected = False
+            add_live_task(side, ctx, HoverCollectState(
+                id=ctx.new_id(), owner_player=tctx.owner_player, target=c.id, cx=px, cy=py,
+                delay=f32(float(p.get("CollectionDelay", 0.0))), owner_tower=tower.id,
+                speed=f32(float(p.get("Speed", 0.0))), follows_cursor=False))
+            return True
+    return False
+
+
 def _move_target(st: HoverCollectState, c: CollectableState, dt: float) -> bool:
     """``CCollectCollectableTask::MoveTarget`` @0x1003b7bbe (float32): ``d = cursor - pos``, ``dir = d / sqrtf(dx*dx +
-    dy*dy)`` (divisor 1 when 0, @0x100b0da40); ``pos += dt * (600 * dir)``; then ``e = cursor - pos``: arrived when
+    dy*dy)`` (divisor 1 when 0, @0x100b0da40); ``pos += dt * (speed * dir)`` (+0x1e8: 600 cursor, Speed farmer); then ``e = cursor - pos``: arrived when
     ``e.x*e.x + e.y*e.y <= 4`` or ``e.x*dir.x + dir.y*e.y < 0`` (passed the cursor) -> pos = cursor."""
     dx, dy = f32(st.cx - c.x), f32(st.cy - c.y)
     ln = f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy))))
     if ln == 0.0:
         ln = f32(1.0)
     ux, uy = f32(dx / ln), f32(dy / ln)
-    sp = f32(HOVER_PULL_SPEED)
+    sp = f32(st.speed)
     c.x = f32(c.x + f32(f32(dt) * f32(sp * ux)))
     c.y = f32(c.y + f32(f32(dt) * f32(sp * uy)))
     ex, ey = f32(st.cx - c.x), f32(st.cy - c.y)

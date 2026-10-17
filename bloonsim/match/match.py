@@ -509,6 +509,27 @@ def _find_tower(ms: "MatchState", player: int, tower_id: int) -> "tuple[TowerSta
 #: A coordinate far outside both 240x320 fields: no aura reaches it (``Match.price`` without a position).
 OFF_FIELD_COORD = -1.0e6
 
+#: The lobby's consumable auto-collector (TowerDefinitions/MonkeyFarmer.tower; ES §6.4b)
+MONKEY_FARMER = "MonkeyFarmer"
+
+
+def farmer_refusal(ms: "MatchState", gd: "GameData", player: int) -> str | None:
+    """Why ``player`` may not place a Monkey Farmer now (None = allowed). ES §6.4b:
+    * ``LobbyRules.ShouldAllowMonkeyFarmer`` must be true (Default.mode; it is a lobby-declared inventory tower, not
+      a loadout slot);
+    * INFERRED: the player's loadout holds a BananaFarm (the tower's Description "You must have a Banana Farm to use
+      him"; AbilityIcons.json lists the farmers under BananaFarm).
+    No count limit: ``CanBePlacedMultipleTimes`` false does not stop it; the Battles TV trace btdb_20261017_164552
+    has three farmers on field 0 (ticks 393, 499, 604) and two on field 1. The lobby-declared count
+    (``SOpponentDeclaredMonkeyFarmers``) is not modelled."""
+    if MONKEY_FARMER not in gd.towers:
+        return "not in the game data"
+    if not gd.rules.should_allow_monkey_farmer:
+        return "LobbyRules.ShouldAllowMonkeyFarmer is false"
+    if "BananaFarm" not in ms.config.loadouts[player].towers:
+        return "needs a BananaFarm in the loadout"
+    return None
+
 
 def _roundf(v: float) -> float:
     """``MATHS::roundf`` @0x1007daf3a (C ``roundf``: halves away from zero) of a float32 value."""
@@ -624,10 +645,18 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
 
     a = sa.action
     p = sa.player
-    if a.tower not in ms.config.loadouts[p].towers or a.tower not in gd.towers:
+    # the lobby farmer: only when it is not a loadout tower (a test/Sandbox loadout may list it like any tower)
+    farmer = a.tower == MONKEY_FARMER and a.tower not in ms.config.loadouts[p].towers
+    if farmer:
+        why = farmer_refusal(ms, gd, p)
+        if why is not None:
+            return reject(RejectReason.NOT_IN_LOADOUT, why=f"MonkeyFarmer: {why}")
+    elif a.tower not in ms.config.loadouts[p].towers or a.tower not in gd.towers:
         return reject(RejectReason.NOT_IN_LOADOUT)
     x, y = f32(a.x), f32(a.y)
-    price = tower_price(ms, gd, p, gd.towers[a.tower].base_cost, x, y, type_name=a.tower)
+    # the farmer is a lobby-declared inventory tower: tower_placement::buy_tower 0x10053d7c8 TryUseInventoryTower
+    # succeeds and returns before RemoveMoney, so it costs nothing (ES §6.4b)
+    price = 0.0 if farmer else tower_price(ms, gd, p, gd.towers[a.tower].base_cost, x, y, type_name=a.tower)
     # cost is checked before the mask (tower_placement::can_place); [sandbox] never blocked on cash
     if not price <= ms.players[p].cash and not ms.config.sandbox:
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)

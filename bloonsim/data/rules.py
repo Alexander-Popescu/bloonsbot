@@ -123,6 +123,9 @@ class RulesInfo:
     #: RandomTrio, Tutorial false; BoostsOnly.mode does not touch it). Whether a match used it is
     #: ``MatchConfig.lottery_tower``.
     can_roll_lottery: bool = _k("LobbyRules", "CanRollLottery", False)
+    #: The lobby lets a player bring Monkey Farmers (Default.mode true, CardBattle.mode false): the consumable
+    #: ``MonkeyFarmer`` tower may be placed although it is not in the loadout (``match._do_place``, ES §6.4b).
+    should_allow_monkey_farmer: bool = _k("LobbyRules", "ShouldAllowMonkeyFarmer", False)
     should_show_opponents_towers: bool = _k("LobbyRules", "ShouldShowOpponentsTowers", False)
 
     # ---- provenance ----
