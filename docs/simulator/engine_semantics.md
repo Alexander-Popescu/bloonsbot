@@ -946,12 +946,20 @@ Apply/Process/Remove, vtable @0x100bf7938): built as `(mask 0x43, (0.6, 0.9), la
   step, `f = lerp(min, max, u)`, **bloon distance = f32(f × distance)** (written at once), target = path position at
   the new distance, `dir = normalize(target − pos)`. Then `RemoveStatusEffect(0x43)` (Ice, Glue, Stun) and SetXY(pos).
   So a successful application takes two tower-RNG steps.
-- `Process` @0x1001e28fe: speed 0 → `CBloon::GetBloonSpeed()` (no statuses, no late ramp); `pos += (dir × speed) × dt`;
-  arrival when `(target − pos)·dir <= 0`: SetXY(target), expired.
+- `Process` @0x1001e28fe: speed 0 → `CBloon::GetBloonSpeed()` (no statuses, no late ramp) is stored in +0xa4, **but
+  this tick moves with the old 0**: xmm2 (+0xa4) is saved around the call (0x1001e2925 / 0x1001e292e) and the motion
+  multiplies the restored value (0x1001e2946). So every speed-0 effect (Distraction, Tornado, each `GetCopy`) holds
+  the bloon still on its first Process; [fix-place] real trace swamp m1 slot 1 ticks 10102-10105. Then
+  `pos += (dir × speed) × dt`; arrival when `(target − pos)·dir <= 0`: SetXY(target), expired.
 - `CBloon::Process`: a live effect with +0x10 suppresses `UpdateMotion`; in the arrival tick it is expired and erased, so
   the bloon moves from the reduced distance that tick. The bloon stays targetable and hittable while flying.
-- `Remove` @0x1001e29ba: `+0x2fa = +0x2fb = 0` unconditionally. `GetCopy` @0x1001e285e: copies pos, target, dir,
-  initialised and tower; speed 0; the child's Apply skips the target selection (no RNG).
+- `Remove` @0x1001e29ba: `+0x2fa = +0x2fb = 0` unconditionally. `GetCopy` @0x1001e285e: a new effect (range not
+  copied, layer 2, speed 0), then copies +0x68, the status's **own** pos / target (+0x74..+0x83), dir (+0x84),
+  initialised (+0x8c), mask (+0x98) and the user tower; the child's Apply skips the target selection (no RNG) and
+  SetXY's the child to that pos. On a pop the parent's first Process (before PopBloon, §2.1) has not moved it, so the
+  child appears exactly where the parent was distracted and holds one more tick (its own first Process).
+  [fix-place] Swamp m1 tick 10101: Blue 3881 distracted and popped at (376.50, 173.56); Red 3886 there at 10102 and
+  10103, 1.05 px on at 10104, arrived at 10105 (`tests/verify/test_move_to_path_pop_trace2.py`).
 
 **VacStatus** (Bloonchipper SupaVac; `CVacStatusEffect` @0x1001c52ce, `(duration, persists)`, +0x10 = 1):
 - `Apply` @0x1001c54f2: needs a user tower; pull vector `v = normalize(bloon − tower) × 2 × PlacementRadius` (+0x218;
@@ -1810,6 +1818,7 @@ The Sandbox trace `game_data/traces/btdb_20261017_001524_p99111_m1.btrace` (snow
 - **A mirror never sets the global power lock:** `player.global_cd` stays 0.0 through every power use on both (mirror) fields, while Speed_Bananza's PowerGlobalCooldown makes the sim's lock 3.98 s after the tick-182 use. `trace.diff` skips `player.global_cd` in spectating traces by default (`SPECTATOR_IGNORE`).
 - **Monkey Farmer** (§6.4b): placed outside the loadout (field 1 tick 250; field 0 ticks 393, 499, 604: no count limit), free; fires every 2 ticks from the tick after placement; claims and collections match tick for tick.
 - **[spectator] Modelled since (`MatchConfig.spectator`, RUNBOOK §4):** a spectator (`CGameScreen+0x1070 == -1`) reseeds on every `SHostStartingARound` arrival (`HandleHostStartingARound` 0x1004dbe03-0x1004dbe0f), and its `StartRound` skips the fail-safe timer, round seed and ReSeedTowers (0x1004d2ca1-0x1004d2cb4 -> 0x1004d2e26); its `HandleEvent(CRoundEndedEvent)` schedules nothing (0x1004d79a3). `AddTimer` @0x1004d2ade drops a timer that would fire later than an existing timer for the same round, so some arrivals show only as a reseed (park trace t2777). A mirror's tower RNG on an upgrade is the owner's value carried by network event 17 (+0x14, written at 0x10021ce92 to the tower and its +0x128 list); the type-0 step in `HandleEvent(CTowerUpgradedEvent)` is skipped (0x100218911). All Battles TV upgrades show exactly one MINSTD step, i.e. the two copies agree. NOT modelled, not spectator-specific: `CRoundManager+0x40` (`round.active`, also the weapons' round-in-progress gate, `CWeapon::Process` @0x10036cff3 / `BeginFiring` @0x10036d2c4) is cleared at a round end only when SandboxGame == 1 (`CGame::HandleEvent(CRoundEndedEvent)` 0x100217994-0x1002179a0; `CRoundManager::EndRound` is called only by `CSandboxHud::ClearBloons`), so outside Sandbox it stays 1 from round 1 on; the sim clears it at completion (mine trace, first divergence tick 1273).
+- **A speed-0 MoveToPath holds the bloon on its first Process** (§5.9): ticks 10102 and 11097, slot 1, the child of a distracted bloon appears at the parent's distraction point and stays there one tick; the sim had moved the parent first.
 - **Placement overlap is not the nearest-point test** (§6.2b): four placements (ticks 1892, 2826, 4171, 27423) the sim rejected as `overlap` are in the trace; `Collide(AABoundingBox2D, BoundingCircle2D)` @0x100852933 allows them (centre distance > max(W, H)/2 + r).
 - **Tower reseed on a spectator is 7 ticks after the round start (now modelled, see above):** round 1 starts at tick 360 on both mirrors, but the towers keep their clock-seeded states until tick 367, where 743 = 282475249 (ReSeedTowers value #2), 744 = 1622650073 (#3) and 799 = #1 (16807) + 2 MINSTD draws (a pending banana's FireAt in the same tick). The order (field 0's towers first, then field 1's) confirms §7.2; the delay fits `HandleHostStartingARound` arriving one latency after the round start. The sim reseeds at its round start (tick 360), which is now the first divergence (tick 360, slot 0, `towers[0].rng` real 821756967 sim 16807). Ticks 1-359 match (719 frames).
 
