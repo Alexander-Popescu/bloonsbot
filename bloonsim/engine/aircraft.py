@@ -88,6 +88,22 @@ MODE_NAMES: dict[int, str] = {v: k for k, v in MODE_BITS.items()}
 LOGICAL_ORIGIN = {"left": (16.0, 0.0), "right": (256.0, 0.0)}
 
 
+def _origin(side: Any) -> tuple[float, float]:
+    """The field's world origin (``constants.FIELD_ORIGIN``, = ``LOGICAL_ORIGIN``)."""
+    return LOGICAL_ORIGIN.get(getattr(side, "map_side", ""), (0.0, 0.0))
+
+
+def _wadd(v: float, d: float, o: float) -> float:
+    """[tv2-ace] ``v + d`` rounded the way the game rounds it: the game keeps aircraft positions in world coordinates
+    (side-local + field origin), so the float32 sum is taken there and moved back (both conversions exact for a
+    position that came from a world value). Real trace (wattle_resorts, Ace 623/625 on the right field): every
+    plane position then matches the MultiFire / dart spawn points bit for bit (side-local sums were 1 ulp off).
+    ``f32.world_add``: far off-field (world value below half the origin) the side-local sum is kept."""
+    from bloonsim.f32 import world_add
+
+    return world_add(v, d, o)
+
+
 def _div(a: float, b: float) -> float:
     """float32 division with IEEE results for a zero divisor (the game divides without checks)."""
     if b == 0.0:
@@ -600,7 +616,8 @@ def avoid_other_aircraft(side: "SideState", a: "TowerState", dt: float) -> None:
         cn = f32(float(n))
         fx = f32(dt * f32(_div(ax_, cn) * AVOID_GAIN))
         fy = f32(dt * f32(_div(ay_, cn) * AVOID_GAIN))
-        a.x, a.y = f32(a.x + fx), f32(a.y + fy)  # MoveXY
+        ox, oy = _origin(side)
+        a.x, a.y = _wadd(a.x, fx, ox), _wadd(a.y, fy, oy)  # MoveXY (world coordinates)
 
 
 def _goal_vector(side: "SideState", ctx: "StepContext", a: "TowerState", st: AirState) -> tuple[float, float] | None:
@@ -650,8 +667,9 @@ def _generic_move(side: "SideState", gd: "GameData", ctx: "StepContext", a: "Tow
     s = len2 if len2 < spd else spd
     ln = _sqrt(len2)
     dx, dy = (vx, vy) if ln == 0.0 else (_div(vx, ln), _div(vy, ln))
-    nx = f32(a.x + f32(s * f32(dt * dx)))
-    ny = f32(a.y + f32(s * f32(dt * dy)))
+    ox, oy = _origin(side)
+    nx = _wadd(a.x, f32(s * f32(dt * dx)), ox)
+    ny = _wadd(a.y, f32(s * f32(dt * dy)), oy)
     xmin, xmax, ymin, ymax = map_rect(side)
     a.x = min(max(nx, xmin), xmax)  # MATHS::clampf: maxss then minss
     a.y = min(max(ny, ymin), ymax)
@@ -680,9 +698,9 @@ def _follow_path(side: "SideState", gd: "GameData", ctx: "StepContext", a: "Towe
             a.x, a.y = f32(parent.x), f32(parent.y)
         set_rotation(a, 90.0)
     elif st.on_path:
-        _on_path(gd, a, st, dt)
+        _on_path(gd, a, st, dt, _origin(side))
     else:
-        _off_path(gd, a, st, dt)
+        _off_path(gd, a, st, dt, _origin(side))
 
 
 def _curve_flight(side: "SideState", gd: "GameData", ctx: "StepContext", a: "TowerState", st: AirState,
@@ -713,8 +731,9 @@ def _curve_flight(side: "SideState", gd: "GameData", ctx: "StepContext", a: "Tow
         st.remove = True
 
 
-def _on_path(gd: "GameData", a: "TowerState", st: AirState, dt: float) -> None:
-    """``CAircraft::UpdateMotionOnPath`` @0x10029f142."""
+def _on_path(gd: "GameData", a: "TowerState", st: AirState, dt: float,
+             origin: tuple[float, float] = (0.0, 0.0)) -> None:
+    """``CAircraft::UpdateMotionOnPath`` @0x10029f142 (position = centre + r * point, in world coordinates)."""
     path = _path(st)
     assert path is not None
     r, spd = radius(gd, a), speed(gd, a)
@@ -729,12 +748,13 @@ def _on_path(gd: "GameData", a: "TowerState", st: AirState, dt: float) -> None:
     ln = _sqrt(f32(f32(dx * dx) + f32(dy * dy)))
     st.vel = (dx, dy) if ln == 0.0 else (f32(dx / ln), f32(dy / ln))
     cx, cy = st.centre
-    a.x, a.y = f32(cx + f32(r * px)), f32(cy + f32(r * py))
+    a.x, a.y = _wadd(cx, f32(r * px), origin[0]), _wadd(cy, f32(r * py), origin[1])
     ang = _wrap_pm_pi(_wrap_0_2pi(_atan2(dy, dx)))
     set_rotation(a, f32(f32(f32(ang * 180.0) / PI_F) + 90.0))
 
 
-def _off_path(gd: "GameData", a: "TowerState", st: AirState, dt: float) -> None:
+def _off_path(gd: "GameData", a: "TowerState", st: AirState, dt: float,
+              origin: tuple[float, float] = (0.0, 0.0)) -> None:
     """``CAircraft::UpdateMotionOffPath`` @0x10029f35c: fly to the nearest path point ahead (within 45 degrees of
     the heading), turning at most 0.0533 rad per tick, and join the path at d^2 < 1.5 and |angle| < 0.05."""
     path = _path(st)
@@ -746,7 +766,7 @@ def _off_path(gd: "GameData", a: "TowerState", st: AirState, dt: float) -> None:
     # FindNearestTargetPoint @0x10029fd38 / @0x10029fd96
     lx, ly = _div(f32(a.x - cx), r), _div(f32(a.y - cy), r)
     (qx, qy), dn = path.nearest_by_heading(lx, ly, _rad_to_deg(ang), OFF_SEARCH_DEG)
-    px, py = f32(cx + f32(r * qx)), f32(cy + f32(r * qy))
+    px, py = _wadd(cx, f32(r * qx), origin[0]), _wadd(cy, f32(r * qy), origin[1])
     dn2 = f32(f32(f32(px - a.x) ** 2) + f32(f32(py - a.y) ** 2))
     tx, ty = st.join_t
     do2 = f32(f32(f32(tx - a.x) ** 2) + f32(f32(ty - a.y) ** 2))
@@ -774,8 +794,8 @@ def _off_path(gd: "GameData", a: "TowerState", st: AirState, dt: float) -> None:
     s = _sqrt(f32(f32(vx * vx) + f32(vy * vy)))
     nvx, nvy = f32(f32(math.cos(ang)) * s), f32(f32(math.sin(ang)) * s)
     st.vel = (nvx, nvy)
-    a.x = f32(a.x + f32(dt * f32(nvx * spd)))
-    a.y = f32(a.y + f32(dt * f32(spd * nvy)))
+    a.x = _wadd(a.x, f32(dt * f32(nvx * spd)), origin[0])
+    a.y = _wadd(a.y, f32(dt * f32(spd * nvy)), origin[1])
     set_rotation(a, f32(_rad_to_deg(ang) + 90.0))
     if OFF_JOIN_D2 > d2 and OFF_JOIN_ANGLE > abs(f32(ang - h)):
         st.on_path = True

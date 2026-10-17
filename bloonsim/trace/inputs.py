@@ -162,6 +162,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     * ``sandbox``: a new bloon whose distance is exactly one tick of its base speed from the start
       (Sandbox HUD bloons are added before the tick's bloon phase, so they move in their first frame; children and
       regrows never move in theirs) -> ``SandboxSpawn(type, camo, regen)`` by player s at ``t``.
+    * ``sandbox``: the first frame of an active round (round record ``active`` 0 -> 1 or a new round number) ->
+      ``SandboxStartRound(round)`` by player s at ``t`` (a Sandbox game never starts a round by itself).
     * a ManuallyFired weapon whose shot count goes up -> ``UseAbility(tower, slot)`` at ``t`` (the sim applies it at
       APPLY_ACTIONS as the button's BeginFiring and TOWERS fires it: frame ``t`` already shows the weapon in cooldown
       with timer 0 and the new tasks unmoved).
@@ -187,6 +189,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         seq += 1
 
     manual_shots: list[dict[tuple[int, int], int]] = [{}, {}]
+    round_seen: list[tuple[int, bool] | None] = [None, None]
 
     for fr in frames:
         s = fr.slot
@@ -249,6 +252,14 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     notes.append(f"tick {t}: tower {tid} on field {s} sacrificed (not a sale)")
                     continue
                 add(t, s, A.SellTower(tr.ref))
+        if sandbox and fr.round is not None:
+            # [verify2] a Sandbox game never starts rounds by itself (CGameScreen::Process skips StartGame, a round
+            # end schedules nothing): every round start is the HUD button, seen in the first frame of the round
+            rk = (int(fr.round.get("round", 0)), bool(fr.round.get("active")))
+            pr = round_seen[s]
+            if rk[1] and (pr is None or not pr[1] or pr[0] != rk[0]):
+                add(t, s, A.SandboxStartRound(rk[0]))
+            round_seen[s] = rk
         if sandbox:
             for b in fr.bloons:
                 if b["id"] in bloons_seen[s]:

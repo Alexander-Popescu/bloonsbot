@@ -25,11 +25,73 @@ NAN = math.nan
 Records = list[tuple[int, dict[str, Any]]]
 
 
-class SimExporter:
-    """Stateful per run: tower/power names are sent once; wave identities are stable serials."""
+class DeadTaskRecorder:
+    """``Phase.CLEAN_TARGETS`` override for exports and diffs (sim behaviour unchanged): remembers the tasks that
+    ``engine.tasks.clean_targets`` drops (they died in this tick) and the task order before the drop.
 
-    def __init__(self, gd: "GameData") -> None:
+    The game recorder lists a projectile for one more frame with ``dead = 1`` after it dies (it is still in the
+    CWeaponTaskManager vector when the frame is written); the sim removes it in the same tick. With a recorder,
+    :meth:`SimExporter.frame_records` puts those tasks back, in their vector position, with ``dead = 1`` and their
+    final state, so the exported frame matches the game's."""
+
+    def __init__(self, inner: Callable[..., None] | None = None) -> None:
+        self.inner = inner
+        #: slot -> (tick, task ids in vector order before the drop, {id: dropped task})
+        self.dropped: dict[int, tuple[int, list[int], dict[int, Any]]] = {}
+
+    def __call__(self, ms: "MatchState", gd: "GameData", ctx: Any) -> None:
+        side = ms.sides[ctx.slot]
+        dead = {tid: t for tid, t in side.tasks.items() if not getattr(t, "alive", True)}
+        self.dropped[ctx.slot] = (ctx.tick, list(side.tasks), dead)
+        if self.inner is not None:
+            self.inner(ms, gd, ctx)
+        else:
+            from bloonsim.engine.tasks import clean_targets
+
+            clean_targets(ms, gd, ctx)
+
+    def tasks(self, ms: "MatchState", slot: int) -> list[Any]:
+        """The field's task list as the game's frame lists it: the live vector plus this tick's dropped tasks."""
+        side = ms.sides[slot]
+        rec = self.dropped.get(slot)
+        if rec is None or rec[0] != ms.tick - 1 or not rec[2]:
+            return list(side.tasks.values())
+        _, order, dead = rec
+        out, seen = [], set()
+        for tid in order:
+            t = dead.get(tid)
+            if t is None:
+                t = side.tasks.get(tid)
+            if t is not None:
+                out.append(t)
+                seen.add(tid)
+        out.extend(t for tid, t in side.tasks.items() if tid not in seen)
+        return out
+
+
+def install_dead_task_recorder(match: "Match") -> DeadTaskRecorder:
+    """Install a :class:`DeadTaskRecorder` on an existing Match (chained with any CLEAN_TARGETS override)."""
+    from bloonsim.engine import phases as P
+    from bloonsim.match import match as M
+
+    prev = match.phase_overrides.get(P.Phase.CLEAN_TARGETS)
+    if isinstance(prev, DeadTaskRecorder):
+        return prev
+    if isinstance(prev, str):
+        prev = P.resolve(prev)
+    rec = DeadTaskRecorder(prev)
+    match.phase_overrides[P.Phase.CLEAN_TARGETS] = rec
+    match._slot = M._bind(P.SLOT_PHASE_ORDER, match.phase_overrides)
+    return rec
+
+
+class SimExporter:
+    """Stateful per run: tower/power names are sent once; wave identities are stable serials. ``dead``: a
+    :class:`DeadTaskRecorder` installed on the Match (frames then list the tasks that died this tick, as the game)."""
+
+    def __init__(self, gd: "GameData", dead: DeadTaskRecorder | None = None) -> None:
         self.gd = gd
+        self.dead = dead
         self.tower_names = list(gd.towers)
         self.power_names = list(gd.powers)
         self._tower_flag = {n: 1 << i for i, n in enumerate(self.tower_names)}
@@ -63,7 +125,7 @@ class SimExporter:
         side = ms.sides[slot]
         out: Records = []
         bloon_rows = self._bloon_rows(side)
-        tasks = list(side.tasks.values())
+        tasks = self.dead.tasks(ms, slot) if self.dead is not None else list(side.tasks.values())
         # tower names first (types may grow with sub-towers)
         for t in side.towers.values():
             self.tower_flag(t.type_name)
@@ -175,8 +237,9 @@ def sim_frames(ex: SimExporter, ms: "MatchState", slots: tuple[int, ...] = (0, 1
 
 def export_match(match: "Match", path: str | Path, ticks: int, *,
                  before_step: Callable[["Match"], None] | None = None) -> Path:
-    """Run ``match`` for ``ticks`` ticks, writing both slots after every tick (slot 0 then slot 1)."""
-    ex = SimExporter(match.gd)
+    """Run ``match`` for ``ticks`` ticks, writing both slots after every tick (slot 0 then slot 1). Tasks that die
+    in a tick are listed in that tick's frame with ``dead = 1`` (:class:`DeadTaskRecorder`), as the game records."""
+    ex = SimExporter(match.gd, dead=install_dead_task_recorder(match))
     with TraceWriter(path, header_extra={"match": {"index": 0, "local_slot": 0, "spectating": False,
                                                    "live_online": False, "source": "bloonsim"},
                                          "config": {"map": match.state.config.map_name,

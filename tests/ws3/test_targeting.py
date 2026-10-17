@@ -62,12 +62,14 @@ def test_strong_tie_closer_to_exit(fgd):
 def test_close_exact_tie_later_scanned_wins(fgd):
     sim = F.Sim(fgd)
     # same cell, same distance to the tower; scan order inside a cell = First comparator
-    a = F.add_bloon(sim.side, fgd, "Red", 115.0, 110.0, distance=500.0, ms=sim.ms)
-    b = F.add_bloon(sim.side, fgd, "Red", 105.0, 110.0, distance=400.0, ms=sim.ms)
-    ctx, rr = rows(sim, x=110.0, y=110.0)
+    # x 105/95 around 100 (was 115/105 around 110): spatial grid 21x24 world cells (left field origin x 16), so
+    # both bloons sit in world cell x 5 (105..126)
+    a = F.add_bloon(sim.side, fgd, "Red", 105.0, 110.0, distance=500.0, ms=sim.ms)
+    b = F.add_bloon(sim.side, fgd, "Red", 95.0, 110.0, distance=400.0, ms=sim.ms)
+    ctx, rr = rows(sim, x=100.0, y=110.0)
     # a is first in scan order (less dist to end) -> b is scanned later and wins the exact tie
     assert [int(sim.side.bloons.id[r]) for r in rr] == [a, b]
-    assert TG.find_target(sim.side, fgd, ctx, rr, "Close", (110.0, 110.0)) == b
+    assert TG.find_target(sim.side, fgd, ctx, rr, "Close", (100.0, 110.0)) == b
 
 
 def test_moab_hit_addon_range(fgd):

@@ -174,6 +174,35 @@ def start_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", round_inde
             ctx.report_unimplemented("engine.towers.reseed_all_towers")
 
 
+def sandbox_start_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", slot: int, round_index: int) -> None:
+    """[sandbox] ``CRoundManager::StartRound(round)`` @0x100157070 on field ``slot`` only (Sandbox HUD button): the
+    round from the factory (freeplay from the current round RNG past the file rounds), round number, spawn window
+    (+0x3c = CRound::GetDuration), active (+0x40), CRoundStartedEvent (this field's ROUND_START_HOOKS). Nothing else:
+    no fail-safe timer, no round seed, no ReSeedTowers (those belong to CGameScreen::StartRound)."""
+    from bloonsim.engine import phases
+    from bloonsim.engine.spawning import load_round
+    from bloonsim.match.events import Event, EventKind
+
+    rs = ms.round
+    rs.current = round_index
+    rs.round_started_at = ms.time
+    rnd = round_def(ms, gd, round_index)
+    ctx.emit(Event(kind=EventKind.ROUND_STARTED, tick=ctx.tick, player=slot, side=slot,
+                   data={"round": round_index, "generated": bool(rnd.generated), "sandbox": True}))
+    side = ms.sides[slot]
+    sr = side.round
+    sr.round = round_index
+    sr.active = True
+    sr.completed_at = None
+    prev = ctx.slot
+    ctx.slot = slot
+    try:
+        load_round(side, gd, ctx, rnd)
+    finally:
+        ctx.slot = prev
+    _run_hooks(ms, gd, ctx, slot, phases.ROUND_START_HOOKS)
+
+
 def process_round_start_timers(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
     """Phase ROUND_START_TIMERS (match level). On tick 0 it also creates the round-1 timer."""
     from bloonsim.match.events import Event, EventKind
@@ -214,6 +243,10 @@ def complete_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", slot: i
     _run_hooks(ms, gd, ctx, slot, phases.ROUND_END_HOOKS)
     reset_pattern_on_round_end(side, gd)
     rs = ms.round
+    if ms.config.sandbox:
+        # [sandbox] CGameScreen::HandleEvent(CRoundEndedEvent) @0x1004d7914: the round-start timers are added by the
+        # host only, and an offline Sandbox game has no opponent to answer: the next round waits for the HUD button
+        return
     if slot == _host(ms):
         rs.host_completed_at = ms.time
         schedule(ms, ctx, sr.round + 1, NEXT_ROUND_AFTER_HOST_COMPLETE_S, "host_complete")
