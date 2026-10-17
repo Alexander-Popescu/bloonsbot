@@ -619,6 +619,7 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     if not chk.ok:
         return reject(RejectReason.INVALID_PLACEMENT, why=chk.reason, blocking_tower=chk.blocking_tower)
     t = towers.create_tower(side, gd, ctx, a.tower, x, y, owner=p, price_paid=price)
+    towers.draw_sort_towers(side, gd)  # [verify1] complete_placement 0x10053db6d
     economy.spend(ms, ctx, p, price)
     ctx.emit(Event(kind=EventKind.TOWER_PLACED, tick=ctx.tick, player=p, side=p,
                    data={"tower_id": t.id, "type": a.tower, "x": x, "y": y, "cost": price}))
