@@ -33,7 +33,9 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from bloonsim import constants as C
-from bloonsim.engine.projectiles import process_projectile, spawn_projectile, tower_rng_next
+from bloonsim.engine.aircraft import _atan2, _rad_to_deg, _wrap_0_2pi
+from bloonsim.engine.projectiles import (fire_direction, process_projectile, spawn_projectile, tower_rng_next,
+                                         vector_from_angle)
 from bloonsim.engine.tasks import (TaskContext, add_live_task, lookup_task, register, register_live, run_task,
                                    snap_flag, snap_value)
 from bloonsim.f32 import f32
@@ -44,15 +46,6 @@ if TYPE_CHECKING:
 register_live("projectile")(process_projectile)
 
 F32 = np.float32
-_PI_F = 3.1415927410125732  # float32 pi @0x100b1205c
-_TWO_PI_F = 6.2831854820251465  # @0x100b1119c
-
-
-def _rad_to_deg(r: float) -> float:
-    """``MATHS::RadToDeg`` @0x1007db119: f32(r * 180) / pi (float32)."""
-    from bloonsim.f32 import f32
-
-    return f32(f32(r * 180.0) / _PI_F)
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -284,19 +277,13 @@ def multi_fire(task: "TaskSpec", tctx: TaskContext) -> None:
                 extra["mark_moab"] = bid
             else:
                 ring_add(tctx.side, bid, mid)
-    # [tv-bucc] CONFIRMED FireShots @0x100417dc4: the running angle (+0x1d8, float32 degrees, 0 = +x, clockwise)
-    # starts at InitialOffset + RadToDeg(local), local = atan2 of the fired direction wrapped to [0, 2pi) (0 when not
-    # AimAtTarget); every child gets GetVector2FromAngle(angle, 1) @0x1008d715a = (cosf, sinf)(f32(angle / 180) *
-    # pi) and the angle then grows by AngleIncrement (f32). Passed on as extra["fire_dir"] (the exact float32
-    # direction the projectile's movement normalises, CForwardMovement::OnWeaponFired @0x1003f4e76).
+    # [verify1] the game's float32 angle chain (FireShots @0x100417dc4): deg = RadToDeg(atan2 of the passed direction,
+    # wrapped to [0, 2pi)) + InitialOffset when AimAtTarget, else InitialOffset; every child gets
+    # GetVector2FromAngle(deg, 1) @0x1008d715a = (cosf, sinf)(f32(deg / 180) * pi) and then deg += AngleIncrement.
+    gdeg = f32(float(p.get("InitialOffset", 0.0)))
     if aim:
-        hx, hy = f32(math.sin(base)), f32(-math.cos(base))
-        local = f32(math.atan2(hy, hx))
-        if local < 0.0:
-            local = f32(local + _TWO_PI_F)
-    else:
-        local = 0.0
-    deg = f32(f32(float(p.get("InitialOffset", 0.0))) + _rad_to_deg(local))
+        vx, vy = fire_direction(tctx)
+        gdeg = f32(_rad_to_deg(_wrap_0_2pi(_atan2(vy, vx))) + gdeg)
     picked: list[int] = []
     for i in range(n):
         h = base + init + i * inc * max(len(idx), 1)
@@ -319,25 +306,23 @@ def multi_fire(task: "TaskSpec", tctx: TaskContext) -> None:
             if r is not None:
                 aim_pt = (float(tctx.side.bloons.x[r]), float(tctx.side.bloons.y[r]))
                 h = heading_to(sx, sy, *aim_pt)
-                # FireShots 0x100417f7f-0x100418039 / 0x10041804e-0x100418137: angle = RadToDeg(wrap(atan2(n)))
-                # of the normalised (target - shot position)
-                vx, vy = f32(aim_pt[0] - sx), f32(aim_pt[1] - sy)
-                ln = f32(math.sqrt(f32(f32(vx * vx) + f32(vy * vy))))
-                nx, ny = (f32(vx / ln), f32(vy / ln)) if ln != 0.0 else (vx, vy)
-                a2 = f32(math.atan2(ny, nx))
-                deg = _rad_to_deg(f32(a2 + _TWO_PI_F) if a2 < 0.0 else a2)
+                # FireShots 0x100417f7f-0x100418039: deg = RadToDeg(atan2 of the normalised (target - spawn))
+                ddx, ddy = f32(aim_pt[0] - sx), f32(aim_pt[1] - sy)
+                ln = f32(math.sqrt(f32(f32(ddx * ddx) + f32(ddy * ddy))))
+                if ln != 0.0:
+                    ddx, ddy = f32(ddx / ln), f32(ddy / ln)
+                gdeg = _rad_to_deg(_wrap_0_2pi(_atan2(ddy, ddx)))
         if delay > 0.0 and i > 0:
             _schedule(tctx, f32(delay * i), idx, origin=(sx, sy), heading=h, spec=task)
-            deg = f32(deg + f32(inc_deg * len(idx)))
+            gdeg = f32(gdeg + f32(inc_deg * len(idx)))
             continue
         for k, j in enumerate(idx):
             hk = h + k * inc
-            a = f32(f32(deg / f32(180.0)) * _PI_F)
             ex = dict(extra)
-            ex["fire_dir"] = (f32(math.cos(a)), f32(math.sin(a)), hk)
+            ex["dir"] = (*vector_from_angle(gdeg), hk)
             run_task(task.children[j], child_ctx(tctx, j, heading=hk, origin=(sx, sy), extra=ex,
                                                  target_bloon=tgt))
-            deg = f32(deg + inc_deg)
+            gdeg = f32(gdeg + inc_deg)
 
 
 def _acquire(tctx: TaskContext, at: tuple[float, float], picked: list[int]) -> int | None:
