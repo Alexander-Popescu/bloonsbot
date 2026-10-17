@@ -109,3 +109,39 @@ def test_real_trace2_matches_through_both_sandbox_rounds_and_the_glaive_lord():
     from bloonsim.trace import diff
 
     assert diff.main([str(TRACE2), "--pos-tol", "0.01", "--max-ticks", "8600"]) == 0
+
+
+# ---- MultiLayerDamage carries through every layer of one pop (PopBloon @0x10010b13c) ---------------------------------
+def test_multilayer_overflow_reaches_the_grandchildren_and_survivors_drop_it(gd_sandbox):
+    """ClearStatusEffects(true) keeps the MLD effect (1000 layers), PopBloon damages each child and then copies it;
+    the copy stays live on a child the overflow killed, so RecursivePop carries the rest down. A Zebra at -4:
+    Black/White -3, Pink -2, Yellow -1, Green 0 -> four full-health Blues, and RemoveOnPop strips the survivors."""
+    from bloonsim.engine import status as status_mod
+    from bloonsim.engine.bloons import tables
+    from bloonsim.match.actions import SandboxSpawn
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import Match
+
+    cfg = MatchConfig(map_name="wattle_resorts", loadouts=(Loadout(("DartMonkey",)), Loadout(("DartMonkey",))),
+                      mode="Sandbox", ruleset="Sandbox", sandbox=True)
+    m = Match.new(cfg, gd_sandbox)
+    side = m.state.sides[1]
+    b = side.bloons
+    m.submit(1, [SandboxSpawn(bloon="Zebra")], at_tick=m.state.tick)
+    for _ in range(30):
+        m.step()
+        if b.alive.any():
+            break
+    order = tables(gd_sandbox).order
+    rows = [i for i in range(len(b.id)) if b.alive[i]]
+    assert [order[int(b.type_idx[i])] for i in rows] == ["Zebra"]
+    row = rows[0]
+    b.health[row] = -4.0  # a 5-damage Plasma hit on the 1-health Zebra
+    b.popped[row] = True
+    bit = status_mod.STATUS_FLAGS["MultiLayerDamage"]
+    assert status_mod._apply_overkill(side, int(b.id[row]), row, bit, {"Status": "MultiLayerDamage"}, None, 1)
+    m.step()
+    alive = [i for i in range(len(b.id)) if b.alive[i]]
+    assert sorted(order[int(b.type_idx[i])] for i in alive) == ["Blue"] * 4
+    assert all(float(b.health[i]) == 1.0 and not b.popped[i] for i in alive)
+    assert all(bit not in (b.statuses.get(int(b.id[i])) or {}) for i in alive)
