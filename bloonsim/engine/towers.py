@@ -594,3 +594,7 @@ def process_towers(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
         if t.kind in ("aircraft", "power") or t.id not in side.towers:
             continue
         process_tower(side, gd, ctx, t)
+        if t.flags.get("sold") and t.id in side.towers:
+            # [verify2] CTowerManager::Process 0x10016dede: a tower flagged for removal (+0x184, the sell button)
+            # still runs its Process this tick, then CTowerRemovedEvent and removal
+            remove_tower(side, ctx, t.id)

@@ -983,6 +983,7 @@ def _move_forward(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
         else:
             dx, dy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
         sx, sy = f32(f32(spd * dx) * ctx.dt), f32(f32(spd * dy) * ctx.dt)
+        # [tv2-bucc] also seen on the Buccaneer's grapes (trace 030424: world x += exactly 2.292175 per tick)
         _step_world(side, p, sx, sy)
         if mv.get("KeepOnScreen"):
             _keep_on_screen(p)

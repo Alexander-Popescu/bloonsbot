@@ -704,7 +704,12 @@ def _do_sell(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     if not gd.rules.can_sell_any_towers:
         return reject(RejectReason.SELL_BLOCKED)
     value = towers.sell_value(t, gd, ms.sides[p].round.round)
-    towers.remove_tower(ms.sides[p], ctx, t.id)
+    if t.flags.get("sold"):
+        return reject(RejectReason.NO_SUCH_TOWER)
+    # [verify2] CTowerUpgradeScreen_*::ButtonPressed (0x1006cb064 / 0x100669d3c) only sets the tower's remove flag
+    # (+0x184); CTowerManager::Process removes it after its Process of the next tick (0x10016dede) and only then
+    # sends CTowerRemovedEvent (TerminateOnTowerRemoved projectiles die after the TASKS phase moved them)
+    t.flags["sold"] = True
     economy.add_cash(ms, ctx, p, value, economy.CashSource.SELL)
     ctx.emit(Event(kind=EventKind.TOWER_SOLD, tick=ctx.tick, player=p, side=p,
                    data={"tower_id": t.id, "type": t.type_name, "value": value}))
