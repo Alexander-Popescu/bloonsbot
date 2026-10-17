@@ -1,0 +1,334 @@
+// ROUND_SPAWNING (engine.spawning), round flow (match.rounds) and the freeplay generator (engine.freeplay).
+#include "fs.h"
+
+namespace fs {
+
+// ------------------------------------------------------------------------------------------------------------
+// waves
+// ------------------------------------------------------------------------------------------------------------
+
+static void emit_started(Ctx& c, Side& side, const WaveRuntime& w) {
+    Dict data;
+    data.push_back(KV{K::bloonset, Val::st(w.bloonset)});
+    data.push_back(KV{K::starts_tick, Val::in(c.tick + 1)});
+    c.emit(K::EV_SEND_STARTED, w.has_sender ? (int)w.sender : -1, (int)side.index, std::move(data));
+}
+
+// engine.spawning.tick_wave
+static void tick_wave(Ctx& c, Side& side, WaveRuntime& w) {
+    w.timer = f32(w.timer + DT);
+    double mult = 1.0;
+    if (!w.modifiers.empty()) {
+        std::vector<WaveModifier> keep;
+        for (auto& m : w.modifiers) {
+            if (m.remaining < 0) continue;
+            mult = f32(mult * f32(m.interval_multiplier));
+            m.remaining = f32(m.remaining - DT);
+            keep.push_back(m);
+        }
+        w.modifiers.swap(keep);
+    }
+    double thr = f32(w.interval * mult);
+    if (w.timer >= thr) {
+        w.timer = f32(w.timer - thr);
+        w.remaining_count -= 1;
+        int bloon = w.bloon;
+        bool camo = w.camo, regrow = w.regrow;
+        if (!w.sent) {
+            Spawner& sp = side.spawner;
+            sp.spawn_counter = (sp.spawn_counter + 1) & 0xFFFFFFFFLL;
+            // adjustment_count: the opponent's live Cobra BloonAdjustment tasks (towers stage) -> 0 here
+        }
+        add_bloon(c, side, bloon, w.sent, camo, regrow);
+    }
+}
+
+void process_spawning(Ctx& c) {
+    Side& side = c.s.sides[c.slot];
+    Spawner& sp = side.spawner;
+    for (auto& w : sp.natural_waves)
+        if (w.remaining_count > 0) tick_wave(c, side, w);
+    if (!sp.send_queue.empty()) {
+        if (sp.head_starts_next_tick) {
+            sp.head_starts_next_tick = false;
+        } else {
+            WaveRuntime& head = sp.send_queue[0];
+            if (head.remaining_count > 0) tick_wave(c, side, head);
+            if (sp.send_queue[0].remaining_count <= 0) {
+                sp.send_queue.erase(sp.send_queue.begin());
+                if (!sp.send_queue.empty()) emit_started(c, side, sp.send_queue[0]);
+            }
+        }
+    }
+}
+
+// engine.spawning.enqueue_sent_wave (+ sent_wave_runtime)
+bool enqueue_sent_wave(Ctx& c, Side& side, int bloonset, bool camo, bool regrow, i64 sender) {
+    if ((i64)side.spawner.send_queue.size() >= 5) return false;
+    const SendDef& sd = c.d.sends[c.d.send_index.at(bloonset)];
+    WaveRuntime w;
+    i64 q = sd.quantity;
+    double iv = f32(sd.interval);
+    double dur = f32((double)q * iv);
+    w.interval = q > 0 ? f32(dur / (double)q) : 0.0;
+    w.bloon = sd.bloon;
+    w.remaining_count = q;
+    w.timer = f32(-w.interval);
+    w.camo = camo;
+    w.regrow = regrow;
+    w.sent = true;
+    for (auto& m : side.spawn_modifiers)
+        if (m.affects & 4) w.modifiers.push_back(WaveModifier{m.id, m.interval_multiplier, f32(m.remaining)});
+    w.bloonset = bloonset;
+    w.has_sender = true;
+    w.sender = sender;
+    w.queued_tick = c.tick;
+    Spawner& sp = side.spawner;
+    bool was_empty = sp.send_queue.empty();
+    sp.send_queue.push_back(std::move(w));
+    if (was_empty) {
+        sp.head_starts_next_tick = true;
+        emit_started(c, side, sp.send_queue.back());
+    }
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// round definitions
+// ------------------------------------------------------------------------------------------------------------
+
+// engine.spawning.wave_timing + natural_wave_runtime for a generated (freeplay) wave
+static WaveRuntime generated_wave(const Data& d, int bloon, i64 count, double start_raw, double dur_raw) {
+    const Rules& r = d.rules;
+    double tm = f32(r.bloon_spawn_time_mul), gm = f32(r.bloon_spawn_gap_mul);
+    double start = f32(f32(start_raw) * tm);
+    double dd = f32(dur_raw);
+    double dur = f32(f32(dd * tm) * gm);
+    WaveRuntime w;
+    w.bloon = bloon;
+    w.remaining_count = count;
+    w.interval = count > 0 ? f32(dur / (double)count) : 0.0;
+    w.timer = f32(-start);
+    bool forced = std::find(r.bloons_forced_camo.begin(), r.bloons_forced_camo.end(), bloon) != r.bloons_forced_camo.end();
+    w.camo = forced;  // generated waves are never IsCamo
+    w.regrow = false;
+    return w;
+}
+
+// engine.freeplay.construct_freeplay_round (consumes the round RNG); also returns the spawn window
+static std::vector<WaveRuntime> freeplay_round(const Data& d, i64 r, i64* rng, double* window) {
+    static const char* NAMES[4] = {"Rainbow", "Ceramic", "MOAB", "BFB"};
+    static const double A[4] = {11.0, 15.0, 30.0, 45.0};
+    static const double B[4] = {2.27272, 1.66666, 0.83333, 0.55555};
+    i64 x = r - 43;
+    i64 groups = (i64)((double)x * 0.2 + 3.0);
+    std::vector<WaveRuntime> out;
+    double start = 0.0;
+    double w = 0.0;
+    const Rules& rl = d.rules;
+    for (i64 k = 0; k < groups; k++) {
+        *rng = minstd_next(*rng);
+        i64 roll = *rng % 100;
+        i64 acc = 0;
+        std::string name = "ZOMG";
+        for (int t = 0; t < 4; t++) {
+            i64 wt = py_int(f32(f32(f32(A[t]) - f32((double)x)) * f32(B[t])));
+            if (wt < 0) wt = 0;
+            acc += wt;
+            if (roll < acc) { name = NAMES[t]; break; }
+        }
+        i64 count;
+        double interval;
+        if (name == "MOAB") { *rng = minstd_next(*rng); count = 3 + (*rng & 3); }
+        else if (name == "BFB") { *rng = minstd_next(*rng); count = 1 + (*rng & 1); }
+        else if (name == "Rainbow") count = 4 * x + 40;
+        else if (name == "Ceramic") count = 3 * x + 20;
+        else count = 0 * x + 1;
+        if (name == "Rainbow") interval = 0.15 - 0.02 * (double)x;
+        else if (name == "Ceramic") interval = 0.3 - 0.02 * (double)x;
+        else if (name == "MOAB") interval = 1.3 - 0.01 * (double)x;
+        else if (name == "BFB") interval = 5.0 - 0.02 * (double)x;
+        else interval = 0.8 - 0.0 * (double)x;
+        double duration = (double)count * interval;
+        out.push_back(generated_wave(d, intern(name), count, start, duration));
+        // spawn_window: max(eff_start + eff_duration)
+        double tm = f32(rl.bloon_spawn_time_mul), gm = f32(rl.bloon_spawn_gap_mul);
+        double s = f32(f32(start) * tm);
+        double dd = f32(f32(f32(duration) * tm) * gm);
+        double e = f32(s + dd);
+        w = w >= e ? w : e;
+        start += duration;
+    }
+    *window = w;
+    return out;
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// round flow (match.rounds)
+// ------------------------------------------------------------------------------------------------------------
+
+static i64 host(const State& s) { return s.host_slot; }
+
+static void schedule(Ctx& c, i64 round_index, double delay, int reason) {
+    double thr = f32(delay);
+    c.s.round.timers.push_back(RoundTimer{thr, 0.0, round_index, reason});
+    Dict data;
+    data.push_back(KV{K::round, Val::in(round_index)});
+    data.push_back(KV{K::delay, Val::fl(thr)});
+    data.push_back(KV{K::reason, Val::st(reason)});
+    c.emit(K::EV_ROUND_SCHEDULED, (int)host(c.s), -1, std::move(data));
+    Dict p;
+    p.push_back(KV{K::round, Val::in(round_index)});
+    p.push_back(KV{K::start_time, Val::fl(c.s.time() + thr)});
+    p.push_back(KV{K::reason, Val::st(reason)});
+    post(c, host(c.s), K::host_start_round, std::move(p));
+}
+
+static i64 next_round_seed(Ctx& c) {  // round_seed_source "constant"
+    if (!c.s.round.round_seed) c.s.round.round_seed = stream_minstd_seed(c.s, intern("host.round_seed"));
+    return c.s.round.round_seed;
+}
+
+void on_round_start_hooks(Ctx& c, int slot);  // fs_match.cpp (weapons.on_round_start, powers.on_round_start)
+void on_round_end_hooks(Ctx& c, int slot);    // fs_match.cpp (tasks.on_round_end)
+void reseed_all_towers(State& s);             // fs_match.cpp
+bool any_towers(const State& s);
+
+static void start_round(Ctx& c, i64 r) {
+    State& s = c.s;
+    RoundState& rs = s.round;
+    rs.current = r;
+    rs.round_started_at = s.time();
+    rs.has_host_completed = false;
+    rs.has_guest_completed = false;
+    {
+        std::vector<RoundTimer> keep;
+        for (auto& t : rs.timers)
+            if (t.round > r) keep.push_back(t);
+        rs.timers.swap(keep);
+    }
+    if (!rs.round_seed) rs.round_seed = next_round_seed(c);
+    rs.round_rng = minstd_seeded(rs.round_seed);
+    bool generated;
+    std::vector<WaveRuntime> waves;
+    double window = 0.0;
+    if (r >= 0 && r < (i64)c.d.rounds.size()) {
+        const RoundTemplate& rt = c.d.rounds[r];
+        generated = rt.generated;
+        window = rt.spawn_window;
+        for (auto& wt : rt.waves) {
+            WaveRuntime w;
+            w.bloon = wt.bloon; w.remaining_count = wt.count; w.interval = wt.interval; w.timer = wt.timer;
+            w.camo = wt.camo; w.regrow = wt.regrow; w.sent = false; w.bloonset = K::empty;
+            waves.push_back(w);
+        }
+    } else {
+        waves = freeplay_round(c.d, r, &rs.round_rng, &window);
+        for (auto& w : waves) w.bloonset = K::empty;
+        generated = true;
+    }
+    {
+        Dict data;
+        data.push_back(KV{K::round, Val::in(r)});
+        data.push_back(KV{K::generated, Val::bo(generated)});
+        c.emit(K::EV_ROUND_STARTED, -1, -1, std::move(data));
+    }
+    int prev = c.slot;
+    for (int slot = 0; slot < 2; slot++) {
+        Side& side = s.sides[slot];
+        side.round.round = r;
+        side.round.active = true;
+        side.round.has_completed_at = false;
+        side.spawner.natural_waves = waves;
+        side.round.spawn_window = window;
+        c.slot = slot;
+        on_round_start_hooks(c, slot);
+        c.slot = prev;
+    }
+    double hw = s.sides[host(s)].round.spawn_window;
+    schedule(c, r + 1, f32(f32(hw + 10.0) + (double)r), K::failsafe);
+    rs.round_seed = next_round_seed(c);
+    rs.round_rng = minstd_seeded(rs.round_seed);
+    if (any_towers(s)) reseed_all_towers(s);
+}
+
+void process_round_start_timers(Ctx& c) {
+    RoundState& rs = c.s.round;
+    if (c.tick == 0 && rs.current == 0) {
+        bool any1 = false;
+        for (auto& t : rs.timers) any1 = any1 || t.round == 1;
+        if (!any1) {
+            double thr = f32(c.d.rules.initial_round_delay);
+            rs.timers.push_back(RoundTimer{thr, 0.0, 1, K::initial});
+            Dict data;
+            data.push_back(KV{K::round, Val::in(1)});
+            data.push_back(KV{K::delay, Val::fl(thr)});
+            data.push_back(KV{K::reason, Val::st(K::initial)});
+            c.emit(K::EV_ROUND_SCHEDULED, -1, -1, std::move(data));
+        }
+    }
+    if (rs.timers.empty()) return;
+    bool have = false;
+    i64 fire = 0;
+    for (auto& t : rs.timers) {
+        t.elapsed = f32(t.elapsed + DT);
+        if (!have && t.elapsed >= t.threshold && t.round > rs.current) { fire = t.round; have = true; }
+    }
+    if (have) start_round(c, fire);
+    std::vector<RoundTimer> keep;
+    for (auto& t : rs.timers)
+        if (t.round > rs.current) keep.push_back(t);
+    rs.timers.swap(keep);
+}
+
+static void complete_round(Ctx& c, int slot) {
+    State& s = c.s;
+    Side& side = s.sides[slot];
+    RoundSlot& sr = side.round;
+    sr.active = false;
+    sr.has_completed_at = true;
+    sr.completed_at = s.time();
+    {
+        Dict data;
+        data.push_back(KV{K::round, Val::in(sr.round)});
+        c.emit(K::EV_ROUND_COMPLETED, slot, slot, std::move(data));
+    }
+    int prev = c.slot;
+    c.slot = slot;
+    on_round_end_hooks(c, slot);
+    c.slot = prev;
+    reset_pattern_on_round_end(side);
+    RoundState& rs = s.round;
+    if (slot == host(s)) {
+        rs.has_host_completed = true;
+        rs.host_completed_at = s.time();
+        schedule(c, sr.round + 1, 4.5, K::host_complete);
+        if (rs.has_guest_completed) schedule(c, sr.round + 1, 2.0, K::both_host_last);
+    } else {
+        Dict p;
+        p.push_back(KV{K::round, Val::in(sr.round)});
+        post(c, slot, K::round_complete, std::move(p));
+    }
+}
+
+void process_round_end_check(Ctx& c) {
+    int slot = c.slot;
+    Side& side = c.s.sides[slot];
+    RoundSlot& sr = side.round;
+    if (sr.round < 0 || !sr.active || c.s.players[slot].game_over) return;
+    for (auto& w : side.spawner.natural_waves)
+        if (w.remaining_count > 0) return;
+    if (c.d.rules.pause_between_rounds && sr.natural_alive > 0) return;
+    complete_round(c, slot);
+}
+
+void handle_round_complete(Ctx& c, const NetMsg& m) {
+    const Val* v = dget(m.payload, K::round);
+    i64 r = (v && v->t == Val::INT) ? v->i : -1;
+    if (r != c.s.round.current) return;
+    c.s.round.has_guest_completed = true;
+    c.s.round.guest_completed_at = c.s.time();
+    schedule(c, r + 1, 4.0, K::guest_complete);
+}
+
+}  // namespace fs

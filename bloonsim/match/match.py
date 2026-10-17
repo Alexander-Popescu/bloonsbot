@@ -334,10 +334,24 @@ class Match:
 
     def step(self, n: int = 1) -> None:
         """Run ``n`` ticks (stops early when the match ends)."""
+        if n > 0 and self._full_tick():
+            from bloonsim.fast.drive import step_full
+
+            step_full(self, n)
+            return
         for _ in range(n):
             if self.state.result is not None:
                 return
             self._step_one()
+
+    def _full_tick(self) -> bool:
+        """[perf] Whether ``step`` goes through the full-tick C++ engine (``MatchConfig.core == "cpp_full"``, the
+        extension built, no phase overrides). Each tick still falls back to Python when the state is not supported."""
+        if self.phase_overrides:
+            return False
+        from bloonsim.core import full_tick
+
+        return full_tick(getattr(self.state.config, "core", None))
 
     def run_until(self, *, tick: int | None = None, time: float | None = None, round_start: int | None = None,
                   max_ticks: int | None = None) -> None:
@@ -346,6 +360,12 @@ class Match:
         if tick is None and time is None and round_start is None and max_ticks is None:
             raise ValueError("run_until needs at least one condition")
         ms = self.state
+        if time is None and round_start is None and self._full_tick():  # [perf] a tick count: one chunk
+            n = max_ticks if max_ticks is not None else max(tick - ms.tick, 0)  # type: ignore[operator]
+            if tick is not None:
+                n = min(n, max(tick - ms.tick, 0))
+            self.step(n)
+            return
         n = 0
         while ms.result is None:
             if tick is not None and ms.tick >= tick:
