@@ -1057,7 +1057,7 @@ static bool begin_firing(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w
     bool ok = ws.has_target || !w.requires_target || (w.can_fire_no_target_round && round_active(side));
     if (!ok) return false;
     if (ws.has_ammo && ws.ammo <= 0) return false;
-    if (w.has_max_shots && ws.shots_this_round >= w.max_shots) return false;
+    // [tv2-engineer] port of [tv-bucc]: CWeapon::BeginFiring @0x10036d284 has no MaxShots test; the cap is in Fire
     ws.phase = WP_WINDUP;
     ws.timer = 0.0;
     rotate_to_face_target(side, t, ws);
@@ -1171,6 +1171,9 @@ static std::vector<i64> runnable_slots(Tower& t, const TowerSpec& ts) {
 }
 
 static void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
+    // [tv-bucc] CWeapon::Fire 0x10036dbbc-0x10036dbe1: MaxShots != 0 and shots >= MaxShots -> nothing is created or
+    // counted (the caller still enters cooldown); mirrors engine.weapons.fire
+    if (w.has_max_shots && w.max_shots != 0 && ws.shots_this_round >= w.max_shots) return;
     const TowerSpec& ts = spec_of(c.s, t);
     const Bloons& b = side.bloons;
     i64 row = ws.has_target ? b.row_of(ws.target) : -1;
@@ -1228,9 +1231,9 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
     i64 tgt = find_weapon_target(c, side, t, ts, w);
     ws.has_target = tgt >= 0;
     ws.target = tgt >= 0 ? tgt : 0;
-    // CBaseTower::ProcessWeapon @0x1002b2d96: FindTarget for every slot (also disabled ones, CBaseTower::Process
-    // 0x1002b27c7 / 0x1002b27f0), the slot enable is checked by the weapon
-    if (!ws.enabled) return;
+    // CBaseTower::ProcessWeapon @0x1002b2d96: FindTarget for every slot. [tv2-engineer] CWeapon::Process
+    // @0x10036cfd8 reads the slot enable (+0x48) only before BeginFiring: a disabled slot runs its timers (idle, and
+    // at the cooldown end -> idle). Mirrors engine.weapons._process_weapon.
     if (w.fires_on_round_end) return;
     if (ws.has_target) {
         i64 r = side.bloons.row_of(ws.target);
@@ -1251,14 +1254,14 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
         ws.timer = f32(ws.timer + DT);
         double cd = ws.has_cd_override ? ws.cd_override : w.base_cooldown;  // Mod.Cooldown: identity
         if (f32(f32(cd) - ws.timer) <= 0.0) {
-            if (manual || !begin_firing(side, t, ws, w)) {
+            if (manual || !ws.enabled || contains(w.disabled_on_modes, t.targeting) || !begin_firing(side, t, ws, w)) {
                 ws.phase = WP_IDLE;
                 ws.timer = 0.0;
             }
         }
         return;
     }
-    if (manual) return;
+    if (manual || !ws.enabled) return;
     if (contains(w.disabled_on_modes, t.targeting)) return;
     begin_firing(side, t, ws, w);
 }

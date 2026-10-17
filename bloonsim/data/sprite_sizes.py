@@ -123,6 +123,18 @@ BLOON_SCENE_BOUNDS: dict[str, tuple[float, float, float, float]] = {
 }
 
 
+#: [tv2-engineer] ``stageOptions.StageLength`` (seconds, float32 in the game) of the sprite scenes used by Effects that
+#: have sub-tasks (their animation end can terminate the effect first: engine.tasks.core.effect_with_tasks).
+#: From ``Assets/JSON/WeaponSprites/*.json`` (game 6.24); regenerate after a game update.
+EFFECT_STAGE_LENGTH: dict[str, float] = {
+    "engineer_trap_spawn.json": 0.2000000029802322,
+    "engineer_sentry_spawn.json": 0.45,
+    "engineer_sentry_spawn_red.json": 0.45,
+    "engineer_foam_puddle_spawn.json": 0.300000011920929,
+    "bloon_snipe.json": 0.884548544883728,
+}
+
+
 def default_projectile_radius(graphic_name: str | None) -> float:
     """Radius the engine gives a projectile created without ``Radius`` (rule in the module docstring)."""
     if graphic_name:

@@ -147,6 +147,8 @@ class TimerState:
     alive: bool = True
     remove_on_round_end: bool = False
     spec: Any = None  # embedded TaskSpec when the firing context had no task reference
+    child_dir: tuple[float, float, float] | None = None  # [tv2-engineer] exact FireAt direction (dx, dy, heading)
+    effect: dict[str, Any] | None = None  # [tv2-engineer] kind "effect": animation / Duration state
 
 
 def _live_spec(gd, ctx, st: Any) -> "TaskSpec":  # noqa: ANN001
@@ -196,6 +198,8 @@ def live_timer(side, gd, ctx, task) -> None:  # noqa: ANN001
     tctx.target_bloon = task.target_bloon
     tctx.target_point = task.target_point
     tctx.extra["underground_ok"] = task.underground_ok
+    if task.child_dir is not None:
+        tctx.extra["dir"] = task.child_dir
     if task.hit_bloon is not None:
         r = row_of(side, task.hit_bloon)
         tctx.hit_row = r if r is not None and bool(side.bloons.alive[r]) else None
@@ -780,6 +784,81 @@ def timer_fire(task: "TaskSpec", tctx: TaskContext) -> None:
     _timerfire_step(tctx.side, tctx.gd, tctx.ctx, st, 0.0)
 
 
+@register("Effect")
+def effect_with_tasks(task: "TaskSpec", tctx: TaskContext) -> None:
+    """[tv2-engineer] ``CEffectTask`` with sub-tasks (only reached when the Effect has children; a childless Effect
+    stays cosmetic). CONFIRMED: ReadJSON @0x1003b9b38 keeps ``Duration`` (+0x210) and the countdown (+0x214 =
+    Duration), +0x251 = the key was present; the ctor (@0x1003b98d2) sets +0x255 = 1 and nothing clears it.
+    ``Process`` @0x1003bb1d8: with +0x251 and Duration > 0: ``remaining -= dt``; ``0 >= remaining`` -> Terminate.
+    ``Terminate`` @0x1003bb0a4 (+0x255 set): ConstructSubTasks (no filter: every child), each added to the task
+    manager and fired at the effect's position (vfunc +0x108) with its bloon (+0x268) and the direction
+    ``GetVector2FromAngle(sprite rotation (+0xbc) - 90 (@0x100b112f4), 1)``. FireAt @0x1003baabc sets the sprite
+    rotation only with UseDirection (+0x252): ``RadToDeg(atan2(dir) wrapped to [0, 2pi)) + 90`` (@0x100b0f0cc), so
+    the children get the fired direction back; otherwise rotation 0 and the direction is (cos, sin)(-90 deg) =
+    (-4.4e-8, -1), i.e. up (a sentry is built 1 px above the RandomFire point: CCreateTowerTask::FireAt @0x1003b8a63
+    places the tower at position + direction). The effect is fired at the parent's FireAt position (no ForcePosition
+    / bloon-follow keys in the data) and first processed on the next tasks pass. Real trace (Engineer): the sentry
+    appears 27 ticks (0.45 s) after the SpawnTurret shot, 1.0 above the drawn point; the foam puddle 18 ticks (0.3 s)
+    after the foam lands.
+    The sprite animation ends the effect too, whichever comes first (Process 0x1003bb2a9-0x1003bb31b, before the
+    Duration test): FireAt plays it with ``PlayTill(StageLength - 0.005)`` (@0x1003baf4d, constant @0x100b1e9c4;
+    AnimationSpeed 1, not LoopForever); ``CAnimationSystem::Process`` @0x100721df0 (state 4) adds ``dt * speed``
+    and stops once ``time >= end``; then LoopCount (+0x24c, ctor default 1) drops and at 0 the effect terminates
+    (a later loop replays to the full StageLength). Real trace: the Bloon Trap appears 12 ticks after the trap shot
+    (animation 0.2 - 0.005 s) although its Duration 0.2 counts down on the 13th tick.
+    ``data.sprite_sizes.EFFECT_STAGE_LENGTH`` holds the StageLength of the sprites used by Effects with sub-tasks;
+    an effect with neither a known sprite nor a Duration fires nothing (reported)."""
+    from bloonsim.data.sprite_sizes import EFFECT_STAGE_LENGTH
+
+    p = task.params
+    dur = p.get("Duration")
+    has_dur = dur is not None and float(dur) > 0.0
+    stage = EFFECT_STAGE_LENGTH.get(str(p.get("SpriteFile", "")))
+    loop_forever = bool(p.get("LoopForever", False))
+    if not has_dur and (stage is None or loop_forever):
+        tctx.ctx.report_unimplemented("Effect:animation_end")
+        return
+    d = f32(float(dur)) if has_dur else f32(0.0)
+    rot = 0.0
+    if p.get("UseDirection"):
+        dx, dy = fire_direction(tctx)
+        rot = f32(_rad_to_deg(_wrap_0_2pi(_atan2(f32(dy), f32(dx)))) + 90.0)
+    vx, vy = vector_from_angle(f32(f32(rot) + f32(-90.0)))
+    h = math.atan2(float(vx), -float(vy))  # sim heading: 0 = up, clockwise
+    pos = (float(tctx.origin[0]), float(tctx.origin[1]))
+    st = _schedule(tctx, d, tuple(range(len(task.children))), origin=pos, heading=h, target_point=pos,
+                   elapsed=d, spec=task)
+    st.kind = "effect"
+    st.child_dir = (float(vx), float(vy), h)
+    st.effect = {"has_duration": has_dur, "anim_t": f32(0.0), "loops": int(p.get("LoopCount", 1)),
+                 "stage": None if (stage is None or loop_forever or f32(float(p.get("AnimationSpeed", 1.0))) != 1.0)
+                 else f32(stage), "anim_end": None}
+    if st.effect["stage"] is not None:
+        st.effect["anim_end"] = f32(st.effect["stage"] + f32(-0.004999999888241291))
+    elif stage is not None and not loop_forever:
+        tctx.ctx.report_unknown("effect_animation_speed", str(p.get("AnimationSpeed")))
+
+
+@register_live("effect")
+def live_effect(side, gd, ctx, st) -> None:  # noqa: ANN001
+    """``CEffectTask::Process`` @0x1003bb1d8 for an Effect with sub-tasks (see :func:`effect_with_tasks`)."""
+    if not st.alive:
+        return
+    e = st.effect
+    if e["anim_end"] is not None and e["loops"] > 0:
+        e["anim_t"] = f32(e["anim_t"] + f32(f32(ctx.dt) * f32(1.0)))
+        if e["anim_t"] >= e["anim_end"]:
+            e["loops"] -= 1
+            if e["loops"] == 0:
+                st.elapsed = 0.0
+                _timerfire_step(side, gd, ctx, st, 0.0)  # Terminate: the sub-tasks fire
+                return
+            e["anim_t"] = f32(0.0)
+            e["anim_end"] = e["stage"]  # replayed with PlayTill(StageLength)
+    if e["has_duration"]:
+        _timerfire_step(side, gd, ctx, st, ctx.dt)
+
+
 @register_live("timerfire")
 def live_timerfire(side, gd, ctx, task) -> None:  # noqa: ANN001
     """``CTimerFireTask::Process`` (see :func:`timer_fire`); ``elapsed`` holds the remaining countdown."""
@@ -802,6 +881,8 @@ def _timerfire_step(side, gd, ctx, task, dt: float) -> None:  # noqa: ANN001
     tctx.target_bloon = task.target_bloon
     tctx.target_point = task.target_point
     tctx.extra["underground_ok"] = task.underground_ok
+    if task.child_dir is not None:
+        tctx.extra["dir"] = task.child_dir
     if task.hit_bloon is not None:
         r = row_of(side, task.hit_bloon)
         tctx.hit_row = r if r is not None and bool(side.bloons.alive[r]) else None

@@ -31,8 +31,9 @@ WS3 implementation notes:
   placement of the check). ``FiresOnRoundEnd`` weapons skip the state machine and fire only from
   :func:`on_round_start` ([RE-ECO] CONFIRMED: despite the name they fire at ROUND START, see
   ``_fire_on_round_start``).
-* ``DisabledOnTargetModes`` blocks ``BeginFiring`` from IDLE only (the "mode is not disabled" test); targeting
-  and running timers continue.
+* ``DisabledOnTargetModes`` and a disabled slot (``WeaponState.enabled``) block ``BeginFiring`` (from IDLE and at
+  the cooldown end, which then goes IDLE); targeting, running timers and a committed wind-up continue
+  ([tv2-engineer] CWeapon::Process @0x10036cfd8).
 * Fire context: root tasks run with ``origin`` = the tower (or ``aim_point`` with ``TargetIsWeaponOrigin``),
   ``hit_row`` = the target's row (weapons whose root tasks are Damage/StatusEffect, e.g. the Sniper),
   ``target_point`` = the target's position or the tower's ``aim_point``, and ``heading`` = the aim direction.
@@ -430,12 +431,15 @@ def process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower:
 
 def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
                     ws: "WeaponState", spec: "WeaponSpec", *, global_range: float | None = None) -> None:
+    # [tv2-engineer] CONFIRMED CBaseTower::Process 0x1002b27bf-0x1002b27f0 calls ProcessWeapon for every slot whatever
+    # its per-tick enabled flag (+0x48). CBaseTower::ProcessWeapon @0x1002b2d96 runs FindTarget (0x1002b2fb6) and
+    # stores weapon+0xc8 (0x1002b3203), then calls the weapon's vtable+0x58 = CWeapon::Process @0x10036cfd8 (vtable
+    # for CWeapon @0x100c19ce8), which reads +0x48 only before BeginFiring (cooldown end 0x10036d1a6, idle
+    # 0x10036d07e): a disabled slot holds a target (DartMonkey's FanClubDart, real trace), keeps its timers running
+    # and a committed wind-up still fires (real trace: the Engineer's inactive SpawnTurret slot, StartsOnCooldown,
+    # counts its cooldown from placement and builds a sentry 5 s + 0.45 s after it).
     p = spec.params
-    if not ws.enabled or p.get("FiresOnRoundEnd"):
-        # CBaseTower::Process stores CalculateWeaponSlotEnabled in weapon+0x48 (0x1002b27c7) and calls ProcessWeapon
-        # for the slot anyway (0x1002b27f0); ProcessWeapon @0x1002b2d96 runs FindTarget (0x1002b2fb6) and stores
-        # weapon+0xc8 (0x1002b3203) before the weapon's own Process (vtable+0x58, which checks +0x48): a disabled
-        # slot (DartMonkey's FanClubDart, the Apprentice's SeekingBolt slot 6) still holds a target.
+    if p.get("FiresOnRoundEnd"):
         ws.target = find_weapon_target(side, gd, ctx, tower, spec, global_range=global_range, ws=ws)
         return
     if p.get("DefaultSprite"):
@@ -466,12 +470,15 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
     if ws.phase == WeaponPhase.COOLDOWN:
         ws.timer = f32(ws.timer + dt)
         if f32(effective_cooldown(tower, spec, ws) - ws.timer) <= 0.0:
-            if manual or not begin_firing(side, tower, ws, spec, sandbox=sandbox):
+            # 0x10036d173-0x10036d1d5: ManuallyFired, slot disabled (+0x48), mode in DisabledOnTargetModes (+0x1a0)
+            # or a refused BeginFiring -> BecomeIdle
+            if (manual or not ws.enabled or tower.targeting in (p.get("DisabledOnTargetModes") or ())
+                    or not begin_firing(side, tower, ws, spec, sandbox=sandbox)):
                 ws.phase = WeaponPhase.IDLE
                 ws.timer = 0.0
         return
-    # IDLE
-    if manual:
+    # IDLE (0x10036d07e: only while the slot is enabled)
+    if manual or not ws.enabled:
         return
     disabled_modes = p.get("DisabledOnTargetModes") or ()
     if tower.targeting in disabled_modes:

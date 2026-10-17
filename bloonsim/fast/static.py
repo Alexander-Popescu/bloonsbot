@@ -199,6 +199,8 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
     t = task.type
     d: dict[str, Any] = {"type": t, "disabled": [int(i) for i in (p.get("DisabledTasks") or ())], "children": []}
     if t in COSMETIC_TYPES:
+        if task.children and t == "Effect":
+            raise SpecUnsupported("Effect with sub-tasks")  # [tv2-engineer] engine.tasks.core.effect_with_tasks
         d["code"] = TT_COSMETIC
         return d
     if t == "StatusEffect":
