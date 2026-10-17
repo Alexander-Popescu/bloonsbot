@@ -1085,7 +1085,13 @@ At fire:
 
 Each tick:
 1. Drop the target if it is popped or `CheckHit`.
-2. If there is no target, FindTarget. Candidates are found with `GetBloonsInRange(pos, TargetRange)` (camo only with CanHitCamo), must not be popped, inactive, underground or CheckHit, and must satisfy `acos(dot)·180/π ≤ SeekAngle` (degrees; **a half-angle**, so the knob `seek_angle_is_full_cone` is now False). The mode picks the winner: First = max +0x340, Last = min, Close = min d², Strong = max GetRBE. On a tie (≥ / ≤), the later bloon in the list wins.
+2. If there is no target, FindTarget. Candidates are found with `GetBloonsInRange(pos, TargetRange)` (camo only with CanHitCamo), must not be popped, inactive, underground or CheckHit, and must satisfy `acos(dot)·180/π ≤ SeekAngle` (degrees; **a half-angle**, so the knob `seek_angle_is_full_cone` is now False). The mode (+0x68, jump table 0x100412300: 1 First, 2 Last, 4 Close, 8 Strong; any other value gives no target) picks the winner. On a tie (≥ / ≤), the later bloon in the list wins:
+   - **First = max distance travelled** (bloon +0x340, read raw at 0x100411f2a; best starts at −1.0 @0x100b0da80, taken when `d ≥ best` at 0x100411f46).
+   - Last = min +0x340 (best starts at 1e37 @0x100b12204, `d ≤ best` at 0x100412029).
+   - Close = min d² (0x100412077, `≤` at 0x10041210d).
+   - Strong = max `GetRBE` (0x10041215e, unsigned `≥`).
+
+   This is **not** the tower rule. Tower First/Last/Strong (§4.2) compare `GetDistanceToPathEnd` @0x100173a62 (`BloonCompare_DistanceThenStrength` @0x100109397) and break ties on RBE; a homing projectile compares the distance travelled, with no route length and no RBE tie-break. The two agree only when the routes have the same length (Sandbox maps); on mine (routes 1581 / 1497 px) they pick different bloons (Battles TV mine trace, tick 3838, see "Verified against real trace").
 3. If there is still no target: Terminate if TerminateOnNoTarget, otherwise fly straight.
 4. Turn by at most `DegToRad(TurnSpeed·dt)`; the difference is wrapped to (−π, π].
 5. `pos += dir·Mod.ProjectileSpeed(Speed)·dt`; `travelled += speed·dt`.
@@ -1775,9 +1781,10 @@ The Sandbox trace `game_data/traces/btdb_20261017_001524_p99111_m1.btrace` (snow
 
 ### Battles TV trace, mine (2026-10-17)
 
-`game_data/traces/battles_tv/btdb_20261017_163720_mine_Arena_m1.btrace` (mine, Arena, underground links). Confirmed:
+`game_data/traces/battles_tv/btdb_20261017_163720_mine_Arena_m1.btrace` (mine, Arena, Default; underground links; two natural routes of different length: route 0 1581 px, route 1 1497 px). Confirmed:
 
 - **ChainTasks Attack skips underground bloons** (§5.6c, `Attack` @0x1003a0dcc copies the CWeapon filter with term 0x40 IsUnderground): tick 3385 slot 0, the Apprentice 2/0 Lightning Bolt chain hops only between bloons above ground; the sim's chain (candidates searched with underground bloons eligible) struck bloons in the tunnel at x 195, y 97-117 (inside route 0's underground span [359, 457] / route 1's [276, 374]). `engine.tasks.core._chain_attack` now uses the firing weapon's underground rule and TargetingFilter.
+- **Homing First = max distance travelled** (§5.6f, `CTargetMovement::FindTarget` @0x100411d0c): at tick 3838 (field 1) Ninja 632's two Seeking Shurikens (3/1) turn +15° (the full TurnSpeed step) towards bloon 595 on route 0 (travelled 164.2, 1417 px to go). They turn away from the Reds on route 1 right in front of them (582: travelled 129.9, 1367 px to go). The sim used the tower rule (least distance to the end) and turned −6°. Run with spectator mode, `--ignore player.cash --ignore player.income --ignore round.active` and three scratch-driver options that are not in `trace.diff` yet: sent waves keyed by wave id rather than heap pointer, no cash gate on mirror actions, and ChainTasks Attack without underground bloons. Before the fix the first divergence was tick 3838, slot 1, `projectiles[0].x` (real 441.952, sim 442.680). After the fix tick 3838 matches and the next divergence is tick 4288, slot 0, `towers[0].rng` (Monkey Apprentice, unrelated). Pinned by `tests/verify/test_ninja_seek_mine.py` and `tests/ws9/test_ws9_homing.py`.
 
 C++ status: `bloonsim/cpp/ccore.cpp` (movement, grid, targeting scan, collision prefilter) has the speed, world-path and world-grid changes and matches Python bit for bit; the full-tick engine (`bloonsim/cpp/full`) runs bloons / spawning / rounds / sends natively but routes every state with a tower or live task, and Sandbox matches, to Python (`bloonsim.fast.bridge.NATIVE_TOWERS = False`) until `fs_towers.cpp` is re-synced with the tower fixes above.
 

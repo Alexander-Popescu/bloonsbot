@@ -1090,9 +1090,19 @@ def _seek(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileSt
     """``CTargetMovement::FindTarget`` @0x100411d0c ([VERIFY] CONFIRMED): ``GetBloonsInRange(pos, TargetRange)``
     (camo only with CanHitCamo); ``TargetIsValid`` @0x100412387 = not popped / inactive / underground and not
     ``CheckHit``; the angle to the bloon must be within SeekAngle **degrees of the heading** (a half-angle:
-    ``|angle| <= SeekAngle``); mode First (max distance travelled) / Last / Close (min d^2) / Strong (max RBE), ties ->
-    the last qualifying bloon in list order."""
-    from bloonsim.engine.targeting import bloon_static, dist_to_end, rows_in_range
+    ``|angle| <= SeekAngle``); the mode (+0x68, jump table 0x100412300: 1 First, 2 Last, 4 Close, 8 Strong, any other
+    -> null) picks the winner, ties (``>=`` / ``<=``) -> the last qualifying bloon in list order:
+
+    * First (0x100411eb7): **max distance travelled** (bloon +0x340, read raw at 0x100411f2a; best starts at -1.0
+      @0x100b0da80, taken when ``d >= best``, 0x100411f46);
+    * Last (0x100411f95): min +0x340 (best starts at 1e37 @0x100b12204, taken when ``d <= best``, 0x100412029);
+    * Close (0x100412077): min d^2 (``<=``, 0x10041210d); Strong (0x10041215e): max ``GetRBE`` (unsigned ``>=``).
+
+    [fix-seek] Unlike tower targeting (``BloonCompare_DistanceThenStrength`` @0x100109397 compares
+    ``GetDistanceToPathEnd`` @0x100173a62, and breaks ties on RBE), the projectile compares the distance travelled
+    with no route length and no RBE tie-break: on routes of different length the two pick different bloons (real
+    trace ``mine`` tick 3838, ES "Verified against real trace")."""
+    from bloonsim.engine.targeting import bloon_static, rows_in_range
 
     rng = float(mv.get("TargetRange", 0.0))
     rows = rows_in_range(side, gd, ctx, p.x, p.y, rng, camo_ok=p.can_hit_camo, underground_ok=False)
@@ -1112,10 +1122,14 @@ def _seek(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileSt
         return None
     mode = mv.get("TargetMode", "First")
     st = bloon_static(gd)
-    if mode in ("First", "Last"):
-        key = dist_to_end(side, gd, ctx, rows).astype(np.float64)
-        if mode == "Last":
-            key = -key
+    if mode == "First":
+        d = b.distance[rows].astype(np.float64)
+        keep = d >= -1.0  # the initial best (-1.0): a bloon further back than that never wins
+        rows, key = rows[keep], -d[keep]
+        if rows.size == 0:
+            return None
+    elif mode == "Last":
+        key = b.distance[rows].astype(np.float64)
     elif mode == "Close":
         dx = b.x[rows] - F32(p.x)
         dy = b.y[rows] - F32(p.y)
