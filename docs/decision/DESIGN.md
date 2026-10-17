@@ -62,11 +62,60 @@ its result applies at `t + latency_ticks` (default 30 = 0.5 s); the base plan ac
 bot acts at least every 0.1 s. Results do not depend on wall time: tournaments run thinks inline, many matches in
 parallel; `latency.py` measures the same thinks on the persistent pool.
 
-## 5. Results
+## 5. Results (2026-10-16, seed 1, both sides = as player 0/host/left and as player 1)
 
-See the final section `Results` (tables written by the evaluation runs).
+Seeds 1 and 2 gave identical results in the baseline run (the scripted matches are deterministic), so the
+variation comes only from maps and sides. Samples are small: treat the meta rows as indications, not proofs.
+
+**vs `meta`, 5 competitive maps (park, the_rift, offside, shipwreck, hydro_dam), 10 games per row**
+
+| SearchPlayer config | W-L | Note |
+|---|---|---|
+| baseline: meta vs meta | 50% by symmetry (player 0 wins 38%) | 10 maps x 2 seeds |
+| v1: break tolerance 3% of lives, kill margin 0.35 | 3-7 | over-defends: 20-33 defence orders, ends 100-250 income behind |
+| v2: tolerance 30%, plan-step discount, kill baseline, margin 0.35 | 5-5 | |
+| v2 + save-for-kill (20 s) | 4-6 | |
+| **v2 + kill margin 0.15 (= default)** | **6-4** | park 2-0, the other four maps 1-1 each |
+
+Default on swamp (not in the five): 0-1. Meta on the other four maps was not run (time cap; one game takes
+10-30 min with inline thinks).
+
+**vs the rest of the pool, default config, 10 maps x 2 sides (`scratch/res_final.jsonl`)**
+
+| Opponent | SearchPlayer | meta (baseline) |
+|---|---|---|
+| easy | 20-0 | 20-0 (2 seeds: 40-0) |
+| pool:meta_v0 | 20-0 | 40-0 |
+| pool:early_rush | 20-0 | 40-0 |
+| pool:greedy_farm | 20-0 | 40-0 |
+| pool:eco_rush | **16-4 (80%)** | 29-11 (72%) |
+
+Losses: cards 2, swamp 2 (all vs eco_rush). The first five-map run of v1 had 9-0-1 vs eco_rush.
+
+**Latency** (`python -m bloonsim.decision.latency park meta 12 15`, 15-worker pool, park vs meta to round 13):
+
+| | p50 | p95 | max |
+|---|---|---|---|
+| act() (reflex layer, every 0.1 s) | < 0.1 ms | < 0.1 ms | (= the think it launches) |
+| think (threat check or kill check) | 0.44 s | 1.29 s | 1.33 s |
+| threat think mean / kill think mean | 0.59 s / 0.41 s | | |
+
+19 of 55 thinks exceeded 0.5 s: a failed threat check runs a second pool batch (the fix search, 7 candidates x
+2 threats). Tournaments apply results after 30 ticks (0.5 s), so they are slightly optimistic for fix searches
+(real latency up to ~1.3 s). Inline (tournament) thinks cost 1-10 s CPU each; a search-vs-meta match takes
+10-30 min in one process. `SearchConfig.strip_other` (preset `fast`) makes forks 2.4x cheaper but its win rate
+was not measured.
+
+Opponent model error (hidden cash/income, vs the true values; diagnostics only): cash mean abs error 20-90 $
+(mean +10 to +60 $: an upper bound as designed), income 1-3 $/payout.
 
 ## 6. Limits and next steps
+
+* The threat model is worst case (the opponent spends its whole cash bound on the best rush). Against the scripted
+  meta, which ecos constantly, this still buys defence that is never tested; tolerance 30% of lives is the
+  current compromise. An opponent-type prior (how much of its cash an opponent actually puts into rushes) is the
+  biggest lever left.
+* Defence candidates include fresh 0/0 towers, which are poor value; restricting extras to upgrades is untested.
 
 * The opponent's reactions inside a fork are only Tower Boost; purchases during our rush are covered by the lives
   margin, not modelled. Next: a small opponent policy prior (from replays / the pool) in the rollouts.
