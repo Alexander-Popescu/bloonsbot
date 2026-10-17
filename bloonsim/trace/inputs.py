@@ -182,8 +182,10 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       tasks that claimed a pickup are ever seen, dead already when the pull ended in the same tick; the cursor
       between samples is not recorded); when such a pull ends, one more ``HoverCollect`` at the collected pickup's
       final position (= the cursor at that moment).
-    Not derived (noted): click collection, bank withdrawal, tower commands, ManualPassive aim points, ability targets
-    (Overclock).
+    * [tv2-dartling] a ManualPassive tower (Dartling) the same way, from the direction of its new projectiles at its
+      launch point (``tower + 100 * direction``: only the direction is known; Ray of Doom shots leave no position, so
+      the last aim stays).
+    Not derived (noted): click collection, bank withdrawal, tower commands, ability targets (Overclock).
     The sim stamp is ``t - tick_offset``. With subsampled traces (``every > 1``) stamps are only accurate to the
     sampling period.
     """
@@ -286,7 +288,9 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     for _ in range(n_bought):  # upgrades are applied before the weapons fire
                         rng_before = minstd_next(rng_before)
                     pts = _new_task_points(fr, tid, prev_ptrs[s], cls_of)
-                    aim = deriver(AimShot(gd, tname, tuple(tr.seq), sl, rng_before, pts))
+                    aim = deriver(AimShot(gd, tname, tuple(tr.seq), sl, rng_before, pts,
+                                          (float(tw["x"]), float(tw["y"])),
+                                          _new_launch_points(fr, tid, prev_ptrs[s])))
                     if aim is None:
                         continue
                     if tr.aim is None or math.hypot(aim[0] - tr.aim[0], aim[1] - tr.aim[1]) > AIM_SAME_TOL:
@@ -423,8 +427,8 @@ def _sandbox_spawn(b: dict[str, Any], gd: "GameData | None", cache: dict[str, fl
 # derived from what a shot leaves behind. Extension point: AIM_DERIVERS maps a target mode name to
 # ``fn(ctx: AimShot) -> (x, y) | None`` (game coordinates); derive_actions calls it on every frame where a non-manual
 # weapon of a player tower in that mode fired, and emits SetAimPoint at that tick (before the step, so the shot of
-# that tick already uses it) whenever the result moves away from the point the sim holds. ManualPassive (Dartling)
-# has no deriver yet: its shots could give the point from their direction (CWeapon::Fire aims at +0x264).
+# that tick already uses it) whenever the result moves away from the point the sim holds. ManualPassive (Dartling):
+# [tv2-dartling] the direction of its new projectiles' launch points (_aim_launch_direction).
 
 #: two derived points closer than this are the same target (float32 noise of the inverse computation)
 AIM_SAME_TOL = 1e-3
@@ -440,6 +444,9 @@ class AimShot:
     slot: int  # weapon slot that fired
     rng_before: int  # tower RNG before the shot (previous frame, stepped once per upgrade bought this frame)
     points: list[tuple[float, float]]  # positions of the tower's new non-projectile tasks this frame (game coords)
+    tower_xy: tuple[float, float] = (0.0, 0.0)  # [tv2-dartling] tower position (game coords)
+    #: [tv2-dartling] the tower's new projectiles this frame that have not moved yet (still at their spawn point)
+    launch_points: list[tuple[float, float]] = dataclasses.field(default_factory=list)
 
 
 def default_aim(mode: str | None, x: float, y: float) -> tuple[float, float] | None:
@@ -507,7 +514,34 @@ def _aim_random_fire(sh: AimShot) -> tuple[float, float] | None:
     return float(F32(F32(x) - off[0])), float(F32(F32(y) - off[1]))
 
 
-AIM_DERIVERS: dict[str, Any] = {"ManualActive": _aim_random_fire}
+def _new_launch_points(fr: Frame, tid: int, old: set[Any]) -> list[tuple[float, float]]:
+    """[tv2-dartling] Positions of tower ``tid``'s projectiles new in this frame that are still where they were
+    spawned (position == previous position)."""
+    return [(float(k["x"]), float(k["y"])) for k in fr.tasks
+            if k["owner_tower_id"] == tid and k["is_projectile"] and k.get("ptr") not in old
+            and k["x"] == k.get("px") and k["y"] == k.get("py")]
+
+
+#: [tv2-dartling] distance of a derived ManualPassive aim point from its tower (only the direction is known)
+AIM_PASSIVE_R = 100.0
+
+
+def _aim_launch_direction(sh: AimShot) -> tuple[float, float] | None:
+    """Dartling (ManualPassive): ``CBaseTower::SetManualTargetPosition`` @0x1002b2430 turns the tower to the aim
+    point, so a shot's launch point (tower + sprite FirePosition rotated by that angle, CBaseTower::GetLaunchPosition)
+    lies on the tower -> aim ray, and CWeapon::Fire (0x10036e0df) fires along aim - tower. The mouse distance is not
+    recorded: the point ``AIM_PASSIVE_R`` along that direction is returned. None when no new projectile sits at a
+    launch point (Ray of Doom: RayIntersect leaves no position)."""
+    tx, ty = sh.tower_xy
+    for x, y in sh.launch_points:
+        dx, dy = x - tx, y - ty
+        d = math.hypot(dx, dy)
+        if 0.5 < d < 80.0:
+            return tx + AIM_PASSIVE_R * dx / d, ty + AIM_PASSIVE_R * dy / d
+    return None
+
+
+AIM_DERIVERS: dict[str, Any] = {"ManualActive": _aim_random_fire, "ManualPassive": _aim_launch_direction}
 
 
 def _placeable(name: str, slot: int, gd: "GameData | None",

@@ -228,6 +228,41 @@ def test_dartling_matches_trace(frames, sgd, tid):
         assert len(rays) >= 20 and all(real_dmg[t] == 1 for t in rays)
 
 
+def test_aim_point_derived_from_launch_points(sgd):
+    """trace.inputs AIM_DERIVERS["ManualPassive"]: a shot's new projectile at the launch point gives the aim
+    direction (tower + 100 * direction); an unchanged direction emits nothing; a shot without one (Ray of Doom)
+    keeps the aim."""
+    from bloonsim.match.actions import PlaceTower, SetAimPoint
+    from bloonsim.trace.inputs import derive_actions
+    from bloonsim.trace.reader import Frame
+
+    class N:
+        def tower(self, flag):
+            return "DartlingGun"
+
+    def tw(shots):
+        return dict(id=7, type=1, x=300.0, y=200.0, ul0=0, ul1=0, target_mode=0x80, removed=0, rng=5,
+                    weapons=[dict(slot=0, manual=0, shots=shots)])
+
+    def proj(pid, x, y, px=None, py=None):
+        return dict(vtable=1, id=pid, ptr=pid, owner_tower_id=7, is_projectile=1, x=x, y=y,
+                    px=x if px is None else px, py=y if py is None else py)
+
+    frames = [Frame(slot=1, tick=1, frame={}, towers=[tw(0)]),
+              Frame(slot=1, tick=2, frame={}, towers=[tw(1)], tasks=[proj(1, 335.0, 200.0)]),  # +x
+              Frame(slot=1, tick=3, frame={}, towers=[tw(2)], tasks=[proj(1, 344.0, 200.0, 335.0, 200.0),
+                                                                     proj(2, 300.0, 235.0)]),  # straight down
+              Frame(slot=1, tick=4, frame={}, towers=[tw(3)], tasks=[proj(2, 300.0, 244.0, 300.0, 235.0),
+                                                                     proj(3, 300.0, 235.0)]),  # unchanged
+              Frame(slot=1, tick=5, frame={}, towers=[tw(4)], tasks=[])]  # a ray: nothing
+    acts, _ = derive_actions(frames, N(), sgd, loadouts=((), ("DartlingGun",)))
+    got = [(a.tick, a.action) for a in acts]
+    assert isinstance(got[0][1], PlaceTower)
+    aims = [(t, (a.x, a.y)) for t, a in got if isinstance(a, SetAimPoint)]
+    assert [t for t, _ in aims] == [2, 3]
+    assert aims[0][1] == pytest.approx((400.0, 200.0)) and aims[1][1] == pytest.approx((300.0, 300.0))
+
+
 def test_placement_aim_and_no_rotation(sgd):
     """Placement aim pos + (1, 0) (ManualPassive) and the tower angle that follows SetAimPoint; RotatesToTarget false."""
     from bloonsim.match.actions import SetAimPoint
