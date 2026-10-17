@@ -274,9 +274,12 @@ def multi_fire(task: "TaskSpec", tctx: TaskContext) -> None:
 
             bid = int(tctx.side.bloons.id[row])
             if bool(bloon_static(tctx.gd).is_moab[int(tctx.side.bloons.type_idx[row])]):
-                extra["mark_moab"] = bid
+                # [verify1] FireAt 0x100417d71-0x100417d86 nulls a popped target before FireShots reads its MOAB
+                # flag (0x100417e65), so a burst at a MOAB-class bloon popped this tick adds no hit (real trace)
+                if not bool(tctx.side.bloons.popped[row]):
+                    extra["mark_moab"] = bid
             else:
-                ring_add(tctx.side, bid, mid)
+                ring_add(tctx.side, bid, mid)  # 0x100417d06-0x100417d6a: before the popped test
     # [verify1] the game's float32 angle chain (FireShots @0x100417dc4): deg = RadToDeg(atan2 of the passed direction,
     # wrapped to [0, 2pi)) + InitialOffset when AimAtTarget, else InitialOffset; every child gets
     # GetVector2FromAngle(deg, 1) @0x1008d715a = (cosf, sinf)(f32(deg / 180) * pi) and then deg += AngleIncrement.

@@ -145,7 +145,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       (the sim delivers the network message after ``network_latency_s``; 1 tick by default);
     * a power tracker ``uses`` increment without a power tower -> ``ActivatePower(power)`` (no target: tower
       boosts that need a target are reported in the notes).
-    * ``sandbox``: a new bloon at full health whose distance is exactly one tick of its base speed from the start
+    * ``sandbox``: a new bloon whose distance is exactly one tick of its base speed from the start
       (Sandbox HUD bloons are added before the tick's bloon phase, so they move in their first frame; children and
       regrows never move in theirs) -> ``SandboxSpawn(type, camo, regen)`` by player s at ``t``.
     * a ManuallyFired weapon whose shot count goes up -> ``UseAbility(tower, slot)`` (``late``: applied after the
@@ -288,7 +288,8 @@ def _sandbox_spawn(b: dict[str, Any], gd: "GameData | None", cache: dict[str, fl
     from bloonsim.constants import STATUS_FLAGS
 
     name = bloon_name(b["type"])
-    if gd is None or name not in gd.bloons or b["health"] != b["max_health"]:
+    # (no full-health test: a spawn can be hit, even popped, in its first tick; real trace tick 6411)
+    if gd is None or name not in gd.bloons:
         return None
     step = cache.get(name)
     if step is None:
