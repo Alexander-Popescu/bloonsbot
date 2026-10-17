@@ -20,28 +20,28 @@ How to use this file:
 
 ## Hygiene (now)
 
-Status: in progress (three agents on H1, H2, H3 on 2026-10-17; this branch does H5 and H6).
+Status: H1, H2, H3, H5, H6 done 2026-10-17 (merged to main; CI green: 1487 passed, 0 failed). Open: H4, H7, H8, H9.
 
-- [~] **H1 Repository cleanup** (another agent, 2026-10-17). Prune merged worktrees and branches (64 worktrees, 66
+- [x] **H1 Repository cleanup** (`afb22d7`..`9be7d5a`; 62 worktrees and 61 merged branches removed, `seg-b` reconciled and deleted; three old agent worktrees under `.claude/worktrees/` remain because one is locked by a live pid and two hold untracked files: user decision). Prune merged worktrees and branches (64 worktrees, 66
   branches; only `seg-b` unmerged), git-ignore `.claude/worktrees/`, promote the harness scripts in `scratch/`
   (`seg.py`, `seg_run.py`, `airpin.py`, `TOWER_AGENT_BRIEF.md`) to `tools/` and leave only junk to delete.
   Done when: `git worktree list` and `git branch` show only live work, `.claude/worktrees/` is ignored, and no test,
   tool or doc refers to a file under `scratch/`. Depends on: nothing.
-- [~] **H2 Test paths, local CI script, pinned toolchain** (another agent, 2026-10-17). Resolve trace and game-data
+- [x] **H2 Test paths, local CI script, pinned toolchain** (`fc727da`..`2669f25`: `tests/conftest.py` `trace_path`/`needs_trace`, `BLOONSIM_TRACES`, `BLOONSIM_REQUIRE_TRACES=1`; `tools/ci_local.py`; Python 3.14 + numpy 2.5.3 pinned; `tests/match/test_end_to_end.py` meta vs meta py == cpp_full digests). Resolve trace and game-data
   paths from the repo root (12 test files and 5 tools files hardcode `/Users/alex/...`); one local CI script that
   runs the suite including `tests/fast` and the real-trace tests; pin Python and numpy; `tools/venv_run.py` stops
   hardcoding the 3.14 site-packages path. Done when: no file under `tests/` or `tools/` contains an absolute user
   path, the CI script passes on a fresh worktree, and versions are pinned in a checked-in file. Depends on: nothing.
-- [~] **H3 Decision-layer horizon fix and privileged-read removal** (another agent, 2026-10-17). Tracked as
+- [x] **H3 Decision-layer horizon fix and privileged-read removal** (`a5a354b`..`191373d`). Tracked as
   B1 and B4a (Phase B). Done when: B1 and B4a are ticked.
 - [ ] **H4 Golden regeneration policy.** `tests/conformance/golden_digests.json` changes only in its own commit
   that names the engine change and shows the real-trace tests passing (it was regenerated in 16 commits over 8 days,
   5 on 10-17, partly inside merges). Done when: the rule is written in `docs/simulator/CONFORMANCE.md` and the H2 CI
   script runs the real-trace tests whenever the goldens differ from `main`. Depends on: H2.
-- [~] **H5 Mark stale docs historical** (branch `roadmap`). Banners on `WORK_BREAKDOWN.md` and
+- [x] **H5 Mark stale docs historical** (`251cec3`..`2ea2d09`, merged). Banners on `WORK_BREAKDOWN.md` and
   `strategic_review.md`; `CONFORMANCE.md` gaps refreshed; `RUNBOOK.md` §4 corrected; `docs/README.md` index.
   Done when: merged to main.
-- [~] **H6 Fix the ClassicRules mentions** (branch `roadmap`). No doc calls ClassicRules the target or scope
+- [x] **H6 Fix the ClassicRules mentions** (`01d2e58`, merged). No doc calls ClassicRules the target or scope
   (facts labelled "ClassicRules; not our scope" stay). Done when: merged to main.
 - [ ] **H7 Stale note in `bloonsim/trace/inputs.py`.** The final notes line of `derive_actions` (about line 422)
   still says ManualPassive aim points and ability tower targets are not derived; both are derived now (tv2-dartling,
@@ -49,6 +49,11 @@ Status: in progress (three agents on H1, H2, H3 on 2026-10-17; this branch does 
   modes) and targets of tower-less powers. Depends on: nothing.
 - [ ] **H8 Rename test folders by behaviour** (`ws1`..`ws9`, `re_*`, `verify`, `trace_real` are branch names).
   Done when: folders are named after what they test and the CI script still passes. Depends on: H2. Low priority.
+- [ ] **H9 Research speed numbers.** The verified engine moves a red at 47.25 px/s, not the 70 px/s that
+  `research/maps/_index.md` ("red travel time = L / 70") and `research/bloons.md` §2 use (found while fixing B1:
+  Park's 1046 px sent route takes a red 22 s, a BFB 87 s, a ZOMG 113 s). Done when: the research tables state the
+  engine speed and its derivation (cite `engine/bloons.py` `bloon_speed`), and the travel-time columns are regenerated.
+  Depends on: nothing.
 
 ## Phase A: ground truth for the Battles layer (first)
 
@@ -103,10 +108,13 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
 
 ## Phase B: decision fixes that need no engine work (parallel with A)
 
-Status: started (B1 and B4a in progress, 2026-10-17). Strategy docs corrected in the "Revision 2026-10-17" sections
+Status: B1 and B4a done 2026-10-17 (merged to main). Caveat on B1: an unresolved fork now fails instead of
+escalating, which can over-defend on boards that slow blimps (glue, ice); escalation to a longer fork or the D1
+surrogate is still open. Blimp forks are 3-6x longer than before; think latency not re-measured. Strategy docs corrected in the "Revision 2026-10-17" sections
 of `docs/strategy/04`, `05`, `06`, `08`, `09`. `docs/decision/DESIGN.md` is the design of record for the code.
 
-- [~] **B1 Horizon from bloon speed** (review 2 §2.1; another agent, 2026-10-17). `decision/search.py` `_breaks`
+- [x] **B1 Horizon from bloon speed** (`a5a354b`, `c82bde5`, tests in `tests/decision/test_decision_horizon.py`;
+  review 2 §2.1). `decision/search.py` `_breaks`
   reads only `dead` and `lives_lost`, so a fork that ends before the rush resolves counts as held (threat) or not
   lethal (kill); `threat_sim_s = 15` and `kill_sim_s = 30` are far below a BFB (50-60 s) or ZOMG (65-80 s) crossing.
   Fix: horizon from the slowest rush bloon's remaining path plus children, an explicit "unresolved" verdict that
@@ -123,7 +131,8 @@ of `docs/strategy/04`, `05`, `06`, `08`, `09`. `docs/decision/DESIGN.md` is the 
   withholds the last boost until round 14: `meta.json:120`, `players/scripted.py:942-945`). Done when: the fork's
   reactions are exactly the ones the match player can execute at that moment, and a test shows the same held / not
   held in the fork and in the played match for a boost-dependent rush. Depends on: B1.
-- [~] **B4a No privileged reads** (another agent, 2026-10-17). `decision/player.py` `_kill_signature` reads the
+- [x] **B4a No privileged reads** (`c82bde5`, `e0f849e`: `opponent_lives` defaults to EXACT (verify in-game),
+  opponent power trackers derived from observed activations, goldens regenerated for the config change only). `decision/player.py` `_kill_signature` reads the
   opponent's true lives from `self._match.state`; opponent lives and powers come from the Observation only.
   Reconcile `match/config.py` `VisibilityConfig` with what the real client shows (`FEATURE_QUEUE.md` §2: decide from
   the game, not by assumption). Done when: nothing under `bloonsim/decision/` reads match state outside the
@@ -154,10 +163,11 @@ and measurements: `docs/simulator/PERFORMANCE.md` "Plan (2026-10-17)". Decided: 
 engine is the spec; no libm work; float32 semantics kept exactly, no fixed point, no SoA, no more `_ccore` hot-loop
 kernels.
 
-- [ ] **C1 Freeze a semantics snapshot.** Branch pointer `semantics-v1` on main after H1; the C++ engine targets it;
-  the pointer moves only when a trace-verified engine change lands; every engine commit is gated on `tests/fast`.
-  Done when: the branch exists, the rule is in `PERFORMANCE.md`, and the H2 CI script runs `tests/fast` against the
-  snapshot. Depends on: H1, H2.
+- [~] **C1 Freeze a semantics snapshot.** Branch pointer `semantics-v1` created on main 2026-10-17 (after the H1-H3
+  merges; the engine code is identical to the verify2 merge `36e50b4`); the C++ engine targets it; the pointer moves
+  only when a trace-verified engine change lands; every engine commit is gated on `tests/fast`.
+  Done when: the rule is in `PERFORMANCE.md` and the H2 CI script runs `tests/fast` against the snapshot. Depends
+  on: H1, H2.
 - [ ] **C2 Per-tower native set.** Replace the global `NATIVE_TOWERS` flag with a per-tower (type, upgrade path)
   set; re-sync `fs_towers.cpp` once against the snapshot; port in order of bot usage (meta loadout towers, Farm and
   bank, Village, Bomb, the three powers); training loadouts may not use unported towers (instead of porting Heli,

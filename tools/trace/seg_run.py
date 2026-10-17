@@ -7,8 +7,9 @@ tick T. Optional ignore patterns (one per line, '#' comments) are read from SEG_
 Run: python3 -I tools/venv_run.py <repo> tools/trace/seg_run.py t2@28000"""
 import subprocess, sys, os
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-T1 = "/Users/alex/Documents/Programming Projects/bloonsBot/game_data/traces/btdb_20261017_001524_p99111_m1.btrace"
-T2 = "/Users/alex/Documents/Programming Projects/bloonsBot/game_data/traces/validation/btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace"
+TRACES = os.environ.get('BLOONSIM_TRACES') or os.path.join(ROOT, 'game_data', 'traces')
+T1 = os.path.join(TRACES, "btdb_20261017_001524_p99111_m1.btrace")
+T2 = os.path.join(TRACES, "validation", "btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace")
 which = sys.argv[1] if len(sys.argv) > 1 else 'both'
 if '@' in which:  # t2@T: segment run (tools/trace/seg.py) from quiescent trace tick T
     which, seg_t = which.split('@')

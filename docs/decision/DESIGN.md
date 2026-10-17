@@ -131,7 +131,7 @@ rows below are a record of what was run, not a ranking.
 Default on swamp (not in the five): 0-1. Meta on the other four maps was not run (time cap; one game takes
 10-30 min with inline thinks).
 
-**vs the rest of the pool, default config, 10 maps x 2 sides (`scratch/res_final.jsonl`)**
+**vs the rest of the pool, default config, 10 maps x 2 sides (`docs/decision/results/res_final.jsonl`)**
 
 | Opponent | SearchPlayer | meta (baseline) |
 |---|---|---|
