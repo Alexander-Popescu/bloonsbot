@@ -1355,6 +1355,33 @@ the total spent (+0x1b4), and from both upgrade-button `CalculateUpgradeCost` fu
 
 Tests: `tests/ws9/test_ws9_prices.py`.
 
+### 6.2b Placement overlap (CONFIRMED, [fix-place])
+
+`tower_placement::can_place` @0x10053bc10 → `CMap::CanPlaceTower` @0x1002273ce (mask, `research/maps/placement.md` §3) →
+`!CTowerManager::DoesTowerOverlap(new)` @0x10016cfa6 over the placing player's towers, skipping the new tower itself and
+any tower with CanBeOverlapped (+0x215). Per pair, float32 on world positions (`GetXY` vtable +0x108, `GetX` +0x110,
+`GetY` +0x118):
+- both UseRadiusPlacement (+0x217): `CircleToCircleHitTest` @0x100852f43, overlap iff `r_new + r_old > sqrtf(d²)` (touching allowed);
+- both rect: `AABoundingBox2D::Collision` @0x1008bf3bc on the two placement boxes, strict on both axes (touching allowed).
+  The box is `GetPlacementRect` @0x1002b3f3c: SRect `{pos + (W, H)·(−0.5), W, H}` (W/H through
+  `CModifierStack::CalculatePlacementWidth`, no tower modifies them), then `AABoundingBox2D(SRect)` @0x1008bef78:
+  right = left + W, bottom = top + H;
+- mixed: the rect tower's box against `BoundingCircle2D(GetX, GetY, PlacementRadius +0x218)` of the radius tower,
+  `Collide(AABoundingBox2D const*, BoundingCircle2D const*)` @0x100852933. **Not the nearest-point test**:
+  `d = |c − box centre|` (centre = left + w·0.5 with w = right − left); `d > max(w, h)·0.5 + r` → no overlap;
+  `min(w, h)·0.5 + r > d` → overlap; otherwise overlap iff one of the edges (TL-TR, TL-BL, TR-BR, BL-BR) crosses
+  the circle: `LineCircleIntersection(p0, p1, segment = true, c, r)` @0x100852bab solves `a t² + b t + c0 = 0`
+  (a = |p1 − p0|², b = 2 (p0 − c)·(p1 − p0), c0 = |p0 − c|² − r², disc = b² + (−4a)·c0), disc < 0 → none, the root
+  `(√disc − b)/2a` is always tried and `(−b − √disc)/2a` only when disc > 0; a root in [0, 1] counts (so a tangent edge
+  overlaps). For a square box (Banana Farm 39.9², Heli 38²) the test is just `d < W/2 + r`: a circle off a corner
+  may reach into the box.
+
+Real trace swamp m1 (Speed Bananza): BananaFarm next to a MonkeyFarmer at ticks 1892 and 2826 (d 33.02 / 32.56 >
+29.95), HeliPilot next to a farmer at 4171 (29.55 > 29) and SuperMonkey next to a farm at 27423 (31.951 > 31.950) are
+all placed; the nearest-point test rejected them (box distances 7.05 .. 10.46 < r). Code: `data.mask.footprints_overlap`
+/ `overlap_grid` (`engine.placement.can_place` passes the field origin), reference `tools/decode_mask.overlaps`.
+Tests: `tests/verify/test_placement_overlap_trace2.py`.
+
 ### 6.3 Sub-towers and aircraft (partial)
 
 - **Lifetimes.** A tower's real-time `Duration` lifetime runs always. A round-time `TowerLifetime` (sentries; `+0x32c`) counts down only while a round is active (`CBaseTower::Process` 0x1002b26be–0x1002b2707).
@@ -1783,6 +1810,7 @@ The Sandbox trace `game_data/traces/btdb_20261017_001524_p99111_m1.btrace` (snow
 - **A mirror never sets the global power lock:** `player.global_cd` stays 0.0 through every power use on both (mirror) fields, while Speed_Bananza's PowerGlobalCooldown makes the sim's lock 3.98 s after the tick-182 use. `trace.diff` skips `player.global_cd` in spectating traces by default (`SPECTATOR_IGNORE`).
 - **Monkey Farmer** (§6.4b): placed outside the loadout (field 1 tick 250; field 0 ticks 393, 499, 604: no count limit), free; fires every 2 ticks from the tick after placement; claims and collections match tick for tick.
 - **[spectator] Modelled since (`MatchConfig.spectator`, RUNBOOK §4):** a spectator (`CGameScreen+0x1070 == -1`) reseeds on every `SHostStartingARound` arrival (`HandleHostStartingARound` 0x1004dbe03-0x1004dbe0f), and its `StartRound` skips the fail-safe timer, round seed and ReSeedTowers (0x1004d2ca1-0x1004d2cb4 -> 0x1004d2e26); its `HandleEvent(CRoundEndedEvent)` schedules nothing (0x1004d79a3). `AddTimer` @0x1004d2ade drops a timer that would fire later than an existing timer for the same round, so some arrivals show only as a reseed (park trace t2777). A mirror's tower RNG on an upgrade is the owner's value carried by network event 17 (+0x14, written at 0x10021ce92 to the tower and its +0x128 list); the type-0 step in `HandleEvent(CTowerUpgradedEvent)` is skipped (0x100218911). All Battles TV upgrades show exactly one MINSTD step, i.e. the two copies agree. NOT modelled, not spectator-specific: `CRoundManager+0x40` (`round.active`, also the weapons' round-in-progress gate, `CWeapon::Process` @0x10036cff3 / `BeginFiring` @0x10036d2c4) is cleared at a round end only when SandboxGame == 1 (`CGame::HandleEvent(CRoundEndedEvent)` 0x100217994-0x1002179a0; `CRoundManager::EndRound` is called only by `CSandboxHud::ClearBloons`), so outside Sandbox it stays 1 from round 1 on; the sim clears it at completion (mine trace, first divergence tick 1273).
+- **Placement overlap is not the nearest-point test** (§6.2b): four placements (ticks 1892, 2826, 4171, 27423) the sim rejected as `overlap` are in the trace; `Collide(AABoundingBox2D, BoundingCircle2D)` @0x100852933 allows them (centre distance > max(W, H)/2 + r).
 - **Tower reseed on a spectator is 7 ticks after the round start (now modelled, see above):** round 1 starts at tick 360 on both mirrors, but the towers keep their clock-seeded states until tick 367, where 743 = 282475249 (ReSeedTowers value #2), 744 = 1622650073 (#3) and 799 = #1 (16807) + 2 MINSTD draws (a pending banana's FireAt in the same tick). The order (field 0's towers first, then field 1's) confirms §7.2; the delay fits `HandleHostStartingARound` arriving one latency after the round start. The sim reseeds at its round start (tick 360), which is now the first divergence (tick 360, slot 0, `towers[0].rng` real 821756967 sim 16807). Ticks 1-359 match (719 frames).
 
 ### Battles TV trace, mine (2026-10-17)

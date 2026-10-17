@@ -10,6 +10,7 @@ Coordinates are side-local mask px (240x320, origin top-left).
 
 from __future__ import annotations
 
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -149,19 +150,149 @@ def mask_allows(mask: Mask, fp: Footprint, x: float, y: float,
     return False
 
 
+_F32 = struct.Struct("<f")
+
+
+def _f(v: float) -> float:
+    """Round to float32 (== bloonsim.f32.f32; kept local like the rest of this module)."""
+    return _F32.unpack(_F32.pack(v))[0]
+
+
+def _sqrtf(v: float) -> float:
+    return _f(v ** 0.5) if v >= 0.0 else float("nan")  # MATHS::sqrtf (sqrtss; double sqrt then rounding is exact)
+
+
+def placement_aabb(fp: Footprint, x: float, y: float) -> tuple[float, float, float, float]:
+    """(left, right, top, bottom) in float32: CBaseTower::GetPlacementRect @0x1002b3f3c returns the SRect
+    {x - W/2, y - H/2, W, H} (``pos + (W, H) * -0.5``), AABoundingBox2D(SRect) @0x1008bef78 adds right = left + W,
+    bottom = top + H. (CModifierStack::CalculatePlacementWidth on W and H: no tower modifies them; ignored.)"""
+    w, h = _f(fp.w), _f(fp.h)
+    left = _f(x + _f(w * -0.5))
+    top = _f(y + _f(h * -0.5))
+    return left, _f(left + w), top, _f(top + h)
+
+
+def segment_circle_intersects(p0: tuple[float, float], p1: tuple[float, float], c: tuple[float, float],
+                              r: float) -> bool:
+    """LineCircleIntersection(p0, p1, segment=true, c, r, out) @0x100852bab, float32: the quadratic
+    a t^2 + b t + c0 = 0 of p0 + t (p1 - p0) on the circle; a root counts when 0 <= t <= 1. disc < 0: none; the root
+    (-b + sqrt(disc)) / 2a is always tried, (-b - sqrt(disc)) / 2a only when disc > 0. A degenerate segment (a = 0)
+    gives NaN roots: no intersection."""
+    dx, dy = _f(p1[0] - p0[0]), _f(p1[1] - p0[1])
+    fx, fy = _f(p0[0] - c[0]), _f(p0[1] - c[1])
+    a = _f(_f(dx * dx) + _f(dy * dy))
+    b = _f(_f(_f(fx * dx) + _f(fy * dy)) * 2.0)
+    c0 = _f(_f(_f(fx * fx) + _f(fy * fy)) - _f(r * r))
+    disc = _f(_f(b * b) + _f(_f(-4.0 * a) * c0))
+    if disc < 0.0:
+        return False
+    s = _sqrtf(disc)
+    a2 = _f(a + a)
+
+    def in01(num: float) -> bool:
+        if a2 == 0.0:
+            return False  # num / 0 is +-inf or NaN in the game: never inside [0, 1]
+        t = _f(num / a2)
+        return 0.0 <= t <= 1.0
+
+    if in01(_f(s - b)):
+        return True
+    return disc > 0.0 and in01(_f(-b - s))
+
+
+def aabb_circle_collide(box: tuple[float, float, float, float], c: tuple[float, float], r: float) -> bool:
+    """Collide(AABoundingBox2D const*, BoundingCircle2D const*) @0x100852933, float32. NOT the clamp test:
+    d = |c - box centre|; d > max(W, H)/2 + r -> false (the early-out uses the half of the LONGER SIDE, not the
+    half-diagonal: a circle off a corner is never tested against the box); min(W, H)/2 + r > d -> true; else true
+    iff the circle crosses one of the four edges (LineCircleIntersection as a segment)."""
+    left, right, top, bottom = box
+    w, h = _f(right - left), _f(bottom - top)
+    mx, my = _f(_f(w * 0.5) + left), _f(_f(h * 0.5) + top)
+    ddx, ddy = _f(c[0] - mx), _f(c[1] - my)
+    d = _sqrtf(_f(_f(ddx * ddx) + _f(ddy * ddy)))
+    if d > _f(_f(max(w, h) * 0.5) + r):
+        return False
+    if _f(_f(min(w, h) * 0.5) + r) > d:
+        return True
+    tl, tr, bl, br = (left, top), (right, top), (left, bottom), (right, bottom)
+    return any(segment_circle_intersects(p, q, c, r) for p, q in ((tl, tr), (tl, bl), (tr, br), (bl, br)))
+
+
 def footprints_overlap(fp_new: Footprint, p_new: tuple[float, float],
-                       fp_old: Footprint, p_old: tuple[float, float]) -> bool:
-    """CTowerManager::DoesTowerOverlap pairwise test (only the EXISTING tower's CanBeOverlapped matters;
-    circle-circle touching allowed; rect-circle strictness UNKNOWN, strict ``<`` as in decode_mask.py)."""
+                       fp_old: Footprint, p_old: tuple[float, float],
+                       origin: tuple[float, float] = (0.0, 0.0)) -> bool:
+    """CTowerManager::DoesTowerOverlap @0x10016cfa6 pairwise test, float32 (only the EXISTING tower's
+    CanBeOverlapped, +0x215, matters). Both UseRadiusPlacement: CircleToCircleHitTest @0x100852f43 (``r1 + r2 >
+    sqrtf(d^2)``: touching allowed). Both rect: AABoundingBox2D::Collision @0x1008bf3bc (strict on both axes:
+    touching allowed). Mixed: the rect tower's placement AABB vs the radius tower's BoundingCircle2D(GetX, GetY,
+    PlacementRadius) through :func:`aabb_circle_collide` (its early-out lets a circle sit off a box corner).
+    The game works on world positions: ``origin`` is the field's world origin (side-local positions + origin)."""
     if fp_old.can_be_overlapped:
         return False
-    a, b = footprint_shape(fp_new, *p_new), footprint_shape(fp_old, *p_old)
-    if a[0] == "circle" and b[0] == "circle":
-        d = ((p_new[0] - p_old[0]) ** 2 + (p_new[1] - p_old[1]) ** 2) ** 0.5
-        return a[1] + b[1] > d  # CircleToCircleHitTest: touching is allowed
-    if a[0] == "rect" and b[0] == "rect":
-        return a[2] > b[1] and b[2] > a[1] and a[4] > b[3] and b[4] > a[3]
-    rect, circ, c = (b, a, p_new) if a[0] == "circle" else (a, b, p_old)
-    nx = min(max(c[0], rect[1]), rect[2])
-    ny = min(max(c[1], rect[3]), rect[4])
-    return (c[0] - nx) ** 2 + (c[1] - ny) ** 2 < circ[1] ** 2  # Collide(AABB, circle): strictness UNKNOWN
+    nx, ny = _f(_f(p_new[0]) + origin[0]), _f(_f(p_new[1]) + origin[1])
+    ox, oy = _f(_f(p_old[0]) + origin[0]), _f(_f(p_old[1]) + origin[1])
+    if fp_new.use_radius and fp_old.use_radius:
+        dx, dy = _f(ox - nx), _f(oy - ny)
+        return _f(_f(fp_new.radius) + _f(fp_old.radius)) > _sqrtf(_f(_f(dx * dx) + _f(dy * dy)))
+    if fp_new.use_radius:
+        return aabb_circle_collide(placement_aabb(fp_old, ox, oy), (nx, ny), _f(fp_new.radius))
+    if fp_old.use_radius:
+        return aabb_circle_collide(placement_aabb(fp_new, nx, ny), (ox, oy), _f(fp_old.radius))
+    a, b = placement_aabb(fp_new, nx, ny), placement_aabb(fp_old, ox, oy)
+    return a[1] > b[0] and b[1] > a[0] and a[3] > b[2] and b[3] > a[2]
+
+
+def overlap_grid(X: np.ndarray, Y: np.ndarray, fp_new: Footprint, fp_old: Footprint,
+                 p_old: tuple[float, float], origin: tuple[float, float] = (0.0, 0.0)) -> np.ndarray:
+    """:func:`footprints_overlap` for arrays of new centres (numpy float32, the same operations element-wise)."""
+    F = np.float32
+    if fp_old.can_be_overlapped:
+        return np.zeros(np.shape(X), dtype=bool)
+    nx = (np.asarray(X, dtype=F) + F(origin[0])).astype(F)
+    ny = (np.asarray(Y, dtype=F) + F(origin[1])).astype(F)
+    ox, oy = F(F(p_old[0]) + F(origin[0])), F(F(p_old[1]) + F(origin[1]))
+
+    def box(fp, x, y):
+        left = np.asarray(x + F(F(fp.w) * F(-0.5)), dtype=F)
+        top = np.asarray(y + F(F(fp.h) * F(-0.5)), dtype=F)
+        return left, left + F(fp.w), top, top + F(fp.h)
+
+    if fp_new.use_radius and fp_old.use_radius:
+        dx, dy = ox - nx, oy - ny
+        return F(F(fp_new.radius) + F(fp_old.radius)) > np.sqrt(dx * dx + dy * dy)
+    if not fp_new.use_radius and not fp_old.use_radius:
+        a, b = box(fp_new, nx, ny), box(fp_old, ox, oy)
+        return (a[1] > b[0]) & (b[1] > a[0]) & (a[3] > b[2]) & (b[3] > a[2])
+    if fp_new.use_radius:
+        bx, (cx, cy), r = box(fp_old, ox, oy), (nx, ny), F(fp_new.radius)
+    else:
+        bx, (cx, cy), r = box(fp_new, nx, ny), (ox, oy), F(fp_old.radius)
+    left, right, top, bottom = (np.broadcast_to(np.asarray(v, dtype=F), np.shape(nx)) for v in bx)
+    cx = np.broadcast_to(np.asarray(cx, dtype=F), np.shape(nx))
+    cy = np.broadcast_to(np.asarray(cy, dtype=F), np.shape(nx))
+    w, h = right - left, bottom - top
+    mx, my = w * F(0.5) + left, h * F(0.5) + top
+    ddx, ddy = cx - mx, cy - my
+    d = np.sqrt(ddx * ddx + ddy * ddy)
+    far = d > np.maximum(w, h) * F(0.5) + r
+    near = (np.minimum(w, h) * F(0.5) + r) > d
+
+    def seg(p0x, p0y, p1x, p1y):
+        dx, dy = p1x - p0x, p1y - p0y
+        fx, fy = p0x - cx, p0y - cy
+        a = dx * dx + dy * dy
+        b = (fx * dx + fy * dy) * F(2.0)
+        c0 = (fx * fx + fy * fy) - r * r
+        disc = b * b + (F(-4.0) * a) * c0
+        with np.errstate(invalid="ignore", divide="ignore"):
+            s = np.sqrt(disc)
+            a2 = a + a
+            t1 = (s - b) / a2
+            t2 = (-b - s) / a2
+        hit1 = (t1 >= F(0)) & (t1 <= F(1))
+        hit2 = (disc > F(0)) & (t2 >= F(0)) & (t2 <= F(1))
+        return ~(disc < F(0)) & (hit1 | hit2)
+
+    edges = (seg(left, top, right, top) | seg(left, top, left, bottom) | seg(right, top, right, bottom)
+             | seg(left, bottom, right, bottom))
+    return ~far & (near | edges)

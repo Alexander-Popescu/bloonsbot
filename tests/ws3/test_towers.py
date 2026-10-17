@@ -208,7 +208,7 @@ class _Mask:
     width, height = 240, 320
 
 
-def _overlaps(fp_new, p_new, fp_old, p_old):  # test stand-in for data.mask.footprints_overlap (circles only)
+def _overlaps(fp_new, p_new, fp_old, p_old, origin=(0.0, 0.0)):  # stand-in for data.mask.footprints_overlap
     if fp_old.can_be_overlapped:
         return False
     d = math.hypot(p_new[0] - p_old[0], p_new[1] - p_old[1])
