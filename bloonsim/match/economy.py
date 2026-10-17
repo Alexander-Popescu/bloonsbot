@@ -75,11 +75,21 @@ def add_cash(ms: "MatchState", ctx: "StepContext", player: int, amount: float, s
     return amount
 
 
+def cash_gated(ms: "MatchState") -> bool:
+    """Whether purchases are refused for insufficient cash. Not in [sandbox] (the HUD tops cash up) nor in
+    [spectator] mode: both fields are mirrors that apply the owner's purchases as they arrive over the network (the
+    owner's client already checked its own cash), and a mirror's cash is a network copy that may be debited before
+    the purchase message arrives (trace btdb_20261017_163720 tick 2182/2183) or long after it (3368/3390); the sim
+    still debits, and ``SetCash`` re-synchronises it from the recording."""
+    return not (ms.config.sandbox or getattr(ms.config, "spectator", False))
+
+
 def spend(ms: "MatchState", ctx: "StepContext", player: int, amount: float) -> bool:
-    """Deduct ``amount`` if ``amount <= cash``; False otherwise. [sandbox] Always deducts (cash may go negative)."""
+    """Deduct ``amount`` if ``amount <= cash``; False otherwise. [sandbox] / [spectator] Always deducts (cash may
+    go negative; :func:`cash_gated`)."""
     p = ms.players[player]
     amount = float(amount)
-    if not amount <= p.cash and not ms.config.sandbox:
+    if not amount <= p.cash and cash_gated(ms):
         return False
     p.cash -= amount
     _bump(p.stats, "spent", amount)

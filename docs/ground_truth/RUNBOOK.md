@@ -151,6 +151,54 @@ three extra inputs derived from the trace (`derive_actions(spectator=True)`):
   a mirror (`CGame::ApplyPlayerDamage` returns at once for simulation type 1), so `player.lives` is compared against
   the values the players' clients sent.
 
+Further mirror rules and inputs (all only in spectator mode):
+
+* **Cash.** A mirror's cash is a network copy, not the player's ledger: the owner's purchases are not debited when
+  they arrive (mine trace: Apprentice upgrade seen at 3368, cash 1220 -> 20 only at 3390; the placement at 591 is
+  debited at 611, but the upgrade at 2183 already at 2182), and click collections are not derived. So (a) purchases
+  are never refused for insufficient cash (`match.economy.cash_gated`; the owner's client already checked its own
+  cash), the sim still debits the price, and (b) `SetCash(cash, income)` sets the sim's cash and income to the
+  recorded values whenever they change (recorded in frame t, applied at the start of tick t + 1, so the sim's own
+  debits and payouts of tick t stay visible in frame t). Syncing alone is not enough: a gate would still refuse the
+  2183 upgrade after the 2182 debit. `player.cash` / `player.income` still differ for the ticks between a purchase and
+  its network debit; ignore them when that matters.
+* **Sends.** A `SendBloons` is the owner's sent-wave message: it skips the sender-side queue check (the owner checked
+  its own mirror of the receiver's queue, which the spectator does not have; mine tick 9332: the sim's queue was
+  still full at the derived send tick, the real head finished one tick before the arrival). It still enters the
+  receiver's queue on delivery, one tick after the stamp (= the recorded arrival tick), where `IsBloonSendQueueFull`
+  applies. Sent waves are identified by wave id; the game reuses a finished wave's memory (mine: 70 sends were lost
+  when keyed by pointer).
+* **Collections.** On a mirror the owner's banana collection shows as a pickup (`CCollectableTask`) replaced by a
+  `CTextEffectTask` at the same spot, without the hover pull: derived as `CollectAt(pickup)` (park: 17).
+* **Track powers apply after the tick.** A mirror receives the power event after `CGame::Process`: the Monkey Acid
+  blob is listed in frame t but first collides in t + 1 (park 1965). Track power uses are `late` timed actions; the
+  diff applies them in END_CHECK of their tick (`trace.diff._LateActions`). Other categories are applied at tick
+  start as before (not observed to lag: mine Tower Boost 10817).
+* **Empty regions (mirror-only).** The owner declares regions of its track empty (`CGame::HandleDeclaredEmptyRegions`
+  0x100218e9e, ES §1.3) and the mirror deletes the bloons there: they vanish without popping, children or a leak
+  (park field 1: about every 2 s from tick 2657). Derived as `RemoveBloon(type, distance)` for bloons that vanish
+  unpopped (health > 0), leave no child within 6 of their distance, are not within 60 px of a task that hit something
+  that tick and did not leak, in a frame where at least one such bloon had no status (a glued bloon alone may have
+  died of damage over time). The sim deletes the live bloon of that type nearest the distance (within 0.5); there is
+  no region model.
+* **FollowPlayer aircraft (Heli).** A spectating trace records no player cursor (`cursor_x/y` is 0). The Heli
+  aircraft is not a recorded tower; its position is known only where it fires (its new `CMultiFireTask`, = the
+  position at the start of that tick). Between two such samples a constant cursor is solved
+  (`inputs.follow_player_cursor`, bisection along the ray to the next sample) so that the FollowPlayer flight model
+  (`step = min(|v|^2, speed) * dt * v/|v|`, world-unit rounding) reaches the next sample; it is emitted as `SetCursor`
+  at the first sample's tick. Both fields are handled. Limits: the path between samples is a guess (the real cursor
+  moved), so a sim Heli can come into range of a bloon the real one never saw (mine tick 11074: the sim fires in a
+  gap without samples); with several Helis on a field one cursor drives them all and it is solved from one leader at a
+  time; `AvoidOtherAircraft` pushes and map clamping are not inverted (swamp: errors up to 30 px with 12 Helis).
+* **Temple.** A placed tower that vanishes up to 2 frames after a Temple (Sacrifice) upgrade on its field is
+  sacrificed, not sold (swamp: SuperMonkey 926 gone at 12250 after 924's tier 4 at 12249).
+* Not handled: Dartling (ManualPassive) aim points are still derived from the shot direction after the revealing
+  shot (park 3556: darts off by 0.02-0.08 px).
+
+Two diff options help with long traces: `--ignore-label 'LABELGLOB::PATHGLOB'` ignores a field only on entities
+whose label matches (e.g. `'tower #* (BananaFarm*::towers.*.rng'`), and `--scan` keeps comparing to the end and lists
+the first occurrence of every distinct (slot, field, entity types) difference with counts.
+
 Per-field round completion stays local (the round-end check in `CGame::ProcessGame` is not gated on the simulation
 type), and a completed round schedules nothing. `--no-spectator` runs a spectating trace with the sim's own scheduler,
 reseeds and lives. Authoritative traces never use spectator mode. Known engine divergence, not specific to spectating:

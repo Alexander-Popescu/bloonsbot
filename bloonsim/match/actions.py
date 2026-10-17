@@ -165,14 +165,43 @@ class SetLives:
     lives: int
 
 
+@dataclass(frozen=True, slots=True)
+class SetCash:
+    """[spectator] ``MatchConfig.spectator`` only: the acting player's (mirror) cash, and income when given, are set to
+    the values a spectating trace recorded. A mirror's profile cash is a network copy: it is not debited when the
+    owner's purchase arrives (Battles TV trace btdb_20261017_163720: Apprentice upgrade seen at tick 3368, cash
+    1220 -> 20 only at 3390; the placement at 591 is debited at 611, the upgrade at 2183 already at 2182), so the
+    sim's ledger is re-synchronised from the recording (``trace.inputs.derive_actions``)."""
+
+    cash: float
+    income: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RemoveBloon:
+    """[spectator] ``MatchConfig.spectator`` only, MIRROR-ONLY: a bloon of type ``bloon`` at track distance
+    ``distance`` (its value at the start of the tick) on the acting player's field is deleted without popping, no
+    children, no leak: ``CGame::HandleDeclaredEmptyRegions`` @0x100218e9e (ES §1.3), the owner telling the mirror
+    that a region of its track is empty. Not modelled as regions: a spectating trace shows the bloons that vanished
+    (``trace.inputs.derive_actions``) and the sim removes the matching one (same type, nearest distance within
+    :data:`REMOVE_BLOON_TOL`); rejected when none matches."""
+
+    bloon: str
+    distance: float
+
+
+#: [spectator] RemoveBloon: largest |sim distance - recorded distance| of the bloon it removes
+REMOVE_BLOON_TOL = 0.5
+
+
 Action = Union[PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand,
                SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank, SandboxSpawn, SandboxStartRound,
-               SetCursor, HostStartRound, HostRoundScheduled, SetLives]
+               SetCursor, HostStartRound, HostRoundScheduled, SetLives, SetCash, RemoveBloon]
 
 ACTION_TYPES: tuple[type, ...] = (PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility,
                                   TowerCommand, SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank,
                                   SandboxSpawn, SandboxStartRound, SetCursor, HostStartRound, HostRoundScheduled,
-                                  SetLives)
+                                  SetLives, SetCash, RemoveBloon)
 
 
 class RejectReason(enum.Enum):

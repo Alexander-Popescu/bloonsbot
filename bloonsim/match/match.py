@@ -666,12 +666,12 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
         price = 0.0
     else:
         gate = _sab.ui_gate_price(ms, gd, p, gd.towers[a.tower].base_cost)
-        if gate is not None and not gate <= ms.players[p].cash and not ms.config.sandbox:
+        if gate is not None and not gate <= ms.players[p].cash and economy.cash_gated(ms):
             # [pw-sabotage] Price Gouge: CTowerSelectionScreen::CanAffordTower @0x100576e96 (UITowerCostMult price)
             return reject(RejectReason.INSUFFICIENT_CASH, cost=gate)
         price = tower_price(ms, gd, p, gd.towers[a.tower].base_cost, x, y, type_name=a.tower)
-    # cost is checked before the mask (tower_placement::can_place); [sandbox] never blocked on cash
-    if not price <= ms.players[p].cash and not ms.config.sandbox:
+    # cost is checked before the mask (tower_placement::can_place); [sandbox] / [spectator] never blocked on cash
+    if not price <= ms.players[p].cash and economy.cash_gated(ms):
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
     side = ms.sides[p]
     chk = placement.can_place(side, gd, ms.config.map_name, a.tower, x, y)
@@ -716,7 +716,7 @@ def _do_upgrade(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     if (tiers[0], tiers[1]) not in tdef.legal_combos:
         return reject(RejectReason.ILLEGAL_CROSSPATH)
     price = tower_price(ms, gd, p, tdef.upgrade_prices[a.path][tier - 1], t.x, t.y, tower_id=t.id)
-    if not price <= ms.players[p].cash and not ms.config.sandbox:  # [sandbox] never blocked on cash
+    if not price <= ms.players[p].cash and economy.cash_gated(ms):  # [sandbox] / [spectator] never blocked on cash
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
     towers.apply_upgrade(ms.sides[p], gd, ctx, t, a.path, price)
     economy.spend(ms, ctx, p, price)
@@ -943,6 +943,44 @@ def _do_set_lives(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     return _ok(ctx, sa, lives=int(sa.action.lives))
 
 
+def _do_set_cash(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    """[spectator] The mirror's cash (and income) as recorded (actions.SetCash)."""
+    from bloonsim.match.actions import RejectReason
+
+    if not ms.config.spectator:
+        return reject(RejectReason.UNSUPPORTED, why="SetCash needs MatchConfig.spectator")
+    p = ms.players[sa.player]
+    p.cash = float(sa.action.cash)
+    if sa.action.income is not None:
+        p.income = float(sa.action.income)
+    return _ok(ctx, sa, cash=p.cash)
+
+
+def _do_remove_bloon(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    """[spectator] Mirror-only empty-region removal (actions.RemoveBloon): ``engine.bloons.remove_bloon`` of the live,
+    unpopped bloon of that type nearest the recorded distance."""
+    from bloonsim.engine import bloons as B
+    from bloonsim.match.actions import REMOVE_BLOON_TOL, RejectReason
+
+    if not ms.config.spectator:
+        return reject(RejectReason.UNSUPPORTED, why="RemoveBloon needs MatchConfig.spectator")
+    side = ms.sides[sa.player]
+    b = side.bloons
+    order = B.tables(gd).order
+    best, err = None, float(REMOVE_BLOON_TOL)
+    for row in range(b.n):
+        if not b.alive[row] or b.popped[row] or order[int(b.type_idx[row])] != sa.action.bloon:
+            continue
+        e = abs(float(b.distance[row]) - float(sa.action.distance))
+        if e <= err:
+            best, err = row, e
+    if best is None:
+        return reject(RejectReason.INVALID_ARGUMENT, why="no such bloon")
+    bid = int(b.id[best])
+    B.remove_bloon(side, best, counts_as_popped=True)
+    return _ok(ctx, sa, bloon_id=bid)
+
+
 def _do_set_cursor(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     """[verify2] Store the player's cursor (``SetCursor``); :func:`apply_cursor` hands it to FollowPlayer aircraft."""
     a = sa.action
@@ -976,7 +1014,7 @@ def _build_dispatch() -> dict[type, Callable[..., "ActionResult"]]:
             A.CollectAt: _do_collect, A.HoverCollect: _do_hover, A.WithdrawBank: _do_withdraw, A.SandboxSpawn: _do_sandbox_spawn,
             A.SandboxStartRound: _do_sandbox_start_round, A.SetCursor: _do_set_cursor,
             A.HostStartRound: _do_host_start_round, A.HostRoundScheduled: _do_host_round_scheduled,
-            A.SetLives: _do_set_lives}
+            A.SetLives: _do_set_lives, A.SetCash: _do_set_cash, A.RemoveBloon: _do_remove_bloon}
 
 
 _DISPATCH = _build_dispatch()

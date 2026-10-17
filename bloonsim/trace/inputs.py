@@ -48,6 +48,9 @@ class TimedAction:
     tick: int
     player: int
     action: A.Action
+    #: [spectator] applied after the tick's phases (``trace.diff`` runs it in END_CHECK) instead of at APPLY_ACTIONS:
+    #: a mirror handles some network events after ``CGame::Process`` (:data:`MIRROR_LATE_POWER_CATEGORIES`)
+    late: bool = False
 
 
 def ordinal_ref(k: int) -> int:
@@ -63,7 +66,10 @@ def to_json(actions: Iterable[TimedAction], tower_ref: str = REF_ORDINAL, notes:
     out = []
     for ta in actions:
         args = {f.name: _plain(getattr(ta.action, f.name)) for f in dataclasses.fields(ta.action)}
-        out.append({"tick": ta.tick, "player": ta.player, "type": type(ta.action).__name__, "args": args})
+        e = {"tick": ta.tick, "player": ta.player, "type": type(ta.action).__name__, "args": args}
+        if ta.late:
+            e["late"] = True
+        out.append(e)
     return {"format": FORMAT, "version": VERSION, "tower_ref": tower_ref, "actions": out, "notes": list(notes)}
 
 
@@ -80,7 +86,7 @@ def from_json(d: dict) -> tuple[list[TimedAction], str]:
         if cls is None:
             raise ValueError(f"unknown action type {e['type']!r}")
         args = {k: tuple(v) if isinstance(v, list) else v for k, v in e.get("args", {}).items()}
-        out.append(TimedAction(int(e["tick"]), int(e["player"]), cls(**args)))
+        out.append(TimedAction(int(e["tick"]), int(e["player"]), cls(**args), bool(e.get("late", False))))
     return out, str(d.get("tower_ref", REF_ORDINAL))
 
 
@@ -201,6 +207,34 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       ``HostStartRound(round)`` by player s at ``t``; every ``SHostStartingARound`` arrival found by
       :class:`SpectatorMessageScan` -> ``HostRoundScheduled(round)`` by player 0 at ``t`` (tower reseed); a change
       of the recorded lives of field s -> ``SetLives(lives)`` by player s at ``t`` (network event 9).
+      Further mirror inputs (all ``spectator`` only, see RUNBOOK §4):
+
+      - [spec-cash] a change of the recorded (cash, income) of field s in frame ``t`` (and the first frame) ->
+        ``SetCash(cash, income)`` by player s at ``t + 1`` (the mirror's values entering the next tick; the sim's own
+        debits / payouts of tick ``t`` stay visible in frame ``t``). Purchases are not cash-gated in spectator mode
+        (``match.economy.cash_gated``).
+      - [spec-collect] a pickup (``CCollectableTask``) of field s that is gone in frame ``t`` while a new
+        ``CTextEffectTask`` stands within :data:`MIRROR_COLLECT_TOL` of its last position, with no
+        ``CCollectCollectableTask`` in this or the previous frame -> ``CollectAt(pickup)`` by player s at ``t``: the
+        owner's collection arriving over the network (a mirror never runs the hover pull).
+      - [spec-power] a power of a category in :data:`MIRROR_LATE_POWER_CATEGORIES` -> its ``ActivatePower`` is
+        ``late`` (applied after the tick's phases: the mirror handles the power event after ``CGame::Process``, so
+        e.g. a Monkey Acid blob is listed in frame ``t`` but first collides in ``t + 1``).
+      - [spec-empty] a bloon of field s listed in frame ``t - 1`` and absent from frame ``t`` that was not popped
+        (popped byte clear, health > 0), left no child (no new bloon within :data:`EMPTY_CHILD_DIST` of its
+        distance), was near no task that hit something this tick (:data:`EMPTY_HIT_RADIUS`) and did not leak
+        (distance below the field's largest recorded distance minus :data:`EMPTY_LEAK_MARGIN`), in a frame where at
+        least one such bloon had no status (a glued bloon alone may have died of damage over time) ->
+        ``RemoveBloon(type, distance at t - 1)`` by player s at ``t`` (``CGame::HandleDeclaredEmptyRegions``,
+        mirror-only).
+      - [spec-heli] a FollowPlayer aircraft (the first entry of its parent's ``AircraftList``, InitialFlightMode
+        FollowPlayer; the aircraft's id is its parent tower's id + 1) has no recorded cursor: its position is only
+        sampled where it fires (a new positioned non-projectile task it owns, e.g. ``CMultiFireTask``: the position
+        at the start of that tick, weapons run before ``UpdateMotion``). Between two samples a constant cursor is
+        solved (:func:`follow_player_cursor`) so that the FollowPlayer flight model reaches the next sample exactly
+        -> ``SetCursor`` by the owner at the first sample's tick.
+    [spec-waves] Sent waves are told apart by their wave ``id`` (the game reuses a finished wave's memory, so the
+    pointer is not an identity: Battles TV trace btdb_20261017_163720 tick 3021, wave 109 at wave 103's address).
     Not derived (noted): click collection, bank withdrawal, tower commands (aircraft flight modes).
     The sim stamp is ``t - tick_offset``. With subsampled traces (``every > 1``) stamps are only accurate to the
     sampling period.
@@ -213,14 +247,23 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     first_step: dict[str, float] = {}
     towers: list[dict[int, _TowerTrack]] = [{}, {}]
     placed = [0, 0]
-    waves_seen: list[set[int]] = [set(), set()]
+    waves_seen: list[set[Any]] = [set(), set()]
     uses: list[dict[int, int]] = [{}, {}]
     every = 1
 
-    def add(tick: int, player: int, action: A.Action) -> None:
+    def add(tick: int, player: int, action: A.Action, late: bool = False) -> None:
         nonlocal seq
-        out.append((tick - tick_offset, player, seq, TimedAction(tick - tick_offset, player, action)))
+        out.append((tick - tick_offset, player, seq, TimedAction(tick - tick_offset, player, action, late)))
         seq += 1
+
+    def late_power(pname: str) -> bool:
+        """[spec-power] a mirror applies this power's network event after CGame::Process"""
+        pd = gd.powers.get(pname) if (spectator and gd is not None) else None
+        return pd is not None and pd.category in MIRROR_LATE_POWER_CATEGORIES
+
+    cash_seen: list[tuple[float, float] | None] = [None, None]
+    sacrifice_until = [-1, -1]  # [spec-temple] last frame in which a vanished tower counts as sacrificed
+    mirror = _MirrorDeriver(gd, xform, add, local_slot) if spectator else None
 
     manual_shots: list[dict[tuple[int, int], int]] = [{}, {}]
     manual_state: list[dict[tuple[int, int], int]] = [{}, {}]
@@ -257,7 +300,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                 ref = None
                 if gd is not None and tname in gd.powers:
                     px, py = _xy(xform, s, tw)
-                    add(t, s, A.ActivatePower(tname, px, py))
+                    add(t, s, A.ActivatePower(tname, px, py), late_power(tname))
                     power_towers_now.add(tname)
                 elif _placeable(tname, s, gd, loadouts) and not _created_by_tower(tname, tw, gd):
                     ref = ordinal_ref(placed[s])
@@ -341,10 +384,14 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                         add(t, s, A.SetAimPoint(tr.ref, float(ax), float(ay)))
                         tr.aim = aim
             tr.rng = int(tw["rng"])
+        if sacrifice:
+            sacrifice_until[s] = t + SACRIFICE_WINDOW
         for tid in [k for k in towers[s] if k not in cur_towers]:
             tr = towers[s].pop(tid)
             if tr.ref is not None:
-                if sacrifice:  # [verify1] taken by the Temple bought this frame (real trace tick 5955), not sold
+                # [verify1] taken by the Temple bought this frame (real trace tick 5955), not sold; [spec-temple] or a
+                # few frames later (Battles TV trace 164552: SuperMonkey 924's tier 4 at 12249, 926 gone at 12250)
+                if t <= sacrifice_until[s]:
                     notes.append(f"tick {t}: tower {tid} on field {s} sacrificed (not a sale)")
                     continue
                 add(t, s, A.SellTower(tr.ref))
@@ -369,6 +416,14 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             if lives_seen[s] is not None and lv != lives_seen[s]:
                 add(t, s, A.SetLives(lv))  # [spectator] network event 9 (the owner's ApplyPlayerDamage)
             lives_seen[s] = lv
+        if spectator and fr.player is not None and fr.player.get("cash") is not None:
+            # [spec-cash] the mirror's cash / income entering tick t + 1
+            ck = (float(fr.player["cash"]), float(fr.player.get("income", 0.0)))
+            if ck != cash_seen[s]:
+                add(t + 1, s, A.SetCash(ck[0], ck[1] if fr.player.get("income") is not None else None))
+            cash_seen[s] = ck
+        if mirror is not None:
+            mirror.feed(fr, nm, getattr(nm, "classes", None) or get_classes() or {}, towers[s])
         if sandbox:
             for b in fr.bloons:
                 if b["id"] in bloons_seen[s]:
@@ -413,9 +468,11 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             hover_seen[s] = cur_hover
             pick_seen[s] = cur_pick
         for w in fr.waves:
-            if w["queue"] != 0 or w["ptr"] in waves_seen[s]:
+            # [spec-waves] the wave id, not the reused heap pointer (pointer only for records without an id)
+            wkey = ("id", w["id"]) if w.get("id") else ("ptr", w.get("ptr"))
+            if w["queue"] != 0 or wkey in waves_seen[s]:
                 continue
-            waves_seen[s].add(w["ptr"])
+            waves_seen[s].add(wkey)
             bname = bloon_name(w["bloon_type"])
             send = _find_send(gd, bname, w["count"], w["raw_interval"])
             if send.startswith("?"):
@@ -441,12 +498,12 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     if piles:
                         gx, gy = piles.pop(0)
                         px, py = _xy(xform, s, {"x": gx, "y": gy})
-                        add(t, s, A.ActivatePower(pname, px, py))
+                        add(t, s, A.ActivatePower(pname, px, py), late_power(pname))
                         continue
                     notes.append(f"tick {t}: power {pname} used by player {s}; no spike pile found")
-                    add(t, s, A.ActivatePower(pname))
+                    add(t, s, A.ActivatePower(pname), late_power(pname))
                     continue
-                add(t, s, A.ActivatePower(pname))
+                add(t, s, A.ActivatePower(pname), late_power(pname))
                 notes.append(f"tick {t}: power {pname} used by player {s}; target/position not derived")
         prev_ptrs[s] = {k.get("ptr") for k in fr.tasks}
     if msg_scan is not None:
@@ -456,12 +513,298 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         n_dropped = sum(1 for m in msgs if m[2] == "reseed")
         notes.append(f"spectator: {len(msgs)} SHostStartingARound arrivals (tower reseeds) from timer records / tower "
                      f"RNG resets ({n_dropped} seen by the reseed only: their timer was dropped by AddTimer)")
+    if mirror is not None:
+        mirror.finish(notes)
+        n_late = sum(1 for e in out if e[3].late)
+        notes.append(f"spectator: {n_late} late power uses (applied after the tick's phases)")
     if every > 1:
         notes.append(f"trace recorded every {every} ticks: action stamps are accurate to {every} ticks only")
     notes.append("not derived: click collection, bank withdrawal, tower commands, aim points of ManualPassive "
                  "towers, ability tower targets")
     out.sort(key=lambda e: (e[0], e[1], e[2]))
     return [e[3] for e in out], notes
+
+
+#: [spec-temple] a placed tower that vanishes up to this many frames after a Temple (Sacrifice) upgrade on its field
+#: was sacrificed, not sold (the game removes the sacrificed towers in the next tick)
+SACRIFICE_WINDOW = 2
+#: [spec-power] power categories whose use a mirror applies after ``CGame::Process`` (the event arrives between
+#: frames, after the field's step): Battles TV trace btdb_20261017_170603 tick 1965, the Monkey Acid blob listed in
+#: its first frame first collides one tick later (pierce 35 vs 26 and 10 glues when applied before the step)
+MIRROR_LATE_POWER_CATEGORIES: frozenset[str] = frozenset({"Track"})
+#: [spec-collect] largest |text effect - pickup| (game px) for a mirror collection
+MIRROR_COLLECT_TOL = 3.0
+#: [spec-empty] a new bloon within this track distance of a vanished one is its child (a pop or a regrow)
+EMPTY_CHILD_DIST = 6.0
+#: [spec-empty] a task that is new or whose hits / pierce changed within this radius (game px) of a vanished bloon
+#: may have popped it
+EMPTY_HIT_RADIUS = 60.0
+#: [spec-empty] a vanished bloon this close to the field's largest recorded distance leaked
+EMPTY_LEAK_MARGIN = 15.0
+
+
+class _MirrorDeriver:
+    """[spectator] The mirror-only inputs of :func:`derive_actions` ([spec-collect], [spec-empty], [spec-heli])."""
+
+    def __init__(self, gd: "GameData | None", xform: Any, add: Any, local_slot: int | None) -> None:
+        self.gd, self.xform, self.add, self.local_slot = gd, xform, add, local_slot
+        self.texts: list[set[Any]] = [set(), set()]
+        self.picks: list[dict[Any, tuple[float, float]]] = [{}, {}]
+        self.hover: list[bool] = [False, False]
+        self.bloons: list[dict[int, dict[str, Any]]] = [{}, {}]
+        self.tasks: list[dict[Any, tuple[Any, bool, int, int]]] = [{}, {}]  # ptr -> _task_key, previous frame
+        self.live: list[dict[Any, Any]] = [{}, {}]  # ptr -> vtable of the previous frame's live tasks
+        self.max_dist = [0.0, 0.0]
+        self.empty: list[tuple[int, int, str, float]] = []
+        self.air: dict[tuple[int, int], list[tuple[int, float, float, float]]] = {}
+        self.n_collect = 0
+        self._air_kind: dict[tuple[str, tuple[int, ...]], float | None] = {}
+
+    # ---- per frame ----
+    def feed(self, fr: Frame, nm: Any, cmap: dict[int, str], towers: dict[int, _TowerTrack]) -> None:
+        s, t = fr.slot, fr.tick
+        self._collect(fr, s, t, cmap)
+        self._empty(fr, s, t)
+        if self.gd is not None and (self.local_slot is None or s != self.local_slot):
+            self._aircraft(fr, s, t, nm, cmap, towers)
+        self.tasks[s] = {k.get("ptr"): _task_key(k) for k in fr.tasks}
+        self.live[s] = {k.get("ptr"): k.get("vtable") for k in fr.tasks if not k["dead"]}
+
+    def _collect(self, fr: Frame, s: int, t: int, cmap: dict[int, str]) -> None:
+        """[spec-collect] the owner's collection seen on its mirror: the pickup turns into a text effect."""
+        hover = False
+        picks: dict[Any, tuple[float, float]] = {}
+        texts: set[Any] = set()
+        new_texts: list[tuple[float, float]] = []
+        for k in fr.tasks:
+            c = cmap.get(k.get("vtable"), "") if cmap else ""
+            if c.endswith("CCollectCollectableTask"):
+                hover = True
+            elif c.endswith("CCollectableTask"):
+                if not k["dead"]:
+                    picks[k.get("ptr")] = (float(k["x"]), float(k["y"]))
+            elif c.endswith("CTextEffectTask"):
+                texts.add(k.get("ptr"))
+                if k.get("ptr") not in self.texts[s]:
+                    new_texts.append((float(k["x"]), float(k["y"])))
+        if new_texts and not hover and not self.hover[s]:
+            gone = {p: xy for p, xy in self.picks[s].items() if p not in picks}
+            for tx, ty in new_texts:
+                for p, (px, py) in list(gone.items()):
+                    if abs(px - tx) < MIRROR_COLLECT_TOL and abs(py - ty) < MIRROR_COLLECT_TOL:
+                        lx, ly = _xy(self.xform, s, {"x": px, "y": py})
+                        self.add(t, s, A.CollectAt(lx, ly))
+                        self.n_collect += 1
+                        del gone[p]
+                        break
+        self.picks[s], self.texts[s], self.hover[s] = picks, texts, hover
+
+    def _empty(self, fr: Frame, s: int, t: int) -> None:
+        """[spec-empty] bloons that vanished without a pop, a child or a leak."""
+        cur = {b["id"]: b for b in fr.bloons}
+        prev = self.bloons[s]
+        if prev:
+            new_d = [float(b["distance"]) for b in fr.bloons if b["id"] not in prev]
+            old = self.tasks[s]
+            # new tasks (a reused address with another class, or a task that was dead) and tasks whose hits / pierce
+            # changed this tick
+            hitters = [(float(k["x"]), float(k["y"])) for k in fr.tasks
+                       if (o := old.get(k.get("ptr"))) is None or o[1] or o != _task_key(k)]
+            r2 = EMPTY_HIT_RADIUS * EMPTY_HIT_RADIUS
+            cands: list[tuple[int, int, str, float]] = []
+            clean = False
+            for bid, b in prev.items():
+                if bid in cur or b.get("removed") or float(b.get("health", 1.0)) <= 0.0:
+                    continue
+                flags = b.get("flags") or b""
+                if len(flags) > 4 and flags[4]:  # popped (CBloon +0x2fc)
+                    continue
+                d = float(b["distance"])
+                if any(abs(nd - d) < EMPTY_CHILD_DIST for nd in new_d):
+                    continue
+                bx, by = float(b["x"]), float(b["y"])
+                if any((hx - bx) ** 2 + (hy - by) ** 2 < r2 for hx, hy in hitters):
+                    continue
+                cands.append((t, s, bloon_name(b["type"]), d))
+                clean = clean or not b.get("status_mask")
+            # a bloon with a status may have been popped by damage over time (glue): such vanishings count only in a
+            # frame where a status-free bloon vanished the same way (the sync tick; park trace: 2657, 2777, 2899, ...)
+            if clean:
+                self.empty.extend(cands)
+        for b in fr.bloons:
+            self.max_dist[s] = max(self.max_dist[s], float(b["distance"]))
+        self.bloons[s] = cur
+
+    def _follow_player_speed(self, parent: str, seq: tuple[int, ...]) -> float | None:
+        """AircraftSpeed of the parent's first aircraft when it starts in FollowPlayer, else None."""
+        key = (parent, seq)
+        if key not in self._air_kind:
+            gd = self.gd
+            td = gd.towers.get(parent) if gd is not None else None
+            lst = (getattr(td, "raw", None) or {}).get("AircraftList") or ()
+            spd = None
+            if lst:
+                aname = str(lst[0]).removesuffix(".tower")
+                ad = gd.towers.get(aname)
+                raw = (getattr(ad, "raw", None) or {}) if ad is not None else {}
+                if raw.get("InitialFlightMode") == "FollowPlayer":
+                    spd = float(raw.get("AircraftSpeed", 0.0))
+                    try:  # TowerUpgrade AircraftSpeed (Bigger Jets) on the resolved aircraft
+                        rt = gd.resolved(parent, seq).aircraft
+                        if rt is not None and "AircraftSpeed" in rt.tower_fields:
+                            spd = float(rt.tower_fields["AircraftSpeed"])
+                    except Exception:  # noqa: BLE001 - an illegal sequence: base speed
+                        pass
+            self._air_kind[key] = spd
+        return self._air_kind[key]
+
+    def _aircraft(self, fr: Frame, s: int, t: int, nm: Any, cmap: dict[int, str],
+                  towers: dict[int, _TowerTrack]) -> None:
+        """[spec-heli] position samples of FollowPlayer aircraft: the new ``CMultiFireTask`` they own (any new
+        positioned non-projectile task when the trace has no class map)."""
+        listed = {tw["id"]: tw for tw in fr.towers if not tw["removed"]}
+        old = self.live[s]
+        done: set[int] = set()
+        for k in fr.tasks:
+            aid = k["owner_tower_id"]
+            # new: not the same live task in the previous frame (the game reuses task memory: trace 163720 t10896,
+            # a new MultiFire at the address of a task that died in 10895)
+            if (k["is_projectile"] or aid in listed or aid in done or k["dead"]
+                    or old.get(k.get("ptr")) == k.get("vtable")):
+                continue
+            if cmap and not cmap.get(k.get("vtable"), "").endswith("CMultiFireTask"):
+                continue
+            x, y = float(k["x"]), float(k["y"])
+            if x == 0.0 and y == 0.0:
+                continue
+            parent = listed.get(aid - 1)
+            tr = towers.get(aid - 1)
+            if parent is None or tr is None:
+                continue
+            spd = self._follow_player_speed(nm.tower(parent["type"]), tuple(tr.seq))
+            if spd is None or spd <= 0.0:
+                continue
+            done.add(aid)
+            self.air.setdefault((s, aid), []).append((t, x, y, spd))
+
+    # ---- end of the trace ----
+    def finish(self, notes: list[str]) -> None:
+        n_empty = 0
+        for t, s, bname, dist in self.empty:
+            if dist < self.max_dist[s] - EMPTY_LEAK_MARGIN:  # not a leak
+                self.add(t, s, A.RemoveBloon(bname, dist))
+                n_empty += 1
+        n_cur, worst, n_used = 0, 0.0, 0
+        by_slot: dict[int, list[list[tuple[int, float, float, float]]]] = {}
+        for (s, _aid), samples in sorted(self.air.items()):
+            by_slot.setdefault(s, []).append(samples)
+        for s, seqs in sorted(by_slot.items()):
+            origin = (0.0, 0.0)
+            if self.xform is not None:
+                lx, ly = self.xform(s, 0.0, 0.0)
+                origin = (-float(lx), -float(ly))
+            # one cursor drives every FollowPlayer aircraft of the player: it is solved from one leader at a time
+            # (the earliest-placed aircraft still being sampled; the next one takes over after its last sample)
+            covered = -1
+            overlap = False
+            for samples in sorted(seqs, key=lambda q: q[0][0]):
+                use = [p for p in samples if p[0] > covered]
+                overlap = overlap or len(use) < len(samples)
+                if len(use) < 2:
+                    continue
+                n_used += 1
+                pos = (use[0][1], use[0][2])
+                for (t0, _x0, _y0, spd), (t1, x1, y1, _s1) in zip(use, use[1:]):
+                    cx, cy, pos, err = follow_player_cursor(pos, (x1, y1), t1 - t0, spd, origin)
+                    lx, ly = _xy(self.xform, s, {"x": cx, "y": cy})
+                    self.add(t0, s, A.SetCursor(lx, ly))
+                    n_cur += 1
+                    worst = max(worst, err)
+                covered = use[-1][0]
+            if overlap:
+                notes.append(f"spectator: several FollowPlayer aircraft at once on field {s}: the cursor follows one "
+                             "leader at a time; avoidance between aircraft (AvoidOtherAircraft) is not inverted")
+        if self.air:
+            notes.append(f"spectator: {n_cur} SetCursor from the position samples of {n_used} of {len(self.air)} "
+                         f"FollowPlayer aircraft (largest error at a sample {worst:.3g} px)")
+        notes.append(f"spectator: {self.n_collect} mirror collections (CollectAt), {n_empty} empty-region removals "
+                     f"(RemoveBloon, mirror-only)")
+
+
+def _task_key(k: dict[str, Any]) -> tuple[Any, bool, int, int]:
+    return k.get("vtable"), bool(k.get("dead")), int(k.get("hits", 0)), int(k.get("pierce", 0))
+
+
+def _follow_step(px: float, py: float, cx: float, cy: float, spd: float, dt: float,
+                 rect: tuple[float, float, float, float]) -> tuple[float, float]:
+    """One FollowPlayer step in game (world) coordinates, as ``engine.aircraft._generic_move`` (float32):
+    ``v = cursor - pos``, ``step = min(|v|^2, speed) * (dt * v/|v|)``, rounded in world units, clamped to the field."""
+    from bloonsim.f32 import f32
+
+    vx, vy = f32(cx - px), f32(cy - py)
+    len2 = f32(f32(vx * vx) + f32(vy * vy))
+    s = len2 if len2 < spd else spd
+    ln = f32(math.sqrt(len2))
+    dx, dy = (vx, vy) if ln == 0.0 else (f32(vx / ln), f32(vy / ln))
+    nx = f32(px + f32(s * f32(dt * dx)))
+    ny = f32(py + f32(s * f32(dt * dy)))
+    return min(max(nx, rect[0]), rect[1]), min(max(ny, rect[2]), rect[3])
+
+
+def follow_player_cursor(start: tuple[float, float], end: tuple[float, float], n: int, speed: float,
+                         origin: tuple[float, float] = (0.0, 0.0)) -> tuple[float, float, tuple[float, float], float]:
+    """[spec-heli] A constant cursor (game coordinates, float32) that takes a FollowPlayer aircraft from ``start`` to
+    ``end`` in ``n`` ticks (``engine.aircraft``: no other aircraft nearby, no map clamp hit). Returns
+    ``(cx, cy, reached, error)``.
+
+    The flight goes straight at the cursor and never overshoots it (``step <= |v|`` while ``|v| * dt < 1``, and the
+    speed cap 85-120 px/s keeps the step below 2 px), so the cursor lies on the ray start -> end at a distance ``L``
+    and the distance covered in ``n`` ticks grows with ``L``: ``L`` is found by bisection. Past full speed
+    (``|v|^2 >= speed`` throughout) every far cursor gives the same flight; the cursor is then put 100 px beyond
+    ``end`` (a far cursor also turns a RotatesToTarget aircraft, ``|v|^2 >= 7000``). Ambiguity left: the real cursor
+    moved between the samples and the path in between is not recorded; only the sample positions are matched."""
+    from bloonsim.constants import DT
+    from bloonsim.f32 import f32
+
+    dt = f32(DT)
+    spd = f32(speed)
+    sx, sy = float(f32(start[0])), float(f32(start[1]))
+    ex, ey = float(f32(end[0])), float(f32(end[1]))
+    rect = (origin[0], origin[0] + 240.0, origin[1], origin[1] + 320.0)
+    dist = math.hypot(ex - sx, ey - sy)
+    if n <= 0 or dist == 0.0:
+        return sx, sy, (sx, sy), dist
+    ux, uy = (ex - sx) / dist, (ey - sy) / dist
+
+    def fly(length: float) -> tuple[float, float, float, float]:
+        cx, cy = float(f32(sx + ux * length)), float(f32(sy + uy * length))
+        px, py = sx, sy
+        for _ in range(n):
+            px, py = _follow_step(px, py, cx, cy, spd, dt, rect)
+        return cx, cy, px, py
+
+    def covered(px: float, py: float) -> float:
+        return (px - sx) * ux + (py - sy) * uy
+
+    far = dist + 100.0
+    best = fly(far)
+    if covered(best[2], best[3]) < dist:  # out of reach even at full speed: keep flying at it
+        return best[0], best[1], (best[2], best[3]), math.hypot(best[2] - ex, best[3] - ey)
+    lo, hi = dist, far
+    best_err = math.hypot(best[2] - ex, best[3] - ey)
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        r = fly(mid)
+        e = math.hypot(r[2] - ex, r[3] - ey)
+        if e < best_err:
+            best, best_err = r, e
+        if covered(r[2], r[3]) < dist:
+            lo = mid
+        else:
+            hi = mid
+        if hi - lo < 1e-6:
+            break
+    return best[0], best[1], (best[2], best[3]), best_err
 
 
 class SpectatorMessageScan:
