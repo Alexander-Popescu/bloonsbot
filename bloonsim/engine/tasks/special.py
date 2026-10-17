@@ -502,12 +502,22 @@ def sacrifice(task: "TaskSpec", tctx: TaskContext) -> None:
     * all weapon slots of the tower are disabled (slot+0x10 = 0, 0x1004845ca);
     * ``GetTowersInRange(fire point, Mod.TargetRange(weapon TargetRange))`` @0x10016e580 (strict ``d² < r²``, in
       the manager's order); each tower other than the Temple whose sell flag (+0x145) is set adds its total spent
-      (+0x1b4, u32) to its category counter, is made unsellable (+0x145 = 0) and is removed (+0x184 = 1: the tower
-      manager drops it; no refund). The sub-tasks (two Effects) are cosmetic;
+      (+0x1b4, u32) to its category counter and is made unsellable (+0x145 = 0). The sub-tasks (two Effects) are
+      cosmetic;
+    * [fix-place] the remove flag (+0x184 = 1, no refund) is set only when the task's player (game+0x1d0 -> +0x9c)
+      is the screen's local slot (``CGameScreen+0x308`` = +0x1070, -1 for a spectator; 0x1004847b9-0x1004847cb).
+      Like a sale, ``CTowerManager::Process`` then removes the tower after its own Process (0x10016dede): in the
+      upgrade's tick, the victim still runs. Its +0x185 is the constructor's 1 (``CBaseTower::CBaseTower``
+      0x1002b1188), so the owner's ``CGame::HandleEvent(CTowerRemovedEvent)`` @0x1002188a0 sends
+      SOpponentSoldATower (network event 16). A mirror (every field of a spectator, ``MatchConfig.spectator``)
+      removes the victim only when that event arrives (@0x10021c7e4: +0x184 = 1), i.e. a ``SellTower`` input one
+      latency later (real trace swamp m1, slot 1: Temple 924 bought at 12249, victim 926 still listed at 12249 and
+      gone at 12250);
     * ``StartAnimation``; the live task's Process enables the bonus weapons when it ends
       (``UnknownsConfig.sacrifice_enable_delay``).
 
-    Sim: the removal is immediate and emits TOWER_SOLD with value 0 (``sacrificed``)."""
+    Sim: an authoritative field sets ``flags["sold"]`` (+0x184) and emits TOWER_SOLD with value 0 (``sacrificed``);
+    a spectator's mirror only marks the tower unsellable."""
     from bloonsim.engine import towers as towers_mod
     from bloonsim.engine.tasks import add_live_task
     from bloonsim.engine.weapons import weapon_range
@@ -530,17 +540,21 @@ def sacrifice(task: "TaskSpec", tctx: TaskContext) -> None:
     if tuple(kinds) != ("tower", "subtower"):
         ctx.report_unknown("sacrifice_candidate_kinds", kinds)
     totals = [0, 0, 0, 0, 0]
+    local = not ctx.ms.config.spectator  # the sim's fields are authoritative unless replaying a spectator
     for t in list(side.towers.values()):
-        if t.id == tower.id or t.kind not in kinds or t.id not in side.towers:
+        if t.id == tower.id or t.kind not in kinds or t.id not in side.towers or t.flags.get("unsellable"):
             continue
         dx, dy = f32(t.x - cx), f32(t.y - cy)
         if not r2 > f32(f32(dx * dx) + f32(dy * dy)):
             continue
         c = SACRIFICE_CATEGORY.get(t.type_name, 3)
         totals[c] = (totals[c] + int(t.total_spent)) & 0xFFFFFFFF
-        towers_mod.remove_tower(side, ctx, t.id)
-        ctx.emit(Event(kind=EventKind.TOWER_SOLD, tick=ctx.tick, player=t.owner, side=side.index,
-                       data={"tower_id": t.id, "type": t.type_name, "value": 0, "sacrificed": True}))
+        t.flags["unsellable"] = True  # +0x145 = 0
+        if local and not t.flags.get("sold"):
+            t.flags["sold"] = True  # +0x184: CTowerManager::Process removes it after its own Process
+            t.flags["sacrificed"] = True
+            ctx.emit(Event(kind=EventKind.TOWER_SOLD, tick=ctx.tick, player=t.owner, side=side.index,
+                           data={"tower_id": t.id, "type": t.type_name, "value": 0, "sacrificed": True}))
     st = SacrificeState(id=ctx.new_id(), owner_tower=tower.id, owner_player=tctx.owner_player, totals=totals)
     if ctx.unknowns.sacrifice_enable_delay == "immediate":
         sacrifice_enable_weapons(tower, totals)
