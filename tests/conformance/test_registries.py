@@ -278,7 +278,12 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/app.py", "ui/__main__.py", "ui/huma
                       "ui/assets.py", "__main__.py",
                       # analysis only reports query latency; results never depend on the clock
                       "analysis/_core.py", "analysis/coverage.py", "analysis/weakness.py", "analysis/eco.py",
-                      "analysis/selective_pop.py"}
+                      "analysis/selective_pop.py",
+                      # the decision layer only measures/reports latency; decisions depend on work budgets, not time
+                      "decision/arena.py", "decision/executor.py", "decision/latency.py", "decision/player.py"}
+# the screen I/O layer (bloonsim/screen) is outside the simulation: it times captures and input on the wall clock
+# and seeds numpy RNGs for synthetic test noise; nothing in the simulator imports it
+NONDETERMINISM_EXEMPT_DIRS = ("screen/",)
 
 
 def _py_files():
@@ -289,6 +294,8 @@ def test_no_nondeterministic_imports():
     bad = []
     for p in _py_files():
         rel = p.relative_to(PKG).as_posix()
+        if rel.startswith(NONDETERMINISM_EXEMPT_DIRS):
+            continue
         tree = ast.parse(p.read_text())
         for node in ast.walk(tree):
             names = []

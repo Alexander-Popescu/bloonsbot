@@ -2,6 +2,8 @@
 game_data/
 assets_local/
 ws6_screenshots/
+# live screenshots, calibrations and layouts of the real client (docs/io/LIVE_CALIBRATION.md) — local only
+screen_calibration/
 # Battles TV replays captured locally (tools/replay/capture.py) — never committed or uploaded
 replayDumps/
 scratch/
@@ -12,6 +14,9 @@ bloonsim/maps_ai/cache/
 bloonsim/_ccore*.so
 bloonsim/_ccore*.so.tmp
 bloonsim/_ccore*.pyd
+bloonsim/_cfull*.so
+bloonsim/_cfull*.so.tmp
+bloonsim/_cfull*.pyd
 
 # trace recorder build output (rebuild with tools/trace/build.py)
 tools/trace/build/
