@@ -114,7 +114,8 @@ def test_glue_halves_speed_for_its_duration(gd):
     steps = [step_len(base, scale)] * n_glued + [step_len(base)] * 30
     got = track(m, side, bid, len(steps))
     assert got == expected_track(START, steps)
-    assert n_glued == 686 and step_len(base, scale) == f32(f32(73.5 * 0.5) * DT)
+    # BaseSpeed x9/14 at load (CBloonFactory::Create 0x100082bb3): Red round 20 is 47.25, not 73.5
+    assert n_glued == 686 and base == pytest.approx(73.5 * 9 / 14) and step_len(base, scale) == f32(f32(base * 0.5) * DT)
 
 
 def test_glue_halves_the_regrow_timer(gd):

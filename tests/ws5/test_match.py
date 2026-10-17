@@ -150,7 +150,9 @@ def test_ability_and_collect_dispatch_to_ws4(new_match):
     m.submit(0, [A.UseAbility(tower_id=12345)])
     m.submit(0, [A.CollectAt(10.0, 10.0)])
     m.step()
+    # [tv2-apprentice] UseAbility is the button's BeginFiring at APPLY_ACTIONS again: results in submission order
     r_ability, r_collect = m.state.action_results
+    assert isinstance(r_ability.action, A.UseAbility) and isinstance(r_collect.action, A.CollectAt)
     assert r_ability.reason is A.RejectReason.NO_SUCH_TOWER
     assert r_collect.accepted and r_collect.info["cash"] == 0.0  # nothing to collect
     what = [e.data["what"] for e in m.state.events.events if e.kind is EventKind.UNIMPLEMENTED]
@@ -206,7 +208,12 @@ def test_place_upgrade_target_sell(new_match, fake_towers):
     m.step()
     r = m.state.action_results[-1]
     assert r.accepted and r.info["value"] == int(450 * 0.8)
-    assert m.state.players[0].cash == 200.0 + 360.0 and tid not in m.state.sides[0].towers
+    # [verify2] selling only flags the tower; the (here faked) TOWERS phase removes it after its Process
+    assert m.state.players[0].cash == 200.0 + 360.0 and m.state.sides[0].towers[tid].flags.get("sold")
+    m.submit(0, [A.SellTower(tid)])
+    m.step()
+    assert m.state.action_results[-1].reason is A.RejectReason.NO_SUCH_TOWER  # no second sale
+    assert m.state.players[0].cash == 200.0 + 360.0
     kinds = [e.kind for e in m.state.events.events]
     for k in (EventKind.TOWER_PLACED, EventKind.TOWER_UPGRADED, EventKind.TARGETING_CHANGED, EventKind.TOWER_SOLD):
         assert k in kinds
