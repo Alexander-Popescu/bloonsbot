@@ -10,7 +10,8 @@ state. Players never get the state, only Observations.
 3. ``phases.POST_ORDER``. Then ``tick += 1``.
 ``dt`` is always ``constants.DT`` (float32 1/60).
 
-Actions: a player's own actions apply to their own field at APPLY_ACTIONS of the stamped tick. Their cross-field
+Actions: a player's own actions apply to their own field at APPLY_ACTIONS of the stamped tick (UseAbility at
+LATE_ACTIONS, after that tick's update, like the real game's ability button). Their cross-field
 effects (sends, Bloon Boost) travel through ``match.network``.
 
 Sim conventions:
@@ -422,7 +423,28 @@ def apply_pending_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") 
     * UseAbility / TowerCommand -> engine.abilities / subtowers;
     * SendBloons -> match.sends;
     * ActivatePower -> match.powers;
-    * CollectAt / WithdrawBank -> engine.collectables."""
+    * CollectAt / WithdrawBank -> engine.collectables.
+
+    :func:`is_late_action` actions (UseAbility) stay pending for LATE_ACTIONS of the same tick."""
+    _apply_due(ms, gd, ctx, late=False)
+
+
+def is_late_action(action: "Action") -> bool:
+    """[verify1] Actions the real game applies *after* the tick's update (LATE_ACTIONS): the ability button is
+    handled after the fixed-step loop, so the frame of the click already shows the ability weapon in cooldown with
+    timer 0 and its new tasks unmoved at the launch point (real Sandbox trace frame 4545, MOAB Assassin). Placements,
+    upgrades, sells and targeting match the trace at APPLY_ACTIONS."""
+    from bloonsim.match.actions import UseAbility
+
+    return isinstance(action, UseAbility)
+
+
+def apply_late_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
+    """Phase LATE_ACTIONS (after END_CHECK): apply the :func:`is_late_action` actions stamped <= tick."""
+    _apply_due(ms, gd, ctx, late=True)
+
+
+def _apply_due(ms: "MatchState", gd: "GameData", ctx: "StepContext", *, late: bool) -> None:
     from bloonsim.match.events import Event, EventKind
 
     pend = ms.pending_actions
@@ -431,8 +453,10 @@ def apply_pending_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") 
         n += 1
     if n == 0:
         return
-    due = pend[:n]
-    del pend[:n]
+    due = [sa for sa in pend[:n] if is_late_action(sa.action) == late]
+    if not due:
+        return
+    pend[:n] = [sa for sa in pend[:n] if is_late_action(sa.action) != late]
     order = ms.config.unknowns.action_order_within_tick
     if order != "player_index":
         ctx.report_unknown("action_order_within_tick", f"unsupported value {order!r}; using player_index")

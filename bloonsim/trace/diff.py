@@ -114,20 +114,33 @@ class DiffReport:
 
 # ------------------------------------------------------------------------------------------------------------------
 class _RefResolver:
-    """APPLY_ACTIONS override: resolves placement-ordinal tower refs to sim tower ids, then applies as usual."""
+    """APPLY_ACTIONS / LATE_ACTIONS override: resolves placement-ordinal tower refs to sim tower ids, then applies
+    as usual."""
 
     def __init__(self, tower_ref: str) -> None:
         self.ordinal = tower_ref == I.REF_ORDINAL
         self.placed: list[list[int | None]] = [[], []]
 
     def __call__(self, ms: Any, gd: Any, ctx: Any) -> None:
-        from bloonsim.match import actions as A
         from bloonsim.match.match import apply_pending_actions
+
+        self._run(ms, gd, ctx, apply_pending_actions, late=False)
+
+    def late(self, ms: Any, gd: Any, ctx: Any) -> None:
+        from bloonsim.match.match import apply_late_actions
+
+        self._run(ms, gd, ctx, apply_late_actions, late=True)
+
+    def _run(self, ms: Any, gd: Any, ctx: Any, apply: Callable[[Any, Any, Any], None], *, late: bool) -> None:
+        from bloonsim.match import actions as A
+        from bloonsim.match.match import is_late_action
 
         if self.ordinal:
             for i, sa in enumerate(ms.pending_actions):
                 if sa.tick > ctx.tick:
                     break
+                if is_late_action(sa.action) != late:
+                    continue
                 tid = getattr(sa.action, "tower_id", None)
                 k = I.ref_ordinal(tid) if isinstance(tid, int) else None
                 if k is not None:
@@ -136,7 +149,7 @@ class _RefResolver:
                     ms.pending_actions[i] = dataclasses.replace(sa, action=dataclasses.replace(sa.action,
                                                                                                tower_id=real_id))
         n0 = len(ms.action_results)
-        apply_pending_actions(ms, gd, ctx)
+        apply(ms, gd, ctx)
         for res in ms.action_results[n0:]:
             if isinstance(res.action, A.PlaceTower):
                 self.placed[res.player].append(res.info.get("tower_id") if res.accepted else None)
@@ -147,7 +160,7 @@ def _new_match(config: "MatchConfig", gd: "GameData", tower_ref: str) -> tuple["
     from bloonsim.match.match import Match
 
     rr = _RefResolver(tower_ref)
-    return Match.new(config, gd, phase_overrides={Phase.APPLY_ACTIONS: rr}), rr
+    return Match.new(config, gd, phase_overrides={Phase.APPLY_ACTIONS: rr, Phase.LATE_ACTIONS: rr.late}), rr
 
 
 def sim_round_start_tick(config: "MatchConfig", gd: "GameData", limit: int = 60 * 600) -> int | None:
@@ -200,32 +213,9 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
     ms = match.state
     ex = SimExporter(gd)
     rep = DiffReport(diverged=False, offset=offset, notes=list(notes))
-    queue = sorted((a for a in actions if not a.late), key=lambda a: a.tick)
-    late = sorted((a for a in actions if a.late), key=lambda a: a.tick)
-    li = 0
+    queue = sorted(actions, key=lambda a: a.tick)
     qi = 0
     seen_towers: list[set[int]] = [set(), set()]
-
-    def apply_late(tick: int) -> None:
-        """[verify1] ``late`` actions stamped ``tick``, applied after its step (see inputs.TimedAction.late)."""
-        nonlocal li
-        from bloonsim.engine.phases import StepContext
-        from bloonsim.match import actions as A
-        from bloonsim.match.match import apply_action
-
-        while li < len(late) and late[li].tick <= tick:
-            ta = late[li]
-            li += 1
-            act = ta.action
-            tid = getattr(act, "tower_id", None)
-            k = I.ref_ordinal(tid) if (rr.ordinal and isinstance(tid, int)) else None
-            if k is not None:
-                lst = rr.placed[ta.player]
-                act = dataclasses.replace(act, tower_id=lst[k] if k < len(lst) and lst[k] is not None else 0)
-            ctx = StepContext(ms=ms, gd=gd, tick=tick)
-            sa = A.StampedAction(tick=tick, player=ta.player, seq=ms.action_seq, action=act)
-            ms.action_seq += 1
-            ms.action_results.append(apply_action(ms, gd, ctx, sa))
 
     def submit_due() -> None:
         nonlocal qi
@@ -245,7 +235,6 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
         while ms.tick < target and ms.result is None:
             submit_due()
             match.step()
-            apply_late(ms.tick - 1)
         if ms.tick != target:
             rep.notes.append(f"sim ended at tick {ms.tick} (result {ms.result}) before trace tick {t}")
             break
