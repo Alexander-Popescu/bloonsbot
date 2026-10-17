@@ -346,6 +346,9 @@ for towers or projectiles (counts are tens), no more work on the `_ccore` hot-lo
 1. **C1 Semantics snapshot.** Branch pointer `semantics-v1` on main after the repository cleanup. The C++ engine
    targets it; the pointer moves only when a trace-verified engine change lands; every engine commit is gated on
    `tests/fast`.
+   - Pointer moves: 2026-10-17 → `02d7afa` (goldens for `e07945b`, ROADMAP A4 / G4: a sent wave arriving in an
+     empty queue ticks in its arrival tick, verified on the Battles TV trace `btdb_20261017_164552_swamp_Arena_m1`;
+     ported to `fs_round.cpp` in the same engine commit, `_cfull` ABI 3, `tests/fast` digest-equal).
 2. **C2 Per-tower native set** instead of the global `NATIVE_TOWERS` flag. Re-sync `fs_towers.cpp` once against
    the snapshot. Port in order of bot usage: meta loadout towers, Banana Farm and bank, Village, Bomb, the three
    Boosts Only powers. Training loadouts may not use unported towers (rather than porting Heli, the Bloonchipper

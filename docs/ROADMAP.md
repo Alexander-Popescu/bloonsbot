@@ -77,8 +77,10 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
   Tutorial or private-match trace. Depends on: A0, A1.
 - [ ] **A3 Send cost and eco.** Done when: cash and income after every send in a trace match, for at least 10
   distinct send types including camo and regrow variants. Depends on: A0, A1.
-- [ ] **A4 Queue head tick (G4).** Done when: the first spawn tick of a send into an empty queue matches (knob
-  `gap:sent_head_first_tick` resolved and removed). Depends on: A3.
+- [x] **A4 Queue head tick (G4).** (`e07945b`, goldens `02d7afa`, `semantics-v1` moved there; head ticks in its
+  arrival tick, observed on Battles TV mirrors, A5 to confirm on an authoritative receiver.) Done when: the first
+  spawn tick of a send into an empty queue matches (knob `gap:sent_head_first_tick` resolved and removed). Depends
+  on: A3.
 - [ ] **A5 Round-start rule and host slot** (ES#7, UNKNOWN 13). Done when: round starts match tick-exact for
   rounds 1-15 in a private match, with which client is host (slot 0) recorded for both accounts. Depends on: A0, A1
   (private match).
