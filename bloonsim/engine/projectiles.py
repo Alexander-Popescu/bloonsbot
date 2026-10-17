@@ -1512,8 +1512,12 @@ def _rts_fire(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projecti
     set_bloon_flags(side, int(b.id[r]), on=BF_LOCKED)
     if not m["start_on_target"]:
         return
-    p.x = p.prev_x = f32(float(b.x[r]))
-    p.y = p.prev_y = f32(float(b.y[r]))
+    # [seg-b] CONFIRMED OnWeaponFired @0x100403918-0x10040392b: StartOnTarget calls the task's vtable +0x58 with the
+    # bloon position = CBasePositionableObject::SetPosition @0x100079e9c, which writes the position (+0xb0) only: the
+    # previous position keeps the spawn (launch) point. Real trace wattle_resorts tick 30993: Bloonchipper 661's grab
+    # 4282 on a ZOMG has x/y on the ZOMG and px/py 25 u out from the chipper (its launch point).
+    p.x = f32(float(b.x[r]))
+    p.y = f32(float(b.y[r]))
     on_collision(side, gd, ctx, p, task, r)
     _rts_return_to_origin(p)
 
