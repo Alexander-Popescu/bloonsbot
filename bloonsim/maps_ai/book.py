@@ -17,9 +17,14 @@ maps, 60/112 on the other 56 maps; defend-only benchmark (identical incoming sen
 coverage-optimal layouts differ by about 1% and the mirror outcome is decided by chaotic details: no significant
 gain over ``SpotPlanner`` yet. The book's value is that spots are fixed, validated and planned for the whole build.
 
+[strategy2] After the 0.625 distance scale (ES §1.5) the ranges are 69-103 px and placement matters: the book built
+with :data:`BOOK_PARAMS` (cone term + weapon reach) holds the round-2-6 max-eco test that ``SpotPlanner`` fails
+(shipwreck 135, hydro_dam 113 lives vs eco_rush) and beats the SpotPlanner meta 27-20-3 over 25 maps x 2 sides,
+so the meta turns ``opening_book`` on again.
+
 Regenerate / check::
 
-    python -m bloonsim.maps_ai.book build      # writes book.json (meta strategy, default score parameters)
+    python -m bloonsim.maps_ai.book build      # writes book.json (meta strategy, BOOK_PARAMS; key=value overrides)
     python -m bloonsim.maps_ai.book validate
 """
 
@@ -27,7 +32,7 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
@@ -41,6 +46,12 @@ if TYPE_CHECKING:
 BOOK_PATH = Path(__file__).with_name("book.json")
 BOOK_VERSION = 1
 SIDES = ("left", "right")
+
+#: [strategy2] score parameters of the packaged book. With the 0.625 range scale (ES §1.5) the meta's ranges are
+#: 69-103 px, so placement matters again: the cone term (spots closest to the most track) and real weapon reach
+#: held the round-2-6 max-eco test (>= 140 lives on all 5 maps vs eco_rush and the mirror) where default
+#: coverage and SpotPlanner did not (scratch harness, 2026-10).
+BOOK_PARAMS = replace(DEFAULT_PARAMS, proximity=0.5, weapon_reach=True)
 
 _LOADED: dict[str, dict] = {}
 
@@ -169,9 +180,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if cmd == "build":
         from bloonsim.players.scripted import load_strategy
 
-        name = argv[1] if len(argv) > 1 else "meta"
+        name = argv[1] if len(argv) > 1 and "=" not in argv[1] else "meta"
+        params = BOOK_PARAMS
+        for kv in (a for a in argv[1:] if "=" in a):  # score overrides, e.g. proximity=0.3 weapon_reach=0
+            k, v = kv.split("=", 1)
+            cur = getattr(params, k)
+            params = replace(params, **{k: v in ("1", "true", "True") if isinstance(cur, bool) else float(v)})
         cfg = load_strategy(name)
-        book = build_book(gd, cfg.build, strategy=cfg.name or name)
+        book = build_book(gd, cfg.build, params=params, strategy=cfg.name or name)
         save_book(book)
         probs = validate_book(gd, book)
         print(f"wrote {BOOK_PATH} ({len(book['maps'])} maps); problems: {len(probs)}")

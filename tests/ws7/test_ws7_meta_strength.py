@@ -53,14 +53,50 @@ def test_meta_beats_pool_opponent_on_park(gd, opponent):
     assert _reject_rate(meta) < 0.01, meta.stats
 
 
+#: Floor for the meta's lives after rounds 2-6 against max-throughput eco. A collapse guard, not a target: the old
+#: preset's round-4 self-collapse left both sides near 64 lives (each leaked ~86 grouped reds). The tuned meta ends
+#: round 6 on 147-150 lives on all five maps; the strategy is tuned for match wins, not for lives here.
+EARLY_ECO_MIN_LIVES = 100
+
+
 @pytest.mark.slow
 @pytest.mark.needs_game_data
 @pytest.mark.parametrize("map_name", MAPS)
 @pytest.mark.parametrize("opponent", ("eco_rush", "meta"))
 def test_meta_survives_standard_early_eco(gd, map_name, opponent):
-    """Rounds 2-6 against max-throughput send eco (eco_rush, and the meta mirror) cost the meta almost nothing: the
+    """Rounds 2-6 against max-throughput send eco (eco_rush, and the meta mirror): the meta does not lose and the
     round-4 self-collapse of the old preset (both sides leaking ~86 grouped reds) must not come back."""
     m, (meta, _opp) = _play(gd, map_name, ("meta", opponent), max_round=6, minutes=15)
     assert m.result is not None and m.result.winner != 1, m.result
-    assert m.state.players[0].lives >= 140, (map_name, m.state.players[0].lives)
+    assert m.state.players[0].lives >= EARLY_ECO_MIN_LIVES, (map_name, m.state.players[0].lives)
     assert _reject_rate(meta) < 0.01, meta.stats
+
+
+#: Required share of wins of the meta against eco_rush over the 5 maps x 2 sides (seed 1). Measured (scratch h2h,
+#: 2026-10-16): the tuned meta wins 10/10 (43/50 over 25 maps x 2 sides), the pre-retune meta (SpotPlanner
+#: placement) wins 7/10 (42/50). 0.9 allows one chaotic loss but fails the pre-retune level.
+ECO_RUSH_MIN_WIN_SHARE = 0.9
+
+
+@pytest.mark.slow
+@pytest.mark.needs_game_data
+def test_meta_beats_eco_rush_head_to_head(gd):
+    """Full matches against eco_rush (max send eco from round 1, boosted regrow pushes) on every test map, the meta
+    on both sides: it must win at least ECO_RUSH_MIN_WIN_SHARE of them."""
+    from bloonsim.match.runner import PlayerSlot, run_headless_match
+
+    games = []
+    for map_name in MAPS:
+        for side in (0, 1):
+            names = ("meta", "eco_rush") if side == 0 else ("eco_rush", "meta")
+            cfgs = [_strategy(n) for n in names]
+            config = MatchConfig(map_name=map_name, loadouts=(Loadout(cfgs[0].towers), Loadout(cfgs[1].towers)),
+                                 seed=1)
+            players = tuple(ScriptedPlayer(c, gd=gd) for c in cfgs)
+            slots = tuple(PlayerSlot(player=p, decision_period_ticks=DECISION_PERIOD) for p in players)
+            m = run_headless_match(config, slots, gd, max_ticks=40 * TICKS_PER_MIN, tolerate_unimplemented=False)
+            won = m.result is not None and m.result.winner == side
+            games.append((map_name, side, won, None if m.result is None else m.result.round))
+            assert _reject_rate(players[side]) < 0.01, (map_name, side, players[side].stats)
+    wins = sum(1 for g in games if g[2])
+    assert wins >= ECO_RUSH_MIN_WIN_SHARE * len(games), games

@@ -210,6 +210,11 @@ class ScriptConfig:
     power_names: PowerNames = field(default_factory=PowerNames)
     think_every_ticks: int = 1  # decide at most this often (slower = easier opponent)
     queue_limit: int = 4  # own sends assumed queued at once (game limit 5; one slot of slack)
+    #: [strategy2] at most this many sends per decision (0 = no limit). The occupancy estimate can run short (e.g.
+    #: eco right after a boosted rush): one send per decision turns a burst of QUEUE_FULL rejections into one,
+    #: after which the learned occupancy scale and the backoff take over. Decisions are 0.1 s apart, sends occupy
+    #: the queue 0.4 s or more, so throughput is unchanged.
+    sends_per_decision: int = 0
     price_margin: float = 0.0  # extra cash required before buying (absorbs price-estimate errors)
     grid_step: float = 4.0  # candidate placement grid (px)
     #: [MAPS] place towers on the opening book's spots (bloonsim/maps_ai/book.json) when the book has one for the
@@ -695,6 +700,7 @@ class ScriptedPlayer:
         self._rhs_point: Point | None = None
         self._rhs_point_ready = False
         self._next_think = 0
+        self._decision_out: list[_Pending] = []  # actions of the decision being built (sends_per_decision)
         self._lives_hist: list[tuple[int, int]] = []  # (tick, lives) at each decision, for the alert window
         self._alert_until = -1
         self.alerts = 0  # alert triggers (stats)
@@ -753,6 +759,7 @@ class ScriptedPlayer:
         self._next_think = obs.tick + max(1, self.cfg.think_every_ticks)
         budget = _Budget(float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending))
         out: list[_Pending] = []
+        self._decision_out = out
         self._update_alert(obs)
         self._powers(obs, out)
         self._rush(obs, budget, out)
@@ -1033,13 +1040,20 @@ class ScriptedPlayer:
     def _queue_capacity(self, obs: "Observation") -> int:
         if obs.tick < self._send_backoff_until:
             return 0
+        limit = self.cfg.sends_per_decision
+        if limit > 0:
+            left = limit - sum(1 for p in self._decision_out if p.kind == "send")
+            if left <= 0:
+                return 0
+        else:
+            left = self.cfg.queue_limit
         visible = obs.opponent_board.incoming_sends
         if visible is not None:
             in_flight = sum(1 for p in self._pending if p.kind == "send")
             used = len(visible) + in_flight
         else:
             used = sum(1 for q in self._queue if q[0] > obs.tick)
-        return max(0, self.cfg.queue_limit - used)
+        return max(0, min(left, self.cfg.queue_limit - used))
 
     def _issue_send(self, obs: "Observation", opt: "SendOption", camo: bool, regrow: bool, cost: float,
                     out: list[_Pending]) -> None:
