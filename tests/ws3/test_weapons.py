@@ -26,8 +26,13 @@ def _fire_ticks(sim: F.Sim, n_ticks: int) -> list[int]:
     orig = W.fire
 
     def spy(*a, **k):  # noqa: ANN002, ANN003
-        fired.append(sim.ms.tick)
-        return orig(*a, **k)
+        # [tv-bucc] count shots, not Fire calls: Fire refuses a MaxShots-capped weapon (CWeapon::Fire 0x10036dbbc)
+        ws = a[4]
+        n0 = ws.shots_this_round
+        out = orig(*a, **k)
+        if ws.shots_this_round != n0:
+            fired.append(sim.ms.tick)
+        return out
 
     W.fire = spy
     try:
