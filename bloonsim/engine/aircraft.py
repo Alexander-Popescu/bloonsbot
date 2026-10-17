@@ -79,9 +79,13 @@ FOLLOW_PATH, PATROL, FOLLOW_PLAYER, LOCK_IN_PLACE, REDEPLOY, PURSUIT = 1, 2, 4, 
 MODE_BITS: dict[str, int] = {"FollowPath": FOLLOW_PATH, "Patrol": PATROL, "FollowPlayer": FOLLOW_PLAYER,
                              "LockInPlace": LOCK_IN_PLACE, "RedeployTower": REDEPLOY, "Pursuit": PURSUIT}
 MODE_NAMES: dict[int, str] = {v: k for k, v in MODE_BITS.items()}
-#: INFERRED (research/maps/placement.md §1): logical position of each side frame's (0, 0); only the carrier's
-#: curve "length" (distance from the logical origin, CCubicBezier::UpdateCache @0x100705fae) depends on it
-LOGICAL_ORIGIN = {"left": (0.0, 0.0), "right": (240.0, 0.0)}
+#: [tv-bucc] CONFIRMED (trace btdb_20261017_001524_p99111_m1): the game (world) position of each side frame's (0, 0)
+#: is the CMap+0x68 side rect's (left, top), recorded (16, 0) / (256, 0): two 240-wide fields centred on the
+#: 512-wide logical screen. A launched carrier plane starts at world (0, 0) (= -LOGICAL_ORIGIN in the side frame,
+#: ``aircraft_launch_position``): its first curve step from there sets the rotation that aims its first
+#: ForwardFiring strafe (trace tick 2556: heading atan2(228.34, 376.69) = 31.22 deg, exact). The carrier's curve
+#: "length" (distance from the world origin, CCubicBezier::UpdateCache @0x100705fae) uses the same origin.
+LOGICAL_ORIGIN = {"left": (16.0, 0.0), "right": (256.0, 0.0)}
 
 
 def _div(a: float, b: float) -> float:
