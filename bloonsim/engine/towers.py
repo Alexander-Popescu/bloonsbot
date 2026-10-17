@@ -238,6 +238,18 @@ def _clock_seed(side: "SideState", ctx: "StepContext") -> int:
     return ctx.ms.rng.get(f"side{side.index}.clock_seed").minstd_seed()
 
 
+def _default_manual_target(t: TowerState) -> None:
+    """[tv2-mortar] CONFIRMED ``tower_placement::set_tower_position`` @0x10053b5d0 (called by make_tower /
+    TryPlaceTower when a tower is placed): a ManualActive tower (mode +0x244 == 0x40, Mortar) gets
+    ``SetManualTargetPosition((x, y + -1.0))`` (float @0x100b0da80), a ManualPassive one (0x80, Dartling)
+    ``((x + 1.0, y + 0.0))`` (float @0x100b0dfb0). So a fresh Mortar shells the point 1 px above itself until the
+    player moves its target (real Sandbox trace: first shot = (x, y - 1) + RandomFire offset)."""
+    if t.targeting == "ManualActive":
+        t.aim_point = (f32(t.x), f32(f32(t.y) + f32(-1.0)))
+    elif t.targeting == "ManualPassive":
+        t.aim_point = (f32(f32(t.x) + f32(1.0)), f32(f32(t.y) + f32(0.0)))
+
+
 def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: str, x: float, y: float,
                  *, owner: int, price_paid: float, kind: str = "tower", parent_id: int | None = None,
                  upgrade_seq: tuple[int, ...] = (), own_definition: bool = False) -> TowerState:
@@ -263,11 +275,23 @@ def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_nam
     pol = ctx_policy(ctx)
     rt = spec(gd, t, pol)
     t.targeting = str(rt.tower_fields.get("TargetingMode", _base_raw(gd, t, "TargetingMode", "First")))
+    if kind == "tower" and parent is None:
+        _default_manual_target(t)
     dur = rt.tower_fields.get("Duration", _base_raw(gd, t, "Duration", None))
     if dur is not None and float(dur) > 0:
         t.lifetime_left = f32(float(dur))
     _sync_weapons(ctx, t, None, rt, ())
     t.flags["has_aura"] = _has_aura(rt)
+    if kind == "tower":
+        _sync_rotates_to_target(gd, t, rt)
+        if parent is None and t.targeting in ("ManualPassive", "ManualActive"):
+            # [tv2-dartling] CNetworkGameController::HandleEvent(event 15, tower placed) 0x10021c6a3-0x10021c70b:
+            # ManualPassive (0x80) -> SetManualTargetPosition(pos + (1, 0)), ManualActive (0x40) -> (pos + (0, -1))
+            # (constants 1.0 @0x100b0dfb0, -1.0 @0x100b0da80, float32)
+            if t.targeting == "ManualPassive":
+                set_manual_target(t, f32(t.x + 1.0), t.y)
+            else:
+                set_manual_target(t, t.x, f32(t.y - 1.0))
     side.towers[t.id] = t
     # Weapons limited to round starts: placed mid-round they start as at a round start; placed between rounds
     # see UnknownsConfig.farm_between_rounds (ES §6.4, UNKNOWN 7). [RE-ECO] CONFIRMED "fire_immediately":
@@ -297,6 +321,30 @@ def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_nam
         except NotImplementedError:
             ctx.report_unimplemented("AircraftList")
     return t
+
+
+def set_manual_target(tower: TowerState, x: float, y: float) -> None:
+    """[tv2-dartling] ``CBaseTower::SetManualTargetPosition`` @0x1002b2430 (CONFIRMED): the manual target (+0x264) =
+    (x, y), then ``SetAngle`` (vfunc +0xc8) = RadToDeg(atan2(target - tower position) wrapped to [0, 2pi)) + 90, in
+    float32 (atan2 in double). The angle moves the launch position (CBaseTower::GetLaunchPosition) of a Dartling Gun."""
+    from bloonsim.engine.aircraft import angle_from_dir
+    from bloonsim.engine.targeting import heading_to
+
+    tower.aim_point = (f32(x), f32(y))
+    dx, dy = f32(tower.aim_point[0] - tower.x), f32(tower.aim_point[1] - tower.y)
+    tower.flags["rot_game"] = angle_from_dir(dx, dy)
+    tower.flags["rotation_deg"] = f32(math.degrees(heading_to(0.0, 0.0, dx, dy)) % 360.0)
+
+
+def _sync_rotates_to_target(gd: "GameData", tower: TowerState, rt: Any) -> None:
+    """[tv2-dartling] ``RotatesToTarget`` -> CBaseTower+0x261 (CTowerFactory::Create 0x10009c593, Replace by
+    ApplyTowerUpgrade 0x1000a3d75): ``CWeapon::RotateToFaceTarget`` (0x10036cf1b) turns the tower only while it is
+    set (``flags["can_rotate"]``; a Bloonchipper's CBloonStore::Process rewrites it every tick)."""
+    rot = rt.tower_fields.get("RotatesToTarget", _base_raw(gd, tower, "RotatesToTarget", True))
+    if not rot:
+        tower.flags["can_rotate"] = False
+    elif tower.flags.get("can_rotate") is False:
+        del tower.flags["can_rotate"]
 
 
 def _base_raw(gd: "GameData", tower: TowerState, name: str, default: Any) -> Any:
@@ -372,7 +420,7 @@ def _detach_tasks(side: "SideState", tower: TowerState, slots: set[int]) -> None
         if getattr(k, "owner_tower", None) != tower.id or not ref or priv is None:
             continue
         wref = ref[0] if isinstance(ref, tuple) and ref else None
-        if isinstance(wref, tuple) and len(wref) >= 4 and wref[0] == "tower" and wref[3] in slots:
+        if isinstance(wref, tuple) and len(wref) >= 4 and wref[0] in ("tower", "aircraft") and wref[3] in slots:
             priv["weapon_detached"] = True
 
 
@@ -390,6 +438,8 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
     new = spec(gd, tower, pol)
     had = {i: w for i, w in enumerate(tower.weapons) if w is not None}
     _sync_weapons(ctx, tower, old, new, tuple(new.swapped_slots_last))
+    if tower.kind == "tower":
+        _sync_rotates_to_target(gd, tower, new)  # CTowerFactory::ApplyTowerUpgrade 0x1000a3d75 (+0x261)
     # slots whose weapon object was replaced or removed by this upgrade
     _detach_tasks(side, tower, {i for i, w in had.items()
                                 if i >= len(tower.weapons) or tower.weapons[i] is not w})
@@ -416,7 +466,12 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
             c.upgrade_seq = tower.upgrade_seq
             c_new = spec(gd, c, pol)
             if c_new is not c_old:
+                c_had = {i: w for i, w in enumerate(c.weapons) if w is not None}
                 _sync_weapons(ctx, c, c_old, c_new, tuple(c_new.swapped_slots_last))
+                # [tv2-ace] the plane's swapped weapons detach their live tasks too (real trace: Ace darts read
+                # owner 0 from Operation: Dart Storm (0/3) and Spectre (4/0) on)
+                _detach_tasks(side, c, {i for i, w in c_had.items()
+                                        if i >= len(c.weapons) or c.weapons[i] is not w})
             c.modifiers_dirty = True
     _fire_placement_sequence(side, gd, ctx, tower, new)
 
@@ -624,3 +679,7 @@ def process_towers(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
         if t.kind in ("aircraft", "power") or t.id not in side.towers:
             continue
         process_tower(side, gd, ctx, t)
+        if t.flags.get("sold") and t.id in side.towers:
+            # [verify2] CTowerManager::Process 0x10016dede: a tower flagged for removal (+0x184, the sell button)
+            # still runs its Process this tick, then CTowerRemovedEvent and removal
+            remove_tower(side, ctx, t.id)
