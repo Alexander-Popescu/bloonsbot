@@ -93,6 +93,10 @@ class OpponentModel:
     tower_spend: float = 0.0
     farm_credit: float = 0.0
     last_round: int = 0
+    #: the opponent's lives as last observed (``Observation.opponent.lives``; None while hidden and never seen)
+    lives: int | None = None
+    #: the opponent's power activations seen (banners: ``power_activated`` events): (tick, power), in order
+    activations: list[tuple[int, str]] = field(default_factory=list)
     #: diagnostics: (tick, est, true) samples when ``audit`` is given the true state
     errors: list[tuple[int, float, float, float, float]] = field(default_factory=list)
 
@@ -116,6 +120,14 @@ class OpponentModel:
 
         gd = self.gd
         mult = float(gd.rules.give_cash_amount_modifier)
+        # 0. what the HUD shows: lives (when visible) and power activation banners
+        if obs.opponent.lives is not None:
+            self.lives = int(obs.opponent.lives)
+        for e in obs.events:
+            if e.kind.value == "power_activated" and e.player == self.opp:
+                key = (int(e.tick), str(e.data.get("power", "")))
+                if key[1] and key not in self.activations:
+                    self.activations.append(key)
         # 1. sends that started on our field since the last update (purchased before they started)
         if ms is not None:
             for e in ms.events.since(self.last_tick):
@@ -193,6 +205,31 @@ class OpponentModel:
             for tier in range(a, min(b, len(prices))):
                 total += float(prices[tier]) * pm
         return total
+
+    # ------------------------------------------------------------------ powers
+    def power_state(self, ms: "MatchState", power: str, tick: int) -> tuple[int, float]:
+        """(uses, elapsed) of the opponent's ``power`` tracker at ``tick``, derived from the activations seen and
+        the cooldown rules (``match.state.PowerTrackerState``: from match start ``elapsed`` = MaxCooldown x 0.5 when
+        HasInitialCooldown, else MaxCooldown; ``elapsed += dt`` (float32) each tick while below the cooldown; a use
+        sets it to 0). ``ms`` supplies the cooldown reducers of the opponent's (visible) board."""
+        from bloonsim.constants import DT
+        from bloonsim.f32 import f32
+        from bloonsim.match import powers as mpowers
+
+        used = [t for t, p in self.activations if p == power and t <= tick]
+        pd = self.gd.powers[power]
+        cd = float(mpowers.cooldown_of(ms, self.gd, self.opp, power))
+        if used:
+            elapsed, n = 0.0, tick - used[-1]
+        else:
+            max_cd = f32(float(pd.max_cooldown))
+            elapsed = f32(max_cd * mpowers.POWER_INITIAL_ELAPSED_FRACTION) if pd.has_initial_cooldown else max_cd
+            n = tick
+        for _ in range(max(0, n)):
+            if elapsed >= cd:
+                break
+            elapsed = f32(elapsed + DT)
+        return len(used), float(elapsed)
 
     # ------------------------------------------------------------------ bounds
     def cash_hi(self, margin: float, abs_margin: float) -> float:

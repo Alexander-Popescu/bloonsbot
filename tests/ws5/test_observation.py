@@ -23,7 +23,9 @@ def test_opponent_cash_hidden_by_default(new_match):
     m = new_match()
     m.step(500)
     obs = m.observe(0)
-    assert obs.opponent.cash is None and obs.opponent.income is None and obs.opponent.lives is None
+    assert obs.opponent.cash is None and obs.opponent.income is None
+    # lives: EXACT by default (the HUD shows both lives bars; verify in-game)
+    assert obs.opponent.lives == m.state.players[1].lives
     assert obs.opponent.powers is None and obs.opponent.loadout_towers is None
     assert obs.me.cash == m.state.players[0].cash and obs.me.lives == 150
 

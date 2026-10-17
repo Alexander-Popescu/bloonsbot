@@ -31,20 +31,25 @@ class Visibility(enum.Enum):
 class VisibilityConfig:
     """What an Observation reveals beyond the observer's own state (ARCHITECTURE §10).
 
-    Defaults are conservative. UNKNOWN items are HIDDEN until docs/strategy/10_open_questions.md #1 is answered.
+    Defaults are conservative. UNKNOWN items are HIDDEN until docs/strategy/10_open_questions.md #1 is answered;
+    the opponent's lives are EXACT (the HUD shows both lives bars; verify in-game).
     The client does *hold* the opponent's cash and income (2 s sync); a bot that reads memory instead of the screen
     would use ``NET_SYNCED``.
     """
 
     opponent_cash: Visibility = Visibility.HIDDEN  # UNKNOWN whether displayed; NET_SYNCED is what the client holds
     opponent_income: Visibility = Visibility.HIDDEN  # same
-    opponent_lives: Visibility = Visibility.HIDDEN  # UNKNOWN
+    #: shown in the client HUD (both players' lives bars); verify in-game. The decision layer reads the opponent's
+    #: lives only from here (docs/review/strategic_review_2.md §2.3)
+    opponent_lives: Visibility = Visibility.EXACT
     opponent_towers: Visibility = Visibility.EXACT  # assumed: both halves on screen; verify
     opponent_tower_targeting: Visibility = Visibility.HIDDEN  # UNKNOWN
     opponent_bloons: Visibility = Visibility.EXACT  # assumed: both halves on screen; verify
     opponent_send_queue: Visibility = Visibility.HIDDEN  # UNKNOWN
     opponent_power_activations: Visibility = Visibility.EXACT  # banners exist; side UNVERIFIED (powers.md §9)
-    opponent_power_state: Visibility = Visibility.HIDDEN  # UNKNOWN
+    #: activations show as banners (above), cooldowns are not displayed: a player derives them from the activations
+    #: and the known cooldown rules (decision.opponent.OpponentModel.power_trackers)
+    opponent_power_state: Visibility = Visibility.HIDDEN
     opponent_loadout: Visibility = Visibility.HIDDEN  # LobbyRules.ShouldShowOpponentsTowers false (meaning inferred)
     opponent_collectables: Visibility = Visibility.HIDDEN  # UNKNOWN
     bloon_health: Visibility = Visibility.HIDDEN  # game shows damage-state sprites only

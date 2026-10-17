@@ -93,7 +93,7 @@ def search_cheapest(state: "MatchState", attacker: int, *, criterion: str = "let
                              dominant=False, variants=vs, max_sends=max_sends, boosted_top=boosted_top)
 
     def evaluate(options: list[RushOption]) -> list[Probe]:
-        jobs = [rush_job(o, defender, gd, sim_s=sim_s, stop=stop, tolerance=tolerance, react=react)
+        jobs = [rush_job(o, defender, gd, sim_s=sim_s, stop=stop, tolerance=tolerance, react=react, state=ms)
                 for o in options]
         res = run_jobs(ms, gd, jobs, workers=workers, stats=st)
         return [Probe(o, r, _success(criterion, r, defender, tolerance), defender) for o, r in zip(options, res)]

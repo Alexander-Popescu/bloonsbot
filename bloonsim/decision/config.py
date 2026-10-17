@@ -30,7 +30,9 @@ class SearchConfig:
     threat_period_s: float = 4.0  # re-check at most this often
     threat_skip_max: int = 3  # a safe check is repeated only when its inputs changed, or after this many periods
     threat_horizon_s: float = 6.0  # rushes the opponent can buy within this many seconds
-    threat_sim_s: float = 15.0  # seconds simulated after the last send spawned
+    #: minimum seconds simulated after the last send spawned; the fork runs longer when the rush's slowest bloon
+    #: (children included) needs longer to cross our sent route (analysis.coverage.rush_tail_s)
+    threat_sim_s: float = 15.0
     threat_variants: int = 6  # dominant send variants (reduced Pareto front)
     threat_boosted: int = 2  # the largest ones also with Bloon Boost
     #: a rush "breaks" us if it kills us or costs more than this fraction of our lives (lives only matter at 0;
@@ -53,7 +55,7 @@ class SearchConfig:
     kill_from_round: int = 2
     kill_period_s: float = 3.0
     kill_horizon_s: float = 2.0  # rushes we can buy within this many seconds (cash now + at most one payout)
-    kill_sim_s: float = 30.0
+    kill_sim_s: float = 30.0  # minimum, as threat_sim_s (a BFB needs ~80 s to cross Park's sent route)
     kill_variants: int = 8
     kill_boosted: int = 3
     #: the rush must kill an opponent with (1 + margin) x their lives (0.15: 6-4 vs meta; 0.35: 5-5)

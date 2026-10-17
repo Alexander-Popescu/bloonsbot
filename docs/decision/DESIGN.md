@@ -1,6 +1,7 @@
 # Decision layer (`bloonsim/decision/`)
 
-Status: first version, 2026-10-14. Scope: BTD Battles 1, Assault, Boosts Only, the simulator as world model.
+Status: first version, 2026-10-14; horizon/unresolved/visibility fixes 2026-10-17 (strategic review 2 §2.1, §2.3).
+Scope: BTD Battles 1, Assault, Boosts Only, the simulator as world model.
 
 ## 1. Idea
 
@@ -31,13 +32,45 @@ the `meta` `ScriptedPlayer` plan (reflex layer and fallback) steered by fork-rol
         base plan (meta): build order, eco, scheduled rushes, powers, bananas
 ```
 
+### Fork horizon and the unresolved verdict (2026-10-17)
+
+Each rush fork (`analysis.coverage.rush_job`) runs until its stop condition (first leak beyond the tolerance, a
+death, or "cleared": every send bought and spawned and no rush bloon or child left) or until its horizon:
+
+```
+horizon = rush start + spawn span (queue back to back) + max(sim_s, cross x 1.1 + 2 s)
+cross   = max over the rush's bloon types and all their descendants of
+          (defender's sent route length) / (engine speed at the defender field's round)
+          (Bloon Boost: x1.2 for 12 s from the spawn, base speed after)
+```
+
+`sim_s` is `threat_sim_s` (15 s) or `kill_sim_s` (30 s) and is only a floor now. Engine speeds are
+`BaseSpeed x 9/14 x (SpeedMultiplier + 0.05)`: a red moves 47.25 px/s, not 70, so even a red needs 22 s for Park's
+1046 px sent route; a BFB (13.5 px/s) 77 s, a ZOMG (10.35 px/s) 101 s. On Park the tail after the last spawn is
+26 s for reds/pinks/ceramics (their slowest descendant is the red), 87 s for a BFB, 113 s for a ZOMG. Before the
+fix the tail was 15 s (threats) / 30 s (kills), so BFB and ZOMG threats ended with the blimp still on the track,
+were judged held, and blimp kills were never found by the search.
+
+A fork that still ends at its horizon with rush bloons alive, queued, in flight or unsent is **unresolved**
+(`ForkResult.resolved` False). The search treats it conservatively:
+
+* threat check: an unresolved fork **fails** (`Evaluated.unresolved`, counted in `ThreatReport.unresolved`);
+  failing threats rank deaths first, then real leaks, then unresolved forks; `fix_search` applies the same rule (a
+  candidate that leaves a threat unresolved does not hold it) and one score for baseline and candidates (lives lost
+  + 10000 if dead + 1000 if unresolved);
+* kill check: an unresolved fork is **not lethal** (unchanged) and counted in `KillReport.unresolved`. The "already
+  dying" baseline (no rush) keeps the `kill_sim_s` horizon, so natural rounds far ahead do not cancel a kill.
+
+With the crossing-time horizon an unresolved fork needs bloons slower than their free-path speed (slows, glue,
+blockers); the next step is to escalate it (a longer fork or a surrogate) rather than fail it (ROADMAP Phase B/D).
+
 ## 2. Modules
 
 | Module | Role |
 |---|---|
 | `config.py` | `SearchConfig`: work budgets (forks, horizons), margins, periods; presets and `"name,key=value"` overrides |
 | `opponent.py` | `OpponentModel`: replays the economy on observable facts (payout ticks, visible towers/upgrades/sells, sends that start on our track, farm bananas per round) -> `cash_est`, `income_est`, bounds |
-| `belief.py` | `build_belief`: clone of the true state with every hidden item replaced (opponent cash/income -> model bounds; unseen queued/in-flight sends, Bloon Boost in flight and opponent pending actions removed) |
+| `belief.py` | `build_belief`: clone of the true state with every hidden item replaced (opponent cash/income -> model bounds; opponent lives -> last observed value; opponent power trackers -> derived from the activations seen; unseen queued/in-flight sends, Bloon Boost in flight and opponent pending actions removed) |
 | `executor.py` | `Rollout` (ForkJob + cash for a candidate purchase + lives multiplier), `InlineExecutor`, persistent fork-start `PoolExecutor` |
 | `search.py` | `threat_check`, `fix_search`, `kill_check` (pure functions of a belief state) on top of `analysis.sends.affordable_rushes` and `analysis.coverage.rush_job` |
 | `player.py` | `SearchPlayer(ScriptedPlayer)`: thinks, virtual latency, orders, defence candidate generation, reports |
@@ -47,10 +80,23 @@ the `meta` `ScriptedPlayer` plan (reflex layer and fallback) steered by fork-rol
 ## 3. Information rules
 
 The player decides on the `Observation` plus the belief state. The belief keeps only what a player can see or
-derive: both boards, both lives (HUD), opponent power uses (activation banners + known cooldowns), round timers,
-our own state. The opponent model reads one fact beyond the `Observation`: `SEND_STARTED` events on our own field
-(bloons physically appearing on our track; a live bot gets the same from perception and the known natural round
-schedule). Simplifications kept: opponent tower targeting and bloon health are not scrubbed.
+derive: both boards, round timers, our own state. Opponent values a player sees only through the HUD come from
+the `Observation`, through the opponent model, never from the true state (2026-10-17):
+
+* **Opponent lives**: `VisibilityConfig.opponent_lives` is now `EXACT` by default (the client HUD shows both
+  players' lives bars; verify in-game). `OpponentModel.lives` keeps the last observed value; the belief and the
+  kill check's skip signature (`SearchPlayer._kill_signature`) use it. If a configuration hides the lives, the
+  belief falls back to the starting lives (an upper bound: kills look harder, never easier).
+* **Opponent powers**: activations are visible (banners, `opponent_power_activations` EXACT, `power_activated`
+  events), cooldowns are not (`opponent_power_state` stays HIDDEN). `OpponentModel` records each activation;
+  `OpponentModel.power_state` replays the tracker rules (initial MaxCooldown x 0.5, float32 `elapsed += dt` until
+  the cooldown, reducers from the visible board, reset on use) and the belief's opponent trackers are set from it
+  (identical to the true trackers in a meta-vs-meta check, 27 samples to round 14).
+
+The opponent model reads one fact beyond the `Observation`: `SEND_STARTED` events on our own field (bloons
+physically appearing on our track; a live bot gets the same from perception and the known natural round
+schedule). Simplifications kept: opponent tower targeting and bloon health are not scrubbed; the opponent's board
+is read from its authoritative field, not a lagging mirror (`UnknownsConfig.network_latency_s` = 0).
 
 Measured model error (meta opponent): cash mean abs error ~30-60 $, income ~1-3 $/payout; the estimate is an
 upper bound except for the timing of sends still in the queue (covered by the 10% + 100 $ margin).
@@ -64,8 +110,13 @@ parallel; `latency.py` measures the same thinks on the persistent pool.
 
 ## 5. Results (2026-10-16, seed 1, both sides = as player 0/host/left and as player 1)
 
-Seeds 1 and 2 gave identical results in the baseline run (the scripted matches are deterministic), so the
-variation comes only from maps and sides. Samples are small: treat the meta rows as indications, not proofs.
+**These tables are not evidence.** Scripted matches are deterministic: seeds 1 and 2 gave identical results, so
+each row is one deterministic outcome per (map, side) with zero variance, and the 10 games per row are 5 maps x 2
+sides, not samples. A 6-4 vs 5-5 difference cannot rank configurations. They were also measured before the
+horizon fix of §1 (blimp threats were judged held, blimp kills never found) and before lives/powers came from the
+Observation. Stochastic evaluation (decision jitter, reaction delay, model noise, map and side stratification)
+with sequential tests (SPRT / Elo with confidence intervals) is Phase B item 5 of `docs/ROADMAP.md`; until then the
+rows below are a record of what was run, not a ranking.
 
 **vs `meta`, 5 competitive maps (park, the_rift, offside, shipwreck, hydro_dam), 10 games per row**
 
@@ -111,6 +162,24 @@ Opponent model error (hidden cash/income, vs the true values; diagnostics only):
 
 ## 6. Limits and next steps
 
+What comes next is planned in `docs/ROADMAP.md`: Phase B (decision fixes without engine work: checkpoint threats,
+more reactions and a boost policy consistent between fork and reflex layer, the rest of the information fixes,
+stochastic evaluation) and Phase D (training: hold-table surrogate, league, RL). Source:
+`docs/review/strategic_review_2.md` §2.1-2.3 and §3.
+
+* Done 2026-10-17 (Phase B items 1 and part of 4): horizon from the slowest bloon's crossing time, the unresolved
+  verdict (failing threat, non-lethal kill, both counted), the "rush gone" stop (`stop="death"`/`"first_leak"`
+  already end on "cleared"), opponent lives (HUD, `EXACT` default) and power trackers (activations + cooldown
+  rules) from the Observation.
+* Unresolved forks fail instead of escalating: on boards that slow blimps (glue, ice) the crossing-time horizon
+  can still be too short and the threat check over-defends. Next: escalate (longer fork, or the Phase D
+  surrogate). Longer horizons also make blimp forks 3-6x longer (a BFB fork on Park: ~95 s simulated).
+* Still privileged or optimistic (Phase B item 4): no lagging mirror of the opponent's field and no latency
+  distribution; sends queued against us are removed from the belief and unpaid in the ledger; banks and village
+  discounts are unmodelled.
+* One ply (review §2.2): no checkpoint threats ("they bank until round r"), no reaction but Tower Boost in the fork,
+  which fires it at first spawn while the scripted layer may withhold it; tolerance is 30% of *current* lives, so
+  consecutive acceptable leaks compound.
 * The threat model is worst case (the opponent spends its whole cash bound on the best rush). Against the scripted
   meta, which ecos constantly, this still buys defence that is never tested; tolerance 30% of lives is the
   current compromise. An opponent-type prior (how much of its cash an opponent actually puts into rushes) is the

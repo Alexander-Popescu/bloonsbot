@@ -579,7 +579,7 @@ def latest_safe_buy(state: "MatchState", side: int, *, actions: Sequence["Action
         st = BatchStats()
 
         def jobs_at(t: int) -> list[ForkJob]:
-            return [rush_job(p.option, side, gd, sim_s=sim_s, stop="first_leak", react=react,
+            return [rush_job(p.option, side, gd, sim_s=sim_s, stop="first_leak", react=react, state=ms,
                              timed_ticks=tuple((t - es.tick, side, a) for a in actions)) for p in threats]
 
         def held_batch(ts: list[int]) -> list[bool]:
