@@ -119,6 +119,8 @@ class AoeState:
     alive: bool = True
     remove_on_round_end: bool = True
     spec: Any = None  # embedded TaskSpec when the firing context had no task reference
+    #: [pw-track] the firing weapon's CanTargetUnderground, kept for the re-fires of a Duration AoE (Glue Storm)
+    underground_ok: bool = field(default=False, metadata={"digest": "unless_default"})
 
 
 @dataclass(slots=True)
@@ -180,7 +182,10 @@ def live_aoe(side, gd, ctx, task) -> None:  # noqa: ANN001 - LiveProcessor signa
     if task.elapsed >= task.duration:
         task.alive = False
         return
-    _aoe_apply(_live_spec(gd, ctx, task), _ctx_from_live(side, gd, ctx, task), (task.x, task.y))
+    tctx = _ctx_from_live(side, gd, ctx, task)
+    if task.underground_ok:  # [pw-track]
+        tctx.extra["underground_ok"] = True
+    _aoe_apply(_live_spec(gd, ctx, task), tctx, (task.x, task.y))
 
 
 @register_live("timer")
@@ -455,7 +460,8 @@ def area_of_effect(task: "TaskSpec", tctx: TaskContext) -> None:
         st = AoeState(id=tctx.ctx.new_id(), owner_tower=tctx.tower.id if tctx.tower is not None else 0,
                       owner_player=tctx.owner_player, task_ref=(tctx.ref, tctx.path), x=center[0], y=center[1],
                       duration=f32(dur), can_hit_camo=tctx.can_hit_camo, weapon_slot=tctx.weapon_slot,
-                      modifier_snapshot=tctx.modifier_snapshot, spec=None if tctx.ref else task)
+                      modifier_snapshot=tctx.modifier_snapshot, spec=None if tctx.ref else task,
+                      underground_ok=bool(tctx.extra.get("underground_ok", False)))  # [pw-track]
         add_live_task(tctx.side, tctx.ctx, st)
 
 
