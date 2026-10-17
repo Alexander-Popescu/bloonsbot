@@ -274,9 +274,12 @@ def multi_fire(task: "TaskSpec", tctx: TaskContext) -> None:
 
             bid = int(tctx.side.bloons.id[row])
             if bool(bloon_static(tctx.gd).is_moab[int(tctx.side.bloons.type_idx[row])]):
-                extra["mark_moab"] = bid
+                # [verify1] FireAt 0x100417d71-0x100417d86 nulls a popped target before FireShots reads its MOAB
+                # flag (0x100417e65), so a burst at a MOAB-class bloon popped this tick adds no hit (real trace)
+                if not bool(tctx.side.bloons.popped[row]):
+                    extra["mark_moab"] = bid
             else:
-                ring_add(tctx.side, bid, mid)
+                ring_add(tctx.side, bid, mid)  # 0x100417d06-0x100417d6a: before the popped test
     # [verify1] the game's float32 angle chain (FireShots @0x100417dc4): deg = RadToDeg(atan2 of the passed direction,
     # wrapped to [0, 2pi)) + InitialOffset when AimAtTarget, else InitialOffset; every child gets
     # GetVector2FromAngle(deg, 1) @0x1008d715a = (cosf, sinf)(f32(deg / 180) * pi) and then deg += AngleIncrement.
@@ -709,13 +712,55 @@ def live_chain(side, gd, ctx, st) -> None:  # noqa: ANN001
 
 @register("TimerFire")
 def timer_fire(task: "TaskSpec", tctx: TaskContext) -> None:
-    """Create a live "timer" task that runs the children after TimeDelay."""
+    """[verify1] ``CTimerFireTask`` (ReadTask 0x1000b1d2b-0x1000b1f67, ctor @0x1004976d4, Process @0x100497b48): a
+    float32 countdown. ``remaining`` = InitialTime if present, else TimeDelay (default 1.0). FireAt runs Process(0)
+    at once; Process: ``remaining -= dt``; when ``0 >= remaining`` the children fire, then with ``Loops`` and a loop
+    count (NumLoops, default 0) above 0 the count drops and ``remaining = TimeDelay`` (no remainder), else the task
+    ends. So it fires 1 + NumLoops times. Real trace: MOAB Assassin's 0.1 s TimerFire fires on its 7th tick (the
+    countdown reaches +3.7e-9 after six f32 steps), not the 6th of a count-up."""
     p = task.params
-    loops = int(p.get("NumLoops", 1)) if p.get("Loops") else 1
+    loops = int(p.get("NumLoops", 0) or 0) if p.get("Loops") else 0
     dis = _disabled(task)
     idx = tuple(i for i in range(len(task.children)) if i not in dis)
-    _schedule(tctx, float(p.get("TimeDelay", 0.0)), idx, origin=tctx.origin, heading=tctx.heading,
-              loops=max(loops, 1), elapsed=float(p.get("InitialTime", 0.0) or 0.0), spec=task)
+    delay = f32(float(p.get("TimeDelay", 1.0)))
+    remaining = f32(float(p["InitialTime"])) if p.get("InitialTime") is not None else delay
+    st = _schedule(tctx, delay, idx, origin=tctx.origin, heading=tctx.heading, loops=1 + max(loops, 0),
+                   elapsed=remaining, spec=task)
+    st.kind = "timerfire"
+    _timerfire_step(tctx.side, tctx.gd, tctx.ctx, st, 0.0)
+
+
+@register_live("timerfire")
+def live_timerfire(side, gd, ctx, task) -> None:  # noqa: ANN001
+    """``CTimerFireTask::Process`` (see :func:`timer_fire`); ``elapsed`` holds the remaining countdown."""
+    _timerfire_step(side, gd, ctx, task, ctx.dt)
+
+
+def _timerfire_step(side, gd, ctx, task, dt: float) -> None:  # noqa: ANN001
+    if not task.alive:
+        return
+    task.elapsed = f32(task.elapsed - f32(dt))
+    if not 0.0 >= task.elapsed:
+        return
+    task.elapsed = 0.0
+    from bloonsim.engine.targeting import row_of
+
+    spec = _live_spec(gd, ctx, task)
+    tctx = _ctx_from_live(side, gd, ctx, task)
+    tctx.origin = task.origin
+    tctx.heading = task.heading
+    tctx.target_bloon = task.target_bloon
+    tctx.target_point = task.target_point
+    tctx.extra["underground_ok"] = task.underground_ok
+    if task.hit_bloon is not None:
+        r = row_of(side, task.hit_bloon)
+        tctx.hit_row = r if r is not None and bool(side.bloons.alive[r]) else None
+    run_children(spec, tctx, task.indices)
+    if task.loops_left > 1:
+        task.loops_left -= 1
+        task.elapsed = task.delay
+    else:
+        task.alive = False
 
 
 def _path_ok(tctx: TaskContext, x: float, y: float) -> bool:

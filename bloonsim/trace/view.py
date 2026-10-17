@@ -152,7 +152,16 @@ def ignored(generic: str, patterns: Sequence[str]) -> bool:
     return False
 
 
-def close(a: Any, b: Any, tol: float) -> bool:
+#: Position keys compared with an absolute float32 floor (see :data:`POS_ABS_TOL`).
+POS_KEYS = frozenset({"x", "y", "px", "py"})
+#: [verify1] The game computes positions in world (screen) coordinates up to 512 wide; the sim keeps side-local
+#: coordinates (engine.paths does bloon paths in world units exactly, but projectiles integrate locally), so the two
+#: float32 grids differ by up to an ulp of 512 (6.1e-5) per operation. Positions therefore pass within 4 ulps of
+#: 512 even where the relative tolerance is tighter (near the origin).
+POS_ABS_TOL = 4 * 2.0 ** -14
+
+
+def close(a: Any, b: Any, tol: float, abs_tol: float = 0.0) -> bool:
     if isinstance(a, float) or isinstance(b, float):
         if a is None or b is None:
             return True
@@ -161,7 +170,7 @@ def close(a: Any, b: Any, tol: float) -> bool:
             return True  # not recorded on one side
         if fa == fb:
             return True
-        return abs(fa - fb) <= tol * max(1.0, abs(fa), abs(fb))
+        return abs(fa - fb) <= max(tol * max(1.0, abs(fa), abs(fb)), abs_tol)
     if a is None or b is None:
         return True
     return a == b
@@ -217,5 +226,6 @@ def _cmp(a: Any, b: Any, path: str, generic: str, label: str, tol: float, ignore
         if a != b:
             yield Difference(path, generic, a, b, label)
         return
-    if not close(a, b, tol):
+    key = generic.rsplit(".", 1)[-1]
+    if not close(a, b, tol, POS_ABS_TOL if (tol > 0 and key in POS_KEYS) else 0.0):
         yield Difference(path, generic, a, b, label)

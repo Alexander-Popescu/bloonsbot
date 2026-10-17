@@ -253,9 +253,8 @@ def begin_firing(side: "SideState", tower: "TowerState", ws: "WeaponState", spec
         return False
     if ws.ammo is not None and ws.ammo <= 0:
         return False
-    mx = p.get("MaxShots")
-    if mx is not None and ws.shots_this_round >= int(mx):
-        return False
+    # [tv-bucc] CONFIRMED CWeapon::BeginFiring @0x10036d284 has no MaxShots test: the cap is in CWeapon::Fire
+    # (0x10036dbbc-0x10036dbe1), so a capped weapon keeps cycling wind-up / cooldown and only its Fire is refused
     ws.phase = WeaponPhase.WINDUP
     ws.timer = 0.0
     _rotate_to_face_target(side, tower, ws, spec)
@@ -517,6 +516,13 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
     from bloonsim.engine.targeting import heading_to, row_of
     from bloonsim.engine.towers import tower_field, weapon_ref
 
+    mx = spec.params.get("MaxShots")
+    if mx and ws.shots_this_round >= int(mx):
+        # [tv-bucc] CONFIRMED CWeapon::Fire 0x10036dbbc-0x10036dbe1: MaxShots (+0x130) != 0 and shots (+0x140) >=
+        # MaxShots -> return before anything is created or counted (the caller still enters cooldown). Trace
+        # btdb_20261017_001524_p99111_m1: the Buccaneer's Crows Nest (MaxShots 1, fired by PlacementFiringSequence)
+        # keeps cycling every 62 ticks with shots = 1.
+        return
     b = side.bloons
     row = row_of(side, ws.target)
     if row is not None and not bool(b.alive[row]):
