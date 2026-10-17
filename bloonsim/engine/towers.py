@@ -243,11 +243,13 @@ def _default_manual_target(t: TowerState) -> None:
     TryPlaceTower when a tower is placed): a ManualActive tower (mode +0x244 == 0x40, Mortar) gets
     ``SetManualTargetPosition((x, y + -1.0))`` (float @0x100b0da80), a ManualPassive one (0x80, Dartling)
     ``((x + 1.0, y + 0.0))`` (float @0x100b0dfb0). So a fresh Mortar shells the point 1 px above itself until the
-    player moves its target (real Sandbox trace: first shot = (x, y - 1) + RandomFire offset)."""
+    player moves its target (real Sandbox trace: first shot = (x, y - 1) + RandomFire offset). [tv2-dartling] The
+    same in CNetworkGameController::HandleEvent(event 15) 0x10021c6a3-0x10021c70b; SetManualTargetPosition also
+    turns the tower (``set_manual_target``): a fresh Dartling faces +x (launch point pos + (35, 0))."""
     if t.targeting == "ManualActive":
-        t.aim_point = (f32(t.x), f32(f32(t.y) + f32(-1.0)))
+        set_manual_target(t, f32(t.x), f32(f32(t.y) + f32(-1.0)))
     elif t.targeting == "ManualPassive":
-        t.aim_point = (f32(f32(t.x) + f32(1.0)), f32(f32(t.y) + f32(0.0)))
+        set_manual_target(t, f32(f32(t.x) + f32(1.0)), f32(f32(t.y) + f32(0.0)))
 
 
 def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: str, x: float, y: float,
@@ -284,14 +286,6 @@ def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_nam
     t.flags["has_aura"] = _has_aura(rt)
     if kind == "tower":
         _sync_rotates_to_target(gd, t, rt)
-        if parent is None and t.targeting in ("ManualPassive", "ManualActive"):
-            # [tv2-dartling] CNetworkGameController::HandleEvent(event 15, tower placed) 0x10021c6a3-0x10021c70b:
-            # ManualPassive (0x80) -> SetManualTargetPosition(pos + (1, 0)), ManualActive (0x40) -> (pos + (0, -1))
-            # (constants 1.0 @0x100b0dfb0, -1.0 @0x100b0da80, float32)
-            if t.targeting == "ManualPassive":
-                set_manual_target(t, f32(t.x + 1.0), t.y)
-            else:
-                set_manual_target(t, t.x, f32(t.y - 1.0))
     side.towers[t.id] = t
     # Weapons limited to round starts: placed mid-round they start as at a round start; placed between rounds
     # see UnknownsConfig.farm_between_rounds (ES §6.4, UNKNOWN 7). [RE-ECO] CONFIRMED "fire_immediately":
