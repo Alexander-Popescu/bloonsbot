@@ -728,7 +728,15 @@ static void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
         if (tower_rng_next(c, t, &r)) {
             double s = f32(n.spread);
             double deg = f32(f32(f32((double)r) / f32(2147483648.0 / s)) + f32(-0.5 * s));
-            heading = heading + deg * DEG_TO_RAD;
+            // [tv2-apprentice] engine.projectiles.spawn_projectile: float32 degrees from the direction vector
+            // (GetAngleFromVector2 @0x1008d7138, GetVector2FromAngle @0x1008d715a); the direction here is the
+            // heading's unit vector (Python's fire_direction fallback)
+            const double PI_F = 3.1415927410125732;
+            double dx = f32(std::sin(heading)), dy = f32(-std::cos(heading));
+            double ang = f32(f32(f32(std::atan2(dy, dx)) * 180.0) / PI_F);
+            double rad = f32(f32(f32(ang + deg) / 180.0) * PI_F);
+            double vx = f32(std::cos(rad)), vy = f32(std::sin(rad));
+            heading = std::atan2(vx, -vy);
         }
     }
     i64 np = n.num_persists;
