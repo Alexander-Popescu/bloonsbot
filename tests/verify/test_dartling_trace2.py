@@ -228,6 +228,37 @@ def test_dartling_matches_trace(frames, sgd, tid):
         assert len(rays) >= 20 and all(real_dmg[t] == 1 for t in rays)
 
 
+def test_aim_point_derived_from_launch_points():
+    """trace.inputs: a ManualPassive tower's new projectile at its launch point gives the aim direction; the
+    placement default (+x) and an unchanged direction emit nothing; Ray of Doom / moved projectiles are ignored."""
+    from bloonsim.match.actions import PlaceTower, SetAimPoint
+    from bloonsim.trace.inputs import derive_actions
+    from bloonsim.trace.reader import Frame
+
+    class N:
+        def tower(self, flag):
+            return "DartlingGun"
+
+    tw = dict(id=7, type=1, x=300.0, y=200.0, ul0=0, ul1=0, target_mode=0x80, removed=0, weapons=[])
+
+    def proj(pid, x, y, px=None, py=None):
+        return dict(vtable=1, id=pid, ptr=pid, owner_tower_id=7, is_projectile=1, x=x, y=y,
+                    px=x if px is None else px, py=y if py is None else py)
+
+    frames = [Frame(slot=1, tick=1, frame={}, towers=[tw]),
+              Frame(slot=1, tick=2, frame={}, towers=[tw], tasks=[proj(1, 335.0, 200.0)]),  # default aim: nothing
+              Frame(slot=1, tick=3, frame={}, towers=[tw], tasks=[proj(1, 344.0, 200.0, 335.0, 200.0),
+                                                                 proj(2, 300.0, 235.0)]),  # aim straight down
+              Frame(slot=1, tick=4, frame={}, towers=[tw], tasks=[proj(2, 300.0, 244.0, 300.0, 235.0),
+                                                                 proj(3, 300.0, 235.0)])]  # unchanged
+    acts, _ = derive_actions(frames, N(), None, loadouts=((), ("DartlingGun",)))
+    got = [(a.tick, a.action) for a in acts]
+    assert isinstance(got[0][1], PlaceTower)
+    aims = [(t, a) for t, a in got if isinstance(a, SetAimPoint)]
+    assert len(aims) == 1 and aims[0][0] == 3
+    assert aims[0][1].x == pytest.approx(300.0) and aims[0][1].y == pytest.approx(300.0)
+
+
 def test_placement_aim_and_no_rotation(sgd):
     """Placement aim pos + (1, 0) (ManualPassive) and the tower angle that follows SetAimPoint; RotatesToTarget false."""
     from bloonsim.match.actions import SetAimPoint
