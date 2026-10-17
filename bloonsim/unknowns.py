@@ -524,6 +524,16 @@ class UnknownsConfig:
     #: Temples). The dialog time is not modelled (applied in the action's tick).
     mega_boost_temple_choice: str = field(default="decline", metadata={"digest": "unless_default"})
 
+    # ---- [pw-track] track powers (docs/simulator/powers/track.md) ----
+    #: Juggerlanche: ``std::random_shuffle(..., TowerRNG&)`` in ``CScreenWipeTask::FireAt`` (@0x10060c842, inlined
+    #: functor) swaps a[k] with a[k + 1 + (state mod (n - k))], so it reads and writes a[n], one past the 15 offsets:
+    #: the never-written 16th slot of the vector's capacity (libc++ push_back growth 1, 2, 4, 8, 16). Its content is
+    #: heap garbage (whatever the 64-byte block held before), and it is swapped in with probability 1 - 1/15.
+    #: Default 0.0: a stale pointer half or a small integer reads as a float32 denormal, and start + denormal rounds to
+    #: the start point (the field's centre line) exactly. lldb: break at 0x10060c81c and ``x/16f`` the vector
+    #: (``*(float**)($rbx+0x200)``) before the shuffle. Digested only when changed (state digests stay as before).
+    screen_wipe_oob_slot_value: float = field(default=0.0, metadata={"digest": "unless_default"})  # [pw-track]
+
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:
     """Return ``value``. If it is ``None``: raise in strict mode, return None in lenient mode.

@@ -145,8 +145,10 @@ def test_tower_command_unsupported(fgd):
     assert subtowers.tower_command(ms, fgd, ctx, 0, 9, "x") is RejectReason.NO_SUCH_TOWER
 
 
-@pytest.mark.parametrize("ttype", [  # [tv2-ninja] BloonSpawnedEvent, [farmer] CollectCollectables are implemented now
-                                   "ScreenWipe", "CreateAtPathPoint", "FireOverTime"])
+# Every binary-only task type of 6.24 is implemented now (BloonSpawnedEvent [tv2-ninja], CollectCollectables
+# [farmer], ScreenWipe / CreateAtPathPoint / FireOverTime [pw-track]); the UNIMPLEMENTED path is kept for a future
+# data update, pinned here with a type name no registry knows.
+@pytest.mark.parametrize("ttype", ["NotARegisteredTaskType"])
 def test_binary_only_types_report_once_and_do_not_crash(fgd, ttype):
     ms = make_state(fgd)
     tctx = TaskContext(side=ms.sides[0], gd=fgd, ctx=ctx_for(ms, fgd), owner_player=0)

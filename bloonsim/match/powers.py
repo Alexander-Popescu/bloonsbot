@@ -209,6 +209,10 @@ def _fire_power_tasks(ms: "MatchState", gd: "GameData", ctx: "StepContext", cast
         side.stats.setdefault("power_towers", []).append(tower.id)
     tctx = TaskContext(side=side, gd=gd, ctx=ctx, owner_player=caster, tower=tower, weapon_slot=0, origin=origin,
                        target_point=origin if tower is not None else None, extra={"power": pd.type_name})
+    if pd.category == "Track":  # [pw-track] FirePowerTasks / CWeapon::Fire context (engine.tasks.powers_track)
+        from bloonsim.engine.tasks.powers_track import power_context
+
+        tctx = power_context(ms, gd, ctx, pd, w, tctx)
     run_tasks(w.tasks, tctx)
 
 
@@ -310,7 +314,12 @@ def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player:
     else:
         if placed and ctx.unknowns.track_power_charges_base_cost:
             _charge_base_cost(ms, gd, ctx, player, pd)
-        _fire_power_tasks(ms, gd, ctx, player, player, pd, x if placed else None, y if placed else None)
+        fx, fy = (x, y) if placed else (None, None)
+        if not placed and pd.category == "Track":  # [pw-track] InstantUse power tower (FirePower / FirePowerTasks)
+            from bloonsim.engine.tasks.powers_track import instant_use_position
+
+            fx, fy = instant_use_position(ms, gd, player, pd)
+        _fire_power_tasks(ms, gd, ctx, player, player, pd, fx, fy)
         target_side = player
     ctx.emit(Event(kind=EventKind.POWER_ACTIVATED, tick=ctx.tick, player=player, side=target_side,
                    data={"power": pd.type_name, "category": pd.category, "uses": t.uses, "x": x, "y": y}))

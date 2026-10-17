@@ -335,5 +335,6 @@ from bloonsim.engine.tasks import core as _core  # noqa: E402,F401
 from bloonsim.engine.tasks import powers as _powers  # noqa: E402,F401
 from bloonsim.engine.tasks import powers_sabotage as _powers_sabotage  # noqa: E402,F401  # [pw-sabotage]
 from bloonsim.engine.tasks import powers_tower as _powers_tower  # noqa: E402,F401  # [pw-tower]
+from bloonsim.engine.tasks import powers_track as _powers_track  # noqa: E402,F401  # [pw-track]
 from bloonsim.engine.tasks import special as _special  # noqa: E402,F401
 from bloonsim.engine.tasks import powers_economy as _powers_economy  # noqa: E402,F401  # [pw-eco]

@@ -65,7 +65,5 @@ def apply_bloon_spawn_modifier(task: "TaskSpec", tctx: TaskContext) -> "SpawnMod
     return m
 
 
-@register("CreateAtPathPoint", "ScreenWipe", "FireOverTime")
-def other_power_tasks(task: "TaskSpec", tctx: TaskContext) -> None:
-    """Shield / Juggerlanche / Lightning Bolts: not needed for Boosts Only."""
-    tctx.ctx.report_unimplemented(task.type)
+
+# [pw-track] CreateAtPathPoint / ScreenWipe / FireOverTime (Shield / Juggerlanche / Lightning Bolts): powers_track.py
