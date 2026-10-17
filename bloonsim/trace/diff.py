@@ -513,7 +513,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         actions, dnotes = I.derive_actions(tr.frames(), lambda: Names.of_trace(tr), gd, tick_offset=offset,
                                            send_latency_ticks=a.send_latency_ticks,
                                            loadouts=(loadouts[0].towers, loadouts[1].towers), sandbox=sandbox,
-                                           xform=xform)
+                                           xform=xform, classes=lambda: tr.classes)
         ref = I.REF_ORDINAL
         notes += dnotes
         if a.derive_only:

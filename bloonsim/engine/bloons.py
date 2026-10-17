@@ -558,7 +558,12 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
     _upkeep_spawn_modifiers(side, ctx.dt)
     b.compact()
     n0 = b.n
-    if n0 and _core.use_cpp(ctx):
+    # [tv2-ice] a ViralFrost effect reads other bloons' positions in its Process (GetLastBloon + the +0x340 distance
+    # test): the bloons before it in the vector have already moved this tick (CBloonManager::Process runs
+    # CBloon::Process = statuses then UpdateMotion, bloon by bloon). Then the status pass and the moves interleave
+    # (Python path only).
+    interleave = bool(b.statuses) and status_mod.needs_interleave(b)
+    if n0 and _core.use_cpp(ctx) and not interleave:
         t = tables(gd)
         routes = field_routes(side, gd, ctx)
         leak, due, todo = _move_cpp(side, gd, ctx, t, routes, _route_lut(side, gd, ctx), n0)
@@ -576,14 +581,38 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
         stop = np.zeros(n0, dtype=np.bool_)
         rate = np.ones(n0, dtype=np.float32)
         chains: dict[int, Any] = {}  # [CHECK] rows with 2+ speed statuses: float32 chain, not base * product
+        base = speed_table(gd, rnd)[b.type_idx[:n0]]
+        late = _F32(late_speed_factor(rnd))
+        zmask = (b.type_idx[:n0] == t.zomg_idx) if t.zomg_idx >= 0 else None
+
+        def move(lo: int, hi: int) -> None:
+            # speed (float32): base * statuses, ZOMG floor, late ramp, Euler step (rows lo..hi-1)
+            if hi <= lo:
+                return
+            sl = slice(lo, hi)
+            s = (base[sl] * factor[sl]).astype(np.float32)
+            for i, st in chains.items():  # [CHECK] ES §3.1: s = s * scale per status, float32 each step
+                if lo <= i < hi:
+                    s[i - lo] = st.scale_speed(float(base[i]))
+            if zmask is not None:
+                z = zmask[sl]
+                if z.any():
+                    s = np.where(z, np.maximum(s, (base[sl] * _F32(ZOMG_MIN_SPEED_FRACTION)).astype(np.float32)), s)
+            step = ((late * s).astype(np.float32) * _F32(ctx.dt)).astype(np.float32)
+            mv_local = np.flatnonzero(active[sl] & ~stop[sl])
+            if mv_local.size:
+                mv_rows = mv_local + lo
+                b.distance[mv_rows] = (b.distance[mv_rows] + step[mv_local]).astype(np.float32)
+                _update_positions(side, routes, mv_rows, t.can_go_underground)
+
+        front = 0
         if b.statuses or b.engine_flags:
             # [WS4b] bloons with engine flags (Bloonchipper grab / shred / curve) go through the seam too
-            for bid in sorted(set(b.statuses) | set(b.engine_flags)):
-                if not b.statuses.get(bid) and not b.engine_flags.get(bid):
-                    continue
-                i = int(np.searchsorted(b.id[:n0], bid))
-                if i >= n0 or int(b.id[i]) != bid or not active[i]:
-                    continue
+            # [tv2-ice] status_mod.iter_status_ids: a bloon infected earlier in the pass (ViralFrost) is processed too
+            for i in status_mod.iter_status_ids(b, n0, active):
+                if interleave and i > front:
+                    move(front, i)
+                    front = i
                 st = status_mod.tick_statuses(side, gd, ctx, i)
                 factor[i] = st.speed_factor
                 if len(st.speed_scales) > 1:
@@ -591,22 +620,7 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
                 stop[i] = st.stop
                 if b.regrow[i]:
                     rate[i] = status_mod.regrow_rate(side, i)
-        # speed (float32): base * statuses, ZOMG floor, late ramp, Euler step
-        base = speed_table(gd, rnd)[b.type_idx[:n0]]
-        s = (base * factor).astype(np.float32)
-        for i, st in chains.items():  # [CHECK] ES §3.1: s = s * scale per status, float32 each step
-            s[i] = st.scale_speed(float(base[i]))
-        if t.zomg_idx >= 0:
-            z = b.type_idx[:n0] == t.zomg_idx
-            if z.any():
-                s = np.where(z, np.maximum(s, (base * _F32(ZOMG_MIN_SPEED_FRACTION)).astype(np.float32)), s)
-        late = _F32(late_speed_factor(rnd))
-        step = ((late * s).astype(np.float32) * _F32(ctx.dt)).astype(np.float32)
-        mv = active & ~stop
-        mv_rows = np.flatnonzero(mv)
-        if mv_rows.size:
-            b.distance[mv_rows] = (b.distance[mv_rows] + step[mv_rows]).astype(np.float32)
-            _update_positions(side, routes, mv_rows, t.can_go_underground)
+        move(front, n0)
         # regrow timers (the Regen status ticks with the statuses)
         due = np.zeros(n0, dtype=np.bool_)
         if b.regrow[:n0].any():
@@ -683,12 +697,7 @@ def _move_cpp(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTab
     if b.statuses or b.engine_flags:
         stab = speed_table(gd, rnd)
         active = b.alive[:n0] & ~leak
-        for bid in sorted(set(b.statuses) | set(b.engine_flags)):
-            if not b.statuses.get(bid) and not b.engine_flags.get(bid):
-                continue
-            i = int(np.searchsorted(b.id[:n0], bid))
-            if i >= n0 or int(b.id[i]) != bid or not active[i]:
-                continue
+        for i in status_mod.iter_status_ids(b, n0, active):  # [tv2-ice] see process_bloons
             st = status_mod.tick_statuses(side, gd, ctx, i)
             ov_rows.append(i)
             ov_factor.append(st.speed_factor)

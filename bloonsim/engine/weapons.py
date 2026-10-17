@@ -656,6 +656,45 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
     advance_sequence(tower, ws.slot)
 
 
+def fire_from_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState", slot: int,
+                    row: int) -> bool:
+    """[tv2-ice] Fire of a weapon status effect's copy of ``tower``'s weapon ``slot`` at bloon ``row``
+    (``CWeaponStatusEffect::FireWeapon`` @0x1001f918a, ``CViralFrostStatusEffect::FireWeapon`` @0x1001f84ab): the
+    copy (``CWeapon::Clone`` @0x10036e542) gets +0xdc = 1 and target +0xc8 = the bloon, then ``CWeapon::Fire``. With
+    +0xdc set the root tasks start at the target bloon's position (0x10036dfdd-0x10036dff7) and their direction is
+    target - tower launch position (0x10036e019-0x10036e024); the root tasks hit that bloon. The copy counts its own
+    shots: the tower's weapon is untouched. Returns False when the tower has no such weapon."""
+    from bloonsim.engine.tasks import TaskContext, run_task, take_snapshot
+    from bloonsim.engine.targeting import heading_to
+    from bloonsim.engine.towers import spec as tower_spec
+    from bloonsim.engine.towers import weapon_ref
+
+    rt = tower_spec(gd, tower, _policy(ctx))
+    if slot >= len(rt.weapons) or rt.weapons[slot] is None:
+        return False
+    spec = rt.weapons[slot]
+    b = side.bloons
+    bx, by = float(b.x[row]), float(b.y[row])
+    launch = launch_position(gd, tower)
+    heading = heading_to(launch[0], launch[1], bx, by)
+    snapshot = take_snapshot(tower)
+    bid = int(b.id[row])
+    extra = {"underground_ok": _underground_ok(ctx, spec),
+             "dir": (f32(f32(bx) - f32(launch[0])), f32(f32(by) - f32(launch[1])), heading)}
+    ws = tower.weapons[slot] if slot < len(tower.weapons) else None
+    disabled = set(disabled_root_tasks(ws, spec)) if ws is not None else set(
+        int(i) for i in (spec.params.get("DisabledTasks") or ()))
+    for i, task in enumerate(spec.tasks):
+        if i in disabled:
+            continue
+        sub = TaskContext(side=side, gd=gd, ctx=ctx, owner_player=tower.owner, tower=tower, weapon_slot=slot,
+                          origin=(bx, by), target_bloon=bid, target_point=(bx, by), hit_row=row,
+                          modifier_snapshot=snapshot, path=(i,), extra=dict(extra), ref=weapon_ref(tower, slot),
+                          heading=heading, can_hit_camo=weapon_camo(gd, tower, spec))
+        run_task(task, sub)
+    return True
+
+
 def disabled_root_tasks(ws: "WeaponState", spec: "WeaponSpec") -> tuple[int, ...]:
     """[WS9] The weapon's ``CEnabledSubtaskFilter`` (+0x90): its ``DisabledTasks`` root-task indices, changed at run
     time by ChangeSubtaskEnabled (``WeaponState.private["disabled_tasks"]``, ES §6.1a)."""
