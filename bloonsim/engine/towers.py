@@ -425,16 +425,23 @@ def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerS
         par = side.towers[t.parent_id]
         if tower_id in par.children:
             par.children.remove(tower_id)
+    from bloonsim.engine.status import _gone_tower, on_tower_removed
+
+    # [tv2-chipper] one shared snapshot of the removed tower (the CBaseTower object stays alive while referenced,
+    # @0x1001f33dc / @0x10016d408): statuses referencing it now, and statuses its surviving tasks apply later (a
+    # Bloonchipper grab still returning when the chipper is sold shreds at the sold tower's position)
+    gone = _gone_tower(getattr(ctx, "gd", None), t)
     for task in list(side.tasks.values()) + list(side.pending_tasks):
         if getattr(task, "owner_tower", None) != tower_id or not task.alive:
             continue
         priv = getattr(task, "private", None)
         if isinstance(priv, dict) and priv.get("terminate_on_tower_removed"):
             task.alive = False
+        elif isinstance(priv, dict):
+            priv["gone_tower"] = gone
     if side.bloons.statuses:
-        from bloonsim.engine.status import on_tower_removed
-
-        on_tower_removed(side, tower_id, ctx=ctx, tower=t)  # [WS4b/WS9] CShredBloon / CVac observe CTowerRemovedEvent
+        # [WS4b/WS9] CShredBloon / CVac observe CTowerRemovedEvent
+        on_tower_removed(side, tower_id, ctx=ctx, tower=t, gone=gone)
     return t
 
 
@@ -568,10 +575,20 @@ def process_tower(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
 
 
 def process_towers(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
-    """Phase TOWERS for field ``ctx.slot``."""
+    """Phase TOWERS for field ``ctx.slot``.
+
+    [tv2-chipper] CONFIRMED ``CTowerManager::Process`` @0x10016de4c: each tower's ``Process`` (vtable +0x18) runs,
+    then a tower whose dead flag (+0x184) is set is removed right there (CTowerRemovedEvent @0x10016df21, DecRef,
+    erased from the list). The sell button only sets that flag (``CTowerUpgradeScreen_Tablet::ButtonPressed``
+    @0x1006cb064, Phone @0x100669d3c; Sandbox ClearTowers @0x10035bf1b), so a sold tower still processes in the sell
+    tick and leaves after its own Process: a shredding bloon's CShredBloon sees the CTowerRemovedEvent after that
+    tick's bloon phase (real trace wattle_resorts m1 tick 32061: shred expired with remaining 0.0, spit-out on the
+    next tick). Kept as ``tower.flags["sold"]`` (set by the SellTower action)."""
     assert ctx.slot is not None
     side = ms.sides[ctx.slot]
     for t in list(side.towers.values()):
         if t.kind in ("aircraft", "power") or t.id not in side.towers:
             continue
         process_tower(side, gd, ctx, t)
+        if t.flags.get("sold") and t.id in side.towers:
+            remove_tower(side, ctx, t.id)

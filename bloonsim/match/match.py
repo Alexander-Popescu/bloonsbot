@@ -440,7 +440,16 @@ def is_late_action(action: "Action") -> bool:
 
 
 def apply_late_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
-    """Phase LATE_ACTIONS (after END_CHECK): apply the :func:`is_late_action` actions stamped <= tick."""
+    """Phase LATE_ACTIONS (after END_CHECK): apply the :func:`is_late_action` actions stamped <= tick.
+
+    [tv2-chipper] A sold tower leaves in its field's TOWERS phase (engine.towers.process_towers); one still here
+    (that phase did not run for its field, e.g. a test double) is removed now, so a sell never outlives its tick."""
+    from bloonsim.engine import towers
+
+    for side in ms.sides:
+        for tid in [t.id for t in side.towers.values() if t.flags.get("sold")]:
+            if tid in side.towers:
+                towers.remove_tower(side, ctx, tid)
     _apply_due(ms, gd, ctx, late=True)
 
 
@@ -508,8 +517,8 @@ def _find_tower(ms: "MatchState", player: int, tower_id: int) -> "tuple[TowerSta
         return None, RejectReason.NO_SUCH_TOWER
     if t.owner != player:
         return None, RejectReason.NOT_OWNER
-    if t.kind != "tower":
-        return None, RejectReason.NO_SUCH_TOWER
+    if t.kind != "tower" or t.flags.get("sold"):
+        return None, RejectReason.NO_SUCH_TOWER  # [tv2-chipper] a sold tower stays until the TOWERS phase
     return t, None
 
 
@@ -704,7 +713,9 @@ def _do_sell(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     if not gd.rules.can_sell_any_towers:
         return reject(RejectReason.SELL_BLOCKED)
     value = towers.sell_value(t, gd, ms.sides[p].round.round)
-    towers.remove_tower(ms.sides[p], ctx, t.id)
+    # [tv2-chipper] CONFIRMED: the sell button only sets the tower's dead flag (+0x184, @0x1006cb064); the tower
+    # still processes this tick and CTowerManager::Process removes it after its Process (engine.towers)
+    t.flags["sold"] = True
     economy.add_cash(ms, ctx, p, value, economy.CashSource.SELL)
     ctx.emit(Event(kind=EventKind.TOWER_SOLD, tick=ctx.tick, player=p, side=p,
                    data={"tower_id": t.id, "type": t.type_name, "value": value}))

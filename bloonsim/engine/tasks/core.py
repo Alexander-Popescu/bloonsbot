@@ -518,10 +518,17 @@ def status_effect(task: "TaskSpec", tctx: TaskContext) -> None:
     flt = task.params.get("TargetingFilter")
     if flt and not filter_accepts(tctx.side, tctx.gd, row, flt):
         return
+    # [tv2-chipper] a task of a removed tower applies its statuses with that tower (the object stays alive while
+    # referenced): the snapshot left on the projectile by engine.towers.remove_tower
+    gone = None
+    if tctx.tower is None and tctx.projectile is not None:
+        gone = (getattr(tctx.projectile, "private", None) or {}).get("gone_tower")
     try:
         status_mod.apply_status(tctx.side, tctx.gd, tctx.ctx, row, task,
-                                source_tower=tctx.tower.id if tctx.tower is not None else None,
-                                source_player=tctx.owner_player, modifier_snapshot=tctx.modifier_snapshot)
+                                source_tower=tctx.tower.id if tctx.tower is not None else (
+                                    gone.id if gone is not None else None),
+                                source_player=tctx.owner_player, modifier_snapshot=tctx.modifier_snapshot,
+                                gone_tower=gone)
     except NotImplementedError:
         tctx.ctx.report_unimplemented(f"StatusEffect:{name}")
 

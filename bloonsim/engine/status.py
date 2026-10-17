@@ -366,8 +366,10 @@ def _add_instance(side: "SideState", bid: int, inst: StatusInstance, *, allow_ov
 
 
 def apply_status(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, task: "TaskSpec",
-                 *, source_tower: int | None, source_player: int, modifier_snapshot: tuple[Any, ...] = ()) -> bool:
-    """Apply a StatusEffect task to one bloon; returns False if immune, discarded or the chance roll failed."""
+                 *, source_tower: int | None, source_player: int, modifier_snapshot: tuple[Any, ...] = (),
+                 gone_tower: "GoneTower | None" = None) -> bool:
+    """Apply a StatusEffect task to one bloon; returns False if immune, discarded or the chance roll failed.
+    ``gone_tower``: the removed source tower (a task outliving its tower), kept as the status's user tower."""
     from bloonsim.engine.modifiers import flag_from_snapshot
 
     p = task.params
@@ -434,6 +436,8 @@ def apply_status(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
         inst = _new_vac(duration, int(p.get("NumPersists", -1)), source_tower, source_player)
     elif bit == _HOLD:
         inst.permanent = True  # CHoldBloon::Process is empty: it never expires by time (ES §5.9)
+    if gone_tower is not None:
+        inst.params["gone_tower"] = gone_tower
     if f32(float(p.get("DiminishingReturnsDur", 0.0) or 0.0)) > 0.0:
         if ctx.unknowns.diminishing_returns not in (None, "confirmed"):
             ctx.report_unknown("diminishing_returns", str(ctx.unknowns.diminishing_returns))
@@ -821,6 +825,8 @@ def _shred_copy(st: StatusInstance) -> StatusInstance:
     new = _new_shred(st.duration, p["rate0"], p["amount"], p["multi"], st.source_tower, st.source_player)
     new.remaining = st.remaining
     new.layers_left = st.layers_left
+    if "gone_tower" in p:  # [tv2-chipper] the copy keeps the (removed) user tower pointer
+        new.params["gone_tower"] = p["gone_tower"]
     return new
 
 
@@ -835,7 +841,9 @@ def _shred_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
     _remove_mask(side, gd, ctx, row, _SHRED_CLEARS)
     moab = _is_moab_row(gd, side, row)
     set_bloon_flags(side, bid, on=BF_NOMOVE | (0 if moab else BF_INACTIVE), off=BF_LOCKED | (BF_INACTIVE if moab else 0))
-    tower = side.towers.get(st.source_tower) if st.source_tower is not None else None
+    # [tv2-chipper] the user tower may be a sold one (GoneTower): a grab still returning when its chipper was sold
+    # shreds at the sold tower's position (real trace wattle_resorts m1 tick 33222/33230, tower 662)
+    tower = _user_tower(side, st)
     if tower is not None:
         b.x[row], b.y[row] = f32(tower.x), f32(tower.y)
     p = st.params
@@ -968,14 +976,15 @@ def _user_tower(side: "SideState", st: StatusInstance) -> Any:
 
 
 def on_tower_removed(side: "SideState", tower_id: int, *, ctx: "StepContext | None" = None,
-                     tower: Any = None) -> None:
+                     tower: Any = None, gone: "GoneTower | None" = None) -> None:
     """``CShredBloon::HandleEvent(CTowerRemovedEvent)`` @0x1001be4e8: a shred whose tower is removed expires
     (layers 0, remaining 0) and keeps its tower pointer; on the bloon's next Process its Remove adds the normal
     MoveOnCurve spit-out from the removed tower's last position, rotation and RNG (CONFIRMED, ES §5.8).
     [WS9] ``CVacStatusEffect::HandleEvent(CTowerRemovedEvent)`` @0x1001c5a46: the Vac expires and, if still attached,
     releases the bloon (MoveToPath (1, 1))."""
     gd = ctx.gd if ctx is not None else None
-    gone = _gone_tower(gd, tower) if tower is not None else None
+    if gone is None:
+        gone = _gone_tower(gd, tower) if tower is not None else None
     for bid, sts in list(side.bloons.statuses.items()):
         for st in list(sts.values()):
             if st.source_tower != tower_id:
@@ -1246,6 +1255,8 @@ def _curve_copy(st: StatusInstance) -> StatusInstance:
     new.remaining = st.remaining
     new.params["elapsed"] = st.params["elapsed"]
     new.layers_left = st.layers_left
+    if "gone_tower" in st.params:  # [tv2-chipper] the copy keeps the (removed) user tower pointer
+        new.params["gone_tower"] = st.params["gone_tower"]
     return new
 
 
