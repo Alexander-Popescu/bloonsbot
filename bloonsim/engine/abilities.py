@@ -69,8 +69,11 @@ def overclock_target_ok(side, caster: "TowerState", t: "TowerState | None") -> b
 
 
 def use_ability(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, tower_id: int,
-                slot: int | None, *, target_tower_id: int | None = None) -> "RejectReason | None":
-    """Fire an ability now; returns None on success or the rejection reason.
+                slot: int | None, *, target_tower_id: int | None = None,
+                begin: bool = False) -> "RejectReason | None":
+    """Fire an ability now; returns None on success or the rejection reason. ``begin=True`` (the UseAbility action
+    path) is the game's button instead: the weapon only begins firing (WINDUP, timer 0) and the TOWERS phase of the
+    same tick fires it, so an aircraft it launches (Phoenix) is processed in that tick's AIRCRAFT phase.
 
     [WS9] A tower-targeted ability (OverclockTask) needs ``target_tower_id``: an invalid or missing target is a
     cancelled screen, so nothing fires and no cooldown is spent (ES §6.1c)."""
@@ -99,6 +102,22 @@ def use_ability(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: in
     ws = tower.weapons[slot]
     w = spec.weapons[slot]
     assert ws is not None and w is not None
+    if begin:
+        # [tv2-apprentice] the ability button (CAbilityButton::FireNextWeapon @0x10033c19f) only calls the IDLE
+        # weapon's BeginFiring(null) (@0x10036d284: WINDUP, timer 0); CWeapon::Process fires it in the TOWERS phase
+        # (wind-up branch @0x10036d0ca: timer += dt >= FireDelay -> Fire, EnterCooldown timer 0).
+        from bloonsim.engine.weapons import begin_firing
+
+        if _tower_targeted(w):
+            tgt = side.towers.get(target_tower_id) if target_tower_id is not None else None
+            if not overclock_target_ok(side, tower, tgt):
+                return RejectReason.INVALID_ARGUMENT
+        sandbox = bool(getattr(getattr(ms, "config", None), "sandbox", False))
+        if not begin_firing(side, tower, ws, w, sandbox=sandbox):
+            return RejectReason.ABILITY_NOT_READY
+        if _tower_targeted(w):
+            tower.flags["ability_target"] = int(target_tower_id)  # type: ignore[arg-type]  # read by the Fire
+        return None
     if _tower_targeted(w):
         tgt = side.towers.get(target_tower_id) if target_tower_id is not None else None
         if not overclock_target_ok(side, tower, tgt):

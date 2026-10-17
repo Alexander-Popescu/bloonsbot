@@ -206,11 +206,12 @@ def test_bloon_impact_cluster_bombs_cut_off_ticks_match_trace(frames):
 
 @needs_trace
 def test_moab_assassin_missile_and_timer_aoe_match_trace(frames):
-    """Tower 612 at 2/4: MOAB Assassin used in frame 4545 (the game applies the click after that tick's update, so
-    the sim gets it at the start of 4546). The homing missile follows the trace, hits at 4552 and the 0.1 s TimerFire
-    AoE goes off 7 ticks later at 4559 (CTimerFireTask counts down)."""
+    """Tower 612 at 2/4: MOAB Assassin used in frame 4545 ([tv2-apprentice] the click is the weapon's BeginFiring at
+    the start of 4545 and that tick's TOWERS phase fires it, so frame 4545 shows the missile unmoved). The homing
+    missile follows the trace, hits at 4552 and the 0.1 s TimerFire AoE goes off 7 ticks later at 4559
+    (CTimerFireTask counts down)."""
     timers = {}
-    sim = _replay(frames, 612, 4544, 16, ability_at=4546, timers=timers)
+    sim = _replay(frames, 612, 4544, 16, ability_at=4545, timers=timers)
     for t in range(4546, 4552):
         r = [p for p in _real(frames, 612, t) if p[0] < 379.0 or t == 4546]
         assert any(abs(a[0] - b[0]) < 1e-3 and abs(a[1] - b[1]) < 1e-3 for a in sim[t] for b in r), t

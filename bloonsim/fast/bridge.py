@@ -57,11 +57,23 @@ def _default_unknowns(unk: Any) -> bool:
 _FLAG_KEYS = frozenset({"has_aura", "seq_groups", "seq_pos", "rotation_deg", "can_rotate", "facing"})
 _WPRIV_KEYS = frozenset({"rounds_since_shot"})
 
+#: Stage-2 towers / weapons / projectiles in C++ (fs_towers.cpp). False since the real-trace verification of
+#: 2026-10-17 (docs/simulator/engine_semantics.md "Verified against real trace 2026-10-17"): the C++ tower code
+#: predates the sprite FirePosition launch point, weapon-sprite fire points and the TargetsIndependently search
+#: origin, float32 fire directions, MaxShots in Fire, FirePlacementSequence clearing the target, CleanTargets,
+#: Sandbox "round in progress" and DrawSortTowers. Any state with a tower or a live task runs on Python (tick for
+#: tick, never a silent divergence) until fs_towers.cpp is re-synced; bloons, spawning, rounds, cash, sends and
+#: Bloon Boost stay native.
+NATIVE_TOWERS = False
+_TOWERS_ROUTED = "towers/tasks run on Python (C++ tower engine not re-synced with the 2026-10-17 trace fixes)"
+
 
 def _tower_reason(gd: "GameData", t: Any) -> str | None:
     """Why the C++ engine cannot run tower ``t`` (None = it can)."""
     from bloonsim.fast.static import SpecUnsupported, ensure_spec
 
+    if not NATIVE_TOWERS:
+        return _TOWERS_ROUTED
     if t.kind != "tower" or t.parent_id is not None or t.children:
         return f"tower kind {t.kind}"
     if t.modifiers or t.bank is not None or t.store is not None:
@@ -70,6 +82,8 @@ def _tower_reason(gd: "GameData", t: Any) -> str | None:
         return "tower lifetime"
     if not set(t.flags) <= _FLAG_KEYS or t.flags.get("has_aura"):
         return "tower flags"
+    if t.targeting in ("ManualActive", "ManualPassive"):
+        return "manual aim"  # [tv2-dartling] manual-target firing (CWeapon::Fire 0x10036decb) is Python-only
     for ws in t.weapons:
         if ws is not None and not set(ws.private) <= _WPRIV_KEYS:
             return "weapon private"
@@ -83,6 +97,8 @@ def _tower_reason(gd: "GameData", t: Any) -> str | None:
 def _task_reason(gd: "GameData", task: Any) -> str | None:
     from bloonsim.fast.static import SpecUnsupported, ensure_spec
 
+    if not NATIVE_TOWERS:
+        return _TOWERS_ROUTED
     if getattr(task, "kind", None) != "projectile":
         return f"live task {getattr(task, 'kind', type(task).__name__)}"
     if task.modifier_snapshot:
@@ -124,6 +140,8 @@ def check_supported(ms: "MatchState", gd: "GameData") -> str | None:
         return "non-default UnknownsConfig"
     if ms.config.mode != gd.rules.mode or ms.config.ruleset != gd.rules.ruleset:
         return "config mode/ruleset differs from GameData"
+    if getattr(ms.config, "sandbox", False):
+        return "sandbox match"  # [verify1] Sandbox weapon gates / spawning are Python-only
     for side in ms.sides:
         b = side.bloons
         if b.engine_flags:

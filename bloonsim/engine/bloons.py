@@ -467,6 +467,12 @@ def add_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: 
         side.round.natural_alive += 1
     st = side.stats
     st["spawned"] = st.get("spawned", 0) + 1
+    if side.tasks or side.pending_tasks:
+        # [tv2-ninja] CBloonManager::Add sends CBloonSpawnedEvent last (0x10010a1ea-0x10010a223): live
+        # BloonSpawnedEvent tasks (Ninja Sabotage Supply Lines) apply their sub-tasks to the new bloon
+        from bloonsim.engine.tasks.special import on_bloon_spawned
+
+        on_bloon_spawned(side, gd, ctx, bid)
     return bid
 
 

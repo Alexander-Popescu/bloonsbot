@@ -38,7 +38,10 @@ def _sprite_fire_position(root: str, sprite: str) -> tuple[float, float]:
     if not isinstance(d, dict):
         return (0.0, 0.0)
     for v in d.get("customvariables") or ():
-        if isinstance(v, dict) and v.get("VariableName") == "FirePosition":
+        # [tv2-sub] CStageLoader::LoadVersion1 @0x10090df87 / LoadVersion0 @0x10090fefa: the variable's name is
+        # "VariableName", or "Name" when that is missing / empty (@0x10090e01a); its type "ValueType", else "Type"
+        # (@0x10090e0e4). SubmarineBallisticMissileFire / SubmarineFirstStrikeBallisticMissileFire use Name/Type.
+        if isinstance(v, dict) and (v.get("VariableName") or v.get("Name")) == "FirePosition":
             val = v.get("Value")
             if isinstance(val, (list, tuple)) and len(val) >= 2:
                 return (float(val[0]), float(val[1]))

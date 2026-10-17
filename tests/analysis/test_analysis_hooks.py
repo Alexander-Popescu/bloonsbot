@@ -51,7 +51,8 @@ def test_exclusion_fields_are_digested_only_when_set(scenario):
 @pytest.mark.parametrize("mode", ["target", "immune"])
 def test_exclusion_stops_every_pop_on_that_field_only(gd, scenario, wizard_22, mode):
     ms = scenario(towers0=(wizard_22,))
-    base = _run(clone_state(ms), gd, 900)
+    # 1400 ticks (was 900): BaseSpeed x9/14 at load (CBloonFactory::Create 0x100082bb3) -- bloons need longer to leak
+    base = _run(clone_state(ms), gd, 1400)
     assert _pops(base, 0) > 0
     ex = clone_state(ms)
     every = tuple(gd.bloon_order)
@@ -59,7 +60,7 @@ def test_exclusion_stops_every_pop_on_that_field_only(gd, scenario, wizard_22, m
         ex.sides[0].target_exclude_types = every  # no weapon ever picks a target -> the wizard never fires
     else:
         ex.sides[0].damage_exclude_types = every  # hits do nothing
-    _run(ex, gd, 900)
+    _run(ex, gd, 1400)
     assert _pops(ex, 0) == 0
     assert ex.players[0].lives < base.players[0].lives
     assert ex.players[1].lives == base.players[1].lives  # the other field is untouched

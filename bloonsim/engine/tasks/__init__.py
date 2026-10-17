@@ -100,8 +100,8 @@ def register_live(kind: str) -> Callable[[LiveProcessor], LiveProcessor]:
 
 
 def run_task(task: "TaskSpec", tctx: TaskContext) -> None:
-    if task.type in COSMETIC_TYPES:
-        return
+    if task.type in COSMETIC_TYPES and not (task.children and task.type in HANDLERS):
+        return  # [tv2-engineer] an Effect with sub-tasks is not cosmetic (engine.tasks.core.effect_with_tasks)
     handler = HANDLERS.get(task.type)
     if handler is None:
         tctx.ctx.report_unimplemented(task.type)

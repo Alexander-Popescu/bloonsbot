@@ -128,7 +128,8 @@ def test_launch_and_create_subtowers(fgd, monkeypatch):
     run_task(ct, tctx)
     (sentry,) = [t for t in side.towers.values() if t.kind == "subtower"]
     assert (sentry.x, sentry.y, sentry.round_lifetime_left, sentry.upgrade_seq) == (130.0, 90.0, 25.0, (0, 1, 1, 1))
-    assert sentry.parent_id == eng.id and eng.children == [sentry.id] and sentry.rng_state == 777
+    # [tv2-engineer] CONFIRMED: a CreateTower tower keeps the constructor RNG 1 (real trace: every sentry records 1)
+    assert sentry.parent_id == eng.id and eng.children == [sentry.id] and sentry.rng_state == 1
     heli = add_tower(side, 5, "HeliPilot", 60, 60)
     la = TaskSpec(type="LaunchAircraft", params={"Aircraft": "HeliPilotAircraft", "MaxAircraft": 1})
     for _ in range(2):
@@ -144,7 +145,7 @@ def test_tower_command_unsupported(fgd):
     assert subtowers.tower_command(ms, fgd, ctx, 0, 9, "x") is RejectReason.NO_SUCH_TOWER
 
 
-@pytest.mark.parametrize("ttype", ["CollectCollectables", "BloonSpawnedEvent",
+@pytest.mark.parametrize("ttype", ["CollectCollectables",  # [tv2-ninja] BloonSpawnedEvent is implemented now
                                    "ScreenWipe", "CreateAtPathPoint", "FireOverTime"])
 def test_binary_only_types_report_once_and_do_not_crash(fgd, ttype):
     ms = make_state(fgd)
