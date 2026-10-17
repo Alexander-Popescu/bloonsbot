@@ -24,6 +24,8 @@ import importlib
 
 import pytest
 
+from tests.conftest import require_trace, trace_path
+
 TRACE = "btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace"
 OX = 256.0
 LIFE = {616: (10047, 10310), 617: (10424, 10737)}  # first / last frame with the tower
@@ -32,9 +34,7 @@ ABILITY = {617: 10628}
 
 @pytest.fixture(scope="module")
 def trace(game_data_root):
-    path = game_data_root.parents[1] / "traces" / "validation" / TRACE
-    if not path.is_file():
-        pytest.skip(f"trace {TRACE} not found")
+    path = require_trace(trace_path(f"validation/{TRACE}"))
     from bloonsim.trace.reader import Trace
 
     lo, hi = min(a for a, _ in LIFE.values()) - 1, max(b for _, b in LIFE.values()) + 2

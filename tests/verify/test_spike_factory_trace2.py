@@ -28,6 +28,8 @@ import math
 import numpy as np
 import pytest
 
+from tests.conftest import require_trace, trace_path
+
 TRACE = "validation/btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace"
 OX = 256.0
 T0, T1 = 24470, 27980
@@ -35,9 +37,7 @@ T0, T1 = 24470, 27980
 
 @pytest.fixture(scope="module")
 def frames(game_data_root):
-    path = game_data_root.parents[1] / "traces" / TRACE
-    if not path.is_file():
-        pytest.skip(f"trace {TRACE} not found")
+    path = require_trace(trace_path(TRACE))
     from bloonsim.trace.reader import Trace
 
     tr = Trace.open(path)

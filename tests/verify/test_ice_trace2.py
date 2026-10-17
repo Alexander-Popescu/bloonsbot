@@ -6,7 +6,6 @@ of every bloon are compared with the trace over ticks 10900-12770 (both towers a
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
@@ -18,8 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ice_replay as R  # noqa: E402
 
 from bloonsim.constants import STATUS_FLAGS  # noqa: E402
+from tests.conftest import needs_trace  # noqa: E402
 
-pytestmark = pytest.mark.skipif(not os.path.exists(R.TRACE), reason="trace absent")
+pytestmark = needs_trace(R.TRACE)
 
 DR = STATUS_FLAGS["DiminishingReturns"]
 #: harness artifacts: the trace has no parent link; these children are matched to the wrong popped parent

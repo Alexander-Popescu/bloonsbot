@@ -21,6 +21,8 @@ import math
 
 import pytest
 
+from tests.conftest import require_trace, trace_path
+
 TRACE = "btdb_20261017_001524_p99111_m1.btrace"
 TID = 606
 OX = 256.0  # right field: screen x - 256 (CMap rect (256, 496, 0, 320))
@@ -31,9 +33,7 @@ TURBO = 4663  # Turbo Charge (slot 2) fired
 
 @pytest.fixture(scope="module")
 def trace(game_data_root):
-    path = game_data_root.parents[1] / "traces" / TRACE
-    if not path.is_file():
-        pytest.skip(f"trace {TRACE} not found")
+    path = require_trace(trace_path(TRACE))
     from bloonsim.trace.reader import Trace
 
     want = set()

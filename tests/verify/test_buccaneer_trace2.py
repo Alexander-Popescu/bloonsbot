@@ -12,15 +12,14 @@ Fixes pinned here (shared engine code, not Buccaneer-specific):
 from __future__ import annotations
 
 import math
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from bloonsim.f32 import f32
+from tests.conftest import needs_trace, trace_path
 
-TRACE = Path("/Users/alex/Documents/Programming Projects/bloonsBot/game_data/traces/validation/"
-             "btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace")
+TRACE = trace_path("validation/btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace")
 TID, T0, T1 = 622, 15570, 15895
 OX = 256.0
 TOWER = (340.5022888183594, 145.81362915039062)  # world
@@ -188,7 +187,7 @@ def _replay():
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(not TRACE.exists(), reason="real Sandbox trace not present (git-ignored)")
+@needs_trace(TRACE)
 def test_path2_buccaneer_matches_the_trace_tick_for_tick():
     ticks, real_p, sim_p, hits = _replay()
     assert len(ticks) == 312

@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.conftest import require_trace, trace_path
+
 TRACE = "btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace"
 OX = 256.0
 #: Ninja 615 (right field): position in the trace, purchase order 0/1..0/4 then 1/4, 2/4
@@ -116,9 +118,7 @@ def test_window_ends_after_duration_and_survives_the_sale(sgd):
 @pytest.fixture(scope="module")
 def spawn_task_life(game_data_root):
     """Ticks of the real BloonSpawnedEvent task of Ninja 615: (first frame, frame with the dead flag)."""
-    path = game_data_root.parents[1] / "traces" / "validation" / TRACE
-    if not path.is_file():
-        pytest.skip(f"trace {TRACE} not found")
+    path = require_trace(trace_path(f"validation/{TRACE}"))
     from bloonsim.trace.reader import Trace
 
     tr = Trace.open(path)

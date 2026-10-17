@@ -16,9 +16,9 @@ from bloonsim.trace.reader import Trace
 from bloonsim.trace.setup import infer_map, resolve_map_name, resolve_mode_ruleset, trace_setup
 from bloonsim.trace.view import Names
 from bloonsim.trace.writer import TraceWriter
+from tests.conftest import needs_trace, trace_path
 
-REAL_TRACE = Path("/Users/alex/Documents/Programming Projects/bloonsBot/game_data/traces/"
-                  "btdb_20261016_234936_p95937_m1.btrace")
+REAL_TRACE = trace_path("btdb_20261016_234936_p95937_m1.btrace")
 RULES_ASSAULT = ["Default/Default", "Difficulty/Medium", "Modes/Assault", "Modes/FreePowerups", "Modes/BoostsOnly"]
 RECT = {"rect0_a": 16.0, "rect0_b": 256.0, "rect0_c": 0.0, "rect0_d": 320.0,
         "rect1_a": 256.0, "rect1_b": 496.0, "rect1_c": 0.0, "rect1_d": 320.0}
@@ -199,7 +199,7 @@ def test_diff_cli_needs_no_flags_for_a_v2_trace(gd, tmp_path):
     assert "using map swan_lake sides right,left" in out.getvalue() and "coords raw" in out.getvalue()
 
 
-@pytest.mark.skipif(not REAL_TRACE.exists(), reason="real trace not present")
+@needs_trace(REAL_TRACE)
 def test_real_v1_trace_fits_dungeon(gd):
     tr = Trace.open(REAL_TRACE)
     assert tr.version == 1 and len(Names.of_trace(tr).towers) == 52  # names before iterating

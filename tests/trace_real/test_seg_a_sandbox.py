@@ -10,9 +10,11 @@ from pathlib import Path
 
 import pytest
 
-TRACE2 = Path("/Users/alex/Documents/Programming Projects/bloonsBot/game_data/traces/validation/"
-              "btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace")
-needs_trace = pytest.mark.skipif(not TRACE2.exists(), reason="real Sandbox trace 2 not present (git-ignored)")
+from tests.conftest import needs_trace as trace_marker
+from tests.conftest import require_trace, trace_path
+
+TRACE2 = trace_path("validation/btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace")
+needs_trace = trace_marker(TRACE2)
 
 
 @pytest.fixture(scope="module")
@@ -24,8 +26,7 @@ def gd_sandbox():
 
 @pytest.fixture(scope="module")
 def derived(gd_sandbox):
-    if not TRACE2.exists():
-        pytest.skip("real Sandbox trace 2 not present (git-ignored)")
+    require_trace(TRACE2)
     from bloonsim.trace import inputs as I
     from bloonsim.trace.reader import Trace
     from bloonsim.trace.setup import trace_setup

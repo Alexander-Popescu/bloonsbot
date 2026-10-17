@@ -6,14 +6,13 @@ trace file is absent."""
 from __future__ import annotations
 
 import math
-from pathlib import Path
 
 import pytest
 
 from bloonsim.f32 import f32
+from tests.conftest import needs_trace, trace_path
 
-TRACE = Path("/Users/alex/Documents/Programming Projects/bloonsBot/game_data/traces/"
-             "btdb_20261017_001524_p99111_m1.btrace")
+TRACE = trace_path("btdb_20261017_001524_p99111_m1.btrace")
 
 
 @pytest.fixture(scope="module")
@@ -123,7 +122,7 @@ def test_launch_position_rotates_the_offset(gd_sandbox):
 
 # ---- end to end -------------------------------------------------------------------------------------------------------
 @pytest.mark.slow
-@pytest.mark.skipif(not TRACE.exists(), reason="real Sandbox trace not present (git-ignored)")
+@needs_trace(TRACE)
 def test_real_sandbox_trace_matches_up_to_the_aircraft_carrier():
     """Ticks 1..2553 match (projectiles ignored from 2554: the Buccaneer 4/0 carrier's aircraft is tower-specific
     work); 2554..2574 match apart from projectiles."""

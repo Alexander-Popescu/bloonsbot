@@ -22,6 +22,8 @@ import math
 
 import pytest
 
+from tests.conftest import require_trace, trace_path
+
 TRACE = "validation/btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace"
 OX = 256.0
 LIFE = {611: (6781, 370), 612: (7791, 725)}
@@ -30,9 +32,7 @@ FIRST_PATH = {611: 0, 612: 1}  # purchase order: 611 path 1 first, 612 path 2 fi
 
 @pytest.fixture(scope="module")
 def trace(game_data_root):
-    path = game_data_root.parents[1] / "traces" / TRACE
-    if not path.is_file():
-        pytest.skip(f"trace {TRACE} not found")
+    path = require_trace(trace_path(TRACE))
     from bloonsim.trace.reader import Trace
 
     lo = min(s for s, _ in LIFE.values())

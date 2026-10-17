@@ -22,6 +22,8 @@ from collections import Counter
 
 import pytest
 
+from tests.conftest import require_trace, trace_path
+
 TRACE = "validation/btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace"
 OX = 256.0
 S, E = 20056, 20800
@@ -30,9 +32,7 @@ CHAIN_VT = 0x100C1D858  # CChainWeaponTask
 
 @pytest.fixture(scope="module")
 def trace(game_data_root):
-    path = game_data_root.parents[1] / "traces" / TRACE
-    if not path.is_file():
-        pytest.skip(f"trace {TRACE} not found")
+    path = require_trace(trace_path(TRACE))
     from bloonsim.trace.reader import Trace
     from bloonsim.trace.view import Names
 

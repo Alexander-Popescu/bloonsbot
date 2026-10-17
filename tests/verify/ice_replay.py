@@ -25,9 +25,9 @@ from bloonsim.f32 import f32
 from bloonsim.match.config import Loadout, MatchConfig
 from bloonsim.match.match import Match
 from bloonsim.trace.view import MODE_BY_FLAG, bloon_name
+from tests.conftest import trace_path
 
-TRACE = ("/Users/alex/Documents/Programming Projects/bloonsBot/game_data/traces/validation/"
-         "btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace")
+TRACE = str(trace_path("validation/btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace"))
 SLOT = 1
 OX = 256.0
 TIDS = (618, 619)

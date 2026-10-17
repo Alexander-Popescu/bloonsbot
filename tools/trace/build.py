@@ -21,7 +21,29 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 OUT_DIR = os.path.join(HERE, "build")
 DYLIB = os.path.join(OUT_DIR, "btdb_recorder.dylib")
-DEFAULT_TRACE_DIR = "/Users/alex/Documents/Programming Projects/bloonsBot/game_data/traces"
+
+
+def repo_game_data(rel: str) -> str:
+    """``<repo root>/game_data/<rel>`` for the first directory above this file holding ``pyproject.toml`` where it
+    exists (worktrees under ``<main checkout>/wt/`` use the main checkout's git-ignored copy), else the nearest
+    root's."""
+    roots, d = [], HERE
+    while True:
+        if os.path.isfile(os.path.join(d, "pyproject.toml")):
+            roots.append(d)
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    roots = roots or [REPO]
+    for r in roots:
+        if os.path.exists(os.path.join(r, "game_data", rel)):
+            return os.path.join(r, "game_data", rel)
+    return os.path.join(roots[0], "game_data", rel)
+
+
+#: absolute at build time (it is compiled into the dylib); $BLOONSIM_TRACES overrides
+DEFAULT_TRACE_DIR = os.environ.get("BLOONSIM_TRACES") or repo_game_data("traces")
 
 
 def run(args: list[str], quiet: bool = False) -> subprocess.CompletedProcess:
