@@ -67,7 +67,7 @@ def test_setup_record_round_trip(tmp_path):
     _write(p, setups=[_setup(0, 0), _setup(1, 1, map="swan_lake", towers=["NinjaMonkey"], powers=[])],
            frames=[_frame(0, 0), _frame(1, 0)])
     tr = Trace.open(p)
-    assert tr.version == F.VERSION == 2
+    assert tr.version == F.VERSION == 3
     s0, s1 = tr.setup(0), tr.setup(1)
     assert s0["map"] == "park" and s0["side"] == 0 and s0["game_mode_name"] == "Assault"
     assert s0["rules"] == RULES_ASSAULT and s0["towers"] == ["DartMonkey", "TackTower", "BananaFarm"]

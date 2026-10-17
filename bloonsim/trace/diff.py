@@ -114,8 +114,7 @@ class DiffReport:
 
 # ------------------------------------------------------------------------------------------------------------------
 class _RefResolver:
-    """APPLY_ACTIONS / LATE_ACTIONS override: resolves placement-ordinal tower refs to sim tower ids, then applies
-    as usual."""
+    """APPLY_ACTIONS override: resolves placement-ordinal tower refs to sim tower ids, then applies as usual."""
 
     def __init__(self, tower_ref: str) -> None:
         self.ordinal = tower_ref == I.REF_ORDINAL
@@ -124,30 +123,23 @@ class _RefResolver:
     def __call__(self, ms: Any, gd: Any, ctx: Any) -> None:
         from bloonsim.match.match import apply_pending_actions
 
-        self._run(ms, gd, ctx, apply_pending_actions, late=False)
+        self._run(ms, gd, ctx, apply_pending_actions)
 
-    def late(self, ms: Any, gd: Any, ctx: Any) -> None:
-        from bloonsim.match.match import apply_late_actions
-
-        self._run(ms, gd, ctx, apply_late_actions, late=True)
-
-    def _run(self, ms: Any, gd: Any, ctx: Any, apply: Callable[[Any, Any, Any], None], *, late: bool) -> None:
+    def _run(self, ms: Any, gd: Any, ctx: Any, apply: Callable[[Any, Any, Any], None]) -> None:
         from bloonsim.match import actions as A
-        from bloonsim.match.match import is_late_action
 
         if self.ordinal:
             for i, sa in enumerate(ms.pending_actions):
                 if sa.tick > ctx.tick:
                     break
-                if is_late_action(sa.action) != late:
-                    continue
-                tid = getattr(sa.action, "tower_id", None)
-                k = I.ref_ordinal(tid) if isinstance(tid, int) else None
-                if k is not None:
-                    lst = self.placed[sa.player]
-                    real_id = lst[k] if k < len(lst) and lst[k] is not None else 0  # 0 -> NO_SUCH_TOWER
-                    ms.pending_actions[i] = dataclasses.replace(sa, action=dataclasses.replace(sa.action,
-                                                                                               tower_id=real_id))
+                lst = self.placed[sa.player]
+                for field in ("tower_id", "target_tower_id"):  # [seg-a] an Overclock pick's target too
+                    tid = getattr(sa.action, field, None)
+                    k = I.ref_ordinal(tid) if isinstance(tid, int) else None
+                    if k is not None:
+                        real_id = lst[k] if k < len(lst) and lst[k] is not None else 0  # 0 -> NO_SUCH_TOWER
+                        sa = dataclasses.replace(sa, action=dataclasses.replace(sa.action, **{field: real_id}))
+                        ms.pending_actions[i] = sa
         n0 = len(ms.action_results)
         apply(ms, gd, ctx)
         for res in ms.action_results[n0:]:
@@ -162,7 +154,7 @@ def _new_match(config: "MatchConfig", gd: "GameData", tower_ref: str) -> tuple["
 
     rr = _RefResolver(tower_ref)
     # DeadTaskRecorder: the frame lists the tasks that died this tick with dead = 1, like the game's recorder
-    return Match.new(config, gd, phase_overrides={Phase.APPLY_ACTIONS: rr, Phase.LATE_ACTIONS: rr.late,
+    return Match.new(config, gd, phase_overrides={Phase.APPLY_ACTIONS: rr,
                                                   Phase.CLEAN_TARGETS: DeadTaskRecorder()}), rr
 
 
@@ -522,7 +514,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         actions, dnotes = I.derive_actions(tr.frames(), lambda: Names.of_trace(tr), gd, tick_offset=offset,
                                            send_latency_ticks=a.send_latency_ticks,
                                            loadouts=(loadouts[0].towers, loadouts[1].towers), sandbox=sandbox,
-                                           xform=xform)
+                                           xform=xform, classes=lambda: tr.classes,
+                                           local_slot=(tr.match or {}).get("local_slot"))
         ref = I.REF_ORDINAL
         notes += dnotes
         if a.derive_only:

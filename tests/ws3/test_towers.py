@@ -86,10 +86,15 @@ def test_upgrade_rng_copied_to_children(fgd):
     sim = F.Sim(dart_gd(fgd))
     tw = place(sim)
     child = T.create_tower(sim.side, fgd, sim.ctx(), "DartMonkey", 10.0, 10.0, owner=0, price_paid=0.0,
-                           kind="subtower", parent_id=tw.id)
-    assert child.rng_state == tw.rng_state and tw.children == [child.id]
+                           kind="aircraft", parent_id=tw.id, own_definition=True)
+    sub = T.create_tower(sim.side, fgd, sim.ctx(), "DartMonkey", 20.0, 10.0, owner=0, price_paid=0.0,
+                         kind="subtower", parent_id=tw.id)
+    sub.rng_state = 1
+    assert child.rng_state == tw.rng_state and tw.children == [child.id, sub.id]
     T.apply_upgrade(sim.side, fgd, sim.ctx(), tw, 0, 0.0)
     assert child.rng_state == tw.rng_state
+    # [tv2-engineer] a CreateTower sub-tower is not in the parent's +0x128 list: no copy
+    assert sub.rng_state == 1
 
 
 def test_new_tower_seed_from_named_stream(fgd):

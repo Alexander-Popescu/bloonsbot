@@ -22,11 +22,13 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 
 from bloonsim.match import actions as A
+from bloonsim.rng import minstd_next
 from bloonsim.trace.reader import Frame
 from bloonsim.trace.view import MODE_BY_FLAG, Names, bloon_name
 
@@ -106,6 +108,9 @@ class _TowerTrack:
     ul1: int
     target_mode: int
     seq: list[int] = dataclasses.field(default_factory=list)  # upgrade purchase sequence (paths)
+    rng: int | None = None  # tower RNG in the previous frame
+    shots: dict[int, int] = dataclasses.field(default_factory=dict)  # non-manual weapon slot -> shot count
+    aim: tuple[float, float] | None = None  # [tv2-mortar] target point the sim holds (game coordinates)
 
 
 def _has_task(tasks: Iterable[Any], name: str) -> bool:
@@ -144,7 +149,8 @@ def _find_send(gd: "GameData | None", bloon: str, count: int, interval: float) -
 def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | None" = None, *,
                    tick_offset: int = 0, send_latency_ticks: int = 1,
                    loadouts: tuple[tuple[str, ...], tuple[str, ...]] | None = None,
-                   sandbox: bool = False, xform: Any = None) -> tuple[list[TimedAction], list[str]]:
+                   sandbox: bool = False, xform: Any = None,
+                   classes: Any = None, local_slot: int | None = None) -> tuple[list[TimedAction], list[str]]:
     """Recover player inputs from a trace. Returns (actions sorted by (tick, player), notes).
 
     ``names`` is a :class:`Names` or a callable returning one (a Trace's names grow while it is read, so
@@ -162,10 +168,32 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     * ``sandbox``: a new bloon whose distance is exactly one tick of its base speed from the start
       (Sandbox HUD bloons are added before the tick's bloon phase, so they move in their first frame; children and
       regrows never move in theirs) -> ``SandboxSpawn(type, camo, regen)`` by player s at ``t``.
-    * a ManuallyFired weapon whose shot count goes up -> ``UseAbility(tower, slot)`` at ``t`` (the sim applies it in
-      LATE_ACTIONS, after the step, like the game's ability button: frame ``t`` already shows the weapon in cooldown
+    * ``sandbox``: the first frame of an active round (round record ``active`` 0 -> 1 or a new round number) ->
+      ``SandboxStartRound(round)`` by player s at ``t`` (a Sandbox game never starts a round by itself).
+    * a ManuallyFired weapon whose shot count goes up -> ``UseAbility(tower, slot)`` at ``t`` (the sim applies it at
+      APPLY_ACTIONS as the button's BeginFiring and TOWERS fires it: frame ``t`` already shows the weapon in cooldown
       with timer 0 and the new tasks unmoved).
-    Not derived (noted): banana / bank collection, tower commands, aim points, ability targets (Overclock).
+    * [tv2-mortar] a ManualActive tower (Mortar) whose weapon fires -> ``SetAimPoint`` at ``t`` when the target its
+      shot implies (explosion - RandomFire offset, :data:`AIM_DERIVERS`) moved; needs ``gd``. ``classes`` (the
+      trace's vtable -> class name map, or a callable returning it) picks the explosion task (CAreaOfEffectTask);
+      without it the first new positioned non-projectile task of the tower is used.
+    * [tv2-farm] a new live ``CCollectCollectableTask`` (needs ``names.classes``) -> ``HoverCollect(x, y)`` by player
+      s at ``t``, (x, y) = its position = the cursor when ``CGameHudScreen::CollectableInput`` made it (only the
+      tasks that claimed a pickup are ever seen, dead already when the pull ended in the same tick; the cursor
+      between samples is not recorded); when such a pull ends, one more ``HoverCollect`` at the collected pickup's
+      final position (= the cursor at that moment).
+    * [tv2-dartling] a ManualPassive tower (Dartling) the same way, from the direction of its new projectiles at its
+      launch point (``tower + 100 * direction``: only the direction is known; Ray of Doom shots leave no position, so
+      the last aim stays).
+    * [recaim] when the trace records the target point (version 3, :func:`recorded_aim`), a manual-aim tower's
+      ``SetAimPoint`` comes from it directly at the first frame showing a new point (AIM_DERIVERS is skipped).
+    * [seg-a] an ability weapon going IDLE -> COOLDOWN with no new shot (an Overclock pick on the TowerTargetScreen)
+      -> ``UseAbility(tower, slot, target_tower_id=<the tower at its new tasks' position>)`` at ``t``; the tap that
+      opened the screen is the shot-count ``UseAbility`` without a target. Towers made by a ``CreateTower`` task
+      (Engineer sentries) are not placements (:func:`_created_by_tower`).
+    * [verify2] the local slot's recorded cursor (version 3 ``player.cursor_x/y``, ``local_slot`` given) ->
+      ``SetCursor(x, y)`` whenever it changes (FollowPlayer aircraft follow it, ``match.apply_cursor``).
+    Not derived (noted): click collection, bank withdrawal, tower commands (aircraft flight modes).
     The sim stamp is ``t - tick_offset``. With subsampled traces (``every > 1``) stamps are only accurate to the
     sampling period.
     """
@@ -187,6 +215,18 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         seq += 1
 
     manual_shots: list[dict[tuple[int, int], int]] = [{}, {}]
+    manual_state: list[dict[tuple[int, int], int]] = [{}, {}]
+    round_seen: list[tuple[int, bool] | None] = [None, None]
+    cursor_seen: list[tuple[float, float] | None] = [None, None]
+    prev_ptrs: list[set[Any]] = [set(), set()]  # task pointers of the field's previous frame
+    get_classes = classes if callable(classes) else (lambda: classes)
+
+    def cls_of(vt: int) -> str | None:
+        c = get_classes()
+        return c.get(vt) if c else None
+
+    hover_seen: list[dict[int, bool]] = [{}, {}]  # CCollectCollectableTask pointer -> dead, previous frame
+    pick_seen: list[dict[int, bool]] = [{}, {}]  # CCollectableTask pointer -> dead, previous frame
 
     for fr in frames:
         s = fr.slot
@@ -207,14 +247,16 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     px, py = _xy(xform, s, tw)
                     add(t, s, A.ActivatePower(tname, px, py))
                     power_towers_now.add(tname)
-                elif _placeable(tname, s, gd, loadouts):
+                elif _placeable(tname, s, gd, loadouts) and not _created_by_tower(tname, tw, gd):
                     ref = ordinal_ref(placed[s])
                     placed[s] += 1
                     px, py = _xy(xform, s, tw)
                     add(t, s, A.PlaceTower(tname, px, py))
                 tr = _TowerTrack(ref, 0, 0, tw["target_mode"])  # the initial mode comes with the tower
+                tr.aim = default_aim(MODE_BY_FLAG.get(tw["target_mode"]), float(tw["x"]), float(tw["y"]))
                 towers[s][tid] = tr
             if tr.ref is not None:
+                n_bought = max(0, int(tw["ul0"]) - tr.ul0) + max(0, int(tw["ul1"]) - tr.ul1)
                 bought = False
                 for path, key in ((0, "ul0"), (1, "ul1")):
                     have = tr.ul0 if path == 0 else tr.ul1
@@ -231,10 +273,24 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                         continue
                     key = (tid, int(wp["slot"]))
                     prev_shots = manual_shots[s].get(key)
+                    prev_state = manual_state[s].get(key)
                     manual_shots[s][key] = int(wp["shots"])
+                    manual_state[s][key] = int(wp["state"])
                     if prev_shots is not None and int(wp["shots"]) > prev_shots:
                         for _ in range(int(wp["shots"]) - prev_shots):
                             add(t, s, A.UseAbility(tr.ref, int(wp["slot"])))
+                    elif prev_state == 2 and int(wp["state"]) == 1 and prev_shots == int(wp["shots"]):
+                        # [seg-a] an Overclock pick: CTowerTargetScreen::Input @0x1004a1c40 marks the task picked
+                        # (+0x1d8 @0x1004a1d83) and calls CWeapon::EnterCooldown @0x1004a1dc0 with no Fire (no shot);
+                        # COverclockTowerTask::Process @0x10038cc7a fires the modifiers at the picked tower's position
+                        # (TargetIsWeaponTaskOrigin) -> the target is the tower standing at the new tasks' point
+                        pick = _picked_tower(fr, tid, prev_ptrs[s], cur_towers)
+                        ptr = towers[s].get(pick) if pick is not None else None
+                        if ptr is not None and ptr.ref is not None:
+                            add(t, s, A.UseAbility(tr.ref, int(wp["slot"]), target_tower_id=ptr.ref))
+                        else:
+                            notes.append(f"tick {t}: ability of tower {tid} slot {wp['slot']} restarted its cooldown "
+                                         f"without a shot; no picked tower found")
                 if tw["target_mode"] != tr.target_mode:
                     mode = MODE_BY_FLAG.get(tw["target_mode"])
                     if mode is None:
@@ -242,6 +298,37 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     else:
                         add(t, s, A.SetTargeting(tr.ref, mode))
                     tr.target_mode = tw["target_mode"]
+                # [tv2-mortar] aim points of manual-aim towers, from their shots (AIM_DERIVERS)
+                deriver = AIM_DERIVERS.get(MODE_BY_FLAG.get(tw["target_mode"], ""))
+                rec = recorded_aim(tw)  # [recaim] trace v3 records the point itself: exact, every change
+                if deriver is not None and rec is not None:
+                    deriver = None
+                    if tr.aim != rec:
+                        ax, ay = xform(s, rec[0], rec[1]) if xform is not None else rec
+                        add(t, s, A.SetAimPoint(tr.ref, float(ax), float(ay)))
+                        tr.aim = rec
+                for wp in tw.get("weapons") or ():
+                    if wp.get("manual"):
+                        continue
+                    sl, n = int(wp["slot"]), int(wp["shots"])
+                    prev_n = tr.shots.get(sl)
+                    tr.shots[sl] = n
+                    if deriver is None or gd is None or prev_n is None or n != prev_n + 1 or tr.rng is None:
+                        continue
+                    rng_before = tr.rng
+                    for _ in range(n_bought):  # upgrades are applied before the weapons fire
+                        rng_before = minstd_next(rng_before)
+                    pts = _new_task_points(fr, tid, prev_ptrs[s], cls_of)
+                    aim = deriver(AimShot(gd, tname, tuple(tr.seq), sl, rng_before, pts,
+                                          (float(tw["x"]), float(tw["y"])),
+                                          _new_launch_points(fr, tid, prev_ptrs[s])))
+                    if aim is None:
+                        continue
+                    if tr.aim is None or math.hypot(aim[0] - tr.aim[0], aim[1] - tr.aim[1]) > AIM_SAME_TOL:
+                        ax, ay = xform(s, aim[0], aim[1]) if xform is not None else aim
+                        add(t, s, A.SetAimPoint(tr.ref, float(ax), float(ay)))
+                        tr.aim = aim
+            tr.rng = int(tw["rng"])
         for tid in [k for k in towers[s] if k not in cur_towers]:
             tr = towers[s].pop(tid)
             if tr.ref is not None:
@@ -249,6 +336,21 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     notes.append(f"tick {t}: tower {tid} on field {s} sacrificed (not a sale)")
                     continue
                 add(t, s, A.SellTower(tr.ref))
+        cur = recorded_cursor(fr.player) if local_slot is not None and s == local_slot else None
+        if cur is not None and cur != cursor_seen[s]:
+            # [verify2] trace v3 records the local cursor: CAircraftManager::Input @0x100101ebc reads it every frame
+            # before the step (FollowPlayer aircraft fly to it), so the frame's value applies from tick t on
+            cx, cy = xform(s, cur[0], cur[1]) if xform is not None else cur
+            add(t, s, A.SetCursor(float(cx), float(cy)))
+            cursor_seen[s] = cur
+        if sandbox and fr.round is not None:
+            # [verify2] a Sandbox game never starts rounds by itself (CGameScreen::Process skips StartGame, a round
+            # end schedules nothing): every round start is the HUD button, seen in the first frame of the round
+            rk = (int(fr.round.get("round", 0)), bool(fr.round.get("active")))
+            pr = round_seen[s]
+            if rk[1] and (pr is None or not pr[1] or pr[0] != rk[0]):
+                add(t, s, A.SandboxStartRound(rk[0]))
+            round_seen[s] = rk
         if sandbox:
             for b in fr.bloons:
                 if b["id"] in bloons_seen[s]:
@@ -259,6 +361,39 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                 spawn = _sandbox_spawn(b, gd, first_step)
                 if spawn is not None:
                     add(t, s, spawn)
+        classes = getattr(nm, "classes", None)
+        if classes:
+            cur_hover: dict[int, bool] = {}
+            cur_pick: dict[int, bool] = {}
+            ended = 0
+            for k in fr.tasks:
+                cname = classes.get(k["vtable"], "")
+                if cname.endswith("CCollectCollectableTask"):
+                    cur_hover[k["ptr"]] = bool(k["dead"])
+                    # (a pull that reaches its cursor in its first tick is first seen dead: trace 030424 t21163)
+                    if k["ptr"] not in hover_seen[s]:
+                        hx, hy = _xy(xform, s, k)
+                        add(t, s, A.HoverCollect(hx, hy))
+                    if k["dead"] and not hover_seen[s].get(k["ptr"], False):
+                        ended += 1
+                elif cname.endswith("CCollectableTask"):
+                    cur_pick[k["ptr"]] = bool(k["dead"])
+            # A pull that ended this tick left its pickup at the cursor of that moment (MoveTarget 0x1003b7cda): one
+            # more cursor sample there, so the running pull aims where the game's cursor was (it moves between the
+            # HUD sample that made the task and the task's Process; trace 030424 t21163: 12.4 from the first sample,
+            # 11.5 from the second -> collected in the same tick)
+            if ended:
+                spots = []
+                for k in fr.tasks:
+                    if (k["dead"] and classes.get(k["vtable"], "").endswith("CCollectableTask")
+                            and pick_seen[s].get(k["ptr"]) is False):
+                        xy = _xy(xform, s, k)
+                        if xy not in spots:
+                            spots.append(xy)
+                for hx, hy in spots[:ended]:
+                    add(t, s, A.HoverCollect(hx, hy))
+            hover_seen[s] = cur_hover
+            pick_seen[s] = cur_pick
         for w in fr.waves:
             if w["queue"] != 0 or w["ptr"] in waves_seen[s]:
                 continue
@@ -281,9 +416,11 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     continue
                 add(t, s, A.ActivatePower(pname))
                 notes.append(f"tick {t}: power {pname} used by player {s}; target/position not derived")
+        prev_ptrs[s] = {k.get("ptr") for k in fr.tasks}
     if every > 1:
         notes.append(f"trace recorded every {every} ticks: action stamps are accurate to {every} ticks only")
-    notes.append("not derived: collection (bananas/bank), tower commands, aim points, ability tower targets")
+    notes.append("not derived: click collection, bank withdrawal, tower commands, aim points of ManualPassive "
+                 "towers, ability tower targets")
     out.sort(key=lambda e: (e[0], e[1], e[2]))
     return [e[3] for e in out], notes
 
@@ -321,6 +458,195 @@ def _sandbox_spawn(b: dict[str, Any], gd: "GameData | None", cache: dict[str, fl
         return None
     mask = int(b["status_mask"])
     return A.SandboxSpawn(name, bool(mask & STATUS_FLAGS["Camo"]), bool(mask & STATUS_FLAGS["Regen"]))
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# [tv2-mortar] aim points. The trace has no record of a manual tower's target point (CBaseTower +0x264), so it is
+# derived from what a shot leaves behind. Extension point: AIM_DERIVERS maps a target mode name to
+# ``fn(ctx: AimShot) -> (x, y) | None`` (game coordinates); derive_actions calls it on every frame where a non-manual
+# weapon of a player tower in that mode fired, and emits SetAimPoint at that tick (before the step, so the shot of
+# that tick already uses it) whenever the result moves away from the point the sim holds. ManualPassive (Dartling):
+# [tv2-dartling] the direction of its new projectiles' launch points (_aim_launch_direction).
+
+#: two derived points closer than this are the same target (float32 noise of the inverse computation)
+AIM_SAME_TOL = 1e-3
+
+
+@dataclass
+class AimShot:
+    """One shot of a manual-aim tower, as seen in the trace."""
+
+    gd: "GameData"
+    tower: str  # TypeName
+    seq: tuple[int, ...]  # upgrade purchase order at the shot
+    slot: int  # weapon slot that fired
+    rng_before: int  # tower RNG before the shot (previous frame, stepped once per upgrade bought this frame)
+    points: list[tuple[float, float]]  # positions of the tower's new non-projectile tasks this frame (game coords)
+    tower_xy: tuple[float, float] = (0.0, 0.0)  # [tv2-dartling] tower position (game coords)
+    #: [tv2-dartling] the tower's new projectiles this frame that have not moved yet (still at their spawn point)
+    launch_points: list[tuple[float, float]] = dataclasses.field(default_factory=list)
+
+
+def default_aim(mode: str | None, x: float, y: float) -> tuple[float, float] | None:
+    """The point a placed tower aims at (``tower_placement::set_tower_position`` @0x10053b5d0; engine.towers
+    ``_default_manual_target``)."""
+    from bloonsim.f32 import f32
+
+    if mode == "ManualActive":
+        return float(f32(x)), float(f32(f32(y) + f32(-1.0)))
+    if mode == "ManualPassive":
+        return float(f32(f32(x) + f32(1.0))), float(f32(y))
+    return None
+
+
+def _picked_tower(fr: Frame, tid: int, old: set[Any], cur_towers: dict[int, Any]) -> int | None:
+    """[seg-a] The tower standing exactly where tower ``tid``'s new positioned non-projectile tasks are (an Overclock's
+    TowerModifiers / Effect start at the picked tower's position)."""
+    for k in fr.tasks:
+        if k["owner_tower_id"] != tid or k["is_projectile"] or k.get("ptr") in old:
+            continue
+        x, y = float(k["x"]), float(k["y"])
+        if x == 0.0 and y == 0.0:
+            continue
+        for oid, tw in cur_towers.items():
+            if float(tw["x"]) == x and float(tw["y"]) == y:
+                return oid
+    return None
+
+
+def _new_task_points(fr: Frame, tid: int, old: set[Any], cls_of: Any) -> list[tuple[float, float]]:
+    """Positions of tower ``tid``'s non-projectile tasks that are new in this frame, explosions
+    (CAreaOfEffectTask) first when the class map is known; RandomFire / ApplyDamage records carry (0, 0)."""
+    aoe, other = [], []
+    for k in fr.tasks:
+        if k["owner_tower_id"] != tid or k["is_projectile"] or k.get("ptr") in old:
+            continue
+        if float(k["x"]) == 0.0 and float(k["y"]) == 0.0:
+            continue
+        name = cls_of(k["vtable"]) if "vtable" in k else None
+        (aoe if name is not None and "AreaOfEffect" in name else other).append((float(k["x"]), float(k["y"])))
+    return aoe or other
+
+
+def _find_random_fire(tasks: Iterable[Any]) -> Any:
+    for t in tasks or ():
+        if getattr(t, "type", None) == "RandomFire":
+            return t
+    return None
+
+
+def _aim_random_fire(sh: AimShot) -> tuple[float, float] | None:
+    """Mortar: the shot's ``CRandomFireTask`` (TargetIsWeaponTaskOrigin) explodes at target + offset, the offset drawn
+    from a Lehmer generator seeded by one MINSTD step of the tower RNG (engine.tasks.core.random_fire /
+    _random_point). Target = explosion - offset. Delayed (WaitTimeRange), path-only and placement-only variants are
+    not inverted (None)."""
+    from bloonsim.engine.tasks.core import F32, _lehmer_u, _lerp, _random_point
+    from bloonsim.rng import minstd_next
+
+    if not sh.points:
+        return None
+    try:
+        rt = sh.gd.resolved(sh.tower, sh.seq)
+    except Exception:  # noqa: BLE001 - an unknown tower / illegal sequence
+        return None
+    w = rt.weapons[sh.slot] if sh.slot < len(rt.weapons) else None
+    task = _find_random_fire(w.tasks) if w is not None else None
+    if task is None:
+        return None
+    p = task.params
+    if not p.get("TargetIsWeaponTaskOrigin") or p.get("OnlyTargetPathLocations") or p.get(
+            "OnlyTargetPlacementLocations") or p.get("UseRangeModifier"):
+        return None
+    seed = minstd_next(sh.rng_before)
+    rf = {"lehmer": seed + (1 if seed < 1 else 0), "full_range": bool(p.get("FireFullRange", False))}
+    wr = p.get("WaitTimeRange") or (0.0, 0.0)
+    if F32(0.0) < _lerp(float(wr[0]), float(wr[1]) if len(wr) > 1 else 0.0, _lehmer_u(rf)):
+        return None
+    off = _random_point(rf, F32(F32(float(p.get("Range", 10.0))) + F32(-15.0)), p)
+    x, y = sh.points[0]
+    return float(F32(F32(x) - off[0])), float(F32(F32(y) - off[1]))
+
+
+def _new_launch_points(fr: Frame, tid: int, old: set[Any]) -> list[tuple[float, float]]:
+    """[tv2-dartling] Positions of tower ``tid``'s projectiles new in this frame that are still where they were
+    spawned (position == previous position)."""
+    return [(float(k["x"]), float(k["y"])) for k in fr.tasks
+            if k["owner_tower_id"] == tid and k["is_projectile"] and k.get("ptr") not in old
+            and k["x"] == k.get("px") and k["y"] == k.get("py")]
+
+
+#: [tv2-dartling] distance of a derived ManualPassive aim point from its tower (only the direction is known)
+AIM_PASSIVE_R = 100.0
+
+
+def _aim_launch_direction(sh: AimShot) -> tuple[float, float] | None:
+    """Dartling (ManualPassive): ``CBaseTower::SetManualTargetPosition`` @0x1002b2430 turns the tower to the aim
+    point, so a shot's launch point (tower + sprite FirePosition rotated by that angle, CBaseTower::GetLaunchPosition)
+    lies on the tower -> aim ray, and CWeapon::Fire (0x10036e0df) fires along aim - tower. The mouse distance is not
+    recorded: the point ``AIM_PASSIVE_R`` along that direction is returned. None when no new projectile sits at a
+    launch point (Ray of Doom: RayIntersect leaves no position)."""
+    tx, ty = sh.tower_xy
+    for x, y in sh.launch_points:
+        dx, dy = x - tx, y - ty
+        d = math.hypot(dx, dy)
+        if 0.5 < d < 80.0:
+            return tx + AIM_PASSIVE_R * dx / d, ty + AIM_PASSIVE_R * dy / d
+    return None
+
+
+AIM_DERIVERS: dict[str, Any] = {"ManualActive": _aim_random_fire, "ManualPassive": _aim_launch_direction}
+
+
+def recorded_cursor(player: dict[str, Any] | None) -> tuple[float, float] | None:
+    """[verify2] The local cursor of a version-3 frame (player record ``cursor_x/y``, CInput GetPosition type 1),
+    else None (older traces / NaN = not recorded). derive_actions emits ``SetCursor`` whenever it changes."""
+    if not player:
+        return None
+    x, y = player.get("cursor_x"), player.get("cursor_y")
+    if x is None or y is None or not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return float(x), float(y)
+
+
+def recorded_aim(tw: dict[str, Any]) -> tuple[float, float] | None:
+    """[recaim] The tower's manual target point when the trace records it (version 3: ``manual_x/y`` =
+    CBaseTower+0x264/+0x268, written by SetManualTargetPosition @0x1002b2430), else None (older traces, NaN =
+    not recorded). derive_actions then emits ``SetAimPoint`` whenever it changes instead of using AIM_DERIVERS."""
+    x, y = tw.get("manual_x"), tw.get("manual_y")
+    if x is None or y is None or not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return float(x), float(y)
+
+
+_SUBTOWER_TYPES: dict[int, frozenset[str]] = {}
+
+
+def _subtower_types(gd: "GameData") -> frozenset[str]:
+    """TowerTypes of every ``CreateTower`` task in the game's weapons (Engineer sentries, Ninja shadow double)."""
+    key = id(gd)
+    if key not in _SUBTOWER_TYPES:
+        out: set[str] = set()
+        stack = [tk for w in gd.weapons.values() for tk in w.tasks]
+        while stack:
+            tk = stack.pop()
+            if tk.type == "CreateTower" and tk.params.get("TowerType"):
+                out.add(str(tk.params["TowerType"]))
+            stack.extend(getattr(tk, "children", ()) or ())
+        _SUBTOWER_TYPES[key] = frozenset(out)
+    return _SUBTOWER_TYPES[key]
+
+
+def _created_by_tower(name: str, tw: dict[str, Any], gd: "GameData | None") -> bool:
+    """[seg-a] A new tower made by a ``CreateTower`` task, not by the player: its type is a CreateTower target and it
+    cannot be bought (``BaseCost`` 0: the sentries) or it already has upgrades in its first frame (a placed tower
+    always starts 0/0; CCreateTowerTask::FireAt @0x1003b8b46-0x1003b8bf0 applies the parent's tiers before the tower
+    joins the vector, UseParentTowerUpgradeLevel). Trace btdb_20261017_030424: Engineer 648's sentry 10650 appears
+    at 4/2 on tick 30067 and was derived as a PlaceTower + 6 upgrades (a second sentry in the sim)."""
+    if gd is None or name not in _subtower_types(gd):
+        return False
+    td = gd.towers.get(name)
+    return (td is not None and float(getattr(td, "base_cost", 1.0) or 0.0) == 0.0) or \
+        int(tw.get("ul0", 0)) + int(tw.get("ul1", 0)) > 0
 
 
 def _placeable(name: str, slot: int, gd: "GameData | None",

@@ -91,9 +91,89 @@ def collect_collectables(task: "TaskSpec", tctx: TaskContext) -> None:
     tctx.ctx.report_unimplemented("CollectCollectables")
 
 
+@dataclass(slots=True)
+class SpawnEventState:
+    """[tv2-ninja] Live ``CBloonSpawnedEventWeaponTask`` (ctor @0x10039fd8e: active +0x1e8 = 0, remaining +0x1ec,
+    count +0x1f0 = -1; ReadTask 0x1000b3b00-0x1000b3b58: ``Duration`` (required float) -> +0x1ec, then an optional
+    targeting filter -> +0x200)."""
+
+    id: int
+    owner_tower: int
+    owner_player: int
+    task_ref: tuple
+    remaining: float
+    count: int = -1
+    weapon_slot: int | None = None
+    modifier_snapshot: tuple = ()
+    can_hit_camo: bool = False
+    spec: object = None
+    origin: tuple = (0.0, 0.0)
+    kind: str = "bloon_spawned_event"
+    alive: bool = True
+    remove_on_round_end: bool = False
+
+
 @register("BloonSpawnedEvent")
 def bloon_spawned_event(task: "TaskSpec", tctx: TaskContext) -> None:
-    tctx.ctx.report_unimplemented("BloonSpawnedEvent")
+    """[tv2-ninja] ``CBloonSpawnedEventWeaponTask::FireAt`` @0x1003a00f4 (Sabotage Supply Lines): once, set active,
+    subscribe to ``CBloonSpawnedEvent`` and build the sub-tasks. The task stays alive for ``Duration`` seconds
+    (:func:`live_spawn_event`); every bloon ``CBloonManager::Add`` spawns meanwhile goes through
+    :func:`on_bloon_spawned`. It is not ended by selling the tower (real trace wattle_resorts m1: Ninja 615 sold at
+    tick 9898, its task lived until 10647)."""
+    from bloonsim.engine.tasks import add_live_task
+
+    st = SpawnEventState(id=tctx.ctx.new_id(), owner_tower=tctx.tower.id if tctx.tower is not None else 0,
+                         owner_player=tctx.owner_player, task_ref=(tctx.ref, tctx.path),
+                         remaining=f32(float(task.params.get("Duration", 0.0))), weapon_slot=tctx.weapon_slot,
+                         modifier_snapshot=tctx.modifier_snapshot, can_hit_camo=tctx.can_hit_camo,
+                         spec=None if tctx.ref else task)
+    add_live_task(tctx.side, tctx.ctx, st)
+
+
+@register_live("bloon_spawned_event")
+def live_spawn_event(side, gd, ctx, task) -> None:  # noqa: ANN001 - LiveProcessor signature
+    """``CBloonSpawnedEventWeaponTask::Process`` @0x1003a0286: remaining (+0x1ec) -= dt; ``0 >= remaining`` ->
+    Terminate (vfunc +0x1b0)."""
+    task.remaining = f32(task.remaining - ctx.dt)
+    if 0.0 >= task.remaining:
+        task.alive = False
+
+
+def on_bloon_spawned(side: "SideState", gd: "GameData", ctx: "StepContext", bloon_id: int) -> None:
+    """``CBloonManager::Add`` @0x100109612 ends by sending ``CBloonSpawnedEvent`` (bloon +0x8, 0x10010a1ea-0x10010a223;
+    natural and sent bloons alike, after the spawn modifiers). ``CBloonSpawnedEventWeaponTask::HandleEvent``
+    @0x1003a0154, per live task (subscription order): skipped once terminated (+0xf0); count (+0x1f0) -= 1; a bloon
+    that is not popped (+0x2fc) and passes the filter (+0x200) gets every sub-task: Clone, ``TimeRemaining(remaining)``
+    (vfunc +0x1a8; ``CApplyStatusEffectTask::TimeRemaining`` @0x100396b94 sets the task time +0x1e8 only with
+    ``AllowTimeRemainingOverride`` +0x1fc, and ``FireAt`` @0x100395984 keeps a positive +0x1e8 instead of
+    ``Duration`` +0x1f8, which ``Apply`` @0x100395b16 passes to ``Mod.StatusDuration``), then
+    ``FireAt(bloon, bloon position, 0)``; count 0 -> Terminate. So a Sabotage Supply Lines status lasts the rest of the
+    15 s window."""
+    import dataclasses
+
+    from bloonsim.engine.targeting import filter_accepts, row_of
+    from bloonsim.engine.tasks import run_task
+    from bloonsim.engine.tasks.core import _ctx_from_live, _live_spec
+
+    subs = [t for t in list(side.tasks.values()) + list(side.pending_tasks)
+            if getattr(t, "kind", None) == "bloon_spawned_event" and t.alive]
+    for st in subs:
+        st.count -= 1
+        row = row_of(side, bloon_id)
+        spec = _live_spec(gd, ctx, st)
+        flt = spec.params.get("TargetingFilter")
+        if (row is not None and bool(side.bloons.alive[row]) and not bool(side.bloons.popped[row])
+                and (not flt or filter_accepts(side, gd, row, flt))):
+            tctx = _ctx_from_live(side, gd, ctx, st)
+            tctx.origin = (float(side.bloons.x[row]), float(side.bloons.y[row]))
+            tctx.hit_row = row
+            tctx.target_bloon = bloon_id
+            for i, child in enumerate(spec.children):
+                if child.type == "StatusEffect" and child.params.get("AllowTimeRemainingOverride"):
+                    child = dataclasses.replace(child, params={**child.params, "Duration": float(st.remaining)})
+                run_task(child, dataclasses.replace(tctx, path=tctx.path + (i,), extra=dict(tctx.extra)))
+        if st.count == 0:
+            st.alive = False
 
 
 @register("EnableWeaponSlot")
@@ -225,6 +305,12 @@ def trap_bloon(task: "TaskSpec", tctx: TaskContext) -> None:
 
     row = tctx.hit_row
     tower = tctx.tower
+    if tower is None:
+        # [seg-b] CONFIRMED @0x10037e754: the test is the task's user-tower pointer (+0xe8), which a sold tower leaves
+        # set (the trap outlives its Engineer; IncPopCount @0x10037e77c goes to the removed tower). Real trace
+        # wattle_resorts tick 33125: Engineer 648 sold at 30703, its trap 4222 still kills a Rainbow (health
+        # 1 - 47 * 2000 = -93999) and fills at 33142.
+        tower = (getattr(tctx.projectile, "private", None) or {}).get("gone_tower")
     if row is None or tower is None or not task.params.get("RemovesBloon", False):
         return
     side = tctx.side
@@ -232,7 +318,7 @@ def trap_bloon(task: "TaskSpec", tctx: TaskContext) -> None:
     if not bool(b.alive[row]):
         return
     rbe = int(tables(tctx.gd).rbe[int(b.type_idx[row])])
-    if tower.parent_id is not None and tower.parent_id in side.towers:
+    if getattr(tower, "parent_id", None) is not None and tower.parent_id in side.towers:
         _stat_add(side, "pops_by_tower", tower.parent_id, rbe)
     _stat_add(side, "pops_by_tower", tower.id, rbe)
     status_mod.set_bloon_flags(side, int(b.id[row]), on=status_mod.BF_LOCKED)

@@ -210,6 +210,25 @@ EVIDENCE: list[tuple[str, int, str, str]] = [
     ("setup.powers", 0x10024E238, r"lea\s+rax, \[r15 \+ 0x88\]", "CGameProfile::StartGame: SGameSetup+0x88 (power loadout names)"),
     ("setup.powers_flag", 0x10024E457, r"mov\s+rdx, qword ptr \[r14 \+ 0x88\]", "CGameProfile::StartGame: SGameSetup+0x88 names -> CPowerFactory StringToFlag -> power trackers"),
     ("modes.table", 0x100246FDD, r"0x100c0ad30 <eGameModesStrings>", "ToString(eGameModes): name table"),
+    # manual target point / facing (tower record, version 3)
+    ("tower.manual_x", 0x1002B2469, r"movss\s+dword ptr \[rbx \+ 0x264\], xmm0", "CBaseTower::SetManualTargetPosition: +0x264 target x (float)"),
+    ("tower.manual_y", 0x1002B2471, r"extractps\s+dword ptr \[rbx \+ 0x268\], xmm0, 0x1", "CBaseTower::SetManualTargetPosition: +0x268 target y (float)"),
+    ("tower.manual_dirty", 0x1002B2462, r"mov\s+byte ptr \[rbx \+ 0x108\], 0x1", "SetManualTargetPosition: +0x108 = 1 when the point changed"),
+    ("tower.manual_dirty_clear", 0x1002B448F, r"mov\s+byte ptr \[rbx \+ 0x108\], 0x0", "CBaseTower::NetworkTick clears +0x108 after sending the point"),
+    ("tower.manual_set_angle", 0x1002B2502, r"call\s+qword ptr \[rax \+ 0xc8\]", "SetManualTargetPosition: vtbl+0xc8 SetAngle(atan2(target - tower) deg + 90)"),
+    ("pos.angle", 0x100079F28, r"movss\s+dword ptr \[rdi \+ 0xbc\], xmm0", "CBasePositionableObject::SetAngle: +0xbc angle (degrees)"),
+    ("tower.launch_angle", 0x1002B25C2, r"movss\s+xmm1, dword ptr \[rdi \+ 0xbc\]", "CBaseTower::GetLaunchPosition: angle +0xbc (deg * pi / 180)"),
+    ("tower.launch_off_x", 0x1002B25BA, r"movss\s+xmm0, dword ptr \[rdi \+ 0x2d8\]", "GetLaunchPosition: +0x2d8 launch offset x"),
+    ("tower.launch_off_y", 0x1002B25E2, r"movss\s+xmm2, dword ptr \[rdi \+ 0x2dc\]", "GetLaunchPosition: +0x2dc launch offset y"),
+    ("tower.launch_rot", 0x1002B25DA, r"addss\s+xmm1, dword ptr \[rdi \+ 0x2e0\]", "GetLaunchPosition: +0x2e0 launch angle offset (rad): tower + |off| * (cos, sin)(angle + rot)"),
+    # cursor (player record, version 3): CInput touch 0
+    ("task.gsp_input", 0x1003B68B1, r"mov\s+rax, qword ptr \[rdi \+ 0x170\]", "CCollectableTask::CheckForCollection: task+0x170 gsp"),
+    ("gsp.input", 0x1003B68B8, r"mov\s+r14, qword ptr \[rax \+ 0x18\]", "gsp+0x18 CInput* (-> CInput::IsTouch / GetPosition)"),
+    ("input.collect_type", 0x1003B68E0, r"mov\s+edx, 0x1", "CheckForCollection: cursor = GetPosition(0, type 1)"),
+    ("input.hover_type", 0x10016E253, r"mov\s+edx, 0x1", "CTowerManager::Input: GetPosition(0, type 1) -> hover / SetManualTargetPosition"),
+    ("input.stride", 0x100850A84, r"imul\s+rax, rax, 0x58", "CInput touch entries are 0x58 bytes"),
+    ("input.state", 0x100850A88, r"test\s+dword ptr \[rdi \+ rax \+ 0xc\], edx", "CInput::IsTouch: touch i state mask at +0xc + 0x58 i"),
+    ("input.position", 0x100850AA9, r"movsd\s+xmm0, qword ptr \[rdi \+ 8\*rcx \+ 0x10\]", "CInput::GetPosition: touch i type t CVec2 at +0x10 + 0x58 i + 8 t"),
 ]
 
 # NUL-terminated strings the evidence above refers to (address -> text)
@@ -280,7 +299,19 @@ FUNCTIONS: dict[str, int] = {
     "eGameDifficulty, eGameModes, SGameSetup const&)": 0x10024E100,
     "SGameScreenPacket::operator=(SGameScreenPacket const&)": 0x100213A9C,
     "ToString(eGameModes)": 0x100246FC2,
+    "CBaseTower::SetManualTargetPosition(CVec2, bool)": 0x1002B2430,
+    "CBaseTower::GetLaunchPosition() const": 0x1002B25AC,
+    "CBaseTower::NetworkTick()": 0x1002B4410,
+    "CBasePositionableObject::SetAngle(float)": 0x100079F24,
+    "CCollectableTask::CheckForCollection()": 0x1003B68A6,
+    "CInput::IsTouch(unsigned int, eTouchState)": 0x100850A7E,
+    "CInput::GetPosition(unsigned int, eTouchType)": 0x100850A92,
 }
+
+# Virtual slots the evidence relies on: (name, vtable entry address, expected function address)
+VTABLE_SLOTS: list[tuple[str, int, int]] = [
+    ("CBaseTower vtbl+0xc8 = CBasePositionableObject::SetAngle", 0x100C0D388 + 0x10 + 0xC8, 0x100079F24),
+]
 
 CONSTANTS: dict[str, tuple[int, str, float]] = {
     # name: (address, struct fmt, expected)
@@ -288,6 +319,12 @@ CONSTANTS: dict[str, tuple[int, str, float]] = {
     "ray_radius_add_other": (0x100B0F0E8, "<f", -3.0),
     "child_spacing_cap": (0x100B0DFCC, "<f", 20.0),
     "child_spacing_half": (0x100B0DAA8, "<f", 0.5),
+    # SetManualTargetPosition: angle(deg) = (a = atan2(dy, dx), + 2 pi if a < 0) * 180 / pi + 90 (tower.manual_set_angle);
+    # GetLaunchPosition converts back with * pi / 180
+    "angle_two_pi": (0x100B1119C, "<f", 6.2831854820251465),
+    "angle_pi": (0x100B1205C, "<f", 3.1415927410125732),
+    "angle_180": (0x100B12058, "<f", 180.0),
+    "angle_add_90": (0x100B0F0CC, "<f", 90.0),
 }
 
 # The JSON/C++ layout (all offsets in bytes). Keys are referenced by recorder.cpp (as BTDB_<GROUP>_<KEY>) and by
@@ -300,7 +337,7 @@ LAYOUT: dict[str, dict[str, int]] = {
     "GAME": {"GSP": 0xE0, "PACKET": 0xE8, "SIMTYPE": 0xE10, "OVER1": 0xE15, "OVER2": 0xE16, "RULES": 0xE30},
     # SGameScreenPacket (the copy at CGame+0xe8): CGame+0xe8+0x350 = CGame+0x438 map name
     "PACKET": {"SIDE": 0x8, "GAME_MODE": 0x54, "RULE_NAMES": 0x320, "MAP_NAME": 0x350},
-    "GSP": {"BM": 0xE0, "WTM": 0xE8, "TM": 0xF0, "RM": 0xF8, "TF": 0x120, "PF": 0x140, "RF": 0x148, "PROFILE": 0x1D0,
+    "GSP": {"INPUT": 0x18, "BM": 0xE0, "WTM": 0xE8, "TM": 0xF0, "RM": 0xF8, "TF": 0x120, "PF": 0x140, "RF": 0x148, "PROFILE": 0x1D0,
             "RULES": 0x1D8, "MAP": 0x1E0},
     "MAP": {"RECT": 0x68},
     "PROFILE": {"CLOCK": 0x28, "STARTED": 0x38, "GAME_TYPE": 0x90, "GAME_MODE": 0x94, "DIFFICULTY": 0x98,
@@ -315,7 +352,10 @@ LAYOUT: dict[str, dict[str, int]] = {
     "TM": {"TOWERS": 0x8, "GSP": 0x20},
     "TOWER": {"POS": 0xB0, "ID": 0x110, "TYPE": 0x118, "CHILDREN": 0x128, "REMOVED": 0x184, "UL0": 0x190,
               "UL1": 0x1A0, "SPENT": 0x1B4, "SLOTS": 0x228, "TARGET_MODE": 0x244, "SHOTS": 0x31C, "RNG": 0x330,
-              "HAND": 0x33E},
+              "HAND": 0x33E, "ANGLE": 0xBC, "MANUAL_DIRTY": 0x108, "MANUAL_TARGET": 0x264, "LAUNCH_OFFSET": 0x2D8,
+              "LAUNCH_ROT": 0x2E0},
+    # CInput (gsp+0x18): touch i at +0x8 + 0x58 i; state mask at entry +0x4, CVec2 of type t at entry +0x8 + 8 t
+    "INPUT": {"STATE": 0xC, "POS": 0x10, "STRIDE": 0x58},
     "SLOT": {"WEAPON": 0x8, "ENABLED": 0x10},
     "WEAPON": {"ENABLED": 0x48, "TOWER": 0x58, "STATE": 0x60, "TIMER": 0x68, "TARGET": 0xC8, "MANUAL": 0xF7,
                "AMMO_CAP": 0xFC, "AMMO_LEFT": 0x10C, "MAX_SHOTS": 0x130, "SHOTS": 0x140, "RANGE": 0x18C,
@@ -472,6 +512,10 @@ def verify(b: Binary) -> list[str]:
             errors.append(f"vtable hook {name}: entry {entry:#x} holds {got:#x}, expected {fn:#x}")
         if b.by_name.get(sym) != fn:
             errors.append(f"vtable hook {name}: symbol {sym!r} is at {b.by_name.get(sym)}, expected {fn:#x}")
+    for name, entry, fn in VTABLE_SLOTS:
+        got = b.u64(entry)
+        if got != fn:
+            errors.append(f"vtable slot {name}: entry {entry:#x} holds {got:#x}, expected {fn:#x}")
     for sym, va in {**DATA_SYMBOLS, **FUNCTIONS}.items():
         if b.by_name.get(sym) != va:
             errors.append(f"symbol {sym!r} at {b.by_name.get(sym)}, expected {va:#x}")
@@ -494,7 +538,7 @@ def verify(b: Binary) -> list[str]:
 
 
 def n_checks() -> int:
-    return (len(EVIDENCE) + len(VTABLE_HOOKS) + len(DATA_SYMBOLS) + len(FUNCTIONS) + len(CONSTANTS) + len(STRINGS)
+    return (len(EVIDENCE) + len(VTABLE_HOOKS) + len(VTABLE_SLOTS) + len(DATA_SYMBOLS) + len(FUNCTIONS) + len(CONSTANTS) + len(STRINGS)
             + len(STRING_TABLES) + 1)
 
 

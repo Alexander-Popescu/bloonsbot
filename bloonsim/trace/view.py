@@ -44,11 +44,13 @@ class Names:
     powers: list[str]
     tower_mode: int = 0  # CFlagStringConvertor category mode: 0 -> flag 1 << i, else index i
     power_mode: int = 0
+    classes: dict[int, str] | None = None  # [tv2-farm] vtable -> C++ class name (task kinds), when known
 
     @classmethod
     def of_trace(cls, tr: Any) -> "Names":
         return cls(list(tr.typenames.get(F.CAT_TOWERS, [])), list(tr.typenames.get(F.CAT_POWERS, [])),
-                   tr.typemodes.get(F.CAT_TOWERS, 0), tr.typemodes.get(F.CAT_POWERS, 0))
+                   tr.typemodes.get(F.CAT_TOWERS, 0), tr.typemodes.get(F.CAT_POWERS, 0),
+                   dict(getattr(tr, "classes", None) or {}))
 
     def tower(self, flag: int) -> str:
         return flag_name(self.towers, flag, self.tower_mode)

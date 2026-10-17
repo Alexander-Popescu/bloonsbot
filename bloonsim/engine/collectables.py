@@ -10,7 +10,8 @@ Sources: ES §6.4 (wins on conflicts) and research/towers/banana_farm.md.
   ``trunc(Mod.CollectableMoney(value) * MoneyMultiplier)``.
 * Collectables are live tasks (kind "collectable"): they move Forward at 250 u/s with SpeedDecay 0.95 per tick
   and KeepOnScreen, and expire after 15 s of real time unless collected (cash lost unless
-  ``GivesCashWhenExpired``). Manual collection is a touch within CollectionRadius 50 of the current position.
+  ``GivesCashWhenExpired``). Manual collection (``collect_at``) is a click/tap: every pickup within 50 of it
+  ([tv2-farm] constant radius; the mouse-hover pull is not modelled, see ``collect_at``).
 * Bank: deposits (``Bank: true``) go to the bank balance. Interest ``InterestMultiplier`` per round, capped at
   ``MaxMoney``. [RE-ECO] CONFIRMED: both the interest and the ``FiresOnRoundEnd`` IncomeChange (+30/+80, cumulative)
   run at the field's ROUND START (``CWeapon::HandleEvent(CRoundStartedEvent)`` @0x10036c9b4, called from
@@ -60,7 +61,7 @@ class CollectableState:
     duration: float = 15.0
     collection_radius: float = 50.0
     speed: float = 0.0
-    heading: float = 0.0
+    heading: float = 0.0  # atan2 of (dir_x, dir_y), kept for readers; the movement uses the vector
     kind: str = "collectable"
     alive: bool = True
     params: dict[str, Any] = field(default_factory=dict)
@@ -77,6 +78,13 @@ class CollectableState:
     path: tuple[int, ...] = ()
     weapon_slot: int | None = None
     children: tuple[Any, ...] = ()  # only when there is no ref (tower-less fire)
+    # [tv2-farm] CForwardMovement +0x24/+0x28: the normalised fire direction (OnWeaponFired @0x1003f4ec0-0x1003f4eef)
+    dir_x: float = 0.0
+    dir_y: float = 0.0
+    # [tv2-farm] +0x274 "not collected / not claimed" (a cursor pull clears it on claim) and +0x273 "own movement
+    # runs" (cleared by the pull, CCollectCollectableTask::Process 0x1003b7b95)
+    uncollected: bool = True
+    moving: bool = True
 
 
 @dataclass(slots=True)
@@ -166,40 +174,54 @@ def _collect_amount(tower: "TowerState | None", value: float, money_multiplier: 
     return float(math.trunc(f32(float(v) * float(money_multiplier))))
 
 
+def _unit(dx: float, dy: float) -> tuple[float, float]:
+    """``CForwardMovement::OnWeaponFired`` 0x1003f4ec0-0x1003f4eef: ``len = sqrtf(dx*dx + dy*dy)`` (float32), and
+    ``dir / len`` (divps) unless ``len == 0`` (then the zero vector is kept)."""
+    dx, dy = f32(dx), f32(dy)
+    ln = f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy))))
+    if ln == 0.0:
+        return dx, dy
+    return f32(dx / ln), f32(dy / ln)
+
+
 def _spawn_motion(tctx: "TaskContext", tower: "TowerState | None",
-                  mv: dict[str, Any]) -> tuple[float, float, float, dict[str, Any]]:
-    """Start position, heading and Movement of a pickup: ``(x, y, heading, movement)``.
+                  mv: dict[str, Any]) -> tuple[float, float, tuple[float, float], dict[str, Any]]:
+    """Start position, unit direction and Movement of a pickup: ``(x, y, (ux, uy), movement)``.
 
     [RE-ECO] CONFIRMED ("fire_direction"): CCollectableTask::FireAt hands its FireAt position and direction to the
     movement (0x1003b655a-0x1003b656c). ``CForwardMovement::OnWeaponFired`` @0x1003f4e76: direction = the movement's
     ``Direction`` key if present (+0x2c), else the fire direction; normalised unless its length is 0 (then it stays
-    zero and the pickup never moves); the task is put at the FireAt POSITION (vtable +0x58). The sim's FireAt
-    direction is ``target_point - origin`` (RandomFire: origin = tower, target = the random point) or, without a
-    target point, the context heading. A zero direction is returned as Speed 0."""
+    zero and the pickup never moves); the task is put at the FireAt POSITION (vtable +0x58). [tv2-farm] The fire
+    direction is the exact vector the parent passed (``projectiles.fire_direction``: RandomFire's random offset,
+    CRandomFireTask::FireSubTasks 0x10041c4be; a weapon's target - launch position), else ``target_point - origin``,
+    else the context heading. A zero direction is returned as Speed 0."""
     mode = tctx.ctx.unknowns.collectable_heading
     if mode == "from_tower":  # old WS4 model: start at the target point, heading away from the tower
         x, y = tctx.target_point if tctx.target_point is not None else tctx.origin
-        heading = 0.0
+        d = (0.0, 0.0)
         if tower is not None:
             dx, dy = f32(x - tower.x), f32(y - tower.y)
-            if dx != 0.0 or dy != 0.0:
-                heading = f32(math.atan2(dy, dx))
-        return x, y, heading, mv
+            h = f32(math.atan2(dy, dx)) if (dx != 0.0 or dy != 0.0) else 0.0
+            d = (f32(math.cos(h)), f32(math.sin(h)))
+        return x, y, d, mv
     x, y = tctx.origin
     if mode == "none":
-        return x, y, 0.0, mv
+        return x, y, (1.0, 0.0), mv
     if mode != "fire_direction":
         tctx.ctx.report_unknown("collectable_heading", f"{mode!r} -> fire_direction")
+    d = tctx.extra.get("dir") if tctx.extra else None
     if mv.get("Direction") is not None:
         dx, dy = f32(float(mv["Direction"][0])), f32(float(mv["Direction"][1]))
+    elif d is not None and tctx.heading is not None and abs(float(d[2]) - float(tctx.heading)) < 1e-12:
+        dx, dy = f32(float(d[0])), f32(float(d[1]))
     elif tctx.target_point is not None:
         dx, dy = f32(f32(tctx.target_point[0]) - f32(x)), f32(f32(tctx.target_point[1]) - f32(y))
     else:
         h = float(tctx.heading or 0.0)
         dx, dy = f32(math.cos(h)), f32(math.sin(h))
     if dx == 0.0 and dy == 0.0:
-        return x, y, 0.0, {**mv, "Speed": 0.0}
-    return x, y, f32(math.atan2(dy, dx)), mv
+        return x, y, (0.0, 0.0), {**mv, "Speed": 0.0}
+    return x, y, _unit(dx, dy), mv
 
 
 def fire_collectable(task: "TaskSpec", tctx: "TaskContext") -> CollectableState | None:
@@ -220,7 +242,8 @@ def fire_collectable(task: "TaskSpec", tctx: "TaskContext") -> CollectableState 
             return None
         deposit_to_bank(side, tctx.gd, ctx, tower, _collect_amount(tower, value, 1.0), weapon_slot=tctx.weapon_slot)
         return None
-    x, y, heading, mv = _spawn_motion(tctx, tower, p.get("Movement") or {})
+    x, y, (ux, uy), mv = _spawn_motion(tctx, tower, p.get("Movement") or {})
+    heading = f32(math.atan2(uy, ux)) if (ux != 0.0 or uy != 0.0) else 0.0
     c = CollectableState(
         id=ctx.new_id(), owner_tower=tower.id if tower is not None else 0, owner_player=tctx.owner_player,
         x=f32(x), y=f32(y), value=value, money_multiplier=mm,
@@ -237,6 +260,7 @@ def fire_collectable(task: "TaskSpec", tctx: "TaskContext") -> CollectableState 
         click_only=bool(p.get("ClickOnly", False)),
         ref=tuple(tctx.ref), path=tuple(tctx.path), weapon_slot=tctx.weapon_slot,
         children=() if tctx.ref else tuple(task.children),
+        dir_x=ux, dir_y=uy,
     )
     add_live_task(side, ctx, c)
     ctx.emit(Event(kind=EventKind.COLLECTABLE_SPAWNED, tick=ctx.tick, player=c.owner_player, side=side.index,
@@ -252,18 +276,34 @@ def fire_collectable(task: "TaskSpec", tctx: "TaskContext") -> CollectableState 
 # Live processing
 # ------------------------------------------------------------------------------------------------------------------
 
-def _reflect(v: float, d: float, hi: float) -> tuple[float, float]:
+def _reflect(v: float, d: float, hi: float, lo: float = 0.0) -> tuple[float, float]:
     """KeepOnScreen. [RE-ECO] CONFIRMED rule (CForwardMovement::Process 0x1003f4fae-0x1003f50fd): a coordinate
     outside ``[lo, hi]`` (strict compares) is CLAMPED to the bound and that direction component negated (no mirrored
-    overshoot). The bounds are the field's map-area rect (CMap+0x68/+0x70, the RectStruct given to CMap::Load
-    @0x100227955): x in [left, right] with the inner edge moved 10 toward the own side (+10 for slot 1, -10 for
-    slot 0, @0x100b16c90), y in [top + 30 (@0x100b0f0f0), bottom]. The rect values are runtime layout (dynamic check);
-    the sim uses its side rect [0, SIDE_WIDTH] x [0, SIDE_HEIGHT]."""
-    if v < 0.0:
-        return 0.0, -d
+    overshoot). Bounds: :func:`screen_bounds`."""
+    if v < lo:
+        return f32(lo), -d
     if v > hi:
         return f32(hi), -d
     return v, d
+
+
+#: [tv2-farm] CForwardMovement::Process 0x1003f4fd8 / 0x1003f501b: top + 30 (@0x100b0f0f0); inner x edge moved by
+#: +10 (left edge, field 1) / -10 (right edge, field 0) (@0x100b16c90 = {10, -10}, indexed by ``slot == 0``).
+_KEEP_TOP = 30.0
+_KEEP_INNER = 10.0
+
+
+def screen_bounds(side_index: int) -> tuple[float, float, float, float]:
+    """KeepOnScreen rect ``(xmin, xmax, ymin, ymax)`` in the side frame. [tv2-farm] CONFIRMED
+    (CForwardMovement::Process 0x1003f4fb8-0x1003f503c): the field's map-area rect (CMap+0x68 {left, right}, +0x70
+    {top, bottom}; the trace header's rect0/rect1 = [16, 256] / [256, 496] x [0, 320], i.e. the side frame
+    [0, SIDE_WIDTH] x [0, SIDE_HEIGHT]) with ``top + 30`` and the inner edge (toward the other field) moved 10 inward:
+    field 1 x in [10, 240], field 0 x in [0, 230]. Trace btdb_20261017_030424 (field 1): a banana clamps at
+    x = 240.0 exactly."""
+    w, h = float(SIDE_WIDTH), float(SIDE_HEIGHT)
+    if side_index == 0:
+        return 0.0, w - _KEEP_INNER, _KEEP_TOP, h
+    return _KEEP_INNER, w, _KEEP_TOP, h
 
 
 @register_live("collectable")
@@ -282,22 +322,27 @@ def process_collectable(side, gd, ctx, c) -> None:  # noqa: ANN001 - LiveProcess
         if over:
             from bloonsim.match.events import Event, EventKind
 
-            if c.gives_cash_when_expired:
+            if c.gives_cash_when_expired and c.uncollected:  # 0x1003b6877-0x1003b6887: +0x275 and +0x274
                 _collect(ctx.ms, gd, ctx, side, c)
             else:
                 c.alive = False
             ctx.emit(Event(kind=EventKind.COLLECTABLE_EXPIRED, tick=ctx.tick, player=c.owner_player,
                            side=side.index, data={"id": c.id, "value": c.value}))
             return
-    if c.speed != 0.0:
-        dx = f32(math.cos(c.heading))
-        dy = f32(math.sin(c.heading))
+    if c.speed != 0.0 and c.moving:  # [tv2-farm] the movement runs only while +0x273 is set (0x1003b6849)
+        # [tv2-farm] CForwardMovement::Process 0x1003f4f7e-0x1003f4faa: pos += dt * (speed * dir), dir = the stored
+        # unit vector (+0x24/+0x28; a component is negated when KeepOnScreen clamps it)
+        if c.dir_x == 0.0 and c.dir_y == 0.0:  # built from a heading only (a zero fire direction has Speed 0)
+            c.dir_x, c.dir_y = f32(math.cos(c.heading)), f32(math.sin(c.heading))
+        dx, dy = c.dir_x, c.dir_y
         c.x = f32(c.x + f32(f32(dx * c.speed) * ctx.dt))
         c.y = f32(c.y + f32(f32(dy * c.speed) * ctx.dt))
         if c.keep_on_screen:
-            c.x, dx2 = _reflect(c.x, dx, float(SIDE_WIDTH))
-            c.y, dy2 = _reflect(c.y, dy, float(SIDE_HEIGHT))
+            x0, x1, y0, y1 = screen_bounds(side.index)
+            c.x, dx2 = _reflect(c.x, dx, x1, x0)
+            c.y, dy2 = _reflect(c.y, dy, y1, y0)
             if dx2 != dx or dy2 != dy:
+                c.dir_x, c.dir_y = dx2, dy2
                 c.heading = f32(math.atan2(dy2, dx2))
         c.speed = f32(c.speed * c.speed_decay)
 
@@ -377,17 +422,127 @@ def collectables_of(side: "SideState", player: int | None = None) -> list[Collec
     return out
 
 
+#: [tv2-farm] Click/tap collection radius: CGameHudScreen::CollectableInput 0x10056b96e loads 50.0 (@0x100b0e494) for
+#: FindTasksInRange(collectables, touch position, 50); the pickups' own CollectionRadius is not used on that path.
+CLICK_COLLECT_RADIUS = 50.0
+
+
 def collect_at(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, x: float, y: float) -> float:
-    """Collect the player's pickups within their CollectionRadius of the point; returns the cash gained."""
+    """A click/tap at the point: collect the player's pickups within 50 of it at once; returns the cash gained.
+
+    [tv2-farm] CONFIRMED ``CGameHudScreen::CollectableInput`` @0x10056b846 (touch path, 0x10056b91f-0x10056b9cf):
+    ``CWeaponTaskManager::FindTasksInRange`` @0x1001716a6 keeps tasks with ``(dx*dx + dy*dy) <= 50*50`` (float32,
+    dx = task - point) in task order, and each still-uncollected one (+0x274) is ``Collect()``ed.
+    The mouse-hover path of the same function is :func:`hover_collect` (action ``HoverCollect``)."""
     side = ms.sides[player]
     total = 0.0
     px, py = f32(x), f32(y)
+    r2 = f32(CLICK_COLLECT_RADIUS * CLICK_COLLECT_RADIUS)
     for c in collectables_of(side, player):
+        if not c.uncollected:  # claimed by a cursor pull (+0x274 test, 0x10056b9bd)
+            continue
         dx, dy = f32(c.x - px), f32(c.y - py)
-        r = c.collection_radius
-        if f32(f32(dx * dx) + f32(dy * dy)) <= f32(r * r):
+        if f32(f32(dx * dx) + f32(dy * dy)) <= r2:
             total += _collect(ms, gd, ctx, side, c)
     return total
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# Cursor (mouse-hover) collection: CCollectCollectableTask
+# ------------------------------------------------------------------------------------------------------------------
+
+#: [tv2-farm] CGameHudScreen::CollectableInput 0x10056b892 stores the pair @0x100b23de0 = (600, 20) at +0x1e8/+0x1ec:
+#: pull speed (MoveTarget 0x1003b7c4e) and claim range (FindTarget: Mod.TargetRange(+0x1ec), 0x1003b7a53)
+HOVER_PULL_SPEED = 600.0
+HOVER_CLAIM_RANGE = 20.0
+#: MoveTarget 0x1003b7cb1: arrival when (cursor - pos)^2 <= 4.0 (@0x100b14128)
+_HOVER_ARRIVE_D2 = 4.0
+
+
+@dataclass(slots=True)
+class HoverCollectState:
+    """A ``CCollectCollectableTask`` (ctor @0x1003b7742) made by a cursor sample: +0x1d8 target pickup, +0x1e0
+    cursor, +0x20c delay (0), +0x210 elapsed. Follows the player's cursor (+0x214 set by the HUD)."""
+
+    id: int
+    owner_player: int
+    target: int
+    cx: float
+    cy: float
+    elapsed: float = 0.0
+    delay: float = 0.0
+    owner_tower: int = 0
+    kind: str = "hover_collect"
+    alive: bool = True
+    remove_on_round_end: bool = False
+
+
+def hover_collect(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, x: float, y: float) -> bool:
+    """The cursor at (x, y): ``CGameHudScreen::CollectableInput`` @0x10056b846, mouse input mode ([input+0x54] == 1):
+    a new ``CCollectCollectableTask`` whose ``FireAt`` @0x1003b7936 takes the cursor as its position and runs
+    ``FindTarget`` @0x1003b7a0c: ``FindTasksInRange(collectables, cursor, Mod.TargetRange(20))`` (task order,
+    ``dx*dx + dy*dy <= r*r``), the first pickup that is alive and uncollected (+0x274) -- ClickOnly (+0x27d) pickups
+    pass too, the task being a cursor one (+0x214). Claimed -> its +0x274 is cleared and the task is added (it runs in
+    this tick's task pass, after the pickup's own Process); none -> the task terminates at once. The player's other
+    running pulls follow the cursor (Process 0x1003b7b0b re-reads it every tick). Returns whether a pickup was claimed.
+    """
+    from bloonsim.engine.modifiers import add_live_task
+
+    side = ms.sides[player]
+    px, py = f32(x), f32(y)
+    for t in list(side.tasks.values()) + list(side.pending_tasks):
+        if getattr(t, "kind", None) == "hover_collect" and t.alive and t.owner_player == player:
+            t.cx, t.cy = px, py
+    r2 = f32(f32(HOVER_CLAIM_RANGE) * f32(HOVER_CLAIM_RANGE))
+    for c in [t for t in side.tasks.values() if getattr(t, "kind", None) == "collectable"]:
+        if not c.alive or not c.uncollected or c.owner_player != player:
+            continue
+        dx, dy = f32(c.x - px), f32(c.y - py)
+        if f32(f32(dx * dx) + f32(dy * dy)) <= r2:
+            c.uncollected = False
+            add_live_task(side, ctx, HoverCollectState(id=ctx.new_id(), owner_player=player, target=c.id, cx=px, cy=py))
+            return True
+    return False
+
+
+def _move_target(st: HoverCollectState, c: CollectableState, dt: float) -> bool:
+    """``CCollectCollectableTask::MoveTarget`` @0x1003b7bbe (float32): ``d = cursor - pos``, ``dir = d / sqrtf(dx*dx +
+    dy*dy)`` (divisor 1 when 0, @0x100b0da40); ``pos += dt * (600 * dir)``; then ``e = cursor - pos``: arrived when
+    ``e.x*e.x + e.y*e.y <= 4`` or ``e.x*dir.x + dir.y*e.y < 0`` (passed the cursor) -> pos = cursor."""
+    dx, dy = f32(st.cx - c.x), f32(st.cy - c.y)
+    ln = f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy))))
+    if ln == 0.0:
+        ln = f32(1.0)
+    ux, uy = f32(dx / ln), f32(dy / ln)
+    sp = f32(HOVER_PULL_SPEED)
+    c.x = f32(c.x + f32(f32(dt) * f32(sp * ux)))
+    c.y = f32(c.y + f32(f32(dt) * f32(sp * uy)))
+    ex, ey = f32(st.cx - c.x), f32(st.cy - c.y)
+    if f32(_HOVER_ARRIVE_D2) >= f32(f32(ex * ex) + f32(ey * ey)) or f32(f32(ex * ux) + f32(uy * ey)) < 0.0:
+        c.x, c.y = f32(st.cx), f32(st.cy)
+        return True
+    return False
+
+
+@register_live("hover_collect")
+def process_hover_collect(side, gd, ctx, st) -> None:  # noqa: ANN001 - LiveProcessor signature
+    """``CCollectCollectableTask::Process`` @0x1003b7afa: target gone or dead -> Terminate; ``elapsed += dt``; once
+    ``elapsed >= delay``: the pickup's own movement stops (+0x273 = 0), MoveTarget, and on arrival
+    ``CCollectCollectableTask::Collect`` @0x1003b7cfe (``CCollectableTask::Collect`` + the network event) and
+    Terminate."""
+    if not st.alive:
+        return
+    c = side.tasks.get(st.target)
+    if c is None or not getattr(c, "alive", False):
+        st.alive = False
+        return
+    st.elapsed = f32(st.elapsed + ctx.dt)
+    if st.elapsed < st.delay:
+        return
+    c.moving = False
+    if _move_target(st, c, ctx.dt):
+        _collect(ctx.ms, gd, ctx, side, c)
+        st.alive = False
 
 
 # ------------------------------------------------------------------------------------------------------------------

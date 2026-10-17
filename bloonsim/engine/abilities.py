@@ -69,8 +69,11 @@ def overclock_target_ok(side, caster: "TowerState", t: "TowerState | None") -> b
 
 
 def use_ability(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, tower_id: int,
-                slot: int | None, *, target_tower_id: int | None = None) -> "RejectReason | None":
-    """Fire an ability now; returns None on success or the rejection reason.
+                slot: int | None, *, target_tower_id: int | None = None,
+                begin: bool = False) -> "RejectReason | None":
+    """Fire an ability now; returns None on success or the rejection reason. ``begin=True`` (the UseAbility action
+    path) is the game's button instead: the weapon only begins firing (WINDUP, timer 0) and the TOWERS phase of the
+    same tick fires it, so an aircraft it launches (Phoenix) is processed in that tick's AIRCRAFT phase.
 
     [WS9] A tower-targeted ability (OverclockTask) needs ``target_tower_id``: an invalid or missing target is a
     cancelled screen, so nothing fires and no cooldown is spent (ES §6.1c)."""
@@ -99,6 +102,48 @@ def use_ability(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: in
     ws = tower.weapons[slot]
     w = spec.weapons[slot]
     assert ws is not None and w is not None
+    if begin:
+        # [tv2-apprentice] the ability button (CAbilityButton::FireNextWeapon @0x10033c19f) only calls the IDLE
+        # weapon's BeginFiring(null) (@0x10036d284: WINDUP, timer 0); CWeapon::Process fires it in the TOWERS phase
+        # (wind-up branch @0x10036d0ca: timer += dt >= FireDelay -> Fire, EnterCooldown timer 0).
+        from bloonsim.engine.weapons import begin_firing
+
+        sandbox = bool(getattr(getattr(ms, "config", None), "sandbox", False))
+        if _tower_targeted(w) and target_tower_id is None:
+            # [seg-a] the button tap of a tower-targeted ability: the weapon fires like any ability (shot counted,
+            # EnterCooldown), but COverclockTowerTask::FireAt @0x10038caf4 only opens the TowerTargetScreen (task
+            # +0x1d8 == 0 @0x10038cb7b: no tasks). Trace btdb_20261017_030424 tower 651 slot 4: tap at 30351 (cooldown,
+            # shots 1), IDLE again at 30352 (weapons._process_weapon), pick at the end of 30417.
+            if not begin_firing(side, tower, ws, w, sandbox=sandbox):
+                return RejectReason.ABILITY_NOT_READY
+            ws.private["target_screen"] = "tap"
+            return None
+        if _tower_targeted(w) and ws.private.get("target_screen") == "open":
+            # [seg-a] the pick on the open screen: CTowerTargetScreen::Input @0x1004a1c40 marks the task picked
+            # (+0x1d8 = 1 @0x1004a1d83) and calls CWeapon::EnterCooldown @0x1004a1dc0 (no Fire: the shot count stays);
+            # COverclockTowerTask::Process @0x10038cc7a fires the modifiers at the picked tower (applied in the
+            # action's tick here, UnknownsConfig.overclock_apply_tick; the trace shows them in the next frame).
+            tgt = side.towers.get(target_tower_id)
+            if not overclock_target_ok(side, tower, tgt):
+                return RejectReason.INVALID_ARGUMENT
+            del ws.private["target_screen"]
+            tower.flags["ability_target"] = int(target_tower_id)
+            try:
+                fire(side, gd, ctx, tower, ws, w, count_shot=False)
+            finally:
+                tower.flags.pop("ability_target", None)
+            ws.phase = WeaponPhase.COOLDOWN
+            ws.timer = 0.0
+            return None
+        if _tower_targeted(w):
+            tgt = side.towers.get(target_tower_id) if target_tower_id is not None else None
+            if not overclock_target_ok(side, tower, tgt):
+                return RejectReason.INVALID_ARGUMENT
+        if not begin_firing(side, tower, ws, w, sandbox=sandbox):
+            return RejectReason.ABILITY_NOT_READY
+        if _tower_targeted(w):
+            tower.flags["ability_target"] = int(target_tower_id)  # type: ignore[arg-type]  # read by the Fire
+        return None
     if _tower_targeted(w):
         tgt = side.towers.get(target_tower_id) if target_tower_id is not None else None
         if not overclock_target_ok(side, tower, tgt):

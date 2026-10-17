@@ -6,7 +6,8 @@
 //   distance, health, flags, statuses), towers + weapons (timers, state, target id, ammo, shots), tasks/projectiles
 //   (position, previous position, pierce, MOAB hit-list size), cash/lives/income/income timer, round state, round
 //   timers, sent-wave queues, power trackers and every RNG state the engine keeps (tower, round factory, bloon
-//   manager). Once per slot it also writes the match setup (map name, field side, game mode, rule names, tower and
+//   manager), each tower's manual target point / facing angle / launch offset and the local cursor (CInput touch 0,
+//   format version 3). Once per slot it also writes the match setup (map name, field side, game mode, rule names, tower and
 //   power loadout), so a trace is self-describing.
 //   Format: docs/ground_truth/RUNBOOK.md and bloonsim/trace/format.py (the header carries the schema).
 //
@@ -112,8 +113,10 @@ const Schema kSchemas[] = {
      "then n_rules + n_towers + n_powers x [u16 len, bytes]; side 0 left 1 right; game_mode = eGameModes)"},
     {R_FRAME, "frame", "<BBBBIdffffIII",
      "slot over1 over2 recorded_every tick clock step acc speed procmul n_bloons n_towers n_tasks"},
-    {R_PLAYER, "player", "<ddfifdfB",
-     "cash income income_mult lives income_timer net_income_timer global_cd clock_started"},
+    {R_PLAYER, "player", "<ddfifdfBBIffffff",
+     "cash income income_mult lives income_timer net_income_timer global_cd clock_started has_input touch_state "
+     "touch0_x touch0_y cursor_x cursor_y touch2_x touch2_y  (v3: CInput gsp+0x18 touch 0, state mask and "
+     "GetPosition types 0/1/2; type 1 = cursor; NaN when has_input = 0)"},
     {R_ROUND, "round", "<iBBHfiIIIffII",
      "round active spawning pad window rbe rf_round rf_rng bm_rng cell_w cell_h n_sent n_queue2"},
     {R_TIMER, "timer", "<ffI", "threshold elapsed round"},
@@ -123,8 +126,10 @@ const Schema kSchemas[] = {
     {R_BLOON, "bloon", "<IIfffff8sIBBHQI",
      "id type x y distance health max_health flags immunity removed n_status pad status_mask path_index"},
     {R_STATUS, "status", "<IIQQffiBBH", "bloon_id pad type vtable duration remaining layers expired pad2 pad3"},
-    {R_TOWER, "tower", "<IQffIIIIIIBBBBQI",
-     "id type x y ul0 ul1 spent target_mode rng shots removed hand n_slots pad vtable n_children"},
+    {R_TOWER, "tower", "<IQffIIIIIIBBBBQIffffffB",
+     "id type x y ul0 ul1 spent target_mode rng shots removed hand n_slots pad vtable n_children manual_x manual_y "
+     "angle launch_x launch_y launch_rot manual_dirty  (v3: +0x264/+0x268 manual target point, +0xbc angle in "
+     "degrees, +0x2d8/+0x2dc launch offset, +0x2e0 launch angle offset in radians, +0x108 point-changed flag)"},
     {R_WEAPON, "weapon", "<IBBBBIfIfffiiIIQ",
      "tower_id slot slot_enabled enabled manual state timer target_id fire_delay cooldown range ammo_cap ammo_left "
      "max_shots shots vtable"},
@@ -375,7 +380,7 @@ bool out_open(const std::string& path, const std::string& extra_json) {
     std::lock_guard<std::mutex> fl(g_out.fmu);
     g_out.f = fopen(path.c_str(), "wb");
     if (!g_out.f) return false;
-    std::string js = "{\"format\":\"btdb-trace\",\"version\":2,\"game\":\"BTDB-Steam 6.24\",\"uuid\":\"";
+    std::string js = "{\"format\":\"btdb-trace\",\"version\":3,\"game\":\"BTDB-Steam 6.24\",\"uuid\":\"";
     char u[40];
     snprintf(u, sizeof u, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X", kUUID[0], kUUID[1],
              kUUID[2], kUUID[3], kUUID[4], kUUID[5], kUUID[6], kUUID[7], kUUID[8], kUUID[9], kUUID[10], kUUID[11],
@@ -584,6 +589,11 @@ void snapshot(int slot, uintptr_t ctrl, uintptr_t game) {
         r.f64(ntimer);
         r.f32(crypt_f32(prof + PROFILE_GLOBAL_CD));
         r.u8(rd<uint8_t>(prof, PROFILE_STARTED));
+        // cursor: CInput (gsp+0x18) touch 0; GetPosition type 1 = the point hover collection and manual aim use
+        uintptr_t in = rp(gsp, GSP_INPUT);
+        r.u8(in ? 1 : 0);
+        r.u32(in ? rd<uint32_t>(in, INPUT_STATE) : 0);
+        for (uint32_t k = 0; k < 6; ++k) r.f32(in ? rd<float>(in, INPUT_POS + 4 * k) : NAN);
         emit(R_PLAYER, r);
     }
     {  // round
@@ -732,6 +742,13 @@ void snapshot(int slot, uintptr_t ctrl, uintptr_t game) {
         r.u8(0);
         r.u64(unslid(vt));
         r.u32(static_cast<uint32_t>(vec_len(t + TOWER_CHILDREN, 8)));
+        r.f32(rd<float>(t, TOWER_MANUAL_TARGET));
+        r.f32(rd<float>(t, TOWER_MANUAL_TARGET + 4));
+        r.f32(rd<float>(t, TOWER_ANGLE));
+        r.f32(rd<float>(t, TOWER_LAUNCH_OFFSET));
+        r.f32(rd<float>(t, TOWER_LAUNCH_OFFSET + 4));
+        r.f32(rd<float>(t, TOWER_LAUNCH_ROT));
+        r.u8(rd<uint8_t>(t, TOWER_MANUAL_DIRTY));
         emit(R_TOWER, r);
         for_each_vec_ptr(t + TOWER_SLOTS, [&](size_t i, uintptr_t s) {
             uintptr_t w = rp(s, SLOT_WEAPON);

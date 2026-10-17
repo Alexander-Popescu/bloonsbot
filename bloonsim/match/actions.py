@@ -86,6 +86,17 @@ class CollectAt:
 
 
 @dataclass(frozen=True, slots=True)
+class HoverCollect:
+    """[tv2-farm] The mouse cursor over the player's own field at (x, y) this tick (mouse input mode): one
+    ``CCollectCollectableTask`` (``CGameHudScreen::CollectableInput`` @0x10056b846, input mode 1) claims the first
+    uncollected pickup within 20, pulls it toward the cursor at 600/s and collects it on arrival
+    (engine.collectables.hover_collect). The cursor of the player's running pulls moves to (x, y) too."""
+
+    x: float
+    y: float
+
+
+@dataclass(frozen=True, slots=True)
 class WithdrawBank:
     tower_id: int
 
@@ -101,11 +112,34 @@ class SandboxSpawn:
     regrow: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class SetCursor:
+    """[verify2] The player's mouse cursor (side-local). ``CAircraftManager::Input`` @0x100101ebc runs every frame
+    before the step: with a mouse as primary input, each of the player's aircraft in FollowPlayer (+0x340 == 4) gets
+    ``SetMovementTarget(cursor)`` @0x10029fe76. The cursor stays until the next SetCursor."""
+
+    x: float
+    y: float
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxStartRound:
+    """[sandbox] The Sandbox HUD's start-round button (``CSandboxHud::StartSandboxRound`` @0x10035b988 ->
+    ``CGameScreen::StartSandboxRound`` @0x1004de036 -> ``CRoundManager::StartRound(round)`` @0x100157070) on the
+    player's own field only: the round's waves are loaded, the round is active with its spawn window and a
+    CRoundStartedEvent is sent. Unlike a normal round start there is no fail-safe timer, no round reseed and no tower
+    reseed, and a completed sandbox round never schedules the next one. ``round`` is the HUD's text field (1..99)."""
+
+    round: int
+
+
 Action = Union[PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand,
-               SendBloons, ActivatePower, CollectAt, WithdrawBank, SandboxSpawn]
+               SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank, SandboxSpawn, SandboxStartRound,
+               SetCursor]
 
 ACTION_TYPES: tuple[type, ...] = (PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility,
-                                  TowerCommand, SendBloons, ActivatePower, CollectAt, WithdrawBank, SandboxSpawn)
+                                  TowerCommand, SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank,
+                                  SandboxSpawn, SandboxStartRound, SetCursor)
 
 
 class RejectReason(enum.Enum):

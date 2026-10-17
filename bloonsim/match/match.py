@@ -10,8 +10,8 @@ state. Players never get the state, only Observations.
 3. ``phases.POST_ORDER``. Then ``tick += 1``.
 ``dt`` is always ``constants.DT`` (float32 1/60).
 
-Actions: a player's own actions apply to their own field at APPLY_ACTIONS of the stamped tick (UseAbility at
-LATE_ACTIONS, after that tick's update, like the real game's ability button). Their cross-field
+Actions: a player's own actions apply to their own field at APPLY_ACTIONS of the stamped tick (UseAbility as
+the game's ability button: BeginFiring there, fired by that tick's TOWERS phase). Their cross-field
 effects (sends, Bloon Boost) travel through ``match.network``.
 
 Sim conventions:
@@ -425,26 +425,11 @@ def apply_pending_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") 
     * ActivatePower -> match.powers;
     * CollectAt / WithdrawBank -> engine.collectables.
 
-    :func:`is_late_action` actions (UseAbility) stay pending for LATE_ACTIONS of the same tick."""
-    _apply_due(ms, gd, ctx, late=False)
-
-
-def is_late_action(action: "Action") -> bool:
-    """[verify1] Actions the real game applies *after* the tick's update (LATE_ACTIONS): the ability button is
-    handled after the fixed-step loop, so the frame of the click already shows the ability weapon in cooldown with
-    timer 0 and its new tasks unmoved at the launch point (real Sandbox trace frame 4545, MOAB Assassin). Placements,
-    upgrades, sells and targeting match the trace at APPLY_ACTIONS."""
-    from bloonsim.match.actions import UseAbility
-
-    return isinstance(action, UseAbility)
-
-
-def apply_late_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
-    """Phase LATE_ACTIONS (after END_CHECK): apply the :func:`is_late_action` actions stamped <= tick."""
-    _apply_due(ms, gd, ctx, late=True)
-
-
-def _apply_due(ms: "MatchState", gd: "GameData", ctx: "StepContext", *, late: bool) -> None:
+    [tv2-apprentice] UseAbility applies here too, as the ability button's BeginFiring (WINDUP, timer 0,
+    ``abilities.use_ability(begin=True)``; CAbilityButton::FireNextWeapon @0x10033c19f -> CWeapon::BeginFiring
+    @0x10036d284) and the TOWERS phase fires it: the click frame shows the ability weapon in cooldown with timer 0 and
+    its tasks unmoved (MOAB Assassin trace 1 frame 4545), and a launched aircraft runs in the click tick's AIRCRAFT
+    phase (Summon Phoenix's first flame, trace 2 frame 18239). verify1's LATE_ACTIONS phase is gone."""
     from bloonsim.match.events import Event, EventKind
 
     pend = ms.pending_actions
@@ -452,11 +437,10 @@ def _apply_due(ms: "MatchState", gd: "GameData", ctx: "StepContext", *, late: bo
     while n < len(pend) and pend[n].tick <= ctx.tick:
         n += 1
     if n == 0:
+        apply_cursor(ms, gd, ctx)
         return
-    due = [sa for sa in pend[:n] if is_late_action(sa.action) == late]
-    if not due:
-        return
-    pend[:n] = [sa for sa in pend[:n] if is_late_action(sa.action) != late]
+    due = pend[:n]
+    pend[:n] = []
     order = ms.config.unknowns.action_order_within_tick
     if order != "player_index":
         ctx.report_unknown("action_order_within_tick", f"unsupported value {order!r}; using player_index")
@@ -467,6 +451,7 @@ def _apply_due(ms: "MatchState", gd: "GameData", ctx: "StepContext", *, late: bo
             ctx.emit(Event(kind=EventKind.ACTION_REJECTED, tick=ctx.tick, player=sa.player,
                            data={"action": type(sa.action).__name__, "seq": sa.seq,
                                  "reason": res.reason.value if res.reason else None}))
+    apply_cursor(ms, gd, ctx)
 
 
 def check_match_end(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
@@ -508,8 +493,8 @@ def _find_tower(ms: "MatchState", player: int, tower_id: int) -> "tuple[TowerSta
         return None, RejectReason.NO_SUCH_TOWER
     if t.owner != player:
         return None, RejectReason.NOT_OWNER
-    if t.kind != "tower":
-        return None, RejectReason.NO_SUCH_TOWER
+    if t.kind != "tower" or t.flags.get("sold"):
+        return None, RejectReason.NO_SUCH_TOWER  # [tv2-chipper] a sold tower stays until the TOWERS phase
     return t, None
 
 
@@ -704,7 +689,12 @@ def _do_sell(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     if not gd.rules.can_sell_any_towers:
         return reject(RejectReason.SELL_BLOCKED)
     value = towers.sell_value(t, gd, ms.sides[p].round.round)
-    towers.remove_tower(ms.sides[p], ctx, t.id)
+    if t.flags.get("sold"):
+        return reject(RejectReason.NO_SUCH_TOWER)
+    # [verify2] CTowerUpgradeScreen_*::ButtonPressed (0x1006cb064 / 0x100669d3c) only sets the tower's remove flag
+    # (+0x184); CTowerManager::Process removes it after its Process of the next tick (0x10016dede) and only then
+    # sends CTowerRemovedEvent (TerminateOnTowerRemoved projectiles die after the TASKS phase moved them)
+    t.flags["sold"] = True
     economy.add_cash(ms, ctx, p, value, economy.CashSource.SELL)
     ctx.emit(Event(kind=EventKind.TOWER_SOLD, tick=ctx.tick, player=p, side=p,
                    data={"tower_id": t.id, "type": t.type_name, "value": value}))
@@ -721,7 +711,17 @@ def _do_targeting(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
         return reject(why)
     if a.mode not in TARGET_MODE_FLAGS or a.mode not in allowed_target_modes(ms, gd, t):
         return reject(RejectReason.INVALID_TARGET_MODE)
+    changed = a.mode != t.targeting
     t.targeting = a.mode
+    if changed:
+        # [tv2-sub] CONFIRMED the upgrade screen's ChangeTargetMode (0x10066b108 / 0x1006cc3f6) and the network
+        # handler (0x10021d0f2) call CBaseTower::SetTargetMode(mode, true) @0x1002b1ce0, which runs
+        # FirePlacementSequence (@0x1002b1cfc: slots whose DisabledOnTargetModes has the new mode are skipped): a Sub
+        # switched to Submerged fires its Submerge (slot 7) / Support (slot 5) weapons at once. The UI always picks
+        # another mode, so a same-mode request (e.g. derived from a trace where an upgrade set it) only sets it.
+        from bloonsim.engine import towers as _towers
+
+        _towers._fire_placement_sequence(ms.sides[t.owner], gd, ctx, t, _towers.spec(gd, t, _towers.ctx_policy(ctx)))
     ctx.emit(Event(kind=EventKind.TARGETING_CHANGED, tick=ctx.tick, player=sa.player, side=sa.player,
                    data={"tower_id": t.id, "mode": a.mode}))
     return _ok(ctx, sa, tower_id=t.id)
@@ -732,7 +732,9 @@ def _do_aim(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     t, why = _find_tower(ms, sa.player, a.tower_id)
     if t is None:
         return reject(why)
-    t.aim_point = (f32(a.x), f32(a.y))
+    from bloonsim.engine.towers import set_manual_target
+
+    set_manual_target(t, f32(a.x), f32(a.y))  # [tv2-dartling] also turns the tower (SetManualTargetPosition)
     return _ok(ctx, sa, tower_id=t.id)
 
 
@@ -745,7 +747,7 @@ def _do_ability(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     if t is None:
         return reject(why)
     reason = abilities.use_ability(ms, gd, ctx, sa.player, a.tower_id, a.slot,
-                                   target_tower_id=getattr(a, "target_tower_id", None))
+                                   target_tower_id=getattr(a, "target_tower_id", None), begin=True)
     if reason is not None:
         return reject(reason)
     ctx.emit(Event(kind=EventKind.ABILITY_USED, tick=ctx.tick, player=sa.player, side=sa.player,
@@ -791,6 +793,13 @@ def _do_collect(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     return _ok(ctx, sa, cash=gained)
 
 
+def _do_hover(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    from bloonsim.engine import collectables
+
+    claimed = collectables.hover_collect(ms, gd, ctx, sa.player, f32(sa.action.x), f32(sa.action.y))
+    return _ok(ctx, sa, claimed=claimed)
+
+
 def _do_withdraw(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.engine import collectables
 
@@ -817,13 +826,56 @@ def _do_sandbox_spawn(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     return _ok(ctx, sa, bloon_id=bid)
 
 
+def _do_sandbox_start_round(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    """[sandbox] ``CSandboxHud::StartSandboxRound`` @0x10035b988: ignored while the HUD's round flag (+0x4e0) is set
+    (a sandbox round is running; cleared by ClearBloons / the round end) or the number is outside 1..99
+    (0x10035ba38), else ``CRoundManager::StartRound`` on the player's field (match.rounds.sandbox_start_round)."""
+    from bloonsim.match import rounds
+    from bloonsim.match.actions import RejectReason
+
+    n = int(sa.action.round)
+    if not ms.config.sandbox:
+        return reject(RejectReason.UNSUPPORTED, why="SandboxStartRound needs MatchConfig.sandbox")
+    if not 1 <= n <= 99:
+        return reject(RejectReason.INVALID_ARGUMENT, why=f"round {n} outside 1..99")
+    if ms.sides[sa.player].round.active:
+        return reject(RejectReason.INVALID_ARGUMENT, why="a sandbox round is already running")
+    rounds.sandbox_start_round(ms, gd, ctx, sa.player, n)
+    return _ok(ctx, sa, round=n)
+
+
+def _do_set_cursor(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    """[verify2] Store the player's cursor (``SetCursor``); :func:`apply_cursor` hands it to FollowPlayer aircraft."""
+    a = sa.action
+    ms.players[sa.player].cursor = (f32(float(a.x)), f32(float(a.y)))
+    return _ok(ctx, sa)
+
+
+def apply_cursor(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
+    """[verify2] ``CAircraftManager::Input`` @0x100101ebc (every frame, before the step): each aircraft in
+    FollowPlayer (mode +0x340 == 4) of a player with a known cursor gets ``SetMovementTarget(cursor)``
+    @0x10029fe76."""
+    from bloonsim.engine import aircraft as air
+
+    for p, pl in enumerate(ms.players):
+        if pl.cursor is None:
+            continue
+        for t in ms.sides[p].towers.values():
+            if t.kind != "aircraft":
+                continue
+            st = air.state(t)
+            if st is not None and st.mode == air.FOLLOW_PLAYER:
+                st.move_target = pl.cursor
+
+
 def _build_dispatch() -> dict[type, Callable[..., "ActionResult"]]:
     from bloonsim.match import actions as A
 
     return {A.PlaceTower: _do_place, A.UpgradeTower: _do_upgrade, A.SellTower: _do_sell,
             A.SetTargeting: _do_targeting, A.SetAimPoint: _do_aim, A.UseAbility: _do_ability,
             A.TowerCommand: _do_command, A.SendBloons: _do_send, A.ActivatePower: _do_power,
-            A.CollectAt: _do_collect, A.WithdrawBank: _do_withdraw, A.SandboxSpawn: _do_sandbox_spawn}
+            A.CollectAt: _do_collect, A.HoverCollect: _do_hover, A.WithdrawBank: _do_withdraw, A.SandboxSpawn: _do_sandbox_spawn,
+            A.SandboxStartRound: _do_sandbox_start_round, A.SetCursor: _do_set_cursor}
 
 
 _DISPATCH = _build_dispatch()

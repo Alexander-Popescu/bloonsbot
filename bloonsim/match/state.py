@@ -60,6 +60,9 @@ class PlayerState:
     net_tick_timer: float = 0.0  # [WS5]
     #: last lives value received from the opponent (network event 9, ES §1.3); None before the first one  # [WS5]
     synced_opponent_lives: int | None = None  # [WS5]
+    #: [verify2] last SetCursor position (side-local); CAircraftManager::Input applies it every frame to FollowPlayer
+    #: aircraft (match.match.apply_cursor). None = no mouse input known
+    cursor: tuple[float, float] | None = None
 
 
 @dataclass(slots=True)
