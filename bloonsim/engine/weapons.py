@@ -258,21 +258,25 @@ def begin_firing(side: "SideState", tower: "TowerState", ws: "WeaponState", spec
         return False
     ws.phase = WeaponPhase.WINDUP
     ws.timer = 0.0
-    _rotate_to_face_target(side, tower, ws)
+    _rotate_to_face_target(side, tower, ws, spec)
     return True
 
 
-def _rotate_to_face_target(side: "SideState", tower: "TowerState", ws: "WeaponState") -> None:
+def _rotate_to_face_target(side: "SideState", tower: "TowerState", ws: "WeaponState",
+                           spec: "WeaponSpec | None" = None) -> None:
     """[WS9] ``CWeapon::RotateToFaceTarget`` @0x10036cee6 (called at BeginFiring and on every wind-up tick): the
     tower angle (CBaseTower+0xbc) = direction to the live target in degrees + 90, only while tower+0x261 is set (for
     a Bloonchipper: ``CBloonStore::CanFire`` this tick) and the mode is not ManualActive. Kept in
-    ``tower.flags["rotation_deg"]`` (0 = up, clockwise; read by MoveOnCurve). INFERRED: the weapon +0x12c test and the
-    store's cooldown threshold (@0x100b10814) are not modelled."""
+    ``tower.flags["rotation_deg"]`` (0 = up, clockwise; read by MoveOnCurve). [tv-super] The weapon +0x12c test
+    (0x10036cf24) is ``TargetsIndependently`` (CWeaponFactory::Create 0x1000add08): such a weapon never turns the
+    tower. INFERRED: the store's cooldown threshold (@0x100b10814) is not modelled."""
     import math
 
     from bloonsim.engine.targeting import heading_to, row_of
 
     if ws.target is None or not tower.flags.get("can_rotate", True) or tower.targeting == "ManualActive":
+        return
+    if spec is not None and spec.params.get("TargetsIndependently"):
         return
     if tower.kind == "aircraft" and not tower.flags.get("rotates_to_target", True):
         return  # [RE-AIR] tower+0x261 = RotatesToTarget (CTowerFactory::Create 0x10009c5a5); AcePlane false
@@ -425,7 +429,7 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
     if use_store:
         tower.flags["can_rotate"] = can_store  # CBloonStore::Process: tower+0x261 = CanFire (every tick)
     if ws.phase == WeaponPhase.WINDUP:
-        _rotate_to_face_target(side, tower, ws)
+        _rotate_to_face_target(side, tower, ws, spec)
         ws.timer = f32(ws.timer + dt)
         if ws.timer >= effective_fire_delay(tower, spec) and can_store:
             if use_store and ws.target is not None:
