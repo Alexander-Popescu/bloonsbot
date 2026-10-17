@@ -29,7 +29,10 @@ How it works
 6. [spectator] A spectating trace runs with ``MatchConfig.spectator`` (``--no-spectator`` turns it off): round
    starts, tower reseeds and lives are inputs derived from the trace (``HostStartRound``, ``HostRoundScheduled``,
    ``SetLives``; :func:`bloonsim.trace.inputs.derive_actions`) instead of the host scheduler, the round-start reseed
-   and leaks. ``SPECTATOR_NOTE`` is printed.
+   and leaks. ``SPECTATOR_NOTE`` is printed. Mirror-only inputs (``SetCash``, ``CollectAt``, ``RemoveBloon``, aircraft
+   ``SetCursor``) are derived too, and ``late`` timed actions (Track powers) run after the tick's phases.
+7. ``--ignore-label 'LABELGLOB::PATHGLOB'`` drops a field only on entities whose label matches; ``--scan`` runs to the
+   end and lists the first occurrence of every distinct (slot, field, entity types) difference.
 Exit code: 0 = no divergence, 1 = divergence, 2 = usage / input error.
 """
 
@@ -37,6 +40,8 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import fnmatch
+import re
 import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Sequence
@@ -72,6 +77,24 @@ def group_ticks(frames: Iterable[Frame], lag_limit: int = 600,
         yield t, pending[t]
 
 
+#: entity types in a difference label ("tower #0 (BananaFarm, ...)" -> BananaFarm), for the ``--scan`` keys
+_TYPE_RE = re.compile(r"\(([A-Za-z0-9_?]+)")
+
+
+@dataclass
+class ScanEntry:
+    """``--scan``: the first occurrence of one (slot, generic path, entity types) difference."""
+
+    tick: int
+    slot: int
+    first: Difference
+    count: int = 1
+    last: int = 0
+
+    def __post_init__(self) -> None:
+        self.last = self.last or self.tick
+
+
 @dataclass
 class DiffReport:
     diverged: bool
@@ -85,6 +108,8 @@ class DiffReport:
     rejected: list[str] = field(default_factory=list)
     unimplemented: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    #: ``--scan``: first occurrence per (slot, generic path, entity types), in discovery order
+    scan: dict[tuple[int, str, tuple[str, ...]], ScanEntry] = field(default_factory=dict)
 
     @property
     def first(self) -> Difference | None:
@@ -110,8 +135,15 @@ class DiffReport:
                     L.append(f"  {d}")
                 if len(self.differences) > show:
                     L.append(f"  ... {len(self.differences) - show} more")
+        if self.scan:
+            L.append(f"scan: {len(self.scan)} distinct differences (first tick, slot, field, count, last tick):")
+            for e in self.scan.values():
+                d = e.first
+                L.append(f"  {e.tick:6d} s{e.slot} {d.path}: real={d.real!r} sim={d.sim!r} [{d.label}] "
+                         f"n={e.count} last={e.last}")
         if self.rejected:
-            L.append(f"sim rejected {len(self.rejected)} action(s) before that point:")
+            L.append(f"sim rejected {len(self.rejected)} action(s)" + (" (whole run):" if self.scan else
+                                                                       " before that point:"))
             L.extend(f"  {r}" for r in self.rejected[:show])
         if self.unimplemented:
             L.append("sim reported unimplemented features: " + ", ".join(sorted(self.unimplemented)[:show]))
@@ -153,15 +185,51 @@ class _RefResolver:
                 self.placed[res.player].append(res.info.get("tower_id") if res.accepted else None)
 
 
-def _new_match(config: "MatchConfig", gd: "GameData", tower_ref: str) -> tuple["Match", _RefResolver]:
+class _LateActions:
+    """[spectator] END_CHECK override: the ``late`` timed actions due this tick are applied after every other phase
+    (a mirror handles some network events after ``CGame::Process``: ``inputs.MIRROR_LATE_POWER_CATEGORIES``), then
+    the usual end-of-match check runs."""
+
+    def __init__(self, rr: _RefResolver, actions: Sequence[I.TimedAction]) -> None:
+        self.rr = rr
+        self.queue = sorted(actions, key=lambda a: a.tick)
+        self.i = 0
+        self.seq = 1 << 40  # after every submitted action's seq
+
+    def __call__(self, ms: Any, gd: Any, ctx: Any) -> None:
+        from bloonsim.match.actions import StampedAction
+        from bloonsim.match.match import apply_action, check_match_end
+
+        while self.i < len(self.queue) and self.queue[self.i].tick <= ctx.tick:
+            ta = self.queue[self.i]
+            self.i += 1
+            action = ta.action
+            if self.rr.ordinal:
+                for fld in ("tower_id", "target_tower_id"):
+                    tid = getattr(action, fld, None)
+                    k = I.ref_ordinal(tid) if isinstance(tid, int) else None
+                    if k is not None:
+                        lst = self.rr.placed[ta.player]
+                        real_id = lst[k] if k < len(lst) and lst[k] is not None else 0
+                        action = dataclasses.replace(action, **{fld: real_id})
+            sa = StampedAction(tick=ctx.tick, player=ta.player, seq=self.seq, action=action)
+            self.seq += 1
+            ms.action_results.append(apply_action(ms, gd, ctx, sa))
+        check_match_end(ms, gd, ctx)
+
+
+def _new_match(config: "MatchConfig", gd: "GameData", tower_ref: str,
+               late: Sequence[I.TimedAction] = ()) -> tuple["Match", _RefResolver]:
     from bloonsim.engine.phases import Phase
     from bloonsim.match.match import Match
     from bloonsim.trace.sim_export import DeadTaskRecorder
 
     rr = _RefResolver(tower_ref)
     # DeadTaskRecorder: the frame lists the tasks that died this tick with dead = 1, like the game's recorder
-    return Match.new(config, gd, phase_overrides={Phase.APPLY_ACTIONS: rr,
-                                                  Phase.CLEAN_TARGETS: DeadTaskRecorder()}), rr
+    overrides: dict[Any, Any] = {Phase.APPLY_ACTIONS: rr, Phase.CLEAN_TARGETS: DeadTaskRecorder()}
+    if late:
+        overrides[Phase.END_CHECK] = _LateActions(rr, late)
+    return Match.new(config, gd, phase_overrides=overrides), rr
 
 
 def sim_round_start_tick(config: "MatchConfig", gd: "GameData", limit: int = 60 * 600) -> int | None:
@@ -187,7 +255,10 @@ SPECTATOR_IGNORE: tuple[str, ...] = ("player.global_cd",)
 #: [spectator] printed when a spectating trace runs with ``MatchConfig.spectator`` (the default for such traces)
 SPECTATOR_NOTE = ("spectator mode (MatchConfig.spectator): both fields are mirrors; round starts (HostStartRound, from "
                   "the round records), tower reseeds (HostRoundScheduled, SHostStartingARound arrivals) and lives "
-                  "(SetLives, network event 9) come from the trace instead of the host scheduler / leaks "
+                  "(SetLives, network event 9) come from the trace instead of the host scheduler / leaks; cash is "
+                  "synced from the recording (SetCash) and never gates a purchase; sends skip the sender-side queue "
+                  "check; the owner's collections (CollectAt), empty-region removals (RemoveBloon, mirror-only) and "
+                  "FollowPlayer aircraft cursors (SetCursor) are derived; Track powers apply after the tick "
                   "(--no-spectator turns it off)")
 
 
@@ -221,18 +292,22 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
              actions: Sequence[I.TimedAction], *, tower_ref: str = I.REF_ORDINAL, offset: int = 0,
              tol: float = 0.0, ignore: Sequence[str] = (), sync_rng: bool = True, max_ticks: int | None = None,
              xform: Xform | None = None, notes: Sequence[str] = (),
-             sim_xform: Xform | None = None) -> DiffReport:
+             sim_xform: Xform | None = None, label_ignore: Sequence[tuple[str, str]] = (),
+             scan: bool = False) -> DiffReport:
     """Step the sim alongside ``frames`` and stop at the first frame with a difference. ``xform`` maps the real
-    frame's coordinates, ``sim_xform`` the sim's (``main`` uses the latter: sim local -> game coordinates)."""
+    frame's coordinates, ``sim_xform`` the sim's (``main`` uses the latter: sim local -> game coordinates).
+    ``label_ignore``: (label glob, generic path glob) pairs; a difference is dropped when both match (``--ignore-label``).
+    ``scan``: keep comparing to the end and collect the first occurrence of every (slot, generic path, entity types)
+    difference in ``DiffReport.scan`` (``--scan``); the first divergence is still reported as usual."""
     from bloonsim.trace.sim_export import SimExporter, sim_frames
 
     from bloonsim.engine.phases import Phase
 
-    match, rr = _new_match(config, gd, tower_ref)
+    match, rr = _new_match(config, gd, tower_ref, [a for a in actions if a.late])
     ms = match.state
     ex = SimExporter(gd, dead=match.phase_overrides[Phase.CLEAN_TARGETS])
     rep = DiffReport(diverged=False, offset=offset, notes=list(notes))
-    queue = sorted(actions, key=lambda a: a.tick)
+    queue = sorted((a for a in actions if not a.late), key=lambda a: a.tick)
     qi = 0
     seen_towers: list[set[int]] = [set(), set()]
 
@@ -274,11 +349,24 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
             real_v = canonical(by_slot[s], nm, xform)
             sim_v = canonical(sims[s], simnames, sim_xform)
             rep.frames_compared += 1
-            diffs = list(compare(real_v, sim_v, tol=tol, ignore=ignore))
-            if diffs:
+            diffs = [d for d in compare(real_v, sim_v, tol=tol, ignore=ignore)
+                     if not any(fnmatch.fnmatchcase(d.label or "", lg) and fnmatch.fnmatchcase(d.generic, pg)
+                                for lg, pg in label_ignore)]
+            if diffs and not rep.diverged:
                 rep.diverged, rep.tick, rep.sim_tick, rep.slot, rep.differences = True, t, ms.tick, s, diffs
-                break
-        if rep.diverged:
+                if not scan:
+                    break
+            if scan:
+                for d in diffs:
+                    types = tuple(_TYPE_RE.findall(d.label or "")) if not d.generic.endswith(".length") else ()
+                    key = (s, d.generic, types)
+                    e = rep.scan.get(key)
+                    if e is None:
+                        rep.scan[key] = ScanEntry(t, s, d)
+                    else:
+                        e.count += 1
+                        e.last = t
+        if rep.diverged and not scan:
             break
     for res in ms.action_results:
         if not res.accepted:
@@ -445,6 +533,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--tick-offset", default="auto")
     ap.add_argument("--tol", type=float, default=1e-5, help="relative tolerance for floats (0 = exact)")
     ap.add_argument("--ignore", action="append", default=[], help="glob on generic paths, e.g. 'bloons.*.popped'")
+    ap.add_argument("--ignore-label", action="append", default=[], metavar="LABELGLOB::PATHGLOB",
+                    help="ignore a field only on entities whose label matches, e.g. "
+                         "'tower #* (BananaFarm*::towers.*.rng'")
+    ap.add_argument("--scan", action="store_true",
+                    help="do not stop at the first divergence: run to the end and list the first occurrence of every "
+                         "distinct (slot, field, entity types) difference")
     ap.add_argument("--pos-tol", type=float, default=None,
                     help="absolute tolerance floor for x/y/px/py (default: view.POS_ABS_TOL, 4 float32 ulps of 512)")
     ap.add_argument("--coords", choices=("auto", "raw", "rect"), default="auto",
@@ -567,9 +661,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"wrote {len(actions)} actions to {a.derive_only}")
             return 0
     notes.append(f"{len(actions)} input actions ({ref})")
+    label_ignore = []
+    for spec in a.ignore_label:
+        if "::" not in spec:
+            print(f"--ignore-label {spec!r}: expected LABELGLOB::PATHGLOB")
+            return 2
+        lg, pg = spec.split("::", 1)
+        label_ignore.append((lg, pg))
     rep = run_diff(tr.frames(), lambda: Names.of_trace(tr), gd, config, actions, tower_ref=ref, offset=offset,
                    tol=a.tol, ignore=ignore, sync_rng=not a.no_sync_rng, max_ticks=a.max_ticks, xform=None,
-                   notes=notes, sim_xform=rect_inverse_xform(tr.match) if xform else None)
+                   notes=notes, sim_xform=rect_inverse_xform(tr.match) if xform else None,
+                   label_ignore=label_ignore, scan=a.scan)
     print(rep.format(a.show))
     return 1 if rep.diverged else 0
 

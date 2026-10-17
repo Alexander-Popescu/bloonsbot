@@ -203,7 +203,10 @@ def buy_send(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, 
         return reject(RejectReason.MODIFIER_LOCKED)
     if ms.config.unknowns.sender_queue_check != "queue_plus_in_flight":
         ctx.report_unknown("sender_queue_check", f"unsupported value {ms.config.unknowns.sender_queue_check!r}")
-    if queued_against(ms, player) >= SEND_QUEUE_SIZE:
+    # [spectator] a SendBloons in a spectator match is the owner's sent-wave message, already past the owner's own
+    # queue check (on the owner's mirror of the receiver's queue, which the spectator does not have): no sender-side
+    # check; the wave enters the receiver's queue on delivery (enqueue_sent_wave's IsBloonSendQueueFull still applies)
+    if not getattr(ms.config, "spectator", False) and queued_against(ms, player) >= SEND_QUEUE_SIZE:
         return reject(RejectReason.QUEUE_FULL)
     if not economy.spend(ms, ctx, player, q.cost):
         return reject(RejectReason.INSUFFICIENT_CASH, cost=q.cost)

@@ -1,0 +1,311 @@
+"""[spectator] Mirror inputs derived from a spectating trace and the spectator-only rules they rely on:
+
+* [spec-waves] sent waves are told apart by wave id (the game reuses a wave's memory);
+* [spec-cash] ``SetCash`` from the recorded cash, and purchases are never cash-gated on a mirror;
+* sends skip the sender-side queue check on a mirror;
+* [spec-heli] the cursor that makes a FollowPlayer aircraft reach its next recorded position;
+* [spec-collect] / [spec-empty] / [spec-power] mirror collections, empty-region removals, late Track powers;
+* ``trace.diff`` ``--ignore-label`` / ``--scan``.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from bloonsim.match import actions as A
+from bloonsim.trace import inputs as I
+from bloonsim.trace.reader import Frame
+
+
+def _names(tower: str = "?", classes: dict | None = None):
+    return lambda: SimpleNamespace(tower=lambda flag: tower, power=lambda key: "?", classes=classes)
+
+
+def _wave(wid: int, ptr: int) -> dict:
+    return {"queue": 0, "id": wid, "ptr": ptr, "bloon_type": 1, "count": 6, "raw_interval": 0.5, "camo": 0, "regen": 0}
+
+
+# ---- [spec-waves] -------------------------------------------------------------------------------------------------
+def test_sent_waves_are_keyed_by_id_not_by_reused_pointer():
+    """Trace 163720 tick 3021: wave 109 sits at wave 103's address; keyed by pointer it was dropped."""
+    frames = [Frame(slot=0, tick=10, frame={}, waves=[_wave(103, 0xAAA)]),
+              Frame(slot=0, tick=11, frame={}, waves=[_wave(103, 0xAAA)]),
+              Frame(slot=0, tick=12, frame={}, waves=[]),
+              Frame(slot=0, tick=20, frame={}, waves=[_wave(109, 0xAAA)])]
+    acts, _ = I.derive_actions(frames, _names(), None)
+    sends = [(a.tick, a.player) for a in acts if isinstance(a.action, A.SendBloons)]
+    assert sends == [(9, 1), (19, 1)]
+
+
+def test_sent_waves_without_id_fall_back_to_the_pointer():
+    frames = [Frame(slot=1, tick=5, frame={}, waves=[_wave(0, 1)]), Frame(slot=1, tick=6, frame={}, waves=[_wave(0, 1)]),
+              Frame(slot=1, tick=7, frame={}, waves=[_wave(0, 1), _wave(0, 2)])]
+    acts, _ = I.derive_actions(frames, _names(), None)
+    assert [(a.tick, a.player) for a in acts if isinstance(a.action, A.SendBloons)] == [(4, 0), (6, 0)]
+
+
+# ---- [spec-cash] ----------------------------------------------------------------------------------------------------
+def test_cash_changes_become_set_cash_one_tick_later():
+    def fr(t, cash, income=250.0):
+        return Frame(slot=0, tick=t, frame={}, player={"cash": cash, "income": income, "lives": 150})
+
+    frames = [fr(1, 650.0), fr(2, 650.0), fr(3, 400.0), fr(4, 400.0), fr(5, 400.0, 255.0)]
+    acts, _ = I.derive_actions(frames, _names(), None, spectator=True)
+    assert [(a.tick, a.action) for a in acts] == [(2, A.SetCash(650.0, 250.0)), (4, A.SetCash(400.0, 250.0)),
+                                                 (6, A.SetCash(400.0, 255.0))]
+    assert not I.derive_actions(frames, _names(), None)[0]
+
+
+def _config(spectator: bool, towers=("DartMonkey", "TackTower")):
+    from bloonsim.match.config import Loadout, MatchConfig
+
+    lo = Loadout(tuple(towers))
+    return MatchConfig(map_name="park", loadouts=(lo, lo), seed=3, spectator=spectator)
+
+
+def _spot(gd, side, tower: str) -> tuple[float, float]:
+    from bloonsim.engine import placement
+
+    for y in range(40, 300, 20):
+        for x in range(20, 230, 20):
+            if placement.can_place(side, gd, "park", tower, float(x), float(y)).ok:
+                return float(x), float(y)
+    raise AssertionError("no placement spot on park")
+
+
+@pytest.mark.parametrize("spectator", [False, True])
+def test_purchases_are_not_cash_gated_on_a_mirror(gd, spectator):
+    from bloonsim.match.actions import RejectReason
+    from bloonsim.match.match import Match
+
+    m = Match.new(_config(spectator), gd)
+    x, y = _spot(gd, m.state.sides[0], "DartMonkey")
+    m.state.players[0].cash = 10.0
+    m.submit(0, [A.PlaceTower("DartMonkey", x, y)])
+    m.step()
+    res = m.state.action_results[-1]
+    if spectator:
+        assert res.accepted and m.state.players[0].cash < 10.0  # debited all the same (SetCash resyncs it)
+    else:
+        assert res.reason is RejectReason.INSUFFICIENT_CASH
+
+
+def test_set_cash_and_remove_bloon_need_spectator_mode(gd):
+    from bloonsim.match.actions import RejectReason
+    from bloonsim.match.match import Match
+
+    m = Match.new(_config(False), gd)
+    m.submit(0, [A.SetCash(5.0, 1.0), A.RemoveBloon("Red", 0.0)])
+    m.step()
+    assert [r.reason for r in m.state.action_results] == [RejectReason.UNSUPPORTED] * 2
+    s = Match.new(_config(True), gd)
+    s.submit(1, [A.SetCash(1234.5, 321.0)])
+    s.step()
+    p = s.state.players[1]
+    assert s.state.action_results[-1].accepted and p.income == 321.0 and abs(p.cash - 1234.5) < 1e-9
+
+
+# ---- sends -----------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("spectator", [False, True])
+def test_mirror_sends_skip_the_sender_side_queue_check(gd, spectator):
+    from bloonsim.match import sends
+    from bloonsim.match.actions import RejectReason
+    from bloonsim.match.match import Match
+
+    m = Match.new(_config(spectator), gd)
+    m.state.sides[0].round.round = 30  # the sender's round counter: sends unlocked
+    name = next((d.name for d in gd.sends if sends.quote(m.state, gd, 0, d.name, False, False).unlocked), None)
+    assert name is not None
+    m.state.players[0].cash = 1e9
+    m.submit(0, [A.SendBloons(name)] * 6)
+    m.step()
+    reasons = [r.reason for r in m.state.action_results]
+    assert reasons == [None] * 6 if spectator else reasons == [None] * 5 + [RejectReason.QUEUE_FULL]
+
+
+# ---- [spec-heli] ------------------------------------------------------------------------------------------------------
+def test_cursor_solver_reproduces_a_follow_player_flight():
+    """Fly the offline model with a known cursor, then solve the cursor back from the two end points."""
+    from bloonsim.constants import DT
+    from bloonsim.f32 import f32
+
+    origin = (16.0, 0.0)
+    rect = (16.0, 256.0, 0.0, 320.0)
+    for start, cursor, n in [((120.0, 200.0), (125.0, 210.0), 30), ((60.0, 100.0), (200.0, 40.0), 20),
+                             ((100.0, 100.0), (100.2, 99.9), 400)]:
+        px, py = start
+        for _ in range(n):
+            px, py = I._follow_step(px, py, cursor[0], cursor[1], f32(85.0), f32(DT), rect)
+        cx, cy, reached, err = I.follow_player_cursor(start, (px, py), n, 85.0, origin)
+        assert err < 1e-3, (start, cursor, n, err)
+        assert abs(reached[0] - px) < 1e-3 and abs(reached[1] - py) < 1e-3
+
+
+def test_solved_cursor_drives_the_engine_aircraft_to_the_sample(gd):
+    """The offline step is the engine's FollowPlayer move: a cursor solved from two positions of a real engine flight
+    (HeliPilot aircraft, flown with SetCursor) takes a fresh copy of the match to the same end point."""
+    from bloonsim.engine import aircraft as air
+    from bloonsim.match.match import Match
+
+    cfg = _config(True, ("DartMonkey", "HeliPilot"))
+
+    def new():
+        m = Match.new(cfg, gd)
+        x, y = _spot(gd, m.state.sides[0], "HeliPilot")
+        m.submit(0, [A.PlaceTower("HeliPilot", x, y)], at_tick=0)
+        m.step(5)
+        return m
+
+    def heli(m):
+        side = m.state.sides[0]
+        a = next(t for t in side.towers.values() if t.kind == "aircraft")
+        o = air._origin(side)
+        return a.x + o[0], a.y + o[1]
+
+    ref = new()
+    ref.submit(0, [A.SetCursor(30.0, 250.0)])
+    start = heli(ref)
+    ref.step(12)
+    end = heli(ref)
+    assert end != start
+    cx, cy, _reached, err = I.follow_player_cursor(start, end, 12, 85.0, air._origin(ref.state.sides[0]))
+    assert err < 1e-3
+    m = new()
+    o = air._origin(m.state.sides[0])
+    m.submit(0, [A.SetCursor(cx - o[0], cy - o[1])])
+    m.step(12)
+    got = heli(m)
+    assert abs(got[0] - end[0]) < 1e-3 and abs(got[1] - end[1]) < 1e-3
+
+
+# ---- [spec-collect] / [spec-empty] / [spec-power] ---------------------------------------------------------------------
+CLASSES = {1: "16CCollectableTask", 2: "15CTextEffectTask", 3: "23CCollectCollectableTask", 4: "11CProjectile"}
+
+
+def _task(ptr, vt, x, y, dead=0, proj=0, owner=0, hits=0, pierce=0):
+    return {"ptr": ptr, "vtable": vt, "x": x, "y": y, "px": x, "py": y, "dead": dead, "is_projectile": proj,
+            "owner_tower_id": owner, "hits": hits, "pierce": pierce}
+
+
+def test_mirror_collection_from_pickup_turning_into_text_effect():
+    f1 = Frame(slot=1, tick=40, frame={}, tasks=[_task(10, 1, 300.0, 100.0)])
+    f2 = Frame(slot=1, tick=41, frame={}, tasks=[_task(11, 2, 300.5, 100.25)])
+    acts, notes = I.derive_actions([f1, f2], _names(classes=CLASSES), None, spectator=True,
+                                   xform=lambda s, x, y: (x - 256.0, y))
+    assert [(a.tick, a.player, a.action) for a in acts] == [(41, 1, A.CollectAt(44.0, 100.0))]
+    assert any("1 mirror collections" in n for n in notes)
+    # an owner-side hover pull (CCollectCollectableTask) is not a mirror collection
+    f2b = Frame(slot=1, tick=41, frame={}, tasks=[_task(11, 2, 300.5, 100.25), _task(12, 3, 300.0, 100.0)])
+    acts, _ = I.derive_actions([f1, f2b], _names(classes=CLASSES), None, spectator=True)
+    assert not [a for a in acts if isinstance(a.action, A.CollectAt)]
+
+
+def _bloon(bid, d, status=0, health=1.0, x=0.0, y=0.0):
+    return {"id": bid, "type": 1, "distance": d, "health": health, "removed": 0, "flags": bytes(8),
+            "status_mask": status, "x": x, "y": y}
+
+
+def test_empty_region_removal_of_a_bloon_that_vanished_without_pop_child_or_leak():
+    far = _bloon(9, 500.0, x=200.0, y=200.0)
+    frames = [Frame(slot=0, tick=1, frame={}, bloons=[_bloon(1, 100.0), _bloon(2, 200.0, status=8), far]),
+              Frame(slot=0, tick=2, frame={}, bloons=[far]),  # 1 (no status) and 2 (glued) vanish together
+              Frame(slot=0, tick=3, frame={}, bloons=[_bloon(3, 300.0), far]),
+              Frame(slot=0, tick=4, frame={}, bloons=[_bloon(4, 300.0), far]),  # 3 -> child 4: a pop
+              Frame(slot=0, tick=5, frame={}, bloons=[_bloon(5, 50.0, status=8), _bloon(4, 300.0), far]),
+              Frame(slot=0, tick=6, frame={}, bloons=[_bloon(4, 300.0), far])]  # glued 5 alone: damage over time
+    acts, _ = I.derive_actions(frames, _names(), None, spectator=True)
+    rem = [(a.tick, a.action) for a in acts if isinstance(a.action, A.RemoveBloon)]
+    assert rem == [(2, A.RemoveBloon(I.bloon_name(1), 100.0)), (2, A.RemoveBloon(I.bloon_name(1), 200.0))]
+    # a hit nearby (a new projectile) explains the vanishing
+    hit = Frame(slot=0, tick=2, frame={}, bloons=[far], tasks=[_task(7, 4, 0.0, 0.0, proj=1)])
+    acts, _ = I.derive_actions([frames[0], hit], _names(), None, spectator=True)
+    assert not [a for a in acts if isinstance(a.action, A.RemoveBloon)]
+
+
+def test_remove_bloon_deletes_the_matching_sim_bloon(gd):
+    from bloonsim.engine.bloons import tables
+    from bloonsim.match.actions import RejectReason
+    from bloonsim.match.match import Match
+
+    m = Match.new(_config(True), gd)
+    m.submit(0, [A.HostStartRound(1)], at_tick=0)
+    side = m.state.sides[1]
+    for _ in range(600):
+        m.step()
+        if side.bloons.n:
+            break
+    b = side.bloons
+    assert b.n == 1
+    name = tables(gd).order[int(b.type_idx[0])]
+    d = float(b.distance[0])
+    bid = int(b.id[0])
+    m.submit(1, [A.RemoveBloon(name, d + 0.25), A.RemoveBloon(name, d)])
+    m.step()
+    res = m.state.action_results[-2:]
+    assert res[0].accepted and res[0].info["bloon_id"] == bid
+    assert res[1].reason is RejectReason.INVALID_ARGUMENT  # gone after the first
+    assert bid not in side.bloons.id[: side.bloons.n].tolist()
+
+
+def test_track_power_uses_are_late_on_a_mirror(gd):
+    track = next(n for n, p in gd.powers.items() if p.category == "Track" and p.placement_mode == "Tower")
+    tw = {"id": 50, "type": 1, "removed": 0, "x": 100.0, "y": 100.0, "target_mode": 1, "ul0": 0, "ul1": 0,
+          "rng": 1, "weapons": []}
+    frames = [Frame(slot=0, tick=1, frame={}), Frame(slot=0, tick=2, frame={}, towers=[tw])]
+    acts, _ = I.derive_actions(frames, _names(track), gd, spectator=True)
+    assert [(a.tick, a.late) for a in acts if isinstance(a.action, A.ActivatePower)] == [(2, True)]
+    acts, _ = I.derive_actions(frames, _names(track), gd)
+    assert [(a.tick, a.late) for a in acts if isinstance(a.action, A.ActivatePower)] == [(2, False)]
+    js = I.to_json([I.TimedAction(2, 0, A.ActivatePower(track, 1.0, 2.0), late=True)])
+    assert js["actions"][0]["late"] is True and I.from_json(js)[0][0].late
+
+
+def test_late_actions_apply_after_the_tick(gd):
+    """``trace.diff`` runs late actions in END_CHECK: the cash set there is not touched by the tick's INCOME phase."""
+    from bloonsim.match.match import Match
+    from bloonsim.trace.diff import _new_match
+
+    probe = Match.new(_config(True), gd)
+    while True:  # the first income payout: the step that starts at state.tick k
+        k, before = probe.state.tick, probe.state.players[0].cash
+        probe.step()
+        if probe.state.players[0].cash > before:
+            break
+    m, _ = _new_match(_config(True), gd, I.REF_ORDINAL, [I.TimedAction(k, 0, A.SetCash(7.0), late=True)])
+    m.step(k + 1)
+    early, _ = _new_match(_config(True), gd, I.REF_ORDINAL)
+    early.submit(0, [A.SetCash(7.0)], at_tick=k)
+    early.step(k + 1)
+    assert m.state.players[0].cash == 7.0  # set after the tick's income payout
+    assert early.state.players[0].cash > 7.0  # set before it: the payout adds to it
+    assert [r.accepted for r in m.state.action_results] == [True]
+
+
+# ---- --ignore-label / --scan ------------------------------------------------------------------------------------------
+def test_scan_and_label_ignore(gd, tmp_path):
+    from bloonsim.match.match import Match
+    from bloonsim.trace.diff import run_diff
+    from bloonsim.trace.reader import Trace
+    from bloonsim.trace.sim_export import export_match
+    from bloonsim.trace.view import Names
+
+    path = tmp_path / "t.btrace"
+    m = Match.new(_config(False), gd)
+    spot = _spot(gd, m.state.sides[0], "DartMonkey")
+
+    def before(match):
+        if match.tick == 3:
+            match.submit(0, [A.PlaceTower("DartMonkey", *spot)])
+
+    export_match(m, path, 40, before_step=before)
+    tr = Trace.open(path)
+    names = lambda: Names.of_trace(tr)  # noqa: E731
+    rep = run_diff(tr.frames(), names, gd, _config(False), [], tol=0.0)  # no inputs: the tower is missing
+    assert rep.diverged and rep.tick == 3 and not rep.scan
+    rep = run_diff(tr.frames(), names, gd, _config(False), [], tol=0.0, scan=True)
+    assert rep.diverged and rep.tick == 3 and rep.frames_compared == 80 and rep.scan
+    assert all(e.tick >= 3 for e in rep.scan.values()) and "scan:" in rep.format()
+    rep = run_diff(tr.frames(), names, gd, _config(False), [], tol=0.0, label_ignore=[("*", "*")])
+    assert not rep.diverged
