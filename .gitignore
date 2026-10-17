@@ -26,9 +26,11 @@ __pycache__/
 *.pyc
 .venv/
 *.egg-info/
+.pytest_cache/
 
-# Local Claude settings
+# Local Claude settings and agent worktrees
 .claude/settings.local.json
+.claude/worktrees/
 
 # OS
 .DS_Store
