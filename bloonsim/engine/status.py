@@ -568,7 +568,7 @@ def _apply_overkill(side: "SideState", bid: int, row: int, bit: int, p: Mapping[
                     source_tower: int | None, source_player: int) -> bool:
     """MultiLayerDamage / RBEDamage (ES §3.4, §5.7): a 0-duration status carries the overkill only when applied
     *after* the Damage task of the hit (INFERRED from ``CMultiLayerDamageEffect::Apply``). The overflow is recorded in
-    ``BloonTable.overflow`` for WS2's pop; the status lasts until that pop (one layer)."""
+    ``BloonTable.overflow`` for WS2's pop; the pop copies it to the children (:func:`_overkill_copy_apply`)."""
     health = float(side.bloons.health[row])
     cur = (side.bloons.statuses.get(bid) or {}).get(bit)
     if cur is not None:
@@ -673,7 +673,12 @@ def on_pop(side: "SideState", parent_id: int, child_ids: list[int], *, gd: "Game
     for bit in sorted(sts):
         st = sts[bit]
         if bit & _OVERKILL_MASK:
-            continue  # consumed by this pop
+            # [verify2] CONFIRMED: CBloon::ClearStatusEffects(true) @0x10017270c only drops an effect whose layer
+            # counter +0x6c reaches 0. CMultiLayerDamageEffect has 1000 layers (ctor @0x1006eb8bc: +0x68 = +0x6c =
+            # 1000), CRBEDamageEffect -1 (ctor @0x1004e404c): both survive and PopBloon copies them to every child
+            # (GetCopy @0x1001e932c / @0x1004e416c, AddStatusEffect @0x10010b80c). See _overkill_copy_apply.
+            survivors.append(st)
+            continue
         if st.layers_left == -1:
             survivors.append(st)
         elif st.layers_left - 1 > 0:
@@ -698,8 +703,47 @@ def on_pop(side: "SideState", parent_id: int, child_ids: list[int], *, gd: "Game
                 if not _filter_ok(st.params.get("TargetingFilter"), type_name or "", None):
                     continue
             new = _copy_for_child(st, ctx)
-            if _add_instance(side, cid, new, allow_override=False) and gd is not None and ctx is not None:
+            if not _add_instance(side, cid, new, allow_override=False):
+                continue
+            if new.bit & _OVERKILL_MASK:
+                _overkill_copy_apply(side, cid, new)
+            elif gd is not None and ctx is not None:
                 _run_apply(side, gd, ctx, side.bloons.row_of(cid), new)  # [WS4b] AddStatusEffect -> Apply()
+
+
+def _overkill_copy_apply(side: "SideState", cid: int, st: StatusInstance) -> None:
+    """[verify2] ``Apply`` of a MultiLayerDamage / RBEDamage copy on a child. PopBloon @0x10010b5f0-0x10010b6fe deals
+    the child its overflow damage *before* copying the statuses (@0x10010b714), so the copy sees the child's health
+    after that damage: CMultiLayerDamageEffect::Apply @0x1001e92aa (remaining <= 0) and CRBEDamageEffect::Apply
+    @0x1004e4110 expire it when health >= 0; a child the overflow killed keeps a live copy, so its own pop
+    (RecursivePop, same tick) carries the rest of the overflow to the grandchildren. Real trace wattle_resorts
+    tick 25223: Zebras at -4 under SpikeMines end as Blues (Black -3, Pink -2, Yellow -1, Green 0)."""
+    row = side.bloons.row_of(cid)
+    health = float(side.bloons.health[row])
+    if health < 0.0:
+        st.permanent = True
+        st.remaining = -1.0
+        side.bloons.overflow[cid] = -health
+    else:
+        st.permanent = False
+        st.remaining = 0.0  # expired (+0x58): erased by the child's next CBloon::Process
+
+
+def remove_on_pop(side: "SideState", child_ids: list[int]) -> None:
+    """[verify2] CBloonManager::Process @0x10010bb2a-0x10010bb74: after PopBloon + RecursivePop, every surviving
+    child whose MultiLayerDamage has RemoveOnPop (+0x75; the task key "RemoveOnPop", default true: task ctor
+    @0x1003958ea, read @0x1000b30fa) loses it (RemoveStatusEffect(0x1000); Remove() is empty)."""
+    b = side.bloons
+    bit = STATUS_FLAGS["MultiLayerDamage"]
+    for cid in child_ids:
+        sts = b.statuses.get(cid)
+        if not sts or bit not in sts:
+            continue
+        if sts[bit].params.get("RemoveOnPop", True):
+            del sts[bit]
+            b.overflow.pop(cid, None)
+            if not sts:
+                b.statuses.pop(cid, None)
 
 
 #: [WS4b] identity marker: WS2 passes ``gd``/``ctx`` only to this implementation (not to test doubles of the seam)

@@ -189,7 +189,10 @@ class Trace:
         with self.path.open("rb") as fh:
             self.header = read_header(fh)
         self.version = int(self.header.get("version", 1))
-        self.schemas = F.schema_from_header(self.header) or dict(F.SCHEMAS)
+        self.schemas = F.schema_from_header(self.header)
+        if self.version < 3:  # a type the header does not declare has its old layout
+            for t, s in F.LEGACY_V2.items():
+                self.schemas.setdefault(t, s)
         for t, s in F.SCHEMAS.items():
             self.schemas.setdefault(t, s)
         self._structs = {t: struct.Struct(s.fmt) for t, s in self.schemas.items()}

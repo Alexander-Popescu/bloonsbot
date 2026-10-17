@@ -16,7 +16,14 @@ state after ``Match.step`` with ``state.tick == tick + 1``.
 
 Versions: 1 = no ``setup`` record; 2 = adds the ``setup`` record (one per slot, before that slot's first frame and
 again if the slot's CGameProfile is replaced): map name, field side, game mode / type / difficulty, the rule (mode
-file) names and the slot's tower and power loadout. Readers accept every version in :data:`SUPPORTED_VERSIONS`.
+file) names and the slot's tower and power loadout; 3 = appends to ``tower`` the manual target point
+(``manual_x/y``, CBaseTower+0x264/+0x268, set by SetManualTargetPosition @0x1002b2430), the facing ``angle``
+(+0xbc, degrees), the launch offset (``launch_x/y`` +0x2d8/+0x2dc, ``launch_rot`` +0x2e0 radians; launch point =
+tower + |offset| * (cos, sin)(angle * pi / 180 + launch_rot)) and ``manual_dirty`` (+0x108), and to ``player`` the
+local cursor (CInput at gsp+0x18, touch 0: ``touch_state`` mask, ``cursor_x/y`` = GetPosition type 1, the point
+hover collection and manual aim use; ``touch0``/``touch2`` = types 0 / 2; NaN when ``has_input`` is 0). New fields
+are appended, so the header schema of an older trace decodes it; records of older versions lack the new keys.
+Readers accept every version in :data:`SUPPORTED_VERSIONS`.
 """
 
 from __future__ import annotations
@@ -27,8 +34,8 @@ from dataclasses import dataclass
 MAGIC = b"BTDBTRC1"
 CHUNK_MAGIC = b"CHNK"
 FORMAT_NAME = "btdb-trace"
-VERSION = 2
-SUPPORTED_VERSIONS = (1, 2)
+VERSION = 3
+SUPPORTED_VERSIONS = (1, 2, 3)
 
 R_MATCH = 1
 R_TYPENAMES = 2
@@ -81,8 +88,9 @@ SCHEMAS: dict[int, Schema] = {s.type: s for s in (
        "slot pad0 pad1 side game_mode game_type difficulty map_len n_rules n_towers n_powers"),
     _s(R_FRAME, "frame", "<BBBBIdffffIII",
        "slot over1 over2 recorded_every tick clock step acc speed procmul n_bloons n_towers n_tasks"),
-    _s(R_PLAYER, "player", "<ddfifdfB",
-       "cash income income_mult lives income_timer net_income_timer global_cd clock_started"),
+    _s(R_PLAYER, "player", "<ddfifdfBBIffffff",
+       "cash income income_mult lives income_timer net_income_timer global_cd clock_started has_input touch_state "
+       "touch0_x touch0_y cursor_x cursor_y touch2_x touch2_y"),
     _s(R_ROUND, "round", "<iBBHfiIIIffII",
        "round active spawning pad window rbe rf_round rf_rng bm_rng cell_w cell_h n_sent n_queue2"),
     _s(R_TIMER, "timer", "<ffI", "threshold elapsed round"),
@@ -92,8 +100,9 @@ SCHEMAS: dict[int, Schema] = {s.type: s for s in (
     _s(R_BLOON, "bloon", "<IIfffff8sIBBHQI",
        "id type x y distance health max_health flags immunity removed n_status pad status_mask path_index"),
     _s(R_STATUS, "status", "<IIQQffiBBH", "bloon_id pad type vtable duration remaining layers expired pad2 pad3"),
-    _s(R_TOWER, "tower", "<IQffIIIIIIBBBBQI",
-       "id type x y ul0 ul1 spent target_mode rng shots removed hand n_slots pad vtable n_children"),
+    _s(R_TOWER, "tower", "<IQffIIIIIIBBBBQIffffffB",
+       "id type x y ul0 ul1 spent target_mode rng shots removed hand n_slots pad vtable n_children manual_x manual_y "
+       "angle launch_x launch_y launch_rot manual_dirty"),
     _s(R_WEAPON, "weapon", "<IBBBBIfIfffiiIIQ",
        "tower_id slot slot_enabled enabled manual state timer target_id fire_delay cooldown range ammo_cap ammo_left "
        "max_shots shots vtable"),
@@ -103,6 +112,21 @@ SCHEMAS: dict[int, Schema] = {s.type: s for s in (
     _s(R_FRAME_END, "frame_end", "<BI", "slot tick"),
     _s(R_NOTE, "note", "<H", "len"),
 )}
+
+#: version-1/2 layouts of the records version 3 extended (used for an old trace whose header carries no schema)
+LEGACY_V2: dict[int, Schema] = {s.type: s for s in (
+    _s(R_PLAYER, "player", "<ddfifdfB",
+       "cash income income_mult lives income_timer net_income_timer global_cd clock_started"),
+    _s(R_TOWER, "tower", "<IQffIIIIIIBBBBQI",
+       "id type x y ul0 ul1 spent target_mode rng shots removed hand n_slots pad vtable n_children"),
+)}
+
+_NAN = float("nan")
+#: :func:`writer.encode_record` defaults other than 0: the version-3 fields are NaN unless given ("not recorded")
+FIELD_DEFAULTS: dict[int, dict[str, float]] = {
+    R_PLAYER: {k: _NAN for k in ("touch0_x", "touch0_y", "cursor_x", "cursor_y", "touch2_x", "touch2_y")},
+    R_TOWER: {k: _NAN for k in ("manual_x", "manual_y", "angle", "launch_x", "launch_y", "launch_rot")},
+}
 
 #: types whose payload continues after the fixed struct
 VARIABLE = {R_TYPENAMES, R_CLASS, R_NOTE, R_SETUP}

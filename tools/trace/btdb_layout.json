@@ -1,6 +1,10 @@
 {
  "binary_uuid": "6F1F6F1D-B5F9-3757-842F-A9EBAF662F59",
  "constants": {
+  "angle_180": 180.0,
+  "angle_add_90": 90.0,
+  "angle_pi": 3.1415927410125732,
+  "angle_two_pi": 6.2831854820251465,
   "child_spacing_cap": 20.0,
   "child_spacing_half": 0.5,
   "ray_radius_add_moab": -20.0,
@@ -1008,14 +1012,121 @@
    "meaning": "ToString(eGameModes): name table",
    "name": "modes.table",
    "pattern": "0x100c0ad30 <eGameModesStrings>"
+  },
+  {
+   "address": "0x1002b2469",
+   "meaning": "CBaseTower::SetManualTargetPosition: +0x264 target x (float)",
+   "name": "tower.manual_x",
+   "pattern": "movss\\s+dword ptr \\[rbx \\+ 0x264\\], xmm0"
+  },
+  {
+   "address": "0x1002b2471",
+   "meaning": "CBaseTower::SetManualTargetPosition: +0x268 target y (float)",
+   "name": "tower.manual_y",
+   "pattern": "extractps\\s+dword ptr \\[rbx \\+ 0x268\\], xmm0, 0x1"
+  },
+  {
+   "address": "0x1002b2462",
+   "meaning": "SetManualTargetPosition: +0x108 = 1 when the point changed",
+   "name": "tower.manual_dirty",
+   "pattern": "mov\\s+byte ptr \\[rbx \\+ 0x108\\], 0x1"
+  },
+  {
+   "address": "0x1002b448f",
+   "meaning": "CBaseTower::NetworkTick clears +0x108 after sending the point",
+   "name": "tower.manual_dirty_clear",
+   "pattern": "mov\\s+byte ptr \\[rbx \\+ 0x108\\], 0x0"
+  },
+  {
+   "address": "0x1002b2502",
+   "meaning": "SetManualTargetPosition: vtbl+0xc8 SetAngle(atan2(target - tower) deg + 90)",
+   "name": "tower.manual_set_angle",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0xc8\\]"
+  },
+  {
+   "address": "0x100079f28",
+   "meaning": "CBasePositionableObject::SetAngle: +0xbc angle (degrees)",
+   "name": "pos.angle",
+   "pattern": "movss\\s+dword ptr \\[rdi \\+ 0xbc\\], xmm0"
+  },
+  {
+   "address": "0x1002b25c2",
+   "meaning": "CBaseTower::GetLaunchPosition: angle +0xbc (deg * pi / 180)",
+   "name": "tower.launch_angle",
+   "pattern": "movss\\s+xmm1, dword ptr \\[rdi \\+ 0xbc\\]"
+  },
+  {
+   "address": "0x1002b25ba",
+   "meaning": "GetLaunchPosition: +0x2d8 launch offset x",
+   "name": "tower.launch_off_x",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rdi \\+ 0x2d8\\]"
+  },
+  {
+   "address": "0x1002b25e2",
+   "meaning": "GetLaunchPosition: +0x2dc launch offset y",
+   "name": "tower.launch_off_y",
+   "pattern": "movss\\s+xmm2, dword ptr \\[rdi \\+ 0x2dc\\]"
+  },
+  {
+   "address": "0x1002b25da",
+   "meaning": "GetLaunchPosition: +0x2e0 launch angle offset (rad): tower + |off| * (cos, sin)(angle + rot)",
+   "name": "tower.launch_rot",
+   "pattern": "addss\\s+xmm1, dword ptr \\[rdi \\+ 0x2e0\\]"
+  },
+  {
+   "address": "0x1003b68b1",
+   "meaning": "CCollectableTask::CheckForCollection: task+0x170 gsp",
+   "name": "task.gsp_input",
+   "pattern": "mov\\s+rax, qword ptr \\[rdi \\+ 0x170\\]"
+  },
+  {
+   "address": "0x1003b68b8",
+   "meaning": "gsp+0x18 CInput* (-> CInput::IsTouch / GetPosition)",
+   "name": "gsp.input",
+   "pattern": "mov\\s+r14, qword ptr \\[rax \\+ 0x18\\]"
+  },
+  {
+   "address": "0x1003b68e0",
+   "meaning": "CheckForCollection: cursor = GetPosition(0, type 1)",
+   "name": "input.collect_type",
+   "pattern": "mov\\s+edx, 0x1"
+  },
+  {
+   "address": "0x10016e253",
+   "meaning": "CTowerManager::Input: GetPosition(0, type 1) -> hover / SetManualTargetPosition",
+   "name": "input.hover_type",
+   "pattern": "mov\\s+edx, 0x1"
+  },
+  {
+   "address": "0x100850a84",
+   "meaning": "CInput touch entries are 0x58 bytes",
+   "name": "input.stride",
+   "pattern": "imul\\s+rax, rax, 0x58"
+  },
+  {
+   "address": "0x100850a88",
+   "meaning": "CInput::IsTouch: touch i state mask at +0xc + 0x58 i",
+   "name": "input.state",
+   "pattern": "test\\s+dword ptr \\[rdi \\+ rax \\+ 0xc\\], edx"
+  },
+  {
+   "address": "0x100850aa9",
+   "meaning": "CInput::GetPosition: touch i type t CVec2 at +0x10 + 0x58 i + 8 t",
+   "name": "input.position",
+   "pattern": "movsd\\s+xmm0, qword ptr \\[rdi \\+ 8\\*rcx \\+ 0x10\\]"
   }
  ],
  "functions": {
   "CAreaOfEffectTask::FireAt(CBloon*, CVec2, CVec2)": 4298750640,
+  "CBasePositionableObject::SetAngle(float)": 4295466788,
+  "CBaseTower::GetLaunchPosition() const": 4297794988,
+  "CBaseTower::NetworkTick()": 4297802768,
+  "CBaseTower::SetManualTargetPosition(CVec2, bool)": 4297794608,
   "CBloonManager::GetBloonsInRange(std::__1::vector<CBloon*, std::__1::allocator<CBloon*>>&, CVec2, float)": 4296051446,
   "CBloonManager::PopBloon(CBloon*, std::__1::vector<CBloon*, std::__1::allocator<CBloon*>>&)": 4296061244,
   "CBloonManager::RebuildGrid()": 4296065520,
   "CBloonStore::CanFire()": 4298465686,
+  "CCollectableTask::CheckForCollection()": 4298860710,
   "CGame::Init(SGameScreenPacket*)": 4297144350,
   "CGame::LoadGameProfile(SGameScreenPacket*)": 4297153992,
   "CGame::LoadMap(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, SGameScreenPacket*, bool)": 4297153170,
@@ -1027,6 +1138,8 @@
   "CGameProfile::StartGame(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, eGameType, eGameDifficulty, eGameModes, SGameSetup const&)": 4297384192,
   "CGameScreen::Process(SGameTime const&)": 4300007166,
   "CGameScreen::StartGame()": 4299996768,
+  "CInput::GetPosition(unsigned int, eTouchType)": 4303686290,
+  "CInput::IsTouch(unsigned int, eTouchState)": 4303686270,
   "CMap::Load(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, CMap::eLoadFlag, RectStruct const&, CMap::eSide, bool)": 4297226534,
   "CProjectile::OnCollision(CBloon*)": 4299270450,
   "CRayIntersectionTask::FireAt(CBloon*, CVec2, CVec2)": 4299350574,
@@ -1100,6 +1213,7 @@
   },
   "GSP": {
    "BM": 224,
+   "INPUT": 24,
    "MAP": 480,
    "PF": 320,
    "PROFILE": 464,
@@ -1109,6 +1223,11 @@
    "TF": 288,
    "TM": 240,
    "WTM": 232
+  },
+  "INPUT": {
+   "POS": 16,
+   "STATE": 12,
+   "STRIDE": 88
   },
   "MAP": {
    "RECT": 104
@@ -1184,9 +1303,14 @@
    "TOWERS": 8
   },
   "TOWER": {
+   "ANGLE": 188,
    "CHILDREN": 296,
    "HAND": 830,
    "ID": 272,
+   "LAUNCH_OFFSET": 728,
+   "LAUNCH_ROT": 736,
+   "MANUAL_DIRTY": 264,
+   "MANUAL_TARGET": 612,
    "POS": 176,
    "REMOVED": 388,
    "RNG": 816,

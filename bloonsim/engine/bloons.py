@@ -980,6 +980,10 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
         # the status seam and the overkill damage need the children in the table
         _flush(side, pending)
         b.append_rows(rows_out)
+        if ml is not None and overflow > 0:
+            # [verify2] CONFIRMED order (PopBloon @0x10010b5f0-0x10010b714, per child): the MultiLayerDamage damage,
+            # then the RBEDamage pool, then the status copy (whose MLD/RBEDamage Apply reads the damaged health)
+            _multilayer(side, gd, ctx, pid, child_ids, overflow)
         if pool_mode:
             # [RE-BLOONS] the RBEDamage pool is spent at child creation, before the status copy
             _rbe_pool(side, gd, ctx, t, pid, child_ids, overflow)
@@ -989,8 +993,6 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
                 status_mod.on_pop(side, pid, child_ids, gd=gd, ctx=ctx)
             else:  # a test double of the wave-1 seam signature
                 status_mod.on_pop(side, pid, child_ids)
-        if ml is not None and overflow > 0:
-            _multilayer(side, gd, ctx, pid, child_ids, overflow)
         return child_ids, True
     pending.extend(rows_out)
     return child_ids, False
@@ -1003,6 +1005,7 @@ def _pop_recursive(side: "SideState", gd: "GameData", ctx: "StepContext", t: Blo
     level-1 survivors, then level-2 survivors, ... (ids ascending)."""
     level = [row]
     b = side.bloons
+    survivors: list[int] = []
     while level:
         nxt: list[int] = []
         for r in level:
@@ -1012,7 +1015,13 @@ def _pop_recursive(side: "SideState", gd: "GameData", ctx: "StepContext", t: Blo
                     crow = b.row_of(cid)
                     if b.alive[crow] and b.health[crow] <= 0:
                         nxt.append(crow)
+                    else:
+                        survivors.append(cid)
         level = nxt
+    if survivors and b.statuses:
+        from bloonsim.engine import status as status_mod
+
+        status_mod.remove_on_pop(side, survivors)
 
 
 def _rbe_pool(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, pid: int,
