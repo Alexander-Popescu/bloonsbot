@@ -84,6 +84,19 @@ def _rotate(v: Any, a: float) -> tuple[float, float]:
     return x * c - y * s, x * s + y * c
 
 
+_HALF_PI_F = f32(math.pi / 2)  # 1.5707963705062866 @0x100b1fd18
+
+
+def _offset_vec(v: Any, local: float) -> tuple[float, float]:
+    """[tv2-bucc] ``CMultiFireTask::FireShots`` 0x100417ec5-0x100417f6e, float32: ``a = (local + pi/2) +
+    angle[i]`` (the offset's stored float32 atan2(y, x)), ``len = sqrtf(x*x + y*y)``, offset = ``len * (cosf a,
+    sinf a)`` (game frame = side frame: x right, y down). ``local`` = the wrapped atan2 of the fire direction."""
+    x, y = f32(float(v[0])), f32(float(v[1]))
+    a = f32(f32(local + _HALF_PI_F) + f32(math.atan2(y, x)))
+    ln = f32(math.sqrt(f32(f32(x * x) + f32(y * y))))
+    return f32(ln * f32(math.cos(a))), f32(ln * f32(math.sin(a)))
+
+
 # ----------------------------------------------------------------------------------------------------------
 # live kinds: aoe (Duration > 0) and timer
 # ----------------------------------------------------------------------------------------------------------
@@ -288,17 +301,22 @@ def multi_fire(task: "TaskSpec", tctx: TaskContext) -> None:
     # wrapped to [0, 2pi)) + InitialOffset when AimAtTarget, else InitialOffset; every child gets
     # GetVector2FromAngle(deg, 1) @0x1008d715a = (cosf, sinf)(f32(deg / 180) * pi) and then deg += AngleIncrement.
     gdeg = f32(float(p.get("InitialOffset", 0.0)))
+    local = 0.0  # FireShots -0x38: the wrapped float32 atan2 of the passed direction (radians), 0 when unaimed
     if aim:
         vx, vy = fire_direction(tctx)
-        gdeg = f32(_rad_to_deg(_wrap_0_2pi(_atan2(vy, vx))) + gdeg)
+        local = _wrap_0_2pi(_atan2(vy, vx))
+        gdeg = f32(_rad_to_deg(local) + gdeg)
+    fx, fy = C.FIELD_ORIGIN.get(getattr(tctx.side, "map_side", ""), (0.0, 0.0))
     picked: list[int] = []
     for i in range(n):
         h = base + init + i * inc * max(len(idx), 1)
         sx, sy = ox, oy
         if offsets:
             off = offsets[i % len(offsets)]
-            dx, dy = _rotate(off, base)
-            sx, sy = f32(ox + dx), f32(oy + dy)
+            dx, dy = _offset_vec(off, local)
+            # [tv2-bucc] added to the world position (side frame + FIELD_ORIGIN; trace 030424: Buccaneer darts
+            # spawned one world ulp off with the side-frame sum); the world value minus the origin is exact
+            sx, sy = f32(f32(f32(ox + fx) + dx) - fx), f32(f32(f32(oy + fy) + dy) - fy)
         tgt = tctx.target_bloon
         if acquire:
             tgt = _acquire(tctx, (sx, sy), picked)
@@ -354,8 +372,28 @@ def _acquire(tctx: TaskContext, at: tuple[float, float], picked: list[int]) -> i
     return T.find_target(side, gd, ctx, rows, "Close", at)
 
 
+def _aoe_weapon_filter(tctx: TaskContext) -> Any:
+    """[tv2-glue] The TargetingFilter of the weapon that owns the AoE task (``CAreaOfEffectTask::FireAt``
+    0x10039bb0f-0x10039bb97: GetWeaponInfo(task+0x140, task+0x148), its include/exclude terms copied into the
+    CBloonTargetingFilter the grid query uses), or None."""
+    w = None
+    if tctx.ref:
+        from bloonsim.engine.tasks import weapon_of_ref
+
+        try:
+            w = weapon_of_ref(tctx.gd, tctx.ref, _policy(tctx.ctx))
+        except KeyError:
+            w = None
+    elif tctx.tower is not None and tctx.weapon_slot is not None:
+        from bloonsim.engine.towers import spec as tower_spec
+
+        rt = tower_spec(tctx.gd, tctx.tower, _policy(tctx.ctx))
+        w = rt.weapon(tctx.weapon_slot)
+    return w.params.get("TargetingFilter") if w is not None else None
+
+
 def _aoe_rows(task: "TaskSpec", tctx: TaskContext, center: tuple[float, float]) -> np.ndarray:
-    from bloonsim.engine.targeting import bloon_static, rows_in_range
+    from bloonsim.engine.targeting import bloon_static, filter_accepts, rows_in_range
 
     p = task.params
     side, gd, ctx = tctx.side, tctx.gd, tctx.ctx
@@ -366,6 +404,14 @@ def _aoe_rows(task: "TaskSpec", tctx: TaskContext, center: tuple[float, float]) 
                          underground_ok=bool(tctx.extra.get("underground_ok", False)))
     if rows.size == 0:
         return rows
+    # [tv2-glue] CONFIRMED (CAreaOfEffectTask::FireAt 0x10039bb0f-0x10039bc4b): the grid query runs with the owning
+    # weapon's TargetingFilter, before Sort and the MaxTargets cut (e.g. a 0/4 Glue Gunner's splash skips bloons
+    # already strong-glued, including the one its projectile just glued: 1 + 5 bloons per hit, not 1 + 4).
+    flt = _aoe_weapon_filter(tctx)
+    if flt:
+        rows = rows[np.array([filter_accepts(side, gd, int(r), flt) for r in rows], dtype=np.bool_)]
+        if rows.size == 0:
+            return rows
     st = bloon_static(gd)
     b = side.bloons
     if p.get("CanHitLead", True) is False:
@@ -597,7 +643,8 @@ def _chain_noise(st: ChainState, tctx: TaskContext, lines: int, start: tuple[flo
     |end - start|^2 >= 200; the last point of the line becomes ``end``."""
     dx = F32(F32(end[0]) - F32(start[0]))
     dy = F32(F32(end[1]) - F32(start[1]))
-    if not (_CHAIN_NOISE_D2 > F32(F32(dx * dx) + F32(dy * dy))):
+    if not (_CHAIN_NOISE_D2 > F32(F32(dx * dx) + F32(dy * dy))) and tctx.tower is not None:
+        # (a removed tower's RNG is never read again: its draws are skipped)
         for _ in range(4):
             tower_rng_next(tctx)
     st.lines[lines] = end
@@ -637,9 +684,12 @@ def _chain_attack(st: ChainState, task: "TaskSpec", tctx: TaskContext, node: dic
     then NumJumps times {node.jumps -= 1; Path(target, node)}."""
     from bloonsim.engine.targeting import rows_in_range
 
-    if tctx.tower is None:  # no CWeapon: Terminate
+    if not st.owner_tower:  # no CWeapon (+0xd8 null, @0x1003a0de9): Terminate (vfunc +0x1b0, @0x1003a1054)
         st.alive = False
         return
+    # [tv2-village] a sold tower does not null the task's weapon pointer: real trace (wattle_resorts Sandbox,
+    # Energy Beacon 632 sold at tick 20404) - the chains fired 1 and 3 ticks before the sale attack on schedule and
+    # linger their full 0.65 s (43 frames each, like every other chain), so Attack runs on without the tower.
     side = tctx.side
     b = side.bloons
     rows = rows_in_range(side, tctx.gd, tctx.ctx, node["x"], node["y"], float(task.params.get("CutOffDistance", 0.0)),

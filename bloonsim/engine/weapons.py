@@ -164,10 +164,13 @@ def find_weapon_target(side: "SideState", gd: "GameData", ctx: "StepContext", to
         # tower + 0.1 * (CWeapon::GetLaunchPosition - tower) (mulps by (0.1, 0.1) @0x100b1a000), float32
         wfp = weapon_fire_position(gd, spec)
         if wfp is not None:
-            lx, ly = weapon_launch_position(tower, ws, wfp)
+            from bloonsim.engine.targeting import field_origin
+
+            wo = field_origin(side)
+            lx, ly = weapon_launch_position(tower, ws, wfp, world=wo)
             tenth = f32(0.1)
-            px = f32(tower.x + f32(f32(lx - tower.x) * tenth))
-            py = f32(tower.y + f32(f32(ly - tower.y) * tenth))
+            px = _world_add(tower.x, f32(f32(lx - tower.x) * tenth), wo[0])
+            py = _world_add(tower.y, f32(f32(ly - tower.y) * tenth), wo[1])
     # rows_in_range + apply_filter + find_target ([perf] one C++ call with the cpp core)
     tgt = T.select_target(side, gd, ctx, px, py, r, camo_ok=camo, underground_ok=ug, targeting_filter=flt,
                           mode=mode, origin=(px, py), facing=facing, arc=arc)
@@ -299,11 +302,26 @@ def _rotate_to_face_target(side: "SideState", tower: "TowerState", ws: "WeaponSt
     tower.flags["rot_game"] = angle_from_dir(f32(float(b.x[r]) - tower.x), f32(float(b.y[r]) - tower.y))
 
 
-def launch_position(gd: "GameData", tower: "TowerState") -> tuple[float, float]:
+def _world_add(local: float, d: float, wo: float) -> float:
+    """[tv2-dart] ``local + d`` rounded as the game rounds it: on the WORLD float32 grid (side-local + field origin,
+    ``constants.FIELD_ORIGIN``), then back to side-local (exact: a world-grid value minus the origin is
+    representable). For a tower/bloon position (world-grid already) the world sum is the game's single rounding."""
+    if not wo:
+        return f32(local + d)
+    return f32(f32(f32(local + wo) + d) - wo)
+
+
+def launch_position(gd: "GameData", tower: "TowerState",
+                    world: tuple[float, float] = (0.0, 0.0)) -> tuple[float, float]:
     """[verify1] ``CBaseTower::GetLaunchPosition`` @0x1002b25ac (float32): the tower position plus its sprite's
     ``FirePosition`` (data.fire_position) rotated by the tower angle: ``a = rot * pi / 180 + a0``,
     ``pos + sqrtf(fx*fx + fy*fy) * (cosf(a), sinf(a))``, with ``a0`` = atan2(fy, fx) wrapped to [0, 2pi)
-    (``CBaseTower::SetSprite`` @0x1002b2388). The tower position itself when the sprite has no FirePosition."""
+    (``CBaseTower::SetSprite`` @0x1002b2388). The tower position itself when the sprite has no FirePosition.
+    [tv2-dart] CONFIRMED 0x1002b262e-0x1002b264b: the sum is ``GetPosition()`` (vfunc +0x108, the WORLD position)
+    ``addps`` the offset, so it rounds on the world float32 grid; ``world`` = the side's field origin
+    (``targeting.field_origin``). Real trace wattle_resorts m1 tick 2399: a 0/4 centre dart aimed from the
+    local-rounded launch point travels 100.62499 after 12 steps (< cut-off 100.625, dies a tick late); from the
+    world-rounded point 100.62503 (dies at 12 as in the game)."""
     import math
 
     from bloonsim.data.fire_position import fire_position
@@ -327,7 +345,8 @@ def launch_position(gd: "GameData", tower: "TowerState") -> tuple[float, float]:
         rot = float(tower.flags.get("rot_game", 0.0))
     a = f32(f32(f32(f32(rot) * f32(math.pi)) / f32(180.0)) + a0)
     r = f32(math.sqrt(f32(f32(fx * fx) + f32(fy * fy))))
-    return (f32(tower.x + f32(r * f32(math.cos(a)))), f32(tower.y + f32(r * f32(math.sin(a)))))
+    return (_world_add(tower.x, f32(r * f32(math.cos(a))), world[0]),
+            _world_add(tower.y, f32(r * f32(math.sin(a))), world[1]))
 
 
 def weapon_fire_position(gd: "GameData", spec: "WeaponSpec") -> tuple[float, float] | None:
@@ -346,10 +365,12 @@ def weapon_fire_position(gd: "GameData", spec: "WeaponSpec") -> tuple[float, flo
     return (f32(fx), f32(fy))
 
 
-def weapon_launch_position(tower: "TowerState", ws: "WeaponState", fp: tuple[float, float]) -> tuple[float, float]:
+def weapon_launch_position(tower: "TowerState", ws: "WeaponState", fp: tuple[float, float],
+                           world: tuple[float, float] = (0.0, 0.0)) -> tuple[float, float]:
     """[tv-super] ``CWeapon::GetLaunchPosition`` @0x10036da86 (float32): the TOWER position plus the weapon sprite's
     FirePosition rotated by the sprite's angle: ``a = a0 + rot * pi / 180`` (rot = sprite +0xbc, kept in
-    ``ws.private["sprite_rot"]``, 0 for a new sprite), ``pos + sqrtf(x*x + y*y) * (cosf(a), sinf(a))``."""
+    ``ws.private["sprite_rot"]``, 0 for a new sprite), ``pos + sqrtf(x*x + y*y) * (cosf(a), sinf(a))``.
+    [tv2-dart] summed on the world grid like :func:`launch_position` (``world`` = field origin)."""
     import math
 
     fx, fy = fp
@@ -359,7 +380,8 @@ def weapon_launch_position(tower: "TowerState", ws: "WeaponState", fp: tuple[flo
     rot = f32(float(ws.private.get("sprite_rot", 0.0)))
     a = f32(a0 + f32(f32(rot * f32(math.pi)) / f32(180.0)))
     r = f32(math.sqrt(f32(f32(fx * fx) + f32(fy * fy))))
-    return (f32(tower.x + f32(r * f32(math.cos(a)))), f32(tower.y + f32(r * f32(math.sin(a)))))
+    return (_world_add(tower.x, f32(r * f32(math.cos(a))), world[0]),
+            _world_add(tower.y, f32(r * f32(math.sin(a))), world[1]))
 
 
 #: CWeapon ctor @0x10036c624: +0xd0 (last fire direction of a TargetsIndependently weapon) = (0, -1) (@0x100b15520)
@@ -409,13 +431,16 @@ def process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower:
 
 def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
                     ws: "WeaponState", spec: "WeaponSpec", *, global_range: float | None = None) -> None:
-    # [tv2-engineer] CONFIRMED CBaseTower::Process 0x1002b27bf-0x1002b27f0 calls ProcessWeapon (FindTarget, then
-    # CWeapon::Process @0x10036cfd8) for every slot whatever its per-tick enabled flag (+0x48); CWeapon::Process
-    # reads +0x48 only before BeginFiring (cooldown end 0x10036d1a6, idle 0x10036d07e). A disabled slot keeps its
-    # timers running and a committed wind-up still fires (real trace: the Engineer's inactive SpawnTurret slot,
-    # StartsOnCooldown, counts its cooldown from placement and builds a sentry 5 s + 0.45 s after it).
+    # [tv2-engineer] CONFIRMED CBaseTower::Process 0x1002b27bf-0x1002b27f0 calls ProcessWeapon for every slot whatever
+    # its per-tick enabled flag (+0x48). CBaseTower::ProcessWeapon @0x1002b2d96 runs FindTarget (0x1002b2fb6) and
+    # stores weapon+0xc8 (0x1002b3203), then calls the weapon's vtable+0x58 = CWeapon::Process @0x10036cfd8 (vtable
+    # for CWeapon @0x100c19ce8), which reads +0x48 only before BeginFiring (cooldown end 0x10036d1a6, idle
+    # 0x10036d07e): a disabled slot holds a target (DartMonkey's FanClubDart, real trace), keeps its timers running
+    # and a committed wind-up still fires (real trace: the Engineer's inactive SpawnTurret slot, StartsOnCooldown,
+    # counts its cooldown from placement and builds a sentry 5 s + 0.45 s after it).
     p = spec.params
     if p.get("FiresOnRoundEnd"):
+        ws.target = find_weapon_target(side, gd, ctx, tower, spec, global_range=global_range, ws=ws)
         return
     if p.get("DefaultSprite"):
         weapon_sprite_draw(side, gd, tower, ws, spec)  # [tv-super] the draw after the previous tick
@@ -535,7 +560,16 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
     if row is not None and not bool(b.alive[row]):
         row = None
     target_point = None
-    if row is not None:
+    # [tv2-dartling] CWeapon::Fire 0x10036decb-0x10036df19 / 0x10036e0df (CONFIRMED): a tower in a manual mode
+    # (+0x244 & 0xc0: ManualActive / ManualPassive), not ForwardFiring, fires along manual target (+0x264) - tower
+    # position from its launch position (TargetIsWeaponOrigin +0x274: from the manual target); its weapon's bloon
+    # target only goes to the tasks.
+    manual = (tower.targeting in ("ManualActive", "ManualPassive") and tower.aim_point is not None
+              and not spec.params.get("ForwardFiring"))
+    if manual:
+        target_point = (float(tower.aim_point[0]), float(tower.aim_point[1]))
+        ws.aim_angle = heading_to(tower.x, tower.y, *target_point)
+    elif row is not None:
         target_point = (float(b.x[row]), float(b.y[row]))
         ws.aim_angle = heading_to(tower.x, tower.y, *target_point)
     elif tower.aim_point is not None:
@@ -551,20 +585,32 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
         ws.aim_angle = heading_from_rotation(float(tower.flags.get("rotation_deg", 0.0)))
     # [verify1] CWeapon::Fire 0x10036de45: the root tasks start at CBaseTower::GetLaunchPosition (sprite FirePosition)
     # and the direction to the target is taken from there (0x10036e019-0x10036e024)
-    origin = launch_position(gd, tower)
-    if origin != (tower.x, tower.y) and target_point is not None and not spec.params.get("ForwardFiring"):
+    from bloonsim.engine.targeting import field_origin
+
+    wo = field_origin(side)
+    origin = launch_position(gd, tower, world=wo)
+    if (origin != (tower.x, tower.y) and target_point is not None and not spec.params.get("ForwardFiring")
+            and not manual):
         ws.aim_angle = heading_to(origin[0], origin[1], *target_point)
     # [tv-super] CWeapon::Fire 0x10036df1d-0x10036df89: a weapon whose own sprite has a FirePosition starts its tasks
     # at CWeapon::GetLaunchPosition instead, the direction to the target is taken from there, and a
     # TargetsIndependently weapon keeps that direction (+0xd0) for its sprite rotation (weapon_sprite_draw)
     wfp = weapon_fire_position(gd, spec)
+    manual_dir = None
+    if manual:
+        manual_dir = (f32(target_point[0] - tower.x), f32(target_point[1] - tower.y))
+        if tower_field(gd, tower, "TargetIsWeaponOrigin", False):
+            origin = target_point
     if wfp is not None:
-        origin = weapon_launch_position(tower, ws, wfp)
-        if row is not None and target_point is not None:
+        origin = weapon_launch_position(tower, ws, wfp, world=wo)
+        if row is not None:
+            # 0x10036df57-0x10036df89: with a live weapon target, also for a manual tower: target - weapon position
+            target_point = (float(b.x[row]), float(b.y[row]))
+            manual_dir = None
             ws.aim_angle = heading_to(origin[0], origin[1], *target_point)
             if spec.params.get("TargetsIndependently"):
                 ws.private["aim_dir"] = (f32(f32(target_point[0]) - origin[0]), f32(f32(target_point[1]) - origin[1]))
-    if tower.aim_point is not None and tower_field(gd, tower, "TargetIsWeaponOrigin", False):
+    if not manual and tower.aim_point is not None and tower_field(gd, tower, "TargetIsWeaponOrigin", False):
         origin = (float(tower.aim_point[0]), float(tower.aim_point[1]))
     from bloonsim.engine.tasks import take_snapshot
 
@@ -585,6 +631,8 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
 
         r = _deg_to_rad(f32(f32(float(tower.flags.get("rotation_deg", 0.0))) - 90.0))
         tctx.extra["dir"] = (f32(math.cos(r)), f32(math.sin(r)), ws.aim_angle)
+    elif manual_dir is not None:
+        tctx.extra["dir"] = (manual_dir[0], manual_dir[1], ws.aim_angle)
     elif target_point is not None:
         # [verify1] CWeapon::Fire 0x10036e019-0x10036e024: the vector handed to the root tasks = target - launch pos
         tctx.extra["dir"] = (f32(target_point[0] - origin[0]), f32(target_point[1] - origin[1]), ws.aim_angle)
