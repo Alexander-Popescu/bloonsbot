@@ -413,6 +413,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--tick-offset", default="auto")
     ap.add_argument("--tol", type=float, default=1e-5, help="relative tolerance for floats (0 = exact)")
     ap.add_argument("--ignore", action="append", default=[], help="glob on generic paths, e.g. 'bloons.*.popped'")
+    ap.add_argument("--pos-tol", type=float, default=None,
+                    help="absolute tolerance floor for x/y/px/py (default: view.POS_ABS_TOL, 4 float32 ulps of 512)")
     ap.add_argument("--coords", choices=("auto", "raw", "rect"), default="auto",
                     help="auto (default): rect when the trace has both field rects, else raw")
     ap.add_argument("--no-sync-rng", action="store_true")
@@ -422,6 +424,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     a = ap.parse_args(argv)
 
     tr = Trace.open(a.trace)
+    if a.pos_tol is not None:
+        from bloonsim.trace import view as _view
+
+        _view.POS_ABS_TOL = float(a.pos_tol)
     if a.info:
         from bloonsim.data.gamedata import load_game_data
 

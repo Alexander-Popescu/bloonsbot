@@ -88,6 +88,12 @@ LINK_FLAG_TELEPORT: Final[int] = 0x4
 #: INFERRED 20x20 on the 480x320 field (ES §5.3, UNKNOWN 8). [RE-BLOONS] formula CONFIRMED
 #: (CBloonManager::RebuildGrid @0x10010c204-0x10010c247, CGlobalVariables+0 / +4); the Steam build's screen size
 #: (widescreen layouts exist) is only known at run time, so the 20x20 value stays PROVISIONAL (dynamic check).
+#: [verify1] World (screen-layout) origin of each field: the game's node points are ``f32(json) + side offset``
+#: (CSparseGraphHelper::Load @0x1002349b2, offset from CMap::Load @0x100227c58-0x100227c88) and every position is
+#: computed there. Values = the recorded CMap rects (x0, y0) of the 512x384 Steam layout: left (16, 0), right
+#: (256, 0) (bloon-path fit of a real trace: right field exactly (256, 0)). The sim keeps side-local coordinates and
+#: does the path arithmetic in world units (engine.paths), so float32 rounding matches the game.
+FIELD_ORIGIN: Final[dict[str, tuple[float, float]]] = {"left": (16.0, 0.0), "right": (256.0, 0.0)}
 GRID_COLS: Final[int] = 24
 GRID_ROWS: Final[int] = 16
 GRID_CELL_PX: Final[tuple[float, float]] = (20.0, 20.0)

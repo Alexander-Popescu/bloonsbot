@@ -649,12 +649,12 @@ def _route_pack(routes: dict[int, "RuntimeRoute"]) -> Any:
     if hit is not None and hit[0] is routes:
         return hit[1]
     nodes = sorted(routes)
+    arrs = [routes[k].c_arrays() for k in nodes]  # [verify1] world points + field origin (engine.paths)
     pack = _core.lib_or_raise().make_routes(
-        list(nodes), [np.ascontiguousarray(routes[k].xs, dtype=np.float32) for k in nodes],
-        [np.ascontiguousarray(routes[k].ys, dtype=np.float32) for k in nodes],
+        list(nodes), [a[0] for a in arrs], [a[1] for a in arrs],
         [np.ascontiguousarray(routes[k].cum, dtype=np.float32) for k in nodes],
         [[(float(lo), float(hi)) for lo, hi in routes[k].underground] for k in nodes],
-        [bool(routes[k].underground_left_open) for k in nodes])
+        [bool(routes[k].underground_left_open) for k in nodes], [a[2] for a in arrs])
     _PACKS[key] = (routes, pack)
     return pack
 

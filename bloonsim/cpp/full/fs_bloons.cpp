@@ -123,7 +123,7 @@ static void flush(Bloons& b, std::vector<NewRow>& pending) {
 void route_point(const Route& r, float d, float* ox, float* oy, bool* ug) {
     size_t n = r.cum.size();
     if (n == 0) { *ox = 0.0f; *oy = 0.0f; }
-    else if (n == 1) { *ox = r.xs[0]; *oy = r.ys[0]; }
+    else if (n == 1) { *ox = r.xs[0] - r.ox; *oy = r.ys[0] - r.oy; }
     else {
         float dc = np_min(np_max(d, 0.0f), r.cum[n - 1]);
         i64 k;
@@ -138,8 +138,9 @@ void route_point(const Route& r, float d, float* ox, float* oy, bool* ug) {
         float x0 = r.xs[k], y0 = r.ys[k], x1 = r.xs[k + 1], y1 = r.ys[k + 1];
         float dxs = x1 - x0, dys = y1 - y0;
         float px = dxs * t, py = dys * t;
-        *ox = x0 + px;
-        *oy = y0 + py;
+        float wx = x0 + px, wy = y0 + py;  // world (the game's arithmetic), then exactly back to side-local
+        *ox = wx - r.ox;
+        *oy = wy - r.oy;
     }
     if (ug) {
         bool out = false;

@@ -174,9 +174,10 @@ struct IdMap {
 // ------------------------------------------------------------------------------------------------------------
 
 struct Route {
-    std::vector<float> xs, ys, cum;
+    std::vector<float> xs, ys, cum;            // xs/ys: world points (RuntimeRoute.c_arrays)
     std::vector<std::pair<float, float>> ug;  // [lo, hi), or (lo, hi] when ug_left_open
     bool ug_left_open = false;                 // RuntimeRoute.underground_left_open ("node_only" span)
+    float ox = 0.0f, oy = 0.0f;                // field origin: positions are world - origin (side-local)
 };
 struct RoutePack {
     std::vector<i64> node_to_route;  // node index -> route index (-1 = none)
@@ -188,11 +189,11 @@ void routepack_free(PyObject* cap) {
 }
 
 // make_routes(nodes: list[int], xs: list[f32 arr], ys: list[f32 arr], cum: list[f32 arr], ug: list[list[(lo, hi)]],
-//             left_open: list[bool])
+//             left_open: list[bool], origins: list[(ox, oy)] = none)
 PyObject* make_routes(PyObject*, PyObject* args) {
-    PyObject *nodes, *xs, *ys, *cum, *ug, *lopen;
-    if (!PyArg_ParseTuple(args, "O!O!O!O!O!O!", &PyList_Type, &nodes, &PyList_Type, &xs, &PyList_Type, &ys,
-                          &PyList_Type, &cum, &PyList_Type, &ug, &PyList_Type, &lopen))
+    PyObject *nodes, *xs, *ys, *cum, *ug, *lopen, *origins = nullptr;
+    if (!PyArg_ParseTuple(args, "O!O!O!O!O!O!|O!", &PyList_Type, &nodes, &PyList_Type, &xs, &PyList_Type, &ys,
+                          &PyList_Type, &cum, &PyList_Type, &ug, &PyList_Type, &lopen, &PyList_Type, &origins))
         return nullptr;
     Py_ssize_t n = PyList_GET_SIZE(nodes);
     if (PyList_GET_SIZE(xs) != n || PyList_GET_SIZE(ys) != n || PyList_GET_SIZE(cum) != n ||
@@ -235,6 +236,12 @@ PyObject* make_routes(PyObject*, PyObject* args) {
         int lo_open = PyObject_IsTrue(PyList_GET_ITEM(lopen, i));
         if (lo_open < 0) { delete rp; return nullptr; }
         r.ug_left_open = lo_open != 0;
+        if (origins && i < PyList_GET_SIZE(origins)) {
+            double ox, oy;
+            if (!PyArg_ParseTuple(PyList_GET_ITEM(origins, i), "dd", &ox, &oy)) { delete rp; return nullptr; }
+            r.ox = (float)ox;
+            r.oy = (float)oy;
+        }
     }
     return PyCapsule_New(rp, "bloonsim.RoutePack", routepack_free);
 }
@@ -243,7 +250,7 @@ PyObject* make_routes(PyObject*, PyObject* args) {
 inline void position_at(const Route& r, float d, float* ox, float* oy) {
     size_t n = r.cum.size();
     if (n == 0) { *ox = 0.0f; *oy = 0.0f; return; }
-    if (n == 1) { *ox = r.xs[0]; *oy = r.ys[0]; return; }
+    if (n == 1) { *ox = r.xs[0] - r.ox; *oy = r.ys[0] - r.oy; return; }
     float dc = np_min(np_max(d, 0.0f), r.cum[n - 1]);
     // searchsorted(cum, dc, 'right') - 1   (NaN sorts last -> n)
     i64 k;
@@ -263,8 +270,10 @@ inline void position_at(const Route& r, float d, float* ox, float* oy) {
     float dys = y1 - y0;
     float px = dxs * t;
     float py = dys * t;
-    *ox = x0 + px;
-    *oy = y0 + py;
+    float wx = x0 + px;  // world (the game's own arithmetic)
+    float wy = y0 + py;
+    *ox = wx - r.ox;  // exact: world -> side-local
+    *oy = wy - r.oy;
 }
 
 // RuntimeRoute.underground_mask for one distance: (lo, hi] when left-open (the confirmed "node_only" span), else

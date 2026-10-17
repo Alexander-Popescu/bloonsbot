@@ -214,10 +214,11 @@ bool dict_from_py(PyObject* o, Dict* out);
 // ------------------------------------------------------------------------------------------------------------
 
 struct Route {
-    std::vector<float> xs, ys, cum;
+    std::vector<float> xs, ys, cum;  // xs/ys: world points (engine.paths RuntimeRoute.c_arrays)
     std::vector<std::pair<float, float>> ug;
     bool ug_left_open = false;
     float length = 0.0f;
+    float ox = 0.0f, oy = 0.0f;  // field origin: route_point returns world - origin (side-local)
 };
 
 struct MapSide {
