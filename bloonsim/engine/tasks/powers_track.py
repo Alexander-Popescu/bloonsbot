@@ -21,6 +21,18 @@ Every track power goes through ``CPowerFactory::FirePowerTasks`` @0x10012b5aa (`
 * **CWeapon::Fire** @0x10036db8e then gives every root task the weapon and user tower, ``CanHitCamo`` = the weapon's
   ``CanSelfTargetCamo`` if present, else ``Mod.CanTargetCamo(tower CanTargetCamo)`` (0x10036dd7a-0x10036de31; true for
   every track tower) and fires it at ``(target, launch position, target - launch)``.
+* **Root projectiles get no bloon** ([fix-manual], :func:`run_root_tasks`). ``CWeapon::Fire`` passes the weapon
+  target +0xc8 to every root task (0x10036df97) and ``CProjectile::FireAt`` @0x10041a02e stores it unconditionally
+  (+0x2e8, 0x10041a051; nothing in FireAt clears it, and tower darts keep theirs: park trace, Dartling projectiles
+  carry their weapon's target). Yet all three Monkey Acid blobs of the park trace (slot 0, ticks 1965 / 4423 /
+  16968) are recorded with target 0 at creation, with Red / Pink / Lead bloons 2.0 / 3.9 / 10.2 px from the drop
+  point, inside ``Mod.TargetRange`` 12.5. So the GetFirstBloon of FirePowerTasks returned null there; the static code
+  does not show why (same bloon manager, filter +0x48 reset to the empty +0x50 by every user, bloons active and
+  unpopped). The sim models the observation for the root ``Projectile`` / ``RBEProjectile`` / ``Harpoon`` tasks only
+  (blobs and bundle piles: Continual collision without terminate tasks, so the target has no effect besides the
+  recorded field). Lightning Bolts' first bolt (FireOverTime FireAt bloon) keeps the GetFirstBloon target: OPEN, lldb
+  check = break at 0x10012b9de after placing Monkey Acid on bloons and read rax (target) and the range xmm0 at
+  0x10012b88e.
 
 ``power_context`` applies these to every track power except :data:`LEGACY_CONTEXT_POWERS` (Red Hot Spikes keeps the
 WS4 context the golden digests were recorded with: no task reference, no camo; see docs/simulator/powers/track.md).
@@ -135,6 +147,29 @@ def power_context(ms: "MatchState", gd: "GameData", ctx: "StepContext", pd: "Pow
     return dataclasses.replace(tctx, ref=("weapon", w.folder, w.file), path=(), origin=(f32(lx), f32(ly)),
                                target_point=(f32(lx), f32(ly)), target_bloon=target, heading=heading,
                                can_hit_camo=weapon_camo(gd, tower, w), extra=extra)
+
+
+#: Root task types fired with no bloon by a track power (module doc, "Root projectiles get no bloon").
+NO_TARGET_ROOT_TYPES: frozenset[str] = frozenset({"Projectile", "RBEProjectile", "Harpoon"})
+
+
+def root_task_context(task: "TaskSpec", tctx: TaskContext) -> TaskContext:
+    """The context a track power's root ``task`` is fired with: :func:`power_context`'s, without the weapon target
+    for a root projectile (park trace: the Monkey Acid blob's CProjectile+0x2e8 is null, module doc). The direction
+    and heading stay (they only matter for a moving or spreading projectile)."""
+    if task.type in NO_TARGET_ROOT_TYPES and tctx.target_bloon is not None:
+        return dataclasses.replace(tctx, target_bloon=None)
+    return tctx
+
+
+def run_root_tasks(tasks: Any, tctx: TaskContext) -> None:
+    """``engine.tasks.run_tasks`` over a track power weapon's root list, each task with :func:`root_task_context`."""
+    for i, task in enumerate(tasks):
+        c = root_task_context(task, tctx)
+        if c.ref:
+            run_task(task, dataclasses.replace(c, path=c.path + (i,), extra=dict(c.extra)))
+        else:
+            run_task(task, c)
 
 
 def _weapon_of(tctx: TaskContext) -> "WeaponSpec | None":

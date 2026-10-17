@@ -26,6 +26,7 @@ cash cost (`PowerEnergyCost`). `PowerGlobalCooldown` of the ruleset applies (4 s
 | Weapon target: unless the weapon mode is ManualActive/ManualPassive/None, the tower's TargetingMode (First for every track tower) picks `GetFirstBloon(pos, Mod.TargetRange)` etc. | 0x10012b817-0x10012b9de | `power_context` → `_any_target` |
 | The getters read the bloon manager's filter pointer +0x48, which `CBaseTower::ProcessWeapon` resets to the manager's own **empty** filter (+0x50) on return: camo and underground bloons are eligible | 0x1002b31f7-0x1002b31ff, ctor @0x10010714c | `rows_in_range(camo_ok=True, underground_ok=True)` |
 | `CWeapon::Fire` @0x10036db8e: user tower, `CanHitCamo` = weapon `CanSelfTargetCamo` if present, else `Mod.CanTargetCamo(tower CanTargetCamo)` (true for every track tower); FireAt(target, launch position, target − launch) | 0x10036dd7a-0x10036de31, 0x10036dff1-0x10036e024 | `power_context`: `ref = ("weapon", folder, file)`, `can_hit_camo`, `underground_ok` = weapon `CanTargetUnderground`, origin = `launch_position` (no track sprite has a FirePosition) |
+| [fix-manual] Root projectiles are recorded with no target: `CProjectile::FireAt` @0x10041a02e stores the passed bloon unconditionally (+0x2e8, 0x10041a051), yet the park trace's three Monkey Acid blobs have +0x2e8 = 0 with bloons 2-10 px from the drop point (range 12.5), so the GetFirstBloon above returned null there (cause not visible statically) | 0x10036df97, 0x10041a051 | `run_root_tasks` / `root_task_context`: root Projectile / RBEProjectile / Harpoon tasks get `target_bloon = None` (no behavioural effect for the piles; RHS legacy context unchanged). Lightning Bolts keeps the GetFirstBloon bloon for its first bolt (open question 5) |
 
 **Red Hot Spikes keeps the old context** (`LEGACY_CONTEXT_POWERS`): it is the only track power in the golden matches,
 and every field of its pile is in the state digest. Its pile is therefore still fired without a task reference and
@@ -122,3 +123,7 @@ Existing knobs used unchanged: `track_power_seed` (0, CONFIRMED), `track_power_u
    spectator traces only show the network path).
 4. Shield on maps with a pattern modifier: what the pattern modifier's node list (vtable +0x20) returns (no 6.24 map
    where it changes the result).
+5. [fix-manual] Why FirePowerTasks' `GetFirstBloon(pos, Mod.TargetRange)` returns null for the Monkey Acid blobs of
+   the park trace (§1), and whether a local player's power (CPowerButton path) and Lightning Bolts' first bolt get
+   the same null. lldb: place Monkey Acid on bloons, break at 0x10012b88e (range in xmm0) and 0x10012b9de (target in
+   rax).
