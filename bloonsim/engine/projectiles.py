@@ -235,13 +235,18 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         if r is not None:
             s = f32(float(spread))
             deg = f32(f32(f32(float(r)) / f32(_TWO31 / s)) + f32(-0.5 * s))
-            if d0 is not None:
-                # [tv2-dartling] CProjectile::FireAt 0x10041a1d0-0x10041a23e (CONFIRMED): the passed vector ->
-                # GetAngleFromVector2 @0x1008d7138 (atan2f(y, x) * 180 / pi, float32) + spread, then
-                # GetVector2FromAngle(angle, 1) (float32 path, Dartling Gun spread)
-                a = f32(f32(f32(math.atan2(d0[1], d0[0])) * 180.0) / _PI_F32)
-                spread_dir = vector_from_angle(f32(a + deg))
-            heading = heading + math.radians(deg)
+            if kw.get("heading") is None:
+                # [tv2-apprentice][tv2-dartling] CProjectile::FireAt 0x10041a1d0-0x10041a23e (CONFIRMED): the passed
+                # direction (+0x2d4) is rotated in float32 degrees: GetAngleFromVector2 @0x1008d7138
+                # (f32(atan2f(y, x) * 180) / pi) + spread @0x10041a22d, then GetVector2FromAngle(angle, 1)
+                # @0x10041a239 (real trace: Dragon's Breath flames, Dartling Gun spread). fire_direction is the
+                # weapon's vector (d0) when it still matches the heading, else the heading's unit vector.
+                dx, dy = (float(d0[0]), float(d0[1])) if d0 is not None else fire_direction(tctx)
+                ang = f32(f32(f32(math.atan2(dy, dx)) * 180.0) / _PI_F32)
+                spread_dir = vector_from_angle(f32(ang + deg))
+                heading = math.atan2(spread_dir[0], -spread_dir[1])
+            else:
+                heading = heading + math.radians(deg)
     # Pierce. [WS9][merge] CProjectile::FireAt @0x10041a06c-0x10041a0b8 (CONFIRMED): if pierce != -1 and
     # !ForcePersists (+0x2f0): pierce = CalculatePoppingPower(pierce) (modifiers, then max(p, 1)); ForcePersists
     # keeps NumPersists verbatim (no max either: the clamp lives only inside CalculatePoppingPower).
@@ -322,6 +327,8 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
             d = mv["Direction"]
             p.heading = math.atan2(float(d[0]), -float(d[1]))
             fx, fy = f32(float(d[0])), f32(float(d[1]))
+        elif spread_dir is not None:
+            fx, fy = spread_dir
         elif kw.get("heading") is None and not spread:
             fx, fy = fire_direction(tctx)
         elif spread_dir is not None:
@@ -544,6 +551,16 @@ def terminate(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projecti
 
         r = row_of(side, carried)
         if r is not None and bool(side.bloons.alive[r]):
+            hit_row = r
+    elif p.target_bloon is not None:
+        # [tv2-apprentice] CProjectile::Terminate @0x10041ad98 fires every terminate task at the projectile's target
+        # (+0x2e8, set by FireAt @0x10041a051, cleared once popped by Process @0x10041a738); CApplyDamageTask::FireAt
+        # @0x100392d72 damages any non-null bloon. Real trace: each expiring Phoenix flame deals its MOABMauler damage
+        # (TasksToProcessOnTerminate [1]) to its target ZOMG.
+        from bloonsim.engine.targeting import row_of
+
+        r = row_of(side, p.target_bloon)
+        if r is not None and bool(side.bloons.alive[r]) and not bool(side.bloons.popped[r]):
             hit_row = r
     p.private["payload_fired"] = True
     _run_children(side, gd, ctx, p, task, on_term, hit_row=hit_row, at=(p.x, p.y))

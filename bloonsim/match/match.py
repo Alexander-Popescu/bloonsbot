@@ -10,8 +10,8 @@ state. Players never get the state, only Observations.
 3. ``phases.POST_ORDER``. Then ``tick += 1``.
 ``dt`` is always ``constants.DT`` (float32 1/60).
 
-Actions: a player's own actions apply to their own field at APPLY_ACTIONS of the stamped tick (UseAbility at
-LATE_ACTIONS, after that tick's update, like the real game's ability button). Their cross-field
+Actions: a player's own actions apply to their own field at APPLY_ACTIONS of the stamped tick (UseAbility as
+the game's ability button: BeginFiring there, fired by that tick's TOWERS phase). Their cross-field
 effects (sends, Bloon Boost) travel through ``match.network``.
 
 Sim conventions:
@@ -430,13 +430,13 @@ def apply_pending_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") 
 
 
 def is_late_action(action: "Action") -> bool:
-    """[verify1] Actions the real game applies *after* the tick's update (LATE_ACTIONS): the ability button is
-    handled after the fixed-step loop, so the frame of the click already shows the ability weapon in cooldown with
-    timer 0 and its new tasks unmoved at the launch point (real Sandbox trace frame 4545, MOAB Assassin). Placements,
-    upgrades, sells and targeting match the trace at APPLY_ACTIONS."""
-    from bloonsim.match.actions import UseAbility
-
-    return isinstance(action, UseAbility)
+    """Actions applied *after* the tick's update (LATE_ACTIONS). [tv2-apprentice] None any more: UseAbility applies
+    at APPLY_ACTIONS as the button's BeginFiring (WINDUP, timer 0, ``abilities.use_ability(begin=True)``) and the
+    TOWERS phase fires it, which also gives the [verify1] observation (frame of the click: ability weapon in
+    cooldown with timer 0, its new tasks unmoved at the launch point, MOAB Assassin frame 4545) and in addition
+    processes a launched aircraft in the click tick's AIRCRAFT phase (real trace: Summon Phoenix's first flame one
+    tick earlier than with the old LATE application). The phase is kept for overrides (``trace.diff``)."""
+    return False
 
 
 def apply_late_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
@@ -752,7 +752,7 @@ def _do_ability(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     if t is None:
         return reject(why)
     reason = abilities.use_ability(ms, gd, ctx, sa.player, a.tower_id, a.slot,
-                                   target_tower_id=getattr(a, "target_tower_id", None))
+                                   target_tower_id=getattr(a, "target_tower_id", None), begin=True)
     if reason is not None:
         return reject(reason)
     ctx.emit(Event(kind=EventKind.ABILITY_USED, tick=ctx.tick, player=sa.player, side=sa.player,

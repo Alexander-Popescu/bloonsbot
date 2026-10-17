@@ -164,8 +164,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       regrows never move in theirs) -> ``SandboxSpawn(type, camo, regen)`` by player s at ``t``.
     * ``sandbox``: the first frame of an active round (round record ``active`` 0 -> 1 or a new round number) ->
       ``SandboxStartRound(round)`` by player s at ``t`` (a Sandbox game never starts a round by itself).
-    * a ManuallyFired weapon whose shot count goes up -> ``UseAbility(tower, slot)`` at ``t`` (the sim applies it in
-      LATE_ACTIONS, after the step, like the game's ability button: frame ``t`` already shows the weapon in cooldown
+    * a ManuallyFired weapon whose shot count goes up -> ``UseAbility(tower, slot)`` at ``t`` (the sim applies it at
+      APPLY_ACTIONS as the button's BeginFiring and TOWERS fires it: frame ``t`` already shows the weapon in cooldown
       with timer 0 and the new tasks unmoved).
     Not derived (noted): banana / bank collection, tower commands, aim points, ability targets (Overclock).
     The sim stamp is ``t - tick_offset``. With subsampled traces (``every > 1``) stamps are only accurate to the

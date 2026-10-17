@@ -495,7 +495,10 @@ static void terminate(Ctx& c, Side& side, Projectile& p, Task& task, bool run_ta
     if (n.term_tasks_only_at_zero && p.pierce_left != 0) return;
     if (n.on_term.empty()) return;
     set_payload_fired(p);
-    run_proj_children(c, side, p, n.on_term, false, 0, p.x, p.y);
+    // [tv2-apprentice] CProjectile::Terminate @0x10041ad98: the terminate tasks fire at the live target (+0x2e8)
+    i64 r = p.has_target ? side.bloons.row_of(p.target_bloon) : -1;
+    bool ok = r >= 0 && side.bloons.alive[(size_t)r] && !side.bloons.popped[(size_t)r];
+    run_proj_children(c, side, p, n.on_term, ok, ok ? r : 0, p.x, p.y);
 }
 
 static void on_collision(Ctx& c, Side& side, Projectile& p, Task& task, i64 row) {
@@ -742,7 +745,15 @@ static void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
         if (tower_rng_next(c, t, &r)) {
             double s = f32(n.spread);
             double deg = f32(f32(f32((double)r) / f32(2147483648.0 / s)) + f32(-0.5 * s));
-            heading = heading + deg * DEG_TO_RAD;
+            // [tv2-apprentice] engine.projectiles.spawn_projectile: float32 degrees from the direction vector
+            // (GetAngleFromVector2 @0x1008d7138, GetVector2FromAngle @0x1008d715a); the direction here is the
+            // heading's unit vector (Python's fire_direction fallback)
+            const double PI_F = 3.1415927410125732;
+            double dx = f32(std::sin(heading)), dy = f32(-std::cos(heading));
+            double ang = f32(f32(f32(std::atan2(dy, dx)) * 180.0) / PI_F);
+            double rad = f32(f32(f32(ang + deg) / 180.0) * PI_F);
+            double vx = f32(std::cos(rad)), vy = f32(std::sin(rad));
+            heading = std::atan2(vx, -vy);
         }
     }
     i64 np = n.num_persists;
@@ -1220,11 +1231,13 @@ static void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w
     advance_sequence(*tt, slot);
 }
 
-static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {    const TowerSpec& ts = spec_of(c.s, t);
+static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
+    const TowerSpec& ts = spec_of(c.s, t);
     i64 tgt = find_weapon_target(c, side, t, ts, w);
     ws.has_target = tgt >= 0;
     ws.target = tgt >= 0 ? tgt : 0;
-    // CBaseTower::ProcessWeapon @0x1002b2d96: FindTarget for every slot, the slot enable is checked by the weapon
+    // CBaseTower::ProcessWeapon @0x1002b2d96: FindTarget for every slot (also disabled ones, CBaseTower::Process
+    // 0x1002b27c7 / 0x1002b27f0), the slot enable is checked by the weapon
     if (!ws.enabled) return;
     if (w.fires_on_round_end) return;
     if (ws.has_target) {
