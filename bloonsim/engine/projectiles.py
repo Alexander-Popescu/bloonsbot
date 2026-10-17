@@ -944,6 +944,19 @@ def _keep_on_screen(p: ProjectileState) -> None:
         p.heading = math.atan2(dx, -dy)
 
 
+def world_step(side: "SideState", p: "ProjectileState", sx: float, sy: float) -> tuple[float, float]:
+    """[tv2-bucc] ``pos += step`` on the game's world position (side frame + ``constants.FIELD_ORIGIN``), float32.
+    Returns the new side-frame position; the world position is kept in ``p.private["wpos"]`` (reused while the side
+    position is still its rounding, i.e. nothing else moved the projectile)."""
+    ox, oy = C.FIELD_ORIGIN.get(getattr(side, "map_side", ""), (0.0, 0.0))
+    w = p.private.get("wpos")
+    if w is None or f32(w[0] - ox) != p.x or f32(w[1] - oy) != p.y:
+        w = (f32(p.x + ox), f32(p.y + oy))
+    wx, wy = f32(w[0] + sx), f32(w[1] + sy)
+    p.private["wpos"] = (wx, wy)
+    return f32(wx - ox), f32(wy - oy)
+
+
 def _move_forward(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
     """``CForwardMovement::Process`` @0x1003f4f3e ([VERIFY] re-read): step = dir * Mod.ProjectileSpeed(speed) * dt
     (float32); KeepOnScreen; pos += step; travelled += |step|; ``cutoff > 0 and travelled >= cutoff`` ->
@@ -956,8 +969,12 @@ def _move_forward(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
         else:
             dx, dy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
         sx, sy = f32(f32(spd * dx) * ctx.dt), f32(f32(spd * dy) * ctx.dt)
-        p.x = f32(p.x + sx)
-        p.y = f32(p.y + sy)
+        # [tv2-bucc] the game adds the step to the world position (side frame + FIELD_ORIGIN): on the right field
+        # (x + 256) the float32 sum rounds on the world ulp (trace 030424: a grape's world x grows by exactly 2.292175
+        # every tick while the side-frame sum alternates 2.292145 / 2.292175). On the own field the world value minus
+        # the origin is exact; over the other field (world x < origin: a carrier plane's dart) the side frame is
+        # coarser, so the world value is kept beside it (private "wpos") while the side value is its rounding.
+        p.x, p.y = world_step(side, p, sx, sy)
         if mv.get("KeepOnScreen"):
             _keep_on_screen(p)
         p.travelled = f32(p.travelled + f32(math.sqrt(f32(f32(sx * sx) + f32(sy * sy)))))
