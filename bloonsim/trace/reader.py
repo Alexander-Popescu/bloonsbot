@@ -5,9 +5,9 @@
 >>> for fr in tr.frames():                # in file order (slot 0 / slot 1 interleaved)
 ...     fr.slot, fr.tick, fr.player["cash"], len(fr.bloons)
 
-Every record becomes a plain dict keyed by the schema field names. Names are resolved on the fly:
-``tr.typenames[0]`` (tower TypeNames, flag ``1 << i``), ``tr.typenames[1]`` (powers), ``tr.classes`` (vtable ->
-C++ class name).
+Every record becomes a plain dict keyed by the schema field names. Name tables are complete on first access (one
+metadata-only scan of the file): ``tr.typenames[0]`` (tower TypeNames, flag ``1 << i``), ``tr.typenames[1]``
+(powers), ``tr.classes`` (vtable -> C++ class name), ``tr.setup(slot)`` (map, mode, loadout; version >= 2).
 """
 
 from __future__ import annotations
@@ -65,6 +65,20 @@ def decode_record(t: int, payload: bytes, schema: F.Schema | None = None,
         d["name"] = rest[: d["name_len"]].decode("utf-8", "replace")
     elif t == F.R_NOTE:
         d["text"] = rest[: d["len"]].decode("utf-8", "replace")
+    elif t == F.R_SETUP:
+        d["map"] = rest[: d["map_len"]].decode("utf-8", "replace")
+        off = d["map_len"]
+        for key, n in (("rules", d["n_rules"]), ("towers", d["n_towers"]), ("powers", d["n_powers"])):
+            out = []
+            for _ in range(n):
+                if off + 2 > len(rest):
+                    break
+                (ln,) = struct.unpack_from("<H", rest, off)
+                out.append(rest[off + 2: off + 2 + ln].decode("utf-8", "replace"))
+                off += 2 + ln
+            d[key] = out
+        gm = d["game_mode"]
+        d["game_mode_name"] = F.GAME_MODES[gm] if 0 <= gm < len(F.GAME_MODES) else f"?{gm}"
     return d
 
 
@@ -156,37 +170,122 @@ def read_header(fh: BinaryIO) -> dict[str, Any]:
     hdr = json.loads(fh.read(n).decode("utf-8"))
     if hdr.get("format") != F.FORMAT_NAME:
         raise TraceFormatError(f"unexpected format {hdr.get('format')!r}")
-    if int(hdr.get("version", 0)) != F.VERSION:
+    if int(hdr.get("version", 0)) not in F.SUPPORTED_VERSIONS:
         raise TraceFormatError(f"unsupported version {hdr.get('version')!r}")
     return hdr
 
 
+#: records that only describe the trace (names, match, setup, notes); :meth:`Trace.load_tables` reads just these
+_META = (F.R_MATCH, F.R_TYPENAMES, F.R_CLASS, F.R_NOTE, F.R_SETUP)
+
+
 class Trace:
+    """A trace file. The name tables (``typenames``, ``typemodes``, ``classes``), ``match``, ``setups`` and
+    ``notes`` are complete on first access: the first lookup scans the whole file once (metadata records only),
+    so ``Names.of_trace(tr)`` works before any frame was read."""
+
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         with self.path.open("rb") as fh:
             self.header = read_header(fh)
+        self.version = int(self.header.get("version", 1))
         self.schemas = F.schema_from_header(self.header) or dict(F.SCHEMAS)
         for t, s in F.SCHEMAS.items():
             self.schemas.setdefault(t, s)
         self._structs = {t: struct.Struct(s.fmt) for t, s in self.schemas.items()}
-        self.match: dict[str, Any] | None = None
-        self.typenames: dict[int, list[str]] = {}
-        self.typemodes: dict[int, int] = {}
-        self.classes: dict[int, str] = {}
-        self.notes: list[str] = []
+        self._match: dict[str, Any] | None = None
+        self._typenames: dict[int, list[str]] = {}
+        self._typemodes: dict[int, int] = {}
+        self._classes: dict[int, str] = {}
+        self._notes: list[str] = []
+        self._setups: dict[int, list[dict[str, Any]]] = {}
+        self._tables_loaded = False
         self.unknown_records = 0
 
     @classmethod
     def open(cls, path: str | Path) -> "Trace":
         return cls(path)
 
+    # ---- metadata (complete on first access) ----
+    def load_tables(self) -> None:
+        """Read every metadata record once (idempotent). A damaged tail keeps what was read before it."""
+        if self._tables_loaded:
+            return
+        notes: list[str] = []
+        setups: dict[int, list[dict[str, Any]]] = {}
+        try:
+            with self.path.open("rb") as fh:
+                read_header(fh)
+                for t, payload in iter_raw_records(fh):
+                    if t in _META and t in self.schemas:
+                        self._absorb(t, self.decode(t, payload), notes, setups)
+        except TraceFormatError:
+            pass
+        self._notes, self._setups = notes, setups
+        self._tables_loaded = True
+
+    def _absorb(self, t: int, d: dict[str, Any], notes: list[str] | None,
+                setups: dict[int, list[dict[str, Any]]] | None) -> None:
+        if t == F.R_MATCH:
+            if self._match is None:
+                self._match = d
+        elif t == F.R_TYPENAMES:
+            # re-sent whenever the engine's list grows: keep the longest (later lists extend earlier ones)
+            if len(d["names"]) >= len(self._typenames.get(d["category"], [])):
+                self._typenames[d["category"]] = d["names"]
+                self._typemodes[d["category"]] = d.get("mode", 0)
+        elif t == F.R_CLASS:
+            self._classes[d["vtable"]] = d["name"]
+        elif t == F.R_NOTE:
+            if notes is not None:
+                notes.append(d["text"])
+        elif t == F.R_SETUP:
+            if setups is not None:
+                setups.setdefault(d["slot"], []).append(d)
+
+    @property
+    def match(self) -> dict[str, Any] | None:
+        self.load_tables()
+        return self._match
+
+    @property
+    def typenames(self) -> dict[int, list[str]]:
+        self.load_tables()
+        return self._typenames
+
+    @property
+    def typemodes(self) -> dict[int, int]:
+        self.load_tables()
+        return self._typemodes
+
+    @property
+    def classes(self) -> dict[int, str]:
+        self.load_tables()
+        return self._classes
+
+    @property
+    def notes(self) -> list[str]:
+        self.load_tables()
+        return self._notes
+
+    @property
+    def setups(self) -> dict[int, list[dict[str, Any]]]:
+        """slot -> every ``setup`` record of that slot in file order (empty for version-1 traces)."""
+        self.load_tables()
+        return self._setups
+
+    def setup(self, slot: int) -> dict[str, Any] | None:
+        """The first ``setup`` record of ``slot`` (the configuration the match started with), or None."""
+        s = self.setups.get(slot)
+        return s[0] if s else None
+
     # ---- decoding ----
     def decode(self, t: int, payload: bytes) -> dict[str, Any]:
         return decode_record(t, payload, self.schemas[t], self._structs[t])
 
     def records(self) -> Iterator[tuple[int, dict[str, Any]]]:
-        """Every decoded record in file order (also updates match/typenames/classes/notes)."""
+        """Every decoded record in file order (also fills the name tables, if not loaded yet)."""
+        loaded = self._tables_loaded
         with self.path.open("rb") as fh:
             read_header(fh)
             for t, payload in iter_raw_records(fh):
@@ -194,15 +293,8 @@ class Trace:
                     self.unknown_records += 1
                     continue
                 d = self.decode(t, payload)
-                if t == F.R_MATCH:
-                    self.match = d
-                elif t == F.R_TYPENAMES:
-                    self.typenames[d["category"]] = d["names"]
-                    self.typemodes[d["category"]] = d.get("mode", 0)
-                elif t == F.R_CLASS:
-                    self.classes[d["vtable"]] = d["name"]
-                elif t == F.R_NOTE:
-                    self.notes.append(d["text"])
+                if not loaded and t in _META:
+                    self._absorb(t, d, None, None)
                 yield t, d
 
     def frames(self, slot: int | None = None) -> Iterator[Frame]:

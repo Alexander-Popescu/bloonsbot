@@ -6,7 +6,9 @@
 //   distance, health, flags, statuses), towers + weapons (timers, state, target id, ammo, shots), tasks/projectiles
 //   (position, previous position, pierce, MOAB hit-list size), cash/lives/income/income timer, round state, round
 //   timers, sent-wave queues, power trackers and every RNG state the engine keeps (tower, round factory, bloon
-//   manager). Format: docs/ground_truth/RUNBOOK.md and bloonsim/trace/format.py (the header carries the schema).
+//   manager). Once per slot it also writes the match setup (map name, field side, game mode, rule names, tower and
+//   power loadout), so a trace is self-describing.
+//   Format: docs/ground_truth/RUNBOOK.md and bloonsim/trace/format.py (the header carries the schema).
 //
 // How it hooks (read-only; nothing in the game's behaviour changes)
 //   * vtable slot CGameScreen::Process (vtable entry 0x100c2f6c8, vptr+0x88): records the screen pointer, detects the
@@ -44,6 +46,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cctype>
 #include <condition_variable>
 #include <cmath>
 #include <cstdarg>
@@ -73,6 +76,7 @@ enum : uint16_t {
     R_MATCH = 1,
     R_TYPENAMES = 2,
     R_CLASS = 3,
+    R_SETUP = 4,
     R_FRAME = 10,
     R_PLAYER = 11,
     R_ROUND = 12,
@@ -103,6 +107,9 @@ const Schema kSchemas[] = {
      "category count mode  (then count x [u16 len, bytes]; category 0 towers, 1 powers; mode 0: flag = 1 << i, "
      "else flag = i)"},
     {R_CLASS, "class", "<QH", "vtable name_len  (then name bytes)"},
+    {R_SETUP, "setup", "<BBHiiiiHHHH",
+     "slot pad0 pad1 side game_mode game_type difficulty map_len n_rules n_towers n_powers  (then map_len map bytes, "
+     "then n_rules + n_towers + n_powers x [u16 len, bytes]; side 0 left 1 right; game_mode = eGameModes)"},
     {R_FRAME, "frame", "<BBBBIdffffIII",
      "slot over1 over2 recorded_every tick clock step acc speed procmul n_bloons n_towers n_tasks"},
     {R_PLAYER, "player", "<ddfifdfB",
@@ -368,7 +375,7 @@ bool out_open(const std::string& path, const std::string& extra_json) {
     std::lock_guard<std::mutex> fl(g_out.fmu);
     g_out.f = fopen(path.c_str(), "wb");
     if (!g_out.f) return false;
-    std::string js = "{\"format\":\"btdb-trace\",\"version\":1,\"game\":\"BTDB-Steam 6.24\",\"uuid\":\"";
+    std::string js = "{\"format\":\"btdb-trace\",\"version\":2,\"game\":\"BTDB-Steam 6.24\",\"uuid\":\"";
     char u[40];
     snprintf(u, sizeof u, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X", kUUID[0], kUUID[1],
              kUUID[2], kUUID[3], kUUID[4], kUUID[5], kUUID[6], kUUID[7], kUUID[8], kUUID[9], kUUID[10], kUUID[11],
@@ -406,6 +413,7 @@ struct MatchState {
     std::unordered_map<uintptr_t, uint32_t> paths[2];
     size_t tower_names_sent = 0;
     size_t power_names_sent = 0;
+    uintptr_t setup_profile[2] = {0, 0};  // CGameProfile the last setup record of the slot describes
 } g_match;
 uint32_t g_match_counter = 0;
 
@@ -472,6 +480,57 @@ void send_type_names(uintptr_t gsp) {
     send_names(1, rp(gsp, GSP_PF), PF_CONVERTOR, g_match.power_names_sent);
 }
 
+// vector<std::string> (24-byte libc++ strings); empty when implausible
+std::vector<std::string> read_string_vec(uintptr_t vec, size_t limit = 64) {
+    std::vector<std::string> out;
+    size_t n = vec_len(vec, 24);
+    if (n > limit) return out;
+    uintptr_t b = rd<uintptr_t>(vec, 0);
+    for (size_t i = 0; i < n; ++i) {
+        std::string s = read_string(b + 24 * i);
+        if (s.size() > 255) s.resize(255);
+        out.push_back(s);
+    }
+    return out;
+}
+
+// Match configuration of one slot, sent before its first frame and again if its CGameProfile is replaced:
+//   map name      CGame+0xe8 SGameScreenPacket copy, +0x350 std::string (CGame::ResetGame -> CGame::LoadMap -> CMap::Load
+//                 "Assets/JSON/LevelDefinitions/" + name), field side packet+0x8 (CMap::eSide: 0 left, else right)
+//   rule names    packet+0x320 vector<std::string> (CGame::LoadRules -> CGameRuleFactory::GetInfo)
+//   mode etc.     CGameProfile+0x94 eGameModes, +0x90 eGameType, +0x98 eGameDifficulty (CGameProfile::StartGame)
+//   loadout       CGameProfile+0x188 tower names, +0x1a0 power names (copies of SGameSetup+0x70 / +0x88)
+void send_setup(int slot, uintptr_t game, uintptr_t prof) {
+    if (!game || !prof || g_match.setup_profile[slot] == prof) return;
+    g_match.setup_profile[slot] = prof;
+    uintptr_t pk = game + GAME_PACKET;
+    std::string map = read_string(pk + PACKET_MAP_NAME);
+    if (map.size() > 255) map.resize(255);
+    std::vector<std::string> lists[3] = {read_string_vec(pk + PACKET_RULE_NAMES), read_string_vec(prof + PROFILE_TOWERS),
+                                         read_string_vec(prof + PROFILE_POWERS)};
+    Rec r;
+    r.u8(static_cast<uint8_t>(slot));
+    r.u8(0);
+    r.u16(0);
+    r.i32(rd<int32_t>(pk, PACKET_SIDE));
+    r.i32(rd<int32_t>(prof, PROFILE_GAME_MODE));
+    r.i32(rd<int32_t>(prof, PROFILE_GAME_TYPE));
+    r.i32(rd<int32_t>(prof, PROFILE_DIFFICULTY));
+    r.u16(static_cast<uint16_t>(map.size()));
+    for (const auto& l : lists) r.u16(static_cast<uint16_t>(l.size()));
+    r.bytes(map.data(), map.size());
+    for (const auto& l : lists) {
+        for (const std::string& s : l) {
+            r.u16(static_cast<uint16_t>(s.size()));
+            r.bytes(s.data(), s.size());
+        }
+    }
+    emit(R_SETUP, r);
+    logf("setup slot %d: map=%s side=%d mode=%d rules=%zu towers=%zu powers=%zu", slot, map.c_str(),
+         rd<int32_t>(pk, PACKET_SIDE), rd<int32_t>(prof, PROFILE_GAME_MODE), lists[0].size(), lists[1].size(),
+         lists[2].size());
+}
+
 uint32_t bloon_id(uintptr_t b) { return b ? rd<uint32_t>(b, BLOON_ID) : 0; }
 uint32_t tower_id(uintptr_t t) { return t ? rd<uint32_t>(t, TOWER_ID) : 0; }
 
@@ -487,6 +546,7 @@ void snapshot(int slot, uintptr_t ctrl, uintptr_t game) {
     uint32_t tick = g_match.tick[slot];
 
     send_type_names(gsp);
+    send_setup(slot, game, prof);
 
     size_t nb = vec_len(bm + BM_BLOONS, 8), nt = vec_len(tm + TM_TOWERS, 8), nk = vec_len(wtm + WTM_TASKS, 8);
     {
@@ -794,11 +854,24 @@ void end_match(const char* why) {
     g_match = MatchState();
 }
 
-std::string trace_path() {
+// <dir>/battles_tv/ when spectating, else <dir>/validation/; btdb_<date>_<time>_<map>_<mode>_m<n>.btrace
+// (map = SGameScreenPacket+0x350 of slot 0's CGame, mode = packet+0x54 eGameModes; "unknown" if unreadable)
+std::string trace_path(uintptr_t game, bool spectating) {
+    static const char* kModes[] = {"Assault", "Defense", "Arena", "CardBattle", "Training", "Sandbox"};
     char ts[64];
     time_t t = time(nullptr);
     strftime(ts, sizeof ts, "%Y%m%d_%H%M%S", localtime(&t));
-    return g_dir + "/btdb_" + ts + "_p" + std::to_string(getpid()) + "_m" + std::to_string(g_match.index) + ".btrace";
+    std::string map, mode = "unknown";
+    if (game) {
+        for (char c : read_string(game + GAME_PACKET + PACKET_MAP_NAME))
+            if (isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-') map.push_back(c);
+        int32_t m = rd<int32_t>(game + GAME_PACKET, PACKET_GAME_MODE);
+        if (m >= 0 && m < 6) mode = kModes[m];
+    }
+    if (map.empty() || map.size() > 64) map = "unknown";
+    std::string dir = g_dir + (spectating ? "/battles_tv" : "/validation");
+    mkdir(dir.c_str(), 0755);
+    return dir + "/btdb_" + ts + "_" + map + "_" + mode + "_m" + std::to_string(g_match.index) + ".btrace";
 }
 
 void begin_match(uintptr_t gs) {
@@ -821,7 +894,7 @@ void begin_match(uintptr_t gs) {
                    "match against your own second account");
         return;
     }
-    std::string path = trace_path();
+    std::string path = trace_path(g_match.games[0], spectating);
     uintptr_t gw = rd<uintptr_t>(slid(D_CGlobalVariables_pInstance), 0);
     std::string extra = ",\"match\":{\"index\":" + std::to_string(g_match.index) +
                         ",\"local_slot\":" + std::to_string(local) + ",\"spectating\":" + (spectating ? "true" : "false") +

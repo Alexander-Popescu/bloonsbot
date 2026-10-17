@@ -52,7 +52,7 @@ python3 -I tools/venv_run.py . tools/trace/build.py --regen
 
 This command:
 1. Re-verifies every offset and address against the binary copy `game_data/bin/BTDB-Steam`. It expects
-   `176/176 static checks passed`; UUID `6F1F6F1D-B5F9-3757-842F-A9EBAF662F59` is identical to the installed app.
+   `216/216 static checks passed`; UUID `6F1F6F1D-B5F9-3757-842F-A9EBAF662F59` is identical to the installed app.
 2. Writes `tools/trace/btdb_layout.h` and `btdb_layout.json`.
 3. Builds `tools/trace/build/btdb_recorder.dylib` (x86_64).
 
@@ -73,10 +73,11 @@ game binary is unsigned and has no hardened runtime, so SIP does not need to cha
    `game_data/traces/recorder.log`), set Steam's launch options for the game to
    `DYLD_INSERT_LIBRARIES="<abs path>/tools/trace/build/btdb_recorder.dylib" %command%`, launch from Steam, and remove
    the option afterwards.
-3. Play a match in one of the safe modes (section 1). Note the **map** and both **loadouts**. The trace stores tower
-   and power names, but not the map name.
+3. Play a match in one of the safe modes (section 1). Nothing to note down: the trace records map, sides, mode and
+   both loadouts (`setup` record, format v2); for older traces the diff fits the map from bloon positions.
 4. Leave the match or quit. Each match is written to its own file:
-   `game_data/traces/btdb_<date>_<time>_p<pid>_m<n>.btrace`. Expect about 1 to 3 MB per minute.
+   `game_data/traces/{battles_tv|validation}/btdb_<date>_<time>_<map>_<mode>_m<n>.btrace` (spectating goes to
+   `battles_tv/`, everything else to `validation/`). Expect about 1 to 3 MB per minute.
 5. Check the trace:
    ```
    python3 -I tools/venv_run.py . -m bloonsim.trace.diff game_data/traces/<file>.btrace --info
@@ -89,9 +90,11 @@ game binary is unsigned and has no hardened runtime, so SIP does not need to cha
 ## 4. Compare with the simulator (seconds to a few minutes)
 
 ```
-python3 -I tools/venv_run.py . -m bloonsim.trace.diff game_data/traces/<file>.btrace \
-    --map park --loadout0 DartMonkey,TackTower,BananaFarm --loadout1 ... [--mode Assault --ruleset ClassicRules]
+python3 -I tools/venv_run.py . -m bloonsim.trace.diff game_data/traces/<file>.btrace
 ```
+
+* No flags needed: map, sides, mode/ruleset and loadouts come from the trace; `--map`, `--map-sides`, `--loadoutN`,
+  `--powersN`, `--mode`, `--ruleset` still override them.
 
 * The inputs (placements, upgrades, sells, targeting, sends and power uses) are derived from the trace. To inspect or
   edit them, write them out with `--derive-only inputs.json`, then pass the file back with `--actions inputs.json`.
@@ -105,9 +108,9 @@ python3 -I tools/venv_run.py . -m bloonsim.trace.diff game_data/traces/<file>.bt
   that were reached but are not implemented.
 * `--ignore 'bloons.*.popped' --ignore projectiles` skips fields or sections (globs on paths such as
   `towers.*.weapons.*.timer`). `--tol 0` makes the comparison exact; the default relative tolerance is `1e-5`.
-* `--coords rect` maps game positions through the map rectangle recorded in the trace. Use it if positions are
-  consistently offset or scaled (this interpretation is UNVERIFIED). `--no-sync-rng` stops copying tower RNG seeds
-  from the game.
+* `--coords auto` (default) maps screen positions to field-local ones through the recorded CMap rect
+  `(x0, x1, y0, y1)` (verified: right field offset is exactly (256, 0)); `--coords raw` turns it off.
+  `--no-sync-rng` stops copying tower RNG seeds from the game.
 * `--against other.btrace` compares two traces, for example two real runs, or a real run against a sim export.
 
 Not derived from traces (they are listed in the notes): tower abilities, banana and bank collection, tower commands,

@@ -56,7 +56,15 @@ def main(argv: list[str] | None = None) -> int:
             env["BTDB_TRACE_ALLOW_ONLINE"] = "private"
             print("WARNING: live online recording enabled for a PRIVATE match against your own second account only. "
                   "Never queue for matchmaking in this session.")
-    before = set(os.listdir(a.dir)) if os.path.isdir(a.dir) else set()
+    def traces() -> set[str]:  # the recorder writes to <dir>/battles_tv/ and <dir>/validation/ (older: <dir>/)
+        out = set()
+        for sub in ("", "battles_tv", "validation"):
+            d = os.path.join(a.dir, sub)
+            if os.path.isdir(d):
+                out |= {os.path.join(d, f) for f in os.listdir(d) if f.endswith(".btrace")}
+        return out
+
+    before = traces()
     t0 = time.time()
     p = subprocess.Popen([APP_BIN], cwd=os.path.dirname(APP_BIN), env=env,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -66,11 +74,9 @@ def main(argv: list[str] | None = None) -> int:
     if not a.wait:
         return 0
     rc = p.wait()
-    new = sorted(f for f in os.listdir(a.dir) if f.endswith(".btrace") and f not in before) \
-        if os.path.isdir(a.dir) else []
+    new = sorted(traces() - before)
     print(f"game exited (code {rc}) after {time.time() - t0:.0f} s; new traces:")
-    for f in new:
-        fp = os.path.join(a.dir, f)
+    for fp in new:
         print(f"  {fp}  ({os.path.getsize(fp) / 1e6:.1f} MB)")
     return 0
 

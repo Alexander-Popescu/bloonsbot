@@ -20,6 +20,10 @@ def encode_record(t: int, values: Mapping[str, Any]) -> bytes:
             values["count"] = len(values["names"])
         elif t == F.R_CLASS:
             values["name_len"] = len(values["name"].encode("utf-8"))
+        elif t == F.R_SETUP:
+            values["map_len"] = len(values.get("map", "").encode("utf-8"))
+            for key in ("rules", "towers", "powers"):
+                values[f"n_{key}"] = len(values.get(key, ()))
         else:
             values["len"] = len(values["text"].encode("utf-8"))
     vals = []
@@ -41,6 +45,12 @@ def encode_record(t: int, values: Mapping[str, Any]) -> bytes:
         payload += values["name"].encode("utf-8")
     elif t == F.R_NOTE:
         payload += values["text"].encode("utf-8")
+    elif t == F.R_SETUP:
+        payload += values.get("map", "").encode("utf-8")
+        for key in ("rules", "towers", "powers"):
+            for n in values.get(key, ()):
+                b = n.encode("utf-8")
+                payload += struct.pack("<H", len(b)) + b
     return struct.pack("<HHI", t, 0, len(payload)) + payload
 
 
