@@ -350,8 +350,28 @@ def _acquire(tctx: TaskContext, at: tuple[float, float], picked: list[int]) -> i
     return T.find_target(side, gd, ctx, rows, "Close", at)
 
 
+def _aoe_weapon_filter(tctx: TaskContext) -> Any:
+    """[tv2-glue] The TargetingFilter of the weapon that owns the AoE task (``CAreaOfEffectTask::FireAt``
+    0x10039bb0f-0x10039bb97: GetWeaponInfo(task+0x140, task+0x148), its include/exclude terms copied into the
+    CBloonTargetingFilter the grid query uses), or None."""
+    w = None
+    if tctx.ref:
+        from bloonsim.engine.tasks import weapon_of_ref
+
+        try:
+            w = weapon_of_ref(tctx.gd, tctx.ref, _policy(tctx.ctx))
+        except KeyError:
+            w = None
+    elif tctx.tower is not None and tctx.weapon_slot is not None:
+        from bloonsim.engine.towers import spec as tower_spec
+
+        rt = tower_spec(tctx.gd, tctx.tower, _policy(tctx.ctx))
+        w = rt.weapon(tctx.weapon_slot)
+    return w.params.get("TargetingFilter") if w is not None else None
+
+
 def _aoe_rows(task: "TaskSpec", tctx: TaskContext, center: tuple[float, float]) -> np.ndarray:
-    from bloonsim.engine.targeting import bloon_static, rows_in_range
+    from bloonsim.engine.targeting import bloon_static, filter_accepts, rows_in_range
 
     p = task.params
     side, gd, ctx = tctx.side, tctx.gd, tctx.ctx
@@ -362,6 +382,14 @@ def _aoe_rows(task: "TaskSpec", tctx: TaskContext, center: tuple[float, float]) 
                          underground_ok=bool(tctx.extra.get("underground_ok", False)))
     if rows.size == 0:
         return rows
+    # [tv2-glue] CONFIRMED (CAreaOfEffectTask::FireAt 0x10039bb0f-0x10039bc4b): the grid query runs with the owning
+    # weapon's TargetingFilter, before Sort and the MaxTargets cut (e.g. a 0/4 Glue Gunner's splash skips bloons
+    # already strong-glued, including the one its projectile just glued: 1 + 5 bloons per hit, not 1 + 4).
+    flt = _aoe_weapon_filter(tctx)
+    if flt:
+        rows = rows[np.array([filter_accepts(side, gd, int(r), flt) for r in rows], dtype=np.bool_)]
+        if rows.size == 0:
+            return rows
     st = bloon_static(gd)
     b = side.bloons
     if p.get("CanHitLead", True) is False:

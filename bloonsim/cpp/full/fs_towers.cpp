@@ -844,6 +844,23 @@ static void do_aoe(Ctx& c, const TaskNode& n, TCtx& t) {
     std::vector<i64> rows;
     rows_in_range(d, side, cx, cy, n.range, t.can_hit_camo, t.ug_ok, &rows);  // UseRangeModifier: identity
     const Bloons& b = side.bloons;
+    // [tv2-glue] engine.tasks.core._aoe_weapon_filter: the owning weapon's TargetingFilter, before Sort / MaxTargets
+    // (CAreaOfEffectTask::FireAt 0x10039bb0f-0x10039bc4b)
+    {
+        const WeaponSpec* w = nullptr;
+        if (t.spec >= 0) {
+            if (t.spec < (int)d.specs.size() && d.specs[t.spec]) w = d.specs[t.spec]->weapon(t.ref_slot);
+        } else {
+            Tower* tw = tctx_tower(t);
+            if (tw && t.has_slot) w = spec_of(c.s, *tw).weapon(t.weapon_slot);
+        }
+        if (w && w->filter.active && !rows.empty()) {
+            std::vector<i64> keep;
+            for (i64 r : rows)
+                if (filter_accepts(b, r, w->filter)) keep.push_back(r);
+            rows.swap(keep);
+        }
+    }
     if (!rows.empty()) {
         if (!n.can_hit_lead) {
             std::vector<i64> keep;
