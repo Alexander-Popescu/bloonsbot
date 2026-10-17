@@ -258,7 +258,9 @@ def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player:
     p.global_power_lock = f32(float(gd.rules.power_global_cooldown))
     opponent = ms.opponent(player)
     if pd.category == POWER_CATEGORY_TOWER:
-        _fire_power_tasks(ms, gd, ctx, player, player, pd)  # ActivateTowerBoost on the caster's field
+        from bloonsim.engine.tasks.powers_tower import activate_tower_power
+
+        activate_tower_power(ms, gd, ctx, player, pd)  # [pw-tower] ActivateTowerBoost on the caster's field
         target_side = player
     elif pd.category == POWER_CATEGORY_BLOON:
         _post(ms, ctx, player, "bloon_boost", {"power": pd.type_name, "source": pd.type_name, "caster": player,

@@ -333,4 +333,5 @@ def snap_flag(snapshot: tuple[Any, ...], flag: str, base: bool) -> bool:
 # Register handlers (import for side effects; keep at the bottom).
 from bloonsim.engine.tasks import core as _core  # noqa: E402,F401
 from bloonsim.engine.tasks import powers as _powers  # noqa: E402,F401
+from bloonsim.engine.tasks import powers_tower as _powers_tower  # noqa: E402,F401  [pw-tower]
 from bloonsim.engine.tasks import special as _special  # noqa: E402,F401
