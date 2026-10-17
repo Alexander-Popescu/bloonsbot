@@ -45,8 +45,9 @@ def apply_bloon_spawn_modifier(task: "TaskSpec", tctx: TaskContext) -> "SpawnMod
     if affects == 0:
         ctx.report_unimplemented(f"ApplyBloonSpawnModifier.Affects:{affects_name}")
         return None
-    for key in ("UpgradeBloon", "BloonCostMultiplier", "CamoCostMultiplier", "RegrowCostMultiplier",
-                "IncomeNegativeMultiplier", "CompoundEffect", "BonusHealthEffect"):
+    # [pw-eco] BloonCostMultiplier / CamoCostMultiplier / RegrowCostMultiplier / IncomeNegative(Positive)Multiplier
+    # are read from ``side.spawn_modifiers[*].params`` by match.sends.quote (the sender's own bloon manager, ES §8.1)
+    for key in ("UpgradeBloon", "CompoundEffect", "BonusHealthEffect"):
         if p.get(key) is not None:
             ctx.report_unimplemented(f"ApplyBloonSpawnModifier.{key}")
     m = SpawnModifierInstance(

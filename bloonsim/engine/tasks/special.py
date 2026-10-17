@@ -73,7 +73,9 @@ def income_change(task: "TaskSpec", tctx: TaskContext) -> None:
     p = task.params
     ctx = tctx.ctx
     if p.get("CopyOpponentsEco") or p.get("MoneyPerRound") is not None:
-        ctx.report_unimplemented("IncomeChange.eco_power")
+        from bloonsim.engine.tasks.powers_economy import eco_income_change  # [pw-eco] Economy powers
+
+        eco_income_change(task, tctx)
         return
     tower = tctx.tower
     if tower is not None and not ctx.unknowns.bank_income_change_cumulative:

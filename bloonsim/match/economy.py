@@ -39,9 +39,10 @@ class CashSource(enum.Enum):
     SELL = "sell"
     COLLECTABLE = "collectable"
     BANK = "bank"
-    POWER = "power"
-    POP = "pop"
+    POWER = "power"  # [pw-eco] eMoneySource 8 "Task" (CMoneyChangeTask, Cash Injection)
+    POP = "pop"  # [pw-eco] eMoneySource 32 "PerPop" (CGrantCashPerPopTask, Rubber to Gold)
     OTHER = "other"
+    PER_LEAK = "per_leak"  # [pw-eco] eMoneySource 64 "PerLeak" (CGiveCashForLeaksTask, Salted Wounds)
 
 
 def _bump(stats: dict, key: str, amount: float) -> None:
@@ -157,6 +158,10 @@ def process_income(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
         p.income_timer = f32(p.income_timer - period)
         # CGameProfile::CalculateIncome = income (double) x float multiplier (profile+0x138)
         add_cash(ms, ctx, ctx.slot, p.income * p.income_multiplier, CashSource.INCOME)
+        # [pw-eco] then CCashBonusGiven (FixedProcess 0x100223374-0x100223395): Eco Amplifier's CIncomeOverTimeTask
+        from bloonsim.engine.tasks.powers_economy import on_cash_bonus_given
+
+        on_cash_bonus_given(ms, gd, ctx, ctx.slot)
     p.net_tick_timer = f32(p.net_tick_timer + ctx.dt)
     if p.net_tick_timer >= f32(NET_TICK_INTERVAL_S):
         p.net_tick_timer = f32(p.net_tick_timer - f32(NET_TICK_INTERVAL_S))

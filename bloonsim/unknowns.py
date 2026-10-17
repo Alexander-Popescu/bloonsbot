@@ -490,6 +490,24 @@ class UnknownsConfig:
     #: Default: kinds "tower" and "subtower". lldb: at 0x10048464c dump the vector at $rbp-0x60 with a Heli in range.
     sacrifice_candidate_kinds: tuple[str, ...] = ("tower", "subtower")
 
+    # ---- [pw-eco] Economy powers (engine.tasks.powers_economy, docs/simulator/powers/economy.md) ----
+    #: Round a ``RoundDuration`` (Better Soil 3, Fertile Soil 2, Dual Eco Boost 3) counts from. The binary computes
+    #: the end round in ``CApplyTowerModifierTask::ReadJSON`` (0x10039896d-0x1003989b1: round + RoundDuration) and the
+    #: fired task is a ``Clone()`` of the cached prototype, which copies it (copy ctor @0x10039a679). Prototypes are
+    #: built on the first ``CBaseFactory::GetInfo`` of the weapon file (@0x10003861d), in factory data that
+    #: ``CWeaponFactory::Clone(sys, false)`` shares (@0x1000bc920); when that first load happens is UNKNOWN
+    #: (docs/simulator/powers/economy.md).
+    #: "cast" = each cast counts from its own round (the documented intent); "first_cast" = every cast of a power
+    #: reuses the round of that player's first cast of it in the match. lldb: after a mid-match Better Soil, read
+    #: ``CCryptVar<int>`` +0x234 of the new CApplyTowerModifierTask (break at 0x10039a3c4).
+    eco_round_duration_anchor: str = field(default="cast", metadata={"digest": "unless_default"})
+    #: Copy Eco reads ``GetBaseIncome`` of the opponent's profile held by the caster's game screen
+    #: (``screen+0x1050[1 - player]``, CIncomeChangeTask::FireAt 0x10062e57f-0x10062e5b1), i.e. the mirror. INFERRED
+    #: that the mirror's income is the last net-tick value (``PlayerState.synced_opponent_income``; the start income
+    #: before the first one): "synced". "true" = the opponent's real income. lldb: at 0x10062e5b6 compare xmm0 with
+    #: the opponent client's own profile+0x118.
+    copy_eco_opponent_income: str = field(default="synced", metadata={"digest": "unless_default"})
+
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:
     """Return ``value``. If it is ``None``: raise in strict mode, return None in lenient mode.

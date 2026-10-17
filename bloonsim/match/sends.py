@@ -20,8 +20,9 @@
 * The round is the sender's own round counter (``SideState.round.round``, ``CRoundManager+0x28``).
 * Bloon Boost does **not** attach to the purchase. It acts on the receiving field when the bloons spawn
   (``engine.bloons.add_bloon``).
-* Power cost/eco factors (Budget Bloons, Camo/Regrow Efficiency, eco powers) do not exist in Boosts Only; they are
-  1 here until a workstream implements those powers.
+* [pw-eco] Power eco factors come from the spawn modifiers in the sender's own field
+  (``SideState.spawn_modifiers[*].params``: IncomeNegativeMultiplier, IncomePositiveMultiplier; 1.0 in Boosts
+  Only). The price factors (BloonCostMultiplier etc.) are applied by pw-bloon's ``send_cost_multiplier``.
 
 Rejection order: unknown send, unlock round, camo/regrow availability (the menu buttons), queue full, cash
 (``SendBloons`` checks the queue before the cash).
@@ -119,10 +120,13 @@ def quote(ms: "MatchState", gd: "GameData", player: int, bloonset: str, camo: bo
     regrow_ok = not moab and not rules.disable_regen_bloons and rnd >= regrow_round
     modifiers_allowed = (not camo or camo_ok) and (not regrow or regrow_ok)
 
+    mods = ms.sides[player].spawn_modifiers  # [pw-eco] the sender's own CBloonManager (SendBloons sys+0xe0)
     if u.send_cost_arithmetic == "float32":
         # [RE-BLOONS] CONFIRMED CBloonSpawningScreen::CalculateSetCost @0x1004b43b0 (float32, this order): m = 1.0
         # (@0x100b0dfb0) x spawn-modifier cost mults (none here); type <= 0xfff only: m = f32(m * CamoCostMod
         # rules+0x34c), then m = f32(m * RegenCostMod rules+0x35c); cost = f32(m * Cost(set+0x40)).
+        # [pw-eco] The spawn-modifier price terms (Budget Bloons' BloonCostMultiplier in
+        # ``spawn_modifiers[*].params``) are applied by the pw-bloon branch's ``send_cost_multiplier`` (merge note).
         m = 1.0
         if camo and not moab:
             m = f32(m * f32(rules.camo_cost_mod))
@@ -147,6 +151,15 @@ def quote(ms: "MatchState", gd: "GameData", player: int, bloonset: str, camo: bo
         eco = f32(((1.0 + mt) if base >= 0.0 else (1.0 - mt)) * base * mul)
     else:
         eco = f32(mul * base)
+    if mods:
+        # [pw-eco] CONFIRMED CalculateIncomeChange 0x1004b40f5-0x1004b41ef / 0x1004b4295-0x1004b42da: A = prod
+        # IncomeNegativeMultiplier (+0xe8), B = prod IncomePositiveMultiplier (+0xf8) over the sender's own spawn
+        # modifiers (float32); eco = f32(eco * (eco < 0 ? A : B)). Budget Bloons: IncomeNegativeMultiplier 0.5.
+        neg = pos = 1.0
+        for sm in mods:
+            neg = f32(neg * f32(float(sm.params.get("IncomeNegativeMultiplier", 1.0))))
+            pos = f32(pos * f32(float(sm.params.get("IncomePositiveMultiplier", 1.0))))
+        eco = f32(eco * (neg if eco < 0.0 else pos))
     return SendQuote(bloonset=bloonset, camo=camo, regrow=regrow, cost=cost, income_change=eco,
                      unlocked=unlocked, modifiers_allowed=modifiers_allowed)
 

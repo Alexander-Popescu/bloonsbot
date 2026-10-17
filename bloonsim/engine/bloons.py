@@ -761,6 +761,10 @@ def _leak(ms: "MatchState", side: "SideState", gd: "GameData", ctx: "StepContext
                    data={"id": int(b.id[row]), "type": t.order[ti], "rbe": rbe, "sent": bool(b.sent[row]),
                          "natural": natural}))
     economy.lose_lives(ms, ctx, side.index, rbe)
+    if st.get("leak_observers"):  # [pw-eco] CGiveCashForLeaksTask::HandleEvent(CBloonEscapedEvent) @0x100103626
+        from bloonsim.engine.tasks.powers_economy import on_bloon_escaped
+
+        on_bloon_escaped(side, gd, ctx, row)
     if side.homing:  # [WS9] CBloonEscapedEvent -> CTargetMovement::OnTargetLost @0x100411792
         from bloonsim.engine.projectiles import homing_event
 
@@ -875,6 +879,10 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
     _leave_natural_list(side, row)
     st = side.stats
     st["pops"] = st.get("pops", 0) + 1
+    if st.get("pop_observers"):  # [pw-eco] CBloonPoppedEvent -> CGrantCashPerPopTask::HandleEvent @0x1003475c8
+        from bloonsim.engine.tasks.powers_economy import on_bloon_popped
+
+        on_bloon_popped(side, gd, ctx, pid)
     ctypes = t.children[ti]
     if b.freeplay[row] and not t.is_moab[ti]:
         ctypes = ctypes[:1]

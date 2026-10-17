@@ -33,6 +33,9 @@ _ARR = (("id", np.int64), ("alive", np.bool_), ("popped", np.bool_), ("type_idx"
         ("spawn_round", np.int64), ("freeplay", np.bool_))
 
 _SPEED_BOOST = STATUS_FLAGS["BloonSpeedBoost"]
+#: [pw-eco] SBloonSpawnModifier keys that match.sends.quote applies to the sender's price / eco (not in fs_match.cpp).
+_SEND_FACTOR_KEYS = ("BloonCostMultiplier", "CamoCostMultiplier", "RegrowCostMultiplier", "IncomeNegativeMultiplier",
+                     "IncomePositiveMultiplier")
 _NET_KINDS = frozenset({"sent_wave", "bloon_boost", "round_complete", "host_start_round", "net_tick", "lives"})
 _BOOST_PARAM_KEYS = frozenset({"source", "modifier_id"})
 
@@ -143,6 +146,9 @@ def check_supported(ms: "MatchState", gd: "GameData") -> str | None:
     if getattr(ms.config, "sandbox", False):
         return "sandbox match"  # [verify1] Sandbox weapon gates / spawning are Python-only
     for side in ms.sides:
+        for sm in side.spawn_modifiers:  # [pw-eco] Budget Bloons etc.: send price / eco factors are Python-only
+            if any(float(sm.params.get(k, 1.0)) != 1.0 for k in _SEND_FACTOR_KEYS):
+                return "spawn modifier send price/eco factors"
         b = side.bloons
         if b.engine_flags:
             return "engine flags"
