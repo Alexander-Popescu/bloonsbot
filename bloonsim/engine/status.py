@@ -114,6 +114,9 @@ _TORNADO = STATUS_FLAGS["TempestTornado"]
 _VAC = STATUS_FLAGS["VacStatus"]
 _HOLD = STATUS_FLAGS["HoldBloon"]
 _DR = STATUS_FLAGS["DiminishingReturns"]
+#: [seg-b] CFoamStatusEffect::GetType @0x1001bd31c and CSignalFlareStatusEffect::GetType @0x1001f26b8 both return
+#: 0x10000: a Foam status lives under the SignalFlare type (one effect per type).
+_FOAM_TYPE = STATUS_FLAGS["SignalFlare"]
 _MOC_BIT = STATUS_FLAGS["MoveOnCurve"]
 #: [WS9] CMoveToPathStatusEffect(mask 0x43, (min, max), layer, speed): MoveToPath (0.6, 0.9) @0x100396534,
 #: TempestTornado (0.4, 0.7) @0x100395e16; mask 0x43 = Ice | Glue | Stun (removed on Apply).
@@ -488,6 +491,15 @@ def apply_status(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
         inst = _new_vac(duration, int(p.get("NumPersists", -1)), source_tower, source_player)
     elif bit == _HOLD:
         inst.permanent = True  # CHoldBloon::Process is empty: it never expires by time (ES §5.9)
+    elif name == "Foam":
+        # [seg-b] CONFIRMED CApplyStatusEffectTask::Apply @0x100395c1d-0x100395c39: the Foam enum (0x80000) builds
+        # CFoamStatusEffect() with no task values: CStatusEffect::CStatusEffect @0x1001f3294 stores duration = remaining
+        # = 2.0f (+0x14/+0x18, constant @0x100b10790); CFoamStatusEffect::GetType @0x1001bd31c returns 0x10000 (the
+        # SignalFlare type, the type the bloon's status map and mask use); Process @0x1001bd328 is empty, so it never
+        # counts down or expires. Real trace wattle_resorts tick 30930: a ZOMG in a Cleansing Foam puddle carries
+        # status type 0x10000 (vtable CFoamStatusEffect) with duration = remaining = 2.0 while it lives.
+        inst = dataclasses.replace(inst, bit=_FOAM_TYPE, remaining=f32(2.0), duration=f32(2.0), permanent=True,
+                                   layers_left=-1)
     if gone_tower is not None:
         inst.params["gone_tower"] = gone_tower
     if has_dr:
@@ -588,10 +600,17 @@ def _apply_overkill(side: "SideState", bid: int, row: int, bit: int, p: Mapping[
         # (+0x58). It still sits in the bloon's status map (and mask) until that bloon's next CBloon::Process drops
         # expired effects, so it shows in this tick's frame only (real trace: BFB hit by a strafe, one frame) and
         # carries nothing into a later pop.
+        # [seg-b] CONFIRMED the expired effect keeps its Kill flag (+0x74, set by the ctor @0x1006eb8bc whatever the
+        # health): PopBloon @0x10010b188-0x10010b1fd tests mask bit 0x1000 and +0x74 only (no expired test), so a
+        # pop later in the same tick (Bloon Trap: MultiLayerDamage Kill, then TrapBloon's ApplyDamage) makes no
+        # children when -health > TrueRBE - maxHealth. Real trace wattle_resorts tick 33125: trapped Rainbows leave
+        # no children.
         sts = side.bloons.statuses.setdefault(bid, {})
         if bit not in sts:
+            params = dict(p)
+            params["flag_0x74"] = bool(p.get("Kill", False))
             sts[bit] = StatusInstance(bit=bit, remaining=0.0, layers_left=1, source_tower=source_tower,
-                                      source_player=source_player, params=dict(p), duration=0.0)
+                                      source_player=source_player, params=params, duration=0.0)
         return False
     if health > 0.0:
         return False

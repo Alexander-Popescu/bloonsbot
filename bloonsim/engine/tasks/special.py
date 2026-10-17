@@ -305,6 +305,12 @@ def trap_bloon(task: "TaskSpec", tctx: TaskContext) -> None:
 
     row = tctx.hit_row
     tower = tctx.tower
+    if tower is None:
+        # [seg-b] CONFIRMED @0x10037e754: the test is the task's user-tower pointer (+0xe8), which a sold tower leaves
+        # set (the trap outlives its Engineer; IncPopCount @0x10037e77c goes to the removed tower). Real trace
+        # wattle_resorts tick 33125: Engineer 648 sold at 30703, its trap 4222 still kills a Rainbow (health
+        # 1 - 47 * 2000 = -93999) and fills at 33142.
+        tower = (getattr(tctx.projectile, "private", None) or {}).get("gone_tower")
     if row is None or tower is None or not task.params.get("RemovesBloon", False):
         return
     side = tctx.side
@@ -312,7 +318,7 @@ def trap_bloon(task: "TaskSpec", tctx: TaskContext) -> None:
     if not bool(b.alive[row]):
         return
     rbe = int(tables(tctx.gd).rbe[int(b.type_idx[row])])
-    if tower.parent_id is not None and tower.parent_id in side.towers:
+    if getattr(tower, "parent_id", None) is not None and tower.parent_id in side.towers:
         _stat_add(side, "pops_by_tower", tower.parent_id, rbe)
     _stat_add(side, "pops_by_tower", tower.id, rbe)
     status_mod.set_bloon_flags(side, int(b.id[row]), on=status_mod.BF_LOCKED)
