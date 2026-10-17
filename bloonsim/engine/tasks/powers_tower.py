@@ -518,8 +518,10 @@ def mega_boost(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int
        dropped (:data:`MEGA_BOOST_EXCLUDED_TYPES`).
     2. A selected Super Monkey at 3/x makes the activating client ask "Temple Sacrifice"
        (``UnknownsConfig.mega_boost_temple_choice``); the answer is the ``flag`` below.
-    3. ``UpgradeTowersFromBoostActivation(selection, flag, seed)`` @0x1004cfea0: with flag the temple candidates'
-       sell flag (+0x145) is cleared for the pass (not modelled: the sim's sacrifice has no sell flag); state =
+    3. ``UpgradeTowersFromBoostActivation(selection, flag, seed)`` @0x1004cfea0: with flag the selected temple
+       candidates' sell flag (+0x145) is cleared for the pass (0x1004cff86-0x1004cff95; restored at 0x1004d0181), so
+       a Temple bought in the pass does not sacrifice them (``flags["unsellable"]``); its victims are only flagged
+       for removal (+0x184) and are still upgraded later in the pass (no +0x184 test); state =
        ``seed mod (2^31 - 1)`` (0 -> 1); per tower (a temple candidate is skipped without flag, before the draw):
        state = MINSTD(state), fallback = state & 1, ``UpgradeTowerFromTowerBoostActivation(tower,
        TowerBoostUpgradePath (rules+0xa4), fallback)`` @0x1004d3cc2: a path from :func:`mega_path` and the +0x146
@@ -558,13 +560,16 @@ def mega_boost(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int
         flag = choice == "accept"
     state = _mega_seed(ms, ctx, player) % (2**31 - 1) or 1
     upgraded: list[int] = []
+    shielded = [t for t in selection if flag and _is_temple_candidate(gd, t) and not t.flags.get("unsellable")]
+    for t in shielded:
+        t.flags["unsellable"] = True
     for t in selection:
         if _is_temple_candidate(gd, t) and not flag:
             continue
         state = minstd_next(state)
         fallback = state & 1
         if t.id not in side.towers:
-            continue  # removed during the pass (a Temple's sacrifice): the game's call does nothing visible
+            continue  # gone: the game's call does nothing visible (a Temple's victim is only flagged, still here)
         if mega_path(t, path_rule, 0) == -1 or not _can_upgrade_flag(gd, t):
             continue
         path = mega_path(t, path_rule, fallback)
@@ -580,5 +585,7 @@ def mega_boost(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int
         ctx.emit(Event(kind=EventKind.TOWER_UPGRADED, tick=ctx.tick, player=player, side=player,
                        data={"tower_id": t.id, "path": path, "tier": lv[path], "cost": 0.0,
                              "upgrade_seq": tuple(t.upgrade_seq), "mega_boost": True}))
+    for t in shielded:  # 0x1004d0181: +0x145 = 1 again
+        t.flags.pop("unsellable", None)
     fire_tower_power_tasks(ms, gd, ctx, player, pd)
     return upgraded

@@ -1363,16 +1363,19 @@ def _norm2(dx: float, dy: float) -> tuple[float, float]:
 
 def _mtp_process(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> bool:
     """``CMoveToPathStatusEffect::Process`` @0x1001e28fe: speed 0 -> ``CBloon::GetBloonSpeed()`` (no statuses, no
-    late ramp); pos += (dir * speed) * dt; SetXY; arrival when ``(target - pos) . dir <= 0`` -> SetXY(target),
-    expired. The JSON Duration is never used."""
+    late ramp) stored in +0xa4, but THIS tick moves with the old speed 0: xmm2 (+0xa4) is saved around the call
+    (0x1001e2925 / 0x1001e292e) and the motion multiplies the restored value (0x1001e2946). So a status created with
+    speed 0 (Distraction, Tornado, and every GetCopy @0x1001e285e on a pop) holds the bloon still on its first Process
+    (real trace swamp m1 slot 1 ticks 10102-10104). Then pos += (dir * speed) * dt; SetXY; arrival when
+    ``(target - pos) . dir <= 0`` -> SetXY(target), expired. The JSON Duration is never used."""
     from bloonsim.engine.bloons import bloon_speed
 
     b = side.bloons
     p = st.params
-    if p["speed"] == 0.0:
+    sp = p["speed"]
+    if sp == 0.0:
         p["speed"] = f32(bloon_speed(gd, _bloon_type_name(gd, side, row), side.round.round))
     dx, dy = p["dir"]
-    sp = p["speed"]
     px = f32(p["pos"][0] + f32(f32(dx * sp) * ctx.dt))
     py = f32(p["pos"][1] + f32(f32(dy * sp) * ctx.dt))
     p["pos"] = (px, py)
@@ -1387,8 +1390,10 @@ def _mtp_process(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
 
 
 def _mtp_copy(st: StatusInstance) -> StatusInstance:
-    """``GetCopy`` @0x1001e285e: copies layers, pos, target, dir, initialised, mask and user tower; speed 0. The child's
-    Apply skips SelectTargetLocation (no RNG) and puts the child at the parent's flight position."""
+    """``GetCopy`` @0x1001e285e: a new effect (range not copied, layer 2, speed 0), then copies +0x68, the status's
+    own pos / target (+0x74..+0x83), dir (+0x84), initialised (+0x8c), clear mask (+0x98) and the user tower. The
+    child's Apply skips SelectTargetLocation (no RNG) and SetXY's the child to the copied status pos (the parent's
+    flight position, not the parent's bloon x/y); with speed 0 its first Process does not move it."""
     new = _new_mtp(st.bit, st.params["range"], 0.0, st.source_tower, st.source_player)
     for k in ("pos", "target", "dir", "init", "gone_tower"):
         if k in st.params:

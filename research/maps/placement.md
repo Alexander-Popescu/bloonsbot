@@ -59,8 +59,8 @@ Pixel coverage (`CMapMask::HitTest/ContainTest`, circle form 0x10022ab68 / 0x100
 `CTowerManager::DoesTowerOverlap(new)` (0x10016cfa6) loops over the towers in the **placing player's own** tower manager. It skips any existing tower whose `CanBeOverlapped` is true (only Monkey Engineer Sentry sets it). The new tower's own flag is not consulted.
 * circle vs circle: overlap iff `r₁ + r₂ > distance` (`CircleToCircleHitTest`, `seta`), so **touching is allowed**.
 * rect vs rect: overlap iff the AABBs intersect strictly on both axes (`AABoundingBox2D::Collision`); touching edges are allowed.
-* rect vs circle: `Collide(AABoundingBox2D, BoundingCircle2D)`. Its strictness is UNKNOWN (not disassembled); `decode_mask.py` uses a strict `<`.
-* Overlap uses world positions and the unscaled radii/sizes.
+* rect vs circle: the rect tower's `GetPlacementRect` box (SRect `{pos − (W,H)/2, W, H}` @0x1002b3f3c) against `BoundingCircle2D(GetX, GetY, PlacementRadius)` through `Collide(AABoundingBox2D, BoundingCircle2D)` @0x100852933, which is **not** the nearest-point test: d = |circle centre − box centre|; `d > max(W,H)/2 + r` → no overlap (the half of the longer side, not the half-diagonal, so a circle off a box corner is never blocked); `min(W,H)/2 + r > d` → overlap; otherwise overlap iff one of the four edges crosses the circle (`LineCircleIntersection` @0x100852bab as a segment: a root t of the quadratic in [0, 1]; a tangent edge counts). For a square box (farms, Heli) this is just `d < W/2 + r`. Real trace swamp m1 (2026-10-17): four placements a nearest-point test rejects were accepted.
+* Overlap uses world positions and the unscaled radii/sizes, in float32.
 
 ## 5. Placement footprints by tower (TowerDefinitions/*.tower)
 
@@ -284,6 +284,6 @@ Verification: spot checks of the fast table generator against `mask_allows` pass
 2. Which side (`_left`/`_right`) the local player gets.
 3. UI dead-zone rectangles (`PlacementScreen::AddDeadZone`).
 4. Which features add runtime mask modifiers (`CCircleMapMaskModifier`/`CAreaMapMaskModifier`).
-5. Rect-vs-circle overlap strictness; rect bounds-test strictness (circle form verified: reject if x+r ≥ right, x−r < left).
+5. Rect bounds-test strictness (circle form verified: reject if x+r ≥ right, x−r < left). (Rect-vs-circle overlap: resolved, §4.)
 6. Whether `CModifierStack::CalculatePlacementWidth` changes W/H for any upgrade (rect towers only).
 7. Mask values `0xA`/`0xE` (path without block bit) let land/water towers sit on those path pixels per the rule. Intent UNKNOWN.

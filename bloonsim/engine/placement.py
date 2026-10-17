@@ -63,10 +63,13 @@ def can_place(side: "SideState", gd: "GameData", map_name: str, type_name: str, 
         if bounds_tested and _out_of_bounds(fp, x, y, bounds):
             return PlacementCheck(False, "bounds")
         return PlacementCheck(False, "mask")
+    from bloonsim.engine.targeting import field_origin
+
+    origin = field_origin(side)  # DoesTowerOverlap runs on world positions (float32 rounding)
     for t in side.towers.values():
         if t.kind not in ("tower", "subtower") or t.owner != side.index:
             continue
         old = footprint_of(gd, t.type_name)
-        if M.footprints_overlap(fp, (x, y), old, (t.x, t.y)):
+        if M.footprints_overlap(fp, (x, y), old, (t.x, t.y), origin):
             return PlacementCheck(False, "overlap", t.id)
     return PlacementCheck(True)

@@ -170,19 +170,71 @@ def mask_allows(m, t, x, y, bounds=(0.0, 240.0, 0.0, 320.0)):
     return False
 
 
+def _f32(v):
+    return struct.unpack("<f", struct.pack("<f", v))[0]
+
+
+def _sqrtf(v):
+    return _f32(v ** 0.5) if v >= 0.0 else float("nan")
+
+
+def _aabb(t, x, y):
+    """GetPlacementRect @0x1002b3f3c (SRect {pos - (W,H)/2, W, H}) -> AABoundingBox2D @0x1008bef78, float32."""
+    w, h = _f32(t["w"]), _f32(t["h"])
+    left, top = _f32(x + _f32(w * -0.5)), _f32(y + _f32(h * -0.5))
+    return left, _f32(left + w), top, _f32(top + h)
+
+
+def _seg_circle(p0, p1, c, r):
+    """LineCircleIntersection(p0, p1, segment=true, c, r) @0x100852bab, float32."""
+    dx, dy = _f32(p1[0] - p0[0]), _f32(p1[1] - p0[1])
+    fx, fy = _f32(p0[0] - c[0]), _f32(p0[1] - c[1])
+    a = _f32(_f32(dx * dx) + _f32(dy * dy))
+    b = _f32(_f32(_f32(fx * dx) + _f32(fy * dy)) * 2.0)
+    c0 = _f32(_f32(_f32(fx * fx) + _f32(fy * fy)) - _f32(r * r))
+    disc = _f32(_f32(b * b) + _f32(_f32(-4.0 * a) * c0))
+    if disc < 0.0 or a == 0.0:   # a == 0: the game divides by 0 and gets NaN/inf roots (never in [0, 1])
+        return False
+    s = _sqrtf(disc)
+    t1 = _f32(_f32(s - b) / _f32(a + a))
+    if 0.0 <= t1 <= 1.0:
+        return True
+    t2 = _f32(_f32(-b - s) / _f32(a + a))
+    return disc > 0.0 and 0.0 <= t2 <= 1.0
+
+
+def _box_circle(box, c, r):
+    """Collide(AABoundingBox2D, BoundingCircle2D) @0x100852933: centre distance > max(W,H)/2 + r -> no;
+    min(W,H)/2 + r > distance -> yes; else any edge crosses the circle."""
+    l, rr, tp, bt = box
+    w, h = _f32(rr - l), _f32(bt - tp)
+    mx, my = _f32(_f32(w * 0.5) + l), _f32(_f32(h * 0.5) + tp)
+    dx, dy = _f32(c[0] - mx), _f32(c[1] - my)
+    d = _sqrtf(_f32(_f32(dx * dx) + _f32(dy * dy)))
+    if d > _f32(_f32(max(w, h) * 0.5) + r):
+        return False
+    if _f32(_f32(min(w, h) * 0.5) + r) > d:
+        return True
+    corners = ((l, tp), (rr, tp), (l, bt), (rr, bt))
+    return any(_seg_circle(corners[i], corners[j], c, r) for i, j in ((0, 1), (0, 2), (1, 3), (2, 3)))
+
+
 def overlaps(t_new, p_new, t_old, p_old):
-    """CTowerManager::DoesTowerOverlap pairwise test (only the EXISTING tower's CanBeOverlapped matters)."""
+    """CTowerManager::DoesTowerOverlap @0x10016cfa6 pairwise test, float32 (only the EXISTING tower's
+    CanBeOverlapped matters). Positions are taken as given (the game uses world positions)."""
     if t_old["can_be_overlapped"]:
         return False
-    a, b = footprint(t_new, *p_new), footprint(t_old, *p_old)
-    if a[0] == "circle" and b[0] == "circle":
-        d = ((p_new[0] - p_old[0]) ** 2 + (p_new[1] - p_old[1]) ** 2) ** 0.5
-        return a[1] + b[1] > d             # CircleToCircleHitTest: touching is allowed
-    if a[0] == "rect" and b[0] == "rect":
-        return a[2] > b[1] and b[2] > a[1] and a[4] > b[3] and b[4] > a[3]
-    rect, circ, c = (b, a, p_new) if a[0] == "circle" else (a, b, p_old)
-    nx = min(max(c[0], rect[1]), rect[2]); ny = min(max(c[1], rect[3]), rect[4])
-    return (c[0] - nx) ** 2 + (c[1] - ny) ** 2 < circ[1] ** 2   # Collide(AABB,circle): strictness UNKNOWN
+    pn = (_f32(p_new[0]), _f32(p_new[1]))
+    po = (_f32(p_old[0]), _f32(p_old[1]))
+    if t_new["use_radius"] and t_old["use_radius"]:   # CircleToCircleHitTest @0x100852f43: touching allowed
+        dx, dy = _f32(po[0] - pn[0]), _f32(po[1] - pn[1])
+        return _f32(_f32(t_new["radius"]) + _f32(t_old["radius"])) > _sqrtf(_f32(_f32(dx * dx) + _f32(dy * dy)))
+    if t_new["use_radius"]:
+        return _box_circle(_aabb(t_old, *po), pn, _f32(t_new["radius"]))
+    if t_old["use_radius"]:
+        return _box_circle(_aabb(t_new, *pn), po, _f32(t_old["radius"]))
+    a, b = _aabb(t_new, *pn), _aabb(t_old, *po)       # AABoundingBox2D::Collision @0x1008bf3bc: strict
+    return a[1] > b[0] and b[1] > a[0] and a[3] > b[2] and b[3] > a[2]
 
 
 # ---------------------------------------------------------------- PNG export (stdlib)

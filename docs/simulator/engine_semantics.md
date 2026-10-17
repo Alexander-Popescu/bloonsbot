@@ -964,12 +964,20 @@ Apply/Process/Remove, vtable @0x100bf7938): built as `(mask 0x43, (0.6, 0.9), la
   step, `f = lerp(min, max, u)`, **bloon distance = f32(f × distance)** (written at once), target = path position at
   the new distance, `dir = normalize(target − pos)`. Then `RemoveStatusEffect(0x43)` (Ice, Glue, Stun) and SetXY(pos).
   So a successful application takes two tower-RNG steps.
-- `Process` @0x1001e28fe: speed 0 → `CBloon::GetBloonSpeed()` (no statuses, no late ramp); `pos += (dir × speed) × dt`;
-  arrival when `(target − pos)·dir <= 0`: SetXY(target), expired.
+- `Process` @0x1001e28fe: speed 0 → `CBloon::GetBloonSpeed()` (no statuses, no late ramp) is stored in +0xa4, **but
+  this tick moves with the old 0**: xmm2 (+0xa4) is saved around the call (0x1001e2925 / 0x1001e292e) and the motion
+  multiplies the restored value (0x1001e2946). So every speed-0 effect (Distraction, Tornado, each `GetCopy`) holds
+  the bloon still on its first Process; [fix-place] real trace swamp m1 slot 1 ticks 10102-10105. Then
+  `pos += (dir × speed) × dt`; arrival when `(target − pos)·dir <= 0`: SetXY(target), expired.
 - `CBloon::Process`: a live effect with +0x10 suppresses `UpdateMotion`; in the arrival tick it is expired and erased, so
   the bloon moves from the reduced distance that tick. The bloon stays targetable and hittable while flying.
-- `Remove` @0x1001e29ba: `+0x2fa = +0x2fb = 0` unconditionally. `GetCopy` @0x1001e285e: copies pos, target, dir,
-  initialised and tower; speed 0; the child's Apply skips the target selection (no RNG).
+- `Remove` @0x1001e29ba: `+0x2fa = +0x2fb = 0` unconditionally. `GetCopy` @0x1001e285e: a new effect (range not
+  copied, layer 2, speed 0), then copies +0x68, the status's **own** pos / target (+0x74..+0x83), dir (+0x84),
+  initialised (+0x8c), mask (+0x98) and the user tower; the child's Apply skips the target selection (no RNG) and
+  SetXY's the child to that pos. On a pop the parent's first Process (before PopBloon, §2.1) has not moved it, so the
+  child appears exactly where the parent was distracted and holds one more tick (its own first Process).
+  [fix-place] Swamp m1 tick 10101: Blue 3881 distracted and popped at (376.50, 173.56); Red 3886 there at 10102 and
+  10103, 1.05 px on at 10104, arrived at 10105 (`tests/verify/test_move_to_path_pop_trace2.py`).
 
 **VacStatus** (Bloonchipper SupaVac; `CVacStatusEffect` @0x1001c52ce, `(duration, persists)`, +0x10 = 1):
 - `Apply` @0x1001c54f2: needs a user tower; pull vector `v = normalize(bloon − tower) × 2 × PlacementRadius` (+0x218;
@@ -1266,8 +1274,15 @@ category from slot 10 on. `PlacementFiringSequence [9]` fires the sacrifice once
     - +0x1e8: Glue;
     - +0x1f0: Apprentice;
     - +0x1ec: everything else.
-  - It clears the tower's +0x145 and sets +0x184, so the tower manager removes it without a refund. The two Effect
-    sub-tasks are cosmetic.
+  - It clears the tower's +0x145. **[fix-place] It sets +0x184 only on the local player's field**: the store is
+    guarded by `task game+0x1d0 → +0x9c` (the field's player) `== CGameScreen+0x308` (the local slot, copied to
+    +0x1070; −1 for a spectator) at 0x1004847b9–0x1004847cb. With the flag, `CTowerManager::Process` removes the
+    victim like a sold tower, after its own Process (0x10016dede), without a refund; its +0x185 is the constructor's 1
+    (`CBaseTower::CBaseTower` 0x1002b1188), so the owner's `CGame::HandleEvent(CTowerRemovedEvent)` @0x1002188a0
+    sends SOpponentSoldATower (event 16). A mirror (the opponent's field, both fields of a spectator) keeps the victim
+    until event 16 arrives (`CNetworkGameController::HandleEvent<16>` @0x10021c7e4: death sparkles, +0x184 = 1) and
+    drops it after its next Process. Real trace swamp m1 (spectating), slot 1: Temple 924 bought at tick 12249, victim
+    926 still listed at 12249, gone at 12250. The two Effect sub-tasks are cosmetic.
   - Last, it calls StartAnimation, which runs `PlayTill(length − 0.005)` on the spawn sprite.
 - **Process @0x100484bca:** advances the sprite (`CAnimationSystem::Process` state 4: `time += dt`, ending at
   `time ≥ till`). When the animation ends it calls EnableWeapons and terminates. The sim uses 1.5 s, the StageLength
@@ -1285,13 +1300,18 @@ category from slot 10 on. `PlacementFiringSequence [9]` fires the sacrifice once
   - Every slot from 9 on that is still disabled loses its weapon (`CWeaponSlot::RemoveWeapon`). Slots 0–8 keep
     theirs, disabled.
 - Sim:
-  - Candidate kinds are set by the knob `sacrifice_candidate_kinds`. Removal is immediate (TOWER_SOLD with value 0
-    and `sacrificed`).
+  - Candidate kinds are set by the knob `sacrifice_candidate_kinds`. A victim gets `flags["unsellable"]` (+0x145 = 0;
+    FireAt skips such towers). On an authoritative field (every normal match) it also gets `flags["sold"]` (+0x184:
+    `process_towers` removes it after its Process) and TOWER_SOLD with value 0 and `sacrificed`; with
+    `MatchConfig.spectator` (both fields mirrors) nothing else happens until the trace's `SellTower` input (event 16).
+  - Tower Boost's Mega pass (`UpgradeTowersFromBoostActivation` @0x1004cfea0, temple flag set): the selected temple
+    candidates are unsellable for the pass (0x1004cff95, restored at 0x1004d0181), and a victim still in the list is
+    upgraded later in the pass (no +0x184 test).
   - Emptied slots are kept in `tower.flags["removed_slots"]` and stay empty after later upgrades (INFERRED: an
     in-place Adjust has no weapon to edit).
 
 Code: `engine/tasks/special.py` (`sacrifice`, `sacrifice_enable_weapons`), `engine/weapons.with_fire_modifiers`.
-Tests: `tests/ws9/test_ws9_sacrifice.py`.
+Tests: `tests/ws9/test_ws9_sacrifice.py`, `tests/verify/test_temple_sacrifice_mirror_trace2.py`.
 
 ### 6.1f Cobra Misdirection: CTransferGameTask (CONFIRMED static; NOT IMPLEMENTED, WS9)
 
@@ -1373,6 +1393,33 @@ the total spent (+0x1b4), and from both upgrade-button `CalculateUpgradeCost` fu
   @0x10053a000 (rules +0x2d0 when a STowerInfo flag is set) is not traced.
 
 Tests: `tests/ws9/test_ws9_prices.py`.
+
+### 6.2b Placement overlap (CONFIRMED, [fix-place])
+
+`tower_placement::can_place` @0x10053bc10 → `CMap::CanPlaceTower` @0x1002273ce (mask, `research/maps/placement.md` §3) →
+`!CTowerManager::DoesTowerOverlap(new)` @0x10016cfa6 over the placing player's towers, skipping the new tower itself and
+any tower with CanBeOverlapped (+0x215). Per pair, float32 on world positions (`GetXY` vtable +0x108, `GetX` +0x110,
+`GetY` +0x118):
+- both UseRadiusPlacement (+0x217): `CircleToCircleHitTest` @0x100852f43, overlap iff `r_new + r_old > sqrtf(d²)` (touching allowed);
+- both rect: `AABoundingBox2D::Collision` @0x1008bf3bc on the two placement boxes, strict on both axes (touching allowed).
+  The box is `GetPlacementRect` @0x1002b3f3c: SRect `{pos + (W, H)·(−0.5), W, H}` (W/H through
+  `CModifierStack::CalculatePlacementWidth`, no tower modifies them), then `AABoundingBox2D(SRect)` @0x1008bef78:
+  right = left + W, bottom = top + H;
+- mixed: the rect tower's box against `BoundingCircle2D(GetX, GetY, PlacementRadius +0x218)` of the radius tower,
+  `Collide(AABoundingBox2D const*, BoundingCircle2D const*)` @0x100852933. **Not the nearest-point test**:
+  `d = |c − box centre|` (centre = left + w·0.5 with w = right − left); `d > max(w, h)·0.5 + r` → no overlap;
+  `min(w, h)·0.5 + r > d` → overlap; otherwise overlap iff one of the edges (TL-TR, TL-BL, TR-BR, BL-BR) crosses
+  the circle: `LineCircleIntersection(p0, p1, segment = true, c, r)` @0x100852bab solves `a t² + b t + c0 = 0`
+  (a = |p1 − p0|², b = 2 (p0 − c)·(p1 − p0), c0 = |p0 − c|² − r², disc = b² + (−4a)·c0), disc < 0 → none, the root
+  `(√disc − b)/2a` is always tried and `(−b − √disc)/2a` only when disc > 0; a root in [0, 1] counts (so a tangent edge
+  overlaps). For a square box (Banana Farm 39.9², Heli 38²) the test is just `d < W/2 + r`: a circle off a corner
+  may reach into the box.
+
+Real trace swamp m1 (Speed Bananza): BananaFarm next to a MonkeyFarmer at ticks 1892 and 2826 (d 33.02 / 32.56 >
+29.95), HeliPilot next to a farmer at 4171 (29.55 > 29) and SuperMonkey next to a farm at 27423 (31.951 > 31.950) are
+all placed; the nearest-point test rejected them (box distances 7.05 .. 10.46 < r). Code: `data.mask.footprints_overlap`
+/ `overlap_grid` (`engine.placement.can_place` passes the field origin), reference `tools/decode_mask.overlaps`.
+Tests: `tests/verify/test_placement_overlap_trace2.py`.
 
 ### 6.3 Sub-towers and aircraft (partial)
 
@@ -1810,6 +1857,9 @@ The Sandbox trace `game_data/traces/btdb_20261017_001524_p99111_m1.btrace` (snow
 - **Farm upgrade during a round** (§6.4, fix-farm): compared with `--ignore "towers.*.rng"` (plus cash and income), the sim matched through tick 793; the first divergence was tick 794, slot 0, farm 811's weapon (real WINDUP timer 0, sim still in cooldown with timer 0.8333): its 1/0 and 2/0 upgrades re-spread the cooldown to 5.7207/7 (`CWeapon::HandleEvent(CTowerUpgradedEvent)` @0x10036ccb4). After the fix ticks 1-1362 match (2725 frames) without spectator mode; with spectator mode (below, `--ignore player.cash --ignore player.income` only) ticks 1-1415 match (2831 frames) and the next divergence is trace tick 1416, slot 0, a Blue's statuses (real `BloonSpeedBoost`, `BloonSpeedBoostEffect`, sim `BloonSpeedBoost` only).
 - **`round.active` stays 1 between rounds** (§2.4, fix-farm): the mine trace (`btdb_20261017_163720_mine_Arena_m1`, spectator mode) diverged at tick 1273 where the sim cleared it at its round end; with the flag kept, ticks 1-3020 match (6041 frames) and the next divergence is tick 3021, slot 0, `sent_queue.length` real 5 sim 4.
 - **[spectator] Modelled since (`MatchConfig.spectator`, RUNBOOK §4):** a spectator (`CGameScreen+0x1070 == -1`) reseeds on every `SHostStartingARound` arrival (`HandleHostStartingARound` 0x1004dbe03-0x1004dbe0f), and its `StartRound` skips the fail-safe timer, round seed and ReSeedTowers (0x1004d2ca1-0x1004d2cb4 -> 0x1004d2e26); its `HandleEvent(CRoundEndedEvent)` schedules nothing (0x1004d79a3). `AddTimer` @0x1004d2ade drops a timer that would fire later than an existing timer for the same round, so some arrivals show only as a reseed (park trace t2777). A mirror's tower RNG on an upgrade is the owner's value carried by network event 17 (+0x14, written at 0x10021ce92 to the tower and its +0x128 list); the type-0 step in `HandleEvent(CTowerUpgradedEvent)` is skipped (0x100218911). In the park / swamp traces every upgrade shows exactly one MINSTD step (the two copies agree), but they need not: in the mine trace the Apprentice's 2/0 -> 2/1 jumps 25 steps (see "Battles TV trace, mine"). Modelled since fix-apprng: `UpgradeTower.rng_state` (spectator only), derived from the frame's RNG. Modelled since (fix-farm, §2.4), not spectator-specific: `CRoundManager+0x40` (`round.active`, also the weapons' round-in-progress gate, `CWeapon::Process` @0x10036cff3 / `BeginFiring` @0x10036d2c4) is cleared at a round end only when SandboxGame == 1 (`CGame::HandleEvent(CRoundEndedEvent)` 0x100217994-0x1002179a0; `CRoundManager::EndRound` is called only by `CSandboxHud::ClearBloons`), so outside Sandbox it stays 1 from round 1 on; the sim clears it at completion (mine trace, first divergence tick 1273).
+- **A speed-0 MoveToPath holds the bloon on its first Process** (§5.9): ticks 10102 and 11097, slot 1, the child of a distracted bloon appears at the parent's distraction point and stays there one tick; the sim had moved the parent first.
+- **A mirror's Temple victim leaves on the owner's sold event** (§6.1e): tick 12249 slot 1, the sim removed 926 with the Temple upgrade; the spectator keeps it one more tick (FireAt flags it only on the local player's field) and drops it on SOpponentSoldATower, which the deriver's `SellTower` reproduces.
+- **Placement overlap is not the nearest-point test** (§6.2b): four placements (ticks 1892, 2826, 4171, 27423) the sim rejected as `overlap` are in the trace; `Collide(AABoundingBox2D, BoundingCircle2D)` @0x100852933 allows them (centre distance > max(W, H)/2 + r).
 - **Tower reseed on a spectator is 7 ticks after the round start (now modelled, see above):** round 1 starts at tick 360 on both mirrors, but the towers keep their clock-seeded states until tick 367, where 743 = 282475249 (ReSeedTowers value #2), 744 = 1622650073 (#3) and 799 = #1 (16807) + 2 MINSTD draws (a pending banana's FireAt in the same tick). The order (field 0's towers first, then field 1's) confirms §7.2; the delay fits `HandleHostStartingARound` arriving one latency after the round start. The sim reseeds at its round start (tick 360), which is now the first divergence (tick 360, slot 0, `towers[0].rng` real 821756967 sim 16807). Ticks 1-359 match (719 frames).
 
 ### Battles TV trace, mine (2026-10-17)

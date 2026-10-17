@@ -149,29 +149,12 @@ def placements_from_build(gd: "GameData", build: Sequence[Any],
 
 # ---- vectorised overlap ----
 
-def _shape(fp: "Footprint") -> tuple:
-    return ("circle", float(fp.radius)) if fp.use_radius else ("rect", fp.w / 2, fp.h / 2)
-
-
 def overlap_grid(X: np.ndarray, Y: np.ndarray, fp_new: "Footprint", fp_old: "Footprint",
                  p_old: tuple[float, float]) -> np.ndarray:
-    """``footprints_overlap(fp_new, (X, Y), fp_old, p_old)`` for arrays of new centres."""
-    if fp_old.can_be_overlapped:
-        return np.zeros(X.shape, dtype=bool)
-    a, b = _shape(fp_new), _shape(fp_old)
-    ox, oy = p_old
-    if a[0] == "circle" and b[0] == "circle":
-        return a[1] + b[1] > np.sqrt((X - ox) ** 2 + (Y - oy) ** 2)
-    if a[0] == "rect" and b[0] == "rect":
-        return ((X + a[1] > ox - b[1]) & (ox + b[1] > X - a[1]) & (Y + a[2] > oy - b[2]) & (oy + b[2] > Y - a[2]))
-    if a[0] == "circle":  # new circle vs old rect
-        nx = np.clip(X, ox - b[1], ox + b[1])
-        ny = np.clip(Y, oy - b[2], oy + b[2])
-        return (X - nx) ** 2 + (Y - ny) ** 2 < a[1] ** 2
-    # new rect vs old circle
-    nx = np.clip(ox, X - a[1], X + a[1])
-    ny = np.clip(oy, Y - a[2], Y + a[2])
-    return (ox - nx) ** 2 + (oy - ny) ** 2 < b[1] ** 2
+    """``footprints_overlap(fp_new, (X, Y), fp_old, p_old)`` for arrays of new centres (``data.mask.overlap_grid``)."""
+    from bloonsim.data.mask import overlap_grid as _grid
+
+    return _grid(X, Y, fp_new, fp_old, p_old)
 
 
 def _pick(field_: SpotField, score: np.ndarray, ok: np.ndarray, fp: "Footprint",
