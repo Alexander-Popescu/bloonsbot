@@ -657,6 +657,10 @@ struct Projectile {
     bool payload_fired = false;
     bool has_cutoff = false;
     double cutoff = 0;
+    // [tv2-dart] exact world position (projectiles._step_world, Python private["wpos"]); not exported: both sides
+    // re-seed it from x/y when it does not round to them
+    bool has_w = false;
+    double wx = 0, wy = 0;
 };
 
 enum TaskKind : int { TK_PROJECTILE = 0 };
@@ -863,7 +867,7 @@ void init_keys();
 namespace K2 {
 extern int radius, collision, on_hit, on_term, dmg_type, dmg_types, only_target, ignore_status, filter, underground_ok,
     lifetime, terminate_on_zero, remove_on_round_end, grows_on_round_end, term_tasks_only_at_zero,
-    terminate_on_tower_removed, only_past_cutoff, weapon_slot, mv, cutoff, hid, payload_fired, wpos;
+    terminate_on_tower_removed, only_past_cutoff, weapon_slot, mv, cutoff, hid, payload_fired;
 extern int has_aura, seq_groups, seq_pos, rotation_deg, can_rotate, facing, spotter, rounds_since_shot, can_target_camo;
 extern int damage_by_tower, pops_by_tower;
 extern int tower_rng_without_tower, tower_rng_detail;

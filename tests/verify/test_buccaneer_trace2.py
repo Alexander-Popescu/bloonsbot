@@ -2,8 +2,9 @@
 real Sandbox trace btdb_20261017_030424_wattle_resorts (right field, tower 622, ticks 15577..15889).
 
 Fixes pinned here (shared engine code, not Buccaneer-specific):
-* Forward movement adds its step to the **world** position (side frame + FIELD_ORIGIN): the trace's grape x grows
-  by exactly 2.292175 per tick (world float32), the side-frame sum alternated 2.292145 / 2.292175.
+* Forward movement adds its step to the **world** position (side frame + FIELD_ORIGIN; ``_step_world``, found
+  independently by tv2-dart): the trace's grape x grows by exactly 2.292175 per tick (world float32), the side-frame
+  sum alternated 2.292145 / 2.292175.
 * MultiFire ``Offsets`` (CMultiFireTask::FireShots 0x100417ec5-0x100417f6e): ``a = (local + pi/2) + angle[i]``,
   ``len = sqrtf(x*x + y*y)``, ``origin + len * (cosf a, sinf a)`` in float32, added on the world position.
 """
@@ -37,19 +38,20 @@ KNOWN_SPAWN_ULP = {15798}
 
 
 def test_world_step_rounds_on_the_world_position():
-    from bloonsim.engine.projectiles import world_step
+    from bloonsim.engine.projectiles import _step_world
 
     side = SimpleNamespace(map_side="right")
     p = SimpleNamespace(x=100.0, y=50.0, private={})
     # 356 + 1e-5 rounds back to 356 on the world ulp (3e-5); the side-frame sum would give 100.00001
-    assert world_step(side, p, f32(1e-5), 0.0) == (100.0, 50.0)
+    _step_world(side, p, f32(1e-5), 0.0)
+    assert (p.x, p.y) == (100.0, 50.0)
     assert f32(100.0 + f32(1e-5)) != 100.0
     # over the other field (world x 25, side frame -231) the world value is kept beside the coarser side value
-    q = SimpleNamespace(x=f32(25.123456 - 256.0), y=10.0, private={"wpos": (f32(25.123456), 10.0)})
-    q.x, q.y = world_step(side, q, f32(0.1), 0.0)
+    q = SimpleNamespace(x=f32(f32(25.123456) - 256.0), y=10.0, private={"wpos": (f32(25.123456), 10.0)})
+    _step_world(side, q, f32(0.1), 0.0)
     assert q.private["wpos"][0] == f32(f32(25.123456) + f32(0.1))
     assert q.x == f32(q.private["wpos"][0] - 256.0)
-    q.x, q.y = world_step(side, q, f32(0.1), 0.0)  # reused while the side value is its rounding
+    _step_world(side, q, f32(0.1), 0.0)  # reused while the side value is its rounding
     assert q.private["wpos"][0] == f32(f32(f32(25.123456) + f32(0.1)) + f32(0.1))
 
 

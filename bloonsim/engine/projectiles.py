@@ -377,7 +377,9 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         # GetVector2FromAngle(angle, 1) -- game angles: 0 = screen +x, clockwise (right hand; the left hand starts
         # at InitialAngle + 360 and turns the other way: not modelled, the hand flag defaults to right).
         p.x, p.y = _orbit_pos(cx, cy, m["angle"], float(mv.get("Offset", 0.0)))
-        p.prev_x, p.prev_y = p.x, p.y
+        # [verify2] the previous position keeps the FireAt (launch) point: OnWeaponFired moves only the position
+        # (trace 2 tick 6874: a new Glaive Lord glaive has prev = the tower's launch point, pos = on the orbit)
+        p.prev_x, p.prev_y = f32(x), f32(y)
     elif mtype == "MoveToTouch" and ctx.unknowns.return_to_sender_movement is not None:
         _mtt_fire(side, p)  # [RE-AIR] CMoveToTouchMovement (no 6.24 data uses it)
     elif mtype in ("ReturnToSender", "MoveToTouch"):
@@ -458,10 +460,12 @@ def process_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", p:
             p.target_bloon = None
     # 2. collide
     _collide(side, gd, ctx, p, task)
+    # 3. prev = pos ; 4. move. [verify1] prev = pos also when the collision killed it: the real trace lists such a
+    # projectile one more frame (dead = 1) with px = x (btdb_20261017_001524 tick 1726). Only that last frame shows
+    # it (the dead projectile is dropped by CLEAN_TARGETS in this tick), so no behaviour or digest changes.
+    p.prev_x, p.prev_y = p.x, p.y
     if not p.alive:
         return
-    # 3. prev = pos ; 4. move
-    p.prev_x, p.prev_y = p.x, p.y
     _move(side, gd, ctx, p, task)
     if not p.alive:
         return
@@ -944,17 +948,27 @@ def _keep_on_screen(p: ProjectileState) -> None:
         p.heading = math.atan2(dx, -dy)
 
 
-def world_step(side: "SideState", p: "ProjectileState", sx: float, sy: float) -> tuple[float, float]:
-    """[tv2-bucc] ``pos += step`` on the game's world position (side frame + ``constants.FIELD_ORIGIN``), float32.
-    Returns the new side-frame position; the world position is kept in ``p.private["wpos"]`` (reused while the side
-    position is still its rounding, i.e. nothing else moved the projectile)."""
-    ox, oy = C.FIELD_ORIGIN.get(getattr(side, "map_side", ""), (0.0, 0.0))
-    w = p.private.get("wpos")
-    if w is None or f32(w[0] - ox) != p.x or f32(w[1] - oy) != p.y:
-        w = (f32(p.x + ox), f32(p.y + oy))
-    wx, wy = f32(w[0] + sx), f32(w[1] + sy)
+def _step_world(side: "SideState", p: ProjectileState, sx: float, sy: float) -> None:
+    """[tv2-dart] ``pos += step`` as the game does it: on the WORLD position (CForwardMovement::Process
+    0x1003f4fa0-0x1003f510c: GetPosition (vfunc +0x108, world) ``addps`` step, SetPosition +0x58), float32. The side
+    frame (local = world - field origin) cannot hold every world float32 (a projectile over the other field, world
+    x < 128 on the right field, needs a finer grid than local x < -128 has), so the exact world position is kept in
+    ``private["wpos"]`` and ``p.x/p.y`` = its local rounding; the shadow is re-seeded from ``p.x/p.y`` whenever
+    something else moved the projectile (KeepOnScreen, re-aim, SetPosition). Real trace wattle_resorts m1: 0/4 and
+    4/x darts were 1e-4..8e-4 px off after 12..53 steps in the local frame, exact on the world grid."""
+    from bloonsim.engine.targeting import field_origin
+
+    ox, oy = field_origin(side)
+    if not ox and not oy:
+        p.x = f32(p.x + sx)
+        p.y = f32(p.y + sy)
+        return
+    sh = p.private.get("wpos")
+    if sh is None or f32(sh[0] - ox) != p.x or f32(sh[1] - oy) != p.y:
+        sh = (f32(p.x + ox), f32(p.y + oy))
+    wx, wy = f32(sh[0] + sx), f32(sh[1] + sy)
     p.private["wpos"] = (wx, wy)
-    return f32(wx - ox), f32(wy - oy)
+    p.x, p.y = f32(wx - ox), f32(wy - oy)
 
 
 def _move_forward(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
@@ -969,12 +983,8 @@ def _move_forward(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
         else:
             dx, dy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
         sx, sy = f32(f32(spd * dx) * ctx.dt), f32(f32(spd * dy) * ctx.dt)
-        # [tv2-bucc] the game adds the step to the world position (side frame + FIELD_ORIGIN): on the right field
-        # (x + 256) the float32 sum rounds on the world ulp (trace 030424: a grape's world x grows by exactly 2.292175
-        # every tick while the side-frame sum alternates 2.292145 / 2.292175). On the own field the world value minus
-        # the origin is exact; over the other field (world x < origin: a carrier plane's dart) the side frame is
-        # coarser, so the world value is kept beside it (private "wpos") while the side value is its rounding.
-        p.x, p.y = world_step(side, p, sx, sy)
+        # [tv2-bucc] also seen on the Buccaneer's grapes (trace 030424: world x += exactly 2.292175 per tick)
+        _step_world(side, p, sx, sy)
         if mv.get("KeepOnScreen"):
             _keep_on_screen(p)
         p.travelled = f32(p.travelled + f32(math.sqrt(f32(f32(sx * sx) + f32(sy * sy)))))

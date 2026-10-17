@@ -11,7 +11,7 @@ namespace fs {
 namespace K2 {
 int radius, collision, on_hit, on_term, dmg_type, dmg_types, only_target, ignore_status, filter, underground_ok,
     lifetime, terminate_on_zero, remove_on_round_end, grows_on_round_end, term_tasks_only_at_zero,
-    terminate_on_tower_removed, only_past_cutoff, weapon_slot, mv, cutoff, hid, payload_fired, wpos;
+    terminate_on_tower_removed, only_past_cutoff, weapon_slot, mv, cutoff, hid, payload_fired;
 int has_aura, seq_groups, seq_pos, rotation_deg, can_rotate, facing, spotter, rounds_since_shot, can_target_camo;
 int damage_by_tower, pops_by_tower;
 int tower_rng_without_tower, tower_rng_detail;
@@ -29,7 +29,7 @@ void init_keys2() {
     I(remove_on_round_end, "remove_on_round_end") I(grows_on_round_end, "grows_on_round_end")
     I(term_tasks_only_at_zero, "term_tasks_only_at_zero") I(terminate_on_tower_removed, "terminate_on_tower_removed")
     I(only_past_cutoff, "only_past_cutoff") I(weapon_slot, "weapon_slot") I(mv, "mv") I(cutoff, "cutoff")
-    I(hid, "hid") I(payload_fired, "payload_fired") I(wpos, "wpos")
+    I(hid, "hid") I(payload_fired, "payload_fired")
     I(has_aura, "has_aura") I(seq_groups, "seq_groups") I(seq_pos, "seq_pos") I(rotation_deg, "rotation_deg")
     I(can_rotate, "can_rotate") I(facing, "facing") I(spotter, "spotter") I(rounds_since_shot, "rounds_since_shot")
     I(can_target_camo, "can_target_camo")
@@ -666,25 +666,25 @@ static void move_forward(Ctx& c, Side& side, Projectile& p, Task& task) {
     if (spd != 0.0) {
         double dx = f32(std::sin(p.heading)), dy = f32(-std::cos(p.heading));
         double sx = f32(f32(spd * dx) * DT), sy = f32(f32(spd * dy) * DT);
-        // [tv2-bucc] the step is added to the world position (side frame + field origin), kept in priv "wpos"
-        // (engine.projectiles.world_step)
-        float fo_x, fo_y;
-        field_origin(side, &fo_x, &fo_y);
-        double fox = fo_x, foy = fo_y;
-        double wx, wy;
-        const Val* w = dget(p.priv, K2::wpos);
-        if (w && w->t == Val::TUPLE && w->l.size() == 2 && f32(w->l[0].f - fox) == p.x && f32(w->l[1].f - foy) == p.y) {
-            wx = w->l[0].f;
-            wy = w->l[1].f;
+        // [tv2-dart] engine.projectiles._step_world: the game steps the WORLD position (side-local + field
+        // origin) on the world float32 grid; the exact world position is shadowed in wx/wy
+        float gox, goy;
+        field_origin(side, &gox, &goy);
+        if (gox == 0.0f && goy == 0.0f) {
+            p.x = f32(p.x + sx);
+            p.y = f32(p.y + sy);
         } else {
-            wx = f32(p.x + fox);
-            wy = f32(p.y + foy);
+            const double ox = gox, oy = goy;
+            if (!p.has_w || f32(p.wx - ox) != p.x || f32(p.wy - oy) != p.y) {
+                p.wx = f32(p.x + ox);
+                p.wy = f32(p.y + oy);
+            }
+            p.wx = f32(p.wx + sx);
+            p.wy = f32(p.wy + sy);
+            p.has_w = true;
+            p.x = f32(p.wx - ox);
+            p.y = f32(p.wy - oy);
         }
-        wx = f32(wx + sx);
-        wy = f32(wy + sy);
-        dset(p.priv, K2::wpos, Val::tuple({Val::fl(wx), Val::fl(wy)}));
-        p.x = f32(wx - fox);
-        p.y = f32(wy - foy);
         if (n.keep_on_screen) keep_on_screen(p);
         p.travelled = f32(p.travelled + f32(std::sqrt(f32(f32(sx * sx) + f32(sy * sy)))));
     }
@@ -1203,13 +1203,13 @@ static void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w
     advance_sequence(*tt, slot);
 }
 
-static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
-    if (!ws.enabled) return;
-    if (w.fires_on_round_end) return;
-    const TowerSpec& ts = spec_of(c.s, t);
+static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {    const TowerSpec& ts = spec_of(c.s, t);
     i64 tgt = find_weapon_target(c, side, t, ts, w);
     ws.has_target = tgt >= 0;
     ws.target = tgt >= 0 ? tgt : 0;
+    // CBaseTower::ProcessWeapon @0x1002b2d96: FindTarget for every slot, the slot enable is checked by the weapon
+    if (!ws.enabled) return;
+    if (w.fires_on_round_end) return;
     if (ws.has_target) {
         i64 r = side.bloons.row_of(ws.target);
         if (r >= 0) ws.aim_angle = heading_to(t.x, t.y, (double)side.bloons.x[r], (double)side.bloons.y[r]);

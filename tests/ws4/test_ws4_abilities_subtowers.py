@@ -144,7 +144,7 @@ def test_tower_command_unsupported(fgd):
     assert subtowers.tower_command(ms, fgd, ctx, 0, 9, "x") is RejectReason.NO_SUCH_TOWER
 
 
-@pytest.mark.parametrize("ttype", ["CollectCollectables", "BloonSpawnedEvent",
+@pytest.mark.parametrize("ttype", ["CollectCollectables",  # [tv2-ninja] BloonSpawnedEvent is implemented now
                                    "ScreenWipe", "CreateAtPathPoint", "FireOverTime"])
 def test_binary_only_types_report_once_and_do_not_crash(fgd, ttype):
     ms = make_state(fgd)
