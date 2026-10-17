@@ -76,6 +76,7 @@ from bloonsim import core as _core
 from bloonsim.constants import (
     BLOON_TYPE_FLAGS,
     CHILD_SPACING_MAX_PX,
+    FIELD_ORIGIN,
     FREEPLAY_CERAMIC_HEALTH,
     HIT_MEMORY_RING,
     LATE_SPEED_RAMP,
@@ -907,7 +908,10 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
                 _status_pop_no_children(side, gd, ctx, pid)
             return [], False
     n = len(ctypes)
-    sp = child_spacing(ctx, t.order[ti], gd, float(b.x[row]), float(b.health[row]),
+    # [verify1] GetMinX / GetMaxX are world coordinates (side-local + FIELD_ORIGIN): their float32 rounding near
+    # x = 256 sets the spacing (real trace tick 6752: a Black child 1.7e-5 off with the local x)
+    wx = float(_F32(_F32(b.x[row]) + _F32(FIELD_ORIGIN.get(side.map_side, (0.0, 0.0))[0])))
+    sp = child_spacing(ctx, t.order[ti], gd, wx, float(b.health[row]),
                        float(b.max_health[row])) if n > 1 else 0.0
     d = float(b.distance[row])
     phist = b.regrow_history.get(pid)
