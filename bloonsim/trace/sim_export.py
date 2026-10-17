@@ -202,7 +202,11 @@ class SimExporter:
                                          "shots": w.shots_this_round}))
         for k in tasks:
             proj = getattr(k, "kind", "") == "projectile"
-            detached = bool((getattr(k, "private", None) or {}).get("weapon_detached"))  # engine.towers._detach_tasks
+            priv = getattr(k, "private", None) or {}
+            detached = bool(priv.get("weapon_detached"))  # engine.towers._detach_tasks
+            src = priv.get("wse_src")
+            if src is not None and src[1] not in (side.bloons.statuses.get(src[0]) or {}):
+                detached = True  # [tv2-ice] fired by a weapon status effect that no longer exists (weapons.fire_from_bloon)
             rec: dict[str, Any] = {"owner_tower_id": 0 if detached else int(getattr(k, "owner_tower", 0) or 0),
                                    "dead": int(not getattr(k, "alive", True)), "is_projectile": int(proj),
                                    "ptr": int(getattr(k, "id", 0))}
