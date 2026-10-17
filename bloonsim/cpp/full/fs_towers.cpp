@@ -495,7 +495,10 @@ static void terminate(Ctx& c, Side& side, Projectile& p, Task& task, bool run_ta
     if (n.term_tasks_only_at_zero && p.pierce_left != 0) return;
     if (n.on_term.empty()) return;
     set_payload_fired(p);
-    run_proj_children(c, side, p, n.on_term, false, 0, p.x, p.y);
+    // [tv2-apprentice] CProjectile::Terminate @0x10041ad98: the terminate tasks fire at the live target (+0x2e8)
+    i64 r = p.has_target ? side.bloons.row_of(p.target_bloon) : -1;
+    bool ok = r >= 0 && side.bloons.alive[(size_t)r] && !side.bloons.popped[(size_t)r];
+    run_proj_children(c, side, p, n.on_term, ok, ok ? r : 0, p.x, p.y);
 }
 
 static void on_collision(Ctx& c, Side& side, Projectile& p, Task& task, i64 row) {
@@ -1183,12 +1186,13 @@ static void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w
 }
 
 static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
-    if (!ws.enabled) return;
     if (w.fires_on_round_end) return;
     const TowerSpec& ts = spec_of(c.s, t);
     i64 tgt = find_weapon_target(c, side, t, ts, w);
     ws.has_target = tgt >= 0;
     ws.target = tgt >= 0 ? tgt : 0;
+    // [tv2-apprentice] a disabled slot still runs FindTarget (CBaseTower::Process 0x1002b27c7 / 0x1002b27f0)
+    if (!ws.enabled) return;
     if (ws.has_target) {
         i64 r = side.bloons.row_of(ws.target);
         if (r >= 0) ws.aim_angle = heading_to(t.x, t.y, (double)side.bloons.x[r], (double)side.bloons.y[r]);

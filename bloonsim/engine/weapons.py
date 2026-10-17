@@ -408,10 +408,14 @@ def process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower:
 
 def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
                     ws: "WeaponState", spec: "WeaponSpec", *, global_range: float | None = None) -> None:
-    if not ws.enabled:
-        return
     p = spec.params
     if p.get("FiresOnRoundEnd"):
+        return
+    if not ws.enabled:
+        # [tv2-apprentice] CBaseTower::Process stores CalculateWeaponSlotEnabled in weapon+0x48 (0x1002b27c7) and calls
+        # ProcessWeapon for the slot anyway (0x1002b27f0): FindTarget runs for a disabled weapon too (real trace: the
+        # Apprentice's disabled SeekingBolt slot 6 holds the tower's target). Its state machine is not run here.
+        ws.target = find_weapon_target(side, gd, ctx, tower, spec, global_range=global_range, ws=ws)
         return
     if p.get("DefaultSprite"):
         weapon_sprite_draw(side, gd, tower, ws, spec)  # [tv-super] the draw after the previous tick
@@ -435,6 +439,8 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
                 ws.private.setdefault("bloon_store", []).append(int(ws.target))
             fire(side, gd, ctx, tower, ws, spec)
             enter_cooldown(ws)
+            if manual:
+                tower.flags.pop("ability_target", None)  # an Overclock pick is used by this Fire only
         return
     if ws.phase == WeaponPhase.COOLDOWN:
         ws.timer = f32(ws.timer + dt)
