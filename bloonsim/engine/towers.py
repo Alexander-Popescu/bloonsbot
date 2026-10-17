@@ -529,6 +529,11 @@ def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerS
         priv = getattr(task, "private", None)
         if isinstance(priv, dict) and priv.get("terminate_on_tower_removed"):
             task.alive = False
+        elif getattr(task, "kind", None) == "randomfire":
+            # [tv2-farm] the task holds a counted reference to its user tower (CWeaponTask::SetUserTower @0x100498c14
+            # AddRef): it keeps firing from the removed tower. Trace btdb_20261017_030424: farm 634 sold at tick
+            # 21240 with two RandomFires pending -> crates at 21240 and 21256 (owner 634, tower position)
+            task.user_tower = t
     if side.bloons.statuses:
         from bloonsim.engine.status import on_tower_removed
 
