@@ -314,6 +314,39 @@ def _fire_placement_sequence(side: "SideState", gd: "GameData", ctx: "StepContex
             fire(side, gd, ctx, tower, tower.weapons[slot], rt.weapons[slot])
 
 
+def draw_sort_towers(side: "SideState", gd: "GameData") -> None:
+    """[verify1] ``CTowerManager::DrawSortTowers`` @0x10016e14e, called by ``tower_placement::complete_placement``
+    (0x10053db6d) after every placement: the tower vector (which is also the processing order, ES §2.1) is sorted
+    with ``TowerDrawSort`` @0x10016f064: towers of different types with ``CanBeOverlapped`` (+0x215) first, otherwise
+    ascending ``GetY()`` (vfunc +0x118, CBasePositionableObject::GetY @0x1000f34d4). libc++ ``std::sort`` on a few
+    towers is an insertion sort (stable); a stable sort is used. Aircraft (CAircraftManager) keep their slots."""
+    import functools
+
+    def cbo(t: TowerState) -> bool:
+        td = gd.towers.get(t.type_name)
+        return bool((getattr(td, "raw", None) or {}).get("CanBeOverlapped", False))
+
+    def less(a: TowerState, b: TowerState) -> bool:
+        if a.type_name != b.type_name:
+            if cbo(a):
+                return True
+            if cbo(b):
+                return False
+        return b.y > a.y
+
+    def cmp(a: TowerState, b: TowerState) -> int:
+        return -1 if less(a, b) else (1 if less(b, a) else 0)
+
+    items = list(side.towers.values())
+    tm = [t for t in items if t.kind != "aircraft"]
+    ordered = iter(sorted(tm, key=functools.cmp_to_key(cmp)))
+    new = [next(ordered) if t.kind != "aircraft" else t for t in items]
+    if [t.id for t in new] != [t.id for t in items]:
+        side.towers.clear()
+        for t in new:
+            side.towers[t.id] = t
+
+
 def _detach_tasks(side: "SideState", tower: TowerState, slots: set[int]) -> None:
     """[verify1] A swapped weapon slot gets a new CWeapon; the live tasks the old one fired keep a pointer to the
     deleted weapon (CWeaponTask+weapon), so the recorder reads their owner tower as 0 (real trace, Buccaneer 3/0 ->
