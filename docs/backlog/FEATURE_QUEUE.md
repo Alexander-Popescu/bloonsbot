@@ -3,6 +3,8 @@
 Read this at the start of a development session and pick items from it. Keep entries until they are done; mark
 done items with the commit that finished them. Local file only (no cloud docs).
 
+The order of work (phases A-E, hygiene) is in [`docs/ROADMAP.md`](../ROADMAP.md); this queue holds feature requests.
+
 ## 1. Live bot cursor and clicks on screen
 
 Show, live, what the bot is doing with the mouse, so a human watching can follow it.
