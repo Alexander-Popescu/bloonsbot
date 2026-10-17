@@ -825,6 +825,7 @@ def _move(side: "SideState", gd: "GameData", ctx: "StepContext", p: ProjectileSt
 
 #: [RE-AIR] INFERRED logical screen (480 x 320, research/maps/placement.md §1) whose centre is the MoveToTouch default
 _MTT_SCREEN = (480, 320)
+_MTT_ORIGIN = {"left": (0.0, 0.0), "right": (240.0, 0.0)}
 
 
 def _mtt_fire(side: "SideState", p: ProjectileState) -> None:
@@ -832,9 +833,9 @@ def _mtt_fire(side: "SideState", p: ProjectileState) -> None:
     centre ``(int(W/2), int(H/2))`` of ``CGlobalVariables``; ``OnWeaponFired`` @0x1003fdaf6 only hooks the HUD (the
     projectile does not move). The touch point (``RefreshTargetPosition`` @0x1003fdc98: the live touch, x clamped to
     480) is not modelled: the simulator has no touch, so the target stays the centre (side frame offset INFERRED)."""
-    from bloonsim.engine.aircraft import LOGICAL_ORIGIN
-
-    ox, oy = LOGICAL_ORIGIN.get(getattr(side, "map_side", "left"), (0.0, 0.0))
+    # [tv-bucc] kept on the old INFERRED 480 x 320 layout (origins 0 / 240) until MoveToTouch is checked against a
+    # trace; aircraft.LOGICAL_ORIGIN now holds the recorded 512-wide CMap rects (16 / 256)
+    ox, oy = _MTT_ORIGIN.get(getattr(side, "map_side", "left"), (0.0, 0.0))
     p.private["mv"]["mtt_target"] = (f32(float(_MTT_SCREEN[0] // 2) - ox), f32(float(_MTT_SCREEN[1] // 2) - oy))
 
 
