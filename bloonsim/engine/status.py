@@ -128,6 +128,23 @@ _SHRED = STATUS_FLAGS["ShredBloon"]
 _CURVE = STATUS_FLAGS["MoveOnCurve"]
 _SUCK = STATUS_FLAGS["BloonChipperSuck"]
 _STUN = STATUS_FLAGS["Stun"]
+_MODIFY_SPEED_COPY_RESET = frozenset(STATUS_FLAGS[n] for n in (
+    "Slow", "Permafrost", "AbsoluteZeroPermafrost", "MOABSlow", "Sabotage"))
+_ICESHARDS = STATUS_FLAGS["IceShards"]
+_VIRAL = STATUS_FLAGS["ViralFrost"]
+#: [tv2-ice] CApplyStatusEffectTask::Apply: the status types built as a CWeaponStatusEffect around a Clone() of the
+#: user tower's weapon slot: IceShards 0x200 -> slot 3 (0x100395cbf), ViralFrost 0x100 -> slot 4 (CViralFrostStatusEffect,
+#: 0x100396462). (GlueOnTrack 0x4 -> slot 2, 0x100396304, is not routed here.)
+_WEAPON_STATUS_SLOT = {_ICESHARDS: 3, _VIRAL: 4}
+#: [tv2-ice] FireMode names in their LoadCategory order (strings 0x100b4f8fe-0x100b4f948): bit 1 << index.
+_FIRE_MODE_NAMES = ("FireOnApply", "FireOnPop", "FireOnRemove", "FireNormal", "FireOnCommand", "FireOnLastPop",
+                    "RemoveOnLastApply")
+_FM_APPLY, _FM_POP, _FM_REMOVE, _FM_NORMAL, _FM_LASTPOP, _FM_REMOVE_LAST = 0x1, 0x2, 0x4, 0x8, 0x20, 0x40
+#: [tv2-ice] CStatusEffect::CStatusEffect @0x1001f3294: duration = remaining = 2.0 (constant 0x100b10790); a
+#: CWeaponStatusEffect never changes it (Process @0x1001f90c0 has no timer).
+_STATUS_DEFAULT_DURATION = f32(2.0)
+#: [tv2-ice] CViralFrostStatusEffect::FireWeapon @0x1001f845c: GetLastBloon(position, 8.0) (constant 0x100b10814).
+_VIRAL_RADIUS = f32(8.0)
 
 # ---- [WS4b] engine flag bits kept in ``BloonTable.engine_flags`` (ES §5.8) ----
 #: CBloon +0x2f8 set: no CBloon::Process (statuses, regrow, movement), skipped by targeting, collision and AoE.
@@ -255,8 +272,14 @@ def tick_statuses(side: "SideState", gd: "GameData", ctx: "StepContext", row: in
             expired = _dr_process(st, ctx.dt)
         elif cur == _HOLD:
             expired = False  # CHoldBloon::Process is empty
+        elif cur in _WEAPON_STATUS_SLOT:
+            expired = _wse_process(side, gd, ctx, row, st)
         else:
             expired = _process_one(side, gd, ctx, row, st)
+            if expired and cur == _ICE and _ICESHARDS in sts:
+                # [tv2-ice] CIceStatusEffect::Process @0x1001db2b2-0x1001db2c2: the timeout calls RemoveIceShards
+                # (@0x1001db4a4: an IceShards effect is marked expired; it goes later in this same walk)
+                sts[_ICESHARDS].params["wse"]["expired"] = True
         if st.speed_scale != 1.0:
             scales.append(st.speed_scale)
         if cur == _STUN:  # type 0x40 sets the stop register before the expiry test (@0x1001730b3)
@@ -400,8 +423,21 @@ def apply_status(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
         # [WS9] the chance roll (tower RNG) comes before the immunity test of AddStatusEffect
         return _apply_move_to_path(side, gd, ctx, row, bit, p, source_tower, source_player, force,
                                    name in bdef.status_immunity)
-    if name in bdef.status_immunity and not force:
+    immune = name in bdef.status_immunity and not force
+    has_dr = f32(float(p.get("DiminishingReturnsDur", 0.0) or 0.0)) > 0.0
+    if immune and not has_dr:
         return False
+    if bit in _WEAPON_STATUS_SLOT:
+        # [tv2-ice] CWeaponStatusEffect / CViralFrostStatusEffect (CApplyStatusEffectTask::Apply 0x100395c73,
+        # 0x100396420); then CBloon::AddStatusEffect (immunity, one per type, Apply on insertion)
+        if immune:
+            return False
+        inst = _new_weapon_status(bit, p, source_tower, source_player)
+        bid = int(side.bloons.id[row])
+        added = _add_instance(side, bid, inst, allow_override=bool(p.get("AllowTimeRemainingOverride", False)))
+        if added and sts_has(side, bid, inst):
+            _run_apply(side, gd, ctx, row, inst)
+        return added
     if bit & _OVERKILL_MASK:
         return _apply_overkill(side, bid, row, bit, p, source_tower, source_player)
 
@@ -434,11 +470,17 @@ def apply_status(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
         inst = _new_vac(duration, int(p.get("NumPersists", -1)), source_tower, source_player)
     elif bit == _HOLD:
         inst.permanent = True  # CHoldBloon::Process is empty: it never expires by time (ES §5.9)
-    if f32(float(p.get("DiminishingReturnsDur", 0.0) or 0.0)) > 0.0:
+    if has_dr:
         if ctx.unknowns.diminishing_returns not in (None, "confirmed"):
             ctx.report_unknown("diminishing_returns", str(ctx.unknowns.diminishing_returns))
         if not _diminishing_returns(side, gd, ctx, row, inst, p):
             return False
+    if immune:
+        # [tv2-ice] CONFIRMED CApplyStatusEffectTask::Apply 0x1003967b2-0x10039697e runs the diminishing returns (the
+        # DR status is added with force = true, 0x100396953) before CBloon::AddStatusEffect, whose immunity test
+        # (0x100172b4a-0x100172b66) then drops the effect. So an immune bloon still gets the DR status and its count
+        # (real trace wattle_resorts tick 11022: the ZOMG carries DiminishingReturns 1.5 after every freeze).
+        return False
     added = _add_instance(side, bid, inst, allow_override=bool(p.get("AllowTimeRemainingOverride", False)))
     if added and sts_has(side, bid, inst):
         _run_apply(side, gd, ctx, row, inst)
@@ -560,7 +602,17 @@ def _copy_for_child(st: StatusInstance, ctx: "StepContext | None") -> StatusInst
         return _mtp_copy(st)
     if st.bit == _VAC:
         return _vac_copy(st)
+    if st.bit in _WEAPON_STATUS_SLOT:
+        return _wse_copy(st)
     new = dataclasses.replace(st, params=dict(st.params))
+    if st.bit in _MODIFY_SPEED_COPY_RESET and not st.permanent and not (
+            st.bit == STATUS_FLAGS["Sabotage"] and st.params.get("AllowTimeRemainingOverride")):
+        # [tv2-ice] CONFIRMED CModifySpeedStatusEffect::GetCopy @0x1001e1d05-0x1001e1d24: the copy gets remaining =
+        # duration unless its keep flag +0x84 is set; CApplyStatusEffectTask::Apply passes false for Slow
+        # (0x1003965a3), Permafrost (0x100396087), AbsoluteZeroPermafrost (0x100396413), MOABSlow (0x100395f54) and
+        # the task's AllowTimeRemainingOverride (+0x1fc) for Sabotage (0x100395ec1). Real trace wattle_resorts
+        # tick 11607: the children of a slowed Lead get Slow 2.57 (the full duration), not the parent's remaining.
+        new.remaining = st.duration
     if st.bit == _SPEED_BOOST and not st.permanent:
         mode = ctx.unknowns.bloon_boost_child_copy if ctx is not None else "full_duration"
         if mode == "full_duration":
@@ -722,6 +774,8 @@ def _run_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, 
     elif st.bit == _HOLD:
         # CHoldBloon::Apply @0x1001249b6: +0x2f9 = 0 (inactive), +0x2fa = 1 (no movement)
         set_bloon_flags(side, int(side.bloons.id[row]), on=BF_INACTIVE | BF_NOMOVE)
+    elif st.bit in _WEAPON_STATUS_SLOT:
+        _wse_apply(side, gd, ctx, row, st)
 
 
 def _run_remove(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> None:
@@ -737,6 +791,14 @@ def _run_remove(side: "SideState", gd: "GameData", ctx: "StepContext", row: int,
     elif bit == _HOLD:
         # CHoldBloon::Remove @0x100124a40: +0x2f9 = 1, +0x2fa = 0
         set_bloon_flags(side, int(side.bloons.id[row]), off=BF_INACTIVE | BF_NOMOVE)
+    elif bit in _WEAPON_STATUS_SLOT:
+        _wse_remove(side, gd, ctx, row, st)
+    elif bit == _ICE:
+        # [tv2-ice] CIceStatusEffect::Remove @0x1001db232-0x1001db27f: a ViralFrost effect on the bloon is marked
+        # expired (real trace wattle_resorts tick 11727: bloon 138 loses ViralFrost the tick its freeze ends)
+        vir = (side.bloons.statuses.get(int(side.bloons.id[row])) or {}).get(_VIRAL)
+        if vir is not None:
+            vir.params["wse"]["expired"] = True
 
 
 def _remove_mask(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, mask: int) -> None:
@@ -1346,6 +1408,237 @@ def _bezier(c: tuple[tuple[float, float], ...], t: float) -> tuple[float, float]
         s2 = f32(f32(u * f32(t2 * f32(3.0 * p2))) + s1)
         out.append(f32(f32(t3 * p3) + s2))
     return out[0], out[1]
+
+
+# ---- [tv2-ice] Weapon status effects: IceShards (CWeaponStatusEffect) and ViralFrost (CViralFrostStatusEffect) -----
+#
+# CWeaponStatusEffect @0x1001f8dac holds a Clone() of the user tower's weapon slot and, per FireMode, fires it from
+# the bloon (+0x88 FireMode, +0x8c ApplyDelay, +0x90 MaxReapplies, +0x94 "bloon popped at Apply"). The status timer is
+# the CStatusEffect default 2.0 and never runs; layers (NumPersists) are lost on pops as for any status. Apply runs on
+# insertion only (CBloon::AddStatusEffect @0x100172bfe): the tower's AoE and every child copy on a pop (GetCopy keeps
+# ApplyDelay / MaxReapplies), which is how Ice Shards fire when a frozen bloon pops. ViralFrost: FireMode FireNormal
+# (every Process), a depth counter, and a fire that passes the freeze to the last bloon behind it.
+# Kept in ``StatusInstance.params["wse"]``: fire_mode, delay, max_re, popped_at_apply, expired (+0x58), depth.
+
+
+def _fire_mode(p: Mapping[str, Any]) -> int:
+    fm = p.get("FireMode") or ()
+    if isinstance(fm, str):
+        fm = (fm,)
+    bits = 0
+    for n in fm:
+        if n in _FIRE_MODE_NAMES:
+            bits |= 1 << _FIRE_MODE_NAMES.index(n)
+    return bits
+
+
+def _new_weapon_status(bit: int, p: Mapping[str, Any], source_tower: int | None,
+                       source_player: int | None) -> StatusInstance:
+    if bit == _VIRAL:
+        # CViralFrostStatusEffect(factory, weapon, duration, depth) @0x1001f8206: CWeaponStatusEffect(0x100, FireMode 8,
+        # NumPersists -1, ApplyDelay 0, MaxReapplies -1); duration = remaining = the task's Duration, read raw
+        # (0x100396474, no modifier stack); +0x98 = ViralDepth (0x10039647d)
+        dur = f32(float(p.get("Duration", 0.0) or 0.0))
+        w = {"fire_mode": _FM_NORMAL, "delay": 0, "max_re": -1, "popped_at_apply": False, "expired": False,
+             "depth": int(p.get("ViralDepth", 0) or 0)}
+        return StatusInstance(bit=bit, remaining=dur, layers_left=-1, duration=dur, source_tower=source_tower,
+                              source_player=source_player, params={"wse": w})
+    # CWeaponStatusEffect(type, factory, FireMode +0x220, clone, NumPersists +0x208, ApplyDelay +0x224,
+    # MaxReapplies +0x228) (0x100395c73-0x100395d00). Defaults when absent (ApplyDelay 0, MaxReapplies -1): INFERRED.
+    w = {"fire_mode": _fire_mode(p), "delay": int(p.get("ApplyDelay", 0) or 0),
+         "max_re": int(p.get("MaxReapplies", -1)), "popped_at_apply": False, "expired": False, "depth": 0}
+    return StatusInstance(bit=bit, remaining=_STATUS_DEFAULT_DURATION, layers_left=int(p.get("NumPersists", -1)),
+                          duration=_STATUS_DEFAULT_DURATION, source_tower=source_tower, source_player=source_player,
+                          params={"wse": w})
+
+
+def _wse_copy(st: StatusInstance) -> StatusInstance:
+    """``CWeaponStatusEffect::GetCopy`` @0x1001f8ff8: a new effect (same type, FireMode, weapon clone) with +0x68/+0x6c
+    (layers), +0x14 (duration, remaining) and +0x8c (ApplyDelay, MaxReapplies) copied; not expired, +0x94 = 0.
+    ``CViralFrostStatusEffect::GetCopy`` @0x1001f8372: a new effect (duration +0x14, depth): remaining = duration,
+    ApplyDelay 0, MaxReapplies -1; layers copied."""
+    w = dict(st.params["wse"])
+    w["popped_at_apply"] = False
+    w["expired"] = False
+    if st.bit == _VIRAL:
+        w["delay"], w["max_re"] = 0, -1
+        return dataclasses.replace(st, remaining=st.duration, params={"wse": w})
+    return dataclasses.replace(st, params={"wse": w})
+
+
+def _wse_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> None:
+    """``CWeaponStatusEffect::Apply`` @0x1001f8f70 (``CViralFrostStatusEffect::Apply`` @0x1001f8350 then removes
+    Camo, 0x800)."""
+    w = st.params["wse"]
+    if not w["expired"] and w["max_re"] != 0:
+        popped = bool(side.bloons.popped[row])  # bloon +0x2fc
+        w["popped_at_apply"] = popped
+        if w["delay"] != 0:
+            w["delay"] -= 1
+        elif not popped and w["fire_mode"] & _FM_APPLY:
+            _wse_fire(side, gd, ctx, row, st)
+            if w["max_re"] > 0:
+                w["max_re"] -= 1
+        if w["fire_mode"] & _FM_REMOVE_LAST and st.layers_left == 1:
+            w["expired"] = True
+    if st.bit == _VIRAL:
+        remove_status(side, gd, ctx, row, "Camo")
+
+
+def _wse_process(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> bool:
+    """``CViralFrostStatusEffect::Process`` @0x1001f83e2 (remaining -= dt; depth 0 -> expired) and
+    ``CWeaponStatusEffect::Process`` @0x1001f90c0 (MaxReapplies 0 -> expired; else the clone's CWeapon::Process, then
+    FireNormal -> fire). Not modelled: the clone's own state machine (the copied slot-3/4 weapons are disabled
+    slots, so it never begins firing by itself). Returns the expired flag (+0x58)."""
+    w = st.params["wse"]
+    if st.bit == _VIRAL:
+        st.remaining = f32(st.remaining - ctx.dt)
+        if w["depth"] == 0:
+            w["expired"] = True
+            return True
+        if w["expired"]:
+            return True
+    if w["max_re"] == 0:
+        w["expired"] = True
+    elif w["fire_mode"] & _FM_NORMAL:
+        _wse_fire(side, gd, ctx, row, st)
+    return bool(w["expired"])
+
+
+def _wse_remove(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> None:
+    """``CWeaponStatusEffect::Remove`` @0x1001f9108: FireOnPop (popped now, not at Apply), FireOnLastPop (also no
+    layer left), FireOnRemove (always)."""
+    w = st.params["wse"]
+    fm = w["fire_mode"]
+    popped = bool(side.bloons.popped[row])
+    if fm & _FM_POP and popped and not w["popped_at_apply"]:
+        _wse_fire(side, gd, ctx, row, st)
+    if fm & _FM_LASTPOP and popped and not w["popped_at_apply"] and st.layers_left == 0:
+        _wse_fire(side, gd, ctx, row, st)
+    if fm & _FM_REMOVE:
+        _wse_fire(side, gd, ctx, row, st)
+
+
+def _wse_tower(side: "SideState", ctx: "StepContext", st: StatusInstance) -> Any:
+    t = side.towers.get(st.source_tower) if st.source_tower is not None else None
+    if t is None:
+        # the clone keeps the removed tower referenced (AddRef @0x1001f8e98) and still fires in the game
+        ctx.report_unknown("weapon_status_without_tower", status_name(st.bit))
+    return t
+
+
+def _wse_fire(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> None:
+    """``FireWeapon`` (vtable +0x50): CWeaponStatusEffect @0x1001f918a fires the clone at this bloon;
+    CViralFrostStatusEffect @0x1001f8410 passes the freeze on (:func:`_viral_fire`)."""
+    if st.bit == _VIRAL:
+        _viral_fire(side, gd, ctx, row, st)
+        return
+    from bloonsim.engine.weapons import fire_from_bloon
+
+    tower = _wse_tower(side, ctx, st)
+    if tower is not None:
+        fire_from_bloon(side, gd, ctx, tower, _WEAPON_STATUS_SLOT[st.bit], row)
+
+
+def _last_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", x: float, y: float, r: float,
+                immune_to: str) -> int | None:
+    """``CBloonManager::GetLastBloon(pos, r)`` @0x100107be2 with the bloon manager filter set to the ViralFrost one:
+    grid cells around pos then the overflow list; skipped: popped (+0x2fc), locked (+0x2f8), inactive (+0x2f9 clear),
+    ``d^2 > (r + HitAddon)^2``, and the filter (``g_pTargetingFilter``, 0x1001f82c2: term {immunity mask (type 4),
+    0x100, exclude} = immune to ViralFrost). No camo / underground test. The best is replaced unless the candidate is
+    strictly ahead (``BloonCompare_DistanceThenStrength``, the First order): the last one, ties -> scanned later."""
+    import numpy as np
+
+    from bloonsim.engine import targeting as TG
+
+    rows = TG.rows_in_range(side, gd, ctx, x, y, r, camo_ok=True, underground_ok=True)
+    if rows.size == 0:
+        return None
+    stc = TG.bloon_static(gd)
+    b = side.bloons
+    keep = [int(i) for i in rows.tolist()
+            if immune_to not in gd.bloons[stc.names[int(b.type_idx[int(i)])]].status_immunity]
+    if not keep:
+        return None
+    karr = np.array(keep, dtype=np.int64)
+    d2e = TG.dist_to_end(side, gd, ctx, karr)
+    rbe = stc.rbe[b.type_idx[karr]]
+    best = -1
+    for k in range(len(keep)):
+        if best >= 0 and (d2e[k] < d2e[best] or (d2e[k] == d2e[best] and rbe[k] > rbe[best])):
+            continue
+        best = k
+    return keep[best]
+
+
+def _viral_fire(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> None:
+    """``CViralFrostStatusEffect::FireWeapon`` @0x1001f8410: depth 0 -> nothing. Target = GetLastBloon(position, 8)
+    among the bloons not immune to ViralFrost; it must be strictly behind (+0x340 distance smaller). A target that
+    already has ViralFrost (mask +0x291 bit 0) ends the chain (depth = 0). Otherwise the clone of slot 4
+    (``ViralFrost.weapon``: Ice + ViralFrost statuses) is fired at it, then its Ice (type 1) gets this remaining time,
+    its ViralFrost gets depth - 1 and this remaining time, and this effect's depth = 0 (it expires next Process)."""
+    from bloonsim.engine.weapons import fire_from_bloon
+
+    w = st.params["wse"]
+    if w["depth"] == 0:
+        return
+    b = side.bloons
+    tgt = _last_bloon(side, gd, ctx, float(b.x[row]), float(b.y[row]), _VIRAL_RADIUS, "ViralFrost")
+    if tgt is None:
+        return
+    if not f32(float(b.distance[row])) > f32(float(b.distance[tgt])):
+        return
+    tid = int(b.id[tgt])
+    tsts = b.statuses.get(tid) or {}
+    if _VIRAL not in tsts:
+        tower = _wse_tower(side, ctx, st)
+        if tower is None:
+            return
+        fire_from_bloon(side, gd, ctx, tower, _WEAPON_STATUS_SLOT[_VIRAL], tgt)
+        tsts = b.statuses.get(tid) or {}
+        ice = tsts.get(_ICE)
+        if ice is not None:
+            ice.remaining = st.remaining
+            ice.permanent = False
+        vir = tsts.get(_VIRAL)
+        if vir is not None:
+            vir.params["wse"]["depth"] = w["depth"] - 1
+            vir.remaining = st.remaining
+    w["depth"] = 0
+
+
+def needs_interleave(b: Any) -> bool:
+    """[tv2-ice] True when a bloon carries ViralFrost (its Process reads the other bloons' positions)."""
+    return any(_VIRAL in s for s in b.statuses.values())
+
+
+def iter_status_ids(b: Any, n0: int, active: Any) -> Any:
+    """[tv2-ice] Bloon ids with statuses or engine flags in ascending id (vector) order, for ``CBloonManager::Process``
+    (each CBloon::Process runs its statuses before the next bloon). A bloon given a status by an earlier bloon's status
+    in the same pass (ViralFrost spread) is processed in this pass when it comes later in the vector."""
+    import numpy as np
+
+    done: set[int] = set()
+    todo = sorted(set(b.statuses) | set(b.engine_flags))
+    k = 0
+    while k < len(todo):
+        bid = todo[k]
+        k += 1
+        done.add(bid)
+        if not b.statuses.get(bid) and not b.engine_flags.get(bid):
+            continue
+        i = int(np.searchsorted(b.id[:n0], bid))
+        if i >= n0 or int(b.id[i]) != bid or not active[i]:
+            continue
+        had = bid in b.statuses
+        seen = len(b.statuses)
+        yield i
+        grew = len(b.statuses) - seen + (1 if had and bid not in b.statuses else 0)
+        if grew > 0:
+            rest = set(todo[k:])
+            later = [x for x in b.statuses if x > bid and x not in done and x not in rest]
+            if later:
+                todo = todo[:k] + sorted(rest | set(later))
 
 
 def curve_point(c: tuple[tuple[float, float], ...], t: float) -> tuple[float, float]:
