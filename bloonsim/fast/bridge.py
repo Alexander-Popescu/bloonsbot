@@ -147,6 +147,8 @@ def check_supported(ms: "MatchState", gd: "GameData") -> str | None:
         return "config mode/ruleset differs from GameData"
     if getattr(ms.config, "sandbox", False):
         return "sandbox match"  # [verify1] Sandbox weapon gates / spawning are Python-only
+    if getattr(ms.config, "spectator", False):
+        return "spectator match"  # [spectator] mirror round flow / lives are Python-only
     for side in ms.sides:
         for sm in side.spawn_modifiers:  # [pw-eco] Budget Bloons etc.: send price / eco factors are Python-only
             if any(float(sm.params.get(k, 1.0)) != 1.0 for k in _SEND_FACTOR_KEYS):

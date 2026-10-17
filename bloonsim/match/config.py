@@ -94,6 +94,20 @@ class MatchConfig:
     #: name and no roll flag, only the final loadout (SGameSetup+0x70), so ``bloonsim.trace.setup`` sets this when a
     #: recorded loadout is longer than SelectableTowerCount. Off by default: 3-tower loadouts.
     lottery_tower: bool = field(default=False, metadata={"digest": "unless_default"})
+    #: [spectator] Both fields are mirrors (``eSimulationType`` 1 on both CGames: a Battles TV spectator, CGameScreen
+    #: +0x1070 == -1; ES §1.3), for replaying spectating traces (``bloonsim.trace.diff``). What a mirror does not
+    #: compute locally comes from inputs derived from the trace instead:
+    #: * round flow: no round-1 timer and no host scheduling (fail-safe, +4.5 / +4.0 / +2.0 s); a round starts on both
+    #:   fields when a ``HostStartRound`` input says so (the spectator's own timer firing: ``CGameScreen::StartRound``
+    #:   @0x1004d2ca1-0x1004d2cb4 skips the fail-safe timer, the round seed and ReSeedTowers when +0x1070 != 0);
+    #: * tower reseed: ``HostRoundScheduled`` (an ``SHostStartingARound`` arriving: ``HandleHostStartingARound``
+    #:   @0x1004dbe0f calls ReSeedTowers on every arrival when +0x1070 != 0);
+    #: * lives: leaks and lives gifts change nothing (``CGame::ApplyPlayerDamage`` returns at 0x100216e95 for type 1;
+    #:   ``CGame::HandleEvent(CGiveLivesEvent)`` 0x100217df1 ignores type 1); ``SetLives`` (network event 9,
+    #:   @0x10021d242) sets them.
+    #: Per-field round completion (CRoundEndedEvent, ``CGame::ProcessGame`` 0x1002147de, not gated by the type) stays
+    #: local. Off in every normal match (the sim's fields are authoritative).
+    spectator: bool = field(default=False, metadata={"digest": "unless_default"})
     #: [perf] engine core: "py" (reference) | "cpp" (C++ hot loops) | "cpp_full" (whole ticks in C++ while the state
     #: is supported, ``bloonsim.fast``) | None = BLOONSIM_CORE / cpp when built
     #: (``bloonsim.core``). It never changes results, so it is excluded from equality and from the state digest.

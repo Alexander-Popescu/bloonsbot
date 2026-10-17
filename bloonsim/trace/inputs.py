@@ -150,7 +150,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                    tick_offset: int = 0, send_latency_ticks: int = 1,
                    loadouts: tuple[tuple[str, ...], tuple[str, ...]] | None = None,
                    sandbox: bool = False, xform: Any = None,
-                   classes: Any = None, local_slot: int | None = None) -> tuple[list[TimedAction], list[str]]:
+                   classes: Any = None, local_slot: int | None = None,
+                   spectator: bool = False) -> tuple[list[TimedAction], list[str]]:
     """Recover player inputs from a trace. Returns (actions sorted by (tick, player), notes).
 
     ``names`` is a :class:`Names` or a callable returning one (a Trace's names grow while it is read, so
@@ -195,6 +196,11 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       (Engineer sentries) are not placements (:func:`_created_by_tower`).
     * [verify2] the local slot's recorded cursor (version 3 ``player.cursor_x/y``, ``local_slot`` given) ->
       ``SetCursor(x, y)`` whenever it changes (FollowPlayer aircraft follow it, ``match.apply_cursor``).
+    * [spectator] ``spectator`` (the trace was recorded spectating; the sim runs with ``MatchConfig.spectator``):
+      the first frame of a new round on field s (the same round-record rule as the Sandbox start) ->
+      ``HostStartRound(round)`` by player s at ``t``; every ``SHostStartingARound`` arrival found by
+      :class:`SpectatorMessageScan` -> ``HostRoundScheduled(round)`` by player 0 at ``t`` (tower reseed); a change
+      of the recorded lives of field s -> ``SetLives(lives)`` by player s at ``t`` (network event 9).
     Not derived (noted): click collection, bank withdrawal, tower commands (aircraft flight modes).
     The sim stamp is ``t - tick_offset``. With subsampled traces (``every > 1``) stamps are only accurate to the
     sampling period.
@@ -229,11 +235,15 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
 
     hover_seen: list[dict[int, bool]] = [{}, {}]  # CCollectCollectableTask pointer -> dead, previous frame
     pick_seen: list[dict[int, bool]] = [{}, {}]  # CCollectableTask pointer -> dead, previous frame
+    msg_scan = SpectatorMessageScan() if spectator else None
+    lives_seen: list[int | None] = [None, None]
 
     for fr in frames:
         s = fr.slot
         if s not in (0, 1):
             continue
+        if msg_scan is not None:
+            msg_scan.feed(fr)
         every = max(every, int(fr.frame.get("recorded_every", 1) or 1))
         nm = get_names()
         t = fr.tick
@@ -345,14 +355,20 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             cx, cy = xform(s, cur[0], cur[1]) if xform is not None else cur
             add(t, s, A.SetCursor(float(cx), float(cy)))
             cursor_seen[s] = cur
-        if sandbox and fr.round is not None:
+        if (sandbox or spectator) and fr.round is not None:
             # [verify2] a Sandbox game never starts rounds by itself (CGameScreen::Process skips StartGame, a round
-            # end schedules nothing): every round start is the HUD button, seen in the first frame of the round
+            # end schedules nothing): every round start is the HUD button, seen in the first frame of the round.
+            # [spectator] a spectator's rounds start on its own timers, added by the host's messages: the same rule
             rk = (int(fr.round.get("round", 0)), bool(fr.round.get("active")))
             pr = round_seen[s]
             if rk[1] and (pr is None or not pr[1] or pr[0] != rk[0]):
-                add(t, s, A.SandboxStartRound(rk[0]))
+                add(t, s, A.SandboxStartRound(rk[0]) if sandbox else A.HostStartRound(rk[0]))
             round_seen[s] = rk
+        if spectator and fr.player is not None and fr.player.get("lives") is not None:
+            lv = int(fr.player["lives"])
+            if lives_seen[s] is not None and lv != lives_seen[s]:
+                add(t, s, A.SetLives(lv))  # [spectator] network event 9 (the owner's ApplyPlayerDamage)
+            lives_seen[s] = lv
         if sandbox:
             for b in fr.bloons:
                 if b["id"] in bloons_seen[s]:
@@ -433,12 +449,93 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                 add(t, s, A.ActivatePower(pname))
                 notes.append(f"tick {t}: power {pname} used by player {s}; target/position not derived")
         prev_ptrs[s] = {k.get("ptr") for k in fr.tasks}
+    if msg_scan is not None:
+        msgs = msg_scan.result()
+        for t, r, _how in msgs:
+            add(t, 0, A.HostRoundScheduled(r))
+        n_dropped = sum(1 for m in msgs if m[2] == "reseed")
+        notes.append(f"spectator: {len(msgs)} SHostStartingARound arrivals (tower reseeds) from timer records / tower "
+                     f"RNG resets ({n_dropped} seen by the reseed only: their timer was dropped by AddTimer)")
     if every > 1:
         notes.append(f"trace recorded every {every} ticks: action stamps are accurate to {every} ticks only")
     notes.append("not derived: click collection, bank withdrawal, tower commands, aim points of ManualPassive "
                  "towers, ability tower targets")
     out.sort(key=lambda e: (e[0], e[1], e[2]))
     return [e[3] for e in out], notes
+
+
+class SpectatorMessageScan:
+    """[spectator] Ticks at which a spectator received an ``SHostStartingARound`` (network event 13), from a trace.
+
+    ``HandleHostStartingARound`` @0x1004dbd36 reseeds every tower on arrival (ReSeedTowers @0x1004dbe0f, both fields,
+    one Lehmer-16807 sequence from 1, ES §7.2), then ``AddTimer`` @0x1004d2ade adds the round timer unless a timer
+    for that round fires earlier (0x1004d2b3e-0x1004d2b4c: dropped when its remaining time is larger). Two signals:
+
+    * timer: a ``timer`` record first seen with ``elapsed == dt`` (AddTimer sets 0, the same tick's
+      UpdateRoundStartTimer adds dt) that is not in the trace's first frame (the local StartGame round-1 timer);
+    * reseed: a tower RNG reset to the reseed sequence. Every tower listed in both this and the previous tick's frames
+      (both fields) holds a reseed value ``x_j`` advanced by at most ``max_draws`` MINSTD draws, and at least one of
+      them went back in that sequence (``(j, k)`` not reachable from its previous ``(j, k')`` by draws only, or it
+      was not a reseed value before). A message whose timer was dropped is seen this way only (park trace t2777).
+
+    A message that changes nothing (no towers, or no tower drew since the last reseed and no timer was kept) is not
+    seen, and has no effect to reproduce."""
+
+    def __init__(self, max_draws: int = 16, max_index: int = 400) -> None:
+        from bloonsim.constants import DT
+        from bloonsim.f32 import f32
+        from bloonsim.rng import lehmer16807_next
+
+        self.dt = f32(DT)
+        self.table: dict[int, tuple[int, int]] = {}
+        x = 1
+        for j in range(1, max_index + 1):
+            x = lehmer16807_next(x)
+            if x < 2:
+                x = 1
+            v = x
+            for k in range(max_draws + 1):
+                self.table.setdefault(v, (j, k))
+                v = minstd_next(v)
+        self.rngs: dict[int, dict[tuple[int, int], int]] = {}  # tick -> (slot, tower id) -> rng
+        self.timer_ticks: dict[int, int] = {}  # tick -> round of a newly added timer
+        self.first_tick: int | None = None
+
+    def feed(self, fr: Frame) -> None:
+        if self.first_tick is None:
+            self.first_tick = fr.tick
+        d = self.rngs.setdefault(fr.tick, {})
+        for tw in fr.towers:
+            if not tw["removed"]:
+                d[(fr.slot, tw["id"])] = int(tw["rng"])
+        if fr.tick != self.first_tick:
+            for tm in fr.timers:
+                if float(tm["elapsed"]) == self.dt:
+                    self.timer_ticks[fr.tick] = int(tm["round"])
+
+    def _reset(self, prev: dict[tuple[int, int], int], cur: dict[tuple[int, int], int]) -> bool:
+        both = [k for k in cur if k in prev]
+        if not both:
+            return False
+        evidence = False
+        for k in both:
+            jk = self.table.get(cur[k])
+            if jk is None:
+                return False
+            pjk = self.table.get(prev[k])
+            if cur[k] != prev[k] and not (pjk is not None and pjk[0] == jk[0] and pjk[1] <= jk[1]):
+                evidence = True
+        return evidence
+
+    def result(self) -> list[tuple[int, int, str]]:
+        """(tick, round or 0, "timer" | "reseed" | "timer+reseed") in tick order."""
+        out = []
+        ticks = sorted(self.rngs)
+        reseed = {t for a, t in zip(ticks, ticks[1:]) if t == a + 1 and self._reset(self.rngs[a], self.rngs[t])}
+        for t in sorted(reseed | set(self.timer_ticks)):
+            how = "+".join(w for w, ok in (("timer", t in self.timer_ticks), ("reseed", t in reseed)) if ok)
+            out.append((t, self.timer_ticks.get(t, 0), how))
+        return out
 
 
 #: [rhs] NumPersists of the Red Hot Spikes projectile (TrackPower_RedHotSpikes.weapon, ES §9.4): a pile is first seen

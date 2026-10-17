@@ -133,13 +133,46 @@ class SandboxStartRound:
     round: int
 
 
+@dataclass(frozen=True, slots=True)
+class HostStartRound:
+    """[spectator] ``MatchConfig.spectator`` only: round ``round`` starts on both fields in this tick's
+    ROUND_START_TIMERS phase, as the spectator's own round timer (added by an ``SHostStartingARound``) firing:
+    ``CGameScreen::StartRound`` @0x1004d2c58 runs ``CRoundManager::StartNextRound`` on both games and, with
+    +0x1070 != 0, skips the fail-safe timer, the round seed and ReSeedTowers (0x1004d2ca1-0x1004d2cb4). The
+    counterpart of :class:`SandboxStartRound` for a spectating trace (derived from the same round record). A start for
+    a round that already started is a no-op (the earliest timer wins)."""
+
+    round: int
+
+
+@dataclass(frozen=True, slots=True)
+class HostRoundScheduled:
+    """[spectator] ``MatchConfig.spectator`` only: an ``SHostStartingARound`` (network event 13) arrives.
+    ``CGameScreen::HandleHostStartingARound`` @0x1004dbd36 calls ``ReSeedTowers`` (@0x1004dbe0f, every arrival when
+    +0x1070 != 0: both fields, one shared sequence, slot 0's towers first, ES §7.2), then adds a round timer
+    (``AddTimer`` @0x1004d2ade keeps it only if it fires before an existing timer for that round). The timer is not
+    modelled here: the round start comes from :class:`HostStartRound`. ``round`` is informational."""
+
+    round: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class SetLives:
+    """[spectator] ``MatchConfig.spectator`` only: network event 9 for the acting player's field
+    (``CNetworkGameController::HandleEvent<9>`` @0x10021d242 sets profile+0xbc and +0xc4 to the value; no game-over
+    check). A mirror's lives change only this way (``CGame::ApplyPlayerDamage`` returns at 0x100216e95 on type 1)."""
+
+    lives: int
+
+
 Action = Union[PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand,
                SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank, SandboxSpawn, SandboxStartRound,
-               SetCursor]
+               SetCursor, HostStartRound, HostRoundScheduled, SetLives]
 
 ACTION_TYPES: tuple[type, ...] = (PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility,
                                   TowerCommand, SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank,
-                                  SandboxSpawn, SandboxStartRound, SetCursor)
+                                  SandboxSpawn, SandboxStartRound, SetCursor, HostStartRound, HostRoundScheduled,
+                                  SetLives)
 
 
 class RejectReason(enum.Enum):

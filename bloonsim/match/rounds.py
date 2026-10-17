@@ -44,6 +44,9 @@ WS2 notes:
   (:func:`handle_host_start_round`).
 * Hooks owned by other workstreams that are still ``NotImplemented`` are reported (``UNIMPLEMENTED``) instead of
   aborting the round flow; ``reseed_all_towers`` is skipped when no field has towers (it is a no-op then).
+* [spectator] ``MatchConfig.spectator`` (both fields mirrors, Battles TV): no round-1 timer and no scheduling;
+  ``HostStartRound`` inputs add a timer that fires at once (:func:`spectator_round_timer`) and the start skips the
+  host part (``start_round(host=False)``); ``HostRoundScheduled`` reseeds the towers (:func:`spectator_reseed`).
 * :func:`handle_round_complete` / :func:`handle_host_start_round` are registered at import time with
   ``match.network.register_handler`` (WS5's delivery registry) for ``round_complete`` / ``host_start_round``.
 """
@@ -126,7 +129,15 @@ def _next_round_seed(ms: "MatchState", ctx: "StepContext") -> int:
     return ms.rng.get("host.round_seed").minstd_seed()
 
 
-def start_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", round_index: int) -> None:
+def _spectator(ms: "MatchState") -> bool:
+    return bool(getattr(ms.config, "spectator", False))
+
+
+def start_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", round_index: int, *,
+                host: bool = True) -> None:
+    """``CGameScreen::StartRound`` @0x1004d2c58. ``host=False`` ([spectator], CGameScreen+0x1070 != 0 and +0x1074 == 0:
+    0x1004d2ca1-0x1004d2cb4 jumps to 0x1004d2e26) runs only ``StartNextRound`` on both fields: no fail-safe timer, no
+    new round seed, no ReSeedTowers."""
     from bloonsim.engine import phases
     from bloonsim.engine.spawning import load_round
     from bloonsim.match.events import Event, EventKind
@@ -156,6 +167,8 @@ def start_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", round_inde
         load_round(side, gd, ctx, rnd)
         ctx.slot = prev
         _run_hooks(ms, gd, ctx, slot, phases.ROUND_START_HOOKS)
+    if not host:
+        return
     # host: fail-safe timer start + window + 10 + r
     if not ctx.unknowns.failsafe_uses_spawn_window:
         ctx.report_unknown("failsafe_uses_spawn_window", "only the spawn window is implemented")
@@ -210,7 +223,9 @@ def process_round_start_timers(ms: "MatchState", gd: "GameData", ctx: "StepConte
 
     rs = ms.round
     # [sandbox] CGameScreen::Process never calls StartGame when SandboxGame == 1 (0x1004ce9b5-0x1004ce9c9): no round 1
-    if ctx.tick == 0 and rs.current == 0 and not ms.config.sandbox and not any(t.round == 1 for t in rs.timers):
+    # [spectator] every round start (round 1 too) is a HostStartRound input from the recorded round record
+    if (ctx.tick == 0 and rs.current == 0 and not ms.config.sandbox and not _spectator(ms)
+            and not any(t.round == 1 for t in rs.timers)):
         thr = f32(gd.rules.initial_round_delay)
         rs.timers.append(RoundTimer(threshold=thr, elapsed=0.0, round=1, reason="initial"))
         ctx.emit(Event(kind=EventKind.ROUND_SCHEDULED, tick=ctx.tick,
@@ -224,8 +239,33 @@ def process_round_start_timers(ms: "MatchState", gd: "GameData", ctx: "StepConte
         if fire is None and t.elapsed >= t.threshold and t.round > rs.current:
             fire = t.round
     if fire is not None:
-        start_round(ms, gd, ctx, fire)
+        start_round(ms, gd, ctx, fire, host=not _spectator(ms))
     rs.timers = [t for t in rs.timers if t.round > rs.current]
+
+
+def spectator_round_timer(ms: "MatchState", ctx: "StepContext", round_index: int) -> None:
+    """[spectator] ``HostStartRound``: a round-start timer that fires in this tick's ROUND_START_TIMERS phase
+    (threshold 0: ``elapsed += dt`` makes it due at once), so the round starts where a timer start happens (after the
+    tick's inputs and network deliveries, before both fields). The recorded round record gives the tick, not the
+    host's ``hostTime - myGameTime`` arithmetic (``HandleHostStartingARound`` @0x1004dbe14)."""
+    from bloonsim.match.events import Event, EventKind
+    from bloonsim.match.state import RoundTimer
+
+    ms.round.timers.append(RoundTimer(threshold=0.0, elapsed=0.0, round=int(round_index), reason="recorded"))
+    ctx.emit(Event(kind=EventKind.ROUND_SCHEDULED, tick=ctx.tick,
+                   data={"round": int(round_index), "delay": 0.0, "reason": "recorded"}))
+
+
+def spectator_reseed(ms: "MatchState", ctx: "StepContext") -> None:
+    """[spectator] ``HostRoundScheduled``: ``HandleHostStartingARound`` @0x1004dbe0f -> ``ReSeedTowers`` on every
+    arrival (CGameScreen+0x1070 != 0): both fields in one sequence, slot 0's towers first (ES §7.2)."""
+    if any(s.towers for s in ms.sides):
+        from bloonsim.engine import towers
+
+        try:
+            towers.reseed_all_towers(ms)
+        except NotImplementedError:
+            ctx.report_unimplemented("engine.towers.reseed_all_towers")
 
 
 def complete_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", slot: int) -> None:
@@ -246,6 +286,10 @@ def complete_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", slot: i
     if ms.config.sandbox:
         # [sandbox] CGameScreen::HandleEvent(CRoundEndedEvent) @0x1004d7914: the round-start timers are added by the
         # host only, and an offline Sandbox game has no opponent to answer: the next round waits for the HUD button
+        return
+    if _spectator(ms):
+        # [spectator] the same handler on a spectator (+0x1070 == -1): no SOpponentRoundComplete (only slot 1 sends
+        # it, 0x1004d7928), +0x1164 = 1, then returns (+0x1074 == 0 and +0x1070 != 0, 0x1004d79a3): no timer
         return
     if slot == _host(ms):
         rs.host_completed_at = ms.time
