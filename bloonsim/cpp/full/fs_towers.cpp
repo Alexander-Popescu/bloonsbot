@@ -963,8 +963,12 @@ static void do_multifire(Ctx& c, const TaskNode& n, TCtx& t) {
             const auto& off = n.offsets[(size_t)(i % (i64)n.offsets.size())];
             double cc = std::cos(base), ss = std::sin(base);
             double dx = off.first * cc - off.second * ss, dy = off.first * ss + off.second * cc;
-            sx = f32(ox + dx);
-            sy = f32(oy + dy);
+            // [tv2-bucc] added to the world position (engine.tasks.core.multi_fire); the Python float32 offset chain
+            // (_offset_vec, from the fire direction) is not ported: like the rest of verify1's direction chain
+            float fox, foy;
+            field_origin(side, &fox, &foy);
+            sx = f32(f32(f32(ox + (double)fox) + dx) - (double)fox);
+            sy = f32(f32(f32(oy + (double)foy) + dy) - (double)foy);
         }
         bool has_tgt = t.has_target;
         i64 tgt = t.target_bloon;
