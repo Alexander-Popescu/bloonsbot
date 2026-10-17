@@ -660,14 +660,25 @@ static void keep_on_screen(Projectile& p) {
     if (flip) p.heading = std::atan2(dx, -dy);
 }
 
+// bloonsim.f32.world_add: v + d rounded in world units (v + o) when the result is representable side-locally
+static inline double world_add(double v, double d, double o) {
+    if (o == 0.0) return f32(v + d);
+    double w0 = f32(v + o), w = f32(w0 + d), h = 0.5 * o;
+    if ((o > 0.0 && w0 >= h && w >= h) || (o < 0.0 && w0 <= h && w <= h)) return f32(w - o);
+    return f32(v + d);
+}
+
 static void move_forward(Ctx& c, Side& side, Projectile& p, Task& task) {
     const TaskNode& n = *p.node;
     double spd = f32(p.speed);  // snap_value_p: identity without a modifier snapshot
     if (spd != 0.0) {
         double dx = f32(std::sin(p.heading)), dy = f32(-std::cos(p.heading));
         double sx = f32(f32(spd * dx) * DT), sy = f32(f32(spd * dy) * DT);
-        p.x = f32(p.x + sx);
-        p.y = f32(p.y + sy);
+        // [tv2-ace] the game moves projectiles in world coordinates (side-local + field origin): f32.world_add
+        float fox, foy;
+        field_origin(side, &fox, &foy);
+        p.x = world_add(p.x, sx, fox);
+        p.y = world_add(p.y, sy, foy);
         if (n.keep_on_screen) keep_on_screen(p);
         p.travelled = f32(p.travelled + f32(std::sqrt(f32(f32(sx * sx) + f32(sy * sy)))));
     }

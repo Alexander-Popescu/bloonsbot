@@ -366,7 +366,7 @@ def _detach_tasks(side: "SideState", tower: TowerState, slots: set[int]) -> None
         if getattr(k, "owner_tower", None) != tower.id or not ref or priv is None:
             continue
         wref = ref[0] if isinstance(ref, tuple) and ref else None
-        if isinstance(wref, tuple) and len(wref) >= 4 and wref[0] == "tower" and wref[3] in slots:
+        if isinstance(wref, tuple) and len(wref) >= 4 and wref[0] in ("tower", "aircraft") and wref[3] in slots:
             priv["weapon_detached"] = True
 
 
@@ -407,7 +407,12 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
             c.upgrade_seq = tower.upgrade_seq
             c_new = spec(gd, c, pol)
             if c_new is not c_old:
+                c_had = {i: w for i, w in enumerate(c.weapons) if w is not None}
                 _sync_weapons(ctx, c, c_old, c_new, tuple(c_new.swapped_slots_last))
+                # [tv2-ace] the plane's swapped weapons detach their live tasks too (real trace: Ace darts read
+                # owner 0 from Operation: Dart Storm (0/3) and Spectre (4/0) on)
+                _detach_tasks(side, c, {i for i, w in c_had.items()
+                                        if i >= len(c.weapons) or c.weapons[i] is not w})
             c.modifiers_dirty = True
     _fire_placement_sequence(side, gd, ctx, tower, new)
 

@@ -944,6 +944,20 @@ def _keep_on_screen(p: ProjectileState) -> None:
         p.heading = math.atan2(dx, -dy)
 
 
+def _world_step(side: "SideState", p: ProjectileState, sx: float, sy: float) -> None:
+    """``pos += step`` the way the game rounds it. [tv2-ace] The game keeps projectile positions in world
+    coordinates (side-local + field origin, ``constants.FIELD_ORIGIN``), so the float32 sum is taken there and moved
+    back (``f32.world_add``: exact while the world value is at least half the origin, i.e. on and near the field;
+    farther off-field the side-local sum is kept). Real trace wattle_resorts (right field): Ace darts (Forward) and
+    Neva-Miss darts (Target) stay bit-exact while over the field; side-local sums drifted up to 0.003 px. Ported to
+    the full engine (fs_towers.cpp move_forward)."""
+    from bloonsim.f32 import world_add
+
+    ox, oy = C.FIELD_ORIGIN.get(getattr(side, "map_side", ""), (0.0, 0.0))
+    p.x = world_add(p.x, sx, ox)
+    p.y = world_add(p.y, sy, oy)
+
+
 def _move_forward(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
     """``CForwardMovement::Process`` @0x1003f4f3e ([VERIFY] re-read): step = dir * Mod.ProjectileSpeed(speed) * dt
     (float32); KeepOnScreen; pos += step; travelled += |step|; ``cutoff > 0 and travelled >= cutoff`` ->
@@ -956,8 +970,7 @@ def _move_forward(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
         else:
             dx, dy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
         sx, sy = f32(f32(spd * dx) * ctx.dt), f32(f32(spd * dy) * ctx.dt)
-        p.x = f32(p.x + sx)
-        p.y = f32(p.y + sy)
+        _world_step(side, p, sx, sy)
         if mv.get("KeepOnScreen"):
             _keep_on_screen(p)
         p.travelled = f32(p.travelled + f32(math.sqrt(f32(f32(sx * sx) + f32(sy * sy)))))
@@ -1166,8 +1179,7 @@ def _move_target(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
         ex, ey = f32(sx - p.x), f32(sy - p.y)
         if m["spot_r2"] >= f32(f32(ex * ex) + f32(ey * ey)):
             m["travelled"] = 0.0
-    p.x = f32(p.x + f32(s * dx))
-    p.y = f32(p.y + f32(s * dy))
+    _world_step(side, p, f32(s * dx), f32(s * dy))
     p.heading = math.atan2(float(dx), -float(dy))  # SetDirection(dir) (vtable +0x190)
     p.travelled = m["travelled"]
     co = f32(float(mv.get("CutOffDistance", -1.0)))  # ctor -1 (0x10041153b)
