@@ -63,3 +63,49 @@ def test_real_trace2_matches_past_the_first_fanclub_target():
     from bloonsim.trace import diff
 
     assert diff.main([str(TRACE2), "--pos-tol", "0.01", "--max-ticks", "2400"]) == 0
+
+
+# ---- Sandbox start-round button (CRoundManager::StartRound @0x100157070 on the own field only) -----------------------
+def test_sandbox_start_round_runs_one_round_on_the_own_field_and_schedules_nothing(gd_sandbox):
+    from bloonsim.match.actions import SandboxStartRound
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import Match
+
+    cfg = MatchConfig(map_name="wattle_resorts", loadouts=(Loadout(("DartMonkey",)), Loadout(("DartMonkey",))),
+                      mode="Sandbox", ruleset="Sandbox", sandbox=True)
+    m = Match.new(cfg, gd_sandbox)
+    m.step(10)
+    m.submit(1, [SandboxStartRound(1)], at_tick=m.state.tick)
+    m.step()
+    s1, s0 = m.state.sides[1].round, m.state.sides[0].round
+    assert s1.round == 1 and s1.active and s1.spawn_window == pytest.approx(11.674988746643066, abs=1e-6)
+    assert s0.round == 0 and not s0.active
+    assert not m.state.round.timers  # no fail-safe timer
+    for _ in range(60 * 60):  # 20 Reds leak; the round ends and nothing starts round 2
+        m.step()
+        if not s1.active:
+            break
+    assert not s1.active
+    m.step(60 * 15)
+    assert s1.round == 1 and not s1.active and not m.state.round.timers
+
+
+def test_sandbox_start_round_is_derived_from_the_round_record():
+    from bloonsim.match.actions import SandboxStartRound
+    from bloonsim.trace.inputs import derive_actions
+    from bloonsim.trace.reader import Frame
+
+    def fr(t, rnd, active):
+        return Frame(slot=1, tick=t, frame={}, round={"round": rnd, "active": active})
+
+    frames = [fr(1, 0, 0), fr(2, 1, 1), fr(3, 1, 1), fr(4, 1, 0), fr(5, 2, 1), fr(6, 2, 0), fr(7, 2, 1)]
+    acts, _ = derive_actions(frames, lambda: None, None, sandbox=True)
+    got = [(a.tick, a.action) for a in acts if isinstance(a.action, SandboxStartRound)]
+    assert got == [(2, SandboxStartRound(1)), (5, SandboxStartRound(2)), (7, SandboxStartRound(2))]
+
+
+@needs_trace
+def test_real_trace2_matches_through_both_sandbox_rounds_and_the_glaive_lord():
+    from bloonsim.trace import diff
+
+    assert diff.main([str(TRACE2), "--pos-tol", "0.01", "--max-ticks", "8600"]) == 0

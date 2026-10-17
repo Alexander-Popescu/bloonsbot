@@ -377,7 +377,9 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         # GetVector2FromAngle(angle, 1) -- game angles: 0 = screen +x, clockwise (right hand; the left hand starts
         # at InitialAngle + 360 and turns the other way: not modelled, the hand flag defaults to right).
         p.x, p.y = _orbit_pos(cx, cy, m["angle"], float(mv.get("Offset", 0.0)))
-        p.prev_x, p.prev_y = p.x, p.y
+        # [verify2] the previous position keeps the FireAt (launch) point: OnWeaponFired moves only the position
+        # (trace 2 tick 6874: a new Glaive Lord glaive has prev = the tower's launch point, pos = on the orbit)
+        p.prev_x, p.prev_y = f32(x), f32(y)
     elif mtype == "MoveToTouch" and ctx.unknowns.return_to_sender_movement is not None:
         _mtt_fire(side, p)  # [RE-AIR] CMoveToTouchMovement (no 6.24 data uses it)
     elif mtype in ("ReturnToSender", "MoveToTouch"):

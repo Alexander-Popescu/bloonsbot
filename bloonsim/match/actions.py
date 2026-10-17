@@ -101,11 +101,23 @@ class SandboxSpawn:
     regrow: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class SandboxStartRound:
+    """[sandbox] The Sandbox HUD's start-round button (``CSandboxHud::StartSandboxRound`` @0x10035b988 ->
+    ``CGameScreen::StartSandboxRound`` @0x1004de036 -> ``CRoundManager::StartRound(round)`` @0x100157070) on the
+    player's own field only: the round's waves are loaded, the round is active with its spawn window and a
+    CRoundStartedEvent is sent. Unlike a normal round start there is no fail-safe timer, no round reseed and no tower
+    reseed, and a completed sandbox round never schedules the next one. ``round`` is the HUD's text field (1..99)."""
+
+    round: int
+
+
 Action = Union[PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand,
-               SendBloons, ActivatePower, CollectAt, WithdrawBank, SandboxSpawn]
+               SendBloons, ActivatePower, CollectAt, WithdrawBank, SandboxSpawn, SandboxStartRound]
 
 ACTION_TYPES: tuple[type, ...] = (PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility,
-                                  TowerCommand, SendBloons, ActivatePower, CollectAt, WithdrawBank, SandboxSpawn)
+                                  TowerCommand, SendBloons, ActivatePower, CollectAt, WithdrawBank, SandboxSpawn,
+                                  SandboxStartRound)
 
 
 class RejectReason(enum.Enum):
