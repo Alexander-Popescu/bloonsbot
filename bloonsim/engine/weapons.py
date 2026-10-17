@@ -528,7 +528,16 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
     if row is not None and not bool(b.alive[row]):
         row = None
     target_point = None
-    if row is not None:
+    # [tv2-dartling] CWeapon::Fire 0x10036decb-0x10036df19 / 0x10036e0df (CONFIRMED): a tower in a manual mode
+    # (+0x244 & 0xc0: ManualActive / ManualPassive), not ForwardFiring, fires along manual target (+0x264) - tower
+    # position from its launch position (TargetIsWeaponOrigin +0x274: from the manual target); its weapon's bloon
+    # target only goes to the tasks.
+    manual = (tower.targeting in ("ManualActive", "ManualPassive") and tower.aim_point is not None
+              and not spec.params.get("ForwardFiring"))
+    if manual:
+        target_point = (float(tower.aim_point[0]), float(tower.aim_point[1]))
+        ws.aim_angle = heading_to(tower.x, tower.y, *target_point)
+    elif row is not None:
         target_point = (float(b.x[row]), float(b.y[row]))
         ws.aim_angle = heading_to(tower.x, tower.y, *target_point)
     elif tower.aim_point is not None:
@@ -545,19 +554,28 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
     # [verify1] CWeapon::Fire 0x10036de45: the root tasks start at CBaseTower::GetLaunchPosition (sprite FirePosition)
     # and the direction to the target is taken from there (0x10036e019-0x10036e024)
     origin = launch_position(gd, tower)
-    if origin != (tower.x, tower.y) and target_point is not None and not spec.params.get("ForwardFiring"):
+    if (origin != (tower.x, tower.y) and target_point is not None and not spec.params.get("ForwardFiring")
+            and not manual):
         ws.aim_angle = heading_to(origin[0], origin[1], *target_point)
     # [tv-super] CWeapon::Fire 0x10036df1d-0x10036df89: a weapon whose own sprite has a FirePosition starts its tasks
     # at CWeapon::GetLaunchPosition instead, the direction to the target is taken from there, and a
     # TargetsIndependently weapon keeps that direction (+0xd0) for its sprite rotation (weapon_sprite_draw)
     wfp = weapon_fire_position(gd, spec)
+    manual_dir = None
+    if manual:
+        manual_dir = (f32(target_point[0] - tower.x), f32(target_point[1] - tower.y))
+        if tower_field(gd, tower, "TargetIsWeaponOrigin", False):
+            origin = target_point
     if wfp is not None:
         origin = weapon_launch_position(tower, ws, wfp)
-        if row is not None and target_point is not None:
+        if row is not None:
+            # 0x10036df57-0x10036df89: with a live weapon target, also for a manual tower: target - weapon position
+            target_point = (float(b.x[row]), float(b.y[row]))
+            manual_dir = None
             ws.aim_angle = heading_to(origin[0], origin[1], *target_point)
             if spec.params.get("TargetsIndependently"):
                 ws.private["aim_dir"] = (f32(f32(target_point[0]) - origin[0]), f32(f32(target_point[1]) - origin[1]))
-    if tower.aim_point is not None and tower_field(gd, tower, "TargetIsWeaponOrigin", False):
+    if not manual and tower.aim_point is not None and tower_field(gd, tower, "TargetIsWeaponOrigin", False):
         origin = (float(tower.aim_point[0]), float(tower.aim_point[1]))
     from bloonsim.engine.tasks import take_snapshot
 
@@ -578,6 +596,8 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
 
         r = _deg_to_rad(f32(f32(float(tower.flags.get("rotation_deg", 0.0))) - 90.0))
         tctx.extra["dir"] = (f32(math.cos(r)), f32(math.sin(r)), ws.aim_angle)
+    elif manual_dir is not None:
+        tctx.extra["dir"] = (manual_dir[0], manual_dir[1], ws.aim_angle)
     elif target_point is not None:
         # [verify1] CWeapon::Fire 0x10036e019-0x10036e024: the vector handed to the root tasks = target - launch pos
         tctx.extra["dir"] = (f32(target_point[0] - origin[0]), f32(target_point[1] - origin[1]), ws.aim_angle)
