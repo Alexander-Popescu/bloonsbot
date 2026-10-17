@@ -23,6 +23,12 @@ class PlaceTower:
 class UpgradeTower:
     tower_id: int
     path: int  # 0 = path 1, 1 = path 2
+    #: [spectator] ``MatchConfig.spectator`` only: the owner's tower RNG carried by the ``SOpponentUpgradedATower``
+    #: message (network event 17, +0x14). A mirror does not step its RNG on an upgrade (``CGame::HandleEvent(
+    #: CTowerUpgradedEvent)`` @0x100218911 returns on +0xe10 != 0); the event-17 handler sets ``tower+0x330`` to this
+    #: value (mod 2^31-1, 0 -> 1) and copies it to the +0x128 sub-objects (0x10021ce6c-0x10021ced9). None = keep.
+    #: Digested only when set (state digests / goldens of authoritative matches are unchanged).
+    rng_state: int | None = field(default=None, metadata={"digest": "unless_default"})
 
 
 @dataclass(frozen=True, slots=True)

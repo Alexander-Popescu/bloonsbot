@@ -419,10 +419,22 @@ def _detach_tasks(side: "SideState", tower: TowerState, slots: set[int]) -> None
 
 
 def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: TowerState, path: int,
-                  price_paid: float) -> None:
+                  price_paid: float, *, mirror: bool = False, mirror_rng: int | None = None) -> None:
     """Append ``path`` to ``upgrade_seq`` and apply that one upgrade incrementally. Swapped slots get new idle
-    weapons; edited slots keep their state. Advance ``rng_state`` one MINSTD step and copy it to the children.
-    TOWER_UPGRADED is emitted by the match layer."""
+    weapons; edited slots keep their state. Advance ``rng_state`` one MINSTD step and copy it to the children
+    (``CGame::HandleEvent(CTowerUpgradedEvent)`` @0x100218938-0x10021898b, authoritative games only).
+    TOWER_UPGRADED is emitted by the match layer.
+
+    [spectator] ``mirror``: the tower is on a mirror field (``MatchConfig.spectator``), upgraded by the owner's
+    ``SOpponentUpgradedATower`` (network event 17, ``CNetworkGameController::HandleEvent<17>`` @0x10021c83c). The
+    CTowerUpgradedEvent handler returns at once on a mirror (``cmpl $0, 0xe10(%rdi)`` @0x100218911), so the RNG is not
+    stepped; after ``UpgradeTower`` the event-17 handler sets ``tower+0x330`` to the message's RNG (+0x14, the owner's
+    state after its own step, sent @0x1002189d4) reduced mod 2^31-1 with 0 -> 1, and copies it to every +0x128
+    sub-object (0x10021ce6c-0x10021ced9). ``mirror_rng`` is that value (None: not known, the RNG is kept). The owner's
+    and the mirror's RNGs drift apart (draws only one side makes), so the value is an input: Battles TV trace
+    btdb_20261017_163720 tick 4288, Apprentice 2/0 -> 2/1: the RNG jumps 25 MINSTD steps in that frame with nothing
+    fired."""
+    from bloonsim.constants import MINSTD_MODULUS
     from bloonsim.rng import minstd_next
 
     pol = ctx_policy(ctx)
@@ -449,12 +461,19 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
         _fire_on_upgrade_target_mode(side, gd, ctx, tower, old, new)
     tower.flags["has_aura"] = _has_aura(new)
     tower.modifiers_dirty = True
-    tower.rng_state = minstd_next(tower.rng_state)
+    copy_rng = True
+    if not mirror:
+        tower.rng_state = minstd_next(tower.rng_state)
+    elif mirror_rng is not None:
+        tower.rng_state = int(mirror_rng) % MINSTD_MODULUS or 1  # 0x10021ce6c-0x10021ce92
+    else:
+        copy_rng = False
     for cid in tower.children:
         c = side.towers.get(cid)
         if c is None or c.kind == "subtower":
             continue  # [tv2-engineer] CreateTower sub-towers are not in the +0x128 list (engine.subtowers)
-        c.rng_state = tower.rng_state
+        if copy_rng:
+            c.rng_state = tower.rng_state
         if c.kind == "aircraft" and not c.flags.get("launched"):
             c_old = spec(gd, c, pol)
             c.upgrade_seq = tower.upgrade_seq
