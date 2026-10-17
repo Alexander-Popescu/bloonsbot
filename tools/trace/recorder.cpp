@@ -935,7 +935,10 @@ void mkdirs(const std::string& d) {
     mkdir(d.c_str(), 0755);
 }
 
-__attribute__((constructor)) void recorder_init() {
+// Run from a C++ static initializer declared after every global (see the end of this file), not from
+// __attribute__((constructor)): dyld can run constructor functions before this file's C++ globals are initialised,
+// which then reset g_dir to "" and every trace path became "/btdb_...".
+void recorder_init() {
     if (getenv("BTDB_TRACE_DISABLE")) return;
     const char* d = getenv("BTDB_TRACE_DIR");
     g_dir = d && *d ? d : BTDB_DEFAULT_TRACE_DIR;
@@ -982,5 +985,10 @@ __attribute__((destructor)) void recorder_fini() {
     out_close();
     logf("recorder unloaded");
 }
+
+// Declared last, so C++ initialises it after every other global in this file (in-file declaration order).
+struct RecorderInit {
+    RecorderInit() { recorder_init(); }
+} g_recorder_init;
 
 }  // namespace
