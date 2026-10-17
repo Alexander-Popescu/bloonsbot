@@ -314,6 +314,22 @@ def _fire_placement_sequence(side: "SideState", gd: "GameData", ctx: "StepContex
             fire(side, gd, ctx, tower, tower.weapons[slot], rt.weapons[slot])
 
 
+def _detach_tasks(side: "SideState", tower: TowerState, slots: set[int]) -> None:
+    """[verify1] A swapped weapon slot gets a new CWeapon; the live tasks the old one fired keep a pointer to the
+    deleted weapon (CWeaponTask+weapon), so the recorder reads their owner tower as 0 (real trace, Buccaneer 3/0 ->
+    4/0). Marked ``private["weapon_detached"]`` for the trace export only; behaviour is unchanged."""
+    if not slots:
+        return
+    for k in side.tasks.values():
+        ref = getattr(k, "task_ref", None)
+        priv = getattr(k, "private", None)
+        if getattr(k, "owner_tower", None) != tower.id or not ref or priv is None:
+            continue
+        wref = ref[0] if isinstance(ref, tuple) and ref else None
+        if isinstance(wref, tuple) and len(wref) >= 4 and wref[0] == "tower" and wref[3] in slots:
+            priv["weapon_detached"] = True
+
+
 def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: TowerState, path: int,
                   price_paid: float) -> None:
     """Append ``path`` to ``upgrade_seq`` and apply that one upgrade incrementally. Swapped slots get new idle
@@ -326,7 +342,11 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
     tower.upgrade_seq = tower.upgrade_seq + (int(path),)
     tower.total_spent += float(price_paid)
     new = spec(gd, tower, pol)
+    had = {i: w for i, w in enumerate(tower.weapons) if w is not None}
     _sync_weapons(ctx, tower, old, new, tuple(new.swapped_slots_last))
+    # slots whose weapon object was replaced or removed by this upgrade
+    _detach_tasks(side, tower, {i for i, w in had.items()
+                                if i >= len(tower.weapons) or tower.weapons[i] is not w})
     old_mode = old.tower_fields.get("TargetingMode")
     new_mode = new.tower_fields.get("TargetingMode")
     avail = new.tower_fields.get("AvailableTargetModes")

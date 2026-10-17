@@ -120,6 +120,8 @@ class SimExporter:
                                          "remaining": float(getattr(s, "remaining", NAN)),
                                          "layers": int(getattr(s, "layers_left", 0))}))
         for t in side.towers.values():
+            if getattr(t, "kind", "tower") == "aircraft":
+                continue  # the recorder writes CTowerManager's towers only (aircraft live in CAircraftManager)
             ul0 = sum(1 for x in t.upgrade_seq if x == 0)
             weapons = [w for w in t.weapons if w is not None]
             out.append((F.R_TOWER, {"id": t.id, "type": self.tower_flag(t.type_name), "x": t.x, "y": t.y,
@@ -138,7 +140,8 @@ class SimExporter:
                                          "shots": w.shots_this_round}))
         for k in tasks:
             proj = getattr(k, "kind", "") == "projectile"
-            rec: dict[str, Any] = {"owner_tower_id": int(getattr(k, "owner_tower", 0) or 0),
+            detached = bool((getattr(k, "private", None) or {}).get("weapon_detached"))  # engine.towers._detach_tasks
+            rec: dict[str, Any] = {"owner_tower_id": 0 if detached else int(getattr(k, "owner_tower", 0) or 0),
                                    "dead": int(not getattr(k, "alive", True)), "is_projectile": int(proj),
                                    "ptr": int(getattr(k, "id", 0))}
             if proj:

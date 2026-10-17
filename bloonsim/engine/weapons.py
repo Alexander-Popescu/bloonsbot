@@ -273,6 +273,38 @@ def _rotate_to_face_target(side: "SideState", tower: "TowerState", ws: "WeaponSt
         return
     h = heading_to(tower.x, tower.y, float(b.x[r]), float(b.y[r]))
     tower.flags["rotation_deg"] = f32(math.degrees(h) % 360.0)
+    # [verify1] the game's own +0xbc value (same function as for aircraft), read by the launch position
+    from bloonsim.engine.aircraft import angle_from_dir
+
+    tower.flags["rot_game"] = angle_from_dir(f32(float(b.x[r]) - tower.x), f32(float(b.y[r]) - tower.y))
+
+
+def launch_position(gd: "GameData", tower: "TowerState") -> tuple[float, float]:
+    """[verify1] ``CBaseTower::GetLaunchPosition`` @0x1002b25ac (float32): the tower position plus its sprite's
+    ``FirePosition`` (data.fire_position) rotated by the tower angle: ``a = rot * pi / 180 + a0``,
+    ``pos + sqrtf(fx*fx + fy*fy) * (cosf(a), sinf(a))``, with ``a0`` = atan2(fy, fx) wrapped to [0, 2pi)
+    (``CBaseTower::SetSprite`` @0x1002b2388). The tower position itself when the sprite has no FirePosition."""
+    import math
+
+    from bloonsim.data.fire_position import fire_position
+
+    ul0 = sum(1 for p in tower.upgrade_seq if p == 0)
+    tdef = gd.towers.get(tower.type_name)
+    upf = (getattr(tdef, "raw", None) or {}).get("SpriteUpgradeDefinition")
+    fx, fy = fire_position(gd.root, tower.type_name, ul0, len(tower.upgrade_seq) - ul0, upf)
+    if fx == 0.0 and fy == 0.0:
+        return (tower.x, tower.y)
+    fx, fy = f32(fx), f32(fy)
+    a0 = f32(math.atan2(float(fy), float(fx)))
+    if a0 < 0.0:
+        a0 = f32(a0 + f32(2.0 * math.pi))
+    if tower.kind == "aircraft":
+        rot = float(tower.flags.get("rotation_deg", 0.0))
+    else:
+        rot = float(tower.flags.get("rot_game", 0.0))
+    a = f32(f32(f32(f32(rot) * f32(math.pi)) / f32(180.0)) + a0)
+    r = f32(math.sqrt(f32(f32(fx * fx) + f32(fy * fy))))
+    return (f32(tower.x + f32(r * f32(math.cos(a)))), f32(tower.y + f32(r * f32(math.sin(a)))))
 
 
 def enter_cooldown(ws: "WeaponState") -> None:
@@ -417,7 +449,11 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
         from bloonsim.engine.aircraft import heading_from_rotation
 
         ws.aim_angle = heading_from_rotation(float(tower.flags.get("rotation_deg", 0.0)))
-    origin = (tower.x, tower.y)
+    # [verify1] CWeapon::Fire 0x10036de45: the root tasks start at CBaseTower::GetLaunchPosition (sprite FirePosition)
+    # and the direction to the target is taken from there (0x10036e019-0x10036e024)
+    origin = launch_position(gd, tower)
+    if origin != (tower.x, tower.y) and target_point is not None and not spec.params.get("ForwardFiring"):
+        ws.aim_angle = heading_to(origin[0], origin[1], *target_point)
     if tower.aim_point is not None and tower_field(gd, tower, "TargetIsWeaponOrigin", False):
         origin = (float(tower.aim_point[0]), float(tower.aim_point[1]))
     from bloonsim.engine.tasks import take_snapshot
