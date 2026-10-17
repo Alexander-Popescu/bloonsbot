@@ -18,7 +18,12 @@
     "2026-10 (strategy2, after the 0.625 range scale): towers reach 69-103 px, so placement decides the early game;",
     "the opening book (maps_ai/book.json, BOOK_PARAMS: cone term + weapon reach) is on again. It holds rounds 2-6",
     "against max eco on all 5 maps (SpotPlanner leaked to 135/113 lives on shipwreck/hydro_dam) and beat the",
-    "SpotPlanner meta 27-20-3 and eco_rush 41-9 over 25 maps x 2 sides."
+    "SpotPlanner meta 27-20-3 and eco_rush 41-9 over 25 maps x 2 sides.",
+    "sends_per_decision 1: eco bursts right after a boosted rush hit QUEUE_FULL (3/158 rejected on park vs eco_rush).",
+    "defence.danger_fraction 0.45 (was 0.5): the alert fires a little earlier, which holds eco_rush's round-8 boosted",
+    "regrow yellows on park (84 -> 101 lives); 0.45 kept the head-to-head level with 0.5 (33-36-1 over 35 maps x 2",
+    "sides vs the 0.5 meta, 18-11-1 vs the SpotPlanner meta on 15 maps), while lower thresholds (0.4-0.42, danger_rbe",
+    "25-40) held eco_rush better but lost 10-20 to 12-16 against the 0.5 meta (alerts pause eco too often)."
   ],
   "name": "meta",
   "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
@@ -114,7 +119,7 @@
   ],
   "tower_boost": {"danger_fraction": 0.55, "min_rbe": 25, "on_leak": true, "leak_memory_s": 2.0, "keep_one_until_round": 14, "emergency_lives": 40, "min_towers": 1},
   "red_hot_spikes": {"danger_fraction": 0.8, "min_rbe": 23, "on_leak": true, "leak_memory_s": 2.0, "keep_one_until_round": 12, "emergency_lives": 30, "path_fraction": 0.85, "insurance_rounds": [13]},
-  "defence": {"enabled": true, "leak_lives": 1, "leak_window_s": 6, "alert_s": 10, "pull_rounds": 4, "danger_fraction": 0.5, "danger_rbe": 30},
+  "defence": {"enabled": true, "leak_lives": 1, "leak_window_s": 6, "alert_s": 10, "pull_rounds": 4, "danger_fraction": 0.45, "danger_rbe": 30},
   "collect_bananas": true,
   "bananas": {"settle_px": 3.0, "click_radius": 40.0, "expiry_margin_s": 1.5, "reclick_ticks": 30}
 }
