@@ -1182,13 +1182,13 @@ static void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w
     advance_sequence(*tt, slot);
 }
 
-static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
-    if (!ws.enabled) return;
-    if (w.fires_on_round_end) return;
-    const TowerSpec& ts = spec_of(c.s, t);
+static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {    const TowerSpec& ts = spec_of(c.s, t);
     i64 tgt = find_weapon_target(c, side, t, ts, w);
     ws.has_target = tgt >= 0;
     ws.target = tgt >= 0 ? tgt : 0;
+    // CBaseTower::ProcessWeapon @0x1002b2d96: FindTarget for every slot, the slot enable is checked by the weapon
+    if (!ws.enabled) return;
+    if (w.fires_on_round_end) return;
     if (ws.has_target) {
         i64 r = side.bloons.row_of(ws.target);
         if (r >= 0) ws.aim_angle = heading_to(t.x, t.y, (double)side.bloons.x[r], (double)side.bloons.y[r]);
