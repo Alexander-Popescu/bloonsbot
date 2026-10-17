@@ -12,12 +12,16 @@ opponent's sends queued against us      removed (not started: invisible); the th
 (not yet spawning) and in flight
 opponent's Bloon Boost in flight        removed
 opponent's pending (future) actions     removed
+opponent's lives                        the last observed value (``Observation.opponent.lives``, EXACT by
+                                        default: the HUD shows both lives bars; verify in-game); when hidden
+                                        and never seen, the starting lives (an upper bound)
+opponent's power uses and cooldowns     derived from the activation banners seen (``power_activated``
+                                        events) and the cooldown rules (``OpponentModel.power_state``)
 =====================================  ================================================================
 
-Kept because a player sees or can derive them: both boards (``opponent_towers``/``opponent_bloons`` EXACT), both
-lives (the HUD shows both health bars), the opponent's power uses and cooldowns (derivable exactly from the
-visible activation banners and the known cooldown rules), the round timers, our own everything. Bloon health and
-tower targeting of the opponent are kept as a simplification (documented limit).
+Kept because a player sees them: both boards (``opponent_towers``/``opponent_bloons`` EXACT), the round timers,
+our own everything. Bloon health and tower targeting of the opponent are kept as a simplification (documented
+limit).
 
 A live bot builds the same state from perception through ``match.scenario`` (towers with purchase sequences,
 bloons on track, power uses); this module is the in-simulator shortcut with the same information content.
@@ -45,6 +49,20 @@ def build_belief(ms: "MatchState", gd: "GameData", me: int, model: "OpponentMode
     p.cash = model.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs)
     p.income = model.income_est
     p.stats = {}
+    # lives: what the HUD showed (never the true field value)
+    if not p.game_over:
+        p.lives = int(model.lives) if model.lives is not None else int(gd.rules.start_lives)
+    # power trackers: from the activation banners seen + the cooldown rules
+    for t in p.powers:
+        t.uses, t.elapsed = model.power_state(b, t.power, b.tick)
+    pgc = float(gd.rules.power_global_cooldown)  # 0 in Boosts Only
+    last = max((tk for tk, _ in model.activations), default=None)
+    if pgc <= 0.0 or last is None:
+        p.global_power_lock = 0.0
+    else:
+        from bloonsim.constants import DT
+
+        p.global_power_lock = max(0.0, pgc - (b.tick - last) * float(DT))
     b.players[me].synced_opponent_cash = None
     b.players[me].synced_opponent_income = None
     # sends against us that have not started spawning (the head wave is spawning once it was promoted)

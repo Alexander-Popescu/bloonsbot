@@ -120,8 +120,9 @@ class SearchPlayer(ScriptedPlayer):
         self.act_wall: list[float] = []
 
     def bind_match(self, match: Any, index: int) -> None:
-        """Privileged handle, used only to build the belief state (:mod:`.belief`) and to read the sends that start
-        on our own field (:mod:`.opponent`)."""
+        """Privileged handle, used only to build the belief state (:mod:`.belief`, which scrubs what a player cannot
+        see) and to read the sends that start on our own field (:mod:`.opponent`). Decisions never read the
+        opponent's true values from it (lives and powers come from the Observation through the opponent model)."""
         self._match = match
         self._me = index
 
@@ -227,7 +228,9 @@ class SearchPlayer(ScriptedPlayer):
             if not rep.safe:
                 cands = self._defence_candidates(obs, belief)
                 fix = fix_search(belief, gd, me, cfg, self._executor, rep, cands)
-                outcome = (f"break:{rep.failing[0].option.key}:lost{rep.failing[0].lost(me)} -> "
+                outcome = (f"break:{rep.failing[0].option.key}:lost{rep.failing[0].lost(me)}"
+                           + (":unresolved" if rep.failing[0].unresolved else "")
+                           + (f" ({rep.unresolved} unresolved)" if rep.unresolved else "") + " -> "
                            + (f"fix {fix.choice.label} ${fix.choice.cost:.0f} held={fix.held_all}"
                               if fix.choice else "no fix"))
             self._record("threat", obs, n0, outcome, t0)
@@ -246,7 +249,8 @@ class SearchPlayer(ScriptedPlayer):
                 belief = self._belief()
                 rep = kill_check(belief, gd, me, cfg, self._executor, cash=cash, income=float(obs.me.income or 0.0))
                 outcome = (f"lethal {rep.option.key} ${rep.option.cost:.0f}" if rep.lethal
-                           else "already dying" if rep.already else f"no kill (max dmg {rep.max_damage})")
+                           else "already dying" if rep.already
+                           else f"no kill (max dmg {rep.max_damage}, {rep.unresolved} unresolved)")
                 self._record("kill", obs, n0, outcome, t0)
                 self._due.append(_Due(obs.tick + cfg.latency_ticks, "kill", rep))
                 self._kill_busy = True
@@ -275,7 +279,10 @@ class SearchPlayer(ScriptedPlayer):
         opponent's board and lives, our Bloon Boost readiness, the round."""
         bb = next((p for p in (obs.me.powers or ()) if p.power == self.cfg.power_names.bloon_boost), None)
         towers = tuple(sorted((t.type_name, t.p1, t.p2) for t in (obs.opponent_board.towers or ())))
-        lives = self._match.state.players[1 - obs.player].lives if self._match is not None else None
+        # the HUD value (VisibilityConfig.opponent_lives, EXACT by default); hidden: the last value seen
+        lives = obs.opponent.lives
+        if lives is None and self.model is not None:
+            lives = self.model.lives
         return (obs.round, int(math.log(max(cash, 1.0)) / math.log(1.15)), towers, lives,
                 bool(bb and bb.uses_left > 0 and bb.ready_in <= 0))
 
