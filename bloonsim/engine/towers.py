@@ -306,9 +306,15 @@ def _base_raw(gd: "GameData", tower: TowerState, name: str, default: Any) -> Any
 
 def _fire_placement_sequence(side: "SideState", gd: "GameData", ctx: "StepContext", tower: TowerState,
                              rt: "ResolvedTower") -> None:
+    seq = rt.tower_fields.get("PlacementFiringSequence", _base_raw(gd, tower, "PlacementFiringSequence", ())) or ()
+    _fire_slots(side, gd, ctx, tower, rt, seq)
+
+
+def _fire_slots(side: "SideState", gd: "GameData", ctx: "StepContext", tower: TowerState, rt: "ResolvedTower",
+                seq: Any) -> None:
+    """``CBaseTower::FirePlacementSequence`` @0x1002b1cfc over the slots ``seq``."""
     from bloonsim.engine.weapons import fire
 
-    seq = rt.tower_fields.get("PlacementFiringSequence", _base_raw(gd, tower, "PlacementFiringSequence", ())) or ()
     for slot in seq:
         if slot < len(tower.weapons) and tower.weapons[slot] is not None and rt.weapons[slot] is not None:
             # [tv-bucc] CONFIRMED CBaseTower::FirePlacementSequence @0x1002b1cfc: skipped when the weapon's
@@ -394,6 +400,9 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
         tower.targeting = str(new_mode)
     elif avail and tower.targeting not in avail:
         tower.targeting = str(new_mode if new_mode is not None else avail[0])
+    if _upgrade_sets_target_mode(gd, tower, path) and new_mode is not None:
+        tower.targeting = str(new_mode)
+        _fire_on_upgrade_target_mode(side, gd, ctx, tower, old, new)
     tower.flags["has_aura"] = _has_aura(new)
     tower.modifiers_dirty = True
     tower.rng_state = minstd_next(tower.rng_state)
@@ -410,6 +419,46 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
                 _sync_weapons(ctx, c, c_old, c_new, tuple(c_new.swapped_slots_last))
             c.modifiers_dirty = True
     _fire_placement_sequence(side, gd, ctx, tower, new)
+
+
+def _upgrade_sets_target_mode(gd: "GameData", tower: TowerState, path: int) -> bool:
+    """The just-bought upgrade's TowerUpgrade has a ``TargetingMode`` (``CTowerFactory::ApplyTowerUpgrade``
+    0x1000a39e9-0x1000a3a43: ReadIfExists, then SetTargetMode)."""
+    tier = tower.upgrade_seq.count(int(path))
+    u = gd.upgrades.get((tower.type_name, int(path), tier))
+    if u is None or u.is_aircraft_upgrade:
+        return False
+    for tu in u.tower_upgrades:
+        for key in ("Replace", "Adjust"):
+            m = tu.get(key)
+            if hasattr(m, "keys") and "TargetingMode" in m:
+                return True
+    return False
+
+
+def _fire_on_upgrade_target_mode(side: "SideState", gd: "GameData", ctx: "StepContext", tower: TowerState,
+                                 old: "ResolvedTower", new: "ResolvedTower") -> None:
+    """[tv2-sub] CONFIRMED ``CTowerFactory::ApplyTowerUpgrade`` @0x1000a3afe: an upgrade with a ``TargetingMode``
+    calls ``CBaseTower::SetTargetMode(mode, fire)`` (@0x1002b1ce0) with fire = !factory+0xf1 && the ApplyUpgrade
+    flag (1 for every live upgrade: CTowerManager::UpgradeTower callers pass r9d = 1), which runs
+    ``FirePlacementSequence`` at once. That happens after the upgrade's "Weapons" (0x1000a328e: the new weapons are
+    in their slots) but before its "PlacementFiringSequence" replace (0x1000a3e23), so the tower's *previous*
+    sequence fires; CTowerManager::UpgradeTower then fires the new one as usual (0x10016e8bb). Real trace
+    btdb_20261017_030424 (Sub 664, 3/0 -> 4/0 Reactor): the Submerge slot 7 counts 2 shots that tick, the Support
+    slot 5 (only in the new sequence) 1. The TowerModifier tasks this extra shot creates end with the
+    CTowerUpgradedEvent sent right after ApplyUpgrade (0x10016e8a9) when TerminateOnUserUpgrade: the trace keeps 2
+    CApplyTowerModifierTask (slots 5 and 7), not 3. INFERRED: the weapons fire with their fully upgraded
+    definition (the purchase's own WeaponUpgrades are applied after ApplyTowerUpgrade)."""
+    from bloonsim.engine import modifiers
+
+    before = {id(k) for k in side.tasks.values()} | {id(k) for k in side.pending_tasks}
+    seq = old.tower_fields.get("PlacementFiringSequence", _base_raw(gd, tower, "PlacementFiringSequence", ())) or ()
+    _fire_slots(side, gd, ctx, tower, new, seq)
+    created = [k for k in list(side.tasks.values()) + list(side.pending_tasks) if id(k) not in before]
+    for k in created:
+        if (getattr(k, "kind", None) == "tower_modifier" and k.alive and k.source_tower == tower.id
+                and k.terminate_on_upgrade):
+            modifiers.end_modifier_task(side, ctx, k)
 
 
 def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerState:

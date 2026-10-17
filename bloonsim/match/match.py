@@ -721,7 +721,17 @@ def _do_targeting(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
         return reject(why)
     if a.mode not in TARGET_MODE_FLAGS or a.mode not in allowed_target_modes(ms, gd, t):
         return reject(RejectReason.INVALID_TARGET_MODE)
+    changed = a.mode != t.targeting
     t.targeting = a.mode
+    if changed:
+        # [tv2-sub] CONFIRMED the upgrade screen's ChangeTargetMode (0x10066b108 / 0x1006cc3f6) and the network
+        # handler (0x10021d0f2) call CBaseTower::SetTargetMode(mode, true) @0x1002b1ce0, which runs
+        # FirePlacementSequence (@0x1002b1cfc: slots whose DisabledOnTargetModes has the new mode are skipped): a Sub
+        # switched to Submerged fires its Submerge (slot 7) / Support (slot 5) weapons at once. The UI always picks
+        # another mode, so a same-mode request (e.g. derived from a trace where an upgrade set it) only sets it.
+        from bloonsim.engine import towers as _towers
+
+        _towers._fire_placement_sequence(ms.sides[t.owner], gd, ctx, t, _towers.spec(gd, t, _towers.ctx_policy(ctx)))
     ctx.emit(Event(kind=EventKind.TARGETING_CHANGED, tick=ctx.tick, player=sa.player, side=sa.player,
                    data={"tower_id": t.id, "mode": a.mode}))
     return _ok(ctx, sa, tower_id=t.id)
