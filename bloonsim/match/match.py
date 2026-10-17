@@ -491,8 +491,8 @@ def _find_tower(ms: "MatchState", player: int, tower_id: int) -> "tuple[TowerSta
         return None, RejectReason.NO_SUCH_TOWER
     if t.owner != player:
         return None, RejectReason.NOT_OWNER
-    if t.kind != "tower":
-        return None, RejectReason.NO_SUCH_TOWER
+    if t.kind != "tower" or t.flags.get("sold"):
+        return None, RejectReason.NO_SUCH_TOWER  # [tv2-chipper] a sold tower stays until the TOWERS phase
     return t, None
 
 
