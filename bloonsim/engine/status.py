@@ -95,6 +95,9 @@ NO_EFFECT = StatusTick()
 _BIT_NAME: dict[int, str] = {v: k for k, v in STATUS_FLAGS.items()}
 _STOP_MASK = sum(STATUS_FLAGS[n] for n in STATUS_STOP)
 _GLUE_MASK = sum(STATUS_FLAGS[n] for n in REGROW_GLUE_STATUSES)
+#: [tv2-glue] statuses CApplyStatusEffectTask::Apply builds as CGlueStatusEffect (ctor calls @0x1003963d8 mask 2,
+#: @0x10039679b / @0x100396a55 0x2000000000, @0x1003962ae / @0x100396aaa 0x4000000000)
+_GLUE_CLASS_MASK = STATUS_FLAGS["Glue"] | STATUS_FLAGS["StrongGlueTop"] | STATUS_FLAGS["StrongGlueBottom"]
 _PAUSE_MASK = sum(STATUS_FLAGS[n] for n in REGROW_PAUSE_STATUSES)
 _ICE = STATUS_FLAGS["Ice"]
 _NAPALM = STATUS_FLAGS["Napalm"]
@@ -565,6 +568,11 @@ def _copy_for_child(st: StatusInstance, ctx: "StepContext | None") -> StatusInst
     if st.bit == _VAC:
         return _vac_copy(st)
     new = dataclasses.replace(st, params=dict(st.params))
+    if st.bit & _GLUE_CLASS_MASK:
+        # [tv2-glue] CONFIRMED CGlueStatusEffect::GetCopy @0x1001d894e: the copy is constructed with (duration +0x14,
+        # speed +0x1d4, rate +0x1cc, timer 0.0: xorps xmm3 @0x1001d89ac), then remaining +0x18 is copied: a child's
+        # DoT timer restarts at 0 (not the parent's remainder, not InitialTimer).
+        new.dot_timer = f32(0.0)
     if st.bit == _SPEED_BOOST and not st.permanent:
         mode = ctx.unknowns.bloon_boost_child_copy if ctx is not None else "full_duration"
         if mode == "full_duration":

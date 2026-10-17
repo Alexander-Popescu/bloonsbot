@@ -495,7 +495,10 @@ static void terminate(Ctx& c, Side& side, Projectile& p, Task& task, bool run_ta
     if (n.term_tasks_only_at_zero && p.pierce_left != 0) return;
     if (n.on_term.empty()) return;
     set_payload_fired(p);
-    run_proj_children(c, side, p, n.on_term, false, 0, p.x, p.y);
+    // [tv2-apprentice] CProjectile::Terminate @0x10041ad98: the terminate tasks fire at the live target (+0x2e8)
+    i64 r = p.has_target ? side.bloons.row_of(p.target_bloon) : -1;
+    bool ok = r >= 0 && side.bloons.alive[(size_t)r] && !side.bloons.popped[(size_t)r];
+    run_proj_children(c, side, p, n.on_term, ok, ok ? r : 0, p.x, p.y);
 }
 
 static void on_collision(Ctx& c, Side& side, Projectile& p, Task& task, i64 row) {
@@ -666,8 +669,25 @@ static void move_forward(Ctx& c, Side& side, Projectile& p, Task& task) {
     if (spd != 0.0) {
         double dx = f32(std::sin(p.heading)), dy = f32(-std::cos(p.heading));
         double sx = f32(f32(spd * dx) * DT), sy = f32(f32(spd * dy) * DT);
-        p.x = f32(p.x + sx);
-        p.y = f32(p.y + sy);
+        // [tv2-dart] engine.projectiles._step_world: the game steps the WORLD position (side-local + field
+        // origin) on the world float32 grid; the exact world position is shadowed in wx/wy
+        float gox, goy;
+        field_origin(side, &gox, &goy);
+        if (gox == 0.0f && goy == 0.0f) {
+            p.x = f32(p.x + sx);
+            p.y = f32(p.y + sy);
+        } else {
+            const double ox = gox, oy = goy;
+            if (!p.has_w || f32(p.wx - ox) != p.x || f32(p.wy - oy) != p.y) {
+                p.wx = f32(p.x + ox);
+                p.wy = f32(p.y + oy);
+            }
+            p.wx = f32(p.wx + sx);
+            p.wy = f32(p.wy + sy);
+            p.has_w = true;
+            p.x = f32(p.wx - ox);
+            p.y = f32(p.wy - oy);
+        }
         if (n.keep_on_screen) keep_on_screen(p);
         p.travelled = f32(p.travelled + f32(std::sqrt(f32(f32(sx * sx) + f32(sy * sy)))));
     }
@@ -844,6 +864,23 @@ static void do_aoe(Ctx& c, const TaskNode& n, TCtx& t) {
     std::vector<i64> rows;
     rows_in_range(d, side, cx, cy, n.range, t.can_hit_camo, t.ug_ok, &rows);  // UseRangeModifier: identity
     const Bloons& b = side.bloons;
+    // [tv2-glue] engine.tasks.core._aoe_weapon_filter: the owning weapon's TargetingFilter, before Sort / MaxTargets
+    // (CAreaOfEffectTask::FireAt 0x10039bb0f-0x10039bc4b)
+    {
+        const WeaponSpec* w = nullptr;
+        if (t.spec >= 0) {
+            if (t.spec < (int)d.specs.size() && d.specs[t.spec]) w = d.specs[t.spec]->weapon(t.ref_slot);
+        } else {
+            Tower* tw = tctx_tower(t);
+            if (tw && t.has_slot) w = spec_of(c.s, *tw).weapon(t.weapon_slot);
+        }
+        if (w && w->filter.active && !rows.empty()) {
+            std::vector<i64> keep;
+            for (i64 r : rows)
+                if (filter_accepts(b, r, w->filter)) keep.push_back(r);
+            rows.swap(keep);
+        }
+    }
     if (!rows.empty()) {
         if (!n.can_hit_lead) {
             std::vector<i64> keep;
@@ -946,8 +983,12 @@ static void do_multifire(Ctx& c, const TaskNode& n, TCtx& t) {
             const auto& off = n.offsets[(size_t)(i % (i64)n.offsets.size())];
             double cc = std::cos(base), ss = std::sin(base);
             double dx = off.first * cc - off.second * ss, dy = off.first * ss + off.second * cc;
-            sx = f32(ox + dx);
-            sy = f32(oy + dy);
+            // [tv2-bucc] added to the world position (engine.tasks.core.multi_fire); the Python float32 offset chain
+            // (_offset_vec, from the fire direction) is not ported: like the rest of verify1's direction chain
+            float fox, foy;
+            field_origin(side, &fox, &foy);
+            sx = f32(f32(f32(ox + (double)fox) + dx) - (double)fox);
+            sy = f32(f32(f32(oy + (double)foy) + dy) - (double)foy);
         }
         bool has_tgt = t.has_target;
         i64 tgt = t.target_bloon;
@@ -1016,7 +1057,7 @@ static bool begin_firing(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w
     bool ok = ws.has_target || !w.requires_target || (w.can_fire_no_target_round && round_active(side));
     if (!ok) return false;
     if (ws.has_ammo && ws.ammo <= 0) return false;
-    if (w.has_max_shots && ws.shots_this_round >= w.max_shots) return false;
+    // [tv2-engineer] port of [tv-bucc]: CWeapon::BeginFiring @0x10036d284 has no MaxShots test; the cap is in Fire
     ws.phase = WP_WINDUP;
     ws.timer = 0.0;
     rotate_to_face_target(side, t, ws);
@@ -1130,6 +1171,9 @@ static std::vector<i64> runnable_slots(Tower& t, const TowerSpec& ts) {
 }
 
 static void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
+    // [tv-bucc] CWeapon::Fire 0x10036dbbc-0x10036dbe1: MaxShots != 0 and shots >= MaxShots -> nothing is created or
+    // counted (the caller still enters cooldown); mirrors engine.weapons.fire
+    if (w.has_max_shots && w.max_shots != 0 && ws.shots_this_round >= w.max_shots) return;
     const TowerSpec& ts = spec_of(c.s, t);
     const Bloons& b = side.bloons;
     i64 row = ws.has_target ? b.row_of(ws.target) : -1;
@@ -1183,12 +1227,14 @@ static void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w
 }
 
 static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
-    if (!ws.enabled) return;
-    if (w.fires_on_round_end) return;
     const TowerSpec& ts = spec_of(c.s, t);
     i64 tgt = find_weapon_target(c, side, t, ts, w);
     ws.has_target = tgt >= 0;
     ws.target = tgt >= 0 ? tgt : 0;
+    // CBaseTower::ProcessWeapon @0x1002b2d96: FindTarget for every slot. [tv2-engineer] CWeapon::Process
+    // @0x10036cfd8 reads the slot enable (+0x48) only before BeginFiring: a disabled slot runs its timers (idle, and
+    // at the cooldown end -> idle). Mirrors engine.weapons._process_weapon.
+    if (w.fires_on_round_end) return;
     if (ws.has_target) {
         i64 r = side.bloons.row_of(ws.target);
         if (r >= 0) ws.aim_angle = heading_to(t.x, t.y, (double)side.bloons.x[r], (double)side.bloons.y[r]);
@@ -1208,14 +1254,14 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
         ws.timer = f32(ws.timer + DT);
         double cd = ws.has_cd_override ? ws.cd_override : w.base_cooldown;  // Mod.Cooldown: identity
         if (f32(f32(cd) - ws.timer) <= 0.0) {
-            if (manual || !begin_firing(side, t, ws, w)) {
+            if (manual || !ws.enabled || contains(w.disabled_on_modes, t.targeting) || !begin_firing(side, t, ws, w)) {
                 ws.phase = WP_IDLE;
                 ws.timer = 0.0;
             }
         }
         return;
     }
-    if (manual) return;
+    if (manual || !ws.enabled) return;
     if (contains(w.disabled_on_modes, t.targeting)) return;
     begin_firing(side, t, ws, w);
 }

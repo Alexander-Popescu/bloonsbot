@@ -94,14 +94,27 @@ def resolve_mode_ruleset(game_mode: str | None, rules: Sequence[str],
         tail = rest
     if not rules:
         return mode, None, notes + ["no rule names recorded"]
-    cands = []
+    lists = []
     for p in sorted((d / "RuleSets").glob("*.ruleset")):
         try:
-            rl = [str(x) for x in jsonc.load(p).get("rules", [])]
+            lists.append((p.stem, [str(x) for x in jsonc.load(p).get("rules", [])]))
         except Exception:
             continue
-        if rl == tail:
-            cands.append(p.stem)
+    cands = [n for n, rl in lists if rl == tail]
+    if not cands:
+        # [verify2] session-only modes (Private, appended for private lobbies) carry only LobbyRules: no in-game effect
+        # and no ruleset lists them; without an exact match they are dropped and the rest matched
+        lobby_only = []
+        for b in tail:
+            try:
+                if set(jsonc.load(d / "Modes" / f"{b}.mode")) <= {"LobbyRules"}:
+                    lobby_only.append(b)
+            except Exception:
+                pass
+        if lobby_only:
+            tail = [b for b in tail if b not in lobby_only]
+            notes.append(f"lobby-only rules ignored: {', '.join(lobby_only)}")
+            cands = [n for n, rl in lists if rl == tail]
     if not cands:
         notes.append(f"no RuleSets/*.ruleset lists the recorded rules {tail}")
         return mode, None, notes

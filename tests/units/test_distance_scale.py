@@ -152,7 +152,9 @@ def test_move_to_touch_speed_scaled():
 def test_hit_addon_scaled_radius_and_speed_not(gd):
     m = gd.bloons["MOAB"]
     assert m.hit_addon == 28.125 and gd.bloons["ZOMG"].hit_addon == 40.625 and gd.bloons["Red"].hit_addon == 0.0
-    assert m.radius == float(m.raw["Radius"]) and m.base_speed == float(m.raw["BaseSpeed"])
+    # BaseSpeed x9/14 at load (CBloonFactory::Create 0x100082bb3), not the 0.625 distance scale
+    from bloonsim.data.units import scale_bloon_speed
+    assert m.radius == float(m.raw["Radius"]) and m.base_speed == scale_bloon_speed(m.raw["BaseSpeed"]) == 45.0
 
 
 # ---------------------------------------------------------------------------------------------------------------

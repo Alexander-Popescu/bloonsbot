@@ -113,6 +113,25 @@ def test_sim_against_itself_has_no_divergence(gd, sim_trace, tmp_path):
     assert trace_round_start_tick(tr.frames(0)) == sim_round_start_tick(_config(), gd)
 
 
+def test_dead_projectiles_listed_one_more_frame(sim_trace):
+    """As the game recorder does: a projectile that dies in tick t is in frame t with dead = 1 (px = x when the
+    collision killed it), and gone from frame t + 1."""
+    path, _ = sim_trace
+    last: dict[int, dict[int, tuple[int, dict]]] = {0: {}, 1: {}}  # slot -> id -> (tick, record)
+    n_dead = 0
+    for fr in Trace.open(path).frames():
+        prev = last[fr.slot]
+        cur = {k["id"]: (fr.tick, k) for k in fr.tasks if k["is_projectile"]}
+        for pid, (_, k) in prev.items():
+            if k["dead"]:
+                assert pid not in cur  # listed dead exactly once
+            else:
+                assert pid in cur  # never vanishes without its dead frame
+        n_dead += sum(1 for _, k in cur.values() if k["dead"])
+        last[fr.slot] = cur
+    assert n_dead > 20
+
+
 def test_trace_against_itself(sim_trace):
     path, _ = sim_trace
     rep = diff_traces(Trace.open(path), Trace.open(path))

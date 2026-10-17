@@ -1682,6 +1682,34 @@ The receiver mirrors the effect and consumes a use on its copy of the tracker (�
 
 ---
 
+## Verified against real trace 2026-10-17
+
+The Sandbox trace `game_data/traces/btdb_20261017_001524_p99111_m1.btrace` (snowy_castle; Super Monkey, Boomerang, Buccaneer, Bomb Tower) matches the simulator on all 6907 ticks within 0.01 px (`python -m bloonsim.trace.diff ... --mode Sandbox --ruleset Sandbox --pos-tol 0.01` → NO DIVERGENCE). Fixes confirmed by it:
+
+- **Bloon BaseSpeed × float32 9/14 at load** (70 → 45): `CBloonFactory::Create` @0x100082bb3 (`data.units.BLOON_SPEED_SCALE`).
+- **Bloon paths in world coordinates** (node points + side offset): `JSONToNode` @0x100234ce1 / `CSparseGraphHelper::Load` @0x1002349b2.
+- **Spatial grid 21 × 24 cells on world coordinates**: `CBloonManager::RebuildGrid` @0x10010c1f0.
+- **Child spacing from world-x sprite bounds** (`GetMinX`/`GetMaxX` are world coordinates): `PopBloon` @0x10010b2a5-0x10010b310.
+- **Tower launch point = position + rotated sprite FirePosition**: `CBaseTower::GetLaunchPosition` @0x1002b25ac (angle a0 from `CBaseTower::SetSprite` @0x1002b2388).
+- **Weapon-sprite fire points**: `CWeapon::SetSprite` @0x10036e2e4, `CWeapon::GetLaunchPosition` @0x10036da86, used by `CWeapon::Fire` 0x10036df1d-0x10036df89; sprite angle from `CWeapon::Draw` @0x10036d4ae.
+- **TargetsIndependently search origin** = tower + 0.1 × (weapon launch − tower), never turns the tower: `CBaseTower::ProcessWeapon` 0x1002b2f48-0x1002b2f84, `CWeapon::RotateToFaceTarget` 0x10036cf24.
+- **Float32 fire directions**: weapon vector target − launch point (`CWeapon::Fire` 0x10036e019-0x10036e024; ForwardFiring 0x10036de58), MultiFire angle chain (`FireShots` @0x100417dc4), Forward normalisation (`CForwardMovement::OnWeaponFired` @0x1003f4e76, `GetVector2FromAngle` @0x1008d715a).
+- **CleanTargets clears popped and path-end targets**: `CBloonManager::NullifyTargetIfInvalid` @0x10010cb50.
+- **MultiLayerDamage expired on survive**: `CMultiLayerDamageEffect::Apply` @0x1001e92aa; **AddStatusEffect one effect per type**: `CBloon::AddStatusEffect` @0x100172b26.
+- **MaxShots enforced in Fire** (the weapon keeps cycling wind-up/cooldown; farms too): `CWeapon::Fire` 0x10036dbbc-0x10036dbe1 (no test in `BeginFiring` @0x10036d284).
+- **FirePlacementSequence clears the target** (and skips DisabledOnTargetModes): `CBaseTower::FirePlacementSequence` @0x1002b1cfc.
+- **TimerFire counts down** (fires 1 + NumLoops times; a 0.1 s timer fires on its 7th tick): `CTimerFireTask::Process` @0x100497b48.
+- **Aircraft LOGICAL_ORIGIN (16,0) / (256,0) and world-coordinate carrier curves**: `CCubicBezier::UpdateCache` @0x100705fae, `CAircraft::GenerateCurveToTarget` @0x10029df00.
+- **Sandbox weapons always "round in progress"**: `CWeapon::Process` 0x10036cff7-0x10036d02f, `CWeapon::BeginFiring` @0x10036d2ca.
+- **UseAbility** (verify2, replaces verify1's LATE_ACTIONS phase): applied at APPLY_ACTIONS as the ability button's `CWeapon::BeginFiring` (@0x10036d284 via `CAbilityButton::FireNextWeapon` @0x10033c19f: WINDUP, timer 0); the TOWERS phase fires it (trace 1 frame 4545 MOAB Assassin, trace 2 frame 18239 first Summon Phoenix flame).
+- **SellTower** (verify2): the sell button only sets the tower's remove flag (+0x184, `CTowerUpgradeScreen_*::ButtonPressed` 0x1006cb064); `CTowerManager::Process` removes it after the tower's Process that tick (0x10016dede) and then sends `CTowerRemovedEvent`.
+- **Sandbox start-round button** (verify2): `CRoundManager::StartRound(n)` @0x100157070 on the own field only (no fail-safe timer, no reseed); a Sandbox round end schedules nothing.
+- **Sandbox `MatchConfig.sandbox` flag**: no StartGame (`CGameScreen::Process` 0x1004ce9b5-0x1004ce9c9), no loss (0x100216fe5-0x100216ff9), free sends (`CSandboxHud::SendBloons` @0x10035a4fa).
+- **Tower vector draw-sorted after each placement**: `CTowerManager::DrawSortTowers` @0x10016e14e (from `tower_placement::complete_placement` 0x10053db6d).
+- **Dead projectiles are listed one more frame** with dead = 1 (and px = x after a collision death; trace tick 1726): the trace export/diff reproduce it (`trace.sim_export.DeadTaskRecorder`); the sim still drops them in CLEAN_TARGETS.
+
+C++ status: `bloonsim/cpp/ccore.cpp` (movement, grid, targeting scan, collision prefilter) has the speed, world-path and world-grid changes and matches Python bit for bit; the full-tick engine (`bloonsim/cpp/full`) runs bloons / spawning / rounds / sends natively but routes every state with a tower or live task, and Sandbox matches, to Python (`bloonsim.fast.bridge.NATIVE_TOWERS = False`) until `fs_towers.cpp` is re-synced with the tower fixes above.
+
 ## Corrections to earlier research
 
 | Earlier claim | Engine reality | Where |
