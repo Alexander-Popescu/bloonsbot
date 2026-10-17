@@ -17,8 +17,9 @@ WS3 implementation choices (INFERRED unless a knob is named):
   ``std::sort`` is not). ``Duration > 0``: fires now, then again every tick while ``elapsed < Duration``.
 * ``StatusEffect`` with an empty ``Status`` is an upgrade placeholder (no-op). Its ``TargetingFilter`` is checked
   here before dispatching to WS4.
-* ``TimerFire``: children run once ``TimeDelay`` has elapsed (float32 timer, remainder carried), ``NumLoops``
-  times with ``Loops``; ``InitialTime`` pre-fills the timer.
+* ``TimerFire``: [tv-bomb] CONFIRMED countdown (``CTimerFireTask::Process`` @0x100497b48): ``remaining`` starts at
+  ``InitialTime`` (else ``TimeDelay``), ``remaining -= dt`` each tick, the children run once ``remaining <= 0``;
+  ``NumLoops`` times with ``Loops``, each loop restarting at ``TimeDelay`` (no carry).
 * ``ChainTasks``, ``DamageSpread``, ``RayIntersect``, ``RandomFire``: UNKNOWN details, see the knobs
   ``chain_tasks_model``, ``damage_spread_model``, ``ray_intersect_model``, ``random_fire_model``.
 """
@@ -134,6 +135,8 @@ class TimerState:
     alive: bool = True
     remove_on_round_end: bool = False
     spec: Any = None  # embedded TaskSpec when the firing context had no task reference
+    countdown: bool = False  # [tv-bomb] CTimerFireTask: counts ``remaining`` down instead of ``elapsed`` up
+    remaining: float = 0.0
 
 
 def _live_spec(gd, ctx, st: Any) -> "TaskSpec":  # noqa: ANN001
@@ -171,9 +174,15 @@ def live_aoe(side, gd, ctx, task) -> None:  # noqa: ANN001 - LiveProcessor signa
 @register_live("timer")
 def live_timer(side, gd, ctx, task) -> None:  # noqa: ANN001
     """TimerFire: run the children when TimeDelay elapses (float32 timer)."""
-    task.elapsed = f32(task.elapsed + ctx.dt)
-    if task.elapsed < task.delay:
-        return
+    if task.countdown:
+        # [tv-bomb] CTimerFireTask::Process @0x100497b48: remaining (+0x1f4) -= dt; fires once remaining <= 0
+        task.remaining = f32(task.remaining - ctx.dt)
+        if task.remaining > 0.0:
+            return
+    else:
+        task.elapsed = f32(task.elapsed + ctx.dt)
+        if task.elapsed < task.delay:
+            return
     from bloonsim.engine.targeting import row_of
 
     spec = _live_spec(gd, ctx, task)
@@ -190,6 +199,7 @@ def live_timer(side, gd, ctx, task) -> None:  # noqa: ANN001
     if task.loops_left > 1:
         task.loops_left -= 1
         task.elapsed = f32(task.elapsed - task.delay)
+        task.remaining = task.delay  # 0x100497c5c: remaining = TimeDelay (no carry)
     else:
         task.alive = False
 
@@ -714,8 +724,13 @@ def timer_fire(task: "TaskSpec", tctx: TaskContext) -> None:
     loops = int(p.get("NumLoops", 1)) if p.get("Loops") else 1
     dis = _disabled(task)
     idx = tuple(i for i in range(len(task.children)) if i not in dis)
-    _schedule(tctx, float(p.get("TimeDelay", 0.0)), idx, origin=tctx.origin, heading=tctx.heading,
-              loops=max(loops, 1), elapsed=float(p.get("InitialTime", 0.0) or 0.0), spec=task)
+    st = _schedule(tctx, float(p.get("TimeDelay", 0.0)), idx, origin=tctx.origin, heading=tctx.heading,
+                   loops=max(loops, 1), spec=task)
+    # [tv-bomb] CWeaponFactory::ReadTask 0x1000b1d4b-0x1000b1dc7: TimeDelay -> +0x1f0; InitialTime -> remaining
+    # (+0x1f4), else remaining = TimeDelay; CTimerFireTask::Process counts it down (real trace: MOAB Assassin's
+    # 0.1 s TimerFire AoE lands 7 ticks after the hit, not 6)
+    st.countdown = True
+    st.remaining = f32(float(p["InitialTime"])) if "InitialTime" in p else st.delay
 
 
 def _path_ok(tctx: TaskContext, x: float, y: float) -> bool:
