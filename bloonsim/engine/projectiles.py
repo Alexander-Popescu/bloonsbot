@@ -226,11 +226,21 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
     # Spread, then the cosmetic random orientation (both advance the tower RNG; ES §5.2, §7.1).
     # [VERIFY] CProjectile::FireAt 0x10041a1d0-0x10041a23e: deg += f32(r) / (2^31 / s) + (-0.5 * s), float32.
     spread = params.get("SpreadAngle")
+    spread_dir = None
     if spread:
+        d0 = tctx.extra.get("dir") if (kw.get("heading") is None and tctx.extra) else None
+        if d0 is not None and (tctx.heading is None or abs(float(d0[2]) - float(tctx.heading)) >= 1e-12):
+            d0 = None  # the sim heading was changed after the vector was set: not the game's vector
         r = tower_rng_next(tctx)
         if r is not None:
             s = f32(float(spread))
             deg = f32(f32(f32(float(r)) / f32(_TWO31 / s)) + f32(-0.5 * s))
+            if d0 is not None:
+                # [tv2-dartling] CProjectile::FireAt 0x10041a1d0-0x10041a23e (CONFIRMED): the passed vector ->
+                # GetAngleFromVector2 @0x1008d7138 (atan2f(y, x) * 180 / pi, float32) + spread, then
+                # GetVector2FromAngle(angle, 1) (float32 path, Dartling Gun spread)
+                a = f32(f32(f32(math.atan2(d0[1], d0[0])) * 180.0) / _PI_F32)
+                spread_dir = vector_from_angle(f32(a + deg))
             heading = heading + math.radians(deg)
     # Pierce. [WS9][merge] CProjectile::FireAt @0x10041a06c-0x10041a0b8 (CONFIRMED): if pierce != -1 and
     # !ForcePersists (+0x2f0): pierce = CalculatePoppingPower(pierce) (modifiers, then max(p, 1)); ForcePersists
@@ -314,6 +324,8 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
             fx, fy = f32(float(d[0])), f32(float(d[1]))
         elif kw.get("heading") is None and not spread:
             fx, fy = fire_direction(tctx)
+        elif spread_dir is not None:
+            fx, fy = spread_dir
         else:
             fx, fy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
         # [verify1] CForwardMovement::OnWeaponFired @0x1003f4e76: dir = the fixed Direction or the passed vector,

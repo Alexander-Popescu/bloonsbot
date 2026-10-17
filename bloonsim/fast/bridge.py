@@ -82,6 +82,8 @@ def _tower_reason(gd: "GameData", t: Any) -> str | None:
         return "tower lifetime"
     if not set(t.flags) <= _FLAG_KEYS or t.flags.get("has_aura"):
         return "tower flags"
+    if t.targeting in ("ManualActive", "ManualPassive"):
+        return "manual aim"  # [tv2-dartling] manual-target firing (CWeapon::Fire 0x10036decb) is Python-only
     for ws in t.weapons:
         if ws is not None and not set(ws.private) <= _WPRIV_KEYS:
             return "weapon private"

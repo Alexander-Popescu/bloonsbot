@@ -282,6 +282,16 @@ def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_nam
         t.lifetime_left = f32(float(dur))
     _sync_weapons(ctx, t, None, rt, ())
     t.flags["has_aura"] = _has_aura(rt)
+    if kind == "tower":
+        _sync_rotates_to_target(gd, t, rt)
+        if parent is None and t.targeting in ("ManualPassive", "ManualActive"):
+            # [tv2-dartling] CNetworkGameController::HandleEvent(event 15, tower placed) 0x10021c6a3-0x10021c70b:
+            # ManualPassive (0x80) -> SetManualTargetPosition(pos + (1, 0)), ManualActive (0x40) -> (pos + (0, -1))
+            # (constants 1.0 @0x100b0dfb0, -1.0 @0x100b0da80, float32)
+            if t.targeting == "ManualPassive":
+                set_manual_target(t, f32(t.x + 1.0), t.y)
+            else:
+                set_manual_target(t, t.x, f32(t.y - 1.0))
     side.towers[t.id] = t
     # Weapons limited to round starts: placed mid-round they start as at a round start; placed between rounds
     # see UnknownsConfig.farm_between_rounds (ES §6.4, UNKNOWN 7). [RE-ECO] CONFIRMED "fire_immediately":
@@ -311,6 +321,30 @@ def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_nam
         except NotImplementedError:
             ctx.report_unimplemented("AircraftList")
     return t
+
+
+def set_manual_target(tower: TowerState, x: float, y: float) -> None:
+    """[tv2-dartling] ``CBaseTower::SetManualTargetPosition`` @0x1002b2430 (CONFIRMED): the manual target (+0x264) =
+    (x, y), then ``SetAngle`` (vfunc +0xc8) = RadToDeg(atan2(target - tower position) wrapped to [0, 2pi)) + 90, in
+    float32 (atan2 in double). The angle moves the launch position (CBaseTower::GetLaunchPosition) of a Dartling Gun."""
+    from bloonsim.engine.aircraft import angle_from_dir
+    from bloonsim.engine.targeting import heading_to
+
+    tower.aim_point = (f32(x), f32(y))
+    dx, dy = f32(tower.aim_point[0] - tower.x), f32(tower.aim_point[1] - tower.y)
+    tower.flags["rot_game"] = angle_from_dir(dx, dy)
+    tower.flags["rotation_deg"] = f32(math.degrees(heading_to(0.0, 0.0, dx, dy)) % 360.0)
+
+
+def _sync_rotates_to_target(gd: "GameData", tower: TowerState, rt: Any) -> None:
+    """[tv2-dartling] ``RotatesToTarget`` -> CBaseTower+0x261 (CTowerFactory::Create 0x10009c593, Replace by
+    ApplyTowerUpgrade 0x1000a3d75): ``CWeapon::RotateToFaceTarget`` (0x10036cf1b) turns the tower only while it is
+    set (``flags["can_rotate"]``; a Bloonchipper's CBloonStore::Process rewrites it every tick)."""
+    rot = rt.tower_fields.get("RotatesToTarget", _base_raw(gd, tower, "RotatesToTarget", True))
+    if not rot:
+        tower.flags["can_rotate"] = False
+    elif tower.flags.get("can_rotate") is False:
+        del tower.flags["can_rotate"]
 
 
 def _base_raw(gd: "GameData", tower: TowerState, name: str, default: Any) -> Any:
@@ -398,6 +432,8 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
     new = spec(gd, tower, pol)
     had = {i: w for i, w in enumerate(tower.weapons) if w is not None}
     _sync_weapons(ctx, tower, old, new, tuple(new.swapped_slots_last))
+    if tower.kind == "tower":
+        _sync_rotates_to_target(gd, tower, new)  # CTowerFactory::ApplyTowerUpgrade 0x1000a3d75 (+0x261)
     # slots whose weapon object was replaced or removed by this upgrade
     _detach_tasks(side, tower, {i for i, w in had.items()
                                 if i >= len(tower.weapons) or tower.weapons[i] is not w})

@@ -737,7 +737,9 @@ def _do_aim(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     t, why = _find_tower(ms, sa.player, a.tower_id)
     if t is None:
         return reject(why)
-    t.aim_point = (f32(a.x), f32(a.y))
+    from bloonsim.engine.towers import set_manual_target
+
+    set_manual_target(t, f32(a.x), f32(a.y))  # [tv2-dartling] also turns the tower (SetManualTargetPosition)
     return _ok(ctx, sa, tower_id=t.id)
 
 
