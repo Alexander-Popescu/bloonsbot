@@ -83,6 +83,50 @@ def test_both_cleared_round2_start(gd):
     assert abs(start2 - expected) <= 1, (host, guest, start2, expected)
 
 
+def test_round_active_stays_set_after_a_round_end(gd):
+    """[fix-farm] CRoundManager+0x40 (round.active) is cleared at a round end only in Sandbox
+    (CGame::HandleEvent(CRoundEndedEvent) 0x100217994-0x1002179a0); the end is recorded by CGame+0xe17
+    (completed_at), which keeps CGame::ProcessGame (0x100214828) from completing the round again. Between rounds the
+    weapons therefore see a round in progress: a farm placed then takes the spawn reset (0x10036cbf9) with the last
+    round's duration."""
+    from bloonsim.engine import towers as T
+    from bloonsim.engine.towers import WeaponPhase
+    from bloonsim.f32 import f32
+
+    from ._support import step_ctx
+
+    m = new_match(gd)
+    host = m.state.sides[0]
+    from bloonsim.engine.bloons import remove_bloon
+
+    for _ in range(4000):
+        for i in list(bloon_ids(host)):
+            remove_bloon(host, row_of(host, i), counts_as_popped=True)
+        m.step()
+        if host.round.completed_at is not None:
+            break
+    assert m.state.round.current == 1 and host.round.completed_at is not None and host.round.active
+    run(m, 30)
+    assert list(_completion_ticks(m)).count((0, 1)) == 1
+    assert sum(1 for e in m.state.events.events if e.kind is EventKind.ROUND_COMPLETED and e.side == 0) == 1
+    assert m.observe(0).round_phase == "BETWEEN"
+    farm = T.create_tower(host, gd, step_ctx(m, 0), "BananaFarm", 60.0, 160.0, owner=0, price_paid=0.0)
+    ws = farm.weapons[0]
+    assert ws.phase == WeaponPhase.COOLDOWN and ws.cooldown_override == f32(f32(host.round.spawn_window) / 2)
+
+
+def test_sandbox_round_end_clears_round_active(gd):
+    from bloonsim.match import rounds
+
+    from ._support import step_ctx
+
+    m = new_match(gd, sandbox=True)
+    rounds.sandbox_start_round(m.state, gd, step_ctx(m, None), 0, 1)
+    assert m.state.sides[0].round.active
+    rounds.complete_round(m.state, gd, step_ctx(m, 0), 0)
+    assert not m.state.sides[0].round.active and m.state.sides[0].round.completed_at is not None
+
+
 @pending("ES#7", "knob:host_slot", reason="which round timer wins and on which exact tick")
 def test_both_cleared_round2_start_exact(gd):
     m = new_match(gd)

@@ -180,7 +180,9 @@ def test_sent_bloons_never_hold_a_round_open(harness):
     b = side.bloons
     sent_alive = [i for i in range(b.n) if b.alive[i] and b.sent[i]]
     assert sent_alive and side.stats.get("leaks", 0) == 0  # the ZOMG is still on the track
-    assert side.round.natural_alive == 0 and not side.round.active
+    # [fix-farm] the round is over (completed_at, CGame+0xe17); round.active (CRoundManager+0x40) stays set outside
+    # Sandbox (CGame::HandleEvent(CRoundEndedEvent) 0x100217994-0x1002179a0)
+    assert side.round.natural_alive == 0 and side.round.completed_at is not None and side.round.active
 
 
 def test_determinism_and_plain_state(harness):

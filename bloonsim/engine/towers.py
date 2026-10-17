@@ -431,7 +431,7 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
     tower.total_spent += float(price_paid)
     new = spec(gd, tower, pol)
     had = {i: w for i, w in enumerate(tower.weapons) if w is not None}
-    _sync_weapons(ctx, tower, old, new, tuple(new.swapped_slots_last))
+    fresh = _sync_weapons(ctx, tower, old, new, tuple(new.swapped_slots_last))
     if tower.kind == "tower":
         _sync_rotates_to_target(gd, tower, new)  # CTowerFactory::ApplyTowerUpgrade 0x1000a3d75 (+0x261)
     # slots whose weapon object was replaced or removed by this upgrade
@@ -467,6 +467,10 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
                 _detach_tasks(side, c, {i for i, w in c_had.items()
                                         if i >= len(c.weapons) or c.weapons[i] is not w})
             c.modifiers_dirty = True
+    # [fix-farm] CTowerUpgradedEvent (CTowerManager::UpgradeTower 0x10016e870-0x10016e8a9), then FirePlacementSequence
+    from bloonsim.engine.weapons import on_tower_upgraded
+
+    on_tower_upgraded(side, tower, old, new, fresh)
     _fire_placement_sequence(side, gd, ctx, tower, new)
 
 
@@ -637,6 +641,13 @@ def runnable_slots(gd: "GameData", tower: TowerState, rt: "ResolvedTower") -> li
     return out
 
 
+def _lifetime_runs(side: "SideState", ctx: "StepContext") -> bool:
+    """[fix-farm] ``CBaseTower::Process`` 0x1002b26c7-0x1002b26e8: TowerLifetime (+0x32c) counts down while
+    CRoundManager+0x40 is set (outside Sandbox: from round 1 on, it is never cleared) or SandboxGame == 1."""
+    ms = getattr(ctx, "ms", None)
+    return bool(side.round.active) or bool(getattr(getattr(ms, "config", None), "sandbox", False))
+
+
 def tick_lifetime(side: "SideState", ctx: "StepContext", tower: TowerState) -> bool:
     """Advance the tower's lifetimes; remove it and return False when one runs out."""
     if tower.lifetime_left is not None:
@@ -644,7 +655,7 @@ def tick_lifetime(side: "SideState", ctx: "StepContext", tower: TowerState) -> b
         if tower.lifetime_left <= 0.0:
             remove_tower(side, ctx, tower.id)
             return False
-    if tower.round_lifetime_left is not None and side.round.active:
+    if tower.round_lifetime_left is not None and _lifetime_runs(side, ctx):
         tower.round_lifetime_left = f32(tower.round_lifetime_left - ctx.dt)
         if tower.round_lifetime_left <= 0.0:
             remove_tower(side, ctx, tower.id)

@@ -58,7 +58,9 @@ def tick_lifetime(side: "SideState", ctx: "StepContext", tower: "TowerState") ->
     if tower.lifetime_left is not None:
         tower.lifetime_left = f32(tower.lifetime_left - ctx.dt)
         expired = expired or tower.lifetime_left <= 0.0
-    if tower.round_lifetime_left is not None and side.round.active:
+    from bloonsim.engine.towers import _lifetime_runs
+
+    if tower.round_lifetime_left is not None and _lifetime_runs(side, ctx):
         tower.round_lifetime_left = f32(tower.round_lifetime_left - ctx.dt)
         expired = expired or tower.round_lifetime_left <= 0.0
     return expired

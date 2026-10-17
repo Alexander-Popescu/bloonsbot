@@ -277,7 +277,12 @@ def complete_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", slot: i
 
     side = ms.sides[slot]
     sr = side.round
-    sr.active = False
+    if ms.config.sandbox:
+        # [fix-farm] CGame::HandleEvent(CRoundEndedEvent) 0x100217994-0x1002179a0 clears CRoundManager+0x40 only when
+        # SandboxGame (rules+0x3b8) == 1; CRoundManager::EndRound is called only by CSandboxHud::ClearBloons. Outside
+        # Sandbox the flag (round.active, the weapons' round-in-progress gate) stays set from round 1 on (every Battles
+        # TV trace); the completed state is ``completed_at`` (CGame+0xe17, process_round_end_check)
+        sr.active = False
     sr.completed_at = ms.time
     ctx.emit(Event(kind=EventKind.ROUND_COMPLETED, tick=ctx.tick, player=slot, side=slot, data={"round": sr.round}))
     _run_hooks(ms, gd, ctx, slot, phases.ROUND_END_HOOKS)
@@ -301,14 +306,17 @@ def complete_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", slot: i
 
 
 def process_round_end_check(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
-    """Phase ROUND_END_CHECK for field ``ctx.slot``."""
+    """Phase ROUND_END_CHECK for field ``ctx.slot`` (``CGame::ProcessGame`` 0x1002147de-0x1002148c4). [fix-farm] The
+    test of CGame+0xe17 (0x100214828; set by HandleEvent(CRoundEndedEvent) 0x10021795b, cleared by
+    HandleEvent(CRoundStartedEvent) 0x1002178af) is ``completed_at is not None``: outside Sandbox ``active`` (+0x40)
+    stays set after the round end."""
     from bloonsim.engine.spawning import has_finished_spawning
 
     assert ctx.slot is not None
     slot = ctx.slot
     side = ms.sides[slot]
     sr = side.round
-    if sr.round < 0 or not sr.active or ms.players[slot].game_over:
+    if sr.round < 0 or not sr.active or sr.completed_at is not None or ms.players[slot].game_over:
         return
     if not has_finished_spawning(side):
         return

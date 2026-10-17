@@ -153,10 +153,11 @@ three extra inputs derived from the trace (`derive_actions(spectator=True)`):
 
 Per-field round completion stays local (the round-end check in `CGame::ProcessGame` is not gated on the simulation
 type), and a completed round schedules nothing. `--no-spectator` runs a spectating trace with the sim's own scheduler,
-reseeds and lives. Authoritative traces never use spectator mode. Known engine divergence, not specific to spectating:
-the game never clears `round.active` (`CRoundManager+0x40`) at a round end outside Sandbox (`CGame::HandleEvent(
-CRoundEndedEvent)` 0x100217994-0x1002179a0 clears it only when SandboxGame == 1), while the sim clears it, so the first frame
-after a field completes its round differs in `round.active` (mine trace, tick 1273).
+reseeds and lives. Authoritative traces never use spectator mode. Fixed since (fix-farm, ES §2.4), not specific to
+spectating: the game never clears `round.active` (`CRoundManager+0x40`) at a round end outside Sandbox
+(`CGame::HandleEvent(CRoundEndedEvent)` 0x100217994-0x1002179a0 clears it only when SandboxGame == 1); the sim now keeps
+it set too and records the end in `completed_at` (`CGame+0xe17`). The mine trace's former first divergence (tick 1273)
+is gone.
 
 ## 5. lldb checks (each needs a few minutes of play; run them offline)
 

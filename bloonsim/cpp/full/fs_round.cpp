@@ -278,7 +278,8 @@ static void complete_round(Ctx& c, int slot) {
     State& s = c.s;
     Side& side = s.sides[slot];
     RoundSlot& sr = side.round;
-    sr.active = false;
+    // [fix-farm] CRoundManager+0x40 (active) is cleared at a round end only in Sandbox (CGame::HandleEvent(
+    // CRoundEndedEvent) 0x100217994-0x1002179a0); Sandbox states run on Python, so it stays set here
     sr.has_completed_at = true;
     sr.completed_at = s.time();
     {
@@ -308,7 +309,8 @@ void process_round_end_check(Ctx& c) {
     int slot = c.slot;
     Side& side = c.s.sides[slot];
     RoundSlot& sr = side.round;
-    if (sr.round < 0 || !sr.active || c.s.players[slot].game_over) return;
+    // [fix-farm] CGame+0xe17 (round ended, CGame::ProcessGame 0x100214828) = has_completed_at
+    if (sr.round < 0 || !sr.active || sr.has_completed_at || c.s.players[slot].game_over) return;
     for (auto& w : side.spawner.natural_waves)
         if (w.remaining_count > 0) return;
     if (c.d.rules.pause_between_rounds && sr.natural_alive > 0) return;
