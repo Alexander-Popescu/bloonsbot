@@ -430,10 +430,11 @@ def process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower:
 
 def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
                     ws: "WeaponState", spec: "WeaponSpec", *, global_range: float | None = None) -> None:
-    if not ws.enabled:
-        return
     p = spec.params
-    if p.get("FiresOnRoundEnd"):
+    if not ws.enabled or p.get("FiresOnRoundEnd"):        # CBaseTower::ProcessWeapon @0x1002b2d96 runs FindTarget (0x1002b2fb6) and stores weapon+0xc8 (0x1002b3203)
+        # for every slot before the weapon's own Process (vtable+0x58, which checks the slot enable +0x48): a
+        # disabled slot (e.g. DartMonkey's FanClubDart) still holds a target.
+        ws.target = find_weapon_target(side, gd, ctx, tower, spec, global_range=global_range, ws=ws)
         return
     if p.get("DefaultSprite"):
         weapon_sprite_draw(side, gd, tower, ws, spec)  # [tv-super] the draw after the previous tick
