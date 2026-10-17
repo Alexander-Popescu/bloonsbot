@@ -52,3 +52,21 @@ Boosts are a scarce shared resource: 3 of each, free to use, with no global cool
 
 - Every multi-step plan (an attack, or a farm transition with sells) is checked as a whole before step 1. Analysis results are discarded if the snapshot they used is outdated.
 - If perception shows the world diverging from the plan (placement refused, cash lower than expected, an unexpected send), the plan is dropped and the next sweep re-plans from the new state.
+
+## Revision 2026-10-17
+
+Corrections from `docs/review/strategic_review_2.md` §2.2 (plan: `docs/ROADMAP.md` B3, B6).
+
+- **Priced insurance, not a lives tolerance.** "Survive" (priority 1) does not mean "hold every rush at any cost",
+  and the implementation's replacement, accepting a leak of up to 30 % of current lives, is a hand-set gamble that
+  compounds (150 -> 105 -> 74 after two acceptable leaks). The rule is: buy insurance against a rush when
+  P(rush) x cost(rush) exceeds the cost of the insurance (eco lost, tempo lost). P(rush) comes from an
+  **opponent-type prior** (eco player, early farmer, banker, rusher; hand-set first, later from replays, ROADMAP D5)
+  updated by what we observe (`Reacting to opponent decisions`). MOAB-class leaks that end the match keep cost = the
+  match (B6).
+- **One boost policy.** The value-of-holding rule in "Boost management" must be the same in the analysis forks and
+  in the layer that actually presses the button. Today the threat fork fires Tower Boost at the first spawn while
+  the scripted layer withholds the last boost until round 14, so a rush "held with boost" in the fork may not be
+  held in the match. Either the fork follows the policy, or the policy follows the fork's verdict (B3).
+- The analyzers' verdicts used here may be "unresolved" (`04`/`05` revisions); an unresolved threat ranks as not
+  held for priority 1, an unresolved kill does not qualify for priority 2.
