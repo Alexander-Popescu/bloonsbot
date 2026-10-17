@@ -164,7 +164,9 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     * a new wave object in field s's sent queue -> ``SendBloons`` by player ``1 - s`` at ``t - send_latency_ticks``
       (the sim delivers the network message after ``network_latency_s``; 1 tick by default);
     * a power tracker ``uses`` increment without a power tower -> ``ActivatePower(power)`` (no target: tower
-      boosts that need a target are reported in the notes).
+      boosts that need a target are reported in the notes). [rhs] For a Track power (Red Hot Spikes), whose power
+      tower fires and is destroyed in its placement tick and so is never listed, the position is the spike pile:
+      the live projectile first seen in that frame whose owner is not a listed tower (full pierce 20 first).
     * ``sandbox``: a new bloon whose distance is exactly one tick of its base speed from the start
       (Sandbox HUD bloons are added before the tick's bloon phase, so they move in their first frame; children and
       regrows never move in theirs) -> ``SandboxSpawn(type, camo, regen)`` by player s at ``t``.
@@ -404,6 +406,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                 notes.append(f"tick {t}: no BloonSetDef for sent wave {bname} x{w['count']} "
                              f"interval {w['raw_interval']:g} on field {s}")
             add(t - send_latency_ticks, 1 - s, A.SendBloons(send, bool(w["camo"]), bool(w["regen"])))
+        piles: list[tuple[float, float]] | None = None
         for pw in fr.powers:
             prev = uses[s].get(pw["key"])
             uses[s][pw["key"]] = pw["uses"]
@@ -414,6 +417,19 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                 if pname in power_towers_now:
                     power_towers_now.discard(pname)
                     continue
+                if _is_track_power(gd, pname):
+                    # [rhs] the power tower fires once and is destroyed in its placement tick (FireWeaponAndDestroy),
+                    # so it is never listed; its spike pile is: the frame's new owner-less projectile
+                    if piles is None:
+                        piles = _new_track_power_piles(fr, prev_ptrs[s])
+                    if piles:
+                        gx, gy = piles.pop(0)
+                        px, py = _xy(xform, s, {"x": gx, "y": gy})
+                        add(t, s, A.ActivatePower(pname, px, py))
+                        continue
+                    notes.append(f"tick {t}: power {pname} used by player {s}; no spike pile found")
+                    add(t, s, A.ActivatePower(pname))
+                    continue
                 add(t, s, A.ActivatePower(pname))
                 notes.append(f"tick {t}: power {pname} used by player {s}; target/position not derived")
         prev_ptrs[s] = {k.get("ptr") for k in fr.tasks}
@@ -423,6 +439,27 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                  "towers, ability tower targets")
     out.sort(key=lambda e: (e[0], e[1], e[2]))
     return [e[3] for e in out], notes
+
+
+#: [rhs] NumPersists of the Red Hot Spikes projectile (TrackPower_RedHotSpikes.weapon, ES §9.4): a pile is first seen
+#: with its full pierce
+TRACK_PILE_PIERCE = 20
+
+
+def _is_track_power(gd: "GameData | None", pname: str) -> bool:
+    """A power placed on the track as a tower that fires once (Red Hot Spikes: Category "Track")."""
+    p = gd.powers.get(pname) if gd is not None else None
+    return p is not None and p.category == "Track"
+
+
+def _new_track_power_piles(fr: Frame, old: set[Any]) -> list[tuple[float, float]]:
+    """[rhs] Game positions of the live projectiles first seen in ``fr`` whose owner is not a listed tower (the
+    power tower is already destroyed), full-pierce ones first."""
+    tids = {tw["id"] for tw in fr.towers}
+    cands = [k for k in fr.tasks if k["is_projectile"] and not k["dead"] and k.get("ptr") not in old
+             and k["owner_tower_id"] not in tids]
+    cands.sort(key=lambda k: int(k.get("pierce", 0)) != TRACK_PILE_PIERCE)
+    return [(float(k["x"]), float(k["y"])) for k in cands]
 
 
 def _xy(xform: Any, slot: int, tw: dict[str, Any]) -> tuple[float, float]:
