@@ -1701,7 +1701,9 @@ The Sandbox trace `game_data/traces/btdb_20261017_001524_p99111_m1.btrace` (snow
 - **TimerFire counts down** (fires 1 + NumLoops times; a 0.1 s timer fires on its 7th tick): `CTimerFireTask::Process` @0x100497b48.
 - **Aircraft LOGICAL_ORIGIN (16,0) / (256,0) and world-coordinate carrier curves**: `CCubicBezier::UpdateCache` @0x100705fae, `CAircraft::GenerateCurveToTarget` @0x10029df00.
 - **Sandbox weapons always "round in progress"**: `CWeapon::Process` 0x10036cff7-0x10036d02f, `CWeapon::BeginFiring` @0x10036d2ca.
-- **LATE_ACTIONS phase**: UseAbility is applied after the tick's update (ability button handled after the fixed-step loop; trace frame 4545, MOAB Assassin).
+- **UseAbility** (verify2, replaces verify1's LATE_ACTIONS phase): applied at APPLY_ACTIONS as the ability button's `CWeapon::BeginFiring` (@0x10036d284 via `CAbilityButton::FireNextWeapon` @0x10033c19f: WINDUP, timer 0); the TOWERS phase fires it (trace 1 frame 4545 MOAB Assassin, trace 2 frame 18239 first Summon Phoenix flame).
+- **SellTower** (verify2): the sell button only sets the tower's remove flag (+0x184, `CTowerUpgradeScreen_*::ButtonPressed` 0x1006cb064); `CTowerManager::Process` removes it after the tower's Process that tick (0x10016dede) and then sends `CTowerRemovedEvent`.
+- **Sandbox start-round button** (verify2): `CRoundManager::StartRound(n)` @0x100157070 on the own field only (no fail-safe timer, no reseed); a Sandbox round end schedules nothing.
 - **Sandbox `MatchConfig.sandbox` flag**: no StartGame (`CGameScreen::Process` 0x1004ce9b5-0x1004ce9c9), no loss (0x100216fe5-0x100216ff9), free sends (`CSandboxHud::SendBloons` @0x10035a4fa).
 - **Tower vector draw-sorted after each placement**: `CTowerManager::DrawSortTowers` @0x10016e14e (from `tower_placement::complete_placement` 0x10053db6d).
 - **Dead projectiles are listed one more frame** with dead = 1 (and px = x after a collision death; trace tick 1726): the trace export/diff reproduce it (`trace.sim_export.DeadTaskRecorder`); the sim still drops them in CLEAN_TARGETS.

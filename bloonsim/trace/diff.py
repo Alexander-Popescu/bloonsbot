@@ -114,8 +114,7 @@ class DiffReport:
 
 # ------------------------------------------------------------------------------------------------------------------
 class _RefResolver:
-    """APPLY_ACTIONS / LATE_ACTIONS override: resolves placement-ordinal tower refs to sim tower ids, then applies
-    as usual."""
+    """APPLY_ACTIONS override: resolves placement-ordinal tower refs to sim tower ids, then applies as usual."""
 
     def __init__(self, tower_ref: str) -> None:
         self.ordinal = tower_ref == I.REF_ORDINAL
@@ -124,23 +123,15 @@ class _RefResolver:
     def __call__(self, ms: Any, gd: Any, ctx: Any) -> None:
         from bloonsim.match.match import apply_pending_actions
 
-        self._run(ms, gd, ctx, apply_pending_actions, late=False)
+        self._run(ms, gd, ctx, apply_pending_actions)
 
-    def late(self, ms: Any, gd: Any, ctx: Any) -> None:
-        from bloonsim.match.match import apply_late_actions
-
-        self._run(ms, gd, ctx, apply_late_actions, late=True)
-
-    def _run(self, ms: Any, gd: Any, ctx: Any, apply: Callable[[Any, Any, Any], None], *, late: bool) -> None:
+    def _run(self, ms: Any, gd: Any, ctx: Any, apply: Callable[[Any, Any, Any], None]) -> None:
         from bloonsim.match import actions as A
-        from bloonsim.match.match import is_late_action
 
         if self.ordinal:
             for i, sa in enumerate(ms.pending_actions):
                 if sa.tick > ctx.tick:
                     break
-                if is_late_action(sa.action) != late:
-                    continue
                 tid = getattr(sa.action, "tower_id", None)
                 k = I.ref_ordinal(tid) if isinstance(tid, int) else None
                 if k is not None:
@@ -162,7 +153,7 @@ def _new_match(config: "MatchConfig", gd: "GameData", tower_ref: str) -> tuple["
 
     rr = _RefResolver(tower_ref)
     # DeadTaskRecorder: the frame lists the tasks that died this tick with dead = 1, like the game's recorder
-    return Match.new(config, gd, phase_overrides={Phase.APPLY_ACTIONS: rr, Phase.LATE_ACTIONS: rr.late,
+    return Match.new(config, gd, phase_overrides={Phase.APPLY_ACTIONS: rr,
                                                   Phase.CLEAN_TARGETS: DeadTaskRecorder()}), rr
 
 

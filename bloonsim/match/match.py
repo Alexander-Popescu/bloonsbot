@@ -425,26 +425,11 @@ def apply_pending_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") 
     * ActivatePower -> match.powers;
     * CollectAt / WithdrawBank -> engine.collectables.
 
-    :func:`is_late_action` actions (UseAbility) stay pending for LATE_ACTIONS of the same tick."""
-    _apply_due(ms, gd, ctx, late=False)
-
-
-def is_late_action(action: "Action") -> bool:
-    """Actions applied *after* the tick's update (LATE_ACTIONS). [tv2-apprentice] None any more: UseAbility applies
-    at APPLY_ACTIONS as the button's BeginFiring (WINDUP, timer 0, ``abilities.use_ability(begin=True)``) and the
-    TOWERS phase fires it, which also gives the [verify1] observation (frame of the click: ability weapon in
-    cooldown with timer 0, its new tasks unmoved at the launch point, MOAB Assassin frame 4545) and in addition
-    processes a launched aircraft in the click tick's AIRCRAFT phase (real trace: Summon Phoenix's first flame one
-    tick earlier than with the old LATE application). The phase is kept for overrides (``trace.diff``)."""
-    return False
-
-
-def apply_late_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
-    """Phase LATE_ACTIONS (after END_CHECK): apply the :func:`is_late_action` actions stamped <= tick."""
-    _apply_due(ms, gd, ctx, late=True)
-
-
-def _apply_due(ms: "MatchState", gd: "GameData", ctx: "StepContext", *, late: bool) -> None:
+    [tv2-apprentice] UseAbility applies here too, as the ability button's BeginFiring (WINDUP, timer 0,
+    ``abilities.use_ability(begin=True)``; CAbilityButton::FireNextWeapon @0x10033c19f -> CWeapon::BeginFiring
+    @0x10036d284) and the TOWERS phase fires it: the click frame shows the ability weapon in cooldown with timer 0 and
+    its tasks unmoved (MOAB Assassin trace 1 frame 4545), and a launched aircraft runs in the click tick's AIRCRAFT
+    phase (Summon Phoenix's first flame, trace 2 frame 18239). verify1's LATE_ACTIONS phase is gone."""
     from bloonsim.match.events import Event, EventKind
 
     pend = ms.pending_actions
@@ -453,10 +438,8 @@ def _apply_due(ms: "MatchState", gd: "GameData", ctx: "StepContext", *, late: bo
         n += 1
     if n == 0:
         return
-    due = [sa for sa in pend[:n] if is_late_action(sa.action) == late]
-    if not due:
-        return
-    pend[:n] = [sa for sa in pend[:n] if is_late_action(sa.action) != late]
+    due = pend[:n]
+    pend[:n] = []
     order = ms.config.unknowns.action_order_within_tick
     if order != "player_index":
         ctx.report_unknown("action_order_within_tick", f"unsupported value {order!r}; using player_index")
