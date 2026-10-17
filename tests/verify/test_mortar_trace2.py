@@ -3,8 +3,8 @@
 Trace ``validation/btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace`` (wattle_resorts, local slot 1 = right
 field, screen x - 256 = sim x). Tower 636: placed 21723, 1/0..4/0, 4/1, 4/2, sold 22417; tower 637: placed 22488,
 0/1..0/4, 1/4, 2/4, sold 22754. Each run starts from the placement frame (position, RNG, weapon phase/timer); upgrades
-are applied on the ticks the trace shows them and the player's target point is set to the value the trace implies
-(a shot whose RandomFire offset is zero lands exactly on it). Bloons are copied in when they appear (one ZOMG-class
+are applied on the ticks the trace shows them and the player's target point comes from ``trace.inputs.derive_actions``
+(explosion - RandomFire offset; a shot whose offset is zero lands exactly on it). Bloons are copied in when they appear (one ZOMG-class
 bloon, Sandbox-spawned at 22096). Checked every tick: weapon phase/timer/target, tower RNG; every shot: the AoE centre
 (RandomFire point), the damage applied, the bloon's statuses and health.
 
@@ -80,6 +80,39 @@ def _add_bloon(ms, gd, b):
     return bid
 
 
+def _derived_aims(F, cls, gd):
+    """SetAimPoint actions recovered by ``derive_actions`` from the window, per real tower id."""
+    from bloonsim.match import actions as A
+    from bloonsim.trace.inputs import derive_actions, ordinal_ref
+    from bloonsim.trace.view import Names
+
+    names = Names(towers=[], powers=[])
+    names.tower = lambda flag: "MortarTower" if flag == 32768 else f"?{flag}"  # the window's only tower types
+    acts, _ = derive_actions([F[t] for t in sorted(F)], names, gd, xform=lambda s, x, y: (x - OX, y),
+                             classes=cls)
+    places = [a for a in acts if isinstance(a.action, A.PlaceTower)]
+    by_ref = {}
+    for k, a in enumerate(places):
+        tid = next(tid for tid, v in TOWERS.items() if v[0] == a.tick)
+        by_ref[ordinal_ref(k)] = tid
+    out = {tid: [] for tid in TOWERS}
+    for a in acts:
+        if isinstance(a.action, A.SetAimPoint):
+            out[by_ref[a.action.tower_id]].append((a.tick, a.action.x, a.action.y))
+    return out
+
+
+def test_aim_points_are_derived_from_the_shots(trace, sgd):
+    """[tv2-mortar] trace.inputs: explosion - RandomFire offset gives the player's target; one SetAimPoint per change,
+    on the shot tick. Both equal the explosion of a later zero-offset shot exactly."""
+    F, cls = trace
+    aims = _derived_aims(F, cls, sgd)
+    for tid, (T0, T1, aim_tick, zero_shot) in TOWERS.items():
+        x, y = _new_aoes(F, cls, zero_shot, tid)[0]
+        first_shot = 21874 if tid == 636 else 22530  # 636's first shot (21765) uses the placement default
+        assert aims[tid] == [(first_shot, x - OX, y)]
+
+
 def _run(F, cls, gd, tid, monkeypatch):
     from bloonsim.engine import damage as DM
     from bloonsim.engine.tasks import core as TC
@@ -91,8 +124,8 @@ def _run(F, cls, gd, tid, monkeypatch):
     from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state
     from bloonsim.trace.view import MODE_BY_FLAG
 
-    T0, T1, aim_tick, zero_shot = TOWERS[tid]
-    aim = _new_aoes(F, cls, zero_shot, tid)[0]
+    T0, T1, _, _ = TOWERS[tid]
+    aims = _derived_aims(F, cls, gd)[tid]  # [(tick, local x, y)] from trace.inputs.derive_actions
     log = {"aoe": [], "dmg": []}
     cur = [0]
     orig_aoe, orig_dmg = TC._aoe_apply, DM.apply_damage
@@ -127,9 +160,7 @@ def _run(F, cls, gd, tid, monkeypatch):
     bad, added = [], set()
     for t in range(T0 + 1, T1 + 1):
         a, c = _tw(F[t - 1], tid), _tw(F[t], tid)
-        acts = []
-        if (aim_tick is None and t == T0 + 1) or t == aim_tick:
-            acts.append(SetAimPoint(st.id, aim[0] - OX, aim[1]))
+        acts = [SetAimPoint(st.id, x, y) for at, x, y in aims if at == t]
         for path, key in ((0, "ul0"), (1, "ul1")):
             acts += [UpgradeTower(st.id, path)] * (c[key] - a[key])
         if acts:
