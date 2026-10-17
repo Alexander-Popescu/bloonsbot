@@ -42,8 +42,11 @@ def test_flight_and_rng(vsim):
     tr = track[p.id]
     # 3.75 per tick: 22 moves on curve 1, a skipped tick, 24 moves on curve 2, a skipped tick, the end tick
     assert len(tr) == 49
-    assert max(math.hypot(x - 100.0, y - 160.0) for x, y in tr) == pytest.approx(95.05, abs=0.01)
-    assert math.hypot(tr[-1][0] - 100.0, tr[-1][1] - 160.0) == pytest.approx(18.19, abs=0.01)
+    # [verify1] the throw starts at the sprite FirePosition launch point (CBaseTower::GetLaunchPosition @0x1002b25ac),
+    # so the curve is measured from the spawn point tr[0]
+    ox, oy = tr[0]
+    assert max(math.hypot(x - ox, y - oy) for x, y in tr) == pytest.approx(95.05, abs=0.01)
+    assert math.hypot(tr[-1][0] - ox, tr[-1][1] - oy) == pytest.approx(18.19, abs=0.01)
     # one tower-RNG draw per throw (RandomDelay delay, drawn even when RandomDelay is absent)
     r = rng0
     for _ in range(3):

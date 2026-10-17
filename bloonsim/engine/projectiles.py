@@ -179,6 +179,29 @@ def _damage_types(task: "TaskSpec", on_hit: tuple[int, ...]) -> tuple[str, ...]:
 # ----------------------------------------------------------------------------------------------------------
 
 
+_PI_F32 = 3.1415927410125732  # @0x100b1205c
+
+
+def vector_from_angle(deg: float) -> tuple[float, float]:
+    """[verify1] ``GetVector2FromAngle(deg, 1)`` @0x1008d715a: ``rad = f32(f32(deg / 180) * pi)``, then
+    ``(cosf, sinf)(rad)`` (``__sincosf_stret``) in the game frame (0 = +x, y down)."""
+    rad = f32(f32(float(deg) / 180.0) * _PI_F32)
+    return f32(math.cos(rad)), f32(math.sin(rad))
+
+
+def fire_direction(tctx: "TaskContext") -> tuple[float, float]:
+    """[verify1] The direction vector the game passes to a task's FireAt, when the sim knows it exactly
+    (``tctx.extra["dir"] = (dx, dy, heading)``, valid while the context's heading is that heading): the weapon's
+    ``target - launch position`` (CWeapon::Fire 0x10036e019) or a MultiFire child's GetVector2FromAngle. Otherwise
+    the unit vector of the sim heading (float32)."""
+    d = tctx.extra.get("dir") if tctx.extra else None
+    h = tctx.heading
+    if d is not None and h is not None and abs(float(d[2]) - float(h)) < 1e-12:
+        return float(d[0]), float(d[1])
+    h = 0.0 if h is None else float(h)
+    return f32(math.sin(h)), f32(-math.cos(h))
+
+
 def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task: "TaskSpec",
                      **kw: Any) -> ProjectileState:
     """Create a projectile from a ``Projectile``/``Harpoon`` task (``CProjectile::FireAt``).
@@ -288,6 +311,17 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         if "Direction" in mv:
             d = mv["Direction"]
             p.heading = math.atan2(float(d[0]), -float(d[1]))
+            fx, fy = f32(float(d[0])), f32(float(d[1]))
+        elif kw.get("heading") is None and not spread:
+            fx, fy = fire_direction(tctx)
+        else:
+            fx, fy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
+        # [verify1] CForwardMovement::OnWeaponFired @0x1003f4e76: dir = the fixed Direction or the passed vector,
+        # divided by sqrtf(x*x + y*y) when that is non-zero (float32); Process steps (speed * dir) * dt.
+        ln = f32(math.sqrt(f32(f32(fx * fx) + f32(fy * fy))))
+        if ln != 0.0:
+            fx, fy = f32(fx / ln), f32(fy / ln)
+        m["fdir"] = (fx, fy, p.heading)
         # [VERIFY] CForwardMovement::OnWeaponFired @0x1003f4f14: cut-off = Mod.ProjectileCutOff(CutOffDistance),
         # stored once at fire time (Process tests it only when > 0).
         if "CutOffDistance" in mv:
@@ -913,7 +947,11 @@ def _move_forward(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
     OnCutOffEnd (+ Terminate if TerminateOnCutOffEnd); then ``speed *= SpeedDecay`` every tick."""
     spd =f32(snap_value_p(p, "ProjectileSpeed", p.speed))
     if spd != 0.0:
-        dx, dy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
+        fd = p.private["mv"].get("fdir")
+        if fd is not None and fd[2] == p.heading:  # the stored game direction (spawn_projectile), unless re-aimed
+            dx, dy = fd[0], fd[1]
+        else:
+            dx, dy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
         sx, sy = f32(f32(spd * dx) * ctx.dt), f32(f32(spd * dy) * ctx.dt)
         p.x = f32(p.x + sx)
         p.y = f32(p.y + sy)
