@@ -54,15 +54,72 @@ def _default_unknowns(unk: Any) -> bool:
     return ok
 
 
+_FLAG_KEYS = frozenset({"has_aura", "seq_groups", "seq_pos", "rotation_deg", "can_rotate", "facing"})
+_WPRIV_KEYS = frozenset({"rounds_since_shot"})
+
+
+def _tower_reason(gd: "GameData", t: Any) -> str | None:
+    """Why the C++ engine cannot run tower ``t`` (None = it can)."""
+    from bloonsim.fast.static import SpecUnsupported, ensure_spec
+
+    if t.kind != "tower" or t.parent_id is not None or t.children:
+        return f"tower kind {t.kind}"
+    if t.modifiers or t.bank is not None or t.store is not None:
+        return "tower modifiers / bank / store"
+    if t.lifetime_left is not None or t.round_lifetime_left is not None:
+        return "tower lifetime"
+    if not set(t.flags) <= _FLAG_KEYS or t.flags.get("has_aura"):
+        return "tower flags"
+    for ws in t.weapons:
+        if ws is not None and not set(ws.private) <= _WPRIV_KEYS:
+            return "weapon private"
+    try:
+        ensure_spec(gd, data_for(gd), t.type_name, tuple(t.upgrade_seq))
+    except SpecUnsupported as e:
+        return f"{t.type_name}{tuple(t.upgrade_seq)}: {e}"
+    return None
+
+
+def _task_reason(gd: "GameData", task: Any) -> str | None:
+    from bloonsim.fast.static import SpecUnsupported, ensure_spec
+
+    if getattr(task, "kind", None) != "projectile":
+        return f"live task {getattr(task, 'kind', type(task).__name__)}"
+    if task.modifier_snapshot:
+        return "projectile modifier snapshot"
+    ref, path = task.task_ref
+    if not ref or ref[0] != "tower" or not path:
+        return "projectile reference"
+    pr = task.private
+    if "task" in pr or "rbe_max" in pr:
+        return "projectile kind"
+    mv = pr.get("mv") or {}
+    if mv.get("type") not in (None, "Forward") or set(mv) - {"type", "cutoff"}:
+        return "projectile movement"
+    try:
+        ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
+    except SpecUnsupported as e:
+        return f"projectile spec: {e}"
+    return None
+
+
 def check_supported(ms: "MatchState", gd: "GameData") -> str | None:
     """None when the C++ engine simulates ``ms`` exactly, else the reason it cannot (yet)."""
     for side in ms.sides:
-        if side.towers:
-            return "towers"
-        if side.tasks or side.pending_tasks:
-            return "live tasks"
         if side.homing:
             return "homing"
+        for t in side.towers.values():
+            r = _tower_reason(gd, t)
+            if r:
+                return r
+        for t in side.tasks.values():
+            r = _task_reason(gd, t)
+            if r:
+                return r
+        for t in side.pending_tasks:
+            r = _task_reason(gd, t)
+            if r:
+                return r
     if not _default_unknowns(ms.config.unknowns):
         return "non-default UnknownsConfig"
     if ms.config.mode != gd.rules.mode or ms.config.ruleset != gd.rules.ruleset:
@@ -164,7 +221,29 @@ def _bloons_pack(b: Any) -> tuple:
             list(b.last_damage_type.items()), list(b.engine_flags.items()), list(b.regrow_history.items()))
 
 
-def _side_pack(side: Any) -> tuple:
+def _tower_pack(gd: "GameData", t: Any) -> tuple:
+    from bloonsim.fast.static import ensure_spec
+
+    spec = ensure_spec(gd, data_for(gd), t.type_name, tuple(t.upgrade_seq))
+    weapons = [None if w is None else
+               (w.slot, int(w.phase), w.timer, w.target, w.aim_angle, bool(w.enabled), w.ammo, w.shots_this_round,
+                w.cooldown_override, w.sequence_pos, w.private) for w in t.weapons]
+    return (t.id, t.type_name, t.x, t.y, tuple(t.upgrade_seq), t.kind, t.parent_id, list(t.children), t.owner,
+            t.placed_tick, t.total_spent, t.targeting, t.aim_point, t.rng_state, weapons, bool(t.modifiers_dirty),
+            bool(t.enabled), t.flags, spec)
+
+
+def _task_pack(gd: "GameData", p: Any) -> tuple:
+    from bloonsim.fast.static import ensure_spec
+
+    ref, path = p.task_ref
+    spec = ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
+    return (p.id, p.owner_tower, p.owner_player, spec, int(ref[3]), tuple(path), p.x, p.y, p.prev_x, p.prev_y,
+            p.heading, p.speed, bool(p.alive), p.travelled, p.elapsed, p.pierce_left, bool(p.landed), p.target_bloon,
+            bool(p.can_hit_camo), list(p.hit_moabs), p.private)
+
+
+def _side_pack(side: Any, gd: "GameData") -> tuple:
     sp = side.spawner
     r = side.round
     return (side.index, side.map_name, side.map_side, _bloons_pack(side.bloons),
@@ -173,7 +252,9 @@ def _side_pack(side: Any) -> tuple:
             [(m.id, m.source, m.owner_player, m.remaining, m.affects, m.speed_multiplier, m.interval_multiplier,
               m.health_multiplier, bool(m.affects_children), m.persists, m.params) for m in side.spawn_modifiers],
             (r.round, bool(r.active), r.natural_alive, r.completed_at, r.spawn_window, r.pattern_round, r.pattern_pos),
-            _stats_pack(side.stats), side.target_exclude_types, side.damage_exclude_types)
+            _stats_pack(side.stats), side.target_exclude_types, side.damage_exclude_types,
+            [_tower_pack(gd, t) for t in side.towers.values()], [_task_pack(gd, t) for t in side.tasks.values()],
+            [_task_pack(gd, t) for t in side.pending_tasks])
 
 
 def _player_pack(p: Any) -> tuple:
@@ -194,14 +275,14 @@ def pending_pack(sa: Any) -> tuple:
     return (sa, sa.tick, sa.player, sa.seq, 0, None, False, False, None)
 
 
-def state_pack(ms: "MatchState") -> tuple:
+def state_pack(ms: "MatchState", gd: "GameData") -> tuple:
     rs = ms.round
     cfg = ms.config
     return (ms.tick, ms.ids.next_id, ms.action_seq, ms.net_seq, ms.rng.seed,
             [(k, s.state) for k, s in ms.rng.streams.items()],
             (rs.current, [(t.threshold, t.elapsed, t.round, t.reason) for t in rs.timers], int(rs.round_seed),
              int(rs.round_rng.state), rs.host_completed_at, rs.guest_completed_at, rs.round_started_at),
-            [_player_pack(p) for p in ms.players], [_side_pack(s) for s in ms.sides],
+            [_player_pack(p) for p in ms.players], [_side_pack(s, gd) for s in ms.sides],
             [pending_pack(sa) for sa in ms.pending_actions],
             [(m.deliver_at, m.seq, m.sender, m.kind, m.payload, m.posted_tick) for m in ms.network],
             None if ms.result is None else (ms.result.winner, ms.result.reason, ms.result.tick, ms.result.round),
@@ -220,9 +301,11 @@ def to_sim(ms: "MatchState", gd: "GameData", *, check: bool = True) -> Any:
     data = data_for(gd)
     for side in ms.sides:
         ensure_map(gd, data, side.map_name, side.map_side, ms.config.unknowns)
+    from bloonsim.fast.static import SpecUnsupported
+
     try:
-        return lib.Sim(data, state_pack(ms))
-    except (LookupError, ValueError, TypeError) as e:
+        return lib.Sim(data, state_pack(ms, gd))
+    except (LookupError, ValueError, TypeError, SpecUnsupported) as e:
         raise Unsupported(f"import: {e}") from e
 
 
@@ -289,6 +372,31 @@ def _side_unpack(side: Any, t: tuple) -> None:
     r = side.round
     (r.round, r.active, r.natural_alive, r.completed_at, r.spawn_window, r.pattern_round, r.pattern_pos) = t[6]
     side.stats = _stats_unpack(t[7])
+    side.towers = {tw.id: tw for tw in (_tower_unpack(x) for x in t[10])}
+    side.tasks = {p.id: p for p in (_task_unpack(x) for x in t[11])}
+    side.pending_tasks = [_task_unpack(x) for x in t[12]]
+
+
+def _tower_unpack(t: tuple) -> Any:
+    from bloonsim.engine.towers import TowerState, WeaponPhase, WeaponState
+
+    weapons = [None if w is None else
+               WeaponState(slot=w[0], phase=WeaponPhase(w[1]), timer=w[2], target=w[3], aim_angle=w[4], enabled=w[5],
+                           ammo=w[6], shots_this_round=w[7], cooldown_override=w[8], sequence_pos=w[9],
+                           private=w[10]) for w in t[14]]
+    return TowerState(id=t[0], type_name=t[1], x=t[2], y=t[3], upgrade_seq=t[4], kind=t[5], parent_id=t[6],
+                      children=t[7], owner=t[8], placed_tick=t[9], total_spent=t[10], targeting=t[11], aim_point=t[12],
+                      rng_state=t[13], weapons=weapons, modifiers=[], modifiers_dirty=t[15], enabled=t[16], bank=None,
+                      store=None, lifetime_left=None, round_lifetime_left=None, flags=t[17])
+
+
+def _task_unpack(t: tuple) -> Any:
+    from bloonsim.engine.projectiles import ProjectileState
+
+    return ProjectileState(id=t[0], owner_tower=t[1], owner_player=t[2], task_ref=(t[3], t[4]), x=t[5], y=t[6],
+                           prev_x=t[7], prev_y=t[8], heading=t[9], speed=t[10], kind="projectile", alive=t[11],
+                           travelled=t[12], elapsed=t[13], pierce_left=t[14], landed=t[15], target_bloon=t[16],
+                           can_hit_camo=t[17], hit_moabs=t[18], modifier_snapshot=(), private=t[19])
 
 
 def _player_unpack(p: Any, t: tuple) -> None:

@@ -101,7 +101,8 @@ def test_unsupported_states_are_detected(gd, cfull):
     from .helpers import zoo_state
 
     ms = zoo_state(gd, "py", ("DartMonkey", "BombTower", "NinjaMonkey"))
-    assert bridge.check_supported(ms, gd) == "towers"
+    why = bridge.check_supported(ms, gd)
+    assert why is not None and why.startswith(("BombTower", "NinjaMonkey"))
     with pytest.raises(Unsupported):
         bridge.to_sim(ms, gd)
     m = _idle_match(gd, "py", "park")
@@ -190,6 +191,54 @@ def test_cpp_full_game_over_identical(gd, cfull):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# stage 2: towers on the C++ engine (supported towers only: the run must stay native)
+# ---------------------------------------------------------------------------------------------------------------
+
+#: groups of towers whose low tiers the C++ engine supports (stage 2a: Forward darts, Damage, MultiFire, AoE)
+NATIVE_ZOOS = [
+    (("DartMonkey", "TackTower", "SuperMonkey"), 2, 25, "park"),
+    (("DartlingGun", "MonkeyBuccaneer", "DartMonkey"), 2, 20, "the_rift"),
+    (("DartMonkey", "TackTower", "SuperMonkey"), 3, 32, "hydro_dam"),
+    (("TackTower", "SuperMonkey", "DartlingGun"), 3, 28, "mine"),
+]
+
+
+def _native_zoo(gd, towers, tiers, rnd, map_name, ticks, every, boost=False, sends=True):
+    from bloonsim.fast import Rollout
+    from bloonsim.match.actions import ActivatePower
+
+    from .helpers import zoo_state
+
+    kw = {} if sends else {"sends": ()}
+    ms = zoo_state(gd, "py", towers, tiers=tiers, round_index=rnd, map_name=map_name, boost_ready=boost, **kw)
+    m = Match.from_state(ms, gd)
+    r = Rollout(ms, gd)
+    assert r.is_native, towers
+    if boost:
+        for p in (0, 1):
+            m.submit(p, [ActivatePower(BLOON_BOOST)])
+            r.submit(p, ActivatePower(BLOON_BOOST))
+    for _ in range(ticks // every):
+        m.step(every)
+        r.step(every)
+        assert r.digest() == m.digest(), (towers, m.tick)
+    assert r.python_ticks == 0
+    assert sum(len(s.tasks) for s in m.state.sides) or any(s.stats.get("damage_by_tower") for s in m.state.sides)
+    return m, r
+
+
+@pytest.mark.parametrize("towers,tiers,rnd,map_name", NATIVE_ZOOS[:2])
+def test_native_tower_zoo(gd, cfull, towers, tiers, rnd, map_name):
+    _native_zoo(gd, towers, tiers, rnd, map_name, 600, 10)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("towers,tiers,rnd,map_name", NATIVE_ZOOS)
+def test_native_tower_zoo_long(gd, cfull, towers, tiers, rnd, map_name):
+    _native_zoo(gd, towers, tiers, rnd, map_name, 3600, 30, boost=True)
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # Rollout
 # ---------------------------------------------------------------------------------------------------------------
 
@@ -260,11 +309,20 @@ def test_rollout_python_fallback(gd, cfull):
     m = _idle_match(gd, "py", "park", digest_every=0)
     m.step(1200)
     r = Rollout(m.state, gd)
-    a = PlaceTower("DartMonkey", 60.0, 150.0)
+    a = PlaceTower("DartMonkey", 60.0, 150.0)  # applied on Python, then back to C++ (a supported tower)
     m.submit(0, [a], at_tick=m.tick + 30)
     r.submit(0, a, at_tick=r.tick + 30)
     m.step(600)
     r.step(600)
     assert r.digest() == m.digest()
-    assert r.python_ticks > 0
-    assert len(r.state.sides[0].towers) == 1 and not r.is_native
+    assert r.python_ticks > 0 and r.is_native
+    assert len(r.state.sides[0].towers) == 1
+    # a field with an unsupported tower runs on Python, tick by tick
+    from .helpers import zoo_state
+
+    ms = zoo_state(gd, "py", ("DartMonkey", "NinjaMonkey", "TackTower"), round_index=15)
+    m2 = Match.from_state(ms, gd)
+    r2 = Rollout(ms, gd)
+    m2.step(120)
+    r2.step(120)
+    assert r2.digest() == m2.digest() and not r2.is_native and r2.python_ticks == 120

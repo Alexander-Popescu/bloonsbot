@@ -49,7 +49,7 @@ void init_keys() {
     I(host_start_round, "host_start_round") I(net_tick, "net_tick") I(power_effect, "power_effect")
     I(initial, "initial") I(host_complete, "host_complete") I(guest_complete, "guest_complete")
     I(both_host_last, "both_host_last") I(failsafe, "failsafe")
-    I(Tower, "Tower") I(Bloon, "Bloon") I(Track, "Track") I(Ceramic, "Ceramic") I(MOAB, "MOAB") I(ZOMG, "ZOMG")
+    I(K::Tower, "Tower") I(Bloon, "Bloon") I(Track, "Track") I(Ceramic, "Ceramic") I(MOAB, "MOAB") I(ZOMG, "ZOMG")
     I(BFB, "BFB") I(Red, "Red") I(empty, "") I(both_dead, "both_dead") I(lives_reason, "lives") I(limit, "limit")
     I(unimplemented, "unimplemented") I(unknown, "unknown") I(SendBloons, "SendBloons")
     I(ActivatePower, "ActivatePower") I(Opponent, "Opponent") I(InstantUse, "InstantUse") I(TowerMode, "Tower")
@@ -80,7 +80,7 @@ void Ctx::emit(int kind, int player, int side, Dict data) {
 // StepContext.report_unimplemented / report_unknown (once per match per name); `what_kind` = K::unimplemented or
 // K::unknown, `name` = what / knob. The UNKNOWN_FALLBACK detail is not modelled: reaching an UNKNOWN with the
 // default knobs means the fast path has gone somewhere the support check should have refused.
-void Ctx::report(int what_kind, int name) {
+void Ctx::report(int what_kind, int name, int detail) {
     std::vector<int>* set = nullptr;
     for (auto& p : s.reported.sets)
         if (p.first == what_kind) set = &p.second;
@@ -96,7 +96,7 @@ void Ctx::report(int what_kind, int name) {
         emit(K::EV_UNIMPLEMENTED, -1, -1, std::move(data));
     } else {
         data.push_back(KV{K::knob, Val::st(name)});
-        data.push_back(KV{K::detail, Val::st(K::empty)});
+        data.push_back(KV{K::detail, Val::st(detail >= 0 ? detail : K::empty)});
         emit(K::EV_UNKNOWN_FALLBACK, -1, -1, std::move(data));
     }
 }
@@ -419,10 +419,26 @@ static void process_profile(Ctx& c) {
 // round hooks and towers (none without towers)
 // ------------------------------------------------------------------------------------------------------------
 
-void on_round_start_hooks(Ctx& c, int slot) { (void)c; (void)slot; }
-void on_round_end_hooks(Ctx& c, int slot) { (void)c; (void)slot; }
-bool any_towers(const State& s) { (void)s; return false; }
-void reseed_all_towers(State& s) { (void)s; }
+// phases.ROUND_START_HOOKS: weapons.on_round_start, powers.on_round_start (a no-op in Boosts Only)
+void on_round_start_hooks(Ctx& c, int slot) {
+    int prev = c.slot;
+    c.slot = slot;
+    weapons_on_round_start(c, slot);
+    c.slot = prev;
+}
+// phases.ROUND_END_HOOKS: tasks.on_round_end
+void on_round_end_hooks(Ctx& c, int slot) {
+    int prev = c.slot;
+    c.slot = slot;
+    tasks_on_round_end(c, slot);
+    c.slot = prev;
+}
+bool any_towers(const State& s) {
+    for (auto& sd : s.sides)
+        if (!sd.towers.empty()) return true;
+    return false;
+}
+void reseed_all_towers(State& s) { reseed_all_towers_impl(s); }
 
 // ------------------------------------------------------------------------------------------------------------
 // END_CHECK
@@ -515,7 +531,13 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
     double cost = f32(m * f32(sd.cost));
     double base = f32(sd.income_change);
     double mul = f32(r.bloon_spawn_income_mul);
-    double eco = f32(mul * base);  // owns_monkey_town: no towers on the fast path yet
+    double eco;
+    if (owns_monkey_town(c.s, player)) {
+        double mt = r.monkey_town_income_multiplier;
+        eco = f32((base >= 0.0 ? (1.0 + mt) : (1.0 - mt)) * base * mul);
+    } else {
+        eco = f32(mul * base);
+    }
     if (!unlocked) return make_result(c, a, false, K::R_SEND_LOCKED);
     if (!allowed) return make_result(c, a, false, K::R_MODIFIER_LOCKED);
     if (queued_against(c.s, player) >= 5) return make_result(c, a, false, K::R_QUEUE_FULL);
@@ -624,6 +646,7 @@ static void apply_pending_actions(Ctx& c) {
 
 void step_tick(State& s, bool skip_apply) {
     Ctx c(s, s.tick);
+    for (auto& sd : s.sides) sd.grid.valid = false;  // StepContext.scratch is per tick
     if (!skip_apply) apply_pending_actions(c);
     deliver_messages(c);
     process_round_start_timers(c);
@@ -631,9 +654,11 @@ void step_tick(State& s, bool skip_apply) {
         if (s.players[slot].game_over) continue;
         c.slot = slot;
         process_bloons(c);
-        // TASKS, TOWERS: no towers / live tasks on the fast path yet
+        process_live_tasks(c);
+        process_towers(c);
         process_spawning(c);
-        // AIRCRAFT, CLEAN_TARGETS: none
+        // AIRCRAFT: no aircraft on a supported field
+        clean_targets(c);
         process_profile(c);
         process_round_end_check(c);
         process_income(c);

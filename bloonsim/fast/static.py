@@ -112,6 +112,8 @@ def _powers(gd: "GameData") -> list[tuple]:
 
 
 def build_pack(gd: "GameData") -> dict[str, Any]:
+    from bloonsim.unknowns import UnknownsConfig
+
     r = gd.rules
     rules: dict[str, Any] = {k: float(getattr(r, k)) for k in RULE_FLOATS}
     rules.update({k: int(getattr(r, k)) for k in RULE_INTS})
@@ -121,7 +123,234 @@ def build_pack(gd: "GameData") -> dict[str, Any]:
               int(s.unlock_round_file), BLOON_TYPE_FLAGS.get(s.bloon, 0) >= MOAB_CLASS_MIN_FLAG
               if s.bloon in BLOON_TYPE_FLAGS else bool(gd.bloons[s.bloon].is_moab_class))
              for s in gd.sends]
-    return {"bloons": _bloons(gd), "rules": rules, "rounds": _rounds(gd), "sends": sends, "powers": _powers(gd)}
+    mt = tuple(UnknownsConfig().monkey_town_upgrade)
+    return {"bloons": _bloons(gd), "rules": rules, "rounds": _rounds(gd), "sends": sends, "powers": _powers(gd),
+            "damage_flags": {str(k): int(v) for k, v in DAMAGE_TYPE_FLAGS.items()},
+            "status_flags": {str(k): int(v) for k, v in STATUS_FLAGS.items()},
+            "monkey_town": (str(mt[0]), int(mt[1]), int(mt[2]))}
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# stage 2: tower specs (ResolvedTower -> the C++ weapon / task-tree tables)
+# ------------------------------------------------------------------------------------------------------------------
+
+#: TaskNode codes (bloonsim/cpp/full/fs.h TaskType)
+TT_COSMETIC, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS = range(6)
+MV_NONE, MV_FORWARD = 0, 1
+
+_SPECS: "weakref.WeakKeyDictionary[Any, dict[str, Any]]" = weakref.WeakKeyDictionary()
+
+
+class SpecUnsupported(Exception):
+    pass
+
+
+def compile_filter(gd: "GameData", flt: Any) -> Any:
+    """``targeting.compile_filter`` as plain lists (None = no filter); SpecUnsupported for other shapes."""
+    from bloonsim.engine import targeting as T
+
+    cf = T.compile_filter(gd, flt)
+    if cf is T._UNSUPPORTED:
+        raise SpecUnsupported("TargetingFilter shape")
+    if cf is None:
+        return None
+    it, ist, et, est = cf
+    return (None if it is None else [bool(x) for x in it], ist, None if et is None else [bool(x) for x in et], est)
+
+
+def _status_names_filter(names: Any) -> Any:
+    """IgnoreStatusEffect names as an Include-StatusEffect filter (camo, regen, bits)."""
+    names = tuple(names or ())
+    if not names:
+        return None
+    if not all(isinstance(s, str) for s in names):
+        raise SpecUnsupported("IgnoreStatusEffect shape")
+    bits = 0
+    for s in names:
+        bits |= STATUS_FLAGS.get(s, 0)
+    return (None, ("Camo" in names, "Regen" in names, bits), None, None)
+
+
+def _default_radius(gd: "GameData", weapon: Any, path: tuple[int, ...], task: Any) -> float:
+    """``projectiles._default_radius`` for a task reached by ``path`` in ``weapon`` (the reference's weapon)."""
+    from bloonsim.data.sprite_sizes import default_projectile_radius
+
+    graphic = task.params.get("GraphicName")
+    base = getattr(gd, "weapons", {}).get((weapon.folder, weapon.file)) if hasattr(gd, "weapons") else None
+    node: Any = None
+    if base is not None:
+        tasks = base.tasks
+        try:
+            for i in path:
+                node = tasks[i]
+                tasks = node.children
+        except (IndexError, TypeError):
+            node = None
+    if node is not None and node.type == task.type:
+        return default_projectile_radius(node.params.get("GraphicName"))
+    return default_projectile_radius(graphic)
+
+
+def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict[str, Any]:
+    from bloonsim.constants import COLLISION_TYPES
+    from bloonsim.engine.tasks import COSMETIC_TYPES
+
+    p = task.params
+    t = task.type
+    d: dict[str, Any] = {"type": t, "disabled": [int(i) for i in (p.get("DisabledTasks") or ())], "children": []}
+    if t in COSMETIC_TYPES:
+        d["code"] = TT_COSMETIC
+        return d
+    if t == "StatusEffect":
+        if p.get("Status", ""):
+            raise SpecUnsupported(f"StatusEffect:{p.get('Status')}")
+        d["code"] = TT_NOOP_STATUS
+        return d
+    d["children"] = [_node(gd, weapon, c, path + (i,)) for i, c in enumerate(task.children)]
+    if t == "Damage":
+        d.update(code=TT_DAMAGE, amount=int(p.get("Amount", 0)), damage_type=str(p.get("DamageType", "")))
+        return d
+    if t == "MultiFire":
+        if float(p.get("ShotDelay", 0.0) or 0.0) > 0.0:
+            raise SpecUnsupported("MultiFire.ShotDelay")
+        offs = p.get("Offsets") or ()
+        d.update(code=TT_MULTIFIRE, fire_count=int(p.get("FireCount", 1)),
+                 angle_increment=float(p.get("AngleIncrement", 0.0)), initial_offset=float(p.get("InitialOffset", 0.0)),
+                 aim_at_target=bool(p.get("AimAtTarget", True)), aim_offsets=bool(p.get("AimOffsetsAtTarget", False)),
+                 acquire=bool(p.get("AcquireTarget", False)), mark_id=bool(p.get("MarkIDForProjectiles")),
+                 offsets=[(float(o[0]), float(o[1])) for o in offs])
+        return d
+    if t == "AreaOfEffect":
+        if float(p.get("Duration", 0.0) or 0.0) > 0.0:
+            raise SpecUnsupported("AreaOfEffect.Duration")
+        d.update(code=TT_AOE, range=float(p.get("Range", 0.0)), can_hit_lead=p.get("CanHitLead", True) is not False,
+                 sort=bool(p.get("Sort")), max_targets=int(p.get("MaxTargets", -1)))
+        return d
+    if t == "Projectile":
+        from bloonsim.engine.projectiles import _child_lists, _damage_types, _first_damage_type
+
+        mv = dict(p.get("Movement") or {})
+        mtype = mv.get("Type")
+        if mtype not in (None, "Forward"):
+            raise SpecUnsupported(f"movement:{mtype}")
+        on_hit, on_term = _child_lists(task)
+        radius = p.get("Radius")
+        if radius is None:
+            radius = _default_radius(gd, weapon, path, task)
+        lifetime = None
+        if p.get("HasLimitedDuration", "LimitedDuration" in p) and "LimitedDuration" in p:
+            lifetime = f32(float(p["LimitedDuration"]))
+        spread = p.get("SpreadAngle")
+        direction = None
+        if mtype == "Forward" and "Direction" in mv:
+            direction = (float(mv["Direction"][0]), float(mv["Direction"][1]))
+        dtypes = _damage_types(task, on_hit)
+        d.update(code=TT_PROJECTILE, num_persists=int(p.get("NumPersists", 1)),
+                 force_persists=bool(p.get("ForcePersists")), radius=f32(float(radius)),
+                 collision=COLLISION_TYPES.get(p.get("CollisionType", "Once"), COLLISION_TYPES["Once"]),
+                 on_hit=list(on_hit), on_term=list(on_term), on_hit_v=tuple(on_hit), on_term_v=tuple(on_term),
+                 dmg_type_v=_first_damage_type(task, on_hit), dmg_types_v=tuple(dtypes),
+                 dmg_types=[str(x) for x in dtypes], only_target=bool(p.get("CollidesOnlyWithTarget", False)),
+                 ignore_status_v=tuple(p.get("IgnoreStatusEffect") or ()),
+                 ignore=_status_names_filter(p.get("IgnoreStatusEffect")),
+                 filter=compile_filter(gd, p.get("TargetingFilter")), filter_v=p.get("TargetingFilter"),
+                 lifetime=lifetime, terminate_on_zero=bool(p.get("TerminateOnZeroPersists", True)),
+                 remove_on_round_end=bool(p.get("RemoveOnRoundEnd", False)),
+                 grows_on_round_end=bool(p.get("GrowsOnRoundEnd", False)),
+                 amount_to_grow=int(p.get("AmountToGrow", 0)), max_growth=int(p.get("MaxGrowth", 0)),
+                 term_tasks_only_at_zero=bool(p.get("OnlyFireTerminateTasksOnZeroPersists", False)),
+                 terminate_on_tower_removed=bool(p.get("TerminateOnTowerRemoved", False)),
+                 only_past_cutoff=bool(p.get("OnlyCollidePastCutOff", False)),
+                 spread=float(spread) if spread else None, random_orientation=bool(p.get("HasRandomOrientation")),
+                 move=MV_FORWARD if mtype == "Forward" else MV_NONE, move_type_v=mtype,
+                 speed=f32(float(mv.get("Speed", 0.0))) if mtype == "Forward" else 0.0, direction=direction,
+                 cutoff_raw=float(mv["CutOffDistance"]) if (mtype == "Forward" and "CutOffDistance" in mv) else None,
+                 terminate_on_cutoff_end=bool(mv.get("TerminateOnCutOffEnd", True)),
+                 keep_on_screen=bool(mv.get("KeepOnScreen")),
+                 speed_decay=float(mv["SpeedDecay"]) if "SpeedDecay" in mv else None)
+        return d
+    raise SpecUnsupported(f"task:{t}")
+
+
+def _weapon(gd: "GameData", w: Any, ref: tuple) -> dict[str, Any]:
+    from bloonsim.engine.weapons import base_cooldown, base_fire_delay
+
+    p = w.params
+    for bad in ("UseBloonStore", "MaxMoney", "ForwardFiring"):
+        if p.get(bad):
+            raise SpecUnsupported(f"weapon:{bad}")
+    mx = p.get("MaxShots")
+    stm = p.get("SelfTargetMode") or None
+    return {
+        "ref": ref, "base_cooldown": base_cooldown(w), "base_fire_delay": base_fire_delay(w),
+        "target_range": f32(float(p.get("TargetRange", 0.0))),
+        "requires_target": p.get("RequiresTargetToFire", True) is not False,
+        "can_fire_no_target_round": bool(p.get("CanFireWithNoTargetsAndRoundInProgress")),
+        "max_shots": None if mx is None else int(mx), "manually_fired": bool(p.get("ManuallyFired")),
+        "starts_on_cooldown": bool(p.get("StartsOnCooldown")), "self_target_mode": stm,
+        "self_camo": bool(p["CanSelfTargetCamo"]) if "CanSelfTargetCamo" in p else None,
+        "filter": compile_filter(gd, p.get("TargetingFilter")), "targeting_arc": float(p.get("TargetingArc", 0.0)),
+        "can_spot": bool(p.get("CanSpotFromOtherTowers")),
+        "total_ammo": None if p.get("TotalAmmo") is None else int(p["TotalAmmo"]),
+        "allow_firing_only_on_round_start": bool(p.get("AllowFiringOnlyOnRoundStart")),
+        "spread_cooldown": bool(p.get("SpreadCooldownOverRound", True)),
+        "reload_on_round_start": bool(p.get("ReloadOnRoundStart")),
+        "max_shots_or_1": int(p.get("MaxShots", 1) or 1),
+        "disabled_on_modes": [str(m) for m in (p.get("DisabledOnTargetModes") or ())],
+        "disabled_tasks": [int(i) for i in (p.get("DisabledTasks") or ())],
+        "fires_on_round_end": bool(p.get("FiresOnRoundEnd")),
+        "rounds_between_shots": int(p.get("NumberOfRoundsBetweenShots", 0) or 0),
+        "can_target_underground": bool(p.get("CanTargetUnderground", False)),
+        "show_range": bool(p.get("ShowRange", True)),
+        "tasks": [_node(gd, w, t, (i,)) for i, t in enumerate(w.tasks)],
+    }
+
+
+def spec_key(type_name: str, seq: tuple[int, ...]) -> str:
+    return f"tower|{type_name}|{','.join(str(int(s)) for s in seq)}"
+
+
+def ensure_spec(gd: "GameData", data: Any, type_name: str, seq: tuple[int, ...]) -> int:
+    """Index of the compiled spec of tower ``(type_name, seq)`` in ``data`` (compiled once); SpecUnsupported when
+    the C++ engine cannot run it."""
+    memo = _SPECS.setdefault(gd, {})
+    key = spec_key(type_name, seq)
+    hit = memo.get(key)
+    if isinstance(hit, int):
+        return hit
+    if isinstance(hit, str):
+        raise SpecUnsupported(hit)
+    try:
+        pack = compile_spec(gd, type_name, tuple(seq))
+    except SpecUnsupported as e:
+        memo[key] = str(e)
+        raise
+    idx = data.add_spec(key, pack)
+    memo[key] = idx
+    return idx
+
+
+def compile_spec(gd: "GameData", type_name: str, seq: tuple[int, ...]) -> dict[str, Any]:
+    rt = gd.resolved(type_name, seq)
+    td = gd.towers.get(type_name)
+    raw = td.raw if td is not None else {}
+
+    def tf(name: str, default: Any) -> Any:
+        return rt.tower_fields[name] if name in rt.tower_fields else raw.get(name, default)
+
+    weapons: list[Any] = []
+    for slot, w in enumerate(rt.weapons):
+        weapons.append(None if w is None else _weapon(gd, w, ("tower", type_name, tuple(seq), slot)))
+    return {
+        "type_name": type_name, "can_target_camo": bool(tf("CanTargetCamo", False)),
+        "target_is_weapon_origin": bool(tf("TargetIsWeaponOrigin", False)),
+        "fires_in_sequence": bool(tf("FiresWeaponsInSequence", False)),
+        "firing_sequence": [tuple(int(s) for s in g) for g in (tf("FiringSequence", ()) or ())],
+        "can_spot_for_towers": bool(tf("CanSpotForTowers", True)),
+        "use_default_range_circle": bool(tf("UseDefaultRangeCircle", False)),
+        "default_range_size": float(tf("DefaultRangeSize", 0.0)),
+        "weapons": weapons,
+    }
 
 
 def data_for(gd: "GameData") -> Any:

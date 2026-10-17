@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <memory>
 #include <string>
@@ -97,28 +98,29 @@ int intern(const std::string& s);
 int intern(PyObject* str);  // a Python str
 const std::string& str_of(int id);
 PyObject* pystr(int id);  // borrowed reference to the interned Python str
+inline bool g_empty_str(int id) { return str_of(id).empty(); }
 
 // ------------------------------------------------------------------------------------------------------------
 // dynamic values: event payloads, net message payloads, stats, generic params
 // ------------------------------------------------------------------------------------------------------------
 
+struct KV;
 struct Val {
-    enum T : u8 { NONE, BOOL, INT, FLT, STR, OBJ } t = NONE;
+    // OBJ: an immutable Python object (owned reference). LIST / TUPLE / DICT: deep-copied containers (mutable
+    // state such as TowerState.flags, ProjectileState.private); a DICT has str keys (interned) in insertion order.
+    enum T : u8 { NONE, BOOL, INT, FLT, STR, OBJ, LIST, TUPLE, DICT } t = NONE;
     bool b = false;
     i64 i = 0;
     double f = 0.0;
     int s = -1;
-    PyObject* o = nullptr;  // OBJ: an immutable Python object (owned reference, see Val copy semantics)
+    PyObject* o = nullptr;
+    std::vector<Val> l;
+    std::vector<KV> d;
     Val() = default;
-    Val(const Val& v) : t(v.t), b(v.b), i(v.i), f(v.f), s(v.s), o(v.o) { Py_XINCREF(o); }
-    Val& operator=(const Val& v) {
-        if (this != &v) {
-            Py_XINCREF(v.o);
-            Py_XDECREF(o);
-            t = v.t; b = v.b; i = v.i; f = v.f; s = v.s; o = v.o;
-        }
-        return *this;
-    }
+    Val(const Val& v);
+    Val(Val&& v) noexcept;
+    Val& operator=(const Val& v);
+    Val& operator=(Val&& v) noexcept;
     ~Val() { Py_XDECREF(o); }
     static Val none() { return Val(); }
     static Val bo(bool x) { Val v; v.t = BOOL; v.b = x; return v; }
@@ -127,12 +129,57 @@ struct Val {
     static Val st(int x) { Val v; v.t = STR; v.s = x; return v; }
     static Val ob(PyObject* x) { Val v; v.t = OBJ; Py_XINCREF(x); v.o = x; return v; }
     static Val opt_int(bool has, i64 x) { return has ? in(x) : none(); }
+    static Val opt_fl(bool has, double x) { return has ? fl(x) : none(); }
+    static Val list(std::vector<Val> xs) { Val v; v.t = LIST; v.l = std::move(xs); return v; }
+    static Val tuple(std::vector<Val> xs) { Val v; v.t = TUPLE; v.l = std::move(xs); return v; }
+    static Val dict(std::vector<KV> xs);
+    static Val int_tuple(const std::vector<i64>& xs) {
+        Val v; v.t = TUPLE;
+        for (i64 x : xs) v.l.push_back(in(x));
+        return v;
+    }
+    bool is_none() const { return t == NONE; }
+    bool truthy() const;  // Python bool(v)
 };
 struct KV {
     int k;
     Val v;
 };
 using Dict = std::vector<KV>;  // insertion-ordered (Python dict)
+
+inline Val::Val(const Val& v) : t(v.t), b(v.b), i(v.i), f(v.f), s(v.s), o(v.o), l(v.l), d(v.d) { Py_XINCREF(o); }
+inline Val::Val(Val&& v) noexcept
+    : t(v.t), b(v.b), i(v.i), f(v.f), s(v.s), o(v.o), l(std::move(v.l)), d(std::move(v.d)) { v.o = nullptr; v.t = NONE; }
+inline Val& Val::operator=(const Val& v) {
+    if (this != &v) {
+        Py_XINCREF(v.o);
+        Py_XDECREF(o);
+        t = v.t; b = v.b; i = v.i; f = v.f; s = v.s; o = v.o; l = v.l; d = v.d;
+    }
+    return *this;
+}
+inline Val& Val::operator=(Val&& v) noexcept {
+    if (this != &v) {
+        Py_XDECREF(o);
+        t = v.t; b = v.b; i = v.i; f = v.f; s = v.s; o = v.o; l = std::move(v.l); d = std::move(v.d);
+        v.o = nullptr; v.t = NONE;
+    }
+    return *this;
+}
+inline Val Val::dict(std::vector<KV> xs) { Val v; v.t = DICT; v.d = std::move(xs); return v; }
+inline bool Val::truthy() const {
+    switch (t) {
+        case NONE: return false;
+        case BOOL: return b;
+        case INT: return i != 0;
+        case FLT: return f != 0.0;
+        case STR: return s >= 0 && !g_empty_str(s);
+        case OBJ: { int r = PyObject_IsTrue(o); return r > 0; }
+        case LIST: case TUPLE: return !l.empty();
+        case DICT: return !d.empty();
+    }
+    return false;
+}
 
 inline const Val* dget(const Dict& d, int k) {
     for (auto& kv : d)
@@ -147,6 +194,18 @@ inline void dset(Dict& d, int k, const Val& v) {  // d[k] = v (keeps the positio
 
 PyObject* val_to_py(const Val& v);              // new reference
 bool val_from_py(PyObject* o, Val* out);         // ints / floats / bools / str / None, else OBJ
+bool val_from_py_deep(PyObject* o, Val* out);    // + lists / tuples / str-keyed dicts as LIST / TUPLE / DICT
+bool val_eq(const Val& a, const Val& b);         // Python == for the scalar / container kinds (OBJ: identity or ==)
+inline Val* dget_mut(Dict& d, int k) {
+    for (auto& kv : d)
+        if (kv.k == k) return &kv.v;
+    return nullptr;
+}
+inline bool dpop(Dict& d, int k) {  // d.pop(k, None); True when it was present
+    for (size_t j = 0; j < d.size(); j++)
+        if (d[j].k == k) { d.erase(d.begin() + (long)j); return true; }
+    return false;
+}
 PyObject* dict_to_py(const Dict& d);             // new reference
 bool dict_from_py(PyObject* o, Dict* out);
 
@@ -170,6 +229,7 @@ struct MapSide {
     std::vector<std::vector<i64>> spawn_pattern;  // empty = none
     i64 send_node = 0;
     std::vector<float> lut;  // route_length_lut: start node -> length (NaN = no route)
+    std::vector<float> lens;  // engine.targeting.route_lengths: start node -> length (0 = no route)
     const Route* route(i64 node) const {
         if (node < 0 || node >= (i64)node_to_route.size() || node_to_route[node] < 0) return nullptr;
         return &routes[node_to_route[node]];
@@ -262,6 +322,109 @@ struct Rules {
     double power_energy_cost = 0, power_global_cooldown = 0;
 };
 
+// ---- stage 2: towers, weapons, task trees (compiled per resolved tower by bloonsim/fast/static.py) ----
+
+// A TargetingFilter (engine.targeting.filter_accepts): Include/Exclude by BloonType and StatusEffect
+struct Filter {
+    bool active = false;
+    bool has_inc_type = false, has_exc_type = false, has_inc_st = false, has_exc_st = false;
+    std::vector<u8> inc_type, exc_type;  // per type_idx
+    u64 inc_bits = 0, exc_bits = 0;
+    bool inc_camo = false, inc_regen = false, exc_camo = false, exc_regen = false;
+};
+
+enum TaskType : int { TT_COSMETIC = 0, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS };
+enum MoveType : int { MV_NONE = 0, MV_FORWARD };
+enum Collision : int { COLL_ONCE = 1, COLL_CONTINUAL = 2, COLL_NONE = 4 };
+
+struct TaskNode {
+    int type = TT_COSMETIC;
+    int type_name = -1;  // interned TaskSpec.type
+    std::vector<TaskNode> children;
+    std::vector<int> disabled;  // DisabledTasks
+    // Projectile
+    i64 num_persists = 1;
+    bool force_persists = false;
+    double radius = 0.0;  // f32: Radius, or the default radius of the graphic (computed in Python)
+    int collision = COLL_ONCE;
+    std::vector<int> on_hit, on_term;
+    Val on_hit_v, on_term_v, dmg_type_v, dmg_types_v, ignore_status_v, filter_v;  // private-dict values
+    std::vector<int> dmg_types;  // interned damage type names of the collision Damage tasks
+    bool only_target = false;
+    Filter ignore;  // IgnoreStatusEffect as an "Include StatusEffect" test (camo / regen / bits)
+    bool has_ignore = false;
+    Filter filter;  // TargetingFilter (projectile / weapon)
+    bool has_lifetime = false;
+    double lifetime = 0.0;  // f32(LimitedDuration)
+    bool terminate_on_zero = true, remove_on_round_end = false, grows_on_round_end = false;
+    i64 amount_to_grow = 0, max_growth = 0;
+    bool term_tasks_only_at_zero = false, terminate_on_tower_removed = false, only_past_cutoff = false;
+    bool has_spread = false;
+    double spread = 0.0;
+    bool random_orientation = false;
+    int move = MV_NONE;
+    Val move_type_v;  // mv["type"] (str or None)
+    double speed = 0.0;  // f32(Movement.Speed)
+    bool has_direction = false;
+    double dir0 = 0.0, dir1 = 0.0;
+    bool has_cutoff = false;
+    double cutoff_raw = 0.0;  // float(CutOffDistance)
+    bool terminate_on_cutoff_end = true, keep_on_screen = false, has_speed_decay = false;
+    double speed_decay = 0.0;
+    // Damage
+    i64 amount = 0;
+    int damage_type = -1;  // interned (may be "")
+    // MultiFire
+    i64 fire_count = 1;
+    double angle_increment = 0.0, initial_offset = 0.0;
+    bool aim_at_target = true, aim_offsets = false, acquire = false, mark_id = false;
+    std::vector<std::pair<double, double>> offsets;
+    // AreaOfEffect
+    double range = 0.0;
+    bool use_range_modifier = false, can_hit_lead = true, sort = false;
+    i64 max_targets = -1;
+};
+
+struct WeaponSpec {
+    Val ref;  // ("tower", type, seq, slot): the task reference of live tasks
+    double base_cooldown = 0, base_fire_delay = 0, target_range = 0;  // f32, computed in Python
+    bool requires_target = true;  // RequiresTargetToFire is not False
+    bool can_fire_no_target_round = false;
+    bool has_max_shots = false;
+    i64 max_shots = 0;
+    bool manually_fired = false, starts_on_cooldown = false;
+    int self_target_mode = -1;  // interned, -1 = absent / empty
+    bool has_self_camo = false, self_camo = false;
+    Filter filter;
+    double targeting_arc = 0.0;
+    bool can_spot = false;
+    bool has_total_ammo = false;
+    i64 total_ammo = 0, start_ammo = 0;
+    bool allow_firing_only_on_round_start = false, spread_cooldown = true, reload_on_round_start = false;
+    i64 max_shots_or_1 = 1;  // int(MaxShots or 1)
+    std::vector<int> disabled_on_modes;  // interned target modes
+    std::vector<int> disabled_tasks;
+    bool fires_on_round_end = false;
+    i64 rounds_between_shots = 0;
+    bool can_target_underground = false;
+    bool show_range = true;
+    std::vector<TaskNode> tasks;
+};
+
+struct TowerSpec {
+    int type_name = -1;
+    bool can_target_camo = false, target_is_weapon_origin = false;
+    bool fires_in_sequence = false;
+    std::vector<std::vector<i64>> firing_sequence;
+    bool can_spot_for_towers = true;
+    bool use_default_range_circle = false;
+    double default_range_size = 0.0;
+    std::vector<std::unique_ptr<WeaponSpec>> weapons;  // by slot (nullptr = empty)
+    const WeaponSpec* weapon(i64 slot) const {
+        return slot >= 0 && slot < (i64)weapons.size() ? weapons[slot].get() : nullptr;
+    }
+};
+
 struct Data {
     std::vector<BloonType> bloons;  // by type_idx
     std::unordered_map<int, int> bloon_index;  // interned name -> type_idx
@@ -277,6 +440,19 @@ struct Data {
         for (auto& m : maps)
             if (m->map_name == map_name && m->side_name == side_name) return m.get();
         return nullptr;
+    }
+    // stage 2: tower specs (keyed by bloonsim/fast/static.py), damage type flags, status bits by name
+    std::vector<std::unique_ptr<TowerSpec>> specs;
+    std::unordered_map<std::string, int> spec_index;
+    std::unordered_map<int, i64> damage_flags;  // interned damage type -> DAMAGE_TYPE_FLAGS bit (absent = 0)
+    i64 juggernaut_flag = 0;
+    std::unordered_map<int, u64> status_bits;  // interned status name -> STATUS_FLAGS bit
+    // UnknownsConfig.monkey_town_upgrade
+    int mt_type = -1;
+    i64 mt_path = 0, mt_tier = 3;
+    i64 damage_flag(int type_name) const {
+        auto it = damage_flags.find(type_name);
+        return it == damage_flags.end() ? 0 : it->second;
     }
     // memo of speed tables per round
     mutable std::unordered_map<i64, std::vector<float>> speed_by_round;
@@ -411,6 +587,92 @@ struct Stats {
     void map_add(int key, i64 sub, const Val& amount);  // d = setdefault(key, {}); d[sub] = d.get(sub, 0) + amount
 };
 
+// engine.towers.WeaponState
+enum WeaponPhase : int { WP_WINDUP = 0, WP_COOLDOWN = 1, WP_IDLE = 2 };
+struct WeaponSt {
+    bool present = false;  // None in TowerState.weapons
+    i64 slot = 0;
+    int phase = WP_IDLE;
+    double timer = 0.0;
+    bool has_target = false;
+    i64 target = 0;
+    double aim_angle = 0.0;
+    bool enabled = true;
+    bool has_ammo = false;
+    i64 ammo = 0;
+    i64 shots_this_round = 0;
+    bool has_cd_override = false;
+    double cd_override = 0.0;
+    i64 sequence_pos = 0;
+    Dict priv;  // WeaponState.private (stage 2a: rounds_since_shot only)
+};
+
+// engine.towers.TowerState (stage 2a: kind "tower", no modifiers / bank / store / lifetimes)
+struct Tower {
+    i64 id = 0;
+    int type_name = -1;
+    double x = 0, y = 0;
+    std::vector<i64> upgrade_seq;
+    int kind = -1;  // interned
+    bool has_parent = false;
+    i64 parent_id = 0;
+    std::vector<i64> children;
+    i64 owner = 0, placed_tick = 0;
+    double total_spent = 0.0;
+    int targeting = -1;  // interned
+    bool has_aim = false;
+    double aim_x = 0, aim_y = 0;
+    i64 rng_state = 1;
+    std::vector<WeaponSt> weapons;
+    bool modifiers_dirty = true;
+    bool enabled = true;
+    Dict flags;
+    int spec = -1;  // Data::specs index of (type_name, upgrade_seq)
+};
+
+// engine.projectiles.ProjectileState (stage 2a: Forward / no movement)
+struct Projectile {
+    i64 id = 0, owner_tower = 0, owner_player = 0;
+    int spec = -1;  // the task reference: spec index, weapon slot, task path
+    i64 ref_slot = 0;
+    std::vector<int> path;
+    const TaskNode* node = nullptr;
+    double x = 0, y = 0, prev_x = 0, prev_y = 0, heading = 0, speed = 0;
+    double travelled = 0, elapsed = 0;
+    i64 pierce_left = 1;
+    bool landed = false;
+    bool has_target = false;
+    i64 target_bloon = 0;
+    bool can_hit_camo = false;
+    std::vector<i64> hit_moabs;
+    Dict priv;  // ProjectileState.private, exactly as Python builds it (export order)
+    // typed mirrors of priv
+    double radius = 0;
+    bool underground_ok = false;
+    bool has_weapon_slot = false;
+    i64 weapon_slot = 0;
+    bool has_hid = false;
+    i64 hid = 0;
+    bool payload_fired = false;
+    bool has_cutoff = false;
+    double cutoff = 0;
+};
+
+enum TaskKind : int { TK_PROJECTILE = 0 };
+struct Task {
+    int kind = TK_PROJECTILE;
+    bool alive = true;
+    Projectile p;
+    i64 id() const { return p.id; }
+};
+
+// derived per-tick cache (engine.targeting.build_grid); not state
+struct Grid {
+    bool valid = false;
+    i64 n = 0;
+    std::vector<i64> rows, keys;
+};
+
 struct Side {
     i64 index = 0;
     int map_name = -1, map_side = -1;
@@ -423,6 +685,17 @@ struct Side {
     PyObject* target_exclude = nullptr;  // tuple (owned)
     PyObject* damage_exclude = nullptr;
     std::vector<int> target_exclude_types, damage_exclude_types;  // type_idx
+    // stage 2
+    // deques: references stay valid while tasks / towers are appended mid-tick
+    std::deque<Tower> towers;  // insertion (placement) order
+    std::deque<Task> tasks;    // live tasks, insertion order (dead ones dropped by CLEAN_TARGETS)
+    std::deque<Task> pending_tasks;
+    Grid grid;  // scratch
+    Tower* tower(i64 id) {
+        for (auto& t : towers)
+            if (t.id == id) return &t;
+        return nullptr;
+    }
 };
 
 struct PowerTracker {
@@ -556,7 +829,8 @@ struct Ctx {
     int slot = -1;
     Ctx(State& st, i64 t) : s(st), d(*st.data), tick(t) {}
     void emit(int kind, int player, int side, Dict data);  // player/side -1 = None
-    void report(int what_kind, int name);                  // report_unimplemented / report_unknown
+    void report(int what_kind, int name, int detail = -1);  // report_unimplemented / report_unknown (detail str)
+    bool in_tasks = false;  // inside the TASKS pass (engine.tasks.add_live_task goes to pending_tasks)
 };
 
 // keys used in payloads / stats / events (interned at module init)
@@ -584,11 +858,34 @@ extern int R_MATCH_OVER, R_UNKNOWN_SEND, R_SEND_LOCKED, R_MODIFIER_LOCKED, R_QUE
     R_NOT_IN_LOADOUT, R_POWER_NO_USES, R_POWER_LOCKED, R_POWER_NOT_READY, R_UNSUPPORTED;
 }  // namespace K
 void init_keys();
+// stage-2 keys (fs_towers.cpp)
+namespace K2 {
+extern int radius, collision, on_hit, on_term, dmg_type, dmg_types, only_target, ignore_status, filter, underground_ok,
+    lifetime, terminate_on_zero, remove_on_round_end, grows_on_round_end, term_tasks_only_at_zero,
+    terminate_on_tower_removed, only_past_cutoff, weapon_slot, mv, cutoff, hid, payload_fired;
+extern int has_aura, seq_groups, seq_pos, rotation_deg, can_rotate, facing, spotter, rounds_since_shot, can_target_camo;
+extern int damage_by_tower, pops_by_tower;
+extern int tower_rng_without_tower, tower_rng_detail;
+extern int First, Last, Close, AnyInRange, Strong, Any, ManualActive, ManualPassive, Arc, None_, Submerged;
+extern int k_tower, k_subtower, k_aircraft, k_power, Forward;
+extern int Ice, Piercing;
+}  // namespace K2
 
 // engine (fs_*.cpp)
 void step_tick(State& s, bool skip_apply);  // one Match._step_one (APPLY_ACTIONS natively unless skip_apply)
 // returns false when a due pending action cannot be applied natively (the caller falls back to Python)
 bool due_actions_native(const State& s);
+
+// towers / tasks (fs_towers.cpp)
+void init_keys2();
+void grid_hook(Ctx& c, Side& side);
+void process_towers(Ctx& c);
+void process_live_tasks(Ctx& c);
+void clean_targets(Ctx& c);
+void weapons_on_round_start(Ctx& c, int slot);
+void tasks_on_round_end(Ctx& c, int slot);
+void reseed_all_towers_impl(State& s);
+bool owns_monkey_town(const State& s, int player);
 
 // bloons
 void process_bloons(Ctx& c);

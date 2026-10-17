@@ -774,7 +774,7 @@ void process_bloons(Ctx& c) {
             flush(b, pending);
         }
     }
-    // grid hook: only with towers or live tasks (not ported yet)
+    grid_hook(c, side);  // RebuildGrid at the end of the phase (only with towers or live tasks)
 }
 
 }  // namespace fs

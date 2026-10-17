@@ -9,6 +9,7 @@ Usage (from the worktree root, through tools/venv_run.py):
   tools/bench_sim.py match --map park --rounds 15 [--phases] [--profile] [--core py|cpp]
   tools/bench_sim.py dense [--dense-round 28] [--ticks 1800] [--core py|cpp]
   tools/bench_sim.py idle [--map park] [--dense-round 28] [--ticks 1800]   [perf] py vs cpp vs cpp_full / Rollout
+  tools/bench_sim.py zoo [--towers A,B,C] [--tiers 2] [--dense-round 28]   [perf] towers on the full-tick engine
 """
 
 from __future__ import annotations
@@ -23,7 +24,9 @@ import time
 
 def _args() -> argparse.Namespace:
     ap = argparse.ArgumentParser()
-    ap.add_argument("scenario", choices=("match", "dense", "idle"))
+    ap.add_argument("scenario", choices=("match", "dense", "idle", "zoo"))
+    ap.add_argument("--towers", default="DartMonkey,TackTower,SuperMonkey")
+    ap.add_argument("--tiers", type=int, default=2)
     ap.add_argument("--map", default="park")
     ap.add_argument("--rounds", type=int, default=15)
     ap.add_argument("--seed", type=int, default=13)
@@ -223,6 +226,43 @@ def run_idle() -> None:
     print(f"  digests equal: {len(set(digests.values())) == 1}")
 
 
+def run_zoo() -> None:
+    """[perf] Towers the full-tick engine supports (A.towers, two copies each per field, A.tiers tiers), natural round
+    A.dense_round plus queued sends: Match(py), Match(cpp), Rollout (C++), and the Rollout clone cost."""
+    from pathlib import Path
+
+    from bloonsim.fast import Rollout, available
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+    from fast.helpers import zoo_state  # noqa: E402
+
+    towers = tuple(A.towers.split(","))
+    rows = []
+    digests = {}
+    for core in ("py", "cpp"):
+        m = Match.from_state(zoo_state(GD, core, towers, round_index=A.dense_round, map_name=A.map, tiers=A.tiers), GD)
+        t0 = time.perf_counter()
+        m.step(A.ticks)
+        rows.append((f"Match(core={core})", A.ticks, time.perf_counter() - t0))
+        digests[core] = m.digest()
+    if available():
+        r = Rollout(zoo_state(GD, "py", towers, round_index=A.dense_round, map_name=A.map, tiers=A.tiers), GD)
+        native = r.is_native
+        t0 = time.perf_counter()
+        r.step(A.ticks)
+        rows.append((f"Rollout ({'C++' if native else 'Python fallback'})", A.ticks, time.perf_counter() - t0))
+        digests["rollout"] = r.digest()
+        n = 200
+        t0 = time.perf_counter()
+        for _ in range(n):
+            r.clone()
+        print(f"  clone: clone_state {clone_ms(r.state):.3f} ms, Rollout.clone {(time.perf_counter() - t0) / n * 1e3:.4f} ms")
+    print(f"zoo {towers} tiers={A.tiers} map={A.map} round={A.dense_round} ticks={A.ticks}")
+    for name, k, s in rows:
+        print(f"  {name:26s} {k / max(s, 1e-9):10.0f} ticks/s  ({s:.3f}s)")
+    print(f"  digests equal: {len(set(digests.values())) == 1}")
+
+
 def report(total: float, ticks: int, prof: cProfile.Profile | None) -> None:
     if TIMERS:
         print(f"  phases: {sum(TIMERS.values()):.2f}s of {total:.2f}s wall")
@@ -235,4 +275,4 @@ def report(total: float, ticks: int, prof: cProfile.Profile | None) -> None:
 
 
 if __name__ == "__main__":
-    {"match": run_match, "dense": run_dense, "idle": run_idle}[A.scenario]()
+    {"match": run_match, "dense": run_dense, "idle": run_idle, "zoo": run_zoo}[A.scenario]()

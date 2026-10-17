@@ -44,8 +44,98 @@ PyObject* val_to_py(const Val& v) {
         case Val::FLT: return PyFloat_FromDouble(v.f);
         case Val::STR: { PyObject* o = pystr(v.s); Py_INCREF(o); return o; }
         case Val::OBJ: Py_INCREF(v.o); return v.o;
+        case Val::LIST:
+        case Val::TUPLE: {
+            PyObject* o = v.t == Val::LIST ? PyList_New((Py_ssize_t)v.l.size()) : PyTuple_New((Py_ssize_t)v.l.size());
+            if (!o) return nullptr;
+            for (size_t i = 0; i < v.l.size(); i++) {
+                PyObject* x = val_to_py(v.l[i]);
+                if (!x) { Py_DECREF(o); return nullptr; }
+                if (v.t == Val::LIST) PyList_SET_ITEM(o, (Py_ssize_t)i, x);
+                else PyTuple_SET_ITEM(o, (Py_ssize_t)i, x);
+            }
+            return o;
+        }
+        case Val::DICT: return dict_to_py(v.d);
     }
     Py_RETURN_NONE;
+}
+
+bool val_from_py_deep(PyObject* o, Val* out) {
+    if (o != nullptr && (PyList_CheckExact(o) || PyTuple_CheckExact(o))) {
+        bool is_list = PyList_CheckExact(o);
+        Py_ssize_t n = PySequence_Fast_GET_SIZE(o);
+        std::vector<Val> xs((size_t)n);
+        for (Py_ssize_t i = 0; i < n; i++)
+            if (!val_from_py_deep(PySequence_Fast_GET_ITEM(o, i), &xs[(size_t)i])) return false;
+        *out = is_list ? Val::list(std::move(xs)) : Val::tuple(std::move(xs));
+        return true;
+    }
+    if (o != nullptr && PyDict_CheckExact(o)) {
+        std::vector<KV> kvs;
+        Py_ssize_t pos = 0;
+        PyObject *k, *v;
+        while (PyDict_Next(o, &pos, &k, &v)) {
+            if (!PyUnicode_CheckExact(k)) { *out = Val::ob(o); return true; }  // non-str keys: keep the object
+            KV kv;
+            kv.k = intern(k);
+            if (!val_from_py_deep(v, &kv.v)) return false;
+            kvs.push_back(std::move(kv));
+        }
+        *out = Val::dict(std::move(kvs));
+        return true;
+    }
+    return val_from_py(o, out);
+}
+
+bool val_eq(const Val& a, const Val& b) {
+    auto num = [](const Val& v, double* x) {
+        if (v.t == Val::INT) { *x = (double)v.i; return true; }
+        if (v.t == Val::FLT) { *x = v.f; return true; }
+        if (v.t == Val::BOOL) { *x = v.b ? 1.0 : 0.0; return true; }
+        return false;
+    };
+    double x, y;
+    if (num(a, &x) && num(b, &y)) {
+        if (a.t == Val::INT && b.t == Val::INT) return a.i == b.i;
+        return x == y;
+    }
+    if (a.t != b.t) {
+        if (a.t == Val::OBJ || b.t == Val::OBJ) {
+            PyObject* pa = val_to_py(a);
+            PyObject* pb = val_to_py(b);
+            int r = (pa && pb) ? PyObject_RichCompareBool(pa, pb, Py_EQ) : 0;
+            Py_XDECREF(pa);
+            Py_XDECREF(pb);
+            if (r < 0) { PyErr_Clear(); return false; }
+            return r == 1;
+        }
+        return false;
+    }
+    switch (a.t) {
+        case Val::NONE: return true;
+        case Val::STR: return a.s == b.s;
+        case Val::OBJ: {
+            if (a.o == b.o) return true;
+            int r = PyObject_RichCompareBool(a.o, b.o, Py_EQ);
+            if (r < 0) { PyErr_Clear(); return false; }
+            return r == 1;
+        }
+        case Val::LIST:
+        case Val::TUPLE:
+            if (a.l.size() != b.l.size()) return false;
+            for (size_t i = 0; i < a.l.size(); i++)
+                if (!val_eq(a.l[i], b.l[i])) return false;
+            return true;
+        case Val::DICT:
+            if (a.d.size() != b.d.size()) return false;
+            for (auto& kv : a.d) {
+                const Val* o = dget(b.d, kv.k);
+                if (!o || !val_eq(kv.v, *o)) return false;
+            }
+            return true;
+        default: return false;
+    }
 }
 
 bool val_from_py(PyObject* o, Val* out) {
@@ -357,7 +447,281 @@ bool data_from_pack(PyObject* pack, Data* D) {
             D->powers.push_back(std::move(p));
         }
     }
+    // stage 2: damage type flags, status flags, Monkey Town
+    {
+        PyObject* df = getk(pack, "damage_flags");
+        PyObject* sf = getk(pack, "status_flags");
+        PyObject* mt = getk(pack, "monkey_town");
+        if (!df || !sf || !mt) return false;
+        Py_ssize_t pos = 0;
+        PyObject *k, *v;
+        while (PyDict_Next(df, &pos, &k, &v)) {
+            i64 bit;
+            if (!as_i64(v, &bit)) return false;
+            D->damage_flags[intern(k)] = bit;
+        }
+        D->juggernaut_flag = D->damage_flag(intern("Juggernaut"));
+        pos = 0;
+        while (PyDict_Next(sf, &pos, &k, &v)) {
+            unsigned long long bit = PyLong_AsUnsignedLongLongMask(v);
+            if (PyErr_Occurred()) return false;
+            D->status_bits[intern(k)] = bit;
+        }
+        Seq m(mt);
+        if (!m.ok() || m.size() != 3) return false;
+        D->mt_type = intern(m[0]);
+        if (!as_i64(m[1], &D->mt_path) || !as_i64(m[2], &D->mt_tier)) return false;
+    }
     return true;
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// tower specs (bloonsim/fast/static.py compile_spec): dicts, read once per resolved tower
+// ------------------------------------------------------------------------------------------------------------
+
+static bool dk_i64(PyObject* d, const char* k, i64* out) { PyObject* v = getk(d, k); return v && as_i64(v, out); }
+static bool dk_f64(PyObject* d, const char* k, double* out) { PyObject* v = getk(d, k); return v && as_f64(v, out); }
+static bool dk_bool(PyObject* d, const char* k, bool* out) { PyObject* v = getk(d, k); return v && as_bool(v, out); }
+static bool dk_ints(PyObject* d, const char* k, std::vector<int>* out) {
+    PyObject* v = getk(d, k);
+    if (!v) return false;
+    std::vector<i64> xs;
+    if (!ints_from(v, &xs)) return false;
+    out->clear();
+    for (i64 x : xs) out->push_back((int)x);
+    return true;
+}
+static bool dk_strs(PyObject* d, const char* k, std::vector<int>* out) {
+    PyObject* v = getk(d, k);
+    if (!v) return false;
+    Seq s(v);
+    if (!s.ok()) return false;
+    out->clear();
+    for (Py_ssize_t i = 0; i < s.size(); i++) out->push_back(intern(s[i]));
+    return true;
+}
+static bool dk_opt_i64(PyObject* d, const char* k, bool* has, i64* out) {
+    PyObject* v = getk(d, k);
+    return v && opt_i64(v, has, out);
+}
+static bool dk_opt_f64(PyObject* d, const char* k, bool* has, double* out) {
+    PyObject* v = getk(d, k);
+    return v && opt_f64(v, has, out);
+}
+static bool dk_val(PyObject* d, const char* k, Val* out) {  // a private-dict value (immutable: shared object)
+    PyObject* v = getk(d, k);
+    return v && val_from_py(v, out);
+}
+
+// filter pack: None or (inc_types [bool]|None, inc_status (camo, regen, bits)|None, exc_types|None, exc_status|None)
+static bool filter_from(PyObject* o, Filter* f) {
+    *f = Filter();
+    if (o == Py_None) return true;
+    Seq t(o);
+    if (!t.ok() || t.size() != 4) { PyErr_SetString(PyExc_ValueError, "filter pack"); return false; }
+    f->active = true;
+    auto types = [](PyObject* x, bool* has, std::vector<u8>* m) {
+        if (x == Py_None) { *has = false; return true; }
+        *has = true;
+        Seq s(x);
+        if (!s.ok()) return false;
+        m->resize(s.size());
+        for (Py_ssize_t i = 0; i < s.size(); i++) {
+            bool b;
+            if (!as_bool(s[i], &b)) return false;
+            (*m)[i] = b;
+        }
+        return true;
+    };
+    auto stats = [](PyObject* x, bool* has, bool* camo, bool* regen, u64* bits) {
+        if (x == Py_None) { *has = false; return true; }
+        *has = true;
+        Seq s(x);
+        if (!s.ok() || s.size() != 3) return false;
+        if (!as_bool(s[0], camo) || !as_bool(s[1], regen)) return false;
+        *bits = PyLong_AsUnsignedLongLongMask(s[2]);
+        return !PyErr_Occurred();
+    };
+    return types(t[0], &f->has_inc_type, &f->inc_type) &&
+           stats(t[1], &f->has_inc_st, &f->inc_camo, &f->inc_regen, &f->inc_bits) &&
+           types(t[2], &f->has_exc_type, &f->exc_type) &&
+           stats(t[3], &f->has_exc_st, &f->exc_camo, &f->exc_regen, &f->exc_bits);
+}
+
+static bool node_from(PyObject* d, TaskNode* n) {
+    if (!PyDict_Check(d)) { PyErr_SetString(PyExc_TypeError, "task node must be a dict"); return false; }
+    i64 tt;
+    if (!dk_i64(d, "code", &tt)) return false;
+    n->type = (int)tt;
+    PyObject* tn = getk(d, "type");
+    if (!tn) return false;
+    n->type_name = intern(tn);
+    if (!dk_ints(d, "disabled", &n->disabled)) return false;
+    PyObject* ch = getk(d, "children");
+    if (!ch) return false;
+    Seq cs(ch);
+    if (!cs.ok()) return false;
+    n->children.resize(cs.size());
+    for (Py_ssize_t i = 0; i < cs.size(); i++)
+        if (!node_from(cs[i], &n->children[i])) return false;
+    switch (n->type) {
+        case TT_PROJECTILE: {
+            i64 coll, mv;
+            PyObject* flt = getk(d, "filter");
+            PyObject* ign = getk(d, "ignore");
+            if (!flt || !ign) return false;
+            bool ok = dk_i64(d, "num_persists", &n->num_persists) && dk_bool(d, "force_persists", &n->force_persists) &&
+                      dk_f64(d, "radius", &n->radius) && dk_i64(d, "collision", &coll) &&
+                      dk_ints(d, "on_hit", &n->on_hit) && dk_ints(d, "on_term", &n->on_term) &&
+                      dk_val(d, "on_hit_v", &n->on_hit_v) && dk_val(d, "on_term_v", &n->on_term_v) &&
+                      dk_val(d, "dmg_type_v", &n->dmg_type_v) && dk_val(d, "dmg_types_v", &n->dmg_types_v) &&
+                      dk_strs(d, "dmg_types", &n->dmg_types) && dk_bool(d, "only_target", &n->only_target) &&
+                      dk_val(d, "ignore_status_v", &n->ignore_status_v) && filter_from(flt, &n->filter) &&
+                      filter_from(ign, &n->ignore) &&
+                      dk_opt_f64(d, "lifetime", &n->has_lifetime, &n->lifetime) &&
+                      dk_bool(d, "terminate_on_zero", &n->terminate_on_zero) &&
+                      dk_bool(d, "remove_on_round_end", &n->remove_on_round_end) &&
+                      dk_bool(d, "grows_on_round_end", &n->grows_on_round_end) &&
+                      dk_i64(d, "amount_to_grow", &n->amount_to_grow) && dk_i64(d, "max_growth", &n->max_growth) &&
+                      dk_bool(d, "term_tasks_only_at_zero", &n->term_tasks_only_at_zero) &&
+                      dk_bool(d, "terminate_on_tower_removed", &n->terminate_on_tower_removed) &&
+                      dk_bool(d, "only_past_cutoff", &n->only_past_cutoff) &&
+                      dk_opt_f64(d, "spread", &n->has_spread, &n->spread) &&
+                      dk_bool(d, "random_orientation", &n->random_orientation) && dk_i64(d, "move", &mv) &&
+                      dk_val(d, "move_type_v", &n->move_type_v) && dk_f64(d, "speed", &n->speed) &&
+                      dk_opt_f64(d, "cutoff_raw", &n->has_cutoff, &n->cutoff_raw) &&
+                      dk_bool(d, "terminate_on_cutoff_end", &n->terminate_on_cutoff_end) &&
+                      dk_bool(d, "keep_on_screen", &n->keep_on_screen) &&
+                      dk_opt_f64(d, "speed_decay", &n->has_speed_decay, &n->speed_decay);
+            if (!ok) return false;
+            n->collision = (int)coll;
+            n->move = (int)mv;
+            n->has_ignore = n->ignore.active;
+            PyObject* fv = getk(d, "filter_v");
+            if (!fv) return false;
+            n->filter_v = Val::ob(fv);
+            if (fv == Py_None) n->filter_v = Val::none();
+            PyObject* dir = getk(d, "direction");
+            if (!dir) return false;
+            if (dir != Py_None) {
+                Seq ds(dir);
+                if (!ds.ok() || ds.size() != 2 || !as_f64(ds[0], &n->dir0) || !as_f64(ds[1], &n->dir1)) return false;
+                n->has_direction = true;
+            }
+            return true;
+        }
+        case TT_DAMAGE: {
+            PyObject* dt = getk(d, "damage_type");
+            if (!dt) return false;
+            n->damage_type = intern(dt);
+            return dk_i64(d, "amount", &n->amount);
+        }
+        case TT_MULTIFIRE: {
+            bool ok = dk_i64(d, "fire_count", &n->fire_count) && dk_f64(d, "angle_increment", &n->angle_increment) &&
+                      dk_f64(d, "initial_offset", &n->initial_offset) && dk_bool(d, "aim_at_target", &n->aim_at_target) &&
+                      dk_bool(d, "aim_offsets", &n->aim_offsets) && dk_bool(d, "acquire", &n->acquire) &&
+                      dk_bool(d, "mark_id", &n->mark_id);
+            if (!ok) return false;
+            PyObject* offs = getk(d, "offsets");
+            if (!offs) return false;
+            Seq os(offs);
+            if (!os.ok()) return false;
+            for (Py_ssize_t i = 0; i < os.size(); i++) {
+                Seq p(os[i]);
+                double a, b;
+                if (!p.ok() || p.size() != 2 || !as_f64(p[0], &a) || !as_f64(p[1], &b)) return false;
+                n->offsets.emplace_back(a, b);
+            }
+            return true;
+        }
+        case TT_AOE:
+            return dk_f64(d, "range", &n->range) && dk_bool(d, "can_hit_lead", &n->can_hit_lead) &&
+                   dk_bool(d, "sort", &n->sort) && dk_i64(d, "max_targets", &n->max_targets);
+        default: return true;
+    }
+}
+
+static bool weapon_from(PyObject* d, WeaponSpec* w) {
+    if (!PyDict_Check(d)) { PyErr_SetString(PyExc_TypeError, "weapon pack must be a dict"); return false; }
+    PyObject* ref = getk(d, "ref");
+    PyObject* flt = getk(d, "filter");
+    PyObject* stm = getk(d, "self_target_mode");
+    PyObject* sc = getk(d, "self_camo");
+    if (!ref || !flt || !stm || !sc) return false;
+    w->ref = Val::ob(ref);
+    if (stm == Py_None) w->self_target_mode = -1;
+    else w->self_target_mode = intern(stm);
+    if (sc == Py_None) w->has_self_camo = false;
+    else { w->has_self_camo = true; if (!as_bool(sc, &w->self_camo)) return false; }
+    bool ok = dk_f64(d, "base_cooldown", &w->base_cooldown) && dk_f64(d, "base_fire_delay", &w->base_fire_delay) &&
+              dk_f64(d, "target_range", &w->target_range) && dk_bool(d, "requires_target", &w->requires_target) &&
+              dk_bool(d, "can_fire_no_target_round", &w->can_fire_no_target_round) &&
+              dk_opt_i64(d, "max_shots", &w->has_max_shots, &w->max_shots) &&
+              dk_bool(d, "manually_fired", &w->manually_fired) && dk_bool(d, "starts_on_cooldown", &w->starts_on_cooldown) &&
+              filter_from(flt, &w->filter) && dk_f64(d, "targeting_arc", &w->targeting_arc) &&
+              dk_bool(d, "can_spot", &w->can_spot) &&
+              dk_opt_i64(d, "total_ammo", &w->has_total_ammo, &w->total_ammo) &&
+              dk_bool(d, "allow_firing_only_on_round_start", &w->allow_firing_only_on_round_start) &&
+              dk_bool(d, "spread_cooldown", &w->spread_cooldown) &&
+              dk_bool(d, "reload_on_round_start", &w->reload_on_round_start) &&
+              dk_i64(d, "max_shots_or_1", &w->max_shots_or_1) && dk_strs(d, "disabled_on_modes", &w->disabled_on_modes) &&
+              dk_ints(d, "disabled_tasks", &w->disabled_tasks) && dk_bool(d, "fires_on_round_end", &w->fires_on_round_end) &&
+              dk_i64(d, "rounds_between_shots", &w->rounds_between_shots) &&
+              dk_bool(d, "can_target_underground", &w->can_target_underground) && dk_bool(d, "show_range", &w->show_range);
+    if (!ok) return false;
+    PyObject* ts = getk(d, "tasks");
+    if (!ts) return false;
+    Seq s(ts);
+    if (!s.ok()) return false;
+    w->tasks.resize(s.size());
+    for (Py_ssize_t i = 0; i < s.size(); i++)
+        if (!node_from(s[i], &w->tasks[i])) return false;
+    return true;
+}
+
+// add_spec(key, pack) -> index (an existing key returns its index)
+int data_add_spec(Data* D, PyObject* key, PyObject* d) {
+    Py_ssize_t n;
+    const char* p = PyUnicode_AsUTF8AndSize(key, &n);
+    if (!p) return -1;
+    std::string k(p, (size_t)n);
+    auto it = D->spec_index.find(k);
+    if (it != D->spec_index.end()) return it->second;
+    if (!PyDict_Check(d)) { PyErr_SetString(PyExc_TypeError, "spec pack must be a dict"); return -1; }
+    auto ts = std::make_unique<TowerSpec>();
+    PyObject* tn = getk(d, "type_name");
+    if (!tn) return -1;
+    ts->type_name = intern(tn);
+    bool ok = dk_bool(d, "can_target_camo", &ts->can_target_camo) &&
+              dk_bool(d, "target_is_weapon_origin", &ts->target_is_weapon_origin) &&
+              dk_bool(d, "fires_in_sequence", &ts->fires_in_sequence) &&
+              dk_bool(d, "can_spot_for_towers", &ts->can_spot_for_towers) &&
+              dk_bool(d, "use_default_range_circle", &ts->use_default_range_circle) &&
+              dk_f64(d, "default_range_size", &ts->default_range_size);
+    if (!ok) return -1;
+    PyObject* fs_ = getk(d, "firing_sequence");
+    if (!fs_) return -1;
+    Seq fsq(fs_);
+    if (!fsq.ok()) return -1;
+    for (Py_ssize_t i = 0; i < fsq.size(); i++) {
+        std::vector<i64> g;
+        if (!ints_from(fsq[i], &g)) return -1;
+        ts->firing_sequence.push_back(g);
+    }
+    PyObject* ws = getk(d, "weapons");
+    if (!ws) return -1;
+    Seq wsq(ws);
+    if (!wsq.ok()) return -1;
+    for (Py_ssize_t i = 0; i < wsq.size(); i++) {
+        if (wsq[i] == Py_None) { ts->weapons.push_back(nullptr); continue; }
+        auto w = std::make_unique<WeaponSpec>();
+        if (!weapon_from(wsq[i], w.get())) return -1;
+        ts->weapons.push_back(std::move(w));
+    }
+    int idx = (int)D->specs.size();
+    D->specs.push_back(std::move(ts));
+    D->spec_index.emplace(k, idx);
+    return idx;
 }
 
 // add_map(map_name, side_name, routes, spawn_nodes, spawn_pattern, send_node, lut)
@@ -399,6 +763,9 @@ bool data_add_map(Data* D, PyObject* args) {
     }
     m->node_to_route.assign(maxnode + 1, -1);
     for (size_t i = 0; i < m->route_nodes.size(); i++) m->node_to_route[m->route_nodes[i]] = (i64)i;
+    // engine.targeting.route_lengths: zeros of size max(node) + 1 (1 without routes), then the route lengths
+    m->lens.assign(maxnode >= 0 ? maxnode + 1 : 1, 0.0f);
+    for (size_t i = 0; i < m->route_nodes.size(); i++) m->lens[m->route_nodes[i]] = m->routes[i].length;
     if (!ints_from(spawn_nodes, &m->spawn_nodes)) return false;
     if (pattern != Py_None) {
         Seq ps(pattern);
@@ -626,9 +993,145 @@ static bool int_list_types(const Data& d, PyObject* tup, std::vector<int>* out) 
     return true;
 }
 
+// ---- towers (engine.towers.TowerState) ----
+// (id, type_name, x, y, upgrade_seq, kind, parent_id|None, children, owner, placed_tick, total_spent, targeting,
+//  aim_point|None, rng_state, weapons [None | weapon], modifiers_dirty, enabled, flags, spec_index)
+// weapon: (slot, phase, timer, target|None, aim_angle, enabled, ammo|None, shots_this_round, cooldown_override|None,
+//          sequence_pos, private)
+static bool tower_from(const Data& d, PyObject* o, Tower& t) {
+    Seq s(o);
+    if (!s.ok() || s.size() != 19) { PyErr_SetString(PyExc_ValueError, "tower tuple"); return false; }
+    i64 spec;
+    bool ok = as_i64(s[0], &t.id) && as_f64(s[2], &t.x) && as_f64(s[3], &t.y) && ints_from(s[4], &t.upgrade_seq) &&
+              opt_i64(s[6], &t.has_parent, &t.parent_id) && ints_from(s[7], &t.children) && as_i64(s[8], &t.owner) &&
+              as_i64(s[9], &t.placed_tick) && as_f64(s[10], &t.total_spent) && as_i64(s[13], &t.rng_state) &&
+              as_bool(s[15], &t.modifiers_dirty) && as_bool(s[16], &t.enabled) && as_i64(s[18], &spec);
+    if (!ok) return false;
+    t.type_name = intern(s[1]);
+    t.kind = intern(s[5]);
+    t.targeting = intern(s[11]);
+    if (s[12] != Py_None) {
+        Seq a(s[12]);
+        if (!a.ok() || a.size() != 2 || !as_f64(a[0], &t.aim_x) || !as_f64(a[1], &t.aim_y)) return false;
+        t.has_aim = true;
+    }
+    if (spec < 0 || spec >= (i64)d.specs.size()) { PyErr_SetString(PyExc_LookupError, "tower spec index"); return false; }
+    t.spec = (int)spec;
+    Seq ws(s[14]);
+    if (!ws.ok()) return false;
+    t.weapons.resize(ws.size());
+    for (Py_ssize_t i = 0; i < ws.size(); i++) {
+        WeaponSt& w = t.weapons[i];
+        if (ws[i] == Py_None) { w.present = false; continue; }
+        Seq q(ws[i]);
+        if (!q.ok() || q.size() != 11) { PyErr_SetString(PyExc_ValueError, "weapon tuple"); return false; }
+        i64 phase;
+        w.present = true;
+        ok = as_i64(q[0], &w.slot) && as_i64(q[1], &phase) && as_f64(q[2], &w.timer) &&
+             opt_i64(q[3], &w.has_target, &w.target) && as_f64(q[4], &w.aim_angle) && as_bool(q[5], &w.enabled) &&
+             opt_i64(q[6], &w.has_ammo, &w.ammo) && as_i64(q[7], &w.shots_this_round) &&
+             opt_f64(q[8], &w.has_cd_override, &w.cd_override) && as_i64(q[9], &w.sequence_pos);
+        if (!ok) return false;
+        w.phase = (int)phase;
+        Val pv;
+        if (!val_from_py_deep(q[10], &pv) || pv.t != Val::DICT) { PyErr_SetString(PyExc_TypeError, "weapon private"); return false; }
+        w.priv = std::move(pv.d);
+    }
+    Val fv;
+    if (!val_from_py_deep(s[17], &fv) || fv.t != Val::DICT) { PyErr_SetString(PyExc_TypeError, "tower flags"); return false; }
+    t.flags = std::move(fv.d);
+    return true;
+}
+
+static PyObject* tower_to(const Tower& t) {
+    PyObject* ws = PyList_New((Py_ssize_t)t.weapons.size());
+    for (size_t i = 0; i < t.weapons.size(); i++) {
+        const WeaponSt& w = t.weapons[i];
+        if (!w.present) { Py_INCREF(Py_None); PyList_SET_ITEM(ws, i, Py_None); continue; }
+        PyList_SET_ITEM(ws, i, Py_BuildValue("(LidNdONLNLN)", w.slot, w.phase, w.timer, opt_int_py(w.has_target, w.target),
+                                             w.aim_angle, w.enabled ? Py_True : Py_False, opt_int_py(w.has_ammo, w.ammo),
+                                             w.shots_this_round, opt_float_py(w.has_cd_override, w.cd_override),
+                                             w.sequence_pos, dict_to_py(w.priv)));
+    }
+    PyObject* aim;
+    if (t.has_aim) aim = Py_BuildValue("(dd)", t.aim_x, t.aim_y);
+    else { aim = Py_None; Py_INCREF(aim); }
+    return Py_BuildValue("(LOddNONNLLdONLNOONi)", t.id, pystr(t.type_name), t.x, t.y, ints_to_tuple(t.upgrade_seq),
+                         pystr(t.kind), opt_int_py(t.has_parent, t.parent_id), ints_to_list(t.children), t.owner,
+                         t.placed_tick, t.total_spent, pystr(t.targeting), aim, t.rng_state, ws,
+                         t.modifiers_dirty ? Py_True : Py_False, t.enabled ? Py_True : Py_False, dict_to_py(t.flags), t.spec);
+}
+
+// ---- live tasks (projectiles) ----
+// (id, owner_tower, owner_player, spec_index, slot, path, x, y, prev_x, prev_y, heading, speed, alive, travelled,
+//  elapsed, pierce_left, landed, target_bloon|None, can_hit_camo, hit_moabs, private)
+static const TaskNode* node_at(const Data& d, int spec, i64 slot, const std::vector<int>& path) {
+    if (spec < 0 || spec >= (int)d.specs.size() || path.empty()) return nullptr;
+    const WeaponSpec* w = d.specs[spec]->weapon(slot);
+    if (!w) return nullptr;
+    const std::vector<TaskNode>* level = &w->tasks;
+    const TaskNode* node = nullptr;
+    for (int i : path) {
+        if (i < 0 || i >= (int)level->size()) return nullptr;
+        node = &(*level)[i];
+        level = &node->children;
+    }
+    return node;
+}
+
+static bool task_from(const Data& d, PyObject* o, Task& task) {
+    Seq s(o);
+    if (!s.ok() || s.size() != 21) { PyErr_SetString(PyExc_ValueError, "task tuple"); return false; }
+    Projectile& p = task.p;
+    task.kind = TK_PROJECTILE;
+    i64 spec;
+    std::vector<i64> path;
+    bool ok = as_i64(s[0], &p.id) && as_i64(s[1], &p.owner_tower) && as_i64(s[2], &p.owner_player) &&
+              as_i64(s[3], &spec) && as_i64(s[4], &p.ref_slot) && ints_from(s[5], &path) && as_f64(s[6], &p.x) &&
+              as_f64(s[7], &p.y) && as_f64(s[8], &p.prev_x) && as_f64(s[9], &p.prev_y) && as_f64(s[10], &p.heading) &&
+              as_f64(s[11], &p.speed) && as_bool(s[12], &task.alive) && as_f64(s[13], &p.travelled) &&
+              as_f64(s[14], &p.elapsed) && as_i64(s[15], &p.pierce_left) && as_bool(s[16], &p.landed) &&
+              opt_i64(s[17], &p.has_target, &p.target_bloon) && as_bool(s[18], &p.can_hit_camo) &&
+              ints_from(s[19], &p.hit_moabs);
+    if (!ok) return false;
+    p.spec = (int)spec;
+    for (i64 x : path) p.path.push_back((int)x);
+    p.node = node_at(d, p.spec, p.ref_slot, p.path);
+    if (!p.node || p.node->type != TT_PROJECTILE) { PyErr_SetString(PyExc_LookupError, "projectile task path"); return false; }
+    Val pv;
+    if (!val_from_py_deep(s[20], &pv) || pv.t != Val::DICT) { PyErr_SetString(PyExc_TypeError, "projectile private"); return false; }
+    p.priv = std::move(pv.d);
+    // typed mirrors of the dynamic private entries
+    namespace X = K2;
+    const Val* v;
+    if ((v = dget(p.priv, X::radius)) && v->t == Val::FLT) p.radius = v->f;
+    else { PyErr_SetString(PyExc_TypeError, "projectile radius"); return false; }
+    if ((v = dget(p.priv, X::underground_ok))) p.underground_ok = v->truthy();
+    if ((v = dget(p.priv, X::weapon_slot)) && v->t == Val::INT) { p.has_weapon_slot = true; p.weapon_slot = v->i; }
+    if ((v = dget(p.priv, X::hid))) { p.has_hid = true; p.hid = v->i; }
+    if ((v = dget(p.priv, X::payload_fired))) p.payload_fired = v->truthy();
+    if ((v = dget(p.priv, X::mv)) && v->t == Val::DICT) {
+        const Val* co = dget(v->d, X::cutoff);
+        if (co && co->t == Val::FLT) { p.has_cutoff = true; p.cutoff = co->f; }
+    }
+    return true;
+}
+
+static PyObject* task_to(const Data& d, const Task& task) {
+    const Projectile& p = task.p;
+    std::vector<i64> path(p.path.begin(), p.path.end());
+    const WeaponSpec* w = d.specs[p.spec]->weapon(p.ref_slot);
+    PyObject* ref = val_to_py(w->ref);
+    return Py_BuildValue("(LLLNNddddddOddLONONN)", p.id, p.owner_tower, p.owner_player, ref, ints_to_tuple(path), p.x,
+                         p.y, p.prev_x, p.prev_y, p.heading, p.speed, task.alive ? Py_True : Py_False, p.travelled,
+                         p.elapsed, p.pierce_left, p.landed ? Py_True : Py_False,
+                         opt_int_py(p.has_target, p.target_bloon), p.can_hit_camo ? Py_True : Py_False,
+                         ints_to_list(p.hit_moabs), dict_to_py(p.priv));
+}
+
 static bool side_from(const Data& d, PyObject* o, Side& sd) {
     Seq t(o);
-    if (!t.ok() || t.size() != 10) { PyErr_SetString(PyExc_ValueError, "side tuple"); return false; }
+    if (!t.ok() || t.size() != 13) { PyErr_SetString(PyExc_ValueError, "side tuple"); return false; }
     if (!as_i64(t[0], &sd.index)) return false;
     sd.map_name = intern(t[1]);
     sd.map_side = intern(t[2]);
@@ -685,10 +1188,26 @@ static bool side_from(const Data& d, PyObject* o, Side& sd) {
     Py_INCREF(sd.damage_exclude);
     if (!int_list_types(d, t[8], &sd.target_exclude_types) || !int_list_types(d, t[9], &sd.damage_exclude_types))
         return false;
+    {
+        Seq tw(t[10]), tk(t[11]), pt(t[12]);
+        if (!tw.ok() || !tk.ok() || !pt.ok()) return false;
+        for (Py_ssize_t i = 0; i < tw.size(); i++) {
+            sd.towers.emplace_back();
+            if (!tower_from(d, tw[i], sd.towers.back())) return false;
+        }
+        for (Py_ssize_t i = 0; i < tk.size(); i++) {
+            sd.tasks.emplace_back();
+            if (!task_from(d, tk[i], sd.tasks.back())) return false;
+        }
+        for (Py_ssize_t i = 0; i < pt.size(); i++) {
+            sd.pending_tasks.emplace_back();
+            if (!task_from(d, pt[i], sd.pending_tasks.back())) return false;
+        }
+    }
     return true;
 }
 
-static PyObject* side_to(const Side& sd) {
+static PyObject* side_to(const Data& d, const Side& sd) {
     PyObject* nw = PyList_New((Py_ssize_t)sd.spawner.natural_waves.size());
     for (size_t i = 0; i < sd.spawner.natural_waves.size(); i++) PyList_SET_ITEM(nw, i, wave_to(sd.spawner.natural_waves[i]));
     PyObject* sq = PyList_New((Py_ssize_t)sd.spawner.send_queue.size());
@@ -707,8 +1226,14 @@ static PyObject* side_to(const Side& sd) {
     PyObject* rnd = Py_BuildValue("(LOLNdLL)", rs.round, rs.active ? Py_True : Py_False, rs.natural_alive,
                                   opt_float_py(rs.has_completed_at, rs.completed_at), rs.spawn_window, rs.pattern_round,
                                   rs.pattern_pos);
-    return Py_BuildValue("(LOONNNNNOO)", sd.index, pystr(sd.map_name), pystr(sd.map_side), bloons_to(sd.bloons), sp, mods,
-                         rnd, stats_to(sd.stats), sd.target_exclude, sd.damage_exclude);
+    PyObject* tw = PyList_New((Py_ssize_t)sd.towers.size());
+    for (size_t i = 0; i < sd.towers.size(); i++) PyList_SET_ITEM(tw, i, tower_to(sd.towers[i]));
+    PyObject* tk = PyList_New((Py_ssize_t)sd.tasks.size());
+    for (size_t i = 0; i < sd.tasks.size(); i++) PyList_SET_ITEM(tk, i, task_to(d, sd.tasks[i]));
+    PyObject* pt = PyList_New((Py_ssize_t)sd.pending_tasks.size());
+    for (size_t i = 0; i < sd.pending_tasks.size(); i++) PyList_SET_ITEM(pt, i, task_to(d, sd.pending_tasks[i]));
+    return Py_BuildValue("(LOONNNNNOONNN)", sd.index, pystr(sd.map_name), pystr(sd.map_side), bloons_to(sd.bloons), sp,
+                         mods, rnd, stats_to(sd.stats), sd.target_exclude, sd.damage_exclude, tw, tk, pt);
 }
 
 static bool player_from(const Data& d, PyObject* o, Player& p) {
@@ -889,7 +1414,7 @@ PyObject* state_to_pack(const State& s) {
                                   opt_float_py(rs.has_host_completed, rs.host_completed_at),
                                   opt_float_py(rs.has_guest_completed, rs.guest_completed_at), rs.round_started_at);
     PyObject* players = Py_BuildValue("(NN)", player_to(s.players[0]), player_to(s.players[1]));
-    PyObject* sides = Py_BuildValue("(NN)", side_to(s.sides[0]), side_to(s.sides[1]));
+    PyObject* sides = Py_BuildValue("(NN)", side_to(*s.data, s.sides[0]), side_to(*s.data, s.sides[1]));
     PyObject* pending = PyList_New((Py_ssize_t)s.pending.size());
     for (size_t i = 0; i < s.pending.size(); i++) {
         Py_INCREF(s.pending[i].obj);

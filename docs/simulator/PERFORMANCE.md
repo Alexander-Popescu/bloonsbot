@@ -305,4 +305,21 @@ Idle fields over whole matches (7 maps, 45,000 ticks, 400 sends and 7 Bloon Boos
 
 **Tests** (`tests/fast/test_full_tick.py`): digest-equal every 60 ticks against `core="py"` for idle matches with sends and Bloon Boost (park and mine by default; all 7 competitive maps for 45,000 ticks with `-m slow`), freeplay past the last file round (slow), the game-over tick, scripted matches that place towers (C++ until the first tower, Python after it), import → export round trip, Rollout lockstep with a Python match and with its clones, the Python fallback inside a Rollout, and `analysis.run_fork` fast vs reference on idle and tower states.
 
-**Next (stage 2):** towers, weapons, targeting and the grid, projectiles, the common tasks and statuses of the competitive towers, modifiers (Tower Boost), Red Hot Spikes; then the rare behaviours (stage 3). Until then a field with towers runs on Python, so mid-game speed is unchanged.
+**Stage 2a (done): towers, weapons, targeting, the grid, Forward projectiles, Damage / MultiFire / AoE.** New file `fs_towers.cpp` (ports of `engine.towers`, `weapons`, `targeting`, `projectiles`, `tasks.core`, `damage`). Tower specs are compiled once per (GameData, type, upgrade sequence) from the `ResolvedTower` into C++ `TowerSpec` / `WeaponSpec` / `TaskNode` trees (`fast.static.ensure_spec`; a spec using anything not ported raises `SpecUnsupported` and the field stays on Python). Native: TOWERS (weapon phases, windup / cooldown, sequence groups, rotate-to-face, camo / spotter), targeting modes First / Last / Strong / Close / AnyInRange / Arc / global with filters and exclusions, the per-tick spatial grid (built where Python builds it), TASKS for Forward / still projectiles (collision once / continual, hit-memory ring, pierce, lifetime, cutoff, keep-on-screen, termination tasks, round-end removal / growth), Damage (immunities, frozen, stats), MultiFire, AoE (sorted by RBE then distance), CLEAN_TARGETS, round-start / round-end weapon and task hooks, Monkey Town eco, tower RNG reseeding. The projectile private dict is rebuilt in Python's key order so digests match.
+
+Supported towers today (all low/mid tiers that compile): Dart Monkey, Tack Tower, Dartling Gun, Super Monkey, Monkey Buccaneer (tiers 0–3 / 0–1 where no other feature is used). Everything else falls back per tick, by first reason in the compiled specs: MultiLayerDamage / statuses (Bomb, Ice, Glue, Sniper), TowerModifier (Village, Tower Boost), Collectable (Banana Farm), Target movement (Ninja, Sub, Apprentice), MotionCurve (Boomerang, Spike Factory), UseBloonStore (Bloonchipper), RandomFire (Mortar, Engineer), ForwardFiring, aircraft (Heli, Ace), and tower flags other than sequence / rotation ones.
+
+Measurements (`tools/bench_sim.py zoo`, park, round 25, Dart / Tack / Super tier 2 on both sides, 1800 ticks; same digests):
+
+| Engine | ticks/s |
+|---|---|
+| `Match(core="py")` | 359 |
+| `Match(core="cpp")` (hot loops) | 1,090 |
+| `Rollout` (full tick in C++) | 18,400 |
+| clone: `clone_state` / `Rollout.clone` | 0.69 ms / 0.063 ms |
+
+Other zoos (scratch, 1800 ticks, digest-equal): Dart / Tack / Super on hydro_dam 443 vs 22,300 ticks/s; Dartling / Buccaneer / Dart on the_rift 324 vs 20,500; Tack / Super / Dartling on mine 287 vs 10,900. The 60k target is reached for idle fields but not yet for busy tower fields; the hot spots left are per-call allocations (candidate vectors in targeting and collision, the projectile private dict built per spawn as a generic `Val` dict) and should come down with pooled scratch buffers and a typed projectile record exported to the dict only on export.
+
+**Tests** add `test_native_tower_zoo` (two zoos for 600 ticks, digest-equal every 10 ticks; under `-m slow` four zoos for 3600 ticks with Bloon Boost, every 30 ticks, and the Rollout must never fall back), plus the per-tower fallback (a zoo with an unsupported tower runs every tick on Python and returns to C++ once the field is supported).
+
+**Next (stage 2b):** MultiLayerDamage / RBE statuses (Bomb), TowerModifier (Village aura, Tower Boost), Red Hot Spikes, Ice / Glue / Stun statuses, Target / MotionCurve / GoToTarget movements, timer tasks (ShotDelay, AoE Duration, TimerFire), Collectables, aircraft; then the rare behaviours (stage 3), and allocation-free hot paths.

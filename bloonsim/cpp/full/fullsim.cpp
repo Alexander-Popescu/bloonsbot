@@ -13,6 +13,7 @@
 #include "fs_bloons.cpp"
 #include "fs_round.cpp"
 #include "fs_match.cpp"
+#include "fs_towers.cpp"
 
 namespace fs {
 
@@ -20,6 +21,7 @@ u64 next_stamp() { return stamp(); }
 
 bool data_from_pack(PyObject* pack, Data* D);
 bool data_add_map(Data* D, PyObject* args);
+int data_add_spec(Data* D, PyObject* key, PyObject* pack);
 bool state_from_pack(std::shared_ptr<const Data> data, PyObject* pack, State* s);
 PyObject* state_to_pack(const State& s);
 
@@ -62,7 +64,29 @@ static PyObject* data_has_map(PyData* self, PyObject* args) {
     return PyBool_FromLong((*self->d)->map(intern(m), intern(s)) != nullptr);
 }
 
+static PyObject* data_add_spec_py(PyData* self, PyObject* args) {
+    PyObject *key, *pack;
+    if (!PyArg_ParseTuple(args, "UO", &key, &pack)) return nullptr;
+    int idx = data_add_spec(self->d->get(), key, pack);
+    if (idx < 0) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "bad spec pack");
+        return nullptr;
+    }
+    return PyLong_FromLong(idx);
+}
+static PyObject* data_spec_index(PyData* self, PyObject* key) {
+    Py_ssize_t n;
+    const char* p = PyUnicode_AsUTF8AndSize(key, &n);
+    if (!p) return nullptr;
+    auto& m = (*self->d)->spec_index;
+    auto it = m.find(std::string(p, (size_t)n));
+    if (it == m.end()) Py_RETURN_NONE;
+    return PyLong_FromLong(it->second);
+}
+
 static PyMethodDef DATA_METHODS[] = {
+    {"add_spec", (PyCFunction)data_add_spec_py, METH_VARARGS, "Add a compiled tower spec -> index."},
+    {"spec_index", (PyCFunction)data_spec_index, METH_O, "Index of a spec key, or None."},
     {"add_map", (PyCFunction)data_add_map_py, METH_VARARGS, "Add one map side (routes, spawn nodes)."},
     {"has_map", (PyCFunction)data_has_map, METH_VARARGS, "Whether a map side is loaded."},
     {nullptr, nullptr, 0, nullptr}};
@@ -253,6 +277,7 @@ static PyModuleDef MODULE = {PyModuleDef_HEAD_INIT, "_cfull", "bloonsim full-tic
 PyMODINIT_FUNC PyInit__cfull(void) {
     using namespace fs;
     init_keys();
+    init_keys2();
     DataType.tp_name = "bloonsim._cfull.Data";
     DataType.tp_basicsize = sizeof(PyData);
     DataType.tp_flags = Py_TPFLAGS_DEFAULT;
@@ -275,6 +300,6 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     Py_INCREF(&SimType);
     PyModule_AddObject(m, "Sim", (PyObject*)&SimType);
     // bump with every pack-format change; bloonsim/fast ignores a stale build
-    PyModule_AddIntConstant(m, "ABI", 1);
+    PyModule_AddIntConstant(m, "ABI", 2);
     return m;
 }
