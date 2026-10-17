@@ -200,9 +200,32 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
     ms = match.state
     ex = SimExporter(gd)
     rep = DiffReport(diverged=False, offset=offset, notes=list(notes))
-    queue = sorted(actions, key=lambda a: a.tick)
+    queue = sorted((a for a in actions if not a.late), key=lambda a: a.tick)
+    late = sorted((a for a in actions if a.late), key=lambda a: a.tick)
+    li = 0
     qi = 0
     seen_towers: list[set[int]] = [set(), set()]
+
+    def apply_late(tick: int) -> None:
+        """[verify1] ``late`` actions stamped ``tick``, applied after its step (see inputs.TimedAction.late)."""
+        nonlocal li
+        from bloonsim.engine.phases import StepContext
+        from bloonsim.match import actions as A
+        from bloonsim.match.match import apply_action
+
+        while li < len(late) and late[li].tick <= tick:
+            ta = late[li]
+            li += 1
+            act = ta.action
+            tid = getattr(act, "tower_id", None)
+            k = I.ref_ordinal(tid) if (rr.ordinal and isinstance(tid, int)) else None
+            if k is not None:
+                lst = rr.placed[ta.player]
+                act = dataclasses.replace(act, tower_id=lst[k] if k < len(lst) and lst[k] is not None else 0)
+            ctx = StepContext(ms=ms, gd=gd, tick=tick)
+            sa = A.StampedAction(tick=tick, player=ta.player, seq=ms.action_seq, action=act)
+            ms.action_seq += 1
+            ms.action_results.append(apply_action(ms, gd, ctx, sa))
 
     def submit_due() -> None:
         nonlocal qi
@@ -222,6 +245,7 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
         while ms.tick < target and ms.result is None:
             submit_due()
             match.step()
+            apply_late(ms.tick - 1)
         if ms.tick != target:
             rep.notes.append(f"sim ended at tick {ms.tick} (result {ms.result}) before trace tick {t}")
             break
@@ -413,6 +437,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--tick-offset", default="auto")
     ap.add_argument("--tol", type=float, default=1e-5, help="relative tolerance for floats (0 = exact)")
     ap.add_argument("--ignore", action="append", default=[], help="glob on generic paths, e.g. 'bloons.*.popped'")
+    ap.add_argument("--pos-tol", type=float, default=None,
+                    help="absolute tolerance floor for x/y/px/py (default: view.POS_ABS_TOL, 4 float32 ulps of 512)")
     ap.add_argument("--coords", choices=("auto", "raw", "rect"), default="auto",
                     help="auto (default): rect when the trace has both field rects, else raw")
     ap.add_argument("--no-sync-rng", action="store_true")
@@ -422,6 +448,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     a = ap.parse_args(argv)
 
     tr = Trace.open(a.trace)
+    if a.pos_tol is not None:
+        from bloonsim.trace import view as _view
+
+        _view.POS_ABS_TOL = float(a.pos_tol)
     if a.info:
         from bloonsim.data.gamedata import load_game_data
 

@@ -175,12 +175,24 @@ def clean_targets(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
     from bloonsim.engine.targeting import row_of
 
     b = side.bloons
+    lut = None
     for t in side.tasks.values():
         tb = getattr(t, "target_bloon", None)
         if tb is None:
             continue
         r = row_of(side, tb)
-        if r is None or not bool(b.alive[r]):
+        if r is None or not bool(b.alive[r]) or bool(b.popped[r]):
+            # [verify1] CBloonManager::NullifyTargetIfInvalid @0x10010cb50 also drops a target marked popped
+            # (+0x2fc) or at its path end (IsAtPathEnd), not only a removed one (real trace: every projectile aimed
+            # at a BFB loses its target in the tick the BFB is popped)
+            t.target_bloon = None
+            continue
+        if lut is None:
+            from bloonsim.engine.bloons import _route_lut
+
+            lut = _route_lut(side, gd, ctx)
+        rt = int(b.route[r])
+        if 0 <= rt < len(lut) and float(b.distance[r]) >= float(lut[rt]):
             t.target_bloon = None
 
 

@@ -169,7 +169,8 @@ def _replay(frames, tid, t0, n, ability_at=None, timers=None):
         out[t0 + i] = sorted((f32(k.x + 256.0), k.y) for k in side.tasks.values()
                              if getattr(k, "kind", "") == "projectile" and k.owner_tower == st.id and k.alive)
         if timers is not None:
-            timers[t0 + i] = sum(1 for k in side.tasks.values() if getattr(k, "kind", "") == "timer" and k.alive)
+            timers[t0 + i] = sum(1 for k in side.tasks.values()
+                                 if getattr(k, "kind", "") in ("timer", "timerfire") and k.alive)
     return out
 
 
