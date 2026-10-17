@@ -24,6 +24,8 @@ How it works
    initial tower seed is not modelled, so this isolates later RNG use.
 4. The first frame with a difference is reported with every differing field of that frame (up to ``--show``),
    plus sim-rejected actions and unimplemented features reached before it (often the real cause).
+5. Not compared by default: in Sandbox ``SANDBOX_IGNORE``; in a spectating trace (``match.spectating``, both fields
+   mirrors) ``SPECTATOR_IGNORE`` (``player.global_cd``; ``--keep-spectator-fields`` compares it). Both are noted.
 Exit code: 0 = no divergence, 1 = divergence, 2 = usage / input error.
 """
 
@@ -172,6 +174,15 @@ def sim_round_start_tick(config: "MatchConfig", gd: "GameData", limit: int = 60 
 
 #: [sandbox] paths not compared in a Sandbox diff (see ``MatchConfig.sandbox``)
 SANDBOX_IGNORE: tuple[str, ...] = ("player.cash", "player.income", "powers")
+#: paths not compared by default when the trace was recorded spectating (both fields are mirrors): a mirror never
+#: sets the global power lock (profile+0x240/+0x248 is set by ``CPowerButton::UsePower`` on the user's own profile
+#: only), so the real value stays 0.0 through every power use (Battles TV trace btdb_20261017_164552, tick 182)
+SPECTATOR_IGNORE: tuple[str, ...] = ("player.global_cd",)
+
+
+def is_spectating(tr: Trace) -> bool:
+    """Whether the trace's match record says it was recorded spectating (Battles TV)."""
+    return bool((tr.match or {}).get("spectating"))
 
 
 def sandbox_offset(frames: Iterable[Frame]) -> int:
@@ -428,6 +439,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--coords", choices=("auto", "raw", "rect"), default="auto",
                     help="auto (default): rect when the trace has both field rects, else raw")
     ap.add_argument("--no-sync-rng", action="store_true")
+    ap.add_argument("--keep-spectator-fields", action="store_true",
+                    help="compare SPECTATOR_IGNORE (player.global_cd) even in a spectating trace")
     ap.add_argument("--max-ticks", type=int)
     ap.add_argument("--show", type=int, default=20)
     ap.add_argument("--info", action="store_true", help="print a summary of the trace and exit")
@@ -502,6 +515,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     notes += adapt_notes
     if sandbox:
         notes.append(f"sandbox: not compared {', '.join(SANDBOX_IGNORE)}")
+    if is_spectating(tr) and not a.keep_spectator_fields:
+        ignore += [p for p in SPECTATOR_IGNORE if p not in ignore]
+        notes.append(f"spectating trace (both fields are mirrors): not compared {', '.join(SPECTATOR_IGNORE)} "
+                     "(a mirror never sets the global power lock; --keep-spectator-fields compares it)")
     if a.tick_offset == "auto" and sandbox:
         offset = sandbox_offset(tr.frames())
         notes.append(f"auto offset (sandbox, no rounds): from the first frame's income timer -> {offset}")
