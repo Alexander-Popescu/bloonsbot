@@ -791,6 +791,13 @@ def _do_collect(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     return _ok(ctx, sa, cash=gained)
 
 
+def _do_hover(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    from bloonsim.engine import collectables
+
+    claimed = collectables.hover_collect(ms, gd, ctx, sa.player, f32(sa.action.x), f32(sa.action.y))
+    return _ok(ctx, sa, claimed=claimed)
+
+
 def _do_withdraw(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.engine import collectables
 
@@ -841,7 +848,7 @@ def _build_dispatch() -> dict[type, Callable[..., "ActionResult"]]:
     return {A.PlaceTower: _do_place, A.UpgradeTower: _do_upgrade, A.SellTower: _do_sell,
             A.SetTargeting: _do_targeting, A.SetAimPoint: _do_aim, A.UseAbility: _do_ability,
             A.TowerCommand: _do_command, A.SendBloons: _do_send, A.ActivatePower: _do_power,
-            A.CollectAt: _do_collect, A.WithdrawBank: _do_withdraw, A.SandboxSpawn: _do_sandbox_spawn,
+            A.CollectAt: _do_collect, A.HoverCollect: _do_hover, A.WithdrawBank: _do_withdraw, A.SandboxSpawn: _do_sandbox_spawn,
             A.SandboxStartRound: _do_sandbox_start_round}
 
 
