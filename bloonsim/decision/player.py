@@ -1,0 +1,517 @@
+"""SearchPlayer: a scripted plan steered by fork-rollout searches.
+
+Layers (each act, every ``think_every_ticks`` of the base strategy):
+
+1. **Reflex (always, cheap):** the base ``ScriptedPlayer`` plan (build order, eco, scheduled rushes, Tower Boost /
+   Red Hot Spikes reactions, bananas). This is also the fallback: without a bound match, with the searches off, or
+   while a search result is not ready, the player is exactly its base strategy.
+2. **Thinks (asynchronous, fork rollouts on a belief state, see** :mod:`.search` **):**
+
+   * *threat check* every ``threat_period_s``: can the opponent (cash/income from :mod:`.opponent`) buy a rush that
+     breaks our board? If so, *fix search*: the cheapest defence purchase that holds the worst rushes;
+   * *kill check* every ``kill_period_s`` while we have cash: is there a rush we can afford now that kills the
+     opponent with a lives margin?
+
+   A think launched at tick t is computed on the belief state of tick t and its result takes effect at
+   ``t + latency_ticks`` (the async search's latency budget); the base plan keeps acting in between.
+3. **Orders (from thinks):** a *kill order* sends its rush (Bloon Boost with the first send) and holds eco and
+   builds until it is out; a *defence order* buys its purchases as soon as cash allows (eco paused meanwhile); a
+   failed threat check with no fix pauses eco until the next check.
+
+The base strategy's steps keep their bookkeeping: a defence order made of upcoming build steps is bought through
+the base player's own step machinery, so the plan does not buy them twice.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Sequence
+
+from bloonsim.decision.config import SearchConfig
+from bloonsim.match.actions import ActivatePower, PlaceTower, SendBloons, UpgradeTower
+from bloonsim.players.scripted import ScriptedPlayer, _Budget, _Pending
+
+if TYPE_CHECKING:
+    from bloonsim.data.gamedata import GameData
+    from bloonsim.decision.search import DefenceCandidate, FixReport, KillReport, ThreatReport
+    from bloonsim.match.actions import Action
+    from bloonsim.match.observation import Observation
+    from bloonsim.players.base import MatchInfo
+
+
+@dataclass(slots=True)
+class KillOrder:
+    sends: list[tuple[str, bool, bool]]  # (bloonset, camo, regrow), in order
+    boost: bool
+    created: int
+    expires: int
+    label: str
+    cost: float
+    boosted: bool = False
+
+
+@dataclass(slots=True)
+class DefenceOrder:
+    cand: "DefenceCandidate"
+    created: int
+    expires: int
+    done: int = 0  # actions (or plan steps) issued so far
+
+
+@dataclass(slots=True)
+class ThinkRecord:
+    kind: str
+    tick: int
+    round: int
+    forks: int
+    ticks: int
+    max_fork_ticks: int
+    wall_s: float  # wall time of the think in the deciding process (inline: CPU of all forks; pool: latency)
+    outcome: str
+
+
+@dataclass(slots=True)
+class _Due:
+    ready: int
+    kind: str
+    payload: Any
+
+
+class SearchPlayer(ScriptedPlayer):
+    """See the module docstring. ``SearchPlayer(SearchConfig(), gd=gd)``; call :meth:`bind_match` before the match
+    starts to enable the searches (``bloonsim.decision.arena.play`` does)."""
+
+    name = "search"
+
+    def __init__(self, scfg: SearchConfig | None = None, *, gd: "GameData | None" = None, executor: Any = None,
+                 name: str | None = None) -> None:
+        from bloonsim.decision.arena import strategy_config
+
+        self.scfg = scfg or SearchConfig()
+        base = strategy_config(self.scfg.base)
+        if not self.scfg.base_rushes:
+            base = replace(base, rushes=(), rush_schedule=())
+        super().__init__(base, gd=gd, name=name or f"search:{self.scfg.name}")
+        self._executor = executor
+        self._match: Any = None
+        self._me: int | None = None
+        self._init_search_state()
+
+    # ------------------------------------------------------------------ lifecycle
+    def _init_search_state(self) -> None:
+        self.model: Any = None
+        self._due: list[_Due] = []
+        self._kill: KillOrder | None = None
+        self._defence: DefenceOrder | None = None
+        self._danger_until = -1
+        self._next_threat = 0
+        self._next_kill = 0
+        self._threat_busy = False
+        self._kill_busy = False
+        self._kill_sig: tuple | None = None
+        self._threat_sig: tuple | None = None
+        self._threat_safe = False
+        self._threat_skips = 0
+        self.thinks: list[ThinkRecord] = []
+        self.orders: list[str] = []
+        #: wall seconds of every act() call (reflex + any think launched in it)
+        self.act_wall: list[float] = []
+
+    def bind_match(self, match: Any, index: int) -> None:
+        """Privileged handle, used only to build the belief state (:mod:`.belief`) and to read the sends that start
+        on our own field (:mod:`.opponent`)."""
+        self._match = match
+        self._me = index
+
+    def reset(self, info: "MatchInfo") -> None:
+        super().reset(info)
+        from bloonsim.decision.executor import InlineExecutor
+        from bloonsim.decision.opponent import OpponentModel
+
+        self._init_search_state()
+        if self._executor is None:
+            self._executor = InlineExecutor()
+        gd = self._gd_()
+        self.model = OpponentModel(gd, info.player)
+
+    def _gd_(self) -> "GameData":
+        if self._gd is None:
+            from bloonsim.data.gamedata import load_game_data
+
+            self._gd = load_game_data()
+        return self._gd
+
+    @property
+    def searching(self) -> bool:
+        return self._match is not None and (self.scfg.defence or self.scfg.attack)
+
+    # ------------------------------------------------------------------ main entry
+    def act(self, obs: "Observation") -> Sequence["Action"]:
+        t0 = time.perf_counter()
+        out = self._act(obs)
+        dt = time.perf_counter() - t0
+        if dt > 0.0 or out:
+            self.act_wall.append(dt)
+        return out
+
+    def _act(self, obs: "Observation") -> Sequence["Action"]:
+        if self.info is None:
+            raise RuntimeError("SearchPlayer.act called before reset")
+        self._ingest(obs)
+        if self.model is not None:
+            self.model.update(obs, self._match.state if self._match is not None else None)
+        if obs.match_over or obs.tick < self._next_think:
+            return ()
+        self._next_think = obs.tick + max(1, self.cfg.think_every_ticks)
+        if self.searching:
+            try:
+                self._apply_due(obs)
+                self._think(obs)
+            except Exception as e:  # noqa: BLE001 - robustness: the plan goes on without the search
+                self._note(f"tick {obs.tick}: search failed: {type(e).__name__}: {e}")
+                self.orders.append(f"t{obs.tick} search_error {type(e).__name__}")
+        budget = _Budget(float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending))
+        out: list[_Pending] = []
+        self._update_alert(obs)
+        self._powers(obs, out)
+        defending = self._defence_orders(obs, budget, out)  # survival first
+        holding = self._kill_orders(obs, budget, out)
+        if not holding:
+            self._rush(obs, budget, out)
+            if not defending:
+                self._build(obs, budget, out)
+            if not defending and obs.tick > self._danger_until:
+                self._eco(obs, budget, out)
+        self._bananas(obs, out)
+        self._pending.extend(out)
+        self.stats["issued"] += len(out)
+        for p in out:
+            self.stats["by_kind"][p.kind] = self.stats["by_kind"].get(p.kind, 0) + 1
+        return tuple(p.action for p in out)
+
+    # ------------------------------------------------------------------ thinks
+    def _belief(self) -> Any:
+        from bloonsim.decision.belief import build_belief
+
+        return build_belief(self._match.state, self._gd_(), self._me, self.model, self.scfg)
+
+    def _record(self, kind: str, obs: "Observation", n0: int, outcome: str, t0: float) -> None:
+        st = self._executor.stats
+        hist = st.history[n0:]
+        self.thinks.append(ThinkRecord(kind=kind, tick=obs.tick, round=obs.round, forks=sum(b.jobs for b in hist),
+                                       ticks=sum(b.ticks for b in hist),
+                                       max_fork_ticks=max((b.max_ticks for b in hist), default=0),
+                                       wall_s=time.perf_counter() - t0, outcome=outcome))
+
+    def _think(self, obs: "Observation") -> None:
+        cfg = self.scfg
+        gd = self._gd_()
+        me = obs.player
+        dt = self._dt()
+        if (cfg.defence and not self._threat_busy and obs.round >= cfg.threat_from_round
+                and obs.tick >= self._next_threat and not self._skip_threat(obs)):
+            from bloonsim.decision.search import fix_search, threat_check
+
+            t0 = time.perf_counter()
+            n0 = len(self._executor.stats.history)
+            belief = self._belief()
+            self.model.audit(self._match.state)
+            opp_cash = self.model.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs)
+            rep = threat_check(belief, gd, me, cfg, self._executor, opp_cash=opp_cash,
+                               opp_income=self.model.income_hi(belief))
+            fix = None
+            outcome = "safe " + ",".join(f"{e.result.reason}:{e.result.ticks_run}" for e in rep.evaluated)
+            self._threat_safe = rep.safe
+            if not rep.safe:
+                cands = self._defence_candidates(obs, belief)
+                fix = fix_search(belief, gd, me, cfg, self._executor, rep, cands)
+                outcome = (f"break:{rep.failing[0].option.key}:lost{rep.failing[0].lost(me)} -> "
+                           + (f"fix {fix.choice.label} ${fix.choice.cost:.0f} held={fix.held_all}"
+                              if fix.choice else "no fix"))
+            self._record("threat", obs, n0, outcome, t0)
+            self._due.append(_Due(obs.tick + cfg.latency_ticks, "threat", (rep, fix)))
+            self._threat_busy = True
+            self._next_threat = obs.tick + int(round(cfg.threat_period_s / dt))
+        if (cfg.attack and not self._kill_busy and self._kill is None and obs.round >= cfg.kill_from_round
+                and obs.tick >= self._next_kill):
+            cash = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
+            sig = self._kill_signature(obs, cash)
+            if cash >= cfg.kill_min_cash and sig != self._kill_sig:
+                from bloonsim.decision.search import kill_check
+
+                t0 = time.perf_counter()
+                n0 = len(self._executor.stats.history)
+                belief = self._belief()
+                rep = kill_check(belief, gd, me, cfg, self._executor, cash=cash, income=float(obs.me.income or 0.0))
+                outcome = (f"lethal {rep.option.key} ${rep.option.cost:.0f}" if rep.lethal
+                           else "already dying" if rep.already else f"no kill (max dmg {rep.max_damage})")
+                self._record("kill", obs, n0, outcome, t0)
+                self._due.append(_Due(obs.tick + cfg.latency_ticks, "kill", rep))
+                self._kill_busy = True
+                self._kill_sig = None if rep.lethal else sig
+            self._next_kill = obs.tick + int(round(cfg.kill_period_s / dt))
+
+    def _skip_threat(self, obs: "Observation") -> bool:
+        """A check that came back safe is not repeated while its inputs are unchanged (round, our board, our
+        lives and Tower Boost, the opponent's cash bound in 10% steps), at most ``threat_skip_max`` times."""
+        cfg = self.scfg
+        tb = next((p for p in (obs.me.powers or ()) if p.power == self.cfg.power_names.tower_boost), None)
+        cash = self.model.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs)
+        sig = (obs.round, tuple(sorted((t.type_name, t.p1, t.p2) for t in self._my_towers(obs))),
+               int(obs.me.lives or 0) // 10, bool(tb and tb.uses_left > 0 and tb.ready_in <= 0),
+               int(math.log(max(cash, 1.0)) / math.log(1.10)))
+        if sig == self._threat_sig and self._threat_safe and self._threat_skips < cfg.threat_skip_max:
+            self._threat_skips += 1
+            self._next_threat = obs.tick + int(round(cfg.threat_period_s / self._dt()))
+            return True
+        self._threat_sig = sig
+        self._threat_skips = 0
+        return False
+
+    def _kill_signature(self, obs: "Observation", cash: float) -> tuple:
+        """Skip a kill check when nothing relevant changed since the last failed one: our cash (in 15% steps), the
+        opponent's board and lives, our Bloon Boost readiness, the round."""
+        bb = next((p for p in (obs.me.powers or ()) if p.power == self.cfg.power_names.bloon_boost), None)
+        towers = tuple(sorted((t.type_name, t.p1, t.p2) for t in (obs.opponent_board.towers or ())))
+        lives = self._match.state.players[1 - obs.player].lives if self._match is not None else None
+        return (obs.round, int(math.log(max(cash, 1.0)) / math.log(1.15)), towers, lives,
+                bool(bb and bb.uses_left > 0 and bb.ready_in <= 0))
+
+    def _apply_due(self, obs: "Observation") -> None:
+        due = [d for d in self._due if d.ready <= obs.tick]
+        if not due:
+            return
+        self._due = [d for d in self._due if d.ready > obs.tick]
+        dt = self._dt()
+        for d in due:
+            if d.kind == "threat":
+                self._threat_busy = False
+                rep, fix = d.payload
+                if rep.safe:
+                    self._danger_until = -1
+                    continue
+                if fix is not None and fix.choice is not None:
+                    if self._defence is None or self._defence.cand.label != fix.choice.label:
+                        self._defence = DefenceOrder(cand=fix.choice, created=obs.tick,
+                                                     expires=obs.tick + int(round(self.scfg.defence_order_s / dt)))
+                        self.orders.append(f"t{obs.tick} r{obs.round} defend {fix.choice.label} ${fix.choice.cost:.0f}")
+                else:
+                    self._danger_until = obs.tick + int(round(self.scfg.threat_period_s / dt))
+            elif d.kind == "kill":
+                self._kill_busy = False
+                rep = d.payload
+                if rep.lethal and rep.option is not None and self._kill is None:
+                    o = rep.option
+                    self._kill = KillOrder(sends=[(s.bloonset, s.camo, s.regrow) for s in o.rush.sends],
+                                           boost=o.rush.boost, created=obs.tick,
+                                           expires=obs.tick + int(round((o.rush.start_s + self.scfg.kill_order_s)
+                                                                        / dt)),
+                                           label=o.key, cost=o.cost)
+                    self.orders.append(f"t{obs.tick} r{obs.round} kill {o.key} ${o.cost:.0f}")
+
+    # ------------------------------------------------------------------ orders
+    def _kill_orders(self, obs: "Observation", budget: _Budget, out: list[_Pending]) -> bool:
+        k = self._kill
+        if k is None:
+            return False
+        if obs.tick > k.expires or not k.sends:
+            self._kill = None
+            return False
+        if k.boost and not k.boosted:
+            name = self.cfg.power_names.bloon_boost
+            pv = self._power_views(obs).get(name)
+            if pv is not None and pv.uses_left > 0 and pv.ready_in <= 0 and not self._pending_kind("power"):
+                out.append(_Pending(ActivatePower(name), obs.tick, "power"))
+            k.boosted = True
+        menu = {o.bloonset: o for o in obs.send_menu}
+        cap = self._queue_capacity(obs)
+        while k.sends and cap > 0:
+            name, camo, regrow = k.sends[0]
+            opt = menu.get(name)
+            if opt is None or not opt.unlocked:
+                k.sends.pop(0)
+                continue
+            cost, camo, regrow = self._send_cost(opt, camo, regrow)
+            if cost is None or cost > budget.free:
+                break
+            self._issue_send(obs, opt, camo, regrow, cost, out)
+            budget.spend(cost)
+            k.sends.pop(0)
+            cap -= 1
+        # reserve the rest of the rush
+        rest = 0.0
+        for name, camo, regrow in k.sends:
+            opt = menu.get(name)
+            if opt is not None:
+                c, _, _ = self._send_cost(opt, camo, regrow)
+                rest += c or 0.0
+        budget.reserve += rest
+        if not k.sends:
+            self._kill = None
+            return False
+        return True
+
+    def _defence_orders(self, obs: "Observation", budget: _Budget, out: list[_Pending]) -> bool:
+        o = self._defence
+        if o is None:
+            return False
+        if obs.tick > o.expires:
+            self._defence = None
+            return False
+        c = o.cand
+        if any(p.kind in ("place", "upgrade") for p in self._pending):
+            return True  # wait for the previous purchase's result
+        if c.kind == "plan":
+            while o.done < len(c.steps):
+                i = c.steps[o.done]
+                if self._step_skipped[i] or self._step_is_done(i, obs):
+                    o.done += 1
+                    continue
+                n_before = len(out)
+                self._buy_step(obs, i, True, budget, out)
+                if len(out) > n_before:
+                    o.done += 1
+                break
+        else:
+            towers = {t.id: t for t in self._my_towers(obs)}
+            while o.done < len(c.actions):
+                a = c.actions[o.done]
+                cost = self._action_cost(obs, a, towers)
+                if cost is None:  # tower gone / unknown: drop this action
+                    o.done += 1
+                    continue
+                if cost > budget.free:
+                    budget.reserve += cost
+                    break
+                kind = "place" if isinstance(a, PlaceTower) else "upgrade"
+                out.append(_Pending(a, obs.tick, kind, cost=cost))
+                budget.spend(cost)
+                o.done += 1
+                break
+        n = len(c.steps) if c.kind == "plan" else len(c.actions)
+        if o.done >= n:
+            self._defence = None
+        return True
+
+    def _action_cost(self, obs: "Observation", a: "Action", towers: dict) -> float | None:
+        k = self.knowledge
+        if k is None:
+            return None
+        if isinstance(a, PlaceTower):
+            return k.place_cost(a.tower)
+        if isinstance(a, UpgradeTower):
+            t = towers.get(a.tower_id)
+            if t is None:
+                return None
+            return k.upgrade_cost(t.type_name, a.path, t.p1 if a.path == 0 else t.p2)
+        return None
+
+    # ------------------------------------------------------------------ defence candidates
+    def _defence_candidates(self, obs: "Observation", belief: Any) -> list["DefenceCandidate"]:
+        from bloonsim.analysis.eco import step_cost
+        from bloonsim.decision.search import DefenceCandidate
+
+        gd = self._gd_()
+        me = obs.player
+        cfg = self.scfg
+        econ = set(self.cfg.defence.economy_towers)
+        cash = float(obs.me.cash or 0.0)
+        cap = cash + cfg.fix_cash_payouts * float(obs.me.income or 0.0)
+        out: list[DefenceCandidate] = []
+        seen: set[tuple] = set()
+
+        def add(actions: tuple, label: str, kind: str = "extra", steps: tuple = ()) -> None:
+            key = tuple(repr(a) for a in actions)
+            if not actions or key in seen:
+                return
+            try:
+                cost = step_cost(belief, me, actions, gd)
+            except Exception:  # noqa: BLE001 - e.g. a tower that no longer exists
+                return
+            if cost > cap:
+                return
+            seen.add(key)
+            out.append(DefenceCandidate(actions=actions, cost=cost, label=label, kind=kind, steps=steps))
+
+        # 1. the base plan's next defence steps (prefixes)
+        acts: list = []
+        steps: list[int] = []
+        placed_here: set[str] = set()
+        for i, s in enumerate(self.cfg.build):
+            if len(steps) >= cfg.fix_max_plan_steps:
+                break
+            if self._step_skipped[i] or self._step_done[i] or self._step_is_done(i, obs):
+                continue
+            if s.kind == "place":
+                if s.tower in econ:
+                    continue
+                spot = self._choose_spot(obs, s)
+                if spot is None:
+                    break
+                acts.append(PlaceTower(s.tower, spot[0], spot[1]))
+                placed_here.add(s.ref)
+            elif s.kind == "upgrade":
+                if self._ref_tower_type(s.ref) in econ:
+                    continue
+                if s.ref in placed_here:
+                    break
+                tv = self._tower_view(obs, s.ref)
+                if tv is None:
+                    break
+                acts.append(UpgradeTower(tv.id, s.path))
+            else:
+                continue
+            steps.append(i)
+            add(tuple(acts), "plan:" + "+".join(str(j) for j in steps), "plan", tuple(steps))
+        # 2. one upgrade of an existing defence tower
+        for t in self._my_towers(obs):
+            if t.kind != "tower" or t.type_name in econ:
+                continue
+            tdef = gd.towers.get(t.type_name)
+            if tdef is None or not tdef.legal_combos:
+                continue
+            for path in (0, 1):
+                tiers = [t.p1, t.p2]
+                tiers[path] += 1
+                if tiers[path] > len(tdef.upgrade_prices[path]) or (tiers[0], tiers[1]) not in tdef.legal_combos:
+                    continue
+                add((UpgradeTower(t.id, path),), f"up:{t.type_name[:6]}#{t.id}.{path}->{tiers[0]}{tiers[1]}")
+        # 3. a new defence tower at the best coverage spot
+        if self.planner is not None and self.knowledge is not None:
+            occupied = self._occupied(obs)
+            for tower in self.info.my_towers if self.info is not None else ():
+                if tower in econ:
+                    continue
+                rng = self.knowledge.tower_range.get(tower, 0.0)
+                spot = self.planner.choose(tower, "coverage", rng, occupied, self._blacklist.get(tower, []))
+                if spot is not None:
+                    add((PlaceTower(tower, spot[0], spot[1]),), f"new:{tower[:8]}")
+        out.sort(key=lambda c: (c.cost, c.label))
+        plan = [c for c in out if c.kind == "plan"]
+        extra = [c for c in out if c.kind != "plan"]
+        keep = plan[: cfg.fix_max_plan_steps] + extra
+        return keep[: max(1, cfg.fix_candidates)]
+
+    # ------------------------------------------------------------------ reporting
+    def report(self) -> dict[str, Any]:
+        th = self.thinks
+        by: dict[str, Any] = {}
+        for kind in ("threat", "kill"):
+            xs = [t for t in th if t.kind == kind]
+            if not xs:
+                continue
+            by[kind] = {"n": len(xs), "forks": sum(t.forks for t in xs),
+                        "mean_forks": round(sum(t.forks for t in xs) / len(xs), 2),
+                        "mean_ticks": round(sum(t.ticks for t in xs) / len(xs), 1),
+                        "max_fork_ticks": max(t.max_fork_ticks for t in xs),
+                        "wall_mean_s": round(sum(t.wall_s for t in xs) / len(xs), 3),
+                        "wall_max_s": round(max(t.wall_s for t in xs), 3)}
+        aw = sorted(self.act_wall)
+        if aw:
+            by["act"] = {"n": len(aw), "p50_s": round(aw[len(aw) // 2], 4),
+                         "p95_s": round(aw[int(len(aw) * 0.95)], 4), "max_s": round(aw[-1], 3)}
+        return {"thinks": by, "orders": self.orders[:60], "n_orders": len(self.orders),
+                "model": self.model.error_summary() if self.model is not None else {},
+                "rejects": dict(self.stats.get("rejects", {}))}
