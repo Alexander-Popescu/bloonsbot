@@ -128,9 +128,11 @@ def weapon_range(tower: "TowerState", spec: "WeaponSpec") -> float:
 
 
 def find_weapon_target(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
-                       spec: "WeaponSpec", *, global_range: float | None = None) -> int | None:
+                       spec: "WeaponSpec", *, global_range: float | None = None,
+                       ws: "WeaponState | None" = None) -> int | None:
     """``CBaseTower::ProcessWeapon`` steps 1-3 (+ spotting). ``global_range`` (aircraft: 1000) forces the given
-    range with the global getters."""
+    range with the global getters. ``ws``: the weapon's state (its sprite angle moves a TargetsIndependently
+    weapon's search position)."""
     import math
 
     from bloonsim.engine import targeting as T
@@ -155,9 +157,19 @@ def find_weapon_target(side: "SideState", gd: "GameData", ctx: "StepContext", to
         r = weapon_range(tower, spec) if global_range is None else global_range
     arc = float(spec.params.get("TargetingArc", 0.0))
     facing = float(tower.flags.get("facing", 0.0))
+    px, py = tower.x, tower.y
+    if ws is not None and spec.params.get("TargetsIndependently"):
+        # [tv-super] CBaseTower::ProcessWeapon 0x1002b2f48-0x1002b2f84: a TargetsIndependently weapon searches from
+        # tower + 0.1 * (CWeapon::GetLaunchPosition - tower) (mulps by (0.1, 0.1) @0x100b1a000), float32
+        wfp = weapon_fire_position(gd, spec)
+        if wfp is not None:
+            lx, ly = weapon_launch_position(tower, ws, wfp)
+            tenth = f32(0.1)
+            px = f32(tower.x + f32(f32(lx - tower.x) * tenth))
+            py = f32(tower.y + f32(f32(ly - tower.y) * tenth))
     # rows_in_range + apply_filter + find_target ([perf] one C++ call with the cpp core)
-    tgt = T.select_target(side, gd, ctx, tower.x, tower.y, r, camo_ok=camo, underground_ok=ug, targeting_filter=flt,
-                          mode=mode, origin=(tower.x, tower.y), facing=facing, arc=arc)
+    tgt = T.select_target(side, gd, ctx, px, py, r, camo_ok=camo, underground_ok=ug, targeting_filter=flt,
+                          mode=mode, origin=(px, py), facing=facing, arc=arc)
     if tgt is None and spec.params.get("CanSpotFromOtherTowers"):
         spotters = []
         for o in side.towers.values():
@@ -313,6 +325,67 @@ def launch_position(gd: "GameData", tower: "TowerState") -> tuple[float, float]:
     return (f32(tower.x + f32(r * f32(math.cos(a)))), f32(tower.y + f32(r * f32(math.sin(a)))))
 
 
+def weapon_fire_position(gd: "GameData", spec: "WeaponSpec") -> tuple[float, float] | None:
+    """[tv-super] ``CWeapon::SetSprite`` @0x10036e2e4: a weapon with its own sprite (``DefaultSprite``, a
+    TowerSprites compound sprite) reads that sprite's ``FirePosition`` custom variable into +0x120/+0x124 and its
+    angle ``a0 = atan2(y, x)`` (+ 2pi when negative) into +0x128. None when the weapon has no sprite or the sprite no
+    FirePosition (CWeapon::Fire then keeps the tower's launch position, 0x10036df1d-0x10036df4d)."""
+    name = spec.params.get("DefaultSprite")
+    if not name:
+        return None
+    from bloonsim.data.fire_position import _sprite_fire_position
+
+    fx, fy = _sprite_fire_position(str(gd.root), str(name).removesuffix(".json"))
+    if fx == 0.0 and fy == 0.0:
+        return None
+    return (f32(fx), f32(fy))
+
+
+def weapon_launch_position(tower: "TowerState", ws: "WeaponState", fp: tuple[float, float]) -> tuple[float, float]:
+    """[tv-super] ``CWeapon::GetLaunchPosition`` @0x10036da86 (float32): the TOWER position plus the weapon sprite's
+    FirePosition rotated by the sprite's angle: ``a = a0 + rot * pi / 180`` (rot = sprite +0xbc, kept in
+    ``ws.private["sprite_rot"]``, 0 for a new sprite), ``pos + sqrtf(x*x + y*y) * (cosf(a), sinf(a))``."""
+    import math
+
+    fx, fy = fp
+    a0 = f32(math.atan2(float(fy), float(fx)))
+    if a0 < 0.0:
+        a0 = f32(a0 + f32(2.0 * math.pi))
+    rot = f32(float(ws.private.get("sprite_rot", 0.0)))
+    a = f32(a0 + f32(f32(rot * f32(math.pi)) / f32(180.0)))
+    r = f32(math.sqrt(f32(f32(fx * fx) + f32(fy * fy))))
+    return (f32(tower.x + f32(r * f32(math.cos(a)))), f32(tower.y + f32(r * f32(math.sin(a)))))
+
+
+#: CWeapon ctor @0x10036c624: +0xd0 (last fire direction of a TargetsIndependently weapon) = (0, -1) (@0x100b15520)
+_INITIAL_AIM_DIR = (0.0, -1.0)
+
+
+def weapon_sprite_draw(side: "SideState", gd: "GameData", tower: "TowerState", ws: "WeaponState",
+                       spec: "WeaponSpec") -> None:
+    """[tv-super] The weapon sprite rotation set by ``CWeapon::Draw`` @0x10036d4ae (between ticks; read by the next
+    Fire through GetLaunchPosition). With the weapon's ``RotatesToTarget`` (+0xf5, ctor true): a
+    ``TargetsIndependently`` (+0x12c) weapon with a live target (+0xc8) and ``ShowRange`` (+0x19a, ctor true) faces its
+    last fire direction, ``RadToDeg(atan2(d) wrapped to [0, 2pi)) + 90`` with d = +0xd0; any other weapon takes the
+    tower angle (+0xbc). Modelled once per tick, before the weapon's FindTarget (= the draw after the previous tick);
+    only weapons with a sprite FirePosition are tracked (nothing else reads the sprite angle)."""
+    p = spec.params
+    if not p.get("RotatesToTarget", True) or weapon_fire_position(gd, spec) is None:
+        return
+    from bloonsim.engine.aircraft import angle_from_dir
+    from bloonsim.engine.targeting import row_of
+
+    live = False
+    if ws.target is not None:
+        r = row_of(side, ws.target)
+        live = r is not None and bool(side.bloons.alive[r]) and not bool(side.bloons.popped[r])
+    if p.get("TargetsIndependently") and live and p.get("ShowRange", True):
+        dx, dy = ws.private.get("aim_dir", _INITIAL_AIM_DIR)
+        ws.private["sprite_rot"] = angle_from_dir(f32(dx), f32(dy))
+    else:
+        ws.private["sprite_rot"] = f32(float(tower.flags.get("rot_game", 0.0)))
+
+
 def enter_cooldown(ws: "WeaponState") -> None:
     """``CWeapon::EnterCooldown``."""
     ws.phase = WeaponPhase.COOLDOWN
@@ -336,7 +409,9 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
     p = spec.params
     if p.get("FiresOnRoundEnd"):
         return
-    ws.target = find_weapon_target(side, gd, ctx, tower, spec, global_range=global_range)
+    if p.get("DefaultSprite"):
+        weapon_sprite_draw(side, gd, tower, ws, spec)  # [tv-super] the draw after the previous tick
+    ws.target = find_weapon_target(side, gd, ctx, tower, spec, global_range=global_range, ws=ws)
     if ws.target is not None:
         _update_aim(side, tower, ws)
     manual = bool(p.get("ManuallyFired"))
@@ -468,6 +543,16 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
     origin = launch_position(gd, tower)
     if origin != (tower.x, tower.y) and target_point is not None and not spec.params.get("ForwardFiring"):
         ws.aim_angle = heading_to(origin[0], origin[1], *target_point)
+    # [tv-super] CWeapon::Fire 0x10036df1d-0x10036df89: a weapon whose own sprite has a FirePosition starts its tasks
+    # at CWeapon::GetLaunchPosition instead, the direction to the target is taken from there, and a
+    # TargetsIndependently weapon keeps that direction (+0xd0) for its sprite rotation (weapon_sprite_draw)
+    wfp = weapon_fire_position(gd, spec)
+    if wfp is not None:
+        origin = weapon_launch_position(tower, ws, wfp)
+        if row is not None and target_point is not None:
+            ws.aim_angle = heading_to(origin[0], origin[1], *target_point)
+            if spec.params.get("TargetsIndependently"):
+                ws.private["aim_dir"] = (f32(f32(target_point[0]) - origin[0]), f32(f32(target_point[1]) - origin[1]))
     if tower.aim_point is not None and tower_field(gd, tower, "TargetIsWeaponOrigin", False):
         origin = (float(tower.aim_point[0]), float(tower.aim_point[1]))
     from bloonsim.engine.tasks import take_snapshot
@@ -522,7 +607,7 @@ def disabled_root_tasks(ws: "WeaponState", spec: "WeaponSpec") -> tuple[int, ...
 def trigger(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState", ws: "WeaponState",
             spec: "WeaponSpec") -> None:
     """Fire now and enter cooldown (abilities: WS4's ``use_ability`` calls this; ES §1.3 ``EnterCooldown``)."""
-    ws.target = find_weapon_target(side, gd, ctx, tower, spec)
+    ws.target = find_weapon_target(side, gd, ctx, tower, spec, ws=ws)
     try:
         fire(side, gd, ctx, tower, ws, spec)
     finally:
