@@ -46,7 +46,9 @@ class PlayerState:
     income: float  # float64
     lives: int
     income_timer: float = 0.0  # float32 (CPlayerGameController+0x10); pays when >= GiveCashTimer, remainder carried
-    income_multiplier: float = 1.0  # profile+0x138, INFERRED GiveCashAmountModifier
+    #: profile+0x138 (float, ctor 1.0; only CGameProfile::SetIncomeMultiplier writes it). NOT GiveCashAmountModifier:
+    #: that one scales the starting income (RulesInfo.initial_income; Battles TV trace 20261017_164552: 500 x 1.0)
+    income_multiplier: float = 1.0
     game_time: float = 0.0  # float64 match clock (CGameProfile+0x28), advanced in PROFILE
     powers: list[PowerTrackerState] = field(default_factory=list)  # loadout order (hotkeys 5/6/7)
     global_power_lock: float = 0.0  # float32 profile+0x240 (= PowerGlobalCooldown on use; 0 in Boosts Only)

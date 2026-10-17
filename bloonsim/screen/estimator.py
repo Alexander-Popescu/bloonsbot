@@ -305,11 +305,11 @@ class StateEstimator:
             return v
 
         self.trackers = {s: BloonTracker(speed) for s in self.sides}
-        self.cash = NumberFilter(float(r.start_cash), max_jump=None)
+        self.cash = NumberFilter(r.initial_cash, max_jump=None)
         self.lives = NumberFilter(float(r.start_lives), monotone=-1, max_jump=60, confirm=2)
         # unset until the first confident reading (the bot may attach mid-match); later jumps need confirmation
         self.round = NumberFilter(None, monotone=+1, max_jump=2, confirm=2, min_score=0.75)
-        self.income = NumberFilter(float(r.give_cash_amount), max_jump=400, confirm=2)
+        self.income = NumberFilter(r.initial_income, max_jump=400, confirm=2)
         self.period = float(r.give_cash_timer)
         self.payout_phase: float | None = None  # wall time of a seen payout
         self.own: dict[int, OwnTower] = {}
@@ -319,8 +319,8 @@ class StateEstimator:
         self.my_sends: list[tuple[SendBloons, float]] = []
         self.power_uses = {p: 0 for p in self.powers}
         self.power_last: dict[str, float] = {}
-        self.econ = OpponentEconomy(float(r.start_cash), float(r.start_cash), float(r.give_cash_amount),
-                                    float(r.give_cash_amount), self.period, start_t)
+        self.econ = OpponentEconomy(r.initial_cash, r.initial_cash, r.initial_income, r.initial_income, self.period,
+                                    start_t)
         self.frame_i = 0
         self.flags: dict[str, Any] = {"side_mismatch": False, "cash_disagreements": 0}
         self._last_hud: HudRead | None = None

@@ -82,6 +82,10 @@ def income_change(task: "TaskSpec", tctx: TaskContext) -> None:
         tower.flags["income_change_applied"] = True
     u = _collectables.draw_unit(tower, ctx) if tower is not None else 0.0
     delta = float(_collectables.lerp_range(p.get("MoneyRange", [0, 0]), u)) * float(p.get("MoneyMultiplier", 1.0))
+    bim = float(tctx.gd.rules.bonus_income_mul)
+    if bim != 1.0:
+        # [tv-bananza] x BonusIncomeMul (CGameRules+0xec, mulss @0x10062e476; Bananza.mode 2.0)
+        delta = f32(f32(delta) * f32(bim))
     update_income(ctx.ms, tctx.gd, ctx, tctx.owner_player, delta)
 
 

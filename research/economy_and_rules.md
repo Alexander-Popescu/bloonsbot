@@ -89,8 +89,9 @@ RedHotSpikesLimit 5 are dead config; per-power use limits come from each power's
 - **Payout:** `CPlayerGameController::FixedProcess` @0x1002232f0 adds frame time to a timer; when timer ≥ GiveCashTimer
   (rules+0xfc, constructed from SGameRulesInfo+0x198 = GiveCashTimer in `CGameRules::CGameRules` @0x10029c3cc) it subtracts 6.0
   (remainder carries over) and calls `CGameProfile::AddMoney(CalculateIncome(), source 4)`.
-  `CGameProfile::CalculateIncome` @0x10024ed96 = income (double, profile+0x118) × float multiplier (profile+0x138; inferred
-  = GiveCashAmountModifier 1.0). → **cash += income every 6 s**, starting income 250 → $41.67/s base.
+  `CGameProfile::CalculateIncome` @0x10024ed96 = income (double, profile+0x118) × float multiplier (profile+0x138, ctor 1.0;
+  **not** GiveCashAmountModifier, which multiplies the starting income instead: ES §2.3, CONFIRMED by the Battles TV
+  Bananza trace, income 500 × 1.0). → **cash += income every 6 s**, starting income 250 → $41.67/s base.
 - **Changes:** `CGameProfile::UpdateIncome(delta)` @0x10024edd0: income += delta, then clamp to ≥ MinGiveCashAmount (0) and, only if
   MaxGiveCashAmount > 0, ≤ max (−1 → no cap). Callers: `CBloonSpawningScreen::SendBloons` (sends, applied instantly at send time),
   `CIncomeChangeTask::FireAt` (powers/towers), `CIncomeBoostScreen::ButtonPressed` (eco powers).
@@ -224,5 +225,5 @@ yields (tower pool, upgrade ranks) — UNKNOWN. Lobby countdown 30 s.
 3. Condition for the 2.0 s vs 4.5 s next-round delay; exact meaning of InitialRoundDelay (assumed 6 s).
 4. Where PowerCooldownMultiplier 0.5556 and PowerGlobalCooldown 4 s are applied; field mapping of the 0.5 initial-cooldown flag.
 5. Energy: entry charge, recharge rate, buy_tower energy charge; currency of CostToQuit.
-6. Sell "value" composition; income multiplier at profile+0x138 assumed = GiveCashAmountModifier.
+6. Sell "value" composition. (Resolved: profile+0x138 is not GiveCashAmountModifier; ES §2.3.)
 7. Regrow mechanics and random-roll tower pool (not in JSON).

@@ -104,8 +104,8 @@ class OpponentModel:
         from bloonsim.analysis.eco import payout_ticks
 
         r = self.gd.rules
-        self.cash_est = float(r.start_cash)
-        self.income_est = float(r.give_cash_amount)
+        self.cash_est = r.initial_cash
+        self.income_est = r.initial_income
         self.payouts = payout_ticks(0.0, 0, 60 * 3600, period=float(r.give_cash_timer))
 
     @property
@@ -119,7 +119,7 @@ class OpponentModel:
         from bloonsim.match.economy import clamp_income
 
         gd = self.gd
-        mult = float(gd.rules.give_cash_amount_modifier)
+        mult = 1.0  # profile+0x138; GiveCashAmountModifier is already in the starting income (RulesInfo.initial_income)
         # 0. what the HUD shows: lives (when visible) and power activation banners
         if obs.opponent.lives is not None:
             self.lives = int(obs.opponent.lives)

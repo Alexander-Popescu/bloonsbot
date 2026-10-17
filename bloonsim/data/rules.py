@@ -46,12 +46,19 @@ class RulesInfo:
     # ---- Rules: economy ----
     give_cash_amount: float = _k("Rules", "GiveCashAmount", 0.0)
     give_cash_timer: float = _k("Rules", "GiveCashTimer", 0.0)
+    #: [tv-bananza] CGameRules::CGameRules 0x10029cadc-0x10029cb0c: GiveCashAmount (CGameRules+0x110, double)
+    #: *= (double)GiveCashAmountModifier (SGameRulesInfo+0x1a8, float) at construction, so the modifier scales the
+    #: starting income (``initial_income``), not the payout multiplier (profile+0x138 stays 1.0).
     give_cash_amount_modifier: float = _k("Rules", "GiveCashAmountModifier", 1.0)
     min_give_cash_amount: float = _k("Rules", "MinGiveCashAmount", 0.0)
     max_give_cash_amount: float = _k("Rules", "MaxGiveCashAmount", -1.0)
     can_earn_money: bool = _k("Rules", "CanEarnMoney", False)
     bloon_spawn_income_mul: float = _k("Rules", "BloonSpawnIncomeMul", 1.0)
     collectable_income_mul: float = _k("Rules", "CollectableIncomeMul", 1.0)
+    #: [tv-bananza] SGameRulesInfo+0x64 (CGameRuleFactory::Create 0x100086e98), ctor default 1.0 (0x10008a25b),
+    #: CGameRules+0xec: multiplies every CIncomeChangeTask delta (CIncomeChangeTask::FireAt 0x10062e45e-0x10062e476).
+    #: Absent from Default.mode; Bananza.mode sets 2.0.
+    bonus_income_mul: float = _k("Rules", "BonusIncomeMul", 1.0)
     monkey_town_income_multiplier: float = _k("Rules", "MonkeyTownIncomeMultiplier", 0.0)
     price_modifier: float = _k("Rules", "PriceModifier", 1.0)
     sell_price_modifier: float = _k("Rules", "SellPriceModifier", 0.0)
@@ -128,6 +135,23 @@ class RulesInfo:
     raw: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     #: "Section.Key" -> file that last set it
     sources: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def initial_cash(self) -> float:
+        """[tv-bananza] Starting cash: ``(double)(float(Money) * float(MoneyModifier))`` (CGameProfile::StartGame
+        0x10024e177-0x10024e183, SGameSetup+0x4 * +0x8 in float32). 1300 in Bananza (trace 20261017_164552)."""
+        from bloonsim.f32 import f32
+
+        return float(f32(f32(self.start_cash) * f32(self.money_modifier)))
+
+    @property
+    def initial_income(self) -> float:
+        """[tv-bananza] Starting income (profile+0x118, double): ``GiveCashAmount * (double)float(
+        GiveCashAmountModifier)`` (CGameRules ctor 0x10029cae4, CGame::LoadGameProfile 0x100215ede SetIncome). 500 in
+        Bananza, with the payout multiplier (profile+0x138) left at 1.0 (trace 20261017_164552)."""
+        from bloonsim.f32 import f32
+
+        return float(self.give_cash_amount) * float(f32(self.give_cash_amount_modifier))
 
     def source(self, field_name: str) -> str | None:
         """File (relative to ``GameModeDefinitions/``) that last set the JSON key behind a typed field."""

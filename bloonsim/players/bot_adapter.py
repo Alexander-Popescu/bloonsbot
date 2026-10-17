@@ -249,7 +249,7 @@ class SimBackend:
         opp = _get(world_model, "opponent")
         if me is None:
             raise ValueError("world model has no 'me'")
-        mine = self._player_spec(me, float(_get(me, "cash", 0.0)), float(self.gd.rules.give_cash_amount),
+        mine = self._player_spec(me, float(_get(me, "cash", 0.0)), self.gd.rules.initial_income,
                                  int(self.gd.rules.start_lives))
         theirs = self._player_spec(opp, opponent_cash, mine.income, mine.lives)
         players = (mine, theirs) if me_idx == 0 else (theirs, mine)

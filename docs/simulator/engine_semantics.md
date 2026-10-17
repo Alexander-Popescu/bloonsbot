@@ -248,6 +248,13 @@ if timer >= GiveCashTimer (6.0):
 
 It also unlocks card-battle hand cards (irrelevant here). The first payout comes when the float sum of 0.016666668f reaches 6.0f, at about the same time round 1 starts (§2.4). The mirror uses a double timer (`CNetworkGameController+0x268`) and is resynced every 2 s.
 
+**Mode multipliers on the economy** (CONFIRMED, [tv-bananza]; Battles TV trace `btdb_20261017_164552_swamp_Arena_m1`, ruleset Speed_Bananza, frame 1: cash 1300, income 500, income_mult 1.0):
+- `CalculateIncome` @0x10024ed96 = income (double, profile+0x118) × float profile+0x138. profile+0x138 is 1.0f from the `CGameProfile` ctor (0x100247551) and is written only by `SetIncomeMultiplier` @0x10024eea2. It is **not** `GiveCashAmountModifier`.
+- `GiveCashAmountModifier` (SGameRulesInfo+0x1a8, float) scales the starting income instead: the `CGameRules` ctor ends with `GiveCashAmount (CGameRules+0x110, double) *= (double)GiveCashAmountModifier` (0x10029cadc-0x10029cb0c), and `CGame::LoadGameProfile` calls `SetIncome(CGameRules+0x110)` (0x100215ede). So in Bananza income starts at 500 and every `UpdateIncome` delta (send eco, banks) adds to that 500 unscaled; the payout is income × 1.0.
+- `Setup.MoneyModifier` scales the starting cash: `CGameProfile::StartGame` 0x10024e177-0x10024e183, `cash = (double)(float(Money) × float(MoneyModifier))` (1300 in Bananza).
+- `BonusIncomeMul` (SGameRulesInfo+0x64, default 1.0 at 0x10008a25b, CGameRules+0xec; 2.0 in Bananza.mode) multiplies every `CIncomeChangeTask` delta (float32, `CIncomeChangeTask::FireAt` 0x10062e45e-0x10062e476). `BloonSpawnIncomeMul` (send eco, §8.1) and `CollectableIncomeMul` (pickups, §6.4) are the other two Bananza income keys.
+- Sim: `RulesInfo.initial_cash` / `initial_income`, `PlayerState.income_multiplier` = 1.0, `RulesInfo.bonus_income_mul` in `engine.tasks.special.income_change`. With all four keys at 1.0 (every Assault ruleset) nothing changes.
+
 ### 2.4 Round transitions (CONFIRMED; corrects earlier research)
 
 **Round 1.** `CGameScreen::StartGame` @0x1004cbe60 adds a round timer of `float(CGameRules+0x24)` seconds for round 1.
@@ -1396,7 +1403,7 @@ Code: `bloonsim/engine/aircraft.py`. Tests: `tests/re_air/`.
     2. `FiresOnRoundEnd` weapons fire here (0x10036ca53–0x10036caa3), honouring `NumberOfRoundsBetweenShots` (+0x164, counter +0x168).
     3. The farm reset described above.
   - Deposits: `AddFunds` @0x10036e1d8 caps at MaxMoney. `GivePlayerBankedMoney` @0x10036e23c pays the balance.
-  - IncomeChange: `CIncomeChangeTask::FireAt` @0x10062e31e → `CGameProfile::UpdateIncome` @0x10024edd0 **adds** the delta, so changes are cumulative. The delta is multiplied by BonusIncomeMul (`CGameRules+0xec`).
+  - IncomeChange: `CIncomeChangeTask::FireAt` @0x10062e31e → `CGameProfile::UpdateIncome` @0x10024edd0 **adds** the delta, so changes are cumulative. The delta is multiplied by BonusIncomeMul (`CGameRules+0xec`; sim `RulesInfo.bonus_income_mul`, 2.0 in Bananza, §2.3).
 - **Each shot:**
   - `RandomFire` (range 120, a random 0–2 s delay) spawns a `Collectable`.
   - Value: `lerp(MoneyRange…, u)` × CGameRules+0xdc (INFERRED `CollectableIncomeMul`), truncated (`CCollectableTask::FireAt` @0x1003b6218). `u` comes from the **tower RNG**.
@@ -1509,7 +1516,7 @@ libc `rand()` is seeded by `srand(time(NULL))` in `CApp::PreRenderInit` (0x10074
 3. `RemoveMoney(cost)` and `UpdateIncome` on the **sender's** profile, applied at once.
 4. `CRoundManager::SendBloonWave(waveId, set, camo, regen, sendNet = 1, toSelf = 0)` @0x1001567ae on the **mirror** of the opponent's game.
    - It builds an `SWaveInfo`: type, camo, regen, Quantity (+8), Interval (+0xc), duration = Quantity × Interval (+0x10), `sent = 1` (+0x14).
-   - **No `BloonSpawnTimeMul`/`BloonSpawnGapMul` is applied to sends.**
+   - **No `BloonSpawnTimeMul`/`BloonSpawnGapMul` is applied to sends.** Confirmed dynamically under `Modes/Speed.mode` (BloonSpawnTimeMul 0.4666662, BloonSpawnGapMul 0.7): the Battles TV trace `btdb_20261017_164552_swamp_Arena_m1` records a sent RedGroup1 (8 Reds, Interval 0.1) with `interval` 0.1 and `duration` 0.8 and a timer stepping by exactly dt from −0.1 (frames 38-42). Speed mode has no sent-wave spawn-time multiplier; the multipliers only scale natural rounds (`CRoundFactory::Create`, research/rounds.md §2).
    - For every active spawn modifier with the "player sent" flag (4), it copies (IntervalMult, RemainingTime, id) into the wave's modifier list.
    - It pushes the wave to the back of `rm+0x48` and sends network event 18.
 5. `BloonSpawnSendToSelf` (`CGameRules+0xab`) is false, so nothing is sent to one's own field.
@@ -1532,6 +1539,7 @@ The send therefore enters the receiver's queue **one network latency after it wa
 - Natural waves of the current round all run in parallel (`CRound::Process`).
 - The sent queue `rm+0x48` processes **only its head**. When the head has spawned everything, it is deleted, and the next wave becomes head and starts ticking on the **next** tick.
 - So the queue is a strict FIFO, one send at a time, and a send waits for the previous one to finish spawning.
+- **Arrival in an empty queue (G4, `gap:sent_head_first_tick`): evidence that the head ticks in its arrival tick.** In the Battles TV trace `btdb_20261017_164552_swamp_Arena_m1` (both fields mirrors) every send that arrives in an empty queue is first seen with `timer = −Interval + dt` (frame 38 and frame 1239 on field 1: −0.0833333 for Interval 0.1; the frame before shows no wave), while sends arriving behind a head are first seen at −Interval. So the message is applied before that tick's `CRoundManager::Process` and the new head is processed in the same tick. The sim still waits one tick (`SideSpawnerState.head_starts_next_tick`, NETWORK phase before ROUND_SPAWNING), which is the first divergence of that trace; changing it alters every send's spawn tick under the standard rules, so it is left to roadmap item A4 (a live/private-match trace should confirm the same order for the receiver's own field).
 
 **Timing within a wave.**
 - `CBloonWave::CBloonWave` @0x10034aaae sets `interval = duration / count`, which equals `Interval`, and `timer = −Interval`.
@@ -1707,6 +1715,14 @@ The Sandbox trace `game_data/traces/btdb_20261017_001524_p99111_m1.btrace` (snow
 - **Sandbox `MatchConfig.sandbox` flag**: no StartGame (`CGameScreen::Process` 0x1004ce9b5-0x1004ce9c9), no loss (0x100216fe5-0x100216ff9), free sends (`CSandboxHud::SendBloons` @0x10035a4fa).
 - **Tower vector draw-sorted after each placement**: `CTowerManager::DrawSortTowers` @0x10016e14e (from `tower_placement::complete_placement` 0x10053db6d).
 - **Dead projectiles are listed one more frame** with dead = 1 (and px = x after a collision death; trace tick 1726): the trace export/diff reproduce it (`trace.sim_export.DeadTaskRecorder`); the sim still drops them in CLEAN_TARGETS.
+
+### Battles TV trace, Speed Bananza (2026-10-17)
+
+`game_data/traces/battles_tv/btdb_20261017_164552_swamp_Arena_m1.btrace` (swamp, Arena, ruleset Speed_Bananza = Default + Medium + Arena + FreePowerups + Speed + Bananza; MonkeyAce/BananaFarm/HeliPilot vs NinjaMonkey/BananaFarm/SuperMonkey, the three Boosts Only powers). Spectating, so `player.cash` and `player.income` are lagging network copies and are not compared (`--ignore player.cash --ignore player.income`). Confirmed:
+
+- **Bananza income representation** (§2.3): frame 1 shows cash 1300, income 500, income_mult 1.0 on both fields. `GiveCashAmountModifier` scales the starting income (CGameRules ctor 0x10029cae4), `MoneyModifier` the starting cash (`CGameProfile::StartGame` 0x10024e177); the payout multiplier profile+0x138 stays 1.0. Five RedGroup1 sends move the (lagging) income 500 → 510, i.e. +2 each = IncomeChange 1 × BloonSpawnIncomeMul 2 added to the unscaled 500.
+- **Speed.mode has no sent-wave multiplier** (§8.1): BloonSpawnTimeMul 0.4666662 / BloonSpawnGapMul 0.7 leave a sent RedGroup1 at interval 0.1, duration 0.8. The apparent 5/6 ratio in the first diff (real −0.0833 vs sim −0.1) is one tick of dt, not a multiplier: the G4 queue-head timing (§8.3).
+- Matched (committed sim): ticks 1-37 on both fields (76 frames compared); first divergence trace tick 38, slot 1, `sent_queue[0].timer` (G4).
 
 C++ status: `bloonsim/cpp/ccore.cpp` (movement, grid, targeting scan, collision prefilter) has the speed, world-path and world-grid changes and matches Python bit for bit; the full-tick engine (`bloonsim/cpp/full`) runs bloons / spawning / rounds / sends natively but routes every state with a tower or live task, and Sandbox matches, to Python (`bloonsim.fast.bridge.NATIVE_TOWERS = False`) until `fs_towers.cpp` is re-synced with the tower fixes above.
 

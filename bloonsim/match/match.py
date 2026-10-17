@@ -136,7 +136,9 @@ def validate_config(config: "MatchConfig", gd: "GameData") -> None:
 
 
 def new_state(config: "MatchConfig", gd: "GameData") -> "MatchState":
-    """Initial state: Setup.Money, Setup.Health, GiveCashAmount, power trackers, empty sides, RNG from seed."""
+    """Initial state: Setup.Money x MoneyModifier, Setup.Health, GiveCashAmount x GiveCashAmountModifier (income
+    multiplier profile+0x138 = 1.0, CGameProfile ctor 0x100247551; RulesInfo.initial_cash / initial_income), power
+    trackers, empty sides, RNG from seed."""
     from bloonsim.engine.state import SideState
     from bloonsim.match.events import Event, EventKind
     from bloonsim.match.state import MatchState, PlayerState
@@ -147,8 +149,8 @@ def new_state(config: "MatchConfig", gd: "GameData") -> "MatchState":
     players = []
     for i, lo in enumerate(config.loadouts):
         names = effective_powers(gd, lo)
-        players.append(PlayerState(index=i, loadout=lo, cash=float(r.start_cash), income=float(r.give_cash_amount),
-                                   lives=int(r.start_lives), income_multiplier=float(r.give_cash_amount_modifier),
+        players.append(PlayerState(index=i, loadout=lo, cash=r.initial_cash, income=r.initial_income,
+                                   lives=int(r.start_lives), income_multiplier=1.0,
                                    powers=initial_trackers(gd, names)))
     sides = [SideState(index=i, map_name=config.map_name, map_side=config.map_sides[i]) for i in (0, 1)]
     ms = MatchState(config=config, players=players, sides=sides, rng=RngStreams(seed=int(config.seed)),
