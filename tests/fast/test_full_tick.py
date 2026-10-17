@@ -273,6 +273,54 @@ def test_tower_zoo_routed_to_python_identical(gd, cfull, towers, tiers, rnd, map
     assert r.python_ticks == 300
 
 
+def test_regrow_status_copy_identical(gd, cfull):
+    """[fix-regrow] A boosted regrow bloon regrows (UpgradeBloon: ClearStatusEffects(true) + GetCopy): a
+    BloonSpeedBoost with layers -1 is copied with its full duration back, one with a single layer is dropped. The
+    C++ engine (do_regrow) and Python (status.on_regrow) agree tick for tick."""
+    from bloonsim.constants import STATUS_FLAGS
+    from bloonsim.engine import bloons as eb
+    from bloonsim.engine.phases import StepContext
+    from bloonsim.engine.status import StatusInstance
+    from bloonsim.f32 import f32
+    from bloonsim.fast import Rollout
+
+    boost = STATUS_FLAGS["BloonSpeedBoost"]
+    m = _idle_match(gd, "py", "park", digest_every=0)
+    m.step(5)
+    ms = m.state
+    side = ms.sides[0]
+    order = list(gd.bloon_order)
+    ids = []
+    for layers, timer in ((-1, 2.9), (1, 2.95)):
+        bid = eb.add_bloon(side, gd, StepContext(ms=ms, gd=gd, tick=ms.tick), "Green", sent=True, camo=False,
+                           regrow=True)
+        row = side.bloons.row_of(bid)
+        side.bloons.spawned_type_idx[row] = order.index("Yellow")
+        side.bloons.regrow_history[bid] = (order.index("Yellow"), order.index("Green"))
+        side.bloons.regrow_timer[row] = f32(timer)
+        side.bloons.statuses[bid] = {boost: StatusInstance(
+            bit=boost, remaining=f32(3.0), layers_left=layers, speed_scale=f32(1.25), source_player=1,
+            params={"source": "BloonPower_Boost", "modifier_id": 1}, duration=f32(8.0))}
+        ids.append(bid)
+    from bloonsim.fast import bridge
+
+    assert bridge.check_supported(ms, gd) is None
+    py = Match.from_state(ms, gd)
+    r = Rollout(ms, gd)
+    assert r.is_native
+    for _ in range(12):
+        py.step(5)
+        r.step(5)
+        assert r.digest() == py.digest(), py.tick
+    assert r.python_ticks == 0
+    b = py.state.sides[0].bloons
+    new = {gd.bloon_order[int(b.type_idx[i])]: int(b.id[i]) for i in range(b.n) if b.alive[i] and int(b.id[i]) > ids[1]}
+    assert set(new) == {"Yellow"} and all(i not in b.statuses for i in ids)
+    kept = [b.statuses[i][boost] for i in (int(b.id[k]) for k in range(b.n)) if i in b.statuses and i > ids[1]]
+    assert len(kept) == 1 and kept[0].layers_left == -1 and float(kept[0].remaining) < 8.0 \
+        and float(kept[0].remaining) > 7.0  # full duration at the regrow, then counting down
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Rollout
 # ---------------------------------------------------------------------------------------------------------------

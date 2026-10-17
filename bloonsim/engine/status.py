@@ -724,6 +724,57 @@ def on_pop(side: "SideState", parent_id: int, child_ids: list[int], *, gd: "Game
                 _run_apply(side, gd, ctx, side.bloons.row_of(cid), new)  # [WS4b] AddStatusEffect -> Apply()
 
 
+def on_regrow(side: "SideState", old_id: int, new_id: int, *, gd: "GameData", ctx: "StepContext") -> None:
+    """[fix-regrow] The status half of ``CBloonManager::UpgradeBloon`` @0x10010bd22 (the new bloon's row must be in the
+    table):
+
+    * ``ClearStatusEffects(true)`` on the old bloon (@0x10010be1f; body @0x10017270c): every effect whose layer count
+      +0x68 is not -1 loses a layer (+0x6c); one reaching 0 runs ``Remove`` (vtable +0x28) and is erased, the others
+      stay (the same rule as a pop).
+    * @0x10010c07e-0x10010c0e1: for every survivor, ascending type, ``GetCopy`` (vtable +0x10) then
+      ``AddStatusEffect(copy, false, false)`` on the new bloon (StatusImmunity mask +0x298, ``Apply`` on insertion).
+      Unlike ``PopBloon`` (@0x10010b7bb) there is **no** TargetingFilter test, and the regen timer is not carried
+      (``PopBloon`` copies +0xac to its first child only; ``CRegenStatusEffect::GetCopy`` zeroes it, @0x1001eab70).
+
+    GetCopy is the per-type copy of ``_copy_for_child``: glue's DoT timer restarts at 0, Slow/BloonSpeedBoost get their
+    full duration back, Napalm (@0x1001e9f82: remaining +0x18 and timer +0x22c) and DamageOverTime (@0x100090058:
+    timer +0x78) keep their timers. Real trace mine_Arena_m1 tick 10043: a glued regrow Green regrows with its glue DoT
+    timer at 0 (next layer at tick 10170, not 10069)."""
+    b = side.bloons
+    sts = b.statuses.get(old_id)
+    if not sts:
+        b.statuses.pop(old_id, None)
+        return
+    survivors: list[StatusInstance] = []
+    dropped: list[StatusInstance] = []
+    for bit in sorted(sts):
+        st = sts[bit]
+        if bit & _OVERKILL_MASK or st.layers_left == -1:  # 1000 / -1 layers: never dropped (see on_pop)
+            survivors.append(st)
+        elif st.layers_left - 1 > 0:
+            survivors.append(dataclasses.replace(st, layers_left=st.layers_left - 1, params=dict(st.params)))
+        else:
+            dropped.append(dataclasses.replace(st, layers_left=0))
+    if dropped:
+        orow = b.row_of(old_id)
+        for st in dropped:  # ClearStatusEffects @0x1001728bc: Remove() while the effect is still on the old bloon
+            _run_remove(side, gd, ctx, orow, st)
+    b.statuses.pop(old_id, None)
+    row = b.row_of(new_id)
+    type_name = _bloon_type_name(gd, side, row)
+    bdef = gd.bloons[type_name]
+    for st in survivors:
+        if status_name(st.bit) in bdef.status_immunity and not bool(st.params.get("IgnoreImmunity", False)):
+            continue
+        new = _copy_for_child(st, ctx)
+        if not _add_instance(side, new_id, new, allow_override=False):
+            continue
+        if new.bit & _OVERKILL_MASK:
+            _overkill_copy_apply(side, new_id, new)
+        else:
+            _run_apply(side, gd, ctx, row, new)
+
+
 def _overkill_copy_apply(side: "SideState", cid: int, st: StatusInstance) -> None:
     """[verify2] ``Apply`` of a MultiLayerDamage / RBEDamage copy on a child. PopBloon @0x10010b5f0-0x10010b6fe deals
     the child its overflow damage *before* copying the statuses (@0x10010b714), so the copy sees the child's health

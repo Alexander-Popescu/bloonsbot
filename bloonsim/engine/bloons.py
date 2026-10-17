@@ -38,7 +38,8 @@ child's TrueRBE). With X = f32(TrueRBE - maxHealth) of the parent: no children w
 **Regrow**: every 3.0 s the bloon grows back one step of its own type history ([RE-BLOONS] CONFIRMED lineage; the
 timer runs at every type, a one-entry history does nothing). The timer runs at half rate when glued and pauses
 under Ice/Shred/MoveOnCurve/Vac/Misdirection. The regrown bloon is a new full-health bloon appended at the same
-distance, keeping hit memory and statuses; its timer restarts at 0 (GetCopy).
+distance, keeping hit memory; its timer restarts at 0 (GetCopy). Its statuses go through ClearStatusEffects(true) and
+GetCopy as on a pop (``engine.status.on_regrow``).
 
 **Natural list**: bloons added with ``sent = false`` count in ``SideState.round.natural_alive`` until popped or
 leaked (children never count). Round completion depends on it (``match.rounds``).
@@ -1102,7 +1103,8 @@ def regrow_target(t: BloonTables, cur: int, spawned: int, choice: str) -> int | 
 
 def _regrow(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, row: int,
             pending: list[dict[str, Any]]) -> None:
-    """``UpgradeBloon``: replace with a full-health bloon one layer up, same distance, same memory/statuses."""
+    """``UpgradeBloon``: replace with a full-health bloon one layer up, same distance and memory; the statuses are
+    copied as on a pop (``engine.status.on_regrow``)."""
     b = side.bloons
     cur = int(b.type_idx[row])
     spawned = int(b.spawned_type_idx[row])
@@ -1129,7 +1131,8 @@ def _regrow(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTable
     fp = bool(b.freeplay[row])
     hp = initial_health(gd, t.order[nxt], side.round.round, sent=False, freeplay=fp)
     # [RE-BLOONS] CONFIRMED: CBloonManager::UpgradeBloon @0x10010bd22 builds a full-health bloon (Construct) and copies
-    # the statuses with GetCopy, which resets the regen timer (+0xac = 0): the regrown bloon starts at 0.
+    # the statuses with GetCopy, which resets the regen timer (+0xac = 0, CRegenStatusEffect::GetCopy @0x1001eab70):
+    # the regrown bloon starts at 0.
     pending.append(dict(
         id=new, alive=True, popped=False, type_idx=nxt, spawned_type_idx=spawned, health=hp, max_health=hp,
         route=int(b.route[row]), distance=float(b.distance[row]), x=float(b.x[row]), y=float(b.y[row]),
@@ -1137,12 +1140,21 @@ def _regrow(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTable
         regrow_timer=0.0, sent=bool(b.sent[row]), natural=False,
         underground=bool(b.underground[row]) and bool(t.can_go_underground[nxt]),
         spawn_round=int(b.spawn_round[row]), freeplay=fp))
-    for d in (b.hit_ring, b.moab_ancestors, b.statuses, b.last_damage_type):
+    for d in (b.hit_ring, b.moab_ancestors, b.last_damage_type):
         if old in d:
             d[new] = d.pop(old)
     b.regrow_history.pop(old, None)
     if new_hist is not None:
         b.regrow_history[new] = new_hist
+    if b.statuses.get(old):
+        # [fix-regrow] CONFIRMED UpgradeBloon @0x10010be1f ClearStatusEffects(true) on the old bloon, then
+        # @0x10010c07e-0x10010c0e1 every survivor's GetCopy (vtable +0x10) goes through AddStatusEffect(copy, false,
+        # false) on the new one: the copies (e.g. a glue DoT timer restarting at 0) need the new row in the table
+        from bloonsim.engine import status as status_mod
+
+        _flush(side, pending)
+        status_mod.on_regrow(side, old, new, gd=gd, ctx=ctx)
+    b.statuses.pop(old, None)
     b.alive[row] = False
     _leave_natural_list(side, row)
     st = side.stats

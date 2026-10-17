@@ -665,13 +665,35 @@ static void do_regrow(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending)
     nr.camo = b.camo[row] && !nt.camo_immune; nr.regrow = true; nr.regrow_timer = 0.0f; nr.sent = b.sent[row];
     nr.natural = false; nr.underground = b.underground[row] && nt.can_ug; nr.spawn_round = b.spawn_round[row];
     nr.freeplay = fp;
-    // for d in (hit_ring, moab_ancestors, statuses, last_damage_type): d[new] = d.pop(old)
+    // for d in (hit_ring, moab_ancestors, last_damage_type): d[new] = d.pop(old)
     if (b.hit_ring.st[row]) { nr.st_ring = stamp(); nr.ring = std::move(b.hit_ring.v[row]); b.hit_ring.st[row] = 0; }
     if (b.moab_ancestors.st[row]) { nr.st_anc = stamp(); nr.anc = std::move(b.moab_ancestors.v[row]); b.moab_ancestors.st[row] = 0; }
-    if (b.statuses.st[row]) { nr.st_statuses = stamp(); nr.statuses = std::move(b.statuses.v[row]); b.statuses.st[row] = 0; b.statuses.v[row].clear(); }
     if (b.last_damage_type.st[row]) { nr.st_ldt = stamp(); nr.ldt = b.last_damage_type.v[row]; b.last_damage_type.st[row] = 0; }
     b.regrow_history.st[row] = 0;
     if (has_new_hist) { nr.st_hist = stamp(); nr.hist = std::move(new_hist); }
+    // engine.status.on_regrow: ClearStatusEffects(true) (a layer lost, 0 -> dropped), then GetCopy + AddStatusEffect
+    // on the new bloon (StatusImmunity, no TargetingFilter). Natively only BloonSpeedBoost (bridge check_supported):
+    // its GetCopy restores the full duration (full_duration) and it has no Apply/Remove.
+    if (b.statuses.st[row]) {
+        std::vector<StatusInst> sts = std::move(b.statuses.v[row]);
+        b.statuses.st[row] = 0;
+        b.statuses.v[row].clear();
+        std::sort(sts.begin(), sts.end(), [](const StatusInst& a, const StatusInst& z) { return a.bit < z.bit; });
+        std::vector<StatusInst> out;
+        static int k_ignore = intern("IgnoreImmunity");
+        for (auto& st : sts) {
+            if (!(st.bit & OVERKILL_MASK) && st.layers_left != -1) {
+                if (st.layers_left - 1 <= 0) continue;
+                st.layers_left -= 1;
+            }
+            const Val* ig = dget(st.params, k_ignore);
+            bool force = ig && ((ig->t == Val::BOOL && ig->b) || (ig->t == Val::INT && ig->i != 0));
+            if (status_immune(nt, st.bit) && !force) continue;
+            if (st.bit == ST_BLOON_SPEED_BOOST && !st.permanent) st.remaining = st.duration;  // full_duration
+            out.push_back(std::move(st));
+        }
+        if (!out.empty()) { nr.st_statuses = stamp(); nr.statuses = std::move(out); }
+    }
     pending.push_back(std::move(nr));
     b.alive[row] = 0;
     leave_natural_list(side, row);
