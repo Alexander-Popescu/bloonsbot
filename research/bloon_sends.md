@@ -42,7 +42,7 @@ Camo/regrow do **not** change IncomeChange (`CalculateIncomeChange` has no camo/
 Discrepancy: tutorial text in `hints.json` says "Camouflage Bloons cost three times the normal price" — outdated; data (2.2×) and wiki multiplatform table (Regrow 1.8×, unlock 8; Camo 2.2×, unlock 12) agree with each other.
 
 ### Queue / timing behaviour (binary)
-- Max 5 sends queued (above). `SendBloons` refuses when the queue is full or cash < cost.
+- Max 5 sends queued (above), tested by the **sender** only: `SendBloons` refuses when its *mirror* of the opponent's queue is full or cash < cost. The receiver (`HandleSentBloonWave` @0x1004dcf4e) enqueues every arriving wave without a test, so a real queue can briefly hold 6 when the mirror ran ahead ([fix-sends], ES §8.1-8.2; swamp Battles TV trace tick 3659).
 - `CRoundManager::Process` @0x100155f04 processes **only the head** of the send queue each frame; a send starts spawning only after the previous one has spawned its last bloon (sequential, FIFO). So total spawn time of a queue = Σ(Quantity × Interval).
 - No per-send cooldown field exists in the data; the only throttles are the 5-slot queue, cash, and unlock round.
 - Sent bloons go to the opponent (Assault); `BloonSpawnSendToSelf` = false (Default.mode; only PlayWithFire sets true).

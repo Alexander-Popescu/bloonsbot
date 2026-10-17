@@ -177,7 +177,7 @@ The sim models this as follows:
   | Host round start | `host_start_round` | (same game time when clocks are in sync) |
   | Net tick | `net_tick` (2 s) | updates what each player's mirror knows of the opponent's cash and income. |
 - **Mirror divergence and empty-region sync are not simulated.** Observations of the opponent's board read the authoritative field (`UnknownsConfig.observe_opponent_field`).
-- The sender's queue-full check uses its mirror. The sim approximates the mirror as the receiver's queue plus sends in flight (`UnknownsConfig.sender_queue_check`).
+- The sender's queue-full check uses its mirror (CONFIRMED, ES §8.1): the receiver's queue as it will be when the purchase arrives (queued and in-flight waves still spawning on the arrival tick; `UnknownsConfig.sender_queue_check = "mirror"`). The receiver never refuses a wave, so a real queue can exceed 5.
 - **Leaks** cost the field owner the file RBE. Lives ≤ 0 sets `game_over`, and END_CHECK produces the result.
 - **Coordinates are side-local** (240×320 mask px). Only the UI maps them to the screen. The `.map` side of player 0 is `UnknownsConfig.player0_side`.
 - **Host:** `UnknownsConfig.host_slot` (INFERRED 0). It decides round scheduling and the order of the tower reseed.

@@ -58,10 +58,10 @@ void process_spawning(Ctx& c) {
     }
 }
 
-// engine.spawning.enqueue_sent_wave (+ sent_wave_runtime)
-bool enqueue_sent_wave(Ctx& c, Side& side, int bloonset, bool camo, bool regrow, i64 sender) {
-    if ((i64)side.spawner.send_queue.size() >= 5) return false;
-    const SendDef& sd = c.d.sends[c.d.send_index.at(bloonset)];
+// engine.spawning.sent_wave_runtime
+static WaveRuntime sent_wave_runtime(const Data& d, const Side& side, int bloonset, bool camo, bool regrow,
+                                     i64 sender) {
+    const SendDef& sd = d.sends[d.send_index.at(bloonset)];
     WaveRuntime w;
     i64 q = sd.quantity;
     double iv = f32(sd.interval);
@@ -78,12 +78,86 @@ bool enqueue_sent_wave(Ctx& c, Side& side, int bloonset, bool camo, bool regrow,
     w.bloonset = bloonset;
     w.has_sender = true;
     w.sender = sender;
+    return w;
+}
+
+// engine.spawning.enqueue_sent_wave: the receiver never refuses a wave (HandleSentBloonWave has no queue test)
+bool enqueue_sent_wave(Ctx& c, Side& side, int bloonset, bool camo, bool regrow, i64 sender) {
+    WaveRuntime w = sent_wave_runtime(c.d, side, bloonset, camo, regrow, sender);
     w.queued_tick = c.tick;
     Spawner& sp = side.spawner;
     bool was_empty = sp.send_queue.empty();
     sp.send_queue.push_back(std::move(w));
     if (was_empty) emit_started(c, side, sp.send_queue.back(), c.tick);  // G4: ticks in its arrival tick
     return true;
+}
+
+// engine.spawning.wave_remaining_ticks (the exact float32 recurrence of tick_wave, modifiers included)
+static i64 wave_remaining_ticks(const WaveRuntime& w) {
+    i64 left = w.remaining_count;
+    if (left <= 0) return 0;
+    double t = w.timer;
+    std::vector<double> rem, mults;
+    std::vector<size_t> live;
+    for (size_t i = 0; i < w.modifiers.size(); i++) {
+        mults.push_back(f32(w.modifiers[i].interval_multiplier));
+        rem.push_back(w.modifiers[i].remaining);
+        live.push_back(i);
+    }
+    i64 ticks = 0;
+    while (left > 0) {
+        ticks++;
+        t = f32(t + DT);
+        double mult = 1.0;
+        if (!live.empty()) {
+            std::vector<size_t> keep;
+            for (size_t i : live) {
+                if (rem[i] < 0) continue;
+                mult = f32(mult * mults[i]);
+                rem[i] = f32(rem[i] - DT);
+                keep.push_back(i);
+            }
+            live.swap(keep);
+        }
+        double thr = f32(w.interval * mult);
+        if (t >= thr) {
+            t = f32(t - thr);
+            left--;
+        }
+        if (ticks > 50000000) break;  // defensive (Python raises)
+    }
+    return ticks;
+}
+
+// match.sends._arrival_tick
+static i64 arrival_tick(double deliver_at, double now, i64 tick, i64 posted_tick) {
+    i64 j = (i64)std::ceil((deliver_at - now) / DT - 1e-9);
+    i64 a = tick + (j > 0 ? j : 0);
+    return a > posted_tick + 1 ? a : posted_tick + 1;
+}
+
+// match.sends.queued_against ("mirror"): the receiver's queue as it will be when a purchase made now arrives
+i64 queued_against(const State& s, int sender) {
+    const Side& side = s.sides[1 - sender];
+    double now = s.time();
+    i64 t = s.tick;
+    i64 arrive = arrival_tick(now + s.network_latency, now, t, t);
+    i64 cursor = t, present = 0;
+    for (auto& w : side.spawner.send_queue) {
+        i64 fin = cursor + wave_remaining_ticks(w) - 1;
+        cursor = fin + 1;
+        if (fin >= arrive) present++;
+    }
+    for (auto& m : s.network) {
+        if (m.kind != K::sent_wave || m.sender != sender) continue;
+        i64 a = arrival_tick(m.deliver_at, now, t, m.posted_tick);
+        const Val* bs = dget(m.payload, K::bloonset);
+        WaveRuntime w = sent_wave_runtime(*s.data, side, bs->s, false, false, sender);
+        i64 fin = (a > cursor ? a : cursor) + wave_remaining_ticks(w) - 1;
+        cursor = fin + 1;
+        if (fin >= arrive) present++;
+    }
+    return present;
 }
 
 // ------------------------------------------------------------------------------------------------------------

@@ -501,13 +501,6 @@ static ActionRes make_result(Ctx& c, const PendingAction& a, bool ok, int reason
     return r;
 }
 
-static i64 queued_against(const State& s, int sender) {
-    i64 q = (i64)s.sides[1 - sender].spawner.send_queue.size();
-    for (auto& m : s.network)
-        if (m.kind == K::sent_wave && m.sender == sender) q++;
-    return q;
-}
-
 static ActionRes do_send(Ctx& c, const PendingAction& a) {
     const Data& d = c.d;
     int player = (int)a.player;

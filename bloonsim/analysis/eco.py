@@ -404,7 +404,7 @@ def max_cash_at(state: "MatchState", player: int, horizon_s: float, gd: "GameDat
     cur = base
     t = es.tick
     while t < hz and len(sends) < max_sends:
-        room = SEND_QUEUE_SIZE - sum(1 for p in pops if p >= t)
+        room = SEND_QUEUE_SIZE - sum(1 for p in pops if p >= t + view.latency_ticks)  # the sender's mirror
         bought = False
         if room > 0:
             k = n_payouts_from(t)
@@ -433,7 +433,7 @@ def max_cash_at(state: "MatchState", player: int, horizon_s: float, gd: "GameDat
         nxt = [p + 1 for p in pays if p >= t][:1]
         nxt += [f.tick + 1 for f in flows if f.tick >= t][:1]
         if room <= 0:
-            nxt += [min(p for p in pops if p >= t) + 1]
+            nxt += [min(p for p in pops if p >= t + view.latency_ticks) + 1 - view.latency_ticks]
         t = max(t + 1, min(nxt)) if nxt else hz
     final = project(es, hz, actions, flows, reserve=reserve)
     return EcoPlan(sends=sends, actions=actions, projection=final, baseline=base, horizon_ticks=hz - es.tick,

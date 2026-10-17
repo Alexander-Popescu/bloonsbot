@@ -151,15 +151,17 @@ def test_fast_forward_natural_waves_matches_real_spawning(harness):
     assert a.ms.sides[0].round.pattern_pos == b.ms.sides[0].round.pattern_pos
 
 
-def test_queue_holds_five_and_sixth_fails(harness):
+def test_receiver_queue_never_refuses_a_wave(harness):
+    """[fix-sends] HandleSentBloonWave -> SendBloonWave(sendNet=0) has no queue test (only the sender's mirror check
+    does): a sixth arriving wave is queued (swamp trace: 6 waves on field 0 in frame 3659)."""
     h = harness("park")
     side = h.ms.sides[0]
     ctx = h.ctx()
     for _ in range(SEND_QUEUE_SIZE):
         assert spawning.enqueue_sent_wave(side, h.gd, ctx, "BlueGroup1", camo=False, regrow=False, sender=1)
     assert spawning.is_send_queue_full(side)
-    assert not spawning.enqueue_sent_wave(side, h.gd, ctx, "BlueGroup1", camo=False, regrow=False, sender=1)
-    assert len(side.spawner.send_queue) == SEND_QUEUE_SIZE
+    assert spawning.enqueue_sent_wave(side, h.gd, ctx, "BlueGroup1", camo=False, regrow=False, sender=1)
+    assert len(side.spawner.send_queue) == SEND_QUEUE_SIZE + 1
 
 
 def test_sent_camo_regrow_flags_and_moab_immunity(harness):
