@@ -148,6 +148,9 @@ class UnknownsConfig:
     #: its ctor state IDLE (+0x60 = 2 @0x10036c5c6), CWeapon::Process (frozen only for ManuallyFired/+0x188 weapons,
     #: 0x10036d00f-0x10036d02f) begins firing (RequiresTargetToFire false) and CWeapon::Fire @0x10036db8e fires while
     #: shots(+0x140) < MaxShots(+0x130): MaxShots shots, the data CooldownTime (1.0 s) + wind-up apart.
+    #: [fix-farm] Real trace btdb_20261017_164552_swamp_Arena_m1 field 0: farm 799 placed at tick 134 (round 0) fires at
+    #: 135 and 197 (62 ticks apart), its Fire is refused at 259; a between-round 1/0 (MaxShots 3) keeps shots 2 (the
+    #: CTowerUpgradedEvent rescale runs only during a round, engine.weapons.on_tower_upgraded) and fires again at 321.
     farm_between_rounds: str = "fire_immediately"
     #: Sell value basis: trunc(SellPriceModifier x value).
     #: [RE-UPG] CONFIRMED "total_spent": CGameRules::CalculateTowerSellPrice @0x10029d020 reads tower +0x1b4

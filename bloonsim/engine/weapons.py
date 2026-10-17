@@ -20,7 +20,8 @@ IDLE:     if not ManuallyFired and the slot is enabled and the mode is not disab
 * Between rounds, ManuallyFired and StartsOnCooldown weapons don't advance their timers. ``StartsOnCooldown``
   weapons are created in COOLDOWN.
 * Farms (``AllowFiringOnlyOnRoundStart``, ``SpreadCooldownOverRound`` default true): at round start the shot count
-  resets, ``CooldownTime = spawn window / MaxShots``, and the weapon enters cooldown.
+  resets, ``CooldownTime = spawn window / MaxShots``, and the weapon enters cooldown. [fix-farm] An upgrade during a
+  round re-spreads ``CooldownTime`` with the new MaxShots and rescales the shot count (:func:`on_tower_upgraded`).
 * ``Fire`` creates the weapon's tasks immediately (they first run next tick). Each task gets a **snapshot of the
   tower's modifier stack**.
 
@@ -775,6 +776,87 @@ def reset_for_round(side: "SideState", ws: "WeaponState", spec: "WeaponSpec") ->
             else:
                 ws.cooldown_override = f32(f32(side.round.spawn_window) / f32(mx))
         enter_cooldown(ws)
+
+
+def _round_half_up(v: float) -> float:
+    """``MATHS::roundf`` @0x1007daf3a: ``floorf(v)`` when ``v - floorf(v) < 0.5`` (@0x100b0daa8), else ``ceilf(v)``
+    (NaN stays NaN)."""
+    import math
+
+    if v != v or math.isinf(v):
+        return v
+    lo = float(math.floor(v))
+    return lo if f32(v - lo) < 0.5 else float(math.ceil(v))
+
+
+def _cvttss2si_u32(v: float) -> int:
+    """``cvttss2si`` to a 64-bit register, low 32 bits stored as the unsigned shot count (+0x140). NaN, inf and
+    |v| >= 2^63 give the integer indefinite 0x8000000000000000, i.e. 0."""
+    import math
+
+    if v != v or math.isinf(v) or abs(v) >= 2.0 ** 63:
+        return 0
+    return int(v) & 0xFFFFFFFF
+
+
+def rescale_shots(shots: int, total_ammo: int, max_shots: int) -> int:
+    """[fix-farm] The shot count after an upgrade during a round (``CWeapon::HandleEvent(CTowerUpgradedEvent)``
+    0x10036ccf2-0x10036cd48): ``shots = cvttss2si(roundf(f32(f32(shots) / f32(-TotalAmmo)) * f32(MaxShots)))``,
+    with ``-TotalAmmo`` (+0xfc negated) = the MaxShots stored at the weapon's last reset (see
+    :func:`on_tower_upgraded`) and ``MaxShots`` (+0x130) already the upgraded value."""
+    old = f32(float(-int(total_ammo)))
+    s = f32(float(int(shots) & 0xFFFFFFFF))
+    if old == 0.0:  # divss by +0: NaN for 0/0, +inf otherwise
+        q = float("nan") if s == 0.0 else float("inf")
+    else:
+        q = f32(s / old)
+    v = f32(q * f32(float(int(max_shots) & 0xFFFFFFFF)))  # inf/NaN pass through struct packing unchanged
+    return _cvttss2si_u32(_round_half_up(v))
+
+
+def on_tower_upgraded(side: "SideState", tower: "TowerState", old_rt: Any, new_rt: Any,
+                      fresh_slots: tuple[int, ...] | list[int] = ()) -> None:
+    """[fix-farm] ``CWeapon::HandleEvent(CTowerUpgradedEvent)`` @0x10036ccb4 (CONFIRMED), sent by
+    ``CTowerManager::UpgradeTower`` after ApplyUpgrade / IncrementUpgradeLevel and before FirePlacementSequence
+    (0x10016e870-0x10016e8bb), to every ``AllowFiringOnlyOnRoundStart`` (+0xf9) weapon (only those subscribe,
+    ``CWeapon::SetUserTower`` 0x10036ce26-0x10036ce52), swapped-in weapons included:
+
+    * while the round is active (round manager +0x40) and the event's tower is the weapon's user tower: the shot
+      count is rescaled to the new MaxShots (:func:`rescale_shots`) and, with ``SpreadCooldownOverRound`` (+0xfa),
+      ``CooldownTime (+0x194) = round duration (rm+0x3c) / MaxShots``. Phase and timer are untouched: a running
+      cooldown continues against the new, shorter CooldownTime;
+    * always (+0xf9 and +0xfa): TotalAmmo (+0xfc) and +0x104 = -MaxShots (0x10036cd8f-0x10036cdd2).
+
+    +0xfc is not kept as state: the round-start (0x10036caf1-0x10036cb22) and mid-round spawn
+    (0x10036cc24-0x10036cc55) resets and every upgrade event write -MaxShots into it, so for a spread weapon edited in
+    place it is -(the previous resolved MaxShots); a weapon swapped in by this upgrade still has its file TotalAmmo
+    (ctor default -1 @0x10036c67e), as has a non-spread weapon (Wired Funds). Real trace
+    btdb_20261017_164552_swamp_Arena_m1: farm 811 (placed mid-round 1 at tick 745, cooldown 5.7207/2) bought 1/0 and
+    2/0 before its first shot and fired at tick 794-795 = 0.8167 s = 5.7207/7 after placement; farm 762 (field 1,
+    round 2, 1/0 with 3 of 3 shots) bought 2/0 at tick 2142: shots 3 -> 7 = 3/3*7."""
+    if not side.round.active:
+        return
+    for ws in tower.weapons:
+        if ws is None or ws.slot >= len(new_rt.weapons) or new_rt.weapons[ws.slot] is None:
+            continue
+        p = new_rt.weapons[ws.slot].params
+        if not p.get("AllowFiringOnlyOnRoundStart"):
+            continue
+        spread = bool(p.get("SpreadCooldownOverRound", True))
+        old_w = None
+        if ws.slot not in fresh_slots and old_rt is not None and ws.slot < len(old_rt.weapons):
+            old_w = old_rt.weapons[ws.slot]
+        if spread and old_w is not None:
+            total = -int(old_w.params.get("MaxShots", 0) or 0)
+        else:
+            total = p.get("TotalAmmo")
+            total = -1 if total is None else int(total)
+        mx = int(p.get("MaxShots", 0) or 0)
+        ws.shots_this_round = rescale_shots(ws.shots_this_round, total, mx)
+        if spread:
+            from bloonsim.engine.collectables import spread_cooldown
+
+            ws.cooldown_override = spread_cooldown(side.round.spawn_window, mx)
 
 
 def on_round_start(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
