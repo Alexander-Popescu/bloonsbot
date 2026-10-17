@@ -260,7 +260,9 @@ def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player:
     if pd.category == POWER_CATEGORY_TOWER:
         _fire_power_tasks(ms, gd, ctx, player, player, pd)  # ActivateTowerBoost on the caster's field
         target_side = player
-    elif pd.category == POWER_CATEGORY_BLOON:
+    elif pd.category == POWER_CATEGORY_BLOON and pd.targeting_side != "Self":
+        # [pw-bloon] ActivateBloonBoost @0x1004d4eaa fires TargetingSide Self powers (Camo Regrow Efficiency) on the
+        # caster's own field (0x1004d51a5): they take the generic branch below, at once, like Tower Boost
         _post(ms, ctx, player, "bloon_boost", {"power": pd.type_name, "source": pd.type_name, "caster": player,
                                                "target": opponent})
         target_side = opponent
@@ -301,6 +303,10 @@ def on_message(ms: "MatchState", gd: "GameData", ctx: "StepContext", msg: "NetMe
     caster = int(payload.get("caster", msg.sender))
     x, y = payload.get("x"), payload.get("y")
     placed = pd.placement_mode == "Tower" and x is not None and y is not None
+    if pd.type_name == "BloonPower_MegaBoost":  # [pw-bloon] hard-coded modifier, ActivateBloonBoost @0x1004d4f36
+        from bloonsim.engine.tasks.powers_bloon import apply_mega_boost
+
+        apply_mega_boost(ms.sides[target], ctx, caster)
     _fire_power_tasks(ms, gd, ctx, caster, target, pd, x if placed else None, y if placed else None)
 
 

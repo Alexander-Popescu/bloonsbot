@@ -20,8 +20,9 @@
 * The round is the sender's own round counter (``SideState.round.round``, ``CRoundManager+0x28``).
 * Bloon Boost does **not** attach to the purchase. It acts on the receiving field when the bloons spawn
   (``engine.bloons.add_bloon``).
-* Power cost/eco factors (Budget Bloons, Camo/Regrow Efficiency, eco powers) do not exist in Boosts Only; they are
-  1 here until a workstream implements those powers.
+* Power cost factors: every spawn modifier of the sender's own field (``CalculateSetCost``; [pw-bloon]
+  ``engine.tasks.powers_bloon.send_cost_multiplier``: Camo Regrow Efficiency, Budget Bloons' BloonCostMultiplier).
+  Power eco factors (IncomeNegative/PositiveMultiplier) are still 1.
 
 Rejection order: unknown send, unlock round, camo/regrow availability (the menu buttons), queue full, cash
 (``SendBloons`` checks the queue before the cash).
@@ -123,11 +124,11 @@ def quote(ms: "MatchState", gd: "GameData", player: int, bloonset: str, camo: bo
         # [RE-BLOONS] CONFIRMED CBloonSpawningScreen::CalculateSetCost @0x1004b43b0 (float32, this order): m = 1.0
         # (@0x100b0dfb0) x spawn-modifier cost mults (none here); type <= 0xfff only: m = f32(m * CamoCostMod
         # rules+0x34c), then m = f32(m * RegenCostMod rules+0x35c); cost = f32(m * Cost(set+0x40)).
-        m = 1.0
-        if camo and not moab:
-            m = f32(m * f32(rules.camo_cost_mod))
-        if regrow and not moab:
-            m = f32(m * f32(rules.regen_cost_mod))
+        # [pw-bloon] the spawn-modifier cost mults of the sender's own field (Camo Regrow Efficiency, Budget Bloons):
+        # engine.tasks.powers_bloon.send_cost_multiplier (identical to the plain product without modifiers)
+        from bloonsim.engine.tasks.powers_bloon import send_cost_multiplier
+
+        m = send_cost_multiplier(ms.sides[player], rules, camo=camo, regrow=regrow, moab=moab)
         cost = f32(m * f32(d.cost))
     else:
         cost = float(d.cost)

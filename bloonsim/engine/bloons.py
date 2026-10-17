@@ -416,8 +416,6 @@ def add_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: 
     included), apply the field's alive spawn modifiers to sent bloons (Bloon Boost speed status with
     ``duration = remaining``), half HP for sent MOAB-class, Camo/Regen statuses, Freeplay status. Natural bloons
     join the natural list. Returns the bloon id."""
-    from bloonsim.engine.status import StatusInstance
-
     t = tables(gd)
     ti = t.index[type_name]
     rnd = side.round.round
@@ -434,24 +432,16 @@ def add_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: 
     regrow = bool(regrow) and not bool(t.regen_immune[ti])
     bid = ctx.new_id()
     statuses: dict[int, object] = {}
-    for m in side.spawn_modifiers:
-        if not sent:
-            if m.affects & ~4:
-                ctx.report_unimplemented(f"spawn_modifier_affects:{m.affects}")
-            continue
-        if not (m.affects & 4) or m.persists == 0:
-            continue
-        if m.speed_multiplier != 1.0:
-            bit = STATUS_FLAGS["BloonSpeedBoost"]
-            statuses[bit] = StatusInstance(
-                bit=bit, remaining=f32(m.remaining), layers_left=-1 if m.affects_children else 1,
-                speed_scale=f32(m.speed_multiplier), source_player=m.owner_player,
-                params={"source": m.source, "modifier_id": m.id},
-                duration=f32(m.remaining))  # [CHECK] GetCopy restores this on children (was 0: their boost died)
-        if m.health_multiplier != 1.0:
-            health = f32(health * f32(m.health_multiplier))
-        if m.persists > 0:
-            m.persists -= 1
+    upgraded = False
+    if side.spawn_modifiers:
+        # [pw-bloon] the CBloonManager::Add modifier loop: filter, persists, rank-up, health, speed status
+        from bloonsim.engine.tasks.powers_bloon import apply_at_spawn
+
+        new_type, health, statuses, upgraded = apply_at_spawn(side, gd, ctx, type_name, sent=sent, health=health,
+                                                              round_index=rnd)
+        if upgraded:
+            type_name = new_type
+            ti = t.index[new_type]
     r = routes[node]
     x, y, ug_here = r.point_at(0.0)  # position_at + underground_mask at 0
     ug = bool(t.can_go_underground[ti]) and ug_here
@@ -462,7 +452,8 @@ def add_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: 
     if statuses:
         b.statuses[bid] = statuses
     if regrow:
-        b.regrow_history[bid] = (ti,)  # [RE-BLOONS] CRegenStatusEffect::Apply pushes the current type
+        # [RE-BLOONS] CRegenStatusEffect::Apply pushes the current type; [pw-bloon] a spawn-modifier rank-up empties it
+        b.regrow_history[bid] = () if upgraded else (ti,)
     if not sent:
         side.round.natural_alive += 1
     st = side.stats
@@ -519,12 +510,9 @@ def remaining_rbe(gd: "GameData", side: "SideState", row: int) -> float:
 def _upkeep_spawn_modifiers(side: "SideState", dt: float) -> None:
     if not side.spawn_modifiers:
         return
-    keep = []
-    for m in side.spawn_modifiers:
-        if m.remaining > 0:
-            m.remaining = f32(m.remaining - dt)
-            keep.append(m)
-    side.spawn_modifiers = keep
+    from bloonsim.engine.tasks.powers_bloon import upkeep  # [pw-bloon] persists 0 / expiry + RemoveModifier
+
+    upkeep(side, dt)
 
 
 def _update_positions(side: "SideState", routes: dict[int, "RuntimeRoute"], rows: np.ndarray,
@@ -968,7 +956,7 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
         if rg and phist is not None:
             # [RE-BLOONS] CRegenStatusEffect GetCopy copies the type history; Apply pushes the child's type when it
             # differs from the back (@0x1001eaa5e..0x1001eac93)
-            b.regrow_history[cid] = phist if phist[-1] == c else phist + (c,)
+            b.regrow_history[cid] = phist if (phist and phist[-1] == c) else phist + (c,)  # empty: push
     st["children"] = st.get("children", 0) + n
     # [WS9] CBloonPoppedEvent (PopBloon 0x10010b287, right after ConstructChildren) carries the first child;
     # CTargetMovement::HandleEvent @0x100411656 retargets a homing projectile aimed at the parent onto it.
