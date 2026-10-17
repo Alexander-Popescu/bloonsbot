@@ -311,7 +311,14 @@ def _fire_placement_sequence(side: "SideState", gd: "GameData", ctx: "StepContex
     seq = rt.tower_fields.get("PlacementFiringSequence", _base_raw(gd, tower, "PlacementFiringSequence", ())) or ()
     for slot in seq:
         if slot < len(tower.weapons) and tower.weapons[slot] is not None and rt.weapons[slot] is not None:
-            fire(side, gd, ctx, tower, tower.weapons[slot], rt.weapons[slot])
+            # [tv-bucc] CONFIRMED CBaseTower::FirePlacementSequence @0x1002b1cfc: skipped when the weapon's
+            # DisabledOnTargetModes mask (+0x1a0) has the tower's mode (+0x244); else target (+0xc8) = null, then
+            # Fire (vfunc +0x70) without any state change
+            ws, w = tower.weapons[slot], rt.weapons[slot]
+            if tower.targeting in (w.params.get("DisabledOnTargetModes") or ()):
+                continue
+            ws.target = None
+            fire(side, gd, ctx, tower, ws, w)
 
 
 def draw_sort_towers(side: "SideState", gd: "GameData") -> None:

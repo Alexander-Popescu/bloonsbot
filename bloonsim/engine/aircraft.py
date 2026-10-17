@@ -537,9 +537,10 @@ def _bez_cache(c: tuple[tuple[float, float], ...], origin: tuple[float, float]) 
     run = prev = 0.0
     first = None
     for i in range(300):
-        x, y = _bez_pt(c, f32(f32(float(i)) / 300.0))
-        pts.append((x, y))
-        wx, wy = f32(x + ox), f32(y + oy)
+        # [tv-bucc] ``c`` is in world coordinates (as in the game): the point is evaluated there and moved back to
+        # the side frame (exact: the subtraction of the field origin loses no bits)
+        wx, wy = _bez_pt(c, f32(f32(float(i)) / 300.0))
+        pts.append((f32(wx - ox), f32(wy - oy)))
         mag = _sqrt(f32(f32(wx * wx) + f32(wy * wy)))
         run = f32(abs(f32(mag - prev)) + run)
         prev = mag
@@ -558,11 +559,15 @@ def generate_curve_to_target(side: "SideState", gd: "GameData", a: "TowerState",
     if r is None:
         st.curves = ()
         return
-    lx, ly = f32(parent.x), f32(parent.y)
-    tx, ty = f32(float(side.bloons.x[r])), f32(float(side.bloons.y[r]))
+    # [tv-bucc] the game builds and evaluates the curves in world coordinates (side frame + field origin): float32
+    # rounding of the control points and of the cached points differs from a side-frame evaluation, and the
+    # plane's rotation (the direction between consecutive cached points) aims its ForwardFiring strafe
+    origin = LOGICAL_ORIGIN.get(getattr(side, "map_side", "left"), (0.0, 0.0))
+    ox, oy = origin
+    lx, ly = f32(f32(parent.x) + ox), f32(f32(parent.y) + oy)
+    tx, ty = f32(f32(float(side.bloons.x[r])) + ox), f32(f32(float(side.bloons.y[r])) + oy)
     c1 = ((lx, ly), (f32(lx + CURVE_OUT[0]), f32(ly + CURVE_OUT[1])), (f32(tx + CURVE_SIDE), ty), (tx, ty))
     c2 = ((tx, ty), (f32(tx - CURVE_SIDE), ty), (f32(lx - CURVE_SIDE), ly), (lx, ly))
-    origin = LOGICAL_ORIGIN.get(getattr(side, "map_side", "left"), (0.0, 0.0))
     st.curves = (_bez_cache(c1, origin), _bez_cache(c2, origin))
 
 
