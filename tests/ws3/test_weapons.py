@@ -235,7 +235,8 @@ def test_disabled_slot_does_not_process(fgd):
     finally:
         W.fire = orig
     assert set(slots) == {0}
-    assert tw.weapons[1].target is None
+    # [tv2-engineer] CWeapon::Process @0x10036cfd8: a disabled slot still targets (only BeginFiring is refused)
+    assert tw.weapons[1].target is not None and tw.weapons[1].phase == W.WeaponPhase.IDLE
 
 
 def test_disabled_on_target_mode_blocks_begin_firing(fgd):

@@ -128,7 +128,8 @@ def test_launch_and_create_subtowers(fgd, monkeypatch):
     run_task(ct, tctx)
     (sentry,) = [t for t in side.towers.values() if t.kind == "subtower"]
     assert (sentry.x, sentry.y, sentry.round_lifetime_left, sentry.upgrade_seq) == (130.0, 90.0, 25.0, (0, 1, 1, 1))
-    assert sentry.parent_id == eng.id and eng.children == [sentry.id] and sentry.rng_state == 777
+    # [tv2-engineer] CONFIRMED: a CreateTower tower keeps the constructor RNG 1 (real trace: every sentry records 1)
+    assert sentry.parent_id == eng.id and eng.children == [sentry.id] and sentry.rng_state == 1
     heli = add_tower(side, 5, "HeliPilot", 60, 60)
     la = TaskSpec(type="LaunchAircraft", params={"Aircraft": "HeliPilotAircraft", "MaxAircraft": 1})
     for _ in range(2):

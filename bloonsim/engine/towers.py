@@ -399,8 +399,8 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
     tower.rng_state = minstd_next(tower.rng_state)
     for cid in tower.children:
         c = side.towers.get(cid)
-        if c is None:
-            continue
+        if c is None or c.kind == "subtower":
+            continue  # [tv2-engineer] CreateTower sub-towers are not in the +0x128 list (engine.subtowers)
         c.rng_state = tower.rng_state
         if c.kind == "aircraft" and not c.flags.get("launched"):
             c_old = spec(gd, c, pol)
@@ -467,10 +467,14 @@ def reseed_all_towers(ms: "MatchState") -> None:
         for t in side.towers.values():
             if t.kind in ("tower", "subtower"):
                 walk.append((side, t))
-    states = tower_reseed_states([len(t.children) for _, t in walk])
-    for (side, t), (s, subs) in zip(walk, states):
+    # [tv2-engineer] CreateTower sub-towers (sentries) are not in the parent's +0x128 list (engine.subtowers): they are
+    # reseeded as towers of the vector, not as children
+    kids = [[cid for cid in t.children if getattr(side.towers.get(cid), "kind", None) != "subtower"]
+            for side, t in walk]
+    states = tower_reseed_states([len(k) for k in kids])
+    for (side, t), (s, subs), ks in zip(walk, states, kids):
         t.rng_state = s
-        for cid, cs in zip(t.children, subs):
+        for cid, cs in zip(ks, subs):
             c = side.towers.get(cid)
             if c is not None and c.kind not in ("tower", "subtower"):
                 c.rng_state = cs
@@ -572,6 +576,13 @@ def process_towers(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
     assert ctx.slot is not None
     side = ms.sides[ctx.slot]
     for t in list(side.towers.values()):
-        if t.kind in ("aircraft", "power") or t.id not in side.towers:
+        if t.kind in ("aircraft", "power") or t.id not in side.towers or t.flags.get("pending_add"):
             continue
         process_tower(side, gd, ctx, t)
+    # [tv2-engineer] CTowerManager::Process 0x10016e000-0x10016e09f: towers created by tasks (CreateTower) join the
+    # vector after the loop, which is then draw-sorted (TowerDrawSort)
+    pending = [t for t in side.towers.values() if t.flags.get("pending_add")]
+    if pending:
+        for t in pending:
+            del t.flags["pending_add"]
+        draw_sort_towers(side, gd)

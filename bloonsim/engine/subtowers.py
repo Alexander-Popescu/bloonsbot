@@ -229,9 +229,23 @@ def create_subtower(task: "TaskSpec", tctx: "TaskContext") -> "TowerState | None
         tctx.ctx.report_unimplemented("CreateTower")
         return None
     x, y = tctx.target_point if tctx.target_point is not None else tctx.origin
+    d = tctx.extra.get("dir") if tctx.extra else None
+    if d is not None:
+        # [tv2-engineer] CONFIRMED CCreateTowerTask::FireAt @0x1003b8a63: the tower goes to FireAt position +
+        # direction (from a sentry's spawn Effect: (-4.4e-8, -1), engine.tasks.core.effect_with_tasks)
+        x, y = f32(f32(x) + f32(d[0])), f32(f32(y) + f32(d[1]))
     t = _create(tctx, str(p["TowerType"]), f32(x), f32(y), "subtower")
+    # [tv2-engineer] CONFIRMED: the factory-built tower keeps the constructor RNG +0x330 = 1 (FireAt seeds nothing;
+    # real trace: every sentry records rng 1); SetParentTower @0x1002b2070 only sets +0x320 and subscribes to
+    # CTowerRemovedEvent, so the sentry is not in the parent's +0x128 list (no RNG copy, no reseed slot)
+    t.rng_state = 1
+    # [tv2-engineer] CONFIRMED: CCreateTowerTask::FireAt hands the tower to the manager's pending list (vfunc +0x48,
+    # +0xa8 = 1); CTowerManager::Process @0x10016de4c adds pending towers after its processing loop
+    # (0x10016e000-0x10016e05c) and then draw-sorts the vector, so the sentry is first processed next tick
+    t.flags["pending_add"] = True
     if p.get("UseParentTowerUpgradeLevel"):
-        t.upgrade_seq = tuple(parent.upgrade_seq)
+        # 0x1003b8b46-0x1003b8bf0: UpgradeTower(path 0) parent-ul0 times, then UpgradeTower(path 1) parent-ul1 times
+        t.upgrade_seq = (0,) * parent.p1 + (1,) * parent.p2
         t.modifiers_dirty = True
     if p.get("TowerLifetime") is not None:
         t.round_lifetime_left = f32(float(p["TowerLifetime"]))
