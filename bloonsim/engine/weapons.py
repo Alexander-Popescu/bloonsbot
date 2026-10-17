@@ -224,15 +224,19 @@ def _policy(ctx: "StepContext") -> Any:
 # ----------------------------------------------------------------------------------------------------------
 
 
-def _round_active(side: "SideState") -> bool:
-    return bool(side.round.active)
+def _round_active(side: "SideState", sandbox: bool = False) -> bool:
+    """Round-in-progress test of the weapon state machine. [verify1] In Sandbox (SandboxGame == 1) the weapon gates
+    pass as if a round were active: ``CWeapon::Process`` @0x10036cff7-0x10036d02f (ManuallyFired / +0x188 freeze)
+    and ``CWeapon::BeginFiring`` @0x10036d2ca (CanFireWithNoTargetsAndRoundInProgress)."""
+    return sandbox or bool(side.round.active)
 
 
-def begin_firing(side: "SideState", tower: "TowerState", ws: "WeaponState", spec: "WeaponSpec") -> bool:
+def begin_firing(side: "SideState", tower: "TowerState", ws: "WeaponState", spec: "WeaponSpec", *,
+                 sandbox: bool = False) -> bool:
     """``CWeapon::BeginFiring``: WINDUP if allowed (ES §6.1)."""
     p = spec.params
     ok = ws.target is not None or p.get("RequiresTargetToFire", True) is False or (
-        bool(p.get("CanFireWithNoTargetsAndRoundInProgress")) and _round_active(side))
+        bool(p.get("CanFireWithNoTargetsAndRoundInProgress")) and _round_active(side, sandbox))
     if not ok:
         return False
     if ws.ammo is not None and ws.ammo <= 0:
@@ -334,7 +338,8 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
     if ws.target is not None:
         _update_aim(side, tower, ws)
     manual = bool(p.get("ManuallyFired"))
-    if (manual or p.get("StartsOnCooldown")) and not _round_active(side):
+    sandbox = bool(getattr(getattr(getattr(ctx, "ms", None), "config", None), "sandbox", False))
+    if (manual or p.get("StartsOnCooldown")) and not _round_active(side, sandbox):
         return  # timers frozen between rounds (ES §6.1)
     dt = ctx.dt
     use_store = bool(p.get("UseBloonStore"))
@@ -353,7 +358,7 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
     if ws.phase == WeaponPhase.COOLDOWN:
         ws.timer = f32(ws.timer + dt)
         if f32(effective_cooldown(tower, spec, ws) - ws.timer) <= 0.0:
-            if manual or not begin_firing(side, tower, ws, spec):
+            if manual or not begin_firing(side, tower, ws, spec, sandbox=sandbox):
                 ws.phase = WeaponPhase.IDLE
                 ws.timer = 0.0
         return
@@ -365,7 +370,7 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
         return
     if not can_store:
         return  # CBloonStore::Process: IDLE begins firing only while CanFire
-    begin_firing(side, tower, ws, spec)
+    begin_firing(side, tower, ws, spec, sandbox=sandbox)
 
 
 def store_can_fire(side: "SideState", gd: "GameData", ctx: "StepContext", ws: "WeaponState",
