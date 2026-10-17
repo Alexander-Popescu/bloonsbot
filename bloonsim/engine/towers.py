@@ -667,6 +667,13 @@ def process_tower(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
         modifiers.recombine_if_dirty(side, gd, ctx, tower)
     except NotImplementedError:
         ctx.report_unimplemented("modifiers.recombine_if_dirty")
+    if tower.modifiers:
+        # [pw-sabotage] CBaseTower::ProcessWeapon 0x1002b2ddb: no weapon Process while not functionally enabled
+        # (Knock Out, Team Tower Stun): no targeting, firing or cooldown progress
+        from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
+
+        if not functionally_enabled(tower):
+            return
     rt = spec(gd, tower, ctx_policy(ctx))
     for slot in runnable_slots(gd, tower, rt):
         ws = tower.weapons[slot]
