@@ -67,3 +67,30 @@ The threat check returns:
   - a send is detected, in which case the actual incoming bloons are simulated first, then the rest of their possible queue on top;
   - the opponent uses a boost.
 - The **natural-round baseline** for the current and next round is cached and reused across checks.
+
+## Revision 2026-10-17
+
+Corrections from `docs/review/strategic_review_2.md` §2.1-§2.3 (plan: `docs/ROADMAP.md` B1-B4). They override the
+text above where they conflict.
+
+- **Horizon from bloon speed, not a constant.** A rush check must simulate until the rush is resolved. The
+  implementation (`decision/config.py` `threat_sim_s = 15` after the last spawn) stops long before a BFB (50-60 s on
+  Park) or a ZOMG (65-80 s) reaches the exit, so blimp threats are judged held. The horizon is the slowest rush
+  bloon's remaining path time plus its children's, and the stop condition is "every rush bloon and child gone" (B1).
+- **Unresolved is a verdict.** A check that hits its time budget with rush bloons alive returns "unresolved", never
+  "held". Unresolved escalates (longer fork, or the surrogate once it exists, ROADMAP D1); it is never treated as
+  safe (B1).
+- **Checkpoint threats are part of the check** (§4 "Checkpoint status" is not implemented yet). For each upcoming
+  calendar round r: the opponent banks until r and then sends; the reserve R(t) is derived from it with
+  `analysis/eco.py` `latest_safe_buy` / `max_cash_at` (B2).
+- **The full reaction set of §3 is required.** The current fork only fires Tower Boost at first spawn
+  (`analysis/_core.py:437-441`). Red Hot Spikes, farm sells, targeting changes and mid-rush buys must be in the
+  fork, and its boost policy must equal the one the match player actually follows (the scripted layer withholds the
+  last boost until round 14), otherwise "held with boost" is not held in the match (B3).
+- **No privileged information.** The bounds of §1 come from the Observation only. Opponent lives, power state and
+  send queue are read only if the real client shows them (`docs/backlog/FEATURE_QUEUE.md` §2 decides what is
+  visible); the decision layer must not read the true match state (B4a). Queued opponent sends stay in the belief
+  and are paid in the cash ledger; bank and village discounts belong in the upper bound (B4b).
+- **The opponent field is a lagging mirror.** What we see of the opponent is delayed by network latency; the sim
+  must model a latency distribution rather than read the authoritative field with zero latency, so the threat
+  check does not over-trust fresh observations (B4b).

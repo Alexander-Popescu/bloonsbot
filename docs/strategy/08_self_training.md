@@ -62,3 +62,29 @@ The simulator is only useful if it matches the game:
 - Report win rate **per map and per opponent type**, never one aggregate.
 - Keep a held-out set of maps and opponent scripts that tuning never sees.
 - Any live-game loss is replayed in the simulator. If the simulator predicted a win, that's a calibration bug, and it goes to the top of the queue.
+
+## Revision 2026-10-17
+
+Corrections from `docs/review/strategic_review_2.md` §3 (plan: `docs/ROADMAP.md` Phases A, C, D, B5).
+
+- **Calibration (§5) is now trace-based.** "Screen video plus our own action log" is replaced by the tick-level
+  trace recorder and `bloonsim.trace.diff` (`docs/ground_truth/RUNBOOK.md`). Combat is verified; the economy,
+  rounds, sends and powers are not, and nothing in §2 is tuned until ROADMAP A2-A10 land.
+- **Training stack, in this order** (ROADMAP Phase D; needs the exact, fast C++ engine of Phase C):
+  1. supervised hold-table surrogate (board features + rush -> lives lost, leak tick) from logged forks; full forks
+     only near the margin (D1; replaces the "Analyzer speed" row of §2);
+  2. per-map opening and eco plans by search over the scripted plan's parameters, with the adversarial rush finder
+     (§3 item 2) as a hard constraint and permanent regression gate (D2);
+  3. a league in the style of policy-space response oracles over the scripted + search knobs: exploiters vs the
+     champion, the champion re-tuned against a mixture of past exploiters, exploitability tracked, the mixture
+     sampled at match start, held-out maps and opponents (D3; refines §3 item 3);
+  4. then a small RL policy on a factored action space (eco send, build step go/wait, rush go/hold/boost, Tower
+     Boost, spikes) at about 1 s cadence, with the scripted plan as behaviour prior and a win reward plus a small
+     annealed shaping term (D4);
+  5. replays, once a real dump parses: opening books, rush-timing distributions, opponent priors; not imitation of
+     the decision layer (D5; replaces "Perturbed humans" in §3 item 4).
+- **Stochastic evaluation.** Scripted matches in the simulator are deterministic, so repeated games add no
+  information. Every evaluation adds decision jitter, reaction delay and model noise, stratifies by map and side, and
+  decides with sequential tests (SPRT, or Elo with confidence intervals), see `09` revision (B5).
+- **Training never silently runs on Python.** The training entry point fails when a state falls back from the C++
+  engine, and loadouts with towers the C++ engine does not run are not used in training (ROADMAP C2, C5).

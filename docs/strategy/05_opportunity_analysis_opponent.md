@@ -50,3 +50,21 @@ When no knockout exists, the same search ranks **pressure rushes**: cheap sends 
 - push them into selling farms.
 
 These are scored by expected damage to the opponent's economy minus our eco loss. Weighting them is a training question (`08`).
+
+## Revision 2026-10-17
+
+Corrections from `docs/review/strategic_review_2.md` §2.1-§2.2 (plan: `docs/ROADMAP.md` B1-B3).
+
+- **Saving for a kill.** The search must also look at rushes we can afford after saving: "cheapest lethal rush at
+  time t + s" with the eco given up while saving priced in. The implementation searches only what we can afford now
+  (`kill_save_horizon_s = 0`). A saving plan is checked against our own coverage invariant (`04`) for every second
+  of the saving window.
+- **Blimp kills.** A MOAB, BFB or ZOMG rush takes 30-80 s to cross a map; a kill check with a fixed 30 s horizon
+  (`kill_sim_s`) never sees it leak and calls it not lethal. Use the same speed-derived horizon and "unresolved"
+  verdict as `04` (B1); an unresolved kill is not a kill and is not "not lethal" either.
+- **Opponent reactions.** "Their best time-feasible reaction" (§2) means the full set: Tower Boost, Red Hot Spikes
+  at the exit, selling farms for cash, targeting changes and buying towers mid-rush, bounded by the upper bound of
+  their cash. The current kill check plays against a static board plus a 15 % lives margin, which overstates
+  P(kill) (B3).
+- **Visible information only.** Their lives, boosts left and cash come from what the client shows and from our
+  estimate, never from the true match state (`04` revision, B4a).

@@ -23,3 +23,22 @@
 8. **M7 Calibration loop and training at scale.** L2 simulator where needed, surrogate model, self-play league across all 66 maps.
 
 Each milestone ends with its metric in the table above passing on its test set.
+
+## Revision 2026-10-17
+
+Corrections from `docs/review/strategic_review_2.md` §1 and §3 (plan: `docs/ROADMAP.md` B5).
+
+- **The milestone list above is superseded** by `docs/ROADMAP.md` (phases A-E). The metrics stay, with the changes
+  below.
+- **Deterministic 10-game tables are not evidence.** A scripted match in the simulator is deterministic: 10 games =
+  5 maps x 2 sides, with zero variance, so a result like "6-4" cannot rank two configurations
+  (`docs/decision/DESIGN.md` §5). Win-rate claims need stochastic matches (decision jitter, reaction delay, model
+  noise; map and side stratified).
+- **Win rate is measured with sequential tests.** Use SPRT for "is A better than B" (stop as soon as the evidence is
+  enough, both ways), and report Elo with a 95 % confidence interval per map and per opponent type. A change ships
+  only if its interval excludes a loss.
+- **Simulator fidelity** is measured with the trace diff: first divergent tick per recorded real match, per match
+  type (`docs/ground_truth/RUNBOOK.md` Phase A checklist), not with "error bands" on pops and lives.
+- **Knockout detection and coverage** results count only when the analyzers return a resolved verdict; the share of
+  "unresolved" forks is itself a metric (`04` revision).
+- **Perception and executor** metrics count only on real client frames, not synthetic ones (ROADMAP E1).

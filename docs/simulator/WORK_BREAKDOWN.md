@@ -1,5 +1,8 @@
 # bloonsim wave 2: work breakdown
 
+> **Historical (marked 2026-10-17).** The wave-2 plan below is finished: WS1-WS8 (and WS9) were merged to main.
+> Kept for the record of what each workstream owned. Current plan: `docs/ROADMAP.md`.
+
 Read first:
 - `ARCHITECTURE.md` in this folder.
 - `docs/simulator/engine_semantics.md` ("ES"). It is the source for engine behaviour and wins over research. It is on the engine-RE branch until merged.

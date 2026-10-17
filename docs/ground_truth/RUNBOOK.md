@@ -9,9 +9,13 @@ read-only recorder dylib at launch, or attach a debugger.
 
 ## 0. Rules (read first)
 
+**Recording policy (user decision, 2026-10-17):** every match type in section 1 except matchmaking is recorded with
+the read-only recorder: Tutorial/offline, Sandbox, Battles TV, and private matches against your own second account
+(allowed, read-only, with `--allow-private-match`). What to record in each is the [Phase A checklist](#9-phase-a-checklist).
+
 * **Never** run the recorder or lldb in competitive online matches (matchmaking, ranked, arenas, events).
 * **Never** change gameplay while connected to multiplayer. Online sessions (Battles TV, or a private match against
-  your own second account) may only be recorded read-only.
+  your own second account) are recorded read-only only; the recorder never writes game memory.
 * **Never** unlock paid content. Sandbox needs Club membership, and the gate must not be patched or bypassed.
 * The recorder enforces the online rule itself. When it sees a live online match (you are a player, not a spectator,
   `CGameScreen+0x6c4` is set, and `_g_bSkipGameConnection` is clear), it restores every pointer it swapped, goes
@@ -39,7 +43,7 @@ read-only recorder dylib at launch, or attach a debugger.
 | Tutorial / offline practice | no | records | all checks | Scripted local opponent (`CCommandQueueGameController`). Safest choice. Towers are limited by the tutorial. |
 | Sandbox (Club members only) | local | records | all checks; best for `swap29` | Unlimited cash and free choice of towers and upgrades. Use it only if your account has Club; never bypass the gate. |
 | Battles TV (watch replays) | streamed | records read-only (spectating, so not dormant) | read-only checks at your own risk (see caveats) | Both fields are mirrors. Good source of real players' inputs for the diff. |
-| Private match vs your own second account | online | dormant unless `--allow-private-match` | not recommended | Read-only recording only. Never queue for matchmaking in that session. |
+| Private match vs your own second account | online | records with `--allow-private-match` (allowed since 2026-10-17; dormant without the flag) | not recommended | Read-only recording only. The only source for two-client facts (host slot, round-start rule, send latency). Never queue for matchmaking in that session. |
 | Matchmaking / ranked / events | online | **dormant (forced)** | **never** | Out of scope. |
 
 ## 2. One-time setup (about 1 minute)
@@ -96,7 +100,12 @@ python3 -I tools/venv_run.py . -m bloonsim.trace.diff game_data/traces/<file>.bt
 * No flags needed: map, sides, mode/ruleset and loadouts come from the trace; `--map`, `--map-sides`, `--loadoutN`,
   `--powersN`, `--mode`, `--ruleset` still override them.
 
-* The inputs (placements, upgrades, sells, targeting, sends and power uses) are derived from the trace. To inspect or
+* The inputs are derived from the trace (`bloonsim/trace/inputs.py` `derive_actions`): placements, upgrades,
+  sells, targeting, sends, power uses (with the position for placed powers such as Red Hot Spikes), tower abilities
+  (`UseAbility`, including the Overclock target tower), manual aim points (`SetAimPoint`: from the recorded target
+  point in v3 traces, else from Mortar explosions and Dartling shot directions), hover banana collection
+  (`HoverCollect`), the local cursor (`SetCursor`, v3, for FollowPlayer aircraft) and, in Sandbox, HUD bloon spawns
+  and round starts. To inspect or
   edit them, write them out with `--derive-only inputs.json`, then pass the file back with `--actions inputs.json`.
   `--actions` also accepts a bloonsim replay log, and the `bloonsim/replay/` converter output (format
   `bloonsim-timed-actions`; see `bloonsim/trace/inputs.py`).
@@ -113,8 +122,17 @@ python3 -I tools/venv_run.py . -m bloonsim.trace.diff game_data/traces/<file>.bt
   `--no-sync-rng` stops copying tower RNG seeds from the game.
 * `--against other.btrace` compares two traces, for example two real runs, or a real run against a sim export.
 
-Not derived from traces (they are listed in the notes): tower abilities, banana and bank collection, tower commands,
-aim points, and power targets. Expect the first divergence there when a match uses them.
+Not derived from traces (listed in the notes): click collection of bananas, bank withdrawal, tower commands
+(aircraft flight-mode changes) and the target of a power that places no tower. Expect the first divergence there
+when a match uses them. (The final notes line printed by `derive_actions` still also lists ManualPassive aim points
+and ability targets; that line is stale, ROADMAP H7.)
+
+Sandbox exclusions: when the mode is Sandbox (recorded, or `--mode Sandbox`), the diff adds `player.cash`,
+`player.income` and `powers` to the ignore list (`SANDBOX_IGNORE`, `bloonsim/trace/diff.py`) because the sim does
+not model the Sandbox HUD's cash top-up or its power trackers, and prints `sandbox: not compared ...`. In every other
+mode they are compared by default; there is no flag to turn the exclusion on or off (use `--ignore` to drop fields by
+hand). Lives, income timer, income multiplier, global power cooldown, round number/active/window and the sent queue
+are compared in all modes. The round-start timers are recorded (`timer` records) but not yet compared (ROADMAP A0).
 
 ## 5. lldb checks (each needs a few minutes of play; run them offline)
 
@@ -246,3 +264,24 @@ JSON if pyarrow is installed.
   upload it.
 * **First real dump:** run `capture.py list` and check that it parses (map, both loadouts, a winner). The format is
   from static analysis. If parsing fails, keep the dump (it is saved even when parsing fails) and report the error.
+
+## 9. Phase A checklist
+
+Goal (`docs/ROADMAP.md` Phase A): dynamic evidence for the Battles layer (economy, rounds, sends, powers), which so
+far is confirmed only by reading the binary. Record at least one v3 trace per match type, then diff it (section 4).
+
+**Diff rule for non-Sandbox modes:** cash, income, lives, the power trackers and the round timers must be part of
+the comparison. The diff already compares cash, income, income multiplier, lives, income timer, global power
+cooldown and the power trackers outside Sandbox (only Sandbox drops cash, income and powers, see section 4), so do
+**not** pass `--ignore` for any of them. Round-start timers are not compared yet: ROADMAP A0 adds them; until then
+read the round start ticks from `round.active` and the `timer` records with `--info`.
+
+| Match type | What to record | Mechanics to compare (ROADMAP item) | Notes |
+|---|---|---|---|
+| Tutorial / offline practice | A full match to the end, with at least one farm, some eco sends and every power the mode allows | Income timer carry across rounds (A2); send cost and eco (A3); queue head tick (A4); single-client round-start rule (A5); boost ready tick and Tower Boost first active tick (A6); camo and regrow unlock round (A8); farm payouts (A10) | Safest; the opponent is scripted (`CCommandQueueGameController`), the tower list may be limited |
+| Sandbox | (a) a farm-first vs eco-first run of 15+ rounds on one map; (b) a 2/x farm and a bank over 5 rounds; (c) sent MOABs before round 30; (d) a Heli in FollowPlayer | Farm vs eco cash per round (A12); farm shot timing and bank deposits/interest (A10); sent-MOAB half health and full-health children (A9); queue head tick (A4, the sent queue is compared) | Cash, income and powers are excluded from the diff here (HUD top-up); read cash deltas from the real trace itself while cash stays above 300000 |
+| Battles TV (spectating) | Several replays of real players, ideally ones that use all three boosts and big rushes | Send cost and eco on both fields (A3); camo and regrow unlocks (A8); the three Boosts Only powers as real players use them (A7); real action timing for the opponent model | Both fields are mirrors (spectator stream): expect mirror lag; prefer the private match for exact ticks |
+| Private match vs own second account | Full matches under the Boosts Only rules if the lobby offers them, with farms, banks, eco sends, rushes (including MOAB-class) and every boost; note which account hosted | Host slot and round-start rule with two clients (A5); send arrival latency for the latency model (B4b); boost ready tick and first active tick (A6); all three powers (A7); income carry (A2); send cost/eco and queue head (A3, A4); sent-MOAB half health under the real round rule (A9); farm and bank payouts (A10); Heli under the cursor (A11) | Read-only, `launch_traced.py --allow-private-match`; never lldb; never queue for matchmaking in that session. Record from both clients if both run on this Mac |
+
+After each trace: add the result to `docs/simulator/engine_semantics.md` "Verified against real trace", close the
+matching gap or knob in `docs/simulator/CONFORMANCE.md`, and tick the ROADMAP item (A13).
