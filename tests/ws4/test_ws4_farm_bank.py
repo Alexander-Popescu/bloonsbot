@@ -107,13 +107,14 @@ def test_long_life_bananas_25s(fgd, fakes):
 def test_pickup_drifts_out_decays_and_stays_on_screen(fgd, fakes):
     ms = make_state(fgd)
     farm = add_tower(ms.sides[0], 1, "BananaFarm", 200, 160)
-    c = _spawn(ms, fgd, farm, (235.0, 160.0))  # heading away from the farm, towards the right edge
+    c = _spawn(ms, fgd, farm, (225.0, 160.0))  # heading away from the farm, towards the right edge
     assert c.speed == 250.0 and c.heading == 0.0
     process_live_tasks(ms, fgd, ctx_for(ms, fgd))
-    assert c.speed == f32(250.0 * f32(0.95)) and c.x > 235.0
+    assert c.speed == f32(250.0 * f32(0.95)) and c.x > 225.0
+    # [tv2-farm] field 0's inner (right) edge is 10 inside the side rect and the top is +30 (col.screen_bounds)
     for _ in range(120):
         process_live_tasks(ms, fgd, ctx_for(ms, fgd))
-        assert 0.0 <= c.x <= SIDE_WIDTH and 0.0 <= c.y <= SIDE_HEIGHT
+        assert 0.0 <= c.x <= SIDE_WIDTH - 10 and 30.0 <= c.y <= SIDE_HEIGHT
     assert c.speed < 1.0
 
 

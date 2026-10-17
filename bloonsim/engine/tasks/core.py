@@ -890,6 +890,10 @@ class RandomFireState:
     alive: bool = True
     remove_on_round_end: bool = False
     spec: Any = None
+    #: [tv2-farm] the owner's TowerState after it was sold/removed: the task keeps a counted reference to its user
+    #: tower (CWeaponTask::SetUserTower @0x100498c14 -> CBaseTower::AddRef), so a pending RandomFire still fires
+    #: from it, draws from its RNG and its pickups keep its id (engine.towers.remove_tower sets this)
+    user_tower: Any = None
 
 
 def _random_fire_sub_tasks(task: "TaskSpec", tctx: TaskContext, rf: dict[str, Any],
@@ -939,8 +943,12 @@ def _random_fire_sub_tasks(task: "TaskSpec", tctx: TaskContext, rf: dict[str, An
         run_children(task, tctx, idx, origin=(px, py), target_point=(px, py), target_bloon=tb)
     else:
         h = heading_to(float(ox), float(oy), px, py) if (px, py) != (float(ox), float(oy)) else tctx.heading
+        # [tv2-farm] CONFIRMED 0x10041c4be-0x10041c4c9: each child gets FireAt(origin, dir = the random offset itself)
+        # (not target - origin, which differs by float32 rounding); read through projectiles.fire_direction
+        extra = dict(tctx.extra or {})
+        extra["dir"] = (float(off[0]), float(off[1]), h)
         run_children(task, tctx, idx, origin=(float(ox), float(oy)), heading=h, target_point=(px, py),
-                     target_bloon=tb)
+                     target_bloon=tb, extra=extra)
 
 
 @register("RandomFire")
@@ -984,12 +992,14 @@ def live_random_fire(side, gd, ctx, st) -> None:  # noqa: ANN001
     if F32(st.wait) > F32(0.0):
         st.wait = float(F32(F32(st.wait) - F32(ctx.dt)))
         if F32(0.0) >= F32(st.wait):
-            tw = side.towers.get(st.owner_tower) if st.owner_tower else None
+            tw = (side.towers.get(st.owner_tower) if st.owner_tower else None) or st.user_tower
             if tw is not None:
                 st.origin = (float(tw.x), float(tw.y))
         return
     task = _live_spec(gd, ctx, st)
     tctx = _ctx_from_live(side, gd, ctx, st)
+    if tctx.tower is None and st.user_tower is not None:
+        tctx.tower = st.user_tower  # [tv2-farm] sold owner (see RandomFireState.user_tower)
     tctx.target_bloon = st.target_bloon
     _random_fire_sub_tasks(task, tctx, st.rf, st.origin)
     st.alive = False
