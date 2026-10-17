@@ -733,7 +733,12 @@ def _overkill_copy_apply(side: "SideState", cid: int, st: StatusInstance) -> Non
     tick 25223: Zebras at -4 under SpikeMines end as Blues (Black -3, Pink -2, Yellow -1, Green 0)."""
     row = side.bloons.row_of(cid)
     health = float(side.bloons.health[row])
-    if health < 0.0:
+    if not st.permanent and st.remaining > 0.0:
+        # [pw-tower] a timed MultiLayerDamage (Camo Shred, Damage Boost: engine.tasks.powers_tower): GetCopy keeps
+        # the remaining time (+0x18) and Apply expires it only when 0 >= remaining, so the child's copy stays live
+        if health < 0.0:
+            side.bloons.overflow[cid] = -health
+    elif health < 0.0:
         st.permanent = True
         st.remaining = -1.0
         side.bloons.overflow[cid] = -health

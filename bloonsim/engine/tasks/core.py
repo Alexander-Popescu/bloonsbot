@@ -562,6 +562,13 @@ def status_effect(task: "TaskSpec", tctx: TaskContext) -> None:
     name = task.params.get("Status", "")
     if not name:
         return
+    tp = task.params
+    if tp.get("TargetAll") or tp.get("ApplyOnSpawn") or tp.get("ApplyForDuration"):
+        # [pw-tower] TargetAll / ApplyOnSpawn / ApplyForDuration branches of CApplyStatusEffectTask::FireAt
+        from bloonsim.engine.tasks.powers_tower import fire_status_effect
+
+        fire_status_effect(task, tctx)
+        return
     row = tctx.hit_row
     if row is None or not bool(tctx.side.bloons.alive[row]):
         return

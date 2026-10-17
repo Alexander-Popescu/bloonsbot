@@ -508,6 +508,22 @@ class UnknownsConfig:
     #: the opponent client's own profile+0x118.
     copy_eco_opponent_income: str = field(default="synced", metadata={"digest": "unless_default"})
 
+    # ---- [pw-tower] Tower powers (docs/simulator/powers/tower.md) ----
+    #: Tower Mega Boost (``Modes/MegaBoosts.mode``, banned elsewhere): the u32 seed of the per-tower coin flip that
+    #: picks the path of a tower whose two paths are level (``TowerBoostUpgradePath -2``). CONFIRMED origin: the
+    #: activating client passes ``CApp::m_gameTime+0x18`` (ActivateTowerBoost 0x1004d4704-0x1004d4716, the temple
+    #: dialog buttons 0x1004cfc92 / 0x1004cfcde) and sends it to the opponent (SOpponentActivatedTowerMegaBoost,
+    #: UpgradeTowersFromBoostActivation 0x1004cfecd). Its value is a wall-clock frame counter, not reproducible.
+    #: "stream" = one ``minstd_seed()`` draw from rng stream ``player<i>.mega_boost_seed`` per activation; an int =
+    #: that u32 value. lldb: ``x/wx 0x100d73088`` (m_gameTime+0x18) at 0x1004d4704.
+    mega_boost_seed: str | int = field(default="stream", metadata={"digest": "unless_default"})
+    #: Tower Mega Boost with a Super Monkey at path-1 tier 3 selected (``ConfirmLevel4FirstUpgrade``): the activating
+    #: player answers the "Temple Sacrifice" dialog (ActivateTowerMegaBoost 0x1004d41de). A player decision, not
+    #: data: "decline" (CGameScreen::ButtonPressed 0x1004cfc8b: UpgradeTowersFromBoostActivation(flag 0), the
+    #: tier-3 Super Monkeys are skipped, every other tower is upgraded) or "accept" (0x1004cfcd7: flag 1, they become
+    #: Temples). The dialog time is not modelled (applied in the action's tick).
+    mega_boost_temple_choice: str = field(default="decline", metadata={"digest": "unless_default"})
+
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:
     """Return ``value``. If it is ``None``: raise in strict mode, return None in lenient mode.

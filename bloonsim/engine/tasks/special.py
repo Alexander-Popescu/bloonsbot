@@ -162,8 +162,14 @@ def on_bloon_spawned(side: "SideState", gd: "GameData", ctx: "StepContext", bloo
     from bloonsim.engine.tasks.core import _ctx_from_live, _live_spec
 
     subs = [t for t in list(side.tasks.values()) + list(side.pending_tasks)
-            if getattr(t, "kind", None) == "bloon_spawned_event" and t.alive]
+            if getattr(t, "kind", None) in ("bloon_spawned_event", "status_on_spawn") and t.alive]
     for st in subs:
+        if st.kind == "status_on_spawn":
+            # [pw-tower] CApplyStatusEffectTask::HandleEvent(CBloonSpawnedEvent) @0x100396bac (tower powers)
+            from bloonsim.engine.tasks.powers_tower import status_task_on_spawn
+
+            status_task_on_spawn(side, gd, ctx, st, bloon_id)
+            continue
         st.count -= 1
         row = row_of(side, bloon_id)
         spec = _live_spec(gd, ctx, st)
