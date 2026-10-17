@@ -15,7 +15,7 @@ from bloonsim.unknowns import UnknownsConfig
 
 @dataclass(frozen=True, slots=True)
 class Loadout:
-    towers: tuple[str, ...]  # tower TypeNames, SelectableTowerCount (3) [+ extra_lottery_towers]
+    towers: tuple[str, ...]  # tower TypeNames, SelectableTowerCount (3) [+ 1 with MatchConfig.lottery_tower]
     powers: tuple[str, ...] = ()  # empty -> RulesInfo.forced_powers (Boosts Only)
 
 
@@ -88,6 +88,12 @@ class MatchConfig:
     #: player's own track (``CSandboxHud::SendBloons`` @0x10035a4fa: ``CBloonManager::Add(b, sent=true)``). Off in
     #: every normal match.
     sandbox: bool = field(default=False, metadata={"digest": "unless_default"})
+    #: The lobby's random-roll ("lottery") tower slot was used: a loadout may hold ``SelectableTowerCount + 1``
+    #: towers (the last one being the rolled tower). Legal only when the merged ``LobbyRules.CanRollLottery`` is
+    #: true (``RulesInfo.can_roll_lottery``); ``validate_config`` rejects it otherwise. The game records no ruleset
+    #: name and no roll flag, only the final loadout (SGameSetup+0x70), so ``bloonsim.trace.setup`` sets this when a
+    #: recorded loadout is longer than SelectableTowerCount. Off by default: 3-tower loadouts.
+    lottery_tower: bool = field(default=False, metadata={"digest": "unless_default"})
     #: [perf] engine core: "py" (reference) | "cpp" (C++ hot loops) | "cpp_full" (whole ticks in C++ while the state
     #: is supported, ``bloonsim.fast``) | None = BLOONSIM_CORE / cpp when built
     #: (``bloonsim.core``). It never changes results, so it is excluded from equality and from the state digest.

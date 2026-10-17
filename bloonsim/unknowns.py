@@ -208,6 +208,9 @@ class UnknownsConfig:
     #: between frames and the opponent's on network delivery, so there is no in-game order to recover statically.
     action_order_within_tick: str = "player_index"
     #: Extra random-roll ("lottery") tower allowed in the arena loadout (10_open_questions.md #4).
+    #: SETTLED by the data (LobbyRules.SelectableTowerCount 3 + one rolled slot when LobbyRules.CanRollLottery):
+    #: use ``MatchConfig.lottery_tower``. Kept for compatibility; added to it, and also rejected unless
+    #: ``RulesInfo.can_roll_lottery``.
     extra_lottery_towers: int = 0
 
     # ---- WS5 additions ----

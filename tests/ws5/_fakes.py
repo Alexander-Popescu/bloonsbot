@@ -56,7 +56,7 @@ def make_rules(**over) -> RulesInfo:  # noqa: ANN003
               bloon_unlock_round_offset=2, bloon_unlock_round_multiplier=1.0, camo_unlock_round=12,
               regen_unlock_round=8, camo_cost_mod=2.2, regen_cost_mod=1.8, power_energy_cost=0.0,
               power_global_cooldown=0.0, maximum_powers=3, forced_powers=FORCED, banned_powers=(),
-              selectable_tower_count=3, mode="Assault", ruleset="FreePowerups_BoostsOnly")
+              selectable_tower_count=3, can_roll_lottery=True, mode="Assault", ruleset="FreePowerups_BoostsOnly")
     kw.update(over)
     return RulesInfo(**kw)
 

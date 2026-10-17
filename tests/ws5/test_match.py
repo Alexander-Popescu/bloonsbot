@@ -45,6 +45,17 @@ def test_validate_config_accepts(fgd):
     validate_config(cfg(loadouts=(Loadout(("DartMonkey", "TackTower", "BombTower"), powers=_fakes.FORCED), LO)), fgd)
     validate_config(cfg(loadouts=(Loadout(("DartMonkey", "TackTower", "BombTower", "MonkeyVillage")), LO),
                         unknowns=UnknownsConfig(extra_lottery_towers=1)), fgd)
+    validate_config(cfg(loadouts=(Loadout(("DartMonkey", "TackTower", "BombTower", "MonkeyVillage")), LO),
+                        lottery_tower=True), fgd)
+
+
+def test_lottery_tower_needs_can_roll_lottery():
+    four = cfg(loadouts=(Loadout(("DartMonkey", "TackTower", "BombTower", "MonkeyVillage")), LO), lottery_tower=True)
+    with pytest.raises(ValueError, match="CanRollLottery is false"):
+        validate_config(four, _fakes.make_gd(can_roll_lottery=False))
+    with pytest.raises(ValueError, match="CanRollLottery is false"):
+        validate_config(cfg(unknowns=UnknownsConfig(extra_lottery_towers=1)), _fakes.make_gd(can_roll_lottery=False))
+    validate_config(cfg(), _fakes.make_gd(can_roll_lottery=False))
 
 
 def test_from_state_checks_fingerprint(fgd):

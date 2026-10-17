@@ -101,7 +101,13 @@ def validate_config(config: "MatchConfig", gd: "GameData") -> None:
         raise ValueError("config was created for different game data (fingerprint mismatch)")
     if len(config.loadouts) != 2:
         raise ValueError("exactly two loadouts are required")
-    max_towers = r.selectable_tower_count + config.unknowns.extra_lottery_towers
+    # SelectableTowerCount chosen slots, plus the lobby's random-roll ("lottery") slot when the match used it
+    # (MatchConfig.lottery_tower; legacy knob UnknownsConfig.extra_lottery_towers), legal only under CanRollLottery
+    lottery = (1 if config.lottery_tower else 0) + config.unknowns.extra_lottery_towers
+    if lottery and not r.can_roll_lottery and not config.sandbox:
+        raise ValueError(f"lottery tower not allowed: LobbyRules.CanRollLottery is false in "
+                         f"{r.mode or config.mode}/{r.ruleset or config.ruleset}")
+    max_towers = r.selectable_tower_count + lottery
     for i, lo in enumerate(config.loadouts):
         if not lo.towers:
             raise ValueError(f"player {i}: empty tower loadout")

@@ -111,6 +111,11 @@ class RulesInfo:
     banned_powers: tuple[str, ...] = _kf("LobbyRules", "BannedPowers", tuple)
     forced_powers: tuple[str, ...] = _kf("LobbyRules", "ForcedPowers", tuple)
     selectable_tower_count: int = _k("LobbyRules", "SelectableTowerCount", 0)
+    #: The lobby's random roll ("lottery"): one extra, randomly rolled tower slot on top of SelectableTowerCount
+    #: (Default.mode true; FreePowerups / ClassicRules / Tournament true; DisableLotteryTower, ClassicNoPowers,
+    #: RandomTrio, Tutorial false; BoostsOnly.mode does not touch it). Whether a match used it is
+    #: ``MatchConfig.lottery_tower``.
+    can_roll_lottery: bool = _k("LobbyRules", "CanRollLottery", False)
     should_show_opponents_towers: bool = _k("LobbyRules", "ShouldShowOpponentsTowers", False)
 
     # ---- provenance ----

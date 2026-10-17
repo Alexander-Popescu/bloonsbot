@@ -484,8 +484,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         loadouts.append(Loadout(tuple(t), tuple(p)))
     sides = tuple(a.map_sides.split(",")) if a.map_sides else st.map_sides
     sandbox = mode == "Sandbox"
+    # the lobby's random-roll 4th tower: from the recorded setup (trace.setup.lottery_from_loadouts); a CLI loadout
+    # longer than SelectableTowerCount asks for it too (validate_config rejects it unless CanRollLottery)
+    lottery = st.lottery_tower if not (a.loadout0 or a.loadout1) else any(
+        len(lo.towers) > gd.rules.selectable_tower_count for lo in loadouts)
     config = MatchConfig(map_name=map_name, loadouts=(loadouts[0], loadouts[1]), seed=a.seed,
-                         map_sides=sides, mode=mode, ruleset=ruleset, sandbox=sandbox)
+                         map_sides=sides, mode=mode, ruleset=ruleset, sandbox=sandbox, lottery_tower=lottery)
     ignore = list(a.ignore)
     if sandbox:
         # [sandbox] MatchConfig.sandbox does not model the Sandbox HUD's cash top-up (CSandboxHud::Process

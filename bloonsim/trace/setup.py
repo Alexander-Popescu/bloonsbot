@@ -38,6 +38,9 @@ class TraceSetup:
     towers: tuple[list[str], list[str]] = field(default_factory=lambda: ([], []))
     powers: tuple[list[str], list[str]] = field(default_factory=lambda: ([], []))
     source: dict[str, str] = field(default_factory=dict)  # "map"/"mode"/"loadouts" -> "recorded" | "inferred" | ...
+    #: a recorded loadout holds more than SelectableTowerCount towers and the recorded rules allow the random roll
+    #: (LobbyRules.CanRollLottery): -> ``MatchConfig.lottery_tower`` (see :func:`lottery_from_loadouts`)
+    lottery_tower: bool = False
     notes: list[str] = field(default_factory=list)
     fit: "MapFit | None" = None
 
@@ -120,8 +123,51 @@ def resolve_mode_ruleset(game_mode: str | None, rules: Sequence[str],
         return mode, None, notes
     cands.sort(key=lambda n: (len(n), n))
     if len(cands) > 1:
-        notes.append(f"rulesets with the same rules {tail}: {', '.join(cands)} (taking {cands[0]})")
+        notes.append(f"rulesets with the same rules {tail}: {', '.join(cands)} (identical merged rules; taking "
+                     f"{cands[0]})")
     return mode, cands[0], notes
+
+
+def lottery_from_loadouts(towers: Sequence[Sequence[str]], rules: Sequence[str], mode: str | None,
+                          ruleset: str | None, root: str | Path | None = None) -> tuple[bool, list[str]]:
+    """(lottery_tower, notes): does a loadout use the lobby's random-roll ("lottery") slot?
+
+    The game records neither the ruleset name nor a roll flag, only the final tower list (SGameSetup+0x70) and the
+    rule files (SGameScreenPacket+0x320). A loadout longer than ``LobbyRules.SelectableTowerCount`` (3, Default.mode)
+    holds the rolled tower; that is legal when the merged ``LobbyRules.CanRollLottery`` is true (Default.mode true,
+    FreePowerups.mode true with MaxLotteryRolls 2). Recorded rule files outside the composed (mode, ruleset) stack
+    (lobby-only files such as ``DisableLotteryTower``) are layered on top for this flag. Returns False (with a note)
+    when the recorded rules forbid the roll, so ``validate_config`` rejects the loadout."""
+    from bloonsim.data import jsonc
+    from bloonsim.data.locate import find_game_data_root
+    from bloonsim.data.rules import compose_rules
+
+    n = max((len(t) for t in towers), default=0)
+    if not (mode and ruleset):
+        return False, ([f"loadout of {n} towers: no ruleset resolved, lottery slot not assumed"] if n > 3 else [])
+    try:
+        root_p = Path(find_game_data_root(root))
+        r = compose_rules(root_p, mode, ruleset)
+    except Exception as e:  # pragma: no cover - data missing
+        return False, [f"rules not composed for the lottery check: {e}"]
+    if n <= r.selectable_tower_count:
+        return False, []
+    allowed, src = r.can_roll_lottery, r.source("can_roll_lottery")
+    stack = {_rule_base(f) for f in r.files}
+    for b in (_rule_base(x) for x in rules):
+        if b in stack or b in DIFFICULTIES:
+            continue
+        try:
+            lr = jsonc.load(root_p / "GameModeDefinitions" / "Modes" / f"{b}.mode").get("LobbyRules", {})
+        except Exception:
+            continue
+        if "CanRollLottery" in lr:
+            allowed, src = bool(lr["CanRollLottery"]), f"Modes/{b}.mode (recorded, outside the ruleset)"
+    if not allowed:
+        return False, [f"a loadout has {n} towers > SelectableTowerCount {r.selectable_tower_count}, but "
+                       f"LobbyRules.CanRollLottery is false ({src})"]
+    return True, [f"lottery tower: a loadout has {n} towers = SelectableTowerCount {r.selectable_tower_count} "
+                  f"({r.source('selectable_tower_count')}) + 1 random roll (LobbyRules.CanRollLottery true, {src})"]
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -370,6 +416,8 @@ def trace_setup(tr: "Trace", gd: "GameData", *, fit_map: bool = True) -> TraceSe
                     out.notes.append(f"slot {s} recorded {key} unknown to bloonsim: {bad}")
                 dst[s][:] = [v for v in vals if v in known]
         out.source["loadouts"] = "recorded"
+        out.lottery_tower, lnotes = lottery_from_loadouts(out.towers, r0.get("rules", []), mode, ruleset, gd.root)
+        out.notes += lnotes
     if out.map_name is None and fit_map:
         fit = infer_map(tr, gd)
         out.fit = fit
@@ -410,4 +458,5 @@ def setup_dict(r: dict[str, Any]) -> dict[str, Any]:
 
 
 __all__ = ["TraceSetup", "MapFit", "MapCandidate", "trace_setup", "infer_map", "infer_loadouts",
-           "resolve_map_name", "resolve_mode_ruleset", "collect_bloon_samples", "describe", "setup_dict"]
+           "resolve_map_name", "resolve_mode_ruleset", "lottery_from_loadouts", "collect_bloon_samples", "describe",
+           "setup_dict"]
