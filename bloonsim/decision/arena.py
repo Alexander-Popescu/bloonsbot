@@ -132,7 +132,12 @@ def tournament(jobs: Sequence[MatchJob], processes: int | None = None, out_path:
     from bloonsim.data.gamedata import load_game_data
 
     load_game_data()  # inherited by the forked workers
-    import bloonsim.decision.player  # noqa: F401  (imported before the fork: every worker runs the same code)
+    # imported before the fork, so every worker runs the same code even if the files change during a long run
+    import bloonsim.decision.belief  # noqa: F401
+    import bloonsim.decision.executor  # noqa: F401
+    import bloonsim.decision.opponent  # noqa: F401
+    import bloonsim.decision.player  # noqa: F401
+    import bloonsim.decision.search  # noqa: F401
     n = max(1, min(processes or (os.cpu_count() or 1), len(jobs)))
     out: list[dict[str, Any] | None] = [None] * len(jobs)
     fh = open(out_path, "a", encoding="utf-8") if out_path else None

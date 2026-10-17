@@ -20,6 +20,9 @@ class SearchConfig:
     base_rushes: bool = True
     #: think results are applied this many ticks after the think started (virtual latency of the async search)
     latency_ticks: int = 30
+    #: forks remove the towers of the field not under test (2.4x faster forks, measured; see executor.Rollout.strip).
+    #: Off by default: the win rates in docs/decision/DESIGN.md were measured without it.
+    strip_other: bool = False
 
     # ---- defence: does our board hold what the opponent can afford? ----
     defence: bool = True
@@ -53,7 +56,8 @@ class SearchConfig:
     kill_sim_s: float = 30.0
     kill_variants: int = 8
     kill_boosted: int = 3
-    kill_lives_margin: float = 0.35  # the rush must kill an opponent with (1 + margin) x their lives
+    #: the rush must kill an opponent with (1 + margin) x their lives (0.15: 6-4 vs meta; 0.35: 5-5)
+    kill_lives_margin: float = 0.15
     kill_min_cash: float = 300.0
     kill_refine: int = 4  # one batch of smaller counts of the winning variant
     kill_order_s: float = 15.0
@@ -70,6 +74,7 @@ PRESETS: dict[str, SearchConfig] = {
     "defence_only": SearchConfig(name="defence_only", attack=False),
     "attack_only": SearchConfig(name="attack_only", defence=False),
     "off": SearchConfig(name="off", defence=False, attack=False),
+    "fast": SearchConfig(name="fast", strip_other=True),
 }
 
 

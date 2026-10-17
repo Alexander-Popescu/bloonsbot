@@ -32,6 +32,9 @@ class Rollout:
     cash: tuple[tuple[int, float], ...] = ()
     #: lives multiplier per player (kill margin: the defender has (1 + margin) x lives)
     lives_scale: tuple[tuple[int, float], ...] = ()
+    #: fields whose towers are removed in the fork (the field not under test: 2-3x faster forks; its natural
+    #: bloons then leak instead of being popped, which can delay the next round start by a few seconds)
+    strip: tuple[int, ...] = ()
     tag: str = ""
 
 
@@ -53,6 +56,16 @@ def run_rollout(state: "MatchState", gd: "GameData", r: Rollout) -> ForkResult:
         pl = ms.players[p]
         if not pl.game_over:
             pl.lives = max(1, int(math.ceil(pl.lives * float(s))))
+    if r.strip:
+        from bloonsim.engine import towers as etowers
+        from bloonsim.engine.phases import StepContext
+
+        ctx = StepContext(ms=ms, gd=gd, tick=ms.tick)
+        for p in r.strip:
+            side = ms.sides[p]
+            for tid in [t.id for t in side.towers.values() if t.kind == "tower"]:
+                if tid in side.towers:
+                    etowers.remove_tower(side, ctx, tid)
     return run_fork(ms, gd, job, prepared=True)
 
 

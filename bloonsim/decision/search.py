@@ -81,6 +81,10 @@ class KillReport:
     already: bool = False  # the opponent dies without any rush (no order needed)
 
 
+def _strip(cfg: "SearchConfig", side: int) -> tuple[int, ...]:
+    return (side,) if getattr(cfg, "strip_other", False) else ()
+
+
 def tolerance_for(lives: int, cfg: "SearchConfig") -> int:
     return max(0, min(int(cfg.threat_tolerance_max), int(lives * float(cfg.threat_tolerance_frac))))
 
@@ -102,7 +106,7 @@ def threat_check(belief: "MatchState", gd: "GameData", me: int, cfg: "SearchConf
     opts = affordable_rushes(belief, opp, cfg.threat_horizon_s, gd, cash=opp_cash, income=opp_income,
                              timing="burst", max_variants=cfg.threat_variants, boosted_top=cfg.threat_boosted)
     rollouts = [Rollout(rush_job(o, me, gd, sim_s=cfg.threat_sim_s, stop="first_leak", tolerance=tol, react=True),
-                        tag=o.key) for o in opts]
+                        strip=_strip(cfg, opp), tag=o.key) for o in opts]
     res = ex.run(belief, gd, rollouts) if rollouts else []
     ev = [Evaluated(o, r) for o, r in zip(opts, res)]
     failing = sorted((e for e in ev if _breaks(e.result, me, tol)), key=lambda e: _worst_key(e, me))
@@ -123,7 +127,7 @@ def fix_search(belief: "MatchState", gd: "GameData", me: int, cfg: "SearchConfig
         for e in threats:
             job = rush_job(e.option, me, gd, sim_s=cfg.threat_sim_s, stop="first_leak", tolerance=tol, react=True,
                            timed_ticks=timed, tag=f"{c.label}|{e.option.key}")
-            rollouts.append(Rollout(job, cash=((me, c.cost),), tag=c.label))
+            rollouts.append(Rollout(job, cash=((me, c.cost),), strip=_strip(cfg, 1 - me), tag=c.label))
     res = ex.run(belief, gd, rollouts)
     k = len(threats)
     table = []
@@ -153,7 +157,7 @@ def kill_check(belief: "MatchState", gd: "GameData", me: int, cfg: "SearchConfig
 
     def evaluate(options: Sequence[RushOption], extra: Sequence[Rollout] = ()) -> tuple[list[Evaluated], list]:
         rollouts = [Rollout(rush_job(o, opp, gd, sim_s=cfg.kill_sim_s, stop="death", react=True), lives_scale=scale,
-                            tag=o.key) for o in options] + list(extra)
+                            strip=_strip(cfg, me), tag=o.key) for o in options] + list(extra)
         res = ex.run(belief, gd, rollouts) if rollouts else []
         return [Evaluated(o, r) for o, r in zip(options, res)], res[len(options):]
 
@@ -164,7 +168,7 @@ def kill_check(belief: "MatchState", gd: "GameData", me: int, cfg: "SearchConfig
 
     horizon = max(rush_job(o, opp, gd, sim_s=cfg.kill_sim_s).horizon_ticks for o in opts)
     base_job = Rollout(ForkJob(defender=opp, horizon_ticks=horizon, stop="horizon", react_tower_boost=False),
-                       lives_scale=scale, tag="baseline")
+                       lives_scale=scale, strip=_strip(cfg, me), tag="baseline")
     ev, (base,) = evaluate(opts, (base_job,))
     if base.dead[opp]:
         return KillReport(tick=belief.tick, lethal=False, option=None, evaluated=ev, max_damage=0, already=True)
