@@ -856,9 +856,10 @@ def _ring(values: list[int], cap: int) -> list[int]:
 
 
 def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, routes: dict[int, "RuntimeRoute"],
-         row: int, pending: list[dict[str, Any]]) -> tuple[list[int], bool]:
+         row: int, pending: list[dict[str, Any]], top: bool = False) -> tuple[list[int], bool]:
     """``PopBloon``: remove the parent, create its children (appended). Returns (child ids, whether the children are
-    already in the table — only those can have died to overkill in this pop)."""
+    already in the table — only those can have died to overkill in this pop). ``top``: the first bloon of a
+    RecursivePop, whose DeleteBloon (status ``Remove`` calls) :func:`_pop_recursive` runs after the recursion."""
     from bloonsim.engine import status as status_mod
 
     b = side.bloons
@@ -987,7 +988,7 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
         if pstat:
             # [WS4b] gd/ctx: children's StatusImmunity, and the Apply() of copied ShredBloon / MoveOnCurve
             if status_mod.on_pop is getattr(status_mod, "on_pop_full", None):
-                status_mod.on_pop(side, pid, child_ids, gd=gd, ctx=ctx)
+                status_mod.on_pop(side, pid, child_ids, gd=gd, ctx=ctx, delete=not top)
             else:  # a test double of the wave-1 seam signature
                 status_mod.on_pop(side, pid, child_ids)
         return child_ids, True
@@ -999,14 +1000,19 @@ def _pop_recursive(side: "SideState", gd: "GameData", ctx: "StepContext", t: Blo
                    routes: dict[int, "RuntimeRoute"], row: int, pending: list[dict[str, Any]]) -> None:
     """[RE-BLOONS] ``CBloonManager::RecursivePop`` @0x10010afcc: breadth-first. Every popped bloon of a level is
     popped (PopBloon, in order) before any of the next level; the survivors keep creation order, so the vector holds
-    level-1 survivors, then level-2 survivors, ... (ids ascending)."""
+    level-1 survivors, then level-2 survivors, ... (ids ascending).
+
+    [fix-popremove] CONFIRMED ``DeleteBloon`` (status ``Remove`` calls, ``engine.status.on_delete``): a recursively
+    popped child right after its PopBloon (RecursivePop @0x10010b05b, inside ``on_pop``); the top-level bloon after
+    the recursion and the RemoveOnPop pass (CBloonManager::Process @0x10010bc08)."""
     level = [row]
     b = side.bloons
+    top_id = int(b.id[row])
     survivors: list[int] = []
     while level:
         nxt: list[int] = []
         for r in level:
-            kids, in_table = _pop(side, gd, ctx, t, routes, r, pending)
+            kids, in_table = _pop(side, gd, ctx, t, routes, r, pending, top=r == row)
             if in_table:
                 for cid in kids:
                     crow = b.row_of(cid)
@@ -1015,10 +1021,13 @@ def _pop_recursive(side: "SideState", gd: "GameData", ctx: "StepContext", t: Blo
                     else:
                         survivors.append(cid)
         level = nxt
-    if survivors and b.statuses:
+    if b.statuses:
         from bloonsim.engine import status as status_mod
 
-        status_mod.remove_on_pop(side, survivors)
+        if survivors:
+            status_mod.remove_on_pop(side, survivors)
+        if top_id in b.statuses and status_mod.on_pop is getattr(status_mod, "on_pop_full", None):
+            status_mod.on_delete(side, top_id, gd=gd, ctx=ctx)
 
 
 def _rbe_pool(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, pid: int,

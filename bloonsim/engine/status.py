@@ -664,13 +664,83 @@ def _copy_for_child(st: StatusInstance, ctx: "StepContext | None") -> StatusInst
     return new
 
 
+def _row_or_none(side: "SideState", bid: int) -> int | None:
+    try:
+        return side.bloons.row_of(bid)
+    except KeyError:
+        return None
+
+
+def _clear_status_effects(side: "SideState", gd: "GameData | None", ctx: "StepContext | None", bid: int,
+                          row: int | None, *, drop_all: bool) -> None:
+    """[fix-popremove] CONFIRMED ``CBloon::ClearStatusEffects(bool keep_layers)`` @0x10017270c, in place on the
+    bloon's status map:
+
+    * pass 1, ascending type (@0x100172761-0x10017286e): every effect whose layer count +0x68 is not -1 loses a layer
+      (``dec +0x6c``); one reaching 0 is collected, and with ``false`` (``drop_all``) every effect is collected.
+    * pass 2, the collected types in ascending order (@0x100172881-0x100172904): looked up again (a ``Remove`` may
+      have erased another one), ``Remove`` (vtable +0x28, @0x1001728bc), destroyed (+0x8), erased; the type bit is
+      cleared from the mask +0x290.
+
+    MultiLayerDamage (1000 layers in the game) and RBEDamage (-1) never reach 0 here (see :func:`on_pop`). Without
+    ``gd``/``ctx``/``row`` the collected effects are erased without ``Remove``."""
+    sts = side.bloons.statuses.get(bid)
+    if not sts:
+        return
+    gone: list[int] = []
+    for bit in sorted(sts):
+        st = sts[bit]
+        if not bit & _OVERKILL_MASK and st.layers_left != -1:
+            st = dataclasses.replace(st, layers_left=st.layers_left - 1, params=dict(st.params))
+            sts[bit] = st
+            if st.layers_left <= 0:
+                gone.append(bit)
+                continue
+        if drop_all:
+            gone.append(bit)
+    run = gd is not None and ctx is not None and row is not None
+    for bit in gone:
+        st = sts.get(bit)
+        if st is None:
+            continue
+        if run:
+            _run_remove(side, gd, ctx, row, st)  # type: ignore[arg-type]
+        if sts.get(bit) is st:
+            del sts[bit]
+
+
+def on_delete(side: "SideState", bid: int, *, gd: "GameData | None" = None, ctx: "StepContext | None" = None) -> None:
+    """[fix-popremove] CONFIRMED ``CBloonManager::DeleteBloon`` @0x10010ae58: SetToBeDeleted, queued for EmptyTrash,
+    then (tail call @0x10010af68) ``ClearStatusEffects(false)``: every remaining effect loses a layer once more and
+    runs ``Remove``, ascending type (:func:`_clear_status_effects`). Called for a popped bloon by
+    ``RecursivePop`` @0x10010b05b (right after its PopBloon) and by ``CBloonManager::Process`` @0x10010bc08 (the
+    top-level popped bloon after PopBloon + RecursivePop + RemoveOnPop; the old bloon after UpgradeBloon; a leaked
+    bloon after CBloonEscapedEvent: not modelled, ES §3.3)."""
+    b = side.bloons
+    if b.statuses.get(bid):
+        row = _row_or_none(side, bid) if gd is not None and ctx is not None else None
+        _clear_status_effects(side, gd, ctx, bid, row, drop_all=True)
+    b.statuses.pop(bid, None)
+
+
 def on_pop(side: "SideState", parent_id: int, child_ids: list[int], *, gd: "GameData | None" = None,
-           ctx: "StepContext | None" = None) -> None:
-    """ClearStatusEffects + copy the survivors to the children (called by engine.bloons, WS2).
+           ctx: "StepContext | None" = None, delete: bool = True) -> None:
+    """The status half of ``CBloonManager::PopBloon`` @0x10010b13c (called by engine.bloons, WS2): ClearStatusEffects
+    and the copy of the survivors to the children; then (``delete``) the parent's ``DeleteBloon`` (:func:`on_delete`).
     Wave-1 seam default: nothing to do when the parent had no statuses.
 
+    [fix-popremove] CONFIRMED order: ConstructChildren, CBloonPoppedEvent (0x10010b287); **no children: return**
+    (0x10010b297, no ClearStatusEffects(true)); else ``ClearStatusEffects(true)`` (0x10010b2a5: a layer lost, 0 ->
+    ``Remove`` + erase while the effect is still on the parent), then per child its placement, the overkill damage and
+    the copy of the parent's remaining effects (0x10010b714-0x10010b80c). Then ``DeleteBloon`` runs
+    ``ClearStatusEffects(false)`` on the parent: every survivor loses a layer again and runs ``Remove``. Only
+    ``CWeaponStatusEffect::Remove`` @0x1001f9108 (FireOnPop / FireOnLastPop / FireOnRemove) acts beyond the popped bloon
+    itself, and no 6.24 weapon uses those modes (IceShards: FireOnApply + RemoveOnLastApply; ViralFrost: FireNormal).
+    engine.bloons passes ``delete=False`` for the top-level bloon of a RecursivePop and calls :func:`on_delete` after
+    the recursion.
+
     Pass ``gd`` so the children's StatusImmunity and the status TargetingFilter are honoured (without it every
-    survivor is copied)."""
+    survivor is copied); ``gd`` and ``ctx`` for the ``Remove`` calls."""
     sts = side.bloons.statuses.get(parent_id)
     if not sts:
         return
@@ -681,26 +751,18 @@ def on_pop(side: "SideState", parent_id: int, child_ids: list[int], *, gd: "Game
         prow = side.bloons.row_of(parent_id)
         if prow is not None:
             _vac_release(side, gd, ctx, prow, vac, (f32(1.0), f32(1.0)))
-        sts = side.bloons.statuses.get(parent_id) or sts
     survivors: list[StatusInstance] = []
-    for bit in sorted(sts):
-        st = sts[bit]
-        if bit & _OVERKILL_MASK:
-            # [verify2] CONFIRMED: CBloon::ClearStatusEffects(true) @0x10017270c only drops an effect whose layer
-            # counter +0x6c reaches 0. CMultiLayerDamageEffect has 1000 layers (ctor @0x1006eb8bc: +0x68 = +0x6c =
-            # 1000), CRBEDamageEffect -1 (ctor @0x1004e404c): both survive and PopBloon copies them to every child
-            # (GetCopy @0x1001e932c / @0x1004e416c, AddStatusEffect @0x10010b80c). See _overkill_copy_apply.
-            survivors.append(st)
-            continue
-        if st.layers_left == -1:
-            survivors.append(st)
-        elif st.layers_left - 1 > 0:
-            survivors.append(dataclasses.replace(st, layers_left=st.layers_left - 1, params=dict(st.params)))
-    side.bloons.statuses.pop(parent_id, None)
+    if child_ids:
+        # [verify2] CONFIRMED: CBloon::ClearStatusEffects(true) @0x10017270c only drops an effect whose layer
+        # counter +0x6c reaches 0. CMultiLayerDamageEffect has 1000 layers (ctor @0x1006eb8bc: +0x68 = +0x6c =
+        # 1000), CRBEDamageEffect -1 (ctor @0x1004e404c): both survive and PopBloon copies them to every child
+        # (GetCopy @0x1001e932c / @0x1004e416c, AddStatusEffect @0x10010b80c). See _overkill_copy_apply.
+        prow = _row_or_none(side, parent_id) if gd is not None and ctx is not None else None
+        _clear_status_effects(side, gd, ctx, parent_id, prow, drop_all=False)
+        sts = side.bloons.statuses.get(parent_id) or {}
+        survivors = [sts[bit] for bit in sorted(sts)]
     side.bloons.overflow.pop(parent_id, None)
-    if not survivors:
-        return
-    for cid in child_ids:
+    for cid in child_ids if survivors else ():
         type_name = None
         bdef = None
         if gd is not None:
@@ -722,6 +784,8 @@ def on_pop(side: "SideState", parent_id: int, child_ids: list[int], *, gd: "Game
                 _overkill_copy_apply(side, cid, new)
             elif gd is not None and ctx is not None:
                 _run_apply(side, gd, ctx, side.bloons.row_of(cid), new)  # [WS4b] AddStatusEffect -> Apply()
+    if delete:
+        on_delete(side, parent_id, gd=gd, ctx=ctx)
 
 
 def on_regrow(side: "SideState", old_id: int, new_id: int, *, gd: "GameData", ctx: "StepContext") -> None:
@@ -730,11 +794,12 @@ def on_regrow(side: "SideState", old_id: int, new_id: int, *, gd: "GameData", ct
 
     * ``ClearStatusEffects(true)`` on the old bloon (@0x10010be1f; body @0x10017270c): every effect whose layer count
       +0x68 is not -1 loses a layer (+0x6c); one reaching 0 runs ``Remove`` (vtable +0x28) and is erased, the others
-      stay (the same rule as a pop).
+      stay (the same rule as a pop, :func:`_clear_status_effects`).
     * @0x10010c07e-0x10010c0e1: for every survivor, ascending type, ``GetCopy`` (vtable +0x10) then
       ``AddStatusEffect(copy, false, false)`` on the new bloon (StatusImmunity mask +0x298, ``Apply`` on insertion).
       Unlike ``PopBloon`` (@0x10010b7bb) there is **no** TargetingFilter test, and the regen timer is not carried
       (``PopBloon`` copies +0xac to its first child only; ``CRegenStatusEffect::GetCopy`` zeroes it, @0x1001eab70).
+    * [fix-popremove] then ``DeleteBloon`` of the old bloon (:func:`on_delete`): the survivors run ``Remove`` there.
 
     GetCopy is the per-type copy of ``_copy_for_child``: glue's DoT timer restarts at 0, Slow/BloonSpeedBoost get their
     full duration back, Napalm (@0x1001e9f82: remaining +0x18 and timer +0x22c) and DamageOverTime (@0x100090058:
@@ -745,21 +810,10 @@ def on_regrow(side: "SideState", old_id: int, new_id: int, *, gd: "GameData", ct
     if not sts:
         b.statuses.pop(old_id, None)
         return
-    survivors: list[StatusInstance] = []
-    dropped: list[StatusInstance] = []
-    for bit in sorted(sts):
-        st = sts[bit]
-        if bit & _OVERKILL_MASK or st.layers_left == -1:  # 1000 / -1 layers: never dropped (see on_pop)
-            survivors.append(st)
-        elif st.layers_left - 1 > 0:
-            survivors.append(dataclasses.replace(st, layers_left=st.layers_left - 1, params=dict(st.params)))
-        else:
-            dropped.append(dataclasses.replace(st, layers_left=0))
-    if dropped:
-        orow = b.row_of(old_id)
-        for st in dropped:  # ClearStatusEffects @0x1001728bc: Remove() while the effect is still on the old bloon
-            _run_remove(side, gd, ctx, orow, st)
-    b.statuses.pop(old_id, None)
+    # ClearStatusEffects(true) @0x1001728bc: Remove() while the effect is still on the old bloon
+    _clear_status_effects(side, gd, ctx, old_id, _row_or_none(side, old_id), drop_all=False)
+    sts = b.statuses.get(old_id) or {}
+    survivors = [sts[bit] for bit in sorted(sts)]
     row = b.row_of(new_id)
     type_name = _bloon_type_name(gd, side, row)
     bdef = gd.bloons[type_name]
@@ -773,6 +827,10 @@ def on_regrow(side: "SideState", old_id: int, new_id: int, *, gd: "GameData", ct
             _overkill_copy_apply(side, new_id, new)
         else:
             _run_apply(side, gd, ctx, row, new)
+    # [fix-popremove] CONFIRMED CBloonManager::Process deletes the old bloon right after UpgradeBloon (0x10010bbdb ->
+    # DeleteBloon @0x10010bc08): ClearStatusEffects(false), so every survivor also runs Remove on the old (not popped)
+    # bloon after the copies
+    on_delete(side, old_id, gd=gd, ctx=ctx)
 
 
 def _overkill_copy_apply(side: "SideState", cid: int, st: StatusInstance) -> None:

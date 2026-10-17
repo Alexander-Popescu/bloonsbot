@@ -465,6 +465,141 @@ def test_regrow_status_copy_honours_immunity_not_the_filter(harness, monkeypatch
     assert sorted(b.statuses[int(b.id[b.n - 1])]) == [STATUS_FLAGS["Glue"]]
 
 
+# ---------------------------------------------------------------------------------------------- status Remove on a pop
+# [fix-popremove] CBloon::ClearStatusEffects(bool) @0x10017270c runs Remove (vtable +0x28) on the effects it drops:
+# PopBloon's ClearStatusEffects(true) @0x10010b2a5 (children only) before the status copies, DeleteBloon's
+# ClearStatusEffects(false) @0x10010af68 on every remaining effect after them. No 6.24 weapon uses a firing Remove mode,
+# so these use a hand-made IceShards weapon status (CWeaponStatusEffect::Remove @0x1001f9108).
+
+
+def _shards(modes: list[str], layers: int):
+    return status._new_weapon_status(STATUS_FLAGS["IceShards"], {"FireMode": modes, "NumPersists": layers}, None, 0)
+
+
+def _log_fires_and_adds(h, side, monkeypatch) -> list[tuple[str, str, int]]:
+    log: list[tuple[str, str, int]] = []
+    b = side.bloons
+    real_add = status._add_instance
+
+    def name(bid: int) -> str:
+        return h.gd.bloon_order[int(b.type_idx[b.row_of(bid)])]
+
+    def fire(side_, gd, ctx, row, st):
+        bid = int(b.id[row])
+        log.append(("fire", name(bid), bid))
+
+    def add_instance(side_, bid, inst, **kw):
+        ok = real_add(side_, bid, inst, **kw)
+        if ok and inst.bit == STATUS_FLAGS["IceShards"]:
+            log.append(("add", name(bid), bid))
+        return ok
+
+    monkeypatch.setattr(status, "_wse_fire", fire)
+    monkeypatch.setattr(status, "_add_instance", add_instance)
+    monkeypatch.setattr(status, "tick_statuses", lambda *a: status.NO_EFFECT)
+    return log
+
+
+def test_pop_runs_remove_of_a_dropped_status_before_the_copies(harness, monkeypatch):
+    """A 1-layer weapon status with FireOnRemove fires once, from ClearStatusEffects(true), and is not copied; a
+    surviving effect (ViralFrost, -1 layers, FireNormal: its Remove does nothing) is."""
+    h = harness()
+    side = field(h, 1)
+    b = side.bloons
+    log = _log_fires_and_adds(h, side, monkeypatch)
+    bid = add(h, "Ceramic")
+    b.statuses[bid] = {STATUS_FLAGS["IceShards"]: _shards(["FireOnRemove"], 1)}
+    tick(h)
+    bloons.mark_damage(side, b.row_of(bid), 0.0)
+    tick(h)
+    assert log == [("fire", "Ceramic", bid)]  # dropped: nothing left to copy
+    # with a surviving effect: the one fire, the copy, nothing at the parent's delete
+    bid = add(h, "Ceramic")
+    vir = status._new_weapon_status(STATUS_FLAGS["ViralFrost"], {"Duration": 1.0, "ViralDepth": 0}, None, 0)
+    b.statuses[bid] = {STATUS_FLAGS["IceShards"]: _shards(["FireOnRemove"], 1), STATUS_FLAGS["ViralFrost"]: vir}
+    log.clear()
+    tick(h)
+    bloons.mark_damage(side, b.row_of(bid), 0.0)
+    tick(h)
+    assert log == [("fire", "Ceramic", bid)]
+    kids = [int(b.id[i]) for i in range(b.n) if b.alive[i]][-2:]
+    assert all(STATUS_FLAGS["ViralFrost"] in b.statuses[k] for k in kids)
+    assert all(STATUS_FLAGS["IceShards"] not in b.statuses.get(k, {}) for k in kids)
+    assert bid not in b.statuses
+
+
+def test_pop_runs_remove_of_the_survivors_at_delete(harness, monkeypatch):
+    """A 2-layer weapon status survives PopBloon (copied with 1 layer to both children), then DeleteBloon's
+    ClearStatusEffects(false) takes the parent's last layer and runs Remove: FireOnLastPop (popped, +0x6c == 0) and
+    FireOnRemove each fire once, after the copies."""
+    h = harness()
+    side = field(h, 1)
+    b = side.bloons
+    log = _log_fires_and_adds(h, side, monkeypatch)
+    bid = add(h, "Ceramic")
+    b.statuses[bid] = {STATUS_FLAGS["IceShards"]: _shards(["FireOnLastPop", "FireOnRemove"], 2)}
+    tick(h)
+    bloons.mark_damage(side, b.row_of(bid), 0.0)
+    tick(h)
+    kids = [int(b.id[i]) for i in range(b.n) if b.alive[i]]
+    assert log == [("add", "Rainbow", kids[0]), ("add", "Rainbow", kids[1]), ("fire", "Ceramic", bid),
+                   ("fire", "Ceramic", bid)]
+    assert [b.statuses[k][STATUS_FLAGS["IceShards"]].layers_left for k in kids] == [1, 1]
+    assert bid not in b.statuses
+
+
+def test_pop_without_children_runs_remove_at_delete(harness, monkeypatch):
+    """No children: PopBloon returns before ClearStatusEffects(true) (0x10010b297); DeleteBloon still runs Remove on
+    every effect (FireOnPop: popped, not popped at Apply)."""
+    h = harness()
+    side = field(h, 1)
+    b = side.bloons
+    log = _log_fires_and_adds(h, side, monkeypatch)
+    bid = add(h, "Red")
+    b.statuses[bid] = {STATUS_FLAGS["IceShards"]: _shards(["FireOnPop"], -1)}
+    tick(h)
+    bloons.mark_damage(side, b.row_of(bid), 0.0)
+    tick(h)
+    assert log == [("fire", "Red", bid)]
+    assert bid not in b.statuses
+
+
+def test_top_level_delete_comes_after_the_recursive_pops(harness, monkeypatch):
+    """CBloonManager::Process deletes the top-level bloon after PopBloon + RecursivePop (0x10010bc08); RecursivePop
+    deletes each popped child right after its own PopBloon (0x10010b05b). The overkill pops both Rainbows: their
+    1-layer copies fire from their own PopBloon, the Ceramic's last layer at its DeleteBloon, last."""
+    h = harness()
+    side = field(h, 1)
+    b = side.bloons
+    log = _log_fires_and_adds(h, side, monkeypatch)
+    bid = add(h, "Ceramic")
+    tick(h)
+    mld = status.StatusInstance(bit=STATUS_FLAGS["MultiLayerDamage"], remaining=-1, layers_left=-1)
+    b.statuses[bid] = {STATUS_FLAGS["IceShards"]: _shards(["FireOnRemove"], 2), STATUS_FLAGS["MultiLayerDamage"]: mld}
+    b.last_damage_type[bid] = "Plasma"
+    bloons.mark_damage(side, b.row_of(bid), -50.0)
+    tick(h)
+    fires = [(n, i) for k, n, i in log if k == "fire"]
+    assert [n for n, _i in fires] == ["Rainbow", "Rainbow", "Ceramic"]
+    assert fires[-1][1] == bid
+    assert [n for k, n, _i in log[:2]] == ["Rainbow", "Rainbow"] and log[0][0] == log[1][0] == "add"
+
+
+def test_regrow_runs_remove_of_the_survivors_on_the_old_bloon(harness, monkeypatch):
+    """UpgradeBloon copies the survivors, then CBloonManager::Process deletes the old (not popped) bloon
+    (0x10010bbdb -> 0x10010bc08): FireOnRemove fires once there, FireOnPop does not."""
+    h = harness()
+    side, kid = _regrow_child(h)
+    b = side.bloons
+    log = _log_fires_and_adds(h, side, monkeypatch)
+    b.statuses[kid] = {STATUS_FLAGS["IceShards"]: _shards(["FireOnPop", "FireOnRemove"], -1)}
+    monkeypatch.setattr(status, "regrow_rate", lambda side, row: 1.0)
+    _ticks_to_regrow(h, side, ["Green"])
+    new = int(b.id[b.n - 1])
+    assert log == [("add", "Yellow", new), ("fire", "Green", kid)]
+    assert kid not in b.statuses
+
+
 def test_regrow_climbs_one_layer_at_a_time(harness):
     h = harness()
     side, _kid = _regrow_child(h, spawned="Ceramic")
