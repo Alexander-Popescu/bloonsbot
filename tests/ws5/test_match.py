@@ -150,7 +150,9 @@ def test_ability_and_collect_dispatch_to_ws4(new_match):
     m.submit(0, [A.UseAbility(tower_id=12345)])
     m.submit(0, [A.CollectAt(10.0, 10.0)])
     m.step()
-    r_ability, r_collect = m.state.action_results
+    # LATE_ACTIONS phase: UseAbility is applied after the tick's update, so its result comes after CollectAt's
+    r_collect, r_ability = m.state.action_results
+    assert isinstance(r_ability.action, A.UseAbility) and isinstance(r_collect.action, A.CollectAt)
     assert r_ability.reason is A.RejectReason.NO_SUCH_TOWER
     assert r_collect.accepted and r_collect.info["cash"] == 0.0  # nothing to collect
     what = [e.data["what"] for e in m.state.events.events if e.kind is EventKind.UNIMPLEMENTED]

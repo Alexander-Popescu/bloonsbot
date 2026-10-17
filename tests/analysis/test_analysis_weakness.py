@@ -40,7 +40,8 @@ def test_selective_pop_immune_reds_leak_more(gd, scenario, wizard_22):
     ms = scenario(towers0=(wizard_22,))
     from bloonsim.analysis import Rush
 
-    rep = should_avoid_popping(ms, 0, "Red", gd, horizon_s=20.0, mode="immune",
+    # horizon 32 s (was 20): BaseSpeed x9/14 at load (CBloonFactory::Create 0x100082bb3) -- reds reach the exit later
+    rep = should_avoid_popping(ms, 0, "Red", gd, horizon_s=32.0, mode="immune",
                                rush=Rush.homogeneous("RedGroup1", 3), workers=0)
     assert rep.excluded.our_lives_lost > rep.normal.our_lives_lost
     assert rep.avoid is False and rep.normal.score > rep.excluded.score
