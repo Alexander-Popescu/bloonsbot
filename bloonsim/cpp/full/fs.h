@@ -657,6 +657,10 @@ struct Projectile {
     bool payload_fired = false;
     bool has_cutoff = false;
     double cutoff = 0;
+    // [tv2-dart] exact world position (projectiles._step_world, Python private["wpos"]); not exported: both sides
+    // re-seed it from x/y when it does not round to them
+    bool has_w = false;
+    double wx = 0, wy = 0;
 };
 
 enum TaskKind : int { TK_PROJECTILE = 0 };

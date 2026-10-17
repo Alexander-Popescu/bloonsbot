@@ -817,13 +817,32 @@ def _do_sandbox_spawn(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     return _ok(ctx, sa, bloon_id=bid)
 
 
+def _do_sandbox_start_round(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    """[sandbox] ``CSandboxHud::StartSandboxRound`` @0x10035b988: ignored while the HUD's round flag (+0x4e0) is set
+    (a sandbox round is running; cleared by ClearBloons / the round end) or the number is outside 1..99
+    (0x10035ba38), else ``CRoundManager::StartRound`` on the player's field (match.rounds.sandbox_start_round)."""
+    from bloonsim.match import rounds
+    from bloonsim.match.actions import RejectReason
+
+    n = int(sa.action.round)
+    if not ms.config.sandbox:
+        return reject(RejectReason.UNSUPPORTED, why="SandboxStartRound needs MatchConfig.sandbox")
+    if not 1 <= n <= 99:
+        return reject(RejectReason.INVALID_ARGUMENT, why=f"round {n} outside 1..99")
+    if ms.sides[sa.player].round.active:
+        return reject(RejectReason.INVALID_ARGUMENT, why="a sandbox round is already running")
+    rounds.sandbox_start_round(ms, gd, ctx, sa.player, n)
+    return _ok(ctx, sa, round=n)
+
+
 def _build_dispatch() -> dict[type, Callable[..., "ActionResult"]]:
     from bloonsim.match import actions as A
 
     return {A.PlaceTower: _do_place, A.UpgradeTower: _do_upgrade, A.SellTower: _do_sell,
             A.SetTargeting: _do_targeting, A.SetAimPoint: _do_aim, A.UseAbility: _do_ability,
             A.TowerCommand: _do_command, A.SendBloons: _do_send, A.ActivatePower: _do_power,
-            A.CollectAt: _do_collect, A.WithdrawBank: _do_withdraw, A.SandboxSpawn: _do_sandbox_spawn}
+            A.CollectAt: _do_collect, A.WithdrawBank: _do_withdraw, A.SandboxSpawn: _do_sandbox_spawn,
+            A.SandboxStartRound: _do_sandbox_start_round}
 
 
 _DISPATCH = _build_dispatch()

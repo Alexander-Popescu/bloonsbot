@@ -41,8 +41,10 @@ def test_kill_check_finds_lethal_rush_on_weak_board(gd):
     from bloonsim.match.scenario import TowerSpec
 
     x, y = _book_spot("right", "Bloonchipper")
+    # base Bloonchipper (was 0/1): BaseSpeed x9/14 at load (CBloonFactory::Create 0x100082bb3) -- the slower
+    # rushes spend longer in range and a 0/1 chipper pops every affordable one
     ms = _scenario_state(gd, my_cash=1500.0, opp_lives=20, rnd=2,
-                         opp_towers=(TowerSpec("Bloonchipper", x, y, (0, 1)),))
+                         opp_towers=(TowerSpec("Bloonchipper", x, y, ()),))
     cfg = SearchConfig(kill_variants=3, kill_boosted=0, kill_refine=2, kill_sim_s=20.0)
     rep = kill_check(ms, gd, 0, cfg, InlineExecutor(), cash=1500.0, income=300.0)
     assert not rep.already

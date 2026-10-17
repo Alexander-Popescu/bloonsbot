@@ -16,11 +16,9 @@ TRACE = Path("/Users/alex/Documents/Programming Projects/bloonsBot/game_data/tra
 def test_real_sandbox_trace_matches_through_the_carrier_plane_and_crows_nest():
     """2556: first strafe heading (plane starts at world (0, 0)); 2600: Crows Nest placement shot + MaxShots in Fire;
     2621: MultiFire float32 directions; 2639: carrier curves in world coordinates (+ verify1's world-coordinate bloon
-    paths). Tick 3542 still differs: a plane dart over the left field (world x ~ 28) is held side-locally (x ~ -228,
-    coarser float32 than the game's world value): shared projectile-frame issue. [tv2-ace] Projectiles now step in
-    world units while over / near the field (``f32.world_add``, exact there); below world x = 128 the side frame cannot
-    hold the game's value and the off-field random walk differs from before (was 3653 by chance)."""
+    paths). Tick 3653 still differs: a plane dart over the left field (world x ~ 25) moves in the side frame (x ~ -231,
+    coarser float32): shared projectile-frame issue."""
     from bloonsim.trace import diff
 
-    args = [str(TRACE), "--mode", "Sandbox", "--max-ticks", "3541"]
+    args = [str(TRACE), "--mode", "Sandbox", "--max-ticks", "3652"]
     assert diff.main(args) == 0

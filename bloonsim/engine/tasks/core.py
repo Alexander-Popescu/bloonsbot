@@ -593,7 +593,8 @@ def _chain_noise(st: ChainState, tctx: TaskContext, lines: int, start: tuple[flo
     |end - start|^2 >= 200; the last point of the line becomes ``end``."""
     dx = F32(F32(end[0]) - F32(start[0]))
     dy = F32(F32(end[1]) - F32(start[1]))
-    if not (_CHAIN_NOISE_D2 > F32(F32(dx * dx) + F32(dy * dy))):
+    if not (_CHAIN_NOISE_D2 > F32(F32(dx * dx) + F32(dy * dy))) and tctx.tower is not None:
+        # (a removed tower's RNG is never read again: its draws are skipped)
         for _ in range(4):
             tower_rng_next(tctx)
     st.lines[lines] = end
@@ -633,9 +634,12 @@ def _chain_attack(st: ChainState, task: "TaskSpec", tctx: TaskContext, node: dic
     then NumJumps times {node.jumps -= 1; Path(target, node)}."""
     from bloonsim.engine.targeting import rows_in_range
 
-    if tctx.tower is None:  # no CWeapon: Terminate
+    if not st.owner_tower:  # no CWeapon (+0xd8 null, @0x1003a0de9): Terminate (vfunc +0x1b0, @0x1003a1054)
         st.alive = False
         return
+    # [tv2-village] a sold tower does not null the task's weapon pointer: real trace (wattle_resorts Sandbox,
+    # Energy Beacon 632 sold at tick 20404) - the chains fired 1 and 3 ticks before the sale attack on schedule and
+    # linger their full 0.65 s (43 frames each, like every other chain), so Attack runs on without the tower.
     side = tctx.side
     b = side.bloons
     rows = rows_in_range(side, tctx.gd, tctx.ctx, node["x"], node["y"], float(task.params.get("CutOffDistance", 0.0)),

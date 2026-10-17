@@ -310,12 +310,12 @@ def test_rhs_pile_has_pierce_20(gd):
 def test_rhs_25_reds_20_pop_5_pass(gd):
     from bloonsim.match.scenario import BloonSpec
 
-    # reds spaced 15 apart behind a pile at ~700: all of them reach the end (~1045) before the next round's
+    # reds spaced 15 apart behind a pile at ~700: all of them reach the end before the next round's
     # natural bloons can leak (only red leaks are counted)
     m, side, pile, d = _rhs_scenario(gd, lambda d: [BloonSpec("Red", 0, d - 40.0 - 15.0 * i) for i in range(25)],
                                      d0=700.0)
     lives0 = m.state.players[0].lives
-    run(m, 650)
+    run(m, 975)  # was 650 (last red leaks at 945, first natural at 1006): BaseSpeed x9/14 at load (CBloonFactory::Create 0x100082bb3)
     assert lives0 - m.state.players[0].lives == 5
     assert not pile.alive or pile.pierce_left == 0
 

@@ -120,7 +120,8 @@ def test_round_trip_many_chunks_and_view(tmp_path):
     assert v["bloons"][0]["popped"] == 1 and v["bloons"][0]["statuses"] == ("Camo",)
     assert v["towers"][0]["type"] == "DartMonkey" and v["towers"][0]["target_mode"] == "First"
     assert v["towers"][0]["weapons"][0]["target"] == 0
-    assert v["projectiles"] == [{"_id": 99, "x": 11.0, "y": 21.0, "px": 9.0, "py": 19.0, "pierce": 2, "hits": 0,
+    # "dead": the game lists a dead projectile for one more frame; the view compares it (sim_export.DeadTaskRecorder)
+    assert v["projectiles"] == [{"_id": 99, "dead": 0, "x": 11.0, "y": 21.0, "px": 9.0, "py": 19.0, "pierce": 2, "hits": 0,
                                  "owner": 0, "target": 0}]
     assert v["powers"] == {"Boost": {"elapsed": 15.0, "uses": 1}}
     assert v["sent_queue"][0]["bloon"] == "Red"

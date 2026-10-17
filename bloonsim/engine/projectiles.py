@@ -377,7 +377,9 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         # GetVector2FromAngle(angle, 1) -- game angles: 0 = screen +x, clockwise (right hand; the left hand starts
         # at InitialAngle + 360 and turns the other way: not modelled, the hand flag defaults to right).
         p.x, p.y = _orbit_pos(cx, cy, m["angle"], float(mv.get("Offset", 0.0)))
-        p.prev_x, p.prev_y = p.x, p.y
+        # [verify2] the previous position keeps the FireAt (launch) point: OnWeaponFired moves only the position
+        # (trace 2 tick 6874: a new Glaive Lord glaive has prev = the tower's launch point, pos = on the orbit)
+        p.prev_x, p.prev_y = f32(x), f32(y)
     elif mtype == "MoveToTouch" and ctx.unknowns.return_to_sender_movement is not None:
         _mtt_fire(side, p)  # [RE-AIR] CMoveToTouchMovement (no 6.24 data uses it)
     elif mtype in ("ReturnToSender", "MoveToTouch"):
@@ -458,10 +460,12 @@ def process_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", p:
             p.target_bloon = None
     # 2. collide
     _collide(side, gd, ctx, p, task)
+    # 3. prev = pos ; 4. move. [verify1] prev = pos also when the collision killed it: the real trace lists such a
+    # projectile one more frame (dead = 1) with px = x (btdb_20261017_001524 tick 1726). Only that last frame shows
+    # it (the dead projectile is dropped by CLEAN_TARGETS in this tick), so no behaviour or digest changes.
+    p.prev_x, p.prev_y = p.x, p.y
     if not p.alive:
         return
-    # 3. prev = pos ; 4. move
-    p.prev_x, p.prev_y = p.x, p.y
     _move(side, gd, ctx, p, task)
     if not p.alive:
         return
@@ -944,18 +948,27 @@ def _keep_on_screen(p: ProjectileState) -> None:
         p.heading = math.atan2(dx, -dy)
 
 
-def _world_step(side: "SideState", p: ProjectileState, sx: float, sy: float) -> None:
-    """``pos += step`` the way the game rounds it. [tv2-ace] The game keeps projectile positions in world
-    coordinates (side-local + field origin, ``constants.FIELD_ORIGIN``), so the float32 sum is taken there and moved
-    back (``f32.world_add``: exact while the world value is at least half the origin, i.e. on and near the field;
-    farther off-field the side-local sum is kept). Real trace wattle_resorts (right field): Ace darts (Forward) and
-    Neva-Miss darts (Target) stay bit-exact while over the field; side-local sums drifted up to 0.003 px. Ported to
-    the full engine (fs_towers.cpp move_forward)."""
-    from bloonsim.f32 import world_add
+def _step_world(side: "SideState", p: ProjectileState, sx: float, sy: float) -> None:
+    """[tv2-dart] ``pos += step`` as the game does it: on the WORLD position (CForwardMovement::Process
+    0x1003f4fa0-0x1003f510c: GetPosition (vfunc +0x108, world) ``addps`` step, SetPosition +0x58), float32. The side
+    frame (local = world - field origin) cannot hold every world float32 (a projectile over the other field, world
+    x < 128 on the right field, needs a finer grid than local x < -128 has), so the exact world position is kept in
+    ``private["wpos"]`` and ``p.x/p.y`` = its local rounding; the shadow is re-seeded from ``p.x/p.y`` whenever
+    something else moved the projectile (KeepOnScreen, re-aim, SetPosition). Real trace wattle_resorts m1: 0/4 and
+    4/x darts were 1e-4..8e-4 px off after 12..53 steps in the local frame, exact on the world grid."""
+    from bloonsim.engine.targeting import field_origin
 
-    ox, oy = C.FIELD_ORIGIN.get(getattr(side, "map_side", ""), (0.0, 0.0))
-    p.x = world_add(p.x, sx, ox)
-    p.y = world_add(p.y, sy, oy)
+    ox, oy = field_origin(side)
+    if not ox and not oy:
+        p.x = f32(p.x + sx)
+        p.y = f32(p.y + sy)
+        return
+    sh = p.private.get("wpos")
+    if sh is None or f32(sh[0] - ox) != p.x or f32(sh[1] - oy) != p.y:
+        sh = (f32(p.x + ox), f32(p.y + oy))
+    wx, wy = f32(sh[0] + sx), f32(sh[1] + sy)
+    p.private["wpos"] = (wx, wy)
+    p.x, p.y = f32(wx - ox), f32(wy - oy)
 
 
 def _move_forward(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
@@ -970,7 +983,7 @@ def _move_forward(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
         else:
             dx, dy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
         sx, sy = f32(f32(spd * dx) * ctx.dt), f32(f32(spd * dy) * ctx.dt)
-        _world_step(side, p, sx, sy)
+        _step_world(side, p, sx, sy)
         if mv.get("KeepOnScreen"):
             _keep_on_screen(p)
         p.travelled = f32(p.travelled + f32(math.sqrt(f32(f32(sx * sx) + f32(sy * sy)))))
@@ -1179,7 +1192,8 @@ def _move_target(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
         ex, ey = f32(sx - p.x), f32(sy - p.y)
         if m["spot_r2"] >= f32(f32(ex * ex) + f32(ey * ey)):
             m["travelled"] = 0.0
-    _world_step(side, p, f32(s * dx), f32(s * dy))
+    # [tv2-ace] CTargetMovement steps the world position too (Neva-Miss darts: real trace wattle_resorts, 3/0)
+    _step_world(side, p, f32(s * dx), f32(s * dy))
     p.heading = math.atan2(float(dx), -float(dy))  # SetDirection(dir) (vtable +0x190)
     p.travelled = m["travelled"]
     co = f32(float(mv.get("CutOffDistance", -1.0)))  # ctor -1 (0x10041153b)

@@ -238,6 +238,18 @@ def _clock_seed(side: "SideState", ctx: "StepContext") -> int:
     return ctx.ms.rng.get(f"side{side.index}.clock_seed").minstd_seed()
 
 
+def _default_manual_target(t: TowerState) -> None:
+    """[tv2-mortar] CONFIRMED ``tower_placement::set_tower_position`` @0x10053b5d0 (called by make_tower /
+    TryPlaceTower when a tower is placed): a ManualActive tower (mode +0x244 == 0x40, Mortar) gets
+    ``SetManualTargetPosition((x, y + -1.0))`` (float @0x100b0da80), a ManualPassive one (0x80, Dartling)
+    ``((x + 1.0, y + 0.0))`` (float @0x100b0dfb0). So a fresh Mortar shells the point 1 px above itself until the
+    player moves its target (real Sandbox trace: first shot = (x, y - 1) + RandomFire offset)."""
+    if t.targeting == "ManualActive":
+        t.aim_point = (f32(t.x), f32(f32(t.y) + f32(-1.0)))
+    elif t.targeting == "ManualPassive":
+        t.aim_point = (f32(f32(t.x) + f32(1.0)), f32(f32(t.y) + f32(0.0)))
+
+
 def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: str, x: float, y: float,
                  *, owner: int, price_paid: float, kind: str = "tower", parent_id: int | None = None,
                  upgrade_seq: tuple[int, ...] = (), own_definition: bool = False) -> TowerState:
@@ -263,6 +275,8 @@ def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_nam
     pol = ctx_policy(ctx)
     rt = spec(gd, t, pol)
     t.targeting = str(rt.tower_fields.get("TargetingMode", _base_raw(gd, t, "TargetingMode", "First")))
+    if kind == "tower" and parent is None:
+        _default_manual_target(t)
     dur = rt.tower_fields.get("Duration", _base_raw(gd, t, "Duration", None))
     if dur is not None and float(dur) > 0:
         t.lifetime_left = f32(float(dur))
