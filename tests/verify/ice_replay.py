@@ -74,12 +74,21 @@ def run(F: dict[int, Any], t0: int = 10900, t1: int = 12770) -> dict[str, Any]:
     st: dict[str, Any] = {"frame": None, "prev": None, "sim": {}, "new_ids": set(), "t": None}
     inherited: set[tuple[int, int]] = set()
     fires: list[tuple] = []
+    removes: list[tuple] = []
     orig_ffb = W.fire_from_bloon
+    orig_rr = STS._run_remove
 
     def ffb(side, gd_, ctx, tower, slot, row, **kw):  # noqa: ANN001, ANN202
         b = side.bloons
         fires.append((st["t"], slot, int(b.id[row]), round(float(b.x[row]) + OX, 2), round(float(b.y[row]), 2)))
         return orig_ffb(side, gd_, ctx, tower, slot, row, **kw)
+
+    def rr(side, gd_, ctx, row, inst):  # noqa: ANN001, ANN202
+        # [fix-popremove] IceShards Remove calls: (tick, bloon, popped, layers left)
+        if inst.bit == STATUS_FLAGS["IceShards"]:
+            b = side.bloons
+            removes.append((st["t"], int(b.id[row]), bool(b.popped[row]), int(inst.layers_left)))
+        return orig_rr(side, gd_, ctx, row, inst)
 
     def bloons_override(ms, gd_, ctx):  # noqa: ANN001, ANN202
         if ctx.slot != SLOT:
@@ -185,10 +194,12 @@ def run(F: dict[int, Any], t0: int = 10900, t1: int = 12770) -> dict[str, Any]:
         eb._grid_hook(ms, side, gd, ctx)
 
     W.fire_from_bloon = ffb
+    STS._run_remove = rr
     try:
         match = Match.new(cfg, gd, phase_overrides={Phase.BLOONS: bloons_override})
         ms = match.state
-        out: dict[str, Any] = {"weapons": [], "rng": [], "status": [], "health": [], "fires": fires}
+        out: dict[str, Any] = {"weapons": [], "rng": [], "status": [], "health": [], "fires": fires,
+                               "removes": removes}
         prev = None
         for t in range(t0, t1 + 1):
             fr = F[t]
@@ -235,6 +246,7 @@ def run(F: dict[int, Any], t0: int = 10900, t1: int = 12770) -> dict[str, Any]:
             prev = fr
     finally:
         W.fire_from_bloon = orig_ffb
+        STS._run_remove = orig_rr
     return out
 
 

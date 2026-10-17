@@ -81,6 +81,34 @@ def test_ice_shards_bursts(frames, replay):
         assert np.allclose(sorted(sim[t]), real[t], atol=0.011), t
 
 
+def _shard_carrier_pops(F) -> list[tuple[int, int]]:
+    """(tick, bloon) where a bloon carrying IceShards in the previous frame is gone (popped: children appear)."""
+    out = []
+    ticks = sorted(F)
+    for a, b in zip(ticks, ticks[1:]):
+        cur = {x["id"] for x in F[b].bloons if not x["removed"]}
+        for x in F[a].bloons:
+            if not x["removed"] and x["id"] not in cur and any(s["type"] == STATUS_FLAGS["IceShards"]
+                                                                for s in x["statuses"]):
+                out.append((b, x["id"]))
+    return out
+
+
+def test_shard_carriers_run_remove_on_pop(frames, replay):
+    """[fix-popremove] 25 IceShards carriers pop (12544-12548). Each runs the effect's Remove exactly once: none is
+    at its last layer (NumPersists 4: a Ceramic pops with 4 -> 3 and is deleted with 2 left, a Rainbow with 3 -> 2,
+    deleted with 1; the sim's counts, the trace shows +0x68 only), so it survives PopBloon's
+    ClearStatusEffects(true) and DeleteBloon's ClearStatusEffects(false) removes it. IceShards' FireMode (FireOnApply, RemoveOnLastApply) fires nothing there: the only shard bursts are the
+    children's FireOnApply ones (test_ice_shards_bursts), none after the last pop (Rainbow 319 at 12548, whose Zebras
+    are immune to IceShards)."""
+    pops = _shard_carrier_pops(frames)
+    assert len(pops) == 25 and max(pops)[0] == 12548
+    rem = [(t, bid, lay) for t, bid, popped, lay in replay["removes"] if popped]
+    assert sorted((t, bid) for t, bid, _lay in rem) == sorted(pops)
+    assert {lay for _t, _bid, lay in rem} == {1, 2}
+    assert max(R.real_shard_sources(frames)) == 12547
+
+
 def test_freeze_damage(replay):
     # Snap Freeze damage (incl. the ZOMG) matches; the only differences are the shard hits in a stack of frozen
     # Ceramics (ticks 12543-12545: which bloon of the stack each shard hits)
