@@ -657,12 +657,15 @@ def _collide(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projectil
         g = get_grid(side, gd, ctx)
         if g.rows.size == 0:
             return
+        from bloonsim.engine.targeting import field_origin
+
         cw, ch = C.GRID_CELL_PX
+        ox, oy = field_origin(side)
         rows = _core.lib.collide_rows(side.bloons, g.rows, g.keys, bloon_static(gd).radius, float(p.x), float(p.y),
                                       float(p.prev_x), float(p.prev_y), float(pr["radius"]),
                                       # [WS9] HandleCollision rejects underground bloons always (ES §5.3)
                                       False, bool(p.can_hit_camo), side.bloons.engine_flags,
-                                      cw, ch, C.GRID_COLS, C.GRID_ROWS, g.x_major)
+                                      cw, ch, C.GRID_COLS, C.GRID_ROWS, g.x_major, ox, oy)
         _collide_loop(side, gd, ctx, p, task, rows)
         return
     rows = collision_candidates(side, gd, ctx, p.x, p.y, float(pr["radius"]))

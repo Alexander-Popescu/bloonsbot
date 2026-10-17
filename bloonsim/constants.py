@@ -96,7 +96,9 @@ LINK_FLAG_TELEPORT: Final[int] = 0x4
 FIELD_ORIGIN: Final[dict[str, tuple[float, float]]] = {"left": (16.0, 0.0), "right": (256.0, 0.0)}
 GRID_COLS: Final[int] = 24
 GRID_ROWS: Final[int] = 16
-GRID_CELL_PX: Final[tuple[float, float]] = (20.0, 20.0)
+#: [verify1] CONFIRMED for the 512x384 Steam layout: every round record of a real trace has cell_w 21, cell_h 24
+#: (= int(512 / 24), int(384 / 16)). Cells are taken on world coordinates (side-local + FIELD_ORIGIN).
+GRID_CELL_PX: Final[tuple[float, float]] = (21.0, 24.0)
 
 # --------------------------------------------------------------------------------------------------
 # Rounds (ES §2.4; corrects research/economy_and_rules.md §6)
@@ -250,6 +252,5 @@ AIRCRAFT_GLOBAL_RANGE: Final[float] = 1000.0  # [WS3]
 # Registry of PROVISIONAL constants (ES UNKNOWN list / dynamic confirmation plan). It may only shrink.
 # --------------------------------------------------------------------------------------------------
 PROVISIONAL: Final[tuple[str, ...]] = (
-    "GRID_CELL_PX",  # ES UNKNOWN 8
     "SLOT_ORDER host=slot0",  # ES UNKNOWN 13
 )

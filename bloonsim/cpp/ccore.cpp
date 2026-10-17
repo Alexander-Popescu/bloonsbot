@@ -447,11 +447,11 @@ inline i64 f2i(float f) {
 PyObject* build_grid(PyObject*, PyObject* args) {
     PyObject *bt, *radius_tab, *rbe_tab, *lens;
     Py_ssize_t n;
-    float cw, ch;
+    float cw, ch, gox = 0.0f, goy = 0.0f;  // field origin: cells are taken on world coordinates
     long long cols, nrows;
     int x_major;
-    if (!PyArg_ParseTuple(args, "OnOOOffLLp", &bt, &n, &radius_tab, &rbe_tab, &lens, &cw, &ch, &cols, &nrows,
-                          &x_major))
+    if (!PyArg_ParseTuple(args, "OnOOOffLLp|ff", &bt, &n, &radius_tab, &rbe_tab, &lens, &cw, &ch, &cols, &nrows,
+                          &x_major, &gox, &goy))
         return nullptr;
     i64 *type_idx, *route;
     float *x, *y, *dist;
@@ -472,8 +472,9 @@ PyObject* build_grid(PyObject*, PyObject* args) {
     for (Py_ssize_t i = 0; i < n; i++) {
         i64 t1 = py_index(type_idx[i], nrad), t2 = py_index(type_idx[i], nrbe);
         if (t1 < 0 || t2 < 0) { PyErr_SetString(PyExc_IndexError, "type_idx"); return nullptr; }
-        float qx = x[i] / cw;
-        float qy = y[i] / ch;
+        float wx = x[i] + gox, wy = y[i] + goy;
+        float qx = wx / cw;
+        float qy = wy / ch;
         i64 cx = clip_i(f2i(std::floor(qx)), 0, cols - 1);
         i64 cy = clip_i(f2i(std::floor(qy)), 0, nrows - 1);
         i64 k = x_major ? cx * nrows + cy : cy * cols + cx;
@@ -698,10 +699,10 @@ PyObject* collide_rows(PyObject*, PyObject* args) {
     PyObject *bt, *grows, *gkeys, *radius_tab, *eflags;
     double pxd, pyd, prevxd, prevyd, prd;
     int ug_ok, camo_ok, x_major;
-    float cw, ch;
+    float cw, ch, gox = 0.0f, goy = 0.0f;
     long long cols, nrows;
-    if (!PyArg_ParseTuple(args, "OOOOdddddppOffLLp", &bt, &grows, &gkeys, &radius_tab, &pxd, &pyd, &prevxd, &prevyd,
-                          &prd, &ug_ok, &camo_ok, &eflags, &cw, &ch, &cols, &nrows, &x_major))
+    if (!PyArg_ParseTuple(args, "OOOOdddddppOffLLp|ff", &bt, &grows, &gkeys, &radius_tab, &pxd, &pyd, &prevxd, &prevyd,
+                          &prd, &ug_ok, &camo_ok, &eflags, &cw, &ch, &cols, &nrows, &x_major, &gox, &goy))
         return nullptr;
     if (!arr_ok(grows, K_I64, 0, "grid rows") || !arr_ok(gkeys, K_I64, arr_len(grows), "grid keys") ||
         !arr_ok(radius_tab, K_F32, 0, "radius"))
@@ -713,7 +714,7 @@ PyObject* collide_rows(PyObject*, PyObject* args) {
     if (ng == 0) return new_arr(K_I64, 0);
     // collision_candidates(radius=...)
     {
-        float r = (float)prd, fx = (float)pxd, fy = (float)pyd;
+        float r = (float)prd, fx = (float)pxd + gox, fy = (float)pyd + goy;  // world position (cells)
         float a0 = fx - r, a1 = fx + r, b0 = fy - r, b1 = fy + r;
         float qa0 = a0 / cw, qa1 = a1 / cw, qb0 = b0 / ch, qb1 = b1 / ch;
         i64 x0 = std::min(std::max((i64)std::floor((double)qa0) - 1, (i64)0), cols - 1);

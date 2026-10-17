@@ -22,8 +22,9 @@ Implementation notes (WS3):
   of the BLOONS phase; if it has not, the first query of the tick builds it. Rows appended after the build
   (bloons spawned later in the tick) are not in the grid, so they can neither be targeted nor hit until the
   next tick, as in the engine.
-* Cell size ``constants.GRID_CELL_PX`` (PROVISIONAL). Coordinates are side-local; the side's x offset on the
-  480-px screen is a multiple of the cell width, so the scan order is unchanged.
+* Cell size ``constants.GRID_CELL_PX`` = 21 x 24 (the recorded 512x384 layout). [verify1] Cells are computed on
+  world coordinates (side-local + ``constants.FIELD_ORIGIN``): the 256 offset of the right field is not a multiple
+  of 21, so this changes which bloons share a cell, hence scan order and pierce-limited collision order.
 * Scan order: cells in the order of ``UnknownsConfig.grid_scan_order`` ("x_major": x outer loop, INFERRED from
   ES "x-major"), each cell sorted by the First comparator (distToEnd ascending, then file RBE descending, then
   vector order); bloons with ``Radius > cell`` live in the overflow list, scanned last.
@@ -149,10 +150,18 @@ def _cell_key(cx: Any, cy: Any, x_major: bool) -> Any:
 OVERFLOW_KEY = C.GRID_COLS * C.GRID_ROWS
 
 
-def _cells(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def field_origin(side: "SideState") -> tuple[float, float]:
+    """[verify1] World origin of the side's field (``constants.FIELD_ORIGIN``): the grid cells are taken on world
+    coordinates (CBloonManager::RebuildGrid divides the world position by the cell size)."""
+    return C.FIELD_ORIGIN.get(getattr(side, "map_side", ""), (0.0, 0.0))
+
+
+def _cells(x: np.ndarray, y: np.ndarray, ox: float = 0.0, oy: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
     cw, ch = C.GRID_CELL_PX
-    cx = np.clip(np.floor(x / F32(cw)).astype(np.int64), 0, C.GRID_COLS - 1)
-    cy = np.clip(np.floor(y / F32(ch)).astype(np.int64), 0, C.GRID_ROWS - 1)
+    wx = (np.asarray(x, dtype=F32) + F32(ox)).astype(F32)
+    wy = (np.asarray(y, dtype=F32) + F32(oy)).astype(F32)
+    cx = np.clip(np.floor(wx / F32(cw)).astype(np.int64), 0, C.GRID_COLS - 1)
+    cy = np.clip(np.floor(wy / F32(ch)).astype(np.int64), 0, C.GRID_ROWS - 1)
     return cx, cy
 
 
@@ -166,16 +175,17 @@ def build_grid(side: "SideState", gd: "GameData", ctx: "StepContext") -> Any:
         ctx.scratch[("grid", side.index)] = g
         return g
     st = bloon_static(gd)
+    ox, oy = field_origin(side)
     if _core.use_cpp(ctx):  # [perf] C++ port (ccore.cpp build_grid), same arrays bit for bit
         cw, ch = C.GRID_CELL_PX
         g_rows, g_keys = _core.lib.build_grid(b, n, st.radius, st.rbe, route_lengths(side, gd, ctx), cw, ch,
-                                              C.GRID_COLS, C.GRID_ROWS, x_major)
+                                              C.GRID_COLS, C.GRID_ROWS, x_major, ox, oy)
         g = Grid(n, g_rows, g_keys, x_major)
         ctx.scratch[("grid", side.index)] = g
         return g
     rows = np.arange(n, dtype=np.int64)
     tidx = b.type_idx[:n]
-    cx, cy = _cells(b.x[:n], b.y[:n])
+    cx, cy = _cells(b.x[:n], b.y[:n], ox, oy)
     keys = _cell_key(cx, cy, x_major).astype(np.int64)
     # [RE-BLOONS] CONFIRMED CBloonManager::RebuildGrid @0x10010c1f0: cell = (float(int(screenW / 24)),
     # float(int(screenH / 16))) from CGlobalVariables+0/+4; overflow when GetRadius() > min(cellW, cellH)
@@ -247,10 +257,11 @@ def collision_candidates(side: "SideState", gd: "GameData", ctx: "StepContext", 
     if g.rows.size == 0:
         return g.rows
     parts = []
+    ox, oy = field_origin(side)
     if radius is not None:
         cw, ch = C.GRID_CELL_PX
         r = F32(radius)
-        fx, fy = F32(x), F32(y)
+        fx, fy = F32(F32(x) + F32(ox)), F32(F32(y) + F32(oy))  # [verify1] world position
         x0 = int(min(max(math.floor(F32(fx - r) / F32(cw)) - 1, 0), C.GRID_COLS - 1))
         x1 = int(min(max(math.floor(F32(fx + r) / F32(cw)) + 1, 0), C.GRID_COLS - 1))
         y0 = int(min(max(math.floor(F32(fy - r) / F32(ch)) - 1, 0), C.GRID_ROWS - 1))
@@ -258,7 +269,7 @@ def collision_candidates(side: "SideState", gd: "GameData", ctx: "StepContext", 
         xs, ys = range(x0, x1 + 1), range(y0, y1 + 1)
     else:
         reach = int(ctx.unknowns.collision_cell_reach)
-        cx0, cy0 = _cells(np.array([x], dtype=F32), np.array([y], dtype=F32))
+        cx0, cy0 = _cells(np.array([x], dtype=F32), np.array([y], dtype=F32), ox, oy)
         cx0, cy0 = int(cx0[0]), int(cy0[0])
         xs = range(max(0, cx0 - reach), min(C.GRID_COLS - 1, cx0 + reach) + 1)
         ys = range(max(0, cy0 - reach), min(C.GRID_ROWS - 1, cy0 + reach) + 1)
