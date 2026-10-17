@@ -458,10 +458,12 @@ def process_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", p:
             p.target_bloon = None
     # 2. collide
     _collide(side, gd, ctx, p, task)
+    # 3. prev = pos ; 4. move. [verify1] prev = pos also when the collision killed it: the real trace lists such a
+    # projectile one more frame (dead = 1) with px = x (btdb_20261017_001524 tick 1726). Only that last frame shows
+    # it (the dead projectile is dropped by CLEAN_TARGETS in this tick), so no behaviour or digest changes.
+    p.prev_x, p.prev_y = p.x, p.y
     if not p.alive:
         return
-    # 3. prev = pos ; 4. move
-    p.prev_x, p.prev_y = p.x, p.y
     _move(side, gd, ctx, p, task)
     if not p.alive:
         return
