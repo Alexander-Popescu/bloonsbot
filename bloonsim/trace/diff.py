@@ -158,9 +158,12 @@ class _RefResolver:
 def _new_match(config: "MatchConfig", gd: "GameData", tower_ref: str) -> tuple["Match", _RefResolver]:
     from bloonsim.engine.phases import Phase
     from bloonsim.match.match import Match
+    from bloonsim.trace.sim_export import DeadTaskRecorder
 
     rr = _RefResolver(tower_ref)
-    return Match.new(config, gd, phase_overrides={Phase.APPLY_ACTIONS: rr, Phase.LATE_ACTIONS: rr.late}), rr
+    # DeadTaskRecorder: the frame lists the tasks that died this tick with dead = 1, like the game's recorder
+    return Match.new(config, gd, phase_overrides={Phase.APPLY_ACTIONS: rr, Phase.LATE_ACTIONS: rr.late,
+                                                  Phase.CLEAN_TARGETS: DeadTaskRecorder()}), rr
 
 
 def sim_round_start_tick(config: "MatchConfig", gd: "GameData", limit: int = 60 * 600) -> int | None:
@@ -209,9 +212,11 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
     frame's coordinates, ``sim_xform`` the sim's (``main`` uses the latter: sim local -> game coordinates)."""
     from bloonsim.trace.sim_export import SimExporter, sim_frames
 
+    from bloonsim.engine.phases import Phase
+
     match, rr = _new_match(config, gd, tower_ref)
     ms = match.state
-    ex = SimExporter(gd)
+    ex = SimExporter(gd, dead=match.phase_overrides[Phase.CLEAN_TARGETS])
     rep = DiffReport(diverged=False, offset=offset, notes=list(notes))
     queue = sorted(actions, key=lambda a: a.tick)
     qi = 0

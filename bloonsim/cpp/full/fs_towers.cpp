@@ -666,8 +666,25 @@ static void move_forward(Ctx& c, Side& side, Projectile& p, Task& task) {
     if (spd != 0.0) {
         double dx = f32(std::sin(p.heading)), dy = f32(-std::cos(p.heading));
         double sx = f32(f32(spd * dx) * DT), sy = f32(f32(spd * dy) * DT);
-        p.x = f32(p.x + sx);
-        p.y = f32(p.y + sy);
+        // [tv2-dart] engine.projectiles._step_world: the game steps the WORLD position (side-local + field
+        // origin) on the world float32 grid; the exact world position is shadowed in wx/wy
+        float gox, goy;
+        field_origin(side, &gox, &goy);
+        if (gox == 0.0f && goy == 0.0f) {
+            p.x = f32(p.x + sx);
+            p.y = f32(p.y + sy);
+        } else {
+            const double ox = gox, oy = goy;
+            if (!p.has_w || f32(p.wx - ox) != p.x || f32(p.wy - oy) != p.y) {
+                p.wx = f32(p.x + ox);
+                p.wy = f32(p.y + oy);
+            }
+            p.wx = f32(p.wx + sx);
+            p.wy = f32(p.wy + sy);
+            p.has_w = true;
+            p.x = f32(p.wx - ox);
+            p.y = f32(p.wy - oy);
+        }
         if (n.keep_on_screen) keep_on_screen(p);
         p.travelled = f32(p.travelled + f32(std::sqrt(f32(f32(sx * sx) + f32(sy * sy)))));
     }
@@ -963,8 +980,12 @@ static void do_multifire(Ctx& c, const TaskNode& n, TCtx& t) {
             const auto& off = n.offsets[(size_t)(i % (i64)n.offsets.size())];
             double cc = std::cos(base), ss = std::sin(base);
             double dx = off.first * cc - off.second * ss, dy = off.first * ss + off.second * cc;
-            sx = f32(ox + dx);
-            sy = f32(oy + dy);
+            // [tv2-bucc] added to the world position (engine.tasks.core.multi_fire); the Python float32 offset chain
+            // (_offset_vec, from the fire direction) is not ported: like the rest of verify1's direction chain
+            float fox, foy;
+            field_origin(side, &fox, &foy);
+            sx = f32(f32(f32(ox + (double)fox) + dx) - (double)fox);
+            sy = f32(f32(f32(oy + (double)foy) + dy) - (double)foy);
         }
         bool has_tgt = t.has_target;
         i64 tgt = t.target_bloon;
@@ -1199,13 +1220,13 @@ static void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w
     advance_sequence(*tt, slot);
 }
 
-static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
-    if (!ws.enabled) return;
-    if (w.fires_on_round_end) return;
-    const TowerSpec& ts = spec_of(c.s, t);
+static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {    const TowerSpec& ts = spec_of(c.s, t);
     i64 tgt = find_weapon_target(c, side, t, ts, w);
     ws.has_target = tgt >= 0;
     ws.target = tgt >= 0 ? tgt : 0;
+    // CBaseTower::ProcessWeapon @0x1002b2d96: FindTarget for every slot, the slot enable is checked by the weapon
+    if (!ws.enabled) return;
+    if (w.fires_on_round_end) return;
     if (ws.has_target) {
         i64 r = side.bloons.row_of(ws.target);
         if (r >= 0) ws.aim_angle = heading_to(t.x, t.y, (double)side.bloons.x[r], (double)side.bloons.y[r]);
