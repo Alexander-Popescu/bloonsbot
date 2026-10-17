@@ -16,7 +16,8 @@ from bloonsim.players.bot_adapter import BotEnv, BotPlayer, PlayerPolicy, SimBac
 
 FAKE_GD = SimpleNamespace(rules=SimpleNamespace(forced_powers=("TowerPower_Boost", "BloonPower_Boost",
                                                                 "TrackPower_RedHotSpikes"),
-                                                give_cash_amount=250.0, start_lives=150, mode="Assault",
+                                                give_cash_amount=250.0, initial_income=250.0, initial_cash=650.0,
+                                                start_lives=150, mode="Assault",
                                                 ruleset="FreePowerups_BoostsOnly"),
                           fingerprint="fp", root=None)
 
