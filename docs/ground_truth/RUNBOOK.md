@@ -134,6 +134,30 @@ mode they are compared by default; there is no flag to turn the exclusion on or 
 hand). Lives, income timer, income multiplier, global power cooldown, round number/active/window and the sent queue
 are compared in all modes. The round-start timers are recorded (`timer` records) but not yet compared (ROADMAP A0).
 
+Spectating traces (Battles TV, match record `spectating = 1`, both fields mirrors): the diff runs the sim with
+`MatchConfig.spectator` and prints `note: spectator mode (MatchConfig.spectator): ...`. A spectator computes neither
+the round schedule nor lives; they arrive from the players' clients. So instead of the host scheduler the sim gets
+three extra inputs derived from the trace (`derive_actions(spectator=True)`):
+
+* `HostStartRound(r)` at the first frame of round r on each field (the spectator's own timer firing; round 1 is its
+  local StartGame timer, so the auto tick offset is unchanged). It starts the round on both fields with no fail-safe
+  timer, no round seed and no tower reseed (`CGameScreen::StartRound` skips them when the local slot is not 0).
+* `HostRoundScheduled` at each tick an `SHostStartingARound` arrived: every arrival reseeds all towers of both fields
+  in one sequence (`HandleHostStartingARound` @0x1004dbe0f). Arrivals are found from new `timer` records and from
+  tower RNG resets (a message whose timer fires later than an existing one adds no timer, `AddTimer` @0x1004d2ade).
+  Example: round 1 starts at frame 360, but the towers are reseeded at the message's arrival (frame 362 on park, 367
+  on swamp, 369 on mine).
+* `SetLives(n)` whenever a field's recorded lives change (network event 9): leaks and lives gifts change nothing on
+  a mirror (`CGame::ApplyPlayerDamage` returns at once for simulation type 1), so `player.lives` is compared against
+  the values the players' clients sent.
+
+Per-field round completion stays local (the round-end check in `CGame::ProcessGame` is not gated on the simulation
+type), and a completed round schedules nothing. `--no-spectator` runs a spectating trace with the sim's own scheduler,
+reseeds and lives. Authoritative traces never use spectator mode. Known engine divergence, not specific to spectating:
+the game never clears `round.active` (`CRoundManager+0x40`) at a round end outside Sandbox (`CGame::HandleEvent(
+CRoundEndedEvent)` 0x100217994-0x1002179a0 clears it only when SandboxGame == 1), while the sim clears it, so the first frame
+after a field completes its round differs in `round.active` (mine trace, tick 1273).
+
 ## 5. lldb checks (each needs a few minutes of play; run them offline)
 
 Start the checker, then start or continue the game:
