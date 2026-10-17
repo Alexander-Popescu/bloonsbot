@@ -437,6 +437,7 @@ def apply_pending_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") 
     while n < len(pend) and pend[n].tick <= ctx.tick:
         n += 1
     if n == 0:
+        apply_cursor(ms, gd, ctx)
         return
     due = pend[:n]
     pend[:n] = []
@@ -450,6 +451,7 @@ def apply_pending_actions(ms: "MatchState", gd: "GameData", ctx: "StepContext") 
             ctx.emit(Event(kind=EventKind.ACTION_REJECTED, tick=ctx.tick, player=sa.player,
                            data={"action": type(sa.action).__name__, "seq": sa.seq,
                                  "reason": res.reason.value if res.reason else None}))
+    apply_cursor(ms, gd, ctx)
 
 
 def check_match_end(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
@@ -842,6 +844,30 @@ def _do_sandbox_start_round(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     return _ok(ctx, sa, round=n)
 
 
+def _do_set_cursor(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    """[verify2] Store the player's cursor (``SetCursor``); :func:`apply_cursor` hands it to FollowPlayer aircraft."""
+    a = sa.action
+    ms.players[sa.player].cursor = (f32(float(a.x)), f32(float(a.y)))
+    return _ok(ctx, sa)
+
+
+def apply_cursor(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
+    """[verify2] ``CAircraftManager::Input`` @0x100101ebc (every frame, before the step): each aircraft in
+    FollowPlayer (mode +0x340 == 4) of a player with a known cursor gets ``SetMovementTarget(cursor)``
+    @0x10029fe76."""
+    from bloonsim.engine import aircraft as air
+
+    for p, pl in enumerate(ms.players):
+        if pl.cursor is None:
+            continue
+        for t in ms.sides[p].towers.values():
+            if t.kind != "aircraft":
+                continue
+            st = air.state(t)
+            if st is not None and st.mode == air.FOLLOW_PLAYER:
+                st.move_target = pl.cursor
+
+
 def _build_dispatch() -> dict[type, Callable[..., "ActionResult"]]:
     from bloonsim.match import actions as A
 
@@ -849,7 +875,7 @@ def _build_dispatch() -> dict[type, Callable[..., "ActionResult"]]:
             A.SetTargeting: _do_targeting, A.SetAimPoint: _do_aim, A.UseAbility: _do_ability,
             A.TowerCommand: _do_command, A.SendBloons: _do_send, A.ActivatePower: _do_power,
             A.CollectAt: _do_collect, A.HoverCollect: _do_hover, A.WithdrawBank: _do_withdraw, A.SandboxSpawn: _do_sandbox_spawn,
-            A.SandboxStartRound: _do_sandbox_start_round}
+            A.SandboxStartRound: _do_sandbox_start_round, A.SetCursor: _do_set_cursor}
 
 
 _DISPATCH = _build_dispatch()

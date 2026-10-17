@@ -514,7 +514,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         actions, dnotes = I.derive_actions(tr.frames(), lambda: Names.of_trace(tr), gd, tick_offset=offset,
                                            send_latency_ticks=a.send_latency_ticks,
                                            loadouts=(loadouts[0].towers, loadouts[1].towers), sandbox=sandbox,
-                                           xform=xform, classes=lambda: tr.classes)
+                                           xform=xform, classes=lambda: tr.classes,
+                                           local_slot=(tr.match or {}).get("local_slot"))
         ref = I.REF_ORDINAL
         notes += dnotes
         if a.derive_only:

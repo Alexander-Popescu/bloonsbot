@@ -113,6 +113,16 @@ class SandboxSpawn:
 
 
 @dataclass(frozen=True, slots=True)
+class SetCursor:
+    """[verify2] The player's mouse cursor (side-local). ``CAircraftManager::Input`` @0x100101ebc runs every frame
+    before the step: with a mouse as primary input, each of the player's aircraft in FollowPlayer (+0x340 == 4) gets
+    ``SetMovementTarget(cursor)`` @0x10029fe76. The cursor stays until the next SetCursor."""
+
+    x: float
+    y: float
+
+
+@dataclass(frozen=True, slots=True)
 class SandboxStartRound:
     """[sandbox] The Sandbox HUD's start-round button (``CSandboxHud::StartSandboxRound`` @0x10035b988 ->
     ``CGameScreen::StartSandboxRound`` @0x1004de036 -> ``CRoundManager::StartRound(round)`` @0x100157070) on the
@@ -124,11 +134,12 @@ class SandboxStartRound:
 
 
 Action = Union[PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand,
-               SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank, SandboxSpawn, SandboxStartRound]
+               SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank, SandboxSpawn, SandboxStartRound,
+               SetCursor]
 
 ACTION_TYPES: tuple[type, ...] = (PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility,
                                   TowerCommand, SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank,
-                                  SandboxSpawn, SandboxStartRound)
+                                  SandboxSpawn, SandboxStartRound, SetCursor)
 
 
 class RejectReason(enum.Enum):

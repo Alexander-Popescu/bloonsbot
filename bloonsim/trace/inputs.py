@@ -150,7 +150,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                    tick_offset: int = 0, send_latency_ticks: int = 1,
                    loadouts: tuple[tuple[str, ...], tuple[str, ...]] | None = None,
                    sandbox: bool = False, xform: Any = None,
-                   classes: Any = None) -> tuple[list[TimedAction], list[str]]:
+                   classes: Any = None, local_slot: int | None = None) -> tuple[list[TimedAction], list[str]]:
     """Recover player inputs from a trace. Returns (actions sorted by (tick, player), notes).
 
     ``names`` is a :class:`Names` or a callable returning one (a Trace's names grow while it is read, so
@@ -191,7 +191,9 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       -> ``UseAbility(tower, slot, target_tower_id=<the tower at its new tasks' position>)`` at ``t``; the tap that
       opened the screen is the shot-count ``UseAbility`` without a target. Towers made by a ``CreateTower`` task
       (Engineer sentries) are not placements (:func:`_created_by_tower`).
-    Not derived (noted): click collection, bank withdrawal, tower commands (aircraft flight modes / cursor).
+    * [verify2] the local slot's recorded cursor (version 3 ``player.cursor_x/y``, ``local_slot`` given) ->
+      ``SetCursor(x, y)`` whenever it changes (FollowPlayer aircraft follow it, ``match.apply_cursor``).
+    Not derived (noted): click collection, bank withdrawal, tower commands (aircraft flight modes).
     The sim stamp is ``t - tick_offset``. With subsampled traces (``every > 1``) stamps are only accurate to the
     sampling period.
     """
@@ -215,6 +217,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     manual_shots: list[dict[tuple[int, int], int]] = [{}, {}]
     manual_state: list[dict[tuple[int, int], int]] = [{}, {}]
     round_seen: list[tuple[int, bool] | None] = [None, None]
+    cursor_seen: list[tuple[float, float] | None] = [None, None]
     prev_ptrs: list[set[Any]] = [set(), set()]  # task pointers of the field's previous frame
     get_classes = classes if callable(classes) else (lambda: classes)
 
@@ -333,6 +336,13 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     notes.append(f"tick {t}: tower {tid} on field {s} sacrificed (not a sale)")
                     continue
                 add(t, s, A.SellTower(tr.ref))
+        cur = recorded_cursor(fr.player) if local_slot is not None and s == local_slot else None
+        if cur is not None and cur != cursor_seen[s]:
+            # [verify2] trace v3 records the local cursor: CAircraftManager::Input @0x100101ebc reads it every frame
+            # before the step (FollowPlayer aircraft fly to it), so the frame's value applies from tick t on
+            cx, cy = xform(s, cur[0], cur[1]) if xform is not None else cur
+            add(t, s, A.SetCursor(float(cx), float(cy)))
+            cursor_seen[s] = cur
         if sandbox and fr.round is not None:
             # [verify2] a Sandbox game never starts rounds by itself (CGameScreen::Process skips StartGame, a round
             # end schedules nothing): every round start is the HUD button, seen in the first frame of the round
@@ -585,6 +595,17 @@ def _aim_launch_direction(sh: AimShot) -> tuple[float, float] | None:
 
 
 AIM_DERIVERS: dict[str, Any] = {"ManualActive": _aim_random_fire, "ManualPassive": _aim_launch_direction}
+
+
+def recorded_cursor(player: dict[str, Any] | None) -> tuple[float, float] | None:
+    """[verify2] The local cursor of a version-3 frame (player record ``cursor_x/y``, CInput GetPosition type 1),
+    else None (older traces / NaN = not recorded). derive_actions emits ``SetCursor`` whenever it changes."""
+    if not player:
+        return None
+    x, y = player.get("cursor_x"), player.get("cursor_y")
+    if x is None or y is None or not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return float(x), float(y)
 
 
 def recorded_aim(tw: dict[str, Any]) -> tuple[float, float] | None:

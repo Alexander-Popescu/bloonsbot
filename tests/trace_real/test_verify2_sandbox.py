@@ -104,6 +104,48 @@ def test_sandbox_start_round_is_derived_from_the_round_record():
     assert got == [(2, SandboxStartRound(1)), (5, SandboxStartRound(2)), (7, SandboxStartRound(2))]
 
 
+def test_set_cursor_is_derived_for_the_local_slot_only():
+    from bloonsim.match.actions import SetCursor
+    from bloonsim.trace.inputs import derive_actions
+    from bloonsim.trace.reader import Frame
+
+    def fr(slot, t, x, y):
+        return Frame(slot=slot, tick=t, frame={}, player={"cursor_x": x, "cursor_y": y})
+
+    nan = float("nan")
+    frames = [fr(1, 1, nan, nan), fr(0, 2, 5.0, 5.0), fr(1, 2, 300.0, 100.0), fr(1, 3, 300.0, 100.0),
+              fr(1, 4, 310.0, 90.0)]
+    acts, _ = derive_actions(frames, lambda: None, None, local_slot=1, xform=lambda s, x, y: (x - 256.0, y))
+    got = [(a.tick, a.player, a.action) for a in acts if isinstance(a.action, SetCursor)]
+    assert got == [(2, 1, SetCursor(44.0, 100.0)), (4, 1, SetCursor(54.0, 90.0))]
+
+
+def test_follow_player_aircraft_flies_to_the_cursor(gd_sandbox):
+    from bloonsim.engine import aircraft as air
+    from bloonsim.match.actions import PlaceTower, SetCursor
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import Match
+
+    cfg = MatchConfig(map_name="wattle_resorts", loadouts=(Loadout(("DartMonkey",)), Loadout(("HeliPilot",))),
+                      mode="Sandbox", ruleset="Sandbox", sandbox=True)
+    m = Match.new(cfg, gd_sandbox)
+    side = m.state.sides[1]
+    m.submit(1, [PlaceTower("HeliPilot", 459.3636 - 256.0, 242.3614)], at_tick=m.state.tick)  # trace 2 heli 644
+    m.step(2)
+    assert m.state.action_results[-1].accepted, m.state.action_results[-1]
+    planes = [t for t in side.towers.values() if t.kind == "aircraft"]
+    assert planes, [t.kind for t in side.towers.values()]
+    st = air.state(planes[0])
+    air.set_flight_mode(planes[0], st, air.FOLLOW_PLAYER)
+    m.submit(1, [SetCursor(100.0, 150.0)], at_tick=m.state.tick)
+    m.step()
+    assert st.move_target == (100.0, 150.0)
+    air.set_flight_mode(planes[0], st, air.LOCK_IN_PLACE)  # other modes ignore the cursor (mode +0x340 == 4 only)
+    m.submit(1, [SetCursor(10.0, 20.0)], at_tick=m.state.tick)
+    m.step()
+    assert st.move_target == (100.0, 150.0)
+
+
 @needs_trace
 def test_real_trace2_matches_through_both_sandbox_rounds_and_the_glaive_lord():
     from bloonsim.trace import diff
