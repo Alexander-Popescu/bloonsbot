@@ -90,11 +90,22 @@ class WithdrawBank:
     tower_id: int
 
 
+@dataclass(frozen=True, slots=True)
+class SandboxSpawn:
+    """[sandbox] Sandbox only (``MatchConfig.sandbox``): one bloon of type ``bloon`` on the player's own track, free,
+    as the Sandbox HUD's bloon buttons (``CSandboxHud::SendBloons`` @0x10035a4fa: Camo / Regen statuses when the
+    toggles are on, then ``CBloonManager::Add(b, sent=true)``). Rejected (UNSUPPORTED) in normal matches."""
+
+    bloon: str  # bloon TypeName, e.g. "Red", "MOAB"
+    camo: bool = False
+    regrow: bool = False
+
+
 Action = Union[PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand,
-               SendBloons, ActivatePower, CollectAt, WithdrawBank]
+               SendBloons, ActivatePower, CollectAt, WithdrawBank, SandboxSpawn]
 
 ACTION_TYPES: tuple[type, ...] = (PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility,
-                                  TowerCommand, SendBloons, ActivatePower, CollectAt, WithdrawBank)
+                                  TowerCommand, SendBloons, ActivatePower, CollectAt, WithdrawBank, SandboxSpawn)
 
 
 class RejectReason(enum.Enum):

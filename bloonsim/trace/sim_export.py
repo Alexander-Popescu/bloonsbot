@@ -11,7 +11,7 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from bloonsim.constants import BLOON_TYPE_FLAGS, DT, TARGET_MODE_FLAGS
+from bloonsim.constants import BLOON_TYPE_FLAGS, DT, STATUS_FLAGS, TARGET_MODE_FLAGS
 from bloonsim.trace import format as F
 from bloonsim.trace.reader import Frame, FrameAssembler, decode_record
 from bloonsim.trace.writer import TraceWriter, encode_record
@@ -101,6 +101,11 @@ class SimExporter:
             mask = 0
             for bit in sts:
                 mask |= int(bit)
+            # Camo and Regen are columns in the sim, statuses in the game (engine.bloons notes): export their bits
+            if bool(bt.camo[i]):
+                mask |= STATUS_FLAGS["Camo"]
+            if bool(bt.regrow[i]):
+                mask |= STATUS_FLAGS["Regen"]
             flags = bytearray(8)
             flags[F.BLOON_FLAG_POPPED_BYTE] = 1 if bool(bt.popped[i]) else 0
             out.append((F.R_BLOON, {"id": bid, "type": BLOON_TYPE_FLAGS.get(order[int(bt.type_idx[i])], 0),

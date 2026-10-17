@@ -24,8 +24,11 @@ Some data keys are scaled by 0.625 when the game reads them. ``JSON_PropertyRead
   ``TurnSpeed``/``TargetRange`` @0x1000ba30b, MotionCurve ``Speed`` @0x1000ba6d4, ReturnToSender ``Speed``/
   ``ReturnSpeed`` @0x1000ba8ad;
 * ``CBloonFactory::Create`` @0x100082dfd: bloon ``HitAddon``.
+* [verify1] ``CBloonFactory::Create`` @0x100082bb3: bloon ``BaseSpeed`` with a *different* primary scale,
+  float32 9/14 (0x3f249249), so the 70 of every bloon file is 45 px/s in the game (:func:`scale_bloon_speed`;
+  confirmed by a real Sandbox trace). ES §1.5 listed BaseSpeed as unscaled: wrong.
 
-Everything else is read unscaled: bloon ``BaseSpeed``/``Radius``, projectile ``Radius``, TargetAllBloonsInRange /
+Everything else is read unscaled: bloon ``Radius``, projectile ``Radius``, TargetAllBloonsInRange /
 CollectCollectables / ForceSellTower ``Range``, RotateAroundTower ``Offset``/``Speed``, MotionCurve ``Curves``,
 Forward ``SpeedDecay``/``Direction``, tower ``PlacementRadius``/``PlacementW``/``PlacementH``, ``AircraftSpeed``,
 ``AircraftRadius``, Collectable ``CollectionRadius``, modifier pairs. C++ constructor defaults (keys absent) are
@@ -178,3 +181,14 @@ def unscale_weapon_raw(raw: Mapping[str, Any]) -> dict[str, Any]:
 def scale_hit_addon(v: Any) -> float:
     """Bloon ``HitAddon`` as CBloonFactory::Create stores it."""
     return float(scaled(float(v)))
+
+
+#: [verify1] Primary scale ``CBloonFactory::Create`` stores into the reader (+0x28) right before reading
+#: ``BaseSpeed`` (``mov dword [factory+0x30], 0x3f249249`` @0x100082bb3, reset to 1.0 @0x100082bf9): float32 9/14.
+BLOON_SPEED_SCALE = f32(0.6428571343421936)  # bit pattern 0x3f249249
+
+
+def scale_bloon_speed(v: Any) -> float:
+    """Bloon ``BaseSpeed`` as CBloonFactory::Create stores it: ``f32((double)v * (double)f32(9/14))`` (Red 70 -> 45;
+    Sandbox trace: a fresh Red moves 45 x 1.05 / 60 = 0.7875 px in its first tick)."""
+    return f32(float(v) * float(BLOON_SPEED_SCALE))

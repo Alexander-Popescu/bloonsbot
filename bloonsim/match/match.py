@@ -104,7 +104,7 @@ def validate_config(config: "MatchConfig", gd: "GameData") -> None:
     for i, lo in enumerate(config.loadouts):
         if not lo.towers:
             raise ValueError(f"player {i}: empty tower loadout")
-        if max_towers > 0 and len(lo.towers) > max_towers:
+        if max_towers > 0 and len(lo.towers) > max_towers and not config.sandbox:
             raise ValueError(f"player {i}: {len(lo.towers)} towers > {max_towers} allowed")
         if len(set(lo.towers)) != len(lo.towers):
             raise ValueError(f"player {i}: duplicate towers in loadout")
@@ -347,7 +347,7 @@ class Match:
     def _full_tick(self) -> bool:
         """[perf] Whether ``step`` goes through the full-tick C++ engine (``MatchConfig.core == "cpp_full"``, the
         extension built, no phase overrides). Each tick still falls back to Python when the state is not supported."""
-        if self.phase_overrides:
+        if self.phase_overrides or self.state.config.sandbox:  # [sandbox] Python reference only
             return False
         from bloonsim.core import full_tick
 
@@ -611,7 +611,8 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
         return reject(RejectReason.NOT_IN_LOADOUT)
     x, y = f32(a.x), f32(a.y)
     price = tower_price(ms, gd, p, gd.towers[a.tower].base_cost, x, y, type_name=a.tower)
-    if not price <= ms.players[p].cash:  # cost is checked before the mask (tower_placement::can_place)
+    # cost is checked before the mask (tower_placement::can_place); [sandbox] never blocked on cash
+    if not price <= ms.players[p].cash and not ms.config.sandbox:
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
     side = ms.sides[p]
     chk = placement.can_place(side, gd, ms.config.map_name, a.tower, x, y)
@@ -654,7 +655,7 @@ def _do_upgrade(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     if (tiers[0], tiers[1]) not in tdef.legal_combos:
         return reject(RejectReason.ILLEGAL_CROSSPATH)
     price = tower_price(ms, gd, p, tdef.upgrade_prices[a.path][tier - 1], t.x, t.y, tower_id=t.id)
-    if not price <= ms.players[p].cash:
+    if not price <= ms.players[p].cash and not ms.config.sandbox:  # [sandbox] never blocked on cash
         return reject(RejectReason.INSUFFICIENT_CASH, cost=price)
     towers.apply_upgrade(ms.sides[p], gd, ctx, t, a.path, price)
     economy.spend(ms, ctx, p, price)
@@ -775,13 +776,29 @@ def _do_withdraw(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     return _ok(ctx, sa, cash=gained)
 
 
+def _do_sandbox_spawn(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    """[sandbox] ``CSandboxHud::SendBloons`` @0x10035a4fa: build the bloon, Camo / Regen when toggled, then
+    ``CBloonManager::Add(b, sent=true, true)`` on the player's own field during input, i.e. before this tick's
+    BLOONS phase (so it moves in the tick it is added)."""
+    from bloonsim.engine.bloons import add_bloon
+    from bloonsim.match.actions import RejectReason
+
+    a = sa.action
+    if not ms.config.sandbox:
+        return reject(RejectReason.UNSUPPORTED, why="SandboxSpawn needs MatchConfig.sandbox")
+    if a.bloon not in gd.bloons:
+        return reject(RejectReason.INVALID_ARGUMENT, why=f"unknown bloon {a.bloon!r}")
+    bid = add_bloon(ms.sides[sa.player], gd, ctx, a.bloon, sent=True, camo=bool(a.camo), regrow=bool(a.regrow))
+    return _ok(ctx, sa, bloon_id=bid)
+
+
 def _build_dispatch() -> dict[type, Callable[..., "ActionResult"]]:
     from bloonsim.match import actions as A
 
     return {A.PlaceTower: _do_place, A.UpgradeTower: _do_upgrade, A.SellTower: _do_sell,
             A.SetTargeting: _do_targeting, A.SetAimPoint: _do_aim, A.UseAbility: _do_ability,
             A.TowerCommand: _do_command, A.SendBloons: _do_send, A.ActivatePower: _do_power,
-            A.CollectAt: _do_collect, A.WithdrawBank: _do_withdraw}
+            A.CollectAt: _do_collect, A.WithdrawBank: _do_withdraw, A.SandboxSpawn: _do_sandbox_spawn}
 
 
 _DISPATCH = _build_dispatch()

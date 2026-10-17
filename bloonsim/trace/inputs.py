@@ -123,8 +123,8 @@ def _find_send(gd: "GameData | None", bloon: str, count: int, interval: float) -
 
 def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | None" = None, *,
                    tick_offset: int = 0, send_latency_ticks: int = 1,
-                   loadouts: tuple[tuple[str, ...], tuple[str, ...]] | None = None
-                   ) -> tuple[list[TimedAction], list[str]]:
+                   loadouts: tuple[tuple[str, ...], tuple[str, ...]] | None = None,
+                   sandbox: bool = False, xform: Any = None) -> tuple[list[TimedAction], list[str]]:
     """Recover player inputs from a trace. Returns (actions sorted by (tick, player), notes).
 
     ``names`` is a :class:`Names` or a callable returning one (a Trace's names grow while it is read, so
@@ -138,6 +138,9 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       (the sim delivers the network message after ``network_latency_s``; 1 tick by default);
     * a power tracker ``uses`` increment without a power tower -> ``ActivatePower(power)`` (no target: tower
       boosts that need a target are reported in the notes).
+    * ``sandbox``: a new bloon at full health whose distance is exactly one tick of its base speed from the start
+      (Sandbox HUD bloons are added before the tick's bloon phase, so they move in their first frame; children and
+      regrows never move in theirs) -> ``SandboxSpawn(type, camo, regen)`` by player s at ``t``.
     Not derived (noted): tower abilities, banana / bank collection, tower commands, aim points.
     The sim stamp is ``t - tick_offset``. With subsampled traces (``every > 1``) stamps are only accurate to the
     sampling period.
@@ -146,6 +149,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     out: list[tuple[int, int, int, TimedAction]] = []
     notes: list[str] = []
     seq = 0
+    bloons_seen: list[set[int]] = [set(), set()]
+    first_step: dict[str, float] = {}
     towers: list[dict[int, _TowerTrack]] = [{}, {}]
     placed = [0, 0]
     waves_seen: list[set[int]] = [set(), set()]
@@ -172,12 +177,14 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             if tr is None:
                 ref = None
                 if gd is not None and tname in gd.powers:
-                    add(t, s, A.ActivatePower(tname, float(tw["x"]), float(tw["y"])))
+                    px, py = _xy(xform, s, tw)
+                    add(t, s, A.ActivatePower(tname, px, py))
                     power_towers_now.add(tname)
                 elif _placeable(tname, s, gd, loadouts):
                     ref = ordinal_ref(placed[s])
                     placed[s] += 1
-                    add(t, s, A.PlaceTower(tname, float(tw["x"]), float(tw["y"])))
+                    px, py = _xy(xform, s, tw)
+                    add(t, s, A.PlaceTower(tname, px, py))
                 tr = _TowerTrack(ref, 0, 0, tw["target_mode"])  # the initial mode comes with the tower
                 towers[s][tid] = tr
             if tr.ref is not None:
@@ -197,6 +204,16 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             tr = towers[s].pop(tid)
             if tr.ref is not None:
                 add(t, s, A.SellTower(tr.ref))
+        if sandbox:
+            for b in fr.bloons:
+                if b["id"] in bloons_seen[s]:
+                    continue
+                bloons_seen[s].add(b["id"])
+                if b["removed"]:
+                    continue
+                spawn = _sandbox_spawn(b, gd, first_step)
+                if spawn is not None:
+                    add(t, s, spawn)
         for w in fr.waves:
             if w["queue"] != 0 or w["ptr"] in waves_seen[s]:
                 continue
@@ -224,6 +241,40 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     notes.append("not derived: tower abilities, collection (bananas/bank), tower commands, aim points")
     out.sort(key=lambda e: (e[0], e[1], e[2]))
     return [e[3] for e in out], notes
+
+
+def _xy(xform: Any, slot: int, tw: dict[str, Any]) -> tuple[float, float]:
+    """A recorded tower position in the sim's side-local coordinates (``xform``: game -> local, see
+    ``trace.diff.rect_xform``; None = the trace already holds local coordinates)."""
+    x, y = float(tw["x"]), float(tw["y"])
+    if xform is not None:
+        x, y = xform(slot, x, y)
+    return float(x), float(y)
+
+
+def sandbox_first_step(gd: "GameData", bloon: str) -> float:
+    """Distance a bloon added at distance 0 has after its first BLOONS phase at round 0 (no statuses): the float32
+    ``late * speed * dt`` step of ``engine.bloons.process_bloons``."""
+    from bloonsim.constants import DT
+    from bloonsim.engine.bloons import bloon_speed, late_speed_factor
+    from bloonsim.f32 import f32
+
+    return f32(f32(f32(late_speed_factor(0)) * bloon_speed(gd, bloon, 0)) * f32(DT))
+
+
+def _sandbox_spawn(b: dict[str, Any], gd: "GameData | None", cache: dict[str, float]) -> A.SandboxSpawn | None:
+    from bloonsim.constants import STATUS_FLAGS
+
+    name = bloon_name(b["type"])
+    if gd is None or name not in gd.bloons or b["health"] != b["max_health"]:
+        return None
+    step = cache.get(name)
+    if step is None:
+        step = cache[name] = sandbox_first_step(gd, name)
+    if abs(float(b["distance"]) - step) > 1e-5 * max(1.0, step):
+        return None
+    mask = int(b["status_mask"])
+    return A.SandboxSpawn(name, bool(mask & STATUS_FLAGS["Camo"]), bool(mask & STATUS_FLAGS["Regen"]))
 
 
 def _placeable(name: str, slot: int, gd: "GameData | None",

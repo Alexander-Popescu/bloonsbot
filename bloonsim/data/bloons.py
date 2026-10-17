@@ -19,7 +19,7 @@ class BloonDef:
     initial_health: float  # InitialHealth (HP of this layer)
     rbe: int  # RBE (file value; lives lost on leak)
     children: tuple[str, ...]  # ChildBloons, file stems in order
-    base_speed: float  # BaseSpeed
+    base_speed: float  # BaseSpeed x f32(9/14) as the game stores it (data.units.scale_bloon_speed; 70 -> 45)
     speed_multiplier: float  # SpeedMultiplier
     radius: float  # Radius (projectile collision); default Scale * 13 when absent (ES §0)
     hit_addon: float  # HitAddon x 0.625 (world units, ES §1.5): added to tower range and AoE radius (§4.3, §5.5)
@@ -54,7 +54,7 @@ def _stem(file_name: str) -> str:
 
 def parse_bloon(name: str, raw: Mapping[str, Any]) -> BloonDef:
     from bloonsim.constants import BLOON_TYPE_FLAGS, MOAB_CLASS_MIN_FLAG
-    from bloonsim.data.units import scale_hit_addon
+    from bloonsim.data.units import scale_bloon_speed, scale_hit_addon
 
     scale = raw.get("Scale")
     if "Radius" in raw:
@@ -66,7 +66,8 @@ def parse_bloon(name: str, raw: Mapping[str, Any]) -> BloonDef:
         initial_health=float(raw["InitialHealth"]),
         rbe=int(raw["RBE"]),
         children=tuple(_stem(c) for c in raw.get("ChildBloons", ())),
-        base_speed=float(raw["BaseSpeed"]),
+        # [verify1] CBloonFactory::Create @0x100082bb3 reads BaseSpeed with the float32 9/14 scale (70 -> 45)
+        base_speed=scale_bloon_speed(raw["BaseSpeed"]),
         speed_multiplier=float(raw.get("SpeedMultiplier", 1.0)),
         radius=radius,
         # [merge] ES §1.5: CBloonFactory::Create @0x100082dfd reads HitAddon with the 0.625 scale (MOAB 45 -> 28.125)
