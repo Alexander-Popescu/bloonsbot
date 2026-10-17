@@ -45,8 +45,9 @@ def apply_bloon_spawn_modifier(task: "TaskSpec", tctx: TaskContext) -> "SpawnMod
     if affects == 0:
         ctx.report_unimplemented(f"ApplyBloonSpawnModifier.Affects:{affects_name}")
         return None
-    for key in ("UpgradeBloon", "BloonCostMultiplier", "CamoCostMultiplier", "RegrowCostMultiplier",
-                "IncomeNegativeMultiplier", "CompoundEffect", "BonusHealthEffect"):
+    # [pw-bloon] UpgradeBloon(Max), TargetingFilter, Persists and the Bloon/Camo/Regrow cost multipliers are applied
+    # by engine.tasks.powers_bloon (spawn, upkeep, send price); CompoundEffect / BonusHealthEffect are visual only
+    for key in ("IncomeNegativeMultiplier", "IncomePositiveMultiplier"):
         if p.get(key) is not None:
             ctx.report_unimplemented(f"ApplyBloonSpawnModifier.{key}")
     m = SpawnModifierInstance(
