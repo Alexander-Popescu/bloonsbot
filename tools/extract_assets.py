@@ -39,8 +39,8 @@ import xml.etree.ElementTree as ET
 from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_GAME = ("/Users/alex/Library/Application Support/Steam/steamapps/common/Bloons TD Battles/"
-                "BTDB-Steam.app/Contents/Resources/Assets")
+DEFAULT_GAME = os.path.expanduser("~/Library/Application Support/Steam/steamapps/common/Bloons TD Battles/"
+                                  "BTDB-Steam.app/Contents/Resources/Assets")
 
 # High-resolution textures carry 2 texture px per logical unit (a map side is 240x320 logical units and its
 # background cell is 480x640 px; see assets.md section 4).

@@ -21,6 +21,8 @@ import math
 import numpy as np
 import pytest
 
+from tests.conftest import require_trace, trace_path
+
 TRACE = "btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace"
 OX = 256.0
 LO, HI = 29739, 30530
@@ -136,9 +138,7 @@ def _run(path):
 
 @pytest.fixture(scope="module")
 def replay(game_data_root):
-    path = game_data_root.parents[1] / "traces" / "validation" / TRACE
-    if not path.is_file():
-        pytest.skip(f"trace {TRACE} not found")
+    path = require_trace(trace_path(f"validation/{TRACE}"))
     return _run(path)
 
 

@@ -30,6 +30,8 @@ import math
 import numpy as np
 import pytest
 
+from tests.conftest import require_trace, trace_path
+
 TRACE = "validation/btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace"
 OX = 256.0
 LO, HI = 13615, 15576
@@ -39,9 +41,7 @@ _NO_COPY = (1 << 10, 1 << 11)  # Regen / Camo: mirrored columns, not compared
 
 @pytest.fixture(scope="module")
 def trace(game_data_root):
-    path = game_data_root.parents[1] / "traces" / TRACE
-    if not path.is_file():
-        pytest.skip(f"trace {TRACE} not found")
+    path = require_trace(trace_path(TRACE))
     from bloonsim.trace.reader import Trace
     from bloonsim.trace.setup import trace_setup
     from bloonsim.data.gamedata import load_game_data

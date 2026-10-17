@@ -13,14 +13,12 @@ matching sim pickup directly at the real collection tick.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from bloonsim.f32 import f32
+from tests.conftest import needs_trace, trace_path
 
-TRACE = Path("/Users/alex/Documents/Programming Projects/bloonsBot/game_data/traces/validation/"
-             "btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace")
+TRACE = trace_path("validation/btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace")
 OX = 256.0
 
 
@@ -243,7 +241,7 @@ def _replay(gd, tid, S, E, seq, hover=None):  # noqa: ANN001, ANN202
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(not TRACE.exists(), reason="real Sandbox trace not present (git-ignored)")
+@needs_trace(TRACE)
 def test_farm_634_upgrades_crates_and_sale_match_the_trace(gd):
     r = _replay(gd, 634, 20888, 21480, (0, 0, 0, 0, 1, 1))
     assert r["weapon_mismatch"] == []  # weapon state/timer/shots + tower RNG every tick (incl. 6 upgrades)
@@ -258,7 +256,7 @@ def test_farm_634_upgrades_crates_and_sale_match_the_trace(gd):
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(not TRACE.exists(), reason="real Sandbox trace not present (git-ignored)")
+@needs_trace(TRACE)
 def test_derived_hover_collects_pay_at_the_real_ticks(gd):
     """[tv2-farm] trace.inputs derives one HoverCollect per CCollectCollectableTask record; replayed, every pickup of
     farm 634 is claimed in the record's tick, pulled 10 per tick and collected in the same tick as in the game."""
@@ -302,7 +300,7 @@ def test_hover_collect_claims_one_pickup_within_20_and_pulls_it_at_600(gd):
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(not TRACE.exists(), reason="real Sandbox trace not present (git-ignored)")
+@needs_trace(TRACE)
 def test_farm_635_bank_path_matches_the_trace(gd):
     r = _replay(gd, 635, 21341, 21615, (1, 1, 1, 1, 0, 0))
     assert r["weapon_mismatch"] == []  # incl. the bank slots from 0/3 (MaxShots 45/100/104/118)

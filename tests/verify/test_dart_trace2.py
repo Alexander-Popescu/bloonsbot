@@ -17,17 +17,15 @@ Fixes pinned here (both world-vs-side-frame float32 rounding, SHARED engine code
 from __future__ import annotations
 
 import math
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from bloonsim.f32 import f32
+from tests.conftest import needs_trace, trace_path
 
 NAME = "btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace"
-TRACE = Path(__file__).resolve().parents[2] / "game_data" / "traces" / "validation" / NAME
-if not TRACE.exists():  # the worktree sits two levels below the repo root
-    TRACE = Path(__file__).resolve().parents[4] / "game_data" / "traces" / "validation" / NAME
+TRACE = trace_path("validation/" + NAME)
 SLOT, OX = 1, 256.0
 
 
@@ -175,7 +173,7 @@ def _compare(real, sim):
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(not TRACE.exists(), reason="real wattle_resorts Sandbox trace not present (git-ignored)")
+@needs_trace(TRACE)
 def test_triple_darts_cut_off_from_world_rounded_launch_point():
     """Tower 606: 0/0 -> 0/4 (Triple Darts, Super Monkey Fan Club) -> 2/4; 18 darts in 6 volleys."""
     real, sim, wmis = _replay(606, 2720)
@@ -188,7 +186,7 @@ def test_triple_darts_cut_off_from_world_rounded_launch_point():
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(not TRACE.exists(), reason="real wattle_resorts Sandbox trace not present (git-ignored)")
+@needs_trace(TRACE)
 def test_juggernaut_balls_move_on_the_world_grid():
     """Tower 605: 0/0 -> 4/0 (Juggernaut) -> 4/2; 6 Juggernaut balls of 53 ticks, exact positions."""
     real, sim, wmis = _replay(605, 1530)

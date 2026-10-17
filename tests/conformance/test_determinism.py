@@ -4,7 +4,8 @@
 Golden digests: ``golden_digests.json`` stores, for three scripted matches, the state digest every 600 ticks
 together with the GameData fingerprint and the set of UNIMPLEMENTED features the run reached. A golden entry is
 only compared when both match the current run (a workstream landing changes the set, so its run gets new goldens
-instead of a false failure). Regenerate with ``BLOONSIM_REGEN_GOLDEN=1`` and review the diff.
+instead of a false failure). Regenerate with ``BLOONSIM_REGEN_GOLDEN=1`` (prints new / unchanged / changed per key)
+and commit the result on its own, as ``tests/conformance/README.md`` describes.
 """
 
 from __future__ import annotations
@@ -269,14 +270,37 @@ def _load_golden() -> dict:
         return {}
 
 
+def golden_change(old: dict | None, new: dict) -> str:
+    """One line for a regenerated golden: ``new``, ``unchanged`` or ``changed`` (with the first differing tick)."""
+    if old is None:
+        return "new"
+    if old == new:
+        return "unchanged"
+    diff = sorted((k for k in set(old) | set(new) if old.get(k) != new.get(k)), key=int)
+    return f"changed ({len(diff)}/{len(set(old) | set(new))} digests differ, first at tick {diff[0]})"
+
+
+def test_golden_change_report():
+    assert golden_change(None, {"0": "a"}) == "new"
+    assert golden_change({"0": "a", "600": "b"}, {"0": "a", "600": "b"}) == "unchanged"
+    assert golden_change({"0": "a", "600": "b", "1200": "c"}, {"0": "a", "600": "x", "1200": "y"}) == \
+        "changed (2/3 digests differ, first at tick 600)"
+
+
 @pytest.mark.parametrize("name", sorted(GOLDEN_MATCHES))
-def test_golden_digest(gd, name):
+def test_golden_digest(gd, name, capsys):
     digests, unimpl = run_golden(gd, name)
     again, _ = run_golden(gd, name)
     assert digests == again  # deterministic regardless of the stored goldens
     data = _load_golden()
     key = f"{name}|{gd.fingerprint}|{'+'.join(unimpl) or 'complete'}"
     if os.environ.get("BLOONSIM_REGEN_GOLDEN") == "1":
+        # A regeneration is its own reviewed commit listing these lines (tests/conformance/README.md).
+        status = golden_change(data.get(key), digests)
+        others = sorted(k for k in data if k.split("|", 1)[0] == name and k != key)
+        with capsys.disabled():
+            print(f"\n[golden] {key}: {status}"
+                  + (f" (other stored keys for {name}: {', '.join(others)})" if status == "new" and others else ""))
         data[key] = digests
         GOLDEN.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
         return

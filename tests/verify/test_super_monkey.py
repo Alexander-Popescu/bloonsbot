@@ -15,7 +15,6 @@ Real-game values from btdb_20261017_001524_p99111_m1.btrace (Sandbox, tower 605 
 from __future__ import annotations
 
 import math
-from pathlib import Path
 
 import pytest
 import vharness as V
@@ -24,10 +23,9 @@ from bloonsim.engine.aircraft import angle_from_dir
 from bloonsim.engine.towers import WeaponState, spec
 from bloonsim.engine.weapons import weapon_fire_position, weapon_launch_position
 from bloonsim.f32 import f32
+from tests.conftest import needs_trace, trace_path
 
-TRACE = Path(__file__).resolve().parents[2] / "game_data" / "traces" / "btdb_20261017_001524_p99111_m1.btrace"
-if not TRACE.exists():  # the worktree sits two levels below the repo root
-    TRACE = Path(__file__).resolve().parents[4] / "game_data" / "traces" / TRACE.name
+TRACE = trace_path("btdb_20261017_001524_p99111_m1.btrace")
 
 
 def _first_two_volleys(s, slots):
@@ -100,7 +98,7 @@ def test_tech_terror_arm_searches_from_its_shifted_point(vsim):
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(not TRACE.exists(), reason="real trace not available")
+@needs_trace(TRACE)
 def test_trace_first_robo_volley_offsets():
     from bloonsim.trace.reader import Trace
 

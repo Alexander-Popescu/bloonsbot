@@ -9,15 +9,13 @@ the field (world x >= 128); (3) Operation: Dart Storm swaps the plane's weapon: 
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 
 from bloonsim.f32 import f32, world_add
+from tests.conftest import require_trace, trace_path
 
-TRACE = Path("/Users/alex/Documents/Programming Projects/bloonsBot/game_data/traces/validation/"
-             "btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace")
+TRACE = trace_path("validation/btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace")
 OX = 256.0
 
 
@@ -127,8 +125,7 @@ def _replay(t0: int, t1: int):
 
 @pytest.fixture(scope="module")
 def replay():
-    if not TRACE.exists():
-        pytest.skip("real Sandbox trace not present (git-ignored)")
+    require_trace(TRACE)
     return _replay(16100, 16600)
 
 

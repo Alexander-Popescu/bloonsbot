@@ -25,6 +25,8 @@ import math
 
 import pytest
 
+from tests.conftest import require_trace, trace_path
+
 TRACE = "btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace"
 OX = 256.0
 #: tower id -> (first tick, last tick, ticks whose aim comes from the placement default)
@@ -33,9 +35,7 @@ WINDOWS = {638: (22854, 23060, (22855, 22868)), 639: (23692, 23770, ())}
 
 @pytest.fixture(scope="module")
 def frames(game_data_root):
-    path = game_data_root.parents[1] / "traces" / "validation" / TRACE
-    if not path.is_file():
-        pytest.skip(f"trace {TRACE} not found")
+    path = require_trace(trace_path(f"validation/{TRACE}"))
     from bloonsim.trace.reader import Trace
 
     tr = Trace.open(path)

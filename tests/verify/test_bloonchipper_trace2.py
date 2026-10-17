@@ -15,18 +15,16 @@ from __future__ import annotations
 
 import importlib
 import math
-from pathlib import Path
 
 import pytest
 
-TRACE = Path(__file__).resolve().parents[2] / "game_data" / "traces" / "validation" / \
-    "btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace"
-if not TRACE.exists():  # worktrees: the trace lives in the main checkout
-    TRACE = Path("/Users/alex/Documents/Programming Projects/bloonsBot/game_data/traces/validation") / TRACE.name
+from tests.conftest import needs_trace, trace_path
+
+TRACE = trace_path("validation/btdb_20261017_030424_wattle_resorts_Sandbox_m1.btrace")
 OX = 256.0  # right field world origin (CMap rect1)
 TIDS = (661, 662)
 
-pytestmark = pytest.mark.skipif(not TRACE.exists(), reason="real trace not available")
+pytestmark = needs_trace(TRACE)
 
 
 @pytest.fixture(scope="module")

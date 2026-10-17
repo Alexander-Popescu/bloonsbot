@@ -19,10 +19,32 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-APP = "/Users/alex/Library/Application Support/Steam/steamapps/common/Bloons TD Battles/BTDB-Steam.app"
+APP = os.path.expanduser("~/Library/Application Support/Steam/steamapps/common/Bloons TD Battles/BTDB-Steam.app")
 APP_BIN = os.path.join(APP, "Contents", "MacOS", "BTDB-Steam")
 DYLIB = os.path.join(HERE, "build", "btdb_recorder.dylib")
-DEFAULT_DIR = "/Users/alex/Documents/Programming Projects/bloonsBot/game_data/traces"
+
+
+def repo_game_data(rel: str) -> str:
+    """``<repo root>/game_data/<rel>`` for the first directory above this file holding ``pyproject.toml`` where it
+    exists (worktrees under ``<main checkout>/wt/`` use the main checkout's git-ignored copy), else the nearest
+    root's."""
+    roots, d = [], HERE
+    while True:
+        if os.path.isfile(os.path.join(d, "pyproject.toml")):
+            roots.append(d)
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    roots = roots or [os.path.abspath(os.path.join(HERE, "..", ".."))]
+    for r in roots:
+        if os.path.exists(os.path.join(r, "game_data", rel)):
+            return os.path.join(r, "game_data", rel)
+    return os.path.join(roots[0], "game_data", rel)
+
+
+#: $BLOONSIM_TRACES overrides the repo's game_data/traces
+DEFAULT_DIR = os.environ.get("BLOONSIM_TRACES") or repo_game_data("traces")
 STEAM_APP_ID = "444640"
 
 

@@ -2,25 +2,55 @@
 python directly).
 
 Usage:
-  python3 -I "/Users/alex/Documents/Programming Projects/bloonsBot/tools/venv_run.py" <worktree_root> -m pytest -q tests
-  python3 -I "/Users/alex/Documents/Programming Projects/bloonsBot/tools/venv_run.py" <worktree_root> path/to/script.py args...
+  python3 -I "<main checkout>/tools/venv_run.py" <worktree_root> -m pytest -q tests
+  python3 -I "<main checkout>/tools/venv_run.py" <worktree_root> path/to/script.py args...
 
 The worktree root is put first on sys.path and becomes the working directory, so `import bloonsim` resolves to that
-worktree's code.
+worktree's code. The venv is the first ``.venv`` directory above this file (``$BLOONSIM_VENV`` overrides); its
+``lib/python3.*/site-packages`` is chosen to match the running interpreter's minor version (compiled packages such
+as numpy only load in the Python they were built for).
 """
+import glob
 import os
 import runpy
 import sys
 
-VENV_SITE = "/Users/alex/Documents/Programming Projects/bloonsBot/.venv/lib/python3.14/site-packages"
+
+def find_venv() -> str:
+    env = os.environ.get("BLOONSIM_VENV")
+    if env:
+        return os.path.abspath(os.path.expanduser(env))
+    d = os.path.dirname(os.path.abspath(__file__))
+    while True:
+        cand = os.path.join(d, ".venv")
+        if os.path.isdir(cand):
+            return cand
+        parent = os.path.dirname(d)
+        if parent == d:
+            sys.exit(f"venv_run: no .venv above {__file__} (set BLOONSIM_VENV)")
+        d = parent
+
+
+def venv_site_packages(venv: str) -> str:
+    want = os.path.join(venv, "lib", f"python{sys.version_info.major}.{sys.version_info.minor}", "site-packages")
+    if os.path.isdir(want):
+        return want
+    found = sorted(glob.glob(os.path.join(venv, "lib", "python3.*", "site-packages")))
+    if not found:
+        sys.exit(f"venv_run: no lib/python3.*/site-packages in {venv}")
+    print(f"venv_run: warning: {venv} has {', '.join(found)}, not one for this interpreter "
+          f"(python{sys.version_info.major}.{sys.version_info.minor}); compiled packages may fail to import",
+          file=sys.stderr)
+    return found[-1]
 
 
 def main() -> None:
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     root = os.path.abspath(sys.argv[1])
+    site = venv_site_packages(find_venv())
     os.chdir(root)
-    sys.path[:0] = [root, VENV_SITE]
+    sys.path[:0] = [root, site]
     if sys.argv[2] == "-m":
         sys.argv = [sys.argv[3]] + sys.argv[4:]
         runpy.run_module(sys.argv[0], run_name="__main__", alter_sys=True)

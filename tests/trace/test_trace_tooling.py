@@ -11,9 +11,11 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import game_data_path
+
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / "tools" / "trace"
-BINARY = Path("/Users/alex/Documents/Programming Projects/bloonsBot/game_data/bin/BTDB-Steam")
+BINARY = game_data_path("bin/BTDB-Steam")
 
 
 def _load(name: str, path: Path):

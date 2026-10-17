@@ -15,15 +15,15 @@ are skipped when the trace is absent.
 from __future__ import annotations
 
 import math
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from bloonsim.f32 import f32
+from tests.conftest import needs_trace as trace_marker
+from tests.conftest import trace_path
 
-TRACE = Path("/Users/alex/Documents/Programming Projects/bloonsBot/game_data/traces/"
-             "btdb_20261017_001524_p99111_m1.btrace")
+TRACE = trace_path("btdb_20261017_001524_p99111_m1.btrace")
 SLOT = 1
 
 
@@ -93,7 +93,7 @@ def test_manual_weapon_cooldown_runs_outside_rounds_only_in_sandbox(sandbox):
 # ---------------------------------------------------------------------------------------------------------------
 # trace replay of single shots
 # ---------------------------------------------------------------------------------------------------------------
-needs_trace = pytest.mark.skipif(not TRACE.exists(), reason="real trace not present")
+needs_trace = trace_marker(TRACE)
 
 
 @pytest.fixture(scope="module")

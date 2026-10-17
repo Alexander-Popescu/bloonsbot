@@ -6,8 +6,12 @@ build-backend = "setuptools.build_meta"
 name = "bloonsim"
 version = "0.0.1"
 description = "Deterministic simulator of Bloons TD Battles 1 (Steam/macOS 6.24), Assault + Boosts Only"
-requires-python = ">=3.12"
-dependencies = ["numpy>=1.26"]
+# Pinned to what .venv runs (Python 3.14.6, numpy 2.5.3 on 2026-10-17). The float32 emulation, state_digest and
+# tests/conformance/golden_digests.json depend on the exact Python float/math behaviour and numpy's float32
+# rounding and printing; changing either version is an engine change: rerun tests/verify + tests/trace_real and
+# regenerate goldens in their own commit (tests/conformance/README.md).
+requires-python = "==3.14.*"
+dependencies = ["numpy==2.5.3"]
 
 [project.optional-dependencies]
 ui = ["pygame-ce>=2.4", "pillow>=10"]
@@ -31,4 +35,5 @@ markers = [
     "conformance: checks a number from research/ against the simulator",
     "pending: depends on a PENDING engine-RE or UNKNOWN value; xfail until resolved",
     "slow: long-running (full matches, performance)",
+    "needs_trace(path): needs a real (git-ignored) trace; skipped when absent unless BLOONSIM_REQUIRE_TRACES=1",
 ]
