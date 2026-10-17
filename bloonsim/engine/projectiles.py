@@ -331,8 +331,6 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
             fx, fy = spread_dir
         elif kw.get("heading") is None and not spread:
             fx, fy = fire_direction(tctx)
-        elif spread_dir is not None:
-            fx, fy = spread_dir
         else:
             fx, fy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
         # [verify1] CForwardMovement::OnWeaponFired @0x1003f4e76: dir = the fixed Direction or the passed vector,
