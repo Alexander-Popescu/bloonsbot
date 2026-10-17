@@ -158,6 +158,36 @@ def test_chain_tasks_binary(fgd):
     assert not chain[0].alive
 
 
+@pytest.mark.parametrize("weapon_params, underground, expect", [
+    ({}, False, [0, 0, 0, 0, 0, 1]),
+    ({}, True, [0, 0, 1, 1, 1, 1]),  # the underground bloon (index 2) breaks the chain: nothing else within 60 of #1
+    ({"CanTargetUnderground": True}, True, [0, 0, 0, 0, 0, 1]),
+    ({"TargetingFilter": {"Exclude": {"BloonType": ["Blue"]}}}, False, [0, 0, 1, 1, 1, 1]),
+])
+def test_chain_attack_uses_weapon_filter(fgd, weapon_params, underground, expect):
+    # [fix-chain] CChainWeaponTask::Attack @0x1003a0dcc copies the CWeapon filter (weapon+0x1a8: TargetingFilter +
+    # exclude IsUnderground unless CanTargetUnderground, CWeaponFactory::Create @0x1000ae1d1) for GetBloonsInRange.
+    # Real trace: battles_tv mine tick 3385, the Apprentice's Lightning Bolt chain skips bloons in the tunnel.
+    from bloonsim.data.towers import WeaponSpec
+    from bloonsim.engine import towers as T
+
+    F.simple_tower(fgd, "G", {"TargetRange": 10.0, "CooldownTime": 1.0, "FireDelayTime": 0.0, "Tasks": []})
+    sim = F.Sim(fgd)
+    tw = T.create_tower(sim.side, fgd, sim.ctx(), "G", 50.0, 300.0, owner=0, price_paid=0.0)
+    ids = [F.add_bloon(sim.side, fgd, "Blue" if i == 2 else "Red", 100.0 + 50.0 * i, 100.0, ms=sim.ms)
+           for i in range(6)]
+    sim.side.bloons.underground[2] = underground
+    sim.step()
+    node = F.parse_task({"Type": "ChainTasks", "NumPersists": 4, "NumJumps": 3, "CutOffDistance": 60,
+                         "Tasks": [{"Type": "Damage", "DamageType": "Plasma", "Amount": 1}]})
+    install(sim, node)
+    sim.gd.weapons[("X", "x.weapon")] = WeaponSpec(file="x.weapon", folder="X", params=dict(weapon_params),
+                                                   tasks=(node,))
+    tasks.run_task(node, tctx(sim, hit_row=0, tower=tw))
+    sim.step(30)
+    assert [hp(sim, i) for i in ids] == expect
+
+
 def test_boomerang_curve_returns_and_new_id_per_loop(fgd):
     sim = F.Sim(fgd)
     curves = [[[0, 0], [0, 0], [71.68, 35.2], [83.84, -17.28]],

@@ -392,8 +392,9 @@ class UnknownsConfig:
     #: ScaleCurvesByDirection is false (default true); the boomerang files set it false, the others leave it.
     motion_curve_scale: str = "auto"  # [WS3]
     #: ChainTasks: CONFIRMED (``CChainWeaponTask`` @0x1003a1632 / Path @0x1003a124a / Attack @0x1003a0dcc / Process
-    #: @0x1003a17e0, ES §5.6c). None or "binary" = that rule (including the 4 ProduceNoise MINSTD draws); any other
-    #: value is reported UNIMPLEMENTED.  # [WS3]
+    #: @0x1003a17e0, ES §5.6c). None or "binary" = that rule (including the 4 ProduceNoise MINSTD draws, and Attack's
+    #: candidates under the CWeapon filter: underground excluded unless CanTargetUnderground, weapon TargetingFilter,
+    #: camo term [fix-chain]); any other value is reported UNIMPLEMENTED.  # [WS3]
     chain_tasks_model: str | None = None  # [WS3]
     #: DamageSpread: CONFIRMED (``CDamageSpreadTask::FireAt`` @0x1006eb370 / ``ApplyDamageWave`` @0x1006eb594,
     #: ES §5.6b). None or "binary" = that rule.  # [WS3]

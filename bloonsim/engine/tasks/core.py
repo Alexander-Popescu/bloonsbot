@@ -698,11 +698,43 @@ def _chain_path(st: ChainState, task: "TaskSpec", tctx: TaskContext, row: int, n
     st.nodes.append({"timer": F32(0.0), "jumps": jumps, "x": bpos[0], "y": bpos[1], "lines": lines})
 
 
+def _chain_weapon_filter(tctx: TaskContext) -> tuple[bool, Any]:
+    """[fix-chain] (underground_ok, TargetingFilter) of the chain's CWeapon filter (``Attack`` copies weapon+0x1a8,
+    see ``_chain_attack``): built by ``CWeaponFactory::Create`` from the weapon's TargetingFilter
+    (``CreateFilterTerms`` @0x1000ae1a1) plus exclude term 0x40 IsUnderground unless CanTargetUnderground (+0x199,
+    @0x1000ae1d1-0x1000ae201) - the same rule as ``weapons.find_weapon_target``. No weapon reference (an embedded
+    spec): a default weapon (CanTargetUnderground false, no filter)."""
+    from bloonsim.engine.tasks import weapon_of_ref
+    from bloonsim.engine.weapons import _underground_ok
+
+    w = None
+    if tctx.ref:
+        try:
+            w = weapon_of_ref(tctx.gd, tctx.ref, _policy(tctx.ctx))
+        except KeyError:
+            w = None
+    if w is None:
+        return False, None
+    return _underground_ok(tctx.ctx, w), w.params.get("TargetingFilter")
+
+
 def _chain_attack(st: ChainState, task: "TaskSpec", tctx: TaskContext, node: dict[str, Any]) -> None:
-    """``Attack`` @0x1003a0dcc: ``GetBloonsInRange(node, CutOffDistance)`` (camo filtered unless CanHitCamo); the
-    **last** candidate that is neither lit nor rung with the chain id wins; ProduceNoise from the line's last point;
-    then NumJumps times {node.jumps -= 1; Path(target, node)}."""
-    from bloonsim.engine.targeting import rows_in_range
+    """``Attack`` @0x1003a0dcc: ``GetBloonsInRange(node, CutOffDistance)`` under the firing weapon's filter (camo
+    filtered unless CanHitCamo, underground excluded unless the weapon's CanTargetUnderground, the weapon's
+    TargetingFilter); the **last** candidate that is neither lit nor rung with the chain id wins; ProduceNoise from
+    the line's last point; then NumJumps times {node.jumps -= 1; Path(target, node)}.
+
+    [fix-chain] CONFIRMED filter (0x1003a0e0b-0x1003a0ef6): a local ``CBloonTargetingFilter`` is copy-constructed
+    from the CWeapon's filter (weapon = task+0xd8, filter object weapon+0x1a8 -> +0x10: both STerm vectors copied,
+    0x1003a0e2e / 0x1003a0e61); ``CWeaponTask::CanHitCamo`` false adds exclude term {2, 0x800 Camo, 1}
+    (@0x1003a0ebd); the filter is installed as the bloon manager's +0x48 for ``CBloonManager::GetBloonsInRange``
+    @0x100108af6 and reset to the manager's own (+0x50) after. The weapon filter carries IsUnderground (term 0x40,
+    ``_chain_weapon_filter``), so every Attack hop skips underground bloons for every ChainTasks user in the data
+    (Apprentice ChainLightning, Village EnergyBeacon, TrackPower_LightningBolts, Power/ChainLightning2: none sets
+    CanTargetUnderground or TargetingFilter). The first bloon (``FireAt``) is the parent's target: no range query.
+    Real trace (battles_tv mine Arena, tick 3385 slot 0): the 2/0 Lightning Bolt chain skips the bloons in the
+    tunnels."""
+    from bloonsim.engine.targeting import filter_accepts, rows_in_range
 
     if not st.owner_tower:  # no CWeapon (+0xd8 null, @0x1003a0de9): Terminate (vfunc +0x1b0, @0x1003a1054)
         st.alive = False
@@ -712,8 +744,11 @@ def _chain_attack(st: ChainState, task: "TaskSpec", tctx: TaskContext, node: dic
     # linger their full 0.65 s (43 frames each, like every other chain), so Attack runs on without the tower.
     side = tctx.side
     b = side.bloons
+    ug_ok, flt = _chain_weapon_filter(tctx)
     rows = rows_in_range(side, tctx.gd, tctx.ctx, node["x"], node["y"], float(task.params.get("CutOffDistance", 0.0)),
-                         camo_ok=tctx.can_hit_camo, underground_ok=True)
+                         camo_ok=tctx.can_hit_camo, underground_ok=ug_ok)
+    if flt and rows.size:
+        rows = [r for r in rows if filter_accepts(side, tctx.gd, int(r), flt)]
     best = None
     for r in rows:
         r = int(r)
