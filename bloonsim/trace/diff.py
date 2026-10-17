@@ -26,6 +26,10 @@ How it works
    plus sim-rejected actions and unimplemented features reached before it (often the real cause).
 5. Not compared by default: in Sandbox ``SANDBOX_IGNORE``; in a spectating trace (``match.spectating``, both fields
    mirrors) ``SPECTATOR_IGNORE`` (``player.global_cd``; ``--keep-spectator-fields`` compares it). Both are noted.
+6. [spectator] A spectating trace runs with ``MatchConfig.spectator`` (``--no-spectator`` turns it off): round
+   starts, tower reseeds and lives are inputs derived from the trace (``HostStartRound``, ``HostRoundScheduled``,
+   ``SetLives``; :func:`bloonsim.trace.inputs.derive_actions`) instead of the host scheduler, the round-start reseed
+   and leaks. ``SPECTATOR_NOTE`` is printed.
 Exit code: 0 = no divergence, 1 = divergence, 2 = usage / input error.
 """
 
@@ -178,6 +182,13 @@ SANDBOX_IGNORE: tuple[str, ...] = ("player.cash", "player.income", "powers")
 #: sets the global power lock (profile+0x240/+0x248 is set by ``CPowerButton::UsePower`` on the user's own profile
 #: only), so the real value stays 0.0 through every power use (Battles TV trace btdb_20261017_164552, tick 182)
 SPECTATOR_IGNORE: tuple[str, ...] = ("player.global_cd",)
+
+
+#: [spectator] printed when a spectating trace runs with ``MatchConfig.spectator`` (the default for such traces)
+SPECTATOR_NOTE = ("spectator mode (MatchConfig.spectator): both fields are mirrors; round starts (HostStartRound, from "
+                  "the round records), tower reseeds (HostRoundScheduled, SHostStartingARound arrivals) and lives "
+                  "(SetLives, network event 9) come from the trace instead of the host scheduler / leaks "
+                  "(--no-spectator turns it off)")
 
 
 def is_spectating(tr: Trace) -> bool:
@@ -441,6 +452,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--no-sync-rng", action="store_true")
     ap.add_argument("--keep-spectator-fields", action="store_true",
                     help="compare SPECTATOR_IGNORE (player.global_cd) even in a spectating trace")
+    ap.add_argument("--no-spectator", action="store_true",
+                    help="run a spectating trace with authoritative fields (the sim's own round scheduler, reseeds "
+                         "and lives) instead of MatchConfig.spectator")
     ap.add_argument("--max-ticks", type=int)
     ap.add_argument("--show", type=int, default=20)
     ap.add_argument("--info", action="store_true", help="print a summary of the trace and exit")
@@ -501,8 +515,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     # longer than SelectableTowerCount asks for it too (validate_config rejects it unless CanRollLottery)
     lottery = st.lottery_tower if not (a.loadout0 or a.loadout1) else any(
         len(lo.towers) > gd.rules.selectable_tower_count for lo in loadouts)
+    spectator = st.spectating and not a.no_spectator
     config = MatchConfig(map_name=map_name, loadouts=(loadouts[0], loadouts[1]), seed=a.seed,
-                         map_sides=sides, mode=mode, ruleset=ruleset, sandbox=sandbox, lottery_tower=lottery)
+                         map_sides=sides, mode=mode, ruleset=ruleset, sandbox=sandbox, lottery_tower=lottery,
+                         spectator=spectator)
     ignore = list(a.ignore)
     if sandbox:
         # [sandbox] MatchConfig.sandbox does not model the Sandbox HUD's cash top-up (CSandboxHud::Process
@@ -519,14 +535,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         ignore += [p for p in SPECTATOR_IGNORE if p not in ignore]
         notes.append(f"spectating trace (both fields are mirrors): not compared {', '.join(SPECTATOR_IGNORE)} "
                      "(a mirror never sets the global power lock; --keep-spectator-fields compares it)")
+    if spectator:
+        notes.append(SPECTATOR_NOTE)
+    elif st.spectating:
+        notes.append("spectating trace run with authoritative fields (--no-spectator): the sim's own round scheduler, "
+                     "tower reseeds and lives")
     if a.tick_offset == "auto" and sandbox:
         offset = sandbox_offset(tr.frames())
         notes.append(f"auto offset (sandbox, no rounds): from the first frame's income timer -> {offset}")
     elif a.tick_offset == "auto":
         rt = trace_round_start_tick(tr.frames(0))
-        st = sim_round_start_tick(config, gd)
-        offset = (rt - st) if (rt is not None and st is not None) else 0
-        notes.append(f"auto offset: trace round 1 at frame {rt}, sim at frame {st}")
+        # [spectator] a spectator's round 1 is its own StartGame timer (InitialRoundDelay), as on an authoritative
+        # client: align on the scheduler's round 1 (the spectator config has no scheduler)
+        sst = sim_round_start_tick(dataclasses.replace(config, spectator=False), gd)
+        offset = (rt - sst) if (rt is not None and sst is not None) else 0
+        notes.append(f"auto offset: trace round 1 at frame {rt}, sim at frame {sst}")
     else:
         offset = int(a.tick_offset)
     if a.actions:
@@ -536,7 +559,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                            send_latency_ticks=a.send_latency_ticks,
                                            loadouts=(loadouts[0].towers, loadouts[1].towers), sandbox=sandbox,
                                            xform=xform, classes=lambda: tr.classes,
-                                           local_slot=(tr.match or {}).get("local_slot"))
+                                           local_slot=(tr.match or {}).get("local_slot"), spectator=spectator)
         ref = I.REF_ORDINAL
         notes += dnotes
         if a.derive_only:

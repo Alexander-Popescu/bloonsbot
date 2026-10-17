@@ -112,6 +112,10 @@ def lose_lives(ms: "MatchState", ctx: "StepContext", player: int, amount: int) -
     from bloonsim.match.events import Event, EventKind
     from bloonsim.match import network
 
+    if getattr(ms.config, "spectator", False):
+        # [spectator] CGame::ApplyPlayerDamage @0x100216e76 returns at once on a mirror (type 1, 0x100216e95): no lives
+        # lost, no game over, no event 9; a spectator's lives come from SetLives (event 9 of the owner's client)
+        return
     p = ms.players[player]
     p.lives -= int(amount)
     _bump(p.stats, "lives_lost", int(amount))
@@ -134,7 +138,7 @@ def give_lives(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int
     from bloonsim.match import network
 
     p = ms.players[player]
-    if p.game_over:
+    if p.game_over or getattr(ms.config, "spectator", False):  # [spectator] both fields are mirrors (+0xe10 != 0, 0x100217df1)
         return 0
     n = int(amount)
     if limit:

@@ -41,6 +41,9 @@ class TraceSetup:
     #: a recorded loadout holds more than SelectableTowerCount towers and the recorded rules allow the random roll
     #: (LobbyRules.CanRollLottery): -> ``MatchConfig.lottery_tower`` (see :func:`lottery_from_loadouts`)
     lottery_tower: bool = False
+    #: [spectator] the match record says the trace was recorded spectating (Battles TV: both fields are mirrors,
+    #: ``simtype0 = simtype1 = 1``) -> ``MatchConfig.spectator`` (round starts, tower reseeds and lives from the trace)
+    spectating: bool = False
     notes: list[str] = field(default_factory=list)
     fit: "MapFit | None" = None
 
@@ -376,6 +379,7 @@ def trace_setup(tr: "Trace", gd: "GameData", *, fit_map: bool = True) -> TraceSe
     """The recorded configuration in bloonsim names; for traces without ``setup`` records (version 1), the map is
     fitted from bloon positions (``fit_map``) and loadouts are inferred from what was placed / used."""
     out = TraceSetup()
+    out.spectating = bool((tr.match or {}).get("spectating"))
     recs = {s: tr.setup(s) for s in (0, 1)}
     map_names = [r[0] for r in gd.map_list]
     if any(recs.values()):
@@ -448,6 +452,8 @@ def describe(st: TraceSetup) -> list[str]:
          f"mode {st.mode} ruleset {st.ruleset} [{st.source.get('mode', 'default')}]",
          f"loadouts [{st.source.get('loadouts', 'none')}]: slot0 {st.towers[0]} powers {st.powers[0]} | "
          f"slot1 {st.towers[1]} powers {st.powers[1]}"]
+    if st.spectating:
+        L.append("recorded spectating: both fields are mirrors (round flow, tower reseeds and lives from the trace)")
     return L + list(st.notes)
 
 

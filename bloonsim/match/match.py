@@ -356,7 +356,8 @@ class Match:
     def _full_tick(self) -> bool:
         """[perf] Whether ``step`` goes through the full-tick C++ engine (``MatchConfig.core == "cpp_full"``, the
         extension built, no phase overrides). Each tick still falls back to Python when the state is not supported."""
-        if self.phase_overrides or self.state.config.sandbox:  # [sandbox] Python reference only
+        cfg = self.state.config
+        if self.phase_overrides or cfg.sandbox or cfg.spectator:  # [sandbox] / [spectator] Python reference only
             return False
         from bloonsim.core import full_tick
 
@@ -906,6 +907,42 @@ def _do_sandbox_start_round(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     return _ok(ctx, sa, round=n)
 
 
+def _do_host_start_round(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    """[spectator] The spectator's round timer for ``round`` fires in this tick's ROUND_START_TIMERS
+    (match.rounds.spectator_round_timer): CGameScreen::StartRound without the host part, on both fields."""
+    from bloonsim.match import rounds
+    from bloonsim.match.actions import RejectReason
+
+    n = int(sa.action.round)
+    if not ms.config.spectator:
+        return reject(RejectReason.UNSUPPORTED, why="HostStartRound needs MatchConfig.spectator")
+    if n < 1:
+        return reject(RejectReason.INVALID_ARGUMENT, why=f"round {n} < 1")
+    rounds.spectator_round_timer(ms, ctx, n)
+    return _ok(ctx, sa, round=n)
+
+
+def _do_host_round_scheduled(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    """[spectator] SHostStartingARound arrival: ReSeedTowers on both fields (match.rounds.spectator_reseed)."""
+    from bloonsim.match import rounds
+    from bloonsim.match.actions import RejectReason
+
+    if not ms.config.spectator:
+        return reject(RejectReason.UNSUPPORTED, why="HostRoundScheduled needs MatchConfig.spectator")
+    rounds.spectator_reseed(ms, ctx)
+    return _ok(ctx, sa, round=int(sa.action.round))
+
+
+def _do_set_lives(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    """[spectator] Network event 9 on the acting player's (mirror) field: lives = value (@0x10021d242)."""
+    from bloonsim.match.actions import RejectReason
+
+    if not ms.config.spectator:
+        return reject(RejectReason.UNSUPPORTED, why="SetLives needs MatchConfig.spectator")
+    ms.players[sa.player].lives = int(sa.action.lives)
+    return _ok(ctx, sa, lives=int(sa.action.lives))
+
+
 def _do_set_cursor(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     """[verify2] Store the player's cursor (``SetCursor``); :func:`apply_cursor` hands it to FollowPlayer aircraft."""
     a = sa.action
@@ -937,7 +974,9 @@ def _build_dispatch() -> dict[type, Callable[..., "ActionResult"]]:
             A.SetTargeting: _do_targeting, A.SetAimPoint: _do_aim, A.UseAbility: _do_ability,
             A.TowerCommand: _do_command, A.SendBloons: _do_send, A.ActivatePower: _do_power,
             A.CollectAt: _do_collect, A.HoverCollect: _do_hover, A.WithdrawBank: _do_withdraw, A.SandboxSpawn: _do_sandbox_spawn,
-            A.SandboxStartRound: _do_sandbox_start_round, A.SetCursor: _do_set_cursor}
+            A.SandboxStartRound: _do_sandbox_start_round, A.SetCursor: _do_set_cursor,
+            A.HostStartRound: _do_host_start_round, A.HostRoundScheduled: _do_host_round_scheduled,
+            A.SetLives: _do_set_lives}
 
 
 _DISPATCH = _build_dispatch()
