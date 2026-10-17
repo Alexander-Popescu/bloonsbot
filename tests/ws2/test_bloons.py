@@ -339,6 +339,12 @@ def _regrow_child(h, *, spawned: str = "Yellow"):
     return side, kid
 
 
+def _st(name: str, **kw):
+    kw.setdefault("remaining", f32(100.0))
+    kw.setdefault("layers_left", -1)
+    return status.StatusInstance(bit=STATUS_FLAGS[name], **kw)
+
+
 def _ticks_to_regrow(h, side, start_types, limit=2000) -> int:
     for k in range(1, limit):
         tick(h)
@@ -382,7 +388,7 @@ def test_regrow_after_181_ticks(harness):
 def test_regrow_glued_takes_twice_as_long(harness, monkeypatch):
     h = harness()
     side, kid = _regrow_child(h)
-    side.bloons.statuses[kid] = {STATUS_FLAGS["Glue"]: object()}
+    side.bloons.statuses[kid] = {STATUS_FLAGS["Glue"]: _st("Glue")}  # copied on the regrow (status.on_regrow)
     monkeypatch.setattr(status, "tick_statuses", lambda *a: status.NO_EFFECT)
     monkeypatch.setattr(status, "regrow_rate", lambda side, row: 0.5)
     k = _ticks_to_regrow(h, side, ["Green"])
@@ -393,7 +399,7 @@ def test_regrow_glued_takes_twice_as_long(harness, monkeypatch):
 def test_regrow_frozen_pauses(harness, monkeypatch):
     h = harness()
     side, kid = _regrow_child(h)
-    side.bloons.statuses[kid] = {STATUS_FLAGS["Ice"]: object()}
+    side.bloons.statuses[kid] = {STATUS_FLAGS["Ice"]: _st("Ice")}
     monkeypatch.setattr(status, "tick_statuses", lambda *a: status.StatusTick(stop=True))
     monkeypatch.setattr(status, "regrow_rate", lambda side, row: 0.0)
     tick(h, 500)
@@ -403,6 +409,60 @@ def test_regrow_frozen_pauses(harness, monkeypatch):
     monkeypatch.setattr(status, "tick_statuses", lambda *a: status.NO_EFFECT)
     monkeypatch.setattr(status, "regrow_rate", lambda side, row: 1.0)
     assert _ticks_to_regrow(h, side, ["Green"]) == 180
+
+
+def test_regrow_copies_statuses_like_a_pop(harness, monkeypatch):
+    """[fix-regrow] CBloonManager::UpgradeBloon @0x10010bd22: ClearStatusEffects(true) on the old bloon (a finite
+    layer count loses one; at 0 the effect is dropped), then GetCopy + AddStatusEffect for every survivor. Glue's
+    copy restarts its DoT timer at 0 (CGlueStatusEffect::GetCopy @0x1001d894e); Napalm (@0x1001e9f82) and
+    DamageOverTime (@0x100090058) keep theirs; Slow gets its full duration back (CModifySpeedStatusEffect::GetCopy
+    @0x1001e1d05); BloonSpeedBoost too (@0x1001e1c90)."""
+    h = harness()
+    side, kid = _regrow_child(h)
+    b = side.bloons
+    b.statuses[kid] = {
+        STATUS_FLAGS["Glue"]: _st("Glue", speed_scale=f32(0.5), damage_rate=f32(2.1), dot_timer=f32(1.5),
+                                  duration=f32(120.0)),
+        STATUS_FLAGS["Napalm"]: _st("Napalm", damage_rate=f32(1.0), dot_timer=f32(0.75)),
+        STATUS_FLAGS["DamageOverTime"]: _st("DamageOverTime", damage_rate=f32(2.0), dot_timer=f32(0.4)),
+        STATUS_FLAGS["Slow"]: _st("Slow", remaining=f32(5.0), duration=f32(9.0), layers_left=3, speed_scale=f32(0.5)),
+        STATUS_FLAGS["BloonSpeedBoost"]: _st("BloonSpeedBoost", remaining=f32(4.0), duration=f32(12.0),
+                                             speed_scale=f32(1.5)),
+        STATUS_FLAGS["Stun"]: _st("Stun", layers_left=1),  # its last layer: dropped
+    }
+    monkeypatch.setattr(status, "tick_statuses", lambda *a: status.NO_EFFECT)  # the statuses stand still
+    monkeypatch.setattr(status, "regrow_rate", lambda side, row: 1.0)
+    _ticks_to_regrow(h, side, ["Green"])
+    assert alive_types(h) == ["Yellow"]
+    new = int(b.id[b.n - 1])
+    assert kid not in b.statuses
+    sts = b.statuses[new]
+    assert sorted(sts) == sorted(STATUS_FLAGS[n] for n in ("Glue", "Napalm", "DamageOverTime", "Slow",
+                                                           "BloonSpeedBoost"))
+    g = sts[STATUS_FLAGS["Glue"]]
+    assert (g.dot_timer, g.remaining, g.damage_rate, g.layers_left) == (0.0, f32(100.0), f32(2.1), -1)
+    assert sts[STATUS_FLAGS["Napalm"]].dot_timer == f32(0.75)
+    assert sts[STATUS_FLAGS["DamageOverTime"]].dot_timer == f32(0.4)
+    s = sts[STATUS_FLAGS["Slow"]]
+    assert (s.remaining, s.layers_left) == (f32(9.0), 2)
+    assert sts[STATUS_FLAGS["BloonSpeedBoost"]].remaining == f32(12.0)
+
+
+def test_regrow_status_copy_honours_immunity_not_the_filter(harness, monkeypatch):
+    """AddStatusEffect tests the new bloon's StatusImmunity (+0x298); UpgradeBloon has no TargetingFilter test
+    (PopBloon's is @0x10010b7bb)."""
+    h = harness()
+    side, kid = _regrow_child(h)
+    b = side.bloons
+    immune = sorted(h.gd.bloons["Yellow"].status_immunity)
+    flt = {"Status": "Glue", "TargetingFilter": {"Type": ["Red"]}}
+    b.statuses[kid] = {STATUS_FLAGS["Glue"]: _st("Glue", params=flt)}
+    for n in immune:
+        b.statuses[kid][STATUS_FLAGS[n]] = _st(n)
+    monkeypatch.setattr(status, "tick_statuses", lambda *a: status.NO_EFFECT)
+    monkeypatch.setattr(status, "regrow_rate", lambda side, row: 1.0)
+    _ticks_to_regrow(h, side, ["Green"])
+    assert sorted(b.statuses[int(b.id[b.n - 1])]) == [STATUS_FLAGS["Glue"]]
 
 
 def test_regrow_climbs_one_layer_at_a_time(harness):
