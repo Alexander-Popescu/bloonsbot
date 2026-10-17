@@ -1,5 +1,9 @@
 # Strategic review: bloonsBot (2026-10-11)
 
+> **Historical (marked 2026-10-17).** Superseded for the roadmap by `docs/review/strategic_review_2.md` and
+> `docs/ROADMAP.md`; the decisions of §5.4 are recorded in the ROADMAP decisions log. The option analysis (§3, §4)
+> stays valid. Content below is unchanged.
+
 Independent review of the project against its end goal: a bot that plays BTD Battles 1 (Steam/macOS 6.24, Assault,
 Boosts Only, all 66 maps, tier-4 unlocked) "completely optimally" and beats any human.
 
