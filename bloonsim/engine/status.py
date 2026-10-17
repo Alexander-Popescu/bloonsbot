@@ -344,9 +344,22 @@ def is_frozen(side: "SideState", bloon_id: int) -> bool:
     return bool(sts) and _ICE in sts
 
 
+#: [seg-a] CONFIRMED: status classes whose ``GetType`` (the key of the bloon's status map, one effect per type) is not
+#: the bit of their name in the flag table: ``CFoamStatusEffect::GetType`` @0x1001bd31c returns 0x10000, the same type
+#: as ``CSignalFlareStatusEffect::GetType`` @0x1001f26b8 (real trace btdb_20261017_030424 tick 30930: an Engineer foam
+#: puddle gives ZOMG 3558 status type 0x10000).
+STATUS_TYPE_BITS: dict[str, int] = {"Foam": STATUS_FLAGS["SignalFlare"]}
+_FLARE_TYPE = STATUS_FLAGS["SignalFlare"]
+
+
+def status_type_bit(name: str) -> int | None:
+    """The status map key (``CStatusEffect::GetType``) of a StatusEffect name."""
+    return STATUS_TYPE_BITS.get(name, STATUS_FLAGS.get(name))
+
+
 def has_status(side: "SideState", bloon_id: int, name: str) -> bool:
     sts = side.bloons.statuses.get(bloon_id)
-    return bool(sts) and STATUS_FLAGS[name] in sts
+    return bool(sts) and status_type_bit(name) in sts
 
 
 def damage_multiplier(side: "SideState", bloon_id: int) -> tuple[float, float] | None:
@@ -402,7 +415,7 @@ def apply_status(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
     name = p.get("Status") or ""
     if not name:
         return False  # placeholder filled in by an upgrade
-    bit = STATUS_FLAGS.get(name)
+    bit = status_type_bit(name)
     if bit is None:
         ctx.report_unimplemented(f"status:{name}")
         return False
@@ -832,6 +845,16 @@ def _run_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, 
         set_bloon_flags(side, int(side.bloons.id[row]), on=BF_INACTIVE | BF_NOMOVE)
     elif st.bit in _WEAPON_STATUS_SLOT:
         _wse_apply(side, gd, ctx, row, st)
+    elif st.bit == _FLARE_TYPE:
+        # [seg-a] CONFIRMED CSignalFlareStatusEffect::Apply @0x1001f265c: RemoveStatusEffect(0x800 Camo);
+        # CFoamStatusEffect::Apply @0x1001bd29c: RemoveStatusEffect(0x800 Camo) then (0x400 Regen). Camo / Regen are
+        # BloonTable columns in the sim (decamo / degrow).
+        b = side.bloons
+        b.camo[row] = False
+        _remove_mask(side, gd, ctx, row, STATUS_FLAGS["Camo"])
+        if (st.params or {}).get("Status") == "Foam":
+            b.regrow[row] = False
+            _remove_mask(side, gd, ctx, row, STATUS_FLAGS["Regen"])
 
 
 def _run_remove(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> None:

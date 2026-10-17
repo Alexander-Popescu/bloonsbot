@@ -132,13 +132,14 @@ class _RefResolver:
             for i, sa in enumerate(ms.pending_actions):
                 if sa.tick > ctx.tick:
                     break
-                tid = getattr(sa.action, "tower_id", None)
-                k = I.ref_ordinal(tid) if isinstance(tid, int) else None
-                if k is not None:
-                    lst = self.placed[sa.player]
-                    real_id = lst[k] if k < len(lst) and lst[k] is not None else 0  # 0 -> NO_SUCH_TOWER
-                    ms.pending_actions[i] = dataclasses.replace(sa, action=dataclasses.replace(sa.action,
-                                                                                               tower_id=real_id))
+                lst = self.placed[sa.player]
+                for field in ("tower_id", "target_tower_id"):  # [seg-a] an Overclock pick's target too
+                    tid = getattr(sa.action, field, None)
+                    k = I.ref_ordinal(tid) if isinstance(tid, int) else None
+                    if k is not None:
+                        real_id = lst[k] if k < len(lst) and lst[k] is not None else 0  # 0 -> NO_SUCH_TOWER
+                        sa = dataclasses.replace(sa, action=dataclasses.replace(sa.action, **{field: real_id}))
+                        ms.pending_actions[i] = sa
         n0 = len(ms.action_results)
         apply(ms, gd, ctx)
         for res in ms.action_results[n0:]:

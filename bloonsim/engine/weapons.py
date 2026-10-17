@@ -469,6 +469,16 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
         return
     if ws.phase == WeaponPhase.COOLDOWN:
         ws.timer = f32(ws.timer + dt)
+        if ws.private.get("target_screen") == "tap":
+            # [seg-a] INFERRED: the tap of a tower-targeted ability (engine.abilities.use_ability) leaves its weapon in
+            # cooldown for the tap's frame only; the next Process makes it IDLE (timer 0) while the TowerTargetScreen
+            # is open: the ManuallyFired BecomeIdle of the cooldown branch (0x10036d173-0x10036d180, CWeapon::BecomeIdle
+            # @0x10036d1e4). Real trace btdb_20261017_030424, tower 651 slot 4: COOLDOWN shots 1 timer 0 at 30351, IDLE
+            # timer 0 at 30352; the pick's EnterCooldown at the end of 30417 then runs the full 45 s.
+            ws.private["target_screen"] = "open"
+            ws.phase = WeaponPhase.IDLE
+            ws.timer = 0.0
+            return
         if f32(effective_cooldown(tower, spec, ws) - ws.timer) <= 0.0:
             # 0x10036d173-0x10036d1d5: ManuallyFired, slot disabled (+0x48), mode in DisabledOnTargetModes (+0x1a0)
             # or a refused BeginFiring -> BecomeIdle
@@ -544,8 +554,9 @@ def with_fire_modifiers(snapshot: tuple[Any, ...], ws: "WeaponState") -> tuple[A
 
 
 def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState", ws: "WeaponState",
-         spec: "WeaponSpec") -> None:
-    """Run the weapon's task tree once (creating live tasks with a modifier snapshot)."""
+         spec: "WeaponSpec", *, count_shot: bool = True) -> None:
+    """Run the weapon's task tree once (creating live tasks with a modifier snapshot). ``count_shot=False``: the
+    tasks run without CWeapon::Fire's shot / ammo / sequence bookkeeping (an Overclock pick, engine.abilities)."""
     from bloonsim.engine.tasks import TaskContext, run_task
     from bloonsim.engine.targeting import heading_to, row_of
     from bloonsim.engine.towers import tower_field, weapon_ref
@@ -648,6 +659,8 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
                           extra=dict(tctx.extra), ref=tctx.ref, heading=tctx.heading,
                           can_hit_camo=tctx.can_hit_camo)
         run_task(task, sub)
+    if not count_shot:
+        return
     ws.shots_this_round += 1
     if ws.ammo is not None:
         ws.ammo -= 1

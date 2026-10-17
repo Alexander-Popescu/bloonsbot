@@ -187,7 +187,11 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       the last aim stays).
     * [recaim] when the trace records the target point (version 3, :func:`recorded_aim`), a manual-aim tower's
       ``SetAimPoint`` comes from it directly at the first frame showing a new point (AIM_DERIVERS is skipped).
-    Not derived (noted): click collection, bank withdrawal, tower commands, ability targets (Overclock).
+    * [seg-a] an ability weapon going IDLE -> COOLDOWN with no new shot (an Overclock pick on the TowerTargetScreen)
+      -> ``UseAbility(tower, slot, target_tower_id=<the tower at its new tasks' position>)`` at ``t``; the tap that
+      opened the screen is the shot-count ``UseAbility`` without a target. Towers made by a ``CreateTower`` task
+      (Engineer sentries) are not placements (:func:`_created_by_tower`).
+    Not derived (noted): click collection, bank withdrawal, tower commands (aircraft flight modes / cursor).
     The sim stamp is ``t - tick_offset``. With subsampled traces (``every > 1``) stamps are only accurate to the
     sampling period.
     """
@@ -209,6 +213,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         seq += 1
 
     manual_shots: list[dict[tuple[int, int], int]] = [{}, {}]
+    manual_state: list[dict[tuple[int, int], int]] = [{}, {}]
     round_seen: list[tuple[int, bool] | None] = [None, None]
     prev_ptrs: list[set[Any]] = [set(), set()]  # task pointers of the field's previous frame
     get_classes = classes if callable(classes) else (lambda: classes)
@@ -239,7 +244,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     px, py = _xy(xform, s, tw)
                     add(t, s, A.ActivatePower(tname, px, py))
                     power_towers_now.add(tname)
-                elif _placeable(tname, s, gd, loadouts):
+                elif _placeable(tname, s, gd, loadouts) and not _created_by_tower(tname, tw, gd):
                     ref = ordinal_ref(placed[s])
                     placed[s] += 1
                     px, py = _xy(xform, s, tw)
@@ -265,10 +270,24 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                         continue
                     key = (tid, int(wp["slot"]))
                     prev_shots = manual_shots[s].get(key)
+                    prev_state = manual_state[s].get(key)
                     manual_shots[s][key] = int(wp["shots"])
+                    manual_state[s][key] = int(wp["state"])
                     if prev_shots is not None and int(wp["shots"]) > prev_shots:
                         for _ in range(int(wp["shots"]) - prev_shots):
                             add(t, s, A.UseAbility(tr.ref, int(wp["slot"])))
+                    elif prev_state == 2 and int(wp["state"]) == 1 and prev_shots == int(wp["shots"]):
+                        # [seg-a] an Overclock pick: CTowerTargetScreen::Input @0x1004a1c40 marks the task picked
+                        # (+0x1d8 @0x1004a1d83) and calls CWeapon::EnterCooldown @0x1004a1dc0 with no Fire (no shot);
+                        # COverclockTowerTask::Process @0x10038cc7a fires the modifiers at the picked tower's position
+                        # (TargetIsWeaponTaskOrigin) -> the target is the tower standing at the new tasks' point
+                        pick = _picked_tower(fr, tid, prev_ptrs[s], cur_towers)
+                        ptr = towers[s].get(pick) if pick is not None else None
+                        if ptr is not None and ptr.ref is not None:
+                            add(t, s, A.UseAbility(tr.ref, int(wp["slot"]), target_tower_id=ptr.ref))
+                        else:
+                            notes.append(f"tick {t}: ability of tower {tid} slot {wp['slot']} restarted its cooldown "
+                                         f"without a shot; no picked tower found")
                 if tw["target_mode"] != tr.target_mode:
                     mode = MODE_BY_FLAG.get(tw["target_mode"])
                     if mode is None:
@@ -470,6 +489,21 @@ def default_aim(mode: str | None, x: float, y: float) -> tuple[float, float] | N
     return None
 
 
+def _picked_tower(fr: Frame, tid: int, old: set[Any], cur_towers: dict[int, Any]) -> int | None:
+    """[seg-a] The tower standing exactly where tower ``tid``'s new positioned non-projectile tasks are (an Overclock's
+    TowerModifiers / Effect start at the picked tower's position)."""
+    for k in fr.tasks:
+        if k["owner_tower_id"] != tid or k["is_projectile"] or k.get("ptr") in old:
+            continue
+        x, y = float(k["x"]), float(k["y"])
+        if x == 0.0 and y == 0.0:
+            continue
+        for oid, tw in cur_towers.items():
+            if float(tw["x"]) == x and float(tw["y"]) == y:
+                return oid
+    return None
+
+
 def _new_task_points(fr: Frame, tid: int, old: set[Any], cls_of: Any) -> list[tuple[float, float]]:
     """Positions of tower ``tid``'s non-projectile tasks that are new in this frame, explosions
     (CAreaOfEffectTask) first when the class map is known; RandomFire / ApplyDamage records carry (0, 0)."""
@@ -561,6 +595,37 @@ def recorded_aim(tw: dict[str, Any]) -> tuple[float, float] | None:
     if x is None or y is None or not (math.isfinite(x) and math.isfinite(y)):
         return None
     return float(x), float(y)
+
+
+_SUBTOWER_TYPES: dict[int, frozenset[str]] = {}
+
+
+def _subtower_types(gd: "GameData") -> frozenset[str]:
+    """TowerTypes of every ``CreateTower`` task in the game's weapons (Engineer sentries, Ninja shadow double)."""
+    key = id(gd)
+    if key not in _SUBTOWER_TYPES:
+        out: set[str] = set()
+        stack = [tk for w in gd.weapons.values() for tk in w.tasks]
+        while stack:
+            tk = stack.pop()
+            if tk.type == "CreateTower" and tk.params.get("TowerType"):
+                out.add(str(tk.params["TowerType"]))
+            stack.extend(getattr(tk, "children", ()) or ())
+        _SUBTOWER_TYPES[key] = frozenset(out)
+    return _SUBTOWER_TYPES[key]
+
+
+def _created_by_tower(name: str, tw: dict[str, Any], gd: "GameData | None") -> bool:
+    """[seg-a] A new tower made by a ``CreateTower`` task, not by the player: its type is a CreateTower target and it
+    cannot be bought (``BaseCost`` 0: the sentries) or it already has upgrades in its first frame (a placed tower
+    always starts 0/0; CCreateTowerTask::FireAt @0x1003b8b46-0x1003b8bf0 applies the parent's tiers before the tower
+    joins the vector, UseParentTowerUpgradeLevel). Trace btdb_20261017_030424: Engineer 648's sentry 10650 appears
+    at 4/2 on tick 30067 and was derived as a PlaceTower + 6 upgrades (a second sentry in the sim)."""
+    if gd is None or name not in _subtower_types(gd):
+        return False
+    td = gd.towers.get(name)
+    return (td is not None and float(getattr(td, "base_cost", 1.0) or 0.0) == 0.0) or \
+        int(tw.get("ul0", 0)) + int(tw.get("ul1", 0)) > 0
 
 
 def _placeable(name: str, slot: int, gd: "GameData | None",
