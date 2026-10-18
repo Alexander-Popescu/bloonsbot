@@ -334,6 +334,9 @@ struct Filter {
     bool inc_camo = false, inc_regen = false, exc_camo = false, exc_regen = false;
 };
 
+struct TaskNode;
+#include "fs_tasks.h"  // package 3: TaskType3 / TaskKind3 codes, NodeExt3, LiveTask
+
 enum TaskType : int { TT_COSMETIC = 0, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS };
 enum MoveType : int { MV_NONE = 0, MV_FORWARD };
 enum Collision : int { COLL_ONCE = 1, COLL_CONTINUAL = 2, COLL_NONE = 4 };
@@ -386,6 +389,7 @@ struct TaskNode {
     double range = 0.0;
     bool use_range_modifier = false, can_hit_lead = true, sort = false;
     i64 max_targets = -1;
+    NodeExt3 x;  // package 3 task types (fs_tasks.h)
 };
 
 struct WeaponSpec {
@@ -682,7 +686,8 @@ struct Task {
     int kind = TK_PROJECTILE;
     bool alive = true;
     Projectile p;
-    i64 id() const { return p.id; }
+    LiveTask l;  // the other kinds (fs_tasks.h)
+    i64 id() const { return kind == TK_PROJECTILE ? p.id : l.id; }
 };
 
 // derived per-tick cache (engine.targeting.build_grid); not state

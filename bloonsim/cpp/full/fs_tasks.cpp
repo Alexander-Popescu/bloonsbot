@@ -109,6 +109,8 @@ static void run_children(Ctx& c, const TaskNode& task, const TCtx& t, const std:
     }
 }
 
+static inline bool contains_i64(const std::vector<i64>& v, i64 x) { return std::find(v.begin(), v.end(), x) != v.end(); }
+
 static void do_damage(Ctx& c, const TaskNode& n, TCtx& t) {
     if (!t.has_row) return;
     Side& side = *t.side;
@@ -128,10 +130,10 @@ static void aoe_change(TCtx& t, const void* a) {
     t.ox = ch->cx; t.oy = ch->cy;
 }
 
-static void do_aoe(Ctx& c, const TaskNode& n, TCtx& t) {
+// engine.tasks.core._aoe_rows + _aoe_apply at the centre (cx, cy)
+static void aoe_apply(Ctx& c, const TaskNode& n, TCtx& t, double cx, double cy) {
     Side& side = *t.side;
     const Data& d = c.d;
-    double cx = f32(t.ox), cy = f32(t.oy);
     std::vector<i64> rows;
     rows_in_range(d, side, cx, cy, n.range, t.can_hit_camo, t.ug_ok, &rows);  // UseRangeModifier: identity
     const Bloons& b = side.bloons;
@@ -187,7 +189,139 @@ static void do_aoe(Ctx& c, const TaskNode& n, TCtx& t) {
             run_children(c, n, t, &one, aoe_change, &ch);
         }
     }
-    // Duration > 0 (a live "aoe" task) is refused by the support check
+}
+
+// the task_ref / owner fields every live task copies from its firing context (engine.tasks.core._schedule & co.)
+static void live_head(Ctx& c, TCtx& t, LiveTask& l, const TaskNode& n) {
+    l.id = c.s.new_id();
+    Tower* tw = tctx_tower(t);
+    l.owner_tower = tw ? tw->id : 0;
+    l.owner_player = t.owner_player;
+    l.spec = t.spec;
+    l.ref_slot = t.ref_slot;
+    l.path = t.path;
+    l.node = &n;
+    l.can_hit_camo = t.can_hit_camo;
+    l.has_slot = t.has_slot;
+    l.weapon_slot = t.weapon_slot;
+}
+
+// the live task just added by add_live_task (deque references stay valid while tasks are appended)
+static Task& last_added(Ctx& c, Side& side) { return c.in_tasks ? side.pending_tasks.back() : side.tasks.back(); }
+
+// engine.tasks.core.area_of_effect (CAreaOfEffectTask::FireAt): Duration > 0 adds a live "aoe" task
+static void do_aoe(Ctx& c, const TaskNode& n, TCtx& t) {
+    double cx = f32(t.ox), cy = f32(t.oy);
+    aoe_apply(c, n, t, cx, cy);
+    if (n.x.duration > 0.0) {
+        Task task;
+        task.kind = TK_AOE;
+        LiveTask& l = task.l;
+        live_head(c, t, l, n);
+        l.ox = cx;
+        l.oy = cy;
+        l.duration = f32(n.x.duration);
+        l.elapsed = 0.0;
+        l.remove_on_round_end = true;
+        l.ug_ok = t.ug_ok;  // [pw-track]
+        add_live_task(c, *t.side, std::move(task));
+    }
+}
+
+// engine.tasks.core._schedule: a TimerState (kinds timer / timerfire / effect) from the firing context
+static Task make_timer(Ctx& c, const TaskNode& n, TCtx& t, int kind, double delay, std::vector<int> indices,
+                       double ox, double oy, bool has_h, double h, bool has_tp, double tpx, double tpy, i64 loops,
+                       double elapsed) {
+    Task task;
+    task.kind = kind;
+    LiveTask& l = task.l;
+    // hit_bloon is read before the id is drawn in Python, but neither draws anything else: same order of effects
+    live_head(c, t, l, n);
+    l.delay = f32(delay);
+    l.indices = std::move(indices);
+    l.ox = ox;
+    l.oy = oy;
+    l.elapsed = f32(elapsed);
+    l.loops_left = loops;
+    l.has_heading = has_h;
+    l.heading = h;
+    l.has_target = t.has_target;
+    l.target_bloon = t.target_bloon;
+    l.has_tp = has_tp;
+    l.tpx = tpx;
+    l.tpy = tpy;
+    if (t.has_row) {
+        l.has_hit = true;
+        l.hit_bloon = t.side->bloons.id[t.hit_row];
+    }
+    l.ug_ok = t.ug_ok;
+    l.remove_on_round_end = false;
+    return task;
+}
+
+static TCtx ctx_from_live(Side& side, const LiveTask& l);
+static void run_timer_children(Ctx& c, Side& side, LiveTask& l);
+
+// engine.tasks.core._timerfire_step (CTimerFireTask::Process): remaining -= dt; 0 >= remaining fires the children,
+// then re-arms TimeDelay while loops are left
+static void timerfire_step(Ctx& c, Side& side, Task& task, double dt) {
+    if (!task.alive) return;
+    LiveTask& l = task.l;
+    l.elapsed = f32(l.elapsed - f32(dt));
+    if (!(0.0 >= l.elapsed)) return;
+    l.elapsed = 0.0;
+    run_timer_children(c, side, l);
+    if (l.loops_left > 1) {
+        l.loops_left -= 1;
+        l.elapsed = l.delay;
+    } else {
+        task.alive = false;
+    }
+}
+
+// engine.tasks.core.timer_fire (CTimerFireTask ctor + FireAt = Process(0))
+static void do_timerfire(Ctx& c, const TaskNode& n, TCtx& t) {
+    std::vector<int> idx;
+    for (int i = 0; i < (int)n.children.size(); i++)
+        if (!contains(n.disabled, i)) idx.push_back(i);
+    Side& side = *t.side;
+    Task task = make_timer(c, n, t, TK_TIMERFIRE, n.x.tf_delay, std::move(idx), t.ox, t.oy, t.has_heading, t.heading,
+                           t.has_tp, t.tpx, t.tpy, 1 + std::max(n.x.tf_loops, (i64)0), n.x.tf_remaining);
+    add_live_task(c, side, std::move(task));
+    timerfire_step(c, side, last_added(c, side), 0.0);
+}
+
+// engine.tasks.core.effect_with_tasks (CEffectTask with sub-tasks): a TimerState of kind "effect"
+static void do_effect(Ctx& c, const TaskNode& n, TCtx& t) {
+    const NodeExt3& x = n.x;
+    double d = x.fx_has_duration ? x.fx_duration : 0.0;
+    double rot = 0.0;
+    if (x.fx_use_direction) {
+        double dx, dy;
+        fire_direction(t, &dx, &dy);
+        rot = f32(rad_to_deg_f(wrap_0_2pi(atan2_f(f32(dy), f32(dx)))) + 90.0);
+    }
+    double vx, vy;
+    vector_from_angle(f32(f32(rot) + f32(-90.0)), &vx, &vy);
+    double h = std::atan2(vx, -vy);
+    double px = t.ox, py = t.oy;
+    std::vector<int> all;
+    for (int i = 0; i < (int)n.children.size(); i++) all.push_back(i);
+    Task task = make_timer(c, n, t, TK_EFFECT, d, std::move(all), px, py, true, h, true, px, py, 1, d);
+    LiveTask& l = task.l;
+    l.has_child_dir = true;
+    l.cdx = vx;
+    l.cdy = vy;
+    l.cdh = h;
+    l.has_effect = true;
+    l.e_has_duration = x.fx_has_duration;
+    l.e_anim_t = 0.0;
+    l.e_loops = x.fx_loops;
+    l.e_has_stage = x.fx_has_stage;
+    l.e_stage = x.fx_stage;
+    l.e_has_anim_end = x.fx_has_stage;
+    l.e_anim_end = x.fx_anim_end;
+    add_live_task(c, *t.side, std::move(task));
 }
 
 // CMultiFireTask::FindTarget: the closest bloon within the weapon range not picked by this burst
@@ -305,7 +439,15 @@ static void do_multifire(Ctx& c, const TaskNode& n, TCtx& t) {
                 gdeg = rad_to_deg_f(wrap_0_2pi(atan2_f(ddy, ddx)));
             }
         }
-        // ShotDelay > 0 (scheduled timers) is refused by the spec compiler. TODO(wave 2): live "timer" tasks
+        if (n.x.shot_delay > 0.0 && i > 0) {
+            // ShotDelay: shot i runs i * ShotDelay later from a live "timer" (the burst's own context: its target,
+            // target point and hit row, not the acquired target; no "dir", so the children use the heading)
+            Task tk = make_timer(c, n, t, TK_TIMER, f32(n.x.shot_delay * (double)i), idx, sx, sy, true, h, t.has_tp,
+                                 t.tpx, t.tpy, 1, 0.0);
+            add_live_task(c, side, std::move(tk));
+            gdeg = f32(gdeg + f32(inc_deg * (double)(i64)idx.size()));
+            continue;
+        }
         for (size_t k = 0; k < idx.size(); k++) {
             int j = idx[k];
             double hk = h + (double)(i64)k * inc;
@@ -326,11 +468,395 @@ static void do_multifire(Ctx& c, const TaskNode& n, TCtx& t) {
     }
 }
 
+// ------------------------------------------------------------------------------------------------------------
+// ChainTasks (engine.tasks.core: chain_tasks, _chain_path, _chain_noise, _chain_attack, live_chain)
+// ------------------------------------------------------------------------------------------------------------
+
+static const float CHAIN_NODE_DELAY = 0.05f;  // CChainWeaponTask::Process @0x1003a181e (strict >)
+static const float CHAIN_LINGER = 0.65f;      // FireAt @0x1003a1686 (0x3f266666)
+static const float CHAIN_NOISE_D2 = 200.0f;   // ProduceNoise @0x1003a10f2
+
+// ProduceNoise @0x1003a10a4: 2 x 2 tower-RNG steps when |end - start|^2 >= 200 (a removed tower draws nothing)
+static void chain_noise(Ctx& c, LiveTask& st, TCtx& t, i64 lines, double sx, double sy, double ex, double ey) {
+    float dx = F(F((float)ex) - F((float)sx));
+    float dy = F(F((float)ey) - F((float)sy));
+    if (!(CHAIN_NOISE_D2 > F(F(dx * dx) + F(dy * dy))) && tctx_tower(t)) {
+        i64 r;
+        for (int k = 0; k < 4; k++) tower_rng_next(c, t, &r);
+    }
+    if (lines == (i64)st.lines.size()) st.lines.emplace_back(ex, ey);
+    else st.lines[(size_t)lines] = std::make_pair(ex, ey);
+}
+
+// Path @0x1003a124a; node = index into st.nodes (-1 = none, from FireAt at pos)
+static void chain_path(Ctx& c, LiveTask& st, const TaskNode& n, TCtx& t, i64 row, i64 node, double px, double py) {
+    Side& side = *t.side;
+    Bloons& b = side.bloons;
+    i64 bid = b.id[row];
+    double bx = f32((double)b.x[row]), by = f32((double)b.y[row]);
+    if (std::find(st.lit.begin(), st.lit.end(), bid) == st.lit.end()) {
+        AoeChange ch{row, bid, bx, by};
+        run_children(c, n, t, nullptr, aoe_change, &ch);
+        if (!c.d.bloons[b.type_idx[row]].is_moab) ring_add(b, row, st.chain_id);
+        st.lit.push_back(bid);
+    }
+    i64 jumps = node >= 0 ? st.nodes[(size_t)node].jumps : n.x.num_jumps;
+    if (jumps < 0) return;
+    i64 lines;
+    if (node >= 0) {
+        lines = st.nodes[(size_t)node].lines;
+    } else {
+        lines = (i64)st.lines.size();
+        chain_noise(c, st, t, lines, px, py, bx, by);
+    }
+    ChainNode cn;
+    cn.timer = 0.0;
+    cn.jumps = jumps;
+    cn.x = bx;
+    cn.y = by;
+    cn.lines = lines;
+    st.nodes.push_back(cn);
+}
+
+// Attack @0x1003a0dcc under the firing weapon's filter (engine.tasks.core._chain_weapon_filter)
+static void chain_attack(Ctx& c, Task& task, const TaskNode& n, TCtx& t, size_t node) {
+    LiveTask& st = task.l;
+    if (!st.owner_tower) {
+        task.alive = false;
+        return;
+    }
+    Side& side = *t.side;
+    Bloons& b = side.bloons;
+    const WeaponSpec* w = nullptr;
+    if (st.spec >= 0 && st.spec < (int)c.d.specs.size() && c.d.specs[st.spec]) w = c.d.specs[st.spec]->weapon(st.ref_slot);
+    bool ug_ok = w ? w->can_target_underground : false;
+    std::vector<i64> rows;
+    rows_in_range(c.d, side, st.nodes[node].x, st.nodes[node].y, n.x.chain_cutoff, t.can_hit_camo, ug_ok, &rows);
+    i64 best = -1;
+    for (i64 r : rows) {
+        if (w && w->filter.active && !filter_accepts(b, r, w->filter)) continue;
+        i64 bid = b.id[r];
+        if (std::find(st.lit.begin(), st.lit.end(), bid) != st.lit.end()) continue;
+        if (b.hit_ring.st[r] && contains_i64(b.hit_ring.v[r], st.chain_id)) continue;
+        best = r;
+    }
+    if (best < 0) return;
+    double ex = f32((double)b.x[best]), ey = f32((double)b.y[best]);
+    i64 ln = st.nodes[node].lines;
+    chain_noise(c, st, t, ln, st.lines[(size_t)ln].first, st.lines[(size_t)ln].second, ex, ey);
+    for (i64 k = 0; k < n.x.num_jumps; k++) {
+        st.nodes[node].jumps -= 1;
+        chain_path(c, st, n, t, best, (i64)node, 0.0, 0.0);
+    }
+}
+
+// CChainWeaponTask::FireAt @0x1003a1632
+static void do_chain(Ctx& c, const TaskNode& n, TCtx& t) {
+    Side& side = *t.side;
+    Bloons& b = side.bloons;
+    i64 row = -1;
+    if (t.has_row) row = t.hit_row;
+    else if (t.has_target) row = b.row_of(t.target_bloon);
+    if (row < 0 || !b.alive[row]) return;
+    Task task;
+    task.kind = TK_CHAIN;
+    LiveTask& st = task.l;
+    live_head(c, t, st, n);  // id = new_id()
+    st.ox = f32(t.ox);
+    st.oy = f32(t.oy);
+    st.chain_id = c.s.new_id();
+    st.cstate = 0;
+    st.linger = (double)CHAIN_LINGER;
+    st.remove_on_round_end = false;
+    for (i64 k = 0; k < n.num_persists; k++) chain_path(c, st, n, t, row, -1, st.ox, st.oy);
+    add_live_task(c, side, std::move(task));
+}
+
+static void live_chain(Ctx& c, Side& side, Task& task) {
+    LiveTask& st = task.l;
+    if (st.cstate == 1) {
+        st.linger = (double)F(F((float)st.linger) - F(DT_F));
+        if (0.0f >= F((float)st.linger)) task.alive = false;
+        return;
+    }
+    const TaskNode& n = *st.node;
+    TCtx t = ctx_from_live(side, st);
+    size_t i = 0;
+    while (i < st.nodes.size()) {
+        st.nodes[i].timer = (double)F(F(DT_F) + F((float)st.nodes[i].timer));
+        if ((float)st.nodes[i].timer > CHAIN_NODE_DELAY) {
+            chain_attack(c, task, n, t, i);
+            st.nodes.erase(st.nodes.begin() + (long)i);
+            if (!task.alive) return;
+            continue;
+        }
+        i++;
+    }
+    if (st.nodes.empty()) st.cstate = 1;
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// RandomFire (engine.tasks.core: random_fire, _random_fire_sub_tasks, _random_point, live_random_fire)
+// ------------------------------------------------------------------------------------------------------------
+
+static const float LEHMER_UNIT = 4.656612873077393e-10f;  // @0x100b15710
+static inline i64 lehmer16807_next(i64 x) { return (i64)(((u64)x * 16807ull) % 2147483647ull); }
+static inline float lehmer_u(LiveTask& rf) {
+    rf.lehmer = lehmer16807_next(rf.lehmer);
+    return F(F((float)rf.lehmer) * LEHMER_UNIT);
+}
+// MATHS::lerp @0x1007db145: a + (b - a) * t (float32)
+static inline float lerp_f(float a, float b, float t) { return F(F(F(b - a) * t) + a); }
+
+// GenerateRandomPoint @0x10041beca
+static void random_point(LiveTask& rf, float max_r, const NodeExt3& x, float* ox, float* oy) {
+    float ang = lerp_f(0.0f, 359.0f, lehmer_u(rf));
+    float base;
+    if (rf.full_range) {
+        base = max_r;
+    } else {
+        rf.lehmer = lehmer16807_next(rf.lehmer);
+        i64 m = f2i(max_r);
+        base = m > 0 ? F((float)(rf.lehmer % m)) : 0.0f;
+    }
+    float r = F(base + (float)x.rf_min_range);
+    float rad = F(F(ang * (float)PI_F) / 180.0f);
+    float rr = F((float)std::sqrt((double)F(r * r)));
+    *ox = F(F((float)std::cos((double)rad)) * rr);
+    *oy = F(F((float)std::sin((double)rad)) * rr);
+}
+
+// FireSubTasks @0x10041c10a (plain RandomFire: the path / placement searches are refused by the spec compiler)
+static void random_fire_sub_tasks(Ctx& c, const TaskNode& n, TCtx& t, LiveTask& rf, double orx, double ory) {
+    const NodeExt3& x = n.x;
+    float rng = (float)x.rf_range;  // UseRangeModifier: identity without modifiers
+    float max_r = F(rng + -15.0f);
+    float ox = (float)orx, oy = (float)ory;
+    float offx, offy;
+    random_point(rf, max_r, x, &offx, &offy);
+    double px = (double)F(ox + offx), py = (double)F(oy + offy);
+    struct Ch {
+        double ox, oy, px, py;
+        bool has_h;
+        double h;
+        bool has_tb;
+        i64 tb;
+        bool weapon_origin;
+        double dx, dy;
+    } ch{(double)ox, (double)oy, px, py, false, 0.0, rf.rf_has_tb, rf.rf_tb, x.rf_target_is_origin, (double)offx,
+         (double)offy};
+    if (!ch.weapon_origin) {
+        if (px != (double)ox || py != (double)oy) {
+            ch.has_h = true;
+            ch.h = heading_to((double)ox, (double)oy, px, py);
+        } else {
+            ch.has_h = t.has_heading;
+            ch.h = t.heading;
+        }
+    }
+    auto change = [](TCtx& ct, const void* a) {
+        const Ch* q = (const Ch*)a;
+        ct.has_tp = true;
+        ct.tpx = q->px;
+        ct.tpy = q->py;
+        ct.has_target = q->has_tb;
+        ct.target_bloon = q->tb;
+        if (q->weapon_origin) {
+            ct.ox = q->px;
+            ct.oy = q->py;
+        } else {
+            ct.ox = q->ox;
+            ct.oy = q->oy;
+            ct.has_heading = q->has_h;
+            ct.heading = q->h;
+            // [tv2-farm] FireAt(origin, dir = the random offset itself)
+            // (a None heading: fire_direction falls back to the unit vector of heading 0, as in Python)
+            ct.has_dir = true;
+            ct.dir_x = q->dx;
+            ct.dir_y = q->dy;
+            ct.dir_h = q->h;
+        }
+    };
+    run_children(c, n, t, nullptr, change, &ch);
+}
+
+// CRandomFireTask::FireAt @0x10041bfe8
+static void do_random_fire(Ctx& c, const TaskNode& n, TCtx& t) {
+    const NodeExt3& x = n.x;
+    i64 seed;
+    if (!tower_rng_next(c, t, &seed)) seed = 1;
+    Task task;
+    task.kind = TK_RANDOMFIRE;
+    LiveTask& rf = task.l;
+    rf.lehmer = seed + (seed < 1 ? 1 : 0);
+    rf.path_only = x.rf_path_only;
+    rf.place_only = x.rf_place_only;
+    rf.full_range = x.rf_full_range;
+    rf.rf_has_tb = t.has_target;
+    rf.rf_tb = t.target_bloon;
+    float wait = lerp_f((float)x.rf_wait0, (float)x.rf_wait1, lehmer_u(rf));
+    if (rf.full_range && rf.path_only) rf.full_range = false;
+    double orx = t.ox, ory = t.oy;
+    if (0.0f >= wait) {
+        random_fire_sub_tasks(c, n, t, rf, orx, ory);
+        return;
+    }
+    live_head(c, t, rf, n);
+    rf.ox = orx;
+    rf.oy = ory;
+    rf.wait = (double)wait;
+    rf.has_target = t.has_target;
+    rf.target_bloon = t.target_bloon;
+    rf.remove_on_round_end = false;
+    add_live_task(c, *t.side, std::move(task));
+}
+
+// CRandomFireTask::Process @0x10041c562
+static void live_random_fire(Ctx& c, Side& side, Task& task) {
+    LiveTask& st = task.l;
+    if (F((float)st.wait) > 0.0f) {
+        st.wait = (double)F(F((float)st.wait) - DT_F);
+        if (0.0f >= F((float)st.wait)) {
+            Tower* tw = st.owner_tower ? side.tower(st.owner_tower) : nullptr;
+            if (tw) {
+                st.ox = tw->x;
+                st.oy = tw->y;
+            }
+        }
+        return;
+    }
+    TCtx t = ctx_from_live(side, st);
+    t.has_target = st.has_target;
+    t.target_bloon = st.target_bloon;
+    random_fire_sub_tasks(c, *st.node, t, st, st.ox, st.oy);
+    task.alive = false;
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// RayIntersect (engine.tasks.core.ray_intersect, model "binary_geometry")
+// ------------------------------------------------------------------------------------------------------------
+
+static void do_ray(Ctx& c, const TaskNode& n, TCtx& t) {
+    Side& side = *t.side;
+    double ox = t.ox, oy = t.oy;
+    bool has_h = t.has_heading;
+    double h = t.heading;
+    if (!has_h && t.has_tp) {
+        h = std::atan2(t.tpx - ox, -(t.tpy - oy));
+        has_h = true;
+    }
+    if (!has_h) return;
+    double dx = std::sin(h), dy = -std::cos(h);
+    const WeaponSpec* w = nullptr;
+    if (t.spec >= 0 && t.spec < (int)c.d.specs.size() && c.d.specs[t.spec]) w = c.d.specs[t.spec]->weapon(t.ref_slot);
+    double rr = w ? n.x.ray_range : 0.0;
+    if (w && tctx_tower(t)) rr = w->target_range;  // weapons.weapon_range (no modifiers)
+    std::vector<i64> rows;
+    rows_in_range(c.d, side, ox, oy, rr, true, false, &rows);
+    if (rows.empty()) return;
+    Bloons& b = side.bloons;
+    double ex = ox + dx * rr, ey = oy + dy * rr;
+    // projectiles._segment_hits (float32)
+    float ax = F((float)ox), ay = F((float)oy), bx = F((float)ex), by = F((float)ey);
+    float sdx = F(bx - ax), sdy = F(by - ay);
+    float ll = F(F(sdx * sdx) + F(sdy * sdy));
+    std::vector<i64> hit;
+    for (i64 r : rows) {
+        int ti = (int)b.type_idx[r];
+        const BloonType& bt = c.d.bloons[ti];
+        float rad;
+        const SpriteScene* bb = sprite_bounds(c.d, ti, (double)b.health[r], (double)b.max_health[r]);
+        if (bb) {
+            double y = (double)b.y[r];
+            double off = bt.is_moab ? -20.0 : -3.0;  // engine.bloons.ray_radius
+            rad = (float)f32(f32(f32(y + bb->b[3]) - f32(y + bb->b[1])) + off);
+        } else {
+            rad = bt.radius;
+        }
+        float px = b.x[r], py = b.y[r];
+        bool in;
+        if (ll == 0.0f) {
+            float qx = F(px - ax), qy = F(py - ay);
+            in = F(F(qx * qx) + F(qy * qy)) <= F(rad * rad);
+        } else {
+            float tt = F(F(F(F(px - ax) * sdx) + F(F(py - ay) * sdy)) / ll);
+            tt = std::isnan(tt) ? tt : (tt < 0.0f ? 0.0f : (tt > 1.0f ? 1.0f : tt));
+            float cx = F(ax + F(tt * sdx)), cy = F(ay + F(tt * sdy));
+            float qx = F(px - cx), qy = F(py - cy);
+            in = F(F(qx * qx) + F(qy * qy)) <= F(rad * rad);
+        }
+        if (in) hit.push_back(r);
+    }
+    for (i64 r : hit) {
+        AoeChange ch{r, b.id[r], (double)b.x[r], (double)b.y[r]};
+        run_children(c, n, t, nullptr, aoe_change, &ch);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// weapon control (engine.tasks.special: enable_weapon_slot, restore_ammo)
+// ------------------------------------------------------------------------------------------------------------
+
+static void do_enable_slot(Ctx& c, const TaskNode& n, TCtx& t) {
+    Tower* tw = tctx_tower(t);
+    if (!tw) return;
+    u64 slot = (u64)n.x.slot_index & 0xFFFFFFFFull;
+    if (slot < (u64)tw->weapons.size() && tw->weapons[(size_t)slot].present)
+        tw->weapons[(size_t)slot].enabled = n.x.enable;
+}
+
+static i64 ammo_cap(Ctx& c, const Tower& tw, size_t slot) {
+    const WeaponSpec* w = spec_of(c.s, tw).weapon((i64)slot);
+    return (w && w->has_total_ammo) ? w->total_ammo : -1;
+}
+
+static void do_restore_ammo(Ctx& c, const TaskNode& n, TCtx& t) {
+    const NodeExt3& x = n.x;
+    Tower* tw = tctx_tower(t);
+    i64 amount = x.ammo_amount;
+    if (!tw || amount == 0) return;  // Proxied: C++ towers are never aircraft
+    std::vector<WeaponSt>& weps = tw->weapons;
+    size_t nw = weps.size();
+    auto restock = [](WeaponSt& ws, i64 a) {
+        if (ws.has_ammo) ws.ammo += a;
+    };
+    if (x.has_slot_index) {
+        u64 slot = (u64)x.slot_index & 0xFFFFFFFFull;
+        if (slot < (u64)nw && weps[(size_t)slot].present) {
+            WeaponSt& ws = weps[(size_t)slot];
+            if ((ws.has_ammo ? ws.ammo : 0) < ammo_cap(c, *tw, (size_t)slot)) restock(ws, amount);
+        }
+        return;
+    }
+    size_t start = 0;
+    for (size_t i = 0; i < nw; i++)
+        if (weps[i].present && weps[i].enabled) { start = i; break; }
+    if (!x.round_robin) {
+        if (start < nw && weps[start].present) restock(weps[start], amount);
+        return;
+    }
+    if (nw == 0) return;
+    std::vector<bool> full(nw, false);
+    size_t i = start;
+    while (amount > 0) {
+        WeaponSt& ws = weps[i];
+        if (ws.present && (ws.has_ammo ? ws.ammo : 0) < ammo_cap(c, *tw, i)) {
+            restock(ws, 1);
+            amount -= 1;
+        } else {
+            full[i] = true;
+        }
+        i = (i + 1) % nw;
+        if (std::all_of(full.begin(), full.end(), [](bool v) { return v; })) break;
+    }
+}
+
 // engine.tasks.run_task: the fire-time registry. Every TaskType code here is compiled by bloonsim/fast/static.py
 // (_node); a type without a case is refused there (SpecUnsupported "task:<type>"), so the default is unreachable.
 // TODO(wave 2): StatusEffect with a Status (fs_status.cpp), TowerModifier (fs_modifiers.cpp), Collectable / bank
-// (fs_collectables.cpp), LaunchAircraft (fs_aircraft.cpp), RandomFire / TimerFire / ChainTasks / DamageSpread /
-// RayIntersect / Effect with sub-tasks, MultiFire ShotDelay, AreaOfEffect Duration (live "aoe" / "timer" kinds)
+// (fs_collectables.cpp), LaunchAircraft (fs_aircraft.cpp), CreateTower (fs_subtowers.cpp). Package 3 still refuses
+// (static.py): DamageSpread, TrapBloon, ChangeSubtaskEnabled, Sacrifice, BloonAdjustment / BoostReducer /
+// PlayerDamage, RandomFire with OnlyTargetPathLocations / OnlyTargetPlacementLocations.
 void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
     switch (node.type) {
         case TT_COSMETIC: return;     // Effect / TextEffect / AddChildSprite / ParticleEffect without sub-tasks
@@ -339,6 +865,14 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_DAMAGE: do_damage(c, node, t); return;
         case TT_MULTIFIRE: do_multifire(c, node, t); return;
         case TT_AOE: do_aoe(c, node, t); return;
+        // package 3
+        case TT_TIMERFIRE: do_timerfire(c, node, t); return;
+        case TT_CHAIN: do_chain(c, node, t); return;
+        case TT_RANDOMFIRE: do_random_fire(c, node, t); return;
+        case TT_RAY: do_ray(c, node, t); return;
+        case TT_ENABLE_SLOT: do_enable_slot(c, node, t); return;
+        case TT_RESTORE_AMMO: do_restore_ammo(c, node, t); return;
+        case TT_EFFECT_SUB: do_effect(c, node, t); return;
         default: return;  // unreachable: refused by the spec compiler
     }
 }
@@ -347,12 +881,114 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
 // live tasks: phases TASKS / CLEAN_TARGETS, the round-end hook
 // ------------------------------------------------------------------------------------------------------------
 
-// one live task's Process: the live-kind registry (engine.tasks.LIVE_PROCESSORS). Only projectiles are imported
-// (bloonsim/fast/static.py task_reason refuses the other kinds).
-// TODO(wave 2): "aoe", "timer", "tower_modifier", "collectable", "chain", "randomfire", ... (one TaskKind each)
+// engine.tasks.core._ctx_from_live: the context of a live task (no heading, no extra)
+static TCtx ctx_from_live(Side& side, const LiveTask& l) {
+    TCtx t;
+    t.side = &side;
+    t.owner_player = l.owner_player;
+    if (l.owner_tower && side.tower(l.owner_tower)) {
+        t.has_tower = true;
+        t.tower_id = l.owner_tower;
+    }
+    t.has_slot = l.has_slot;
+    t.weapon_slot = l.weapon_slot;
+    t.ox = l.ox;
+    t.oy = l.oy;
+    t.spec = l.spec;
+    t.ref_slot = l.ref_slot;
+    t.path = l.path;
+    t.can_hit_camo = l.can_hit_camo;
+    return t;
+}
+
+// the children run of a TimerState (live_timer / _timerfire_step)
+static void run_timer_children(Ctx& c, Side& side, LiveTask& l) {
+    TCtx t = ctx_from_live(side, l);
+    t.has_heading = l.has_heading;
+    t.heading = l.heading;
+    t.has_target = l.has_target;
+    t.target_bloon = l.target_bloon;
+    t.has_tp = l.has_tp;
+    t.tpx = l.tpx;
+    t.tpy = l.tpy;
+    t.ug_ok = l.ug_ok;
+    if (l.has_child_dir) {
+        t.has_dir = true;
+        t.dir_x = l.cdx;
+        t.dir_y = l.cdy;
+        t.dir_h = l.cdh;
+    }
+    if (l.has_hit) {
+        i64 r = side.bloons.row_of(l.hit_bloon);
+        if (r >= 0 && side.bloons.alive[r]) {
+            t.has_row = true;
+            t.hit_row = r;
+        }
+    }
+    std::vector<int> idx = l.indices;  // (the task may be touched by the children)
+    run_children(c, *l.node, t, &idx, nullptr, nullptr);
+}
+
+// engine.tasks.core.live_timer (MultiFire ShotDelay): count up, fire at elapsed >= delay
+static void live_timer(Ctx& c, Side& side, Task& task) {
+    LiveTask& l = task.l;
+    l.elapsed = f32(l.elapsed + DT);
+    if (l.elapsed < l.delay) return;
+    run_timer_children(c, side, l);
+    if (l.loops_left > 1) {
+        l.loops_left -= 1;
+        l.elapsed = f32(l.elapsed - l.delay);
+    } else {
+        task.alive = false;
+    }
+}
+
+// engine.tasks.core.live_effect (CEffectTask::Process)
+static void live_effect(Ctx& c, Side& side, Task& task) {
+    if (!task.alive) return;
+    LiveTask& l = task.l;
+    if (l.e_has_anim_end && l.e_loops > 0) {
+        l.e_anim_t = f32(l.e_anim_t + f32(f32(DT) * 1.0));
+        if (l.e_anim_t >= l.e_anim_end) {
+            l.e_loops -= 1;
+            if (l.e_loops == 0) {
+                l.elapsed = 0.0;
+                timerfire_step(c, side, task, 0.0);  // Terminate: the sub-tasks fire
+                return;
+            }
+            l.e_anim_t = 0.0;
+            l.e_has_anim_end = l.e_has_stage;  // replayed with PlayTill(StageLength)
+            l.e_anim_end = l.e_stage;
+        }
+    }
+    if (l.e_has_duration) timerfire_step(c, side, task, DT);
+}
+
+// engine.tasks.core.live_aoe: AreaOfEffect Duration > 0 refires every tick until its duration ends
+static void live_aoe(Ctx& c, Side& side, Task& task) {
+    LiveTask& l = task.l;
+    l.elapsed = f32(l.elapsed + DT);
+    if (l.elapsed >= l.duration) {
+        task.alive = false;
+        return;
+    }
+    TCtx t = ctx_from_live(side, l);
+    t.ug_ok = l.ug_ok;  // [pw-track]
+    aoe_apply(c, *l.node, t, l.ox, l.oy);
+}
+
+// one live task's Process: the live-kind registry (engine.tasks.LIVE_PROCESSORS). Kinds the C++ engine does not
+// model are refused by bloonsim/fast/bridge.py _task_reason.
+// TODO(wave 2): "tower_modifier", "collectable", "sacrifice", ... (one TaskKind each)
 static void process_live(Ctx& c, Side& side, Task& task) {
     switch (task.kind) {
         case TK_PROJECTILE: process_projectile(c, side, task); return;
+        case TK_TIMER: live_timer(c, side, task); return;
+        case TK_TIMERFIRE: timerfire_step(c, side, task, DT); return;
+        case TK_EFFECT: live_effect(c, side, task); return;
+        case TK_AOE: live_aoe(c, side, task); return;
+        case TK_CHAIN: live_chain(c, side, task); return;
+        case TK_RANDOMFIRE: live_random_fire(c, side, task); return;
         default: return;  // unreachable
     }
 }
@@ -389,17 +1025,33 @@ void clean_targets(Ctx& c) {
     const Bloons& b = side.bloons;
     const std::vector<float>& lut = side.ms->lut;  // bloons._route_lut (route_length_lut, NaN = no route)
     for (auto& t : side.tasks) {
-        Projectile& p = t.p;
-        if (!p.has_target) continue;
-        i64 r = b.row_of(p.target_bloon);
+        // the live dataclasses with a target_bloon: ProjectileState, TimerState, RandomFireState
+        bool* has;
+        i64 tb;
+        if (t.kind == TK_PROJECTILE) {
+            has = &t.p.has_target;
+            tb = t.p.target_bloon;
+        } else if (t.kind == TK_TIMER || t.kind == TK_TIMERFIRE || t.kind == TK_EFFECT || t.kind == TK_RANDOMFIRE) {
+            has = &t.l.has_target;
+            tb = t.l.target_bloon;
+        } else {
+            continue;
+        }
+        if (!*has) continue;
+        i64 r = b.row_of(tb);
         // [verify1] CBloonManager::NullifyTargetIfInvalid @0x10010cb50: removed, marked popped, or at its path end
         if (r < 0 || !b.alive[r] || b.popped[r]) {
-            p.has_target = false;
+            *has = false;
             continue;
         }
         i64 rt = b.route[r];
-        if (rt >= 0 && rt < (i64)lut.size() && (double)b.distance[r] >= (double)lut[(size_t)rt]) p.has_target = false;
+        if (rt >= 0 && rt < (i64)lut.size() && (double)b.distance[r] >= (double)lut[(size_t)rt]) *has = false;
     }
+}
+
+// engine.tasks.on_round_end for a non-projectile live task: remove_on_round_end -> silent removal
+static void live_on_round_end(Task& t) {
+    if (t.l.remove_on_round_end) t.alive = false;
 }
 
 void tasks_on_round_end(Ctx& c, int slot) {
@@ -408,12 +1060,14 @@ void tasks_on_round_end(Ctx& c, int slot) {
     for (size_t i = 0; i < n; i++) {
         Task& t = side.tasks[i];
         if (!t.alive) continue;
-        on_round_ended(c, side, t);
+        if (t.kind == TK_PROJECTILE) on_round_ended(c, side, t);
+        else live_on_round_end(t);
     }
     for (size_t i = 0; i < np; i++) {
         Task& t = side.pending_tasks[i];
         if (!t.alive) continue;
-        on_round_ended(c, side, t);
+        if (t.kind == TK_PROJECTILE) on_round_ended(c, side, t);
+        else live_on_round_end(t);
     }
 }
 

@@ -149,9 +149,109 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
     return spec_reason(gd, t.type_name, t.upgrade_seq, tid)
 
 
+#: [wave 2, package 3] live-task kinds of engine.tasks.core the C++ engine runs besides projectiles (fs_tasks.cpp
+#: process_live; state layout: fs_io.cpp live_from / live_to)
+LIVE_KINDS: frozenset[str] = frozenset({"timer", "timerfire", "effect", "aoe", "chain", "randomfire"})
+_TIMER_KINDS = ("timer", "timerfire", "effect")
+_EFFECT_KEYS = ("has_duration", "anim_t", "loops", "stage", "anim_end")
+_RF_KEYS = ("lehmer", "path_only", "place_only", "full_range", "target_bloon")
+_CHAIN_NODE_KEYS = ("timer", "jumps", "x", "y", "lines")
+
+
+def _f(v: Any) -> bool:
+    return type(v) is float
+
+
+def _i(v: Any) -> bool:
+    return type(v) is int
+
+
+def _b(v: Any) -> bool:
+    return type(v) is bool
+
+
+def _pt(v: Any) -> bool:
+    return type(v) is tuple and len(v) == 2 and _f(v[0]) and _f(v[1])
+
+
+def _live_shape(t: Any) -> str | None:
+    """None when the live task's fields have exactly the Python types the C++ export rebuilds, else what differs."""
+    k = t.kind
+    common = (_i(t.id) and _i(t.owner_tower) and _i(t.owner_player) and _b(t.alive) and _b(t.can_hit_camo)
+              and (t.weapon_slot is None or _i(t.weapon_slot)) and _b(t.remove_on_round_end))
+    if not common:
+        return "field types"
+    if k in _TIMER_KINDS:
+        if not (_f(t.delay) and type(t.indices) is tuple and all(_i(i) for i in t.indices) and _pt(t.origin)
+                and _f(t.elapsed) and _i(t.loops_left) and (t.heading is None or _f(t.heading))
+                and (t.target_bloon is None or _i(t.target_bloon)) and (t.target_point is None or _pt(t.target_point))
+                and (t.hit_bloon is None or _i(t.hit_bloon)) and _b(t.underground_ok)):
+            return "timer field types"
+        cd = t.child_dir
+        if cd is not None and not (type(cd) is tuple and len(cd) == 3 and all(_f(x) for x in cd)):
+            return "timer child_dir"
+        e = t.effect
+        if (e is None) != (k != "effect"):
+            return "timer effect"
+        if e is not None and not (type(e) is dict and tuple(e) == _EFFECT_KEYS and _b(e["has_duration"])
+                                  and _f(e["anim_t"]) and _i(e["loops"]) and (e["stage"] is None or _f(e["stage"]))
+                                  and (e["anim_end"] is None or _f(e["anim_end"]))):
+            return "effect state"
+        return None
+    if k == "aoe":
+        if not (_f(t.x) and _f(t.y) and _f(t.duration) and _f(t.elapsed) and _b(t.underground_ok)):
+            return "aoe field types"
+        return None
+    if k == "chain":
+        if not (_pt(t.origin) and _i(t.chain_id) and type(t.nodes) is list and type(t.lit) is list
+                and all(_i(x) for x in t.lit) and type(t.lines) is dict and _i(t.state) and _f(t.linger)):
+            return "chain field types"
+        for n in t.nodes:
+            if not (type(n) is dict and tuple(n) == _CHAIN_NODE_KEYS and type(n["timer"]) is np.float32
+                    and _i(n["jumps"]) and _f(n["x"]) and _f(n["y"]) and _i(n["lines"])):
+                return "chain node"
+        if tuple(t.lines) != tuple(range(len(t.lines))) or not all(_pt(p) for p in t.lines.values()):
+            return "chain lines"
+        return None
+    if k == "randomfire":
+        rf = t.rf
+        if t.user_tower is not None:
+            return "randomfire of a removed tower"
+        if not (_pt(t.origin) and _f(t.wait) and (t.target_bloon is None or _i(t.target_bloon))
+                and type(rf) is dict and tuple(rf) == _RF_KEYS and _i(rf["lehmer"]) and _b(rf["path_only"])
+                and _b(rf["place_only"]) and _b(rf["full_range"])
+                and (rf["target_bloon"] is None or _i(rf["target_bloon"]))):
+            return "randomfire field types"
+        return None
+    return f"kind {k}"
+
+
+def _live_reason(gd: "GameData", task: Any) -> FallbackReason | None:
+    from bloonsim.fast.static import SpecUnsupported, ensure_spec
+
+    owner = getattr(task, "owner_tower", None)
+    ref, path = task.task_ref
+    if not ref or ref[0] != "tower" or not path:
+        return FallbackReason("task", f"live {task.kind} reference", owner)
+    if not tower_type_native(ref[1]):
+        return tower_type_reason(ref[1], owner)
+    if task.modifier_snapshot or task.spec is not None:
+        return FallbackReason("task", f"live {task.kind} modifier snapshot / embedded spec", owner)
+    why = _live_shape(task)
+    if why:
+        return FallbackReason("task", f"live {task.kind}: {why}", owner)
+    try:
+        ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
+    except SpecUnsupported as e:
+        return FallbackReason("spec", f"live {task.kind} spec: {e}", owner)
+    return None
+
+
 def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
     from bloonsim.fast.static import SpecUnsupported, ensure_spec
 
+    if getattr(task, "kind", None) in LIVE_KINDS and hasattr(task, "task_ref"):
+        return _live_reason(gd, task)
     if getattr(task, "kind", None) != "projectile":
         return FallbackReason("task", f"live task {getattr(task, 'kind', type(task).__name__)}")
     owner = getattr(task, "owner_tower", None)
@@ -394,9 +494,72 @@ def _tower_pack(gd: "GameData", t: Any) -> tuple:
             bool(t.enabled), t.flags, spec)
 
 
+def _live_pack(gd: "GameData", t: Any) -> tuple:
+    """A package-3 live task as the tagged tuple of ``fs_io.cpp live_from``."""
+    from bloonsim.fast.static import ensure_spec
+
+    ref, path = t.task_ref
+    spec = ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
+    head = (t.kind, t.id, t.owner_tower, t.owner_player, spec, int(ref[3]), tuple(path), t.alive)
+    k = t.kind
+    if k in _TIMER_KINDS:
+        e = t.effect
+        ef = None if e is None else (e["has_duration"], e["anim_t"], e["loops"], e["stage"], e["anim_end"])
+        return head + (t.delay, t.indices, t.origin, t.elapsed, t.loops_left, t.heading, t.target_bloon,
+                       t.target_point, t.hit_bloon, t.can_hit_camo, t.weapon_slot, t.underground_ok,
+                       t.remove_on_round_end, t.child_dir, ef)
+    if k == "aoe":
+        return head + (t.x, t.y, t.duration, t.elapsed, t.can_hit_camo, t.weapon_slot, t.remove_on_round_end,
+                       t.underground_ok)
+    if k == "chain":
+        return head + (t.origin, t.chain_id,
+                       [(float(n["timer"]), n["jumps"], n["x"], n["y"], n["lines"]) for n in t.nodes], t.lit,
+                       list(t.lines.values()), t.state, t.linger, t.can_hit_camo, t.weapon_slot,
+                       t.remove_on_round_end)
+    rf = t.rf
+    return head + (t.origin, (rf["lehmer"], rf["path_only"], rf["place_only"], rf["full_range"], rf["target_bloon"]),
+                   t.wait, t.target_bloon, t.can_hit_camo, t.weapon_slot, t.remove_on_round_end)
+
+
+def _live_unpack(t: tuple) -> Any:
+    from bloonsim.engine.tasks.core import AoeState, ChainState, RandomFireState, TimerState
+
+    kind, tid, owner, player, ref, path, alive = t[:7]
+    r = t[7:]
+    if kind in _TIMER_KINDS:
+        (delay, indices, origin, elapsed, loops_left, heading, tb, tp, hb, camo, slot, ug, rore, cd, ef) = r
+        effect = None if ef is None else dict(zip(_EFFECT_KEYS, ef))
+        return TimerState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path), delay=delay,
+                          indices=indices, origin=origin, elapsed=elapsed, loops_left=loops_left, heading=heading,
+                          target_bloon=tb, target_point=tp, hit_bloon=hb, can_hit_camo=camo, weapon_slot=slot,
+                          modifier_snapshot=(), underground_ok=ug, kind=kind, alive=alive, remove_on_round_end=rore,
+                          spec=None, child_dir=cd, effect=effect)
+    if kind == "aoe":
+        x, y, duration, elapsed, camo, slot, rore, ug = r
+        return AoeState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path), x=x, y=y,
+                        duration=duration, elapsed=elapsed, can_hit_camo=camo, weapon_slot=slot, modifier_snapshot=(),
+                        kind=kind, alive=alive, remove_on_round_end=rore, spec=None, underground_ok=ug)
+    if kind == "chain":
+        origin, chain_id, nodes, lit, lines, state, linger, camo, slot, rore = r
+        return ChainState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path), origin=origin,
+                          chain_id=chain_id,
+                          nodes=[{"timer": np.float32(a), "jumps": j, "x": x, "y": y, "lines": ln}
+                                 for a, j, x, y, ln in nodes],
+                          lit=lit, lines=dict(enumerate(lines)), state=state, linger=linger, can_hit_camo=camo,
+                          weapon_slot=slot, modifier_snapshot=(), kind=kind, alive=alive, remove_on_round_end=rore,
+                          spec=None)
+    origin, rf, wait, tb, camo, slot, rore = r
+    return RandomFireState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path), origin=origin,
+                           rf=dict(zip(_RF_KEYS, rf)), wait=wait, target_bloon=tb, can_hit_camo=camo,
+                           weapon_slot=slot, modifier_snapshot=(), kind=kind, alive=alive, remove_on_round_end=rore,
+                           spec=None, user_tower=None)
+
+
 def _task_pack(gd: "GameData", p: Any) -> tuple:
     from bloonsim.fast.static import ensure_spec
 
+    if p.kind != "projectile":
+        return _live_pack(gd, p)
     ref, path = p.task_ref
     spec = ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
     return (p.id, p.owner_tower, p.owner_player, spec, int(ref[3]), tuple(path), p.x, p.y, p.prev_x, p.prev_y,
@@ -562,6 +725,8 @@ def _tower_unpack(t: tuple) -> Any:
 def _task_unpack(t: tuple) -> Any:
     from bloonsim.engine.projectiles import ProjectileState
 
+    if type(t[0]) is str:
+        return _live_unpack(t)
     return ProjectileState(id=t[0], owner_tower=t[1], owner_player=t[2], task_ref=(t[3], t[4]), x=t[5], y=t[6],
                            prev_x=t[7], prev_y=t[8], heading=t[9], speed=t[10], kind="projectile", alive=t[11],
                            travelled=t[12], elapsed=t[13], pierce_left=t[14], landed=t[15], target_bloon=t[16],

@@ -159,6 +159,10 @@ bool task_can_damage_bloon(const Data& d, const Bloons& b, i64 row, int dtype);
 HitResult apply_damage(Ctx& c, Side& side, i64 row, i64 amount, int dtype, bool can_pop_all, bool has_src, i64 src);
 
 void run_task(Ctx& c, const TaskNode& node, TCtx& t);
+// [package 3] StatusEffect with a Status is routed to fs_status.cpp (wave 2 package 1, branch cpp-status:
+// engine.tasks.core.status_effect -> engine.status.apply_status). static.py keeps refusing "StatusEffect:<Status>"
+// until that file merges; run_task then gets its case (`status_effect_task(c, node, t)`). Not defined here.
+void status_effect_task(Ctx& c, const TaskNode& n, TCtx& t);
 Tower* tctx_tower(TCtx& t);
 bool tower_rng_next(Ctx& c, TCtx& t, i64* out);
 void add_live_task(Ctx& c, Side& side, Task&& task);

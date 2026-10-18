@@ -136,6 +136,8 @@ def build_pack(gd: "GameData") -> dict[str, Any]:
 
 #: TaskNode codes (bloonsim/cpp/full/fs.h TaskType; the run_task registry in fs_tasks.cpp)
 TT_COSMETIC, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS = range(6)
+#: [wave 2, package 3] TaskNode codes 30+ (fs_tasks.h TaskType3)
+TT3_TIMERFIRE, TT3_CHAIN, TT3_RANDOMFIRE, TT3_RAY, TT3_ENABLE_SLOT, TT3_RESTORE_AMMO, TT3_EFFECT_SUB = range(30, 37)
 #: Projectile movement codes (fs.h MoveType; the movement registry in fs_projectiles.cpp)
 MV_NONE, MV_FORWARD = 0, 1
 
@@ -170,11 +172,18 @@ NATIVE_MV_KEYS: frozenset[str] = frozenset({"type", "fdir", "cutoff"})
 #: unknown type is refused too)
 WAVE2_TASK_TYPES: dict[str, str] = {
     "StatusEffect (with a Status)": "fs_status.cpp", "TowerModifier": "fs_modifiers.cpp",
-    "Collectable": "fs_collectables.cpp", "LaunchAircraft": "fs_aircraft.cpp", "RandomFire": "fs_tasks.cpp",
-    "TimerFire": "fs_tasks.cpp", "ChainTasks": "fs_tasks.cpp", "DamageSpread": "fs_tasks.cpp",
-    "RayIntersect": "fs_tasks.cpp", "Harpoon": "fs_projectiles.cpp", "RBEProjectile": "fs_projectiles.cpp",
-    "CreateTower": "fs_towers.cpp", "Sacrifice": "fs_towers.cpp", "EnableWeaponSlot": "fs_weapons.cpp",
-    "RestoreAmmo": "fs_weapons.cpp", "Effect with sub-tasks": "fs_tasks.cpp",
+    "OverclockTask": "fs_modifiers.cpp", "Collectable": "fs_collectables.cpp", "IncomeChange": "fs_collectables.cpp",
+    "CollectCollectables": "fs_collectables.cpp", "LaunchAircraft": "fs_aircraft.cpp",
+    "Harpoon": "fs_projectiles.cpp", "RBEProjectile": "fs_projectiles.cpp", "CreateTower": "fs_subtowers.cpp",
+    # [package 3] still refused, owner file fs_tasks.cpp; each waits on another package's state (cpp_resync_b.md B7):
+    # DamageSpread (MultiLayerDamage overkill status: fs_status.cpp), TrapBloon (bloon engine flags: fs_status.cpp),
+    # ChangeSubtaskEnabled (runtime disabled_tasks: Heli x/4 aircraft), Sacrifice (Temple fire modifiers:
+    # fs_modifiers.cpp), the Cobra tasks (Collectable + MultiLayerDamage towers), BloonSpawnedEvent (Sabotage),
+    # RandomFire with OnlyTargetPathLocations (path search) / OnlyTargetPlacementLocations (sub-tower placement)
+    "DamageSpread": "fs_tasks.cpp", "TrapBloon": "fs_tasks.cpp", "ChangeSubtaskEnabled": "fs_tasks.cpp",
+    "Sacrifice": "fs_tasks.cpp", "BloonAdjustment": "fs_tasks.cpp", "BoostReducer": "fs_tasks.cpp",
+    "PlayerDamage": "fs_tasks.cpp", "BloonSpawnedEvent": "fs_tasks.cpp",
+    "RandomFire (path / placement search)": "fs_tasks.cpp",
 }
 
 
@@ -268,11 +277,28 @@ def _c_damage(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: 
     d.update(code=TT_DAMAGE, amount=int(p.get("Amount", 0)), damage_type=str(p.get("DamageType", "")))
 
 
+_X3_DEFAULTS: dict[str, Any] = {
+    "shot_delay": 0.0, "duration": 0.0, "tf_loops": 0, "tf_delay": 1.0, "tf_remaining": 1.0, "num_jumps": 0,
+    "chain_cutoff": 0.0, "rf_range": 10.0, "rf_min_range": 0.0, "rf_wait0": 0.0, "rf_wait1": 0.0,
+    "rf_path_only": False, "rf_place_only": False, "rf_full_range": False, "rf_target_is_origin": False,
+    "slot_index": 0, "has_slot_index": False, "enable": True, "round_robin": False, "proxied": False,
+    "ammo_amount": 0, "fx_has_duration": False, "fx_duration": 0.0, "fx_use_direction": False, "fx_loops": 1,
+    "fx_has_stage": False, "fx_stage": 0.0, "fx_anim_end": 0.0, "ray_range": 0.0,
+}
+
+
+def _x3(**kw: Any) -> dict[str, Any]:
+    """[package 3] The ``x3`` node dict (fs_tasks.h NodeExt3; fs_io.cpp x3_from reads every key)."""
+    unknown = set(kw) - set(_X3_DEFAULTS)
+    assert not unknown, unknown
+    return {**_X3_DEFAULTS, **kw}
+
+
 def _c_multifire(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
     p = task.params
-    if float(p.get("ShotDelay", 0.0) or 0.0) > 0.0:
-        raise SpecUnsupported("MultiFire.ShotDelay")  # TODO(wave 2): live "timer" tasks
     offs = p.get("Offsets") or ()
+    # [package 3] ShotDelay > 0: shots 1.. run from live "timer" tasks (fs_tasks.cpp make_timer / live_timer)
+    d["x3"] = _x3(shot_delay=float(p.get("ShotDelay", 0.0) or 0.0))
     d.update(code=TT_MULTIFIRE, fire_count=int(p.get("FireCount", 1)),
              angle_increment=float(p.get("AngleIncrement", 0.0)), initial_offset=float(p.get("InitialOffset", 0.0)),
              aim_at_target=bool(p.get("AimAtTarget", True)), aim_offsets=bool(p.get("AimOffsetsAtTarget", False)),
@@ -282,10 +308,91 @@ def _c_multifire(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], 
 
 def _c_aoe(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
     p = task.params
-    if float(p.get("Duration", 0.0) or 0.0) > 0.0:
-        raise SpecUnsupported("AreaOfEffect.Duration")  # TODO(wave 2): live "aoe" tasks
+    # [package 3] Duration > 0: a live "aoe" task refires every tick (fs_tasks.cpp do_aoe / live_aoe)
+    d["x3"] = _x3(duration=float(p.get("Duration", 0.0) or 0.0))
     d.update(code=TT_AOE, range=float(p.get("Range", 0.0)), can_hit_lead=p.get("CanHitLead", True) is not False,
              sort=bool(p.get("Sort")), max_targets=int(p.get("MaxTargets", -1)))
+
+
+# ---- [wave 2, package 3] the remaining task types (fs_tasks.cpp; docs/simulator/cpp_resync_b.md B5.1 / B5.2) ----
+
+def _c_timerfire(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.core.timer_fire: fires 1 + NumLoops times, f32 countdown from InitialTime or TimeDelay."""
+    p = task.params
+    loops = int(p.get("NumLoops", 0) or 0) if p.get("Loops") else 0
+    delay = f32(float(p.get("TimeDelay", 1.0)))
+    remaining = f32(float(p["InitialTime"])) if p.get("InitialTime") is not None else delay
+    d["x3"] = _x3(tf_loops=loops, tf_delay=delay, tf_remaining=remaining)
+    d["code"] = TT3_TIMERFIRE
+
+
+def _c_chain(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.core.chain_tasks (model "binary": the bridge only runs default UnknownsConfig)."""
+    p = task.params
+    d["x3"] = _x3(num_jumps=int(p.get("NumJumps", 0)), chain_cutoff=float(p.get("CutOffDistance", 0.0)))
+    d.update(code=TT3_CHAIN, num_persists=int(p.get("NumPersists", 1)))
+
+
+def _c_random_fire(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.core.random_fire: plain random points (Mortar, Farm, Supply Drop). The path search
+    (OnlyTargetPathLocations: Spike Factory, Engineer foam / trap) and the placement search
+    (OnlyTargetPlacementLocations: Engineer sentries, Ninja Shadow Double) are not ported."""
+    p = task.params
+    if p.get("OnlyTargetPathLocations"):
+        raise SpecUnsupported("RandomFire.OnlyTargetPathLocations")
+    if p.get("OnlyTargetPlacementLocations"):
+        raise SpecUnsupported("RandomFire.OnlyTargetPlacementLocations")
+    w = p.get("WaitTimeRange") or (0.0, 0.0)
+    d["x3"] = _x3(rf_range=f32(float(p.get("Range", 10.0))),
+                  rf_min_range=f32(float(p.get("MinimumRange", 0.0) or 0.0)), rf_wait0=float(w[0]),
+                  rf_wait1=float(w[1]) if len(w) > 1 else 0.0, rf_path_only=False, rf_place_only=False,
+                  rf_full_range=bool(p.get("FireFullRange", False)),
+                  rf_target_is_origin=bool(p.get("TargetIsWeaponTaskOrigin")))
+    d["code"] = TT3_RANDOMFIRE
+
+
+def _c_ray(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.core.ray_intersect, model "binary_geometry" (the default ``ray_intersect_model``)."""
+    d["x3"] = _x3(ray_range=float(weapon.params.get("TargetRange", 0.0)))
+    d["code"] = TT3_RAY
+
+
+def _c_enable_slot(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    p = task.params
+    d["x3"] = _x3(slot_index=int(p.get("SlotIndex", 0)) & 0xFFFFFFFF, enable=bool(p.get("Enable", True)))
+    d["code"] = TT3_ENABLE_SLOT
+
+
+def _c_restore_ammo(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    p = task.params
+    has = "SlotIndex" in p
+    d["x3"] = _x3(has_slot_index=has, slot_index=(int(p["SlotIndex"]) & 0xFFFFFFFF) if has else 0,
+                  ammo_amount=int(p.get("Amount", 0)), round_robin=bool(p.get("RoundRobin")),
+                  proxied=bool(p.get("Proxied")))
+    d["code"] = TT3_RESTORE_AMMO
+
+
+def _effect_sub(task: Any, d: dict[str, Any]) -> None:
+    """engine.tasks.core.effect_with_tasks: the Duration / animation-end state computed once (EFFECT_STAGE_LENGTH);
+    the cases the reference only reports (no Duration and no known animation end, animation speed != 1) refuse."""
+    from bloonsim.data.sprite_sizes import EFFECT_STAGE_LENGTH
+
+    p = task.params
+    dur = p.get("Duration")
+    has_dur = dur is not None and float(dur) > 0.0
+    stage = EFFECT_STAGE_LENGTH.get(str(p.get("SpriteFile", "")))
+    loop_forever = bool(p.get("LoopForever", False))
+    if not has_dur and (stage is None or loop_forever):
+        raise SpecUnsupported("Effect:animation_end")
+    speed1 = f32(float(p.get("AnimationSpeed", 1.0))) == 1.0
+    st = None if (stage is None or loop_forever or not speed1) else f32(stage)
+    if st is None and stage is not None and not loop_forever:
+        raise SpecUnsupported("Effect:animation_speed")
+    d["x3"] = _x3(fx_has_duration=has_dur, fx_duration=f32(float(dur)) if has_dur else 0.0,
+                  fx_use_direction=bool(p.get("UseDirection")), fx_loops=int(p.get("LoopCount", 1)),
+                  fx_has_stage=st is not None, fx_stage=st if st is not None else 0.0,
+                  fx_anim_end=f32(st + f32(-0.004999999888241291)) if st is not None else 0.0)
+    d["code"] = TT3_EFFECT_SUB
 
 
 def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
@@ -337,6 +444,9 @@ def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
 #: TaskSpec.type -> compiler (fills the node dict). A type missing here is refused ("task:<type>"): WAVE2_TASK_TYPES.
 NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire, "AreaOfEffect": _c_aoe,
                                   "Projectile": _c_projectile}
+# [wave 2, package 3]
+NODE_COMPILERS.update({"TimerFire": _c_timerfire, "ChainTasks": _c_chain, "RandomFire": _c_random_fire,
+                       "RayIntersect": _c_ray, "EnableWeaponSlot": _c_enable_slot, "RestoreAmmo": _c_restore_ammo})
 
 
 def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict[str, Any]:
@@ -347,7 +457,10 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
     d: dict[str, Any] = {"type": t, "disabled": [int(i) for i in (p.get("DisabledTasks") or ())], "children": []}
     if t in COSMETIC_TYPES:
         if task.children and t == "Effect":
-            raise SpecUnsupported("Effect with sub-tasks")  # [tv2-engineer] engine.tasks.core.effect_with_tasks
+            # [tv2-engineer] engine.tasks.core.effect_with_tasks: a live "effect" fires the children at its end
+            d["children"] = [_node(gd, weapon, c, path + (i,)) for i, c in enumerate(task.children)]
+            _effect_sub(task, d)
+            return d
         d["code"] = TT_COSMETIC
         return d
     if t == "StatusEffect":
