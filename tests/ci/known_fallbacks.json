@@ -3,19 +3,6 @@
  "entries": [
   {
    "kind": "action",
-   "detail": "SellTower (RoundSellPriceModifier, or a GoneTower read by statuses)",
-   "streams": [
-    "random:park:s2:r-:t9000",
-    "random:park:s3:r-:t9000",
-    "random:the_rift:s1:r-:t9000",
-    "random:the_rift:s2:r-:t9000",
-    "random:the_rift:s3:r-:t9000",
-    "random:the_rift:s5:r-:t2400"
-   ],
-   "note": "sale with a RoundSellPriceModifier or a GoneTower read by statuses: 1 tick each"
-  },
-  {
-   "kind": "action",
    "detail": "UpgradeTower (the upgraded spec does not compile or its lifecycle is not native)",
    "streams": [
     "random:park:s1:r-:t9000",
@@ -66,23 +53,6 @@
     "random:the_rift:s2:r-:t9000"
    ],
    "note": ""
-  },
-  {
-   "kind": "status",
-   "detail": "GoneTower shared by a status and a live task",
-   "streams": [
-    "random:the_rift:s3:r-:t9000"
-   ],
-   "note": "surfaced by package 8: the field no longer sits on Python behind the Red Hot Spikes / power projectile reasons"
-  },
-  {
-   "kind": "task",
-   "detail": "projectile of a removed tower with StatusEffect tasks",
-   "streams": [
-    "random:park:s2:r-:t9000",
-    "random:the_rift:s1:r-:t9000"
-   ],
-   "note": "surfaced by package 8: the field no longer sits on Python behind the Red Hot Spikes / power projectile reasons"
   },
   {
    "kind": "tower_state",

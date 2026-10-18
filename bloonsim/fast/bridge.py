@@ -723,12 +723,20 @@ def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
             return FallbackReason("action", "UpgradeTower (the upgraded spec does not compile or its lifecycle is not "
                                             "native)")
         if kind == PA_SELL:
-            if ms.sides[sa.player & 1].towers.get(sa.action.tower_id) is None:
+            side = ms.sides[sa.player & 1]
+            t = side.towers.get(sa.action.tower_id)
+            if t is None:
                 continue  # [sweep] rejected natively
             # [package 6+] the GoneTower (statuses, projectiles) and [package 3] a pending RandomFire's user tower are
-            # native: only a RoundSellPriceModifier (or a child fs_aircraft.cpp air_action_native does not carry) is left
-            return FallbackReason("action", "SellTower (RoundSellPriceModifier, or a child the C++ engine does not "
-                                            "carry)")
+            # native: only a RoundSellPriceModifier (tower_actions_precheck) or a child fs_aircraft.cpp
+            # air_action_native does not carry is left; otherwise the refusal is another due action's
+            uncarried = any(c is None or not ((c.kind == "aircraft" and c.flags.get("air") is not None)
+                                              or c.kind == "subtower")
+                            for c in (side.towers.get(cid) for cid in t.children))
+            if float(getattr(gd.rules, "round_sell_price_modifier", 0.0) or 0.0) != 0.0 or uncarried:
+                return FallbackReason("action", "SellTower (RoundSellPriceModifier, or a child the C++ engine does "
+                                                "not carry)")
+            continue
     return FallbackReason("action", "a due action the C++ engine does not apply")
 
 
