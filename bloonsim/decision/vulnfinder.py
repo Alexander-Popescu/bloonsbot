@@ -87,6 +87,8 @@ class ForkOutcome:
     rejected: tuple[str, ...] = ()
     reactions: tuple[tuple[int, str], ...] = ()
     note: str = ""
+    #: the fork was unresolved and re-run with a longer horizon ("" = not escalated; ``KillFinder.fork``)
+    escalated: str = ""
 
     @property
     def held(self) -> bool:
@@ -96,7 +98,7 @@ class ForkOutcome:
         return {"set": self.set_key, "verdict": self.verdict, "lives_lost": self.lives_lost,
                 "leak_tick": self.leak_tick, "death_tick": self.death_tick, "ticks": self.ticks,
                 "bought": self.bought, "rejected": list(self.rejected),
-                "reactions": [list(x) for x in self.reactions], "note": self.note}
+                "reactions": [list(x) for x in self.reactions], "note": self.note, "escalated": self.escalated}
 
 
 @dataclass(slots=True)
@@ -218,9 +220,10 @@ class VulnForker(KillFinder):
     def __init__(self, state: "MatchState", me: int, gd: "GameData", *, sim_s: float = 15.0,
                  attacker_cash: float | None = None, tolerance: int = 0, next_decision: int | None = None,
                  period: int = 6, stamp_delay: int = 0, strip_attacker: bool = False, require_native: bool = True,
-                 defender_cash_bonus: float = 0.0) -> None:
+                 defender_cash_bonus: float = 0.0, executor: Any = None, escalate: float = 0.0) -> None:
         super().__init__(state, me, gd, sim_s=sim_s, reactions=(), strip_attacker=strip_attacker,
-                         require_native=require_native, attacker_cash=attacker_cash)
+                         require_native=require_native, attacker_cash=attacker_cash, executor=executor,
+                         escalate=escalate)
         if defender_cash_bonus:
             self._ms.players[me].cash = float(self._ms.players[me].cash) + float(defender_cash_bonus)
             self.base.invalidate()
@@ -238,6 +241,15 @@ class VulnForker(KillFinder):
         # started = its first bloon is on our track (what the live policy has seen: Observation.own_field_sends)
         self._pre_started = 1 if q and _first_spawned(gd, q[0]) else 0
         self._pre_arrived = len(q)
+
+    def vuln_job(self, plan: RushPlan | None, policy: ReactionPolicy | None, *, set_key: str = "none",
+                 end_tick: int | None = None, allowance: int | None = None) -> Any:
+        """The :class:`~.forkpool.ForkJob` of :meth:`run_vuln` (``policy``: a fork copy; ``allowance``: default
+        the forker's current one)."""
+        from bloonsim.decision.forkpool import ForkJob
+
+        return ForkJob(kind="vuln", plan=plan, policy=policy, set_key=set_key, end_tick=end_tick,
+                       allowance=int(self.allowance if allowance is None else allowance))
 
     def run_vuln(self, plan: RushPlan | None, policy: ReactionPolicy | None, *, set_key: str = "none",
                  end_tick: int | None = None) -> ForkOutcome:
@@ -457,19 +469,35 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
                          armed_from: int | None = None, next_decision: int | None = None, period: int = 6,
                          stamp_delay: int = 0, candidates: Sequence[Any] = (), strip_attacker: bool = False,
                          require_native: bool = True, forker: VulnForker | None = None,
-                         default_armed: Sequence[str] = (), gate_frac: float = 0.5) -> VulnReport:
+                         default_armed: Sequence[str] = (), gate_frac: float = 0.5, executor: Any = None,
+                         escalate: float = 0.0) -> VulnReport:
     """Judge the opponent's ``plans`` against our field ``me`` with our reaction policy (module docstring).
     ``policy``: the live player's policy (only copied); ``armed_from``: the tick the result applies live (default:
     the state's tick); ``candidates``: emergency purchases offered to the reaction catalogue; ``default_armed``:
-    reaction keys armed when no plan needs a reaction (monotone ones only)."""
+    reaction keys armed when no plan needs a reaction (monotone ones only). ``executor`` / ``escalate``: fork
+    execution and the escalation of unresolved forks (``killfinder.KillFinder``; :mod:`.forkpool`)."""
     from bloonsim.analysis._core import get_gd
 
     t0 = time.perf_counter()
     gd = get_gd(gd)
     bud = budget if isinstance(budget, VulnBudget) else VulnBudget(max_forks=int(budget) if budget else 24)
+    own = forker is None
     vf = forker or VulnForker(state, me, gd, sim_s=sim_s, attacker_cash=opp_cash, tolerance=tolerance,
                               next_decision=next_decision, period=period, stamp_delay=stamp_delay,
-                              strip_attacker=strip_attacker, require_native=require_native)
+                              strip_attacker=strip_attacker, require_native=require_native, executor=executor,
+                              escalate=escalate)
+    try:
+        return _find_vulnerabilities(vf, state, me, plans, policy, bud, gd, opp_cash, armed_from, candidates,
+                                     default_armed, gate_frac, t0)
+    finally:
+        if own:
+            vf.close()
+
+
+def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: Sequence[RushPlan],
+                          policy: ReactionPolicy, bud: VulnBudget, gd: "GameData", opp_cash: float | None,
+                          armed_from: int | None, candidates: Sequence[Any], default_armed: Sequence[str],
+                          gate_frac: float, t0: float) -> VulnReport:
     at = int(state.tick if armed_from is None else armed_from)
     # one trigger gate for every fork of this think (and the live arming): a fraction of the smallest candidate
     # rush's RBE, at least the configured floor; eco sends below it do not fire the reactions
@@ -486,23 +514,36 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
             return False
         return bud.max_ticks is None or vf.ticks < bud.max_ticks
 
+    def room(forks: int, ticks: int) -> bool:  # escalation: the re-run must fit the budget entirely
+        return vf.forks + forks <= bud.max_forks and (bud.max_ticks is None or vf.ticks + ticks <= bud.max_ticks)
+
+    def mk(plan: RushPlan, rs: tuple[Reaction, ...], allowance: int | None = None) -> Any:
+        return vf.vuln_job(plan, policy.fork_copy(rs, at, gate), set_key=reaction_set_key(rs), allowance=allowance)
+
+    jkey = reaction_set_key(joint)
+
+    def follow(job: Any, rec: Any) -> list[Any]:  # what the search will ask next (speculative, pool only)
+        p = job.plan
+        if p is None or not cat or (rec.verdict == "unresolved" and vf.escalate > 0 and job.escalation == 0):
+            return []
+        al = job.allowance
+        if job.set_key == "none" and not rec.held:
+            return [mk(p, joint, al)] if joint else [mk(p, rs, al) for rs in rescue]
+        if joint and job.set_key == jkey:
+            if rec.held:
+                return [mk(p, rs, al) for rs in sets if _keys(rs) != _keys(joint)]
+            return [mk(p, rs, al) for rs in rescue]
+        return []
+
+    vf.room = room
+    vf.followups = follow
+
     def fork(v: RushVuln, rs: tuple[Reaction, ...]) -> ForkOutcome:
         key = reaction_set_key(rs)
-        o = vf.run_vuln(v.plan, policy.fork_copy(rs, at, gate), set_key=key)
+        o = vf.fork(mk(v.plan, rs))
         v.tried[key] = o.verdict
         rep.trace.append({"plan": v.plan.key, "cost": round(v.plan.cost, 2), "rbe": v.plan.rbe, **o.as_dict()})
         return o
-
-    if bud.baseline and plans and left():
-        # natural leaks without any rush, over the longest plan horizon: an allowance on top of the tolerance (the
-        # rush is judged on what it adds; a dying baseline is reported as ``already``)
-        hz = max(vf.horizon_end(p) for p in plans)
-        b = vf.run_vuln(None, policy.fork_copy((), at, gate), set_key="baseline", end_tick=hz)
-        rep.baseline_lost = b.lives_lost
-        rep.trace.append({"plan": "baseline", "cost": 0.0, "rbe": 0, **b.as_dict()})
-        if b.verdict == "dead":
-            rep.already = True
-        vf.allowance = b.lives_lost
 
     held_free: list[RushVuln] = []  # held without reactions (subset pruning)
     hopeless: list[RushVuln] = []  # broke even with every reaction (superset pruning)
@@ -521,10 +562,39 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
                 return f"broken:superset of {q.plan.key}"
         return ""
 
-    for p in plans:
+    def ahead(start: int, allowance: int | None = None) -> None:
+        """Start the no-reaction forks of the next plans the loop will fork (as inferred now) on idle workers."""
+        n = min(vf.lookahead, bud.max_forks - vf.forks)
+        jobs = []
+        for q in plans[start:]:
+            if len(jobs) >= n:
+                break
+            if not inferred(q):
+                jobs.append(mk(q, (), allowance))
+        if jobs:
+            vf.prefetch(jobs)
+
+    if bud.baseline and plans and left():
+        # natural leaks without any rush, over the longest plan horizon: an allowance on top of the tolerance (the
+        # rush is judged on what it adds; a dying baseline is reported as ``already``)
+        hz = max(vf.horizon_end(p) for p in plans)
+        bjob = vf.vuln_job(None, policy.fork_copy((), at, gate), set_key="baseline", end_tick=hz)
+        if vf.lookahead:  # the plans' forks start meanwhile, guessing no natural leak (allowance 0)
+            vf.prefetch([bjob])
+            ahead(0, 0)
+        b = vf.fork(bjob)
+        rep.baseline_lost = b.lives_lost
+        rep.trace.append({"plan": "baseline", "cost": 0.0, "rbe": 0, **b.as_dict()})
+        if b.verdict == "dead":
+            rep.already = True
+        vf.allowance = b.lives_lost
+
+    for i, p in enumerate(plans):
         if not left():
             rep.exhausted = True
             break
+        if vf.lookahead:
+            ahead(i)
         v = RushVuln(plan=p)
         why = inferred(p)
         if why:
@@ -599,6 +669,11 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
 
     # final verdicts under the armed set
     risky = any(r.kind not in MONOTONE_KINDS for r in armed)
+    if vf.lookahead and armed and bud.verify_armed:  # the verification forks are independent: start them together
+        need = [mk(v.plan, armed) for v in rep.vulns
+                if not v.inferred and (v.plan.key, akey) not in outcomes
+                and ((v.held_by == "none" and risky) or (v.held_by not in ("none", None)))]
+        vf.prefetch(need[: max(0, bud.max_forks - vf.forks)])
     for v in rep.vulns:
         if v.inferred:
             continue
@@ -640,11 +715,14 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
                        candidates: Sequence[Any], *, gd: "GameData | None" = None, opp_cash: float | None = None,
                        threats: int = 2, sim_s: float = 15.0, armed_from: int | None = None,
                        next_decision: int | None = None, period: int = 6, stamp_delay: int = 0,
-                       plan_discount: float = 0.5, strip_attacker: bool = False, max_forks: int = 24) -> Any:
+                       plan_discount: float = 0.5, strip_attacker: bool = False, max_forks: int = 24,
+                       executor: Any = None) -> Any:
     """``search.fix_search`` for the vulnerability finder: each candidate purchase is bought at the fork point (its
     price given as extra cash, as ``fix_search`` does) and the worst ``threats`` failing plans are forked with the
     report's armed reaction set; the cheapest candidate that holds them all, else the one losing the fewest lives
-    (deaths and unresolved forks penalised as in ``search``). Returns a ``search.FixReport``."""
+    (deaths and unresolved forks penalised as in ``search``). Returns a ``search.FixReport``. The forks are a fixed
+    grid (candidates x threats within ``max_forks``): on a pool (``executor``) they all start at once; they are not
+    escalated (an unresolved fork keeps its penalty)."""
     from bloonsim.analysis._core import get_gd
     from bloonsim.decision.search import DEATH_PENALTY, UNRESOLVED_PENALTY, FixReport
 
@@ -663,24 +741,28 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
     at = int(state.tick if armed_from is None else armed_from)
     table = []
     best: tuple | None = None
-    forks = 0
-    for i, c in enumerate(candidates):
-        if forks + len(worst) > max_forks:
-            break
+    n_cand = min(len(candidates), max_forks // len(worst))  # each candidate costs exactly len(worst) forks
+    grid: list[tuple[VulnForker, list[Any]]] = []
+    for c in candidates[:n_cand]:
         vf = VulnForker(state, me, gd, sim_s=sim_s, attacker_cash=opp_cash, tolerance=report.tolerance,
                         next_decision=next_decision, period=period, stamp_delay=stamp_delay,
-                        strip_attacker=strip_attacker, defender_cash_bonus=float(c.cost))
+                        strip_attacker=strip_attacker, defender_cash_bonus=float(c.cost), executor=executor)
         vf.allowance = report.baseline_lost
         for a in c.actions:  # bought at the fork point, before any rush
             vf.base.submit(me, a)
-        held = True
-        lost = 0
-        for v in worst:
-            o = vf.run_vuln(v.plan, policy.fork_copy(report.armed, at, report.gate_rbe),
-                            set_key=report.armed_key + "|" + c.label)
-            forks += 1
-            held = held and o.held
-            lost += loss(o)
+        jobs = [vf.vuln_job(v.plan, policy.fork_copy(report.armed, at, report.gate_rbe),
+                            set_key=report.armed_key + "|" + c.label) for v in worst]
+        if vf.lookahead:
+            vf.session().prefetch_all(jobs)
+        grid.append((vf, jobs))
+    try:
+        outs = [[vf.fork(j) for j in jobs] for vf, jobs in grid]
+    finally:
+        for vf, _ in grid:
+            vf.close()
+    for i, (c, os_) in enumerate(zip(candidates, outs)):
+        held = all(o.held for o in os_)
+        lost = sum(loss(o) for o in os_)
         table.append((c.label, c.cost, held, lost))
         rank_cost = c.cost * (float(plan_discount) if getattr(c, "kind", "") == "plan" else 1.0)
         key = (0 if held else 1, rank_cost if held else lost, rank_cost if not held else 0.0, i)
@@ -727,7 +809,7 @@ def opponent_plans(state: "MatchState", me: int, gd: "GameData", *, cash: float,
 
 def checkpoint_judge(gd: "GameData", me: int, policy: ReactionPolicy, *, belief: Any = None, max_forks: int = 8,
                      max_plans: int = 6, tolerance_frac: float = 0.10, sim_s: float = 15.0, period: int = 6,
-                     spacing_options: str = "allout", default_armed: Sequence[str] = ()) -> Any:
+                     spacing_options: str = "allout", default_armed: Sequence[str] = (), executor: Any = None) -> Any:
     """A ``holds`` function for :func:`.checkpoints.reserve_schedule` (``judge=``): whether our board, with the
     first plan steps bought at the fork point, holds every rush of the lattice the checkpoint's opponent cash bound
     buys (``rushes.enumerate_for_state`` at the checkpoint's round), with our full reaction set. Returns
@@ -741,12 +823,15 @@ def checkpoint_judge(gd: "GameData", me: int, policy: ReactionPolicy, *, belief:
             return True, f"cp{cp.round}:k{len(steps)}:no plans"
         tol = min(1000, int(int(state.players[me].lives) * float(tolerance_frac)))
         vf = VulnForker(state, me, gd, sim_s=sim_s, attacker_cash=float(cp.opp_cash_hi), tolerance=tol,
-                        period=period, defender_cash_bonus=cost)
+                        period=period, defender_cash_bonus=cost, executor=executor)
         for s in steps:
             for a in s.actions:
                 vf.base.submit(me, a)
-        rep = find_vulnerabilities(state, me, plans, policy, VulnBudget(max_forks=max_forks), gd=gd,
-                                   forker=vf, default_armed=default_armed)
+        try:
+            rep = find_vulnerabilities(state, me, plans, policy, VulnBudget(max_forks=max_forks), gd=gd,
+                                       forker=vf, default_armed=default_armed)
+        finally:
+            vf.close()
         worst = rep.failing[0] if rep.failing else None
         return rep.safe, (f"cp{cp.round}:k{len(steps)}:{'held' if rep.safe else 'NOT held'} armed={rep.armed_key} "
                           f"forks={rep.forks}" + (f" worst={worst.plan.key}:{worst.verdict}" if worst else ""))

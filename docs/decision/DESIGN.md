@@ -191,8 +191,9 @@ decision: it runs every `kill_period_s` (3 s) and applies its result `latency_ti
 simulator), with a deterministic budget of `kill_finder_forks` = 24 forks and `kill_finder_ticks` = 60000 simulated
 ticks (1000 s of forks, ~1-2.5 s of one core at these speeds); the signature skip (cash, their board, lives,
 boosts, their activations, their cash bound) avoids re-running an unchanged question. For a strict 0.1 s budget
-use `kill_finder_forks=2,kill_finder_ticks=6000`. The forks run inline; spreading them over the persistent worker
-pool (15 workers, x10-15) or an anytime search that continues across decision ticks are the open speed levers.
+use `kill_finder_forks=2,kill_finder_ticks=6000`. The forks run inline by default; `fork_workers=N` spreads them
+over a spawn worker pool with identical results ("Fork executor and budgets" below: 6-9x the forks per 0.1 s on 16
+workers); an anytime search that continues across decision ticks is the open lever.
 
 **Trace**: `SearchPlayer.kill_trace` holds one record per evaluated plan (think tick, round, cash, opponent lives,
 plan key, cost, RBE, level, verdict, lives taken, leak and death ticks, sends bought, refusals, reaction verdicts,
@@ -396,6 +397,114 @@ trigger.
 rush. Reaction actions are fixed at think time (a tower sold or upgraded since makes an action fail, never a different
 one). The armed set is one per think; two rushes needing different reactions get the one covering more of them.
 
+### Fork executor and budgets (2026-10-18, roadmap B8/B9)
+
+**Why processes.** A fork is a strict `Rollout` on the C++ engine; the engine keeps the GIL on any board with towers
+and serialises Sims process-wide (PERFORMANCE.md §10.10), so the two finders' forks can only run in parallel in
+separate processes. `decision/forkpool.py` is the one executor of both finders:
+
+* `InProcessExecutor` (`SearchConfig.fork_workers = 0`, the default): the forks run in the deciding process, one
+  after another, exactly as before;
+* `ForkPool(gd, workers)` / `shared_pool(workers, gd)` (`fork_workers = N`): N persistent **spawn** workers, each
+  loading the GameData once (pickled once by the parent, fingerprint checked) and checking the extension
+  (`fast.require_extension`: missing, stale ABI or sources newer than the build). Per think the parent pickles the
+  finder's base once (its scalar attributes and `Rollout.state`, the GameData replaced by a persistent id) and sends
+  it to a worker with that worker's first job of the think; workers keep the last 6 bases. A job (`ForkJob`) is the
+  plan (send schedule, Bloon Boost tick), the reaction set (kill: reaction names and the leak hint; vulnerability:
+  the fork copy of our `ReactionPolicy`, its set key, the baseline allowance), an optional horizon and the
+  escalation level; its record (`killfinder._Fork` / `vulnfinder.ForkOutcome`) comes back pickled. Workers never
+  export a fork's state: the verdict is read from the native accessors.
+
+API: `s = executor.open(finder)`, `s.prefetch(jobs)` (speculative), `s.result(job)` (blocking), `s.close()`;
+`KillFinder` / `VulnForker` take `executor=` (None: `forkpool.resolve_executor`, in-process unless `set_default`
+installed a pool) and wrap it as `finder.fork(job)`; `find_kill`, `find_vulnerabilities`, `fix_with_reactions` and
+`checkpoint_judge` pass it through. Their verdict logic is unchanged; only `kf.run(...)` became `kf.fork(job)`.
+
+**Speculation and determinism.** The searches stay sequential and adaptive (pruning, robust re-checks, binary
+refinement, reaction sets until one holds). On the pool each search announces what it will probably ask next and
+idle workers start it: the no-reaction forks of the next plans that are not pruned / inferred at that moment
+(`lookahead` = one per worker by default, `fork_lookahead`), the robust re-check of an arriving kill, the single
+reactions of a fragile kill, a failing plan's joint and holding / rescue sets, the armed-set verification forks
+(all at once), the escalated re-run of an arriving unresolved fork, the vulnerability baseline together with the
+first plans (guessing no natural leak, allowance 0), and the whole candidate x threat grid of the fix search. The
+search consumes records in its own order and **counts its budget on consumption only**, so verdicts, budgets and
+traces are identical on 0, 1 or 16 workers and independent of completion order (tested); forks never consumed cost
+CPU, not budget (`PoolStats.speculative_wasted`).
+
+**Hard failure** (`ForkPoolError.kind`): `extension` (checked in the parent before any worker starts and in every
+worker), `init`, `crash` (a worker died: the pool is unusable), `error` (a job raised; worker traceback), `native`
+(a fork needed the Python engine: verdict `error` with `NativeRequired`; the pool is strict by default, the
+in-process executor keeps the old `error` verdict unless `strict=True`). A failure of a speculative job is raised
+only if the search consumes it. `SearchPlayer` re-raises `ForkPoolError` instead of falling back to its base plan.
+
+**Escalation** (`SearchConfig.fork_escalate`, default 2.0; 0 = off; `KillFinder.fork`): an `unresolved` record is
+re-run once with the horizon x 2 from the fork point when the think's budget has room for the whole re-run (one more
+fork, and its full horizon in ticks); both runs are counted, and the record says so (`PlanVerdict.escalated`,
+`ForkOutcome.escalated`, in `kill_trace` / `vuln_trace`: "unresolved at T (L lives) -> held at T2 (horizon x2)", or
+"unresolved; not escalated (budget)"). The fix search's forks are a fixed grid and do not escalate (an unresolved
+fork keeps its penalty). Direct callers of `find_kill` / `find_vulnerabilities` get `escalate=0.0` unless they ask.
+
+**One budget per decision cycle** (`CycleBudget`): the thinks launched in one `act` share `fork_cycle_forks` /
+`fork_cycle_ticks` (0 = no shared cap, the default: each think keeps its own 24 forks / 60 000 ticks, the fix search
+its 14 forks); a think gets its own budget capped by what the cycle has left, and spends what it consumed
+(`SearchPlayer.cycle_log`). A think may overshoot by its last ungated fork (the robust re-check of a kill).
+**Priority rule** (`fork_priority`, `forkpool.think_order`): `"kill"` or `"vuln"` fixed; `"auto"` (default) runs the
+kill think first when the last kill think found a robust or a fragile kill (a kill exists without the opponent's
+reactions), else the threat think first (whether or not the board is at risk: survival first, the order before the
+shared budget). A think whose turn comes with the cycle exhausted waits for the next act.
+
+**Measured** (2026-10-18, this machine: 16 cores; `tools/bench_forkpool.py boards`, results in
+`docs/decision/results/forkpool_boards.json`; meta-vs-meta boards, attacker player 0 with at least 2000 $, the
+player's think budgets 24 forks / 60 000 ticks, escalation on). "Batch": 48 independent no-reaction kill forks at
+once (mean 4200-5500 simulated ticks each), the executor's throughput at full load. "Kill" / "threat": wall seconds
+of one `find_kill` / `find_vulnerabilities` think (11-16 / 16-24 forks consumed, identical on every worker count).
+
+| board | | 0 (in-process) | 1 | 4 | 8 | 16 |
+|---|---|---|---|---|---|---|
+| park r13 | batch forks / 0.1 s | 1.26 | 1.00 | 3.46 | 5.94 | 7.47 |
+| | kill / threat think s | 0.53 / 1.16 | 0.67 / 1.58 | 0.31 / 0.59 | 0.36 / 0.57 | 0.46 / 0.43 |
+| park r22 | batch forks / 0.1 s | 0.84 | 0.77 | 2.80 | 4.72 | 7.48 |
+| | kill / threat think s | 1.69 / 1.11 | 1.74 / 1.39 | 0.53 / 0.49 | 0.35 / 0.37 | 0.19 / 0.36 |
+| offside r13 | batch forks / 0.1 s | 0.98 | 0.96 | 3.36 | 5.81 | 9.19 |
+| | kill / threat think s | 1.16 / 1.28 | 1.39 / 1.36 | 0.39 / 0.47 | 0.27 / 0.32 | 0.23 / 0.23 |
+| offside r22 | batch forks / 0.1 s | 0.75 | 0.71 | 2.68 | 4.03 | 5.96 |
+| | kill / threat think s | 1.96 / 1.90 | 2.04 / 2.06 | 0.61 / 0.97 | 0.45 / 0.52 | 0.19 / 0.43 |
+
+* **Transfer**: the base is 40-53 KB pickled; 1.6-2.1 ms to pickle in the parent (up to 6 ms with all cores busy),
+  1.4-1.9 ms to unpickle and build the strict base Rollout in a worker (up to 5 ms busy): about the cost of 1/40 of
+  one fork, once per worker per think. A job is a few KB. Pool start-up (16 spawn workers, GameData pickled once):
+  0.15-0.3 s, once per process (`shared_pool`).
+* **Throughput** scales 2.7-3.4x on 4 workers, 4.0-6.1x on 8, 6-9.4x on 16 (the cores do not all run at the same
+  speed, memory traffic; PERFORMANCE.md §10.10 saw the same flattening for whole matches). One worker is 5-25 %
+  slower than in-process (its speculative fork can delay the needed one; use >= 4 workers).
+* **Think latency** falls 3-10x at 16 workers, to 0.19-0.46 s; it is bounded by the searches' dependency chains
+  (no-reaction fork -> robust re-check -> refinement; baseline -> plan -> joint set -> single sets -> armed set), not
+  by throughput. The speculation costs CPU: over the 8 thinks, 36 / 96 / 162 forks run and never consumed on 4 / 8 /
+  16 workers (10 / 22 / 33 % of the jobs).
+* **Results are identical** on 0, 1, 4, 8, 16 workers on every board (verdicts, budgets, traces; checked by the
+  benchmark and `tests/decision/test_forkpool.py`).
+
+**End-to-end, pool on vs off** (`tools/bench_forkpool.py match 15 20 park`, results in
+`docs/decision/results/forkpool_match_park_r20.json`): the default SearchPlayer against `meta` on Park to round 20,
+seed 1, once with `fork_workers=0` and once with 15 workers. **Identical** orders, kill trace (522 records), vulnerability
+trace (1090), think outcomes, forks (1465), simulated ticks (4.44 M), 13 escalations, end tick and result. Think
+latency as the player sees it (belief build + forks + result handling, `ThinkRecord.wall_s`):
+
+| | kill thinks (21) mean / p50 / p95 / max | threat thinks (85) mean / p50 / p95 / max | match wall |
+|---|---|---|---|
+| in-process | 0.60 / 0.59 / 0.94 / 1.09 s | 0.62 / 0.31 / 2.58 / 2.81 s | 80 s |
+| 15 workers | 0.26 / 0.19 / 0.63 / 1.32 s | 0.25 / 0.13 / 0.78 / 1.63 s | 44 s |
+
+The max on the pool is a worker's first think (it compiles the C++ static tables for the map once); the rest of the
+match wall is the player's Python side (observation, belief, the scripted base plan). A first run of this comparison
+found a difference at round 18: the in-process escalated re-run of a vulnerability fork reused the policy copy the
+first run had mutated (armed, fired, window), so it replayed the first run's verdict, while the pool re-ran a fresh
+copy. Fixed (`forkpool.run_job` runs a copy of the job's policy; regression test); the in-process path was the wrong
+one. **What the pool buys:** at the current budgets (24 + 24 forks per think every 3-4 s) a think finishes in
+0.13-0.26 s typical instead of 0.3-0.6 s, and 6-9 forks per 0.1 s are available instead of ~1; the design-of-record
+cadence (both finders every 0.1 s) is still out of reach for full thinks (11-24 dependent forks), so the next levers are
+raising the per-think budgets at the same latency, or an anytime search that reuses verdicts across decision ticks.
+
 ## 2. Modules
 
 | Module | Role |
@@ -411,6 +520,7 @@ one). The armed set is one per think; two rushes needing different reactions get
 | `search.py` | `threat_check`, `fix_search`, `kill_check` (pure functions of a belief state) on top of `analysis.sends.affordable_rushes` and `analysis.coverage.rush_job` |
 | `rushes.py` | the rush lattice: `enumerate_sends` / `Lattice` (affordable plans with exact purchase ticks, spacing, Bloon Boost timing), for both sides |
 | `killfinder.py` | `find_kill`: the plans against a board on strict native forks, defender reactions, pruning, fork/tick budget (§1 "Kill finder") |
+| `forkpool.py` | the finders' fork executor: `InProcessExecutor` / `ForkPool` (spawn workers, base sent once per think, speculative prefetch, hard failures), `ForkJob`, escalation of unresolved forks, `CycleBudget` and `think_order` (§1 "Fork executor and budgets") |
 | `player.py` | `SearchPlayer(ScriptedPlayer)`: thinks, virtual latency, orders, defence candidate generation, reports |
 | `arena.py` | player specs, parallel tournaments, summaries |
 | `latency.py` | wall-clock latency of thinks / act() with the worker pool |
