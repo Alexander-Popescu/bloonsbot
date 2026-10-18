@@ -8,6 +8,7 @@
 Every record becomes a plain dict keyed by the schema field names. Name tables are complete on first access (one
 metadata-only scan of the file): ``tr.typenames[0]`` (tower TypeNames, flag ``1 << i``), ``tr.typenames[1]``
 (powers), ``tr.classes`` (vtable -> C++ class name), ``tr.setup(slot)`` (map, mode, loadout; version >= 2).
+Version 4: ``fr.aircraft`` lists the slot's aircraft (each with ``"weapons"``); None for v1-v3 (``tr.has_aircraft``).
 """
 
 from __future__ import annotations
@@ -42,6 +43,8 @@ class Frame:
     towers: list[dict[str, Any]] = field(default_factory=list)  # each with "weapons": [...]
     tasks: list[dict[str, Any]] = field(default_factory=list)
     complete: bool = False  # frame_end seen
+    #: v4: CAircraftManager's aircraft in manager order, each with "weapons": [...]; None = not recorded (v1-v3)
+    aircraft: list[dict[str, Any]] | None = None
 
 
 _STRUCTS = {t: struct.Struct(s.fmt) for t, s in F.SCHEMAS.items()}
@@ -83,18 +86,22 @@ def decode_record(t: int, payload: bytes, schema: F.Schema | None = None,
 
 
 class FrameAssembler:
-    """Feed decoded records in order; returns a :class:`Frame` at each ``frame_end``."""
+    """Feed decoded records in order; returns a :class:`Frame` at each ``frame_end``. ``aircraft``: the source
+    records aircraft (format v4; frames then carry a list, possibly empty), else ``Frame.aircraft`` stays None."""
 
-    def __init__(self) -> None:
+    def __init__(self, aircraft: bool = True) -> None:
         self.cur: Frame | None = None
+        self.aircraft = aircraft
         self._last_bloon: dict[str, Any] | None = None
         self._towers: dict[int, dict[str, Any]] = {}
+        self._aircraft: dict[int, dict[str, Any]] = {}
 
     def feed(self, t: int, d: dict[str, Any]) -> Frame | None:
         if t == F.R_FRAME:
-            self.cur = Frame(slot=d["slot"], tick=d["tick"], frame=d)
+            self.cur = Frame(slot=d["slot"], tick=d["tick"], frame=d, aircraft=[] if self.aircraft else None)
             self._last_bloon = None
             self._towers = {}
+            self._aircraft = {}
             return None
         cur = self.cur
         if cur is None:
@@ -122,8 +129,16 @@ class FrameAssembler:
             self._towers[d["id"]] = d
         elif t == F.R_WEAPON:
             tw = self._towers.get(d["tower_id"])
+            if tw is None:
+                tw = self._aircraft.get(d["tower_id"])
             if tw is not None:
                 tw["weapons"].append(d)
+        elif t == F.R_AIRCRAFT:
+            d["weapons"] = []
+            if cur.aircraft is None:
+                cur.aircraft = []
+            cur.aircraft.append(d)
+            self._aircraft[d["id"]] = d
         elif t == F.R_TASK:
             cur.tasks.append(d)
         elif t == F.R_FRAME_END:
@@ -190,6 +205,8 @@ class Trace:
             self.header = read_header(fh)
         self.version = int(self.header.get("version", 1))
         self.schemas = F.schema_from_header(self.header)
+        #: the trace records aircraft (format v4: the header declares the aircraft record)
+        self.has_aircraft = F.R_AIRCRAFT in self.schemas
         if self.version < 3:  # a type the header does not declare has its old layout
             for t, s in F.LEGACY_V2.items():
                 self.schemas.setdefault(t, s)
@@ -301,8 +318,9 @@ class Trace:
                 yield t, d
 
     def frames(self, slot: int | None = None) -> Iterator[Frame]:
-        """Complete frames in file order (optionally one slot only)."""
-        fa = FrameAssembler()
+        """Complete frames in file order (optionally one slot only). ``Frame.aircraft`` is a list in a trace that
+        records aircraft (v4), else None."""
+        fa = FrameAssembler(aircraft=self.has_aircraft)
         for t, d in self.records():
             fr = fa.feed(t, d)
             if fr is not None and (slot is None or fr.slot == slot):

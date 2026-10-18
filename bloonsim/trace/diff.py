@@ -31,6 +31,9 @@ How it works
    ``SetLives``; :func:`bloonsim.trace.inputs.derive_actions`) instead of the host scheduler, the round-start reseed
    and leaks. ``SPECTATOR_NOTE`` is printed. Mirror-only inputs (``SetCash``, ``CollectAt``, ``RemoveBloon``, aircraft
    ``SetCursor``) are derived too, and ``late`` timed actions (Track powers) run after the tick's phases.
+6a. [rec-v4] A v4 trace records every aircraft: they are compared as the ``aircraft`` section and FollowPlayer
+   ``SetCursor`` comes from their recorded movement targets (any trace); the report notes whether aircraft are
+   compared (:func:`aircraft_note`).
 7. ``--ignore-label 'LABELGLOB::PATHGLOB'`` drops a field only on entities whose label matches; ``--scan`` runs to the
    end and lists the first occurrence of every distinct (slot, field, entity types) difference.
 Exit code: 0 = no divergence, 1 = divergence, 2 = usage / input error.
@@ -263,6 +266,17 @@ SPECTATOR_NOTE = ("spectator mode (MatchConfig.spectator): both fields are mirro
                   "(--no-spectator turns it off)")
 
 
+def aircraft_note(tr: Trace, other: Trace | None = None) -> str:
+    """Whether the ``aircraft`` section is compared: only when the trace (and ``other``, for ``--against``) records
+    aircraft (format v4); v1-v3 traces carry none, so their aircraft are only seen through their shots."""
+    missing = [t for t in (tr, other) if t is not None and not t.has_aircraft]
+    if not missing:
+        return ("aircraft: compared (trace v4 records every aircraft per tick: position, rotation, flight mode, "
+                "movement target, weapons; --ignore aircraft skips them)")
+    return ("aircraft: NOT compared (" + ", ".join(f"{t.path.name} is version {t.version}" for t in missing)
+            + "; aircraft records start with format v4)")
+
+
 def is_spectating(tr: Trace) -> bool:
     """Whether the trace's match record says it was recorded spectating (Battles TV)."""
     return bool((tr.match or {}).get("spectating"))
@@ -380,7 +394,7 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
 def diff_traces(a: Trace, b: Trace, *, offset: int = 0, tol: float = 0.0, ignore: Sequence[str] = (),
                 xform: Xform | None = None) -> DiffReport:
     """Trace vs trace: frame tick t of ``a`` against tick ``t - offset`` of ``b``."""
-    rep = DiffReport(diverged=False, offset=offset)
+    rep = DiffReport(diverged=False, offset=offset, notes=[aircraft_note(a, b)])
     bi = group_ticks(b.frames())
     buf: dict[int, dict[int, Frame]] = {}
     for t, by_slot in group_ticks(a.frames()):
@@ -465,8 +479,9 @@ def print_info(tr: Trace, gd: "GameData | None" = None) -> int:
     per: dict[int, dict[str, Any]] = {}
     for fr in tr.frames():
         d = per.setdefault(fr.slot, {"frames": 0, "first": fr.tick, "last": fr.tick, "round": 0, "bloons": 0,
-                                     "towers": 0, "tasks": 0})
+                                     "towers": 0, "tasks": 0, "aircraft": 0})
         d["frames"] += 1
+        d["aircraft"] = max(d["aircraft"], len(fr.aircraft or ()))
         d["last"] = fr.tick
         d["round"] = max(d["round"], fr.round["round"] if fr.round else 0)
         d["bloons"] = max(d["bloons"], len(fr.bloons))
@@ -482,7 +497,9 @@ def print_info(tr: Trace, gd: "GameData | None" = None) -> int:
           f"(mode {nm.power_mode}); classes: {len(tr.classes)}")
     for s, d in sorted(per.items()):
         print(f"slot {s}: {d['frames']} frames, ticks {d['first']}..{d['last']}, max round {d['round']}, "
-              f"max bloons {d['bloons']}, towers {d['towers']}, tasks {d['tasks']}")
+              f"max bloons {d['bloons']}, towers {d['towers']}, tasks {d['tasks']}"
+              + (f", aircraft {d['aircraft']}" if tr.has_aircraft else ""))
+    print(aircraft_note(tr))
     from bloonsim.trace.setup import describe, setup_dict, trace_setup
 
     for s in (0, 1):
@@ -630,6 +647,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ignore += [p for p in SPECTATOR_IGNORE if p not in ignore]
         notes.append(f"spectating trace (both fields are mirrors): not compared {', '.join(SPECTATOR_IGNORE)} "
                      "(a mirror never sets the global power lock; --keep-spectator-fields compares it)")
+    notes.append(aircraft_note(tr))
     if spectator:
         notes.append(SPECTATOR_NOTE)
     elif st.spectating:

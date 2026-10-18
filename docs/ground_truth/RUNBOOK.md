@@ -56,7 +56,7 @@ python3 -I tools/venv_run.py . tools/trace/build.py --regen
 
 This command:
 1. Re-verifies every offset and address against the binary copy `game_data/bin/BTDB-Steam`. It expects
-   `245/245 static checks passed`; UUID `6F1F6F1D-B5F9-3757-842F-A9EBAF662F59` is identical to the installed app.
+   `310/310 static checks passed`; UUID `6F1F6F1D-B5F9-3757-842F-A9EBAF662F59` is identical to the installed app.
 2. Writes `tools/trace/btdb_layout.h` and `btdb_layout.json`.
 3. Builds `tools/trace/build/btdb_recorder.dylib` (x86_64).
 
@@ -181,7 +181,12 @@ Further mirror rules and inputs (all only in spectator mode):
   that tick and did not leak, in a frame where at least one such bloon had no status (a glued bloon alone may have
   died of damage over time). The sim deletes the live bloon of that type nearest the distance (within 0.5); there is
   no region model.
-* **FollowPlayer aircraft (Heli).** A spectating trace records no player cursor (`cursor_x/y` is 0). The Heli
+* **FollowPlayer aircraft (Heli), trace v4.** A v4 trace records every aircraft each tick (`aircraft` records),
+  including its movement target (`CAircraft+0x380`): on a mirror that is the cursor the owner's client sent (network
+  event 27, `HandleEvent<27>` @0x10021d366). `derive_actions` then emits `SetCursor` whenever the field's first
+  FollowPlayer aircraft's target changes (one tick later when the recorded step into that frame still flew toward
+  the old target) and the fire-sample solver below is not used. The diff prints `note: aircraft: compared ...`.
+* **FollowPlayer aircraft (Heli), traces v1-v3.** A spectating trace records no player cursor (`cursor_x/y` is 0). The Heli
   aircraft is not a recorded tower; its position is known only where it fires (its new `CMultiFireTask`, = the
   position at the start of that tick). Between two such samples a constant cursor is solved
   (`inputs.follow_player_cursor`, bisection along the ray to the next sample) so that the FollowPlayer flight model
@@ -264,6 +269,11 @@ Common problems:
   `bloonsim/trace/reader.py`. Format v3 adds per tower the manual target point (`manual_x/y`, CBaseTower+0x264,
   so `trace.inputs` takes SetAimPoint from it directly), the facing `angle` (+0xbc) and launch offset, and per player
   the local cursor (`cursor_x/y`, CInput at gsp+0x18). v1/v2 traces still read; they just lack these fields.
+  Format v4 adds the `aircraft` record: every `CAircraft` of `CAircraftManager` (gsp+0x108) per tick, in manager
+  order after the towers, with position, rotation (+0xbc), flight mode (+0x340), movement target (+0x380), path /
+  patrol / pursuit state, radius / speed and its parent tower, each followed by its weapons. The diff compares them
+  as the `aircraft` section (position, rotation, mode, target, pursuit target, weapons) when the trace is v4 and says
+  `aircraft: NOT compared` for v1-v3 traces.
 * Every address and offset, with the instruction that proves it: `tools/trace/gen_layout.py` (`EVIDENCE`).
 
 ## 8. Replay capture (Battles TV)

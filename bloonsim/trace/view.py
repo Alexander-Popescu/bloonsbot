@@ -12,9 +12,13 @@ Sections, in comparison order::
     sent_queue   [{bloon count timer interval camo regen}]          (CRoundManager+0x48 queue)
     bloons       [{type x y distance health max_health popped statuses}]   (alive, vector order)
     towers       [{type x y ul0 ul1 target_mode rng weapons: [{slot state timer target shots}]}]
+    aircraft     [{type parent x y angle mode target_x target_y pursuit weapons: [...]}]   (v4, manager order)
     projectiles  [{x y px py pierce hits owner target}]             (live CProjectile-derived tasks)
 
-``target``/``owner`` are positions in ``bloons``/``towers`` of the same frame (-1 = none or not found).
+``target``/``owner``/``parent``/``pursuit`` are positions in ``bloons``/``towers`` of the same frame (-1 = none or
+not found). ``aircraft`` is None for a frame that does not record aircraft (trace v1-v3): it is then not compared
+(:func:`aircraft_compared`). ``target_x/y`` is the movement target (CAircraft+0x380, the cursor in FollowPlayer);
+``pursuit`` is set in Pursuit mode only.
 """
 
 from __future__ import annotations
@@ -33,7 +37,7 @@ MODE_BY_FLAG = {v: k for k, v in TARGET_MODE_FLAGS.items()}
 _STATUS_BY_FLAG = {v: k for k, v in STATUS_FLAGS.items()}
 
 #: compared by default; anything else in the view is informational
-SECTIONS = ("player", "round", "powers", "sent_queue", "bloons", "towers", "projectiles")
+SECTIONS = ("player", "round", "powers", "sent_queue", "bloons", "towers", "aircraft", "projectiles")
 
 Xform = Callable[[int, float, float], tuple[float, float]]
 
@@ -108,6 +112,28 @@ def canonical(fr: Frame, names: Names, xform: Xform | None = None) -> dict[str, 
                                 "target": bindex.get(w["target_id"], -1) if w["target_id"] else -1,
                                 "shots": w["shots"]} for w in t["weapons"]]})
     view["towers"] = vt
+
+    def weapons(t: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"slot": w["slot"], "state": w["state"], "timer": w["timer"],
+                 "target": bindex.get(w["target_id"], -1) if w["target_id"] else -1,
+                 "shots": w["shots"]} for w in t["weapons"]]
+
+    va: list[dict[str, Any]] | None = None
+    if fr.aircraft is not None:
+        va = []
+        for a in fr.aircraft:
+            if a["removed"]:
+                continue
+            x, y = xy(a["x"], a["y"])
+            tx, ty = xy(a["target_x"], a["target_y"])
+            mode = int(a["mode"])
+            pid = a["pursuit_id"]
+            va.append({"_id": a["id"], "type": names.tower(a["type"]), "parent": tindex.get(a["parent_id"], -1),
+                       "x": x, "y": y, "angle": a["angle"], "mode": F.FLIGHT_MODES.get(mode, mode),
+                       "target_x": tx, "target_y": ty,
+                       "pursuit": bindex.get(pid, -1) if (mode == F.FLIGHT_PURSUIT and pid) else -1,
+                       "weapons": weapons(a)})
+    view["aircraft"] = va
     vp = []
     for k in fr.tasks:
         # a projectile is listed for one more frame with dead = 1 after it dies (the sim export lists it too:
@@ -122,6 +148,11 @@ def canonical(fr: Frame, names: Names, xform: Xform | None = None) -> dict[str, 
                    "target": bindex.get(k["target_id"], -1) if k["target_id"] else -1})
     view["projectiles"] = vp
     return view
+
+
+def aircraft_compared(real: dict[str, Any], sim: dict[str, Any]) -> bool:
+    """Whether two canonical views both carry aircraft (a v1-v3 frame has ``aircraft`` None: not compared)."""
+    return real.get("aircraft") is not None and sim.get("aircraft") is not None
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -158,7 +189,7 @@ def ignored(generic: str, patterns: Sequence[str]) -> bool:
 
 
 #: Position keys compared with an absolute float32 floor (see :data:`POS_ABS_TOL`).
-POS_KEYS = frozenset({"x", "y", "px", "py"})
+POS_KEYS = frozenset({"x", "y", "px", "py", "target_x", "target_y"})
 #: [verify1] The game computes positions in world (screen) coordinates up to 512 wide; the sim keeps side-local
 #: coordinates (engine.paths does bloon paths in world units exactly, but projectiles integrate locally), so the two
 #: float32 grids differ by up to an ulp of 512 (6.1e-5) per operation. Positions therefore pass within 4 ulps of
@@ -183,7 +214,7 @@ def close(a: Any, b: Any, tol: float, abs_tol: float = 0.0) -> bool:
 
 def _label(section: str, i: int, a: dict[str, Any], b: dict[str, Any]) -> str:
     kind = {"bloons": "bloon", "towers": "tower", "projectiles": "projectile", "sent_queue": "sent wave",
-            "weapons": "weapon slot"}.get(section, section)
+            "weapons": "weapon slot", "aircraft": "aircraft"}.get(section, section)
     what = a.get("type") or a.get("bloon") or ""
     ids = f"real id {a.get('_id')} / sim id {b.get('_id')}" if "_id" in a else ""
     inner = ", ".join(x for x in (str(what) if what else "", ids) if x)
@@ -196,6 +227,10 @@ def compare(real: dict[str, Any], sim: dict[str, Any], *, tol: float = 0.0,
     for sec in sections:
         if ignored(sec, ignore):
             continue
+        if real.get(sec) is None and sim.get(sec) is None:
+            continue
+        if sec == "aircraft" and not aircraft_compared(real, sim):
+            continue  # one side does not record aircraft (trace v1-v3)
         yield from _cmp(real.get(sec), sim.get(sec), sec, sec, "", tol, ignore, sec)
 
 

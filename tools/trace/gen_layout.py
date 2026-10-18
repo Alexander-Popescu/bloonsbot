@@ -250,6 +250,49 @@ EVIDENCE: list[tuple[str, int, str, str]] = [
     ("input.stride", 0x100850A84, r"imul\s+rax, rax, 0x58", "CInput touch entries are 0x58 bytes"),
     ("input.state", 0x100850A88, r"test\s+dword ptr \[rdi \+ rax \+ 0xc\], edx", "CInput::IsTouch: touch i state mask at +0xc + 0x58 i"),
     ("input.position", 0x100850AA9, r"movsd\s+xmm0, qword ptr \[rdi \+ 8\*rcx \+ 0x10\]", "CInput::GetPosition: touch i type t CVec2 at +0x10 + 0x58 i + 8 t"),
+    # aircraft (aircraft record, version 4): CAircraftManager (gsp+0x108, a CTowerManager) and CAircraft fields
+    ("gsp.aircraft_arg", 0x1000C3C02, r"mov\s+rcx, qword ptr \[rbp \+ 0x28\]", "CGameSystemPointers ctor: rcx = 4th stack argument = CAircraftManager* (after tm, rm, CPathManager*)"),
+    ("gsp.aircraft", 0x1000C3C8F, r"mov\s+qword ptr \[rbx \+ 0x108\], rcx", "gsp+0x108 CAircraftManager*"),
+    ("gsp.aircraft_use", 0x10021D37C, r"mov\s+rdi, qword ptr \[rax \+ 0x108\]", "CNetworkGameController::HandleEvent<27>: gsp+0x108 -> CTowerManager::GetTowerByID(aircraft id)"),
+    ("am.list", 0x100101F44, r"mov\s+r12, qword ptr \[rbx \+ 0x8\]", "CAircraftManager::Input: +0x8/+0x10 vector<CAircraft*> (CTowerManager base, processing order)"),
+    ("am.list_end", 0x100101F48, r"mov\s+r13, qword ptr \[rbx \+ 0x10\]", "CAircraftManager::Input: vector end"),
+    ("am.clear_user", 0x100101DD6, r"mov\s+rdi, qword ptr \[rsi \+ 0x428\]", "CAircraftManager::Clear: each aircraft's +0x428 user tower -> RemoveAircraft"),
+    ("tower.aircraft_vec", 0x1002B40FC, r"mov\s+rax, qword ptr \[rdi \+ 0x128\]", "CBaseTower::RemoveAircraft: +0x128/+0x130 searched for the CAircraft*"),
+    ("tower.aircraft_vec_type", 0x1002B40EC, r"vector<CAircraft\*", "CBaseTower::AddAircraft: +0x128 is std::vector<CAircraft*>"),
+    ("air.user_tower", 0x10029DC3C, r"mov\s+qword ptr \[r14 \+ 0x428\], rbx", "CAircraft::SetUserTower: +0x428 user (parent) tower"),
+    ("air.mode", 0x10029DD8C, r"mov\s+dword ptr \[rdi \+ 0x340\], esi", "CAircraft::SetFlightMode: +0x340 flight mode (1 path, 2 patrol, 4 follow player, 8 lock, 0x10 redeploy, 0x20 pursuit)"),
+    ("air.mode_input", 0x100101F55, r"cmp\s+dword ptr \[r14 \+ 0x340\], 0x4", "CAircraftManager::Input: only FollowPlayer (4) aircraft take the cursor"),
+    ("air.input_set", 0x100101FCF, r"call\s+0x10029fe76", "CAircraftManager::Input -> SetMovementTarget(cursor GetPosition(0, 1), false)"),
+    ("air.prev_mode", 0x10029E865, r"mov\s+eax, dword ptr \[rbx \+ 0x344\]", "UpdateMotion (redeploy done): +0x340 = +0x344 previous mode"),
+    ("air.target_x", 0x10029FEA7, r"movss\s+dword ptr \[rdi \+ 0x380\], xmm0", "CAircraft::SetMovementTarget: +0x380 movement target x"),
+    ("air.target_y", 0x10029FEAF, r"extractps\s+dword ptr \[rdi \+ 0x384\], xmm0, 0x1", "SetMovementTarget: +0x384 movement target y"),
+    ("air.target_dirty", 0x10029FEA0, r"mov\s+byte ptr \[rdi \+ 0x33f\], 0x1", "SetMovementTarget(.., false): +0x33f = 1 when the target changed"),
+    ("air.target_net", 0x10029FECF, r"cmp\s+byte ptr \[rbx \+ 0x33f\], 0x0", "CAircraft::NetworkTick: +0x33f set -> SOpponentMovementPositionChanged (event 27)"),
+    ("air.target_net_value", 0x10029FEFC, r"movsd\s+xmm0, qword ptr \[rbx \+ 0x380\]", "NetworkTick: event 27 carries +0x380 - user tower position"),
+    ("air.target_mirror", 0x10021D3B1, r"mov\s+rdi, qword ptr \[rax \+ 0x428\]", "HandleEvent<27> (mirror): target = user tower position + offset -> SetMovementTarget(.., true)"),
+    ("air.target_use", 0x10029E324, r"movsd\s+xmm1, qword ptr \[rbx \+ 0x380\]", "UpdateMotion FollowPlayer / LockInPlace: v = +0x380 - position"),
+    ("air.has_path", 0x10029E5EF, r"cmp\s+qword ptr \[rbx \+ 0x358\], 0x0", "UpdateMotion FollowPath: +0x358 CPath* (none -> sit on the user tower)"),
+    ("air.on_path", 0x10029E5FD, r"cmp\s+byte ptr \[rbx \+ 0x364\], 0x0", "UpdateMotion: +0x364 on the path (else UpdateMotionOffPath)"),
+    ("air.path_index", 0x10029F053, r"mov\s+dword ptr \[rbx \+ 0x360\], r15d", "CAircraft::SwitchToPath: +0x360 path index"),
+    ("air.dist", 0x10029F178, r"movss\s+dword ptr \[rdi \+ 0x368\], xmm1", "UpdateMotionOnPath: +0x368 path distance += speed / radius * dt"),
+    ("air.radius", 0x10029F15D, r"divss\s+xmm1, dword ptr \[rdi \+ 0x430\]", "UpdateMotionOnPath: +0x430 AircraftRadius"),
+    ("air.vel", 0x10029F228, r"movsd\s+qword ptr \[rbx \+ 0x36c\], xmm0", "UpdateMotionOnPath: +0x36c path direction (normalised)"),
+    ("air.centre", 0x10029F286, r"movsd\s+xmm0, qword ptr \[rbx \+ 0x374\]", "UpdateMotionOnPath: position = +0x374 centre + radius * path point"),
+    ("air.speed", 0x10029EB48, r"movss\s+xmm0, dword ptr \[rbx \+ 0x434\]", "UpdateMotion generic move: +0x434 AircraftSpeed"),
+    ("air.patrol_idx", 0x10029E573, r"mov\s+eax, dword ptr \[rbx \+ 0x3c0\]", "UpdateMotion Patrol: +0x3c0 patrol point index"),
+    ("air.patrol_a", 0x10029E596, r"movss\s+xmm2, dword ptr \[rbx \+ 0x3b0\]", "UpdateMotion Patrol: +0x3b0 point 0"),
+    ("air.patrol_b", 0x10029E627, r"movss\s+xmm2, dword ptr \[rbx \+ 0x3b8\]", "UpdateMotion Patrol: +0x3b8 point 1"),
+    ("air.pursuit", 0x10029E783, r"mov\s+qword ptr \[rbx \+ 0x408\], rax", "UpdateMotion Pursuit: +0x408 CBloon* = GetStrongestBloon()"),
+    ("air.pursuit_clear", 0x10029E2BF, r"mov\s+qword ptr \[rbx \+ 0x408\], 0x0", "CAircraft::Process: a popped pursuit target is dropped"),
+    ("air.use_target_path", 0x10029E420, r"cmp\s+byte ptr \[rbx \+ 0x438\], 0x0", "UpdateMotion FollowPath: +0x438 UseTargetPath (curve flight)"),
+    ("air.curve_idx", 0x10029E44A, r"mov\s+eax, dword ptr \[rbx \+ 0x43c\]", "UpdateMotion curve flight: +0x43c curve index"),
+    ("air.curve_target", 0x10029E69C, r"mov\s+qword ptr \[rbx \+ 0x458\], rax", "UpdateMotion: +0x458 curve target CBloon* = FindTargetFromParentMode()"),
+    ("air.join_t", 0x10029F42A, r"movss\s+xmm0, dword ptr \[rbx \+ 0x478\]", "UpdateMotionOffPath: +0x478/+0x47c off-path join point"),
+    ("air.join_d", 0x10029F475, r"movss\s+xmm0, dword ptr \[rbx \+ 0x480\]", "UpdateMotionOffPath: +0x480/+0x484 join tangent"),
+    ("air.rotates", 0x10029FA75, r"cmp\s+byte ptr \[rdi \+ 0x261\], 0x0", "UpdateRotationToTarget: +0x261 RotatesToTarget"),
+    ("air.set_angle", 0x10029E568, r"call\s+qword ptr \[rax \+ 0xc8\]", "UpdateMotion curve flight: vtbl+0xc8 SetAngle (+0xbc rotation)"),
+    ("pos.setxy", 0x100079EA0, r"movlps\s+qword ptr \[rdi \+ 0xb0\], xmm0", "CBasePositionableObject::SetXY (vtbl+0x58): +0xb0 position"),
+    ("pos.getxy", 0x1000F34C8, r"lea\s+rax, \[rdi \+ 0xb0\]", "CBasePositionableObject::GetXY (vtbl+0x108): &+0xb0"),
 ]
 
 # NUL-terminated strings the evidence above refers to (address -> text)
@@ -286,6 +329,9 @@ DATA_SYMBOLS: dict[str, int] = {
     "_g_bSkipGameConnection": 0x100D71D08,
     "typeinfo for CProjectile": 0x100C233F8,
     "vtable for CGameScreen": 0x100C2F630,
+    "vtable for CAircraft": 0x100C0CA58,
+    "typeinfo for CAircraft": 0x100C0CCE8,
+    "vtable for CAircraftManager": 0x100BF5230,
 }
 
 # Functions used as lldb breakpoints (name -> address); verified against nm.
@@ -327,11 +373,31 @@ FUNCTIONS: dict[str, int] = {
     "CCollectableTask::CheckForCollection()": 0x1003B68A6,
     "CInput::IsTouch(unsigned int, eTouchState)": 0x100850A7E,
     "CInput::GetPosition(unsigned int, eTouchType)": 0x100850A92,
+    "CAircraftManager::Input(SGameTime const&)": 0x100101EBC,
+    "CAircraftManager::Clear()": 0x100101DBC,
+    "CAircraft::SetUserTower(CBaseTower*)": 0x10029DC1E,
+    "CAircraft::SetFlightMode(unsigned int, bool)": 0x10029DD86,
+    "CAircraft::Process(SGameTime const&)": 0x10029E278,
+    "CAircraft::UpdateMotion(float)": 0x10029E2DC,
+    "CAircraft::SwitchToPath(int, bool)": 0x10029F014,
+    "CAircraft::UpdateMotionOnPath(float)": 0x10029F142,
+    "CAircraft::UpdateMotionOffPath(float)": 0x10029F35C,
+    "CAircraft::UpdateRotationToTarget(float)": 0x10029FA6A,
+    "CAircraft::SetMovementTarget(CVec2, bool)": 0x10029FE76,
+    "CAircraft::NetworkTick()": 0x10029FEBC,
+    "CBaseTower::AddAircraft(CAircraft*)": 0x1002B3FDC,
+    "CBaseTower::RemoveAircraft(CAircraft*)": 0x1002B40F2,
+    "CNetworkGameController::HandleEvent(CGameNetworkEvent<(eNetworkEventType)27>*)": 0x10021D366,
+    "CBasePositionableObject::SetXY(CVec2)": 0x100079E9C,
+    "CBasePositionableObject::GetXY() const": 0x1000F34C4,
 }
 
 # Virtual slots the evidence relies on: (name, vtable entry address, expected function address)
 VTABLE_SLOTS: list[tuple[str, int, int]] = [
     ("CBaseTower vtbl+0xc8 = CBasePositionableObject::SetAngle", 0x100C0D388 + 0x10 + 0xC8, 0x100079F24),
+    ("CAircraft vtbl+0xc8 = CBasePositionableObject::SetAngle", 0x100C0CA58 + 0x10 + 0xC8, 0x100079F24),
+    ("CAircraft vtbl+0x58 = CBasePositionableObject::SetXY", 0x100C0CA58 + 0x10 + 0x58, 0x100079E9C),
+    ("CAircraft vtbl+0x108 = CBasePositionableObject::GetXY", 0x100C0CA58 + 0x10 + 0x108, 0x1000F34C4),
 ]
 
 CONSTANTS: dict[str, tuple[int, str, float]] = {
@@ -358,8 +424,16 @@ LAYOUT: dict[str, dict[str, int]] = {
     "GAME": {"GSP": 0xE0, "PACKET": 0xE8, "SIMTYPE": 0xE10, "OVER1": 0xE15, "OVER2": 0xE16, "RULES": 0xE30},
     # SGameScreenPacket (the copy at CGame+0xe8): CGame+0xe8+0x350 = CGame+0x438 map name
     "PACKET": {"SIDE": 0x8, "GAME_MODE": 0x54, "RULE_NAMES": 0x320, "MAP_NAME": 0x350},
-    "GSP": {"INPUT": 0x18, "BM": 0xE0, "WTM": 0xE8, "TM": 0xF0, "RM": 0xF8, "TF": 0x120, "PF": 0x140, "RF": 0x148, "PROFILE": 0x1D0,
-            "RULES": 0x1D8, "MAP": 0x1E0},
+    "GSP": {"INPUT": 0x18, "BM": 0xE0, "WTM": 0xE8, "TM": 0xF0, "RM": 0xF8, "AIRCRAFT": 0x108, "TF": 0x120, "PF": 0x140,
+            "RF": 0x148, "PROFILE": 0x1D0, "RULES": 0x1D8, "MAP": 0x1E0},
+    # CAircraftManager (a CTowerManager): +0x8/+0x10 vector<CAircraft*>
+    "AM": {"LIST": 0x8},
+    # CAircraft (a CBaseTower: id, type, position, angle, rng, shots, slots, removed at the CBaseTower offsets)
+    "AIR": {"ROTATES": 0x261, "TARGET_DIRTY": 0x33F, "MODE": 0x340, "PREV_MODE": 0x344, "HAS_PATH": 0x358,
+            "PATH_INDEX": 0x360, "ON_PATH": 0x364, "DIST": 0x368, "VEL": 0x36C, "CENTRE": 0x374, "TARGET": 0x380,
+            "PATROL": 0x3B0, "PATROL_IDX": 0x3C0, "PURSUIT": 0x408, "USER_TOWER": 0x428, "RADIUS": 0x430,
+            "SPEED": 0x434, "USE_TARGET_PATH": 0x438, "CURVE_IDX": 0x43C, "CURVE_TARGET": 0x458, "JOIN_T": 0x478,
+            "JOIN_D": 0x480},
     "MAP": {"RECT": 0x68},
     "PROFILE": {"CLOCK": 0x28, "STARTED": 0x38, "GAME_TYPE": 0x90, "GAME_MODE": 0x94, "DIFFICULTY": 0x98,
                 "LIVES": 0xBC, "CASH": 0xE0, "INCOME": 0x118, "INCOME_MULT": 0x138, "TOWERS": 0x188, "POWERS": 0x1A0,
@@ -374,7 +448,7 @@ LAYOUT: dict[str, dict[str, int]] = {
     "TOWER": {"POS": 0xB0, "ID": 0x110, "TYPE": 0x118, "CHILDREN": 0x128, "REMOVED": 0x184, "UL0": 0x190,
               "UL1": 0x1A0, "SPENT": 0x1B4, "SLOTS": 0x228, "TARGET_MODE": 0x244, "SHOTS": 0x31C, "RNG": 0x330,
               "HAND": 0x33E, "ANGLE": 0xBC, "MANUAL_DIRTY": 0x108, "MANUAL_TARGET": 0x264, "LAUNCH_OFFSET": 0x2D8,
-              "LAUNCH_ROT": 0x2E0},
+              "LAUNCH_ROT": 0x2E0},  # CHILDREN +0x128 = vector<CAircraft*> (tower.aircraft_vec_type)
     # CInput (gsp+0x18): touch i at +0x8 + 0x58 i; state mask at entry +0x4, CVec2 of type t at entry +0x8 + 8 t
     "INPUT": {"STATE": 0xC, "POS": 0x10, "STRIDE": 0x58},
     "SLOT": {"WEAPON": 0x8, "ENABLED": 0x10},
