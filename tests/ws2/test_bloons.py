@@ -612,6 +612,49 @@ def test_regrow_climbs_one_layer_at_a_time(harness):
     assert all(b.health[i] == 10 for i in range(b.n) if b.alive[i])
 
 
+def test_regrow_due_in_the_pop_tick_shortens_the_childrens_history(harness):
+    """[fix-regen] CRegenStatusEffect::Process @0x1001eaba2 -> UpgradeBloon @0x1001eac20 pops the history back in
+    CBloon::Process; CBloonManager::Process then pops the marked bloon (@0x10010baad) instead of upgrading it, and
+    PopBloon's GetCopy hands the shortened history to the child, whose Apply pushes its own type. Real lineage (mine
+    Arena trace, slot 0): Yellow -> Green popped in its due tick -> Blue -> Red, which regrows Blue, then Yellow."""
+    h = harness()
+    side, green = _regrow_child(h)  # Yellow popped: Green, history (Yellow, Green)
+    b = side.bloons
+    ix = {n: h.gd.bloon_order.index(n) for n in ("Red", "Blue", "Green", "Yellow")}
+    assert b.regrow_history[green] == (ix["Yellow"], ix["Green"])
+    r = b.row_of(green)
+    b.regrow_timer[r] = f32(2.995)  # due in the next tick
+    bloons.mark_damage(side, r, 0.0)
+    tick(h)
+    assert alive_types(h) == ["Blue"]
+    blue = int(b.id[b.n - 1])
+    assert b.regrow_history[blue] == (ix["Yellow"], ix["Blue"])  # not (Yellow, Green, Blue)
+    assert b.regrow_timer[b.row_of(blue)] == f32(f32(f32(2.995) + f32(DT)) - f32(3.0))  # the remainder
+    bloons.mark_damage(side, b.row_of(blue), 0.0)
+    tick(h)
+    red = int(b.id[b.n - 1])
+    assert alive_types(h) == ["Red"] and b.regrow_history[red] == (ix["Yellow"], ix["Blue"], ix["Red"])
+    _ticks_to_regrow(h, side, ["Red"])
+    assert alive_types(h) == ["Blue"]
+    _ticks_to_regrow(h, side, ["Blue"])
+    assert alive_types(h) == ["Yellow"]  # skips Green
+
+
+def test_regrow_due_in_the_pop_tick_with_one_entry_keeps_it(harness):
+    """A one-entry history is left alone (UpgradeBloon @0x1001eac37: size < 2 returns)."""
+    h = harness()
+    side = field(h, 1)
+    b = side.bloons
+    bid = add(h, "Yellow", regrow=True)
+    r = b.row_of(bid)
+    b.regrow_timer[r] = f32(2.995)
+    bloons.mark_damage(side, r, 0.0)
+    tick(h)
+    kid = int(b.id[b.n - 1])
+    ix = {n: h.gd.bloon_order.index(n) for n in ("Green", "Yellow")}
+    assert alive_types(h) == ["Green"] and b.regrow_history[kid] == (ix["Yellow"], ix["Green"])
+
+
 def test_regrow_target_choice(wgd):
     t = bloons.tables(wgd)
     ix = t.index

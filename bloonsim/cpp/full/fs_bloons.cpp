@@ -794,7 +794,13 @@ void process_bloons(Ctx& c) {
             std::vector<NewRow> pending;
             for (i64 i : todo) {
                 if (leak[i]) do_leak(c, side, i);
-                else if (b.popped[i]) pop_recursive(c, side, i, pending);
+                else if (b.popped[i]) {
+                    // [fix-regen] engine.bloons._regen_pop_back: CRegenStatusEffect::UpgradeBloon @0x1001eac20 pops
+                    // the history back in CBloon::Process; PopBloon then copies the shortened history to the children
+                    if (due[i] && b.regrow_history.st[i] && b.regrow_history.v[i].size() >= 2)
+                        b.regrow_history.v[i].pop_back();
+                    pop_recursive(c, side, i, pending);
+                }
                 else if (due[i]) do_regrow(c, side, i, pending);
             }
             flush(b, pending);

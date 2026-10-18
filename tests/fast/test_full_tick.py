@@ -321,6 +321,46 @@ def test_regrow_status_copy_identical(gd, cfull):
         and float(kept[0].remaining) > 7.0  # full duration at the regrow, then counting down
 
 
+def test_regrow_due_in_the_pop_tick_identical(gd, cfull):
+    """[fix-regen] A regrow Green (history Yellow, Green) marked popped in the tick its regen timer comes due: the
+    history loses its back first (CRegenStatusEffect::UpgradeBloon @0x1001eac20), so the Blue child carries
+    (Yellow, Blue) and later regrows into Yellow. C++ (fs_bloons process_bloons) and Python agree tick for tick."""
+    from bloonsim.engine import bloons as eb
+    from bloonsim.engine.phases import StepContext
+    from bloonsim.f32 import f32
+    from bloonsim.fast import Rollout, bridge
+
+    m = _idle_match(gd, "py", "park", digest_every=0)
+    m.step(5)
+    ms = m.state
+    side = ms.sides[0]
+    order = list(gd.bloon_order)
+    bid = eb.add_bloon(side, gd, StepContext(ms=ms, gd=gd, tick=ms.tick), "Green", sent=True, camo=False, regrow=True)
+    b = side.bloons
+    row = b.row_of(bid)
+    b.spawned_type_idx[row] = order.index("Yellow")
+    b.regrow_history[bid] = (order.index("Yellow"), order.index("Green"))
+    b.regrow_timer[row] = f32(2.995)
+    eb.mark_damage(side, row, 0.0)
+    assert bridge.check_supported(ms, gd) is None
+    py = Match.from_state(ms, gd)
+    r = Rollout(ms, gd)
+    assert r.is_native
+    py.step(1)
+    r.step(1)
+    assert r.digest() == py.digest()
+    pb = py.state.sides[0].bloons
+    kids = [int(pb.id[i]) for i in range(pb.n) if pb.alive[i] and int(pb.id[i]) > bid]
+    assert len(kids) == 1 and pb.regrow_history[kids[0]] == (order.index("Yellow"), order.index("Blue"))
+    for _ in range(8):
+        py.step(25)
+        r.step(25)
+        assert r.digest() == py.digest(), py.tick
+    assert r.python_ticks == 0
+    assert [gd.bloon_order[int(pb.type_idx[i])] for i in range(pb.n) if pb.alive[i] and int(pb.id[i]) > bid] \
+        == ["Yellow"]
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Rollout
 # ---------------------------------------------------------------------------------------------------------------
