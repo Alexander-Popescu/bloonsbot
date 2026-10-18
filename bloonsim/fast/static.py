@@ -1156,6 +1156,8 @@ def _weapon(gd: "GameData", w: Any, ref: tuple) -> dict[str, Any]:
         # engine.weapons.weapon_sprite_draw runs only for DefaultSprite + RotatesToTarget + a FirePosition
         "sprite_draw": bool(p.get("DefaultSprite")) and bool(p.get("RotatesToTarget", True)) and wfp is not None,
         "ref": ref, "base_cooldown": base_cooldown(w), "base_fire_delay": base_fire_delay(w),
+        # [D] abilities.ability_cooldown's base (TowerView.ability_ready in the native observation, fs_obs.cpp)
+        "cooldown_time": f32(float(p.get("CooldownTime", 0.0))),
         "target_range": f32(float(p.get("TargetRange", 0.0))),
         "requires_target": p.get("RequiresTargetToFire", True) is not False,
         "can_fire_no_target_round": bool(p.get("CanFireWithNoTargetsAndRoundInProgress")),

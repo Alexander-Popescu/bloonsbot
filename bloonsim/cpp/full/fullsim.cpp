@@ -9,6 +9,7 @@
 //   Sim.clone() / Sim.dump()      copy / export pack
 //   Sim.submit(...)               queue a natively applied action (SendBloons, Bloon Boost, [C3] tower actions)
 //   Sim.state_hash(logs=False)    [C5] 64-bit hash of the exported state (fs_hash.cpp), for sampling checks
+//   Sim.observation(...) / Sim.outcome()  [D] build_observation / the match outcome without an export (fs_obs.cpp)
 //   accessors for rollouts: tick, lives(p), game_over(p), cash(p), result(), queue_len(side), ...
 //   gil_stats() / set_release_gil(on) / PREWARMED   [C5] GIL-free stepping (see "GIL and threads" below)
 #include "fs.h"
@@ -36,6 +37,7 @@
 #include "fs_subtowers.cpp"  // package 7: sub-towers, lifetimes, abilities
 #include "fs_powers.cpp"    // package 8: powers
 #include "fs_hash.cpp"  // [C5] Sim.state_hash
+#include "fs_obs.cpp"   // [D] Sim.observation / Sim.outcome (native observation path)
 
 namespace fs {
 
@@ -131,6 +133,8 @@ static const char* const PREWARM[] = {
     "BloonPower_MegaBoost", "UpgradeBloon",
     // dynamic keys
     "Rainbow", "MOAB", "BFB", "side0.clock_seed", "side1.clock_seed", "cash_collectable", "cash_bank",
+    // [D] fs_obs.cpp (powers.cooldown_of reducers)
+    "boost_reducer",
 };
 
 static bool val_has_obj(const Val& v) {
@@ -494,6 +498,16 @@ static PyObject* sim_state_hash(PySim* self, PyObject* args, PyObject* kwargs) {
     return PyLong_FromUnsignedLongLong((unsigned long long)h);
 }
 
+// [D] fs_obs.cpp: build_observation on the live state (holds the GIL, reads only), the outcome without an export
+static PyObject* sim_observation(PySim* self, PyObject* const* args, Py_ssize_t nargs) {
+    SIM_GUARD(self, nullptr);
+    return obs_build(*self->s, args, nargs);
+}
+static PyObject* sim_outcome(PySim* self, PyObject*) {
+    SIM_GUARD(self, nullptr);
+    return obs_outcome(*self->s);
+}
+
 static PyObject* sim_clear_log(PySim* self, PyObject*) {
     SIM_GUARD(self, nullptr);
     State& s = *self->s;
@@ -656,6 +670,10 @@ static PyMethodDef SIM_METHODS[] = {
      "step(n, skip_first=False, stop=None) -> (ticks run, code): 0 done, 1 match over, 2 needs Python, 3 stopped."},
     {"state_hash", (PyCFunction)(void (*)(void))sim_state_hash, METH_VARARGS | METH_KEYWORDS,
      "[C5] state_hash(logs=False) -> 64-bit hash of the exported state (fs_hash.cpp; not the Python state_digest)."},
+    {"observation", (PyCFunction)(void (*)(void))sim_observation, METH_FASTCALL,
+     "[D] observation(player, vis, since_tick, pre_events, pre_results) -> Observation | str (fs_obs.cpp)."},
+    {"outcome", (PyCFunction)sim_outcome, METH_NOARGS,
+     "[D] (tick, round, result|None, lives, cash, income, rejected) without an export."},
     {"clone", (PyCFunction)sim_clone, METH_NOARGS, "Independent copy."},
     {"dump", (PyCFunction)sim_dump, METH_NOARGS, "Export pack (bloonsim/fast/bridge.py)."},
     {"clear_log", (PyCFunction)sim_clear_log, METH_NOARGS, "Forget the new events / action results."},
@@ -704,6 +722,11 @@ static PyObject* mod_reset_gil_stats(PyObject*, PyObject*) {
     Py_RETURN_NONE;
 }
 
+static PyObject* mod_obs_register(PyObject*, PyObject* spec) {
+    EngineWrite xl;  // [D] interns the event kind / reject reason values
+    return obs_register(spec);
+}
+
 static PyObject* mod_prof_reset(PyObject*, PyObject*);  // [C4a] FS_PROFILE timers (defined below)
 static PyObject* mod_prof_table(PyObject*, PyObject*);
 
@@ -715,6 +738,8 @@ static PyMethodDef MODULE_METHODS[] = {
     {"set_release_gil", (PyCFunction)mod_set_release_gil, METH_O,
      "[C5] Enable / disable GIL-free runs of Sim.step (process-wide); returns the previous setting."},
     {"reset_gil_stats", (PyCFunction)mod_reset_gil_stats, METH_NOARGS, "[C5] Zero the gil_stats counters."},
+    {"obs_register", (PyCFunction)mod_obs_register, METH_O,
+     "[D] Register the Observation dataclasses for Sim.observation (bloonsim/fast/obs.py)."},
     {nullptr, nullptr, 0, nullptr}};
 
 }  // namespace fs

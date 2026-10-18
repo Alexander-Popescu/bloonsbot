@@ -16,6 +16,8 @@ Python engine, then go back to C++ as soon as the state is supported again. Resu
     r.step(3600, stop=StopWhen(lives_below=(150, None), round_reached=20))  # [C3] native stop conditions
     r.stopped                          # "lives0" / "lives1" / "round" / "queue" / None (budget or match end)
     r2 = r.clone()
+    obs = r.observe(0, since_tick=0)   # [D] build_observation natively (no export while native)
+    r.outcome()                        # [D] lives / cash / income / round / result without an export
     ms = r.state                       # exported MatchState (read it; call invalidate() after editing it)
 
 Fallback accounting [C2/C5]: every tick run on Python is counted in ``fallback_counts`` (``FallbackReason`` -> ticks;
@@ -77,11 +79,29 @@ class StopWhen:
         return None
 
 
+@dataclass(frozen=True, slots=True)
+class RolloutOutcome:
+    """[D] :meth:`Rollout.outcome`: what a learner reads at the end of a match (or at any tick), without an export.
+    ``rejected`` counts the action results not accepted so far (all players); ``winner`` / ``reason`` are those of
+    ``state.result`` (None while ``over`` is False)."""
+
+    tick: int
+    round: int
+    over: bool
+    winner: int | None
+    reason: str | None
+    lives: tuple[int, int]
+    cash: tuple[float, float]
+    income: tuple[float, float]
+    rejected: int
+
+
 class Rollout:
     """See the module docstring. ``copy=False`` adopts ``state`` (it then belongs to the Rollout)."""
 
     __slots__ = ("gd", "_ms_v", "_tmpl", "_sim", "_dirty", "_match", "python_ticks", "native", "options", "_py_i",
-                 "_sim_i", "require_native", "fallback_counts", "_why", "stopped", "_stop", "_stop_pack")
+                 "_sim_i", "require_native", "fallback_counts", "_why", "stopped", "_stop", "_stop_pack",
+                 "obs_fallbacks")
 
     # [C4a] a native clone's Python mirror is built on first use: ``_tmpl`` holds bridge.template_spec (the logs as of
     # the clone) until then, so a clone that is only stepped and read through the Sim accessors never builds it
@@ -111,6 +131,8 @@ class Rollout:
         self.python_ticks = 0
         #: FallbackReason -> ticks run on Python for it (this Rollout only; a clone starts empty)
         self.fallback_counts: Counter[FallbackReason] = Counter()
+        #: [D] FallbackReason -> observations built by the Python builder (``observe`` with the native path on)
+        self.obs_fallbacks: Counter[FallbackReason] = Counter()
         #: Match options of the Python fallback ticks (``Match.options()``); phase overrides disable the C++ engine
         self.options = dict(options or {})
         #: True: a tick that would run on Python raises NativeRequired (None = BLOONSIM_REQUIRE_NATIVE)
@@ -212,6 +234,7 @@ class Rollout:
         r.options = self.options
         r.python_ticks = 0
         r.fallback_counts = Counter()
+        r.obs_fallbacks = Counter()
         r.require_native = self.require_native
         r._why = self._why
         r.stopped = None
@@ -404,6 +427,69 @@ class Rollout:
             out.extend((seq, acc, reason) for _t, _p, seq, acc, reason in sim.results_since(self._sim_i))
             self._sim_i = sim.n_results
         return out
+
+    # ---- [D] observations and outcome without an export ----
+    @property
+    def config(self) -> Any:
+        """``state.config`` (read without building a pending clone template)."""
+        ms = self._ms_v
+        return ms.config if ms is not None else self._tmpl[0]
+
+    def _mirror_logs(self) -> tuple[list, list]:
+        """(events, action results) of the Python mirror: what the exports so far wrote (the Sim holds the rest)."""
+        ms = self._ms_v
+        if ms is None:
+            return self._tmpl[5], self._tmpl[4]
+        return ms.events.events, ms.action_results
+
+    def observe(self, player: int, visibility: Any = None, since_tick: int = 0, *,
+                native: bool | None = None) -> Any:
+        """``build_observation(state, gd, player, visibility, since_tick)`` (``visibility`` defaults to
+        ``config.visibility[player]``). While the Rollout is native it is built by ``Sim.observation`` (fs_obs.cpp)
+        without exporting the state; otherwise, or when a field is not native, by the Python builder on the exported
+        state, counting the :class:`FallbackReason` in :attr:`obs_fallbacks` (a ``require_native`` Rollout raises
+        :class:`NativeRequired` instead). ``native``: None = ``bloonsim.fast.obs.NATIVE_OBSERVATION``; False always
+        uses the Python builder (no fallback is counted)."""
+        from bloonsim.fast import obs
+
+        vis = visibility if visibility is not None else self.config.visibility[player]
+        if obs.NATIVE_OBSERVATION if native is None else native:
+            sim = self._sim
+            if sim is not None:
+                why = obs.ensure_registered()
+                if why is None:
+                    ev, res = self._mirror_logs()
+                    pe, pr = obs.mirror_parts(ev, res, player, vis, since_tick) if (ev or res) else (None, None)
+                    o = sim.observation(player, obs.vis_pack(vis), since_tick, pe, pr)
+                    if not isinstance(o, str):
+                        return o
+                    why = FallbackReason("observation", o)
+            else:
+                why = self._why or FallbackReason("disabled", "the Rollout runs on the Python engine")
+            if self.require_native:
+                raise NativeRequired(why, tick=self.tick)
+            self.obs_fallbacks[why.counted()] += 1
+        from bloonsim.match.observation import build_observation
+
+        return build_observation(self.state, self.gd, player, vis, since_tick)
+
+    def outcome(self) -> RolloutOutcome:
+        """[D] Lives, cash, income, round, result and the rejected-action count, read from the Sim while native (no
+        export, no digest), else from the Python state."""
+        sim = self._sim
+        if sim is not None:
+            tick, rnd, res, lives, cash, income, rejected = sim.outcome()
+            rejected += sum(1 for a in self._mirror_logs()[1] if not a.accepted)
+            return RolloutOutcome(tick=tick, round=rnd, over=res is not None, winner=res[0] if res else None,
+                                  reason=res[1] if res else None, lives=lives, cash=cash, income=income,
+                                  rejected=rejected)
+        ms = self._ms
+        p0, p1 = ms.players
+        r = ms.result
+        return RolloutOutcome(tick=ms.tick, round=ms.round.current, over=r is not None,
+                              winner=r.winner if r is not None else None, reason=r.reason if r is not None else None,
+                              lives=(p0.lives, p1.lives), cash=(p0.cash, p1.cash), income=(p0.income, p1.income),
+                              rejected=sum(1 for a in ms.action_results if not a.accepted))
 
     def digest(self, **kw: Any) -> str:
         from bloonsim.match.snapshot import state_digest
