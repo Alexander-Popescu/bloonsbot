@@ -168,6 +168,33 @@ def test_deterministic_and_worker_independent(gd) -> None:
     assert [r["seed"] for r in other["records"]] != [r["seed"] for r in s0["records"]]
 
 
+def test_variant_spec_and_pairs() -> None:
+    from bloonsim.eval.harness import pair_wdl, variant_spec
+
+    assert variant_spec("search", "belief=ledger") == "search:default,belief=ledger"
+    assert variant_spec("search:legacy_kill", "kill_finder=1") == "search:legacy_kill,kill_finder=1"
+    with pytest.raises(ValueError):
+        variant_spec("meta", "belief=ledger")
+    with pytest.raises(AttributeError):
+        variant_spec("search", "no_such_flag=1")
+    a = [{"score": s} for s in (1.0, 0.0, 0.5, 1.0)]
+    b = [{"score": s} for s in (1.0, 1.0, 0.0, 0.5)]
+    assert pair_wdl(a, b) == WDL(1, 1, 2)
+
+
+@pytest.mark.needs_game_data
+def test_ablation_pairs_identical_games(gd) -> None:
+    # a no-op override (the preset's own name) must reproduce every game exactly: the pairing is on identical draws
+    cfg = EvalConfig(bot="search:off", opponent="easy", maps=("park",), seed=5, rounds=6, max_games=2, batch=2,
+                     workers=2, sprt_stop=False, ablate="name=off")
+    s = evaluate(cfg, gd)
+    ab = s["ablation"]
+    assert ab["variant"] == "search:off,name=off"
+    assert [_key(r) for r in s["records"]] == [_key(r) for r in ab["records"]]
+    assert ab["pairs"]["d"] == 2 and ab["mean_score_diff"] == 0.0
+    assert "Ablation" in to_markdown(s)
+
+
 @pytest.mark.slow
 @pytest.mark.needs_game_data
 def test_self_play_elo_covers_zero(gd, slow_ok) -> None:

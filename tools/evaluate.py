@@ -6,6 +6,10 @@ Usage (from the worktree root, through tools/venv_run.py):
                     [--elo0 0] [--elo1 50] [--alpha 0.05] [--beta 0.05] [--no-sprt-stop]
                     [--period 4,8] [--delay 0,12] [--no-phase] [--latency 0,0] [--adjudicate lives|draw]
                     [--check-fraction 0] [--kill-window 60] [--json out.json] [--md out.md] [--title T]
+                    [--ablate key=value[,key=value]]
+
+--ablate (decision-player bots): every game is played twice on identical draws, by the bot and by the bot with
+the SearchConfig overrides (belief=ledger, kill_finder=0, checkpoint_reserve=1, ...); the SPRT decides on the pairs.
 
 Player specs (--bot / --opponent): meta, easy, scripted:<strategy>[,k=v], search[:<preset>],
 br[:killfinder|legacy|greedy|external][,k=v] (default killfinder: the exact kill finder; greedy: fallback stub), exploiters[:<name>], replay:<path> (stub), <module>:<function> (a PlayerSpec
@@ -51,6 +55,8 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--check-fraction", type=float, default=0.0)
     ap.add_argument("--kill-window", type=float, default=60.0)
     ap.add_argument("--timeout", type=float, default=None)
+    ap.add_argument("--ablate", default=None, help="SearchConfig overrides, e.g. belief=ledger or kill_finder=0: "
+                                                   "every game is also played with them; SPRT on the pairs")
     ap.add_argument("--json", default=None)
     ap.add_argument("--md", default=None)
     ap.add_argument("--title", default=None)
@@ -69,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
         sprt=SPRT(A.elo0, A.elo1, A.alpha, A.beta), sprt_stop=not A.no_sprt_stop, adjudicate=A.adjudicate,
         jitter=Jitter(period=_pair(A.period, int), phase=not A.no_phase, delay=_pair(A.delay, int),
                       latency_s=_pair(A.latency, float)),
-        check_fraction=A.check_fraction, kill_window_s=A.kill_window, timeout_s=A.timeout)
+        check_fraction=A.check_fraction, kill_window_s=A.kill_window, timeout_s=A.timeout, ablate=A.ablate)
     print(f"evaluate: {cfg.bot} vs {cfg.opponent}, maps {','.join(cfg.maps)}, seed {cfg.seed}, max {cfg.max_games} "
           f"games, batch {cfg.batch}, workers {cfg.workers or 'all'}", flush=True)
     try:
