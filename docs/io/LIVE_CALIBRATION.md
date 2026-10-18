@@ -1,7 +1,7 @@
 # Live calibration runbook (real client, macOS)
 
-These are the first steps of the screen layer against the real Bloons TD Battles 1 client (Steam, v6.24). Steps 1–6
-only **read** the screen. Real input (step 7) happens only in **offline modes**: the tutorial, or a solo match
+These are the first steps of the screen layer against the real Bloons TD Battles 1 client (Steam, v6.24). Steps 1–6b
+only **read** the screen; 6b is the recording plan for measuring perception and latency offline. Real input (step 7) happens only in **offline modes**: the tutorial, or a solo match
 against nobody. **Never use it in an online match** until it has been tested offline. Design and accuracy are in
 [README.md](README.md).
 
@@ -146,12 +146,73 @@ python -m bloonsim.screen live --calib screen_calibration/calib.json --loadout D
 ```
 
 This runs the estimator at 10 Hz for 60 s and prints a summary every second: round, cash, lives, bloon counts per
-side, opponent towers, opponent cash and income bounds, powers, per-stage timings and flags.
+side, opponent towers, opponent cash and income bounds, powers, per-stage timings and flags. It ends with the
+loop rate, the observation latency (capture → Observation: mean, p50, p90, p95, max per stage) and the
+`reaction_delay_ticks` it implies. Add `--latency-log screen_calibration/latency_<map>.jsonl` to keep one line per
+frame. The command only reads (`live.py` pipeline, capture on its own thread, no executor).
 
 * `timings ms`: the total should stay under 100. The first frames are slower while the worker processes start.
+* `age ... ms` on each line is the latency of that frame. On the synthetic loop it is about 110–140 ms.
 * `side_mismatch`: if true, recheck step 3 (`--side`).
 * `cash_disagreements`: if it climbs, the cash box or OCR size is off.
 * If the window size changed since calibration, the command refuses: recalibrate.
+
+## 6b. Recording plan (read-only)
+
+These recordings let us fix the layout, measure perception against hand labels, and measure capture and
+observation latency on the real client, all offline afterwards. Nothing here sends input. `tools/record_frames.py`
+only calls the capture classes, and a test checks that it contains no input calls.
+
+**Where to record.** The best source is **Battles TV replays** (spectating needs no input from the bot). Both
+fields are busy and the opponent's towers are real. Your own offline or solo matches are second best: you play by
+hand while the tool records. Use the three maps the decision layer is evaluated on first: `park`, `the_rift` and
+`hydro_dam`. Then, if time allows, the other competitive maps: `offside`, `shipwreck`, `mine`, `interchange`.
+
+**Command form** (repo root, the venv Python as above). Each clip goes into its own directory:
+
+```
+python tools/record_frames.py --list-windows                     # once: the game window must be found
+python tools/record_frames.py --out screen_calibration/rec/<map>/<clip> --map <map> --side <left|right> \
+    --label "<what is on screen>" --seconds <s> --hz <hz>        # or --frames N for stills
+```
+
+`--side` is the map side of the player whose view this is (in a replay: the player shown on the screen-left
+field, normally `left`). Note the round and anything unusual in `--label`.
+
+| # | clip name | when | settings | frames | what it is for |
+|---|---|---|---|---|---|
+| 1 | `s1_idle` | before round 1, nothing selected | `--frames 1` | 1 | field calibration, HUD numbers and anchors |
+| 2 | `s2_panel` | a tower selected (upgrade panel open; own match only) | `--frames 1` | 1 | panel layout: pips, sell value, targeting word |
+| 3 | `s3_send` | send menu open, camo and regrow off (own match only) | `--frames 1` | 1 | send cells: live, unaffordable, locked |
+| 4 | `s4_toggles` | send menu open, camo and regrow on (own match only) | `--frames 1` | 1 | toggle states |
+| 5 | `s5_power` | a power just used, on cooldown (own match only) | `--frames 1` | 1 | cooldown overlay |
+| 6 | `c1_early` | rounds 3–6, a few spaced bloons | `--seconds 20 --hz 5` | 100 | perception on easy frames, tower identification |
+| 7 | `c2_mid` | rounds 12–16, grouped sends, camo / regrow | `--seconds 20 --hz 5` | 100 | perception on overlapping groups and variants |
+| 8 | `c3_late` | round 22 or later, Ceramics and MOAB-class | `--seconds 20 --hz 5` | 100 | perception on dense frames and blimps |
+| 9 | `c4_boost` | late round with Bloon Boost or replay at 2x, if possible | `--seconds 10 --hz 10` | 100 | tracking at 2x, capture rate under load |
+| 10 | `t1_timing` | any moment | `--seconds 10 --hz 30` | about 300 captures (most images dropped) | capture time and maximum capture rate (`capture_ms` in `index.jsonl`) |
+
+That is about 500 saved frames per map, about 1.5 GB of PNG (full window, Retina). For the three first maps it
+is about 4.5 GB, all in `screen_calibration/` (git-ignored, never uploaded).
+
+**Then, on the same replay or match** (read-only), measure the real observation latency for one minute per map:
+
+```
+python -m bloonsim.screen live --calib screen_calibration/calib_<map>.json --loadout <loadout> --seconds 60 \
+    --latency-log screen_calibration/latency_<map>.jsonl
+```
+
+The `reaction_delay_ticks` it prints is what the decision layer's simulated reaction delay should be set to
+(`FreshnessLog.reaction_delay_ticks()`; add the decision time and the input latency once those are measured).
+
+**Offline afterwards** (no game needed; done in the repository):
+
+1. Calibrate on `s1_idle` of each map and fix `layout_live.json` with `s1`–`s5` (step 4).
+2. Label every 10th frame of `c1`–`c4`: bloon centre, type, camo, regrow. That is 10 frames per clip and 40 per
+   map.
+3. Score the detector on the labels with `evaluate.score_bloons`, under the same protocols as the synthetic bench
+   (visible fraction estimated from the labels).
+4. Compare `capture_ms` and the `live` latency log with the synthetic numbers in [README.md](README.md).
 
 ## 7. First real input: offline only
 
@@ -199,5 +260,8 @@ client needs between clicks (`Timing` in `actuator.py`), and whether Escape dese
 * Whether `CGWindowListCreateImage` works or only `--cli` does.
 * The final `layout_live.json`, and the `calibrate` output for 2–3 maps.
 * `read` results against the true values on the screenshots: number errors, upgrade panel, powers, send menu.
-* `live` timings and flags.
+* `live` timings and flags, the observation latency summary and `reaction_delay_ticks` per map, and the
+  `--latency-log` files.
+* The recordings of step 6b (they stay in `screen_calibration/`; tell us where they are and what each `--label`
+  says), including the `t1_timing` capture rate.
 * For step 7: which actions verified, and any that needed different timing or hotkeys.

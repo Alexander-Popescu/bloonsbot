@@ -32,8 +32,10 @@ class SimGameWindow:
     seed: int = 1
     me: int = 0
     log: list[str] = field(default_factory=list)
+    noise_bank: int = 0  # > 0: cycle this many pre-drawn noise fields instead of drawing noise per frame
 
     def __post_init__(self) -> None:
+        self._noise: list | None = None
         ensure_pygame()
         from bloonsim.match.config import Loadout, MatchConfig
         from bloonsim.match.match import Match
@@ -72,9 +74,18 @@ class SimGameWindow:
         self.hud.observe(obs, self.ui)
         canvas = self.renderer.render(obs, self.ui)
         d = self.degrade
-        d = Degrade(d.scale, d.offset, d.pad, d.noise, d.blur, d.background, d.jpeg_quality, d.seed + self._frame_i)
+        bank = self.noise_bank and d.noise > 0
+        d = Degrade(d.scale, d.offset, d.pad, 0.0 if bank else d.noise, d.blur, d.background, d.jpeg_quality,
+                    d.seed + self._frame_i)
         self._frame_i += 1
         frame, geo = embed(canvas, d)
+        if bank:  # a few pre-drawn noise fields, cycled (a real-time loop cannot afford fresh Gaussian noise)
+            if self._noise is None or self._noise[0].shape != frame.shape:
+                rng = np.random.default_rng(self.seed)
+                self._noise = [np.round(rng.normal(0.0, self.degrade.noise, frame.shape)).astype(np.int16)
+                               for _ in range(self.noise_bank)]
+            nz = self._noise[self._frame_i % len(self._noise)]
+            frame = np.clip(frame.astype(np.int16) + nz, 0, 255).astype(np.uint8)
         win = self.window(frame.shape)
         self._last_geo = geo.with_window(win)
         return frame, win
@@ -118,3 +129,72 @@ class SimGameWindow:
 
     def sleep(self, seconds: float) -> None:
         self.advance(seconds)
+
+
+class RealtimeSimGame:
+    """``SimGameWindow`` running on the wall clock, for the asynchronous loop: the match advances to
+    ``(now - start) * speed`` game seconds whenever it is captured or clicked, input and capture may come from
+    different threads (one lock), ``sleep`` is real time. ``applied`` records, per input event, the wall time it
+    was delivered and the match tick it landed on (the game-side input latency is at most one tick here)."""
+
+    def __init__(self, win: SimGameWindow, *, speed: float = 1.0, clock: Any = None) -> None:
+        import threading
+        import time
+
+        self.win = win
+        self.speed = speed
+        self.clock = clock or time.monotonic
+        self._sleep = time.sleep
+        self._lock = threading.RLock()
+        self._t0 = self.clock()
+        self._tick0 = win.match.tick
+        self.applied: list[tuple[str, float, int]] = []
+        self.grabs = 0
+
+    def _sync(self) -> None:
+        want = self._tick0 + int((self.clock() - self._t0) * self.speed / DT)
+        n = want - self.win.match.tick
+        if n > 0:
+            self.win.match.step(n)
+
+    def now(self) -> float:
+        with self._lock:
+            self._sync()
+            return self.win.now()
+
+    def grab(self) -> tuple[np.ndarray, WindowInfo]:
+        with self._lock:
+            self._sync()
+            self.grabs += 1
+            return self.win.grab()
+
+    @property
+    def true_geometry(self) -> FrameGeometry:
+        with self._lock:
+            return self.win.true_geometry
+
+    def _input(self, kind: str, fn: Any, *args: Any) -> None:
+        with self._lock:
+            self._sync()
+            fn(*args)
+            self.applied.append((kind, self.clock(), self.win.match.tick))
+
+    def move(self, x: float, y: float) -> None:
+        with self._lock:
+            self.win.move(x, y)
+
+    def click(self, x: float, y: float, button: str = "left") -> None:
+        self._input("click", self.win.click, x, y, button)
+
+    def down(self, x: float, y: float) -> None:
+        self._input("down", self.win.down, x, y)
+
+    def up(self, x: float, y: float) -> None:
+        with self._lock:
+            self.win.up(x, y)
+
+    def key(self, name: str) -> None:
+        self._input("key", self.win.key, name)
+
+    def sleep(self, seconds: float) -> None:
+        self._sleep(max(0.0, seconds))
