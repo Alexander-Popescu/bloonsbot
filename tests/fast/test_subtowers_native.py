@@ -320,8 +320,9 @@ def test_overclock_tap_pick_and_target(egd, cfull, subset):
 
 @pytest.mark.slow
 def test_overclock_between_rounds_and_sentry_target(egd, cfull, subset):
-    """A direct Overclock on a sentry (a sub-tower is a valid target) and a tap / pick between rounds (the manual
-    weapon's wind-up waits for the round start with flags["ability_target"] set)."""
+    """A direct Overclock on a sentry (a sub-tower is a valid target) and a tap / pick on the other field, then 2400
+    ticks every tick (the 60 s modifiers end, the sentry expires with the modifier on it). (CRoundManager+0x40 is never
+    cleared after round 1 in a match, so the manual weapons' between-rounds freeze is not reachable here.)"""
     from bloonsim.match.actions import UseAbility
 
     ms = _eng_zoo(egd, ("MonkeyEngineer@2/4", "DartMonkey@2/2", "MonkeyEngineer@2/4", "MonkeyVillage@2/2"), rnd=8)
@@ -330,15 +331,13 @@ def test_overclock_between_rounds_and_sentry_target(egd, cfull, subset):
         m.step(10)
     e0 = _towers(m.state, 0, "MonkeyEngineer")
     sentry = next(t.id for t in m.state.sides[0].towers.values() if t.kind == "subtower")
-    plan = {1: [(0, UseAbility(e0[0], target_tower_id=sentry))]}
-    seen, m, _ = _lockstep(egd, m.state, 120, 1, plan)
-    while m.state.sides[1].round.active:
-        m.step(30)
     e1 = _towers(m.state, 1, "MonkeyEngineer")
     d1 = _towers(m.state, 1, "DartMonkey")
-    plan = {1: [(1, UseAbility(e1[1]))], 3: [(1, UseAbility(e1[0], target_tower_id=d1[0]))]}
-    seen2, m, _ = _lockstep(egd, m.state, 2400, 1, plan)
-    assert seen["overclocked"] and seen2["ability_target"], (seen, seen2)
+    plan = {1: [(0, UseAbility(e0[0], target_tower_id=sentry)), (1, UseAbility(e1[1]))],
+            4: [(1, UseAbility(e1[1], target_tower_id=d1[0]))]}
+    seen, m, _ = _lockstep(egd, m.state, 2400, 1, plan)
+    assert seen["overclocked"] and seen["screen:open"], seen
+    assert sentry not in m.state.sides[0].towers  # expired (TowerLifetime 25 s)
 
 
 @pytest.mark.slow
@@ -381,6 +380,12 @@ def test_random_action_stream(egd, cfull, subset):
     seqs = {tid: [] for p in (0, 1) for tid, _ in ids[p]}
     typs = {tid: typ for p in (0, 1) for tid, typ in ids[p]}
     plan = {}
+    for p in (0, 1):  # every Engineer to x/4 first (Overclock), the random stream adds path-1 tiers
+        for tid, typ in ids[p]:
+            if typ == "MonkeyEngineer":
+                for k in range(4):
+                    plan.setdefault(1 + k, []).append((p, UpgradeTower(tid, 1)))
+                seqs[tid] = [1, 1, 1, 1]
     for dt in range(5, 2900, 13):
         p = rng.randrange(2)
         tid, typ = rng.choice(ids[p])
@@ -389,7 +394,8 @@ def test_random_action_stream(egd, cfull, subset):
             path = rng.randrange(2)
             s = seqs[tid] + [path]
             a1, a2 = s.count(0), s.count(1)
-            lim = (3, 4) if typ == "MonkeyEngineer" else ((4, 0) if a2 == 0 else (2, 3))
+            # patched Engineer: 3/x foam needs Effect with sub-tasks (package 3); Ninja x/4: BloonSpawnedEvent
+            lim = (2, 4) if typ == "MonkeyEngineer" else ((4, 0) if a2 == 0 else (2, 3))
             if typ == "NinjaMonkey" and a2 and a1 > 2:
                 continue
             if a1 > lim[0] or a2 > lim[1] or min(a1, a2) > 2:
@@ -414,7 +420,11 @@ def test_random_action_stream(egd, cfull, subset):
         r.step(1)
         assert r.digest() == m.digest(), m.tick
     sells = sum(isinstance(a, SellTower) for acts in plan.values() for _, a in acts)
-    assert r.python_ticks <= sells, r.fallback_counts
+    # a sale tick, then the sold Engineer's pending RandomFire (user_tower, at most its 0.6 s wait); the orphan sentry
+    # it builds is native (gated by its own type)
+    assert r.python_ticks <= 40 * sells, r.fallback_counts
+    assert all((w.kind == "action" and "SellTower" in w) or (w.kind == "task" and "randomfire" in w)
+               for w in r.fallback_counts), r.fallback_counts
     kinds = collections.Counter(type(x.action).__name__ for x in m.state.action_results if x.accepted)
     assert kinds["UseAbility"] >= 3 and kinds["UpgradeTower"] >= 5, kinds
 

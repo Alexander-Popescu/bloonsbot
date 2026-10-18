@@ -151,8 +151,10 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
         return _aircraft_reason(gd, side, t, root)  # [package 6] fs_aircraft.cpp
     sub = t.kind == "subtower"  # [package 7] CreateTower sub-towers (fs_subtowers.cpp)
     if sub:
-        if root is t or root.kind != "tower" or root.parent_id is not None or tid not in root.children:
-            return FallbackReason("tower_state", "sub-tower without a placed parent tower", tid)
+        # an orphan (its parent removed before a pending RandomFire of the removed tower built it: Python only until
+        # package 3) is gated by its own type above
+        if root is not t and (root.kind != "tower" or root.parent_id is not None or tid not in root.children):
+            return FallbackReason("tower_state", "sub-tower of a non-tower parent", tid)
         if t.children:
             return FallbackReason("tower_state", "sub-tower children", tid)
     elif t.kind != "tower" or t.parent_id is not None:
