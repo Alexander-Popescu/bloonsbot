@@ -1,7 +1,9 @@
 """MatchState <-> the full-tick C++ state (``bloonsim._cfull.Sim``).  [perf]
 
-* :func:`check_supported` refuses, with a reason, a state the C++ engine does not simulate yet. The check is done up
-  front on the whole state: the C++ engine never meets an unknown entity, task or status mid-run.
+* :func:`check_supported` refuses, with a :class:`~bloonsim.fast.FallbackReason`, a state the C++ engine does not
+  simulate yet. The check is done up front on the whole state: the C++ engine never meets an unknown entity, task or
+  status mid-run. A field is native only if every tower (its type in :data:`NATIVE_TOWER_TYPES` and its compiled
+  spec supported), live task, status, spawn modifier and pending message on it is.
 * :func:`to_sim` packs a ``MatchState`` (plain tuples, numpy buffers) and builds a ``Sim``.
 * :func:`export_into` writes a ``Sim`` back into an existing ``MatchState`` **in place** (the same PlayerState /
   SideState objects; new lists, arrays and records inside), so callers holding references keep seeing the live
@@ -14,12 +16,13 @@ of the reference (int / float / bool / None / str, float32 numpy arrays), so ``s
 from __future__ import annotations
 
 import dataclasses
+import os
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from bloonsim.constants import STATUS_FLAGS
-from bloonsim.fast import Unsupported, lib_or_raise
+from bloonsim.fast import FallbackReason, Unsupported, lib_or_raise
 from bloonsim.fast.static import data_for, ensure_map
 
 if TYPE_CHECKING:
@@ -62,77 +65,140 @@ def _default_unknowns(unk: Any) -> bool:
 _FLAG_KEYS = frozenset({"has_aura", "seq_groups", "seq_pos", "rotation_deg", "can_rotate", "facing"})
 _WPRIV_KEYS = frozenset({"rounds_since_shot"})
 
-#: Stage-2 towers / weapons / projectiles in C++ (fs_towers.cpp). False since the real-trace verification of
-#: 2026-10-17 (docs/simulator/engine_semantics.md "Verified against real trace 2026-10-17"): the C++ tower code
-#: predates the sprite FirePosition launch point, weapon-sprite fire points and the TargetsIndependently search
-#: origin, float32 fire directions, MaxShots in Fire, FirePlacementSequence clearing the target, CleanTargets,
-#: Sandbox "round in progress" and DrawSortTowers. Any state with a tower or a live task runs on Python (tick for
-#: tick, never a silent divergence) until fs_towers.cpp is re-synced; bloons, spawning, rounds, cash, sends and
-#: Bloon Boost stay native.
-NATIVE_TOWERS = False
+#: [C2] Tower types whose placed instances may run on the C++ engine (fs_towers.cpp, stage 2). A type belongs here
+#: once its C++ port is digest-equal to the Python engine on the semantics snapshot (docs/simulator/PERFORMANCE.md
+#: §9, ``tests/fast``). Empty since the real-trace verification of 2026-10-17 (docs/simulator/engine_semantics.md
+#: "Verified against real trace 2026-10-17"): the C++ tower code predates the sprite FirePosition launch point,
+#: weapon-sprite fire points and the TargetsIndependently search origin, float32 fire directions, MaxShots in Fire,
+#: FirePlacementSequence clearing the target, CleanTargets, Sandbox "round in progress" and DrawSortTowers. A field
+#: with a tower (or a tower's projectile) outside the set runs on Python, tick for tick, never a silent divergence;
+#: bloons, spawning, rounds, cash, sends and Bloon Boost stay native. A type in the set still falls back per tower
+#: when its compiled spec (``static.ensure_spec``) or its state is unsupported.
+#: ``BLOONSIM_NATIVE_TOWERS=all|none|Type1,Type2`` overrides it (read at every check; ``all`` = every type).
+NATIVE_TOWER_TYPES: frozenset[str] = frozenset()
+NATIVE_TOWERS_ENV = "BLOONSIM_NATIVE_TOWERS"
 _TOWERS_ROUTED = "towers/tasks run on Python (C++ tower engine not re-synced with the 2026-10-17 trace fixes)"
+_ENV_MEMO: list[Any] = [None, None]  # (last env value, parsed)
 
 
-def _tower_reason(gd: "GameData", t: Any) -> str | None:
-    """Why the C++ engine cannot run tower ``t`` (None = it can)."""
+def native_tower_types() -> frozenset[str] | None:
+    """The effective native tower set: ``BLOONSIM_NATIVE_TOWERS`` when set (``all`` -> None = every type, ``none``
+    -> empty, else the comma-separated type names), else :data:`NATIVE_TOWER_TYPES`."""
+    env = os.environ.get(NATIVE_TOWERS_ENV)
+    if env is None or not env.strip():
+        return NATIVE_TOWER_TYPES
+    if _ENV_MEMO[0] == env:
+        return _ENV_MEMO[1]
+    v = env.strip()
+    parsed: frozenset[str] | None
+    if v.lower() == "all":
+        parsed = None
+    elif v.lower() == "none":
+        parsed = frozenset()
+    else:
+        parsed = frozenset(x.strip() for x in v.split(",") if x.strip())
+    _ENV_MEMO[0], _ENV_MEMO[1] = env, parsed
+    return parsed
+
+
+def tower_type_native(type_name: str) -> bool:
+    """Whether towers of ``type_name`` may run natively (in the effective native set)."""
+    s = native_tower_types()
+    return s is None or type_name in s
+
+
+def tower_type_reason(type_name: str, tower_id: int | None = None) -> FallbackReason:
+    """The ``tower_type`` reason for a tower outside the native set."""
+    if not native_tower_types():
+        return FallbackReason("tower_type", f"{_TOWERS_ROUTED}: {type_name}", tower_id)
+    return FallbackReason("tower_type", f"{type_name}: not in the native tower set (bridge.NATIVE_TOWER_TYPES / "
+                                        f"{NATIVE_TOWERS_ENV})", tower_id)
+
+
+def spec_reason(gd: "GameData", type_name: str, seq: Any, tower_id: int | None = None) -> FallbackReason | None:
+    """None when tower ``(type_name, seq)`` compiles into a C++ spec, else the ``spec`` reason."""
     from bloonsim.fast.static import SpecUnsupported, ensure_spec
 
-    if not NATIVE_TOWERS:
-        return _TOWERS_ROUTED
-    if t.kind != "tower" or t.parent_id is not None or t.children:
-        return f"tower kind {t.kind}"
-    if t.modifiers or t.bank is not None or t.store is not None:
-        return "tower modifiers / bank / store"
-    if t.lifetime_left is not None or t.round_lifetime_left is not None:
-        return "tower lifetime"
-    if not set(t.flags) <= _FLAG_KEYS or t.flags.get("has_aura"):
-        return "tower flags"
-    if t.targeting in ("ManualActive", "ManualPassive"):
-        return "manual aim"  # [tv2-dartling] manual-target firing (CWeapon::Fire 0x10036decb) is Python-only
-    for ws in t.weapons:
-        if ws is not None and not set(ws.private) <= _WPRIV_KEYS:
-            return "weapon private"
     try:
-        ensure_spec(gd, data_for(gd), t.type_name, tuple(t.upgrade_seq))
+        ensure_spec(gd, data_for(gd), type_name, tuple(seq))
     except SpecUnsupported as e:
-        return f"{t.type_name}{tuple(t.upgrade_seq)}: {e}"
+        return FallbackReason("spec", f"{type_name}{tuple(seq)}: {e}", tower_id)
     return None
 
 
-def _task_reason(gd: "GameData", task: Any) -> str | None:
+def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
+    """Why the C++ engine cannot run tower ``t`` (None = it can). Sub-objects are gated by their root's type."""
+    root = side.towers.get(t.parent_id, t) if t.parent_id is not None else t
+    tid = t.id
+    if not tower_type_native(root.type_name):
+        return tower_type_reason(root.type_name, tid)
+    if t.kind != "tower" or t.parent_id is not None or t.children:
+        return FallbackReason("tower_state", f"tower kind {t.kind}", tid)
+    if t.modifiers or t.bank is not None or t.store is not None:
+        return FallbackReason("tower_state", "tower modifiers / bank / store", tid)
+    if t.lifetime_left is not None or t.round_lifetime_left is not None:
+        return FallbackReason("tower_state", "tower lifetime", tid)
+    if not set(t.flags) <= _FLAG_KEYS or t.flags.get("has_aura"):
+        return FallbackReason("tower_state", "tower flags", tid)
+    if t.targeting in ("ManualActive", "ManualPassive"):
+        # [tv2-dartling] manual-target firing (CWeapon::Fire 0x10036decb) is Python-only
+        return FallbackReason("tower_state", "manual aim", tid)
+    for ws in t.weapons:
+        if ws is not None and not set(ws.private) <= _WPRIV_KEYS:
+            return FallbackReason("tower_state", "weapon private", tid)
+    return spec_reason(gd, t.type_name, t.upgrade_seq, tid)
+
+
+def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
     from bloonsim.fast.static import SpecUnsupported, ensure_spec
 
-    if not NATIVE_TOWERS:
-        return _TOWERS_ROUTED
     if getattr(task, "kind", None) != "projectile":
-        return f"live task {getattr(task, 'kind', type(task).__name__)}"
-    if task.modifier_snapshot:
-        return "projectile modifier snapshot"
+        return FallbackReason("task", f"live task {getattr(task, 'kind', type(task).__name__)}")
+    owner = getattr(task, "owner_tower", None)
     ref, path = task.task_ref
     if not ref or ref[0] != "tower" or not path:
-        return "projectile reference"
+        return FallbackReason("task", "projectile reference", owner)
+    if not tower_type_native(ref[1]):
+        return tower_type_reason(ref[1], owner)
+    if task.modifier_snapshot:
+        return FallbackReason("task", "projectile modifier snapshot", owner)
     pr = task.private
     if "task" in pr or "rbe_max" in pr:
-        return "projectile kind"
+        return FallbackReason("task", "projectile kind", owner)
     mv = pr.get("mv") or {}
     if mv.get("type") not in (None, "Forward") or set(mv) - {"type", "cutoff"}:
-        return "projectile movement"
+        return FallbackReason("task", "projectile movement", owner)
     try:
         ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
     except SpecUnsupported as e:
-        return f"projectile spec: {e}"
+        return FallbackReason("spec", f"projectile spec: {e}", owner)
     return None
 
 
-def check_supported(ms: "MatchState", gd: "GameData") -> str | None:
-    """None when the C++ engine simulates ``ms`` exactly, else the reason it cannot (yet)."""
+def config_reason(config: Any, gd: "GameData") -> FallbackReason | None:
+    """None when the C++ engine runs matches of ``config`` (kind ``config`` otherwise)."""
+    if not _default_unknowns(config.unknowns):
+        return FallbackReason("config", "non-default UnknownsConfig")
+    if config.mode != gd.rules.mode or config.ruleset != gd.rules.ruleset:
+        return FallbackReason("config", "config mode/ruleset differs from GameData")
+    if getattr(config, "sandbox", False):
+        return FallbackReason("config", "sandbox match")  # [verify1] Sandbox weapon gates / spawning are Python-only
+    if getattr(config, "spectator", False):
+        return FallbackReason("config", "spectator match")  # [spectator] mirror round flow / lives are Python-only
+    return None
+
+
+def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
+    """None when the C++ engine simulates ``ms`` exactly, else the first reason it cannot (yet), a
+    :class:`~bloonsim.fast.FallbackReason` (a ``str`` whose value is the human detail)."""
     from bloonsim.engine.tasks.powers_bloon import native_bloon_power
 
+    R = FallbackReason
     for side in ms.sides:
         if side.homing:
-            return "homing"
+            return R("homing", "homing")
         for t in side.towers.values():
-            r = _tower_reason(gd, t)
+            r = _tower_reason(gd, side, t)
             if r:
                 return r
         for t in side.tasks.values():
@@ -143,60 +209,73 @@ def check_supported(ms: "MatchState", gd: "GameData") -> str | None:
             r = _task_reason(gd, t)
             if r:
                 return r
-    if not _default_unknowns(ms.config.unknowns):
-        return "non-default UnknownsConfig"
-    if ms.config.mode != gd.rules.mode or ms.config.ruleset != gd.rules.ruleset:
-        return "config mode/ruleset differs from GameData"
-    if getattr(ms.config, "sandbox", False):
-        return "sandbox match"  # [verify1] Sandbox weapon gates / spawning are Python-only
-    if getattr(ms.config, "spectator", False):
-        return "spectator match"  # [spectator] mirror round flow / lives are Python-only
+    r = config_reason(ms.config, gd)
+    if r:
+        return r
     for side in ms.sides:
         for sm in side.spawn_modifiers:  # [pw-eco] Budget Bloons etc.: send price / eco factors are Python-only
             if any(float(sm.params.get(k, 1.0)) != 1.0 for k in _SEND_FACTOR_KEYS):
-                return "spawn modifier send price/eco factors"
+                return R("spawn_modifier", "spawn modifier send price/eco factors")
         b = side.bloons
         if b.engine_flags:
-            return "engine flags"
+            return R("bloons", "engine flags")
         for bid, sts in b.statuses.items():
             for bit, st in sts.items():
                 if bit not in _NATIVE_STATUS_BITS or st.bit != bit:
-                    return f"status {bit:#x}"
+                    return R("status", f"status {bit:#x}")
                 if not set(st.params) <= _BOOST_PARAM_KEYS:
-                    return "status params"
+                    return R("status", "status params")
                 for v in (st.remaining, st.speed_scale, st.damage_rate, st.dot_timer, st.duration):
                     if type(v) is not float:
-                        return "status field type"
+                        return R("status", "status field type")
                 if st.damage_rate > 0 or st.source_tower is not None:
-                    return "status DoT/source tower"
+                    return R("status", "status DoT/source tower", st.source_tower)
         for v in b.overflow.values():
             if type(v) is not float:
-                return "overflow type"
-        r = _bloon_power_reason(side)
-        if r:
-            return r
-        r = _stats_ok(side.stats)
-        if r:
-            return r
+                return R("bloons", "overflow type")
+        s = _bloon_power_reason(side)
+        if s:
+            return R("spawn_modifier", s)
+        s = _stats_ok(side.stats)
+        if s:
+            return R("stats", s)
     for i, p in enumerate(ms.players):
-        r = _stats_ok(p.stats)
-        if r:
-            return r
-        r = _bloon_loadout_reason(ms, gd, i)
-        if r:
-            return r
+        s = _stats_ok(p.stats)
+        if s:
+            return R("stats", s)
+        s = _bloon_loadout_reason(ms, gd, i)
+        if s:
+            return R("power", s)
     for m in ms.network:
         if m.kind not in _NET_KINDS:
-            return f"net message {m.kind}"
+            return R("network", f"net message {m.kind}")
         if m.kind == "bloon_boost":
             pd = gd.powers.get(m.payload.get("power"))
             if pd is None or pd.category != "Bloon" or "x" in m.payload or "y" in m.payload:
-                return "bloon_boost payload"
+                return R("power", "bloon_boost payload")
             if not native_bloon_power(gd, pd.type_name):
-                return f"bloon power {pd.type_name} (Python only)"
+                return R("power", f"bloon power {pd.type_name} (Python only)")
     if ms.round.round_seed and not isinstance(ms.round.round_seed, int):
-        return "round seed type"
+        return R("round", "round seed type")
     return None
+
+
+def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
+    """The ``action`` reason for the tick at ``ms.tick``: the first due pending action the C++ engine does not apply
+    (``pending_pack`` kind 0)."""
+    for sa in ms.pending_actions:
+        if sa.tick > ms.tick:
+            break
+        if pending_pack(sa, gd)[4] == 0:
+            return FallbackReason("action", f"{type(sa.action).__name__} (applied by the Python engine until C3)")
+    return FallbackReason("action", "a due action the C++ engine does not apply")
+
+
+def __getattr__(name: str) -> Any:
+    if name == "NATIVE_TOWERS":  # pre-C2 name: True when any tower type may run natively
+        s = native_tower_types()
+        return s is None or bool(s)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _bloon_power_reason(side: Any) -> str | None:
@@ -395,7 +474,7 @@ def to_sim(ms: "MatchState", gd: "GameData", *, check: bool = True) -> Any:
     try:
         return lib.Sim(data, state_pack(ms, gd))
     except (LookupError, ValueError, TypeError, SpecUnsupported) as e:
-        raise Unsupported(f"import: {e}") from e
+        raise Unsupported(FallbackReason("import", f"import: {e}")) from e
 
 
 # ------------------------------------------------------------------------------------------------------------------

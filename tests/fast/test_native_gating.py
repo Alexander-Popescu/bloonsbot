@@ -1,0 +1,300 @@
+"""[C2/C5] The per-tower native set, structured fallback reasons and the no-silent-fallback switches of the full-tick
+engine bridge (``bloonsim.fast``): ``bridge.NATIVE_TOWER_TYPES`` / ``BLOONSIM_NATIVE_TOWERS``, ``FallbackReason``,
+``Rollout(require_native=...)``, ``drive.make_strict``, ``Rollout.fallback_counts``, ``training_check`` and
+``run_what_ifs(require_native=True)``."""
+
+from __future__ import annotations
+
+import dataclasses
+import pickle
+
+import pytest
+
+from bloonsim.match.match import Match
+
+from .helpers import zoo_state
+
+#: the stage 2a towers whose low tiers compile into C++ specs
+STAGE2A = ("DartMonkey", "TackTower", "SuperMonkey")
+
+
+@pytest.fixture(scope="module")
+def cfull():
+    from bloonsim import fast
+
+    if not fast.available():
+        pytest.skip("bloonsim._cfull is not built (python tools/build_core.py)")
+    return fast.lib
+
+
+@pytest.fixture
+def no_env(monkeypatch):
+    from bloonsim import fast
+    from bloonsim.fast import bridge
+
+    monkeypatch.delenv(bridge.NATIVE_TOWERS_ENV, raising=False)
+    monkeypatch.delenv(fast.REQUIRE_NATIVE_ENV, raising=False)
+    return monkeypatch
+
+
+def _idle(gd, core: str = "py", towers=STAGE2A, **kw) -> Match:
+    from bloonsim.match.config import Loadout, MatchConfig
+
+    lo = Loadout(tuple(towers))
+    m = Match.new(MatchConfig(map_name="park", loadouts=(lo, lo), seed=7, max_round=40, core=core, **kw), gd)
+    for p in m.state.players:
+        p.lives = 10 ** 6
+        p.cash = 100000.0
+    return m
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# reasons
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def test_fallback_reason_is_a_structured_string():
+    from bloonsim.fast import FallbackReason, NativeRequired, Unsupported
+
+    r = FallbackReason("tower_type", "BombTower: not native", 17)
+    assert r == "BombTower: not native" and r.startswith("BombTower")
+    assert (r.kind, r.detail, r.tower_id) == ("tower_type", "BombTower: not native", 17)
+    assert r.label == "tower_type: BombTower: not native (tower 17)"
+    r2 = pickle.loads(pickle.dumps(r))
+    assert type(r2) is FallbackReason and (r2.kind, r2.detail, r2.tower_id) == (r.kind, r.detail, r.tower_id)
+    e = pickle.loads(pickle.dumps(NativeRequired(r, tick=99)))
+    assert isinstance(e.reason, FallbackReason) and e.reason.kind == "tower_type" and e.tick == 99
+    assert "tick 99" in str(e) and "tower_type" in str(e)
+    u = Unsupported("plain text")
+    assert u.reason.kind == "import" and str(u) == "plain text"
+
+
+def test_native_set_env_override(no_env):
+    from bloonsim.fast import bridge
+
+    assert bridge.native_tower_types() == bridge.NATIVE_TOWER_TYPES
+    no_env.setenv(bridge.NATIVE_TOWERS_ENV, "all")
+    assert bridge.native_tower_types() is None and bridge.tower_type_native("BombTower") and bridge.NATIVE_TOWERS
+    no_env.setenv(bridge.NATIVE_TOWERS_ENV, "none")
+    assert bridge.native_tower_types() == frozenset() and not bridge.NATIVE_TOWERS
+    no_env.setenv(bridge.NATIVE_TOWERS_ENV, " DartMonkey, TackTower ")
+    assert bridge.native_tower_types() == {"DartMonkey", "TackTower"}
+    assert bridge.tower_type_native("TackTower") and not bridge.tower_type_native("SuperMonkey")
+    no_env.setattr(bridge, "NATIVE_TOWER_TYPES", frozenset({"BombTower"}))
+    no_env.delenv(bridge.NATIVE_TOWERS_ENV)
+    assert bridge.native_tower_types() == {"BombTower"} and bridge.NATIVE_TOWERS
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# per-tower gating in check_supported
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def test_tower_outside_the_set_is_refused_per_tower(gd, cfull, no_env):
+    from bloonsim.fast import bridge
+
+    ms = zoo_state(gd, "py", STAGE2A, tiers=2)
+    no_env.setattr(bridge, "NATIVE_TOWER_TYPES", frozenset())
+    why = bridge.check_supported(ms, gd)
+    assert why.kind == "tower_type" and why.startswith(bridge._TOWERS_ROUTED)
+    assert ms.sides[0].towers[why.tower_id].type_name == "DartMonkey"
+    # SuperMonkey alone left out: the first SuperMonkey tower is named
+    no_env.setattr(bridge, "NATIVE_TOWER_TYPES", frozenset({"DartMonkey", "TackTower"}))
+    why = bridge.check_supported(ms, gd)
+    assert why.kind == "tower_type" and why.startswith("SuperMonkey")
+    assert ms.sides[0].towers[why.tower_id].type_name == "SuperMonkey"
+    # all three in the set: the field is native (low tiers compile)
+    no_env.setattr(bridge, "NATIVE_TOWER_TYPES", frozenset(STAGE2A))
+    assert bridge.check_supported(ms, gd) is None
+
+
+def test_unported_spec_is_refused_even_when_listed(gd, cfull, no_env):
+    from bloonsim.fast import bridge
+
+    no_env.setenv(bridge.NATIVE_TOWERS_ENV, "all")
+    ms = zoo_state(gd, "py", ("NinjaMonkey", "DartMonkey", "TackTower"), tiers=0)
+    why = bridge.check_supported(ms, gd)
+    assert why.kind == "spec" and why.startswith("NinjaMonkey()")
+    assert ms.sides[0].towers[why.tower_id].type_name == "NinjaMonkey"
+
+
+def test_other_reason_kinds(gd, cfull, no_env):
+    from bloonsim.fast import bridge
+
+    m = _idle(gd)
+    assert bridge.check_supported(m.state, gd) is None
+    ms = m.state
+    ms.config = dataclasses.replace(ms.config, spectator=True)
+    why = bridge.check_supported(ms, gd)
+    assert why == "spectator match" and why.kind == "config"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Rollout: strict mode and fallback counts
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def test_rollout_strict_refuses_an_unported_tower(gd, cfull, no_env):
+    from bloonsim.fast import NativeRequired, Rollout
+
+    ms = zoo_state(gd, "py", ("DartMonkey", "BombTower", "TackTower"), tiers=2)
+    r = Rollout(ms, gd, require_native=True)
+    assert not r.is_native and r.fallback_reason.kind == "tower_type"
+    with pytest.raises(NativeRequired) as ei:
+        r.step(5)
+    assert ei.value.reason.kind == "tower_type" and ei.value.tick == ms.tick
+    assert r.tick == ms.tick and r.python_ticks == 0  # nothing ran
+
+
+def test_rollout_counts_fallback_reasons(gd, cfull, no_env):
+    from bloonsim import fast
+    from bloonsim.fast import Rollout
+
+    ms = zoo_state(gd, "py", ("DartMonkey", "BombTower", "TackTower"), tiers=2)
+    m = Match.from_state(ms, gd)
+    before = fast.FALLBACK_TICKS["tower_type"]
+    r = Rollout(ms, gd)
+    r.step(12)
+    m.step(12)
+    assert r.digest() == m.digest()
+    assert r.python_ticks == 12 and sum(r.fallback_counts.values()) == 12
+    (why, n), = r.fallback_counts.items()
+    assert why.kind == "tower_type" and n == 12
+    assert fast.FALLBACK_TICKS["tower_type"] - before == 12
+    assert "12 x tower_type" in fast.format_counts(r.fallback_counts)
+    assert r.clone().fallback_counts == {}
+
+
+def test_rollout_strict_action_tick(gd, cfull, no_env):
+    """A PlaceTower is applied by Python (until C3): a strict Rollout stops at its tick, native until then."""
+    from bloonsim.fast import NativeRequired, Rollout
+    from bloonsim.match.actions import PlaceTower, SendBloons
+
+    m = _idle(gd)
+    m.step(600)
+    r = Rollout(m.state, gd, require_native=True)
+    assert r.is_native
+    r.submit(1, SendBloons("RedGroup1"))
+    t0 = r.tick
+    r.submit(0, PlaceTower("DartMonkey", 60.0, 150.0), at_tick=t0 + 40)
+    with pytest.raises(NativeRequired) as ei:
+        r.step(100)
+    assert ei.value.reason.kind == "action" and ei.value.reason.startswith("PlaceTower")
+    assert r.tick == t0 + 40 == ei.value.tick and r.python_ticks == 0
+    # not strict: the action tick runs on Python and is counted
+    r2 = Rollout(m.state, gd)
+    r2.submit(0, PlaceTower("DartMonkey", 60.0, 150.0), at_tick=t0 + 40)
+    r2.step(100)
+    assert [w.kind for w in r2.fallback_counts][:1] == ["action"]
+
+
+def test_rollout_disabled_and_env_default(gd, cfull, no_env):
+    from bloonsim import fast
+    from bloonsim.fast import NativeRequired, Rollout
+
+    m = _idle(gd)
+    r = Rollout(m.state, gd, native=False)
+    r.step(3)
+    assert {w.kind for w in r.fallback_counts} == {"disabled"} and r.python_ticks == 3
+    no_env.setenv(fast.REQUIRE_NATIVE_ENV, "1")
+    r = Rollout(m.state, gd, native=False)
+    assert r.require_native
+    with pytest.raises(NativeRequired):
+        r.step(1)
+    assert not Rollout(m.state, gd, require_native=False).require_native
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Match(core="cpp_full"): strict matches
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def test_strict_cpp_full_match(gd, cfull, no_env):
+    from bloonsim.fast import NativeRequired
+    from bloonsim.fast.drive import fallback_counts, make_strict
+
+    m = make_strict(_idle(gd, "cpp_full"))
+    m.step(900)
+    assert m.tick == 900 and not fallback_counts(m)
+    with pytest.raises(NativeRequired) as ei:
+        make_strict(_idle(gd, "py"))
+    assert ei.value.reason.kind == "disabled"
+    ms = zoo_state(gd, "cpp_full", ("DartMonkey", "BombTower", "TackTower"), tiers=2)
+    z = make_strict(Match.from_state(ms, gd))
+    with pytest.raises(NativeRequired) as ei:
+        z.step(10)
+    assert ei.value.reason.kind == "tower_type"
+    z2 = Match.from_state(zoo_state(gd, "cpp_full", ("DartMonkey", "BombTower", "TackTower"), tiers=2), gd)
+    z2.step(10)
+    assert sum(fallback_counts(z2).values()) == 10
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# training_check and parallel workers
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def test_training_check(gd, cfull, no_env):
+    from bloonsim import fast
+    from bloonsim.fast import NativeRequired, bridge, training_check
+
+    cfg = _idle(gd).state.config
+    with pytest.raises(NativeRequired) as ei:
+        training_check(cfg, gd)
+    kinds = [r.kind for r in ei.value.reasons]
+    assert kinds == ["tower_type"] * 3 and ei.value.reason.startswith(bridge._TOWERS_ROUTED)
+    no_env.setenv(bridge.NATIVE_TOWERS_ENV, ",".join(STAGE2A))
+    training_check(cfg, gd)  # base specs compile
+    probs = fast.native_problems(cfg, gd, upgrades=True)  # some upgrade orders do not compile yet
+    assert {r.kind for r in probs} <= {"spec"}
+    no_env.setenv(bridge.NATIVE_TOWERS_ENV, "DartMonkey,TackTower")
+    with pytest.raises(NativeRequired) as ei:
+        training_check(cfg, gd)
+    assert [r.kind for r in ei.value.reasons] == ["tower_type"] and ei.value.reason.startswith("SuperMonkey")
+    no_env.setenv(bridge.NATIVE_TOWERS_ENV, "all")
+    with pytest.raises(NativeRequired) as ei:
+        training_check(dataclasses.replace(cfg, loadouts=tuple(
+            dataclasses.replace(lo, towers=("DartMonkey", "NinjaMonkey", "TackTower")) for lo in cfg.loadouts)), gd)
+    assert ei.value.reason.kind == "spec" and ei.value.reason.startswith("NinjaMonkey")
+    with pytest.raises(NativeRequired) as ei:
+        training_check(dataclasses.replace(cfg, spectator=True), gd)
+    assert ei.value.reason.kind == "config"
+    # a missing / stale extension fails first
+    no_env.setattr(fast, "lib", None)
+    no_env.setattr(fast, "LOAD_ERROR", "bloonsim._cfull ABI 2 != 3: stale build ignored")
+    with pytest.raises(NativeRequired) as ei:
+        training_check(cfg, gd)
+    assert ei.value.reason.kind == "extension" and "stale" in ei.value.reason
+    with pytest.raises(NativeRequired):
+        fast.require_extension()
+
+
+def test_parallel_require_native(gd, cfull, no_env):
+    from bloonsim import fast
+    from bloonsim.fast import NativeRequired, bridge
+    from bloonsim.match.parallel import WhatIfJob, run_what_ifs
+    from bloonsim.match.snapshot import to_bytes
+
+    idle = _idle(gd)
+    idle.step(300)
+    job = WhatIfJob(state_bytes=to_bytes(idle.state), horizon_ticks=120, tag="idle")
+    plain = run_what_ifs([job], workers=0, gd=gd)
+    # loadout towers outside the native set: the job fails with the reason
+    with pytest.raises(NativeRequired) as ei:
+        run_what_ifs([job], workers=0, gd=gd, require_native=True)
+    assert ei.value.reason.kind == "tower_type"
+    no_env.setenv(bridge.NATIVE_TOWERS_ENV, ",".join(STAGE2A))
+    strict = run_what_ifs([job], workers=0, gd=gd, require_native=True)
+    assert strict[0].digest == plain[0].digest and strict[0].end_tick == plain[0].end_tick
+    # a state that falls back mid-job (an unported tower on the field) aborts it
+    z = zoo_state(gd, "py", ("DartMonkey", "BombTower", "TackTower"), tiers=2)
+    zjob = WhatIfJob(state_bytes=to_bytes(z), horizon_ticks=30, tag="zoo")
+    no_env.setenv(bridge.NATIVE_TOWERS_ENV, "DartMonkey,BombTower,TackTower")
+    with pytest.raises(NativeRequired) as ei:
+        run_what_ifs([zjob], workers=0, gd=gd, require_native=True)
+    assert ei.value.reason.kind == "spec" and ei.value.reason.startswith("BombTower")
+    # the extension is checked before any worker starts
+    no_env.setattr(fast, "lib", None)
+    with pytest.raises(NativeRequired) as ei:
+        run_what_ifs([job], workers=2, gd=gd, require_native=True)
+    assert ei.value.reason.kind == "extension"

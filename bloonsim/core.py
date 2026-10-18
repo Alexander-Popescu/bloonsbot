@@ -9,7 +9,8 @@ The Python implementation in ``bloonsim.engine`` is the reference. Some hot loop
 
 ``cpp_full`` [perf] runs whole ticks in the full-tick engine ``bloonsim._cfull`` (``bloonsim.fast``) while the
 state is one it supports, else the ``cpp`` path. ``cpp`` silently means ``py`` when the extension is not built
-(``available()`` tells which). The choice never changes
+(``available()`` tells which); ``cpp_full`` does too unless ``BLOONSIM_REQUIRE_NATIVE=1`` (then a missing or stale
+``_cfull`` raises ``bloonsim.fast.NativeRequired``, and every fallback tick does). The choice never changes
 results: tests/fast checks both cores against each other, digest for digest. The core is not part of the state
 digest (``MatchConfig.core`` is excluded from ``snapshot.state_digest``).
 """
@@ -71,12 +72,17 @@ def resolve(core: str | None) -> str:
 
 
 def full_tick(core: str | None) -> bool:
-    """[perf] True when ``core`` asks for the full-tick C++ engine and ``bloonsim._cfull`` is built."""
+    """[perf] True when ``core`` asks for the full-tick C++ engine and ``bloonsim._cfull`` is built.
+
+    [C5] No silent fallback under ``BLOONSIM_REQUIRE_NATIVE=1``: asking for ``cpp_full`` while the extension is
+    missing or stale raises :class:`bloonsim.fast.NativeRequired` instead of running the Python engine."""
     c = default_core() if core is None else core
     if c != "cpp_full":
         return False
     from bloonsim import fast
 
+    if not fast.available() and fast.strict_default():
+        fast.require_extension()
     return fast.available()
 
 

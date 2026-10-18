@@ -23,6 +23,13 @@ Extra keyword options (WS5):
 * ``runner``: ``runner(job, ctx: WorkerContext) -> result`` (a top-level callable or ``"module:function"``) run
   for each job instead of :func:`run_what_if`. Jobs and results must pickle; results come back in job order.
 
+[C5] ``require_native=True`` (training): no silent fallback to the Python engine. The caller fails right away when
+``bloonsim._cfull`` is missing or stale (``bloonsim.fast.NativeRequired``); every job checks its state's config with
+``bloonsim.fast.training_check`` (once per config per process: a loadout tower outside
+``bridge.NATIVE_TOWER_TYPES`` fails the job) and runs on the full-tick engine in strict mode, so the first tick that
+would run on Python raises ``NativeRequired`` (re-raised in the caller with its reason). Custom runners see
+``WorkerContext.require_native`` and should build their steppers with ``Rollout(..., require_native=True)``.
+
 Job semantics: the state is restored with ``snapshot.from_bytes``; the job's actions are submitted in ``seq``
 order (actions stamped before the state's tick are rejected with ValueError); then up to ``horizon_ticks`` ticks
 run (fewer if the match ends, or after the first tick with a leak when ``stop_on_first_leak``). Lives lost and
@@ -72,6 +79,8 @@ class WorkerContext:
     gd: "GameData"
     state: Any
     match_options: dict[str, Any]
+    #: [C5] strict: the jobs must run entirely on the C++ engine (``run_what_ifs(require_native=True)``)
+    require_native: bool = False
 
 
 # process-level worker context (set by the initializer, inherited through fork, or set temporarily inline)
@@ -82,7 +91,29 @@ def worker_context() -> WorkerContext:
     if "gd" not in _WORKER:
         raise RuntimeError("no GameData in this process: use run_what_ifs (or _init_worker) first")
     return WorkerContext(gd=_WORKER["gd"], state=_WORKER.get("state"),
-                         match_options=_WORKER.get("match_options", {}))
+                         match_options=_WORKER.get("match_options", {}),
+                         require_native=bool(_WORKER.get("require_native")))
+
+
+def _native_gate(state: Any, gd: "GameData") -> Any:
+    """[C5] Strict jobs: ``training_check`` on the state's config (memoized per config in this process) and the config
+    switched to ``core="cpp_full"`` (not part of the digest). Returns the config to run with."""
+    import dataclasses
+
+    from bloonsim import fast
+
+    fast.require_extension()
+    cfg = state.config
+    memo = _WORKER.setdefault("_checked", set())
+    try:
+        key: Any = (id(gd), hash(cfg), cfg)
+    except TypeError:  # an unhashable field: check every job
+        key = None
+    if key is None or key not in memo:
+        fast.training_check(cfg, gd)
+        if key is not None:
+            memo.add(key)
+    return dataclasses.replace(cfg, core="cpp_full") if getattr(cfg, "core", None) != "cpp_full" else cfg
 
 
 def _resolve_runner(runner: "Callable[..., Any] | str | None") -> "Callable[..., Any] | None":
@@ -95,7 +126,8 @@ def _resolve_runner(runner: "Callable[..., Any] | str | None") -> "Callable[...,
 
 def _init_worker(root: str | None, mode: str | None, ruleset: str | None, gd_bytes: bytes | None,
                  fingerprint: str | None, match_options: dict[str, Any] | None, setup: str | None,
-                 state_bytes: bytes | None = None, runner: "Callable[..., Any] | str | None" = None) -> None:
+                 state_bytes: bytes | None = None, runner: "Callable[..., Any] | str | None" = None,
+                 require_native: bool = False) -> None:
     if gd_bytes is not None:
         gd = pickle.loads(gd_bytes)
     else:
@@ -109,6 +141,7 @@ def _init_worker(root: str | None, mode: str | None, ruleset: str | None, gd_byt
     _WORKER["match_options"] = dict(match_options or {})
     _WORKER["state"] = pickle.loads(state_bytes) if state_bytes is not None else None
     _WORKER["runner"] = _resolve_runner(runner)
+    _WORKER["require_native"] = bool(require_native)
     if setup:
         from bloonsim.engine.phases import resolve
 
@@ -145,7 +178,14 @@ def run_what_if(job: WhatIfJob) -> WhatIfResult:
         state = clone_state(_WORKER["state"])
     else:
         raise ValueError("WhatIfJob without state_bytes needs run_what_ifs(state=...)")
+    strict = bool(_WORKER.get("require_native"))
+    if strict:
+        state.config = _native_gate(state, gd)
     match = Match.from_state(state, gd, **_WORKER.get("match_options", {}))
+    if strict:
+        from bloonsim.fast.drive import make_strict
+
+        make_strict(match)
     start_tick = state.tick
     n_events = len(state.events.events)
     for sa in sorted(job.actions, key=lambda a: a.seq):
@@ -180,10 +220,14 @@ def run_what_ifs(jobs: Sequence[Any], workers: int | None = None, *, root: str |
                  mode: str | None = None, ruleset: str | None = None, gd: "GameData | None" = None,
                  fingerprint: str | None = None, match_options: dict[str, Any] | None = None,
                  setup: str | None = None, mp_context: Any = None, state: Any = None,
-                 runner: "Callable[..., Any] | str | None" = None) -> list[Any]:
+                 runner: "Callable[..., Any] | str | None" = None, require_native: bool = False) -> list[Any]:
     jobs = list(jobs)
     if not jobs:
         return []
+    if require_native:  # [C5] fail before any worker starts
+        from bloonsim import fast
+
+        fast.require_extension()
     fp = fingerprint if fingerprint is not None else (gd.fingerprint if gd is not None else None)
     rn = _resolve_runner(runner)
     if workers == 0:
@@ -196,6 +240,7 @@ def run_what_ifs(jobs: Sequence[Any], workers: int | None = None, *, root: str |
                 _init_worker(root, mode, ruleset, None, fp, match_options, None)
             _WORKER["state"] = state
             _WORKER["runner"] = rn
+            _WORKER["require_native"] = bool(require_native)
             return [_run_job(j) for j in jobs]
         finally:
             _WORKER.clear()
@@ -212,7 +257,8 @@ def run_what_ifs(jobs: Sequence[Any], workers: int | None = None, *, root: str |
             raise RuntimeError("GameData fingerprint differs from the caller's")
         saved = dict(_WORKER)
         _WORKER.clear()
-        _WORKER.update(gd=gd, match_options=dict(match_options or {}), state=state, runner=rn)
+        _WORKER.update(gd=gd, match_options=dict(match_options or {}), state=state, runner=rn,
+                       require_native=bool(require_native))
         try:
             with ProcessPoolExecutor(max_workers=n, mp_context=ctx, initializer=_init_inherited,
                                      initargs=(setup,)) as ex:
@@ -224,5 +270,5 @@ def run_what_ifs(jobs: Sequence[Any], workers: int | None = None, *, root: str |
     state_bytes = pickle.dumps(state, pickle.HIGHEST_PROTOCOL) if state is not None else None
     with ProcessPoolExecutor(max_workers=n, mp_context=ctx, initializer=_init_worker,
                              initargs=(root, mode, ruleset, gd_bytes, fp, match_options, setup, state_bytes,
-                                       runner)) as ex:
+                                       runner, bool(require_native))) as ex:
         return list(ex.map(_run_job, jobs))
