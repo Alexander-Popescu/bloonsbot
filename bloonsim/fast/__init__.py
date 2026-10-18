@@ -61,7 +61,7 @@ def available() -> bool:
 
 #: The fallback reason kinds (``FallbackReason.kind``):
 #:
-#: * ``extension``: ``bloonsim._cfull`` missing or stale (ABI mismatch);
+#: * ``extension``: ``bloonsim._cfull`` missing or stale (ABI mismatch, or [C7] sources changed after the build);
 #: * ``disabled``: the C++ engine is switched off for this stepper (``Rollout(native=False)``, phase overrides);
 #: * ``tower_type``: a placed tower whose type is not in ``bridge.NATIVE_TOWER_TYPES``;
 #: * ``tower_state``: a native-type tower in a state the C++ engine does not model (sub-tower / aircraft, modifiers,
@@ -165,10 +165,34 @@ def strict_default() -> bool:
     return os.environ.get(REQUIRE_NATIVE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def extension_problem() -> FallbackReason | None:
-    """None when ``bloonsim._cfull`` is loaded, else why not (kind ``extension``: missing or stale ABI)."""
-    if lib is not None:
+def build_info() -> dict[str, Any]:
+    """[C7] The build stamp of the loaded extension (``_cfull.BUILD_INFO``: compiler, flags, Python / numpy versions,
+    ABI, source hash, toolchain pin verdict; ``tools/build_core.py``); {} when not loaded or built before C7."""
+    import json
+
+    raw = getattr(lib, "BUILD_INFO", None) if lib is not None else None
+    try:
+        return dict(json.loads(raw)) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def stale_build_problem() -> FallbackReason | None:
+    """[C7] Kind ``extension`` when the loaded extension is older than its sources (a file in ``bloonsim/cpp/full``
+    newer than the library and hashing differently from the build's stamp), else None."""
+    if lib is None:
         return None
+    from bloonsim import toolchain
+
+    why = toolchain.stale_reason(getattr(lib, "__file__", None), build_info())
+    return FallbackReason("extension", why) if why else None
+
+
+def extension_problem() -> FallbackReason | None:
+    """None when ``bloonsim._cfull`` is loaded and current, else why not (kind ``extension``: missing, stale ABI, or
+    [C7] a stale build whose sources changed after it was built: ``training_check`` refuses it)."""
+    if lib is not None:
+        return stale_build_problem()
     return FallbackReason("extension", LOAD_ERROR or "bloonsim._cfull is not built (run tools/build_core.py)")
 
 
