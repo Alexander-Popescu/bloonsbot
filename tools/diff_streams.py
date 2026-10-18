@@ -97,7 +97,7 @@ class StreamSpec:
 
 #: tests/ci/test_engine_diff_streams.py runs these (fast: tools/ci_local.py; slow: -m slow)
 PRESETS: dict[str, list[StreamSpec]] = {
-    "fast": [StreamSpec("meta", m, 1, rounds=4) for m in COMPETITIVE_MAPS]
+    "fast": [StreamSpec("meta", m, 1, rounds=6) for m in COMPETITIVE_MAPS]
     # seeds whose loadouts stay mostly native (park 3: 85 %, the_rift 2: >99 % of the C++-side ticks on 2026-10-18)
     + [StreamSpec("random", m, s, max_ticks=2400) for m, s in (("park", 3), ("the_rift", 2))],
     "slow": [StreamSpec("meta", m, s, rounds=18) for m in COMPETITIVE_MAPS for s in (1, 2, 3)]

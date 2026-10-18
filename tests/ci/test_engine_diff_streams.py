@@ -11,7 +11,7 @@ native tower set. Every test asserts
     reason fails; an allowlist entry recorded for a stream that ran without it is reported as "allowlist stale"
     (a warning, at the end of the module).
 
-The fast variant (``PRESETS["fast"]``: 4 rounds of meta per map, 2400 random ticks on two maps) runs in
+The fast variant (``PRESETS["fast"]``: 6 rounds of meta per map, 2400 random ticks on two maps) runs in
 ``tools/ci_local.py``; the full variant is ``slow`` (``-m slow``). Refresh the allowlist when a package lands:
 ``tools/diff_streams.py --preset fast --update-allowlist`` then ``--preset slow --update-allowlist``
 (docs/simulator/PERFORMANCE.md §12).

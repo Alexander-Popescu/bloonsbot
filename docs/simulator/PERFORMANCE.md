@@ -14,6 +14,7 @@ Status: 2026-10-14, branch `cppsync` (C++ core synced with main 162d20a + `hooks
 
 ```
 python tools/build_core.py          # clang++ -O2 -ffp-contract=off, then an FMA scan of the binary and an import test
+                                    # [C7] checked against bloonsim/cpp/TOOLCHAIN.json (§12.2)
 python tools/bench_sim.py match --map park --rounds 15 [--core py|cpp] [--phases] [--profile] [--rollout 600]
 python tools/bench_sim.py dense [--dense-round 28] [--core py|cpp] [--phases] [--profile]
 python -m pytest -q tests/fast      # differential tests (skip when the extension is not built); -m slow for long ones
@@ -378,6 +379,9 @@ for towers or projectiles (counts are tens), no more work on the `_ccore` hot-lo
    Python.
 7. **C7 Pinned toolchain**: compiler version pinned and recorded; this machine is the reference platform
    (cross-platform bit identity of `std::atan2/sin/cos` in `fs_towers.cpp` is not a goal).
+   - C6 / C7 status (branch `cpp-ci`): §12. Bot-stream engine diffs run in the CI gate with a fallback allowlist.
+     The toolchain is pinned in `bloonsim/cpp/TOOLCHAIN.json` and stamped into `_cfull.BUILD_INFO`. The 1 % sampling
+     of training matches waits for the training loop (C5).
 
 ### 9.1 Wave 1 status (2026-10-17, branch `cpp-core`)
 
@@ -1142,3 +1146,154 @@ Tests: `tests/fast/test_native_gating.py` (native set and env override, per-towe
 strict Rollout / Match, action ticks, fallback counts, `training_check`, `run_what_ifs(require_native=True)`) and
 `tests/fast/test_diff_engines.py` (a divergence planted in the Python INCOME phase reported at the exact tick and field
 for `--every` 1 / 60 / 600, ignores, scan, strict, the action-log replay reproducing a scripted match, the CLI).
+
+## 12. CI engine diffs (C6) and the pinned toolchain (C7)
+
+Branch `cpp-ci` (2026-10-18, from main `8178ef1`, `_cfull` ABI 11).
+
+### 12.1 Engine-diff streams (`tools/diff_streams.py`, `tests/ci`)
+
+**What runs.** A stream is recorded on the Python reference and replayed on the full-tick C++ engine:
+
+1. Record: a `core="py"` Match driven by `runner.drive` one tick at a time. `state_digest` is kept at every 60th tick,
+   at every tick right after an action was submitted (its apply tick) and at the last tick.
+2. Replay: the action log (submit ticks, submit order, so the same `seq`) on a `fast.Rollout` from the same start
+   state, with the **production native set** (`BLOONSIM_NATIVE_TOWERS` unset; `--native-towers all|none|A,B` for ad hoc
+   runs). The digest is compared at every sampled tick.
+3. On the first mismatch, `diff_engines.diff_engines` reruns the inputs on both engines up to that tick and explains it.
+   If that rerun finds no divergence, the Python replay of the log does not reproduce the recording: a replay problem,
+   not an engine one, and the report says so.
+4. The Rollout's fallback reasons (C++-side ticks run on Python, `FallbackReason` without the tower id) are checked
+   against `tests/ci/known_fallbacks.json`.
+
+Kinds of stream:
+- `meta`: `load_strategy("meta")` against itself (Bloonchipper, Banana Farm, Monkey Apprentice), decisions every 6
+  ticks, on `park, hydro_dam, mine, interchange, swamp, the_rift`.
+- `random`: two `RandomActionPlayer`s (seeded; each decision every 6 ticks submits one action with probability 0.6).
+  Actions come from the whole catalogue: PlaceTower (the first legal spot of 10 random ones, else an illegal one),
+  UpgradeTower, SetTargeting (bogus modes included), SetAimPoint, UseAbility (with and without a target tower),
+  TowerCommand (flight_mode / move_target), SellTower, ActivatePower (the forced Boosts Only powers), CollectAt /
+  HoverCollect / SetCursor, WithdrawBank and SendBloons (camo / regrow). About 5 % of tower ids are bogus. Loadouts are
+  two native types plus one random type from `gd.player_towers`. Players start with 12,000 cash and 10^6 lives.
+  Types outside the native set and non-Bloon powers (`EARLY_POWER_CATEGORIES`, Python-only until package 8) appear
+  only in the last 40 % of the stream, so most of it runs natively and the end still exercises the hand-overs.
+
+Presets (`diff_streams.PRESETS`, ids `kind:map:sSEED:rROUNDS:tMAXTICKS`):
+
+| preset | streams | runtime (this machine) |
+|---|---|---|
+| `fast` (in `tools/ci_local.py`) | meta, 6 rounds, seed 1, on the six maps; random, 2400 ticks, on park (seed 3) and the_rift (seed 2) | ~55 s for `tests/ci` (12 tests) |
+| `slow` (`-m slow`) | meta, 18 rounds, seeds 1-3, on the six maps; random, 9000 ticks, seeds 1-3, on park and the_rift | ~16 min (24 streams; ~525 s Python recording, ~300 s C++ replay, measured while the gate ran alongside) |
+
+**Commands.**
+
+```
+python3 -I tools/venv_run.py <wt> tools/ci_local.py                          # the gate (tests/ci fast preset included)
+python3 -I tools/venv_run.py <wt> -m pytest -q -m slow tests/ci              # the full variant
+python3 -I tools/venv_run.py <wt> tools/ci_local.py --streams [fast|slow]    # the stream table instead of pytest
+python3 -I tools/venv_run.py <wt> tools/diff_streams.py --maps park,mine --seeds 1,2 --rounds 12 --every 30
+python3 -I tools/venv_run.py <wt> tools/diff_streams.py --kind random --maps park --seeds 4 --max-ticks 5000
+python3 -I tools/venv_run.py <wt> tools/diff_streams.py --preset fast --update-allowlist
+```
+
+`diff_streams.py` prints one row per stream: ticks, actions accepted / submitted, digest samples, native-tick share,
+Python ticks, seconds on each engine, and the result. Then come the native-tick share per map and the fallback
+reasons, each with its allowlist status (`known` / `NEW`) and any `allowlist stale` entries. Exit codes: 0 = all equal
+and no new reason, 1 = a divergence, 4 = a new fallback reason, 2 = a usage error.
+
+**Reading a failure.**
+- `DIGEST MISMATCH at sampled state.tick T` is followed by the `diff_engines` report. `FIRST DIVERGENCE: state.tick
+  T0` is the exact tick: the trace frame is T0-1, the first slot / entity / field comes first (real = Python,
+  sim = C++), then every differing state field (RNG streams, tasks, events ...). Reproduce it with `diff_engines.py`:
+  the recorded inputs are deterministic, so `diff_streams.py --maps M --seeds S --rounds R` gives the same stream.
+- A `NEW fallback reasons` failure means the C++ side ran ticks on Python for a reason not in the allowlist. Either a
+  refusal was introduced (a regression: fix it), or a package changed what is refused (a type became native and its
+  higher tiers are now the refusal, a reason's text changed). Then refresh the allowlist.
+- `allowlist stale` (a `UserWarning` at the end of the module, and a line in the CLI table) means an entry was recorded
+  for a stream that ran but no longer produced it: the refusal is gone. Refresh the allowlist to drop it.
+
+**Updating the allowlist when a package lands.** Merge, rebuild (`tools/build_core.py`), then run
+`diff_streams.py --preset fast --update-allowlist` and `--preset slow --update-allowlist`. Each run records the
+streams it ran: entries of streams that did not run are kept, and entries whose streams all ran without them are
+dropped. New entries get the detail as an escaped glob, and a `spec` reason's upgrade sequence becomes `(*)` (one
+entry per tower type and cause). Fill in the `note` of new entries. Review the diff of `known_fallbacks.json`: it is
+the list of what the C++ engine still refuses on bot-shaped play.
+
+**Status on main (2026-10-18, `8178ef1`).** Every stream is digest-equal on every sample.
+
+Native-tick share of the C++ side (the share of ticks not run on Python):
+
+| stream | park | hydro_dam | mine | interchange | swamp | the_rift |
+|---|---|---|---|---|---|---|
+| meta, 6 rounds (fast) | 100 % | 100 % (2 Boost ticks) | 100 % | 100 % | 100 % | 100 % |
+| meta, 18 rounds, seeds 1-3 (slow) | 65.5 % | 49.7 % | 65.7 % | 67.0 % | 64.6 % | 66.5 % |
+| random, 2400 ticks (fast) | 85.0 % | | | | | 99.6 % |
+| random, 9000 ticks, seeds 1-3 (slow) | 59.1 % | | | | | 66.1 % |
+
+The allowlist (17 entries) is the current list of refusals. By Python ticks over the slow preset:
+- `spec: MonkeyApprentice(*): task:ChainTasks`: 130,818 ticks in all 18 meta streams. The meta Apprentice upgrade
+  (seq `(1, 0, 0)`) holds every later tick of the match on Python. This is the biggest refusal for meta training.
+- `task: projectile reference`: 15,921 ticks. These are Red Hot Spikes and other power projectiles (package 8).
+- `tower_type: SpikeFactory`: 7,006 ticks.
+- `spec: BombTower(*): task:TimerFire`: 3,894 ticks.
+- `spec: BoomerangThrower(*): task:RestoreAmmo`: 288 ticks.
+- `task: projectile of a removed tower with StatusEffect tasks`: 10 ticks.
+- One-tick action refusals:
+  - `ActivatePower TowerPower_Boost / TrackPower_RedHotSpikes` (package 8);
+  - `UpgradeTower` to a non-compiling tier;
+  - `SellTower` with a RoundSellPriceModifier / GoneTower;
+  - `PlaceTower SpikeFactory`;
+  - `PlaceTower <native type> (lifecycle not native ... or no map mask)`: six types, random streams only, worth a look.
+
+Tests: `tests/ci/test_engine_diff_streams.py`:
+- `test_stream_fast[*]` (8) and `test_stream_slow[*]` (24, slow);
+- a divergence planted in the Python INCOME phase, reported as state.tick 138, `player.cash`;
+- random-stream catalogue coverage: every action kind, accepted and rejected ones, action ticks sampled;
+- the allowlist logic (classification, escaping, stale entries, update) and the format of the allowlist file.
+
+### 12.2 Pinned toolchain (C7)
+
+`bloonsim/cpp/TOOLCHAIN.json` holds the pin. `bloonsim/toolchain.py` reads and compares it; it uses the standard
+library only, so `build_core` can use it before importing the fresh module. The pin records:
+- the compiler: Apple clang, major 17 (`Apple clang version 17.0.0 (clang-1700.6.3.2)`, target
+  `arm64-apple-darwin25.5.0`), read from `<cxx> --version` by the build script;
+- the flag groups: link `-bundle -undefined dynamic_lookup`, `-std=c++17`, release `-O2 -DNDEBUG` / debug `-O0 -g`,
+  common `-ffp-contract=off -fno-fast-math -fno-unsafe-math-optimizations -fPIC -Wall -Wno-unused-function
+  -fvisibility=hidden`;
+- Python 3.14.6, numpy 2.5.3, platform `darwin-arm64`.
+
+This machine is the reference platform; cross-platform bit identity is not a goal.
+
+`tools/build_core.py`:
+- **Before building**, it compares the installed toolchain with the pin. A different compiler family, compiler major
+  version, flag list (order included) or platform fails the build with the list of drifts. `--allow-toolchain-drift`
+  builds anyway: it prints a `!!` banner, records `DRIFT: ...` in `BUILD_INFO["toolchain"]` and appends
+  `TOOLCHAIN DRIFT ALLOWED: ...` to the `import ok` line. A different exact compiler version, Python or numpy version
+  is only a warning. `--pin-toolchain` rewrites the pin from the installed compiler. Use it only when the reference
+  compiler is changed on purpose, and then re-run `tests/fast` and `tests/ci`.
+- **The FMA scan** is unchanged.
+- **The full module** is compiled through `bloonsim/cpp/full/module_stamp.cpp`. That file renames and wraps
+  `fullsim.cpp`'s `PyInit__cfull` (so `fullsim.cpp` is unchanged) and adds `_cfull.BUILD_INFO`: a JSON string, passed
+  as `-DBLOONSIM_BUILD_INFO`, holding the compiler, flags, Python / numpy, platform, debug flag, expected ABI, sha256 of
+  `bloonsim/cpp/full/*`, build time and the pin verdict.
+- **After the import test**, each module must export the ABI its Python side expects (`ABI = N` read from
+  `bloonsim/core.py` / `bloonsim/fast/__init__.py`). If not, the library is removed and the build fails. The `_cfull`
+  stamp's source hash must equal the sources.
+
+`bloonsim.fast`:
+- `build_info()` returns the parsed stamp.
+- `extension_problem()` also reports a **stale build**: a file in `bloonsim/cpp/full` with a newer mtime than the
+  loaded library, and a source hash different from the stamp's. A checkout or merge that only touches mtimes is not
+  stale. It is reported as `FallbackReason("extension", "stale build: ... changed after _cfull...so was built")`, so
+  `training_check` / `native_problems` and `require_extension` (used by `diff_engines`) refuse it.
+- `Rollout` still runs a loaded build whose ABI matches; only the training gate and the strict tools refuse it.
+
+Tests: `tests/fast/test_toolchain.py`. The pin is well formed and its flag groups are the build script's. The running
+build matches the pin (stamp present, ABI, family / major, flags, verdict `pinned`, platform, source hash current,
+`extension_problem()` None). The installed compiler matches the pin. Further cases:
+- the version parser (Apple clang, LLVM clang, gcc);
+- drift classification (major, family, flags as hard; exact version, numpy as soft);
+- `check_toolchain` refusing a drift unless allowed;
+- C-string escaping of the stamp;
+- `stale_reason` with real mtimes (newer + changed = stale, touched only = not stale, older = not stale);
+- `extension_problem` / `require_extension` / `training_check` on a monkeypatched source list with a newer mtime.
