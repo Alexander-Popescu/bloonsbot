@@ -880,7 +880,7 @@ void step_tick(State& s, bool skip_apply);  // one Match._step_one (APPLY_ACTION
 // returns false when a due pending action cannot be applied natively (the caller falls back to Python)
 bool due_actions_native(const State& s);
 
-// towers / tasks (fs_towers.cpp)
+// towers / tasks (fs_targeting / fs_tasks / fs_projectiles / fs_weapons / fs_towers.cpp; internals: fs_decl.h)
 void init_keys2();
 void grid_hook(Ctx& c, Side& side);
 void process_towers(Ctx& c);
