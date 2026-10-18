@@ -10,17 +10,19 @@ reported as :class:`PlanError`), the line as player ``side``:
 
 * ``adversary``: line vs the reference opponent (``meta``, with its scheduled rushes). At every checkpoint round of
   the rush calendar (docs/strategy/02: 4, 8, 10, 12, 13, 15, 18, 20, 22) the opponent's best response is searched:
-  its cash bound is what it could hold at that round had it banked since ``bank_rounds`` rounds before
-  (``analysis.eco.max_cash_at`` from the state of that earlier round, eco sends allowed when they pay back; never
-  less than its real cash), every affordable rush (:func:`adversary_rushes`) is forked against the line's board
-  (``analysis.coverage.rush_job``, Tower Boost reacting, strict native forks) and the worst one decides. A
-  checkpoint is **broken** when a rush kills the line, costs more than the tolerance (``SearchConfig`` rule: 30 % of
-  lives) or is unresolved at its horizon (the ``decision.search`` rule);
+  its cash is our ``decision.belief.OpponentBelief``'s spending-power bound (fed with our Observations) projected to
+  the checkpoint from ``bank_rounds`` rounds before (``decision.checkpoints.opponent_bound_at`` /
+  ``analysis.eco.max_cash_bound``; ``cash_source="true"``: exact ``max_cash_at`` on the true state); the rush
+  lattice (``decision.rushes``, :func:`adversary_rushes`) is forked against the line's board with
+  ``decision.killfinder.KillFinder.run`` (strict native forks, exact purchase / boost ticks, the line's Tower Boost
+  and Red Hot Spikes reacting) and the worst plan decides. A checkpoint is **broken** when a plan kills the line,
+  costs more than the tolerance (30 % of lives) or is unresolved at its horizon (the ``decision.search`` rule);
 * ``mirror``: line vs itself;
 * ``eco``: line vs the eco-greedy opponent (``lines.eco_greedy_line``: meta without rushes).
 
-In the checkpoint forks the line reacts with Tower Boost and by buying its next open steps with the cash it holds
-(:func:`reaction_buys`), so cash kept in reserve counts.
+In the checkpoint forks the line also buys its next open steps with the cash it holds (:func:`reaction_buys`), so
+cash kept in reserve counts. With ``respect_reserve`` the line is played by a ``SearchPlayer`` whose eco keeps the
+checkpoint reserve R(t) of ``decision.checkpoints.reserve_schedule`` (:func:`line_player`).
 
 Score (:class:`LineEval`, lexicographic): broken checkpoints (the hard constraint: 0 = feasible), how badly they
 break (lives beyond the tolerance), then the eco advantage at rounds 13/22/30 (``cash + 20 x income`` of the line
@@ -32,18 +34,13 @@ Search (:func:`search_line`): a (1+lambda) local search per map over the line's 
 cash triggers and book slots of the first ``n_steps`` build steps. Every candidate is evaluated through the process
 pool (results independent of the worker count); a mutant replaces the incumbent only when its key is strictly
 better. The result per map is stored in ``decision/plans/<map>.json`` with its evaluation; :func:`gate` re-checks a
-stored line (the regression gate: no checkpoint broken).
+stored line (regression against the recorded evaluation; ``strict``: no checkpoint broken).
 
 In the match (:class:`Planner`, ``SearchConfig.planner``): ``SearchPlayer`` plays the stored line of the map (else
 the meta line) through ``lines.LineMixin``; when a threat check reports the line unsafe, :meth:`Planner.on_unsafe`
 re-plans the next steps (the fix search's plan prefixes become pulled-forward deadlines of the line; no fix: the
 current eco window keeps the next steps' cost in reserve until the next checkpoint) and logs the change in the
-decision trace.
-
-Coordination stubs (REPLACE when the other decision agents land): :func:`adversary_rushes` uses
-``decision.rushes.enumerate_sends`` when it exists, else ``analysis.sends.affordable_rushes`` (homogeneous rushes
-per dominant variant, the largest ones also boosted). The checkpoint reserve schedule (``decision.checkpoints``) is
-wired through ``Planner.reserve_fn`` / ``LineMixin.line_reserve_fn``.
+decision trace. Preset ``planner`` also turns ``checkpoint_reserve`` on (R(t) in the match).
 """
 
 from __future__ import annotations
