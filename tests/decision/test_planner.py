@@ -118,7 +118,7 @@ def test_meta_line_reproduces_the_scripted_player(gd):
 def test_adversary_finds_the_weakness_of_a_bad_line(gd):
     """The checkpoint adversary (rush lattice, kill-finder forks, the opponent's real cash: no bank window) breaks a
     line without defence; the meta line holds the same checkpoints. (Against the default two-round bank of the
-    belief's bound nothing holds round 8 yet: see DESIGN §7.)"""
+    belief's bound nothing holds round 8 yet: see DESIGN §8.)"""
     _native()
     bad, good = evaluate_lines([(bad_line(), "park"), (strategy_line("meta", rushes=False), "park")],
                                EARLY_NOW, workers=0, gd=gd)

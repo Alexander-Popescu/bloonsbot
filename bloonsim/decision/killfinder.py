@@ -59,22 +59,22 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
 from bloonsim.analysis._core import BLOON_BOOST, TOWER_BOOST, prepare_fork, secs_to_ticks
+# the reaction helpers are shared with the vulnerability finder's reaction policy (decision/reactions.py)
+from bloonsim.decision.reactions import ECO_TOWERS, RED_HOT_SPIKES, RHS_FRACTION, power_ready_tick, rhs_point
+from bloonsim.decision.reactions import sell_buy_actions
 from bloonsim.decision.rushes import RushPlan
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
     from bloonsim.match.state import MatchState
 
-RED_HOT_SPIKES = "TrackPower_RedHotSpikes"
 REACTIONS: tuple[str, ...] = ("tower_boost", "red_hot_spikes", "sell_buy")
-#: tower types a defender sells for cash under pressure (those present in the game data)
-ECO_TOWERS: tuple[str, ...] = ("BananaFarm", "MonkeyBank")
 #: ticks between "rush gone" checks once every send is bought
 CHECK_TICKS = 30
-#: Red Hot Spikes placement: fraction of the defender's sent route
-RHS_FRACTION = 0.85
 #: retries of a reaction refused because its power is not ready yet (float32 cooldown edge)
 _POWER_RETRIES = 3
+__all__ = ["ECO_TOWERS", "RED_HOT_SPIKES", "RHS_FRACTION", "REACTIONS", "KillBudget", "KillFinder", "KillResult",
+           "PlanVerdict", "find_kill", "finder_stats", "rhs_point"]
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -171,25 +171,6 @@ class KillBudget:
 # the fork machinery
 # ------------------------------------------------------------------------------------------------------------------
 
-_RHS_POINTS: dict[tuple[str, str, int], tuple[float, float] | None] = {}
-
-
-def rhs_point(gd: "GameData", map_name: str, map_side: str, fraction: float = RHS_FRACTION
-              ) -> tuple[float, float] | None:
-    """A valid Red Hot Spikes spot on ``map_side``'s sent route near ``fraction`` of its length (cached)."""
-    key = (map_name, map_side, int(round(fraction * 1000)))
-    if key not in _RHS_POINTS:
-        from bloonsim.players.scripted import FieldGeometry, SpotPlanner
-
-        pd = gd.powers.get(RED_HOT_SPIKES)
-        if pd is None:
-            _RHS_POINTS[key] = None
-        else:
-            geom = FieldGeometry.from_game_data(gd, map_name, map_side, (), pd.tower_type)
-            _RHS_POINTS[key] = SpotPlanner(geom, 8.0).route_point(fraction, geom.on_path)
-    return _RHS_POINTS[key]
-
-
 @dataclass(slots=True)
 class _Fork:
     verdict: str
@@ -265,56 +246,12 @@ class KillFinder:
 
     def _ready_tick(self, power: str) -> int:
         """First tick the defender's ``power`` is ready (its tracker accumulates float32 dt every tick)."""
-        from bloonsim.constants import DT
-        from bloonsim.match import powers as mp
-
-        t = mp.tracker(self._ms, self.side, power)
-        if t is None:
-            return self.tick0
-        cd = float(mp.cooldown_of(self._ms, self.gd, self.side, power))
-        return self.tick0 + max(0, int(math.ceil((cd - float(t.elapsed)) / float(DT))))
+        return power_ready_tick(self._ms, self.gd, self.side, power)
 
     def _sell_buy_actions(self, ms: "MatchState") -> tuple[list[Any], list[Any]]:
         """(sells, upgrades): the eco towers' SellTower actions and the upgrades the defender can then afford,
-        cheapest legal upgrade first (repeatedly, over every attack tower)."""
-        from bloonsim.data.upgrades import is_legal_combo, tiers_of
-        from bloonsim.engine.towers import sell_value
-        from bloonsim.match.actions import SellTower, UpgradeTower
-
-        gd, d = self.gd, self.side
-        sd = ms.sides[d]
-        cash = float(ms.players[d].cash)
-        eco = {t for t in ECO_TOWERS if t in gd.towers}
-        sells = []
-        towers = sorted((t for t in sd.towers.values() if t.kind == "tower" and t.type_name in gd.towers),
-                        key=lambda t: t.id)
-        for t in towers:
-            if t.type_name in eco:
-                sells.append(SellTower(t.id))
-                cash += float(sell_value(t, gd, int(sd.round.round), unknowns=ms.config.unknowns))
-        pm = float(gd.rules.price_modifier)
-        tiers = {t.id: list(tiers_of(tuple(t.upgrade_seq))) for t in towers if t.type_name not in eco}
-        types = {t.id: t.type_name for t in towers}
-        ups = []
-        while True:
-            best = None
-            for tid, (p1, p2) in tiers.items():
-                td = gd.towers[types[tid]]
-                for path, (n1, n2) in ((0, (p1 + 1, p2)), (1, (p1, p2 + 1))):
-                    tier = (p1, p2)[path]
-                    prices = td.upgrade_prices[path] if path < len(td.upgrade_prices) else ()
-                    if tier >= len(prices) or not is_legal_combo(gd, types[tid], n1, n2):
-                        continue
-                    c = float(prices[tier]) * pm
-                    if c <= cash and (best is None or (c, tid, path) < best[:3]):
-                        best = (c, tid, path)
-            if best is None:
-                break
-            c, tid, path = best
-            cash -= c
-            tiers[tid][path] += 1
-            ups.append(UpgradeTower(tid, path))
-        return sells, ups
+        cheapest legal upgrade first (repeatedly, over every attack tower): ``reactions.sell_buy_actions``."""
+        return sell_buy_actions(ms, self.gd, self.side)
 
     def _leak_lead_ticks(self, plan: RushPlan) -> int:
         """Ticks the plan's fastest top-layer bloon needs for the last ``1 - RHS_FRACTION`` of the sent route."""
