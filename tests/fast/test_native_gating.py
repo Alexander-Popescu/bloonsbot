@@ -131,19 +131,21 @@ def test_other_reason_kinds(gd, cfull, no_env):
 
 
 def test_sweep_verified_type_refuses_its_unported_tiers(gd, cfull, no_env):
-    """[sweep] A type made native by the coverage sweep (static.PACKAGE9_TOWER_TYPES: the Sniper) runs natively at its
-    compiling tiers; its x/4 Supply Drop (LaunchAircraft) still falls back per tower with a structured spec reason."""
+    """[sweep] A type made native by the coverage sweep (static.PACKAGE9_TOWER_TYPES: the Glue Gunner) runs natively at
+    its compiling tiers; its 3/x+ (RemoveStatusEffect) still falls back per tower with a structured spec reason.
+    [package 6+] The Sniper's x/4 Supply Drop (LaunchAircraft) is native."""
     from bloonsim.fast import bridge, static
 
-    assert "SniperMonkey" in static.PACKAGE9_TOWER_TYPES <= bridge.NATIVE_TOWER_TYPES
+    assert "GlueGunner" in static.PACKAGE9_TOWER_TYPES <= bridge.NATIVE_TOWER_TYPES
     assert "IceTower" not in bridge.NATIVE_TOWER_TYPES  # (0 / 91 Ice sequences compile: the unported example)
-    ms = zoo_state(gd, "py", ("SniperMonkey", "DartMonkey", "TackTower"), tiers=4)
+    ms = zoo_state(gd, "py", ("SniperMonkey", "DartMonkey", "GlueGunner"), tiers=2)
     assert bridge.check_supported(ms, gd) is None
-    ms = zoo_state(gd, "py", ("SniperMonkey", "DartMonkey", "TackTower"), tiers=6)  # Sniper 4/2 then 2/4
+    ms = zoo_state(gd, "py", ("SniperMonkey", "DartMonkey", "GlueGunner"), tiers=4)  # Glue 3/1
     why = bridge.check_supported(ms, gd)
-    assert why.kind == "spec" and why.startswith("SniperMonkey(") and "LaunchAircraft" in why
+    assert why.kind == "spec" and why.startswith("GlueGunner(") and "RemoveStatusEffect" in why
     t = ms.sides[0].towers[why.tower_id]
-    assert t.type_name == "SniperMonkey" and t.upgrade_seq.count(1) == 4
+    assert t.type_name == "GlueGunner"
+    assert bridge.spec_reason(gd, "SniperMonkey", (1, 1, 1, 1, 0, 0)) is None
 
 
 # ---------------------------------------------------------------------------------------------------------------
