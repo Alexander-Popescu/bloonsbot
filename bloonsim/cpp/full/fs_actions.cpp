@@ -793,31 +793,6 @@ static void apply_upgrade(Ctx& c, Side& side, Tower& t, i64 path, double price, 
     fire_placement_sequence(c, side, *tt, nw, NL.placement_seq);
 }
 
-// status.GoneTower of a removed tower (engine.status._gone_tower): new reference
-static PyObject* make_gone_tower(Ctx& c, const Tower& t) {
-    static PyObject* cls = nullptr;
-    if (!cls) {
-        PyObject* mod = PyImport_ImportModule("bloonsim.engine.status");
-        if (!mod) return nullptr;
-        cls = PyObject_GetAttrString(mod, "GoneTower");
-        Py_DECREF(mod);
-        if (!cls) return nullptr;
-    }
-    double timer = 0.0;
-    for (auto& ws : t.weapons)
-        if (ws.present) timer = ws.timer;
-    PyObject* kw = Py_BuildValue("{s:L,s:d,s:d,s:L,s:d,s:d,s:d}", "id", t.id, "x", f32(t.x), "y", f32(t.y), "rng_state",
-                                 t.rng_state, "rotation_deg", val_num(dget(t.flags, K2::rotation_deg), 0.0),
-                                 "placement_radius", c.d.specs[(size_t)t.spec]->placement_radius,
-                                 "last_weapon_timer", timer);
-    if (!kw) return nullptr;
-    PyObject* args = PyTuple_New(0);
-    PyObject* g = PyObject_Call(cls, args, kw);
-    Py_DECREF(args);
-    Py_DECREF(kw);
-    return g;
-}
-
 // a status on the field whose source tower is `tower_id`
 static bool status_refs_tower(const Side& side, i64 tower_id) {
     const Bloons& b = side.bloons;
@@ -830,44 +805,8 @@ static bool status_refs_tower(const Side& side, i64 tower_id) {
     return false;
 }
 
-// a task tree with a StatusEffect node (static.STATUS_SPECS): its projectiles read the GoneTower after a sale
-static bool node_has(const TaskNode& n, int type) {
-    if (n.type == type) return true;
-    for (auto& ch : n.children)
-        if (node_has(ch, type)) return true;
-    return false;
-}
-static bool spec_has(const TowerSpec& ts, int type) {
-    for (auto& w : ts.weapons)
-        if (w)
-            for (auto& n : w->tasks)
-                if (node_has(n, type)) return true;
-    return false;
-}
-static bool spec_has_status(const TowerSpec& ts) { return spec_has(ts, TT_STATUS); }
-
-// [package 3] the Temple upgrade (a spec with a Sacrifice weapon: MaxShots 1, fired in this tick's TOWERS phase)
-// removes its victims like a sale. A status-capable tower (or one a status references) within twice the Sacrifice
-// weapon's TargetRange (a bound over the range modifiers) would leave a GoneTower the native engine does not apply
-// (the sale rule) -> the tick runs on Python. Mirrored by bridge._sacrifice_unsafe.
-static bool sacrifice_unsafe(const Data& d, const Side& sd, const Tower& t, const TowerSpec& ns) {
-    double r = -1.0;
-    for (size_t i = 0; i < ns.weapons.size(); i++) {
-        const WeaponSpec* w = ns.weapon((i64)i);
-        if (!w) continue;
-        for (auto& n : w->tasks)
-            if (node_has(n, TT_SACRIFICE)) r = std::max(r, w->target_range);
-    }
-    if (r < 0.0) return false;
-    double lim = 2.0 * r;
-    for (auto& o : sd.towers) {
-        if (o.id == t.id || o.spec < 0) continue;
-        double dx = o.x - t.x, dy = o.y - t.y;
-        if (dx * dx + dy * dy >= lim * lim) continue;
-        if (spec_has_status(*d.specs[(size_t)o.spec]) || status_refs_tower(sd, o.id)) return true;
-    }
-    return false;
-}
+// [package 3] the Temple upgrade (a Sacrifice weapon) removes its victims like a sale ("sold", process_towers ->
+// remove_tower); [package 6+] their GoneTower is the shared Bloons::gone entry, so no sacrifice_unsafe precheck
 
 // engine.towers.remove_tower for a native tower (no children / parent / reducer flag): TerminateOnTowerRemoved
 // projectiles die, the others keep a GoneTower snapshot; then status.on_tower_removed (fs_status.cpp) with the same
@@ -882,11 +821,15 @@ void remove_tower(Ctx& c, Side& side, i64 tower_id) {
     side.towers.erase(side.towers.begin() + (long)idx);
     sub_on_remove(c, t);  // package 7: the BoostReducer flag (fs_subtowers.cpp)
     air_remove_children(c, side, t);  // package 6: aircraft children, parent unlink (fs_aircraft.cpp)
-    if (status_refs_tower(side, tower_id)) {
-        int gidx = status_make_gone_tower(side, t, c.d.specs[(size_t)t.spec]->placement_radius);
-        status_on_tower_removed(c, side, tower_id, gidx);
-    }
-    PyObject* gone = nullptr;
+    // [package 6+] one GoneTower snapshot shared by the statuses and the surviving tasks (as the reference's single
+    // object): a Bloons::gone index, in the projectiles' private["gone_tower"] too (fs_io.cpp converts it to / from
+    // the shared Python object; fs_status.cpp do_status_task applies their statuses with it)
+    int gidx = -1;
+    auto gone_idx = [&]() {
+        if (gidx < 0) gidx = status_make_gone_tower(side, t, c.d.specs[(size_t)t.spec]->placement_radius);
+        return gidx;
+    };
+    if (status_refs_tower(side, tower_id)) status_on_tower_removed(c, side, tower_id, gone_idx());
     std::shared_ptr<Tower> ut;  // [package 3] one TowerState object for every pending RandomFire of the tower
     auto visit = [&](Task& task) {
         // [tv2-farm] a pending RandomFire keeps a counted reference to its user tower (task.user_tower = t)
@@ -905,18 +848,10 @@ void remove_tower(Ctx& c, Side& side, i64 tower_id) {
             task.alive = false;
             return;
         }
-        if (!gone) {
-            gone = make_gone_tower(c, t);
-            if (!gone) {
-                PyErr_WriteUnraisable(nullptr);
-                return;
-            }
-        }
-        dset(p.priv, K2::gone_tower, Val::ob(gone));
+        dset(p.priv, K2::gone_tower, Val::in(gone_idx()));
     };
     for (auto& task : side.tasks) visit(task);
     for (auto& task : side.pending_tasks) visit(task);
-    Py_XDECREF(gone);
 }
 
 // ------------------------------------------------------------------------------------------------------------
@@ -941,6 +876,8 @@ static Tower* find_tower(Ctx& c, int player, i64 id, int* reason) {
 // match.economy.add_cash (money multiplier 1 on a native field)
 static void add_cash(Ctx& c, int player, double amount, int source, int stat_key) {
     Player& p = c.s.players[player];
+    double mult = pw_money_mult(c.s, player, source);  // [package 8] AddCashMult profile tasks (fs_powers.cpp)
+    if (mult != 1.0) amount = amount * mult;
     p.cash += amount;
     p.stats.bump_float(stat_key, amount);
     Dict data;
@@ -975,7 +912,8 @@ static ActionRes do_place(Ctx& c, const PendingAction& a) {
         return reject(c, a, K::R_NOT_IN_LOADOUT);
     }
     double x = f32(a.x), y = f32(a.y);
-    // Price Gouge's UI gate (UITowerCostMult) does not exist on a native field
+    ActionRes gate;
+    if (!farmer && pw_place_gate(c, a, p, td->base_cost, &gate)) return gate;  // [package 8] Price Gouge's UI gate
     double price = farmer ? 0.0 : tower_price(c, p, td->base_cost, nullptr, x, y, td->name);
     if (!(price <= pl.cash)) {  // cash before the mask (tower_placement::can_place); always gated natively
         ActionRes res = reject(c, a, K::R_INSUFFICIENT_CASH);
@@ -1085,7 +1023,8 @@ static ActionRes do_sell(Ctx& c, const PendingAction& a) {
     if (!t) return reject(c, a, reason);
     const ActRules& R = c.d.act.rules;
     if (!R.can_sell_any_towers) return reject(c, a, KA::R_SELL_BLOCKED);
-    // Sell Freeze (DisableUIFeature) does not exist on a native field; RoundSellPriceModifier != 0: precheck
+    if (pw_ui_disabled(c.s, p, PWF_SELLING)) return reject(c, a, KA::R_SELL_BLOCKED);  // [package 8] Sell Freeze
+    // RoundSellPriceModifier != 0: precheck
     i64 value = py_int(f32(f32(t->total_spent) * f32(R.sell_price_modifier)));
     dset(t->flags, K2::sold, Val::bo(true));  // [verify2] removed after its Process in this tick's TOWERS phase
     i64 tid = t->id;
@@ -1149,7 +1088,7 @@ static ActionRes do_ability(Ctx& c, const PendingAction& a) {
     int reason;
     Tower* t = find_tower(c, p, a.tower_id, &reason);
     if (!t) return reject(c, a, reason);
-    // Deactivated Abilities (DisableUIFeature) does not exist on a native field
+    if (pw_ui_disabled(c.s, p, PWF_ABILITIES)) return reject(c, a, KA::R_ABILITIES_BLOCKED);  // [pkg8] Deactivated Abilities
     const TowerSpec& ts = spec_of(c.s, *t);
     std::vector<i64> slots;
     for (size_t i = 0; i < ts.weapons.size(); i++)
@@ -1297,9 +1236,7 @@ bool tower_actions_precheck(const State& s) {
                     int idx = spec_for(d, t->type_name, nseq);
                     if (idx < 0 || !d.specs[(size_t)idx]->life.native) return false;
                     // [package 3] the Temple upgrade: its Sacrifice (MaxShots 1, this tick's TOWERS phase) removes
-                    // the victims like a sale; a status-applying tower or projectile there would read a GoneTower
-                    // (the sale rule below) -> the tick runs on Python
-                    if (sacrifice_unsafe(d, s.sides[p], *t, *d.specs[(size_t)idx])) return false;
+                    // the victims like a sale; [package 6+] their GoneTower is native (remove_tower)
                     add.push_back(nseq);
                 }
                 for (auto& n : add) o->seqs.push_back(n);
@@ -1309,17 +1246,10 @@ bool tower_actions_precheck(const State& s) {
                 if (d.act.rules.round_sell_price_modifier != 0.0) return false;  // sell_value raises in Python
                 const Tower* t = find_tower_c(s, p, a.tower_id);
                 if (!t) break;
-                // [status] the GoneTower a status or a status-applying projectile reads after the sale is not
-                // carried natively (bridge: "projectile of a removed tower with StatusEffect tasks", "GoneTower
-                // shared by a status and a live task")
-                if (spec_has_status(*d.specs[(size_t)t->spec]) || status_refs_tower(s.sides[p], t->id)) return false;
+                // [package 6+] the GoneTower a status or a status-applying projectile reads after the sale is carried
+                // natively (one Bloons::gone entry shared by the statuses and the projectiles, remove_tower)
                 // [package 3] a RandomFire pending at the removal keeps firing from the removed tower: native
                 // (ColTask::user_tower, remove_tower)
-                for (auto& k : s.sides[p].tasks) {
-                    if (!k.alive) continue;
-                    if (k.kind == TK_PROJECTILE && k.p.owner_tower == t->id && spec_has_status(*d.specs[(size_t)k.p.spec]))
-                        return false;
-                }
                 break;
             }
             case PA_TARGETING:

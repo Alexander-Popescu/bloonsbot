@@ -148,6 +148,8 @@ static std::shared_ptr<const StatusParams> params_from_dict(PyObject* src, const
     return p;
 }
 
+bool status_filter_from_py(PyObject* flt, StatusFilter* f, bool* has) { return filter_from_py(flt, f, has); }
+
 std::shared_ptr<const StatusParams> boost_params(int source, i64 modifier_id) {
     auto p = std::make_shared<StatusParams>();
     p->d.push_back(KV{K::source, Val::st(source)});

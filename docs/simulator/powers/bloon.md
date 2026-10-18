@@ -44,15 +44,14 @@ Values are read from the data at run time; the table repeats them for reference.
 
 ## C++ full engine
 
-`bloonsim/cpp/full` implements Bloon Boost only (speed, no filter, last speed status wins, no `RemoveModifier`, no
-empty Regen history). `bloonsim/fast/bridge.py` therefore:
-* `pending_pack(sa, gd)`: an `ActivatePower` of a Bloon power that is not a pure opponent speed boost is kind 0
-  (applied by Python);
-* `check_supported`: refuses a field with a spawn modifier other than a pure speed boost, two speed modifiers at once,
-  a wave copy with IntervalMult ≠ 1, an empty regrow history, an in-flight `bloon_boost` of a non-native power, more
-  than one Bloon power in a loadout, or a native power whose cooldown is shorter than its window.
-
-Native (`powers_bloon.native_bloon_power`): Boost, ImprovedBoost, LongBoost, SuperBoost.
+[pkg8] `bloonsim/cpp/full` applies every Bloon power: `fs_powers.cpp:pw_apply_at_spawn` is `apply_at_spawn` (the
+first speed status wins, filters, persists, rank-ups, health, the visual statuses, the sent MOAB halving),
+`fs_bloons.cpp` has the upkeep (persists 0, `RemoveModifier`) and the empty Regen history after a rank-up,
+`fs_match.cpp:bloon_boost_arrival` adds Mega Boost's hard-coded modifier, and Camo Regrow Efficiency takes the
+generic Self branch. `bloonsim/fast/powers.py:bloon_power_reason` / `spawn_modifier_reason` only refuse param shapes
+the C++ reader cannot evaluate (a TargetingFilter that is not Include / Exclude lists of names, an unknown
+UpgradeBloonMax, non-numeric cost factors). `powers_bloon.native_bloon_power` (the old speed-boost-only routing) is no
+longer used by the bridge.
 
 ## Deliberate deviations / open points
 

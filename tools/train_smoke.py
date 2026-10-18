@@ -12,8 +12,8 @@ seconds per match. Every run must agree on every outcome (state_hash, end tick, 
                      and compare the final state_digest (a mismatch fails the run: PoolError "digest").
 --replay             also replay the recorded action streams without players (pure engine throughput: no
                      observations, no exports until the end).
---tower-powers       keep the strategies' Tower Boost / Red Hot Spikes policies (non-Bloon powers are package 8:
-                     the first activation fails the run until then).
+--tower-powers       keep the strategies' Tower Boost / Red Hot Spikes policies (native since package 8,
+                     fs_powers.cpp).
 Failures (unsupported loadout, a Python tick, a worker crash, a digest mismatch) print the PoolError and exit 2.
 """
 

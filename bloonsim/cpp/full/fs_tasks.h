@@ -121,4 +121,7 @@ struct LiveTask {
     // SpawnEventState: remaining (f32), count (CBloonSpawnedEventWeaponTask +0x1f0, starts at -1); origin = ox / oy
     double remaining = 0.0;
     i64 count = -1;
+    // [package 8] `spec`: the embedded TaskSpec (TaskNode::obj) of a task fired without a reference (a power weapon
+    // fired with task_ref ((), path)); NONE otherwise
+    Val emb;
 };

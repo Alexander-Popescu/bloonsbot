@@ -352,7 +352,8 @@ void fire_tower_modifier(Ctx& c, const TaskNode& n, TCtx& t) {
     ModTask& m = *task.m;
     m.id = c.s.new_id();
     m.owner_player = t.owner_player;
-    m.source_name = src ? src->type_name : k_power_name;  // a power's name never reaches the native engine
+    // source_name = power or (src.type_name if src else "power"); [package 8] the power name from extra["power"]
+    m.source_name = t.power >= 0 ? t.power : (src ? src->type_name : k_power_name);
     m.has_src = src != nullptr;
     m.source_tower = src ? src->id : 0;
     m.level = s.level;
@@ -380,7 +381,7 @@ void fire_tower_modifier(Ctx& c, const TaskNode& n, TCtx& t) {
     m.term_tgt = s.term_tgt;
     m.modify_new = s.modify_new;
     m.apply_to_user = s.apply_to_user;
-    m.moving_power = false;  // only power tasks (Python-fired) set it
+    m.moving_power = t.power >= 0 && s.modify_moving;  // [pw-sabotage] power is not None and ModifyMovingTowers
     m.tower_filter = s.tower_filter;
     m.flt = s.flt;
     m.has_slot = t.has_slot;
@@ -388,7 +389,7 @@ void fire_tower_modifier(Ctx& c, const TaskNode& n, TCtx& t) {
     m.task_path.assign(t.path.begin(), t.path.end());
     m.created_upgrades = src ? (i64)src->upgrade_seq.size() : 0;
     m.created_targeting = src ? src->targeting : k_empty_str;
-    m.power = -1;
+    m.power = t.power;  // [package 8] extra["power"] (-1 = None)
     if (m.is_aura) {
         for (Task* ot : live_auras(side)) {
             ModTask& o = *ot->m;
@@ -409,8 +410,9 @@ void fire_tower_modifier(Ctx& c, const TaskNode& n, TCtx& t) {
     m.seen.clear();
     for (auto& tw : side.towers) m.seen.push_back(tw.id);
     for (i64 id : targets) add_to_tower(c, m, *side.tower(id));
+    i64 mid = m.id;
     add_live_task(c, side, std::move(task));
-    // RoundDuration (power tasks only) is refused by the spec compiler
+    if (s.round_duration > 0) pw_attach_round_duration(c, side, mid, t, s.round_duration);  // [package 8] fs_powers
 }
 
 // ------------------------------------------------------------------------------------------------------------
@@ -625,6 +627,10 @@ bool modnode_from(PyObject* d, TaskNode* n) {
               dk_bool(d, "term_upg", &s->term_upg) && dk_bool(d, "term_tgt", &s->term_tgt) &&
               dk_bool(d, "modify_new", &s->modify_new);
     if (!ok) return false;
+    if (PyObject* mm = PyDict_GetItemString(d, "modify_moving"))  // [package 8] (absent = True)
+        if (!as_bool(mm, &s->modify_moving)) return false;
+    if (PyObject* rd = PyDict_GetItemString(d, "round_duration"))  // [package 8] (absent = 0)
+        if (!as_i64(rd, &s->round_duration)) return false;
     if (!val_from_py_deep(flt, &s->tower_filter) || !tower_filter_from(s->tower_filter, &s->flt)) {
         PyErr_SetString(PyExc_ValueError, "TowerModifier TargetingFilter shape");
         return false;

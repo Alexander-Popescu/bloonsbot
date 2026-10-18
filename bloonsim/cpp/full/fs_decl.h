@@ -147,6 +147,17 @@ struct TCtx {
     // [package 2] extra["inform_damage_amount"] (CRBELimitedProjectile::OnCollision -> InformDamageFromParentTask)
     bool has_inform = false;
     i64 inform_amount = 0;
+    // [package 6+] TaskContext.projectile's private dict (its "gone_tower": a Bloons::gone index), nullptr outside a
+    // projectile's collision / termination tasks
+    const Dict* proj_priv = nullptr;
+    // [package 8] extra["power"] (interned name, -1 = none) and the transient power tower (match.powers
+    // _fire_power_tasks: kind "power", not in side.towers; tctx_tower returns it)
+    int power = -1;
+    Tower* ptower = nullptr;
+    // [B-147] the counted owner of `ptower` (a live FireOverTime / ScreenWipe keeps the same power tower object)
+    const std::shared_ptr<Tower>* psp = nullptr;
+    bool mirror = false;  // extra["mirror"] (match.powers._fire_mirror_tasks: GiveCashForLeaks' paying copy)
+    double wtr = HUGE_VAL;  // extra["weapon_target_range"] (powers_tower.fire_tower_power_tasks; inf = absent)
 };
 
 // engine.projectiles.fire_direction: extra["dir"] while its heading is the context's heading, else the float32 unit
@@ -190,6 +201,7 @@ bool move_node_from(PyObject* d, TaskNode* n);
 bool mv_import(Projectile& p);
 PyObject* proj_priv_to_py(const Projectile& p);
 bool proj_term_on_tower_removed(const Projectile& p);  // bool(private.get("terminate_on_tower_removed"))
+void proj_priv_materialize(Projectile& p);  // [C4a] lazy private dict -> the full dict (for a key placed among them)
 enum HomingEvent : int { HE_POPPED = 0, HE_UPGRADED = 1, HE_ESCAPED = 2 };
 void homing_event(Ctx& c, Side& side, int kind, i64 bid, bool has_new, i64 new_bid);
 bool homing_from_py(PyObject* o, Side& side);
@@ -304,6 +316,8 @@ bool apply_status(Ctx& c, Side& side, i64 row, const StatusSpec& sp, bool has_sr
 void do_status_task(Ctx& c, const TaskNode& node, TCtx& t);  // run_task TT_STATUS
 std::shared_ptr<const StatusParams> boost_params(int source, i64 modifier_id);
 // fs_status_io.cpp
+// [package 8] status._filter_ok's view of a TargetingFilter object (false = a shape it cannot evaluate exactly)
+bool status_filter_from_py(PyObject* flt, StatusFilter* f, bool* has);
 bool status_spec_from_py(PyObject* params, StatusSpec* out);
 bool status_from_py(PyObject* tup, StatusInst* st, Bloons& b, std::vector<std::pair<PyObject*, int>>& memo);
 PyObject* status_to_py(const StatusInst& st, const Bloons& b, std::vector<PyObject*>& cache);

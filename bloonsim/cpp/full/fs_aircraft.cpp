@@ -7,21 +7,30 @@
 // doubles. The weapon-side aircraft branches (rotation, ForwardFiring, launch position from rotation_deg) are in
 // fs_weapons.cpp. State: fs_aircraft.h (Tower::air, TowerSpec::air, Player cursor).
 //
-// Not native (refused by bloonsim/fast/bridge.py): launched aircraft (LaunchAircraft: carriers, Phoenix, Supply Drop;
-// curve flight, custom paths), RedeployTower mode, Duration / TerminateAtEndOfPath removals.
+// [package 6+] LaunchAircraft and the launched planes (Phoenix, Supply Drop, Aircraft Carrier: engine.aircraft.launch,
+// curve flight, custom paths), the Duration / TerminateAtEndOfPath / no-target removals, the RedeployTower flight mode
+// (reported unimplemented, a zero move) and the RedeployTower task (binary_only). An aircraft removal that would hand a
+// pending RandomFire its removed user tower, or status-applying projectiles their GoneTower, runs its tick on Python
+// (air_tick_native).
 #include "fs_decl.h"
 
 namespace fs {
 
 namespace KAIR {
-int air, rotates_to_target, AircraftSpeed;
+int air, rotates_to_target, AircraftSpeed, launched, LaunchAircraft, redeploy_mode;
 }
 
 void init_keys_air() {
     KAIR::air = intern("air");
     KAIR::rotates_to_target = intern("rotates_to_target");
     KAIR::AircraftSpeed = intern("AircraftSpeed");
+    KAIR::launched = intern("launched");
+    KAIR::LaunchAircraft = intern("LaunchAircraft");
+    KAIR::redeploy_mode = intern("aircraft:RedeployTower");
 }
+
+static const double PARENT_MODE_RANGE = 1000.0;  // FindTargetFromParentMode Last / Close radius
+static const double CURVE_OUT_X = 200.0, CURVE_OUT_Y = -50.0, CURVE_SIDE = 200.0;  // GenerateCurveToTarget
 
 // ---- constants (engine.aircraft, float32 values read from the binary) ----
 static const double MOVE_TARGET_OFFSET_Y = -15.0;
@@ -93,11 +102,6 @@ static void set_rotation(Tower& a, double rot) {
 void air_set_rotation(Tower& a, double rot) { set_rotation(a, rot); }
 
 // ---- unit flight paths (CAircraftManager::GeneratePathPoints) ----
-struct FPath {
-    std::vector<double> xs, ys, cum;
-    double length() const { return cum.back(); }
-};
-
 static void loop_pts(double start, double step, double scale, double ox, double oy, std::vector<double>& xs,
                      std::vector<double>& ys) {
     double a = f32(start);
@@ -215,7 +219,9 @@ static double path_nearest_distance(const FPath& p, double px, double py) {
     return along;
 }
 
+// aircraft._path: the custom path (Supply Drop), else the unit path of path_index
 static const FPath* path_of(const AirSt& st) {
+    if (st.custom_path) return st.custom_path.get();
     const auto& ps = unit_paths();
     return st.path_index >= 0 && st.path_index < (i64)ps.size() ? &ps[(size_t)st.path_index] : nullptr;
 }
@@ -293,6 +299,71 @@ static i64 pursuit_target(Ctx& c, Side& side, Tower& a, const TowerSpec& ts) {
     rows_in_range(c.d, side, a.x, a.y, std::numeric_limits<double>::infinity(), camo, false, &rows);
     if (rows.empty()) return -1;
     return scan_strength_grid(c, side, rows);
+}
+
+// [package 6+] aircraft.find_target_from_parent_mode (CAircraft::FindTargetFromParentMode @0x10029de16): the user
+// tower's mode; First -> the global by-distance grid scan, Strong -> the strength-grid scan, Last / Close -> within
+// 1000 of the parent; anything else -> none. A bloon id or -1.
+static i64 find_target_from_parent_mode(Ctx& c, Side& side, const Tower& a) {
+    Tower* parent = a.has_parent ? side.tower(a.parent_id) : nullptr;
+    if (!parent) return -1;
+    int mode = parent->targeting;
+    if (mode < 0 || g_empty_str(mode)) mode = K2::First;  // parent.targeting or "First"
+    double px = parent->x, py = parent->y;
+    std::vector<i64> rows;
+    if (mode == K2::First || mode == K2::Strong) {
+        double inf = std::numeric_limits<double>::infinity();
+        rows_in_range(c.d, side, px, py, inf, true, true, &rows);
+        if (rows.empty()) return -1;
+        if (mode == K2::Strong) return scan_strength_grid(c, side, rows);
+        return scan_distance_grid(c, side, rows, false, true, px, py, inf);
+    }
+    if (mode == K2::Last || mode == K2::Close) {
+        rows_in_range(c.d, side, px, py, PARENT_MODE_RANGE, true, true, &rows);
+        return find_target(c, side, rows, mode, px, py, 0.0, 0.0);
+    }
+    return -1;
+}
+
+// [package 6+] aircraft._bez_cache (CCubicBezier::UpdateCache @0x100705fae): B(i/300) in world coordinates moved back
+// to the side frame; length = the summed change of the distance from the world origin minus its first term
+static AirCurve bez_cache(const std::array<double, 8>& q, double ox, double oy) {
+    AirCurve cv;
+    cv.xs.reserve(300);
+    cv.ys.reserve(300);
+    double run = 0.0, prev = 0.0, first = 0.0;
+    for (i64 i = 0; i < 300; i++) {
+        double wx, wy;
+        bez_pt(q, sample_t(i), &wx, &wy);
+        cv.xs.push_back(f32(wx - ox));
+        cv.ys.push_back(f32(wy - oy));
+        double mag = a_sqrt(f32(f32(wx * wx) + f32(wy * wy)));
+        run = f32(std::fabs(f32(mag - prev)) + run);
+        prev = mag;
+        if (i == 0) first = run;
+    }
+    cv.length = f32(run - first);
+    return cv;
+}
+
+// [package 6+] aircraft.generate_curve_to_target (CAircraft::GenerateCurveToTarget @0x10029df00), world coordinates:
+// C1 = (L, L + (200, -50), (T.x + 200, T.y), T), C2 = (T, (T.x - 200, T.y), (L.x - 200, L.y), L)
+static void generate_curve_to_target(Side& side, AirSt& st, const Tower& parent, i64 tgt) {
+    i64 r = side.bloons.row_of(tgt);
+    if (r < 0) {
+        st.curves.reset();
+        return;
+    }
+    double ox, oy;
+    origin_of(side, &ox, &oy);
+    double lx = f32(f32(parent.x) + ox), ly = f32(f32(parent.y) + oy);
+    double tx = f32(f32((double)side.bloons.x[r]) + ox), ty = f32(f32((double)side.bloons.y[r]) + oy);
+    std::array<double, 8> c1 = {lx, ly, f32(lx + CURVE_OUT_X), f32(ly + CURVE_OUT_Y), f32(tx + CURVE_SIDE), ty, tx, ty};
+    std::array<double, 8> c2 = {tx, ty, f32(tx - CURVE_SIDE), ty, f32(lx - CURVE_SIDE), ly, lx, ly};
+    auto v = std::make_shared<std::vector<AirCurve>>();
+    v->push_back(bez_cache(c1, ox, oy));
+    v->push_back(bez_cache(c2, ox, oy));
+    st.curves = std::move(v);
 }
 
 // ---- motion ----
@@ -458,8 +529,47 @@ static void off_path(Tower& a, AirSt& st, const TowerSpec& ts, const FPath& path
     }
 }
 
-// aircraft._follow_path (curve flight: refused by the support check)
-static void follow_path(Side& side, Tower& a, AirSt& st, const TowerSpec& ts) {
+// [package 6+] aircraft._curve_flight (UpdateMotion 0x10029e420-0x10029e56e / 0x10029e694 / 0x10029e917 / 0x10029e9ef):
+// carriers fly their two cached curves; past the last one a new target from the parent's mode builds the next pair,
+// none removes the plane
+static void curve_flight(Ctx& c, Side& side, Tower& a, AirSt& st, const TowerSpec& ts) {
+    st.dist = f32(f32(ts.air.speed * DT) + st.dist);
+    i64 nc = st.curves ? (i64)st.curves->size() : 0;
+    if (st.curve_idx < nc) {
+        const AirCurve& cv = (*st.curves)[(size_t)st.curve_idx];
+        double t = a_div(st.dist, cv.length);
+        if (1.0 > t) {
+            i64 k = (i64)f32(299.0 * py_min(py_max(t, 0.0), 1.0));  // GetPointAtValue @0x1007061f0
+            double px = cv.xs[(size_t)k], py = cv.ys[(size_t)k];
+            double dx = f32(px - a.x), dy = f32(py - a.y);
+            a.x = px;
+            a.y = py;
+            set_rotation(a, angle_from_dir(dx, dy));
+        } else {
+            st.dist = f32(st.dist - cv.length);
+            st.curve_idx += 1;
+        }
+        return;
+    }
+    i64 tgt = find_target_from_parent_mode(c, side, a);
+    st.has_curve_target = tgt >= 0;
+    st.curve_target = tgt >= 0 ? tgt : 0;
+    Tower* parent = a.has_parent ? side.tower(a.parent_id) : nullptr;
+    if (tgt >= 0 && parent) {
+        st.dist = 0.0;
+        st.curve_idx = 0;
+        generate_curve_to_target(side, st, *parent, tgt);
+    } else {
+        st.remove = true;
+    }
+}
+
+// aircraft._follow_path
+static void follow_path(Ctx& c, Side& side, Tower& a, AirSt& st, const TowerSpec& ts) {
+    if (st.use_target_path) {
+        curve_flight(c, side, a, st, ts);
+        return;
+    }
     const FPath* path = path_of(st);
     if (!st.has_path || !path) {
         Tower* parent = a.has_parent ? side.tower(a.parent_id) : nullptr;
@@ -484,7 +594,7 @@ static void update_motion(Ctx& c, Side& side, Tower& a, const TowerSpec& ts) {
     }
     i64 mode = st.mode;
     if (mode == AM_FOLLOW_PATH) {
-        follow_path(side, a, st, ts);
+        follow_path(c, side, a, st, ts);
         return;
     }
     double vx = 0.0, vy = 0.0;
@@ -517,7 +627,8 @@ static void update_motion(Ctx& c, Side& side, Tower& a, const TowerSpec& ts) {
         }
         avoid_other_aircraft(side, a);
     } else if (mode == AM_REDEPLOY) {
-        // refused by the support check (ctx.report_unimplemented("aircraft:RedeployTower") in Python)
+        // [package 6+] not modelled by the reference: reported, avoidance, then the generic move with v = (0, 0)
+        c.report(K::unimplemented, KAIR::redeploy_mode);
         avoid_other_aircraft(side, a);
     }
     generic_move(side, a, st, ts, vx, vy);
@@ -539,10 +650,16 @@ static void process_flying(Ctx& c, Side& side, Tower& a) {
             if (ws.present && w) process_weapon(c, side, a, ws, *w);
             if (!side.tower(id)) return;
         }
-        a.air.elapsed = f32(a.air.elapsed + DT);  // Duration > 0: refused by the support check
+        a.air.elapsed = f32(a.air.elapsed + DT);
+        if (ts.air.has_duration) {  // [package 6+] Duration > 0: lifetime_left, removal at elapsed >= Duration
+            a.sub.has_life = true;
+            a.sub.life = f32(ts.air.duration - a.air.elapsed);
+            if (a.air.elapsed >= ts.air.duration) a.air.remove = true;
+        }
     }
     update_motion(c, side, a, ts);
-    if (a.air.remove) remove_tower(c, side, a.id);  // TerminateAtEndOfPath (refused by the support check)
+    // [package 6+] Duration, TerminateAtEndOfPath, a carrier without a new target: removed in the same tick
+    if (a.air.remove) remove_tower(c, side, a.id);
 }
 
 // engine.subtowers.process_aircraft: the AIRCRAFT phase of field c.slot (aircraft in insertion order)
@@ -588,13 +705,9 @@ bool air_action_native(const State& s, const PendingAction& a) {
             if (x.id == cid) ch = &x;
         // [pkg7] CreateTower sub-towers too: removed with the tower, skipped by the upgrade's child loop
         if (!ch || ((ch->kind != K2::k_aircraft || !ch->air.present) && ch->kind != K2::k_subtower)) return false;
-        if (a.kind == PA_SELL) {
-            if (spec_has_status(*s.data->specs[(size_t)ch->spec]) || status_refs_tower(side, cid)) return false;
-            for (auto& k : side.tasks)
-                if (k.alive && k.kind == TK_PROJECTILE && k.p.owner_tower == cid &&
-                    spec_has_status(*s.data->specs[(size_t)k.p.spec]))
-                    return false;
-        }
+        // [package 6+] a sale: the aircraft's GoneTower (statuses, status-applying projectiles) is carried natively
+        // (fs_actions.cpp remove_tower), and so is [package 3] a pending RandomFire of a removed plane, which keeps
+        // firing from it (ColTask::user_tower)
     }
     return true;
 }
@@ -626,7 +739,9 @@ void air_on_parent_upgraded(Ctx& c, Side& side, Tower& parent, const TowerSpec& 
         Tower* par = side.tower(pid);
         if (!ch || !par || ch->kind == K2::k_subtower) continue;
         ch->rng_state = par->rng_state;
-        if (ch->kind != K2::k_aircraft || nw.air.child_spec < 0) continue;
+        // [package 6+] a launched plane keeps its own .tower (no re-resolve): only the RNG copy
+        const Val* lv = dget(ch->flags, KAIR::launched);
+        if (ch->kind != K2::k_aircraft || nw.air.child_spec < 0 || (lv && lv->truthy())) continue;
         const TowerSpec& old = *c.d.specs[(size_t)ch->spec];
         const TowerSpec& ns = *c.d.specs[(size_t)nw.air.child_spec];
         ch->upgrade_seq = par->upgrade_seq;
@@ -685,6 +800,10 @@ void air_spawn_list_aircraft(Ctx& c, Side& side, i64 parent_id) {
     dset(t.flags, intern("parent_type"), Val::st(parent->type_name));
     t.spec = ps.air.child_spec;
     t.targeting = L.targeting;
+    if (ts.air.has_duration) {  // [package 6+] create_tower: Duration > 0 -> lifetime_left
+        t.sub.has_life = true;
+        t.sub.life = ts.air.duration;
+    }
     t.weapons.resize(ts.weapons.size());
     for (size_t slot = 0; slot < ts.weapons.size(); slot++) {
         const WeaponSpec* w = ts.weapon((i64)slot);
@@ -732,6 +851,155 @@ void air_spawn_list_aircraft(Ctx& c, Side& side, i64 parent_id) {
     st.cy = f32(parent->y);
     st.pax = ap->x; st.pay = ap->y; st.pbx = ap->x; st.pby = ap->y;
 }
+
+// ------------------------------------------------------------------------------------------------------------
+// [package 6+] LaunchAircraft (engine.subtowers.launch_aircraft -> engine.aircraft.launch)
+// ------------------------------------------------------------------------------------------------------------
+
+// lerp_f (MATHS::lerp, aircraft._lerp): fs_status.cpp
+static inline double rng_unit(i64 s) { return f32(f32((double)s) * INV_2_31); }                   // aircraft._rng_unit
+
+// aircraft.switch_to_path (CAircraft::SwitchToPath @0x10029f014; the path distance is kept)
+static void switch_to_path(AirSt& st, i64 idx, bool on_path) {
+    st.path_index = idx;
+    st.on_path = on_path;
+    st.jtx = st.jty = st.jdx = st.jdy = 0.0;
+    st.has_path = true;
+}
+
+// CLaunchAircraftTask::FireAt @0x1003e49d8 + InitialiseAircraft @0x1003e4b90: towers.create_tower(kind="aircraft",
+// own_definition=True) of the Aircraft type at the user tower, then _new_state, the user tower's camo, the world-origin
+// start, one MINSTD step copied to the plane, the custom path (two user-tower draws per entry) / curve flight / unit
+// path at the task position
+static void launch_aircraft(Ctx& c, const TaskNode& n, TCtx& t) {
+    Side& side = *t.side;
+    Tower* parent = tctx_tower(t);
+    if (!parent || !n.launch) {
+        c.report(K::unimplemented, KAIR::LaunchAircraft);
+        return;
+    }
+    const AirLaunch& L = *n.launch;
+    const double xmin = 0.0, xmax = SIDE_W, ymin = 0.0, ymax = SIDE_H;  // aircraft.map_rect
+    double posx, posy;
+    if (L.has_origin) {
+        posx = lerp_f(xmin, xmax, f32(L.origin_x));
+        posy = lerp_f(ymin, ymax, f32(L.origin_y));
+    } else {
+        posx = f32(t.ox);
+        posy = f32(t.oy);
+    }
+    // MaxAircraft counts every aircraft of the user tower (+0x128 size), any type
+    i64 n_air = 0;
+    for (i64 cid : parent->children) {
+        Tower* ch = side.tower(cid);
+        if (ch && ch->kind == K2::k_aircraft) n_air++;
+    }
+    if (L.max_aircraft != -1 && L.max_aircraft <= n_air) return;
+    // towers.create_tower(type, parent.x, parent.y, owner, price_paid=0.0, kind="aircraft", parent_id, own_definition)
+    const TowerSpec& ts = *c.d.specs[(size_t)L.spec];
+    const TowerLife& TL = ts.life;
+    i64 pid = parent->id;
+    Tower nt;
+    nt.id = c.s.new_id();
+    nt.type_name = ts.type_name;
+    nt.x = f32(parent->x);
+    nt.y = f32(parent->y);
+    nt.owner = parent->owner;
+    nt.placed_tick = c.tick;
+    nt.total_spent = 0.0;
+    nt.kind = K2::k_aircraft;
+    nt.has_parent = true;
+    nt.parent_id = pid;
+    parent->children.push_back(nt.id);
+    nt.rng_state = parent->rng_state;  // copied to sub-objects (ES §7.1)
+    dset(nt.flags, KAIR::launched, Val::bo(true));
+    nt.spec = L.spec;
+    nt.targeting = TL.targeting;
+    if (ts.air.has_duration) {
+        nt.sub.has_life = true;
+        nt.sub.life = ts.air.duration;
+    }
+    nt.weapons.resize(ts.weapons.size());
+    for (size_t slot = 0; slot < ts.weapons.size(); slot++) {
+        const WeaponSpec* w = ts.weapon((i64)slot);
+        if (!w) { nt.weapons[slot].present = false; continue; }
+        new_weapon(nt.weapons[slot], (i64)slot, *w, TL);
+    }
+    dset(nt.flags, K2::has_aura, Val::bo(TL.has_aura));
+    i64 id = nt.id;
+    side.towers.push_back(std::move(nt));
+    Tower& tb = side.towers.back();
+    for (auto& ws : tb.weapons) {
+        if (!ws.present) continue;
+        const WeaponSpec* w = ts.weapon(ws.slot);
+        if (w && w->allow_firing_only_on_round_start && side.round.active) reset_for_round(side, ws, *w);
+    }
+    fire_placement_sequence(c, side, tb, ts, TL.placement_seq);
+    Tower* ap = side.tower(id);
+    parent = side.tower(pid);
+    if (!ap || !parent) return;
+    // aircraft._new_state
+    AirSt& st = ap->air;
+    st = AirSt();
+    st.present = true;
+    st.mode = ts.air.init_mode;
+    st.prev_mode = st.mode;
+    st.path_index = ts.air.default_path;
+    st.terminate_at_end = ts.air.terminate_at_end;
+    dset(ap->flags, KAIR::air, Val::none());  // placeholder: the bridge exports the AirState here
+    dset(ap->flags, KAIR::rotates_to_target, Val::bo(ts.air.rotates));
+    if (!dget(ap->flags, K2::rotation_deg)) dset(ap->flags, K2::rotation_deg, Val::fl(0.0));
+    // +0x260: the plane inherits the user tower's camo detection (FireAt 0x1003e4a4b)
+    const TowerSpec& ps = spec_of(c.s, *parent);
+    if (mod_flag(parent->mods, KM::CanTargetCamo, ps.can_target_camo)) dset(ap->flags, K2::can_target_camo, Val::bo(true));
+    // UnknownsConfig.aircraft_launch_position "world_origin": the plane starts at world (0, 0)
+    double lx, ly;
+    origin_of(side, &lx, &ly);
+    ap->x = f32(-lx);
+    ap->y = f32(-ly);
+    st.mtx = ap->x;
+    st.mty = f32(ap->y + MOVE_TARGET_OFFSET_Y);
+    // one MINSTD step on the user tower, copied to the plane (+1 if 0) (0x1003e4c2f)
+    parent->rng_state = minstd_next(parent->rng_state);
+    ap->rng_state = parent->rng_state != 0 ? parent->rng_state : 1;
+    if (L.has_path) {
+        std::vector<double> xs, ys;
+        for (auto& e : L.path) {  // GeneratePathNode @0x1003e509e: two user-tower draws per entry
+            parent->rng_state = minstd_next(parent->rng_state);
+            double u1 = rng_unit(parent->rng_state);
+            parent->rng_state = minstd_next(parent->rng_state);
+            double u2 = rng_unit(parent->rng_state);
+            double fx = lerp_f(f32(e[0]), f32(e[1]), u1), fy = lerp_f(f32(e[2]), f32(e[3]), u2);
+            xs.push_back(f32(f32(fx * f32(xmax - xmin)) + xmin));
+            ys.push_back(f32(f32(fy * f32(ymax - ymin)) + ymin));
+        }
+        st.custom_path = std::make_shared<FPath>(make_path(std::move(xs), std::move(ys)));
+        st.cx = 0.0;
+        st.cy = 0.0;
+    } else if (L.use_target_path) {
+        st.use_target_path = true;
+    } else {
+        st.cx = posx;  // GeneratePath(task.GetXY())
+        st.cy = posy;
+    }
+    if (st.mode != AM_PURSUIT) st.has_pursuit = false;  // set_flight_mode (Init @0x10029dc5a)
+    if (st.use_target_path) {
+        i64 tgt = find_target_from_parent_mode(c, side, *ap);
+        st.has_curve_target = tgt >= 0;
+        st.curve_target = tgt >= 0 ? tgt : 0;
+        if (tgt >= 0) generate_curve_to_target(side, st, *parent, tgt);
+    }
+    if (!L.has_path && !L.use_target_path) switch_to_path(st, L.path_index, true);
+}
+
+void air_run_task(Ctx& c, const TaskNode& node, TCtx& t) {
+    switch (node.type) {
+        case TT_LAUNCH_AIRCRAFT: launch_aircraft(c, node, t); return;
+        case TT_AIR_REPORT: c.report(K::unimplemented, node.type_name); return;  // tasks.special.binary_only
+        default: return;
+    }
+}
+
 
 // match.match._do_set_cursor: the player's cursor (f32); apply_cursor hands it to FollowPlayer aircraft
 ActionRes air_set_cursor(Ctx& c, const PendingAction& a) {
@@ -830,9 +1098,9 @@ bool air_tower_command(Ctx& c, const PendingAction& a, Tower& t, ActionRes* out)
                 err = 2;
             }
         }
-    } else {  // flight_path (custom paths / curve flight are refused by the support check)
+    } else {  // flight_path
         i64 delta;
-        if (st.mode != AM_FOLLOW_PATH || st.use_target_path) {
+        if (st.mode != AM_FOLLOW_PATH || st.use_target_path || st.custom_path) {
             err = 1;
         } else if (!arg_int(args, 0, &delta)) {
             err = 2;
@@ -907,23 +1175,162 @@ bool air_spec_from(PyObject* d, AirSpec* a) {
     PyObject* dp = PyDict_GetItemString(v, "default_path");
     PyObject* te = PyDict_GetItemString(v, "terminate_at_end");
     PyObject* md = PyDict_GetItemString(v, "modes");
-    if (!r || !s || !rt || !im || !dp || !te || !md) {
+    PyObject* du = PyDict_GetItemString(v, "duration");  // [package 6+] None | f32(Duration)
+    if (!r || !s || !rt || !im || !dp || !te || !md || !du) {
         PyErr_SetString(PyExc_ValueError, "aircraft spec pack");
         return false;
     }
     a->present = true;
+    a->has_duration = du != Py_None;
+    if (a->has_duration && !a_f64(du, &a->duration)) return false;
     return a_f64(r, &a->radius) && a_f64(s, &a->speed) && a_bool(rt, &a->rotates) && a_i64(im, &a->init_mode) &&
            a_i64(dp, &a->default_path) && a_bool(te, &a->terminate_at_end) && a_i64(md, &a->modes);
 }
 
+// [package 6+] the node pack's "launch" dict (static._c_launch_aircraft); absent for every other node
+bool air_node_from(PyObject* d, TaskNode* n) {
+    PyObject* l = PyDict_GetItemString(d, "launch");  // borrowed
+    if (!l || l == Py_None) return true;
+    auto L = std::make_shared<AirLaunch>();
+    i64 spec;
+    if (!dk_i64(l, "spec", &spec) || !dk_i64(l, "max_aircraft", &L->max_aircraft) ||
+        !dk_bool(l, "use_target_path", &L->use_target_path) || !dk_i64(l, "path_index", &L->path_index))
+        return false;
+    L->spec = (int)spec;
+    PyObject* po = getk(l, "path_origin");
+    PyObject* pt = getk(l, "path");
+    if (!po || !pt) return false;
+    if (po != Py_None) {
+        if (!a_pair(po, &L->origin_x, &L->origin_y)) return false;
+        L->has_origin = true;
+    }
+    if (pt != Py_None) {
+        Seq ps(pt);
+        if (!ps.ok()) return false;
+        L->has_path = true;
+        for (Py_ssize_t i = 0; i < ps.size(); i++) {
+            Seq e(ps[i]);
+            std::array<double, 4> q;
+            if (!e.ok() || e.size() != 4) {
+                if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "launch path entry");
+                return false;
+            }
+            for (int k = 0; k < 4; k++)
+                if (!as_f64(e[k], &q[(size_t)k])) return false;
+            L->path.push_back(q);
+        }
+    }
+    n->launch = L;
+    return true;
+}
+
+static PyObject* pts_tuple(const std::vector<double>& xs, const std::vector<double>& ys) {
+    PyObject* out = PyTuple_New((Py_ssize_t)xs.size());
+    if (!out) return nullptr;
+    for (size_t i = 0; i < xs.size(); i++) {
+        PyObject* p = Py_BuildValue("(dd)", xs[i], ys[i]);
+        if (!p) { Py_DECREF(out); return nullptr; }
+        PyTuple_SET_ITEM(out, (Py_ssize_t)i, p);
+    }
+    return out;
+}
+
+// [package 6+] AirState.curves: ((300 points, length), ...) | (); custom_path: None | (pts, cum)
+static PyObject* curves_to(const AirSt& a) {
+    size_t n = a.curves ? a.curves->size() : 0;
+    PyObject* out = PyTuple_New((Py_ssize_t)n);
+    if (!out) return nullptr;
+    for (size_t i = 0; i < n; i++) {
+        const AirCurve& cv = (*a.curves)[i];
+        PyObject* pts = pts_tuple(cv.xs, cv.ys);
+        PyObject* c = pts ? Py_BuildValue("(Nd)", pts, cv.length) : nullptr;
+        if (!c) { Py_DECREF(out); return nullptr; }
+        PyTuple_SET_ITEM(out, (Py_ssize_t)i, c);
+    }
+    return out;
+}
+static PyObject* custom_path_to(const AirSt& a) {
+    if (!a.custom_path) Py_RETURN_NONE;
+    const FPath& p = *a.custom_path;
+    PyObject* pts = pts_tuple(p.xs, p.ys);
+    if (!pts) return nullptr;
+    PyObject* cum = PyTuple_New((Py_ssize_t)p.cum.size());
+    if (!cum) { Py_DECREF(pts); return nullptr; }
+    for (size_t i = 0; i < p.cum.size(); i++) PyTuple_SET_ITEM(cum, (Py_ssize_t)i, PyFloat_FromDouble(p.cum[i]));
+    return Py_BuildValue("(NN)", pts, cum);
+}
+static bool pts_from(PyObject* o, std::vector<double>* xs, std::vector<double>* ys) {
+    PyObject* f = PySequence_Fast(o, "points");
+    if (!f) return false;
+    Py_ssize_t n = PySequence_Fast_GET_SIZE(f);
+    bool ok = true;
+    for (Py_ssize_t i = 0; i < n && ok; i++) {
+        double x, y;
+        ok = a_pair(PySequence_Fast_GET_ITEM(f, i), &x, &y);
+        if (ok) { xs->push_back(x); ys->push_back(y); }
+    }
+    Py_DECREF(f);
+    return ok;
+}
+static bool curves_from(PyObject* o, AirSt& a) {
+    PyObject* f = PySequence_Fast(o, "curves");
+    if (!f) return false;
+    Py_ssize_t n = PySequence_Fast_GET_SIZE(f);
+    auto v = std::make_shared<std::vector<AirCurve>>();
+    bool ok = true;
+    for (Py_ssize_t i = 0; i < n && ok; i++) {
+        PyObject* c = PySequence_Fast(PySequence_Fast_GET_ITEM(f, i), "curve");
+        ok = c && PySequence_Fast_GET_SIZE(c) == 2;
+        AirCurve cv;
+        if (ok) ok = pts_from(PySequence_Fast_GET_ITEM(c, 0), &cv.xs, &cv.ys) &&
+                     a_f64(PySequence_Fast_GET_ITEM(c, 1), &cv.length);
+        Py_XDECREF(c);
+        if (ok) v->push_back(std::move(cv));
+    }
+    Py_DECREF(f);
+    if (!ok) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "aircraft curves");
+        return false;
+    }
+    if (n) a.curves = std::move(v);
+    else a.curves.reset();
+    return true;
+}
+static bool custom_path_from(PyObject* o, AirSt& a) {
+    if (o == Py_None) { a.custom_path.reset(); return true; }
+    PyObject* f = PySequence_Fast(o, "custom path");
+    if (!f) return false;
+    auto p = std::make_shared<FPath>();
+    bool ok = PySequence_Fast_GET_SIZE(f) == 2 && pts_from(PySequence_Fast_GET_ITEM(f, 0), &p->xs, &p->ys);
+    if (ok) {
+        PyObject* cf = PySequence_Fast(PySequence_Fast_GET_ITEM(f, 1), "cum");
+        ok = cf != nullptr;
+        for (Py_ssize_t i = 0; ok && i < PySequence_Fast_GET_SIZE(cf); i++) {
+            double v;
+            ok = a_f64(PySequence_Fast_GET_ITEM(cf, i), &v);
+            if (ok) p->cum.push_back(v);
+        }
+        Py_XDECREF(cf);
+    }
+    Py_DECREF(f);
+    ok = ok && !p->cum.empty() && p->cum.size() == p->xs.size();
+    if (!ok) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "aircraft custom path");
+        return false;
+    }
+    a.custom_path = std::move(p);
+    return true;
+}
+
 // (mode, prev_mode, path_index, on_path, dist, vel, centre, terminate_at_end, move_target, (patrol a, patrol b),
-//  patrol_idx, pursuit|None, use_target_path, curve_idx, curve_target|None, join_t, join_d, has_path, elapsed, remove)
+//  patrol_idx, pursuit|None, use_target_path, curve_idx, curve_target|None, join_t, join_d, has_path, elapsed, remove,
+//  [package 6+] curves, custom_path|None)
 bool air_from(PyObject* o, Tower& t) {
     if (o == Py_None) { t.air.present = false; return true; }
     PyObject* f = PySequence_Fast(o, "air tuple");
     if (!f) return false;
     bool ok = false;
-    if (PySequence_Fast_GET_SIZE(f) == 20) {
+    if (PySequence_Fast_GET_SIZE(f) == 22) {
         PyObject** s = PySequence_Fast_ITEMS(f);
         AirSt& a = t.air;
         PyObject* pf = PySequence_Fast(s[9], "patrol");
@@ -935,7 +1342,8 @@ bool air_from(PyObject* o, Tower& t) {
              a_opt_i64(s[11], &a.has_pursuit, &a.pursuit) && a_bool(s[12], &a.use_target_path) &&
              a_i64(s[13], &a.curve_idx) && a_opt_i64(s[14], &a.has_curve_target, &a.curve_target) &&
              a_pair(s[15], &a.jtx, &a.jty) && a_pair(s[16], &a.jdx, &a.jdy) && a_bool(s[17], &a.has_path) &&
-             a_f64(s[18], &a.elapsed) && a_bool(s[19], &a.remove);
+             a_f64(s[18], &a.elapsed) && a_bool(s[19], &a.remove) && curves_from(s[20], a) &&
+             custom_path_from(s[21], a);
         Py_XDECREF(pf);
         a.present = ok;
     }
@@ -952,12 +1360,16 @@ static PyObject* opt_id(bool has, i64 v) {
 PyObject* air_to(const Tower& t) {
     if (!t.air.present) Py_RETURN_NONE;
     const AirSt& a = t.air;
-    return Py_BuildValue("(LLLOd(dd)(dd)O(dd)((dd)(dd))LNOLN(dd)(dd)OdO)", a.mode, a.prev_mode, a.path_index,
+    PyObject* cv = curves_to(a);
+    if (!cv) return nullptr;
+    PyObject* cp = custom_path_to(a);
+    if (!cp) { Py_DECREF(cv); return nullptr; }
+    return Py_BuildValue("(LLLOd(dd)(dd)O(dd)((dd)(dd))LNOLN(dd)(dd)OdONN)", a.mode, a.prev_mode, a.path_index,
                          a.on_path ? Py_True : Py_False, a.dist, a.vel_x, a.vel_y, a.cx, a.cy,
                          a.terminate_at_end ? Py_True : Py_False, a.mtx, a.mty, a.pax, a.pay, a.pbx, a.pby,
                          a.patrol_idx, opt_id(a.has_pursuit, a.pursuit), a.use_target_path ? Py_True : Py_False,
                          a.curve_idx, opt_id(a.has_curve_target, a.curve_target), a.jtx, a.jty, a.jdx, a.jdy,
-                         a.has_path ? Py_True : Py_False, a.elapsed, a.remove ? Py_True : Py_False);
+                         a.has_path ? Py_True : Py_False, a.elapsed, a.remove ? Py_True : Py_False, cv, cp);
 }
 
 }  // namespace fs

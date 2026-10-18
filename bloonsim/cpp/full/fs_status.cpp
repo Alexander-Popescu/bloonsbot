@@ -1359,10 +1359,18 @@ void do_status_task(Ctx& c, const TaskNode& node, TCtx& t) {
     Side& side = *t.side;
     if (!side.bloons.alive[t.hit_row]) return;
     if (node.filter.active && !filter_accepts(side.bloons, t.hit_row, node.filter)) return;
-    Tower* tw = tctx_tower(t);  // a removed tower's gone_tower on the projectile: refused by the support check
+    Tower* tw = tctx_tower(t);
+    // [package 6+] a removed tower's projectile applies its statuses with the GoneTower remove_tower left on it
+    // (source_tower = gone.id, params["gone_tower"]); private["gone_tower"] is a Bloons::gone index natively
+    int gidx = -1;
+    if (!tw && t.proj_priv) {
+        const Val* g = dget(*t.proj_priv, K2::gone_tower);
+        if (g && g->t == Val::INT && g->i >= 0 && g->i < (i64)side.bloons.gone.size()) gidx = (int)g->i;
+    }
+    i64 src = tw ? tw->id : (gidx >= 0 ? side.bloons.gone[(size_t)gidx].id : 0);
     // [package 4] status.apply_status reads CanPopAllBloons on the fire-time snapshot (flag_from_snapshot)
-    apply_status(c, side, t.hit_row, *node.status, tw != nullptr, tw ? tw->id : 0, t.owner_player,
-                 snap_flag(t.snap, KM::CanPopAllBloons, false), -1);
+    apply_status(c, side, t.hit_row, *node.status, tw != nullptr || gidx >= 0, src, t.owner_player,
+                 snap_flag(t.snap, KM::CanPopAllBloons, false), gidx);
 }
 
 }  // namespace fs

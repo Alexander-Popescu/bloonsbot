@@ -10,7 +10,10 @@
 enum AirMode : int { AM_FOLLOW_PATH = 1, AM_PATROL = 2, AM_FOLLOW_PLAYER = 4, AM_LOCK_IN_PLACE = 8, AM_REDEPLOY = 0x10,
                      AM_PURSUIT = 0x20 };
 
-// the aircraft fields of a compiled aircraft spec (bloonsim/fast/static.py compile_aircraft_spec, "air" dict)
+// [package 6+] task codes (bloonsim/fast/static.py TT_LAUNCH_AIRCRAFT / TT_AIR_REPORT; fs_tasks.cpp run_task)
+enum AirTaskType : int { TT_LAUNCH_AIRCRAFT = 60, TT_AIR_REPORT = 61 };
+
+// the aircraft fields of a compiled aircraft spec (bloonsim/fast/static.py _air_fields, "air" dict)
 struct AirSpec {
     bool present = false;
     double radius = 0.0, speed = 0.0;  // f32(float(AircraftRadius)), f32(float(AircraftSpeed)) (aircraft.radius / speed)
@@ -19,12 +22,39 @@ struct AirSpec {
     i64 default_path = 0;              // DefaultFlightPath
     bool terminate_at_end = false;     // TerminateAtEndOfPath
     i64 modes = 0;                     // aircraft.available_modes bits (TowerCommand flight_mode / patrol)
+    // [package 6+] Duration > 0: f32(float(Duration)) (lifetime_left at creation, _process_flying's removal)
+    bool has_duration = false;
+    double duration = 0.0;
     // a placed tower's spec: the spec index of its list aircraft (static.ensure_spec "aircraft_spec"), -1 = none
     int child_spec = -1;
 };
 
-// engine.aircraft.AirState (TowerState.flags["air"]): the fields of a list aircraft (curves () and custom_path None:
-// launched / carrier planes are refused by the support check)
+// [package 6+] a LaunchAircraft task (static._c_launch_aircraft "launch" dict; engine.aircraft.launch)
+struct AirLaunch {
+    int spec = -1;  // the plane's own .tower spec (Aircraft, ())
+    bool has_origin = false;
+    double origin_x = 0.0, origin_y = 0.0;  // float(PathOrigin)
+    i64 max_aircraft = -1;
+    bool has_path = false;
+    std::vector<std::array<double, 4>> path;  // Path entries ((x0, x1), (y0, y1)) as floats
+    bool use_target_path = false;
+    i64 path_index = 0;
+};
+
+// aircraft.FlightPath: a CPath polyline with its float32 cumulative lengths (unit paths, [package 6+] custom paths)
+struct FPath {
+    std::vector<double> xs, ys, cum;
+    double length() const { return cum.back(); }
+};
+
+// [package 6+] one CCubicBezier cache of a carrier's curve flight (aircraft._bez_cache: 300 points, length)
+struct AirCurve {
+    std::vector<double> xs, ys;
+    double length = 0.0;
+};
+
+// engine.aircraft.AirState (TowerState.flags["air"]); [package 6+] curves / custom_path are immutable once built
+// (shared between clones)
 struct AirSt {
     bool present = false;
     i64 mode = AM_FOLLOW_PATH, prev_mode = AM_FOLLOW_PATH, path_index = 0;
@@ -44,6 +74,8 @@ struct AirSt {
     bool has_path = true;
     double elapsed = 0.0;
     bool remove = false;
+    std::shared_ptr<const std::vector<AirCurve>> curves;  // () when null
+    std::shared_ptr<const FPath> custom_path;              // None when null
 };
 
 struct Tower;
@@ -74,7 +106,13 @@ void air_remove_children(Ctx& c, Side& side, const Tower& t);
 // fs_actions.cpp apply_upgrade: the child loop of engine.towers.apply_upgrade (RNG copy, aircraft spec / weapon sync)
 void air_on_parent_upgraded(Ctx& c, Side& side, Tower& parent, const TowerSpec& nw);
 
+struct TaskNode;
+struct TCtx;
+// [package 6+] fs_tasks.cpp run_task: TT_LAUNCH_AIRCRAFT (aircraft.launch), TT_AIR_REPORT (binary_only RedeployTower)
+void air_run_task(Ctx& c, const TaskNode& node, TCtx& t);
+
 // import / export hooks (fs_io.cpp)
+bool air_node_from(PyObject* d, TaskNode* n);  // [package 6+] the node pack's "launch" (LaunchAircraft)
 bool air_spec_from(PyObject* d, AirSpec* a);  // the spec pack's "air": absent / None | dict
 bool air_from(PyObject* o, Tower& t);         // tower tuple [21]: None | AirState fields tuple
 PyObject* air_to(const Tower& t);             // None | AirState fields tuple (bridge builds the dataclass)

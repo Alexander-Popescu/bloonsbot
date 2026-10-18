@@ -66,6 +66,7 @@ static void run_proj_children(Ctx& c, Side& side, Projectile& p, const std::vect
         t.snap = p.snap;
         t.has_inform = has_inform;
         t.inform_amount = inform;
+        t.proj_priv = &p.priv;  // [package 6+] tctx.projectile (gone_tower: fs_status.cpp do_status_task)
         run_task(c, task.children[i], t);
     }
 }
@@ -1200,6 +1201,16 @@ static Dict lazy_priv_dict(const Projectile& p) {
         else d.push_back(kv);
     }
     return d;
+}
+
+// [C4a] turn a lazy private dict into the full one (the imported form): for a writer that needs a position among the
+// spawn-built keys (package 8's legacy power roots put "task" first). Afterwards the projectile is handled as an
+// imported one (rbe_cur and wpos written into the dict, mv rebuilt from MvState on export)
+void proj_priv_materialize(Projectile& p) {
+    if (!p.lazy_priv || !p.node) return;
+    p.priv = lazy_priv_dict(p);
+    p.lazy_priv = false;
+    p.wkey = false;
 }
 
 PyObject* proj_priv_to_py(const Projectile& p) {

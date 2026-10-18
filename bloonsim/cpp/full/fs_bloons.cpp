@@ -333,49 +333,12 @@ i64 add_bloon(Ctx& c, Side& side, int type_name, bool sent, bool camo, bool regr
     regrow = regrow && !bt.regen_immune;
     i64 bid = c.s.new_id();
     std::vector<StatusInst> statuses;
-    static int k_spawn_affects = intern("spawn_modifier_affects:");
-    for (auto& m : side.spawn_modifiers) {
-        if (!sent) {
-            if (m.affects & ~4LL) c.report(K::unimplemented, intern(str_of(k_spawn_affects) + std::to_string(m.affects)));
-            continue;
-        }
-        if (!(m.affects & 4) || m.persists == 0) continue;
-        if (m.speed_multiplier != 1.0) {
-            StatusInst st;
-            st.bit = ST_BLOON_SPEED_BOOST;
-            st.remaining = f32(m.remaining);
-            st.layers_left = m.affects_children ? -1 : 1;
-            st.speed_scale = f32(m.speed_multiplier);
-            st.has_src_player = true;
-            st.source_player = m.owner_player;
-            st.P = boost_params(m.source, m.id);
-            st.duration = f32(m.remaining);
-            bool replaced = false;
-            for (auto& s : statuses)
-                if (s.bit == st.bit) { s = st; replaced = true; }
-            if (!replaced) statuses.push_back(st);
-        }
-        // engine.tasks.powers_bloon step 7a: the ParticleEffect visual status (remaining, layers; first one wins)
-        static int k_particle = intern("ParticleEffect");
-        const Val* pe = dget(m.params, k_particle);
-        if (pe && pe->t == Val::STR && !str_of(pe->s).empty()) {
-            bool have = false;
-            for (auto& s : statuses)
-                if (s.bit == ST_SPEED_FX) have = true;
-            if (!have) {
-                StatusInst fx;
-                fx.bit = ST_SPEED_FX;
-                fx.remaining = f32(m.remaining);
-                fx.layers_left = m.affects_children ? -1 : 1;
-                fx.has_src_player = true;
-                fx.source_player = m.owner_player;
-                fx.P = boost_params(m.source, m.id);
-                fx.duration = f32(m.remaining);
-                statuses.push_back(fx);
-            }
-        }
-        if (m.health_multiplier != 1.0) health = f32(health * f32(m.health_multiplier));
-        if (m.persists > 0) m.persists -= 1;
+    bool upgraded = false;
+    if (!side.spawn_modifiers.empty()) {
+        // [pw-bloon] the CBloonManager::Add modifier loop: filter, persists, rank-up, health, speed / visual statuses
+        int nti = pw_apply_at_spawn(c, side, ti, sent, &health, &statuses);
+        upgraded = nti != ti;
+        ti = nti;
     }
     const Route* r = side.ms->route(node);
     float x, y;
@@ -384,13 +347,20 @@ i64 add_bloon(Ctx& c, Side& side, int type_name, bool sent, bool camo, bool regr
     NewRow nr;
     nr.id = bid; nr.type_idx = ti; nr.spawned = ti; nr.health = F(health); nr.max_health = F(health);
     nr.route = node; nr.distance = 0.0f; nr.x = x; nr.y = y; nr.camo = camo; nr.regrow = regrow;
-    nr.sent = sent; nr.natural = !sent; nr.underground = bt.can_ug && ug_here; nr.spawn_round = rnd; nr.freeplay = fp;
+    nr.sent = sent; nr.natural = !sent; nr.underground = d.bloons[ti].can_ug && ug_here; nr.spawn_round = rnd;
+    nr.freeplay = fp;
     if (!statuses.empty()) { nr.st_statuses = stamp(); nr.statuses = std::move(statuses); }
-    if (regrow) { nr.st_hist = stamp(); nr.hist = {ti}; }
+    // [RE-BLOONS] CRegenStatusEffect::Apply pushes the current type; [pw-bloon] a spawn-modifier rank-up empties it
+    if (regrow) {
+        nr.st_hist = stamp();
+        if (upgraded) nr.hist.clear();
+        else nr.hist = {ti};
+    }
     append_row(side.bloons, nr);
     if (!sent) side.round.natural_alive += 1;
     side.stats.bump_int(K::spawned, 1);
-    // [package 3] CBloonManager::Add sends CBloonSpawnedEvent last (engine.tasks.special.on_bloon_spawned)
+    // [package 3] CBloonManager::Add sends CBloonSpawnedEvent last (engine.tasks.special.on_bloon_spawned; [package 8]
+    // the "status_on_spawn" power tasks in the same subscription list)
     if (!side.tasks.empty() || !side.pending_tasks.empty()) on_bloon_spawned(c, side, bid);
     return bid;
 }
@@ -423,6 +393,7 @@ static void do_leak(Ctx& c, Side& side, i64 row) {
     data.push_back(KV{K::natural, Val::bo(natural)});
     c.emit(K::EV_BLOON_LEAKED, (int)side.index, (int)side.index, std::move(data));
     lose_lives(c, side.index, rbe);
+    pw_on_leak(c, side, row);  // [package 8] leak_observers: Salted Wounds (fs_powers.cpp)
     // [WS9] CBloonEscapedEvent -> CTargetMovement::OnTargetLost @0x100411792 (package 2, fs_projectiles.cpp)
     if (!side.homing.empty()) homing_event(c, side, HE_ESCAPED, side.bloons.id[row], false, 0);
 }
@@ -469,6 +440,7 @@ static bool pop_one(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending, b
     b.alive[row] = 0;
     leave_natural_list(side, row);
     side.stats.bump_int(K::pops, 1);
+    pw_on_pop(c, side);  // [package 8] pop_observers: Rubber to Gold (fs_powers.cpp)
     const int* ctypes = bt.children.data();
     size_t nct = bt.children.size();
     if (b.freeplay[row] && !bt.is_moab && nct > 1) nct = 1;
@@ -540,7 +512,7 @@ static bool pop_one(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending, b
         if (rg && has_hist) {
             nr.st_hist = stamp();
             nr.hist = phist;
-            if (phist.back() != cti) nr.hist.push_back(cti);
+            if (phist.empty() || phist.back() != cti) nr.hist.push_back(cti);  // empty (spawn rank-up): push
         }
         rows_out.push_back(std::move(nr));
     }
@@ -671,16 +643,28 @@ static void do_regrow(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending)
 // the phase
 // ------------------------------------------------------------------------------------------------------------
 
+// engine.tasks.powers_bloon.upkeep: persists 0 -> dropped at once; else remaining > 0 -> remaining -= dt; else dropped.
+// A dropped modifier whose IntervalMult is not 1 leaves every queued sent wave (CRoundManager::RemoveModifier).
 static void upkeep_spawn_modifiers(Side& side) {
     if (side.spawn_modifiers.empty()) return;
     std::vector<SpawnModifier> keep;
+    std::vector<i64> dropped;
     for (auto& m : side.spawn_modifiers) {
-        if (m.remaining > 0) {
+        if (m.persists == 0) {
+            if (m.interval_multiplier != 1.0) dropped.push_back(m.id);
+        } else if (m.remaining > 0) {
             m.remaining = f32(m.remaining - DT);
-            keep.push_back(m);
+            keep.push_back(std::move(m));
+        } else if (m.interval_multiplier != 1.0) {
+            dropped.push_back(m.id);
         }
     }
     side.spawn_modifiers.swap(keep);
+    for (i64 id : dropped)
+        for (auto& w : side.spawner.send_queue)
+            w.modifiers.erase(std::remove_if(w.modifiers.begin(), w.modifiers.end(),
+                                             [id](const WaveModifier& x) { return x.modifier_id == id; }),
+                              w.modifiers.end());
 }
 
 void process_bloons(Ctx& c) {

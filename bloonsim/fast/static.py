@@ -271,7 +271,8 @@ NATIVE_TOWER_FLAGS: frozenset[str] = frozenset({"has_aura", "seq_groups", "seq_p
 #: [package 6] TowerState.flags keys of a list aircraft (engine.towers.create_tower parent_type, engine.aircraft
 #: _new_state air / rotates_to_target, set_rotation rotation_deg / facing): fs_aircraft.cpp
 NATIVE_AIRCRAFT_FLAGS: frozenset[str] = frozenset({"parent_type", "has_aura", "air", "rotates_to_target", "rotation_deg",
-                                                   "facing", "seq_groups", "seq_pos", "can_target_camo"})
+                                                   "facing", "seq_groups", "seq_pos", "can_target_camo",
+                                                   "launched"})  # [package 6+] LaunchAircraft planes
 #: [package 6] tower types whose list aircraft fly natively (fs_aircraft.cpp): see PERFORMANCE.md §9 "Package 6 status"
 PACKAGE6_TOWER_TYPES: frozenset[str] = frozenset({"MonkeyAce", "HeliPilot"})
 #: WeaponState.private keys: FiresOnRoundEnd round count, [tv-super] weapon sprite angle and last fire direction
@@ -326,7 +327,7 @@ NATIVE_MV_TYPES: frozenset[Any] = frozenset({None, "Forward", "Target", "GoToTar
 WAVE2_TASK_TYPES: dict[str, str] = {
     "StatusEffect TargetAll / ApplyOnSpawn / ApplyForDuration": "fs_status.cpp + fs_tasks.cpp",
     "TowerModifier.Area / RoundDuration": "fs_modifiers.cpp",
-    "Collectable.LivesRange": "fs_collectables.cpp", "LaunchAircraft": "fs_aircraft.cpp",
+    "Collectable.LivesRange": "fs_collectables.cpp",
     "IncomeChange (Economy powers)": "fs_powers.cpp",
     "RBEProjectile > Collectable (rbe_money)": "fs_collectables.cpp", "Movement MoveToTouch": "fs_projectiles.cpp",
     # [package 3] still refused, owner file fs_tasks.cpp; each waits on another package's state (cpp_resync_b.md B7):
@@ -473,8 +474,6 @@ def _c_tower_modifier(gd: "GameData", weapon: Any, task: Any, path: tuple[int, .
     p = task.params
     if "Area" in p:
         raise SpecUnsupported("TowerModifier.Area")  # report_unimplemented in the reference
-    if p.get("RoundDuration") is not None:
-        raise SpecUnsupported("TowerModifier.RoundDuration")  # power tasks only (powers_economy.attach_round_duration)
     raw = p.get("Duration")
     atu = p.get("ApplyToUserTower")
     d.update(code=TT_TOWER_MODIFIER, level=int(p.get("PriorityLevel", 0)),
@@ -486,6 +485,9 @@ def _c_tower_modifier(gd: "GameData", weapon: Any, task: Any, path: tuple[int, .
              term_upg=bool(p.get("TerminateOnUserUpgrade", False)),
              term_tgt=bool(p.get("TerminateOnUserTargetChange", False)),
              modify_new=bool(p.get("ModifyNewlySpawnedTowers", True)),
+             modify_moving=bool(p.get("ModifyMovingTowers", True)),  # [package 8] moving_power of power tasks
+             # [package 8] powers_economy.attach_round_duration (power tasks only; anchor "cast")
+             round_duration=int(p.get("RoundDuration", 0)) if p.get("RoundDuration") is not None else 0,
              tower_filter=dict(p.get("TargetingFilter") or {}))
 
 
@@ -777,6 +779,228 @@ NODE_COMPILERS.update({"TimerFire": _c_timerfire, "ChainTasks": _c_chain, "RayIn
                        "DamageSpread": _c_damage_spread, "TrapBloon": _c_trap, "Sacrifice": _c_sacrifice,
                        "RemoveStatusEffect": _c_remove_status, "BloonSpawnedEvent": _c_spawn_event})
 
+# ---- wave 2 package 8 (bloonsim/cpp/full/fs_powers.cpp; codes = fs_powers.h PwTaskType) --------------------------
+TT_PW_PROFILE, TT_PW_INCOME, TT_PW_MONEY, TT_PW_IOT, TT_PW_CPP, TT_PW_CFL, TT_PW_BURST, TT_PW_SPAWN, TT_PW_STATUS = \
+    range(80, 89)
+#: power names whose weapon is being compiled (bloonsim/fast/powers.py compile_power_spec): the power-only branches
+#: of shared task types (StatusEffect TargetAll / ApplyOnSpawn / ApplyForDuration) compile only there
+POWER_STACK: list[str] = []
+#: TT_PW_STATUS kinds: engine.status.apply_status with Duration = the task time / CDamageMultiplierStatusEffect /
+#: the timed CMultiLayerDamageEffect (powers_tower.apply_power_status)
+PS_GENERIC, PS_DMG_MULT, PS_TIMED_MLD = 0, 1, 2
+#: task types only power weapons use, compiled by :func:`_node_powers` (fs_powers.h PwTaskType)
+POWER_NODE_TYPES: dict[str, int] = {
+    "DisableUIFeature": TT_PW_PROFILE, "AddCashMult": TT_PW_PROFILE, "UITowerCostMult": TT_PW_PROFILE,
+    "MoneyChange": TT_PW_MONEY, "IncomeOverTime": TT_PW_IOT, "GrantCashPerPop": TT_PW_CPP,
+    "GiveCashForLeaks": TT_PW_CFL, "WeaponBurstFire": TT_PW_BURST, "ApplyBloonSpawnModifier": TT_PW_SPAWN}
+#: SpawnModifierInstance params fs_match.cpp / fs_bloons.cpp apply for a power-fired ApplyBloonSpawnModifier
+#: (send price / eco factors of match.sends.quote, the ParticleEffect status; speed 1.0 only)
+SPAWN_MOD_KEYS = frozenset({"Type", "Duration", "SpeedMultiplier", "Affects", "ParticleEffect", "BloonCostMultiplier",
+                            "CamoCostMultiplier", "RegrowCostMultiplier", "IncomeNegativeMultiplier",
+                            "IncomePositiveMultiplier"})
+
+
+#: [B-147] the track powers' own task types (engine.tasks.powers_track; fs_powers.cpp track_run_task)
+TT_PW_PATHPOINT, TT_PW_FOT, TT_PW_WIPE = 89, 90, 91
+TRACK_NODE_TYPES: dict[str, int] = {"CreateAtPathPoint": TT_PW_PATHPOINT, "FireOverTime": TT_PW_FOT,
+                                    "ScreenWipe": TT_PW_WIPE}
+
+
+def _node_track(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> dict[str, Any]:
+    """[B-147] CreateAtPathPoint / FireOverTime / ScreenWipe in a power weapon (their live states keep the power tower;
+    a tower weapon with one is refused)."""
+    from bloonsim.unknowns import UnknownsConfig
+
+    t = task.type
+    if not POWER_STACK:
+        raise SpecUnsupported(f"task:{t} outside a power weapon")
+    p = task.params
+    d["children"] = [_node(gd, weapon, c, path + (i,)) for i, c in enumerate(task.children)]
+    d.update(code=TRACK_NODE_TYPES[t], pw_type=t)
+    if t == "FireOverTime":
+        d.update(duration=f32(float(p.get("Duration", 0.0))), tick=f32(float(p.get("Tick", 0.0))))
+    elif t == "ScreenWipe":
+        sm = p.get("SpeedMultiplierRange") or (1.0, 1.0)
+        d.update(count=int(p.get("Count", 0)) & 0xFFFF, duration=f32(float(p.get("Duration", 0.0))),
+                 sm_lo=f32(float(sm[0])), sm_hi=f32(float(sm[1]) if len(sm) > 1 else 1.0),
+                 oob=float(UnknownsConfig().screen_wipe_oob_slot_value))
+    return d
+
+
+def is_power_node(t: str, p: Any) -> bool:
+    """[package 8] A task node compiled by :func:`_node_powers` (IncomeChange: its Economy-power form only)."""
+    if t == "IncomeChange":
+        return bool(p.get("CopyOpponentsEco")) or p.get("MoneyPerRound") is not None
+    return t in POWER_NODE_TYPES
+
+
+def _node_powers(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> dict[str, Any]:
+    """[package 8] The power-only task types (fs_powers.cpp pw_node_from): the sabotage profile tasks
+    (powers_sabotage.sabotage_profile_task), the Economy tasks of powers_economy (IncomeChange with MoneyPerRound /
+    CopyOpponentsEco, MoneyChange, IncomeOverTime, GrantCashPerPop, GiveCashForLeaks, WeaponBurstFire) and
+    ApplyBloonSpawnModifier (Budget Bloons). Their children are not run by the handlers (GrantCashPerPop's would be:
+    refused)."""
+    from bloonsim.engine.status import affects_flag
+    from bloonsim.engine.tasks.powers_sabotage import _source_mask
+
+    p = task.params
+    t = task.type
+    if t == "StatusEffect":  # powers_tower.fire_status_effect / apply_power_status (broadcast statuses)
+        return _node_power_status(gd, task, path, d)
+    if t == "IncomeChange":
+        rng = p.get("MoneyRange", [0, 0])
+        d.update(code=TT_PW_INCOME, pw_type=t, lo=float(rng[0]), hi=float(rng[1]),
+                 money_mul=f32(float(p.get("MoneyMultiplier", 1.0))), mpr=f32(float(p.get("MoneyPerRound", 0.0))),
+                 bim=f32(float(gd.rules.bonus_income_mul)), copy=bool(p.get("CopyOpponentsEco")),
+                 copy_cap=float(p.get("CopyCap", 10000.0)), never_reduce=bool(p.get("NeverReduce")))
+        return d
+    code = POWER_NODE_TYPES[t]
+    d.update(code=code, pw_type=t)
+    if code == TT_PW_PROFILE:
+        dis = t == "DisableUIFeature"
+        d.update(duration_time=f32(float(p.get("DurationTime", 0.0) or 0.0)),
+                 duration_round=int(p.get("DurationRound", 0) or 0),
+                 disable_abilities=dis and bool(p.get("DisableAbilities", False)),
+                 disable_powers=dis and bool(p.get("DisablePowers", False)),
+                 disable_selling=dis and bool(p.get("DisableSellingTowers", False)),
+                 multiplier=1.0 if dis else f32(float(p.get("Multiplier", 1.0))),
+                 source_mask=_source_mask(p) if t == "AddCashMult" else 0)
+    elif code == TT_PW_MONEY:
+        rng = p.get("MoneyRange", [0, 0])
+        d.update(lo=float(rng[0]), hi=float(rng[1]), money_mul=f32(float(p.get("MoneyMultiplier", 1.0))),
+                 mpr=f32(float(p.get("MoneyPerRound", 0.0))), money_eco=f32(float(p.get("MoneyEcoMult", 0.0))),
+                 max_money=f32(float(p.get("MaxMoney", -1.0))))
+    elif code == TT_PW_IOT:
+        d.update(num_persists=int(p.get("NumPersists", 0)), duration_time=f32(float(p.get("DurationTime", 0.0))),
+                 duration_round=int(p.get("DurationRound", 0)), multiplier=f32(float(p.get("IncomeMultiplier", 1.0))))
+    elif code == TT_PW_CPP:
+        if task.children:
+            raise SpecUnsupported("GrantCashPerPop sub-tasks (powers_economy.on_bloon_popped run_tasks)")
+        d.update(amount=f32(float(p.get("Amount", 0.0))), duration=f32(float(p.get("Duration", 0.0))))
+    elif code == TT_PW_CFL:
+        d.update(duration_leaks=int(p.get("DurationLeaks", 0)), duration_time=f32(float(p.get("DurationTime", 1.0))),
+                 duration_round=int(p.get("DurationRound", 0)),
+                 cfl=[f32(float(p.get(k, 0.0))) for k in ("MoneyPerLeak", "MoneyPerRBE", "MoneyCap", "IncomePerLeak",
+                                                          "IncomePerRBE", "IncomeCap")])
+    elif code == TT_PW_BURST:
+        d.update(multiplier=f32(float(p.get("MaxShotsMult", 1.0))), tower_filter=dict(p.get("TargetingFilter") or {}))
+    else:  # TT_PW_SPAWN: engine.tasks.powers.apply_bloon_spawn_modifier (+ powers_bloon.apply_at_spawn)
+        from bloonsim.fast.powers import spawn_params_reason
+
+        params = {k: v for k, v in p.items() if k != "Tasks"}
+        why = spawn_params_reason(gd, params)
+        if why:
+            raise SpecUnsupported(f"ApplyBloonSpawnModifier: {why}")
+        affects = affects_flag(p.get("Affects", "PlayerSent"))
+        if affects == 0:
+            raise SpecUnsupported("ApplyBloonSpawnModifier.Affects (report_unimplemented)")
+        d.update(remaining=f32(float(p.get("Duration", 0.0))), sm_params=params, sm_affects=int(affects),
+                 sm_persists=int(p.get("Persists", -1)), sm_speed=float(p.get("SpeedMultiplier", 1.0)),
+                 sm_interval=float(p.get("IntervalMultiplier", 1.0)),
+                 sm_health=float(p.get("HealthMultiplier", 1.0)), sm_children=bool(p.get("AffectsChildren", True)))
+    return d
+
+
+def _node_power_status(gd: "GameData", task: Any, path: tuple[int, ...], d: dict[str, Any]) -> dict[str, Any]:
+    """[package 8] A StatusEffect with TargetAll / ApplyOnSpawn / ApplyForDuration in a power weapon
+    (powers_tower.fire_status_effect; fs_powers.cpp pw_status_fire): its own fields, the targeting filter, and per
+    status kind what apply_power_status builds (``status_params``: the params engine.status.apply_status sees, the
+    Duration replaced per application)."""
+    p = task.params
+    name = p.get("Status") or ""
+    if len(path) != 1:
+        raise SpecUnsupported("broadcast StatusEffect below a root task")  # its live task maps back by root index
+    if not name:
+        raise SpecUnsupported("broadcast StatusEffect without a Status")
+    if name == "DamageMultiplier":
+        kind = PS_DMG_MULT
+    elif name == "MultiLayerDamage" and p.get("Duration") is not None:
+        kind = PS_TIMED_MLD
+    elif name in ("IceShards", "ViralFrost", "MoveToPath", "TempestTornado") or name not in STATUS_FLAGS:
+        raise SpecUnsupported(f"broadcast StatusEffect:{name}")
+    else:
+        kind = PS_GENERIC
+    sp = dict(p)
+    sp["Duration"] = 0.0  # replaced by max(remaining, 0.0) at each Apply (its key position kept)
+    for k in ("TargetAll", "ApplyOnSpawn", "ApplyForDuration"):
+        sp.pop(k, None)
+    flags = STATUS_FLAGS.get(name, 0)
+    d.update(code=TT_PW_STATUS, pw_type="StatusEffect", ps_kind=kind, root=int(path[0]), spec_obj=task,
+             remaining=f32(float(p.get("Duration", 0.0) or 0.0)), target_all=bool(p.get("TargetAll")),
+             on_spawn=bool(p.get("ApplyOnSpawn")), for_duration=bool(p.get("ApplyForDuration")),
+             to_natural=bool(p.get("ApplyToNatural", False)), to_sent=bool(p.get("ApplyToPlayerSent", True)),
+             filter=compile_filter(gd, p.get("TargetingFilter")), name_bit=int(flags),
+             can_pop_all=bool(p.get("CanPopAllBloons", False)), ignore_immunity=bool(p.get("IgnoreImmunity", False)),
+             dm_mult=f32(float(p.get("DamageRate", -1.0))), dm_add=f32(float(int(p.get("Amount", 0)) & 0xFFFFFFFF)),
+             layers=-1 if int(p.get("NumPersists", 0) or 0) <= 0 else int(p.get("NumPersists", 0) or 0),
+             num_persists_raw=p.get("NumPersists", 0), allow_override=bool(p.get("AllowTimeRemainingOverride", False)),
+             kill=bool(p.get("Kill", False)), remove_on_pop=bool(p.get("RemoveOnPop", True)),
+             status_params=sp if kind == PS_GENERIC else None)
+    return d
+
+
+# ---- package 6+ (bloonsim/cpp/full/fs_aircraft.cpp; codes = fs_aircraft.h AirTaskType) -------------------------
+TT_LAUNCH_AIRCRAFT, TT_AIR_REPORT = 60, 61
+
+
+def _c_launch_aircraft(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.aircraft.launch (CLaunchAircraftTask: MaxAircraft, the RNG draws, custom path / curve flight / unit path
+    set-up). The plane's own .tower spec ``(Aircraft, ())`` is compiled with the node (fs_aircraft.cpp creates it from
+    that index); its weapons reference ``("tower", Aircraft, (), slot)`` (engine.towers.weapon_ref of a launched
+    plane). The task's children are not run by the reference."""
+    from bloonsim.engine.subtowers import tower_ref_name
+
+    p = task.params
+    if not p.get("Aircraft"):
+        raise SpecUnsupported("LaunchAircraft.Aircraft")  # reported unimplemented by the reference
+    typ = tower_ref_name(p["Aircraft"])
+    if typ not in gd.towers:
+        raise SpecUnsupported("LaunchAircraft.Aircraft type")
+    idx = ensure_spec(gd, data_for(gd), typ, ())
+    po = p.get("PathOrigin")
+    pth = p.get("Path")
+    d["children"] = []
+    d.update(code=TT_LAUNCH_AIRCRAFT, launch={
+        "spec": idx, "path_origin": None if po is None else (float(po[0]), float(po[1])),
+        "max_aircraft": int(p.get("MaxAircraft", -1)),
+        "path": [(float(e[0][0]), float(e[0][1]), float(e[1][0]), float(e[1][1])) for e in pth] if pth else None,
+        "use_target_path": bool(p.get("UseTargetPath")), "path_index": int(p.get("PathIndex", 0))})
+
+
+def _c_air_report(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """tasks.special.binary_only for RedeployTower (Heli x/4 Redeploy): ``report_unimplemented(task.type)``."""
+    d["children"] = []
+    d["code"] = TT_AIR_REPORT
+
+
+NODE_COMPILERS.update({"LaunchAircraft": _c_launch_aircraft, "RedeployTower": _c_air_report})
+_LAUNCHED: "weakref.WeakKeyDictionary[Any, dict[str, frozenset[str]]]" = weakref.WeakKeyDictionary()
+
+
+def launched_parents(gd: "GameData") -> dict[str, frozenset[str]]:
+    """Plane type -> the tower types whose LaunchAircraft tasks (any legal combo) launch it (bridge: a launched
+    plane's tasks are gated by its parent's type)."""
+    memo = _LAUNCHED.get(gd)
+    if memo is None:
+        from bloonsim.engine.subtowers import tower_ref_name
+
+        out: dict[str, set[str]] = {}
+
+        def walk(tasks: Any, parent: str) -> None:
+            for t in tasks:
+                if t.type == "LaunchAircraft" and t.params.get("Aircraft"):
+                    out.setdefault(tower_ref_name(t.params["Aircraft"]), set()).add(parent)
+                walk(t.children, parent)
+
+        for name, td in gd.towers.items():
+            for a, b in list(td.legal_combos or [(0, 0)]):
+                for w in gd.resolved(name, (0,) * a + (1,) * b).weapons:
+                    if w is not None:
+                        walk(w.tasks, name)
+        memo = {k: frozenset(v) for k, v in out.items()}
+        _LAUNCHED[gd] = memo
+    return memo
+
 
 # ---- wave 2 package 7 (bloonsim/cpp/full/fs_subtowers.cpp; codes = fs_subtowers.h SubTaskType) ----------------
 TT_CREATE_TOWER, TT_OVERCLOCK = 70, 71
@@ -868,6 +1092,8 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
     p = task.params
     t = task.type
     d: dict[str, Any] = {"type": t, "disabled": [int(i) for i in (p.get("DisabledTasks") or ())], "children": []}
+    if POWER_STACK:  # [package 8] fs.h TaskNode::obj: the embedded spec of a live task of a no-reference power
+        d["obj"] = task
     if t in COSMETIC_TYPES:
         if task.children and t == "Effect":
             # [tv2-engineer] engine.tasks.core.effect_with_tasks: a live "effect" fires the children at its end
@@ -882,14 +1108,20 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
             d["code"] = TT_NOOP_STATUS
             return d
         # [status] fs_status.cpp apply_status (engine.tasks.core.status_effect); not native: the powers_tower
-        # branches. [pkg1+] the weapon statuses (IceShards / ViralFrost) fire their clone natively
-        # (fs_weapons.cpp fire_from_bloon, fs_status.cpp viral_fire)
+        # branches outside a power weapon. [pkg1+] the weapon statuses (IceShards / ViralFrost) fire their clone
+        # natively (fs_weapons.cpp fire_from_bloon, fs_status.cpp viral_fire)
+        if (p.get("TargetAll") or p.get("ApplyOnSpawn") or p.get("ApplyForDuration")) and POWER_STACK:
+            return _node_powers(gd, weapon, task, path, d)  # [package 8] powers_tower.fire_status_effect
         if p.get("TargetAll") or p.get("ApplyOnSpawn") or p.get("ApplyForDuration"):
             raise SpecUnsupported(f"StatusEffect:{name} (TargetAll / ApplyOnSpawn / ApplyForDuration)")
         d.update(code=TT_STATUS, status_params=dict(p), filter=compile_filter(gd, p.get("TargetingFilter")))
         return d
     if t in PKG7_NODE_TYPES or (t == "RandomFire" and p.get("OnlyTargetPlacementLocations")):
         return _node_pkg7(gd, weapon, task, path, d)  # [package 7] fs_subtowers.cpp
+    if is_power_node(t, p):
+        return _node_powers(gd, weapon, task, path, d)  # [package 8] fs_powers.cpp
+    if t in TRACK_NODE_TYPES:
+        return _node_track(gd, weapon, task, path, d)  # [B-147] fs_powers.cpp track_run_task
     comp = NODE_COMPILERS.get(t)
     if comp is None:
         raise SpecUnsupported(f"task:{t}")
@@ -998,7 +1230,18 @@ def compile_spec(gd: "GameData", type_name: str, seq: tuple[int, ...]) -> dict[s
     weapons: list[Any] = []
     for slot, w in enumerate(rt.weapons):
         weapons.append(None if w is None else _weapon(gd, w, ("tower", type_name, tuple(seq), slot)))
+    extra: dict[str, Any] = {}
+    if raw.get("IsAircraft"):
+        # [package 6+] a LaunchAircraft plane (Phoenix, Supply Drop, carrier) is defined by its own .tower
+        # (engine.subtowers.aircraft_spec, flags["launched"]): its flight fields (aircraft._field maps None to the
+        # default)
+        def tfn(name: str, default: Any) -> Any:
+            v = tf(name, default)
+            return default if v is None else v
+
+        extra["air"] = _air_fields(tfn)
     return {
+        **extra,
         "type_name": type_name, "can_target_camo": bool(tf("CanTargetCamo", False)),
         "target_is_weapon_origin": bool(tf("TargetIsWeaponOrigin", False)),
         "fires_in_sequence": bool(tf("FiresWeaponsInSequence", False)),
@@ -1034,7 +1277,7 @@ def compile_aircraft_spec(gd: "GameData", parent_type: str, seq: tuple[int, ...]
     aircraft type's own raw fields as the fallback (engine.towers.tower_field on ``kind == "aircraft"``), weapon
     references ``("aircraft", parent, seq, slot)`` (engine.towers.weapon_ref), the sprite FirePosition of the aircraft
     type at the parent's tiers (engine.weapons.launch_position) and the flight fields (engine.aircraft.radius /
-    speed, RotatesToTarget). Refused: a real-time Duration (removal by lifetime)."""
+    speed, RotatesToTarget, [package 6+] the real-time Duration: removal by lifetime)."""
     from bloonsim.engine.towers import _has_aura
 
     type_name = aircraft_type_of(gd, parent_type, seq)
@@ -1048,20 +1291,6 @@ def compile_aircraft_spec(gd: "GameData", parent_type: str, seq: tuple[int, ...]
         v = rt.tower_fields[name] if name in rt.tower_fields else raw.get(name, default)
         return default if v is None else v
 
-    dur = tf("Duration", None)
-    if dur is not None and float(dur) > 0:
-        raise SpecUnsupported("aircraft Duration")
-    from bloonsim.engine import aircraft as air
-
-    # aircraft.available_modes: AvailableFlightModes; an upgrade FlightMode Pursuit appends the four modes
-    modes = 0
-    for m in (tf("AvailableFlightModes", ()) or ()):
-        modes |= air.MODE_BITS.get(m, 0)
-    fm = tf("FlightMode", None)
-    if fm == "Pursuit":
-        modes |= air.FOLLOW_PLAYER | air.LOCK_IN_PLACE | air.PURSUIT | air.PATROL
-    elif fm in air.MODE_BITS:
-        modes |= air.FOLLOW_PLAYER | air.LOCK_IN_PLACE | air.PATROL | air.MODE_BITS[fm]
     weapons: list[Any] = []
     for slot, w in enumerate(rt.weapons):
         weapons.append(None if w is None else _weapon(gd, w, ("aircraft", parent_type, tuple(seq), slot)))
@@ -1088,12 +1317,33 @@ def compile_aircraft_spec(gd: "GameData", parent_type: str, seq: tuple[int, ...]
         "placement_radius": float(tf("PlacementRadius", 0.0) or 0.0),
         "weapons": weapons,
         "life": life,
-        "air": {"radius": f32(float(tf("AircraftRadius", 0.0))), "speed": f32(float(tf("AircraftSpeed", 0.0))),
-                "rotates": bool(tf("RotatesToTarget", False)),
-                "init_mode": air.MODE_BITS.get(str(tf("InitialFlightMode", "FollowPath")), air.FOLLOW_PATH),
-                "default_path": int(tf("DefaultFlightPath", 0)),
-                "terminate_at_end": bool(tf("TerminateAtEndOfPath", False)), "modes": modes},
+        "air": _air_fields(tf),
     }
+
+
+def _air_fields(tf: Any) -> dict[str, Any]:
+    """The flight fields of an aircraft spec (fs_aircraft.h AirSpec): engine.aircraft.radius / speed,
+    _new_state (InitialFlightMode, DefaultFlightPath, TerminateAtEndOfPath), available_modes (AvailableFlightModes;
+    an upgrade FlightMode Pursuit appends the four modes), subtowers._process_flying (RotatesToTarget, [package 6+]
+    Duration: lifetime_left and the removal; towers.create_tower sets lifetime_left from the same value). ``tf`` maps
+    None to the default (aircraft._field)."""
+    from bloonsim.engine import aircraft as air
+
+    modes = 0
+    for m in (tf("AvailableFlightModes", ()) or ()):
+        modes |= air.MODE_BITS.get(m, 0)
+    fm = tf("FlightMode", None)
+    if fm == "Pursuit":
+        modes |= air.FOLLOW_PLAYER | air.LOCK_IN_PLACE | air.PURSUIT | air.PATROL
+    elif fm in air.MODE_BITS:
+        modes |= air.FOLLOW_PLAYER | air.LOCK_IN_PLACE | air.PATROL | air.MODE_BITS[fm]
+    dur = tf("Duration", None)
+    return {"radius": f32(float(tf("AircraftRadius", 0.0))), "speed": f32(float(tf("AircraftSpeed", 0.0))),
+            "rotates": bool(tf("RotatesToTarget", False)),
+            "init_mode": air.MODE_BITS.get(str(tf("InitialFlightMode", "FollowPath")), air.FOLLOW_PATH),
+            "default_path": int(tf("DefaultFlightPath", 0)),
+            "terminate_at_end": bool(tf("TerminateAtEndOfPath", False)), "modes": modes,
+            "duration": f32(float(dur)) if dur is not None and float(dur) > 0.0 else None}
 
 
 def ensure_aircraft_spec(gd: "GameData", data: Any, parent_type: str, seq: tuple[int, ...]) -> int:
@@ -1121,7 +1371,8 @@ def _attach_aircraft(gd: "GameData", data: Any, type_name: str, seq: tuple[int, 
     """[package 6] A tower with one list aircraft whose spec compiles is created natively (fs_actions.cpp create_tower
     -> fs_aircraft.cpp air_spawn_list_aircraft): ``pack["aircraft_spec"]`` = the aircraft spec index and the
     TowerLife reason "AircraftList" dropped. Kept: several AircraftList entries, an aircraft spec that does not
-    compile, RedeployTower / TerminateAtEndOfPath initial flight, AllowFiringOnlyOnRoundStart aircraft weapons."""
+    compile, AllowFiringOnlyOnRoundStart aircraft weapons ([package 6+] the RedeployTower flight mode, the
+    TerminateAtEndOfPath and Duration removals are native)."""
     life = pack.get("life")
     if not life or "AircraftList" not in life["reason"].split(";"):
         return
@@ -1136,10 +1387,6 @@ def _attach_aircraft(gd: "GameData", data: Any, type_name: str, seq: tuple[int, 
         idx = ensure_aircraft_spec(gd, data, type_name, seq)
         apack = compile_aircraft_spec(gd, type_name, seq)  # memoized parts only: cheap enough at compile time
     except SpecUnsupported:
-        return
-    from bloonsim.engine import aircraft as air
-
-    if apack["air"]["init_mode"] == air.REDEPLOY or apack["air"]["terminate_at_end"]:
         return
     if any(w is not None and w["allow_firing_only_on_round_start"] for w in apack["weapons"]):
         return
@@ -1211,8 +1458,15 @@ def ensure_map(gd: "GameData", data: Any, map_name: str, side: str, unknowns: An
     msd = gd.map(map_name).sides[side]
     pat = [tuple(int(i) for i in row) for row in msd.spawn_pattern] if msd.spawn_pattern else None
     lut = np.ascontiguousarray(route_length_lut(routes), dtype=np.float32)
+    # [B-147] powers_track.shield_points (CreateAtPathPoint): a function of the map side and the unknowns only
+    from types import SimpleNamespace
+
+    from bloonsim.engine.tasks.powers_track import shield_points
+
+    shield = shield_points(SimpleNamespace(map_name=map_name, map_side=side), gd,
+                           SimpleNamespace(unknowns=unknowns, report_unknown=lambda *a, **k: None))
     data.add_map(map_name, side, packs, [int(n) for n in msd.spawn_nodes], pat, int(msd.bloon_send_path),
-                 lut.tobytes())
+                 lut.tobytes(), [(float(x), float(y)) for x, y in shield])
     mask = getattr(msd, "mask", None)  # [C3] engine.placement.can_place (data.mask.mask_allows)
     if mask is not None:
         px = np.ascontiguousarray(mask.px, dtype=np.uint8)

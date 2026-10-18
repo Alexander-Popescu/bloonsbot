@@ -855,7 +855,9 @@ fields, four such upgrades, four modifier tasks ended, every tick digest-equal a
 status references) stands within twice the Sacrifice TargetRange (`fs_actions.cpp sacrifice_unsafe`, mirrored by
 `bridge._sacrifice_unsafe` / `due_action_reason`): the sacrificed tower's GoneTower is not built natively (package 1 /
 cpp-air2's shared GoneTower index). The sacrificed status towers' projectiles then stay on Python until they expire
-("task: projectile of a removed tower with StatusEffect tasks", as after a sale).
+("task: projectile of a removed tower with StatusEffect tasks", as after a sale). **[pkg6+]** Gone since the cpp-air2
+merge: the sacrificed towers' GoneTower is the shared `Bloons::gone` entry, so `sacrifice_unsafe`,
+`bridge._sacrifice_unsafe` and `test_sweep_native.py`'s `KNOWN_FOLLOW_ON` were removed (§9.13).
 
 **Sweep (final build, `tools/sweep_towers.py` / `test_sweep_native.py::test_digest_sweep`, 1200 ticks, digests every
 tick, park + a rotating map).** Sub 91 / 91 and Village 91 / 91 digest-equal with no Python tick (the tier-4 upgrades
@@ -919,6 +921,61 @@ reference bug: report, do not change. `engine.tasks.core.random_fire` builds the
 clears FireFullRange after it (harmless). DamageSpread's overkill instance has params `{"Kill": True,
 "flag_0x74": True}` (no "Status" key). `gd.load_game_data` memoizes the GameData: a test that patches
 `gd._resolved` must build its own (`build_game_data`).
+
+### 9.10 Package 8 status: powers (2026-10-18, branch `cpp-powers`)
+
+**Package 8 status.** `bloonsim/cpp/full/fs_powers.cpp` / `fs_powers.h` (rows B-140..B-149 of `cpp_resync_b.md` and
+A-62, A-63, A-66..A-69 of `cpp_resync_a.md`, marked `[pkg8]`); routing in `bloonsim/fast/powers.py`:
+
+| category | native | refused (reason) |
+|---|---|---|
+| Tower | Boost, ImprovedBoost, IntenseBoost, LongBoost, Empowered, PopBoost, RangeBoost (B-142); BigBloonBeatdown, BigBloonBuster, BigBloonSlow, CamoShred, DamageBoost (B-143: TargetAll / ApplyOnSpawn statuses, live `status_on_spawn`); MegaBoost (B-145: the seeded free upgrade pass, `pw_precheck` checks every upgrade of the pass before the tick); Snipe (B-144: `strongest_bloon` = GetStrongestBloon, the Effect sub-task with its TaskSpec embedded) | - |
+| Track | RedHotSpikes, BetterBundles, EvenBetterBundles, BestBundles, MonkeyGlue, LotsOfGlue, MonkeyAcid (B-146: drop point, transient power tower, `power_context`); ExplodingMegaPineapples, LightningBolts, GlueStorm, SpikeStorm, Juggerlanche, Shield (B-147: `instant_use_position`, package 3's TimerFire / AoE Duration / ChainTasks / RandomFire, fs_powers.cpp FireOverTime / ScreenWipe / CreateAtPathPoint with the counted power tower) | - |
+| Sabotage | all 13 (B-148, Knock Out's picked tower, the profile tasks and UI gates) | - |
+| Economy | all 13 (B-149) | - |
+| Bloon | all 14 (B-140 / B-141: `pw_apply_at_spawn` = `powers_bloon.apply_at_spawn`, upkeep with RemoveModifier, Mega Boost's modifier, Camo Regrow Efficiency on the generic Self branch) | - |
+
+Only the cards without a weapon (BLANK, Bounty, ...) are refused ("no weapon"). Live tasks fired without a task
+reference (Snipe's Effect) carry the TaskSpec: `TaskNode::obj` (static.py, power weapons only) -> `LiveTask::emb`,
+the last entry of every package-3 live tuple (`bridge._live_pack` / `fast/powers.py live_ref`); package-3 live tasks
+of a `("weapon", ...)` reference (Pineapples' TimerFire, Glue Storm's AoE, the bolts' chains) import too. Shield's
+exit points are `powers_track.shield_points`, computed by `static.ensure_map` (add_map's optional 8th argument).
+
+A Mega Boost pass that reaches a non-native upgrade spec (e.g. Engineer 4/0), an upgrade of a sub-tower, or that shares
+its tick with a tower action of the caster runs that tick on Python (`fast/powers.py:mega_reason` names it). The C++
+fix of B-141: a second speed spawn modifier no longer replaces the first (Python and the game keep the first), and
+`pop_one` no longer reads `back()` of an empty Regen history (an upgraded regrow bloon).
+
+**Tests.** `tools/diff_engines.py --strict --every 1`: zoos `power_bloon` (round 26, park: every Bloon power, sends
+with camo / regrow, rank-ups of natural and sent bloons, Ceramics into halved sent MOABs) and `power_bloon2` (round
+32, mine), `power_mega`, `power_instant` (Glue Storm, Spike Storm, Pineapples, three Snipes; 2400 ticks) and
+`power_live` (Lightning Bolts x3, Juggerlanche x2, Shield; 2400 ticks), every tick native, no divergence.
+`tests/fast/test_powers_native.py` (zoos, the Snipe target, live track / embedded-spec round trips, Bloon power
+effects, Mega Boost pass / refusals, state round trips with an in-flight `bloon_boost`, the random power stream now
+with every Bloon power), `tests/powers/test_bloon_powers.py` (routing: every Bloon power native, empty Regen history
+and overlapping speed modifiers digest-equal, an unreadable filter refused).
+
+**Throughput.** Strict C++ `Rollout` over the whole zoo (2400 ticks, both players' activations, digest off) vs the
+Python engine on its first 600 ticks, one process, Apple clang 17 build:
+
+| zoo | C++ ticks/s | Python ticks/s | ratio |
+|---|---|---|---|
+| `power_meta` (Tower Boost + Red Hot Spikes) | 30,600 | 775 | x39 |
+| `power_bloon` (round 26, every Bloon power, sends) | 30,600 | 742 | x41 |
+| `power_bloon2` (round 32, tiers 3) | 19,900 | 625 | x32 |
+| `power_mega` (two Mega Boost passes) | 58,700 | 587 | x100 |
+| `power_eco` | 149,700 | 1,688 | x89 |
+| `power_instant` (Glue Storm, Spike Storm's 200 spikes, Pineapples, Snipe) | 23,300 | 120 | x194 |
+| `power_live` (Lightning Bolts, Juggerlanche, Shield) | 30,000 | 789 | x38 |
+
+A field with a TargetingFilter spawn modifier (a dict param) or any bloon status keeps the GIL (`nogil_field`), as
+before. Acceptance (after merging packages 3 and 1+, `_cfull` ABI 15): `tools/train_smoke.py --matches 12 --workers
+6 --maps hydro_dam,park,mine,interchange,swamp,the_rift --rounds 10 --seed 111 --check-digests --tower-powers` exits 0
+(8,866 aggregate ticks/s, 2 Python checks digest-equal, Tower Boost activations native). `tools/diff_streams.py`
+fast and slow presets: every stream equal, the meta streams 100% native; the allowlist lost the two power entries
+and "projectile reference" (11 entries), and gained two status reasons the random streams now reach because their
+fields no longer sit on Python behind the Red Hot Spikes piles ("GoneTower shared by a status and a live task",
+"projectile of a removed tower with StatusEffect tasks").
 
 ### 9.11 Tower coverage sweep (2026-10-18, branch `cpp-sweep`)
 
@@ -1119,9 +1176,53 @@ placements, upgrades along the natively applied tiers, abilities, camo / regrow 
 --strict --every 1 --ticks 1800`: no divergence on all seven zoos.
 
 **Still refused / not covered.** Sales stay a reason to fall back when a sold tower's projectile carries StatusEffect
-tasks (`gone_tower`, unchanged from package 1). A removed tower's IceShards / ViralFrost clone still fires in the game
+tasks (`gone_tower`, unchanged from package 1; **[pkg6+]** native since the cpp-air2 merge, §9.13). A removed tower's IceShards / ViralFrost clone still fires in the game
 but not in the reference (`weapon_status_without_tower` is reported by both engines). Glue x/4 and Sub x/4 are native
 since the package 3 merge.
+
+### 9.13 Package 6+ status: launched aircraft (2026-10-18, branch `cpp-air2`)
+
+**Package 6+ status.** LaunchAircraft and the planes it launches run natively in `fs_aircraft.cpp` (rows B-06, B-11,
+B-25, B-161, B-162, B-165 marked `[pkg6+]` in `cpp_resync_b.md`; `_cfull` ABI 21):
+
+- the LaunchAircraft task (code 60 `TT_LAUNCH_AIRCRAFT`, node `AirLaunch` from `static._c_launch_aircraft`, run by
+  `launch_aircraft` through `air_run_task`): PathOrigin / task position, MaxAircraft against every aircraft child of the
+  user tower, the plane created with its own `(Aircraft, ())` spec (`launched` flag first, weapons, round-start reset,
+  placement sequence), `_new_state`, the user tower's camo, the world-origin start, one MINSTD step of the user tower
+  copied to the plane, the custom path (two user-tower draws per Path entry) / the curve set-up / the unit path;
+- flight: curve flight for carriers (`curve_flight`, the 300-sample `bez_cache`, `generate_curve_to_target` from
+  `find_target_from_parent_mode`, removal without a new target; the caches are immutable and shared by clones), Supply
+  Drop custom paths (`AirSt::custom_path`), TerminateAtEndOfPath, Duration (`lifetime_left` every enabled tick, removal
+  at `elapsed >= Duration`), all removals through `remove_tower` in the same tick (`process_flying`); the RedeployTower
+  flight mode (zero move, reported unimplemented, as Python) and the RedeployTower task (code 61 `TT_AIR_REPORT`, a
+  report only, Python's `binary_only`);
+- **one shared GoneTower per removal**: `remove_tower` builds one `Bloons::gone` entry and stores its index in the
+  statuses and in every surviving projectile's `private["gone_tower"]` (`fs_io.cpp` converts it to one shared Python
+  `GoneTower` on export and back on import, identity kept; `fs_status.cpp do_status_task` applies a removed tower's
+  projectile statuses with it). The Python-object `make_gone_tower` is gone and the sale precheck no longer refuses
+  sales whose GoneTower a status or a status projectile reads (Heli x/3 Downdraft, Ace 4/0 Spectre, carrier strafes:
+  zoo `air_sale`).
+
+**Native.** Every compiling sequence of the five aircraft towers, digest-equal every tick with zero Python ticks
+(`tools/sweep_towers.py`, 1200 ticks per chunk on park + a rotating map): Apprentice 20 / 91 (x/4 Phoenix), Sniper
+91 / 91 (x/4 Supply Drop), Buccaneer 91 / 91 (4/x Aircraft Carrier), Heli 70 / 91, Ace 5 / 91. The 9.11 refusal rows
+`6+` (LaunchAircraft, aircraft RedeployTower) are gone.
+
+**Still on Python / refused.** Apprentice ChainTasks 71, Heli x/4 `aircraft: task:ChangeSubtaskEnabled` 21 (then its
+LivesRange collectables), Ace aircraft TimerFire 86: package 3. A pending RandomFire that would take a removed tower or
+plane as its `user_tower` is not carried natively, so that tick runs on Python: the sale of a RandomFire tower or one
+with a live RandomFire (`tower_actions_precheck`; CI label "SellTower (RoundSellPriceModifier, or a pending RandomFire
+of the tower or its aircraft)"), a Sniper x/4 sale with its Supply Drop alive (`air_action_native`), and a Supply Drop
+that may be removed this tick with a RandomFire pending or a weapon winding up (`air_tick_native`).
+
+**Verification.** `tools/diff_engines.py --strict --every 1`, all ticks native, no divergence: zoos `phoenix` 1800,
+`supply_drop` 1200, `carrier` 1800, `air_sale` 900. `tests/fast/test_aircraft_launched.py` (11 fast, 3 slow: each
+launch zoo over its whole length every tick), `tests/fast/test_native_gating.py`, `tests/fast/sweep_verdicts.json`
+regenerated; `tools/diff_streams.py --preset fast` equal on all 8 streams (allowlist follows the renamed SellTower
+reason).
+
+**Speed** (best of 3, `Rollout` vs `Match.step`, this machine): `phoenix` 405 -> 31,200 ticks/s (x77), `supply_drop`
+816 -> 45,300 (x56), `carrier` 117 -> 9,200 (x78; two Aircraft Carrier towers with up to 3 planes each, round 25).
 
 ## 10. Benchmarks and baseline 2026-10-17
 

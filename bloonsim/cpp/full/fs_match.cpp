@@ -24,6 +24,8 @@ int Tower, Bloon, Track, Ceramic, MOAB, ZOMG, BFB, Red, empty, both_dead, lives_
 int R_MATCH_OVER, R_UNKNOWN_SEND, R_SEND_LOCKED, R_MODIFIER_LOCKED, R_QUEUE_FULL, R_INSUFFICIENT_CASH, R_NOT_IN_LOADOUT,
     R_POWER_NO_USES, R_POWER_LOCKED, R_POWER_NOT_READY, R_UNSUPPORTED;
 }  // namespace K
+// [package 8] Mega Boost's hard-coded modifier (powers_bloon.apply_mega_boost)
+static int k_mega_boost, k_upgrade_bloon;
 
 void init_keys() {
     using namespace K;
@@ -59,6 +61,8 @@ void init_keys() {
     I(R_NOT_IN_LOADOUT, "not_in_loadout") I(R_POWER_NO_USES, "power_no_uses") I(R_POWER_LOCKED, "power_locked")
     I(R_POWER_NOT_READY, "power_not_ready") I(R_UNSUPPORTED, "unsupported")
 #undef I
+    k_mega_boost = intern("BloonPower_MegaBoost");
+    k_upgrade_bloon = intern("UpgradeBloon");
 }
 
 // ------------------------------------------------------------------------------------------------------------
@@ -251,6 +255,22 @@ static void bloon_boost_arrival(Ctx& c, const NetMsg& m) {
     i64 target = payload_int(m.payload, K::target, 1 - m.sender);
     i64 caster = payload_int(m.payload, K::caster, m.sender);
     Side& side = c.s.sides[target];
+    if (pname == k_mega_boost) {
+        // [pw-bloon] ActivateBloonBoost @0x1004d4f36: the hard-coded modifier (Persists -1, remaining 10.0,
+        // UpgradeBloon 1 up to ZOMG, Affects natural | sent), then ApplyModifierToWaves (affects & 4)
+        SpawnModifier mb;
+        mb.id = c.s.new_id();
+        mb.source = pname;
+        mb.owner_player = caster;
+        mb.remaining = f32(10.0);
+        mb.affects = 6;
+        mb.params.push_back(KV{k_upgrade_bloon, Val::in(1)});
+        side.spawn_modifiers.push_back(mb);
+        if (mb.affects & 4)
+            for (auto& w : side.spawner.send_queue)
+                w.modifiers.push_back(WaveModifier{mb.id, mb.interval_multiplier, f32(mb.remaining)});
+    }
+    if (!pd.has_spawn_mod) return;  // _fire_power_tasks: no ApplyBloonSpawnModifier task (Mega Boost: Effect only)
     SpawnModifier sm;
     sm.id = c.s.new_id();
     sm.source = pd.name;
@@ -304,6 +324,7 @@ static void deliver_messages(Ctx& c) {
             handle_round_complete(c, m);
         } else if (m.kind == K::host_start_round) {
             // no effect (synced clocks)
+        } else if (pw_on_message(c, m)) {  // [package 8] sabotage_power / power_effect (fs_powers.cpp)
         } else {
             c.report(K::unimplemented, intern("net:" + str_of(m.kind)));
         }
@@ -316,6 +337,8 @@ static void deliver_messages(Ctx& c) {
 
 static void add_cash_income(Ctx& c, int player, double amount) {
     Player& p = c.s.players[player];
+    double mult = pw_money_mult(c.s, player, K::income);  // [package 8] Eco Nerf / Eco Choke (GetMoneyMult)
+    if (mult != 1.0) amount = amount * mult;
     p.cash += amount;
     p.stats.bump_float(K::cash_income, amount);
     Dict data;
@@ -379,6 +402,7 @@ static void process_income(Ctx& c) {
     if (p.income_timer >= period) {
         p.income_timer = f32(p.income_timer - period);
         add_cash_income(c, slot, p.income * p.income_multiplier);
+        pw_on_cash_bonus(c, slot);  // [package 8] CCashBonusGiven: Eco Amplifier (fs_powers.cpp)
     }
     p.net_tick_timer = f32(p.net_tick_timer + DT);
     if (p.net_tick_timer >= f32(2.0)) {
@@ -476,7 +500,8 @@ static bool native_kind(const State& s, const PendingAction& a) {
     if (a.kind == 2) {
         auto it = s.data->power_index.find(a.power);
         if (it == s.data->power_index.end()) return false;
-        return s.data->powers[it->second].category == K::Bloon;
+        if (s.data->powers[it->second].category == K::Bloon) return true;
+        return pw_native(*s.data, a.power) && pw_precheck(s, a);  // [pkg8] fs_powers.cpp (Tower Mega Boost's pass)
     }
     return false;
 }
@@ -519,9 +544,7 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
     bool camo_ok = rnd >= r.camo_unlock_round;  // MOAB-class accepts the toggles (match.sends.quote)
     bool regrow_ok = !r.disable_regen_bloons && rnd >= r.regen_unlock_round;
     bool allowed = (!a.camo || camo_ok) && (!a.regrow || regrow_ok);
-    double m = 1.0;
-    if (a.camo && !moab) m = f32(m * f32(r.camo_cost_mod));
-    if (a.regrow && !moab) m = f32(m * f32(r.regen_cost_mod));
+    double m = pw_send_cost_mult(c.s.sides[player], r, a.camo, a.regrow, moab);  // [package 8] Budget Bloons
     double cost = f32(m * f32(sd.cost));
     double base = f32(sd.income_change);
     double mul = f32(r.bloon_spawn_income_mul);
@@ -532,6 +555,7 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
     } else {
         eco = f32(mul * base);
     }
+    eco = pw_send_eco(c.s.sides[player], eco);  // [package 8] IncomeNegative / IncomePositiveMultiplier
     if (!unlocked) return make_result(c, a, false, K::R_SEND_LOCKED);
     if (!allowed) return make_result(c, a, false, K::R_MODIFIER_LOCKED);
     if (queued_against(c.s, player) >= 5) return make_result(c, a, false, K::R_QUEUE_FULL);
@@ -564,12 +588,14 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
 }
 
 static ActionRes do_power(Ctx& c, const PendingAction& a) {
+    if (pw_native(c.d, a.power)) return pw_activate(c, a);  // [package 8] Tower / Track powers: fs_powers.cpp
     int player = (int)a.player;
     Player& p = c.s.players[player];
     PowerTracker* t = nullptr;
     for (auto& tr : p.powers)
         if (tr.power == a.power) { t = &tr; break; }
     if (!t) return make_result(c, a, false, K::R_NOT_IN_LOADOUT);
+    if (pw_ui_disabled(c.s, player, PWF_POWERS)) return make_result(c, a, false, K::R_POWER_LOCKED);  // Power Lock
     if (t->uses >= t->max_uses) return make_result(c, a, false, K::R_POWER_NO_USES);
     if (p.global_power_lock > 0.0) return make_result(c, a, false, K::R_POWER_LOCKED);
     if (t->elapsed < cooldown_of(c.s, c.d, player, t->pidx)) return make_result(c, a, false, K::R_POWER_NOT_READY);
@@ -716,6 +742,10 @@ State::State(const State& o)
     for (auto& sd : sides) {
         std::vector<std::pair<const Tower*, std::shared_ptr<Tower>>> m;
         auto fix = [&](Task& k) {
+            if ((k.kind == TK_PW_FOT || k.kind == TK_PW_WIPE) && k.pw->user_tower) {  // [B-147] one task per tower
+                k.pw->user_tower = std::make_shared<Tower>(*k.pw->user_tower);
+                return;
+            }
             if (k.kind != TK_RANDOMFIRE || !k.c.user_tower) return;
             const Tower* old = k.c.user_tower.get();
             for (auto& p : m)

@@ -41,6 +41,7 @@ _STATUS_BITS = frozenset(STATUS_FLAGS.values())
 #: [pw-eco] SBloonSpawnModifier keys that match.sends.quote applies to the sender's price / eco (not in fs_match.cpp).
 _SEND_FACTOR_KEYS = ("BloonCostMultiplier", "CamoCostMultiplier", "RegrowCostMultiplier", "IncomeNegativeMultiplier",
                      "IncomePositiveMultiplier")
+from bloonsim.fast.powers import NET_KINDS as _PW_NET_KINDS, TASK_KINDS as _PW_TASK_KINDS  # noqa: E402 [package 8]
 _NET_KINDS = frozenset({"sent_wave", "bloon_boost", "round_complete", "host_start_round", "net_tick", "lives"})
 #: [package 4] live task kinds of engine.modifiers / powers_economy run by fs_modifiers.cpp
 _MOD_TASK_KINDS = frozenset({"tower_modifier", "tower_modifier_round_duration"})
@@ -169,9 +170,9 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
     elif t.kind != "tower" or t.parent_id is not None:
         return FallbackReason("tower_state", f"tower kind {t.kind}", tid)
     for cid in t.children:  # [package 6] list aircraft, [package 7] CreateTower sub-towers (checked as towers)
-        c = side.towers.get(cid)
-        if c is None or c.kind not in ("aircraft", "subtower") or c.flags.get("launched"):
-            return FallbackReason("tower_state", "tower children (launched aircraft)", tid)
+        c = side.towers.get(cid)  # [package 6+] launched aircraft too (checked as aircraft)
+        if c is None or c.kind not in ("aircraft", "subtower"):
+            return FallbackReason("tower_state", "tower children", tid)
     # [package 4] the modifier stack and auras are native (fs_modifiers.cpp)
     if t.store is not None:
         return FallbackReason("tower_state", "tower store", tid)
@@ -272,7 +273,12 @@ def _live_reason(gd: "GameData", task: Any) -> FallbackReason | None:
 
     owner = getattr(task, "owner_tower", None)
     ref, path = task.task_ref
-    if not ref or ref[0] not in ("tower", "aircraft") or not path:  # [package 6] list-aircraft weapons too
+    if not ref or ref[0] == "weapon":  # [package 8] a power weapon's live task (bloonsim/fast/powers.py)
+        from bloonsim.fast.powers import live_ref_reason
+
+        why = live_ref_reason(gd, task) or _live_shape(task)
+        return FallbackReason("task", f"live {task.kind}: {why}", owner) if why else None
+    if ref[0] not in ("tower", "aircraft") or not path:  # [package 6] list-aircraft weapons too
         return FallbackReason("task", f"live {task.kind} reference", owner)
     if not tower_type_native(ref[1]):
         return tower_type_reason(ref[1], owner)
@@ -292,16 +298,37 @@ def _f2(v: Any) -> bool:
     return type(v) is tuple and len(v) == 2 and type(v[0]) is float and type(v[1]) is float
 
 
-def _air_state_ok(st: Any) -> str | None:
-    """[package 6] The AirState shapes fs_aircraft.cpp imports and exports exactly (list aircraft only)."""
-    from bloonsim.engine.aircraft import REDEPLOY
+def _curves_ok(curves: Any) -> bool:
+    """[package 6+] AirState.curves: a tuple of (300 cached (x, y) points as a tuple, length) pairs."""
+    if type(curves) is not tuple:
+        return False
+    for c in curves:
+        if type(c) is not tuple or len(c) != 2 or type(c[0]) is not tuple or type(c[1]) is not float:
+            return False
+        if len(c[0]) != 300 or not all(_f2(p) for p in c[0]):
+            return False
+    return True
 
-    if st.custom_path is not None or st.curves != () or st.use_target_path:
-        return "launched-aircraft flight (custom path / curve flight)"
-    if st.mode == REDEPLOY:
-        return "RedeployTower flight mode"
-    if st.terminate_at_end or st.remove:
-        return "aircraft removal (TerminateAtEndOfPath)"
+
+def _custom_path_ok(cp: Any) -> bool:
+    """[package 6+] AirState.custom_path: None or a FlightPath (tuples of float pairs / floats)."""
+    from bloonsim.engine.aircraft import FlightPath
+
+    if cp is None:
+        return True
+    if type(cp) is not FlightPath or type(cp.pts) is not tuple or type(cp.cum) is not tuple:
+        return False
+    return (len(cp.pts) == len(cp.cum) and len(cp.pts) >= 2 and all(_f2(p) for p in cp.pts)
+            and all(type(v) is float for v in cp.cum))
+
+
+def _air_state_ok(st: Any) -> str | None:
+    """[package 6] The AirState shapes fs_aircraft.cpp imports and exports exactly. [package 6+] Curve flight
+    (carriers), custom paths (Supply Drop), the RedeployTower mode and TerminateAtEndOfPath are native."""
+    if not _curves_ok(st.curves) or not _custom_path_ok(st.custom_path):
+        return "aircraft curve / custom path types"
+    if st.remove:
+        return "aircraft removal flag"  # set and acted upon in the same tick: never seen at a tick boundary
     ints = (st.mode, st.prev_mode, st.path_index, st.patrol_idx, st.curve_idx)
     if not all(type(v) is int for v in ints) or not all(type(v) is float for v in (st.dist, st.elapsed)):
         return "aircraft field types"
@@ -319,18 +346,22 @@ def _air_state_ok(st: Any) -> str | None:
 def _aircraft_reason(gd: "GameData", side: Any, t: Any, root: Any) -> FallbackReason | None:
     """[package 6] A placed tower's list aircraft (Monkey Ace, Heli Pilot) flies in fs_aircraft.cpp."""
     from bloonsim.engine.aircraft import AirState
-    from bloonsim.fast.static import NATIVE_AIRCRAFT_FLAGS, SpecUnsupported, ensure_aircraft_spec
+    from bloonsim.fast.static import NATIVE_AIRCRAFT_FLAGS, SpecUnsupported, ensure_aircraft_spec, ensure_spec
 
     R = FallbackReason
     tid = t.id
     if root is t or root.kind != "tower" or root.parent_id is not None or tid not in root.children:
         return R("tower_state", "aircraft without a placed parent tower", tid)
-    if t.flags.get("launched") or t.flags.get("parent_type") != root.type_name \
-            or tuple(t.upgrade_seq) != tuple(root.upgrade_seq):
-        return R("tower_state", "launched aircraft (LaunchAircraft)", tid)
+    launched = bool(t.flags.get("launched"))  # [package 6+] a LaunchAircraft plane: its own .tower, no upgrades
+    if launched:
+        if t.flags.get("launched") is not True or "parent_type" in t.flags or tuple(t.upgrade_seq) != ():
+            return R("tower_state", "launched aircraft shape", tid)
+    elif t.flags.get("parent_type") != root.type_name or tuple(t.upgrade_seq) != tuple(root.upgrade_seq):
+        return R("tower_state", "list aircraft of another parent sequence", tid)
     if t.children or t.store is not None or t.bank is not None:
         return R("tower_state", "aircraft children / store / bank", tid)
-    if t.lifetime_left is not None or t.round_lifetime_left is not None:
+    # [package 6+] the real-time Duration lifetime is native (fs_aircraft.cpp process_flying)
+    if not (t.lifetime_left is None or type(t.lifetime_left) is float) or t.round_lifetime_left is not None:
         return R("tower_state", "aircraft lifetime", tid)
     if not set(t.flags) <= NATIVE_AIRCRAFT_FLAGS:
         return R("tower_state", f"aircraft flags {sorted(set(t.flags) - NATIVE_AIRCRAFT_FLAGS)}", tid)
@@ -344,25 +375,43 @@ def _aircraft_reason(gd: "GameData", side: Any, t: Any, root: Any) -> FallbackRe
         if ws is not None and not set(ws.private) <= _WPRIV_KEYS:
             return R("tower_state", f"weapon private {sorted(set(ws.private) - _WPRIV_KEYS)}", tid)
     try:
-        ensure_aircraft_spec(gd, data_for(gd), root.type_name, tuple(root.upgrade_seq))
+        if launched:
+            ensure_spec(gd, data_for(gd), t.type_name, ())
+        else:
+            ensure_aircraft_spec(gd, data_for(gd), root.type_name, tuple(root.upgrade_seq))
     except SpecUnsupported as e:
+        if launched:
+            return R("spec", f"{t.type_name}() launched aircraft: {e}", tid)
         return R("spec", f"{root.type_name}{tuple(root.upgrade_seq)} aircraft: {e}", tid)
     return None
 
 
 def _air_pack(st: Any) -> tuple:
+    cp = st.custom_path  # [package 6+] curves (carriers) and the custom path (Supply Drop)
     return (st.mode, st.prev_mode, st.path_index, st.on_path, st.dist, st.vel, st.centre, st.terminate_at_end,
             st.move_target, st.patrol, st.patrol_idx, st.pursuit, st.use_target_path, st.curve_idx, st.curve_target,
-            st.join_t, st.join_d, st.has_path, st.elapsed, st.remove)
+            st.join_t, st.join_d, st.has_path, st.elapsed, st.remove, st.curves,
+            None if cp is None else (cp.pts, cp.cum))
 
 
 def _air_unpack(t: tuple) -> Any:
-    from bloonsim.engine.aircraft import AirState
+    from bloonsim.engine.aircraft import AirState, FlightPath
 
+    cp = None if t[21] is None else FlightPath(t[21][0], t[21][1])
     return AirState(mode=t[0], prev_mode=t[1], path_index=t[2], on_path=t[3], dist=t[4], vel=t[5], centre=t[6],
                     terminate_at_end=t[7], move_target=t[8], patrol=t[9], patrol_idx=t[10], pursuit=t[11],
-                    use_target_path=t[12], curve_idx=t[13], curves=(), curve_target=t[14], join_t=t[15],
-                    join_d=t[16], custom_path=None, has_path=t[17], elapsed=t[18], remove=t[19])
+                    use_target_path=t[12], curve_idx=t[13], curves=t[20], curve_target=t[14], join_t=t[15],
+                    join_d=t[16], custom_path=cp, has_path=t[17], elapsed=t[18], remove=t[19])
+
+
+def _ref_native(gd: "GameData", type_name: str) -> bool:
+    """A task reference's tower type is native: in the native set, or [package 6+] a LaunchAircraft plane type of a
+    native parent type (its tasks reference ``("tower", plane, (), slot)``; the plane is gated by its parent)."""
+    if tower_type_native(type_name):
+        return True
+    from bloonsim.fast.static import launched_parents
+
+    return any(tower_type_native(p) for p in launched_parents(gd).get(type_name, ()))
 
 
 _COL_KINDS = ("collectable", "hover_collect", "randomfire")
@@ -401,7 +450,7 @@ def _col_task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
             return FallbackReason("task", "randomfire state", owner)
     if not ref or ref[0] != "tower" or not path:
         return FallbackReason("task", f"{kind} reference", owner)
-    if not tower_type_native(ref[1]):
+    if not _ref_native(gd, ref[1]):
         return tower_type_reason(ref[1], owner)
     try:
         ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
@@ -425,47 +474,60 @@ def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
         return None  # [package 4] TowerModifier live tasks (fs_modifiers.cpp); their towers are checked as towers
     if kind in _COL_KINDS:
         return _col_task_reason(gd, task)
+    if kind in _PW_TASK_KINDS:  # [package 8] live power tasks (fs_powers.cpp)
+        from bloonsim.fast import powers
+
+        why = powers.task_reason(gd, task)
+        return FallbackReason("task", why) if why else None
     if kind != "projectile":
         return FallbackReason("task", f"live task {getattr(task, 'kind', type(task).__name__)}")
     owner = getattr(task, "owner_tower", None)
     ref, path = task.task_ref
-    if not ref or ref[0] not in ("tower", "aircraft") or not path:  # [package 6] list-aircraft weapons
-        return FallbackReason("task", "projectile reference", owner)
-    if not tower_type_native(ref[1]):
-        return tower_type_reason(ref[1], owner)
     pr = task.private
-    if "task" in pr:
-        return FallbackReason("task", "projectile kind", owner)
-    if not set(pr) <= _PPRIV_KEYS:
-        return FallbackReason("task", f"projectile private {sorted(set(pr) - _PPRIV_KEYS)}", owner)
+    power = not ref or ref[0] == "weapon"  # [package 8] power projectiles (bloonsim/fast/powers.py)
+    if power:
+        from bloonsim.fast.powers import projectile_reason
+
+        why = projectile_reason(gd, task)
+        if why:
+            return FallbackReason("task", why, owner)
+    else:
+        if ref[0] not in ("tower", "aircraft") or not path:  # [package 6] list-aircraft weapons
+            return FallbackReason("task", "projectile reference", owner)
+        if not _ref_native(gd, ref[1]):  # [package 6+] launched plane types too
+            return tower_type_reason(ref[1], owner)
+        if "task" in pr:
+            return FallbackReason("task", "projectile kind", owner)
+    if not set(pr) - {"task"} <= _PPRIV_KEYS:
+        return FallbackReason("task", f"projectile private {sorted(set(pr) - _PPRIV_KEYS - {'task'})}", owner)
     mv = pr.get("mv") or {}
     # [package 2] Target / GoToTarget / MotionCurve / RotateAroundTower / ReturnToSender are native (fs_projectiles.cpp)
     if mv.get("type") not in _MV_TYPES or set(mv) - _MV_KEYS:
         return FallbackReason("task", f"projectile movement {mv.get('type')}", owner)
+    if power:
+        return None
     try:
         ensure_ref_spec(gd, data_for(gd), ref)
     except SpecUnsupported as e:
         return FallbackReason("spec", f"projectile spec: {e}", owner)
-    from bloonsim.fast.static import STATUS_SPECS, ref_spec_key
-
-    if "gone_tower" in pr and ref_spec_key(ref) in STATUS_SPECS:
-        # [status] a sold tower's projectile applies statuses with its GoneTower: not carried natively
-        return FallbackReason("task", "projectile of a removed tower with StatusEffect tasks", owner)
+    # [package 6+] a removed tower's projectile applies its statuses with its GoneTower natively (fs_status.cpp
+    # do_status_task; the object shares its Bloons::gone entry with the statuses, fs_io.cpp)
+    if "gone_tower" in pr and type(pr["gone_tower"]).__name__ != "GoneTower":
+        return FallbackReason("task", "projectile gone_tower type", owner)
     return None
 
 
 def _status_reason(side: Any) -> FallbackReason | None:
     """[status] Every status type runs in fs_status.cpp (typed params, exported key by key; engine flags too). Refused:
-    a GoneTower shared with a live task (its RNG would diverge), and shapes the typed import cannot hold
-    (fs_status_io.cpp raises; checked cheaply here). [pkg1+] The weapon statuses' fire is native (IceShards from a
-    live tower: fs_weapons.cpp fire_from_bloon; ViralFrost spread: fs_status.cpp viral_fire); the source tower is on
-    the field, so _tower_reason has already checked its type and spec."""
+    shapes the typed import cannot hold (fs_status_io.cpp raises; checked cheaply here). [pkg1+] The weapon statuses'
+    fire is native (IceShards from a live tower: fs_weapons.cpp fire_from_bloon; ViralFrost spread: fs_status.cpp
+    viral_fire); the source tower is on the field, so _tower_reason has already checked its type and spec. [package
+    6+] A GoneTower shared by statuses and live tasks is one Bloons::gone entry natively (fs_io.cpp imports / exports
+    it by identity)."""
     R = FallbackReason
     b = side.bloons
     if not b.statuses:
         return None
-    task_gone = any("gone_tower" in (getattr(t, "private", None) or {})
-                    for t in list(side.tasks.values()) + list(side.pending_tasks))
     for sts in b.statuses.values():
         for bit, st in sts.items():
             if st.bit != bit or bit not in _STATUS_BITS:
@@ -473,8 +535,6 @@ def _status_reason(side: Any) -> FallbackReason | None:
             for v in (st.remaining, st.speed_scale, st.damage_rate, st.dot_timer, st.duration):
                 if type(v) is not float:
                     return R("status", "status field type")
-            if task_gone and "gone_tower" in st.params:
-                return R("status", "GoneTower shared by a status and a live task", st.source_tower)
     return None
 
 
@@ -494,7 +554,7 @@ def config_reason(config: Any, gd: "GameData") -> FallbackReason | None:
 def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
     """None when the C++ engine simulates ``ms`` exactly, else the first reason it cannot (yet), a
     :class:`~bloonsim.fast.FallbackReason` (a ``str`` whose value is the human detail)."""
-    from bloonsim.engine.tasks.powers_bloon import native_bloon_power
+    from bloonsim.fast.powers import bloon_power_reason
 
     R = FallbackReason
     for side in ms.sides:
@@ -518,9 +578,9 @@ def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
     if r:
         return r
     for side in ms.sides:
-        for sm in side.spawn_modifiers:  # [pw-eco] Budget Bloons etc.: send price / eco factors are Python-only
-            if any(float(sm.params.get(k, 1.0)) != 1.0 for k in _SEND_FACTOR_KEYS):
-                return R("spawn_modifier", "spawn modifier send price/eco factors")
+        for sm in side.spawn_modifiers:  # [package 8] send price / eco factors: fs_powers.cpp pw_send_cost_mult / eco
+            if any(type(sm.params.get(k, 1.0)) not in (int, float) for k in _SEND_FACTOR_KEYS):
+                return R("spawn_modifier", "spawn modifier send price/eco factor types")
         b = side.bloons
         r = _status_reason(side)
         if r:
@@ -528,7 +588,7 @@ def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
         for v in b.overflow.values():
             if type(v) is not float:
                 return R("bloons", "overflow type")
-        s = _bloon_power_reason(side)
+        s = _bloon_power_reason(side, gd)
         if s:
             return R("spawn_modifier", s)
         s = _stats_ok(side.stats)
@@ -542,14 +602,22 @@ def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
         if s:
             return R("power", s)
     for m in ms.network:
+        if m.kind in _PW_NET_KINDS:  # [package 8] power messages (fs_powers.cpp pw_on_message)
+            from bloonsim.fast.powers import message_reason
+
+            s = message_reason(gd, m)
+            if s:
+                return R("power", s)
+            continue
         if m.kind not in _NET_KINDS:
             return R("network", f"net message {m.kind}")
         if m.kind == "bloon_boost":
             pd = gd.powers.get(m.payload.get("power"))
             if pd is None or pd.category != "Bloon" or "x" in m.payload or "y" in m.payload:
                 return R("power", "bloon_boost payload")
-            if not native_bloon_power(gd, pd.type_name):
-                return R("power", f"bloon power {pd.type_name} (Python only)")
+            why = bloon_power_reason(gd, pd.type_name)  # [package 8] fs_match.cpp bloon_boost_arrival
+            if why:
+                return R("power", f"bloon power {why}")
     if ms.round.round_seed and not isinstance(ms.round.round_seed, int):
         return R("round", "round seed type")
     return None
@@ -603,53 +671,34 @@ def _upgrade_refused(gd: "GameData", t: Any, path: Any) -> bool:
     return bool((pack.get("life") or {}).get("reason"))
 
 
-def _tree_has(tasks: Any, pred: Any) -> bool:
-    return any(pred(t) or _tree_has(t.children, pred) for t in tasks)
-
-
-def _sacrifice_unsafe(gd: "GameData", side: Any, t: Any, nseq: tuple[int, ...]) -> bool:
-    """[package 3] fs_actions.cpp ``sacrifice_unsafe``: the upgrade to ``nseq`` has a Sacrifice weapon (the Temple) and
-    a status-capable tower (or one a bloon status references) stands within twice its TargetRange."""
-    from bloonsim.f32 import f32
-
-    def sac(x: Any) -> bool:
-        return x.type == "Sacrifice"
-
-    def status(x: Any) -> bool:
-        return x.type == "StatusEffect" and bool(x.params.get("Status"))
-
-    r = -1.0
-    for w in gd.resolved(t.type_name, nseq).weapons:
-        if w is not None and _tree_has(w.tasks, sac):
-            r = max(r, float(f32(float(w.params.get("TargetRange", 0.0)))))
-    if r < 0.0:
-        return False
-    lim = 2.0 * r
-    refs = {getattr(inst, "source_tower", None) for sts in side.bloons.statuses.values() for inst in sts.values()}
-    for o in side.towers.values():
-        if o.id == t.id or (o.x - t.x) ** 2 + (o.y - t.y) ** 2 >= lim * lim:
-            continue
-        if o.id in refs or any(w is not None and _tree_has(w.tasks, status)
-                               for w in gd.resolved(o.type_name, tuple(o.upgrade_seq)).weapons):
-            return True
-    return False
-
-
 def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
     """The ``action`` reason for the tick at ``ms.tick``: the first due pending action the C++ engine does not apply
     (``pending_pack`` kind 0)."""
     due = [sa for sa in ms.pending_actions if sa.tick <= ms.tick]
     for sa in due:
         if pending_pack(sa, gd)[4] == 0:
+            a = sa.action
+            pd = gd.powers.get(a.power) if type(a).__name__ == "ActivatePower" else None
+            if pd is not None and pd.category != "Bloon":  # [package 8] the power's refusal (bloonsim/fast/powers.py)
+                return FallbackReason("action", f"ActivatePower {a.power}: {_power_action_reason(gd, a)}")
+            if pd is not None:
+                from bloonsim.fast.powers import bloon_power_reason
+
+                return FallbackReason("action", f"ActivatePower {bloon_power_reason(gd, a.power)}")
             return FallbackReason("action", f"{type(sa.action).__name__} (applied by the Python engine)")
+    for sa in due:  # [B-145] fs_powers.cpp pw_precheck: Tower Mega Boost's upgrade pass
+        if type(sa.action).__name__ == "ActivatePower" and sa.action.power == "TowerPower_MegaBoost":
+            from bloonsim.fast.powers import mega_reason
+
+            why = mega_reason(ms, gd, sa.player & 1)
+            if why:
+                return FallbackReason("action", f"ActivatePower TowerPower_MegaBoost: {why}")
     # [C3] a tower action fs_actions.cpp refused in its pre-tick check (tower_actions_precheck)
     placed: set[int] = set()
     for sa in due:
         pk = pending_pack(sa, gd)
         kind, extra = pk[4], pk[9]
         name = type(sa.action).__name__
-        if kind == 2 and getattr(gd.powers.get(sa.action.power), "category", None) != "Bloon":
-            return FallbackReason("action", f"ActivatePower {sa.action.power} (non-Bloon powers: package 8)")
         if kind == PA_PLACE and (sa.action.tower in ms.config.loadouts[sa.player].towers
                                  or sa.action.tower == "MonkeyFarmer"):
             # [sweep] name the placement only when fs_actions.cpp refused the placement itself (a native type whose
@@ -669,24 +718,25 @@ def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
             if "removed_slots" in t.flags:
                 return FallbackReason("action", "UpgradeTower of a Temple whose sacrifice removed weapon slots")
             if not _upgrade_refused(gd, t, sa.action.path):
-                from bloonsim.fast import _upgrade_sequences
-
-                nseq = tuple(t.upgrade_seq) + (sa.action.path,)
-                try:
-                    unsafe = (nseq in _upgrade_sequences(gd, t.type_name)
-                              and _sacrifice_unsafe(gd, ms.sides[sa.player & 1], t, nseq))
-                except (LookupError, ValueError, TypeError):
-                    unsafe = False
-                if unsafe:
-                    return FallbackReason("action", "UpgradeTower to a Temple whose sacrifice would remove a "
-                                                    "status-applying tower (GoneTower)")
+                # [package 6+] a Temple's sacrifice of status-applying towers is native (shared GoneTower)
                 continue  # [sweep] a legal upgrade to a native spec, or an illegal one (rejected natively)
             return FallbackReason("action", "UpgradeTower (the upgraded spec does not compile or its lifecycle is not "
                                             "native)")
         if kind == PA_SELL:
-            if ms.sides[sa.player & 1].towers.get(sa.action.tower_id) is None:
+            side = ms.sides[sa.player & 1]
+            t = side.towers.get(sa.action.tower_id)
+            if t is None:
                 continue  # [sweep] rejected natively
-            return FallbackReason("action", "SellTower (RoundSellPriceModifier, or a GoneTower read by statuses)")
+            # [package 6+] the GoneTower (statuses, projectiles) and [package 3] a pending RandomFire's user tower are
+            # native: only a RoundSellPriceModifier (tower_actions_precheck) or a child fs_aircraft.cpp
+            # air_action_native does not carry is left; otherwise the refusal is another due action's
+            uncarried = any(c is None or not ((c.kind == "aircraft" and c.flags.get("air") is not None)
+                                              or c.kind == "subtower")
+                            for c in (side.towers.get(cid) for cid in t.children))
+            if float(getattr(gd.rules, "round_sell_price_modifier", 0.0) or 0.0) != 0.0 or uncarried:
+                return FallbackReason("action", "SellTower (RoundSellPriceModifier, or a child the C++ engine does "
+                                                "not carry)")
+            continue
     return FallbackReason("action", "a due action the C++ engine does not apply")
 
 
@@ -697,45 +747,27 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def _bloon_power_reason(side: Any) -> str | None:
-    """[pw-bloon] The C++ engine implements Bloon Boost-like spawn modifiers only (speed, PlayerSent, unlimited, no
-    filter; a second speed modifier replaces the first, the game keeps the first; no CRoundManager::RemoveModifier;
-    no empty Regen history)."""
-    from bloonsim.engine.tasks.powers_bloon import native_spawn_modifier
+def _bloon_power_reason(side: Any, gd: "GameData") -> str | None:
+    """[pw-bloon] [package 8] fs_powers.cpp pw_apply_at_spawn applies every spawn modifier (filters, persists,
+    rank-ups, health, the first speed status, visual statuses, natural / sent) and fs_bloons.cpp's upkeep removes
+    the dropped IntervalMult copies from the sent queue; only the param shapes it cannot read are refused."""
+    from bloonsim.fast.powers import spawn_modifier_reason
 
-    speed = 0
     for m in side.spawn_modifiers:
-        if not native_spawn_modifier(m):
-            return f"spawn modifier {m.source} (Python only)"
-        speed += m.speed_multiplier != 1.0
-    if speed > 1:
-        return "overlapping speed spawn modifiers"
+        why = spawn_modifier_reason(gd, m)
+        if why:
+            return f"spawn modifier {m.source}: {why}"
     for w in side.spawner.send_queue:
         for wm in w.modifiers:
-            if wm.interval_multiplier != 1.0:
-                return "wave interval modifier"
-    for h in side.bloons.regrow_history.values():
-        if not h:
-            return "empty regrow history"
+            if type(wm.modifier_id) is not int or type(wm.interval_multiplier) is not float or \
+                    type(wm.remaining) is not float:
+                return "wave modifier field types"
     return None
 
 
 def _bloon_loadout_reason(ms: "MatchState", gd: "GameData", player: int) -> str | None:
-    """[pw-bloon] Native Bloon powers run in C++ only while two of their windows can never overlap on one field."""
-    from bloonsim.engine.tasks.powers_bloon import native_bloon_power
-    from bloonsim.match.powers import cooldown_of, power_weapon
-
-    bloon = [t.power for t in ms.players[player].powers
-             if (pd := gd.powers.get(t.power)) is not None and pd.category == "Bloon"]
-    if len(bloon) > 1:
-        return "several bloon powers"
-    for name in bloon:
-        if not native_bloon_power(gd, name):
-            continue
-        w = power_weapon(gd, gd.powers[name])
-        dur = max(float(t.params.get("Duration", 0.0)) for t in w.tasks if t.type == "ApplyBloonSpawnModifier")
-        if cooldown_of(ms, gd, player, name) < dur + 0.1:
-            return f"bloon power {name} can overlap itself"
+    """[pw-bloon] Every Bloon power's window may overlap another one natively now (package 8: the first speed status
+    wins, as AddStatusEffect with refresh 0); a power the C++ engine does not apply is refused at its activation."""
     return None
 
 
@@ -804,7 +836,10 @@ def _tower_pack(gd: "GameData", t: Any) -> tuple:
 
     flags, air = t.flags, None
     if t.kind == "aircraft":  # [package 6] the parent's list-aircraft spec; AirState as a tuple (None placeholder)
-        spec = ensure_aircraft_spec(gd, data_for(gd), t.flags["parent_type"], tuple(t.upgrade_seq))
+        if t.flags.get("launched"):  # [package 6+] a LaunchAircraft plane: its own .tower spec
+            spec = ensure_spec(gd, data_for(gd), t.type_name, tuple(t.upgrade_seq))
+        else:
+            spec = ensure_aircraft_spec(gd, data_for(gd), t.flags["parent_type"], tuple(t.upgrade_seq))
         if "air" in flags:
             air = _air_pack(flags["air"])
             flags = dict(flags)
@@ -921,9 +956,15 @@ def _live_pack(gd: "GameData", t: Any) -> tuple:
     from bloonsim.fast.static import ensure_ref_spec
 
     ref, path = t.task_ref
-    spec = ensure_ref_spec(gd, data_for(gd), ref)  # tower or list-aircraft weapon (package 6)
-    head = (t.kind, t.id, t.owner_tower, t.owner_player, spec, int(ref[3]), tuple(path), t.alive)
-    tail = (_mods_pack(t.modifier_snapshot),)
+    emb = None
+    if not ref or ref[0] == "weapon":  # [package 8] a power weapon's task (bloonsim/fast/powers.py live_ref)
+        from bloonsim.fast.powers import live_ref
+
+        spec, slot, emb = live_ref(gd, data_for(gd), t)
+    else:
+        spec, slot = ensure_ref_spec(gd, data_for(gd), ref), int(ref[3])  # tower or list-aircraft weapon (package 6)
+    head = (t.kind, t.id, t.owner_tower, t.owner_player, spec, slot, tuple(path), t.alive)
+    tail = (_mods_pack(t.modifier_snapshot), emb)
     k = t.kind
     if k in _TIMER_KINDS:
         e = t.effect
@@ -946,8 +987,9 @@ def _live_unpack(t: tuple) -> Any:
     from bloonsim.engine.tasks.core import AoeState, ChainState, TimerState
 
     kind, tid, owner, player, ref, path, alive = t[:7]
-    r = t[7:-1]
-    snap = tuple(_mod_unpack(m) for m in t[-1])
+    r = t[7:-2]
+    snap = tuple(_mod_unpack(m) for m in t[-2])
+    emb = t[-1]  # [package 8] the embedded TaskSpec of a no-reference power task (None with a reference)
     if kind in _TIMER_KINDS:
         (delay, indices, origin, elapsed, loops_left, heading, tb, tp, hb, camo, slot, ug, rore, cd, ef) = r
         effect = None if ef is None else dict(zip(_EFFECT_KEYS, ef))
@@ -955,12 +997,12 @@ def _live_unpack(t: tuple) -> Any:
                           indices=indices, origin=origin, elapsed=elapsed, loops_left=loops_left, heading=heading,
                           target_bloon=tb, target_point=tp, hit_bloon=hb, can_hit_camo=camo, weapon_slot=slot,
                           modifier_snapshot=snap, underground_ok=ug, kind=kind, alive=alive, remove_on_round_end=rore,
-                          spec=None, child_dir=cd, effect=effect)
+                          spec=emb, child_dir=cd, effect=effect)
     if kind == "aoe":
         x, y, duration, elapsed, camo, slot, rore, ug = r
         return AoeState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path), x=x, y=y,
                         duration=duration, elapsed=elapsed, can_hit_camo=camo, weapon_slot=slot,
-                        modifier_snapshot=snap, kind=kind, alive=alive, remove_on_round_end=rore, spec=None,
+                        modifier_snapshot=snap, kind=kind, alive=alive, remove_on_round_end=rore, spec=emb,
                         underground_ok=ug)
     if kind == "bloon_spawned_event":
         from bloonsim.engine.tasks.special import SpawnEventState
@@ -968,7 +1010,7 @@ def _live_unpack(t: tuple) -> Any:
         remaining, count, slot, camo, origin, rore = r
         return SpawnEventState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path),
                                remaining=remaining, count=count, weapon_slot=slot, modifier_snapshot=snap,
-                               can_hit_camo=camo, spec=None, origin=origin, kind=kind, alive=alive,
+                               can_hit_camo=camo, spec=emb, origin=origin, kind=kind, alive=alive,
                                remove_on_round_end=rore)
     origin, chain_id, nodes, lit, lines, state, linger, camo, slot, rore = r  # chain
     return ChainState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path), origin=origin,
@@ -976,7 +1018,7 @@ def _live_unpack(t: tuple) -> Any:
                       nodes=[{"timer": np.float32(a), "jumps": j, "x": x, "y": y, "lines": ln} for a, j, x, y, ln in nodes],
                       lit=lit, lines=dict(enumerate(lines)), state=state, linger=linger, can_hit_camo=camo,
                       weapon_slot=slot, modifier_snapshot=snap, kind=kind, alive=alive, remove_on_round_end=rore,
-                      spec=None)
+                      spec=emb)
 
 
 def _task_pack(gd: "GameData", p: Any) -> tuple:
@@ -989,11 +1031,20 @@ def _task_pack(gd: "GameData", p: Any) -> tuple:
                 p.remove_on_round_end)
     if p.kind in _MOD_TASK_KINDS:
         return _modtask_pack(p)
+    if p.kind in _PW_TASK_KINDS:  # [package 8]
+        from bloonsim.fast.powers import task_pack
+
+        return task_pack(p, gd)
     if p.kind != "projectile":
         return _col_task_pack(gd, p)  # package 5
     ref, path = p.task_ref
-    spec = ensure_ref_spec(gd, data_for(gd), ref)  # [package 6] tower or list-aircraft weapon
-    return (p.id, p.owner_tower, p.owner_player, spec, int(ref[3]), tuple(path), p.x, p.y, p.prev_x, p.prev_y,
+    if not ref or ref[0] == "weapon":  # [package 8] power projectiles (bloonsim/fast/powers.py)
+        from bloonsim.fast.powers import projectile_ref
+
+        spec, slot, path = projectile_ref(gd, data_for(gd), p)
+    else:
+        spec, slot = ensure_ref_spec(gd, data_for(gd), ref), int(ref[3])  # [package 6] tower / list-aircraft weapon
+    return (p.id, p.owner_tower, p.owner_player, spec, slot, tuple(path), p.x, p.y, p.prev_x, p.prev_y,
             p.heading, p.speed, bool(p.alive), p.travelled, p.elapsed, p.pierce_left, bool(p.landed), p.target_bloon,
             bool(p.can_hit_camo), list(p.hit_moabs), p.private, _mods_pack(p.modifier_snapshot))
 
@@ -1087,6 +1138,17 @@ def _tower_extra(sa: Any, gd: "GameData | None") -> tuple[int, tuple] | None:
     return None
 
 
+def _power_action_reason(gd: "GameData", a: Any) -> str | None:
+    """[package 8] None when fs_powers.cpp applies ActivatePower ``a`` (a non-Bloon power), else why not."""
+    from bloonsim.fast.powers import power_reason
+
+    if not all(v is None or type(v) in (int, float) for v in (a.x, a.y)):
+        return "non-numeric position"
+    if a.target_tower_id is not None and type(a.target_tower_id) is not int:
+        return "non-int target_tower_id"
+    return power_reason(gd, a.power)
+
+
 def pending_pack(sa: Any, gd: "GameData | None" = None) -> tuple:
     from bloonsim.match.actions import ActivatePower, SendBloons
 
@@ -1096,13 +1158,15 @@ def pending_pack(sa: Any, gd: "GameData | None" = None) -> tuple:
     if type(a) is ActivatePower:
         kind = 2
         if gd is not None:
-            # [pw-bloon] fs_match native_kind applies every Bloon-category power as Bloon Boost; only the pure speed
-            # boosts are exact there, the others are applied by Python (kind 0 = not native)
-            from bloonsim.engine.tasks.powers_bloon import native_bloon_power
+            # [pw-bloon] [package 8] fs_match.cpp do_power posts an Opponent Bloon power's bloon_boost message, a Self
+            # one runs on the generic branch (fs_powers.cpp); the rest are applied by Python (kind 0 = not native)
+            from bloonsim.fast.powers import bloon_power_reason
 
             pd = gd.powers.get(a.power)
-            if pd is not None and pd.category == "Bloon" and not native_bloon_power(gd, a.power):
+            if pd is not None and pd.category == "Bloon" and bloon_power_reason(gd, a.power) is not None:
                 kind = 0
+            elif pd is not None and pd.category != "Bloon" and _power_action_reason(gd, a) is not None:
+                kind = 0  # [package 8] only the powers fs_powers.cpp ports (bloonsim/fast/powers.py)
         return (sa, sa.tick, sa.player, sa.seq, kind, None, False, False, a.power, None)
     tx = _tower_extra(sa, gd)
     if tx is not None:
@@ -1244,6 +1308,10 @@ def _tower_unpack(t: tuple) -> Any:
 def _task_unpack(t: tuple) -> Any:
     from bloonsim.engine.projectiles import ProjectileState
 
+    if isinstance(t[0], str) and t[0] in _PW_TASK_KINDS:  # [package 8]
+        from bloonsim.fast.powers import task_unpack
+
+        return task_unpack(t)
     if isinstance(t[0], str):
         if t[0] in LIVE_KINDS:
             return _live_unpack(t)  # package 3
