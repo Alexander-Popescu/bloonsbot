@@ -183,23 +183,21 @@ class SimExporter:
                                          "layers": int(getattr(s, "layers_left", 0))}))
         for t in side.towers.values():
             if getattr(t, "kind", "tower") == "aircraft":
-                continue  # the recorder writes CTowerManager's towers only (aircraft live in CAircraftManager)
+                continue  # tower records: CTowerManager's towers only (aircraft live in CAircraftManager, below)
             ul0 = sum(1 for x in t.upgrade_seq if x == 0)
-            weapons = [w for w in t.weapons if w is not None]
             out.append((F.R_TOWER, {"id": t.id, "type": self.tower_flag(t.type_name), "x": t.x, "y": t.y,
                                     "ul0": ul0, "ul1": len(t.upgrade_seq) - ul0,
                                     "spent": int(round(t.total_spent)),
                                     "target_mode": TARGET_MODE_FLAGS.get(t.targeting, 0),
                                     "rng": t.rng_state & 0xFFFFFFFF, "n_slots": len(t.weapons),
                                     "n_children": len(t.children)}))
-            for w in weapons:
-                out.append((F.R_WEAPON, {"tower_id": t.id, "slot": w.slot, "slot_enabled": 1,
-                                         "enabled": int(w.enabled), "state": int(w.phase), "timer": w.timer,
-                                         "target_id": w.target or 0, "fire_delay": NAN,
-                                         "cooldown": NAN if w.cooldown_override is None else w.cooldown_override,
-                                         "range": NAN, "ammo_cap": -1,
-                                         "ammo_left": -1 if w.ammo is None else w.ammo,
-                                         "shots": w.shots_this_round}))
+            out.extend(self._weapon_rows(t))
+        # v4: aircraft (CAircraftManager order = the sim's insertion order), each followed by its weapons
+        for a in side.towers.values():
+            if getattr(a, "kind", "tower") != "aircraft":
+                continue
+            out.append((F.R_AIRCRAFT, self._aircraft_row(side, a)))
+            out.extend(self._weapon_rows(a))
         for k in tasks:
             proj = getattr(k, "kind", "") == "projectile"
             priv = getattr(k, "private", None) or {}
@@ -219,6 +217,52 @@ class SimExporter:
             out.append((F.R_TASK, rec))
         out.append((F.R_FRAME_END, {"slot": slot, "tick": ms.tick - 1}))
         return out
+
+    @staticmethod
+    def _weapon_rows(t: Any) -> Records:
+        return [(F.R_WEAPON, {"tower_id": t.id, "slot": w.slot, "slot_enabled": 1,
+                              "enabled": int(w.enabled), "state": int(w.phase), "timer": w.timer,
+                              "target_id": w.target or 0, "fire_delay": NAN,
+                              "cooldown": NAN if w.cooldown_override is None else w.cooldown_override,
+                              "range": NAN, "ammo_cap": -1,
+                              "ammo_left": -1 if w.ammo is None else w.ammo,
+                              "shots": w.shots_this_round}) for w in t.weapons if w is not None]
+
+    def _aircraft_row(self, side: Any, a: Any) -> dict[str, Any]:
+        """The ``aircraft`` record of a sim aircraft (``engine.aircraft.AirState``; fields the sim does not keep stay
+        NaN / 0). Coordinates are side-local like every other sim record."""
+        from bloonsim.engine import aircraft as air
+
+        parent = side.towers.get(a.parent_id) if getattr(a, "parent_id", None) is not None else None
+        children = list(getattr(parent, "children", ()) or ()) if parent is not None else []
+        rot = a.flags.get("rotation_deg") if isinstance(getattr(a, "flags", None), dict) else None
+        rec: dict[str, Any] = {
+            "id": a.id, "parent_id": parent.id if parent is not None else 0,
+            "child_index": children.index(a.id) if a.id in children else -1,
+            "type": self.tower_flag(a.type_name), "x": a.x, "y": a.y,
+            "angle": NAN if rot is None else float(rot),
+            "rotates_to_target": int(bool(a.flags.get("rotates_to_target"))) if isinstance(a.flags, dict) else 0,
+            "n_slots": len(a.weapons), "rng": a.rng_state & 0xFFFFFFFF, "ptr": a.id,
+        }
+        st = air.state(a)
+        if st is None:
+            return rec
+        try:
+            radius, speed = air.radius(self.gd, a), air.speed(self.gd, a)
+        except Exception:  # noqa: BLE001 - test doubles of GameData
+            radius = speed = NAN
+        (pax, pay), (pbx, pby) = st.patrol
+        rec.update({
+            "mode": st.mode, "prev_mode": st.prev_mode, "target_x": st.move_target[0], "target_y": st.move_target[1],
+            "on_path": int(st.on_path), "use_target_path": int(st.use_target_path), "removed": int(st.remove),
+            "has_path": int(st.has_path), "path_index": st.path_index, "dist": st.dist,
+            "vel_x": st.vel[0], "vel_y": st.vel[1], "centre_x": st.centre[0], "centre_y": st.centre[1],
+            "radius": radius, "speed": speed, "patrol_ax": pax, "patrol_ay": pay, "patrol_bx": pbx, "patrol_by": pby,
+            "patrol_idx": st.patrol_idx, "pursuit_id": st.pursuit or 0, "curve_idx": st.curve_idx,
+            "curve_target_id": st.curve_target or 0, "join_x": st.join_t[0], "join_y": st.join_t[1],
+            "join_dx": st.join_d[0], "join_dy": st.join_d[1],
+        })
+        return rec
 
     @staticmethod
     def _bloon_rows(side: Any) -> list[int]:

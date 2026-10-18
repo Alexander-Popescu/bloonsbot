@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Iterable
 
 from bloonsim.match import actions as A
 from bloonsim.rng import minstd_next
+from bloonsim.trace import format as F
 from bloonsim.trace.reader import Frame
 from bloonsim.trace.view import MODE_BY_FLAG, Names, bloon_name
 
@@ -235,7 +236,11 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         sampled where it fires (a new positioned non-projectile task it owns, e.g. ``CMultiFireTask``: the position
         at the start of that tick, weapons run before ``UpdateMotion``). Between two samples a constant cursor is
         solved (:func:`follow_player_cursor`) so that the FollowPlayer flight model reaches the next sample exactly
-        -> ``SetCursor`` by the owner at the first sample's tick.
+        -> ``SetCursor`` by the owner at the first sample's tick. Only for traces without aircraft records (v1-v3).
+    * [rec-v4] a frame with aircraft records (trace v4, any field, spectating or not): the movement target of the
+      field's first FollowPlayer aircraft (CAircraft+0x380) -> ``SetCursor`` whenever it changes (:class:`_AircraftCursor`;
+      one tick later on a non-local field when the recorded step still flew toward the old target). Replaces the v3
+      local cursor and the [spec-heli] solver for that field.
     [spec-waves] Sent waves are told apart by their wave ``id`` (the game reuses a finished wave's memory, so the
     pointer is not an identity: Battles TV trace btdb_20261017_163720 tick 3021, wave 109 at wave 103's address).
     Not derived (noted): click collection, bank withdrawal, tower commands (aircraft flight modes).
@@ -267,6 +272,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     cash_seen: list[tuple[float, float] | None] = [None, None]
     sacrifice_until = [-1, -1]  # [spec-temple] last frame in which a vanished tower counts as sacrificed
     mirror = _MirrorDeriver(gd, xform, add, local_slot) if spectator else None
+    air = _AircraftCursor(xform, add, local_slot)
 
     manual_shots: list[dict[tuple[int, int], int]] = [{}, {}]
     manual_state: list[dict[tuple[int, int], int]] = [{}, {}]
@@ -409,7 +415,14 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     notes.append(f"tick {t}: tower {tid} on field {s} sacrificed; the owner's sold event removes it "
                                  f"from the mirror (SellTower)")
                 add(t, s, A.SellTower(tr.ref))
-        cur = recorded_cursor(fr.player) if local_slot is not None and s == local_slot else None
+        if fr.aircraft is not None:
+            # [rec-v4] the trace records every aircraft's movement target (+0x380): the cursor FollowPlayer aircraft
+            # actually fly to, on both fields (a mirror gets it from the owner's event 27); it replaces the local
+            # cursor (v3) and the fire-sample solver ([spec-heli])
+            air.feed(fr, s, t)
+            cur = None
+        else:
+            cur = recorded_cursor(fr.player) if local_slot is not None and s == local_slot else None
         if cur is not None and cur != cursor_seen[s]:
             # [verify2] trace v3 records the local cursor: CAircraftManager::Input @0x100101ebc reads it every frame
             # before the step (FollowPlayer aircraft fly to it), so the frame's value applies from tick t on
@@ -527,6 +540,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         n_dropped = sum(1 for m in msgs if m[2] == "reseed")
         notes.append(f"spectator: {len(msgs)} SHostStartingARound arrivals (tower reseeds) from timer records / tower "
                      f"RNG resets ({n_dropped} seen by the reseed only: their timer was dropped by AddTimer)")
+    air.finish(notes)
     if mirror is not None:
         mirror.finish(notes)
         n_late = sum(1 for e in out if e[3].late)
@@ -557,6 +571,101 @@ EMPTY_HIT_RADIUS = 60.0
 EMPTY_LEAK_MARGIN = 15.0
 
 
+def recorded_air_cursor(aircraft: Iterable[dict[str, Any]]) -> tuple[dict[str, Any], tuple[float, float], bool] | None:
+    """[rec-v4] The field's cursor as its FollowPlayer aircraft fly to it: (leader, its movement target ``target_x/y``
+    (CAircraft+0x380, game coordinates), whether every FollowPlayer aircraft of the field has the same target). The
+    leader is the first FollowPlayer aircraft in manager order. None without a FollowPlayer aircraft (or a NaN
+    target)."""
+    fol = [a for a in aircraft if int(a.get("mode", 0)) == F.FLIGHT_FOLLOW_PLAYER and not a.get("removed")]
+    if not fol:
+        return None
+    lead = fol[0]
+    tx, ty = float(lead["target_x"]), float(lead["target_y"])
+    if math.isnan(tx) or math.isnan(ty):
+        return None
+    agree = all((float(a["target_x"]), float(a["target_y"])) == (tx, ty) for a in fol[1:])
+    return lead, (tx, ty), agree
+
+
+def target_lag(prev: dict[str, Any], cur: dict[str, Any], old: tuple[float, float],
+               new: tuple[float, float]) -> int:
+    """[rec-v4] Ticks between the frame that first shows a new movement target and the first motion flown toward it:
+    0 when the step ``prev -> cur`` (one FollowPlayer step, :func:`_follow_step` at the recorded ``speed``) fits the
+    new target better than the old one, else 1 (the target arrived after the tick's motion, e.g. a mirror's event 27
+    handled after ``CGame::Process``). AvoidOtherAircraft pushes are not modelled; ties give 0."""
+    from bloonsim.constants import DT
+    from bloonsim.f32 import f32
+
+    spd = float(cur.get("speed", math.nan))
+    if not spd > 0.0:
+        spd = float(prev.get("speed", math.nan))
+    if not spd > 0.0:
+        return 0
+    px, py = float(prev["x"]), float(prev["y"])
+    cx, cy = float(cur["x"]), float(cur["y"])
+    big = (-1e9, 1e9, -1e9, 1e9)
+    errs = []
+    for tx, ty in (new, old):
+        nx, ny = _follow_step(px, py, tx, ty, f32(spd), f32(DT), big)
+        errs.append(math.hypot(nx - cx, ny - cy))
+    return 1 if errs[1] < errs[0] else 0
+
+
+class _AircraftCursor:
+    """[rec-v4] ``SetCursor`` from the recorded movement targets (trace v4 ``aircraft`` records), per field.
+
+    ``CAircraftManager::Input`` @0x100101ebc gives every FollowPlayer aircraft (+0x340 == 4) of the local player the
+    cursor (``SetMovementTarget``, +0x380); ``NetworkTick`` @0x10029febc sends it (relative to the user tower) as event
+    27 and the mirror's ``HandleEvent<27>`` @0x10021d366 sets it on that aircraft. So the recorded target of a field's
+    FollowPlayer aircraft is the cursor the sim needs: whenever the leader's target (:func:`recorded_air_cursor`)
+    changes in frame ``t`` -> ``SetCursor(target)`` by that field's player at ``t`` (the local player's Input runs
+    before the tick), or at ``t + 1`` on another field when the step into frame ``t`` was still flown toward the old
+    target (:func:`target_lag`)."""
+
+    def __init__(self, xform: Any, add: Any, local_slot: int | None) -> None:
+        self.xform, self.add, self.local_slot = xform, add, local_slot
+        self.last: list[tuple[float, float] | None] = [None, None]
+        self.prev: list[dict[int, dict[str, Any]]] = [{}, {}]
+        self.seen = [False, False]
+        self.n = [0, 0]
+        self.n_lag = 0
+        self.n_disagree = 0
+
+    def feed(self, fr: Frame, s: int, t: int) -> None:
+        self.seen[s] = True
+        aircraft = fr.aircraft or []
+        got = recorded_air_cursor(aircraft)
+        if got is not None:
+            lead, tgt, agree = got
+            if not agree:
+                self.n_disagree += 1
+            if tgt != self.last[s]:
+                lag = 0
+                p = self.prev[s].get(lead["id"])
+                if (p is not None and (self.local_slot is None or s != self.local_slot)
+                        and int(p.get("mode", 0)) == F.FLIGHT_FOLLOW_PLAYER):
+                    old = (float(p["target_x"]), float(p["target_y"]))
+                    if old != tgt:
+                        lag = target_lag(p, lead, old, tgt)
+                cx, cy = _xy(self.xform, s, {"x": tgt[0], "y": tgt[1]})
+                self.add(t + lag, s, A.SetCursor(float(cx), float(cy)))
+                self.last[s] = tgt
+                self.n[s] += 1
+                self.n_lag += lag
+        self.prev[s] = {a["id"]: a for a in aircraft}
+
+    def finish(self, notes: list[str]) -> None:
+        if not any(self.seen):
+            return
+        notes.append(f"aircraft (trace v4): {self.n[0]} / {self.n[1]} SetCursor on field 0 / 1 from the recorded "
+                     f"movement targets of FollowPlayer aircraft ({self.n_lag} one tick later: the step into the frame "
+                     f"still flew toward the old target); the fire-sample cursor solver is not used")
+        if self.n_disagree:
+            notes.append(f"aircraft: {self.n_disagree} frames where the FollowPlayer aircraft of one field had "
+                         "different movement targets (the cursor over a user tower's placement rect is skipped per "
+                         "aircraft); the sim drives them all with the leader's cursor")
+
+
 class _MirrorDeriver:
     """[spectator] The mirror-only inputs of :func:`derive_actions` ([spec-collect], [spec-empty], [spec-heli])."""
 
@@ -579,8 +688,8 @@ class _MirrorDeriver:
         s, t = fr.slot, fr.tick
         self._collect(fr, s, t, cmap)
         self._empty(fr, s, t)
-        if self.gd is not None and (self.local_slot is None or s != self.local_slot):
-            self._aircraft(fr, s, t, nm, cmap, towers)
+        if self.gd is not None and fr.aircraft is None and (self.local_slot is None or s != self.local_slot):
+            self._aircraft(fr, s, t, nm, cmap, towers)  # v1-v3 only: v4 records the targets (_AircraftCursor)
         self.tasks[s] = {k.get("ptr"): _task_key(k) for k in fr.tasks}
         self.live[s] = {k.get("ptr"): k.get("vtable") for k in fr.tasks if not k["dead"]}
 

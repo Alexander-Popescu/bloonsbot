@@ -19,7 +19,10 @@
   "CCryptStoreXORStaticRandKey<unsigned long long>::s_Key": 4307951664,
   "CGlobalVariables::pInstance": 4309070344,
   "_g_bSkipGameConnection": 4309064968,
+  "typeinfo for CAircraft": 4307602664,
   "typeinfo for CProjectile": 4307694584,
+  "vtable for CAircraft": 4307602008,
+  "vtable for CAircraftManager": 4307505712,
   "vtable for CGameScreen": 4307744304
  },
  "evidence": [
@@ -1114,13 +1117,281 @@
    "meaning": "CInput::GetPosition: touch i type t CVec2 at +0x10 + 0x58 i + 8 t",
    "name": "input.position",
    "pattern": "movsd\\s+xmm0, qword ptr \\[rdi \\+ 8\\*rcx \\+ 0x10\\]"
+  },
+  {
+   "address": "0x1000c3c02",
+   "meaning": "CGameSystemPointers ctor: rcx = 4th stack argument = CAircraftManager* (after tm, rm, CPathManager*)",
+   "name": "gsp.aircraft_arg",
+   "pattern": "mov\\s+rcx, qword ptr \\[rbp \\+ 0x28\\]"
+  },
+  {
+   "address": "0x1000c3c8f",
+   "meaning": "gsp+0x108 CAircraftManager*",
+   "name": "gsp.aircraft",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x108\\], rcx"
+  },
+  {
+   "address": "0x10021d37c",
+   "meaning": "CNetworkGameController::HandleEvent<27>: gsp+0x108 -> CTowerManager::GetTowerByID(aircraft id)",
+   "name": "gsp.aircraft_use",
+   "pattern": "mov\\s+rdi, qword ptr \\[rax \\+ 0x108\\]"
+  },
+  {
+   "address": "0x100101f44",
+   "meaning": "CAircraftManager::Input: +0x8/+0x10 vector<CAircraft*> (CTowerManager base, processing order)",
+   "name": "am.list",
+   "pattern": "mov\\s+r12, qword ptr \\[rbx \\+ 0x8\\]"
+  },
+  {
+   "address": "0x100101f48",
+   "meaning": "CAircraftManager::Input: vector end",
+   "name": "am.list_end",
+   "pattern": "mov\\s+r13, qword ptr \\[rbx \\+ 0x10\\]"
+  },
+  {
+   "address": "0x100101dd6",
+   "meaning": "CAircraftManager::Clear: each aircraft's +0x428 user tower -> RemoveAircraft",
+   "name": "am.clear_user",
+   "pattern": "mov\\s+rdi, qword ptr \\[rsi \\+ 0x428\\]"
+  },
+  {
+   "address": "0x1002b40fc",
+   "meaning": "CBaseTower::RemoveAircraft: +0x128/+0x130 searched for the CAircraft*",
+   "name": "tower.aircraft_vec",
+   "pattern": "mov\\s+rax, qword ptr \\[rdi \\+ 0x128\\]"
+  },
+  {
+   "address": "0x1002b40ec",
+   "meaning": "CBaseTower::AddAircraft: +0x128 is std::vector<CAircraft*>",
+   "name": "tower.aircraft_vec_type",
+   "pattern": "vector<CAircraft\\*"
+  },
+  {
+   "address": "0x10029dc3c",
+   "meaning": "CAircraft::SetUserTower: +0x428 user (parent) tower",
+   "name": "air.user_tower",
+   "pattern": "mov\\s+qword ptr \\[r14 \\+ 0x428\\], rbx"
+  },
+  {
+   "address": "0x10029dd8c",
+   "meaning": "CAircraft::SetFlightMode: +0x340 flight mode (1 path, 2 patrol, 4 follow player, 8 lock, 0x10 redeploy, 0x20 pursuit)",
+   "name": "air.mode",
+   "pattern": "mov\\s+dword ptr \\[rdi \\+ 0x340\\], esi"
+  },
+  {
+   "address": "0x100101f55",
+   "meaning": "CAircraftManager::Input: only FollowPlayer (4) aircraft take the cursor",
+   "name": "air.mode_input",
+   "pattern": "cmp\\s+dword ptr \\[r14 \\+ 0x340\\], 0x4"
+  },
+  {
+   "address": "0x100101fcf",
+   "meaning": "CAircraftManager::Input -> SetMovementTarget(cursor GetPosition(0, 1), false)",
+   "name": "air.input_set",
+   "pattern": "call\\s+0x10029fe76"
+  },
+  {
+   "address": "0x10029e865",
+   "meaning": "UpdateMotion (redeploy done): +0x340 = +0x344 previous mode",
+   "name": "air.prev_mode",
+   "pattern": "mov\\s+eax, dword ptr \\[rbx \\+ 0x344\\]"
+  },
+  {
+   "address": "0x10029fea7",
+   "meaning": "CAircraft::SetMovementTarget: +0x380 movement target x",
+   "name": "air.target_x",
+   "pattern": "movss\\s+dword ptr \\[rdi \\+ 0x380\\], xmm0"
+  },
+  {
+   "address": "0x10029feaf",
+   "meaning": "SetMovementTarget: +0x384 movement target y",
+   "name": "air.target_y",
+   "pattern": "extractps\\s+dword ptr \\[rdi \\+ 0x384\\], xmm0, 0x1"
+  },
+  {
+   "address": "0x10029fea0",
+   "meaning": "SetMovementTarget(.., false): +0x33f = 1 when the target changed",
+   "name": "air.target_dirty",
+   "pattern": "mov\\s+byte ptr \\[rdi \\+ 0x33f\\], 0x1"
+  },
+  {
+   "address": "0x10029fecf",
+   "meaning": "CAircraft::NetworkTick: +0x33f set -> SOpponentMovementPositionChanged (event 27)",
+   "name": "air.target_net",
+   "pattern": "cmp\\s+byte ptr \\[rbx \\+ 0x33f\\], 0x0"
+  },
+  {
+   "address": "0x10029fefc",
+   "meaning": "NetworkTick: event 27 carries +0x380 - user tower position",
+   "name": "air.target_net_value",
+   "pattern": "movsd\\s+xmm0, qword ptr \\[rbx \\+ 0x380\\]"
+  },
+  {
+   "address": "0x10021d3b1",
+   "meaning": "HandleEvent<27> (mirror): target = user tower position + offset -> SetMovementTarget(.., true)",
+   "name": "air.target_mirror",
+   "pattern": "mov\\s+rdi, qword ptr \\[rax \\+ 0x428\\]"
+  },
+  {
+   "address": "0x10029e324",
+   "meaning": "UpdateMotion FollowPlayer / LockInPlace: v = +0x380 - position",
+   "name": "air.target_use",
+   "pattern": "movsd\\s+xmm1, qword ptr \\[rbx \\+ 0x380\\]"
+  },
+  {
+   "address": "0x10029e5ef",
+   "meaning": "UpdateMotion FollowPath: +0x358 CPath* (none -> sit on the user tower)",
+   "name": "air.has_path",
+   "pattern": "cmp\\s+qword ptr \\[rbx \\+ 0x358\\], 0x0"
+  },
+  {
+   "address": "0x10029e5fd",
+   "meaning": "UpdateMotion: +0x364 on the path (else UpdateMotionOffPath)",
+   "name": "air.on_path",
+   "pattern": "cmp\\s+byte ptr \\[rbx \\+ 0x364\\], 0x0"
+  },
+  {
+   "address": "0x10029f053",
+   "meaning": "CAircraft::SwitchToPath: +0x360 path index",
+   "name": "air.path_index",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0x360\\], r15d"
+  },
+  {
+   "address": "0x10029f178",
+   "meaning": "UpdateMotionOnPath: +0x368 path distance += speed / radius * dt",
+   "name": "air.dist",
+   "pattern": "movss\\s+dword ptr \\[rdi \\+ 0x368\\], xmm1"
+  },
+  {
+   "address": "0x10029f15d",
+   "meaning": "UpdateMotionOnPath: +0x430 AircraftRadius",
+   "name": "air.radius",
+   "pattern": "divss\\s+xmm1, dword ptr \\[rdi \\+ 0x430\\]"
+  },
+  {
+   "address": "0x10029f228",
+   "meaning": "UpdateMotionOnPath: +0x36c path direction (normalised)",
+   "name": "air.vel",
+   "pattern": "movsd\\s+qword ptr \\[rbx \\+ 0x36c\\], xmm0"
+  },
+  {
+   "address": "0x10029f286",
+   "meaning": "UpdateMotionOnPath: position = +0x374 centre + radius * path point",
+   "name": "air.centre",
+   "pattern": "movsd\\s+xmm0, qword ptr \\[rbx \\+ 0x374\\]"
+  },
+  {
+   "address": "0x10029eb48",
+   "meaning": "UpdateMotion generic move: +0x434 AircraftSpeed",
+   "name": "air.speed",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rbx \\+ 0x434\\]"
+  },
+  {
+   "address": "0x10029e573",
+   "meaning": "UpdateMotion Patrol: +0x3c0 patrol point index",
+   "name": "air.patrol_idx",
+   "pattern": "mov\\s+eax, dword ptr \\[rbx \\+ 0x3c0\\]"
+  },
+  {
+   "address": "0x10029e596",
+   "meaning": "UpdateMotion Patrol: +0x3b0 point 0",
+   "name": "air.patrol_a",
+   "pattern": "movss\\s+xmm2, dword ptr \\[rbx \\+ 0x3b0\\]"
+  },
+  {
+   "address": "0x10029e627",
+   "meaning": "UpdateMotion Patrol: +0x3b8 point 1",
+   "name": "air.patrol_b",
+   "pattern": "movss\\s+xmm2, dword ptr \\[rbx \\+ 0x3b8\\]"
+  },
+  {
+   "address": "0x10029e783",
+   "meaning": "UpdateMotion Pursuit: +0x408 CBloon* = GetStrongestBloon()",
+   "name": "air.pursuit",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x408\\], rax"
+  },
+  {
+   "address": "0x10029e2bf",
+   "meaning": "CAircraft::Process: a popped pursuit target is dropped",
+   "name": "air.pursuit_clear",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x408\\], 0x0"
+  },
+  {
+   "address": "0x10029e420",
+   "meaning": "UpdateMotion FollowPath: +0x438 UseTargetPath (curve flight)",
+   "name": "air.use_target_path",
+   "pattern": "cmp\\s+byte ptr \\[rbx \\+ 0x438\\], 0x0"
+  },
+  {
+   "address": "0x10029e44a",
+   "meaning": "UpdateMotion curve flight: +0x43c curve index",
+   "name": "air.curve_idx",
+   "pattern": "mov\\s+eax, dword ptr \\[rbx \\+ 0x43c\\]"
+  },
+  {
+   "address": "0x10029e69c",
+   "meaning": "UpdateMotion: +0x458 curve target CBloon* = FindTargetFromParentMode()",
+   "name": "air.curve_target",
+   "pattern": "mov\\s+qword ptr \\[rbx \\+ 0x458\\], rax"
+  },
+  {
+   "address": "0x10029f42a",
+   "meaning": "UpdateMotionOffPath: +0x478/+0x47c off-path join point",
+   "name": "air.join_t",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rbx \\+ 0x478\\]"
+  },
+  {
+   "address": "0x10029f475",
+   "meaning": "UpdateMotionOffPath: +0x480/+0x484 join tangent",
+   "name": "air.join_d",
+   "pattern": "movss\\s+xmm0, dword ptr \\[rbx \\+ 0x480\\]"
+  },
+  {
+   "address": "0x10029fa75",
+   "meaning": "UpdateRotationToTarget: +0x261 RotatesToTarget",
+   "name": "air.rotates",
+   "pattern": "cmp\\s+byte ptr \\[rdi \\+ 0x261\\], 0x0"
+  },
+  {
+   "address": "0x10029e568",
+   "meaning": "UpdateMotion curve flight: vtbl+0xc8 SetAngle (+0xbc rotation)",
+   "name": "air.set_angle",
+   "pattern": "call\\s+qword ptr \\[rax \\+ 0xc8\\]"
+  },
+  {
+   "address": "0x100079ea0",
+   "meaning": "CBasePositionableObject::SetXY (vtbl+0x58): +0xb0 position",
+   "name": "pos.setxy",
+   "pattern": "movlps\\s+qword ptr \\[rdi \\+ 0xb0\\], xmm0"
+  },
+  {
+   "address": "0x1000f34c8",
+   "meaning": "CBasePositionableObject::GetXY (vtbl+0x108): &+0xb0",
+   "name": "pos.getxy",
+   "pattern": "lea\\s+rax, \\[rdi \\+ 0xb0\\]"
   }
  ],
  "functions": {
+  "CAircraft::NetworkTick()": 4297719484,
+  "CAircraft::Process(SGameTime const&)": 4297712248,
+  "CAircraft::SetFlightMode(unsigned int, bool)": 4297710982,
+  "CAircraft::SetMovementTarget(CVec2, bool)": 4297719414,
+  "CAircraft::SetUserTower(CBaseTower*)": 4297710622,
+  "CAircraft::SwitchToPath(int, bool)": 4297715732,
+  "CAircraft::UpdateMotion(float)": 4297712348,
+  "CAircraft::UpdateMotionOffPath(float)": 4297716572,
+  "CAircraft::UpdateMotionOnPath(float)": 4297716034,
+  "CAircraft::UpdateRotationToTarget(float)": 4297718378,
+  "CAircraftManager::Clear()": 4296023484,
+  "CAircraftManager::Input(SGameTime const&)": 4296023740,
   "CAreaOfEffectTask::FireAt(CBloon*, CVec2, CVec2)": 4298750640,
+  "CBasePositionableObject::GetXY() const": 4295963844,
   "CBasePositionableObject::SetAngle(float)": 4295466788,
+  "CBasePositionableObject::SetXY(CVec2)": 4295466652,
+  "CBaseTower::AddAircraft(CAircraft*)": 4297801692,
   "CBaseTower::GetLaunchPosition() const": 4297794988,
   "CBaseTower::NetworkTick()": 4297802768,
+  "CBaseTower::RemoveAircraft(CAircraft*)": 4297801970,
   "CBaseTower::SetManualTargetPosition(CVec2, bool)": 4297794608,
   "CBloonManager::GetBloonsInRange(std::__1::vector<CBloon*, std::__1::allocator<CBloon*>>&, CVec2, float)": 4296051446,
   "CBloonManager::PopBloon(CBloon*, std::__1::vector<CBloon*, std::__1::allocator<CBloon*>>&)": 4296061244,
@@ -1141,6 +1412,7 @@
   "CInput::GetPosition(unsigned int, eTouchType)": 4303686290,
   "CInput::IsTouch(unsigned int, eTouchState)": 4303686270,
   "CMap::Load(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, CMap::eLoadFlag, RectStruct const&, CMap::eSide, bool)": 4297226534,
+  "CNetworkGameController::HandleEvent(CGameNetworkEvent<(eNetworkEventType)27>*)": 4297184102,
   "CProjectile::OnCollision(CBloon*)": 4299270450,
   "CRayIntersectionTask::FireAt(CBloon*, CVec2, CVec2)": 4299350574,
   "CRayIntersectionTask::Intersects(CVec2, CVec2, CVec2, float)": 4299351646,
@@ -1154,6 +1426,33 @@
  "game_version": "6.24 (Steam/macOS, x86_64)",
  "image_base": 4294967296,
  "layout": {
+  "AIR": {
+   "CENTRE": 884,
+   "CURVE_IDX": 1084,
+   "CURVE_TARGET": 1112,
+   "DIST": 872,
+   "HAS_PATH": 856,
+   "JOIN_D": 1152,
+   "JOIN_T": 1144,
+   "MODE": 832,
+   "ON_PATH": 868,
+   "PATH_INDEX": 864,
+   "PATROL": 944,
+   "PATROL_IDX": 960,
+   "PREV_MODE": 836,
+   "PURSUIT": 1032,
+   "RADIUS": 1072,
+   "ROTATES": 609,
+   "SPEED": 1076,
+   "TARGET": 896,
+   "TARGET_DIRTY": 831,
+   "USER_TOWER": 1064,
+   "USE_TARGET_PATH": 1080,
+   "VEL": 876
+  },
+  "AM": {
+   "LIST": 8
+  },
   "BINFO": {
    "RADIUS": 56,
    "RBE": 52,
@@ -1212,6 +1511,7 @@
    "TIMERS": 4424
   },
   "GSP": {
+   "AIRCRAFT": 264,
    "BM": 224,
    "INPUT": 24,
    "MAP": 480,

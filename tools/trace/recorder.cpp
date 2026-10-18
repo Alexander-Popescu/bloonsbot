@@ -7,7 +7,9 @@
 //   (position, previous position, pierce, MOAB hit-list size), cash/lives/income/income timer, round state, round
 //   timers, sent-wave queues, power trackers and every RNG state the engine keeps (tower, round factory, bloon
 //   manager), each tower's manual target point / facing angle / launch offset and the local cursor (CInput touch 0,
-//   format version 3). Once per slot it also writes the match setup (map name, field side, game mode, rule names, tower and
+//   format version 3), and every aircraft of CAircraftManager with its flight state (position, rotation, flight mode,
+//   movement target = the cursor of a FollowPlayer aircraft, path / patrol / pursuit state) and weapons (format
+//   version 4). Once per slot it also writes the match setup (map name, field side, game mode, rule names, tower and
 //   power loadout), so a trace is self-describing.
 //   Format: docs/ground_truth/RUNBOOK.md and bloonsim/trace/format.py (the header carries the schema).
 //
@@ -90,6 +92,7 @@ enum : uint16_t {
     R_WEAPON = 19,
     R_TASK = 20,
     R_FRAME_END = 21,
+    R_AIRCRAFT = 22,
     R_NOTE = 30,
 };
 
@@ -137,6 +140,16 @@ const Schema kSchemas[] = {
      "vtable owner_tower_id dead is_projectile pad id x y px py pierce hits target_id elapsed lifetime collision "
      "ptr"},
     {R_FRAME_END, "frame_end", "<BI", "slot tick"},
+    {R_AIRCRAFT, "aircraft", "<IIiQQfffIIffBBBBBBBBifffffffffffiIIIffffIIQ",
+     "id parent_id child_index type vtable x y angle mode prev_mode target_x target_y target_dirty on_path "
+     "use_target_path removed rotates_to_target has_path n_slots pad path_index dist vel_x vel_y centre_x centre_y "
+     "radius speed patrol_ax patrol_ay patrol_bx patrol_by patrol_idx pursuit_id curve_idx curve_target_id join_x "
+     "join_y join_dx join_dy rng shots ptr  (v4: every CAircraft of CAircraftManager gsp+0x108, manager order, "
+     "after the towers; its weapons follow as weapon records with tower_id = id. parent_id = +0x428 user tower, "
+     "child_index = position in the user tower's +0x128 list (-1 absent), mode +0x340, target +0x380 (movement "
+     "target: the cursor in FollowPlayer), target_dirty +0x33f, path +0x358..+0x374, radius +0x430, speed +0x434, "
+     "patrol +0x3b0..+0x3c0, pursuit +0x408 / curve target +0x458 as bloon ids (0 none, 0xffffffff not a live "
+     "bloon), join +0x478/+0x480)"},
     {R_NOTE, "note", "<H", "len  (then bytes)"},
 };
 
@@ -380,7 +393,7 @@ bool out_open(const std::string& path, const std::string& extra_json) {
     std::lock_guard<std::mutex> fl(g_out.fmu);
     g_out.f = fopen(path.c_str(), "wb");
     if (!g_out.f) return false;
-    std::string js = "{\"format\":\"btdb-trace\",\"version\":3,\"game\":\"BTDB-Steam 6.24\",\"uuid\":\"";
+    std::string js = "{\"format\":\"btdb-trace\",\"version\":4,\"game\":\"BTDB-Steam 6.24\",\"uuid\":\"";
     char u[40];
     snprintf(u, sizeof u, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X", kUUID[0], kUUID[1],
              kUUID[2], kUUID[3], kUUID[4], kUUID[5], kUUID[6], kUUID[7], kUUID[8], kUUID[9], kUUID[10], kUUID[11],
@@ -661,9 +674,14 @@ void snapshot(int slot, uintptr_t ctrl, uintptr_t game) {
             }, 64);
         }
     }
+    // aircraft (CAircraftManager, gsp+0x108): their pursuit / curve targets are matched against this frame's bloons
+    uintptr_t am = rp(gsp, GSP_AIRCRAFT);
+    size_t na = am ? vec_len(am + AM_LIST, 8) : 0;
+    std::unordered_map<uintptr_t, uint32_t> live_bloons;
     // bloons (vector order) and their statuses
     for_each_vec_ptr(bm + BM_BLOONS, [&](size_t, uintptr_t b) {
         if (!b) return;
+        if (na) live_bloons.emplace(b, rd<uint32_t>(b, BLOON_ID));
         uintptr_t info = rp(b, BLOON_INFO);
         uintptr_t path = rp(b, BLOON_PATH);
         auto& pm = g_match.paths[slot];
@@ -719,6 +737,33 @@ void snapshot(int slot, uintptr_t ctrl, uintptr_t game) {
             node = tree_next(node);
         }
     });
+    // weapon records of one CBaseTower (towers and aircraft)
+    auto emit_weapons = [&](uintptr_t t) {
+        for_each_vec_ptr(t + TOWER_SLOTS, [&](size_t i, uintptr_t s) {
+            uintptr_t w = rp(s, SLOT_WEAPON);
+            if (!s || !w) return;
+            uintptr_t wvt = rd<uintptr_t>(w, 0);
+            ensure_class(wvt);
+            Rec q;
+            q.u32(rd<uint32_t>(t, TOWER_ID));
+            q.u8(static_cast<uint8_t>(i));
+            q.u8(rd<uint8_t>(s, SLOT_ENABLED));
+            q.u8(rd<uint8_t>(w, WEAPON_ENABLED));
+            q.u8(rd<uint8_t>(w, WEAPON_MANUAL));
+            q.u32(rd<uint32_t>(w, WEAPON_STATE));
+            q.f32(rd<float>(w, WEAPON_TIMER));
+            q.u32(bloon_id(rp(w, WEAPON_TARGET)));
+            q.f32(rd<float>(w, WEAPON_FIRE_DELAY));
+            q.f32(rd<float>(w, WEAPON_COOLDOWN));
+            q.f32(rd<float>(w, WEAPON_RANGE));
+            q.i32(crypt_i32(w + WEAPON_AMMO_CAP));
+            q.i32(rd<int32_t>(w, WEAPON_AMMO_LEFT));
+            q.u32(crypt_u32(w + WEAPON_MAX_SHOTS));
+            q.u32(rd<uint32_t>(w, WEAPON_SHOTS));
+            q.u64(unslid(wvt));
+            emit(R_WEAPON, q);
+        }, 64);
+    };
     // towers (placement order) and weapons
     for_each_vec_ptr(tm + TM_TOWERS, [&](size_t, uintptr_t t) {
         if (!t) return;
@@ -750,31 +795,71 @@ void snapshot(int slot, uintptr_t ctrl, uintptr_t game) {
         r.f32(rd<float>(t, TOWER_LAUNCH_ROT));
         r.u8(rd<uint8_t>(t, TOWER_MANUAL_DIRTY));
         emit(R_TOWER, r);
-        for_each_vec_ptr(t + TOWER_SLOTS, [&](size_t i, uintptr_t s) {
-            uintptr_t w = rp(s, SLOT_WEAPON);
-            if (!s || !w) return;
-            uintptr_t wvt = rd<uintptr_t>(w, 0);
-            ensure_class(wvt);
-            Rec q;
-            q.u32(rd<uint32_t>(t, TOWER_ID));
-            q.u8(static_cast<uint8_t>(i));
-            q.u8(rd<uint8_t>(s, SLOT_ENABLED));
-            q.u8(rd<uint8_t>(w, WEAPON_ENABLED));
-            q.u8(rd<uint8_t>(w, WEAPON_MANUAL));
-            q.u32(rd<uint32_t>(w, WEAPON_STATE));
-            q.f32(rd<float>(w, WEAPON_TIMER));
-            q.u32(bloon_id(rp(w, WEAPON_TARGET)));
-            q.f32(rd<float>(w, WEAPON_FIRE_DELAY));
-            q.f32(rd<float>(w, WEAPON_COOLDOWN));
-            q.f32(rd<float>(w, WEAPON_RANGE));
-            q.i32(crypt_i32(w + WEAPON_AMMO_CAP));
-            q.i32(rd<int32_t>(w, WEAPON_AMMO_LEFT));
-            q.u32(crypt_u32(w + WEAPON_MAX_SHOTS));
-            q.u32(rd<uint32_t>(w, WEAPON_SHOTS));
-            q.u64(unslid(wvt));
-            emit(R_WEAPON, q);
-        }, 64);
+        emit_weapons(t);
     });
+    // aircraft (v4): CAircraftManager order (= processing order), each followed by its weapons
+    auto bloon_ref = [&](uintptr_t p) -> uint32_t {  // pointer -> id of a live bloon of this frame, never dereferenced
+        if (!p) return 0;
+        auto it = live_bloons.find(p);
+        return it == live_bloons.end() ? 0xffffffffu : it->second;
+    };
+    if (na) {
+        for_each_vec_ptr(am + AM_LIST, [&](size_t, uintptr_t a) {
+            if (!a) return;
+            uintptr_t vt = rd<uintptr_t>(a, 0);
+            ensure_class(vt);
+            uintptr_t user = rd<uintptr_t>(a, AIR_USER_TOWER);
+            int32_t child = -1;
+            if (user) {
+                for_each_vec_ptr(user + TOWER_CHILDREN, [&](size_t i, uintptr_t c) {
+                    if (c == a && child < 0) child = static_cast<int32_t>(i);
+                }, 64);
+            }
+            Rec r;
+            r.u32(rd<uint32_t>(a, TOWER_ID));
+            r.u32(tower_id(user));
+            r.i32(child);
+            r.u64(rd<uint64_t>(a, TOWER_TYPE));
+            r.u64(unslid(vt));
+            r.f32(rd<float>(a, TOWER_POS));
+            r.f32(rd<float>(a, TOWER_POS + 4));
+            r.f32(rd<float>(a, TOWER_ANGLE));
+            r.u32(rd<uint32_t>(a, AIR_MODE));
+            r.u32(rd<uint32_t>(a, AIR_PREV_MODE));
+            r.f32(rd<float>(a, AIR_TARGET));
+            r.f32(rd<float>(a, AIR_TARGET + 4));
+            r.u8(rd<uint8_t>(a, AIR_TARGET_DIRTY));
+            r.u8(rd<uint8_t>(a, AIR_ON_PATH));
+            r.u8(rd<uint8_t>(a, AIR_USE_TARGET_PATH));
+            r.u8(rd<uint8_t>(a, TOWER_REMOVED));
+            r.u8(rd<uint8_t>(a, AIR_ROTATES));
+            r.u8(rd<uintptr_t>(a, AIR_HAS_PATH) ? 1 : 0);
+            r.u8(static_cast<uint8_t>(std::min<size_t>(vec_len(a + TOWER_SLOTS, 8), 255)));
+            r.u8(0);
+            r.i32(rd<int32_t>(a, AIR_PATH_INDEX));
+            r.f32(rd<float>(a, AIR_DIST));
+            r.f32(rd<float>(a, AIR_VEL));
+            r.f32(rd<float>(a, AIR_VEL + 4));
+            r.f32(rd<float>(a, AIR_CENTRE));
+            r.f32(rd<float>(a, AIR_CENTRE + 4));
+            r.f32(rd<float>(a, AIR_RADIUS));
+            r.f32(rd<float>(a, AIR_SPEED));
+            for (uint32_t k = 0; k < 4; ++k) r.f32(rd<float>(a, AIR_PATROL + 4 * k));
+            r.i32(rd<int32_t>(a, AIR_PATROL_IDX));
+            r.u32(bloon_ref(rd<uintptr_t>(a, AIR_PURSUIT)));
+            r.u32(rd<uint32_t>(a, AIR_CURVE_IDX));
+            r.u32(bloon_ref(rd<uintptr_t>(a, AIR_CURVE_TARGET)));
+            r.f32(rd<float>(a, AIR_JOIN_T));
+            r.f32(rd<float>(a, AIR_JOIN_T + 4));
+            r.f32(rd<float>(a, AIR_JOIN_D));
+            r.f32(rd<float>(a, AIR_JOIN_D + 4));
+            r.u32(rd<uint32_t>(a, TOWER_RNG));
+            r.u32(rd<uint32_t>(a, TOWER_SHOTS));
+            r.u64(a);  // object identity
+            emit(R_AIRCRAFT, r);
+            emit_weapons(a);
+        }, 256);
+    }
     // tasks (insertion order); projectile fields only for CProjectile-derived classes
     for_each_vec_ptr(wtm + WTM_TASKS, [&](size_t, uintptr_t k) {
         if (!k) return;

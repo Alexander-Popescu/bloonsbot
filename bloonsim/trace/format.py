@@ -23,6 +23,13 @@ tower + |offset| * (cos, sin)(angle * pi / 180 + launch_rot)) and ``manual_dirty
 local cursor (CInput at gsp+0x18, touch 0: ``touch_state`` mask, ``cursor_x/y`` = GetPosition type 1, the point
 hover collection and manual aim use; ``touch0``/``touch2`` = types 0 / 2; NaN when ``has_input`` is 0). New fields
 are appended, so the header schema of an older trace decodes it; records of older versions lack the new keys.
+4 = adds the ``aircraft`` record: every ``CAircraft`` of the slot's ``CAircraftManager`` (gsp+0x108, manager order =
+processing order), written after the towers, each followed by its own ``weapon`` records (``tower_id`` = the
+aircraft's id): position, rotation ``angle`` (+0xbc), flight ``mode`` (+0x340, :data:`FLIGHT_MODES`), the movement
+target ``target_x/y`` (+0x380: in FollowPlayer the cursor the owner's client applied, ``CAircraftManager::Input``
+@0x100101ebc; on a mirror the value of network event 27), path / patrol / pursuit / curve state, ``radius`` and
+``speed``, the parent tower (``parent_id``, +0x428) and the aircraft's position in its +0x128 list. A trace whose
+header declares no ``aircraft`` record (v1-v3) recorded none: :attr:`reader.Frame.aircraft` is None for it.
 Readers accept every version in :data:`SUPPORTED_VERSIONS`.
 """
 
@@ -34,8 +41,8 @@ from dataclasses import dataclass
 MAGIC = b"BTDBTRC1"
 CHUNK_MAGIC = b"CHNK"
 FORMAT_NAME = "btdb-trace"
-VERSION = 3
-SUPPORTED_VERSIONS = (1, 2, 3)
+VERSION = 4
+SUPPORTED_VERSIONS = (1, 2, 3, 4)
 
 R_MATCH = 1
 R_TYPENAMES = 2
@@ -53,6 +60,7 @@ R_TOWER = 18
 R_WEAPON = 19
 R_TASK = 20
 R_FRAME_END = 21
+R_AIRCRAFT = 22
 R_NOTE = 30
 
 #: typenames categories (trace-level, not engine categories)
@@ -110,6 +118,11 @@ SCHEMAS: dict[int, Schema] = {s.type: s for s in (
        "vtable owner_tower_id dead is_projectile pad id x y px py pierce hits target_id elapsed lifetime collision "
        "ptr"),
     _s(R_FRAME_END, "frame_end", "<BI", "slot tick"),
+    _s(R_AIRCRAFT, "aircraft", "<IIiQQfffIIffBBBBBBBBifffffffffffiIIIffffIIQ",
+       "id parent_id child_index type vtable x y angle mode prev_mode target_x target_y target_dirty on_path "
+       "use_target_path removed rotates_to_target has_path n_slots pad path_index dist vel_x vel_y centre_x centre_y "
+       "radius speed patrol_ax patrol_ay patrol_bx patrol_by patrol_idx pursuit_id curve_idx curve_target_id join_x "
+       "join_y join_dx join_dy rng shots ptr"),
     _s(R_NOTE, "note", "<H", "len"),
 )}
 
@@ -126,7 +139,19 @@ _NAN = float("nan")
 FIELD_DEFAULTS: dict[int, dict[str, float]] = {
     R_PLAYER: {k: _NAN for k in ("touch0_x", "touch0_y", "cursor_x", "cursor_y", "touch2_x", "touch2_y")},
     R_TOWER: {k: _NAN for k in ("manual_x", "manual_y", "angle", "launch_x", "launch_y", "launch_rot")},
+    R_AIRCRAFT: {"child_index": -1, **{k: _NAN for k in (
+        "angle", "target_x", "target_y", "dist", "vel_x", "vel_y", "centre_x", "centre_y", "radius", "speed",
+        "patrol_ax", "patrol_ay", "patrol_bx", "patrol_by", "join_x", "join_y", "join_dx", "join_dy")}},
 }
+
+#: CAircraft+0x340 flight modes (CFlagStringConvertor category, CTowerFactory::CTowerFactory 0x100036b94;
+#: same values as bloonsim.engine.aircraft.MODE_BITS)
+FLIGHT_MODES = {1: "FollowPath", 2: "Patrol", 4: "FollowPlayer", 8: "LockInPlace", 0x10: "RedeployTower",
+                0x20: "Pursuit"}
+FLIGHT_FOLLOW_PLAYER = 4
+FLIGHT_PURSUIT = 0x20
+#: aircraft ``pursuit_id`` / ``curve_target_id``: the pointer was set but is not a bloon of the frame
+BLOON_REF_NOT_LIVE = 0xFFFFFFFF
 
 #: types whose payload continues after the fixed struct
 VARIABLE = {R_TYPENAMES, R_CLASS, R_NOTE, R_SETUP}
