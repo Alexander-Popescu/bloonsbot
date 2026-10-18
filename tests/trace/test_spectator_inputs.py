@@ -181,6 +181,65 @@ def test_solved_cursor_drives_the_engine_aircraft_to_the_sample(gd):
     assert abs(got[0] - end[0]) < 1e-3 and abs(got[1] - end[1]) < 1e-3
 
 
+def test_heli_gap_plan_backdates_the_cursor_from_the_approach_law():
+    """[spec-heli] Mine 11000-11363: after a long fire gap the samples creep toward a fixed cursor (slow approach) from a
+    direction that does not point back to the gap's first sample. The plan holds a cursor on the arrival ray, then
+    sets the fitted cursor at a back-dated tick, reaches the next sample exactly, and (a) avoids bloons in range while
+    the weapon is ready."""
+    import math
+
+    import numpy as np
+
+    from bloonsim.constants import DT
+    from bloonsim.f32 import f32
+
+    origin, rect = (16.0, 0.0), (16.0, 256.0, 0.0, 320.0)
+    pos0, park, target = (150.0, 250.0), (40.0, 150.0), (130.0, 120.0)
+
+    def fly(p, cursors, t_from, t_to):
+        out = {}
+        px, py = p
+        for t in range(t_from, t_to):
+            cur = [c for c in cursors if c[0] <= t][-1]
+            px, py = I._follow_step(px, py, cur[1], cur[2], f32(85.0), f32(DT), rect)
+            out[t + 1] = (px, py)
+        return out
+
+    truth = fly(pos0, [(0, *park), (120, *target)], 0, 340)
+    after = [(t, *truth[t]) for t in (300, 320, 333)]
+    assert math.hypot(after[0][1] - target[0], after[0][2] - target[1]) < 1.0  # slow approach at the samples
+    plan = I.heli_gap_plan(pos0, 0, after, 85.0, origin)
+    assert plan is not None
+    cursors, reached, err = plan
+    assert len(cursors) == 2 and cursors[0][0] == 0 and 0 < cursors[1][0] < 300 and err < 1e-3
+    replay = fly(pos0, cursors, 0, 300)
+    assert math.hypot(replay[300][0] - after[0][1], replay[300][1] - after[0][2]) < 1e-3
+    assert math.hypot(cursors[1][1] - target[0], cursors[1][2] - target[1]) < 0.2  # ~ the true cursor
+    # the hold point is on the arrival ray (target -> park direction)
+    hx, hy = cursors[0][1] - target[0], cursors[0][2] - target[1]
+    px, py = park[0] - target[0], park[1] - target[1]
+    assert (hx * px + hy * py) / (math.hypot(hx, hy) * math.hypot(px, py)) > 0.999
+    # (a) a bloon sitting at the far end of the ray (the field edge) keeps the hold point away from it
+    far = (cursors[0][1], cursors[0][2])
+    blo = np.array([far], dtype=np.float32)
+    plan2 = I.heli_gap_plan(pos0, 0, after, 85.0, origin, lambda t: blo, 78.125, 13)
+    hold2 = plan2[0][0]
+    assert math.hypot(hold2[1] - far[0], hold2[2] - far[1]) > 50.0
+    # an arrival straight from the gap's first sample needs no plan (the plain constant cursor is right)
+    straight = fly(pos0, [(0, *target)], 0, 340)
+    assert I.heli_gap_plan(pos0, 0, [(t, *straight[t]) for t in (300, 320, 333)], 85.0, origin) is None
+    # mine 12012-12638: samples after the gap at full speed -> the arrival direction is that of after[0] -> after[1]
+    fast = fly(pos0, [(0, 40.0, 300.0), (200, 230.0, 60.0)], 0, 310)
+    after = [(t, *fast[t]) for t in (260, 282, 304)]
+    cursors, reached, err = I.heli_gap_plan(pos0, 0, after, 85.0, origin)
+    assert len(cursors) == 2 and err < 1e-3
+    replay = fly(pos0, cursors, 0, 260)
+    assert math.hypot(replay[260][0] - after[0][1], replay[260][1] - after[0][2]) < 1e-3
+    ux, uy = after[1][1] - after[0][1], after[1][2] - after[0][2]
+    hx, hy = cursors[0][1] - after[0][1], cursors[0][2] - after[0][2]
+    assert (hx * ux + hy * uy) / (math.hypot(hx, hy) * math.hypot(ux, uy)) < -0.999  # behind after[0] on the ray
+
+
 # ---- [spec-collect] / [spec-empty] / [spec-power] ---------------------------------------------------------------------
 CLASSES = {1: "16CCollectableTask", 2: "15CTextEffectTask", 3: "23CCollectCollectableTask", 4: "11CProjectile"}
 
@@ -330,6 +389,11 @@ def test_empty_region_leak_margin_uses_the_bloons_own_route():
     frames = [Frame(slot=1, tick=1, frame={}, bloons=[far, on(1, _bloon(1, 300.0)), on(1, _bloon(2, 200.0))]),
               Frame(slot=1, tick=2, frame={}, bloons=[far])]
     assert _removals(frames) == [(2, "Red", 200.0)]
+    # a leak never makes a sync frame: a leaking Blue next to a glued Red that died of DoT (mine 12222)
+    frames = [Frame(slot=1, tick=1, frame={}, bloons=[far, on(1, _bloon(1, 300.0, btype=BLUE)),
+                                                     on(1, _bloon(2, 200.0, status=GLUE))]),
+              Frame(slot=1, tick=2, frame={}, bloons=[far])]
+    assert _removals(frames) == []
 
 
 def test_remove_bloon_deletes_the_matching_sim_bloon(gd):

@@ -170,7 +170,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                    loadouts: tuple[tuple[str, ...], tuple[str, ...]] | None = None,
                    sandbox: bool = False, xform: Any = None,
                    classes: Any = None, local_slot: int | None = None,
-                   spectator: bool = False) -> tuple[list[TimedAction], list[str]]:
+                   spectator: bool = False, underground: Any = None) -> tuple[list[TimedAction], list[str]]:
     """Recover player inputs from a trace. Returns (actions sorted by (tick, player), notes).
 
     ``names`` is a :class:`Names` or a callable returning one (a Trace's names grow while it is read, so
@@ -297,7 +297,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
 
     cash_seen: list[tuple[float, float] | None] = [None, None]
     sacrifice_until = [-1, -1]  # [spec-temple] last frame in which a vanished tower counts as sacrificed
-    mirror = _MirrorDeriver(gd, xform, add, local_slot) if spectator else None
+    mirror = _MirrorDeriver(gd, xform, add, local_slot, underground) if spectator else None
 
     manual_shots: list[dict[tuple[int, int], int]] = [{}, {}]
     manual_state: list[dict[tuple[int, int], int]] = [{}, {}]
@@ -627,8 +627,10 @@ EMPTY_LEAK_MARGIN = 15.0
 class _MirrorDeriver:
     """[spectator] The mirror-only inputs of :func:`derive_actions` ([spec-collect], [spec-empty], [spec-heli])."""
 
-    def __init__(self, gd: "GameData | None", xform: Any, add: Any, local_slot: int | None) -> None:
+    def __init__(self, gd: "GameData | None", xform: Any, add: Any, local_slot: int | None,
+                 underground: Any = None) -> None:
         self.gd, self.xform, self.add, self.local_slot = gd, xform, add, local_slot
+        self.underground = underground  # [spec-heli] fn(slot, path_index, distance) -> bool, or None
         self.texts: list[set[Any]] = [set(), set()]
         self.picks: list[dict[Any, tuple[float, float]]] = [{}, {}]
         self.hover: list[bool] = [False, False]
@@ -638,9 +640,14 @@ class _MirrorDeriver:
         self.max_dist: list[dict[int, float]] = [{}, {}]  # route (path_index) -> largest recorded distance
         self.empty: list[tuple[int, int, str, float, int]] = []  # (tick, slot, bloon, distance, route)
         self.pp: list[dict[int, float]] = [{}, {}]  # bloon id -> distance two frames back (its last step)
+        #: [spec-empty] per frame with vanished bloons: (tick, slot, [(candidate, "sync" | "plain" | "popped")])
+        self.frames_empty: list[tuple[int, int, list[tuple[tuple[int, int, str, float, int], str]]]] = []
         self.sync_ticks: list[list[int]] = [[], []]  # [park] frames with a removal that cannot be a DoT death
         self.pending: list[tuple[int, int, list[tuple[int, int, str, float, int]]]] = []  # statused-Red-only frames
         self.air: dict[tuple[int, int], list[tuple[int, float, float, float]]] = {}
+        self.air_range: dict[tuple[int, int], float | None] = {}  # (slot, aircraft id) -> TargetRange (game px)
+        self.bxy: list[dict[int, Any]] = [{}, {}]  # [spec-heli] tick -> (n, 2) float32 live unpopped bloon positions
+        self.n_gap = 0
         self.n_collect = 0
         self._air_kind: dict[tuple[str, tuple[int, ...]], float | None] = {}
 
@@ -651,6 +658,15 @@ class _MirrorDeriver:
         self._empty(fr, s, t, cmap)
         if self.gd is not None and (self.local_slot is None or s != self.local_slot):
             self._aircraft(fr, s, t, nm, cmap, towers)
+            if any(k[0] == s for k in self.air):  # [spec-heli] the field's bloons, for the no-fire constraint
+                import numpy as np
+
+                ug = self.underground
+                self.bxy[s][t] = np.array([(float(b["x"]), float(b["y"])) for b in fr.bloons
+                                           if not b.get("removed") and not _popped(b)
+                                           and not (ug is not None and ug(s, int(b.get("path_index", 0) or 0),
+                                                                          float(b["distance"])))],
+                                          dtype=np.float32).reshape(-1, 2)
         self.tasks[s] = {k.get("ptr"): _task_key(k) for k in fr.tasks}
         self.live[s] = {k.get("ptr"): k.get("vtable") for k in fr.tasks if not k["dead"]}
 
@@ -732,19 +748,17 @@ class _MirrorDeriver:
                      if _popped(b) and not (bid in prev and _popped(prev[bid]))]
             hitters = self._hitters(fr, s, cmap or {}, newly)
             r2 = EMPTY_HIT_RADIUS * EMPTY_HIT_RADIUS
-            cands: list[tuple[int, int, str, float, int]] = []
-            clean = plain = False
+            items: list[tuple[tuple[int, int, str, float, int], str]] = []
             for bid, b in prev.items():
                 if bid in cur:
                     continue
-                d = float(b["distance"])
-                route = int(b.get("path_index", 0) or 0)
-                red = bloon_name(b["type"]) == "Red"
+                cand = (t, s, bloon_name(b["type"]), float(b["distance"]), int(b.get("path_index", 0) or 0))
+                red = cand[2] == "Red"
                 if _popped(b):
                     # [park] a popped parent (children due next tick) deleted by the region at a sync tick before its
                     # children spawn (12106, 23116): vanished with no new bloon within EMPTY_POPPED_CHILD_DIST
-                    if not red and not any(abs(nd - d) < EMPTY_POPPED_CHILD_DIST for nd in new_d):
-                        cands.append((t, s, bloon_name(b["type"]), d, route))
+                    if not red and not any(abs(nd - cand[3]) < EMPTY_POPPED_CHILD_DIST for nd in new_d):
+                        items.append((cand, "popped"))
                     continue
                 if b.get("removed") or float(b.get("health", 1.0)) <= 0.0 or bid in parents:
                     continue
@@ -752,24 +766,37 @@ class _MirrorDeriver:
                 # a pop of a bloon with children leaves children (checked above): the hitter veto guards childless Reds
                 if red and any((hx - bx) ** 2 + (hy - by) ** 2 < r2 for hx, hy in hitters):
                     continue
-                cands.append((t, s, bloon_name(b["type"]), d, route))
-                plain = True
                 # a bloon with a status may have died of damage over time (glue), but only a childless Red: a DoT death
                 # of a bloon with children leaves children (12830, 15370). Regen and Camo cannot kill (11015).
-                clean = clean or not red or not (int(b.get("status_mask") or 0) & ~EMPTY_BENIGN_STATUSES)
-            # such vanishings count only in a frame where a bloon vanished that cannot have died of DoT (the sync tick;
-            # park trace: 2657, 2777, 2899, ...); a frame with only statused Reds may still be one by the cadence
-            if clean:
-                self.empty.extend(cands)
-                self.sync_ticks[s].append(t)
-            elif plain:
-                self.pending.append((t, s, cands))
+                dot_free = not red or not (int(b.get("status_mask") or 0) & ~EMPTY_BENIGN_STATUSES)
+                items.append((cand, "sync" if dot_free else "plain"))
+            if items:
+                self.frames_empty.append((t, s, items))
         md = self.max_dist[s]
         for b in fr.bloons:
             r = int(b.get("path_index", 0) or 0)
             md[r] = max(md.get(r, 0.0), float(b["distance"]))
         self.pp[s] = {bid: float(b["distance"]) for bid, b in prev.items()}
         self.bloons[s] = cur
+
+    def _leaked(self, cand: tuple[int, int, str, float, int]) -> bool:
+        """Within :data:`EMPTY_LEAK_MARGIN` of the largest distance recorded on the bloon's route: a leak.
+        [fix-tool2] Against the bloon's own route: mine field 1 route 1 ends at 1497.82, route 0 at 1581.45, and its
+        route-1 leaks (21205-21245) were derived as removals with the field-wide largest distance."""
+        _t, s, _b, dist, route = cand
+        return dist >= self.max_dist[s].get(route, 0.0) - EMPTY_LEAK_MARGIN
+
+    def _sync_frames(self) -> None:
+        """[spec-empty] Leaks out first (a leaking bloon also vanishes childless: it must not make a sync frame, mine
+        12222), then a frame's removals count when one of them cannot be a DoT death (the sync tick; park trace: 2657,
+        2777, 2899, ...); a frame with only statused Reds may still be one by the cadence (:meth:`_cadence`)."""
+        for t, s, items in self.frames_empty:
+            kept = [(c, k) for c, k in items if not self._leaked(c)]
+            if any(k == "sync" for _c, k in kept):
+                self.empty.extend(c for c, _k in kept)
+                self.sync_ticks[s].append(t)
+            elif any(k == "plain" for _c, k in kept):
+                self.pending.append((t, s, [c for c, _k in kept]))
 
     def _cadence(self) -> int:
         """[park] the owner declares empty regions every ~:data:`EMPTY_SYNC_PERIOD` ticks (gaps 118-123 over 93 sync
@@ -837,17 +864,28 @@ class _MirrorDeriver:
                 continue
             done.add(aid)
             self.air.setdefault((s, aid), []).append((t, x, y, spd))
+            if (s, aid) not in self.air_range:
+                self.air_range[(s, aid)] = self._aircraft_range(nm.tower(parent["type"]), tuple(tr.seq))
+
+    def _aircraft_range(self, parent: str, seq: tuple[int, ...]) -> float | None:
+        """[spec-heli] TargetRange of the parent's aircraft weapon (slot 0; game px as loaded, ``weapons.weapon_range``),
+        None if unknown. Range powers and modifiers are not applied."""
+        try:
+            rt = self.gd.resolved(parent, seq).aircraft
+            w = rt.weapons[0] if rt is not None and rt.weapons else None
+            r = float(w.params.get("TargetRange")) if w is not None else None
+        except Exception:  # noqa: BLE001 - unknown data / illegal sequence
+            return None
+        return r if r and r > 0 else None
 
     # ---- end of the trace ----
     def finish(self, notes: list[str]) -> None:
+        self._sync_frames()
         n_cadence = self._cadence()
         n_empty = 0
-        for t, s, bname, dist, route in self.empty:
-            # [fix-tool2] against the bloon's own route: mine field 1 route 1 ends at 1497.82, route 0 at 1581.45, and
-            # route-1 leaks (21205-21245) were derived as removals with the field-wide largest distance
-            if dist < self.max_dist[s].get(route, 0.0) - EMPTY_LEAK_MARGIN:  # not a leak
-                self.add(t, s, A.RemoveBloon(bname, dist))
-                n_empty += 1
+        for t, s, bname, dist, _route in self.empty:
+            self.add(t, s, A.RemoveBloon(bname, dist))
+            n_empty += 1
         n_cur, worst, n_used = 0, 0.0, 0
         by_slot: dict[int, list[list[tuple[int, float, float, float]]]] = {}
         for (s, _aid), samples in sorted(self.air.items()):
@@ -867,12 +905,25 @@ class _MirrorDeriver:
                 if len(use) < 2:
                     continue
                 n_used += 1
+                aid = next(k[1] for k, v in self.air.items() if v is samples)
+                gaps = [b[0] - a[0] for a, b in zip(samples, samples[1:]) if b[0] > a[0]]
+                cd = min(gaps) if gaps else 1  # the weapon's shortest observed fire interval
                 pos = (use[0][1], use[0][2])
-                for (t0, _x0, _y0, spd), (t1, x1, y1, _s1) in zip(use, use[1:]):
-                    cx, cy, pos, err = follow_player_cursor(pos, (x1, y1), t1 - t0, spd, origin)
-                    lx, ly = _xy(self.xform, s, {"x": cx, "y": cy})
-                    self.add(t0, s, A.SetCursor(lx, ly))
-                    n_cur += 1
+                for i, ((t0, _x0, _y0, spd), (t1, x1, y1, _s1)) in enumerate(zip(use, use[1:])):
+                    plan = None
+                    if t1 - t0 >= HELI_GAP_TICKS and i + 3 < len(use):
+                        plan = heli_gap_plan(pos, t0, [(p[0], p[1], p[2]) for p in use[i + 1:i + 4]], spd, origin,
+                                             self.bxy[s].get, self.air_range.get((s, aid)), cd)
+                    if plan is not None:
+                        cursors, pos, err = plan
+                        self.n_gap += 1
+                    else:
+                        cx, cy, pos, err = follow_player_cursor(pos, (x1, y1), t1 - t0, spd, origin)
+                        cursors = [(t0, cx, cy)]
+                    for tc, cx, cy in cursors:
+                        lx, ly = _xy(self.xform, s, {"x": cx, "y": cy})
+                        self.add(tc, s, A.SetCursor(lx, ly))
+                        n_cur += 1
                     worst = max(worst, err)
                 covered = use[-1][0]
             if overlap:
@@ -880,7 +931,8 @@ class _MirrorDeriver:
                              "leader at a time; avoidance between aircraft (AvoidOtherAircraft) is not inverted")
         if self.air:
             notes.append(f"spectator: {n_cur} SetCursor from the position samples of {n_used} of {len(self.air)} "
-                         f"FollowPlayer aircraft (largest error at a sample {worst:.3g} px)")
+                         f"FollowPlayer aircraft (largest error at a sample {worst:.3g} px; {self.n_gap} fire gaps "
+                         f"filled from the approach law and the no-fire constraint, heli_gap_plan)")
         notes.append(f"spectator: {self.n_collect} mirror collections (CollectAt), {n_empty} empty-region removals "
                      f"(RemoveBloon, mirror-only; {n_cadence} sync frames found by the declaration cadence)")
 
@@ -965,6 +1017,142 @@ def follow_player_cursor(start: tuple[float, float], end: tuple[float, float], n
         if hi - lo < 1e-6:
             break
     return best[0], best[1], (best[2], best[3]), best_err
+
+
+#: [spec-heli] a fire gap (ticks between two position samples) at least this long is filled by :func:`heli_gap_plan`
+HELI_GAP_TICKS = 60
+#: [spec-heli] largest miss (game px) of the fitted approach cursor at the sample before the fit's two samples
+HELI_FIT_TOL = 0.05
+#: [spec-heli] the gap needs no plan when the direction from its first sample to the next one and the fitted arrival
+#: direction agree to this cosine (the aircraft came straight from the first sample)
+HELI_PLAIN_COS = 0.995
+#: [spec-heli] candidate start points along the arrival ray are tried every this many ticks of the final leg
+HELI_CAND_STRIDE = 3
+#: [spec-heli] a step covering at least this fraction of ``speed * dt`` per tick was flown at full speed
+HELI_FULL_SPEED_FRAC = 0.99
+
+
+def heli_gap_plan(pos0: tuple[float, float], t0: int, after: list[tuple[int, float, float]], speed: float,
+                  origin: tuple[float, float], bloons: Any = None, target_range: float | None = None,
+                  cooldown: int = 1) -> tuple[list[tuple[int, float, float]], tuple[float, float], float] | None:
+    """[spec-heli] Cursors for a fire gap of a FollowPlayer aircraft: the aircraft is at ``pos0`` at ``t0`` (game
+    coordinates) and fires next at ``after[0]`` (tick, x, y), then at ``after[1]``, ``after[2]``. Returns
+    ``([(tick, cx, cy), ...], position reached at after[0], error)`` or None (no plan: use :func:`follow_player_cursor`).
+
+    (b) Approach law. When the samples after the gap are near-stationary they lie on the slow approach to a fixed
+    cursor (``|v|^2 < speed``: ``step = |v|^2 * dt`` toward it), which fixes that cursor ``C``
+    (``follow_player_cursor`` from ``after[1]`` to ``after[2]``, checked from ``after[0]``) and the arrival direction
+    ``u``. Under a constant ``C`` the aircraft came along the ray ``C - u*s``, so the cursor became ``C`` when the
+    aircraft stood at some point ``Q`` of that ray, ``T(Q)`` ticks (full speed, then the slow approach; simulated with
+    the flight model) before ``after[0]``: the cursor change is back-dated to ``t_c = after[0] - T(Q)``. Between ``t0``
+    and ``t_c`` the cursor is ``Q`` (the aircraft flies from ``pos0`` to the start of its final leg). When the samples
+    after the gap are flown at full speed instead (step ``speed * dt`` per tick, :data:`HELI_FULL_SPEED_FRAC`), the
+    aircraft arrived at ``after[0]`` at full speed along ``after[0] -> after[1]`` and ``C`` is that segment's cursor
+    (mine 12012-12638). No plan when the aircraft arrived straight from ``pos0`` (:data:`HELI_PLAIN_COS`: the plain
+    solver's constant cursor is right), or when neither fit holds (:data:`HELI_FIT_TOL`).
+
+    (a) Not firing is information: at every tick of the gap at which the weapon is ready (``cooldown`` ticks after
+    ``t0``) the aircraft was more than ``target_range`` from every bloon of the previous frame (``bloons(tick)`` ->
+    (n, 2) array or None). ``Q`` is chosen among the ray points (every :data:`HELI_CAND_STRIDE` ticks of the final
+    leg) with the fewest such violations, then the farthest from ``C``. Limits: underground and camo bloons are not
+    told apart (they count as targets), range modifiers are ignored, the holding pattern is a straight flight to ``Q``,
+    and other aircraft (AvoidOtherAircraft) are not modelled. Mine trace 11000-11363: the arrival comes from the left
+    field edge while the gap's first sample is below the target, so the plain solver kept the Heli over the bloons and
+    the sim fired at 11074."""
+    import numpy as np
+
+    from bloonsim.constants import DT
+    from bloonsim.f32 import f32
+
+    if len(after) < 3:
+        return None
+    (t1, x1, y1), (t2, x2, y2), (t3, x3, y3) = after[:3]
+    if not (t0 < t1 < t2 < t3):
+        return None
+    dt, spd = f32(DT), f32(speed)
+    rect = (origin[0], origin[0] + 240.0, origin[1], origin[1] + 320.0)
+
+    def fly(p: tuple[float, float], cur: tuple[float, float], n: int, out: list | None = None) -> tuple[float, float]:
+        px, py = p
+        for _ in range(n):
+            px, py = _follow_step(px, py, cur[0], cur[1], spd, dt, rect)
+            if out is not None:
+                out.append((px, py))
+        return px, py
+
+    cx, cy, _r, err = follow_player_cursor((x2, y2), (x3, y3), t3 - t2, speed, origin)
+    slow = err <= 1e-3 and math.hypot(cx - x3, cy - y3) < math.sqrt(float(spd))
+    if slow:  # the slow approach to a fixed cursor: it must also explain the step after[0] -> after[1]
+        q = fly((x1, y1), (cx, cy), t2 - t1)
+        if math.hypot(q[0] - x2, q[1] - y2) > HELI_FIT_TOL:
+            return None
+    else:
+        # full speed through after[0] -> after[1] (|v|^2 >= speed: the step is speed * dt per tick): the aircraft
+        # arrived at after[0] at full speed along that direction; the cursor is the next segment's
+        if math.hypot(x2 - x1, y2 - y1) < HELI_FULL_SPEED_FRAC * (t2 - t1) * float(spd) * float(dt):
+            return None
+        cx, cy, _r, err = follow_player_cursor((x1, y1), (x2, y2), t2 - t1, speed, origin)
+        if err > 1e-3:
+            return None
+    d1 = math.hypot(cx - x1, cy - y1)
+    dp = math.hypot(x1 - pos0[0], y1 - pos0[1])
+    if d1 <= 0.0 or dp <= 0.0:
+        return None
+    ux, uy = (cx - x1) / d1, (cy - y1) / d1
+    if ((x1 - pos0[0]) * ux + (y1 - pos0[1]) * uy) / dp > HELI_PLAIN_COS:
+        return None  # it arrived straight from pos0: a constant cursor from t0 explains the gap
+    # farthest start of the final leg inside the field along -u
+    smax = 1e9
+    for comp, lo, hi, c in ((ux, rect[0], rect[1], cx), (uy, rect[2], rect[3], cy)):
+        if comp > 1e-9:
+            smax = min(smax, (c - lo) / comp)
+        elif comp < -1e-9:
+            smax = min(smax, (c - hi) / comp)
+    smax = max(0.0, min(smax, 1000.0))
+    traj = [(float(f32(cx - ux * smax)), float(f32(cy - uy * smax)))]
+    cap = (t1 - t0) + 2000
+    while math.hypot(traj[-1][0] - cx, traj[-1][1] - cy) > d1 and len(traj) <= cap:
+        traj.append(fly(traj[-1], (cx, cy), 1))
+    n_leg = len(traj) - 1
+    if math.hypot(traj[-1][0] - cx, traj[-1][1] - cy) > d1 + 1e-3:
+        return None
+    ready = range(t0 + max(1, cooldown), t1)
+
+    def violations(path: list[tuple[float, float]]) -> int:
+        """path[i] = position at the start of tick t0 + 1 + i"""
+        if target_range is None or bloons is None:
+            return 0
+        n = 0
+        r2 = target_range * target_range
+        for t in ready:
+            b = bloons(t - 1)
+            if b is None or not len(b):
+                continue
+            px, py = path[t - t0 - 1]
+            if float(np.min((b[:, 0] - px) ** 2 + (b[:, 1] - py) ** 2)) <= r2:
+                n += 1
+        return n
+
+    best = None
+    for k in list(range(0, n_leg + 1, HELI_CAND_STRIDE)) + [n_leg]:
+        tc = t1 - (n_leg - k)
+        if tc < t0:
+            continue
+        qk = traj[k]
+        path: list[tuple[float, float]] = []
+        p = fly(pos0, qk, tc - t0, path)
+        fly(p, (cx, cy), t1 - tc, path)
+        key = (violations(path), -math.hypot(qk[0] - cx, qk[1] - cy), tc)
+        if best is None or key < best[0]:
+            best = (key, k, tc, qk)
+    if best is None:
+        return None
+    _key, _k, tc, qk = best
+    p = fly(pos0, qk, tc - t0)
+    fx, fy, reached, err = follow_player_cursor(p, (x1, y1), t1 - tc, speed, origin)
+    if tc == t0:
+        return [(t0, fx, fy)], reached, err
+    return [(t0, qk[0], qk[1]), (tc, fx, fy)], reached, err
 
 
 class SpectatorMessageScan:

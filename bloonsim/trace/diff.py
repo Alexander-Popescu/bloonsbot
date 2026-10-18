@@ -338,6 +338,27 @@ def use_power_tracker(ms: Any, ta: I.TimedAction) -> None:
         t.elapsed = 0.0
 
 
+def underground_test(gd: "GameData", map_name: str, sides: Sequence[str]) -> Callable[[int, int, float], bool]:
+    """[spec-heli] ``fn(slot, path_index, distance)``: whether a bloon of that field is underground (default
+    UnknownsConfig routes; the record's ``path_index`` is the route's start node, as the sim exports it). Unknown
+    routes are above ground."""
+    from bloonsim.engine.paths import side_routes
+    from bloonsim.unknowns import UnknownsConfig
+
+    unk = UnknownsConfig()
+    routes = [side_routes(gd, map_name, sd, unk.link_flag_underground_bit, underground_span=unk.underground_span)
+              for sd in sides]
+
+    def fn(slot: int, path_index: int, distance: float) -> bool:
+        r = routes[slot].get(int(path_index)) if 0 <= slot < len(routes) else None
+        if r is None:
+            return False
+        return any((lo < distance <= hi) if r.underground_left_open else (lo <= distance < hi)
+                   for lo, hi in r.underground)
+
+    return fn
+
+
 def listed_sim_towers(side: Any) -> list[Any]:
     """The sim towers a frame lists, in order: everything in ``side.towers`` but aircraft (the recorder writes
     CTowerManager's towers only; ``sim_export`` skips aircraft the same way). [fix-tool2] The RNG sync indexes the real
@@ -714,7 +735,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                            send_latency_ticks=a.send_latency_ticks,
                                            loadouts=(loadouts[0].towers, loadouts[1].towers), sandbox=sandbox,
                                            xform=xform, classes=lambda: tr.classes,
-                                           local_slot=(tr.match or {}).get("local_slot"), spectator=spectator)
+                                           local_slot=(tr.match or {}).get("local_slot"), spectator=spectator,
+                                           underground=underground_test(gd, map_name, sides) if spectator else None)
         ref = I.REF_ORDINAL
         notes += dnotes
         if a.derive_only:

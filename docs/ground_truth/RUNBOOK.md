@@ -205,7 +205,9 @@ Further mirror rules and inputs (all only in spectator mode):
     increase / pierce drop / death, minus the bloons seen newly popped within 60 px of it; pickups, text effects and
     hover pulls never hit (7990: three Blues kept by such tasks gave 68 differences). A bloon with children would have
     left children, so the veto does not apply to it.
-  - *Sync frame.* The removals of a frame count only when one of its candidates cannot have died of damage over time:
+  - *Sync frame.* Leaks are taken out first (a leaking bloon also vanishes childless; mine 12222: a route-1 Blue leak
+    made a glued Red's DoT death a removal). The removals of a frame count only when one of its candidates cannot have
+    died of damage over time:
     any non-Red (12830, 15370), or a Red whose only statuses are Regen / Camo (11015). A frame with only statused Reds
     counts when it lies 1 or 2 declaration periods (121 ± 2 ticks; gaps 118-123 over 93 sync ticks) from the
     neighbouring sync frames of its field (14523 and 17 similar frames).
@@ -223,10 +225,21 @@ Further mirror rules and inputs (all only in spectator mode):
   position at the start of that tick). Between two such samples a constant cursor is solved
   (`inputs.follow_player_cursor`, bisection along the ray to the next sample) so that the FollowPlayer flight model
   (`step = min(|v|^2, speed) * dt * v/|v|`, world-unit rounding) reaches the next sample; it is emitted as `SetCursor`
-  at the first sample's tick. Both fields are handled. Limits: the path between samples is a guess (the real cursor
-  moved), so a sim Heli can come into range of a bloon the real one never saw (mine tick 11074: the sim fires in a
-  gap without samples); with several Helis on a field one cursor drives them all and it is solved from one leader at a
-  time; `AvoidOtherAircraft` pushes and map clamping are not inverted (swamp: errors up to 30 px with 12 Helis).
+  at the first sample's tick. Both fields are handled. Fire gaps of 60 ticks or more (`inputs.heli_gap_plan`):
+  (b) when the samples after the gap creep toward a fixed cursor (slow approach, `|v|^2 < speed`), that cursor and the
+  arrival direction are fitted; if the aircraft did not arrive straight from the gap's first sample, it came along the
+  arrival ray, so the plan holds a cursor `Q` on that ray from the gap's start and sets the fitted cursor at the
+  back-dated tick at which the flight from `Q` reaches the next sample exactly (when the samples after the gap are
+  flown at full speed instead, the arrival direction is theirs and the cursor is that segment's: mine 12012-12638,
+  hold at the bottom edge, return at 12575); (a) not firing is information: `Q` is
+  the ray point (every 3 ticks of the final leg) whose flight has the fewest ticks within the aircraft weapon's
+  TargetRange (78.125 for the Heli) of a bloon of the previous frame while the weapon is ready (the shortest observed
+  fire interval after the gap's first shot), then the farthest. Mine 11000-11363: hold at game (99.9, 232.0), return
+  at 11096 (the survey's hand fit: park from 11030, return at 11086); the sim no longer fires at 11074. Limits: the
+  path between samples is still a guess; underground and camo bloons count as targets, range modifiers are ignored,
+  the holding pattern is a straight flight to `Q`; with several Helis on a field one cursor drives them all and it is
+  solved from one leader at a time; `AvoidOtherAircraft` pushes and map clamping are not inverted (swamp: errors up to
+  30 px with 12 Helis). A recorder version that records the aircraft every tick supersedes all of this.
 * **Temple.** A placed tower that vanishes up to 2 frames after a Temple (Sacrifice) upgrade on its field is
   sacrificed, not sold (swamp: SuperMonkey 926 gone at 12250 after 924's tier 4 at 12249).
 * Not handled: Dartling (ManualPassive) aim points are still derived from the shot direction after the revealing
