@@ -13,6 +13,8 @@ Boost for ``boost`` zoos). Names:
 * package 4 (modifiers): ``village`` / ``village_mix`` (Village auras over native towers), ``village_cta`` (Call To
   Arms used), ``tower_boost`` / ``village_boost`` (Tower Boost used on both fields), ``bucc_aura`` (Buccaneer x/2
   x/3 Crow's Nest), ``dart_fanclub`` (Super Monkey Fan Club used).
+* package 7 (sub-towers): ``ninja`` / ``ninja_mix`` with the ``begin_shadow`` prelude (every inactive ability slot,
+  the Ninja's Shadow Double, wound up in the state: no Python tick; its first TOWERS phase builds the shadows).
 
 A tower entry ``Type@a/b`` places that crosspath (``a`` tiers on path 1, ``b`` on path 2, the higher path bought
 first) instead of the ``tiers`` combo. A zoo's ``prelude`` runs one tick on the Python engine before the zoo starts
@@ -107,6 +109,13 @@ FIXED: dict[str, Zoo] = {
     # package 2 x 6: aircraft Target projectiles (Ace 3/0 Neva-Miss darts, Heli 4/x Apache missiles)
     "air_target": Zoo(("MonkeyAce@3/0", "HeliPilot@4/0", "MonkeyAce@3/0", "HeliPilot@4/2"), 0, 27, "park",
                       loadout=("MonkeyAce", "HeliPilot", "DartMonkey")),
+    # package 7 (fs_subtowers.cpp): Ninjas whose inactive Shadow Double slot is wound up (begin_shadow): the first
+    # TOWERS phase fires it (RandomFire placement search, CreateTower), the shadow Ninjas join after the loop
+    # (pending_add, draw sort), shoot, and leave when their round-time TowerLifetime (10 s) runs out
+    "ninja": Zoo(("NinjaMonkey@2/0", "NinjaMonkey@4/0", "NinjaMonkey@0/3", "NinjaMonkey@3/2"), 0, 25, "park",
+                 loadout=("NinjaMonkey", "DartMonkey", "TackTower"), prelude=("begin_shadow",)),
+    "ninja_mix": Zoo(("NinjaMonkey", "DartMonkey@2/2", "NinjaMonkey@3/0", "MonkeyVillage@2/2"), 0, 27, "mine",
+                     loadout=("NinjaMonkey", "DartMonkey", "MonkeyVillage"), prelude=("begin_shadow",)),
 }
 
 
@@ -192,20 +201,27 @@ def zoo_state(gd: Any, zoo: Zoo, core: str = "py", seed: int = 5) -> Any:
     st = build_state(sc, gd)
     if "begin_abilities" in zoo.prelude:
         _begin_abilities(gd, st)
-    return run_prelude(gd, st, zoo.prelude) if set(zoo.prelude) - {"begin_abilities"} else st
+    if "begin_shadow" in zoo.prelude:
+        _begin_abilities(gd, st, inactive=True)
+    return run_prelude(gd, st, zoo.prelude) if set(zoo.prelude) - {"begin_abilities", "begin_shadow"} else st
 
 
-def _begin_abilities(gd: Any, state: Any) -> None:
+def _begin_abilities(gd: Any, state: Any, inactive: bool = False) -> None:
     """What the UseAbility action does (engine.abilities.use_ability, ``begin=True``): BeginFiring on every ability
-    slot, so the TOWERS phase of the next tick fires it."""
+    slot, so the TOWERS phase of the next tick fires it. ``inactive``: only the slots that are not active (a Ninja's
+    Shadow Double: a committed wind-up fires whatever the slot enable, engine.weapons._process_weapon)."""
     from bloonsim.engine.weapons import begin_firing
 
     for side in state.sides:
         for t in side.towers.values():
             rt = gd.resolved(t.type_name, tuple(t.upgrade_seq))
             for slot, w in enumerate(rt.weapons):
-                if w is not None and w.params.get("ManuallyFired") and t.weapons[slot] is not None:
-                    assert begin_firing(side, t, t.weapons[slot], w)
+                ws = t.weapons[slot] if slot < len(t.weapons) else None
+                if w is None or not w.params.get("ManuallyFired") or ws is None or (inactive and ws.enabled):
+                    continue
+                assert begin_firing(side, t, ws, w)
+
+
 
 
 def prelude_actions(gd: Any, state: Any, prelude: tuple[str, ...]) -> list[tuple[int, Any]]:

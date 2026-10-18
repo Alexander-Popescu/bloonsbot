@@ -275,7 +275,10 @@ NATIVE_WEAPON_PRIVATE: frozenset[str] = frozenset({"rounds_since_shot", "sprite_
                                                    "target_screen"})  # [package 7] Overclock tap / pick
 #: [package 7] (fs_subtowers.cpp) tower types made native by the sub-tower / ability port (PERFORMANCE.md §9.8); a
 #: CreateTower sub-tower is gated by its parent's type; the Overclock target waits in flags["ability_target"]
-PACKAGE7_TOWER_TYPES: frozenset[str] = frozenset()
+#: Ninja: every compiling sequence (70 / 91; x/4 BloonSpawnedEvent waits for package 3) digest-equal with its Shadow
+#: Doubles created natively (tests/fast/test_subtowers_native.py). The Engineer (and its sentry types) joins once
+#: package 3's Effect with sub-tasks lands (its sweep on patched data is digest-equal).
+PACKAGE7_TOWER_TYPES: frozenset[str] = frozenset({"NinjaMonkey"})
 NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"ability_target"}
 #: [package 7] TowerState.flags keys of a CreateTower sub-tower (pending until its first TOWERS loop ends)
 NATIVE_SUBTOWER_FLAGS: frozenset[str] = NATIVE_TOWER_FLAGS | {"pending_add"}
