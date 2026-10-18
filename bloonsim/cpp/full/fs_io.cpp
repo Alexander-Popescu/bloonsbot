@@ -555,11 +555,7 @@ static bool x3_from(PyObject* d, NodeExt3* x) {
     return dk_f64(d, "shot_delay", &x->shot_delay) && dk_f64(d, "duration", &x->duration) &&
            dk_i64(d, "tf_loops", &x->tf_loops) && dk_f64(d, "tf_delay", &x->tf_delay) &&
            dk_f64(d, "tf_remaining", &x->tf_remaining) && dk_i64(d, "num_jumps", &x->num_jumps) &&
-           dk_f64(d, "chain_cutoff", &x->chain_cutoff) && dk_f64(d, "rf_range", &x->rf_range) &&
-           dk_f64(d, "rf_min_range", &x->rf_min_range) && dk_f64(d, "rf_wait0", &x->rf_wait0) &&
-           dk_f64(d, "rf_wait1", &x->rf_wait1) && dk_bool(d, "rf_path_only", &x->rf_path_only) &&
-           dk_bool(d, "rf_place_only", &x->rf_place_only) && dk_bool(d, "rf_full_range", &x->rf_full_range) &&
-           dk_bool(d, "rf_target_is_origin", &x->rf_target_is_origin) && dk_i64(d, "slot_index", &x->slot_index) &&
+           dk_f64(d, "chain_cutoff", &x->chain_cutoff) && dk_i64(d, "slot_index", &x->slot_index) &&
            dk_bool(d, "has_slot_index", &x->has_slot_index) && dk_bool(d, "enable", &x->enable) &&
            dk_bool(d, "round_robin", &x->round_robin) && dk_bool(d, "proxied", &x->proxied) &&
            dk_i64(d, "ammo_amount", &x->ammo_amount) && dk_bool(d, "fx_has_duration", &x->fx_has_duration) &&
@@ -695,7 +691,7 @@ static bool node_from(PyObject* d, TaskNode* n) {
             n->status = spec;
             return true;
         }
-        default: return true;
+        default: return col_node_from(d, n);  // fs_collectables.cpp (true for the other codes)
     }
 }
 
@@ -727,7 +723,7 @@ static bool weapon_from(PyObject* d, WeaponSpec* w) {
               dk_i64(d, "rounds_between_shots", &w->rounds_between_shots) &&
               dk_bool(d, "can_target_underground", &w->can_target_underground) && dk_bool(d, "show_range", &w->show_range) &&
               dk_bool(d, "targets_independently", &w->targets_independently) &&
-              dk_bool(d, "sprite_draw", &w->sprite_draw);
+              dk_bool(d, "sprite_draw", &w->sprite_draw) && col_weapon_from(d, &w->bank);
     if (!ok) return false;
     PyObject* wfp = getk(d, "wfp");  // None or (a0, r)
     if (!wfp) return false;
@@ -1068,12 +1064,13 @@ static bool int_list_types(const Data& d, PyObject* tup, std::vector<int>* out) 
 
 // ---- towers (engine.towers.TowerState) ----
 // (id, type_name, x, y, upgrade_seq, kind, parent_id|None, children, owner, placed_tick, total_spent, targeting,
-//  aim_point|None, rng_state, weapons [None | weapon], modifiers_dirty, enabled, flags, spec_index)
+//  aim_point|None, rng_state, weapons [None | weapon], modifiers_dirty, enabled, flags, spec_index, bank|None)
 // weapon: (slot, phase, timer, target|None, aim_angle, enabled, ammo|None, shots_this_round, cooldown_override|None,
 //          sequence_pos, private)
 static bool tower_from(const Data& d, PyObject* o, Tower& t) {
     Seq s(o);
-    if (!s.ok() || s.size() != 19) { PyErr_SetString(PyExc_ValueError, "tower tuple"); return false; }
+    if (!s.ok() || s.size() != 20) { PyErr_SetString(PyExc_ValueError, "tower tuple"); return false; }
+    if (!col_bank_from(s[19], t)) return false;  // fs_collectables.cpp
     i64 spec;
     bool ok = as_i64(s[0], &t.id) && as_f64(s[2], &t.x) && as_f64(s[3], &t.y) && ints_from(s[4], &t.upgrade_seq) &&
               opt_i64(s[6], &t.has_parent, &t.parent_id) && ints_from(s[7], &t.children) && as_i64(s[8], &t.owner) &&
@@ -1129,10 +1126,11 @@ static PyObject* tower_to(const Tower& t) {
     PyObject* aim;
     if (t.has_aim) aim = Py_BuildValue("(dd)", t.aim_x, t.aim_y);
     else { aim = Py_None; Py_INCREF(aim); }
-    return Py_BuildValue("(LOddNONNLLdONLNOONi)", t.id, pystr(t.type_name), t.x, t.y, ints_to_tuple(t.upgrade_seq),
+    return Py_BuildValue("(LOddNONNLLdONLNOONiN)", t.id, pystr(t.type_name), t.x, t.y, ints_to_tuple(t.upgrade_seq),
                          pystr(t.kind), opt_int_py(t.has_parent, t.parent_id), ints_to_list(t.children), t.owner,
                          t.placed_tick, t.total_spent, pystr(t.targeting), aim, t.rng_state, ws,
-                         t.modifiers_dirty ? Py_True : Py_False, t.enabled ? Py_True : Py_False, dict_to_py(t.flags), t.spec);
+                         t.modifiers_dirty ? Py_True : Py_False, t.enabled ? Py_True : Py_False, dict_to_py(t.flags), t.spec,
+                         col_bank_to(t));
 }
 
 // ---- live tasks (projectiles) ----
@@ -1200,7 +1198,6 @@ static bool live_from(const Data& d, const Seq& s, Task& task) {
     else if (PyUnicode_CompareWithASCIIString(tag, "effect") == 0) { kind = TK_EFFECT; want = 23; }
     else if (PyUnicode_CompareWithASCIIString(tag, "aoe") == 0) { kind = TK_AOE; want = 16; }
     else if (PyUnicode_CompareWithASCIIString(tag, "chain") == 0) { kind = TK_CHAIN; want = 18; }
-    else if (PyUnicode_CompareWithASCIIString(tag, "randomfire") == 0) { kind = TK_RANDOMFIRE; want = 15; }
     else { PyErr_SetString(PyExc_ValueError, "live task kind"); return false; }
     if (s.size() != want) { PyErr_SetString(PyExc_ValueError, "live task tuple"); return false; }
     task.kind = kind;
@@ -1245,7 +1242,7 @@ static bool live_from(const Data& d, const Seq& s, Task& task) {
                as_bool(s[12], &l.can_hit_camo) && opt_i64(s[13], &l.has_slot, &l.weapon_slot) &&
                as_bool(s[14], &l.remove_on_round_end) && as_bool(s[15], &l.ug_ok);
     }
-    if (kind == TK_CHAIN) {
+    {  // chain
         if (!(pt_from(s[8], &l.ox, &l.oy) && as_i64(s[9], &l.chain_id))) return false;
         Seq ns(s[10]);
         if (!ns.ok()) return false;
@@ -1268,22 +1265,20 @@ static bool live_from(const Data& d, const Seq& s, Task& task) {
         return as_i64(s[13], &l.cstate) && as_f64(s[14], &l.linger) && as_bool(s[15], &l.can_hit_camo) &&
                opt_i64(s[16], &l.has_slot, &l.weapon_slot) && as_bool(s[17], &l.remove_on_round_end);
     }
-    // randomfire
-    if (!pt_from(s[8], &l.ox, &l.oy)) return false;
-    Seq rf(s[9]);
-    if (!rf.ok() || rf.size() != 5 || !as_i64(rf[0], &l.lehmer) || !as_bool(rf[1], &l.path_only) ||
-        !as_bool(rf[2], &l.place_only) || !as_bool(rf[3], &l.full_range) || !opt_i64(rf[4], &l.rf_has_tb, &l.rf_tb))
-        return false;
-    return as_f64(s[10], &l.wait) && opt_i64(s[11], &l.has_target, &l.target_bloon) &&
-           as_bool(s[12], &l.can_hit_camo) && opt_i64(s[13], &l.has_slot, &l.weapon_slot) &&
-           as_bool(s[14], &l.remove_on_round_end);
+}
+
+// the tag of a package-3 live tuple (else the tuple belongs to fs_collectables.cpp col_task_from)
+static bool is_live3_tag(PyObject* tag) {
+    static const char* tags[] = {"timer", "timerfire", "effect", "aoe", "chain"};
+    for (const char* x : tags)
+        if (PyUnicode_CompareWithASCIIString(tag, x) == 0) return true;
+    return false;
 }
 
 static PyObject* live_to(const Data& d, const Task& task) {
     const LiveTask& l = task.l;
     const char* tag = task.kind == TK_TIMER ? "timer" : task.kind == TK_TIMERFIRE ? "timerfire"
-                      : task.kind == TK_EFFECT ? "effect" : task.kind == TK_AOE ? "aoe"
-                      : task.kind == TK_CHAIN ? "chain" : "randomfire";
+                      : task.kind == TK_EFFECT ? "effect" : task.kind == TK_AOE ? "aoe" : "chain";
     const WeaponSpec* w = d.specs[l.spec]->weapon(l.ref_slot);
     PyObject* head = Py_BuildValue("(sLLLNNN)", tag, l.id, l.owner_tower, l.owner_player, val_to_py(w->ref),
                                    ints_tuple_i(l.path), bool_py(task.alive));
@@ -1303,7 +1298,7 @@ static PyObject* live_to(const Data& d, const Task& task) {
     } else if (task.kind == TK_AOE) {
         rest = Py_BuildValue("(ddddNNNN)", l.ox, l.oy, l.duration, l.elapsed, bool_py(l.can_hit_camo),
                              opt_int_py(l.has_slot, l.weapon_slot), bool_py(l.remove_on_round_end), bool_py(l.ug_ok));
-    } else if (task.kind == TK_CHAIN) {
+    } else {  // chain
         PyObject* ns = PyList_New((Py_ssize_t)l.nodes.size());
         for (size_t i = 0; i < l.nodes.size(); i++) {
             const ChainNode& cn = l.nodes[i];
@@ -1313,12 +1308,6 @@ static PyObject* live_to(const Data& d, const Task& task) {
         for (size_t i = 0; i < l.lines.size(); i++) PyList_SET_ITEM(ls, i, pt_py(l.lines[i].first, l.lines[i].second));
         rest = Py_BuildValue("(NLNNNLdNNN)", pt_py(l.ox, l.oy), l.chain_id, ns, ints_to_list(l.lit), ls, l.cstate,
                              l.linger, bool_py(l.can_hit_camo), opt_int_py(l.has_slot, l.weapon_slot),
-                             bool_py(l.remove_on_round_end));
-    } else {
-        PyObject* rf = Py_BuildValue("(LNNNN)", l.lehmer, bool_py(l.path_only), bool_py(l.place_only),
-                                     bool_py(l.full_range), opt_int_py(l.rf_has_tb, l.rf_tb));
-        rest = Py_BuildValue("(NNdNNNN)", pt_py(l.ox, l.oy), rf, l.wait, opt_int_py(l.has_target, l.target_bloon),
-                             bool_py(l.can_hit_camo), opt_int_py(l.has_slot, l.weapon_slot),
                              bool_py(l.remove_on_round_end));
     }
     if (!head || !rest) { Py_XDECREF(head); Py_XDECREF(rest); return nullptr; }
@@ -1330,7 +1319,10 @@ static PyObject* live_to(const Data& d, const Task& task) {
 
 static bool task_from(const Data& d, PyObject* o, Task& task) {
     Seq s(o);
-    if (s.ok() && s.size() > 0 && PyUnicode_Check(s[0])) return live_from(d, s, task);
+    if (s.ok() && s.size() > 0 && PyUnicode_Check(s[0])) {  // ("<kind>", ...)
+        if (is_live3_tag(s[0])) return live_from(d, s, task);  // package 3 (fs_tasks.cpp)
+        return col_task_from(d, o, task);                      // package 5 (fs_collectables.cpp)
+    }
     if (!s.ok() || s.size() != 21) { PyErr_SetString(PyExc_ValueError, "task tuple"); return false; }
     Projectile& p = task.p;
     task.kind = TK_PROJECTILE;
@@ -1382,7 +1374,8 @@ static bool task_from(const Data& d, PyObject* o, Task& task) {
 }
 
 static PyObject* task_to(const Data& d, const Task& task) {
-    if (task.kind != TK_PROJECTILE) return live_to(d, task);
+    if (task.is_live3()) return live_to(d, task);                 // fs_tasks.cpp
+    if (task.kind != TK_PROJECTILE) return col_task_to(d, task);  // fs_collectables.cpp
     const Projectile& p = task.p;
     std::vector<i64> path(p.path.begin(), p.path.end());
     const WeaponSpec* w = d.specs[p.spec]->weapon(p.ref_slot);

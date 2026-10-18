@@ -21,6 +21,8 @@
 #include "fs_projectiles.cpp"
 #include "fs_weapons.cpp"
 #include "fs_towers.cpp"
+// wave 2
+#include "fs_collectables.cpp"
 
 namespace fs {
 
@@ -335,7 +337,7 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // bump with every pack-format change; bloonsim/fast ignores a stale build
     // 3: spawner tuple without head_starts_next_tick (G4); 4: tower spec packs with fire positions, TargetsIndependently,
     // MultiFire offset angles (wave 1 re-sync); 5: typed status params (fs_status_io.cpp), TT_STATUS nodes, spec
-    // placement_radius
-    PyModule_AddIntConstant(m, "ABI", 5);
+    // placement_radius; 6: tower tuple + bank, collectable / hover_collect / randomfire task tuples (package 5)
+    PyModule_AddIntConstant(m, "ABI", 6);
     return m;
 }

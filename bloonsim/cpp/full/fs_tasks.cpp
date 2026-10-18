@@ -566,35 +566,13 @@ static void live_chain(Ctx& c, Side& side, Task& task) {
 }
 
 // ------------------------------------------------------------------------------------------------------------
-// RandomFire (engine.tasks.core: random_fire, _random_fire_sub_tasks, _random_point, live_random_fire)
+// RandomFire: ONE implementation, package 5's (fs_collectables.cpp random_fire / random_fire_sub_tasks /
+// process_random_fire). Package 3 adds the OnlyTargetPathLocations search here: rf_path_search (engine.tasks.core
+// _random_fire_sub_tasks path branch, _find_nearest_path), called by random_fire_sub_tasks.
 // ------------------------------------------------------------------------------------------------------------
 
-static const float LEHMER_UNIT = 4.656612873077393e-10f;  // @0x100b15710
-static inline i64 lehmer16807_next(i64 x) { return (i64)(((u64)x * 16807ull) % 2147483647ull); }
-static inline float lehmer_u(LiveTask& rf) {
-    rf.lehmer = lehmer16807_next(rf.lehmer);
-    return F(F((float)rf.lehmer) * LEHMER_UNIT);
-}
 // MATHS::lerp @0x1007db145: a + (b - a) * t (float32)
 static inline float lerp_f(float a, float b, float t) { return F(F(F(b - a) * t) + a); }
-
-// GenerateRandomPoint @0x10041beca
-static void random_point(LiveTask& rf, float max_r, const NodeExt3& x, float* ox, float* oy) {
-    float ang = lerp_f(0.0f, 359.0f, lehmer_u(rf));
-    float base;
-    if (rf.full_range) {
-        base = max_r;
-    } else {
-        rf.lehmer = lehmer16807_next(rf.lehmer);
-        i64 m = f2i(max_r);
-        base = m > 0 ? F((float)(rf.lehmer % m)) : 0.0f;
-    }
-    float r = F(base + (float)x.rf_min_range);
-    float rad = F(F(ang * (float)PI_F) / 180.0f);
-    float rr = F((float)std::sqrt((double)F(r * r)));
-    *ox = F(F((float)std::cos((double)rad)) * rr);
-    *oy = F(F((float)std::sin((double)rad)) * rr);
-}
 
 // engine.tasks.core._find_nearest_path (CPathManager::FindNearestPath @0x100241e8c, tolerance 15, underground
 // segments skipped; routes in start-node order); false = none within the tolerance
@@ -673,136 +651,36 @@ static int k_prev_target_pos() {
     return k;
 }
 
-// FireSubTasks @0x10041c10a (the placement search is refused by the spec compiler)
-static void random_fire_sub_tasks(Ctx& c, const TaskNode& n, TCtx& t, LiveTask& rf, double orx, double ory) {
-    const NodeExt3& x = n.x;
-    float rng = (float)x.rf_range;  // UseRangeModifier: identity without modifiers
-    float max_r = F(rng + -15.0f);
-    float ox = (float)orx, oy = (float)ory;
-    float offx, offy;
-    random_point(rf, max_r, x, &offx, &offy);
-    if (rf.path_only) {
-        Side& side = *t.side;
-        double hx = 0, hy = 0;
-        bool hit = find_nearest_path(side, F(offx + ox), F(offy + oy), &hx, &hy);
-        int tries = 1;
-        while (!hit && tries <= 101) {
-            random_point(rf, max_r, x, &offx, &offy);
-            hit = find_nearest_path(side, F(offx + ox), F(offy + oy), &hx, &hy);
-            tries++;
-        }
-        Tower* tw = tctx_tower(t);
-        if (hit) {
-            offx = F(F((float)hx) - ox);
-            offy = F(F((float)hy) - oy);
-            if (tw) dset(tw->flags, k_prev_target_pos(), Val::tuple({Val::fl((double)offx), Val::fl((double)offy)}));
-        } else {
-            const Val* prev = tw ? dget(tw->flags, k_prev_target_pos()) : nullptr;
-            if (prev && prev->l.size() == 2 && F((float)val_num(&prev->l[0], 0.0)) != -1.0f) {
-                int name = intern("side" + std::to_string(side.index) + ".libc_rand");
-                i64 jx = stream_randbelow(c.s, name, 10) - 5;  // rand() % 10 - 5 (@0x10041c3aa)
-                i64 jy = stream_randbelow(c.s, name, 10) - 5;
-                offx = F(F((float)val_num(&prev->l[0], 0.0)) + (float)jx);
-                offy = F(F((float)val_num(&prev->l[1], 0.0)) + (float)jy);
-            }
-        }
+// the path branch of core._random_fire_sub_tasks (CRandomFireTask::FireSubTasks @0x10041c10a): up to 102 random
+// points snapped to the nearest track point within 15 (redraw: the next random point); found -> the offset to it,
+// kept in flags["prev_target_pos"]; none -> the previous one jittered by rand() % 10 - 5 (side libc_rand stream)
+void rf_path_search(Ctx& c, TCtx& t, double ox, double oy, double* offx, double* offy,
+                    void (*redraw)(void*, double*, double*), void* arg) {
+    Side& side = *t.side;
+    float fox = (float)ox, foy = (float)oy;
+    double hx = 0, hy = 0;
+    bool hit = find_nearest_path(side, F((float)*offx + fox), F((float)*offy + foy), &hx, &hy);
+    int tries = 1;
+    while (!hit && tries <= 101) {
+        redraw(arg, offx, offy);
+        hit = find_nearest_path(side, F((float)*offx + fox), F((float)*offy + foy), &hx, &hy);
+        tries++;
     }
-    double px = (double)F(ox + offx), py = (double)F(oy + offy);
-    struct Ch {
-        double ox, oy, px, py;
-        bool has_h;
-        double h;
-        bool has_tb;
-        i64 tb;
-        bool weapon_origin;
-        double dx, dy;
-    } ch{(double)ox, (double)oy, px, py, false, 0.0, rf.rf_has_tb, rf.rf_tb, x.rf_target_is_origin, (double)offx,
-         (double)offy};
-    if (!ch.weapon_origin) {
-        if (px != (double)ox || py != (double)oy) {
-            ch.has_h = true;
-            ch.h = heading_to((double)ox, (double)oy, px, py);
-        } else {
-            ch.has_h = t.has_heading;
-            ch.h = t.heading;
-        }
-    }
-    auto change = [](TCtx& ct, const void* a) {
-        const Ch* q = (const Ch*)a;
-        ct.has_tp = true;
-        ct.tpx = q->px;
-        ct.tpy = q->py;
-        ct.has_target = q->has_tb;
-        ct.target_bloon = q->tb;
-        if (q->weapon_origin) {
-            ct.ox = q->px;
-            ct.oy = q->py;
-        } else {
-            ct.ox = q->ox;
-            ct.oy = q->oy;
-            ct.has_heading = q->has_h;
-            ct.heading = q->h;
-            // [tv2-farm] FireAt(origin, dir = the random offset itself)
-            // (a None heading: fire_direction falls back to the unit vector of heading 0, as in Python)
-            ct.has_dir = true;
-            ct.dir_x = q->dx;
-            ct.dir_y = q->dy;
-            ct.dir_h = q->h;
-        }
-    };
-    run_children(c, n, t, nullptr, change, &ch);
-}
-
-// CRandomFireTask::FireAt @0x10041bfe8
-static void do_random_fire(Ctx& c, const TaskNode& n, TCtx& t) {
-    const NodeExt3& x = n.x;
-    i64 seed;
-    if (!tower_rng_next(c, t, &seed)) seed = 1;
-    Task task;
-    task.kind = TK_RANDOMFIRE;
-    LiveTask& rf = task.l;
-    rf.lehmer = seed + (seed < 1 ? 1 : 0);
-    rf.path_only = x.rf_path_only;
-    rf.place_only = x.rf_place_only;
-    rf.full_range = x.rf_full_range;
-    rf.rf_has_tb = t.has_target;
-    rf.rf_tb = t.target_bloon;
-    float wait = lerp_f((float)x.rf_wait0, (float)x.rf_wait1, lehmer_u(rf));
-    if (rf.full_range && rf.path_only) rf.full_range = false;
-    double orx = t.ox, ory = t.oy;
-    if (0.0f >= wait) {
-        random_fire_sub_tasks(c, n, t, rf, orx, ory);
+    Tower* tw = tctx_tower(t);
+    if (hit) {
+        *offx = (double)F(F((float)hx) - fox);
+        *offy = (double)F(F((float)hy) - foy);
+        if (tw) dset(tw->flags, k_prev_target_pos(), Val::tuple({Val::fl(*offx), Val::fl(*offy)}));
         return;
     }
-    live_head(c, t, rf, n);
-    rf.ox = orx;
-    rf.oy = ory;
-    rf.wait = (double)wait;
-    rf.has_target = t.has_target;
-    rf.target_bloon = t.target_bloon;
-    rf.remove_on_round_end = false;
-    add_live_task(c, *t.side, std::move(task));
-}
-
-// CRandomFireTask::Process @0x10041c562
-static void live_random_fire(Ctx& c, Side& side, Task& task) {
-    LiveTask& st = task.l;
-    if (F((float)st.wait) > 0.0f) {
-        st.wait = (double)F(F((float)st.wait) - DT_F);
-        if (0.0f >= F((float)st.wait)) {
-            Tower* tw = st.owner_tower ? side.tower(st.owner_tower) : nullptr;
-            if (tw) {
-                st.ox = tw->x;
-                st.oy = tw->y;
-            }
-        }
-        return;
+    const Val* prev = tw ? dget(tw->flags, k_prev_target_pos()) : nullptr;
+    if (prev && prev->l.size() == 2 && F((float)val_num(&prev->l[0], 0.0)) != -1.0f) {
+        int name = intern("side" + std::to_string(side.index) + ".libc_rand");
+        i64 jx = stream_randbelow(c.s, name, 10) - 5;  // rand() % 10 - 5 (@0x10041c3aa)
+        i64 jy = stream_randbelow(c.s, name, 10) - 5;
+        *offx = (double)F(F((float)val_num(&prev->l[0], 0.0)) + (float)jx);
+        *offy = (double)F(F((float)val_num(&prev->l[1], 0.0)) + (float)jy);
     }
-    TCtx t = ctx_from_live(side, st);
-    t.has_target = st.has_target;
-    t.target_bloon = st.target_bloon;
-    random_fire_sub_tasks(c, *st.node, t, st, st.ox, st.oy);
-    task.alive = false;
 }
 
 // ------------------------------------------------------------------------------------------------------------
@@ -1013,11 +891,12 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_DAMAGE: do_damage(c, node, t); return;
         case TT_MULTIFIRE: do_multifire(c, node, t); return;
         case TT_AOE: do_aoe(c, node, t); return;
+        case TT_RANDOMFIRE: case TT_COLLECTABLE: case TT_INCOME_CHANGE: case TT_COLLECT_COLLECTABLES:
+            col_run_task(c, node, t); return;  // fs_collectables.cpp
         case TT_STATUS: do_status_task(c, node, t); return;  // StatusEffect with a Status (fs_status.cpp)
         // package 3
         case TT_TIMERFIRE: do_timerfire(c, node, t); return;
         case TT_CHAIN: do_chain(c, node, t); return;
-        case TT_RANDOMFIRE: do_random_fire(c, node, t); return;
         case TT_RAY: do_ray(c, node, t); return;
         case TT_ENABLE_SLOT: do_enable_slot(c, node, t); return;
         case TT_RESTORE_AMMO: do_restore_ammo(c, node, t); return;
@@ -1139,7 +1018,7 @@ static void process_live(Ctx& c, Side& side, Task& task) {
         case TK_EFFECT: live_effect(c, side, task); return;
         case TK_AOE: live_aoe(c, side, task); return;
         case TK_CHAIN: live_chain(c, side, task); return;
-        case TK_RANDOMFIRE: live_random_fire(c, side, task); return;
+        case TK_COLLECTABLE: case TK_HOVER_COLLECT: case TK_RANDOMFIRE: col_process_live(c, side, task); return;
         default: return;  // unreachable
     }
 }
@@ -1176,20 +1055,9 @@ void clean_targets(Ctx& c) {
     const Bloons& b = side.bloons;
     const std::vector<float>& lut = side.ms->lut;  // bloons._route_lut (route_length_lut, NaN = no route)
     for (auto& t : side.tasks) {
-        // the live dataclasses with a target_bloon: ProjectileState, TimerState, RandomFireState
-        bool* has;
-        i64 tb;
-        if (t.kind == TK_PROJECTILE) {
-            has = &t.p.has_target;
-            tb = t.p.target_bloon;
-        } else if (t.kind == TK_TIMER || t.kind == TK_TIMERFIRE || t.kind == TK_EFFECT || t.kind == TK_RANDOMFIRE) {
-            has = &t.l.has_target;
-            tb = t.l.target_bloon;
-        } else {
-            continue;
-        }
-        if (!*has) continue;
-        i64 r = b.row_of(tb);
+        bool* has = t.has_target_bloon();  // projectile / timer / randomfire target_bloon (other kinds have none)
+        if (!has || !*has) continue;
+        i64 r = b.row_of(t.target_bloon());
         // [verify1] CBloonManager::NullifyTargetIfInvalid @0x10010cb50: removed, marked popped, or at its path end
         if (r < 0 || !b.alive[r] || b.popped[r]) {
             *has = false;
@@ -1208,17 +1076,20 @@ static void live_on_round_end(Task& t) {
 void tasks_on_round_end(Ctx& c, int slot) {
     Side& side = c.s.sides[slot];
     size_t n = side.tasks.size(), np = side.pending_tasks.size();
+    // non-projectile kinds: silent removal when they opt in (fs_collectables.cpp col_on_round_end)
     for (size_t i = 0; i < n; i++) {
         Task& t = side.tasks[i];
         if (!t.alive) continue;
         if (t.kind == TK_PROJECTILE) on_round_ended(c, side, t);
-        else live_on_round_end(t);
+        else if (t.is_live3()) live_on_round_end(t);
+        else col_on_round_end(t);
     }
     for (size_t i = 0; i < np; i++) {
         Task& t = side.pending_tasks[i];
         if (!t.alive) continue;
         if (t.kind == TK_PROJECTILE) on_round_ended(c, side, t);
-        else live_on_round_end(t);
+        else if (t.is_live3()) live_on_round_end(t);
+        else col_on_round_end(t);
     }
 }
 

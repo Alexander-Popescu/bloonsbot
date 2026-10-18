@@ -8,7 +8,7 @@
 enum TaskType3 : int {
     TT_TIMERFIRE = 30,   // TimerFire (live "timerfire")
     TT_CHAIN,            // ChainTasks (live "chain")
-    TT_RANDOMFIRE,       // RandomFire (live "randomfire")
+    TT3_RESERVED_32,     // (was RandomFire: one implementation, package 5's TT_RANDOMFIRE in fs_collectables.cpp)
     TT_RAY,              // RayIntersect (binary geometry)
     TT_ENABLE_SLOT,      // EnableWeaponSlot
     TT_RESTORE_AMMO,     // RestoreAmmo
@@ -23,7 +23,7 @@ enum TaskKind3 : int {
     TK_EFFECT,      // TimerState kind "effect"
     TK_AOE,         // AoeState (AreaOfEffect Duration > 0)
     TK_CHAIN,       // ChainState
-    TK_RANDOMFIRE,  // RandomFireState
+    // (RandomFireState: package 5's TK_RANDOMFIRE, fs_collectables.h)
 };
 
 // per-node parameters of the package-3 task types (TaskNode::x)
@@ -37,11 +37,7 @@ struct NodeExt3 {
     // ChainTasks (NumPersists: TaskNode::num_persists)
     i64 num_jumps = 0;
     double chain_cutoff = 0.0;  // float(CutOffDistance)
-    // RandomFire
-    double rf_range = 10.0;     // f32(Range, 10)
-    double rf_min_range = 0.0;  // f32(MinimumRange or 0)
-    double rf_wait0 = 0.0, rf_wait1 = 0.0;  // WaitTimeRange (float)
-    bool rf_path_only = false, rf_place_only = false, rf_full_range = false, rf_target_is_origin = false;
+    // (RandomFire: TaskNode::col, fs_collectables.h)
     // EnableWeaponSlot / RestoreAmmo
     i64 slot_index = 0;  // & 0xFFFFFFFF
     bool has_slot_index = false, enable = true, round_robin = false, proxied = false;
@@ -67,8 +63,8 @@ struct ChainNode {
     i64 lines = 0;
 };
 
-// The state of a non-projectile live task (Task::l): the fields of engine.tasks.core TimerState / AoeState /
-// ChainState / RandomFireState that the C++ engine models (modifier_snapshot (), spec None, no user_tower: the bridge
+// The state of a package-3 live task (Task::l): the fields of engine.tasks.core TimerState / AoeState / ChainState
+// that the C++ engine models (modifier_snapshot (), spec None, no user_tower: the bridge
 // refuses the others).
 struct LiveTask {
     i64 id = 0, owner_tower = 0, owner_player = 0;
@@ -109,10 +105,4 @@ struct LiveTask {
     std::vector<std::pair<double, double>> lines;  // lines id (0..n-1, insertion order) -> last point
     i64 cstate = 0;
     double linger = 0.0;
-    // RandomFireState: rf {"lehmer", "path_only", "place_only", "full_range", "target_bloon"} and wait
-    i64 lehmer = 1;
-    bool path_only = false, place_only = false, full_range = false;
-    bool rf_has_tb = false;
-    i64 rf_tb = 0;
-    double wait = 0.0;
 };

@@ -137,7 +137,7 @@ def build_pack(gd: "GameData") -> dict[str, Any]:
 #: TaskNode codes (bloonsim/cpp/full/fs.h TaskType; the run_task registry in fs_tasks.cpp)
 TT_COSMETIC, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS, TT_STATUS = range(7)
 #: [wave 2, package 3] TaskNode codes 30+ (fs_tasks.h TaskType3)
-(TT3_TIMERFIRE, TT3_CHAIN, TT3_RANDOMFIRE, TT3_RAY, TT3_ENABLE_SLOT, TT3_RESTORE_AMMO, TT3_EFFECT_SUB,
+(TT3_TIMERFIRE, TT3_CHAIN, _TT3_RESERVED_32, TT3_RAY, TT3_ENABLE_SLOT, TT3_RESTORE_AMMO, TT3_EFFECT_SUB,
  TT3_DAMAGE_SPREAD, TT3_TRAP) = range(30, 39)
 #: [status] spec keys whose weapon trees hold a StatusEffect task with a Status (bridge: a removed tower's
 #: projectile carrying "gone_tower" would apply statuses with it, which stays on Python)
@@ -161,6 +161,9 @@ WAVE1_TOWER_TYPES: frozenset[str] = frozenset({"DartMonkey", "TackTower", "Dartl
 #: [wave 2, package 3] tower types made native by the remaining task types (with package 1's statuses): every
 #: upgrade sequence compiles and is digest-equal (tests/fast/test_tasks_native.py test_package3_every_upgrade_sequence)
 PACKAGE3_TOWER_TYPES: frozenset[str] = frozenset({"MortarTower"})
+#: Wave 2 package 5 (fs_collectables.cpp): every Banana Farm sequence and the Monkey Farmer are digest-equal
+#: (tests/fast/test_collect_native.py)
+PACKAGE5_TOWER_TYPES: frozenset[str] = frozenset({"BananaFarm", "MonkeyFarmer"})
 #: TowerState.flags keys the C++ tower code reads / writes (fs_weapons.cpp, fs_towers.cpp)
 NATIVE_TOWER_FLAGS: frozenset[str] = frozenset({"has_aura", "seq_groups", "seq_pos", "rotation_deg", "rot_game",
                                                 "can_rotate", "facing",
@@ -181,8 +184,8 @@ NATIVE_MV_KEYS: frozenset[str] = frozenset({"type", "fdir", "cutoff"})
 WAVE2_TASK_TYPES: dict[str, str] = {
     "StatusEffect IceShards / ViralFrost / TargetAll / ApplyOnSpawn / ApplyForDuration": "fs_status.cpp + fs_tasks.cpp",
     "TowerModifier": "fs_modifiers.cpp",
-    "OverclockTask": "fs_modifiers.cpp", "Collectable": "fs_collectables.cpp", "IncomeChange": "fs_collectables.cpp",
-    "CollectCollectables": "fs_collectables.cpp", "LaunchAircraft": "fs_aircraft.cpp",
+    "OverclockTask": "fs_modifiers.cpp", "Collectable.LivesRange": "fs_collectables.cpp",
+    "IncomeChange (Economy powers)": "fs_powers.cpp", "LaunchAircraft": "fs_aircraft.cpp",
     "Harpoon": "fs_projectiles.cpp", "RBEProjectile": "fs_projectiles.cpp", "CreateTower": "fs_subtowers.cpp",
     # [package 3] still refused, owner file fs_tasks.cpp; each waits on another package's state (cpp_resync_b.md B7):
     # ChangeSubtaskEnabled (runtime disabled_tasks: Heli x/4 aircraft), Sacrifice (Temple fire modifiers:
@@ -287,9 +290,7 @@ def _c_damage(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: 
 
 _X3_DEFAULTS: dict[str, Any] = {
     "shot_delay": 0.0, "duration": 0.0, "tf_loops": 0, "tf_delay": 1.0, "tf_remaining": 1.0, "num_jumps": 0,
-    "chain_cutoff": 0.0, "rf_range": 10.0, "rf_min_range": 0.0, "rf_wait0": 0.0, "rf_wait1": 0.0,
-    "rf_path_only": False, "rf_place_only": False, "rf_full_range": False, "rf_target_is_origin": False,
-    "slot_index": 0, "has_slot_index": False, "enable": True, "round_robin": False, "proxied": False,
+    "chain_cutoff": 0.0, "slot_index": 0, "has_slot_index": False, "enable": True, "round_robin": False, "proxied": False,
     "ammo_amount": 0, "fx_has_duration": False, "fx_duration": 0.0, "fx_use_direction": False, "fx_loops": 1,
     "fx_has_stage": False, "fx_stage": 0.0, "fx_anim_end": 0.0, "ray_range": 0.0, "removes_bloon": False,
 }
@@ -339,24 +340,6 @@ def _c_chain(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: d
     p = task.params
     d["x3"] = _x3(num_jumps=int(p.get("NumJumps", 0)), chain_cutoff=float(p.get("CutOffDistance", 0.0)))
     d.update(code=TT3_CHAIN, num_persists=int(p.get("NumPersists", 1)))
-
-
-def _c_random_fire(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
-    """engine.tasks.core.random_fire: random points (Mortar, Farm, Supply Drop) and the path search
-    (OnlyTargetPathLocations: Spike Factory, Engineer foam / trap, Spike Storm; fs_tasks.cpp find_nearest_path). The
-    placement search (OnlyTargetPlacementLocations: Engineer sentries, Ninja Shadow Double, both CreateTower) is not
-    ported."""
-    p = task.params
-    if p.get("OnlyTargetPlacementLocations"):
-        raise SpecUnsupported("RandomFire.OnlyTargetPlacementLocations")
-    w = p.get("WaitTimeRange") or (0.0, 0.0)
-    d["x3"] = _x3(rf_range=f32(float(p.get("Range", 10.0))),
-                  rf_min_range=f32(float(p.get("MinimumRange", 0.0) or 0.0)), rf_wait0=float(w[0]),
-                  rf_wait1=float(w[1]) if len(w) > 1 else 0.0,
-                  rf_path_only=bool(p.get("OnlyTargetPathLocations")), rf_place_only=False,
-                  rf_full_range=bool(p.get("FireFullRange", False)),
-                  rf_target_is_origin=bool(p.get("TargetIsWeaponTaskOrigin")))
-    d["code"] = TT3_RANDOMFIRE
 
 
 def _c_ray(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
@@ -463,12 +446,83 @@ def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
              speed_decay=float(mv["SpeedDecay"]) if "SpeedDecay" in mv else None)
 
 
+# ---- wave 2 package 5 (bloonsim/cpp/full/fs_collectables.cpp; codes = fs_collectables.h ColTaskType) ----------
+TT_RANDOMFIRE, TT_COLLECTABLE, TT_INCOME_CHANGE, TT_COLLECT_COLLECTABLES = 50, 51, 52, 53
+
+
+def _pair_f32(v: Any) -> tuple[float, float]:
+    return (f32(float(v[0])), f32(float(v[1])))
+
+
+def _c_collectable(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.collectables.fire_collectable / _values_at_fire / _spawn_motion (default knobs)."""
+    p = task.params
+    lr = p.get("LivesRange") or (0, 0)
+    if float(lr[0]) != 0.0 or float(lr[1]) != 0.0:
+        raise SpecUnsupported("Collectable.LivesRange")  # TODO(package 5+): economy.give_lives in C++
+    if getattr(gd.rules, "use_single_life", False) and p.get("LivesRange"):
+        raise SpecUnsupported("Collectable.LivesRange")
+    mv = p.get("Movement") or {}
+    inc = p.get("MoneyRangeIncreasePerRound")
+    mvd = mv.get("Direction")
+    d.update(code=TT_COLLECTABLE, params={k: v for k, v in p.items() if k not in ("Tasks", "Movement")},
+             money_lo=f32(float(p.get("MoneyRange", [0, 0])[0])), money_hi=f32(float(p.get("MoneyRange", [0, 0])[1])),
+             inc=None if inc is None else _pair_f32(inc), lives_lo=f32(float(lr[0])), lives_hi=f32(float(lr[1])),
+             income_mul=f32(float(getattr(gd.rules, "collectable_income_mul", 1.0))),
+             money_multiplier=float(p.get("MoneyMultiplier", 1.0)), bank=bool(p.get("Bank")),
+             auto_collect=bool(p.get("AutoCollect")), duration=f32(float(p.get("Duration", -1.0))),
+             collection_radius=f32(float(p.get("CollectionRadius", 0.0))),
+             speed=f32(float(mv.get("Speed", 0.0))) if mv.get("Type", "Forward") == "Forward" else 0.0,
+             speed_decay=f32(float(mv.get("SpeedDecay", 1.0))), keep_on_screen=bool(mv.get("KeepOnScreen", False)),
+             gives_cash_when_expired=bool(p.get("GivesCashWhenExpired", False)),
+             limit_health=bool(p.get("LimitHealth", False)), click_only=bool(p.get("ClickOnly", False)),
+             mv_dir=None if mvd is None else _pair_f32(mvd),
+             lives_multiplier=f32(float(p.get("LivesMultiplier", 1.0))),
+             bonus_manual=f32(float(p.get("BonusMultiplierForManualCollection", 0.0))),
+             remove_on_round_end=bool(p.get("RemoveOnRoundEnd")))
+
+
+def _c_randomfire(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.core.random_fire (random_fire_model None), the one RandomFire implementation
+    (fs_collectables.cpp); [package 3] OnlyTargetPathLocations snaps to the track (fs_tasks.cpp rf_path_search:
+    Spike Factory, Engineer foam / trap, Spike Storm). The placement search (OnlyTargetPlacementLocations: Engineer
+    sentries, Ninja Shadow Double, both CreateTower) stays on Python."""
+    p = task.params
+    if p.get("OnlyTargetPlacementLocations"):
+        raise SpecUnsupported("RandomFire.OnlyTargetPlacementLocations")  # placement test (sub-towers, package 7)
+    w = p.get("WaitTimeRange") or (0.0, 0.0)
+    d.update(code=TT_RANDOMFIRE, rf_range=f32(float(p.get("Range", 10.0))), wait_lo=float(w[0]),
+             wait_hi=float(w[1]) if len(w) > 1 else 0.0, full_range=bool(p.get("FireFullRange", False)),
+             target_is_origin=bool(p.get("TargetIsWeaponTaskOrigin")),
+             min_range=float(p.get("MinimumRange", 0.0) or 0.0),
+             path_only=bool(p.get("OnlyTargetPathLocations")))
+
+
+def _c_income_change(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.special.income_change (bank income); the Economy-power forms stay on Python."""
+    p = task.params
+    if p.get("CopyOpponentsEco") or p.get("MoneyPerRound") is not None:
+        raise SpecUnsupported("IncomeChange.power")  # powers_economy.eco_income_change (package 8)
+    rng = p.get("MoneyRange", [0, 0])
+    d.update(code=TT_INCOME_CHANGE, ic_lo=float(rng[0]), ic_hi=float(rng[1]),
+             ic_mul=float(p.get("MoneyMultiplier", 1.0)), bim=float(gd.rules.bonus_income_mul))
+
+
+def _c_collect_collectables(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.collectables.fire_collect_collectables (Monkey Farmer)."""
+    p = task.params
+    d.update(code=TT_COLLECT_COLLECTABLES, cc_range=f32(float(p.get("Range", 0.0))),
+             cc_speed=f32(float(p.get("Speed", 0.0))), cc_delay=f32(float(p.get("CollectionDelay", 0.0))))
+
+
 #: TaskSpec.type -> compiler (fills the node dict). A type missing here is refused ("task:<type>"): WAVE2_TASK_TYPES.
 NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire, "AreaOfEffect": _c_aoe,
-                                  "Projectile": _c_projectile}
-# [wave 2, package 3]
-NODE_COMPILERS.update({"TimerFire": _c_timerfire, "ChainTasks": _c_chain, "RandomFire": _c_random_fire,
-                       "RayIntersect": _c_ray, "EnableWeaponSlot": _c_enable_slot, "RestoreAmmo": _c_restore_ammo,
+                                  "Projectile": _c_projectile, "Collectable": _c_collectable,
+                                  "RandomFire": _c_randomfire, "IncomeChange": _c_income_change,
+                                  "CollectCollectables": _c_collect_collectables}
+# [wave 2, package 3] (RandomFire: package 5's compiler + the path search)
+NODE_COMPILERS.update({"TimerFire": _c_timerfire, "ChainTasks": _c_chain, "RayIntersect": _c_ray,
+                       "EnableWeaponSlot": _c_enable_slot, "RestoreAmmo": _c_restore_ammo,
                        "DamageSpread": _c_damage_spread, "TrapBloon": _c_trap})
 
 
@@ -511,9 +565,11 @@ def _weapon(gd: "GameData", w: Any, ref: tuple) -> dict[str, Any]:
     from bloonsim.engine.weapons import base_cooldown, base_fire_delay
 
     p = w.params
-    for bad in ("UseBloonStore", "MaxMoney", "ForwardFiring"):
+    for bad in ("UseBloonStore", "ForwardFiring"):
         if p.get(bad):
             raise SpecUnsupported(f"weapon:{bad}")
+    # [package 5] the bank weapon (collectables._bank_params: "MaxMoney" in params)
+    bank = (float(p.get("MaxMoney", 0.0)), float(p.get("InterestMultiplier", 1.0))) if "MaxMoney" in p else None
     mx = p.get("MaxShots")
     stm = p.get("SelfTargetMode") or None
     wfp = None
@@ -545,7 +601,7 @@ def _weapon(gd: "GameData", w: Any, ref: tuple) -> dict[str, Any]:
         "fires_on_round_end": bool(p.get("FiresOnRoundEnd")),
         "rounds_between_shots": int(p.get("NumberOfRoundsBetweenShots", 0) or 0),
         "can_target_underground": bool(p.get("CanTargetUnderground", False)),
-        "show_range": bool(p.get("ShowRange", True)),
+        "show_range": bool(p.get("ShowRange", True)), "bank": bank,
         "tasks": [_node(gd, w, t, (i,)) for i, t in enumerate(w.tasks)],
     }
 
