@@ -146,7 +146,11 @@ three extra inputs derived from the trace (`derive_actions(spectator=True)`):
   in one sequence (`HandleHostStartingARound` @0x1004dbe0f). Arrivals are found from new `timer` records and from
   tower RNG resets (a message whose timer fires later than an existing one adds no timer, `AddTimer` @0x1004d2ade).
   Example: round 1 starts at frame 360, but the towers are reseeded at the message's arrival (frame 362 on park, 367
-  on swamp, 369 on mine).
+  on swamp, 369 on mine). A reset counts only when every tower present in both frames sits on the reseed sequence
+  with its index rising over slot 0's then slot 1's towers (one sequence over both fields), and towers upgraded in
+  that frame are left out: an upgrade carries the owner's tower RNG (event 17), which can itself look like a reseed
+  value (mine 11925, swamp 10 cases: false reseeds that shifted every tower's RNG; swamp 8399: a real reseed in the
+  frame of an upgrade, missed before).
 * `SetLives(n)` whenever a field's recorded lives change (network event 9): leaks and lives gifts change nothing on
   a mirror (`CGame::ApplyPlayerDamage` returns at once for simulation type 1), so `player.lives` is compared against
   the values the players' clients sent.

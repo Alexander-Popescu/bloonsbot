@@ -831,9 +831,14 @@ class SpectatorMessageScan:
     * timer: a ``timer`` record first seen with ``elapsed == dt`` (AddTimer sets 0, the same tick's
       UpdateRoundStartTimer adds dt) that is not in the trace's first frame (the local StartGame round-1 timer);
     * reseed: a tower RNG reset to the reseed sequence. Every tower listed in both this and the previous tick's frames
-      (both fields) holds a reseed value ``x_j`` advanced by at most ``max_draws`` MINSTD draws, and at least one of
-      them went back in that sequence (``(j, k)`` not reachable from its previous ``(j, k')`` by draws only, or it
-      was not a reseed value before). A message whose timer was dropped is seen this way only (park trace t2777).
+      (both fields) holds a reseed value ``x_j`` advanced by at most ``max_draws`` MINSTD draws, the indices ``j``
+      run strictly upwards in reseed order (slot 0's towers, then slot 1's, each in vector order: one sequence over
+      the whole of both fields), and at least one of them went back in that sequence (``(j, k)`` not reachable from
+      its previous ``(j, k')`` by draws only, or it was not a reseed value before). A message whose timer was dropped
+      is seen this way only (park trace t2777).
+      [fix-tool2] A tower upgraded in that frame does not take part: a mirror's upgrade sets the owner's tower RNG
+      (event 17), which can itself be a reseed value plus a draw (mine trace t11925: Tack 813645569 = ``x_6`` + one
+      MINSTD draw, read as a reseed, shifted every tower's RNG).
 
     A message that changes nothing (no towers, or no tower drew since the last reseed and no timer was kept) is not
     seen, and has no effect to reproduce."""
@@ -854,33 +859,51 @@ class SpectatorMessageScan:
             for k in range(max_draws + 1):
                 self.table.setdefault(v, (j, k))
                 v = minstd_next(v)
-        self.rngs: dict[int, dict[tuple[int, int], int]] = {}  # tick -> (slot, tower id) -> rng
+        #: tick -> (slot, vector index, tower id) -> rng (the key orders the towers as ReSeedTowers walks them)
+        self.rngs: dict[int, dict[tuple[int, int, int], int]] = {}
         self.timer_ticks: dict[int, int] = {}  # tick -> round of a newly added timer
         self.first_tick: int | None = None
+        self.levels: dict[tuple[int, int], tuple[int, int]] = {}  # (slot, tower id) -> (ul0, ul1), last frame
+        self.upgraded: dict[int, set[tuple[int, int]]] = {}  # tick -> (slot, tower id) upgraded in that frame
 
     def feed(self, fr: Frame) -> None:
         if self.first_tick is None:
             self.first_tick = fr.tick
         d = self.rngs.setdefault(fr.tick, {})
+        i = 0
         for tw in fr.towers:
-            if not tw["removed"]:
-                d[(fr.slot, tw["id"])] = int(tw["rng"])
+            if tw["removed"]:
+                continue
+            d[(fr.slot, i, tw["id"])] = int(tw["rng"])
+            i += 1
+            key = (fr.slot, tw["id"])
+            lv = (int(tw.get("ul0", 0)), int(tw.get("ul1", 0)))
+            if key in self.levels and self.levels[key] != lv:
+                self.upgraded.setdefault(fr.tick, set()).add(key)
+            self.levels[key] = lv
         if fr.tick != self.first_tick:
             for tm in fr.timers:
                 if float(tm["elapsed"]) == self.dt:
                     self.timer_ticks[fr.tick] = int(tm["round"])
 
-    def _reset(self, prev: dict[tuple[int, int], int], cur: dict[tuple[int, int], int]) -> bool:
-        both = [k for k in cur if k in prev]
+    def _reset(self, prev: dict[tuple[int, int, int], int], cur: dict[tuple[int, int, int], int],
+               skip: set[tuple[int, int]] = frozenset()) -> bool:
+        """Whether ``cur`` (this tick) shows a reseed relative to ``prev``; towers in ``skip`` (slot, id: upgraded in
+        this frame) do not count."""
+        old = {(k[0], k[2]): v for k, v in prev.items()}
+        both = sorted(k for k in cur if (k[0], k[2]) in old and (k[0], k[2]) not in skip)
         if not both:
             return False
         evidence = False
+        last_j = 0
         for k in both:
             jk = self.table.get(cur[k])
-            if jk is None:
+            if jk is None or jk[0] <= last_j:  # not on the sequence, or not one sequence across the fields
                 return False
-            pjk = self.table.get(prev[k])
-            if cur[k] != prev[k] and not (pjk is not None and pjk[0] == jk[0] and pjk[1] <= jk[1]):
+            last_j = jk[0]
+            pv = old[(k[0], k[2])]
+            pjk = self.table.get(pv)
+            if cur[k] != pv and not (pjk is not None and pjk[0] == jk[0] and pjk[1] <= jk[1]):
                 evidence = True
         return evidence
 
@@ -888,7 +911,8 @@ class SpectatorMessageScan:
         """(tick, round or 0, "timer" | "reseed" | "timer+reseed") in tick order."""
         out = []
         ticks = sorted(self.rngs)
-        reseed = {t for a, t in zip(ticks, ticks[1:]) if t == a + 1 and self._reset(self.rngs[a], self.rngs[t])}
+        reseed = {t for a, t in zip(ticks, ticks[1:])
+                  if t == a + 1 and self._reset(self.rngs[a], self.rngs[t], self.upgraded.get(t, set()))}
         for t in sorted(reseed | set(self.timer_ticks)):
             how = "+".join(w for w, ok in (("timer", t in self.timer_ticks), ("reseed", t in reseed)) if ok)
             out.append((t, self.timer_ticks.get(t, 0), how))
