@@ -392,7 +392,8 @@ class DispatchPlan:
 def plan_dispatch(view: SenderView, sends: Sequence[SendVariant], *, start_tick: int | None = None,
                   horizon_tick: int | None = None) -> DispatchPlan:
     """Exact purchase ticks for ``sends`` in order, buying each at the first tick (>= ``start_tick``) where the
-    receiver's queue has a free slot and cash covers it. Purchases in a tick happen in APPLY_ACTIONS, before that
+    receiver's queue has a free slot on the purchase's arrival tick (the sender's mirror, ``match.sends``) and cash
+    covers it. Purchases in a tick happen in APPLY_ACTIONS, before that
     tick's INCOME payout; a payout at tick p is spendable from tick p + 1. A wave bought at t is enqueued at
     ``t + latency_ticks``, ticks from ``max(enqueue, previous pop + 1)`` (G4) for ``occupancy_ticks`` ticks and frees
     its slot after its pop tick."""
@@ -413,7 +414,9 @@ def plan_dispatch(view: SenderView, sends: Sequence[SendVariant], *, start_tick:
         while pi < len(pays) and pays[pi] < t:
             cash += income * mult
             pi += 1
-        occupied = sum(1 for p in pops if p >= t)
+        # [fix-sends] the sender's mirror (match.sends.queued_against): waves still spawning on the arrival tick
+        arrive = t + view.latency_ticks
+        occupied = sum(1 for p in pops if p >= arrive)
         room = SEND_QUEUE_SIZE - occupied
         while i < n and room > 0 and sends[i].cost <= cash:
             v = sends[i]
@@ -429,7 +432,7 @@ def plan_dispatch(view: SenderView, sends: Sequence[SendVariant], *, start_tick:
             break
         nxt = []
         if room <= 0:
-            nxt.append(min(p for p in pops if p >= t) + 1)
+            nxt.append(min(p for p in pops if p >= arrive) + 1 - view.latency_ticks)
         elif sends[i].cost > cash:
             waited = True
             if pi < len(pays):

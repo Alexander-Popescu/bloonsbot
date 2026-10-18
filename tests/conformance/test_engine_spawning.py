@@ -124,15 +124,17 @@ def test_next_wave_becomes_head_after_last_spawn(gd):
     assert first_blue - last_red == O.sent_wave_offsets(6, 0.1)[0]  # head on the next tick, then (1+1)*Interval
 
 
-def test_sixth_enqueue_fails(gd):
+def test_sixth_enqueue_is_accepted_by_the_receiver(gd):
+    """ES §8.2 [fix-sends]: the receiver never tests the queue size (HandleSentBloonWave @0x1004dd1b3); only the
+    sender's mirror check (§8.1) keeps a queue at 5."""
     from bloonsim.engine.spawning import is_send_queue_full
 
     m = scenario_match(gd)
     side = m.state.sides[0]
     assert [_enqueue(m, 0, "ZOMGGroup1") for _ in range(5)] == [True] * 5
     assert is_send_queue_full(side)
-    assert _enqueue(m, 0, "RedGroup1") is False
-    assert len(side.spawner.send_queue) == 5
+    assert _enqueue(m, 0, "RedGroup1") is True
+    assert len(side.spawner.send_queue) == 6
 
 
 def test_round_window_and_finished_spawning(gd):

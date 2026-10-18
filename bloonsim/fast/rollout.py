@@ -215,12 +215,12 @@ class Rollout:
         return self._sim.income(p) if self._sim is not None else self._ms.players[p].income
 
     def queued_against(self, sender: int) -> int:
-        """``match.sends.queued_against``: the receiver's queue plus the sender's sends in flight."""
+        """``match.sends.queued_against``: the sender's mirror of the receiver's queue."""
         if self._sim is not None:
-            return self._sim.queue_len(1 - sender) + self._sim.inflight_sends(sender)
+            return self._sim.queued_against(sender)
         from bloonsim.match.sends import queued_against
 
-        return queued_against(self._ms, sender)
+        return queued_against(self._ms, sender, self.gd)
 
     def queue_len(self, side: int) -> int:
         return self._sim.queue_len(side) if self._sim is not None else len(self._ms.sides[side].spawner.send_queue)

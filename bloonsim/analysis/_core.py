@@ -341,7 +341,7 @@ class _MatchDriver:
     def queued_against(self, sender: int) -> int:
         from bloonsim.match.sends import queued_against
 
-        return queued_against(self.ms, sender)
+        return queued_against(self.ms, sender, self.m.gd)
 
     def queue_len(self, side: int) -> int:
         return len(self.ms.sides[side].spawner.send_queue)

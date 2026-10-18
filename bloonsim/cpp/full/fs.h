@@ -905,6 +905,7 @@ void process_round_start_timers(Ctx& c);
 void process_round_end_check(Ctx& c);
 void handle_round_complete(Ctx& c, const NetMsg& m);
 bool enqueue_sent_wave(Ctx& c, Side& side, int bloonset, bool camo, bool regrow, i64 sender);
+i64 queued_against(const State& s, int sender);  // match.sends.queued_against ("mirror")
 
 // match level
 void post(Ctx& c, i64 sender, int kind, Dict payload);

@@ -176,8 +176,10 @@ def build_state(scenario: Scenario, gd: "GameData") -> "MatchState":
     # 5. incoming sends
     for i, names in enumerate(scenario.incoming_sends):
         for name in names:
-            if not spawning.enqueue_sent_wave(ms.sides[i], gd, ctx, name, camo=False, regrow=False, sender=1 - i):
+            # the receiver never refuses a wave (ES §8.2); a scenario stays within what a sender's check allows
+            if spawning.is_send_queue_full(ms.sides[i]):
                 raise ValueError(f"side {i}: send queue full while adding {name!r}")
+            spawning.enqueue_sent_wave(ms.sides[i], gd, ctx, name, camo=False, regrow=False, sender=1 - i)
 
     # 6. extra bloons
     for i, specs in enumerate(scenario.bloons):

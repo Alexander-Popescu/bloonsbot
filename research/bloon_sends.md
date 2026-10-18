@@ -36,13 +36,14 @@ There are no separate camo/regrow `.bloonset` files: camo and regrow are toggles
 
 Send-cost formula (from `CBloonSpawningScreen::CalculateSetCost(CGameRules const&, CBloonManager const&, SBloonSetInfo const&, bool regrow, bool camo)`):
 `cost = Cost × Πmods × (camo ? 2.2×Πcamo : 1) × (regrow ? 1.8×Πregrow : 1)`; camo/regrow terms skipped for MOAB-class.
+Note [fix-sends]: the toggles are global, so a MOAB-class send *can* be bought with camo/regrow on (Battles TV trace swamp: 17 ZOMGGroup1 with both): same price, the wave carries the flags, and the blimps get neither status (MOAB StatusImmunity lists Camo and Regen). Buying them that way changes nothing.
 Costs are floats (e.g. camo grouped blue = 92.4); affordability check is `cost ≤ cash` (`CheckAvailability`). Display rounding UNKNOWN.
 
 Camo/regrow do **not** change IncomeChange (`CalculateIncomeChange` has no camo/regrow inputs) → they lower eco-per-$.
 Discrepancy: tutorial text in `hints.json` says "Camouflage Bloons cost three times the normal price" — outdated; data (2.2×) and wiki multiplatform table (Regrow 1.8×, unlock 8; Camo 2.2×, unlock 12) agree with each other.
 
 ### Queue / timing behaviour (binary)
-- Max 5 sends queued (above). `SendBloons` refuses when the queue is full or cash < cost.
+- Max 5 sends queued (above), tested by the **sender** only: `SendBloons` refuses when its *mirror* of the opponent's queue is full or cash < cost. The receiver (`HandleSentBloonWave` @0x1004dcf4e) enqueues every arriving wave without a test, so a real queue can briefly hold 6 when the mirror ran ahead ([fix-sends], ES §8.1-8.2; swamp Battles TV trace tick 3659).
 - `CRoundManager::Process` @0x100155f04 processes **only the head** of the send queue each frame; a send starts spawning only after the previous one has spawned its last bloon (sequential, FIFO). So total spawn time of a queue = Σ(Quantity × Interval).
 - No per-send cooldown field exists in the data; the only throttles are the 5-slot queue, cash, and unlock round.
 - Sent bloons go to the opponent (Assault); `BloonSpawnSendToSelf` = false (Default.mode; only PlayWithFire sets true).

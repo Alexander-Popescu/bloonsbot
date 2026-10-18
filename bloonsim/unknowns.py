@@ -42,12 +42,17 @@ class UnknownsConfig:
     #: How the opponent's field is observed. The real client shows a *mirror* that lags by the latency and drifts
     #: slightly (corrected by empty-region sync). "authoritative" = observe the true field (sim convention).
     observe_opponent_field: str = "authoritative"
-    #: The sender checks queue-full against its mirror of the receiver's queue (ES §8.1). The sim approximates the
-    #: mirror as the receiver's queue plus sends still in flight to it. [RE-BLOONS] CONFIRMED semantic:
-    #: CBloonSendPanel::SendBloons @0x1004b4c06 calls IsBloonSendQueueFull on the CGame passed in (screen+0x2e8, the
-    #: local mirror of the opponent's field); equal to "queue_plus_in_flight" at latency 0, an approximation of the
-    #: mirror's lag otherwise.
-    sender_queue_check: str = "queue_plus_in_flight"
+    #: The sender checks queue-full against its mirror of the receiver's queue (ES §8.1). [RE-BLOONS] CONFIRMED
+    #: semantic: CBloonSpawningScreen::SendBloons @0x1004b4c06 calls IsBloonSendQueueFull @0x100157302 (size(rm+0x48)
+    #: >= 5) on the CGame passed in (the local mirror of the opponent's field), which holds each send from its
+    #: purchase (SendBloonWave sendNet=1 @0x1004b4da2); the receiver enqueues without any test (HandleSentBloonWave
+    #: @0x1004dd1b3). [fix-sends] SETTLED "mirror": in the sim's lockstep the mirror is the receiver's queue as it
+    #: will be when the purchase arrives (queued + in-flight waves whose last spawn comes on or after the arrival
+    #: tick; at latency 0 the head drops out when its last bloon spawns this tick; ``match.sends.queued_against``).
+    #: Evidence: btdb_20261017_164552_swamp tick 1457, field 1: a BlueGroup1 accepted while the receiver held 5 waves
+    #: (head 1 bloon left); field 0 holds 6 waves in frame 3659. A spectator never runs the check
+    #: (``MatchConfig.spectator``). "queue_plus_in_flight" = the old approximation (no head subtraction).
+    sender_queue_check: str = "mirror"
 
     # ---- RNG (ES §7) ----
     #: Seed of a tower placed mid-round: the game uses clock() (not reproducible) until the next round-start

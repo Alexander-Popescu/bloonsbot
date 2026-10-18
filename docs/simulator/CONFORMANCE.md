@@ -114,7 +114,7 @@ float32 model (`_oracle.ticks_until`): a float32 timer `t += f32(1/60)` reaches 
 | test_engine_bloons::test_regrow_three_seconds, test_regrow_glued_takes_twice_as_long, test_regrow_paused_while_frozen, test_regrow_never_above_spawned_type | 181 ticks (+-1), x2 glued, paused frozen, capped at spawned type | ES §3.5 |
 | test_engine_spawning::test_round1_natural_spawn_ticks | round-1 reds at 36, 71, ..., 701 after round start | rounds.md §2, ES §8.3 |
 | test_engine_spawning::test_sent_wave_spawn_spacing | RedGroup1 offsets 13, 19, ..., 55 | bloon_sends.md, ES §8.3 |
-| test_engine_spawning::test_sixth_enqueue_fails | queue of 5 | ES §8.1 |
+| test_engine_spawning::test_sixth_enqueue_is_accepted_by_the_receiver | the receiver never refuses (6 queued) | ES §8.2 |
 | test_round_flow::test_round1_starts_on_tick_360 | 360 | ES §2.4 (InitialRoundDelay 6 s) |
 | test_round_flow::test_idle_round2_start_is_the_failsafe | idle vs idle: round 2 at 360 + 1361 (window 11.675 + 10 + 1 s) | ES §2.4, UNKNOWN 9 |
 | test_round_flow::test_both_cleared_round2_start, test_host_only_clear_starts_after_4_5, test_failsafe_start | min(host + 4.5, guest + 4.0, host-last + 2.0); fail-safe | ES §2.4 |

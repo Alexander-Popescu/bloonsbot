@@ -1,17 +1,18 @@
 """Buying sends (ES §8.1-8.2; research/bloon_sends.md).  [WS5]
 
 ``CBloonSpawningScreen::SendBloons`` on the sender's client:
-1. Refuse if the target's queue is full. The real client checks its *mirror* of the opponent's queue; the sim
-   approximates it per ``UnknownsConfig.sender_queue_check``.
+1. Refuse if the target's queue is full. The real client checks its *mirror* of the opponent's queue (CONFIRMED,
+   :func:`queued_against`, ``UnknownsConfig.sender_queue_check`` "mirror"); the receiver never refuses a wave.
 2. Require ``cost <= cash``.
 3. ``RemoveMoney(cost)`` and ``UpdateIncome(eco)`` on the sender, immediately.
 4. Post a ``sent_wave`` message (``match.network``). It enters the receiver's authoritative queue one network
    latency later (``engine.spawning.enqueue_sent_wave``). No ``BloonSpawnTimeMul``/``GapMul`` is applied to sends.
 
 * cost = ``Cost * prod(general cost factors) * (camo ? CamoCostMod * prod(camo factors) : 1)
-  * (regrow ? RegenCostMod * prod(regrow factors) : 1)``. Camo/regrow are not offered for MOAB-class. [RE-BLOONS]
-  CONFIRMED float32 in the order of CalculateSetCost (``UnknownsConfig.send_cost_arithmetic = "float32"``).
-  The game itself ignores camo/regrow for MOAB-class prices; the sim rejects such a request (MODIFIER_LOCKED).
+  * (regrow ? RegenCostMod * prod(regrow factors) : 1)``. [RE-BLOONS] CONFIRMED float32 in the order of
+  CalculateSetCost (``UnknownsConfig.send_cost_arithmetic = "float32"``).
+* [fix-sends] CONFIRMED: a MOAB-class send accepts camo/regrow (the toggles are global): its price ignores them
+  (type > 0xfff) and its bloons get neither status (MOAB-class StatusImmunity lists Camo and Regen).
 * eco = ``IncomeChange * BloonSpawnIncomeMul * (MonkeyTown: x(1 + m) if IncomeChange >= 0 else x(1 - m)) * power
   factors`` ([RE-BLOONS] CONFIRMED float32 result of double math); camo/regrow don't change it. Monkey Town
   ownership: ``UnknownsConfig.monkey_town_upgrade`` (CONFIRMED MonkeyVillage path 0 tier >= 3).
@@ -36,7 +37,7 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from bloonsim.constants import BLOON_TYPE_FLAGS, MOAB_CLASS_MIN_FLAG, SEND_QUEUE_SIZE
+from bloonsim.constants import BLOON_TYPE_FLAGS, DT, MOAB_CLASS_MIN_FLAG, SEND_QUEUE_SIZE
 from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
@@ -118,8 +119,12 @@ def quote(ms: "MatchState", gd: "GameData", player: int, bloonset: str, camo: bo
 
     moab = is_moab_class(gd, d.bloon)
     camo_round, regrow_round = modifier_unlock_rounds(ms, gd)
-    camo_ok = not moab and rnd >= camo_round
-    regrow_ok = not moab and not rules.disable_regen_bloons and rnd >= regrow_round
+    # [fix-sends] the toggles are global (UpdateAvailability: round only); a MOAB-class send accepts them: the price
+    # skips them (CalculateSetCost: type <= 0xfff only, @0x1004b4543) and the Camo/Regen statuses that
+    # CBloonWave::SpawnBloon adds (@0x10034adb7 / @0x10034ade6) are refused by StatusImmunity (AddStatusEffect
+    # @0x100172b53). Swamp trace 31189-32826: 17 ZOMGGroup1 with camo and regen, the ZOMG (31348) has neither status.
+    camo_ok = rnd >= camo_round
+    regrow_ok = not rules.disable_regen_bloons and rnd >= regrow_round
     modifiers_allowed = (not camo or camo_ok) and (not regrow or regrow_ok)
 
     side = ms.sides[player]
@@ -173,14 +178,55 @@ def quote(ms: "MatchState", gd: "GameData", player: int, bloonset: str, camo: bo
                      unlocked=unlocked, modifiers_allowed=modifiers_allowed)
 
 
-def queued_against(ms: "MatchState", sender: int) -> int:
-    """Sender-side view of the receiver's queue size (``UnknownsConfig.sender_queue_check``)."""
+def _arrival_tick(deliver_at: float, now: float, tick: int, posted_tick: int) -> int:
+    """The tick whose phase NETWORK delivers a message (``match.network``: ``deliver_at <= time``, one ``DT`` per
+    tick, never the posting tick; the rounding of ``analysis.sends.sender_view``). Mirrored in ``fs_round.cpp``."""
+    return max(tick + max(0, math.ceil((deliver_at - now) / DT - 1e-9)), posted_tick + 1)
+
+
+def queued_against(ms: "MatchState", sender: int, gd: "GameData | None" = None) -> int:
+    """The sender's *mirror* of the receiver's queue size (``UnknownsConfig.sender_queue_check``, ES §8.1).
+
+    "mirror" (default): ``SendBloons`` @0x1004b4bcc tests ``IsBloonSendQueueFull`` @0x100157302 (``size(rm+0x48) >=
+    CGameRules+0x3a4``) on the target ``CGame`` it is given (``rdx+0xe0 -> +0xf8``, @0x1004b4bf8), the sender's local
+    mirror of the opponent's field, which got every earlier send at its purchase (``SendBloonWave(sendNet=1)``
+    @0x1004b4da2) and runs the same head-only queue. The receiver gets each wave one latency later and never tests
+    the size (``HandleSentBloonWave`` @0x1004dd1b3). In the sim's lockstep the mirror is therefore the receiver's
+    queue as it will be when this purchase arrives: every queued and in-flight wave of this sender whose last spawn
+    comes on or after the arrival tick. With ``network_latency_s`` 0 that is the queue plus the sends in flight,
+    minus the head when its last bloon spawns in this tick. Each wave's ticks follow the exact float32 recurrence
+    (``spawning.wave_remaining_ticks``); an in-flight wave is costed with the receiver's live PlayerSent modifiers
+    (without ``gd`` it is counted as present: with latency 0 it cannot finish before a later arrival).
+    "queue_plus_in_flight": the old approximation (no head subtraction)."""
+    from bloonsim.engine.spawning import sent_wave_runtime, wave_remaining_ticks
     from bloonsim.match import network
 
     receiver = 1 - sender
-    queued = len(ms.sides[receiver].spawner.send_queue)
-    in_flight = len(network.in_flight(ms, "sent_wave", sender))
-    return queued + in_flight
+    side = ms.sides[receiver]
+    queue = side.spawner.send_queue
+    flight = network.in_flight(ms, "sent_wave", sender)
+    if ms.config.unknowns.sender_queue_check == "queue_plus_in_flight":
+        return len(queue) + len(flight)
+    now = ms.time
+    t = ms.tick
+    arrive = _arrival_tick(now + float(ms.config.unknowns.network_latency_s), now, t, t)
+    cursor = t  # first tick the next wave can tick (the head ticks in this tick's ROUND_SPAWNING)
+    present = 0
+    for w in queue:
+        finish = cursor + wave_remaining_ticks(w) - 1
+        cursor = finish + 1
+        present += finish >= arrive
+    if flight and gd is None:
+        return present + len(flight)
+    if flight:
+        for m in flight:
+            a = _arrival_tick(m.deliver_at, now, t, m.posted_tick)
+            w = sent_wave_runtime(gd, m.payload["bloonset"], camo=False, regrow=False, sender=sender,
+                                  modifiers=side.spawn_modifiers)
+            finish = max(a, cursor) + wave_remaining_ticks(w) - 1  # empty queue on arrival: ticks at once (G4)
+            cursor = finish + 1
+            present += finish >= arrive
+    return present
 
 
 def buy_send(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, action: "SendBloons",
@@ -201,12 +247,11 @@ def buy_send(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, 
         return reject(RejectReason.SEND_LOCKED)
     if not q.modifiers_allowed:
         return reject(RejectReason.MODIFIER_LOCKED)
-    if ms.config.unknowns.sender_queue_check != "queue_plus_in_flight":
+    if ms.config.unknowns.sender_queue_check not in ("mirror", "queue_plus_in_flight"):
         ctx.report_unknown("sender_queue_check", f"unsupported value {ms.config.unknowns.sender_queue_check!r}")
-    # [spectator] a SendBloons in a spectator match is the owner's sent-wave message, already past the owner's own
-    # queue check (on the owner's mirror of the receiver's queue, which the spectator does not have): no sender-side
-    # check; the wave enters the receiver's queue on delivery (enqueue_sent_wave's IsBloonSendQueueFull still applies)
-    if not getattr(ms.config, "spectator", False) and queued_against(ms, player) >= SEND_QUEUE_SIZE:
+    # [spectator] a Battles TV spectator never runs SendBloons: a send reaches it as network event 18
+    # (HandleSentBloonWave, no queue test), already accepted by the real sender's mirror check
+    if not getattr(ms.config, "spectator", False) and queued_against(ms, player, gd) >= SEND_QUEUE_SIZE:
         return reject(RejectReason.QUEUE_FULL)
     if not economy.spend(ms, ctx, player, q.cost):
         return reject(RejectReason.INSUFFICIENT_CASH, cost=q.cost)

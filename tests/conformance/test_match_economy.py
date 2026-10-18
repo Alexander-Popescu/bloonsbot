@@ -138,6 +138,22 @@ def test_camo_locked_in_round_11(gd):
     assert not r.accepted and r.reason is RejectReason.MODIFIER_LOCKED
 
 
+def test_camo_regen_zomg_send_costs_the_base_price_and_spawns_plain(gd):
+    """ES §8.1 [fix-sends]: the camo/regen toggles reach a MOAB-class send (price unchanged, CalculateSetCost type
+    > 0xfff) and the spawned blimp gets neither status (StatusImmunity). Swamp trace tick 31348: plain ZOMG."""
+    m = _round_match(gd, 30, cash=100_000.0)
+    (r,) = _send(m, 0, "ZOMGGroup1", camo=True, regrow=True)
+    assert r.accepted and r.info["cost"] == 10000.0
+    side = m.state.sides[1]
+    for _ in range(300):  # ZOMGGroup1: one ZOMG, Interval 1.0 -> about 2 s after the arrival
+        m.step()
+        side = m.state.sides[1]
+        if side.bloons.n:
+            break
+    b = side.bloons
+    assert b.n == 1 and not b.camo[0] and not b.regrow[0] and int(b.id[0]) not in b.statuses
+
+
 def test_sixth_send_is_queue_full(gd):
     m = _round_match(gd, 2, cash=10_000.0)
     rs = _send(m, 0, *["RedGroup1"] * 6)

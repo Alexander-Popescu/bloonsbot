@@ -194,6 +194,9 @@ static PyObject* sim_inflight_sends(PySim* self, PyObject* a) {
         if (m.kind == K::sent_wave && m.sender == sender) q++;
     return PyLong_FromLongLong(q);
 }
+static PyObject* sim_queued_against(PySim* self, PyObject* a) {
+    return PyLong_FromLongLong(queued_against(*self->s, (int)(PyLong_AsLong(a) & 1)));
+}
 static PyObject* sim_sent_alive(PySim* self, PyObject* a) {
     const Bloons& b = self->s->sides[PyLong_AsLong(a) & 1].bloons;
     for (i64 i = 0; i < b.n; i++)
@@ -251,6 +254,7 @@ static PyMethodDef SIM_METHODS[] = {
     {"income", (PyCFunction)sim_income, METH_O, ""},
     {"queue_len", (PyCFunction)sim_queue_len, METH_O, ""},
     {"inflight_sends", (PyCFunction)sim_inflight_sends, METH_O, ""},
+    {"queued_against", (PyCFunction)sim_queued_against, METH_O, "match.sends.queued_against (the sender's mirror)."},
     {"sent_alive", (PyCFunction)sim_sent_alive, METH_O, ""},
     {"n_bloons", (PyCFunction)sim_n_bloons, METH_O, ""},
     {"result", (PyCFunction)sim_result, METH_NOARGS, ""},

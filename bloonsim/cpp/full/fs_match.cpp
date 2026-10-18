@@ -501,13 +501,6 @@ static ActionRes make_result(Ctx& c, const PendingAction& a, bool ok, int reason
     return r;
 }
 
-static i64 queued_against(const State& s, int sender) {
-    i64 q = (i64)s.sides[1 - sender].spawner.send_queue.size();
-    for (auto& m : s.network)
-        if (m.kind == K::sent_wave && m.sender == sender) q++;
-    return q;
-}
-
 static ActionRes do_send(Ctx& c, const PendingAction& a) {
     const Data& d = c.d;
     int player = (int)a.player;
@@ -522,8 +515,8 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
     if (ur < 0) ur = 0;
     bool unlocked = r.can_send_bloons && rnd >= ur;
     bool moab = sd.moab;
-    bool camo_ok = !moab && rnd >= r.camo_unlock_round;
-    bool regrow_ok = !moab && !r.disable_regen_bloons && rnd >= r.regen_unlock_round;
+    bool camo_ok = rnd >= r.camo_unlock_round;  // MOAB-class accepts the toggles (match.sends.quote)
+    bool regrow_ok = !r.disable_regen_bloons && rnd >= r.regen_unlock_round;
     bool allowed = (!a.camo || camo_ok) && (!a.regrow || regrow_ok);
     double m = 1.0;
     if (a.camo && !moab) m = f32(m * f32(r.camo_cost_mod));

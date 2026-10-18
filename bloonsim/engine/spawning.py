@@ -17,7 +17,8 @@ Engine rules (ES §2.1 step 4, §8.3; research/rounds.md §2), all CONFIRMED:
     tick's ``CRoundManager::Process``; observed on Battles TV mirrors).
 * ``SpawnBloon``: decrement the count, build the bloon, add Camo/Regen if flagged, add the Freeplay status when
   round > TargetRound, then ``engine.bloons.add_bloon(sent=...)``.
-* A field holds at most ``SEND_QUEUE_SIZE`` (5) waiting sent waves (``IsBloonSendQueueFull``).
+* ``IsBloonSendQueueFull`` (size >= ``SEND_QUEUE_SIZE`` = 5) is only tested by the *sender* on its mirror
+  (``match.sends``); the receiving field enqueues every arriving wave, so its queue may exceed 5.
 
 WS2 notes:
 * The parse-time multipliers are applied here in float32, one rounding per operation (``CRoundFactory::Create``
@@ -161,11 +162,15 @@ def sent_wave_runtime(gd: "GameData", bloonset: str, *, camo: bool, regrow: bool
 def enqueue_sent_wave(side: "SideState", gd: "GameData", ctx: "StepContext", bloonset: str, *, camo: bool,
                       regrow: bool, sender: int) -> bool:
     """``SendBloonWave`` on the receiving field (called when the network message arrives). Copies the field's
-    alive PlayerSent spawn modifiers as WaveModifiers. Returns False if the queue is full.
+    alive PlayerSent spawn modifiers as WaveModifiers. Always returns True: the receiver never refuses a wave.
+
+    [fix-sends] CONFIRMED: ``CGameScreen::HandleSentBloonWave`` @0x1004dcf4e calls ``SendBloonWave(..., sendNet=0)``
+    (@0x1004dd1b3) with no queue test, and ``SendBloonWave`` @0x1001567ae has none either; the only callers of
+    ``IsBloonSendQueueFull`` are the sender's ``CBloonSpawningScreen::SendBloons`` (@0x1004b4c06, on its mirror) and
+    ``battle_cards::can_use_bloon_card`` (@0x10012ef63). So a queue can exceed ``SEND_QUEUE_SIZE`` when the sender's
+    mirror runs ahead (the swamp Battles TV trace holds 6 waves on field 0 in frame 3659).
 
     The SEND_QUEUED event is emitted by the caller (WS5's ``sent_wave`` network handler, with ``accepted``)."""
-    if is_send_queue_full(side):
-        return False
     w = sent_wave_runtime(gd, bloonset, camo=camo, regrow=regrow, sender=sender, modifiers=side.spawn_modifiers)
     w.queued_tick = ctx.tick
     sp = side.spawner

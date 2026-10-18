@@ -133,6 +133,28 @@ def test_arrives_on_opponent_field_one_latency_later(gdf, power):
     assert f32(float(p["Duration"])) - sm.remaining <= 2 * DT + 1e-6  # the window starts on arrival
 
 
+def test_spectator_applies_the_boost_in_the_cast_tick(gdf):
+    """[spectator] one message carries the cast (HandleActivatedBloonBoost @0x1004db6aa -> ActivateBloonBoost fires the
+    tasks on the target mirror at once): the window starts before the cast tick's BLOONS upkeep. A normal match still
+    delivers the bloon_boost message one tick later (match.network)."""
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import Match
+
+    lo = Loadout(TOWERS, ("BloonPower_Boost",))
+    m = Match.new(MatchConfig(map_name="park", loadouts=(lo, lo), ruleset=RULESET, spectator=True), gdf)
+    for t in m.state.players[0].powers:
+        t.elapsed = 1000.0
+    _activate(m, "BloonPower_Boost")
+    (sm,) = m.state.sides[1].spawn_modifiers
+    assert sm.remaining == f32(f32(12.0) - DT)
+    assert not [x for x in m.state.network if x.kind == "bloon_boost"]
+    n = _match(gdf, "BloonPower_Boost")
+    _activate(n, "BloonPower_Boost")
+    assert not n.state.sides[1].spawn_modifiers
+    n.step()
+    assert n.state.sides[1].spawn_modifiers[0].remaining == f32(f32(12.0) - DT)
+
+
 @pytest.mark.parametrize("power", OPPONENT_POWERS)
 def test_no_unimplemented_events(gdf, power):
     from bloonsim.match.events import EventKind
@@ -447,6 +469,81 @@ def test_moab_speed_status_slows_down_track_time(gdf):
 
 
 # ------------------------------------------------------------------------------------------------------------------
+# visual statuses (CBloonManager::Add step 7) [fix-sends]
+# ------------------------------------------------------------------------------------------------------------------
+
+FX = STATUS_FLAGS["BloonSpeedBoostEffect"]
+MOAB_FX = STATUS_FLAGS["MOABSpeedBoostEffect"]
+HEALTH_FX = STATUS_FLAGS["MOABHealthBoostEffect"]
+
+
+def test_particle_effect_status_rides_with_the_boost(gdf):
+    m = _armed(gdf, "BloonPower_Boost")
+    side = m.state.sides[1]
+    bid, _ = _spawn(m, gdf, "Blue")
+    sts = side.bloons.statuses[bid]
+    assert list(sts) == [BOOST, FX]  # step 6 then step 7a
+    fx, sp = sts[FX], sts[BOOST]
+    assert (fx.remaining, fx.duration, fx.layers_left, fx.speed_scale) == (sp.remaining, sp.duration, -1, 1.0)
+
+
+def test_particle_effect_expires_strictly_below_zero(gdf):
+    """CParticleEffectStatusEffect::Process: expired at 0 > remaining; CModifySpeedStatusEffect at 0 >= remaining."""
+    from bloonsim.engine import status
+
+    m = _armed(gdf, "BloonPower_Boost")
+    side = m.state.sides[1]
+    bid, row = _spawn(m, gdf, "Red")
+    for st in side.bloons.statuses[bid].values():
+        st.remaining = DT  # exactly one tick left
+    status.tick_statuses(side, gdf, _ctx(m, gdf), row)
+    assert list(side.bloons.statuses[bid]) == [FX]  # remaining 0: the speed status is gone, the visual one stays
+    status.tick_statuses(side, gdf, _ctx(m, gdf), row)
+    assert bid not in side.bloons.statuses
+
+
+def test_particle_effect_child_copy_keeps_the_remaining_time(gdf):
+    from bloonsim.engine import status
+
+    m = _armed(gdf, "BloonPower_Boost")
+    side = m.state.sides[1]
+    parent, _ = _spawn(m, gdf, "Blue")
+    for st in side.bloons.statuses[parent].values():
+        st.remaining = f32(3.25)
+    kid = _spawn(m, gdf, "Red", sent=False)[0]
+    status.on_pop(side, parent, [kid], gd=gdf, ctx=_ctx(m, gdf))
+    sts = side.bloons.statuses[kid]
+    assert sts[BOOST].remaining == sts[BOOST].duration != f32(3.25)  # GetCopy: the full duration back
+    assert sts[FX].remaining == sts[FX].duration == f32(3.25)  # GetCopy: duration = the parent's remaining
+
+
+def test_compound_effect_on_moab_class_only(gdf):
+    """MOAB Boost's CompoundEffect "{type}_trail.json" exists for moab/bfb/zomg only: MOABSpeedBoostEffect, one layer
+    (dropped on pop), expired at remaining <= 0."""
+    from bloonsim.engine import status
+
+    m = _armed(gdf, "BloonPower_MoabBoost")
+    side = m.state.sides[1]
+    bfb, row = _spawn(m, gdf, "BFB")
+    sts = side.bloons.statuses[bfb]
+    assert set(sts) == {BOOST, FX, MOAB_FX} and sts[MOAB_FX].layers_left == 1
+    kids = [_spawn(m, gdf, "MOAB", sent=False)[0] for _ in range(2)]
+    status.on_pop(side, bfb, kids, gd=gdf, ctx=_ctx(m, gdf))
+    assert all(MOAB_FX not in side.bloons.statuses[k] and BOOST in side.bloons.statuses[k] for k in kids)
+    zomg, zrow = _spawn(m, gdf, "ZOMG")
+    side.bloons.statuses[zomg][MOAB_FX].remaining = DT
+    status.tick_statuses(side, gdf, _ctx(m, gdf), zrow)
+    assert MOAB_FX not in side.bloons.statuses[zomg]
+
+
+def test_bonus_health_effect_not_emitted(gdf):
+    """BonusHealthEffect's lifetime follows the armour animation: not emitted (docs/simulator/powers/bloon.md)."""
+    m = _armed(gdf, "BloonPower_EmpoweredMoabs")
+    bid, _ = _spawn(m, gdf, "ZOMG")
+    assert HEALTH_FX not in m.state.sides[1].bloons.statuses[bid]
+
+
+# ------------------------------------------------------------------------------------------------------------------
 # Mega Boost (banned in normal lobbies)
 # ------------------------------------------------------------------------------------------------------------------
 
@@ -508,8 +605,10 @@ def test_bridge_refuses_empty_regrow_history_and_overlap(gdf):
     from bloonsim.fast import bridge
 
     m = _armed(gdf, "BloonPower_UpgradeBloons")
-    _spawn(m, gdf, "Red", regrow=True)
+    bid, _ = _spawn(m, gdf, "Red", regrow=True)
     m.state.sides[1].spawn_modifiers.clear()
+    assert bridge.check_supported(m.state, gdf) == "status params"  # the visual status carries the power's filter
+    del m.state.sides[1].bloons.statuses[bid]
     assert bridge.check_supported(m.state, gdf) == "empty regrow history"
     m = _armed(gdf, "BloonPower_Boost")
     assert bridge.check_supported(m.state, gdf) is None

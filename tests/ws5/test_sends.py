@@ -101,12 +101,23 @@ def test_camo_regrow_offset_knob(new_match):
     assert quote(m.state, m.gd, 0, "BlueGroup1", True, False).modifiers_allowed
 
 
-def test_moab_class_never_camo(new_match):
+def test_moab_class_accepts_camo_regrow_at_the_base_price(new_match):
+    """[fix-sends] CalculateSetCost skips camo/regrow for types > 0xfff; the send is accepted (swamp trace: 17 ZOMGGroup1
+    with camo and regen)."""
     m = _static(new_match)
     set_round(m, 30)
     m.state.players[0].cash = 10_000.0
-    (res,) = _send(m, 0, SendBloons("MOABGroup1", camo=True))
-    assert not res.accepted and res.reason is RejectReason.MODIFIER_LOCKED
+    base = quote(m.state, m.gd, 0, "MOABGroup1", False, False).cost
+    (res,) = _send(m, 0, SendBloons("MOABGroup1", camo=True, regrow=True))
+    assert res.accepted and res.info["cost"] == base
+    assert m.state.players[0].cash == 10_000.0 - base
+
+
+def test_moab_class_toggles_still_need_their_unlock_round(new_match):
+    m = _static(new_match)
+    set_round(m, 11)
+    m.state.players[0].cash = 10_000.0
+    assert not quote(m.state, m.gd, 0, "MOABGroup1", True, False).modifiers_allowed
 
 
 def test_float32_cost_knob(new_match):
@@ -136,6 +147,76 @@ def test_queue_full_against_receiver_queue(new_match):
     assert len(m.state.sides[1].spawner.send_queue) == 3
     results = _send(m, 0, *[SendBloons("RedGroup1") for _ in range(3)])
     assert [r.reason for r in results] == [None, None, RejectReason.QUEUE_FULL]
+
+
+def _fill_receiver_queue(m, head_timer: float, head_left: int = 1) -> None:  # noqa: ANN001
+    """Five RedGroup1 waves in field 1's queue; the head has ``head_left`` bloons left and timer ``head_timer``."""
+    from bloonsim.engine.spawning import sent_wave_runtime
+
+    q = m.state.sides[1].spawner.send_queue
+    q.clear()
+    for i in range(5):
+        w = sent_wave_runtime(m.gd, "RedGroup1", camo=False, regrow=False, sender=0)
+        if i == 0:
+            w.remaining_count, w.timer = head_left, head_timer
+        q.append(w)
+
+
+def test_mirror_drops_the_head_finishing_this_tick(new_match):
+    """[fix-sends] ES §8.1: the sender tests its mirror, which holds the receiver's queue one latency ahead. At
+    latency 0 a head whose last bloon spawns in this tick is gone when the purchase arrives (swamp trace tick 1457:
+    BlueGroup1 accepted against 5 queued waves, head 1 bloon left)."""
+    from bloonsim.constants import DT
+    from bloonsim.f32 import f32
+    from bloonsim.match.sends import queued_against
+
+    m = _static(new_match)
+    set_round(m, 2)
+    _fill_receiver_queue(m, head_timer=f32(f32(0.1) - DT))  # timer + dt >= interval: last spawn this tick
+    assert queued_against(m.state, 0, m.gd) == 4
+    (res,) = _send(m, 0, SendBloons("RedGroup1"))
+    assert res.accepted
+
+
+def test_mirror_keeps_a_head_still_spawning(new_match):
+    from bloonsim.match.sends import queued_against
+
+    m = _static(new_match)
+    set_round(m, 2)
+    _fill_receiver_queue(m, head_timer=-0.1)  # its last bloon is 12 ticks away
+    assert queued_against(m.state, 0, m.gd) == 5
+    (res,) = _send(m, 0, SendBloons("RedGroup1"))
+    assert res.reason is RejectReason.QUEUE_FULL
+
+
+def test_mirror_with_latency_counts_heads_done_before_arrival(new_match):
+    """With latency L the purchase arrives ~L later: waves finishing before that are not in the mirror."""
+    from bloonsim.match.sends import queued_against
+
+    m = _static(new_match, unknowns=UnknownsConfig(network_latency_s=0.5))  # 30 ticks
+    set_round(m, 2)
+    _fill_receiver_queue(m, head_timer=-0.1, head_left=1)  # head done in 12 ticks, the next one ~54 later
+    assert queued_against(m.state, 0, m.gd) == 4
+
+
+def test_old_sender_queue_check_knob(new_match):
+    from bloonsim.constants import DT
+    from bloonsim.f32 import f32
+    from bloonsim.match.sends import queued_against
+
+    m = _static(new_match, unknowns=UnknownsConfig(sender_queue_check="queue_plus_in_flight"))
+    set_round(m, 2)
+    _fill_receiver_queue(m, head_timer=f32(f32(0.1) - DT))
+    assert queued_against(m.state, 0, m.gd) == 5
+
+
+def test_spectator_never_runs_the_queue_check(new_match):
+    """[spectator] a spectator only receives sends (event 18 -> HandleSentBloonWave, no queue test)."""
+    m = _static(new_match, spectator=True)
+    set_round(m, 2)
+    _fill_receiver_queue(m, head_timer=-0.1)
+    (res,) = _send(m, 0, SendBloons("RedGroup1"))
+    assert res.accepted
 
 
 def test_five_moab_groups_clamp_income_to_zero(new_match):
