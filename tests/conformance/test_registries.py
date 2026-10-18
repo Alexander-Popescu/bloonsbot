@@ -291,7 +291,10 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/app.py", "ui/__main__.py", "ui/huma
                       "match/pool.py"}
 # the screen I/O layer (bloonsim/screen) is outside the simulation: it times captures and input on the wall clock
 # and seeds numpy RNGs for synthetic test noise; nothing in the simulator imports it
-NONDETERMINISM_EXEMPT_DIRS = ("screen/",)
+# the evaluation harness (bloonsim/eval) is outside the simulation too: it stamps reports with the date and commit,
+# reports wall time, and draws every game's jitter from `numpy.random.SeedSequence([seed, i])` (deterministic given
+# the seed); nothing in the simulator or the decision layer imports it
+NONDETERMINISM_EXEMPT_DIRS = ("screen/", "eval/")
 
 
 def _py_files():
