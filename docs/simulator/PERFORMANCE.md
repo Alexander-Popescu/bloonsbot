@@ -484,6 +484,51 @@ removed source towers, native `apply_status` against Python, import/export, refu
 ticks, `require_native`, `python_ticks == 0`); `tools/diff_engines.py --scenario
 tests.fast.test_status_native:scenario_<family>_<live|gone>`.
 
+### 9.3 Package 0b status: native tower actions and stop conditions (2026-10-18, branch `cpp-actions`)
+
+**Package 0b status.** C3 is done for every native tower type: `bloonsim/cpp/full/fs_actions.cpp` (+ `fs_actions.h`,
+included by `fs.h`) applies PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility (the button's
+BeginFiring) and TowerCommand (the non-aircraft rejection) in APPLY_ACTIONS exactly as `match.match._do_*`: the same
+validation order, prices (`tower_price`, `sell_value`), placement legality (`data.mask.mask_allows` on the mask added
+by `static.ensure_map` -> `Data.add_mask`, `footprints_overlap` on world float32 positions), `create_tower` (id, the
+`side{i}.clock_seed` MINSTD seed, default manual target, weapons, `has_aura` / `can_rotate`, placement sequence),
+`draw_sort_towers`, `apply_upgrade` (weapon sync, `weapon_detached`, targeting rules, the upgrade-set target mode
+sequence, RNG step), the sold flag with removal after the tower's Process (`fs_towers.cpp`; `remove_tower` kills
+TerminateOnTowerRemoved projectiles, gives the others the `gone_tower` GoneTower object and calls package 1's
+`status_make_gone_tower` / `status_on_tower_removed`), and every Event / ActionResult (incl. ACTION_REJECTED and the
+`TowerCommand:<cmd>` unimplemented report) in Python's order and types. Per-spec lifecycle data comes from
+`compile_spec()["life"]`; an upgrade's spec is compiled on demand through `Data.set_spec_compiler` (the Python
+`ensure_spec`). `bridge.pending_pack` carries the arguments (kinds 3..11, a 10th "extra" tuple), the state pack carries
+the config loadouts; `_cfull` ABI 6.
+
+What still runs the action's tick on Python (`tower_actions_precheck` -> `Sim.step` code 2, reason from
+`bridge.due_action_reason`): a placement of a type outside the native set or whose base spec does not compile; a
+lifecycle the C++ engine does not create (`life["reason"]`: Duration, AircraftList, auras, AllowFiringOnlyOnRoundStart
+weapons (`on_tower_upgraded` rescale, package 5), CanBeOverlapped types); an upgrade to such a spec (Dart x/4, Tack
+4/x, ...); an upgrade naming an unknown id after a placement in the same tick; a sale under RoundSellPriceModifier or
+whose GoneTower a status / status-applying projectile reads; CollectAt / WithdrawBank (plumbing only, until package 5
+`cpp-collect` merges); the lobby Monkey Farmer; non-int / non-str arguments. Overclock (tap / pick) and flight commands
+stay with packages 7 and 6.
+
+**Stop conditions.** `Sim.step(n, skip_first=False, stop=(lives_below_0, lives_below_1, round_reached, queue_empty))`
+returns code 3 when one holds before a tick (the first included); `Rollout.step(n, stop=StopWhen(...))` exposes it and
+`Rollout.stopped` names the condition ("lives0", "lives1", "round", "queue"); the Python fallback ticks test the same
+conditions (`StopWhen.hit`). `queue_empty=S`: field S has an empty send queue and no sent wave in flight toward it.
+
+**Verification.** `tools/diff_engines.py --match tests/fast/data/native_easy.json:tests/fast/data/native_easy.json
+--map mine --rounds 30 --strict --every 1` (Dart / Tack / Super scripted players, 470 actions incl. 44 upgrades and
+Bloon Boost): 32,365 ticks all native, no divergence; park 7,600 ticks every tick: no divergence. Tests:
+`tests/fast/test_actions_native.py` (the recorded scripted match replayed on a strict Rollout, 12,000 ticks, digests
+every 60, zero Python ticks; every rejection reason; the one-tick fallback of an unsupported upgrade; UseAbility on
+SuperMonkey x/4; stop conditions native and on Python); `test_full_tick.py::test_native_tower_actions_identical` now
+requires zero Python ticks.
+
+**Python reference notes.** `towers.draw_sort_towers`'s comparator is not a strict weak order when two different
+CanBeOverlapped types are compared (`less(a, b)` and `less(b, a)` are both true), so the order then depends on the
+sort algorithm (timsort here, libc++ insertion sort in the game); fs_actions.cpp refuses such types instead of guessing.
+`data.mask._sqrtf` takes `v ** 0.5` (C `pow`), mirrored as `std::pow(v, 0.5)`. The land mask test allows PATH pixels
+(a Dart Monkey can be placed on parts of park's track in both engines); not checked against the game here.
+
 ## 10. Benchmarks and baseline 2026-10-17
 
 The training-shaped benchmark set the Phase C porters measure against (`tools/bench/`, `tools/bench_sim.py suite`),

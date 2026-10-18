@@ -258,6 +258,30 @@ def test_unsupported_upgrade_falls_back_one_tick(gd, cfull, wave1):
     assert r.python_ticks > 0 and m.state.sides[0].towers[d1].upgrade_seq == (1, 1, 1, 1)
 
 
+def test_use_ability_begin_path(gd, cfull, wave1):
+    """UseAbility on SuperMonkey x/4 (a ManuallyFired MultiLayerDamage slot, native since package 1): the button's
+    BeginFiring at APPLY_ACTIONS, fired by the TOWERS phase; not-ready / slot rejections; digest-equal every tick."""
+    from bloonsim.match.actions import PlaceTower, SendBloons, UpgradeTower, UseAbility
+
+    m, r = _pair(gd, wave1)
+    a0, = _spots(gd, m, 0, 1)
+    _run(m, r, {1: [(0, PlaceTower("SuperMonkey", *a0))]}, 2)
+    s, = m.state.sides[0].towers
+    n0 = len(m.state.action_results)
+    plan = {1: [(0, UpgradeTower(s, 1))] * 4,
+            3: [(0, UseAbility(s, slot=0))],
+            400: [(1, SendBloons("RedGroup1"))] * 3}
+    for k in range(6):
+        plan.setdefault(420 + 300 * k, []).extend([(0, UseAbility(s)), (0, UseAbility(s))])
+    _run(m, r, plan, 2300)
+    got = _reasons(m.state, n0)
+    assert got[:4] == [("UpgradeTower", True, None)] * 4, got
+    abil = [g for g in got if g[0] == "UseAbility"]
+    assert abil[0] == ("UseAbility", False, "no_ability")  # slot 0 is not the ability slot
+    assert ("UseAbility", True, None) in abil and ("UseAbility", False, "ability_not_ready") in abil, abil
+    assert r.python_ticks == 0
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # stop conditions
 # ---------------------------------------------------------------------------------------------------------------
