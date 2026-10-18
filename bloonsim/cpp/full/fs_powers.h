@@ -144,6 +144,11 @@ struct PowSpec {
     bool mega = false;
     i64 mega_rule = -1;
     std::vector<int> mega_excluded, mega_temple;
+    // [B-144] category Tower with a root task reading the weapon target (powers_tower._uses_target: Bloon Snipe):
+    // GetStrongestBloon((0, 0), wtr) picks it (fs_powers.cpp strongest_bloon)
+    bool target = false;
+    // [B-147] PW_TRACK_PLACED with PlacementMode InstantUse: the power tower at powers_track.instant_use_position
+    bool instant = false;
 };
 
 struct Ctx;

@@ -186,6 +186,11 @@ static void live_head(Ctx& c, TCtx& t, LiveTask& l, const TaskNode& n) {
     l.has_slot = t.has_slot;
     l.weapon_slot = t.weapon_slot;
     l.snap = t.snap;  // modifier_snapshot=tctx.modifier_snapshot
+    // [package 8] spec=None if tctx.ref else task: a power weapon fired without a reference embeds the TaskSpec
+    if (t.spec >= 0 && t.spec < (int)c.d.specs.size() && c.d.specs[t.spec]) {
+        const WeaponSpec* w = c.d.specs[t.spec]->weapon(t.ref_slot);
+        if (w && w->noref) l.emb = n.obj;
+    }
 }
 
 // the live task just added by add_live_task (deque references stay valid while tasks are appended)

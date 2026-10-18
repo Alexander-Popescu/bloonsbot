@@ -271,7 +271,12 @@ def _live_reason(gd: "GameData", task: Any) -> FallbackReason | None:
 
     owner = getattr(task, "owner_tower", None)
     ref, path = task.task_ref
-    if not ref or ref[0] not in ("tower", "aircraft") or not path:  # [package 6] list-aircraft weapons too
+    if not ref or ref[0] == "weapon":  # [package 8] a power weapon's live task (bloonsim/fast/powers.py)
+        from bloonsim.fast.powers import live_ref_reason
+
+        why = live_ref_reason(gd, task) or _live_shape(task)
+        return FallbackReason("task", f"live {task.kind}: {why}", owner) if why else None
+    if ref[0] not in ("tower", "aircraft") or not path:  # [package 6] list-aircraft weapons too
         return FallbackReason("task", f"live {task.kind} reference", owner)
     if not tower_type_native(ref[1]):
         return tower_type_reason(ref[1], owner)
@@ -941,9 +946,15 @@ def _live_pack(gd: "GameData", t: Any) -> tuple:
     from bloonsim.fast.static import ensure_ref_spec
 
     ref, path = t.task_ref
-    spec = ensure_ref_spec(gd, data_for(gd), ref)  # tower or list-aircraft weapon (package 6)
-    head = (t.kind, t.id, t.owner_tower, t.owner_player, spec, int(ref[3]), tuple(path), t.alive)
-    tail = (_mods_pack(t.modifier_snapshot),)
+    emb = None
+    if not ref or ref[0] == "weapon":  # [package 8] a power weapon's task (bloonsim/fast/powers.py live_ref)
+        from bloonsim.fast.powers import live_ref
+
+        spec, slot, emb = live_ref(gd, data_for(gd), t)
+    else:
+        spec, slot = ensure_ref_spec(gd, data_for(gd), ref), int(ref[3])  # tower or list-aircraft weapon (package 6)
+    head = (t.kind, t.id, t.owner_tower, t.owner_player, spec, slot, tuple(path), t.alive)
+    tail = (_mods_pack(t.modifier_snapshot), emb)
     k = t.kind
     if k in _TIMER_KINDS:
         e = t.effect
@@ -966,8 +977,9 @@ def _live_unpack(t: tuple) -> Any:
     from bloonsim.engine.tasks.core import AoeState, ChainState, TimerState
 
     kind, tid, owner, player, ref, path, alive = t[:7]
-    r = t[7:-1]
-    snap = tuple(_mod_unpack(m) for m in t[-1])
+    r = t[7:-2]
+    snap = tuple(_mod_unpack(m) for m in t[-2])
+    emb = t[-1]  # [package 8] the embedded TaskSpec of a no-reference power task (None with a reference)
     if kind in _TIMER_KINDS:
         (delay, indices, origin, elapsed, loops_left, heading, tb, tp, hb, camo, slot, ug, rore, cd, ef) = r
         effect = None if ef is None else dict(zip(_EFFECT_KEYS, ef))
@@ -975,12 +987,12 @@ def _live_unpack(t: tuple) -> Any:
                           indices=indices, origin=origin, elapsed=elapsed, loops_left=loops_left, heading=heading,
                           target_bloon=tb, target_point=tp, hit_bloon=hb, can_hit_camo=camo, weapon_slot=slot,
                           modifier_snapshot=snap, underground_ok=ug, kind=kind, alive=alive, remove_on_round_end=rore,
-                          spec=None, child_dir=cd, effect=effect)
+                          spec=emb, child_dir=cd, effect=effect)
     if kind == "aoe":
         x, y, duration, elapsed, camo, slot, rore, ug = r
         return AoeState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path), x=x, y=y,
                         duration=duration, elapsed=elapsed, can_hit_camo=camo, weapon_slot=slot,
-                        modifier_snapshot=snap, kind=kind, alive=alive, remove_on_round_end=rore, spec=None,
+                        modifier_snapshot=snap, kind=kind, alive=alive, remove_on_round_end=rore, spec=emb,
                         underground_ok=ug)
     if kind == "bloon_spawned_event":
         from bloonsim.engine.tasks.special import SpawnEventState
@@ -988,7 +1000,7 @@ def _live_unpack(t: tuple) -> Any:
         remaining, count, slot, camo, origin, rore = r
         return SpawnEventState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path),
                                remaining=remaining, count=count, weapon_slot=slot, modifier_snapshot=snap,
-                               can_hit_camo=camo, spec=None, origin=origin, kind=kind, alive=alive,
+                               can_hit_camo=camo, spec=emb, origin=origin, kind=kind, alive=alive,
                                remove_on_round_end=rore)
     origin, chain_id, nodes, lit, lines, state, linger, camo, slot, rore = r  # chain
     return ChainState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path), origin=origin,
@@ -996,7 +1008,7 @@ def _live_unpack(t: tuple) -> Any:
                       nodes=[{"timer": np.float32(a), "jumps": j, "x": x, "y": y, "lines": ln} for a, j, x, y, ln in nodes],
                       lit=lit, lines=dict(enumerate(lines)), state=state, linger=linger, can_hit_camo=camo,
                       weapon_slot=slot, modifier_snapshot=snap, kind=kind, alive=alive, remove_on_round_end=rore,
-                      spec=None)
+                      spec=emb)
 
 
 def _task_pack(gd: "GameData", p: Any) -> tuple:

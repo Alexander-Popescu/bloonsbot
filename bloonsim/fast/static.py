@@ -996,6 +996,8 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
     p = task.params
     t = task.type
     d: dict[str, Any] = {"type": t, "disabled": [int(i) for i in (p.get("DisabledTasks") or ())], "children": []}
+    if POWER_STACK:  # [package 8] fs.h TaskNode::obj: the embedded spec of a live task of a no-reference power
+        d["obj"] = task
     if t in COSMETIC_TYPES:
         if task.children and t == "Effect":
             # [tv2-engineer] engine.tasks.core.effect_with_tasks: a live "effect" fires the children at its end

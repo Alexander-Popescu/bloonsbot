@@ -135,6 +135,22 @@ FIXED: dict[str, Zoo] = {
     "power_mega": Zoo(("DartMonkey@2/2", "SuperMonkey@3/0", "DartMonkey@0/3", "DartMonkey@1/0", "SuperMonkey@2/1",
                        "TackTower@3/2"), 2, 26, "park", ticks=2400,
                       powers=("TowerPower_MegaBoost@0", "TowerPower_MegaBoost@1850")),
+    # [B-147] InstantUse track powers (the power tower at powers_track.instant_use_position: Glue Storm's AoE over
+    # time, Spike Storm's 200 RandomFire spikes at the PlacementPosition corner) and the placed Exploding Mega
+    # Pineapples (TimerFire > AoE); [B-144] Bloon Snipe (GetStrongestBloon, the Effect sub-tasks, HoldBloon)
+    "power_instant": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 28, "park", ticks=2400, cash=50000.0,
+                         powers=("TrackPower_GlueStorm@0", "TrackPower_SpikeStorm@30",
+                                 "TrackPower_ExplodingMegaPineapples@60@0.35", "TowerPower_Snipe@90",
+                                 "TrackPower_ExplodingMegaPineapples@200@0.5", "TowerPower_Snipe@700",
+                                 "TrackPower_GlueStorm@1300", "TowerPower_Snipe@1310"),
+                         sends=("MOABSpaced1@80", "CeramicGroup1@85@cr", "MOABSpaced1@690")),
+    # [B-147] the live track tasks: Lightning Bolts (FireOverTime > ChainTasks, placed), Juggerlanche (ScreenWipe:
+    # the shuffled offsets, one juggernaut per tick), Shield (CreateAtPathPoint: an RBEProjectile at each exit)
+    "power_live": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 28, "mine", ticks=2400, cash=50000.0,
+                      powers=("TrackPower_LightningBolts@0@0.3", "TrackPower_Juggerlanche@30", "TrackPower_Shield@60",
+                              "TrackPower_LightningBolts@300@0.6", "TrackPower_Juggerlanche@600",
+                              "TrackPower_LightningBolts@1200@0.45"),
+                      sends=("MOABSpaced1@40", "CeramicGroup1@45@cr", "ZebraGroup1@500@r")),
     # sabotage: "sabotage_power" messages, the tasks on the victim's field, profile tasks (cash multipliers, UI locks)
     "power_sabotage": Zoo(("MonkeyVillage@2/2", "DartMonkey", "TackTower"), 2, 26, "park", ticks=1800,
                           loadout=_MODS_LOADOUT,

@@ -576,6 +576,8 @@ static bool node_from(PyObject* d, TaskNode* n) {
     PyObject* tn = getk(d, "type");
     if (!tn) return false;
     n->type_name = intern(tn);
+    PyObject* obj = PyDict_GetItemString(d, "obj");  // [package 8] optional (borrowed): a power node's TaskSpec
+    if (obj && obj != Py_None) n->obj = Val::ob(obj);
     if (!dk_ints(d, "disabled", &n->disabled)) return false;
     PyObject* ch = getk(d, "children");
     if (!ch) return false;
@@ -728,6 +730,7 @@ static bool weapon_from(PyObject* d, WeaponSpec* w) {
     PyObject* sc = getk(d, "self_camo");
     if (!ref || !flt || !stm || !sc) return false;
     w->ref = Val::ob(ref);
+    w->noref = PyTuple_Check(ref) && PyTuple_GET_SIZE(ref) == 0;
     if (stm == Py_None) w->self_target_mode = -1;
     else w->self_target_mode = intern(stm);
     if (sc == Py_None) w->has_self_camo = false;
@@ -1238,17 +1241,17 @@ static bool live_from(const Data& d, const Seq& s, Task& task) {
                ints_from(s[4], &l.totals) && as_f64(s[5], &l.elapsed) && as_bool(s[6], &task.alive) &&
                as_bool(s[7], &l.remove_on_round_end);
     }
-    // (+1: the modifier_snapshot, last)
-    if (PyUnicode_CompareWithASCIIString(tag, "timer") == 0) { kind = TK_TIMER; want = 24; }
-    else if (PyUnicode_CompareWithASCIIString(tag, "timerfire") == 0) { kind = TK_TIMERFIRE; want = 24; }
-    else if (PyUnicode_CompareWithASCIIString(tag, "effect") == 0) { kind = TK_EFFECT; want = 24; }
-    else if (PyUnicode_CompareWithASCIIString(tag, "aoe") == 0) { kind = TK_AOE; want = 17; }
-    else if (PyUnicode_CompareWithASCIIString(tag, "chain") == 0) { kind = TK_CHAIN; want = 19; }
-    else if (PyUnicode_CompareWithASCIIString(tag, "bloon_spawned_event") == 0) { kind = TK_SPAWN_EVENT; want = 15; }
+    // (+2: the modifier_snapshot, then [package 8] the embedded spec: None | (TaskSpec, node path in the spec))
+    if (PyUnicode_CompareWithASCIIString(tag, "timer") == 0) { kind = TK_TIMER; want = 25; }
+    else if (PyUnicode_CompareWithASCIIString(tag, "timerfire") == 0) { kind = TK_TIMERFIRE; want = 25; }
+    else if (PyUnicode_CompareWithASCIIString(tag, "effect") == 0) { kind = TK_EFFECT; want = 25; }
+    else if (PyUnicode_CompareWithASCIIString(tag, "aoe") == 0) { kind = TK_AOE; want = 18; }
+    else if (PyUnicode_CompareWithASCIIString(tag, "chain") == 0) { kind = TK_CHAIN; want = 20; }
+    else if (PyUnicode_CompareWithASCIIString(tag, "bloon_spawned_event") == 0) { kind = TK_SPAWN_EVENT; want = 16; }
     else { PyErr_SetString(PyExc_ValueError, "live task kind"); return false; }
     if (s.size() != want) { PyErr_SetString(PyExc_ValueError, "live task tuple"); return false; }
     task.kind = kind;
-    if (!modsnap_from(s[want - 1], &l.snap)) return false;
+    if (!modsnap_from(s[want - 2], &l.snap)) return false;
     i64 spec;
     std::vector<i64> path;
     if (!(as_i64(s[1], &l.id) && as_i64(s[2], &l.owner_tower) && as_i64(s[3], &l.owner_player) &&
@@ -1256,7 +1259,19 @@ static bool live_from(const Data& d, const Seq& s, Task& task) {
         return false;
     l.spec = (int)spec;
     for (i64 x : path) l.path.push_back((int)x);
-    l.node = node_at(d, l.spec, l.ref_slot, l.path);
+    if (s[want - 1] != Py_None) {  // [package 8] embedded spec: the node is found by its path in the power spec
+        Seq e(s[want - 1]);
+        std::vector<i64> np;
+        if (!e.ok() || e.size() != 2 || !ints_from(e[1], &np)) {
+            if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "live task embedded spec");
+            return false;
+        }
+        l.emb = Val::ob(e[0]);
+        std::vector<int> npi(np.begin(), np.end());
+        l.node = node_at(d, l.spec, l.ref_slot, npi);
+    } else {
+        l.node = node_at(d, l.spec, l.ref_slot, l.path);
+    }
     if (!l.node) { PyErr_SetString(PyExc_LookupError, "live task path"); return false; }
     if (kind == TK_TIMER || kind == TK_TIMERFIRE || kind == TK_EFFECT) {
         std::vector<i64> idx;
@@ -1369,7 +1384,8 @@ static PyObject* live_to(const Data& d, const Task& task) {
                              l.linger, bool_py(l.can_hit_camo), opt_int_py(l.has_slot, l.weapon_slot),
                              bool_py(l.remove_on_round_end));
     }
-    PyObject* tail = Py_BuildValue("(N)", modsnap_to(l.snap));  // modifier_snapshot
+    // modifier_snapshot, [package 8] the embedded spec (the TaskSpec itself; None with a reference)
+    PyObject* tail = Py_BuildValue("(NN)", modsnap_to(l.snap), val_to_py(l.emb));
     if (!head || !rest || !tail) { Py_XDECREF(head); Py_XDECREF(rest); Py_XDECREF(tail); return nullptr; }
     PyObject* hr = PySequence_Concat(head, rest);
     PyObject* out = hr ? PySequence_Concat(hr, tail) : nullptr;

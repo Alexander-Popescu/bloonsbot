@@ -89,6 +89,7 @@ bool power_spec_from(PyObject* d, TowerSpec* ts) {
               dk_f64(p, "target_range", &ps->target_range) && dk_bool(p, "camo", &ps->camo) &&
               dk_bool(p, "ug", &ps->ug) && dk_bool(p, "pick_tower", &ps->pick_tower) &&
               dk_bool(p, "fire_at", &ps->fire_at) && dk_f64(p, "wtr", &ps->wtr) &&
+              dk_bool(p, "target", &ps->target) && dk_bool(p, "instant", &ps->instant) &&
               pw_pair(pos, &ps->has_pos, &ps->pos_x, &ps->pos_y) &&
               pw_pair(launch, &ps->has_launch, &ps->launch_dx, &ps->launch_dy);
     if (!ok) return false;
@@ -172,7 +173,7 @@ static void make_power_tower(Ctx& c, Side& side, int caster, int spec, const Pow
 // extra={"power"}); no reference: run_tasks passes it unchanged (path () for every root task). ``camo``: the
 // can_hit_camo of powers_tower.fire_tower_power_tasks (True; False otherwise).
 static void fire_power_tasks(Ctx& c, int caster, int field, int spec, const PowSpec& ps, bool at, double x, double y,
-                             bool camo, double wtr = HUGE_VAL) {
+                             bool camo, double wtr = HUGE_VAL, i64 target = -1) {
     Side& side = c.s.sides[(size_t)field];
     const WeaponSpec& w = *c.d.specs[(size_t)spec]->weapon(0);
     Tower pt;
@@ -186,6 +187,15 @@ static void fire_power_tasks(Ctx& c, int caster, int field, int spec, const PowS
     t.power = ps.name;
     t.spec = spec;
     t.ref_slot = 0;
+    if (target >= 0) {  // fire_tower_power_tasks: tctx.target_bloon = bid; tctx.hit_row = row_of(side, bid)
+        t.has_target = true;
+        t.target_bloon = target;
+        i64 r = side.bloons.row_of(target);
+        if (r >= 0) {
+            t.has_row = true;
+            t.hit_row = r;
+        }
+    }
     if (at) {
         make_power_tower(c, side, caster, spec, ps, x, y, &pt);
         t.has_tower = true;
@@ -203,11 +213,99 @@ static void fire_power_tasks(Ctx& c, int caster, int field, int spec, const PowS
     }
 }
 
-// powers_tower.activate_tower_power / fire_tower_power_tasks: _uses_target is false for every compiled tower power
-// (static refusal otherwise), so no GetStrongestBloon
+// [B-144] powers_tower.get_strongest_bloon (CBloonManager::GetStrongestBloon @0x100107fbe): eligible = alive, not
+// popped, not locked / inactive, d^2 <= (r + HitAddon)^2 (float32; no camo / underground test); the overflow list
+// first, then the cells of the window x-major; in each list the eligible entries in row order, the first strictly
+// best ((higher RBE, smaller distance to the end)) wins, and a list's winner replaces the best only when it strictly
+// beats it. A grid built here is dropped again (_grid_scope). Returns a bloon id or -1.
+static i64 strongest_bloon(Ctx& c, Side& side, double x, double y, double r) {
+    static const i64 CELL_PAD = 1;  // powers_tower._CELL_PAD
+    bool had = side.grid.valid;
+    Grid& g = get_grid(c.d, side);
+    const Bloons& b = side.bloons;
+    const size_t n = g.rows.size();
+    i64 out = -1;
+    if (n) {
+        const bool inf = std::isinf(r);
+        const float fx = (float)x, fy = (float)y, fr = (float)r;
+        std::vector<u8> ok(n, 0);
+        std::vector<i64> rbe(n);
+        std::vector<float> d2e(n);
+        for (size_t i = 0; i < n; i++) {
+            i64 row = g.rows[i];
+            rbe[i] = c.d.bloons[b.type_idx[row]].rbe;
+            d2e[i] = dist_to_end(side, row);
+            bool e = b.alive[row] && !b.popped[row] && !untouchable(b, row);
+            if (e && !inf) {
+                float dx = b.x[row] - fx, dy = b.y[row] - fy;
+                float dyy = dy * dy, dxx = dx * dx;
+                float d2 = dyy + dxx;
+                float rr = fr + c.d.bloons[b.type_idx[row]].hit_addon;
+                float rr2 = rr * rr;
+                e = d2 <= rr2;
+            }
+            ok[i] = e;
+        }
+        auto beats = [&](size_t i, size_t j) -> bool {
+            if (rbe[i] != rbe[j]) return rbe[i] > rbe[j];
+            return d2e[j] > d2e[i];
+        };
+        // first_best over the grid positions [lo, hi): eligible ones in row order (stable on ties)
+        std::vector<size_t> cand;
+        auto first_best = [&](size_t lo, size_t hi) -> i64 {
+            cand.clear();
+            for (size_t i = lo; i < hi; i++)
+                if (ok[i]) cand.push_back(i);
+            std::stable_sort(cand.begin(), cand.end(), [&](size_t a, size_t q) { return g.rows[a] < g.rows[q]; });
+            i64 top = -1;
+            for (size_t i : cand)
+                if (top < 0 || beats(i, (size_t)top)) top = (i64)i;
+            return top;
+        };
+        const i64 ovk = GRID_COLS * GRID_ROWS;
+        size_t ov_lo = (size_t)(std::lower_bound(g.keys.begin(), g.keys.end(), ovk) - g.keys.begin());
+        size_t ov_hi = (size_t)(std::upper_bound(g.keys.begin(), g.keys.end(), ovk) - g.keys.begin());
+        i64 best = first_best(ov_lo, ov_hi);
+        i64 x0, x1, y0, y1;
+        if (inf) {
+            x0 = 0; x1 = GRID_COLS - 1; y0 = 0; y1 = GRID_ROWS - 1;
+        } else {
+            float gox, goy;
+            field_origin(side, &gox, &goy);
+            float wx = fx + gox, wy = fy + goy;
+            auto cell = [](float v, float size, i64 hi, i64 pad) -> i64 {
+                float q = v / size;
+                i64 k = (i64)std::floor(q) + pad;
+                return std::min(std::max(k, (i64)0), hi);
+            };
+            const float cw = (float)CELL_W, ch = (float)CELL_H;
+            x0 = cell(wx - fr, cw, GRID_COLS - 1, -CELL_PAD);
+            x1 = cell(wx + fr, cw, GRID_COLS - 1, CELL_PAD);
+            y0 = cell(wy - fr, ch, GRID_ROWS - 1, -CELL_PAD);
+            y1 = cell(wy + fr, ch, GRID_ROWS - 1, CELL_PAD);
+        }
+        for (i64 cx = x0; cx <= x1; cx++) {
+            for (i64 cy = y0; cy <= y1; cy++) {
+                i64 k = cx * GRID_ROWS + cy;  // x_major
+                size_t lo = (size_t)(std::lower_bound(g.keys.begin(), g.keys.end(), k) - g.keys.begin());
+                size_t hi = (size_t)(std::upper_bound(g.keys.begin(), g.keys.end(), k) - g.keys.begin());
+                if (hi <= lo) continue;
+                i64 top = first_best(lo, hi);
+                if (top >= 0 && (best < 0 || beats((size_t)top, (size_t)best))) best = top;
+            }
+        }
+        if (best >= 0) out = b.id[g.rows[(size_t)best]];
+    }
+    if (!had) side.grid.valid = false;
+    return out;
+}
+
+// powers_tower.activate_tower_power / fire_tower_power_tasks: the weapon target (GetStrongestBloon((0, 0),
+// TargetRange)) only when a root task reads it (_uses_target: PowSpec::target)
 static void fire_tower_power(Ctx& c, int player, int spec, const PowSpec& ps) {
     if (ps.ignore_default) return;  // rules+0x9b TowerBoostIgnoreDefaultBehaviour: no FirePowerTasks
-    fire_power_tasks(c, player, player, spec, ps, false, 0.0, 0.0, true, ps.wtr);
+    i64 target = ps.target ? strongest_bloon(c, c.s.sides[(size_t)player], 0.0, 0.0, ps.wtr) : -1;
+    fire_power_tasks(c, player, player, spec, ps, false, 0.0, 0.0, true, ps.wtr, target);
 }
 
 // ------------------------------------------------------------------------------------------------------------
@@ -355,6 +453,32 @@ static void mega_boost(Ctx& c, int player, int spec, const PowSpec& ps) {
 // category Track, PlacementMode Tower: match.powers._fire_power_tasks + powers_track.power_context / run_root_tasks
 // ------------------------------------------------------------------------------------------------------------
 
+// [B-147] powers_track.instant_use_position: CPowerButton::FirePower's screen point (W - W * slot, H / 2) on the
+// 512 x 384 layout, or with PlacementPosition the caster field's corner plus / minus the offset (side-local result)
+static void instant_position(const Side& side, int player, const PowSpec& ps, double* x, double* y) {
+    static const double SIDE_W = 240.0, SIDE_H = 320.0;  // constants.SIDE_WIDTH / SIDE_HEIGHT
+    static const int SCREEN_W = 512, SCREEN_H = 384;     // powers_track.SCREEN_PX
+    float fox, foy;
+    field_origin(side, &fox, &foy);
+    double ox = fox, oy = foy;
+    double wx, wy;
+    if (ps.has_pos) {
+        double px = f32(ps.pos_x), py = f32(ps.pos_y);
+        if (player == 0) {
+            wx = f32(f32(ox) + px);
+            wy = f32(f32(oy) + py);
+        } else {
+            wx = f32(f32(ox + SIDE_W) - px);
+            wy = f32(f32(oy + SIDE_H) - py);
+        }
+    } else {
+        wx = (double)(SCREEN_W - SCREEN_W * player);
+        wy = (double)(SCREEN_H / 2);
+    }
+    *x = f32(wx - ox);
+    *y = f32(wy - oy);
+}
+
 // match.powers._track_power_placement_ok (default UnknownsConfig: the PlacementRadius circle, then the overlap test)
 static bool placement_ok(Ctx& c, Side& side, const PowSpec& ps, double x, double y) {
     if (!ps.has_fp) return false;
@@ -493,7 +617,7 @@ ActionRes pw_activate(Ctx& c, const PendingAction& a) {
         vy = Val::fl(tt->y);
         ttid = Val::in(tt->id);
     }
-    if (ps.kind == PW_TRACK_PLACED) {
+    if (ps.kind == PW_TRACK_PLACED && !ps.instant) {  // placed = PlacementMode Tower
         if (ps.has_pos && (vx.is_none() || vy.is_none())) {
             vx = Val::fl(ps.pos_x);
             vy = Val::fl(ps.pos_y);
@@ -536,6 +660,8 @@ ActionRes pw_activate(Ctx& c, const PendingAction& a) {
         fire_mirror_tasks(c, player, spec, ps);
         target_side = 1 - player;
     } else {
+        // [B-147] an InstantUse power tower stands at powers_track.instant_use_position
+        if (ps.instant) instant_position(c.s.sides[(size_t)player], player, ps, &x, &y);
         fire_track_placed(c, player, spec, ps, x, y);  // track_power_charges_base_cost is False
     }
     Dict data;

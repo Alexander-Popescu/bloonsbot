@@ -38,10 +38,6 @@ TASK_KINDS: frozenset[str] = frozenset({"sabotage_profile", "income_over_time", 
                                         "status_on_spawn"})
 #: NetMessage kinds fs_powers.cpp delivers (bridge.check_supported)
 NET_KINDS: frozenset[str] = frozenset({"sabotage_power", "power_effect", "opponent_bloon_leaks"})
-#: SpecUnsupported details of task types package 3 (fs_tasks: live timers, chains, RandomFire, AoE over time, Effect
-#: sub-tasks) brings; a power refused for one of them names the package
-_PACKAGE3_TASKS = ("TimerFire", "FireOverTime", "ChainTasks", "RandomFire", "AreaOfEffect.Duration", "ScreenWipe",
-                   "Effect with sub-tasks", "CreateAtPathPoint", "MultiFire.ShotDelay")
 #: weapon-target modes power_context scans with (other modes leave the weapon without a target)
 _TARGET_MODES = ("First", "Last", "Close", "Strong")
 
@@ -99,6 +95,7 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
     legacy = name in LEGACY_CONTEXT_POWERS
     tower_type = pd.tower_type or pd.type_name
     mega = None
+    target = instant = False
     if cat == "Tower":
         if name == MEGA_BOOST_POWER:
             # [B-145] powers_tower.mega_boost: every tower (TowerBoostUpgradeTowerCount -1: no libc rand pick), the
@@ -112,12 +109,17 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
                     "excluded": tuple(sorted(MEGA_BOOST_EXCLUDED_TYPES)),
                     "temple": tuple(sorted(n for n, td in gd.towers.items()
                                            if (getattr(td, "raw", None) or {}).get("ConfirmLevel4FirstUpgrade")))}
-        if _uses_target(w):
-            raise SpecUnsupported(f"{name}: weapon target (powers_tower.get_strongest_bloon) and Effect sub-tasks "
-                                  "(live 'effect' task, task layer of package 3: not merged) not ported")
+        # [B-144] a root task that reads the weapon target (Bloon Snipe): fs_powers.cpp strongest_bloon
+        # (powers_tower.get_strongest_bloon) picks it before the tasks run
+        target = _uses_target(w)
         kind, ref = PW_TOWER, ()
-    elif cat == "Track" and mode == "Tower" and pd.targeting_side != "Opponent":
+    elif cat == "Track" and mode in ("Tower", "InstantUse") and pd.targeting_side != "Opponent":
+        # [B-147] InstantUse: the power tower at powers_track.instant_use_position (fs_powers.cpp instant_position),
+        # no drop point check; the rest is the placed path
         kind = PW_TRACK_PLACED
+        instant = mode == "InstantUse"
+        if instant and legacy:
+            raise SpecUnsupported(f"{name}: InstantUse with the legacy context")
         ref = () if legacy else ("weapon", w.folder, w.file)
         if legacy and not all(t.type == "Projectile" or t.type in ("Effect", "TextEffect", "AddChildSprite",
                                                                    "ParticleEffect") for t in w.tasks):
@@ -132,11 +134,6 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
         # [pw-bloon] ActivateBloonBoost fires a TargetingSide Self power (Camo Regrow Efficiency) on the caster's own
         # field: the generic branch, like an Economy Self power (the ApplyBloonSpawnModifier node: TT_PW_SPAWN)
         kind, ref = PW_ECONOMY, ()
-    elif cat == "Track" and mode == "InstantUse":
-        types = sorted({t.type for t in w.tasks if t.type not in ("Effect", "TextEffect", "AddChildSprite",
-                                                                  "ParticleEffect")})
-        raise SpecUnsupported(f"{name}: InstantUse track power (powers_track.instant_use_position, {'/'.join(types)}) "
-                              "waits for the task layer of package 3 (not merged)")
     else:
         raise SpecUnsupported(f"{name}: category {cat} / PlacementMode {mode} / TargetingSide {pd.targeting_side} "
                               f"not ported")
@@ -146,10 +143,7 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
     try:
         weapon = _weapon(gd, w, ref)  # SpecUnsupported for task types the C++ engine does not run
     except SpecUnsupported as e:
-        why = str(e)
-        if any(k in why for k in _PACKAGE3_TASKS):
-            why += " (task layer of package 3: not merged)"
-        raise SpecUnsupported(f"{name}: {why}") from None
+        raise SpecUnsupported(f"{name}: {e}") from None
     finally:
         _static.POWER_STACK.pop()
     unk = UnknownsConfig()
@@ -196,7 +190,7 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
                   "fire_at": kind == PW_SABOTAGE and mode in ("TargetTower", "Tower"),
                   # fire_tower_power_tasks' extra["weapon_target_range"] (TargetAll statuses)
                   "wtr": float(w.params.get("TargetRange", math.inf)),
-                  "mega": mega},
+                  "mega": mega, "target": bool(target), "instant": bool(instant)},
     }
 
 
@@ -298,6 +292,70 @@ def projectile_ref(gd: "GameData", data: Any, p: Any) -> tuple[int, int, tuple[i
         return ensure_power_spec(gd, data, name), 0, (i,)
     name = _power_of_weapon(gd, ref)
     return ensure_power_spec(gd, data, name), 0, tuple(path)
+
+
+# ---- package-3 live tasks of a power weapon (fs_io.cpp live_from: the spec index, slot 0, the embedded spec) -------
+
+
+def _embedded_node(gd: "GameData", spec: Any) -> tuple[str, tuple[int, ...]] | None:
+    """(power, node path from the weapon root) of the TaskSpec ``spec`` in a native power weapon fired without a task
+    reference (identity first, then equality)."""
+    from bloonsim.match.powers import power_weapon
+
+    def walk(tasks: Any, base: tuple[int, ...], match: Any) -> tuple[int, ...] | None:
+        for i, t in enumerate(tasks):
+            if match(t, spec):
+                return base + (i,)
+            hit = walk(t.children, base + (i,), match)
+            if hit is not None:
+                return hit
+        return None
+
+    memo = _memo(gd)
+    for match in (lambda a, b: a is b, lambda a, b: a == b):
+        for name, pd in gd.powers.items():
+            w = power_weapon(gd, pd)
+            if w is None or not native_power(gd, name):
+                continue
+            key = ("power_noref", name)
+            if key not in memo:
+                memo[key] = compile_power_spec(gd, name)["weapons"][0]["ref"] == ()
+            if not memo[key]:
+                continue
+            hit = walk(w.tasks, (), match)
+            if hit is not None:
+                return name, hit
+    return None
+
+
+def live_ref_reason(gd: "GameData", t: Any) -> str | None:
+    """None when fs_io.cpp live_from can import the live task ``t`` of a power weapon: a ``("weapon", folder, file)``
+    reference of a native power, or none with the TaskSpec embedded (``spec``) found in a native power weapon whose
+    task path is the node's path without the root index (engine.tasks.run_tasks: no index for the roots)."""
+    ref, path = t.task_ref
+    if ref:
+        if len(ref) != 3 or not path:
+            return "power task reference"
+        if _power_of_weapon(gd, ref) is None:
+            return f"power task {ref[1]}/{ref[2]} (power not native)"
+        return None if t.spec is None else "power task embedded spec with a reference"
+    if t.spec is None:
+        return "power task without a reference or an embedded spec"
+    hit = _embedded_node(gd, t.spec)
+    if hit is None:
+        return "embedded spec outside the native power weapons"
+    if tuple(path) != hit[1][1:]:
+        return "embedded spec path"
+    return None
+
+
+def live_ref(gd: "GameData", data: Any, t: Any) -> tuple[int, int, tuple | None]:
+    """(spec index, weapon slot, embedded spec pack) of a power weapon's live task (see :func:`live_ref_reason`)."""
+    ref, path = t.task_ref
+    if ref:
+        return ensure_power_spec(gd, data, _power_of_weapon(gd, ref)), 0, None
+    name, node = _embedded_node(gd, t.spec)
+    return ensure_power_spec(gd, data, name), 0, (t.spec, node)
 
 
 # ---- live power tasks (fs_powers.cpp pw_task_from / pw_task_to; keep in sync) --------------------------------------

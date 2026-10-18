@@ -364,6 +364,9 @@ struct TaskNode {
     std::vector<TaskNode> children;
     std::vector<int> disabled;  // DisabledTasks
     std::shared_ptr<const StatusSpec> status;  // TT_STATUS (fs_status.cpp do_status_task)
+    // [package 8] the TaskSpec of a power weapon's node (static.py "obj"): the embedded spec of a live task fired
+    // without a task reference (engine.tasks.core: spec=None if tctx.ref else task)
+    Val obj;
     // Projectile
     i64 num_persists = 1;
     bool force_persists = false;
@@ -428,6 +431,7 @@ struct TaskNode {
 
 struct WeaponSpec {
     Val ref;  // ("tower", type, seq, slot): the task reference of live tasks
+    bool noref = false;  // [package 8] ref == (): a power weapon fired without a task reference
     double base_cooldown = 0, base_fire_delay = 0, target_range = 0;  // f32, computed in Python
     bool requires_target = true;  // RequiresTargetToFire is not False
     bool can_fire_no_target_round = false;
