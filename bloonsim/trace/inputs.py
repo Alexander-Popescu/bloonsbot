@@ -226,7 +226,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       - [spec-empty] a bloon of field s listed in frame ``t - 1`` and absent from frame ``t`` that was not popped
         (popped byte clear, health > 0), left no child (no new bloon within :data:`EMPTY_CHILD_DIST` of its
         distance), was near no task that hit something this tick (:data:`EMPTY_HIT_RADIUS`) and did not leak
-        (distance below the field's largest recorded distance minus :data:`EMPTY_LEAK_MARGIN`), in a frame where at
+        (distance below the largest distance recorded on its route minus :data:`EMPTY_LEAK_MARGIN`), in a frame where at
         least one such bloon had no status (a glued bloon alone may have died of damage over time) ->
         ``RemoveBloon(type, distance at t - 1)`` by player s at ``t`` (``CGame::HandleDeclaredEmptyRegions``,
         mirror-only).
@@ -553,7 +553,7 @@ EMPTY_CHILD_DIST = 6.0
 #: [spec-empty] a task that is new or whose hits / pierce changed within this radius (game px) of a vanished bloon
 #: may have popped it
 EMPTY_HIT_RADIUS = 60.0
-#: [spec-empty] a vanished bloon this close to the field's largest recorded distance leaked
+#: [spec-empty] a vanished bloon this close to the largest distance recorded on its route (field, path_index) leaked
 EMPTY_LEAK_MARGIN = 15.0
 
 
@@ -568,8 +568,8 @@ class _MirrorDeriver:
         self.bloons: list[dict[int, dict[str, Any]]] = [{}, {}]
         self.tasks: list[dict[Any, tuple[Any, bool, int, int]]] = [{}, {}]  # ptr -> _task_key, previous frame
         self.live: list[dict[Any, Any]] = [{}, {}]  # ptr -> vtable of the previous frame's live tasks
-        self.max_dist = [0.0, 0.0]
-        self.empty: list[tuple[int, int, str, float]] = []
+        self.max_dist: list[dict[int, float]] = [{}, {}]  # route (path_index) -> largest recorded distance
+        self.empty: list[tuple[int, int, str, float, int]] = []  # (tick, slot, bloon, distance, route)
         self.air: dict[tuple[int, int], list[tuple[int, float, float, float]]] = {}
         self.n_collect = 0
         self._air_kind: dict[tuple[str, tuple[int, ...]], float | None] = {}
@@ -625,7 +625,7 @@ class _MirrorDeriver:
             hitters = [(float(k["x"]), float(k["y"])) for k in fr.tasks
                        if (o := old.get(k.get("ptr"))) is None or o[1] or o != _task_key(k)]
             r2 = EMPTY_HIT_RADIUS * EMPTY_HIT_RADIUS
-            cands: list[tuple[int, int, str, float]] = []
+            cands: list[tuple[int, int, str, float, int]] = []
             clean = False
             for bid, b in prev.items():
                 if bid in cur or b.get("removed") or float(b.get("health", 1.0)) <= 0.0:
@@ -639,14 +639,16 @@ class _MirrorDeriver:
                 bx, by = float(b["x"]), float(b["y"])
                 if any((hx - bx) ** 2 + (hy - by) ** 2 < r2 for hx, hy in hitters):
                     continue
-                cands.append((t, s, bloon_name(b["type"]), d))
+                cands.append((t, s, bloon_name(b["type"]), d, int(b.get("path_index", 0) or 0)))
                 clean = clean or not b.get("status_mask")
             # a bloon with a status may have been popped by damage over time (glue): such vanishings count only in a
             # frame where a status-free bloon vanished the same way (the sync tick; park trace: 2657, 2777, 2899, ...)
             if clean:
                 self.empty.extend(cands)
+        md = self.max_dist[s]
         for b in fr.bloons:
-            self.max_dist[s] = max(self.max_dist[s], float(b["distance"]))
+            r = int(b.get("path_index", 0) or 0)
+            md[r] = max(md.get(r, 0.0), float(b["distance"]))
         self.bloons[s] = cur
 
     def _follow_player_speed(self, parent: str, seq: tuple[int, ...]) -> float | None:
@@ -704,8 +706,10 @@ class _MirrorDeriver:
     # ---- end of the trace ----
     def finish(self, notes: list[str]) -> None:
         n_empty = 0
-        for t, s, bname, dist in self.empty:
-            if dist < self.max_dist[s] - EMPTY_LEAK_MARGIN:  # not a leak
+        for t, s, bname, dist, route in self.empty:
+            # [fix-tool2] against the bloon's own route: mine field 1 route 1 ends at 1497.82, route 0 at 1581.45, and
+            # route-1 leaks (21205-21245) were derived as removals with the field-wide largest distance
+            if dist < self.max_dist[s].get(route, 0.0) - EMPTY_LEAK_MARGIN:  # not a leak
                 self.add(t, s, A.RemoveBloon(bname, dist))
                 n_empty += 1
         n_cur, worst, n_used = 0, 0.0, 0

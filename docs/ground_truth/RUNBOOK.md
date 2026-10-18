@@ -182,7 +182,9 @@ Further mirror rules and inputs (all only in spectator mode):
   0x100218e9e, ES §1.3) and the mirror deletes the bloons there: they vanish without popping, children or a leak
   (park field 1: about every 2 s from tick 2657). Derived as `RemoveBloon(type, distance)` for bloons that vanish
   unpopped (health > 0), leave no child within 6 of their distance, are not within 60 px of a task that hit something
-  that tick and did not leak, in a frame where at least one such bloon had no status (a glued bloon alone may have
+  that tick and did not leak (distance within 15 of the largest distance recorded on the bloon's own route: mine
+  field 1 route 1 ends at 1497.82, route 0 at 1581.45, and its 11 route-1 leaks at 21206-21246 were removals with a
+  field-wide maximum), in a frame where at least one such bloon had no status (a glued bloon alone may have
   died of damage over time). The sim deletes the live bloon of that type nearest the distance (within 0.5); there is
   no region model.
 * **FollowPlayer aircraft (Heli).** A spectating trace records no player cursor (`cursor_x/y` is 0). The Heli

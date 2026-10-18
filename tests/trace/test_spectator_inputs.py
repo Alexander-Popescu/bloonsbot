@@ -224,6 +224,20 @@ def test_empty_region_removal_of_a_bloon_that_vanished_without_pop_child_or_leak
     assert not [a for a in acts if isinstance(a.action, A.RemoveBloon)]
 
 
+def test_empty_region_leak_margin_uses_the_bloons_own_route():
+    """[fix-tool2] Mine field 1: route 1 ends at 1497.82, route 0 at 1581.45; a route-1 leak is not a removal although
+    route 0 holds larger distances."""
+    def on(route, b):
+        return dict(b, path_index=route)
+
+    far = on(0, _bloon(9, 500.0, x=200.0, y=200.0))
+    frames = [Frame(slot=1, tick=1, frame={}, bloons=[far, on(1, _bloon(1, 300.0)), on(1, _bloon(2, 200.0))]),
+              Frame(slot=1, tick=2, frame={}, bloons=[far])]
+    acts, _ = I.derive_actions(frames, _names(), None, spectator=True)
+    assert [(a.tick, a.action) for a in acts if isinstance(a.action, A.RemoveBloon)] == [
+        (2, A.RemoveBloon(I.bloon_name(1), 200.0))]
+
+
 def test_remove_bloon_deletes_the_matching_sim_bloon(gd):
     from bloonsim.engine.bloons import tables
     from bloonsim.match.actions import RejectReason
