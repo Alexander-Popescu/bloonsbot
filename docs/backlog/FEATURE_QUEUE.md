@@ -4,6 +4,9 @@ Read this at the start of a development session and pick items from it. Keep ent
 done items with the commit that finished them. Local file only (no cloud docs).
 
 The order of work (phases A-E, hygiene) is in [`docs/ROADMAP.md`](../ROADMAP.md); this queue holds feature requests.
+Since 2026-10-18 the bot's play comes from the always-on kill and vulnerability checks and a searched line, not from
+a script (ROADMAP "Goal"; `docs/decision/DESIGN.md` "Design of record"); the entries below are updated to point at
+those modules.
 
 ## 1. Live bot cursor and clicks on screen
 
@@ -14,7 +17,8 @@ Show, live, what the bot is doing with the mouse, so a human watching can follow
   (place / upgrade / sell / target / send / power / collect / aim).
 - Show hover/drag paths too: drag-to-place, Dartling aim following the cursor, hover banana collection.
 - Two places this is needed:
-  - **Simulator UI** (`bloonsim/ui/`): when a bot plays (ScriptedPlayer / SearchPlayer), render its cursor and
+  - **Simulator UI** (`bloonsim/ui/`): when a bot plays (ScriptedPlayer / SearchPlayer, later the ROADMAP B11
+    decision player), render its cursor and
     clicks. The actions come from `bloonsim/match/actions.py`; give the bot a cursor model (where its mouse is,
     moving between targets at a realistic speed) so the overlay matches what live play would look like.
   - **Live play on the real game** (`bloonsim/screen/`): a transparent overlay window (or the dry-run log viewer)
@@ -36,19 +40,23 @@ to both players. Check what is still hidden and remove it.
   pending (not yet spawned) sends, and bloon health numbers. Verify each one before keeping it hidden.
 - Update the decision layer / analysis if it relied on hidden opponent towers (`bloonsim/decision/belief.py`,
   `opponent.py`).
+- Status 2026-10-18: opponent lives and power activations come from the Observation (ROADMAP B4a, done); what the
+  real client shows is checked in the live calibration (ROADMAP E1, the user runs it); the belief rewrite (B4b,
+  branch `dec-belief`) models the hidden opponent cash as an interval.
 
 ## 3. Real-time board analysis table in a corner
 
 A small, always-on status table in a screen corner showing the bot's live analysis, refreshed as it thinks.
 
 - Example rows:
-  - **Rushes that would kill the opponent now** (from `analysis.find_weakness` / the decision layer's kill check):
-    cheapest lethal rush (bloon type x count, camo/regrow, with/without Bloon Boost), its cost, and whether we can
-    afford it now or in N seconds.
-  - **Rushes that would break us** (threat check, `analysis.coverage`): worst affordable enemy rush, lives it
-    would cost, and the planned fix.
-  - Opponent estimated cash / income (with error bounds from `decision/opponent.py`).
-  - Our eco plan: income, next eco send, time to the next planned buy (`analysis.eco`).
+  - **Rushes that would kill the opponent now** (the kill finder, `decision/killfinder.py`, ROADMAP B8; today
+    `analysis.find_weakness` / the kill check): cheapest robust lethal plan (composition, spacing, Bloon Boost,
+    powers), its cost, and whether we can afford it now or in N seconds.
+  - **Rushes that would break us** (the vulnerability finder, `decision/vulnfinder.py`, B9; today
+    `analysis.coverage`): worst affordable enemy rush, held / not held, the reaction that holds it or the planned fix.
+  - Opponent cash interval / income (the belief, `decision/belief.py`, B4b) and the reserve R(t) to the next
+    checkpoint (`decision/checkpoints.py`, B2).
+  - Our line: income, next eco send, time to the next planned buy (the planner, `decision/planner.py`, B10).
   - Power status: Tower Boost / Bloon Boost / Red Hot Spikes readiness and the plan for them.
   - Current decision and why (e.g. "saving for 12x regrow ceramics in 6 s").
 - Show it in the simulator UI and in the live-play overlay. Keep it small and readable; colour rows by urgency.
