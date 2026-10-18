@@ -232,9 +232,22 @@ GIL findings: `docs/simulator/PERFORMANCE.md` §10.10.
   forks; full forks only near the margin. Done when: the surrogate's error on held-out forks is measured, the
   decision layer calls it with a calibrated margin, and B5 shows no Elo loss at a measured speed-up. Depends on: B1
   (correct labels), C3-C5.
-- [ ] **D2 Per-map opening and eco plans.** Search over the scripted plan's parameters with the adversarial rush
-  finder as a hard constraint and a permanent regression gate. Done when: each competitive map has a plan that the
-  rush finder cannot break, and the gate runs in CI. Depends on: A2-A10, B1-B3, C5.
+- [~] **D2 Planner: per-map eco/build lines found by search against the opponent's best response** (branch
+  `dec-plan`: `decision/lines.py`, `decision/planner.py`, `docs/decision/DESIGN.md` §7). Reframed 2026-10-18: no
+  scripted play between threats. The bot kills when an affordable rush kills (kill finder), holds when the opponent
+  can break the board now or at a checkpoint (vulnerability finder, checkpoint reserve), and otherwise plays a
+  **line** (eco windows and reserves, build steps with round/cash triggers and book slots, boost policy) found per
+  map by local search; `meta` is the search's initial point (`lines.line_from_config`), not the policy. A line is
+  scored by its worst case: banked-cash adversary forks at every calendar checkpoint (hard constraint), then eco
+  advantage at rounds 13/22/30 vs meta and an eco-greedy opponent, then win rate (incl. the mirror); all on the
+  strict C++ engine through a process pool. In the match, `SearchConfig.planner` plays the stored line and re-plans
+  its next steps when a threat check fails. Done so far: line format + converter (meta reproduces the scripted
+  player's actions), evaluation, search (first three steps + eco cadence on park and the_rift, then all steps),
+  stored lines in `decision/plans/`, `python -m bloonsim.decision.planner gate` (regression: no checkpoint that the
+  recorded evaluation held may break). Done when: each competitive map has a stored line with no broken checkpoint
+  (`gate --strict` passes) and the gate runs in CI. Caveat: the ROADMAP gate on tuning still applies, the economy
+  (A2-A10) is unverified, so stored lines are provisional and must be re-searched after A2-A10. Depends on:
+  A2-A10 (for final lines), B1-B3, C5; the kill / vulnerability / checkpoint agents for the in-match loop.
 - [ ] **D3 League (policy-space response oracles).** Over the scripted + search knobs: exploiters vs the champion,
   the champion re-tuned against a mixture of past exploiters, exploitability tracked, the mixture sampled at match
   start; held-out maps and opponents. Done when: exploitability is reported per generation with CIs (B5) and falls

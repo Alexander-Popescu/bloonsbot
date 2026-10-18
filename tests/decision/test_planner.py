@@ -111,7 +111,7 @@ def test_meta_line_reproduces_the_scripted_player(gd):
 @pytest.mark.needs_game_data
 def test_adversary_finds_the_weakness_of_a_bad_line(gd):
     """The banked-cash checkpoint adversary breaks a line without defence; the searched line (stored for park,
-    else meta) holds the same checkpoints."""
+    else meta) holds the checkpoints the bad line breaks."""
     _native()
     bad, good = evaluate_lines([(bad_line(), "park"),
                                 (stored_line("park") or strategy_line("meta", rushes=False), "park")],
@@ -121,6 +121,24 @@ def test_adversary_finds_the_weakness_of_a_bad_line(gd):
     assert worst.worst and (worst.worst_dead or worst.worst_lost > worst.tolerance or worst.worst_unresolved)
     assert all(c.held for c in good.checkpoints), good.summary()
     assert good.key() < bad.key()
+
+
+@pytest.mark.slow
+@pytest.mark.needs_game_data
+def test_stored_lines_pass_the_regression_gate(gd):
+    """decision/plans/: each stored line re-evaluated under its recorded evaluation config breaks no checkpoint
+    that the recorded evaluation held (``gate``; ``strict=True`` is the D2 criterion, see ROADMAP)."""
+    _native()
+    from bloonsim.decision.lines import PLANS_DIR
+    from bloonsim.decision.planner import gate
+
+    maps = sorted(p.stem for p in PLANS_DIR.glob("*.json"))
+    if not maps:
+        pytest.skip("no stored lines")
+    evs = gate(maps, workers=8, gd=gd)
+    for m in maps:
+        rec = stored_line(m).meta["eval"]["best"]
+        assert evs[m].broken == rec["broken"] and round(evs[m].eco_adv, 1) == rec["eco_adv"]  # deterministic
 
 
 @pytest.mark.needs_game_data

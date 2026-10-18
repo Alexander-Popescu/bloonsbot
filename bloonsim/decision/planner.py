@@ -19,9 +19,13 @@ reported as :class:`PlanError`), the line as player ``side``:
 * ``mirror``: line vs itself;
 * ``eco``: line vs the eco-greedy opponent (``lines.eco_greedy_line``: meta without rushes).
 
-Score (:class:`LineEval`, lexicographic): broken checkpoints (the hard constraint: 0 = feasible), then the eco
-advantage at rounds 13/22/30 (``cash + 20 x income`` of the line minus the opponent's, mean over the adversary and
-eco trajectories), then the win rate over the three trajectories (a lives lead at the round limit counts as a win).
+In the checkpoint forks the line reacts with Tower Boost and by buying its next open steps with the cash it holds
+(:func:`reaction_buys`), so cash kept in reserve counts.
+
+Score (:class:`LineEval`, lexicographic): broken checkpoints (the hard constraint: 0 = feasible), how badly they
+break (lives beyond the tolerance), then the eco advantage at rounds 13/22/30 (``cash + 20 x income`` of the line
+minus the opponent's, mean over the adversary and eco trajectories), then the win rate over the three trajectories
+(a lives lead at the round limit counts as a win).
 
 Search (:func:`search_line`): a (1+lambda) local search per map over the line's parameters, starting from the
 ``meta`` line (without its rushes): eco windows and reserves at the calendar rounds, the eco start round, round /
