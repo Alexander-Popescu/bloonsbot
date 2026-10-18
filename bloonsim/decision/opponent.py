@@ -7,10 +7,10 @@ a player sees on screen and replays the economy rules on it:
   (``analysis.eco.payout_ticks``), ``income x multiplier`` each time;
 * **towers**: the opponent's board is visible (``opponent_towers`` EXACT): every new tower costs its base price,
   every new tier its upgrade price, a tower that disappears was sold for ``SellPriceModifier`` x what it cost;
-* **sends**: a send starts spawning on *our* track (``SEND_STARTED`` on our side): its bloons are visible, so the
-  bloonset is known; its price and eco come from the send menu rules (``match.sends.quote``, Monkey Town from their
-  visible board), camo/regrow read from the spawning wave (when it is still spawning at the next decision;
-  otherwise the plain price is used, which keeps cash an upper bound);
+* **sends**: a send's first bloon appears on *our* track (``Observation.own_field_sends``): the bloonset is known;
+  its price and eco come from the send menu rules at the observed round (``analysis.sends.catalogue_for_round``,
+  Monkey Town from their visible board), plain price (camo/regrow are not in the entry; the plain price keeps cash an
+  upper bound);
 * **farms**: a visible Banana Farm pays at most ``MaxShots x value`` per round; credited at the round start (upper
   bound: assumes every banana is collected).
 
@@ -18,9 +18,8 @@ What the ledger cannot see: sends bought but still queued or in flight (they low
 income), village discounts, banks. Hence the interval used by the search: ``cash_hi = cash_est x (1 + margin) +
 abs``, ``income_hi = income_est + 5 x the best eco send`` (the 5-slot queue bounds the unseen sends).
 
-The only input taken from the match beyond the ``Observation`` is the list of ``SEND_STARTED`` events on our own
-field, i.e. bloons physically appearing on our track (``SearchPlayer.bind_match``); a live bot gets the same fact
-from perception plus the known natural round schedule.
+Only the ``Observation`` is read (B4a); ``audit`` (diagnostics) gets the true state through
+``belief.audit_from_match``.
 """
 
 from __future__ import annotations
@@ -113,9 +112,8 @@ class OpponentModel:
         return 1 - self.me
 
     # ------------------------------------------------------------------ update
-    def update(self, obs: "Observation", ms: "MatchState | None") -> None:
-        """Advance the ledger to ``obs.tick``. ``ms`` (optional) is read only for ``SEND_STARTED`` events on our
-        own field (bloons appearing on our track)."""
+    def update(self, obs: "Observation", ms: Any = None) -> None:  # noqa: ARG002 - ``ms`` kept for the old API
+        """Advance the ledger to ``obs.tick``. Reads only the Observation (B4a)."""
         from bloonsim.match.economy import clamp_income
 
         gd = self.gd
@@ -128,25 +126,17 @@ class OpponentModel:
                 key = (int(e.tick), str(e.data.get("power", "")))
                 if key[1] and key not in self.activations:
                     self.activations.append(key)
-        # 1. sends that started on our field since the last update (purchased before they started)
-        if ms is not None:
-            for e in ms.events.since(self.last_tick):
-                if e.tick < self.last_tick or e.tick >= obs.tick:
+        # 1. sends whose first bloon appeared on our track since the last observation (purchased before):
+        #    Observation.own_field_sends; plain price (camo/regrow are not in the entry: cash stays an upper bound)
+        if obs.tick > self.last_tick:
+            for e in obs.own_field_sends:
+                if not e[5]:
                     continue
-                if e.kind.value == "send_started" and e.side == self.me and e.player == self.opp:
-                    name = e.data.get("bloonset")
-                    if not name:
-                        continue
-                    # camo/regrow are visible on the spawning bloons: read them from the wave now spawning
-                    camo = regrow = False
-                    q = ms.sides[self.me].spawner.send_queue
-                    if q and q[0].bloonset == name and q[0].sender == self.opp:
-                        camo, regrow = bool(q[0].camo), bool(q[0].regrow)
-                    cost, eco = self._quote(ms, name, camo, regrow)
-                    self.cash_est -= cost
-                    self.send_spend += cost
-                    self.income_est = clamp_income(gd, self.income_est + eco)
-                    self.sends_seen += 1
+                cost, eco = self._quote(obs, e[1])
+                self.cash_est -= cost
+                self.send_spend += cost
+                self.income_est = clamp_income(gd, self.income_est + eco)
+                self.sends_seen += 1
         # 2. payouts strictly before obs.tick
         while self.payout_i < len(self.payouts) and self.payouts[self.payout_i] < obs.tick:
             self.cash_est += self.income_est * mult
@@ -183,16 +173,20 @@ class OpponentModel:
             self.last_round = obs.round
         self.last_tick = obs.tick
 
-    def _quote(self, ms: "MatchState", name: str, camo: bool = False, regrow: bool = False) -> tuple[float, float]:
-        from bloonsim.match.sends import quote
+    def _quote(self, obs: "Observation", name: str) -> tuple[float, float]:
+        """Price and eco of the plain ``name`` for the opponent: the send menu rules at the observed round, Monkey
+        Town from their visible board (``analysis.sends.catalogue_for_round``)."""
+        from bloonsim.analysis.sends import catalogue_for_round
+        from bloonsim.decision.sendinfer import _monkey_town_upgrade
 
-        try:
-            q = quote(ms, self.gd, self.opp, name, camo, regrow)
-            if not q.modifiers_allowed:
-                q = quote(ms, self.gd, self.opp, name, False, False)
-        except KeyError:
-            return 0.0, 0.0
-        return float(q.cost), float(q.income_change)
+        tt, path, tier = _monkey_town_upgrade()
+        mt = any(t.type_name == tt and (t.p1 if path == 0 else t.p2) >= tier
+                 for t in (obs.opponent_board.towers or ()))
+        for v in catalogue_for_round(self.gd, max(int(obs.round), 0), monkey_town=mt, include_locked=True,
+                                     modifiers=((False, False),)):
+            if v.bloonset == name:
+                return float(v.cost), float(v.eco)
+        return 0.0, 0.0
 
     def _price(self, type_name: str, p1a: int, p2a: int, p1b: int, p2b: int, *, new: bool) -> float:
         tdef = self.gd.towers.get(type_name)

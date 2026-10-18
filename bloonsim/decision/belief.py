@@ -687,6 +687,23 @@ def build_belief(ms: "MatchState", gd: "GameData", me: int, model: Any, cfg: "Se
     return b
 
 
+#: B4a: the only functions under ``bloonsim/decision/`` that read the bound match (``SearchPlayer.bind_match``); the
+#: guard in tests/decision/test_decision.py refuses any other read from a decision frame
+PRIVILEGED_READERS: tuple[str, ...] = ("belief_from_match", "audit_from_match")
+
+
+def belief_from_match(match: Any, gd: "GameData", me: int, model: Any, cfg: "SearchConfig") -> "MatchState":
+    """B4a gateway: the scrubbed belief state (:func:`build_belief`) of the bound match. The fork machinery needs a
+    whole state; what a player cannot see is replaced by the model's Observation-only estimates there."""
+    return build_belief(match.state, gd, me, model, cfg)
+
+
+def audit_from_match(model: Any, match: Any) -> None:
+    """B4a gateway, diagnostics only: the model's ``audit`` against the true state (its records are reported, never
+    read by a decision)."""
+    model.audit(match.state)
+
+
 def _head_spawned(gd: "GameData", w: Any) -> bool:
     """The head wave has put at least one bloon on our track (so a player has seen it)."""
     try:

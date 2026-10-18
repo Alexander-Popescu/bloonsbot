@@ -149,6 +149,109 @@ def test_search_player_without_match_is_the_base_strategy(gd):
     assert a.digest() == b.digest()
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# B4a: nothing under bloonsim/decision/ reads the match outside the Observation (static audit + runtime guard)
+# ---------------------------------------------------------------------------------------------------------------
+
+def _decision_sources():
+    import pathlib
+
+    import bloonsim.decision as pkg
+
+    root = pathlib.Path(pkg.__file__).parent
+    return sorted(root.glob("*.py"))
+
+
+def test_b4a_static_audit():
+    """No ``x._match.<attr>`` anywhere, no ``.events.since`` (the match's EventLog API: decisions read
+    ``Observation.events``), and ``match.state`` only inside the privileged gateways of :mod:`.belief`."""
+    import ast
+
+    from bloonsim.decision.belief import PRIVILEGED_READERS
+
+    bad = []
+    for path in _decision_sources():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        func_of: dict[int, str] = {}
+        for fn in ast.walk(tree):
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for n in ast.walk(fn):
+                    func_of.setdefault(id(n), fn.name)  # outermost first; nested defs keep the outer name
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.Attribute):
+                continue
+            v = n.value
+            where = f"{path.name}:{n.lineno}"
+            if isinstance(v, ast.Attribute) and v.attr == "_match":
+                bad.append(f"{where}: ._match.{n.attr}")
+            if n.attr == "since" and isinstance(v, ast.Attribute) and v.attr == "events":
+                bad.append(f"{where}: .events.since")
+            if n.attr == "state" and isinstance(v, ast.Name) and v.id in ("match", "_match") and \
+                    func_of.get(id(n)) not in PRIVILEGED_READERS:
+                bad.append(f"{where}: {v.id}.state outside {PRIVILEGED_READERS}")
+    assert not bad, bad
+
+
+class _GuardedMatch:
+    """The bound match of a headless game: any attribute read from a frame under ``bloonsim/decision/`` other than
+    the privileged gateways (``belief.PRIVILEGED_READERS``) is recorded (the player swallows exceptions in its search,
+    so the guard records instead of only raising)."""
+
+    def __init__(self, match):
+        object.__setattr__(self, "_m", match)
+        object.__setattr__(self, "violations", [])
+        object.__setattr__(self, "reads", 0)
+
+    def __getattribute__(self, name):
+        if name in ("_m", "violations", "reads", "__class__"):
+            return object.__getattribute__(self, name)
+        import os
+        import sys
+
+        from bloonsim.decision.belief import PRIVILEGED_READERS
+
+        f = sys._getframe(1)
+        code = f.f_code
+        dec = os.sep + os.path.join("bloonsim", "decision") + os.sep
+        if dec in code.co_filename:
+            if code.co_name in PRIVILEGED_READERS and code.co_filename.endswith("belief.py"):
+                object.__setattr__(self, "reads", object.__getattribute__(self, "reads") + 1)
+            else:
+                object.__getattribute__(self, "violations").append(
+                    f"{os.path.basename(code.co_filename)}:{f.f_lineno} {code.co_name} read match.{name}")
+                raise AssertionError(f"B4a: privileged read of match.{name} from {code.co_name}")
+        return getattr(object.__getattribute__(self, "_m"), name)
+
+
+@pytest.mark.needs_game_data
+@pytest.mark.parametrize("spec", ["search:default,attack=0", "search:default,attack=0,belief=ledger"])
+def test_b4a_headless_match_reads_only_observations(gd, spec):
+    """A headless match (SearchPlayer with the vulnerability finder and its reaction policy, against the meta
+    strategy's rushes) with a guarded match handle: the only reads are the belief / audit gateways, the policy saw
+    the opponent's sends through ``Observation.own_field_sends``."""
+    from bloonsim.decision.arena import loadout_towers, make_player
+    from bloonsim.match.match import Match
+    from bloonsim.match.runner import PlayerSlot, drive, start_players
+
+    ps = [make_player(spec, gd), make_player("meta", gd)]
+    cfg = MatchConfig(map_name="park", seed=1, core="cpp_full",
+                      loadouts=(Loadout(loadout_towers(ps[0])), Loadout(loadout_towers(ps[1]))))
+    m = Match.new(cfg, gd)
+    guard = _GuardedMatch(m)
+    ps[0].bind_match(guard, 0)
+    slots = tuple(PlayerSlot(player=p, decision_period_ticks=6) for p in ps)
+    start_players(m, slots)
+    while m.result is None and m.state.round.current < 7:
+        drive(m, slots, 600)
+    p = ps[0]
+    assert not guard.violations, guard.violations[:5]
+    assert not [o for o in p.orders if "error" in o], p.orders
+    assert guard.reads > 0  # the belief gateway ran (the forks need a state)
+    assert p.reactions is not None and p.reactions._rbe, "no opponent send seen through own_field_sends"
+    if "ledger" in spec:
+        assert p.model.sends_seen > 0
+
+
 def test_arena_summary():
     from bloonsim.decision.arena import format_summary, head_to_head_jobs, summarize
 

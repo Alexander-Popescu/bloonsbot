@@ -22,15 +22,18 @@ for the first live steps.
 | `layout.py` | HUD layouts: text boxes, buttons, upgrade pips, power faces, anchors, client options. `sim_ui` is exact for the bloonsim UI. `live_guess` is a **provisional** guess for the real client. |
 | `readers/text.py` | OCR with the game's own BMFont glyphs (`oetztype_*`): masked NCC per glyph, greedy left-to-right placement, baseline check. |
 | `readers/hud.py` | Cash, lives, income and round. Upgrade panel (open/closed, tier pips, sell value, targeting word), power buttons (cooldown overlay, greyed), send cells (live, unaffordable, locked), camo/regrow toggles. |
-| `readers/field.py` | Bloons on both fields. Takes the residual against the known map art inside a corridor around the routes, then classifies by colour likelihood, matches per-type templates at 1 px/unit and refines on the canonical image. Groups that can't be resolved fall back to estimates from blob area. Each detection gets its distance along the route from a nearest-route-point lookup. |
+| `readers/field.py` | Bloons on both fields: the side models (background, its 3×3 envelope, route lookup, occluders), the colour model, and `FieldReader.detect_bloons`, which runs the pursuit detector (`method="pursuit"`, default) or the older blob + NCC detector (`method="ncc"`). Each detection gets its distance along the route from a nearest-route-point lookup. |
+| `readers/pursuit.py` | The pursuit detector (section "Bloon perception" below): route-constrained template pursuit with a shared explanation of the foreground. |
 | `readers/towers.py` | Tower identification. Ring colour signatures (independent of rotation) narrow the candidates, then masked NCC over rotations picks the match. Gives type plus the set of upgrade combinations that share the sprite. |
 | `estimator.py` | `StateEstimator` fuses the readers with the simulator (details below). |
 | `workers.py` | Runs field detection in two worker processes. The readers are bound by the GIL, so threads give little speedup. |
-| `actuator.py` | `ActionPlanner` turns an action into steps (move, click, key, wait, verify). `Executor` runs the steps on an input backend, verifies with fresh reads, retries once and books the action into the estimator. `DryRunBackend` only logs. |
+| `actuator.py` | `ActionPlanner` turns an action into steps (move, click, key, wait, verify). `AsyncExecutor` (live) queues actions and runs them on its own thread, verified by the frames the loop publishes; it never blocks the estimator. `Executor` (offline, turn-based) runs the steps synchronously, verifies with fresh reads, retries once and books the action into the estimator. `DryRunBackend` only logs. |
+| `live.py` | The live loop: `ThreadedCapture`, `ObservationPipeline` (timestamped `StampedObservation`s), `FreshnessLog` (observation latency, the `reaction_delay_ticks` hook), `LiveLoop` (10 Hz, books finished actions on the loop thread). |
 | `backends.py` | macOS through ctypes only: window list, `CGWindowListCreateImage` capture (with the `screencapture` CLI as fallback), `CGEventPost` mouse and keyboard, permission checks. `QuartzBackend` refuses to post any event unless `armed=True`. |
-| `synth.py`, `simgame.py` | The offline test bed. `SimUiRenderer` draws observations with the real art. `Degrade` and `embed` scale, offset, blur, add noise and JPEG artefacts. `SimGameWindow` is a real `Match` drawn as degraded frames that accepts screen-point clicks and keys through the bloonsim UI's own input code. |
+| `synth.py`, `simgame.py` | The offline test bed. `SimUiRenderer` draws observations with the real art. `Degrade` and `embed` scale, offset, blur, add noise and JPEG artefacts. `SimGameWindow` is a real `Match` drawn as degraded frames that accepts screen-point clicks and keys through the bloonsim UI's own input code. `RealtimeSimGame` runs it on the wall clock with thread-safe capture and input, for the asynchronous loop. |
 | `bench.py`, `evaluate.py`, `annotate.py` | The synthetic benchmark, detection scoring (Hungarian matching) and the overlay image used to check a calibration. |
-| `__main__.py` | CLI: `calibrate`, `annotate`, `read`, `dryrun`, `bench` (offline); `doctor`, `capture`, `live` (these touch the system and are never run by tests). |
+| `__main__.py` | CLI: `calibrate`, `annotate`, `read`, `dryrun`, `bench` (offline); `doctor`, `capture`, `live` (these touch the system and are never run by tests; `live` only reads). |
+| `tools/record_frames.py` | Read-only timestamped recording of the game window to disk, for the calibration plan. |
 
 ## Coordinate frames
 
@@ -70,7 +73,8 @@ from the layout, given relative to the screen-left field's origin or to an ancho
 * **Opponent economy:** nothing of it is displayed. `OpponentEconomy` keeps interval bounds: start cash plus
   payouts, minus the purchases we saw, plus the eco from sends we infer.
 * **Parallelism:** `parallel="process"` runs the two field detectors in worker processes, threads run tower
-  identification, and the HUD is read in the main thread.
+  identification, and the HUD is read in the main thread. `timings_ms["detect_cpu"]` is the CPU time of the
+  slower side's detection.
 
 ## Actuator
 
@@ -90,6 +94,177 @@ Each plan ends with a verify step that re-reads the screen:
 
 `SetAimPoint` and `TowerCommand` aren't supported (`PlanError`).
 
+The cash checks are lenient: the slack is a whole income payout, so a check can pass when the action didn't land.
+For example, the game refuses a send when 5 sends are already queued against the opponent (`SEND_QUEUE_SIZE`). A
+stricter check would compare the read cash with the estimator's own prediction, or read the send queue.
+
+### Asynchronous execution (live)
+
+`AsyncExecutor(backend, planner)` never blocks the estimator loop:
+
+* **`submit(action)`** puts an `ActionTicket` on a queue and returns at once.
+* **The worker thread** waits `between_actions` after the previous action. It plans from the newest published
+  estimate, sends the input steps and sleeps in real time.
+* **Verification** uses frames the loop publishes through **`observe(stamped)`**. A frame only counts if its
+  capture started after the action's last input. The timeout applies to the capture time, and the frame's
+  Observation may arrive up to `publish_slack` (1 s) later, so perception latency doesn't fail a check. On a
+  failure the worker deselects and retries once.
+* **`observe`** swaps one reference and returns the tickets finished since the last call. `LiveLoop` books the
+  successful ones into the estimator (`note_action`) on the loop thread. The executor itself never captures,
+  reads or touches the estimator.
+* **Each ticket** records `t_submit`, `t_start`, `t_input` (last input before the passing check),
+  `t_effect_capture` (capture start of the first frame that passed) and `t_verified` (when that frame's
+  Observation was ready). From these it gives **click-to-screen** (`t_effect_capture − t_input`) and
+  **click-to-verified**. `latency_summary()` aggregates them.
+
+## Observation freshness and the reaction-delay hook
+
+`ObservationPipeline.step()` (`live.py`) returns a `StampedObservation`: the Estimate plus monotonic timestamps.
+
+| stage | from → to |
+|---|---|
+| capture | capture start → frame in memory (`ThreadedCapture` grabs on its own thread, so capture overlaps perception) |
+| wait | frame in memory → the loop takes it |
+| perceive | the estimator's wall stages: canonical resample, detection beside the HUD read, towers |
+| build | the rest of `update`: tracking, economy, building the Observation |
+| total | capture start → Observation ready: how old the newest information is when the decision layer gets it |
+
+* **`FreshnessLog`** keeps a rolling window of these (mean, p50, p90, p95, max). It can append one JSON line per
+  frame (`--latency-log` on the `live` command) and logs a summary line every `every` frames.
+* **The hook** is `FreshnessLog.reaction_delay_ticks()`: ⌈(latency at `quantile` (0.9) + `decide_s` +
+  `actuate_s`) × 60⌉.
+  * `slot_kwargs()` returns `{"reaction_delay_ticks": n}`, which fits `match.runner.PlayerSlot` (and
+    `dataclasses.replace` on one). `match.pool` and `players.bot_adapter` take the same number as
+    `opponent_reaction_delay_ticks`.
+  * `subscribe(fn)` calls `fn(n)` whenever the value changes.
+  * `live.py` imports nothing from the decision code.
+* **The game time** given to the estimator is the frame's capture time on the game clock, not the time it was
+  processed.
+
+## Bloon perception (pursuit detector)
+
+Bloons in BTD Battles sit on the route polylines: the simulator puts them at most 0.125 units off. They are drawn
+in list order, with MOAB-class above, and only props layers ≥ 4 and HUD overlays hide them. The pursuit detector
+(`readers/pursuit.py`) uses this route prior and explains the foreground greedily, best fit first.
+
+1. **Foreground.** Pixels whose residual falls outside the background's 3×3 min/max envelope (threshold 40;
+   24 for colour gating, which keeps a White bloon on the white path), inside the route band, outside tower
+   bodies.
+2. **Plausible families.** A family is a type plus camo, e.g. `Red:plain`, with a colour histogram and a
+   15th-percentile likelihood threshold. A family counts as plausible when enough foreground pixels are likely
+   under its colours. MOAB-class families must cover 15 % of their area inside one blob, so half-visible blimps
+   at the field edge still count.
+3. **MOAB-class first.** Per blob, templates are rotated to the route heading there (±10°, cached in 10° steps)
+   and correlated over the blob's region by FFT. The best placement is refined over the damage stages with
+   clipping. A MOAB hides what it covers, so its whole silhouette is marked explained.
+4. **Small bloons, up to 4 rounds.**
+   1. *Coarse search.* At 0.5 px per unit, one GEMM gives every family template's SSD gain on the coarse route
+      cells near unexplained foreground. The patch channels are [u·f, u, u·G] and the template vectors
+      [2s, −|s|², −mask].
+   2. *Candidates.* Local maxima become peaks, and each peak gets its top 3 families by colour log-likelihood
+      (this stops large in-between templates such as Ceramic from winning over Green).
+   3. *Along-route placement.* A batched pixel check of each candidate along the route: coarse shifts of 2 units
+      over ±4, then ±1, with subpixel steps of 1/3. Each placement is scored on good pixels, pixels where the
+      background shows instead, a robust log-likelihood ratio, and fresh (unexplained) pixels.
+   4. *Variant choice.* Within one silhouette (camo or not, damage stage) the likelihood ratio decides. Between
+      silhouettes (regrow heart or not) the score is good − 2 × background pixels, which a larger silhouette can't
+      inflate with neighbours of the same colour.
+   5. *Greedy acceptance.* Best fit first (the share of a candidate's visible discriminative pixels that match),
+      so a bloon drawn on top is explained before the ones under it. A candidate whose pixels were taken earlier
+      in the round is placed again along the route. Accepted pixels keep 40 % of their weight (`share`), so
+      overlapping bloons can reuse them. Same-type duplicates within 4.5 units are dropped.
+5. **Next rounds** only look at what is still unexplained.
+
+The cost is about 1 ms of GEMM, plus batched pixel checks, which dominate. CPU per side is 70–120 ms in dense
+frames (100–160 bloons per side; measured at load 60–120), and a few ms in quiet ones. The two sides run in
+parallel processes.
+
+### Benchmark
+
+The bench (`bench.py`, `python -m bloonsim.screen bench`) was made harder:
+
+* **Scenario.** Round forced to 24, so every send is unlocked. Both players send every step, rotating through
+  grouped (heavily overlapping) and spaced sends, camo / regrow / camo+regrow, Ceramic damage bands, and MOAB,
+  BFB and ZOMG with damage stages. Bursts of 10 frames, 180 ticks apart, so bloons enter at the path start and
+  leak at the path end. 30 frames at 1x, then 10 at 2x (12 ticks per frame).
+* **Fortified bloons** do not exist in BTD Battles 1: there is no such art or property in the v6.24 data.
+
+Protocol (Caltech / CityPersons): every bloon with some of its silhouette on screen is truth. Its visible fraction
+is rasterised in draw order, minus occluders. Bloons less than 65 % visible are don't-care: neither a miss nor,
+when detected, a false positive. Also reported:
+
+* recall per visibility band;
+* a 30 % protocol;
+* the strict "every centre-visible bloon" protocol;
+* 1x vs 2x;
+* path ends (within 14 units of the field edge);
+* per type.
+
+| detector, bench | recall | precision | type acc. | CPU per frame (slower side's detection) | wall ms per frame (load) |
+|---|---|---|---|---|---|
+| main before (blob + NCC), old bench (round 14, spaced) | 0.69 | 0.907 | 0.725 | – | 72.8 |
+| blob + NCC (`detector="ncc"`), new bench | 0.787 | 0.887 | 0.714 | 148 ms | 254 (load 41 on 16 cores) |
+| **pursuit, new bench** | **0.956** | **0.928** | **0.993** | 117 ms | 238 (load 111 on 16 cores) |
+
+More pursuit numbers on the new bench:
+
+* **Other protocols.** 30 % protocol: recall 0.862, precision 0.971, type 0.981. Strict: recall 0.489,
+  precision 0.969.
+* **Recall by visible fraction.** 0–0.3: 0.54. 0.3–0.5: 0.87. 0.5–0.65: 0.93. 0.65–0.8: 0.92. 0.8–1: 0.96.
+* **Speed.** 1x: recall 0.958, precision 0.932. 2x: recall 0.953, precision 0.923.
+* **Path ends.** Recall 1.0 (9 bloons).
+* **Variant accuracy** (type + camo + regrow): 0.966.
+* **Position error:** 0.74 units.
+* **Tracked Observation:** the same as the detections.
+* **Per type recall.** Red, Blue, Green, Pink, Yellow, Rainbow, Ceramic, Lead and BFB are each ≥ 0.97. Black
+  0.94. Zebra 0.91. White 0.65 (white on the white path).
+
+All timings were measured while other jobs loaded the machine (load average 40–110 on 16 cores), which roughly
+doubles wall time. The CPU column is the load-independent part.
+
+* **Pursuit's 117 ms** is the mean over the dense benchmark frames (100–160 bloons per side).
+* **Profiled alone on the densest frames:** 82 ms CPU per side, at load 120.
+* **10 Hz on the dense benchmark** needs about 100 ms CPU per side on free cores. This machine never had free
+  cores during the measurements, so whether the pursuit detector reaches that is not measured.
+* **10 Hz on the real-time loop** (below; early game, few bloons) holds: 9.99 Hz.
+
+The benchmark test (`tests/screen/test_screen_bench.py`, slow) asserts:
+
+* recall ≥ 0.92, precision ≥ 0.9, type ≥ 0.95 on the headline protocol;
+* 2x recall ≥ 0.9;
+* 30 % protocol: recall ≥ 0.83, precision ≥ 0.95;
+* detection CPU < 150 ms;
+* wall time < 150 ms × max(1, load per core).
+
+## Real-time loop (synthetic)
+
+`tests/screen/test_screen_live.py::test_estimator_keeps_10hz_while_20_actions_execute` runs a `RealtimeSimGame` on
+the wall clock. It is captured by `ThreadedCapture` at up to 15 Hz and read at 10 Hz by the estimator (process
+mode). Meanwhile, `AsyncExecutor` runs 20 actions, each verified on later frames, decided in three waves from what
+the loop booked:
+
+1. place 3 towers and 2 sends;
+2. upgrades, targeting and a send on the new tower ids;
+3. more targeting, a sale and 3 sends.
+
+The test checks that:
+
+* the game ends exactly as the 20 actions say;
+* the estimator booked the same towers;
+* every actuator call on the loop thread stays under 5 ms;
+* the loop keeps 10 Hz (or, on a machine too loaded to reach 10 Hz idle, 85 % of its idle rate).
+
+Measured (load 60–80 on 16 cores):
+
+| what | result |
+|---|---|
+| loop rate while the 20 actions run | 9.99 Hz (idle 7.1–10 Hz, depending on the load at that moment) |
+| time the loop spends in actuator calls | max 0.15 ms per frame, mean 0.03 ms |
+| click-to-screen (click → capture start of the first frame showing the effect) | mean 43 ms, p95 109 ms (bounded below by the capture period, about 67–100 ms; the simulated game applies a click on the next tick) |
+| click-to-verified (click → that frame's Observation ready) | mean 171 ms, p95 234 ms |
+| observation latency (capture start → Observation) | mean 108–144 ms, p90 135–192 ms. Stages: capture 21–30, wait 40–48, perceive 41–59, build 3–18 ms |
+| reaction delay from the hook (p90, no decision or input time) | 9–12 ticks |
+
 ## Measured on synthetic frames
 
 All numbers come from the bloonsim UI drawing with the real art on map `park`, Apple-silicon Mac.
@@ -99,19 +274,22 @@ All numbers come from the bloonsim UI drawing with the real art on map `park`, A
 | Calibration (1.3× scale, noise σ = 4) | field origin error 0.40 units, scale within 1 %, 2.9 s |
 | HUD numbers (scale 0.8–1.37, JPEG q = 85) | cash, lives, income, round exact in tests. Benchmark over 30 frames: cash 100 %, lives and round 96.7 % (a missed read on the first frame only, then filtered) |
 | OCR latency | about 7 ms for the four numbers, about 14 ms for the full HUD with widgets |
-| Bloons, benchmark (busy match: 5 towers per side with upgrades, 10 send types incl. MOAB, camo/regrow) | recall 0.71, precision 0.89, type 0.88, variant 0.80, position error 1.1 units |
-| Bloons, test scene (17 spaced bloons, Red to Ceramic, some camo) | recall 0.88, precision 0.83, type 0.87, position error 0.8 units |
+| Bloons, benchmark (round 24, every send type incl. MOAB-class, grouped and spaced, camo/regrow, 1x and 2x) | recall 0.956, precision 0.928, type 0.993, variant 0.966, position error 0.74 units (65 % protocol, section "Bloon perception") |
 | Opponent towers | single-frame type accuracy 73–87 % when restricted to the loadout. Benchmark tracker: 3 of 4 identified |
-| Latency per frame (process mode) | mean 71 ms, p95 103 ms, so 10 Hz holds. Stages: canonical resample 11, HUD 25, bloons 55 (parallel), towers 4 ms |
+| Latency per frame (process mode, dense benchmark, loaded machine) | wall mean 238 ms at load 111 on 16 cores. CPU: detection 117 ms (slower side), estimator thread 26 ms. Stages: canonical resample 16, HUD 27, bloons 219 (parallel), towers 6 ms |
 | Closed loop (`SimGameWindow`) | place, 2× upgrade, targeting, send, power and sell all executed and verified |
+| Real-time loop (`RealtimeSimGame`, async executor) | 10 Hz while 20 actions are executed and verified. Click-to-screen 43 ms, observation latency about 110–140 ms (section "Real-time loop") |
 
 To reproduce: `python -m bloonsim.screen bench --frames 30`. The test files are `tests/screen/test_screen_*.py`;
 the benchmark test is marked `slow`.
 
 ### Known weaknesses
 
-* **Overlapping groups:** dense or overlapping groups (e.g. `ZebraGroup1`) give too few or too many instances.
-  The area fallback guesses the count.
+* **Heavily stacked bloons:** recall is 0.54 for bloons less than 30 % visible (a grouped send drawn on top of
+  itself). White on the white path is the weakest type (recall 0.65), then Zebra (0.91).
+* **Duplicates and pieces:** false positives come mostly from:
+  * a second detection of one bloon a few units away;
+  * pieces of a half-visible MOAB-class bloon read as Ceramic or Red when the blimp itself isn't placed.
 * **Selected tower's range disc:** while a tower is selected, the translucent range disc floods the residual on
   that field, giving many false bloons in the bloonsim UI. The real client draws a range circle too. A fix would
   mask the disc of the selected tower, which the actuator knows.
