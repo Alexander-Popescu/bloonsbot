@@ -10,6 +10,15 @@ Usage (from the worktree root, through tools/venv_run.py):
   tools/bench_sim.py dense [--dense-round 28] [--ticks 1800] [--core py|cpp]
   tools/bench_sim.py idle [--map park] [--dense-round 28] [--ticks 1800]   [perf] py vs cpp vs cpp_full / Rollout
   tools/bench_sim.py zoo [--towers A,B,C] [--tiers 2] [--dense-round 28]   [perf] towers on the full-tick engine
+
+Training-shaped suite (tools/bench/, docs/simulator/PERFORMANCE.md section 10):
+  tools/bench_sim.py suite [--json out.json] [--md out.md] [--phases] [--maps a,b] [--rounds 5,12,20,30]
+        snapshots (cached in scratch/bench_cache/), then one child process per engine group: `py` under
+        BLOONSIM_CORE=py (pure reference), `cpp,cpp_full`; merges the rows, checks digests, prints markdown
+  tools/bench_sim.py training --engines py|cpp|cpp_full,... [--json part.json]   one group in this process
+  tools/bench_sim.py snapprofile [--map park] [--round 20] [--ticks 1800] [--top 20] [--players] [--core py]
+        cProfile of one cached meta snapshot window
+  tools/bench_sim.py cbreak [--ticks 6000]   wall-clock breakdown of the full-tick engine (idle, zoo, zoo forced)
 """
 
 from __future__ import annotations
@@ -24,7 +33,26 @@ import time
 
 def _args() -> argparse.Namespace:
     ap = argparse.ArgumentParser()
-    ap.add_argument("scenario", choices=("match", "dense", "idle", "zoo"))
+    ap.add_argument("scenario", choices=("match", "dense", "idle", "zoo", "training", "suite", "snapprofile",
+                                         "cbreak"))
+    # training-shaped suite
+    ap.add_argument("--engines", default="py,cpp,cpp_full")
+    ap.add_argument("--maps", default="park,hydro_dam,mine,interchange,swamp,the_rift")
+    ap.add_argument("--rounds-list", "--snap-rounds", dest="snap_rounds", default="5,12,20,30")
+    ap.add_argument("--rush-rounds", default="13,22")
+    ap.add_argument("--rush-maps", default=None, help="default: --maps")
+    ap.add_argument("--kinds", default="meta,rush,fields")
+    ap.add_argument("--player-ticks", type=int, default=1800)
+    ap.add_argument("--rollout-ticks", type=int, default=600)
+    ap.add_argument("--clone-reps", type=int, default=20)
+    ap.add_argument("--zoo-round", type=int, default=25)
+    ap.add_argument("--stale-native-towers", action="store_true",
+                    help="also run the zoo with bridge.NATIVE_TOWERS forced on (stage-2a tower code, not exact)")
+    ap.add_argument("--cache-dir", default=None)
+    ap.add_argument("--json", default=None)
+    ap.add_argument("--md", default=None)
+    ap.add_argument("--round", type=int, default=20, help="snapprofile: snapshot round")
+    ap.add_argument("--players", action="store_true", help="snapprofile: step with both scripted players")
     ap.add_argument("--towers", default="DartMonkey,TackTower,SuperMonkey")
     ap.add_argument("--tiers", type=int, default=2)
     ap.add_argument("--map", default="park")
@@ -263,6 +291,191 @@ def run_zoo() -> None:
     print(f"  digests equal: {len(set(digests.values())) == 1}")
 
 
+# ------------------------------------------------------------------------------------------------------------------
+# training-shaped suite (tools/bench/)
+# ------------------------------------------------------------------------------------------------------------------
+
+def _csv(s: str | None) -> tuple[str, ...]:
+    return tuple(x.strip() for x in (s or "").split(",") if x.strip())
+
+
+def _params():  # noqa: ANN202
+    from tools.bench.training import Params
+
+    return Params(ticks=A.ticks, player_ticks=A.player_ticks, rollout_ticks=A.rollout_ticks, clone_reps=A.clone_reps,
+                  phases=A.phases, dense_round=A.dense_round, zoo_round=A.zoo_round, zoo_towers=_csv(A.towers),
+                  zoo_tiers=A.tiers, idle_round=A.dense_round, stale_native_towers=A.stale_native_towers)
+
+
+def _cache_dir():  # noqa: ANN202
+    from pathlib import Path
+
+    from tools.bench.snapshots import DEFAULT_CACHE
+
+    return Path(A.cache_dir) if A.cache_dir else DEFAULT_CACHE
+
+
+def _git_head() -> str:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    try:
+        git = root / ".git"
+        if git.is_file():  # a worktree: "gitdir: <path>"
+            git = Path(git.read_text().split(":", 1)[1].strip())
+        head = (git / "HEAD").read_text().strip()
+        if head.startswith("ref:"):
+            ref = head.split(" ", 1)[1]
+            for base in (git, git.parent.parent if git.parent.name == "worktrees" else git):
+                p = base / ref
+                if p.is_file():
+                    return p.read_text().strip()
+            packed = (git.parent.parent / "packed-refs") if git.parent.name == "worktrees" else git / "packed-refs"
+            for line in packed.read_text().splitlines() if packed.is_file() else ():
+                if line.endswith(" " + ref):
+                    return line.split()[0]
+            return ref
+        return head
+    except OSError:
+        return "unknown"
+
+
+def _machine() -> dict:
+    import platform
+
+    import numpy as np
+
+    return {"platform": platform.platform(), "machine": platform.machine(), "processor": platform.processor(),
+            "python": platform.python_version(), "numpy": np.__version__, "cpus": os.cpu_count()}
+
+
+def run_training() -> None:
+    import json
+
+    from tools.bench.report import markdown, merge
+    from tools.bench.training import run_training as _run
+
+    res = _run(GD, engines=_csv(A.engines), maps=_csv(A.maps), rounds=tuple(int(x) for x in _csv(A.snap_rounds)),
+               rush_rounds=tuple(int(x) for x in _csv(A.rush_rounds)),
+               rush_maps=_csv(A.rush_maps) if A.rush_maps else None, p=_params(), kinds=_csv(A.kinds),
+               cache_dir=_cache_dir(), log=lambda s: print(s, flush=True))
+    res["env"]["bloonsim_core_env"] = os.environ.get("BLOONSIM_CORE", "")
+    if A.json:
+        with open(A.json, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, indent=1, default=str)
+    md = markdown(merge([res]))
+    if A.md:
+        with open(A.md, "w", encoding="utf-8") as fh:
+            fh.write(md)
+    print(md)
+
+
+def run_suite() -> None:
+    """Snapshots first (this process), then the `py` group under BLOONSIM_CORE=py and the native group, each in a
+    child process; merged rows -> --json / --md / stdout."""
+    import json
+    import subprocess
+    from pathlib import Path
+
+    from tools.bench import snapshots
+    from tools.bench.report import markdown, merge
+
+    root = Path(__file__).resolve().parents[1]
+    cache = _cache_dir()
+    maps, rush_maps = _csv(A.maps), _csv(A.rush_maps) if A.rush_maps else _csv(A.maps)
+    kinds = _csv(A.kinds)
+    t0 = time.perf_counter()
+    for mp in maps:
+        want = (tuple(int(x) for x in _csv(A.snap_rounds)) if "meta" in kinds else ()) + \
+               (tuple(int(x) for x in _csv(A.rush_rounds)) if "rush" in kinds and mp in rush_maps else ())
+        if want:
+            snapshots.ensure(GD, mp, want, cache_dir=cache, log=lambda s: print(s, flush=True))
+    print(f"snapshots ready ({time.perf_counter() - t0:.1f}s)", flush=True)
+    groups = []
+    engines = _csv(A.engines)
+    if "py" in engines:
+        groups.append(("py", ("py",)))
+    native = tuple(e for e in engines if e != "py")
+    if native:
+        groups.append(("native", native))
+    parts_dir = cache / "parts"
+    parts_dir.mkdir(parents=True, exist_ok=True)
+    fwd = ["--maps", A.maps, "--snap-rounds", A.snap_rounds, "--rush-rounds", A.rush_rounds, "--kinds", A.kinds,
+           "--ticks", str(A.ticks), "--player-ticks", str(A.player_ticks), "--rollout-ticks", str(A.rollout_ticks),
+           "--clone-reps", str(A.clone_reps), "--dense-round", str(A.dense_round), "--zoo-round", str(A.zoo_round),
+           "--towers", A.towers, "--tiers", str(A.tiers), "--cache-dir", str(cache)]
+    if A.rush_maps:
+        fwd += ["--rush-maps", A.rush_maps]
+    if A.phases:
+        fwd.append("--phases")
+    if A.stale_native_towers:
+        fwd.append("--stale-native-towers")
+    results = []
+    for name, engs in groups:
+        part = parts_dir / f"part_{name}.json"
+        cmd = [sys.executable, "-I", str(root / "tools" / "venv_run.py"), str(root), "tools/bench_sim.py", "training",
+               "--engines", ",".join(engs), "--json", str(part), "--md", str(parts_dir / f"part_{name}.md"), *fwd]
+        if name == "py":
+            cmd += ["--core", "py"]
+        print(f"== engine group {name}: {','.join(engs)}", flush=True)
+        t1 = time.perf_counter()
+        subprocess.run(cmd, check=True)
+        print(f"== group {name} done ({time.perf_counter() - t1:.1f}s)", flush=True)
+        with open(part, encoding="utf-8") as fh:
+            results.append(json.load(fh))
+    res = merge(results)
+    res["commit"] = _git_head()
+    res["machine"] = _machine()
+    res["wall_s"] = time.perf_counter() - t0
+    md = f"commit {res['commit']}, machine {res['machine']}, suite wall {res['wall_s']:.0f}s\n\n" + markdown(res)
+    if A.json:
+        with open(A.json, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, indent=1, default=str)
+    if A.md:
+        with open(A.md, "w", encoding="utf-8") as fh:
+            fh.write(md)
+    print(md)
+
+
+def run_snapprofile() -> None:
+    from bloonsim.match.match import Match
+    from tools.bench import snapshots
+    from tools.bench.training import with_core
+
+    snap = snapshots.ensure(GD, A.map, (A.round,), cache_dir=_cache_dir())[A.round]
+    if not snap.reached:
+        sys.exit(f"{A.map} round {A.round}: not reached ({snap.meta})")
+    core = os.environ.get("BLOONSIM_CORE") or "cpp"
+    m = Match.from_state(with_core(snap.state(), core), GD)
+    slots = snap.players(GD, m) if A.players else None
+    prof = cProfile.Profile()
+    k0 = m.tick
+    t0 = time.perf_counter()
+    prof.enable()
+    if slots:
+        drive(m, slots, A.ticks)
+    else:
+        m.step(A.ticks)
+    prof.disable()
+    wall = time.perf_counter() - t0
+    n = m.tick - k0
+    print(f"snapprofile {A.map} round {A.round} core={core} players={A.players} ticks={n} wall={wall:.2f}s "
+          f"(profiled) -> {n / wall:.0f} ticks/s; snapshot {snap.meta.get('towers')} towers")
+    st = pstats.Stats(prof, stream=sys.stdout)
+    st.sort_stats("cumulative").print_stats(A.top)
+    st.sort_stats("tottime").print_stats(A.top)
+
+
+def run_cbreak() -> None:
+    import json
+
+    from tools.bench.training import cxx_breakdown
+
+    for which in ("idle", "zoo", "zoo_stale"):
+        out = cxx_breakdown(GD, which, _params())
+        print(json.dumps(out, default=str))
+
+
 def report(total: float, ticks: int, prof: cProfile.Profile | None) -> None:
     if TIMERS:
         print(f"  phases: {sum(TIMERS.values()):.2f}s of {total:.2f}s wall")
@@ -275,4 +488,5 @@ def report(total: float, ticks: int, prof: cProfile.Profile | None) -> None:
 
 
 if __name__ == "__main__":
-    {"match": run_match, "dense": run_dense, "idle": run_idle, "zoo": run_zoo}[A.scenario]()
+    {"match": run_match, "dense": run_dense, "idle": run_idle, "zoo": run_zoo, "training": run_training,
+     "suite": run_suite, "snapprofile": run_snapprofile, "cbreak": run_cbreak}[A.scenario]()

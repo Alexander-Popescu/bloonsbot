@@ -378,3 +378,258 @@ for towers or projectiles (counts are tens), no more work on the `_ccore` hot-lo
    Python.
 7. **C7 Pinned toolchain**: compiler version pinned and recorded; this machine is the reference platform
    (cross-platform bit identity of `std::atan2/sin/cos` in `fs_towers.cpp` is not a goal).
+
+## 10. Benchmarks and baseline 2026-10-17
+
+The training-shaped benchmark set the Phase C porters measure against (`tools/bench/`, `tools/bench_sim.py suite`),
+and the baseline recorded on `semantics-v1`. Compare C++ work against these numbers, not against section 2: the
+engine became slower with the 2026-10-17 trace fixes. For example, `dense` on the Python engine went from 740 ticks/s
+(2026-10-14) to 434 ticks/s.
+
+### 10.1 What the suite runs
+
+It models what training runs: two scripted `meta` players (loadout Bloonchipper, Banana Farm, Monkey Apprentice,
+Boosts Only powers) in mid and late game, with many towers and bloons and the powers in use.
+
+**Engines.**
+- `py`: `Match`, `core="py"`. The suite runs it in a child process started with `BLOONSIM_CORE=py`, so `f32` and
+  `row_of` are the pure-Python versions too.
+- `cpp`: `Match`, `core="cpp"` (the `_ccore` hot loops).
+- `cpp_full`: the full-tick engine. It uses `Rollout` for stepping without players, clone, fork rollouts and rushes,
+  and `Match(core="cpp_full")` with `drive` for stepping with players.
+
+Each `cpp_full` row records `python_ticks` (the ticks that fell back to the Python engine) and the
+`bridge.check_supported` reason. In the tables, `(all py)` means every tick fell back and `(native)` means none did.
+Each row also stores the end-of-window `state_digest`, and the report checks that the three engines agree.
+
+**Scenarios.**
+- `meta_vs_meta`: snapshots of meta vs meta at seed 13, players deciding every 6 ticks (as in the goldens), taken at
+  the first tick of rounds 5, 12, 20 and 30 on park, hydro_dam, mine, interchange, swamp and the_rift. Four phases
+  per snapshot:
+  - `step`: 1,800 ticks without players;
+  - `players`: 1,800 ticks with both scripted players restored from the snapshot;
+  - `clone`: `clone_state`, or `Rollout.clone` for `cpp_full`;
+  - `rollout`: fork, then 600 ticks without players. The fork cost is included.
+  Not every snapshot exists: swamp ends in round 19 and hydro_dam in round 25 (`winner=0 reason=lives`), so 21 of
+  the 24 snapshots are measured.
+- `rush`: 1,800 ticks without players against the meta boards of the round-13 and round-22 snapshots. Both players
+  get +$25,000 and a ready Bloon Boost, then submit:
+  - round 13: Bloon Boost and 5 × ZebraGroup1 regrow (the all-out);
+  - round 22: Bloon Boost, BFBGroup1, ZOMGSpaced1, BFBSpaced1 and 2 × MOABGroup1.
+  All 12 actions were accepted on every map.
+- `dense`: as section 2. The park meta towers at the end of round 15, natural round 28, 5 sends queued per field.
+- `zoo`: as section 8. Dart, Tack and Super at tier 2, two of each per field, park round 25, 5 sends queued.
+- `idle`: as section 8. No towers, park round 28, 5 sends queued and Bloon Boost on both fields.
+- `zoo` under `cpp_full_stale` (with `--stale-native-towers`): the zoo with `bridge.NATIVE_TOWERS` forced on. This
+  runs the stage-2a tower code, which predates the trace fixes. It is **not exact**: its digest differs from py.
+  It shows only where stage 2a stood.
+
+**Peaks.** Peak counts (alive bloons / live projectiles / towers, both fields) are sampled every 30 ticks inside the
+window. The sampling time is excluded from the timing.
+
+**Snapshot cache.** The snapshots are cached as pickles in `scratch/bench_cache/` (git-ignored). The key is:
+- the GameData fingerprint;
+- the strategy name and a hash of the strategy JSON plus the opening book;
+- the map, the seed and the round.
+
+A round the match never reaches is cached as an "unreached" marker. Generating all 6 maps once takes about 3 min
+(C++ hot loops, which are digest-identical to py).
+
+**Restoring the players.** The scripted players are saved as their attribute dicts without the members derived from
+GameData. To restore them, the suite builds a fresh `ScriptedPlayer`, calls `reset(match.info(i))`, then writes the
+saved attributes back. `tests/bench/test_bench_smoke.py` checks that a restored continuation is digest-identical to
+the live match.
+
+### 10.2 Commands (baseline run)
+
+Run from any directory: `R` is the main checkout and `WT` the worktree. The baseline numbers are for engine commit
+`3d0a719` (`semantics-v1`). Machine: Apple Silicon arm64 (16 cores), macOS 26.5, Python 3.14.6, numpy 2.5.3, the same
+machine as section 2.
+
+```
+python3 -I "$R/tools/venv_run.py" "$WT" tools/build_core.py
+python3 -I "$R/tools/venv_run.py" "$WT" tools/bench_sim.py suite --phases --stale-native-towers \
+    --json scratch/bench_cache/suite_full.json --md scratch/bench_cache/suite_full.md      # 398 s
+python3 -I "$R/tools/venv_run.py" "$WT" tools/bench_sim.py snapprofile --core py --map park --round 20 --top 20
+python3 -I "$R/tools/venv_run.py" "$WT" tools/bench_sim.py cbreak --ticks 6000
+python3 -I "$R/tools/venv_run.py" "$WT" -m pytest -q tests/bench -m "slow or not slow"
+```
+
+Options:
+- `suite --maps a,b --snap-rounds 5,12 --kinds meta,rush,fields --ticks N ...` narrows the run.
+- `training --engines cpp_full --json part.json` runs one engine group in one process.
+- The JSON keeps every row, including the per-map phase timers and the digests.
+
+### 10.3 Baseline: meta vs meta
+
+Medians over the maps that reach the round, in ticks/s (clone in ms). The `cpp_full` value matches `cpp` in every
+cell, because all ticks fall back (`NATIVE_TOWERS = False`, so every state with a tower runs the Python tick).
+
+| Round | Snapshot towers | Peak bloons (step window) | step py | step cpp | players py | players cpp | rollout py | rollout cpp | clone ms |
+|---|---|---|---|---|---|---|---|---|---|
+| 5 | 6 | 31–100 | 1,389 | 3,046 | 882 | 2,075 | 1,093 | 2,726 | 0.27 |
+| 12 | 10–11 | 33–46 | 1,001 | 2,052 | 882 | 1,709 | 957 | 1,976 | 0.34 |
+| 20 | 12 | 90–128 | 575 | 1,307 | 547 | 1,152 | 774 | 1,435 | 0.34 |
+| 30 | 18–24 | 222–359 | 302 | 814 | 298 | 739 | 365 | 880 | 0.39 |
+
+Step without players, per snapshot (ticks/s; peaks are bloons / projectiles / towers):
+
+| Map | Round | Peaks | py | cpp | cpp_full |
+|---|---|---|---|---|---|
+| hydro_dam | 5 | 58 / 8 / 6 | 1,405 | 3,030 | 3,030 (all py) |
+| interchange | 5 | 62 / 6 / 6 | 1,337 | 3,072 | 3,085 (all py) |
+| mine | 5 | 78 / 6 / 6 | 1,372 | 2,815 | 2,846 (all py) |
+| park | 5 | 100 / 7 / 6 | 1,209 | 2,880 | 2,930 (all py) |
+| swamp | 5 | 31 / 6 / 6 | 1,471 | 3,062 | 3,077 (all py) |
+| the_rift | 5 | 65 / 6 / 6 | 1,458 | 3,168 | 3,151 (all py) |
+| hydro_dam | 12 | 43 / 19 / 11 | 931 | 1,861 | 1,866 (all py) |
+| interchange | 12 | 46 / 10 / 10 | 1,054 | 2,300 | 2,287 (all py) |
+| mine | 12 | 44 / 13 / 10 | 1,044 | 2,020 | 2,019 (all py) |
+| park | 12 | 33 / 10 / 10 | 1,017 | 2,153 | 2,216 (all py) |
+| swamp | 12 | 42 / 14 / 10 | 872 | 2,004 | 1,989 (all py) |
+| the_rift | 12 | 43 / 10 / 10 | 985 | 2,084 | 2,078 (all py) |
+| hydro_dam | 20 | 128 / 27 / 12 | 575 | 1,268 | 1,263 (all py) |
+| interchange | 20 | 108 / 13 / 12 | 541 | 1,357 | 1,342 (all py) |
+| mine | 20 | 109 / 20 / 12 | 622 | 1,312 | 1,301 (all py) |
+| park | 20 | 90 / 22 / 12 | 582 | 1,307 | 1,309 (all py) |
+| the_rift | 20 | 112 / 14 / 12 | 545 | 1,298 | 1,222 (all py) |
+| interchange | 30 | 222 / 22 / 21 | 296 | 822 | 822 (all py) |
+| mine | 30 | 319 / 34 / 24 | 310 | 746 | 744 (all py) |
+| park | 30 | 359 / 17 / 18 | 273 | 814 | 806 (all py) |
+| the_rift | 30 | 227 / 15 / 21 | 308 | 814 | 808 (all py) |
+
+The scripted players cost about 5% at round 20 and 1–2% at round 30 on the Python engine (the `players` phase
+against `step`). On `cpp` they cost 10–30%. Bot time is not engine time: once the engine is native, a training loop
+pays for its own players separately.
+
+### 10.4 Baseline: rushes and fields
+
+| Scenario | Map(s) | Peaks (bloons / proj. / towers) | py | cpp | cpp_full |
+|---|---|---|---|---|---|
+| rush r13: boosted regrow zebras ×5 per side | 6 maps | 75–167 / 7–20 / 10–12 | 493–608 | 1,058–1,387 | same as cpp (all py) |
+| rush r22: BFB + ZOMG + MOAB, boosted | 5 maps (not swamp) | 229–359 / 15–18 / 14 | 354–402 | 886–1,088 | same as cpp (all py) |
+| dense (park r28, 12 towers) | park | 241 / 8 / 12 | 434 | 1,261 | 1,255 (all py) |
+| zoo (Dart / Tack / Super t2, r25) | park | 288 / 27 / 12 | 728 | 2,149 | 2,173 (all py); stale stage 2a forced: 35,084 (native, digest ≠ py) |
+| idle (no towers, r28, Bloon Boost) | park | 56 / 0 / 0 | 8,168 | 31,100 | 703,789 (native) |
+
+Clone, in ms (`clone_state` for py and cpp; `Rollout.clone` for cpp_full):
+- dense: 0.30;
+- zoo: 0.26, or 0.015 for the forced stage-2a C++ copy;
+- idle: 0.17 on py and cpp, 0.014 for the C++ copy.
+
+**Digest check:** 77 windows were compared across py, cpp and cpp_full, with 0 mismatches.
+
+### 10.5 Where the Python engine spends its time
+
+Per-phase µs/tick, from the `--phases` pass of the no-player window: the mean over the maps that reach the round,
+timed by phase overrides. "Rest" is every other phase together: `clean_targets` (5–13), `round_spawning` (6–21),
+`profile` (4–6) and the remaining ~20 phases (≤ 9 µs/tick together).
+
+| Window | TOWERS | BLOONS | TASKS | Rest | Wall µs/tick | Towers share |
+|---|---|---|---|---|---|---|
+| meta round 5 | 456 | 188 | 61 | 24 | 734 | 62% |
+| meta round 12 | 697 | 185 | 111 | 23 | 1,021 | 68% |
+| meta round 20 | 1,159 | 295 | 263 | 30 | 1,753 | 66% |
+| meta round 30 | 2,301 | 559 | 485 | 36 | 3,388 | 68% |
+| dense | 1,689 | 404 | 215 | 29 | 2,343 | 72% |
+| zoo | 651 | 245 | 428 | 48 | 1,378 | 47% |
+
+The same windows with the `cpp` hot loops: round 20 at 523 / 132 / 87 µs/tick (wall 770) and round 30 at
+773 / 259 / 194 µs/tick (wall 1,258).
+
+**cProfile, cumulative top 20.** Python engine (`BLOONSIM_CORE=py`) on the park round-20 snapshot, 1,800 ticks
+without players: 6.74 s under the profiler (267 ticks/s; 575 ticks/s without it), 19.8M function calls. The field
+has 12 towers, which means 40 weapon slots ticked per tick across both fields (72,000 `process_weapon` calls).
+
+| Function | Calls | Cumulative s | Share |
+|---|---|---|---|
+| `match.Match.step` → `_step_one` → `_run_phase` | 1 / 1,800 / 39,600 | 6.75 | 100% |
+| `towers.process_towers` | 3,600 | 4.40 | 65% |
+| `towers.process_tower` | 21,600 | 4.37 | 65% |
+| `weapons.process_weapon` → `_process_weapon` | 72,000 | 4.19 / 4.16 | 62% |
+| `weapons.find_weapon_target` | 72,000 | 3.42 | 51% |
+| `targeting.select_target` | 64,800 | 2.84 | 42% |
+| `tasks.process_live_tasks` | 3,600 | 1.23 | 18% |
+| `projectiles.process_projectile` | 16,023 | 1.14 | 17% |
+| `targeting.rows_in_range` | 66,090 | 1.03 | 15% |
+| `bloons.process_bloons` | 3,600 | 0.96 | 14% |
+| `targeting.scan_distance_grid` | 34,898 | 0.92 | 14% |
+| `projectiles._collide` | 16,023 | 0.76 | 11% |
+| `targeting._eligible` | 65,370 | 0.63 | 9% |
+| `targeting.grid_window` | 34,898 | 0.62 | 9% |
+| `targeting.edge` | 139,592 | 0.52 | 8% |
+| `status.untouchable_mask` | 68,949 | 0.51 | 8% |
+| `f32.f32` | 1,125,384 | 0.47 | 7% |
+
+By own time (tottime), the top entries are:
+- `dict.get`: 3.85M calls, 0.36 s;
+- `targeting.edge`, `rows_in_range` and `scan_distance_grid`: about 0.32–0.35 s each;
+- `f32`: 1.1M calls, 0.26 s, plus 0.2 s of `struct` pack/unpack;
+- the `untouchable_mask` generator: 1.16M calls, 0.25 s.
+
+Target selection (`find_weapon_target`, every weapon slot every tick) is half of the engine on a meta board. The
+next largest costs are projectiles (collision included) and the bloon phase.
+
+### 10.6 The C++ full-tick engine: wall-clock breakdown
+
+`bloonsim._cfull` exposes no per-phase timers (no timing API in `fullsim.cpp`), and phase overrides disable the
+native path. So `bench_sim.py cbreak` times the bridge calls from Python. Each field ran 6,000 ticks:
+
+| | idle (native) | zoo (exact) | zoo, stage 2a forced (not exact) |
+|---|---|---|---|
+| `check_supported` | 0.005 ms | refused: "towers/tasks run on Python" | 0.018 ms |
+| import (`to_sim`, static tables warm) | 0.019 ms | – | 0.036 ms |
+| `Sim.step` | 1.28 µs/tick (779k ticks/s) | – | 22.6 µs/tick (44k ticks/s) |
+| `Sim.clone` | 0.029 ms | – | 0.14 ms |
+| export (`export_into`) | 0.51 ms | – | 2.5 ms |
+| `state_digest` of the exported state | 3.1 ms | – | 14.5 ms |
+| `Match(core="cpp_full")`, no digests | 764k ticks/s | – | 44k ticks/s |
+| `Match(core="cpp_full")`, `digest_every=60` | 34k ticks/s | – | 7.3k ticks/s |
+
+A digest every 60 ticks costs about 50–240 µs/tick, which is far more than the tick itself. Training must digest
+only a sample (C6), never on a fixed short period.
+
+### 10.7 Targets for the porters
+
+A match is about 45k–100k ticks: the meta snapshots reach round 30 at tick ~40k, and a match that goes into the 40s
+reaches ~100k. One million matches at ~70k ticks is 7×10^10 ticks.
+
+| Engine speed (both fields) | µs/tick budget | Matches / core / day (45k-tick match) | Matches / core / day (100k-tick match) | Core-days per 1M matches (70k ticks) |
+|---|---|---|---|---|
+| measured py, meta round 20 (575) | 1,740 | 1,100 | 500 | 1,410 |
+| measured py, meta round 30 (302) | 3,310 | 580 | 260 | 2,680 |
+| measured cpp hot loops, round 20 (1,307) | 765 | 2,500 | 1,130 | 620 |
+| 10k ticks/s | 100 | 19,200 | 8,640 | 81 |
+| 50k ticks/s | 20 | 96,000 | 43,200 | 16 |
+| **100k ticks/s (C4)** | **10** | **192,000** | **86,400** | **8.1** |
+| 300k ticks/s | 3.3 | 576,000 | 259,200 | 2.7 |
+
+At 100k ticks/s on 16 cores, one million matches take about half a day.
+
+**Per-tick budget at 100k ticks/s: 10 µs for both fields.** Split by today's Python phase shares on a meta board
+(round 20 to 30), it is:
+
+| Part | Python today (round 20 / round 30) | Budget at 100k ticks/s | Per object |
+|---|---|---|---|
+| TOWERS (target selection + weapon state machine) | 1,159 / 2,301 µs | ~6.6 µs | 40 weapon slots at round 20: **~165 ns per weapon slot per tick** |
+| BLOONS (statuses, move, pops, grid) | 295 / 559 µs | ~1.7 µs | 100–360 bloons: **~5–17 ns per bloon per tick** |
+| TASKS (projectiles, collision, timers) | 263 / 485 µs | ~1.5 µs | 15–35 projectiles: **~50–100 ns per projectile per tick** |
+| everything else (≈ 20 phases) | 30 / 36 µs | ~0.2 µs | |
+
+The gap to close is ~175× at round 20 and ~330× at round 30 against the Python reference (~75× / ~120× against the
+`cpp` hot loops). The C4 "done when" (100k ticks/s on a busy field with meta loadouts) corresponds to the
+`meta_vs_meta` `step` rows at rounds 20 and 30, and the `rush` r22 rows, under `cpp_full` with `(native)`.
+
+### 10.8 What could not be measured (2026-10-17)
+
+- **Native `cpp_full` on any field with towers.** `NATIVE_TOWERS = False`, so every `meta_vs_meta`, `rush`, `dense`
+  and `zoo` window falls back to Python on every tick (`python_ticks == ticks`). The `cpp_full` columns are the `cpp`
+  hot loops plus a per-tick `check_supported` that returns at the first tower; no overhead is visible.
+- **The meta loadout towers are not in the stage-2a spec set.** Bloonchipper, Banana Farm and Monkey Apprentice are
+  missing, so even forcing `NATIVE_TOWERS` would not run the meta boards natively. The only native tower number is
+  the forced stage-2a zoo (Dart / Tack / Super): 35k–44k ticks/s, with a digest that differs from py.
+- **Per-phase timing of the C++ engine.** There is no timing API in `_cfull`, and phase overrides force the Python
+  path (section 10.6 gives the bridge breakdown instead).
+- **Late snapshots on two maps.** swamp (rounds 20 and 30, and its round-22 rush) and hydro_dam (round 30) are never
+  reached, because the meta mirror ends by lives first.
+- **Peak counts** are 30-tick samples and can miss shorter spikes.
