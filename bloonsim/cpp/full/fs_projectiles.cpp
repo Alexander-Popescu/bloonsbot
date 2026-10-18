@@ -976,13 +976,14 @@ bool store_can_fire(const Data& d, Side& side, WeaponSt& ws, const WeaponSpec& w
     i64 load = 0;
     if (v && (v->t == Val::LIST || v->t == Val::TUPLE) && !v->l.empty()) {
         const Bloons& b = side.bloons;
-        std::vector<Val> keep;
-        for (auto& x : v->l) {
-            i64 r = b.row_of(x.i);
+        size_t w = 0;  // [C4a] in-place stable filter (no new list per tick)
+        for (size_t k = 0; k < v->l.size(); k++) {
+            i64 r = b.row_of(v->l[k].i);
             if (r < 0 || !b.alive[r]) continue;
-            keep.push_back(x);
+            if (w != k) v->l[w] = std::move(v->l[k]);
+            w++;
         }
-        v->l.swap(keep);
+        v->l.resize(w);
         int mi = d.type_of(K::MOAB);
         i64 moab_flag = mi >= 0 ? d.bloons[mi].flag : 0x1000;
         i64 ceramic_flag = d.ceramic_idx >= 0 ? d.bloons[d.ceramic_idx].flag : -1;

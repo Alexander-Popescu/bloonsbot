@@ -662,7 +662,21 @@ struct WeaponSt {
     double timer = 0.0;
     bool has_target = false;
     i64 target = 0;
-    double aim_angle = 0.0;
+    // WeaponState.aim_angle: read through aim(), written through set_aim(). [C4a] set_aim_to keeps the heading from
+    // (x0, y0) to (x1, y1) unevaluated (weapons.process_weapon re-aims every tick; Fire and the export read it), the
+    // same atan2 when it is read
+    double aim_v = 0.0;
+    bool aim_lazy = false;
+    double aim_x0 = 0, aim_y0 = 0, aim_x1 = 0, aim_y1 = 0;
+    double aim() const { return aim_lazy ? std::atan2(aim_x1 - aim_x0, -(aim_y1 - aim_y0)) : aim_v; }
+    void set_aim(double a) {
+        aim_v = a;
+        aim_lazy = false;
+    }
+    void set_aim_to(double x0, double y0, double x1, double y1) {  // = set_aim(heading_to(x0, y0, x1, y1))
+        aim_lazy = true;
+        aim_x0 = x0; aim_y0 = y0; aim_x1 = x1; aim_y1 = y1;
+    }
     bool enabled = true;
     bool has_ammo = false;
     i64 ammo = 0;
