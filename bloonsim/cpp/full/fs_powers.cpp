@@ -399,6 +399,10 @@ ActionRes pw_activate(Ctx& c, const PendingAction& a) {
 // arrivals (match.network handlers: powers_sabotage.on_message)
 // ------------------------------------------------------------------------------------------------------------
 
+bool pw_message_needs_gil(const NetMsg& m) {
+    return m.kind == KP::sabotage_power || m.kind == eco_power_effect_key();
+}
+
 bool pw_on_message(Ctx& c, const NetMsg& m) {
     if (eco_on_message(c, m)) return true;
     if (m.kind != KP::sabotage_power) return false;
@@ -626,6 +630,9 @@ namespace KP {
 static int copy_eco, per_leak, power_effect, opponent_bloon_leaks, leaks, pop_observers, leak_observers, cash_power,
     cash_pop, cash_per_leak, pop, income_over_time, cash_per_pop, cash_for_leaks, BloonCostMultiplier,
     CamoCostMultiplier, RegrowCostMultiplier, IncomeNegativeMultiplier, IncomePositiveMultiplier;
+// the status params keys of powers_tower.apply_power_status
+static int Duration, Status, Multiplier, Add, NumPersists, DamageMultiplier, Kill, flag_0x74, RemoveOnPop, timed,
+    MultiLayerDamage;
 }
 
 static void init_keys_eco() {
@@ -638,6 +645,9 @@ static void init_keys_eco() {
     I(cash_per_pop, "cash_per_pop") I(cash_for_leaks, "cash_for_leaks") I(BloonCostMultiplier, "BloonCostMultiplier")
     I(CamoCostMultiplier, "CamoCostMultiplier") I(RegrowCostMultiplier, "RegrowCostMultiplier")
     I(IncomeNegativeMultiplier, "IncomeNegativeMultiplier") I(IncomePositiveMultiplier, "IncomePositiveMultiplier")
+    I(Duration, "Duration") I(Status, "Status") I(Multiplier, "Multiplier") I(Add, "Add") I(NumPersists, "NumPersists")
+    I(DamageMultiplier, "DamageMultiplier") I(Kill, "Kill") I(flag_0x74, "flag_0x74") I(RemoveOnPop, "RemoveOnPop")
+    I(timed, "timed") I(MultiLayerDamage, "MultiLayerDamage")
 #undef I
 }
 
@@ -777,11 +787,6 @@ static void burst_fire(Ctx& c, const PwNode& n, TCtx& t) {
 
 // ---- broadcast StatusEffect (powers_tower.fire_status_effect / live_status_task / status_task_on_spawn) ----
 
-static int k_duration_key() {
-    static int k = intern("Duration");
-    return k;
-}
-
 // powers_tower.apply_power_status (CApplyStatusEffectTask::Apply with Mod.StatusDuration = the task time)
 static void apply_power_status(Ctx& c, Side& side, i64 row, const PwNode& n, double remaining, i64 owner) {
     Bloons& b = side.bloons;
@@ -790,13 +795,11 @@ static void apply_power_status(Ctx& c, Side& side, i64 row, const PwNode& n, dou
     bool force = (n.can_pop_all && !bt.is_moab) || n.ignore_immunity;  // powers_tower._immune
     if (n.ps_kind == PS_DMG_MULT) {  // _apply_damage_multiplier
         if ((bt.status_immunity_bits & ST_DMG_MULT) && !force) return;
-        static int k_status = intern("Status"), k_mult = intern("Multiplier"), k_add = intern("Add"),
-                   k_np = intern("NumPersists"), k_dm = intern("DamageMultiplier");
         auto P = std::make_shared<StatusParams>();
-        P->d.push_back(KV{k_status, Val::st(k_dm)});
-        P->d.push_back(KV{k_mult, Val::fl(n.dm_mult)});
-        P->d.push_back(KV{k_add, Val::fl(n.dm_add)});
-        P->d.push_back(KV{k_np, n.num_persists_raw});
+        P->d.push_back(KV{KP::Status, Val::st(KP::DamageMultiplier)});
+        P->d.push_back(KV{KP::Multiplier, Val::fl(n.dm_mult)});
+        P->d.push_back(KV{KP::Add, Val::fl(n.dm_add)});
+        P->d.push_back(KV{KP::NumPersists, n.num_persists_raw});
         P->has_dm_mult = true;
         P->dm_mult = n.dm_mult;
         P->dm_add = n.dm_add;
@@ -814,17 +817,15 @@ static void apply_power_status(Ctx& c, Side& side, i64 row, const PwNode& n, dou
     if (n.ps_kind == PS_TIMED_MLD) {  // _apply_timed_multilayer
         if ((bt.status_immunity_bits & ST_MULTILAYER) && !force) return;
         if (st_find(b, row, ST_MULTILAYER)) return;  // one effect per type
-        static int k_status = intern("Status"), k_kill = intern("Kill"), k_f74 = intern("flag_0x74"),
-                   k_rop = intern("RemoveOnPop"), k_timed = intern("timed"), k_mld = intern("MultiLayerDamage");
         double rem = f32(remaining);
         double health = (double)b.health[row];
         bool expired = health >= 0.0 && 0.0 >= rem;
         auto P = std::make_shared<StatusParams>();
-        P->d.push_back(KV{k_status, Val::st(k_mld)});
-        P->d.push_back(KV{k_kill, Val::bo(n.kill)});
-        P->d.push_back(KV{k_f74, Val::bo(n.kill)});
-        P->d.push_back(KV{k_rop, Val::bo(n.remove_on_pop)});
-        P->d.push_back(KV{k_timed, Val::bo(true)});
+        P->d.push_back(KV{KP::Status, Val::st(KP::MultiLayerDamage)});
+        P->d.push_back(KV{KP::Kill, Val::bo(n.kill)});
+        P->d.push_back(KV{KP::flag_0x74, Val::bo(n.kill)});
+        P->d.push_back(KV{KP::RemoveOnPop, Val::bo(n.remove_on_pop)});
+        P->d.push_back(KV{KP::timed, Val::bo(true)});
         P->flag74 = n.kill;
         P->remove_on_pop = n.remove_on_pop;
         StatusInst s;
@@ -846,10 +847,10 @@ static void apply_power_status(Ctx& c, Side& side, i64 row, const PwNode& n, dou
     sp.duration = f32(dur);
     if (dur != 0.0) sp.viral_duration = f32(dur);
     auto P = std::make_shared<StatusParams>(*sp.params);
-    dset(P->d, k_duration_key(), Val::fl(dur));
+    dset(P->d, KP::Duration, Val::fl(dur));
     sp.params = P;
     auto PA = std::make_shared<StatusParams>(*sp.params_all);
-    dset(PA->d, k_duration_key(), Val::fl(dur));
+    dset(PA->d, KP::Duration, Val::fl(dur));
     sp.params_all = PA;
     apply_status(c, side, row, sp, false, 0, owner, false, -1);
 }

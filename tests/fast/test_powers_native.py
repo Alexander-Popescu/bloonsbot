@@ -138,8 +138,31 @@ def test_power_events_and_results(gd, cfull, nset):
     kinds = [e.kind.value for e in rs.events.events]
     assert kinds.count("power_activated") == 8 and kinds.count("power_expired") == 2
     assert [len(s.stats["power_towers"]) for s in rs.sides] == [3, 3]
-    assert any(p.task_ref == ((), ()) and "task" in p.private for s in rs.sides for p in s.tasks.values()
-               if p.kind == "projectile")
+    # Red Hot Spikes piles: the weapon task reference and the camo detection of the pile (fix-rhs: no legacy context)
+    piles = [p for s in rs.sides for p in s.tasks.values() if p.kind == "projectile" and p.task_ref[0][:1] == ("weapon",)]
+    assert piles and all(p.can_hit_camo for p in piles)
+
+
+def test_red_hot_spikes_pop_camo(gd, cfull, nset):
+    """[fix-rhs] A Red Hot Spikes pile carries the weapon reference and the pile's camo detection: camo sent bloons
+    crossing it on a tower-less field are hit (health or layers lost), natively and digest-equal every tick."""
+    z, st, acts = _zoo(gd, "idle", powers=("TrackPower_RedHotSpikes@1@0.3", "TrackPower_RedHotSpikes@60@0.5"))
+    for s in st.sides:
+        for w in s.spawner.send_queue:
+            w.camo = True
+    m, r = _pair(gd, st)
+    _submit(m, r, acts)
+    popped_camo = 0
+    for _ in range(1200):
+        m.step(1)
+        r.step(1)
+        assert r.digest() == m.digest(), m.tick
+        for s in m.state.sides:
+            b = s.bloons
+            hit = (b.type_idx != b.spawned_type_idx) | (b.health < b.max_health)
+            popped_camo = max(popped_camo, int((hit & b.camo & b.alive).sum()))
+    assert r.python_ticks == 0
+    assert popped_camo > 0
 
 
 def test_compile_verdicts(gd, cfull):
@@ -257,7 +280,7 @@ def test_refused_power_falls_back(gd, cfull, nset):
 
 
 def test_power_projectile_round_trip(gd, cfull, nset):
-    """Power projectiles (no reference with the TaskSpec in private["task"]; ("weapon", folder, file) references)
+    """Power projectiles (("weapon", folder, file) references: Red Hot Spikes and the Bundles / Glue / Acid piles)
     survive a C++ import / export unchanged, and a Rollout started with them in flight stays digest-equal."""
     from bloonsim.fast import bridge
     from bloonsim.match.snapshot import clone_state, state_digest
@@ -270,7 +293,7 @@ def test_power_projectile_round_trip(gd, cfull, nset):
         m.step(130)
         ms = m.state
         refs = {p.task_ref[0][:1] for s in ms.sides for p in s.tasks.values() if p.kind == "projectile"}
-        assert (() in refs) if name == "power_meta" else (("weapon",) in refs), refs
+        assert ("weapon",) in refs, refs
         sim = bridge.to_sim(ms, gd)
         out = bridge.template_like(ms)
         bridge.export_into(sim, out)

@@ -169,7 +169,7 @@ static bool nogil_field(const State& s) {
     for (auto& p : s.players)
         if (stats_have_obj(p.stats)) return false;
     for (auto& m : s.network)
-        if (m.kind == K::bloon_boost || dict_has_obj(m.payload)) return false;
+        if (m.kind == K::bloon_boost || pw_message_needs_gil(m) || dict_has_obj(m.payload)) return false;
     return true;
 }
 

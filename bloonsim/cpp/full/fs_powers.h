@@ -153,6 +153,8 @@ bool power_spec_from(PyObject* spec_pack, TowerSpec* ts);  // the "power" entry 
 bool pw_native(const Data& d, int power);                  // a compiled native power spec exists
 ActionRes pw_activate(Ctx& c, const PendingAction& a);     // match.powers.activate_power (native powers)
 bool pw_on_message(Ctx& c, const NetMsg& m);               // a power NetMessage (true = handled)
+// [C5] a power message whose delivery fires a power weapon (the tick keeps the GIL: fullsim.cpp nogil_field)
+bool pw_message_needs_gil(const NetMsg& m);
 // task layer (fs_tasks.cpp / fs_io.cpp hooks)
 bool pw_node_from(PyObject* d, TaskNode* n);               // TT_PW_* node fields
 void pw_run_task(Ctx& c, const TaskNode& node, TCtx& t);   // TT_PW_* fire-time handlers
