@@ -192,6 +192,7 @@ static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const TowerSpec& ts,
 // ------------------------------------------------------------------------------------------------------------
 
 void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w, bool count_shot) {
+    FS_PROF(PR_FIRE);
     // [tv-bucc] CWeapon::Fire 0x10036dbbc-0x10036dbe1: MaxShots != 0 and shots >= MaxShots -> nothing is created or
     // counted (the caller still enters cooldown)
     if (w.has_max_shots && w.max_shots != 0 && ws.shots_this_round >= w.max_shots) return;
@@ -369,6 +370,7 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
 }
 
 void process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
+    FS_PROF(PR_WEAPON);
     process_weapon_inner(c, side, t, ws, w);
     dpop(t.flags, K2::spotter);
 }

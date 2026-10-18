@@ -810,6 +810,7 @@ bool data_add_map(Data* D, PyObject* args) {
             r.ox = (float)ox;
             r.oy = (float)oy;
         }
+        r.build_bucket();  // [C4a] route_point's segment search table
         maxnode = std::max(maxnode, node);
         m->route_nodes.push_back(node);
         m->routes.push_back(std::move(r));

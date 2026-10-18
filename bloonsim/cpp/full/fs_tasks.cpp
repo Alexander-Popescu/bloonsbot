@@ -365,11 +365,14 @@ void clean_targets(Ctx& c) {
     bool any_dead = false;
     for (auto& t : side.tasks)
         if (!t.alive) { any_dead = true; break; }
-    if (any_dead) {
-        std::deque<Task> keep;
-        for (auto& t : side.tasks)
-            if (t.alive) keep.push_back(std::move(t));
-        side.tasks.swap(keep);
+    if (any_dead) {  // [C4a] stable in-place compaction (no new deque per tick)
+        size_t w = 0;
+        for (size_t i = 0; i < side.tasks.size(); i++) {
+            if (!side.tasks[i].alive) continue;
+            if (w != i) side.tasks[w] = std::move(side.tasks[i]);
+            w++;
+        }
+        side.tasks.erase(side.tasks.begin() + (long)w, side.tasks.end());
     }
     const Bloons& b = side.bloons;
     const std::vector<float>& lut = side.ms->lut;  // bloons._route_lut (route_length_lut, NaN = no route)

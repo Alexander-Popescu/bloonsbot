@@ -84,14 +84,24 @@ std::vector<i64> runnable_slots(Tower& t, const TowerSpec& ts) {
         dpop(t.flags, K2::seq_groups);
         return slots;
     }
-    std::vector<Val> groups;
-    for (auto& g : ts.firing_sequence) groups.push_back(Val::int_tuple(g));
-    Val gv = Val::list(groups);
     const Val* cur = dget(t.flags, K2::seq_groups);
-    if (!cur || !val_eq(*cur, gv)) {
-        dset(t.flags, K2::seq_groups, gv);
-        std::vector<Val> z(groups.size(), Val::in(0));
-        dset(t.flags, K2::seq_pos, Val::list(std::move(z)));
+    // [C4a] flags["seq_groups"] already the spec's list of int tuples (the common case): nothing to rebuild
+    bool same = cur && cur->t == Val::LIST && cur->l.size() == ts.firing_sequence.size();
+    for (size_t g = 0; same && g < ts.firing_sequence.size(); g++) {
+        const Val& gi = cur->l[g];
+        const auto& sg = ts.firing_sequence[g];
+        same = gi.t == Val::TUPLE && gi.l.size() == sg.size();
+        for (size_t q = 0; same && q < sg.size(); q++) same = gi.l[q].t == Val::INT && gi.l[q].i == sg[q];
+    }
+    if (!same) {
+        std::vector<Val> groups;
+        for (auto& g : ts.firing_sequence) groups.push_back(Val::int_tuple(g));
+        Val gv = Val::list(groups);
+        if (!cur || !val_eq(*cur, gv)) {
+            dset(t.flags, K2::seq_groups, gv);
+            std::vector<Val> z(groups.size(), Val::in(0));
+            dset(t.flags, K2::seq_pos, Val::list(std::move(z)));
+        }
     }
     const Val* pos = dget(t.flags, K2::seq_pos);
     std::vector<i64> current, listed;
@@ -133,7 +143,8 @@ static void process_tower(Ctx& c, Side& side, Tower& t) {
 
 void process_towers(Ctx& c) {
     Side& side = c.s.sides[c.slot];
-    std::vector<i64> ids;
+    Scratch<i64> ids_s;  // [C4a] reused buffer
+    std::vector<i64>& ids = *ids_s;
     for (auto& t : side.towers) ids.push_back(t.id);
     for (i64 id : ids) {
         Tower* t = side.tower(id);

@@ -36,13 +36,15 @@ def compiler() -> str:
     sys.exit("no C++ compiler found (clang++)")
 
 
-def build(debug: bool, src: Path = SRC, out: Path = OUT, numpy_inc: bool = True) -> None:
+def build(debug: bool, src: Path = SRC, out: Path = OUT, numpy_inc: bool = True, profile: bool = False) -> None:
     import numpy as np
 
     inc = sysconfig.get_paths()["include"]
     cmd = [compiler(), "-std=c++17", "-O0" if debug else "-O2", "-g" if debug else "-DNDEBUG",
            "-ffp-contract=off", "-fno-fast-math", "-fno-unsafe-math-optimizations", "-fPIC", "-Wall",
            "-Wno-unused-function", "-fvisibility=hidden", f"-I{inc}"]
+    if profile:  # [C4a] _cfull phase / kernel timers (prof_reset / prof_table); never for training builds
+        cmd.append("-DFS_PROFILE")
     if numpy_inc:
         cmd.append(f"-I{np.get_include()}")
     cmd += [str(src), "-o", str(out)]
@@ -93,6 +95,8 @@ def main() -> None:
     ap.add_argument("--debug", action="store_true")
     ap.add_argument("--check-only", action="store_true")
     ap.add_argument("--only", choices=("ccore", "full"), default=None, help="build one of the two extensions")
+    ap.add_argument("--profile", action="store_true",
+                    help="_cfull only: compile the FS_PROFILE phase / kernel timers (_cfull.prof_reset / prof_table)")
     a = ap.parse_args()
     if a.only in (None, "ccore"):
         if not a.check_only:
@@ -101,7 +105,7 @@ def main() -> None:
         smoke()
     if a.only in (None, "full"):
         if not a.check_only:
-            build(a.debug, FULL_SRC, FULL_OUT, numpy_inc=False)
+            build(a.debug, FULL_SRC, FULL_OUT, numpy_inc=False, profile=a.profile)
         check_no_fma(FULL_OUT)
         smoke("bloonsim._cfull")
 

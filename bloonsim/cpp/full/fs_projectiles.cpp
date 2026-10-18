@@ -151,7 +151,9 @@ static void collide_rows(const Data& d, Side& side, const Projectile& p, double 
     i64 ng = (i64)g.rows.size();
     if (ng == 0) return;
     const Bloons& b = side.bloons;
-    std::vector<i64> cand;
+    Scratch<i64> cand_s, rows_s;  // [C4a] reused buffers
+    Scratch<u8> hit_s;
+    std::vector<i64>& cand = *cand_s;
     {
         float gox, goy;
         field_origin(side, &gox, &goy);
@@ -171,8 +173,7 @@ static void collide_rows(const Data& d, Side& side, const Projectile& p, double 
         i64 lo = std::lower_bound(gk, gk + ng, GRID_COLS * GRID_ROWS) - gk;
         for (i64 j = lo; j < ng; j++) cand.push_back(g.rows[j]);
     }
-    std::vector<i64> rows;
-    rows.reserve(cand.size());
+    std::vector<i64>& rows = *rows_s;
     for (i64 i : cand) {
         if (!b.alive[i] || b.popped[i]) continue;
         if (b.underground[i]) continue;
@@ -182,7 +183,8 @@ static void collide_rows(const Data& d, Side& side, const Projectile& p, double 
     }
     if (rows.empty()) return;
     const float fpx = (float)p.x, fpy = (float)p.y, fpr = (float)pr_radius;
-    std::vector<u8> hit(rows.size());
+    std::vector<u8>& hit = *hit_s;
+    hit.resize(rows.size());
     bool all = true;
     for (size_t k = 0; k < rows.size(); k++) {
         i64 i = rows[k];
@@ -234,7 +236,8 @@ static void collide_rows(const Data& d, Side& side, const Projectile& p, double 
 static void collide(Ctx& c, Side& side, Projectile& p, Task& task) {
     const TaskNode& n = *p.node;
     if (n.collision == COLL_NONE || !task.alive || p.pierce_left == 0) return;
-    std::vector<i64> rows;
+    Scratch<i64> rows_s;  // [C4a] a lease: a nested collision (a spawned projectile) takes another buffer
+    std::vector<i64>& rows = *rows_s;
     collide_rows(c.d, side, p, p.radius, &rows);
     Bloons& b = side.bloons;
     for (i64 row : rows) {
@@ -310,7 +313,14 @@ static void step_world(Side& side, Projectile& p, double sx, double sy) {
     p.wx = f32(wx + sx);
     p.wy = f32(wy + sy);
     p.has_w = true;
-    dset(p.priv, K2::wpos, Val::tuple({Val::fl(p.wx), Val::fl(p.wy)}));
+    // [C4a] private["wpos"] = (wx, wy): overwrite the stored float pair in place (same key position, same value)
+    Val* wv = dget_mut(p.priv, K2::wpos);
+    if (wv && wv->t == Val::TUPLE && wv->l.size() == 2 && wv->l[0].t == Val::FLT && wv->l[1].t == Val::FLT) {
+        wv->l[0].f = p.wx;
+        wv->l[1].f = p.wy;
+    } else {
+        dset(p.priv, K2::wpos, Val::tuple({Val::fl(p.wx), Val::fl(p.wy)}));
+    }
     p.x = f32(p.wx - ox);
     p.y = f32(p.wy - oy);
 }
@@ -862,6 +872,7 @@ static void move_rts(Ctx& c, Side& side, Projectile& p, Task& task) {
         float gox, goy;
         field_origin(side, &gox, &goy);
         // [verify2] PullTarget on the world grid
+        side.grid.moved = true;  // [C4a] the grid's cell windows no longer bound this row
         b.x[r] = (float)f32(f32(f32((double)b.x[r] + gox) + sx) - gox);
         b.y[r] = (float)f32(f32(f32((double)b.y[r] + goy) + sy) - goy);
         double passed = f32(f32(f32(oy - p.y) * sy) + f32(f32(ox - p.x) * sx));
@@ -1274,18 +1285,25 @@ static void move(Ctx& c, Side& side, Projectile& p, Task& task) {
 
 // CProjectile::Process (engine.projectiles.process_projectile)
 void process_projectile(Ctx& c, Side& side, Task& task) {
+    FS_PROF(PR_PROJ);
     Projectile& p = task.p;
     Bloons& b = side.bloons;
     if (p.has_target) {
         i64 r = b.row_of(p.target_bloon);
         if (r < 0 || !b.alive[r] || b.popped[r]) p.has_target = false;
     }
-    collide(c, side, p, task);
+    {
+        FS_PROF(PR_COLLIDE);
+        collide(c, side, p, task);
+    }
     // [verify1] prev = pos also when the collision killed it (the dead projectile is listed one more frame)
     p.prev_x = p.x;
     p.prev_y = p.y;
     if (!task.alive) return;
-    move(c, side, p, task);
+    {
+        FS_PROF(PR_MOVE);
+        move(c, side, p, task);
+    }
     if (!task.alive) return;
     p.elapsed = f32(p.elapsed + DT);
     if (p.has_lt && p.elapsed > p.lt) terminate(c, side, p, task);  // private["lifetime"] (strict >)
@@ -1312,6 +1330,7 @@ void on_round_ended(Ctx& c, Side& side, Task& task) {
 
 // engine.projectiles.spawn_projectile (CProjectile::FireAt; a Projectile task, Forward / no movement)
 void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
+    FS_PROF(PR_SPAWN_PROJ);
     Side& side = *t.side;
     double x = f32(t.ox), y = f32(t.oy);
     bool has_h = t.has_heading;

@@ -30,6 +30,9 @@
 #include <utility>
 #include <vector>
 
+#include "fs_prof.h"     // [C4a] FS_PROFILE timers (no-ops by default)
+#include "fs_scratch.h"  // [C4a] reusable per-thread scratch vectors
+
 namespace fs {
 
 using i64 = long long;
@@ -224,7 +227,12 @@ struct Route {
     bool ug_left_open = false;
     float length = 0.0f;
     float ox = 0.0f, oy = 0.0f;  // field origin: route_point returns world - origin (side-local)
+    // [C4a] segment search start per ROUTE_BUCKET_W of distance: bucket[b] = the segment index of distance b * w
+    // (a lower bound of the searched index, then a forward walk); empty when cum is not sorted / finite
+    std::vector<int> bucket;
+    void build_bucket();
 };
+constexpr float ROUTE_BUCKET_W = 4.0f;
 
 struct MapSide {
     int map_name = -1, side_name = -1;
@@ -741,6 +749,13 @@ struct Grid {
     bool valid = false;
     i64 n = 0;
     std::vector<i64> rows, keys;
+    // [C4a] cell_start[k] = first grid index of cell key k (k = 0 .. GRID_COLS * GRID_ROWS, the last one the overflow
+    // list; cell_start[ovk + 1] = n), so a range query walks only the cells of its window, still in grid order.
+    // `moved`: a bloon position was written after the build (statuses / ReturnToSender pull) -> windows are not safe,
+    // the queries walk every row as the reference does.
+    std::vector<i64> cell_start;
+    bool moved = false;
+    float max_addon = 0.0f;  // max(0, hit_addon) over the bloon table (window margin)
 };
 
 struct Side {

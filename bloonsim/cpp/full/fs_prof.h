@@ -1,0 +1,72 @@
+// [C4a] FS_PROFILE: per-phase / per-kernel wall-clock timers (off by default; `tools/build_core.py --only full
+// --profile` defines FS_PROFILE). `_cfull.prof_reset()` clears, `_cfull.prof_table()` returns the table (None when
+// the build has no timers). Times are inclusive (a kernel inside a phase counts in both).
+#pragma once
+#include <cstdint>
+#ifdef FS_PROFILE
+#include <chrono>
+#endif
+
+namespace fs {
+
+enum ProfId : int {
+    PR_TICK,
+    PR_APPLY,
+    PR_NETWORK,
+    PR_ROUND_TIMERS,
+    PR_BLOONS,
+    PR_TASKS,
+    PR_TOWERS,
+    PR_SPAWNING,
+    PR_AIRCRAFT,
+    PR_CLEAN,
+    PR_REST,  // profile + round end check + income + end check
+    // kernels
+    PR_GRID,
+    PR_SELECT,
+    PR_ROWS,
+    PR_FILTER,
+    PR_FIND,
+    PR_SCAN,
+    PR_WEAPON,
+    PR_FIRE,
+    PR_PROJ,
+    PR_MOVE,
+    PR_COLLIDE,
+    PR_DAMAGE,
+    PR_STATUS,
+    PR_BMOVE,
+    PR_POP,
+    PR_SPAWN_PROJ,
+    PR_N
+};
+
+#ifdef FS_PROFILE
+struct ProfAcc {
+    double ns[PR_N] = {};
+    uint64_t calls[PR_N] = {};
+    uint64_t ticks = 0;
+};
+inline ProfAcc g_prof;
+inline uint64_t prof_now() {
+    return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+struct ProfScope {
+    int id;
+    uint64_t t0;
+    explicit ProfScope(int i) : id(i), t0(prof_now()) {}
+    ~ProfScope() {
+        g_prof.ns[id] += (double)(prof_now() - t0);
+        g_prof.calls[id]++;
+    }
+};
+#define FS_PROF_CAT2(a, b) a##b
+#define FS_PROF_CAT(a, b) FS_PROF_CAT2(a, b)
+#define FS_PROF(id) ::fs::ProfScope FS_PROF_CAT(fs_prof_, __LINE__)(id)
+#else
+#define FS_PROF(id) ((void)0)
+#endif
+
+}  // namespace fs

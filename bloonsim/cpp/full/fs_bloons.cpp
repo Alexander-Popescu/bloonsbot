@@ -114,6 +114,24 @@ static void flush(Bloons& b, std::vector<NewRow>& pending) {
 // routes
 // ------------------------------------------------------------------------------------------------------------
 
+void Route::build_bucket() {
+    bucket.clear();
+    size_t n = cum.size();
+    if (n < 2) return;
+    for (size_t i = 0; i < n; i++) {
+        if (!std::isfinite(cum[i])) return;
+        if (i && cum[i] < cum[i - 1]) return;
+    }
+    if (!(cum[n - 1] >= 0.0f) || cum[n - 1] > 1e7f) return;
+    size_t nb = (size_t)(cum[n - 1] / ROUTE_BUCKET_W) + 2;
+    bucket.resize(nb);
+    for (size_t b = 0; b < nb; b++) {
+        float v = (float)b * ROUTE_BUCKET_W;
+        i64 k = (i64)(std::upper_bound(cum.begin(), cum.end(), v) - cum.begin()) - 1;
+        bucket[b] = (int)(k < 0 ? 0 : k);
+    }
+}
+
 // RuntimeRoute.point_at: position_at + underground_mask at one distance (float32, numpy semantics)
 void route_point(const Route& r, float d, float* ox, float* oy, bool* ug) {
     size_t n = r.cum.size();
@@ -123,6 +141,16 @@ void route_point(const Route& r, float d, float* ox, float* oy, bool* ug) {
         float dc = np_min(np_max(d, 0.0f), r.cum[n - 1]);
         i64 k;
         if (std::isnan(dc)) k = (i64)n - 1;
+        else if (!r.bucket.empty()) {
+            // [C4a] the same index as the searchsorted below: start at a lower bound (the bucket of a distance at
+            // least one bucket below dc), walk to the last cum <= dc (cum sorted and finite, dc finite)
+            i64 b = (i64)(dc / ROUTE_BUCKET_W) - 1;
+            if (b < 0) b = 0;
+            if (b >= (i64)r.bucket.size()) b = (i64)r.bucket.size() - 1;
+            k = r.bucket[(size_t)b];
+            const float* cum = r.cum.data();
+            while (k + 1 < (i64)n && !(dc < cum[k + 1])) k++;
+        }
         else k = (i64)(std::upper_bound(r.cum.begin(), r.cum.end(), dc, [](float v, float e) { return lt_nan_last(v, e); }) -
                        r.cum.begin()) - 1;
         if (k < 0) k = 0;
@@ -634,9 +662,25 @@ void process_bloons(Ctx& c) {
         const Data& d = c.d;
         const MapSide& ms = *side.ms;
         i64 rnd = side.round.round;
-        std::vector<u8> leak(n0), active(n0), stop(n0, 0), due(n0, 0);
-        std::vector<float> factor(n0, 1.0f), rate(n0, 1.0f), s_over(n0, 0.0f);
-        std::vector<u8> has_s(n0, 0);
+        // [C4a] per-tick columns in reused scratch buffers
+        Scratch<u8> leak_s, active_s, stop_s, due_s, has_s_s;
+        Scratch<float> factor_s, rate_s, s_over_s;
+        std::vector<u8>& leak = *leak_s;
+        std::vector<u8>& active = *active_s;
+        std::vector<u8>& stop = *stop_s;
+        std::vector<u8>& due = *due_s;
+        std::vector<u8>& has_s = *has_s_s;
+        std::vector<float>& factor = *factor_s;
+        std::vector<float>& rate = *rate_s;
+        std::vector<float>& s_over = *s_over_s;
+        leak.resize((size_t)n0);
+        active.resize((size_t)n0);
+        stop.assign((size_t)n0, 0);
+        due.assign((size_t)n0, 0);
+        has_s.assign((size_t)n0, 0);
+        factor.assign((size_t)n0, 1.0f);
+        rate.assign((size_t)n0, 1.0f);
+        s_over.assign((size_t)n0, 0.0f);
         for (i64 i = 0; i < n0; i++) {
             i64 node = b.route[i];
             float L = (node >= 0 && node < (i64)ms.lut.size()) ? ms.lut[node] : std::numeric_limits<float>::quiet_NaN();
@@ -647,6 +691,7 @@ void process_bloons(Ctx& c) {
         float late = F(late_speed_factor(rnd));
         // speed (float32): base * statuses (or the chain), ZOMG floor, late ramp, Euler step, rows lo..hi-1
         auto move = [&](i64 lo, i64 hi) {
+            FS_PROF(PR_BMOVE);
             for (i64 i = lo; i < hi; i++) {
                 i64 ti = b.type_idx[i];
                 float base = stab[ti];
@@ -672,7 +717,8 @@ void process_bloons(Ctx& c) {
         if (b.statuses.any || b.engine_flags.any) {
             // [tv2-ice] a ViralFrost anywhere: moves and status ticks alternate by vector position (status.needs_interleave)
             bool interleave = needs_interleave(b);
-            std::vector<i64> rows;  // status.iter_status_ids (no status spreads to another bloon natively)
+            Scratch<i64> rows_s;
+            std::vector<i64>& rows = *rows_s;  // status.iter_status_ids (no status spreads to another bloon natively)
             for (i64 i = 0; i < n0; i++)
                 if (b.statuses.st[i] || b.engine_flags.st[i]) rows.push_back(i);
             for (i64 i : rows) {
@@ -699,7 +745,8 @@ void process_bloons(Ctx& c) {
         move(front, n0);
         bool any_regrow = false;
         for (i64 i = 0; i < n0; i++) any_regrow = any_regrow || b.regrow[i];
-        std::vector<i64> todo;
+        Scratch<i64> todo_s;
+        std::vector<i64>& todo = *todo_s;
         for (i64 i = 0; i < n0; i++) {
             if (any_regrow && active[i] && b.regrow[i]) {
                 float inc = rate[i] * DT_F;
@@ -712,6 +759,7 @@ void process_bloons(Ctx& c) {
             if (leak[i] || (active[i] && b.popped[i]) || due[i]) todo.push_back(i);
         }
         if (!todo.empty()) {
+            FS_PROF(PR_POP);
             std::vector<NewRow> pending;
             for (i64 i : todo) {
                 if (leak[i]) do_leak(c, side, i);

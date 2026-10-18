@@ -384,7 +384,46 @@ static PyGetSetDef SIM_GETSET[] = {
 // module
 // ------------------------------------------------------------------------------------------------------------
 
-static PyModuleDef MODULE = {PyModuleDef_HEAD_INIT, "_cfull", "bloonsim full-tick C++ engine", -1, nullptr};
+// [C4a] FS_PROFILE timers (fs_prof.h): prof_reset() clears them, prof_table() -> str (None without FS_PROFILE)
+static PyObject* mod_prof_reset(PyObject*, PyObject*) {
+#ifdef FS_PROFILE
+    fs::g_prof = fs::ProfAcc{};
+#endif
+    Py_RETURN_NONE;
+}
+static PyObject* mod_prof_table(PyObject*, PyObject*) {
+#ifdef FS_PROFILE
+    static const char* names[fs::PR_N] = {
+        "tick", "apply_actions", "network", "round_start_timers", "BLOONS", "TASKS", "TOWERS", "ROUND_SPAWNING",
+        "AIRCRAFT", "CLEAN_TARGETS", "rest (profile/round end/income)", "  build_grid", "  select_target",
+        "  rows_in_range", "  filter", "  find_target", "  scan_distance_grid", "  process_weapon", "  fire",
+        "  process_projectile", "  projectile move", "  projectile collide", "  apply_damage", "  tick_statuses",
+        "  bloon move", "  pops / leaks / regrows", "  spawn_projectile"};
+    const fs::ProfAcc& a = fs::g_prof;
+    double ticks = a.ticks ? (double)a.ticks : 1.0;
+    std::string out;
+    char line[200];
+    std::snprintf(line, sizeof line, "%-34s %10s %10s %12s\n", "phase / kernel", "us/tick", "calls/tick", "ns/call");
+    out += line;
+    for (int i = 0; i < fs::PR_N; i++) {
+        if (!a.calls[i]) continue;
+        std::snprintf(line, sizeof line, "%-34s %10.3f %10.2f %12.1f\n", names[i], a.ns[i] / ticks / 1000.0,
+                      (double)a.calls[i] / ticks, a.ns[i] / (double)a.calls[i]);
+        out += line;
+    }
+    std::snprintf(line, sizeof line, "ticks: %llu\n", (unsigned long long)a.ticks);
+    out += line;
+    return PyUnicode_FromString(out.c_str());
+#else
+    Py_RETURN_NONE;
+#endif
+}
+static PyMethodDef MODULE_METHODS[] = {
+    {"prof_reset", (PyCFunction)mod_prof_reset, METH_NOARGS, "[C4a] clear the FS_PROFILE timers"},
+    {"prof_table", (PyCFunction)mod_prof_table, METH_NOARGS, "[C4a] FS_PROFILE timer table (None without FS_PROFILE)"},
+    {nullptr, nullptr, 0, nullptr}};
+
+static PyModuleDef MODULE = {PyModuleDef_HEAD_INIT, "_cfull", "bloonsim full-tick C++ engine", -1, MODULE_METHODS};
 
 PyMODINIT_FUNC PyInit__cfull(void) {
     using namespace fs;

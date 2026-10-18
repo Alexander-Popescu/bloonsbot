@@ -3,6 +3,9 @@
 
 namespace fs {
 
+// [C4a] fields with at least this many bloons get the per-cell start table (windowed range queries)
+static const i64 GRID_TABLE_MIN = 48;
+
 u64 status_bits_of(const Bloons& b, i64 row) {
     if (!b.statuses.any || !b.statuses.has(row)) return 0;
     u64 bits = 0;
@@ -54,22 +57,34 @@ void field_origin(const Side& side, float* ox, float* oy) {
 }
 
 void build_grid(const Data& d, Side& side) {
+    FS_PROF(PR_GRID);
     Bloons& b = side.bloons;
     float gox, goy;
     field_origin(side, &gox, &goy);
     Grid& g = side.grid;
     g.valid = true;
     g.n = b.n;
-    g.rows.clear();
-    g.keys.clear();
+    g.moved = false;
+    g.cell_start.clear();
+    g.max_addon = 0.0f;
+    const i64 overflow_key = GRID_COLS * GRID_ROWS;
     i64 n = b.n;
+    g.rows.resize((size_t)n);
+    g.keys.resize((size_t)n);
     if (n == 0) return;
     const std::vector<float>& L = side.ms->lens;
     i64 nl = (i64)L.size();
-    const i64 overflow_key = GRID_COLS * GRID_ROWS;
     const float cmin = std::min(CELL_W, CELL_H);
-    std::vector<i64> keys(n), rk(n), idx(n);
-    std::vector<float> d2e(n);
+    Scratch<i64> keys_s, rk_s, cur_s;
+    Scratch<float> d2e_s;
+    std::vector<i64>& keys = *keys_s;
+    std::vector<i64>& rk = *rk_s;
+    std::vector<float>& d2e = *d2e_s;
+    keys.resize((size_t)n);
+    rk.resize((size_t)n);
+    d2e.resize((size_t)n);
+    float ma = 0.0f;  // max |hit_addon| over the rows in cells (type_idx of a grid row is fixed until the next build)
+    bool ma_fin = true;
     for (i64 i = 0; i < n; i++) {
         const BloonType& bt = d.bloons[b.type_idx[i]];
         float wx = b.x[i] + gox, wy = b.y[i] + goy;
@@ -83,19 +98,58 @@ void build_grid(const Data& d, Side& side) {
         i64 r = clip_i(b.route[i], 0, nl - 1);
         d2e[i] = L[r] - b.distance[i];
         rk[i] = -bt.rbe;
-        idx[i] = i;
+        if (k != overflow_key) {
+            float a = std::fabs(bt.hit_addon);
+            if (std::isinf(a)) ma_fin = false;
+            else if (a > ma) ma = a;
+        }
     }
-    std::sort(idx.begin(), idx.end(), [&](i64 a, i64 c) {
-        if (keys[a] != keys[c]) return keys[a] < keys[c];
+    g.max_addon = ma_fin ? ma : std::numeric_limits<float>::infinity();
+    // the order of one sort by (key, d2e NaN last, -rbe, row): a strict total order, so any exact sort gives it
+    auto less = [&](i64 a, i64 c) {
         if (!eq_nan(d2e[a], d2e[c])) return lt_nan_last(d2e[a], d2e[c]);
         if (rk[a] != rk[c]) return rk[a] < rk[c];
         return a < c;
-    });
-    g.rows.resize(n);
-    g.keys.resize(n);
-    for (i64 j = 0; j < n; j++) {
-        g.rows[j] = idx[j];
-        g.keys[j] = keys[idx[j]];
+    };
+    i64* rows = g.rows.data();
+    i64* gk = g.keys.data();
+    if (n < GRID_TABLE_MIN) {  // small fields: one sort, no cell table (the queries walk every row)
+        for (i64 i = 0; i < n; i++) rows[i] = i;
+        std::sort(rows, rows + n, [&](i64 a, i64 c) {
+            if (keys[a] != keys[c]) return keys[a] < keys[c];
+            return less(a, c);
+        });
+        for (i64 j = 0; j < n; j++) gk[j] = keys[rows[j]];
+        return;
+    }
+    // [C4a] a counting sort by key (rows ascending), then each cell sorted by the rest of the key
+    g.cell_start.assign((size_t)overflow_key + 2, 0);
+    i64* cs = g.cell_start.data();
+    for (i64 i = 0; i < n; i++) cs[keys[i] + 1]++;
+    for (i64 k = 0; k <= overflow_key; k++) cs[k + 1] += cs[k];
+    std::vector<i64>& cur = *cur_s;
+    cur.assign(cs, cs + overflow_key + 1);
+    for (i64 i = 0; i < n; i++) rows[cur[(size_t)keys[i]]++] = i;
+    for (i64 lo = 0; lo < n;) {
+        i64 k = keys[rows[lo]];
+        i64 hi = cs[k + 1];
+        if (hi - lo > 1) {
+            if (hi - lo <= 24) {  // insertion sort (small cells)
+                for (i64 j = lo + 1; j < hi; j++) {
+                    i64 v = rows[j];
+                    i64 q = j;
+                    while (q > lo && less(v, rows[q - 1])) {
+                        rows[q] = rows[q - 1];
+                        q--;
+                    }
+                    rows[q] = v;
+                }
+            } else {
+                std::sort(rows + lo, rows + hi, less);
+            }
+        }
+        for (i64 j = lo; j < hi; j++) gk[j] = k;
+        lo = hi;
     }
 }
 
@@ -118,6 +172,7 @@ float dist_to_end(const Side& side, i64 row) {
 // engine.targeting.rows_in_range (eligibility + range test, grid scan order); r = inf: no range test
 void rows_in_range(const Data& d, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok,
                    std::vector<i64>* out, std::vector<float>* d2s) {
+    FS_PROF(PR_ROWS);
     out->clear();
     if (d2s) d2s->clear();
     Grid& g = get_grid(d, side);
@@ -125,24 +180,85 @@ void rows_in_range(const Data& d, Side& side, double x, double y, double r, bool
     const float fx = (float)x, fy = (float)y;
     const bool no_range = std::isinf(r);
     const float fr = (float)r;
-    for (i64 i : g.rows) {
-        if (!b.alive[i] || b.popped[i]) continue;
-        if (!camo_ok && b.camo[i]) continue;
-        if (!ug_ok && b.underground[i]) continue;
-        if (untouchable(b, i)) continue;
-        float dx = b.x[i] - fx;
-        float dy = b.y[i] - fy;
-        float dxx = dx * dx;
-        float dyy = dy * dy;
-        float dd = dxx + dyy;
-        if (!no_range) {
-            float rr = fr + d.bloons[b.type_idx[i]].hit_addon;
-            float rr2 = rr * rr;
-            if (!(dd <= rr2)) continue;
+    const i64* rows = g.rows.data();
+    // [C4a] branch-light walk: every test is evaluated (no side effects, the same float32 operations), the row is
+    // written unconditionally and kept when all tests pass, so the output is the reference's filtered list in order
+    const u8* alive = b.alive.data();
+    const u8* popped = b.popped.data();
+    const u8* camo = b.camo.data();
+    const u8* ug = b.underground.data();
+    const float* bx = b.x.data();
+    const float* by = b.y.data();
+    const i64* ti = b.type_idx.data();
+    const BloonType* bt = d.bloons.data();
+    const bool ef_any = b.engine_flags.any;
+    const u8 camo_pass = camo_ok ? 1 : 0, ug_pass = ug_ok ? 1 : 0;
+    auto scan = [&](i64 lo, i64 hi) {
+#ifdef FS_PROFILE
+        g_prof.calls[PR_FILTER] += (uint64_t)(hi - lo);  // rows visited (the table's "calls/tick" column)
+#endif
+        if (hi <= lo) return;
+        size_t w = out->size();
+        out->resize(w + (size_t)(hi - lo));
+        i64* o = out->data();
+        size_t w2 = 0;
+        float* od = nullptr;
+        if (d2s) {
+            w2 = d2s->size();
+            d2s->resize(w2 + (size_t)(hi - lo));
+            od = d2s->data();
         }
-        out->push_back(i);
-        if (d2s) d2s->push_back(dd);
+        for (i64 j = lo; j < hi; j++) {
+            i64 i = rows[j];
+            bool ok = (alive[i] != 0) & (popped[i] == 0) & ((camo_pass != 0) | (camo[i] == 0)) &
+                      ((ug_pass != 0) | (ug[i] == 0));
+            float dx = bx[i] - fx;
+            float dy = by[i] - fy;
+            float dxx = dx * dx;
+            float dyy = dy * dy;
+            float dd = dxx + dyy;
+            if (!no_range) {
+                float rr = fr + bt[ti[i]].hit_addon;
+                float rr2 = rr * rr;
+                ok = ok & (dd <= rr2);
+            }
+            if (ef_any && ok && untouchable(b, i)) ok = false;
+            o[w] = i;
+            w += ok;
+            if (od) {
+                od[w2] = dd;
+                w2 += ok;
+            }
+        }
+        out->resize(w);
+        if (d2s) d2s->resize(w2);
+    };
+    const i64 ng = (i64)g.rows.size();
+    // [C4a] cell window: only the cells a bloon in range can be in (a conservative bound: |dx| <= r + |hit_addon|,
+    // 1e-5 relative + 1 unit + one cell of slack against the float32 roundings), walked in grid order, then the
+    // overflow list. The reference walks every row; the rows skipped here all fail the range test. Not when a bloon
+    // moved since the build (its cell is stale), for an infinite / negative / NaN range or a non-finite origin.
+    double R = (double)fr + (double)g.max_addon;
+    if (no_range || g.moved || !(fr >= 0.0f) || !std::isfinite(R) || !std::isfinite(fx) || !std::isfinite(fy) ||
+        (i64)g.cell_start.size() != GRID_COLS * GRID_ROWS + 2) {
+        scan(0, ng);
+        return;
     }
+    R = R * (1.0 + 1e-5) + 1.0;
+    float gox, goy;
+    field_origin(side, &gox, &goy);
+    const double wx = (double)fx + (double)gox, wy = (double)fy + (double)goy;
+    auto cell_lo = [](double v, double cell, i64 hi) {
+        double q = std::floor(v / cell) - 1.0;
+        return q < 0.0 ? (i64)0 : (q > (double)hi ? hi : (i64)q);
+    };
+    i64 cx0 = cell_lo(wx - R, CELL_W, GRID_COLS - 1), cx1 = cell_lo(wx + R, CELL_W, GRID_COLS - 1) + 2;
+    i64 cy0 = cell_lo(wy - R, CELL_H, GRID_ROWS - 1), cy1 = cell_lo(wy + R, CELL_H, GRID_ROWS - 1) + 2;
+    if (cx1 > GRID_COLS - 1) cx1 = GRID_COLS - 1;
+    if (cy1 > GRID_ROWS - 1) cy1 = GRID_ROWS - 1;
+    const i64* cs = g.cell_start.data();
+    for (i64 cx = cx0; cx <= cx1; cx++) scan(cs[cx * GRID_ROWS + cy0], cs[cx * GRID_ROWS + cy1 + 1]);
+    scan(cs[GRID_COLS * GRID_ROWS], ng);
 }
 
 bool is_global_mode(int m) { return m == K2::Any || m == K2::ManualActive || m == K2::ManualPassive; }
@@ -151,13 +267,18 @@ bool is_no_target_mode(int m) { return m == K2::None_ || m == K2::Submerged; }
 // engine.targeting.find_target over eligible rows (bloon id, or -1 for None)
 i64 find_target(Ctx& c, Side& side, const std::vector<i64>& rows, int mode, double ox, double oy, double facing,
                 double arc) {
+    FS_PROF(PR_FIND);
     if (rows.empty() || is_no_target_mode(mode)) return -1;
     const Bloons& b = side.bloons;
     const Data& d = c.d;
     if (mode == K2::First || mode == K2::Last || is_global_mode(mode) || mode == K2::Strong) {
         size_t best = 0;
-        std::vector<float> d2e(rows.size());
-        std::vector<i64> rb(rows.size());
+        Scratch<float> d2e_s;
+        Scratch<i64> rb_s;
+        std::vector<float>& d2e = *d2e_s;
+        std::vector<i64>& rb = *rb_s;
+        d2e.resize(rows.size());
+        rb.resize(rows.size());
         for (size_t k = 0; k < rows.size(); k++) {
             d2e[k] = dist_to_end(side, rows[k]);
             rb[k] = d.bloons[b.type_idx[rows[k]]].rbe;
@@ -185,7 +306,9 @@ i64 find_target(Ctx& c, Side& side, const std::vector<i64>& rows, int mode, doub
         const float fx = (float)ox, fy = (float)oy;
         size_t best = 0;
         float m = 0;
-        std::vector<float> d2(rows.size());
+        Scratch<float> d2_s;
+        std::vector<float>& d2 = *d2_s;
+        d2.resize(rows.size());
         for (size_t k = 0; k < rows.size(); k++) {
             i64 i = rows[k];
             float dx = b.x[i] - fx, dy = b.y[i] - fy;
@@ -221,24 +344,27 @@ i64 find_target(Ctx& c, Side& side, const std::vector<i64>& rows, int mode, doub
 // [fix-weapons2] engine.targeting.grid_window / scan_distance_grid: CBloonManager::GetFirstBloon(pos, r)
 // @0x10010781c, GetFirstBloon() @0x10010837a (glob), GetLastBloon(pos, r) @0x100107be2. Cell lists in rebuild order,
 // live BloonCompare_DistanceThenStrength @0x100109397 before the eligibility tests. Returns a bloon id or -1.
-i64 scan_distance_grid(Ctx& c, Side& side, const std::vector<i64>& elig, bool last, bool glob, double x, double y,
-                       double r) {
+// [C4a] the scan with the eligibility as a predicate `ok(row)` (no state changes during a scan, so testing a row when
+// the walk reaches it gives the same answers as a set built before the walk)
+template <class OK>
+static i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, bool last, bool glob, double x, double y, double r) {
     Grid& g = get_grid(c.d, side);
     const Bloons& b = side.bloons;
     const Data& d = c.d;
-    i64 n = g.n;
-    std::vector<u8> ok((size_t)n, 0);
-    for (i64 i : elig) ok[(size_t)i] = 1;
-    std::vector<float> dd((size_t)n);
-    std::vector<i64> rb((size_t)n);
-    for (i64 i = 0; i < n; i++) {
-        dd[(size_t)i] = dist_to_end(side, i);
-        rb[(size_t)i] = d.bloons[b.type_idx[i]].rbe;
-    }
-    auto beats = [&](i64 a, i64 q) -> bool {
-        float da = dd[(size_t)a], dq = dd[(size_t)q];
-        if (da == dq) return rb[(size_t)a] > rb[(size_t)q];
+    // distance-to-end / RBE read when a row is compared, instead of a table over every row; the best's pair is kept
+    const std::vector<float>& L = side.ms->lens;
+    const i64 nl = (i64)L.size();
+    float best_dd = 0.0f;
+    i64 best_rb = 0;
+    auto dd_of = [&](i64 i) { return L[clip_i(b.route[i], 0, nl - 1)] - b.distance[i]; };
+    auto beats_best = [&](i64 a) -> bool {  // beats(a, best)
+        float da = dd_of(a), dq = best_dd;
+        if (da == dq) return d.bloons[b.type_idx[a]].rbe > best_rb;
         return dq > da;
+    };
+    auto set_best = [&](i64 j) {
+        best_dd = dd_of(j);
+        best_rb = d.bloons[b.type_idx[j]].rbe;
     };
     i64 wx0 = 0, wx1 = 0, wy0 = 0, wy1 = 0;
     if (!glob) {
@@ -259,58 +385,118 @@ i64 scan_distance_grid(Ctx& c, Side& side, const std::vector<i64>& elig, bool la
     }
     const i64 ovk = GRID_COLS * GRID_ROWS;
     size_t ng = g.rows.size();
-    size_t ncell = (size_t)(std::lower_bound(g.keys.begin(), g.keys.end(), ovk) - g.keys.begin());
+    const bool table = !g.cell_start.empty();
+    const i64* cs = g.cell_start.data();
+    size_t ncell = table ? (size_t)cs[ovk]
+                         : (size_t)(std::lower_bound(g.keys.begin(), g.keys.end(), ovk) - g.keys.begin());
     i64 best = -1;
-    size_t lo = 0;
-    while (lo < ncell) {
-        size_t hi = lo;
-        while (hi < ncell && g.keys[hi] == g.keys[lo]) hi++;
-        i64 k = g.keys[lo];
-        i64 cx = k / GRID_ROWS, cy = k % GRID_ROWS;  // x_major
-        if (glob || (cx >= wx0 && cx <= wx1 && cy >= wy0 && cy <= wy1)) {
-            for (size_t s = 0; s < hi - lo; s++) {
-                i64 j = g.rows[last ? hi - 1 - s : lo + s];
-                if (!b.alive[j]) continue;
-                if (best >= 0 && beats(j, best) == last) {
-                    if (glob) continue;
-                    break;
-                }
-                if (ok[(size_t)j]) { best = j; break; }
+    // one cell's list (grid order), as the reference's walk over the cells in key order
+    auto cell = [&](size_t lo, size_t hi) {
+        for (size_t s = 0; s < hi - lo; s++) {
+            i64 j = g.rows[last ? hi - 1 - s : lo + s];
+            if (!b.alive[j]) continue;
+            if (best >= 0 && beats_best(j) == last) {
+                if (glob) continue;
+                break;
+            }
+            if (ok(j)) {
+                best = j;
+                set_best(j);
+                break;
             }
         }
-        lo = hi;
+    };
+    if (!table) {  // the reference's walk over the non-empty cells in key order
+        size_t lo = 0;
+        while (lo < ncell) {
+            size_t hi = lo;
+            while (hi < ncell && g.keys[hi] == g.keys[lo]) hi++;
+            i64 k = g.keys[lo];
+            i64 cx = k / GRID_ROWS, cy = k % GRID_ROWS;  // x_major
+            if (glob || (cx >= wx0 && cx <= wx1 && cy >= wy0 && cy <= wy1)) cell(lo, hi);
+            lo = hi;
+        }
+    } else if (glob) {
+        for (i64 k = 0; k < ovk; k++)
+            if (cs[k + 1] > cs[k]) cell((size_t)cs[k], (size_t)cs[k + 1]);
+    } else {
+        for (i64 cx = wx0; cx <= wx1; cx++)
+            for (i64 cy = wy0; cy <= wy1; cy++) {
+                i64 k = cx * GRID_ROWS + cy;  // x_major
+                if (cs[k + 1] > cs[k]) cell((size_t)cs[k], (size_t)cs[k + 1]);
+            }
     }
     for (size_t s = 0; s < ng - ncell; s++) {
         i64 j = g.rows[last ? ng - 1 - s : ncell + s];
         if (!b.alive[j]) continue;
-        if (best >= 0 && beats(j, best) == last) continue;
-        if (ok[(size_t)j]) return b.id[j];
+        if (best >= 0 && beats_best(j) == last) continue;
+        if (ok(j)) return b.id[j];
     }
     return best < 0 ? -1 : b.id[best];
+}
+
+i64 scan_distance_grid(Ctx& c, Side& side, const std::vector<i64>& elig, bool last, bool glob, double x, double y,
+                       double r) {
+    FS_PROF(PR_SCAN);
+    Grid& g = get_grid(c.d, side);
+    Scratch<u8> ok_s;
+    std::vector<u8>& ok = *ok_s;
+    ok.assign((size_t)g.n, 0);
+    for (i64 i : elig) ok[(size_t)i] = 1;
+    return scan_grid_impl(c, side, [&](i64 j) { return ok[(size_t)j] != 0; }, last, glob, x, y, r);
 }
 
 // engine.targeting.select_target (rows_in_range + apply_filter + find_target)
 i64 select_target(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok, const Filter& flt,
                   int mode, double ox, double oy, double facing, double arc) {
-    std::vector<i64> rows;
-    rows_in_range(c.d, side, x, y, r, camo_ok, ug_ok, &rows);
+    FS_PROF(PR_SELECT);
     const Bloons& b = side.bloons;
+    if ((mode == K2::First || mode == K2::Last || is_global_mode(mode)) && ox == x && oy == y) {
+        // [C4a] the grid scan tests a row's eligibility (rows_in_range's tests + apply_filter) when it reaches the row,
+        // instead of building the eligible list first: the same predicate on the same state, so the same pick; an
+        // empty eligible list makes the scan find nothing (-1), as the reference's early return
+        const Data& d = c.d;
+        const float fx = (float)x, fy = (float)y;
+        const bool no_range = std::isinf(r);
+        const float fr = (float)r;
+        const bool excl = !side.target_exclude_types.empty();
+        auto elig = [&](i64 i) -> bool {
+            if (!b.alive[i] || b.popped[i]) return false;
+            if (!camo_ok && b.camo[i]) return false;
+            if (!ug_ok && b.underground[i]) return false;
+            if (untouchable(b, i)) return false;
+            if (!no_range) {
+                float dx = b.x[i] - fx;
+                float dy = b.y[i] - fy;
+                float dxx = dx * dx;
+                float dyy = dy * dy;
+                float dd = dxx + dyy;
+                float rr = fr + d.bloons[b.type_idx[i]].hit_addon;
+                float rr2 = rr * rr;
+                if (!(dd <= rr2)) return false;
+            }
+            if (excl && contains(side.target_exclude_types, (int)b.type_idx[i])) return false;
+            if (flt.active && !filter_accepts(b, i, flt)) return false;
+            return true;
+        };
+        bool glob = is_global_mode(mode) || (mode == K2::First && std::isinf(r));
+        FS_PROF(PR_SCAN);
+        return scan_grid_impl(c, side, elig, mode == K2::Last, glob, x, y, r);
+    }
+    Scratch<i64> rows_s;
+    std::vector<i64>& rows = *rows_s;
+    rows_in_range(c.d, side, x, y, r, camo_ok, ug_ok, &rows);
     if (!side.target_exclude_types.empty() || flt.active) {
-        std::vector<i64> keep;
-        keep.reserve(rows.size());
-        for (i64 i : rows) {
+        size_t w = 0;  // in-place filter (order kept)
+        for (size_t k = 0; k < rows.size(); k++) {
+            i64 i = rows[k];
             if (!side.target_exclude_types.empty() &&
                 contains(side.target_exclude_types, (int)b.type_idx[i]))
                 continue;
             if (flt.active && !filter_accepts(b, i, flt)) continue;
-            keep.push_back(i);
+            rows[w++] = i;
         }
-        rows.swap(keep);
-    }
-    if ((mode == K2::First || mode == K2::Last || is_global_mode(mode)) && ox == x && oy == y) {
-        if (rows.empty()) return -1;
-        bool glob = is_global_mode(mode) || (mode == K2::First && std::isinf(r));
-        return scan_distance_grid(c, side, rows, mode == K2::Last, glob, x, y, r);
+        rows.resize(w);
     }
     return find_target(c, side, rows, mode, ox, oy, facing, arc);
 }
