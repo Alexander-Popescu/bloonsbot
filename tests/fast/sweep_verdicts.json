@@ -2578,12 +2578,12 @@
   ]
  },
  "TrackPower_Juggerlanche": {
-  "spec: task:ScreenWipe": [
+  "spec: task:ScreenWipe outside a power weapon": [
    "-"
   ]
  },
  "TrackPower_LightningBolts": {
-  "spec: task:FireOverTime": [
+  "spec: task:FireOverTime outside a power weapon": [
    "-"
   ]
  },
@@ -2608,7 +2608,7 @@
   ]
  },
  "TrackPower_Shield": {
-  "spec: task:CreateAtPathPoint": [
+  "spec: task:CreateAtPathPoint outside a power weapon": [
    "-"
   ]
  },

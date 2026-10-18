@@ -3,19 +3,22 @@
 A power is native once its weapon (``match.powers.power_weapon``) compiles into a C++ spec (``static._weapon``, key
 ``power|<TypeName>``) carrying a ``"power"`` entry (``fs_powers.h`` PowSpec) and its activation path is ported:
 
-* category **Tower** whose root tasks read no weapon target (``powers_tower._uses_target``):
-  ``powers_tower.fire_tower_power_tasks`` with no tower (the Tower Boost family); Tower Mega Boost's upgrade pass
+* category **Tower**: ``powers_tower.fire_tower_power_tasks`` with no tower (the Tower Boost family; Bloon Snipe's
+  weapon target from fs_powers.cpp ``strongest_bloon``, B-144); Tower Mega Boost's upgrade pass
   (``powers_tower.mega_boost``) first, native when fs_powers.cpp ``pw_precheck`` finds every upgrade of the pass
   native (:func:`mega_reason` names the refusal);
-* category **Track** with ``PlacementMode: Tower`` (Red Hot Spikes, Bundles, Glue, Lots Of Glue, Acid): the drop
-  point check, the transient power tower and ``powers_track.power_context`` (Red Hot Spikes: the legacy context).
+* category **Track** with ``PlacementMode: Tower`` (Red Hot Spikes, Bundles, Glue, Lots Of Glue, Acid, Exploding Mega
+  Pineapples, Lightning Bolts) or ``InstantUse`` (Glue Storm, Spike Storm, Juggerlanche, Shield; B-147): the drop
+  point check (placed) or ``powers_track.instant_use_position``, the transient power tower and
+  ``powers_track.power_context``; FireOverTime / ScreenWipe / CreateAtPathPoint run in fs_powers.cpp, their live
+  states keep the counted power tower (:func:`task_pack`).
 
 Category **Bloon** (B-141): an Opponent power is applied by fs_match.cpp's ``bloon_boost`` message (Mega Boost's
 hard-coded modifier, the weapon's ApplyBloonSpawnModifier) and fs_powers.cpp ``pw_apply_at_spawn`` (the
 ``CBloonManager::Add`` modifier loop); a Self power (Camo Regrow Efficiency) takes the generic branch. Their routing is
 :func:`bloon_power_reason`.
 
-Every other power is refused with :func:`power_reason` (its ActivatePower tick runs on Python, a
+Every other power (today: only the cards without a weapon) is refused with :func:`power_reason` (its ActivatePower tick runs on Python, a
 ``FallbackReason("action", ...)`` from ``bridge.due_action_reason``). Power projectiles in an imported state (task
 reference ``("weapon", folder, file)``, or none with the TaskSpec in ``private["task"]``) map back to the power spec
 (:func:`projectile_ref`).
