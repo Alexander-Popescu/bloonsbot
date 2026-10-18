@@ -215,7 +215,10 @@ def _life(gd: "GameData", type_name: str, seq: tuple[int, ...], rt: Any, tf: Any
 # ------------------------------------------------------------------------------------------------------------------
 
 #: TaskNode codes (bloonsim/cpp/full/fs.h TaskType; the run_task registry in fs_tasks.cpp)
-TT_COSMETIC, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS = range(6)
+TT_COSMETIC, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS, TT_STATUS = range(7)
+#: [status] spec keys whose weapon trees hold a StatusEffect task with a Status (bridge: a removed tower's
+#: projectile carrying "gone_tower" would apply statuses with it, which stays on Python)
+STATUS_SPECS: set[str] = set()
 #: Projectile movement codes (fs.h MoveType; the movement registry in fs_projectiles.cpp)
 MV_NONE, MV_FORWARD = 0, 1
 
@@ -249,7 +252,8 @@ NATIVE_MV_KEYS: frozenset[str] = frozenset({"type", "fdir", "cutoff"})
 #: Task types the spec compiler refuses today, by the wave-2 file expected to port them (documentation; any other
 #: unknown type is refused too)
 WAVE2_TASK_TYPES: dict[str, str] = {
-    "StatusEffect (with a Status)": "fs_status.cpp", "TowerModifier": "fs_modifiers.cpp",
+    "StatusEffect IceShards / ViralFrost / TargetAll / ApplyOnSpawn / ApplyForDuration": "fs_status.cpp + fs_tasks.cpp",
+    "TowerModifier": "fs_modifiers.cpp",
     "Collectable": "fs_collectables.cpp", "LaunchAircraft": "fs_aircraft.cpp", "RandomFire": "fs_tasks.cpp",
     "TimerFire": "fs_tasks.cpp", "ChainTasks": "fs_tasks.cpp", "DamageSpread": "fs_tasks.cpp",
     "RayIntersect": "fs_tasks.cpp", "Harpoon": "fs_projectiles.cpp", "RBEProjectile": "fs_projectiles.cpp",
@@ -431,9 +435,17 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
         d["code"] = TT_COSMETIC
         return d
     if t == "StatusEffect":
-        if p.get("Status", ""):
-            raise SpecUnsupported(f"StatusEffect:{p.get('Status')}")  # TODO(wave 2): fs_status.cpp
-        d["code"] = TT_NOOP_STATUS
+        name = p.get("Status", "")
+        if not name:
+            d["code"] = TT_NOOP_STATUS
+            return d
+        # [status] fs_status.cpp apply_status (engine.tasks.core.status_effect); not native: the powers_tower
+        # branches and the weapon statuses whose Apply fires a weapon clone (task layer)
+        if p.get("TargetAll") or p.get("ApplyOnSpawn") or p.get("ApplyForDuration"):
+            raise SpecUnsupported(f"StatusEffect:{name} (TargetAll / ApplyOnSpawn / ApplyForDuration)")
+        if name in ("IceShards", "ViralFrost"):
+            raise SpecUnsupported(f"StatusEffect:{name} (weapon status fire)")
+        d.update(code=TT_STATUS, status_params=dict(p), filter=compile_filter(gd, p.get("TargetingFilter")))
         return d
     comp = NODE_COMPILERS.get(t)
     if comp is None:
@@ -507,7 +519,19 @@ def ensure_spec(gd: "GameData", data: Any, type_name: str, seq: tuple[int, ...])
         raise
     idx = data.add_spec(key, pack)
     memo[key] = idx
+    if _has_status_node(pack["weapons"]):
+        STATUS_SPECS.add(key)
     return idx
+
+
+def _has_status_node(x: Any) -> bool:
+    if isinstance(x, dict):
+        if x.get("code") == TT_STATUS and "status_params" in x:
+            return True
+        return any(_has_status_node(v) for k, v in x.items() if k in ("tasks", "children"))
+    if isinstance(x, list):
+        return any(_has_status_node(v) for v in x)
+    return False
 
 
 def compile_spec(gd: "GameData", type_name: str, seq: tuple[int, ...]) -> dict[str, Any]:
@@ -530,6 +554,7 @@ def compile_spec(gd: "GameData", type_name: str, seq: tuple[int, ...]) -> dict[s
         "use_default_range_circle": bool(tf("UseDefaultRangeCircle", False)),
         "default_range_size": float(tf("DefaultRangeSize", 0.0)),
         "fire_pos": _tower_fire_pos(gd, type_name, tuple(seq)),
+        "placement_radius": float(tf("PlacementRadius", 0.0) or 0.0),  # [status] Vac pull, GoneTower
         "weapons": weapons,
         "life": _life(gd, type_name, tuple(seq), rt, tf),
     }

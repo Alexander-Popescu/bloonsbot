@@ -659,7 +659,7 @@ static PyObject* make_gone_tower(Ctx& c, const Tower& t) {
         if (ws.present) timer = ws.timer;
     PyObject* kw = Py_BuildValue("{s:L,s:d,s:d,s:L,s:d,s:d,s:d}", "id", t.id, "x", f32(t.x), "y", f32(t.y), "rng_state",
                                  t.rng_state, "rotation_deg", val_num(dget(t.flags, K2::rotation_deg), 0.0),
-                                 "placement_radius", c.d.specs[(size_t)t.spec]->life.placement_radius,
+                                 "placement_radius", c.d.specs[(size_t)t.spec]->placement_radius,
                                  "last_weapon_timer", timer);
     if (!kw) return nullptr;
     PyObject* args = PyTuple_New(0);
@@ -669,8 +669,37 @@ static PyObject* make_gone_tower(Ctx& c, const Tower& t) {
     return g;
 }
 
-// engine.towers.remove_tower for a native tower (no children / parent / reducer flag; statuses with a source tower
-// are refused by the support check): TerminateOnTowerRemoved projectiles die, the others keep a GoneTower snapshot
+// a status on the field whose source tower is `tower_id`
+static bool status_refs_tower(const Side& side, i64 tower_id) {
+    const Bloons& b = side.bloons;
+    if (!b.statuses.any) return false;
+    for (i64 i = 0; i < b.n; i++) {
+        if (!b.statuses.st[i]) continue;
+        for (auto& s : b.statuses.v[i])
+            if (s.has_src_tower && s.source_tower == tower_id) return true;
+    }
+    return false;
+}
+
+// a task tree with a StatusEffect node (static.STATUS_SPECS): its projectiles read the GoneTower after a sale
+static bool node_has_status(const TaskNode& n) {
+    if (n.type == TT_STATUS) return true;
+    for (auto& ch : n.children)
+        if (node_has_status(ch)) return true;
+    return false;
+}
+static bool spec_has_status(const TowerSpec& ts) {
+    for (auto& w : ts.weapons)
+        if (w)
+            for (auto& n : w->tasks)
+                if (node_has_status(n)) return true;
+    return false;
+}
+
+// engine.towers.remove_tower for a native tower (no children / parent / reducer flag): TerminateOnTowerRemoved
+// projectiles die, the others keep a GoneTower snapshot; then status.on_tower_removed (fs_status.cpp) with the same
+// snapshot. A sale whose GoneTower a status or a status-applying projectile would read is refused by the precheck
+// (the bridge does not carry such states either).
 void remove_tower(Ctx& c, Side& side, i64 tower_id) {
     size_t idx = side.towers.size();
     for (size_t i = 0; i < side.towers.size(); i++)
@@ -678,6 +707,10 @@ void remove_tower(Ctx& c, Side& side, i64 tower_id) {
     if (idx == side.towers.size()) return;
     Tower t = std::move(side.towers[idx]);
     side.towers.erase(side.towers.begin() + (long)idx);
+    if (status_refs_tower(side, tower_id)) {
+        int gidx = status_make_gone_tower(side, t, c.d.specs[(size_t)t.spec]->placement_radius);
+        status_on_tower_removed(c, side, tower_id, gidx);
+    }
     PyObject* gone = nullptr;
     auto visit = [&](Task& task) {
         Projectile& p = task.p;
@@ -1024,9 +1057,18 @@ bool tower_actions_precheck(const State& s) {
                 for (auto& n : add) o->seqs.push_back(n);
                 break;
             }
-            case PA_SELL:
+            case PA_SELL: {
                 if (d.act.rules.round_sell_price_modifier != 0.0) return false;  // sell_value raises in Python
+                const Tower* t = find_tower_c(s, p, a.tower_id);
+                if (!t) break;
+                // [status] the GoneTower a status or a status-applying projectile reads after the sale is not
+                // carried natively (bridge: "projectile of a removed tower with StatusEffect tasks", "GoneTower
+                // shared by a status and a live task")
+                if (spec_has_status(*d.specs[(size_t)t->spec]) || status_refs_tower(s.sides[p], t->id)) return false;
+                for (auto& k : s.sides[p].tasks)
+                    if (k.alive && k.p.owner_tower == t->id && spec_has_status(*d.specs[(size_t)k.p.spec])) return false;
                 break;
+            }
             case PA_TARGETING:
             case PA_AIM:
             case PA_ABILITY:

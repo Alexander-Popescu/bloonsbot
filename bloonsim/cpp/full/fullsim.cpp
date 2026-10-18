@@ -13,6 +13,8 @@
 
 #include "fs_io.cpp"
 #include "fs_bloons.cpp"
+#include "fs_status.cpp"
+#include "fs_status_io.cpp"
 #include "fs_round.cpp"
 #include "fs_match.cpp"
 // stage 2 (towers / tasks): declarations in fs_decl.h, one file per subsystem
@@ -304,6 +306,27 @@ static PyObject* sim_results_since(PySim* self, PyObject* a) {
     return l;
 }
 
+// [status] apply_status(slot, bloon id, StatusEffect params dict, source tower | None, source player) -> bool:
+// engine.status.apply_status on the native state (tests: tests/fast/test_status_native.py)
+static PyObject* sim_apply_status(PySim* self, PyObject* args) {
+    int slot;
+    long long bid, player;
+    PyObject *params, *src;
+    if (!PyArg_ParseTuple(args, "iLOOL", &slot, &bid, &params, &src, &player)) return nullptr;
+    StatusSpec sp;
+    if (!status_spec_from_py(params, &sp)) return nullptr;
+    State& s = *self->s;
+    Side& side = s.sides[slot & 1];
+    i64 row = side.bloons.row_of(bid);
+    if (row < 0) { PyErr_SetString(PyExc_KeyError, "bloon id"); return nullptr; }
+    Ctx c(s, s.tick);
+    c.slot = slot & 1;
+    bool hs = src != Py_None;
+    long long st = hs ? PyLong_AsLongLong(src) : 0;
+    bool r = apply_status(c, side, row, sp, hs, st, player, false, -1);
+    return PyBool_FromLong(r);
+}
+
 static PyObject* sim_get_tick(PySim* self, void*) { return PyLong_FromLongLong(self->s->tick); }
 static PyObject* sim_get_action_seq(PySim* self, void*) { return PyLong_FromLongLong(self->s->action_seq); }
 static int sim_set_action_seq(PySim* self, PyObject* v, void*) {
@@ -338,6 +361,7 @@ static PyMethodDef SIM_METHODS[] = {
     {"n_bloons", (PyCFunction)sim_n_bloons, METH_O, ""},
     {"result", (PyCFunction)sim_result, METH_NOARGS, ""},
     {"results_since", (PyCFunction)sim_results_since, METH_O, ""},
+    {"apply_status", (PyCFunction)sim_apply_status, METH_VARARGS, "engine.status.apply_status (tests)."},
     {nullptr, nullptr, 0, nullptr}};
 
 static PyGetSetDef SIM_GETSET[] = {
@@ -385,8 +409,9 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     PyModule_AddObject(m, "Sim", (PyObject*)&SimType);
     // bump with every pack-format change; bloonsim/fast ignores a stale build
     // 3: spawner tuple without head_starts_next_tick (G4); 4: tower spec packs with fire positions, TargetsIndependently,
-    // MultiFire offset angles (wave 1 re-sync); 5: [C3] native tower actions (pending extra tuple, loadouts in the
-    // config tuple, the actions pack, spec "life", Data.add_mask / set_spec_compiler, Sim.step stop)
-    PyModule_AddIntConstant(m, "ABI", 5);
+    // MultiFire offset angles (wave 1 re-sync); 5: typed status params (fs_status_io.cpp), TT_STATUS nodes, spec
+    // placement_radius; 6: [C3] native tower actions (pending extra tuple, loadouts in the config tuple, the actions
+    // pack, spec "life", Data.add_mask / set_spec_compiler, Sim.step stop)
+    PyModule_AddIntConstant(m, "ABI", 6);
     return m;
 }
