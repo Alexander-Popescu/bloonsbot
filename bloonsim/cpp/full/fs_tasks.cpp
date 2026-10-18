@@ -1177,6 +1177,7 @@ static void live_sacrifice(Ctx& c, Side& side, Task& task) {
 // Still refused by static.py: LaunchAircraft (launched aircraft), ChangeSubtaskEnabled, BloonAdjustment /
 // BoostReducer / PlayerDamage (Cobra), TransferGame / RedeployTower (binary_only in the reference).
 void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
+    c.task_epoch++;  // [C4b] the TOWERS scan memo is stale once any task runs
     switch (node.type) {
         case TT_COSMETIC: return;     // Effect / TextEffect / AddChildSprite / ParticleEffect without sub-tasks
         case TT_NOOP_STATUS: return;  // StatusEffect with an empty Status (upgrade placeholder)

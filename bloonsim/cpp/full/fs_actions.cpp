@@ -813,6 +813,7 @@ static bool status_refs_tower(const Side& side, i64 tower_id) {
 // snapshot. A sale whose GoneTower a status or a status-applying projectile would read is refused by the precheck
 // (the bridge does not carry such states either).
 void remove_tower(Ctx& c, Side& side, i64 tower_id) {
+    c.task_epoch++;  // [C4b] statuses / tasks change: the TOWERS scan memo is stale
     size_t idx = side.towers.size();
     for (size_t i = 0; i < side.towers.size(); i++)
         if (side.towers[i].id == tower_id) { idx = i; break; }

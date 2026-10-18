@@ -80,6 +80,7 @@ void build_grid(const Data& d, Side& side) {
     g.valid = true;
     g.n = b.n;
     g.moved = false;
+    g.build_id++;
     g.cell_start.clear();
     g.rkey.clear();
     g.max_addon = 0.0f;
@@ -584,8 +585,41 @@ i64 scan_distance_grid(Ctx& c, Side& side, const std::vector<i64>& elig, bool la
 }
 
 // engine.targeting.select_target (rows_in_range + apply_filter + find_target)
+static i64 select_target_impl(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok,
+                              const Filter& flt, int mode, double ox, double oy, double facing, double arc);
+
+// [C4b] the TOWERS phase scans each weapon slot every tick, and a tower's slots often ask the same question in a row
+// (same point, range, camo / underground, mode, no filter). select_target is a pure function of the bloons, the grid
+// and its arguments, and inside process_towers the bloons change only through run_task / remove_tower (both bump
+// c.task_epoch), so the previous answer stands while the epoch, the grid build and the tick are the same. Unknown
+// modes (which report) are never memoised
 i64 select_target(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok, const Filter& flt,
                   int mode, double ox, double oy, double facing, double arc) {
+    const bool known = mode == K2::First || mode == K2::Last || is_global_mode(mode) || mode == K2::Strong ||
+                       mode == K2::Close || mode == K2::AnyInRange || mode == K2::Arc || is_no_target_mode(mode);
+    if (!c.scan_memo_on || !known) return select_target_impl(c, side, x, y, r, camo_ok, ug_ok, flt, mode, ox, oy, facing, arc);
+    const void* fk = flt.active ? (const void*)&flt : nullptr;
+    const u64 build = side.grid.valid ? side.grid.build_id : 0;
+    ScanMemo& m = c.memo;
+    if (m.valid && m.side == &side && m.epoch == c.task_epoch && build != 0 && m.build == build && m.tick == c.tick &&
+        m.flt == fk && m.x == x && m.y == y && m.r == r && m.ox == ox && m.oy == oy && m.facing == facing &&
+        m.arc == arc && m.camo == camo_ok && m.ug == ug_ok && m.mode == mode)
+        return m.result;
+    const i64 res = select_target_impl(c, side, x, y, r, camo_ok, ug_ok, flt, mode, ox, oy, facing, arc);
+    m.valid = side.grid.valid;
+    m.side = &side;
+    m.flt = fk;
+    m.epoch = c.task_epoch;
+    m.build = side.grid.build_id;
+    m.tick = c.tick;
+    m.x = x; m.y = y; m.r = r; m.ox = ox; m.oy = oy; m.facing = facing; m.arc = arc;
+    m.camo = camo_ok; m.ug = ug_ok; m.mode = mode;
+    m.result = res;
+    return res;
+}
+
+static i64 select_target_impl(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok,
+                              const Filter& flt, int mode, double ox, double oy, double facing, double arc) {
     FS_PROF(PR_SELECT);
     const Bloons& b = side.bloons;
     if ((mode == K2::First || mode == K2::Last || is_global_mode(mode)) && ox == x && oy == y) {
