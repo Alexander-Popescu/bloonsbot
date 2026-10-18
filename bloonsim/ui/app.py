@@ -302,11 +302,25 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+#: the scripted opponent plays this strategy (bloonsim/players/strategies/<name>.json)
+OPPONENT_STRATEGY = "meta"
+
+
+def _scripted_default_towers() -> tuple[str, ...]:
+    """The opponent strategy's own loadout (its build order is skipped for towers it does not have)."""
+    from bloonsim.players.scripted import load_strategy
+
+    return tuple(load_strategy(OPPONENT_STRATEGY).loadout_towers())
+
+
 def _make_opponent(kind: str, towers: tuple[str, ...]) -> Any:
     if kind == "scripted":
-        from bloonsim.players.scripted import ScriptConfig, ScriptedPlayer
+        from dataclasses import replace
 
-        return ScriptedPlayer(ScriptConfig(towers=towers))
+        from bloonsim.players.scripted import ScriptedPlayer, load_strategy
+
+        # a bare ScriptConfig has no build order: load the strategy and give it this match's loadout
+        return ScriptedPlayer(replace(load_strategy(OPPONENT_STRATEGY), towers=towers))
     from bloonsim.players.idle import IdlePlayer
 
     return IdlePlayer()
@@ -327,7 +341,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.screenshot and args.frames is not None:
         os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
     towers = tuple(t for t in args.towers.split(",") if t)
-    opp_towers = tuple(t for t in (args.opponent_towers or args.towers).split(",") if t)
+    if args.opponent_towers:
+        opp_towers = tuple(t for t in args.opponent_towers.split(",") if t)
+    elif args.opponent == "scripted":
+        opp_towers = _scripted_default_towers()  # the meta build order needs its own loadout
+    else:
+        opp_towers = towers
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.ui.catalog import make_catalog
 
