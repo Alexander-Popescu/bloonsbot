@@ -206,3 +206,49 @@ def test_village_sequences_compile(gd):
     assert refusals("MonkeyVillage") == {}
     assert refusals("BombTower") == {}
     assert refusals("DartMonkey") == {}
+
+
+def test_upgrade_set_target_mode_with_tower_modifiers(gd, cfull, all_native):
+    """[package 3] B-10 native: an upgrade whose TowerUpgrade sets TargetingMode on a tower with TowerModifier tasks
+    (Sub and Village tier-4 upgrades) fires the previous PlacementFiringSequence with the new weapons, and the
+    TerminateOnUserUpgrade TowerModifier tasks that shot created end at once (fs_modifiers.cpp
+    end_upgrade_shot_modifiers); digest-equal every tick, no Python tick."""
+    from types import SimpleNamespace
+
+    from bloonsim.engine.towers import _upgrade_sets_target_mode
+    from bloonsim.fast import Rollout
+    from bloonsim.match.actions import UpgradeTower
+    from bloonsim.match.snapshot import clone_state
+
+    from .helpers import zoo_state as zoo3
+
+    ms = zoo3(gd, "py", ("MonkeySub", "MonkeyVillage", "DartMonkey"), tiers=4)
+    for p in ms.players:
+        p.cash = 10.0 ** 6
+    ups = []
+    for side in (0, 1):
+        for t in ms.sides[side].towers.values():
+            if t.type_name not in ("MonkeySub", "MonkeyVillage"):
+                continue
+            for path in (0, 1):
+                nseq = tuple(t.upgrade_seq) + (path,)
+                if _upgrade_sets_target_mode(gd, SimpleNamespace(type_name=t.type_name, upgrade_seq=nseq), path):
+                    ups.append((side, t.id, path, t.type_name))
+                    break
+    assert {u[3] for u in ups} == {"MonkeySub", "MonkeyVillage"}, ups
+    m = Match.from_state(clone_state(ms), gd)
+    r = Rollout(ms, gd, require_native=True)
+    assert r.is_native, r.fallback_reason
+    m.step(5)
+    r.step(5)
+    n0 = len(m.state.action_results)
+    for side, tid, path, _ in ups:
+        m.submit(side, [UpgradeTower(tid, path)], at_tick=m.tick)
+        r.submit(side, UpgradeTower(tid, path), at_tick=m.tick)
+    for _ in range(240):
+        m.step(1)
+        r.step(1)
+        assert r.digest() == m.digest(), m.tick
+    res = m.state.action_results[n0:]
+    assert len(res) == len(ups) and all(a.accepted for a in res), [(a.accepted, a.reason) for a in res]
+    assert r.python_ticks == 0, r.fallback_counts

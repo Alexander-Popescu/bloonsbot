@@ -165,8 +165,7 @@ def _life(gd: "GameData", type_name: str, seq: tuple[int, ...], rt: Any, tf: Any
     """What PlaceTower / UpgradeTower / SetTargeting read from the resolved tower (engine.towers.create_tower,
     apply_upgrade, _sync_weapons, match.allowed_target_modes). ``reason`` (empty = native) lists the lifecycle parts
     fs_actions.cpp does not create: lifetimes, aircraft, CanBeOverlapped (draw sort order with several such types is
-    not a strict weak order), an upgrade-set target mode on a tower with TowerModifier tasks (the extra shot's
-    TerminateOnUserUpgrade modifiers end at once: engine.towers._fire_on_upgrade_target_mode)."""
+    not a strict weak order)."""
     from types import SimpleNamespace
 
     from bloonsim.engine.towers import _has_aura, _upgrade_sets_target_mode
@@ -183,12 +182,8 @@ def _life(gd: "GameData", type_name: str, seq: tuple[int, ...], rt: Any, tf: Any
     has_aura = _has_aura(rt)  # [pkg4] auras are native (fs_modifiers.cpp)
     sets_mode = bool(seq) and _upgrade_sets_target_mode(gd, SimpleNamespace(type_name=type_name, upgrade_seq=tuple(seq)),
                                                          seq[-1])
-
-    def _has_tm(tasks: Any) -> bool:
-        return any(t.type == "TowerModifier" or _has_tm(t.children) for t in tasks)
-
-    if sets_mode and any(w is not None and _has_tm(w.tasks) for w in rt.weapons):
-        reasons.append("upgrade TargetingMode with TowerModifier tasks")
+    # [pkg3] an upgrade-set target mode on a tower with TowerModifier tasks is native (fs_actions.cpp apply_upgrade ->
+    # fs_modifiers.cpp end_upgrade_shot_modifiers: the extra shot's TerminateOnUserUpgrade modifiers end at once)
     if td is not None and bool(getattr(td, "can_be_overlapped", False)):
         reasons.append("CanBeOverlapped")
     tower = SimpleNamespace(type_name=type_name, upgrade_seq=tuple(seq))
