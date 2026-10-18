@@ -623,7 +623,14 @@ NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire
                                   "IncomeChange": _c_income_change, "CollectCollectables": _c_collect_collectables}
 
 # ---- wave 2 package 8 (bloonsim/cpp/full/fs_powers.cpp; codes = fs_powers.h PwTaskType) --------------------------
-TT_PW_PROFILE, TT_PW_INCOME, TT_PW_MONEY, TT_PW_IOT, TT_PW_CPP, TT_PW_CFL, TT_PW_BURST, TT_PW_SPAWN = range(80, 88)
+TT_PW_PROFILE, TT_PW_INCOME, TT_PW_MONEY, TT_PW_IOT, TT_PW_CPP, TT_PW_CFL, TT_PW_BURST, TT_PW_SPAWN, TT_PW_STATUS = \
+    range(80, 89)
+#: power names whose weapon is being compiled (bloonsim/fast/powers.py compile_power_spec): the power-only branches
+#: of shared task types (StatusEffect TargetAll / ApplyOnSpawn / ApplyForDuration) compile only there
+POWER_STACK: list[str] = []
+#: TT_PW_STATUS kinds: engine.status.apply_status with Duration = the task time / CDamageMultiplierStatusEffect /
+#: the timed CMultiLayerDamageEffect (powers_tower.apply_power_status)
+PS_GENERIC, PS_DMG_MULT, PS_TIMED_MLD = 0, 1, 2
 #: task types only power weapons use, compiled by :func:`_node_powers` (fs_powers.h PwTaskType)
 POWER_NODE_TYPES: dict[str, int] = {
     "DisableUIFeature": TT_PW_PROFILE, "AddCashMult": TT_PW_PROFILE, "UITowerCostMult": TT_PW_PROFILE,
@@ -654,6 +661,8 @@ def _node_powers(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], 
 
     p = task.params
     t = task.type
+    if t == "StatusEffect":  # powers_tower.fire_status_effect / apply_power_status (broadcast statuses)
+        return _node_power_status(gd, task, path, d)
     if t == "IncomeChange":
         rng = p.get("MoneyRange", [0, 0])
         d.update(code=TT_PW_INCOME, pw_type=t, lo=float(rng[0]), hi=float(rng[1]),
@@ -698,6 +707,44 @@ def _node_powers(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], 
         if affects_flag(p.get("Affects", "PlayerSent")) != 4 or float(p.get("SpeedMultiplier", 1.0)) != 1.0:
             raise SpecUnsupported("ApplyBloonSpawnModifier: not a PlayerSent price / eco modifier")
         d.update(remaining=f32(float(p.get("Duration", 0.0))), sm_params=params)
+    return d
+
+
+def _node_power_status(gd: "GameData", task: Any, path: tuple[int, ...], d: dict[str, Any]) -> dict[str, Any]:
+    """[package 8] A StatusEffect with TargetAll / ApplyOnSpawn / ApplyForDuration in a power weapon
+    (powers_tower.fire_status_effect; fs_powers.cpp pw_status_fire): its own fields, the targeting filter, and per
+    status kind what apply_power_status builds (``status_params``: the params engine.status.apply_status sees, the
+    Duration replaced per application)."""
+    p = task.params
+    name = p.get("Status") or ""
+    if len(path) != 1:
+        raise SpecUnsupported("broadcast StatusEffect below a root task")  # its live task maps back by root index
+    if not name:
+        raise SpecUnsupported("broadcast StatusEffect without a Status")
+    if name == "DamageMultiplier":
+        kind = PS_DMG_MULT
+    elif name == "MultiLayerDamage" and p.get("Duration") is not None:
+        kind = PS_TIMED_MLD
+    elif name in ("IceShards", "ViralFrost", "MoveToPath", "TempestTornado") or name not in STATUS_FLAGS:
+        raise SpecUnsupported(f"broadcast StatusEffect:{name}")
+    else:
+        kind = PS_GENERIC
+    sp = dict(p)
+    sp["Duration"] = 0.0  # replaced by max(remaining, 0.0) at each Apply (its key position kept)
+    for k in ("TargetAll", "ApplyOnSpawn", "ApplyForDuration"):
+        sp.pop(k, None)
+    flags = STATUS_FLAGS.get(name, 0)
+    d.update(code=TT_PW_STATUS, pw_type="StatusEffect", ps_kind=kind, root=int(path[0]), spec_obj=task,
+             remaining=f32(float(p.get("Duration", 0.0) or 0.0)), target_all=bool(p.get("TargetAll")),
+             on_spawn=bool(p.get("ApplyOnSpawn")), for_duration=bool(p.get("ApplyForDuration")),
+             to_natural=bool(p.get("ApplyToNatural", False)), to_sent=bool(p.get("ApplyToPlayerSent", True)),
+             filter=compile_filter(gd, p.get("TargetingFilter")), name_bit=int(flags),
+             can_pop_all=bool(p.get("CanPopAllBloons", False)), ignore_immunity=bool(p.get("IgnoreImmunity", False)),
+             dm_mult=f32(float(p.get("DamageRate", -1.0))), dm_add=f32(float(int(p.get("Amount", 0)) & 0xFFFFFFFF)),
+             layers=-1 if int(p.get("NumPersists", 0) or 0) <= 0 else int(p.get("NumPersists", 0) or 0),
+             num_persists_raw=p.get("NumPersists", 0), allow_override=bool(p.get("AllowTimeRemainingOverride", False)),
+             kill=bool(p.get("Kill", False)), remove_on_pop=bool(p.get("RemoveOnPop", True)),
+             status_params=sp if kind == PS_GENERIC else None)
     return d
 
 
@@ -803,6 +850,8 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
             return d
         # [status] fs_status.cpp apply_status (engine.tasks.core.status_effect); not native: the powers_tower
         # branches and the weapon statuses whose Apply fires a weapon clone (task layer)
+        if (p.get("TargetAll") or p.get("ApplyOnSpawn") or p.get("ApplyForDuration")) and POWER_STACK:
+            return _node_powers(gd, weapon, task, path, d)  # [package 8] powers_tower.fire_status_effect
         if p.get("TargetAll") or p.get("ApplyOnSpawn") or p.get("ApplyForDuration"):
             raise SpecUnsupported(f"StatusEffect:{name} (TargetAll / ApplyOnSpawn / ApplyForDuration)")
         if name in ("IceShards", "ViralFrost"):

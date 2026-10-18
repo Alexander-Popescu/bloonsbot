@@ -85,7 +85,8 @@ bool power_spec_from(PyObject* d, TowerSpec* ts) {
               dk_bool(p, "ignore_default", &ps->ignore_default) && dk_i64(p, "seed", &ps->seed) &&
               dk_f64(p, "target_range", &ps->target_range) && dk_bool(p, "camo", &ps->camo) &&
               dk_bool(p, "ug", &ps->ug) && dk_bool(p, "pick_tower", &ps->pick_tower) &&
-              dk_bool(p, "fire_at", &ps->fire_at) && pw_pair(pos, &ps->has_pos, &ps->pos_x, &ps->pos_y) &&
+              dk_bool(p, "fire_at", &ps->fire_at) && dk_f64(p, "wtr", &ps->wtr) &&
+              pw_pair(pos, &ps->has_pos, &ps->pos_x, &ps->pos_y) &&
               pw_pair(launch, &ps->has_launch, &ps->launch_dx, &ps->launch_dy);
     if (!ok) return false;
     ps->kind = (int)kind;
@@ -157,11 +158,12 @@ static void make_power_tower(Ctx& c, Side& side, int caster, int spec, const Pow
 // extra={"power"}); no reference: run_tasks passes it unchanged (path () for every root task). ``camo``: the
 // can_hit_camo of powers_tower.fire_tower_power_tasks (True; False otherwise).
 static void fire_power_tasks(Ctx& c, int caster, int field, int spec, const PowSpec& ps, bool at, double x, double y,
-                             bool camo) {
+                             bool camo, double wtr = HUGE_VAL) {
     Side& side = c.s.sides[(size_t)field];
     const WeaponSpec& w = *c.d.specs[(size_t)spec]->weapon(0);
     Tower pt;
     TCtx t;
+    t.wtr = wtr;
     t.side = &side;
     t.owner_player = caster;
     t.has_slot = true;
@@ -191,7 +193,7 @@ static void fire_power_tasks(Ctx& c, int caster, int field, int spec, const PowS
 // (static refusal otherwise), so no GetStrongestBloon
 static void fire_tower_power(Ctx& c, int player, int spec, const PowSpec& ps) {
     if (ps.ignore_default) return;  // rules+0x9b TowerBoostIgnoreDefaultBehaviour: no FirePowerTasks
-    fire_power_tasks(c, player, player, spec, ps, false, 0.0, 0.0, true);
+    fire_power_tasks(c, player, player, spec, ps, false, 0.0, 0.0, true, ps.wtr);
 }
 
 // ------------------------------------------------------------------------------------------------------------
@@ -470,6 +472,37 @@ bool pw_node_from(PyObject* d, TaskNode* n) {
             ok = sp && dk_f64(d, "remaining", &s->remaining) && dict_from_py(sp, &s->sm_params);
             break;
         }
+        case TT_PW_STATUS: {
+            i64 kind = 0, bit = 0;
+            PyObject* so = getk(d, "spec_obj");
+            PyObject* flt = getk(d, "filter");
+            PyObject* np = getk(d, "num_persists_raw");
+            PyObject* stp = getk(d, "status_params");
+            ok = so && flt && np && stp && dk_i64(d, "ps_kind", &kind) && dk_i64(d, "root", &s->root) &&
+                 dk_f64(d, "remaining", &s->remaining) && dk_bool(d, "target_all", &s->target_all) &&
+                 dk_bool(d, "on_spawn", &s->on_spawn) && dk_bool(d, "for_duration", &s->for_duration) &&
+                 dk_bool(d, "to_natural", &s->to_natural) && dk_bool(d, "to_sent", &s->to_sent) &&
+                 dk_i64(d, "name_bit", &bit) && dk_bool(d, "can_pop_all", &s->can_pop_all) &&
+                 dk_bool(d, "ignore_immunity", &s->ignore_immunity) && dk_f64(d, "dm_mult", &s->dm_mult) &&
+                 dk_f64(d, "dm_add", &s->dm_add) && dk_i64(d, "layers", &s->layers) &&
+                 dk_bool(d, "allow_override", &s->allow_override) && dk_bool(d, "kill", &s->kill) &&
+                 dk_bool(d, "remove_on_pop", &s->remove_on_pop);
+            if (!ok) break;
+            s->ps_kind = (int)kind;
+            s->name_bit = (u64)bit;
+            s->spec_obj = Val::ob(so);
+            val_from_py(np, &s->num_persists_raw);
+            auto f = std::make_shared<Filter>();
+            ok = filter_from(flt, f.get());
+            s->filter = f;
+            if (ok && stp != Py_None) {
+                auto sp = std::make_shared<StatusSpec>();
+                ok = status_spec_from_py(stp, sp.get());
+                s->sspec = sp;
+            }
+            ok = ok && (s->ps_kind != PS_GENERIC || s->sspec);
+            break;
+        }
         default: ok = false;
     }
     if (!ok) {
@@ -742,6 +775,138 @@ static void burst_fire(Ctx& c, const PwNode& n, TCtx& t) {
     }
 }
 
+// ---- broadcast StatusEffect (powers_tower.fire_status_effect / live_status_task / status_task_on_spawn) ----
+
+static int k_duration_key() {
+    static int k = intern("Duration");
+    return k;
+}
+
+// powers_tower.apply_power_status (CApplyStatusEffectTask::Apply with Mod.StatusDuration = the task time)
+static void apply_power_status(Ctx& c, Side& side, i64 row, const PwNode& n, double remaining, i64 owner) {
+    Bloons& b = side.bloons;
+    if (n.filter->active && !filter_accepts(b, row, *n.filter)) return;  // Apply re-tests the filter
+    const BloonType& bt = c.d.bloons[b.type_idx[row]];
+    bool force = (n.can_pop_all && !bt.is_moab) || n.ignore_immunity;  // powers_tower._immune
+    if (n.ps_kind == PS_DMG_MULT) {  // _apply_damage_multiplier
+        if ((bt.status_immunity_bits & ST_DMG_MULT) && !force) return;
+        static int k_status = intern("Status"), k_mult = intern("Multiplier"), k_add = intern("Add"),
+                   k_np = intern("NumPersists"), k_dm = intern("DamageMultiplier");
+        auto P = std::make_shared<StatusParams>();
+        P->d.push_back(KV{k_status, Val::st(k_dm)});
+        P->d.push_back(KV{k_mult, Val::fl(n.dm_mult)});
+        P->d.push_back(KV{k_add, Val::fl(n.dm_add)});
+        P->d.push_back(KV{k_np, n.num_persists_raw});
+        P->has_dm_mult = true;
+        P->dm_mult = n.dm_mult;
+        P->dm_add = n.dm_add;
+        StatusInst s;
+        s.bit = ST_DMG_MULT;
+        s.remaining = f32(remaining);
+        s.layers_left = n.layers;
+        s.has_src_player = true;
+        s.source_player = owner;
+        s.duration = s.remaining;
+        s.P = std::move(P);
+        add_instance(b, row, std::move(s), n.allow_override);
+        return;
+    }
+    if (n.ps_kind == PS_TIMED_MLD) {  // _apply_timed_multilayer
+        if ((bt.status_immunity_bits & ST_MULTILAYER) && !force) return;
+        if (st_find(b, row, ST_MULTILAYER)) return;  // one effect per type
+        static int k_status = intern("Status"), k_kill = intern("Kill"), k_f74 = intern("flag_0x74"),
+                   k_rop = intern("RemoveOnPop"), k_timed = intern("timed"), k_mld = intern("MultiLayerDamage");
+        double rem = f32(remaining);
+        double health = (double)b.health[row];
+        bool expired = health >= 0.0 && 0.0 >= rem;
+        auto P = std::make_shared<StatusParams>();
+        P->d.push_back(KV{k_status, Val::st(k_mld)});
+        P->d.push_back(KV{k_kill, Val::bo(n.kill)});
+        P->d.push_back(KV{k_f74, Val::bo(n.kill)});
+        P->d.push_back(KV{k_rop, Val::bo(n.remove_on_pop)});
+        P->d.push_back(KV{k_timed, Val::bo(true)});
+        P->flag74 = n.kill;
+        P->remove_on_pop = n.remove_on_pop;
+        StatusInst s;
+        s.bit = ST_MULTILAYER;
+        s.remaining = expired ? 0.0 : rem;
+        s.layers_left = 1;
+        s.has_src_player = true;
+        s.source_player = owner;
+        s.duration = rem;
+        s.P = std::move(P);
+        add_instance(b, row, std::move(s), false);
+        if (health <= 0.0 && !expired) overflow_set(b, row, -health);
+        return;
+    }
+    // engine.status.apply_status on the task with Duration = max(remaining, 0.0), minus the broadcast keys
+    double dur = std::max(remaining, 0.0);
+    StatusSpec sp = *n.sspec;
+    sp.permanent = false;
+    sp.duration = f32(dur);
+    if (dur != 0.0) sp.viral_duration = f32(dur);
+    auto P = std::make_shared<StatusParams>(*sp.params);
+    dset(P->d, k_duration_key(), Val::fl(dur));
+    sp.params = P;
+    auto PA = std::make_shared<StatusParams>(*sp.params_all);
+    dset(PA->d, k_duration_key(), Val::fl(dur));
+    sp.params_all = PA;
+    apply_status(c, side, row, sp, false, 0, owner, false, -1);
+}
+
+static void status_fire(Ctx& c, const PwNode& n, TCtx& t) {  // fire_status_effect
+    Side& side = *t.side;
+    double remaining = n.remaining;
+    if (n.target_all) {
+        double rng = t.wtr;
+        if (tctx_tower(t)) rng = f32(rng);  // effective_value(power tower, TargetRange): a power tower has no modifiers
+        bool had = side.grid.valid;          // powers_tower._grid_scope: a grid built here is dropped again
+        std::vector<i64> rows;
+        rows_in_range(c.d, side, t.ox, t.oy, rng, true, true, &rows, nullptr);
+        if (!had) side.grid.valid = false;
+        std::vector<i64> ids;
+        const Bloons& b = side.bloons;
+        for (i64 r : rows)
+            if (!n.filter->active || filter_accepts(b, r, *n.filter)) ids.push_back(b.id[r]);
+        for (i64 id : ids) {
+            i64 r = side.bloons.row_of(id);
+            if (r >= 0) apply_power_status(c, side, r, n, remaining, t.owner_player);
+        }
+    } else if (t.has_row && side.bloons.alive[t.hit_row]) {
+        apply_power_status(c, side, t.hit_row, n, remaining, t.owner_player);
+    }
+    if (n.for_duration || n.on_spawn) {
+        Task task = new_pw_task(c, TK_PW_STATUS, t);
+        PwTask& s = *task.pw;
+        s.remaining = remaining;
+        s.spec = t.spec;
+        s.root = n.root;
+        s.spec_obj = n.spec_obj;
+        add_live_task(c, side, std::move(task));
+    }
+}
+
+static const PwNode& status_node(const Data& d, const PwTask& s) {
+    return *d.specs[(size_t)s.spec]->weapon(0)->tasks[(size_t)s.root].pwn;
+}
+
+void pw_on_spawn(Ctx& c, Side& side, i64 bid) {  // on_bloon_spawned -> status_task_on_spawn (subscription order)
+    each_live(side, TK_PW_STATUS, [&](Task& task) {
+        if (!task.alive) return;
+        const PwTask& s = *task.pw;
+        const PwNode& n = status_node(c.d, s);
+        if (!n.on_spawn) return;
+        Bloons& b = side.bloons;
+        i64 row = b.row_of(bid);
+        if (row < 0 || !b.alive[row]) return;
+        if (n.filter->active && !filter_accepts(b, row, *n.filter)) return;
+        bool sent = b.sent[row];
+        if (sent && !n.to_sent) return;
+        if (!sent && !n.to_natural) return;
+        apply_power_status(c, side, row, n, s.remaining, s.player);
+    });
+}
+
 static void eco_run_task(Ctx& c, const PwNode& n, TCtx& t) {
     Side& side = *t.side;
     i64 owner = t.owner_player;
@@ -808,6 +973,7 @@ static void eco_run_task(Ctx& c, const PwNode& n, TCtx& t) {
             return;
         }
         case TT_PW_BURST: burst_fire(c, n, t); return;
+        case TT_PW_STATUS: status_fire(c, n, t); return;
         case TT_PW_SPAWN: {  // engine.tasks.powers.apply_bloon_spawn_modifier (PlayerSent, speed 1.0)
             SpawnModifier sm;
             sm.id = c.s.new_id();
@@ -828,6 +994,13 @@ static void eco_run_task(Ctx& c, const PwNode& n, TCtx& t) {
 static void eco_process_live(Ctx& c, Side& side, Task& task) {
     PwTask& s = *task.pw;
     switch (task.kind) {
+        case TK_PW_STATUS:  // live_status_task
+            if (!(0.0 >= s.remaining)) {
+                s.remaining = f32(s.remaining - f32(DT));
+                return;
+            }
+            task.alive = false;
+            return;
         case TK_PW_IOT:  // live_income_over_time
             s.elapsed = f32(s.elapsed + DT);
             if (s.duration_time > 0.0 && s.elapsed >= s.duration_time) end_income_over_time(c, task);
@@ -1011,10 +1184,41 @@ int pw_task_kind_of(const char* name) {
     if (std::strcmp(name, "income_over_time") == 0) return TK_PW_IOT;
     if (std::strcmp(name, "cash_per_pop") == 0) return TK_PW_CPP;
     if (std::strcmp(name, "cash_for_leaks") == 0) return TK_PW_CFL;
+    if (std::strcmp(name, "status_on_spawn") == 0) return TK_PW_STATUS;
     return -1;
 }
 
+// ("status_on_spawn", id, owner_player, remaining, spec (TaskSpec), power, owner_tower, alive, remove_on_round_end,
+//  power spec index, root index)
+static bool status_task_from(PyObject* o, Task& task) {
+    Seq s(o);
+    task.kind = TK_PW_STATUS;
+    task.pw.make();
+    PwTask& t = *task.pw;
+    bool rore = false;
+    i64 spec = -1;
+    bool ok = s.ok() && s.size() == 11 && as_i64(s[1], &t.id) && as_i64(s[2], &t.player) &&
+              as_f64(s[3], &t.remaining) && as_i64(s[6], &t.owner_tower) && as_bool(s[7], &task.alive) &&
+              as_bool(s[8], &rore) && as_i64(s[9], &spec) && as_i64(s[10], &t.root) && !rore;
+    if (ok) {
+        t.spec_obj = Val::ob(s[4]);
+        t.power = intern(s[5]);
+        t.spec = (int)spec;
+        task.c.id = t.id;
+    }
+    if (!ok && !PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "status_on_spawn tuple");
+    return ok;
+}
+
+static PyObject* status_task_to(const Task& task) {
+    const PwTask& t = *task.pw;
+    static PyObject* kind = PyUnicode_InternFromString("status_on_spawn");
+    return Py_BuildValue("(OLLdNOLOOiL)", kind, t.id, t.player, t.remaining, val_to_py(t.spec_obj), pystr(t.power),
+                         t.owner_tower, task.alive ? Py_True : Py_False, Py_False, t.spec, t.root);
+}
+
 static bool eco_task_from(PyObject* o, int kind, Task& task) {
+    if (kind == TK_PW_STATUS) return status_task_from(o, task);
     Seq s(o);
     task.kind = kind;
     task.pw.make();
@@ -1050,6 +1254,7 @@ static bool eco_task_from(PyObject* o, int kind, Task& task) {
 }
 
 static PyObject* eco_task_to(const Task& task) {
+    if (task.kind == TK_PW_STATUS) return status_task_to(task);
     const PwTask& t = *task.pw;
     PyObject* al = task.alive ? Py_True : Py_False;
     if (task.kind == TK_PW_IOT)

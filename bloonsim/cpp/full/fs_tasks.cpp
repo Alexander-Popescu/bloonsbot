@@ -325,7 +325,8 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_STATUS: do_status_task(c, node, t); return;  // StatusEffect with a Status (fs_status.cpp)
         case TT_CREATE_TOWER: case TT_OVERCLOCK: sub_run_task(c, node, t); return;  // package 7 (fs_subtowers.cpp)
         case TT_PW_PROFILE: case TT_PW_INCOME: case TT_PW_MONEY: case TT_PW_IOT: case TT_PW_CPP: case TT_PW_CFL:
-        case TT_PW_BURST: case TT_PW_SPAWN: pw_run_task(c, node, t); return;  // package 8 power tasks (fs_powers.cpp)
+        case TT_PW_BURST: case TT_PW_SPAWN: case TT_PW_STATUS:
+            pw_run_task(c, node, t); return;  // package 8 power tasks (fs_powers.cpp)
         default: return;  // unreachable: refused by the spec compiler
     }
 }
@@ -343,7 +344,7 @@ static void process_live(Ctx& c, Side& side, Task& task) {
         case TK_TOWER_MODIFIER: process_tower_modifier_task(c, side, task); return;  // fs_modifiers.cpp
         case TK_ROUND_DURATION: process_round_duration(c, side, task); return;
         case TK_COLLECTABLE: case TK_HOVER_COLLECT: case TK_RANDOMFIRE: col_process_live(c, side, task); return;
-        case TK_PW_PROFILE: case TK_PW_IOT: case TK_PW_CPP: case TK_PW_CFL:
+        case TK_PW_PROFILE: case TK_PW_IOT: case TK_PW_CPP: case TK_PW_CFL: case TK_PW_STATUS:
             pw_process_live(c, side, task); return;  // package 8 (fs_powers.cpp)
         default: return;  // unreachable
     }

@@ -732,7 +732,7 @@ def _task_pack(gd: "GameData", p: Any) -> tuple:
     if p.kind in _PW_TASK_KINDS:  # [package 8]
         from bloonsim.fast.powers import task_pack
 
-        return task_pack(p)
+        return task_pack(p, gd)
     if p.kind != "projectile":
         return _col_task_pack(gd, p)
     ref, path = p.task_ref

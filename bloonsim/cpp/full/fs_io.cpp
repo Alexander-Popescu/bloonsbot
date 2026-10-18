@@ -654,7 +654,7 @@ static bool node_from(PyObject* d, TaskNode* n) {
                    dk_bool(d, "use_range_modifier", &n->use_range_modifier);
         case TT_TOWER_MODIFIER: return modnode_from(d, n);  // fs_modifiers.cpp
         case TT_PW_PROFILE: case TT_PW_INCOME: case TT_PW_MONEY: case TT_PW_IOT: case TT_PW_CPP: case TT_PW_CFL:
-        case TT_PW_BURST: case TT_PW_SPAWN: return pw_node_from(d, n);  // package 8 fs_powers.cpp
+        case TT_PW_BURST: case TT_PW_SPAWN: case TT_PW_STATUS: return pw_node_from(d, n);  // package 8 fs_powers.cpp
         case TT_STATUS: {  // fs_status_io.cpp status_spec_from_py (the task params) + the TargetingFilter
             PyObject* sp = getk(d, "status_params");
             PyObject* flt = getk(d, "filter");

@@ -343,6 +343,7 @@ i64 add_bloon(Ctx& c, Side& side, int type_name, bool sent, bool camo, bool regr
     append_row(side.bloons, nr);
     if (!sent) side.round.natural_alive += 1;
     side.stats.bump_int(K::spawned, 1);
+    if (!side.tasks.empty() || !side.pending_tasks.empty()) pw_on_spawn(c, side, bid);  // [package 8] status_on_spawn
     return bid;
 }
 

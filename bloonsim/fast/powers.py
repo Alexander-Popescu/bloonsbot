@@ -27,7 +27,8 @@ if TYPE_CHECKING:
 #: fs_powers.h PowKind
 PW_TOWER, PW_TRACK_PLACED, PW_SABOTAGE, PW_ECONOMY, PW_ECO_OPP = 1, 2, 3, 4, 5
 #: live-task kinds of power tasks run by fs_powers.cpp (bridge: _task_reason / _task_pack / _task_unpack)
-TASK_KINDS: frozenset[str] = frozenset({"sabotage_profile", "income_over_time", "cash_per_pop", "cash_for_leaks"})
+TASK_KINDS: frozenset[str] = frozenset({"sabotage_profile", "income_over_time", "cash_per_pop", "cash_for_leaks",
+                                        "status_on_spawn"})
 #: NetMessage kinds fs_powers.cpp delivers (bridge.check_supported)
 NET_KINDS: frozenset[str] = frozenset({"sabotage_power", "power_effect", "opponent_bloon_leaks"})
 #: weapon-target modes power_context scans with (other modes leave the weapon without a target)
@@ -107,7 +108,13 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
     else:
         raise SpecUnsupported(f"{name}: category {cat} / PlacementMode {mode} / TargetingSide {pd.targeting_side} "
                               f"not ported")
-    weapon = _weapon(gd, w, ref)  # SpecUnsupported for task types the C++ engine does not run
+    from bloonsim.fast import static as _static
+
+    _static.POWER_STACK.append(name)
+    try:
+        weapon = _weapon(gd, w, ref)  # SpecUnsupported for task types the C++ engine does not run
+    finally:
+        _static.POWER_STACK.pop()
     unk = UnknownsConfig()
     seed = _power_tower_seed(SimpleNamespace(unknowns=unk, report_unknown=lambda *a: None), pd)
     fp = None
@@ -149,7 +156,9 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
                   "tower_type": tower_type, "seed": int(seed), "fp": fp, "pos": pos, "roots": tuple(w.tasks),
                   "launch": launch, "target_mode": target_mode, "target_range": target_range, "camo": camo,
                   "ug": ug, "pick_tower": kind == PW_SABOTAGE and mode == "TargetTower",
-                  "fire_at": kind == PW_SABOTAGE and mode in ("TargetTower", "Tower")},
+                  "fire_at": kind == PW_SABOTAGE and mode in ("TargetTower", "Tower"),
+                  # fire_tower_power_tasks' extra["weapon_target_range"] (TargetAll statuses)
+                  "wtr": float(w.params.get("TargetRange", math.inf))},
     }
 
 
@@ -272,6 +281,13 @@ def task_reason(gd: "GameData", t: Any) -> str | None:
         if not all(type(getattr(t, k)) is bool for k in _PROFILE_BOOLS):
             return "sabotage_profile field types"
         return None
+    if t.kind == "status_on_spawn":
+        if type(t.id) is not int or type(t.owner_player) is not int or type(t.remaining) is not float or \
+                type(t.owner_tower) is not int or type(t.alive) is not bool or t.remove_on_round_end is not False:
+            return "status_on_spawn field types"
+        if not isinstance(t.power, str):
+            return "status_on_spawn without a power"
+        return None if _status_root(gd, t) is not None else "status_on_spawn task spec (not a native power root)"
     fields = _ECO_FIELDS.get(t.kind)
     if fields is None:
         return f"live task {t.kind}"
@@ -305,7 +321,31 @@ _ECO_FIELDS: dict[str, tuple[tuple[str, type], ...]] = {
 }
 
 
-def task_pack(t: Any) -> tuple:
+def _status_root(gd: "GameData", t: Any) -> tuple[int, int] | None:
+    """(power spec index, root index) of a status_on_spawn task's TaskSpec (identity, then equality)."""
+    from bloonsim.fast.static import SpecUnsupported, data_for
+    from bloonsim.match.powers import power_weapon
+
+    pd = gd.powers.get(t.power)
+    w = power_weapon(gd, pd) if pd is not None else None
+    if w is None:
+        return None
+    try:
+        idx = ensure_power_spec(gd, data_for(gd), t.power)
+    except SpecUnsupported:
+        return None
+    for match in (lambda a, b: a is b, lambda a, b: a == b):
+        for i, root in enumerate(w.tasks):
+            if match(root, t.spec) and root.type == "StatusEffect":
+                return idx, i
+    return None
+
+
+def task_pack(t: Any, gd: "GameData | None" = None) -> tuple:
+    if t.kind == "status_on_spawn":
+        idx, root = _status_root(gd, t)
+        return (t.kind, t.id, t.owner_player, t.remaining, t.spec, t.power, t.owner_tower, t.alive,
+                t.remove_on_round_end, idx, root)
     if t.kind != "sabotage_profile":
         return (t.kind,) + tuple(getattr(t, name) for name, _ in _ECO_FIELDS[t.kind])
     return (t.kind, t.id, t.task_type, t.player, t.power, t.caster, t.duration_time, t.duration_round, t.end_round,
@@ -316,6 +356,11 @@ def task_unpack(t: tuple) -> Any:
     from bloonsim.engine.tasks import powers_economy as eco
     from bloonsim.engine.tasks.powers_sabotage import SabotageProfileTask
 
+    if t[0] == "status_on_spawn":
+        from bloonsim.engine.tasks.powers_tower import StatusTaskState
+
+        return StatusTaskState(id=t[1], owner_player=t[2], remaining=t[3], spec=t[4], power=t[5], owner_tower=t[6],
+                               kind="status_on_spawn", alive=t[7], remove_on_round_end=t[8])
     if t[0] != "sabotage_profile":
         cls = {"income_over_time": eco.IncomeOverTimeState, "cash_per_pop": eco.CashPerPopState,
                "cash_for_leaks": eco.CashForLeaksState}[t[0]]

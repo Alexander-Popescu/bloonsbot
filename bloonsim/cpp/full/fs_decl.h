@@ -149,6 +149,7 @@ struct TCtx {
     int power = -1;
     Tower* ptower = nullptr;
     bool mirror = false;  // extra["mirror"] (match.powers._fire_mirror_tasks: GiveCashForLeaks' paying copy)
+    double wtr = HUGE_VAL;  // extra["weapon_target_range"] (powers_tower.fire_tower_power_tasks; inf = absent)
 };
 
 // engine.projectiles.fire_direction: extra["dir"] while its heading is the context's heading, else the float32 unit

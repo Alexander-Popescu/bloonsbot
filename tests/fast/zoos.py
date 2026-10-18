@@ -137,6 +137,12 @@ FIXED: dict[str, Zoo] = {
                            powers=("SabotagePower_ExtraSlow@0", "SabotagePower_LongSlow@30",
                                    "SabotagePower_TowerBlindness@60", "SabotagePower_Cripple@90",
                                    "SabotagePower_PowerLock@120")),
+    # broadcast statuses (TargetAll now, ApplyOnSpawn for the duration: MOABs from the send queue, camo children)
+    "power_status": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 28, "park", ticks=2400,
+                        powers=("TowerPower_BigBloonBeatdown@0", "TowerPower_CamoShred@30",
+                                "TowerPower_DamageBoost@60")),
+    "power_status2": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 30, "mine", ticks=2400,
+                         powers=("TowerPower_BigBloonBuster@0", "TowerPower_BigBloonSlow@30")),
     # economy: income / cash changes, Eco Amplifier, Rubber to Gold pops, round-duration farm modifiers, burst fire
     "power_eco": Zoo(("BananaFarm@2/2", "BananaFarm", "DartMonkey"), 2, 26, "park", ticks=2400,
                      loadout=("BananaFarm", "DartMonkey", "TackTower"),

@@ -26,13 +26,19 @@ enum PwTaskType : int {
     TT_PW_CFL = 85,      // GiveCashForLeaks (powers_economy.give_cash_for_leaks)
     TT_PW_BURST = 86,    // WeaponBurstFire (powers_economy.weapon_burst_fire)
     TT_PW_SPAWN = 87,    // ApplyBloonSpawnModifier (engine.tasks.powers.apply_bloon_spawn_modifier; Budget Bloons)
+    TT_PW_STATUS = 88,   // StatusEffect TargetAll / ApplyOnSpawn / ApplyForDuration (powers_tower.fire_status_effect)
 };
+// TT_PW_STATUS kinds (bloonsim/fast/static.py PS_*): powers_tower.apply_power_status
+enum PwStatusKind : int { PS_GENERIC = 0, PS_DMG_MULT = 1, PS_TIMED_MLD = 2 };
+struct Filter;
+struct StatusSpec;
 // live-task kinds of this package (fs.h TaskKind; the id is mirrored in Task::c.id so Task::id() finds it)
 enum PwTaskKind : int {
     TK_PW_PROFILE = 80,  // "sabotage_profile"
     TK_PW_IOT = 81,      // "income_over_time"
     TK_PW_CPP = 82,      // "cash_per_pop"
     TK_PW_CFL = 83,      // "cash_for_leaks"
+    TK_PW_STATUS = 84,   // "status_on_spawn" (powers_tower.StatusTaskState)
 };
 inline bool pw_task_kind(int k) { return k >= 80 && k < 90; }
 
@@ -55,9 +61,20 @@ struct PwNode {
     double cfl[6] = {0, 0, 0, 0, 0, 0};  // MoneyPerLeak, MoneyPerRBE, MoneyCap, IncomePerLeak, IncomePerRBE, IncomeCap
     // WeaponBurstFire
     TowerFilter flt;
-    // ApplyBloonSpawnModifier
+    // ApplyBloonSpawnModifier (remaining = f32(Duration)); broadcast StatusEffect (remaining = the task time)
     double remaining = 0.0;
     Dict sm_params;
+    int ps_kind = PS_GENERIC;
+    i64 root = 0;  // the root index of the task in the power weapon (its live task maps back by it)
+    Val spec_obj;  // the TaskSpec (StatusTaskState.spec)
+    bool target_all = false, on_spawn = false, for_duration = false, to_natural = false, to_sent = true;
+    std::shared_ptr<const Filter> filter;  // the targeting filter (engine.targeting.filter_accepts)
+    u64 name_bit = 0;
+    bool can_pop_all = false, ignore_immunity = false, allow_override = false, kill = false, remove_on_pop = true;
+    double dm_mult = -1.0, dm_add = 0.0;
+    i64 layers = -1;
+    Val num_persists_raw;  // p.get("NumPersists", 0) (the DamageMultiplier params value)
+    std::shared_ptr<const StatusSpec> sspec;  // PS_GENERIC: apply_status's spec (Duration replaced per Apply)
 };
 
 // the live power tasks: engine.tasks.powers_sabotage.SabotageProfileTask ("sabotage_profile") and
@@ -82,6 +99,11 @@ struct PwTask {
     i64 duration_leaks = 0, batch_leaks = 0, batch_rbe = 0, total_leaks = 0;
     double cfl[6] = {0, 0, 0, 0, 0, 0};
     double money_given = 0.0, income_given = 0.0, timer = 1.0;
+    // status_on_spawn: remaining, the power spec and root of its TaskSpec, the TaskSpec itself, owner_tower
+    double remaining = 0.0;
+    int spec = -1;
+    i64 root = 0, owner_tower = 0;
+    Val spec_obj;
 };
 
 // UI features of DisableUIFeature (powers_sabotage.FEATURE_*)
@@ -112,6 +134,7 @@ struct PowSpec {
     // PW_SABOTAGE: PlacementMode TargetTower (ActivatePower.target_tower_id picks one of the victim's towers:
     // powers_sabotage.knock_out_target) / the arrival fires at the payload position (TargetTower, Tower)
     bool pick_tower = false, fire_at = false;
+    double wtr = HUGE_VAL;  // fire_tower_power_tasks' extra["weapon_target_range"] (weapon TargetRange, inf)
 };
 
 struct Ctx;
@@ -147,6 +170,7 @@ struct Rules;
 void pw_on_pop(Ctx& c, Side& side);               // engine.bloons._pop: pop_observers -> on_bloon_popped
 void pw_on_leak(Ctx& c, Side& side, i64 row);     // engine.bloons._leak: leak_observers -> on_bloon_escaped
 void pw_on_cash_bonus(Ctx& c, int player);        // match.economy.process_income: on_cash_bonus_given
+void pw_on_spawn(Ctx& c, Side& side, i64 bid);    // engine.bloons.add_bloon -> on_bloon_spawned (status_on_spawn)
 // modifiers.fire_tower_modifier -> powers_economy.attach_round_duration (RoundDuration > 0)
 void pw_attach_round_duration(Ctx& c, Side& side, i64 modifier_task, const TCtx& t, i64 round_duration);
 // match.sends.quote with the sender's spawn modifiers: powers_bloon.send_cost_multiplier / the eco factors

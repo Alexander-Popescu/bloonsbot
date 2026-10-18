@@ -29,8 +29,11 @@ NATIVE_POWERS = frozenset({
     "EconomyPower_DualEcoBoost", "EconomyPower_EcoAmplifier", "EconomyPower_EcoBoost", "EconomyPower_FertileSoil",
     "EconomyPower_GeneticallyEnhancedCrops", "EconomyPower_ImprovedEcoBoost", "EconomyPower_RubberToGold",
     "EconomyPower_SaltedWounds", "EconomyPower_SuperEcoBoost",
+    "TowerPower_BigBloonBeatdown", "TowerPower_BigBloonBuster", "TowerPower_BigBloonSlow", "TowerPower_CamoShred",
+    "TowerPower_DamageBoost",
 })
-ZOOS = ["power_meta", "power_tower", "power_track", "power_sabotage", "power_sabotage2", "power_eco", "power_eco2"]
+ZOOS = ["power_meta", "power_tower", "power_track", "power_sabotage", "power_sabotage2", "power_eco", "power_eco2",
+        "power_status", "power_status2"]
 
 
 @pytest.fixture(scope="module")
@@ -147,7 +150,6 @@ def test_compile_verdicts(gd, cfull):
     assert {n for n, v in verdict.items() if v is None} == NATIVE_POWERS
     assert "seeded tower selection" in verdict["TowerPower_MegaBoost"]
     assert "weapon target" in verdict["TowerPower_Snipe"]
-    assert "StatusEffect" in verdict["TowerPower_DamageBoost"]
     assert "task:TimerFire" in verdict["TrackPower_ExplodingMegaPineapples"]
     for name, why in verdict.items():
         if gd.powers[name].category == "Bloon":
@@ -311,6 +313,31 @@ def test_economy_effects(gd, cfull, nset, name):
         assert "per_leak" in sources, sources
 
 
+@pytest.mark.parametrize("name,bits", [("power_status", ("DamageMultiplier", "MultiLayerDamage")),
+                                       ("power_status2", ("DamageMultiplier", "MOABSlow"))])
+def test_broadcast_statuses(gd, cfull, nset, name, bits):
+    """The broadcast tower powers (TargetAll now, ApplyOnSpawn for the window) put their statuses on bloons on field
+    and on bloons spawned later (status_on_spawn live task), natively and digest-equal every 3 ticks."""
+    from bloonsim.constants import STATUS_FLAGS
+
+    z, st, acts = _zoo(gd, name)
+    m, r = _pair(gd, st)
+    _submit(m, r, acts)
+    seen, kinds = set(), set()
+    for _ in range(z.ticks // 3):
+        m.step(3)
+        r.step(3)
+        for s in m.state.sides:
+            kinds |= {t.kind for t in s.tasks.values()}
+            for sts in s.bloons.statuses.values():
+                seen |= set(sts)
+        assert r.digest() == m.digest(), m.tick
+    assert r.python_ticks == 0
+    assert "status_on_spawn" in kinds
+    want = {STATUS_FLAGS[n] for n in bits}
+    assert want <= seen, (want, seen)
+
+
 def test_budget_bloons_send_price(gd, cfull, nset):
     """Budget Bloons halves the caster's send price and eco loss natively (match.sends.quote's spawn-modifier
     factors in fs_match.cpp do_send); the other player pays full price."""
@@ -341,7 +368,8 @@ def test_budget_bloons_send_price(gd, cfull, nset):
 @pytest.mark.parametrize("name,nets,kinds", [
     ("power_sabotage", {"sabotage_power"}, {"sabotage_profile"}),
     ("power_eco", set(), {"income_over_time", "cash_per_pop", "tower_modifier_round_duration"}),
-    ("power_eco2", {"power_effect", "opponent_bloon_leaks"}, {"cash_for_leaks"})])
+    ("power_eco2", {"power_effect", "opponent_bloon_leaks"}, {"cash_for_leaks"}),
+    ("power_status", set(), {"status_on_spawn"})])
 def test_power_state_round_trip(gd, cfull, nset, name, nets, kinds):
     """In-flight power messages and live power tasks survive a C++ import / export unchanged; a Rollout started from
     each state with a new kind in it stays digest-equal."""
