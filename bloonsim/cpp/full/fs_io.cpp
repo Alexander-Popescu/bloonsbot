@@ -962,7 +962,11 @@ static PyObject* sparse_to(const Bloons& b, const Sparse<T>& sp, F conv) {
     return l;
 }
 
-static bool bloons_from(PyObject* o, Bloons& b) {
+// fs_status_io.cpp (same unity build): GoneTower object <-> Bloons::gone index (memo / cache by identity)
+static int gone_from_py(PyObject* o, Bloons& b, std::vector<std::pair<PyObject*, int>>& memo);
+static PyObject* gone_to_py(const Bloons& b, int idx, std::vector<PyObject*>& cache);
+
+static bool bloons_from(PyObject* o, Bloons& b, std::vector<std::pair<PyObject*, int>>& gone_memo) {
     Seq t(o);
     if (!t.ok() || t.size() != 27) { PyErr_SetString(PyExc_ValueError, "bloons tuple"); return false; }
     i64 n;
@@ -980,8 +984,7 @@ static bool bloons_from(PyObject* o, Bloons& b) {
               buf_copy(t[19], &b.freeplay, n, "freeplay");
     if (!ok) return false;
     b.resize(n);
-    b.gone.clear();
-    std::vector<std::pair<PyObject*, int>> gone_memo;  // GoneTower identity -> Bloons::gone index
+    b.gone.clear();  // gone_memo: GoneTower identity -> Bloons::gone index (shared with the side's projectiles)
     ok = sparse_from(t[20], b, b.statuses, [&b, &gone_memo](PyObject* v, std::vector<StatusInst>* out) {
              Seq s(v);
              if (!s.ok()) return false;
@@ -1002,15 +1005,13 @@ static bool bloons_from(PyObject* o, Bloons& b) {
     return ok;
 }
 
-static PyObject* bloons_to(const Bloons& b) {
-    i64 n = b.n;
-    std::vector<PyObject*> gone_cache;  // one GoneTower object per Bloons::gone entry in this export
+static PyObject* bloons_to(const Bloons& b, std::vector<PyObject*>& gone_cache) {
+    i64 n = b.n;  // gone_cache: one GoneTower object per Bloons::gone entry in this export (shared with projectiles)
     PyObject* sts = sparse_to(b, b.statuses, [&b, &gone_cache](const std::vector<StatusInst>& v) {
         PyObject* l = PyList_New((Py_ssize_t)v.size());
         for (size_t i = 0; i < v.size(); i++) PyList_SET_ITEM(l, i, status_to_py(v[i], b, gone_cache));
         return l;
     });
-    for (PyObject* o : gone_cache) Py_XDECREF(o);
     PyObject* ring = sparse_to(b, b.hit_ring, [](const std::vector<i64>& v) { return ints_to_list(v); });
     PyObject* anc = sparse_to(b, b.moab_ancestors, [](const std::vector<i64>& v) { return ints_to_list(v); });
     PyObject* ovf = sparse_to(b, b.overflow, [](double v) { return PyFloat_FromDouble(v); });
@@ -1188,7 +1189,20 @@ static bool task_from(const Data& d, PyObject* o, Task& task) {
     return mv_import(p);  // [package 2] private["mv"] of the other movements, the RBE keys (fs_projectiles.cpp)
 }
 
-static PyObject* task_to(const Data& d, const Task& task) {
+// [package 6+] private["gone_tower"] holds a Bloons::gone index natively: exported as the side's shared GoneTower
+// object (the one its statuses get), imported back to the index through the same identity memo
+static PyObject* proj_priv_export(const Projectile& p, const Bloons& b, std::vector<PyObject*>& gone_cache) {
+    const Val* g = dget(p.priv, K2::gone_tower);
+    if (!g || g->t != Val::INT) return proj_priv_to_py(p);
+    PyObject* obj = gone_to_py(b, (int)g->i, gone_cache);
+    if (!obj) return nullptr;
+    Projectile q = p;
+    dset(q.priv, K2::gone_tower, Val::ob(obj));
+    Py_DECREF(obj);
+    return proj_priv_to_py(q);
+}
+
+static PyObject* task_to(const Data& d, const Task& task, const Bloons& b, std::vector<PyObject*>& gone_cache) {
     if (task.kind == TK_TOWER_MODIFIER || task.kind == TK_ROUND_DURATION) return modtask_to(task);  // fs_modifiers.cpp
     if (task.kind != TK_PROJECTILE) return col_task_to(d, task);  // fs_collectables.cpp
     const Projectile& p = task.p;
@@ -1199,7 +1213,7 @@ static PyObject* task_to(const Data& d, const Task& task) {
                          p.y, p.prev_x, p.prev_y, p.heading, p.speed, task.alive ? Py_True : Py_False, p.travelled,
                          p.elapsed, p.pierce_left, p.landed ? Py_True : Py_False,
                          opt_int_py(p.has_target, p.target_bloon), p.can_hit_camo ? Py_True : Py_False,
-                         ints_to_list(p.hit_moabs), proj_priv_to_py(p), modsnap_to(p.snap));
+                         ints_to_list(p.hit_moabs), proj_priv_export(p, b, gone_cache), modsnap_to(p.snap));
 }
 
 static bool side_from(const Data& d, PyObject* o, Side& sd) {
@@ -1211,7 +1225,8 @@ static bool side_from(const Data& d, PyObject* o, Side& sd) {
     sd.map_side = intern(t[2]);
     sd.ms = d.map(sd.map_name, sd.map_side);
     if (!sd.ms) { PyErr_SetString(PyExc_LookupError, "map side not loaded in Data"); return false; }
-    if (!bloons_from(t[3], sd.bloons)) return false;
+    std::vector<std::pair<PyObject*, int>> gone_memo;  // GoneTower identity -> Bloons::gone index (statuses, tasks)
+    if (!bloons_from(t[3], sd.bloons, gone_memo)) return false;
     {
         Seq sp(t[4]);
         if (!sp.ok() || sp.size() != 3) return false;
@@ -1278,6 +1293,20 @@ static bool side_from(const Data& d, PyObject* o, Side& sd) {
             if (!task_from(d, pt[i], sd.pending_tasks.back())) return false;
         }
     }
+    // [package 6+] a projectile's GoneTower object -> the Bloons::gone index its statuses share (same identity memo)
+    auto gone_in = [&](Task& k) {
+        if (k.kind != TK_PROJECTILE) return true;
+        Val* g = dget_mut(k.p.priv, K2::gone_tower);
+        if (!g || g->t != Val::OBJ) return true;
+        int idx = gone_from_py(g->o, sd.bloons, gone_memo);
+        if (idx < 0) return false;
+        *g = Val::in(idx);
+        return true;
+    };
+    for (auto& k : sd.tasks)
+        if (!gone_in(k)) return false;
+    for (auto& k : sd.pending_tasks)
+        if (!gone_in(k)) return false;
     return true;
 }
 
@@ -1301,11 +1330,15 @@ static PyObject* side_to(const Data& d, const Side& sd) {
                                   rs.pattern_pos);
     PyObject* tw = PyList_New((Py_ssize_t)sd.towers.size());
     for (size_t i = 0; i < sd.towers.size(); i++) PyList_SET_ITEM(tw, i, tower_to(sd.towers[i]));
+    std::vector<PyObject*> gone_cache;  // [package 6+] one GoneTower object per Bloons::gone entry (statuses, tasks)
+    PyObject* bl = bloons_to(sd.bloons, gone_cache);
     PyObject* tk = PyList_New((Py_ssize_t)sd.tasks.size());
-    for (size_t i = 0; i < sd.tasks.size(); i++) PyList_SET_ITEM(tk, i, task_to(d, sd.tasks[i]));
+    for (size_t i = 0; i < sd.tasks.size(); i++) PyList_SET_ITEM(tk, i, task_to(d, sd.tasks[i], sd.bloons, gone_cache));
     PyObject* pt = PyList_New((Py_ssize_t)sd.pending_tasks.size());
-    for (size_t i = 0; i < sd.pending_tasks.size(); i++) PyList_SET_ITEM(pt, i, task_to(d, sd.pending_tasks[i]));
-    return Py_BuildValue("(LOONNNNNOONNNN)", sd.index, pystr(sd.map_name), pystr(sd.map_side), bloons_to(sd.bloons), sp,
+    for (size_t i = 0; i < sd.pending_tasks.size(); i++)
+        PyList_SET_ITEM(pt, i, task_to(d, sd.pending_tasks[i], sd.bloons, gone_cache));
+    for (PyObject* o : gone_cache) Py_XDECREF(o);
+    return Py_BuildValue("(LOONNNNNOONNNN)", sd.index, pystr(sd.map_name), pystr(sd.map_side), bl, sp,
                          mods, rnd, stats_to(sd.stats), sd.target_exclude, sd.damage_exclude, tw, tk, pt,
                          homing_to_py(sd));
 }

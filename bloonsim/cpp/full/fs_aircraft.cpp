@@ -697,16 +697,12 @@ bool air_action_native(const State& s, const PendingAction& a) {
         // [pkg7] CreateTower sub-towers too: removed with the tower, skipped by the upgrade's child loop
         if (!ch || ((ch->kind != K2::k_aircraft || !ch->air.present) && ch->kind != K2::k_subtower)) return false;
         if (a.kind == PA_SELL) {
-            const TowerSpec& cs = *s.data->specs[(size_t)ch->spec];
-            if (spec_has_status(cs) || status_refs_tower(side, cid)) return false;
-            // [package 6+] a pending RandomFire of a removed plane keeps firing from it (user_tower): as for towers
-            if (spec_has(cs, TT_RANDOMFIRE)) return false;
-            for (auto& k : side.tasks) {
-                if (!k.alive) continue;
-                if (k.kind == TK_RANDOMFIRE && k.c.owner_tower == cid) return false;
-                if (k.kind == TK_PROJECTILE && k.p.owner_tower == cid && spec_has_status(*s.data->specs[(size_t)k.p.spec]))
-                    return false;
-            }
+            // [package 6+] the aircraft's GoneTower (statuses, status-applying projectiles) is carried natively
+            // (fs_actions.cpp remove_tower); a pending RandomFire of a removed plane keeps firing from it
+            // (user_tower): refused as for towers
+            if (spec_has(*s.data->specs[(size_t)ch->spec], TT_RANDOMFIRE)) return false;
+            for (auto& k : side.tasks)
+                if (k.alive && k.kind == TK_RANDOMFIRE && k.c.owner_tower == cid) return false;
         }
     }
     return true;
@@ -1012,25 +1008,19 @@ static bool removal_possible(const Tower& a, const TowerSpec& ts) {
     return f32(f32(a_div(ts.air.speed, ts.air.radius) * DT) + st.dist) > path->length();
 }
 
-// engine.towers.remove_tower hands a pending RandomFire its removed user tower and the plane's projectiles a GoneTower
-// shared with the statuses: neither is carried natively (as for a sale, fs_actions.cpp tower_actions_precheck). A
-// plane that may be removed this tick with such a task alive, or with a weapon winding up (it fires before the
+// engine.towers.remove_tower hands a pending RandomFire its removed user tower: not carried natively (as for a sale,
+// fs_actions.cpp tower_actions_precheck; the GoneTower of statuses and projectiles is). A RandomFire plane (Supply
+// Drop) that may be removed this tick with a RandomFire alive, or with a weapon winding up (it fires before the
 // removal), runs the tick on Python.
 bool air_tick_native(const State& s) {
     for (const Side& side : s.sides) {
         for (const Tower& a : side.towers) {
             if (a.kind != K2::k_aircraft || !a.air.present) continue;
             const TowerSpec& ts = *s.data->specs[(size_t)a.spec];
-            bool st = spec_has_status(ts) || status_refs_tower(side, a.id);
-            bool rf = spec_has(ts, TT_RANDOMFIRE);
-            if ((!st && !rf) || !removal_possible(a, ts)) continue;
+            if (!spec_has(ts, TT_RANDOMFIRE) || !removal_possible(a, ts)) continue;
             for (auto& ws : a.weapons)
                 if (ws.present && ws.phase == WP_WINDUP) return false;
-            auto bad = [&](const Task& k) {
-                if (!k.alive) return false;
-                if (st && k.kind == TK_PROJECTILE && k.p.owner_tower == a.id) return true;
-                return rf && k.kind == TK_RANDOMFIRE && k.c.owner_tower == a.id;
-            };
+            auto bad = [&](const Task& k) { return k.alive && k.kind == TK_RANDOMFIRE && k.c.owner_tower == a.id; };
             for (auto& k : side.tasks)
                 if (bad(k)) return false;
             for (auto& k : side.pending_tasks)

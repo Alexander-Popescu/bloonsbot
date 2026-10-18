@@ -144,6 +144,9 @@ struct TCtx {
     // [package 2] extra["inform_damage_amount"] (CRBELimitedProjectile::OnCollision -> InformDamageFromParentTask)
     bool has_inform = false;
     i64 inform_amount = 0;
+    // [package 6+] TaskContext.projectile's private dict (its "gone_tower": a Bloons::gone index), nullptr outside a
+    // projectile's collision / termination tasks
+    const Dict* proj_priv = nullptr;
 };
 
 // engine.projectiles.fire_direction: extra["dir"] while its heading is the context's heading, else the float32 unit

@@ -119,6 +119,10 @@ FIXED: dict[str, Zoo] = {
                        loadout=("SniperMonkey", "DartMonkey", "TackTower"), prelude=("begin_abilities",), ticks=1200),
     "carrier": Zoo(("MonkeyBuccaneer@4/0", "MonkeyBuccaneer@4/2", "DartMonkey"), 0, 25, "park",
                    loadout=("MonkeyBuccaneer", "DartMonkey", "TackTower"), ticks=1800),
+    # status-applying aircraft whose towers the sale tests sell (GoneTower shared by statuses and projectiles): Heli
+    # x/3 Downdraft (MoveToPath), Ace 4/0 Spectre, carriers (MultiLayerDamage strafes)
+    "air_sale": Zoo(("HeliPilot@1/3", "MonkeyAce@4/0", "MonkeyBuccaneer@4/0"), 0, 26, "park",
+                    loadout=("HeliPilot", "MonkeyAce", "MonkeyBuccaneer"), ticks=900),
     # package 7 (fs_subtowers.cpp): Ninjas whose inactive Shadow Double slot is wound up (begin_shadow): the first
     # TOWERS phase fires it (RandomFire placement search, CreateTower), the shadow Ninjas join after the loop
     # (pending_add, draw sort), shoot, and leave when their round-time TowerLifetime (10 s) runs out

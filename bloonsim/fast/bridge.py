@@ -378,25 +378,23 @@ def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
         ensure_ref_spec(gd, data_for(gd), ref)
     except SpecUnsupported as e:
         return FallbackReason("spec", f"projectile spec: {e}", owner)
-    from bloonsim.fast.static import STATUS_SPECS, ref_spec_key
-
-    if "gone_tower" in pr and ref_spec_key(ref) in STATUS_SPECS:
-        # [status] a sold tower's projectile applies statuses with its GoneTower: not carried natively
-        return FallbackReason("task", "projectile of a removed tower with StatusEffect tasks", owner)
+    # [package 6+] a removed tower's projectile applies its statuses with its GoneTower natively (fs_status.cpp
+    # do_status_task; the object shares its Bloons::gone entry with the statuses, fs_io.cpp)
+    if "gone_tower" in pr and type(pr["gone_tower"]).__name__ != "GoneTower":
+        return FallbackReason("task", "projectile gone_tower type", owner)
     return None
 
 
 def _status_reason(side: Any) -> FallbackReason | None:
     """[status] Every status type runs in fs_status.cpp (typed params, exported key by key; engine flags too). Refused:
     the weapon statuses that would fire a weapon (IceShards from a live tower, ViralFrost with depth > 0: the clone
-    fire / GetLastBloon belong to the task layer), a GoneTower shared with a live task (its RNG would diverge), and
-    shapes the typed import cannot hold (fs_status_io.cpp raises; checked cheaply here)."""
+    fire / GetLastBloon belong to the task layer) and shapes the typed import cannot hold (fs_status_io.cpp raises;
+    checked cheaply here). [package 6+] A GoneTower shared by statuses and live tasks is one Bloons::gone entry
+    natively (fs_io.cpp imports / exports it by identity)."""
     R = FallbackReason
     b = side.bloons
     if not b.statuses:
         return None
-    task_gone = any("gone_tower" in (getattr(t, "private", None) or {})
-                    for t in list(side.tasks.values()) + list(side.pending_tasks))
     for sts in b.statuses.values():
         for bit, st in sts.items():
             if st.bit != bit or bit not in _STATUS_BITS:
@@ -408,8 +406,6 @@ def _status_reason(side: Any) -> FallbackReason | None:
                 return R("status", "ViralFrost spread (task layer: GetLastBloon + weapon clone fire)", st.source_tower)
             if bit == _ICESHARDS and st.source_tower is not None and st.source_tower in side.towers:
                 return R("status", "IceShards from a live tower (task layer: weapon clone fire)", st.source_tower)
-            if task_gone and "gone_tower" in st.params:
-                return R("status", "GoneTower shared by a status and a live task", st.source_tower)
     return None
 
 
@@ -576,8 +572,17 @@ def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
         if kind == PA_SELL:
             if ms.sides[sa.player & 1].towers.get(sa.action.tower_id) is None:
                 continue  # [sweep] rejected natively
-            return FallbackReason("action", "SellTower (RoundSellPriceModifier, or a GoneTower read by statuses)")
+            return FallbackReason("action", "SellTower (RoundSellPriceModifier, or a pending RandomFire of the tower or "
+                                            "its aircraft)")
+    # [package 6+] fs_aircraft.cpp air_tick_native: a RandomFire plane (Supply Drop) that may leave this tick
+    if any(t.kind == "aircraft" and t.flags.get("launched") and t.type_name in _RANDOMFIRE_PLANES
+           for side in ms.sides for t in side.towers.values()):
+        return FallbackReason("action", "aircraft removal with a pending RandomFire (its user tower is not carried)")
     return FallbackReason("action", "a due action the C++ engine does not apply")
+
+
+#: [package 6+] launched plane types whose weapons fire RandomFire tasks (the user-tower handover on removal)
+_RANDOMFIRE_PLANES: frozenset[str] = frozenset({"SupplyDropPlane"})
 
 
 def __getattr__(name: str) -> Any:

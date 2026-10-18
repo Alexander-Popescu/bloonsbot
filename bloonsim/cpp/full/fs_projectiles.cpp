@@ -64,6 +64,7 @@ static void run_proj_children(Ctx& c, Side& side, Projectile& p, const std::vect
         t.snap = p.snap;
         t.has_inform = has_inform;
         t.inform_amount = inform;
+        t.proj_priv = &p.priv;  // [package 6+] tctx.projectile (gone_tower: fs_status.cpp do_status_task)
         run_task(c, task.children[i], t);
     }
 }
