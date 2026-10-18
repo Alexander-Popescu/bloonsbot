@@ -53,15 +53,14 @@ u64 next_stamp() { return stamp(); }
 //   * tower removal (sale, sub-tower lifetime): make_gone_tower imports bloonsim.engine.status and builds a
 //     GoneTower object stored in the private dict of the tower's projectiles;
 //   * CreateTower: spec_for may call the Python spec compiler;
-//   * projectiles: every spawn copies Vals owning Python objects (the on_hit_v / on_term_v / dmg_types_v /
-//     ignore_status_v / filter_v / rbe_filter_v / move_type_v tuples of the shared static Data) into the private
-//     dict (Py_INCREF), every dead projectile drops them (Py_DECREF); tower flags, weapon / projectile private
-//     dicts, status params, modifier values may hold such OBJ Vals too;
+//   * projectiles: [C4a] a native spawn no longer copies the spec's Python tuples (the private dict holds None
+//     placeholders, filled from the TaskNode on export: Projectile::node_priv); imported projectiles still hold
+//     them, and tower flags, weapon / projectile private dicts, status params, modifier values may hold OBJ Vals;
 //   * interning a string not seen before (the global intern table and a new Python str), e.g. the first run of a
 //     `static int k = intern("...")`;
 //   * the speed-table memo of the shared Data (Data::speed_table, written on the first tick of a new round);
-//   * the global dict-insertion stamp counter (fs_bloons.cpp g_stamp, a plain u64: two ticks running at once in two
-//     threads could hand out a stamp twice or make it go backwards, which reorders exported dicts).
+//   * (fixed in C4a: the dict-insertion stamp counter fs_bloons.cpp g_stamp is atomic, so parallel ticks draw
+//     distinct per-thread increasing stamps).
 // So a field with towers, live tasks or bloon statuses always steps with the GIL (removing the PyObject* from the
 // live state is the C4 runtime-layout work). A run without them (bloons, rounds, spawning, sends, income, network)
 // is stepped with the GIL released: the strings it may intern are interned at module init (PREWARMED), the speed
@@ -71,7 +70,8 @@ u64 next_stamp() { return stamp(); }
 // call that may write engine globals or a shared Data (imports, submit, Data.add_*) holds it, and waits for it with
 // the GIL released (a thread holding the GIL never blocks on the lock, so the holder always gets the GIL back). So
 // a GIL-free chunk lets other Python threads run (players, observations, I/O) while one Sim steps, but two Sims
-// never tick at the same time: parallel engine threads need a per-State stamp counter and the C4 layout. Training
+// never tick at the same time: parallel engine threads need the rest of the C4 layout (the stamp counter is atomic
+// since C4a; the FS_PROFILE timers of a profile build are not thread-safe). Training
 // parallelism is processes (bloonsim/match/pool.py). Nested sections of one thread (a GIL-held tick calling the
 // spec compiler, which calls Data.add_spec) do not relock. gil_stats() counts the ticks run each way and any
 // string interned without the GIL (must stay 0).

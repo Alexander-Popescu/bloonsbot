@@ -9,8 +9,10 @@ constexpr i64 BF_LOCKED = 0x1, BF_NOMOVE = 0x4;
 constexpr i64 HIT_MEMORY_RING = 20, MOAB_ANCESTOR_RING = 16;
 constexpr float REGROW_INTERVAL = 3.0f;
 
-u64 g_stamp = 0;  // global dict-insertion counter (only the relative order matters)
-inline u64 stamp() { return ++g_stamp; }
+// global dict-insertion counter (only the relative order within one State matters). [C4a] atomic: Sims ticking in
+// parallel threads draw distinct, per-thread increasing stamps, so every State's insertion order stays exact
+std::atomic<u64> g_stamp{0};
+inline u64 stamp() { return g_stamp.fetch_add(1, std::memory_order_relaxed) + 1; }
 
 // ------------------------------------------------------------------------------------------------------------
 // Bloons storage

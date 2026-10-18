@@ -1145,11 +1145,27 @@ static Val mv_to_val(const Projectile& p) {
     return Val::dict(std::move(d));
 }
 
+// [C4a] the spec-constant private values of a natively spawned projectile (Projectile::node_priv), from its node
+static void node_priv_fill(Dict& d, const TaskNode& n) {
+    rbe_keys();
+    for (auto& kv : d) {
+        if (kv.k == K2::on_hit) kv.v = n.on_hit_v;
+        else if (kv.k == K2::on_term) kv.v = n.on_term_v;
+        else if (kv.k == K2::dmg_type) kv.v = n.dmg_type_v;
+        else if (kv.k == K2::dmg_types) kv.v = n.dmg_types_v;
+        else if (kv.k == K2::ignore_status) kv.v = n.ignore_status_v;
+        else if (kv.k == K2::filter) kv.v = n.filter_v;
+        else if (n.rbe && kv.k == k_rbe_filter) kv.v = n.rbe_filter_v;
+    }
+}
+
 PyObject* proj_priv_to_py(const Projectile& p) {
     int mv = p.node ? p.node->move : MV_NONE;
-    if (mv == MV_NONE || mv == MV_FORWARD) return dict_to_py(p.priv);
+    const bool fill = p.node_priv && p.node;
+    if (!fill && (mv == MV_NONE || mv == MV_FORWARD)) return dict_to_py(p.priv);
     Dict copy = p.priv;
-    dset(copy, K2::mv, mv_to_val(p));
+    if (fill) node_priv_fill(copy, *p.node);
+    if (mv != MV_NONE && mv != MV_FORWARD) dset(copy, K2::mv, mv_to_val(p));
     return dict_to_py(copy);
 }
 
@@ -1400,13 +1416,15 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
     pr.reserve(22);
     pr.push_back(KV{K2::radius, Val::fl(n.radius)});
     pr.push_back(KV{K2::collision, Val::in(n.collision)});
-    pr.push_back(KV{K2::on_hit, n.on_hit_v});
-    pr.push_back(KV{K2::on_term, n.on_term_v});
-    pr.push_back(KV{K2::dmg_type, n.dmg_type_v});
-    pr.push_back(KV{K2::dmg_types, n.dmg_types_v});
+    // [C4a] placeholders for the spec-constant values (Projectile::node_priv): filled from `n` on export
+    p.node_priv = true;
+    pr.push_back(KV{K2::on_hit, Val()});
+    pr.push_back(KV{K2::on_term, Val()});
+    pr.push_back(KV{K2::dmg_type, Val()});
+    pr.push_back(KV{K2::dmg_types, Val()});
     pr.push_back(KV{K2::only_target, Val::bo(n.only_target)});
-    pr.push_back(KV{K2::ignore_status, n.ignore_status_v});
-    pr.push_back(KV{K2::filter, n.filter_v});
+    pr.push_back(KV{K2::ignore_status, Val()});
+    pr.push_back(KV{K2::filter, Val()});
     pr.push_back(KV{K2::underground_ok, Val::bo(t.ug_ok)});
     pr.push_back(KV{K2::lifetime, Val::opt_fl(has_lt, lt)});
     pr.push_back(KV{K2::terminate_on_zero, Val::bo(n.terminate_on_zero)});
@@ -1427,7 +1445,7 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
         pr.push_back(KV{k_rbe_max, Val::in(n.rbe_max)});
         pr.push_back(KV{k_rbe_cur, Val::in(0)});
         pr.push_back(KV{k_rbe_min_trav, Val::fl(n.rbe_min_trav)});
-        pr.push_back(KV{k_rbe_filter, n.rbe_filter_v});
+        pr.push_back(KV{k_rbe_filter, Val()});  // [C4a] node_priv placeholder
     }
     // private["mv"] goes in before the movement's OnWeaponFired (a StartOnTarget collision may add payload_fired)
     {

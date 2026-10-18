@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -696,6 +697,10 @@ struct Projectile {
     bool can_hit_camo = false;
     std::vector<i64> hit_moabs;
     Dict priv;  // ProjectileState.private, exactly as Python builds it (export order)
+    // [C4a] a natively spawned projectile keeps None placeholders under the spec-constant keys (on_hit, on_term,
+    // dmg_type, dmg_types, ignore_status, filter, rbe_filter): their values live once in the compiled TaskNode and are
+    // filled in on export (fs_projectiles.cpp proj_priv_to_py), so a spawn / death copies no Python reference
+    bool node_priv = false;
     // typed mirrors of priv
     double radius = 0;
     bool underground_ok = false;
