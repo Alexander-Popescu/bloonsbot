@@ -1053,21 +1053,20 @@ static const PwNode& status_node(const Data& d, const PwTask& s) {
     return *d.specs[(size_t)s.spec]->weapon(0)->tasks[(size_t)s.root].pwn;
 }
 
-void pw_on_spawn(Ctx& c, Side& side, i64 bid) {  // on_bloon_spawned -> status_task_on_spawn (subscription order)
-    each_live(side, TK_PW_STATUS, [&](Task& task) {
-        if (!task.alive) return;
-        const PwTask& s = *task.pw;
-        const PwNode& n = status_node(c.d, s);
-        if (!n.on_spawn) return;
-        Bloons& b = side.bloons;
-        i64 row = b.row_of(bid);
-        if (row < 0 || !b.alive[row]) return;
-        if (n.filter->active && !filter_accepts(b, row, *n.filter)) return;
-        bool sent = b.sent[row];
-        if (sent && !n.to_sent) return;
-        if (!sent && !n.to_natural) return;
-        apply_power_status(c, side, row, n, s.remaining, s.player);
-    });
+// on_bloon_spawned (fs_tasks.cpp, subscription order) -> powers_tower.status_task_on_spawn
+void pw_status_on_spawn(Ctx& c, Side& side, Task& task, i64 bid) {
+    if (!task.alive) return;
+    const PwTask& s = *task.pw;
+    const PwNode& n = status_node(c.d, s);
+    if (!n.on_spawn) return;
+    Bloons& b = side.bloons;
+    i64 row = b.row_of(bid);
+    if (row < 0 || !b.alive[row]) return;
+    if (n.filter->active && !filter_accepts(b, row, *n.filter)) return;
+    bool sent = b.sent[row];
+    if (sent && !n.to_sent) return;
+    if (!sent && !n.to_natural) return;
+    apply_power_status(c, side, row, n, s.remaining, s.player);
 }
 
 static void eco_run_task(Ctx& c, const PwNode& n, TCtx& t) {

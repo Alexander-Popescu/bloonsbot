@@ -504,7 +504,19 @@ static void random_fire_sub_tasks(Ctx& c, const TaskNode& n, TCtx& t, ColTask& s
     double ox = f32(orx), oy = f32(ory);
     double offx, offy;
     random_point(st, max_r, cn, &offx, &offy);
-    if (st.place_only && !st.path_only) sub_place_search(c, n, t, st, max_r, ox, oy, &offx, &offy);  // package 7
+    if (st.path_only) {  // [package 3] OnlyTargetPathLocations: snap to the track (fs_tasks.cpp rf_path_search)
+        struct Redraw {
+            ColTask* st;
+            double max_r;
+            const ColNode* cn;
+        } rd{&st, max_r, &cn};
+        rf_path_search(c, t, ox, oy, &offx, &offy, [](void* a, double* x, double* y) {
+            Redraw* r = (Redraw*)a;
+            random_point(*r->st, r->max_r, *r->cn, x, y);
+        }, &rd);
+    } else if (st.place_only) {
+        sub_place_search(c, n, t, st, max_r, ox, oy, &offx, &offy);  // package 7 (fs_subtowers.cpp)
+    }
     double px = f32(ox + offx), py = f32(oy + offy);
     bool has_tb = st.has_rf_target;
     i64 tb = st.rf_target;
@@ -540,12 +552,13 @@ static void random_fire(Ctx& c, const TaskNode& n, TCtx& t) {
     if (!tower_rng_next(c, t, &seed)) seed = 1;
     ColTask st;
     st.lehmer = seed + (seed < 1 ? 1 : 0);
-    st.path_only = false;
+    st.path_only = cn.path_only;       // [package 3] OnlyTargetPathLocations
     st.place_only = n.sub.place_only;  // package 7: OnlyTargetPlacementLocations (fs_subtowers.cpp)
     st.full_range = cn.full_range;
     st.has_rf_target = t.has_target;
     st.rf_target = t.target_bloon;
     double wait = rf_lerp(cn.wait_lo, cn.wait_hi, lehmer_u(&st.lehmer));
+    if (st.full_range && st.path_only) st.full_range = false;  // FireFullRange cleared by OnlyTargetPathLocations
     if (0.0 >= wait) {
         random_fire_sub_tasks(c, n, t, st, t.ox, t.oy);
         return;
@@ -679,7 +692,8 @@ static void process_random_fire(Ctx& c, Side& side, Task& task) {
     if (f32(st.wait) > 0.0) {
         st.wait = f32(f32(st.wait) - DT);
         if (0.0 >= f32(st.wait)) {
-            Tower* tw = st.owner_tower ? side.tower(st.owner_tower) : nullptr;  // user_tower: refused by the bridge
+            Tower* tw = st.owner_tower ? side.tower(st.owner_tower) : nullptr;
+            if (!tw) tw = st.user_tower.get();  // [package 3] the removed user tower (tv2-farm)
             if (tw) { st.ox = tw->x; st.oy = tw->y; }
         }
         return;
@@ -691,6 +705,11 @@ static void process_random_fire(Ctx& c, Side& side, Task& task) {
     t.owner_player = st.owner_player;
     t.has_tower = tw != nullptr;
     t.tower_id = tw ? tw->id : 0;
+    if (!tw && st.user_tower) {  // [package 3] tctx.tower = st.user_tower (a sold owner keeps firing, its RNG too)
+        t.tower_ptr = st.user_tower.get();
+        t.has_tower = true;
+        t.tower_id = t.tower_ptr->id;
+    }
     t.has_slot = st.has_weapon_slot;
     t.weapon_slot = st.weapon_slot;
     t.ox = st.ox; t.oy = st.oy;
@@ -775,6 +794,7 @@ bool col_node_from(PyObject* d, TaskNode* n) {
             return dk_f64(d, "rf_range", &cn.rf_range) && dk_f64(d, "wait_lo", &cn.wait_lo) &&
                    dk_f64(d, "wait_hi", &cn.wait_hi) && dk_bool(d, "full_range", &cn.full_range) &&
                    dk_bool(d, "target_is_origin", &cn.target_is_origin) && dk_f64(d, "min_range", &cn.min_range) &&
+                   dk_bool(d, "path_only", &cn.path_only) &&  // [package 3] OnlyTargetPathLocations
                    dk_bool(d, "use_range_modifier", &cn.rf_urm);
         case TT_INCOME_CHANGE:
             return dk_f64(d, "ic_lo", &cn.ic_lo) && dk_f64(d, "ic_hi", &cn.ic_hi) && dk_f64(d, "ic_mul", &cn.ic_mul) &&
@@ -869,9 +889,14 @@ bool col_task_from(const Data& d, PyObject* o, Task& task) {
                as_f64(s[11], &k.speed) && as_bool(s[12], &k.follows_cursor);
     }
     if (kind == kc.k_randomfire) {
-        if (s.size() != 21) { PyErr_SetString(PyExc_ValueError, "randomfire tuple"); return false; }
+        if (s.size() != 22) { PyErr_SetString(PyExc_ValueError, "randomfire tuple"); return false; }
         task.kind = TK_RANDOMFIRE;
         if (!modsnap_from(s[20], &k.snap)) return false;  // [package 4] modifier_snapshot
+        if (s[21] != Py_None) {  // [package 3] user_tower: the removed owner's tower tuple (shared: fs_io side_from)
+            auto ut = std::make_shared<Tower>();
+            if (!tower_from(d, s[21], *ut)) return false;
+            k.user_tower = ut;
+        }
         i64 spec;
         bool ok = as_i64(s[1], &k.id) && as_i64(s[2], &k.owner_tower) && as_i64(s[3], &k.owner_player) &&
                   as_i64(s[4], &spec) && as_i64(s[5], &k.ref_slot) && path_from(s[6], &k.path) &&
@@ -950,11 +975,12 @@ PyObject* col_task_to(const Data& d, const Task& task) {
     rf.push_back(KV{kc.place_only, Val::bo(k.place_only)});
     rf.push_back(KV{kc.full_range, Val::bo(k.full_range)});
     rf.push_back(KV{kc.target_bloon, Val::opt_int(k.has_rf_target, k.rf_target)});
-    return Py_BuildValue("(OLLLNN(dd)NdNNNNNN)", pystr(kc.k_randomfire), k.id, k.owner_tower, k.owner_player,
+    PyObject* ut = k.user_tower ? tower_to(*k.user_tower) : (Py_INCREF(Py_None), Py_None);  // [package 3]
+    return Py_BuildValue("(OLLLNN(dd)NdNNNNNNN)", pystr(kc.k_randomfire), k.id, k.owner_tower, k.owner_player,
                          val_to_py(w->ref), ints_tuple(k.path), k.ox, k.oy, dict_to_py(rf), k.wait,
                          opt_int_py(k.has_target, k.target_bloon), B(k.can_hit_camo),
                          opt_int_py(k.has_weapon_slot, k.weapon_slot), B(task.alive), B(k.remove_on_round_end),
-                         modsnap_to(k.snap));
+                         modsnap_to(k.snap), ut);
 }
 
 }  // namespace fs

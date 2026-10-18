@@ -379,7 +379,7 @@ def test_native_every_upgrade_sequence(gd, cfull, airset, tower):
     from bloonsim.fast import Rollout
 
     ok = compiling_sequences(gd, tower)
-    assert len(ok) >= (4 if tower == "MonkeyAce" else 30), ok
+    assert len(ok) >= (91 if tower == "MonkeyAce" else 30), ok  # [package 3] every Ace sequence (TimerFire)
     maps = ("park", "mine", "interchange", "the_rift", "hydro_dam")
     preludes = ((), ("warm:60", "ace_path", "pursuit"), ("patrol",), ("lock",), ("cursor",))
     for ci in range(0, len(ok), 6):
@@ -415,6 +415,7 @@ def test_compile_verdicts(gd, cfull):
 
     # [package 2] the Target movement compiles: Ace 3/0 (Neva-Miss) and Heli 4/x (Apache) aircraft are native
     assert all(ok("MonkeyAce", s) for s in [(), (0,), (0, 0), (0, 0, 0), (0, 0, 0, 0)])
-    assert not ok("MonkeyAce", (1,))  # TimerFire (package 3)
+    # [package 3] TimerFire compiles: every Ace sequence (x/1+ bombs / Ground Zero) is native
+    assert all(ok("MonkeyAce", s) for s in [(1,), (1, 1, 1), (1, 1, 1, 1), (0, 0, 1, 1), (1, 1, 1, 0, 0)])
     assert all(ok("HeliPilot", s) for s in [(), (0, 0, 0), (1, 1, 1), (0, 0, 0, 1, 1), (1, 1, 1, 0, 0), (0, 0, 0, 0)])
     assert not ok("HeliPilot", (1, 1, 1, 1))  # RedeployTower / ChangeSubtaskEnabled / Collectable LivesRange

@@ -224,6 +224,7 @@ struct Route {
     bool ug_left_open = false;
     float length = 0.0f;
     float ox = 0.0f, oy = 0.0f;  // field origin: route_point returns world - origin (side-local)
+    std::vector<float> lxs, lys;  // [package 3] the side-local points (RuntimeRoute.xs / ys: RandomFire path search)
 };
 
 struct MapSide {
@@ -348,6 +349,8 @@ struct Filter {
 
 #include "fs_status.h"  // status state types (StatusInst, StatusSpec, GoneTower): fs_status.cpp
 #include "fs_move.h"    // package 2: non-Forward movements (MoveSpec, MvState): fs_projectiles.cpp
+struct TaskNode;
+#include "fs_tasks.h"  // package 3: TaskType3 / TaskKind3 codes, NodeExt3, LiveTask
 
 enum TaskType : int { TT_COSMETIC = 0, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS, TT_STATUS,
                       TT_TOWER_MODIFIER = 40 /* fs_modifiers.cpp */ };
@@ -414,6 +417,7 @@ struct TaskNode {
     double range = 0.0;
     bool use_range_modifier = false, can_hit_lead = true, sort = false;
     i64 max_targets = -1;
+    NodeExt3 x;  // package 3 task types (fs_tasks.h)
     // TowerModifier (fs_modifiers.cpp)
     std::shared_ptr<const ModNodeSpec> mod;
     // Collectable / RandomFire / IncomeChange / CollectCollectables (fs_collectables.h)
@@ -723,12 +727,15 @@ struct Task {
     int kind = TK_PROJECTILE;
     bool alive = true;
     Projectile p;
+    LiveTask l;  // package 3 kinds: TK_TIMER / TK_TIMERFIRE / TK_EFFECT / TK_AOE / TK_CHAIN (fs_tasks.h)
     Box<ModTask> m;        // TK_TOWER_MODIFIER (fs_modifiers.cpp)
     Box<RoundDurTask> rd;  // TK_ROUND_DURATION
     ColTask c;  // kinds TK_COLLECTABLE / TK_HOVER_COLLECT / TK_RANDOMFIRE (fs_collectables.h)
     Box<PwTask> pw;  // package 8 power live kinds TK_PW_* (fs_powers.h; the id is mirrored in c.id)
+    bool is_live3() const { return kind >= TK_TIMER && kind <= TK_SPAWN_EVENT; }
     i64 id() const {
         if (kind == TK_PROJECTILE) return p.id;
+        if (is_live3()) return l.id;
         if (kind == TK_TOWER_MODIFIER) return m->id;
         if (kind == TK_ROUND_DURATION) return rd->id;
         return c.id;
@@ -737,9 +744,12 @@ struct Task {
     bool* has_target_bloon() {
         if (kind == TK_PROJECTILE) return &p.has_target;
         if (kind == TK_RANDOMFIRE) return &c.has_target;
+        if (kind == TK_TIMER || kind == TK_TIMERFIRE || kind == TK_EFFECT) return &l.has_target;  // TimerState
         return nullptr;
     }
-    i64 target_bloon() const { return kind == TK_PROJECTILE ? p.target_bloon : c.target_bloon; }
+    i64 target_bloon() const {
+        return kind == TK_PROJECTILE ? p.target_bloon : (is_live3() ? l.target_bloon : c.target_bloon);
+    }
 };
 
 // derived per-tick cache (engine.targeting.build_grid); not state

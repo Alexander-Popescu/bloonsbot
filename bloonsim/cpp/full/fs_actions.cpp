@@ -776,10 +776,12 @@ static void apply_upgrade(Ctx& c, Side& side, Tower& t, i64 path, double price, 
     else if (!NL.avail.empty() && !contains(NL.avail, t.targeting)) t.targeting = NL.has_tf_mode ? NL.tf_mode : NL.avail[0];
     i64 tid = t.id;
     if (NL.sets_target_mode && NL.has_tf_mode) {
-        // [tv2-sub] _fire_on_upgrade_target_mode: the previous PlacementFiringSequence with the new weapons (the
-        // TerminateOnUserUpgrade TowerModifier tasks it would end do not exist natively)
+        // [tv2-sub] _fire_on_upgrade_target_mode: the previous PlacementFiringSequence with the new weapons; [pkg3]
+        // the TerminateOnUserUpgrade TowerModifier tasks that shot created end at once
         t.targeting = NL.tf_mode;
+        i64 first_id = c.s.next_id;
         fire_placement_sequence(c, side, t, nw, OL.placement_seq);
+        end_upgrade_shot_modifiers(c, side, tid, first_id);
     }
     Tower* tt = side.tower(tid);
     dset(tt->flags, K2::has_aura, Val::bo(NL.has_aura));
@@ -844,6 +846,29 @@ static bool spec_has(const TowerSpec& ts, int type) {
 }
 static bool spec_has_status(const TowerSpec& ts) { return spec_has(ts, TT_STATUS); }
 
+// [package 3] the Temple upgrade (a spec with a Sacrifice weapon: MaxShots 1, fired in this tick's TOWERS phase)
+// removes its victims like a sale. A status-capable tower (or one a status references) within twice the Sacrifice
+// weapon's TargetRange (a bound over the range modifiers) would leave a GoneTower the native engine does not apply
+// (the sale rule) -> the tick runs on Python. Mirrored by bridge._sacrifice_unsafe.
+static bool sacrifice_unsafe(const Data& d, const Side& sd, const Tower& t, const TowerSpec& ns) {
+    double r = -1.0;
+    for (size_t i = 0; i < ns.weapons.size(); i++) {
+        const WeaponSpec* w = ns.weapon((i64)i);
+        if (!w) continue;
+        for (auto& n : w->tasks)
+            if (node_has(n, TT_SACRIFICE)) r = std::max(r, w->target_range);
+    }
+    if (r < 0.0) return false;
+    double lim = 2.0 * r;
+    for (auto& o : sd.towers) {
+        if (o.id == t.id || o.spec < 0) continue;
+        double dx = o.x - t.x, dy = o.y - t.y;
+        if (dx * dx + dy * dy >= lim * lim) continue;
+        if (spec_has_status(*d.specs[(size_t)o.spec]) || status_refs_tower(sd, o.id)) return true;
+    }
+    return false;
+}
+
 // engine.towers.remove_tower for a native tower (no children / parent / reducer flag): TerminateOnTowerRemoved
 // projectiles die, the others keep a GoneTower snapshot; then status.on_tower_removed (fs_status.cpp) with the same
 // snapshot. A sale whose GoneTower a status or a status-applying projectile would read is refused by the precheck
@@ -862,8 +887,17 @@ void remove_tower(Ctx& c, Side& side, i64 tower_id) {
         status_on_tower_removed(c, side, tower_id, gidx);
     }
     PyObject* gone = nullptr;
+    std::shared_ptr<Tower> ut;  // [package 3] one TowerState object for every pending RandomFire of the tower
     auto visit = [&](Task& task) {
-        // collectables / hover pulls have no private dict; a pending RandomFire's user_tower: refused by the precheck
+        // [tv2-farm] a pending RandomFire keeps a counted reference to its user tower (task.user_tower = t)
+        if (task.kind == TK_RANDOMFIRE) {
+            if (task.c.owner_tower == tower_id && task.alive) {
+                if (!ut) ut = std::make_shared<Tower>(t);
+                task.c.user_tower = ut;
+            }
+            return;
+        }
+        // collectables / hover pulls have no private dict
         if (task.kind != TK_PROJECTILE) return;
         Projectile& p = task.p;
         if (p.owner_tower != tower_id || !task.alive) return;
@@ -1247,6 +1281,11 @@ bool tower_actions_precheck(const State& s) {
                     break;
                 }
                 if (a.has_rng) break;
+                {  // [package 3] a Temple whose sacrifice removed weapon slots: towers._rebuild_weapons keeps them
+                    // None (flags["removed_slots"]), which fs_actions' upgrade does not model -> Python
+                    static const int k_rs = intern("removed_slots");
+                    if (dget(t->flags, k_rs)) return false;
+                }
                 Ov* o = nullptr;
                 for (auto& e : ov)
                     if (e.player == p && e.id == t->id) o = &e;
@@ -1262,6 +1301,10 @@ bool tower_actions_precheck(const State& s) {
                     nseq.push_back(a.path);
                     int idx = spec_for(d, t->type_name, nseq);
                     if (idx < 0 || !d.specs[(size_t)idx]->life.native) return false;
+                    // [package 3] the Temple upgrade: its Sacrifice (MaxShots 1, this tick's TOWERS phase) removes
+                    // the victims like a sale; a status-applying tower or projectile there would read a GoneTower
+                    // (the sale rule below) -> the tick runs on Python
+                    if (sacrifice_unsafe(d, s.sides[p], *t, *d.specs[(size_t)idx])) return false;
                     add.push_back(nseq);
                 }
                 for (auto& n : add) o->seqs.push_back(n);
@@ -1275,12 +1318,10 @@ bool tower_actions_precheck(const State& s) {
                 // carried natively (bridge: "projectile of a removed tower with StatusEffect tasks", "GoneTower
                 // shared by a status and a live task")
                 if (spec_has_status(*d.specs[(size_t)t->spec]) || status_refs_tower(s.sides[p], t->id)) return false;
-                // [tv2-farm] a RandomFire pending at the removal keeps firing from the removed tower (user_tower):
-                // not carried natively (the tower's Process in the sale tick may still create one)
-                if (spec_has(*d.specs[(size_t)t->spec], TT_RANDOMFIRE)) return false;
+                // [package 3] a RandomFire pending at the removal keeps firing from the removed tower: native
+                // (ColTask::user_tower, remove_tower)
                 for (auto& k : s.sides[p].tasks) {
                     if (!k.alive) continue;
-                    if (k.kind == TK_RANDOMFIRE && k.c.owner_tower == t->id) return false;
                     if (k.kind == TK_PROJECTILE && k.p.owner_tower == t->id && spec_has_status(*d.specs[(size_t)k.p.spec]))
                         return false;
                 }

@@ -36,6 +36,7 @@ struct ColNode {
     double wait_lo = 0, wait_hi = 0;           // float(WaitTimeRange)
     bool full_range = false, target_is_origin = false;
     double min_range = 0.0;                    // float(MinimumRange or 0)
+    bool path_only = false;                    // [package 3] OnlyTargetPathLocations (fs_tasks.cpp rf_path_search)
     bool rf_urm = false;                       // UseRangeModifier (package 4: Mod.TargetRange on the snapshot)
     // IncomeChange (engine.tasks.special.income_change)
     double ic_lo = 0, ic_hi = 0, ic_mul = 1.0, bim = 1.0;
@@ -82,6 +83,9 @@ struct ColTask {
     i64 target_bloon = 0;
     bool can_hit_camo = false;
     ModSnap snap;  // randomfire: RandomFireState.modifier_snapshot (package 4)
+    // [package 3] RandomFireState.user_tower: the removed owner (engine.towers.remove_tower), shared by every pending
+    // RandomFire of that tower like the Python object (nullptr = None)
+    std::shared_ptr<struct Tower> user_tower;
 };
 
 // engine.collectables.BankState (TowerState.bank)

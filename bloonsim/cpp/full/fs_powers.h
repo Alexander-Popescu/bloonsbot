@@ -184,7 +184,9 @@ struct Rules;
 void pw_on_pop(Ctx& c, Side& side);               // engine.bloons._pop: pop_observers -> on_bloon_popped
 void pw_on_leak(Ctx& c, Side& side, i64 row);     // engine.bloons._leak: leak_observers -> on_bloon_escaped
 void pw_on_cash_bonus(Ctx& c, int player);        // match.economy.process_income: on_cash_bonus_given
-void pw_on_spawn(Ctx& c, Side& side, i64 bid);    // engine.bloons.add_bloon -> on_bloon_spawned (status_on_spawn)
+struct Task;
+// fs_tasks.cpp on_bloon_spawned -> status_task_on_spawn for one live "status_on_spawn" task
+void pw_status_on_spawn(Ctx& c, Side& side, Task& task, i64 bid);
 // modifiers.fire_tower_modifier -> powers_economy.attach_round_duration (RoundDuration > 0)
 void pw_attach_round_duration(Ctx& c, Side& side, i64 modifier_task, const TCtx& t, i64 round_duration);
 // match.sends.quote with the sender's spawn modifiers: powers_bloon.send_cost_multiplier / the eco factors
