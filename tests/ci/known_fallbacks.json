@@ -15,7 +15,6 @@
     "random:park:s1:r-:t9000",
     "random:park:s3:r-:t2400",
     "random:the_rift:s1:r-:t9000",
-    "random:the_rift:s2:r-:t2400",
     "random:the_rift:s2:r-:t9000"
    ],
    "note": "Monkey Boost activation: non-Bloon powers are applied by Python until package 8 (1 tick each)"
@@ -50,7 +49,8 @@
    "kind": "action",
    "detail": "PlaceTower Bloonchipper (lifecycle not native (compile_spec life reason) or no map mask)",
    "streams": [
-    "random:park:s2:r-:t9000"
+    "random:park:s2:r-:t9000",
+    "random:the_rift:s2:r-:t2400"
    ],
    "note": "fs_actions.cpp pre-tick check refused a native-type placement (compile_spec life reason or no map mask); 1 tick each, random streams only: worth a look"
   },
@@ -73,6 +73,14 @@
   },
   {
    "kind": "action",
+   "detail": "PlaceTower GlueGunner (lifecycle not native (compile_spec life reason) or no map mask)",
+   "streams": [
+    "random:park:s3:r-:t2400"
+   ],
+   "note": ""
+  },
+  {
+   "kind": "action",
    "detail": "PlaceTower MonkeyBuccaneer (lifecycle not native (compile_spec life reason) or no map mask)",
    "streams": [
     "random:park:s1:r-:t9000"
@@ -83,7 +91,6 @@
    "kind": "action",
    "detail": "PlaceTower SpikeFactory (type not native or its spec does not compile)",
    "streams": [
-    "random:park:s3:r-:t2400",
     "random:park:s3:r-:t9000"
    ],
    "note": "Spike Factory is outside the native tower set"
@@ -111,9 +118,9 @@
    "streams": [
     "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
+    "random:park:s3:r-:t2400",
     "random:park:s3:r-:t9000",
     "random:the_rift:s1:r-:t9000",
-    "random:the_rift:s2:r-:t2400",
     "random:the_rift:s2:r-:t9000"
    ],
    "note": "sale with a RoundSellPriceModifier or a GoneTower read by statuses: 1 tick each"
@@ -133,7 +140,6 @@
     "random:park:s3:r-:t2400",
     "random:park:s3:r-:t9000",
     "random:the_rift:s1:r-:t9000",
-    "random:the_rift:s2:r-:t2400",
     "random:the_rift:s2:r-:t9000",
     "random:the_rift:s3:r-:t9000"
    ],
@@ -155,6 +161,22 @@
     "random:the_rift:s3:r-:t9000"
    ],
    "note": "Boomerang Thrower tier with RestoreAmmo (unported task type)"
+  },
+  {
+   "kind": "spec",
+   "detail": "CobraMonkey(*): task:BloonAdjustment",
+   "streams": [
+    "random:the_rift:s2:r-:t2400"
+   ],
+   "note": ""
+  },
+  {
+   "kind": "spec",
+   "detail": "MonkeyAce(*) aircraft: task:TimerFire",
+   "streams": [
+    "random:the_rift:s2:r-:t2400"
+   ],
+   "note": ""
   },
   {
    "kind": "spec",
@@ -213,6 +235,22 @@
     "random:the_rift:s3:r-:t9000"
    ],
    "note": "a projectile whose task_ref is not a tower / aircraft weapon (Red Hot Spikes and other power projectiles: package 8)"
+  },
+  {
+   "kind": "tower_state",
+   "detail": "tower flags [[]'bloon_adjustment', 'boost_reducer'[]]",
+   "streams": [
+    "random:the_rift:s2:r-:t2400"
+   ],
+   "note": ""
+  },
+  {
+   "kind": "tower_state",
+   "detail": "tower flags [[]'bloon_adjustment'[]]",
+   "streams": [
+    "random:the_rift:s2:r-:t2400"
+   ],
+   "note": ""
   },
   {
    "kind": "tower_type",
