@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -92,17 +93,20 @@ def test_pool_python_check_and_replay(gd, jobs):
     assert sample_indices(5, 0) == [] and sample_indices(3, 1.0) == [0, 1, 2]
 
 
-def test_pool_refuses_unsupported_loadout_up_front(gd, jobs):
+def test_pool_refuses_unsupported_loadout_up_front(gd, jobs, monkeypatch):
+    from bloonsim.fast import bridge
     from bloonsim.match.config import Loadout
     from bloonsim.match.pool import PoolError, run_matches
 
+    # every loadout type is in the native set once package 3 lands: the Cobra is left out through the env override
+    monkeypatch.setenv(bridge.NATIVE_TOWERS_ENV, ",".join(sorted(bridge.NATIVE_TOWER_TYPES - {"CobraMonkey"})))
     bad = dataclasses.replace(jobs[0], config=dataclasses.replace(
-        jobs[0].config, loadouts=(Loadout(("IceTower", "DartMonkey", "TackTower")),) * 2), tag="ice")
+        jobs[0].config, loadouts=(Loadout(("CobraMonkey", "DartMonkey", "TackTower")),) * 2), tag="cobra")
     with pytest.raises(PoolError) as ei:
         run_matches([jobs[1], bad], workers=2, gd=gd)
     e = ei.value
-    assert e.kind == "config" and e.index == 1 and e.tag == "ice"
-    assert e.reason.kind == "tower_type" and "IceTower" in str(e)
+    assert e.kind == "config" and e.index == 1 and e.tag == "cobra"
+    assert e.reason.kind == "tower_type" and "CobraMonkey" in str(e)
 
 
 def test_pool_fails_on_a_python_tick(gd, jobs):
@@ -211,6 +215,10 @@ def test_step_releases_the_gil_on_a_tower_free_field(gd, cfull):
 
     def run(release: bool):
         prev = cfull.set_release_gil(release)
+        # With the GIL held, the spinning thread still runs at every interpreter switch (5 ms by default); on a
+        # loaded machine the step takes long enough for that to blur the comparison, so switch rarely here.
+        prev_interval = sys.getswitchinterval()
+        sys.setswitchinterval(1.0)
         try:
             sim = bridge.to_sim(_idle_state(gd), gd)
             count = [0]
@@ -232,6 +240,7 @@ def test_step_releases_the_gil_on_a_tower_free_field(gd, cfull):
             th.join()
             return sim, during, stats
         finally:
+            sys.setswitchinterval(prev_interval)
             cfull.set_release_gil(prev)
 
     s_on, during_on, st_on = run(True)

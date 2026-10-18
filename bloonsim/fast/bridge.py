@@ -38,8 +38,6 @@ _ARR = (("id", np.int64), ("alive", np.bool_), ("popped", np.bool_), ("type_idx"
 _SPEED_BOOST = STATUS_FLAGS["BloonSpeedBoost"]
 #: [status] every status type is native (fs_status.cpp); see _status_reason for the refused cases
 _STATUS_BITS = frozenset(STATUS_FLAGS.values())
-_VIRAL = STATUS_FLAGS["ViralFrost"]
-_ICESHARDS = STATUS_FLAGS["IceShards"]
 #: [pw-eco] SBloonSpawnModifier keys that match.sends.quote applies to the sender's price / eco (not in fs_match.cpp).
 _SEND_FACTOR_KEYS = ("BloonCostMultiplier", "CamoCostMultiplier", "RegrowCostMultiplier", "IncomeNegativeMultiplier",
                      "IncomePositiveMultiplier")
@@ -98,6 +96,10 @@ NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1 | _PKG3 | _PKG4 | _PKG5 | _PKG6 | _P
 from bloonsim.fast.static import PACKAGE9_TOWER_TYPES as _PKG9  # noqa: E402
 
 NATIVE_TOWER_TYPES = NATIVE_TOWER_TYPES | _PKG9
+#: [pkg1+] + static.PACKAGE10_TOWER_TYPES (Ice Tower: weapon status fire, RemoveStatusEffect; PERFORMANCE.md §9.12).
+from bloonsim.fast.static import PACKAGE10_TOWER_TYPES as _PKG10  # noqa: E402
+
+NATIVE_TOWER_TYPES = NATIVE_TOWER_TYPES | _PKG10
 NATIVE_TOWERS_ENV = "BLOONSIM_NATIVE_TOWERS"
 _TOWERS_ROUTED = "towers/tasks run on Python (C++ tower engine not re-synced with the 2026-10-17 trace fixes)"
 _ENV_MEMO: list[Any] = [None, None]  # (last env value, parsed)
@@ -496,10 +498,11 @@ def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
 
 def _status_reason(side: Any) -> FallbackReason | None:
     """[status] Every status type runs in fs_status.cpp (typed params, exported key by key; engine flags too). Refused:
-    the weapon statuses that would fire a weapon (IceShards from a live tower, ViralFrost with depth > 0: the clone
-    fire / GetLastBloon belong to the task layer) and shapes the typed import cannot hold (fs_status_io.cpp raises;
-    checked cheaply here). [package 6+] A GoneTower shared by statuses and live tasks is one Bloons::gone entry
-    natively (fs_io.cpp imports / exports it by identity)."""
+    shapes the typed import cannot hold (fs_status_io.cpp raises; checked cheaply here). [pkg1+] The weapon statuses'
+    fire is native (IceShards from a live tower: fs_weapons.cpp fire_from_bloon; ViralFrost spread: fs_status.cpp
+    viral_fire); the source tower is on the field, so _tower_reason has already checked its type and spec. [package
+    6+] A GoneTower shared by statuses and live tasks is one Bloons::gone entry natively (fs_io.cpp imports / exports
+    it by identity)."""
     R = FallbackReason
     b = side.bloons
     if not b.statuses:
@@ -511,10 +514,6 @@ def _status_reason(side: Any) -> FallbackReason | None:
             for v in (st.remaining, st.speed_scale, st.damage_rate, st.dot_timer, st.duration):
                 if type(v) is not float:
                     return R("status", "status field type")
-            if bit == _VIRAL and st.params.get("wse", {}).get("depth") != 0:
-                return R("status", "ViralFrost spread (task layer: GetLastBloon + weapon clone fire)", st.source_tower)
-            if bit == _ICESHARDS and st.source_tower is not None and st.source_tower in side.towers:
-                return R("status", "IceShards from a live tower (task layer: weapon clone fire)", st.source_tower)
     return None
 
 

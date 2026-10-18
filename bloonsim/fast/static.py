@@ -297,6 +297,10 @@ PACKAGE7_TOWER_TYPES: frozenset[str] = frozenset({"NinjaMonkey", "MonkeyEngineer
 #: [package 3] RemoveStatusEffect is native: Glue compiles 91 / 91 (every sequence digest-equal with abilities,
 #: test_package3_every_upgrade_sequence; Glue and Mortar are in PACKAGE3_TOWER_TYPES too).
 PACKAGE9_TOWER_TYPES: frozenset[str] = frozenset({"GlueGunner", "SniperMonkey", "MortarTower", "CobraMonkey"})
+#: [pkg1+] ("package 10", branch cpp-status2: the weapon status fire IceShards / ViralFrost and RemoveStatusEffect)
+#: Ice Tower: every upgrade sequence (91 / 91) compiles and is digest-equal in the tower sweep (tools/sweep_towers.py,
+#: PERFORMANCE.md §9.12) and tests/fast/test_ice_native.py
+PACKAGE10_TOWER_TYPES: frozenset[str] = frozenset({"IceTower"})
 NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"ability_target"}
 #: [package 7] TowerState.flags keys of a CreateTower sub-tower (pending until its first TOWERS loop ends)
 NATIVE_SUBTOWER_FLAGS: frozenset[str] = NATIVE_TOWER_FLAGS | {"pending_add"}
@@ -307,7 +311,8 @@ NATIVE_PROJECTILE_PRIVATE: frozenset[str] = frozenset({
     "underground_ok", "lifetime", "terminate_on_zero", "remove_on_round_end", "grows_on_round_end",
     "term_tasks_only_at_zero", "terminate_on_tower_removed", "only_past_cutoff", "weapon_slot", "mv", "hid",
     "payload_fired", "wpos", "gone_tower", "weapon_detached",
-    "rbe_max", "rbe_cur", "rbe_min_trav", "rbe_filter"})  # [package 2] RBEProjectile
+    "rbe_max", "rbe_cur", "rbe_min_trav", "rbe_filter",  # [package 2] RBEProjectile
+    "wse_src"})  # [pkg1+] fired by a weapon status effect (weapons.fire_from_bloon): (bloon id, status bit), carried
 #: private["mv"] keys of a native movement (Forward: the normalised fire direction and the cut-off; [package 2] the
 #: Target / GoToTarget / MotionCurve / RotateAroundTower / ReturnToSender keys of fs_move.h)
 NATIVE_MV_KEYS: frozenset[str] = frozenset({
@@ -320,7 +325,7 @@ NATIVE_MV_TYPES: frozenset[Any] = frozenset({None, "Forward", "Target", "GoToTar
 #: Task types the spec compiler refuses today, by the wave-2 file expected to port them (documentation; any other
 #: unknown type is refused too)
 WAVE2_TASK_TYPES: dict[str, str] = {
-    "StatusEffect IceShards / ViralFrost / TargetAll / ApplyOnSpawn / ApplyForDuration": "fs_status.cpp + fs_tasks.cpp",
+    "StatusEffect TargetAll / ApplyOnSpawn / ApplyForDuration": "fs_status.cpp + fs_tasks.cpp",
     "TowerModifier.Area / RoundDuration": "fs_modifiers.cpp",
     "Collectable.LivesRange": "fs_collectables.cpp",
     "IncomeChange (Economy powers)": "fs_powers.cpp",
@@ -941,11 +946,10 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
             d["code"] = TT_NOOP_STATUS
             return d
         # [status] fs_status.cpp apply_status (engine.tasks.core.status_effect); not native: the powers_tower
-        # branches and the weapon statuses whose Apply fires a weapon clone (task layer)
+        # branches. [pkg1+] the weapon statuses (IceShards / ViralFrost) fire their clone natively
+        # (fs_weapons.cpp fire_from_bloon, fs_status.cpp viral_fire)
         if p.get("TargetAll") or p.get("ApplyOnSpawn") or p.get("ApplyForDuration"):
             raise SpecUnsupported(f"StatusEffect:{name} (TargetAll / ApplyOnSpawn / ApplyForDuration)")
-        if name in ("IceShards", "ViralFrost"):
-            raise SpecUnsupported(f"StatusEffect:{name} (weapon status fire)")
         d.update(code=TT_STATUS, status_params=dict(p), filter=compile_filter(gd, p.get("TargetingFilter")))
         return d
     if t in PKG7_NODE_TYPES or (t == "RandomFire" and p.get("OnlyTargetPlacementLocations")):

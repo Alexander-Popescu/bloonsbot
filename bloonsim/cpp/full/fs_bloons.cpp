@@ -674,10 +674,19 @@ void process_bloons(Ctx& c) {
         if (b.statuses.any || b.engine_flags.any) {
             // [tv2-ice] a ViralFrost anywhere: moves and status ticks alternate by vector position (status.needs_interleave)
             bool interleave = needs_interleave(b);
-            std::vector<i64> rows;  // status.iter_status_ids (no status spreads to another bloon natively)
+            // status.iter_status_ids: rows with a statuses entry or engine flags in vector order; [pkg1+] a ViralFrost
+            // spread gives a later row its first status in this pass, which is then processed too (only a ViralFrost
+            // fire adds statuses to another bloon during the pass, so the key count runs with `interleave` only)
+            std::vector<i64> rows;
             for (i64 i = 0; i < n0; i++)
                 if (b.statuses.st[i] || b.engine_flags.st[i]) rows.push_back(i);
-            for (i64 i : rows) {
+            auto n_keys = [&]() {
+                i64 n = 0;
+                for (i64 j = 0; j < b.n; j++) n += b.statuses.st[j] ? 1 : 0;
+                return n;
+            };
+            for (size_t k = 0; k < rows.size();) {
+                i64 i = rows[k++];
                 bool st_ok = b.statuses.st[i] && !b.statuses.v[i].empty();
                 bool ef_ok = b.engine_flags.st[i] && b.engine_flags.v[i] != 0;
                 if (!st_ok && !ef_ok) continue;
@@ -686,7 +695,24 @@ void process_bloons(Ctx& c) {
                     move(front, i);
                     front = i;
                 }
+                bool had = b.statuses.st[i] != 0;
+                i64 seen = interleave ? n_keys() : 0;
                 StatusTick st = tick_statuses(c, side, i);
+                if (interleave) {
+                    i64 grew = n_keys() - seen + ((had && !b.statuses.st[i]) ? 1 : 0);
+                    if (grew > 0) {
+                        std::vector<i64> rest(rows.begin() + (long)k, rows.end());
+                        size_t nr = rest.size();
+                        for (i64 j = i + 1; j < n0; j++)
+                            if (b.statuses.st[j] && !std::binary_search(rest.begin(), rest.begin() + (long)nr, j))
+                                rest.push_back(j);
+                        if (rest.size() != nr) {
+                            std::sort(rest.begin(), rest.end());
+                            rows.resize(k);
+                            rows.insert(rows.end(), rest.begin(), rest.end());
+                        }
+                    }
+                }
                 factor[i] = F(st.factor);
                 if (st.scales.size() > 1) {
                     has_s[i] = 1;

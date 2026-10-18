@@ -130,6 +130,24 @@ FIXED: dict[str, Zoo] = {
                  loadout=("NinjaMonkey", "DartMonkey", "TackTower"), prelude=("begin_shadow",)),
     "ninja_mix": Zoo(("NinjaMonkey", "DartMonkey@2/2", "NinjaMonkey@3/0", "MonkeyVillage@2/2"), 0, 27, "mine",
                      loadout=("NinjaMonkey", "DartMonkey", "MonkeyVillage"), prelude=("begin_shadow",)),
+    # package 1+ (fs_status.cpp weapon status fire, RemoveStatusEffect): Ice Towers of every path (Snap Freeze
+    # layers, Arctic Wind, Viral Frost spreading through GetLastBloon, Ice Shards fired from frozen bloons as they
+    # pop, Absolute Zero begun), Glue 3/x and x/3 (RemoveStatusEffect Glue + Strong Glue), Sub 3/x (decamo / degrow
+    # aura); camo / regrow sent waves and MOABs behind the zoo sends
+    "ice": Zoo(("IceTower@2/0", "IceTower@0/2", "IceTower@3/0", "IceTower@1/2"), 0, 25, "park",
+               loadout=("IceTower", "DartMonkey", "TackTower"), prelude=("camo_regrow",)),
+    "ice_viral": Zoo(("IceTower@4/0", "IceTower@4/2", "DartMonkey@2/2", "IceTower@4/1"), 0, 27, "mine",
+                     loadout=("IceTower", "DartMonkey", "TackTower"), prelude=("camo_regrow",)),
+    "ice_shards": Zoo(("IceTower@0/3", "IceTower@2/3", "TackTower@2/2", "IceTower@1/3"), 0, 28, "park",
+                      loadout=("IceTower", "TackTower", "DartMonkey"), prelude=("camo_regrow",)),
+    "ice_abs": Zoo(("IceTower@0/4", "IceTower@2/4", "SuperMonkey@2/2", "IceTower@4/2"), 0, 30, "interchange",
+                   loadout=("IceTower", "SuperMonkey", "DartMonkey"), prelude=("begin_abilities", "camo_regrow")),
+    "glue_rs": Zoo(("GlueGunner@3/0", "GlueGunner@4/2", "GlueGunner@0/3", "GlueGunner@2/3", "DartMonkey@2/2"), 0, 26,
+                   "park", loadout=("GlueGunner", "DartMonkey", "TackTower"), prelude=("camo_regrow",)),
+    "sub_rs": Zoo(("MonkeySub@3/0", "MonkeySub@4/2", "MonkeySub@3/2", "DartMonkey@2/2"), 0, 26, "mine",
+                  loadout=("MonkeySub", "DartMonkey", "TackTower"), prelude=("camo_regrow",)),
+    "ice_glue_sub": Zoo(("IceTower@4/0", "GlueGunner@3/2", "MonkeySub@3/0", "IceTower@0/3"), 0, 29, "hydro_dam",
+                        loadout=("IceTower", "GlueGunner", "MonkeySub"), prelude=("camo_regrow",)),
     # package 3 (fs_tasks.cpp), abilities begun in the start state: MultiFire ShotDelay timers (Blade Maelstrom),
     # TimerFire (MOAB Assassin, Bloonchipper x/4), AoE Duration
     "tasks_timers": Zoo(("TackTower@2/4", "BombTower@2/4", "Bloonchipper@2/4", "BombTower@4/2"), 0, 27, "park",
@@ -229,13 +247,37 @@ def zoo_state(gd: Any, zoo: Zoo, core: str = "py", seed: int = 5) -> Any:
     sc = Scenario(config=cfg, round=zoo.round, time_into_round=0.0,
                   players=tuple(PlayerSpec(cash=0.0, income=250.0, lives=10**6, towers=specs[i],
                                            power_elapsed=dict(elapsed)) for i in (0, 1)),
-                  incoming_sends=(SENDS, SENDS), trust_positions=True)
+                  incoming_sends=((), ()) if "camo_regrow" in zoo.prelude else (SENDS, SENDS), trust_positions=True)
     st = build_state(sc, gd)
     if "begin_abilities" in zoo.prelude:
         _begin_abilities(gd, st)
     if "begin_shadow" in zoo.prelude:
         _begin_abilities(gd, st, inactive=True)
-    return run_prelude(gd, st, zoo.prelude) if set(zoo.prelude) - {"begin_abilities", "begin_shadow"} else st
+    if "camo_regrow" in zoo.prelude:
+        _camo_regrow_sends(gd, st)
+    state_only = {"begin_abilities", "begin_shadow", "camo_regrow"}
+    return run_prelude(gd, st, zoo.prelude) if set(zoo.prelude) - state_only else st
+
+
+#: [pkg1+] camo / regrow sent waves queued on both fields by the ``camo_regrow`` prelude (state only, no Python tick)
+#: in place of the zoo sends (the same bloonsets, with the SendBloons camo / regrow modifiers)
+CAMO_REGROW_SENDS = (("CeramicGroup1", True, True), ("RainbowGroup1", True, False), ("ZebraGroup1", False, True),
+                     ("MOABSpaced1", True, False), ("LeadGroup1", True, True))
+
+
+def _camo_regrow_sends(gd: Any, state: Any) -> None:
+    """Queue :data:`CAMO_REGROW_SENDS` behind the zoo's sends (``spawning.enqueue_sent_wave`` as a SendBloons with
+    the camo / regrow modifiers; a full queue keeps what fits)."""
+    from bloonsim.engine import spawning
+    from bloonsim.engine.phases import StepContext
+
+    ctx = StepContext(ms=state, gd=gd, tick=state.tick)
+    for i, side in enumerate(state.sides):
+        ctx.slot = i
+        for name, camo, regrow in CAMO_REGROW_SENDS:
+            if spawning.is_send_queue_full(side):
+                break
+            spawning.enqueue_sent_wave(side, gd, ctx, name, camo=camo, regrow=regrow, sender=1 - i)
 
 
 def _begin_abilities(gd: Any, state: Any, inactive: bool = False) -> None:
