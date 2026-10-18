@@ -417,7 +417,9 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // placement_radius; 6: tower tuple + bank, collectable / hover_collect / randomfire task tuples (package 5);
     // 7: tower / projectile packs carry modifiers / snapshots, modifier live-task packs, TowerModifier nodes, AoE
     // use_range_modifier, projectile lifetime_raw (package 4); 8: [C3] native tower actions (pending extra tuple,
-    // loadouts in the config tuple, the actions pack, spec "life", Data.add_mask / set_spec_compiler, Sim.step stop)
-    PyModule_AddIntConstant(m, "ABI", 8);
+    // loadouts in the config tuple, the actions pack, spec "life", Data.add_mask / set_spec_compiler, Sim.step stop);
+    // 9: [package 2] side tuple + homing, projectile nodes mvs / harpoon / rbe, Damage inform_from_parent, weapon
+    // use_store / store_cap
+    PyModule_AddIntConstant(m, "ABI", 9);
     return m;
 }

@@ -66,6 +66,7 @@ def _default_unknowns(unk: Any) -> bool:
 
 
 #: the state keys the C++ tower code models, and the re-synced tower types (bloonsim/fast/static.py, wave 1)
+from bloonsim.fast.static import NATIVE_MV_TYPES as _MV_TYPES, PACKAGE2_TOWER_TYPES as _PKG2  # noqa: E402
 from bloonsim.fast.static import (NATIVE_MV_KEYS as _MV_KEYS, NATIVE_PROJECTILE_PRIVATE as _PPRIV_KEYS,  # noqa: E402
                                   NATIVE_TOWER_FLAGS as _FLAG_KEYS, NATIVE_WEAPON_PRIVATE as _WPRIV_KEYS,
                                   PACKAGE4_TOWER_TYPES as _PKG4, PACKAGE5_TOWER_TYPES as _PKG5,
@@ -83,7 +84,8 @@ from bloonsim.fast.static import (NATIVE_MV_KEYS as _MV_KEYS, NATIVE_PROJECTILE_
 #: ``BLOONSIM_NATIVE_TOWERS=all|none|Type1,Type2`` overrides it (read at every check; ``all`` = every type).
 #: [package 4] + Monkey Village (the modifier stack, auras, TowerModifier tasks: fs_modifiers.cpp).
 #: [package 5] + Banana Farm (every sequence, bank included) and the Monkey Farmer (fs_collectables.cpp).
-NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1 | _PKG4 | _PKG5
+#: [package 2] + Boomerang, Bloonchipper, Monkey Sub, Monkey Apprentice (non-Forward movements, the bloon store).
+NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1 | _PKG4 | _PKG5 | _PKG2
 NATIVE_TOWERS_ENV = "BLOONSIM_NATIVE_TOWERS"
 _TOWERS_ROUTED = "towers/tasks run on Python (C++ tower engine not re-synced with the 2026-10-17 trace fixes)"
 _ENV_MEMO: list[Any] = [None, None]  # (last env value, parsed)
@@ -213,13 +215,14 @@ def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
     if not tower_type_native(ref[1]):
         return tower_type_reason(ref[1], owner)
     pr = task.private
-    if "task" in pr or "rbe_max" in pr:
+    if "task" in pr:
         return FallbackReason("task", "projectile kind", owner)
     if not set(pr) <= _PPRIV_KEYS:
         return FallbackReason("task", f"projectile private {sorted(set(pr) - _PPRIV_KEYS)}", owner)
     mv = pr.get("mv") or {}
-    if mv.get("type") not in (None, "Forward") or set(mv) - _MV_KEYS:
-        return FallbackReason("task", "projectile movement", owner)
+    # [package 2] Target / GoToTarget / MotionCurve / RotateAroundTower / ReturnToSender are native (fs_projectiles.cpp)
+    if mv.get("type") not in _MV_TYPES or set(mv) - _MV_KEYS:
+        return FallbackReason("task", f"projectile movement {mv.get('type')}", owner)
     try:
         ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
     except SpecUnsupported as e:
@@ -279,8 +282,10 @@ def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
 
     R = FallbackReason
     for side in ms.sides:
-        if side.homing:
-            return R("homing", "homing")
+        # [package 2] SideState.homing is native state (fs_projectiles.cpp homing_event); only its shape is checked
+        for bid, pids in side.homing.items():
+            if type(bid) is not int or type(pids) is not list or not all(type(x) is int for x in pids):
+                return R("homing", "homing entry types")
         for t in side.towers.values():
             r = _tower_reason(gd, side, t)
             if r:

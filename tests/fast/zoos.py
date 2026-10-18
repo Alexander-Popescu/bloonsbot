@@ -77,6 +77,15 @@ FIXED: dict[str, Zoo] = {
     # each engine (the native fire-time handler)
     "ability_fire": Zoo(("DartMonkey@2/4", "MonkeyVillage@2/4", "TackTower"), 2, 27, "mine",
                         prelude=("begin_abilities",)),
+    # package 2 (non-Forward movements, fs_projectiles.cpp): MOAB Takedown harpoons (Harpoon task, ReturnToSender
+    # without StartOnTarget, CHarpoon::OnCutOffEnd) begun in the start state; Glaive ricochets (GoToTarget) next to
+    # MotionCurve boomerangs; Subs (Target homing, the bloon events) and Bloonchipper grabs (ReturnToSender + the store)
+    "bucc_harpoon": Zoo(("MonkeyBuccaneer@2/4", "MonkeyBuccaneer@0/4", "DartMonkey"), 2, 30, "park",
+                        prelude=("begin_abilities",), loadout=("MonkeyBuccaneer", "DartMonkey", "TackTower")),
+    "boomer_glaive": Zoo(("BoomerangThrower@3/2", "BoomerangThrower@3/0", "BoomerangThrower@1/3"), 2, 26, "mine",
+                         loadout=("BoomerangThrower", "DartMonkey", "TackTower")),
+    "sub_chipper": Zoo(("MonkeySub@2/2", "Bloonchipper@3/2", "MonkeySub@0/3", "Bloonchipper@4/2"), 2, 27,
+                       "interchange", loadout=("MonkeySub", "Bloonchipper", "DartMonkey")),
 }
 
 
