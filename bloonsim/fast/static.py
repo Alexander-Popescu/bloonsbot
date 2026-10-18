@@ -223,7 +223,7 @@ def _life(gd: "GameData", type_name: str, seq: tuple[int, ...], rt: Any, tf: Any
 TT_COSMETIC, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS, TT_STATUS = range(7)
 #: [wave 2, package 3] TaskNode codes 30+ (fs_tasks.h TaskType3)
 (TT3_TIMERFIRE, TT3_CHAIN, _TT3_RESERVED_32, TT3_RAY, TT3_ENABLE_SLOT, TT3_RESTORE_AMMO, TT3_EFFECT_SUB,
- TT3_DAMAGE_SPREAD, TT3_TRAP) = range(30, 39)
+ TT3_DAMAGE_SPREAD, TT3_TRAP, TT3_SACRIFICE) = range(30, 40)
 TT_TOWER_MODIFIER = 40  # package 4 (fs_modifiers.cpp)
 #: [status] spec keys whose weapon trees hold a StatusEffect task with a Status (bridge: a removed tower's
 #: projectile carrying "gone_tower" would apply statuses with it, which stays on Python)
@@ -259,9 +259,12 @@ PACKAGE5_TOWER_TYPES: frozenset[str] = frozenset({"BananaFarm", "MonkeyFarmer"})
 #: TowerState.flags keys the C++ tower code reads / writes (fs_weapons.cpp, fs_towers.cpp)
 NATIVE_TOWER_FLAGS: frozenset[str] = frozenset({"has_aura", "seq_groups", "seq_pos", "rotation_deg", "rot_game",
                                                 "can_rotate", "facing", "sold",  # [C3] sold: fs_towers removal
-                                                "prev_target_pos"})  # [package 3] RandomFire path search
-#: WeaponState.private keys: FiresOnRoundEnd round count, [tv-super] weapon sprite angle and last fire direction
-NATIVE_WEAPON_PRIVATE: frozenset[str] = frozenset({"rounds_since_shot", "sprite_rot", "aim_dir"})
+                                                "prev_target_pos",  # [package 3] RandomFire path search
+                                                "unsellable", "sacrificed", "removed_slots"})  # [package 3] Temple
+#: WeaponState.private keys: FiresOnRoundEnd round count, [tv-super] weapon sprite angle and last fire direction,
+#: [package 3] the Temple's per-fire modifier (fs_tasks.cpp with_fire_modifiers) and its bonus
+NATIVE_WEAPON_PRIVATE: frozenset[str] = frozenset({"rounds_since_shot", "sprite_rot", "aim_dir", "fire_modifiers",
+                                                   "sacrifice_bonus"})
 #: ProjectileState.private keys of a native projectile (spawn_projectile's keys, then payload / hit id / the world
 #: position shadow; "gone_tower" / "weapon_detached" are written by Python on a sale / weapon swap and only carried)
 NATIVE_PROJECTILE_PRIVATE: frozenset[str] = frozenset({
@@ -280,12 +283,12 @@ WAVE2_TASK_TYPES: dict[str, str] = {
     "IncomeChange (Economy powers)": "fs_powers.cpp", "LaunchAircraft": "fs_aircraft.cpp",
     "Harpoon": "fs_projectiles.cpp", "RBEProjectile": "fs_projectiles.cpp", "CreateTower": "fs_subtowers.cpp",
     # [package 3] still refused, owner file fs_tasks.cpp; each waits on another package's state (cpp_resync_b.md B7):
-    # ChangeSubtaskEnabled (runtime disabled_tasks: Heli x/4 aircraft), Sacrifice (Temple: the removal and
-    # sacrifice_enable_weapons fire modifiers run from the upgrade action, Python until C3), the Cobra tasks
-    # (Collectable + player-level state), BloonSpawnedEvent (Sabotage), RandomFire with OnlyTargetPlacementLocations
-    # (sub-tower placement: CreateTower)
+    # ChangeSubtaskEnabled (runtime disabled_tasks: Heli x/4 aircraft), the Cobra tasks BloonAdjustment /
+    # BoostReducer / PlayerDamage (player-level counters and the PlayerDamage network message), BloonSpawnedEvent
+    # (Ninja x/4 Sabotage: Target movement first), RandomFire with OnlyTargetPlacementLocations (sub-tower placement:
+    # CreateTower)
     "ChangeSubtaskEnabled": "fs_tasks.cpp",
-    "Sacrifice": "fs_tasks.cpp", "BloonAdjustment": "fs_tasks.cpp", "BoostReducer": "fs_tasks.cpp",
+    "BloonAdjustment": "fs_tasks.cpp", "BoostReducer": "fs_tasks.cpp",
     "PlayerDamage": "fs_tasks.cpp", "BloonSpawnedEvent": "fs_tasks.cpp",
     "RandomFire (placement search)": "fs_tasks.cpp",
 }
@@ -495,6 +498,19 @@ def _c_trap(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: di
     d["code"] = TT3_TRAP
 
 
+def _c_sacrifice(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.special.sacrifice (authoritative field, the default sacrifice_candidate_kinds /
+    sacrifice_enable_delay "animation" knobs); fs_tasks.cpp keeps SACRIFICE_THRESHOLDS / SACRIFICE_ANIM_TILL as
+    constants: refuse if the Python ones ever differ."""
+    from bloonsim.engine.tasks import special as S
+
+    if tuple(S.SACRIFICE_THRESHOLDS) != (0, 1500, 4000, 10000, 30000) or \
+            float(S.SACRIFICE_ANIM_TILL) != f32(f32(1.5) + f32(-0.005)):
+        raise SpecUnsupported("Sacrifice constants changed (fs_tasks.cpp SAC_TH / sac_till)")
+    d["x3"] = _x3()
+    d.update(code=TT3_SACRIFICE, sac_cats=[(str(k), int(v)) for k, v in S.SACRIFICE_CATEGORY.items()])
+
+
 def _effect_sub(task: Any, d: dict[str, Any]) -> None:
     """engine.tasks.core.effect_with_tasks: the Duration / animation-end state computed once (EFFECT_STAGE_LENGTH);
     the cases the reference only reports (no Duration and no known animation end, animation speed != 1) refuse."""
@@ -644,7 +660,7 @@ NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire
 # [wave 2, package 3] (RandomFire: package 5's compiler + the path search)
 NODE_COMPILERS.update({"TimerFire": _c_timerfire, "ChainTasks": _c_chain, "RayIntersect": _c_ray,
                        "EnableWeaponSlot": _c_enable_slot, "RestoreAmmo": _c_restore_ammo,
-                       "DamageSpread": _c_damage_spread, "TrapBloon": _c_trap})
+                       "DamageSpread": _c_damage_spread, "TrapBloon": _c_trap, "Sacrifice": _c_sacrifice})
 
 
 def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict[str, Any]:

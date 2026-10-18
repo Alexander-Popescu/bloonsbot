@@ -258,7 +258,8 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
     base.heading = ws.aim_angle;
     base.can_hit_camo = weapon_camo(t, ts, w);
     base.ug_ok = w.can_target_underground;
-    base.snap = take_snapshot(t);  // CWeapon::Fire copies the stack (fire_modifiers are refused by the support check)
+    base.snap = take_snapshot(t);  // CWeapon::Fire copies the stack
+    base.snap = with_fire_modifiers(base.snap, ws);  // [package 3] + the weapon's per-fire modifiers (Temple)
     if (has_mdir) {
         base.has_dir = true;
         base.dir_x = mdx; base.dir_y = mdy; base.dir_h = ws.aim_angle;

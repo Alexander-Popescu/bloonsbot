@@ -887,6 +887,168 @@ static void do_trap(Ctx& c, const TaskNode& n, TCtx& t) {
     apply_damage(c, side, row, f2i(F(F((float)rbe) * 2000.0f)), k_plasma, true, false, 0);
 }
 
+// ------------------------------------------------------------------------------------------------------------
+// Sacrifice (engine.tasks.special: sacrifice, live_sacrifice, sacrifice_level, sacrifice_enable_weapons)
+// ------------------------------------------------------------------------------------------------------------
+
+static const i64 SAC_TH[5] = {0, 1500, 4000, 10000, 30000};  // SACRIFICE_THRESHOLDS (static.py checks them)
+static double sac_till() { return f32(f32(1.5) + f32(-0.005)); }  // SACRIFICE_ANIM_TILL
+
+static i64 sacrifice_level(i64 total) {
+    for (int k = 4; k >= 0; k--)
+        if (((u64)total & 0xFFFFFFFFull) > (u64)SAC_TH[k]) return k;
+    return -1;
+}
+
+// engine.weapons.with_fire_modifiers (CWeapon::Fire 0x10036dc93-0x10036dcf8): every (period, {stat: (a, b)}) of
+// ws.private["fire_modifiers"] with shots % period == 0 -> ModifierInstance(insertion_id 1 << 62, level 0,
+// source "fire:slot<n>") inserted after the level <= 0 entries
+ModSnap with_fire_modifiers(const ModSnap& snap, const WeaponSt& ws) {
+    static const int k_fm = intern("fire_modifiers");
+    const Val* fm = dget(ws.priv, k_fm);
+    if (!fm || !fm->truthy()) return snap;
+    ModList out;
+    if (snap) out = *snap;
+    for (const Val& e : fm->l) {
+        if (e.l.size() != 2) continue;
+        i64 period = e.l[0].t == Val::INT ? e.l[0].i : (i64)val_num(&e.l[0], 0.0);
+        if (!period || ws.shots_this_round % period != 0) continue;
+        auto vals = std::make_shared<ModValues>();
+        for (const KV& kv : e.l[1].d) {
+            ModPair p;
+            p.stat = kv.k;
+            p.a = kv.v.l.size() == 2 ? kv.v.l[0] : kv.v;
+            p.b = kv.v.l.size() == 2 ? kv.v.l[1] : kv.v;
+            p.flag = p.a.t == Val::BOOL || p.b.t == Val::BOOL;
+            p.fa = val_num(&p.a, 0.0);
+            p.fb = val_num(&p.b, 0.0);
+            p.ba = p.a.truthy();
+            p.bb = p.b.truthy();
+            vals->pairs.push_back(std::move(p));
+        }
+        auto mi = std::make_shared<ModInst>();
+        mi->iid = (i64)1 << 62;
+        mi->level = 0;
+        mi->source = "fire:slot" + std::to_string(ws.slot);
+        mi->values = vals;
+        size_t idx = 0;
+        for (auto& m : out)
+            if (m->level <= 0) idx++;
+        out.insert(out.begin() + (long)idx, mi);
+    }
+    if (out.empty()) return nullptr;  // () (nothing due on an empty stack)
+    return std::make_shared<const ModList>(std::move(out));
+}
+
+// CSacrificeTask::EnableWeapons @0x10048499c
+static i64 sacrifice_enable_weapons(Tower& tw, const std::vector<i64>& totals) {
+    std::vector<WeaponSt>& weps = tw.weapons;
+    i64 bonus = 0;
+    auto enable = [&](size_t i) {
+        if (i < weps.size() && weps[i].present) weps[i].enabled = true;
+    };
+    for (int c = 0; c < 5; c++) {
+        i64 k = sacrifice_level(totals[(size_t)c]);
+        if (k >= 0) {
+            enable((size_t)(10 + 5 * c + k));
+            bonus += k + 1;
+        }
+    }
+    enable(7);
+    if (weps.size() > 19 && weps[19].present && weps[19].enabled) enable(18);
+    static const int k_fm = intern("fire_modifiers"), k_sb = intern("sacrifice_bonus"), k_dmg = intern("Damage"),
+                     k_rs = intern("removed_slots");
+    if (weps.size() > 7 && weps[7].present) {
+        // [(1, {"Damage": (1.0, float(f32(bonus)))})]: the per-fire modifier (CWeapon::AddFireCountModifier)
+        Val pair = Val::tuple({Val::fl(1.0), Val::fl(f32((double)bonus))});
+        Val vals = Val::dict({KV{k_dmg, pair}});
+        dset(weps[7].priv, k_fm, Val::list({Val::tuple({Val::in(1), vals})}));
+        dset(weps[7].priv, k_sb, Val::in(bonus));
+    }
+    if (weps.size() >= 10) {
+        std::vector<i64> removed;
+        if (const Val* r = dget(tw.flags, k_rs))
+            for (auto& v : r->l) removed.push_back(v.i);
+        for (size_t i = 9; i < weps.size(); i++) {
+            if (weps[i].present && !weps[i].enabled) {
+                weps[i] = WeaponSt();  // None (CWeaponSlot::RemoveWeapon)
+                weps[i].present = false;
+                if (!contains_i64(removed, (i64)i)) removed.push_back((i64)i);
+            }
+        }
+        std::sort(removed.begin(), removed.end());
+        dset(tw.flags, k_rs, Val::int_tuple(removed));
+    }
+    return bonus;
+}
+
+// CSacrificeTask::FireAt @0x100484556 (authoritative field: the sim never runs a spectator natively)
+static void do_sacrifice(Ctx& c, const TaskNode& n, TCtx& t) {
+    Tower* tw = tctx_tower(t);
+    if (!tw) return;
+    Side& side = *t.side;
+    for (auto& ws : tw->weapons)
+        if (ws.present) ws.enabled = false;
+    const WeaponSpec* w = t.has_slot ? spec_of(c.s, *tw).weapon(t.weapon_slot) : nullptr;
+    double r = w ? f32(mod_value(tw->mods, KM::TargetRange, w->target_range)) : 0.0;  // weapon_range
+    float r2 = F((float)r * (float)r);
+    double cx = t.ox, cy = t.oy;
+    std::vector<i64> totals(5, 0);
+    static const int k_uns = intern("unsellable"), k_sold = intern("sold"), k_sac = intern("sacrificed"),
+                     k_ev = intern("tower_sold"), k_tid = intern("tower_id"), k_value = intern("value");
+    i64 self = tw->id;
+    std::vector<i64> ids;
+    for (auto& o : side.towers) ids.push_back(o.id);  // list(side.towers.values())
+    for (i64 id : ids) {
+        Tower* o = side.tower(id);
+        if (!o || o->id == self || !(o->kind == K2::k_tower || o->kind == K2::k_subtower)) continue;
+        const Val* u = dget(o->flags, k_uns);
+        if (u && u->truthy()) continue;
+        float dx = F((float)f32(o->x - cx)), dy = F((float)f32(o->y - cy));
+        if (!(r2 > F(F(dx * dx) + F(dy * dy)))) continue;
+        i64 cat = 3;
+        for (auto& sc : n.x.sac_cats)
+            if (sc.first == o->type_name) cat = sc.second;
+        totals[(size_t)cat] = (i64)(((u64)totals[(size_t)cat] + (u64)(i64)o->total_spent) & 0xFFFFFFFFull);
+        dset(o->flags, k_uns, Val::bo(true));
+        const Val* s = dget(o->flags, k_sold);
+        if (!(s && s->truthy())) {
+            dset(o->flags, k_sold, Val::bo(true));  // CTowerManager::Process removes it after its own Process
+            dset(o->flags, k_sac, Val::bo(true));
+            Dict data;
+            data.push_back(KV{k_tid, Val::in(o->id)});
+            data.push_back(KV{K::type, Val::st(o->type_name)});
+            data.push_back(KV{k_value, Val::in(0)});
+            data.push_back(KV{k_sac, Val::bo(true)});
+            c.emit(k_ev, (int)o->owner, (int)side.index, std::move(data));
+        }
+    }
+    Task task;
+    task.kind = TK_SACRIFICE;
+    LiveTask& st = task.l;
+    st.id = c.s.new_id();
+    st.owner_tower = self;
+    st.owner_player = t.owner_player;
+    st.totals = totals;
+    st.elapsed = 0.0;
+    st.remove_on_round_end = false;
+    add_live_task(c, side, std::move(task));  // sacrifice_enable_delay "animation"
+}
+
+// CSacrificeTask::Process @0x100484bca
+static void live_sacrifice(Ctx& c, Side& side, Task& task) {
+    LiveTask& st = task.l;
+    Tower* tw = side.tower(st.owner_tower);
+    if (!tw) {
+        task.alive = false;
+        return;
+    }
+    st.elapsed = f32(st.elapsed + f32(DT));
+    if (st.elapsed < sac_till()) return;
+    sacrifice_enable_weapons(*tw, st.totals);
+    task.alive = false;
+}
+
 // engine.tasks.run_task: the fire-time registry. Every TaskType code here is compiled by bloonsim/fast/static.py
 // (_node); a type without a case is refused there (SpecUnsupported "task:<type>"), so the default is unreachable.
 // TODO(wave 2): LaunchAircraft (fs_aircraft.cpp), CreateTower (fs_subtowers.cpp). Package 3 still refuses
@@ -913,6 +1075,7 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_EFFECT_SUB: do_effect(c, node, t); return;
         case TT_DAMAGE_SPREAD: do_damage_spread(c, node, t); return;
         case TT_TRAP: do_trap(c, node, t); return;
+        case TT_SACRIFICE: do_sacrifice(c, node, t); return;
         default: return;  // unreachable: refused by the spec compiler
     }
 }
@@ -1032,6 +1195,7 @@ static void process_live(Ctx& c, Side& side, Task& task) {
         case TK_EFFECT: live_effect(c, side, task); return;
         case TK_AOE: live_aoe(c, side, task); return;
         case TK_CHAIN: live_chain(c, side, task); return;
+        case TK_SACRIFICE: live_sacrifice(c, side, task); return;
         case TK_COLLECTABLE: case TK_HOVER_COLLECT: case TK_RANDOMFIRE: col_process_live(c, side, task); return;
         default: return;  // unreachable
     }

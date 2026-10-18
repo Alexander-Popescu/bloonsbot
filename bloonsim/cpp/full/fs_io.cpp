@@ -671,6 +671,19 @@ static bool node_from(PyObject* d, TaskNode* n) {
                    dk_bool(d, "use_range_modifier", &n->use_range_modifier);
         case TT_TOWER_MODIFIER: return modnode_from(d, n);  // fs_modifiers.cpp
         case TT_CHAIN: return dk_i64(d, "num_persists", &n->num_persists);
+        case TT_SACRIFICE: {  // [package 3] SACRIFICE_CATEGORY as [(type, category)]
+            PyObject* cats = getk(d, "sac_cats");
+            if (!cats) return false;
+            Seq cs2(cats);
+            if (!cs2.ok()) return false;
+            for (Py_ssize_t i = 0; i < cs2.size(); i++) {
+                Seq q(cs2[i]);
+                i64 cat;
+                if (!q.ok() || q.size() != 2 || !as_i64(q[1], &cat)) return false;
+                n->x.sac_cats.emplace_back(intern(q[0]), cat);
+            }
+            return true;
+        }
         case TT_DAMAGE_SPREAD: {
             // [package 3] the pool, its damage type and range; the overkill status of a popped parent: Python passes
             // {"Kill": True} to status._apply_overkill (no "Status" key: the instance params are exactly
@@ -1201,6 +1214,14 @@ static bool live_from(const Data& d, const Seq& s, Task& task) {
     LiveTask& l = task.l;
     int kind;
     Py_ssize_t want;
+    if (PyUnicode_CompareWithASCIIString(tag, "sacrifice") == 0) {
+        // ("sacrifice", id, owner_tower, owner_player, totals, elapsed, alive, remove_on_round_end): no reference
+        if (s.size() != 8) { PyErr_SetString(PyExc_ValueError, "sacrifice tuple"); return false; }
+        task.kind = TK_SACRIFICE;
+        return as_i64(s[1], &l.id) && as_i64(s[2], &l.owner_tower) && as_i64(s[3], &l.owner_player) &&
+               ints_from(s[4], &l.totals) && as_f64(s[5], &l.elapsed) && as_bool(s[6], &task.alive) &&
+               as_bool(s[7], &l.remove_on_round_end);
+    }
     // (+1: the modifier_snapshot, last)
     if (PyUnicode_CompareWithASCIIString(tag, "timer") == 0) { kind = TK_TIMER; want = 24; }
     else if (PyUnicode_CompareWithASCIIString(tag, "timerfire") == 0) { kind = TK_TIMERFIRE; want = 24; }
@@ -1279,7 +1300,7 @@ static bool live_from(const Data& d, const Seq& s, Task& task) {
 
 // the tag of a package-3 live tuple (else the tuple belongs to fs_collectables.cpp col_task_from)
 static bool is_live3_tag(PyObject* tag) {
-    static const char* tags[] = {"timer", "timerfire", "effect", "aoe", "chain"};
+    static const char* tags[] = {"timer", "timerfire", "effect", "aoe", "chain", "sacrifice"};
     for (const char* x : tags)
         if (PyUnicode_CompareWithASCIIString(tag, x) == 0) return true;
     return false;
@@ -1287,6 +1308,9 @@ static bool is_live3_tag(PyObject* tag) {
 
 static PyObject* live_to(const Data& d, const Task& task) {
     const LiveTask& l = task.l;
+    if (task.kind == TK_SACRIFICE)
+        return Py_BuildValue("(sLLLNdNN)", "sacrifice", l.id, l.owner_tower, l.owner_player, ints_to_list(l.totals),
+                             l.elapsed, bool_py(task.alive), bool_py(l.remove_on_round_end));
     const char* tag = task.kind == TK_TIMER ? "timer" : task.kind == TK_TIMERFIRE ? "timerfire"
                       : task.kind == TK_EFFECT ? "effect" : task.kind == TK_AOE ? "aoe" : "chain";
     const WeaponSpec* w = d.specs[l.spec]->weapon(l.ref_slot);

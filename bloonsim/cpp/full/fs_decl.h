@@ -166,6 +166,9 @@ HitResult apply_damage(Ctx& c, Side& side, i64 row, i64 amount, int dtype, bool 
 
 void run_task(Ctx& c, const TaskNode& node, TCtx& t);
 Tower* tctx_tower(TCtx& t);
+// [package 3] engine.weapons.with_fire_modifiers: ws.private["fire_modifiers"] entries due at this shot inserted at
+// level 0 into the fire-time snapshot (the same snapshot when there are none)
+ModSnap with_fire_modifiers(const ModSnap& snap, const WeaponSt& ws);
 bool tower_rng_next(Ctx& c, TCtx& t, i64* out);
 void add_live_task(Ctx& c, Side& side, Task&& task);
 

@@ -15,6 +15,7 @@ enum TaskType3 : int {
     TT_EFFECT_SUB,       // Effect with sub-tasks (live "effect")
     TT_DAMAGE_SPREAD,    // DamageSpread (First Strike; the MultiLayerDamage overkill spec in TaskNode::status)
     TT_TRAP,             // TrapBloon (Bloon Trap)
+    TT_SACRIFICE,        // Sacrifice (Temple of the Monkey God; live "sacrifice")
 };
 // live-task kinds besides TK_PROJECTILE (engine.tasks.LIVE_PROCESSORS)
 enum TaskKind3 : int {
@@ -23,6 +24,7 @@ enum TaskKind3 : int {
     TK_EFFECT,      // TimerState kind "effect"
     TK_AOE,         // AoeState (AreaOfEffect Duration > 0)
     TK_CHAIN,       // ChainState
+    TK_SACRIFICE,   // SacrificeState (engine.tasks.special; no task reference)
     // (RandomFireState: package 5's TK_RANDOMFIRE, fs_collectables.h)
 };
 
@@ -46,6 +48,9 @@ struct NodeExt3 {
     double ray_range = 0.0;
     // TrapBloon
     bool removes_bloon = false;
+    // Sacrifice: engine.tasks.special.SACRIFICE_CATEGORY (the thresholds / animation end are fs_tasks.cpp constants,
+    // checked against the Python ones by static.py _c_sacrifice)
+    std::vector<std::pair<int, i64>> sac_cats;  // interned tower type -> category (else 3)
     // Effect with sub-tasks (engine.tasks.core.effect_with_tasks, computed in Python)
     bool fx_has_duration = false;
     double fx_duration = 0.0;  // f32(Duration) or 0
@@ -105,4 +110,6 @@ struct LiveTask {
     std::vector<std::pair<double, double>> lines;  // lines id (0..n-1, insertion order) -> last point
     i64 cstate = 0;
     double linger = 0.0;
+    // SacrificeState: totals (u32 per category), elapsed (above); node = the Sacrifice node (constants)
+    std::vector<i64> totals;
 };

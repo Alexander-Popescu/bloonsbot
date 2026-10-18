@@ -1238,6 +1238,11 @@ bool tower_actions_precheck(const State& s) {
                     break;
                 }
                 if (a.has_rng) break;
+                {  // [package 3] a Temple whose sacrifice removed weapon slots: towers._rebuild_weapons keeps them
+                    // None (flags["removed_slots"]), which fs_actions' upgrade does not model -> Python
+                    static const int k_rs = intern("removed_slots");
+                    if (dget(t->flags, k_rs)) return false;
+                }
                 Ov* o = nullptr;
                 for (auto& e : ov)
                     if (e.player == p && e.id == t->id) o = &e;

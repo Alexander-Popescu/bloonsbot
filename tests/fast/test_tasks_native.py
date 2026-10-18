@@ -277,6 +277,59 @@ def test_sold_farm_pending_randomfire_native(gd, cfull, native_all):
     assert not any(t.id == tid for side, tid in owners for t in m.state.sides[side].towers.values())
 
 
+def _temple_state(gd, map_name: str, rnd: int, victims: tuple):
+    """Both fields: a Super Monkey 3/0 by the track with ``victims`` ((type, seq) at offsets) around it, cash for the
+    Temple upgrade."""
+    from bloonsim.engine.paths import side_routes
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state
+    from bloonsim.unknowns import UnknownsConfig
+
+    types = tuple(dict.fromkeys(("SuperMonkey",) + tuple(v[0] for v in victims)))
+    cfg = MatchConfig(map_name=map_name, loadouts=(Loadout(types[:3]),) * 2, seed=5, core="py")
+    offs = ((24.0, 0.0), (-24.0, 0.0), (0.0, 26.0), (0.0, -26.0), (18.0, 18.0), (-18.0, -18.0))
+    specs = []
+    for side in cfg.map_sides:
+        r = side_routes(gd, map_name, side, UnknownsConfig().link_flag_underground_bit)
+        r = r[min(r)]
+        j = int(0.35 * (len(r.xs) - 1))
+        x = min(max(float(r.xs[j]) + 30.0, 30.0), 210.0)
+        y = min(max(float(r.ys[j]), 30.0), 290.0)
+        out = [TowerSpec("SuperMonkey", x, y, (0, 0, 0))]
+        for k, (vt, seq) in enumerate(victims):
+            dx, dy = offs[k % len(offs)]
+            out.append(TowerSpec(vt, x + dx, y + dy, seq))
+        specs.append(tuple(out))
+    sends = ("CeramicGroup1", "MOABSpaced1", "ZebraGroup1")
+    return build_state(Scenario(config=cfg, round=rnd, time_into_round=0.0, players=tuple(
+        PlayerSpec(cash=100000.0, income=250.0, lives=10**6, towers=specs[i]) for i in (0, 1)),
+        incoming_sends=(sends, sends), trust_positions=True), gd)
+
+
+@pytest.mark.parametrize("map_name,rnd", [("park", 22), ("mine", 26)])
+def test_temple_sacrifice_native(gd, cfull, native_all, map_name, rnd):
+    """Super 3/0 -> 4/0 (native UpgradeTower): the Sacrifice task flags the towers in range (Bomb / Mortar: category 0,
+    Super Monkeys: 3), they are removed after their Process, the live "sacrifice" enables the bonus slots after the
+    animation, slot 7 fires with its per-fire Damage modifier, the unused slots are removed. Digest-equal every tick,
+    never on Python."""
+    from bloonsim.match.actions import UpgradeTower
+
+    victims = (("BombTower", (0, 0, 1, 1)), ("MortarTower", (0, 0, 0)), ("SuperMonkey", (0, 1)),
+               ("MortarTower", (1, 1)), ("SuperMonkey", (0, 0)), ("BombTower", (0, 0, 0)))
+    ms = _temple_state(gd, map_name, rnd, victims)
+    supers = [(s.index, t.id) for s in ms.sides for t in s.towers.values()
+              if t.type_name == "SuperMonkey" and tuple(t.upgrade_seq) == (0, 0, 0)]
+    acts = [(5, side, UpgradeTower(tid, 0)) for side, tid in supers]
+    kinds, m = _lockstep(gd, ms, 900, actions=acts)
+    assert "sacrifice" in kinds
+    for side, tid in supers:
+        s = m.state.sides[side]
+        t = s.towers[tid]
+        assert tuple(t.upgrade_seq) == (0, 0, 0, 0) and t.flags.get("removed_slots")
+        assert len(s.towers) < len(victims) + 1  # the victims in range are gone
+        assert t.weapons[7] is not None and t.weapons[7].private.get("fire_modifiers")
+
+
 def test_dartling_rocket_storm_ability(gd, cfull, native_all):
     ms = _tower_zoo(gd, "DartlingGun", 5, "interchange", 25)
     acts, n = _ability_actions(gd, ms, 700, 1500)
@@ -343,7 +396,7 @@ def every_sequence_check(gd, tower: str, ticks: int = 1200, every: int = 20, abi
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("tower", ["DartlingGun", "TackTower", "MortarTower", "MonkeyVillage"])
+@pytest.mark.parametrize("tower", ["DartlingGun", "TackTower", "MortarTower", "MonkeyVillage", "SuperMonkey"])
 def test_package3_every_upgrade_sequence(gd, cfull, native_all, tower):
     """Every upgrade sequence of the towers package 3 completes (with package 1's statuses for the Mortar, package
     4's modifiers for the Village's 4/x Energy Beacon chains) compiles, runs natively and stays digest-equal;

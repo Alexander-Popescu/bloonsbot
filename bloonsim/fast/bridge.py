@@ -300,6 +300,11 @@ def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
     kind = getattr(task, "kind", None)
     if kind in LIVE_KINDS and hasattr(task, "task_ref"):
         return _live_reason(gd, task)  # [package 3]
+    if kind == "sacrifice":  # [package 3] the Temple's SacrificeState (no task reference)
+        ok = (_i(task.id) and _i(task.owner_tower) and _i(task.owner_player) and type(task.totals) is list
+              and len(task.totals) == 5 and all(_i(x) for x in task.totals) and _f(task.elapsed) and _b(task.alive)
+              and _b(task.remove_on_round_end))
+        return None if ok else FallbackReason("task", "sacrifice field types", task.owner_tower)
     if kind in _MOD_TASK_KINDS:
         return None  # [package 4] TowerModifier live tasks (fs_modifiers.cpp); their towers are checked as towers
     if kind in _COL_KINDS:
@@ -736,6 +741,9 @@ def _task_pack(gd: "GameData", p: Any) -> tuple:
 
     if p.kind in LIVE_KINDS:
         return _live_pack(gd, p)  # package 3
+    if p.kind == "sacrifice":  # package 3 (fs_io.cpp live_from)
+        return ("sacrifice", p.id, p.owner_tower, p.owner_player, list(p.totals), p.elapsed, p.alive,
+                p.remove_on_round_end)
     if p.kind in _MOD_TASK_KINDS:
         return _modtask_pack(p)
     if p.kind != "projectile":
@@ -990,6 +998,11 @@ def _task_unpack(t: tuple) -> Any:
     if isinstance(t[0], str):
         if t[0] in LIVE_KINDS:
             return _live_unpack(t)  # package 3
+        if t[0] == "sacrifice":
+            from bloonsim.engine.tasks.special import SacrificeState
+
+            return SacrificeState(id=t[1], owner_tower=t[2], owner_player=t[3], totals=t[4], elapsed=t[5],
+                                  kind="sacrifice", alive=t[6], remove_on_round_end=t[7])
         return _modtask_unpack(t) if t[0].startswith("tower_modifier") else _col_task_unpack(t)
     return ProjectileState(id=t[0], owner_tower=t[1], owner_player=t[2], task_ref=(t[3], t[4]), x=t[5], y=t[6],
                            prev_x=t[7], prev_y=t[8], heading=t[9], speed=t[10], kind="projectile", alive=t[11],
