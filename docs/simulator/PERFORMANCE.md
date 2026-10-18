@@ -349,6 +349,14 @@ for towers or projectiles (counts are tens), no more work on the `_ccore` hot-lo
    - Pointer moves: 2026-10-17 → `02d7afa` (goldens for `e07945b`, ROADMAP A4 / G4: a sent wave arriving in an
      empty queue ticks in its arrival tick, verified on the Battles TV trace `btdb_20261017_164552_swamp_Arena_m1`;
      ported to `fs_round.cpp` in the same engine commit, `_cfull` ABI 3, `tests/fast` digest-equal).
+   - 2026-10-17 (evening) → the golden regeneration commit `917d368` plus the regen-history merge `3af14c5`: the
+     Battles TV fixes (`round.active` stays set outside Sandbox `d371e24`, farm upgrade rescale / re-spread
+     `6a0ce1a`, sender queue check = the sender's mirror `42a2fc8`, chain lightning underground filter `613318d`,
+     homing First = max distance travelled `022a1da`, regrow GetCopy `1036f4f`, pop-path status Remove `a9776b7`,
+     regen history shortened in the pop tick `c3e3d2f`, MOAB sends with toggles `95a1d82`, visual status bits
+     `a1d380d`, placement overlap rule `763c845`, MoveToPath child copy `36eb8c0`, sacrifice timing `33b72e9`), all
+     mirrored in `fs_bloons.cpp` / `fs_round.cpp` / `fs_match.cpp` where native; `tests/fast` digest-equal,
+     `tools/ci_local.py` 1600 passed.
 2. **C2 Per-tower native set** instead of the global `NATIVE_TOWERS` flag. Re-sync `fs_towers.cpp` once against
    the snapshot. Port in order of bot usage: meta loadout towers, Banana Farm and bank, Village, Bomb, the three
    Boosts Only powers. Training loadouts may not use unported towers (rather than porting Heli, the Bloonchipper
