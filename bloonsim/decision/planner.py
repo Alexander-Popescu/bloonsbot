@@ -46,11 +46,12 @@ decision trace. Preset ``planner`` also turns ``checkpoint_reserve`` on (R(t) in
 from __future__ import annotations
 
 import os
-import random
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterator, Sequence
+
+from numpy.random import PCG64, Generator
 
 from bloonsim.decision.lines import (EcoWindow, Line, LinePlayer, eco_greedy_line, plan_path, save_line,
                                      stored_line, strategy_line)
@@ -720,7 +721,23 @@ OPS_SMALL = ("reserve", "reserve", "eco_start", "eco_toggle", "timing", "timing"
 OPS_WIDE = OPS_SMALL + ("block", "block", "block")
 
 
-def mutate(line: Line, rng: random.Random, *, n_steps: int | None = 3, n_ops: int = 1,
+class SearchRng:
+    """Seeded generator for the search (numpy PCG64). The ``random`` module is barred from the package by the
+    determinism check (ARCHITECTURE §6 rule 1); this gives ``mutate`` the two draws it needs."""
+
+    __slots__ = ("_g",)
+
+    def __init__(self, seed: int) -> None:
+        self._g = Generator(PCG64(int(seed)))
+
+    def randrange(self, n: int) -> int:
+        return int(self._g.integers(n))
+
+    def choice(self, seq: Sequence[Any]) -> Any:
+        return seq[int(self._g.integers(len(seq)))]
+
+
+def mutate(line: Line, rng: SearchRng, *, n_steps: int | None = 3, n_ops: int = 1,
            ops: Sequence[str] = OPS_SMALL) -> Line:
     """A neighbour of ``line``: ``n_ops`` random edits of the searched parameters (eco windows / reserves / eco
     start, round and cash triggers and book slots of the first ``n_steps`` build steps, None = all; with ``"block"``
@@ -788,7 +805,7 @@ def search_lines(maps: Sequence[str], *, start: Line | dict[str, Line] | None = 
                  ops: Sequence[str] = OPS_SMALL, seed: int = 1, workers: int | None = 8,
                  gd: "GameData | None" = None, log: Any = print) -> dict[str, SearchLog]:
     """(1+``pop``) local search per map from ``start`` (default: the meta line without rushes; a dict gives a start
-    per map). One pool batch per generation covers all maps. Deterministic for a seed (``random.Random(seed)``;
+    per map). One pool batch per generation covers all maps. Deterministic for a seed (``SearchRng(seed)``;
     no ``hash()``)."""
     ecfg = ecfg or EvalConfig()
     meta_line = strategy_line("meta", rushes=False)
@@ -802,7 +819,7 @@ def search_lines(maps: Sequence[str], *, start: Line | dict[str, Line] | None = 
     logs = {m: SearchLog(m, e, e, replace(starts[m], map_name=m), evaluated=1) for m, e in zip(maps, first)}
     for m in maps:
         log(f"[{m}] start {logs[m].start.summary()}")
-    rng = random.Random(seed)
+    rng = SearchRng(seed)
     for g in range(generations):
         items: list[tuple[Line, str]] = []
         for m in maps:

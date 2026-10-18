@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import random
 import time
 from dataclasses import replace
 
@@ -11,7 +10,7 @@ import pytest
 
 from bloonsim.decision.lines import (EcoWindow, Line, line_from_config, line_from_dict, line_to_dict, strategy_line,
                                      stored_line)
-from bloonsim.decision.planner import EvalConfig, LineEval, evaluate_lines, mutate, normalize_windows
+from bloonsim.decision.planner import EvalConfig, LineEval, SearchRng, evaluate_lines, mutate, normalize_windows
 from bloonsim.players.scripted import load_strategy
 
 #: small evaluation budgets for the tests (two early checkpoints, the adversary trajectory only)
@@ -68,7 +67,7 @@ def test_mutation_is_deterministic_and_valid():
     base = strategy_line("meta", rushes=False)
 
     def run(seed):
-        rng = random.Random(seed)
+        rng = SearchRng(seed)
         out, cur = [], base
         for _ in range(40):
             cur = mutate(cur, rng, n_steps=6, n_ops=2)
@@ -215,7 +214,7 @@ def test_lines_per_minute_on_the_pool(gd):
     """Throughput of the full evaluation (3 trajectories to round 30, 9 checkpoints) with 8 workers, under the
     search's config (plain line, belief bound at the checkpoint; R(t) runs ~5x slower: DESIGN.md 8.2)."""
     _native()
-    rng = random.Random(3)
+    rng = SearchRng(3)
     base = strategy_line("meta", rushes=False)
     lines = [base] + [mutate(base, rng, n_ops=2) for _ in range(7)]
     t0 = time.perf_counter()

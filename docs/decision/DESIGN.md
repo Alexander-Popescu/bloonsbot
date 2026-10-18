@@ -863,7 +863,7 @@ per trajectory). Idle-machine numbers: one plain evaluation is ~25-35 CPU-s.
 ### 8.3 Search (`planner.search_lines`)
 
 (1 + 8) local search per map, all maps' mutants in one pool batch per generation, deterministic for a seed
-(`random.Random`). Mutation operators (`mutate`): eco reserve of a window starting at a calendar round, eco start
+(`SearchRng`, numpy PCG64; the `random` module is barred from the package). Mutation operators (`mutate`): eco reserve of a window starting at a calendar round, eco start
 round, eco on/off for a window, round triggers (`min_round` +-1, deadline +-1) and `min_cash` of a step, swapping
 the book slots of two place steps of a type, and (wide search) block shifts: a run of 2-16 consecutive steps one
 round earlier or later (steps are bought strictly in order, so moving one late step alone rarely changes the
