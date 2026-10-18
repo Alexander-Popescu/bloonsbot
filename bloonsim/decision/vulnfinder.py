@@ -1,0 +1,774 @@
+"""The vulnerability finder: can the opponent, with the cash and powers we believe they have, break our board now,
+and would our reaction hold it? (B3; the defensive mirror of :mod:`.killfinder`.)
+
+Candidates are the opponent's affordable rushes from the rush lattice (:func:`.rushes.enumerate_for_state` for the
+opponent's side, their cash/income from the belief: an upper bound today). Every verdict is a fork of the whole
+(belief) match on the full-tick C++ engine (strict: a tick that would need the Python engine raises
+``NativeRequired`` and the fork is reported ``error``), built on the kill finder's fork machinery (:class:`VulnForker`
+is a :class:`.killfinder.KillFinder` on our field: the opponent kept alive and paying with the belief's cash bound,
+sends at the plan's exact purchase ticks, Bloon Boost at its tick, the B1 horizon).
+
+Our reactions come from :mod:`.reactions`: the catalogue of what we can execute now and the one
+:class:`~.reactions.ReactionPolicy` the live player also runs. Inside a fork a copy of the player's policy, armed
+with a candidate reaction set, is called at the player's decision ticks with the facts it would see (our lives, the
+opponent's sends that started spawning on our field, the results of its own actions) and its actions are submitted
+exactly as the match runner stamps the live player's actions. So a fork's verdict is the outcome of what the player
+will do, not of an idealised reaction.
+
+Verdict of one fork (our field):
+
+* ``dead``: we die; ``broken``: we lose more than ``tolerance`` lives (the fork stops there); ``held``: every send
+  bought and spawned and no sent bloon (or child) left, with at most ``tolerance`` lives lost; ``unresolved``: the
+  horizon cut the rush short (not a hold); ``error``: a tick needed the Python engine.
+
+Search (:func:`find_vulnerabilities`), in the lattice's prior order (strongest first), within a fork budget:
+
+1. the plan without reactions (the armed set stays what the player has armed until the think's result applies);
+2. if it is not held: every *monotone* reaction together (``all``: powers, abilities, sell-and-upgrade; assumed
+   never to hurt, :data:`MONOTONE_KINDS`);
+3. if ``all`` holds: the single reactions, cheapest first, then pairs, until one holds (the plan's ``held_by``); if
+   it does not: the *rescue* sets, each targeting change and each emergency buy alone and with ``all`` (targeting
+   can hurt: measured, a Strong switch broke a rush that Red Hot Spikes alone held); if none holds, nothing does;
+4. the armed set: the reaction set that holds the most plans that need a reaction (a set is credited for a plan
+   when its fork held it, or when it contains the plan's ``held_by``), cheapest on ties; then every plan that needs
+   a reaction and was not forked with the armed set is forked with it (budget permitting; otherwise its verdict is
+   ``inferred``). A plan held without reactions is assumed held with a monotone armed set; when the armed set
+   contains a targeting change (which can hurt), those plans are forked with it too.
+
+The report (:class:`VulnReport`) lists every evaluated plan with its verdict under the armed set, worst first
+(deaths, then breaks, then unresolved forks; earlier leaks first; cheaper plans first). The player arms the set and
+buys defence only against the plans that the armed set does not hold.
+
+Pruning (heuristic, as the kill finder's): a plan of the same family (same variants and order, spacing, no boost
+where the other had none) with every count <= a plan held without reactions is inferred held; one with every count
+>= a plan that nothing held is inferred not held.
+
+A no-rush baseline fork (over the longest plan horizon) measures the natural leaks; they are allowed on top of the
+tolerance (``VulnReport.baseline_lost``; a baseline death is ``VulnReport.already``).
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Iterable, Sequence
+
+from bloonsim.decision.killfinder import CHECK_TICKS, KillFinder
+from bloonsim.decision.reactions import (Reaction, ReactionPolicy, ReactionView, reaction_catalogue,
+                                         reaction_set_key, send_rbe)
+from bloonsim.decision.rushes import RushPlan
+
+if TYPE_CHECKING:
+    from bloonsim.data.gamedata import GameData
+    from bloonsim.match.state import MatchState
+
+HELD = "held"
+NOT_HELD = ("dead", "broken", "unresolved", "error")
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# results
+# ------------------------------------------------------------------------------------------------------------------
+
+@dataclass(slots=True)
+class ForkOutcome:
+    """One fork on our field. ``reactions``: (tick, action) the policy submitted."""
+
+    verdict: str
+    set_key: str
+    lives_before: int = 0
+    lives_lost: int = 0
+    leak_tick: int | None = None
+    death_tick: int | None = None
+    end_tick: int = 0
+    ticks: int = 0
+    bought: int = 0
+    rejected: tuple[str, ...] = ()
+    reactions: tuple[tuple[int, str], ...] = ()
+    note: str = ""
+
+    @property
+    def held(self) -> bool:
+        return self.verdict == HELD
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"set": self.set_key, "verdict": self.verdict, "lives_lost": self.lives_lost,
+                "leak_tick": self.leak_tick, "death_tick": self.death_tick, "ticks": self.ticks,
+                "bought": self.bought, "rejected": list(self.rejected),
+                "reactions": [list(x) for x in self.reactions], "note": self.note}
+
+
+@dataclass(slots=True)
+class RushVuln:
+    """One opponent plan: its no-reaction fork, the cheapest reaction set that held it, and the final verdict under
+    the armed set (``outcome``; ``inferred`` says how a verdict without its own fork was obtained)."""
+
+    plan: RushPlan
+    base: ForkOutcome | None = None
+    held_by: str | None = None  # "none" (no reaction needed), a reaction-set key, or None (nothing held it)
+    outcome: ForkOutcome | None = None
+    verdict: str = "pending"  # final, under the armed set
+    tried: dict[str, str] = field(default_factory=dict)  # set key -> verdict
+    inferred: str = ""
+
+    @property
+    def held(self) -> bool:
+        return self.verdict == HELD
+
+    def severity(self) -> tuple:
+        o = self.outcome or self.base
+        rank = {"dead": 0, "broken": 1, "error": 2, "unresolved": 3}.get(self.verdict, 9)
+        leak = o.leak_tick if o is not None and o.leak_tick is not None else 1 << 60
+        lost = -(o.lives_lost if o is not None else 0)
+        return (rank, leak, lost, self.plan.cost, self.plan.key)
+
+    def as_dict(self) -> dict[str, Any]:
+        o = self.outcome or self.base
+        return {"plan": self.plan.key, "cost": round(self.plan.cost, 2), "rbe": self.plan.rbe,
+                "verdict": self.verdict, "held_by": self.held_by, "inferred": self.inferred,
+                "lives_lost": o.lives_lost if o else None, "leak_tick": o.leak_tick if o else None,
+                "tried": dict(self.tried)}
+
+
+@dataclass(slots=True)
+class VulnReport:
+    tick: int
+    me: int
+    tolerance: int
+    armed: tuple[Reaction, ...]
+    vulns: list[RushVuln]  # every evaluated plan, worst first
+    catalogue: tuple[str, ...] = ()
+    forks: int = 0
+    ticks: int = 0
+    wall_s: float = 0.0
+    exhausted: bool = False
+    plans_total: int = 0
+    opp_cash: float = 0.0
+    gate_rbe: float = 0.0  # the policy's trigger threshold in every fork (and in the live arming)
+    baseline_lost: int = 0  # natural leaks without a rush (the allowance on top of the tolerance)
+    already: bool = False  # we die without any rush
+    trace: list[dict[str, Any]] = field(default_factory=list)  # one record per fork
+
+    @property
+    def armed_key(self) -> str:
+        return reaction_set_key(self.armed)
+
+    @property
+    def failing(self) -> list[RushVuln]:
+        return [v for v in self.vulns if v.verdict in NOT_HELD]
+
+    @property
+    def safe(self) -> bool:
+        return not self.failing
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"tick": self.tick, "me": self.me, "tolerance": self.tolerance, "armed": self.armed_key,
+                "safe": self.safe, "baseline_lost": self.baseline_lost, "already": self.already, "forks": self.forks, "ticks": self.ticks, "wall_s": round(self.wall_s, 4),
+                "exhausted": self.exhausted, "plans_total": self.plans_total, "catalogue": list(self.catalogue),
+                "vulns": [v.as_dict() for v in self.vulns]}
+
+
+@dataclass(frozen=True, slots=True)
+class VulnBudget:
+    """Work budget of one think, in forks (and optionally simulated ticks), never wall time."""
+
+    max_forks: int = 24
+    max_ticks: int | None = 60000
+    max_pairs: int = 3  # two-reaction sets tried after the singles
+    verify_armed: bool = True  # fork the needing plans with the armed set (else inferred)
+    prune: bool = True
+    baseline: bool = True  # one no-rush fork: its natural leaks are allowed on top of the tolerance
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the fork machinery
+# ------------------------------------------------------------------------------------------------------------------
+
+class VulnForker(KillFinder):
+    """Forks of the opponent's plans against our field ``me`` with our reaction policy (module docstring).
+
+    ``next_decision``/``period``: the live player's decision ticks (``next_decision + k * period``);
+    ``stamp_delay``: ticks between a decision and the tick its actions apply (the match runner's
+    ``reaction_delay_ticks``); ``defender_cash_bonus``: extra cash for us (a defence candidate's price)."""
+
+    def __init__(self, state: "MatchState", me: int, gd: "GameData", *, sim_s: float = 15.0,
+                 attacker_cash: float | None = None, tolerance: int = 0, next_decision: int | None = None,
+                 period: int = 6, stamp_delay: int = 0, strip_attacker: bool = False, require_native: bool = True,
+                 defender_cash_bonus: float = 0.0) -> None:
+        super().__init__(state, me, gd, sim_s=sim_s, reactions=(), strip_attacker=strip_attacker,
+                         require_native=require_native, attacker_cash=attacker_cash)
+        if defender_cash_bonus:
+            self._ms.players[me].cash = float(self._ms.players[me].cash) + float(defender_cash_bonus)
+            self.base.invalidate()
+        self.tolerance = max(0, int(tolerance))
+        self.allowance = 0  # natural leaks of the no-rush baseline (set by find_vulnerabilities)
+        self.period = max(1, int(period))
+        self.next_decision = int(self.tick0 + self.period if next_decision is None else next_decision)
+        self.stamp_delay = max(0, int(stamp_delay))
+        d, a = self.side, self.attacker
+        # waves already queued (the head has started) or in flight toward us at the fork point, in arrival order
+        q = self._ms.sides[d].spawner.send_queue
+        self._pre = [send_rbe(gd, w.bloonset) for w in q]
+        self._pre += [send_rbe(gd, m.payload["bloonset"]) for m in self._ms.network
+                      if m.kind == "sent_wave" and m.sender == a]
+        self._pre_started = min(len(q), 1)
+        self._pre_arrived = len(q)
+
+    def run_vuln(self, plan: RushPlan | None, policy: ReactionPolicy | None, *, set_key: str = "none",
+                 end_tick: int | None = None) -> ForkOutcome:
+        """Fork the base state, play ``plan`` (None = no rush) with ``policy`` (a fork copy, mutated) deciding at
+        the player's decision ticks, and judge it (``end_tick`` overrides the horizon). A fork loses more than the
+        tolerance when it loses more than ``tolerance + allowance`` lives (``allowance``: the no-rush baseline's
+        natural leaks)."""
+        from bloonsim.fast import NativeRequired
+        from bloonsim.fast.rollout import StopWhen
+        from bloonsim.match.actions import ActivatePower, SendBloons
+        from bloonsim.analysis._core import BLOON_BOOST
+
+        d, a = self.side, self.attacker
+        r = self.base.clone()
+        start = r.tick
+        lives0 = r.lives(d)
+        end = self.horizon_end(plan) if end_tick is None else int(end_tick)
+        tol = self.tolerance + self.allowance
+        ev: list[tuple[int, int, Any, Any]] = []  # (tick, order, action, kind)
+        if plan is not None:
+            for i, (so, t) in enumerate(zip(plan.sends, plan.purchase_ticks)):
+                ev.append((t, i, SendBloons(so.bloonset, camo=so.camo, regrow=so.regrow), ("send", i)))
+            if plan.boost_tick is not None:
+                ev.append((plan.boost_tick, len(plan.sends), ActivatePower(BLOON_BOOST), ("boost", 0)))
+        ev.sort(key=lambda e: (e[0], e[1]))
+        sent_total = len(plan.sends) if plan is not None else 0
+        order = list(self._pre)  # RBE of the waves toward us, in arrival order (FIFO queue)
+        n_pre_flight = len(self._pre) - self._pre_arrived
+        accepted = 0
+        started_seen = self._pre_started
+        out_seq: dict[int, tuple[int, Any, Any]] = {}  # seq -> (order, action, kind)
+        bought = 0
+        rejected: list[str] = []
+        reacted: list[tuple[int, str]] = []
+        pol_results: list[tuple[Any, bool, str | None]] = []
+        leak = death = None
+        stop: Any = StopWhen(lives_below=(None, lives0) if d == 1 else (lives0, None))
+        broken_at = lives0 - tol  # lives below this: broken
+        verdict = "unresolved"
+        note = ""
+        ei = 0
+        dec = self.next_decision
+        while dec < start:
+            dec += self.period
+
+        def sends_in() -> bool:
+            return bought + len(rejected) >= sent_total and not any(k[0] == "send" for _, _, k in out_seq.values())
+
+        def gone() -> bool:
+            return r.queue_len(d) == 0 and r.inflight_sends(a) == 0 and not r.sent_alive(d)
+
+        def started_now() -> list[int]:
+            nonlocal started_seen
+            arrived = self._pre_arrived + n_pre_flight + accepted - r.inflight_sends(a)
+            ql = r.queue_len(d)
+            st = arrived - (ql - 1) if ql > 0 else arrived
+            st = max(started_seen, min(st, len(order)))
+            new = order[started_seen:st]
+            started_seen = st
+            return new
+
+        try:
+            while True:
+                if r.over:
+                    break
+                now = r.tick
+                if now >= end:
+                    break
+                sent_now = False
+                while ei < len(ev) and ev[ei][0] <= now:
+                    _, o, act, kind = ev[ei]
+                    sa = r.submit(a, act)
+                    out_seq[sa.seq] = (o, act, kind)
+                    sent_now = sent_now or kind[0] == "send"
+                    ei += 1
+                active = policy is not None and not policy.idle
+                if active and now >= dec:
+                    view = ReactionView(tick=now, lives=r.lives(d), started=started_now(), results=pol_results)
+                    pol_results = []
+                    for act in policy.decide(view):
+                        sa = r.submit(d, act, at_tick=now + self.stamp_delay)
+                        out_seq[sa.seq] = (-1, act, ("react", 0))
+                        reacted.append((now + self.stamp_delay, repr(act)))
+                    while dec <= now:
+                        dec += self.period
+                    active = not policy.idle
+                nxt = ev[ei][0] if ei < len(ev) else end
+                if active:
+                    nxt = min(nxt, dec)
+                if sends_in():
+                    nxt = min(nxt, now + CHECK_TICKS)
+                if sent_now:
+                    nxt = now + 1  # a refused send (full queue) is retried on the next tick, as a live sender does
+                n = max(1, min(nxt, end) - now)
+                r.step(n, stop=stop)
+                if out_seq:
+                    for seq, ok, why in r.poll_results():
+                        item = out_seq.pop(seq, None)
+                        if item is None:
+                            continue
+                        o, act, kind = item
+                        if kind[0] == "send":
+                            if ok:
+                                bought += 1
+                                accepted += 1
+                                order.append(send_rbe(self.gd, act.bloonset))
+                            elif why == "queue_full":
+                                ev.insert(ei, (r.tick, o, act, kind))
+                            else:
+                                rejected.append(f"{act.bloonset}:{why}")
+                        elif kind[0] == "react":
+                            pol_results.append((act, bool(ok), why))
+                        elif not ok and kind[0] == "boost":
+                            note = f"boost refused: {why}"
+                if r.stopped is not None and r.stopped.startswith("lives"):
+                    if leak is None:
+                        leak = r.tick - 1
+                    if r.lives(d) < broken_at:
+                        verdict = "broken"
+                        break
+                    stop = StopWhen(lives_below=(None, broken_at) if d == 1 else (broken_at, None))
+                if r.over or r.game_over(d):
+                    death = r.tick - 1
+                    verdict = "dead"
+                    break
+                if plan is not None and sends_in() and gone():
+                    verdict = HELD
+                    break
+            if verdict == "unresolved" and (plan is None or (sends_in() and gone())):
+                verdict = HELD
+            if verdict == HELD and lives0 - r.lives(d) > tol:
+                verdict = "broken"
+        except NativeRequired as e:
+            verdict, note = "error", f"NativeRequired: {e}"
+        lives_end = r.lives(d)
+        self.forks += 1
+        self.ticks += r.tick - start
+        return ForkOutcome(verdict=verdict, set_key=set_key, lives_before=lives0,
+                           lives_lost=max(0, lives0 - lives_end), leak_tick=leak, death_tick=death, end_tick=r.tick,
+                           ticks=r.tick - start, bought=bought, rejected=tuple(rejected), reactions=tuple(reacted),
+                           note=note)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the search
+# ------------------------------------------------------------------------------------------------------------------
+
+#: reaction kinds assumed never to hurt the defence (adding one to a set cannot turn a hold into a break): powers,
+#: abilities, upgrades funded by eco sells. Targeting changes can hurt (measured: Strong targeting loses lives that
+#: First held on the round-10 Park board) and emergency buys compete with ``sell_buy`` for the same cash.
+MONOTONE_KINDS: frozenset[str] = frozenset({"power", "ability", "sell_buy"})
+
+
+def reaction_sets(cat: Sequence[Reaction], max_pairs: int = 3
+                  ) -> tuple[list[tuple[Reaction, ...]], tuple[Reaction, ...], list[tuple[Reaction, ...]]]:
+    """(candidate sets cheapest first: singles then pairs; the joint set ``all``: every monotone reaction
+    (:data:`MONOTONE_KINDS`), the strongest response that cannot be weakened by its own parts; the rescue sets tried
+    when ``all`` fails: each targeting change and each buy alone, and each with ``all``). Pairs combine the cheapest
+    non-buy reactions of different kinds (or two different powers)."""
+    singles = [(r,) for r in cat]
+    joint = tuple(r for r in cat if r.kind in MONOTONE_KINDS)
+    pairs: list[tuple[Reaction, ...]] = []
+    nonbuy = [r for r in cat if r.kind != "buy"]
+    for i, x in enumerate(nonbuy):
+        for y in nonbuy[i + 1:]:
+            if len(pairs) >= max_pairs:
+                break
+            if x.kind != y.kind or (x.kind == "power" and x.power != y.power):
+                pairs.append((x, y))
+    pairs.sort(key=lambda s: (sum(r.price for r in s), reaction_set_key(s)))
+    sets = singles + [p for p in pairs if set(p) != set(joint)]
+    rescue: list[tuple[Reaction, ...]] = []
+    for r in cat:
+        if r.kind in MONOTONE_KINDS:
+            continue
+        rescue.append((r,))
+        if joint and r.kind != "buy":
+            rescue.append(joint + (r,))
+    return sets, joint, rescue
+
+
+def _keys(s: Iterable[Reaction]) -> frozenset[str]:
+    return frozenset(r.key for r in s)
+
+
+def _boost_le(a: RushPlan, b: RushPlan) -> bool:
+    return a.boost == b.boost or a.boost == "none"
+
+
+def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan], policy: ReactionPolicy,
+                         budget: VulnBudget | int | None = None, *, gd: "GameData | None" = None,
+                         opp_cash: float | None = None, tolerance: int = 0, sim_s: float = 15.0,
+                         armed_from: int | None = None, next_decision: int | None = None, period: int = 6,
+                         stamp_delay: int = 0, candidates: Sequence[Any] = (), strip_attacker: bool = False,
+                         require_native: bool = True, forker: VulnForker | None = None,
+                         default_armed: Sequence[str] = (), gate_frac: float = 0.5) -> VulnReport:
+    """Judge the opponent's ``plans`` against our field ``me`` with our reaction policy (module docstring).
+    ``policy``: the live player's policy (only copied); ``armed_from``: the tick the result applies live (default:
+    the state's tick); ``candidates``: emergency purchases offered to the reaction catalogue; ``default_armed``:
+    reaction keys armed when no plan needs a reaction (monotone ones only)."""
+    from bloonsim.analysis._core import get_gd
+
+    t0 = time.perf_counter()
+    gd = get_gd(gd)
+    bud = budget if isinstance(budget, VulnBudget) else VulnBudget(max_forks=int(budget) if budget else 24)
+    vf = forker or VulnForker(state, me, gd, sim_s=sim_s, attacker_cash=opp_cash, tolerance=tolerance,
+                              next_decision=next_decision, period=period, stamp_delay=stamp_delay,
+                              strip_attacker=strip_attacker, require_native=require_native)
+    at = int(state.tick if armed_from is None else armed_from)
+    # one trigger gate for every fork of this think (and the live arming): a fraction of the smallest candidate
+    # rush's RBE, at least the configured floor; eco sends below it do not fire the reactions
+    gate = max(float(policy.cfg.min_rbe), float(gate_frac) * min((p.rbe for p in plans), default=0))
+    cat = reaction_catalogue(vf._ms, gd, me, policy.cfg, candidates=candidates)
+    sets, joint, rescue = reaction_sets(cat, bud.max_pairs)
+    rep = VulnReport(tick=int(state.tick), me=int(me), tolerance=vf.tolerance, armed=(), vulns=[],
+                     catalogue=tuple(r.key for r in cat), plans_total=len(plans),
+                     opp_cash=float(opp_cash if opp_cash is not None else state.players[1 - me].cash),
+                     gate_rbe=gate)
+
+    def left() -> bool:
+        if vf.forks >= bud.max_forks:
+            return False
+        return bud.max_ticks is None or vf.ticks < bud.max_ticks
+
+    def fork(v: RushVuln, rs: tuple[Reaction, ...]) -> ForkOutcome:
+        key = reaction_set_key(rs)
+        o = vf.run_vuln(v.plan, policy.fork_copy(rs, at, gate), set_key=key)
+        v.tried[key] = o.verdict
+        rep.trace.append({"plan": v.plan.key, "cost": round(v.plan.cost, 2), "rbe": v.plan.rbe, **o.as_dict()})
+        return o
+
+    if bud.baseline and plans and left():
+        # natural leaks without any rush, over the longest plan horizon: an allowance on top of the tolerance (the
+        # rush is judged on what it adds; a dying baseline is reported as ``already``)
+        hz = max(vf.horizon_end(p) for p in plans)
+        b = vf.run_vuln(None, policy.fork_copy((), at, gate), set_key="baseline", end_tick=hz)
+        rep.baseline_lost = b.lives_lost
+        rep.trace.append({"plan": "baseline", "cost": 0.0, "rbe": 0, **b.as_dict()})
+        if b.verdict == "dead":
+            rep.already = True
+        vf.allowance = b.lives_lost
+
+    held_free: list[RushVuln] = []  # held without reactions (subset pruning)
+    hopeless: list[RushVuln] = []  # broke even with every reaction (superset pruning)
+    outcomes: dict[tuple[str, str], ForkOutcome] = {}
+
+    def inferred(p: RushPlan) -> str:
+        if not bud.prune:
+            return ""
+        for q in held_free:
+            if (q.plan.family[:1] == p.family[:1] and q.plan.spacing == p.spacing and _boost_le(p, q.plan)
+                    and p.counts_le(q.plan)):
+                return f"held:subset of {q.plan.key}"
+        for q in hopeless:
+            if (q.plan.family[:1] == p.family[:1] and q.plan.spacing == p.spacing and _boost_le(q.plan, p)
+                    and q.plan.counts_le(p)):
+                return f"broken:superset of {q.plan.key}"
+        return ""
+
+    for p in plans:
+        if not left():
+            rep.exhausted = True
+            break
+        v = RushVuln(plan=p)
+        why = inferred(p)
+        if why:
+            v.inferred = why
+            v.verdict = HELD if why.startswith("held") else "broken"
+            v.held_by = "none" if v.verdict == HELD else None
+            rep.vulns.append(v)
+            continue
+        rep.vulns.append(v)
+        v.base = fork(v, ())
+        outcomes[(p.key, "none")] = v.base
+        if v.base.held:
+            v.held_by = "none"
+            held_free.append(v)
+            continue
+        if not cat or not left():
+            continue
+        if joint:
+            oj = fork(v, joint)
+            outcomes[(p.key, reaction_set_key(joint))] = oj
+            if oj.held:
+                v.held_by = reaction_set_key(joint)
+                for rs in sets:  # the cheapest set that holds
+                    if not left():
+                        break
+                    if _keys(rs) == _keys(joint):
+                        continue
+                    o = fork(v, rs)
+                    outcomes[(p.key, reaction_set_key(rs))] = o
+                    if o.held:
+                        v.held_by = reaction_set_key(rs)
+                        break
+                continue
+        for rs in rescue:  # the monotone reactions together failed (or there are none): targeting changes, buys
+            if not left():
+                break
+            o = fork(v, rs)
+            outcomes[(p.key, reaction_set_key(rs))] = o
+            if o.held:
+                v.held_by = reaction_set_key(rs)
+                break
+        if v.held_by is None and all(reaction_set_key(rs) in v.tried for rs in rescue):
+            hopeless.append(v)  # nothing executable holds it (superset pruning)
+
+    # the armed set: credited per needing plan by a direct hold or by containing the plan's held_by
+    needing = [v for v in rep.vulns if v.held_by not in ("none",) and not v.inferred]
+    cands: dict[str, tuple[Reaction, ...]] = {}
+    for v in needing:
+        if v.held_by is not None:
+            for rs in [*sets, joint, *rescue]:
+                if reaction_set_key(rs) == v.held_by:
+                    cands[v.held_by] = rs
+    best: tuple | None = None
+    for key, rs in cands.items():
+        ks = _keys(rs)
+        score = 0
+        for v in needing:
+            if v.tried.get(key) == HELD:
+                score += 1
+            elif v.held_by is not None and v.held_by != "none":
+                hb = cands.get(v.held_by)
+                if hb is not None and _keys(hb) <= ks:
+                    score += 1
+        rank = (-score, sum(r.price for r in rs), key)
+        if best is None or rank < best[0]:
+            best = (rank, rs)
+    armed: tuple[Reaction, ...] = best[1] if best is not None else ()
+    if not armed and default_armed:  # insurance (monotone reactions only: the holds stay holds)
+        armed = tuple(r for r in cat if r.key in set(default_armed) and r.kind in MONOTONE_KINDS)
+    rep.armed = armed
+    akey = reaction_set_key(armed)
+
+    # final verdicts under the armed set
+    risky = any(r.kind not in MONOTONE_KINDS for r in armed)
+    for v in rep.vulns:
+        if v.inferred:
+            continue
+        if v.held_by == "none":
+            v.verdict, v.outcome = HELD, v.base
+            if risky and bud.verify_armed and left():  # a targeting change in the armed set can hurt: check
+                o = outcomes.get((v.plan.key, akey)) or fork(v, armed)
+                v.outcome, v.verdict = o, o.verdict
+            elif risky:
+                v.inferred = f"held without reactions; {akey} not forked (budget)"
+            continue
+        o = outcomes.get((v.plan.key, akey))
+        if o is None and v.held_by is not None and armed and bud.verify_armed and left():
+            o = fork(v, armed)
+            outcomes[(v.plan.key, akey)] = o
+        if o is not None:
+            v.outcome, v.verdict = o, o.verdict
+        elif v.held_by is not None and cands.get(v.held_by) is not None and _keys(cands[v.held_by]) <= _keys(armed):
+            v.verdict, v.inferred = HELD, f"held:{akey} contains {v.held_by}"
+        else:
+            o2 = v.base
+            v.outcome = o2
+            v.verdict = o2.verdict if o2 is not None else "unresolved"
+            if not any(v is h for h in hopeless) and (armed or v.held_by is None):
+                v.inferred = f"armed {akey} not forked (budget)"
+        if any(v is h for h in hopeless) and not v.held:
+            v.inferred = "nothing holds it (all monotone reactions together and every rescue set failed)"
+    rep.vulns.sort(key=lambda v: v.severity())
+    rep.forks, rep.ticks = vf.forks, vf.ticks
+    rep.wall_s = time.perf_counter() - t0
+    return rep
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# fix search: a defence purchase that makes the armed set hold the worst plans
+# ------------------------------------------------------------------------------------------------------------------
+
+def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy: ReactionPolicy,
+                       candidates: Sequence[Any], *, gd: "GameData | None" = None, opp_cash: float | None = None,
+                       threats: int = 2, sim_s: float = 15.0, armed_from: int | None = None,
+                       next_decision: int | None = None, period: int = 6, stamp_delay: int = 0,
+                       plan_discount: float = 0.5, strip_attacker: bool = False, max_forks: int = 24) -> Any:
+    """``search.fix_search`` for the vulnerability finder: each candidate purchase is bought at the fork point (its
+    price given as extra cash, as ``fix_search`` does) and the worst ``threats`` failing plans are forked with the
+    report's armed reaction set; the cheapest candidate that holds them all, else the one losing the fewest lives
+    (deaths and unresolved forks penalised as in ``search``). Returns a ``search.FixReport``."""
+    from bloonsim.analysis._core import get_gd
+    from bloonsim.decision.search import DEATH_PENALTY, UNRESOLVED_PENALTY, FixReport
+
+    gd = get_gd(gd)
+    worst = [v for v in report.failing if v.verdict != "error"][: max(1, threats)]
+
+    def loss(o: ForkOutcome | None) -> int:
+        if o is None:
+            return UNRESOLVED_PENALTY
+        return o.lives_lost + (DEATH_PENALTY if o.verdict == "dead" else 0) + (
+            UNRESOLVED_PENALTY if o.verdict == "unresolved" else 0)
+
+    base_lost = sum(loss(v.outcome or v.base) for v in worst)
+    if not worst or not candidates:
+        return FixReport(choice=None, held_all=False, lives_lost=base_lost, baseline_lost=base_lost)
+    at = int(state.tick if armed_from is None else armed_from)
+    table = []
+    best: tuple | None = None
+    forks = 0
+    for i, c in enumerate(candidates):
+        if forks + len(worst) > max_forks:
+            break
+        vf = VulnForker(state, me, gd, sim_s=sim_s, attacker_cash=opp_cash, tolerance=report.tolerance,
+                        next_decision=next_decision, period=period, stamp_delay=stamp_delay,
+                        strip_attacker=strip_attacker, defender_cash_bonus=float(c.cost))
+        vf.allowance = report.baseline_lost
+        for a in c.actions:  # bought at the fork point, before any rush
+            vf.base.submit(me, a)
+        held = True
+        lost = 0
+        for v in worst:
+            o = vf.run_vuln(v.plan, policy.fork_copy(report.armed, at, report.gate_rbe),
+                            set_key=report.armed_key + "|" + c.label)
+            forks += 1
+            held = held and o.held
+            lost += loss(o)
+        table.append((c.label, c.cost, held, lost))
+        rank_cost = c.cost * (float(plan_discount) if getattr(c, "kind", "") == "plan" else 1.0)
+        key = (0 if held else 1, rank_cost if held else lost, rank_cost if not held else 0.0, i)
+        if best is None or key < best[0]:
+            best = (key, c, held, lost)
+    if best is None:
+        return FixReport(choice=None, held_all=False, lives_lost=base_lost, baseline_lost=base_lost, table=table)
+    _, choice, held, lost = best
+    if not held and lost >= base_lost:
+        return FixReport(choice=None, held_all=False, lives_lost=base_lost, baseline_lost=base_lost, table=table)
+    return FixReport(choice=choice, held_all=held, lives_lost=lost, baseline_lost=base_lost, table=table)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# candidates from the belief, and the checkpoint judge (B9: checkpoints consume the finder's verdict)
+# ------------------------------------------------------------------------------------------------------------------
+
+def power_avail_from_belief(belief: Any, tick: int) -> Any:
+    """The opponent's Bloon Boost for the rush lattice from the interval belief (``OpponentBelief.powers``: uses
+    left, earliest ready time); None when the belief has no power view (the state's trackers are used)."""
+    from bloonsim.analysis._core import BLOON_BOOST
+    from bloonsim.decision.rushes import PowerAvail
+
+    if belief is None or not hasattr(belief, "powers") or not callable(belief.powers):
+        return None
+    for pb in belief.powers(int(tick)):
+        if pb.power == BLOON_BOOST:
+            return PowerAvail(float(pb.ready_in_lo) if pb.uses_left > 0 else None)
+    return PowerAvail(None)
+
+
+def opponent_plans(state: "MatchState", me: int, gd: "GameData", *, cash: float, income: float | None = None,
+                   belief: Any = None, spacing_options: str = "allout", max_plans: int = 12, max_variants: int = 6,
+                   max_pairs: int = 4, horizon_s: float = 6.0) -> list[RushPlan]:
+    """The opponent's candidate rushes: :func:`.rushes.enumerate_for_state` for their side with the belief's cash
+    upper bound and Bloon Boost window."""
+    from bloonsim.decision.rushes import enumerate_for_state
+
+    return enumerate_for_state(state, 1 - me, gd, cash=cash, income=income,
+                               powers=power_avail_from_belief(belief, int(state.tick)),
+                               spacing_options=spacing_options, max_plans=max_plans, max_variants=max_variants,
+                               max_pairs=max_pairs, horizon_s=horizon_s)
+
+
+def checkpoint_judge(gd: "GameData", me: int, policy: ReactionPolicy, *, belief: Any = None, max_forks: int = 8,
+                     max_plans: int = 6, tolerance_frac: float = 0.10, sim_s: float = 15.0, period: int = 6,
+                     spacing_options: str = "allout", default_armed: Sequence[str] = ()) -> Any:
+    """A ``holds`` function for :func:`.checkpoints.reserve_schedule` (``judge=``): whether our board, with the
+    first plan steps bought at the fork point, holds every rush of the lattice the checkpoint's opponent cash bound
+    buys (``rushes.enumerate_for_state`` at the checkpoint's round), with our full reaction set. Returns
+    ``(held, detail)``."""
+
+    def judge(cp: Any, state: "MatchState", steps: Sequence[Any]) -> tuple[bool, str]:
+        cost = float(sum(s.cost for s in steps))
+        plans = opponent_plans(state, me, gd, cash=float(cp.opp_cash_hi), income=float(cp.opp_income_hi),
+                               belief=belief, spacing_options=spacing_options, max_plans=max_plans)
+        if not plans:
+            return True, f"cp{cp.round}:k{len(steps)}:no plans"
+        tol = min(1000, int(int(state.players[me].lives) * float(tolerance_frac)))
+        vf = VulnForker(state, me, gd, sim_s=sim_s, attacker_cash=float(cp.opp_cash_hi), tolerance=tol,
+                        period=period, defender_cash_bonus=cost)
+        for s in steps:
+            for a in s.actions:
+                vf.base.submit(me, a)
+        rep = find_vulnerabilities(state, me, plans, policy, VulnBudget(max_forks=max_forks), gd=gd,
+                                   forker=vf, default_armed=default_armed)
+        worst = rep.failing[0] if rep.failing else None
+        return rep.safe, (f"cp{cp.round}:k{len(steps)}:{'held' if rep.safe else 'NOT held'} armed={rep.armed_key} "
+                          f"forks={rep.forks}" + (f" worst={worst.plan.key}:{worst.verdict}" if worst else ""))
+
+    return judge
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# players for played-match checks (the B3 acceptance test) and replays
+# ------------------------------------------------------------------------------------------------------------------
+
+class PlanSender:
+    """Plays one :class:`~.rushes.RushPlan` as the attacker of a live match exactly as a fork does: each send at its
+    purchase tick, Bloon Boost at its tick, a send refused for a full queue again at the next decision. Use with
+    ``decision_period_ticks=1``."""
+
+    name = "plan_sender"
+
+    def __init__(self, plan: RushPlan) -> None:
+        self.plan = plan
+        self._ev: list[tuple[int, int, Any]] = []
+        self._sent: dict[tuple, int] = {}
+
+    def reset(self, info: Any) -> None:
+        from bloonsim.analysis._core import BLOON_BOOST
+        from bloonsim.match.actions import ActivatePower, SendBloons
+
+        p = self.plan
+        ev = [(t, i, SendBloons(so.bloonset, camo=so.camo, regrow=so.regrow))
+              for i, (so, t) in enumerate(zip(p.sends, p.purchase_ticks))]
+        if p.boost_tick is not None:
+            ev.append((p.boost_tick, len(p.sends), ActivatePower(BLOON_BOOST)))
+        self._ev = sorted(ev, key=lambda e: (e[0], e[1]))
+
+    def act(self, obs: Any) -> list[Any]:
+        from bloonsim.match.actions import SendBloons
+
+        retry = []
+        for r in obs.action_results:
+            if not r.accepted and isinstance(r.action, SendBloons) and r.reason is not None \
+                    and r.reason.value == "queue_full":
+                retry.append(r.action)
+        out = list(retry)
+        while self._ev and self._ev[0][0] <= obs.tick:
+            out.append(self._ev.pop(0)[2])
+        return out
+
+
+class PolicyPlayer:
+    """A defender that only runs a :class:`~.reactions.ReactionPolicy` (no eco, no builds): the live side of the
+    B3 acceptance test. ``bind_match`` gives it the match for the ``SEND_STARTED`` events, as ``SearchPlayer``."""
+
+    name = "policy"
+
+    def __init__(self, policy: ReactionPolicy) -> None:
+        self.policy = policy
+        self._match: Any = None
+        self.issued: list[tuple[int, str]] = []
+
+    def bind_match(self, match: Any) -> None:
+        self._match = match
+
+    def reset(self, info: Any) -> None:
+        pass
+
+    def act(self, obs: Any) -> list[Any]:
+        acts = self.policy.live(obs, self._match.state if self._match is not None else None)
+        for a in acts:
+            self.issued.append((int(obs.tick), repr(a)))
+        return acts
+
+
+__all__ = ["ForkOutcome", "PlanSender", "PolicyPlayer", "RushVuln", "VulnBudget", "VulnForker", "VulnReport",
+           "find_vulnerabilities", "fix_with_reactions", "reaction_sets"]
