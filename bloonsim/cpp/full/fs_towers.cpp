@@ -76,7 +76,7 @@ void advance_sequence(Tower& t, i64 slot) {
     }
 }
 
-static std::vector<i64> runnable_slots(Tower& t, const TowerSpec& ts) {
+std::vector<i64> runnable_slots(Tower& t, const TowerSpec& ts) {
     std::vector<i64> slots;
     for (auto& ws : t.weapons)
         if (ws.present) slots.push_back(ws.slot);

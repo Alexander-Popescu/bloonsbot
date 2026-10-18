@@ -27,6 +27,7 @@
 #include "fs_modifiers.cpp"
 #include "fs_collectables.cpp"
 #include "fs_actions.cpp"  // [C3] native tower actions
+#include "fs_aircraft.cpp"  // package 6: aircraft
 
 namespace fs {
 
@@ -390,6 +391,7 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     init_keys2();
     init_keys_mod();
     init_keys_actions();
+    init_keys_air();
     DataType.tp_name = "bloonsim._cfull.Data";
     DataType.tp_basicsize = sizeof(PyData);
     DataType.tp_flags = Py_TPFLAGS_DEFAULT;
@@ -417,7 +419,8 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // placement_radius; 6: tower tuple + bank, collectable / hover_collect / randomfire task tuples (package 5);
     // 7: tower / projectile packs carry modifiers / snapshots, modifier live-task packs, TowerModifier nodes, AoE
     // use_range_modifier, projectile lifetime_raw (package 4); 8: [C3] native tower actions (pending extra tuple,
-    // loadouts in the config tuple, the actions pack, spec "life", Data.add_mask / set_spec_compiler, Sim.step stop)
-    PyModule_AddIntConstant(m, "ABI", 8);
+    // loadouts in the config tuple, the actions pack, spec "life", Data.add_mask / set_spec_compiler, Sim.step stop);
+    // 9: package 6 aircraft (tower tuple + AirState tuple, player tuple + cursor, spec "air", ForwardFiring weapons)
+    PyModule_AddIntConstant(m, "ABI", 9);
     return m;
 }

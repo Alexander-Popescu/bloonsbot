@@ -1206,6 +1206,7 @@ bool tower_actions_precheck(const State& s) {
     for (auto& a : s.pending) {
         if (a.tick > s.tick) break;
         if (a.kind < 3) continue;
+        if (!air_action_native(s, a)) return false;  // package 6 fs_aircraft.cpp
         int p = (int)(a.player & 1);
         switch (a.kind) {
             case PA_PLACE: {

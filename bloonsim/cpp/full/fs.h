@@ -436,6 +436,7 @@ struct WeaponSpec {
     bool has_wfp = false;
     double wfp_a0 = 0.0, wfp_r = 0.0;
     bool sprite_draw = false;
+    bool forward_firing = false;  // [RE-AIR] ForwardFiring (+0xf4): fire along the tower rotation (package 6)
     BankParams bank;  // MaxMoney / InterestMultiplier (fs_collectables.h)
     std::vector<TaskNode> tasks;
 };

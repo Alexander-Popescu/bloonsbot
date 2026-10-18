@@ -48,6 +48,10 @@ struct Ctx;
 void init_keys_air();
 void apply_cursor(State& s);    // match.match.apply_cursor (end of APPLY_ACTIONS)
 void process_aircraft(Ctx& c);  // the AIRCRAFT phase (engine.subtowers.process_aircraft) of field c.slot
+struct PendingAction;
+// fs_actions.cpp tower_actions_precheck: false when a due tower action touches an aircraft or a tower with aircraft
+// in a way fs_actions.cpp does not apply (the tick then runs on Python)
+bool air_action_native(const State& s, const PendingAction& a);
 
 // import / export hooks (fs_io.cpp)
 bool air_spec_from(PyObject* d, AirSpec* a);  // the spec pack's "air": absent / None | dict

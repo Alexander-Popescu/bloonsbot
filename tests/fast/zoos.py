@@ -77,6 +77,14 @@ FIXED: dict[str, Zoo] = {
     # each engine (the native fire-time handler)
     "ability_fire": Zoo(("DartMonkey@2/4", "MonkeyVillage@2/4", "TackTower"), 2, 27, "mine",
                         prelude=("begin_abilities",)),
+    # package 6 (fs_aircraft.cpp): Monkey Ace FollowPath planes (figure-8 / circle paths; 4/0 Spectre fires in
+    # sequence), Heli Pilot list aircraft in FollowPlayer (fixed movement target), Villages over aircraft
+    "ace": Zoo(("MonkeyAce", "MonkeyAce@2/0", "MonkeyAce@1/0", "MonkeyAce@4/0"), 0, 25, "park",
+               loadout=("MonkeyAce", "DartMonkey", "TackTower")),
+    "heli": Zoo(("HeliPilot", "HeliPilot@2/0", "HeliPilot@3/2", "HeliPilot@1/3"), 0, 25, "park",
+                loadout=("HeliPilot", "DartMonkey", "TackTower")),
+    "air_village": Zoo(("MonkeyAce@2/0", "HeliPilot@2/1", "MonkeyVillage@2/2", "HeliPilot@0/2"), 0, 26, "mine",
+                       loadout=("MonkeyAce", "HeliPilot", "MonkeyVillage")),
 }
 
 

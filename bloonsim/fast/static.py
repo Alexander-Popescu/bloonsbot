@@ -253,6 +253,12 @@ PACKAGE5_TOWER_TYPES: frozenset[str] = frozenset({"BananaFarm", "MonkeyFarmer"})
 #: TowerState.flags keys the C++ tower code reads / writes (fs_weapons.cpp, fs_towers.cpp)
 NATIVE_TOWER_FLAGS: frozenset[str] = frozenset({"has_aura", "seq_groups", "seq_pos", "rotation_deg", "rot_game",
                                                 "can_rotate", "facing", "sold"})  # [C3] sold: fs_towers removal
+#: [package 6] TowerState.flags keys of a list aircraft (engine.towers.create_tower parent_type, engine.aircraft
+#: _new_state air / rotates_to_target, set_rotation rotation_deg / facing): fs_aircraft.cpp
+NATIVE_AIRCRAFT_FLAGS: frozenset[str] = frozenset({"parent_type", "has_aura", "air", "rotates_to_target", "rotation_deg",
+                                                   "facing", "seq_groups", "seq_pos", "can_target_camo"})
+#: [package 6] tower types whose list aircraft fly natively (fs_aircraft.cpp): see PERFORMANCE.md §9 "Package 6 status"
+PACKAGE6_TOWER_TYPES: frozenset[str] = frozenset({"MonkeyAce", "HeliPilot"})
 #: WeaponState.private keys: FiresOnRoundEnd round count, [tv-super] weapon sprite angle and last fire direction
 NATIVE_WEAPON_PRIVATE: frozenset[str] = frozenset({"rounds_since_shot", "sprite_rot", "aim_dir"})
 #: ProjectileState.private keys of a native projectile (spawn_projectile's keys, then payload / hit id / the world
@@ -572,9 +578,9 @@ def _weapon(gd: "GameData", w: Any, ref: tuple) -> dict[str, Any]:
     from bloonsim.engine.weapons import base_cooldown, base_fire_delay
 
     p = w.params
-    for bad in ("UseBloonStore", "ForwardFiring"):
-        if p.get(bad):
-            raise SpecUnsupported(f"weapon:{bad}")
+    if p.get("UseBloonStore"):
+        raise SpecUnsupported("weapon:UseBloonStore")
+    # [package 6] ForwardFiring (Heli Pilot): fs_weapons.cpp fires along flags["rotation_deg"] (weapons.fire)
     # [package 5] the bank weapon (collectables._bank_params: "MaxMoney" in params)
     bank = (float(p.get("MaxMoney", 0.0)), float(p.get("InterestMultiplier", 1.0))) if "MaxMoney" in p else None
     mx = p.get("MaxShots")
@@ -609,6 +615,7 @@ def _weapon(gd: "GameData", w: Any, ref: tuple) -> dict[str, Any]:
         "rounds_between_shots": int(p.get("NumberOfRoundsBetweenShots", 0) or 0),
         "can_target_underground": bool(p.get("CanTargetUnderground", False)),
         "show_range": bool(p.get("ShowRange", True)), "bank": bank,
+        "forward_firing": bool(p.get("ForwardFiring")),
         "tasks": [_node(gd, w, t, (i,)) for i, t in enumerate(w.tasks)],
     }
 
@@ -673,6 +680,112 @@ def compile_spec(gd: "GameData", type_name: str, seq: tuple[int, ...]) -> dict[s
         "weapons": weapons,
         "life": _life(gd, type_name, tuple(seq), rt, tf),
     }
+
+
+def aircraft_type_of(gd: "GameData", parent_type: str, seq: tuple[int, ...]) -> str:
+    """The list aircraft's type (``AircraftList[0]`` of the resolved parent, engine.subtowers.spawn_aircraft)."""
+    from bloonsim.engine.subtowers import tower_ref_name
+
+    prt = gd.resolved(parent_type, tuple(seq))
+    td = gd.towers.get(parent_type)
+    names = prt.tower_fields.get("AircraftList", (td.raw if td is not None else {}).get("AircraftList", ())) or ()
+    if not names:
+        raise SpecUnsupported(f"{parent_type}: no AircraftList")
+    return tower_ref_name(names[0])
+
+
+def aircraft_spec_key(parent_type: str, seq: tuple[int, ...]) -> str:
+    return f"aircraft|{parent_type}|{','.join(str(int(s)) for s in seq)}"
+
+
+def compile_aircraft_spec(gd: "GameData", parent_type: str, seq: tuple[int, ...]) -> dict[str, Any]:
+    """[package 6] The spec of a placed tower's list aircraft: ``gd.resolved(parent, seq).aircraft`` with the
+    aircraft type's own raw fields as the fallback (engine.towers.tower_field on ``kind == "aircraft"``), weapon
+    references ``("aircraft", parent, seq, slot)`` (engine.towers.weapon_ref), the sprite FirePosition of the aircraft
+    type at the parent's tiers (engine.weapons.launch_position) and the flight fields (engine.aircraft.radius /
+    speed, RotatesToTarget). Refused: a real-time Duration (removal by lifetime)."""
+    from bloonsim.engine.towers import _has_aura
+
+    type_name = aircraft_type_of(gd, parent_type, seq)
+    rt = gd.resolved(parent_type, tuple(seq)).aircraft
+    if rt is None:
+        raise SpecUnsupported(f"{parent_type}{tuple(seq)}: no aircraft body")
+    td = gd.towers.get(type_name)
+    raw = td.raw if td is not None else {}
+
+    def tf(name: str, default: Any) -> Any:
+        v = rt.tower_fields[name] if name in rt.tower_fields else raw.get(name, default)
+        return default if v is None else v
+
+    dur = tf("Duration", None)
+    if dur is not None and float(dur) > 0:
+        raise SpecUnsupported("aircraft Duration")
+    weapons: list[Any] = []
+    for slot, w in enumerate(rt.weapons):
+        weapons.append(None if w is None else _weapon(gd, w, ("aircraft", parent_type, tuple(seq), slot)))
+    tfm = rt.tower_fields.get("TargetingMode")
+    ammo = []
+    for w in rt.weapons:
+        p = w.params if w is not None else {}
+        ammo.append(None if w is None or p.get("TotalAmmo") is None else int(p.get("RemainingAmmo", p["TotalAmmo"])))
+    life = {"reason": "aircraft", "targeting": str(tf("TargetingMode", "First")),
+            "tf_mode": None if tfm is None else str(tfm), "avail": [], "allowed": [],
+            "placement_seq": [int(s) for s in (tf("PlacementFiringSequence", ()) or ())],
+            "rotates": bool(tf("RotatesToTarget", True)), "has_aura": bool(_has_aura(rt)),
+            "swapped_last": [int(s) for s in rt.swapped_slots_last], "active_slots": [bool(a) for a in rt.active_slots],
+            "sets_target_mode": False, "placement_radius": float(tf("PlacementRadius", 0.0) or 0.0), "new_ammo": ammo}
+    return {
+        "type_name": type_name, "can_target_camo": bool(tf("CanTargetCamo", False)),
+        "target_is_weapon_origin": bool(tf("TargetIsWeaponOrigin", False)),
+        "fires_in_sequence": bool(tf("FiresWeaponsInSequence", False)),
+        "firing_sequence": [tuple(int(s) for s in g) for g in (tf("FiringSequence", ()) or ())],
+        "can_spot_for_towers": bool(tf("CanSpotForTowers", True)),
+        "use_default_range_circle": bool(tf("UseDefaultRangeCircle", False)),
+        "default_range_size": float(tf("DefaultRangeSize", 0.0)),
+        "fire_pos": _tower_fire_pos(gd, type_name, tuple(seq)),
+        "placement_radius": float(tf("PlacementRadius", 0.0) or 0.0),
+        "weapons": weapons,
+        "life": life,
+        "air": {"radius": f32(float(tf("AircraftRadius", 0.0))), "speed": f32(float(tf("AircraftSpeed", 0.0))),
+                "rotates": bool(tf("RotatesToTarget", False))},
+    }
+
+
+def ensure_aircraft_spec(gd: "GameData", data: Any, parent_type: str, seq: tuple[int, ...]) -> int:
+    """Index of the compiled list-aircraft spec of the placed tower ``(parent_type, seq)`` (compiled once)."""
+    memo = _SPECS.setdefault(gd, {})
+    key = aircraft_spec_key(parent_type, seq)
+    hit = memo.get(key)
+    if isinstance(hit, int):
+        return hit
+    if isinstance(hit, str):
+        raise SpecUnsupported(hit)
+    try:
+        pack = compile_aircraft_spec(gd, parent_type, tuple(seq))
+    except SpecUnsupported as e:
+        memo[key] = str(e)
+        raise
+    idx = data.add_spec(key, pack)
+    memo[key] = idx
+    if _has_status_node(pack["weapons"]):
+        STATUS_SPECS.add(key)
+    return idx
+
+
+def ref_spec_key(ref: Any) -> str:
+    """The spec key of a task reference ``("tower" | "aircraft", type, seq, slot)``."""
+    if ref[0] == "aircraft":
+        return aircraft_spec_key(ref[1], tuple(ref[2]))
+    return spec_key(ref[1], tuple(ref[2]))
+
+
+def ensure_ref_spec(gd: "GameData", data: Any, ref: Any) -> int:
+    """The spec index of a task reference (tower or list-aircraft weapon); SpecUnsupported otherwise."""
+    if ref[0] == "aircraft":
+        return ensure_aircraft_spec(gd, data, ref[1], tuple(ref[2]))
+    if ref[0] != "tower":
+        raise SpecUnsupported(f"reference {ref[0]}")
+    return ensure_spec(gd, data, ref[1], tuple(ref[2]))
 
 
 def _spec_compiler(gd_ref: "weakref.ref[Any]") -> Any:

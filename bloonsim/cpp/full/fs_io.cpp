@@ -694,6 +694,8 @@ static bool weapon_from(PyObject* d, WeaponSpec* w) {
               dk_bool(d, "targets_independently", &w->targets_independently) &&
               dk_bool(d, "sprite_draw", &w->sprite_draw) && col_weapon_from(d, &w->bank);
     if (!ok) return false;
+    if (PyObject* ff = PyDict_GetItemString(d, "forward_firing"))  // package 6 (absent = False)
+        if (!as_bool(ff, &w->forward_firing)) return false;
     PyObject* wfp = getk(d, "wfp");  // None or (a0, r)
     if (!wfp) return false;
     if (wfp != Py_None) {
@@ -760,6 +762,7 @@ int data_add_spec(Data* D, PyObject* key, PyObject* d) {
         ts->weapons.push_back(std::move(w));
     }
     if (!life_from(d, ts.get())) return -1;  // [C3] fs_actions.cpp
+    if (!air_spec_from(d, &ts->air)) return -1;  // package 6 fs_aircraft.cpp
     int idx = (int)D->specs.size();
     D->specs.push_back(std::move(ts));
     D->spec_index.emplace(k, idx);
@@ -1034,7 +1037,8 @@ static bool int_list_types(const Data& d, PyObject* tup, std::vector<int>* out) 
 //          sequence_pos, private)
 static bool tower_from(const Data& d, PyObject* o, Tower& t) {
     Seq s(o);
-    if (!s.ok() || s.size() != 21) { PyErr_SetString(PyExc_ValueError, "tower tuple"); return false; }
+    if (!s.ok() || s.size() != 22) { PyErr_SetString(PyExc_ValueError, "tower tuple"); return false; }
+    if (!air_from(s[21], t)) return false;  // package 6 fs_aircraft.cpp (flags["air"] holds a None placeholder)
     if (!col_bank_from(s[19], t)) return false;  // fs_collectables.cpp
     if (!mods_from(s[20], &t.mods)) return false;  // fs_modifiers.cpp
     i64 spec;
@@ -1092,11 +1096,11 @@ static PyObject* tower_to(const Tower& t) {
     PyObject* aim;
     if (t.has_aim) aim = Py_BuildValue("(dd)", t.aim_x, t.aim_y);
     else { aim = Py_None; Py_INCREF(aim); }
-    return Py_BuildValue("(LOddNONNLLdONLNOONiNN)", t.id, pystr(t.type_name), t.x, t.y, ints_to_tuple(t.upgrade_seq),
+    return Py_BuildValue("(LOddNONNLLdONLNOONiNNN)", t.id, pystr(t.type_name), t.x, t.y, ints_to_tuple(t.upgrade_seq),
                          pystr(t.kind), opt_int_py(t.has_parent, t.parent_id), ints_to_list(t.children), t.owner,
                          t.placed_tick, t.total_spent, pystr(t.targeting), aim, t.rng_state, ws,
                          t.modifiers_dirty ? Py_True : Py_False, t.enabled ? Py_True : Py_False, dict_to_py(t.flags), t.spec,
-                         col_bank_to(t), mods_to(t.mods));
+                         col_bank_to(t), mods_to(t.mods), air_to(t));
 }
 
 // ---- live tasks (projectiles) ----
@@ -1302,8 +1306,13 @@ static PyObject* side_to(const Data& d, const Side& sd) {
 
 static bool player_from(const Data& d, PyObject* o, Player& p) {
     Seq t(o);
-    if (!t.ok() || t.size() != 17) { PyErr_SetString(PyExc_ValueError, "player tuple"); return false; }
+    if (!t.ok() || t.size() != 18) { PyErr_SetString(PyExc_ValueError, "player tuple"); return false; }
     if (!as_i64(t[0], &p.index)) return false;
+    if (t[17] != Py_None) {  // package 6: PlayerState.cursor (x, y)
+        Seq cu(t[17]);
+        if (!cu.ok() || cu.size() != 2 || !as_f64(cu[0], &p.cursor_x) || !as_f64(cu[1], &p.cursor_y)) return false;
+        p.has_cursor = true;
+    }
     p.loadout = t[1];
     Py_INCREF(p.loadout);
     if (!as_f64(t[2], &p.cash) || !as_f64(t[3], &p.income) || !as_i64(t[4], &p.lives) ||
@@ -1333,11 +1342,14 @@ static PyObject* player_to(const Player& p) {
     for (size_t i = 0; i < p.powers.size(); i++)
         PyList_SET_ITEM(pw, i, Py_BuildValue("(OLLd)", pystr(p.powers[i].power), p.powers[i].max_uses, p.powers[i].uses,
                                              p.powers[i].elapsed));
-    return Py_BuildValue("(LOddLdddNdLONNNdN)", p.index, p.loadout, p.cash, p.income, p.lives, p.income_timer,
+    PyObject* cur;
+    if (p.has_cursor) cur = Py_BuildValue("(dd)", p.cursor_x, p.cursor_y);
+    else { cur = Py_None; Py_INCREF(cur); }
+    return Py_BuildValue("(LOddLdddNdLONNNdNN)", p.index, p.loadout, p.cash, p.income, p.lives, p.income_timer,
                          p.income_multiplier, p.game_time, pw, p.global_power_lock, p.send_unlock_reducers,
                          p.game_over ? Py_True : Py_False, opt_float_py(p.has_sync_cash, p.synced_cash),
                          opt_float_py(p.has_sync_income, p.synced_income), stats_to(p.stats), p.net_tick_timer,
-                         opt_int_py(p.has_sync_lives, p.synced_lives));
+                         opt_int_py(p.has_sync_lives, p.synced_lives), cur);
 }
 
 static bool pending_from(PyObject* o, PendingAction* a) {
