@@ -927,20 +927,28 @@ A-62, A-63, A-66..A-69 of `cpp_resync_a.md`, marked `[pkg8]`); routing in `bloon
 
 | category | native | refused (reason) |
 |---|---|---|
-| Tower | Boost, ImprovedBoost, IntenseBoost, LongBoost, Empowered, PopBoost, RangeBoost (B-142); BigBloonBeatdown, BigBloonBuster, BigBloonSlow, CamoShred, DamageBoost (B-143: TargetAll / ApplyOnSpawn statuses, live `status_on_spawn`); MegaBoost (B-145: the seeded free upgrade pass, `pw_precheck` checks every upgrade of the pass before the tick) | Snipe (B-144: weapon target and Effect sub-tasks, package 3) |
-| Track | RedHotSpikes, BetterBundles, EvenBetterBundles, BestBundles, MonkeyGlue, LotsOfGlue, MonkeyAcid (B-146: drop point, transient power tower, `power_context`) | the InstantUse track powers (B-147: TimerFire, FireOverTime / ChainTasks, ScreenWipe, CreateAtPathPoint, RandomFire + MotionCurve, package 3) |
+| Tower | Boost, ImprovedBoost, IntenseBoost, LongBoost, Empowered, PopBoost, RangeBoost (B-142); BigBloonBeatdown, BigBloonBuster, BigBloonSlow, CamoShred, DamageBoost (B-143: TargetAll / ApplyOnSpawn statuses, live `status_on_spawn`); MegaBoost (B-145: the seeded free upgrade pass, `pw_precheck` checks every upgrade of the pass before the tick); Snipe (B-144: `strongest_bloon` = GetStrongestBloon, the Effect sub-task with its TaskSpec embedded) | - |
+| Track | RedHotSpikes, BetterBundles, EvenBetterBundles, BestBundles, MonkeyGlue, LotsOfGlue, MonkeyAcid (B-146: drop point, transient power tower, `power_context`); ExplodingMegaPineapples, LightningBolts, GlueStorm, SpikeStorm, Juggerlanche, Shield (B-147: `instant_use_position`, package 3's TimerFire / AoE Duration / ChainTasks / RandomFire, fs_powers.cpp FireOverTime / ScreenWipe / CreateAtPathPoint with the counted power tower) | - |
 | Sabotage | all 13 (B-148, Knock Out's picked tower, the profile tasks and UI gates) | - |
 | Economy | all 13 (B-149) | - |
 | Bloon | all 14 (B-140 / B-141: `pw_apply_at_spawn` = `powers_bloon.apply_at_spawn`, upkeep with RemoveModifier, Mega Boost's modifier, Camo Regrow Efficiency on the generic Self branch) | - |
 
-A Mega Boost pass that reaches a non-native upgrade spec (e.g. Tack 0/4), an upgrade of a sub-tower, or that shares
+Only the cards without a weapon (BLANK, Bounty, ...) are refused ("no weapon"). Live tasks fired without a task
+reference (Snipe's Effect) carry the TaskSpec: `TaskNode::obj` (static.py, power weapons only) -> `LiveTask::emb`,
+the last entry of every package-3 live tuple (`bridge._live_pack` / `fast/powers.py live_ref`); package-3 live tasks
+of a `("weapon", ...)` reference (Pineapples' TimerFire, Glue Storm's AoE, the bolts' chains) import too. Shield's
+exit points are `powers_track.shield_points`, computed by `static.ensure_map` (add_map's optional 8th argument).
+
+A Mega Boost pass that reaches a non-native upgrade spec (e.g. Engineer 4/0), an upgrade of a sub-tower, or that shares
 its tick with a tower action of the caster runs that tick on Python (`fast/powers.py:mega_reason` names it). The C++
 fix of B-141: a second speed spawn modifier no longer replaces the first (Python and the game keep the first), and
 `pop_one` no longer reads `back()` of an empty Regen history (an upgraded regrow bloon).
 
 **Tests.** `tools/diff_engines.py --strict --every 1`: zoos `power_bloon` (round 26, park: every Bloon power, sends
 with camo / regrow, rank-ups of natural and sent bloons, Ceramics into halved sent MOABs) and `power_bloon2` (round
-32, mine), `power_mega`, every tick native, no divergence. `tests/fast/test_powers_native.py` (zoos, Bloon power
+32, mine), `power_mega`, `power_instant` (Glue Storm, Spike Storm, Pineapples, three Snipes; 2400 ticks) and
+`power_live` (Lightning Bolts x3, Juggerlanche x2, Shield; 2400 ticks), every tick native, no divergence.
+`tests/fast/test_powers_native.py` (zoos, the Snipe target, live track / embedded-spec round trips, Bloon power
 effects, Mega Boost pass / refusals, state round trips with an in-flight `bloon_boost`, the random power stream now
 with every Bloon power), `tests/powers/test_bloon_powers.py` (routing: every Bloon power native, empty Regen history
 and overlapping speed modifiers digest-equal, an unreadable filter refused).
