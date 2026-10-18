@@ -118,7 +118,9 @@ def run_job(forker: Any, job: ForkJob) -> Any:
         return forker.run(job.plan, job.reactions, leak_hint=job.leak_hint, end_tick=job.end_tick)
     if job.kind == "vuln":
         forker.allowance = int(job.allowance)
-        return forker.run_vuln(job.plan, job.policy, set_key=job.set_key, end_tick=job.end_tick)
+        # the fork mutates its policy: run a copy, so the job (e.g. its escalated re-run) stays as built
+        pol = job.policy.fork_copy() if job.policy is not None else None
+        return forker.run_vuln(job.plan, pol, set_key=job.set_key, end_tick=job.end_tick)
     raise ValueError(f"unknown fork job kind {job.kind!r}")
 
 
@@ -452,7 +454,12 @@ class ForkPool:
                 child.close()
                 self._w.append(_Worker(proc=p, conn=parent))
             for w in self._w:
-                w.conn.send_bytes(gd_blob)
+                try:
+                    w.conn.send_bytes(gd_blob)
+                except OSError as e:
+                    w.proc.join(timeout=5.0)
+                    raise ForkPoolError("init", f"worker exited during start-up (exit code {w.proc.exitcode}; a "
+                                                f"script that starts a pool needs the __main__ guard): {e}") from e
             for w in self._w:
                 msg = self._recv(w, startup=True)
                 if msg[0] != "ready":

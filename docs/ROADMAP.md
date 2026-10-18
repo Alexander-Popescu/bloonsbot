@@ -258,7 +258,13 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   every fork in `SearchPlayer.vuln_trace`; checkpoints take its verdict (`checkpoints.reserve_schedule(judge=)`,
   `vulnfinder.checkpoint_judge`). Budget 24 forks / 60k ticks per think (as B8), measured 1.5 forks per 0.1 s on one
   core. Open: the tolerance is still there (`vuln_tolerance_frac` 10 % + the no-rush baseline's leaks) until B10;
-  a blimp-hole test; one shared B8/B9 budget; unresolved forks fail rather than escalate.
+  a blimp-hole test.
+  Status 2026-10-18 (`dec-forkpool`, B8 + B9): one fork executor for both finders (`decision/forkpool.py`:
+  in-process or a persistent spawn pool, `SearchConfig.fork_workers`; base sent once per think, speculative
+  prefetch, budgets counted on consumption so decisions are identical on any worker count; hard failure on a Python
+  tick, a dead worker or a stale build); unresolved forks escalate once (horizon x `fork_escalate` = 2) within the
+  think's budget and the trace says so; one budget per decision cycle shared by both thinks (`fork_cycle_forks` /
+  `fork_cycle_ticks`, priority rule `fork_priority`). FORKPOOL_ROADMAP
 - [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)

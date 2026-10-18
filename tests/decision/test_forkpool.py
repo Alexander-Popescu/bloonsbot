@@ -195,10 +195,20 @@ def test_unresolved_fork_escalates_once_within_budget(gd, pools):
         kb.room = lambda forks, ticks: False
         rb = kb.fork(kb.kill_job(p, end_tick=short))
         assert rb.verdict == "unresolved" and "not escalated" in rb.escalated and kb.forks == 1
-        # the vulnerability finder's forks escalate the same way
+        # the vulnerability finder's forks escalate the same way, with the policy as armed for the job (the first
+        # run's policy memory must not leak into the re-run: regression, in-process runs used the mutated copy)
+        from bloonsim.decision.reactions import reaction_catalogue
+
         vf = VulnForker(ms, 1, gd, attacker_cash=2500.0, tolerance=10 ** 6, executor=ex, escalate=40.0)
-        o = vf.fork(vf.vuln_job(p, _policy(gd).fork_copy((), ms.tick, 60.0), end_tick=short))
+        pol = _policy(gd)
+        armed = tuple(x for x in reaction_catalogue(vf._ms, gd, 1, pol.cfg) if x.kind == "power")
+        assert armed
+        job = vf.vuln_job(p, pol.fork_copy(armed, ms.tick, 1.0), end_tick=short)
+        before = (job.policy.armed, job.policy.fired, list(job.policy.window), job.policy._next_arm)
+        o = vf.fork(job)
         assert o.verdict != "unresolved" and o.escalated and vf.forks == 2
+        assert (job.policy.armed, job.policy.fired, list(job.policy.window), job.policy._next_arm) == before
+        assert vf.session().result(job) == vf.session().result(job)  # the same job twice: the same record
         for f in (kf, kb, vf):
             f.close()
         recs[name] = (r, rb, o)

@@ -1,0 +1,74 @@
+{
+ "map": "park",
+ "max_round": 20,
+ "workers": 15,
+ "0": {
+  "result": "MatchResult(winner=None, reason='limit', tick=25230, round=21)",
+  "match_wall_s": 219.1,
+  "kill": {
+   "n": 35,
+   "mean_s": 1.422,
+   "p50_s": 1.353,
+   "p95_s": 3.141,
+   "max_s": 3.194
+  },
+  "threat": {
+   "n": 93,
+   "mean_s": 1.549,
+   "p50_s": 0.819,
+   "p95_s": 4.677,
+   "max_s": 6.329
+  },
+  "forks": 2008,
+  "ticks": 5609639,
+  "orders": 34,
+  "kill_trace": 758,
+  "vuln_trace": 1384,
+  "escalated": 53
+ },
+ "15": {
+  "result": "MatchResult(winner=None, reason='limit', tick=24963, round=21)",
+  "match_wall_s": 47.2,
+  "kill": {
+   "n": 36,
+   "mean_s": 0.199,
+   "p50_s": 0.18,
+   "p95_s": 0.346,
+   "max_s": 0.419
+  },
+  "threat": {
+   "n": 87,
+   "mean_s": 0.269,
+   "p50_s": 0.146,
+   "p95_s": 0.928,
+   "max_s": 1.53
+  },
+  "forks": 1922,
+  "ticks": 5591841,
+  "orders": 26,
+  "kill_trace": 894,
+  "vuln_trace": 1225,
+  "escalated": 41
+ },
+ "identical": {
+  "orders": false,
+  "kill_trace": false,
+  "vuln_trace": false,
+  "thinks": false,
+  "result": false,
+  "final_tick": false
+ },
+ "first_order_diff": {
+  "index": 20,
+  "off": [
+   "t19866 r18 defend new:Bloonchi $600",
+   "t20346 r18 defend up:Bloonc#11708.1->22 $450",
+   "t20586 r18 defend up:Monkey#3044.0->22 $1200"
+  ],
+  "on": [
+   "t21606 r19 react trigger rbe=616 leak=False",
+   "t21624 r19 react issue PlaceTower",
+   "t22026 r19 defend plan:24 $4000"
+  ]
+ }
+}
