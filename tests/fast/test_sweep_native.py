@@ -83,7 +83,7 @@ def test_sweep_verified_types_are_native(gd, cfull, tool):
 
 
 def test_precheck_refusal_names_the_refused_action(gd, cfull, monkeypatch):
-    """A native PlaceTower due in the same tick as a refused UpgradeTower (Apprentice 1/3 -> 1/4, LaunchAircraft): the Python
+    """A native PlaceTower due in the same tick as a refused UpgradeTower (Cobra 1/0 -> 2/0, BloonAdjustment): the Python
     tick is attributed to the UpgradeTower, not to the placement (the CI streams' 'PlaceTower <native type>
     (lifecycle not native or no map mask)' entries were such ticks); a placement of a type outside the set is still
     named, and an UpgradeTower of an unknown id is not a refusal."""
@@ -96,10 +96,11 @@ def test_precheck_refusal_names_the_refused_action(gd, cfull, monkeypatch):
 
     monkeypatch.delenv(bridge.NATIVE_TOWERS_ENV, raising=False)
     monkeypatch.delenv(fast.REQUIRE_NATIVE_ENV, raising=False)
-    # [package 3] Bomb x/4 (TimerFire) is native now: Apprentice 1/3 -> 1/4 (LaunchAircraft) is the refused upgrade
-    ms = zoo_state(gd, "py", ("MonkeyApprentice", "DartMonkey", "TackTower"), tiers=4)
+    # [package 3] Bomb x/4 (TimerFire) is native now, [package 6+] Apprentice x/4 (LaunchAircraft) too: Cobra 1/0 -> 2/0
+    # (BloonAdjustment, package 3 left it refused) is the refused upgrade
+    ms = zoo_state(gd, "py", ("CobraMonkey", "DartMonkey", "TackTower"), tiers=1)
     bomb = next(t.id for t in ms.sides[0].towers.values()
-                if t.type_name == "MonkeyApprentice" and tuple(t.upgrade_seq).count(1) == 3)
+                if t.type_name == "CobraMonkey" and tuple(t.upgrade_seq) == (0,))
     m = Match.from_state(ms, gd)
     r = Rollout(ms, gd)
     assert r.is_native, r.fallback_reason
@@ -110,7 +111,7 @@ def test_precheck_refusal_names_the_refused_action(gd, cfull, monkeypatch):
     m.step(2)
     r.step(2)
     assert r.digest() == m.digest() and r.python_ticks == 0, r.fallback_counts
-    for p, a in ((1, PlaceTower("DartMonkey", 120.0, 160.0)), (0, UpgradeTower(bomb, 1))):
+    for p, a in ((1, PlaceTower("DartMonkey", 120.0, 160.0)), (0, UpgradeTower(bomb, 0))):
         m.submit(p, [a])
         r.submit(p, a)
     m.step(1)

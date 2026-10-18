@@ -855,7 +855,9 @@ fields, four such upgrades, four modifier tasks ended, every tick digest-equal a
 status references) stands within twice the Sacrifice TargetRange (`fs_actions.cpp sacrifice_unsafe`, mirrored by
 `bridge._sacrifice_unsafe` / `due_action_reason`): the sacrificed tower's GoneTower is not built natively (package 1 /
 cpp-air2's shared GoneTower index). The sacrificed status towers' projectiles then stay on Python until they expire
-("task: projectile of a removed tower with StatusEffect tasks", as after a sale).
+("task: projectile of a removed tower with StatusEffect tasks", as after a sale). **[pkg6+]** Gone since the cpp-air2
+merge: the sacrificed towers' GoneTower is the shared `Bloons::gone` entry, so `sacrifice_unsafe`,
+`bridge._sacrifice_unsafe` and `test_sweep_native.py`'s `KNOWN_FOLLOW_ON` were removed (§9.13).
 
 **Sweep (final build, `tools/sweep_towers.py` / `test_sweep_native.py::test_digest_sweep`, 1200 ticks, digests every
 tick, park + a rotating map).** Sub 91 / 91 and Village 91 / 91 digest-equal with no Python tick (the tier-4 upgrades
