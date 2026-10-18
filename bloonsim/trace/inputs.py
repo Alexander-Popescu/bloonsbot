@@ -167,7 +167,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       a new tower whose TypeName is a power -> ``ActivatePower(power, x, y)``;
     * ``ul0`` / ``ul1`` increments -> ``UpgradeTower(path 0 / 1)``; target-mode change -> ``SetTargeting``;
     * a placed tower that disappears -> ``SellTower`` (unless a Temple upgrade, which sacrifices the towers in its
-      range, was bought on that field in the same frame);
+      range, was bought on that field within :data:`SACRIFICE_WINDOW` frames; in spectator mode the sell is still
+      emitted, because a mirror removes a sacrificed tower only through the owner's sold event);
     * a new wave object in field s's sent queue -> ``SendBloons`` by player ``1 - s`` at ``t - send_latency_ticks``
       (the sim delivers the network message after ``network_latency_s``; 1 tick by default);
     * a power tracker ``uses`` increment without a power tower -> ``ActivatePower(power)`` (no target: tower
@@ -396,10 +397,17 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             tr = towers[s].pop(tid)
             if tr.ref is not None:
                 # [verify1] taken by the Temple bought this frame (real trace tick 5955), not sold; [spec-temple] or a
-                # few frames later (Battles TV trace 164552: SuperMonkey 924's tier 4 at 12249, 926 gone at 12250)
+                # few frames later (Battles TV trace 164552: SuperMonkey 924's tier 4 at 12249, 926 gone at 12250).
+                # On an authoritative field the sim's own Sacrifice removes the victim, so no input is needed. On a
+                # mirror the victim leaves only with the owner's SOpponentSoldATower (event 16; CSacrificeTask::FireAt
+                # flags +0x184 on the local player's field only, 0x1004847b9-0x1004847cb; [fix-place] ES §6.1e), which
+                # the SellTower input reproduces, so in spectator mode the sell IS the removal.
                 if t <= sacrifice_until[s]:
-                    notes.append(f"tick {t}: tower {tid} on field {s} sacrificed (not a sale)")
-                    continue
+                    if not spectator:
+                        notes.append(f"tick {t}: tower {tid} on field {s} sacrificed (not a sale)")
+                        continue
+                    notes.append(f"tick {t}: tower {tid} on field {s} sacrificed; the owner's sold event removes it "
+                                 f"from the mirror (SellTower)")
                 add(t, s, A.SellTower(tr.ref))
         cur = recorded_cursor(fr.player) if local_slot is not None and s == local_slot else None
         if cur is not None and cur != cursor_seen[s]:
