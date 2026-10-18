@@ -52,13 +52,19 @@ class PlayerSpec:
     ``factory(spec, gd) -> Player`` (a ``"module:function"`` string). Decisions every ``decision_period_ticks``
     ticks, actions stamped ``reaction_delay_ticks`` later (``runner.PlayerSlot``). ``tower_powers=False`` switches
     off the strategy's Tower Boost and Red Hot Spikes policies (``ScriptConfig.tower_boost`` / ``red_hot_spikes``),
-    which run natively since package 8 (``fs_powers.cpp``)."""
+    which run natively since package 8 (``fs_powers.cpp``). ``decision_offset_ticks``: the first decision is at
+    this tick (decision-phase jitter, ``bloonsim.eval``). ``params``: ``(key, value)`` pairs a factory reads
+    (picklable, compared by equality). A player with ``bind_match(match, index)`` is bound to the match's
+    ``Rollout`` (its ``.state`` is the exported ``MatchState``) before ``reset``; a player with ``eval_report()``
+    returns it in :attr:`MatchOutcome.reports`."""
 
     strategy: str = "meta"
     decision_period_ticks: int = 6
     reaction_delay_ticks: int = 0
     factory: str | None = None
     tower_powers: bool = True
+    decision_offset_ticks: int = 0
+    params: tuple[tuple[str, Any], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +104,7 @@ class MatchOutcome:
     action_log: tuple[tuple[int, int, Any], ...] | None = None
     wall_s: float = 0.0
     pid: int = 0
+    reports: tuple[Any, Any] = (None, None)  # each player's eval_report() (None when it has none)
 
 
 #: PoolError kinds
@@ -183,7 +190,23 @@ def _slots(job: MatchJob, gd: "GameData") -> list[Any]:
     from bloonsim.match.runner import PlayerSlot
 
     return [PlayerSlot(_make_player(s, gd), decision_period_ticks=s.decision_period_ticks,
-                       reaction_delay_ticks=s.reaction_delay_ticks) for s in job.players]
+                       reaction_delay_ticks=s.reaction_delay_ticks,
+                       next_decision_tick=max(0, s.decision_offset_ticks)) for s in job.players]
+
+
+def _bind(slots: Sequence[Any], match: Any) -> None:
+    for i, s in enumerate(slots):
+        bind = getattr(s.player, "bind_match", None)
+        if bind is not None:
+            bind(match, i)
+
+
+def _reports(slots: Sequence[Any]) -> tuple[Any, Any]:
+    out = []
+    for s in slots:
+        rep = getattr(s.player, "eval_report", None)
+        out.append(rep() if rep is not None else None)
+    return (out[0], out[1])
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -212,6 +235,7 @@ def _play(job: MatchJob, gd: "GameData", index: int) -> tuple[MatchOutcome, Any]
     hashes: list[tuple[int, int]] = []
     log: list[tuple[int, int, Any]] | None = [] if job.record_actions else None
     n_act = 0
+    slots: list[Any] = []
     if job.actions is not None:
         for tick, player, action in job.actions:
             r.submit(player, action, at_tick=tick)
@@ -223,6 +247,7 @@ def _play(job: MatchJob, gd: "GameData", index: int) -> tuple[MatchOutcome, Any]
             r.step(every - t % every if every else 1 << 40)
     else:
         slots = _slots(job, gd)
+        _bind(slots, r)
         st = r.state
         for i, s in enumerate(slots):  # runner.start_players
             s.player.reset(match_info(st, gd, i))
@@ -260,7 +285,8 @@ def _play(job: MatchJob, gd: "GameData", index: int) -> tuple[MatchOutcome, Any]
         end_tick=ms.tick, end_round=ms.round.current, lives=(ms.players[0].lives, ms.players[1].lives),
         actions=n_act, rejected=sum(1 for a in ms.action_results if not a.accepted), state_hash=r.state_hash(),
         hashes=tuple(hashes), action_log=tuple(log) if log is not None else None,
-        wall_s=time.perf_counter() - t0, pid=os.getpid())
+        wall_s=time.perf_counter() - t0, pid=os.getpid(),
+        reports=_reports(slots) if slots else (None, None))
     return out, ms
 
 
@@ -277,7 +303,17 @@ def reference_match(job: MatchJob, gd: "GameData") -> Any:
         while m.result is None:
             m.step(600)
         return m
-    return run_headless_match(cfg, tuple(_slots(job, gd)), gd)  # type: ignore[arg-type]
+    slots = tuple(_slots(job, gd))
+    if any(getattr(s.player, "bind_match", None) is not None for s in slots):
+        from bloonsim.match.runner import drive, start_players
+
+        m = Match.new(cfg, gd)
+        _bind(slots, m)
+        start_players(m, slots)  # type: ignore[arg-type]
+        while m.result is None:
+            drive(m, slots, 600)  # type: ignore[arg-type]
+        return m
+    return run_headless_match(cfg, slots, gd)  # type: ignore[arg-type]
 
 
 def check_match(job: MatchJob, gd: "GameData", outcome: MatchOutcome, native_digest: str) -> None:

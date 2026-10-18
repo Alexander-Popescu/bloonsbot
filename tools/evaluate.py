@@ -1,0 +1,93 @@
+"""Adversarial evaluation: the bot against an opponent kind, randomised and stratified, Elo +- 95% CI, SPRT stop.
+
+Usage (from the worktree root, through tools/venv_run.py):
+  tools/evaluate.py [--bot search] [--opponent br:greedy] [--max-games 200] [--batch 40] [--workers 16]
+                    [--maps park,the_rift,offside,shipwreck,hydro_dam] [--seed 1] [--rounds N] [--max-minutes 40]
+                    [--elo0 0] [--elo1 50] [--alpha 0.05] [--beta 0.05] [--no-sprt-stop]
+                    [--period 4,8] [--delay 0,12] [--no-phase] [--latency 0,0] [--adjudicate lives|draw]
+                    [--check-fraction 0] [--kill-window 60] [--json out.json] [--md out.md] [--title T]
+
+Player specs (--bot / --opponent): meta, easy, scripted:<strategy>[,k=v], search[:<preset>],
+br[:greedy|search|auto][,k=v], exploiters[:<name>], replay:<path> (stub), <module>:<function> (a PlayerSpec
+factory). See bloonsim/eval/harness.py.
+
+Prints one progress line per batch and the markdown summary; --json writes the summary with every game record,
+--md the markdown. Exit 2 on a PoolError (unsupported config, a Python tick, a crash).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+
+def _pair(text: str, conv: type) -> tuple:
+    a, b = (conv(v) for v in text.split(","))
+    return (a, b)
+
+
+def _args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bot", default="search")
+    ap.add_argument("--opponent", default="br:greedy")
+    ap.add_argument("--max-games", type=int, default=200)
+    ap.add_argument("--batch", type=int, default=40)
+    ap.add_argument("--workers", type=int, default=None)
+    ap.add_argument("--maps", default="park,the_rift,offside,shipwreck,hydro_dam")
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--rounds", type=int, default=None)
+    ap.add_argument("--max-minutes", type=float, default=40.0)
+    ap.add_argument("--elo0", type=float, default=0.0)
+    ap.add_argument("--elo1", type=float, default=50.0)
+    ap.add_argument("--alpha", type=float, default=0.05)
+    ap.add_argument("--beta", type=float, default=0.05)
+    ap.add_argument("--no-sprt-stop", action="store_true")
+    ap.add_argument("--period", default="4,8")
+    ap.add_argument("--delay", default="0,12")
+    ap.add_argument("--no-phase", action="store_true")
+    ap.add_argument("--latency", default="0,0")
+    ap.add_argument("--adjudicate", default="lives", choices=("lives", "draw"))
+    ap.add_argument("--check-fraction", type=float, default=0.0)
+    ap.add_argument("--kill-window", type=float, default=60.0)
+    ap.add_argument("--timeout", type=float, default=None)
+    ap.add_argument("--json", default=None)
+    ap.add_argument("--md", default=None)
+    ap.add_argument("--title", default=None)
+    return ap.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    A = _args(argv)
+    from bloonsim.eval.harness import EvalConfig, Jitter, evaluate, to_markdown
+    from bloonsim.eval.stats import SPRT
+    from bloonsim.match.pool import PoolError
+
+    cfg = EvalConfig(
+        bot=A.bot, opponent=A.opponent, maps=tuple(m.strip() for m in A.maps.split(",") if m.strip()), seed=A.seed,
+        rounds=A.rounds, max_minutes=A.max_minutes, max_games=A.max_games, batch=A.batch, workers=A.workers,
+        sprt=SPRT(A.elo0, A.elo1, A.alpha, A.beta), sprt_stop=not A.no_sprt_stop, adjudicate=A.adjudicate,
+        jitter=Jitter(period=_pair(A.period, int), phase=not A.no_phase, delay=_pair(A.delay, int),
+                      latency_s=_pair(A.latency, float)),
+        check_fraction=A.check_fraction, kill_window_s=A.kill_window, timeout_s=A.timeout)
+    print(f"evaluate: {cfg.bot} vs {cfg.opponent}, maps {','.join(cfg.maps)}, seed {cfg.seed}, max {cfg.max_games} "
+          f"games, batch {cfg.batch}, workers {cfg.workers or 'all'}", flush=True)
+    try:
+        s = evaluate(cfg, progress=lambda line: print(line, flush=True))
+    except PoolError as e:
+        print(f"FAILED: {e}", file=sys.stderr)
+        return 2
+    md = to_markdown(s, A.title)
+    print()
+    print(md)
+    if A.md:
+        with open(A.md, "w", encoding="utf-8") as fh:
+            fh.write(md + "\n")
+    if A.json:
+        with open(A.json, "w", encoding="utf-8") as fh:
+            json.dump(s, fh, indent=1, default=str)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
