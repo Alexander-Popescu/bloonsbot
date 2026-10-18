@@ -91,6 +91,10 @@ from bloonsim.fast.static import (NATIVE_MV_KEYS as _MV_KEYS, NATIVE_PROJECTILE_
 #: the Target movement also opens Ace 3/0 and Heli 4/x aircraft (Ace 5 / 91, Heli 70 / 91 sequences compile).
 #: [package 7] + static.PACKAGE7_TOWER_TYPES (CreateTower sub-towers, lifetimes, Overclock: fs_subtowers.cpp).
 NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1 | _PKG4 | _PKG5 | _PKG6 | _PKG2 | _PKG7
+#: [sweep] + static.PACKAGE9_TOWER_TYPES (Glue, Sniper, Mortar, Cobra: tools/sweep_towers.py, PERFORMANCE.md §9.11).
+from bloonsim.fast.static import PACKAGE9_TOWER_TYPES as _PKG9  # noqa: E402
+
+NATIVE_TOWER_TYPES = NATIVE_TOWER_TYPES | _PKG9
 NATIVE_TOWERS_ENV = "BLOONSIM_NATIVE_TOWERS"
 _TOWERS_ROUTED = "towers/tasks run on Python (C++ tower engine not re-synced with the 2026-10-17 trace fixes)"
 _ENV_MEMO: list[Any] = [None, None]  # (last env value, parsed)

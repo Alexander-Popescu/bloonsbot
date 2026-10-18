@@ -2,6 +2,10 @@
 
 Usage:
   python3 -I "<main checkout>/tools/venv_run.py" <checkout> tools/ci_local.py [--max-skip-fraction F] [-- pytest args]
+  python3 -I "<main checkout>/tools/venv_run.py" <checkout> tools/ci_local.py --streams [fast|slow] [-- tool args]
+
+``tests/ci`` holds the fast engine-diff streams (C6, docs/simulator/PERFORMANCE.md §12); ``--streams`` runs
+``tools/diff_streams.py`` instead of pytest and prints its per-stream table.
 
 Runs ``pytest -q -m "not slow"`` over SUITES of the checkout this file is in (through ``tools/venv_run.py``, so a
 worktree uses the main checkout's venv), streams the output, parses pytest's summary line and prints
@@ -22,7 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 SUITES = ["tests/test_smoke.py", "tests/fast", "tests/conformance", "tests/decision", "tests/analysis",
-          "tests/trace", "tests/verify", "tests/trace_real"]
+          "tests/trace", "tests/verify", "tests/trace_real", "tests/ci"]
 #: pytest's words in the summary line -> our keys
 KEYS = {"passed": "passed", "failed": "failed", "skipped": "skipped", "xfailed": "xfailed", "xpassed": "xpassed",
         "error": "errors", "errors": "errors", "deselected": "deselected", "warning": "warnings",
@@ -47,8 +51,20 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--max-skip-fraction", type=float, default=0.5,
                     help="fail when skipped / (passed + failed + errors + skipped + xfailed + xpassed) exceeds this")
+    ap.add_argument("--streams", nargs="?", const="fast", default=None, metavar="PRESET",
+                    help="[C6] run tools/diff_streams.py --preset PRESET (fast | slow; default fast) instead of pytest: "
+                         "the engine-diff stream table (native-tick share, fallback reasons vs the allowlist); extra "
+                         "arguments after -- go to the tool")
     ap.add_argument("pytest_args", nargs="*", help="extra pytest arguments (after --)")
     a = ap.parse_args(argv)
+
+    if a.streams:
+        cmd = [sys.executable, "-I", str(HERE / "venv_run.py"), str(ROOT), "tools/diff_streams.py", "--preset",
+               a.streams, *a.pytest_args]
+        print("ci_local:", " ".join(cmd[3:]), flush=True)
+        rc = subprocess.run(cmd, cwd=ROOT).returncode
+        print(f"ci_local: streams {'OK' if rc == 0 else f'FAIL (exit {rc})'}")
+        return 0 if rc == 0 else 1
 
     cmd = [sys.executable, "-I", str(HERE / "venv_run.py"), str(ROOT), "-m", "pytest", "-q", "-m", "not slow",
            *SUITES, *a.pytest_args]
