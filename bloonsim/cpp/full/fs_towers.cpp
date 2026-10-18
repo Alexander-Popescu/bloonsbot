@@ -283,6 +283,77 @@ static i64 find_target(Ctx& c, Side& side, const std::vector<i64>& rows, int mod
     return -1;
 }
 
+// [fix-weapons2] engine.targeting.grid_window / scan_distance_grid: CBloonManager::GetFirstBloon(pos, r)
+// @0x10010781c, GetFirstBloon() @0x10010837a (glob), GetLastBloon(pos, r) @0x100107be2. Cell lists in rebuild order,
+// live BloonCompare_DistanceThenStrength @0x100109397 before the eligibility tests. Returns a bloon id or -1.
+static i64 scan_distance_grid(Ctx& c, Side& side, const std::vector<i64>& elig, bool last, bool glob, double x,
+                              double y, double r) {
+    Grid& g = get_grid(c.d, side);
+    const Bloons& b = side.bloons;
+    const Data& d = c.d;
+    i64 n = g.n;
+    std::vector<u8> ok((size_t)n, 0);
+    for (i64 i : elig) ok[(size_t)i] = 1;
+    std::vector<float> dd((size_t)n);
+    std::vector<i64> rb((size_t)n);
+    for (i64 i = 0; i < n; i++) {
+        dd[(size_t)i] = dist_to_end(side, i);
+        rb[(size_t)i] = d.bloons[b.type_idx[i]].rbe;
+    }
+    auto beats = [&](i64 a, i64 q) -> bool {
+        float da = dd[(size_t)a], dq = dd[(size_t)q];
+        if (da == dq) return rb[(size_t)a] > rb[(size_t)q];
+        return dq > da;
+    };
+    i64 wx0 = 0, wx1 = 0, wy0 = 0, wy1 = 0;
+    if (!glob) {
+        float gox, goy;
+        field_origin(side, &gox, &goy);
+        float fx = (float)x + gox, fy = (float)y + goy, fr = (float)r;
+        auto edge = [&](float p, float sign, float cell, i64 hi) -> i64 {
+            float q = (p + sign * fr) / cell;
+            float v = std::floor(q) + sign;
+            if (v != v) return 0;
+            double dv = std::min(std::max((double)v, 0.0), (double)hi);
+            return (i64)dv;
+        };
+        wx0 = edge(fx, -1.0f, CELL_W, GRID_COLS - 1);
+        wx1 = edge(fx, 1.0f, CELL_W, GRID_COLS - 1);
+        wy0 = edge(fy, -1.0f, CELL_H, GRID_ROWS - 1);
+        wy1 = edge(fy, 1.0f, CELL_H, GRID_ROWS - 1);
+    }
+    const i64 ovk = GRID_COLS * GRID_ROWS;
+    size_t ng = g.rows.size();
+    size_t ncell = (size_t)(std::lower_bound(g.keys.begin(), g.keys.end(), ovk) - g.keys.begin());
+    i64 best = -1;
+    size_t lo = 0;
+    while (lo < ncell) {
+        size_t hi = lo;
+        while (hi < ncell && g.keys[hi] == g.keys[lo]) hi++;
+        i64 k = g.keys[lo];
+        i64 cx = k / GRID_ROWS, cy = k % GRID_ROWS;  // x_major
+        if (glob || (cx >= wx0 && cx <= wx1 && cy >= wy0 && cy <= wy1)) {
+            for (size_t s = 0; s < hi - lo; s++) {
+                i64 j = g.rows[last ? hi - 1 - s : lo + s];
+                if (!b.alive[j]) continue;
+                if (best >= 0 && beats(j, best) == last) {
+                    if (glob) continue;
+                    break;
+                }
+                if (ok[(size_t)j]) { best = j; break; }
+            }
+        }
+        lo = hi;
+    }
+    for (size_t s = 0; s < ng - ncell; s++) {
+        i64 j = g.rows[last ? ng - 1 - s : ncell + s];
+        if (!b.alive[j]) continue;
+        if (best >= 0 && beats(j, best) == last) continue;
+        if (ok[(size_t)j]) return b.id[j];
+    }
+    return best < 0 ? -1 : b.id[best];
+}
+
 // engine.targeting.select_target (rows_in_range + apply_filter + find_target)
 static i64 select_target(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok,
                          const Filter& flt, int mode, double ox, double oy, double facing, double arc) {
@@ -300,6 +371,11 @@ static i64 select_target(Ctx& c, Side& side, double x, double y, double r, bool 
             keep.push_back(i);
         }
         rows.swap(keep);
+    }
+    if ((mode == K2::First || mode == K2::Last || is_global_mode(mode)) && ox == x && oy == y) {
+        if (rows.empty()) return -1;
+        bool glob = is_global_mode(mode) || (mode == K2::First && std::isinf(r));
+        return scan_distance_grid(c, side, rows, mode == K2::Last, glob, x, y, r);
     }
     return find_target(c, side, rows, mode, ox, oy, facing, arc);
 }
