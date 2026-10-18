@@ -148,7 +148,7 @@ static void on_collision(Ctx& c, Side& side, Projectile& p, Task& task, i64 row)
 
 // CBloonManager::HandleCollision candidates (ccore.cpp collide_rows): cells around the current position, the
 // overflow list, masks (underground always rejected), the circle test, then CircleToLine along the sweep
-static void collide_rows(const Data& d, Side& side, const Projectile& p, double pr_radius, std::vector<i64>* out) {
+FS_SPLIT static void collide_rows(const Data& d, Side& side, const Projectile& p, double pr_radius, std::vector<i64>* out) {
     out->clear();
     Grid& g = get_grid(d, side);
     i64 ng = (i64)g.rows.size();
@@ -168,7 +168,7 @@ static void collide_rows(const Data& d, Side& side, const Projectile& p, double 
     const bool camo_ok = p.can_hit_camo;
     const bool ef_any = b.engine_flags.any;
     const i64* grow = g.rows.data();
-    auto test = [&](i64 i) {
+    auto test = [&](i64 i) FS_INLINE {
         if (!b.alive[i] || b.popped[i]) return;
         if (b.underground[i]) return;
         if (!camo_ok && b.camo[i]) return;
@@ -224,7 +224,7 @@ static void collide_rows(const Data& d, Side& side, const Projectile& p, double 
     for (i64 j = lo; j < ng; j++) test(grow[j]);
 }
 
-static void collide(Ctx& c, Side& side, Projectile& p, Task& task) {
+FS_SPLIT static void collide(Ctx& c, Side& side, Projectile& p, Task& task) {
     const TaskNode& n = *p.node;
     if (n.collision == COLL_NONE || !task.alive || p.pierce_left == 0) return;
     Scratch<i64> rows_s;  // [C4a] a lease: a nested collision (a spawned projectile) takes another buffer

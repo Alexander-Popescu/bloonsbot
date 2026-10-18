@@ -520,15 +520,19 @@ static void chain_attack(Ctx& c, Task& task, const TaskNode& n, TCtx& t, size_t 
     const WeaponSpec* w = nullptr;
     if (st.spec >= 0 && st.spec < (int)c.d.specs.size() && c.d.specs[st.spec]) w = c.d.specs[st.spec]->weapon(st.ref_slot);
     bool ug_ok = w ? w->can_target_underground : false;
-    std::vector<i64> rows;
+    Scratch<i64> rows_s;  // [C4b] a lease (rows_in_range leases nothing of this type)
+    std::vector<i64>& rows = *rows_s;
     rows_in_range(c.d, side, st.nodes[node].x, st.nodes[node].y, n.x.chain_cutoff, t.can_hit_camo, ug_ok, &rows);
+    // the last row that passes (every test is pure): [C4b] walked from the back, the first that passes
     i64 best = -1;
-    for (i64 r : rows) {
+    for (size_t k = rows.size(); k-- > 0;) {
+        const i64 r = rows[k];
         if (w && w->filter.active && !filter_accepts(b, r, w->filter)) continue;
         i64 bid = b.id[r];
         if (std::find(st.lit.begin(), st.lit.end(), bid) != st.lit.end()) continue;
         if (b.hit_ring.st[r] && contains_i64(b.hit_ring.v[r], st.chain_id)) continue;
         best = r;
+        break;
     }
     if (best < 0) return;
     double ex = f32((double)b.x[best]), ey = f32((double)b.y[best]);
@@ -1255,7 +1259,7 @@ static void run_timer_children(Ctx& c, Side& side, LiveTask& l) {
 }
 
 // engine.tasks.core.live_timer (MultiFire ShotDelay): count up, fire at elapsed >= delay
-static void live_timer(Ctx& c, Side& side, Task& task) {
+FS_SPLIT static void live_timer(Ctx& c, Side& side, Task& task) {
     LiveTask& l = task.l;
     l.elapsed = f32(l.elapsed + DT);
     if (l.elapsed < l.delay) return;
@@ -1269,7 +1273,7 @@ static void live_timer(Ctx& c, Side& side, Task& task) {
 }
 
 // engine.tasks.core.live_effect (CEffectTask::Process)
-static void live_effect(Ctx& c, Side& side, Task& task) {
+FS_SPLIT static void live_effect(Ctx& c, Side& side, Task& task) {
     if (!task.alive) return;
     LiveTask& l = task.l;
     if (l.e_has_anim_end && l.e_loops > 0) {
@@ -1290,7 +1294,7 @@ static void live_effect(Ctx& c, Side& side, Task& task) {
 }
 
 // engine.tasks.core.live_aoe: AreaOfEffect Duration > 0 refires every tick until its duration ends
-static void live_aoe(Ctx& c, Side& side, Task& task) {
+FS_SPLIT static void live_aoe(Ctx& c, Side& side, Task& task) {
     LiveTask& l = task.l;
     l.elapsed = f32(l.elapsed + DT);
     if (l.elapsed >= l.duration) {

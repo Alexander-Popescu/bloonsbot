@@ -235,7 +235,7 @@ void rows_in_range(const Data& d, Side& side, double x, double y, double r, bool
     const BloonType* bt = d.bloons.data();
     const bool ef_any = b.engine_flags.any;
     const u8 camo_pass = camo_ok ? 1 : 0, ug_pass = ug_ok ? 1 : 0;
-    auto scan = [&](i64 lo, i64 hi) {
+    auto scan = [&](i64 lo, i64 hi) FS_INLINE {
 #ifdef FS_PROFILE
         g_prof.calls[PR_FILTER] += (uint64_t)(hi - lo);  // rows visited (the table's "calls/tick" column)
 #endif

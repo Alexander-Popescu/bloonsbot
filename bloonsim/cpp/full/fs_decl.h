@@ -36,6 +36,14 @@ static const i64 BF_INACTIVE = 0x2;  // BF_LOCKED, HIT_MEMORY_RING: fs_bloons.cp
 
 // [C4b] force-inline a hot lambda / helper (keeps the captured locals in registers instead of a closure in memory)
 #define FS_INLINE __attribute__((always_inline))
+// [C4b] the sampler build (build_core.py --sample) keeps these kernels out of line so samples attribute to them
+#ifdef FS_PROF_NOTIMERS
+#define FS_SPLIT __attribute__((noinline))
+#define FS_INLINE_SPLIT __attribute__((noinline))
+#else
+#define FS_SPLIT
+#define FS_INLINE_SPLIT __attribute__((always_inline))
+#endif
 
 // [C4a] a bloon's position / distance was written after the grid build; [C4b] the row, its build cell and that cell's
 // column are marked, so the scans keep their shortcuts in the cells that hold no moved row

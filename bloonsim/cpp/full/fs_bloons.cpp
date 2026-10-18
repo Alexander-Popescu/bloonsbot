@@ -41,7 +41,7 @@ static void sp_move(Sparse<T>& s, i64 to, i64 from) {
 }
 
 // BloonTable.compact: stable removal of dead rows (the sparse dicts drop the dead ids)
-static void compact(Bloons& b) {
+FS_SPLIT static void compact(Bloons& b) {
     if (b.n == 0) return;
     i64 first = -1;
     for (i64 i = 0; i < b.n; i++)
@@ -122,7 +122,7 @@ static void append_row(Bloons& b, NewRow& r) {
 }
 
 // [C4a] one resize of every column for the whole batch (the rows are written in order, as append_row would)
-static void flush(Bloons& b, std::vector<NewRow>& pending) {
+FS_SPLIT static void flush(Bloons& b, std::vector<NewRow>& pending) {
     if (pending.empty()) return;
     b.resize(b.n + (i64)pending.size());
     for (auto& r : pending) fill_row(b, r);
@@ -151,8 +151,9 @@ void Route::build_bucket() {
     }
 }
 
-// RuntimeRoute.point_at: position_at + underground_mask at one distance (float32, numpy semantics)
-void route_point(const Route& r, float d, float* ox, float* oy, bool* ug) {
+// RuntimeRoute.point_at: position_at + underground_mask at one distance (float32, numpy semantics). [C4b] inlined
+// into the bloon move loop (route_point_inl), the exported route_point calls it
+FS_INLINE static inline void route_point_inl(const Route& r, float d, float* ox, float* oy, bool* ug) {
     size_t n = r.cum.size();
     if (n == 0) { *ox = 0.0f; *oy = 0.0f; }
     else if (n == 1) { *ox = r.xs[0] - r.ox; *oy = r.ys[0] - r.oy; }
@@ -194,6 +195,7 @@ void route_point(const Route& r, float d, float* ox, float* oy, bool* ug) {
         *ug = out;
     }
 }
+void route_point(const Route& r, float d, float* ox, float* oy, bool* ug) { route_point_inl(r, d, ox, oy, ug); }
 
 // ------------------------------------------------------------------------------------------------------------
 // speed / health
@@ -536,7 +538,7 @@ static bool pop_one(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending, b
 
 // CBloonManager::RecursivePop (breadth-first), then RemoveOnPop on the surviving children and the top bloon's
 // DeleteBloon. [C4a] level / next level / survivors / children ids in scratch buffers
-static void pop_recursive(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending) {
+FS_SPLIT static void pop_recursive(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending) {
     Bloons& b = side.bloons;
     Scratch<i64> level_s, nxt_s, surv_s, kids_s;
     std::vector<i64>& level = *level_s;
@@ -705,25 +707,42 @@ void process_bloons(Ctx& c) {
         const std::vector<float>& stab = d.speed_table(rnd);
         float late = F(late_speed_factor(rnd));
         // speed (float32): base * statuses (or the chain), ZOMG floor, late ramp, Euler step, rows lo..hi-1
-        auto move = [&](i64 lo, i64 hi) {
+        auto move = [&](i64 lo, i64 hi) FS_INLINE_SPLIT {
             FS_PROF(PR_BMOVE);
+            // [C4b] the columns as local pointers: the u8 stores (underground) may alias anything, so member
+            // vectors would be reloaded after every store
+            const i64* tip = b.type_idx.data();
+            const i64* rtp = b.route.data();
+            float* dist = b.distance.data();
+            float* bx = b.x.data();
+            float* by = b.y.data();
+            u8* ugp = b.underground.data();
+            const float* st = stab.data();
+            const u8* hsp = has_s.data();
+            const float* sop = s_over.data();
+            const float* fcp = factor.data();
+            const u8* act = active.data();
+            const u8* stopp = stop.data();
+            const i64 zi = d.zomg_idx;
+            const BloonType* bts = d.bloons.data();
             for (i64 i = lo; i < hi; i++) {
-                i64 ti = b.type_idx[i];
-                float base = stab[ti];
-                float s = has_s[i] ? s_over[i] : base * factor[i];
-                if (d.zomg_idx >= 0 && ti == d.zomg_idx) s = np_max(s, base * 0.5f);
+                i64 ti = tip[i];
+                float base = st[ti];
+                float s = hsp[i] ? sop[i] : base * fcp[i];
+                if (zi >= 0 && ti == zi) s = np_max(s, base * 0.5f);
                 float ls = late * s;
                 float stp = ls * DT_F;
-                if (active[i] && !stop[i]) {
-                    b.distance[i] = b.distance[i] + stp;
-                    const Route* r = ms.route(b.route[i]);
+                if (act[i] && !stopp[i]) {
+                    const float nd = dist[i] + stp;
+                    dist[i] = nd;
+                    const Route* r = ms.route(rtp[i]);
                     if (!r->ug.empty()) {
                         bool ug;
-                        route_point(*r, b.distance[i], &b.x[i], &b.y[i], &ug);
-                        b.underground[i] = ug && d.bloons[ti].can_ug;
+                        route_point_inl(*r, nd, &bx[i], &by[i], &ug);
+                        ugp[i] = ug && bts[ti].can_ug;
                     } else {
-                        route_point(*r, b.distance[i], &b.x[i], &b.y[i], nullptr);
-                        b.underground[i] = 0;
+                        route_point_inl(*r, nd, &bx[i], &by[i], nullptr);
+                        ugp[i] = 0;
                     }
                 }
             }
