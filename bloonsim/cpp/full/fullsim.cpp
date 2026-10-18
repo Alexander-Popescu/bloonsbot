@@ -120,7 +120,7 @@ static const char* const PREWARM[] = {
     "host.round_seed", "flag_0x74", "move_to_path_without_tower", "SelectTargetLocation", "native:ViralFrost.fire",
     "weapon_status_without_tower", "native:weapon_status.fire", "StatusEffect.Kill", "CrippleMOAB", "StrongGlueTop",
     "StrongGlueBottom", "Foam", "pending_add", "ability_target", "target_screen", "tap", "open",
-    "bloon_round_reducer", "CreateTower", "CreateTower:spec",
+    "bloon_round_reducer", "CreateTower", "CreateTower:spec", "BloonPower_MegaBoost", "UpgradeBloon",
     // dynamic keys
     "Rainbow", "MOAB", "BFB", "side0.clock_seed", "side1.clock_seed", "cash_collectable", "cash_bank",
 };
