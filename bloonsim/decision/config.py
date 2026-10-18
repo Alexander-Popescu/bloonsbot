@@ -116,7 +116,7 @@ PRESETS: dict[str, SearchConfig] = {
     "off": SearchConfig(name="off", defence=False, attack=False),
     "fast": SearchConfig(name="fast", strip_other=True),
     "legacy_kill": SearchConfig(name="legacy_kill", kill_finder=False),
-    "planner": SearchConfig(name="planner", planner=True, base_rushes=False),
+    "planner": SearchConfig(name="planner", planner=True, base_rushes=False, checkpoint_reserve=True),
 }
 
 

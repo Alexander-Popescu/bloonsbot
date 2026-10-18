@@ -105,8 +105,15 @@ class EvalConfig:
     side: int = 0
     opponent: str = "meta"
     decision_period_ticks: int = 6
-    #: the adversary banks from this many rounds before a checkpoint (0 = its real cash only)
+    #: the adversary banks from this many rounds before a checkpoint (0 = no bank window)
     bank_rounds: int = 2
+    #: where the adversary's cash comes from: "belief" = our OpponentBelief's spending-power upper bound projected to
+    #: the checkpoint (decision.checkpoints.opponent_bound_at / analysis.eco.max_cash_bound: what the bot can
+    #: know); "true" = exact max_cash_at on the true state from the bank round (at least the real cash)
+    cash_source: str = "belief"
+    #: the line's eco keeps the checkpoint reserve R(t) (decision.checkpoints.reserve_schedule, through a
+    #: SearchPlayer with checkpoint_reserve; line_player); False = the plain line
+    respect_reserve: bool = True
     threat_horizon_s: float = 6.0
     threat_sim_s: float = 15.0
     threat_variants: int = 8  # dominant send variants of the adversary's lattice
@@ -323,29 +330,51 @@ def reaction_buys(player: Any, state: "MatchState", gd: "GameData", me: int, max
     return tuple(acts)
 
 
+def _belief_bound(belief: Any, gd: "GameData", rnd: int) -> float:
+    """The opponent's spending-power upper bound at the latest start of round ``rnd`` from our belief
+    (``decision.checkpoints.opponent_bound_at``: ``analysis.eco.max_cash_bound`` from the belief's cash and income
+    upper bounds, eco at the best eco per dollar, visible farms and banks). ``rnd`` <= the belief's round: its cash
+    upper bound now."""
+    from bloonsim.decision.checkpoints import opponent_bound_at, round_start_ticks
+
+    now_round = max(int(belief.round), 0)
+    if rnd <= now_round:
+        return float(belief.cash().hi)
+    starts = round_start_ticks(gd, belief.last_tick, now_round, belief.sends.round_starts.get(now_round), rnd)
+    cash, _ = opponent_bound_at(belief, starts[rnd][1], starts)
+    return float(cash)
+
+
+def _true_bound(bank_state: "MatchState", state: "MatchState", opp: int, gd: "GameData") -> float:
+    """``cash_source="true"``: the cash the opponent could hold now had it banked since ``bank_state`` (exact
+    ``analysis.eco.max_cash_at`` on the true state, farm/bank inflows not counted), at least its real cash."""
+    from bloonsim.analysis.eco import max_cash_at
+    from bloonsim.constants import DT
+
+    real = float(state.players[opp].cash)
+    if bank_state.tick >= state.tick:
+        return real
+    plan = max_cash_at(bank_state, opp, (state.tick - bank_state.tick) * DT, gd, inflows=None)
+    return max(real, float(plan.cash_end))
+
+
 def checkpoint_check(state: "MatchState", me: int, gd: "GameData", ecfg: EvalConfig, *, rnd: int,
-                     bank_state: "MatchState | None" = None, reaction: Sequence[Any] = ()) -> CheckpointResult:
+                     bound: float | None = None, reaction: Sequence[Any] = ()) -> CheckpointResult:
     """The adversary's best response at a checkpoint: the rush lattice (:func:`adversary_rushes`, from the banked
     cash bound) forked against ``me``'s board with ``decision.killfinder.KillFinder.run`` (strict native forks, the
     plan's exact purchase and boost ticks, the attacker paying with the bound, the B1 horizon). The defender reacts
     with its powers (``ecfg.reactions``: Tower Boost at the first spawn, Red Hot Spikes before the leak) and with
     its purchases ``reaction`` (:func:`reaction_buys`), submitted ``react_s`` after the checkpoint. A plan breaks the
     line when it kills it, takes more than the tolerance, or is unresolved at the horizon. Stops at the first kill.
-    ``bank_state``: the state ``bank_rounds`` earlier (for the banked cash bound)."""
+    ``bound``: the adversary's cash (None = its real cash)."""
     from bloonsim.analysis._core import secs_to_ticks
-    from bloonsim.constants import DT
     from bloonsim.decision.killfinder import KillFinder
 
     opp = 1 - me
     lives = int(state.players[me].lives)
     opp_cash = float(state.players[opp].cash)
     income = float(state.players[opp].income)
-    bound = opp_cash
-    if bank_state is not None and bank_state.tick < state.tick:
-        from bloonsim.analysis.eco import max_cash_at
-
-        plan = max_cash_at(bank_state, opp, (state.tick - bank_state.tick) * DT, gd, inflows=None)
-        bound = max(bound, float(plan.cash_end))
+    bound = opp_cash if bound is None else float(bound)
     tol = _tolerance(lives, ecfg)
     # plans at the real income: the fork's attacker earns its real income, so purchases happen as planned
     plans = adversary_rushes(state, opp, gd, ecfg, cash=bound, income=income)
@@ -397,6 +426,33 @@ def _training_check(cfg: Any, gd: "GameData") -> None:
     _CHECKED.append(key)
 
 
+class _MatchView:
+    """What ``SearchPlayer.bind_match`` needs from a match (its ``state``), for a ``fast.Rollout`` driver."""
+
+    def __init__(self, r: Any) -> None:
+        self._r = r
+
+    @property
+    def state(self) -> Any:
+        return self._r.state
+
+
+def line_player(line: Line, ecfg: "EvalConfig", gd: "GameData") -> Any:
+    """The player of the line under evaluation: with ``ecfg.respect_reserve`` a ``SearchPlayer`` with its threat /
+    kill thinks off and ``checkpoint_reserve`` on (eco keeps R(t) of ``decision.checkpoints.reserve_schedule`` and a
+    checkpoint the board does not hold makes its line steps a defence order), playing ``line``; else a plain
+    :class:`LinePlayer`. Needs ``bind_match`` when it is a SearchPlayer."""
+    if not ecfg.respect_reserve:
+        return LinePlayer(line, gd=gd)
+    from bloonsim.decision.config import preset
+    from bloonsim.decision.player import SearchPlayer
+
+    p = SearchPlayer(preset("off").with_(checkpoint_reserve=True, base_rushes=False), gd=gd, name=f"line:{line.name}")
+    p.set_line(line)
+    p._init_state()
+    return p
+
+
 def _opponent(line: Line, kind: str, ecfg: EvalConfig, gd: "GameData") -> Any:
     from bloonsim.players.scripted import ScriptedPlayer, load_strategy
 
@@ -422,7 +478,7 @@ def play_trajectory(line: Line, map_name: str, kind: str, ecfg: EvalConfig, gd: 
 
     t0 = time.perf_counter()
     me = int(ecfg.side)
-    mine = LinePlayer(line, gd=gd)
+    mine = line_player(line, ecfg, gd)
     other = _opponent(line, kind, ecfg, gd)
     players = [mine, other] if me == 0 else [other, mine]
     loadouts = tuple(Loadout(tuple(p.cfg.towers)) for p in players)
@@ -433,7 +489,8 @@ def play_trajectory(line: Line, map_name: str, kind: str, ecfg: EvalConfig, gd: 
     cps = sorted(set(ecfg.checkpoints)) if adversary else []
     bank_at = {c - ecfg.bank_rounds: c for c in cps if ecfg.bank_rounds > 0 and c - ecfg.bank_rounds >= 1}
     marks = sorted(set(ecfg.probes) | set(cps) | set(bank_at))
-    banks: dict[int, Any] = {}
+    banks: dict[int, Any] = {}  # checkpoint round -> banked cash bound (or the true state, cash_source "true")
+    belief: Any = None  # our OpponentBelief, fed with our observations (cash_source "belief")
     probes: list[Probe] = []
     cpr: list[CheckpointResult] = []
     opp = 1 - me
@@ -448,9 +505,16 @@ def play_trajectory(line: Line, map_name: str, kind: str, ecfg: EvalConfig, gd: 
         slots = [PlayerSlot(p, decision_period_ticks=ecfg.decision_period_ticks) for p in players]
         st = r.state
         for i, s in enumerate(slots):
+            if hasattr(s.player, "bind_match"):
+                s.player.bind_match(_MatchView(r), i)
             s.player.reset(match_info(st, gd, i))
             s.next_decision_tick = max(s.next_decision_tick, st.tick)
             s.last_observed_tick = st.tick
+        if cps and ecfg.cash_source == "belief":
+            from bloonsim.decision.belief import OpponentBelief
+
+            info = match_info(st, gd, me)
+            belief = OpponentBelief(gd, me, map_name=info.map_name, map_side=info.my_map_side)
         mi = 0
         while not r.over:
             t = r.tick
@@ -463,16 +527,23 @@ def play_trajectory(line: Line, map_name: str, kind: str, ecfg: EvalConfig, gd: 
                     if m in ecfg.probes:
                         probes.append(probe(st, m))
                     if m in bank_at:
-                        banks[bank_at[m]] = clone_state(st)
+                        banks[bank_at[m]] = (_belief_bound(belief, gd, bank_at[m]) if belief is not None
+                                             else clone_state(st))
                     if m in cps:
+                        bound = banks.pop(m, None)
+                        if belief is not None and bound is None:
+                            bound = _belief_bound(belief, gd, m)
+                        elif bound is not None and belief is None:
+                            bound = _true_bound(bound, st, opp, gd)
                         react = reaction_buys(mine, st, gd, me, ecfg.react_steps)
-                        cpr.append(checkpoint_check(st, me, gd, ecfg, rnd=m, bank_state=banks.pop(m, None),
-                                                    reaction=react))
+                        cpr.append(checkpoint_check(st, me, gd, ecfg, rnd=m, bound=bound, reaction=react))
                 for i, s in enumerate(slots):
                     if t < s.next_decision_tick:
                         continue
                     obs = build_observation(st, gd, i, st.config.visibility[i], s.last_observed_tick)
                     s.last_observed_tick = t
+                    if belief is not None and i == me:
+                        belief.update(obs)
                     acts = s.player.act(obs)
                     for a in acts or ():
                         r.submit(i, a, at_tick=t)
