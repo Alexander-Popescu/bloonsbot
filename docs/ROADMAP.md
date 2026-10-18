@@ -198,7 +198,7 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   first. Replaces the homogeneous rushes of `analysis/sends.py` `affordable_rushes` (line 592: one variant x n,
   optional boost). Done when: a test lists, for fixed cash and round, every affordable plan (none missing, none
   unaffordable, prices from the send quote), and the time per call is measured. Depends on: nothing.
-- [ ] **B3 Full reaction set and one policy** (subject unchanged; branch `dec-vuln`). The defender's reactions inside
+- [x] **B3 Full reaction set and one policy** (subject unchanged; branch `dec-vuln`, `018075e`..`a77ee13`). The defender's reactions inside
   a fork: Tower Boost, Red Hot Spikes, the other loadout powers, farm sells plus emergency buys, targeting changes,
   abilities. ONE policy object is shared by the fork and the live player, so the fork's defender does exactly what
   the player would do at that moment (today the fork's only reaction is Tower Boost, `analysis/_core.py:437-441`,
