@@ -98,7 +98,7 @@ class SearchPlayer(ScriptedPlayer):
     name = "search"
 
     def __init__(self, scfg: SearchConfig | None = None, *, gd: "GameData | None" = None, executor: Any = None,
-                 name: str | None = None) -> None:
+                 name: str | None = None, fork_executor: Any = None) -> None:
         from bloonsim.decision.arena import strategy_config
 
         self.scfg = scfg or SearchConfig()
@@ -107,6 +107,8 @@ class SearchPlayer(ScriptedPlayer):
             base = replace(base, rushes=(), rush_schedule=())
         super().__init__(base, gd=gd, name=name or f"search:{self.scfg.name}")
         self._executor = executor
+        #: the kill / vulnerability finders' fork executor (None: from ``scfg.fork_workers`` at reset)
+        self._forks: Any = fork_executor
         self._match: Any = None
         self._me: int | None = None
         self._init_search_state()
@@ -135,6 +137,10 @@ class SearchPlayer(ScriptedPlayer):
         self._threat_sig: tuple | None = None
         self._threat_safe = False
         self._threat_skips = 0
+        self._kill_hot = False  # the last kill think found a robust or fragile kill (fork_priority "auto")
+        self._cycle: Any = None  # forkpool.CycleBudget of the current decision cycle
+        #: (tick, ((think, forks, ticks), ...)) per decision cycle that ran a finder think, in spending order
+        self.cycle_log: list[tuple[int, tuple[tuple[str, int, int], ...]]] = []
         self.thinks: list[ThinkRecord] = []
         self.orders: list[str] = []
         #: the kill finder's decision trace: one record per evaluated plan (``killfinder.PlanVerdict.as_dict``
@@ -160,6 +166,10 @@ class SearchPlayer(ScriptedPlayer):
         if self._executor is None:
             self._executor = InlineExecutor()
         gd = self._gd_()
+        if self._forks is None:  # the finders' fork executor (decision/forkpool.py): in-process or the shared pool
+            from bloonsim.decision.forkpool import executor_for
+
+            self._forks = executor_for(self.scfg.fork_workers, gd, lookahead=self.scfg.fork_lookahead or None)
         if self.scfg.belief == "interval":
             from bloonsim.decision.belief import OpponentBelief
 
@@ -204,6 +214,10 @@ class SearchPlayer(ScriptedPlayer):
                 react = self._react(obs)  # before the think: the forks copy the policy's memory as of now
                 self._think(obs)
             except Exception as e:  # noqa: BLE001 - robustness: the plan goes on without the search
+                from bloonsim.decision.forkpool import ForkPoolError
+
+                if isinstance(e, ForkPoolError):
+                    raise  # hard failure: a fork needed the Python engine, a worker died, a stale build
                 self._note(f"tick {obs.tick}: search failed: {type(e).__name__}: {e}")
                 self.orders.append(f"t{obs.tick} search_error {type(e).__name__}")
         if self.scfg.checkpoint_reserve and self._match is not None:
@@ -255,10 +269,30 @@ class SearchPlayer(ScriptedPlayer):
                                        wall_s=time.perf_counter() - t0, outcome=outcome))
 
     def _think(self, obs: "Observation") -> None:
+        """The thinks due in this decision cycle, in the order of ``forkpool.think_order`` (``fork_priority``),
+        sharing one fork / tick budget (``fork_cycle_forks`` / ``fork_cycle_ticks``; DESIGN.md "Fork executor and
+        budgets")."""
+        from bloonsim.decision.forkpool import CycleBudget, think_order
+
+        cfg = self.scfg
+        self._cycle = CycleBudget(max_forks=cfg.fork_cycle_forks or None, max_ticks=cfg.fork_cycle_ticks or None)
+        at_risk = (not self._threat_safe or obs.tick <= self._danger_until
+                   or (self.reactions is not None and self.reactions.responding_at(obs.tick)))
+        for kind in think_order(cfg.fork_priority, kill_hot=self._kill_hot, at_risk=at_risk):
+            if kind == "threat":
+                self._threat_step(obs)
+            else:
+                self._kill_step(obs)
+        if self._cycle.spent:
+            self.cycle_log.append((obs.tick, tuple(self._cycle.spent)))
+
+    def _threat_step(self, obs: "Observation") -> None:
         cfg = self.scfg
         gd = self._gd_()
         me = obs.player
         dt = self._dt()
+        if cfg.vuln_finder and self._cycle.exhausted:
+            return  # the cycle's budget went to the kill think: the threat think runs at the next act
         if (cfg.defence and cfg.vuln_finder and not self._threat_busy and obs.round >= cfg.threat_from_round
                 and obs.tick >= self._next_threat and not self._skip_threat(obs)):
             self._vuln_think(obs)
@@ -290,6 +324,14 @@ class SearchPlayer(ScriptedPlayer):
             self._due.append(_Due(obs.tick + cfg.latency_ticks, "threat", (rep, fix)))
             self._threat_busy = True
             self._next_threat = obs.tick + int(round(cfg.threat_period_s / dt))
+
+    def _kill_step(self, obs: "Observation") -> None:
+        cfg = self.scfg
+        gd = self._gd_()
+        me = obs.player
+        dt = self._dt()
+        if cfg.kill_finder and self._cycle.exhausted:
+            return  # the cycle's budget went to the threat think: the kill think runs at the next act
         if (cfg.attack and not self._kill_busy and self._kill is None and obs.round >= cfg.kill_from_round
                 and obs.tick >= self._next_kill):
             cash = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
@@ -339,15 +381,19 @@ class SearchPlayer(ScriptedPlayer):
                                 spacing_options=cfg.kill_finder_spacings, horizon_s=cfg.kill_horizon_s,
                                 max_pairs=cfg.kill_finder_pairs)
         plans = lat.plans(cfg.kill_finder_plans)
-        bud = KillBudget(max_forks=max(1, cfg.kill_finder_forks),
-                         max_ticks=cfg.kill_finder_ticks if cfg.kill_finder_ticks > 0 else None,
+        forks, ticks = self._cycle.grant(max(1, cfg.kill_finder_forks),
+                                         cfg.kill_finder_ticks if cfg.kill_finder_ticks > 0 else None)
+        bud = KillBudget(max_forks=forks, max_ticks=ticks,
                          refine_forks=cfg.kill_finder_refine, robust=cfg.kill_finder_robust,
                          prune_margin=cfg.kill_finder_prune if cfg.kill_finder_prune >= 0 else None)
         reactions = tuple(r.strip() for r in cfg.kill_finder_reactions.split(",") if r.strip())
         res = find_kill(belief, 1 - me, plans, bud, gd=gd, sim_s=cfg.kill_sim_s, lives_margin=cfg.kill_finder_margin,
                         reactions=reactions, assume_ready=cfg.kill_finder_assume_ready,
-                        strip_attacker=cfg.strip_other, expand=lat.siblings)  # our true cash: own pending
+                        strip_attacker=cfg.strip_other, expand=lat.siblings, executor=self._forks,
+                        escalate=cfg.fork_escalate)  # our true cash: own pending
         # purchases are in the belief and pay in the fork; the lattice plans with what is left of the cash
+        self._cycle.spend("kill", res.forks, res.ticks)
+        self._kill_hot = res.verdict in ("kill", "fragile")  # fork_priority "auto": a kill is within reach
         head = {"tick": obs.tick, "round": obs.round, "cash": round(cash, 2), "think": res.verdict,
                 "opp_lives": res.lives, "plans_total": res.plans_total}
         for v in res.evaluated:
@@ -407,15 +453,21 @@ class SearchPlayer(ScriptedPlayer):
         common = dict(gd=gd, opp_cash=opp_cash, sim_s=cfg.threat_sim_s, armed_from=obs.tick + cfg.latency_ticks,
                       next_decision=obs.tick + period, period=period, stamp_delay=cfg.react_stamp_ticks,
                       strip_attacker=cfg.strip_other)
-        bud = VulnBudget(max_forks=max(1, cfg.vuln_forks), max_ticks=cfg.vuln_ticks if cfg.vuln_ticks > 0 else None,
-                         max_pairs=cfg.vuln_reaction_pairs)
+        forks, ticks = self._cycle.grant(max(1, cfg.vuln_forks), cfg.vuln_ticks if cfg.vuln_ticks > 0 else None)
+        bud = VulnBudget(max_forks=forks, max_ticks=ticks, max_pairs=cfg.vuln_reaction_pairs)
         default = tuple(k.strip() for k in cfg.react_default.split(",") if k.strip())
         rep = find_vulnerabilities(belief, me, plans, self.reactions, bud, tolerance=tol, candidates=cands,
-                                   default_armed=default, gate_frac=cfg.react_gate_frac, **common)
+                                   default_armed=default, gate_frac=cfg.react_gate_frac, executor=self._forks,
+                                   escalate=cfg.fork_escalate, **common)
+        self._cycle.spend("threat", rep.forks, rep.ticks)
         fix = None
         if not rep.safe and cands:
+            fix_forks, _ = self._cycle.grant(cfg.vuln_fix_forks, None)
             fix = fix_with_reactions(belief, me, rep, self.reactions, cands, threats=cfg.fix_threats,
-                                     plan_discount=cfg.fix_plan_discount, max_forks=cfg.vuln_fix_forks, **common)
+                                     plan_discount=cfg.fix_plan_discount, max_forks=fix_forks,
+                                     executor=self._forks, **common)
+            n_worst = min(max(1, cfg.fix_threats), sum(1 for v in rep.failing if v.verdict != "error"))
+            self._cycle.spend("fix", len(fix.table) * n_worst, 0)
         head = {"tick": obs.tick, "round": obs.round, "opp_cash": round(opp_cash, 2), "armed": rep.armed_key,
                 "safe": rep.safe, "baseline_lost": rep.baseline_lost}
         for rec in rep.trace:
@@ -781,7 +833,8 @@ class SearchPlayer(ScriptedPlayer):
                                          max_forks=cfg.checkpoint_vuln_forks, tolerance_frac=cfg.vuln_tolerance_frac,
                                          sim_s=cfg.threat_sim_s, period=max(1, int(self._dec_period)),
                                          spacing_options=cfg.vuln_spacings,
-                                         default_armed=tuple(k for k in cfg.react_default.split(",") if k))
+                                         default_armed=tuple(k for k in cfg.react_default.split(",") if k),
+                                         executor=self._forks)
             self._checkpoints = reserve_schedule(
                 self.model, self._cp_plan, state=belief, horizon_rounds=cfg.checkpoint_horizon_rounds,
                 next_round_in=obs.next_round_in, evaluate=True, executor=self._executor,

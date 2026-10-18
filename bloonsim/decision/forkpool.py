@@ -292,8 +292,9 @@ def _worker_main(conn: Any, fingerprint: str | None) -> None:
     except BaseException as e:  # noqa: BLE001 - reported to the parent
         try:
             conn.send(("fail", "init", f"{type(e).__name__}: {e}", traceback.format_exc()))
-        finally:
-            return
+        except OSError:
+            pass
+        return
     bases: OrderedDict[int, Any] = OrderedDict()
     while True:
         try:
@@ -523,16 +524,21 @@ class ForkPool:
             # a worker that already holds this base, else the first idle one
             w = next((x for x in idle if s.key in x.bases), idle[0])
             idle.remove(w)
-            if s.key not in w.bases:
-                w.conn.send(("base", s.key, s.blob))
-                self.stats.base_sends += 1
-                w.bases[s.key] = True
-                while len(w.bases) > BASES_KEPT:
-                    w.bases.popitem(last=False)
-            else:
-                w.bases.move_to_end(s.key)
-            self._seq += 1
-            w.conn.send(("job", self._seq, s.key, dumps(job, self.gd)))
+            if not w.proc.is_alive():
+                self._crash(f"worker {w.pid} died (exit code {w.proc.exitcode})")
+            try:
+                if s.key not in w.bases:
+                    w.conn.send(("base", s.key, s.blob))
+                    self.stats.base_sends += 1
+                    w.bases[s.key] = True
+                    while len(w.bases) > BASES_KEPT:
+                        w.bases.popitem(last=False)
+                else:
+                    w.bases.move_to_end(s.key)
+                self._seq += 1
+                w.conn.send(("job", self._seq, s.key, dumps(job, self.gd)))
+            except (OSError, ValueError) as e:
+                self._crash(f"worker {w.pid} unreachable ({type(e).__name__}: {e})")
             w.busy = (self._seq, s, job, spec)
             self.stats.jobs += 1
 
