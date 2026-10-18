@@ -51,8 +51,8 @@ class PlayerSpec:
     """How a worker builds one player: ``ScriptedPlayer(load_strategy(strategy), gd=gd)``, or
     ``factory(spec, gd) -> Player`` (a ``"module:function"`` string). Decisions every ``decision_period_ticks``
     ticks, actions stamped ``reaction_delay_ticks`` later (``runner.PlayerSlot``). ``tower_powers=False`` switches
-    off the strategy's Tower Boost and Red Hot Spikes policies (``ScriptConfig.tower_boost`` / ``red_hot_spikes``):
-    non-Bloon powers are not native yet (package 8), so a strict run that uses them stops at the first activation."""
+    off the strategy's Tower Boost and Red Hot Spikes policies (``ScriptConfig.tower_boost`` / ``red_hot_spikes``),
+    which run natively since package 8 (``fs_powers.cpp``)."""
 
     strategy: str = "meta"
     decision_period_ticks: int = 6

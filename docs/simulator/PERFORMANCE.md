@@ -802,6 +802,33 @@ sets the parent-level `upgrade_seq` (the sentry runs the upgraded spec with base
 `subtowers._create` appends the sub-tower to `parent.children` although its comment says the sentry is not in the
 +0x128 list (removal recurses into it; the reseed and the upgrade loop skip it by kind); ported as is.
 
+### 9.10 Package 8 status: powers (2026-10-18, branch `cpp-powers`)
+
+**Package 8 status.** `bloonsim/cpp/full/fs_powers.cpp` / `fs_powers.h` (rows B-140..B-149 of `cpp_resync_b.md` and
+A-62, A-63, A-66..A-69 of `cpp_resync_a.md`, marked `[pkg8]`); routing in `bloonsim/fast/powers.py`:
+
+| category | native | refused (reason) |
+|---|---|---|
+| Tower | Boost, ImprovedBoost, IntenseBoost, LongBoost, Empowered, PopBoost, RangeBoost (B-142); BigBloonBeatdown, BigBloonBuster, BigBloonSlow, CamoShred, DamageBoost (B-143: TargetAll / ApplyOnSpawn statuses, live `status_on_spawn`); MegaBoost (B-145: the seeded free upgrade pass, `pw_precheck` checks every upgrade of the pass before the tick) | Snipe (B-144: weapon target and Effect sub-tasks, package 3) |
+| Track | RedHotSpikes, BetterBundles, EvenBetterBundles, BestBundles, MonkeyGlue, LotsOfGlue, MonkeyAcid (B-146: drop point, transient power tower, `power_context`) | the InstantUse track powers (B-147: TimerFire, FireOverTime / ChainTasks, ScreenWipe, CreateAtPathPoint, RandomFire + MotionCurve, package 3) |
+| Sabotage | all 13 (B-148, Knock Out's picked tower, the profile tasks and UI gates) | - |
+| Economy | all 13 (B-149) | - |
+| Bloon | all 14 (B-140 / B-141: `pw_apply_at_spawn` = `powers_bloon.apply_at_spawn`, upkeep with RemoveModifier, Mega Boost's modifier, Camo Regrow Efficiency on the generic Self branch) | - |
+
+A Mega Boost pass that reaches a non-native upgrade spec (e.g. Tack 0/4), an upgrade of a sub-tower, or that shares
+its tick with a tower action of the caster runs that tick on Python (`fast/powers.py:mega_reason` names it). The C++
+fix of B-141: a second speed spawn modifier no longer replaces the first (Python and the game keep the first), and
+`pop_one` no longer reads `back()` of an empty Regen history (an upgraded regrow bloon).
+
+**Tests.** `tools/diff_engines.py --strict --every 1`: zoos `power_bloon` (round 26, park: every Bloon power, sends
+with camo / regrow, rank-ups of natural and sent bloons, Ceramics into halved sent MOABs) and `power_bloon2` (round
+32, mine), `power_mega`, every tick native, no divergence. `tests/fast/test_powers_native.py` (zoos, Bloon power
+effects, Mega Boost pass / refusals, state round trips with an in-flight `bloon_boost`, the random power stream now
+with every Bloon power), `tests/powers/test_bloon_powers.py` (routing: every Bloon power native, empty Regen history
+and overlapping speed modifiers digest-equal, an unreadable filter refused).
+
+**Throughput.** BENCH_PLACEHOLDER
+
 ### 9.11 Tower coverage sweep (2026-10-18, branch `cpp-sweep`)
 
 **Tool.** `tools/sweep_towers.py` lists every tower type of the game data (`load_game_data().towers`: the 22
