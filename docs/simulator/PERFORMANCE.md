@@ -1484,35 +1484,37 @@ The gap to close is ~175× at round 20 and ~330× at round 30 against the Python
 
 C4a makes the native full tick faster without changing a single result: every change keeps the reference's float32
 operations in their order (no FMA, `-ffp-contract=off`), its tie rules and its container orders. The gates after
-every step: the zoos strict every-tick equal (`tools/diff_engines.py --strict --every 1 --ticks 1800`: the 28 of
-wave 2, groups 0 / 5 / 7, and after the merges of package 3 and the Ice work also idle, tasks_timers, tasks_chain,
-tasks_weapons, tasks_spawn, ice, ice_viral, ice_shards, glue_rs, sub_rs), `tests/fast` + `tests/conformance` +
-`tests/ci -m "not slow"` (1447 passed, 23 xfailed after the merges), the slow native sweeps (77 passed, before the
-merges), and `tools/diff_streams.py --preset fast` (every stream equal). No Python engine change, no golden change.
-ABI 17 (internal state only: the export is unchanged).
+every step: the zoos strict every-tick equal (`tools/diff_engines.py --strict --every 1 --ticks 1800`; at the end
+53: the 28 of wave 2, groups 0 / 5 / 7, idle, tasks_timers, tasks_chain, tasks_weapons, tasks_spawn, ice, ice_viral,
+ice_shards, glue_rs, sub_rs, phoenix, supply_drop, carrier, air_sale and power_meta / track / bloon / mega / instant /
+live / eco / sabotage), `tests/fast` + `tests/conformance` + `tests/ci -m "not slow"` (291 + 1205 passed, 23
+xfailed at the end), the slow native sweeps (77 passed, before the merges), and `tools/diff_streams.py --preset fast`
+(every stream equal, exit 0). No Python engine change, no golden change. ABI 17 (internal state only: the export is
+unchanged).
 
-**Throughput, after the merge of main 2f16e26 (package 3 + Ice; ticks/s, both fields, one core, Apple M-series,
-`bench_sim.py training --engines cpp_full --kinds meta,fields --snap-rounds 5,12,20,30`, step without players).**
-"Before" is main 2f16e26 built and run on the same machine minutes earlier.
+**Throughput, final (every package merged: main 6e34d7f against cpp-perf; ticks/s, both fields, one core, Apple
+M-series, `bench_sim.py training --engines cpp_full --kinds meta,fields --cache-dir <fresh>`, step without
+players).** "Before" is main 6e34d7f built and run on the same machine with the same fresh snapshot cache minutes
+earlier; every board below is native on both sides.
 
-| board | before (main 2f16e26) | after (cpp-perf) | × |
+| board | before (main 6e34d7f) | after (cpp-perf) | × |
 |---|---|---|---|
-| meta r5 (6 maps) | 128k–195k (median 170k) | 236k–410k (median 317k) | 1.9 |
-| meta r12 (5 native maps) | 114k–137k | 227k–263k | 1.9 |
-| meta r20 interchange / mine / park | 50.6k / 60.0k / 60.5k | **91.1k / 98.2k / 105.0k** | 1.6–1.7 |
-| meta r30 interchange / mine / park (18–24 towers, up to 330 bloons) | 19.0k / 20.1k / 15.5k | **37.0k / 39.4k / 32.9k** | 1.9–2.1 |
-| dense (round 28) | 26.9k | **57.5k** | 2.1 |
-| zoo (round 25, 12 towers, 213 bloons) | 33.2k | **79.2k** | 2.4 |
-| idle | 663k | **964k** | 1.5 |
-| fork + rollout, meta r30 interchange / mine / park | 25.1k / 41.8k / 27.3k | 45.2k / 71.0k / 52.2k | 1.7–1.9 |
-| `Rollout.clone` (median) | 27 µs | 12 µs | 2.3 |
-| `cbreak` zoo / idle, 6,000 ticks | – | 93k / 1.18M | |
+| meta r5 (6 maps) | 131k–205k (median 178k) | 245k–415k (median 323k) | 1.8–2.0 |
+| meta r12 (6 maps) | 117k–140k | 229k–274k | 1.8–2.1 |
+| meta r20 hydro_dam / interchange / mine / park / the_rift | 56.9k / 53.0k / 62.2k / 62.9k / 51.2k | **103.6k / 95.5k / 102.3k / 109.2k / 93.9k** | 1.6–1.8 |
+| meta r30 interchange / mine / park / the_rift (18–24 towers, up to 330 bloons) | 19.9k / 20.6k / 16.4k / 19.8k | **37.6k / 41.1k / 34.6k / 40.9k** | 1.9–2.1 |
+| dense (round 28) | 27.4k | **60.1k** | 2.2 |
+| zoo (round 25, 12 towers, 213 bloons) | 33.8k | **82.4k** | 2.4 |
+| idle | 708k | **1.05M** | 1.5 |
+| fork + rollout, meta r20 (5 maps) | 81k–106k | 137k–175k | 1.6–1.8 |
+| fork + rollout, meta r30 interchange / mine / park / the_rift | 26.2k / 43.8k / 28.8k / 26.5k | 47.2k / 74.9k / 54.7k / 51.8k | 1.7–2.0 |
+| both scripted players every 6 ticks, median | 2,735 | 2,873 | (the players' Python dominates) |
+| `Rollout.clone` (median) | 25 µs | 12 µs | 2.1 |
+| `cbreak` zoo / idle, 6,000 ticks (after the package 3 / Ice merge) | – | 93k / 1.18M | |
 
-Not native on either side (left out): hydro_dam r12 / r20 and the_rift r20 / r30 (the TowerPower_Boost fallback of
-package 8); swamp r20 / r30 and hydro_dam r30 are never reached. The "both scripted players" rows of `training` are
-dominated by the players' Python decisions and the action fallbacks and are not a C4a number. Before the merges (at
-ABI 11, the pre-package-3 engine) the same work measured: zoo 34k (main a21011e) → 61k (C4a part 1, c8480e9) → 82k;
-meta r5 134k–199k → 253k–420k; r12 113k–138k → 237k–273k; idle 679k → 1.00M.
+swamp r20 / r30 and hydro_dam r30 are never reached (the meta mirror ends by lives). Earlier, before the merges (ABI
+11, the pre-package-3 engine), the same work measured: zoo 34k (main a21011e) → 61k (C4a part 1, c8480e9) → 82k; meta
+r5 134k–199k → 253k–420k; r12 113k–138k → 237k–273k; idle 679k → 1.00M.
 
 **Late boards (the real targets now that rounds 20–30 and `dense` run natively).** Profile build, µs per tick:
 
