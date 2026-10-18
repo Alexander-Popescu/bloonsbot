@@ -86,6 +86,17 @@ class SearchConfig:
     kill_finder_pairs: int = 8  # two-variant compositions in the lattice
     kill_trace_max: int = 4000  # evaluated-plan records kept in SearchPlayer.kill_trace
 
+    # ---- belief and checkpoints (decision/belief.py, decision/checkpoints.py, DESIGN.md "Belief and checkpoints") --
+    #: "interval": OpponentBelief (true cash / income intervals from the Observation, send inference from the
+    #: bloons on our track); "ledger": the old OpponentModel (reads SEND_STARTED from the match)
+    belief: str = "interval"
+    #: eco keeps the checkpoint reserve R(t) and the plan steps a checkpoint needs are bought by its deadline
+    checkpoint_reserve: bool = False
+    checkpoint_period_s: float = 10.0  # re-evaluate the checkpoints at most this often (forks)
+    checkpoint_horizon_rounds: int = 6
+    checkpoint_max: int = 2  # checkpoints evaluated with forks per think
+    checkpoint_plan_steps: int = 6  # base-plan defence steps offered to the checkpoint evaluation
+
     def with_(self, **kw: object) -> "SearchConfig":
         return replace(self, **kw)
 
