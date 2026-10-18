@@ -31,6 +31,10 @@ TASK_KINDS: frozenset[str] = frozenset({"sabotage_profile", "income_over_time", 
                                         "status_on_spawn"})
 #: NetMessage kinds fs_powers.cpp delivers (bridge.check_supported)
 NET_KINDS: frozenset[str] = frozenset({"sabotage_power", "power_effect", "opponent_bloon_leaks"})
+#: SpecUnsupported details of task types package 3 (fs_tasks: live timers, chains, RandomFire, AoE over time, Effect
+#: sub-tasks) brings; a power refused for one of them names the package
+_PACKAGE3_TASKS = ("TimerFire", "FireOverTime", "ChainTasks", "RandomFire", "AreaOfEffect.Duration", "ScreenWipe",
+                   "Effect with sub-tasks", "CreateAtPathPoint", "MultiFire.ShotDelay")
 #: weapon-target modes power_context scans with (other modes leave the weapon without a target)
 _TARGET_MODES = ("First", "Last", "Close", "Strong")
 
@@ -89,9 +93,11 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
     tower_type = pd.tower_type or pd.type_name
     if cat == "Tower":
         if name == MEGA_BOOST_POWER:
-            raise SpecUnsupported(f"{name}: seeded tower selection (powers_tower.mega_boost) not ported")
+            raise SpecUnsupported(f"{name}: seeded tower selection and free upgrade pass (powers_tower.mega_boost: "
+                                  "needs a pre-tick native-spec check of every tower's next upgrade) not ported")
         if _uses_target(w):
-            raise SpecUnsupported(f"{name}: weapon target (powers_tower.get_strongest_bloon) not ported")
+            raise SpecUnsupported(f"{name}: weapon target (powers_tower.get_strongest_bloon) and Effect sub-tasks "
+                                  "(live 'effect' task, task layer of package 3: not merged) not ported")
         kind, ref = PW_TOWER, ()
     elif cat == "Track" and mode == "Tower" and pd.targeting_side != "Opponent":
         kind = PW_TRACK_PLACED
@@ -105,6 +111,11 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
         # Self: the generic branch (_fire_power_tasks on the caster's field, no tower); Opponent: "power_effect" +
         # _fire_mirror_tasks (match.powers.activate_power)
         kind, ref = (PW_ECONOMY if pd.targeting_side == "Self" else PW_ECO_OPP), ()
+    elif cat == "Track" and mode == "InstantUse":
+        types = sorted({t.type for t in w.tasks if t.type not in ("Effect", "TextEffect", "AddChildSprite",
+                                                                  "ParticleEffect")})
+        raise SpecUnsupported(f"{name}: InstantUse track power (powers_track.instant_use_position, {'/'.join(types)}) "
+                              "waits for the task layer of package 3 (not merged)")
     else:
         raise SpecUnsupported(f"{name}: category {cat} / PlacementMode {mode} / TargetingSide {pd.targeting_side} "
                               f"not ported")
@@ -113,6 +124,11 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
     _static.POWER_STACK.append(name)
     try:
         weapon = _weapon(gd, w, ref)  # SpecUnsupported for task types the C++ engine does not run
+    except SpecUnsupported as e:
+        why = str(e)
+        if any(k in why for k in _PACKAGE3_TASKS):
+            why += " (task layer of package 3: not merged)"
+        raise SpecUnsupported(f"{name}: {why}") from None
     finally:
         _static.POWER_STACK.pop()
     unk = UnknownsConfig()

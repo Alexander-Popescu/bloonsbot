@@ -13,8 +13,7 @@
     "meta:mine:s3:r18:t-",
     "random:park:s1:r-:t9000",
     "random:the_rift:s1:r-:t9000",
-    "random:the_rift:s2:r-:t9000",
-    "random:the_rift:s5:r-:t2400"
+    "random:the_rift:s2:r-:t9000"
    ],
    "note": "Monkey Boost activation: non-Bloon powers are applied by Python until package 8 (1 tick each)"
   },
