@@ -341,15 +341,15 @@ BoomerangThrower 0/0 [no(MotionCurve)]: M:MotionCurve T:Damage,Projectile W:Disa
                1/0 2/0 0/1 0/2 0/3: +    3/0: +M:GoToTarget P:ForcePersists
                4/0: +M:GoToTarget,RotateAroundTower P:ForcePersists,TerminateOnTowerRemoved T:RestoreAmmo W:TotalAmmo
                0/4: +T:TowerModifier W:ManuallyFired X:mod:timed
-IceTower       0/0 [no(StatusEffect:Ice)]: M:Forward P:ForcePersists,MF.MarkIDForProjectiles S:-Camo,Ice,ViralFrost
+IceTower       0/0 [sweep: 0 / 91 compile: RemoveStatusEffect 34, IceShards / ViralFrost weapon status fire 36 / 21]: M:Forward P:ForcePersists,MF.MarkIDForProjectiles S:-Camo,Ice,ViralFrost
                T:AreaOfEffect,Damage,MultiFire,Projectile,RemoveStatusEffect,StatusEffect W:t.!RotatesToTarget
                3/0 4/0: +S:Slow    0/1 0/2: +S:Permafrost    0/3: +S:IceShards,Permafrost
                0/4, 2/4: +S:AbsoluteZero,AbsoluteZeroPermafrost,IceShards,Permafrost W:CanTargetUnderground,ManuallyFired
-GlueGunner     0/0 [no(StatusEffect:Glue)]: M:Forward P:ForcePersists,LimitedDuration,RemoveOnRoundEnd S:Glue
+GlueGunner     0/0 [ok, native since the sweep (PACKAGE9): 19 / 91 digest-equal; 3/x, x/3 RemoveStatusEffect]: M:Forward P:ForcePersists,LimitedDuration,RemoveOnRoundEnd S:Glue
                T:AreaOfEffect,Projectile,StatusEffect
                3/0 4/0: +S:-Glue,StrongGlueTop T:RemoveStatusEffect    0/3: +S:-Glue,StrongGlueBottom T:RemoveStatusEffect
                0/4: +P:AoE.Duration S:-Glue,StrongGlueBottom T:RemoveStatusEffect W:CanTargetUnderground,ManuallyFired
-SniperMonkey   0/0 [no(MultiLayerDamage)]: S:MultiLayerDamage T:Damage,StatusEffect
+SniperMonkey   0/0 [ok, native since the sweep (PACKAGE9): 70 / 91 digest-equal; x/4 LaunchAircraft]: S:MultiLayerDamage T:Damage,StatusEffect
                4/0, 4/2: +S:CrippleMOAB    0/4, 2/4: +T:LaunchAircraft W:ManuallyFired X:launch:SupplyDropPlane
 MonkeyEngineer 0/0 [no(Effect with sub-tasks: package 3); CreateTower / placement search / Overclock native, pkg7]: M:Forward T:CreateTower,Damage,Effect+sub,Projectile,RandomFire
                W:CanFireWithNoTargetsAndRoundInProgress,DisabledTasks,StartsOnCooldown
@@ -362,7 +362,7 @@ TackTower      0/0 [ok]: M:Forward P:MF.Offsets T:Damage,MultiFire,Projectile W:
                1/0* 2/0* 3/0* 0/1 0/2 0/3: +
                4/0*: +T:AreaOfEffect | -M:Forward P:MF.Offsets T:MultiFire,Projectile  (Ring of Fire)
                0/4 [no(ShotDelay)]: +P:MF.ShotDelay W:ManuallyFired
-MortarTower    0/0 [no(MultiLayerDamage)]: S:MultiLayerDamage,Stun T:AreaOfEffect,Damage,RandomFire,StatusEffect
+MortarTower    0/0 [ok, native since the sweep (PACKAGE9): 91 / 91 digest-equal]: S:MultiLayerDamage,Stun T:AreaOfEffect,Damage,RandomFire,StatusEffect
                W:CanFireWithNoTargetsAndRoundInProgress,mode=ManualActive,t.TargetIsWeaponOrigin
                0/2: +S:Napalm    0/3: +S:Napalm,SignalFlare    0/4: +S:Napalm,SignalFlare W:ManuallyFired
 DartlingGun    0/0 [ok, stale]: M:Forward P:SpreadAngle T:Damage,Projectile
@@ -371,7 +371,7 @@ DartlingGun    0/0 [ok, stale]: M:Forward P:SpreadAngle T:Damage,Projectile
                0/3: +P:ForcePersists T:AreaOfEffect
                0/4 [no(EnableWeaponSlot)]: +P:ForcePersists,MF.AcquireTarget T:AreaOfEffect,EnableWeaponSlot,MultiFire,
                     RestoreAmmo W:ManuallyFired,TotalAmmo
-SpikeFactory   0/0 [no(MotionCurve)]: M:MotionCurve P:LimitedDuration,OnlyCollidePastCutOff T:Damage,Projectile,RandomFire
+SpikeFactory   0/0 [sweep: 0 / 91 compile: RandomFire.OnlyTargetPathLocations (package 3)]: M:MotionCurve P:LimitedDuration,OnlyCollidePastCutOff T:Damage,Projectile,RandomFire
                W:CanFireWithNoTargetsAndRoundInProgress,t.!RotatesToTarget
                4/0: +S:MultiLayerDamage,Napalm T:AreaOfEffect,StatusEffect    0/3: -P:OnlyCollidePastCutOff
                0/4: +T:MultiFire W:ManuallyFired
@@ -382,7 +382,8 @@ MonkeyBuccaneer 0/0 [ok, stale offsets]: M:Forward P:MF.Offsets T:Damage,MultiFi
                0/3: +P:ForcePersists T:AreaOfEffect,TowerModifier W:DisabledTasks,MaxShots,t.PlacementFiringSequence X:mod:perm
                0/4: +M:ReturnToSender P:ForcePersists S:MultiLayerDamage T:AreaOfEffect,Harpoon,StatusEffect,TowerModifier
                     W:DisabledTasks,ManuallyFired,MaxShots,SelfTargetMode,TargetsIndependently,t.PlacementFiringSequence X:mod:perm
-CobraMonkey    0/0 [no(MultiLayerDamage)]: S:MultiLayerDamage T:Damage,StatusEffect
+CobraMonkey    0/0 [ok, native since the sweep (PACKAGE9): 5 / 91 (0/0, 1/0, 0/1, 1/1) digest-equal; BoostReducer 72,
+               PlayerDamage 10, BloonAdjustment 4: package 3]: S:MultiLayerDamage T:Damage,StatusEffect
                1/0: +T:Collectable W:AllowFiringOnlyOnRoundStart,TotalAmmo
                2/0: +T:BloonAdjustment,Collectable W:AllowFiringOnlyOnRoundStart,MaxShots,TotalAmmo
                3/0: +T:BloonAdjustment,BoostReducer,Collectable ...    4/0: ... +W:DefaultSprite,t.FiresWeaponsInSequence

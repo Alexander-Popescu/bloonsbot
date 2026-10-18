@@ -272,6 +272,10 @@ def _free_spot(gd: Any, ms: Any, p: int, tower: str, k: int) -> tuple[float, flo
             y = min(max(ys[j] + dx / norm * off, 5.0), 315.0)
             if can_place(side, gd, ms.config.map_name, tower, x, y).ok:
                 return x, y
+    for y in range(20 + 7 * (k % 3), 310, 11):  # anywhere on the field (a map whose track edge is all water)
+        for x in range(15 + 5 * (k % 3), 230, 13):
+            if can_place(side, gd, ms.config.map_name, tower, float(x), float(y)).ok:
+                return float(x), float(y)
     return None
 
 
