@@ -1383,28 +1383,56 @@ The gap to close is ~175× at round 20 and ~330× at round 30 against the Python
 
 C4a makes the native full tick faster without changing a single result: every change keeps the reference's float32
 operations in their order (no FMA, `-ffp-contract=off`), its tie rules and its container orders. The gates after
-every step: the 28 zoos plus groups 0 / 5 / 7 strict every-tick equal (`tools/diff_engines.py --strict --every 1
---ticks 1800`), `tests/fast` + `tests/conformance -m "not slow"` (1395 passed, 23 xfailed), the slow native sweeps,
-`tests/ci` and `tools/diff_streams.py --preset fast`. No Python engine change, no golden change, ABI still 11.
+every step: the zoos strict every-tick equal (`tools/diff_engines.py --strict --every 1 --ticks 1800`: the 28 of
+wave 2, groups 0 / 5 / 7, and after the merges of package 3 and the Ice work also idle, tasks_timers, tasks_chain,
+tasks_weapons, tasks_spawn, ice, ice_viral, ice_shards, glue_rs, sub_rs), `tests/fast` + `tests/conformance` +
+`tests/ci -m "not slow"` (1447 passed, 23 xfailed after the merges), the slow native sweeps (77 passed, before the
+merges), and `tools/diff_streams.py --preset fast` (every stream equal). No Python engine change, no golden change.
+ABI 17 (internal state only: the export is unchanged).
 
-**Throughput (ticks/s, both fields, one core, Apple M-series, `Rollout.step` on a snapshot).**
+**Throughput, after the merge of main 2f16e26 (package 3 + Ice; ticks/s, both fields, one core, Apple M-series,
+`bench_sim.py training --engines cpp_full --kinds meta,fields --snap-rounds 5,12,20,30`, step without players).**
+"Before" is main 2f16e26 built and run on the same machine minutes earlier.
 
-| field | main a21011e (§10.6, coordinator bench 2026-10-18) | C4a part 1 (c8480e9) | C4a final |
+| board | before (main 2f16e26) | after (cpp-perf) | × |
 |---|---|---|---|
-| zoo (`bench_sim training --kinds fields`, 12 towers, 213 bloons) | 34k | 61k | **82k** |
-| zoo, 6,000 ticks (`bench_sim cbreak`, the field thins out) | 44k (stage 2a forced, not exact) | – | **97k** |
-| idle (`training --kinds fields`) | 679k | 970k | **1.00M** |
-| idle, 6,000 ticks (`cbreak`) | 779k | – | **1.15M** |
-| meta r5, 6 maps (`training --kinds meta`) | 134k–199k | 218k (park) | **253k–420k** (median 327k) |
-| meta r12, 5 native maps | 113k–138k | 230k (park) | **237k–273k** (median 248k) |
-| `Rollout.clone`, park r12 | 24 µs | 10 µs | 10 µs |
+| meta r5 (6 maps) | 128k–195k (median 170k) | 236k–410k (median 317k) | 1.9 |
+| meta r12 (5 native maps) | 114k–137k | 227k–263k | 1.9 |
+| meta r20 interchange / mine / park | 50.6k / 60.0k / 60.5k | **91.1k / 98.2k / 105.0k** | 1.6–1.7 |
+| meta r30 interchange / mine / park (18–24 towers, up to 330 bloons) | 19.0k / 20.1k / 15.5k | **37.0k / 39.4k / 32.9k** | 1.9–2.1 |
+| dense (round 28) | 26.9k | **57.5k** | 2.1 |
+| zoo (round 25, 12 towers, 213 bloons) | 33.2k | **79.2k** | 2.4 |
+| idle | 663k | **964k** | 1.5 |
+| fork + rollout, meta r30 interchange / mine / park | 25.1k / 41.8k / 27.3k | 45.2k / 71.0k / 52.2k | 1.7–1.9 |
+| `Rollout.clone` (median) | 27 µs | 12 µs | 2.3 |
+| `cbreak` zoo / idle, 6,000 ticks | – | 93k / 1.18M | |
 
-hydro_dam r12 is not native (the TowerPower_Boost fallback of package 8) and is left out of the meta rows; the
-"both scripted players" rows of `training` are dominated by the players' Python fallbacks and are not a C4a number.
-The C4 target (100k ticks/s on a busy meta field) is met on every native meta board; the 12-tower / 213-bloon zoo
-reaches 82k over its first 1,800 ticks and 97k over 6,000.
+Not native on either side (left out): hydro_dam r12 / r20 and the_rift r20 / r30 (the TowerPower_Boost fallback of
+package 8); swamp r20 / r30 and hydro_dam r30 are never reached. The "both scripted players" rows of `training` are
+dominated by the players' Python decisions and the action fallbacks and are not a C4a number. Before the merges (at
+ABI 11, the pre-package-3 engine) the same work measured: zoo 34k (main a21011e) → 61k (C4a part 1, c8480e9) → 82k;
+meta r5 134k–199k → 253k–420k; r12 113k–138k → 237k–273k; idle 679k → 1.00M.
 
-**Per-kernel profile, zoo (1,800 ticks, `build_core.py --only full --profile`, µs per tick, both fields).** The
+**Late boards (the real targets now that rounds 20–30 and `dense` run natively).** Profile build, µs per tick:
+
+| | meta park r30 | meta mine r30 | dense |
+|---|---|---|---|
+| tick (profile build) | 36.4 | 33.0 | 21.8 |
+| BLOONS (grid / move / pops / compaction / statuses) | 11.3 (3.2 / 2.2 / 1.8 / 1.4 / 0.8) | 9.4 (2.1 / 1.5 / 1.9 / 1.2 / 1.0) | 7.0 (2.0 / 1.6 / 0.6 / 0.6 / 0.7) |
+| TOWERS (weapon slots; First / Last scan) | 17.4 (54; 9.8) | 16.4 (68; 7.2) | 11.6 (36; 6.6) |
+| per scan: cells / rows / eligibility tests | 15 / 29 / 19 | 8 / 19 / 15 | 16 / 23 / 14 |
+| TASKS (collision) | 6.9 (2.2) | 6.3 (2.5) | 2.6 (0.6) |
+| operator new per tick | 68 | 78 | 31 |
+
+TOWERS is half of a late tick: ~200 ns per First / Last scan, most of it the eligibility tests of rows that sit in a
+visited cell but fail the range or camo test (~19 per scan at park r30), then ~55 ns of state machine per slot.
+BLOONS grows with the bloon count (grid ~10 ns, move ~7 ns, compaction ~4 ns per bloon), and the pops of 330-bloon
+fields allocate (the children's hit rings / ancestors / histories are state). The 100k target on a round-30 board
+needs another ~3×: the next steps are a cheaper eligibility walk (per-cell addon bounds, rows of a cell fully inside
+the range skip the range test), compaction folded into the grid build, and pooled row vectors for the children.
+
+**Per-kernel profile, zoo (before the merges: c8480e9 against d175e85; 1,800 ticks, `build_core.py --only full
+--profile`, µs per tick, both fields).** The
 timers cost about 20 ns per scope (the profile build runs the zoo at 15.4 µs/tick against 12.3 µs plain), so the
 small per-call numbers carry that overhead.
 
