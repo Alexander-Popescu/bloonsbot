@@ -80,8 +80,23 @@ class StopWhen:
 class Rollout:
     """See the module docstring. ``copy=False`` adopts ``state`` (it then belongs to the Rollout)."""
 
-    __slots__ = ("gd", "_ms", "_sim", "_dirty", "_match", "python_ticks", "native", "options", "_py_i", "_sim_i",
-                 "require_native", "fallback_counts", "_why", "stopped", "_stop", "_stop_pack")
+    __slots__ = ("gd", "_ms_v", "_tmpl", "_sim", "_dirty", "_match", "python_ticks", "native", "options", "_py_i",
+                 "_sim_i", "require_native", "fallback_counts", "_why", "stopped", "_stop", "_stop_pack")
+
+    # [C4a] a native clone's Python mirror is built on first use: ``_tmpl`` holds bridge.template_spec (the logs as of
+    # the clone) until then, so a clone that is only stepped and read through the Sim accessors never builds it
+    @property
+    def _ms(self) -> "MatchState":
+        ms = self._ms_v
+        if ms is None:
+            ms = self._ms_v = bridge.template_from_spec(self._tmpl)
+            self._tmpl = None
+        return ms
+
+    @_ms.setter
+    def _ms(self, value: "MatchState") -> None:
+        self._ms_v = value
+        self._tmpl = None
 
     def __init__(self, state: "MatchState", gd: "GameData", *, copy: bool = True, native: bool = True,
                  options: dict[str, Any] | None = None, require_native: bool | None = None) -> None:
@@ -210,7 +225,11 @@ class Rollout:
             # export; the logs are copied as of the last export, the Sim holds the rest)
             r._sim = self._sim.clone()
             r._dirty = True
-            r._ms = bridge.template_like(self._ms)
+            if self._ms_v is None:  # this Rollout's own template is still pending: copy its spec (fresh log lists)
+                cfg, pl, sd, seed, res, ev, keep, fp = self._tmpl
+                r._ms_v, r._tmpl = None, (cfg, pl, sd, seed, list(res), list(ev), keep, fp)
+            else:
+                r._ms_v, r._tmpl = None, bridge.template_spec(self._ms_v)
         else:
             r._ms = clone_state(self._ms)
             r._sim = None

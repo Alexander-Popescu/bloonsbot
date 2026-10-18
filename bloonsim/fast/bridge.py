@@ -1047,20 +1047,33 @@ def _player_unpack(p: Any, t: tuple) -> None:
 def template_like(ms: "MatchState") -> "MatchState":
     """A fresh MatchState to export a cloned Sim into: the fields no export writes (config, identities of the
     players / sides, the logs as of now, fingerprint) copied from ``ms``; everything else default (overwritten)."""
+    return template_from_spec(template_spec(ms))
+
+
+def template_spec(ms: "MatchState") -> tuple:
+    """[C4a] What :func:`template_like` reads from ``ms``, captured now (the logs copied as of now) without building
+    the dataclasses; :func:`template_from_spec` builds the template later (``Rollout.clone`` defers it until the
+    clone's state is needed)."""
+    return (ms.config, tuple((p.index, p.loadout) for p in ms.players),
+            tuple((s.index, s.map_name, s.map_side, s.target_exclude_types, s.damage_exclude_types) for s in ms.sides),
+            ms.rng.seed, list(ms.action_results), list(ms.events.events), ms.events.keep_all, ms.data_fingerprint)
+
+
+def template_from_spec(spec: tuple) -> "MatchState":
     from bloonsim.engine.state import SideState
     from bloonsim.match.events import EventLog
     from bloonsim.match.state import MatchState, PlayerState
     from bloonsim.rng import RngStreams
 
+    config, players, sides, seed, results, events, keep_all, fingerprint = spec
     return MatchState(
-        config=ms.config,
-        players=[PlayerState(index=p.index, loadout=p.loadout, cash=0.0, income=0.0, lives=0) for p in ms.players],
-        sides=[SideState(index=s.index, map_name=s.map_name, map_side=s.map_side,
-                         target_exclude_types=s.target_exclude_types, damage_exclude_types=s.damage_exclude_types)
-               for s in ms.sides],
-        rng=RngStreams(seed=ms.rng.seed), action_results=list(ms.action_results),
-        events=EventLog(events=list(ms.events.events), keep_all=ms.events.keep_all),
-        data_fingerprint=ms.data_fingerprint)
+        config=config,
+        players=[PlayerState(index=i, loadout=lo, cash=0.0, income=0.0, lives=0) for i, lo in players],
+        sides=[SideState(index=i, map_name=mn, map_side=msd, target_exclude_types=te, damage_exclude_types=de)
+               for i, mn, msd, te, de in sides],
+        rng=RngStreams(seed=seed), action_results=results,
+        events=EventLog(events=events, keep_all=keep_all),
+        data_fingerprint=fingerprint)
 
 
 def export_into(sim: Any, ms: "MatchState") -> None:
