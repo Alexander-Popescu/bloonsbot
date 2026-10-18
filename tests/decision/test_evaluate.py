@@ -177,6 +177,12 @@ def test_variant_spec_and_pairs() -> None:
         variant_spec("meta", "belief=ledger")
     with pytest.raises(AttributeError):
         variant_spec("search", "no_such_flag=1")
+    from bloonsim.eval.harness import _check_nested
+
+    with pytest.raises(ValueError):
+        _check_nested(EvalConfig(bot="search:pool", workers=16))
+    _check_nested(EvalConfig(bot="search:pool", workers=0))
+    _check_nested(EvalConfig(bot="search", workers=16, ablate="vuln_finder=0"))
     a = [{"score": s} for s in (1.0, 0.0, 0.5, 1.0)]
     b = [{"score": s} for s in (1.0, 1.0, 0.0, 0.5)]
     assert pair_wdl(a, b) == WDL(1, 1, 2)

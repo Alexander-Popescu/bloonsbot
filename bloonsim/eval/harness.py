@@ -422,6 +422,7 @@ def evaluate(cfg: EvalConfig, gd: Any = None, progress: Callable[[str], None] | 
     block = cfg.block
     batch = max(1, math.ceil(max(cfg.batch, 1) / block)) * block
     max_games = max(1, math.ceil(cfg.max_games / block)) * block
+    _check_nested(cfg)
     flags = [f.strip() for f in (cfg.ablate or "").split(";") if f.strip()]
     cfg_bs = [dataclasses.replace(cfg, bot=variant_spec(cfg.bot, f), ablate=None) for f in flags]
     records: list[dict[str, Any]] = []
@@ -478,6 +479,21 @@ def _ablation(cfg: EvalConfig, flag: str, cfg_b: EvalConfig, records: Sequence[d
     return {"flag": flag, "variant": cfg_b.bot, "variant_summary": vs, "pairs": rate(x), "pair_elo": elo(x),
             "sprt": cfg.sprt.as_dict(x), "mean_score_diff": mean, "mean_score_diff_ci": [mean - half, mean + half],
             "records": list(rec_b)}
+
+
+def _check_nested(cfg: EvalConfig) -> None:
+    """Matches run on ``run_matches`` worker processes; a decision player with ``fork_workers > 0`` would start its
+    own fork pool inside each of them (nested pools oversubscribe the cores). Refused unless ``workers == 0``."""
+    if cfg.workers == 0:
+        return
+    from bloonsim.decision.config import preset
+
+    for text in [cfg.bot, cfg.opponent] + [variant_spec(cfg.bot, f) for f in (cfg.ablate or "").split(";")
+                                            if f.strip()]:
+        for _, params in parse_spec(text):
+            if params.get("kind") == "search" and preset(params["preset"]).fork_workers > 0:
+                raise ValueError(f"{text!r} has fork_workers > 0: nested fork pools inside run_matches workers; "
+                                 "use fork_workers=0 (the default) or workers=0")
 
 
 def pair_wdl(base: Sequence[dict[str, Any]], variant: Sequence[dict[str, Any]]) -> WDL:
