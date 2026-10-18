@@ -426,6 +426,6 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // 10: [package 2] side tuple + homing, projectile nodes mvs / harpoon / rbe, Damage inform_from_parent, weapon
     // use_store / store_cap; 11: [package 7] tower tuple + (lifetime_left, round_lifetime_left), node "sub" (CreateTower,
     // OverclockTask, RandomFire placement search)
-    PyModule_AddIntConstant(m, "ABI", 11);
+    PyModule_AddIntConstant(m, "ABI", 21);  // [package 6+] 21: AirState curves / custom_path, AirSpec duration
     return m;
 }

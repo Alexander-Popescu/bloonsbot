@@ -266,7 +266,8 @@ NATIVE_TOWER_FLAGS: frozenset[str] = frozenset({"has_aura", "seq_groups", "seq_p
 #: [package 6] TowerState.flags keys of a list aircraft (engine.towers.create_tower parent_type, engine.aircraft
 #: _new_state air / rotates_to_target, set_rotation rotation_deg / facing): fs_aircraft.cpp
 NATIVE_AIRCRAFT_FLAGS: frozenset[str] = frozenset({"parent_type", "has_aura", "air", "rotates_to_target", "rotation_deg",
-                                                   "facing", "seq_groups", "seq_pos", "can_target_camo"})
+                                                   "facing", "seq_groups", "seq_pos", "can_target_camo",
+                                                   "launched"})  # [package 6+] LaunchAircraft planes
 #: [package 6] tower types whose list aircraft fly natively (fs_aircraft.cpp): see PERFORMANCE.md §9 "Package 6 status"
 PACKAGE6_TOWER_TYPES: frozenset[str] = frozenset({"MonkeyAce", "HeliPilot"})
 #: WeaponState.private keys: FiresOnRoundEnd round count, [tv-super] weapon sprite angle and last fire direction
@@ -310,7 +311,7 @@ NATIVE_MV_TYPES: frozenset[Any] = frozenset({None, "Forward", "Target", "GoToTar
 WAVE2_TASK_TYPES: dict[str, str] = {
     "StatusEffect IceShards / ViralFrost / TargetAll / ApplyOnSpawn / ApplyForDuration": "fs_status.cpp + fs_tasks.cpp",
     "TowerModifier.Area / RoundDuration": "fs_modifiers.cpp",
-    "Collectable.LivesRange": "fs_collectables.cpp", "LaunchAircraft": "fs_aircraft.cpp",
+    "Collectable.LivesRange": "fs_collectables.cpp",
     "RandomFire path / placement targeting": "fs_tasks.cpp", "IncomeChange (Economy powers)": "fs_powers.cpp",
     "TimerFire": "fs_tasks.cpp", "ChainTasks": "fs_tasks.cpp", "DamageSpread": "fs_tasks.cpp",
     "RayIntersect": "fs_tasks.cpp", "RBEProjectile > Collectable (rbe_money)": "fs_collectables.cpp",
@@ -622,6 +623,69 @@ NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire
                                   "IncomeChange": _c_income_change, "CollectCollectables": _c_collect_collectables}
 
 
+# ---- package 6+ (bloonsim/cpp/full/fs_aircraft.cpp; codes = fs_aircraft.h AirTaskType) -------------------------
+TT_LAUNCH_AIRCRAFT, TT_AIR_REPORT = 60, 61
+
+
+def _c_launch_aircraft(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.aircraft.launch (CLaunchAircraftTask: MaxAircraft, the RNG draws, custom path / curve flight / unit path
+    set-up). The plane's own .tower spec ``(Aircraft, ())`` is compiled with the node (fs_aircraft.cpp creates it from
+    that index); its weapons reference ``("tower", Aircraft, (), slot)`` (engine.towers.weapon_ref of a launched
+    plane). The task's children are not run by the reference."""
+    from bloonsim.engine.subtowers import tower_ref_name
+
+    p = task.params
+    if not p.get("Aircraft"):
+        raise SpecUnsupported("LaunchAircraft.Aircraft")  # reported unimplemented by the reference
+    typ = tower_ref_name(p["Aircraft"])
+    if typ not in gd.towers:
+        raise SpecUnsupported("LaunchAircraft.Aircraft type")
+    idx = ensure_spec(gd, data_for(gd), typ, ())
+    po = p.get("PathOrigin")
+    pth = p.get("Path")
+    d["children"] = []
+    d.update(code=TT_LAUNCH_AIRCRAFT, launch={
+        "spec": idx, "path_origin": None if po is None else (float(po[0]), float(po[1])),
+        "max_aircraft": int(p.get("MaxAircraft", -1)),
+        "path": [(float(e[0][0]), float(e[0][1]), float(e[1][0]), float(e[1][1])) for e in pth] if pth else None,
+        "use_target_path": bool(p.get("UseTargetPath")), "path_index": int(p.get("PathIndex", 0))})
+
+
+def _c_air_report(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """tasks.special.binary_only for RedeployTower (Heli x/4 Redeploy): ``report_unimplemented(task.type)``."""
+    d["children"] = []
+    d["code"] = TT_AIR_REPORT
+
+
+NODE_COMPILERS.update({"LaunchAircraft": _c_launch_aircraft, "RedeployTower": _c_air_report})
+_LAUNCHED: "weakref.WeakKeyDictionary[Any, dict[str, frozenset[str]]]" = weakref.WeakKeyDictionary()
+
+
+def launched_parents(gd: "GameData") -> dict[str, frozenset[str]]:
+    """Plane type -> the tower types whose LaunchAircraft tasks (any legal combo) launch it (bridge: a launched
+    plane's tasks are gated by its parent's type)."""
+    memo = _LAUNCHED.get(gd)
+    if memo is None:
+        from bloonsim.engine.subtowers import tower_ref_name
+
+        out: dict[str, set[str]] = {}
+
+        def walk(tasks: Any, parent: str) -> None:
+            for t in tasks:
+                if t.type == "LaunchAircraft" and t.params.get("Aircraft"):
+                    out.setdefault(tower_ref_name(t.params["Aircraft"]), set()).add(parent)
+                walk(t.children, parent)
+
+        for name, td in gd.towers.items():
+            for a, b in list(td.legal_combos or [(0, 0)]):
+                for w in gd.resolved(name, (0,) * a + (1,) * b).weapons:
+                    if w is not None:
+                        walk(w.tasks, name)
+        memo = {k: frozenset(v) for k, v in out.items()}
+        _LAUNCHED[gd] = memo
+    return memo
+
+
 # ---- wave 2 package 7 (bloonsim/cpp/full/fs_subtowers.cpp; codes = fs_subtowers.h SubTaskType) ----------------
 TT_CREATE_TOWER, TT_OVERCLOCK = 70, 71
 PKG7_NODE_TYPES: frozenset[str] = frozenset({"CreateTower", "OverclockTask"})
@@ -838,7 +902,18 @@ def compile_spec(gd: "GameData", type_name: str, seq: tuple[int, ...]) -> dict[s
     weapons: list[Any] = []
     for slot, w in enumerate(rt.weapons):
         weapons.append(None if w is None else _weapon(gd, w, ("tower", type_name, tuple(seq), slot)))
+    extra: dict[str, Any] = {}
+    if raw.get("IsAircraft"):
+        # [package 6+] a LaunchAircraft plane (Phoenix, Supply Drop, carrier) is defined by its own .tower
+        # (engine.subtowers.aircraft_spec, flags["launched"]): its flight fields (aircraft._field maps None to the
+        # default)
+        def tfn(name: str, default: Any) -> Any:
+            v = tf(name, default)
+            return default if v is None else v
+
+        extra["air"] = _air_fields(tfn)
     return {
+        **extra,
         "type_name": type_name, "can_target_camo": bool(tf("CanTargetCamo", False)),
         "target_is_weapon_origin": bool(tf("TargetIsWeaponOrigin", False)),
         "fires_in_sequence": bool(tf("FiresWeaponsInSequence", False)),
@@ -874,7 +949,7 @@ def compile_aircraft_spec(gd: "GameData", parent_type: str, seq: tuple[int, ...]
     aircraft type's own raw fields as the fallback (engine.towers.tower_field on ``kind == "aircraft"``), weapon
     references ``("aircraft", parent, seq, slot)`` (engine.towers.weapon_ref), the sprite FirePosition of the aircraft
     type at the parent's tiers (engine.weapons.launch_position) and the flight fields (engine.aircraft.radius /
-    speed, RotatesToTarget). Refused: a real-time Duration (removal by lifetime)."""
+    speed, RotatesToTarget, [package 6+] the real-time Duration: removal by lifetime)."""
     from bloonsim.engine.towers import _has_aura
 
     type_name = aircraft_type_of(gd, parent_type, seq)
@@ -888,20 +963,6 @@ def compile_aircraft_spec(gd: "GameData", parent_type: str, seq: tuple[int, ...]
         v = rt.tower_fields[name] if name in rt.tower_fields else raw.get(name, default)
         return default if v is None else v
 
-    dur = tf("Duration", None)
-    if dur is not None and float(dur) > 0:
-        raise SpecUnsupported("aircraft Duration")
-    from bloonsim.engine import aircraft as air
-
-    # aircraft.available_modes: AvailableFlightModes; an upgrade FlightMode Pursuit appends the four modes
-    modes = 0
-    for m in (tf("AvailableFlightModes", ()) or ()):
-        modes |= air.MODE_BITS.get(m, 0)
-    fm = tf("FlightMode", None)
-    if fm == "Pursuit":
-        modes |= air.FOLLOW_PLAYER | air.LOCK_IN_PLACE | air.PURSUIT | air.PATROL
-    elif fm in air.MODE_BITS:
-        modes |= air.FOLLOW_PLAYER | air.LOCK_IN_PLACE | air.PATROL | air.MODE_BITS[fm]
     weapons: list[Any] = []
     for slot, w in enumerate(rt.weapons):
         weapons.append(None if w is None else _weapon(gd, w, ("aircraft", parent_type, tuple(seq), slot)))
@@ -928,12 +989,33 @@ def compile_aircraft_spec(gd: "GameData", parent_type: str, seq: tuple[int, ...]
         "placement_radius": float(tf("PlacementRadius", 0.0) or 0.0),
         "weapons": weapons,
         "life": life,
-        "air": {"radius": f32(float(tf("AircraftRadius", 0.0))), "speed": f32(float(tf("AircraftSpeed", 0.0))),
-                "rotates": bool(tf("RotatesToTarget", False)),
-                "init_mode": air.MODE_BITS.get(str(tf("InitialFlightMode", "FollowPath")), air.FOLLOW_PATH),
-                "default_path": int(tf("DefaultFlightPath", 0)),
-                "terminate_at_end": bool(tf("TerminateAtEndOfPath", False)), "modes": modes},
+        "air": _air_fields(tf),
     }
+
+
+def _air_fields(tf: Any) -> dict[str, Any]:
+    """The flight fields of an aircraft spec (fs_aircraft.h AirSpec): engine.aircraft.radius / speed,
+    _new_state (InitialFlightMode, DefaultFlightPath, TerminateAtEndOfPath), available_modes (AvailableFlightModes;
+    an upgrade FlightMode Pursuit appends the four modes), subtowers._process_flying (RotatesToTarget, [package 6+]
+    Duration: lifetime_left and the removal; towers.create_tower sets lifetime_left from the same value). ``tf`` maps
+    None to the default (aircraft._field)."""
+    from bloonsim.engine import aircraft as air
+
+    modes = 0
+    for m in (tf("AvailableFlightModes", ()) or ()):
+        modes |= air.MODE_BITS.get(m, 0)
+    fm = tf("FlightMode", None)
+    if fm == "Pursuit":
+        modes |= air.FOLLOW_PLAYER | air.LOCK_IN_PLACE | air.PURSUIT | air.PATROL
+    elif fm in air.MODE_BITS:
+        modes |= air.FOLLOW_PLAYER | air.LOCK_IN_PLACE | air.PATROL | air.MODE_BITS[fm]
+    dur = tf("Duration", None)
+    return {"radius": f32(float(tf("AircraftRadius", 0.0))), "speed": f32(float(tf("AircraftSpeed", 0.0))),
+            "rotates": bool(tf("RotatesToTarget", False)),
+            "init_mode": air.MODE_BITS.get(str(tf("InitialFlightMode", "FollowPath")), air.FOLLOW_PATH),
+            "default_path": int(tf("DefaultFlightPath", 0)),
+            "terminate_at_end": bool(tf("TerminateAtEndOfPath", False)), "modes": modes,
+            "duration": f32(float(dur)) if dur is not None and float(dur) > 0.0 else None}
 
 
 def ensure_aircraft_spec(gd: "GameData", data: Any, parent_type: str, seq: tuple[int, ...]) -> int:
@@ -961,7 +1043,8 @@ def _attach_aircraft(gd: "GameData", data: Any, type_name: str, seq: tuple[int, 
     """[package 6] A tower with one list aircraft whose spec compiles is created natively (fs_actions.cpp create_tower
     -> fs_aircraft.cpp air_spawn_list_aircraft): ``pack["aircraft_spec"]`` = the aircraft spec index and the
     TowerLife reason "AircraftList" dropped. Kept: several AircraftList entries, an aircraft spec that does not
-    compile, RedeployTower / TerminateAtEndOfPath initial flight, AllowFiringOnlyOnRoundStart aircraft weapons."""
+    compile, AllowFiringOnlyOnRoundStart aircraft weapons ([package 6+] the RedeployTower flight mode, the
+    TerminateAtEndOfPath and Duration removals are native)."""
     life = pack.get("life")
     if not life or "AircraftList" not in life["reason"].split(";"):
         return
@@ -976,10 +1059,6 @@ def _attach_aircraft(gd: "GameData", data: Any, type_name: str, seq: tuple[int, 
         idx = ensure_aircraft_spec(gd, data, type_name, seq)
         apack = compile_aircraft_spec(gd, type_name, seq)  # memoized parts only: cheap enough at compile time
     except SpecUnsupported:
-        return
-    from bloonsim.engine import aircraft as air
-
-    if apack["air"]["init_mode"] == air.REDEPLOY or apack["air"]["terminate_at_end"]:
         return
     if any(w is not None and w["allow_firing_only_on_round_start"] for w in apack["weapons"]):
         return

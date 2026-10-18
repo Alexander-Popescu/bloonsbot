@@ -164,9 +164,9 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
     elif t.kind != "tower" or t.parent_id is not None:
         return FallbackReason("tower_state", f"tower kind {t.kind}", tid)
     for cid in t.children:  # [package 6] list aircraft, [package 7] CreateTower sub-towers (checked as towers)
-        c = side.towers.get(cid)
-        if c is None or c.kind not in ("aircraft", "subtower") or c.flags.get("launched"):
-            return FallbackReason("tower_state", "tower children (launched aircraft)", tid)
+        c = side.towers.get(cid)  # [package 6+] launched aircraft too (checked as aircraft)
+        if c is None or c.kind not in ("aircraft", "subtower"):
+            return FallbackReason("tower_state", "tower children", tid)
     # [package 4] the modifier stack and auras are native (fs_modifiers.cpp)
     if t.store is not None:
         return FallbackReason("tower_state", "tower store", tid)
@@ -196,16 +196,37 @@ def _f2(v: Any) -> bool:
     return type(v) is tuple and len(v) == 2 and type(v[0]) is float and type(v[1]) is float
 
 
-def _air_state_ok(st: Any) -> str | None:
-    """[package 6] The AirState shapes fs_aircraft.cpp imports and exports exactly (list aircraft only)."""
-    from bloonsim.engine.aircraft import REDEPLOY
+def _curves_ok(curves: Any) -> bool:
+    """[package 6+] AirState.curves: a tuple of (300 cached (x, y) points as a tuple, length) pairs."""
+    if type(curves) is not tuple:
+        return False
+    for c in curves:
+        if type(c) is not tuple or len(c) != 2 or type(c[0]) is not tuple or type(c[1]) is not float:
+            return False
+        if len(c[0]) != 300 or not all(_f2(p) for p in c[0]):
+            return False
+    return True
 
-    if st.custom_path is not None or st.curves != () or st.use_target_path:
-        return "launched-aircraft flight (custom path / curve flight)"
-    if st.mode == REDEPLOY:
-        return "RedeployTower flight mode"
-    if st.terminate_at_end or st.remove:
-        return "aircraft removal (TerminateAtEndOfPath)"
+
+def _custom_path_ok(cp: Any) -> bool:
+    """[package 6+] AirState.custom_path: None or a FlightPath (tuples of float pairs / floats)."""
+    from bloonsim.engine.aircraft import FlightPath
+
+    if cp is None:
+        return True
+    if type(cp) is not FlightPath or type(cp.pts) is not tuple or type(cp.cum) is not tuple:
+        return False
+    return (len(cp.pts) == len(cp.cum) and len(cp.pts) >= 2 and all(_f2(p) for p in cp.pts)
+            and all(type(v) is float for v in cp.cum))
+
+
+def _air_state_ok(st: Any) -> str | None:
+    """[package 6] The AirState shapes fs_aircraft.cpp imports and exports exactly. [package 6+] Curve flight
+    (carriers), custom paths (Supply Drop), the RedeployTower mode and TerminateAtEndOfPath are native."""
+    if not _curves_ok(st.curves) or not _custom_path_ok(st.custom_path):
+        return "aircraft curve / custom path types"
+    if st.remove:
+        return "aircraft removal flag"  # set and acted upon in the same tick: never seen at a tick boundary
     ints = (st.mode, st.prev_mode, st.path_index, st.patrol_idx, st.curve_idx)
     if not all(type(v) is int for v in ints) or not all(type(v) is float for v in (st.dist, st.elapsed)):
         return "aircraft field types"
@@ -223,18 +244,22 @@ def _air_state_ok(st: Any) -> str | None:
 def _aircraft_reason(gd: "GameData", side: Any, t: Any, root: Any) -> FallbackReason | None:
     """[package 6] A placed tower's list aircraft (Monkey Ace, Heli Pilot) flies in fs_aircraft.cpp."""
     from bloonsim.engine.aircraft import AirState
-    from bloonsim.fast.static import NATIVE_AIRCRAFT_FLAGS, SpecUnsupported, ensure_aircraft_spec
+    from bloonsim.fast.static import NATIVE_AIRCRAFT_FLAGS, SpecUnsupported, ensure_aircraft_spec, ensure_spec
 
     R = FallbackReason
     tid = t.id
     if root is t or root.kind != "tower" or root.parent_id is not None or tid not in root.children:
         return R("tower_state", "aircraft without a placed parent tower", tid)
-    if t.flags.get("launched") or t.flags.get("parent_type") != root.type_name \
-            or tuple(t.upgrade_seq) != tuple(root.upgrade_seq):
-        return R("tower_state", "launched aircraft (LaunchAircraft)", tid)
+    launched = bool(t.flags.get("launched"))  # [package 6+] a LaunchAircraft plane: its own .tower, no upgrades
+    if launched:
+        if t.flags.get("launched") is not True or "parent_type" in t.flags or tuple(t.upgrade_seq) != ():
+            return R("tower_state", "launched aircraft shape", tid)
+    elif t.flags.get("parent_type") != root.type_name or tuple(t.upgrade_seq) != tuple(root.upgrade_seq):
+        return R("tower_state", "list aircraft of another parent sequence", tid)
     if t.children or t.store is not None or t.bank is not None:
         return R("tower_state", "aircraft children / store / bank", tid)
-    if t.lifetime_left is not None or t.round_lifetime_left is not None:
+    # [package 6+] the real-time Duration lifetime is native (fs_aircraft.cpp process_flying)
+    if not (t.lifetime_left is None or type(t.lifetime_left) is float) or t.round_lifetime_left is not None:
         return R("tower_state", "aircraft lifetime", tid)
     if not set(t.flags) <= NATIVE_AIRCRAFT_FLAGS:
         return R("tower_state", f"aircraft flags {sorted(set(t.flags) - NATIVE_AIRCRAFT_FLAGS)}", tid)
@@ -248,25 +273,43 @@ def _aircraft_reason(gd: "GameData", side: Any, t: Any, root: Any) -> FallbackRe
         if ws is not None and not set(ws.private) <= _WPRIV_KEYS:
             return R("tower_state", f"weapon private {sorted(set(ws.private) - _WPRIV_KEYS)}", tid)
     try:
-        ensure_aircraft_spec(gd, data_for(gd), root.type_name, tuple(root.upgrade_seq))
+        if launched:
+            ensure_spec(gd, data_for(gd), t.type_name, ())
+        else:
+            ensure_aircraft_spec(gd, data_for(gd), root.type_name, tuple(root.upgrade_seq))
     except SpecUnsupported as e:
+        if launched:
+            return R("spec", f"{t.type_name}() launched aircraft: {e}", tid)
         return R("spec", f"{root.type_name}{tuple(root.upgrade_seq)} aircraft: {e}", tid)
     return None
 
 
 def _air_pack(st: Any) -> tuple:
+    cp = st.custom_path  # [package 6+] curves (carriers) and the custom path (Supply Drop)
     return (st.mode, st.prev_mode, st.path_index, st.on_path, st.dist, st.vel, st.centre, st.terminate_at_end,
             st.move_target, st.patrol, st.patrol_idx, st.pursuit, st.use_target_path, st.curve_idx, st.curve_target,
-            st.join_t, st.join_d, st.has_path, st.elapsed, st.remove)
+            st.join_t, st.join_d, st.has_path, st.elapsed, st.remove, st.curves,
+            None if cp is None else (cp.pts, cp.cum))
 
 
 def _air_unpack(t: tuple) -> Any:
-    from bloonsim.engine.aircraft import AirState
+    from bloonsim.engine.aircraft import AirState, FlightPath
 
+    cp = None if t[21] is None else FlightPath(t[21][0], t[21][1])
     return AirState(mode=t[0], prev_mode=t[1], path_index=t[2], on_path=t[3], dist=t[4], vel=t[5], centre=t[6],
                     terminate_at_end=t[7], move_target=t[8], patrol=t[9], patrol_idx=t[10], pursuit=t[11],
-                    use_target_path=t[12], curve_idx=t[13], curves=(), curve_target=t[14], join_t=t[15],
-                    join_d=t[16], custom_path=None, has_path=t[17], elapsed=t[18], remove=t[19])
+                    use_target_path=t[12], curve_idx=t[13], curves=t[20], curve_target=t[14], join_t=t[15],
+                    join_d=t[16], custom_path=cp, has_path=t[17], elapsed=t[18], remove=t[19])
+
+
+def _ref_native(gd: "GameData", type_name: str) -> bool:
+    """A task reference's tower type is native: in the native set, or [package 6+] a LaunchAircraft plane type of a
+    native parent type (its tasks reference ``("tower", plane, (), slot)``; the plane is gated by its parent)."""
+    if tower_type_native(type_name):
+        return True
+    from bloonsim.fast.static import launched_parents
+
+    return any(tower_type_native(p) for p in launched_parents(gd).get(type_name, ()))
 
 
 _COL_KINDS = ("collectable", "hover_collect", "randomfire")
@@ -297,7 +340,7 @@ def _col_task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
             return FallbackReason("task", "randomfire state", owner)
     if not ref or ref[0] != "tower" or not path:
         return FallbackReason("task", f"{kind} reference", owner)
-    if not tower_type_native(ref[1]):
+    if not _ref_native(gd, ref[1]):
         return tower_type_reason(ref[1], owner)
     try:
         ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
@@ -320,7 +363,7 @@ def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
     ref, path = task.task_ref
     if not ref or ref[0] not in ("tower", "aircraft") or not path:  # [package 6] list-aircraft weapons
         return FallbackReason("task", "projectile reference", owner)
-    if not tower_type_native(ref[1]):
+    if not _ref_native(gd, ref[1]):
         return tower_type_reason(ref[1], owner)
     pr = task.private
     if "task" in pr:
@@ -588,7 +631,10 @@ def _tower_pack(gd: "GameData", t: Any) -> tuple:
 
     flags, air = t.flags, None
     if t.kind == "aircraft":  # [package 6] the parent's list-aircraft spec; AirState as a tuple (None placeholder)
-        spec = ensure_aircraft_spec(gd, data_for(gd), t.flags["parent_type"], tuple(t.upgrade_seq))
+        if t.flags.get("launched"):  # [package 6+] a LaunchAircraft plane: its own .tower spec
+            spec = ensure_spec(gd, data_for(gd), t.type_name, tuple(t.upgrade_seq))
+        else:
+            spec = ensure_aircraft_spec(gd, data_for(gd), t.flags["parent_type"], tuple(t.upgrade_seq))
         if "air" in flags:
             air = _air_pack(flags["air"])
             flags = dict(flags)

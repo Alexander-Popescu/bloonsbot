@@ -109,6 +109,16 @@ FIXED: dict[str, Zoo] = {
     # package 2 x 6: aircraft Target projectiles (Ace 3/0 Neva-Miss darts, Heli 4/x Apache missiles)
     "air_target": Zoo(("MonkeyAce@3/0", "HeliPilot@4/0", "MonkeyAce@3/0", "HeliPilot@4/2"), 0, 27, "park",
                       loadout=("MonkeyAce", "HeliPilot", "DartMonkey")),
+    # package 6+ (fs_aircraft.cpp): LaunchAircraft planes. Phoenix (Apprentice x/4 ability, begun in the start state:
+    # PathOrigin centre, circle path, Duration 23 s), Supply Drop (Sniper x/4 ability: custom path from two RNG draws per
+    # node, RandomFire crates, TerminateAtEndOfPath), Aircraft Carrier (Buccaneer 4/x, launched on its own: curve
+    # flight to the parent mode's target, MaxAircraft 3, removal without a target)
+    "phoenix": Zoo(("MonkeyApprentice@0/4", "MonkeyApprentice@1/4", "DartMonkey"), 0, 25, "park",
+                   loadout=("MonkeyApprentice", "DartMonkey", "TackTower"), prelude=("begin_abilities",), ticks=1800),
+    "supply_drop": Zoo(("SniperMonkey@0/4", "SniperMonkey@2/4", "DartMonkey"), 0, 25, "park",
+                       loadout=("SniperMonkey", "DartMonkey", "TackTower"), prelude=("begin_abilities",), ticks=1200),
+    "carrier": Zoo(("MonkeyBuccaneer@4/0", "MonkeyBuccaneer@4/2", "DartMonkey"), 0, 25, "park",
+                   loadout=("MonkeyBuccaneer", "DartMonkey", "TackTower"), ticks=1800),
     # package 7 (fs_subtowers.cpp): Ninjas whose inactive Shadow Double slot is wound up (begin_shadow): the first
     # TOWERS phase fires it (RandomFire placement search, CreateTower), the shadow Ninjas join after the loop
     # (pending_add, draw sort), shoot, and leave when their round-time TowerLifetime (10 s) runs out

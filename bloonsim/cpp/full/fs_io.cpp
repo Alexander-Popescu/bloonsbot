@@ -566,6 +566,7 @@ static bool node_from(PyObject* d, TaskNode* n) {
     for (Py_ssize_t i = 0; i < cs.size(); i++)
         if (!node_from(cs[i], &n->children[i])) return false;
     if (!sub_node_from(d, n)) return false;  // package 7 "sub" (CreateTower, RandomFire placement): fs_subtowers.cpp
+    if (!air_node_from(d, n)) return false;  // package 6+ "launch" (LaunchAircraft): fs_aircraft.cpp
     switch (n->type) {
         case TT_PROJECTILE: {
             i64 coll, mv;

@@ -418,6 +418,7 @@ struct TaskNode {
     // Collectable / RandomFire / IncomeChange / CollectCollectables (fs_collectables.h)
     ColNode col;
     SubNode sub;  // package 7: CreateTower / RandomFire placement search (fs_subtowers.h)
+    std::shared_ptr<const AirLaunch> launch;  // package 6+: LaunchAircraft (fs_aircraft.h)
 };
 
 struct WeaponSpec {

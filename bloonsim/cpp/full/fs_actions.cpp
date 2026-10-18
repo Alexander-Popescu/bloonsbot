@@ -1216,6 +1216,7 @@ bool tower_actions_precheck(const State& s) {
     };
     std::vector<Ov> ov;
     bool placed[2] = {false, false};
+    if (!air_tick_native(s)) return false;  // package 6+ fs_aircraft.cpp (an aircraft removal this tick)
     for (auto& a : s.pending) {
         if (a.tick > s.tick) break;
         if (a.kind < 3) continue;
