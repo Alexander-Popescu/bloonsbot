@@ -289,6 +289,14 @@ def trace_round_start_tick(frames: Iterable[Frame]) -> int | None:
     return None
 
 
+def listed_sim_towers(side: Any) -> list[Any]:
+    """The sim towers a frame lists, in order: everything in ``side.towers`` but aircraft (the recorder writes
+    CTowerManager's towers only; ``sim_export`` skips aircraft the same way). [fix-tool2] The RNG sync indexes the real
+    frame's towers with this list: walking ``side.towers`` itself matched a tower placed after a Heli against the wrong
+    entry (mine trace 13411: BananaFarm 950 behind the HeliPilotAircraft at index 4 was never synced)."""
+    return [t for t in side.towers.values() if getattr(t, "kind", "tower") != "aircraft"]
+
+
 def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData", config: "MatchConfig",
              actions: Sequence[I.TimedAction], *, tower_ref: str = I.REF_ORDINAL, offset: int = 0,
              tol: float = 0.0, ignore: Sequence[str] = (), sync_rng: bool = True, max_ticks: int | None = None,
@@ -337,7 +345,7 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
         if sync_rng:
             for s, fr in by_slot.items():
                 real_towers = [tw for tw in fr.towers if not tw["removed"]]
-                for i, st in enumerate(ms.sides[s].towers.values()):
+                for i, st in enumerate(listed_sim_towers(ms.sides[s])):
                     if st.id in seen_towers[s]:
                         continue
                     seen_towers[s].add(st.id)

@@ -309,3 +309,45 @@ def test_scan_and_label_ignore(gd, tmp_path):
     assert all(e.tick >= 3 for e in rep.scan.values()) and "scan:" in rep.format()
     rep = run_diff(tr.frames(), names, gd, _config(False), [], tol=0.0, label_ignore=[("*", "*")])
     assert not rep.diverged
+
+
+def test_rng_sync_skips_aircraft(gd, tmp_path):
+    """[fix-tool2] The RNG sync matches the frame's towers with the sim's listed towers (no aircraft): a tower placed
+    after a Heli (whose aircraft sits in ``side.towers``) gets the recorded RNG (mine trace 13411, BananaFarm 950)."""
+    from bloonsim.match.match import Match
+    from bloonsim.trace.diff import listed_sim_towers, run_diff
+    from bloonsim.trace.reader import Trace
+    from bloonsim.trace.sim_export import export_match
+    from bloonsim.trace.view import Names
+
+    cfg = _config(True, ("DartMonkey", "HeliPilot"))  # (spectator: purchases are not cash-gated)
+    path = tmp_path / "heli.btrace"
+    m = Match.new(cfg, gd)
+    side = m.state.sides[0]
+    heli = _spot(gd, side, "HeliPilot")
+    acts = [I.TimedAction(2, 0, A.PlaceTower("HeliPilot", *heli))]
+
+    def before(match):
+        if match.tick == 2:
+            match.submit(0, [A.PlaceTower("HeliPilot", *heli)])
+        if match.tick == 4:
+            x, y = _spot(gd, match.state.sides[0], "DartMonkey")
+            acts.append(I.TimedAction(4, 0, A.PlaceTower("DartMonkey", x, y)))
+            match.submit(0, [A.PlaceTower("DartMonkey", x, y)])
+
+    export_match(m, path, 30, before_step=before)
+    kinds = [t.kind for t in side.towers.values()]
+    assert kinds[:3] == ["tower", "aircraft", "tower"] and len(listed_sim_towers(side)) == 2
+    tr = Trace.open(path)
+
+    def reseeded():  # the game's initial seed of the Dart (not modelled): another value in every frame
+        for fr in tr.frames():
+            for tw in fr.towers:
+                if Names.of_trace(tr).tower(tw["type"]) == "DartMonkey":
+                    tw["rng"] = 12345
+            yield fr
+
+    rep = run_diff(reseeded(), lambda: Names.of_trace(tr), gd, cfg, acts, tol=0.0)
+    assert not rep.diverged, rep.format()
+    rep = run_diff(reseeded(), lambda: Names.of_trace(tr), gd, cfg, acts, tol=0.0, sync_rng=False)
+    assert rep.diverged and rep.first.path.endswith(".rng")
