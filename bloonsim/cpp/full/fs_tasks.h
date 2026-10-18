@@ -16,6 +16,7 @@ enum TaskType3 : int {
     TT_DAMAGE_SPREAD,    // DamageSpread (First Strike; the MultiLayerDamage overkill spec in TaskNode::status)
     TT_TRAP,             // TrapBloon (Bloon Trap)
     TT_SACRIFICE,        // Sacrifice (Temple of the Monkey God; live "sacrifice")
+    TT_SPAWN_EVENT = 45, // BloonSpawnedEvent (Sabotage Supply Lines; live "bloon_spawned_event"; 40 = TT_TOWER_MODIFIER)
 };
 // live-task kinds besides TK_PROJECTILE (engine.tasks.LIVE_PROCESSORS)
 enum TaskKind3 : int {
@@ -25,6 +26,7 @@ enum TaskKind3 : int {
     TK_AOE,         // AoeState (AreaOfEffect Duration > 0)
     TK_CHAIN,       // ChainState
     TK_SACRIFICE,   // SacrificeState (engine.tasks.special; no task reference)
+    TK_SPAWN_EVENT, // SpawnEventState (engine.tasks.special, kind "bloon_spawned_event")
     // (RandomFireState: package 5's TK_RANDOMFIRE, fs_collectables.h)
 };
 
@@ -50,6 +52,8 @@ struct NodeExt3 {
     bool removes_bloon = false;
     // RemoveStatusEffect: STATUS_FLAGS[Status] (0 = an empty Status: no-op)
     i64 rs_bit = 0;
+    // BloonSpawnedEvent: f32(Duration) (its TargetingFilter: TaskNode::filter)
+    double se_duration = 0.0;
     // Sacrifice: engine.tasks.special.SACRIFICE_CATEGORY (the thresholds / animation end are fs_tasks.cpp constants,
     // checked against the Python ones by static.py _c_sacrifice)
     std::vector<std::pair<int, i64>> sac_cats;  // interned tower type -> category (else 3)
@@ -114,4 +118,7 @@ struct LiveTask {
     double linger = 0.0;
     // SacrificeState: totals (u32 per category), elapsed (above); node = the Sacrifice node (constants)
     std::vector<i64> totals;
+    // SpawnEventState: remaining (f32), count (CBloonSpawnedEventWeaponTask +0x1f0, starts at -1); origin = ox / oy
+    double remaining = 0.0;
+    i64 count = -1;
 };

@@ -15,6 +15,7 @@ Two kinds of runs:
 
 from __future__ import annotations
 
+import collections
 import dataclasses
 
 import pytest
@@ -344,6 +345,140 @@ def test_tack_blade_maelstrom_timers(gd, cfull, native_all):
     assert "timer" in kinds
 
 
+PKG3_ZOOS = ("tasks_timers", "tasks_chain", "tasks_weapons", "tasks_spawn")
+
+
+@pytest.mark.parametrize("name", PKG3_ZOOS)
+def test_package3_zoo(gd, cfull, native_all, name):
+    """The package-3 zoos of tests/fast/zoos.py (each task type on real towers, abilities begun): digests every 5."""
+    from bloonsim.match.actions import ActivatePower
+
+    from .zoos import get_zoo, zoo_state
+
+    ms = zoo_state(gd, get_zoo(gd, name))
+    _lockstep(gd, ms, 300, every=5, actions=[(1, p, ActivatePower(BLOON_BOOST)) for p in (0, 1)])
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", PKG3_ZOOS)
+def test_package3_zoo_every_tick(gd, cfull, native_all, name):
+    from bloonsim.match.actions import ActivatePower
+
+    from .zoos import get_zoo, zoo_state
+
+    ms = zoo_state(gd, get_zoo(gd, name))
+    _lockstep(gd, ms, 2400, every=1, actions=[(1, p, ActivatePower(BLOON_BOOST)) for p in (0, 1)])
+
+
+@pytest.mark.parametrize("map_name,rnd", [("park", 25), ("mine", 28)])
+def test_ninja_sabotage_supply_lines(gd, cfull, native_all, map_name, rnd):
+    """Ninja x/4 Sabotage Supply Lines: the BloonSpawnedEvent task lives 15 s and gives every bloon spawned meanwhile
+    the Sabotage status with Duration = the time remaining; every tick digest-equal, no Python tick."""
+    ms = _tower_zoo(gd, "NinjaMonkey", 5, map_name, rnd)
+    acts, n = _ability_actions(gd, ms, 700, 1400)
+    kinds, m = _lockstep(gd, ms, 1400, actions=acts, python_ticks=n)
+    assert "bloon_spawned_event" in kinds
+
+
+def test_ninja_sabotage_import_mid_event(gd, cfull, native_all):
+    """A state whose live BloonSpawnedEvent tasks were made by Python is imported, run natively and exported."""
+    from bloonsim.match.match import Match
+    from bloonsim.match.snapshot import clone_state
+
+    ms = _tower_zoo(gd, "NinjaMonkey", 5, "park", 25)
+    acts, _ = _ability_actions(gd, ms, 2000, 60)
+    m = Match.from_state(clone_state(ms), gd)
+    for at, p, a in acts:
+        m.submit(p, [a], at_tick=m.tick + at)
+    m.step(300)
+    assert any(t.kind == "bloon_spawned_event" for s in m.state.sides for t in s.tasks.values())
+    _lockstep(gd, m.state, 900, every=1)
+
+
+def test_sub_remove_status_and_first_strike(gd, cfull, native_all):
+    """Monkey Sub (RemoveStatusEffect: decamo / Regen strip, DamageSpread: First Strike) every tier, abilities."""
+    ms = _tower_zoo(gd, "MonkeySub", 5, "park", 28)
+    acts, n = _ability_actions(gd, ms, 500, 1200)
+    _lockstep(gd, ms, 1200, actions=acts, python_ticks=n)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("lo,seed", [(("NinjaMonkey", "SpikeFactory", "MonkeySub"), 7),
+                                     (("MonkeyEngineer", "Bloonchipper", "BoomerangThrower"), 11),
+                                     (("MortarTower", "GlueGunner", "TackTower"), 13)])
+def test_package3_random_action_stream(gd, cfull, native_all, lo, seed):
+    """A seeded random stream on both fields over 3000 ticks (placements, upgrades along compiling sequences up to
+    tier 4, UseAbility, sales after 2200 ticks, sends), digest-equal every tick; only sale ticks may run on Python."""
+    import random
+
+    from bloonsim.fast import Rollout, static
+    from bloonsim.match.actions import PlaceTower, SellTower, SendBloons, UpgradeTower, UseAbility
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import Match
+
+    from .test_aircraft_native import _spots
+
+    m = Match.new(MatchConfig(map_name="park", loadouts=(Loadout(lo), Loadout(lo)), seed=seed, max_round=40,
+                              core="py"), gd)
+    for p in m.state.players:
+        p.lives = 10 ** 6
+        p.cash = 500000.0
+    m.step(30)
+    r = Rollout(m.state, gd)
+    rng = random.Random(seed)
+    t0 = m.tick
+    for p in (0, 1):
+        for k, (x, y) in enumerate(_spots(gd, m, p, 6, lo[0])):
+            a = PlaceTower(lo[k % 3], x, y)
+            m.submit(p, [a], at_tick=t0 + 1 + 5 * k)
+            r.submit(p, a, at_tick=t0 + 1 + 5 * k)
+    for _ in range(60):
+        m.step(1)
+        r.step(1)
+        assert r.digest() == m.digest()
+    ids = {p: [(t.id, t.type_name) for t in m.state.sides[p].towers.values() if t.kind == "tower"] for p in (0, 1)}
+    assert all(len(v) >= 3 for v in ids.values()), ids
+    seqs = {tid: () for p in (0, 1) for tid, _ in ids[p]}
+    typs = {tid: typ for p in (0, 1) for tid, typ in ids[p]}
+    plan: dict[int, list] = {}
+    for dt in range(3, 2900, 11):
+        p = rng.randrange(2)
+        tid, typ = rng.choice(ids[p])
+        roll = rng.random()
+        if roll < 0.4:
+            s = seqs[tid] + (rng.randrange(2),)
+            if max(s.count(0), s.count(1)) > 4 or min(s.count(0), s.count(1)) > 2:
+                continue
+            try:
+                static.compile_spec(gd, typs[tid], s)
+            except static.SpecUnsupported:
+                continue
+            seqs[tid] = s
+            a = UpgradeTower(tid, s[-1])
+        elif roll < 0.6:
+            a = UseAbility(tid)
+        elif roll < 0.64 and dt > 2200:
+            a = SellTower(tid)
+        else:
+            a = SendBloons(rng.choice(["RedGroup1", "CeramicGroup1", "ZebraGroup1", "RainbowGroup1"]))
+        plan.setdefault(dt, []).append((p, a))
+    t0 = m.tick
+    for dt, acts in sorted(plan.items()):
+        for p, a in acts:
+            m.submit(p, [a], at_tick=t0 + dt)
+            r.submit(p, a, at_tick=t0 + dt)
+    for _ in range(3000):
+        m.step(1)
+        r.step(1)
+        assert r.digest() == m.digest(), m.tick
+    # Python ticks: only sales and what a sold tower leaves behind (a Spike Factory's spikes carry its GoneTower
+    # for their statuses: refused by the support check until they expire)
+    assert all((w.kind == "action" and "SellTower" in w.detail) or (w.kind == "task" and "removed tower" in w.detail)
+               for w in r.fallback_counts), r.fallback_counts
+    kinds = collections.Counter(type(x.action).__name__ for x in m.state.action_results if x.accepted)
+    assert kinds["UpgradeTower"] >= 10, kinds
+
+
 def every_sequence_check(gd, tower: str, ticks: int = 1200, every: int = 20, abilities: int = 0) -> int:
     """Every upgrade sequence of ``tower`` (six per field, rounds 18+ with sends and Bloon Boost) natively and
     digest-equal every ``every`` ticks (``abilities``: UseAbility on every ability slot that often). Returns the number
@@ -398,7 +533,7 @@ def every_sequence_check(gd, tower: str, ticks: int = 1200, every: int = 20, abi
 @pytest.mark.slow
 @pytest.mark.parametrize("tower", ["DartlingGun", "TackTower", "MortarTower", "MonkeyVillage", "SuperMonkey",
                                    "BombTower", "SpikeFactory", "GlueGunner", "MonkeySub", "Bloonchipper",
-                                   "BoomerangThrower"])
+                                   "BoomerangThrower", "NinjaMonkey"])
 def test_package3_every_upgrade_sequence(gd, cfull, native_all, tower):
     """Every upgrade sequence of the towers package 3 completes (with package 1's statuses for the Mortar, package
     4's modifiers for the Village's 4/x Energy Beacon chains) compiles, runs natively and stays digest-equal;

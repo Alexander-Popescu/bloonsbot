@@ -888,6 +888,89 @@ static void do_remove_status(Ctx& c, const TaskNode& n, TCtx& t) {
     remove_status_named(c, side, t.hit_row, (u64)n.x.rs_bit);
 }
 
+// ---- BloonSpawnedEvent (engine.tasks.special: bloon_spawned_event, live_spawn_event, on_bloon_spawned) ----
+
+// CBloonSpawnedEventWeaponTask::FireAt @0x1003a00f4: a live "bloon_spawned_event" for Duration seconds (not ended by
+// a sale: the bridge keeps a sold owner's task on Python, see bridge._live_reason)
+static void do_spawn_event(Ctx& c, const TaskNode& n, TCtx& t) {
+    Task task;
+    task.kind = TK_SPAWN_EVENT;
+    LiveTask& l = task.l;
+    live_head(c, t, l, n);
+    l.remaining = f32(n.x.se_duration);
+    l.count = -1;
+    l.ox = 0.0;  // SpawnEventState.origin default (0, 0)
+    l.oy = 0.0;
+    l.remove_on_round_end = false;
+    add_live_task(c, *t.side, std::move(task));
+}
+
+// CBloonSpawnedEventWeaponTask::Process @0x1003a0286
+static void live_spawn_event(Task& task) {
+    LiveTask& l = task.l;
+    l.remaining = f32(l.remaining - DT);
+    if (0.0 >= l.remaining) task.alive = false;
+}
+
+// a StatusEffect child with AllowTimeRemainingOverride: {**params, "Duration": float(remaining)} (status_effect)
+static void spawn_event_status(Ctx& c, const TaskNode& child, TCtx& t, double remaining) {
+    if (!child.status || !t.has_row) return;
+    Side& side = *t.side;
+    if (!side.bloons.alive[t.hit_row]) return;
+    if (child.filter.active && !filter_accepts(side.bloons, t.hit_row, child.filter)) return;
+    static const int k_dur = intern("Duration");
+    StatusSpec sp = *child.status;
+    sp.permanent = remaining < 0;
+    sp.duration = f32(remaining);
+    for (auto* pp : {&sp.params, &sp.params_all}) {
+        if (!*pp) continue;
+        auto np = std::make_shared<StatusParams>(**pp);
+        dset(np->d, k_dur, Val::fl(remaining));
+        *pp = np;
+    }
+    Tower* tw = tctx_tower(t);
+    apply_status(c, side, t.hit_row, sp, tw != nullptr, tw ? tw->id : 0, t.owner_player,
+                 snap_flag(t.snap, KM::CanPopAllBloons, false), -1);
+}
+
+static TCtx ctx_from_live(Side& side, const LiveTask& l);
+
+// CBloonManager::Add's CBloonSpawnedEvent -> CBloonSpawnedEventWeaponTask::HandleEvent @0x1003a0154, per live task
+// (tasks then pending, as listed before the first handler runs)
+void on_bloon_spawned(Ctx& c, Side& side, i64 bid) {
+    std::vector<Task*> subs;
+    for (auto& tk : side.tasks)
+        if (tk.kind == TK_SPAWN_EVENT && tk.alive) subs.push_back(&tk);
+    for (auto& tk : side.pending_tasks)
+        if (tk.kind == TK_SPAWN_EVENT && tk.alive) subs.push_back(&tk);
+    for (Task* tp : subs) {
+        LiveTask& l = tp->l;
+        l.count -= 1;
+        i64 row = side.bloons.row_of(bid);
+        const TaskNode& n = *l.node;
+        if (row >= 0 && side.bloons.alive[row] && !side.bloons.popped[row] &&
+            (!n.filter.active || filter_accepts(side.bloons, row, n.filter))) {
+            TCtx t = ctx_from_live(side, l);
+            t.ox = (double)side.bloons.x[row];
+            t.oy = (double)side.bloons.y[row];
+            t.has_row = true;
+            t.hit_row = row;
+            t.has_target = true;
+            t.target_bloon = bid;
+            for (int i = 0; i < (int)n.children.size(); i++) {
+                TCtx ct = t;
+                ct.path.push_back(i);
+                const TaskNode& ch = n.children[i];
+                if (ch.type == TT_STATUS && ch.status && ch.status->allow_override)
+                    spawn_event_status(c, ch, ct, l.remaining);
+                else
+                    run_task(c, ch, ct);
+            }
+        }
+        if (l.count == 0) tp->alive = false;
+    }
+}
+
 // CTrapBloonTask::FireAt @0x10037e742 (a sold tower's trap: its projectile carries the GoneTower, which the bridge
 // keeps on Python for status trees)
 static void do_trap(Ctx& c, const TaskNode& n, TCtx& t) {
@@ -1095,6 +1178,7 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_TRAP: do_trap(c, node, t); return;
         case TT_SACRIFICE: do_sacrifice(c, node, t); return;
         case TT_REMOVE_STATUS: do_remove_status(c, node, t); return;
+        case TT_SPAWN_EVENT: do_spawn_event(c, node, t); return;
         case TT_CREATE_TOWER: case TT_OVERCLOCK: sub_run_task(c, node, t); return;  // package 7 (fs_subtowers.cpp)
         default: return;  // unreachable: refused by the spec compiler
     }
@@ -1216,6 +1300,7 @@ static void process_live(Ctx& c, Side& side, Task& task) {
         case TK_AOE: live_aoe(c, side, task); return;
         case TK_CHAIN: live_chain(c, side, task); return;
         case TK_SACRIFICE: live_sacrifice(c, side, task); return;
+        case TK_SPAWN_EVENT: live_spawn_event(task); return;
         case TK_COLLECTABLE: case TK_HOVER_COLLECT: case TK_RANDOMFIRE: col_process_live(c, side, task); return;
         default: return;  // unreachable
     }

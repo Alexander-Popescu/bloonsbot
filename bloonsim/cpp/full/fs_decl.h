@@ -262,6 +262,8 @@ void col_on_round_end(Task& task);                           // engine.tasks.on_
 // the next random point of the task's Lehmer stream)
 void rf_path_search(Ctx& c, TCtx& t, double ox, double oy, double* offx, double* offy,
                     void (*redraw)(void*, double*, double*), void* arg);
+// [package 3] fs_tasks.cpp: CBloonSpawnedEvent for the live BloonSpawnedEvent tasks (add_bloon's last step)
+void on_bloon_spawned(Ctx& c, Side& side, i64 bid);
 void bank_apply_interest(Ctx& c, Side& side, Tower& t);      // collectables.apply_bank_interest
 // match.economy.add_cash for a non-income source ("collectable", "bank", ...): float64 cash, cash_<source> stat
 double add_cash_source(Ctx& c, i64 player, double amount, int source);

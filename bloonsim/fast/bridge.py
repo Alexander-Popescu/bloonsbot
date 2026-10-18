@@ -193,7 +193,7 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
 
 #: [wave 2, package 3] live-task kinds of engine.tasks.core the C++ engine runs besides projectiles (fs_tasks.cpp
 #: process_live; state layout: fs_io.cpp live_from / live_to). "randomfire" is package 5's (fs_collectables.cpp).
-LIVE_KINDS: frozenset[str] = frozenset({"timer", "timerfire", "effect", "aoe", "chain"})
+LIVE_KINDS: frozenset[str] = frozenset({"timer", "timerfire", "effect", "aoe", "chain", "bloon_spawned_event"})
 _TIMER_KINDS = ("timer", "timerfire", "effect")
 _EFFECT_KEYS = ("has_duration", "anim_t", "loops", "stage", "anim_end")
 _CHAIN_NODE_KEYS = ("timer", "jumps", "x", "y", "lines")
@@ -242,6 +242,10 @@ def _live_shape(t: Any) -> str | None:
     if k == "aoe":
         if not (_f(t.x) and _f(t.y) and _f(t.duration) and _f(t.elapsed) and _b(t.underground_ok)):
             return "aoe field types"
+        return None
+    if k == "bloon_spawned_event":  # [package 3] SpawnEventState
+        if not (_f(t.remaining) and _i(t.count) and _pt(t.origin)):
+            return "bloon_spawned_event field types"
         return None
     if k == "chain":
         if not (_pt(t.origin) and _i(t.chain_id) and type(t.nodes) is list and type(t.lit) is list
@@ -819,6 +823,8 @@ def _live_pack(gd: "GameData", t: Any) -> tuple:
     if k == "aoe":
         return head + (t.x, t.y, t.duration, t.elapsed, t.can_hit_camo, t.weapon_slot, t.remove_on_round_end,
                        t.underground_ok) + tail
+    if k == "bloon_spawned_event":
+        return head + (t.remaining, t.count, t.weapon_slot, t.can_hit_camo, t.origin, t.remove_on_round_end) + tail
     return head + (t.origin, t.chain_id,  # chain
                    [(float(n["timer"]), n["jumps"], n["x"], n["y"], n["lines"]) for n in t.nodes], t.lit,
                    list(t.lines.values()), t.state, t.linger, t.can_hit_camo, t.weapon_slot,
@@ -845,6 +851,14 @@ def _live_unpack(t: tuple) -> Any:
                         duration=duration, elapsed=elapsed, can_hit_camo=camo, weapon_slot=slot,
                         modifier_snapshot=snap, kind=kind, alive=alive, remove_on_round_end=rore, spec=None,
                         underground_ok=ug)
+    if kind == "bloon_spawned_event":
+        from bloonsim.engine.tasks.special import SpawnEventState
+
+        remaining, count, slot, camo, origin, rore = r
+        return SpawnEventState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path),
+                               remaining=remaining, count=count, weapon_slot=slot, modifier_snapshot=snap,
+                               can_hit_camo=camo, spec=None, origin=origin, kind=kind, alive=alive,
+                               remove_on_round_end=rore)
     origin, chain_id, nodes, lit, lines, state, linger, camo, slot, rore = r  # chain
     return ChainState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path), origin=origin,
                       chain_id=chain_id,

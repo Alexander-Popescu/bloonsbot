@@ -225,6 +225,7 @@ TT_COSMETIC, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS, TT_
 (TT3_TIMERFIRE, TT3_CHAIN, TT3_REMOVE_STATUS, TT3_RAY, TT3_ENABLE_SLOT, TT3_RESTORE_AMMO, TT3_EFFECT_SUB,
  TT3_DAMAGE_SPREAD, TT3_TRAP, TT3_SACRIFICE) = range(30, 40)
 TT_TOWER_MODIFIER = 40  # package 4 (fs_modifiers.cpp)
+TT3_SPAWN_EVENT = 45  # [package 3] BloonSpawnedEvent (fs_tasks.h TaskType3)
 #: [status] spec keys whose weapon trees hold a StatusEffect task with a Status (bridge: a removed tower's
 #: projectile carrying "gone_tower" would apply statuses with it, which stays on Python)
 STATUS_SPECS: set[str] = set()
@@ -251,7 +252,8 @@ WAVE1_TOWER_TYPES: frozenset[str] = frozenset({"DartMonkey", "TackTower", "Dartl
                                                "MonkeyBuccaneer"})
 #: [wave 2, package 3] tower types made native by the remaining task types (with package 1's statuses): every
 #: upgrade sequence compiles and is digest-equal (tests/fast/test_tasks_native.py test_package3_every_upgrade_sequence)
-PACKAGE3_TOWER_TYPES: frozenset[str] = frozenset({"MortarTower"})
+#: Mortar; Spike Factory (RandomFire path search, Spike Storm) and Glue Gunner: 91 / 91 sequences with abilities
+PACKAGE3_TOWER_TYPES: frozenset[str] = frozenset({"MortarTower", "SpikeFactory", "GlueGunner"})
 #: [package 4] tower types unlocked by the modifier stack (fs_modifiers.cpp): every compiling Village sequence (70 /
 #: 91; 4/x Energy Beacon needs ChainTasks) is digest-equal with auras over native towers (tests/fast/
 #: test_modifiers_native.py, PERFORMANCE.md §9 "Package 4 status")
@@ -286,10 +288,11 @@ NATIVE_WEAPON_PRIVATE: frozenset[str] = frozenset({"rounds_since_shot", "sprite_
                                                    "fire_modifiers", "sacrifice_bonus"})
 #: [package 7] (fs_subtowers.cpp) tower types made native by the sub-tower / ability port (PERFORMANCE.md §9.8); a
 #: CreateTower sub-tower is gated by its parent's type; the Overclock target waits in flags["ability_target"]
-#: Ninja: every compiling sequence (70 / 91; x/4 BloonSpawnedEvent waits for package 3) digest-equal with its Shadow
-#: Doubles created natively (tests/fast/test_subtowers_native.py). The Engineer (and its sentry types) joins once
-#: package 3's Effect with sub-tasks lands (its sweep on patched data is digest-equal).
-PACKAGE7_TOWER_TYPES: frozenset[str] = frozenset({"NinjaMonkey"})
+#: Ninja: every sequence (91 / 91; [package 3] x/4 BloonSpawnedEvent) digest-equal with its Shadow Doubles created
+#: natively (tests/fast/test_subtowers_native.py). [package 3] The Engineer and its sentry types: every compiling real
+#: sequence (70 / 91: Effect with sub-tasks, TrapBloon; 4/x Bloon Trap cash refused) digest-equal.
+PACKAGE7_TOWER_TYPES: frozenset[str] = frozenset({"NinjaMonkey", "MonkeyEngineer", "MonkeyEngineerSentry",
+                                                  "MonkeyEngineerSentryTier4"})
 NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"ability_target"}
 #: [package 7] TowerState.flags keys of a CreateTower sub-tower (pending until its first TOWERS loop ends)
 NATIVE_SUBTOWER_FLAGS: frozenset[str] = NATIVE_TOWER_FLAGS | {"pending_add"}
@@ -320,11 +323,9 @@ WAVE2_TASK_TYPES: dict[str, str] = {
     "RBEProjectile > Collectable (rbe_money)": "fs_collectables.cpp", "Movement MoveToTouch": "fs_projectiles.cpp",
     # [package 3] still refused, owner file fs_tasks.cpp; each waits on another package's state (cpp_resync_b.md B7):
     # ChangeSubtaskEnabled (runtime disabled_tasks: Heli x/4 aircraft), the Cobra tasks BloonAdjustment /
-    # BoostReducer / PlayerDamage (player-level counters and the PlayerDamage network message), BloonSpawnedEvent
-    # (Ninja x/4 Sabotage)
+    # BoostReducer / PlayerDamage (player-level counters and the PlayerDamage network message)
     "ChangeSubtaskEnabled": "fs_tasks.cpp",
-    "BloonAdjustment": "fs_tasks.cpp", "BoostReducer": "fs_tasks.cpp",
-    "PlayerDamage": "fs_tasks.cpp", "BloonSpawnedEvent": "fs_tasks.cpp",
+    "BloonAdjustment": "fs_tasks.cpp", "BoostReducer": "fs_tasks.cpp", "PlayerDamage": "fs_tasks.cpp",
 }
 
 
@@ -424,7 +425,7 @@ _X3_DEFAULTS: dict[str, Any] = {
     "chain_cutoff": 0.0, "slot_index": 0, "has_slot_index": False, "enable": True, "round_robin": False, "proxied": False,
     "ammo_amount": 0, "fx_has_duration": False, "fx_duration": 0.0, "fx_use_direction": False, "fx_loops": 1,
     "fx_has_stage": False, "fx_stage": 0.0, "fx_anim_end": 0.0, "ray_range": 0.0, "removes_bloon": False,
-    "rs_bit": 0,
+    "rs_bit": 0, "se_duration": 0.0,
 }
 
 
@@ -532,6 +533,18 @@ def _c_trap(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: di
     """engine.tasks.special.trap_bloon (trap_bloon_flag_2fd "ignore": the bridge runs default UnknownsConfig)."""
     d["x3"] = _x3(removes_bloon=bool(task.params.get("RemovesBloon", False)))
     d["code"] = TT3_TRAP
+
+
+def _c_spawn_event(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.special.bloon_spawned_event / on_bloon_spawned (Sabotage Supply Lines): Duration (required), the
+    optional TargetingFilter; the children run on every bloon spawned while it lives (a StatusEffect child with
+    AllowTimeRemainingOverride gets Duration = the time remaining, fs_tasks.cpp spawn_event_status)."""
+    p = task.params
+    for c in task.children:
+        if c.type != "StatusEffect" or c.children:
+            raise SpecUnsupported(f"BloonSpawnedEvent child {c.type}")  # only StatusEffect children are ported
+    d["x3"] = _x3(se_duration=f32(float(p.get("Duration", 0.0))))
+    d.update(code=TT3_SPAWN_EVENT, filter=compile_filter(gd, p.get("TargetingFilter")))
 
 
 def _c_remove_status(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
@@ -754,7 +767,7 @@ NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire
 NODE_COMPILERS.update({"TimerFire": _c_timerfire, "ChainTasks": _c_chain, "RayIntersect": _c_ray,
                        "EnableWeaponSlot": _c_enable_slot, "RestoreAmmo": _c_restore_ammo,
                        "DamageSpread": _c_damage_spread, "TrapBloon": _c_trap, "Sacrifice": _c_sacrifice,
-                       "RemoveStatusEffect": _c_remove_status})
+                       "RemoveStatusEffect": _c_remove_status, "BloonSpawnedEvent": _c_spawn_event})
 
 
 # ---- wave 2 package 7 (bloonsim/cpp/full/fs_subtowers.cpp; codes = fs_subtowers.h SubTaskType) ----------------

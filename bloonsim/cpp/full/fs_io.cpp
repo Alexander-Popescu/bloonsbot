@@ -563,7 +563,7 @@ static bool x3_from(PyObject* d, NodeExt3* x) {
            dk_i64(d, "fx_loops", &x->fx_loops) && dk_bool(d, "fx_has_stage", &x->fx_has_stage) &&
            dk_f64(d, "fx_stage", &x->fx_stage) && dk_f64(d, "fx_anim_end", &x->fx_anim_end) &&
            dk_f64(d, "ray_range", &x->ray_range) && dk_bool(d, "removes_bloon", &x->removes_bloon) &&
-           dk_i64(d, "rs_bit", &x->rs_bit);
+           dk_i64(d, "rs_bit", &x->rs_bit) && dk_f64(d, "se_duration", &x->se_duration);
 }
 
 static bool node_from(PyObject* d, TaskNode* n) {
@@ -709,6 +709,10 @@ static bool node_from(PyObject* d, TaskNode* n) {
             if (!sp || !flt || !status_spec_from_py(sp, spec.get()) || !filter_from(flt, &n->filter)) return false;
             n->status = spec;
             return true;
+        }
+        case TT_SPAWN_EVENT: {  // [package 3] BloonSpawnedEvent: its TargetingFilter (x3 se_duration above)
+            PyObject* flt = getk(d, "filter");
+            return flt && filter_from(flt, &n->filter);
         }
         default: return col_node_from(d, n);  // fs_collectables.cpp (true for the other codes)
     }
@@ -1188,6 +1192,7 @@ static const TaskNode* node_at(const Data& d, int spec, i64 slot, const std::vec
 // aoe: x, y, duration, elapsed, can_hit_camo, weapon_slot|None, remove_on_round_end, underground_ok      (16)
 // chain: origin, chain_id, nodes [(timer, jumps, x, y, lines)], lit, lines [(x, y)], state, linger, can_hit_camo,
 //   weapon_slot|None, remove_on_round_end                                                                 (18)
+// bloon_spawned_event: remaining, count, weapon_slot|None, can_hit_camo, origin, remove_on_round_end         (15)
 // randomfire: origin, (lehmer, path_only, place_only, full_range, target_bloon|None), wait, target_bloon|None,
 //   can_hit_camo, weapon_slot|None, remove_on_round_end                                                   (15)
 static bool pt_from(PyObject* o, double* x, double* y) {
@@ -1236,6 +1241,7 @@ static bool live_from(const Data& d, const Seq& s, Task& task) {
     else if (PyUnicode_CompareWithASCIIString(tag, "effect") == 0) { kind = TK_EFFECT; want = 24; }
     else if (PyUnicode_CompareWithASCIIString(tag, "aoe") == 0) { kind = TK_AOE; want = 17; }
     else if (PyUnicode_CompareWithASCIIString(tag, "chain") == 0) { kind = TK_CHAIN; want = 19; }
+    else if (PyUnicode_CompareWithASCIIString(tag, "bloon_spawned_event") == 0) { kind = TK_SPAWN_EVENT; want = 15; }
     else { PyErr_SetString(PyExc_ValueError, "live task kind"); return false; }
     if (s.size() != want) { PyErr_SetString(PyExc_ValueError, "live task tuple"); return false; }
     task.kind = kind;
@@ -1276,6 +1282,10 @@ static bool live_from(const Data& d, const Seq& s, Task& task) {
         }
         return true;
     }
+    if (kind == TK_SPAWN_EVENT) {
+        return as_f64(s[8], &l.remaining) && as_i64(s[9], &l.count) && opt_i64(s[10], &l.has_slot, &l.weapon_slot) &&
+               as_bool(s[11], &l.can_hit_camo) && pt_from(s[12], &l.ox, &l.oy) && as_bool(s[13], &l.remove_on_round_end);
+    }
     if (kind == TK_AOE) {
         return as_f64(s[8], &l.ox) && as_f64(s[9], &l.oy) && as_f64(s[10], &l.duration) && as_f64(s[11], &l.elapsed) &&
                as_bool(s[12], &l.can_hit_camo) && opt_i64(s[13], &l.has_slot, &l.weapon_slot) &&
@@ -1308,7 +1318,7 @@ static bool live_from(const Data& d, const Seq& s, Task& task) {
 
 // the tag of a package-3 live tuple (else the tuple belongs to fs_collectables.cpp col_task_from)
 static bool is_live3_tag(PyObject* tag) {
-    static const char* tags[] = {"timer", "timerfire", "effect", "aoe", "chain", "sacrifice"};
+    static const char* tags[] = {"timer", "timerfire", "effect", "aoe", "chain", "sacrifice", "bloon_spawned_event"};
     for (const char* x : tags)
         if (PyUnicode_CompareWithASCIIString(tag, x) == 0) return true;
     return false;
@@ -1320,7 +1330,8 @@ static PyObject* live_to(const Data& d, const Task& task) {
         return Py_BuildValue("(sLLLNdNN)", "sacrifice", l.id, l.owner_tower, l.owner_player, ints_to_list(l.totals),
                              l.elapsed, bool_py(task.alive), bool_py(l.remove_on_round_end));
     const char* tag = task.kind == TK_TIMER ? "timer" : task.kind == TK_TIMERFIRE ? "timerfire"
-                      : task.kind == TK_EFFECT ? "effect" : task.kind == TK_AOE ? "aoe" : "chain";
+                      : task.kind == TK_EFFECT ? "effect" : task.kind == TK_AOE ? "aoe"
+                      : task.kind == TK_SPAWN_EVENT ? "bloon_spawned_event" : "chain";
     const WeaponSpec* w = d.specs[l.spec]->weapon(l.ref_slot);
     PyObject* head = Py_BuildValue("(sLLLNNN)", tag, l.id, l.owner_tower, l.owner_player, val_to_py(w->ref),
                                    ints_tuple_i(l.path), bool_py(task.alive));
@@ -1340,6 +1351,9 @@ static PyObject* live_to(const Data& d, const Task& task) {
     } else if (task.kind == TK_AOE) {
         rest = Py_BuildValue("(ddddNNNN)", l.ox, l.oy, l.duration, l.elapsed, bool_py(l.can_hit_camo),
                              opt_int_py(l.has_slot, l.weapon_slot), bool_py(l.remove_on_round_end), bool_py(l.ug_ok));
+    } else if (task.kind == TK_SPAWN_EVENT) {
+        rest = Py_BuildValue("(dLNNNN)", l.remaining, l.count, opt_int_py(l.has_slot, l.weapon_slot),
+                             bool_py(l.can_hit_camo), pt_py(l.ox, l.oy), bool_py(l.remove_on_round_end));
     } else {  // chain
         PyObject* ns = PyList_New((Py_ssize_t)l.nodes.size());
         for (size_t i = 0; i < l.nodes.size(); i++) {

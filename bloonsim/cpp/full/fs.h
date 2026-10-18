@@ -726,7 +726,7 @@ struct Task {
     Box<ModTask> m;        // TK_TOWER_MODIFIER (fs_modifiers.cpp)
     Box<RoundDurTask> rd;  // TK_ROUND_DURATION
     ColTask c;  // kinds TK_COLLECTABLE / TK_HOVER_COLLECT / TK_RANDOMFIRE (fs_collectables.h)
-    bool is_live3() const { return kind >= TK_TIMER && kind <= TK_SACRIFICE; }
+    bool is_live3() const { return kind >= TK_TIMER && kind <= TK_SPAWN_EVENT; }
     i64 id() const {
         if (kind == TK_PROJECTILE) return p.id;
         if (is_live3()) return l.id;
