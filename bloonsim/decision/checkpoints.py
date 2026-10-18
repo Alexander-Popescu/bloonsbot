@@ -109,10 +109,10 @@ def unlock_events(gd: "GameData", lo: int, hi: int) -> dict[int, list[str]]:
         cur = {v.key for v in catalogue_for_round(gd, r)}
         new = cur - prev
         if new:
-            prev_sets = {k.split("+")[0] for k in prev}
+            prev_mods = {m for k in prev for m in k.split("+")[1:]}
             names = sorted({k for k in new if "+" not in k})
-            # a modifier counts as its own unlock when it appears on sets that were already available
-            mods = sorted({m for k in new if "+" in k and k.split("+")[0] in prev_sets for m in k.split("+")[1:]})
+            # a modifier counts as its own unlock the first round any set can carry it
+            mods = sorted({m for k in new for m in k.split("+")[1:] if m not in prev_mods})
             out[r] = [f"unlock:{n}" for n in names] + [{"c": "camo", "r": "regrow"}[m] for m in mods]
         prev = cur
     return out

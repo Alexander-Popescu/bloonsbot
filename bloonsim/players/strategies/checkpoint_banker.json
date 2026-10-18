@@ -2,7 +2,7 @@
   "_doc": [
     "Checkpoint banker (roadmap B2, tests/decision/test_checkpoints.py): the meta opening and defence, eco until",
     "round 9, then it stops sending and banks its income for two all-outs at the checkpoints: round 13 (boosted",
-    "regrow grouped zebras, unlocked at 11, regrow at 8) and round 22 (ZOMG unlock: a ZOMG and BFBs). Against a",
+    "regrow grouped zebras: ZebraGroup1 unlocks at 13, regrow at 8) and round 22 (ZOMG unlock: a ZOMG and BFBs). Against a",
     "player that spends everything on eco, the cash bound rising with no spending is the only warning."
   ],
   "name": "checkpoint_banker",

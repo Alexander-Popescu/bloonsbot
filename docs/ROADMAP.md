@@ -224,6 +224,15 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   matches against several opponents, including a bank user and a heavy sender), the interval width is reported, and
   the sim's observation of the opponent field lags by a sampled latency. Depends on: B4a; latency values from A5 and
   E6.
+  Status 2026-10-18 (`dec-belief`): done except the lagging observation. `decision/belief.py` `OpponentBelief`
+  (cash / income intervals, banks as an all-money-produced bound, village discount range, farms, powers with a
+  ready window) and `decision/sendinfer.py` (sends inferred from the bloons on our track and the natural schedule:
+  composition, price range, purchase window); the SearchPlayer uses it by default (`SearchConfig.belief`). True-bound
+  test `tests/decision/test_belief.py` (bank user, farm user, pure eco; every sample inside, widths printed); waves
+  match the true purchases one to one in a meta-vs-meta match. Only the visible spawning wave is kept in the belief
+  state (the hidden queue is in the cash bound, as a player sees it). Open: the latency is a parameter of the belief
+  (`latency_s`, purchase windows and stale sells), but the observation itself still reads the authoritative field
+  (an engine/observation change, outside this branch).
 - [ ] **B9 Vulnerability finder** (branch `dec-vuln`; `vulnfinder.py`). The opponent's affordable rushes (B7 over the
   belief's cash upper bound and their powers) forked against the bot's board with the bot's B3 reactions; verdict
   held / not held, with the reaction that holds; a hole is closed by a reaction, a buy, or by dropping the line step
@@ -238,6 +247,13 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)
   and `latest_safe_buy` (line 505). Done when: B9 and B10 consume R(t), and a test with a banking opponent no longer
   kills the bot at the checkpoint. Depends on: B4b; B9 for the held test.
+  Status 2026-10-18 (`dec-belief`): `decision/checkpoints.py` `reserve_schedule(belief, bot_plan)` (checkpoints
+  from the send catalogue and the cash bound, opponent bound from `analysis/eco.py` `max_cash_bound`, strongest
+  affordable rush families, held / plan steps needed / reserve / deadline by forks) and `reserve_at` (R(t)); the
+  SearchPlayer hook (`SearchConfig.checkpoint_reserve`, off by default) keeps R(t) out of eco and buys the needed
+  steps. Banking-opponent test (`tests/decision/test_checkpoints.py`, `checkpoint_banker` on shipwreck): the base
+  plan dies on round 14 without R(t) and survives with it. Open: B9 / B10 consuming R(t); held is judged with the
+  rush sent now against the planned board (the checkpoint's natural round is not added).
 - [ ] **B10 Lines and planner** (branch `dec-plan`; `lines.py`, `planner.py`). The eco/build line (eco sends, buys,
   upgrades, sells, power uses, with timing) is a searched object; the meta script is only its initial point. Hard
   constraint: no hole against a best-response opponent, now or at any checkpoint (B9, B2). Objective: income and
