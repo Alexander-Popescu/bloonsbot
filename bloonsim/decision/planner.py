@@ -1,0 +1,895 @@
+"""Planner: the eco/build line between threats, found by search against the opponent's best response.
+
+The bot's loop (docs/decision/DESIGN.md "Planner"): kill now if an affordable rush kills the opponent (kill finder),
+hold if the opponent can break the board now or at a checkpoint (vulnerability / checkpoint reserve), and otherwise
+**play the optimal eco/build line**. This module finds that line offline, per map, and steers it in the match.
+
+Evaluation of a line (:func:`evaluate_lines`): its worst case against the opponent's best response. Three
+trajectories per (line, map), each a whole match on the C++ engine (strict: a Python tick raises ``NativeRequired``,
+reported as :class:`PlanError`), the line as player ``side``:
+
+* ``adversary``: line vs the reference opponent (``meta``, with its scheduled rushes). At every checkpoint round of
+  the rush calendar (docs/strategy/02: 4, 8, 10, 12, 13, 15, 18, 20, 22) the opponent's best response is searched:
+  its cash bound is what it could hold at that round had it banked since ``bank_rounds`` rounds before
+  (``analysis.eco.max_cash_at`` from the state of that earlier round, eco sends allowed when they pay back; never
+  less than its real cash), every affordable rush (:func:`adversary_rushes`) is forked against the line's board
+  (``analysis.coverage.rush_job``, Tower Boost reacting, strict native forks) and the worst one decides. A
+  checkpoint is **broken** when a rush kills the line, costs more than the tolerance (``SearchConfig`` rule: 30 % of
+  lives) or is unresolved at its horizon (the ``decision.search`` rule);
+* ``mirror``: line vs itself;
+* ``eco``: line vs the eco-greedy opponent (``lines.eco_greedy_line``: meta without rushes).
+
+Score (:class:`LineEval`, lexicographic): broken checkpoints (the hard constraint: 0 = feasible), then the eco
+advantage at rounds 13/22/30 (``cash + 20 x income`` of the line minus the opponent's, mean over the adversary and
+eco trajectories), then the win rate over the three trajectories (a lives lead at the round limit counts as a win).
+
+Search (:func:`search_line`): a (1+lambda) local search per map over the line's parameters, starting from the
+``meta`` line (without its rushes): eco windows and reserves at the calendar rounds, the eco start round, round /
+cash triggers and book slots of the first ``n_steps`` build steps. Every candidate is evaluated through the process
+pool (results independent of the worker count); a mutant replaces the incumbent only when its key is strictly
+better. The result per map is stored in ``decision/plans/<map>.json`` with its evaluation; :func:`gate` re-checks a
+stored line (the regression gate: no checkpoint broken).
+
+In the match (:class:`Planner`, ``SearchConfig.planner``): ``SearchPlayer`` plays the stored line of the map (else
+the meta line) through ``lines.LineMixin``; when a threat check reports the line unsafe, :meth:`Planner.on_unsafe`
+re-plans the next steps (the fix search's plan prefixes become pulled-forward deadlines of the line; no fix: the
+current eco window keeps the next steps' cost in reserve until the next checkpoint) and logs the change in the
+decision trace.
+
+Coordination stubs (REPLACE when the other decision agents land): :func:`adversary_rushes` uses
+``decision.rushes.enumerate_sends`` when it exists, else ``analysis.sends.affordable_rushes`` (homogeneous rushes
+per dominant variant, the largest ones also boosted). The checkpoint reserve schedule (``decision.checkpoints``) is
+wired through ``Planner.reserve_fn`` / ``LineMixin.line_reserve_fn``.
+"""
+
+from __future__ import annotations
+
+import os
+import random
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Iterator, Sequence
+
+from bloonsim.decision.lines import (EcoWindow, Line, LinePlayer, eco_greedy_line, plan_path, save_line,
+                                     stored_line, strategy_line)
+
+if TYPE_CHECKING:
+    from bloonsim.analysis.sends import RushOption
+    from bloonsim.data.gamedata import GameData
+    from bloonsim.match.observation import Observation
+    from bloonsim.match.state import MatchState
+
+#: the rush calendar of docs/strategy/02 (HUD rounds): unlock rounds and the classic round-13 all-out
+CHECKPOINTS = (4, 8, 10, 12, 13, 15, 18, 20, 22)
+PROBES = (13, 22, 30)
+KINDS = ("adversary", "mirror", "eco")
+#: eco value = cash + this many income payouts (two minutes of income)
+ECO_PAYOUTS = 20.0
+#: eco window boundaries and reserves the search may use
+WINDOW_ROUNDS = (0, 4, 8, 10, 12, 13, 15, 18, 20, 22)
+RESERVES = (0.0, 50.0, 100.0, 200.0, 300.0, 500.0, 800.0)
+MIN_CASH = (0.0, 150.0, 300.0, 500.0, 800.0)
+
+
+class PlanError(RuntimeError):
+    """A line evaluation failed (``kind``: "native" = a tick would have run on Python, "config", "error")."""
+
+    def __init__(self, kind: str, message: str, detail: str = "") -> None:
+        self.kind = kind
+        self.message = message
+        self.detail = detail
+        super().__init__(f"planner {kind}: {message}" + (f"\n{detail}" if detail else ""))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (PlanError, (self.kind, self.message, self.detail))
+
+
+# =====================================================================================================
+# evaluation
+# =====================================================================================================
+
+@dataclass(frozen=True, slots=True)
+class EvalConfig:
+    """What one line evaluation runs. Work budgets in rounds, forks and variants (never wall time)."""
+
+    checkpoints: tuple[int, ...] = CHECKPOINTS
+    probes: tuple[int, ...] = PROBES
+    kinds: tuple[str, ...] = KINDS
+    max_round: int = 30
+    seed: int = 1
+    side: int = 0
+    opponent: str = "meta"
+    decision_period_ticks: int = 6
+    #: the adversary banks from this many rounds before a checkpoint (0 = its real cash only)
+    bank_rounds: int = 2
+    threat_horizon_s: float = 6.0
+    threat_sim_s: float = 15.0
+    threat_variants: int = 6
+    threat_boosted: int = 2
+    tolerance_frac: float = 0.30
+    tolerance_max: int = 1000
+    #: the defender buys its next open line steps with the cash it holds (``reaction_buys``) this many seconds after
+    #: the rush starts (about when the first bloons appear); ``react_steps`` = 0 switches the purchases off
+    react_s: float = 1.0
+    react_steps: int = 4
+
+    def with_(self, **kw: Any) -> "EvalConfig":
+        return replace(self, **kw)
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointResult:
+    round: int
+    tick: int
+    lives: int  # the line's lives at the checkpoint
+    opp_cash: float  # the opponent's real cash
+    cash_bound: float  # the adversary's banked cash bound
+    held: bool
+    worst: str  # key of the worst rush ("" = none affordable; "dead" = the line was already dead)
+    worst_lost: int
+    worst_dead: bool
+    worst_unresolved: bool
+    tolerance: int
+    forks: int
+    fork_ticks: int
+    reacted: int = 0  # purchases of the defender's reaction in the forks
+
+
+@dataclass(frozen=True, slots=True)
+class Probe:
+    round: int
+    tick: int
+    cash: tuple[float, float]  # (line, opponent)
+    income: tuple[float, float]
+    lives: tuple[int, int]
+
+    def value(self, i: int) -> float:
+        return 0.0 if self.lives[i] <= 0 else self.cash[i] + ECO_PAYOUTS * self.income[i]
+
+
+@dataclass(frozen=True, slots=True)
+class TrajResult:
+    kind: str
+    map_name: str
+    side: int
+    winner: int | None  # 0 = the line, 1 = the opponent (side-independent)
+    reason: str | None
+    end_round: int
+    end_tick: int
+    lives: tuple[int, int]  # (line, opponent)
+    probes: tuple[Probe, ...]
+    checkpoints: tuple[CheckpointResult, ...]
+    forks: int
+    fork_ticks: int
+    wall_s: float
+
+    @property
+    def win(self) -> float:
+        if self.winner is not None:
+            return 1.0 if self.winner == 0 else 0.0
+        return 1.0 if self.lives[0] > self.lives[1] else 0.5 if self.lives[0] == self.lives[1] else 0.0
+
+    def eco_adv(self) -> float:
+        if not self.probes:
+            return 0.0
+        return sum(p.value(0) - p.value(1) for p in self.probes) / len(self.probes)
+
+
+@dataclass(frozen=True, slots=True)
+class LineEval:
+    map_name: str
+    trajs: tuple[TrajResult, ...]
+
+    @property
+    def checkpoints(self) -> tuple[CheckpointResult, ...]:
+        return tuple(c for t in self.trajs if t.kind == "adversary" for c in t.checkpoints)
+
+    @property
+    def broken(self) -> int:
+        return sum(1 for c in self.checkpoints if not c.held)
+
+    @property
+    def first_break(self) -> int | None:
+        return min((c.round for c in self.checkpoints if not c.held), default=None)
+
+    @property
+    def feasible(self) -> bool:
+        return self.broken == 0
+
+    @property
+    def eco_adv(self) -> float:
+        xs = [t.eco_adv() for t in self.trajs if t.kind in ("adversary", "eco")]
+        return sum(xs) / len(xs) if xs else 0.0
+
+    @property
+    def win_rate(self) -> float:
+        return sum(t.win for t in self.trajs) / len(self.trajs) if self.trajs else 0.0
+
+    def key(self) -> tuple:
+        """Smaller is better: broken checkpoints, then a later first break, then eco advantage, then win rate."""
+        fb = self.first_break
+        return (self.broken, -(fb if fb is not None else 1000), -round(self.eco_adv, 1), -round(self.win_rate, 3))
+
+    def summary(self) -> dict[str, Any]:
+        return {"map": self.map_name, "broken": self.broken, "first_break": self.first_break,
+                "eco_adv": round(self.eco_adv, 1), "win_rate": round(self.win_rate, 3),
+                "worst": [(c.round, c.worst, c.worst_lost, "held" if c.held else "BROKEN") for c in self.checkpoints],
+                "trajs": {t.kind: {"winner": t.winner, "end_round": t.end_round, "lives": list(t.lives),
+                                   "eco_adv": round(t.eco_adv(), 1)} for t in self.trajs},
+                "forks": sum(t.forks for t in self.trajs), "wall_s": round(sum(t.wall_s for t in self.trajs), 2)}
+
+
+@contextmanager
+def strict_native() -> Iterator[None]:
+    """Forks and rollouts created inside raise ``NativeRequired`` instead of running a Python tick."""
+    from bloonsim.fast import REQUIRE_NATIVE_ENV
+
+    old = os.environ.get(REQUIRE_NATIVE_ENV)
+    os.environ[REQUIRE_NATIVE_ENV] = "1"
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop(REQUIRE_NATIVE_ENV, None)
+        else:
+            os.environ[REQUIRE_NATIVE_ENV] = old
+
+
+def adversary_rushes(state: "MatchState", sender: int, gd: "GameData", *, cash: float, income: float,
+                     horizon_s: float, max_variants: int, boosted_top: int) -> list["RushOption"]:
+    """The rushes the adversary may send: every affordable one within ``horizon_s`` from ``cash`` / ``income``.
+
+    REPLACE when ``decision.rushes.enumerate_sends`` (agent dec-kill) lands: it is used when importable, called as
+    ``enumerate_sends(state, sender, gd, cash=, income=, horizon_s=, max_variants=, boosted_top=)``; until then
+    (or if that call fails with a TypeError) ``analysis.sends.affordable_rushes`` (the largest homogeneous rush of
+    each dominant variant, the largest ones also with Bloon Boost)."""
+    try:
+        from bloonsim.decision.rushes import enumerate_sends  # type: ignore[import-not-found]
+    except ImportError:
+        enumerate_sends = None
+    if enumerate_sends is not None:
+        try:
+            return list(enumerate_sends(state, sender, gd, cash=cash, income=income, horizon_s=horizon_s,
+                                        max_variants=max_variants, boosted_top=boosted_top))
+        except TypeError:
+            pass
+    from bloonsim.analysis.sends import affordable_rushes
+
+    return affordable_rushes(state, sender, horizon_s, gd, cash=cash, income=income, timing="burst",
+                             max_variants=max_variants, boosted_top=boosted_top)
+
+
+def _tolerance(lives: int, ecfg: EvalConfig) -> int:
+    return max(0, min(int(ecfg.tolerance_max), int(lives * float(ecfg.tolerance_frac))))
+
+
+def reaction_buys(player: Any, state: "MatchState", gd: "GameData", me: int, max_steps: int = 4
+                  ) -> tuple[Any, ...]:
+    """The line's purchase reaction to a rush: its next open build steps (economy towers skipped, in order), as
+    PlaceTower / UpgradeTower actions, while the cash it holds pays for them (at most ``max_steps``; stops at the
+    first one it cannot afford or cannot place, and at an upgrade of a tower placed in the same reaction). This is
+    what the line player's reactive defence does when a rush leaks (it buys its next steps early), and it is how
+    cash kept in reserve counts in a checkpoint fork."""
+    from bloonsim.match.actions import PlaceTower, UpgradeTower
+    from bloonsim.match.observation import build_observation
+
+    k = player.knowledge
+    if k is None or max_steps <= 0:
+        return ()
+    obs = build_observation(state, gd, me, state.config.visibility[me], state.tick)
+    cash = float(state.players[me].cash) - sum(p.cost for p in player._pending)
+    econ = set(player.cfg.defence.economy_towers)
+    acts: list[Any] = []
+    placed_here: set[str] = set()
+    for i, s in enumerate(player.cfg.build):
+        if len(acts) >= max_steps:
+            break
+        if player._step_skipped[i] or player._step_done[i] or player._step_is_done(i, obs):
+            continue
+        if s.kind == "place":
+            if s.tower in econ:
+                continue
+            cost = k.place_cost(s.tower)
+            spot = player._choose_spot(obs, s) if cost is not None and cost <= cash else None
+            if spot is None:
+                break
+            acts.append(PlaceTower(s.tower, spot[0], spot[1]))
+            placed_here.add(s.ref)
+        elif s.kind == "upgrade":
+            if player._ref_tower_type(s.ref) in econ:
+                continue
+            tv = player._tower_view(obs, s.ref)
+            if s.ref in placed_here or tv is None:
+                break
+            cost = k.upgrade_cost(tv.type_name, s.path, tv.p1 if s.path == 0 else tv.p2)
+            if cost is None or cost > cash:
+                break
+            acts.append(UpgradeTower(tv.id, s.path))
+        else:
+            continue
+        cash -= cost
+    return tuple(acts)
+
+
+def checkpoint_check(state: "MatchState", me: int, gd: "GameData", ecfg: EvalConfig, *, rnd: int,
+                     bank_state: "MatchState | None" = None, reaction: Sequence[Any] = ()) -> CheckpointResult:
+    """The adversary's best response at a checkpoint: every affordable rush (from the banked cash bound) forked
+    against ``me``'s board (strict native forks). ``bank_state``: the state ``bank_rounds`` earlier. ``reaction``:
+    the defender's purchases (:func:`reaction_buys`), submitted ``react_s`` after the rush starts."""
+    from bloonsim.analysis._core import run_fork, secs_to_ticks
+    from bloonsim.analysis.coverage import rush_job
+    from bloonsim.constants import DT
+
+    opp = 1 - me
+    lives = int(state.players[me].lives)
+    opp_cash = float(state.players[opp].cash)
+    income = float(state.players[opp].income)
+    bound = opp_cash
+    if bank_state is not None and bank_state.tick < state.tick:
+        from bloonsim.analysis.eco import max_cash_at
+
+        plan = max_cash_at(bank_state, opp, (state.tick - bank_state.tick) * DT, gd, inflows=None)
+        bound = max(bound, float(plan.cash_end))
+        income = max(income, float(plan.projection.income_at(state.tick)))
+    tol = _tolerance(lives, ecfg)
+    opts = adversary_rushes(state, opp, gd, cash=bound, income=income, horizon_s=ecfg.threat_horizon_s,
+                            max_variants=ecfg.threat_variants, boosted_top=ecfg.threat_boosted)
+    worst: tuple | None = None
+    forks = ticks = 0
+    with strict_native():
+        for o in opts:
+            at = secs_to_ticks(o.rush.start_s + ecfg.react_s)
+            job = rush_job(o, me, gd, sim_s=ecfg.threat_sim_s, stop="first_leak", tolerance=tol, react=True,
+                           timed_ticks=tuple((at, me, a) for a in reaction), state=state)
+            r = run_fork(state, gd, job)
+            forks += 1
+            ticks += r.ticks_run
+            # deaths, then real leaks, then unresolved forks (decision.search._worst_key); then the cheaper rush
+            k = (not r.dead[me], not r.lives_lost[me] > tol, r.resolved, -r.lives_lost[me], o.cost, o.key)
+            if worst is None or k < worst[0]:
+                worst = (k, o, r)
+    if worst is None:
+        return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, True, "", 0, False, False, tol, 0, 0)
+    _, o, r = worst
+    held = not (r.dead[me] or r.lives_lost[me] > tol or not r.resolved)
+    return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, held, o.key, int(r.lives_lost[me]),
+                            bool(r.dead[me]), not r.resolved, tol, forks, ticks, len(reaction))
+
+
+_CHECKED: list[Any] = []  # configs already accepted by fast.training_check in this process (equality, no hash())
+
+
+def _training_check(cfg: Any, gd: "GameData") -> None:
+    from bloonsim import fast
+
+    key = replace(cfg, seed=0)
+    if any(k == key for k in _CHECKED):
+        return
+    try:
+        fast.training_check(cfg, gd)
+    except fast.NativeRequired as e:
+        raise PlanError("config", str(e)) from e
+    _CHECKED.append(key)
+
+
+def _opponent(line: Line, kind: str, ecfg: EvalConfig, gd: "GameData") -> Any:
+    from bloonsim.players.scripted import ScriptedPlayer, load_strategy
+
+    if kind == "adversary":
+        return ScriptedPlayer(load_strategy(ecfg.opponent), gd=gd)
+    if kind == "mirror":
+        return LinePlayer(line, gd=gd, name="line:mirror")
+    if kind == "eco":
+        return LinePlayer(eco_greedy_line(), gd=gd)
+    raise ValueError(f"unknown trajectory kind {kind!r} (one of {KINDS})")
+
+
+def play_trajectory(line: Line, map_name: str, kind: str, ecfg: EvalConfig, gd: "GameData", *,
+                    record: list | None = None) -> TrajResult:
+    """One trajectory of the evaluation (see the module docstring) on the strict C++ engine. ``record``: append
+    ``(tick, player, action)`` of every submitted action (the same stream ``match.pool`` records)."""
+    from bloonsim.fast import NativeRequired, Rollout
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import match_info, new_state
+    from bloonsim.match.observation import build_observation
+    from bloonsim.match.runner import PlayerSlot
+    from bloonsim.match.snapshot import clone_state
+
+    t0 = time.perf_counter()
+    me = int(ecfg.side)
+    mine = LinePlayer(line, gd=gd)
+    other = _opponent(line, kind, ecfg, gd)
+    players = [mine, other] if me == 0 else [other, mine]
+    loadouts = tuple(Loadout(tuple(p.cfg.towers)) for p in players)
+    cfg = MatchConfig(map_name=map_name, loadouts=loadouts, seed=int(ecfg.seed), max_round=int(ecfg.max_round),
+                      core="cpp_full")
+    _training_check(cfg, gd)
+    adversary = kind == "adversary"
+    cps = sorted(set(ecfg.checkpoints)) if adversary else []
+    bank_at = {c - ecfg.bank_rounds: c for c in cps if ecfg.bank_rounds > 0 and c - ecfg.bank_rounds >= 1}
+    marks = sorted(set(ecfg.probes) | set(cps) | set(bank_at))
+    banks: dict[int, Any] = {}
+    probes: list[Probe] = []
+    cpr: list[CheckpointResult] = []
+    opp = 1 - me
+
+    def probe(st: Any, rnd: int) -> Probe:
+        pl = st.players
+        return Probe(rnd, st.tick, (float(pl[me].cash), float(pl[opp].cash)),
+                     (float(pl[me].income), float(pl[opp].income)), (int(pl[me].lives), int(pl[opp].lives)))
+
+    try:
+        r = Rollout(new_state(cfg, gd), gd, copy=False, require_native=True)
+        slots = [PlayerSlot(p, decision_period_ticks=ecfg.decision_period_ticks) for p in players]
+        st = r.state
+        for i, s in enumerate(slots):
+            s.player.reset(match_info(st, gd, i))
+            s.next_decision_tick = max(s.next_decision_tick, st.tick)
+            s.last_observed_tick = st.tick
+        mi = 0
+        while not r.over:
+            t = r.tick
+            if any(t >= s.next_decision_tick for s in slots):
+                st = r.state
+                rnd = int(st.round.current)
+                while mi < len(marks) and marks[mi] <= rnd:
+                    m = marks[mi]
+                    mi += 1
+                    if m in ecfg.probes:
+                        probes.append(probe(st, m))
+                    if m in bank_at:
+                        banks[bank_at[m]] = clone_state(st)
+                    if m in cps:
+                        react = reaction_buys(mine, st, gd, me, ecfg.react_steps)
+                        cpr.append(checkpoint_check(st, me, gd, ecfg, rnd=m, bank_state=banks.pop(m, None),
+                                                    reaction=react))
+                for i, s in enumerate(slots):
+                    if t < s.next_decision_tick:
+                        continue
+                    obs = build_observation(st, gd, i, st.config.visibility[i], s.last_observed_tick)
+                    s.last_observed_tick = t
+                    acts = s.player.act(obs)
+                    for a in acts or ():
+                        r.submit(i, a, at_tick=t)
+                        if record is not None:
+                            record.append((t, i, a))
+                    s.next_decision_tick = t + max(1, s.decision_period_ticks)
+            nxt = min(s.next_decision_tick for s in slots)
+            r.step(max(1, nxt - t))
+    except NativeRequired as e:
+        raise PlanError("native", f"{kind} trajectory of {line.name!r} on {map_name}: {e}") from e
+    ms = r.state
+    res = ms.result
+    pl = ms.players
+    end = probe(ms, int(ms.round.current))
+    got = {p.round for p in probes}
+    for m in ecfg.probes:  # rounds the match did not reach: the final state (a dead player's value is 0)
+        if m not in got:
+            probes.append(replace(end, round=m))
+    lost_line = pl[me].lives <= 0
+    for c in cps:  # checkpoints not reached: broken if the line died, else (the opponent died) nothing to hold
+        if all(x.round != c for x in cpr):
+            cpr.append(CheckpointResult(c, ms.tick, int(pl[me].lives), float(pl[opp].cash), 0.0, not lost_line,
+                                        "dead" if lost_line else "", 0, lost_line, False, 0, 0, 0))
+    winner = None if res is None or res.winner is None else (0 if res.winner == me else 1)
+    return TrajResult(kind=kind, map_name=map_name, side=me, winner=winner, reason=res.reason if res else None,
+                      end_round=int(ms.round.current), end_tick=int(ms.tick),
+                      lives=(int(pl[me].lives), int(pl[opp].lives)), probes=tuple(sorted(probes, key=lambda p: p.round)),
+                      checkpoints=tuple(sorted(cpr, key=lambda c: c.round)), forks=sum(c.forks for c in cpr),
+                      fork_ticks=sum(c.fork_ticks for c in cpr), wall_s=time.perf_counter() - t0)
+
+
+# ---- the pool ----
+
+_W: dict[str, Any] = {}
+
+
+def _init_worker(fingerprint: str | None) -> None:
+    try:
+        from bloonsim import fast
+        from bloonsim.data.gamedata import load_game_data
+
+        gd = load_game_data()
+        if fingerprint and gd.fingerprint != fingerprint:
+            raise RuntimeError(f"worker GameData fingerprint {gd.fingerprint[:12]} differs from the caller's")
+        fast.require_extension()
+        _W["gd"] = gd
+    except BaseException as e:  # noqa: BLE001 - reported with the first task
+        _W["init_error"] = f"{type(e).__name__}: {e}"
+
+
+def _run_task(task: tuple[Line, str, str, EvalConfig]) -> tuple[str, Any]:
+    """Never raises: ("ok", TrajResult) or ("fail", kind, message, traceback)."""
+    import traceback
+
+    if "init_error" in _W:
+        return ("fail", "init", _W["init_error"], "")
+    line, map_name, kind, ecfg = task
+    try:
+        return ("ok", play_trajectory(line, map_name, kind, ecfg, _W["gd"]))
+    except PlanError as e:
+        return ("fail", e.kind, e.message, e.detail)
+    except BaseException as e:  # noqa: BLE001
+        return ("fail", "error", f"{type(e).__name__}: {e}", traceback.format_exc())
+
+
+def evaluate_lines(items: Sequence[tuple[Line, str]], ecfg: EvalConfig | None = None, *, workers: int | None = 8,
+                   gd: "GameData | None" = None) -> list[LineEval]:
+    """Evaluate ``(line, map)`` pairs: one :class:`LineEval` per pair, in order. ``workers=0`` runs inline; else a
+    spawn-start process pool (each worker loads the GameData once and checks its fingerprint). Results do not
+    depend on the worker count. Any failure (a Python tick, a crash) raises :class:`PlanError`."""
+    ecfg = ecfg or EvalConfig()
+    if gd is None:
+        from bloonsim.data.gamedata import load_game_data
+
+        gd = load_game_data()
+    from bloonsim import fast
+
+    why = fast.extension_problem()
+    if why is not None:
+        raise PlanError("config", f"C++ extension unavailable: {why.label}")
+    tasks = [(line, m, k, ecfg) for line, m in items for k in ecfg.kinds]
+    if not tasks:
+        return []
+    out: list[Any] = [None] * len(tasks)
+    if not workers:
+        _W["gd"] = gd
+        for i, t in enumerate(tasks):
+            out[i] = _run_task(t)
+    else:
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor
+
+        n = max(1, min(int(workers), len(tasks)))
+        with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("spawn"), initializer=_init_worker,
+                                 initargs=(gd.fingerprint,)) as ex:
+            for i, rec in enumerate(ex.map(_run_task, tasks)):
+                out[i] = rec
+    for (line, m, k, _), rec in zip(tasks, out):
+        if rec[0] != "ok":
+            raise PlanError(rec[1], f"{k} trajectory of {line.name!r} on {m}: {rec[2]}", rec[3])
+    nk = len(ecfg.kinds)
+    return [LineEval(map_name=items[j][1], trajs=tuple(r[1] for r in out[j * nk:(j + 1) * nk]))
+            for j in range(len(items))]
+
+
+# =====================================================================================================
+# search
+# =====================================================================================================
+
+def normalize_windows(windows: Sequence[EcoWindow]) -> tuple[EcoWindow, ...]:
+    """Sorted, first from round 0, adjacent equal windows merged."""
+    ws = sorted(windows, key=lambda w: w.from_round)
+    out: list[EcoWindow] = []
+    for w in ws:
+        if out and out[-1].from_round == w.from_round:
+            out[-1] = w
+        elif out and out[-1].policy == w.policy and out[-1].reserve == w.reserve:
+            continue
+        else:
+            out.append(w)
+    if out and out[0].from_round != 0:
+        out[0] = replace(out[0], from_round=0)
+    return tuple(out)
+
+
+def _split_at(line: Line, rnd: int) -> tuple[EcoWindow, ...]:
+    """Windows with a boundary at ``rnd`` (the window covering it copied)."""
+    if any(w.from_round == rnd for w in line.eco):
+        return line.eco
+    cur = line.window(rnd)
+    return tuple(sorted(line.eco + (replace(cur, from_round=rnd),), key=lambda w: w.from_round))
+
+
+def _set_window(line: Line, rnd: int, until: int | None = None, **kw: Any) -> Line:
+    """Change the window starting at ``rnd`` (split if needed) up to ``until`` (exclusive; None = its end)."""
+    ws = _split_at(line, rnd)
+    if until is not None:
+        ws = _split_at(replace(line, eco=ws), until)
+    new = []
+    for w in ws:
+        if w.from_round >= rnd and (until is None and w.from_round == rnd or until is not None and w.from_round < until):
+            pol = w.policy
+            if "enabled" in kw or "start_round" in kw:
+                pol = replace(pol, **{k: kw[k] for k in ("enabled", "start_round") if k in kw})
+            w = replace(w, policy=pol, reserve=float(kw.get("reserve", w.reserve)))
+        new.append(w)
+    return replace(line, eco=normalize_windows(new))
+
+
+def _place_slots(line: Line) -> dict[str, list[int]]:
+    """tower -> indices of its place steps, in order (the k-th takes book slot k unless ``book_slot`` says)."""
+    out: dict[str, list[int]] = {}
+    for i, s in enumerate(line.build):
+        if s.kind == "place":
+            out.setdefault(s.tower, []).append(i)
+    return out
+
+
+def _slot_of(line: Line, i: int) -> int:
+    s = line.build[i]
+    return s.book_slot if s.book_slot is not None else _place_slots(line)[s.tower].index(i)
+
+
+def mutate(line: Line, rng: random.Random, *, n_steps: int = 3, n_ops: int = 1) -> Line:
+    """A neighbour of ``line``: ``n_ops`` random edits of the searched parameters (eco windows / reserves / eco
+    start, round and cash triggers and book slots of the first ``n_steps`` build steps)."""
+    out = line
+    for _ in range(n_ops):
+        op = rng.choice(("reserve", "reserve", "eco_start", "eco_toggle", "timing", "timing", "cash", "slot"))
+        if op == "reserve":
+            rnd = rng.choice(WINDOW_ROUNDS)
+            out = _set_window(out, rnd, reserve=rng.choice(RESERVES))
+        elif op == "eco_start":
+            out = _set_window(out, 0, start_round=rng.choice((1, 2, 3, 4)))
+        elif op == "eco_toggle":
+            rnd = rng.choice(WINDOW_ROUNDS[1:])
+            nxt = [r for r in WINDOW_ROUNDS if r > rnd]
+            w = out.window(rnd)
+            out = _set_window(out, rnd, until=nxt[0] if nxt else None, enabled=not w.policy.enabled)
+        elif op in ("timing", "cash"):
+            i = rng.randrange(min(n_steps, len(out.build)))
+            s = out.build[i]
+            if op == "timing":
+                lo = max(0, s.min_round + rng.choice((-1, 1)))
+                dl = s.deadline() + rng.choice((-1, 0, 1))
+                out = out.with_step(i, min_round=lo, by_round=max(lo, dl))
+            else:
+                out = out.with_step(i, min_cash=rng.choice(MIN_CASH))
+        else:  # swap the book slots of a place step among the first n_steps with a later place step of its type
+            firsts = [i for i in range(min(n_steps, len(out.build))) if out.build[i].kind == "place"]
+            if not firsts:
+                continue
+            i = rng.choice(firsts)
+            same = [j for j in _place_slots(out)[out.build[i].tower] if j != i]
+            if not same:
+                continue
+            j = rng.choice(same)
+            si, sj = _slot_of(out, i), _slot_of(out, j)
+            out = out.with_step(i, book_slot=sj).with_step(j, book_slot=si)
+    return out
+
+
+@dataclass(slots=True)
+class SearchLog:
+    map_name: str
+    start: LineEval
+    best: LineEval
+    best_line: Line
+    generations: list[dict[str, Any]] = field(default_factory=list)
+    evaluated: int = 0
+    wall_s: float = 0.0
+
+
+def search_lines(maps: Sequence[str], *, start: Line | None = None, ecfg: EvalConfig | None = None,
+                 generations: int = 4, pop: int = 8, n_steps: int = 3, seed: int = 1, workers: int | None = 8,
+                 gd: "GameData | None" = None, log: Any = print) -> dict[str, SearchLog]:
+    """(1+``pop``) local search per map from ``start`` (default: the meta line without rushes). One pool batch per
+    generation covers all maps. Deterministic for a seed (``random.Random(seed)``; no ``hash()``)."""
+    ecfg = ecfg or EvalConfig()
+    base = start if start is not None else strategy_line("meta", rushes=False)
+    if gd is None:
+        from bloonsim.data.gamedata import load_game_data
+
+        gd = load_game_data()
+    t0 = time.perf_counter()
+    first = evaluate_lines([(replace(base, map_name=m), m) for m in maps], ecfg, workers=workers, gd=gd)
+    logs = {m: SearchLog(m, e, e, replace(base, map_name=m), evaluated=1) for m, e in zip(maps, first)}
+    for m in maps:
+        log(f"[{m}] start {logs[m].start.summary()}")
+    rng = random.Random(seed)
+    for g in range(generations):
+        items: list[tuple[Line, str]] = []
+        for m in maps:
+            seen: list[Line] = [logs[m].best_line]
+            tries = 0
+            while sum(1 for x in items if x[1] == m) < pop and tries < pop * 20:
+                tries += 1
+                cand = mutate(logs[m].best_line, rng, n_steps=n_steps, n_ops=rng.choice((1, 1, 2)))
+                if any(cand == s for s in seen):
+                    continue
+                seen.append(cand)
+                items.append((replace(cand, name=f"{base.name}+g{g + 1}", map_name=m), m))
+        evals = evaluate_lines(items, ecfg, workers=workers, gd=gd)
+        for m in maps:
+            lg = logs[m]
+            mine = [(e, ln) for (ln, mm), e in zip(items, evals) if mm == m]
+            lg.evaluated += len(mine)
+            e, ln = min(mine, key=lambda x: x[0].key())
+            improved = e.key() < lg.best.key()
+            if improved:
+                lg.best, lg.best_line = e, ln
+            lg.generations.append({"gen": g + 1, "best_key": list(lg.best.key()), "gen_best_key": list(e.key()),
+                                   "improved": improved})
+            log(f"[{m}] gen {g + 1}: gen best {e.key()} {'-> accepted' if improved else ''} | "
+                f"incumbent {lg.best.key()} {lg.best_line.describe()}")
+    wall = time.perf_counter() - t0
+    for lg in logs.values():
+        lg.wall_s = wall
+        lg.best_line = replace(lg.best_line, meta={
+            "search": {"generations": generations, "pop": pop, "n_steps": n_steps, "seed": seed,
+                       "evaluated": lg.evaluated, "wall_s": round(wall, 1)},
+            "eval": {"start": lg.start.summary(), "best": lg.best.summary()},
+            "eval_config": {"checkpoints": list(ecfg.checkpoints), "max_round": ecfg.max_round, "seed": ecfg.seed,
+                            "side": ecfg.side, "opponent": ecfg.opponent, "bank_rounds": ecfg.bank_rounds}})
+    return logs
+
+
+def gate(maps: Sequence[str], *, plans_dir: str | None = None, ecfg: EvalConfig | None = None,
+         workers: int | None = 8, gd: "GameData | None" = None) -> dict[str, LineEval]:
+    """The regression gate: re-evaluate each map's stored line; raises AssertionError naming every map whose line
+    is missing or has a broken checkpoint."""
+    lines = []
+    for m in maps:
+        ln = stored_line(m, plans_dir)
+        if ln is None:
+            raise AssertionError(f"no stored line for {m} ({plan_path(m, plans_dir)})")
+        lines.append((ln, m))
+    evals = evaluate_lines(lines, ecfg, workers=workers, gd=gd)
+    bad = [f"{m}: {e.broken} broken (first at round {e.first_break}: "
+           f"{next(c.worst for c in e.checkpoints if not c.held)})" for (_, m), e in zip(lines, evals) if not e.feasible]
+    if bad:
+        raise AssertionError("plan gate failed: " + "; ".join(bad))
+    return {m: e for (_, m), e in zip(lines, evals)}
+
+
+# =====================================================================================================
+# in-match use
+# =====================================================================================================
+
+class Planner:
+    """The line a ``SearchPlayer`` plays and its re-planning between threats (see the module docstring).
+
+    ``line_for(map)``: the stored searched line of the map, else the ``fallback`` strategy's line. ``on_unsafe``:
+    called when a threat check fails; returns True when it handled the threat by a line change (the player then
+    issues no defence order for it). ``changes``: the decision trace of plan changes. ``reserve_fn(obs)``: optional
+    extra eco reserve (the checkpoint reserve schedule), applied to every eco window."""
+
+    def __init__(self, *, plans_dir: str | None = None, fallback: str = "meta", replan: bool = True,
+                 hold_steps: int = 2, reserve_fn: Any = None) -> None:
+        self.plans_dir = plans_dir
+        self.fallback = fallback
+        self.replan = replan
+        self.hold_steps = hold_steps
+        self.reserve_fn = reserve_fn
+        self.changes: list[str] = []
+        self.source = ""
+
+    def line_for(self, map_name: str, *, rushes: bool = False) -> Line:
+        line = stored_line(map_name, self.plans_dir)
+        if line is not None:
+            self.source = f"plan:{map_name}"
+        else:
+            line = strategy_line(self.fallback)
+            self.source = f"strategy:{self.fallback}"
+        if not rushes:
+            line = line.without_rushes()
+        return line
+
+    def attach(self, player: Any, map_name: str, *, rushes: bool = False) -> Line:
+        line = self.line_for(map_name, rushes=rushes)
+        player.set_line(line)
+        player.line_reserve_fn = self.reserve_fn
+        self.changes = [f"line {line.name} ({self.source})"]
+        return line
+
+    def _note(self, player: Any, obs: "Observation", what: str) -> None:
+        msg = f"t{obs.tick} r{obs.round} plan {what}"
+        self.changes.append(msg)
+        orders = getattr(player, "orders", None)
+        if orders is not None:
+            orders.append(msg)
+
+    def _open_steps(self, player: Any, obs: "Observation") -> list[int]:
+        return [i for i in range(len(player.cfg.build))
+                if not player._step_skipped[i] and not player._step_done[i] and not player._step_is_done(i, obs)]
+
+    def on_unsafe(self, player: Any, obs: "Observation", report: Any, fix: Any) -> bool:
+        """Re-plan the next steps of the line when the threat check failed. A fix made of the line's next steps
+        (``DefenceCandidate`` kind "plan" whose steps are the first open steps, in order) becomes a line change:
+        those steps are due now (``by_round`` = this round), so the step machinery buys them first and reserves
+        their cost. No fix: the current eco window keeps the next ``hold_steps`` steps' cost in reserve until the
+        next checkpoint round. Anything else (an extra upgrade or tower) is left to the player's defence order."""
+        line = player.line
+        if line is None or not self.replan:
+            return False
+        open_steps = self._open_steps(player, obs)
+        choice = getattr(fix, "choice", None) if fix is not None else None
+        if choice is not None:
+            steps = list(getattr(choice, "steps", ()) or ())
+            if choice.kind != "plan" or not steps or steps != open_steps[:len(steps)]:
+                return False
+            new = line
+            for i in steps:
+                s = new.build[i]
+                new = new.with_step(i, min_round=min(s.min_round, obs.round), by_round=obs.round)
+            if new != line:
+                player.replace_line(new)
+                self._note(player, obs, f"pull steps {steps} to r{obs.round} (fix {choice.label} "
+                                        f"${choice.cost:.0f})")
+            return True
+        nxt = [c for c in CHECKPOINTS if c > obs.round]
+        until = nxt[0] if nxt else None
+        cost = 0.0
+        k = player.knowledge
+        for i in open_steps[:max(1, self.hold_steps)]:
+            s = player.cfg.build[i]
+            if k is None:
+                break
+            if s.kind == "place":
+                cost += k.place_cost(s.tower) or 0.0
+            elif s.kind == "upgrade":
+                tv = player._tower_view(obs, s.ref)
+                if tv is not None:
+                    cost += k.upgrade_cost(tv.type_name, s.path, tv.p1 if s.path == 0 else tv.p2) or 0.0
+        if cost <= 0:
+            return False
+        w = line.window(obs.round)
+        if w.reserve >= cost:
+            return True
+        player.replace_line(_set_window(line, obs.round, until=until, reserve=cost))
+        self._note(player, obs, f"hold eco: keep ${cost:.0f} until r{until} (no fix)")
+        return True
+
+
+# =====================================================================================================
+# CLI
+# =====================================================================================================
+
+def _main(argv: Sequence[str] | None = None) -> int:
+    import argparse
+    import json
+
+    ap = argparse.ArgumentParser(prog="python -m bloonsim.decision.planner")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("search", help="search lines per map and store them in decision/plans/")
+    s.add_argument("maps", help="comma-separated maps")
+    s.add_argument("--generations", type=int, default=4)
+    s.add_argument("--pop", type=int, default=8)
+    s.add_argument("--n-steps", type=int, default=3)
+    s.add_argument("--seed", type=int, default=1)
+    s.add_argument("--workers", type=int, default=8)
+    s.add_argument("--max-round", type=int, default=30)
+    s.add_argument("--no-save", action="store_true")
+    s.add_argument("--out", default=None, help="write the search logs as JSON here")
+    e = sub.add_parser("eval", help="evaluate the meta line and the stored line per map")
+    e.add_argument("maps")
+    e.add_argument("--workers", type=int, default=8)
+    e.add_argument("--max-round", type=int, default=30)
+    g = sub.add_parser("gate", help="regression gate on the stored lines")
+    g.add_argument("maps")
+    g.add_argument("--workers", type=int, default=8)
+    a = ap.parse_args(argv)
+    maps = [m for m in a.maps.split(",") if m]
+    if a.cmd == "search":
+        ecfg = EvalConfig(max_round=a.max_round)
+        logs = search_lines(maps, ecfg=ecfg, generations=a.generations, pop=a.pop, n_steps=a.n_steps, seed=a.seed,
+                            workers=a.workers)
+        rep = {}
+        for m, lg in logs.items():
+            rep[m] = {"start": lg.start.summary(), "best": lg.best.summary(), "line": lg.best_line.describe(),
+                      "generations": lg.generations, "evaluated": lg.evaluated, "wall_s": round(lg.wall_s, 1)}
+            if not a.no_save:
+                print("saved", save_line(lg.best_line, plan_path(m)))
+        print(json.dumps(rep, indent=1))
+        if a.out:
+            from pathlib import Path
+
+            Path(a.out).write_text(json.dumps(rep, indent=1) + "\n", encoding="utf-8")
+        return 0
+    if a.cmd == "eval":
+        ecfg = EvalConfig(max_round=a.max_round)
+        items = [(strategy_line("meta", rushes=False), m) for m in maps]
+        items += [(ln, m) for m in maps if (ln := stored_line(m)) is not None]
+        for (ln, m), ev in zip(items, evaluate_lines(items, ecfg, workers=a.workers)):
+            print(ln.name, json.dumps(ev.summary()))
+        return 0
+    evs = gate(maps, workers=a.workers)
+    for m, ev in evs.items():
+        print(m, json.dumps(ev.summary()))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())
