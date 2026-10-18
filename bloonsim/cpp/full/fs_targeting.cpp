@@ -150,10 +150,19 @@ void build_grid(const Data& d, Side& side) {
     };
     if (n < GRID_TABLE_MIN) {  // small fields: one sort, no cell table (the queries walk every row)
         for (i64 i = 0; i < n; i++) rows[i] = i;
-        std::sort(rows, rows + n, [&](i64 a, i64 c) {
-            if (keys[a] != keys[c]) return keys[a] < keys[c];
-            return less(a, c);
-        });
+        if (packed) {
+            const u64* skp = sk.data();
+            const i64* kp = keys.data();
+            std::sort(rows, rows + n, [skp, kp](i64 a, i64 c) {
+                if (kp[a] != kp[c]) return kp[a] < kp[c];
+                return skp[a] != skp[c] ? skp[a] < skp[c] : a < c;
+            });
+        } else {
+            std::sort(rows, rows + n, [&](i64 a, i64 c) {
+                if (keys[a] != keys[c]) return keys[a] < keys[c];
+                return less(a, c);
+            });
+        }
         for (i64 j = 0; j < n; j++) gk[j] = keys[rows[j]];
         finish();
         return;
@@ -176,16 +185,33 @@ void build_grid(const Data& d, Side& side) {
         i64 k = keys[rows[lo]];
         i64 hi = cs[k + 1];
         if (hi - lo > 1) {
-            if (hi - lo <= 24) {  // insertion sort (small cells)
+            if (hi - lo <= 24 && packed) {  // insertion sort (small cells); [C4b] key pointer hoisted (rows stores alias)
+                const u64* skp = sk.data();
                 for (i64 j = lo + 1; j < hi; j++) {
-                    i64 v = rows[j];
+                    const i64 v = rows[j];
+                    const u64 kv = skp[v];
                     i64 q = j;
-                    while (q > lo && (packed ? sk[v] < sk[rows[q - 1]] : less(v, rows[q - 1]))) {
+                    while (q > lo && kv < skp[rows[q - 1]]) {
                         rows[q] = rows[q - 1];
                         q--;
                     }
                     rows[q] = v;
                 }
+            } else if (hi - lo <= 24) {
+                for (i64 j = lo + 1; j < hi; j++) {
+                    i64 v = rows[j];
+                    i64 q = j;
+                    while (q > lo && less(v, rows[q - 1])) {
+                        rows[q] = rows[q - 1];
+                        q--;
+                    }
+                    rows[q] = v;
+                }
+            } else if (packed) {  // [C4b] the packed key then the row: the same strict total order as `less`
+                const u64* skp = sk.data();
+                std::sort(rows + lo, rows + hi, [skp](i64 a, i64 c) {
+                    return skp[a] != skp[c] ? skp[a] < skp[c] : a < c;
+                });
             } else {
                 std::sort(rows + lo, rows + hi, less);
             }
