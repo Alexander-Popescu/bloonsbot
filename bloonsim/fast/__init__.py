@@ -19,7 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 #: ABI of bloonsim/cpp/full this Python code calls; a stale build is ignored
-ABI = 3
+ABI = 4
 
 try:  # pragma: no cover - depends on the local build
     from bloonsim import _cfull as lib  # type: ignore[attr-defined]

@@ -42,6 +42,40 @@ static inline i64 f2i(float f) {
 }
 static inline bool contains(const std::vector<int>& v, int x) { return std::find(v.begin(), v.end(), x) != v.end(); }
 
+// the game's float32 angle helpers (engine.aircraft / engine.projectiles; Python floats = doubles here, f32() where
+// the reference rounds; libm calls on doubles as CPython's math module makes them)
+static const double PI_F = 3.1415927410125732;       // f32(pi) @0x100b1205c
+static const double TWO_PI_F = 6.2831854820251465;   // f32(2 pi) @0x100b1119c
+static const double HALF_PI_F = 1.5707963705062866;  // f32(pi / 2) @0x100b1fd18
+static const double TENTH_F = 0.10000000149011612;   // f32(0.1) @0x100b1a000
+
+static inline double atan2_f(double y, double x) { return f32(std::atan2(y, x)); }        // aircraft._atan2
+static inline double wrap_0_2pi(double a) { return a < 0.0 ? f32(a + TWO_PI_F) : a; }  // aircraft._wrap_0_2pi
+static inline double rad_to_deg_f(double r) { return f32(f32(r * 180.0) / PI_F); }     // aircraft._rad_to_deg
+// aircraft.angle_from_dir: RadToDeg(atan2 wrapped to [0, 2pi)) + 90
+static inline double angle_from_dir(double dx, double dy) {
+    return f32(rad_to_deg_f(wrap_0_2pi(atan2_f(dy, dx))) + 90.0);
+}
+// projectiles.vector_from_angle (GetVector2FromAngle(deg, 1) @0x1008d715a)
+static inline void vector_from_angle(double deg, double* vx, double* vy) {
+    double rad = f32(f32(deg / 180.0) * PI_F);
+    *vx = f32(std::cos(rad));
+    *vy = f32(std::sin(rad));
+}
+// weapons._world_add: local + d rounded on the world float32 grid (wo = the field origin coordinate)
+static inline double world_add_w(double local, double d, double wo) {
+    if (wo == 0.0) return f32(local + d);
+    return f32(f32(f32(local + wo) + d) - wo);
+}
+// float(v) of a stored number (flags / private values)
+static inline double val_num(const Val* v, double dflt) {
+    if (!v) return dflt;
+    if (v->t == Val::FLT) return v->f;
+    if (v->t == Val::INT) return (double)v->i;
+    if (v->t == Val::BOOL) return v->b ? 1.0 : 0.0;
+    return dflt;
+}
+
 const TowerSpec& spec_of(const State& s, const Tower& t);
 
 // ------------------------------------------------------------------------------------------------------------
@@ -96,13 +130,28 @@ struct TCtx {
     bool has_heading = false;
     double heading = 0;
     bool can_hit_camo = false;
-    // extra
+    // extra (TaskContext.extra): underground_ok, mark_id, mark_moab, dir = (dx, dy, heading) [verify1]
     bool ug_ok = false;
     bool has_mark = false;
     i64 mark_id = 0;
     bool has_mark_moab = false;
     i64 mark_moab = 0;
+    bool has_dir = false;
+    double dir_x = 0, dir_y = 0, dir_h = 0;
 };
+
+// engine.projectiles.fire_direction: extra["dir"] while its heading is the context's heading, else the float32 unit
+// vector of the heading (0 when there is none)
+static inline void fire_direction(const TCtx& t, double* dx, double* dy) {
+    if (t.has_dir && t.has_heading && std::fabs(t.dir_h - t.heading) < 1e-12) {
+        *dx = t.dir_x;
+        *dy = t.dir_y;
+        return;
+    }
+    double h = t.has_heading ? t.heading : 0.0;
+    *dx = f32(std::sin(h));
+    *dy = f32(-std::cos(h));
+}
 
 bool is_frozen(const Data& d, const Bloons& b, i64 row);
 i64 immunity_mask(const Data& d, const Bloons& b, i64 row);

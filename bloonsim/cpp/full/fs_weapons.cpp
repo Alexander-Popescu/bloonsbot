@@ -1,8 +1,10 @@
-// Stage 2: the weapon state machine and Fire (engine.weapons), the round-start hook.
+// Stage 2: the weapon state machine and Fire (engine.weapons), launch positions, the round-start hook.
 #include "fs_decl.h"
 
 namespace fs {
 
+// [fix-farm] weapons._round_active: CRoundManager+0x40, never cleared at a round end outside Sandbox (fs_round.cpp);
+// Sandbox matches are refused by the support check
 static bool round_active(const Side& side) { return side.round.active; }
 
 static bool weapon_camo(const Tower& t, const TowerSpec& ts, const WeaponSpec& w) {
@@ -11,26 +13,95 @@ static bool weapon_camo(const Tower& t, const TowerSpec& ts, const WeaponSpec& w
     return ts.can_target_camo || (v && v->truthy());  // Mod.CanTargetCamo: identity without modifiers
 }
 
-static void rotate_to_face_target(Side& side, Tower& t, WeaponSt& ws) {
+// ------------------------------------------------------------------------------------------------------------
+// launch positions (engine.weapons.launch_position / weapon_launch_position)
+// ------------------------------------------------------------------------------------------------------------
+
+// [verify1] CBaseTower::GetLaunchPosition @0x1002b25ac: tower position + |FirePosition| * (cosf, sinf)(rot * pi / 180
+// + a0), rot = the game angle (+0xbc, flags["rot_game"]); [tv2-dart] summed on the world float32 grid
+static void launch_position(const TowerSpec& ts, const Tower& t, double wox, double woy, double* lx, double* ly) {
+    if (!ts.has_fire_pos) {
+        *lx = t.x;
+        *ly = t.y;
+        return;
+    }
+    double rot = val_num(dget(t.flags, K2::rot_game), 0.0);
+    double a = f32(f32(f32(f32(rot) * PI_F) / 180.0) + ts.fp_a0);
+    *lx = world_add_w(t.x, f32(ts.fp_r * f32(std::cos(a))), wox);
+    *ly = world_add_w(t.y, f32(ts.fp_r * f32(std::sin(a))), woy);
+}
+
+// [tv-super] CWeapon::GetLaunchPosition @0x10036da86: tower position + the weapon sprite's FirePosition rotated by
+// the sprite angle (ws.private["sprite_rot"], 0 for a new sprite)
+static void weapon_launch_position(const Tower& t, const WeaponSt& ws, const WeaponSpec& w, double wox, double woy,
+                                   double* lx, double* ly) {
+    double rot = f32(val_num(dget(ws.priv, K2::sprite_rot), 0.0));
+    double a = f32(w.wfp_a0 + f32(f32(rot * PI_F) / 180.0));
+    *lx = world_add_w(t.x, f32(w.wfp_r * f32(std::cos(a))), wox);
+    *ly = world_add_w(t.y, f32(w.wfp_r * f32(std::sin(a))), woy);
+}
+
+static inline void field_origin_d(const Side& side, double* ox, double* oy) {
+    float fx, fy;
+    field_origin(side, &fx, &fy);
+    *ox = fx;
+    *oy = fy;
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// state machine helpers
+// ------------------------------------------------------------------------------------------------------------
+
+// [WS9] CWeapon::RotateToFaceTarget @0x10036cee6 (engine.weapons._rotate_to_face_target): flags["rotation_deg"] (sim
+// heading in degrees) and [verify1] flags["rot_game"] (the game's +0xbc); [tv-super] a TargetsIndependently weapon
+// never turns the tower
+static void rotate_to_face_target(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
     if (!ws.has_target) return;
     const Val* cr = dget(t.flags, K2::can_rotate);
     if (cr && !cr->truthy()) return;
     if (t.targeting == K2::ManualActive) return;
+    if (w.targets_independently) return;
     const Bloons& b = side.bloons;
     i64 r = b.row_of(ws.target);
     if (r < 0 || !b.alive[r] || b.popped[r]) return;
-    double h = heading_to(t.x, t.y, (double)b.x[r], (double)b.y[r]);
+    double bx = (double)b.x[r], by = (double)b.y[r];
+    double h = heading_to(t.x, t.y, bx, by);
     dset(t.flags, K2::rotation_deg, Val::fl(f32(py_mod(h * RAD_TO_DEG, 360.0))));
+    dset(t.flags, K2::rot_game, Val::fl(angle_from_dir(f32(bx - t.x), f32(by - t.y))));
+}
+
+// [tv-super] engine.weapons.weapon_sprite_draw (CWeapon::Draw @0x10036d4ae, modelled before the weapon's FindTarget)
+static void weapon_sprite_draw(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
+    if (!w.sprite_draw) return;
+    bool live = false;
+    if (ws.has_target) {
+        i64 r = side.bloons.row_of(ws.target);
+        live = r >= 0 && side.bloons.alive[r] && !side.bloons.popped[r];
+    }
+    double rot;
+    if (w.targets_independently && live && w.show_range) {
+        double dx = 0.0, dy = -1.0;  // CWeapon ctor +0xd0 = (0, -1)
+        const Val* ad = dget(ws.priv, K2::aim_dir);
+        if (ad && (ad->t == Val::TUPLE || ad->t == Val::LIST) && ad->l.size() == 2) {
+            dx = val_num(&ad->l[0], 0.0);
+            dy = val_num(&ad->l[1], -1.0);
+        }
+        rot = angle_from_dir(f32(dx), f32(dy));
+    } else {
+        rot = f32(val_num(dget(t.flags, K2::rot_game), 0.0));
+    }
+    dset(ws.priv, K2::sprite_rot, Val::fl(rot));
 }
 
 static bool begin_firing(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
+    // [fix-manual] CWeapon::BeginFiring @0x10036d284-0x10036d2de
     bool ok = ws.has_target || !w.requires_target || (w.can_fire_no_target_round && round_active(side));
     if (!ok) return false;
     if (ws.has_ammo && ws.ammo <= 0) return false;
-    // [tv2-engineer] port of [tv-bucc]: CWeapon::BeginFiring @0x10036d284 has no MaxShots test; the cap is in Fire
+    // [tv-bucc] no MaxShots test here: the cap is in Fire
     ws.phase = WP_WINDUP;
     ws.timer = 0.0;
-    rotate_to_face_target(side, t, ws);
+    rotate_to_face_target(side, t, ws, w);
     return true;
 }
 
@@ -39,23 +110,33 @@ static void enter_cooldown(WeaponSt& ws) {
     ws.timer = 0.0;
 }
 
-static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const TowerSpec& ts, const WeaponSpec& w) {
+// CBaseTower::ProcessWeapon steps 1-3 + spotting (engine.weapons.find_weapon_target)
+static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const TowerSpec& ts, const WeaponSpec& w,
+                              const WeaponSt& ws) {
     int mode = w.self_target_mode >= 0 ? w.self_target_mode
                                        : (t.targeting >= 0 && !str_of(t.targeting).empty() ? t.targeting : K2::First);
     if (is_no_target_mode(mode)) return -1;
     bool camo = weapon_camo(t, ts, w);
     bool ug = w.can_target_underground;
     double r = is_global_mode(mode) ? std::numeric_limits<double>::infinity() : w.target_range;
-    const Val* fv = dget(t.flags, K2::facing);
-    double facing = 0.0;
-    if (fv) facing = fv->t == Val::FLT ? fv->f : (double)fv->i;
-    i64 tgt = select_target(c, side, t.x, t.y, r, camo, ug, w.filter, mode, t.x, t.y, facing, w.targeting_arc);
+    double facing = val_num(dget(t.flags, K2::facing), 0.0);
+    double px = t.x, py = t.y;
+    if (w.targets_independently && w.has_wfp) {
+        // [tv-super] CBaseTower::ProcessWeapon 0x1002b2f48-0x1002b2f84: search from tower + 0.1 * (weapon launch
+        // position - tower), float32 on the world grid
+        double wox, woy, lx, ly;
+        field_origin_d(side, &wox, &woy);
+        weapon_launch_position(t, ws, w, wox, woy, &lx, &ly);
+        px = world_add_w(t.x, f32(f32(lx - t.x) * TENTH_F), wox);
+        py = world_add_w(t.y, f32(f32(ly - t.y) * TENTH_F), woy);
+    }
+    i64 tgt = select_target(c, side, px, py, r, camo, ug, w.filter, mode, px, py, facing, w.targeting_arc);
     if (tgt < 0 && w.can_spot) {
         struct Sp { double d2; i64 id; };
         std::vector<Sp> spotters;
         for (auto& o : side.towers) {
             if (o.id == t.id || o.owner != t.owner || o.kind != K2::k_tower) continue;
-            if (!spec_of(c.s, o).can_spot_for_towers) continue;
+            if (!spec_of(c.s, o).can_spot_for_towers) continue;  // towers with modifiers are refused
             double dx = o.x - t.x, dy = o.y - t.y;
             spotters.push_back(Sp{dx * dx + dy * dy, o.id});
         }
@@ -81,9 +162,13 @@ static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const TowerSpec& ts,
     return tgt;
 }
 
+// ------------------------------------------------------------------------------------------------------------
+// Fire (engine.weapons.fire)
+// ------------------------------------------------------------------------------------------------------------
+
 static void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
     // [tv-bucc] CWeapon::Fire 0x10036dbbc-0x10036dbe1: MaxShots != 0 and shots >= MaxShots -> nothing is created or
-    // counted (the caller still enters cooldown); mirrors engine.weapons.fire
+    // counted (the caller still enters cooldown)
     if (w.has_max_shots && w.max_shots != 0 && ws.shots_this_round >= w.max_shots) return;
     const TowerSpec& ts = spec_of(c.s, t);
     const Bloons& b = side.bloons;
@@ -91,7 +176,15 @@ static void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w
     if (row >= 0 && !b.alive[row]) row = -1;
     bool has_tp = false;
     double tpx = 0, tpy = 0;
-    if (row >= 0) {
+    // [tv2-dartling] CWeapon::Fire 0x10036decb-0x10036df19: a manual-mode tower (ForwardFiring is refused) fires at
+    // its manual target; the weapon's bloon target only goes to the tasks
+    bool manual = (t.targeting == K2::ManualActive || t.targeting == K2::ManualPassive) && t.has_aim;
+    if (manual) {
+        has_tp = true;
+        tpx = t.aim_x;
+        tpy = t.aim_y;
+        ws.aim_angle = heading_to(t.x, t.y, tpx, tpy);
+    } else if (row >= 0) {
         has_tp = true;
         tpx = (double)b.x[row];
         tpy = (double)b.y[row];
@@ -102,8 +195,35 @@ static void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w
         tpy = t.aim_y;
         if (!(tpx == t.x && tpy == t.y)) ws.aim_angle = heading_to(t.x, t.y, tpx, tpy);
     }
-    double ox = t.x, oy = t.y;
-    if (t.has_aim && ts.target_is_weapon_origin) { ox = t.aim_x; oy = t.aim_y; }
+    // [verify1] CWeapon::Fire 0x10036de45: the root tasks start at CBaseTower::GetLaunchPosition, the direction to the
+    // target is taken from there (0x10036e019-0x10036e024)
+    double wox, woy;
+    field_origin_d(side, &wox, &woy);
+    double ox, oy;
+    launch_position(ts, t, wox, woy, &ox, &oy);
+    if ((ox != t.x || oy != t.y) && has_tp && !manual) ws.aim_angle = heading_to(ox, oy, tpx, tpy);
+    bool has_mdir = false;
+    double mdx = 0, mdy = 0;
+    if (manual) {
+        has_mdir = true;
+        mdx = f32(tpx - t.x);
+        mdy = f32(tpy - t.y);
+        if (ts.target_is_weapon_origin) { ox = tpx; oy = tpy; }
+    }
+    // [tv-super] CWeapon::Fire 0x10036df1d-0x10036df89: a weapon sprite FirePosition replaces the launch position
+    if (w.has_wfp) {
+        weapon_launch_position(t, ws, w, wox, woy, &ox, &oy);
+        if (row >= 0) {
+            has_tp = true;
+            tpx = (double)b.x[row];
+            tpy = (double)b.y[row];
+            has_mdir = false;
+            ws.aim_angle = heading_to(ox, oy, tpx, tpy);
+            if (w.targets_independently)
+                dset(ws.priv, K2::aim_dir, Val::tuple({Val::fl(f32(f32(tpx) - ox)), Val::fl(f32(f32(tpy) - oy))}));
+        }
+    }
+    if (!manual && t.has_aim && ts.target_is_weapon_origin) { ox = t.aim_x; oy = t.aim_y; }
     TCtx base;
     base.side = &side;
     base.owner_player = t.owner;
@@ -123,7 +243,16 @@ static void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w
     base.heading = ws.aim_angle;
     base.can_hit_camo = weapon_camo(t, ts, w);
     base.ug_ok = w.can_target_underground;
+    if (has_mdir) {
+        base.has_dir = true;
+        base.dir_x = mdx; base.dir_y = mdy; base.dir_h = ws.aim_angle;
+    } else if (has_tp) {
+        // [verify1] CWeapon::Fire 0x10036e019-0x10036e024: the vector handed to the root tasks = target - launch pos
+        base.has_dir = true;
+        base.dir_x = f32(tpx - ox); base.dir_y = f32(tpy - oy); base.dir_h = ws.aim_angle;
+    }
     i64 tid = t.id, slot = ws.slot;
+    // disabled_root_tasks: the spec's DisabledTasks (a runtime private["disabled_tasks"] is refused)
     for (int i = 0; i < (int)w.tasks.size(); i++) {
         if (contains(w.disabled_tasks, i)) continue;
         TCtx sub = base;
@@ -137,29 +266,34 @@ static void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w
     advance_sequence(*tt, slot);
 }
 
+// ------------------------------------------------------------------------------------------------------------
+// the state machine (engine.weapons.process_weapon / _process_weapon)
+// ------------------------------------------------------------------------------------------------------------
+
 static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
     const TowerSpec& ts = spec_of(c.s, t);
-    i64 tgt = find_weapon_target(c, side, t, ts, w);
-    ws.has_target = tgt >= 0;
-    ws.target = tgt >= 0 ? tgt : 0;
-    // CBaseTower::ProcessWeapon @0x1002b2d96: FindTarget for every slot. [tv2-engineer] CWeapon::Process
-    // @0x10036cfd8 reads the slot enable (+0x48) only before BeginFiring: a disabled slot runs its timers (idle, and
-    // at the cooldown end -> idle). Mirrors engine.weapons._process_weapon.
     // [fix-weapons2] FiresOnRoundEnd (+0x160) weapons run the same machine but are begun only by the round-start
     // event: IDLE never begins firing (0x10036d0ab), a cooldown end goes IDLE even after BeginFiring (0x10036d1d7)
     bool round_start_only = w.fires_on_round_end;
+    weapon_sprite_draw(side, t, ws, w);  // [tv-super] the draw after the previous tick
+    // CBaseTower::ProcessWeapon @0x1002b2d96: FindTarget for every slot. [tv2-engineer] CWeapon::Process
+    // @0x10036cfd8 reads the slot enable (+0x48) only before BeginFiring: a disabled slot runs its timers
+    i64 tgt = find_weapon_target(c, side, t, ts, w, ws);
+    ws.has_target = tgt >= 0;
+    ws.target = tgt >= 0 ? tgt : 0;
     if (ws.has_target) {
         i64 r = side.bloons.row_of(ws.target);
         if (r >= 0) ws.aim_angle = heading_to(t.x, t.y, (double)side.bloons.x[r], (double)side.bloons.y[r]);
     }
     bool manual = w.manually_fired;
-    if ((manual || w.starts_on_cooldown) && !round_active(side)) return;
+    if ((manual || w.starts_on_cooldown) && !round_active(side)) return;  // timers frozen between rounds
     if (ws.phase == WP_WINDUP) {
-        rotate_to_face_target(side, t, ws);
+        rotate_to_face_target(side, t, ws, w);
         ws.timer = f32(ws.timer + DT);
         if (ws.timer >= w.base_fire_delay) {  // Mod.FireDelay: identity
             fire(c, side, t, ws, w);
             enter_cooldown(ws);
+            // ManuallyFired: flags.pop("ability_target") (ability targets are refused by the support check)
         }
         return;
     }
@@ -185,7 +319,10 @@ void process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec
     dpop(t.flags, K2::spotter);
 }
 
+// ------------------------------------------------------------------------------------------------------------
 // round hooks: weapons.on_round_start
+// ------------------------------------------------------------------------------------------------------------
+
 static void reset_for_round(Side& side, WeaponSt& ws, const WeaponSpec& w) {
     if (w.reload_on_round_start && w.has_total_ammo) {
         ws.has_ammo = true;
@@ -194,7 +331,7 @@ static void reset_for_round(Side& side, WeaponSt& ws, const WeaponSpec& w) {
     if (w.allow_firing_only_on_round_start) {
         ws.shots_this_round = 0;
         i64 mx = w.max_shots_or_1;
-        if (w.spread_cooldown) {
+        if (w.spread_cooldown) {  // collectables.spread_cooldown
             ws.has_cd_override = true;
             ws.cd_override = f32(f32(side.round.spawn_window) / (double)std::max((i64)1, mx));
         }
@@ -230,6 +367,7 @@ void weapons_on_round_start(Ctx& c, int slot) {
             if (!ws.present) continue;
             const WeaponSpec* w = ts.weapon(ws.slot);
             if (!w) continue;
+            // MaxMoney bank interest: refused by the spec compiler (static.py)
             if (w->fires_on_round_end) fire_on_round_start(c, side, *t, ws, *w);
             ws.has_target = false;
             reset_for_round(side, ws, *w);

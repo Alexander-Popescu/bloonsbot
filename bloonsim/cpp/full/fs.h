@@ -380,6 +380,8 @@ struct TaskNode {
     double angle_increment = 0.0, initial_offset = 0.0;
     bool aim_at_target = true, aim_offsets = false, acquire = false, mark_id = false;
     std::vector<std::pair<double, double>> offsets;
+    // [tv2-bucc] per offset: (f32(atan2(f32 y, f32 x)), f32(sqrtf(x*x + y*y))) of engine.tasks.core._offset_vec
+    std::vector<std::pair<double, double>> offsets_al;
     // AreaOfEffect
     double range = 0.0;
     bool use_range_modifier = false, can_hit_lead = true, sort = false;
@@ -409,6 +411,13 @@ struct WeaponSpec {
     i64 rounds_between_shots = 0;
     bool can_target_underground = false;
     bool show_range = true;
+    // [tv-super] TargetsIndependently (+0x12c); the weapon sprite's FirePosition (engine.weapons.weapon_fire_position)
+    // as (a0, r): angle wrapped to [0, 2pi) and length, float32; sprite_draw: weapon_sprite_draw runs (DefaultSprite,
+    // weapon RotatesToTarget, a FirePosition)
+    bool targets_independently = false;
+    bool has_wfp = false;
+    double wfp_a0 = 0.0, wfp_r = 0.0;
+    bool sprite_draw = false;
     std::vector<TaskNode> tasks;
 };
 
@@ -420,6 +429,9 @@ struct TowerSpec {
     bool can_spot_for_towers = true;
     bool use_default_range_circle = false;
     double default_range_size = 0.0;
+    // [verify1] the tower sprite's FirePosition (engine.weapons.launch_position) as (a0, r), float32
+    bool has_fire_pos = false;
+    double fp_a0 = 0.0, fp_r = 0.0;
     std::vector<std::unique_ptr<WeaponSpec>> weapons;  // by slot (nullptr = empty)
     const WeaponSpec* weapon(i64 slot) const {
         return slot >= 0 && slot < (i64)weapons.size() ? weapons[slot].get() : nullptr;
@@ -656,10 +668,13 @@ struct Projectile {
     bool payload_fired = false;
     bool has_cutoff = false;
     double cutoff = 0;
-    // [tv2-dart] exact world position (projectiles._step_world, Python private["wpos"]); not exported: both sides
-    // re-seed it from x/y when it does not round to them
+    // [tv2-dart] exact world position (projectiles._step_world / _wpos / _set_wpos): mirrors private["wpos"] (kept in
+    // priv too, it is state); re-seeded from x/y when it does not round to them
     bool has_w = false;
     double wx = 0, wy = 0;
+    // [verify1] mirrors private["mv"]["fdir"]: the normalised Forward direction and the heading it belongs to
+    bool has_fdir = false;
+    double fdx = 0, fdy = 0, fdh = 0;
 };
 
 enum TaskKind : int { TK_PROJECTILE = 0 };
@@ -873,6 +888,7 @@ extern int tower_rng_without_tower, tower_rng_detail;
 extern int First, Last, Close, AnyInRange, Strong, Any, ManualActive, ManualPassive, Arc, None_, Submerged;
 extern int k_tower, k_subtower, k_aircraft, k_power, Forward;
 extern int Ice, Piercing;
+extern int rot_game, sprite_rot, aim_dir, wpos, fdir;
 }  // namespace K2
 
 // engine (fs_*.cpp)

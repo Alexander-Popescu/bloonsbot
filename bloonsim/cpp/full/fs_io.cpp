@@ -632,6 +632,16 @@ static bool node_from(PyObject* d, TaskNode* n) {
                 if (!p.ok() || p.size() != 2 || !as_f64(p[0], &a) || !as_f64(p[1], &b)) return false;
                 n->offsets.emplace_back(a, b);
             }
+            PyObject* al = getk(d, "offsets_al");
+            if (!al) return false;
+            Seq as(al);
+            if (!as.ok() || as.size() != os.size()) return false;
+            for (Py_ssize_t i = 0; i < as.size(); i++) {
+                Seq p(as[i]);
+                double a, b;
+                if (!p.ok() || p.size() != 2 || !as_f64(p[0], &a) || !as_f64(p[1], &b)) return false;
+                n->offsets_al.emplace_back(a, b);
+            }
             return true;
         }
         case TT_AOE:
@@ -667,8 +677,17 @@ static bool weapon_from(PyObject* d, WeaponSpec* w) {
               dk_i64(d, "max_shots_or_1", &w->max_shots_or_1) && dk_strs(d, "disabled_on_modes", &w->disabled_on_modes) &&
               dk_ints(d, "disabled_tasks", &w->disabled_tasks) && dk_bool(d, "fires_on_round_end", &w->fires_on_round_end) &&
               dk_i64(d, "rounds_between_shots", &w->rounds_between_shots) &&
-              dk_bool(d, "can_target_underground", &w->can_target_underground) && dk_bool(d, "show_range", &w->show_range);
+              dk_bool(d, "can_target_underground", &w->can_target_underground) && dk_bool(d, "show_range", &w->show_range) &&
+              dk_bool(d, "targets_independently", &w->targets_independently) &&
+              dk_bool(d, "sprite_draw", &w->sprite_draw);
     if (!ok) return false;
+    PyObject* wfp = getk(d, "wfp");  // None or (a0, r)
+    if (!wfp) return false;
+    if (wfp != Py_None) {
+        Seq s(wfp);
+        if (!s.ok() || s.size() != 2 || !as_f64(s[0], &w->wfp_a0) || !as_f64(s[1], &w->wfp_r)) return false;
+        w->has_wfp = true;
+    }
     PyObject* ts = getk(d, "tasks");
     if (!ts) return false;
     Seq s(ts);
@@ -699,6 +718,13 @@ int data_add_spec(Data* D, PyObject* key, PyObject* d) {
               dk_bool(d, "use_default_range_circle", &ts->use_default_range_circle) &&
               dk_f64(d, "default_range_size", &ts->default_range_size);
     if (!ok) return -1;
+    PyObject* fp = getk(d, "fire_pos");  // None or (a0, r)
+    if (!fp) return -1;
+    if (fp != Py_None) {
+        Seq s(fp);
+        if (!s.ok() || s.size() != 2 || !as_f64(s[0], &ts->fp_a0) || !as_f64(s[1], &ts->fp_r)) return -1;
+        ts->has_fire_pos = true;
+    }
     PyObject* fs_ = getk(d, "firing_sequence");
     if (!fs_) return -1;
     Seq fsq(fs_);
@@ -1119,6 +1145,20 @@ static bool task_from(const Data& d, PyObject* o, Task& task) {
     if ((v = dget(p.priv, X::mv)) && v->t == Val::DICT) {
         const Val* co = dget(v->d, X::cutoff);
         if (co && co->t == Val::FLT) { p.has_cutoff = true; p.cutoff = co->f; }
+        const Val* fd = dget(v->d, X::fdir);
+        if (fd && (fd->t == Val::TUPLE || fd->t == Val::LIST) && fd->l.size() == 3 && fd->l[0].t == Val::FLT &&
+            fd->l[1].t == Val::FLT && fd->l[2].t == Val::FLT) {
+            p.has_fdir = true;
+            p.fdx = fd->l[0].f;
+            p.fdy = fd->l[1].f;
+            p.fdh = fd->l[2].f;
+        }
+    }
+    if ((v = dget(p.priv, X::wpos)) && (v->t == Val::TUPLE || v->t == Val::LIST) && v->l.size() == 2 &&
+        v->l[0].t == Val::FLT && v->l[1].t == Val::FLT) {
+        p.has_w = true;
+        p.wx = v->l[0].f;
+        p.wy = v->l[1].f;
     }
     return true;
 }

@@ -210,6 +210,7 @@ static i64 acquire_target(Ctx& c, TCtx& t, double ax, double ay, const std::vect
     return find_target(c, side, rows, K2::Close, ax, ay, 0.0, 0.0);
 }
 
+// CMultiFireTask::FireAt @0x100417c10 / FireShots @0x100417dc4 (engine.tasks.core.multi_fire)
 static void do_multifire(Ctx& c, const TaskNode& n, TCtx& t) {
     Side& side = *t.side;
     Bloons& b = side.bloons;
@@ -217,7 +218,7 @@ static void do_multifire(Ctx& c, const TaskNode& n, TCtx& t) {
     i64 cnt = n0;  // Mod.FireCount: identity without modifiers
     if (cnt <= 0) return;
     double inc_deg = f32(n.angle_increment);
-    double base = n.aim_at_target ? (t.has_heading ? t.heading : 0.0) : PI_D / 2;
+    double base = n.aim_at_target ? (t.has_heading ? t.heading : 0.0) : PI_D / 2;  // sim heading of `local`
     double init = n.initial_offset * DEG_TO_RAD;
     double inc = inc_deg * DEG_TO_RAD;
     std::vector<int> idx;
@@ -238,28 +239,47 @@ static void do_multifire(Ctx& c, const TaskNode& n, TCtx& t) {
         if (has_r && b.alive[row]) {
             i64 bid = b.id[row];
             if (c.d.bloons[b.type_idx[row]].is_moab) {
-                ex.has_mark_moab = true;
-                ex.mark_moab = bid;
+                // [verify1] FireAt 0x100417d71-0x100417d86 nulls a popped target before FireShots reads its MOAB flag
+                if (!b.popped[row]) {
+                    ex.has_mark_moab = true;
+                    ex.mark_moab = bid;
+                }
             } else {
-                ring_add(b, row, mid);
+                ring_add(b, row, mid);  // 0x100417d06-0x100417d6a: before the popped test
             }
         }
+    }
+    // [verify1] the game's float32 angle chain (FireShots @0x100417dc4): deg = RadToDeg(atan2 of the passed direction,
+    // wrapped to [0, 2pi)) + InitialOffset when AimAtTarget, else InitialOffset; every child gets
+    // GetVector2FromAngle(deg, 1), then deg += AngleIncrement
+    double gdeg = f32(n.initial_offset);
+    double local = 0.0;  // the wrapped float32 atan2 of the passed direction (radians), 0 when unaimed
+    if (n.aim_at_target) {
+        double vx, vy;
+        fire_direction(t, &vx, &vy);
+        local = wrap_0_2pi(atan2_f(vy, vx));
+        gdeg = f32(rad_to_deg_f(local) + gdeg);
+    }
+    double fox, foy;
+    {
+        float a, bb;
+        field_origin(side, &a, &bb);
+        fox = a;
+        foy = bb;
     }
     std::vector<i64> picked;
     i64 m = std::max((i64)idx.size(), (i64)1);
     for (i64 i = 0; i < cnt; i++) {
         double h = base + init + (double)i * inc * (double)m;
         double sx = ox, sy = oy;
-        if (!n.offsets.empty()) {
-            const auto& off = n.offsets[(size_t)(i % (i64)n.offsets.size())];
-            double cc = std::cos(base), ss = std::sin(base);
-            double dx = off.first * cc - off.second * ss, dy = off.first * ss + off.second * cc;
-            // [tv2-bucc] added to the world position (engine.tasks.core.multi_fire); the Python float32 offset chain
-            // (_offset_vec, from the fire direction) is not ported: like the rest of verify1's direction chain
-            float fox, foy;
-            field_origin(side, &fox, &foy);
-            sx = f32(f32(f32(ox + (double)fox) + dx) - (double)fox);
-            sy = f32(f32(f32(oy + (double)foy) + dy) - (double)foy);
+        if (!n.offsets_al.empty()) {
+            // [tv2-bucc] _offset_vec (FireShots 0x100417ec5-0x100417f6e): len * (cosf, sinf)(local + pi/2 + atan2(y, x)),
+            // added to the world position (side frame + field origin)
+            const auto& al = n.offsets_al[(size_t)(i % (i64)n.offsets_al.size())];
+            double a = f32(f32(local + HALF_PI_F) + al.first);
+            double dx = f32(al.second * f32(std::cos(a))), dy = f32(al.second * f32(std::sin(a)));
+            sx = f32(f32(f32(ox + fox) + dx) - fox);
+            sy = f32(f32(f32(oy + foy) + dy) - foy);
         }
         bool has_tgt = t.has_target;
         i64 tgt = t.target_bloon;
@@ -272,37 +292,70 @@ static void do_multifire(Ctx& c, const TaskNode& n, TCtx& t) {
         }
         if (has_tgt && (n.aim_offsets || n.acquire)) {
             i64 r = b.row_of(tgt);
-            if (r >= 0) h = heading_to(sx, sy, (double)b.x[r], (double)b.y[r]);
+            if (r >= 0) {
+                double ax = (double)b.x[r], ay = (double)b.y[r];
+                h = heading_to(sx, sy, ax, ay);
+                // FireShots 0x100417f7f-0x100418039: deg = RadToDeg(atan2 of the normalised (target - spawn))
+                double ddx = f32(ax - sx), ddy = f32(ay - sy);
+                double ln = f32(std::sqrt(f32(f32(ddx * ddx) + f32(ddy * ddy))));
+                if (ln != 0.0) {
+                    ddx = f32(ddx / ln);
+                    ddy = f32(ddy / ln);
+                }
+                gdeg = rad_to_deg_f(wrap_0_2pi(atan2_f(ddy, ddx)));
+            }
         }
-        // ShotDelay > 0 (scheduled timers) is refused by the support check
+        // ShotDelay > 0 (scheduled timers) is refused by the spec compiler. TODO(wave 2): live "timer" tasks
         for (size_t k = 0; k < idx.size(); k++) {
             int j = idx[k];
+            double hk = h + (double)(i64)k * inc;
             TCtx ct = ex;
             ct.path = t.path;
             ct.path.push_back(j);
             ct.has_heading = true;
-            ct.heading = h + (double)(i64)k * inc;
+            ct.heading = hk;
             ct.ox = sx; ct.oy = sy;
             ct.has_target = has_tgt;
             ct.target_bloon = tgt;
+            ct.has_dir = true;
+            vector_from_angle(gdeg, &ct.dir_x, &ct.dir_y);
+            ct.dir_h = hk;
             run_task(c, n.children[j], ct);
+            gdeg = f32(gdeg + inc_deg);
         }
     }
 }
 
+// engine.tasks.run_task: the fire-time registry. Every TaskType code here is compiled by bloonsim/fast/static.py
+// (_node); a type without a case is refused there (SpecUnsupported "task:<type>"), so the default is unreachable.
+// TODO(wave 2): StatusEffect with a Status (fs_status.cpp), TowerModifier (fs_modifiers.cpp), Collectable / bank
+// (fs_collectables.cpp), LaunchAircraft (fs_aircraft.cpp), RandomFire / TimerFire / ChainTasks / DamageSpread /
+// RayIntersect / Effect with sub-tasks, MultiFire ShotDelay, AreaOfEffect Duration (live "aoe" / "timer" kinds)
 void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
     switch (node.type) {
+        case TT_COSMETIC: return;     // Effect / TextEffect / AddChildSprite / ParticleEffect without sub-tasks
+        case TT_NOOP_STATUS: return;  // StatusEffect with an empty Status (upgrade placeholder)
         case TT_PROJECTILE: spawn_projectile(c, node, t); return;
         case TT_DAMAGE: do_damage(c, node, t); return;
         case TT_MULTIFIRE: do_multifire(c, node, t); return;
         case TT_AOE: do_aoe(c, node, t); return;
-        default: return;  // cosmetic, empty StatusEffect
+        default: return;  // unreachable: refused by the spec compiler
     }
 }
 
 // ------------------------------------------------------------------------------------------------------------
 // live tasks: phases TASKS / CLEAN_TARGETS, the round-end hook
 // ------------------------------------------------------------------------------------------------------------
+
+// one live task's Process: the live-kind registry (engine.tasks.LIVE_PROCESSORS). Only projectiles are imported
+// (bloonsim/fast/static.py task_reason refuses the other kinds).
+// TODO(wave 2): "aoe", "timer", "tower_modifier", "collectable", "chain", "randomfire", ... (one TaskKind each)
+static void process_live(Ctx& c, Side& side, Task& task) {
+    switch (task.kind) {
+        case TK_PROJECTILE: process_projectile(c, side, task); return;
+        default: return;  // unreachable
+    }
+}
 
 // Phase TASKS (engine.tasks.process_live_tasks)
 void process_live_tasks(Ctx& c) {
@@ -312,7 +365,7 @@ void process_live_tasks(Ctx& c) {
     for (size_t i = 0; i < n; i++) {
         Task& task = side.tasks[i];
         if (!task.alive) continue;
-        process_projectile(c, side, task);
+        process_live(c, side, task);
     }
     c.in_tasks = false;
     if (!side.pending_tasks.empty()) {
@@ -334,11 +387,18 @@ void clean_targets(Ctx& c) {
         side.tasks.swap(keep);
     }
     const Bloons& b = side.bloons;
+    const std::vector<float>& lut = side.ms->lut;  // bloons._route_lut (route_length_lut, NaN = no route)
     for (auto& t : side.tasks) {
         Projectile& p = t.p;
         if (!p.has_target) continue;
         i64 r = b.row_of(p.target_bloon);
-        if (r < 0 || !b.alive[r]) p.has_target = false;
+        // [verify1] CBloonManager::NullifyTargetIfInvalid @0x10010cb50: removed, marked popped, or at its path end
+        if (r < 0 || !b.alive[r] || b.popped[r]) {
+            p.has_target = false;
+            continue;
+        }
+        i64 rt = b.route[r];
+        if (rt >= 0 && rt < (i64)lut.size() && (double)b.distance[r] >= (double)lut[(size_t)rt]) p.has_target = false;
     }
 }
 

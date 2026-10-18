@@ -20,6 +20,7 @@ int tower_rng_without_tower, tower_rng_detail;
 int First, Last, Close, AnyInRange, Strong, Any, ManualActive, ManualPassive, Arc, None_, Submerged;
 int k_tower, k_subtower, k_aircraft, k_power, Forward;
 int Ice, Piercing;
+int rot_game, sprite_rot, aim_dir, wpos, fdir;
 }  // namespace K2
 
 void init_keys2() {
@@ -43,6 +44,7 @@ void init_keys2() {
     I(Submerged, "Submerged")
     I(k_tower, "tower") I(k_subtower, "subtower") I(k_aircraft, "aircraft") I(k_power, "power") I(Forward, "Forward")
     I(Ice, "Ice") I(Piercing, "Piercing")
+    I(rot_game, "rot_game") I(sprite_rot, "sprite_rot") I(aim_dir, "aim_dir") I(wpos, "wpos") I(fdir, "fdir")
 #undef I
 }
 
@@ -141,7 +143,8 @@ void process_towers(Ctx& c) {
 // round start reseed, Monkey Town
 // ------------------------------------------------------------------------------------------------------------
 
-// engine.towers.reseed_all_towers (rng.tower_reseed_states)
+// engine.towers.reseed_all_towers (rng.tower_reseed_states). [tv2-engineer] CreateTower sub-towers are not in the
+// +0x128 list: a child whose kind is "subtower" takes no step (it is reseeded as a tower of the vector)
 void reseed_all_towers_impl(State& s) {
     std::vector<int> order;
     order.push_back((int)s.host_slot);
@@ -156,9 +159,10 @@ void reseed_all_towers_impl(State& s) {
             if (x < 2) x = 1;
             t.rng_state = x;
             for (i64 cid : t.children) {
+                Tower* ch = side.tower(cid);
+                if (ch && ch->kind == K2::k_subtower) continue;
                 x = lehmer_next(x);
                 if (x < 2) x = 1;
-                Tower* ch = side.tower(cid);
                 if (ch && ch->kind != K2::k_tower && ch->kind != K2::k_subtower) ch->rng_state = x;
             }
         }

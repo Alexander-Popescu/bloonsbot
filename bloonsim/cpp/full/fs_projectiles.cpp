@@ -241,31 +241,49 @@ static void keep_on_screen(Projectile& p) {
     if (flip) p.heading = std::atan2(dx, -dy);
 }
 
+// [tv2-dart][verify2] engine.projectiles._step_world / _wpos / _set_wpos: pos += step on the WORLD position (side-local
+// + field origin) on the world float32 grid; the exact world position is shadowed in private["wpos"] (state: kept in
+// priv and mirrored in wx/wy), re-seeded from x/y whenever something else moved the projectile
+static void step_world(Side& side, Projectile& p, double sx, double sy) {
+    float gox, goy;
+    field_origin(side, &gox, &goy);
+    if (gox == 0.0f && goy == 0.0f) {
+        p.x = f32(p.x + sx);
+        p.y = f32(p.y + sy);
+        return;
+    }
+    const double ox = gox, oy = goy;
+    double wx, wy;
+    if (!p.has_w || f32(p.wx - ox) != p.x || f32(p.wy - oy) != p.y) {
+        wx = f32(p.x + ox);
+        wy = f32(p.y + oy);
+    } else {
+        wx = p.wx;
+        wy = p.wy;
+    }
+    p.wx = f32(wx + sx);
+    p.wy = f32(wy + sy);
+    p.has_w = true;
+    dset(p.priv, K2::wpos, Val::tuple({Val::fl(p.wx), Val::fl(p.wy)}));
+    p.x = f32(p.wx - ox);
+    p.y = f32(p.wy - oy);
+}
+
+// CForwardMovement::Process @0x1003f4f3e (engine.projectiles._move_forward)
 static void move_forward(Ctx& c, Side& side, Projectile& p, Task& task) {
     const TaskNode& n = *p.node;
     double spd = f32(p.speed);  // snap_value_p: identity without a modifier snapshot
     if (spd != 0.0) {
-        double dx = f32(std::sin(p.heading)), dy = f32(-std::cos(p.heading));
-        double sx = f32(f32(spd * dx) * DT), sy = f32(f32(spd * dy) * DT);
-        // [tv2-dart] engine.projectiles._step_world: the game steps the WORLD position (side-local + field
-        // origin) on the world float32 grid; the exact world position is shadowed in wx/wy
-        float gox, goy;
-        field_origin(side, &gox, &goy);
-        if (gox == 0.0f && goy == 0.0f) {
-            p.x = f32(p.x + sx);
-            p.y = f32(p.y + sy);
+        double dx, dy;
+        if (p.has_fdir && p.fdh == p.heading) {  // the stored game direction (spawn_projectile), unless re-aimed
+            dx = p.fdx;
+            dy = p.fdy;
         } else {
-            const double ox = gox, oy = goy;
-            if (!p.has_w || f32(p.wx - ox) != p.x || f32(p.wy - oy) != p.y) {
-                p.wx = f32(p.x + ox);
-                p.wy = f32(p.y + oy);
-            }
-            p.wx = f32(p.wx + sx);
-            p.wy = f32(p.wy + sy);
-            p.has_w = true;
-            p.x = f32(p.wx - ox);
-            p.y = f32(p.wy - oy);
+            dx = f32(std::sin(p.heading));
+            dy = f32(-std::cos(p.heading));
         }
+        double sx = f32(f32(spd * dx) * DT), sy = f32(f32(spd * dy) * DT);
+        step_world(side, p, sx, sy);
         if (n.keep_on_screen) keep_on_screen(p);
         p.travelled = f32(p.travelled + f32(std::sqrt(f32(f32(sx * sx) + f32(sy * sy)))));
     }
@@ -274,6 +292,18 @@ static void move_forward(Ctx& c, Side& side, Projectile& p, Task& task) {
     if (n.has_speed_decay) p.speed = f32(p.speed * f32(n.speed_decay));
 }
 
+// engine.projectiles._move: the movement registry. Movement types other than Forward / none are refused when the
+// spec is compiled (bloonsim/fast/static.py _node "movement:<type>").
+// TODO(wave 2): Target (homing), GoToTarget, MotionCurve, RotateAroundTower, ReturnToSender, MoveToTouch
+static void move(Ctx& c, Side& side, Projectile& p, Task& task) {
+    switch (p.node->move) {
+        case MV_NONE: return;
+        case MV_FORWARD: move_forward(c, side, p, task); return;
+        default: return;  // unreachable: refused by the spec compiler
+    }
+}
+
+// CProjectile::Process (engine.projectiles.process_projectile)
 void process_projectile(Ctx& c, Side& side, Task& task) {
     Projectile& p = task.p;
     Bloons& b = side.bloons;
@@ -282,10 +312,11 @@ void process_projectile(Ctx& c, Side& side, Task& task) {
         if (r < 0 || !b.alive[r] || b.popped[r]) p.has_target = false;
     }
     collide(c, side, p, task);
-    if (!task.alive) return;
+    // [verify1] prev = pos also when the collision killed it (the dead projectile is listed one more frame)
     p.prev_x = p.x;
     p.prev_y = p.y;
-    if (p.node->move == MV_FORWARD) move_forward(c, side, p, task);
+    if (!task.alive) return;
+    move(c, side, p, task);
     if (!task.alive) return;
     p.elapsed = f32(p.elapsed + DT);
     if (p.node->has_lifetime && p.elapsed > p.node->lifetime) terminate(c, side, p, task);
@@ -310,7 +341,7 @@ void on_round_ended(Ctx& c, Side& side, Task& task) {
     }
 }
 
-// engine.projectiles.spawn_projectile (Projectile task, Forward / no movement)
+// engine.projectiles.spawn_projectile (CProjectile::FireAt; a Projectile task, Forward / no movement)
 void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
     Side& side = *t.side;
     double x = f32(t.ox), y = f32(t.oy);
@@ -318,12 +349,24 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
     double heading = t.heading;
     if (!has_h && t.has_tp) { heading = heading_to(x, y, t.tpx, t.tpy); has_h = true; }
     if (!has_h) heading = 0.0;
-    if (n.has_spread && n.spread != 0.0) {
+    // Spread, then the cosmetic random orientation (both advance the tower RNG). [VERIFY] CProjectile::FireAt
+    // 0x10041a1d0-0x10041a23e: deg = f32(r) / (2^31 / s) + (-0.5 * s), float32. [tv2-apprentice][tv2-dartling] the
+    // passed direction (fire_direction: the weapon's vector while it matches the heading) is rotated in float32
+    // degrees: GetAngleFromVector2 @0x1008d7138, + spread, GetVector2FromAngle(angle, 1) @0x10041a239
+    const bool spread = n.has_spread && n.spread != 0.0;
+    bool has_sd = false;
+    double sdx = 0.0, sdy = 0.0;
+    if (spread) {
         i64 r;
         if (tower_rng_next(c, t, &r)) {
             double s = f32(n.spread);
             double deg = f32(f32(f32((double)r) / f32(2147483648.0 / s)) + f32(-0.5 * s));
-            heading = heading + deg * DEG_TO_RAD;
+            double dx, dy;
+            fire_direction(t, &dx, &dy);
+            double ang = f32(f32(f32(std::atan2(dy, dx)) * 180.0) / PI_F);
+            vector_from_angle(f32(ang + deg), &sdx, &sdy);
+            has_sd = true;
+            heading = std::atan2(sdx, -sdy);
         }
     }
     i64 np = n.num_persists;
@@ -375,7 +418,32 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
     Dict m;
     m.push_back(KV{K::type, n.move_type_v});
     if (n.move == MV_FORWARD) {
-        if (n.has_direction) p.heading = std::atan2(n.dir0, -n.dir1);
+        double fx, fy;
+        if (n.has_direction) {
+            p.heading = std::atan2(n.dir0, -n.dir1);
+            fx = f32(n.dir0);
+            fy = f32(n.dir1);
+        } else if (has_sd) {
+            fx = sdx;
+            fy = sdy;
+        } else if (!spread) {
+            fire_direction(t, &fx, &fy);
+        } else {
+            fx = f32(std::sin(p.heading));
+            fy = f32(-std::cos(p.heading));
+        }
+        // [verify1] CForwardMovement::OnWeaponFired @0x1003f4e76: dir = the fixed Direction or the passed vector,
+        // divided by sqrtf(x*x + y*y) when non-zero (float32)
+        double ln = f32(std::sqrt(f32(f32(fx * fx) + f32(fy * fy))));
+        if (ln != 0.0) {
+            fx = f32(fx / ln);
+            fy = f32(fy / ln);
+        }
+        p.has_fdir = true;
+        p.fdx = fx;
+        p.fdy = fy;
+        p.fdh = p.heading;
+        m.push_back(KV{K2::fdir, Val::tuple({Val::fl(fx), Val::fl(fy), Val::fl(p.heading)})});
         if (n.has_cutoff) {
             p.has_cutoff = true;
             p.cutoff = f32(f32(n.cutoff_raw));
