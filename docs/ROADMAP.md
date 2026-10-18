@@ -224,6 +224,10 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   a reacting opponent holds rejected, no kill verdict with rush bloons alive at the horizon, and forks per decision
   and wall time per decision on the pool are recorded in `docs/decision/DESIGN.md`. Depends on: B7, B3 (a
   Tower-Boost-only reaction stub until it lands), C3 and C5 (done).
+  Status 2026-10-18 (`dec-forkpool`): unresolved forks escalate (re-run once with the horizon x 2 within the think's
+  budget, recorded in `kill_trace`), and forks per decision and wall time per decision on the pool are recorded
+  (DESIGN.md "Fork executor and budgets": kill think 0.19-0.46 s on 16 workers vs 0.53-1.96 s in-process on the four
+  test boards). Shares the executor and the per-cycle budget with B9 (see B9's status).
 - [ ] **B4b Belief rewrite** (subject widened; branch `dec-belief`; `belief.py`). Opponent cash as an interval from
   the exact income model (payout ticks, eco, farms, banks and interest, village discounts), tightened by observed
   spending (towers, upgrades, sells) and inferred sends (bloons appearing on our track); powers and cooldowns from
@@ -258,7 +262,17 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   every fork in `SearchPlayer.vuln_trace`; checkpoints take its verdict (`checkpoints.reserve_schedule(judge=)`,
   `vulnfinder.checkpoint_judge`). Budget 24 forks / 60k ticks per think (as B8), measured 1.5 forks per 0.1 s on one
   core. Open: the tolerance is still there (`vuln_tolerance_frac` 10 % + the no-rush baseline's leaks) until B10;
-  a blimp-hole test; one shared B8/B9 budget; unresolved forks fail rather than escalate.
+  a blimp-hole test.
+  Status 2026-10-18 (`dec-forkpool`, B8 + B9): one fork executor for both finders (`decision/forkpool.py`:
+  in-process or a persistent spawn pool, `SearchConfig.fork_workers`; base sent once per think, speculative
+  prefetch, budgets counted on consumption so decisions are identical on any worker count; hard failure on a Python
+  tick, a dead worker or a stale build); unresolved forks escalate once (horizon x `fork_escalate` = 2) within the
+  think's budget and the trace says so; one budget per decision cycle shared by both thinks (`fork_cycle_forks` /
+  `fork_cycle_ticks`, priority rule `fork_priority`). Measured (DESIGN.md "Fork executor and budgets"): batch forks
+  per 0.1 s 0.75-1.26 in-process, 2.7-3.5 on 4 workers, 4.0-5.9 on 8, 6.0-9.2 on 16 (park / offside, rounds 13 / 22);
+  base transfer 40-53 KB, ~2 ms each way; a SearchPlayer-vs-meta match to round 20 is identical with the pool on and
+  off, threat think p50 0.31 -> 0.13 s, p95 2.58 -> 0.78 s. Open for B8 / B9: the design-of-record cadence (every 0.1 s)
+  needs an anytime search that reuses verdicts across ticks; the shared cycle budget is off by default (no cap).
 - [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)
@@ -315,6 +329,11 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   opponent power trackers derived from observed activations, goldens regenerated for the config change only).
   Nothing under `bloonsim/decision/` reads match state outside the Observation; a test with the opponent fields
   hidden runs. `VisibilityConfig` still to be reconciled with the real client (`FEATURE_QUEUE.md` §2, E1).
+  2026-10-18 (`dec-obs-events`): B3's reaction trigger and the ledger model still read `SEND_STARTED` from the match;
+  now `Observation.own_field_sends` (the opponent's waves on our track, first-spawn tick; Python and `fs_obs.cpp`
+  builders equal) feeds them, the forker times waves by their first spawn at the same decision ticks (B3 acceptance:
+  identical reaction ticks), and B4a is enforced by a static audit plus a headless match with a guarded match handle
+  (only `belief_from_match` / `audit_from_match` may read it). `docs/decision/DESIGN.md` §3.
 - **B6 Priced insurance instead of a lives tolerance: retired 2026-10-18.** The tolerance goes in B9; whether a leak
   is acceptable is decided by B10's best-response constraint, not by P(rush) x cost(rush) with a hand-set prior.
   Opponent priors (D5) order the search; they do not license a leak.
@@ -373,12 +392,19 @@ float32 semantics kept exactly, no fixed point, no SoA, no more `_ccore` hot-loo
 
 ## Phase D: learning (data pipeline, league, policy-guided search, native observation path)
 
-Status: not started except the data pipeline (`data-replays`). The runner exists (C5): `run_matches(jobs,
-workers)` with `MatchJob` = a `MatchConfig` plus two `PlayerSpec`s or a recorded action stream, outcomes in job
-order independent of the worker count, strict C++ with `PoolError` on any Python tick, a 1 % Python digest sample,
-`tools/train_smoke.py` for matches/s (§10.10). With players, about 85 % of a pooled match is Python
-(`build_observation` ~0.3 ms per player per decision): training throughput is bound by the player side, not the
-engine.
+Status: the data pipeline (`data-replays`, D5) and the native observation path (`cpp-obs`, D6) are in; the rest
+is not started. The runner exists (C5): `run_matches(jobs, workers)` with `MatchJob` = a `MatchConfig` plus two
+`PlayerSpec`s or a recorded action stream, outcomes in job order independent of the worker count, strict C++ with
+`PoolError` on any Python tick, a 1 % Python digest sample, `tools/train_smoke.py` for matches/s (§10.10).
+
+**Native observation path (D6, branch `cpp-obs`).** Players' observations come from C++: `Rollout.observe` ->
+`Sim.observation` (`bloonsim/cpp/full/fs_obs.cpp`) builds the existing `Observation` dataclasses on the live state,
+visibility-filtered, without a state export (~12 µs per decision against ~360 µs for export + Python builder);
+`Rollout.outcome` / `Sim.outcome` read lives, cash, income, round and result for rewards without an export. The pool
+(`MatchJob.native_obs`, default on) and `runner.drive_rollout` use it; equality with the Python builder is the gate
+(`tests/fast/test_observation_native.py`). A scripted match is no longer dominated by observation building: the
+engine step and the scripted player's own `act` now share most of the time (PERFORMANCE.md §10.12). `Match.observe`
+keeps the Python builder (a `Match` holds its state in Python between steps).
 
 - [~] **D5 Replays as data** (subject widened; branch `data-replays`). A dataset from the recorder traces (and Battles
   TV replay dumps once one parses, `docs/ground_truth/RUNBOOK.md` §8): send-timing distributions, rush events with
@@ -395,10 +421,12 @@ engine.
   Assault / Boosts Only match, so the numbers are plumbing, not evidence. Needs about 10 default-rules matches per
   competitive map and private Assault / Boosts Only matches (user, RUNBOOK §10). Nothing in `bloonsim/decision/`
   reads the priors yet.
-- [ ] **D6 Native observation and reward path.** Build the Observation (and a reward signal) natively from the C++
-  state instead of exporting a Python `MatchState` per decision. Done when: a pooled match with players spends under
-  30 % of its time in Python (about 85 % today, §10.10), the native Observation equals the Python one field by field
-  on the CI streams, and matches/s with players is reported next to the replay rows of §10.10. Depends on: C5.
+- [x] **D6 Native observation and reward path** (merged from `cpp-obs`, §10.12). `Sim.observation` builds the
+  Observation on the live C++ state (~12 µs per decision, 30x the export + Python builder), `Sim.outcome` the reward
+  fields; field-by-field equality with the Python builder on meta mirrors, all zoos and random streams
+  (`tests/fast/test_observation_native.py`). Pooled round-8 matches with scripted players: 3.3 -> 21.7 matches/s on
+  one -> 16 workers (32 matches/s steady state), against 0.4 / 3.1 with the Python builder. What remains in Python is
+  the scripted player's own `act` (about 40 %), not observation building.
 - [ ] **D9 Human positions as a test set.** From D5: positions just before a human rush (lethal or held) and before
   a human leak. The bot's kill and vulnerability verdicts are compared with what happened, and the recorded human
   reaction delays become the reaction-delay model of the opponent in B8. Done when: the test set is in the repo, B8
@@ -424,26 +452,37 @@ engine.
 
 ## Phase E: live play
 
-Status: nothing has run against the real client; perception numbers are from synthetic frames
-(`docs/io/README.md`: cash 100 %, lives and round 96.7 %, opponent tower type 73-87 % single frame, tracker 3 of 4).
-Branch `live-e` is in flight for E0, E2, E6 and the calibration plan. Steps marked **(user)** are run by the user
-on the real client; agents prepare them and never send input to an online match.
+Status (2026-10-18, merged from `live-e`): the offline half is done; nothing has run against the real client yet.
+The pursuit detector (`screen/readers/pursuit.py`, bloons searched along the route polylines) runs on a harder
+synthetic bench (round 24, every send type including MOAB-class, grouped and spaced, camo / regrow, 1x and 2x,
+path ends; bloons at least 65 % visible count): recall 0.956, precision 0.928, type 0.993, against
+0.787 / 0.887 / 0.714 for the old detector on the same bench. Actuation is asynchronous (`actuator.AsyncExecutor`)
+and the estimator keeps 10 Hz while 20 actions are executed and verified. Observations are timestamped
+(`screen/live.py`) with a `reaction_delay_ticks` hook for the decision layer. The read-only recording plan and tool
+are in place (`LIVE_CALIBRATION.md` 6b, `tools/record_frames.py`). Numbers: `docs/io/README.md`. Steps marked
+**(user)** are run by the user on the real client; agents prepare them and never send input to an online match.
 
-- [~] **E0 Perception to ≥ 0.9 on the synthetic bench** (branch `live-e`). Every output the decision layer reads:
-  both fields' towers and upgrades, bloons on our track (send inference), HUD numbers, power banners. Done when: each
-  scores ≥ 0.9 on the synthetic bench and the table in `docs/io/README.md` says so. Depends on: nothing.
-- [ ] **E1 Live calibration on the real client (user).** `live-e` writes the plan into
-  `docs/io/LIVE_CALIBRATION.md`; the user runs steps 1-6 (read-only) and records frames; the provisional HUD layout
-  (`screen/layout.py` `live_guess`) is replaced; the round timer is read; which opponent fields the client really
-  shows is checked (B4a, `FEATURE_QUEUE.md` §2). Done when: perception accuracy is measured on recorded real frames
-  and the layout is no longer provisional. Depends on: E0 (the plan).
-- [~] **E2 Asynchronous actuation with measured latency** (branch `live-e`). `screen/actuator.py` `verify` no longer
-  blocks the 10 Hz estimator loop (up to 0.8 s today, lines 365-385). Done when: the estimator keeps 10 Hz during
-  actuation and the click-to-screen latency distribution is recorded (synthetic now, real in E1). Depends on:
-  nothing for the code; E1 for real numbers.
-- [~] **E6 End-to-end observation latency** (branch `live-e`). Screen change to belief update, and decision to
-  effect on screen. Done when: both distributions are measured (synthetic, then real in E1) and fed into the B4b view
-  latency and the B11 modelled latency. Depends on: E2.
+- [x] **E0 Perception to ≥ 0.9 on the synthetic bench** (merged from `live-e`). Bloons: recall 0.956, precision
+  0.928, type 0.993 on the harder bench (`tests/screen/test_screen_bench.py` requires ≥ 0.92 / 0.9 / 0.95, 2x
+  recall ≥ 0.9, detection CPU < 150 ms). Weak spots: White on the white path (0.65 recall), bloons under 30 %
+  visible (0.54). Whether detection keeps 10 Hz on dense frames (70-120 ms CPU per side) was measured only on a
+  loaded machine; the early-game loop holds 10 Hz.
+- [ ] **E1 Live calibration on the real client (user).** The plan is in `docs/io/LIVE_CALIBRATION.md` (steps 1-6b,
+  read-only; recorder `tools/record_frames.py`: per map 5 stills, 4 clips, one 30 Hz timing run, about 500 frames,
+  park / the_rift / hydro_dam first; then `live --latency-log` for the real reaction delay); the provisional HUD
+  layout (`screen/layout.py` `live_guess`) is replaced; the round timer is read; which opponent fields the client
+  really shows is checked (B4a, `FEATURE_QUEUE.md` §2). Done when: perception accuracy is measured on recorded real
+  frames and the layout is no longer provisional. Depends on: the user's recordings. Still missing on our side: a
+  labelling and overlay tool for scoring real frames.
+- [x] **E2 Asynchronous actuation with measured latency** (merged from `live-e`, synthetic real-time loop).
+  `actuator.AsyncExecutor` runs on its own thread and is verified by later frames; the loop spends at most 0.15 ms
+  per frame in actuator calls and holds 9.99 Hz during 20 actions. Click-to-screen 43 ms mean (p95 109),
+  click-to-verified 171 ms mean (p95 234). Real numbers come with E1 (`live --latency-log`). Open: the planner's
+  cash checks allow one income payout of slack, so a refused send can pass verification.
+- [~] **E6 End-to-end observation latency** (synthetic half merged from `live-e`). `screen/live.py` timestamps
+  capture, wait, perceive and build; synthetic end-to-end latency 108-144 ms mean (p90 135-192 ms), a reaction
+  delay of 9-12 ticks; `FreshnessLog.reaction_delay_ticks()` / `slot_kwargs()` feed `PlayerSlot`. Done when: the
+  real distributions are measured in E1 and fed into the B4b view latency and the B11 modelled latency.
 - [ ] **E3 Opponent economy live.** The B4b belief fed by perception: send inference from the bloons on our track
   and the opponent's visible spending (replaces `screen/estimator.py` `OpponentEconomy`, whose `eco()` and `refund()`
   are never called today, so its bounds only widen). Done when: on a recorded real match the cash interval contains

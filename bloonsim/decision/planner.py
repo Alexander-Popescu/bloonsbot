@@ -12,11 +12,11 @@ reported as :class:`PlanError`), the line as player ``side``:
   the rush calendar (docs/strategy/02: 4, 8, 10, 12, 13, 15, 18, 20, 22) the opponent's best response is searched:
   its cash is our ``decision.belief.OpponentBelief``'s spending-power bound (fed with our Observations) projected to
   the checkpoint from ``bank_rounds`` rounds before (``decision.checkpoints.opponent_bound_at`` /
-  ``analysis.eco.max_cash_bound``; ``cash_source="true"``: exact ``max_cash_at`` on the true state); the rush
-  lattice (``decision.rushes``, :func:`adversary_rushes`) is forked against the line's board with
-  ``decision.killfinder.KillFinder.run`` (strict native forks, exact purchase / boost ticks, the line's Tower Boost
-  and Red Hot Spikes reacting) and the worst plan decides. A checkpoint is **broken** when a plan kills the line,
-  costs more than the tolerance (30 % of lives) or is unresolved at its horizon (the ``decision.search`` rule);
+  ``analysis.eco.max_cash_bound``; ``cash_source="true"``: exact ``max_cash_at`` on the true state); the
+  opponent's plans (``decision.vulnfinder.opponent_plans``: the rush lattice of ``decision.rushes``) are judged by
+  ``decision.vulnfinder.find_vulnerabilities`` (strict native forks through the finder's fork executor, default
+  in-process; the line's ``ReactionPolicy`` reacting, plus :func:`reaction_buys`). A checkpoint is **broken** when
+  the finder's report is not safe (a plan kills the line, costs more than the tolerance or stays unresolved);
 * ``mirror``: line vs itself;
 * ``eco``: line vs the eco-greedy opponent (``lines.eco_greedy_line``: meta without rushes).
 

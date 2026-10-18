@@ -4,7 +4,16 @@
 points (via the calibrated ``FrameGeometry`` and the resolved HUD layout). ``Executor`` runs the steps on an
 ``InputBackend`` (``backends.QuartzBackend`` live, ``DryRunBackend`` logs only), waits, re-reads the screen through
 a ``read()`` callback and checks the step's verification; failures are retried a bounded number of times and
-reported. Successful actions are booked into the estimator (``StateEstimator.note_action``).
+reported. Successful actions are booked into the estimator (``StateEstimator.note_action``). ``Executor`` blocks
+its caller until the action is verified: it is for offline and turn-based use (tests, ``SimGameWindow`` in game
+time, the ``dryrun`` command).
+
+Live, the estimator loop must never wait for the mouse: ``AsyncExecutor`` queues actions (``submit`` returns an
+``ActionTicket`` at once), runs them on its own thread, and verifies them against the next frames the loop
+publishes with ``observe(stamped_observation)`` -- it never captures, reads or books anything itself; finished
+tickets come back from ``observe`` and the loop books them into the estimator on its own thread
+(``bloonsim.screen.live.LiveLoop``). Each ticket carries click -> first frame showing the effect
+("click-to-screen") and click -> verified Observation times.
 
 Client behaviour that is not known for the real game (layout ``options``): ``use_hotkeys`` (Steam hotkeys
 1-4 towers, 5-7 powers, "," / "." upgrades, Backspace sell, Tab targeting; research/strategy/mechanics_tips.md),
@@ -15,15 +24,22 @@ moment as a send, so the executor serialises actions with a gap (``Timing.betwee
 
 from __future__ import annotations
 
+import logging
+import math
+import queue
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol, Sequence
+
+import numpy as np
 
 from bloonsim.match.actions import (ActivatePower, CollectAt, PlaceTower, SellTower, SendBloons, SetAimPoint,
                                     SetTargeting, TowerCommand, UpgradeTower, UseAbility, WithdrawBank)
 from bloonsim.screen.calibrate import Calibration
 
 Point = tuple[float, float]
+log = logging.getLogger("bloonsim.screen.actuator")
 
 
 @dataclass(frozen=True, slots=True)
@@ -383,3 +399,244 @@ class Executor:
             if not ok:
                 return False, f"verify failed: {s.note}", cur
         return True, "", cur
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# asynchronous actuation
+# ---------------------------------------------------------------------------------------------------------------
+@dataclass(eq=False)
+class ActionTicket:
+    action: Any
+    seq: int
+    t_submit: float
+    t_start: float | None = None
+    t_input: float | None = None  # the last input event before the (last) verification that passed
+    t_last_input: float | None = None  # the most recent input event of this action
+    t_effect_capture: float | None = None  # capture start of the frame that passed the (last) verification
+    t_verified: float | None = None  # when that frame's Observation was ready
+    result: ExecResult | None = None
+    verify_frames: int = 0
+    done: threading.Event = field(default_factory=threading.Event)
+
+    @property
+    def ok(self) -> bool:
+        return self.result is not None and self.result.ok
+
+    @property
+    def click_to_screen_s(self) -> float | None:
+        if self.t_input is None or self.t_effect_capture is None:
+            return None
+        return self.t_effect_capture - self.t_input
+
+    @property
+    def click_to_verified_s(self) -> float | None:
+        if self.t_input is None or self.t_verified is None:
+            return None
+        return self.t_verified - self.t_input
+
+    def wait(self, timeout: float | None = None) -> bool:
+        return self.done.wait(timeout)
+
+
+class AsyncExecutor:
+    """Runs actions on a worker thread; verification by frames the estimator loop publishes (``observe``).
+
+    ``observe`` takes a ``bloonsim.screen.live.StampedObservation`` (anything with ``seq``, ``estimate``,
+    ``t_capture_start``, ``t_built`` on the executor's clock). ``sleep`` is real time (``time.sleep``) for a live
+    or real-time simulated game. Nothing here blocks the caller: ``submit`` enqueues, ``observe`` swaps a reference
+    and drains finished tickets. ``history`` grows by one ticket per action."""
+
+    def __init__(self, backend: InputBackend, planner: ActionPlanner, *, retries: int = 1,
+                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
+                 verify: bool = True, max_queue: int = 64, start: bool = True, publish_slack: float = 1.0) -> None:
+        self.backend = backend
+        self.publish_slack = publish_slack
+        self.planner = planner
+        self.retries = retries
+        self.clock = clock
+        self.sleep = sleep
+        self.verify = verify
+        self._q: queue.Queue = queue.Queue(maxsize=max_queue)
+        self._cv = threading.Condition()
+        self._latest: Any | None = None
+        self._finished: list[ActionTicket] = []
+        self._fin_lock = threading.Lock()
+        self._seq = 0
+        self._last_t = -1e9
+        self._stop = False
+        self.history: list[ActionTicket] = []
+        self.busy_s = 0.0
+        self._thread = threading.Thread(target=self._worker, name="AsyncExecutor", daemon=True)
+        if start:
+            self._thread.start()
+
+    # ---- estimator-loop side (non-blocking) ----
+    def submit(self, action: Any) -> ActionTicket:
+        self._seq += 1
+        t = ActionTicket(action, self._seq, self.clock())
+        try:
+            self._q.put_nowait(t)
+        except queue.Full:
+            self._finish(t, ExecResult(action, False, "queue full"))
+        return t
+
+    def observe(self, s: Any) -> list[ActionTicket]:
+        """Publish the newest stamped observation; returns the tickets finished since the last call."""
+        with self._cv:
+            self._latest = s
+            self._cv.notify_all()
+        with self._fin_lock:
+            out, self._finished = self._finished, []
+        return out
+
+    @property
+    def pending(self) -> int:
+        return self._q.unfinished_tasks
+
+    def idle(self) -> bool:
+        return self._q.unfinished_tasks == 0
+
+    def close(self, timeout: float = 2.0) -> None:
+        self._stop = True
+        try:
+            self._q.put_nowait(None)
+        except queue.Full:
+            pass
+        with self._cv:
+            self._cv.notify_all()
+        if self._thread.is_alive():
+            self._thread.join(timeout)
+
+    # ---- worker ----
+    def _finish(self, t: ActionTicket, res: ExecResult) -> None:
+        t.result = res
+        with self._fin_lock:
+            self._finished.append(t)
+        self.history.append(t)
+        t.done.set()
+
+    def _wait_frame(self, after: float, deadline: float) -> Any | None:
+        """The newest published observation whose capture started at or after ``after`` (None at the deadline)."""
+        with self._cv:
+            while not self._stop:
+                s = self._latest
+                if s is not None and s.t_capture_start >= after:
+                    return s
+                rest = deadline - self.clock()
+                if rest <= 0:
+                    return None
+                self._cv.wait(min(rest, 0.05))
+        return None
+
+    def _worker(self) -> None:
+        while True:
+            t = self._q.get()
+            try:
+                if t is None or self._stop:
+                    if t is not None:
+                        self._finish(t, ExecResult(t.action, False, "executor closed"))
+                    return
+                c0 = time.perf_counter()
+                self._run_ticket(t)
+                self.busy_s += time.perf_counter() - c0
+            except Exception as exc:  # never kill the worker: report and go on
+                log.exception("action %r failed", t.action if t is not None else None)
+                if t is not None and t.result is None:
+                    self._finish(t, ExecResult(t.action, False, f"error: {exc!r}"))
+            finally:
+                self._q.task_done()
+
+    def _run_ticket(self, t: ActionTicket) -> None:
+        gap = self.planner.timing.between_actions - (self.clock() - self._last_t)
+        if gap > 0:
+            self.sleep(gap)
+        t.t_start = self.clock()
+        cur = self._wait_frame(-math.inf, self.clock() + 2.0)  # plan from the newest estimate
+        if cur is None:
+            self._finish(t, ExecResult(t.action, False, "no observation to plan from"))
+            return
+        try:
+            steps = self.planner.plan(t.action, cur.estimate)
+        except PlanError as exc:
+            self._finish(t, ExecResult(t.action, False, f"plan: {exc}"))
+            return
+        attempt = 0
+        reason = ""
+        while attempt <= self.retries:
+            attempt += 1
+            ok, reason = self._run(steps, t)
+            if ok:
+                self._last_t = self.clock()
+                self._finish(t, ExecResult(t.action, True, "", tuple(steps), attempt))
+                return
+            if not reason.startswith("verify"):
+                break
+            if attempt <= self.retries:
+                for s in self.planner._deselect():
+                    self._do(s, t)
+        self._last_t = self.clock()
+        self._finish(t, ExecResult(t.action, False, reason, tuple(steps), attempt))
+
+    def _do(self, s: Step, t: ActionTicket) -> None:
+        b = self.backend
+        if s.kind == "wait":
+            self.sleep(s.seconds)
+            return
+        if s.kind == "move":
+            b.move(*s.pt)
+        elif s.kind == "click":
+            b.click(*s.pt)
+        elif s.kind == "down":
+            b.down(*s.pt)
+        elif s.kind == "up":
+            b.up(*s.pt)
+        elif s.kind == "key":
+            b.key(s.key)
+        else:
+            return
+        if s.kind != "move":
+            t.t_last_input = self.clock()
+
+    def _run(self, steps: Sequence[Step], t: ActionTicket) -> tuple[bool, str]:
+        for s in steps:
+            if s.kind != "verify":
+                self._do(s, t)
+                continue
+            if not self.verify:
+                continue
+            t_click = t.t_last_input if t.t_last_input is not None else self.clock()
+            after = t_click
+            # the timeout bounds when the frame was *captured*; its Observation may arrive up to
+            # ``publish_slack`` later (perception latency must not fail a verification)
+            deadline = after + s.timeout
+            seen = -1
+            while True:
+                cur = self._wait_frame(after, deadline + self.publish_slack)
+                if cur is None or cur.t_capture_start > deadline:
+                    return False, f"verify failed: {s.note}"
+                if cur.seq != seen:
+                    seen = cur.seq
+                    t.verify_frames += 1
+                    if s.check is None or s.check(cur.estimate):
+                        t.t_input = t_click
+                        t.t_effect_capture = cur.t_capture_start
+                        t.t_verified = cur.t_built
+                        break
+                after = cur.t_capture_start + 1e-9  # wait for a newer frame
+        return True, ""
+
+    # ---- reporting ----
+    def latency_summary(self) -> dict[str, Any]:
+        done = [t for t in self.history if t.ok]
+
+        def stats(xs: list[float]) -> dict[str, float] | None:
+            if not xs:
+                return None
+            v = np.array(xs) * 1000
+            return {"n": len(xs), "mean_ms": round(float(v.mean()), 1), "p50_ms": round(float(np.percentile(v, 50)), 1),
+                    "p95_ms": round(float(np.percentile(v, 95)), 1), "max_ms": round(float(v.max()), 1)}
+
+        return {"actions": len(self.history), "ok": len(done),
+                "click_to_screen": stats([t.click_to_screen_s for t in done if t.click_to_screen_s is not None]),
+                "click_to_verified": stats([t.click_to_verified_s for t in done if t.click_to_verified_s is not None]),
+                "submit_to_done": stats([t.t_verified - t.t_submit for t in done if t.t_verified is not None])}

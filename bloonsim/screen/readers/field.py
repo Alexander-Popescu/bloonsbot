@@ -359,6 +359,10 @@ class FieldReader:
     max_types: int = 3
     type_margin: float = 1.5  # log-likelihood per px behind the best type still tried
     last_residual: np.ndarray | None = None
+    #: "pursuit" (colour-template pursuit along the routes, ``readers/pursuit.py``; default) or "ncc" (the earlier
+    #: grey-NCC + colour-histogram detector below, kept for comparison)
+    method: str = "pursuit"
+    _pursuit: object = None
 
     def residual(self, crop_u: np.ndarray) -> np.ndarray:
         """Foreground mask of a 1 px/unit field crop (320, 240, 3)."""
@@ -388,6 +392,12 @@ class FieldReader:
         Detection runs once per candidate type over the whole field at 1 px/unit (one FFT correlator per side);
         each peak is then refined at canonical resolution against every state of its type. ``allow_regrow=False``
         (no regrow bloon can exist yet: early rounds) skips the regrow silhouettes."""
+        if self.method == "pursuit":
+            if self._pursuit is None:
+                from bloonsim.screen.readers.pursuit import PursuitDetector
+
+                self._pursuit = PursuitDetector(self.model)
+            return self._pursuit.detect(crop_u, exclude=exclude, allow_regrow=allow_regrow, avoid=avoid)
         bm = self.bloons
         cand, bins = self.candidates(crop_u, exclude, fg)
         lab, n = ndimage.label(cand, structure=np.ones((3, 3), bool))
