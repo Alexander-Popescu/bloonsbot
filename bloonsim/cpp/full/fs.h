@@ -323,6 +323,8 @@ struct Rules {
     double power_energy_cost = 0, power_global_cooldown = 0;
 };
 
+#include "fs_collectables.h"  // wave 2 package 5: collectables / bank / RandomFire state structs
+
 // ---- stage 2: towers, weapons, task trees (compiled per resolved tower by bloonsim/fast/static.py) ----
 
 // A TargetingFilter (engine.targeting.filter_accepts): Include/Exclude by BloonType and StatusEffect
@@ -386,6 +388,8 @@ struct TaskNode {
     double range = 0.0;
     bool use_range_modifier = false, can_hit_lead = true, sort = false;
     i64 max_targets = -1;
+    // Collectable / RandomFire / IncomeChange / CollectCollectables (fs_collectables.h)
+    ColNode col;
 };
 
 struct WeaponSpec {
@@ -418,6 +422,7 @@ struct WeaponSpec {
     bool has_wfp = false;
     double wfp_a0 = 0.0, wfp_r = 0.0;
     bool sprite_draw = false;
+    BankParams bank;  // MaxMoney / InterestMultiplier (fs_collectables.h)
     std::vector<TaskNode> tasks;
 };
 
@@ -640,6 +645,7 @@ struct Tower {
     bool enabled = true;
     Dict flags;
     int spec = -1;  // Data::specs index of (type_name, upgrade_seq)
+    BankSt bank;    // TowerState.bank (fs_collectables.h)
 };
 
 // engine.projectiles.ProjectileState (stage 2a: Forward / no movement)
@@ -682,7 +688,15 @@ struct Task {
     int kind = TK_PROJECTILE;
     bool alive = true;
     Projectile p;
-    i64 id() const { return p.id; }
+    ColTask c;  // kinds TK_COLLECTABLE / TK_HOVER_COLLECT / TK_RANDOMFIRE (fs_collectables.h)
+    i64 id() const { return kind == TK_PROJECTILE ? p.id : c.id; }
+    // the live task's target_bloon (engine.tasks.clean_targets): nullptr when the kind has none
+    bool* has_target_bloon() {
+        if (kind == TK_PROJECTILE) return &p.has_target;
+        if (kind == TK_RANDOMFIRE) return &c.has_target;
+        return nullptr;
+    }
+    i64 target_bloon() const { return kind == TK_PROJECTILE ? p.target_bloon : c.target_bloon; }
 };
 
 // derived per-tick cache (engine.targeting.build_grid); not state

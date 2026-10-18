@@ -367,7 +367,7 @@ void weapons_on_round_start(Ctx& c, int slot) {
             if (!ws.present) continue;
             const WeaponSpec* w = ts.weapon(ws.slot);
             if (!w) continue;
-            // MaxMoney bank interest: refused by the spec compiler (static.py)
+            if (w->bank.has_max_money && t->bank.present) bank_apply_interest(c, side, *t);  // fs_collectables.cpp
             if (w->fires_on_round_end) fire_on_round_start(c, side, *t, ws, *w);
             ws.has_target = false;
             reset_for_round(side, ws, *w);

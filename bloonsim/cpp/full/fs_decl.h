@@ -184,4 +184,21 @@ void process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec
 
 void advance_sequence(Tower& t, i64 slot);
 
+// ------------------------------------------------------------------------------------------------------------
+// fs_collectables.cpp (engine.collectables, tasks.special collectable / income_change / collect_collectables,
+// tasks.core random_fire) -- wave 2 package 5
+// ------------------------------------------------------------------------------------------------------------
+
+void col_run_task(Ctx& c, const TaskNode& node, TCtx& t);    // TT_RANDOMFIRE / TT_COLLECTABLE / TT_INCOME_CHANGE / ...
+void col_process_live(Ctx& c, Side& side, Task& task);       // TK_COLLECTABLE / TK_HOVER_COLLECT / TK_RANDOMFIRE
+void col_on_round_end(Task& task);                           // engine.tasks.on_round_end, non-projectile kinds
+void bank_apply_interest(Ctx& c, Side& side, Tower& t);      // collectables.apply_bank_interest
+// match.economy.add_cash for a non-income source ("collectable", "bank", ...): float64 cash, cash_<source> stat
+double add_cash_source(Ctx& c, i64 player, double amount, int source);
+// the player-action entry points (match.match _do_collect / HoverCollect / _do_withdraw); actions run on Python
+// until package 0b (cpp-actions) wires them: returns as the Python functions
+double col_collect_at(Ctx& c, i64 player, double x, double y);  // collectables.collect_at
+bool col_hover_collect(Ctx& c, i64 player, double x, double y);  // collectables.hover_collect
+double bank_withdraw(Ctx& c, i64 player, i64 tower_id);           // collectables.withdraw_bank
+
 }  // namespace fs
