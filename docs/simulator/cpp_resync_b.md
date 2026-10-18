@@ -14,6 +14,39 @@ are pre-split line numbers. Everything tower-side in C++ is behind `fast/bridge.
 Abbreviations: ES = `docs/simulator/engine_semantics.md`; `ws` = WeaponState; `rt` = ResolvedTower; f32 = round to
 float32 (`bloonsim/f32.py`).
 
+### Summary
+
+| Section | Rows | present | stale | absent | `[10-17]` |
+|---|---|---|---|---|---|
+| B1 towers / placement / sub-towers / abilities | 25 | 3 | 3 | 19 | 10 |
+| B2 weapons / modifiers | 28 | 6 | 12 | 10 | 8 |
+| B3 targeting | 11 | 10 | 0 | 1 | 3 |
+| B4 projectiles | 25 | 10 | 6 | 9 | 8 |
+| B5.1 task framework / core tasks | 17 | 4 | 5 | 8 | 8 |
+| B5.2 special tasks | 9 | 0 | 0 | 9 | 2 |
+| B5.3 powers | 10 | 1 | 0 | 9 | 8 |
+| B5.4 collectables / bank | 6 | 1 | 0 | 5 | 2 |
+| B5.5 aircraft | 6 | 0 | 0 | 6 | 3 |
+| **Total checklist rows** | **137** | **35** | **26** | **76** | **52** |
+
+Plus 9 trap rows in B8 (mostly partial). "n/a" only for the spectator mirror half of B-09.
+
+Key findings:
+
+* Targeting is the only part in good shape: the 2026-10-17 grid scan, eligibility, filters and all mode pickers are
+  ported; only the strength-grid scan (Heli Pursuit, aircraft parent mode Strong) is missing.
+* The weapon state machine skeleton is right (B-15/B-16, B-38, B-39, B-41, B-48, B-49), but everything that sets
+  **where and in which direction** a shot starts is stale or absent: launch positions (B-43), the `extra["dir"]` fire
+  vector (B-45), the f32 MultiFire angle chain and offsets (B-116, B-117), the spread vector (B-81) and Forward's
+  stored `fdir` (B-86, B-87). These came from the 2026-10-17 trace work and affect even towers whose spec `static.py`
+  accepts today (Dart, Tack, Super, Dartling, Buccaneer).
+* No modifier stack exists in C++ (B-50..B-56): every `Mod.X(...)` is identity, so Tower Boost, villages and any
+  ability buff are out until package 4.
+* Tower lifecycle (placement, upgrade, sell, draw sort, lifetimes, placement firing sequence) has no C++ code at all:
+  PlaceTower / UpgradeTower / SellTower are Python actions, so even a fully native tick needs package 0 for them.
+* Python vs its own docs: `engine/weapons.py`'s module docstring still says BeginFiring refuses after MaxShots; the
+  code (and the binary, [tv-bucc]) caps in `fire` instead (B-39, B-41). Python wins.
+
 <!-- B1 -->
 ## B1. Towers: lifecycle, upgrades, sell, lifetime, placement, sub-towers, abilities
 
@@ -128,3 +161,306 @@ float32 (`bloonsim/f32.py`).
 | B-104 | Cosmetic `HasRandomOrientation` draws the tower RNG **after** the movement's OnWeaponFired; MarkIDForProjectiles sets the shared `hid` and the MOAB mark. | `projectiles.py:spawn_projectile:415-422` | 0x10041a3bf | `verify/test_tower_volleys.py` | present (`fs_towers.cpp:884-893`) |
 
 <!-- B5 -->
+## B5. Tasks, powers, collectables, aircraft
+
+### B5.1 Task framework and core tasks
+
+Registered fire-time handlers (44): AddCashMult, ApplyBloonSpawnModifier, AreaOfEffect, BloonAdjustment,
+BloonSpawnedEvent, BoostReducer, ChainTasks, ChangeSubtaskEnabled, CollectCollectables, Collectable, CreateAtPathPoint,
+CreateTower, Damage, DamageSpread, DisableUIFeature, Effect (with children), EnableWeaponSlot, FireOverTime,
+GiveCashForLeaks, GrantCashPerPop, Harpoon, IncomeChange, IncomeOverTime, LaunchAircraft, MoneyChange, MultiFire,
+OverclockTask, PlayerDamage, Projectile, RBEProjectile, RandomFire, RayIntersect, RedeployTower / TransferGame
+(binary_only, raise), RemoveStatusEffect, RestoreAmmo, Sacrifice, ScreenWipe, StatusEffect, TimerFire, TowerModifier,
+TrapBloon, UITowerCostMult, WeaponBurstFire. Live kinds (20): aoe, bloon_spawned_event, cash_for_leaks, cash_per_pop,
+chain, collectable, effect, fireovertime, hover_collect, income_over_time, projectile, randomfire, sabotage_profile,
+sacrifice, screenwipe, status_on_spawn, timer, timerfire, tower_modifier, tower_modifier_round_duration. Cosmetic:
+AddChildSprite, Effect (childless), ParticleEffect, TextEffect. C++ today: Projectile (Forward / none), Damage,
+MultiFire (no ShotDelay), AreaOfEffect (no Duration), cosmetic, empty StatusEffect; live kind `projectile` only.
+
+| ID | Rule | Python | ES / binary | Test | C++ |
+|---|---|---|---|---|---|
+| B-110 | `run_tasks`: list order; with a ref, child i runs with `path + (i,)` (live tasks find their spec by `(ref, path)`); `DisabledTasks` children skipped. | `engine/tasks/__init__.py:run_tasks:115`, `core.py:child_ctx:56`, `run_children:67` | - | `test_smoke.py::test_live_task_loop_and_registries` | present (`fs_towers.cpp:run_task:1098`, `run_children:901`) |
+| B-111 | TASKS phase: every alive task once in dict (insertion) order with `in_tasks` set, then pending tasks appended; dead tasks stay until CLEAN_TARGETS, which drops them (order kept) and clears task targets on removed bloons. | `tasks/__init__.py:process_live_tasks:137`, `clean_targets:167` | `CWeaponTaskManager::CleanTargets`; ES §2.1-2.2 | `ws3/test_tasks.py` | present for projectiles (`fs_towers.cpp:process_live_tasks:1380`, `clean_targets:1397`); other kinds absent |
+| B-112 | Round end (`tasks.on_round_end`): projectiles via `on_round_ended` (B-94); other kinds opt in with `remove_on_round_end` (silent removal). | `tasks/__init__.py:on_round_end:199` | ES §9.4 | `ws3/test_tasks.py::test_round_end_keeps_projectiles_by_default` | present for projectiles |
+| B-113 | Snapshot helpers: `take_snapshot` = `modifiers.snapshot`; `snap_value` / `snap_flag` evaluate a stat on it (identity when empty). | `tasks/__init__.py:take_snapshot:296`, `snap_value:310`, `snap_flag:322` | ES §6.2 | `powers/test_tower_powers.py::test_pop_and_damage_boost_on_snapshot` | absent (C++ tasks carry no snapshot) |
+| B-114 | MultiFire count: `n = int(Mod.FireCount(FireCount))`, `n <= 0` nothing; a changed count `m >= 2` rescales `inc = f32(f32(n0 * inc) / f32(m - 1))`. | `core.py:multi_fire:265-272` | `CMultiFireTask::FireAt` @0x100417c10 | `powers/test_track_powers.py::test_spike_storm` | stale (identity) |
+| B-115 | MultiFire MarkIDForProjectiles: one `ctx.new_id()` per burst; target row (hit row or the target's row) alive: MOAB-class and **not popped** -> `mark_moab`, else (non-MOAB) `ring_add` before the popped test. | `core.py:multi_fire:285-304` | 0x100417d06-0x100417d86 | `verify/test_tower_volleys.py` | stale: C++ marks a popped MOAB too `[10-17]` |
+| B-116 | MultiFire f32 angle chain: `local = wrap_0_2pi(atan2f(dir))` of `fire_direction` when AimAtTarget, `gdeg = f32(rad_to_deg(local) + InitialOffset)` (else InitialOffset); each child gets `extra["dir"] = vector_from_angle(gdeg)` and `gdeg += AngleIncrement` after every child of every shot; AimOffsetsAtTarget / AcquireTarget re-aim: `gdeg = rad_to_deg(wrap(atan2(normalized target - spawn)))`. The sim heading `base + init + i*inc*len(idx) + k*inc` is kept alongside. | `core.py:multi_fire:305-355` | `FireShots` @0x100417dc4 | `trace_real/test_verify1_sandbox.py`, `verify/test_tack_trace2.py` | stale: C++ has only the heading chain, no `dir` `[10-17]` |
+| B-117 | MultiFire Offsets: `_offset_vec(off, local)` = `len * (cosf, sinf)(f32(local + pi/2) + atan2f(oy, ox))`, `len = sqrtf`, summed on the world grid; AcquireTarget = closest within the weapon's **effective** range excluding picked (none ends the burst); ShotDelay > 0 schedules shots `i*ShotDelay` as live timers. | `core.py:_offset_vec:90`, `multi_fire:319-348`, `_acquire:358`, `_schedule:219` | 0x100417ec5-0x100417f6e, `CMultiFireTask::FindTarget` @0x100418342 | `verify/test_buccaneer_trace2.py::test_multifire_offset_spawn_matches_the_trace_darts`, `ws3/test_weapons.py::test_dart_first_shot_12_ticks_after_target_acquired` | stale: offsets rotated by the double heading (not the f32 chain), acquire uses base range, ShotDelay refused `[10-17]` |
+| B-118 | AreaOfEffect: centre f32 origin; rows in `Range` (UseRangeModifier: `Mod.TargetRange` via snapshot), camo / underground per context, the owning weapon's TargetingFilter, CanHitLead false drops Lead, Sort = RBE desc then distance desc (stable), MaxTargets cut; children outer loop, bloons inner, at the AoE centre; Duration > 0 adds a live `aoe` task refiring every tick until the duration ends. | `core.py:area_of_effect:454`, `_aoe_rows:400`, `_aoe_apply:433`, `_aoe_weapon_filter:380`, `live_aoe:179` | `CAreaOfEffectTask::FireAt` 0x10039bb0f-0x10039bd8d; ES §5.5 | `verify/test_glue_trace2.py`, `powers/test_track_powers.py` (Glue Storm) | present except UseRangeModifier and Duration (`fs_towers.cpp:do_aoe:936`) `[10-17]` |
+| B-119 | Damage: hit row alive; `Amount` (or `inform_damage_amount` for InformDamageFromParentTask) through `Mod.Damage` on the snapshot, `CanPopAllBloons` flag, DamageType; `damage.apply_damage(source_tower)`. | `core.py:damage:469` | ES §5.4-5.6 | `ws3/test_tasks.py` | stale: no Damage modifier / CanPopAllBloons / inform amount (`do_damage:917`) |
+| B-120 | DamageSpread (First Strike): bloons in Range from the FireAt point (camo unless CanHitCamo), StrengthThenDistance order, raw unsigned pool, repeated passes (live bloons take `min(health, pool)`, popped non-Red parents pass to children) while something happened. | `core.py:damage_spread:501` | `CDamageSpreadTask::FireAt` @0x1006eb370; ES §5.6b | `ws3/test_tasks.py::test_damage_spread_pool`, `ws9/test_ws9_collision.py::test_damage_spread_pool_is_raw_amount_and_skips_popped_red` | absent |
+| B-121 | StatusEffect routing: empty Status = placeholder; TargetAll / ApplyOnSpawn / ApplyForDuration -> `powers_tower.fire_status_effect`; else hit row alive, task TargetingFilter, `status.apply_status` with the source tower or the projectile's `gone_tower` snapshot. RemoveStatusEffect strips Camo/Regen columns and the status entry. | `core.py:status_effect:563`, `remove_status_effect:600` | ES §5.7 | `verify/test_bloonchipper_trace2.py`, `ws9/test_ws9_statuses.py` | absent (statuses: see part A) |
+| B-122 | ChainTasks: new chain id; no bloon -> nothing; `Path(bloon, null, firePos)` NumPersists times; live `chain`: each node `timer += dt`, `> 0.05` -> Attack (GetBloonsInRange(node, CutOffDistance) under the **firing weapon's filter**: camo unless CanHitCamo, underground unless the weapon's CanTargetUnderground, its TargetingFilter; the **last** candidate neither lit nor rung wins; ProduceNoise draws 2 x 2 tower-RNG steps when `|end-start|^2 >= 200`), then erased; then linger and terminate. A sold tower's chain keeps attacking. | `core.py:chain_tasks:769`, `live_chain:796`, `_chain_attack:721`, `_chain_weapon_filter:701`, `_chain_noise:660`, `_chain_path:673` | `CChainWeaponTask` @0x1003a1632, `Attack` @0x1003a0dcc; ES §5.6c | `ws3/test_tasks.py::test_chain_tasks_binary`, `::test_chain_attack_uses_weapon_filter`, `verify/test_chain_underground_trace.py`, `verify/test_village_trace2.py` | absent `[10-17]` |
+| B-123 | TimerFire: f32 countdown `remaining = InitialTime or TimeDelay (1.0)`; FireAt runs Process(0); `remaining -= dt`, `0 >= remaining` fires the children, then Loops with NumLoops > 0 re-arms `TimeDelay` (no remainder) -> fires `1 + NumLoops` times. | `core.py:timer_fire:823`, `live_timerfire:918`, `_timerfire_step:923` | `CTimerFireTask` @0x1004976d4 / @0x100497b48 | `ws3/test_tasks.py::test_timer_fire`, `trace/test_bomb_tower_trace.py::test_moab_assassin_missile_and_timer_aoe_match_trace` | absent `[10-17]` |
+| B-124 | Effect with sub-tasks: live `effect`, `remaining -= dt` when Duration present and > 0; at `0 >= remaining` Terminate fires every child at the effect position with `dir` = (-4.4e-8, -1) for sentries (CreateTower + dir). | `core.py:effect_with_tasks:843`, `live_effect:898` | `CEffectTask` @0x1003bb1d8 / @0x1003bb0a4 | `verify/test_engineer_trace2.py::test_effect_animation_end_before_duration` | absent (static refuses) `[10-17]` |
+| B-125 | RandomFire: one MINSTD step of the tower RNG seeds a Lehmer-16807 generator (0 -> 1); `wait = lerp(WaitMin, WaitMax, u)`; FireFullRange cleared by OnlyTargetPathLocations; wait <= 0 fires now, else live `randomfire` counts down (origin becomes the user tower's current position, also a sold tower); FireSubTasks: random point (`lerp(0, 359, u)` degrees, radius `FireFullRange ? maxR : x mod int(maxR)` + MinimumRange), path / placement constraints (`_find_nearest_path` tolerance 15). | `core.py:random_fire:1141`, `live_random_fire:1175`, `_random_fire_sub_tasks:1085`, `_random_point:991`, `_find_nearest_path:1010` | `CRandomFireTask` @0x10041bfe8, @0x10041c562; ES §5.6d | `verify/test_banana_farm_trace2.py::test_pending_random_fire_of_a_sold_farm_still_drops_its_pickup`, `verify/test_mortar_trace2.py` | absent `[10-17]` |
+| B-126 | RayIntersect (Ray of Doom): geometry UNKNOWN, `ray_intersect_model` knob. | `core.py:ray_intersect:1195` | - | `ws3/test_tasks.py::test_ray_intersect` | absent |
+
+### B5.2 Special tasks
+
+| ID | Rule | Python | ES / binary | Test | C++ |
+|---|---|---|---|---|---|
+| B-130 | TowerModifier -> `modifiers.fire_tower_modifier` (B-53..B-56). OverclockTask: fires its two TowerModifiers (Range 20, level 3, 60 s) at the picked tower's position. | `tasks/special.py:tower_modifier:28`, `overclock_task:345` | ES §6.1c | `ws9/test_ws9_overclock.py` | absent |
+| B-131 | CreateTower / LaunchAircraft -> `subtowers.create_subtower` (B-21) / `aircraft.launch` (B-161). | `special.py:create_tower:50`, `launch_aircraft:42` | - | `ws4/test_ws4_abilities_subtowers.py` | absent |
+| B-132 | Collectable -> `collectables.fire_collectable` (B-150); IncomeChange: `delta = lerp(MoneyRange, u) * MoneyMultiplier` with one tower-RNG draw, full `eco_income_change` (MoneyPerRound, CopyEco...). | `special.py:collectable:58`, `income_change:64`, `powers_economy.py:eco_income_change:158` | `CIncomeChangeTask::FireAt` @0x10062e31e | `conformance/test_engine_special.py::test_bank_income_change_at_round_start` | absent |
+| B-133 | CollectCollectables (Farmer, Chipper's inactive slot): one `CCollectCollectableTask` per fire (`collectables.fire_collect_collectables`). | `special.py:collect_collectables:95` | ES §6.4b | `verify/test_monkey_farmer.py` | absent |
+| B-134 | BloonSpawnedEvent (Sabotage Supply Lines): live for Duration, every spawned bloon (not popped, passes the filter) gets the sub-tasks with the remaining time; survives a sale. | `special.py:bloon_spawned_event:123`, `live_spawn_event:140`, `on_bloon_spawned:148` | @0x1003a00f4, @0x1003a0154 | `verify/test_ninja_trace2.py` | absent `[10-17]` |
+| B-135 | EnableWeaponSlot: `slots[SlotIndex].enabled = Enable` (default true). RestoreAmmo: Proxied aircraft -> parent; SlotIndex below cap / RoundRobin one at a time / all slots; unlimited weapons keep None. ChangeSubtaskEnabled: toggles root task indices in `ws.private["disabled_tasks"]`. | `special.py:enable_weapon_slot:192`, `restore_ammo:223`, `change_subtask_enabled:281` | @0x1003c71da, @0x100483ac4, @0x1003b1440; ES §6.1a | `ws9/test_ws9_weapon_control.py` | absent |
+| B-136 | TrapBloon (RemovesBloon): IncPopCount(file RBE) on the tower (parent first), lock the bloon, `ApplyDamage(f32(RBE * 2000), Plasma, ignore immunity)`. | `special.py:trap_bloon:307` | @0x10037e742; ES §5.6g | `ws9/test_ws9_trap.py::test_trap_bloon_kills_without_children_and_counts_rbe` | absent |
+| B-137 | BloonAdjustment (Cobra): opponent's adjustment counter +1 while the tower lives; BoostReducer: per-category cooldown reducer / bloon-round reducer, ended with the tower; PlayerDamage: `player_damage_amount` against synced opponent lives, victim applies on its mirror. | `special.py:bloon_adjustment:369`, `boost_reducer:384`, `player_damage:418`, `player_damage_amount:403` | @0x100145c96, @0x1003481e8, @0x1006978f0; ES §6.1d | `ws9/test_ws9_cobra.py`, `verify/test_cobra_trace2.py` | absent |
+| B-138 | Sacrifice (Temple): disables all slots, sums the sold-flagged towers in `Mod.TargetRange` (strict), sets their remove flag (local field only; a mirror waits for SOpponentSoldATower), live `sacrifice` until the animation ends, then `sacrifice_enable_weapons` (slot `10 + 5c + k`, slot 7 with per-fire `Damage x1 + bonus`, slot 8/18/19 rules). | `special.py:sacrifice:498`, `live_sacrifice:568`, `sacrifice_enable_weapons:590`, `sacrifice_level:582` | @0x100484556, @0x10048499c; ES §6.1e | `ws9/test_ws9_sacrifice.py`, `verify/test_temple_sacrifice_mirror_trace2.py` | absent `[10-17]` |
+
+### B5.3 Powers (task trees from `scratch/b_powers.py` over `match.powers.power_weapon`)
+
+| ID | Power(s) | Task tree -> effect | Python | Test | C++ |
+|---|---|---|---|---|---|
+| B-140 | Bloon: Boost, ImprovedBoost, LongBoost, SuperBoost | ApplyBloonSpawnModifier(Duration) -> speed boost of spawned/on-field bloons | `tasks/powers.py:apply_bloon_spawn_modifier:30` | `verify/test_bloon_boost_trace2.py` | present (native ActivatePower, `fs_match.cpp`) |
+| B-141 | Bloon: BeefyMoabs, CamoRegrowEfficiency, CrowdedBloons, EmpoweredMoabs, JamPacked, MoabBoost, QuickShot, TurboMoabs, UpgradeBloons, MegaBoost (no weapon) | ApplyBloonSpawnModifier with filters / persists / rank-up / health / cost / Self targeting | `tasks/powers.py`, `powers_bloon.py` (part A) | `powers/test_bloon_powers.py` | absent (part A) `[10-17]` |
+| B-142 | Tower: Boost, ImprovedBoost, IntenseBoost, LongBoost, Empowered, PopBoost, RangeBoost | TowerModifier(level 1, Duration, Cooldown/FireDelay [+TargetRange/PoppingPower/ProjectileCutOff/Lifetime]) on all own towers | `powers_tower.py:activate_tower_power:90`, `modifiers.fire_tower_modifier` | `powers/test_tower_powers.py::test_tower_modifier_values_duration_and_late_towers`, `ws4/test_ws4_tower_boost.py` | absent |
+| B-143 | Tower: BigBloonBeatdown, BigBloonBuster, BigBloonSlow, CamoShred, DamageBoost | TowerModifier + StatusEffect(DamageMultiplier / MOABSlow / MultiLayerDamage, TargetAll + ApplyOnSpawn + ApplyForDuration) -> broadcast status now and on every spawn for the duration (live `status_on_spawn`) | `powers_tower.py:fire_status_effect:265`, `live_status_task:313`, `status_task_on_spawn:322`, `apply_power_status:349` | `powers/test_tower_powers.py` | absent `[10-17]` |
+| B-144 | Tower: Snipe | Effect(0.3)>[Damage; MultiLayerDamage] + HoldBloon; the agent tower targets `get_strongest_bloon(position, Mod.TargetRange)` | `powers_tower.py:fire_tower_power_tasks:114`, `get_strongest_bloon:158` | `powers/test_tower_powers.py` | absent `[10-17]` |
+| B-145 | Tower: MegaBoost | `mega_boost`: seeded selection of towers, `mega_path` rule, Temple candidate, upgrades them | `powers_tower.py:mega_boost:511`, `mega_path:450` | `powers/test_tower_powers.py::test_mega_boost_coin_flip_follows_the_seed` | absent `[10-17]` |
+| B-146 | Track: Red Hot Spikes, Better/Even Better/Best Bundles, Monkey Glue, Lots Of Glue, Monkey Acid | Projectile (no movement) >[Damage] / [StatusEffect Glue]; instant-use power tower at `instant_use_position`, root projectiles fired with no target | `powers_track.py:instant_use_position:87`, `power_context:117`, `root_task_context:156`, `run_root_tasks:165` | `powers/test_track_powers.py::test_monkey_acid_matches_real_trace`, `::test_bundles_pile` | absent `[10-17]` |
+| B-147 | Track: Exploding Mega Pineapples, Glue Storm, Juggerlanche, Lightning Bolts, Spike Storm, Shield | TimerFire>AoE; AoE(Duration 3)>Glue; ScreenWipe(0.5)>Forward Projectile (shuffled offsets, speed multipliers, `random_shuffle` on the tower RNG); FireOverTime(7)>ChainTasks; MultiFire>RandomFire>MotionCurve Projectile; CreateAtPathPoint>RBEProjectile | `powers_track.py:fire_over_time:250`, `live_fire_over_time:280`, `screen_wipe:359`, `live_screen_wipe:436`, `_shuffle:338`, `create_at_path_point:516`, `shield_points:468` | `powers/test_track_powers.py::test_spike_storm`, `::test_juggerlanche`, `::test_lightning_bolts` | absent `[10-17]` |
+| B-148 | Sabotage: Slow, ExtraSlow, LongSlow, Cripple, TowerBlindness, KnockOut, TeamTowerStun; DeactivatedAbilities, PowerLock, SellFreeze; EcoChoke, EcoNerf; PriceGouge | TowerModifier(level 1, timed) on the victim's towers (KnockOut / TeamTowerStun: `IsFunctionallyEnabled` pair `x = value if override else x`, gating weapons, spotting and auras); DisableUIFeature / AddCashMult (source mask) / UITowerCostMult profile tasks (live `sabotage_profile`); PriceGouge adds a moving Cost x1.5 level 8 modifier | `powers_sabotage.py:functionally_enabled:267`, `sabotage_profile_task:157`, `live_sabotage_profile_task:180`, `money_multiplier:223`, `on_modifier_task_process:337`, `placing_cost_pairs:301` | `powers/test_sabotage_powers.py` | absent `[10-17]` |
+| B-149 | Economy: EcoBoost, ImprovedEcoBoost, SuperEcoBoost, CopyEco, DualEcoBoost, CashInjection, EcoAmplifier, RubberToGold, SaltedWounds, BetterSoil, FertileSoil, GeneticallyEnhancedCrops, BudgetBloons | IncomeChange (MoneyPerRound, CopyEco from the mirror income); MoneyChange; IncomeOverTime (income multiplier until NumPersists payouts / round); GrantCashPerPop (cap 50000, per pop); GiveCashForLeaks (victim reports leaks by event 63, caster pays); TowerModifier CollectableMoney with RoundDuration companion; WeaponBurstFire (all farms fire `MaxShotsMult x MaxShots`); BudgetBloons = spawn modifier | `powers_economy.py:eco_income_change:158`, `money_change:221`, `income_over_time:272`, `grant_cash_per_pop:351`, `give_cash_for_leaks:438`, `attach_round_duration:572`, `weapon_burst_fire:608` | `powers/test_economy_powers.py` | absent `[10-17]` |
+
+### B5.4 Collectables and bank
+
+| ID | Rule | Python | ES / binary | Test | C++ |
+|---|---|---|---|---|---|
+| B-150 | `fire_collectable`: two tower-RNG draws always (`u = f32(cvtsi2ss(state) * 4.656612873077393e-10)`): money `trunc(f32(lerp(lo, hi, u1) * CollectableIncomeMul))` with `lo/hi = MoneyRange + round * MoneyRangeIncreasePerRound`, lives from LivesRange; Bank -> direct deposit; else a live `collectable` pickup with start position / unit direction from the movement (Forward `Direction` or the passed direction, `_unit` f32). | `engine/collectables.py:fire_collectable:227`, `_values_at_fire:129`, `draw_unit:102`, `_spawn_motion:187`, `_unit:177` | `CCollectableTask::FireAt` @0x1003b6218 | `re_eco/test_re_eco.py::test_banana_starts_at_the_fire_position_and_flies_along_the_offset` | absent |
+| B-151 | `process_collectable`: Duration > 0 counts `elapsed`, at `>= Duration` Collect (GivesCashWhenExpired) or Terminate, no move; else Forward movement with KeepOnScreen **clamping** to `screen_bounds` (map rect, top + 30 ...) and negating the component, speed decay. | `collectables.py:process_collectable:310`, `_reflect:279`, `screen_bounds:296` | `CCollectableTask::Process` @0x1003b67f8 | `verify/test_banana_farm_trace2.py::test_pickup_clamps_at_the_inner_edge_and_top_of_field_1` | absent `[10-17]` |
+| B-152 | Collect: manual bonus when not expired, money `trunc(Mod.CollectableMoney(money) * MoneyMultiplier)`, lives `trunc(f32(f32(LivesMultiplier * lives) * health_gain))`, sub-tasks fired in list order with `FireAt(null, pos, dir)`. | `collectables.py:_collect:394`, `_collect_amount:169`, `collected_lives:364`, `_run_subtasks:372` | `CCollectableTask::Collect` @0x1003b6650 | `ws9/test_ws9_collectables.py::test_collect_runs_subtasks` | absent |
+| B-153 | Player collection: click `collect_at` (all own pickups with f32 `d2 <= 50^2`, task order); HoverCollect cursor task (first pickup within `Mod.TargetRange(20)`, pulled at 600 px/s, arrival `e.e <= 4` or passed); Farmer `fire_collect_collectables` (Range, Speed, CollectionDelay). | `collectables.py:collect_at:430`, `hover_collect:485`, `process_hover_collect:576`, `_move_target:556`, `fire_collect_collectables:513` | `CollectableInput` @0x10056b846, `CCollectCollectableTask` @0x1003b7afa | `verify/test_banana_farm_trace2.py::test_hover_collect_claims_one_pickup_within_20_and_pulls_it_at_600`, `verify/test_monkey_farmer.py` | absent `[10-17]` |
+| B-154 | Bank: deposits capped by `MaxMoney` (`bank_deposits_capped`); round-start interest `cvttss2si(f32(balance) * f32(InterestMultiplier))` then cap; withdraw moves the balance to cash (CashSource.BANK). | `collectables.py:deposit_to_bank:623`, `apply_bank_interest:649`, `_interest:642`, `withdraw_bank:680` | `CWeapon::HandleEvent(CRoundStartedEvent)` 0x10036c9e4 | `re_eco/test_re_eco.py::test_interest_is_float32_trunc_then_capped`, `ws4/test_ws4_farm_bank.py` | absent (static refuses MaxMoney) |
+| B-155 | `spread_cooldown(window, MaxShots) = f32(f32(window) / f32(MaxShots))`. | `collectables.py:spread_cooldown:119` | ES §6.4 | `conformance/test_engine_special.py::test_farm_two_shots_at_half_window_and_window` | present (`fs_towers.cpp:reset_for_round:1428`) |
+
+### B5.5 Aircraft
+
+| ID | Rule | Python | ES / binary | Test | C++ |
+|---|---|---|---|---|---|
+| B-160 | List aircraft init: at the parent position, **rotation 90** (`SetAircraftAngle(90)`; launched aircraft keep 0), move target `(x, y + MOVE_TARGET_OFFSET_Y)`, flight mode from the data, centre = parent, patrol points = position. | `engine/aircraft.py:init_list_aircraft:392`, `_new_state:369`, `set_flight_mode:382` | `make_tower` 0x100539fcb, `SetupAircraft` @0x1002b415e | `verify/test_heli_flight_trace3.py::test_placed_aircraft_starts_at_90_degrees` | absent `[10-17]` |
+| B-161 | `launch` (LaunchAircraft): MaxAircraft against every aircraft of the user tower, RNG draws, path / curve set-up, camo inherited from the user tower. | `aircraft.py:launch:420` | `CLaunchAircraftTask::FireAt` @0x1003e49d8 | `verify/test_ace_trace2.py` | absent |
+| B-162 | `update_motion` per mode: FollowPath (on path: `dist += speed/r * dt`, position centre + r * point on the world grid, rotation from the segment; off path: join logic, 0.0533 rad turn per tick; curve flight for carriers: 300-sample Bezier, retarget through `find_target_from_parent_mode`); FollowPlayer / LockInPlace (towards `move_target`, avoidance); Patrol (two points, reached test); Pursuit (target = `scan_strength_grid` through camo / underground filter, standoff vector); then `_generic_move` (`min(len2, speed)` step, Pursuit speed through `Mod.AircraftSpeed`, clamp to the map rect) and `update_rotation_to_target` (turn rate `TURN_RATE * dt`, no turn within `AVOID_D2`). | `aircraft.py:update_motion:836`, `_follow_path:722`, `_on_path:765`, `_off_path:787`, `_curve_flight:737`, `_generic_move:677`, `update_rotation_to_target:658`, `_pursuit_target:700`, `find_target_from_parent_mode:535`, `generate_curve_to_target:589` | `CAircraft::UpdateMotion` @0x10029e2dc and callees | `verify/test_heli_flight_trace3.py` (all), `verify/test_heli_trace2.py`, `verify/test_ace_trace2.py` | absent `[10-17]` |
+| B-163 | `avoid_other_aircraft`: every other aircraft of the field (manager order) within `AVOID_D2` pushes `u * AVOID_PUSH / len`, averaged, `* AVOID_GAIN * dt`, world sums. | `aircraft.py:avoid_other_aircraft:617` | @0x10029f8f8 | `re_air/test_re_air_aircraft.py::test_avoid_other_aircraft_push` | absent |
+| B-164 | Aircraft commands: `flight_mode` (patrol := position, mode must be in AvailableFlightModes; an upgrade `FlightMode: Pursuit` appends the four modes), `move_target`, `patrol`, `flight_path`; the cursor (FollowPlayer) feeds `move_target`. | `aircraft.py:command:877`, `available_modes:350` | `ChangeFlightMode` @0x10066b396 | `trace/test_trace_aircraft_v4.py::test_tower_commands_from_flight_state` | absent `[10-17]` |
+| B-165 | Aircraft weapons target like towers (own mode, range, live position; AIRCRAFT phase with `global_range` 1000 for global modes); ForwardFiring fires along the rotation; launch position uses `rotation_deg`. | `subtowers.py:_process_flying:81`, `weapons.py:find_weapon_target:144`, `fire:610` | `ProcessWeapon` @0x1002b2d96 | `verify/test_heli_trace2.py::test_apache_cuts_the_running_dart_cooldown` | absent |
+
+<!-- B6 -->
+## B6. Tower feature table
+
+Generated by `scratch/b_table.py` (resolved specs from `bloonsim.data` loaders, `gd.resolved(type, seq)` with seq =
+p1 tiers then p2 tiers; strategy rows use the real build order). Order = bot usage: the meta loadout (Chipper, Farm,
+Apprentice; `players/strategies/meta.json`), the wave-2 priority towers (Ace, Heli, Ninja, Bomb, Village, Super), then
+the `easy.json` towers (Dart, Tack) and the rest. Meta crosspaths from `research/strategy/meta_loadouts.md` (Chipper
+3/x 4/x, Farm 4/2 x/3 x/4, Dart 4/x x/4, Super 3/x x/4, Ace, Heli x/4, Ninja x/4, Ice x/4, Sniper 4/x x/4, Bomb).
+
+Legend: `T:` task types (cosmetic tasks omitted, `Effect+sub` = Effect with children), `M:` projectile movements, `S:`
+statuses (`-X` = RemoveStatusEffect), `P:` projectile / MultiFire / AoE flags, `W:` weapon and tower flags (`t.` =
+tower field), `X:` sub-towers (`sub:`), launched aircraft (`launch:`), the AircraftList body (`aircraft`, its features
+prefixed `air.`), TowerModifier kinds (`mod:aura|timed|perm`), bank. Rows list what a combo ADDS (+) / REMOVES (-)
+against 0/0. `*` = a combo the scripted strategies buy. `[...]` = `fast/static.py` verdict today: `ok` only means the
+spec compiles: **Ace/Heli are "ok" because their aircraft are not compiled at all, and several "ok" combos run stale
+code** (Super x/3 DefaultSprite launch points, Dartling manual direction, Tack/Buccaneer f32 offset chain, Dartling
+SpreadAngle vector (B-81), Dart/Super MultiFire angle chain (B-116), every TowerModifier-free tower's missing PlacementFiringSequence / modifier stack).
+
+```text
+Bloonchipper   0/0 [no(weapon:UseBloonStore)]: M:ReturnToSender P:CollidesOnlyWithTarget
+               S:BloonChipperSuck,DazeEffect,ShredBloon T:CollectCollectables,Projectile,StatusEffect
+               W:DisabledTasks,SelfTargetMode,UseBloonStore
+               1/0* 2/0* 3/0 4/0 0/1* 0/2 0/3 1/1* 2/1* 3/1* 2/2* 4/1* 3/2* 4/2*: + (nothing new: numbers only)
+               0/4, 2/4: +S:VacStatus T:AreaOfEffect,TimerFire W:ManuallyFired
+BananaFarm     0/0 [no(task:Collectable)]: T:Collectable,RandomFire W:AllowFiringOnlyOnRoundStart,MaxShots,t.!RotatesToTarget
+               1/0* 2/0* 3/0* 4/0 0/1 0/2 4/2: + (nothing new)
+               0/3, 0/4, 2/3, 2/4 [no(weapon:MaxMoney)]: +T:IncomeChange W:FiresOnRoundEnd,MaxMoney X:bank | -T:RandomFire
+MonkeyApprentice 0/0 [no(movement:Target)]: M:Forward,Target T:Damage,Projectile
+               1/0: +    2/0 [no(ChainTasks)]: +T:ChainTasks
+               3/0: +S:MoveToPath T:ChainTasks,MultiFire,StatusEffect
+               4/0: +S:TempestTornado T:ChainTasks,MultiFire,StatusEffect
+               0/1* 0/2* 1/1* 1/2*: +P:ForcePersists T:AreaOfEffect
+               0/3: +P:ForcePersists,LimitedDuration,SpreadAngle T:AreaOfEffect
+               0/4 [no(LaunchAircraft)]: +P:ForcePersists,LimitedDuration,SpreadAngle T:AreaOfEffect,LaunchAircraft
+                    W:ManuallyFired X:launch:PhoenixPlane
+               2/1* 2/2*: +P:ForcePersists T:AreaOfEffect,ChainTasks
+               2/3*: +P:ForcePersists,LimitedDuration,SpreadAngle T:AreaOfEffect,ChainTasks
+               4/2: +P:ForcePersists S:TempestTornado T:AreaOfEffect,ChainTasks,MultiFire,StatusEffect
+               2/4: +P:ForcePersists,LimitedDuration,SpreadAngle T:AreaOfEffect,ChainTasks,LaunchAircraft W:ManuallyFired
+                    X:launch:PhoenixPlane
+MonkeyAce      0/0 [ok*]: X:aircraft M:air.Forward T:air.Damage,air.MultiFire,air.Projectile
+               W:air.CanFireWithNoTargetsAndRoundInProgress,air.DisabledTasks,air.SelfTargetMode,air.TargetingArc,
+               air.TargetsIndependently,air.t.!RotatesToTarget,t.!RotatesToTarget
+               1/0 2/0: +    3/0: +M:air.Target
+               4/0: +P:air.ForcePersists S:air.MultiLayerDamage T:air.AreaOfEffect,air.StatusEffect
+                    W:air.t.FiresWeaponsInSequence | -T:air.MultiFire W:air.CanFireWithNoTargetsAndRoundInProgress
+               0/1 0/2 0/3: +T:air.AreaOfEffect,air.TimerFire
+               0/4, 2/4: +S:air.MultiLayerDamage T:air.AreaOfEffect,air.StatusEffect,air.TimerFire
+                    W:air.CanTargetUnderground,air.ManuallyFired
+               4/2: +P:air.ForcePersists S:air.MultiLayerDamage T:air.AreaOfEffect,air.StatusEffect,air.TimerFire
+                    W:air.t.FiresWeaponsInSequence | -T:air.MultiFire
+HeliPilot      0/0 [ok*]: X:aircraft M:air.Forward P:air.MF.Offsets T:air.Damage,air.MultiFire,air.Projectile
+               W:air.ForwardFiring,t.!RotatesToTarget
+               1/0 2/0 0/1 0/2: +    3/0: +T:air.AreaOfEffect
+               4/0, 4/2: +M:air.Target P:air.ForcePersists S:air.MultiLayerDamage T:air.AreaOfEffect,air.StatusEffect
+               0/3: +S:air.MoveToPath T:air.AreaOfEffect,air.StatusEffect
+               0/4, 2/4: +S:air.MoveToPath T:air.AreaOfEffect,air.ChangeSubtaskEnabled,air.Collectable,
+                    air.RedeployTower,air.StatusEffect W:air.DisabledTasks,air.ManuallyFired
+NinjaMonkey    0/0 [no(CreateTower)]: M:Forward T:CreateTower,Damage,Projectile,RandomFire,StatusEffect W:ManuallyFired
+               X:sub:NinjaMonkey
+               1/0 2/0: +    3/0: +T:MultiFire    4/0: +P:MF.Offsets T:MultiFire
+               0/1: +M:Target | -M:Forward     0/2: +M:Target S:MoveToPath | -M:Forward
+               0/3: +M:Target P:ForcePersists S:MoveToPath,MultiLayerDamage,Stun T:AreaOfEffect W:t.FiresWeaponsInSequence
+               0/4, 2/4: +M:Target P:ForcePersists S:MoveToPath,MultiLayerDamage,Sabotage,Stun T:AreaOfEffect,
+                    BloonSpawnedEvent W:t.FiresWeaponsInSequence
+               4/2: +M:Target P:MF.Offsets S:MoveToPath T:MultiFire | -M:Forward
+BombTower      0/0 [no(TowerModifier)]: M:Forward P:ForcePersists,MF.MarkIDForProjectiles
+               T:AreaOfEffect,Damage,MultiFire,Projectile,TowerModifier W:ManuallyFired X:mod:timed
+               1/0 2/0 0/1 0/2 0/3: +    3/0: +T:StatusEffect    4/0, 4/2: +S:Stun T:StatusEffect
+               0/4, 2/4: +M:Target P:CollidesOnlyWithTarget S:MultiLayerDamage T:StatusEffect,TimerFire
+                    W:SelfTargetMode,TargetsIndependently
+MonkeyVillage  0/0 [no(TowerModifier)]: T:TowerModifier W:SelfTargetMode,TargetsIndependently,t.!RotatesToTarget,
+               t.PlacementFiringSequence X:mod:aura
+               1/0 2/0 3/0 0/1 0/2 0/3: +
+               4/0, 4/2: +S:MultiLayerDamage T:ChainTasks,Damage,StatusEffect
+               0/4, 2/4: +W:ManuallyFired X:mod:timed
+SuperMonkey    0/0 [ok]: M:Forward T:Damage,MultiFire,Projectile
+               1/0 2/0 3/0 3/2: +P:MF.Offsets    0/1 0/2: +
+               4/0 [no(MultiLayerDamage)]: +P:MF.Offsets S:Glue,Ice,MoveToPath,MultiLayerDamage,Slow
+                    T:AreaOfEffect,Sacrifice,StatusEffect,TowerModifier W:DisabledTasks,ManuallyFired,MaxShots,
+                    TargetsIndependently,t.PlacementFiringSequence X:mod:timed   (Temple)
+               0/3 [ok, stale]: +W:DefaultSprite,TargetsIndependently | -T:MultiFire
+               0/4, 2/4: +S:MultiLayerDamage T:AreaOfEffect,StatusEffect W:DefaultSprite,ManuallyFired,
+                    TargetsIndependently | -T:MultiFire
+DartMonkey     0/0 [ok]: M:Forward T:AreaOfEffect,Damage,Projectile
+               1/0* 2/0* 0/1* 0/2* 1/2* 2/2*: +    3/0* 4/0* 4/2: -T:AreaOfEffect
+               0/3, 2/3*: +T:MultiFire (Triple Darts)
+               0/4, 2/4 [no(TowerModifier)]: +T:MultiFire,TowerModifier W:ManuallyFired X:mod:timed
+BoomerangThrower 0/0 [no(MotionCurve)]: M:MotionCurve T:Damage,Projectile W:DisabledTasks
+               1/0 2/0 0/1 0/2 0/3: +    3/0: +M:GoToTarget P:ForcePersists
+               4/0: +M:GoToTarget,RotateAroundTower P:ForcePersists,TerminateOnTowerRemoved T:RestoreAmmo W:TotalAmmo
+               0/4: +T:TowerModifier W:ManuallyFired X:mod:timed
+IceTower       0/0 [no(StatusEffect:Ice)]: M:Forward P:ForcePersists,MF.MarkIDForProjectiles S:-Camo,Ice,ViralFrost
+               T:AreaOfEffect,Damage,MultiFire,Projectile,RemoveStatusEffect,StatusEffect W:t.!RotatesToTarget
+               3/0 4/0: +S:Slow    0/1 0/2: +S:Permafrost    0/3: +S:IceShards,Permafrost
+               0/4, 2/4: +S:AbsoluteZero,AbsoluteZeroPermafrost,IceShards,Permafrost W:CanTargetUnderground,ManuallyFired
+GlueGunner     0/0 [no(StatusEffect:Glue)]: M:Forward P:ForcePersists,LimitedDuration,RemoveOnRoundEnd S:Glue
+               T:AreaOfEffect,Projectile,StatusEffect
+               3/0 4/0: +S:-Glue,StrongGlueTop T:RemoveStatusEffect    0/3: +S:-Glue,StrongGlueBottom T:RemoveStatusEffect
+               0/4: +P:AoE.Duration S:-Glue,StrongGlueBottom T:RemoveStatusEffect W:CanTargetUnderground,ManuallyFired
+SniperMonkey   0/0 [no(MultiLayerDamage)]: S:MultiLayerDamage T:Damage,StatusEffect
+               4/0, 4/2: +S:CrippleMOAB    0/4, 2/4: +T:LaunchAircraft W:ManuallyFired X:launch:SupplyDropPlane
+MonkeyEngineer 0/0 [no(Effect with sub-tasks)]: M:Forward T:CreateTower,Damage,Effect+sub,Projectile,RandomFire
+               W:CanFireWithNoTargetsAndRoundInProgress,DisabledTasks,StartsOnCooldown
+               X:sub:MonkeyEngineerSentry,sub:MonkeyEngineerSentryTier4
+               3/0: +M:MotionCurve P:LimitedDuration,OnlyCollidePastCutOff S:Foam T:StatusEffect
+               4/0: +M:MotionCurve P:LimitedDuration,OnlyCollidePastCutOff S:Foam,MultiLayerDamage
+                    T:Collectable,RBEProjectile,RestoreAmmo,StatusEffect,TrapBloon W:TotalAmmo
+               0/4: +T:OverclockTask,TowerModifier W:ManuallyFired X:mod:timed
+TackTower      0/0 [ok]: M:Forward P:MF.Offsets T:Damage,MultiFire,Projectile W:t.!RotatesToTarget
+               1/0* 2/0* 3/0* 0/1 0/2 0/3: +
+               4/0*: +T:AreaOfEffect | -M:Forward P:MF.Offsets T:MultiFire,Projectile  (Ring of Fire)
+               0/4 [no(ShotDelay)]: +P:MF.ShotDelay W:ManuallyFired
+MortarTower    0/0 [no(MultiLayerDamage)]: S:MultiLayerDamage,Stun T:AreaOfEffect,Damage,RandomFire,StatusEffect
+               W:CanFireWithNoTargetsAndRoundInProgress,mode=ManualActive,t.TargetIsWeaponOrigin
+               0/2: +S:Napalm    0/3: +S:Napalm,SignalFlare    0/4: +S:Napalm,SignalFlare W:ManuallyFired
+DartlingGun    0/0 [ok, stale]: M:Forward P:SpreadAngle T:Damage,Projectile
+               W:CanFireWithNoTargetsAndRoundInProgress,MaxShots,mode=ManualPassive,t.!RotatesToTarget
+               4/0 [no(RayIntersect)]: +T:RayIntersect | -M:Forward P:SpreadAngle T:Projectile
+               0/3: +P:ForcePersists T:AreaOfEffect
+               0/4 [no(EnableWeaponSlot)]: +P:ForcePersists,MF.AcquireTarget T:AreaOfEffect,EnableWeaponSlot,MultiFire,
+                    RestoreAmmo W:ManuallyFired,TotalAmmo
+SpikeFactory   0/0 [no(MotionCurve)]: M:MotionCurve P:LimitedDuration,OnlyCollidePastCutOff T:Damage,Projectile,RandomFire
+               W:CanFireWithNoTargetsAndRoundInProgress,t.!RotatesToTarget
+               4/0: +S:MultiLayerDamage,Napalm T:AreaOfEffect,StatusEffect    0/3: -P:OnlyCollidePastCutOff
+               0/4: +T:MultiFire W:ManuallyFired
+MonkeyBuccaneer 0/0 [ok, stale offsets]: M:Forward P:MF.Offsets T:Damage,MultiFire,Projectile
+               4/0 [no(LaunchAircraft)]: +T:LaunchAircraft W:t.!RotatesToTarget X:launch:AircraftCarrier
+                    | -M:Forward P:MF.Offsets T:Damage,MultiFire,Projectile
+               0/2: +T:TowerModifier W:DisabledTasks,MaxShots,t.PlacementFiringSequence X:mod:perm
+               0/3: +P:ForcePersists T:AreaOfEffect,TowerModifier W:DisabledTasks,MaxShots,t.PlacementFiringSequence X:mod:perm
+               0/4: +M:ReturnToSender P:ForcePersists S:MultiLayerDamage T:AreaOfEffect,Harpoon,StatusEffect,TowerModifier
+                    W:DisabledTasks,ManuallyFired,MaxShots,SelfTargetMode,TargetsIndependently,t.PlacementFiringSequence X:mod:perm
+CobraMonkey    0/0 [no(MultiLayerDamage)]: S:MultiLayerDamage T:Damage,StatusEffect
+               1/0: +T:Collectable W:AllowFiringOnlyOnRoundStart,TotalAmmo
+               2/0: +T:BloonAdjustment,Collectable W:AllowFiringOnlyOnRoundStart,MaxShots,TotalAmmo
+               3/0: +T:BloonAdjustment,BoostReducer,Collectable ...    4/0: ... +W:DefaultSprite,t.FiresWeaponsInSequence
+               0/1: +W:DefaultSprite,t.FiresWeaponsInSequence
+               0/2: +T:Collectable,PlayerDamage W:DefaultSprite,ReloadOnRoundStart,StartsOnCooldown,TotalAmmo,t.FiresWeaponsInSequence
+               0/3: +T:BoostReducer,Collectable,PlayerDamage W:MaxShots,ReloadOnRoundStart,StartsOnCooldown,TotalAmmo
+               0/4: +T:AreaOfEffect,BoostReducer,Collectable,PlayerDamage,TransferGame W:ManuallyFired,MaxShots,
+                    ReloadOnRoundStart,SelfTargetMode,StartsOnCooldown,TargetsIndependently,TotalAmmo
+MonkeySub      0/0 [no(movement:Target)]: M:Forward,Target T:Damage,MultiFire,Projectile W:DefaultSprite,StartsOnCooldown
+               2/0: +W:CanSpotFromOtherTowers
+               3/0: +S:-Camo,-Regen T:AreaOfEffect,RemoveStatusEffect,TowerModifier W:CanSpotFromOtherTowers,
+                    SelfTargetMode,TargetsIndependently,t.PlacementFiringSequence X:mod:perm
+               4/0: 3/0 + S:DamageOverTime T:StatusEffect W:mode=Submerged
+               0/1: +W:t.FiresWeaponsInSequence    0/2: +P:ForcePersists ...    0/3: +T:AreaOfEffect W:TargetsIndependently
+               0/4: +P:ForcePersists T:AreaOfEffect,DamageSpread W:ManuallyFired,SelfTargetMode,TargetsIndependently,
+                    t.FiresWeaponsInSequence
+```
+
+`*` Ace / Heli: `ok` for the tower shell only; `fast/bridge.py` routes any aircraft to Python.
+
+<!-- B7 -->
+## B7. Wave-2 work split (tower side)
+
+**Package 0 (prerequisite, the core agent's split worktree): base resync** in `fs_towers.cpp` / `fs_weapons.cpp` /
+`fs_targeting.cpp` / `fs_projectiles.cpp` (Forward only) / `fs_tasks.cpp` (Projectile, Damage, MultiFire, AoE). Rows:
+B-01..B-20 (native PlaceTower / UpgradeTower / SellTower actions, draw sort, placement legality, lifetimes, placement
+sequence, upgrade RNG, `on_tower_upgraded`), B-23/B-24 (UseAbility begin path, no Overclock), B-31..B-45 except the
+modifier parts (launch positions, manual direction, `extra["dir"]`, TargetsIndependently search point, sprite draw,
+spotting), B-81, B-86, B-87 (spread vector, `fdir`), B-115..B-117 (MultiFire mark, f32 angle chain, offsets),
+B-90/B-93 details. Every later package depends on it. It unlocks with no other package: **Dart (all but x/4), Tack
+(all but x/4), Super (0/0..3/x, 0/3), Dartling 0/0..3/x 0/3, Buccaneer 0/0..3/x 0/1**.
+
+Each package below owns one new C++ file, adds its state structs to its own header (`fs_<pkg>.h`, included by `fs.h`
+at one line), its export/import functions in its own file (one registration line in `fs_io.cpp`), its spec nodes in a
+`static.py` helper (`_node_<pkg>`, one dispatch line in `_node`) and its `bridge.check_supported` flag. The shared
+bloon-event hook (pop / regrow-upgrade / escape / spawn, used by packages 1, 2, 3, 8) is added once by package 1 as a
+small observer list in `fs_bloons.cpp`.
+
+| # | Package (C++ file) | Rows | Depends on | Towers / features it unlocks |
+|---|---|---|---|---|
+| 1 | **Statuses** `fs_status.cpp` (part A's spec) + StatusEffect routing B-121 + the bloon-event observer hook | A-side status rows, B-121 | 0 | needed by nearly every tower: Chipper (BloonChipperSuck, DazeEffect, ShredBloon), Apprentice (MoveToPath, TempestTornado), Glue, Ice, Sniper (MultiLayerDamage), Mortar, Bomb (Stun), Ninja (Stun, Sabotage), Sub, Cobra |
+| 2 | **Movements** `fs_projectiles.cpp` (non-Forward) | B-95..B-103, B-92 movement hooks, B-101 carried bloon, B-35/B-36/B-38/B-46 bloon store (Chipper) | 0, 1 (locked flag, pull, homing events) | ReturnToSender: Chipper, Bucc x/4 Harpoon; Target: Apprentice, Ninja x/1+, Ace 3/x, Heli 4/x, Bomb x/4, Sub; GoToTarget / RotateAroundTower: Boomerang 3/x 4/x; MotionCurve: Boomerang, Spike Factory, Engineer 3/x, Spike Storm; RBEProjectile: Shield, Engineer 4/x |
+| 3 | **Remaining task types** `fs_tasks.cpp` | B-118 Duration, B-120, B-122..B-126, B-133..B-138 | 0, 1 | ChainTasks: Apprentice 2/x+, Village 4/x, Lightning Bolts; RandomFire: Farm, Mortar, Ninja, Spike Factory, Engineer; TimerFire: Chipper x/4, Ace x/1+, Bomb x/4; Effect+sub: Engineer; DamageSpread: Sub x/4; ShotDelay timers: Tack x/4; weapon control (EnableWeaponSlot / RestoreAmmo / ChangeSubtaskEnabled): Dartling x/4, Boomerang 4/x, Heli x/4; TrapBloon: Engineer 4/x; BloonSpawnedEvent: Ninja x/4; Cobra tasks; Sacrifice: Temple |
+| 4 | **Modifiers** `fs_modifiers.cpp` | B-14 (gate), B-31 (effective values), B-32/B-34 (flags, spotter range), B-45 (snapshot, fire modifiers), B-50..B-56, B-82/B-84/B-86/B-87 (PoppingPower, lifetime, cutoff, speed), B-113, B-114, B-119, B-130 | 0 | Village (auras), Bomb (0/0 timed TowerModifier ability), Dart x/4, Boomerang x/4, Bucc x/2+, Sub 3/x+, Engineer x/4 (Overclock), Super Temple, Glue/Ice ability slots; prerequisite of package 8 (Tower Boost, sabotage) |
+| 5 | **Collectables and bank** `fs_collectables.cpp` | B-04, B-30 (farm reset/rescale), B-47 bank interest, B-132, B-133, B-150..B-155 + click / hover collect actions | 0, 3 (RandomFire) | **Banana Farm (all paths)**, Chipper's inactive CollectCollectables slot (spec compile), Monkey Farmer, Heli x/4 crates, Engineer 4/x, Cobra, Supply Drop crates (with 6), Economy power IncomeChange |
+| 6 | **Aircraft** `fs_aircraft.cpp` | B-06, B-25, B-40 aircraft branch, B-42 ForwardFiring, B-68 strength scan, B-160..B-165, B-22 commands | 0, 2 (Target), 3 (TimerFire, Collectable via 5 for Heli x/4) | **Monkey Ace, Heli Pilot**, Apprentice x/4 Phoenix, Sniper x/4 Supply Drop, Bucc 4/x Carrier |
+| 7 | **Sub-towers and abilities** `fs_subtowers.cpp` | B-21, B-17 pending join, B-23 Overclock tap/pick, B-24, B-131 | 0, 4 (Overclock modifiers) | **Ninja** (CreateTower in 0/0), Engineer sentries, every ManuallyFired ability through the UseAbility action |
+| 8 | **Powers** `fs_powers.cpp` | B-140..B-149 (tower, track, sabotage, economy; bloon powers beyond Boost are part A) | 0, 1, 3, 4, 5 | Tower Boost and Red Hot Spikes (meta strategy), all tower/track/sabotage/economy powers |
+
+**Order** (meta loadout first, then Ace, Heli, Ninja, Bomb, Village, Super):
+
+1. Package 0.
+2. In parallel: **1 (statuses: the meta subset first: BloonChipperSuck, DazeEffect, ShredBloon, MoveToPath,
+   TempestTornado, Glue for RHS-free play), 2 (ReturnToSender and Target first), 3 (ChainTasks and RandomFire first), 5
+   (Collectable, bank)**. After these four the meta loadout towers Chipper 0/0..4/2 (not x/4), Farm (all), Apprentice
+   0/0..4/2 and 2/3 (not x/4) are native. Package 4 starts in parallel (no dependency besides 0).
+3. **4 (modifiers) then 8 (powers: Tower Boost, Red Hot Spikes first)**: the meta strategy with powers is native.
+4. **6 (aircraft)**: Ace, Heli (and Phoenix, Supply Drop).
+5. **7 (sub-towers / abilities)**: Ninja (with 1, 2, 3), Engineer; UseAbility native for Chipper x/4, Apprentice x/4.
+6. Bomb (needs 1, 2, 3, 4: no new package), Village (4 + 3), Super Temple (3 + 4 + 1): verification work only.
+
+Shared-file contention: `fs.h` (one include line per package), `fs_io.cpp` (one registration line), `static.py`
+(`_node` dispatch line), `bridge.py` (one flag), `fs_bloons.cpp` (event hook, package 1 only), `fs_towers.cpp`
+process loop (package 4 adds the recombine / functional-enable calls, package 6 the AIRCRAFT phase call in
+`fs_match.cpp`). Everything else is package-local.
+
+<!-- B8 -->
+## B8. Float32, coordinate and ordering traps in the part-B files
+
+| ID | Trap | Where | C++ |
+|---|---|---|---|
+| B-170 | **World vs side frame.** World f32 sums (side + `FIELD_ORIGIN`, then back): launch points (`weapons._world_add`), weapon sprite launch points, the TargetsIndependently search point, Forward steps (`projectiles._step_world` with the `wpos` shadow re-seeded when it no longer rounds to `x/y`), MultiFire offsets, GoToTarget steps and its default point = world origin `(-ox, -oy)`, MotionCurve / RotateAroundTower positions, all aircraft motion (`aircraft._wadd`), placement overlap (`mask.footprints_overlap`), grid cells and `grid_window`. Side-local: tower range tests (`rows_in_range` d2), AoE, Close / Arc distances, homing angles, KeepOnScreen bounds, collectable bounds. | `weapons.py:322`, `projectiles.py:983-1019`, `core.py:324`, `aircraft.py:101`, `mask.py:221`, `targeting.py:160,463` | stepping / grid / MultiFire offset world sums present; launch points, curves, aircraft, overlap absent |
+| B-171 | **numpy f32 promotion.** `rows_in_range`: `b.x[rows] - F32(x)` (array f32, the Python float `x` rounded first), `rr = F32(r) + hit_addon` f32, `d2 <= rr*rr` f32. `_cells`: `(x + F32(ox)).astype(F32) / F32(cw)` then floor. `dist_to_end` f32 array. Scalar code rounds with `f32()` after **each** binary op (`f32(f32(a*b) + c)`), never after a 3-term expression; C++ must keep every intermediate in `float` with `-ffp-contract=off`. | `targeting.py:225-246`, everywhere `f32(` | present in the ported loops |
+| B-172 | **Double, not f32:** sim headings (`math.atan2`, radians, 0 = up), `ws.aim_angle`, MultiFire `h = base + init + i*inc*len`, spread on an explicit heading (`heading + radians(deg)`), Arc `atan2` on float64 casts, spotter `d2` (Python floats), `cash`/`total_spent`. The game's angles (`rot_game`, `rotation_deg`, MultiFire `gdeg`, spread `ang`) are f32 with `MATHS::` rounding of the double libm result (`f32(math.atan2(..))`, never `atan2f`). | `weapons.py:285-319`, `core.py:305-355`, `projectiles.py:226-249`, `targeting.py:405` | mixed: heading chain present, f32 game-angle chain absent |
+| B-173 | **Timer compares differ per state:** wind-up `timer >= FD'`; cooldown `f32(CD' - timer) <= 0`; projectile lifetime `elapsed > lifetime` (strict); TowerModifier `elapsed >= duration`; tower lifetimes `<= 0`; TimerFire `0 >= remaining`; chain node `timer > 0.05`; GoToTarget arrival `0.001 >= d.d`. `dt` is the f32 tick constant. | `weapons.py:477-507`, `projectiles.py:494-498`, `modifiers.py:444`, `towers.py:670`, `core.py:823,796` | present for the ported ones |
+| B-174 | **Integer conversions:** pierce int (`max(int(PoppingPower), 1)`); round-end growth unsigned 32-bit with sign restore; `rescale_shots` `cvttss2si` (NaN/inf -> 0, low 32 bits); sell `trunc(f32*f32)`; bank interest `cvttss2si`; modifier int stats truncated per step; collectable money `trunc(f32(...))`; RBE `uint trunc`. | `projectiles.py:253,512-518`, `weapons.py:804-826`, `towers.py:587`, `collectables.py:642`, `modifiers.py:128` | growth present; rest absent |
+| B-175 | **Tie rules:** Close / AnyInRange = later row on exact ties; Strong / First / Last global = earliest by `(key..., scan index)`; grid scan breaks the cell at the first non-beating node; homing seek ties = last qualifying (`>=` / `<=`); GoToTarget retarget strict `<` (first wins); Arc `argmin` (first); AoE Sort stable `lexsort`; DamageSpread StrengthThenDistance (INFERRED stable); spotters `(d2, id)`; draw sort stable; modifiers `(level, insertion_id)`, combined aura `insertion_id = 0`; aura combine first aura in task order per stat. | `targeting.py:376-607`, `projectiles.py:1089-1143,1299-1330`, `core.py:400-430,488`, `towers.py:372`, `modifiers.py:195,464` | present for the ported scans |
+| B-176 | **Digested dict orders:** `side.towers` (creation order, draw-sorted after placements and after pending sub-towers join; aircraft keep their slot); `side.tasks` (insertion; pending appended after the TASKS pass); projectile `private` key order (B-85) and per-movement `mv` key order (Forward: `type, fdir, cutoff`; Target: `type, dir, target, travelled, acs, term_no_target[, spot, spot_r2]`; GoToTarget: `type, point, armed`; MotionCurve: `type, curves, lens, origin, idx, s, waited, delay`; RotateAroundTower: `type, center, angle, turned`); `tower.flags` (keys added / popped in Python order: `can_rotate` deleted when true, `seq_groups`/`seq_pos`, `spotter` popped after each weapon, `rotation_deg`/`rot_game`, `has_aura`, `ability_target`, `sold`, `pending_add`, `launched`, `parent_type`); `ws.private` (`rounds_since_shot`, `bloon_store`, `target_screen`, `aim_dir`, `sprite_rot`, `disabled_tasks`, `fire_modifiers`). | `towers.py`, `projectiles.py:291-422`, `weapons.py` | Forward subset present (`fs_towers.cpp:853-893`), rest absent |
+| B-177 | **Tower RNG draw order** (one MINSTD stream per tower, copied to children): per projectile SpreadAngle draw, then the movement's OnWeaponFired (MotionCurve: one draw always), then HasRandomOrientation; RandomFire one step seeding its Lehmer; chain ProduceNoise 2 x 2 steps; Collectable 2 draws; IncomeChange 1; ScreenWipe shuffle; Mega Boost; one step per owner upgrade (mirror: message value); reseed at round start host first; CreateTower sentries `rng = 1`. | `projectiles.py:234,415,1417`, `core.py:660,1141`, `collectables.py:129`, `towers.py:464-476,590`, `subtowers.py:243` | spread / orientation / reseed present; rest absent |
+| B-178 | **Digest types:** `WeaponPhase` is an `enum.IntEnum` and digests as `E<qualname>:` + value (`snapshot._walk:70`), `ws.timer` / `p.travelled` / `m["s"]` are floats (`0.0`, not `0`), `rng_state` / `pierce_left` / `shots_this_round` ints, `aim_point` a tuple of floats, `flags["can_rotate"] = False` (bool) only when false, `private["weapon_slot"]` int or None. | `match/snapshot.py:62`, `towers.py:60-119` | present for the imported/exported subset (`fs_io.cpp`) |
+
+<!-- END -->
