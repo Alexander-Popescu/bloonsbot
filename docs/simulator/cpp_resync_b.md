@@ -268,7 +268,7 @@ code** (Super x/3 DefaultSprite launch points, Dartling manual direction, Tack/B
 SpreadAngle vector (B-81), Dart/Super MultiFire angle chain (B-116), every TowerModifier-free tower's missing PlacementFiringSequence / modifier stack).
 
 ```text
-Bloonchipper   0/0 [no(weapon:UseBloonStore)]: M:ReturnToSender P:CollidesOnlyWithTarget
+Bloonchipper   0/0 [ok, native (pkg2); sweep: 70 / 91 digest-equal, x/4 TimerFire]: M:ReturnToSender P:CollidesOnlyWithTarget
                S:BloonChipperSuck,DazeEffect,ShredBloon T:CollectCollectables,Projectile,StatusEffect
                W:DisabledTasks,SelfTargetMode,UseBloonStore
                1/0* 2/0* 3/0 4/0 0/1* 0/2 0/3 1/1* 2/1* 3/1* 2/2* 4/1* 3/2* 4/2*: + (nothing new: numbers only)
@@ -276,7 +276,7 @@ Bloonchipper   0/0 [no(weapon:UseBloonStore)]: M:ReturnToSender P:CollidesOnlyWi
 BananaFarm     0/0 [ok, native since package 5]: T:Collectable,RandomFire W:AllowFiringOnlyOnRoundStart,MaxShots,t.!RotatesToTarget
                1/0* 2/0* 3/0* 4/0 0/1 0/2 4/2: + (nothing new)
                0/3, 0/4, 2/3, 2/4 [ok, native since package 5]: +T:IncomeChange W:FiresOnRoundEnd,MaxMoney X:bank | -T:RandomFire
-MonkeyApprentice 0/0 [no(movement:Target)]: M:Forward,Target T:Damage,Projectile
+MonkeyApprentice 0/0 [ok, native (pkg2); sweep: 14 / 91 digest-equal, ChainTasks 71, LaunchAircraft 6]: M:Forward,Target T:Damage,Projectile
                1/0: +    2/0 [no(ChainTasks)]: +T:ChainTasks
                3/0: +S:MoveToPath T:ChainTasks,MultiFire,StatusEffect
                4/0: +S:TempestTornado T:ChainTasks,MultiFire,StatusEffect
@@ -315,12 +315,12 @@ NinjaMonkey    0/0 [ok, package 7 (+ x/1..x/3 with package 2); x/4 no(BloonSpawn
                0/4, 2/4: +M:Target P:ForcePersists S:MoveToPath,MultiLayerDamage,Sabotage,Stun T:AreaOfEffect,
                     BloonSpawnedEvent W:t.FiresWeaponsInSequence
                4/2: +M:Target P:MF.Offsets S:MoveToPath T:MultiFire | -M:Forward
-BombTower      0/0 [no(TowerModifier)]: M:Forward P:ForcePersists,MF.MarkIDForProjectiles
+BombTower      0/0 [ok, native (pkg4); sweep: 70 / 91 digest-equal, x/4 TimerFire]: M:Forward P:ForcePersists,MF.MarkIDForProjectiles
                T:AreaOfEffect,Damage,MultiFire,Projectile,TowerModifier W:ManuallyFired X:mod:timed
                1/0 2/0 0/1 0/2 0/3: +    3/0: +T:StatusEffect    4/0, 4/2: +S:Stun T:StatusEffect
                0/4, 2/4: +M:Target P:CollidesOnlyWithTarget S:MultiLayerDamage T:StatusEffect,TimerFire
                     W:SelfTargetMode,TargetsIndependently
-MonkeyVillage  0/0 [no(TowerModifier)]: T:TowerModifier W:SelfTargetMode,TargetsIndependently,t.!RotatesToTarget,
+MonkeyVillage  0/0 [ok, native (pkg4); sweep: 70 / 91 digest-equal, 4/x ChainTasks]: T:TowerModifier W:SelfTargetMode,TargetsIndependently,t.!RotatesToTarget,
                t.PlacementFiringSequence X:mod:aura
                1/0 2/0 3/0 0/1 0/2 0/3: +
                4/0, 4/2: +S:MultiLayerDamage T:ChainTasks,Damage,StatusEffect
@@ -337,7 +337,7 @@ DartMonkey     0/0 [ok]: M:Forward T:AreaOfEffect,Damage,Projectile
                1/0* 2/0* 0/1* 0/2* 1/2* 2/2*: +    3/0* 4/0* 4/2: -T:AreaOfEffect
                0/3, 2/3*: +T:MultiFire (Triple Darts)
                0/4, 2/4 [no(TowerModifier)]: +T:MultiFire,TowerModifier W:ManuallyFired X:mod:timed
-BoomerangThrower 0/0 [no(MotionCurve)]: M:MotionCurve T:Damage,Projectile W:DisabledTasks
+BoomerangThrower 0/0 [ok, native (pkg2); sweep: 70 / 91 digest-equal, 4/x RestoreAmmo]: M:MotionCurve T:Damage,Projectile W:DisabledTasks
                1/0 2/0 0/1 0/2 0/3: +    3/0: +M:GoToTarget P:ForcePersists
                4/0: +M:GoToTarget,RotateAroundTower P:ForcePersists,TerminateOnTowerRemoved T:RestoreAmmo W:TotalAmmo
                0/4: +T:TowerModifier W:ManuallyFired X:mod:timed
@@ -392,7 +392,7 @@ CobraMonkey    0/0 [ok, native since the sweep (PACKAGE9): 5 / 91 (0/0, 1/0, 0/1
                0/3: +T:BoostReducer,Collectable,PlayerDamage W:MaxShots,ReloadOnRoundStart,StartsOnCooldown,TotalAmmo
                0/4: +T:AreaOfEffect,BoostReducer,Collectable,PlayerDamage,TransferGame W:ManuallyFired,MaxShots,
                     ReloadOnRoundStart,SelfTargetMode,StartsOnCooldown,TargetsIndependently,TotalAmmo
-MonkeySub      0/0 [no(movement:Target)]: M:Forward,Target T:Damage,MultiFire,Projectile W:DefaultSprite,StartsOnCooldown
+MonkeySub      0/0 [ok, native (pkg2); sweep: 34 / 91 digest-equal, 3/x RemoveStatusEffect, x/4 DamageSpread]: M:Forward,Target T:Damage,MultiFire,Projectile W:DefaultSprite,StartsOnCooldown
                2/0: +W:CanSpotFromOtherTowers
                3/0: +S:-Camo,-Regen T:AreaOfEffect,RemoveStatusEffect,TowerModifier W:CanSpotFromOtherTowers,
                     SelfTargetMode,TargetsIndependently,t.PlacementFiringSequence X:mod:perm
@@ -416,6 +416,14 @@ how the native CreateTower is exercised on real data. Engineer: every sequence s
 (SpawnTurret's sentry chain, 3/x foam) and 4/x TrapBloon (package 3); on a patched GameData whose SpawnTurret
 RandomFire fires the CreateTower directly, 55 / 91 sequences compile and run digest-equal (sentries with
 UseParentTowerUpgradeLevel, CanBeOverlapped draw sort, Overclock x/4 tap / pick / target).
+
+**[sweep, branch `cpp-sweep`]** `tools/sweep_towers.py` (PERFORMANCE.md §9.11) verified every loadout tower: every
+compiling sequence (1099 of 19 towers) is digest-equal every tick with no Python tick in seeded zoos on both fields
+(park + another map, native placements / upgrades / abilities / targeting / sends). The bracketed verdicts above
+marked `sweep` are its counts; Dart 91 / 91, Tack 70 / 91 (x/4 ShotDelay), Dartling 49 / 91 (4/x RayIntersect, x/4
+EnableWeaponSlot), Super 70 / 91 (4/x Sacrifice), Buccaneer 70 / 91 (4/x LaunchAircraft), Farm 91 / 91, Ace 5 / 91
+(aircraft x/1+ TimerFire), Heli 70 / 91 (aircraft x/4 RedeployTower), Ninja 70 / 91. Glue, Sniper, Mortar and Cobra
+joined the native set as `static.PACKAGE9_TOWER_TYPES`; the committed compile table is `tests/fast/sweep_verdicts.json`.
 
 <!-- B7 -->
 ## B7. Wave-2 work split (tower side)
