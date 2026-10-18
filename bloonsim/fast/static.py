@@ -285,6 +285,10 @@ PACKAGE7_TOWER_TYPES: frozenset[str] = frozenset({"NinjaMonkey"})
 #: RemoveStatusEffect refused), Sniper 70 / 91 (x/4 LaunchAircraft), Mortar 91 / 91, Cobra 5 / 91 (BoostReducer,
 #: PlayerDamage, BloonAdjustment: package 3). Their refused tiers fall back per tower (bridge.spec_reason).
 PACKAGE9_TOWER_TYPES: frozenset[str] = frozenset({"GlueGunner", "SniperMonkey", "MortarTower", "CobraMonkey"})
+#: [pkg1+] ("package 10", branch cpp-status2: the weapon status fire IceShards / ViralFrost and RemoveStatusEffect)
+#: Ice Tower: every upgrade sequence (91 / 91) compiles and is digest-equal in the tower sweep (tools/sweep_towers.py,
+#: PERFORMANCE.md §9.12) and tests/fast/test_ice_native.py
+PACKAGE10_TOWER_TYPES: frozenset[str] = frozenset({"IceTower"})
 NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"ability_target"}
 #: [package 7] TowerState.flags keys of a CreateTower sub-tower (pending until its first TOWERS loop ends)
 NATIVE_SUBTOWER_FLAGS: frozenset[str] = NATIVE_TOWER_FLAGS | {"pending_add"}

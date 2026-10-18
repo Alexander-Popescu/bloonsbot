@@ -97,12 +97,12 @@ def test_pool_refuses_unsupported_loadout_up_front(gd, jobs):
     from bloonsim.match.pool import PoolError, run_matches
 
     bad = dataclasses.replace(jobs[0], config=dataclasses.replace(
-        jobs[0].config, loadouts=(Loadout(("IceTower", "DartMonkey", "TackTower")),) * 2), tag="ice")
+        jobs[0].config, loadouts=(Loadout(("SpikeFactory", "DartMonkey", "TackTower")),) * 2), tag="spike")
     with pytest.raises(PoolError) as ei:
         run_matches([jobs[1], bad], workers=2, gd=gd)
     e = ei.value
-    assert e.kind == "config" and e.index == 1 and e.tag == "ice"
-    assert e.reason.kind == "tower_type" and "IceTower" in str(e)
+    assert e.kind == "config" and e.index == 1 and e.tag == "spike"
+    assert e.reason.kind == "tower_type" and "SpikeFactory" in str(e)
 
 
 def test_pool_fails_on_a_python_tick(gd, jobs):

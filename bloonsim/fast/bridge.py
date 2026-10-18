@@ -93,6 +93,10 @@ NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1 | _PKG4 | _PKG5 | _PKG6 | _PKG2 | _P
 from bloonsim.fast.static import PACKAGE9_TOWER_TYPES as _PKG9  # noqa: E402
 
 NATIVE_TOWER_TYPES = NATIVE_TOWER_TYPES | _PKG9
+#: [pkg1+] + static.PACKAGE10_TOWER_TYPES (Ice Tower: weapon status fire, RemoveStatusEffect; PERFORMANCE.md §9.12).
+from bloonsim.fast.static import PACKAGE10_TOWER_TYPES as _PKG10  # noqa: E402
+
+NATIVE_TOWER_TYPES = NATIVE_TOWER_TYPES | _PKG10
 NATIVE_TOWERS_ENV = "BLOONSIM_NATIVE_TOWERS"
 _TOWERS_ROUTED = "towers/tasks run on Python (C++ tower engine not re-synced with the 2026-10-17 trace fixes)"
 _ENV_MEMO: list[Any] = [None, None]  # (last env value, parsed)
