@@ -484,9 +484,10 @@ static bool native_kind(const State& s, const PendingAction& a) {
 bool due_actions_native(const State& s) {
     for (auto& a : s.pending) {
         if (a.tick > s.tick) break;
+        if (a.kind >= 3) continue;  // [C3] tower actions: tower_actions_precheck (fs_actions.cpp)
         if (!native_kind(s, a)) return false;
     }
-    return true;
+    return tower_actions_precheck(s);
 }
 
 static ActionRes make_result(Ctx& c, const PendingAction& a, bool ok, int reason) {
@@ -619,10 +620,12 @@ static void apply_pending_actions(Ctx& c) {
         ActionRes res;
         if (s.result.set || s.players[a.player].game_over) res = make_result(c, a, false, K::R_MATCH_OVER);
         else if (a.kind == 1) res = do_send(c, a);
-        else res = do_power(c, a);
+        else if (a.kind == 2) res = do_power(c, a);
+        else res = apply_tower_action(c, a);  // [C3] fs_actions.cpp
         if (!res.accepted) {
             Dict data;
-            data.push_back(KV{K::action, Val::st(a.kind == 1 ? K::SendBloons : K::ActivatePower)});
+            data.push_back(KV{K::action, Val::st(a.kind == 1 ? K::SendBloons
+                                                 : a.kind == 2 ? K::ActivatePower : pending_action_name(a.kind))});
             data.push_back(KV{K::seq, Val::in(a.seq)});
             data.push_back(KV{K::reason, res.reason >= 0 ? Val::st(res.reason) : Val::none()});
             c.emit(K::EV_ACTION_REJECTED, (int)a.player, -1, std::move(data));
@@ -675,6 +678,22 @@ State::State(const State& o)
     for (auto& sd : sides) { Py_XINCREF(sd.target_exclude); Py_XINCREF(sd.damage_exclude); }
     for (auto& a : pending) Py_XINCREF(a.obj);
     for (auto& r : new_results) Py_XINCREF(r.action);
+    // [package 3] a clone owns its own copies of the removed user towers of pending RandomFires (shared per tower
+    // within the side, as the Python clone's pickle keeps one object)
+    for (auto& sd : sides) {
+        std::vector<std::pair<const Tower*, std::shared_ptr<Tower>>> m;
+        auto fix = [&](Task& k) {
+            if (k.kind != TK_RANDOMFIRE || !k.c.user_tower) return;
+            const Tower* old = k.c.user_tower.get();
+            for (auto& p : m)
+                if (p.first == old) { k.c.user_tower = p.second; return; }
+            auto n = std::make_shared<Tower>(*old);
+            m.emplace_back(old, n);
+            k.c.user_tower = n;
+        };
+        for (auto& k : sd.tasks) fix(k);
+        for (auto& k : sd.pending_tasks) fix(k);
+    }
 }
 
 State::~State() {

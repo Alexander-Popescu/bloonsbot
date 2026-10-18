@@ -691,7 +691,8 @@ static void process_random_fire(Ctx& c, Side& side, Task& task) {
     if (f32(st.wait) > 0.0) {
         st.wait = f32(f32(st.wait) - DT);
         if (0.0 >= f32(st.wait)) {
-            Tower* tw = st.owner_tower ? side.tower(st.owner_tower) : nullptr;  // user_tower: refused by the bridge
+            Tower* tw = st.owner_tower ? side.tower(st.owner_tower) : nullptr;
+            if (!tw) tw = st.user_tower.get();  // [package 3] the removed user tower (tv2-farm)
             if (tw) { st.ox = tw->x; st.oy = tw->y; }
         }
         return;
@@ -703,6 +704,11 @@ static void process_random_fire(Ctx& c, Side& side, Task& task) {
     t.owner_player = st.owner_player;
     t.has_tower = tw != nullptr;
     t.tower_id = tw ? tw->id : 0;
+    if (!tw && st.user_tower) {  // [package 3] tctx.tower = st.user_tower (a sold owner keeps firing, its RNG too)
+        t.tower_ptr = st.user_tower.get();
+        t.has_tower = true;
+        t.tower_id = t.tower_ptr->id;
+    }
     t.has_slot = st.has_weapon_slot;
     t.weapon_slot = st.weapon_slot;
     t.ox = st.ox; t.oy = st.oy;
@@ -882,9 +888,14 @@ bool col_task_from(const Data& d, PyObject* o, Task& task) {
                as_f64(s[11], &k.speed) && as_bool(s[12], &k.follows_cursor);
     }
     if (kind == kc.k_randomfire) {
-        if (s.size() != 21) { PyErr_SetString(PyExc_ValueError, "randomfire tuple"); return false; }
+        if (s.size() != 22) { PyErr_SetString(PyExc_ValueError, "randomfire tuple"); return false; }
         task.kind = TK_RANDOMFIRE;
         if (!modsnap_from(s[20], &k.snap)) return false;  // [package 4] modifier_snapshot
+        if (s[21] != Py_None) {  // [package 3] user_tower: the removed owner's tower tuple (shared: fs_io side_from)
+            auto ut = std::make_shared<Tower>();
+            if (!tower_from(d, s[21], *ut)) return false;
+            k.user_tower = ut;
+        }
         i64 spec;
         bool ok = as_i64(s[1], &k.id) && as_i64(s[2], &k.owner_tower) && as_i64(s[3], &k.owner_player) &&
                   as_i64(s[4], &spec) && as_i64(s[5], &k.ref_slot) && path_from(s[6], &k.path) &&
@@ -963,11 +974,12 @@ PyObject* col_task_to(const Data& d, const Task& task) {
     rf.push_back(KV{kc.place_only, Val::bo(k.place_only)});
     rf.push_back(KV{kc.full_range, Val::bo(k.full_range)});
     rf.push_back(KV{kc.target_bloon, Val::opt_int(k.has_rf_target, k.rf_target)});
-    return Py_BuildValue("(OLLLNN(dd)NdNNNNNN)", pystr(kc.k_randomfire), k.id, k.owner_tower, k.owner_player,
+    PyObject* ut = k.user_tower ? tower_to(*k.user_tower) : (Py_INCREF(Py_None), Py_None);  // [package 3]
+    return Py_BuildValue("(OLLLNN(dd)NdNNNNNNN)", pystr(kc.k_randomfire), k.id, k.owner_tower, k.owner_player,
                          val_to_py(w->ref), ints_tuple(k.path), k.ox, k.oy, dict_to_py(rf), k.wait,
                          opt_int_py(k.has_target, k.target_bloon), B(k.can_hit_camo),
                          opt_int_py(k.has_weapon_slot, k.weapon_slot), B(task.alive), B(k.remove_on_round_end),
-                         modsnap_to(k.snap));
+                         modsnap_to(k.snap), ut);
 }
 
 }  // namespace fs

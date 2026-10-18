@@ -271,8 +271,15 @@ def _col_task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
     else:
         ref, path = task.task_ref
         rf = task.rf
-        if task.user_tower is not None or task.spec is not None:  # [package 4] the snapshot is carried
-            return FallbackReason("task", "randomfire of a removed tower / embedded spec", owner)
+        if task.spec is not None:  # [package 4] the snapshot is carried
+            return FallbackReason("task", "randomfire embedded spec", owner)
+        ut = task.user_tower  # [package 3] a sold owner's TowerState is carried (ColTask::user_tower)
+        if ut is not None:
+            if ut.parent_id is not None:
+                return FallbackReason("task", "randomfire of a removed sub-tower", owner)
+            why = _tower_reason(gd, None, ut)
+            if why:
+                return FallbackReason("task", f"randomfire user tower: {why}", owner)
         # [package 3] path_only (OnlyTargetPathLocations) is native; the placement search is not
         if tuple(rf) != _RF_KEYS or rf["place_only"] or type(task.wait) is not float:
             return FallbackReason("task", "randomfire state", owner)
@@ -430,11 +437,27 @@ def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
 def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
     """The ``action`` reason for the tick at ``ms.tick``: the first due pending action the C++ engine does not apply
     (``pending_pack`` kind 0)."""
-    for sa in ms.pending_actions:
-        if sa.tick > ms.tick:
-            break
+    due = [sa for sa in ms.pending_actions if sa.tick <= ms.tick]
+    for sa in due:
         if pending_pack(sa, gd)[4] == 0:
-            return FallbackReason("action", f"{type(sa.action).__name__} (applied by the Python engine until C3)")
+            return FallbackReason("action", f"{type(sa.action).__name__} (applied by the Python engine)")
+    # [C3] a tower action fs_actions.cpp refused in its pre-tick check (tower_actions_precheck)
+    for sa in due:
+        pk = pending_pack(sa, gd)
+        kind, extra = pk[4], pk[9]
+        name = type(sa.action).__name__
+        if kind == 2 and getattr(gd.powers.get(sa.action.power), "category", None) != "Bloon":
+            return FallbackReason("action", f"ActivatePower {sa.action.power} (non-Bloon powers: package 8)")
+        if kind == PA_PLACE and (sa.action.tower in ms.config.loadouts[sa.player].towers
+                                 or sa.action.tower == "MonkeyFarmer"):
+            what = "type not native or its spec does not compile" if extra[3] < 0 else \
+                "lifecycle not native (compile_spec life reason) or no map mask"
+            return FallbackReason("action", f"{name} {sa.action.tower} ({what})")
+        if kind == PA_UPGRADE:
+            return FallbackReason("action", "UpgradeTower (the upgraded spec does not compile or its lifecycle is not "
+                                            "native)")
+        if kind == PA_SELL:
+            return FallbackReason("action", "SellTower (RoundSellPriceModifier, or a GoneTower read by statuses)")
     return FallbackReason("action", "a due action the C++ engine does not apply")
 
 
@@ -624,7 +647,8 @@ def _col_task_pack(gd: "GameData", c: Any) -> tuple:
     return ("randomfire", c.id, c.owner_tower, c.owner_player, spec, int(ref[3]), tuple(path), c.origin[0],
             c.origin[1], rf["lehmer"], bool(rf["path_only"]), bool(rf["place_only"]), bool(rf["full_range"]),
             rf["target_bloon"], c.wait, c.target_bloon, bool(c.can_hit_camo), c.weapon_slot, bool(c.alive),
-            bool(c.remove_on_round_end), _mods_pack(c.modifier_snapshot))
+            bool(c.remove_on_round_end), _mods_pack(c.modifier_snapshot),
+            None if c.user_tower is None else _tower_pack(gd, c.user_tower))  # [package 3] the sold owner
 
 
 def _col_task_unpack(t: tuple) -> Any:
@@ -650,7 +674,8 @@ def _col_task_unpack(t: tuple) -> Any:
     return RandomFireState(id=t[1], owner_tower=t[2], owner_player=t[3], task_ref=(t[4], t[5]), origin=t[6], rf=t[7],
                            wait=t[8], target_bloon=t[9], can_hit_camo=t[10], weapon_slot=t[11],
                            modifier_snapshot=tuple(_mod_unpack(m) for m in t[14]),
-                           kind="randomfire", alive=t[12], remove_on_round_end=t[13], spec=None, user_tower=None)
+                           kind="randomfire", alive=t[12], remove_on_round_end=t[13], spec=None,
+                           user_tower=None if t[15] is None else _tower_unpack(t[15]))  # (shared: _side_unpack)
 
 
 def _live_pack(gd: "GameData", t: Any) -> tuple:
@@ -743,12 +768,77 @@ def _player_pack(p: Any) -> tuple:
             _stats_pack(p.stats), p.net_tick_timer, p.synced_opponent_lives)
 
 
+#: [C3] fs_actions.cpp PendingKind codes of the tower actions
+PA_PLACE, PA_UPGRADE, PA_SELL, PA_TARGETING, PA_AIM, PA_ABILITY, PA_COMMAND, PA_COLLECT, PA_WITHDRAW, PA_HOVER = \
+    range(3, 13)
+
+
+def _int(v: Any) -> bool:
+    return type(v) is int
+
+
+def _num(v: Any) -> bool:
+    return type(v) in (int, float) and abs(float(v)) < 1e30
+
+
+def placeable_spec(gd: "GameData", type_name: str) -> int:
+    """[C3] The (type, ()) spec index fs_actions.cpp creates a placed tower from, -1 when a placement of the type
+    must run on Python: outside the native tower set or a base spec that does not compile (a lifecycle the C++
+    engine does not create, ``compile_spec()["life"]["reason"]``, is refused by fs_actions.cpp itself)."""
+    from bloonsim.fast.static import SpecUnsupported, ensure_spec
+
+    if type_name not in gd.towers or not tower_type_native(type_name):
+        return -1
+    try:
+        return ensure_spec(gd, data_for(gd), type_name, ())
+    except (SpecUnsupported, LookupError, ValueError, TypeError):
+        return -1
+
+
+def _tower_extra(sa: Any, gd: "GameData | None") -> tuple[int, tuple] | None:
+    """[C3] (kind, arguments) of a tower action fs_actions.cpp applies, None = Python (kind 0)."""
+    from bloonsim.match import actions as A
+
+    a = sa.action
+    t = type(a)
+    if t is A.PlaceTower:
+        # the lobby Monkey Farmer (not a loadout tower): farmer_refusal in fs_actions.cpp
+        if gd is None or type(a.tower) is not str or not (_num(a.x) and _num(a.y)):
+            return None
+        return PA_PLACE, (a.tower, float(a.x), float(a.y), placeable_spec(gd, a.tower))
+    if t is A.UpgradeTower:
+        if not (_int(a.tower_id) and _int(a.path)):
+            return None
+        return PA_UPGRADE, (a.tower_id, a.path, a.rng_state is not None)
+    if t is A.SellTower:
+        return (PA_SELL, (a.tower_id,)) if _int(a.tower_id) else None
+    if t is A.SetTargeting:
+        return (PA_TARGETING, (a.tower_id, a.mode)) if _int(a.tower_id) and type(a.mode) is str else None
+    if t is A.SetAimPoint:
+        return (PA_AIM, (a.tower_id, float(a.x), float(a.y))) if _int(a.tower_id) and _num(a.x) and _num(a.y) else None
+    if t is A.UseAbility:
+        if not _int(a.tower_id) or (a.slot is not None and not _int(a.slot)):
+            return None
+        if a.target_tower_id is not None and not _int(a.target_tower_id):
+            return None
+        return PA_ABILITY, (a.tower_id, a.slot, a.target_tower_id)
+    if t is A.TowerCommand:
+        return (PA_COMMAND, (a.tower_id, a.command)) if _int(a.tower_id) and type(a.command) is str else None
+    if t is A.CollectAt:  # package 5 fs_collectables col_collect_at / col_hover_collect / bank_withdraw
+        return (PA_COLLECT, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
+    if t is A.HoverCollect:
+        return (PA_HOVER, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
+    if t is A.WithdrawBank:
+        return (PA_WITHDRAW, (a.tower_id,)) if _int(a.tower_id) else None
+    return None
+
+
 def pending_pack(sa: Any, gd: "GameData | None" = None) -> tuple:
     from bloonsim.match.actions import ActivatePower, SendBloons
 
     a = sa.action
     if type(a) is SendBloons:
-        return (sa, sa.tick, sa.player, sa.seq, 1, a.bloonset, bool(a.camo), bool(a.regrow), None)
+        return (sa, sa.tick, sa.player, sa.seq, 1, a.bloonset, bool(a.camo), bool(a.regrow), None, None)
     if type(a) is ActivatePower:
         kind = 2
         if gd is not None:
@@ -759,8 +849,11 @@ def pending_pack(sa: Any, gd: "GameData | None" = None) -> tuple:
             pd = gd.powers.get(a.power)
             if pd is not None and pd.category == "Bloon" and not native_bloon_power(gd, a.power):
                 kind = 0
-        return (sa, sa.tick, sa.player, sa.seq, kind, None, False, False, a.power)
-    return (sa, sa.tick, sa.player, sa.seq, 0, None, False, False, None)
+        return (sa, sa.tick, sa.player, sa.seq, kind, None, False, False, a.power, None)
+    tx = _tower_extra(sa, gd)
+    if tx is not None:
+        return (sa, sa.tick, sa.player, sa.seq, tx[0], None, False, False, None, tx[1])
+    return (sa, sa.tick, sa.player, sa.seq, 0, None, False, False, None, None)
 
 
 def state_pack(ms: "MatchState", gd: "GameData") -> tuple:
@@ -775,7 +868,8 @@ def state_pack(ms: "MatchState", gd: "GameData") -> tuple:
             [(m.deliver_at, m.seq, m.sender, m.kind, m.payload, m.posted_tick) for m in ms.network],
             None if ms.result is None else (ms.result.winner, ms.result.reason, ms.result.tick, ms.result.round),
             [(k, sorted(v)) for k, v in ms.reported.items()],
-            (cfg.max_round, cfg.max_ticks, float(cfg.unknowns.network_latency_s), int(cfg.unknowns.host_slot)),
+            (cfg.max_round, cfg.max_ticks, float(cfg.unknowns.network_latency_s), int(cfg.unknowns.host_slot),
+             tuple(tuple(str(t) for t in lo.towers) for lo in cfg.loadouts)),  # [C3] PlaceTower's loadout test
             None)
 
 
@@ -862,6 +956,12 @@ def _side_unpack(side: Any, t: tuple) -> None:
     side.towers = {tw.id: tw for tw in (_tower_unpack(x) for x in t[10])}
     side.tasks = {p.id: p for p in (_task_unpack(x) for x in t[11])}
     side.pending_tasks = [_task_unpack(x) for x in t[12]]
+    # [package 3] the pending RandomFires of one removed tower share one TowerState (engine.towers.remove_tower)
+    shared: dict[int, Any] = {}
+    for k in list(side.tasks.values()) + side.pending_tasks:
+        ut = getattr(k, "user_tower", None) if getattr(k, "kind", None) == "randomfire" else None
+        if ut is not None:
+            k.user_tower = shared.setdefault(ut.id, ut)
 
 
 def _tower_unpack(t: tuple) -> Any:

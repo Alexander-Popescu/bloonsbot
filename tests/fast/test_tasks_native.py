@@ -208,7 +208,9 @@ def _tower_zoo(gd, tower: str, tiers: int, map_name: str, rnd: int):
 
 
 def _ability_actions(gd, ms, period: int, ticks: int) -> tuple[list, int]:
-    """UseAbility for every ability slot every ``period`` ticks from tick 30; (actions, number of action ticks)."""
+    """UseAbility for every ability slot every ``period`` ticks from tick 30; (actions, number of ticks they put on
+    Python). [0b] UseAbility is a native action (BeginFiring): 0; the abilities' timers / weapon control now also fire
+    natively."""
     from bloonsim.engine.abilities import tower_ability_slots
     from bloonsim.match.actions import UseAbility
 
@@ -218,7 +220,7 @@ def _ability_actions(gd, ms, period: int, ticks: int) -> tuple[list, int]:
             for t in side.towers.values():
                 for slot in tower_ability_slots(gd, t):
                     out.append((k, t.owner, UseAbility(t.id, slot)))
-    return out, len({k for k, _, _ in out})
+    return out, 0
 
 
 @pytest.mark.parametrize("map_name,rnd", [("park", 25), ("mine", 28)])
@@ -242,6 +244,37 @@ def test_village_beacon_and_mortar_with_auras(gd, cfull, native_all, map_name, r
                    map_name=map_name)
     kinds, _ = _lockstep(gd, ms, 1200)
     assert "chain" in kinds
+
+
+def test_sold_farm_pending_randomfire_native(gd, cfull, native_all):
+    """[tv2-farm] Farms sold while their RandomFires wait keep firing from the removed tower (RandomFireState.user_tower,
+    shared by the farm's pending tasks; its RNG feeds the crates): native (package 0b's SellTower + package 3's
+    user_tower), digest-equal, never on Python."""
+    from bloonsim.match.actions import SellTower
+    from bloonsim.match.match import Match
+    from bloonsim.match.snapshot import clone_state
+
+    ms = _tower_zoo(gd, "BananaFarm", 2, "park", 6)  # farms fire at the next round start
+    probe = Match.from_state(clone_state(ms), gd)
+    owners: list[tuple[int, int]] = []
+    for _ in range(7200):
+        probe.step(1)
+        pend = {(s.index, k.owner_tower) for s in probe.state.sides for k in s.tasks.values()
+                if k.kind == "randomfire" and k.alive}
+        if pend:
+            owners = sorted(pend)
+            break
+    assert owners, "no pending RandomFire"
+    at = probe.tick - ms.tick + 1
+    acts = [(at, side, SellTower(tid)) for side, tid in owners]
+    for side, tid in owners:
+        probe.submit(side, [SellTower(tid)], at_tick=ms.tick + at)
+    probe.step(2)
+    assert not any(t.id == tid for side, tid in owners for t in probe.state.sides[side].towers.values())
+    assert any(getattr(k, "user_tower", None) is not None for s in probe.state.sides for k in s.tasks.values())
+    kinds, m = _lockstep(gd, ms, at + 300, actions=acts)
+    assert "randomfire" in kinds
+    assert not any(t.id == tid for side, tid in owners for t in m.state.sides[side].towers.values())
 
 
 def test_dartling_rocket_storm_ability(gd, cfull, native_all):

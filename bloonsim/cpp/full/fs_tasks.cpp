@@ -40,7 +40,10 @@ HitResult apply_damage(Ctx& c, Side& side, i64 row, i64 amount, int dtype, bool 
 // task context helpers (engine.tasks.TaskContext)
 // ------------------------------------------------------------------------------------------------------------
 
-Tower* tctx_tower(TCtx& t) { return t.has_tower ? t.side->tower(t.tower_id) : nullptr; }
+Tower* tctx_tower(TCtx& t) {
+    if (t.tower_ptr) return t.tower_ptr;  // a removed user tower (RandomFire)
+    return t.has_tower ? t.side->tower(t.tower_id) : nullptr;
+}
 
 // engine.projectiles.tower_rng_next: one MINSTD step of the firing tower's RNG; false when there is no tower
 bool tower_rng_next(Ctx& c, TCtx& t, i64* out) {

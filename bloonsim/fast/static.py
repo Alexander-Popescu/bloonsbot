@@ -127,7 +127,92 @@ def build_pack(gd: "GameData") -> dict[str, Any]:
     return {"bloons": _bloons(gd), "rules": rules, "rounds": _rounds(gd), "sends": sends, "powers": _powers(gd),
             "damage_flags": {str(k): int(v) for k, v in DAMAGE_TYPE_FLAGS.items()},
             "status_flags": {str(k): int(v) for k, v in STATUS_FLAGS.items()},
-            "monkey_town": (str(mt[0]), int(mt[1]), int(mt[2]))}
+            "monkey_town": (str(mt[0]), int(mt[1]), int(mt[2])),
+            "actions": _actions_pack(gd)}
+
+
+# ---- [C3] native tower actions (bloonsim/cpp/full/fs_actions.cpp) -------------------------------------------------
+
+#: rules the action validation reads (match.match._do_place / _do_upgrade / _do_sell, tower_price, sell_value)
+ACTION_RULE_FLOATS = ("price_modifier", "round_price_modifier", "sell_price_modifier", "round_sell_price_modifier")
+ACTION_RULE_BOOLS = ("compound_round_price", "can_upgrade_towers", "can_sell_any_towers", "should_allow_monkey_farmer")
+ACTION_RULE_INTS = ("max_upgrade_path1", "max_upgrade_path2")
+
+
+def _actions_pack(gd: "GameData") -> dict[str, Any]:
+    """Per tower type: base cost, upgrade prices, legal combos, the placement footprint (engine.placement.footprint_of);
+    the action rules; the valid target mode names (constants.TARGET_MODE_FLAGS)."""
+    from bloonsim.constants import TARGET_MODE_FLAGS
+    from bloonsim.engine.placement import footprint_of
+
+    r = gd.rules
+    rules: dict[str, Any] = {k: float(getattr(r, k)) for k in ACTION_RULE_FLOATS}
+    rules.update({k: bool(getattr(r, k)) for k in ACTION_RULE_BOOLS})
+    rules.update({k: int(getattr(r, k)) for k in ACTION_RULE_INTS})
+    towers = []
+    for name, td in gd.towers.items():
+        fp = footprint_of(gd, name)
+        prices = getattr(td, "upgrade_prices", ((), ()))
+        towers.append((str(name), float(td.base_cost), tuple(float(p) for p in prices[0]),
+                       tuple(float(p) for p in prices[1]),
+                       sorted((int(a), int(b)) for a, b in (getattr(td, "legal_combos", None) or ())),
+                       (bool(fp.in_water), bool(fp.on_land), bool(fp.on_path), bool(fp.anywhere),
+                        bool(fp.can_be_overlapped), bool(fp.use_radius), float(fp.radius), float(fp.w), float(fp.h))))
+    return {"rules": rules, "towers": towers, "target_modes": tuple(str(m) for m in TARGET_MODE_FLAGS)}
+
+
+def _life(gd: "GameData", type_name: str, seq: tuple[int, ...], rt: Any, tf: Any) -> dict[str, Any]:
+    """What PlaceTower / UpgradeTower / SetTargeting read from the resolved tower (engine.towers.create_tower,
+    apply_upgrade, _sync_weapons, match.allowed_target_modes). ``reason`` (empty = native) lists the lifecycle parts
+    fs_actions.cpp does not create: lifetimes, aircraft, CanBeOverlapped (draw sort order with several such types is
+    not a strict weak order), an upgrade-set target mode on a tower with TowerModifier tasks (the extra shot's
+    TerminateOnUserUpgrade modifiers end at once: engine.towers._fire_on_upgrade_target_mode)."""
+    from types import SimpleNamespace
+
+    from bloonsim.engine.towers import _has_aura, _upgrade_sets_target_mode
+    from bloonsim.match.match import allowed_target_modes
+    from bloonsim.unknowns import UnknownsConfig
+
+    td = gd.towers.get(type_name)
+    reasons = []
+    dur = tf("Duration", None)
+    if dur is not None and float(dur) > 0:
+        reasons.append("Duration")
+    if tf("AircraftList", ()):
+        reasons.append("AircraftList")
+    has_aura = _has_aura(rt)  # [pkg4] auras are native (fs_modifiers.cpp)
+    sets_mode = bool(seq) and _upgrade_sets_target_mode(gd, SimpleNamespace(type_name=type_name, upgrade_seq=tuple(seq)),
+                                                         seq[-1])
+
+    def _has_tm(tasks: Any) -> bool:
+        return any(t.type == "TowerModifier" or _has_tm(t.children) for t in tasks)
+
+    if sets_mode and any(w is not None and _has_tm(w.tasks) for w in rt.weapons):
+        reasons.append("upgrade TargetingMode with TowerModifier tasks")
+    if td is not None and bool(getattr(td, "can_be_overlapped", False)):
+        reasons.append("CanBeOverlapped")
+    tower = SimpleNamespace(type_name=type_name, upgrade_seq=tuple(seq))
+    fake_ms = SimpleNamespace(config=SimpleNamespace(unknowns=UnknownsConfig()))
+    tfm = rt.tower_fields.get("TargetingMode")
+    ammo = []
+    for w in rt.weapons:
+        p = w.params if w is not None else {}
+        ammo.append(None if w is None or p.get("TotalAmmo") is None else int(p.get("RemainingAmmo", p["TotalAmmo"])))
+    return {
+        "reason": ";".join(reasons),
+        "targeting": str(tf("TargetingMode", "First")),
+        "tf_mode": None if tfm is None else str(tfm),
+        "avail": [str(m) for m in (rt.tower_fields.get("AvailableTargetModes") or ())],
+        "allowed": [str(m) for m in allowed_target_modes(fake_ms, gd, tower)],  # type: ignore[arg-type]
+        "placement_seq": [int(s) for s in (tf("PlacementFiringSequence", ()) or ())],
+        "rotates": bool(tf("RotatesToTarget", True)),
+        "has_aura": bool(has_aura),
+        "swapped_last": [int(s) for s in rt.swapped_slots_last],
+        "active_slots": [bool(a) for a in rt.active_slots],
+        "sets_target_mode": sets_mode,
+        "placement_radius": float(tf("PlacementRadius", 0.0) or 0.0),
+        "new_ammo": ammo,
+    }
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -173,7 +258,7 @@ PACKAGE4_TOWER_TYPES: frozenset[str] = frozenset({"MonkeyVillage", "BombTower"})
 PACKAGE5_TOWER_TYPES: frozenset[str] = frozenset({"BananaFarm", "MonkeyFarmer"})
 #: TowerState.flags keys the C++ tower code reads / writes (fs_weapons.cpp, fs_towers.cpp)
 NATIVE_TOWER_FLAGS: frozenset[str] = frozenset({"has_aura", "seq_groups", "seq_pos", "rotation_deg", "rot_game",
-                                                "can_rotate", "facing",
+                                                "can_rotate", "facing", "sold",  # [C3] sold: fs_towers removal
                                                 "prev_target_pos"})  # [package 3] RandomFire path search
 #: WeaponState.private keys: FiresOnRoundEnd round count, [tv-super] weapon sprite angle and last fire direction
 NATIVE_WEAPON_PRIVATE: frozenset[str] = frozenset({"rounds_since_shot", "sprite_rot", "aim_dir"})
@@ -702,7 +787,24 @@ def compile_spec(gd: "GameData", type_name: str, seq: tuple[int, ...]) -> dict[s
         "fire_pos": _tower_fire_pos(gd, type_name, tuple(seq)),
         "placement_radius": float(tf("PlacementRadius", 0.0) or 0.0),  # [status] Vac pull, GoneTower
         "weapons": weapons,
+        "life": _life(gd, type_name, tuple(seq), rt, tf),
     }
+
+
+def _spec_compiler(gd_ref: "weakref.ref[Any]") -> Any:
+    """[C3] The callback fs_actions.cpp calls for the spec of an upgrade it has not seen: ``(type, seq) -> index``,
+    -1 when the spec does not compile (the tick then runs on Python)."""
+
+    def compile_cb(type_name: str, seq: tuple[int, ...]) -> int:
+        gd = gd_ref()
+        if gd is None:
+            return -1
+        try:
+            return ensure_spec(gd, data_for(gd), type_name, tuple(seq))
+        except (SpecUnsupported, LookupError, ValueError, TypeError):
+            return -1
+
+    return compile_cb
 
 
 def data_for(gd: "GameData") -> Any:
@@ -710,6 +812,7 @@ def data_for(gd: "GameData") -> Any:
     d = _DATA.get(gd)
     if d is None:
         d = lib_or_raise().Data(build_pack(gd))
+        d.set_spec_compiler(_spec_compiler(weakref.ref(gd)))
         _DATA[gd] = d
     return d
 
@@ -738,3 +841,7 @@ def ensure_map(gd: "GameData", data: Any, map_name: str, side: str, unknowns: An
     lut = np.ascontiguousarray(route_length_lut(routes), dtype=np.float32)
     data.add_map(map_name, side, packs, [int(n) for n in msd.spawn_nodes], pat, int(msd.bloon_send_path),
                  lut.tobytes())
+    mask = getattr(msd, "mask", None)  # [C3] engine.placement.can_place (data.mask.mask_allows)
+    if mask is not None:
+        px = np.ascontiguousarray(mask.px, dtype=np.uint8)
+        data.add_mask(map_name, side, int(mask.width), int(mask.height), px.tobytes())

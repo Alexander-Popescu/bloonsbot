@@ -83,6 +83,9 @@ struct ColTask {
     i64 target_bloon = 0;
     bool can_hit_camo = false;
     ModSnap snap;  // randomfire: RandomFireState.modifier_snapshot (package 4)
+    // [package 3] RandomFireState.user_tower: the removed owner (engine.towers.remove_tower), shared by every pending
+    // RandomFire of that tower like the Python object (nullptr = None)
+    std::shared_ptr<struct Tower> user_tower;
 };
 
 // engine.collectables.BankState (TowerState.bank)
