@@ -690,30 +690,90 @@ static bool vac_process(Ctx& c, Side& side, i64 row) {
 
 // ---- weapon statuses: IceShards / ViralFrost ----
 
-// the clone fire of a CWeaponStatusEffect needs the task layer (engine.weapons.fire_from_bloon); a live source tower
-// is refused by bridge.check_supported, so only the "removed tower" path runs here
-static void wse_fire(Ctx& c, Side& side, i64 row, u64 bit) {
-    Bloons& b = side.bloons;
-    StatusInst* st = st_find(b, row, bit);
-    if (bit == ST_VIRAL) {
-        if (st->depth == 0) return;  // depth > 0 is refused by the support check (GetLastBloon + fire)
-        static int k_nat = intern("native:ViralFrost.fire");
-        c.report(K::unimplemented, k_nat);
-        return;
-    }
-    Tower* t = st->has_src_tower ? side.tower(st->source_tower) : nullptr;
-    if (!t) {
-        static int k_knob = intern("weapon_status_without_tower");
-        c.report(K::unknown, k_knob, intern(status_name_c(bit)));
-        return;
-    }
-    static int k_nat = intern("native:weapon_status.fire");
-    c.report(K::unimplemented, k_nat);  // unreachable (support check)
-}
 static void remove_status_named(Ctx& c, Side& side, i64 row, u64 bit) {  // status.remove_status (Camo / Regen)
     if (bit == ST_CAMO) side.bloons.camo[row] = 0;
     else if (bit == ST_REGEN) side.bloons.regrow[row] = 0;
     remove_mask(c, side, row, bit);
+}
+
+// status._wse_tower: the live user tower (side.towers), else the reference reports the knob (a removed tower's clone
+// still fires in the game; not modelled)
+static Tower* wse_tower(Ctx& c, Side& side, const StatusInst& st) {
+    Tower* t = st.has_src_tower ? side.tower(st.source_tower) : nullptr;
+    if (!t) {
+        static int k_knob = intern("weapon_status_without_tower");
+        c.report(K::unknown, k_knob, intern(status_name_c(st.bit)));
+    }
+    return t;
+}
+
+static const double VIRAL_RADIUS = f32(8.0);  // status._VIRAL_RADIUS (GetLastBloon(position, 8.0))
+static const i64 WSE_SLOT_ICESHARDS = 3, WSE_SLOT_VIRAL = 4;  // status._WEAPON_STATUS_SLOT
+
+// [pkg1+] status._last_bloon: CBloonManager::GetLastBloon(pos, r) @0x100107be2 under the ViralFrost filter: the
+// eligible rows in range (camo and underground allowed) in grid scan order, minus the types immune to ViralFrost;
+// the best is replaced unless the candidate is strictly ahead (smaller distance to the end, or equal and more RBE)
+static i64 last_bloon(Ctx& c, Side& side, double x, double y, double r) {
+    std::vector<i64> rows;
+    rows_in_range(c.d, side, x, y, r, true, true, &rows);
+    const Bloons& b = side.bloons;
+    i64 best = -1;
+    float bd = 0.0f;
+    i64 brbe = 0;
+    for (i64 i : rows) {
+        const BloonType& bt = c.d.bloons[b.type_idx[i]];
+        if (bt.status_immunity_bits & ST_VIRAL) continue;
+        float d2e = dist_to_end(side, i);
+        i64 rbe = bt.rbe;
+        if (best >= 0 && (d2e < bd || (d2e == bd && rbe > brbe))) continue;
+        best = i;
+        bd = d2e;
+        brbe = rbe;
+    }
+    return best;
+}
+
+// [pkg1+] status._viral_fire (CViralFrostStatusEffect::FireWeapon @0x1001f8410): depth 0 -> nothing; the last bloon
+// within 8 that is strictly behind; a target already carrying ViralFrost ends the chain; else slot 4's clone fires at
+// it (Ice + ViralFrost), its Ice takes this remaining time (no longer permanent), its ViralFrost depth - 1 and this
+// remaining time; this effect's depth = 0. A missing tower returns before the depth reset (as the reference).
+static void viral_fire(Ctx& c, Side& side, i64 row) {
+    Bloons& b = side.bloons;
+    StatusInst* st = st_find(b, row, ST_VIRAL);
+    if (st->depth == 0) return;
+    i64 tgt = last_bloon(c, side, (double)b.x[row], (double)b.y[row], VIRAL_RADIUS);
+    if (tgt < 0) return;
+    if (!((double)b.distance[row] > (double)b.distance[tgt])) return;
+    if (!st_find(b, tgt, ST_VIRAL)) {
+        Tower* t = wse_tower(c, side, *st);
+        if (!t) return;
+        i64 depth = st->depth;
+        double rem = st->remaining;  // the fire touches only the target (strictly behind: another row)
+        fire_from_bloon(c, side, *t, WSE_SLOT_VIRAL, tgt, 0);
+        if (StatusInst* ice = st_find(b, tgt, ST_ICE)) {
+            ice->remaining = rem;
+            ice->permanent = false;
+        }
+        if (StatusInst* vir = st_find(b, tgt, ST_VIRAL)) {
+            vir->depth = depth - 1;
+            vir->remaining = rem;
+        }
+        st = st_find(b, row, ST_VIRAL);
+        if (!st) return;
+    }
+    st->depth = 0;
+}
+
+// status._wse_fire (FireWeapon, vtable +0x50): IceShards fires the clone of slot 3 at this bloon (its live tasks are
+// marked wse_src); ViralFrost passes the freeze on
+static void wse_fire(Ctx& c, Side& side, i64 row, u64 bit) {
+    if (bit == ST_VIRAL) {
+        viral_fire(c, side, row);
+        return;
+    }
+    StatusInst* st = st_find(side.bloons, row, bit);
+    Tower* t = wse_tower(c, side, *st);
+    if (t) fire_from_bloon(c, side, *t, WSE_SLOT_ICESHARDS, row, bit);
 }
 static void wse_apply(Ctx& c, Side& side, i64 row, u64 bit) {
     Bloons& b = side.bloons;

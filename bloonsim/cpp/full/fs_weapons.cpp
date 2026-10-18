@@ -309,6 +309,66 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w, bool 
     advance_sequence(*tt, slot);
 }
 
+// [pkg1+] engine.weapons.fire_from_bloon (CWeaponStatusEffect::FireWeapon @0x1001f918a, CViralFrostStatusEffect::
+// FireWeapon @0x1001f84ab): the status effect's clone of weapon `slot` fires at bloon `row`: the root tasks start at the
+// bloon, direction = bloon - CBaseTower::GetLaunchPosition (summed with no field origin, as the reference calls
+// launch_position(gd, tower)), the fire-time snapshot only (no per-fire modifiers), the spec's DisabledTasks (a
+// runtime private["disabled_tasks"] is refused by the support check). The tower's weapon state is untouched. With
+// `src_status` the live tasks the fire created get private["wse_src"] = (bloon id, status bit). False: no such slot.
+bool fire_from_bloon(Ctx& c, Side& side, Tower& t, i64 slot, i64 row, u64 src_status) {
+    const TowerSpec& ts = spec_of(c.s, t);
+    const WeaponSpec* w = ts.weapon(slot);
+    if (!w) return false;
+    const Bloons& b = side.bloons;
+    double bx = (double)b.x[row], by = (double)b.y[row];
+    double lx, ly;
+    launch_position(ts, t, 0.0, 0.0, &lx, &ly);
+    double heading = heading_to(lx, ly, bx, by);
+    i64 bid = b.id[row];
+    TCtx base;
+    base.side = &side;
+    base.owner_player = t.owner;
+    base.has_tower = true;
+    base.tower_id = t.id;
+    base.has_slot = true;
+    base.weapon_slot = slot;
+    base.ox = bx; base.oy = by;
+    base.has_target = true;
+    base.target_bloon = bid;
+    base.has_tp = true; base.tpx = bx; base.tpy = by;
+    base.has_row = true;
+    base.hit_row = row;
+    base.spec = t.spec;
+    base.ref_slot = slot;
+    base.has_heading = true;
+    base.heading = heading;
+    base.can_hit_camo = weapon_camo(t, ts, *w);
+    base.ug_ok = w->can_target_underground;
+    base.has_dir = true;
+    base.dir_x = f32(f32(bx) - f32(lx)); base.dir_y = f32(f32(by) - f32(ly)); base.dir_h = heading;
+    base.snap = take_snapshot(t);
+    size_t n0 = side.tasks.size(), np0 = side.pending_tasks.size();
+    for (int i = 0; i < (int)w->tasks.size(); i++) {
+        if (contains(w->disabled_tasks, i)) continue;
+        TCtx sub = base;
+        sub.path.assign(1, i);
+        run_task(c, w->tasks[i], sub);
+    }
+    if (src_status) {
+        // [tv2-ice] the tasks belong to the clone, deleted with the effect (~CWeaponStatusEffect @0x1001f8f23)
+        static int k_wse_src = intern("wse_src");
+        auto mark = [&](Task& k) {
+            if (k.kind == TK_PROJECTILE)
+                dset(k.p.priv, k_wse_src, Val::tuple({Val::in(bid), Val::in((i64)src_status)}));
+            else
+                c.report(K::unimplemented, intern("native:wse_src"));  // unreachable: IceShards fires projectiles only
+        };
+        for (size_t k = n0; k < side.tasks.size(); k++) mark(side.tasks[k]);
+        for (size_t k = np0; k < side.pending_tasks.size(); k++) mark(side.pending_tasks[k]);
+    }
+    return true;
+}
+
 // ------------------------------------------------------------------------------------------------------------
 // the state machine (engine.weapons.process_weapon / _process_weapon)
 // ------------------------------------------------------------------------------------------------------------
