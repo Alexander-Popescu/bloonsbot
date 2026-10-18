@@ -243,8 +243,10 @@ the priors yet (wiring is B6).
 **Validation.** Per match: the stored inputs hash to the record's fingerprint; a fresh extraction gives the same
 fingerprints; the deriver's sends equal the sent waves seen in the receivers' queues (bloonset, camo, regrow, tick,
 for every send); and the stored inputs replayed through the simulator in spectator mode reach the same first
-divergence as freshly derived ones (park: no divergence through trace tick 16157, first divergence 16158, a
-Dartling projectile's y by 4e-4 px).
+divergence as freshly derived ones. `--validate` on the three traces (2026-10-18): all checks pass; stored and fresh
+inputs replay identically, with no rejected action, up to the known sim gaps: park clean through trace tick 16157
+(first divergence 16158, a Dartling projectile's y by 4e-4 px), mine through 12636 (12637, projectile count), swamp
+through 2972 (2973, a Heli aircraft dart's x; v3 trace, Heli cursor solved from fire samples).
 
 **Numbers from the first three traces** (Battles TV, Arena; mine and park default rules, swamp Speed Bananza):
 mine 245 decisions / 180 sends / 15 rush events, park 402 / 292 / 13, swamp 1302 / 163 / 10. Default rules (28 rush
