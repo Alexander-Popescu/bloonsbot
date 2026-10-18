@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -214,6 +215,10 @@ def test_step_releases_the_gil_on_a_tower_free_field(gd, cfull):
 
     def run(release: bool):
         prev = cfull.set_release_gil(release)
+        # With the GIL held, the spinning thread still runs at every interpreter switch (5 ms by default); on a
+        # loaded machine the step takes long enough for that to blur the comparison, so switch rarely here.
+        prev_interval = sys.getswitchinterval()
+        sys.setswitchinterval(1.0)
         try:
             sim = bridge.to_sim(_idle_state(gd), gd)
             count = [0]
@@ -235,6 +240,7 @@ def test_step_releases_the_gil_on_a_tower_free_field(gd, cfull):
             th.join()
             return sim, during, stats
         finally:
+            sys.setswitchinterval(prev_interval)
             cfull.set_release_gil(prev)
 
     s_on, during_on, st_on = run(True)
