@@ -58,7 +58,7 @@ def _python_tick(m: "Match", why: FallbackReason, strict: bool, counts: "Counter
     if strict:
         raise NativeRequired(why, tick=m.state.tick)
     m._step_one()
-    counts[why] += 1
+    counts[why.counted()] += 1
     FALLBACK_TICKS[why.kind] += 1
 
 

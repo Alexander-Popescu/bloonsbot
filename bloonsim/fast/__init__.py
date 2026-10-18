@@ -106,6 +106,10 @@ class FallbackReason(str):
     def __getnewargs__(self) -> tuple[Any, ...]:  # pickle
         return (self.kind, self.detail, self.tower_id)
 
+    def counted(self) -> "FallbackReason":
+        """The counter key: the same reason without ``tower_id`` (one entry per kind + detail)."""
+        return self if self.tower_id is None else FallbackReason(self.kind, self.detail)
+
     @property
     def label(self) -> str:
         t = f" (tower {self.tower_id})" if self.tower_id is not None else ""

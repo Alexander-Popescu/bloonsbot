@@ -102,7 +102,7 @@ class Rollout:
             raise NativeRequired(why, tick=self._ms.tick)
         self._py_match()._step_one()
         self.python_ticks += 1
-        self.fallback_counts[why] += 1
+        self.fallback_counts[why.counted()] += 1
         FALLBACK_TICKS[why.kind] += 1
 
     def _sync(self) -> None:
