@@ -1152,9 +1152,8 @@ static void live_sacrifice(Ctx& c, Side& side, Task& task) {
 
 // engine.tasks.run_task: the fire-time registry. Every TaskType code here is compiled by bloonsim/fast/static.py
 // (_node); a type without a case is refused there (SpecUnsupported "task:<type>"), so the default is unreachable.
-// TODO(wave 2): LaunchAircraft (fs_aircraft.cpp), CreateTower (fs_subtowers.cpp). Package 3 still refuses
-// (static.py): ChangeSubtaskEnabled, Sacrifice, BloonAdjustment / BoostReducer / PlayerDamage, BloonSpawnedEvent,
-// RandomFire with OnlyTargetPlacementLocations.
+// Still refused by static.py: LaunchAircraft (launched aircraft), ChangeSubtaskEnabled, BloonAdjustment /
+// BoostReducer / PlayerDamage (Cobra), TransferGame / RedeployTower (binary_only in the reference).
 void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
     switch (node.type) {
         case TT_COSMETIC: return;     // Effect / TextEffect / AddChildSprite / ParticleEffect without sub-tasks
@@ -1287,7 +1286,6 @@ static void live_aoe(Ctx& c, Side& side, Task& task) {
 
 // one live task's Process: the live-kind registry (engine.tasks.LIVE_PROCESSORS). Kinds the C++ engine does not
 // model are refused by bloonsim/fast/bridge.py _task_reason.
-// TODO(wave 2): "sacrifice", "bloon_spawned_event", ... (one TaskKind each)
 static void process_live(Ctx& c, Side& side, Task& task) {
     switch (task.kind) {
         case TK_PROJECTILE: process_projectile(c, side, task); return;
