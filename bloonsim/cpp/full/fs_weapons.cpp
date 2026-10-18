@@ -93,7 +93,7 @@ static void weapon_sprite_draw(Side& side, Tower& t, WeaponSt& ws, const WeaponS
     dset(ws.priv, K2::sprite_rot, Val::fl(rot));
 }
 
-static bool begin_firing(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
+bool begin_firing(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
     // [fix-manual] CWeapon::BeginFiring @0x10036d284-0x10036d2de
     bool ok = ws.has_target || !w.requires_target || (w.can_fire_no_target_round && round_active(side));
     if (!ok) return false;
@@ -166,7 +166,7 @@ static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const TowerSpec& ts,
 // Fire (engine.weapons.fire)
 // ------------------------------------------------------------------------------------------------------------
 
-static void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
+void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
     // [tv-bucc] CWeapon::Fire 0x10036dbbc-0x10036dbe1: MaxShots != 0 and shots >= MaxShots -> nothing is created or
     // counted (the caller still enters cooldown)
     if (w.has_max_shots && w.max_shots != 0 && ws.shots_this_round >= w.max_shots) return;

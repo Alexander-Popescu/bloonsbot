@@ -328,8 +328,8 @@ def test_native_every_upgrade_sequence(gd, cfull, wave1, tower):
 
 
 def test_native_tower_actions_identical(gd, cfull, wave1):
-    """Tower actions run on Python for their tick (PlaceTower, UpgradeTower, SetTargeting, SetAimPoint, SellTower with
-    live projectiles); the Rollout goes back to C++ right after each one and stays digest-equal."""
+    """[C3] Tower actions (PlaceTower, UpgradeTower, SetTargeting, SetAimPoint, SellTower with live projectiles) are
+    applied by fs_actions.cpp: the Rollout never leaves C++ and stays digest-equal."""
     from bloonsim.fast import Rollout
     from bloonsim.match.actions import PlaceTower, SellTower, SetAimPoint, SetTargeting, UpgradeTower
 
@@ -361,7 +361,7 @@ def test_native_tower_actions_identical(gd, cfull, wave1):
         assert r.digest() == m.digest(), m.tick
     accepted = [a for a in m.state.action_results if a.accepted]
     assert len(accepted) >= 9, [(a.action, a.reason) for a in m.state.action_results]
-    assert 0 < r.python_ticks <= len(plan) and r.is_native
+    assert r.python_ticks == 0 and r.is_native
 
 
 @pytest.mark.parametrize("towers,tiers,rnd,map_name", NATIVE_ZOOS[:2])
@@ -564,21 +564,22 @@ def test_analysis_fork_fast_equals_python(gd, cfull, monkeypatch, towers):
 
 
 def test_rollout_python_fallback(gd, cfull):
-    """A PlaceTower in a Rollout: that tick (and every later tick with a tower) runs on Python, results identical."""
+    """A PlaceTower in a Rollout: [C3] applied natively for a native tower type; with the native set empty that tick
+    (and every later tick with a tower) runs on Python. Results identical."""
     from bloonsim.fast import Rollout
     from bloonsim.match.actions import PlaceTower
 
     m = _idle_match(gd, "py", "park", digest_every=0)
     m.step(1200)
     r = Rollout(m.state, gd)
-    a = PlaceTower("DartMonkey", 60.0, 150.0)  # applied on Python, then back to C++ (a supported tower)
+    a = PlaceTower("DartMonkey", 60.0, 150.0)
     m.submit(0, [a], at_tick=m.tick + 30)
     r.submit(0, a, at_tick=r.tick + 30)
     m.step(600)
     r.step(600)
     assert r.digest() == m.digest()
     # with bridge.NATIVE_TOWERS off the tower keeps the Rollout on Python from the placement on
-    assert r.python_ticks > 0 and r.is_native == _native_towers()
+    assert (r.python_ticks == 0) == _native_towers() and r.is_native == _native_towers()
     assert len(r.state.sides[0].towers) == 1
     # a field with an unsupported tower runs on Python, tick by tick
     from .helpers import zoo_state

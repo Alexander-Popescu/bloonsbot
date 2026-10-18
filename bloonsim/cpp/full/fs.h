@@ -325,6 +325,8 @@ struct Rules {
 
 // ---- stage 2: towers, weapons, task trees (compiled per resolved tower by bloonsim/fast/static.py) ----
 
+#include "fs_actions.h"  // [C3] native tower actions: tower table, masks, TowerLife
+
 // A TargetingFilter (engine.targeting.filter_accepts): Include/Exclude by BloonType and StatusEffect
 struct Filter {
     bool active = false;
@@ -433,6 +435,7 @@ struct TowerSpec {
     bool has_fire_pos = false;
     double fp_a0 = 0.0, fp_r = 0.0;
     std::vector<std::unique_ptr<WeaponSpec>> weapons;  // by slot (nullptr = empty)
+    TowerLife life;  // [C3] fs_actions.cpp
     const WeaponSpec* weapon(i64 slot) const {
         return slot >= 0 && slot < (i64)weapons.size() ? weapons[slot].get() : nullptr;
     }
@@ -463,6 +466,7 @@ struct Data {
     // UnknownsConfig.monkey_town_upgrade
     int mt_type = -1;
     i64 mt_path = 0, mt_tier = 3;
+    ActData act;  // [C3] native tower actions (fs_actions.cpp)
     i64 damage_flag(int type_name) const {
         auto it = damage_flags.find(type_name);
         return it == damage_flags.end() ? 0 : it->second;
@@ -739,6 +743,7 @@ struct Player {
     i64 synced_lives = 0;
     Stats stats;
     double net_tick_timer = 0;
+    std::vector<int> loadout_towers;  // [C3] MatchConfig.loadouts[index].towers (PlaceTower's loadout test)
 };
 
 struct RoundTimer {
@@ -786,11 +791,25 @@ struct ResultRec {
 struct PendingAction {
     i64 tick = 0, player = 0, seq = 0;
     PyObject* obj = nullptr;  // owned
-    int kind = 0;             // 0 = unsupported natively, 1 = SendBloons, 2 = ActivatePower
+    // 0 = unsupported natively, 1 = SendBloons, 2 = ActivatePower; [C3] (fs_actions.cpp, PA_* codes) 3 PlaceTower,
+    // 4 UpgradeTower, 5 SellTower, 6 SetTargeting, 7 SetAimPoint, 8 UseAbility, 9 TowerCommand, 10 CollectAt,
+    // 11 WithdrawBank
+    int kind = 0;
     int bloonset = -1;
     bool camo = false, regrow = false;
     int power = -1;
     bool has_xy = false;
+    // [C3] tower actions (bridge.pending_pack "extra" tuple)
+    int str_arg = -1;          // PlaceTower type / SetTargeting mode / TowerCommand command (interned)
+    double x = 0, y = 0;       // PlaceTower / SetAimPoint / CollectAt
+    i64 tower_id = 0;
+    i64 path = 0;              // UpgradeTower
+    bool has_rng = false;      // UpgradeTower.rng_state is not None
+    bool has_slot = false;     // UseAbility.slot
+    i64 slot = 0;
+    bool has_target_tower = false;  // UseAbility.target_tower_id
+    i64 target_tower = 0;
+    int spec = -1;             // PlaceTower: the (type, ()) spec index, -1 = a type fs_actions.cpp cannot create
 };
 struct ActionRes {
     i64 tick = 0, player = 0, seq = 0;
@@ -889,12 +908,20 @@ extern int First, Last, Close, AnyInRange, Strong, Any, ManualActive, ManualPass
 extern int k_tower, k_subtower, k_aircraft, k_power, Forward;
 extern int Ice, Piercing;
 extern int rot_game, sprite_rot, aim_dir, wpos, fdir;
+extern int sold, gone_tower, weapon_detached;
 }  // namespace K2
 
 // engine (fs_*.cpp)
 void step_tick(State& s, bool skip_apply);  // one Match._step_one (APPLY_ACTIONS natively unless skip_apply)
 // returns false when a due pending action cannot be applied natively (the caller falls back to Python)
 bool due_actions_native(const State& s);
+// [C3] native tower actions (fs_actions.cpp): the pre-tick check of the due PlaceTower / UpgradeTower / ... actions,
+// their application in APPLY_ACTIONS, the action type name of a PendingAction kind (ACTION_REJECTED events)
+bool tower_actions_precheck(const State& s);
+ActionRes apply_tower_action(Ctx& c, const PendingAction& a);
+int pending_action_name(int kind);
+// [C3] the sold-tower removal after its Process in the TOWERS phase (engine.towers.remove_tower)
+void remove_tower(Ctx& c, Side& side, i64 tower_id);
 
 // towers / tasks (fs_targeting / fs_tasks / fs_projectiles / fs_weapons / fs_towers.cpp; internals: fs_decl.h)
 void init_keys2();

@@ -2,10 +2,12 @@
 //
 //   Data(pack)                    static GameData tables (bloonsim/fast/static.py)
 //   Data.add_map(...)             one map side's routes
+//   Data.add_mask(...)            [C3] one map side's placement mask; Data.set_spec_compiler(fn) upgrade specs
 //   Sim(data, state_pack)         a MatchState imported by bloonsim/fast/bridge.py
-//   Sim.step(n, skip_apply)       up to n ticks -> (ticks run, code): 0 done, 1 match over, 2 a due action needs Python
+//   Sim.step(n, skip_apply, stop) up to n ticks -> (ticks run, code): 0 done, 1 match over, 2 a due action needs
+//                                 Python, 3 a stop condition holds ([C3] StopWhen)
 //   Sim.clone() / Sim.dump()      copy / export pack
-//   Sim.submit(...)               queue a natively applied action (SendBloons, Bloon Boost)
+//   Sim.submit(...)               queue a natively applied action (SendBloons, Bloon Boost, [C3] tower actions)
 //   accessors for rollouts: tick, lives(p), game_over(p), cash(p), result(), queue_len(side), ...
 #include "fs.h"
 
@@ -19,6 +21,7 @@
 #include "fs_projectiles.cpp"
 #include "fs_weapons.cpp"
 #include "fs_towers.cpp"
+#include "fs_actions.cpp"  // [C3] native tower actions
 
 namespace fs {
 
@@ -89,8 +92,30 @@ static PyObject* data_spec_index(PyData* self, PyObject* key) {
     return PyLong_FromLong(it->second);
 }
 
+static PyObject* data_add_mask_py(PyData* self, PyObject* args) {
+    if (!data_add_mask(self->d->get(), args)) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "bad mask pack");
+        return nullptr;
+    }
+    Py_RETURN_NONE;
+}
+static PyObject* data_set_spec_compiler(PyData* self, PyObject* fn) {
+    ActData& A = (*self->d)->act;
+    PyObject* old = A.spec_compiler;
+    A.spec_compiler = nullptr;
+    if (fn != Py_None) {
+        Py_INCREF(fn);
+        A.spec_compiler = fn;
+    }
+    Py_XDECREF(old);
+    Py_RETURN_NONE;
+}
+
 static PyMethodDef DATA_METHODS[] = {
     {"add_spec", (PyCFunction)data_add_spec_py, METH_VARARGS, "Add a compiled tower spec -> index."},
+    {"add_mask", (PyCFunction)data_add_mask_py, METH_VARARGS, "[C3] Add one map side's placement mask."},
+    {"set_spec_compiler", (PyCFunction)data_set_spec_compiler, METH_O,
+     "[C3] (type, seq) -> spec index or -1, called for an upgrade spec not compiled yet."},
     {"spec_index", (PyCFunction)data_spec_index, METH_O, "Index of a spec key, or None."},
     {"add_map", (PyCFunction)data_add_map_py, METH_VARARGS, "Add one map side (routes, spawn nodes)."},
     {"has_map", (PyCFunction)data_has_map, METH_VARARGS, "Whether a map side is loaded."},
@@ -126,15 +151,60 @@ static void sim_dealloc(PySim* self) {
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
 
-static PyObject* sim_step(PySim* self, PyObject* args) {
+// [C3] native stop conditions of Sim.step (bloonsim/fast/rollout.py StopWhen): stop = (lives_below_0, lives_below_1,
+// round_reached, queue_empty_side), each an int or None. Checked before every tick (also the first): a player's
+// lives < N, round.current >= R, or field S has an empty send queue and no sent wave in flight toward it.
+struct StopWhen {
+    bool any = false;
+    bool has_lives[2] = {false, false};
+    i64 lives[2] = {0, 0};
+    bool has_round = false;
+    i64 round = 0;
+    bool has_queue = false;
+    i64 queue_side = 0;
+};
+
+static bool stop_from(PyObject* o, StopWhen* w) {
+    if (!o || o == Py_None) return true;
+    Seq t(o);
+    if (!t.ok() || t.size() != 4) { PyErr_SetString(PyExc_ValueError, "stop must be a 4-tuple"); return false; }
+    if (!opt_i64(t[0], &w->has_lives[0], &w->lives[0]) || !opt_i64(t[1], &w->has_lives[1], &w->lives[1]) ||
+        !opt_i64(t[2], &w->has_round, &w->round) || !opt_i64(t[3], &w->has_queue, &w->queue_side))
+        return false;
+    w->any = w->has_lives[0] || w->has_lives[1] || w->has_round || w->has_queue;
+    return true;
+}
+
+static bool stop_hit(const State& s, const StopWhen& w) {
+    for (int p = 0; p < 2; p++)
+        if (w.has_lives[p] && s.players[p].lives < w.lives[p]) return true;
+    if (w.has_round && s.round.current >= w.round) return true;
+    if (w.has_queue) {
+        int side = (int)(w.queue_side & 1);
+        if (!s.sides[side].spawner.send_queue.empty()) return false;
+        for (auto& m : s.network)
+            if (m.kind == K::sent_wave && m.sender == 1 - side) return false;
+        return true;
+    }
+    return false;
+}
+
+// step(n, skip_first=False, stop=None) -> (ticks run, code): 0 done, 1 match over, 2 a due action needs Python,
+// 3 a stop condition holds
+static PyObject* sim_step(PySim* self, PyObject* args, PyObject* kwargs) {
+    static const char* kwlist[] = {"n", "skip_first", "stop", nullptr};
     long long n;
     int skip_first = 0;
-    if (!PyArg_ParseTuple(args, "L|p", &n, &skip_first)) return nullptr;
+    PyObject* stop = nullptr;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "L|pO", (char**)kwlist, &n, &skip_first, &stop)) return nullptr;
+    StopWhen w;
+    if (!stop_from(stop, &w)) return nullptr;
     State& s = *self->s;
     long long ran = 0;
     int code = 0;
     while (ran < n) {
         if (s.result.set) { code = 1; break; }
+        if (w.any && stop_hit(s, w)) { code = 3; break; }
         bool skip = skip_first && ran == 0;
         if (!skip && !due_actions_native(s)) { code = 2; break; }
         step_tick(s, skip);
@@ -142,6 +212,7 @@ static PyObject* sim_step(PySim* self, PyObject* args) {
         ran++;
     }
     if (code == 0 && s.result.set) code = 1;
+    if (code == 0 && w.any && stop_hit(s, w)) code = 3;
     return Py_BuildValue("(Li)", ran, code);
 }
 
@@ -164,17 +235,19 @@ static PyObject* sim_clear_log(PySim* self, PyObject*) {
 
 // submit(stamped, tick, player, seq, kind, bloonset|None, camo, regrow, power|None)
 static PyObject* sim_submit(PySim* self, PyObject* args) {
-    PyObject *obj, *bs, *pw;
+    PyObject *obj, *bs, *pw, *extra = Py_None;
     long long tick, player, seq;
     int kind, camo, regrow;
-    if (!PyArg_ParseTuple(args, "OLLLiOppO", &obj, &tick, &player, &seq, &kind, &bs, &camo, &regrow, &pw)) return nullptr;
+    if (!PyArg_ParseTuple(args, "OLLLiOppO|O", &obj, &tick, &player, &seq, &kind, &bs, &camo, &regrow, &pw, &extra))
+        return nullptr;
     PendingAction a;
-    a.obj = obj;
-    Py_INCREF(obj);
     a.tick = tick; a.player = player; a.seq = seq; a.kind = kind;
     a.bloonset = bs == Py_None ? -1 : intern(bs);
     a.camo = camo; a.regrow = regrow;
     a.power = pw == Py_None ? -1 : intern(pw);
+    if (!pending_extra_from(extra, &a)) return nullptr;  // [C3] tower action arguments
+    a.obj = obj;
+    Py_INCREF(obj);
     auto& v = self->s->pending;
     size_t pos = v.size();
     for (size_t i = 0; i < v.size(); i++) {
@@ -248,7 +321,8 @@ static PyObject* sim_get_next_pending_tick(PySim* self, void*) {
 }
 
 static PyMethodDef SIM_METHODS[] = {
-    {"step", (PyCFunction)sim_step, METH_VARARGS, "Run up to n ticks -> (ticks run, code)."},
+    {"step", (PyCFunction)(void (*)(void))sim_step, METH_VARARGS | METH_KEYWORDS,
+     "step(n, skip_first=False, stop=None) -> (ticks run, code): 0 done, 1 match over, 2 needs Python, 3 stopped."},
     {"clone", (PyCFunction)sim_clone, METH_NOARGS, "Independent copy."},
     {"dump", (PyCFunction)sim_dump, METH_NOARGS, "Export pack (bloonsim/fast/bridge.py)."},
     {"clear_log", (PyCFunction)sim_clear_log, METH_NOARGS, "Forget the new events / action results."},
@@ -287,6 +361,7 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     using namespace fs;
     init_keys();
     init_keys2();
+    init_keys_actions();
     DataType.tp_name = "bloonsim._cfull.Data";
     DataType.tp_basicsize = sizeof(PyData);
     DataType.tp_flags = Py_TPFLAGS_DEFAULT;
@@ -310,7 +385,8 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     PyModule_AddObject(m, "Sim", (PyObject*)&SimType);
     // bump with every pack-format change; bloonsim/fast ignores a stale build
     // 3: spawner tuple without head_starts_next_tick (G4); 4: tower spec packs with fire positions, TargetsIndependently,
-    // MultiFire offset angles (wave 1 re-sync)
-    PyModule_AddIntConstant(m, "ABI", 4);
+    // MultiFire offset angles (wave 1 re-sync); 5: [C3] native tower actions (pending extra tuple, loadouts in the
+    // config tuple, the actions pack, spec "life", Data.add_mask / set_spec_compiler, Sim.step stop)
+    PyModule_AddIntConstant(m, "ABI", 5);
     return m;
 }
