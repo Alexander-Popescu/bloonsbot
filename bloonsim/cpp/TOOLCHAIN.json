@@ -1,0 +1,41 @@
+{
+ "about": "[C7] Pinned toolchain of bloonsim/_ccore and bloonsim/_cfull (this machine is the reference platform). tools/build_core.py fails when the compiler family / major version or the flags differ (override: --allow-toolchain-drift, recorded in _cfull.BUILD_INFO); --pin-toolchain rewrites this file. python / numpy / compiler version are recorded, a difference there is a warning.",
+ "compiler": {
+  "command": "clang++",
+  "family": "Apple clang",
+  "major": 17,
+  "version": "17.0.0",
+  "version_line": "Apple clang version 17.0.0 (clang-1700.6.3.2)",
+  "target": "arm64-apple-darwin25.5.0"
+ },
+ "flags": {
+  "link": [
+   "-bundle",
+   "-undefined",
+   "dynamic_lookup"
+  ],
+  "std": [
+   "-std=c++17"
+  ],
+  "release": [
+   "-O2",
+   "-DNDEBUG"
+  ],
+  "debug": [
+   "-O0",
+   "-g"
+  ],
+  "common": [
+   "-ffp-contract=off",
+   "-fno-fast-math",
+   "-fno-unsafe-math-optimizations",
+   "-fPIC",
+   "-Wall",
+   "-Wno-unused-function",
+   "-fvisibility=hidden"
+  ]
+ },
+ "python": "3.14.6",
+ "numpy": "2.5.3",
+ "platform": "darwin-arm64"
+}

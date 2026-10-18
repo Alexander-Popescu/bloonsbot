@@ -1,0 +1,55 @@
+{
+ "about": "Fallback reasons (C++-side ticks run on Python) still expected in the CI engine-diff streams (tests/ci/test_engine_diff_streams.py, tools/diff_streams.py). kind = FallbackReason.kind, detail = fnmatch glob on FallbackReason.detail, streams = StreamSpec ids it was seen in. A reason no entry matches fails the tests; an entry whose streams ran without it is reported stale. Refresh: tools/diff_streams.py --preset fast --update-allowlist (and --preset slow).",
+ "entries": [
+  {
+   "kind": "action",
+   "detail": "ActivatePower TowerPower_Boost (non-Bloon powers: package 8)",
+   "streams": [
+    "random:park:s3:r-:t2400",
+    "random:the_rift:s2:r-:t2400"
+   ],
+   "note": ""
+  },
+  {
+   "kind": "action",
+   "detail": "ActivatePower TrackPower_RedHotSpikes (non-Bloon powers: package 8)",
+   "streams": [
+    "random:park:s3:r-:t2400"
+   ],
+   "note": ""
+  },
+  {
+   "kind": "action",
+   "detail": "PlaceTower SpikeFactory (type not native or its spec does not compile)",
+   "streams": [
+    "random:park:s3:r-:t2400"
+   ],
+   "note": ""
+  },
+  {
+   "kind": "action",
+   "detail": "SellTower (RoundSellPriceModifier, or a GoneTower read by statuses)",
+   "streams": [
+    "random:the_rift:s2:r-:t2400"
+   ],
+   "note": ""
+  },
+  {
+   "kind": "action",
+   "detail": "UpgradeTower (the upgraded spec does not compile or its lifecycle is not native)",
+   "streams": [
+    "random:park:s3:r-:t2400",
+    "random:the_rift:s2:r-:t2400"
+   ],
+   "note": ""
+  },
+  {
+   "kind": "task",
+   "detail": "projectile reference",
+   "streams": [
+    "random:park:s3:r-:t2400"
+   ],
+   "note": ""
+  }
+ ]
+}
