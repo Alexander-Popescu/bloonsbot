@@ -67,6 +67,14 @@ class SearchConfig:
     #: lethal one becomes a kill order whose sends wait for the cash (eco and plan purchases pause meanwhile)
     kill_save_horizon_s: float = 0.0
 
+    # ---- planner: the eco/build line between threats (decision/planner.py) ----
+    #: play the map's searched line (decision/plans/<map>.json; else the base strategy as a line) through
+    #: ``planner.Planner``; False = the scripted base plan (the old path)
+    planner: bool = False
+    #: re-plan the line's next steps when a threat check fails (pulled-forward steps, eco hold) instead of a
+    #: one-off defence order / eco pause
+    planner_replan: bool = True
+
     def with_(self, **kw: object) -> "SearchConfig":
         return replace(self, **kw)
 
@@ -77,6 +85,7 @@ PRESETS: dict[str, SearchConfig] = {
     "attack_only": SearchConfig(name="attack_only", defence=False),
     "off": SearchConfig(name="off", defence=False, attack=False),
     "fast": SearchConfig(name="fast", strip_other=True),
+    "planner": SearchConfig(name="planner", planner=True, base_rushes=False),
 }
 
 

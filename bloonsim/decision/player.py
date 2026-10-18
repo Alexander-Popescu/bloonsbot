@@ -30,6 +30,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Sequence
 
 from bloonsim.decision.config import SearchConfig
+from bloonsim.decision.lines import LineMixin
 from bloonsim.match.actions import ActivatePower, PlaceTower, SendBloons, UpgradeTower
 from bloonsim.players.scripted import ScriptedPlayer, _Budget, _Pending
 
@@ -79,9 +80,13 @@ class _Due:
     payload: Any
 
 
-class SearchPlayer(ScriptedPlayer):
+class SearchPlayer(LineMixin, ScriptedPlayer):
     """See the module docstring. ``SearchPlayer(SearchConfig(), gd=gd)``; call :meth:`bind_match` before the match
-    starts to enable the searches (``bloonsim.decision.arena.play`` does)."""
+    starts to enable the searches (``bloonsim.decision.arena.play`` does).
+
+    ``SearchConfig.planner``: the plan between threats is the map's searched line (``decision.planner.Planner``,
+    played through ``lines.LineMixin``) and a failed threat check re-plans the line's next steps; off, the base
+    strategy's script is the plan (the old path; ``LineMixin`` is then inert)."""
 
     name = "search"
 
@@ -97,6 +102,11 @@ class SearchPlayer(ScriptedPlayer):
         self._executor = executor
         self._match: Any = None
         self._me: int | None = None
+        self.line_planner: Any = None
+        if self.scfg.planner:
+            from bloonsim.decision.planner import Planner
+
+            self.line_planner = Planner(fallback=self.scfg.base, replan=self.scfg.planner_replan)
         self._init_search_state()
 
     # ------------------------------------------------------------------ lifecycle
@@ -127,6 +137,8 @@ class SearchPlayer(ScriptedPlayer):
         self._me = index
 
     def reset(self, info: "MatchInfo") -> None:
+        if self.line_planner is not None:  # the line decides the build order: attach it before the step state
+            self.line_planner.attach(self, info.map_name, rushes=self.scfg.base_rushes)
         super().reset(info)
         from bloonsim.decision.executor import InlineExecutor
         from bloonsim.decision.opponent import OpponentModel
@@ -299,6 +311,8 @@ class SearchPlayer(ScriptedPlayer):
                 if rep.safe:
                     self._danger_until = -1
                     continue
+                if self.line_planner is not None and self.line_planner.on_unsafe(self, obs, rep, fix):
+                    continue  # handled by a line change (logged in self.orders)
                 if fix is not None and fix.choice is not None:
                     if self._defence is None or self._defence.cand.label != fix.choice.label:
                         self._defence = DefenceOrder(cand=fix.choice, created=obs.tick,
@@ -519,6 +533,9 @@ class SearchPlayer(ScriptedPlayer):
         if aw:
             by["act"] = {"n": len(aw), "p50_s": round(aw[len(aw) // 2], 4),
                          "p95_s": round(aw[int(len(aw) * 0.95)], 4), "max_s": round(aw[-1], 3)}
-        return {"thinks": by, "orders": self.orders[:60], "n_orders": len(self.orders),
-                "model": self.model.error_summary() if self.model is not None else {},
-                "rejects": dict(self.stats.get("rejects", {}))}
+        out = {"thinks": by, "orders": self.orders[:60], "n_orders": len(self.orders),
+               "model": self.model.error_summary() if self.model is not None else {},
+               "rejects": dict(self.stats.get("rejects", {}))}
+        if self.line_planner is not None:
+            out["plan"] = self.line_planner.changes[:60]
+        return out
