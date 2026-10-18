@@ -88,7 +88,7 @@ class SearchConfig:
 
     # ---- belief and checkpoints (decision/belief.py, decision/checkpoints.py, DESIGN.md "Belief and checkpoints") --
     #: "interval": OpponentBelief (true cash / income intervals from the Observation, send inference from the
-    #: bloons on our track); "ledger": the old OpponentModel (reads SEND_STARTED from the match)
+    #: bloons on our track); "ledger": the old OpponentModel (sends from Observation.own_field_sends)
     belief: str = "interval"
     #: eco keeps the checkpoint reserve R(t) and the plan steps a checkpoint needs are bought by its deadline
     checkpoint_reserve: bool = False

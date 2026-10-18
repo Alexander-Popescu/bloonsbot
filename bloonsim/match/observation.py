@@ -9,6 +9,7 @@ UI renders from the human's Observation, so it shows no more than the game would
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from bloonsim.match.actions import ActionResult
@@ -127,6 +128,11 @@ class Observation:
     action_results: tuple[ActionResult, ...]  # own results since the previous observation
     match_over: bool
     winner: int | None
+    #: the opponent's sends seen on my own track (always visible, every VisibilityConfig): one entry
+    #: ``(first_tick, bloonset, bloon, spawned, quantity, new)`` per wave that put its first bloon on my track since the
+    #: previous observation (``new`` True) and for the wave spawning now (the queue head, once its first bloon is out;
+    #: ``new`` False when it was already listed). See :func:`own_field_sends` and docs/decision/DESIGN.md "Observation".
+    own_field_sends: tuple[tuple[int, str, str, int, int, bool], ...] = ()
 
 
 def build_observation(ms: "MatchState", gd: "GameData", player: int, visibility: "VisibilityConfig",
@@ -217,10 +223,134 @@ def build_observation(ms: "MatchState", gd: "GameData", player: int, visibility:
         events=_visible_events(ms, player, visibility, since_tick),
         action_results=tuple(_copy_result(r) for r in ms.action_results if r.player == player
                              and r.tick >= since_tick),
-        match_over=ms.result is not None, winner=ms.result.winner if ms.result is not None else None)
+        match_over=ms.result is not None, winner=ms.result.winner if ms.result is not None else None,
+        own_field_sends=_own_field_sends(ms, gd, player, since_tick))
 
 
 _SAME = object()
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# own_field_sends: the opponent's waves seen on my track (fs_obs.cpp ``own_field_sends`` mirrors this exactly)
+# ------------------------------------------------------------------------------------------------------------------
+
+#: SEND_STARTED events this many ticks before ``since_tick`` are scanned: at least the longest first-spawn delay of any
+#: send plus one (719 + 1 in the game data: ZOMGSpaced1; tests/decision/test_decision.py checks the bound)
+OWN_SEND_LOOKBACK_TICKS = 1800
+
+
+@lru_cache(maxsize=None)
+def sent_first_delay(step: float) -> int:
+    """Ticks from a fresh sent wave's first tick as head (offset 0) to its first spawn: ``timer = f32(-step)``, then
+    ``timer = f32(timer + DT)`` each tick until ``timer >= step`` (``engine.spawning.tick_wave`` without interval
+    modifiers)."""
+    from bloonsim.constants import DT
+    from bloonsim.f32 import f32
+
+    t = f32(-step)
+    for k in range(1_000_000):
+        t = f32(t + DT)
+        if t >= step:
+            return k
+    return 0
+
+
+def sent_step(quantity: int, interval: float) -> float:
+    """``sent_wave_runtime``: ``step = f32(f32(q x f32(Interval)) / q)``."""
+    from bloonsim.f32 import f32
+
+    iv = f32(interval)
+    dur = f32(float(quantity) * iv)
+    return f32(dur / float(quantity)) if quantity > 0 else 0.0
+
+
+@lru_cache(maxsize=256)
+def _head_ticks(step: float, quantity: int) -> dict[tuple[int, float], int]:
+    """(remaining_count, timer) -> ticks the wave has been head, for every state of a fresh sent wave between its first
+    and last spawn (the float32 recurrence of ``tick_wave`` without interval modifiers)."""
+    from bloonsim.constants import DT
+    from bloonsim.f32 import f32
+
+    out: dict[tuple[int, float], int] = {}
+    t, rem, n = f32(-step), int(quantity), 0
+    while rem > 0 and n < 10_000_000:
+        n += 1
+        t = f32(t + DT)
+        if t >= step:
+            t = f32(t - step)
+            rem -= 1
+        if rem <= 0:
+            break
+        if rem < quantity:
+            out.setdefault((rem, t), n)
+    return out
+
+
+def own_field_sends(gd: "GameData", tick: int, since_tick: int, starts: list[tuple[int, str]],
+                    head: tuple[str, int, float, float] | None) -> tuple[tuple[int, str, str, int, int, bool], ...]:
+    """``Observation.own_field_sends`` from its inputs (shared by the builder and the tests):
+
+    * ``starts``: ``(starts_tick, bloonset)`` of the SEND_STARTED events on my field from the opponent with event tick
+      ``>= since_tick - OWN_SEND_LOOKBACK_TICKS``, in log order, **without** the current head's own event (the last
+      one when the head is the opponent's): each is a wave that finished spawning; it is listed (``new``) when its
+      first spawn ``starts_tick + sent_first_delay(step)`` is in ``[since_tick, tick)``, with ``spawned = quantity``;
+    * ``head``: the queue head ``(bloonset, remaining_count, interval, timer)`` when it is the opponent's: listed once
+      its first bloon is out (``spawned = quantity - remaining_count >= 1``); its first tick is ``tick - n +
+      sent_first_delay(interval)`` with ``n`` the ticks it has been head (looked up from ``(remaining_count, timer)``
+      on the fresh-wave recurrence; ``-1`` when not found, i.e. under an interval spawn modifier, which Boosts Only
+      does not have), ``new`` when that tick is ``>= since_tick``.
+    """
+    out: list[tuple[int, str, str, int, int, bool]] = []
+    for s, bs in starts:
+        try:
+            d = gd.send(bs)
+        except KeyError:
+            continue
+        q = int(d.quantity)
+        f = int(s) + sent_first_delay(sent_step(q, float(d.interval)))
+        if since_tick <= f < tick:
+            out.append((f, bs, str(d.bloon), q, q, True))
+    if head is not None:
+        bs, rem, step, timer = head
+        try:
+            d = gd.send(bs)
+        except KeyError:
+            d = None
+        if d is not None:
+            q = int(d.quantity)
+            spawned = q - int(rem)
+            if spawned >= 1:
+                n = _head_ticks(float(step), q).get((int(rem), float(timer)))
+                f = int(tick) - n + sent_first_delay(float(step)) if n is not None else -1
+                out.append((f, bs, str(d.bloon), spawned, q, f >= since_tick and f >= 0))
+    return tuple(out)
+
+
+def own_send_starts(events: list[Event], player: int, since_tick: int) -> list[tuple[int, str]]:
+    """``(starts_tick, bloonset)`` of the opponent's SEND_STARTED events on ``player``'s field in ``events`` (a log in
+    tick order) with tick ``>= since_tick - OWN_SEND_LOOKBACK_TICKS``, in log order."""
+    from bloonsim.match.events import EventKind
+
+    lo = since_tick - OWN_SEND_LOOKBACK_TICKS
+    i = len(events)
+    while i > 0 and events[i - 1].tick >= lo:
+        i -= 1
+    opp = 1 - player
+    return [(int(e.data.get("starts_tick", e.tick)), str(e.data.get("bloonset", "")))
+            for e in events[i:] if e.kind is EventKind.SEND_STARTED and e.side == player and e.player == opp]
+
+
+def _own_field_sends(ms: "MatchState", gd: "GameData", player: int,
+                     since_tick: int) -> tuple[tuple[int, str, str, int, int, bool], ...]:
+    starts = own_send_starts(ms.events.events, player, since_tick)
+    q = ms.sides[player].spawner.send_queue
+    head = None
+    if q and q[0].sender == 1 - player:
+        w = q[0]
+        head = (w.bloonset, int(w.remaining_count), float(w.interval), float(w.timer))
+        if starts:
+            starts.pop()  # the head's own SEND_STARTED (the latest one on this field)
+    return own_field_sends(gd, int(ms.tick), int(since_tick), starts, head)
 
 #: Opponent-owned event kinds -> the VisibilityConfig field that gates them. Kinds not listed stay hidden.
 OPPONENT_EVENT_VISIBILITY: dict[str, str] = {

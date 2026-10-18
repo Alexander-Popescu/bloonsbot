@@ -118,3 +118,13 @@ def mirror_parts(events: list, results: list, player: int, vis: "VisibilityConfi
 
         res = tuple(_copy_result(r) for r in results if r.player == player and r.tick >= since_tick) or None
     return ev, res
+
+
+def mirror_sends(events: list, player: int, since_tick: int) -> tuple | None:
+    """``Observation.own_field_sends`` input from the Python mirror's log: the opponent's SEND_STARTED events on
+    ``player``'s field from ``since_tick - OWN_SEND_LOOKBACK_TICKS`` (``observation.own_send_starts``), or None."""
+    if not events:
+        return None
+    from bloonsim.match.observation import own_send_starts
+
+    return tuple(own_send_starts(events, player, since_tick)) or None

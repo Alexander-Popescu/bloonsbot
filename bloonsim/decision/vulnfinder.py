@@ -11,7 +11,8 @@ sends at the plan's exact purchase ticks, Bloon Boost at its tick, the B1 horizo
 Our reactions come from :mod:`.reactions`: the catalogue of what we can execute now and the one
 :class:`~.reactions.ReactionPolicy` the live player also runs. Inside a fork a copy of the player's policy, armed
 with a candidate reaction set, is called at the player's decision ticks with the facts it would see (our lives, the
-opponent's sends that started spawning on our field, the results of its own actions) and its actions are submitted
+opponent's sends whose first bloon appeared on our track before the decision tick -- the live player's
+``Observation.own_field_sends`` at the same tick -- and the results of its own actions) and its actions are submitted
 exactly as the match runner stamps the live player's actions. So a fork's verdict is the outcome of what the player
 will do, not of an idealised reaction.
 
@@ -184,6 +185,29 @@ class VulnBudget:
 # the fork machinery
 # ------------------------------------------------------------------------------------------------------------------
 
+def _first_spawned(gd: "GameData", w: Any) -> bool:
+    """A queued sent wave has put at least one bloon on the track (``Observation.own_field_sends`` lists it)."""
+    try:
+        q = int(gd.send(w.bloonset).quantity)
+    except KeyError:
+        return True
+    return int(w.remaining_count) < q
+
+
+def _ticks_to_first_spawn(w: Any) -> int:
+    """Ticks until the head's next spawn, counting the next tick as 1 (``engine.spawning.tick_wave`` without interval
+    modifiers)."""
+    from bloonsim.constants import DT
+    from bloonsim.f32 import f32
+
+    t, step = float(w.timer), float(w.interval)
+    for j in range(1, 10_000_000):
+        t = f32(t + DT)
+        if t >= step:
+            return j
+    return 1
+
+
 class VulnForker(KillFinder):
     """Forks of the opponent's plans against our field ``me`` with our reaction policy (module docstring).
 
@@ -211,7 +235,8 @@ class VulnForker(KillFinder):
         self._pre = [send_rbe(gd, w.bloonset) for w in q]
         self._pre += [send_rbe(gd, m.payload["bloonset"]) for m in self._ms.network
                       if m.kind == "sent_wave" and m.sender == a]
-        self._pre_started = min(len(q), 1)
+        # started = its first bloon is on our track (what the live policy has seen: Observation.own_field_sends)
+        self._pre_started = 1 if q and _first_spawned(gd, q[0]) else 0
         self._pre_arrived = len(q)
 
     def run_vuln(self, plan: RushPlan | None, policy: ReactionPolicy | None, *, set_key: str = "none",
@@ -264,11 +289,35 @@ class VulnForker(KillFinder):
         def gone() -> bool:
             return r.queue_len(d) == 0 and r.inflight_sends(a) == 0 and not r.sent_alive(d)
 
-        def started_now() -> list[int]:
+        head_pred = [-1, -1]  # [wave index, predicted first-spawn tick] of the head not yet seen spawning
+
+        def head_spawned(idx: int, now: int) -> bool:
+            """Whether the head (wave ``idx`` in arrival order) has put its first bloon on our track before tick
+            ``now`` (``Observation.own_field_sends`` at ``now`` lists it). Read from the exported state; when it has
+            not, its first spawn tick is predicted with the float32 recurrence (exact without an interval spawn
+            modifier: none in Boosts Only; with one, every decision reads the state again)."""
+            if head_pred[0] == idx and head_pred[1] >= now:
+                return False
+            ms = r.state
+            w = ms.sides[d].spawner.send_queue[0]
+            if _first_spawned(self.gd, w):
+                return True
+            head_pred[0], head_pred[1] = idx, -1
+            if not any(float(m.interval_multiplier) != 1.0 for m in w.modifiers) and \
+                    not any(float(m.interval_multiplier) != 1.0 for m in ms.sides[d].spawn_modifiers):
+                head_pred[1] = now + _ticks_to_first_spawn(w) - 1
+            return False
+
+        def started_now(now: int) -> list[int]:
+            """RBE of the waves whose first bloon appeared on our track since the previous decision (in arrival
+            order: waves never interleave)."""
             nonlocal started_seen
             arrived = self._pre_arrived + n_pre_flight + accepted - r.inflight_sends(a)
             ql = r.queue_len(d)
-            st = arrived - (ql - 1) if ql > 0 else arrived
+            popped = arrived - ql  # finished spawning
+            st = popped
+            if ql > 0 and started_seen <= popped < len(order) and head_spawned(popped, now):
+                st = popped + 1
             st = max(started_seen, min(st, len(order)))
             new = order[started_seen:st]
             started_seen = st
@@ -290,7 +339,7 @@ class VulnForker(KillFinder):
                     ei += 1
                 active = policy is not None and not policy.idle
                 if active and now >= dec:
-                    view = ReactionView(tick=now, lives=r.lives(d), started=started_now(), results=pol_results)
+                    view = ReactionView(tick=now, lives=r.lives(d), started=started_now(now), results=pol_results)
                     pol_results = []
                     for act in policy.decide(view):
                         sa = r.submit(d, act, at_tick=now + self.stamp_delay)
@@ -748,23 +797,19 @@ class PlanSender:
 
 class PolicyPlayer:
     """A defender that only runs a :class:`~.reactions.ReactionPolicy` (no eco, no builds): the live side of the
-    B3 acceptance test. ``bind_match`` gives it the match for the ``SEND_STARTED`` events, as ``SearchPlayer``."""
+    B3 acceptance test. It reads only the Observation (``own_field_sends``, lives, action results: B4a)."""
 
     name = "policy"
 
     def __init__(self, policy: ReactionPolicy) -> None:
         self.policy = policy
-        self._match: Any = None
         self.issued: list[tuple[int, str]] = []
-
-    def bind_match(self, match: Any) -> None:
-        self._match = match
 
     def reset(self, info: Any) -> None:
         pass
 
     def act(self, obs: Any) -> list[Any]:
-        acts = self.policy.live(obs, self._match.state if self._match is not None else None)
+        acts = self.policy.live(obs)
         for a in acts:
             self.issued.append((int(obs.tick), repr(a)))
         return acts
