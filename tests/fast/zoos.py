@@ -134,6 +134,24 @@ FIXED: dict[str, Zoo] = {
                   loadout=("MonkeySub", "DartMonkey", "TackTower"), prelude=("camo_regrow",)),
     "ice_glue_sub": Zoo(("IceTower@4/0", "GlueGunner@3/2", "MonkeySub@3/0", "IceTower@0/3"), 0, 29, "hydro_dam",
                         loadout=("IceTower", "GlueGunner", "MonkeySub"), prelude=("camo_regrow",)),
+    # package 3 (fs_tasks.cpp), abilities begun in the start state: MultiFire ShotDelay timers (Blade Maelstrom),
+    # TimerFire (MOAB Assassin, Bloonchipper x/4), AoE Duration
+    "tasks_timers": Zoo(("TackTower@2/4", "BombTower@2/4", "Bloonchipper@2/4", "BombTower@4/2"), 0, 27, "park",
+                        loadout=("TackTower", "BombTower", "Bloonchipper"), prelude=("begin_abilities",)),
+    # ChainTasks (Apprentice lightning, Energy Beacon), Effect with sub-tasks (Engineer sentries, 3/x foam
+    # RandomFire path search)
+    "tasks_chain": Zoo(("MonkeyApprentice@2/2", "MonkeyVillage@4/1", "MonkeyEngineer@3/2", "MonkeyApprentice@3/0"),
+                       0, 26, "mine", loadout=("MonkeyApprentice", "MonkeyVillage", "MonkeyEngineer")),
+    # weapon control (Rocket Storm EnableWeaponSlot, Boomerang 4/x RestoreAmmo), RayIntersect (Ray of Doom), Sub
+    # RemoveStatusEffect (decamo); Sub x/4 First Strike (DamageSpread) needs a target to begin: tests/fast/
+    # test_tasks_native.py fires it through UseAbility
+    "tasks_weapons": Zoo(("DartlingGun@2/4", "BoomerangThrower@4/2", "MonkeySub@2/3", "DartlingGun@4/1"), 0, 28,
+                         "interchange", loadout=("DartlingGun", "BoomerangThrower", "MonkeySub"),
+                         prelude=("begin_abilities",)),
+    # BloonSpawnedEvent (Sabotage Supply Lines), RandomFire OnlyTargetPathLocations (Spike Storm, spikes), Mortar
+    "tasks_spawn": Zoo(("NinjaMonkey@2/4", "SpikeFactory@2/4", "MortarTower@2/4", "SpikeFactory@4/2"), 0, 25, "park",
+                       loadout=("NinjaMonkey", "SpikeFactory", "MortarTower"), prelude=("begin_abilities",),
+                       ticks=1200),
 }
 
 

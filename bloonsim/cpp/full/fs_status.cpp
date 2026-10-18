@@ -1355,15 +1355,4 @@ void do_status_task(Ctx& c, const TaskNode& node, TCtx& t) {
                  snap_flag(t.snap, KM::CanPopAllBloons, false), -1);
 }
 
-// [pkg1+] engine.tasks.core.remove_status_effect -> status.remove_status (run_task TT_REMOVE_STATUS_P1): the hit
-// bloon alive, the Camo / Regen columns, then CBloon::RemoveStatusEffect(STATUS_FLAGS[Status]); node.amount = the
-// bit (0 = an empty Status: no-op; a name without a bit is refused by static._c_remove_status_p1). Package 3
-// (cpp-tasks) ports the same rule as TT3_REMOVE_STATUS: keep one of the two when both land.
-void do_remove_status_task(Ctx& c, const TaskNode& node, TCtx& t) {
-    if (!node.amount || !t.has_row) return;
-    Side& side = *t.side;
-    if (!side.bloons.alive[t.hit_row]) return;
-    remove_status_named(c, side, t.hit_row, (u64)node.amount);
-}
-
 }  // namespace fs

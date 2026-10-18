@@ -136,6 +136,10 @@ static void create_subtower(Ctx& c, const TaskNode& n, TCtx& t) {
     nt.kind = K2::k_subtower;
     nt.has_parent = true;
     nt.parent_id = pid;
+    // [package 3] a sold parent (a pending RandomFire's user_tower): side.towers.get(parent_id) is None in
+    // create_tower, which then seeds like a placed tower (a side<i>.clock_seed draw); subtowers._create still
+    // appends the child to the (removed) parent's children
+    if (!side.tower(pid)) stream_minstd_seed(c.s, intern("side" + std::to_string(side.index) + ".clock_seed"));
     parent->children.push_back(nt.id);
     nt.rng_state = parent->rng_state;  // copied to sub-objects (ES §7.1)
     nt.spec = base;

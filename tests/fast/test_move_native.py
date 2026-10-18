@@ -374,8 +374,8 @@ from tests.verify.test_boomerang_trace2 import _check_projectiles, _replay, sgd,
 @pytest.mark.parametrize("tid,S,N,rnd,max_fell", [(611, 6781, 359, 0, 280), (612, 8200, 255, 1, 25)])
 def test_boomerang_trace_native(trace, sgd, cfull, move_native, tid, S, N, rnd, max_fell):  # noqa: F811
     """test_boomerang_trace2.test_full_engine with the Boomerang in the native set: the C++ engine replays the
-    trace windows (MotionCurve throws, 0/4 Turbo Charge) natively; 611's 4/0 Glaive Lord (RestoreAmmo, package 3)
-    falls back per tick from its purchase (tick ~6870) on, so only its first ~90 ticks are native."""
+    trace windows (MotionCurve throws, 0/4 Turbo Charge) natively; 611's 4/0 Glaive Lord (RestoreAmmo) compiles since
+    package 3, so ``max_fell`` is only an upper bound now (it was the per-tick fallback from the purchase on)."""
     from bloonsim.fast import drive
 
     before = sum(drive.FALLBACK_TICKS.values())

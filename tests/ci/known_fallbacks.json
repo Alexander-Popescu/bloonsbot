@@ -12,7 +12,9 @@
     "meta:mine:s1:r18:t-",
     "meta:mine:s2:r18:t-",
     "meta:mine:s3:r18:t-",
-    "random:park:s1:r-:t9000",
+    "meta:park:s1:r18:t-",
+    "meta:park:s2:r18:t-",
+    "meta:park:s3:r18:t-",
     "random:the_rift:s1:r-:t9000",
     "random:the_rift:s2:r-:t9000",
     "random:the_rift:s5:r-:t2400"
@@ -29,86 +31,30 @@
     "meta:interchange:s1:r18:t-",
     "meta:interchange:s2:r18:t-",
     "meta:interchange:s3:r18:t-",
+    "meta:mine:s1:r18:t-",
+    "meta:mine:s2:r18:t-",
+    "meta:mine:s3:r18:t-",
+    "meta:park:s1:r18:t-",
+    "meta:park:s2:r18:t-",
+    "meta:park:s3:r18:t-",
     "meta:swamp:s1:r18:t-",
     "meta:swamp:s2:r18:t-",
     "meta:swamp:s3:r18:t-",
     "meta:the_rift:s1:r18:t-",
     "meta:the_rift:s2:r18:t-",
     "meta:the_rift:s3:r18:t-",
-    "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
-    "random:park:s3:r-:t9000",
     "random:the_rift:s1:r-:t9000",
     "random:the_rift:s2:r-:t9000",
-    "random:the_rift:s3:r-:t9000"
+    "random:the_rift:s5:r-:t2400"
    ],
    "note": "Red Hot Spikes activation: Python until package 8 (1 tick); the spikes then keep the field on Python ('task: projectile reference')"
   },
   {
    "kind": "action",
-   "detail": "PlaceTower Bloonchipper (lifecycle not native (compile_spec life reason) or no map mask)",
-   "streams": [
-    "random:park:s2:r-:t9000"
-   ],
-   "note": "fs_actions.cpp pre-tick check refused a native-type placement (compile_spec life reason or no map mask); 1 tick each, random streams only: worth a look"
-  },
-  {
-   "kind": "action",
-   "detail": "PlaceTower BombTower (lifecycle not native (compile_spec life reason) or no map mask)",
-   "streams": [
-    "random:the_rift:s1:r-:t9000"
-   ],
-   "note": "fs_actions.cpp pre-tick check refused a native-type placement (compile_spec life reason or no map mask); 1 tick each, random streams only: worth a look"
-  },
-  {
-   "kind": "action",
-   "detail": "PlaceTower BoomerangThrower (lifecycle not native (compile_spec life reason) or no map mask)",
-   "streams": [
-    "random:park:s1:r-:t9000",
-    "random:the_rift:s1:r-:t9000"
-   ],
-   "note": "fs_actions.cpp pre-tick check refused a native-type placement (compile_spec life reason or no map mask); 1 tick each, random streams only: worth a look"
-  },
-  {
-   "kind": "action",
-   "detail": "PlaceTower MonkeyBuccaneer (lifecycle not native (compile_spec life reason) or no map mask)",
-   "streams": [
-    "random:park:s1:r-:t9000"
-   ],
-   "note": "fs_actions.cpp pre-tick check refused a native-type placement (compile_spec life reason or no map mask); 1 tick each, random streams only: worth a look"
-  },
-  {
-   "kind": "action",
-   "detail": "PlaceTower SpikeFactory (type not native or its spec does not compile)",
-   "streams": [
-    "random:park:s3:r-:t9000"
-   ],
-   "note": "Spike Factory is outside the native tower set"
-  },
-  {
-   "kind": "action",
-   "detail": "PlaceTower SuperMonkey (lifecycle not native (compile_spec life reason) or no map mask)",
-   "streams": [
-    "random:the_rift:s2:r-:t9000"
-   ],
-   "note": "fs_actions.cpp pre-tick check refused a native-type placement (compile_spec life reason or no map mask); 1 tick each, random streams only: worth a look"
-  },
-  {
-   "kind": "action",
-   "detail": "PlaceTower TackTower (lifecycle not native (compile_spec life reason) or no map mask)",
-   "streams": [
-    "random:park:s2:r-:t9000",
-    "random:the_rift:s2:r-:t9000"
-   ],
-   "note": "fs_actions.cpp pre-tick check refused a native-type placement (compile_spec life reason or no map mask); 1 tick each, random streams only: worth a look"
-  },
-  {
-   "kind": "action",
    "detail": "SellTower (RoundSellPriceModifier, or a GoneTower read by statuses)",
    "streams": [
-    "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
-    "random:park:s3:r-:t9000",
     "random:the_rift:s1:r-:t9000",
     "random:the_rift:s2:r-:t9000",
     "random:the_rift:s5:r-:t2400"
@@ -119,12 +65,6 @@
    "kind": "action",
    "detail": "UpgradeTower (the upgraded spec does not compile or its lifecycle is not native)",
    "streams": [
-    "meta:mine:s1:r18:t-",
-    "meta:mine:s2:r18:t-",
-    "meta:mine:s3:r18:t-",
-    "meta:park:s1:r18:t-",
-    "meta:park:s2:r18:t-",
-    "meta:park:s3:r18:t-",
     "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
     "random:park:s3:r-:t2400",
@@ -138,32 +78,41 @@
   },
   {
    "kind": "spec",
-   "detail": "BombTower(*): task:TimerFire",
-   "streams": [
-    "random:park:s1:r-:t9000",
-    "random:the_rift:s1:r-:t9000"
-   ],
-   "note": "Bomb Tower tiers with TimerFire (unported task type)"
-  },
-  {
-   "kind": "spec",
-   "detail": "BoomerangThrower(*): task:RestoreAmmo",
-   "streams": [
-    "random:the_rift:s3:r-:t9000"
-   ],
-   "note": "Boomerang Thrower tier with RestoreAmmo (unported task type)"
-  },
-  {
-   "kind": "spec",
    "detail": "CobraMonkey(*): task:BloonAdjustment",
    "streams": [
-    "random:park:s3:r-:t2400"
+    "random:park:s1:r-:t9000",
+    "random:park:s2:r-:t9000",
+    "random:park:s3:r-:t2400",
+    "random:park:s3:r-:t9000",
+    "random:the_rift:s2:r-:t9000",
+    "random:the_rift:s3:r-:t9000"
    ],
-   "note": "Cobra tier with BloonAdjustment (package 3 leaves it refused); [pkg1+] reached once the stream's Glue 3/x runs natively"
+   "note": ""
   },
   {
    "kind": "spec",
-   "detail": "MonkeyApprentice(*): task:ChainTasks",
+   "detail": "CobraMonkey(*): task:BoostReducer",
+   "streams": [
+    "random:park:s1:r-:t9000",
+    "random:park:s2:r-:t9000",
+    "random:the_rift:s2:r-:t9000"
+   ],
+   "note": ""
+  },
+  {
+   "kind": "spec",
+   "detail": "CobraMonkey(*): task:PlayerDamage",
+   "streams": [
+    "random:park:s1:r-:t9000",
+    "random:park:s2:r-:t9000",
+    "random:the_rift:s1:r-:t9000",
+    "random:the_rift:s2:r-:t9000"
+   ],
+   "note": ""
+  },
+  {
+   "kind": "task",
+   "detail": "projectile reference",
    "streams": [
     "meta:hydro_dam:s1:r18:t-",
     "meta:hydro_dam:s2:r18:t-",
@@ -182,46 +131,10 @@
     "meta:swamp:s3:r18:t-",
     "meta:the_rift:s1:r18:t-",
     "meta:the_rift:s2:r18:t-",
-    "meta:the_rift:s3:r18:t-"
-   ],
-   "note": "the meta loadout's Apprentice upgrade (seq (1, 0, 0), ChainTasks): from mid-game on, ~35 % of meta-vs-meta ticks (50 % on hydro_dam) run on Python; the biggest refusal for meta training"
-  },
-  {
-   "kind": "spec",
-   "detail": "NinjaMonkey(*): task:BloonSpawnedEvent",
-   "streams": [
-    "random:the_rift:s5:r-:t2400"
-   ],
-   "note": "Ninja x/4 Sabotage Supply Lines (package 3)"
-  },
-  {
-   "kind": "task",
-   "detail": "projectile of a removed tower with StatusEffect tasks",
-   "streams": [
-    "random:park:s3:r-:t9000",
-    "random:the_rift:s2:r-:t9000"
-   ],
-   "note": "[status] a sold tower's projectile applying statuses through its GoneTower"
-  },
-  {
-   "kind": "task",
-   "detail": "projectile reference",
-   "streams": [
-    "meta:hydro_dam:s1:r18:t-",
-    "meta:hydro_dam:s2:r18:t-",
-    "meta:hydro_dam:s3:r18:t-",
-    "meta:interchange:s1:r18:t-",
-    "meta:interchange:s2:r18:t-",
-    "meta:interchange:s3:r18:t-",
-    "meta:swamp:s1:r18:t-",
-    "meta:swamp:s2:r18:t-",
-    "meta:swamp:s3:r18:t-",
-    "meta:the_rift:s1:r18:t-",
-    "meta:the_rift:s2:r18:t-",
     "meta:the_rift:s3:r18:t-",
     "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
-    "random:park:s3:r-:t2400",
+    "random:park:s3:r-:t9000",
     "random:the_rift:s1:r-:t9000",
     "random:the_rift:s3:r-:t9000"
    ],
@@ -229,17 +142,14 @@
   },
   {
    "kind": "tower_state",
-   "detail": "tower flags [[]'bloon_adjustment', 'bloon_round_reducer', 'boost_reducer'[]]",
-   "streams": [
-    "random:park:s3:r-:t2400"
-   ],
-   "note": ""
-  },
-  {
-   "kind": "tower_state",
    "detail": "tower flags [[]'bloon_adjustment', 'boost_reducer'[]]",
    "streams": [
-    "random:park:s3:r-:t2400"
+    "random:park:s2:r-:t9000",
+    "random:park:s3:r-:t2400",
+    "random:park:s3:r-:t9000",
+    "random:the_rift:s1:r-:t9000",
+    "random:the_rift:s2:r-:t9000",
+    "random:the_rift:s3:r-:t9000"
    ],
    "note": ""
   },
@@ -247,18 +157,25 @@
    "kind": "tower_state",
    "detail": "tower flags [[]'bloon_adjustment'[]]",
    "streams": [
-    "random:park:s3:r-:t2400"
-   ],
-   "note": "the three Cobra flag sets: player-level Cobra counters (package 3 leaves BloonAdjustment / BoostReducer refused)"
-  },
-  {
-   "kind": "tower_type",
-   "detail": "SpikeFactory: not in the native tower set (bridge.NATIVE_TOWER_TYPES / BLOONSIM_NATIVE_TOWERS)",
-   "streams": [
+    "random:park:s1:r-:t9000",
+    "random:park:s2:r-:t9000",
+    "random:park:s3:r-:t2400",
     "random:park:s3:r-:t9000",
+    "random:the_rift:s1:r-:t9000",
+    "random:the_rift:s2:r-:t9000",
     "random:the_rift:s3:r-:t9000"
    ],
-   "note": "Spike Factory is outside the native tower set (random loadouts)"
+   "note": ""
+  },
+  {
+   "kind": "tower_state",
+   "detail": "tower flags [[]'boost_reducer'[]]",
+   "streams": [
+    "random:park:s1:r-:t9000",
+    "random:park:s2:r-:t9000",
+    "random:the_rift:s2:r-:t9000"
+   ],
+   "note": ""
   }
  ]
 }

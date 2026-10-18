@@ -165,8 +165,7 @@ def _life(gd: "GameData", type_name: str, seq: tuple[int, ...], rt: Any, tf: Any
     """What PlaceTower / UpgradeTower / SetTargeting read from the resolved tower (engine.towers.create_tower,
     apply_upgrade, _sync_weapons, match.allowed_target_modes). ``reason`` (empty = native) lists the lifecycle parts
     fs_actions.cpp does not create: lifetimes, aircraft, CanBeOverlapped (draw sort order with several such types is
-    not a strict weak order), an upgrade-set target mode on a tower with TowerModifier tasks (the extra shot's
-    TerminateOnUserUpgrade modifiers end at once: engine.towers._fire_on_upgrade_target_mode)."""
+    not a strict weak order)."""
     from types import SimpleNamespace
 
     from bloonsim.engine.towers import _has_aura, _upgrade_sets_target_mode
@@ -183,12 +182,8 @@ def _life(gd: "GameData", type_name: str, seq: tuple[int, ...], rt: Any, tf: Any
     has_aura = _has_aura(rt)  # [pkg4] auras are native (fs_modifiers.cpp)
     sets_mode = bool(seq) and _upgrade_sets_target_mode(gd, SimpleNamespace(type_name=type_name, upgrade_seq=tuple(seq)),
                                                          seq[-1])
-
-    def _has_tm(tasks: Any) -> bool:
-        return any(t.type == "TowerModifier" or _has_tm(t.children) for t in tasks)
-
-    if sets_mode and any(w is not None and _has_tm(w.tasks) for w in rt.weapons):
-        reasons.append("upgrade TargetingMode with TowerModifier tasks")
+    # [pkg3] an upgrade-set target mode on a tower with TowerModifier tasks is native (fs_actions.cpp apply_upgrade ->
+    # fs_modifiers.cpp end_upgrade_shot_modifiers: the extra shot's TerminateOnUserUpgrade modifiers end at once)
     if td is not None and bool(getattr(td, "can_be_overlapped", False)):
         reasons.append("CanBeOverlapped")
     tower = SimpleNamespace(type_name=type_name, upgrade_seq=tuple(seq))
@@ -221,7 +216,11 @@ def _life(gd: "GameData", type_name: str, seq: tuple[int, ...], rt: Any, tf: Any
 
 #: TaskNode codes (bloonsim/cpp/full/fs.h TaskType; the run_task registry in fs_tasks.cpp)
 TT_COSMETIC, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS, TT_STATUS = range(7)
+#: [wave 2, package 3] TaskNode codes 30+ (fs_tasks.h TaskType3)
+(TT3_TIMERFIRE, TT3_CHAIN, TT3_REMOVE_STATUS, TT3_RAY, TT3_ENABLE_SLOT, TT3_RESTORE_AMMO, TT3_EFFECT_SUB,
+ TT3_DAMAGE_SPREAD, TT3_TRAP, TT3_SACRIFICE) = range(30, 40)
 TT_TOWER_MODIFIER = 40  # package 4 (fs_modifiers.cpp)
+TT3_SPAWN_EVENT = 45  # [package 3] BloonSpawnedEvent (fs_tasks.h TaskType3)
 #: [status] spec keys whose weapon trees hold a StatusEffect task with a Status (bridge: a removed tower's
 #: projectile carrying "gone_tower" would apply statuses with it, which stays on Python)
 STATUS_SPECS: set[str] = set()
@@ -246,6 +245,10 @@ class SpecUnsupported(Exception):
 #: ``bridge._tower_reason`` (its upgrade path compiles, no modifiers, only the state keys below, ...).
 WAVE1_TOWER_TYPES: frozenset[str] = frozenset({"DartMonkey", "TackTower", "DartlingGun", "SuperMonkey",
                                                "MonkeyBuccaneer"})
+#: [wave 2, package 3] tower types made native by the remaining task types (with package 1's statuses): every
+#: upgrade sequence compiles and is digest-equal (tests/fast/test_tasks_native.py test_package3_every_upgrade_sequence)
+#: Mortar; Spike Factory (RandomFire path search, Spike Storm) and Glue Gunner: 91 / 91 sequences with abilities
+PACKAGE3_TOWER_TYPES: frozenset[str] = frozenset({"MortarTower", "SpikeFactory", "GlueGunner"})
 #: [package 4] tower types unlocked by the modifier stack (fs_modifiers.cpp): every compiling Village sequence (70 /
 #: 91; 4/x Energy Beacon needs ChainTasks) is digest-equal with auras over native towers (tests/fast/
 #: test_modifiers_native.py, PERFORMANCE.md §9 "Package 4 status")
@@ -262,7 +265,9 @@ PACKAGE2_TOWER_TYPES: frozenset[str] = frozenset({"BoomerangThrower", "Bloonchip
                                                   "MonkeyApprentice"})
 #: TowerState.flags keys the C++ tower code reads / writes (fs_weapons.cpp, fs_towers.cpp)
 NATIVE_TOWER_FLAGS: frozenset[str] = frozenset({"has_aura", "seq_groups", "seq_pos", "rotation_deg", "rot_game",
-                                                "can_rotate", "facing", "sold"})  # [C3] sold: fs_towers removal
+                                                "can_rotate", "facing", "sold",  # [C3] sold: fs_towers removal
+                                                "prev_target_pos",  # [package 3] RandomFire path search
+                                                "unsellable", "sacrificed", "removed_slots"})  # [package 3] Temple
 #: [package 6] TowerState.flags keys of a list aircraft (engine.towers.create_tower parent_type, engine.aircraft
 #: _new_state air / rotates_to_target, set_rotation rotation_deg / facing): fs_aircraft.cpp
 NATIVE_AIRCRAFT_FLAGS: frozenset[str] = frozenset({"parent_type", "has_aura", "air", "rotates_to_target", "rotation_deg",
@@ -272,18 +277,24 @@ PACKAGE6_TOWER_TYPES: frozenset[str] = frozenset({"MonkeyAce", "HeliPilot"})
 #: WeaponState.private keys: FiresOnRoundEnd round count, [tv-super] weapon sprite angle and last fire direction
 NATIVE_WEAPON_PRIVATE: frozenset[str] = frozenset({"rounds_since_shot", "sprite_rot", "aim_dir",
                                                    "bloon_store",  # [package 2] CBloonStore
-                                                   "target_screen"})  # [package 7] Overclock tap / pick
+                                                   "target_screen",  # [package 7] Overclock tap / pick
+                                                   # [package 3] the Temple's per-fire modifier (fs_tasks.cpp
+                                                   # with_fire_modifiers) and its bonus
+                                                   "fire_modifiers", "sacrifice_bonus"})
 #: [package 7] (fs_subtowers.cpp) tower types made native by the sub-tower / ability port (PERFORMANCE.md §9.8); a
 #: CreateTower sub-tower is gated by its parent's type; the Overclock target waits in flags["ability_target"]
-#: Ninja: every compiling sequence (70 / 91; x/4 BloonSpawnedEvent waits for package 3) digest-equal with its Shadow
-#: Doubles created natively (tests/fast/test_subtowers_native.py). The Engineer (and its sentry types) joins once
-#: package 3's Effect with sub-tasks lands (its sweep on patched data is digest-equal).
-PACKAGE7_TOWER_TYPES: frozenset[str] = frozenset({"NinjaMonkey"})
+#: Ninja: every sequence (91 / 91; [package 3] x/4 BloonSpawnedEvent) digest-equal with its Shadow Doubles created
+#: natively (tests/fast/test_subtowers_native.py). [package 3] The Engineer and its sentry types: every compiling real
+#: sequence (70 / 91: Effect with sub-tasks, TrapBloon; 4/x Bloon Trap cash refused) digest-equal.
+PACKAGE7_TOWER_TYPES: frozenset[str] = frozenset({"NinjaMonkey", "MonkeyEngineer", "MonkeyEngineerSentry",
+                                                  "MonkeyEngineerSentryTier4"})
 #: [sweep] ("package 9": tools/sweep_towers.py, PERFORMANCE.md §9.11) tower types no package claimed whose every
 #: compiling upgrade sequence was digest-equal in the all-tower coverage sweep (both fields, park + another map, native
 #: placements / upgrades / abilities / targeting / sends, digests every tick, no Python tick): Glue 19 / 91 (3/x, x/3
 #: RemoveStatusEffect refused), Sniper 70 / 91 (x/4 LaunchAircraft), Mortar 91 / 91, Cobra 5 / 91 (BoostReducer,
 #: PlayerDamage, BloonAdjustment: package 3). Their refused tiers fall back per tower (bridge.spec_reason).
+#: [package 3] RemoveStatusEffect is native: Glue compiles 91 / 91 (every sequence digest-equal with abilities,
+#: test_package3_every_upgrade_sequence; Glue and Mortar are in PACKAGE3_TOWER_TYPES too).
 PACKAGE9_TOWER_TYPES: frozenset[str] = frozenset({"GlueGunner", "SniperMonkey", "MortarTower", "CobraMonkey"})
 #: [pkg1+] ("package 10", branch cpp-status2: the weapon status fire IceShards / ViralFrost and RemoveStatusEffect)
 #: Ice Tower: every upgrade sequence (91 / 91) compiles and is digest-equal in the tower sweep (tools/sweep_towers.py,
@@ -316,11 +327,13 @@ WAVE2_TASK_TYPES: dict[str, str] = {
     "StatusEffect TargetAll / ApplyOnSpawn / ApplyForDuration": "fs_status.cpp + fs_tasks.cpp",
     "TowerModifier.Area / RoundDuration": "fs_modifiers.cpp",
     "Collectable.LivesRange": "fs_collectables.cpp", "LaunchAircraft": "fs_aircraft.cpp",
-    "RandomFire path / placement targeting": "fs_tasks.cpp", "IncomeChange (Economy powers)": "fs_powers.cpp",
-    "TimerFire": "fs_tasks.cpp", "ChainTasks": "fs_tasks.cpp", "DamageSpread": "fs_tasks.cpp",
-    "RayIntersect": "fs_tasks.cpp", "RBEProjectile > Collectable (rbe_money)": "fs_collectables.cpp",
-    "Movement MoveToTouch": "fs_projectiles.cpp", "Sacrifice": "fs_towers.cpp", "EnableWeaponSlot": "fs_weapons.cpp",
-    "RestoreAmmo": "fs_weapons.cpp", "Effect with sub-tasks": "fs_tasks.cpp",
+    "IncomeChange (Economy powers)": "fs_powers.cpp",
+    "RBEProjectile > Collectable (rbe_money)": "fs_collectables.cpp", "Movement MoveToTouch": "fs_projectiles.cpp",
+    # [package 3] still refused, owner file fs_tasks.cpp; each waits on another package's state (cpp_resync_b.md B7):
+    # ChangeSubtaskEnabled (runtime disabled_tasks: Heli x/4 aircraft), the Cobra tasks BloonAdjustment /
+    # BoostReducer / PlayerDamage (player-level counters and the PlayerDamage network message)
+    "ChangeSubtaskEnabled": "fs_tasks.cpp",
+    "BloonAdjustment": "fs_tasks.cpp", "BoostReducer": "fs_tasks.cpp", "PlayerDamage": "fs_tasks.cpp",
 }
 
 
@@ -415,11 +428,27 @@ def _c_damage(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: 
              inform_from_parent=bool(p.get("InformDamageFromParentTask")))  # [package 2] RBEProjectile amount
 
 
+_X3_DEFAULTS: dict[str, Any] = {
+    "shot_delay": 0.0, "duration": 0.0, "tf_loops": 0, "tf_delay": 1.0, "tf_remaining": 1.0, "num_jumps": 0,
+    "chain_cutoff": 0.0, "slot_index": 0, "has_slot_index": False, "enable": True, "round_robin": False, "proxied": False,
+    "ammo_amount": 0, "fx_has_duration": False, "fx_duration": 0.0, "fx_use_direction": False, "fx_loops": 1,
+    "fx_has_stage": False, "fx_stage": 0.0, "fx_anim_end": 0.0, "ray_range": 0.0, "removes_bloon": False,
+    "rs_bit": 0, "se_duration": 0.0,
+}
+
+
+def _x3(**kw: Any) -> dict[str, Any]:
+    """[package 3] The ``x3`` node dict (fs_tasks.h NodeExt3; fs_io.cpp x3_from reads every key)."""
+    unknown = set(kw) - set(_X3_DEFAULTS)
+    assert not unknown, unknown
+    return {**_X3_DEFAULTS, **kw}
+
+
 def _c_multifire(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
     p = task.params
-    if float(p.get("ShotDelay", 0.0) or 0.0) > 0.0:
-        raise SpecUnsupported("MultiFire.ShotDelay")  # TODO(wave 2): live "timer" tasks
     offs = p.get("Offsets") or ()
+    # [package 3] ShotDelay > 0: shots 1.. run from live "timer" tasks (fs_tasks.cpp make_timer / live_timer)
+    d["x3"] = _x3(shot_delay=float(p.get("ShotDelay", 0.0) or 0.0))
     d.update(code=TT_MULTIFIRE, fire_count=int(p.get("FireCount", 1)),
              angle_increment=float(p.get("AngleIncrement", 0.0)), initial_offset=float(p.get("InitialOffset", 0.0)),
              aim_at_target=bool(p.get("AimAtTarget", True)), aim_offsets=bool(p.get("AimOffsetsAtTarget", False)),
@@ -429,8 +458,8 @@ def _c_multifire(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], 
 
 def _c_aoe(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
     p = task.params
-    if float(p.get("Duration", 0.0) or 0.0) > 0.0:
-        raise SpecUnsupported("AreaOfEffect.Duration")  # TODO(wave 2): live "aoe" tasks
+    # [package 3] Duration > 0: a live "aoe" task refires every tick (fs_tasks.cpp do_aoe / live_aoe)
+    d["x3"] = _x3(duration=float(p.get("Duration", 0.0) or 0.0))
     d.update(code=TT_AOE, range=float(p.get("Range", 0.0)), can_hit_lead=p.get("CanHitLead", True) is not False,
              sort=bool(p.get("Sort")), max_targets=int(p.get("MaxTargets", -1)),
              use_range_modifier=bool(p.get("UseRangeModifier")))
@@ -458,6 +487,121 @@ def _c_tower_modifier(gd: "GameData", weapon: Any, task: Any, path: tuple[int, .
              term_tgt=bool(p.get("TerminateOnUserTargetChange", False)),
              modify_new=bool(p.get("ModifyNewlySpawnedTowers", True)),
              tower_filter=dict(p.get("TargetingFilter") or {}))
+
+
+# ---- [wave 2, package 3] the remaining task types (fs_tasks.cpp; docs/simulator/cpp_resync_b.md B5.1 / B5.2) ----
+
+def _c_timerfire(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.core.timer_fire: fires 1 + NumLoops times, f32 countdown from InitialTime or TimeDelay."""
+    p = task.params
+    loops = int(p.get("NumLoops", 0) or 0) if p.get("Loops") else 0
+    delay = f32(float(p.get("TimeDelay", 1.0)))
+    remaining = f32(float(p["InitialTime"])) if p.get("InitialTime") is not None else delay
+    d["x3"] = _x3(tf_loops=loops, tf_delay=delay, tf_remaining=remaining)
+    d["code"] = TT3_TIMERFIRE
+
+
+def _c_chain(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.core.chain_tasks (model "binary": the bridge only runs default UnknownsConfig)."""
+    p = task.params
+    d["x3"] = _x3(num_jumps=int(p.get("NumJumps", 0)), chain_cutoff=float(p.get("CutOffDistance", 0.0)))
+    d.update(code=TT3_CHAIN, num_persists=int(p.get("NumPersists", 1)))
+
+
+def _c_ray(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.core.ray_intersect, model "binary_geometry" (the default ``ray_intersect_model``)."""
+    d["x3"] = _x3(ray_range=float(weapon.params.get("TargetRange", 0.0)))
+    d["code"] = TT3_RAY
+
+
+def _c_enable_slot(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    p = task.params
+    d["x3"] = _x3(slot_index=int(p.get("SlotIndex", 0)) & 0xFFFFFFFF, enable=bool(p.get("Enable", True)))
+    d["code"] = TT3_ENABLE_SLOT
+
+
+def _c_restore_ammo(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    p = task.params
+    has = "SlotIndex" in p
+    d["x3"] = _x3(has_slot_index=has, slot_index=(int(p["SlotIndex"]) & 0xFFFFFFFF) if has else 0,
+                  ammo_amount=int(p.get("Amount", 0)), round_robin=bool(p.get("RoundRobin")),
+                  proxied=bool(p.get("Proxied")))
+    d["code"] = TT3_RESTORE_AMMO
+
+
+def _c_damage_spread(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.core.damage_spread (model "binary"); the popped-parent overkill status of fs_status.cpp."""
+    p = task.params
+    d["x3"] = _x3()
+    d.update(code=TT3_DAMAGE_SPREAD, amount=int(p.get("Amount", 0)), damage_type=str(p.get("DamageType", "")),
+             range=float(p.get("Range", 0.0)), spread_status={"Kill": True, "flag_0x74": True})
+
+
+def _c_trap(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.special.trap_bloon (trap_bloon_flag_2fd "ignore": the bridge runs default UnknownsConfig)."""
+    d["x3"] = _x3(removes_bloon=bool(task.params.get("RemovesBloon", False)))
+    d["code"] = TT3_TRAP
+
+
+def _c_spawn_event(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.special.bloon_spawned_event / on_bloon_spawned (Sabotage Supply Lines): Duration (required), the
+    optional TargetingFilter; the children run on every bloon spawned while it lives (a StatusEffect child with
+    AllowTimeRemainingOverride gets Duration = the time remaining, fs_tasks.cpp spawn_event_status)."""
+    p = task.params
+    for c in task.children:
+        if c.type != "StatusEffect" or c.children:
+            raise SpecUnsupported(f"BloonSpawnedEvent child {c.type}")  # only StatusEffect children are ported
+    d["x3"] = _x3(se_duration=f32(float(p.get("Duration", 0.0))))
+    d.update(code=TT3_SPAWN_EVENT, filter=compile_filter(gd, p.get("TargetingFilter")))
+
+
+def _c_remove_status(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.core.remove_status_effect -> status.remove_status (fs_status.cpp remove_status_named); a Status
+    without a STATUS_FLAGS bit is only reported by the reference: refused."""
+    name = task.params.get("Status", "")
+    bit = 0
+    if name:
+        if name not in STATUS_FLAGS:
+            raise SpecUnsupported(f"RemoveStatusEffect:{name}")
+        bit = int(STATUS_FLAGS[name])
+    d["x3"] = _x3(rs_bit=bit)
+    d["code"] = TT3_REMOVE_STATUS
+
+
+def _c_sacrifice(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.special.sacrifice (authoritative field, the default sacrifice_candidate_kinds /
+    sacrifice_enable_delay "animation" knobs); fs_tasks.cpp keeps SACRIFICE_THRESHOLDS / SACRIFICE_ANIM_TILL as
+    constants: refuse if the Python ones ever differ."""
+    from bloonsim.engine.tasks import special as S
+
+    if tuple(S.SACRIFICE_THRESHOLDS) != (0, 1500, 4000, 10000, 30000) or \
+            float(S.SACRIFICE_ANIM_TILL) != f32(f32(1.5) + f32(-0.005)):
+        raise SpecUnsupported("Sacrifice constants changed (fs_tasks.cpp SAC_TH / sac_till)")
+    d["x3"] = _x3()
+    d.update(code=TT3_SACRIFICE, sac_cats=[(str(k), int(v)) for k, v in S.SACRIFICE_CATEGORY.items()])
+
+
+def _effect_sub(task: Any, d: dict[str, Any]) -> None:
+    """engine.tasks.core.effect_with_tasks: the Duration / animation-end state computed once (EFFECT_STAGE_LENGTH);
+    the cases the reference only reports (no Duration and no known animation end, animation speed != 1) refuse."""
+    from bloonsim.data.sprite_sizes import EFFECT_STAGE_LENGTH
+
+    p = task.params
+    dur = p.get("Duration")
+    has_dur = dur is not None and float(dur) > 0.0
+    stage = EFFECT_STAGE_LENGTH.get(str(p.get("SpriteFile", "")))
+    loop_forever = bool(p.get("LoopForever", False))
+    if not has_dur and (stage is None or loop_forever):
+        raise SpecUnsupported("Effect:animation_end")
+    speed1 = f32(float(p.get("AnimationSpeed", 1.0))) == 1.0
+    st = None if (stage is None or loop_forever or not speed1) else f32(stage)
+    if st is None and stage is not None and not loop_forever:
+        raise SpecUnsupported("Effect:animation_speed")
+    d["x3"] = _x3(fx_has_duration=has_dur, fx_duration=f32(float(dur)) if has_dur else 0.0,
+                  fx_use_direction=bool(p.get("UseDirection")), fx_loops=int(p.get("LoopCount", 1)),
+                  fx_has_stage=st is not None, fx_stage=st if st is not None else 0.0,
+                  fx_anim_end=f32(st + f32(-0.004999999888241291)) if st is not None else 0.0)
+    d["code"] = TT3_EFFECT_SUB
 
 
 def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
@@ -588,17 +732,19 @@ def _c_collectable(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]
 
 
 def _c_randomfire(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
-    """engine.tasks.core.random_fire (random_fire_model None); path / placement targeting stay on Python."""
+    """engine.tasks.core.random_fire (random_fire_model None), the one RandomFire implementation
+    (fs_collectables.cpp); [package 3] OnlyTargetPathLocations snaps to the track (fs_tasks.cpp rf_path_search:
+    Spike Factory, Engineer foam / trap, Spike Storm). The placement search (OnlyTargetPlacementLocations: Engineer
+    sentries, Ninja Shadow Double, both CreateTower) stays on Python."""
     p = task.params
-    if p.get("OnlyTargetPathLocations"):
-        raise SpecUnsupported("RandomFire.OnlyTargetPathLocations")  # TODO(package 3): FindNearestPath
     if p.get("OnlyTargetPlacementLocations"):
-        raise SpecUnsupported("RandomFire.OnlyTargetPlacementLocations")  # TODO(package 3): placement test
+        raise SpecUnsupported("RandomFire.OnlyTargetPlacementLocations")  # placement test (sub-towers, package 7)
     w = p.get("WaitTimeRange") or (0.0, 0.0)
     d.update(code=TT_RANDOMFIRE, rf_range=f32(float(p.get("Range", 10.0))), wait_lo=float(w[0]),
              wait_hi=float(w[1]) if len(w) > 1 else 0.0, full_range=bool(p.get("FireFullRange", False)),
              target_is_origin=bool(p.get("TargetIsWeaponTaskOrigin")),
              min_range=float(p.get("MinimumRange", 0.0) or 0.0),
+             path_only=bool(p.get("OnlyTargetPathLocations")),  # [package 3]
              use_range_modifier=bool(p.get("UseRangeModifier")))  # [package 4]
 
 
@@ -625,27 +771,11 @@ NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire
                                   "RBEProjectile": _c_projectile, "TowerModifier": _c_tower_modifier,
                                   "Collectable": _c_collectable, "RandomFire": _c_randomfire,
                                   "IncomeChange": _c_income_change, "CollectCollectables": _c_collect_collectables}
-
-#: [pkg1+] RemoveStatusEffect (fs_status.cpp do_remove_status_task; fs_status.h TT_REMOVE_STATUS_P1). Package 3
-#: (cpp-tasks) ports the same rule as TT3_REMOVE_STATUS: when both land, keep one compiler and one C++ case.
-TT_REMOVE_STATUS_P1 = 96
-
-
-def _c_remove_status_p1(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
-    """engine.tasks.core.remove_status_effect -> status.remove_status: ``amount`` = STATUS_FLAGS[Status] (0 = an
-    empty Status: no-op); a Status without a STATUS_FLAGS bit is only reported by the reference: refused."""
-    from bloonsim.constants import STATUS_FLAGS
-
-    name = task.params.get("Status", "")
-    bit = 0
-    if name:
-        if name not in STATUS_FLAGS:
-            raise SpecUnsupported(f"RemoveStatusEffect:{name}")
-        bit = int(STATUS_FLAGS[name])
-    d.update(code=TT_REMOVE_STATUS_P1, amount=bit)
-
-
-NODE_COMPILERS.setdefault("RemoveStatusEffect", _c_remove_status_p1)
+# [wave 2, package 3] (RandomFire: package 5's compiler + the path search)
+NODE_COMPILERS.update({"TimerFire": _c_timerfire, "ChainTasks": _c_chain, "RayIntersect": _c_ray,
+                       "EnableWeaponSlot": _c_enable_slot, "RestoreAmmo": _c_restore_ammo,
+                       "DamageSpread": _c_damage_spread, "TrapBloon": _c_trap, "Sacrifice": _c_sacrifice,
+                       "RemoveStatusEffect": _c_remove_status, "BloonSpawnedEvent": _c_spawn_event})
 
 
 # ---- wave 2 package 7 (bloonsim/cpp/full/fs_subtowers.cpp; codes = fs_subtowers.h SubTaskType) ----------------
@@ -740,7 +870,10 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
     d: dict[str, Any] = {"type": t, "disabled": [int(i) for i in (p.get("DisabledTasks") or ())], "children": []}
     if t in COSMETIC_TYPES:
         if task.children and t == "Effect":
-            raise SpecUnsupported("Effect with sub-tasks")  # [tv2-engineer] engine.tasks.core.effect_with_tasks
+            # [tv2-engineer] engine.tasks.core.effect_with_tasks: a live "effect" fires the children at its end
+            d["children"] = [_node(gd, weapon, c, path + (i,)) for i, c in enumerate(task.children)]
+            _effect_sub(task, d)
+            return d
         d["code"] = TT_COSMETIC
         return d
     if t == "StatusEffect":
@@ -845,6 +978,8 @@ def ensure_spec(gd: "GameData", data: Any, type_name: str, seq: tuple[int, ...])
 def _has_status_node(x: Any) -> bool:
     if isinstance(x, dict):
         if x.get("code") == TT_STATUS and "status_params" in x:
+            return True
+        if x.get("code") == TT3_TRAP:  # [package 3] a sold tower's trap counts its pops on the GoneTower (Python)
             return True
         return any(_has_status_node(v) for k, v in x.items() if k in ("tasks", "children"))
     if isinstance(x, list):
@@ -1069,7 +1204,10 @@ def ensure_map(gd: "GameData", data: Any, map_name: str, side: str, unknowns: An
         cum = np.ascontiguousarray(rt.cum, dtype=np.float32)
         packs.append((int(node), xs.tobytes(), ys.tobytes(), cum.tobytes(), int(len(cum)),
                       [(float(lo), float(hi)) for lo, hi in rt.underground], bool(rt.underground_left_open),
-                      float(rt.length), float(ox), float(oy)))
+                      float(rt.length), float(ox), float(oy),
+                      # [package 3] the side-local points (RandomFire path search: core._find_nearest_path)
+                      np.ascontiguousarray(rt.xs, dtype=np.float32).tobytes(),
+                      np.ascontiguousarray(rt.ys, dtype=np.float32).tobytes()))
     msd = gd.map(map_name).sides[side]
     pat = [tuple(int(i) for i in row) for row in msd.spawn_pattern] if msd.spawn_pattern else None
     lut = np.ascontiguousarray(route_length_lut(routes), dtype=np.float32)

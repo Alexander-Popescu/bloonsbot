@@ -120,6 +120,10 @@ static const char* const PREWARM[] = {
     "weapon_status_without_tower", "native:wse_src", "StatusEffect.Kill", "CrippleMOAB", "StrongGlueTop",
     "StrongGlueBottom", "Foam", "pending_add", "ability_target", "target_screen", "tap", "open",
     "bloon_round_reducer", "CreateTower", "CreateTower:spec",
+    // [package 3] fs_tasks.cpp
+    "Damage", "Duration", "MultiLayerDamage", "Plasma", "fire_modifiers", "prev_target_pos", "removed_slots",
+    "sacrifice_bonus", "sacrificed", "sold", "tower_id", "tower_sold", "unsellable", "side0.libc_rand",
+    "side1.libc_rand",
     // dynamic keys
     "Rainbow", "MOAB", "BFB", "side0.clock_seed", "side1.clock_seed", "cash_collectable", "cash_bank",
 };
@@ -759,9 +763,10 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // 9: package 6 aircraft (tower tuple + AirState tuple, player tuple + cursor, spec "air", ForwardFiring weapons);
     // 10: [package 2] side tuple + homing, projectile nodes mvs / harpoon / rbe, Damage inform_from_parent, weapon
     // use_store / store_cap; 11: [package 7] tower tuple + (lifetime_left, round_lifetime_left), node "sub" (CreateTower,
-    // OverclockTask, RandomFire placement search); 20: [pkg1+] node code 96 RemoveStatusEffect ("amount" = the status
-    // bit), weapon-status nodes (IceShards / ViralFrost) compiled, projectile private "wse_src" (20 skips the numbers
-    // the branches in flight use)
-    PyModule_AddIntConstant(m, "ABI", 20);
+    // OverclockTask, RandomFire placement search); 12: [package 3] live tuples timer / timerfire / effect / aoe / chain /
+    // sacrifice, node "x3", route local points, randomfire path_only + user_tower; 14: [pkg1+] weapon-status nodes
+    // (IceShards / ViralFrost) compiled, projectile private "wse_src" (RemoveStatusEffect: package 3's
+    // TT3_REMOVE_STATUS; 13 is cpp-powers')
+    PyModule_AddIntConstant(m, "ABI", 14);
     return m;
 }
