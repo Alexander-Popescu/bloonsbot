@@ -45,8 +45,7 @@
     "meta:the_rift:s3:r18:t-",
     "random:park:s2:r-:t9000",
     "random:the_rift:s1:r-:t9000",
-    "random:the_rift:s2:r-:t9000",
-    "random:the_rift:s5:r-:t2400"
+    "random:the_rift:s2:r-:t9000"
    ],
    "note": "Red Hot Spikes activation: Python until package 8 (1 tick); the spikes then keep the field on Python ('task: projectile reference')"
   },
@@ -104,6 +103,7 @@
    "streams": [
     "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
+    "random:park:s3:r-:t2400",
     "random:the_rift:s1:r-:t9000",
     "random:the_rift:s2:r-:t9000"
    ],
@@ -138,6 +138,14 @@
     "random:the_rift:s3:r-:t9000"
    ],
    "note": "a projectile whose task_ref is not a tower / aircraft weapon (Red Hot Spikes and other power projectiles: package 8)"
+  },
+  {
+   "kind": "tower_state",
+   "detail": "tower flags [[]'bloon_adjustment', 'bloon_round_reducer', 'boost_reducer'[]]",
+   "streams": [
+    "random:park:s3:r-:t2400"
+   ],
+   "note": ""
   },
   {
    "kind": "tower_state",

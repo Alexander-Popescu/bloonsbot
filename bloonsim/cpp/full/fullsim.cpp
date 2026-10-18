@@ -117,8 +117,8 @@ static const char* const PREWARM[] = {
     "rbe_max", "rbe_cur", "rbe_min_trav", "rbe_filter", "bloon_store", "dir", "target", "travelled", "acs",
     "term_no_target", "spot", "spot_r2", "point", "armed", "curves", "lens", "origin", "idx", "s", "waited", "delay",
     "center", "angle", "turned", "returning", "start_on_target", "speed", "return_speed", "carried",
-    "host.round_seed", "flag_0x74", "move_to_path_without_tower", "SelectTargetLocation", "native:ViralFrost.fire",
-    "weapon_status_without_tower", "native:weapon_status.fire", "StatusEffect.Kill", "CrippleMOAB", "StrongGlueTop",
+    "host.round_seed", "flag_0x74", "move_to_path_without_tower", "SelectTargetLocation", "wse_src",
+    "weapon_status_without_tower", "native:wse_src", "StatusEffect.Kill", "CrippleMOAB", "StrongGlueTop",
     "StrongGlueBottom", "Foam", "pending_add", "ability_target", "target_screen", "tap", "open",
     "bloon_round_reducer", "CreateTower", "CreateTower:spec",
     // [package 3] fs_tasks.cpp
@@ -768,8 +768,10 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // 10: [package 2] side tuple + homing, projectile nodes mvs / harpoon / rbe, Damage inform_from_parent, weapon
     // use_store / store_cap; 11: [package 7] tower tuple + (lifetime_left, round_lifetime_left), node "sub" (CreateTower,
     // OverclockTask, RandomFire placement search); 12: [package 3] live tuples timer / timerfire / effect / aoe / chain /
-    // sacrifice, node "x3", route local points, randomfire path_only + user_tower; 13: [package 8] spec "power" entry
-    // (+ "mega"), TowerModifier modify_moving, ("sabotage_profile", ...) live tasks, power node fields (fs_powers.cpp)
-    PyModule_AddIntConstant(m, "ABI", 13);
-    return m;
+    // sacrifice, node "x3", route local points, randomfire path_only + user_tower; 14: [pkg1+] weapon-status nodes
+    // (IceShards / ViralFrost) compiled, projectile private "wse_src" (RemoveStatusEffect: package 3's
+    // TT3_REMOVE_STATUS); 15: [package 8] spec "power" entry (+ "mega" / "target" / "instant" / "fot_retarget"),
+    // TowerModifier modify_moving, ("sabotage_profile" / "fireovertime" / "screenwipe", ...) live tasks, power node
+    // fields and "obj", the live tuples' embedded spec, add_map's shield points (fs_powers.cpp)
+    PyModule_AddIntConstant(m, "ABI", 15);    return m;
 }

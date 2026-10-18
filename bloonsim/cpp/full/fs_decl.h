@@ -212,6 +212,8 @@ void process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec
 bool begin_firing(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w);  // weapons.begin_firing
 void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w,
           bool count_shot = true);  // weapons.fire ([pkg7] count_shot=False: an Overclock pick)
+// [pkg1+] weapons.fire_from_bloon (a weapon status effect's clone fire; src_status 0 = None)
+bool fire_from_bloon(Ctx& c, Side& side, Tower& t, i64 slot, i64 row, u64 src_status);
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_towers.cpp (engine.towers)

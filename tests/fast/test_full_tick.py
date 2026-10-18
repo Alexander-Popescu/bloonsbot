@@ -100,10 +100,12 @@ def test_unsupported_states_are_detected(gd, cfull):
 
     from .helpers import zoo_state
 
-    ms = zoo_state(gd, "py", ("DartMonkey", "BombTower", "IceTower"))  # (Ninja is native since package 7)
+    # (Ninja is native since package 7, the Ice Tower since package 1+; Cobra 3/1 and 1/3: BoostReducer, refused
+    # after package 3 too)
+    ms = zoo_state(gd, "py", ("DartMonkey", "BombTower", "CobraMonkey"))
     why = bridge.check_supported(ms, gd)
     # towers are routed to Python while bridge.NATIVE_TOWERS is off (C++ towers predate the 2026-10-17 trace fixes)
-    assert why is not None and why.startswith(("BombTower", "IceTower") if bridge.NATIVE_TOWERS
+    assert why is not None and why.startswith(("BombTower", "CobraMonkey") if bridge.NATIVE_TOWERS
                                               else (bridge._TOWERS_ROUTED,))
     with pytest.raises(Unsupported):
         bridge.to_sim(ms, gd)
@@ -584,7 +586,7 @@ def test_rollout_python_fallback(gd, cfull):
     # a field with an unsupported tower runs on Python, tick by tick
     from .helpers import zoo_state
 
-    ms = zoo_state(gd, "py", ("DartMonkey", "IceTower", "TackTower"), round_index=15)
+    ms = zoo_state(gd, "py", ("DartMonkey", "CobraMonkey", "TackTower"), round_index=15)  # Cobra 3/1: BoostReducer
     m2 = Match.from_state(ms, gd)
     r2 = Rollout(ms, gd)
     m2.step(120)
