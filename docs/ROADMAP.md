@@ -314,6 +314,11 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   opponent power trackers derived from observed activations, goldens regenerated for the config change only).
   Nothing under `bloonsim/decision/` reads match state outside the Observation; a test with the opponent fields
   hidden runs. `VisibilityConfig` still to be reconciled with the real client (`FEATURE_QUEUE.md` §2, E1).
+  2026-10-18 (`dec-obs-events`): B3's reaction trigger and the ledger model still read `SEND_STARTED` from the match;
+  now `Observation.own_field_sends` (the opponent's waves on our track, first-spawn tick; Python and `fs_obs.cpp`
+  builders equal) feeds them, the forker times waves by their first spawn at the same decision ticks (B3 acceptance:
+  identical reaction ticks), and B4a is enforced by a static audit plus a headless match with a guarded match handle
+  (only `belief_from_match` / `audit_from_match` may read it). `docs/decision/DESIGN.md` §3.
 - **B6 Priced insurance instead of a lives tolerance: retired 2026-10-18.** The tolerance goes in B9; whether a leak
   is acceptable is decided by B10's best-response constraint, not by P(rush) x cost(rush) with a hand-set prior.
   Opponent priors (D5) order the search; they do not license a leak.
@@ -432,26 +437,37 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
 
 ## Phase E: live play
 
-Status: nothing has run against the real client; perception numbers are from synthetic frames
-(`docs/io/README.md`: cash 100 %, lives and round 96.7 %, opponent tower type 73-87 % single frame, tracker 3 of 4).
-Branch `live-e` is in flight for E0, E2, E6 and the calibration plan. Steps marked **(user)** are run by the user
-on the real client; agents prepare them and never send input to an online match.
+Status (2026-10-18, merged from `live-e`): the offline half is done; nothing has run against the real client yet.
+The pursuit detector (`screen/readers/pursuit.py`, bloons searched along the route polylines) runs on a harder
+synthetic bench (round 24, every send type including MOAB-class, grouped and spaced, camo / regrow, 1x and 2x,
+path ends; bloons at least 65 % visible count): recall 0.956, precision 0.928, type 0.993, against
+0.787 / 0.887 / 0.714 for the old detector on the same bench. Actuation is asynchronous (`actuator.AsyncExecutor`)
+and the estimator keeps 10 Hz while 20 actions are executed and verified. Observations are timestamped
+(`screen/live.py`) with a `reaction_delay_ticks` hook for the decision layer. The read-only recording plan and tool
+are in place (`LIVE_CALIBRATION.md` 6b, `tools/record_frames.py`). Numbers: `docs/io/README.md`. Steps marked
+**(user)** are run by the user on the real client; agents prepare them and never send input to an online match.
 
-- [~] **E0 Perception to ≥ 0.9 on the synthetic bench** (branch `live-e`). Every output the decision layer reads:
-  both fields' towers and upgrades, bloons on our track (send inference), HUD numbers, power banners. Done when: each
-  scores ≥ 0.9 on the synthetic bench and the table in `docs/io/README.md` says so. Depends on: nothing.
-- [ ] **E1 Live calibration on the real client (user).** `live-e` writes the plan into
-  `docs/io/LIVE_CALIBRATION.md`; the user runs steps 1-6 (read-only) and records frames; the provisional HUD layout
-  (`screen/layout.py` `live_guess`) is replaced; the round timer is read; which opponent fields the client really
-  shows is checked (B4a, `FEATURE_QUEUE.md` §2). Done when: perception accuracy is measured on recorded real frames
-  and the layout is no longer provisional. Depends on: E0 (the plan).
-- [~] **E2 Asynchronous actuation with measured latency** (branch `live-e`). `screen/actuator.py` `verify` no longer
-  blocks the 10 Hz estimator loop (up to 0.8 s today, lines 365-385). Done when: the estimator keeps 10 Hz during
-  actuation and the click-to-screen latency distribution is recorded (synthetic now, real in E1). Depends on:
-  nothing for the code; E1 for real numbers.
-- [~] **E6 End-to-end observation latency** (branch `live-e`). Screen change to belief update, and decision to
-  effect on screen. Done when: both distributions are measured (synthetic, then real in E1) and fed into the B4b view
-  latency and the B11 modelled latency. Depends on: E2.
+- [x] **E0 Perception to ≥ 0.9 on the synthetic bench** (merged from `live-e`). Bloons: recall 0.956, precision
+  0.928, type 0.993 on the harder bench (`tests/screen/test_screen_bench.py` requires ≥ 0.92 / 0.9 / 0.95, 2x
+  recall ≥ 0.9, detection CPU < 150 ms). Weak spots: White on the white path (0.65 recall), bloons under 30 %
+  visible (0.54). Whether detection keeps 10 Hz on dense frames (70-120 ms CPU per side) was measured only on a
+  loaded machine; the early-game loop holds 10 Hz.
+- [ ] **E1 Live calibration on the real client (user).** The plan is in `docs/io/LIVE_CALIBRATION.md` (steps 1-6b,
+  read-only; recorder `tools/record_frames.py`: per map 5 stills, 4 clips, one 30 Hz timing run, about 500 frames,
+  park / the_rift / hydro_dam first; then `live --latency-log` for the real reaction delay); the provisional HUD
+  layout (`screen/layout.py` `live_guess`) is replaced; the round timer is read; which opponent fields the client
+  really shows is checked (B4a, `FEATURE_QUEUE.md` §2). Done when: perception accuracy is measured on recorded real
+  frames and the layout is no longer provisional. Depends on: the user's recordings. Still missing on our side: a
+  labelling and overlay tool for scoring real frames.
+- [x] **E2 Asynchronous actuation with measured latency** (merged from `live-e`, synthetic real-time loop).
+  `actuator.AsyncExecutor` runs on its own thread and is verified by later frames; the loop spends at most 0.15 ms
+  per frame in actuator calls and holds 9.99 Hz during 20 actions. Click-to-screen 43 ms mean (p95 109),
+  click-to-verified 171 ms mean (p95 234). Real numbers come with E1 (`live --latency-log`). Open: the planner's
+  cash checks allow one income payout of slack, so a refused send can pass verification.
+- [~] **E6 End-to-end observation latency** (synthetic half merged from `live-e`). `screen/live.py` timestamps
+  capture, wait, perceive and build; synthetic end-to-end latency 108-144 ms mean (p90 135-192 ms), a reaction
+  delay of 9-12 ticks; `FreshnessLog.reaction_delay_ticks()` / `slot_kwargs()` feed `PlayerSlot`. Done when: the
+  real distributions are measured in E1 and fed into the B4b view latency and the B11 modelled latency.
 - [ ] **E3 Opponent economy live.** The B4b belief fed by perception: send inference from the bloons on our track
   and the opponent's visible spending (replaces `screen/estimator.py` `OpponentEconomy`, whose `eco()` and `refund()`
   are never called today, so its bounds only widen). Done when: on a recorded real match the cash interval contains

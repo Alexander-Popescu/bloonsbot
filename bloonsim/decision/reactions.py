@@ -18,8 +18,9 @@ Two parts:
   Both run the same :meth:`ReactionPolicy.decide` on a :class:`ReactionView` of the same observable facts, so the
   fork's held / not-held verdict is the outcome of what the player will really do:
 
-  - *trigger*: the opponent's sends that started spawning on our field (``SEND_STARTED``, the bloons appearing on
-    our track) add their RBE to a sliding window of ``window_s``; the policy triggers at the first decision where
+  - *trigger*: the opponent's sends whose first bloon appeared on our track (``Observation.own_field_sends``
+    entries flagged ``new``; the forks see the same fact at the same decision: :class:`.vulnfinder.VulnForker`)
+    add their RBE to a sliding window of ``window_s``; the policy triggers at the first decision where
     the window holds the arming's gate (``gate_rbe``, at least ``min_rbe``: a rush, not an eco send), or
     (``on_leak``) where our lives dropped since the previous decision;
   - *delay*: it acts ``delay_ticks`` after the trigger (the bot sees the rush, then reacts), at its decision
@@ -339,8 +340,9 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
 
 @dataclass(slots=True)
 class ReactionView:
-    """What the policy reads at one decision: the tick, our lives, the RBE of each opponent send that started on our
-    field since the previous decision, and the results of our own actions since then ((action, accepted, reason))."""
+    """What the policy reads at one decision: the tick, our lives, the RBE of each opponent send whose first bloon
+    appeared on our track since the previous decision (before ``tick``), and the results of our own actions since then
+    ((action, accepted, reason))."""
 
     tick: int
     lives: int
@@ -380,7 +382,10 @@ class ReactionPolicy:
         self.log: list[PolicyLog] = []
         #: fork copies: (set, tick, gate) armed at the first decision at or after tick
         self._next_arm: tuple[tuple[Reaction, ...], int, float | None] | None = None
-        self._ev_tick = 0  # live: SEND_STARTED events read up to this tick (exclusive)
+        #: live: RBE of the opponent's waves whose first bloon was seen on our track (``Observation.own_field_sends``
+        #: entries flagged ``new``) since the previous decision, and the tick of the last observation read
+        self._pending: list[int] = []
+        self._obs_tick = -1
         self._rbe: dict[str, int] = {}
 
     # ---- arming ----
@@ -411,7 +416,7 @@ class ReactionPolicy:
         p.waiting = [_Issued(i.action, i.retries) for i in self.waiting]
         p.log = []
         p._next_arm = self._next_arm
-        p._ev_tick, p._rbe = self._ev_tick, self._rbe
+        p._pending, p._obs_tick, p._rbe = list(self._pending), self._obs_tick, self._rbe
         if reactions is not None:
             p._next_arm = (tuple(reactions), int(self.armed_from if from_tick is None else from_tick),
                            gate_rbe)
@@ -483,29 +488,32 @@ class ReactionPolicy:
         return out
 
     # ---- live ----
-    def live_view(self, obs: "Observation", ms: "MatchState | None") -> ReactionView:
-        """The view from an Observation plus the ``SEND_STARTED`` events on our field (bloons appearing on our track:
-        the fact the opponent model also reads; ``ms`` is only read for those events)."""
-        started: list[int] = []
-        if ms is not None:
-            opp = 1 - self.side
-            for e in ms.events.since(self._ev_tick):
-                if e.tick < self._ev_tick or e.tick >= obs.tick:
-                    continue
-                if e.kind.value == "send_started" and e.side == self.side and e.player == opp:
-                    name = e.data.get("bloonset")
-                    if name:
-                        if name not in self._rbe:
-                            self._rbe[name] = send_rbe(self.gd, name)
-                        started.append(self._rbe[name])
-            self._ev_tick = int(obs.tick)
+    def observe(self, obs: "Observation") -> None:
+        """Read one Observation (call it with every observation, also those without a decision): the opponent's
+        waves whose first bloon appeared on our track since the previous observation (``own_field_sends`` entries
+        flagged ``new``) are kept for the next decision. An observation already read is ignored."""
+        if int(obs.tick) <= self._obs_tick:
+            return
+        self._obs_tick = int(obs.tick)
+        for e in obs.own_field_sends:
+            if e[5]:
+                name = e[1]
+                if name not in self._rbe:
+                    self._rbe[name] = send_rbe(self.gd, name)
+                self._pending.append(self._rbe[name])
+
+    def live_view(self, obs: "Observation") -> ReactionView:
+        """The view from the Observation alone: the waves seen since the previous decision, our lives and the
+        results of our actions."""
+        self.observe(obs)
+        started, self._pending = self._pending, []
         results = [(r.action, bool(r.accepted), r.reason.value if r.reason is not None else None)
                    for r in obs.action_results]
         return ReactionView(tick=int(obs.tick), lives=int(obs.me.lives or 0), started=started, results=results)
 
-    def live(self, obs: "Observation", ms: "MatchState | None") -> list[Any]:
+    def live(self, obs: "Observation") -> list[Any]:
         """One live decision: the actions to submit now."""
-        return self.decide(self.live_view(obs, ms))
+        return self.decide(self.live_view(obs))
 
 
 def reactions_by_key(reactions: Iterable[Reaction]) -> Mapping[str, Reaction]:
