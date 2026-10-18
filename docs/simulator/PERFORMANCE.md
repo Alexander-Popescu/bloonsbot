@@ -942,6 +942,50 @@ RedeployTower; powers' track objects (`8`) are listed in the table above):
 
 Legend: ✓ every purchase order digest-equal with no Python tick; ✗ diverged (alone); ✗m only in a mix; P digest-equal with Python ticks; E an engine raised; `k/n` = k of n orders; codes = refused by the spec (CT ChainTasks, TF TimerFire, SD ShotDelay, AD AreaOfEffect.Duration, DS DamageSpread, EW EnableWeaponSlot, RA RestoreAmmo, CS ChangeSubtaskEnabled, TB TrapBloon, BS BloonSpawnedEvent, EF Effect with sub-tasks, BR BoostReducer, PD PlayerDamage, BA BloonAdjustment, TG TransferGame, SC Sacrifice, RP OnlyTargetPathLocations, RI RayIntersect, LA LaunchAircraft, RT RedeployTower, RS RemoveStatusEffect, IS IceShards, VF ViralFrost, AC aircraft).
 
+### 9.13 Package 6+ status: launched aircraft (2026-10-18, branch `cpp-air2`)
+
+**Package 6+ status.** LaunchAircraft and the planes it launches run natively in `fs_aircraft.cpp` (rows B-06, B-11,
+B-25, B-161, B-162, B-165 marked `[pkg6+]` in `cpp_resync_b.md`; `_cfull` ABI 21):
+
+- the LaunchAircraft task (code 60 `TT_LAUNCH_AIRCRAFT`, node `AirLaunch` from `static._c_launch_aircraft`, run by
+  `launch_aircraft` through `air_run_task`): PathOrigin / task position, MaxAircraft against every aircraft child of the
+  user tower, the plane created with its own `(Aircraft, ())` spec (`launched` flag first, weapons, round-start reset,
+  placement sequence), `_new_state`, the user tower's camo, the world-origin start, one MINSTD step of the user tower
+  copied to the plane, the custom path (two user-tower draws per Path entry) / the curve set-up / the unit path;
+- flight: curve flight for carriers (`curve_flight`, the 300-sample `bez_cache`, `generate_curve_to_target` from
+  `find_target_from_parent_mode`, removal without a new target; the caches are immutable and shared by clones), Supply
+  Drop custom paths (`AirSt::custom_path`), TerminateAtEndOfPath, Duration (`lifetime_left` every enabled tick, removal
+  at `elapsed >= Duration`), all removals through `remove_tower` in the same tick (`process_flying`); the RedeployTower
+  flight mode (zero move, reported unimplemented, as Python) and the RedeployTower task (code 61 `TT_AIR_REPORT`, a
+  report only, Python's `binary_only`);
+- **one shared GoneTower per removal**: `remove_tower` builds one `Bloons::gone` entry and stores its index in the
+  statuses and in every surviving projectile's `private["gone_tower"]` (`fs_io.cpp` converts it to one shared Python
+  `GoneTower` on export and back on import, identity kept; `fs_status.cpp do_status_task` applies a removed tower's
+  projectile statuses with it). The Python-object `make_gone_tower` is gone and the sale precheck no longer refuses
+  sales whose GoneTower a status or a status projectile reads (Heli x/3 Downdraft, Ace 4/0 Spectre, carrier strafes:
+  zoo `air_sale`).
+
+**Native.** Every compiling sequence of the five aircraft towers, digest-equal every tick with zero Python ticks
+(`tools/sweep_towers.py`, 1200 ticks per chunk on park + a rotating map): Apprentice 20 / 91 (x/4 Phoenix), Sniper
+91 / 91 (x/4 Supply Drop), Buccaneer 91 / 91 (4/x Aircraft Carrier), Heli 70 / 91, Ace 5 / 91. The 9.11 refusal rows
+`6+` (LaunchAircraft, aircraft RedeployTower) are gone.
+
+**Still on Python / refused.** Apprentice ChainTasks 71, Heli x/4 `aircraft: task:ChangeSubtaskEnabled` 21 (then its
+LivesRange collectables), Ace aircraft TimerFire 86: package 3. A pending RandomFire that would take a removed tower or
+plane as its `user_tower` is not carried natively, so that tick runs on Python: the sale of a RandomFire tower or one
+with a live RandomFire (`tower_actions_precheck`; CI label "SellTower (RoundSellPriceModifier, or a pending RandomFire
+of the tower or its aircraft)"), a Sniper x/4 sale with its Supply Drop alive (`air_action_native`), and a Supply Drop
+that may be removed this tick with a RandomFire pending or a weapon winding up (`air_tick_native`).
+
+**Verification.** `tools/diff_engines.py --strict --every 1`, all ticks native, no divergence: zoos `phoenix` 1800,
+`supply_drop` 1200, `carrier` 1800, `air_sale` 900. `tests/fast/test_aircraft_launched.py` (11 fast, 3 slow: each
+launch zoo over its whole length every tick), `tests/fast/test_native_gating.py`, `tests/fast/sweep_verdicts.json`
+regenerated; `tools/diff_streams.py --preset fast` equal on all 8 streams (allowlist follows the renamed SellTower
+reason).
+
+**Speed** (best of 3, `Rollout` vs `Match.step`, this machine): `phoenix` 405 -> 31,200 ticks/s (x77), `supply_drop`
+816 -> 45,300 (x56), `carrier` 117 -> 9,200 (x78; two Aircraft Carrier towers with up to 3 planes each, round 25).
+
 ## 10. Benchmarks and baseline 2026-10-17
 
 
