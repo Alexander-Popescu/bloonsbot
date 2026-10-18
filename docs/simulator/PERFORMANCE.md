@@ -974,9 +974,15 @@ Legend: ✓ every purchase order digest-equal with no Python tick; ✗ diverged 
 **Coverage.** Compile verdicts (`tests/fast/sweep_verdicts.json` regenerated): **Ice Tower 91 / 91** (was 0),
 **Glue Gunner 70 / 91** (was 19; x/4 refused by `AreaOfEffect.Duration`, package 3), **Monkey Sub 70 / 91** (was 34;
 x/4 `task:DamageSpread`, package 3). Digest sweep (`tools/sweep_towers.py --towers IceTower,GlueGunner,MonkeySub`, both
-fields, park + a rotating map, 1200 ticks, digests every tick): SWEEP_RESULT. The Ice Tower joins the native set as
-`static.PACKAGE10_TOWER_TYPES` (one union line in `bridge.py`); the gating tests' unported example is now the Spike
-Factory (until package 3).
+fields, park + a rotating map, 1200 ticks, digests every tick): Glue 70 / 70 and Ice 91 / 91 digest-equal with no
+Python tick; **Sub 70 / 70 digest-equal**, 40 with no Python tick: the other 30 (`py` 12, `py-mix` 18, chunks 0, 3, 4,
+5 and 9) run exactly one Python tick per in-run upgrade into 4/0, 4/1 or 4/2 (the 15 orders), the UpgradeTower action
+tick that `bridge.due_action_reason` refuses with the existing lifecycle reason `upgrade TargetingMode with
+TowerModifier tasks` (B-10; a package 0b / 4 refusal, not a status one); the same towers placed at 4/x run natively.
+No run diverged. The Ice Tower joins the native set as `static.PACKAGE10_TOWER_TYPES` (one union line in `bridge.py`);
+the gating, full-tick and pool tests' unported example is Cobra 3/x and x/3 (`task:BoostReducer`, still refused after
+package 3, which makes every zoo tower type native; the pool's up-front `tower_type` refusal leaves the Cobra out
+through `BLOONSIM_NATIVE_TOWERS`).
 
 **Tests.** `tests/fast/test_ice_native.py`: zoos `ice`, `ice_viral`, `ice_shards`, `ice_abs` (Absolute Zero begun),
 `glue_rs`, `sub_rs`, `ice_glue_sub` (`tests/fast/zoos.py`, with the new `camo_regrow` prelude: camo / regrow sent waves

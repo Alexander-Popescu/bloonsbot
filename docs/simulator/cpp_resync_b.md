@@ -341,11 +341,11 @@ BoomerangThrower 0/0 [ok, native (pkg2); sweep: 70 / 91 digest-equal, 4/x Restor
                1/0 2/0 0/1 0/2 0/3: +    3/0: +M:GoToTarget P:ForcePersists
                4/0: +M:GoToTarget,RotateAroundTower P:ForcePersists,TerminateOnTowerRemoved T:RestoreAmmo W:TotalAmmo
                0/4: +T:TowerModifier W:ManuallyFired X:mod:timed
-IceTower       0/0 [sweep: 0 / 91 compile: RemoveStatusEffect 34, IceShards / ViralFrost weapon status fire 36 / 21]: M:Forward P:ForcePersists,MF.MarkIDForProjectiles S:-Camo,Ice,ViralFrost
+IceTower       0/0 [ok, native since pkg1+ (PACKAGE10): 91 / 91 compile and digest-equal, no Python tick; IceShards / ViralFrost weapon status fire, RemoveStatusEffect]: M:Forward P:ForcePersists,MF.MarkIDForProjectiles S:-Camo,Ice,ViralFrost
                T:AreaOfEffect,Damage,MultiFire,Projectile,RemoveStatusEffect,StatusEffect W:t.!RotatesToTarget
                3/0 4/0: +S:Slow    0/1 0/2: +S:Permafrost    0/3: +S:IceShards,Permafrost
                0/4, 2/4: +S:AbsoluteZero,AbsoluteZeroPermafrost,IceShards,Permafrost W:CanTargetUnderground,ManuallyFired
-GlueGunner     0/0 [ok, native since the sweep (PACKAGE9): 19 / 91 digest-equal; 3/x, x/3 RemoveStatusEffect]: M:Forward P:ForcePersists,LimitedDuration,RemoveOnRoundEnd S:Glue
+GlueGunner     0/0 [ok, native since the sweep (PACKAGE9): pkg1+ 70 / 91 compile, 70 / 70 digest-equal with no Python tick; x/4 AreaOfEffect.Duration (package 3)]: M:Forward P:ForcePersists,LimitedDuration,RemoveOnRoundEnd S:Glue
                T:AreaOfEffect,Projectile,StatusEffect
                3/0 4/0: +S:-Glue,StrongGlueTop T:RemoveStatusEffect    0/3: +S:-Glue,StrongGlueBottom T:RemoveStatusEffect
                0/4: +P:AoE.Duration S:-Glue,StrongGlueBottom T:RemoveStatusEffect W:CanTargetUnderground,ManuallyFired
@@ -392,7 +392,7 @@ CobraMonkey    0/0 [ok, native since the sweep (PACKAGE9): 5 / 91 (0/0, 1/0, 0/1
                0/3: +T:BoostReducer,Collectable,PlayerDamage W:MaxShots,ReloadOnRoundStart,StartsOnCooldown,TotalAmmo
                0/4: +T:AreaOfEffect,BoostReducer,Collectable,PlayerDamage,TransferGame W:ManuallyFired,MaxShots,
                     ReloadOnRoundStart,SelfTargetMode,StartsOnCooldown,TargetsIndependently,TotalAmmo
-MonkeySub      0/0 [ok, native (pkg2); sweep: 34 / 91 digest-equal, 3/x RemoveStatusEffect, x/4 DamageSpread]: M:Forward,Target T:Damage,MultiFire,Projectile W:DefaultSprite,StartsOnCooldown
+MonkeySub      0/0 [ok, native (pkg2); pkg1+ sweep: 70 / 91 compile, 70 / 70 digest-equal (an upgrade into 4/x runs its action tick on Python: B-10 lifecycle); x/4 DamageSpread (package 3)]: M:Forward,Target T:Damage,MultiFire,Projectile W:DefaultSprite,StartsOnCooldown
                2/0: +W:CanSpotFromOtherTowers
                3/0: +S:-Camo,-Regen T:AreaOfEffect,RemoveStatusEffect,TowerModifier W:CanSpotFromOtherTowers,
                     SelfTargetMode,TargetsIndependently,t.PlacementFiringSequence X:mod:perm
