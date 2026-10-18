@@ -34,8 +34,8 @@ Every track power goes through ``CPowerFactory::FirePowerTasks`` @0x10012b5aa (`
   check = break at 0x10012b9de after placing Monkey Acid on bloons and read rax (target) and the range xmm0 at
   0x10012b88e.
 
-``power_context`` applies these to every track power except :data:`LEGACY_CONTEXT_POWERS` (Red Hot Spikes keeps the
-WS4 context the golden digests were recorded with: no task reference, no camo; see docs/simulator/powers/track.md).
+``power_context`` applies these to every track power, Red Hot Spikes included (its pile hits camo bloons;
+:data:`LEGACY_CONTEXT_POWERS` is empty; see docs/simulator/powers/track.md).
 
 Task types implemented here (all CONFIRMED statically, addresses in the docstrings): ``FireOverTime`` (Lightning
 Bolts), ``ScreenWipe`` (Juggerlanche), ``CreateAtPathPoint`` (Shield). Everything else the track powers use
@@ -71,9 +71,10 @@ F32 = np.float32
 SCREEN_PX: tuple[int, int] = (512, 384)
 
 #: Track powers fired with the pre-pw-track WS4 context (``tctx.ref == ()``, ``can_hit_camo`` False, origin = tower
-#: position, no weapon target). Red Hot Spikes is the only track power in the golden matches; changing its context
-#: changes every state digest (the projectile's fields are digested). INFERRED-exact for RHS would be camo = True.
-LEGACY_CONTEXT_POWERS: frozenset[str] = frozenset({"TrackPower_RedHotSpikes"})
+#: position, no weapon target). Empty: Red Hot Spikes used to be kept here for golden compatibility, but
+#: ``CWeapon::Fire`` gives its pile camo detection like every other track power (0x10036dd7a-0x10036de31; audit
+#: docs/review/python_reference_audit_2026-10-18.md E1), so it now gets the full :func:`power_context`.
+LEGACY_CONTEXT_POWERS: frozenset[str] = frozenset()
 
 _LEHMER_UNIT = F32(4.656612873077393e-10)  # @0x100b15710, used by CScreenWipeTask::FireAt 0x10060c6fc
 _NO_RETARGET_MODES = frozenset({"ManualActive", "ManualPassive"})  # CFireOverTimeTask::Process 0x1004a7e9e-0x1004a7ea8

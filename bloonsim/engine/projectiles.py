@@ -46,7 +46,7 @@ WS3 implementation choices (each INFERRED or a knob; none is ES-confirmed):
   carried bloon (Bloonchipper). MoveToTouch ([RE-AIR] traced, ES §5.2; unused by the 6.24 data): flies at Speed to
   the (untouched) screen centre, see ``_move_mtt``; ``return_to_sender_movement = None`` restores the old fallback.
 * A projectile normally finds its TaskSpec through ``task_ref`` (``engine.tasks.lookup_task``). When the firing
-  context carries no reference (``tctx.ref == ()``, e.g. WS4's power agents such as Red Hot Spikes), the frozen
+  context carries no reference (``tctx.ref == ()``, e.g. WS4's power agents fired without a power tower), the frozen
   TaskSpec is kept in ``private["task"]`` instead (plain data; it pickles and digests with the state).
 * ``private`` keys: ``task, radius, collision, on_hit, on_term, dmg_type, only_target, ignore_status, filter,
   underground_ok, lifetime, terminate_on_zero, remove_on_round_end, terminate_on_tower_removed,
