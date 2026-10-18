@@ -50,12 +50,15 @@ if TYPE_CHECKING:
 class PlayerSpec:
     """How a worker builds one player: ``ScriptedPlayer(load_strategy(strategy), gd=gd)``, or
     ``factory(spec, gd) -> Player`` (a ``"module:function"`` string). Decisions every ``decision_period_ticks``
-    ticks, actions stamped ``reaction_delay_ticks`` later (``runner.PlayerSlot``)."""
+    ticks, actions stamped ``reaction_delay_ticks`` later (``runner.PlayerSlot``). ``tower_powers=False`` switches
+    off the strategy's Tower Boost and Red Hot Spikes policies (``ScriptConfig.tower_boost`` / ``red_hot_spikes``):
+    non-Bloon powers are not native yet (package 8), so a strict run that uses them stops at the first activation."""
 
     strategy: str = "meta"
     decision_period_ticks: int = 6
     reaction_delay_ticks: int = 0
     factory: str | None = None
+    tower_powers: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,16 +137,17 @@ def _rebuild_error(kind: str, message: str, index: int | None, tag: str, tick: i
 # ------------------------------------------------------------------------------------------------------------------
 
 def meta_jobs(n: int, *, maps: Sequence[str] = ("park",), max_round: int | None = 12, seed: int = 1,
-              strategy: str = "meta", decision_period_ticks: int = 6, gd: "GameData | None" = None,
+              strategy: str = "meta", decision_period_ticks: int = 6, tower_powers: bool = True,
               **job_options: Any) -> list[MatchJob]:
     """``n`` scripted ``strategy``-vs-``strategy`` matches, job ``i`` on ``maps[i % len(maps)]`` with seed
-    ``seed + i``, bounded by ``max_round``. The loadout is the strategy's tower list."""
+    ``seed + i``, bounded by ``max_round``. The loadout is the strategy's tower list. ``tower_powers``: see
+    :class:`PlayerSpec`."""
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.players.scripted import load_strategy
 
     strat = load_strategy(strategy)
     lo = Loadout(tuple(strat.towers))
-    ps = PlayerSpec(strategy=strategy, decision_period_ticks=decision_period_ticks)
+    ps = PlayerSpec(strategy=strategy, decision_period_ticks=decision_period_ticks, tower_powers=tower_powers)
     return [MatchJob(config=MatchConfig(map_name=maps[i % len(maps)], loadouts=(lo, lo), seed=seed + i,
                                         max_round=max_round, core="cpp_full"),
                      players=(ps, ps), tag=f"{strategy}:{maps[i % len(maps)]}:{seed + i}", **job_options)
@@ -166,9 +170,13 @@ def _make_player(spec: PlayerSpec, gd: "GameData") -> Any:
         from bloonsim.engine.phases import resolve
 
         return resolve(spec.factory)(spec, gd)
-    from bloonsim.players.scripted import ScriptedPlayer, load_strategy
+    from bloonsim.players.scripted import PowerPolicy, ScriptedPlayer, load_strategy
 
-    return ScriptedPlayer(load_strategy(spec.strategy), gd=gd)
+    strat = load_strategy(spec.strategy)
+    if not spec.tower_powers:
+        strat = dataclasses.replace(strat, tower_boost=PowerPolicy(enabled=False),
+                                    red_hot_spikes=PowerPolicy(enabled=False))
+    return ScriptedPlayer(strat, gd=gd)
 
 
 def _slots(job: MatchJob, gd: "GameData") -> list[Any]:

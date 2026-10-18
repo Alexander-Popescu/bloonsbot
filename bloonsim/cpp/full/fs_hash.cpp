@@ -1,7 +1,8 @@
 // [C5] Sim.state_hash(logs=False): a cheap 64-bit hash of a C++ state, for sampling checks (included by fullsim.cpp).
 //
 // What it hashes: the export pack (state_to_pack, fs_io.cpp), i.e. exactly what bloonsim/fast/bridge.py export_into
-// writes into the MatchState: every digested field the C++ engine owns, item by item in pack order. The walk is
+// writes into the MatchState: every digested field the C++ engine owns, item by item in pack order (a tower's spec
+// index, which depends on the process's compile order, is hashed as its spec key). The walk is
 // type-tagged: ints by value, floats by their bit pattern, str / bytes by content, tuples / lists / dicts in order,
 // sets and frozensets order-independently, dataclasses by type name and fields in declaration order, enums by type
 // name and value, other objects by type name and __dict__ / __slots__, buffers by format, shape and bytes.
@@ -302,6 +303,39 @@ static bool hash_py(Hash64& H, PyObject* o, int depth) {
     return hash_repr(H, o);
 }
 
+// The tower tuple carries its compiled spec as an index into the Data (item 18), and indices depend on the order the
+// process compiled specs in: hash the spec key (static.spec_key, "tower|Type|0,1") instead. The pack is freshly built
+// and owned here (tuples with a single reference), so the item is replaced in place.
+static bool normalize_spec_indices(const State& s, PyObject* pack) {
+    if (PyTuple_GET_SIZE(pack) < 9) return true;
+    PyObject* sides = PyTuple_GET_ITEM(pack, 8);
+    if (!PyTuple_Check(sides)) return true;
+    std::vector<const std::string*> key_of(s.data->specs.size(), nullptr);
+    for (auto& kv : s.data->spec_index)
+        if (kv.second >= 0 && (size_t)kv.second < key_of.size()) key_of[(size_t)kv.second] = &kv.first;
+    for (Py_ssize_t si = 0; si < PyTuple_GET_SIZE(sides); si++) {
+        PyObject* side = PyTuple_GET_ITEM(sides, si);
+        if (!PyTuple_Check(side) || PyTuple_GET_SIZE(side) <= 10) continue;
+        PyObject* towers = PyTuple_GET_ITEM(side, 10);
+        if (!PyList_Check(towers)) continue;
+        for (Py_ssize_t ti = 0; ti < PyList_GET_SIZE(towers); ti++) {
+            PyObject* t = PyList_GET_ITEM(towers, ti);
+            if (!PyTuple_Check(t) || PyTuple_GET_SIZE(t) <= 18 || Py_REFCNT(t) != 1) continue;
+            PyObject* v = PyTuple_GET_ITEM(t, 18);
+            if (!PyLong_CheckExact(v)) continue;
+            long idx = PyLong_AsLong(v);
+            PyObject* key = (idx >= 0 && (size_t)idx < key_of.size() && key_of[(size_t)idx])
+                                ? PyUnicode_FromStringAndSize(key_of[(size_t)idx]->data(),
+                                                              (Py_ssize_t)key_of[(size_t)idx]->size())
+                                : PyUnicode_FromString("?");
+            if (!key) return false;
+            Py_DECREF(v);
+            PyTuple_SET_ITEM(t, 18, key);
+        }
+    }
+    return true;
+}
+
 // [C5] the hash of the export pack (see the top of this file); false with a Python error set on failure
 bool state_hash(const State& s, bool logs, u64* out) {
     PyObject* pack = state_to_pack(s);
@@ -309,6 +343,10 @@ bool state_hash(const State& s, bool logs, u64* out) {
     if (!PyTuple_Check(pack)) {
         Py_DECREF(pack);
         PyErr_SetString(PyExc_TypeError, "state_hash: export pack is not a tuple");
+        return false;
+    }
+    if (!normalize_spec_indices(s, pack)) {
+        Py_DECREF(pack);
         return false;
     }
     Hash64 H;
