@@ -22,8 +22,9 @@ vulnerability finder's candidate set).
   purchase) or ``mid`` (with the middle purchase, so the 12 s window covers the second half of a long rush), only
   when the power has a use left and is off cooldown by then (:class:`PowerAvail`).
 
-Ordering (the cheap prior): level (coarse before fine: full-cash plans first), then the prior score (RBE per $
-x speed, boosted plans first), then cost and key; ``max_plans`` truncates the ordered list. The bound before the
+Ordering (the cheap prior, :func:`order_plans`): level (coarse before fine: full-cash plans first); within a level
+round-robin over threat tag sets, then over compositions; then the prior score (RBE per $ x speed x sqrt(RBE),
+boosted plans first), RBE, cost and key; ``max_plans`` truncates the ordered list. The bound before the
 truncation is ``V x F x S x B`` homogeneous plus ``P x |PAIR_SHARES| x F x S x B`` pair plans (V variants, P pairs,
 F fractions, S spacings, B boost modes): the defaults (V = 8, P = 8, F = 5, S = 2, B <= 3) give at most
 240 + 720 = 960 before ``max_plans`` (default 256) and duplicate removal.

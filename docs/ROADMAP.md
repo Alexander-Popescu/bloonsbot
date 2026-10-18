@@ -155,6 +155,9 @@ of `docs/strategy/04`, `05`, `06`, `08`, `09`. `docs/decision/DESIGN.md` is the 
   withholds the last boost until round 14: `meta.json:120`, `players/scripted.py:942-945`). Done when: the fork's
   reactions are exactly the ones the match player can execute at that moment, and a test shows the same held / not
   held in the fork and in the played match for a boost-dependent rush. Depends on: B1.
+  Partial (2026-10-18, branch `dec-kill`): the kill finder (`decision/killfinder.py`, `docs/decision/DESIGN.md`
+  "Kill finder") forks the kill side with Tower Boost, Red Hot Spikes and sell-and-upgrade reactions; the threat
+  side and the one-boost-policy part are open.
 - [x] **B4a No privileged reads** (`c82bde5`, `e0f849e`: `opponent_lives` defaults to EXACT (verify in-game),
   opponent power trackers derived from observed activations, goldens regenerated for the config change only). `decision/player.py` `_kill_signature` reads the
   opponent's true lives from `self._match.state`; opponent lives and powers come from the Observation only.
