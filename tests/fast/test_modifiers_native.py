@@ -155,6 +155,16 @@ def test_modifier_import_export_roundtrip(gd, cfull, all_native):
     assert state_digest(ms) == state_digest(m.state)
 
 
+def test_village_in_the_default_native_set(gd, cfull, monkeypatch):
+    """Monkey Village is in ``bridge.NATIVE_TOWER_TYPES``: a Village field with Darts and Tacks runs strictly native
+    with the default set."""
+    from bloonsim.fast import bridge
+
+    monkeypatch.delenv(bridge.NATIVE_TOWERS_ENV, raising=False)
+    assert "MonkeyVillage" in bridge.NATIVE_TOWER_TYPES
+    _lockstep(gd, zoo_state(gd, get_zoo(gd, "village")), 300, 10)
+
+
 def test_village_sequences_compile(gd):
     """Every Village sequence compiles except the 4/x ChainTasks (Energy Beacon); Bomb Tower's ability TowerModifier
     compiles (with package 1's statuses only its x/4 TimerFire is refused)."""

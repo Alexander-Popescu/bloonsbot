@@ -156,6 +156,10 @@ class SpecUnsupported(Exception):
 #: ``bridge._tower_reason`` (its upgrade path compiles, no modifiers, only the state keys below, ...).
 WAVE1_TOWER_TYPES: frozenset[str] = frozenset({"DartMonkey", "TackTower", "DartlingGun", "SuperMonkey",
                                                "MonkeyBuccaneer"})
+#: [package 4] tower types unlocked by the modifier stack (fs_modifiers.cpp): every compiling Village sequence (70 /
+#: 91; 4/x Energy Beacon needs ChainTasks) is digest-equal with auras over native towers (tests/fast/
+#: test_modifiers_native.py, PERFORMANCE.md §9 "Package 4 status")
+PACKAGE4_TOWER_TYPES: frozenset[str] = frozenset({"MonkeyVillage"})
 #: TowerState.flags keys the C++ tower code reads / writes (fs_weapons.cpp, fs_towers.cpp)
 NATIVE_TOWER_FLAGS: frozenset[str] = frozenset({"has_aura", "seq_groups", "seq_pos", "rotation_deg", "rot_game",
                                                 "can_rotate", "facing"})
