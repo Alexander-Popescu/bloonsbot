@@ -340,6 +340,8 @@ def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
         pk = pending_pack(sa, gd)
         kind, extra = pk[4], pk[9]
         name = type(sa.action).__name__
+        if kind == 2 and getattr(gd.powers.get(sa.action.power), "category", None) != "Bloon":
+            return FallbackReason("action", f"ActivatePower {sa.action.power} (non-Bloon powers: package 8)")
         if kind == PA_PLACE and (sa.action.tower in ms.config.loadouts[sa.player].towers
                                  or sa.action.tower == "MonkeyFarmer"):
             what = "type not native or its spec does not compile" if extra[3] < 0 else \
