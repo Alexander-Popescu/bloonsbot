@@ -706,33 +706,33 @@ evaluation and the evaluation config in `decision/plans/<map>.json`.
 `python -m bloonsim.decision.planner search park,the_rift [--wide] [--generations N --pop N --workers 8]`,
 `... eval park,the_rift` (meta line and stored line), `... gate park,the_rift [--strict]`.
 
-**Step 1, small search: eco cadence + the first three build steps** (2026-10-18, park and the_rift, belief bound at
-the checkpoint, plain line: `search park,the_rift --generations 6 --pop 8 --n-steps 3 --bank-rounds 0
---no-reserve`; 98 line evaluations in 886 s on 8 workers). Worst plan per checkpoint, lives lost (tolerance 45):
+**Step 1, small search: eco cadence + the first three build steps** (park and the_rift, vulnerability-finder
+verdict, belief bound at the checkpoint, plain line: `search park,the_rift --generations 6 --pop 8 --n-steps 3
+--bank-rounds 0 --no-reserve`; 98 line evaluations in 981 s on 8 workers, machine at load 40-50: 6.0 lines/min).
+Worst plan per checkpoint, lives lost (B = broken; tolerance 15 + natural leaks):
 
 | Checkpoint | park, meta line | park, searched | the_rift, meta line | the_rift, searched |
 |---|---|---|---|---|
-| 4 | 19xPink spaced boost, 48 **broken** | 22xPink, 26 | 26xPink boost, 64 **broken** | 40xBlue, 0 |
-| 8 | 12xBlack+4xWhite+r boost, dead **broken** | 6xBlack+12xWhite boost, 140 **broken** | 12xBlack+4xWhite+r boost, 17 | 12xBlack+8xWhite boost, 20 |
-| 10 | 19xBlack+7xWhite+r boost, 112 **broken** | 4xLead+14xWhite boost, 37 | 40xPink boost, 0 | 40xPink boost, 0 |
-| 12 | 21xZebra boost, dead **broken** | 28xZebra boost, dead **broken** | 4xZebra+19xLead boost, dead **broken** | 4xZebra+c+r boost, 124 **broken** |
-| 13 | 7xZebra+c+r boost, dead **broken** | 20xZebra boost, dead **broken** | 32xZebra boost, dead **broken** | 7xZebra+c+r boost, dead **broken** |
-| 15 | 36xLead boost, 148 **broken** | 2xCeramic+c+r, unresolved **broken** | 36xLead boost, 133 **broken** | 3xCeramic+c+r, 106 **broken** |
-| 18 | 22xLead+4xMOAB boost, dead **broken** | 5xCeramic+c+r boost, dead **broken** | 6xCeramic+c+r boost, dead **broken** | = |
-| 20 | 1xBFB boost, dead **broken** | 2xBFB boost, dead **broken** | 3xBFB boost, dead **broken** | = |
-| 22 | 1xBFBGroup boost, dead **broken** | 2xBFBGroup boost, dead **broken** | 1xZOMG boost, dead **broken** | = |
-| broken / violation | 9 / 1079 | **7 / 851** | 7 / 862 | **6 / 744** |
-| eco advantage | 579 | 2007 | 2118 | -1931 |
+| 4 | 19xPink boost, 16 B | 19xPink, 5 | 26xPink, 14 | 26xPink boost, 5 |
+| 8 | 19xBlack+2xWhite+r boost, 21 B | 9xWhite+r boost, 19 B | 18xBlack+4xWhite boost, 20 B | 13xBlack+r boost, 11 |
+| 10 | 26xWhite boost, 24 B | 14xLead+r boost, 17 | 18xBlack+r boost, 16 | 14xWhite+r boost, 5 |
+| 12 | 5xZebra+c+r boost, 41 B | 7xZebra+c+r boost, 38 B | 13xZebra+6xWhite boost, 35 B | 5xZebra+c+r boost, 21 B |
+| 13 | 7xZebra+c+r boost, 24 B | 7xZebra+c+r boost, 33 B | 8xZebra+c+r boost, 34 B | 37xLead boost, 5 |
+| 15 | 16xLeadGroup, 33 B | 21xLeadGroup, 37 B | 9xLead+c+r, 41 B | 8xLead+c+r, 32 B |
+| 18 | 6xCeramic+c+r boost, 24 B | 4xCeramic+c+r boost, 6 | 6xCeramic+c+r boost, 30 B | 39xZebra+1xMOAB boost, dead B |
+| 20 | 1xBFB+11xLead boost, 37 B | 1xBFB+1xCeramic+c+r boost, 34 B | 2xBFB+5xLead+c+r boost, 42 B | 2xBFB+6xLead+c+r boost, 129 B |
+| 22 | 40xLead boost, 34 B | 3xBFBGroup boost, 35 B | 1xZOMG boost, dead B | 1xZOMG+39xPink boost, dead B |
+| broken / violation | 9 / 33 | **6 / 18** | 7 / 184 | **5 / 405** |
+| eco advantage | 579 | **1242** | 2118 | -1135 |
 
-park: Chipper on book slot 3 and the first Wizard on slot 2, eco from round 4: rounds 4 and 10 now hold and the
-eco advantage is higher. the_rift: first Wizard on round 0, the Wizard's first upgrade waits for $150, eco from
-round 4 and paused in rounds 10-11 and 13-14: round 4 holds, round 12 and 15 break less, at an eco cost. From round 12
-on no line near meta holds the belief's bound: the board the opening affords is not the board a 2-7k rush needs.
+park (`meta+park+g6`): Chipper on book slot 3; eco keeps $50 from round 8, $200 from 10, $500 from 12, nothing
+from 15: rounds 4, 10 and 18 now hold, and the eco advantage doubled (the kept cash buys the next steps when a rush
+comes: emergency buys). the_rift (`meta+the_rift+g6`): first Wizard on round 3, eco off in rounds 8-11 and keeping
+$300 / $800 later: rounds 8 and 13 now hold, at an eco cost; round 18 is now a death (a full 40-send Zebra + MOAB
+plan the cash bound buys), so the violation rose while the count fell (the key ranks the count first).
 
-(An earlier run on 2026-10-18, before the kill finder and the belief landed, used homogeneous
-`affordable_rushes` and the exact two-round bank: there the meta line broke 5 / 6 checkpoints by 2-100 lives and
-the wide search brought park's violation from 265 to 18 without fixing a checkpoint. Superseded by the lattice
-adversary.)
+(Earlier runs on 2026-10-18, before the kill finder and the vulnerability finder landed, used homogeneous
+`affordable_rushes` / `KillFinder.run` and are superseded.)
 
 WIDE_PLACEHOLDER
 
