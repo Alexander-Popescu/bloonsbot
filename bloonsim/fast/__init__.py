@@ -81,9 +81,11 @@ def available() -> bool:
 #: * ``stats``: a stats dict value the C++ state cannot hold;
 #: * ``round``: round state the C++ engine cannot hold;
 #: * ``action``: a due action the C++ engine does not apply (anything but SendBloons / a native Bloon power);
-#: * ``import``: the state passed the check but the C++ import refused it.
+#: * ``import``: the state passed the check but the C++ import refused it;
+#: * ``observation``: [D] an Observation field the native builder (``Sim.observation``, fs_obs.cpp) does not produce,
+#:   so ``Rollout.observe`` used the Python builder on the exported state (the engine itself stays native).
 REASON_KINDS = ("extension", "disabled", "tower_type", "tower_state", "spec", "task", "homing", "status", "bloons",
-                "spawn_modifier", "power", "network", "config", "stats", "round", "action", "import")
+                "spawn_modifier", "power", "network", "config", "stats", "round", "action", "import", "observation")
 
 
 class FallbackReason(str):

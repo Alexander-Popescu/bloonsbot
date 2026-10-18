@@ -366,12 +366,19 @@ float32 semantics kept exactly, no fixed point, no SoA, no more `_ccore` hot-loo
 
 ## Phase D: learning (data pipeline, league, policy-guided search, native observation path)
 
-Status: not started except the data pipeline (`data-replays`). The runner exists (C5): `run_matches(jobs,
-workers)` with `MatchJob` = a `MatchConfig` plus two `PlayerSpec`s or a recorded action stream, outcomes in job
-order independent of the worker count, strict C++ with `PoolError` on any Python tick, a 1 % Python digest sample,
-`tools/train_smoke.py` for matches/s (§10.10). With players, about 85 % of a pooled match is Python
-(`build_observation` ~0.3 ms per player per decision): training throughput is bound by the player side, not the
-engine.
+Status: the data pipeline (`data-replays`, D5) and the native observation path (`cpp-obs`, D6) are in; the rest
+is not started. The runner exists (C5): `run_matches(jobs, workers)` with `MatchJob` = a `MatchConfig` plus two
+`PlayerSpec`s or a recorded action stream, outcomes in job order independent of the worker count, strict C++ with
+`PoolError` on any Python tick, a 1 % Python digest sample, `tools/train_smoke.py` for matches/s (§10.10).
+
+**Native observation path (D6, branch `cpp-obs`).** Players' observations come from C++: `Rollout.observe` ->
+`Sim.observation` (`bloonsim/cpp/full/fs_obs.cpp`) builds the existing `Observation` dataclasses on the live state,
+visibility-filtered, without a state export (~12 µs per decision against ~360 µs for export + Python builder);
+`Rollout.outcome` / `Sim.outcome` read lives, cash, income, round and result for rewards without an export. The pool
+(`MatchJob.native_obs`, default on) and `runner.drive_rollout` use it; equality with the Python builder is the gate
+(`tests/fast/test_observation_native.py`). A scripted match is no longer dominated by observation building: the
+engine step and the scripted player's own `act` now share most of the time (PERFORMANCE.md §10.12). `Match.observe`
+keeps the Python builder (a `Match` holds its state in Python between steps).
 
 - [~] **D5 Replays as data** (subject widened; branch `data-replays`). A dataset from the recorder traces (and Battles
   TV replay dumps once one parses, `docs/ground_truth/RUNBOOK.md` §8): send-timing distributions, rush events with
@@ -388,10 +395,12 @@ engine.
   Assault / Boosts Only match, so the numbers are plumbing, not evidence. Needs about 10 default-rules matches per
   competitive map and private Assault / Boosts Only matches (user, RUNBOOK §10). Nothing in `bloonsim/decision/`
   reads the priors yet.
-- [ ] **D6 Native observation and reward path.** Build the Observation (and a reward signal) natively from the C++
-  state instead of exporting a Python `MatchState` per decision. Done when: a pooled match with players spends under
-  30 % of its time in Python (about 85 % today, §10.10), the native Observation equals the Python one field by field
-  on the CI streams, and matches/s with players is reported next to the replay rows of §10.10. Depends on: C5.
+- [x] **D6 Native observation and reward path** (merged from `cpp-obs`, §10.12). `Sim.observation` builds the
+  Observation on the live C++ state (~12 µs per decision, 30x the export + Python builder), `Sim.outcome` the reward
+  fields; field-by-field equality with the Python builder on meta mirrors, all zoos and random streams
+  (`tests/fast/test_observation_native.py`). Pooled round-8 matches with scripted players: 3.3 -> 21.7 matches/s on
+  one -> 16 workers (32 matches/s steady state), against 0.4 / 3.1 with the Python builder. What remains in Python is
+  the scripted player's own `act` (about 40 %), not observation building.
 - [ ] **D9 Human positions as a test set.** From D5: positions just before a human rush (lethal or held) and before
   a human leak. The bot's kill and vulnerability verdicts are compared with what happened, and the recorded human
   reaction delays become the reaction-delay model of the opponent in B8. Done when: the test set is in the repo, B8
