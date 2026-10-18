@@ -661,6 +661,7 @@ static bool node_from(PyObject* d, TaskNode* n) {
             n->status = spec;
             return true;
         }
+        case TT_REMOVE_STATUS_P1: return dk_i64(d, "amount", &n->amount);  // [pkg1+] the STATUS_FLAGS bit
         default: return col_node_from(d, n);  // fs_collectables.cpp (true for the other codes)
     }
 }

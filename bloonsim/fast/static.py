@@ -295,7 +295,8 @@ NATIVE_PROJECTILE_PRIVATE: frozenset[str] = frozenset({
     "underground_ok", "lifetime", "terminate_on_zero", "remove_on_round_end", "grows_on_round_end",
     "term_tasks_only_at_zero", "terminate_on_tower_removed", "only_past_cutoff", "weapon_slot", "mv", "hid",
     "payload_fired", "wpos", "gone_tower", "weapon_detached",
-    "rbe_max", "rbe_cur", "rbe_min_trav", "rbe_filter"})  # [package 2] RBEProjectile
+    "rbe_max", "rbe_cur", "rbe_min_trav", "rbe_filter",  # [package 2] RBEProjectile
+    "wse_src"})  # [pkg1+] fired by a weapon status effect (weapons.fire_from_bloon): (bloon id, status bit), carried
 #: private["mv"] keys of a native movement (Forward: the normalised fire direction and the cut-off; [package 2] the
 #: Target / GoToTarget / MotionCurve / RotateAroundTower / ReturnToSender keys of fs_move.h)
 NATIVE_MV_KEYS: frozenset[str] = frozenset({
@@ -308,7 +309,7 @@ NATIVE_MV_TYPES: frozenset[Any] = frozenset({None, "Forward", "Target", "GoToTar
 #: Task types the spec compiler refuses today, by the wave-2 file expected to port them (documentation; any other
 #: unknown type is refused too)
 WAVE2_TASK_TYPES: dict[str, str] = {
-    "StatusEffect IceShards / ViralFrost / TargetAll / ApplyOnSpawn / ApplyForDuration": "fs_status.cpp + fs_tasks.cpp",
+    "StatusEffect TargetAll / ApplyOnSpawn / ApplyForDuration": "fs_status.cpp + fs_tasks.cpp",
     "TowerModifier.Area / RoundDuration": "fs_modifiers.cpp",
     "Collectable.LivesRange": "fs_collectables.cpp", "LaunchAircraft": "fs_aircraft.cpp",
     "RandomFire path / placement targeting": "fs_tasks.cpp", "IncomeChange (Economy powers)": "fs_powers.cpp",
@@ -621,6 +622,27 @@ NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire
                                   "Collectable": _c_collectable, "RandomFire": _c_randomfire,
                                   "IncomeChange": _c_income_change, "CollectCollectables": _c_collect_collectables}
 
+#: [pkg1+] RemoveStatusEffect (fs_status.cpp do_remove_status_task; fs_status.h TT_REMOVE_STATUS_P1). Package 3
+#: (cpp-tasks) ports the same rule as TT3_REMOVE_STATUS: when both land, keep one compiler and one C++ case.
+TT_REMOVE_STATUS_P1 = 96
+
+
+def _c_remove_status_p1(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.core.remove_status_effect -> status.remove_status: ``amount`` = STATUS_FLAGS[Status] (0 = an
+    empty Status: no-op); a Status without a STATUS_FLAGS bit is only reported by the reference: refused."""
+    from bloonsim.constants import STATUS_FLAGS
+
+    name = task.params.get("Status", "")
+    bit = 0
+    if name:
+        if name not in STATUS_FLAGS:
+            raise SpecUnsupported(f"RemoveStatusEffect:{name}")
+        bit = int(STATUS_FLAGS[name])
+    d.update(code=TT_REMOVE_STATUS_P1, amount=bit)
+
+
+NODE_COMPILERS.setdefault("RemoveStatusEffect", _c_remove_status_p1)
+
 
 # ---- wave 2 package 7 (bloonsim/cpp/full/fs_subtowers.cpp; codes = fs_subtowers.h SubTaskType) ----------------
 TT_CREATE_TOWER, TT_OVERCLOCK = 70, 71
@@ -723,11 +745,10 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
             d["code"] = TT_NOOP_STATUS
             return d
         # [status] fs_status.cpp apply_status (engine.tasks.core.status_effect); not native: the powers_tower
-        # branches and the weapon statuses whose Apply fires a weapon clone (task layer)
+        # branches. [pkg1+] the weapon statuses (IceShards / ViralFrost) fire their clone natively
+        # (fs_weapons.cpp fire_from_bloon, fs_status.cpp viral_fire)
         if p.get("TargetAll") or p.get("ApplyOnSpawn") or p.get("ApplyForDuration"):
             raise SpecUnsupported(f"StatusEffect:{name} (TargetAll / ApplyOnSpawn / ApplyForDuration)")
-        if name in ("IceShards", "ViralFrost"):
-            raise SpecUnsupported(f"StatusEffect:{name} (weapon status fire)")
         d.update(code=TT_STATUS, status_params=dict(p), filter=compile_filter(gd, p.get("TargetingFilter")))
         return d
     if t in PKG7_NODE_TYPES or (t == "RandomFire" and p.get("OnlyTargetPlacementLocations")):

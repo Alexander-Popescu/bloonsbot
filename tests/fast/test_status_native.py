@@ -373,10 +373,11 @@ def test_status_import_export_roundtrip(gd, cfull):
             assert state_digest(c) == state_digest(ms), (family, keep)
 
 
-def test_weapon_status_refusals(gd, cfull):
-    """IceShards from a live tower and a spreading ViralFrost stay on Python (the task layer fires them)."""
+def test_weapon_status_native(gd, cfull):
+    """[pkg1+] IceShards from a live tower (a Dart Monkey: no slot 3, fire_from_bloon fires nothing) and a spreading
+    ViralFrost without a tower (GetLastBloon, then the weapon_status_without_tower report) run natively,
+    digest-equal (the Ice Tower's real fires: tests/fast/test_ice_native.py)."""
     from bloonsim.constants import STATUS_FLAGS
-    from bloonsim.fast import bridge
 
     ms = busy_state(gd)
     side = ms.sides[0]
@@ -384,11 +385,10 @@ def test_weapon_status_refusals(gd, cfull):
     bid = int(side.bloons.id[_rows(side)[0]])
     apply_python(gd, ms, [(0, bid, {"Status": "IceShards", "FireMode": ["FireOnPop"]}, src, 0)])
     assert STATUS_FLAGS["IceShards"] in side.bloons.statuses[bid]
-    why = bridge.check_supported(ms, gd)
-    assert why is not None and why.kind == "status"
+    lockstep(gd, ms, 240)
     ms = busy_state(gd)
     side = ms.sides[0]
-    bid = int(side.bloons.id[_rows(side)[0]])
-    apply_python(gd, ms, [(0, bid, {"Status": "ViralFrost", "Duration": 2.0, "ViralDepth": 2}, None, 0)])
-    why = bridge.check_supported(ms, gd)
-    assert why is not None and why.kind == "status"
+    plan = [(0, int(side.bloons.id[i]), {"Status": "ViralFrost", "Duration": 2.0, "ViralDepth": 2}, None, 0)
+            for i in _rows(side)[:6]]
+    apply_python(gd, ms, plan)
+    lockstep(gd, ms, 240)

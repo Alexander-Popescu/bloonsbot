@@ -198,6 +198,8 @@ void process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec
 bool begin_firing(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w);  // weapons.begin_firing
 void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w,
           bool count_shot = true);  // weapons.fire ([pkg7] count_shot=False: an Overclock pick)
+// [pkg1+] weapons.fire_from_bloon (a weapon status effect's clone fire; src_status 0 = None)
+bool fire_from_bloon(Ctx& c, Side& side, Tower& t, i64 slot, i64 row, u64 src_status);
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_towers.cpp (engine.towers)
@@ -285,6 +287,7 @@ void status_on_tower_removed(Ctx& c, Side& side, i64 tower_id, int gone_idx);
 bool apply_status(Ctx& c, Side& side, i64 row, const StatusSpec& sp, bool has_src, i64 src, i64 player,
                   bool snapshot_can_pop_all, int gone_idx);
 void do_status_task(Ctx& c, const TaskNode& node, TCtx& t);  // run_task TT_STATUS
+void do_remove_status_task(Ctx& c, const TaskNode& node, TCtx& t);  // [pkg1+] run_task TT_REMOVE_STATUS_P1
 std::shared_ptr<const StatusParams> boost_params(int source, i64 modifier_id);
 // fs_status_io.cpp
 bool status_spec_from_py(PyObject* params, StatusSpec* out);

@@ -425,7 +425,9 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // 9: package 6 aircraft (tower tuple + AirState tuple, player tuple + cursor, spec "air", ForwardFiring weapons);
     // 10: [package 2] side tuple + homing, projectile nodes mvs / harpoon / rbe, Damage inform_from_parent, weapon
     // use_store / store_cap; 11: [package 7] tower tuple + (lifetime_left, round_lifetime_left), node "sub" (CreateTower,
-    // OverclockTask, RandomFire placement search)
-    PyModule_AddIntConstant(m, "ABI", 11);
+    // OverclockTask, RandomFire placement search); 20: [pkg1+] node code 96 RemoveStatusEffect ("amount" = the status
+    // bit), weapon-status nodes (IceShards / ViralFrost) compiled, projectile private "wse_src" (20 skips the numbers
+    // the branches in flight use)
+    PyModule_AddIntConstant(m, "ABI", 20);
     return m;
 }

@@ -20,6 +20,8 @@ constexpr u64 ST_ICE = 1ull << 0, ST_GLUE = 1ull << 1, ST_GLUE_ON_TRACK = 1ull <
               ST_MISDIRECTION = 1ull << 29, ST_DR = 1ull << 30, ST_RBEDAMAGE = 1ull << 31, ST_HOLD = 1ull << 32,
               ST_DMG_MULT = 1ull << 33, ST_MOABSLOW = 1ull << 34, ST_STRONG_GLUE_TOP = 1ull << 37,
               ST_STRONG_GLUE_BOTTOM = 1ull << 38;
+// [pkg1+] TaskNode code of RemoveStatusEffect (static.TT_REMOVE_STATUS_P1; node.amount = the STATUS_FLAGS bit)
+constexpr int TT_REMOVE_STATUS_P1 = 96;
 constexpr u64 ST_STOP_MASK = ST_ICE | ST_STUN;                                  // STATUS_STOP
 constexpr u64 ST_OVERKILL_MASK = ST_MULTILAYER | ST_RBEDAMAGE;                  // OVERKILL_STATUSES
 constexpr u64 ST_GLUE_MASK = ST_GLUE | ST_STRONG_GLUE_TOP | ST_STRONG_GLUE_BOTTOM;  // REGROW_GLUE / glue class
