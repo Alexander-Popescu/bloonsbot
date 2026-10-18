@@ -785,6 +785,8 @@ static void apply_upgrade(Ctx& c, Side& side, Tower& t, i64 path, double price, 
     dset(tt->flags, K2::has_aura, Val::bo(NL.has_aura));
     tt->modifiers_dirty = true;
     tt->rng_state = minstd_next(tt->rng_state);
+    air_on_parent_upgraded(c, side, *tt, nw);  // package 6: the child loop (fs_aircraft.cpp)
+    tt = side.tower(tid);
     on_tower_upgraded(side, *tt, old, nw, fresh);  // [fix-farm] CTowerUpgradedEvent before FirePlacementSequence
     fire_placement_sequence(c, side, *tt, nw, NL.placement_seq);
 }
@@ -853,6 +855,7 @@ void remove_tower(Ctx& c, Side& side, i64 tower_id) {
     if (idx == side.towers.size()) return;
     Tower t = std::move(side.towers[idx]);
     side.towers.erase(side.towers.begin() + (long)idx);
+    air_remove_children(c, side, t);  // package 6: aircraft children, parent unlink (fs_aircraft.cpp)
     if (status_refs_tower(side, tower_id)) {
         int gidx = status_make_gone_tower(side, t, c.d.specs[(size_t)t.spec]->placement_radius);
         status_on_tower_removed(c, side, tower_id, gidx);

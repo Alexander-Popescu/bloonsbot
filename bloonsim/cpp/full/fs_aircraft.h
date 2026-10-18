@@ -68,6 +68,11 @@ void air_spawn_list_aircraft(Ctx& c, Side& side, i64 parent_id);
 bool air_tower_command(Ctx& c, const PendingAction& a, Tower& t, ActionRes* out);
 // fs_actions.cpp apply_tower_action: SetCursor (match.match._do_set_cursor)
 ActionRes air_set_cursor(Ctx& c, const PendingAction& a);
+struct TowerSpec;
+// fs_actions.cpp remove_tower: remove the children (recursively) and unlink from the parent (engine.towers.remove_tower)
+void air_remove_children(Ctx& c, Side& side, const Tower& t);
+// fs_actions.cpp apply_upgrade: the child loop of engine.towers.apply_upgrade (RNG copy, aircraft spec / weapon sync)
+void air_on_parent_upgraded(Ctx& c, Side& side, Tower& parent, const TowerSpec& nw);
 
 // import / export hooks (fs_io.cpp)
 bool air_spec_from(PyObject* d, AirSpec* a);  // the spec pack's "air": absent / None | dict

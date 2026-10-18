@@ -562,14 +562,91 @@ void apply_cursor(State& s) {
     }
 }
 
-// fs_actions.cpp's pre-tick check: the sale or upgrade of a tower that has aircraft (engine.towers.remove_tower /
-// apply_upgrade recurse into the children: not in fs_actions.cpp) runs on Python. An aircraft id is rejected
-// NO_SUCH_TOWER by both engines (match._find_tower); flight commands are native (air_tower_command).
+// fs_actions.cpp's pre-tick check for a tower with children: its upgrade (air_on_parent_upgraded) and sale
+// (air_remove_children) are native when every child is a flying list aircraft; a sale whose aircraft GoneTower a
+// status or a status-applying aircraft projectile would read runs on Python (as the tower's own, fs_actions.cpp). An
+// aircraft id is rejected NO_SUCH_TOWER by both engines (match._find_tower); flight commands are native.
 bool air_action_native(const State& s, const PendingAction& a) {
     if (a.kind != PA_SELL && a.kind != PA_UPGRADE) return true;
-    for (auto& t : s.sides[(size_t)(a.player & 1)].towers)
-        if (t.id == a.tower_id) return t.children.empty();
+    const Side& side = s.sides[(size_t)(a.player & 1)];
+    const Tower* t = nullptr;
+    for (auto& x : side.towers)
+        if (x.id == a.tower_id) t = &x;
+    if (!t) return true;
+    for (i64 cid : t->children) {
+        const Tower* ch = nullptr;
+        for (auto& x : side.towers)
+            if (x.id == cid) ch = &x;
+        if (!ch || ch->kind != K2::k_aircraft || !ch->air.present) return false;
+        if (a.kind == PA_SELL) {
+            if (spec_has_status(*s.data->specs[(size_t)ch->spec]) || status_refs_tower(side, cid)) return false;
+            for (auto& k : side.tasks)
+                if (k.alive && k.kind == TK_PROJECTILE && k.p.owner_tower == cid &&
+                    spec_has_status(*s.data->specs[(size_t)k.p.spec]))
+                    return false;
+        }
+    }
     return true;
+}
+
+// engine.towers.remove_tower: the children are removed (recursively) right after the tower leaves the vector, then
+// the tower is unlinked from its parent (fs_actions.cpp remove_tower hook)
+void air_remove_children(Ctx& c, Side& side, const Tower& t) {
+    for (i64 cid : t.children)
+        if (side.tower(cid)) remove_tower(c, side, cid);
+    if (t.has_parent) {
+        Tower* par = side.tower(t.parent_id);
+        if (par) {
+            auto& ch = par->children;
+            auto it = std::find(ch.begin(), ch.end(), t.id);
+            if (it != ch.end()) ch.erase(it);
+        }
+    }
+}
+
+// engine.towers.apply_upgrade's child loop (after the owner's RNG step): every child takes the RNG; a list aircraft
+// takes the parent's sequence, its new spec (the new parent spec's aircraft_spec) and _sync_weapons with the new
+// spec's swapped_slots_last (the resolved aircraft object always changes with the sequence), replaced weapons detach
+// their live tasks, modifiers dirty
+void air_on_parent_upgraded(Ctx& c, Side& side, Tower& parent, const TowerSpec& nw) {
+    i64 pid = parent.id;
+    std::vector<i64> kids = parent.children;
+    for (i64 cid : kids) {
+        Tower* ch = side.tower(cid);
+        Tower* par = side.tower(pid);
+        if (!ch || !par || ch->kind == K2::k_subtower) continue;
+        ch->rng_state = par->rng_state;
+        if (ch->kind != K2::k_aircraft || nw.air.child_spec < 0) continue;
+        const TowerSpec& old = *c.d.specs[(size_t)ch->spec];
+        const TowerSpec& ns = *c.d.specs[(size_t)nw.air.child_spec];
+        ch->upgrade_seq = par->upgrade_seq;
+        ch->spec = nw.air.child_spec;
+        std::vector<WeaponSt> out(ns.weapons.size());
+        std::vector<i64> replaced;
+        for (size_t slot = 0; slot < ns.weapons.size(); slot++) {
+            const WeaponSpec* w = ns.weapon((i64)slot);
+            bool has_cur = slot < ch->weapons.size() && ch->weapons[slot].present;
+            if (!w) {
+                out[slot].present = false;
+                if (has_cur) replaced.push_back((i64)slot);
+                continue;
+            }
+            const WeaponSpec* ow = old.weapon((i64)slot);
+            if (!has_cur || !ow || contains_l(ns.life.swapped_last, (i64)slot)) {
+                new_weapon(out[slot], (i64)slot, *w, ns.life);
+                if (has_cur) replaced.push_back((i64)slot);
+                continue;
+            }
+            out[slot] = std::move(ch->weapons[slot]);
+            if (old.life.slot_active((i64)slot) != ns.life.slot_active((i64)slot))
+                out[slot].enabled = ns.life.slot_active((i64)slot);
+        }
+        for (size_t slot = ns.weapons.size(); slot < ch->weapons.size(); slot++)
+            if (ch->weapons[slot].present) replaced.push_back((i64)slot);
+        ch->weapons = std::move(out);
+        detach_tasks(side, ch->id, replaced);
+        ch->modifiers_dirty = true;
+    }
 }
 
 // engine.subtowers.spawn_aircraft (AircraftList[0]; the others are reported by Python, and refused by static.py) +

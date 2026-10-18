@@ -222,21 +222,102 @@ def test_set_cursor_native(gd, cfull, airset):
     assert m.state.players[1].cursor == r.state.players[1].cursor == (50.0, 50.0)
 
 
-def test_aircraft_tower_upgrade_and_sale_fall_back(gd, cfull, airset):
-    """An upgrade or a sale of a tower with aircraft runs that tick on Python (children), then native again."""
+def test_aircraft_tower_upgrades_and_sales_native(gd, cfull, airset):
+    """Upgrades of Ace / Heli carry the aircraft along (RNG copy, parent sequence, aircraft spec, weapon sync with
+    detached darts: fs_aircraft air_on_parent_upgraded) and sales remove the aircraft with the tower
+    (air_remove_children), natively; an upgrade to a spec that does not compile (Heli 4/0: Target movement) runs its
+    tick on Python. Digest-equal every tick."""
     from bloonsim.fast import Rollout
     from bloonsim.match.actions import PlaceTower, SellTower, UpgradeTower
 
     m = _idle(gd)
     r = Rollout(m.state, gd)
-    a0, a1 = _spots(gd, m, 0, 2, "HeliPilot")
-    _run(m, r, {1: [(0, PlaceTower("HeliPilot", *a0)), (0, PlaceTower("MonkeyAce", *a1))]}, 30)
-    heli = next(t.id for t in m.state.sides[0].towers.values() if t.type_name == "HeliPilot")
+    a0, a1, a2 = _spots(gd, m, 0, 3, "HeliPilot")
+    _run(m, r, {1: [(0, PlaceTower("HeliPilot", *a0)), (0, PlaceTower("MonkeyAce", *a1)),
+                    (0, PlaceTower("HeliPilot", *a2))]}, 30)
+    helis = [t.id for t in m.state.sides[0].towers.values() if t.type_name == "HeliPilot"]
     ace = next(t.id for t in m.state.sides[0].towers.values() if t.type_name == "MonkeyAce")
-    _run(m, r, {1: [(0, UpgradeTower(heli, 0))], 40: [(0, UpgradeTower(heli, 0))], 80: [(0, UpgradeTower(ace, 0))],
-                120: [(0, SellTower(ace))]}, 300)
-    assert r.python_ticks == 4
-    assert m.state.sides[0].towers[heli].upgrade_seq == (0, 0)
+    heli, heli2 = helis
+    plan = {1: [(0, UpgradeTower(heli, 0))], 40: [(0, UpgradeTower(heli, 0))], 80: [(0, UpgradeTower(ace, 0))],
+            100: [(0, UpgradeTower(heli, 0)), (0, UpgradeTower(heli2, 1))], 140: [(0, UpgradeTower(ace, 0))],
+            200: [(0, SellTower(ace))], 260: [(0, UpgradeTower(heli2, 1)), (0, SellTower(heli2))]}
+    _run(m, r, plan, 400)
+    assert r.python_ticks == 0, r.fallback_counts
+    side = m.state.sides[0]
+    assert side.towers[heli].upgrade_seq == (0, 0, 0) and ace not in side.towers and heli2 not in side.towers
+    assert [t.kind for t in side.towers.values()] == ["tower", "aircraft"]
+    _run(m, r, {1: [(0, UpgradeTower(heli, 0))]}, 5)  # Heli 4/0: Target movement (package 2)
+    assert r.python_ticks >= 1
+
+
+@pytest.mark.slow
+def test_random_air_action_stream(gd, cfull, airset):
+    """A seeded random stream on both fields (placements, upgrades along native paths, flight commands, cursors,
+    sales, sends) over 3000 ticks, digest-equal every tick; only the sales of towers whose aircraft apply statuses
+    (Heli x/3 Downdraft MoveToPath: the GoneTower the statuses read) run their tick on Python."""
+    import random
+
+    from bloonsim.fast import Rollout
+    from bloonsim.match.actions import PlaceTower, SellTower, SendBloons, SetCursor, TowerCommand, UpgradeTower
+
+    m = _idle(gd)
+    r = Rollout(m.state, gd)
+    rng = random.Random(3)
+    spots = {p: _spots(gd, m, p, 4, "HeliPilot") for p in (0, 1)}
+    t0 = m.tick
+    plan: dict[int, list] = {}
+    for p in (0, 1):
+        for k, (x, y) in enumerate(spots[p]):
+            plan.setdefault(1 + 7 * k, []).append((p, PlaceTower("HeliPilot" if k % 2 == 0 else "MonkeyAce", x, y)))
+    m_ids: dict[int, list] = {}
+    _run(m, r, plan, 60)
+    for p in (0, 1):
+        m_ids[p] = [(t.id, t.type_name) for t in m.state.sides[p].towers.values() if t.kind == "tower"]
+    plan = {}
+    for dt in range(5, 2900, 23):
+        p = rng.randrange(2)
+        tid, typ = rng.choice(m_ids[p])
+        roll = rng.random()
+        if roll < 0.25:
+            # native paths only: Heli path 1 to 3 and path 2 to 3 (one of them <= 2); Ace path 1 to 2
+            path = rng.randrange(2) if typ == "HeliPilot" else 0
+            a = UpgradeTower(tid, path)
+        elif roll < 0.55 and typ == "HeliPilot":
+            mode = rng.choice(["FollowPlayer", "LockInPlace", "Patrol", "Pursuit"])
+            a = rng.choice([TowerCommand(tid, "flight_mode", (mode,)),
+                            TowerCommand(tid, "move_target", (rng.uniform(0, 240), rng.uniform(0, 320))),
+                            TowerCommand(tid, "patrol", (rng.uniform(0, 240), rng.uniform(0, 320),
+                                                         rng.uniform(0, 240), rng.uniform(0, 320)))])
+        elif roll < 0.65 and typ == "MonkeyAce":
+            a = TowerCommand(tid, "flight_path", (rng.randrange(1, 3),))
+        elif roll < 0.85:
+            a = SetCursor(rng.uniform(0, 240), rng.uniform(0, 320))
+        elif roll < 0.9 and dt > 2000:
+            a = SellTower(tid)
+        else:
+            a = SendBloons(rng.choice(["RedGroup1", "BlueGroup1", "GreenGroup1"]))
+        plan.setdefault(dt, []).append((p, a))
+    # upgrades past the native tiers would leave C++: keep the stream inside them
+    seqs = {tid: [] for p in (0, 1) for tid, _ in m_ids[p]}
+    typs = {tid: typ for p in (0, 1) for tid, typ in m_ids[p]}
+    for dt in sorted(plan):
+        keep = []
+        for p, a in plan[dt]:
+            if isinstance(a, UpgradeTower):
+                s = seqs[a.tower_id] + [a.path]
+                a1, a2 = s.count(0), s.count(1)
+                lim = (3, 3) if typs[a.tower_id] == "HeliPilot" else (2, 0)
+                if a1 > lim[0] or a2 > lim[1] or min(a1, a2) > 2:
+                    continue
+                seqs[a.tower_id] = s
+            keep.append((p, a))
+        plan[dt] = keep
+    _run(m, r, plan, 3000)
+    sells = sum(isinstance(a, SellTower) for acts in plan.values() for _, a in acts)
+    assert r.python_ticks <= sells, r.fallback_counts
+    assert all(w.kind == "action" and "SellTower" in w for w in r.fallback_counts), r.fallback_counts
+    kinds = {type(x.action).__name__ for x in m.state.action_results if x.accepted}
+    assert {"UpgradeTower", "TowerCommand", "SetCursor", "PlaceTower"} <= kinds, kinds
 
 
 def compiling_sequences(gd, tower: str) -> list[tuple[int, ...]]:
