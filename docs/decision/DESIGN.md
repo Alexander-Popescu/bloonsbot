@@ -3,6 +3,60 @@
 Status: first version, 2026-10-14; horizon/unresolved/visibility fixes 2026-10-17 (strategic review 2 §2.1, §2.3).
 Scope: BTD Battles 1, Assault, Boosts Only, the simulator as world model.
 
+## Design of record (2026-10-18)
+
+This section is the design the decision layer is being rebuilt to; sections 1-6 below describe the current
+`SearchPlayer` (the `meta` script steered by threat and kill forks) and are kept until the branches named here land.
+Plan and "done when" criteria: `docs/ROADMAP.md` Phase B (items B2-B5, B7-B11).
+
+**Goal (user, 2026-10-18).** Better than any human. No scripted play: the bot constantly takes the enemy board and
+the resources available to it and determines whether any rush (with powers) would knock them out, and checks its own
+vulnerabilities, as an always-on instant-win condition next to optimal play. Consequences:
+
+* The kill check and the vulnerability check run on every decision tick (0.1 s), within a fork budget, not on a
+  period (today: threat every 4 s, kill every 3 s, §1).
+* The `meta` script (`bloonsim/players/strategies/meta.json`, `players/scripted.py`) is only the planner's initial
+  line and a smoke-test opponent; it takes no decision.
+* Strength is measured against best-response and exploiter opponents and real human play, not scripted mirrors
+  (the §5 tables are deterministic single outcomes, not evidence).
+* Forks run on the exact C++ engine: a clone is 12 µs, a 30 s fork 6-40 ms per core depending on the round
+  (`docs/simulator/PERFORMANCE.md` §10.9, branch `cpp-perf`). Reacting in time is a perception and actuation latency
+  problem (ROADMAP Phase E), not a search-speed one.
+
+**One decision tick, in priority order:**
+
+```
+Observation (+ bloons appearing on our track)
+  -> belief            cash interval, eco, banks, powers + cooldowns, queued sends, view latency
+  -> kill finder       enumerate_sends(our cash, our powers)      forked vs their board, their reactions
+  -> vuln finder       enumerate_sends(their cash bound, powers)  forked vs our board, our reactions
+  -> reserve schedule  R(t) per checkpoint
+  -> planner           next step of the searched line, no unheld hole now or at a checkpoint
+  => robust kill: send it now  |  hole: close it (reaction, buy, or drop the line step)  |  else: line step
+```
+
+**Module map and contracts** (all under `bloonsim/decision/` unless noted):
+
+| Module | Contract | Status |
+|---|---|---|
+| `rushes.py` `enumerate_sends` | Every send plan a sender can afford from a cash amount or interval at its unlock round: bloon type x count, camo / regrow, mixed waves, spacing, Bloon Boost, the loadout's offensive powers; prices from the send quote; cheapest first, deterministic order. Shared by the kill and the vulnerability finder. Replaces `analysis/sends.py` `affordable_rushes` (homogeneous rushes only). | in flight on branch `dec-kill` (B7) |
+| `killfinder.py` | Forks each plan on the exact engine against the opponent's board from the belief; verdict kill / not kill / unresolved. A kill must hold against the opponent's reactions (the reactions policy on their side, with buys and sells up to the belief's cash upper bound). Unresolved escalates to a longer fork and is never a kill. Runs every decision tick within a forks-per-decision budget (cheapest first, stop at the first robust kill, cache by board signature); forks/s and time per decision are measured. | in flight on branch `dec-kill` (B8) |
+| reactions policy | ONE policy object that both the fork's defender and the live player call: Tower Boost, Red Hot Spikes, the other loadout powers, farm sells plus emergency buys, targeting changes, abilities. Same state in, same reactions out, in the fork and in the match (today the fork fires Tower Boost at first spawn and the scripted layer may withhold it, §6). | in flight on branch `dec-vuln` (B3) |
+| `vulnfinder.py` | The opponent's affordable rushes (from `enumerate_sends` over the belief's cash upper bound and their powers) forked against our board with our reactions; verdict held / not held, and for held the reaction that holds. Replaces the 30 % lives tolerance (`config.py` `threat_tolerance_frac`): a leak is acceptable only if the planner's line still holds against best response. Shares the fork budget with the kill finder. | in flight on branch `dec-vuln` (B9) |
+| `belief.py` | Opponent cash as an interval from the exact income model (payouts, eco, farms, banks and interest, discounts), tightened by observed spending and inferred sends; eco; banks; powers and cooldowns from activations; queued sends kept and paid; the opponent field seen with a view latency. Invariant, tested: the interval contains the true cash at every income tick. | in flight on branch `dec-belief` (B4b) |
+| `checkpoints.py` `reserve_schedule` | R(t) per checkpoint: what we must hold (cash or defence) at t so that the rush the opponent can afford by banking until calendar round r is held; built on `analysis/eco.py` `max_cash_at` / `latest_safe_buy`. Consumed by the vulnerability finder and the planner. | in flight on branch `dec-belief` (B2) |
+| `lines.py`, `planner.py` | A line = the eco/build sequence (eco sends, buys, upgrades, sells, power uses, with timing) as a searched object; the `meta` script is its initial point. Hard constraint: no hole against a best-response opponent now or at any checkpoint; objective: income and board strength against the opponent's best line. Re-planned in the match when the belief or the board changes. | in flight on branch `dec-plan` (B10, B11) |
+| `bloonsim/eval/`, `tools/evaluate.py` | Opponents: best-response searchers and exploiters; scripted pool only as a smoke test. Randomisation (map, side, seed, jitter, reaction delay, belief noise); Wilson / Elo CIs, SPRT, an exploitability summary. Replaces the §5 tables. | in flight on branch `dec-eval` (B5) |
+
+Inputs from outside the decision layer: opening books, send-timing distributions, human reaction delays and opponent
+priors from the replay dataset (branch `data-replays`, ROADMAP D5; priors order the search, they never license a
+leak); observation and actuation latency distributions from the live-play work (branch `live-e`, ROADMAP E6), used
+as the belief's view latency and the player's modelled latency.
+
+**Rules kept from the current design:** the player decides on the Observation and the belief only (§3); work
+budgets are counted in forks and simulated ticks and results apply after a modelled latency, so a match does not
+depend on wall time (§4); an unresolved fork is never "held" and never "lethal" (§1).
+
 ## 1. Idea
 
 Winning is decided by three things (strategic review §4.6): never dying to a rush the opponent can afford, killing
