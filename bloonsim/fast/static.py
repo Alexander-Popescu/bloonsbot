@@ -159,7 +159,9 @@ WAVE1_TOWER_TYPES: frozenset[str] = frozenset({"DartMonkey", "TackTower", "Dartl
 #: [package 4] tower types unlocked by the modifier stack (fs_modifiers.cpp): every compiling Village sequence (70 /
 #: 91; 4/x Energy Beacon needs ChainTasks) is digest-equal with auras over native towers (tests/fast/
 #: test_modifiers_native.py, PERFORMANCE.md §9 "Package 4 status")
-PACKAGE4_TOWER_TYPES: frozenset[str] = frozenset({"MonkeyVillage"})
+#: Bomb Tower: every one of its 70 compiling upgrade sequences was digest-equal in the package-4 sweep (the 4/x
+#: TimerFire tiers are refused by the spec and fall back per tower until package 3 lands).
+PACKAGE4_TOWER_TYPES: frozenset[str] = frozenset({"MonkeyVillage", "BombTower"})
 #: Wave 2 package 5 (fs_collectables.cpp): every Banana Farm sequence and the Monkey Farmer are digest-equal
 #: (tests/fast/test_collect_native.py)
 PACKAGE5_TOWER_TYPES: frozenset[str] = frozenset({"BananaFarm", "MonkeyFarmer"})
