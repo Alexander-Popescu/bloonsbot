@@ -1,6 +1,7 @@
 # Decision layer (`bloonsim/decision/`)
 
-Status: first version, 2026-10-14; horizon/unresolved/visibility fixes 2026-10-17 (strategic review 2 §2.1, §2.3).
+Status: first version, 2026-10-14; horizon/unresolved/visibility fixes 2026-10-17 (strategic review 2 §2.1, §2.3);
+kill finder 2026-10-18 (§1 "Kill finder": replaces the kill check below when `kill_finder` is on, the default).
 Scope: BTD Battles 1, Assault, Boosts Only, the simulator as world model.
 
 ## Design of record (2026-10-18)
@@ -118,6 +119,94 @@ A fork that still ends at its horizon with rush bloons alive, queued, in flight 
 With the crossing-time horizon an unresolved fork needs bloons slower than their free-path speed (slows, glue,
 blockers); the next step is to escalate it (a longer fork or a surrogate) rather than fail it (ROADMAP Phase B/D).
 
+### Kill finder (2026-10-18)
+
+The vision: the bot passively evaluates, at decision cadence and on the exact simulator, whether **any** rush it can
+afford right now knocks the opponent out, and takes it. `decision/rushes.py` enumerates the rushes,
+`decision/killfinder.py` judges them; `SearchConfig.kill_finder` (default on) makes them the kill check of
+`SearchPlayer`, `kill_finder=False` (preset `legacy_kill`) keeps the old `search.kill_check` for comparison.
+
+**Candidate rushes** (`rushes.enumerate_sends(round, cash, eco_state, unlocked, powers, spacing_options,
+max_plans)`, or `enumerate_for_state` / `lattice_for_state` from a state; the same API serves the opponent's side
+with the belief's cash):
+
+| Axis | Lattice |
+|---|---|
+| variants | catalogue at the calendar round (engine quote: price, eco, unlock round, camo/regrow), Pareto front reduced to 8 |
+| compositions | homogeneous; pairs with complementary threat tags (8 pairs), cash split 1/2, 3/4, 1/4 |
+| counts | cash fractions 1, 3/4, 1/2, 1/3, 1/5 of cash now + payouts within `kill_horizon_s`; at most 40 sends |
+| spacing | `allout` (queue- and cash-paced), `spaced:G` (G s between purchases), `delay:D` (start D s later) |
+| Bloon Boost | none / with the first purchase / with the middle purchase, only if ready by then |
+
+Purchase ticks are exact (`rushes.dispatch` = `analysis.sends.plan_dispatch` plus gap and delay; a test checks
+equality on all-out plans). Unlike the legacy check (all sends bought within 2 s, so at most ~5-7 sends), a plan
+may be paced by the 5-slot queue for a minute: it only has to be paid from the cash we have now plus the payouts
+inside the horizon. Bound before truncation: 8 x 5 x 2 x 3 homogeneous + 8 x 3 x 5 x 2 x 3 pair plans (960),
+`kill_finder_plans` = 256 kept. Order (`order_plans`): level (full cash first), then round-robin over threat tag
+sets and compositions (a camo plan comes early even with a poor RBE per $), then RBE per $ x speed x sqrt(RBE).
+`Lattice.siblings` gives finer counts of a plan's family on demand (refinement).
+
+**Forks** (`KillFinder.run`): a clone (~20 us) of one strict `bloonsim.fast.rollout.Rollout` of the belief per
+decision (attacker kept alive, attacker's real cash, no fork cash bonus). Sends are submitted at their purchase
+ticks (a `queue_full` refusal is retried next tick), Bloon Boost at its tick, reactions at theirs; the fork steps
+natively between events with the C++ stop conditions (first leak, then death) and checks "rush gone" every 30
+ticks. Verdict: **kill** (death), **held** (rush gone), **unresolved** (B1 horizon reached with rush bloons
+alive), **error** (`NativeRequired`: the fork needed the Python engine; never seen on the test boards).
+
+**Reactions** of the defender (B3 for the kill side), from the belief's power trackers (derived from the
+activations seen; `kill_finder_assume_ready` forces them ready): Tower Boost at the first rush spawn (or when ready),
+Red Hot Spikes at 85 % of their sent route timed to meet the first leak, and sell-and-upgrade (sell eco towers,
+spend that plus the cash upper bound on the cheapest legal upgrades of their attack towers). A kill of the
+no-reaction fork is re-forked with all reactions together; surviving that, it is **robust** (single reactions are
+then not run: reactions are assumed jointly at least as strong as each alone). Otherwise it is **fragile** and the
+single reactions are run once per composition (trace data: which reaction saves them). The legacy lives margin is
+off by default (`kill_finder_margin` = 0): reactions are modelled instead.
+
+**Search and pruning** (`find_kill(state, side, plans, budget)`): one baseline fork (the opponent dies anyway:
+"already"), then plans in prior order; the first robust kill is refined downwards (binary search over cheaper
+siblings, `kill_finder_refine` forks) and the search stops. What is sound:
+
+* cost pruning, once a robust kill of cost C is known, skips every plan costing >= C. Sound for the objective
+  (cheapest kill); nothing is inferred about the skipped plan;
+* subset pruning skips a plan of the same family (same variants and order, same spacing, counts <= and no boost
+  where the failure had none) as a failure that took less than 75 % of the defender's lives (no-reaction fork, or the
+  reaction fork of a fragile kill). **A heuristic**: damage is not monotone in the exact simulator (pierce absorbed
+  by other bloons, targeting, round timing moved by sends on the field, RNG streams); the margin gate keeps it to
+  plans that failed by far. On the test boards the pruned finder agreed with exhaustive runs;
+* a superset of a kill is never assumed lethal (extra sends move round timing and targeting); it is simply never
+  needed.
+
+**Budget policy** (measured 2026-10-18, this machine with other jobs running, so ranges):
+
+| | park r13 | park r22 | offside r13 | offside r22 |
+|---|---|---|---|---|
+| raw fork, 30 s, no rush | 22-37 ms | 50-75 ms | 37-40 ms | 100-113 ms |
+| raw fork, 60 s, no rush | 46-68 ms | 91-94 ms | 92 ms | 132-175 ms |
+| finder forks/s (rush forks, mean 44-66 s simulated) | 10.6-13.8 | 7.5-8.9 | 6.2-6.9 | 6.0-6.9 |
+
+Raw speed is 48-84 k ticks/s at round 13-14 and 16-40 k ticks/s at round 22; rush forks are slower per tick (more
+bloons): the finder runs at 23-66 k ticks/s, 4-19 plans/s. **So a 0.1 s decision holds 1-3 forks of a 30-60 s
+rush at round 13 and about one at round 22, i.e. 0.5-2 plans** on one core. The kill think is therefore not a 0.1 s
+decision: it runs every `kill_period_s` (3 s) and applies its result `latency_ticks` later (virtual latency in the
+simulator), with a deterministic budget of `kill_finder_forks` = 24 forks and `kill_finder_ticks` = 60000 simulated
+ticks (1000 s of forks, ~1-2.5 s of one core at these speeds); the signature skip (cash, their board, lives,
+boosts, their activations, their cash bound) avoids re-running an unchanged question. For a strict 0.1 s budget
+use `kill_finder_forks=2,kill_finder_ticks=6000`. The forks run inline; spreading them over the persistent worker
+pool (15 workers, x10-15) or an anytime search that continues across decision ticks are the open speed levers.
+
+**Trace**: `SearchPlayer.kill_trace` holds one record per evaluated plan (think tick, round, cash, opponent lives,
+plan key, cost, RBE, level, verdict, lives taken, leak and death ticks, sends bought, refusals, reaction verdicts,
+robustness, pruning note): training data for a learned prior / value surrogate (Phase D).
+
+**Legacy vs finder on the test boards** (meta vs meta, attacker's real cash and 3000 $): the finder finds kills
+the legacy check cannot see (park r8 and offside r8 with 3000 $: 23 whites / 24 blacks + 15 whites paced by the
+queue; legacy: none, its rushes stop at the sends buyable within 2 s), agrees on the BFB kill at park r22, finds the
+camo zebra kill at offside r13 (6 x Zebra+c+r, legacy 5 x), and reports as **fragile** what legacy calls lethal
+or misses (park r13 real cash: 2 x Zebra+c+r kill a passive board, sell-and-upgrade holds it; offside r22: one BFB
+kills a passive board, the reactions hold it). Legacy found a cheaper camo-lead kill at park r13 with 3000 $
+(4 x Lead+c+r, $1426, against a 15 % lives margin and Tower Boost only) where the finder stopped at its first robust
+kill (14 x Zebra, $1750): the early exit trades cheapness for budget.
+
 ## 2. Modules
 
 | Module | Role |
@@ -127,6 +216,8 @@ blockers); the next step is to escalate it (a longer fork or a surrogate) rather
 | `belief.py` | `build_belief`: clone of the true state with every hidden item replaced (opponent cash/income -> model bounds; opponent lives -> last observed value; opponent power trackers -> derived from the activations seen; unseen queued/in-flight sends, Bloon Boost in flight and opponent pending actions removed) |
 | `executor.py` | `Rollout` (ForkJob + cash for a candidate purchase + lives multiplier), `InlineExecutor`, persistent fork-start `PoolExecutor` |
 | `search.py` | `threat_check`, `fix_search`, `kill_check` (pure functions of a belief state) on top of `analysis.sends.affordable_rushes` and `analysis.coverage.rush_job` |
+| `rushes.py` | the rush lattice: `enumerate_sends` / `Lattice` (affordable plans with exact purchase ticks, spacing, Bloon Boost timing), for both sides |
+| `killfinder.py` | `find_kill`: the plans against a board on strict native forks, defender reactions, pruning, fork/tick budget (§1 "Kill finder") |
 | `player.py` | `SearchPlayer(ScriptedPlayer)`: thinks, virtual latency, orders, defence candidate generation, reports |
 | `arena.py` | player specs, parallel tournaments, summaries |
 | `latency.py` | wall-clock latency of thinks / act() with the worker pool |
@@ -240,8 +331,10 @@ stochastic evaluation) and Phase D (training: hold-table surrogate, league, RL).
   biggest lever left.
 * Defence candidates include fresh 0/0 towers, which are poor value; restricting extras to upgrades is untested.
 
-* The opponent's reactions inside a fork are only Tower Boost; purchases during our rush are covered by the lives
-  margin, not modelled. Next: a small opponent policy prior (from replays / the pool) in the rollouts.
+* Legacy kill check and threat forks: the opponent's only reaction is Tower Boost; purchases during our rush are
+  covered by the lives margin. The kill finder (2026-10-18) models Tower Boost, Red Hot Spikes and
+  sell-and-upgrade (cheapest upgrades first, a fixed policy, not a learned one); targeting changes and new towers
+  mid-rush are not modelled. Next: a small opponent policy prior (from replays / the pool) in the rollouts.
 * Threats are homogeneous rushes (one variant x n, optional boost); mixed rushes and multi-wave pressure are not
   searched.
 * The economy layer is the meta plan's eco; no eco/defence deferral search yet (`analysis.eco.latest_safe_buy`
