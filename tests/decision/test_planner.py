@@ -212,13 +212,15 @@ def test_planner_on_unsafe_edits_the_line(gd):
 @pytest.mark.slow
 @pytest.mark.needs_game_data
 def test_lines_per_minute_on_the_pool(gd):
-    """Throughput of the full evaluation (3 trajectories to round 30, 9 checkpoints) with 8 workers."""
+    """Throughput of the full evaluation (3 trajectories to round 30, 9 checkpoints) with 8 workers, under the
+    search's config (plain line, belief bound at the checkpoint; R(t) runs ~5x slower: DESIGN.md 8.2)."""
     _native()
     rng = random.Random(3)
     base = strategy_line("meta", rushes=False)
     lines = [base] + [mutate(base, rng, n_ops=2) for _ in range(7)]
     t0 = time.perf_counter()
-    evs = evaluate_lines([(ln, "park") for ln in lines], EvalConfig(), workers=8, gd=gd)
+    ecfg = EvalConfig(bank_rounds=0, respect_reserve=False)
+    evs = evaluate_lines([(ln, "park") for ln in lines], ecfg, workers=8, gd=gd)
     per_min = len(evs) / ((time.perf_counter() - t0) / 60.0)
     print(f"lines evaluated per minute (8 workers): {per_min:.1f}")
     assert len(evs) == 8 and per_min > 2.0
