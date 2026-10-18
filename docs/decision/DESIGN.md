@@ -191,8 +191,9 @@ decision: it runs every `kill_period_s` (3 s) and applies its result `latency_ti
 simulator), with a deterministic budget of `kill_finder_forks` = 24 forks and `kill_finder_ticks` = 60000 simulated
 ticks (1000 s of forks, ~1-2.5 s of one core at these speeds); the signature skip (cash, their board, lives,
 boosts, their activations, their cash bound) avoids re-running an unchanged question. For a strict 0.1 s budget
-use `kill_finder_forks=2,kill_finder_ticks=6000`. The forks run inline; spreading them over the persistent worker
-pool (15 workers, x10-15) or an anytime search that continues across decision ticks are the open speed levers.
+use `kill_finder_forks=2,kill_finder_ticks=6000`. The forks run inline by default; `fork_workers=N` spreads them
+over a spawn worker pool with identical results ("Fork executor and budgets" below: 6-9x the forks per 0.1 s on 16
+workers); an anytime search that continues across decision ticks is the open lever.
 
 **Trace**: `SearchPlayer.kill_trace` holds one record per evaluated plan (think tick, round, cash, opponent lives,
 plan key, cost, RBE, level, verdict, lives taken, leak and death ticks, sends bought, refusals, reaction verdicts,
@@ -483,7 +484,26 @@ of one `find_kill` / `find_vulnerabilities` think (11-16 / 16-24 forks consumed,
 * **Results are identical** on 0, 1, 4, 8, 16 workers on every board (verdicts, budgets, traces; checked by the
   benchmark and `tests/decision/test_forkpool.py`).
 
-FORKPOOL_MATCH
+**End-to-end, pool on vs off** (`tools/bench_forkpool.py match 15 20 park`, results in
+`docs/decision/results/forkpool_match_park_r20.json`): the default SearchPlayer against `meta` on Park to round 20,
+seed 1, once with `fork_workers=0` and once with 15 workers. **Identical** orders, kill trace (522 records), vulnerability
+trace (1090), think outcomes, forks (1465), simulated ticks (4.44 M), 13 escalations, end tick and result. Think
+latency as the player sees it (belief build + forks + result handling, `ThinkRecord.wall_s`):
+
+| | kill thinks (21) mean / p50 / p95 / max | threat thinks (85) mean / p50 / p95 / max | match wall |
+|---|---|---|---|
+| in-process | 0.60 / 0.59 / 0.94 / 1.09 s | 0.62 / 0.31 / 2.58 / 2.81 s | 80 s |
+| 15 workers | 0.26 / 0.19 / 0.63 / 1.32 s | 0.25 / 0.13 / 0.78 / 1.63 s | 44 s |
+
+The max on the pool is a worker's first think (it compiles the C++ static tables for the map once); the rest of the
+match wall is the player's Python side (observation, belief, the scripted base plan). A first run of this comparison
+found a difference at round 18: the in-process escalated re-run of a vulnerability fork reused the policy copy the
+first run had mutated (armed, fired, window), so it replayed the first run's verdict, while the pool re-ran a fresh
+copy. Fixed (`forkpool.run_job` runs a copy of the job's policy; regression test); the in-process path was the wrong
+one. **What the pool buys:** at the current budgets (24 + 24 forks per think every 3-4 s) a think finishes in
+0.13-0.26 s typical instead of 0.3-0.6 s, and 6-9 forks per 0.1 s are available instead of ~1; the design-of-record
+cadence (both finders every 0.1 s) is still out of reach for full thinks (11-24 dependent forks), so the next levers are
+raising the per-think budgets at the same latency, or an anytime search that reuses verdicts across decision ticks.
 
 ## 2. Modules
 

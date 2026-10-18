@@ -3,72 +3,59 @@
  "max_round": 20,
  "workers": 15,
  "0": {
-  "result": "MatchResult(winner=None, reason='limit', tick=25230, round=21)",
-  "match_wall_s": 219.1,
+  "result": "MatchResult(winner=None, reason='limit', tick=25310, round=21)",
+  "match_wall_s": 79.7,
   "kill": {
-   "n": 35,
-   "mean_s": 1.422,
-   "p50_s": 1.353,
-   "p95_s": 3.141,
-   "max_s": 3.194
+   "n": 21,
+   "mean_s": 0.599,
+   "p50_s": 0.594,
+   "p95_s": 0.943,
+   "max_s": 1.091
   },
   "threat": {
-   "n": 93,
-   "mean_s": 1.549,
-   "p50_s": 0.819,
-   "p95_s": 4.677,
-   "max_s": 6.329
+   "n": 85,
+   "mean_s": 0.624,
+   "p50_s": 0.305,
+   "p95_s": 2.578,
+   "max_s": 2.807
   },
-  "forks": 2008,
-  "ticks": 5609639,
-  "orders": 34,
-  "kill_trace": 758,
-  "vuln_trace": 1384,
-  "escalated": 53
+  "forks": 1465,
+  "ticks": 4440295,
+  "orders": 23,
+  "kill_trace": 522,
+  "vuln_trace": 1090,
+  "escalated": 13
  },
  "15": {
-  "result": "MatchResult(winner=None, reason='limit', tick=24963, round=21)",
-  "match_wall_s": 47.2,
+  "result": "MatchResult(winner=None, reason='limit', tick=25310, round=21)",
+  "match_wall_s": 44.2,
   "kill": {
-   "n": 36,
-   "mean_s": 0.199,
-   "p50_s": 0.18,
-   "p95_s": 0.346,
-   "max_s": 0.419
+   "n": 21,
+   "mean_s": 0.263,
+   "p50_s": 0.19,
+   "p95_s": 0.626,
+   "max_s": 1.322
   },
   "threat": {
-   "n": 87,
-   "mean_s": 0.269,
-   "p50_s": 0.146,
-   "p95_s": 0.928,
-   "max_s": 1.53
+   "n": 85,
+   "mean_s": 0.245,
+   "p50_s": 0.128,
+   "p95_s": 0.78,
+   "max_s": 1.63
   },
-  "forks": 1922,
-  "ticks": 5591841,
-  "orders": 26,
-  "kill_trace": 894,
-  "vuln_trace": 1225,
-  "escalated": 41
+  "forks": 1465,
+  "ticks": 4440295,
+  "orders": 23,
+  "kill_trace": 522,
+  "vuln_trace": 1090,
+  "escalated": 13
  },
  "identical": {
-  "orders": false,
-  "kill_trace": false,
-  "vuln_trace": false,
-  "thinks": false,
-  "result": false,
-  "final_tick": false
- },
- "first_order_diff": {
-  "index": 20,
-  "off": [
-   "t19866 r18 defend new:Bloonchi $600",
-   "t20346 r18 defend up:Bloonc#11708.1->22 $450",
-   "t20586 r18 defend up:Monkey#3044.0->22 $1200"
-  ],
-  "on": [
-   "t21606 r19 react trigger rbe=616 leak=False",
-   "t21624 r19 react issue PlaceTower",
-   "t22026 r19 defend plan:24 $4000"
-  ]
+  "orders": true,
+  "kill_trace": true,
+  "vuln_trace": true,
+  "thinks": true,
+  "result": true,
+  "final_tick": true
  }
 }

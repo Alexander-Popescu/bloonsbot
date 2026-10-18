@@ -224,6 +224,10 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   a reacting opponent holds rejected, no kill verdict with rush bloons alive at the horizon, and forks per decision
   and wall time per decision on the pool are recorded in `docs/decision/DESIGN.md`. Depends on: B7, B3 (a
   Tower-Boost-only reaction stub until it lands), C3 and C5 (done).
+  Status 2026-10-18 (`dec-forkpool`): unresolved forks escalate (re-run once with the horizon x 2 within the think's
+  budget, recorded in `kill_trace`), and forks per decision and wall time per decision on the pool are recorded
+  (DESIGN.md "Fork executor and budgets": kill think 0.19-0.46 s on 16 workers vs 0.53-1.96 s in-process on the four
+  test boards). Shares the executor and the per-cycle budget with B9 (see B9's status).
 - [ ] **B4b Belief rewrite** (subject widened; branch `dec-belief`; `belief.py`). Opponent cash as an interval from
   the exact income model (payout ticks, eco, farms, banks and interest, village discounts), tightened by observed
   spending (towers, upgrades, sells) and inferred sends (bloons appearing on our track); powers and cooldowns from
@@ -264,7 +268,11 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   prefetch, budgets counted on consumption so decisions are identical on any worker count; hard failure on a Python
   tick, a dead worker or a stale build); unresolved forks escalate once (horizon x `fork_escalate` = 2) within the
   think's budget and the trace says so; one budget per decision cycle shared by both thinks (`fork_cycle_forks` /
-  `fork_cycle_ticks`, priority rule `fork_priority`). FORKPOOL_ROADMAP
+  `fork_cycle_ticks`, priority rule `fork_priority`). Measured (DESIGN.md "Fork executor and budgets"): batch forks
+  per 0.1 s 0.75-1.26 in-process, 2.7-3.5 on 4 workers, 4.0-5.9 on 8, 6.0-9.2 on 16 (park / offside, rounds 13 / 22);
+  base transfer 40-53 KB, ~2 ms each way; a SearchPlayer-vs-meta match to round 20 is identical with the pool on and
+  off, threat think p50 0.31 -> 0.13 s, p95 2.58 -> 0.78 s. Open for B8 / B9: the design-of-record cadence (every 0.1 s)
+  needs an anytime search that reuses verdicts across ticks; the shared cycle budget is off by default (no cap).
 - [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)
