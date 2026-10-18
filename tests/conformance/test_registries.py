@@ -280,7 +280,10 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/app.py", "ui/__main__.py", "ui/huma
                       "analysis/_core.py", "analysis/coverage.py", "analysis/weakness.py", "analysis/eco.py",
                       "analysis/selective_pop.py",
                       # the decision layer only measures/reports latency; decisions depend on work budgets, not time
-                      "decision/arena.py", "decision/executor.py", "decision/latency.py", "decision/player.py"}
+                      "decision/arena.py", "decision/executor.py", "decision/latency.py", "decision/player.py",
+                      # [C5] the training pool reports match wall time and enforces a run timeout; outcomes never
+                      # depend on the clock
+                      "match/pool.py"}
 # the screen I/O layer (bloonsim/screen) is outside the simulation: it times captures and input on the wall clock
 # and seeds numpy RNGs for synthetic test noise; nothing in the simulator imports it
 NONDETERMINISM_EXEMPT_DIRS = ("screen/",)
