@@ -857,7 +857,7 @@ trajectories):
 
 Cost: an evaluation is 3 matches to round 30 plus up to 216 checkpoint forks. Measured on 8 workers with the
 machine at load 40-50 of 16 cores (other agents running): 6.6 lines per minute with the plain line (98 lines in
-886 s), about 1.2 per minute with R(t) (its reserve schedule forks every 10 s in all three trajectories: ~140 s
+886 s; after the b104f9a merge 8.1 and 9.4 per minute in the two searches of 8.3), about 1.2 per minute with R(t) (its reserve schedule forks every 10 s in all three trajectories: ~140 s
 per trajectory). Idle-machine numbers: one plain evaluation is ~25-35 CPU-s.
 
 ### 8.3 Search (`planner.search_lines`)
@@ -874,34 +874,57 @@ evaluation and the evaluation config in `decision/plans/<map>.json`.
 `... eval park,the_rift` (meta line and stored line), `... gate park,the_rift [--strict]`.
 
 **Step 1, small search: eco cadence + the first three build steps** (park and the_rift, vulnerability-finder
-verdict, belief bound at the checkpoint, plain line: `search park,the_rift --generations 6 --pop 8 --n-steps 3
---bank-rounds 0 --no-reserve`; 98 line evaluations in 981 s on 8 workers, machine at load 40-50: 6.0 lines/min).
-Worst plan per checkpoint, lives lost (B = broken; tolerance 15 + natural leaks):
+verdict with main b104f9a: `own_field_sends` timing in the forks and one escalation of unresolved forks; belief
+bound at the checkpoint, plain line: `search park,the_rift --generations 6 --pop 8 --n-steps 3 --bank-rounds 0
+--no-reserve`; 98 line evaluations in 727 s on 8 workers, machine shared with other agents: 8.1 lines/min). Worst
+plan per checkpoint, lives lost (B = broken; tolerance 15 + natural leaks; a broken checkpoint whose listed plan
+lost few lives is broken by another plan the finder could not resolve):
 
 | Checkpoint | park, meta line | park, searched | the_rift, meta line | the_rift, searched |
 |---|---|---|---|---|
-| 4 | 19xPink boost, 16 B | 19xPink, 5 | 26xPink, 14 | 26xPink boost, 5 |
-| 8 | 19xBlack+2xWhite+r boost, 21 B | 9xWhite+r boost, 19 B | 18xBlack+4xWhite boost, 20 B | 13xBlack+r boost, 11 |
-| 10 | 26xWhite boost, 24 B | 14xLead+r boost, 17 | 18xBlack+r boost, 16 | 14xWhite+r boost, 5 |
-| 12 | 5xZebra+c+r boost, 41 B | 7xZebra+c+r boost, 38 B | 13xZebra+6xWhite boost, 35 B | 5xZebra+c+r boost, 21 B |
-| 13 | 7xZebra+c+r boost, 24 B | 7xZebra+c+r boost, 33 B | 8xZebra+c+r boost, 34 B | 37xLead boost, 5 |
-| 15 | 16xLeadGroup, 33 B | 21xLeadGroup, 37 B | 9xLead+c+r, 41 B | 8xLead+c+r, 32 B |
-| 18 | 6xCeramic+c+r boost, 24 B | 4xCeramic+c+r boost, 6 | 6xCeramic+c+r boost, 30 B | 39xZebra+1xMOAB boost, dead B |
-| 20 | 1xBFB+11xLead boost, 37 B | 1xBFB+1xCeramic+c+r boost, 34 B | 2xBFB+5xLead+c+r boost, 42 B | 2xBFB+6xLead+c+r boost, 129 B |
+| 4 | 19xPink boost, 16 B | 19xPink, 5 | 26xPink, 14 | 26xPink, 14 |
+| 8 | 19xBlack+9xPink boost, 21 B | 9xWhite+r boost, 19 B | 9xWhite+r, 7 | 9xWhite+r, 7 |
+| 10 | 26xWhite boost, 24 B | 14xLead+r boost, 17 | 18xBlack+r boost, 16 | 23xWhite boost, 8 |
+| 12 | 5xZebra+c+r boost, 32 B | 7xZebra+c+r boost, 38 B | 13xZebra+6xWhite boost, 35 B | 5xZebra+c+r boost, 35 B |
+| 13 | 7xZebra+c+r boost, 24 B | 7xZebra+c+r boost, 33 B | 8xZebra+c+r boost, 39 B | 7xZebra+c+r boost, 20 B |
+| 15 | 16xLeadGroup, 33 B | 21xLeadGroup, 35 B | 2xCeramic+c+r, 0 B | 12xLead+c+r, 17 B |
+| 18 | 6xCeramic+c+r boost, 24 B | 4xCeramic+c+r boost, 6 | 6xCeramic+c+r boost, 22 B | 8xCeramic+c+r boost, 4 B |
+| 20 | 1xBFB+11xLead boost, 37 B | 1xBFB+1xCeramic+c+r boost, 39 B | 2xBFB+1xCeramic+c+r boost, 37 B | 2xBFB+4xCeramic+c+r boost, 34 B |
 | 22 | 40xLead boost, 34 B | 3xBFBGroup boost, 35 B | 1xZOMG boost, dead B | 1xZOMG+39xPink boost, dead B |
-| broken / violation | 9 / 33 | **6 / 18** | 7 / 184 | **5 / 405** |
-| eco advantage | 579 | **1242** | 2118 | -1135 |
+| broken / violation | 9 / 24 | **6 / 21** | 6 / 165 | **6 / 158** |
+| eco advantage | 579 | **1242** | 2118 | -2269 |
 
 park (`meta+park+g6`): Chipper on book slot 3; eco keeps $50 from round 8, $200 from 10, $500 from 12, nothing
-from 15: rounds 4, 10 and 18 now hold, and the eco advantage doubled (the kept cash buys the next steps when a rush
-comes: emergency buys). the_rift (`meta+the_rift+g6`): first Wizard on round 3, eco off in rounds 8-11 and keeping
-$300 / $800 later: rounds 8 and 13 now hold, at an eco cost; round 18 is now a death (a full 40-send Zebra + MOAB
-plan the cash bound buys), so the violation rose while the count fell (the key ranks the count first).
+from 15: rounds 4, 10 and 18 now hold and the eco advantage doubled (the kept cash buys the next steps when a rush
+comes: emergency buys). the_rift (`meta+the_rift+g5`): eco keeps $300 from round 8, off in rounds 13-14, $800 from
+15, $500 from 22: no checkpoint more held (round 10 by a wider margin), violation 165 -> 158, at an eco cost of
+4400 (the key ranks the violation before the eco advantage).
 
-(Earlier runs on 2026-10-18, before the kill finder and the vulnerability finder landed, used homogeneous
-`affordable_rushes` / `KillFinder.run` and are superseded.)
+**Step 2, wide search from step 1** (all build steps and block shifts: `search park,the_rift --wide --generations 8
+--pop 8 --start-from <step-1 plans> --bank-rounds 0 --no-reserve`; 130 evaluations in 833 s: 9.4 lines/min):
 
-WIDE_PLACEHOLDER
+| Checkpoint | park, step 1 | park, wide (stored) | the_rift, step 1 | the_rift, wide (stored) |
+|---|---|---|---|---|
+| 4 | 19xPink, 5 | 19xPink, 5 | 26xPink, 14 | 26xPink, 14 |
+| 8 | 9xWhite+r boost, 19 B | 9xWhite+r boost, 19 B | 9xWhite+r, 7 | 9xWhite+r, 7 |
+| 10 | 14xLead+r boost, 17 | 14xLead+r boost, 17 | 23xWhite boost, 8 | 23xWhite boost, 8 |
+| 12 | 7xZebra+c+r boost, 38 B | 7xZebra+c+r boost, 25 B | 5xZebra+c+r boost, 35 B | same |
+| 13 | 7xZebra+c+r boost, 33 B | 7xZebra+c+r boost, 16 B | 7xZebra+c+r boost, 20 B | same |
+| 15 | 21xLeadGroup, 35 B | 3xCeramic+c+r, 16 B | 12xLead+c+r, 17 B | same |
+| 18 | 4xCeramic+c+r boost, 6 | 40xLead boost, 3 | 8xCeramic+c+r boost, 4 B | same |
+| 20 | 1xBFB+1xCeramic+c+r boost, 39 B | 2xBFB boost, 32 B | 2xBFB+4xCeramic+c+r boost, 34 B | same |
+| 22 | 3xBFBGroup boost, 35 B | 2xBFBGroup boost, 16 B | 1xZOMG+39xPink boost, dead B | same |
+| broken / violation | 6 / 21 | **6 / 15** | 6 / 158 | 6 / 158 |
+| eco advantage | 1242 | -334 | -2269 | **-1587** |
+
+park (`meta+park+g5`): eco off in rounds 15-17 on top of step 1: every broken checkpoint from 12 on breaks by less
+(violation 21 -> 15), paid with 1576 of eco advantage. the_rift (`meta+the_rift+g8`): eco keeps nothing from round 18 (was $800)
+and $200 from 22 (was $500): same checkpoints, eco advantage +682. Neither search reaches a feasible line:
+the breaks from round 12 on need more defence than any eco cadence near meta buys against the bound (8.5). These
+two lines are the stored `decision/plans/park.json` / `the_rift.json`.
+
+(Earlier runs on 2026-10-18, before the kill finder and the vulnerability finder landed or before the b104f9a
+merge, are superseded.)
 
 ### 8.4 In-match use (`Planner`, `SearchConfig.planner`, preset `planner`)
 
