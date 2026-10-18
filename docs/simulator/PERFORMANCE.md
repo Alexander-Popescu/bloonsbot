@@ -919,9 +919,9 @@ RedeployTower; powers' track objects (`8`) are listed in the table above):
 
 | package | reason | towers (sequences) |
 |---|---|---|
-| 1+ | `task:RemoveStatusEffect` | GlueGunner 72, IceTower 34, MonkeySub 36 |
-| 1+/3 | `StatusEffect:IceShards (weapon status fire)` | IceTower 36 |
-| 1+/3 | `StatusEffect:ViralFrost (weapon status fire)` | IceTower 21 |
+| 1+ | `task:RemoveStatusEffect` | GlueGunner 72, IceTower 34, MonkeySub 36 ([pkg1+] ported: §9.12) |
+| 1+/3 | `StatusEffect:IceShards (weapon status fire)` | IceTower 36 ([pkg1+] ported: §9.12) |
+| 1+/3 | `StatusEffect:ViralFrost (weapon status fire)` | IceTower 21 ([pkg1+] ported: §9.12) |
 | 3 | `Effect with sub-tasks` | MonkeyEngineer 91 |
 | 3 | `MultiFire.ShotDelay` | TackTower 21 |
 | 3 | `RandomFire.OnlyTargetPathLocations` | SpikeFactory 91 |
@@ -941,6 +941,56 @@ RedeployTower; powers' track objects (`8`) are listed in the table above):
 | 6+ | `task:LaunchAircraft` | MonkeyApprentice 6, MonkeyBuccaneer 21, SniperMonkey 21 |
 
 Legend: ✓ every purchase order digest-equal with no Python tick; ✗ diverged (alone); ✗m only in a mix; P digest-equal with Python ticks; E an engine raised; `k/n` = k of n orders; codes = refused by the spec (CT ChainTasks, TF TimerFire, SD ShotDelay, AD AreaOfEffect.Duration, DS DamageSpread, EW EnableWeaponSlot, RA RestoreAmmo, CS ChangeSubtaskEnabled, TB TrapBloon, BS BloonSpawnedEvent, EF Effect with sub-tasks, BR BoostReducer, PD PlayerDamage, BA BloonAdjustment, TG TransferGame, SC Sacrifice, RP OnlyTargetPathLocations, RI RayIntersect, LA LaunchAircraft, RT RedeployTower, RS RemoveStatusEffect, IS IceShards, VF ViralFrost, AC aircraft).
+
+### 9.12 Package 1+ status: weapon status fire and RemoveStatusEffect (2026-10-18, branch `cpp-status2`)
+
+**What runs natively now** (rows `[pkg1+]` in `cpp_resync_a.md` A-10 / A-46 / A-49 and `cpp_resync_b.md` B-121):
+
+* **IceShards fire** (`CWeaponStatusEffect::FireWeapon`): `fs_status.cpp wse_fire` -> `fs_weapons.cpp fire_from_bloon`,
+  a port of `engine.weapons.fire_from_bloon`: the clone of the user tower's slot 3 fires at the bloon (root tasks start
+  at the bloon, direction = bloon - `CBaseTower::GetLaunchPosition` summed with no field origin, exactly as the
+  reference calls `launch_position(gd, tower)`; heading from the launch point; the fire-time snapshot without per-fire
+  modifiers; the spec's DisabledTasks; the tower's weapon state untouched); the live tasks the fire created (side tasks
+  and pending tasks appended during the fire) get `private["wse_src"] = (bloon id, 0x200)` (a native projectile
+  private key now: `static.NATIVE_PROJECTILE_PRIVATE`). A missing tower reports `weapon_status_without_tower`.
+* **ViralFrost spread** (`CViralFrostStatusEffect::FireWeapon`): `viral_fire` + `last_bloon` (GetLastBloon(pos, 8):
+  `rows_in_range` with camo and underground allowed, in grid scan order (the grid of this tick, built lazily in the
+  BLOONS phase exactly as `ctx.scratch`), types immune to ViralFrost skipped, the best replaced unless the candidate is
+  strictly ahead), the strictly-behind test, a ViralFrost target ends the chain, else slot 4's clone (Ice + ViralFrost)
+  fires at the target, its Ice takes this remaining time (no longer permanent), its ViralFrost `depth - 1` and this
+  remaining time; this effect's depth = 0 (a missing tower returns before the reset, as the reference).
+* **The status-pass re-queue** (`status.iter_status_ids`): `fs_bloons.cpp` counts the status entries before / after each
+  bloon's walk while a ViralFrost is on the field (`interleave`); when they grew, the later rows that now carry a status
+  join this pass in vector order (so a chain can run several hops in one tick, as in the reference).
+* **RemoveStatusEffect** (B-121): `fs_status.cpp do_remove_status_task` (run_task code 96, `static._c_remove_status_p1`,
+  node `amount` = the STATUS_FLAGS bit): hit row alive, the Camo / Regen columns, then `RemoveStatusEffect(bit)`; an
+  unknown Status name stays refused (the reference only reports it). **Overlap**: package 3 (`cpp-tasks`) ports the
+  same rule as `TT3_REMOVE_STATUS` (its `_c_remove_status` in `NODE_COMPILERS`; this branch registers its compiler with
+  `setdefault`): when both land keep one compiler and one C++ case.
+* `bridge._status_reason` no longer refuses IceShards with a live tower or ViralFrost with depth > 0 (the source tower
+  is on the field, so `_tower_reason` has checked its type and spec); `static._node` compiles IceShards / ViralFrost
+  StatusEffect tasks. `_cfull` ABI 20 (node code 96 + `amount`; 20 skips the numbers the branches in flight use).
+
+**Coverage.** Compile verdicts (`tests/fast/sweep_verdicts.json` regenerated): **Ice Tower 91 / 91** (was 0),
+**Glue Gunner 70 / 91** (was 19; x/4 refused by `AreaOfEffect.Duration`, package 3), **Monkey Sub 70 / 91** (was 34;
+x/4 `task:DamageSpread`, package 3). Digest sweep (`tools/sweep_towers.py --towers IceTower,GlueGunner,MonkeySub`, both
+fields, park + a rotating map, 1200 ticks, digests every tick): SWEEP_RESULT. The Ice Tower joins the native set as
+`static.PACKAGE10_TOWER_TYPES` (one union line in `bridge.py`); the gating tests' unported example is now the Spike
+Factory (until package 3).
+
+**Tests.** `tests/fast/test_ice_native.py`: zoos `ice`, `ice_viral`, `ice_shards`, `ice_abs` (Absolute Zero begun),
+`glue_rs`, `sub_rs`, `ice_glue_sub` (`tests/fast/zoos.py`, with the new `camo_regrow` prelude: camo / regrow sent waves
+and MOABs in place of the zoo sends) digest-equal every tick with no Python tick, each checking that the behaviour
+occurred (viral passes with depth < 50, shards carrying `wse_src`, Strong Glue, camo / regrow bloons); long runs
+(3600 ticks, slow); the `wse_src` import / export round trip; a seeded random action stream (Ice / Glue / Sub
+placements, upgrades along the natively applied tiers, abilities, camo / regrow sends: 3000 ticks, slow).
+`test_status_native.py::test_weapon_status_native` replaces the refusal test. `tools/diff_engines.py --zoo <name>
+--strict --every 1 --ticks 1800`: no divergence on all seven zoos.
+
+**Still refused / not covered.** Sales stay a reason to fall back when a sold tower's projectile carries StatusEffect
+tasks (`gone_tower`, unchanged from package 1). A removed tower's IceShards / ViralFrost clone still fires in the game
+but not in the reference (`weapon_status_without_tower` is reported by both engines). Glue x/4 and Sub x/4 wait for
+package 3.
 
 ## 10. Benchmarks and baseline 2026-10-17
 
