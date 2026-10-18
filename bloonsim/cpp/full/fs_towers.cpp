@@ -1234,7 +1234,9 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
     // CBaseTower::ProcessWeapon @0x1002b2d96: FindTarget for every slot. [tv2-engineer] CWeapon::Process
     // @0x10036cfd8 reads the slot enable (+0x48) only before BeginFiring: a disabled slot runs its timers (idle, and
     // at the cooldown end -> idle). Mirrors engine.weapons._process_weapon.
-    if (w.fires_on_round_end) return;
+    // [fix-weapons2] FiresOnRoundEnd (+0x160) weapons run the same machine but are begun only by the round-start
+    // event: IDLE never begins firing (0x10036d0ab), a cooldown end goes IDLE even after BeginFiring (0x10036d1d7)
+    bool round_start_only = w.fires_on_round_end;
     if (ws.has_target) {
         i64 r = side.bloons.row_of(ws.target);
         if (r >= 0) ws.aim_angle = heading_to(t.x, t.y, (double)side.bloons.x[r], (double)side.bloons.y[r]);
@@ -1254,14 +1256,15 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
         ws.timer = f32(ws.timer + DT);
         double cd = ws.has_cd_override ? ws.cd_override : w.base_cooldown;  // Mod.Cooldown: identity
         if (f32(f32(cd) - ws.timer) <= 0.0) {
-            if (manual || !ws.enabled || contains(w.disabled_on_modes, t.targeting) || !begin_firing(side, t, ws, w)) {
+            if (manual || !ws.enabled || contains(w.disabled_on_modes, t.targeting) || !begin_firing(side, t, ws, w) ||
+                round_start_only) {
                 ws.phase = WP_IDLE;
                 ws.timer = 0.0;
             }
         }
         return;
     }
-    if (manual || !ws.enabled) return;
+    if (manual || !ws.enabled || round_start_only) return;
     if (contains(w.disabled_on_modes, t.targeting)) return;
     begin_firing(side, t, ws, w);
 }
@@ -1362,8 +1365,7 @@ static void fire_on_round_start(Ctx& c, Side& side, Tower& t, WeaponSt& ws, cons
         i64 tid = t.id, slot = ws.slot;
         fire(c, side, t, ws, w);
         Tower* tt = side.tower(tid);
-        tt->weapons[(size_t)slot].phase = WP_IDLE;
-        tt->weapons[(size_t)slot].timer = 0.0;
+        enter_cooldown(tt->weapons[(size_t)slot]);  // [fix-weapons2] 0x10036ca9e
     }
     dset(ws.priv, K2::rounds_since_shot, Val::in(0));
 }
