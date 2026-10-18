@@ -26,9 +26,11 @@ start method is ``spawn`` (macOS-safe; ``fork`` is accepted and inherits the Gam
 GameData once (from ``root`` / ``mode`` / ``ruleset`` with a fingerprint check, or unpickled once from the caller's
 ``gd``) and compiles the C++ static tables once. Configurations are compared by equality, never by ``hash()``.
 
-Per match, a worker exports the state only when a player decides (observations are built from the ``MatchState``)
-and at the end; no digest is computed unless the job is checked. The cheap native ``Sim.state_hash`` of the final
-state is always returned (``MatchOutcome.state_hash``; ``hash_every`` samples it during the match).
+Per match, a worker never exports the state: [D] the players' observations are built natively
+(``Rollout.observe`` -> ``Sim.observation``, fs_obs.cpp; ``MatchJob.native_obs=False`` restores the C5 path, an export
+plus the Python builder per decision) and the outcome is read from the Sim (``Rollout.outcome``); a checked job
+exports once at the end for its digest. No digest is computed unless the job is checked. The cheap native
+``Sim.state_hash`` of the final state is always returned (``MatchOutcome.state_hash``; ``hash_every`` samples it).
 """
 
 from __future__ import annotations

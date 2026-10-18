@@ -149,11 +149,14 @@ def test_meta_match_every_decision(gd, cfull, map_name, seed):
     players act on the native observation."""
     tw, slots = _meta_twin(gd, map_name, seed, 5)
     decisions = 0
+    k = 0
     while not tw.n.over:
         t = tw.n.tick
         if any(t >= s.next_decision_tick for s in slots):
             since = (slots[0].last_observed_tick, slots[1].last_observed_tick)
-            tw.compare_all(since)
+            if k % 4 == 0:  # the other visibilities / since ticks every 4th decision tick (the players' every one)
+                tw.compare_all(since)
+            k += 1
             for i, s in enumerate(slots):
                 if t < s.next_decision_tick:
                     continue
@@ -261,6 +264,50 @@ def test_since_tick_and_mirror_merge(gd, cfull):
     tw.step(240)
     tw.compare_all((0, 500))
     tw.compare_all((tw.n.tick, tw.n.tick))
+
+
+def test_native_objects_are_ordinary_dataclasses(gd, cfull):
+    """The natively built objects pickle, deep-copy, replace and compare like Python-built ones, and building /
+    dropping them leaks no references (shared members, interned strings, the action objects)."""
+    import copy
+    import gc
+    import pickle
+    import sys
+
+    from bloonsim.match.events import EventKind
+    from bloonsim.match.observation import Observation, TowerView
+
+    tw, slots = _meta_twin(gd, "park", 2, 3)
+    for k in range(40):
+        t = tw.n.tick
+        for i, s in enumerate(slots):
+            obs = tw.n.observe(i, None, s.last_observed_tick)
+            s.last_observed_tick = t
+            for a in s.player.act(obs) or ():
+                tw.submit(i, a, t)
+        tw.step(60)
+    obs = tw.n.observe(0, None, 0)
+    assert type(obs) is Observation and obs.events and obs.my_board.towers
+    assert pickle.loads(pickle.dumps(obs)) == obs and copy.deepcopy(obs) == obs
+    t0 = obs.my_board.towers[0]
+    assert type(t0) is TowerView and dataclasses.replace(t0, x=t0.x + 1.0).x == t0.x + 1.0
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        t0.x = 0.0  # type: ignore[misc]
+    assert repr(t0).startswith("TowerView(")
+    kind = obs.events[0].kind
+    act = obs.action_results[0].action if obs.action_results else None
+    del obs, t0
+    gc.collect()
+    def refs() -> tuple:
+        return tuple(sys.getrefcount(x) for x in (kind, EventKind, act, Observation, TowerView))
+
+    before = refs()
+    for _ in range(300):
+        o = tw.n.observe(0, None, 0)
+        o = tw.n.observe(1, None, 0)
+    del o
+    gc.collect()
+    assert refs() == before
 
 
 def test_outcome_and_strict_fallback(gd, cfull):

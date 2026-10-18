@@ -16,6 +16,8 @@ Python engine, then go back to C++ as soon as the state is supported again. Resu
     r.step(3600, stop=StopWhen(lives_below=(150, None), round_reached=20))  # [C3] native stop conditions
     r.stopped                          # "lives0" / "lives1" / "round" / "queue" / None (budget or match end)
     r2 = r.clone()
+    obs = r.observe(0, since_tick=0)   # [D] build_observation natively (no export while native)
+    r.outcome()                        # [D] lives / cash / income / round / result without an export
     ms = r.state                       # exported MatchState (read it; call invalidate() after editing it)
 
 Fallback accounting [C2/C5]: every tick run on Python is counted in ``fallback_counts`` (``FallbackReason`` -> ticks;

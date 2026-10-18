@@ -225,8 +225,17 @@ do not depend on the worker count. It refuses up front what `fast.training_check
 the C++ engine and raises `PoolError` (kind, job, tick, reason) on any Python tick, worker crash or failed check;
 `check_fraction=0.01` re-runs 1 % of the matches on Python and compares digests (the C6 sample);
 `MatchOutcome.state_hash` is the cheap native hash for sampling. `tools/train_smoke.py` measures matches/s; numbers,
-limits (Python observations dominate a scripted match; Tower Boost and some meta tiers are not native yet) and the
-GIL findings: `docs/simulator/PERFORMANCE.md` §10.10.
+limits (Tower Boost and some meta tiers are not native yet) and the GIL findings: `docs/simulator/PERFORMANCE.md`
+§10.10.
+
+**Native observation path (branch `cpp-obs`).** Players' observations come from C++: `Rollout.observe` ->
+`Sim.observation` (`bloonsim/cpp/full/fs_obs.cpp`) builds the existing `Observation` dataclasses on the live state,
+visibility-filtered, without a state export (~12 µs per decision against ~360 µs for export + Python builder);
+`Rollout.outcome` / `Sim.outcome` read lives, cash, income, round and result for rewards without an export. The pool
+(`MatchJob.native_obs`, default on) and `runner.drive_rollout` use it; equality with the Python builder is the gate
+(`tests/fast/test_observation_native.py`). A scripted match is no longer dominated by observation building: the
+engine step and the scripted player's own `act` now share most of the time (PERFORMANCE.md §10.12). `Match.observe`
+keeps the Python builder (a `Match` holds its state in Python between steps).
 
 - [ ] **D1 Supervised hold-table surrogate.** Board features + rush -> lives lost and leak tick, trained on logged
   forks; full forks only near the margin. Done when: the surrogate's error on held-out forks is measured, the
