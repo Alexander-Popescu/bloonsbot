@@ -1,53 +1,654 @@
-"""The belief state: our view of the match as a simulatable ``MatchState``.
+"""Opponent belief: what the opponent can have, from the Observation only (roadmap B2 / B4b).
 
-The search needs a whole ``MatchState`` to fork (round timing depends on both fields). In the simulator we start
-from a clone of the true state and **scrub everything a player cannot know**, replacing it with the opponent
-model's estimates:
+:class:`OpponentBelief` keeps **intervals**, not estimates, so that the threat and kill finders reason about the
+worst case honestly:
 
-=====================================  ================================================================
-hidden in the real client               belief
-=====================================  ================================================================
-opponent cash / income                  ``OpponentModel`` upper bound / estimate
-opponent's sends queued against us      removed (not started: invisible); the threat search covers them
-(not yet spawning) and in flight
-opponent's Bloon Boost in flight        removed
-opponent's pending (future) actions     removed
-opponent's lives                        the last observed value (``Observation.opponent.lives``, EXACT by
-                                        default: the HUD shows both lives bars; verify in-game); when hidden
-                                        and never seen, the starting lives (an upper bound)
-opponent's power uses and cooldowns     derived from the activation banners seen (``power_activated``
-                                        events) and the cooldown rules (``OpponentModel.power_state``)
-=====================================  ================================================================
+* **cash** ``[lo, hi]``: the exact income model (payouts on the shared 6 s timer, income x 1.0) applied to the
+  facts a player sees, each with its own uncertainty:
 
-Kept because a player sees them: both boards (``opponent_towers``/``opponent_bloons`` EXACT), the round timers,
-our own everything. Bloon health and tower targeting of the opponent are kept as a simplification (documented
-limit).
+  - towers on the visible board: placements and upgrades cost the listed price (``roundf`` to multiples of 5);
+    with ``n`` Monkey Villages on their board the price may be discounted down to ``x 0.9^n`` (lower end), sells
+    refund ``trunc(f32(spent x SellPriceModifier))`` of that range;
+  - sends: inferred from the bloons that appear on our track (:mod:`.sendinfer`): price and eco interval over the
+    candidate bloonsets, and a purchase window, so the eco of every payout since the earliest possible purchase is
+    credited to ``hi`` and since the latest possible purchase to ``lo`` (exact retroactive credit);
+  - sends not seen yet (queued behind the spawning head or in flight, at most 5 - the head): their eco can only
+    exceed their price after ~25 payouts, so ``hi`` adds ``max(0, eco x k - cost)`` for the ``k`` payouts since the
+    earliest possible purchase (usually 0), and ``lo`` subtracts their largest possible price (cash stays >= 0);
+  - farms: ``hi`` credits each round's bananas (``MaxShots x MoneyRange x MoneyMultiplier`` at the round start, or
+    at the placement / upgrade for the rest of the round), ``lo`` assumes none are collected;
+  - banks (BananaFarm x/3+): deposits, interest and withdrawals are not visible. Per bank, ``X_hi`` bounds all the
+    money it ever produced (withdrawn + balance): deposits uncapped (a withdrawal frees room under MaxMoney) and
+    interest ``min(balance, MaxMoney) x (InterestMultiplier - 1)`` at each round start. Cash = ledger + withdrawn
+    <= ledger + sum ``X_hi``: the bank is in ``hi``, never in ``lo``. The bank's IncomeChange (+30 / +80 per round
+    start) goes into the income interval (``lo`` only after the bank has seen one round start);
+  - cash or income shown by the HUD (``VisibilityConfig`` EXACT) replace the interval.
 
-A live bot builds the same state from perception through ``match.scenario`` (towers with purchase sequences,
-bloons on track, power uses); this module is the in-simulator shortcut with the same information content.
+* **income** ``[lo, hi]``: start income, the eco of the inferred sends, bank IncomeChange, clamped like the engine.
+* **powers**: the loadout (Boosts Only: ``RulesInfo.forced_powers``; free choice: the powers seen so far plus unknown
+  slots), uses left and the ready time ``[lo, hi]`` from the activation banners and the tracker rules (initial
+  ``MaxCooldown x 0.5``, float32 ``elapsed += dt``, reset on use; ``lo`` uses MinCooldown when a Cobra on their
+  board may reduce cooldowns).
+* **staleness**: ``latency_s`` (``UnknownsConfig.network_latency_s``, 0 in the simulator today) is how old our view
+  of their board is; with a positive latency ``hi`` also covers towers sold within that window.
+
+The test ``tests/decision/test_belief.py`` plays headless matches and checks the true cash against the interval at
+every income tick for a bank user, a farm user and a pure-eco opponent.
+
+:func:`build_belief` is the in-simulator shortcut that turns the true ``MatchState`` into a simulatable belief state
+(a scrubbed clone): the opponent's cash and income become the belief's upper bounds, their bank balances are zeroed
+(they are inside the cash bound), their pending actions, power trackers and lives come from what was observed, and
+of the sends against us only what a player sees is kept: the wave spawning on our track (and the whole queue when
+``opponent_send_queue`` is visible).
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import bisect
+import math
+from dataclasses import dataclass, field
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any
+
+from bloonsim.constants import DT
+from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
     from bloonsim.decision.config import SearchConfig
-    from bloonsim.decision.opponent import OpponentModel
+    from bloonsim.match.observation import Observation
     from bloonsim.match.state import MatchState
 
 
-def build_belief(ms: "MatchState", gd: "GameData", me: int, model: "OpponentModel", cfg: "SearchConfig"
-                 ) -> "MatchState":
-    """A private, scrubbed clone of ``ms`` for player ``me`` (events dropped)."""
+# ------------------------------------------------------------------------------------------------------------------
+# small value types
+# ------------------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class Bound:
+    lo: float
+    hi: float
+
+    @property
+    def width(self) -> float:
+        return self.hi - self.lo
+
+    def contains(self, x: float, eps: float = 1e-6) -> bool:
+        return self.lo - eps <= x <= self.hi + eps
+
+
+@dataclass(frozen=True, slots=True)
+class PowerBelief:
+    power: str
+    category: str
+    uses_left: int
+    used_ticks: tuple[int, ...]
+    ready_in_lo: float  # seconds (0 = ready), earliest
+    ready_in_hi: float  # latest
+    active: bool  # its effect may still be running (last use within its duration)
+    certain: bool  # known to be in their loadout (Boosts Only or seen)
+
+    @property
+    def available(self) -> bool:
+        """It may be usable now."""
+        return self.uses_left > 0 and self.ready_in_lo <= 0.0
+
+
+@dataclass(slots=True)
+class _Econ:
+    """Per-round economy of one tower configuration (upper bounds unless stated)."""
+
+    banana_round_hi: float = 0.0  # collectable cash per round (all collected)
+    bank_deposit_hi: float = 0.0  # bank deposits per round
+    bank_cap: float = 0.0
+    bank_mult: float = 1.0
+    income_lo: float = 0.0  # IncomeChange per round start
+    income_hi: float = 0.0
+    rate_hi: float = 0.0  # collectables without a per-round cap ($ / s, heuristic)
+    unmodelled: bool = False
+
+    @property
+    def any(self) -> bool:
+        return bool(self.banana_round_hi or self.bank_deposit_hi or self.income_hi or self.rate_hi)
+
+
+@dataclass(slots=True)
+class _Tower:
+    type_name: str
+    p1: int
+    p2: int
+    spent_lo: float
+    spent_hi: float
+    econ: _Econ
+    credited_banana: float = 0.0  # this round
+    credited_bank: float = 0.0  # this round
+    round_starts_seen: int = 0
+    x_hi: float = 0.0  # bank: money produced (withdrawn + balance), upper bound
+
+
+_ECON_CACHE: dict[tuple[int, str, int, int, int], _Econ] = {}
+
+
+def tower_econ(gd: "GameData", type_name: str, p1: int, p2: int, round_index: int = 0) -> _Econ:
+    """Economy bounds of a tower (canonical purchase order: path 1 tiers first)."""
+    key = (id(gd), type_name, int(p1), int(p2), int(round_index))
+    hit = _ECON_CACHE.get(key)
+    if hit is not None:
+        return hit
+    e = _Econ()
+    try:
+        rt = gd.resolved(type_name, (0,) * int(p1) + (1,) * int(p2))
+    except Exception:  # noqa: BLE001 - illegal / unknown combination: no economy
+        _ECON_CACHE[key] = e
+        return e
+    cim = float(getattr(gd.rules, "collectable_income_mul", 1.0) or 1.0)
+    bim = float(getattr(gd.rules, "bonus_income_mul", 1.0) or 1.0)
+    for w in rt.weapons:
+        if w is None:
+            continue
+        shots = w.params.get("MaxShots")
+        for t in w.walk():
+            p = t.params
+            if t.type == "Collectable":
+                mr = p.get("MoneyRange") or [0, 0]
+                inc = p.get("MoneyRangeIncreasePerRound") or [0, 0]
+                try:
+                    hi = (max(float(mr[0]), float(mr[-1])) + round_index * max(float(inc[0]), float(inc[-1]))) * cim
+                except (TypeError, ValueError, IndexError):
+                    hi = 0.0
+                if p.get("Bank"):
+                    e.bank_deposit_hi += hi * float(shots or 0)
+                    e.bank_cap = float(w.params.get("MaxMoney", 0.0) or 0.0)
+                    e.bank_mult = float(w.params.get("InterestMultiplier", 1.0) or 1.0)
+                    continue
+                mult = float(p.get("MoneyMultiplier", 1.0) or 1.0)
+                manual = float(p.get("BonusMultiplierForManualCollection", 0.0) or 0.0)
+                value = hi * mult * max(1.0, manual if manual > 0 else 1.0)
+                if shots:
+                    e.banana_round_hi += value * float(shots)
+                elif value > 0:
+                    cd = float(w.params.get("CooldownTime", 0.0) or 0.0)
+                    e.rate_hi += value / max(cd, 1.0)
+                    e.unmodelled = e.unmodelled or cd < 1.0
+                elif p.get("GivesCashWhenExpired"):
+                    e.unmodelled = True  # value set elsewhere (trap contents): not bounded here
+            elif t.type == "IncomeChange":
+                mr = p.get("MoneyRange") or [0, 0]
+                try:
+                    lo, hi = sorted((float(mr[0]), float(mr[-1])))
+                except (TypeError, ValueError, IndexError):
+                    lo = hi = 0.0
+                e.income_lo += lo * bim
+                e.income_hi += hi * bim
+            elif t.type in ("IncomeOverTime", "GrantCashPerPop", "GiveCashForLeaks"):
+                e.unmodelled = True
+    _ECON_CACHE[key] = e
+    return e
+
+
+def _round5(p: float) -> float:
+    v = f32(p / f32(5.0))
+    r = float(math.floor(v + 0.5)) if v >= 0.0 else -float(math.floor(-v + 0.5))
+    return float(int(f32(r * f32(5.0))))
+
+
+def price_bounds(gd: "GameData", type_name: str, p1a: int, p2a: int, p1b: int, p2b: int, *, new: bool,
+                 villages: int = 0) -> tuple[float, float]:
+    """(lo, hi) of buying ``type_name`` (``new``) and/or upgrading it from (p1a, p2a) to (p1b, p2b)
+    (``match.match.tower_price``: buy price not ``roundf``-ed before the modifiers, upgrade price is; result to
+    multiples of 5; up to ``villages`` x 0.9 discount for the lower end)."""
+    tdef = gd.towers.get(type_name)
+    if tdef is None:
+        return 0.0, 0.0
+    pm = f32(float(gd.rules.price_modifier))
+    disc = 0.9 ** max(0, int(villages))
+    items: list[tuple[float, bool]] = []
+    if new:
+        items.append((float(tdef.base_cost), False))
+    for path, (a, b) in enumerate(((p1a, p1b), (p2a, p2b))):
+        prices = tdef.upgrade_prices[path]
+        for tier in range(a, min(b, len(prices))):
+            items.append((float(prices[tier]), True))
+    lo = hi = 0.0
+    for base, is_upgrade in items:
+        p = f32(f32(base) * pm)
+        if is_upgrade:
+            p = float(math.floor(p + 0.5))
+        hi += _round5(p)
+        lo += _round5(f32(p * disc)) if villages else _round5(p)
+    return lo, hi
+
+
+def _refund(spent: float, gd: "GameData") -> float:
+    return float(math.trunc(f32(f32(float(spent)) * f32(float(gd.rules.sell_price_modifier)))))
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the belief
+# ------------------------------------------------------------------------------------------------------------------
+
+class OpponentBelief:
+    """Interval belief about the opponent, updated from each :class:`Observation` (see the module docstring).
+
+    Drop-in for the old ``decision.opponent.OpponentModel`` (``update``, ``cash_hi``, ``income_hi``,
+    ``income_est``, ``lives``, ``activations``, ``power_state``, ``audit``, ``error_summary``)."""
+
+    def __init__(self, gd: "GameData", me: int, *, map_name: str | None = None, map_side: str | None = None,
+                 latency_s: float = 0.0, queue_visible: bool = False, opponent_powers: tuple[str, ...] | None = None
+                 ) -> None:
+        from bloonsim.analysis.eco import payout_ticks
+        from bloonsim.decision.sendinfer import SendInference
+
+        self.gd = gd
+        self.me = me
+        r = gd.rules
+        self.latency_s = float(latency_s)
+        self.latency_ticks = int(math.ceil(self.latency_s / float(DT) - 1e-9)) if self.latency_s > 0 else 0
+        self.queue_visible = bool(queue_visible)
+        self.sends = SendInference(gd, me, map_name=map_name, map_side=map_side, latency_ticks=self.latency_ticks)
+        self.payouts = payout_ticks(0.0, 0, 60 * 3600 * 2, period=float(r.give_cash_timer))
+        self.min_income = float(r.min_give_cash_amount)
+        self.max_income = float(r.max_give_cash_amount)
+        self.ledger_lo = self.ledger_hi = float(r.initial_cash)
+        self.income_lo = self.income_hi = float(r.initial_income)
+        self.towers: dict[int, _Tower] = {}
+        self.sold_x_hi = 0.0
+        self.rate_hi_accrued = 0.0
+        self.unmodelled_towers: set[str] = set()
+        self.last_tick = 0
+        self.round = 0
+        self._paid_until = 0  # payouts at ticks < this have been applied
+        self._applied_waves: set[int] = set()
+        self._round_events: list[tuple[int, int]] = []
+        self.lives: int | None = None
+        self.activations: list[tuple[int, str]] = []
+        self.cash_seen: float | None = None
+        self.income_seen: float | None = None
+        forced = tuple(r.forced_powers)
+        self.loadout_known = bool(forced) or opponent_powers is not None
+        self.loadout: tuple[str, ...] = forced if forced else tuple(opponent_powers or ())
+        self.cobra = False
+        self.villages = 0
+        self.samples: list[tuple[int, float, float, float]] = []  # audit: (tick, lo, hi, true)
+        self.errors: list[tuple[int, float, float, float, float]] = []  # OpponentModel-compatible diagnostics
+
+    @property
+    def opp(self) -> int:
+        return 1 - self.me
+
+    # ------------------------------------------------------------------ update
+    def update(self, obs: "Observation", ms: Any = None) -> None:  # noqa: ARG002 - ``ms`` kept for the old API
+        """Advance to ``obs.tick`` (the state after tick ``obs.tick - 1``). Reads only the Observation."""
+        opp = self.opp
+        if obs.opponent.lives is not None:
+            self.lives = int(obs.opponent.lives)
+        for e in obs.events:
+            k = e.kind.value
+            if k == "power_activated" and e.player == opp:
+                key = (int(e.tick), str(e.data.get("power", "")))
+                if key[1] and key not in self.activations:
+                    self.activations.append(key)
+                    if not self.loadout_known and key[1] not in self.loadout:
+                        self.loadout = self.loadout + (key[1],)
+            elif k == "round_started":
+                self._round_events.append((int(e.tick), int(e.data.get("round", -1))))
+        towers = obs.opponent_board.towers
+        if towers is not None:
+            self.cobra = any(t.type_name == "CobraMonkey" for t in towers)
+            self.villages = sum(1 for t in towers if t.type_name == "MonkeyVillage")
+        # 1. round starts and payouts up to obs.tick (exclusive), in tick order; a round start precedes the
+        #    payout of its tick (ROUND_START_TIMERS runs before INCOME)
+        self._advance(obs.tick)
+        # 2. sends seen on our track
+        self.sends.update(obs)
+        for w in self.sends.waves:
+            if w.closed and w.index not in self._applied_waves:
+                self._apply_wave(w)
+                self._applied_waves.add(w.index)
+        # 3. the visible board
+        if towers is not None:
+            self._board(towers, obs.round)
+        # 4. heuristic rate sources (collectables without a per-round cap)
+        dt_s = max(0, obs.tick - self.last_tick) * float(DT)
+        for t in self.towers.values():
+            if t.econ.rate_hi:
+                self.rate_hi_accrued += t.econ.rate_hi * dt_s
+        # 5. HUD values when visible
+        if obs.opponent.cash is not None:
+            self.cash_seen = float(obs.opponent.cash)
+        if obs.opponent.income is not None:
+            self.income_seen = float(obs.opponent.income)
+            self.income_lo = self.income_hi = self.income_seen
+        self.round = int(obs.round)
+        self.last_tick = obs.tick
+
+    def _advance(self, tick: int) -> None:
+        events = sorted(self._round_events)
+        self._round_events = []
+        ei = 0
+        pi = bisect.bisect_left(self.payouts, self._paid_until)
+        while True:
+            next_round = events[ei][0] if ei < len(events) else None
+            next_pay = self.payouts[pi] if pi < len(self.payouts) and self.payouts[pi] < tick else None
+            if next_round is None and next_pay is None:
+                break
+            if next_round is not None and (next_pay is None or next_round <= next_pay):
+                self._round_start(events[ei][1])
+                ei += 1
+            else:
+                self.ledger_hi += self.income_hi
+                self.ledger_lo += self.income_lo
+                pi += 1
+        self._paid_until = max(self._paid_until, tick)
+
+    def _round_start(self, round_index: int) -> None:
+        """Bank interest then the round's deposits, bananas and IncomeChange of every visible tower."""
+        for t in self.towers.values():
+            e = t.econ
+            if e.bank_deposit_hi or e.bank_cap:
+                bal = min(e.bank_cap, t.x_hi) if e.bank_cap > 0 else t.x_hi
+                t.x_hi += bal * max(0.0, e.bank_mult - 1.0)
+            t.credited_banana = t.credited_bank = 0.0
+            if round_index >= 0:
+                t.econ = e = tower_econ(self.gd, t.type_name, t.p1, t.p2, round_index)
+            self._credit_round(t)
+            if e.income_hi:
+                self.income_hi = self._clamp(self.income_hi + e.income_hi)
+                if t.round_starts_seen >= 1:
+                    self.income_lo = self._clamp(self.income_lo + e.income_lo)
+            t.round_starts_seen += 1
+
+    def _credit_round(self, t: _Tower) -> None:
+        e = t.econ
+        if e.banana_round_hi > t.credited_banana:
+            self.ledger_hi += e.banana_round_hi - t.credited_banana
+            t.credited_banana = e.banana_round_hi
+        if e.bank_deposit_hi > t.credited_bank:
+            t.x_hi += e.bank_deposit_hi - t.credited_bank
+            t.credited_bank = e.bank_deposit_hi
+
+    def _clamp(self, income: float) -> float:
+        income = max(income, self.min_income)
+        if self.max_income > 0:
+            income = min(income, self.max_income)
+        return income
+
+    def _payouts_between(self, a: int, b: int) -> int:
+        """Payouts at ticks in [a, b)."""
+        if b <= a:
+            return 0
+        return bisect.bisect_left(self.payouts, b) - bisect.bisect_left(self.payouts, a)
+
+    def _wave_effect(self, w: Any, until: int) -> tuple[float, float, float, float]:
+        """(cash_lo delta, cash_hi delta, income_lo delta, income_hi delta) of a seen wave, payouts before
+        ``until`` credited retroactively over its purchase window."""
+        k_hi = self._payouts_between(w.buy_lo, until)
+        k_lo = self._payouts_between(w.buy_hi, until)
+        if not w.candidates:
+            return 0.0, 0.0, 0.0, 0.0
+        hi = max(max(c.eco * k_lo, c.eco * k_hi) - c.cost for c in w.candidates)
+        lo = min(min(c.eco * k_lo, c.eco * k_hi) - c.cost for c in w.candidates)
+        e_lo, e_hi = w.eco_lo, w.eco_hi
+        if not w.certain:  # may be natural bloons: no spend in the upper bound
+            hi = max(hi, 0.0)
+            e_hi = max(e_hi, 0.0)
+            e_lo = min(e_lo, 0.0)
+            lo = min(lo, 0.0)
+        return lo, hi, e_lo, e_hi
+
+    def _apply_wave(self, w: Any) -> None:
+        lo, hi, e_lo, e_hi = self._wave_effect(w, self._paid_until)
+        self.ledger_lo += lo
+        self.ledger_hi += hi
+        self.income_lo = self._clamp(self.income_lo + e_lo)
+        self.income_hi = self._clamp(self.income_hi + e_hi)
+
+    def _board(self, towers: Any, round_index: int) -> None:
+        seen = set()
+        for tv in towers:
+            if tv.kind != "tower":
+                continue
+            seen.add(tv.id)
+            cur = self.towers.get(tv.id)
+            if cur is None:
+                lo, hi = price_bounds(self.gd, tv.type_name, 0, 0, tv.p1, tv.p2, new=True, villages=self.villages)
+                e = tower_econ(self.gd, tv.type_name, tv.p1, tv.p2, round_index)
+                t = _Tower(tv.type_name, tv.p1, tv.p2, lo, hi, e)
+                self.towers[tv.id] = t
+                self.ledger_hi -= lo
+                self.ledger_lo -= hi
+                self._credit_round(t)
+                if e.unmodelled:
+                    self.unmodelled_towers.add(tv.type_name)
+            elif (tv.p1, tv.p2) != (cur.p1, cur.p2):
+                lo, hi = price_bounds(self.gd, tv.type_name, cur.p1, cur.p2, tv.p1, tv.p2, new=False,
+                                      villages=self.villages)
+                cur.p1, cur.p2 = tv.p1, tv.p2
+                cur.spent_lo += lo
+                cur.spent_hi += hi
+                self.ledger_hi -= lo
+                self.ledger_lo -= hi
+                cur.econ = tower_econ(self.gd, tv.type_name, tv.p1, tv.p2, round_index)
+                self._credit_round(cur)
+                if cur.econ.unmodelled:
+                    self.unmodelled_towers.add(tv.type_name)
+        for tid in [k for k in self.towers if k not in seen]:
+            t = self.towers.pop(tid)
+            self.ledger_hi += _refund(t.spent_hi, self.gd)
+            self.ledger_lo += _refund(t.spent_lo, self.gd)
+            self.sold_x_hi += t.x_hi
+
+    # ------------------------------------------------------------------ hidden sends
+    def _unlocked_variants(self) -> list[Any]:
+        return _variants_for_round(self.gd, max(self.round, 0))
+
+    def _hidden(self) -> tuple[float, float, float, float]:
+        """(cash_lo delta, cash_hi delta, income_lo delta, income_hi delta) for sends bought but not seen yet."""
+        n = self.sends.hidden_capacity()
+        if n <= 0:
+            return 0.0, 0.0, 0.0, 0.0
+        vs = self._unlocked_variants()
+        if not vs:
+            return 0.0, 0.0, 0.0, 0.0
+        k = self._payouts_between(self.sends.earliest_hidden_buy(), self.last_tick)
+        gain = max(0.0, max(v.eco * k - v.cost for v in vs))
+        best_eco = max(0.0, max(v.eco for v in vs))
+        worst_eco = min(0.0, min(v.eco for v in vs))
+        max_cost = max(v.cost for v in vs)
+        return -n * max_cost, n * gain, n * worst_eco, n * best_eco
+
+    def _open(self) -> tuple[float, float, float, float]:
+        w = self.sends.waves[-1] if self.sends.waves else None
+        if w is None or w.closed or w.index in self._applied_waves:
+            return 0.0, 0.0, 0.0, 0.0
+        return self._wave_effect(w, self._paid_until)
+
+    # ------------------------------------------------------------------ bounds
+    def bank_hi(self) -> float:
+        """Upper bound of the money their banks produced and they may still hold or have withdrawn."""
+        return sum(t.x_hi for t in self.towers.values()) + self.sold_x_hi
+
+    def liquidation_hi(self) -> float:
+        """What selling every visible tower would refund (upper bound)."""
+        return sum(_refund(t.spent_hi, self.gd) for t in self.towers.values())
+
+    def cash(self) -> Bound:
+        """Their cash now (at ``last_tick``): a true interval in the simulator (see the module docstring)."""
+        if self.cash_seen is not None:
+            return Bound(self.cash_seen, self.cash_seen)
+        olo, ohi, _, _ = self._open()
+        hlo, hhi, _, _ = self._hidden()
+        hi = self.ledger_hi + ohi + hhi + self.bank_hi() + self.rate_hi_accrued
+        if self.latency_ticks > 0:
+            hi += self.liquidation_hi()  # sells within the stale window are not visible yet
+        lo = max(0.0, self.ledger_lo + olo + hlo)
+        return Bound(min(lo, hi), max(hi, 0.0))
+
+    def wealth(self) -> Bound:
+        """Cash plus what they could withdraw from their banks now (the spending power without selling)."""
+        c = self.cash()
+        if self.cash_seen is not None:
+            caps = sum(min(t.x_hi, t.econ.bank_cap) if t.econ.bank_cap > 0 else t.x_hi for t in self.towers.values())
+            return Bound(c.lo, c.hi + caps)
+        return c  # the cash upper bound already counts every bank dollar
+
+    def income(self) -> Bound:
+        """Their income per payout now, sends not seen yet included."""
+        if self.income_seen is not None:
+            return Bound(self.income_seen, self.income_seen)
+        _, _, olo, ohi = self._open()
+        _, _, hlo, hhi = self._hidden()
+        lo = self._clamp(self.income_lo + olo + hlo)
+        hi = self._clamp(self.income_hi + ohi + hhi)
+        return Bound(min(lo, hi), hi)
+
+    def staleness_s(self) -> float:
+        """How old our view of their board and spending can be (network latency)."""
+        return self.latency_s
+
+    def per_round_hi(self, round_index: int | None = None) -> tuple[float, float, list[tuple[float, float, float]]]:
+        """(banana cash per round, income change per round, banks [(x_hi, cap, mult)]) of their visible board:
+        the upper-bound inflows for projections (:mod:`.checkpoints`)."""
+        rnd = self.round if round_index is None else round_index
+        banana = inc = 0.0
+        banks = []
+        for t in self.towers.values():
+            e = tower_econ(self.gd, t.type_name, t.p1, t.p2, rnd)
+            banana += e.banana_round_hi + e.rate_hi * 30.0
+            inc += e.income_hi
+            if e.bank_deposit_hi or e.bank_cap:
+                banks.append((e.bank_deposit_hi, e.bank_cap, e.bank_mult))
+        return banana, inc, banks
+
+    # ------------------------------------------------------------------ powers
+    def powers(self, tick: int | None = None) -> list[PowerBelief]:
+        """Every power they have (or may have), with uses left and the ready window at ``tick``."""
+        tick = self.last_tick if tick is None else int(tick)
+        out = []
+        for name in self.loadout:
+            pd = self.gd.powers.get(name)
+            if pd is None:
+                continue
+            used = tuple(t for t, p in self.activations if p == name and t <= tick)
+            max_cd = float(pd.max_cooldown)
+            min_cd = float(getattr(pd, "min_cooldown", 0.0) or 0.0)
+            cd_hi = f32(max_cd)
+            cd_lo = f32(max(min_cd, 0.0)) if self.cobra else cd_hi
+            el_hi = _elapsed(pd, used, tick, float(cd_hi))
+            el_lo = _elapsed(pd, used, tick, float(cd_lo))
+            dur = 12.0 if getattr(pd, "category", "") in ("Bloon", "Tower") else 0.0
+            active = bool(used) and (tick - used[-1]) * float(DT) < dur
+            out.append(PowerBelief(power=name, category=str(getattr(pd, "category", "")),
+                                   uses_left=max(0, int(pd.count) - len(used)), used_ticks=used,
+                                   ready_in_lo=max(0.0, float(cd_lo) - el_lo), ready_in_hi=max(0.0, float(cd_hi) - el_hi),
+                                   active=active, certain=True))
+        return out
+
+    def power_state(self, ms: "MatchState", power: str, tick: int) -> tuple[int, float]:
+        """(uses, elapsed) of their ``power`` tracker at ``tick`` (cooldown reducers from their visible board in
+        ``ms``), as ``OpponentModel.power_state``."""
+        from bloonsim.match import powers as mpowers
+
+        pd = self.gd.powers[power]
+        used = tuple(t for t, p in self.activations if p == power and t <= tick)
+        cd = float(mpowers.cooldown_of(ms, self.gd, self.opp, power))
+        return len(used), _elapsed(pd, used, tick, cd)
+
+    # ------------------------------------------------------------------ OpponentModel compatibility
+    @property
+    def cash_est(self) -> float:
+        return self.cash().hi
+
+    @property
+    def income_est(self) -> float:
+        return self.income().hi
+
+    def cash_hi(self, margin: float = 0.0, abs_margin: float = 0.0) -> float:
+        """The spending-power upper bound (cash + banks), optionally widened by the search config's margins."""
+        return max(0.0, self.wealth().hi) * (1.0 + margin) + abs_margin
+
+    def income_hi(self, ms: Any = None) -> float:  # noqa: ARG002
+        return self.income().hi
+
+    # ------------------------------------------------------------------ diagnostics
+    def audit(self, ms: "MatchState") -> None:
+        """Record the interval against the true value (tests and reports only; never used for decisions)."""
+        p = ms.players[self.opp]
+        c = self.cash()
+        inc = self.income()
+        self.samples.append((ms.tick, c.lo, c.hi, float(p.cash)))
+        self.errors.append((ms.tick, c.hi, float(p.cash), inc.hi, float(p.income)))
+
+    def error_summary(self) -> dict[str, Any]:
+        if not self.samples:
+            return {}
+        w = [hi - lo for _, lo, hi, _ in self.samples]
+        over = [hi - x for _, _, hi, x in self.samples]
+        bad = sum(1 for _, lo, hi, x in self.samples if not lo - 1e-6 <= x <= hi + 1e-6)
+        return {"samples": len(w), "width_mean": round(sum(w) / len(w), 1), "width_max": round(max(w), 1),
+                "hi_minus_true_mean": round(sum(over) / len(over), 1), "outside": bad}
+
+
+def _elapsed(pd: Any, used: tuple[int, ...], tick: int, cd: float) -> float:
+    """``PowerTrackerState.elapsed`` at ``tick``: initial ``MaxCooldown x 0.5`` (HasInitialCooldown) or
+    MaxCooldown, float32 ``+= dt`` per tick while below the cooldown, 0 at a use."""
+    from bloonsim.match import powers as mpowers
+
+    if used:
+        elapsed, n = 0.0, tick - used[-1]
+    else:
+        max_cd = f32(float(pd.max_cooldown))
+        elapsed = f32(max_cd * mpowers.POWER_INITIAL_ELAPSED_FRACTION) if pd.has_initial_cooldown else max_cd
+        n = tick
+    for _ in range(max(0, n)):
+        if elapsed >= cd:
+            break
+        elapsed = f32(elapsed + DT)
+    return float(elapsed)
+
+
+@lru_cache(maxsize=256)
+def _variants_cached(gd_id: int, round_index: int) -> tuple[Any, ...]:
+    from bloonsim.analysis.sends import catalogue_for_round
+
+    gd = _GD_REF.get(gd_id)
+    return catalogue_for_round(gd, round_index, monkey_town=False, modifiers=((False, False), (True, False),
+                                                                                (False, True), (True, True)))
+
+
+_GD_REF: dict[int, Any] = {}
+
+
+def _variants_for_round(gd: "GameData", round_index: int) -> list[Any]:
+    """Unlocked variants at ``round_index`` (prices without Monkey Town; with it the eco is x1.2: the hidden-send
+    gain uses the larger eco)."""
+    _GD_REF[id(gd)] = gd
+    vs = list(_variants_cached(id(gd), int(round_index)))
+    mt = float(gd.rules.monkey_town_income_multiplier)
+    return [_Scaled(v.cost, v.eco * (1.0 + mt) if v.eco > 0 else v.eco * (1.0 - mt) if v.eco < 0 else 0.0)
+            for v in vs]
+
+
+@dataclass(frozen=True, slots=True)
+class _Scaled:
+    cost: float
+    eco: float
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the scrubbed belief state
+# ------------------------------------------------------------------------------------------------------------------
+
+def build_belief(ms: "MatchState", gd: "GameData", me: int, model: Any, cfg: "SearchConfig") -> "MatchState":
+    """A private, scrubbed clone of ``ms`` for player ``me`` (events dropped). ``model``: an
+    :class:`OpponentBelief` (or the old ``OpponentModel``)."""
     from bloonsim.match.snapshot import clone_state
 
     opp = 1 - me
     b = clone_state(ms, drop_events=True)
     p = b.players[opp]
     p.cash = model.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs)
-    p.income = model.income_est
+    p.income = model.income_hi(b) if isinstance(model, OpponentBelief) else model.income_est
     p.stats = {}
     # lives: what the HUD showed (never the true field value)
     if not p.game_over:
@@ -60,15 +661,36 @@ def build_belief(ms: "MatchState", gd: "GameData", me: int, model: "OpponentMode
     if pgc <= 0.0 or last is None:
         p.global_power_lock = 0.0
     else:
-        from bloonsim.constants import DT
-
         p.global_power_lock = max(0.0, pgc - (b.tick - last) * float(DT))
+    if isinstance(model, OpponentBelief):
+        # their bank balances are inside the cash bound (withdrawn or not): zero them so nothing counts twice
+        for t in b.sides[opp].towers.values():
+            if getattr(t, "bank", None) is not None:
+                t.bank.balance = 0.0
+                t.bank.last_round_end_balance = 0.0
     b.players[me].synced_opponent_cash = None
     b.players[me].synced_opponent_income = None
-    # sends against us that have not started spawning (the head wave is spawning: it ticks from its arrival, G4)
+    # sends against us: what a player sees is kept (and was paid in the cash bound): the wave spawning on our track
+    # once its first bloon is out; the whole queue and the sends in flight only when the queue is visible
+    queue_visible = bool(getattr(model, "queue_visible", False))
     sp = b.sides[me].spawner
-    sp.send_queue = sp.send_queue[:1]
-    b.network = [m for m in b.network if not (m.sender == opp and m.kind in ("sent_wave", "bloon_boost"))]
+    if not queue_visible:
+        head = sp.send_queue[:1]
+        if head and head[0].sender == opp and not _head_spawned(gd, head[0]):
+            head = []
+        sp.send_queue = head
+        b.network = [m for m in b.network if not (m.sender == opp and m.kind in ("sent_wave", "bloon_boost"))]
+    else:
+        b.network = [m for m in b.network if not (m.sender == opp and m.kind == "bloon_boost")]
     b.pending_actions = [a for a in b.pending_actions if a.player == me]
     b.action_results = []
     return b
+
+
+def _head_spawned(gd: "GameData", w: Any) -> bool:
+    """The head wave has put at least one bloon on our track (so a player has seen it)."""
+    try:
+        q = int(gd.send(w.bloonset).quantity) if w.bloonset else None
+    except KeyError:
+        q = None
+    return q is None or int(w.remaining_count) < q
