@@ -70,9 +70,18 @@ struct ProfScope {
         g_prof.allocs[id] += g_prof.calls[PR_CNT_ALLOC] - a0;
     }
 };
+// [C4b] SIGPROF sampler (profile builds): the interrupted pc and the frame-pointer chain of return addresses
+constexpr size_t SAMP_CAP = 1 << 18, SAMP_DEPTH = 12;
+inline uintptr_t g_samp[SAMP_CAP][SAMP_DEPTH];
+inline volatile size_t g_samp_n = 0;
+inline volatile int g_samp_on = 0;
 #define FS_PROF_CAT2(a, b) a##b
 #define FS_PROF_CAT(a, b) FS_PROF_CAT2(a, b)
+#ifdef FS_PROF_NOTIMERS
+#define FS_PROF(id) ((void)0)
+#else
 #define FS_PROF(id) ::fs::ProfScope FS_PROF_CAT(fs_prof_, __LINE__)(id)
+#endif
 #define FS_COUNT(id, n) (::fs::g_prof.calls[id] += (uint64_t)(n))
 #else
 #define FS_PROF(id) ((void)0)

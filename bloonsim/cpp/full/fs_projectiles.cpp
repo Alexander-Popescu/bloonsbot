@@ -871,7 +871,7 @@ static void move_rts(Ctx& c, Side& side, Projectile& p, Task& task) {
         float gox, goy;
         field_origin(side, &gox, &goy);
         // [verify2] PullTarget on the world grid
-        side.grid.moved = true;  // [C4a] the grid's cell windows no longer bound this row
+        grid_mark_moved(side.grid, r);  // [C4a] the grid's cell windows no longer bound this row
         b.x[r] = (float)f32(f32(f32((double)b.x[r] + gox) + sx) - gox);
         b.y[r] = (float)f32(f32(f32((double)b.y[r] + goy) + sy) - goy);
         double passed = f32(f32(f32(oy - p.y) * sy) + f32(f32(ox - p.x) * sx));

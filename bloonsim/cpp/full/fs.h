@@ -39,6 +39,7 @@ namespace fs {
 using i64 = long long;
 using u64 = unsigned long long;
 using u8 = unsigned char;
+using u32 = unsigned int;
 
 // ------------------------------------------------------------------------------------------------------------
 // numeric helpers (Python / numpy semantics)
@@ -823,10 +824,20 @@ struct Grid {
     // the queries walk every row as the reference does.
     std::vector<i64> cell_start;
     // [C4a] per grid index: distance to the path end and RBE at the build (valid while !moved; type_idx of a grid row
-    // does not change until the next build)
-    std::vector<float> gd2e;
-    std::vector<i64> grbe;
+    // does not change until the next build). [C4b] one record per grid index with the position and hit addon too
+    // (the same values as b.x / b.y / the type's hit_addon while !moved), so a scan reads one line per row
+    struct Rec {
+        float d2e, x, y, addon;
+        i64 rbe, row;
+    };
+    std::vector<Rec> rec;
     bool moved = false;
+    // [C4b] which rows moved since the build (grid_mark_moved): per row, per cell key, per grid column, and the
+    // overflow list. Built with the cell table only (rkey empty otherwise: then `moved` alone says it)
+    std::vector<int> rkey;       // cell key of each row at the build
+    std::vector<u8> rmoved;      // per row
+    std::vector<u8> cell_moved;  // per cell key (overflow key included)
+    std::vector<u8> col_moved;   // per grid column
     float max_addon = 0.0f;  // max(0, hit_addon) over the bloon table (window margin)
 };
 
