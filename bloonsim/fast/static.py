@@ -160,6 +160,9 @@ WAVE1_TOWER_TYPES: frozenset[str] = frozenset({"DartMonkey", "TackTower", "Dartl
 #: 91; 4/x Energy Beacon needs ChainTasks) is digest-equal with auras over native towers (tests/fast/
 #: test_modifiers_native.py, PERFORMANCE.md §9 "Package 4 status")
 PACKAGE4_TOWER_TYPES: frozenset[str] = frozenset({"MonkeyVillage"})
+#: Wave 2 package 5 (fs_collectables.cpp): every Banana Farm sequence and the Monkey Farmer are digest-equal
+#: (tests/fast/test_collect_native.py)
+PACKAGE5_TOWER_TYPES: frozenset[str] = frozenset({"BananaFarm", "MonkeyFarmer"})
 #: TowerState.flags keys the C++ tower code reads / writes (fs_weapons.cpp, fs_towers.cpp)
 NATIVE_TOWER_FLAGS: frozenset[str] = frozenset({"has_aura", "seq_groups", "seq_pos", "rotation_deg", "rot_game",
                                                 "can_rotate", "facing"})
@@ -179,7 +182,8 @@ NATIVE_MV_KEYS: frozenset[str] = frozenset({"type", "fdir", "cutoff"})
 WAVE2_TASK_TYPES: dict[str, str] = {
     "StatusEffect IceShards / ViralFrost / TargetAll / ApplyOnSpawn / ApplyForDuration": "fs_status.cpp + fs_tasks.cpp",
     "TowerModifier.Area / RoundDuration": "fs_modifiers.cpp",
-    "Collectable": "fs_collectables.cpp", "LaunchAircraft": "fs_aircraft.cpp", "RandomFire": "fs_tasks.cpp",
+    "Collectable.LivesRange": "fs_collectables.cpp", "LaunchAircraft": "fs_aircraft.cpp",
+    "RandomFire path / placement targeting": "fs_tasks.cpp", "IncomeChange (Economy powers)": "fs_powers.cpp",
     "TimerFire": "fs_tasks.cpp", "ChainTasks": "fs_tasks.cpp", "DamageSpread": "fs_tasks.cpp",
     "RayIntersect": "fs_tasks.cpp", "Harpoon": "fs_projectiles.cpp", "RBEProjectile": "fs_projectiles.cpp",
     "CreateTower": "fs_towers.cpp", "Sacrifice": "fs_towers.cpp", "EnableWeaponSlot": "fs_weapons.cpp",
@@ -370,9 +374,79 @@ def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
              speed_decay=float(mv["SpeedDecay"]) if "SpeedDecay" in mv else None)
 
 
+# ---- wave 2 package 5 (bloonsim/cpp/full/fs_collectables.cpp; codes = fs_collectables.h ColTaskType) ----------
+TT_RANDOMFIRE, TT_COLLECTABLE, TT_INCOME_CHANGE, TT_COLLECT_COLLECTABLES = 50, 51, 52, 53
+
+
+def _pair_f32(v: Any) -> tuple[float, float]:
+    return (f32(float(v[0])), f32(float(v[1])))
+
+
+def _c_collectable(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.collectables.fire_collectable / _values_at_fire / _spawn_motion (default knobs)."""
+    p = task.params
+    lr = p.get("LivesRange") or (0, 0)
+    if float(lr[0]) != 0.0 or float(lr[1]) != 0.0:
+        raise SpecUnsupported("Collectable.LivesRange")  # TODO(package 5+): economy.give_lives in C++
+    if getattr(gd.rules, "use_single_life", False) and p.get("LivesRange"):
+        raise SpecUnsupported("Collectable.LivesRange")
+    mv = p.get("Movement") or {}
+    inc = p.get("MoneyRangeIncreasePerRound")
+    mvd = mv.get("Direction")
+    d.update(code=TT_COLLECTABLE, params={k: v for k, v in p.items() if k not in ("Tasks", "Movement")},
+             money_lo=f32(float(p.get("MoneyRange", [0, 0])[0])), money_hi=f32(float(p.get("MoneyRange", [0, 0])[1])),
+             inc=None if inc is None else _pair_f32(inc), lives_lo=f32(float(lr[0])), lives_hi=f32(float(lr[1])),
+             income_mul=f32(float(getattr(gd.rules, "collectable_income_mul", 1.0))),
+             money_multiplier=float(p.get("MoneyMultiplier", 1.0)), bank=bool(p.get("Bank")),
+             auto_collect=bool(p.get("AutoCollect")), duration=f32(float(p.get("Duration", -1.0))),
+             collection_radius=f32(float(p.get("CollectionRadius", 0.0))),
+             speed=f32(float(mv.get("Speed", 0.0))) if mv.get("Type", "Forward") == "Forward" else 0.0,
+             speed_decay=f32(float(mv.get("SpeedDecay", 1.0))), keep_on_screen=bool(mv.get("KeepOnScreen", False)),
+             gives_cash_when_expired=bool(p.get("GivesCashWhenExpired", False)),
+             limit_health=bool(p.get("LimitHealth", False)), click_only=bool(p.get("ClickOnly", False)),
+             mv_dir=None if mvd is None else _pair_f32(mvd),
+             lives_multiplier=f32(float(p.get("LivesMultiplier", 1.0))),
+             bonus_manual=f32(float(p.get("BonusMultiplierForManualCollection", 0.0))),
+             remove_on_round_end=bool(p.get("RemoveOnRoundEnd")))
+
+
+def _c_randomfire(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.core.random_fire (random_fire_model None); path / placement targeting stay on Python."""
+    p = task.params
+    if p.get("OnlyTargetPathLocations"):
+        raise SpecUnsupported("RandomFire.OnlyTargetPathLocations")  # TODO(package 3): FindNearestPath
+    if p.get("OnlyTargetPlacementLocations"):
+        raise SpecUnsupported("RandomFire.OnlyTargetPlacementLocations")  # TODO(package 3): placement test
+    w = p.get("WaitTimeRange") or (0.0, 0.0)
+    d.update(code=TT_RANDOMFIRE, rf_range=f32(float(p.get("Range", 10.0))), wait_lo=float(w[0]),
+             wait_hi=float(w[1]) if len(w) > 1 else 0.0, full_range=bool(p.get("FireFullRange", False)),
+             target_is_origin=bool(p.get("TargetIsWeaponTaskOrigin")),
+             min_range=float(p.get("MinimumRange", 0.0) or 0.0),
+             use_range_modifier=bool(p.get("UseRangeModifier")))  # [package 4]
+
+
+def _c_income_change(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.special.income_change (bank income); the Economy-power forms stay on Python."""
+    p = task.params
+    if p.get("CopyOpponentsEco") or p.get("MoneyPerRound") is not None:
+        raise SpecUnsupported("IncomeChange.power")  # powers_economy.eco_income_change (package 8)
+    rng = p.get("MoneyRange", [0, 0])
+    d.update(code=TT_INCOME_CHANGE, ic_lo=float(rng[0]), ic_hi=float(rng[1]),
+             ic_mul=float(p.get("MoneyMultiplier", 1.0)), bim=float(gd.rules.bonus_income_mul))
+
+
+def _c_collect_collectables(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.collectables.fire_collect_collectables (Monkey Farmer)."""
+    p = task.params
+    d.update(code=TT_COLLECT_COLLECTABLES, cc_range=f32(float(p.get("Range", 0.0))),
+             cc_speed=f32(float(p.get("Speed", 0.0))), cc_delay=f32(float(p.get("CollectionDelay", 0.0))))
+
+
 #: TaskSpec.type -> compiler (fills the node dict). A type missing here is refused ("task:<type>"): WAVE2_TASK_TYPES.
 NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire, "AreaOfEffect": _c_aoe,
-                                  "Projectile": _c_projectile, "TowerModifier": _c_tower_modifier}
+                                  "Projectile": _c_projectile, "TowerModifier": _c_tower_modifier,
+                                  "Collectable": _c_collectable, "RandomFire": _c_randomfire,
+                                  "IncomeChange": _c_income_change, "CollectCollectables": _c_collect_collectables}
 
 
 def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict[str, Any]:
@@ -411,9 +485,11 @@ def _weapon(gd: "GameData", w: Any, ref: tuple) -> dict[str, Any]:
     from bloonsim.engine.weapons import base_cooldown, base_fire_delay
 
     p = w.params
-    for bad in ("UseBloonStore", "MaxMoney", "ForwardFiring"):
+    for bad in ("UseBloonStore", "ForwardFiring"):
         if p.get(bad):
             raise SpecUnsupported(f"weapon:{bad}")
+    # [package 5] the bank weapon (collectables._bank_params: "MaxMoney" in params)
+    bank = (float(p.get("MaxMoney", 0.0)), float(p.get("InterestMultiplier", 1.0))) if "MaxMoney" in p else None
     mx = p.get("MaxShots")
     stm = p.get("SelfTargetMode") or None
     wfp = None
@@ -445,7 +521,7 @@ def _weapon(gd: "GameData", w: Any, ref: tuple) -> dict[str, Any]:
         "fires_on_round_end": bool(p.get("FiresOnRoundEnd")),
         "rounds_between_shots": int(p.get("NumberOfRoundsBetweenShots", 0) or 0),
         "can_target_underground": bool(p.get("CanTargetUnderground", False)),
-        "show_range": bool(p.get("ShowRange", True)),
+        "show_range": bool(p.get("ShowRange", True)), "bank": bank,
         "tasks": [_node(gd, w, t, (i,)) for i, t in enumerate(w.tasks)],
     }
 

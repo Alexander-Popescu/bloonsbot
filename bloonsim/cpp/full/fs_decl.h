@@ -193,7 +193,7 @@ void advance_sequence(Tower& t, i64 slot);
 
 namespace KM {  // modifier stat names (interned by init_keys_mod)
 extern int Cooldown, AbilityCooldown, FireDelay, TargetRange, CanTargetCamo, CanPopAllBloons, PoppingPower, Damage,
-    FireCount, ProjectileLifetime, ProjectileCutOff, ProjectileSpeed, IsFunctionallyEnabled;
+    FireCount, ProjectileLifetime, ProjectileCutOff, ProjectileSpeed, IsFunctionallyEnabled, CollectableMoney;
 }
 // modifiers.apply_stack over a stack (identity for an empty one): float32 x*a + b per pair, ints truncated per step
 double mod_value(const ModList& mods, int stat, double base);
@@ -206,6 +206,23 @@ void recombine_if_dirty(Ctx& c, Side& side, Tower& t);
 void fire_tower_modifier(Ctx& c, const TaskNode& n, TCtx& t);
 void process_tower_modifier_task(Ctx& c, Side& side, Task& task);
 void process_round_duration(Ctx& c, Side& side, Task& task);
+
+// ------------------------------------------------------------------------------------------------------------
+// fs_collectables.cpp (engine.collectables, tasks.special collectable / income_change / collect_collectables,
+// tasks.core random_fire) -- wave 2 package 5
+// ------------------------------------------------------------------------------------------------------------
+
+void col_run_task(Ctx& c, const TaskNode& node, TCtx& t);    // TT_RANDOMFIRE / TT_COLLECTABLE / TT_INCOME_CHANGE / ...
+void col_process_live(Ctx& c, Side& side, Task& task);       // TK_COLLECTABLE / TK_HOVER_COLLECT / TK_RANDOMFIRE
+void col_on_round_end(Task& task);                           // engine.tasks.on_round_end, non-projectile kinds
+void bank_apply_interest(Ctx& c, Side& side, Tower& t);      // collectables.apply_bank_interest
+// match.economy.add_cash for a non-income source ("collectable", "bank", ...): float64 cash, cash_<source> stat
+double add_cash_source(Ctx& c, i64 player, double amount, int source);
+// the player-action entry points (match.match _do_collect / HoverCollect / _do_withdraw); actions run on Python
+// until package 0b (cpp-actions) wires them: returns as the Python functions
+double col_collect_at(Ctx& c, i64 player, double x, double y);  // collectables.collect_at
+bool col_hover_collect(Ctx& c, i64 player, double x, double y);  // collectables.hover_collect
+double bank_withdraw(Ctx& c, i64 player, i64 tower_id);           // collectables.withdraw_bank
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_status.cpp (engine.status, engine.damage.apply_damage); Python conversion in fs_status_io.cpp

@@ -327,6 +327,8 @@ struct Rules {
     double power_energy_cost = 0, power_global_cooldown = 0;
 };
 
+#include "fs_collectables.h"  // wave 2 package 5: collectables / bank / RandomFire state structs
+
 // ---- stage 2: towers, weapons, task trees (compiled per resolved tower by bloonsim/fast/static.py) ----
 
 // A TargetingFilter (engine.targeting.filter_accepts): Include/Exclude by BloonType and StatusEffect
@@ -397,6 +399,8 @@ struct TaskNode {
     i64 max_targets = -1;
     // TowerModifier (fs_modifiers.cpp)
     std::shared_ptr<const ModNodeSpec> mod;
+    // Collectable / RandomFire / IncomeChange / CollectCollectables (fs_collectables.h)
+    ColNode col;
 };
 
 struct WeaponSpec {
@@ -429,6 +433,7 @@ struct WeaponSpec {
     bool has_wfp = false;
     double wfp_a0 = 0.0, wfp_r = 0.0;
     bool sprite_draw = false;
+    BankParams bank;  // MaxMoney / InterestMultiplier (fs_collectables.h)
     std::vector<TaskNode> tasks;
 };
 
@@ -638,6 +643,7 @@ struct Tower {
     Dict flags;
     int spec = -1;  // Data::specs index of (type_name, upgrade_seq)
     ModList mods;   // TowerState.modifiers (fs_modifiers.cpp)
+    BankSt bank;    // TowerState.bank (fs_collectables.h)
 };
 
 // engine.projectiles.ProjectileState (stage 2a: Forward / no movement)
@@ -686,7 +692,20 @@ struct Task {
     Projectile p;
     Box<ModTask> m;        // TK_TOWER_MODIFIER (fs_modifiers.cpp)
     Box<RoundDurTask> rd;  // TK_ROUND_DURATION
-    i64 id() const { return kind == TK_PROJECTILE ? p.id : (kind == TK_TOWER_MODIFIER ? m->id : rd->id); }
+    ColTask c;  // kinds TK_COLLECTABLE / TK_HOVER_COLLECT / TK_RANDOMFIRE (fs_collectables.h)
+    i64 id() const {
+        if (kind == TK_PROJECTILE) return p.id;
+        if (kind == TK_TOWER_MODIFIER) return m->id;
+        if (kind == TK_ROUND_DURATION) return rd->id;
+        return c.id;
+    }
+    // the live task's target_bloon (engine.tasks.clean_targets): nullptr when the kind has none
+    bool* has_target_bloon() {
+        if (kind == TK_PROJECTILE) return &p.has_target;
+        if (kind == TK_RANDOMFIRE) return &c.has_target;
+        return nullptr;
+    }
+    i64 target_bloon() const { return kind == TK_PROJECTILE ? p.target_bloon : c.target_bloon; }
 };
 
 // derived per-tick cache (engine.targeting.build_grid); not state

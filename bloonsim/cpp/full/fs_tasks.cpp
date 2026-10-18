@@ -315,6 +315,8 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_MULTIFIRE: do_multifire(c, node, t); return;
         case TT_AOE: do_aoe(c, node, t); return;
         case TT_TOWER_MODIFIER: fire_tower_modifier(c, node, t); return;  // fs_modifiers.cpp
+        case TT_RANDOMFIRE: case TT_COLLECTABLE: case TT_INCOME_CHANGE: case TT_COLLECT_COLLECTABLES:
+            col_run_task(c, node, t); return;  // fs_collectables.cpp
         case TT_STATUS: do_status_task(c, node, t); return;  // StatusEffect with a Status (fs_status.cpp)
         default: return;  // unreachable: refused by the spec compiler
     }
@@ -332,6 +334,7 @@ static void process_live(Ctx& c, Side& side, Task& task) {
         case TK_PROJECTILE: process_projectile(c, side, task); return;
         case TK_TOWER_MODIFIER: process_tower_modifier_task(c, side, task); return;  // fs_modifiers.cpp
         case TK_ROUND_DURATION: process_round_duration(c, side, task); return;
+        case TK_COLLECTABLE: case TK_HOVER_COLLECT: case TK_RANDOMFIRE: col_process_live(c, side, task); return;
         default: return;  // unreachable
     }
 }
@@ -368,28 +371,29 @@ void clean_targets(Ctx& c) {
     const Bloons& b = side.bloons;
     const std::vector<float>& lut = side.ms->lut;  // bloons._route_lut (route_length_lut, NaN = no route)
     for (auto& t : side.tasks) {
-        if (t.kind != TK_PROJECTILE) continue;  // the modifier kinds have no target_bloon
-        Projectile& p = t.p;
-        if (!p.has_target) continue;
-        i64 r = b.row_of(p.target_bloon);
+        bool* has = t.has_target_bloon();  // projectile / randomfire target_bloon (other kinds have none)
+        if (!has || !*has) continue;
+        i64 r = b.row_of(t.target_bloon());
         // [verify1] CBloonManager::NullifyTargetIfInvalid @0x10010cb50: removed, marked popped, or at its path end
         if (r < 0 || !b.alive[r] || b.popped[r]) {
-            p.has_target = false;
+            *has = false;
             continue;
         }
         i64 rt = b.route[r];
-        if (rt >= 0 && rt < (i64)lut.size() && (double)b.distance[r] >= (double)lut[(size_t)rt]) p.has_target = false;
+        if (rt >= 0 && rt < (i64)lut.size() && (double)b.distance[r] >= (double)lut[(size_t)rt]) *has = false;
     }
 }
 
 void tasks_on_round_end(Ctx& c, int slot) {
     Side& side = c.s.sides[slot];
     size_t n = side.tasks.size(), np = side.pending_tasks.size();
-    // other kinds opt in with remove_on_round_end (silent): TowerModifierTask has none, RoundDurationState False
+    // other kinds opt in with remove_on_round_end (silent): TowerModifierTask has none, RoundDurationState False,
+    // the collectable kinds in fs_collectables.cpp col_on_round_end
     auto one = [&](Task& t) {
         if (!t.alive) return;
         if (t.kind == TK_PROJECTILE) on_round_ended(c, side, t);
-        else if (t.kind == TK_ROUND_DURATION && t.rd->remove_on_round_end) t.alive = false;
+        else if (t.kind == TK_ROUND_DURATION) { if (t.rd->remove_on_round_end) t.alive = false; }
+        else if (t.kind != TK_TOWER_MODIFIER) col_on_round_end(t);
     };
     for (size_t i = 0; i < n; i++) one(side.tasks[i]);
     for (size_t i = 0; i < np; i++) one(side.pending_tasks[i]);

@@ -660,7 +660,7 @@ static bool node_from(PyObject* d, TaskNode* n) {
             n->status = spec;
             return true;
         }
-        default: return true;
+        default: return col_node_from(d, n);  // fs_collectables.cpp (true for the other codes)
     }
 }
 
@@ -692,7 +692,7 @@ static bool weapon_from(PyObject* d, WeaponSpec* w) {
               dk_i64(d, "rounds_between_shots", &w->rounds_between_shots) &&
               dk_bool(d, "can_target_underground", &w->can_target_underground) && dk_bool(d, "show_range", &w->show_range) &&
               dk_bool(d, "targets_independently", &w->targets_independently) &&
-              dk_bool(d, "sprite_draw", &w->sprite_draw);
+              dk_bool(d, "sprite_draw", &w->sprite_draw) && col_weapon_from(d, &w->bank);
     if (!ok) return false;
     PyObject* wfp = getk(d, "wfp");  // None or (a0, r)
     if (!wfp) return false;
@@ -1027,13 +1027,15 @@ static bool int_list_types(const Data& d, PyObject* tup, std::vector<int>* out) 
 
 // ---- towers (engine.towers.TowerState) ----
 // (id, type_name, x, y, upgrade_seq, kind, parent_id|None, children, owner, placed_tick, total_spent, targeting,
-//  aim_point|None, rng_state, weapons [None | weapon], modifiers_dirty, enabled, flags, spec_index, modifiers)
+//  aim_point|None, rng_state, weapons [None | weapon], modifiers_dirty, enabled, flags, spec_index, bank|None,
+//  modifiers)
 // weapon: (slot, phase, timer, target|None, aim_angle, enabled, ammo|None, shots_this_round, cooldown_override|None,
 //          sequence_pos, private)
 static bool tower_from(const Data& d, PyObject* o, Tower& t) {
     Seq s(o);
-    if (!s.ok() || s.size() != 20) { PyErr_SetString(PyExc_ValueError, "tower tuple"); return false; }
-    if (!mods_from(s[19], &t.mods)) return false;  // fs_modifiers.cpp
+    if (!s.ok() || s.size() != 21) { PyErr_SetString(PyExc_ValueError, "tower tuple"); return false; }
+    if (!col_bank_from(s[19], t)) return false;  // fs_collectables.cpp
+    if (!mods_from(s[20], &t.mods)) return false;  // fs_modifiers.cpp
     i64 spec;
     bool ok = as_i64(s[0], &t.id) && as_f64(s[2], &t.x) && as_f64(s[3], &t.y) && ints_from(s[4], &t.upgrade_seq) &&
               opt_i64(s[6], &t.has_parent, &t.parent_id) && ints_from(s[7], &t.children) && as_i64(s[8], &t.owner) &&
@@ -1089,11 +1091,11 @@ static PyObject* tower_to(const Tower& t) {
     PyObject* aim;
     if (t.has_aim) aim = Py_BuildValue("(dd)", t.aim_x, t.aim_y);
     else { aim = Py_None; Py_INCREF(aim); }
-    return Py_BuildValue("(LOddNONNLLdONLNOONiN)", t.id, pystr(t.type_name), t.x, t.y, ints_to_tuple(t.upgrade_seq),
+    return Py_BuildValue("(LOddNONNLLdONLNOONiNN)", t.id, pystr(t.type_name), t.x, t.y, ints_to_tuple(t.upgrade_seq),
                          pystr(t.kind), opt_int_py(t.has_parent, t.parent_id), ints_to_list(t.children), t.owner,
                          t.placed_tick, t.total_spent, pystr(t.targeting), aim, t.rng_state, ws,
                          t.modifiers_dirty ? Py_True : Py_False, t.enabled ? Py_True : Py_False, dict_to_py(t.flags), t.spec,
-                         mods_to(t.mods));
+                         col_bank_to(t), mods_to(t.mods));
 }
 
 // ---- live tasks (projectiles) ----
@@ -1116,7 +1118,11 @@ static const TaskNode* node_at(const Data& d, int spec, i64 slot, const std::vec
 
 static bool task_from(const Data& d, PyObject* o, Task& task) {
     Seq s(o);
-    if (s.ok() && s.size() > 0 && PyUnicode_Check(s[0])) return modtask_from(o, task);  // fs_modifiers.cpp
+    if (s.ok() && s.size() > 0 && PyUnicode_Check(s[0])) {  // ("<kind>", ...)
+        const char* k = PyUnicode_AsUTF8(s[0]);
+        if (k && std::strncmp(k, "tower_modifier", 14) == 0) return modtask_from(o, task);  // fs_modifiers.cpp
+        return col_task_from(d, o, task);                                                  // fs_collectables.cpp
+    }
     if (!s.ok() || s.size() != 22) { PyErr_SetString(PyExc_ValueError, "task tuple"); return false; }
     Projectile& p = task.p;
     if (!modsnap_from(s[21], &p.snap)) return false;
@@ -1174,7 +1180,8 @@ static bool task_from(const Data& d, PyObject* o, Task& task) {
 }
 
 static PyObject* task_to(const Data& d, const Task& task) {
-    if (task.kind != TK_PROJECTILE) return modtask_to(task);  // fs_modifiers.cpp
+    if (task.kind == TK_TOWER_MODIFIER || task.kind == TK_ROUND_DURATION) return modtask_to(task);  // fs_modifiers.cpp
+    if (task.kind != TK_PROJECTILE) return col_task_to(d, task);  // fs_collectables.cpp
     const Projectile& p = task.p;
     std::vector<i64> path(p.path.begin(), p.path.end());
     const WeaponSpec* w = d.specs[p.spec]->weapon(p.ref_slot);

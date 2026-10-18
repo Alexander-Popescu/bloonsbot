@@ -12,9 +12,9 @@ namespace fs {
 
 namespace KM {
 int Cooldown, AbilityCooldown, FireDelay, TargetRange, CanTargetCamo, CanPopAllBloons, PoppingPower, Damage, FireCount,
-    ProjectileLifetime, ProjectileCutOff, ProjectileSpeed, IsFunctionallyEnabled;
+    ProjectileLifetime, ProjectileCutOff, ProjectileSpeed, IsFunctionallyEnabled, CollectableMoney;
 }
-static int k_Cost, k_CashPerPop, k_CollectableMoney, k_task, k_power_expired, k_Include, k_Exclude, k_TowerType,
+static int k_Cost, k_CashPerPop, k_task, k_power_expired, k_Include, k_Exclude, k_TowerType,
     k_tower_modifier, k_round_duration, k_power_name, k_empty_str;
 static int AURA_CARRY[9];  // constants.AURA_CARRY_STATS, in order
 
@@ -26,7 +26,7 @@ void init_keys_mod() {
     I(PoppingPower, "PoppingPower") I(Damage, "Damage") I(FireCount, "FireCount")
     I(ProjectileLifetime, "ProjectileLifetime") I(ProjectileCutOff, "ProjectileCutOff")
     I(ProjectileSpeed, "ProjectileSpeed") I(IsFunctionallyEnabled, "IsFunctionallyEnabled")
-    I(k_Cost, "Cost") I(k_CashPerPop, "CashPerPop") I(k_CollectableMoney, "CollectableMoney") I(k_task, "task")
+    I(k_Cost, "Cost") I(k_CashPerPop, "CashPerPop") I(CollectableMoney, "CollectableMoney") I(k_task, "task")
     I(k_power_expired, "power_expired") I(k_Include, "Include") I(k_Exclude, "Exclude") I(k_TowerType, "TowerType")
     I(k_tower_modifier, "tower_modifier") I(k_round_duration, "tower_modifier_round_duration")
     I(k_power_name, "power") I(k_empty_str, "")
@@ -42,7 +42,7 @@ void init_keys_mod() {
 
 // constants.MODIFIER_INT_STATS
 static inline bool is_int_stat(int s) {
-    return s == KM::PoppingPower || s == KM::Damage || s == KM::FireCount || s == k_CollectableMoney;
+    return s == KM::PoppingPower || s == KM::Damage || s == KM::FireCount || s == KM::CollectableMoney;
 }
 
 static double apply_stack(const ModList& mods, int stat, double base) {

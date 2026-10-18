@@ -19,7 +19,7 @@ from bloonsim.match.match import Match
 from .zoos import get_zoo, zoo_state
 
 ZOOS = ["village", "village_mix", "village_cta", "tower_boost", "village_boost", "bucc_aura", "dart_fanclub",
-        "ability_fire"]
+        "ability_fire", "village_farm"]
 
 
 @pytest.fixture(scope="session")
@@ -129,7 +129,7 @@ def test_round_duration_power_modifier(gd, cfull, all_native):
     from bloonsim.engine.phases import StepContext
     from bloonsim.match.powers import _fire_power_tasks
 
-    ms = zoo_state(gd, get_zoo(gd, "village"))
+    ms = zoo_state(gd, get_zoo(gd, "village_farm"))  # farms: the CollectableMoney x1.4 modifier is collected natively
     ctx = StepContext(ms=ms, gd=gd, tick=ms.tick)
     _fire_power_tasks(ms, gd, ctx, 0, 0, gd.powers["EconomyPower_FertileSoil"])
     kinds = [t.kind for t in ms.sides[0].tasks.values()]
@@ -153,6 +153,25 @@ def test_modifier_import_export_roundtrip(gd, cfull, all_native):
     sim = bridge.to_sim(ms, gd)
     bridge.export_into(sim, ms)
     assert state_digest(ms) == state_digest(m.state)
+
+
+def test_village_over_farms(gd, cfull, all_native):
+    """Package 5 x 4: Banana Farms in a Village aura fire RandomFires carrying the farm's stack (modifier_snapshot,
+    exported natively), the farmer's CollectCollectables range goes through the snapshot; digest-equal throughout."""
+    from bloonsim.fast import Rollout
+    from bloonsim.match.snapshot import clone_state
+
+    ms = zoo_state(gd, get_zoo(gd, "village_farm"))
+    m = Match.from_state(clone_state(ms), gd)
+    r = Rollout(ms, gd, require_native=True)
+    seen_snap = False
+    for _ in range(240):
+        m.step(5)
+        r.step(5)
+        assert r.digest() == m.digest(), m.tick
+        seen_snap = seen_snap or any(t.kind == "randomfire" and t.modifier_snapshot
+                                     for s in m.state.sides for t in s.tasks.values())
+    assert r.python_ticks == 0 and seen_snap
 
 
 def test_village_in_the_default_native_set(gd, cfull, monkeypatch):

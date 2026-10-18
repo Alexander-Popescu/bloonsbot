@@ -69,6 +69,10 @@ FIXED: dict[str, Zoo] = {
                      26, "park", loadout=("MonkeyBuccaneer", "MonkeyVillage", "DartMonkey")),
     "dart_fanclub": Zoo(("DartMonkey@2/4", "DartMonkey@4/2", "TackTower"), 2, 25, "park", prelude=("abilities",),
                         loadout=("DartMonkey", "TackTower", "SuperMonkey")),
+    # Villages over Banana Farms and Monkey Farmers (package 5): RandomFire snapshots, the farmer's CollectCollectables
+    # range through Mod.TargetRange on its snapshot
+    "village_farm": Zoo(("MonkeyVillage@2/2", "BananaFarm@2/2", "MonkeyFarmer", "MonkeyVillage@1/2"), 2, 24, "park",
+                        loadout=("MonkeyVillage", "BananaFarm", "MonkeyFarmer")),
     # the abilities only begin (WINDUP) in the start state: the TowerModifier tasks fire in the zoo's first tick, on
     # each engine (the native fire-time handler)
     "ability_fire": Zoo(("DartMonkey@2/4", "MonkeyVillage@2/4", "TackTower"), 2, 27, "mine",
