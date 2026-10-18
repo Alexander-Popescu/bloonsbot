@@ -67,6 +67,67 @@ class SearchConfig:
     #: lethal one becomes a kill order whose sends wait for the cash (eco and plan purchases pause meanwhile)
     kill_save_horizon_s: float = 0.0
 
+    # ---- kill finder (decision/killfinder.py, DESIGN.md "Kill finder"): the kill check when on ----
+    #: True: the rush lattice + exact kill finder (native forks, defender reactions); False: the legacy
+    #: kill_check (homogeneous affordable rushes, Tower Boost only, lives x (1 + kill_lives_margin))
+    kill_finder: bool = True
+    kill_finder_forks: int = 24  # forks per kill think (budget; never wall time)
+    #: simulated ticks per kill think (0 = no tick budget): 60000 ticks = 1000 s of forks, ~1-2 s of one core
+    #: (DESIGN.md "Kill finder" budget policy)
+    kill_finder_ticks: int = 60000
+    kill_finder_plans: int = 256  # lattice size after the prior ordering
+    kill_finder_refine: int = 6  # forks spent refining the first robust kill downwards
+    kill_finder_spacings: str = "allout,spaced:2"
+    kill_finder_reactions: str = "tower_boost,red_hot_spikes,sell_buy"
+    kill_finder_robust: bool = True  # a kill must survive the reactions
+    kill_finder_margin: float = 0.0  # the defender's lives x (1 + margin) in the forks
+    kill_finder_prune: float = 0.25  # subset-of-a-failure pruning margin (< 0: off)
+    kill_finder_assume_ready: bool = False  # the opponent's powers ready whatever the tracker says
+    kill_finder_pairs: int = 8  # two-variant compositions in the lattice
+    kill_trace_max: int = 4000  # evaluated-plan records kept in SearchPlayer.kill_trace
+
+    # ---- belief and checkpoints (decision/belief.py, decision/checkpoints.py, DESIGN.md "Belief and checkpoints") --
+    #: "interval": OpponentBelief (true cash / income intervals from the Observation, send inference from the
+    #: bloons on our track); "ledger": the old OpponentModel (reads SEND_STARTED from the match)
+    belief: str = "interval"
+    #: eco keeps the checkpoint reserve R(t) and the plan steps a checkpoint needs are bought by its deadline
+    checkpoint_reserve: bool = False
+    checkpoint_period_s: float = 10.0  # re-evaluate the checkpoints at most this often (forks)
+    checkpoint_horizon_rounds: int = 6
+    checkpoint_max: int = 2  # checkpoints evaluated with forks per think
+    checkpoint_plan_steps: int = 6  # base-plan defence steps offered to the checkpoint evaluation
+
+    # ---- vulnerability finder and reactions (decision/vulnfinder.py, decision/reactions.py; DESIGN.md
+    # "Vulnerability finder and reactions"): the threat check when on ----
+    #: True: the opponent's rush lattice judged by native forks against our board with our reaction policy (the
+    #: one the live player runs); False: the legacy threat_check / fix_search (homogeneous rushes, Tower Boost at
+    #: first spawn, 30 % lives tolerance) and the scripted power reflexes
+    vuln_finder: bool = True
+    vuln_forks: int = 24  # forks per threat think (budget; never wall time)
+    vuln_ticks: int = 60000  # simulated ticks per threat think (0 = no tick budget)
+    vuln_plans: int = 12  # opponent plans (lattice, prior order) per think
+    vuln_variants: int = 6
+    vuln_pairs: int = 4
+    vuln_spacings: str = "allout"
+    vuln_reaction_pairs: int = 3  # two-reaction sets tried per plan after the singles
+    #: a rush is held if we lose at most this fraction of our lives (plus the no-rush baseline's natural leaks)
+    vuln_tolerance_frac: float = 0.10
+    vuln_fix_forks: int = 14  # forks of the defence-purchase search after a failing think
+    vuln_trace_max: int = 4000  # fork records kept in SearchPlayer.vuln_trace
+    react_delay_s: float = 0.25  # the bot sees the rush, then reacts
+    react_min_rbe: float = 60.0  # RBE of opponent sends started on our field within react_window_s = a rush
+    react_window_s: float = 8.0
+    react_on_leak: bool = True
+    react_kinds: str = "powers,sell_buy,buys,targeting,abilities"
+    #: armed when no evaluated rush needs a reaction (insurance against what the belief missed; a power reaction
+    #: cannot weaken a hold); empty = nothing (default: an insurance Tower Boost fired on eco sends above the gate
+    #: twice by round 4 on Park vs meta, so reactions are armed only when a judged rush needs them)
+    react_default: str = ""
+    #: the trigger gate of an arming: this fraction of the smallest judged rush's RBE (at least react_min_rbe)
+    react_gate_frac: float = 0.5
+    react_stamp_ticks: int = 0  # ticks between our decision and its actions (the runner's reaction delay)
+    checkpoint_vuln_forks: int = 8  # forks per checkpoint plan prefix when the finder judges checkpoints
+
     def with_(self, **kw: object) -> "SearchConfig":
         return replace(self, **kw)
 
@@ -77,6 +138,8 @@ PRESETS: dict[str, SearchConfig] = {
     "attack_only": SearchConfig(name="attack_only", defence=False),
     "off": SearchConfig(name="off", defence=False, attack=False),
     "fast": SearchConfig(name="fast", strip_other=True),
+    "legacy_kill": SearchConfig(name="legacy_kill", kill_finder=False),
+    "legacy_threat": SearchConfig(name="legacy_threat", vuln_finder=False),
 }
 
 

@@ -1671,7 +1671,7 @@ per decision (1.07 s of a 1.45 s match), the export for the observation ~0.1 ms 
 process, players and observations removed). Scaling is near-linear to 4 workers and flattens above 8: the time per
 match grows from 1.4 s to 2.4 s at 16 workers (the cores do not all run at the same speed; memory traffic), and
 short runs pay the worker start-up. Training throughput is therefore bounded by the Python player side until the
-observation is built natively (phase D).
+observation is built natively (phase D; done in §10.12: 8–11× more matches/s).
 
 Hard failures seen in these runs (by design): the meta players' **Tower Boost** activation (`ActivatePower
 TowerPower_Boost (non-Bloon powers: package 8)`, e.g. hydro_dam seed 111 at tick 6660; hence `tower_powers=False`
@@ -1735,6 +1735,100 @@ IceTower loadout / a Python tick / Tower Boost / a worker exception / a dead wor
 check and replay, `state_hash`, GIL release with a spinning thread, threads vs sequential, prewarm coverage,
 no export / digest without `digest_every`; slow: 32 matches on 16 workers with a 1/16 Python sample, outcomes
 equal on 3 workers).
+
+### 10.12 Native observation path (2026-10-18, branch `cpp-obs`)
+
+§10.10 left ~85 % of a pooled scripted match in Python: every decision exported the state and rebuilt the
+`Observation` with `build_observation`. The observation now comes from C++.
+
+**API.**
+
+- `Sim.observation(player, vis, since_tick, pre_events, pre_results)` (`bloonsim/cpp/full/fs_obs.cpp`, one include
+  in `fullsim.cpp`) builds exactly what `match.observation.build_observation(state, gd, player, visibility,
+  since_tick)` returns, on the live C++ state: own board (towers with type, id, position, p1 / p2, kind, targeting,
+  `ability_ready` from the weapon phases and `Mod.AbilityCooldown`, sell value, facing), cash, income, lives,
+  powers with uses and cooldown (`powers.cooldown_of` incl. `boost_reducer`), the send menu (`sends.quote` for the
+  plain / camo / regrow variant of every send: Budget Bloons and Monkey Town included), bloons (id, type, camo,
+  regrow, position, route, distance, route length, health when `bloon_health` allows), collectables, the queue
+  against the player (when `opponent_send_queue` allows), the round phase, next round / income timers, the
+  visibility-filtered events and the player's own action results since `since_tick`, match over / winner. The
+  opponent's fields are gated as in Python: cash / income / lives EXACT, NET_SYNCED (the observer's
+  `synced_opponent_*`) or HIDDEN, towers (targeting only when `opponent_tower_targeting` allows), bloons,
+  collectables, power state, loadout; the opponent board's incoming sends are their queue plus the observer's sends
+  in flight.
+- The result is the existing Python dataclasses, not a pack: `_cfull.obs_register` (called once per process by
+  `bloonsim/fast/obs.py`) receives `Observation`, `PlayerView`, `BoardView`, `TowerView`, `BloonView`,
+  `CollectableView`, `PowerView`, `SendView`, `SendOption`, `Event`, `ActionResult` and the `EventKind` /
+  `RejectReason` members; it checks that each class is a slots dataclass whose fields are exactly the ones the builder
+  fills, and records the slot offsets. An object is then `tp_alloc` + direct slot writes (no `__init__`, which costs
+  ~1 µs per frozen dataclass and would have kept a 200-bloon observation at ~0.2 ms). The objects pickle, deep-copy,
+  compare, `replace` and stay frozen like Python-built ones (tested, with a reference-leak check).
+- `VisibilityConfig` is packed once per object (`obs.vis_pack`, identity-cached, no `hash()`): 11 codes plus a bit
+  mask of the opponent event kinds it reveals (`OPPONENT_EVENT_VISIBILITY`, NET_SYNCED cash / income / lives
+  events hidden).
+- Logs. A Rollout's events / action results since its last export live in the Sim (`new_events` / `new_results`);
+  older ones in the Python mirror. `Rollout.observe` passes the mirror's part since `since_tick` (normally empty:
+  the pool never exports) as `pre_events` / `pre_results`; the C++ side applies `EventLog.since`'s scan from the end
+  over the concatenation, so the merge is the Python list exactly.
+- `Rollout.observe(player, visibility=None, since_tick=0, native=None)`: native while the Rollout is native; else, or
+  when a field is not native (`Sim.observation` returns the reason as a str, e.g. a stale weapon pack without
+  `cooldown_time`), the Python builder on the exported state, counted in `Rollout.obs_fallbacks` under a
+  `FallbackReason` of the new kind `observation` (or the Rollout's own reason); a `require_native` Rollout raises
+  `NativeRequired` instead. `native=False` (or `BLOONSIM_NATIVE_OBS=0`, `obs.NATIVE_OBSERVATION`) always uses the
+  Python builder.
+- `Sim.outcome()` / `Rollout.outcome()` -> `RolloutOutcome(tick, round, over, winner, reason, lives, cash, income,
+  rejected)` without an export. `MatchOutcome` gains `cash` / `income`; the pool reads the outcome this way, so a
+  pooled match never exports (a checked job exports once, for its digest).
+- Wiring: `pool._play` observes with `Rollout.observe` (`MatchJob.native_obs`, default True; False is the C5 path);
+  `runner.drive_rollout(r, slots, n)` is `runner.drive` on a Rollout with native observations (`start_players`
+  accepts a Rollout). `Match.observe` / `runner.drive` keep the Python builder: a `Match` holds its state in Python
+  between steps (`core="cpp_full"` imports and writes back around every `step`), so there is no live C++ state.
+- No engine change, no ABI change (17): the observation is a new call. The only data-pack addition is an optional
+  weapon key `cooldown_time` (f32 `CooldownTime`, the base of `abilities.ability_cooldown`, which differs from
+  `base_cooldown` by `CooldownTimeMultiplier`); an older pack leaves it absent and the observation falls back.
+  `"boost_reducer"` is in PREWARM. The call holds the GIL (it creates Python objects), reads the state only, never
+  exports or digests, and is refused (`RuntimeError`) while another thread steps the Sim GIL-free.
+
+**Gate: equality with the Python builder** (`tests/fast/test_observation_native.py`, field by field with types, `-0.0`
+and float repr). Two identical Rollouts (one cloned from the other at the start, the same actions submitted to
+both): the native one is only observed natively (never exported), the other is exported and observed with
+`build_observation`. Compared: pooled meta mirrors on park and mine for 5 rounds at every decision tick (both
+players; the players act on the native observation), with four visibilities (default, all EXACT, NET_SYNCED where
+it exists, all HIDDEN) and `since_tick` = the previous decision and 0 every 4th decision; the 59 zoos of
+`tests/fast/zoos.py` (every fixed zoo plus `meta`: statuses, aircraft, sub-towers, abilities, collectables and
+banks, powers, camo / regrow sends) every 30 ticks for up to 600 ticks; three random action streams (`tools/diff_streams.py` RandomActionPlayer: every
+action kind, rejects, Python fallback ticks, whose exports exercise the mirror merge); an explicit export in the
+middle of a match; `drive_rollout` against `run_headless_match(core="py")` (digest-equal, no export); the pool with
+native and Python observations (same outcomes); the native objects as ordinary dataclasses (pickle, deepcopy,
+frozen, no reference leak). 69 tests.
+
+**Per decision** (meta mirrors to round 8 on park / mine / hydro_dam / interchange, 14.5k decisions, mean 68 / max
+209 bloons and 6 / max 10 towers visible; one process, this machine, other jobs running):
+
+| | median | mean |
+|---|---|---|
+| C5 path: export + `build_observation` (`observe(native=False)`) | 360 µs | 725 µs |
+| native `Rollout.observe` (incl. ~3 µs of Python wrapper) | 11.6 µs | 12–33 µs |
+| scripted `act` | 13 µs | 13–22 µs |
+
+**Matches/s** (`tools/train_smoke.py --rounds 8 --obs both --replay`, 64 matches, spawn; same build, same machine,
+minutes apart; "native" vs "python" observations, every outcome and `state_hash` equal between the two):
+
+| workers | python obs: matches/s (ticks/s) | native obs: matches/s (ticks/s) | × | replay (no players) |
+|---|---|---|---|---|
+| 1 | 0.39 (4.3k), 2.55 s per match | **3.32 (36k)**, 0.30 s per match | 8.5 | 7.1 (78k) |
+| 8 | 1.92 (21k) | **21.5 (234k)**; 512 matches: 20.3 (221k) | 11 | 31.5 (343k) |
+| 16 | 3.05 (33k) | **21.7 (236k)**; 512 matches: **32.4 (352k)** | 7–11 | 33.4 (363k) |
+
+(The 64-match runs at 8 / 16 workers last ~3 s, half of it worker start-up; the 512-match runs are the steady state.
+The python column is slower than §10.10's table because this machine was busier: compare columns, not sections.)
+
+**What Python dominates now.** cProfile of one pooled park match (10.6k ticks, 3,538 decisions): `Sim.step` 30–40 %,
+the scripted player 35–40 % (`ScriptedPlayer.act` ~13 µs per decision: `_eco` ~25 %, `_step_is_done` / `throughput`
+/ `_update_alert`), `Sim.observation` ~10 %, the loop and `Rollout.observe` wrapper ~10 %. A scripted match is no
+longer bounded by observation building; with players it runs at about half the replay (engine-only) speed. The next
+gains are the players' own logic (a policy evaluated in batch, or the scripted plan in C++) and the engine itself
+(§10.9's late-board work).
 
 ## 11. Bridge (wave 1: native set, no silent fallback, engine diff)
 

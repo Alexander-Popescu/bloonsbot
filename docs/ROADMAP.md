@@ -1,26 +1,57 @@
 # Roadmap (authoritative plan)
 
-Status: 2026-10-17. Source: `docs/review/strategic_review_2.md` §3 (review 2, on main since `ca521bd`), plus the
-user decisions in the [Decisions log](#decisions-log). This file replaces the plans in `docs/review/strategic_review.md`
-§5.1, `docs/simulator/WORK_BREAKDOWN.md` and `docs/strategy/09_validation_and_milestones.md` (milestones) as the
-order of work. Index of all docs: [`docs/README.md`](README.md). Feature requests: `docs/backlog/FEATURE_QUEUE.md`.
+Status: 2026-10-18. Sources: the user's restated goal of 2026-10-18 (below and in the [Decisions log](#decisions-log)),
+`docs/review/strategic_review_2.md` §3 (review 2), `docs/simulator/PERFORMANCE.md` §9-10 (Phase C status) and
+`docs/review/python_reference_audit_2026-10-18.md` (open engine items). This file replaces the plans in
+`docs/review/strategic_review.md` §5.1, `docs/simulator/WORK_BREAKDOWN.md` and
+`docs/strategy/09_validation_and_milestones.md` (milestones) as the order of work. Index of all docs:
+[`docs/README.md`](README.md). Feature requests: `docs/backlog/FEATURE_QUEUE.md`. Design of record for the decision
+layer: `docs/decision/DESIGN.md` "Design of record (2026-10-18)".
 
 Scope: Steam Bloons TD Battles 1 v6.24, Assault, Boosts Only rules (Tower Boost, Bloon Boost, Red Hot Spikes),
 competitive map rotation.
 
+## Goal (user, 2026-10-18)
+
+Better than any human at BTD Battles 1. "No scripted play. The bot should constantly take the current enemy board
+position and resources available and determine if any rushes would knock them out (with powers, etc.), and check
+other things like your own vulnerabilities. This should be passively done constantly as an instant-win condition,
+along with optimal play."
+
+What follows from it (agreed 2026-10-18):
+- **The kill check and the vulnerability check run all the time**, on every decision tick, not on a schedule and not
+  only when a script says "rush now". A found kill is played at once; a found hole is closed (or the line that leaves
+  it open is dropped) before the opponent can afford it.
+- **Scripted strategies are a prior, not the player.** The `meta` plan (`bloonsim/players/strategies/meta.json`,
+  `players/scripted.py`) is the starting point of the searched eco/build line and a smoke-test opponent. It is not
+  tuned and it does not decide.
+- **The yardstick is best response, not mirrors.** Win rates against scripted mirrors say almost nothing (the
+  2026-10-16 tables in `docs/decision/DESIGN.md` §5 are deterministic, zero-variance outcomes). Strength is measured
+  against best-response and exploiter opponents on the exact engine, and against real human play (replays).
+- **Real-time reaction is a live-play problem.** On the exact C++ engine a fork costs a clone (12 µs median,
+  `PERFORMANCE.md` §10.9, branch `cpp-perf`) plus its horizon at the board's speed. A 30 s fork (1,800 ticks at
+  60 ticks/s) is about 6 ms per core on a round-5 board, 18 ms at round 20 and 25-40 ms at round 30 (fork + rollout
+  45k-71k ticks/s there); blimp forks are 3-4x longer (a ZOMG crosses Park in 113 s). On the 16-core machine that is
+  roughly 40-250 forks per 0.1 s decision: enough for a cheapest-first kill and vulnerability check with early stops
+  and caching, and C4/C9 and one-field forks widen it. The search keeps up; seeing the board and clicking with a
+  known, short latency is the hard part (Phase E).
+
 How to use this file:
 - `[ ]` open, `[~]` in progress (say where), `[x]` done (give the commit). Tick an item only when its "done when"
   holds; if the criterion turns out wrong, change the criterion in the same commit and say why.
-- Item ids (A3, B1, ...) are stable; refer to them in commit messages and other docs.
-- **Gate:** strategy parameters (`bloonsim/players/strategies/meta.json`, scripted openings, decision-layer
-  thresholds) are not tuned until A2-A10 are done. The economy is the unverified layer (review 2 §1: the tuned
-  plan says eco out-earns farms until round 17, every human source says farm first).
+- Item ids (A3, B1, ...) are stable; refer to them in commit messages and other docs. An item whose meaning changed
+  says so; a retired id is listed as retired and never reused.
+- **Gate:** results that depend on the economy (the searched lines of B10, the reserve schedule of B2, the income
+  model of B4b) run on the Python spec's economy until A2-A10 are done, and are re-checked when they land. The
+  economy is the unverified layer (review 2 §1: the old tuned plan says eco out-earns farms until round 17, every
+  human source says farm first). No scripted parameter is tuned at all.
 
 ---
 
 ## Hygiene (now)
 
-Status: H1, H2, H3, H5, H6 done 2026-10-17 (merged to main; CI green: 1487 passed, 0 failed). Open: H4, H7, H8, H9.
+Status: H1, H2, H3, H5, H6 done 2026-10-17 (merged to main; CI green: 1487 passed, 0 failed). Open: H4, H7, H8, H9
+(unchanged 2026-10-18).
 
 - [x] **H1 Repository cleanup** (`afb22d7`..`9be7d5a`; 62 worktrees and 61 merged branches removed, `seg-b` reconciled and deleted; three old agent worktrees under `.claude/worktrees/` remain because one is locked by a live pid and two hold untracked files: user decision). Prune merged worktrees and branches (64 worktrees, 66
   branches; only `seg-b` unmerged), git-ignore `.claude/worktrees/`, promote the harness scripts in `scratch/`
@@ -43,7 +74,7 @@ Status: H1, H2, H3, H5, H6 done 2026-10-17 (merged to main; CI green: 1487 passe
   Done when: merged to main.
 - [x] **H6 Fix the ClassicRules mentions** (`01d2e58`, merged). No doc calls ClassicRules the target or scope
   (facts labelled "ClassicRules; not our scope" stay). Done when: merged to main.
-- [ ] **H7 Stale note in `bloonsim/trace/inputs.py`.** The final notes line of `derive_actions` (about line 422)
+- [ ] **H7 Stale note in `bloonsim/trace/inputs.py`.** The final notes line of `derive_actions` (about line 602)
   still says ManualPassive aim points and ability tower targets are not derived; both are derived now (tv2-dartling,
   recaim, seg-a). Done when: the note lists only click collection, bank withdrawal, tower commands (aircraft flight
   modes) and targets of tower-less powers. Depends on: nothing.
@@ -78,9 +109,15 @@ powers, tracker-only opponent powers) and recorder v4 (aircraft recorded every t
 Stock diff (`--ignore player.cash --ignore player.income`): mine 25,273 frames to tick 12,637 (Heli fire gap: v4
 recording needed), park 32,316 frames to 16,158 (a Dartling dart 4e-4 px off: aim-point derivation), swamp 5,945
 frames to 2,973 (24 Helis on one field: v4 recording needed). Goldens regenerated once (`917d368`), `semantics-v1`
-moved. Still open: Red Hot Spikes camo detection per the binary (goldens change; decide), Juggerlanche's
-out-of-bounds shuffle slot (knob), Lightning Bolts first-bolt target, leak-path DeleteBloon Remove, Strong-mode
-grid scan ties, Ninja Sabotage ability timer one-tick miss (swamp 11896).
+moved.
+2026-10-18: Red Hot Spikes camo applied (the piles hit camo bloons per the binary, `CWeapon::Fire`; merge `a21011e`,
+goldens regenerated, `semantics-v1` moved; audit item E1, recording R1 confirms). The C++ porters' oddities and the
+trace rounds' open items were audited in `docs/review/python_reference_audit_2026-10-18.md`: still unverifiable or
+probably wrong and waiting for a recording or trace test are Lightning Bolts first-bolt target (E2, R5), Ninja
+Sabotage timer one-tick miss (E3, T3), Strong-mode grid scan ties (E5, T5), Juggerlanche out-of-range shuffle slot
+(E6, R6), Dart placement on park track pixels (E7, R7), an expiring sentry's last weapon pass (N1, R2), sentry on
+Engineer sale (item 11, R3), lifetime while disabled (N2, R4), Heli pursuit of a regrown bloon (item 1, R8) and the
+draw sort at 24+ towers (N3, T8). See A14.
 Recording policy decided 2026-10-17: every match type is recorded with the read-only recorder. How to record and
 what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklist".
 
@@ -110,9 +147,9 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
   and the boosted-tick count (720 vs 721) are read from a trace and the sim matches; G2 and G3 closed in
   `CONFORMANCE.md`. Depends on: A0, A1 (a mode with powers).
 - [ ] **A7 All three Boosts Only powers.** Tower Boost (scope, duration, cooldown), Bloon Boost (spawn window,
-  children), Red Hot Spikes (placement, spread seed, persistence, ES#30). Done when: a trace that uses each power at
-  least twice diffs clean through the power's effect window. Depends on: A6 (and a match type that allows the
-  Boosts Only powers; find out which in A1).
+  children), Red Hot Spikes (placement, spread seed, persistence, ES#30; camo now applied, R1 confirms). Done when: a
+  trace that uses each power at least twice diffs clean through the power's effect window. Depends on: A6 (and a
+  match type that allows the Boosts Only powers; find out which in A1).
 - [ ] **A8 Camo and regrow unlock offset.** Done when: the first round each modifier is purchasable matches the
   sim (`BloonUnlockRoundOffset`). Depends on: A1.
 - [ ] **A9 Sent-MOAB half health.** Done when: a sent MOAB before round 30 shows half top-layer health in the trace
@@ -129,141 +166,323 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
 - [ ] **A13 Record results.** Done when: each of A2-A12 has an entry in `engine_semantics.md` "Verified against real
   trace", the matching gaps and knobs in `CONFORMANCE.md` are closed or deleted, and the `semantics-v1` pointer (C1)
   is moved for every engine change they caused. Depends on: A2-A12.
+- [ ] **A14 Audit recordings and trace tests.** The list in `python_reference_audit_2026-10-18.md` "Recordings and
+  trace tests that would settle the open points": R1-R8 (the user records; Sandbox where possible, R4 needs a
+  private match) and T3, T5, T8 (trace scans and forced-bloon replay tests, no new recording). Done when: each item
+  has a verdict in the audit doc, and every "probably wrong" item that a recording confirms is fixed with a trace
+  regression test, its own golden commit (H4) and a `semantics-v1` move. Depends on: A1 (recorder per match type);
+  the user plays R1-R8.
 
-## Phase B: decision fixes that need no engine work (parallel with A)
+## Phase B: the decision layer (kill finder, vulnerability finder, belief, planner, evaluation)
 
-Status: B1 and B4a done 2026-10-17 (merged to main). Caveat on B1: an unresolved fork now fails instead of
-escalating, which can over-defend on boards that slow blimps (glue, ice); escalation to a longer fork or the D1
-surrogate is still open. Blimp forks are 3-6x longer than before; think latency not re-measured. Strategy docs corrected in the "Revision 2026-10-17" sections
-of `docs/strategy/04`, `05`, `06`, `08`, `09`. `docs/decision/DESIGN.md` is the design of record for the code.
+Status (2026-10-18): B1 and B4a done 2026-10-17 (merged to main). Rebuilt around the goal the same day; five
+branches are in flight (`dec-kill`, `dec-vuln`, `dec-belief`, `dec-plan`, `dec-eval`, one agent each). Ids B1-B5
+keep their subject (B3 unchanged, B2/B4b widened, B5 changed from scripted-configuration tables to best-response
+evaluation); B6 is retired; B7-B11 are new. Items are listed in dependency order, not id order. Contracts of the
+new modules: `docs/decision/DESIGN.md` "Design of record (2026-10-18)".
 
+What one decision tick (0.1 s) does once B11 lands:
+
+```
+belief (B4b)          opponent cash interval, eco, banks, powers + cooldowns, queued sends, view latency
+kill finder (B8)      enumerate_sends(our cash, our powers)        x  their board + their reactions (B3)
+vuln finder (B9)      enumerate_sends(their cash bound, powers)    x  our board  + our reactions (B3)
+reserve (B2)          R(t) per checkpoint (they bank until round r)
+planner (B10)         next step of the searched line, subject to: no unheld hole now or at a checkpoint
+-> a robust kill: send it now | a hole: close it (reaction or buy) | else: the line's next step
+```
+
+- [ ] **B7 Rush enumeration** (branch `dec-kill`; `bloonsim/decision/rushes.py` `enumerate_sends`). Every send plan
+  a sender can afford: bloon type x count, camo / regrow, mixed waves, spacing (back to back or timed), Bloon Boost
+  and the offensive powers of the loadout, from a cash amount or interval and the sender's unlock round; cheapest
+  first. Replaces the homogeneous rushes of `analysis/sends.py` `affordable_rushes` (line 592: one variant x n,
+  optional boost). Done when: a test lists, for fixed cash and round, every affordable plan (none missing, none
+  unaffordable, prices from the send quote), and the time per call is measured. Depends on: nothing.
+- [x] **B3 Full reaction set and one policy** (subject unchanged; branch `dec-vuln`, `018075e`..`a77ee13`). The defender's reactions inside
+  a fork: Tower Boost, Red Hot Spikes, the other loadout powers, farm sells plus emergency buys, targeting changes,
+  abilities. ONE policy object is shared by the fork and the live player, so the fork's defender does exactly what
+  the player would do at that moment (today the fork's only reaction is Tower Boost, `analysis/_core.py:437-441`,
+  fired at first spawn, while the scripted layer withholds the last boost until round 14: `meta.json:120`,
+  `players/scripted.py:942-945`). Done when: the fork and the match player call the same policy object, and a test
+  shows the same held / not held in the fork and in the played match for a boost-dependent rush and a sell-to-buy
+  rush. Depends on: B1.
+  Status 2026-10-18 (`dec-vuln`): done, pending merge. `decision/reactions.py`: the catalogue (Tower / Track powers
+  with the keep-last rule of `meta.json`, sell-and-upgrade, emergency buys, targeting, abilities) and
+  `ReactionPolicy` (trigger on the RBE of sends started on our field or a leak, reaction delay, retries), owned by
+  the SearchPlayer and copied into every vulnerability fork; the scripted power reflexes are off when
+  `SearchConfig.vuln_finder` is on (default). `tests/decision/test_vulnfinder.py`: fork == played match (verdict,
+  lives, leak tick, reaction ticks) for a Tower Boost-dependent rush with and without the boost, a Red Hot Spikes
+  rush and a sell-and-upgrade rush. The kill finder calls the shared helpers; its model of the *opponent's*
+  reactions keeps its own timing rules (Tower Boost at first spawn, Red Hot Spikes timed to the leak), which is a
+  model of them, not our policy.
+- [ ] **B8 Kill finder** (branch `dec-kill`; `killfinder.py`, wired as the kill check). Forks each B7 plan on the
+  exact engine against the opponent's board from the belief; verdict kill / not kill / unresolved. Robust to the
+  opponent's reactions: the B3 policy on their side, with emergency buys and sells up to the belief's cash upper
+  bound. An unresolved fork escalates to a longer fork and never counts as a kill. Runs every decision tick within a
+  fork budget per 0.1 s decision (cheapest first, stop at the first robust kill, cache by board signature). Done
+  when: tests show a known lethal rush found (including a blimp kill and a kill that needs Bloon Boost), a rush that
+  a reacting opponent holds rejected, no kill verdict with rush bloons alive at the horizon, and forks per decision
+  and wall time per decision on the pool are recorded in `docs/decision/DESIGN.md`. Depends on: B7, B3 (a
+  Tower-Boost-only reaction stub until it lands), C3 and C5 (done).
+- [ ] **B4b Belief rewrite** (subject widened; branch `dec-belief`; `belief.py`). Opponent cash as an interval from
+  the exact income model (payout ticks, eco, farms, banks and interest, village discounts), tightened by observed
+  spending (towers, upgrades, sells) and inferred sends (bloons appearing on our track); powers and cooldowns from
+  activations (already derived, B4a); queued opponent sends kept and paid (today removed and unpaid,
+  `decision/belief.py:51-57`); the opponent's field seen through a view latency (`UnknownsConfig.network_latency_s`
+  is 0 today). Done when: a true-bound test holds (the interval contains the true cash at every income tick over full
+  matches against several opponents, including a bank user and a heavy sender), the interval width is reported, and
+  the sim's observation of the opponent field lags by a sampled latency. Depends on: B4a; latency values from A5 and
+  E6.
+  Status 2026-10-18 (`dec-belief`): done except the lagging observation. `decision/belief.py` `OpponentBelief`
+  (cash / income intervals, banks as an all-money-produced bound, village discount range, farms, powers with a
+  ready window) and `decision/sendinfer.py` (sends inferred from the bloons on our track and the natural schedule:
+  composition, price range, purchase window); the SearchPlayer uses it by default (`SearchConfig.belief`). True-bound
+  test `tests/decision/test_belief.py` (bank user, farm user, pure eco; every sample inside, widths printed); waves
+  match the true purchases one to one in a meta-vs-meta match. Only the visible spawning wave is kept in the belief
+  state (the hidden queue is in the cash bound, as a player sees it). Open: the latency is a parameter of the belief
+  (`latency_s`, purchase windows and stale sells), but the observation itself still reads the authoritative field
+  (an engine/observation change, outside this branch).
+- [ ] **B9 Vulnerability finder** (branch `dec-vuln`; `vulnfinder.py`). The opponent's affordable rushes (B7 over the
+  belief's cash upper bound and their powers) forked against the bot's board with the bot's B3 reactions; verdict
+  held / not held, with the reaction that holds; a hole is closed by a reaction, a buy, or by dropping the line step
+  that opened it. Replaces the 30 % lives tolerance (`decision/config.py` `threat_tolerance_frac = 0.30`): a leak is
+  acceptable only when the planner's line still holds against best response (B10), not because it is under a
+  fraction of current lives. Unresolved forks escalate as in B8. Done when: the tolerance is gone from
+  `SearchConfig`, tests show holes found and closed (including a blimp hole and one that is open only while Tower
+  Boost is on cooldown), two consecutive leaks cannot both pass, and B8 and B9 share one measured fork budget.
+  Depends on: B7, B3, B4b.
+  Status 2026-10-18 (`dec-vuln`): first version. `decision/vulnfinder.py` `find_vulnerabilities` (opponent lattice
+  from `rushes.enumerate_for_state` with the belief's cash bound and Bloon Boost window, strict native forks with
+  the B3 policy, no-reaction / monotone-joint / cheapest-holding / rescue sets, the armed set, report worst first),
+  `fix_with_reactions`, wired as the threat check (`SearchConfig.vuln_finder`, default on; `legacy_threat` preset),
+  every fork in `SearchPlayer.vuln_trace`; checkpoints take its verdict (`checkpoints.reserve_schedule(judge=)`,
+  `vulnfinder.checkpoint_judge`). Budget 24 forks / 60k ticks per think (as B8), measured 1.5 forks per 0.1 s on one
+  core. Open: the tolerance is still there (`vuln_tolerance_frac` 10 % + the no-rush baseline's leaks) until B10;
+  a blimp-hole test; one shared B8/B9 budget; unresolved forks fail rather than escalate.
+- [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
+  `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
+  at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)
+  and `latest_safe_buy` (line 505). Done when: B9 and B10 consume R(t), and a test with a banking opponent no longer
+  kills the bot at the checkpoint. Depends on: B4b; B9 for the held test.
+  Status 2026-10-18 (`dec-belief`): `decision/checkpoints.py` `reserve_schedule(belief, bot_plan)` (checkpoints
+  from the send catalogue and the cash bound, opponent bound from `analysis/eco.py` `max_cash_bound`, strongest
+  affordable rush families, held / plan steps needed / reserve / deadline by forks) and `reserve_at` (R(t)); the
+  SearchPlayer hook (`SearchConfig.checkpoint_reserve`, off by default) keeps R(t) out of eco and buys the needed
+  steps. Banking-opponent test (`tests/decision/test_checkpoints.py`, `checkpoint_banker` on shipwreck): the base
+  plan dies on round 14 without R(t) and survives with it. Open: B9 / B10 consuming R(t); held is judged with the
+  rush sent now against the planned board (the checkpoint's natural round is not added).
+- [ ] **B10 Lines and planner** (branch `dec-plan`; `lines.py`, `planner.py`). The eco/build line (eco sends, buys,
+  upgrades, sells, power uses, with timing) is a searched object; the meta script is only its initial point. Hard
+  constraint: no hole against a best-response opponent, now or at any checkpoint (B9, B2). Objective: income and
+  board strength against the opponent's best line. Re-planned in the match when the belief or the board changes.
+  Done when: the planner returns a line for each competitive map from the meta initial point, a test checks the
+  constraint at every step of it, the player re-plans in match, and B5 shows the planned player beating the meta
+  script player with a CI that excludes zero. Depends on: B9, B2, B4b; final numbers after A2-A10 (gate).
+- [ ] **B11 The always-on decision player** (integration; branches `dec-kill` for the kill-check wiring and
+  `dec-plan` for in-match re-planning). Every decision tick runs belief, kill finder, vulnerability finder and the
+  planner step, in that priority (kill, then close a hole, then the line); budgets counted in forks; results apply
+  after a modelled latency so decisions do not depend on wall time (as `decision/player.py` `latency_ticks` does
+  today). The scripted reflex layer leaves the decision path. Done when: the player no longer takes decisions from
+  `ScriptedPlayer`, every tick logs which of the three fired and why, and the FEATURE_QUEUE §3 analysis table can
+  show its outputs without extra simulation. Depends on: B8, B9, B10.
+- [ ] **B5 Evaluation against best response** (subject changed: was stochastic evaluation of scripted
+  configurations; branch `dec-eval`; `bloonsim/eval/`, `tools/evaluate.py`). Opponents: best-response searchers (the
+  B8-B10 machinery aimed at the evaluated player), exploiters (D3); the scripted pool only as a smoke test.
+  Randomisation: map, side, seeds, decision jitter, reaction delay, belief noise. Statistics: Wilson intervals, Elo
+  with CIs, SPRT stopping, an exploitability summary (the best exploiter's win rate). Done when: one command reports
+  Elo ± 95 % CI per map and side and the exploitability summary, stops by SPRT, and the tables in
+  `docs/decision/DESIGN.md` §5 are replaced by its output. Depends on: nothing to start; B11 to evaluate the full
+  player; D6 makes it cheaper.
 - [x] **B1 Horizon from bloon speed** (`a5a354b`, `c82bde5`, tests in `tests/decision/test_decision_horizon.py`;
-  review 2 §2.1). `decision/search.py` `_breaks`
-  reads only `dead` and `lives_lost`, so a fork that ends before the rush resolves counts as held (threat) or not
-  lethal (kill); `threat_sim_s = 15` and `kill_sim_s = 30` are far below a BFB (50-60 s) or ZOMG (65-80 s) crossing.
-  Fix: horizon from the slowest rush bloon's remaining path plus children, an explicit "unresolved" verdict that
-  escalates (longer fork or surrogate) instead of passing, stop when every rush bloon and child is gone.
-  Done when: tests show a BFB and a ZOMG rush that leaks after 15 s judged not held, a blimp kill found by the kill
-  check, and no fork result is "held" while rush bloons are alive. Depends on: nothing.
-- [ ] **B2 Checkpoint threats.** The opponent banks until calendar round r; the reserve R(t) comes from
-  `analysis/eco.py` `latest_safe_buy` and `max_cash_at` (both unused today). Done when: the threat check reports held
-  / not held per upcoming checkpoint, eco spending respects R(t), and a test with a banking scripted opponent no
-  longer kills the bot at the checkpoint. Depends on: B1.
-- [ ] **B3 Full reaction set and one boost policy.** Reactions in the fork: Red Hot Spikes, farm sells, targeting
-  changes, mid-rush buys, besides Tower Boost (today the only one, `analysis/_core.py:437-441`). The fork and the
-  scripted reflex layer use the same boost policy (the fork fires Tower Boost at first spawn, the scripted layer
-  withholds the last boost until round 14: `meta.json:120`, `players/scripted.py:942-945`). Done when: the fork's
-  reactions are exactly the ones the match player can execute at that moment, and a test shows the same held / not
-  held in the fork and in the played match for a boost-dependent rush. Depends on: B1.
+  review 2 §2.1). `decision/search.py` `_breaks` read only `dead` and `lives_lost`, so a fork that ended before the
+  rush resolved counted as held (threat) or not lethal (kill). Fixed: horizon from the slowest rush bloon's remaining
+  path plus children, an explicit "unresolved" verdict, stop when every rush bloon and child is gone. Caveat: an
+  unresolved fork fails instead of escalating (over-defends on boards that slow blimps); B8 and B9 escalate.
+  Status 2026-10-18 (merged from `dec-kill`): B7 and B8 landed: `decision/rushes.py` (every affordable composition,
+  spacing, Bloon Boost; up to 960 plans cut to 256) and `decision/killfinder.py` (strict C++ forks, kill / held /
+  unresolved, robust vs Tower Boost + Red Hot Spikes + sell-and-upgrade; `kill_trace` per plan), on by default
+  (`SearchConfig.kill_finder`, preset `legacy_kill` keeps the old path). Measured: a 30 s fork costs 22-37 ms at
+  round 13 and 50-113 ms at round 22 on one busy core, so the kill search runs asynchronously every 3 s with a budget
+  of 24 forks / 60k ticks; `docs/decision/DESIGN.md` "Kill finder". B3's reaction side for the threat check is `dec-vuln`.
 - [x] **B4a No privileged reads** (`c82bde5`, `e0f849e`: `opponent_lives` defaults to EXACT (verify in-game),
-  opponent power trackers derived from observed activations, goldens regenerated for the config change only). `decision/player.py` `_kill_signature` reads the
-  opponent's true lives from `self._match.state`; opponent lives and powers come from the Observation only.
-  Reconcile `match/config.py` `VisibilityConfig` with what the real client shows (`FEATURE_QUEUE.md` §2: decide from
-  the game, not by assumption). Done when: nothing under `bloonsim/decision/` reads match state outside the
-  Observation, and a test with the opponent fields hidden runs. Depends on: nothing.
-- [ ] **B4b Lagging mirror, latency, honest opponent ledger.** A latency distribution in the sim
-  (`UnknownsConfig.network_latency_s` defaults to 0; observations read the authoritative opponent field, not a
-  lagging mirror); queued opponent sends kept and paid in the belief (today they are unpaid and removed,
-  `decision/belief.py:51-57`); banks and village discounts in the opponent cash upper bound. Done when: the sim's
-  observation of the opponent field lags by a sampled latency, the belief's cash bound is a true upper bound in a
-  test with a bank user, and the threat fork includes queued sends. Depends on: B4a; latency values from A5
-  (private-match traces).
-- [ ] **B5 Stochastic evaluation with sequential tests.** Decision jitter, reaction delay, model noise, map and side
-  stratification; SPRT or Elo with confidence intervals. Deterministic 10-game tables (5 maps x 2 sides, zero
-  variance) are not evidence. Done when: one evaluation command reports Elo +- 95 % CI per map and side, stops by
-  SPRT, and the tables in `docs/decision/DESIGN.md` §5 are replaced by its output. Depends on: nothing (C5 makes it
-  cheaper).
-- [ ] **B6 Priced insurance instead of a lives tolerance.** Replace the 30 % lives tolerance (a hand-set gamble that
-  compounds: 150 -> 105 -> 74) by P(rush) x cost(rush) vs the cost of insurance, with an opponent-type prior
-  (hand-set first, from replays later, D5). Done when: the threat decision uses the priced rule, two consecutive
-  leaks cannot both pass as acceptable without the prior saying so, and B5 shows no Elo loss against the current
-  rule. Depends on: B1, B3, B5.
+  opponent power trackers derived from observed activations, goldens regenerated for the config change only).
+  Nothing under `bloonsim/decision/` reads match state outside the Observation; a test with the opponent fields
+  hidden runs. `VisibilityConfig` still to be reconciled with the real client (`FEATURE_QUEUE.md` §2, E1).
+- **B6 Priced insurance instead of a lives tolerance: retired 2026-10-18.** The tolerance goes in B9; whether a leak
+  is acceptable is decided by B10's best-response constraint, not by P(rush) x cost(rush) with a hand-set prior.
+  Opponent priors (D5) order the search; they do not license a leak.
 
-## Phase C: C++ speed-up, exact to the game
+## Phase C: C++ engine, exact to the game and fast
 
-Status: not started on the 2026-10-17 semantics. `bloonsim/fast/bridge.py` has `NATIVE_TOWERS = False` on main, so
-every state with a tower runs the Python tick; stage 2a (five towers at low tiers) predates the trace fixes. Details
-and measurements: `docs/simulator/PERFORMANCE.md` "Plan (2026-10-17)". Decided: exact to the game; the Python
-engine is the spec; no libm work; float32 semantics kept exactly, no fixed point, no SoA, no more `_ccore` hot-loop
-kernels.
+Status (2026-10-18, main `6e34d7f`): essentially complete. Every tower and tier whose spec compiles runs natively
+and is bit-identical to the Python spec: 19 of the 22 loadout towers compile at all 91 upgrade sequences
+(`tests/fast/sweep_verdicts.json`), and every compiling sequence is swept digest-equal every tick
+(`tools/sweep_towers.py`, `PERFORMANCE.md` §9.9-9.13). Remaining refusals (that tick runs on Python, or the training
+entry point refuses up front): the Cobra's player-level counters (BloonAdjustment, BoostReducer, PlayerDamage; Cobra
+compiles 5 / 91), Heli x/4 (`aircraft: task:ChangeSubtaskEnabled`, RedeployTower is `binary_only` in the reference;
+70 / 91), Engineer 4/x (the Bloon Trap's RBEProjectile > Collectable money; 70 / 91), the sale of a tower with a
+pending RandomFire (a Sniper x/4 with its Supply Drop alive) and a RoundSellPriceModifier sale (`e6b3dbd`), and an
+upgrade of a Temple's crosspath after its sacrifice (`removed_slots`, §9.9; the Temple-near-status-towers precheck
+was dropped with the shared GoneTower of `cpp-air2`). Every power with a weapon is native (§9.10; only weapon-less
+cards such as BLANK are refused). The meta loadout runs 100 % native in the CI streams on all six maps
+(`tools/diff_streams.py`, fast and slow presets), and a strict pool run of 12 matches with Tower Boost
+(`tools/train_smoke.py --matches 12 --workers 6 --check-digests --tower-powers`) exits 0 with Python re-runs
+digest-equal. Infrastructure: process pool with hard failure (`bloonsim/match/pool.py`, §10.10), native state hash
+(`MatchOutcome.state_hash`), CI engine-diff streams with an allowlist (`tests/ci`, `tests/ci/known_fallbacks.json`,
+§12.1), pinned toolchain with stale-build refusal (`bloonsim/cpp/TOOLCHAIN.json`, §12.2), the all-tower sweep and
+its committed verdict table. The one approved engine-rule change of the phase: Red Hot Spikes hits camo (`a21011e`).
+Speed (branch `cpp-perf`, §10.9, about to merge; one core, both fields, no players): round-5 boards 236k-410k
+ticks/s, round 12 227k-263k, round 20 91k-105k, round 30 33k-39k, `dense` 57.5k, against the Python engine's
+300-1,400 ticks/s on the same boards. Decided: exact to the game; the Python engine is the spec; no libm work;
+float32 semantics kept exactly, no fixed point, no SoA, no more `_ccore` hot-loop kernels.
 
-- [~] **C1 Freeze a semantics snapshot.** Branch pointer `semantics-v1` created on main 2026-10-17 (after the H1-H3
-  merges; the engine code is identical to the verify2 merge `36e50b4`); the C++ engine targets it; the pointer moves
-  only when a trace-verified engine change lands; every engine commit is gated on `tests/fast`.
-  Done when: the rule is in `PERFORMANCE.md` and the H2 CI script runs `tests/fast` against the snapshot. Depends
-  on: H1, H2.
-- [ ] **C2 Per-tower native set.** Replace the global `NATIVE_TOWERS` flag with a per-tower (type, upgrade path)
-  set; re-sync `fs_towers.cpp` once against the snapshot; port in order of bot usage (meta loadout towers, Farm and
-  bank, Village, Bomb, the three powers); training loadouts may not use unported towers (instead of porting Heli,
-  Chipper store, Engineer sentries and Cobra first). Done when: each ported tower is digest-equal to Python on the
-  snapshot in `tests/fast`, and the training entry point rejects a loadout with an unported tower. Depends on: C1.
-- [ ] **C3 Native actions and stop conditions.** Place, upgrade, sell, targeting, ability, with validation (map mask
-  in `Data`); stop conditions: lives drop, round reached, tick budget. Done when: a fork with these actions never
-  exports to Python (`fast/rollout.py:170-191` path unused) and is digest-equal to Python. Depends on: C2.
-- [ ] **C4 Runtime layout separate from export layout.** Typed projectile and status records, scratch buffers,
-  dicts synthesized only on export; no `PyObject*` in the live state (`fs.h` `Val`, loadouts, pending actions), so
-  `step` can release the GIL. Done when: 100k ticks/s on a busy field (bench zoo with meta loadouts) and digests
-  unchanged. Depends on: C2.
-- [ ] **C5 Process parallelism, no silent fallback.** Worker processes with a forked, inherited data pack; the
-  training entry point fails hard when a state falls back to Python and logs the reason. Done when: N workers scale
-  near-linearly on this machine and a planted unsupported state aborts training with its reason. Depends on: C3.
-- [ ] **C6 Differential tests on bot-generated streams.** Done when: `tests/fast` replays action streams produced by
-  the scripted and search players, and training digests a 1 % sample of matches against Python. Depends on: C3.
-- [ ] **C7 Pinned C++ toolchain.** Compiler version pinned and recorded in the build; this machine is the reference
-  platform (cross-platform bit identity of `std::atan2/sin/cos` is not a goal, libm is decided out). Done when: the
-  build refuses an unpinned compiler or prints the mismatch, and `PERFORMANCE.md` names the reference platform.
-  Depends on: H2.
+- [x] **C1 Freeze a semantics snapshot.** Branch pointer `semantics-v1`; the rule (moves only when a trace-verified
+  engine change lands, every engine commit gated on `tests/fast`) is in `PERFORMANCE.md` §9 item 1 with each move
+  (latest: Red Hot Spikes camo, `a21011e`); `tools/ci_local.py` runs `tests/fast`.
+- [x] **C2 Per-tower native set.** `bridge.NATIVE_TOWER_TYPES` (cpp-core `05e801f` and the package merges) replaced
+  the global flag; the pool and the training entry point refuse a loadout with an unported tower up front
+  (`fast.training_check`). Ported towers are digest-equal in `tests/fast` and the sweep.
+- [x] **C3 Native actions and stop conditions.** Place, upgrade, sell, targeting, ability, collections with
+  validation and native stop conditions (package 0b, `cpp-actions`, merge `8a3747b`; §9.5); a refused action names
+  itself (`bridge.due_action_reason`, `e6b3dbd`).
+- [~] **C4 Runtime layout and hot loops** (branch `cpp-perf`, §10.9: lazy projectile dicts, in-place spawns, cell
+  jumping and range pruning in the scans, scratch leases; ABI 17, no result changed). Done when: 100k ticks/s on a
+  busy field (bench zoo with meta loadouts: 79.2k on the branch; round-20 meta boards 91k-105k) with digests
+  unchanged, and the branch is merged. Depends on: C2.
+- [x] **C5 Process parallelism, no silent fallback.** `bloonsim/match/pool.py` `run_matches`; `PoolError` on any
+  Python tick, crash or failed check; near-linear to 4 workers, 6.4 matches/s with players and 72 replay matches/s
+  on 16 workers (round-8 matches, §10.10).
+- [x] **C6 Differential tests on bot-generated streams.** `tools/diff_streams.py` streams in `tests/ci` with the
+  allowlist (§12.1); the pool re-runs 1 % of matches on Python (`check_fraction=0.01`).
+- [x] **C7 Pinned C++ toolchain.** `bloonsim/cpp/TOOLCHAIN.json`, stamped into `_cfull.BUILD_INFO`; a stale or
+  mismatched build is a `FallbackReason("extension", ...)`; this machine is the reference platform (§12.2).
+- [ ] **C8 Remaining refusals.** The list in the status above. Done when: each is native and swept, or written down
+  as refused on purpose (none of them is in the meta loadout). Depends on: nothing; low priority unless the planner
+  (B10) or the league (D3) wants those towers.
+- [ ] **C9 Round-30 boards at 100k ticks/s.** The next steps measured in §10.9: a cheaper eligibility walk (per-cell
+  addon bounds, skip the range test for rows fully inside), compaction folded into the grid build, pooled row vectors
+  for pop children; one-field forks for the kill and vulnerability checks. Done when: meta park / mine /
+  interchange round 30 at 100k ticks/s on one core with digests unchanged. Depends on: C4.
 
-## Phase D: training
+## Phase D: learning (data pipeline, league, policy-guided search, native observation path)
 
-Status: not started. Depends on A (economy verified), B1-B5 and C5.
+Status: the data pipeline (`data-replays`, D5) and the native observation path (`cpp-obs`, D6) are in; the rest
+is not started. The runner exists (C5): `run_matches(jobs, workers)` with `MatchJob` = a `MatchConfig` plus two
+`PlayerSpec`s or a recorded action stream, outcomes in job order independent of the worker count, strict C++ with
+`PoolError` on any Python tick, a 1 % Python digest sample, `tools/train_smoke.py` for matches/s (§10.10).
 
-**Training runner (C5, `bloonsim/match/pool.py`).** Training entry points run matches through
-`run_matches(jobs, workers)`: `MatchJob` = a `MatchConfig` (own seed, `max_round`) plus two `PlayerSpec`s (scripted
-strategy or a `"module:function"` player factory) or a recorded action stream; outcomes come back in job order and
-do not depend on the worker count. It refuses up front what `fast.training_check` refuses, runs every match strict on
-the C++ engine and raises `PoolError` (kind, job, tick, reason) on any Python tick, worker crash or failed check;
-`check_fraction=0.01` re-runs 1 % of the matches on Python and compares digests (the C6 sample);
-`MatchOutcome.state_hash` is the cheap native hash for sampling. `tools/train_smoke.py` measures matches/s; numbers,
-limits (Python observations dominate a scripted match; Tower Boost and some meta tiers are not native yet) and the
-GIL findings: `docs/simulator/PERFORMANCE.md` §10.10.
+**Native observation path (D6, branch `cpp-obs`).** Players' observations come from C++: `Rollout.observe` ->
+`Sim.observation` (`bloonsim/cpp/full/fs_obs.cpp`) builds the existing `Observation` dataclasses on the live state,
+visibility-filtered, without a state export (~12 µs per decision against ~360 µs for export + Python builder);
+`Rollout.outcome` / `Sim.outcome` read lives, cash, income, round and result for rewards without an export. The pool
+(`MatchJob.native_obs`, default on) and `runner.drive_rollout` use it; equality with the Python builder is the gate
+(`tests/fast/test_observation_native.py`). A scripted match is no longer dominated by observation building: the
+engine step and the scripted player's own `act` now share most of the time (PERFORMANCE.md §10.12). `Match.observe`
+keeps the Python builder (a `Match` holds its state in Python between steps).
 
-- [ ] **D1 Supervised hold-table surrogate.** Board features + rush -> lives lost and leak tick, trained on logged
-  forks; full forks only near the margin. Done when: the surrogate's error on held-out forks is measured, the
-  decision layer calls it with a calibrated margin, and B5 shows no Elo loss at a measured speed-up. Depends on: B1
-  (correct labels), C3-C5.
-- [ ] **D2 Per-map opening and eco plans.** Search over the scripted plan's parameters with the adversarial rush
-  finder as a hard constraint and a permanent regression gate. Done when: each competitive map has a plan that the
-  rush finder cannot break, and the gate runs in CI. Depends on: A2-A10, B1-B3, C5.
-- [ ] **D3 League (policy-space response oracles).** Over the scripted + search knobs: exploiters vs the champion,
-  the champion re-tuned against a mixture of past exploiters, exploitability tracked, the mixture sampled at match
-  start; held-out maps and opponents. Done when: exploitability is reported per generation with CIs (B5) and falls
-  over generations on held-out maps. Depends on: D2, B5.
-- [ ] **D4 Small RL policy.** Factored action space (eco send, build step go/wait, rush go/hold/boost, Tower Boost,
-  spikes) at about 1 s cadence, the scripted plan as behaviour prior, win reward plus a small annealed shaping term.
-  Done when: it beats the D3 champion mixture with a significant Elo gain (B5) on held-out maps. Depends on: D3, C5.
-- [ ] **D5 Replays as data.** Once one real dump parses (`docs/ground_truth/RUNBOOK.md` §8): opening books,
-  rush-timing distributions, opponent priors (feeds B6). Not imitation of the decision layer. Done when: the dataset
-  builder produces these three outputs from real dumps. Depends on: a parsed real replay dump.
+- [~] **D5 Replays as data** (subject widened; branch `data-replays`). A dataset from the recorder traces (and Battles
+  TV replay dumps once one parses, `docs/ground_truth/RUNBOOK.md` §8): send-timing distributions, rush events with
+  the defender's reaction delays, opening books per map, opponent priors (how much cash opponents put into rushes,
+  and when). Validated by replaying the spectator traces in the sim (the diff's spectator mode). Done when: the
+  builder produces the four outputs from the traces in `game_data/traces/`, every extracted rush event replays in the
+  sim with its recorded outcome, and the outputs are versioned files B4b, B10 and D4 can read. Depends on: A1
+  traces; a parsed replay dump for volume.
+  Status 2026-10-18 (merged from `data-replays`): pipeline done (`bloonsim/trace/dataset.py`, `dataset_tables.py`,
+  `tools/build_dataset.py`; `docs/decision/DESIGN.md` §7; recording guide `docs/ground_truth/RUNBOOK.md` §10):
+  match records, send timing, rush events with the defender's response and reaction delay, openings, powers, eco,
+  farms, and priors (`OpponentPriors.p_rush`, rush size, reaction delay, opening clusters), validated by a
+  spectator-mode replay of the stored inputs. Data: 3 Battles TV matches (2 default rules, 1 Speed Bananza), no
+  Assault / Boosts Only match, so the numbers are plumbing, not evidence. Needs about 10 default-rules matches per
+  competitive map and private Assault / Boosts Only matches (user, RUNBOOK §10). Nothing in `bloonsim/decision/`
+  reads the priors yet.
+- [x] **D6 Native observation and reward path** (merged from `cpp-obs`, §10.12). `Sim.observation` builds the
+  Observation on the live C++ state (~12 µs per decision, 30x the export + Python builder), `Sim.outcome` the reward
+  fields; field-by-field equality with the Python builder on meta mirrors, all zoos and random streams
+  (`tests/fast/test_observation_native.py`). Pooled round-8 matches with scripted players: 3.3 -> 21.7 matches/s on
+  one -> 16 workers (32 matches/s steady state), against 0.4 / 3.1 with the Python builder. What remains in Python is
+  the scripted player's own `act` (about 40 %), not observation building.
+- [ ] **D9 Human positions as a test set.** From D5: positions just before a human rush (lethal or held) and before
+  a human leak. The bot's kill and vulnerability verdicts are compared with what happened, and the recorded human
+  reaction delays become the reaction-delay model of the opponent in B8. Done when: the test set is in the repo, B8
+  and B9 agree with the replayed outcome on every position the sim reproduces, and the disagreements are listed with
+  their cause. Depends on: D5, B8, B9.
+- [ ] **D3 League of exploiters** (subject changed: over the full decision player, not over scripted knobs).
+  Exploiters searched or trained against the current champion (lines, send timing, power use that beat it); the
+  champion re-planned against a mixture of past exploiters; exploitability tracked per generation (B5); held-out maps
+  and opponents. Done when: exploitability is reported per generation with CIs and falls over generations on held-out
+  maps. Depends on: B11, B5, D6.
+- [ ] **D4 Learned policy that guides the search** (subject changed: was a small RL policy that acted on its own). A
+  policy and value network proposes candidate rushes, line steps and reactions; the fork verifies (kill, held)
+  before anything is played; trained on league games (D3) and human data (D5). It orders and prunes, never overrides
+  a fork verdict. Done when: at an equal fork budget the guided player finds kills and holds that unguided search
+  misses (on D9 and league positions), and B5 shows a significant Elo gain on held-out maps. Depends on: D3, D5, D6.
+- [ ] **D1 Hold-table surrogate** (demoted: only if needed). Board features + rush -> lives lost and leak tick,
+  trained on logged forks. Started only if the measured budgets of B8 / B9 show that a decision cannot finish within
+  its 0.1 s tick on the pool after C4 and C9. Done when: its error on held-out forks is measured, full forks run near
+  the margin, and B5 shows no Elo loss at a measured speed-up. Depends on: B8, B9 measurements.
+- **D2 Per-map opening and eco plans by search over the scripted plan's parameters: retired 2026-10-18.** Replaced by
+  B10 (the line itself is searched, with the best-response vulnerability as the hard constraint) and the D5 opening
+  books.
 
 ## Phase E: live play
 
-Status: not started; nothing has run against the real client. Perception numbers so far are from synthetic frames.
+Status (2026-10-18, merged from `live-e`): the offline half is done; nothing has run against the real client yet.
+The pursuit detector (`screen/readers/pursuit.py`, bloons searched along the route polylines) runs on a harder
+synthetic bench (round 24, every send type including MOAB-class, grouped and spaced, camo / regrow, 1x and 2x,
+path ends; bloons at least 65 % visible count): recall 0.956, precision 0.928, type 0.993, against
+0.787 / 0.887 / 0.714 for the old detector on the same bench. Actuation is asynchronous (`actuator.AsyncExecutor`)
+and the estimator keeps 10 Hz while 20 actions are executed and verified. Observations are timestamped
+(`screen/live.py`) with a `reaction_delay_ticks` hook for the decision layer. The read-only recording plan and tool
+are in place (`LIVE_CALIBRATION.md` 6b, `tools/record_frames.py`). Numbers: `docs/io/README.md`. Steps marked
+**(user)** are run by the user on the real client; agents prepare them and never send input to an online match.
 
-- [ ] **E1 Live calibration on the real client.** Run `docs/io/LIVE_CALIBRATION.md` steps 1-6 (read-only) and
-  replace the provisional HUD layout (`screen/layout.py` `live_guess`); read the round timer. Done when: perception
-  accuracy is measured on recorded real frames and the layout is no longer provisional. Depends on: nothing.
-- [ ] **E2 Asynchronous actuation with measured latency.** `screen/actuator.py` `verify` no longer blocks the 10 Hz
-  estimator loop (up to 0.8 s today, lines 365-385); click-to-screen latency measured. Done when: the estimator keeps
-  10 Hz during actuation and the latency distribution is recorded. Depends on: E1.
-- [ ] **E3 Opponent economy live.** Opponent send inference from their field's bloon composition; wire
-  `screen/estimator.py` `OpponentEconomy.eco()` and `refund()` (never called today, so bounds only widen). Done when:
-  on a recorded real match the opponent cash bound contains the true value (from the trace) at every income tick.
-  Depends on: E1, A3, B4b.
-- [ ] **E4 First inputs offline.** Tutorial / solo, never online first (`LIVE_CALIBRATION.md` step 7). Done when: the
-  bot completes an offline match with every action verified by perception. Depends on: E2.
-- [ ] **E5 Private match vs own second account.** Done when: a full private match is played and recorded (A1
-  tooling) and the trace is diffed against the bot's own predictions. Depends on: E3, E4, B4a.
+- [x] **E0 Perception to ≥ 0.9 on the synthetic bench** (merged from `live-e`). Bloons: recall 0.956, precision
+  0.928, type 0.993 on the harder bench (`tests/screen/test_screen_bench.py` requires ≥ 0.92 / 0.9 / 0.95, 2x
+  recall ≥ 0.9, detection CPU < 150 ms). Weak spots: White on the white path (0.65 recall), bloons under 30 %
+  visible (0.54). Whether detection keeps 10 Hz on dense frames (70-120 ms CPU per side) was measured only on a
+  loaded machine; the early-game loop holds 10 Hz.
+- [ ] **E1 Live calibration on the real client (user).** The plan is in `docs/io/LIVE_CALIBRATION.md` (steps 1-6b,
+  read-only; recorder `tools/record_frames.py`: per map 5 stills, 4 clips, one 30 Hz timing run, about 500 frames,
+  park / the_rift / hydro_dam first; then `live --latency-log` for the real reaction delay); the provisional HUD
+  layout (`screen/layout.py` `live_guess`) is replaced; the round timer is read; which opponent fields the client
+  really shows is checked (B4a, `FEATURE_QUEUE.md` §2). Done when: perception accuracy is measured on recorded real
+  frames and the layout is no longer provisional. Depends on: the user's recordings. Still missing on our side: a
+  labelling and overlay tool for scoring real frames.
+- [x] **E2 Asynchronous actuation with measured latency** (merged from `live-e`, synthetic real-time loop).
+  `actuator.AsyncExecutor` runs on its own thread and is verified by later frames; the loop spends at most 0.15 ms
+  per frame in actuator calls and holds 9.99 Hz during 20 actions. Click-to-screen 43 ms mean (p95 109),
+  click-to-verified 171 ms mean (p95 234). Real numbers come with E1 (`live --latency-log`). Open: the planner's
+  cash checks allow one income payout of slack, so a refused send can pass verification.
+- [~] **E6 End-to-end observation latency** (synthetic half merged from `live-e`). `screen/live.py` timestamps
+  capture, wait, perceive and build; synthetic end-to-end latency 108-144 ms mean (p90 135-192 ms), a reaction
+  delay of 9-12 ticks; `FreshnessLog.reaction_delay_ticks()` / `slot_kwargs()` feed `PlayerSlot`. Done when: the
+  real distributions are measured in E1 and fed into the B4b view latency and the B11 modelled latency.
+- [ ] **E3 Opponent economy live.** The B4b belief fed by perception: send inference from the bloons on our track
+  and the opponent's visible spending (replaces `screen/estimator.py` `OpponentEconomy`, whose `eco()` and `refund()`
+  are never called today, so its bounds only widen). Done when: on a recorded real match the cash interval contains
+  the true value (from the trace) at every income tick. Depends on: E1, A3, B4b.
+- [ ] **E7 Decision player live, dry run.** B11 on perceived state at 10 Hz with E6's latency; decisions logged, no
+  input. Done when: on recorded real frames the kill and vulnerability verdicts match the sim's on the same position
+  (from the trace), and the time from frame to decision is inside the tick. Depends on: B11, E0, E3, E6.
+- [ ] **E4 First inputs offline (user).** Tutorial / solo, never online first (`LIVE_CALIBRATION.md` step 7). Done
+  when: the bot completes an offline match with every action verified by perception. Depends on: E2, E7.
+- [ ] **E5 Private match vs own second account (user).** Done when: a full private match is played and recorded (A1
+  tooling) and the trace is diffed against the bot's own predictions. Depends on: E3, E4, B4a. This is the step
+  before any online play.
+
+## Why this order
+
+The engine had to be exact and fast first (Phase C), because every verdict the bot acts on is a fork on it; that is
+done, and C4 / C9 only widen the fork budget. Phase B comes next because it is the bot: the kill finder and the
+vulnerability finder answer the two questions that end matches, and they need the rush enumeration, the shared
+reaction policy and an honest belief before their verdicts mean anything; the planner sits on top because its hard
+constraint is the vulnerability finder; evaluation against best response runs alongside so no step is judged against
+scripted mirrors. Phase A runs in parallel because it needs the user's recordings, and its economy items gate the
+final numbers of the planner, not the code. Phase D waits for a decision player worth training against (B11), an
+evaluation that measures exploitability (B5) and a player side fast enough to generate games (D6); the replay
+dataset starts now because it needs only traces. Live play (Phase E) proceeds in parallel on perception and
+latency, the real bottleneck for reacting in time, and reaches the real client only through the user's calibration,
+offline inputs and the private match.
 
 ---
 
@@ -286,3 +505,7 @@ Settled decisions only; reopen one only with the user. Dates are when the user d
 | 2026-10-17 | The C++ engine must be exact to the game. The Python engine stays the spec, verified by real traces; the C++ engine targets a frozen semantics snapshot (branch pointer `semantics-v1`) that moves only when a trace-verified engine change lands. | user, after review 2 |
 | 2026-10-17 | Scope restated: Steam BTD Battles 1 v6.24, Assault, Boosts Only (not ClassicRules), competitive map rotation. | user, after review 2 |
 | 2026-10-17 | Docs are local markdown files in the repo only (no cloud docs). This file is the authoritative plan. | user |
+| 2026-10-18 | Goal restated: better than any human at BTD Battles 1. No scripted play: the bot constantly checks, from the enemy board and resources, whether any rush (with powers) knocks them out, and checks its own vulnerabilities, as an always-on instant-win condition next to optimal play. The real-time part is a live-play problem (perception and actuation latency), not a search-speed problem. | user |
+| 2026-10-18 | Scripted strategies are demoted to a prior (the planner's initial line) and a smoke-test opponent. Strength is measured against best-response and exploiter opponents and real human play; scripted mirrors are not evidence. Phases B and D rewritten accordingly (B6, D2 retired). | user, in discussion |
+| 2026-10-18 | Red Hot Spikes piles hit camo bloons (binary `CWeapon::Fire`): the one approved engine-rule change; goldens regenerated, `semantics-v1` moved (merge `a21011e`); recording R1 to confirm. | user, after the Python reference audit |
+

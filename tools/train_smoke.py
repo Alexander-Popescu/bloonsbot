@@ -3,7 +3,7 @@
 Usage (from the worktree root, through tools/venv_run.py):
   tools/train_smoke.py [--matches 32] [--workers 1,4,8,16] [--maps park,mine,hydro_dam,interchange] [--rounds 10]
                        [--seed 1] [--decision-period 6] [--tower-powers] [--check-digests [N]] [--replay]
-                       [--start-method spawn|fork] [--json out.json]
+                       [--start-method spawn|fork] [--json out.json] [--obs native|python|both]
 
 Prints, per worker count: wall time, matches/s, aggregate ticks/s (sum of match ticks / wall), mean ticks and
 seconds per match. Every run must agree on every outcome (state_hash, end tick, lives); a difference exits 1.
@@ -14,12 +14,17 @@ seconds per match. Every run must agree on every outcome (state_hash, end tick, 
                      observations, no exports until the end).
 --tower-powers       keep the strategies' Tower Boost / Red Hot Spikes policies (native since package 8,
                      fs_powers.cpp).
+--obs native|python|both
+                     [D] how the players' observations are built: natively (Rollout.observe / Sim.observation, no
+                     export per decision; the default), with the Python builder on the exported state (the C5 path),
+                     or both, one after the other per worker count (same outcomes required).
 Failures (unsupported loadout, a Python tick, a worker crash, a digest mismatch) print the PoolError and exit 2.
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import sys
@@ -39,6 +44,7 @@ def _args() -> argparse.Namespace:
     ap.add_argument("--replay", action="store_true")
     ap.add_argument("--start-method", default="spawn")
     ap.add_argument("--json", default=None)
+    ap.add_argument("--obs", choices=("native", "python", "both"), default="native")
     return ap.parse_args()
 
 
@@ -71,17 +77,20 @@ def main() -> int:
     def key(o) -> tuple:  # noqa: ANN001
         return (o.end_tick, o.end_round, o.lives, o.winner, o.state_hash)
 
+    modes = ("native", "python") if A.obs == "both" else (A.obs,)
+    variants = {m: [dataclasses.replace(j, native_obs=(m == "native")) for j in jobs] for m in modes}
     try:
         for w in counts:
-            t0 = time.perf_counter()
-            out = run_matches(jobs, workers=w, gd=gd, start_method=A.start_method,
-                              check_fraction=frac if ref is None else 0.0)
-            table("players", w, out, time.perf_counter() - t0)
-            if ref is None:
-                ref, recorded = [key(o) for o in out], out
-            elif [key(o) for o in out] != ref:
-                print("  MISMATCH: outcomes differ between worker counts", file=sys.stderr)
-                return 1
+            for m in modes:
+                t0 = time.perf_counter()
+                out = run_matches(variants[m], workers=w, gd=gd, start_method=A.start_method,
+                                  check_fraction=frac if ref is None else 0.0)
+                table("players" if len(modes) == 1 else f"obs={m}", w, out, time.perf_counter() - t0)
+                if ref is None:
+                    ref, recorded = [key(o) for o in out], out
+                elif [key(o) for o in out] != ref:
+                    print("  MISMATCH: outcomes differ between worker counts / observation builders", file=sys.stderr)
+                    return 1
         if A.replay and recorded is not None:
             rjobs = [replay_job(j, o) for j, o in zip(jobs, recorded)]
             for w in counts:

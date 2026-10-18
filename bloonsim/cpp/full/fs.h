@@ -465,6 +465,8 @@ struct WeaponSpec {
     Val ref;  // ("tower", type, seq, slot): the task reference of live tasks
     bool noref = false;  // [package 8] ref == (): a power weapon fired without a task reference
     double base_cooldown = 0, base_fire_delay = 0, target_range = 0;  // f32, computed in Python
+    bool has_cooldown_time = false;  // [D] f32(CooldownTime) (abilities.ability_cooldown's base; fs_obs.cpp)
+    double cooldown_time = 0;
     bool requires_target = true;  // RequiresTargetToFire is not False
     bool can_fire_no_target_round = false;
     bool has_max_shots = false;

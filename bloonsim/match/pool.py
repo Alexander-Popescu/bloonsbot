@@ -26,9 +26,11 @@ start method is ``spawn`` (macOS-safe; ``fork`` is accepted and inherits the Gam
 GameData once (from ``root`` / ``mode`` / ``ruleset`` with a fingerprint check, or unpickled once from the caller's
 ``gd``) and compiles the C++ static tables once. Configurations are compared by equality, never by ``hash()``.
 
-Per match, a worker exports the state only when a player decides (observations are built from the ``MatchState``)
-and at the end; no digest is computed unless the job is checked. The cheap native ``Sim.state_hash`` of the final
-state is always returned (``MatchOutcome.state_hash``; ``hash_every`` samples it during the match).
+Per match, a worker never exports the state: [D] the players' observations are built natively
+(``Rollout.observe`` -> ``Sim.observation``, fs_obs.cpp; ``MatchJob.native_obs=False`` restores the C5 path, an export
+plus the Python builder per decision) and the outcome is read from the Sim (``Rollout.outcome``); a checked job
+exports once at the end for its digest. No digest is computed unless the job is checked. The cheap native
+``Sim.state_hash`` of the final state is always returned (``MatchOutcome.state_hash``; ``hash_every`` samples it).
 """
 
 from __future__ import annotations
@@ -67,7 +69,9 @@ class MatchJob:
     runs until a player has no lives). ``actions`` (``(tick, player, Action)`` in submit order) replays a recorded
     action stream instead of running players (pure engine throughput). ``check``: also run the job on the Python
     engine in the worker and compare the final ``state_digest``. ``record_actions``: return the action stream
-    (replayable as ``actions``). ``hash_every``: sample ``state_hash`` every N ticks."""
+    (replayable as ``actions``). ``hash_every``: sample ``state_hash`` every N ticks. ``native_obs``: [D] build the
+    players' observations natively (``Rollout.observe``, fs_obs.cpp; no export per decision); False uses the Python
+    builder on the exported state (the C5 path). Both give the same observations."""
 
     config: "MatchConfig"
     players: tuple[PlayerSpec, PlayerSpec] = (PlayerSpec(), PlayerSpec())
@@ -76,6 +80,7 @@ class MatchJob:
     check: bool = False
     record_actions: bool = False
     hash_every: int = 0
+    native_obs: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +103,8 @@ class MatchOutcome:
     action_log: tuple[tuple[int, int, Any], ...] | None = None
     wall_s: float = 0.0
     pid: int = 0
+    cash: tuple[float, float] = (0.0, 0.0)  # [D] final cash / income per player (Rollout.outcome, no export)
+    income: tuple[float, float] = (0.0, 0.0)
 
 
 #: PoolError kinds
@@ -201,10 +208,9 @@ def play_match(job: MatchJob, gd: "GameData", *, index: int = 0) -> MatchOutcome
 
 
 def _play(job: MatchJob, gd: "GameData", index: int) -> tuple[MatchOutcome, Any]:
-    """:func:`play_match` and the final (exported) ``MatchState``."""
+    """:func:`play_match` and the finished ``Rollout`` (``.state`` exports it)."""
     from bloonsim.fast import Rollout
     from bloonsim.match.match import match_info, new_state
-    from bloonsim.match.observation import build_observation
 
     t0 = time.perf_counter()
     r = Rollout(new_state(_native_config(job.config), gd), gd, copy=False, require_native=True)
@@ -223,7 +229,9 @@ def _play(job: MatchJob, gd: "GameData", index: int) -> tuple[MatchOutcome, Any]
             r.step(every - t % every if every else 1 << 40)
     else:
         slots = _slots(job, gd)
-        st = r.state
+        st = r.state  # the start state (nothing to export yet)
+        vis = st.config.visibility
+        native_obs = bool(job.native_obs)
         for i, s in enumerate(slots):  # runner.start_players
             s.player.reset(match_info(st, gd, i))
             s.next_decision_tick = max(s.next_decision_tick, st.tick)
@@ -233,11 +241,11 @@ def _play(job: MatchJob, gd: "GameData", index: int) -> tuple[MatchOutcome, Any]
             if every and t % every == 0:
                 hashes.append((t, r.state_hash()))
             if any(t >= s.next_decision_tick for s in slots):
-                st = r.state  # export (only at decision ticks)
                 for i, s in enumerate(slots):  # runner.drive
                     if t < s.next_decision_tick:
                         continue
-                    obs = build_observation(st, gd, i, st.config.visibility[i], s.last_observed_tick)
+                    # [D] natively (no export); native_obs=False: the Python builder on the exported state
+                    obs = r.observe(i, vis[i], s.last_observed_tick, native=native_obs)
                     s.last_observed_tick = t
                     acts = s.player.act(obs)
                     if acts:
@@ -252,16 +260,14 @@ def _play(job: MatchJob, gd: "GameData", index: int) -> tuple[MatchOutcome, Any]
             if every:
                 nxt = min(nxt, (t // every + 1) * every)
             r.step(max(1, nxt - t))
-    ms = r.state
-    res = ms.result
+    oc = r.outcome()  # [D] read from the Sim: no export at the end either
+    cfg = r.config
     out = MatchOutcome(
-        index=index, tag=job.tag, seed=ms.config.seed, map_name=ms.config.map_name,
-        winner=res.winner if res is not None else None, reason=res.reason if res is not None else None,
-        end_tick=ms.tick, end_round=ms.round.current, lives=(ms.players[0].lives, ms.players[1].lives),
-        actions=n_act, rejected=sum(1 for a in ms.action_results if not a.accepted), state_hash=r.state_hash(),
-        hashes=tuple(hashes), action_log=tuple(log) if log is not None else None,
-        wall_s=time.perf_counter() - t0, pid=os.getpid())
-    return out, ms
+        index=index, tag=job.tag, seed=cfg.seed, map_name=cfg.map_name, winner=oc.winner, reason=oc.reason,
+        end_tick=oc.tick, end_round=oc.round, lives=oc.lives, actions=n_act, rejected=oc.rejected,
+        state_hash=r.state_hash(), hashes=tuple(hashes), action_log=tuple(log) if log is not None else None,
+        wall_s=time.perf_counter() - t0, pid=os.getpid(), cash=oc.cash, income=oc.income)
+    return out, r
 
 
 def reference_match(job: MatchJob, gd: "GameData") -> Any:
@@ -297,12 +303,12 @@ def check_match(job: MatchJob, gd: "GameData", outcome: MatchOutcome, native_dig
 
 def run_job(job: MatchJob, gd: "GameData", index: int = 0) -> MatchOutcome:
     """:func:`play_match`, plus the Python check when ``job.check``; raises ``NativeRequired`` / :class:`PoolError`."""
-    out, ms = _play(job, gd, index)
+    out, r = _play(job, gd, index)
     if not job.check:
         return out
     from bloonsim.match.snapshot import state_digest
 
-    d = state_digest(ms)
+    d = state_digest(r.state)  # the only export of a checked match
     check_match(job, gd, out, d)
     return dataclasses.replace(out, digest=d, checked=True)
 

@@ -758,6 +758,10 @@ static bool weapon_from(PyObject* d, WeaponSpec* w) {
     if (!ok) return false;
     if (PyObject* ff = PyDict_GetItemString(d, "forward_firing"))  // package 6 (absent = False)
         if (!as_bool(ff, &w->forward_firing)) return false;
+    if (PyObject* ct = PyDict_GetItemString(d, "cooldown_time")) {  // [D] native observation (absent: not native)
+        if (!as_f64(ct, &w->cooldown_time)) return false;
+        w->has_cooldown_time = true;
+    }
     PyObject* wfp = getk(d, "wfp");  // None or (a0, r)
     if (!wfp) return false;
     if (wfp != Py_None) {

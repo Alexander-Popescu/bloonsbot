@@ -267,9 +267,11 @@ class StateEstimator:
     def __init__(self, gd: Any, calib: Calibration, loadout: Sequence[str], *, powers: Sequence[str] | None = None,
                  start_t: float = 0.0, opponent_loadout: Sequence[str] | None = None,
                  field_occluders: Sequence[tuple[float, float, float, float]] = (), widgets_every: int = 3,
-                 towers_every: int = 4, parallel: bool | str = True, identify_budget: int = 2) -> None:
+                 towers_every: int = 4, parallel: bool | str = True, identify_budget: int = 2,
+                 detector: str = "pursuit") -> None:
         """``parallel``: True = threads, ``"process"`` = two worker processes for the fields (fastest; slower
-        start-up), False = everything in the calling thread."""
+        start-up), False = everything in the calling thread. ``detector``: the bloon detector
+        (``FieldReader.method``: "pursuit" default, "ncc" the earlier one)."""
         from bloonsim.engine.bloons import bloon_speed
         from bloonsim.screen.art import default_art
 
@@ -287,7 +289,7 @@ class StateEstimator:
         self.sides = {s: SideModel.build(gd, art, calib.map_name, s, occluder_rects=field_occluders)
                       for s in ("left", "right")}
         bm = default_bloon_model()
-        self.field_readers = {s: FieldReader(self.sides[s], bm) for s in self.sides}
+        self.field_readers = {s: FieldReader(self.sides[s], bm, method=detector) for s in self.sides}
         self.tower_reader = TowerReader(default_tower_model())
         self.hud = HudReader(calib.resolved)
         self._round = 0
@@ -338,7 +340,7 @@ class StateEstimator:
             if parallel == "process":  # two detection processes (the readers are GIL-bound)
                 from bloonsim.screen import workers
 
-                self._procs = workers.make_pool(calib.map_name, field_occluders)
+                self._procs = workers.make_pool(calib.map_name, field_occluders, detector=detector)
             else:
                 self._pool = ThreadPoolExecutor(max_workers=2)
             self._tower_pool = ThreadPoolExecutor(max_workers=1)
@@ -437,13 +439,15 @@ class StateEstimator:
         own_side = self.calib.my_map_side
         opp_side = self.calib.opponent_map_side
 
-        def detect(side: str) -> list[BloonDetection]:
+        def detect(side: str) -> tuple[list[BloonDetection], float]:
+            c0 = _time.thread_time()
             towers = list(self.own.values()) if side == own_side else list(self.opp.values())
             excl = tower_body_mask(towers, frac=0.75) if towers else None
             avoid = tower_body_mask(towers, frac=1.2) if towers else np.zeros((320, 240), bool)
             avoid |= self._persist[side] >= 3  # static foreground not yet named (new towers)
-            return self.field_readers[side].detect_bloons(units[side], crops[side], exclude=excl,
-                                                          allow_regrow=allow_regrow, avoid=avoid)
+            out = self.field_readers[side].detect_bloons(units[side], crops[side], exclude=excl,
+                                                         allow_regrow=allow_regrow, avoid=avoid)
+            return out, (_time.thread_time() - c0) * 1000
 
         futs = None
         if self._procs is not None:
@@ -455,7 +459,7 @@ class StateEstimator:
                 excl = tower_body_mask(towers, frac=0.75) if towers else None
                 avoid = tower_body_mask(towers, frac=1.2) if towers else np.zeros((320, 240), bool)
                 avoid |= self._persist[s] >= 3
-                futs[s] = self._procs.submit(workers.detect, s, units[s], crops[s], excl, avoid, allow_regrow)
+                futs[s] = self._procs.submit(workers.detect_timed, s, units[s], crops[s], excl, avoid, allow_regrow)
         elif self._pool is not None:
             futs = {s: self._pool.submit(detect, s) for s in self.sides}
 
@@ -483,9 +487,12 @@ class StateEstimator:
         tm["hud"] = (_time.perf_counter() - t1) * 1000
 
         if futs is not None:
-            dets = {s: f.result() for s, f in futs.items()}
+            res = {s: f.result() for s, f in futs.items()}
         else:
-            dets = {s: detect(s) for s in self.sides}
+            res = {s: detect(s) for s in self.sides}
+        dets = {s: r[0] for s, r in res.items()}
+        # CPU of the slower side's detection (the critical path when the sides run in parallel)
+        tm["detect_cpu"] = max((r[1] for r in res.values()), default=0.0)
         tracked = {s: self.trackers[s].update(dets[s], t) for s in self.sides}
         tm["bloons"] = (_time.perf_counter() - t2) * 1000
 

@@ -21,6 +21,9 @@ Planners:
   reserve (a constant or a function of time, e.g. the coverage reserve R(t) of docs/strategy/04). Greedy over the
   exact projection: at every decision tick it buys the send with the largest net gain by T that keeps every
   future cash point above the reserve and fits the receiver's 5-slot queue.
+* :func:`max_cash_bound`: a true upper bound of the cash at T without a game state (divisible eco at the best eco
+  per dollar, no queue limit: the relaxation's optimum is greedy and bounds every real plan); the opponent belief's
+  checkpoint projections (``decision.checkpoints``) use it.
 * :func:`latest_safe_buy`: the latest tick at which a defence step can still be bought before the earliest
   opponent rush the current board does not hold (found with ``analysis.weakness.search_cheapest``), given the
   eco plan; optionally verified by a fork that buys the step at that tick and receives the rush.
@@ -438,6 +441,81 @@ def max_cash_at(state: "MatchState", player: int, horizon_s: float, gd: "GameDat
     final = project(es, hz, actions, flows, reserve=reserve)
     return EcoPlan(sends=sends, actions=actions, projection=final, baseline=base, horizon_ticks=hz - es.tick,
                    wall_s=time.perf_counter() - t0)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# planner 1b: a true upper bound of the cash at T (no game state; for the opponent belief)
+# ------------------------------------------------------------------------------------------------------------------
+
+@dataclass(slots=True)
+class CashBound:
+    cash: float  # upper bound of the cash at end_tick
+    income: float  # income at end_tick in that bounding plan
+    invested: float  # dollars put into eco in the bounding plan
+    stop_tick: int | None  # last tick at which investing still paid back (None: never)
+
+
+def best_eco_ratio(variants: Sequence[Any], *, monkey_town: bool = False, gd: "GameData | None" = None) -> float:
+    """The best eco per dollar over ``variants`` (``SendVariant``-like: ``cost``, ``eco``), Monkey Town's
+    ``x (1 + MonkeyTownIncomeMultiplier)`` on positive eco when ``monkey_town``."""
+    mt = 0.0
+    if monkey_town:
+        mt = float(get_gd(gd).rules.monkey_town_income_multiplier)
+    best = 0.0
+    for v in variants:
+        if v.cost > 0 and v.eco > 0:
+            best = max(best, v.eco * (1.0 + mt) / v.cost)
+    return best
+
+
+def max_cash_bound(cash: float, income: float, start_tick: int, end_tick: int, *, ratio: float,
+                   income_timer: float = 0.0, payouts: Sequence[int] | None = None, period: float = 6.0,
+                   inflows: Sequence[Inflow] = (), max_income: float = -1.0, multiplier: float = 1.0) -> CashBound:
+    """An upper bound of the cash a player can hold at ``end_tick`` (APPLY_ACTIONS of that tick).
+
+    Relaxation of the eco problem that only loosens it: eco sends are divisible, all at the best eco per dollar
+    ``ratio`` (income added per $ spent), with no queue limit and no unlock delay. A dollar spent at tick t returns
+    ``ratio x n(t) - 1`` dollars by T, ``n(t)`` = payouts in [t, T), independently of every other dollar, so the
+    optimum of the relaxation spends every dollar the moment it arrives while ``ratio x n(t) > 1`` and nothing after:
+    greedy is exact here, and the result bounds every real eco plan (cash never drops below what this plan holds at
+    T). ``inflows`` are the other cash / income changes (farms, banks), already upper bounds. ``payouts``: the payout
+    ticks (default: :func:`payout_ticks` from ``income_timer``)."""
+    pays = list(payouts) if payouts is not None else payout_ticks(income_timer, start_tick, end_tick, period=period)
+    pays = [p for p in pays if start_tick <= p < end_tick]
+    infl = sorted((f for f in inflows if start_tick <= f.tick < end_tick), key=lambda f: f.tick)
+
+    def n_from(t: int) -> int:
+        return len(pays) - bisect.bisect_left(pays, t)
+
+    def clamp(x: float) -> float:
+        return min(x, max_income) if max_income > 0 else x
+
+    c, inc = float(cash), float(income)
+    invested = 0.0
+    stop = None
+
+    def invest(t: int) -> None:
+        nonlocal c, inc, invested, stop
+        if c > 0 and ratio * multiplier * n_from(t) > 1.0:
+            inc = clamp(inc + ratio * c)
+            invested += c
+            c = 0.0
+            stop = t
+
+    invest(start_tick)
+    events = sorted([(p, 1) for p in pays] + [(f.tick, 0) for f in infl])
+    fi = 0
+    for t, kind in events:
+        if kind == 0:
+            f = infl[fi]
+            fi += 1
+            c += f.cash
+            if f.income_delta:
+                inc = clamp(inc + f.income_delta)
+        else:
+            c += inc * multiplier
+        invest(t + 1)  # spendable from the next tick
+    return CashBound(cash=c, income=inc, invested=invested, stop_tick=stop)
 
 
 # ------------------------------------------------------------------------------------------------------------------

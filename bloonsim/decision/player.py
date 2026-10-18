@@ -8,9 +8,16 @@ Layers (each act, every ``think_every_ticks`` of the base strategy):
 2. **Thinks (asynchronous, fork rollouts on a belief state, see** :mod:`.search` **):**
 
    * *threat check* every ``threat_period_s``: can the opponent (cash/income from :mod:`.opponent`) buy a rush that
-     breaks our board? If so, *fix search*: the cheapest defence purchase that holds the worst rushes;
+     breaks our board? If so, *fix search*: the cheapest defence purchase that holds the worst rushes. With
+     ``vuln_finder`` (default) the opponent's rush lattice is judged by the vulnerability finder
+     (:mod:`.vulnfinder`) with our reaction policy (:mod:`.reactions`: the same object reacts live, replacing the
+     scripted power reflexes), the armed reaction set applies with the result, and every fork is logged in
+     :attr:`vuln_trace`;
    * *kill check* every ``kill_period_s`` while we have cash: is there a rush we can afford now that kills the
-     opponent with a lives margin?
+     opponent? With ``kill_finder`` (default) every plan of the rush lattice (:mod:`.rushes`) is judged by the
+     exact kill finder (:mod:`.killfinder`: native forks, their Tower Boost / Red Hot Spikes / sell-and-upgrade
+     reactions) and each evaluated plan is logged in :attr:`kill_trace`; otherwise the legacy
+     ``search.kill_check`` (homogeneous rushes, Tower Boost only, a lives margin).
 
    A think launched at tick t is computed on the belief state of tick t and its result takes effect at
    ``t + latency_ticks`` (the async search's latency budget); the base plan keeps acting in between.
@@ -50,6 +57,11 @@ class KillOrder:
     label: str
     cost: float
     boosted: bool = False
+    #: not-before tick offsets (after ``created``) of the remaining sends, in order (kill finder plans with spacing
+    #: or a delayed start; empty = each send as soon as the queue and the cash allow)
+    offsets: list[int] = field(default_factory=list)
+    boost_at: int = 0  # fire the boost together with this send index (0 = the first)
+    issued: int = 0
 
 
 @dataclass(slots=True)
@@ -102,6 +114,15 @@ class SearchPlayer(ScriptedPlayer):
     # ------------------------------------------------------------------ lifecycle
     def _init_search_state(self) -> None:
         self.model: Any = None
+        #: the one reaction policy (decision/reactions.py; vuln_finder): the forks run copies of it
+        self.reactions: Any = None
+        #: the vulnerability finder's decision trace: one record per fork (plan, reaction set, verdict, reactions)
+        self.vuln_trace: list[dict[str, Any]] = []
+        self._dec_last: int | None = None
+        self._dec_period = 6
+        self._checkpoints: list[Any] = []  # checkpoints.Checkpoint, latest schedule (checkpoint_reserve)
+        self._cp_plan: Any = None
+        self._next_cp = 0
         self._due: list[_Due] = []
         self._kill: KillOrder | None = None
         self._defence: DefenceOrder | None = None
@@ -116,12 +137,16 @@ class SearchPlayer(ScriptedPlayer):
         self._threat_skips = 0
         self.thinks: list[ThinkRecord] = []
         self.orders: list[str] = []
+        #: the kill finder's decision trace: one record per evaluated plan (``killfinder.PlanVerdict.as_dict``
+        #: plus the think's tick, round, cash and verdict); training data
+        self.kill_trace: list[dict[str, Any]] = []
         #: wall seconds of every act() call (reflex + any think launched in it)
         self.act_wall: list[float] = []
 
     def bind_match(self, match: Any, index: int) -> None:
         """Privileged handle, used only to build the belief state (:mod:`.belief`, which scrubs what a player cannot
-        see) and to read the sends that start on our own field (:mod:`.opponent`). Decisions never read the
+        see; the legacy :mod:`.opponent` model also reads the sends that start on our field, the default
+        :class:`~bloonsim.decision.belief.OpponentBelief` reads only the Observation). Decisions never read the
         opponent's true values from it (lives and powers come from the Observation through the opponent model)."""
         self._match = match
         self._me = index
@@ -135,7 +160,13 @@ class SearchPlayer(ScriptedPlayer):
         if self._executor is None:
             self._executor = InlineExecutor()
         gd = self._gd_()
-        self.model = OpponentModel(gd, info.player)
+        if self.scfg.belief == "interval":
+            from bloonsim.decision.belief import OpponentBelief
+
+            self.model = OpponentBelief(gd, info.player, map_name=info.map_name, map_side=info.my_map_side)
+        else:
+            self.model = OpponentModel(gd, info.player)
+        self.reactions = self._make_reaction_policy(info.player) if self.scfg.vuln_finder else None
 
     def _gd_(self) -> "GameData":
         if self._gd is None:
@@ -166,24 +197,41 @@ class SearchPlayer(ScriptedPlayer):
         if obs.match_over or obs.tick < self._next_think:
             return ()
         self._next_think = obs.tick + max(1, self.cfg.think_every_ticks)
+        react: list[Any] = []
         if self.searching:
             try:
                 self._apply_due(obs)
+                react = self._react(obs)  # before the think: the forks copy the policy's memory as of now
                 self._think(obs)
             except Exception as e:  # noqa: BLE001 - robustness: the plan goes on without the search
                 self._note(f"tick {obs.tick}: search failed: {type(e).__name__}: {e}")
                 self.orders.append(f"t{obs.tick} search_error {type(e).__name__}")
+        if self.scfg.checkpoint_reserve and self._match is not None:
+            try:
+                self._checkpoint_think(obs)
+            except Exception as e:  # noqa: BLE001 - robustness: no reserve rather than no player
+                self._note(f"tick {obs.tick}: checkpoints failed: {type(e).__name__}: {e}")
         budget = _Budget(float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending))
         out: list[_Pending] = []
         self._update_alert(obs)
-        self._powers(obs, out)
-        defending = self._defence_orders(obs, budget, out)  # survival first
+        responding = False
+        if self.reactions is not None and self.searching:
+            # the reaction policy replaces the scripted power reflexes (one policy for forks and play, B3); while
+            # it responds to a rush, eco and builds pause (the forks assume no other spending)
+            out.extend(_Pending(a, obs.tick, "react") for a in react)
+            responding = self.reactions.responding_at(obs.tick)
+        else:
+            self._powers(obs, out)
+        defending = self._defence_orders(obs, budget, out) or responding  # survival first
         holding = self._kill_orders(obs, budget, out)
         if not holding:
-            self._rush(obs, budget, out)
+            if not responding:
+                self._rush(obs, budget, out)
             if not defending:
                 self._build(obs, budget, out)
             if not defending and obs.tick > self._danger_until:
+                if self.scfg.checkpoint_reserve:
+                    budget.reserve += self._checkpoint_reserve(obs)  # R(t): eco only above it (B2)
                 self._eco(obs, budget, out)
         self._bananas(obs, out)
         self._pending.extend(out)
@@ -211,7 +259,12 @@ class SearchPlayer(ScriptedPlayer):
         gd = self._gd_()
         me = obs.player
         dt = self._dt()
-        if (cfg.defence and not self._threat_busy and obs.round >= cfg.threat_from_round
+        if (cfg.defence and cfg.vuln_finder and not self._threat_busy and obs.round >= cfg.threat_from_round
+                and obs.tick >= self._next_threat and not self._skip_threat(obs)):
+            self._vuln_think(obs)
+            self._threat_busy = True
+            self._next_threat = obs.tick + int(round(cfg.threat_period_s / dt))
+        elif (cfg.defence and not cfg.vuln_finder and not self._threat_busy and obs.round >= cfg.threat_from_round
                 and obs.tick >= self._next_threat and not self._skip_threat(obs)):
             from bloonsim.decision.search import fix_search, threat_check
 
@@ -242,20 +295,143 @@ class SearchPlayer(ScriptedPlayer):
             cash = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
             sig = self._kill_signature(obs, cash)
             if cash >= cfg.kill_min_cash and sig != self._kill_sig:
-                from bloonsim.decision.search import kill_check
-
                 t0 = time.perf_counter()
-                n0 = len(self._executor.stats.history)
                 belief = self._belief()
-                rep = kill_check(belief, gd, me, cfg, self._executor, cash=cash, income=float(obs.me.income or 0.0))
-                outcome = (f"lethal {rep.option.key} ${rep.option.cost:.0f}" if rep.lethal
-                           else "already dying" if rep.already
-                           else f"no kill (max dmg {rep.max_damage}, {rep.unresolved} unresolved)")
-                self._record("kill", obs, n0, outcome, t0)
-                self._due.append(_Due(obs.tick + cfg.latency_ticks, "kill", rep))
+                if cfg.kill_finder:
+                    res = self._kill_finder_think(obs, belief, cash)
+                    lethal = res.kill
+                    outcome = (f"lethal {res.best.plan.key} ${res.best.cost:.0f}" if res.best is not None
+                               else "already dying" if res.verdict == "already"
+                               else f"{res.verdict} ({res.forks} forks, {res.pruned} pruned, {res.unresolved} "
+                                    f"unresolved{', exhausted' if res.exhausted else ''})")
+                    self.thinks.append(ThinkRecord(kind="kill", tick=obs.tick, round=obs.round, forks=res.forks,
+                                                   ticks=res.ticks,
+                                                   max_fork_ticks=max((v.ticks for v in res.evaluated), default=0),
+                                                   wall_s=time.perf_counter() - t0, outcome=outcome))
+                    self._due.append(_Due(obs.tick + cfg.latency_ticks, "kill", res))
+                else:
+                    from bloonsim.decision.search import kill_check
+
+                    n0 = len(self._executor.stats.history)
+                    rep = kill_check(belief, gd, me, cfg, self._executor, cash=cash,
+                                     income=float(obs.me.income or 0.0))
+                    lethal = rep.lethal
+                    outcome = (f"lethal {rep.option.key} ${rep.option.cost:.0f}" if rep.lethal
+                               else "already dying" if rep.already
+                               else f"no kill (max dmg {rep.max_damage}, {rep.unresolved} unresolved)")
+                    self._record("kill", obs, n0, outcome, t0)
+                    self._due.append(_Due(obs.tick + cfg.latency_ticks, "kill", rep))
                 self._kill_busy = True
-                self._kill_sig = None if rep.lethal else sig
+                self._kill_sig = None if lethal else sig
             self._next_kill = obs.tick + int(round(cfg.kill_period_s / dt))
+
+    def _kill_finder_think(self, obs: "Observation", belief: Any, cash: float) -> Any:
+        """The kill check on the rush lattice and the exact kill finder (``SearchConfig.kill_finder``): every
+        affordable plan at our round against the opponent's board in the belief, their reactions modelled from
+        the belief's power trackers (derived from the activations seen). Logs every evaluated plan."""
+        from bloonsim.decision.killfinder import KillBudget, find_kill
+        from bloonsim.decision.rushes import lattice_for_state
+
+        cfg = self.scfg
+        gd = self._gd_()
+        me = obs.player
+        lat = lattice_for_state(belief, me, gd, cash=cash, income=float(obs.me.income or 0.0),
+                                spacing_options=cfg.kill_finder_spacings, horizon_s=cfg.kill_horizon_s,
+                                max_pairs=cfg.kill_finder_pairs)
+        plans = lat.plans(cfg.kill_finder_plans)
+        bud = KillBudget(max_forks=max(1, cfg.kill_finder_forks),
+                         max_ticks=cfg.kill_finder_ticks if cfg.kill_finder_ticks > 0 else None,
+                         refine_forks=cfg.kill_finder_refine, robust=cfg.kill_finder_robust,
+                         prune_margin=cfg.kill_finder_prune if cfg.kill_finder_prune >= 0 else None)
+        reactions = tuple(r.strip() for r in cfg.kill_finder_reactions.split(",") if r.strip())
+        res = find_kill(belief, 1 - me, plans, bud, gd=gd, sim_s=cfg.kill_sim_s, lives_margin=cfg.kill_finder_margin,
+                        reactions=reactions, assume_ready=cfg.kill_finder_assume_ready,
+                        strip_attacker=cfg.strip_other, expand=lat.siblings)  # our true cash: own pending
+        # purchases are in the belief and pay in the fork; the lattice plans with what is left of the cash
+        head = {"tick": obs.tick, "round": obs.round, "cash": round(cash, 2), "think": res.verdict,
+                "opp_lives": res.lives, "plans_total": res.plans_total}
+        for v in res.evaluated:
+            if len(self.kill_trace) >= cfg.kill_trace_max:
+                break
+            self.kill_trace.append({**head, **v.as_dict()})
+        return res
+
+    # ------------------------------------------------------------------ vulnerability finder and reactions (B3)
+    def _make_reaction_policy(self, me: int) -> Any:
+        from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
+
+        cfg = self.scfg
+        kinds = {k.strip() for k in cfg.react_kinds.split(",") if k.strip()}
+        rc = ReactionConfig.from_script(
+            self.cfg, delay_ticks=int(round(cfg.react_delay_s / self._dt())), min_rbe=float(cfg.react_min_rbe),
+            window_s=float(cfg.react_window_s), on_leak=bool(cfg.react_on_leak), powers="powers" in kinds,
+            sell_buy="sell_buy" in kinds, buys="buys" in kinds, targeting="targeting" in kinds,
+            abilities="abilities" in kinds, eco_types=tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",))
+        return ReactionPolicy(self._gd_(), me, rc)
+
+    def _react(self, obs: "Observation") -> list[Any]:
+        """One live decision of the reaction policy (the same ``decide`` the forks run)."""
+        if self._dec_last is not None and obs.tick > self._dec_last:
+            self._dec_period = obs.tick - self._dec_last
+        self._dec_last = obs.tick
+        if self.reactions is None:
+            return []
+        before = len(self.reactions.log)
+        acts = self.reactions.live(obs, self._match.state if self._match is not None else None)
+        for entry in self.reactions.log[before:]:
+            if not entry.what.startswith("arm"):
+                self.orders.append(f"t{entry.tick} r{obs.round} react {entry.what}")
+        return acts
+
+    def _vuln_think(self, obs: "Observation") -> None:
+        """The threat check with the vulnerability finder: the opponent's rush lattice (belief cash upper bound and
+        Bloon Boost window) against our board with our reaction policy; a failing report runs the defence-purchase
+        search with the armed reactions. Logs every fork in :attr:`vuln_trace`."""
+        from bloonsim.decision.vulnfinder import (VulnBudget, find_vulnerabilities, fix_with_reactions,
+                                                  opponent_plans)
+
+        cfg = self.scfg
+        gd = self._gd_()
+        me = obs.player
+        t0 = time.perf_counter()
+        belief = self._belief()
+        self.model.audit(self._match.state)
+        opp_cash = self.model.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs)
+        plans = opponent_plans(belief, me, gd, cash=opp_cash, income=self.model.income_hi(belief), belief=self.model,
+                               spacing_options=cfg.vuln_spacings, max_plans=cfg.vuln_plans,
+                               max_variants=cfg.vuln_variants, max_pairs=cfg.vuln_pairs,
+                               horizon_s=cfg.threat_horizon_s)
+        cands = self._defence_candidates(obs, belief)
+        tol = max(0, min(int(cfg.threat_tolerance_max), int(int(obs.me.lives or 0) * float(cfg.vuln_tolerance_frac))))
+        period = max(1, int(self._dec_period))
+        common = dict(gd=gd, opp_cash=opp_cash, sim_s=cfg.threat_sim_s, armed_from=obs.tick + cfg.latency_ticks,
+                      next_decision=obs.tick + period, period=period, stamp_delay=cfg.react_stamp_ticks,
+                      strip_attacker=cfg.strip_other)
+        bud = VulnBudget(max_forks=max(1, cfg.vuln_forks), max_ticks=cfg.vuln_ticks if cfg.vuln_ticks > 0 else None,
+                         max_pairs=cfg.vuln_reaction_pairs)
+        default = tuple(k.strip() for k in cfg.react_default.split(",") if k.strip())
+        rep = find_vulnerabilities(belief, me, plans, self.reactions, bud, tolerance=tol, candidates=cands,
+                                   default_armed=default, gate_frac=cfg.react_gate_frac, **common)
+        fix = None
+        if not rep.safe and cands:
+            fix = fix_with_reactions(belief, me, rep, self.reactions, cands, threats=cfg.fix_threats,
+                                     plan_discount=cfg.fix_plan_discount, max_forks=cfg.vuln_fix_forks, **common)
+        head = {"tick": obs.tick, "round": obs.round, "opp_cash": round(opp_cash, 2), "armed": rep.armed_key,
+                "safe": rep.safe, "baseline_lost": rep.baseline_lost}
+        for rec in rep.trace:
+            if len(self.vuln_trace) >= cfg.vuln_trace_max:
+                break
+            self.vuln_trace.append({**head, **rec})
+        self._threat_safe = rep.safe
+        worst = rep.failing[0] if rep.failing else None
+        outcome = (f"armed {rep.armed_key}; " + ("safe" if rep.safe else
+                   f"break:{worst.plan.key}:{worst.verdict} ({len(rep.failing)} failing) -> "
+                   + (f"fix {fix.choice.label} ${fix.choice.cost:.0f} held={fix.held_all}"
+                      if fix is not None and fix.choice is not None else "no fix")))
+        self.thinks.append(ThinkRecord(kind="threat", tick=obs.tick, round=obs.round, forks=rep.forks, ticks=rep.ticks,
+                                       max_fork_ticks=max((t.get("ticks", 0) for t in rep.trace), default=0),
+                                       wall_s=time.perf_counter() - t0, outcome=outcome))
+        self._due.append(_Due(obs.tick + cfg.latency_ticks, "vuln", (rep, fix)))
 
     def _skip_threat(self, obs: "Observation") -> bool:
         """A check that came back safe is not repeated while its inputs are unchanged (round, our board, our
@@ -283,8 +459,14 @@ class SearchPlayer(ScriptedPlayer):
         lives = obs.opponent.lives
         if lives is None and self.model is not None:
             lives = self.model.lives
-        return (obs.round, int(math.log(max(cash, 1.0)) / math.log(1.15)), towers, lives,
-                bool(bb and bb.uses_left > 0 and bb.ready_in <= 0))
+        sig = (obs.round, int(math.log(max(cash, 1.0)) / math.log(1.15)), towers, lives,
+               bool(bb and bb.uses_left > 0 and bb.ready_in <= 0))
+        if self.scfg.kill_finder and self.model is not None:
+            # the finder also models the opponent's reactions: a power they used (visible banner) or their cash
+            # bound (what a sell-and-upgrade reaction can buy, 25% steps) changes the answer
+            ocash = self.model.cash_hi(self.scfg.opp_cash_margin, self.scfg.opp_cash_abs)
+            sig += (len(self.model.activations), int(math.log(max(ocash, 1.0)) / math.log(1.25)))
+        return sig
 
     def _apply_due(self, obs: "Observation") -> None:
         due = [d for d in self._due if d.ready <= obs.tick]
@@ -293,6 +475,11 @@ class SearchPlayer(ScriptedPlayer):
         self._due = [d for d in self._due if d.ready > obs.tick]
         dt = self._dt()
         for d in due:
+            if d.kind == "vuln":
+                rep, fix = d.payload
+                if self.reactions is not None:
+                    self.reactions.arm(rep.armed, obs.tick, rep.gate_rbe)
+                d = _Due(d.ready, "threat", (rep, fix))
             if d.kind == "threat":
                 self._threat_busy = False
                 rep, fix = d.payload
@@ -309,6 +496,11 @@ class SearchPlayer(ScriptedPlayer):
             elif d.kind == "kill":
                 self._kill_busy = False
                 rep = d.payload
+                if hasattr(rep, "best"):  # the kill finder's KillResult
+                    if rep.kill and rep.best is not None and self._kill is None:
+                        self._kill = self._order_from_plan(rep.best.plan, obs.tick)
+                        self.orders.append(f"t{obs.tick} r{obs.round} kill {rep.best.plan.key} ${rep.best.cost:.0f}")
+                    continue
                 if rep.lethal and rep.option is not None and self._kill is None:
                     o = rep.option
                     self._kill = KillOrder(sends=[(s.bloonset, s.camo, s.regrow) for s in o.rush.sends],
@@ -319,6 +511,19 @@ class SearchPlayer(ScriptedPlayer):
                     self.orders.append(f"t{obs.tick} r{obs.round} kill {o.key} ${o.cost:.0f}")
 
     # ------------------------------------------------------------------ orders
+    def _order_from_plan(self, plan: Any, tick: int) -> KillOrder:
+        """A kill order for a kill finder plan applied at ``tick``: its sends in order, its spacing as not-before
+        offsets (none for all-out plans: the queue and the cash pace them), its boost with the planned send."""
+        offs = list(plan.offsets()) if plan.spacing != "allout" else []
+        if offs and plan.purchase_ticks:  # a delayed start keeps its delay from the decision tick
+            lead = max(0, plan.purchase_ticks[0] - plan.tick0)
+            offs = [o + lead for o in offs]
+        bi = plan.boost_index()
+        span = offs[-1] if offs else (plan.purchase_ticks[-1] - plan.purchase_ticks[0] if plan.purchase_ticks else 0)
+        return KillOrder(sends=[(s.bloonset, s.camo, s.regrow) for s in plan.sends], boost=bi is not None,
+                         created=tick, expires=tick + span + int(round(self.scfg.kill_order_s / self._dt())),
+                         label=plan.key, cost=plan.cost, offsets=offs, boost_at=bi or 0)
+
     def _kill_orders(self, obs: "Observation", budget: _Budget, out: list[_Pending]) -> bool:
         k = self._kill
         if k is None:
@@ -326,26 +531,40 @@ class SearchPlayer(ScriptedPlayer):
         if obs.tick > k.expires or not k.sends:
             self._kill = None
             return False
-        if k.boost and not k.boosted:
+
+        def boost() -> None:
             name = self.cfg.power_names.bloon_boost
             pv = self._power_views(obs).get(name)
             if pv is not None and pv.uses_left > 0 and pv.ready_in <= 0 and not self._pending_kind("power"):
                 out.append(_Pending(ActivatePower(name), obs.tick, "power"))
             k.boosted = True
+
+        if k.boost and not k.boosted and k.issued >= k.boost_at:
+            boost()
         menu = {o.bloonset: o for o in obs.send_menu}
         cap = self._queue_capacity(obs)
         while k.sends and cap > 0:
+            if k.offsets and obs.tick < k.created + k.offsets[0]:
+                break  # spaced plan: not yet
             name, camo, regrow = k.sends[0]
             opt = menu.get(name)
             if opt is None or not opt.unlocked:
                 k.sends.pop(0)
+                if k.offsets:
+                    k.offsets.pop(0)
+                k.issued += 1
                 continue
             cost, camo, regrow = self._send_cost(opt, camo, regrow)
             if cost is None or cost > budget.free:
                 break
+            if k.boost and not k.boosted and k.issued >= k.boost_at:
+                boost()
             self._issue_send(obs, opt, camo, regrow, cost, out)
             budget.spend(cost)
             k.sends.pop(0)
+            if k.offsets:
+                k.offsets.pop(0)
+            k.issued += 1
             cap -= 1
         # reserve the rest of the rush
         rest = 0.0
@@ -500,6 +719,102 @@ class SearchPlayer(ScriptedPlayer):
         extra = [c for c in out if c.kind != "plan"]
         keep = plan[: cfg.fix_max_plan_steps] + extra
         return keep[: max(1, cfg.fix_candidates)]
+
+    # ------------------------------------------------------------------ checkpoints (B2, flag checkpoint_reserve)
+    def _checkpoint_plan(self, obs: "Observation", belief: Any) -> Any:
+        """The base plan's next defence steps (one action each, in plan order) for the checkpoint evaluation."""
+        from bloonsim.analysis.eco import step_cost
+        from bloonsim.decision.checkpoints import BotPlan, PlanStep
+
+        gd = self._gd_()
+        econ = set(self.cfg.defence.economy_towers)
+        out: list[Any] = []
+        acts: list[Any] = []
+        placed: set[str] = set()
+        prev = 0.0
+        for i, s in enumerate(self.cfg.build):
+            if len(out) >= self.scfg.checkpoint_plan_steps:
+                break
+            if self._step_skipped[i] or self._step_done[i] or self._step_is_done(i, obs):
+                continue
+            if s.kind == "place" and s.tower not in econ:
+                spot = self._choose_spot(obs, s)
+                if spot is None:
+                    break
+                a: Any = PlaceTower(s.tower, spot[0], spot[1])
+                placed.add(s.ref)
+            elif s.kind == "upgrade" and self._ref_tower_type(s.ref) not in econ:
+                tv = None if s.ref in placed else self._tower_view(obs, s.ref)
+                if tv is None:
+                    break  # upgrades of a tower placed in this plan have no id in the fork
+                a = UpgradeTower(tv.id, s.path)
+            else:
+                continue
+            acts.append(a)
+            try:
+                cost = step_cost(belief, obs.player, tuple(acts), gd)
+            except Exception:  # noqa: BLE001
+                break
+            out.append(PlanStep(label=f"plan:{i}", cost=cost - prev, actions=(a,), steps=(i,)))
+            prev = cost
+        return BotPlan(cash=float(obs.me.cash or 0.0), income=float(obs.me.income or 0.0), steps=tuple(out),
+                       lives=int(obs.me.lives or 0))
+
+    def _checkpoint_think(self, obs: "Observation") -> None:
+        """Every ``checkpoint_period_s``: the checkpoint schedule on the belief state (forks). A checkpoint our
+        board does not hold turns its plan steps into a defence order, bought as soon as cash allows (the reserve
+        keeps that cash from eco until then)."""
+        from bloonsim.decision.checkpoints import reserve_schedule
+        from bloonsim.decision.search import DefenceCandidate
+
+        cfg = self.scfg
+        if obs.tick >= self._next_cp and obs.round >= cfg.threat_from_round:
+            self._next_cp = obs.tick + int(round(cfg.checkpoint_period_s / self._dt()))
+            belief = self._belief()
+            self._cp_plan = self._checkpoint_plan(obs, belief)
+            judge = None
+            if cfg.vuln_finder and self.reactions is not None and self.searching:
+                # B9: the finder's verdict with the full reaction set (only when the policy reacts live)
+                from bloonsim.decision.vulnfinder import checkpoint_judge
+
+                judge = checkpoint_judge(self._gd_(), obs.player, self.reactions, belief=self.model,
+                                         max_forks=cfg.checkpoint_vuln_forks, tolerance_frac=cfg.vuln_tolerance_frac,
+                                         sim_s=cfg.threat_sim_s, period=max(1, int(self._dec_period)),
+                                         spacing_options=cfg.vuln_spacings,
+                                         default_armed=tuple(k for k in cfg.react_default.split(",") if k))
+            self._checkpoints = reserve_schedule(
+                self.model, self._cp_plan, state=belief, horizon_rounds=cfg.checkpoint_horizon_rounds,
+                next_round_in=obs.next_round_in, evaluate=True, executor=self._executor,
+                max_checkpoints=cfg.checkpoint_max, tolerance_frac=cfg.threat_tolerance_frac, sim_s=cfg.threat_sim_s,
+                judge=judge)
+            for cp in self._checkpoints:
+                if cp.held is False:
+                    self.orders.append(f"t{obs.tick} r{obs.round} checkpoint r{cp.round} "
+                                       f"{cp.rush.key if cp.rush else '-'} opp${cp.opp_cash_hi:.0f} needs {cp.needs} "
+                                       f"reserve ${cp.reserve:.0f}")
+        if self._defence is not None or self._cp_plan is None:
+            return
+        for k, cp in enumerate(self._checkpoints):
+            if cp.held is not False or not cp.needs or cp.reserve <= 0:
+                continue
+            steps = tuple(j for s in self._cp_plan.steps[:cp.needs] for j in s.steps)
+            if not steps:
+                continue
+            cand = DefenceCandidate(actions=(), cost=cp.reserve, label=f"checkpoint:r{cp.round}", kind="plan",
+                                    steps=steps)
+            self._defence = DefenceOrder(cand=cand, created=obs.tick,
+                                         expires=obs.tick + int(round(cfg.defence_order_s / self._dt())))
+            self.orders.append(f"t{obs.tick} r{obs.round} defend checkpoint r{cp.round} ${cp.reserve:.0f}")
+            self._checkpoints[k] = replace(cp, reserve=0.0)  # the order reserves its own cost
+            break
+
+    def _checkpoint_reserve(self, obs: "Observation") -> float:
+        from bloonsim.decision.checkpoints import reserve_at
+
+        if not self._checkpoints:
+            return 0.0
+        return reserve_at(self._checkpoints, obs.tick, float(obs.me.income or 0.0),
+                          getattr(self.model, "payouts", ()))
 
     # ------------------------------------------------------------------ reporting
     def report(self) -> dict[str, Any]:
