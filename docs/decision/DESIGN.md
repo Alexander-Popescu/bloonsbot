@@ -207,13 +207,94 @@ kills a passive board, the reactions hold it). Legacy found a cheaper camo-lead 
 (4 x Lead+c+r, $1426, against a 15 % lives margin and Tower Boost only) where the finder stopped at its first robust
 kill (14 x Zebra, $1750): the early exit trades cheapness for budget.
 
+### Belief and checkpoints (2026-10-18, roadmap B4b / B2)
+
+**What the finders get** (`belief.py` `OpponentBelief`, updated from every Observation):
+
+| API | Meaning |
+|---|---|
+| `cash()` -> `Bound(lo, hi)` | their cash now; a true interval in the simulator |
+| `wealth()` | cash + withdrawable bank money (= `cash().hi` when cash is hidden: the bound already counts every bank dollar) |
+| `income()` | income per payout, sends not seen yet included |
+| `bank_hi()`, `liquidation_hi()` | bank money produced (upper bound); refund of selling every visible tower |
+| `powers(tick)` -> `PowerBelief` | loadout (Boosts Only: forced powers; else seen + unknown), uses left, `ready_in_lo/hi`, `active` |
+| `per_round_hi(r)` | visible farms' bananas, IncomeChange and banks per round (inflows for projections) |
+| `sends.waves` | the inferred sends (`sendinfer.InferredWave`: candidates, price / eco range, purchase window) |
+| `staleness_s()` | view latency (`latency_s`, 0 in the sim today) |
+| `cash_hi(margin, abs)`, `income_hi()`, `lives`, `activations`, `power_state` | the old `OpponentModel` names (search, kill finder, `build_belief` use them unchanged) |
+
+**What tightens the bound.** Payouts on the shared timer (exact ticks), the visible board (prices to multiples of
+5; with `n` villages the price range goes down to `x 0.9^n`; sells refund `trunc(f32(spent x 0.8))`), and the sends
+inferred from our own track. Send inference (`sendinfer.py`): with one observation per tick every sent bloon is
+seen at distance 0 in its spawn tick; the natural schedule is replayed exactly from the visible `round_started`
+tick and removed first (bloons on another entrance consume it before the send entrance is looked at); since only
+the queue head spawns, waves never interleave and a back-to-back boundary is a gap of `1 + first delay` (about two
+steps), so the wave's step and count identify its bloonset (a one-bloon wave keeps both sets of its type unless the
+gap rules one out; candidates give the price range). The purchase window comes from the queue rule: bought before
+it became head (and before the previous wave ended when back to back), and only after the wave five places
+earlier left the queue. Each seen wave then debits its price range and credits its eco for every payout since the
+earliest (hi) / latest (lo) possible purchase. Sends not seen yet (at most 5, minus the spawning head) add
+`max(0, eco x k - cost)` to hi (0 unless hidden for ~25 payouts) and their largest price to lo.
+
+**What widens it.** Farms: hi assumes every banana collected, from the round start (or the purchase), lo none.
+Banks: deposits, interest and withdrawals are invisible, so per bank `X_hi` bounds all money it ever produced
+(deposits uncapped, interest `min(balance, MaxMoney) x (mult - 1)` per round start) and hi = ledger + sum `X_hi`
+(lo never counts the bank). The hidden-send price makes lo reach 0 often from mid-game (one ZOMG is 9-10 k$).
+Uncertain spawns (freeplay rounds, an opponent Cobra adjusting natural bloons) count for lo only. Collectables with
+no per-round cap (Cobra, Engineer trap, Supply Drop) use a heuristic rate and are listed in `unmodelled_towers`.
+
+**Bound test** (`tests/decision/test_belief.py`, one observation per tick, every income tick and every 30 ticks;
+true cash always inside):
+
+| opponent (observer) | map, rounds | samples | width median / max | hi - true median / max |
+|---|---|---|---|---|
+| `bank_farmer` (meta): Monkey Bank withdrawn on 15 and 18 | park, 19 | 771 | 468 / 6981 | 273 / 2751 |
+| `pool:greedy_farm` (easy): six farms | offside, 12 | 360 | 855 / 2404 | 420 / 1380 |
+| `meta` (meta): pure send eco | the_rift, 16 | 597 | 245 / 2066 | 199 / 715 |
+
+Over a whole meta-vs-meta match on park (27 rounds) hi - true averages 583 $ (5200 max width); a bank user's
+hi - true grows to 6-9 k$ by round 22 (interest on money that may have been withdrawn). In a meta-vs-meta match to
+round 14 every inferred wave is the true purchase (FIFO), its price in range and its purchase tick in the window;
+the power windows contain the true trackers. With observations every 6 ticks (arena default) the spawn tick is
+estimated from distance / speed and the upper bound still held in the runs made; the lower bound is then soft (a
+bloon popped between two observations is missed).
+
+**Checkpoints** (`checkpoints.py`). `reserve_schedule(belief, bot_plan, state=..., evaluate=...)` lists the rounds
+within the horizon where a send unlocks (bloonset, camo, regrow: `unlock_events`, from the catalogue; it reproduces
+the calendar 4 / 8 / 10 / 12 / 15 / 18 / 20 / 22) or the opponent's bound first affords a different top rush
+family. Per checkpoint: the latest start tick (fail-safe timers) at which the opponent's spending power is bounded
+by `analysis/eco.py` `max_cash_bound` (the eco problem relaxed to divisible sends at the best eco per dollar with no
+queue limit: greedy is exact there, so it bounds every real eco plan; visible farms and banks as inflows), the
+strongest affordable homogeneous rushes (largest RBE, then camo / lead / regrow / MOAB-class), whether their Bloon
+Boost can be ready, and with `evaluate` the smallest prefix of `bot_plan.steps` that holds them (forks: the rush
+sent now with the checkpoint's unlocks against the board plus the steps), its cost (`reserve`) and the deadline
+(earliest start of the round). `reserve_at(checkpoints, tick, income)` = R(t): the largest reserve minus our own
+income until its deadline. The kill finder's lattice (`rushes.enumerate_sends`) could replace the homogeneous
+families; not wired yet.
+
+**Hook** (`SearchConfig.checkpoint_reserve`, off by default): every `checkpoint_period_s` the SearchPlayer evaluates
+the next `checkpoint_max` checkpoints with the base plan's next defence steps; eco only spends above R(t), and a
+checkpoint not held turns its steps into a defence order (bought as soon as cash allows). Banking-opponent test
+(`checkpoint_banker`: meta opening, eco until 9, banks for a boosted regrow-zebra all-out on 13 and a ZOMG push on
+22): on shipwreck the base plan (`search:off`) dies on round 14; with the reserve it holds round 13 with 150 lives
+and played on to the round-25 limit in a longer run. The schedule is pessimistic (the opponent's bound at a
+checkpoint 3-6 rounds ahead is several times their real cash), so the reserve costs eco against a non-banking
+opponent: not measured yet (B5).
+
+**Needs real-game data.** View latency and its distribution (A5 / E6: today a parameter, the observation is not
+delayed); whether a player sees sent bloons on every frame and can tell them from natural ones (the inference
+assumes per-tick observations); bank withdrawals and the opponent's cash being hidden (`VisibilityConfig`); spawn
+timing under latency.
+
 ## 2. Modules
 
 | Module | Role |
 |---|---|
 | `config.py` | `SearchConfig`: work budgets (forks, horizons), margins, periods; presets and `"name,key=value"` overrides |
-| `opponent.py` | `OpponentModel`: replays the economy on observable facts (payout ticks, visible towers/upgrades/sells, sends that start on our track, farm bananas per round) -> `cash_est`, `income_est`, bounds |
-| `belief.py` | `build_belief`: clone of the true state with every hidden item replaced (opponent cash/income -> model bounds; opponent lives -> last observed value; opponent power trackers -> derived from the activations seen; unseen queued/in-flight sends, Bloon Boost in flight and opponent pending actions removed) |
+| `opponent.py` | `OpponentModel` (legacy, `SearchConfig.belief="ledger"`): point estimate from observable facts plus `SEND_STARTED` events read from the match |
+| `belief.py` | `OpponentBelief` (default): cash / income intervals, banks, farms, powers with a ready window, view latency, from the Observation only (§"Belief and checkpoints"); `build_belief`: clone of the true state with every hidden item replaced (opponent cash/income -> upper bounds, bank balances zeroed, lives -> last observed value, power trackers -> from the activations seen; of the sends against us only the visible spawning wave is kept) |
+| `sendinfer.py` | `SendInference`: the sends the opponent bought, inferred from the bloons appearing on our track (natural schedule removed): candidates, price / eco range, purchase window |
+| `checkpoints.py` | `reserve_schedule(belief, bot_plan)` -> `Checkpoint`s (round, opponent bound, strongest rushes, held / steps needed / reserve / deadline), `reserve_at` = R(t) |
 | `executor.py` | `Rollout` (ForkJob + cash for a candidate purchase + lives multiplier), `InlineExecutor`, persistent fork-start `PoolExecutor` |
 | `search.py` | `threat_check`, `fix_search`, `kill_check` (pure functions of a belief state) on top of `analysis.sends.affordable_rushes` and `analysis.coverage.rush_job` |
 | `rushes.py` | the rush lattice: `enumerate_sends` / `Lattice` (affordable plans with exact purchase ticks, spacing, Bloon Boost timing), for both sides |
@@ -240,13 +321,11 @@ the `Observation`, through the opponent model, never from the true state (2026-1
   the cooldown, reducers from the visible board, reset on use) and the belief's opponent trackers are set from it
   (identical to the true trackers in a meta-vs-meta check, 27 samples to round 14).
 
-The opponent model reads one fact beyond the `Observation`: `SEND_STARTED` events on our own field (bloons
-physically appearing on our track; a live bot gets the same from perception and the known natural round
-schedule). Simplifications kept: opponent tower targeting and bloon health are not scrubbed; the opponent's board
-is read from its authoritative field, not a lagging mirror (`UnknownsConfig.network_latency_s` = 0).
-
-Measured model error (meta opponent): cash mean abs error ~30-60 $, income ~1-3 $/payout; the estimate is an
-upper bound except for the timing of sends still in the queue (covered by the 10% + 100 $ margin).
+Since 2026-10-18 the opponent belief (`OpponentBelief`) reads only the `Observation`: the sends come from the
+bloons appearing on our track (`sendinfer.py`), not from `SEND_STARTED` events (the legacy `OpponentModel` still
+does, `SearchConfig.belief="ledger"`). Simplifications kept: opponent tower targeting and bloon health are not
+scrubbed; the opponent's board is read from its authoritative field, not a lagging mirror
+(`UnknownsConfig.network_latency_s` = 0; the belief's `latency_s` hook widens its bound when it is not).
 
 ## 4. Determinism and latency
 
