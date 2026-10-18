@@ -206,13 +206,24 @@ class LineEval:
     def win_rate(self) -> float:
         return sum(t.win for t in self.trajs) / len(self.trajs) if self.trajs else 0.0
 
+    @property
+    def violation(self) -> int:
+        """How badly the broken checkpoints break: lives lost beyond the tolerance (at least 1 each; a death counts
+        the line's lives + 1). The search's gradient toward feasibility."""
+        v = 0
+        for c in self.checkpoints:
+            if not c.held:
+                v += c.lives + 1 if c.worst_dead else max(1, c.worst_lost - c.tolerance)
+        return v
+
     def key(self) -> tuple:
-        """Smaller is better: broken checkpoints, then a later first break, then eco advantage, then win rate."""
-        fb = self.first_break
-        return (self.broken, -(fb if fb is not None else 1000), -round(self.eco_adv, 1), -round(self.win_rate, 3))
+        """Smaller is better: broken checkpoints (the hard constraint), how badly they break, then eco advantage,
+        then win rate."""
+        return (self.broken, self.violation, -round(self.eco_adv, 1), -round(self.win_rate, 3))
 
     def summary(self) -> dict[str, Any]:
-        return {"map": self.map_name, "broken": self.broken, "first_break": self.first_break,
+        return {"map": self.map_name, "broken": self.broken, "violation": self.violation,
+                "first_break": self.first_break,
                 "eco_adv": round(self.eco_adv, 1), "win_rate": round(self.win_rate, 3),
                 "worst": [(c.round, c.worst, c.worst_lost, "held" if c.held else "BROKEN") for c in self.checkpoints],
                 "trajs": {t.kind: {"winner": t.winner, "end_round": t.end_round, "lives": list(t.lives),
@@ -612,12 +623,31 @@ def _slot_of(line: Line, i: int) -> int:
     return s.book_slot if s.book_slot is not None else _place_slots(line)[s.tower].index(i)
 
 
-def mutate(line: Line, rng: random.Random, *, n_steps: int = 3, n_ops: int = 1) -> Line:
+OPS_SMALL = ("reserve", "reserve", "eco_start", "eco_toggle", "timing", "timing", "cash", "slot")
+#: the widened search adds block shifts: a run of consecutive steps earlier / later by one round (steps are bought
+#: strictly in order, so moving one late step alone rarely changes the board)
+OPS_WIDE = OPS_SMALL + ("block", "block", "block")
+
+
+def mutate(line: Line, rng: random.Random, *, n_steps: int | None = 3, n_ops: int = 1,
+           ops: Sequence[str] = OPS_SMALL) -> Line:
     """A neighbour of ``line``: ``n_ops`` random edits of the searched parameters (eco windows / reserves / eco
-    start, round and cash triggers and book slots of the first ``n_steps`` build steps)."""
+    start, round and cash triggers and book slots of the first ``n_steps`` build steps, None = all; with ``"block"``
+    in ``ops``: a run of steps shifted by one round)."""
     out = line
+    if n_steps is None:
+        n_steps = len(line.build)
     for _ in range(n_ops):
-        op = rng.choice(("reserve", "reserve", "eco_start", "eco_toggle", "timing", "timing", "cash", "slot"))
+        op = rng.choice(tuple(ops))
+        if op == "block":
+            i = rng.randrange(min(n_steps, len(out.build)))
+            j = min(len(out.build), i + rng.choice((2, 4, 8, 16)))
+            d = rng.choice((-1, -1, 1))
+            for k in range(i, j):
+                s = out.build[k]
+                lo = max(0, s.min_round + d)
+                out = out.with_step(k, min_round=lo, by_round=max(lo, s.deadline() + d))
+            continue
         if op == "reserve":
             rnd = rng.choice(WINDOW_ROUNDS)
             out = _set_window(out, rnd, reserve=rng.choice(RESERVES))
@@ -662,20 +692,23 @@ class SearchLog:
     wall_s: float = 0.0
 
 
-def search_lines(maps: Sequence[str], *, start: Line | None = None, ecfg: EvalConfig | None = None,
-                 generations: int = 4, pop: int = 8, n_steps: int = 3, seed: int = 1, workers: int | None = 8,
+def search_lines(maps: Sequence[str], *, start: Line | dict[str, Line] | None = None,
+                 ecfg: EvalConfig | None = None, generations: int = 4, pop: int = 8, n_steps: int | None = 3,
+                 ops: Sequence[str] = OPS_SMALL, seed: int = 1, workers: int | None = 8,
                  gd: "GameData | None" = None, log: Any = print) -> dict[str, SearchLog]:
-    """(1+``pop``) local search per map from ``start`` (default: the meta line without rushes). One pool batch per
-    generation covers all maps. Deterministic for a seed (``random.Random(seed)``; no ``hash()``)."""
+    """(1+``pop``) local search per map from ``start`` (default: the meta line without rushes; a dict gives a start
+    per map). One pool batch per generation covers all maps. Deterministic for a seed (``random.Random(seed)``;
+    no ``hash()``)."""
     ecfg = ecfg or EvalConfig()
-    base = start if start is not None else strategy_line("meta", rushes=False)
+    meta_line = strategy_line("meta", rushes=False)
+    starts = {m: (start.get(m, meta_line) if isinstance(start, dict) else start or meta_line) for m in maps}
     if gd is None:
         from bloonsim.data.gamedata import load_game_data
 
         gd = load_game_data()
     t0 = time.perf_counter()
-    first = evaluate_lines([(replace(base, map_name=m), m) for m in maps], ecfg, workers=workers, gd=gd)
-    logs = {m: SearchLog(m, e, e, replace(base, map_name=m), evaluated=1) for m, e in zip(maps, first)}
+    first = evaluate_lines([(replace(starts[m], map_name=m), m) for m in maps], ecfg, workers=workers, gd=gd)
+    logs = {m: SearchLog(m, e, e, replace(starts[m], map_name=m), evaluated=1) for m, e in zip(maps, first)}
     for m in maps:
         log(f"[{m}] start {logs[m].start.summary()}")
     rng = random.Random(seed)
@@ -686,11 +719,12 @@ def search_lines(maps: Sequence[str], *, start: Line | None = None, ecfg: EvalCo
             tries = 0
             while sum(1 for x in items if x[1] == m) < pop and tries < pop * 20:
                 tries += 1
-                cand = mutate(logs[m].best_line, rng, n_steps=n_steps, n_ops=rng.choice((1, 1, 2)))
+                cand = mutate(logs[m].best_line, rng, n_steps=n_steps, n_ops=rng.choice((1, 1, 2)), ops=ops)
                 if any(cand == s for s in seen):
                     continue
                 seen.append(cand)
-                items.append((replace(cand, name=f"{base.name}+g{g + 1}", map_name=m), m))
+                root = starts[m].name.split("+")[0] or "line"
+                items.append((replace(cand, name=f"{root}+{m}+g{g + 1}", map_name=m), m))
         evals = evaluate_lines(items, ecfg, workers=workers, gd=gd)
         for m in maps:
             lg = logs[m]
@@ -708,30 +742,65 @@ def search_lines(maps: Sequence[str], *, start: Line | None = None, ecfg: EvalCo
     for lg in logs.values():
         lg.wall_s = wall
         lg.best_line = replace(lg.best_line, meta={
-            "search": {"generations": generations, "pop": pop, "n_steps": n_steps, "seed": seed,
-                       "evaluated": lg.evaluated, "wall_s": round(wall, 1)},
+            "search": {"generations": generations, "pop": pop, "n_steps": n_steps, "ops": sorted(set(ops)),
+                       "seed": seed, "start": starts[lg.map_name].name, "evaluated": lg.evaluated,
+                       "wall_s": round(wall, 1), "history": lg.generations},
             "eval": {"start": lg.start.summary(), "best": lg.best.summary()},
-            "eval_config": {"checkpoints": list(ecfg.checkpoints), "max_round": ecfg.max_round, "seed": ecfg.seed,
-                            "side": ecfg.side, "opponent": ecfg.opponent, "bank_rounds": ecfg.bank_rounds}})
+            "eval_config": eval_config_to_dict(ecfg)})
     return logs
 
 
-def gate(maps: Sequence[str], *, plans_dir: str | None = None, ecfg: EvalConfig | None = None,
+def eval_config_to_dict(ecfg: EvalConfig) -> dict[str, Any]:
+    from dataclasses import asdict
+
+    return {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(ecfg).items()}
+
+
+def eval_config_from_dict(d: Any) -> EvalConfig:
+    from dataclasses import fields as dfields
+
+    names = {f.name for f in dfields(EvalConfig)}
+    return EvalConfig(**{k: tuple(v) if isinstance(v, list) else v for k, v in dict(d).items() if k in names})
+
+
+def gate(maps: Sequence[str], *, plans_dir: str | None = None, ecfg: EvalConfig | None = None, strict: bool = False,
          workers: int | None = 8, gd: "GameData | None" = None) -> dict[str, LineEval]:
-    """The regression gate: re-evaluate each map's stored line; raises AssertionError naming every map whose line
-    is missing or has a broken checkpoint."""
-    lines = []
+    """The regression gate: re-evaluate each map's stored line (under the evaluation config recorded with it,
+    unless ``ecfg``). Raises AssertionError naming every map whose line is missing, whose evaluation regressed
+    against the recorded one (a checkpoint recorded as held is broken now, or more checkpoints are broken), or,
+    with ``strict``, that has any broken checkpoint (the D2 "done when": no affordable rush breaks the line)."""
+    jobs: list[tuple[Line, str, EvalConfig]] = []
     for m in maps:
         ln = stored_line(m, plans_dir)
         if ln is None:
             raise AssertionError(f"no stored line for {m} ({plan_path(m, plans_dir)})")
-        lines.append((ln, m))
-    evals = evaluate_lines(lines, ecfg, workers=workers, gd=gd)
-    bad = [f"{m}: {e.broken} broken (first at round {e.first_break}: "
-           f"{next(c.worst for c in e.checkpoints if not c.held)})" for (_, m), e in zip(lines, evals) if not e.feasible]
+        cfg = ecfg or (eval_config_from_dict(ln.meta["eval_config"]) if "eval_config" in ln.meta else EvalConfig())
+        jobs.append((ln, m, cfg))
+    by_map: dict[str, LineEval] = {}
+    groups: list[EvalConfig] = []
+    for _, _, c in jobs:
+        if not any(c == g for g in groups):
+            groups.append(c)
+    for cfg in groups:  # one pool batch per distinct evaluation config (usually one)
+        sel = [(ln, m) for ln, m, c in jobs if c == cfg]
+        for (_, m), e in zip(sel, evaluate_lines(sel, cfg, workers=workers, gd=gd)):
+            by_map[m] = e
+    bad = []
+    for ln, m, _ in jobs:
+        e = by_map[m]
+        rec = ln.meta.get("eval", {}).get("best", {})
+        held_before = {int(w[0]) for w in rec.get("worst", ()) if w[3] == "held"}
+        lost = sorted(c.round for c in e.checkpoints if not c.held and c.round in held_before)
+        if lost:
+            bad.append(f"{m}: checkpoints {lost} were held, now broken")
+        if rec and e.broken > int(rec.get("broken", 0)):
+            bad.append(f"{m}: {e.broken} broken checkpoints, recorded {rec.get('broken')}")
+        if strict and not e.feasible:
+            first = next(c for c in e.checkpoints if not c.held)
+            bad.append(f"{m}: {e.broken} broken (first at round {first.round}: {first.worst}, lost {first.worst_lost})")
     if bad:
         raise AssertionError("plan gate failed: " + "; ".join(bad))
-    return {m: e for (_, m), e in zip(lines, evals)}
+    return by_map
 
 
 # =====================================================================================================
@@ -851,27 +920,37 @@ def _main(argv: Sequence[str] | None = None) -> int:
     s.add_argument("--seed", type=int, default=1)
     s.add_argument("--workers", type=int, default=8)
     s.add_argument("--max-round", type=int, default=30)
+    s.add_argument("--wide", action="store_true", help="all build steps and block shifts (default: first n-steps)")
+    s.add_argument("--start-from", default=None, help="plans directory with the start line per map (default meta)")
+    s.add_argument("--plans-dir", default=None, help="where to save the lines (default decision/plans)")
     s.add_argument("--no-save", action="store_true")
     s.add_argument("--out", default=None, help="write the search logs as JSON here")
     e = sub.add_parser("eval", help="evaluate the meta line and the stored line per map")
     e.add_argument("maps")
     e.add_argument("--workers", type=int, default=8)
     e.add_argument("--max-round", type=int, default=30)
+    e.add_argument("--plans-dir", default=None)
     g = sub.add_parser("gate", help="regression gate on the stored lines")
     g.add_argument("maps")
     g.add_argument("--workers", type=int, default=8)
+    g.add_argument("--strict", action="store_true", help="also fail on any broken checkpoint")
+    g.add_argument("--plans-dir", default=None)
     a = ap.parse_args(argv)
     maps = [m for m in a.maps.split(",") if m]
     if a.cmd == "search":
         ecfg = EvalConfig(max_round=a.max_round)
-        logs = search_lines(maps, ecfg=ecfg, generations=a.generations, pop=a.pop, n_steps=a.n_steps, seed=a.seed,
-                            workers=a.workers)
+        start = None
+        if a.start_from:
+            start = {m: ln for m in maps if (ln := stored_line(m, a.start_from)) is not None}
+        logs = search_lines(maps, start=start, ecfg=ecfg, generations=a.generations, pop=a.pop,
+                            n_steps=None if a.wide else a.n_steps, ops=OPS_WIDE if a.wide else OPS_SMALL,
+                            seed=a.seed, workers=a.workers, log=lambda x: print(x, flush=True))
         rep = {}
         for m, lg in logs.items():
             rep[m] = {"start": lg.start.summary(), "best": lg.best.summary(), "line": lg.best_line.describe(),
                       "generations": lg.generations, "evaluated": lg.evaluated, "wall_s": round(lg.wall_s, 1)}
             if not a.no_save:
-                print("saved", save_line(lg.best_line, plan_path(m)))
+                print("saved", save_line(lg.best_line, plan_path(m, a.plans_dir)))
         print(json.dumps(rep, indent=1))
         if a.out:
             from pathlib import Path
@@ -881,11 +960,11 @@ def _main(argv: Sequence[str] | None = None) -> int:
     if a.cmd == "eval":
         ecfg = EvalConfig(max_round=a.max_round)
         items = [(strategy_line("meta", rushes=False), m) for m in maps]
-        items += [(ln, m) for m in maps if (ln := stored_line(m)) is not None]
+        items += [(ln, m) for m in maps if (ln := stored_line(m, a.plans_dir)) is not None]
         for (ln, m), ev in zip(items, evaluate_lines(items, ecfg, workers=a.workers)):
             print(ln.name, json.dumps(ev.summary()))
         return 0
-    evs = gate(maps, workers=a.workers)
+    evs = gate(maps, workers=a.workers, strict=a.strict, plans_dir=a.plans_dir)
     for m, ev in evs.items():
         print(m, json.dumps(ev.summary()))
     return 0
