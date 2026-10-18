@@ -173,13 +173,19 @@ def test_bundles_pile(sgd, power, monkeypatch):
     assert len(spent) >= 5 and set(spent[:-1]) == {1}
 
 
-def test_red_hot_spikes_keeps_legacy_context(sgd):
-    """RHS is fired with the WS4 context the golden digests were recorded with (LEGACY_CONTEXT_POWERS)."""
-    m = sandbox_match(sgd, "TrackPower_RedHotSpikes")
+def test_red_hot_spikes_hits_camo(sgd, monkeypatch):
+    """RHS gets the full power context like the bundles (CWeapon::Fire: the tower's CanTargetCamo; audit E1): a camo
+    bloon on the pile is popped and costs pierce."""
+    power = "TrackPower_RedHotSpikes"
+    freeze_bloons(monkeypatch)
+    m = sandbox_match(sgd, power, core="py")
     x, y = point(m, mid(m))
-    assert activate(m, 0, "TrackPower_RedHotSpikes", x, y).accepted
+    assert activate(m, 0, power, x, y).accepted
     (p,) = projectiles(m)
-    assert p.pierce_left == 20 and not p.can_hit_camo and p.task_ref[0] == () and "task" in p.private
+    assert p.pierce_left == 20 and p.can_hit_camo and p.task_ref[0] == ("weapon", power, f"{power}.weapon")
+    bid = put(m, 0, "Red", mid(m) - 3, camo=True)
+    m.step(2)
+    assert not alive(m, 0, bid) and p.pierce_left == 19
 
 
 def _poly_dist(rt, x, y):  # noqa: ANN001, ANN202
