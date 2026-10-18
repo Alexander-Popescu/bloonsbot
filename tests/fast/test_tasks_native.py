@@ -77,6 +77,10 @@ def _scenarios(gd) -> dict[str, tuple[str, int, tuple, dict]]:
     farm = dataclasses.replace(farm, children=(_proj((_dmg(),), 3),))
     supply = _real(gd, "SupplyDropPlane", (0, 0, 0, 0), 0, (0,))  # RandomFire wait 1.5-2.5 s, not full range
     supply = dataclasses.replace(supply, children=(_aoe(30.0, 6),))
+    spikes = _real(gd, "SpikeFactory", (1, 1), 0, (0,))  # RandomFire path search, FireFullRange, UseRangeModifier
+    spikes = dataclasses.replace(spikes, children=(_proj((_dmg(),), 4),))  # (Forward instead of the MotionCurve pile)
+    trap = _real(gd, "MonkeyEngineer", (0, 0, 0, 0), 3, (0,))  # path search, x mod int(maxR), TargetIsWeaponTaskOrigin
+    trap = dataclasses.replace(trap, children=(_aoe(15.0, 3),))
     assassin = _real(gd, "BombTower", (0, 0, 1, 1, 1, 1), 1, (0, 1))  # TimerFire 0.1 s (MOAB Assassin)
     supavac = _real(gd, "Bloonchipper", (0, 0, 1, 1, 1, 1), 2, (1,))  # TimerFire 0.2 s, InitialTime 0, 40 loops
     supavac = dataclasses.replace(supavac, params={**supavac.params, "NumLoops": 6}, children=(_aoe(25.0, 4),))
@@ -89,6 +93,8 @@ def _scenarios(gd) -> dict[str, tuple[str, int, tuple, dict]]:
         "chain_on_hit": ("interchange", 30, (_proj((_dmg(), beacon, chain), 2),), {}),
         "randomfire_mortar": ("park", 25, (mortar,), {}),
         "randomfire_wait": ("mine", 28, (farm, supply, _proj((_dmg(),))), {"CooldownTime": 0.4}),
+        "randomfire_path": ("mine", 28, (spikes, trap), {"CooldownTime": 0.3}),
+        "randomfire_path_park": ("park", 25, (spikes, trap, _proj((_dmg(),))), {"CooldownTime": 0.5}),
         "shotdelay_native": ("park", 25, (T("MultiFire", {"FireCount": 5, "ShotDelay": 0.05, "AngleIncrement": 10.0,
                                                          "InitialOffset": -20.0}, (_proj((_dmg(),)),)),
                                          _proj((_dmg(), T("MultiFire", {"FireCount": 3, "ShotDelay": 0.1,
@@ -158,7 +164,8 @@ def _lockstep(gd, ms, ticks: int, actions=(), python_ticks: int = 0, every: int 
 #: the live kinds each synthetic scenario must create (else the scenario tests nothing)
 _EXPECT = {"timerfire_on_hit": {"timerfire"}, "timerfire_loops": {"timerfire"}, "aoe_duration": {"aoe"},
            "chain_root": {"chain"}, "chain_on_hit": {"chain"}, "randomfire_mortar": set(),
-           "randomfire_wait": {"randomfire"}, "shotdelay_native": {"timer"}, "effect_sub": {"effect"}}
+           "randomfire_wait": {"randomfire"}, "randomfire_path": set(), "randomfire_path_park": set(),
+           "shotdelay_native": {"timer"}, "effect_sub": {"effect"}}
 
 
 @pytest.mark.parametrize("name", sorted(_EXPECT))
@@ -167,6 +174,8 @@ def test_synthetic_task_zoo(gd, cfull, native_all, name):
     kinds, m = _lockstep(sgd, ms, 600)
     assert _EXPECT[name] <= kinds, kinds
     assert any(s.stats.get("damage_by_tower") for s in m.state.sides)
+    if name.startswith("randomfire_path"):  # the path search found the track (TowerState.flags["prev_target_pos"])
+        assert any(t.flags.get("prev_target_pos") for s in m.state.sides for t in s.towers.values())
 
 
 @pytest.mark.slow

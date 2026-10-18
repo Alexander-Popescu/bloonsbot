@@ -156,7 +156,8 @@ WAVE1_TOWER_TYPES: frozenset[str] = frozenset({"DartMonkey", "TackTower", "Dartl
                                                "MonkeyBuccaneer"})
 #: TowerState.flags keys the C++ tower code reads / writes (fs_weapons.cpp, fs_towers.cpp)
 NATIVE_TOWER_FLAGS: frozenset[str] = frozenset({"has_aura", "seq_groups", "seq_pos", "rotation_deg", "rot_game",
-                                                "can_rotate", "facing"})
+                                                "can_rotate", "facing",
+                                                "prev_target_pos"})  # [package 3] RandomFire path search
 #: WeaponState.private keys: FiresOnRoundEnd round count, [tv-super] weapon sprite angle and last fire direction
 NATIVE_WEAPON_PRIVATE: frozenset[str] = frozenset({"rounds_since_shot", "sprite_rot", "aim_dir"})
 #: ProjectileState.private keys of a native projectile (spawn_projectile's keys, then payload / hit id / the world
@@ -334,18 +335,18 @@ def _c_chain(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: d
 
 
 def _c_random_fire(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
-    """engine.tasks.core.random_fire: plain random points (Mortar, Farm, Supply Drop). The path search
-    (OnlyTargetPathLocations: Spike Factory, Engineer foam / trap) and the placement search
-    (OnlyTargetPlacementLocations: Engineer sentries, Ninja Shadow Double) are not ported."""
+    """engine.tasks.core.random_fire: random points (Mortar, Farm, Supply Drop) and the path search
+    (OnlyTargetPathLocations: Spike Factory, Engineer foam / trap, Spike Storm; fs_tasks.cpp find_nearest_path). The
+    placement search (OnlyTargetPlacementLocations: Engineer sentries, Ninja Shadow Double, both CreateTower) is not
+    ported."""
     p = task.params
-    if p.get("OnlyTargetPathLocations"):
-        raise SpecUnsupported("RandomFire.OnlyTargetPathLocations")
     if p.get("OnlyTargetPlacementLocations"):
         raise SpecUnsupported("RandomFire.OnlyTargetPlacementLocations")
     w = p.get("WaitTimeRange") or (0.0, 0.0)
     d["x3"] = _x3(rf_range=f32(float(p.get("Range", 10.0))),
                   rf_min_range=f32(float(p.get("MinimumRange", 0.0) or 0.0)), rf_wait0=float(w[0]),
-                  rf_wait1=float(w[1]) if len(w) > 1 else 0.0, rf_path_only=False, rf_place_only=False,
+                  rf_wait1=float(w[1]) if len(w) > 1 else 0.0,
+                  rf_path_only=bool(p.get("OnlyTargetPathLocations")), rf_place_only=False,
                   rf_full_range=bool(p.get("FireFullRange", False)),
                   rf_target_is_origin=bool(p.get("TargetIsWeaponTaskOrigin")))
     d["code"] = TT3_RANDOMFIRE
@@ -591,7 +592,10 @@ def ensure_map(gd: "GameData", data: Any, map_name: str, side: str, unknowns: An
         cum = np.ascontiguousarray(rt.cum, dtype=np.float32)
         packs.append((int(node), xs.tobytes(), ys.tobytes(), cum.tobytes(), int(len(cum)),
                       [(float(lo), float(hi)) for lo, hi in rt.underground], bool(rt.underground_left_open),
-                      float(rt.length), float(ox), float(oy)))
+                      float(rt.length), float(ox), float(oy),
+                      # [package 3] the side-local points (RandomFire path search: core._find_nearest_path)
+                      np.ascontiguousarray(rt.xs, dtype=np.float32).tobytes(),
+                      np.ascontiguousarray(rt.ys, dtype=np.float32).tobytes()))
     msd = gd.map(map_name).sides[side]
     pat = [tuple(int(i) for i in row) for row in msd.spawn_pattern] if msd.spawn_pattern else None
     lut = np.ascontiguousarray(route_length_lut(routes), dtype=np.float32)

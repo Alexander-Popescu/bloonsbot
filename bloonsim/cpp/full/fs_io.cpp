@@ -788,7 +788,10 @@ bool data_add_map(Data* D, PyObject* args) {
     i64 maxnode = -1;
     for (Py_ssize_t i = 0; i < rs.size(); i++) {
         Seq t(rs[i]);
-        if (!t.ok() || (t.size() != 8 && t.size() != 10)) { PyErr_SetString(PyExc_ValueError, "route tuple"); return false; }
+        if (!t.ok() || (t.size() != 8 && t.size() != 10 && t.size() != 12)) {
+            PyErr_SetString(PyExc_ValueError, "route tuple");
+            return false;
+        }
         i64 node, n;
         if (!as_i64(t[0], &node) || !as_i64(t[4], &n)) return false;
         Route r;
@@ -806,11 +809,14 @@ bool data_add_map(Data* D, PyObject* args) {
         double L;
         if (!as_f64(t[7], &L)) return false;
         r.length = (float)L;
-        if (t.size() == 10) {
+        if (t.size() >= 10) {
             double ox, oy;
             if (!as_f64(t[8], &ox) || !as_f64(t[9], &oy)) return false;
             r.ox = (float)ox;
             r.oy = (float)oy;
+        }
+        if (t.size() == 12) {  // [package 3] side-local points
+            if (!buf_copy(t[10], &r.lxs, n, "lxs") || !buf_copy(t[11], &r.lys, n, "lys")) return false;
         }
         maxnode = std::max(maxnode, node);
         m->route_nodes.push_back(node);

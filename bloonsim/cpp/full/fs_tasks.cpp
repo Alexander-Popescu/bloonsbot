@@ -626,7 +626,84 @@ static void random_point(LiveTask& rf, float max_r, const NodeExt3& x, float* ox
     *oy = F(F((float)std::sin((double)rad)) * rr);
 }
 
-// FireSubTasks @0x10041c10a (plain RandomFire: the path / placement searches are refused by the spec compiler)
+// engine.tasks.core._find_nearest_path (CPathManager::FindNearestPath @0x100241e8c, tolerance 15, underground
+// segments skipped; routes in start-node order); false = none within the tolerance
+static bool find_nearest_path(const Side& side, float px, float py, double* hx, double* hy) {
+    const MapSide* ms = side.ms;
+    if (!ms) return false;
+    std::vector<i64> nodes = ms->route_nodes;
+    std::sort(nodes.begin(), nodes.end());
+    float best_tol = 15.0f;
+    bool found = false;
+    for (i64 node : nodes) {
+        const Route* rt = ms->route(node);
+        if (!rt) continue;
+        size_t n = rt->cum.size();
+        if (rt->lxs.size() != n) continue;  // (never: static.py packs the local points)
+        float best_d2 = 3.4028234663852886e38f;
+        bool has_along = false;
+        float along = 0.0f;
+        for (size_t i = 0; i + 1 < n; i++) {
+            float c0 = rt->cum[i], c1 = rt->cum[i + 1];
+            if (c1 == c0 && (rt->lxs[i] != rt->lxs[i + 1] || rt->lys[i] != rt->lys[i + 1])) continue;  // teleport gap
+            bool ug = false;
+            for (auto& iv : rt->ug) {
+                if (rt->ug_left_open ? (c0 > iv.first && c0 <= iv.second) : (c0 >= iv.first && c0 < iv.second)) {
+                    ug = true;
+                    break;
+                }
+            }
+            if (ug) continue;
+            float ax = rt->lxs[i], ay = rt->lys[i], bx = rt->lxs[i + 1], by = rt->lys[i + 1];
+            float dx = F(bx - ax), dy = F(by - ay);
+            float ll = F(F(dx * dx) + F(dy * dy));
+            float tt = ll == 0.0f ? 0.0f : F(F(F(F(px - ax) * dx) + F(F(py - ay) * dy)) / ll);
+            tt = std::min(std::max(tt, 0.0f), 1.0f);  // Python min(max(t, 0), 1) (t finite here)
+            float cx = F(ax + F(dx * tt)), cy = F(ay + F(dy * tt));
+            float ex = F(cx - px), ey = F(cy - py);
+            float d2 = F(F(ex * ex) + F(ey * ey));
+            if (best_d2 >= d2) {
+                best_d2 = d2;
+                float seg = F((float)std::sqrt((double)ll));
+                float qx = F(cx - ax), qy = F(cy - ay);
+                float part = F((float)std::sqrt((double)F(F(qx * qx) + F(qy * qy))));
+                float frac = seg != 0.0f ? F(part / seg) : 0.0f;
+                along = lerp_f(c0, c1, frac);
+                has_along = true;
+            }
+        }
+        if (!has_along) continue;
+        float dist = F((float)std::sqrt((double)best_d2));
+        if (best_tol > dist) {
+            best_tol = dist;
+            float wx, wy;
+            bool u;
+            route_point(*rt, along, &wx, &wy, &u);  // RuntimeRoute.position_at
+            *hx = (double)wx;
+            *hy = (double)wy;
+            found = true;
+        }
+    }
+    return found;
+}
+
+// bloonsim.rng.Stream.randbelow on the match stream `name` (uniform, rejection)
+static i64 stream_randbelow(State& s, int name, u64 n) {
+    u64 rem = (u64)(((unsigned __int128)1 << 64) % n);
+    unsigned __int128 limit = ((unsigned __int128)1 << 64) - rem;
+    for (;;) {
+        u64 v = stream_next_u64(s, name);
+        if ((unsigned __int128)v < limit) return (i64)(v % n);
+    }
+}
+
+static int k_prev_target_pos() {
+    static int k = -1;
+    if (k < 0) k = intern("prev_target_pos");
+    return k;
+}
+
+// FireSubTasks @0x10041c10a (the placement search is refused by the spec compiler)
 static void random_fire_sub_tasks(Ctx& c, const TaskNode& n, TCtx& t, LiveTask& rf, double orx, double ory) {
     const NodeExt3& x = n.x;
     float rng = (float)x.rf_range;  // UseRangeModifier: identity without modifiers
@@ -634,6 +711,32 @@ static void random_fire_sub_tasks(Ctx& c, const TaskNode& n, TCtx& t, LiveTask& 
     float ox = (float)orx, oy = (float)ory;
     float offx, offy;
     random_point(rf, max_r, x, &offx, &offy);
+    if (rf.path_only) {
+        Side& side = *t.side;
+        double hx = 0, hy = 0;
+        bool hit = find_nearest_path(side, F(offx + ox), F(offy + oy), &hx, &hy);
+        int tries = 1;
+        while (!hit && tries <= 101) {
+            random_point(rf, max_r, x, &offx, &offy);
+            hit = find_nearest_path(side, F(offx + ox), F(offy + oy), &hx, &hy);
+            tries++;
+        }
+        Tower* tw = tctx_tower(t);
+        if (hit) {
+            offx = F(F((float)hx) - ox);
+            offy = F(F((float)hy) - oy);
+            if (tw) dset(tw->flags, k_prev_target_pos(), Val::tuple({Val::fl((double)offx), Val::fl((double)offy)}));
+        } else {
+            const Val* prev = tw ? dget(tw->flags, k_prev_target_pos()) : nullptr;
+            if (prev && prev->l.size() == 2 && F((float)val_num(&prev->l[0], 0.0)) != -1.0f) {
+                int name = intern("side" + std::to_string(side.index) + ".libc_rand");
+                i64 jx = stream_randbelow(c.s, name, 10) - 5;  // rand() % 10 - 5 (@0x10041c3aa)
+                i64 jy = stream_randbelow(c.s, name, 10) - 5;
+                offx = F(F((float)val_num(&prev->l[0], 0.0)) + (float)jx);
+                offy = F(F((float)val_num(&prev->l[1], 0.0)) + (float)jy);
+            }
+        }
+    }
     double px = (double)F(ox + offx), py = (double)F(oy + offy);
     struct Ch {
         double ox, oy, px, py;

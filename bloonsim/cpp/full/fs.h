@@ -219,6 +219,7 @@ struct Route {
     bool ug_left_open = false;
     float length = 0.0f;
     float ox = 0.0f, oy = 0.0f;  // field origin: route_point returns world - origin (side-local)
+    std::vector<float> lxs, lys;  // [package 3] the side-local points (RuntimeRoute.xs / ys: RandomFire path search)
 };
 
 struct MapSide {
