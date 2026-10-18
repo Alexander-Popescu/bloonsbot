@@ -700,13 +700,20 @@ def _node_powers(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], 
                                                           "IncomePerRBE", "IncomeCap")])
     elif code == TT_PW_BURST:
         d.update(multiplier=f32(float(p.get("MaxShotsMult", 1.0))), tower_filter=dict(p.get("TargetingFilter") or {}))
-    else:  # TT_PW_SPAWN: engine.tasks.powers.apply_bloon_spawn_modifier
+    else:  # TT_PW_SPAWN: engine.tasks.powers.apply_bloon_spawn_modifier (+ powers_bloon.apply_at_spawn)
+        from bloonsim.fast.powers import spawn_params_reason
+
         params = {k: v for k, v in p.items() if k != "Tasks"}
-        if set(params) - SPAWN_MOD_KEYS:
-            raise SpecUnsupported(f"ApplyBloonSpawnModifier keys {sorted(set(params) - SPAWN_MOD_KEYS)}")
-        if affects_flag(p.get("Affects", "PlayerSent")) != 4 or float(p.get("SpeedMultiplier", 1.0)) != 1.0:
-            raise SpecUnsupported("ApplyBloonSpawnModifier: not a PlayerSent price / eco modifier")
-        d.update(remaining=f32(float(p.get("Duration", 0.0))), sm_params=params)
+        why = spawn_params_reason(gd, params)
+        if why:
+            raise SpecUnsupported(f"ApplyBloonSpawnModifier: {why}")
+        affects = affects_flag(p.get("Affects", "PlayerSent"))
+        if affects == 0:
+            raise SpecUnsupported("ApplyBloonSpawnModifier.Affects (report_unimplemented)")
+        d.update(remaining=f32(float(p.get("Duration", 0.0))), sm_params=params, sm_affects=int(affects),
+                 sm_persists=int(p.get("Persists", -1)), sm_speed=float(p.get("SpeedMultiplier", 1.0)),
+                 sm_interval=float(p.get("IntervalMultiplier", 1.0)),
+                 sm_health=float(p.get("HealthMultiplier", 1.0)), sm_children=bool(p.get("AffectsChildren", True)))
     return d
 
 

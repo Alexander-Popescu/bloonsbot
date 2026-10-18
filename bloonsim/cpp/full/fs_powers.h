@@ -32,6 +32,7 @@ enum PwTaskType : int {
 enum PwStatusKind : int { PS_GENERIC = 0, PS_DMG_MULT = 1, PS_TIMED_MLD = 2 };
 struct Filter;
 struct StatusSpec;
+struct SmCache;  // fs_powers.cpp: SpawnModifier::cache (powers_bloon.apply_at_spawn's reads of the params)
 // live-task kinds of this package (fs.h TaskKind; the id is mirrored in Task::c.id so Task::id() finds it)
 enum PwTaskKind : int {
     TK_PW_PROFILE = 80,  // "sabotage_profile"
@@ -64,6 +65,9 @@ struct PwNode {
     // ApplyBloonSpawnModifier (remaining = f32(Duration)); broadcast StatusEffect (remaining = the task time)
     double remaining = 0.0;
     Dict sm_params;
+    i64 sm_affects = 4, sm_persists = -1;  // affects_flag(Affects), int(Persists)
+    double sm_speed = 1.0, sm_interval = 1.0, sm_health = 1.0;  // float(SpeedMultiplier / IntervalMultiplier / ...)
+    bool sm_children = true;               // bool(AffectsChildren)
     int ps_kind = PS_GENERIC;
     i64 root = 0;  // the root index of the task in the power weapon (its live task maps back by it)
     Val spec_obj;  // the TaskSpec (StatusTaskState.spec)
@@ -178,3 +182,7 @@ void pw_attach_round_duration(Ctx& c, Side& side, i64 modifier_task, const TCtx&
 // match.sends.quote with the sender's spawn modifiers: powers_bloon.send_cost_multiplier / the eco factors
 double pw_send_cost_mult(const Side& side, const Rules& r, bool camo, bool regrow, bool moab);
 double pw_send_eco(const Side& side, double eco);
+// engine.tasks.powers_bloon.apply_at_spawn (the CBloonManager::Add modifier loop): returns the (possibly upgraded)
+// type index; *health and *statuses updated, the modifiers' persists used up
+struct StatusInst;
+int pw_apply_at_spawn(Ctx& c, Side& side, int ti, bool sent, double* health, std::vector<StatusInst>* statuses);

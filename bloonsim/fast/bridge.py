@@ -402,7 +402,7 @@ def config_reason(config: Any, gd: "GameData") -> FallbackReason | None:
 def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
     """None when the C++ engine simulates ``ms`` exactly, else the first reason it cannot (yet), a
     :class:`~bloonsim.fast.FallbackReason` (a ``str`` whose value is the human detail)."""
-    from bloonsim.engine.tasks.powers_bloon import native_bloon_power
+    from bloonsim.fast.powers import bloon_power_reason
 
     R = FallbackReason
     for side in ms.sides:
@@ -436,7 +436,7 @@ def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
         for v in b.overflow.values():
             if type(v) is not float:
                 return R("bloons", "overflow type")
-        s = _bloon_power_reason(side)
+        s = _bloon_power_reason(side, gd)
         if s:
             return R("spawn_modifier", s)
         s = _stats_ok(side.stats)
@@ -463,8 +463,9 @@ def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
             pd = gd.powers.get(m.payload.get("power"))
             if pd is None or pd.category != "Bloon" or "x" in m.payload or "y" in m.payload:
                 return R("power", "bloon_boost payload")
-            if not native_bloon_power(gd, pd.type_name):
-                return R("power", f"bloon power {pd.type_name} (Python only)")
+            why = bloon_power_reason(gd, pd.type_name)  # [package 8] fs_match.cpp bloon_boost_arrival
+            if why:
+                return R("power", f"bloon power {why}")
     if ms.round.round_seed and not isinstance(ms.round.round_seed, int):
         return R("round", "round seed type")
     return None
@@ -528,6 +529,10 @@ def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
             pd = gd.powers.get(a.power) if type(a).__name__ == "ActivatePower" else None
             if pd is not None and pd.category != "Bloon":  # [package 8] the power's refusal (bloonsim/fast/powers.py)
                 return FallbackReason("action", f"ActivatePower {a.power}: {_power_action_reason(gd, a)}")
+            if pd is not None:
+                from bloonsim.fast.powers import bloon_power_reason
+
+                return FallbackReason("action", f"ActivatePower {bloon_power_reason(gd, a.power)}")
             return FallbackReason("action", f"{type(sa.action).__name__} (applied by the Python engine)")
     # [C3] a tower action fs_actions.cpp refused in its pre-tick check (tower_actions_precheck)
     placed: set[int] = set()
@@ -569,46 +574,27 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def _bloon_power_reason(side: Any) -> str | None:
-    """[pw-bloon] The C++ engine implements Bloon Boost-like spawn modifiers only (speed, PlayerSent, unlimited, no
-    filter; a second speed modifier replaces the first, the game keeps the first; no CRoundManager::RemoveModifier;
-    no empty Regen history)."""
-    from bloonsim.engine.tasks.powers_bloon import native_spawn_modifier
-    from bloonsim.fast.powers import native_price_modifier
+def _bloon_power_reason(side: Any, gd: "GameData") -> str | None:
+    """[pw-bloon] [package 8] fs_powers.cpp pw_apply_at_spawn applies every spawn modifier (filters, persists,
+    rank-ups, health, the first speed status, visual statuses, natural / sent) and fs_bloons.cpp's upkeep removes
+    the dropped IntervalMult copies from the sent queue; only the param shapes it cannot read are refused."""
+    from bloonsim.fast.powers import spawn_modifier_reason
 
-    speed = 0
     for m in side.spawn_modifiers:
-        if not native_spawn_modifier(m) and not native_price_modifier(m):  # [package 8] Budget Bloons
-            return f"spawn modifier {m.source} (Python only)"
-        speed += m.speed_multiplier != 1.0
-    if speed > 1:
-        return "overlapping speed spawn modifiers"
+        why = spawn_modifier_reason(gd, m)
+        if why:
+            return f"spawn modifier {m.source}: {why}"
     for w in side.spawner.send_queue:
         for wm in w.modifiers:
-            if wm.interval_multiplier != 1.0:
-                return "wave interval modifier"
-    for h in side.bloons.regrow_history.values():
-        if not h:
-            return "empty regrow history"
+            if type(wm.modifier_id) is not int or type(wm.interval_multiplier) is not float or \
+                    type(wm.remaining) is not float:
+                return "wave modifier field types"
     return None
 
 
 def _bloon_loadout_reason(ms: "MatchState", gd: "GameData", player: int) -> str | None:
-    """[pw-bloon] Native Bloon powers run in C++ only while two of their windows can never overlap on one field."""
-    from bloonsim.engine.tasks.powers_bloon import native_bloon_power
-    from bloonsim.match.powers import cooldown_of, power_weapon
-
-    bloon = [t.power for t in ms.players[player].powers
-             if (pd := gd.powers.get(t.power)) is not None and pd.category == "Bloon"]
-    if len(bloon) > 1:
-        return "several bloon powers"
-    for name in bloon:
-        if not native_bloon_power(gd, name):
-            continue
-        w = power_weapon(gd, gd.powers[name])
-        dur = max(float(t.params.get("Duration", 0.0)) for t in w.tasks if t.type == "ApplyBloonSpawnModifier")
-        if cooldown_of(ms, gd, player, name) < dur + 0.1:
-            return f"bloon power {name} can overlap itself"
+    """[pw-bloon] Every Bloon power's window may overlap another one natively now (package 8: the first speed status
+    wins, as AddStatusEffect with refresh 0); a power the C++ engine does not apply is refused at its activation."""
     return None
 
 
@@ -919,12 +905,12 @@ def pending_pack(sa: Any, gd: "GameData | None" = None) -> tuple:
     if type(a) is ActivatePower:
         kind = 2
         if gd is not None:
-            # [pw-bloon] fs_match native_kind applies every Bloon-category power as Bloon Boost; only the pure speed
-            # boosts are exact there, the others are applied by Python (kind 0 = not native)
-            from bloonsim.engine.tasks.powers_bloon import native_bloon_power
+            # [pw-bloon] [package 8] fs_match.cpp do_power posts an Opponent Bloon power's bloon_boost message, a Self
+            # one runs on the generic branch (fs_powers.cpp); the rest are applied by Python (kind 0 = not native)
+            from bloonsim.fast.powers import bloon_power_reason
 
             pd = gd.powers.get(a.power)
-            if pd is not None and pd.category == "Bloon" and not native_bloon_power(gd, a.power):
+            if pd is not None and pd.category == "Bloon" and bloon_power_reason(gd, a.power) is not None:
                 kind = 0
             elif pd is not None and pd.category != "Bloon" and _power_action_reason(gd, a) is not None:
                 kind = 0  # [package 8] only the powers fs_powers.cpp ports (bloonsim/fast/powers.py)

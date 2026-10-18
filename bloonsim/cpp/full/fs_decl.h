@@ -293,6 +293,8 @@ bool apply_status(Ctx& c, Side& side, i64 row, const StatusSpec& sp, bool has_sr
 void do_status_task(Ctx& c, const TaskNode& node, TCtx& t);  // run_task TT_STATUS
 std::shared_ptr<const StatusParams> boost_params(int source, i64 modifier_id);
 // fs_status_io.cpp
+// [package 8] status._filter_ok's view of a TargetingFilter object (false = a shape it cannot evaluate exactly)
+bool status_filter_from_py(PyObject* flt, StatusFilter* f, bool* has);
 bool status_spec_from_py(PyObject* params, StatusSpec* out);
 bool status_from_py(PyObject* tup, StatusInst* st, Bloons& b, std::vector<std::pair<PyObject*, int>>& memo);
 PyObject* status_to_py(const StatusInst& st, const Bloons& b, std::vector<PyObject*>& cache);

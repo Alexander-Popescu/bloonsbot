@@ -596,6 +596,8 @@ struct SpawnModifier {
     bool affects_children = true;
     i64 persists = -1;
     Dict params;
+    // [package 8] what engine.tasks.powers_bloon.apply_at_spawn reads from params (fs_powers.cpp, built on first use)
+    std::shared_ptr<const SmCache> cache;
 };
 
 struct RoundSlot {

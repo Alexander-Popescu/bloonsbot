@@ -24,6 +24,8 @@ int Tower, Bloon, Track, Ceramic, MOAB, ZOMG, BFB, Red, empty, both_dead, lives_
 int R_MATCH_OVER, R_UNKNOWN_SEND, R_SEND_LOCKED, R_MODIFIER_LOCKED, R_QUEUE_FULL, R_INSUFFICIENT_CASH, R_NOT_IN_LOADOUT,
     R_POWER_NO_USES, R_POWER_LOCKED, R_POWER_NOT_READY, R_UNSUPPORTED;
 }  // namespace K
+// [package 8] Mega Boost's hard-coded modifier (powers_bloon.apply_mega_boost)
+static int k_mega_boost, k_upgrade_bloon;
 
 void init_keys() {
     using namespace K;
@@ -59,6 +61,8 @@ void init_keys() {
     I(R_NOT_IN_LOADOUT, "not_in_loadout") I(R_POWER_NO_USES, "power_no_uses") I(R_POWER_LOCKED, "power_locked")
     I(R_POWER_NOT_READY, "power_not_ready") I(R_UNSUPPORTED, "unsupported")
 #undef I
+    k_mega_boost = intern("BloonPower_MegaBoost");
+    k_upgrade_bloon = intern("UpgradeBloon");
 }
 
 // ------------------------------------------------------------------------------------------------------------
@@ -251,6 +255,22 @@ static void bloon_boost_arrival(Ctx& c, const NetMsg& m) {
     i64 target = payload_int(m.payload, K::target, 1 - m.sender);
     i64 caster = payload_int(m.payload, K::caster, m.sender);
     Side& side = c.s.sides[target];
+    if (pname == k_mega_boost) {
+        // [pw-bloon] ActivateBloonBoost @0x1004d4f36: the hard-coded modifier (Persists -1, remaining 10.0,
+        // UpgradeBloon 1 up to ZOMG, Affects natural | sent), then ApplyModifierToWaves (affects & 4)
+        SpawnModifier mb;
+        mb.id = c.s.new_id();
+        mb.source = pname;
+        mb.owner_player = caster;
+        mb.remaining = f32(10.0);
+        mb.affects = 6;
+        mb.params.push_back(KV{k_upgrade_bloon, Val::in(1)});
+        side.spawn_modifiers.push_back(mb);
+        if (mb.affects & 4)
+            for (auto& w : side.spawner.send_queue)
+                w.modifiers.push_back(WaveModifier{mb.id, mb.interval_multiplier, f32(mb.remaining)});
+    }
+    if (!pd.has_spawn_mod) return;  // _fire_power_tasks: no ApplyBloonSpawnModifier task (Mega Boost: Effect only)
     SpawnModifier sm;
     sm.id = c.s.new_id();
     sm.source = pd.name;

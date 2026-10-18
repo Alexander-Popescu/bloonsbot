@@ -8,6 +8,11 @@ A power is native once its weapon (``match.powers.power_weapon``) compiles into 
 * category **Track** with ``PlacementMode: Tower`` (Red Hot Spikes, Bundles, Glue, Lots Of Glue, Acid): the drop
   point check, the transient power tower and ``powers_track.power_context`` (Red Hot Spikes: the legacy context).
 
+Category **Bloon** (B-141): an Opponent power is applied by fs_match.cpp's ``bloon_boost`` message (Mega Boost's
+hard-coded modifier, the weapon's ApplyBloonSpawnModifier) and fs_powers.cpp ``pw_apply_at_spawn`` (the
+``CBloonManager::Add`` modifier loop); a Self power (Camo Regrow Efficiency) takes the generic branch. Their routing is
+:func:`bloon_power_reason`.
+
 Every other power is refused with :func:`power_reason` (its ActivatePower tick runs on Python, a
 ``FallbackReason("action", ...)`` from ``bridge.due_action_reason``). Power projectiles in an imported state (task
 reference ``("weapon", folder, file)``, or none with the TaskSpec in ``private["task"]``) map back to the power spec
@@ -111,6 +116,10 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
         # Self: the generic branch (_fire_power_tasks on the caster's field, no tower); Opponent: "power_effect" +
         # _fire_mirror_tasks (match.powers.activate_power)
         kind, ref = (PW_ECONOMY if pd.targeting_side == "Self" else PW_ECO_OPP), ()
+    elif cat == "Bloon" and pd.targeting_side == "Self" and mode == "InstantUse":
+        # [pw-bloon] ActivateBloonBoost fires a TargetingSide Self power (Camo Regrow Efficiency) on the caster's own
+        # field: the generic branch, like an Economy Self power (the ApplyBloonSpawnModifier node: TT_PW_SPAWN)
+        kind, ref = PW_ECONOMY, ()
     elif cat == "Track" and mode == "InstantUse":
         types = sorted({t.type for t in w.tasks if t.type not in ("Effect", "TextEffect", "AddChildSprite",
                                                                   "ParticleEffect")})
@@ -388,6 +397,116 @@ def task_unpack(t: tuple) -> Any:
                                duration_round=t[7], end_round=t[8], elapsed=t[9], disable_abilities=t[10],
                                disable_powers=t[11], disable_selling=t[12], multiplier=t[13], source_mask=t[14],
                                kind="sabotage_profile", alive=t[15])
+
+
+# ---- Bloon powers (fs_powers.cpp pw_apply_at_spawn, fs_match.cpp bloon_boost_arrival) ------------------------------
+
+#: childless task types a bloon power weapon may hold besides ApplyBloonSpawnModifier (cosmetic: run_tasks skips them)
+_BLOON_COSMETIC = frozenset({"Effect", "TextEffect", "AddChildSprite", "ParticleEffect"})
+#: SpawnModifierInstance params fs_powers.cpp reads (powers_bloon.apply_at_spawn / send_cost_multiplier, the eco
+#: factors of match.sends.quote); every other key is stored verbatim and never read
+_SPAWN_NUM_KEYS = ("BloonCostMultiplier", "CamoCostMultiplier", "RegrowCostMultiplier", "IncomeNegativeMultiplier",
+                   "IncomePositiveMultiplier")
+
+
+def _filter_shape_ok(flt: Any) -> bool:
+    """fs_status_io.cpp filter_from_py reads ``flt`` exactly (status._filter_ok's view: Include / Exclude dicts with
+    BloonType / StatusEffect lists of str)."""
+    if not flt:
+        return True
+    if not isinstance(flt, dict):
+        return False
+    for side in ("Include", "Exclude"):
+        part = flt.get(side)
+        if not part:
+            continue
+        if not isinstance(part, dict):
+            return False
+        for k in ("BloonType", "StatusEffect"):
+            if k in part:
+                v = part[k]
+                if not isinstance(v, (list, tuple)) or not all(isinstance(x, str) for x in v):
+                    return False
+    return True
+
+
+def spawn_params_reason(gd: "GameData", p: dict) -> str | None:
+    """None when fs_powers.cpp applies a spawn modifier with params ``p`` exactly (pw_apply_at_spawn, the send price
+    and eco factors)."""
+    from bloonsim.constants import BLOON_TYPE_FLAGS
+    from bloonsim.engine.tasks.powers_bloon import RANK_INCREASES
+
+    if not isinstance(p, dict) or not all(isinstance(k, str) for k in p):
+        return "params shape"
+    for k in _SPAWN_NUM_KEYS:
+        if type(p.get(k, 1.0)) not in (int, float):
+            return f"{k} type"
+    if not _filter_shape_ok(p.get("TargetingFilter")):
+        return "TargetingFilter shape"
+    up = p.get("UpgradeBloon")
+    if up is not None and type(up) not in (int, float, bool):
+        return "UpgradeBloon type"
+    if up:
+        mx = p.get("UpgradeBloonMax")
+        if mx is not None and type(mx) is not str:
+            return "UpgradeBloonMax type"
+        names = set(gd.bloon_order)
+        if mx and (mx not in BLOON_TYPE_FLAGS or mx not in names):
+            return f"UpgradeBloonMax {mx!r}"
+        flag_names = {v: k for k, v in BLOON_TYPE_FLAGS.items()}
+        if not all(flag_names.get(f) in names for f in RANK_INCREASES.values()) or "ZOMG" not in names:
+            return "rank table type outside GameData"
+    for k in ("ParticleEffect", "CompoundEffect"):
+        if type(p.get(k)) not in (str, bool, type(None)):
+            return f"{k} type"
+    return None
+
+
+def bloon_power_reason(gd: "GameData", name: str) -> str | None:
+    """None when the C++ engine applies Bloon power ``name`` exactly: Opponent ones by the ``bloon_boost`` message
+    (fs_match.cpp do_power / bloon_boost_arrival: Mega Boost's hard-coded modifier, the weapon's one
+    ApplyBloonSpawnModifier), Self ones by the generic branch (compile_power_spec)."""
+    from bloonsim.engine.status import affects_flag
+    from bloonsim.engine.tasks.powers_bloon import MEGA_BOOST_POWER
+    from bloonsim.match.powers import power_weapon
+
+    pd = gd.powers.get(name)
+    if pd is None or pd.category != "Bloon":
+        return f"{name}: not a Bloon power"
+    if pd.targeting_side == "Self":
+        return power_reason(gd, name)
+    w = power_weapon(gd, pd)
+    if w is None:
+        return f"{name}: no weapon"
+    asm = [t for t in w.tasks if t.type == "ApplyBloonSpawnModifier"]
+    other = sorted({t.type for t in w.tasks if t.type != "ApplyBloonSpawnModifier"
+                    and (t.type not in _BLOON_COSMETIC or t.children)})
+    if other:
+        return f"{name}: weapon tasks {'/'.join(other)}"
+    if len(asm) > 1 or (name == MEGA_BOOST_POWER and asm):
+        return f"{name}: {len(asm)} ApplyBloonSpawnModifier tasks"
+    if asm:
+        t = asm[0]
+        if t.children:
+            return f"{name}: ApplyBloonSpawnModifier sub-tasks"
+        if affects_flag(t.params.get("Affects", "PlayerSent")) == 0:
+            return f"{name}: ApplyBloonSpawnModifier.Affects"
+        why = spawn_params_reason(gd, {k: v for k, v in t.params.items() if k != "Tasks"})
+        if why:
+            return f"{name}: {why}"
+    return None
+
+
+def spawn_modifier_reason(gd: "GameData", m: Any) -> str | None:
+    """None when fs_powers.cpp carries the live spawn modifier ``m`` exactly."""
+    if not all(type(getattr(m, k)) is int for k in ("id", "owner_player", "affects", "persists")):
+        return "spawn modifier field types"
+    if not all(type(getattr(m, k)) is float for k in ("remaining", "speed_multiplier", "interval_multiplier",
+                                                        "health_multiplier")) or type(m.affects_children) is not bool:
+        return "spawn modifier field types"
+    if not isinstance(m.source, str):
+        return "spawn modifier source"
+    return spawn_params_reason(gd, m.params)
 
 
 def native_price_modifier(m: Any) -> bool:

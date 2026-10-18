@@ -1,7 +1,8 @@
 """Wave 2 package 8: powers in the C++ engine (bloonsim/cpp/full/fs_powers.cpp).  [perf]
 
 ActivatePower is applied natively for the powers ``bloonsim/fast/powers.py`` compiles (the Tower Boost family, the
-placed Track powers: Red Hot Spikes, Bundles, Glue, Lots Of Glue, Acid; every Sabotage power; every Economy power):
+placed Track powers: Red Hot Spikes, Bundles, Glue, Lots Of Glue, Acid; every Sabotage power; every Economy power;
+the broadcast status tower powers; every Bloon power through pw_apply_at_spawn):
 the tracker / lock / cooldown checks, the drop-point / picked-tower checks, the transient power tower, the power
 weapon's task tree (TowerModifier tasks, power projectiles, sabotage profile tasks, the Economy tasks and their live
 states), the power NetMessages, the POWER_ACTIVATED event and the action result. Every other power is refused with a
@@ -30,10 +31,10 @@ NATIVE_POWERS = frozenset({
     "EconomyPower_GeneticallyEnhancedCrops", "EconomyPower_ImprovedEcoBoost", "EconomyPower_RubberToGold",
     "EconomyPower_SaltedWounds", "EconomyPower_SuperEcoBoost",
     "TowerPower_BigBloonBeatdown", "TowerPower_BigBloonBuster", "TowerPower_BigBloonSlow", "TowerPower_CamoShred",
-    "TowerPower_DamageBoost",
+    "TowerPower_DamageBoost", "BloonPower_CamoRegrowEfficiency",
 })
 ZOOS = ["power_meta", "power_tower", "power_track", "power_sabotage", "power_sabotage2", "power_eco", "power_eco2",
-        "power_status", "power_status2"]
+        "power_status", "power_status2", "power_bloon", "power_bloon2"]
 
 
 @pytest.fixture(scope="module")
@@ -174,9 +175,16 @@ def test_compile_verdicts(gd, cfull):
     assert "seeded tower selection" in verdict["TowerPower_MegaBoost"]
     assert "weapon target" in verdict["TowerPower_Snipe"]
     assert "task:TimerFire" in verdict["TrackPower_ExplodingMegaPineapples"]
+    from bloonsim.fast.powers import bloon_power_reason
+
     for name, why in verdict.items():
-        if gd.powers[name].category == "Bloon":
-            assert why and "not ported" in why, (name, why)
+        pd = gd.powers[name]
+        if pd.category == "Bloon":
+            # [package 8] Opponent Bloon powers: the bloon_boost message (fs_match.cpp), not a compiled spec; every
+            # one is applied natively (Mega Boost's hard-coded modifier included)
+            assert bloon_power_reason(gd, name) is None, (name, bloon_power_reason(gd, name))
+            if pd.targeting_side != "Self":
+                assert why and "not ported" in why, (name, why)
 
 
 def test_sabotage_gates(gd, cfull, nset):
@@ -361,6 +369,41 @@ def test_broadcast_statuses(gd, cfull, nset, name, bits):
     assert want <= seen, (want, seen)
 
 
+@pytest.mark.parametrize("name", ["power_bloon", "power_bloon2"])
+def test_bloon_power_effects(gd, cfull, nset, name):
+    """[package 8] The Bloon power zoos exercise pw_apply_at_spawn natively (strict, digest-equal every 3 ticks):
+    filtered speed statuses, the MOAB trail status (1<<35), modifiers used up (persists 0), Mega Boost's natural
+    modifier, interval modifiers on queued sent waves, rank-ups that empty a regrow history."""
+    from bloonsim.constants import STATUS_FLAGS
+
+    z, st, acts = _zoo(gd, name)
+    m, r = _pair(gd, st)
+    _submit(m, r, acts)
+    seen = set()
+    for i in range(1500):
+        m.step(1)
+        r.step(1)
+        for s in m.state.sides:
+            seen |= {"persists0" for sm in s.spawn_modifiers if sm.persists == 0}  # dropped by the next upkeep
+            if i % 3:
+                continue
+            for sts in s.bloons.statuses.values():
+                for bit, x in sts.items():
+                    seen.add(bit)
+                    if "TargetingFilter" in x.params:
+                        seen.add("filter")
+            seen |= {"natural" for sm in s.spawn_modifiers if sm.affects & 2}
+            seen |= {"interval" for w in s.spawner.send_queue for wm in w.modifiers if wm.interval_multiplier != 1.0}
+            seen |= {"empty_hist" for h in s.bloons.regrow_history.values() if not h}
+        if i % 3 == 2:
+            assert r.digest() == m.digest(), m.tick
+    assert r.python_ticks == 0
+    want = {STATUS_FLAGS["BloonSpeedBoost"], STATUS_FLAGS["BloonSpeedBoostEffect"], "filter", "natural", "interval"}
+    if name == "power_bloon":
+        want |= {STATUS_FLAGS["MOABSpeedBoostEffect"], "persists0", "empty_hist"}
+    assert want <= seen, want - seen
+
+
 def test_budget_bloons_send_price(gd, cfull, nset):
     """Budget Bloons halves the caster's send price and eco loss natively (match.sends.quote's spawn-modifier
     factors in fs_match.cpp do_send); the other player pays full price."""
@@ -392,7 +435,8 @@ def test_budget_bloons_send_price(gd, cfull, nset):
     ("power_sabotage", {"sabotage_power"}, {"sabotage_profile"}),
     ("power_eco", set(), {"income_over_time", "cash_per_pop", "tower_modifier_round_duration"}),
     ("power_eco2", {"power_effect", "opponent_bloon_leaks"}, {"cash_for_leaks"}),
-    ("power_status", set(), {"status_on_spawn"})])
+    ("power_status", set(), {"status_on_spawn"}),
+    ("power_bloon", {"bloon_boost"}, set())])
 def test_power_state_round_trip(gd, cfull, nset, name, nets, kinds):
     """In-flight power messages and live power tasks survive a C++ import / export unchanged; a Rollout started from
     each state with a new kind in it stays digest-equal."""
@@ -432,11 +476,11 @@ def _stream(gd, seed: int, ticks: int, map_name: str = "park"):
     from tests.fast.zoos import _ready_powers, power_point
 
     z, st, _ = _zoo(gd, "power_meta", map=map_name)
-    _ready_powers(gd, st, tuple(sorted(NATIVE_POWERS)))
+    names = sorted(NATIVE_POWERS | {n for n, pd in gd.powers.items() if pd.category == "Bloon"})  # [package 8]
+    _ready_powers(gd, st, tuple(names))
     for p in st.players:
         p.cash = 1e6
     rng = random.Random(seed)
-    names = sorted(NATIVE_POWERS)
     acts = []
     for dt in range(1, ticks, 7):
         p = rng.randrange(2)
@@ -499,7 +543,7 @@ def test_power_sweep(gd, cfull, nset, map_):
     for name in sorted(gd.powers):
         z, st, _ = _zoo(gd, "power_meta", map=map_, powers=())
         _ready_powers(gd, st, (name,))
-        for pl in st.players:  # one Bloon power per loadout (bridge: "several bloon powers")
+        for pl in st.players:  # one Bloon power per loadout (the sweep tests each power alone)
             if gd.powers[name].category == "Bloon":
                 pl.powers = [t for t in pl.powers if gd.powers[t.power].category != "Bloon" or t.power == name]
         pd = gd.powers[name]

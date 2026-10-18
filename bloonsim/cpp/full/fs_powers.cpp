@@ -473,7 +473,10 @@ bool pw_node_from(PyObject* d, TaskNode* n) {
         }
         case TT_PW_SPAWN: {
             PyObject* sp = getk(d, "sm_params");
-            ok = sp && dk_f64(d, "remaining", &s->remaining) && dict_from_py(sp, &s->sm_params);
+            ok = sp && dk_f64(d, "remaining", &s->remaining) && dict_from_py(sp, &s->sm_params) &&
+                 dk_i64(d, "sm_affects", &s->sm_affects) && dk_i64(d, "sm_persists", &s->sm_persists) &&
+                 dk_f64(d, "sm_speed", &s->sm_speed) && dk_f64(d, "sm_interval", &s->sm_interval) &&
+                 dk_f64(d, "sm_health", &s->sm_health) && dk_bool(d, "sm_children", &s->sm_children);
             break;
         }
         case TT_PW_STATUS: {
@@ -629,7 +632,8 @@ bool pw_place_gate(Ctx& c, const PendingAction& a, int player, double base, Acti
 namespace KP {
 static int copy_eco, per_leak, power_effect, opponent_bloon_leaks, leaks, pop_observers, leak_observers, cash_power,
     cash_pop, cash_per_leak, pop, income_over_time, cash_per_pop, cash_for_leaks, BloonCostMultiplier,
-    CamoCostMultiplier, RegrowCostMultiplier, IncomeNegativeMultiplier, IncomePositiveMultiplier;
+    CamoCostMultiplier, RegrowCostMultiplier, IncomeNegativeMultiplier, IncomePositiveMultiplier, TargetingFilter,
+    UpgradeBloon, UpgradeBloonMax, ParticleEffect, CompoundEffect;
 // the status params keys of powers_tower.apply_power_status
 static int Duration, Status, Multiplier, Add, NumPersists, DamageMultiplier, Kill, flag_0x74, RemoveOnPop, timed,
     MultiLayerDamage;
@@ -645,6 +649,8 @@ static void init_keys_eco() {
     I(cash_per_pop, "cash_per_pop") I(cash_for_leaks, "cash_for_leaks") I(BloonCostMultiplier, "BloonCostMultiplier")
     I(CamoCostMultiplier, "CamoCostMultiplier") I(RegrowCostMultiplier, "RegrowCostMultiplier")
     I(IncomeNegativeMultiplier, "IncomeNegativeMultiplier") I(IncomePositiveMultiplier, "IncomePositiveMultiplier")
+    I(TargetingFilter, "TargetingFilter") I(UpgradeBloon, "UpgradeBloon") I(UpgradeBloonMax, "UpgradeBloonMax")
+    I(ParticleEffect, "ParticleEffect") I(CompoundEffect, "CompoundEffect")
     I(Duration, "Duration") I(Status, "Status") I(Multiplier, "Multiplier") I(Add, "Add") I(NumPersists, "NumPersists")
     I(DamageMultiplier, "DamageMultiplier") I(Kill, "Kill") I(flag_0x74, "flag_0x74") I(RemoveOnPop, "RemoveOnPop")
     I(timed, "timed") I(MultiLayerDamage, "MultiLayerDamage")
@@ -975,13 +981,18 @@ static void eco_run_task(Ctx& c, const PwNode& n, TCtx& t) {
         }
         case TT_PW_BURST: burst_fire(c, n, t); return;
         case TT_PW_STATUS: status_fire(c, n, t); return;
-        case TT_PW_SPAWN: {  // engine.tasks.powers.apply_bloon_spawn_modifier (PlayerSent, speed 1.0)
+        case TT_PW_SPAWN: {  // engine.tasks.powers.apply_bloon_spawn_modifier
             SpawnModifier sm;
             sm.id = c.s.new_id();
             sm.source = t.power >= 0 ? t.power : K::empty;
             sm.owner_player = owner;
             sm.remaining = n.remaining;
-            sm.affects = 4;
+            sm.affects = n.sm_affects;
+            sm.speed_multiplier = n.sm_speed;
+            sm.interval_multiplier = n.sm_interval;
+            sm.health_multiplier = n.sm_health;
+            sm.affects_children = n.sm_children;
+            sm.persists = n.sm_persists;
             sm.params = n.sm_params;
             side.spawn_modifiers.push_back(sm);
             for (auto& w : side.spawner.send_queue)
@@ -1129,6 +1140,159 @@ double pw_send_eco(const Side& side, double eco) {
         pos = f32(pos * f32(param_f(x.params, KP::IncomePositiveMultiplier)));
     }
     return f32(eco * (eco < 0.0 ? neg : pos));
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// Bloon powers at spawn (engine.tasks.powers_bloon.apply_at_spawn: the CBloonManager::Add modifier loop)
+// ------------------------------------------------------------------------------------------------------------
+
+// what apply_at_spawn reads from a modifier's params (immutable; built on the first spawn the modifier sees: a
+// TargetingFilter is a Python dict (an OBJ value), and a field with OBJ spawn-modifier params keeps the GIL)
+struct SmCache {
+    bool has_filter = false;
+    StatusFilter filter;
+    i64 upgrade = 0;           // int(p.get("UpgradeBloon", 0) or 0)
+    i64 upgrade_max = 0x4000;  // BLOON_TYPE_FLAGS[p.get("UpgradeBloonMax") or "ZOMG"]
+    bool particle = false, compound = false;  // bool(p.get("ParticleEffect")), bool(p.get("CompoundEffect"))
+    std::shared_ptr<const StatusParams> P;  // {"source", "modifier_id"} (+ "TargetingFilter")
+};
+
+static const u64 ST_MOAB_SPEED_FX = 1ull << 35;  // STATUS_FLAGS["MOABSpeedBoostEffect"]
+static const i64 MOAB_CLASS_MIN_FLAG = 0x1000;
+
+// apply_rank_increase_to_bloon::rank_increases (powers_bloon.RANK_INCREASES)
+static i64 rank_next(i64 f) {
+    switch (f) {
+        case 0x2: return 0x4;
+        case 0x4: return 0x8;
+        case 0x8: return 0x10;
+        case 0x10: return 0x20;
+        case 0x20: return 0x40;
+        case 0x40: return 0x200;
+        case 0x80: return 0x200;
+        case 0x100: return 0x400;
+        case 0x200: return 0x400;
+        case 0x400: return 0x800;
+        case 0x800: return 0x1000;
+        case 0x1000: return 0x2000;
+        case 0x2000: return 0x4000;
+        default: return f;
+    }
+}
+
+static int type_of_flag(const Data& d, i64 f) {
+    for (size_t i = 0; i < d.bloons.size(); i++)
+        if (d.bloons[i].flag == f) return (int)i;
+    return -1;
+}
+
+// powers_bloon.rank_increase: unchanged when flag >= max; else n table steps, then min(flag, max)
+static int rank_increase(const Data& d, int ti, i64 n, i64 mx) {
+    i64 cur = d.bloons[(size_t)ti].flag;
+    if (cur >= mx) return ti;
+    for (i64 i = 0; i < n; i++) cur = rank_next(cur);
+    int r = type_of_flag(d, cur < mx ? cur : mx);
+    return r >= 0 ? r : ti;  // bridge: every flag of the table is a GameData bloon type
+}
+
+static const SmCache& sm_cache(const Data& d, SpawnModifier& m) {
+    if (m.cache) return *m.cache;
+    auto cc = std::make_shared<SmCache>();
+    const Val* f = dget(m.params, KP::TargetingFilter);
+    Val fv;
+    if (f && f->truthy()) {
+        // a TargetingFilter dict (OBJ): status._filter_ok's view (the bridge refuses a shape it cannot read)
+        if (f->t == Val::OBJ && status_filter_from_py(f->o, &cc->filter, &cc->has_filter)) fv = *f;
+        else cc->has_filter = false;
+    }
+    if (const Val* u = dget(m.params, KP::UpgradeBloon)) {
+        if (u->t == Val::INT) cc->upgrade = u->i;
+        else if (u->t == Val::FLT) cc->upgrade = py_int(u->f);
+        else if (u->t == Val::BOOL) cc->upgrade = u->b;
+    }
+    if (const Val* mx = dget(m.params, KP::UpgradeBloonMax)) {
+        if (mx->t == Val::STR && !str_of(mx->s).empty()) {
+            int ti = d.type_of(mx->s);
+            if (ti >= 0) cc->upgrade_max = d.bloons[(size_t)ti].flag;
+        }
+    }
+    const Val* pe = dget(m.params, KP::ParticleEffect);
+    cc->particle = pe && pe->truthy();
+    const Val* ce = dget(m.params, KP::CompoundEffect);
+    cc->compound = ce && ce->truthy();
+    auto p = std::make_shared<StatusParams>();
+    p->d.push_back(KV{K::source, Val::st(m.source)});
+    p->d.push_back(KV{K::modifier_id, Val::in(m.id)});
+    if (cc->has_filter) {
+        p->d.push_back(KV{KP::TargetingFilter, fv});
+        p->has_filter = true;
+        p->filter = cc->filter;
+    }
+    cc->P = std::move(p);
+    m.cache = cc;
+    return *m.cache;
+}
+
+int pw_apply_at_spawn(Ctx& c, Side& side, int ti, bool sent, double* health, std::vector<StatusInst>* statuses) {
+    const Data& d = c.d;
+    int orig = ti, cur = ti;
+    auto have = [&](u64 bit) {
+        for (auto& s : *statuses)
+            if (s.bit == bit) return true;
+        return false;
+    };
+    for (auto& m : side.spawn_modifiers) {
+        i64 a = m.affects;
+        if (!(((a & 4) && sent) || ((a & 2) && !sent))) continue;
+        const SmCache& cc = sm_cache(d, m);
+        if (cc.has_filter && !status_filter_ok(cc.filter, d.bloons[(size_t)cur].name, 0)) continue;
+        if (m.persists != -1) {
+            if (m.persists <= 0) continue;
+            m.persists -= 1;
+        }
+        if (cc.upgrade > 0) cur = rank_increase(d, cur, cc.upgrade, cc.upgrade_max);
+        if (m.health_multiplier != 1.0) *health = f32(*health * f32(m.health_multiplier));
+        i64 layers = m.affects_children ? -1 : 1;
+        double rem = f32(m.remaining);
+        if (m.speed_multiplier != 1.0 && !have(ST_BLOON_SPEED_BOOST)) {  // AddStatusEffect refresh 0: the first wins
+            StatusInst st;
+            st.bit = ST_BLOON_SPEED_BOOST;
+            st.remaining = rem;
+            st.layers_left = layers;
+            st.speed_scale = f32(m.speed_multiplier);
+            st.has_src_player = true;
+            st.source_player = m.owner_player;
+            st.P = cc.P;
+            st.duration = rem;
+            statuses->push_back(std::move(st));
+        }
+        if (cc.particle && !have(ST_SPEED_FX)) {  // step 7a: CParticleEffectStatusEffect (0x200000)
+            StatusInst fx;
+            fx.bit = ST_SPEED_FX;
+            fx.remaining = rem;
+            fx.layers_left = layers;
+            fx.has_src_player = true;
+            fx.source_player = m.owner_player;
+            fx.P = cc.P;
+            fx.duration = rem;
+            statuses->push_back(std::move(fx));
+        }
+        if (cc.compound && d.bloons[(size_t)cur].flag >= MOAB_CLASS_MIN_FLAG && !have(ST_MOAB_SPEED_FX)) {
+            StatusInst fx;  // step 7b: CVisualStatusEffect(1<<35, remaining, one layer)
+            fx.bit = ST_MOAB_SPEED_FX;
+            fx.remaining = rem;
+            fx.layers_left = 1;
+            fx.has_src_player = true;
+            fx.source_player = m.owner_player;
+            fx.P = cc.P;
+            fx.duration = rem;
+            statuses->push_back(std::move(fx));
+        }
+    }
+    if (cur != orig && sent && d.bloons[(size_t)cur].flag >= MOAB_CLASS_MIN_FLAG &&
+        MOAB_CLASS_MIN_FLAG > d.bloons[(size_t)orig].flag && side.round.round < d.rules.difficulty_moab_full_strength_round)
+        *health = f32(*health * 0.5);  // SENT_MOAB_HEALTH_FACTOR: the halving tests the final type (0x100109d8a)
+    return cur;
 }
 
 static int eco_power_effect_key() { return KP::power_effect; }

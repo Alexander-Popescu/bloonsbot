@@ -573,35 +573,28 @@ def test_mega_boost_upgrades_natural_and_sent_for_ten_seconds(gdf):
 # C++ full engine routing
 # ------------------------------------------------------------------------------------------------------------------
 
-def test_native_bloon_powers_are_the_pure_speed_boosts(gdf):
-    from bloonsim.engine.tasks.powers_bloon import native_bloon_power
+def test_every_bloon_power_is_native(gdf):
+    """[package 8] fs_powers.cpp pw_apply_at_spawn (and Mega Boost's hard-coded modifier in fs_match.cpp) apply every
+    Bloon power exactly."""
+    from bloonsim.fast.powers import bloon_power_reason
 
-    native = {p for p in BLOON_POWERS if native_bloon_power(gdf, p)}
-    assert native == {"BloonPower_Boost", "BloonPower_ImprovedBoost", "BloonPower_LongBoost", "BloonPower_SuperBoost"}
+    assert {p: bloon_power_reason(gdf, p) for p in BLOON_POWERS} == {p: None for p in BLOON_POWERS}
 
 
 @pytest.mark.parametrize("power", BLOON_POWERS[1:])
-def test_bridge_routes_new_modifiers_to_python(gdf, power):
-    from bloonsim.engine.tasks.powers_bloon import native_bloon_power
+def test_bridge_routes_bloon_powers_natively(gdf, power):
     from bloonsim.fast import bridge
     from bloonsim.match.actions import ActivatePower, StampedAction
 
     sa = StampedAction(tick=0, player=0, seq=0, action=ActivatePower(power))
-    kind = bridge.pending_pack(sa, gdf)[4]
-    assert kind == (2 if native_bloon_power(gdf, power) else 0)
+    assert bridge.pending_pack(sa, gdf)[4] == 2
     if power == "BloonPower_MegaBoost":
-        return
+        return  # banned in FreePowerups (the zoos power_bloon / power_bloon2 run it natively)
     m = _armed(gdf, power)
-    reason = bridge.check_supported(m.state, gdf)
-    if native_bloon_power(gdf, power):
-        assert reason is None
-    elif power == "BloonPower_CamoRegrowEfficiency":
-        # [package 8] its live spawn modifier only scales the caster's camo / regrow send price, which fs_match.cpp
-        # do_send applies (fs_powers.cpp pw_send_cost_mult): the state is native (the activation itself is not)
-        assert reason is None
+    assert bridge.check_supported(m.state, gdf) is None
+    if power == "BloonPower_CamoRegrowEfficiency":
+        # its live spawn modifier scales the caster's camo / regrow send price (fs_powers.cpp pw_send_cost_mult)
         _assert_sends_native(m, gdf)
-    else:
-        assert reason is not None  # pw-bloon's "Python only" refusal
 
 
 def _assert_sends_native(m, gdf):
@@ -636,24 +629,36 @@ def _assert_sends_native(m, gdf):
     assert spent[0] != spent[1], (spent, got, st.sides[0].round.round)  # the caster's sends: the modifier's price
 
 
-def test_bridge_refuses_empty_regrow_history_and_overlap(gdf):
+def test_bridge_empty_regrow_history_and_overlap_native(gdf):
+    """[package 8] An upgraded bloon's empty Regen history (fs_bloons.cpp pop_one pushes the child type) and two
+    overlapping speed modifiers (the first status wins) run natively, digest-equal; an unreadable TargetingFilter is
+    refused."""
+    from bloonsim import fast
     from bloonsim.engine.state import SpawnModifierInstance
     from bloonsim.fast import bridge
+    from bloonsim.match.match import Match
+    from bloonsim.match.snapshot import clone_state, state_digest
 
     m = _armed(gdf, "BloonPower_UpgradeBloons")
     bid, _ = _spawn(m, gdf, "Red", regrow=True)
-    m.state.sides[1].spawn_modifiers.clear()
-    # [status] every status runs in fs_status.cpp (the visual status with the power's filter in its params too), so
-    # the empty Regen history is the refusal with or without it
-    assert bridge.check_supported(m.state, gdf) == "empty regrow history"
-    del m.state.sides[1].bloons.statuses[bid]
-    assert bridge.check_supported(m.state, gdf) == "empty regrow history"
-    m = _armed(gdf, "BloonPower_Boost")
+    assert m.state.sides[1].bloons.regrow_history[bid] == ()
     assert bridge.check_supported(m.state, gdf) is None
-    m.state.sides[1].spawn_modifiers.append(SpawnModifierInstance(
-        id=-7, source="BloonPower_Boost", owner_player=0, remaining=f32(5.0), affects=4, speed_multiplier=1.2,
-        params=dict(m.state.sides[1].spawn_modifiers[0].params)))
-    assert bridge.check_supported(m.state, gdf) == "overlapping speed spawn modifiers"
+    m2 = _armed(gdf, "BloonPower_Boost")
+    m2.state.sides[1].spawn_modifiers.append(SpawnModifierInstance(
+        id=-7, source="BloonPower_SuperBoost", owner_player=0, remaining=f32(5.0), affects=4, speed_multiplier=1.5,
+        params=dict(m2.state.sides[1].spawn_modifiers[0].params)))
+    assert bridge.check_supported(m2.state, gdf) is None
+    if fast.available():
+        for st in (m.state, m2.state):
+            py = Match.from_state(clone_state(st), gdf)
+            r = fast.Rollout(clone_state(st), gdf, require_native=True)
+            for _ in range(240):
+                py.step(1)
+                r.step(1)
+                assert r.digest() == state_digest(py.state), py.tick
+            assert r.python_ticks == 0
+    m2.state.sides[1].spawn_modifiers[-1].params["TargetingFilter"] = {"Include": {"BloonType": "Red"}}
+    assert bridge.check_supported(m2.state, gdf) == "spawn modifier BloonPower_SuperBoost: TargetingFilter shape"
 
 
 @pytest.mark.parametrize("power", ("BloonPower_CrowdedBloons", "BloonPower_UpgradeBloons", "BloonPower_SuperBoost"))
