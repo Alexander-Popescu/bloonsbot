@@ -301,6 +301,31 @@ def _pairs(front: Sequence[SendVariant], max_pairs: int) -> list[tuple[SendVaria
     return out[:max(0, max_pairs)]
 
 
+def order_plans(plans: Sequence[RushPlan]) -> list[RushPlan]:
+    """The cheap-prior order: by level (coarse first); within a level round-robin over the threat tag sets
+    (camo, regrow, lead, ceramic, MOAB-class ... : the best plan of every tag set before any tag set's second, so
+    a board without camo detection meets a camo plan early even when camo sends have a poor RBE per $), inside a
+    tag set round-robin over compositions (boost and spacing variants of one composition do not crowd out the
+    others), then prior score, RBE, cost, key."""
+    by_comp: dict[tuple, list[RushPlan]] = {}
+    for p in plans:
+        by_comp.setdefault((p.level, p.composition), []).append(p)
+    crank: dict[str, int] = {}
+    for g in by_comp.values():
+        g.sort(key=lambda p: (-p.prior, -p.rbe, p.cost, p.key))
+        for i, p in enumerate(g):
+            crank[p.key] = i
+    by_tags: dict[tuple, list[RushPlan]] = {}
+    for p in plans:
+        by_tags.setdefault((p.level, tuple(sorted(p.tags))), []).append(p)
+    trank: dict[str, int] = {}
+    for g in by_tags.values():
+        g.sort(key=lambda p: (crank[p.key], -p.prior, -p.rbe, p.cost, p.key))
+        for i, p in enumerate(g):
+            trank[p.key] = i
+    return sorted(plans, key=lambda p: (p.level, trank[p.key], -p.prior, -p.rbe, p.cost, p.key))
+
+
 def enumerate_sends(round: int, cash: float, eco_state: SenderView, unlocked: Sequence[SendVariant],
                     powers: PowerAvail | None = None,
                     spacing_options: Sequence[SpacingOption | str] | str = DEFAULT_SPACINGS,
@@ -399,8 +424,7 @@ class Lattice:
                     counts = [max(1, int(c * k)) for c in counts]
                 for p in self._build(comp, counts, shares, frac, level, sps, self.modes):
                     plans.setdefault(p.key, p)
-        out = sorted(plans.values(), key=lambda p: (p.level, -p.prior, -p.rbe, p.cost, p.key))
-        return out[:max(0, int(max_plans))]
+        return order_plans(list(plans.values()))[:max(0, int(max_plans))]
 
     def siblings(self, plan: RushPlan, steps: int = 8) -> list[RushPlan]:
         """Cheaper plans of ``plan``'s family: every count scaled by k / ``steps`` (k = 1 .. steps - 1, at least

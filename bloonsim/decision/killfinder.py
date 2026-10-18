@@ -164,6 +164,7 @@ class KillBudget:
     stop_at_first_robust: bool = True
     baseline: bool = True
     prune_margin: float | None = 0.25
+    cost_prune: bool = True  # skip plans costing >= the best robust kill (off: exhaustive checks)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -507,19 +508,21 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
         if b.verdict == "kill":
             return finish("already")
 
-    failures: list[PlanVerdict] = []
+    #: (plan, lives taken, how): forks that did not kill (held / unresolved), for the subset pruning; "how" is
+    #: "" for the no-reaction fork and "reactions" for a kill that the combined reactions held
+    failures: list[tuple[RushPlan, int, str]] = []
+    reported: set[tuple] = set()  # compositions whose single reactions were already reported
     done: set[str] = set()
 
     def pruned(p: RushPlan) -> str:
-        if res.best is not None and p.cost >= res.best.plan.cost:
+        if bud.cost_prune and res.best is not None and p.cost >= res.best.plan.cost:
             return "cost"
         if bud.prune_margin is not None:
             gate = (1.0 - float(bud.prune_margin)) * kf.lives0
-            for f in failures:
-                q = f.plan
+            for q, taken, how in failures:
                 if (q.family[:1] == p.family[:1] and q.spacing == p.spacing and _boost_le(p, q)
-                        and p.counts_le(q) and f.lives_taken < gate):
-                    return f"subset of {q.key}"
+                        and p.counts_le(q) and taken < gate):
+                    return f"subset of {q.key}" + (f" ({how})" if how else "")
         return ""
 
     def robust(v: PlanVerdict) -> bool:
@@ -535,7 +538,11 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
             v.robust = True
             return True
         v.robust = False
-        if bud.report_reactions:
+        v.note = (v.note + "; " if v.note else "") + f"reactions: {f.lives_taken} lives taken"
+        if f.verdict in ("held", "unresolved"):  # what a reacting defender survives: prune its subsets too
+            failures.append((v.plan, f.lives_taken, "reactions"))
+        if bud.report_reactions and v.plan.composition not in reported:
+            reported.add(v.plan.composition)
             for r in kf.reactions:
                 if not left():
                     break
@@ -553,7 +560,7 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
             elif not ok and (res.fragile is None or p.cost < res.fragile.plan.cost):
                 res.fragile = v
         elif v.verdict in ("held", "unresolved"):
-            failures.append(v)
+            failures.append((p, v.lives_taken, ""))
         return v
 
     def refine(v: PlanVerdict) -> None:
