@@ -98,8 +98,10 @@ class StreamSpec:
 #: tests/ci/test_engine_diff_streams.py runs these (fast: tools/ci_local.py; slow: -m slow)
 PRESETS: dict[str, list[StreamSpec]] = {
     "fast": [StreamSpec("meta", m, 1, rounds=6) for m in COMPETITIVE_MAPS]
-    # seeds whose loadouts stay mostly native (park 3: 85 %, the_rift 2: >99 % of the C++-side ticks on 2026-10-18)
-    + [StreamSpec("random", m, s, max_ticks=2400) for m, s in (("park", 3), ("the_rift", 2))],
+    # seeds whose loadouts stay mostly native (park 3: 77.5 %, the_rift 5: 97.8 % of the C++-side ticks after the
+    # sweep's PACKAGE9 types joined the native set; random_loadout draws from the native set, so a set change re-rolls
+    # the loadouts: the_rift 2 became Cobra-heavy, 1.2 %)
+    + [StreamSpec("random", m, s, max_ticks=2400) for m, s in (("park", 3), ("the_rift", 5))],
     "slow": [StreamSpec("meta", m, s, rounds=18) for m in COMPETITIVE_MAPS for s in (1, 2, 3)]
     + [StreamSpec("random", m, s, max_ticks=9000) for m in ("park", "the_rift") for s in (1, 2, 3)],
 }

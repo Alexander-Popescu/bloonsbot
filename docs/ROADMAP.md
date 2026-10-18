@@ -218,6 +218,16 @@ kernels.
 
 Status: not started. Depends on A (economy verified), B1-B5 and C5.
 
+**Training runner (C5, `bloonsim/match/pool.py`).** Training entry points run matches through
+`run_matches(jobs, workers)`: `MatchJob` = a `MatchConfig` (own seed, `max_round`) plus two `PlayerSpec`s (scripted
+strategy or a `"module:function"` player factory) or a recorded action stream; outcomes come back in job order and
+do not depend on the worker count. It refuses up front what `fast.training_check` refuses, runs every match strict on
+the C++ engine and raises `PoolError` (kind, job, tick, reason) on any Python tick, worker crash or failed check;
+`check_fraction=0.01` re-runs 1 % of the matches on Python and compares digests (the C6 sample);
+`MatchOutcome.state_hash` is the cheap native hash for sampling. `tools/train_smoke.py` measures matches/s; numbers,
+limits (Python observations dominate a scripted match; Tower Boost and some meta tiers are not native yet) and the
+GIL findings: `docs/simulator/PERFORMANCE.md` §10.10.
+
 - [ ] **D1 Supervised hold-table surrogate.** Board features + rush -> lives lost and leak tick, trained on logged
   forks; full forks only near the margin. Done when: the surrogate's error on held-out forks is measured, the
   decision layer calls it with a calibrated margin, and B5 shows no Elo loss at a measured speed-up. Depends on: B1

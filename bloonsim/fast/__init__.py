@@ -18,7 +18,9 @@ does not support). Build: ``python tools/build_core.py`` (``--only full``). See 
 No silent fallback [C5]: ``Rollout(require_native=True)``, ``Match.require_native = True`` (``drive.make_strict``),
 ``run_what_ifs(require_native=True)`` or ``BLOONSIM_REQUIRE_NATIVE=1`` raise :class:`NativeRequired` the first time
 a tick would run on Python; :func:`training_check` refuses a training configuration up front (extension missing or
-stale, a loadout tower outside the native set, a config the C++ engine never runs).
+stale, a loadout tower outside the native set, a config the C++ engine never runs). Training runs matches through
+the process pool ``bloonsim.match.pool.run_matches``; :func:`state_hash` / ``Rollout.state_hash`` is the cheap
+native 64-bit hash for sampling checks (not the Python ``state_digest``).
 """
 
 from __future__ import annotations
@@ -292,6 +294,20 @@ def training_check(config: "MatchConfig", gd: "GameData", *, upgrades: bool = Fa
     probs = native_problems(config, gd, upgrades=upgrades)
     if probs:
         raise NativeRequired(probs[0], tuple(probs))
+
+
+def state_hash(ms: Any, gd: "GameData", *, logs: bool = False) -> int:
+    """[C5] The native 64-bit ``Sim.state_hash`` of a ``MatchState`` (imported into a temporary Sim; raises
+    :class:`Unsupported` when the C++ engine cannot hold it). It hashes the export pack in C++ (every field the
+    export writes, in pack order): not the Python ``state_digest``, but stable across runs and processes and equal
+    across clones, and equal for a Python-stepped state and the C++-stepped one at the same tick. ``logs=True`` also
+    hashes the event / action-result logs collected since the last export (always empty right after an import)."""
+    from bloonsim.fast import bridge
+
+    sim = bridge.to_sim(ms, gd)
+    if not hasattr(sim, "state_hash"):  # pragma: no cover - a build older than this Python code
+        raise NativeRequired(FallbackReason("extension", "bloonsim._cfull has no state_hash (run tools/build_core.py)"))
+    return int(sim.state_hash(logs=logs))
 
 
 def __getattr__(name: str) -> Any:
