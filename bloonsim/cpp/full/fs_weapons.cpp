@@ -279,7 +279,8 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w, bool 
     base.heading = aim;
     base.can_hit_camo = weapon_camo(t, ts, w);
     base.ug_ok = w.can_target_underground;
-    base.snap = take_snapshot(t);  // CWeapon::Fire copies the stack (fire_modifiers are refused by the support check)
+    base.snap = take_snapshot(t);  // CWeapon::Fire copies the stack
+    base.snap = with_fire_modifiers(base.snap, ws);  // [package 3] + the weapon's per-fire modifiers (Temple)
     if (w.forward_firing) {
         // [verify1] CWeapon::Fire 0x10036de58-0x10036dec9: (cosf, sinf)(DegToRad(rot - 90)) * sqrtf(1)
         base.has_dir = true;

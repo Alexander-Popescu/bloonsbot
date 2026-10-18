@@ -120,6 +120,10 @@ static const char* const PREWARM[] = {
     "weapon_status_without_tower", "native:weapon_status.fire", "StatusEffect.Kill", "CrippleMOAB", "StrongGlueTop",
     "StrongGlueBottom", "Foam", "pending_add", "ability_target", "target_screen", "tap", "open",
     "bloon_round_reducer", "CreateTower", "CreateTower:spec",
+    // [package 3] fs_tasks.cpp
+    "Damage", "Duration", "MultiLayerDamage", "Plasma", "fire_modifiers", "prev_target_pos", "removed_slots",
+    "sacrifice_bonus", "sacrificed", "sold", "tower_id", "tower_sold", "unsellable", "side0.libc_rand",
+    "side1.libc_rand",
     // dynamic keys
     "Rainbow", "MOAB", "BFB", "side0.clock_seed", "side1.clock_seed", "cash_collectable", "cash_bank",
 };
@@ -816,7 +820,8 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // 9: package 6 aircraft (tower tuple + AirState tuple, player tuple + cursor, spec "air", ForwardFiring weapons);
     // 10: [package 2] side tuple + homing, projectile nodes mvs / harpoon / rbe, Damage inform_from_parent, weapon
     // use_store / store_cap; 11: [package 7] tower tuple + (lifetime_left, round_lifetime_left), node "sub" (CreateTower,
-    // OverclockTask, RandomFire placement search)
-    PyModule_AddIntConstant(m, "ABI", 11);
+    // OverclockTask, RandomFire placement search); 12: [package 3] live tuples timer / timerfire / effect / aoe / chain /
+    // sacrifice, node "x3", route local points, randomfire path_only + user_tower
+    PyModule_AddIntConstant(m, "ABI", 16);
     return m;
 }

@@ -83,7 +83,7 @@ def test_sweep_verified_types_are_native(gd, cfull, tool):
 
 
 def test_precheck_refusal_names_the_refused_action(gd, cfull, monkeypatch):
-    """A native PlaceTower due in the same tick as a refused UpgradeTower (Bomb 1/3 -> 1/4, TimerFire): the Python
+    """A native PlaceTower due in the same tick as a refused UpgradeTower (Apprentice 1/3 -> 1/4, LaunchAircraft): the Python
     tick is attributed to the UpgradeTower, not to the placement (the CI streams' 'PlaceTower <native type>
     (lifecycle not native or no map mask)' entries were such ticks); a placement of a type outside the set is still
     named, and an UpgradeTower of an unknown id is not a refusal."""
@@ -96,9 +96,10 @@ def test_precheck_refusal_names_the_refused_action(gd, cfull, monkeypatch):
 
     monkeypatch.delenv(bridge.NATIVE_TOWERS_ENV, raising=False)
     monkeypatch.delenv(fast.REQUIRE_NATIVE_ENV, raising=False)
-    ms = zoo_state(gd, "py", ("BombTower", "DartMonkey", "TackTower"), tiers=4)
+    # [package 3] Bomb x/4 (TimerFire) is native now: Apprentice 1/3 -> 1/4 (LaunchAircraft) is the refused upgrade
+    ms = zoo_state(gd, "py", ("MonkeyApprentice", "DartMonkey", "TackTower"), tiers=4)
     bomb = next(t.id for t in ms.sides[0].towers.values()
-                if t.type_name == "BombTower" and tuple(t.upgrade_seq).count(1) == 3)
+                if t.type_name == "MonkeyApprentice" and tuple(t.upgrade_seq).count(1) == 3)
     m = Match.from_state(ms, gd)
     r = Rollout(ms, gd)
     assert r.is_native, r.fallback_reason
@@ -119,14 +120,27 @@ def test_precheck_refusal_names_the_refused_action(gd, cfull, monkeypatch):
     assert len(labels) == 1 and labels[0].startswith("action: UpgradeTower (the upgraded spec"), labels
 
 
+#: [package 3] action ticks the C++ engine knowingly leaves to Python (one tick each, digests still compared every
+#: tick): a Temple upgrade whose sacrifice would remove a status-applying tower (GoneTower; fs_actions.cpp
+#: sacrifice_unsafe) or the upgrade of a Temple whose sacrifice removed weapon slots
+KNOWN_ACTION_TICKS = ("action: UpgradeTower to a Temple whose sacrifice would remove a status-applying tower",
+                      "action: UpgradeTower of a Temple whose sacrifice removed weapon slots")
+#: ... and what follows such a tick: the sacrificed status towers' projectiles (their GoneTower) run on Python until
+#: they expire (package 1's support check, as after a sale); accepted only in a run with a known action tick
+KNOWN_FOLLOW_ON = ("task: projectile of a removed tower with StatusEffect tasks",)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("tower", ["BananaFarm", "Bloonchipper", "BombTower", "BoomerangThrower", "CobraMonkey",
                                    "DartMonkey", "DartlingGun", "GlueGunner", "HeliPilot", "MonkeyAce",
-                                   "MonkeyApprentice", "MonkeyBuccaneer", "MonkeySub", "MonkeyVillage", "MortarTower",
-                                   "NinjaMonkey", "SniperMonkey", "SuperMonkey", "TackTower"])
+                                   "MonkeyApprentice", "MonkeyBuccaneer", "MonkeyEngineer", "MonkeySub",
+                                   "MonkeyVillage", "MortarTower", "NinjaMonkey", "SniperMonkey", "SpikeFactory",
+                                   "SuperMonkey", "TackTower"])
 def test_digest_sweep(gd, cfull, tool, tower, monkeypatch):
-    """Every compiling sequence of ``tower``: digest-equal every tick with no Python tick (1200 ticks, park + a
-    rotating other map, the native actions)."""
+    """Every compiling sequence of ``tower``: digest-equal every tick (1200 ticks, park + a rotating other map, the
+    native actions) with no Python tick, or only known one-tick action fallbacks (``KNOWN_ACTION_TICKS``: "equal
+    with N known Python action ticks") and their ``KNOWN_FOLLOW_ON`` ticks; a divergence, an error or any other
+    fallback fails."""
     from bloonsim import fast
     from bloonsim.fast import bridge
 
@@ -134,7 +148,21 @@ def test_digest_sweep(gd, cfull, tool, tower, monkeypatch):
     monkeypatch.delenv(fast.REQUIRE_NATIVE_ENV, raising=False)
     cv = tool.compile_verdicts(gd, [tower])[tower]
     res = tool.sweep_tower(gd, tower, cv, 1200, 1, None, False)
-    bad = {s: x["v"] for s, x in res["seqs"].items() if x["v"] != "eq"}
+    bad = {s: x["v"] for s, x in res["seqs"].items() if x["v"] not in ("eq", "py", "py-mix")}
     assert not bad, (bad, [(r["map"], r.get("solo"), r["verdict"], r.get("tick"), r.get("error"), r.get("fallback"))
                            for r in res["runs"] if r["verdict"] != "eq"][:6])
+    known = follow = 0
+    for r in res["runs"]:
+        if r["verdict"] == "eq":
+            continue
+        assert r["verdict"] == "py", (r["map"], r.get("solo"), r["verdict"], r.get("tick"), r.get("error"))
+        acts = sum(n for k, n in r["fallback"].items() if k.startswith(KNOWN_ACTION_TICKS))
+        other = {k: n for k, n in r["fallback"].items()
+                 if not k.startswith(KNOWN_ACTION_TICKS) and not (acts and k.startswith(KNOWN_FOLLOW_ON))}
+        assert not other, (r["map"], r.get("solo"), other)
+        assert sum(r["fallback"].values()) == r["python_ticks"], r["fallback"]
+        known += acts
+        follow += r["python_ticks"] - acts
+    if known:
+        print(f"{tower}: digest-equal with {known} known Python action ticks (+{follow} follow-on ticks)")
     assert len(res["seqs"]) == sum(v["v"] == "ok" for v in cv["seqs"].values())

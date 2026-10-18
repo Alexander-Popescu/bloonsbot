@@ -711,6 +711,22 @@ State::State(const State& o)
     for (auto& sd : sides) { Py_XINCREF(sd.target_exclude); Py_XINCREF(sd.damage_exclude); }
     for (auto& a : pending) Py_XINCREF(a.obj);
     for (auto& r : new_results) Py_XINCREF(r.action);
+    // [package 3] a clone owns its own copies of the removed user towers of pending RandomFires (shared per tower
+    // within the side, as the Python clone's pickle keeps one object)
+    for (auto& sd : sides) {
+        std::vector<std::pair<const Tower*, std::shared_ptr<Tower>>> m;
+        auto fix = [&](Task& k) {
+            if (k.kind != TK_RANDOMFIRE || !k.c.user_tower) return;
+            const Tower* old = k.c.user_tower.get();
+            for (auto& p : m)
+                if (p.first == old) { k.c.user_tower = p.second; return; }
+            auto n = std::make_shared<Tower>(*old);
+            m.emplace_back(old, n);
+            k.c.user_tower = n;
+        };
+        for (auto& k : sd.tasks) fix(k);
+        for (auto& k : sd.pending_tasks) fix(k);
+    }
 }
 
 State::~State() {
