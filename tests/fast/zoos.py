@@ -63,8 +63,10 @@ FIXED: dict[str, Zoo] = {
     "tower_boost": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 25, "park", prelude=("tower_boost",)),
     "village_boost": Zoo(("MonkeyVillage@2/2", "DartMonkey", "TackTower"), 2, 26, "interchange",
                          prelude=("tower_boost",), loadout=_MODS_LOADOUT),
-    "bucc_aura": Zoo(("MonkeyBuccaneer@1/2", "MonkeyBuccaneer@0/3", "DartMonkey"), 3, 26, "park",
-                     loadout=("MonkeyBuccaneer", "DartMonkey", "TackTower")),
+    # Buccaneer x/2+ (Crow's Nest: a TowerModifier slot whose root task is in DisabledTasks, so it compiles and never
+    # fires) next to Villages
+    "bucc_aura": Zoo(("MonkeyBuccaneer@2/2", "MonkeyBuccaneer@0/3", "MonkeyVillage@2/2", "MonkeyBuccaneer@1/2"), 3,
+                     26, "park", loadout=("MonkeyBuccaneer", "MonkeyVillage", "DartMonkey")),
     "dart_fanclub": Zoo(("DartMonkey@2/4", "DartMonkey@4/2", "TackTower"), 2, 25, "park", prelude=("abilities",),
                         loadout=("DartMonkey", "TackTower", "SuperMonkey")),
     # the abilities only begin (WINDUP) in the start state: the TowerModifier tasks fire in the zoo's first tick, on
