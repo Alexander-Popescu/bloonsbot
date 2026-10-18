@@ -188,8 +188,8 @@ def test_import_export_round_trip(gd, egd, cfull, subset):
 
 
 def test_ninja_compile_verdicts(gd, cfull):
-    """Ninja: CreateTower and the placement search compile (0/0 to 4/0, x/1 to x/3 with package 2's Target); x/4
-    Sabotage Supply Lines waits for BloonSpawnedEvent (package 3)."""
+    """Ninja: CreateTower and the placement search compile (0/0 to 4/0, x/1 to x/3 with package 2's Target); [package
+    3] x/4 Sabotage Supply Lines (BloonSpawnedEvent) too: every sequence."""
     from bloonsim.fast.static import SpecUnsupported, compile_spec
 
     def verdict(seq):
@@ -200,7 +200,7 @@ def test_ninja_compile_verdicts(gd, cfull):
             return str(e)
 
     assert all(verdict(s) == "ok" for s in [(), (0,), (0, 0, 0, 0), (1, 1, 1), (0, 0, 1, 1), (1, 1, 1, 0, 0)])
-    assert "BloonSpawnedEvent" in verdict((1, 1, 1, 1))
+    assert all(verdict(s) == "ok" for s in [(1, 1, 1, 1), (0, 0, 1, 1, 1, 1), (1, 1, 1, 1, 0, 0)])
 
 
 # ---- patched data: Engineer sentries and Overclock -------------------------------------------------------------
@@ -257,8 +257,12 @@ def _eng_zoo(g, towers, rnd=26, map_="park"):
 def test_engineer_compiles_on_patched_data(gd, egd, cfull):
     from bloonsim.fast.static import SpecUnsupported, compile_spec
 
-    with pytest.raises(SpecUnsupported):
-        compile_spec(gd, "MonkeyEngineer", (0,))  # Effect with sub-tasks (package 3)
+    # [package 3] Effect with sub-tasks and TrapBloon compile on the real data; 4/x Bloon Trap's cash pickup
+    # (RBEProjectile > Collectable) is still refused
+    for seq in [(), (0,), (0, 0, 0), (1, 1, 1, 1), (0, 0, 0, 1, 1)]:
+        compile_spec(gd, "MonkeyEngineer", seq)
+    with pytest.raises(SpecUnsupported, match="rbe_money"):
+        compile_spec(gd, "MonkeyEngineer", (0, 0, 0, 0))
     for seq in [(), (0,), (0, 0, 1, 1), (1, 1, 1, 1), (0, 1, 1, 1, 1)]:
         compile_spec(egd, "MonkeyEngineer", seq)
 
@@ -269,6 +273,24 @@ def test_engineer_sentries(egd, cfull, subset):
     ms = _eng_zoo(egd, ("MonkeyEngineer@2/0", "MonkeyEngineer@1/2", "DartMonkey@2/2", "MonkeyEngineer@2/4"))
     seen, m, _ = _lockstep(egd, ms, 2400, 5)
     assert seen["subtower:MonkeyEngineerSentry"] >= 6 and seen["parent_level"], seen
+
+
+def test_engineer_sentries_real_data(gd, cfull, subset):
+    """[package 3] The real Engineer: SpawnTurret's Effect with sub-tasks (the 0.45 s animation, then CreateTower with
+    the Effect direction), 3/x foam (Effect with sub-tasks > RandomFire path search), Overclock (x/4); digests every
+    5 ticks, no Python tick."""
+    ms = _eng_zoo(gd, ("MonkeyEngineer@2/0", "MonkeyEngineer@3/2", "DartMonkey@2/2", "MonkeyEngineer@2/4"))
+    seen, m, _ = _lockstep(gd, ms, 2400, 5)
+    assert seen["subtower:MonkeyEngineerSentry"] >= 6 and seen["parent_level"], seen
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("map_,rnd", [("park", 26), ("mine", 29), ("interchange", 15)])
+def test_engineer_sentries_real_data_every_tick(gd, cfull, subset, map_, rnd):
+    ms = _eng_zoo(gd, ("MonkeyEngineer@3/2", "MonkeyEngineer@1/0", "MonkeyVillage@2/2", "MonkeyEngineer@2/4"),
+                  rnd, map_)
+    seen, _, _ = _lockstep(gd, ms, 4800, 1)
+    assert seen["subtower:MonkeyEngineerSentry"] >= 6, seen
 
 
 @pytest.mark.slow
@@ -445,19 +467,24 @@ def compiling_sequences(g, tower: str) -> list[tuple[int, ...]]:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("tower", ["NinjaMonkey", "MonkeyEngineer"])
+@pytest.mark.parametrize("tower", ["NinjaMonkey", "MonkeyEngineer", "MonkeyEngineer:real"])
 def test_native_every_upgrade_sequence(gd, egd, cfull, subset, tower):
-    """Every compiling sequence of Ninja (real data, Shadow Doubles wound up) / Engineer (patched data): six per
-    field, five maps, 1200 ticks, digests every 5; no Python tick."""
+    """Every compiling sequence of Ninja (real data, Shadow Doubles wound up) / Engineer (patched data, and [package
+    3] the real data: Effect with sub-tasks, TrapBloon): six per field, five maps, 1200 ticks, digests every 5; no
+    Python tick."""
     from bloonsim.fast import Rollout
 
     from .test_aircraft_native import sweep_chunk_state
     from .zoos import _begin_abilities
 
-    g = gd if tower == "NinjaMonkey" else egd
+    real = tower.endswith(":real")
+    tower = tower.split(":")[0]
+    g = gd if tower == "NinjaMonkey" or real else egd
     ok = compiling_sequences(g, tower)
-    # Ninja 70 / 91 (x/4: BloonSpawnedEvent), patched Engineer 55 / 91 (3/x foam: Effect with sub-tasks)
-    assert len(ok) >= (70 if tower == "NinjaMonkey" else 55), len(ok)
+    # Ninja 91 / 91 ([package 3] x/4: BloonSpawnedEvent), patched Engineer 55 / 91 (3/x foam: Effect with sub-tasks),
+    # real Engineer 70 / 91 (4/x: the Bloon Trap's RBEProjectile > Collectable)
+    want = {"NinjaMonkey": 91, "MonkeyEngineer": 70 if real else 55}[tower]
+    assert len(ok) >= want, len(ok)
     maps = ("park", "mine", "interchange", "the_rift", "hydro_dam")
     for ci in range(0, len(ok), 6):
         k = ci // 6
@@ -527,3 +554,5 @@ def test_default_native_set():
     from bloonsim.fast import bridge, static
 
     assert "NinjaMonkey" in static.PACKAGE7_TOWER_TYPES <= bridge.NATIVE_TOWER_TYPES
+    assert PKG7 <= bridge.NATIVE_TOWER_TYPES  # [package 3] the Engineer and its sentries joined
+    assert {"MortarTower", "SpikeFactory", "GlueGunner"} <= static.PACKAGE3_TOWER_TYPES <= bridge.NATIVE_TOWER_TYPES

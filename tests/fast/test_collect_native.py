@@ -188,8 +188,8 @@ def test_farmer_native(gd, cfull, native):
 
 def test_collect_actions_on_python_then_native_again(gd, cfull, native):
     """CollectAt / HoverCollect / WithdrawBank / UpgradeTower / SellTower with live pickups and pending RandomFires:
-    [C3] the collect / bank / upgrade actions are native; the sale of a farm (a RandomFire may outlive it: user_tower)
-    runs on Python until the field is supported again; digest-equal every tick."""
+    [C3] the collect / bank / upgrade actions are native; [package 3] so is the sale of a farm whose RandomFires
+    outlive it (RandomFireState.user_tower); digest-equal every tick, never on Python."""
     from bloonsim.fast import Rollout
     from bloonsim.match.actions import CollectAt, HoverCollect, SellTower, UpgradeTower, WithdrawBank
 
@@ -211,7 +211,7 @@ def test_collect_actions_on_python_then_native_again(gd, cfull, native):
         m.step()
         r.step()
         assert r.digest() == m.digest(), m.tick
-    assert r.python_ticks > 0 and r.python_ticks < 1700
+    assert r.python_ticks == 0
     assert m.state.players[0].stats.get("cash_collectable", 0) > 0 and m.state.players[0].stats.get("cash_bank")
 
 

@@ -549,11 +549,30 @@ static bool filter_from(PyObject* o, Filter* f) {
            stats(t[3], &f->has_exc_st, &f->exc_camo, &f->exc_regen, &f->exc_bits);
 }
 
+// package 3 node fields (bloonsim/fast/static.py _x3: every key present)
+static bool x3_from(PyObject* d, NodeExt3* x) {
+    if (!PyDict_Check(d)) { PyErr_SetString(PyExc_TypeError, "x3 must be a dict"); return false; }
+    return dk_f64(d, "shot_delay", &x->shot_delay) && dk_f64(d, "duration", &x->duration) &&
+           dk_i64(d, "tf_loops", &x->tf_loops) && dk_f64(d, "tf_delay", &x->tf_delay) &&
+           dk_f64(d, "tf_remaining", &x->tf_remaining) && dk_i64(d, "num_jumps", &x->num_jumps) &&
+           dk_f64(d, "chain_cutoff", &x->chain_cutoff) && dk_i64(d, "slot_index", &x->slot_index) &&
+           dk_bool(d, "has_slot_index", &x->has_slot_index) && dk_bool(d, "enable", &x->enable) &&
+           dk_bool(d, "round_robin", &x->round_robin) && dk_bool(d, "proxied", &x->proxied) &&
+           dk_i64(d, "ammo_amount", &x->ammo_amount) && dk_bool(d, "fx_has_duration", &x->fx_has_duration) &&
+           dk_f64(d, "fx_duration", &x->fx_duration) && dk_bool(d, "fx_use_direction", &x->fx_use_direction) &&
+           dk_i64(d, "fx_loops", &x->fx_loops) && dk_bool(d, "fx_has_stage", &x->fx_has_stage) &&
+           dk_f64(d, "fx_stage", &x->fx_stage) && dk_f64(d, "fx_anim_end", &x->fx_anim_end) &&
+           dk_f64(d, "ray_range", &x->ray_range) && dk_bool(d, "removes_bloon", &x->removes_bloon) &&
+           dk_i64(d, "rs_bit", &x->rs_bit) && dk_f64(d, "se_duration", &x->se_duration);
+}
+
 static bool node_from(PyObject* d, TaskNode* n) {
     if (!PyDict_Check(d)) { PyErr_SetString(PyExc_TypeError, "task node must be a dict"); return false; }
     i64 tt;
     if (!dk_i64(d, "code", &tt)) return false;
     n->type = (int)tt;
+    PyObject* x3 = PyDict_GetItemString(d, "x3");  // optional (borrowed)
+    if (x3 && !x3_from(x3, &n->x)) return false;
     PyObject* tn = getk(d, "type");
     if (!tn) return false;
     n->type_name = intern(tn);
@@ -654,6 +673,36 @@ static bool node_from(PyObject* d, TaskNode* n) {
                    dk_bool(d, "sort", &n->sort) && dk_i64(d, "max_targets", &n->max_targets) &&
                    dk_bool(d, "use_range_modifier", &n->use_range_modifier);
         case TT_TOWER_MODIFIER: return modnode_from(d, n);  // fs_modifiers.cpp
+        case TT_CHAIN: return dk_i64(d, "num_persists", &n->num_persists);
+        case TT_SACRIFICE: {  // [package 3] SACRIFICE_CATEGORY as [(type, category)]
+            PyObject* cats = getk(d, "sac_cats");
+            if (!cats) return false;
+            Seq cs2(cats);
+            if (!cs2.ok()) return false;
+            for (Py_ssize_t i = 0; i < cs2.size(); i++) {
+                Seq q(cs2[i]);
+                i64 cat;
+                if (!q.ok() || q.size() != 2 || !as_i64(q[1], &cat)) return false;
+                n->x.sac_cats.emplace_back(intern(q[0]), cat);
+            }
+            return true;
+        }
+        case TT_DAMAGE_SPREAD: {
+            // [package 3] the pool, its damage type and range; the overkill status of a popped parent: Python passes
+            // {"Kill": True} to status._apply_overkill (no "Status" key: the instance params are exactly
+            // {"Kill": True, "flag_0x74": True}), so the spec is parsed from that dict and typed MultiLayerDamage here
+            PyObject* dt = getk(d, "damage_type");
+            PyObject* sp = getk(d, "spread_status");
+            if (!dt || !sp) return false;
+            n->damage_type = intern(dt);
+            auto spec = std::make_shared<StatusSpec>();
+            if (!status_spec_from_py(sp, spec.get())) return false;
+            spec->name = intern("MultiLayerDamage");
+            spec->name_bit = spec->type_bit = ST_MULTILAYER;
+            spec->kill = true;
+            n->status = spec;
+            return dk_i64(d, "amount", &n->amount) && dk_f64(d, "range", &n->range);
+        }
         case TT_STATUS: {  // fs_status_io.cpp status_spec_from_py (the task params) + the TargetingFilter
             PyObject* sp = getk(d, "status_params");
             PyObject* flt = getk(d, "filter");
@@ -661,6 +710,10 @@ static bool node_from(PyObject* d, TaskNode* n) {
             if (!sp || !flt || !status_spec_from_py(sp, spec.get()) || !filter_from(flt, &n->filter)) return false;
             n->status = spec;
             return true;
+        }
+        case TT_SPAWN_EVENT: {  // [package 3] BloonSpawnedEvent: its TargetingFilter (x3 se_duration above)
+            PyObject* flt = getk(d, "filter");
+            return flt && filter_from(flt, &n->filter);
         }
         default: return col_node_from(d, n);  // fs_collectables.cpp (true for the other codes)
     }
@@ -787,7 +840,10 @@ bool data_add_map(Data* D, PyObject* args) {
     i64 maxnode = -1;
     for (Py_ssize_t i = 0; i < rs.size(); i++) {
         Seq t(rs[i]);
-        if (!t.ok() || (t.size() != 8 && t.size() != 10)) { PyErr_SetString(PyExc_ValueError, "route tuple"); return false; }
+        if (!t.ok() || (t.size() != 8 && t.size() != 10 && t.size() != 12)) {
+            PyErr_SetString(PyExc_ValueError, "route tuple");
+            return false;
+        }
         i64 node, n;
         if (!as_i64(t[0], &node) || !as_i64(t[4], &n)) return false;
         Route r;
@@ -805,11 +861,14 @@ bool data_add_map(Data* D, PyObject* args) {
         double L;
         if (!as_f64(t[7], &L)) return false;
         r.length = (float)L;
-        if (t.size() == 10) {
+        if (t.size() >= 10) {
             double ox, oy;
             if (!as_f64(t[8], &ox) || !as_f64(t[9], &oy)) return false;
             r.ox = (float)ox;
             r.oy = (float)oy;
+        }
+        if (t.size() == 12) {  // [package 3] side-local points
+            if (!buf_copy(t[10], &r.lxs, n, "lxs") || !buf_copy(t[11], &r.lys, n, "lys")) return false;
         }
         maxnode = std::max(maxnode, node);
         m->route_nodes.push_back(node);
@@ -1126,9 +1185,204 @@ static const TaskNode* node_at(const Data& d, int spec, i64 slot, const std::vec
     return node;
 }
 
+// ---- live tasks of package 3 (engine.tasks.core TimerState / AoeState / ChainState / RandomFireState) ----
+// Tagged tuples (bloonsim/fast/bridge.py _live_pack / _live_unpack), common head:
+//   (kind, id, owner_tower, owner_player, spec_index, slot, path, alive, ...)
+// timer / timerfire / effect: delay, indices, origin, elapsed, loops_left, heading|None, target_bloon|None,
+//   target_point|None, hit_bloon|None, can_hit_camo, weapon_slot|None, underground_ok, remove_on_round_end,
+//   child_dir|None, effect (has_duration, anim_t, loops, stage|None, anim_end)|None                       (23)
+// aoe: x, y, duration, elapsed, can_hit_camo, weapon_slot|None, remove_on_round_end, underground_ok      (16)
+// chain: origin, chain_id, nodes [(timer, jumps, x, y, lines)], lit, lines [(x, y)], state, linger, can_hit_camo,
+//   weapon_slot|None, remove_on_round_end                                                                 (18)
+// bloon_spawned_event: remaining, count, weapon_slot|None, can_hit_camo, origin, remove_on_round_end         (15)
+// randomfire: origin, (lehmer, path_only, place_only, full_range, target_bloon|None), wait, target_bloon|None,
+//   can_hit_camo, weapon_slot|None, remove_on_round_end                                                   (15)
+static bool pt_from(PyObject* o, double* x, double* y) {
+    Seq s(o);
+    return s.ok() && s.size() == 2 && as_f64(s[0], x) && as_f64(s[1], y);
+}
+static bool opt_pt_from(PyObject* o, bool* has, double* x, double* y) {
+    if (o == Py_None) { *has = false; return true; }
+    *has = true;
+    return pt_from(o, x, y);
+}
+static PyObject* pt_py(double x, double y) { return Py_BuildValue("(dd)", x, y); }
+static PyObject* opt_pt_py(bool has, double x, double y) {
+    if (!has) Py_RETURN_NONE;
+    return pt_py(x, y);
+}
+static PyObject* bool_py(bool b) {
+    PyObject* o = b ? Py_True : Py_False;
+    Py_INCREF(o);
+    return o;
+}
+static PyObject* ints_tuple_i(const std::vector<int>& v) {
+    PyObject* l = PyTuple_New((Py_ssize_t)v.size());
+    for (size_t i = 0; i < v.size(); i++) PyTuple_SET_ITEM(l, i, PyLong_FromLong(v[i]));
+    return l;
+}
+
+static const TaskNode* node_at(const Data& d, int spec, i64 slot, const std::vector<int>& path);
+
+static bool live_from(const Data& d, const Seq& s, Task& task) {
+    PyObject* tag = s[0];
+    LiveTask& l = task.l;
+    int kind;
+    Py_ssize_t want;
+    if (PyUnicode_CompareWithASCIIString(tag, "sacrifice") == 0) {
+        // ("sacrifice", id, owner_tower, owner_player, totals, elapsed, alive, remove_on_round_end): no reference
+        if (s.size() != 8) { PyErr_SetString(PyExc_ValueError, "sacrifice tuple"); return false; }
+        task.kind = TK_SACRIFICE;
+        return as_i64(s[1], &l.id) && as_i64(s[2], &l.owner_tower) && as_i64(s[3], &l.owner_player) &&
+               ints_from(s[4], &l.totals) && as_f64(s[5], &l.elapsed) && as_bool(s[6], &task.alive) &&
+               as_bool(s[7], &l.remove_on_round_end);
+    }
+    // (+1: the modifier_snapshot, last)
+    if (PyUnicode_CompareWithASCIIString(tag, "timer") == 0) { kind = TK_TIMER; want = 24; }
+    else if (PyUnicode_CompareWithASCIIString(tag, "timerfire") == 0) { kind = TK_TIMERFIRE; want = 24; }
+    else if (PyUnicode_CompareWithASCIIString(tag, "effect") == 0) { kind = TK_EFFECT; want = 24; }
+    else if (PyUnicode_CompareWithASCIIString(tag, "aoe") == 0) { kind = TK_AOE; want = 17; }
+    else if (PyUnicode_CompareWithASCIIString(tag, "chain") == 0) { kind = TK_CHAIN; want = 19; }
+    else if (PyUnicode_CompareWithASCIIString(tag, "bloon_spawned_event") == 0) { kind = TK_SPAWN_EVENT; want = 15; }
+    else { PyErr_SetString(PyExc_ValueError, "live task kind"); return false; }
+    if (s.size() != want) { PyErr_SetString(PyExc_ValueError, "live task tuple"); return false; }
+    task.kind = kind;
+    if (!modsnap_from(s[want - 1], &l.snap)) return false;
+    i64 spec;
+    std::vector<i64> path;
+    if (!(as_i64(s[1], &l.id) && as_i64(s[2], &l.owner_tower) && as_i64(s[3], &l.owner_player) &&
+          as_i64(s[4], &spec) && as_i64(s[5], &l.ref_slot) && ints_from(s[6], &path) && as_bool(s[7], &task.alive)))
+        return false;
+    l.spec = (int)spec;
+    for (i64 x : path) l.path.push_back((int)x);
+    l.node = node_at(d, l.spec, l.ref_slot, l.path);
+    if (!l.node) { PyErr_SetString(PyExc_LookupError, "live task path"); return false; }
+    if (kind == TK_TIMER || kind == TK_TIMERFIRE || kind == TK_EFFECT) {
+        std::vector<i64> idx;
+        bool ok = as_f64(s[8], &l.delay) && ints_from(s[9], &idx) && pt_from(s[10], &l.ox, &l.oy) &&
+                  as_f64(s[11], &l.elapsed) && as_i64(s[12], &l.loops_left) &&
+                  opt_f64(s[13], &l.has_heading, &l.heading) && opt_i64(s[14], &l.has_target, &l.target_bloon) &&
+                  opt_pt_from(s[15], &l.has_tp, &l.tpx, &l.tpy) && opt_i64(s[16], &l.has_hit, &l.hit_bloon) &&
+                  as_bool(s[17], &l.can_hit_camo) && opt_i64(s[18], &l.has_slot, &l.weapon_slot) &&
+                  as_bool(s[19], &l.ug_ok) && as_bool(s[20], &l.remove_on_round_end);
+        if (!ok) return false;
+        for (i64 x : idx) l.indices.push_back((int)x);
+        if (s[21] != Py_None) {
+            Seq cd(s[21]);
+            if (!cd.ok() || cd.size() != 3 || !as_f64(cd[0], &l.cdx) || !as_f64(cd[1], &l.cdy) ||
+                !as_f64(cd[2], &l.cdh))
+                return false;
+            l.has_child_dir = true;
+        }
+        if (s[22] != Py_None) {
+            Seq e(s[22]);
+            if (!e.ok() || e.size() != 5 || !as_bool(e[0], &l.e_has_duration) || !as_f64(e[1], &l.e_anim_t) ||
+                !as_i64(e[2], &l.e_loops) || !opt_f64(e[3], &l.e_has_stage, &l.e_stage) ||
+                !opt_f64(e[4], &l.e_has_anim_end, &l.e_anim_end))
+                return false;
+            l.has_effect = true;
+        }
+        return true;
+    }
+    if (kind == TK_SPAWN_EVENT) {
+        return as_f64(s[8], &l.remaining) && as_i64(s[9], &l.count) && opt_i64(s[10], &l.has_slot, &l.weapon_slot) &&
+               as_bool(s[11], &l.can_hit_camo) && pt_from(s[12], &l.ox, &l.oy) && as_bool(s[13], &l.remove_on_round_end);
+    }
+    if (kind == TK_AOE) {
+        return as_f64(s[8], &l.ox) && as_f64(s[9], &l.oy) && as_f64(s[10], &l.duration) && as_f64(s[11], &l.elapsed) &&
+               as_bool(s[12], &l.can_hit_camo) && opt_i64(s[13], &l.has_slot, &l.weapon_slot) &&
+               as_bool(s[14], &l.remove_on_round_end) && as_bool(s[15], &l.ug_ok);
+    }
+    {  // chain
+        if (!(pt_from(s[8], &l.ox, &l.oy) && as_i64(s[9], &l.chain_id))) return false;
+        Seq ns(s[10]);
+        if (!ns.ok()) return false;
+        for (Py_ssize_t i = 0; i < ns.size(); i++) {
+            Seq q(ns[i]);
+            ChainNode cn;
+            if (!q.ok() || q.size() != 5 || !as_f64(q[0], &cn.timer) || !as_i64(q[1], &cn.jumps) ||
+                !as_f64(q[2], &cn.x) || !as_f64(q[3], &cn.y) || !as_i64(q[4], &cn.lines))
+                return false;
+            l.nodes.push_back(cn);
+        }
+        if (!ints_from(s[11], &l.lit)) return false;
+        Seq ls(s[12]);
+        if (!ls.ok()) return false;
+        for (Py_ssize_t i = 0; i < ls.size(); i++) {
+            double x, y;
+            if (!pt_from(ls[i], &x, &y)) return false;
+            l.lines.emplace_back(x, y);
+        }
+        return as_i64(s[13], &l.cstate) && as_f64(s[14], &l.linger) && as_bool(s[15], &l.can_hit_camo) &&
+               opt_i64(s[16], &l.has_slot, &l.weapon_slot) && as_bool(s[17], &l.remove_on_round_end);
+    }
+}
+
+// the tag of a package-3 live tuple (else the tuple belongs to fs_collectables.cpp col_task_from)
+static bool is_live3_tag(PyObject* tag) {
+    static const char* tags[] = {"timer", "timerfire", "effect", "aoe", "chain", "sacrifice", "bloon_spawned_event"};
+    for (const char* x : tags)
+        if (PyUnicode_CompareWithASCIIString(tag, x) == 0) return true;
+    return false;
+}
+
+static PyObject* live_to(const Data& d, const Task& task) {
+    const LiveTask& l = task.l;
+    if (task.kind == TK_SACRIFICE)
+        return Py_BuildValue("(sLLLNdNN)", "sacrifice", l.id, l.owner_tower, l.owner_player, ints_to_list(l.totals),
+                             l.elapsed, bool_py(task.alive), bool_py(l.remove_on_round_end));
+    const char* tag = task.kind == TK_TIMER ? "timer" : task.kind == TK_TIMERFIRE ? "timerfire"
+                      : task.kind == TK_EFFECT ? "effect" : task.kind == TK_AOE ? "aoe"
+                      : task.kind == TK_SPAWN_EVENT ? "bloon_spawned_event" : "chain";
+    const WeaponSpec* w = d.specs[l.spec]->weapon(l.ref_slot);
+    PyObject* head = Py_BuildValue("(sLLLNNN)", tag, l.id, l.owner_tower, l.owner_player, val_to_py(w->ref),
+                                   ints_tuple_i(l.path), bool_py(task.alive));
+    PyObject* rest = nullptr;
+    if (task.kind == TK_TIMER || task.kind == TK_TIMERFIRE || task.kind == TK_EFFECT) {
+        PyObject* cd = l.has_child_dir ? Py_BuildValue("(ddd)", l.cdx, l.cdy, l.cdh) : (Py_INCREF(Py_None), Py_None);
+        PyObject* ef = l.has_effect ? Py_BuildValue("(NdLNN)", bool_py(l.e_has_duration), l.e_anim_t, l.e_loops,
+                                                    opt_float_py(l.e_has_stage, l.e_stage),
+                                                    opt_float_py(l.e_has_anim_end, l.e_anim_end))
+                                    : (Py_INCREF(Py_None), Py_None);
+        rest = Py_BuildValue("(dNNdLNNNNNNNNNN)", l.delay, ints_tuple_i(l.indices), pt_py(l.ox, l.oy), l.elapsed,
+                             l.loops_left, opt_float_py(l.has_heading, l.heading),
+                             opt_int_py(l.has_target, l.target_bloon), opt_pt_py(l.has_tp, l.tpx, l.tpy),
+                             opt_int_py(l.has_hit, l.hit_bloon), bool_py(l.can_hit_camo),
+                             opt_int_py(l.has_slot, l.weapon_slot), bool_py(l.ug_ok), bool_py(l.remove_on_round_end),
+                             cd, ef);
+    } else if (task.kind == TK_AOE) {
+        rest = Py_BuildValue("(ddddNNNN)", l.ox, l.oy, l.duration, l.elapsed, bool_py(l.can_hit_camo),
+                             opt_int_py(l.has_slot, l.weapon_slot), bool_py(l.remove_on_round_end), bool_py(l.ug_ok));
+    } else if (task.kind == TK_SPAWN_EVENT) {
+        rest = Py_BuildValue("(dLNNNN)", l.remaining, l.count, opt_int_py(l.has_slot, l.weapon_slot),
+                             bool_py(l.can_hit_camo), pt_py(l.ox, l.oy), bool_py(l.remove_on_round_end));
+    } else {  // chain
+        PyObject* ns = PyList_New((Py_ssize_t)l.nodes.size());
+        for (size_t i = 0; i < l.nodes.size(); i++) {
+            const ChainNode& cn = l.nodes[i];
+            PyList_SET_ITEM(ns, i, Py_BuildValue("(dLddL)", cn.timer, cn.jumps, cn.x, cn.y, cn.lines));
+        }
+        PyObject* ls = PyList_New((Py_ssize_t)l.lines.size());
+        for (size_t i = 0; i < l.lines.size(); i++) PyList_SET_ITEM(ls, i, pt_py(l.lines[i].first, l.lines[i].second));
+        rest = Py_BuildValue("(NLNNNLdNNN)", pt_py(l.ox, l.oy), l.chain_id, ns, ints_to_list(l.lit), ls, l.cstate,
+                             l.linger, bool_py(l.can_hit_camo), opt_int_py(l.has_slot, l.weapon_slot),
+                             bool_py(l.remove_on_round_end));
+    }
+    PyObject* tail = Py_BuildValue("(N)", modsnap_to(l.snap));  // modifier_snapshot
+    if (!head || !rest || !tail) { Py_XDECREF(head); Py_XDECREF(rest); Py_XDECREF(tail); return nullptr; }
+    PyObject* hr = PySequence_Concat(head, rest);
+    PyObject* out = hr ? PySequence_Concat(hr, tail) : nullptr;
+    Py_DECREF(head);
+    Py_DECREF(rest);
+    Py_DECREF(tail);
+    Py_XDECREF(hr);
+    return out;
+}
+
 static bool task_from(const Data& d, PyObject* o, Task& task) {
     Seq s(o);
     if (s.ok() && s.size() > 0 && PyUnicode_Check(s[0])) {  // ("<kind>", ...)
+        if (is_live3_tag(s[0])) return live_from(d, s, task);  // package 3 (fs_tasks.cpp)
         const char* k = PyUnicode_AsUTF8(s[0]);
         if (k && std::strncmp(k, "tower_modifier", 14) == 0) return modtask_from(o, task);  // fs_modifiers.cpp
         return col_task_from(d, o, task);                                                  // fs_collectables.cpp
@@ -1203,6 +1457,7 @@ static PyObject* proj_priv_export(const Projectile& p, const Bloons& b, std::vec
 }
 
 static PyObject* task_to(const Data& d, const Task& task, const Bloons& b, std::vector<PyObject*>& gone_cache) {
+    if (task.is_live3()) return live_to(d, task);                 // fs_tasks.cpp
     if (task.kind == TK_TOWER_MODIFIER || task.kind == TK_ROUND_DURATION) return modtask_to(task);  // fs_modifiers.cpp
     if (task.kind != TK_PROJECTILE) return col_task_to(d, task);  // fs_collectables.cpp
     const Projectile& p = task.p;
@@ -1292,6 +1547,17 @@ static bool side_from(const Data& d, PyObject* o, Side& sd) {
             sd.pending_tasks.emplace_back();
             if (!task_from(d, pt[i], sd.pending_tasks.back())) return false;
         }
+        // [package 3] the pending RandomFires of one removed tower share its TowerState (engine.towers.remove_tower
+        // hands every one the same object): one shared Tower per id
+        std::vector<std::shared_ptr<Tower>> shared;
+        auto share = [&](Task& k) {
+            if (k.kind != TK_RANDOMFIRE || !k.c.user_tower) return;
+            for (auto& u : shared)
+                if (u->id == k.c.user_tower->id) { k.c.user_tower = u; return; }
+            shared.push_back(k.c.user_tower);
+        };
+        for (auto& k : sd.tasks) share(k);
+        for (auto& k : sd.pending_tasks) share(k);
     }
     // [package 6+] a projectile's GoneTower object -> the Bloons::gone index its statuses share (same identity memo)
     auto gone_in = [&](Task& k) {

@@ -119,8 +119,13 @@ static const char* const PREWARM[] = {
     "host.round_seed", "flag_0x74", "move_to_path_without_tower", "SelectTargetLocation", "native:ViralFrost.fire",
     "weapon_status_without_tower", "native:weapon_status.fire", "StatusEffect.Kill", "CrippleMOAB", "StrongGlueTop",
     "StrongGlueBottom", "Foam", "pending_add", "ability_target", "target_screen", "tap", "open",
-    "bloon_round_reducer", "CreateTower", "CreateTower:spec", "LaunchAircraft", "aircraft:RedeployTower",
-    "launched",
+    "bloon_round_reducer", "CreateTower", "CreateTower:spec",
+    // [package 3] fs_tasks.cpp
+    "Damage", "Duration", "MultiLayerDamage", "Plasma", "fire_modifiers", "prev_target_pos", "removed_slots",
+    "sacrifice_bonus", "sacrificed", "sold", "tower_id", "tower_sold", "unsellable", "side0.libc_rand",
+    "side1.libc_rand",
+    // [package 6+] fs_aircraft.cpp
+    "LaunchAircraft", "aircraft:RedeployTower", "launched",
     // dynamic keys
     "Rainbow", "MOAB", "BFB", "side0.clock_seed", "side1.clock_seed", "cash_collectable", "cash_bank",
 };
@@ -760,7 +765,10 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // 9: package 6 aircraft (tower tuple + AirState tuple, player tuple + cursor, spec "air", ForwardFiring weapons);
     // 10: [package 2] side tuple + homing, projectile nodes mvs / harpoon / rbe, Damage inform_from_parent, weapon
     // use_store / store_cap; 11: [package 7] tower tuple + (lifetime_left, round_lifetime_left), node "sub" (CreateTower,
-    // OverclockTask, RandomFire placement search)
-    PyModule_AddIntConstant(m, "ABI", 21);  // [package 6+] 21: AirState curves / custom_path, AirSpec duration
+    // OverclockTask, RandomFire placement search); 12: [package 3] live tuples timer / timerfire / effect / aoe / chain /
+    // sacrifice, node "x3", route local points, randomfire path_only + user_tower; 15: [package 6+] AirState curves /
+    // custom_path, AirSpec duration, node "launch", projectile gone_tower as a shared GoneTower (13 / 14: powers,
+    // status2)
+    PyModule_AddIntConstant(m, "ABI", 15);
     return m;
 }

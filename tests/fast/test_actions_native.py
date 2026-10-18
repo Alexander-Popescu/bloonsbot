@@ -236,8 +236,9 @@ def test_upgrade_sell_target_rejections(gd, cfull, wave1):
 
 
 def test_unsupported_upgrade_falls_back_one_tick(gd, cfull, wave1):
-    """An upgrade to a spec the C++ engine does not compile (Super 4/x Temple: Sacrifice) runs that tick on Python
-    (a strict Rollout raises NativeRequired at that tick); the field is then Python-only (the tower is not native)."""
+    """[package 3] The Temple upgrade (Super 3/0 -> 4/0: Sacrifice) is native; an upgrade of a tower whose sacrifice
+    removed weapon slots (``flags["removed_slots"]``, the 4/0 -> 4/1 crosspath) runs that tick on Python (a strict
+    Rollout raises NativeRequired at that tick)."""
     from bloonsim.fast import NativeRequired, Rollout
     from bloonsim.match.actions import PlaceTower, UpgradeTower
 
@@ -247,15 +248,17 @@ def test_unsupported_upgrade_falls_back_one_tick(gd, cfull, wave1):
     d1, = m.state.sides[0].towers
     _run(m, r, {1: [(0, UpgradeTower(d1, 0))] * 3}, 3)  # three in one tick: the precheck's sequence overlay
     assert r.python_ticks == 0 and m.state.sides[0].towers[d1].upgrade_seq == (0, 0, 0)
+    _run(m, r, {1: [(0, UpgradeTower(d1, 0))]}, 150)  # the Temple, then its sacrifice animation (1.5 s)
+    assert r.python_ticks == 0 and m.state.sides[0].towers[d1].flags.get("removed_slots")
     strict = Rollout(m.state, gd, require_native=True)
-    plan = {1: [(0, UpgradeTower(d1, 0))]}
+    plan = {1: [(0, UpgradeTower(d1, 1))]}
     t0 = strict.tick
-    strict.submit(0, UpgradeTower(d1, 0), at_tick=t0 + 4)
+    strict.submit(0, UpgradeTower(d1, 1), at_tick=t0 + 4)
     with pytest.raises(NativeRequired) as ei:
         strict.step(10)
     assert ei.value.reason.kind == "action" and "UpgradeTower" in ei.value.reason and strict.tick == t0 + 4
     _run(m, r, plan, 6)
-    assert r.python_ticks > 0 and m.state.sides[0].towers[d1].upgrade_seq == (0, 0, 0, 0)
+    assert r.python_ticks > 0 and m.state.sides[0].towers[d1].upgrade_seq == (0, 0, 0, 0, 1)
 
 
 def test_use_ability_begin_path(gd, cfull, wave1):

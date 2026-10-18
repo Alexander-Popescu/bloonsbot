@@ -457,7 +457,8 @@ def sweep_tower(gd: Any, tower: str, cv: dict[str, Any], ticks: int, every: int,
                     log(f"  solo {seq_str(s)} {mp}: {solo['verdict']}")
                 e = per_seq[seq_str(s)]
                 e["runs"].append(len(runs) - 1)
-                rank = {"eq": 0, "py": 1, "div": 2, "err": 3}
+                # a "-mix" verdict from the other map's chunk ranks as its base verdict
+                rank = {"eq": 0, "py": 1, "py-mix": 1, "div": 2, "div-mix": 2, "err": 3, "err-mix": 3}
                 if rank[solo["verdict"]] > rank[e["v"]]:
                     e["v"] = solo["verdict"]
             if res["verdict"] in ("div", "err") and all(

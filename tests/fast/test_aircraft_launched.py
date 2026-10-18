@@ -158,25 +158,25 @@ def test_sales_share_the_gone_tower(gd, cfull, airset):
 
 def test_supply_drop_sale_with_pending_randomfire(gd, cfull, airset):
     """A Sniper x/4 sold while its Supply Drop plane's RandomFire is pending: the RandomFire keeps the removed plane as
-    its user tower (not carried natively), so the sale tick and the ticks until the crate falls run on Python,
-    digest-equal; the reason names the sale."""
-    from bloonsim.fast import Rollout
+    its user tower ([package 3] ColTask::user_tower, carried natively since the merge), digest-equal every tick with
+    no Python tick."""
     from bloonsim.match.actions import SellTower
-    from tests.fast.zoos import get_zoo, zoo_state
 
-    m = Match.from_state(zoo_state(gd, get_zoo(gd, "supply_drop")), gd)
-    r = Rollout(m.state, gd)
+    m, r = _zoo_pair(gd, "supply_drop")
     m.step(10)
     r.step(10)
     sn = next(t.id for t in m.state.sides[0].towers.values() if t.type_name == "SniperMonkey" and t.children)
     m.submit(0, [SellTower(sn)], at_tick=m.tick)
     r.submit(0, SellTower(sn), at_tick=m.tick)
+    plane_user = 0
     for _ in range(300):
         m.step(1)
         r.step(1)
         assert r.digest() == m.digest(), m.tick
-    assert r.python_ticks >= 1
-    assert any("SellTower" in w for w in r.fallback_counts), r.fallback_counts
+        plane_user += sum(getattr(getattr(k, "user_tower", None), "kind", None) == "aircraft"
+                          for s in r.state.sides for k in list(s.tasks.values()) + list(s.pending_tasks))
+    assert r.python_ticks == 0, r.fallback_counts
+    assert plane_user > 0
 
 
 def test_redeploy_flight_mode_native(gd, cfull, airset):

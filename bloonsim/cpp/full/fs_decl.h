@@ -117,6 +117,9 @@ struct TCtx {
     i64 owner_player = 0;
     bool has_tower = false;
     i64 tower_id = 0;
+    // [package 3] a removed user tower (RandomFireState.user_tower: the pending task's counted reference); tctx_tower
+    // returns it instead of looking `tower_id` up in side.towers
+    Tower* tower_ptr = nullptr;
     bool has_slot = false;
     i64 weapon_slot = 0;
     double ox = 0, oy = 0;
@@ -169,6 +172,9 @@ HitResult apply_damage(Ctx& c, Side& side, i64 row, i64 amount, int dtype, bool 
 
 void run_task(Ctx& c, const TaskNode& node, TCtx& t);
 Tower* tctx_tower(TCtx& t);
+// [package 3] engine.weapons.with_fire_modifiers: ws.private["fire_modifiers"] entries due at this shot inserted at
+// level 0 into the fire-time snapshot (the same snapshot when there are none)
+ModSnap with_fire_modifiers(const ModSnap& snap, const WeaponSt& ws);
 bool tower_rng_next(Ctx& c, TCtx& t, i64* out);
 void add_live_task(Ctx& c, Side& side, Task&& task);
 
@@ -246,6 +252,7 @@ void recombine_if_dirty(Ctx& c, Side& side, Tower& t);
 void fire_tower_modifier(Ctx& c, const TaskNode& n, TCtx& t);
 void process_tower_modifier_task(Ctx& c, Side& side, Task& task);
 void process_round_duration(Ctx& c, Side& side, Task& task);
+void end_upgrade_shot_modifiers(Ctx& c, Side& side, i64 tower_id, i64 first_id);
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_collectables.cpp (engine.collectables, tasks.special collectable / income_change / collect_collectables,
@@ -255,6 +262,12 @@ void process_round_duration(Ctx& c, Side& side, Task& task);
 void col_run_task(Ctx& c, const TaskNode& node, TCtx& t);    // TT_RANDOMFIRE / TT_COLLECTABLE / TT_INCOME_CHANGE / ...
 void col_process_live(Ctx& c, Side& side, Task& task);       // TK_COLLECTABLE / TK_HOVER_COLLECT / TK_RANDOMFIRE
 void col_on_round_end(Task& task);                           // engine.tasks.on_round_end, non-projectile kinds
+// [package 3] fs_tasks.cpp: the OnlyTargetPathLocations branch of RandomFire's FireSubTasks (offset in/out; redraw =
+// the next random point of the task's Lehmer stream)
+void rf_path_search(Ctx& c, TCtx& t, double ox, double oy, double* offx, double* offy,
+                    void (*redraw)(void*, double*, double*), void* arg);
+// [package 3] fs_tasks.cpp: CBloonSpawnedEvent for the live BloonSpawnedEvent tasks (add_bloon's last step)
+void on_bloon_spawned(Ctx& c, Side& side, i64 bid);
 void bank_apply_interest(Ctx& c, Side& side, Tower& t);      // collectables.apply_bank_interest
 // match.economy.add_cash for a non-income source ("collectable", "bank", ...): float64 cash, cash_<source> stat
 double add_cash_source(Ctx& c, i64 player, double amount, int source);

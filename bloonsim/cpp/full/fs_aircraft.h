@@ -110,9 +110,6 @@ struct TaskNode;
 struct TCtx;
 // [package 6+] fs_tasks.cpp run_task: TT_LAUNCH_AIRCRAFT (aircraft.launch), TT_AIR_REPORT (binary_only RedeployTower)
 void air_run_task(Ctx& c, const TaskNode& node, TCtx& t);
-// [package 6+] fs_actions.cpp tower_actions_precheck: false when an aircraft may be removed this tick while a pending
-// RandomFire would take it as its user_tower (not carried natively): the tick then runs on Python
-bool air_tick_native(const State& s);
 
 // import / export hooks (fs_io.cpp)
 bool air_node_from(PyObject* d, TaskNode* n);  // [package 6+] the node pack's "launch" (LaunchAircraft)

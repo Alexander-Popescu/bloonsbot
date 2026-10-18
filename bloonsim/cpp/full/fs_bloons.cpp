@@ -343,6 +343,8 @@ i64 add_bloon(Ctx& c, Side& side, int type_name, bool sent, bool camo, bool regr
     append_row(side.bloons, nr);
     if (!sent) side.round.natural_alive += 1;
     side.stats.bump_int(K::spawned, 1);
+    // [package 3] CBloonManager::Add sends CBloonSpawnedEvent last (engine.tasks.special.on_bloon_spawned)
+    if (!side.tasks.empty() || !side.pending_tasks.empty()) on_bloon_spawned(c, side, bid);
     return bid;
 }
 
