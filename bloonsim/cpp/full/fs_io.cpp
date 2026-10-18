@@ -676,6 +676,7 @@ static bool node_from(PyObject* d, TaskNode* n) {
         case TT_TOWER_MODIFIER: return modnode_from(d, n);  // fs_modifiers.cpp
         case TT_PW_PROFILE: case TT_PW_INCOME: case TT_PW_MONEY: case TT_PW_IOT: case TT_PW_CPP: case TT_PW_CFL:
         case TT_PW_BURST: case TT_PW_SPAWN: case TT_PW_STATUS: return pw_node_from(d, n);  // package 8 fs_powers.cpp
+        case TT_PW_PATHPOINT: case TT_PW_FOT: case TT_PW_WIPE: return pw_node_from(d, n);  // [B-147]
         case TT_CHAIN: return dk_i64(d, "num_persists", &n->num_persists);
         case TT_SACRIFICE: {  // [package 3] SACRIFICE_CATEGORY as [(type, category)]
             PyObject* cats = getk(d, "sac_cats");
@@ -833,10 +834,25 @@ int data_add_spec(Data* D, PyObject* key, PyObject* d) {
 // add_map(map_name, side_name, routes, spawn_nodes, spawn_pattern, send_node, lut)
 //   routes: [(node, xs bytes, ys bytes, cum bytes, n, ug [(lo, hi)], left_open, length)]
 bool data_add_map(Data* D, PyObject* args) {
-    PyObject *mname, *sname, *routes, *spawn_nodes, *pattern, *lut;
+    PyObject *mname, *sname, *routes, *spawn_nodes, *pattern, *lut, *shield = nullptr;
     long long send_node;
-    if (!PyArg_ParseTuple(args, "UUOOOLO", &mname, &sname, &routes, &spawn_nodes, &pattern, &send_node, &lut)) return false;
+    if (!PyArg_ParseTuple(args, "UUOOOLO|O", &mname, &sname, &routes, &spawn_nodes, &pattern, &send_node, &lut,
+                          &shield))
+        return false;
     auto m = std::make_unique<MapSide>();
+    if (shield && shield != Py_None) {  // [B-147] [(x, y)] powers_track.shield_points
+        Seq sp(shield);
+        if (!sp.ok()) return false;
+        for (Py_ssize_t i = 0; i < sp.size(); i++) {
+            Seq q(sp[i]);
+            double x, y;
+            if (!q.ok() || q.size() != 2 || !as_f64(q[0], &x) || !as_f64(q[1], &y)) {
+                if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "shield point");
+                return false;
+            }
+            m->shield.emplace_back(x, y);
+        }
+    }
     m->map_name = intern(mname);
     m->side_name = intern(sname);
     m->send_node = send_node;
@@ -1402,6 +1418,8 @@ static bool task_from(const Data& d, PyObject* o, Task& task) {
         if (is_live3_tag(s[0])) return live_from(d, s, task);  // package 3 (fs_tasks.cpp)
         const char* k = PyUnicode_AsUTF8(s[0]);
         if (k && std::strncmp(k, "tower_modifier", 14) == 0) return modtask_from(o, task);  // fs_modifiers.cpp
+        if (k && (std::strcmp(k, "fireovertime") == 0 || std::strcmp(k, "screenwipe") == 0))
+            return pw_live_from(d, o, task);  // [B-147] fs_powers.cpp
         if (k && pw_task_kind_of(k) >= 0) return pw_task_from(o, task);                    // package 8 fs_powers.cpp
         return col_task_from(d, o, task);                                                  // fs_collectables.cpp
     }
@@ -1464,6 +1482,7 @@ static bool task_from(const Data& d, PyObject* o, Task& task) {
 static PyObject* task_to(const Data& d, const Task& task) {
     if (task.is_live3()) return live_to(d, task);                 // fs_tasks.cpp
     if (task.kind == TK_TOWER_MODIFIER || task.kind == TK_ROUND_DURATION) return modtask_to(task);  // fs_modifiers.cpp
+    if (task.kind == TK_PW_FOT || task.kind == TK_PW_WIPE) return pw_live_to(d, task);  // [B-147] fs_powers.cpp
     if (pw_task_kind(task.kind)) return pw_task_to(task);  // package 8 fs_powers.cpp
     if (task.kind != TK_PROJECTILE) return col_task_to(d, task);  // fs_collectables.cpp
     const Projectile& p = task.p;

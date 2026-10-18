@@ -90,6 +90,7 @@ bool power_spec_from(PyObject* d, TowerSpec* ts) {
               dk_bool(p, "ug", &ps->ug) && dk_bool(p, "pick_tower", &ps->pick_tower) &&
               dk_bool(p, "fire_at", &ps->fire_at) && dk_f64(p, "wtr", &ps->wtr) &&
               dk_bool(p, "target", &ps->target) && dk_bool(p, "instant", &ps->instant) &&
+              dk_bool(p, "fot_retarget", &ps->fot_retarget) &&
               pw_pair(pos, &ps->has_pos, &ps->pos_x, &ps->pos_y) &&
               pw_pair(launch, &ps->has_launch, &ps->launch_dx, &ps->launch_dy);
     if (!ok) return false;
@@ -495,7 +496,9 @@ static bool placement_ok(Ctx& c, Side& side, const PowSpec& ps, double x, double
 static void fire_track_placed(Ctx& c, int caster, int spec, const PowSpec& ps, double x, double y) {
     Side& side = c.s.sides[(size_t)caster];
     const WeaponSpec& w = *c.d.specs[(size_t)spec]->weapon(0);
-    Tower pt;
+    // counted: a live FireOverTime / ScreenWipe keeps this object (CWeaponTask::SetUserTower)
+    std::shared_ptr<Tower> spt = std::make_shared<Tower>();
+    Tower& pt = *spt;
     make_power_tower(c, side, caster, spec, ps, x, y, &pt);
     TCtx t;
     t.side = &side;
@@ -503,6 +506,7 @@ static void fire_track_placed(Ctx& c, int caster, int spec, const PowSpec& ps, d
     t.has_tower = true;
     t.tower_id = pt.id;
     t.ptower = &pt;
+    t.psp = &spt;
     t.has_slot = true;
     t.weapon_slot = 0;
     t.ox = pt.x;
@@ -792,6 +796,12 @@ bool pw_node_from(PyObject* d, TaskNode* n) {
             ok = ok && (s->ps_kind != PS_GENERIC || s->sspec);
             break;
         }
+        case TT_PW_PATHPOINT: break;  // [B-147] CreateAtPathPoint: no fields
+        case TT_PW_FOT: ok = dk_f64(d, "duration", &s->duration) && dk_f64(d, "tick", &s->tick); break;
+        case TT_PW_WIPE:
+            ok = dk_i64(d, "count", &s->count) && dk_f64(d, "duration", &s->duration) && dk_f64(d, "sm_lo", &s->sm_lo) &&
+                 dk_f64(d, "sm_hi", &s->sm_hi) && dk_f64(d, "oob", &s->oob);
+            break;
         default: ok = false;
     }
     if (!ok) {
@@ -803,9 +813,12 @@ bool pw_node_from(PyObject* d, TaskNode* n) {
 }
 
 static void eco_run_task(Ctx& c, const PwNode& n, TCtx& t);
+static void track_run_task(Ctx& c, const TaskNode& node, TCtx& t);
+static void track_process_live(Ctx& c, Side& side, Task& task);
 
 void pw_run_task(Ctx& c, const TaskNode& node, TCtx& t) {
     const PwNode& n = *node.pwn;
+    if (n.code >= TT_PW_PATHPOINT) return track_run_task(c, node, t);  // [B-147]
     if (n.code != TT_PW_PROFILE) return eco_run_task(c, n, t);
     Side& side = *t.side;
     Task task;
@@ -843,6 +856,7 @@ static void profile_terminate(Ctx& c, Side& side, Task& task) {
 static void eco_process_live(Ctx& c, Side& side, Task& task);
 
 void pw_process_live(Ctx& c, Side& side, Task& task) {
+    if (task.kind == TK_PW_FOT || task.kind == TK_PW_WIPE) return track_process_live(c, side, task);  // [B-147]
     if (task.kind != TK_PW_PROFILE) return eco_process_live(c, side, task);
     PwTask& s = *task.pw;
     s.elapsed = f32(s.elapsed + DT);
@@ -1734,6 +1748,397 @@ bool pw_task_from(PyObject* o, Task& task) {
     if (!ok) return false;
     t.task_type = intern(s[2]);
     t.power = intern(s[4]);
+    task.c.id = t.id;
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// [B-147] the track powers' task types (engine.tasks.powers_track): CreateAtPathPoint, FireOverTime, ScreenWipe
+// ------------------------------------------------------------------------------------------------------------
+
+static const float LEHMER_UNIT = 4.656612873077393e-10f;  // powers_track._LEHMER_UNIT (@0x100b15710)
+static const double SIDE_WIDTH_D = 240.0;                  // constants.SIDE_WIDTH
+
+// powers_track._live_ctx: core._ctx_from_live with the counted user tower (the power tower is not in side.towers);
+// extra = {"underground_ok"}
+static TCtx track_live_ctx(Side& side, PwTask& s) {
+    TCtx t;
+    t.side = &side;
+    t.owner_player = s.player;
+    if (s.owner_tower && side.tower(s.owner_tower)) {
+        t.has_tower = true;
+        t.tower_id = s.owner_tower;
+    } else if (s.user_tower) {
+        t.has_tower = true;
+        t.tower_id = s.user_tower->id;
+        t.ptower = s.user_tower.get();
+        t.psp = &s.user_tower;
+    }
+    t.has_slot = s.has_slot;
+    t.weapon_slot = s.weapon_slot;
+    t.ox = s.ox;
+    t.oy = s.oy;
+    t.spec = s.spec;
+    t.ref_slot = 0;
+    t.path = s.path;
+    t.can_hit_camo = s.can_hit_camo;
+    t.snap = s.snap;
+    t.ug_ok = s.ug_ok;
+    return t;
+}
+
+// the live state's head (FireOverTimeState / ScreenWipeState: id, owner, task_ref, camo, underground_ok, weapon slot,
+// modifier_snapshot, the counted user tower)
+static Task track_task(Ctx& c, int kind, const TaskNode& node, TCtx& t) {
+    Task task;
+    task.kind = kind;
+    task.pw.make();
+    PwTask& s = *task.pw;
+    s.id = c.s.new_id();
+    task.c.id = s.id;
+    Tower* tw = tctx_tower(t);
+    s.owner_tower = tw ? tw->id : 0;
+    s.player = t.owner_player;
+    s.spec = t.spec;
+    s.path = t.path;
+    s.node = &node;
+    s.can_hit_camo = t.can_hit_camo;
+    s.ug_ok = t.ug_ok;
+    s.has_slot = t.has_slot;
+    s.weapon_slot = t.weapon_slot;
+    s.snap = t.snap;
+    s.timer = 0.0;
+    if (tw) s.user_tower = t.psp ? *t.psp : std::make_shared<Tower>(*tw);
+    return task;
+}
+
+// CFireOverTimeTask::FireSubTasks: every sub-task at (bloon, position, (0, 0)): run_children with target_bloon,
+// hit_row None, origin = target_point = the position, heading None
+static void fot_fire(Ctx& c, const TaskNode& node, const TCtx& t, const PwTask& s) {
+    for (int i = 0; i < (int)node.children.size(); i++) {
+        if (contains(node.disabled, i)) continue;
+        TCtx ct = t;
+        ct.path.push_back(i);
+        ct.has_target = s.has_target;
+        ct.target_bloon = s.target_bloon;
+        ct.has_row = false;
+        ct.ox = s.ox;
+        ct.oy = s.oy;
+        ct.has_tp = true;
+        ct.tpx = s.ox;
+        ct.tpy = s.oy;
+        ct.has_heading = false;
+        run_task(c, node.children[i], ct);
+    }
+}
+
+// powers_track.fire_over_time (CFireOverTimeTask::FireAt): range / retarget from the weapon on the power tower, the
+// sub-tasks at once, then the live "fireovertime" task (timer 0, elapsed 0)
+static void do_fot(Ctx& c, const TaskNode& node, TCtx& t) {
+    const PwNode& n = *node.pwn;
+    Tower* tw = tctx_tower(t);
+    double rng = 0.0;
+    bool retarget = true;
+    if (t.spec >= 0 && tw) {
+        const TowerSpec& ts = *c.d.specs[(size_t)t.spec];
+        const WeaponSpec* w = ts.weapon(t.ref_slot);
+        if (w && !w->noref && ts.pw) {  // weapon_range / weapon_mode of the power tower (static.py compile)
+            rng = ts.pw->target_range;
+            retarget = ts.pw->fot_retarget;
+        }
+    }
+    Task task = track_task(c, TK_PW_FOT, node, t);
+    PwTask& s = *task.pw;
+    s.ox = f32(t.ox);
+    s.oy = f32(t.oy);
+    s.duration = n.duration;
+    s.tick = n.tick;
+    s.elapsed = 0.0;
+    s.has_target = t.has_target;
+    s.target_bloon = t.target_bloon;
+    s.retarget = retarget;
+    s.range = f32(rng);
+    fot_fire(c, node, t, s);
+    add_live_task(c, *t.side, std::move(task));
+}
+
+// powers_track.live_fire_over_time (CFireOverTimeTask::Process, float32)
+static void live_fot(Ctx& c, Side& side, Task& task) {
+    PwTask& s = *task.pw;
+    const float tick = (float)s.tick;
+    if (tick > 0.0f) {
+        while ((float)s.timer >= tick) {
+            TCtx t = track_live_ctx(side, s);
+            if (s.retarget) {  // GetClosestBloon(position, range), the manager's empty filter
+                std::vector<i64> rows;
+                rows_in_range(c.d, side, s.ox, s.oy, s.range, true, true, &rows);
+                i64 tg = rows.empty() ? -1 : find_target(c, side, rows, K2::Close, s.ox, s.oy, 0.0, 0.0);
+                s.has_target = tg >= 0;
+                s.target_bloon = tg >= 0 ? tg : 0;
+            }
+            fot_fire(c, *s.node, t, s);
+            s.timer = (double)((float)s.timer - tick);
+        }
+    }
+    if ((float)s.elapsed >= (float)s.duration) task.alive = false;
+    s.timer = (double)((float)s.timer + DT_F);
+    s.elapsed = (double)((float)s.elapsed + DT_F);
+}
+
+// powers_track.screen_wipe (CScreenWipeTask::FireAt, float32): the offsets on the field's width (negated on slot 0),
+// one tower-RNG multiplier per offset, the offsets shuffled with the tower RNG (std::random_shuffle as compiled: the
+// one-past-the-end slot holds UnknownsConfig.screen_wipe_oob_slot_value)
+static void do_wipe(Ctx& c, const TaskNode& node, TCtx& t) {
+    const PwNode& n = *node.pwn;
+    Side& side = *t.side;
+    float fox, foy;
+    field_origin(side, &fox, &foy);
+    const double ox = fox, oy = foy;
+    const float x0 = (float)ox, x1 = (float)(ox + SIDE_WIDTH_D), y0 = (float)oy;
+    const i64 slot = side.index;
+    const float lo = (float)n.sm_lo, hi = (float)n.sm_hi;
+    const double sx = slot != 0 ? x0 : x1, sy = y0;
+    std::vector<double> offsets, mults;
+    if (n.count) {
+        const float step = (x1 - x0) / (float)(n.count + 1);
+        for (i64 i = 1; i <= n.count; i++) {
+            float v = (float)i * step;
+            if (slot == 0) v = -v;
+            offsets.push_back(v);
+            i64 r = 0;
+            if (!tower_rng_next(c, t, &r)) r = 0;
+            const float u = (float)r * LEHMER_UNIT;
+            const float hl = hi - lo;
+            const float m = hl * u;
+            mults.push_back(m + lo);
+        }
+        const size_t nn = offsets.size();
+        if (nn >= 2) {  // _shuffle
+            std::vector<double> arr = offsets;
+            arr.push_back(n.oob);
+            u64 d = nn;
+            for (size_t k = 0; k + 1 < nn; k++) {
+                i64 r = 0;
+                bool got = tower_rng_next(c, t, &r);
+                u64 j = got ? ((u64)r & 0xFFFFFFFFull) % d : 0;
+                std::swap(arr[k], arr[k + 1 + j]);
+                d -= 1;
+            }
+            arr.resize(nn);
+            offsets.swap(arr);
+        }
+    }
+    Task task = track_task(c, TK_PW_WIPE, node, t);
+    PwTask& s = *task.pw;
+    s.ox = f32(sx - ox);
+    s.oy = f32(sy - oy);
+    s.duration = n.duration;
+    s.offsets = std::move(offsets);
+    s.mults = std::move(mults);
+    s.elapsed = 0.0;
+    add_live_task(c, side, std::move(task));
+}
+
+// powers_track._wipe_fire (CScreenWipeTask::FireSubTasks((offset, 0), mult)): every sub-task at start + (offset, 0)
+// heading down ((0, 1)), no bloon; a projectile's speed x mult (+ 0)
+static void wipe_fire(Ctx& c, const TaskNode& node, const TCtx& t, double sox, double soy, double offset, double mult) {
+    Side& side = *t.side;
+    float fox, foy;
+    field_origin(side, &fox, &foy);
+    const double ox = fox, oy = foy;
+    const double wx = f32(f32(sox + ox) + f32(offset));
+    const double wy = f32(f32(soy + oy) + 0.0);
+    const double px = f32(wx - ox), py = f32(wy - oy);
+    for (int i = 0; i < (int)node.children.size(); i++) {
+        if (contains(node.disabled, i)) continue;
+        TCtx ct = t;
+        ct.path.push_back(i);
+        ct.ox = px;
+        ct.oy = py;
+        ct.has_tp = true;
+        ct.tpx = px;
+        ct.tpy = py;
+        ct.has_heading = true;
+        ct.heading = PI_D;
+        ct.has_target = false;
+        ct.has_row = false;
+        ct.has_dir = true;
+        ct.dir_x = 0.0;
+        ct.dir_y = 1.0;
+        ct.dir_h = PI_D;
+        const TaskNode& ch = node.children[i];
+        if (ch.type == TT_PROJECTILE) {
+            std::deque<Task>& q = c.in_tasks ? side.pending_tasks : side.tasks;
+            size_t before = q.size();
+            spawn_projectile(c, ch, ct);
+            if (q.size() > before && q.back().kind == TK_PROJECTILE) {
+                Projectile& p = q.back().p;
+                p.speed = f32(f32(f32(p.speed) * f32(mult)) + 0.0);
+            }
+        } else {
+            run_task(c, ch, ct);
+        }
+    }
+}
+
+// powers_track.live_screen_wipe (CScreenWipeTask::Process): one juggernaut per tick while Duration > elapsed, then
+// every remaining one at once
+static void live_wipe(Ctx& c, Side& side, Task& task) {
+    PwTask& s = *task.pw;
+    if (s.offsets.empty()) {
+        task.alive = false;
+        return;
+    }
+    TCtx t = track_live_ctx(side, s);
+    if ((float)s.duration > (float)s.elapsed) {
+        double off = s.offsets.front(), m = s.mults.front();
+        s.offsets.erase(s.offsets.begin());
+        s.mults.erase(s.mults.begin());
+        wipe_fire(c, *s.node, t, s.ox, s.oy, off, m);
+        s.elapsed = (double)((float)s.elapsed + DT_F);
+        return;
+    }
+    std::vector<double> offs = s.offsets, ms = s.mults;
+    size_t k = std::min(offs.size(), ms.size());
+    for (size_t i = 0; i < k; i++) wipe_fire(c, *s.node, t, s.ox, s.oy, offs[i], ms[i]);
+    s.offsets.clear();
+    s.mults.clear();
+}
+
+// powers_track.create_at_path_point (CCreateAtPathPointTask::FireAt): every sub-task at each shield point with the
+// FireAt bloon (origin = target_point = the point, hit_row None)
+static void do_pathpoint(Ctx& c, const TaskNode& node, TCtx& t) {
+    const MapSide* ms = t.side->ms;
+    if (!ms) return;
+    const std::vector<std::pair<double, double>> pts = ms->shield;
+    for (auto& pt : pts) {
+        const double px = f32(pt.first), py = f32(pt.second);
+        for (int i = 0; i < (int)node.children.size(); i++) {
+            if (contains(node.disabled, i)) continue;
+            TCtx ct = t;
+            ct.path.push_back(i);
+            ct.ox = px;
+            ct.oy = py;
+            ct.has_tp = true;
+            ct.tpx = px;
+            ct.tpy = py;
+            ct.has_row = false;
+            run_task(c, node.children[i], ct);
+        }
+    }
+}
+
+static void track_run_task(Ctx& c, const TaskNode& node, TCtx& t) {
+    switch (node.pwn->code) {
+        case TT_PW_PATHPOINT: do_pathpoint(c, node, t); return;
+        case TT_PW_FOT: do_fot(c, node, t); return;
+        default: do_wipe(c, node, t); return;
+    }
+}
+
+static void track_process_live(Ctx& c, Side& side, Task& task) {
+    if (task.kind == TK_PW_FOT) live_fot(c, side, task);
+    else live_wipe(c, side, task);
+}
+
+// the counted power tower: (id, type_name, x, y, owner, placed_tick, rng_state); every other TowerState field has its
+// default (bloonsim/fast/powers.py live_track_reason checks it)
+static PyObject* power_tower_to(const std::shared_ptr<Tower>& t) {
+    if (!t) Py_RETURN_NONE;
+    return Py_BuildValue("(LOddLLL)", t->id, pystr(t->type_name), t->x, t->y, t->owner, t->placed_tick, t->rng_state);
+}
+
+static bool power_tower_from(PyObject* o, int spec, std::shared_ptr<Tower>* out) {
+    if (o == Py_None) return true;
+    Seq s(o);
+    auto t = std::make_shared<Tower>();
+    if (!s.ok() || s.size() != 7 || !as_i64(s[0], &t->id) || !PyUnicode_Check(s[1]) || !as_f64(s[2], &t->x) ||
+        !as_f64(s[3], &t->y) || !as_i64(s[4], &t->owner) || !as_i64(s[5], &t->placed_tick) ||
+        !as_i64(s[6], &t->rng_state)) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "power tower pack");
+        return false;
+    }
+    t->type_name = intern(s[1]);
+    t->kind = K2::k_power;
+    t->spec = spec;
+    t->targeting = K2::First;
+    *out = t;
+    return true;
+}
+
+static PyObject* doubles_list(const std::vector<double>& v) {
+    PyObject* l = PyList_New((Py_ssize_t)v.size());
+    for (size_t i = 0; i < v.size(); i++) PyList_SET_ITEM(l, i, PyFloat_FromDouble(v[i]));
+    return l;
+}
+
+// ("fireovertime", id, owner_tower, owner_player, ref, path, origin, duration, tick, timer, elapsed, target_bloon|None,
+//  retarget, range, can_hit_camo, underground_ok, weapon_slot|None, modifier_snapshot, user_tower|None, alive,
+//  remove_on_round_end)
+// ("screenwipe", id, owner_tower, owner_player, ref, path, origin, duration, offsets, multipliers, elapsed,
+//  can_hit_camo, underground_ok, weapon_slot|None, modifier_snapshot, user_tower|None, alive, remove_on_round_end)
+// (import: the power spec index in place of ref)
+PyObject* pw_live_to(const Data& d, const Task& task) {
+    const PwTask& s = *task.pw;
+    const WeaponSpec* w = d.specs[(size_t)s.spec]->weapon(0);
+    std::vector<i64> path(s.path.begin(), s.path.end());
+    PyObject* al = task.alive ? Py_True : Py_False;
+    if (task.kind == TK_PW_FOT)
+        return Py_BuildValue("(sLLLNN(dd)ddddNOdOONNNOO)", "fireovertime", s.id,
+                             s.owner_tower, s.player, val_to_py(w->ref), ints_to_tuple(path), s.ox, s.oy, s.duration,
+                             s.tick, s.timer, s.elapsed, opt_int_py(s.has_target, s.target_bloon),
+                             s.retarget ? Py_True : Py_False, s.range, s.can_hit_camo ? Py_True : Py_False,
+                             s.ug_ok ? Py_True : Py_False, opt_int_py(s.has_slot, s.weapon_slot), modsnap_to(s.snap),
+                             power_tower_to(s.user_tower), al, Py_False);
+    return Py_BuildValue("(sLLLNN(dd)dNNdOONNNOO)", "screenwipe", s.id, s.owner_tower, s.player, val_to_py(w->ref),
+                         ints_to_tuple(path), s.ox, s.oy, s.duration, doubles_list(s.offsets), doubles_list(s.mults),
+                         s.elapsed, s.can_hit_camo ? Py_True : Py_False, s.ug_ok ? Py_True : Py_False,
+                         opt_int_py(s.has_slot, s.weapon_slot), modsnap_to(s.snap), power_tower_to(s.user_tower), al,
+                         Py_False);
+}
+
+// (doubles_from: fs_actions.cpp, appends to an empty vector)
+bool pw_live_from(const Data& d, PyObject* o, Task& task) {
+    Seq s(o);
+    if (!s.ok() || s.size() < 1 || !PyUnicode_Check(s[0])) {
+        PyErr_SetString(PyExc_ValueError, "track live-task tuple");
+        return false;
+    }
+    bool fot = PyUnicode_CompareWithASCIIString(s[0], "fireovertime") == 0;
+    task.kind = fot ? TK_PW_FOT : TK_PW_WIPE;
+    task.pw.make();
+    PwTask& t = *task.pw;
+    i64 spec = -1;
+    std::vector<i64> path;
+    bool rore = false;
+    bool ok = s.size() == (fot ? 21 : 18) && as_i64(s[1], &t.id) && as_i64(s[2], &t.owner_tower) &&
+              as_i64(s[3], &t.player) && as_i64(s[4], &spec) && ints_from(s[5], &path);
+    if (ok) {
+        Seq og(s[6]);
+        ok = og.ok() && og.size() == 2 && as_f64(og[0], &t.ox) && as_f64(og[1], &t.oy) && as_f64(s[7], &t.duration);
+    }
+    if (ok && fot) {
+        ok = as_f64(s[8], &t.tick) && as_f64(s[9], &t.timer) && as_f64(s[10], &t.elapsed) &&
+             opt_i64(s[11], &t.has_target, &t.target_bloon) && as_bool(s[12], &t.retarget) &&
+             as_f64(s[13], &t.range) && as_bool(s[14], &t.can_hit_camo) && as_bool(s[15], &t.ug_ok) &&
+             opt_i64(s[16], &t.has_slot, &t.weapon_slot) && modsnap_from(s[17], &t.snap) &&
+             power_tower_from(s[18], (int)spec, &t.user_tower) && as_bool(s[19], &task.alive) && as_bool(s[20], &rore);
+    } else if (ok) {
+        ok = doubles_from(s[8], &t.offsets) && doubles_from(s[9], &t.mults) && as_f64(s[10], &t.elapsed) &&
+             as_bool(s[11], &t.can_hit_camo) && as_bool(s[12], &t.ug_ok) &&
+             opt_i64(s[13], &t.has_slot, &t.weapon_slot) && modsnap_from(s[14], &t.snap) &&
+             power_tower_from(s[15], (int)spec, &t.user_tower) && as_bool(s[16], &task.alive) && as_bool(s[17], &rore);
+    }
+    if (ok) {
+        t.spec = (int)spec;
+        for (i64 x : path) t.path.push_back((int)x);
+        t.node = node_at(d, t.spec, 0, t.path);
+        ok = t.node && t.node->pwn && t.node->pwn->code == (fot ? TT_PW_FOT : TT_PW_WIPE) && !rore;
+    }
+    if (!ok) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "track live-task tuple");
+        return false;
+    }
     task.c.id = t.id;
     return true;
 }

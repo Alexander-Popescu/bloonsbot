@@ -151,6 +151,8 @@ struct TCtx {
     // _fire_power_tasks: kind "power", not in side.towers; tctx_tower returns it)
     int power = -1;
     Tower* ptower = nullptr;
+    // [B-147] the counted owner of `ptower` (a live FireOverTime / ScreenWipe keeps the same power tower object)
+    const std::shared_ptr<Tower>* psp = nullptr;
     bool mirror = false;  // extra["mirror"] (match.powers._fire_mirror_tasks: GiveCashForLeaks' paying copy)
     double wtr = HUGE_VAL;  // extra["weapon_target_range"] (powers_tower.fire_tower_power_tasks; inf = absent)
 };

@@ -35,7 +35,9 @@ if TYPE_CHECKING:
 PW_TOWER, PW_TRACK_PLACED, PW_SABOTAGE, PW_ECONOMY, PW_ECO_OPP = 1, 2, 3, 4, 5
 #: live-task kinds of power tasks run by fs_powers.cpp (bridge: _task_reason / _task_pack / _task_unpack)
 TASK_KINDS: frozenset[str] = frozenset({"sabotage_profile", "income_over_time", "cash_per_pop", "cash_for_leaks",
-                                        "status_on_spawn"})
+                                        "status_on_spawn", "fireovertime", "screenwipe"})
+#: [B-147] live kinds of powers_track (fs_powers.cpp pw_live_from / pw_live_to): they carry a task reference
+TRACK_KINDS: frozenset[str] = frozenset({"fireovertime", "screenwipe"})
 #: NetMessage kinds fs_powers.cpp delivers (bridge.check_supported)
 NET_KINDS: frozenset[str] = frozenset({"sabotage_power", "power_effect", "opponent_bloon_leaks"})
 #: weapon-target modes power_context scans with (other modes leave the weapon without a target)
@@ -151,6 +153,14 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
     fp = None
     target_mode = None
     target_range = 0.0
+    fot_retarget = True
+
+    def _types(tasks: Any) -> set[str]:
+        return {t.type for t in tasks} | {x for t in tasks for x in _types(t.children)}
+
+    track_types = _types(w.tasks) & {"CreateAtPathPoint", "FireOverTime", "ScreenWipe"}
+    if track_types and (kind != PW_TRACK_PLACED or legacy):
+        raise SpecUnsupported(f"{name}: {'/'.join(sorted(track_types))} without the power tower context")
     camo = ug = False
     launch = None
     if kind == PW_TRACK_PLACED:
@@ -172,6 +182,10 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
                 raise SpecUnsupported("UnknownsConfig.can_target_underground")
             ug = bool(w.params.get("CanTargetUnderground", False))
             launch = _launch_offset(gd, tower_type)
+            from bloonsim.engine.weapons import weapon_mode
+
+            # powers_track.fire_over_time: no GetClosestBloon retarget for a ManualActive / ManualPassive weapon
+            fot_retarget = weapon_mode(tower, w) not in ("ManualActive", "ManualPassive")
     pos = None if pd.placement_position is None else (float(pd.placement_position[0]),
                                                       float(pd.placement_position[1]))
     life = {"reason": "power", "targeting": "First", "tf_mode": None, "avail": [], "allowed": [], "placement_seq": [],
@@ -190,7 +204,8 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
                   "fire_at": kind == PW_SABOTAGE and mode in ("TargetTower", "Tower"),
                   # fire_tower_power_tasks' extra["weapon_target_range"] (TargetAll statuses)
                   "wtr": float(w.params.get("TargetRange", math.inf)),
-                  "mega": mega, "target": bool(target), "instant": bool(instant)},
+                  "mega": mega, "target": bool(target), "instant": bool(instant),
+                  "fot_retarget": bool(fot_retarget)},
     }
 
 
@@ -365,8 +380,58 @@ _PROFILE_FLOATS = ("duration_time", "elapsed", "multiplier")
 _PROFILE_BOOLS = ("disable_abilities", "disable_powers", "disable_selling", "alive")
 
 
+def _power_tower_shape(t: Any) -> bool:
+    """A counted power tower fs_powers.cpp power_tower_from rebuilds exactly: every field but (id, type_name, x, y,
+    owner, placed_tick, rng_state) at its TowerState default."""
+    from bloonsim.engine.towers import TowerState
+
+    if type(t) is not TowerState or t.kind != "power":
+        return False
+    if not (type(t.id) is int and type(t.type_name) is str and type(t.x) is float and type(t.y) is float
+            and type(t.owner) is int and type(t.placed_tick) is int and type(t.rng_state) is int):
+        return False
+    return t == TowerState(id=t.id, type_name=t.type_name, x=t.x, y=t.y, kind="power", owner=t.owner,
+                           placed_tick=t.placed_tick, rng_state=t.rng_state)
+
+
+def _track_reason(gd: "GameData", t: Any) -> str | None:
+    """[B-147] None when fs_powers.cpp carries the FireOverTimeState / ScreenWipeState ``t`` exactly."""
+    from bloonsim.engine.tasks import lookup_task
+
+    ref, path = t.task_ref
+    if not ref or ref[0] != "weapon" or len(ref) != 3 or not path or t.spec is not None:
+        return f"{t.kind} reference"
+    if _power_of_weapon(gd, ref) is None:
+        return f"{t.kind} of {ref[1]} (power not native)"
+    try:
+        node = lookup_task(gd, ref, path, None)
+    except Exception:  # noqa: BLE001 - any lookup failure is a refusal
+        return f"{t.kind} task path"
+    if node.type != ("FireOverTime" if t.kind == "fireovertime" else "ScreenWipe"):
+        return f"{t.kind} task path"
+    f = lambda v: type(v) is float  # noqa: E731
+    ok = (type(t.id) is int and type(t.owner_tower) is int and type(t.owner_player) is int and type(t.origin) is tuple
+          and len(t.origin) == 2 and all(f(v) for v in t.origin) and f(t.duration) and f(t.elapsed)
+          and type(t.can_hit_camo) is bool and type(t.underground_ok) is bool
+          and (t.weapon_slot is None or type(t.weapon_slot) is int) and type(t.alive) is bool
+          and t.remove_on_round_end is False)
+    if ok and t.kind == "fireovertime":
+        ok = (f(t.tick) and f(t.timer) and (t.target_bloon is None or type(t.target_bloon) is int)
+              and type(t.retarget) is bool and f(t.range))
+    elif ok:
+        ok = (type(t.offsets) is list and type(t.multipliers) is list and all(f(v) for v in t.offsets)
+              and all(f(v) for v in t.multipliers))
+    if not ok:
+        return f"{t.kind} field types"
+    if t.user_tower is not None and not _power_tower_shape(t.user_tower):
+        return f"{t.kind} user tower"
+    return None
+
+
 def task_reason(gd: "GameData", t: Any) -> str | None:
     """None when fs_powers.cpp carries the live power task ``t`` exactly."""
+    if t.kind in TRACK_KINDS:
+        return _track_reason(gd, t)
     if t.kind == "sabotage_profile":
         if t.task_type not in ("DisableUIFeature", "AddCashMult", "UITowerCostMult") or type(t.power) is not str:
             return "sabotage_profile fields"
@@ -438,6 +503,21 @@ def _status_root(gd: "GameData", t: Any) -> tuple[int, int] | None:
 
 
 def task_pack(t: Any, gd: "GameData | None" = None) -> tuple:
+    if t.kind in TRACK_KINDS:  # [B-147] fs_powers.cpp pw_live_from (the power spec index in place of the reference)
+        from bloonsim.fast.bridge import _mods_pack
+        from bloonsim.fast.static import data_for
+
+        ref, path = t.task_ref
+        spec = ensure_power_spec(gd, data_for(gd), _power_of_weapon(gd, ref))
+        u = t.user_tower
+        ut = None if u is None else (u.id, u.type_name, u.x, u.y, u.owner, u.placed_tick, u.rng_state)
+        head = (t.kind, t.id, t.owner_tower, t.owner_player, spec, tuple(path), t.origin, t.duration)
+        if t.kind == "fireovertime":
+            return head + (t.tick, t.timer, t.elapsed, t.target_bloon, t.retarget, t.range, t.can_hit_camo,
+                           t.underground_ok, t.weapon_slot, _mods_pack(t.modifier_snapshot), ut, t.alive,
+                           t.remove_on_round_end)
+        return head + (list(t.offsets), list(t.multipliers), t.elapsed, t.can_hit_camo, t.underground_ok,
+                       t.weapon_slot, _mods_pack(t.modifier_snapshot), ut, t.alive, t.remove_on_round_end)
     if t.kind == "status_on_spawn":
         idx, root = _status_root(gd, t)
         return (t.kind, t.id, t.owner_player, t.remaining, t.spec, t.power, t.owner_tower, t.alive,
@@ -452,6 +532,30 @@ def task_unpack(t: tuple) -> Any:
     from bloonsim.engine.tasks import powers_economy as eco
     from bloonsim.engine.tasks.powers_sabotage import SabotageProfileTask
 
+    if t[0] in TRACK_KINDS:  # [B-147] fs_powers.cpp pw_live_to
+        from bloonsim.engine.tasks.powers_track import FireOverTimeState, ScreenWipeState
+        from bloonsim.engine.towers import TowerState
+        from bloonsim.fast.bridge import _mod_unpack
+
+        kind, tid, owner, player, ref, path, origin, duration = t[:8]
+        r = t[8:]
+        ut = r[-3]
+        user = None if ut is None else TowerState(id=ut[0], type_name=ut[1], x=ut[2], y=ut[3], kind="power",
+                                                  owner=ut[4], placed_tick=ut[5], rng_state=ut[6])
+        if kind == "fireovertime":
+            tick, timer, elapsed, tb, retarget, rng, camo, ug, slot, snap = r[:10]
+            return FireOverTimeState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path),
+                                     origin=origin, duration=duration, tick=tick, timer=timer, elapsed=elapsed,
+                                     target_bloon=tb, retarget=retarget, range=rng, can_hit_camo=camo,
+                                     underground_ok=ug, weapon_slot=slot,
+                                     modifier_snapshot=tuple(_mod_unpack(m) for m in snap), user_tower=user,
+                                     kind=kind, alive=r[-2], remove_on_round_end=r[-1], spec=None)
+        offs, mults, elapsed, camo, ug, slot, snap = r[:7]
+        return ScreenWipeState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path), origin=origin,
+                               duration=duration, offsets=offs, multipliers=mults, elapsed=elapsed, can_hit_camo=camo,
+                               underground_ok=ug, weapon_slot=slot,
+                               modifier_snapshot=tuple(_mod_unpack(m) for m in snap), user_tower=user, kind=kind,
+                               alive=r[-2], remove_on_round_end=r[-1], spec=None)
     if t[0] == "status_on_spawn":
         from bloonsim.engine.tasks.powers_tower import StatusTaskState
 

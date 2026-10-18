@@ -794,6 +794,33 @@ SPAWN_MOD_KEYS = frozenset({"Type", "Duration", "SpeedMultiplier", "Affects", "P
                             "IncomePositiveMultiplier"})
 
 
+#: [B-147] the track powers' own task types (engine.tasks.powers_track; fs_powers.cpp track_run_task)
+TT_PW_PATHPOINT, TT_PW_FOT, TT_PW_WIPE = 89, 90, 91
+TRACK_NODE_TYPES: dict[str, int] = {"CreateAtPathPoint": TT_PW_PATHPOINT, "FireOverTime": TT_PW_FOT,
+                                    "ScreenWipe": TT_PW_WIPE}
+
+
+def _node_track(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> dict[str, Any]:
+    """[B-147] CreateAtPathPoint / FireOverTime / ScreenWipe in a power weapon (their live states keep the power tower;
+    a tower weapon with one is refused)."""
+    from bloonsim.unknowns import UnknownsConfig
+
+    t = task.type
+    if not POWER_STACK:
+        raise SpecUnsupported(f"task:{t} outside a power weapon")
+    p = task.params
+    d["children"] = [_node(gd, weapon, c, path + (i,)) for i, c in enumerate(task.children)]
+    d.update(code=TRACK_NODE_TYPES[t], pw_type=t)
+    if t == "FireOverTime":
+        d.update(duration=f32(float(p.get("Duration", 0.0))), tick=f32(float(p.get("Tick", 0.0))))
+    elif t == "ScreenWipe":
+        sm = p.get("SpeedMultiplierRange") or (1.0, 1.0)
+        d.update(count=int(p.get("Count", 0)) & 0xFFFF, duration=f32(float(p.get("Duration", 0.0))),
+                 sm_lo=f32(float(sm[0])), sm_hi=f32(float(sm[1]) if len(sm) > 1 else 1.0),
+                 oob=float(UnknownsConfig().screen_wipe_oob_slot_value))
+    return d
+
+
 def is_power_node(t: str, p: Any) -> bool:
     """[package 8] A task node compiled by :func:`_node_powers` (IncomeChange: its Economy-power form only)."""
     if t == "IncomeChange":
@@ -1025,6 +1052,8 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
         return _node_pkg7(gd, weapon, task, path, d)  # [package 7] fs_subtowers.cpp
     if is_power_node(t, p):
         return _node_powers(gd, weapon, task, path, d)  # [package 8] fs_powers.cpp
+    if t in TRACK_NODE_TYPES:
+        return _node_track(gd, weapon, task, path, d)  # [B-147] fs_powers.cpp track_run_task
     comp = NODE_COMPILERS.get(t)
     if comp is None:
         raise SpecUnsupported(f"task:{t}")
@@ -1346,8 +1375,15 @@ def ensure_map(gd: "GameData", data: Any, map_name: str, side: str, unknowns: An
     msd = gd.map(map_name).sides[side]
     pat = [tuple(int(i) for i in row) for row in msd.spawn_pattern] if msd.spawn_pattern else None
     lut = np.ascontiguousarray(route_length_lut(routes), dtype=np.float32)
+    # [B-147] powers_track.shield_points (CreateAtPathPoint): a function of the map side and the unknowns only
+    from types import SimpleNamespace
+
+    from bloonsim.engine.tasks.powers_track import shield_points
+
+    shield = shield_points(SimpleNamespace(map_name=map_name, map_side=side), gd,
+                           SimpleNamespace(unknowns=unknowns, report_unknown=lambda *a, **k: None))
     data.add_map(map_name, side, packs, [int(n) for n in msd.spawn_nodes], pat, int(msd.bloon_send_path),
-                 lut.tobytes())
+                 lut.tobytes(), [(float(x), float(y)) for x, y in shield])
     mask = getattr(msd, "mask", None)  # [C3] engine.placement.can_place (data.mask.mask_allows)
     if mask is not None:
         px = np.ascontiguousarray(mask.px, dtype=np.uint8)

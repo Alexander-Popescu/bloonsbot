@@ -27,11 +27,17 @@ enum PwTaskType : int {
     TT_PW_BURST = 86,    // WeaponBurstFire (powers_economy.weapon_burst_fire)
     TT_PW_SPAWN = 87,    // ApplyBloonSpawnModifier (engine.tasks.powers.apply_bloon_spawn_modifier; Budget Bloons)
     TT_PW_STATUS = 88,   // StatusEffect TargetAll / ApplyOnSpawn / ApplyForDuration (powers_tower.fire_status_effect)
+    // [B-147] the track powers' own task types (engine.tasks.powers_track; children run, unlike the codes above)
+    TT_PW_PATHPOINT = 89,  // CreateAtPathPoint (Shield): the children at each MapSide::shield point
+    TT_PW_FOT = 90,        // FireOverTime (Lightning Bolts): live "fireovertime"
+    TT_PW_WIPE = 91,       // ScreenWipe (Juggerlanche): live "screenwipe"
 };
 // TT_PW_STATUS kinds (bloonsim/fast/static.py PS_*): powers_tower.apply_power_status
 enum PwStatusKind : int { PS_GENERIC = 0, PS_DMG_MULT = 1, PS_TIMED_MLD = 2 };
 struct Filter;
 struct StatusSpec;
+struct Tower;
+struct TaskNode;
 struct SmCache;  // fs_powers.cpp: SpawnModifier::cache (powers_bloon.apply_at_spawn's reads of the params)
 // live-task kinds of this package (fs.h TaskKind; the id is mirrored in Task::c.id so Task::id() finds it)
 enum PwTaskKind : int {
@@ -40,6 +46,8 @@ enum PwTaskKind : int {
     TK_PW_CPP = 82,      // "cash_per_pop"
     TK_PW_CFL = 83,      // "cash_for_leaks"
     TK_PW_STATUS = 84,   // "status_on_spawn" (powers_tower.StatusTaskState)
+    TK_PW_FOT = 85,      // "fireovertime" (powers_track.FireOverTimeState)
+    TK_PW_WIPE = 86,     // "screenwipe" (powers_track.ScreenWipeState)
 };
 inline bool pw_task_kind(int k) { return k >= 80 && k < 90; }
 
@@ -79,6 +87,11 @@ struct PwNode {
     i64 layers = -1;
     Val num_persists_raw;  // p.get("NumPersists", 0) (the DamageMultiplier params value)
     std::shared_ptr<const StatusSpec> sspec;  // PS_GENERIC: apply_status's spec (Duration replaced per Apply)
+    // [B-147] FireOverTime: f32(Duration), f32(Tick); ScreenWipe: Count & 0xFFFF, f32(Duration) (above: duration),
+    // SpeedMultiplierRange (f32 lo, hi), UnknownsConfig.screen_wipe_oob_slot_value
+    double tick = 0.0;
+    i64 count = 0;
+    double sm_lo = 1.0, sm_hi = 1.0, oob = 0.0;
 };
 
 // the live power tasks: engine.tasks.powers_sabotage.SabotageProfileTask ("sabotage_profile") and
@@ -108,6 +121,22 @@ struct PwTask {
     int spec = -1;
     i64 root = 0, owner_tower = 0;
     Val spec_obj;
+    // [B-147] fireovertime / screenwipe: task_ref (power spec `spec`, slot 0, path; node = the task's TaskNode), origin
+    // (ox / oy above), duration / elapsed / timer (above), Tick, the target, retarget / range, can_hit_camo,
+    // underground_ok, weapon_slot, modifier_snapshot, the counted power tower, ScreenWipe's offsets and multipliers
+    std::vector<int> path;
+    const TaskNode* node = nullptr;
+    double tick = 0.0;
+    bool has_target = false;
+    i64 target_bloon = 0;
+    bool retarget = true;
+    double range = 0.0;
+    bool can_hit_camo = false, ug_ok = false;
+    bool has_slot = false;
+    i64 weapon_slot = 0;
+    ModSnap snap;
+    std::shared_ptr<Tower> user_tower;
+    std::vector<double> offsets, mults;
 };
 
 // UI features of DisableUIFeature (powers_sabotage.FEATURE_*)
@@ -149,6 +178,8 @@ struct PowSpec {
     bool target = false;
     // [B-147] PW_TRACK_PLACED with PlacementMode InstantUse: the power tower at powers_track.instant_use_position
     bool instant = false;
+    // [B-147] FireOverTime on the power tower: weapon_mode(power tower, weapon) not ManualActive / ManualPassive
+    bool fot_retarget = true;
 };
 
 struct Ctx;
@@ -179,6 +210,9 @@ void pw_process_live(Ctx& c, Side& side, Task& task);      // TK_PW_* live proce
 int pw_task_kind_of(const char* name);                     // the TK_PW_* of a live-kind name, -1 = not ours
 bool pw_task_from(PyObject* o, Task& task);                // ("sabotage_profile", ...) packs
 PyObject* pw_task_to(const Task& task);
+// [B-147] ("fireovertime" | "screenwipe", ...) packs (they carry a task reference: the Data is needed)
+bool pw_live_from(const Data& d, PyObject* o, Task& task);
+PyObject* pw_live_to(const Data& d, const Task& task);
 // profile effects (powers_sabotage.ui_feature_disabled / money_multiplier / ui_gate_price)
 bool pw_ui_disabled(const State& s, int player, int feature);
 double pw_money_mult(const State& s, i64 player, int source);  // source: the interned economy.CashSource value

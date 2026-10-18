@@ -710,6 +710,10 @@ State::State(const State& o)
     for (auto& sd : sides) {
         std::vector<std::pair<const Tower*, std::shared_ptr<Tower>>> m;
         auto fix = [&](Task& k) {
+            if ((k.kind == TK_PW_FOT || k.kind == TK_PW_WIPE) && k.pw->user_tower) {  // [B-147] one task per tower
+                k.pw->user_tower = std::make_shared<Tower>(*k.pw->user_tower);
+                return;
+            }
             if (k.kind != TK_RANDOMFIRE || !k.c.user_tower) return;
             const Tower* old = k.c.user_tower.get();
             for (auto& p : m)

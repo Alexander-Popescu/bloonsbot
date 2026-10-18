@@ -237,6 +237,8 @@ struct MapSide {
     i64 send_node = 0;
     std::vector<float> lut;  // route_length_lut: start node -> length (NaN = no route)
     std::vector<float> lens;  // engine.targeting.route_lengths: start node -> length (0 = no route)
+    // [B-147] powers_track.shield_points (side-local, computed in Python by static.ensure_map): CreateAtPathPoint
+    std::vector<std::pair<double, double>> shield;
     const Route* route(i64 node) const {
         if (node < 0 || node >= (i64)node_to_route.size() || node_to_route[node] < 0) return nullptr;
         return &routes[node_to_route[node]];
@@ -749,9 +751,11 @@ struct Task {
         if (kind == TK_PROJECTILE) return &p.has_target;
         if (kind == TK_RANDOMFIRE) return &c.has_target;
         if (kind == TK_TIMER || kind == TK_TIMERFIRE || kind == TK_EFFECT) return &l.has_target;  // TimerState
+        if (kind == TK_PW_FOT) return &pw->has_target;  // [B-147] FireOverTimeState
         return nullptr;
     }
     i64 target_bloon() const {
+        if (kind == TK_PW_FOT) return pw->target_bloon;
         return kind == TK_PROJECTILE ? p.target_bloon : (is_live3() ? l.target_bloon : c.target_bloon);
     }
 };
