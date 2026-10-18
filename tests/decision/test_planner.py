@@ -201,9 +201,11 @@ def test_planner_on_unsafe_edits_the_line(gd):
                                                   steps=(first,)))
     assert p.line_planner.on_unsafe(p, obs, None, fix)
     assert p.line.build[first].by_round == 5 and p.cfg.build[first].by_round == 5
+    before = p.line
     assert p.line_planner.on_unsafe(p, obs, None, None)  # no fix: hold eco until the next checkpoint
     w = p.line.window(5)
-    assert w.reserve > 0 and p.line.window(8).reserve == 0.0
+    w8, b8 = p.line.window(8), before.window(8)  # from the next checkpoint on, the line is unchanged
+    assert w.reserve > before.window(5).reserve and (w8.policy, w8.reserve) == (b8.policy, b8.reserve)
     assert any("hold eco" in c for c in p.line_planner.changes) and any("pull steps" in c for c in p.orders)
 
 

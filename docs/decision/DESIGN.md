@@ -838,10 +838,12 @@ is reported, not searched (infeasible near meta).
 **Eco cost of respecting R(t)** (meta line, belief bound, against the non-banking eco-greedy opponent): the
 schedule's reserve stops eco from about round 8: income at round 13 / 22 is 399 / 399 on park (plain line: 557 /
 716) and 457 / 461 on the_rift (577 / 723); the eco advantage in the eco trajectory falls from -497 to -6489
-(park) and from +37 to -3921 (the_rift). It buys survival only against the weaker threat: against the belief bound
-at the checkpoint broken checkpoints fall 9 -> 6 (park; 4, 8, 10 now held) and 7 -> 6 (the_rift); against the
-two-round bank 9 -> 8 / 9 -> 7. That is over-defence: R(t) pays for defence against a bound several times the real
-cash. Where to tighten it (measured on these trajectories):
+(park) and from +37 to -3921 (the_rift). It buys survival only against the weaker threat: with the
+vulnerability-finder verdict against the belief bound at the checkpoint, broken checkpoints fall 9 -> 5 (park; 4,
+8, 10 and 18 now held; eco advantage over both trajectories -4076) and 7 -> 6 (the_rift; violation 163, eco
+advantage -3619); against the two-round bank (earlier kill-finder verdict) 9 -> 8 / 9 -> 7. That is over-defence:
+R(t) pays for defence against a bound several times the real cash. Where to tighten it (measured on these
+trajectories):
 
 1. *Projection*: from the same start, `opponent_bound_at` / `max_cash_bound` reaches 2.7x what the exact
    `max_cash_at` plan reaches over two rounds (r12: 7044 vs 2573). `max_cash_at` replays the queue and pays eco back
@@ -925,8 +927,14 @@ between threats), `search:off,planner=1` (the stored line alone), `search:defaul
 * Stored lines (`decision/plans/park.json`, `the_rift.json`) come from the search on the belief's bound at the
   checkpoint with the plain line; the gate re-checks them under that recorded config. They are not feasible
   (`gate --strict` fails), so D2/B10's "done when" is not met.
-* The line's fork reactions are its powers and its next steps; no sells or targeting (the reactions policy, agent
-  dec-vuln). The line does not see the adversary bank (it reacts at the checkpoint only).
+* The line's fork reactions are its `ReactionPolicy` (powers, Red Hot Spikes, sell-and-upgrade, targeting) and its
+  next steps as emergency buys. The line does not see the adversary bank (it reacts at the checkpoint only).
+* Information (B4a): the in-match `Planner` reads only the Observation and the threat report; the offline
+  evaluation harness (`play_trajectory`) is a match driver like `arena` / `latency`: it binds a `_MatchView` of its
+  `fast.Rollout` for the `SearchPlayer`'s belief gateway (`belief.belief_from_match`) and judges each checkpoint
+  from the true state of its own rollout (the opponent paying with the belief bound, not its cash). Its forks go
+  through `find_vulnerabilities` with the default in-process executor: the pool parallelises whole evaluations
+  (one line x map per worker), so a shared `ForkPool` would only add IPC.
 * Banked cash with `cash_source=true`: farm and bank inflows during the bank window are not counted.
 * One seed, player 0 only; deterministic matches, so per-line scores have no variance estimate (B5).
 * The ROADMAP gate on tuning applies: the economy (A2-A10) is unverified, so stored lines are provisional and must
