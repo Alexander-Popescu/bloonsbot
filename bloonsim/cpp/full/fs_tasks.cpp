@@ -69,9 +69,13 @@ void add_live_task(Ctx& c, Side& side, Task&& task) {
 
 static void run_children(Ctx& c, const TaskNode& task, const TCtx& t, const std::vector<int>* indices,
                          void (*change)(TCtx&, const void*), const void* arg) {
+    // [C4b] one context reused across the children: copy-assigning `t` keeps the path buffer's capacity, so a child
+    // costs no allocation (each child still starts from a fresh copy of `t`)
+    TCtx ct;
+    ct.path.reserve(t.path.size() + 1);
     auto one = [&](int i) {
         if (contains(task.disabled, i) || i < 0 || i >= (int)task.children.size()) return;
-        TCtx ct = t;
+        ct = t;
         ct.path.push_back(i);
         if (change) change(ct, arg);
         run_task(c, task.children[i], ct);
@@ -129,19 +133,19 @@ static void aoe_apply(Ctx& c, const TaskNode& n, TCtx& t, double cx, double cy) 
             Tower* tw = tctx_tower(t);
             if (tw && t.has_slot) w = spec_of(c.s, *tw).weapon(t.weapon_slot);
         }
-        if (w && w->filter.active && !rows.empty()) {
-            std::vector<i64> keep;
-            for (i64 r : rows)
-                if (filter_accepts(b, r, w->filter)) keep.push_back(r);
-            rows.swap(keep);
+        if (w && w->filter.active && !rows.empty()) {  // [C4b] in-place stable filter
+            size_t wq = 0;
+            for (size_t k = 0; k < rows.size(); k++)
+                if (filter_accepts(b, rows[k], w->filter)) rows[wq++] = rows[k];
+            rows.resize(wq);
         }
     }
     if (!rows.empty()) {
-        if (!n.can_hit_lead) {
-            std::vector<i64> keep;
-            for (i64 r : rows)
-                if (!d.bloons[b.type_idx[r]].is_lead) keep.push_back(r);
-            rows.swap(keep);
+        if (!n.can_hit_lead) {  // [C4b] in-place stable filter
+            size_t wq = 0;
+            for (size_t k = 0; k < rows.size(); k++)
+                if (!d.bloons[b.type_idx[rows[k]]].is_lead) rows[wq++] = rows[k];
+            rows.resize(wq);
         }
         if (n.sort && rows.size() > 1) {
             // np.lexsort((-distance (float64), -rbe)): rbe descending, then distance descending, stable
@@ -159,15 +163,16 @@ static void aoe_apply(Ctx& c, const TaskNode& n, TCtx& t, double cx, double cy) 
         }
         if (n.max_targets >= 0 && (i64)rows.size() > n.max_targets) rows.resize(n.max_targets);
     }
-    std::vector<i64> ids;
+    Scratch<i64> ids_s;  // [C4b] a lease (the children may lease their own)
+    std::vector<i64>& ids = *ids_s;
     for (i64 r : rows) ids.push_back(b.id[r]);
     for (int j = 0; j < (int)n.children.size(); j++) {
         if (contains(n.disabled, j)) continue;
+        const std::vector<int> one{j};  // [C4b] one per child index, not per bloon
         for (i64 bid : ids) {
             i64 r = side.bloons.row_of(bid);
             if (r < 0) continue;
             AoeChange ch{r, bid, cx, cy};
-            std::vector<int> one{j};
             run_children(c, n, t, &one, aoe_change, &ch);
         }
     }

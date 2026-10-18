@@ -50,14 +50,34 @@ FS_SPLIT static void compact(Bloons& b) {
     FS_PROF(PR_COMPACT);
     // [C4a] column by column: row first + k takes the k-th live row after `first` (the same moves as a row-by-row
     // pass, every column independent; sources always lie at or after their destination)
-    Scratch<i64> src_s;
+    Scratch<i64> src_s, run_s;
     std::vector<i64>& src = *src_s;
-    for (i64 i = first; i < b.n; i++)
-        if (b.alive[i]) src.push_back(i);
+    std::vector<i64>& runs = *run_s;  // [C4b] (start, length) of each span of live rows after `first`
+    const u8* alv = b.alive.data();
+    for (i64 i = first; i < b.n;) {
+        if (!alv[i]) { i++; continue; }
+        const i64 s0 = i;
+        while (i < b.n && alv[i]) src.push_back(i++);
+        runs.push_back(s0);
+        runs.push_back(i - s0);
+    }
     const size_t m = src.size();
     const i64* sp = src.data();
-    auto col = [&](auto& v) {
+    // [C4b] few long spans (a few pops per tick): one memmove per span of a trivially copyable column; many short
+    // spans: row by row. The same moves either way (sources at or after their destination, spans in order)
+    const size_t nruns = runs.size() / 2;
+    const bool by_runs = nruns * 8 <= m;
+    auto col = [&](auto& v) FS_INLINE {
         auto* p = v.data();
+        if (by_runs) {
+            i64 d = first;
+            for (size_t q = 0; q < nruns; q++) {
+                const i64 s0 = runs[2 * q], len = runs[2 * q + 1];
+                if (d != s0) std::memmove((void*)(p + d), (const void*)(p + s0), (size_t)len * sizeof(*p));
+                d += len;
+            }
+            return;
+        }
         for (size_t k = 0; k < m; k++) p[first + (i64)k] = std::move(p[sp[k]]);
     };
     col(b.id); col(b.alive); col(b.popped); col(b.type_idx); col(b.spawned_type_idx); col(b.health);
@@ -69,8 +89,18 @@ FS_SPLIT static void compact(Bloons& b) {
         }
         for (size_t k = 0; k < m; k++) sp_move(s, first + (i64)k, sp[k]);
     };
-    spc(b.statuses); spc(b.hit_ring); spc(b.moab_ancestors); spc(b.overflow); spc(b.last_damage_type);
-    spc(b.engine_flags); spc(b.regrow_history);
+    // [C4b] trivially copyable sparse columns: the stamps and values moved as dense columns, then the absent entries
+    // reset to the default value (sp_move's reset)
+    auto spc_triv = [&](auto& s) {
+        if (!s.any) return;
+        col(s.st);
+        col(s.v);
+        using T = typename std::remove_reference<decltype(s.v[0])>::type;
+        for (size_t k = 0; k < m; k++)
+            if (!s.st[first + (i64)k]) s.v[first + (i64)k] = T();
+    };
+    spc(b.statuses); spc(b.hit_ring); spc(b.moab_ancestors); spc_triv(b.overflow); spc_triv(b.last_damage_type);
+    spc_triv(b.engine_flags); spc(b.regrow_history);
     i64 w = first + (i64)m;
     b.resize(w);
     b.n = w;

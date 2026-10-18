@@ -46,7 +46,9 @@ static void run_proj_children(Ctx& c, Side& side, Projectile& p, const std::vect
     // gets a fresh copy of the same context (fields as read at its turn), its path buffer reused across the loop
     TCtx t;
     for (int i : indices) {
+        std::vector<int> pbuf = std::move(t.path);  // [C4b] the path buffer kept across the reset (no allocation)
         t = TCtx();
+        t.path = std::move(pbuf);
         t.side = &side;
         t.owner_player = p.owner_player;
         t.has_tower = tw != nullptr;
@@ -58,7 +60,7 @@ static void run_proj_children(Ctx& c, Side& side, Projectile& p, const std::vect
         t.has_tp = true; t.tpx = atx; t.tpy = aty;
         t.has_row = has_row; t.hit_row = hit_row;
         t.spec = p.spec; t.ref_slot = p.ref_slot;
-        t.path = p.path;
+        t.path.assign(p.path.begin(), p.path.end());
         t.path.push_back(i);
         t.has_heading = true; t.heading = p.heading;
         t.can_hit_camo = p.can_hit_camo;

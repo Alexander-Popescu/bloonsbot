@@ -1015,16 +1015,22 @@ bool needs_interleave(const Bloons& b) {  // status.needs_interleave (a ViralFro
 static void clear_status_effects(Ctx& c, Side& side, i64 row, bool drop_all) {
     Bloons& b = side.bloons;
     if (!st_nonempty(b, row)) return;
-    std::vector<u64> gone;
-    for (u64 bit : st_sorted_bits(b, row)) {
+    // [C4b] on the stack: a row's statuses are keyed by distinct bits of a u64, so at most 64
+    u64 sorted[64], gone[64];
+    int ns = 0, ng = 0;
+    for (auto& si : b.statuses.v[row]) sorted[ns++] = si.bit;
+    std::sort(sorted, sorted + ns);
+    for (int q = 0; q < ns; q++) {
+        const u64 bit = sorted[q];
         StatusInst* st = st_find(b, row, bit);
         if (!(bit & ST_OVERKILL_MASK) && st->layers_left != -1) {
             st->layers_left -= 1;
-            if (st->layers_left <= 0) { gone.push_back(bit); continue; }
+            if (st->layers_left <= 0) { gone[ng++] = bit; continue; }
         }
-        if (drop_all) gone.push_back(bit);
+        if (drop_all) gone[ng++] = bit;
     }
-    for (u64 bit : gone) {
+    for (int q = 0; q < ng; q++) {
+        const u64 bit = gone[q];
         if (!st_find(b, row, bit)) continue;
         run_remove(c, side, row, bit);
         if (st_find(b, row, bit)) st_erase(b, row, bit);
@@ -1075,10 +1081,17 @@ void status_on_pop(Ctx& c, Side& side, i64 prow, const std::vector<i64>& child_i
     if (!st_nonempty(b, prow)) return;
     if (StatusInst* vac = st_find(b, prow, ST_VAC))
         if (!vac->released) vac_release(c, side, prow, 1.0, 1.0);
-    std::vector<StatusInst> survivors;
+    Scratch<StatusInst> surv_s;  // [C4b] a lease (copy_survivors may lease its own)
+    std::vector<StatusInst>& survivors = *surv_s;
     if (!child_ids.empty()) {
         clear_status_effects(c, side, prow, false);
-        for (u64 bit : st_sorted_bits(b, prow)) survivors.push_back(*st_find(b, prow, bit));
+        if (st_nonempty(b, prow)) {
+            u64 sorted[64];  // distinct bits of a u64: at most 64
+            int ns = 0;
+            for (auto& si : b.statuses.v[prow]) sorted[ns++] = si.bit;
+            std::sort(sorted, sorted + ns);
+            for (int q = 0; q < ns; q++) survivors.push_back(*st_find(b, prow, sorted[q]));
+        }
     }
     b.overflow.st[prow] = 0;
     if (!survivors.empty())
