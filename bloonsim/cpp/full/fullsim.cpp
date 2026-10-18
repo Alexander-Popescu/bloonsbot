@@ -116,8 +116,8 @@ static const char* const PREWARM[] = {
     "rbe_max", "rbe_cur", "rbe_min_trav", "rbe_filter", "bloon_store", "dir", "target", "travelled", "acs",
     "term_no_target", "spot", "spot_r2", "point", "armed", "curves", "lens", "origin", "idx", "s", "waited", "delay",
     "center", "angle", "turned", "returning", "start_on_target", "speed", "return_speed", "carried",
-    "host.round_seed", "flag_0x74", "move_to_path_without_tower", "SelectTargetLocation", "native:ViralFrost.fire",
-    "weapon_status_without_tower", "native:weapon_status.fire", "StatusEffect.Kill", "CrippleMOAB", "StrongGlueTop",
+    "host.round_seed", "flag_0x74", "move_to_path_without_tower", "SelectTargetLocation", "wse_src",
+    "weapon_status_without_tower", "native:wse_src", "StatusEffect.Kill", "CrippleMOAB", "StrongGlueTop",
     "StrongGlueBottom", "Foam", "pending_add", "ability_target", "target_screen", "tap", "open",
     "bloon_round_reducer", "CreateTower", "CreateTower:spec",
     // dynamic keys
