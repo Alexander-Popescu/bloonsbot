@@ -114,18 +114,18 @@ class EvalConfig:
     threat_horizon_s: float = 6.0
     threat_sim_s: float = 15.0
     threat_variants: int = 8  # dominant send variants of the adversary's lattice
-    #: the adversary's rush lattice (decision.rushes): plans per checkpoint after the prior ordering, complementary
-    #: pairs, cash fractions (1.0 = everything it has: the strongest plan of each composition)
-    adversary_plans: int = 24
-    adversary_pairs: int = 8
-    adversary_fractions: tuple[float, ...] = (1.0,)
-    #: the line's power reactions in the checkpoint forks (decision.killfinder.REACTIONS names)
-    reactions: tuple[str, ...] = ("tower_boost", "red_hot_spikes")
-    tolerance_frac: float = 0.30
+    #: the adversary's rush lattice (decision.vulnfinder.opponent_plans / decision.rushes): plans per checkpoint
+    #: after the prior ordering, complementary pairs, spacings
+    adversary_plans: int = 16
+    adversary_pairs: int = 6
+    adversary_spacings: str = "allout,spaced:2"
+    #: the vulnerability finder's budget per checkpoint (forks; reaction pairs tried after the singles)
+    vuln_forks: int = 32
+    vuln_pairs: int = 3
+    #: a plan is held if we lose at most this fraction of our lives (SearchConfig.vuln_tolerance_frac)
+    tolerance_frac: float = 0.10
     tolerance_max: int = 1000
-    #: the defender buys its next open line steps with the cash it holds (``reaction_buys``) this many seconds after
-    #: the checkpoint (rushes start within the lattice's horizon); ``react_steps`` = 0 switches the purchases off
-    react_s: float = 1.0
+    #: the line's next open steps offered as emergency buys (``reaction_buys``): at most this many (0 = none)
     react_steps: int = 4
 
     def with_(self, **kw: Any) -> "EvalConfig":
@@ -261,37 +261,36 @@ def strict_native() -> Iterator[None]:
             os.environ[REQUIRE_NATIVE_ENV] = old
 
 
-def adversary_rushes(state: "MatchState", sender: int, gd: "GameData", ecfg: "EvalConfig", *, cash: float,
-                     income: float) -> list["RushPlan"]:
-    """The rushes the adversary may send: the rush lattice of ``decision.rushes`` (``enumerate_for_state``: every
-    affordable composition, homogeneous and complementary pairs, camo / regrow, ``allout`` / ``spaced:2``, Bloon
-    Boost first / mid when its power allows, exact purchase ticks) from ``cash`` / ``income``, at the cash fractions
-    ``ecfg.adversary_fractions`` (default: everything it has), ordered by the lattice's prior (round-robin over
-    threat tag sets) and truncated to ``ecfg.adversary_plans``."""
-    from bloonsim.decision.rushes import enumerate_for_state
-
-    return enumerate_for_state(state, sender, gd, cash=cash, income=income, max_plans=ecfg.adversary_plans,
-                               horizon_s=ecfg.threat_horizon_s, max_variants=ecfg.threat_variants,
-                               max_pairs=ecfg.adversary_pairs, fractions=tuple(ecfg.adversary_fractions))
-
-
 def _tolerance(lives: int, ecfg: EvalConfig) -> int:
     return max(0, min(int(ecfg.tolerance_max), int(lives * float(ecfg.tolerance_frac))))
 
 
 def reaction_buys(player: Any, state: "MatchState", gd: "GameData", me: int, max_steps: int = 4
                   ) -> tuple[Any, ...]:
-    """The line's purchase reaction to a rush: its next open build steps (economy towers skipped, in order), as
-    PlaceTower / UpgradeTower actions, while the cash it holds pays for them (at most ``max_steps``; stops at the
-    first one it cannot afford or cannot place, and at an upgrade of a tower placed in the same reaction). This is
-    what the line player's reactive defence does when a rush leaks (it buys its next steps early), and it is how
-    cash kept in reserve counts in a checkpoint fork."""
+    """The line's purchase reactions to a rush: prefixes of its next open build steps (economy towers skipped, in
+    order) that the cash it holds pays for, as ``search.DefenceCandidate`` (PlaceTower / UpgradeTower actions, cost,
+    label ``line:k``), offered to the vulnerability finder's reaction catalogue as emergency buys (at most
+    ``max_steps`` steps; stops at the first step it cannot afford or place, and at an upgrade of a tower placed in the
+    same prefix). This is what the line player's reactive defence does when a rush leaks (it buys its next steps
+    early), and it is how cash kept in reserve counts in a checkpoint fork."""
+    from bloonsim.decision.search import DefenceCandidate
+
+    steps = _next_steps(player, state, gd, me, max_steps)
+    out = []
+    for k in range(1, len(steps) + 1):
+        out.append(DefenceCandidate(actions=tuple(a for a, _ in steps[:k]), cost=sum(c for _, c in steps[:k]),
+                                    label=f"line:{k}", kind="plan"))
+    return tuple(out)
+
+
+def _next_steps(player: Any, state: "MatchState", gd: "GameData", me: int, max_steps: int) -> list[tuple[Any, float]]:
+    """(action, cost) of the line's next affordable open steps (see :func:`reaction_buys`)."""
     from bloonsim.match.actions import PlaceTower, UpgradeTower
     from bloonsim.match.observation import build_observation
 
     k = player.knowledge
     if k is None or max_steps <= 0:
-        return ()
+        return []
     obs = build_observation(state, gd, me, state.config.visibility[me], state.tick)
     cash = float(state.players[me].cash) - sum(p.cost for p in player._pending)
     econ = set(player.cfg.defence.economy_towers)
@@ -309,7 +308,7 @@ def reaction_buys(player: Any, state: "MatchState", gd: "GameData", me: int, max
             spot = player._choose_spot(obs, s) if cost is not None and cost <= cash else None
             if spot is None:
                 break
-            acts.append(PlaceTower(s.tower, spot[0], spot[1]))
+            acts.append((PlaceTower(s.tower, spot[0], spot[1]), float(cost)))
             placed_here.add(s.ref)
         elif s.kind == "upgrade":
             if player._ref_tower_type(s.ref) in econ:
@@ -320,11 +319,11 @@ def reaction_buys(player: Any, state: "MatchState", gd: "GameData", me: int, max
             cost = k.upgrade_cost(tv.type_name, s.path, tv.p1 if s.path == 0 else tv.p2)
             if cost is None or cost > cash:
                 break
-            acts.append(UpgradeTower(tv.id, s.path))
+            acts.append((UpgradeTower(tv.id, s.path), float(cost)))
         else:
             continue
         cash -= cost
-    return tuple(acts)
+    return acts
 
 
 def _belief_bound(belief: Any, gd: "GameData", rnd: int) -> float:
@@ -356,16 +355,17 @@ def _true_bound(bank_state: "MatchState", state: "MatchState", opp: int, gd: "Ga
 
 
 def checkpoint_check(state: "MatchState", me: int, gd: "GameData", ecfg: EvalConfig, *, rnd: int,
-                     bound: float | None = None, reaction: Sequence[Any] = ()) -> CheckpointResult:
-    """The adversary's best response at a checkpoint: the rush lattice (:func:`adversary_rushes`, from the banked
-    cash bound) forked against ``me``'s board with ``decision.killfinder.KillFinder.run`` (strict native forks, the
-    plan's exact purchase and boost ticks, the attacker paying with the bound, the B1 horizon). The defender reacts
-    with its powers (``ecfg.reactions``: Tower Boost at the first spawn, Red Hot Spikes before the leak) and with
-    its purchases ``reaction`` (:func:`reaction_buys`), submitted ``react_s`` after the checkpoint. A plan breaks the
-    line when it kills it, takes more than the tolerance, or is unresolved at the horizon. Stops at the first kill.
+                     bound: float | None = None, reaction: Sequence[Any] = (), policy: Any = None,
+                     belief: Any = None) -> CheckpointResult:
+    """The adversary's best response at a checkpoint, judged by the vulnerability finder
+    (``decision.vulnfinder.find_vulnerabilities``): the opponent's rush lattice (``vulnfinder.opponent_plans``: the
+    cash ``bound``, the belief's Bloon Boost window) forked against ``me``'s board on strict native forks, with the
+    line's reaction policy (``policy``: ``decision.reactions.ReactionPolicy`` from the line's script; powers,
+    sell-and-upgrade, targeting, abilities) and the line's own next steps offered as emergency buys (``reaction``:
+    :func:`reaction_buys`). The checkpoint is held when the finder's report is safe: every evaluated plan held by the
+    armed reaction set within ``tolerance_frac`` of our lives (plus the no-rush baseline's natural leaks).
     ``bound``: the adversary's cash (None = its real cash)."""
-    from bloonsim.analysis._core import secs_to_ticks
-    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.decision.vulnfinder import VulnBudget, find_vulnerabilities, opponent_plans
 
     opp = 1 - me
     lives = int(state.players[me].lives)
@@ -374,38 +374,44 @@ def checkpoint_check(state: "MatchState", me: int, gd: "GameData", ecfg: EvalCon
     bound = opp_cash if bound is None else float(bound)
     tol = _tolerance(lives, ecfg)
     # plans at the real income: the fork's attacker earns its real income, so purchases happen as planned
-    plans = adversary_rushes(state, opp, gd, ecfg, cash=bound, income=income)
-    worst: tuple | None = None
-    forks = ticks = 0
-    if plans:
-        with strict_native():
-            kf = KillFinder(state, me, gd, sim_s=ecfg.threat_sim_s, reactions=tuple(ecfg.reactions),
-                            attacker_cash=bound, require_native=True)
-            at = kf.tick0 + secs_to_ticks(ecfg.react_s)
-            for a in reaction:  # pending in the base rollout: every fork (a clone) carries them
-                kf.base.submit(me, a, at_tick=at)
-            for p in plans:
-                f = kf.run(p, kf.reactions)
-                forks += 1
-                ticks += f.ticks
-                if f.verdict == "error":
-                    raise PlanError("native", f"checkpoint fork r{rnd} {p.key}: {f.note}")
-                dead = f.verdict == "kill"
-                unresolved = f.verdict == "unresolved"
-                # deaths, then real leaks, then unresolved forks (decision.search._worst_key); then the cheaper rush
-                k = (not dead, not f.lives_taken > tol, not unresolved, -f.lives_taken, p.cost, p.key)
-                if worst is None or k < worst[0]:
-                    worst = (k, p, f, dead, unresolved)
-                if dead:
-                    break
-    if worst is None:
-        return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, True, "", 0, False, False, tol, forks, ticks,
+    plans = opponent_plans(state, me, gd, cash=bound, income=income, belief=belief,
+                           spacing_options=ecfg.adversary_spacings, max_plans=ecfg.adversary_plans,
+                           max_variants=ecfg.threat_variants, max_pairs=ecfg.adversary_pairs,
+                           horizon_s=ecfg.threat_horizon_s)
+    if not plans:
+        return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, True, "", 0, False, False, tol, 0, 0,
                                 len(reaction))
-    _, p, f, dead, unresolved = worst
-    held = not (dead or f.lives_taken > tol or unresolved)
-    return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, held, p.key, int(f.lives_taken), dead,
-                            unresolved, tol, forks, ticks, len(reaction))
+    if policy is None:
+        policy = default_policy(gd, me, None)
+    with strict_native():
+        rep = find_vulnerabilities(state, me, plans, policy,
+                                   VulnBudget(max_forks=ecfg.vuln_forks, max_ticks=None, max_pairs=ecfg.vuln_pairs),
+                                   gd=gd, opp_cash=bound, tolerance=tol, sim_s=ecfg.threat_sim_s,
+                                   period=ecfg.decision_period_ticks, candidates=tuple(reaction))
+    errors = [v for v in rep.vulns if v.verdict == "error"]
+    if errors:
+        o = errors[0].outcome or errors[0].base
+        raise PlanError("native", f"checkpoint fork r{rnd} {errors[0].plan.key}: {o.note if o else ''}")
+    worst = rep.failing[0] if rep.failing else (rep.vulns[0] if rep.vulns else None)
+    if worst is None:
+        return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, rep.safe, "", 0, False, False, tol,
+                                rep.forks, rep.ticks, len(reaction))
+    o = worst.outcome or worst.base
+    lost = int(o.lives_lost) if o is not None else 0
+    key = worst.plan.key + (f" [armed {rep.armed_key}]" if rep.armed else "")
+    return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, rep.safe, key, lost, worst.verdict == "dead",
+                            worst.verdict == "unresolved", tol + int(rep.baseline_lost), rep.forks, rep.ticks,
+                            len(reaction))
 
+
+def default_policy(gd: "GameData", me: int, script_cfg: Any, *, delay_ticks: int = 15) -> Any:
+    """The line's reaction policy (``decision.reactions``) with the SearchConfig defaults: the keep-last rules of
+    the line's boost policies when ``script_cfg`` is given."""
+    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
+
+    rc = (ReactionConfig.from_script(script_cfg, delay_ticks=delay_ticks) if script_cfg is not None
+          else ReactionConfig(delay_ticks=delay_ticks))
+    return ReactionPolicy(gd, me, rc)
 
 _CHECKED: list[Any] = []  # configs already accepted by fast.training_check in this process (equality, no hash())
 
@@ -488,6 +494,7 @@ def play_trajectory(line: Line, map_name: str, kind: str, ecfg: EvalConfig, gd: 
     marks = sorted(set(ecfg.probes) | set(cps) | set(bank_at))
     banks: dict[int, Any] = {}  # checkpoint round -> banked cash bound (or the true state, cash_source "true")
     belief: Any = None  # our OpponentBelief, fed with our observations (cash_source "belief")
+    policy: Any = None  # the line's reaction policy in the checkpoint forks
     probes: list[Probe] = []
     cpr: list[CheckpointResult] = []
     opp = 1 - me
@@ -533,7 +540,10 @@ def play_trajectory(line: Line, map_name: str, kind: str, ecfg: EvalConfig, gd: 
                         elif bound is not None and belief is None:
                             bound = _true_bound(bound, st, opp, gd)
                         react = reaction_buys(mine, st, gd, me, ecfg.react_steps)
-                        cpr.append(checkpoint_check(st, me, gd, ecfg, rnd=m, bound=bound, reaction=react))
+                        if policy is None:
+                            policy = default_policy(gd, me, mine.cfg)
+                        cpr.append(checkpoint_check(st, me, gd, ecfg, rnd=m, bound=bound, reaction=react,
+                                                    policy=policy, belief=belief))
                 for i, s in enumerate(slots):
                     if t < s.next_decision_tick:
                         continue
