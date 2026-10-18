@@ -13,6 +13,11 @@
 #include "fs_bloons.cpp"
 #include "fs_round.cpp"
 #include "fs_match.cpp"
+// stage 2 (towers / tasks): declarations in fs_decl.h, one file per subsystem
+#include "fs_targeting.cpp"
+#include "fs_tasks.cpp"
+#include "fs_projectiles.cpp"
+#include "fs_weapons.cpp"
 #include "fs_towers.cpp"
 
 namespace fs {
@@ -304,6 +309,8 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     Py_INCREF(&SimType);
     PyModule_AddObject(m, "Sim", (PyObject*)&SimType);
     // bump with every pack-format change; bloonsim/fast ignores a stale build
-    PyModule_AddIntConstant(m, "ABI", 3);  // 3: spawner tuple without head_starts_next_tick (G4)
+    // 3: spawner tuple without head_starts_next_tick (G4); 4: tower spec packs with fire positions, TargetsIndependently,
+    // MultiFire offset angles (wave 1 re-sync)
+    PyModule_AddIntConstant(m, "ABI", 4);
     return m;
 }

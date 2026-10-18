@@ -239,6 +239,8 @@ def test_training_check(gd, cfull, no_env):
     from bloonsim.fast import NativeRequired, bridge, training_check
 
     cfg = _idle(gd).state.config
+    training_check(cfg, gd)  # [wave 1] the stage 2a towers are in the default native set
+    no_env.setattr(bridge, "NATIVE_TOWER_TYPES", frozenset())
     with pytest.raises(NativeRequired) as ei:
         training_check(cfg, gd)
     kinds = [r.kind for r in ei.value.reasons]
@@ -280,6 +282,7 @@ def test_parallel_require_native(gd, cfull, no_env):
     job = WhatIfJob(state_bytes=to_bytes(idle.state), horizon_ticks=120, tag="idle")
     plain = run_what_ifs([job], workers=0, gd=gd)
     # loadout towers outside the native set: the job fails with the reason
+    no_env.setenv(bridge.NATIVE_TOWERS_ENV, "none")
     with pytest.raises(NativeRequired) as ei:
         run_what_ifs([job], workers=0, gd=gd, require_native=True)
     assert ei.value.reason.kind == "tower_type"
