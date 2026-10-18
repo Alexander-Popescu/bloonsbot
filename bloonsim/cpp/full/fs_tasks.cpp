@@ -90,7 +90,9 @@ static void do_damage(Ctx& c, const TaskNode& n, TCtx& t) {
     if (!side.bloons.alive[t.hit_row]) return;
     Tower* tw = tctx_tower(t);
     // Mod.Damage(Amount) and the CanPopAllBloons flag on the fire-time snapshot (fs_modifiers.cpp)
-    i64 amount = py_int(snap_value(t.snap, KM::Damage, (double)n.amount));
+    // [package 2] InformDamageFromParentTask: an RBEProjectile collision passes min(rbe, remaining) as the Amount
+    i64 base = (n.inform_from_parent && t.has_inform) ? t.inform_amount : n.amount;
+    i64 amount = py_int(snap_value(t.snap, KM::Damage, (double)base));
     bool can_pop_all = snap_flag(t.snap, KM::CanPopAllBloons, false);
     apply_damage(c, side, t.hit_row, amount, n.damage_type, can_pop_all, tw != nullptr, tw ? tw->id : 0);
 }
@@ -870,6 +872,14 @@ static void do_damage_spread(Ctx& c, const TaskNode& n, TCtx& t) {
     }
 }
 
+// engine.tasks.core.remove_status_effect -> status.remove_status (Camo / Regen columns, CBloon::RemoveStatusEffect)
+static void do_remove_status(Ctx& c, const TaskNode& n, TCtx& t) {
+    if (!n.x.rs_bit || !t.has_row) return;
+    Side& side = *t.side;
+    if (!side.bloons.alive[t.hit_row]) return;
+    remove_status_named(c, side, t.hit_row, (u64)n.x.rs_bit);
+}
+
 // CTrapBloonTask::FireAt @0x10037e742 (a sold tower's trap: its projectile carries the GoneTower, which the bridge
 // keeps on Python for status trees)
 static void do_trap(Ctx& c, const TaskNode& n, TCtx& t) {
@@ -1076,6 +1086,7 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_DAMAGE_SPREAD: do_damage_spread(c, node, t); return;
         case TT_TRAP: do_trap(c, node, t); return;
         case TT_SACRIFICE: do_sacrifice(c, node, t); return;
+        case TT_REMOVE_STATUS: do_remove_status(c, node, t); return;
         default: return;  // unreachable: refused by the spec compiler
     }
 }

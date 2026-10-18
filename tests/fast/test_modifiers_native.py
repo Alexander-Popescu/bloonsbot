@@ -202,7 +202,7 @@ def test_village_sequences_compile(gd):
                     out[str(e)] = out.get(str(e), 0) + 1
         return out
 
-    # [package 3] ChainTasks (Energy Beacon) and TimerFire (MOAB Assassin) compile now; Bomb x/4 waits on Target
+    # [package 3] ChainTasks (Energy Beacon) and TimerFire (MOAB Assassin) compile now (with package 2's Target)
     assert refusals("MonkeyVillage") == {}
-    assert refusals("BombTower") == {"movement:Target": 21}
+    assert refusals("BombTower") == {}
     assert refusals("DartMonkey") == {}

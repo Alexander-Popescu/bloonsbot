@@ -18,6 +18,7 @@
 #include <Python.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -329,6 +330,7 @@ struct Rules {
 };
 
 #include "fs_collectables.h"  // wave 2 package 5: collectables / bank / RandomFire state structs
+#include "fs_aircraft.h"      // wave 2 package 6: aircraft flight state (AirSpec, AirSt)
 
 // ---- stage 2: towers, weapons, task trees (compiled per resolved tower by bloonsim/fast/static.py) ----
 
@@ -344,12 +346,14 @@ struct Filter {
 };
 
 #include "fs_status.h"  // status state types (StatusInst, StatusSpec, GoneTower): fs_status.cpp
+#include "fs_move.h"    // package 2: non-Forward movements (MoveSpec, MvState): fs_projectiles.cpp
 struct TaskNode;
 #include "fs_tasks.h"  // package 3: TaskType3 / TaskKind3 codes, NodeExt3, LiveTask
 
 enum TaskType : int { TT_COSMETIC = 0, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS, TT_STATUS,
                       TT_TOWER_MODIFIER = 40 /* fs_modifiers.cpp */ };
-enum MoveType : int { MV_NONE = 0, MV_FORWARD };
+// movement codes (bloonsim/fast/static.py MV_*; the registry in fs_projectiles.cpp move)
+enum MoveType : int { MV_NONE = 0, MV_FORWARD, MV_TARGET, MV_GOTO, MV_CURVE, MV_ROTATE, MV_RTS };
 enum Collision : int { COLL_ONCE = 1, COLL_CONTINUAL = 2, COLL_NONE = 4 };
 
 struct TaskNode {
@@ -388,9 +392,18 @@ struct TaskNode {
     double cutoff_raw = 0.0;  // float(CutOffDistance)
     bool terminate_on_cutoff_end = true, keep_on_screen = false, has_speed_decay = false;
     double speed_decay = 0.0;
+    // package 2 (fs_projectiles.cpp): non-Forward movement parameters; Harpoon (CHarpoon) and RBEProjectile
+    // (CRBELimitedProjectile: MaxRBE, MinRequiredPathTraversal, its own TargetingFilter)
+    std::shared_ptr<const MoveSpec> mvs;
+    bool harpoon = false, rbe = false;
+    i64 rbe_max = 0;
+    double rbe_min_trav = 0.0;
+    Filter rbe_filter;
+    Val rbe_filter_v;
     // Damage
     i64 amount = 0;
     int damage_type = -1;  // interned (may be "")
+    bool inform_from_parent = false;  // InformDamageFromParentTask (RBEProjectile's min(rbe, remaining))
     // MultiFire
     i64 fire_count = 1;
     double angle_increment = 0.0, initial_offset = 0.0;
@@ -439,6 +452,10 @@ struct WeaponSpec {
     bool has_wfp = false;
     double wfp_a0 = 0.0, wfp_r = 0.0;
     bool sprite_draw = false;
+    // [package 2] UseBloonStore (CBloonStore, Bloonchipper): BloonStoreCap, else UnknownsConfig.bloon_store_default_cap
+    bool use_store = false;
+    i64 store_cap = 10;
+    bool forward_firing = false;  // [RE-AIR] ForwardFiring (+0xf4): fire along the tower rotation (package 6)
     BankParams bank;  // MaxMoney / InterestMultiplier (fs_collectables.h)
     std::vector<TaskNode> tasks;
 };
@@ -455,6 +472,7 @@ struct TowerSpec {
     bool has_fire_pos = false;
     double fp_a0 = 0.0, fp_r = 0.0;
     double placement_radius = 0.0;  // [status] float(tower_field PlacementRadius or 0.0): Vac pull, GoneTower
+    AirSpec air;  // package 6: an aircraft spec's flight fields (fs_aircraft.h)
     std::vector<std::unique_ptr<WeaponSpec>> weapons;  // by slot (nullptr = empty)
     TowerLife life;  // [C3] fs_actions.cpp
     const WeaponSpec* weapon(i64 slot) const {
@@ -652,6 +670,7 @@ struct Tower {
     int spec = -1;  // Data::specs index of (type_name, upgrade_seq)
     ModList mods;   // TowerState.modifiers (fs_modifiers.cpp)
     BankSt bank;    // TowerState.bank (fs_collectables.h)
+    AirSt air;      // TowerState.flags["air"] (fs_aircraft.h; the flags entry holds a None placeholder)
 };
 
 // engine.projectiles.ProjectileState (stage 2a: Forward / no movement)
@@ -691,6 +710,8 @@ struct Projectile {
     ModSnap snap;
     bool has_lt = false;
     double lt = 0;
+    // [package 2] private["mv"] of the non-Forward movements and the RBE keys (fs_move.h)
+    MvState mv;
 };
 
 enum TaskKind : int { TK_PROJECTILE = 0, TK_TOWER_MODIFIER = 1, TK_ROUND_DURATION = 2 };
@@ -746,6 +767,9 @@ struct Side {
     std::deque<Tower> towers;  // insertion (placement) order
     std::deque<Task> tasks;    // live tasks, insertion order (dead ones dropped by CLEAN_TARGETS)
     std::deque<Task> pending_tasks;
+    // [package 2] SideState.homing: bloon id -> ids of the Target projectiles observing it (insertion order; an entry is
+    // removed by the bloon's event, engine.projectiles.homing_event)
+    std::vector<std::pair<i64, std::vector<i64>>> homing;
     Grid grid;  // scratch
     Tower* tower(i64 id) {
         for (auto& t : towers)
@@ -776,6 +800,8 @@ struct Player {
     i64 synced_lives = 0;
     Stats stats;
     double net_tick_timer = 0;
+    bool has_cursor = false;  // PlayerState.cursor (SetCursor; fs_aircraft.cpp apply_cursor)
+    double cursor_x = 0, cursor_y = 0;
     std::vector<int> loadout_towers;  // [C3] MatchConfig.loadouts[index].towers (PlaceTower's loadout test)
 };
 

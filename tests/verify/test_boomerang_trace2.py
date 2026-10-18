@@ -111,6 +111,8 @@ def _replay(F, gd, tid, S, N, *, sandbox=True, core=None, rnd=0):
         if 2 in aw and 2 in cw and (aw[2]["state"], cw[2]["state"]) == (2, 1):
             m.submit(1, [UseAbility(tower.id, 2)], at_tick=m.state.tick)
         m.step()
+        # a native tick (core="cpp_full") exports new TowerState / ProjectileState objects: re-fetch by id
+        tower = side.towers.get(tower.id, tower)
         for x in F[t]["bloons"]:  # natural-round spawns (distance 0 on their first frame)
             if x["id"] not in seen_b and x["distance"] < 5 and not x["removed"]:
                 cx = StepContext(ms=m.state, gd=gd, tick=m.state.tick)
@@ -156,7 +158,11 @@ def _replay(F, gd, tid, S, N, *, sandbox=True, core=None, rnd=0):
         known |= set(side.tasks)
         for kid, tr in sim_tracks.items():
             if not tr or tr[-1][4]:
-                k = objs[kid]
+                k = side.tasks.get(kid)
+                if k is None and objs[kid] is not None and core == "cpp_full" and tr:
+                    tr.append((t, tr[-1][1], tr[-1][2], tr[-1][3], False))  # died and dropped in a native tick
+                    continue
+                k = k if k is not None else objs[kid]
                 tr.append((t, float(k.x), float(k.y), k.pierce_left, bool(k.alive)))
         for k in F[t]["tasks"]:
             if k["id"] not in seen_k:

@@ -144,6 +144,9 @@ struct TCtx {
     bool has_dir = false;
     double dir_x = 0, dir_y = 0, dir_h = 0;
     ModSnap snap;  // modifier_snapshot (CWeapon::Fire's copy of the tower's stack; nullptr = empty)
+    // [package 2] extra["inform_damage_amount"] (CRBELimitedProjectile::OnCollision -> InformDamageFromParentTask)
+    bool has_inform = false;
+    i64 inform_amount = 0;
 };
 
 // engine.projectiles.fire_direction: extra["dir"] while its heading is the context's heading, else the float32 unit
@@ -180,6 +183,18 @@ void ring_add(Bloons& b, i64 row, i64 hid);
 void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t);
 void process_projectile(Ctx& c, Side& side, Task& task);
 void on_round_ended(Ctx& c, Side& side, Task& task);
+// [package 2] movements: spec compile (fs_io node_from), private["mv"] import / export, the bloon events a Target
+// movement observes (engine.projectiles.homing_event: kind 0 popped, 1 upgraded, 2 escaped; called from
+// fs_bloons.cpp), SideState.homing import / export
+bool move_node_from(PyObject* d, TaskNode* n);
+bool mv_import(Projectile& p);
+PyObject* proj_priv_to_py(const Projectile& p);
+enum HomingEvent : int { HE_POPPED = 0, HE_UPGRADED = 1, HE_ESCAPED = 2 };
+void homing_event(Ctx& c, Side& side, int kind, i64 bid, bool has_new, i64 new_bid);
+bool homing_from_py(PyObject* o, Side& side);
+PyObject* homing_to_py(const Side& side);
+// engine.weapons.store_can_fire (CBloonStore::CanFire): drops dead bloons from ws.private["bloon_store"]
+bool store_can_fire(const Data& d, Side& side, WeaponSt& ws, const WeaponSpec& w);
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_weapons.cpp (engine.weapons)
@@ -194,6 +209,16 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w);   //
 // ------------------------------------------------------------------------------------------------------------
 
 void advance_sequence(Tower& t, i64 slot);
+std::vector<i64> runnable_slots(Tower& t, const TowerSpec& ts);  // towers.runnable_slots (also the AIRCRAFT phase)
+
+// ------------------------------------------------------------------------------------------------------------
+// fs_aircraft.cpp (engine.aircraft, engine.subtowers aircraft phase; entry points in fs_aircraft.h) -- package 6
+// ------------------------------------------------------------------------------------------------------------
+
+namespace KAIR {  // interned by init_keys_air
+extern int air, rotates_to_target, AircraftSpeed;
+}
+void air_set_rotation(Tower& a, double rot);  // aircraft.set_rotation (rotation_deg + facing)
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_actions.cpp ([C3] native tower actions: match.match._do_place / _do_upgrade / ..., engine.towers lifecycle,

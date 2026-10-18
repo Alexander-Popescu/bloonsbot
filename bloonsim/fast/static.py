@@ -222,14 +222,19 @@ def _life(gd: "GameData", type_name: str, seq: tuple[int, ...], rt: Any, tf: Any
 #: TaskNode codes (bloonsim/cpp/full/fs.h TaskType; the run_task registry in fs_tasks.cpp)
 TT_COSMETIC, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS, TT_STATUS = range(7)
 #: [wave 2, package 3] TaskNode codes 30+ (fs_tasks.h TaskType3)
-(TT3_TIMERFIRE, TT3_CHAIN, _TT3_RESERVED_32, TT3_RAY, TT3_ENABLE_SLOT, TT3_RESTORE_AMMO, TT3_EFFECT_SUB,
+(TT3_TIMERFIRE, TT3_CHAIN, TT3_REMOVE_STATUS, TT3_RAY, TT3_ENABLE_SLOT, TT3_RESTORE_AMMO, TT3_EFFECT_SUB,
  TT3_DAMAGE_SPREAD, TT3_TRAP, TT3_SACRIFICE) = range(30, 40)
 TT_TOWER_MODIFIER = 40  # package 4 (fs_modifiers.cpp)
 #: [status] spec keys whose weapon trees hold a StatusEffect task with a Status (bridge: a removed tower's
 #: projectile carrying "gone_tower" would apply statuses with it, which stays on Python)
 STATUS_SPECS: set[str] = set()
 #: Projectile movement codes (fs.h MoveType; the movement registry in fs_projectiles.cpp)
-MV_NONE, MV_FORWARD = 0, 1
+MV_NONE, MV_FORWARD, MV_TARGET, MV_GOTO, MV_CURVE, MV_ROTATE, MV_RTS = range(7)
+#: [package 2] Movement.Type -> code (MoveToTouch stays refused: no 6.24 data uses it)
+MOVE_CODES: dict[Any, int] = {None: MV_NONE, "Forward": MV_FORWARD, "Target": MV_TARGET, "GoToTarget": MV_GOTO,
+                              "MotionCurve": MV_CURVE, "RotateAroundTower": MV_ROTATE, "ReturnToSender": MV_RTS}
+#: CTargetMovement::FindTarget modes (fs_move.h SeekMode)
+SEEK_MODES: dict[str, int] = {"First": 1, "Last": 2, "Close": 4, "Strong": 8}
 
 _SPECS: "weakref.WeakKeyDictionary[Any, dict[str, Any]]" = weakref.WeakKeyDictionary()
 
@@ -256,24 +261,43 @@ PACKAGE4_TOWER_TYPES: frozenset[str] = frozenset({"MonkeyVillage", "BombTower"})
 #: Wave 2 package 5 (fs_collectables.cpp): every Banana Farm sequence and the Monkey Farmer are digest-equal
 #: (tests/fast/test_collect_native.py)
 PACKAGE5_TOWER_TYPES: frozenset[str] = frozenset({"BananaFarm", "MonkeyFarmer"})
+#: Wave 2 package 2 (non-Forward movements, fs_projectiles.cpp): every compiling sequence digest-equal
+#: (tests/fast/test_move_native.py): Boomerang 70/91 (4/x RestoreAmmo refused), Bloonchipper 70/91 (x/4 TimerFire),
+#: Sub 34/91 (RemoveStatusEffect, DamageSpread), Apprentice 14/91 (ChainTasks, LaunchAircraft)
+PACKAGE2_TOWER_TYPES: frozenset[str] = frozenset({"BoomerangThrower", "Bloonchipper", "MonkeySub",
+                                                  "MonkeyApprentice"})
 #: TowerState.flags keys the C++ tower code reads / writes (fs_weapons.cpp, fs_towers.cpp)
 NATIVE_TOWER_FLAGS: frozenset[str] = frozenset({"has_aura", "seq_groups", "seq_pos", "rotation_deg", "rot_game",
                                                 "can_rotate", "facing", "sold",  # [C3] sold: fs_towers removal
                                                 "prev_target_pos",  # [package 3] RandomFire path search
                                                 "unsellable", "sacrificed", "removed_slots"})  # [package 3] Temple
+#: [package 6] TowerState.flags keys of a list aircraft (engine.towers.create_tower parent_type, engine.aircraft
+#: _new_state air / rotates_to_target, set_rotation rotation_deg / facing): fs_aircraft.cpp
+NATIVE_AIRCRAFT_FLAGS: frozenset[str] = frozenset({"parent_type", "has_aura", "air", "rotates_to_target", "rotation_deg",
+                                                   "facing", "seq_groups", "seq_pos", "can_target_camo"})
+#: [package 6] tower types whose list aircraft fly natively (fs_aircraft.cpp): see PERFORMANCE.md §9 "Package 6 status"
+PACKAGE6_TOWER_TYPES: frozenset[str] = frozenset({"MonkeyAce", "HeliPilot"})
 #: WeaponState.private keys: FiresOnRoundEnd round count, [tv-super] weapon sprite angle and last fire direction,
-#: [package 3] the Temple's per-fire modifier (fs_tasks.cpp with_fire_modifiers) and its bonus
-NATIVE_WEAPON_PRIVATE: frozenset[str] = frozenset({"rounds_since_shot", "sprite_rot", "aim_dir", "fire_modifiers",
-                                                   "sacrifice_bonus"})
+#: [package 2] CBloonStore, [package 3] the Temple's per-fire modifier (fs_tasks.cpp with_fire_modifiers) and its bonus
+NATIVE_WEAPON_PRIVATE: frozenset[str] = frozenset({"rounds_since_shot", "sprite_rot", "aim_dir", "bloon_store",
+                                                   "fire_modifiers", "sacrifice_bonus"})
 #: ProjectileState.private keys of a native projectile (spawn_projectile's keys, then payload / hit id / the world
 #: position shadow; "gone_tower" / "weapon_detached" are written by Python on a sale / weapon swap and only carried)
 NATIVE_PROJECTILE_PRIVATE: frozenset[str] = frozenset({
     "radius", "collision", "on_hit", "on_term", "dmg_type", "dmg_types", "only_target", "ignore_status", "filter",
     "underground_ok", "lifetime", "terminate_on_zero", "remove_on_round_end", "grows_on_round_end",
     "term_tasks_only_at_zero", "terminate_on_tower_removed", "only_past_cutoff", "weapon_slot", "mv", "hid",
-    "payload_fired", "wpos", "gone_tower", "weapon_detached"})
-#: private["mv"] keys of a native movement (Forward: the normalised fire direction and the cut-off)
-NATIVE_MV_KEYS: frozenset[str] = frozenset({"type", "fdir", "cutoff"})
+    "payload_fired", "wpos", "gone_tower", "weapon_detached",
+    "rbe_max", "rbe_cur", "rbe_min_trav", "rbe_filter"})  # [package 2] RBEProjectile
+#: private["mv"] keys of a native movement (Forward: the normalised fire direction and the cut-off; [package 2] the
+#: Target / GoToTarget / MotionCurve / RotateAroundTower / ReturnToSender keys of fs_move.h)
+NATIVE_MV_KEYS: frozenset[str] = frozenset({
+    "type", "fdir", "cutoff", "dir", "target", "travelled", "acs", "term_no_target", "spot", "spot_r2", "point",
+    "armed", "curves", "lens", "origin", "idx", "s", "waited", "delay", "center", "angle", "turned", "returning",
+    "start_on_target", "speed", "return_speed", "carried"})
+#: [package 2] private["mv"]["type"] values of a native projectile
+NATIVE_MV_TYPES: frozenset[Any] = frozenset({None, "Forward", "Target", "GoToTarget", "MotionCurve",
+                                             "RotateAroundTower", "ReturnToSender"})
 #: Task types the spec compiler refuses today, by the wave-2 file expected to port them (documentation; any other
 #: unknown type is refused too)
 WAVE2_TASK_TYPES: dict[str, str] = {
@@ -281,12 +305,12 @@ WAVE2_TASK_TYPES: dict[str, str] = {
     "TowerModifier.Area / RoundDuration": "fs_modifiers.cpp",
     "OverclockTask": "fs_modifiers.cpp", "Collectable.LivesRange": "fs_collectables.cpp",
     "IncomeChange (Economy powers)": "fs_powers.cpp", "LaunchAircraft": "fs_aircraft.cpp",
-    "Harpoon": "fs_projectiles.cpp", "RBEProjectile": "fs_projectiles.cpp", "CreateTower": "fs_subtowers.cpp",
+    "RBEProjectile > Collectable (rbe_money)": "fs_collectables.cpp", "Movement MoveToTouch": "fs_projectiles.cpp",
+    "CreateTower": "fs_subtowers.cpp",
     # [package 3] still refused, owner file fs_tasks.cpp; each waits on another package's state (cpp_resync_b.md B7):
     # ChangeSubtaskEnabled (runtime disabled_tasks: Heli x/4 aircraft), the Cobra tasks BloonAdjustment /
     # BoostReducer / PlayerDamage (player-level counters and the PlayerDamage network message), BloonSpawnedEvent
-    # (Ninja x/4 Sabotage: Target movement first), RandomFire with OnlyTargetPlacementLocations (sub-tower placement:
-    # CreateTower)
+    # (Ninja x/4 Sabotage), RandomFire with OnlyTargetPlacementLocations (sub-tower placement: CreateTower)
     "ChangeSubtaskEnabled": "fs_tasks.cpp",
     "BloonAdjustment": "fs_tasks.cpp", "BoostReducer": "fs_tasks.cpp",
     "PlayerDamage": "fs_tasks.cpp", "BloonSpawnedEvent": "fs_tasks.cpp",
@@ -381,7 +405,8 @@ def _tower_fire_pos(gd: "GameData", type_name: str, seq: tuple[int, ...]) -> Any
 
 def _c_damage(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
     p = task.params
-    d.update(code=TT_DAMAGE, amount=int(p.get("Amount", 0)), damage_type=str(p.get("DamageType", "")))
+    d.update(code=TT_DAMAGE, amount=int(p.get("Amount", 0)), damage_type=str(p.get("DamageType", "")),
+             inform_from_parent=bool(p.get("InformDamageFromParentTask")))  # [package 2] RBEProjectile amount
 
 
 _X3_DEFAULTS: dict[str, Any] = {
@@ -389,6 +414,7 @@ _X3_DEFAULTS: dict[str, Any] = {
     "chain_cutoff": 0.0, "slot_index": 0, "has_slot_index": False, "enable": True, "round_robin": False, "proxied": False,
     "ammo_amount": 0, "fx_has_duration": False, "fx_duration": 0.0, "fx_use_direction": False, "fx_loops": 1,
     "fx_has_stage": False, "fx_stage": 0.0, "fx_anim_end": 0.0, "ray_range": 0.0, "removes_bloon": False,
+    "rs_bit": 0,
 }
 
 
@@ -498,6 +524,19 @@ def _c_trap(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: di
     d["code"] = TT3_TRAP
 
 
+def _c_remove_status(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.core.remove_status_effect -> status.remove_status (fs_status.cpp remove_status_named); a Status
+    without a STATUS_FLAGS bit is only reported by the reference: refused."""
+    name = task.params.get("Status", "")
+    bit = 0
+    if name:
+        if name not in STATUS_FLAGS:
+            raise SpecUnsupported(f"RemoveStatusEffect:{name}")
+        bit = int(STATUS_FLAGS[name])
+    d["x3"] = _x3(rs_bit=bit)
+    d["code"] = TT3_REMOVE_STATUS
+
+
 def _c_sacrifice(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
     """engine.tasks.special.sacrifice (authoritative field, the default sacrifice_candidate_kinds /
     sacrifice_enable_delay "animation" knobs); fs_tasks.cpp keeps SACRIFICE_THRESHOLDS / SACRIFICE_ANIM_TILL as
@@ -541,8 +580,16 @@ def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
     p = task.params
     mv = dict(p.get("Movement") or {})
     mtype = mv.get("Type")
-    if mtype not in (None, "Forward"):
-        raise SpecUnsupported(f"movement:{mtype}")  # TODO(wave 2): the movement registry (fs_projectiles.cpp move)
+    if mtype not in MOVE_CODES:
+        raise SpecUnsupported(f"movement:{mtype}")  # MoveToTouch: no 6.24 data uses it
+    mvs = _move_spec(mtype, mv)
+    rbe = None
+    if task.type == "RBEProjectile":
+        # [WS9] CRBELimitedProjectile: MaxRBE (uint), MinRequiredPathTraversal (f32), its own TargetingFilter
+        if any(c.type == "Collectable" for c in task.children):
+            raise SpecUnsupported("RBEProjectile>Collectable (rbe_money)")  # Engineer 4/x pickup amount
+        rbe = (int(p.get("MaxRBE", 0)) & 0xFFFFFFFF, f32(float(p.get("MinRequiredPathTraversal", 0.0))),
+               compile_filter(gd, p.get("TargetingFilter")), p.get("TargetingFilter"))
     on_hit, on_term = _child_lists(task)
     radius = p.get("Radius")
     if radius is None:
@@ -564,7 +611,8 @@ def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
              dmg_types=[str(x) for x in dtypes], only_target=bool(p.get("CollidesOnlyWithTarget", False)),
              ignore_status_v=tuple(p.get("IgnoreStatusEffect") or ()),
              ignore=_status_names_filter(p.get("IgnoreStatusEffect")),
-             filter=compile_filter(gd, p.get("TargetingFilter")), filter_v=p.get("TargetingFilter"),
+             filter=None if rbe else compile_filter(gd, p.get("TargetingFilter")),
+             filter_v=None if rbe else p.get("TargetingFilter"),
              lifetime=lifetime, lifetime_raw=lifetime_raw,
              terminate_on_zero=bool(p.get("TerminateOnZeroPersists", True)),
              remove_on_round_end=bool(p.get("RemoveOnRoundEnd", False)),
@@ -574,12 +622,46 @@ def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
              terminate_on_tower_removed=bool(p.get("TerminateOnTowerRemoved", False)),
              only_past_cutoff=bool(p.get("OnlyCollidePastCutOff", False)),
              spread=float(spread) if spread else None, random_orientation=bool(p.get("HasRandomOrientation")),
-             move=MV_FORWARD if mtype == "Forward" else MV_NONE, move_type_v=mtype,
-             speed=f32(float(mv.get("Speed", 0.0))) if mtype == "Forward" else 0.0, direction=direction,
+             move=MOVE_CODES[mtype], move_type_v=mtype,
+             speed=f32(float(mv.get("Speed", 0.0))) if mtype is not None else 0.0, direction=direction,
              cutoff_raw=float(mv["CutOffDistance"]) if (mtype == "Forward" and "CutOffDistance" in mv) else None,
              terminate_on_cutoff_end=bool(mv.get("TerminateOnCutOffEnd", True)),
              keep_on_screen=bool(mv.get("KeepOnScreen")),
-             speed_decay=float(mv["SpeedDecay"]) if "SpeedDecay" in mv else None)
+             speed_decay=float(mv["SpeedDecay"]) if "SpeedDecay" in mv else None,
+             mvs=mvs, harpoon=task.type == "Harpoon", rbe=rbe)
+
+
+def _move_spec(mtype: Any, mv: dict[str, Any]) -> dict[str, Any] | None:
+    """[package 2] The movement parameters fs_projectiles.cpp reads (fs_move.h MoveSpec); None for Forward / none."""
+    from bloonsim.unknowns import UnknownsConfig
+
+    if mtype in (None, "Forward"):
+        return None
+    mode = mv.get("TargetMode", "First")
+    if mtype == "Target" and mode not in SEEK_MODES:
+        raise SpecUnsupported(f"seek_mode:{mode}")
+    unk = UnknownsConfig()
+    curves = []
+    for c in mv.get("Curves") or []:
+        pts = [(float(x), float(y)) for x, y in c]
+        if len(pts) != 4:
+            raise SpecUnsupported("MotionCurve curve shape")
+        curves.append(pts)
+    return {
+        "turn_speed": float(mv.get("TurnSpeed", 0.0)), "target_range": float(mv.get("TargetRange", 0.0)),
+        "seek_angle": float(mv.get("SeekAngle", 0.0)), "cutoff": float(mv.get("CutOffDistance", -1.0)),
+        "seek_new_target": bool(mv.get("SeekNewTarget", False)),
+        "acs": bool(mv.get("ActivateCutOffFromSpotter", False)), "term_no_target": bool(mv.get("TerminateOnNoTarget", False)),
+        "seek_mode": SEEK_MODES.get(mode, 1), "next_target_range": float(mv.get("NextTargetRange", 0.0)),
+        "destroy_when_no_target": bool(mv.get("DestroyWhenNoTarget")), "curves": curves,
+        "angle_offset": float(mv.get("AngleOffset", 0.0)), "random_delay": float(mv.get("RandomDelay", 0.0)),
+        "scale_by_dir": bool(mv.get("ScaleCurvesByDirection", True)) and unk.motion_curve_scale == "auto",
+        "terminate_at_end": bool(mv.get("TerminateAtEndOfCurve")), "initial_angle": float(mv.get("InitialAngle", 0.0)),
+        "offset": float(mv.get("Offset", 0.0)), "terminate_on_rev": bool(mv.get("TerminateOnCompletedRevolution")),
+        "start_on_target": bool(mv.get("StartOnTarget", False)),
+        "return_speed": f32(float(mv.get("ReturnSpeed", mv.get("Speed", 0.0)))),
+        "speed_raw": float(mv.get("Speed", 0.0)),
+    }
 
 
 # ---- wave 2 package 5 (bloonsim/cpp/full/fs_collectables.cpp; codes = fs_collectables.h ColTaskType) ----------
@@ -654,13 +736,15 @@ def _c_collect_collectables(gd: "GameData", weapon: Any, task: Any, path: tuple[
 
 #: TaskSpec.type -> compiler (fills the node dict). A type missing here is refused ("task:<type>"): WAVE2_TASK_TYPES.
 NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire, "AreaOfEffect": _c_aoe,
-                                  "Projectile": _c_projectile, "TowerModifier": _c_tower_modifier,
+                                  "Projectile": _c_projectile, "Harpoon": _c_projectile,
+                                  "RBEProjectile": _c_projectile, "TowerModifier": _c_tower_modifier,
                                   "Collectable": _c_collectable, "RandomFire": _c_randomfire,
                                   "IncomeChange": _c_income_change, "CollectCollectables": _c_collect_collectables}
 # [wave 2, package 3] (RandomFire: package 5's compiler + the path search)
 NODE_COMPILERS.update({"TimerFire": _c_timerfire, "ChainTasks": _c_chain, "RayIntersect": _c_ray,
                        "EnableWeaponSlot": _c_enable_slot, "RestoreAmmo": _c_restore_ammo,
-                       "DamageSpread": _c_damage_spread, "TrapBloon": _c_trap, "Sacrifice": _c_sacrifice})
+                       "DamageSpread": _c_damage_spread, "TrapBloon": _c_trap, "Sacrifice": _c_sacrifice,
+                       "RemoveStatusEffect": _c_remove_status})
 
 
 def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict[str, Any]:
@@ -702,9 +786,12 @@ def _weapon(gd: "GameData", w: Any, ref: tuple) -> dict[str, Any]:
     from bloonsim.engine.weapons import base_cooldown, base_fire_delay
 
     p = w.params
-    for bad in ("UseBloonStore", "ForwardFiring"):
-        if p.get(bad):
-            raise SpecUnsupported(f"weapon:{bad}")
+    # [package 6] ForwardFiring (Heli Pilot): fs_weapons.cpp fires along flags["rotation_deg"] (weapons.fire)
+    # [package 2] UseBloonStore (engine.weapons.store_can_fire): BloonStoreCap, else the UnknownsConfig default
+    from bloonsim.unknowns import UnknownsConfig
+
+    cap = p.get("BloonStoreCap")
+    store_cap = int(cap) if cap is not None else int(UnknownsConfig().bloon_store_default_cap)
     # [package 5] the bank weapon (collectables._bank_params: "MaxMoney" in params)
     bank = (float(p.get("MaxMoney", 0.0)), float(p.get("InterestMultiplier", 1.0))) if "MaxMoney" in p else None
     mx = p.get("MaxShots")
@@ -717,6 +804,7 @@ def _weapon(gd: "GameData", w: Any, ref: tuple) -> dict[str, Any]:
         wfp = None if fp is None else _angle_len(fp[0], fp[1])
     return {
         "targets_independently": bool(p.get("TargetsIndependently")), "wfp": wfp,
+        "use_store": bool(p.get("UseBloonStore")), "store_cap": store_cap,
         # engine.weapons.weapon_sprite_draw runs only for DefaultSprite + RotatesToTarget + a FirePosition
         "sprite_draw": bool(p.get("DefaultSprite")) and bool(p.get("RotatesToTarget", True)) and wfp is not None,
         "ref": ref, "base_cooldown": base_cooldown(w), "base_fire_delay": base_fire_delay(w),
@@ -739,6 +827,7 @@ def _weapon(gd: "GameData", w: Any, ref: tuple) -> dict[str, Any]:
         "rounds_between_shots": int(p.get("NumberOfRoundsBetweenShots", 0) or 0),
         "can_target_underground": bool(p.get("CanTargetUnderground", False)),
         "show_range": bool(p.get("ShowRange", True)), "bank": bank,
+        "forward_firing": bool(p.get("ForwardFiring")),
         "tasks": [_node(gd, w, t, (i,)) for i, t in enumerate(w.tasks)],
     }
 
@@ -762,6 +851,7 @@ def ensure_spec(gd: "GameData", data: Any, type_name: str, seq: tuple[int, ...])
     except SpecUnsupported as e:
         memo[key] = str(e)
         raise
+    _attach_aircraft(gd, data, type_name, tuple(seq), pack)
     idx = data.add_spec(key, pack)
     memo[key] = idx
     if _has_status_node(pack["weapons"]):
@@ -805,6 +895,156 @@ def compile_spec(gd: "GameData", type_name: str, seq: tuple[int, ...]) -> dict[s
         "weapons": weapons,
         "life": _life(gd, type_name, tuple(seq), rt, tf),
     }
+
+
+def aircraft_type_of(gd: "GameData", parent_type: str, seq: tuple[int, ...]) -> str:
+    """The list aircraft's type (``AircraftList[0]`` of the resolved parent, engine.subtowers.spawn_aircraft)."""
+    from bloonsim.engine.subtowers import tower_ref_name
+
+    prt = gd.resolved(parent_type, tuple(seq))
+    td = gd.towers.get(parent_type)
+    names = prt.tower_fields.get("AircraftList", (td.raw if td is not None else {}).get("AircraftList", ())) or ()
+    if not names:
+        raise SpecUnsupported(f"{parent_type}: no AircraftList")
+    return tower_ref_name(names[0])
+
+
+def aircraft_spec_key(parent_type: str, seq: tuple[int, ...]) -> str:
+    return f"aircraft|{parent_type}|{','.join(str(int(s)) for s in seq)}"
+
+
+def compile_aircraft_spec(gd: "GameData", parent_type: str, seq: tuple[int, ...]) -> dict[str, Any]:
+    """[package 6] The spec of a placed tower's list aircraft: ``gd.resolved(parent, seq).aircraft`` with the
+    aircraft type's own raw fields as the fallback (engine.towers.tower_field on ``kind == "aircraft"``), weapon
+    references ``("aircraft", parent, seq, slot)`` (engine.towers.weapon_ref), the sprite FirePosition of the aircraft
+    type at the parent's tiers (engine.weapons.launch_position) and the flight fields (engine.aircraft.radius /
+    speed, RotatesToTarget). Refused: a real-time Duration (removal by lifetime)."""
+    from bloonsim.engine.towers import _has_aura
+
+    type_name = aircraft_type_of(gd, parent_type, seq)
+    rt = gd.resolved(parent_type, tuple(seq)).aircraft
+    if rt is None:
+        raise SpecUnsupported(f"{parent_type}{tuple(seq)}: no aircraft body")
+    td = gd.towers.get(type_name)
+    raw = td.raw if td is not None else {}
+
+    def tf(name: str, default: Any) -> Any:
+        v = rt.tower_fields[name] if name in rt.tower_fields else raw.get(name, default)
+        return default if v is None else v
+
+    dur = tf("Duration", None)
+    if dur is not None and float(dur) > 0:
+        raise SpecUnsupported("aircraft Duration")
+    from bloonsim.engine import aircraft as air
+
+    # aircraft.available_modes: AvailableFlightModes; an upgrade FlightMode Pursuit appends the four modes
+    modes = 0
+    for m in (tf("AvailableFlightModes", ()) or ()):
+        modes |= air.MODE_BITS.get(m, 0)
+    fm = tf("FlightMode", None)
+    if fm == "Pursuit":
+        modes |= air.FOLLOW_PLAYER | air.LOCK_IN_PLACE | air.PURSUIT | air.PATROL
+    elif fm in air.MODE_BITS:
+        modes |= air.FOLLOW_PLAYER | air.LOCK_IN_PLACE | air.PATROL | air.MODE_BITS[fm]
+    weapons: list[Any] = []
+    for slot, w in enumerate(rt.weapons):
+        weapons.append(None if w is None else _weapon(gd, w, ("aircraft", parent_type, tuple(seq), slot)))
+    tfm = rt.tower_fields.get("TargetingMode")
+    ammo = []
+    for w in rt.weapons:
+        p = w.params if w is not None else {}
+        ammo.append(None if w is None or p.get("TotalAmmo") is None else int(p.get("RemainingAmmo", p["TotalAmmo"])))
+    life = {"reason": "aircraft", "targeting": str(tf("TargetingMode", "First")),
+            "tf_mode": None if tfm is None else str(tfm), "avail": [], "allowed": [],
+            "placement_seq": [int(s) for s in (tf("PlacementFiringSequence", ()) or ())],
+            "rotates": bool(tf("RotatesToTarget", True)), "has_aura": bool(_has_aura(rt)),
+            "swapped_last": [int(s) for s in rt.swapped_slots_last], "active_slots": [bool(a) for a in rt.active_slots],
+            "sets_target_mode": False, "placement_radius": float(tf("PlacementRadius", 0.0) or 0.0), "new_ammo": ammo}
+    return {
+        "type_name": type_name, "can_target_camo": bool(tf("CanTargetCamo", False)),
+        "target_is_weapon_origin": bool(tf("TargetIsWeaponOrigin", False)),
+        "fires_in_sequence": bool(tf("FiresWeaponsInSequence", False)),
+        "firing_sequence": [tuple(int(s) for s in g) for g in (tf("FiringSequence", ()) or ())],
+        "can_spot_for_towers": bool(tf("CanSpotForTowers", True)),
+        "use_default_range_circle": bool(tf("UseDefaultRangeCircle", False)),
+        "default_range_size": float(tf("DefaultRangeSize", 0.0)),
+        "fire_pos": _tower_fire_pos(gd, type_name, tuple(seq)),
+        "placement_radius": float(tf("PlacementRadius", 0.0) or 0.0),
+        "weapons": weapons,
+        "life": life,
+        "air": {"radius": f32(float(tf("AircraftRadius", 0.0))), "speed": f32(float(tf("AircraftSpeed", 0.0))),
+                "rotates": bool(tf("RotatesToTarget", False)),
+                "init_mode": air.MODE_BITS.get(str(tf("InitialFlightMode", "FollowPath")), air.FOLLOW_PATH),
+                "default_path": int(tf("DefaultFlightPath", 0)),
+                "terminate_at_end": bool(tf("TerminateAtEndOfPath", False)), "modes": modes},
+    }
+
+
+def ensure_aircraft_spec(gd: "GameData", data: Any, parent_type: str, seq: tuple[int, ...]) -> int:
+    """Index of the compiled list-aircraft spec of the placed tower ``(parent_type, seq)`` (compiled once)."""
+    memo = _SPECS.setdefault(gd, {})
+    key = aircraft_spec_key(parent_type, seq)
+    hit = memo.get(key)
+    if isinstance(hit, int):
+        return hit
+    if isinstance(hit, str):
+        raise SpecUnsupported(hit)
+    try:
+        pack = compile_aircraft_spec(gd, parent_type, tuple(seq))
+    except SpecUnsupported as e:
+        memo[key] = str(e)
+        raise
+    idx = data.add_spec(key, pack)
+    memo[key] = idx
+    if _has_status_node(pack["weapons"]):
+        STATUS_SPECS.add(key)
+    return idx
+
+
+def _attach_aircraft(gd: "GameData", data: Any, type_name: str, seq: tuple[int, ...], pack: dict[str, Any]) -> None:
+    """[package 6] A tower with one list aircraft whose spec compiles is created natively (fs_actions.cpp create_tower
+    -> fs_aircraft.cpp air_spawn_list_aircraft): ``pack["aircraft_spec"]`` = the aircraft spec index and the
+    TowerLife reason "AircraftList" dropped. Kept: several AircraftList entries, an aircraft spec that does not
+    compile, RedeployTower / TerminateAtEndOfPath initial flight, AllowFiringOnlyOnRoundStart aircraft weapons."""
+    life = pack.get("life")
+    if not life or "AircraftList" not in life["reason"].split(";"):
+        return
+    td = gd.towers.get(type_name)
+    prt = gd.resolved(type_name, seq)
+    names = prt.tower_fields.get("AircraftList", (td.raw if td is not None else {}).get("AircraftList", ())) or ()
+    if len(names) != 1:
+        return
+    try:
+        if aircraft_type_of(gd, type_name, seq) not in gd.towers:
+            return
+        idx = ensure_aircraft_spec(gd, data, type_name, seq)
+        apack = compile_aircraft_spec(gd, type_name, seq)  # memoized parts only: cheap enough at compile time
+    except SpecUnsupported:
+        return
+    from bloonsim.engine import aircraft as air
+
+    if apack["air"]["init_mode"] == air.REDEPLOY or apack["air"]["terminate_at_end"]:
+        return
+    if any(w is not None and w["allow_firing_only_on_round_start"] for w in apack["weapons"]):
+        return
+    pack["aircraft_spec"] = idx
+    life["reason"] = ";".join(r for r in life["reason"].split(";") if r != "AircraftList")
+
+
+def ref_spec_key(ref: Any) -> str:
+    """The spec key of a task reference ``("tower" | "aircraft", type, seq, slot)``."""
+    if ref[0] == "aircraft":
+        return aircraft_spec_key(ref[1], tuple(ref[2]))
+    return spec_key(ref[1], tuple(ref[2]))
+
+
+def ensure_ref_spec(gd: "GameData", data: Any, ref: Any) -> int:
+    """The spec index of a task reference (tower or list-aircraft weapon); SpecUnsupported otherwise."""
+    if ref[0] == "aircraft":
+        return ensure_aircraft_spec(gd, data, ref[1], tuple(ref[2]))
+    if ref[0] != "tower":
+        raise SpecUnsupported(f"reference {ref[0]}")
+    return ensure_spec(gd, data, ref[1], tuple(ref[2]))
 
 
 def _spec_compiler(gd_ref: "weakref.ref[Any]") -> Any:

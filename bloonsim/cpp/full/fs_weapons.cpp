@@ -38,7 +38,8 @@ static void launch_position(const TowerSpec& ts, const Tower& t, double wox, dou
         *ly = t.y;
         return;
     }
-    double rot = val_num(dget(t.flags, K2::rot_game), 0.0);
+    // [RE-AIR] an aircraft's angle is flags["rotation_deg"] (engine.weapons.launch_position)
+    double rot = val_num(dget(t.flags, t.kind == K2::k_aircraft ? K2::rotation_deg : K2::rot_game), 0.0);
     double a = f32(f32(f32(f32(rot) * PI_F) / 180.0) + ts.fp_a0);
     *lx = world_add_w(t.x, f32(ts.fp_r * f32(std::cos(a))), wox);
     *ly = world_add_w(t.y, f32(ts.fp_r * f32(std::sin(a))), woy);
@@ -74,10 +75,19 @@ static void rotate_to_face_target(Side& side, Tower& t, WeaponSt& ws, const Weap
     if (cr && !cr->truthy()) return;
     if (t.targeting == K2::ManualActive) return;
     if (w.targets_independently) return;
+    const bool air = t.kind == K2::k_aircraft;
+    if (air) {  // [RE-AIR] tower+0x261 = RotatesToTarget (AcePlane false)
+        const Val* rt = dget(t.flags, KAIR::rotates_to_target);
+        if (rt && !rt->truthy()) return;
+    }
     const Bloons& b = side.bloons;
     i64 r = b.row_of(ws.target);
     if (r < 0 || !b.alive[r] || b.popped[r]) return;
     double bx = (double)b.x[r], by = (double)b.y[r];
+    if (air) {  // [RE-AIR] the f32 game angle only (aircraft.set_rotation): fs_aircraft.cpp
+        air_set_rotation(t, angle_from_dir(f32(bx - t.x), f32(by - t.y)));
+        return;
+    }
     double h = heading_to(t.x, t.y, bx, by);
     dset(t.flags, K2::rotation_deg, Val::fl(f32(py_mod(h * RAD_TO_DEG, 360.0))));
     dset(t.flags, K2::rot_game, Val::fl(angle_from_dir(f32(bx - t.x), f32(by - t.y))));
@@ -193,7 +203,8 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
     double tpx = 0, tpy = 0;
     // [tv2-dartling] CWeapon::Fire 0x10036decb-0x10036df19: a manual-mode tower (ForwardFiring is refused) fires at
     // its manual target; the weapon's bloon target only goes to the tasks
-    bool manual = (t.targeting == K2::ManualActive || t.targeting == K2::ManualPassive) && t.has_aim;
+    bool manual = (t.targeting == K2::ManualActive || t.targeting == K2::ManualPassive) && t.has_aim &&
+                  !w.forward_firing;
     if (manual) {
         has_tp = true;
         tpx = t.aim_x;
@@ -210,13 +221,21 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
         tpy = t.aim_y;
         if (!(tpx == t.x && tpy == t.y)) ws.aim_angle = heading_to(t.x, t.y, tpx, tpy);
     }
+    // [RE-AIR] CWeapon::Fire 0x10036de4e-0x10036dec9: ForwardFiring fires along the tower rotation (+0xbc):
+    // DegToRad(rot - 90) as a game angle, sim heading = that + pi/2 (aircraft.heading_from_rotation)
+    double ff_rad = 0.0;
+    if (w.forward_firing) {
+        double rot = val_num(dget(t.flags, K2::rotation_deg), 0.0);
+        ff_rad = f32(f32(f32(f32(rot) - 90.0) * PI_F) / 180.0);
+        ws.aim_angle = ff_rad + PI_D / 2.0;
+    }
     // [verify1] CWeapon::Fire 0x10036de45: the root tasks start at CBaseTower::GetLaunchPosition, the direction to the
     // target is taken from there (0x10036e019-0x10036e024)
     double wox, woy;
     field_origin_d(side, &wox, &woy);
     double ox, oy;
     launch_position(ts, t, wox, woy, &ox, &oy);
-    if ((ox != t.x || oy != t.y) && has_tp && !manual) ws.aim_angle = heading_to(ox, oy, tpx, tpy);
+    if ((ox != t.x || oy != t.y) && has_tp && !w.forward_firing && !manual) ws.aim_angle = heading_to(ox, oy, tpx, tpy);
     bool has_mdir = false;
     double mdx = 0, mdy = 0;
     if (manual) {
@@ -260,7 +279,11 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
     base.ug_ok = w.can_target_underground;
     base.snap = take_snapshot(t);  // CWeapon::Fire copies the stack
     base.snap = with_fire_modifiers(base.snap, ws);  // [package 3] + the weapon's per-fire modifiers (Temple)
-    if (has_mdir) {
+    if (w.forward_firing) {
+        // [verify1] CWeapon::Fire 0x10036de58-0x10036dec9: (cosf, sinf)(DegToRad(rot - 90)) * sqrtf(1)
+        base.has_dir = true;
+        base.dir_x = f32(std::cos(ff_rad)); base.dir_y = f32(std::sin(ff_rad)); base.dir_h = ws.aim_angle;
+    } else if (has_mdir) {
         base.has_dir = true;
         base.dir_x = mdx; base.dir_y = mdy; base.dir_h = ws.aim_angle;
     } else if (has_tp) {
@@ -304,10 +327,23 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
     }
     bool manual = w.manually_fired;
     if ((manual || w.starts_on_cooldown) && !round_active(side)) return;  // timers frozen between rounds
+    // [package 2] UseBloonStore (CBloonStore::Process): tower+0x261 = CanFire every tick; fires / begins only while it
+    // can (fs_projectiles.cpp store_can_fire)
+    bool can_store = w.use_store ? store_can_fire(c.d, side, ws, w) : true;
+    if (w.use_store) dset(t.flags, K2::can_rotate, Val::bo(can_store));
     if (ws.phase == WP_WINDUP) {
         rotate_to_face_target(side, t, ws, w);
         ws.timer = f32(ws.timer + DT);
-        if (ws.timer >= effective_fire_delay(t, w)) {
+        if (ws.timer >= effective_fire_delay(t, w) && can_store) {
+            if (w.use_store && ws.has_target) {
+                static int k_store = intern("bloon_store");
+                Val* st = dget_mut(ws.priv, k_store);
+                if (!st) {
+                    ws.priv.push_back(KV{k_store, Val::list({})});
+                    st = &ws.priv.back().v;
+                }
+                st->l.push_back(Val::in(ws.target));
+            }
             fire(c, side, t, ws, w);
             enter_cooldown(ws);
             // ManuallyFired: flags.pop("ability_target") (ability targets are refused by the support check)
@@ -327,6 +363,7 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
     }
     if (manual || !ws.enabled || round_start_only) return;
     if (contains(w.disabled_on_modes, t.targeting)) return;
+    if (!can_store) return;  // CBloonStore::Process: IDLE begins firing only while CanFire
     begin_firing(side, t, ws, w);
 }
 

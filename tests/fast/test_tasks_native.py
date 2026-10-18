@@ -396,7 +396,9 @@ def every_sequence_check(gd, tower: str, ticks: int = 1200, every: int = 20, abi
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("tower", ["DartlingGun", "TackTower", "MortarTower", "MonkeyVillage", "SuperMonkey"])
+@pytest.mark.parametrize("tower", ["DartlingGun", "TackTower", "MortarTower", "MonkeyVillage", "SuperMonkey",
+                                   "BombTower", "SpikeFactory", "GlueGunner", "MonkeySub", "Bloonchipper",
+                                   "BoomerangThrower"])
 def test_package3_every_upgrade_sequence(gd, cfull, native_all, tower):
     """Every upgrade sequence of the towers package 3 completes (with package 1's statuses for the Mortar, package
     4's modifiers for the Village's 4/x Energy Beacon chains) compiles, runs natively and stays digest-equal;

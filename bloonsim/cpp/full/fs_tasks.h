@@ -8,7 +8,7 @@
 enum TaskType3 : int {
     TT_TIMERFIRE = 30,   // TimerFire (live "timerfire")
     TT_CHAIN,            // ChainTasks (live "chain")
-    TT3_RESERVED_32,     // (was RandomFire: one implementation, package 5's TT_RANDOMFIRE in fs_collectables.cpp)
+    TT_REMOVE_STATUS,    // RemoveStatusEffect (fs_status.cpp remove_status_named); RandomFire is package 5's TT_RANDOMFIRE
     TT_RAY,              // RayIntersect (binary geometry)
     TT_ENABLE_SLOT,      // EnableWeaponSlot
     TT_RESTORE_AMMO,     // RestoreAmmo
@@ -48,6 +48,8 @@ struct NodeExt3 {
     double ray_range = 0.0;
     // TrapBloon
     bool removes_bloon = false;
+    // RemoveStatusEffect: STATUS_FLAGS[Status] (0 = an empty Status: no-op)
+    i64 rs_bit = 0;
     // Sacrifice: engine.tasks.special.SACRIFICE_CATEGORY (the thresholds / animation end are fs_tasks.cpp constants,
     // checked against the Python ones by static.py _c_sacrifice)
     std::vector<std::pair<int, i64>> sac_cats;  // interned tower type -> category (else 3)

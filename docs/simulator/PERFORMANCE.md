@@ -610,9 +610,10 @@ lifecycle the C++ engine does not create (`life["reason"]`: Duration, AircraftLi
 upgrade-set target mode on a tower with TowerModifier tasks); an upgrade to such a spec or one that does not compile
 (Super 4/x Temple, Village 4/x, ...); an upgrade naming an unknown id after a
 placement in the same tick; a sale under RoundSellPriceModifier, whose GoneTower a status / status-applying projectile
-reads (a sale of a tower with pending RandomFire tasks is native since package 3: `ColTask::user_tower`, §9.6); an
-upgrade of a tower with `removed_slots` (package 3); non-int / non-str arguments. SetCursor, the Sandbox / spectator actions, Overclock (tap /
-pick, package 7) and flight commands (package 6) stay on Python.
+reads (a sale of a tower with pending RandomFire tasks is native since package 3: `ColTask::user_tower`, §9.8); an
+upgrade of a tower with `removed_slots` (package 3); non-int / non-str arguments. SetCursor, the Sandbox / spectator
+actions, Overclock (tap / pick, package 7) and flight commands (package 6) stay on Python. [pkg6] SetCursor, the
+flight commands and the placement, upgrade and sale of Ace / Heli are native since package 6 (9.6).
 
 **Stop conditions.** `Sim.step(n, skip_first=False, stop=(lives_below_0, lives_below_1, round_reached, queue_empty))`
 returns code 3 when one holds before a tick (the first included); `Rollout.step(n, stop=StopWhen(...))` exposes it and
@@ -635,7 +636,123 @@ sort algorithm (timsort here, libc++ insertion sort in the game); fs_actions.cpp
 `data.mask._sqrtf` takes `v ** 0.5` (C `pow`), mirrored as `std::pow(v, 0.5)`. The land mask test allows PATH pixels
 (a Dart Monkey can be placed on parts of park's track in both engines); not checked against the game here.
 
-### 9.6 Package 3 status: the remaining task types (2026-10-18, branch `cpp-tasks`)
+### 9.6 Package 6 status: aircraft (2026-10-18, branch `cpp-air`)
+
+**Package 6 status.** The list aircraft of placed towers fly natively: `bloonsim/cpp/full/fs_aircraft.cpp` (+
+`fs_aircraft.h`, included by `fs.h`; cross-file declarations in `fs_decl.h`), a statement-by-statement port of
+`engine/aircraft.py`, `engine/subtowers.py` `_process_flying` / `process_aircraft` and `match.match.apply_cursor`
+(rows B-06, B-22, B-25, B-40, B-42, B-68, B-160, B-162..B-165, B-170 marked `[pkg6]` in `cpp_resync_b.md`):
+
+- the AIRCRAFT phase (`step_tick` after ROUND_SPAWNING): `rotates_to_target` every tick, `recombine_if_dirty`, the
+  weapons in `runnable_slots` order (FiringSequence included: Ace 4/0 Spectre), `elapsed`, then `UpdateMotion`;
+- flight: FollowPath on the unit paths (figure-8s / circle built with the f32 `_loop` formula, `CPath::Move`), off path
+  after a `flight_path` switch (`nearest_by_heading`, the 0.0533 rad turn, join test, `nearest_distance`),
+  FollowPlayer / LockInPlace towards the movement target, Patrol (d^2 < 400), Pursuit (target = the strength-grid scan
+  `scan_strength_grid` through the camo / underground filter, stand-off vector, `Mod.AircraftSpeed`, the re-pick in the
+  tick a target dies with a zero step), avoidance between the field's aircraft, the generic move with map clamping,
+  `UpdateRotationToTarget` (4.25 rad/s, no turn under d^2 7000), all sums on the world grid (`f32.world_add` incl. its
+  half-origin guard), libm on doubles rounded as the reference;
+- weapons (`fs_weapons.cpp`): ForwardFiring (aim and `extra["dir"]` from `rotation_deg`, no manual mode, no re-aim
+  from the launch point), the aircraft branch of RotateToFaceTarget (`set_rotation`), launch positions from
+  `rotation_deg`; aircraft weapon references `("aircraft", parent, seq, slot)`;
+- actions (one-line hooks in `fs_actions.cpp`): PlaceTower of an AircraftList tower creates its plane
+  (`air_spawn_list_aircraft`: id, RNG copy, flags in Python's order, the plane's placement sequence,
+  `init_list_aircraft` at 90 degrees), TowerCommand `flight_mode` / `move_target` / `patrol` / `flight_path` with the
+  Python rejections (`air_tower_command`), **SetCursor** (new pending kind 13, `air_set_cursor`; `apply_cursor`
+  runs every tick after APPLY_ACTIONS), UpgradeTower of a tower with aircraft (`air_on_parent_upgraded`: the child
+  loop of `apply_upgrade`, RNG copy, the parent's sequence, the new aircraft spec, `_sync_weapons` with its
+  `swapped_slots_last`, detached darts) and the sale (`air_remove_children` in `remove_tower`: children first, then
+  the parent unlink);
+- specs: `static.compile_aircraft_spec` / `ensure_aircraft_spec` (key `aircraft|parent|seq`: the parent's resolved
+  `.aircraft` with the aircraft type's raw fields as fallback, flight fields `AirSpec`), `static._attach_aircraft`
+  (the parent spec's `aircraft_spec`, TowerLife reason AircraftList dropped), ForwardFiring weapons compile;
+- import / export: the tower tuple's 22nd element is the AirState field tuple (the flags entry holds a `None`
+  placeholder at Python's key position; `bridge._air_unpack` rebuilds the dataclass), the player tuple carries the
+  cursor; `bridge._aircraft_reason` checks the state shapes; `_cfull` ABI 9.
+
+**Native.** `bridge.NATIVE_TOWER_TYPES` adds **Monkey Ace** and **Heli Pilot** (`static.PACKAGE6_TOWER_TYPES`): every
+compiling sequence, Ace 4 / 91 (0/0, 1/0, 2/0, 4/0) and Heli 49 / 91 (every combo up to 3/x and x/3), digest-equal.
+
+**Still on Python / refused.** Ace 3/x (Target movement, package 2) and x/1+ (TimerFire, package 3); Heli 4/x (Target
+movement) and x/4 (RedeployTower / ChangeSubtaskEnabled tasks, LivesRange collectables, the RedeployTower flight mode);
+LaunchAircraft and launched aircraft (Phoenix, Supply Drop, Aircraft Carrier: curve flight, custom paths, Duration /
+TerminateAtEndOfPath removal); the sale of a tower whose aircraft's GoneTower a status or a status-applying aircraft
+projectile would read (Heli x/3 Downdraft, Ace 4/0 Spectre bombs: `air_action_native`, the same rule as for towers in
+fs_actions.cpp) and an upgrade to a tier that does not compile run their tick on Python; the next tick is native.
+
+**Verification.** `tools/diff_engines.py --strict --every 1`, all ticks native, no divergence: zoos `ace` 600, `heli`
+1200, `air_village` 1200 (mine), `ace_paths` 3600 (off path + rejoin), `heli_cursor` 3600, `heli_pursuit` 3600,
+`heli_lock` 3600, `heli_patrol` 3600 (park), and `heli_pursuit` / `heli_cursor` on mine, `ace_paths` / `heli_patrol`
+on interchange, 2400 each. `tests/fast/test_aircraft_native.py`: the eight zoos (600 ticks every 10; slow: 3600 every
+tick, other maps 2400), that the zoos really fly every mode, the import / export round trip, native placement and
+flight commands (rejections included) with zero Python ticks, native SetCursor, native upgrades / sales of Ace and
+Heli (and the one-tick fallback of Heli 4/0), compile verdicts, the default set; slow: the sweep of every compiling Ace
+/ Heli sequence (six per field, five maps, flight preludes, 1200 ticks, digests every 5) and a seeded random stream of
+placements, upgrades, flight commands, cursors, sales and sends over 3000 ticks, digest-equal every tick. The real-trace aircraft tests (`verify/test_heli_flight_trace3.py`,
+`test_heli_trace2.py`, `test_ace_trace2.py`) are Sandbox replays, Python-only by design: no `core="cpp_full"` switch.
+
+**Python reference notes.** `aircraft._live_row` follows a `("first_child", side)` scratch map that nothing writes, so
+a pursued / curve target is simply dropped when popped (the next pick happens in the same tick with a zero step).
+`subtowers._process_flying` calls `process_weapon` without `global_range` (B-165 says 1000 for global modes; no list
+aircraft weapon has one). A `flight_path` switch before the plane's first motion leaves it frozen off path (`vel` is
+still (0, 0), so the off-path step and turn are zero); the zoo `ace_paths` therefore switches after 90 ticks. Off-path
+flight is not clamped to the map (planes fly to y < 0 while turning). Not checked against the game here.
+
+### 9.7 Package 2 status: projectile movements and the bloon store (2026-10-18, branch `cpp-move`)
+
+**Package 2 status.** Every movement of `engine.projectiles` but MoveToTouch runs natively in
+`bloonsim/cpp/full/fs_projectiles.cpp` (rows B-36, B-38, B-46, B-85, B-89, B-92, B-93, B-95..B-101, B-103 of
+`cpp_resync_b.md`):
+
+| movement / feature | C++ | Python reference |
+|---|---|---|
+| Target (homing) | `spawn_projectile` MV_TARGET (normalised f32 dir, spotter cut-off with `draw_target_range`), `seek` (First = max distance travelled from -1.0, Last, Close, Strong; ties = last), `move_target` (f32 turn chain, world-grid step), `target_on_collision` | `_move_target`, `_seek`, `_angle_off`, `_target_on_collision` |
+| bloon events | `homing_event` called from `fs_bloons.cpp` (escape after `lose_lives`; pop without children before the status seam; pop with children with the first child; regrow at the end of `do_regrow`); `SideState.homing` is the 14th element of the side tuple | `homing_event`, `homing_set`, `bloons._leak / _pop / _no_child_event / _regrow` |
+| GoToTarget | `move_goto` (float32 scalars on the world grid, point = world origin when unarmed), `goto_retarget` (strict `<`) | `_move_goto`, `_goto_retarget` |
+| MotionCurve | `init_curve` (polar rotation, `hypot` scale, one tower-RNG draw), `move_curve` (300-sample cache, `bez_len`); the rotated curves / lengths are shared `CurveSet`s with their Python tuples kept for export | `_init_curve`, `_move_curve`, `_bez_pt`, `_bez_len`, `_rot_pt` |
+| RotateAroundTower | spawn on the orbit (prev = launch point), `move_rotate` | `_move_rotate`, `_orbit_pos` |
+| ReturnToSender / Harpoon | `rts_fire` (lock, StartOnTarget collision inside FireAt), `move_rts` (PullTarget on the world grid), `cutoff_now` (CHarpoon::OnCutOffEnd fires every sub-task at the carried bloon), the Harpoon OnCollision branch, terminate tasks on the carried bloon | `_rts_fire`, `_move_rts`, `_cutoff_now`, `on_collision`, `terminate` |
+| RBEProjectile | `rbe_on_collision` (route-length fraction, own filter, uint RBE, InformDamageFromParentTask amount via `TCtx.has_inform`), RBE terminate | `_rbe_on_collision`, `true_rbe`, `tasks.core.damage` |
+| bloon store | `store_can_fire` (dead ids leave, MOAB-class blocks, Ceramic 3), `UseBloonStore` gate / push in `fs_weapons.cpp`, `can_rotate` every tick | `weapons.store_can_fire`, `_process_weapon` |
+
+State: `fs_move.h` holds the static `MoveSpec` (compiled by `static._move_spec`, node key `mvs`) and the per-projectile
+`MvState`; `private["mv"]` is rebuilt from `MvState` only on export (`proj_priv_to_py`, Python's key order per
+movement) and parsed back on import (`mv_import`), so the hot path never touches the dict. `rbe_cur` is written back
+to `private` when it changes. `_cfull` ABI 9 (side tuple + homing, node keys `mvs` / `harpoon` / `rbe`, Damage
+`inform_from_parent`, weapon `use_store` / `store_cap`). The bridge no longer refuses `side.homing`, the movement types
+of `static.NATIVE_MV_TYPES` with the keys of `NATIVE_MV_KEYS`, RBE projectiles or `bloon_store`.
+
+**Native coverage.** `bridge.NATIVE_TOWER_TYPES` + `static.PACKAGE2_TOWER_TYPES`: Boomerang Thrower 70 / 91 (4/x:
+RestoreAmmo), Bloonchipper 70 / 91 (x/4: TimerFire), Monkey Sub 34 / 91 (RemoveStatusEffect 3/x, DamageSpread x/4),
+Monkey Apprentice 14 / 91 (ChainTasks 2/x+, LaunchAircraft x/4). Buccaneer x/4 (MOAB Takedown Harpoon) now compiles:
+70 / 91 Buccaneer sequences (4/x LaunchAircraft). With package 6 merged, the aircraft Target projectiles compile:
+Monkey Ace 5 / 91 (3/0 Neva-Miss added; the rest TimerFire) and Heli Pilot 70 / 91 (4/x Apache added; x/4
+RedeployTower), digest-equal in `test_aircraft_native.py::test_native_every_upgrade_sequence` and the `air_target`
+zoo. Still refused by other packages: Ninja (CreateTower, BloonSpawnedEvent), Spike Factory (RandomFire
+OnlyTargetPathLocations), Engineer (Effect with sub-tasks), Bomb x/4 (TimerFire). MoveToTouch stays refused (no 6.24 data); RBEProjectile with a Collectable child
+(Engineer 4/x, `rbe_money`) is refused.
+
+**Tests.** `tools/diff_engines.py --strict --every 1 --native-towers all`, no divergence and every tick native:
+`tower:BoomerangThrower` tiers 2 / 4 park, 4 mine (3600), 3 interchange; `tower:MonkeySub` 2 park, 3 mine, 3
+interchange; `tower:Bloonchipper` 2 / 4 park, 4 mine, 4 interchange; `tower:MonkeyApprentice` 2 park;
+`bucc_harpoon`. `tests/fast/test_move_native.py`: fast zoos (600 ticks, digests every 10) with a census that the
+movement really occurs; slow 3600-tick zoos every tick (`boomer_glaive`, `sub_chipper`, the tower zoos on mine /
+interchange); Harpoon on MOABs through native UseAbility; the Sub spotter cut-off (travelled = -1); import / export
+of live Target / GoToTarget / MotionCurve / ReturnToSender projectiles, homing observers and stores mid-flight;
+RotateAroundTower and RBEProjectile on patched specs (a `GameData` copy whose resolved Boomerang 4/0 drops
+RestoreAmmo / TotalAmmo, whose Dart dart becomes an RBEProjectile); the per-sequence sweep of the four towers (slow);
+the Boomerang trace windows of `verify/test_boomerang_trace2.py` with the Boomerang native (that file now re-fetches
+the tower / projectile objects after each tick, as a native tick exports new ones).
+
+**Python reference notes.** `_move_rotate` keeps the last centre when the tower is gone (B-100 said OnCutOffEnd +
+terminate; Python wins, ported as is). `_angle_off` takes the double `sin/cos` of the sim heading, not the stored
+float32 `dir` the game's GetAngleBetweenVectors reads (ported as is). `_cutoff_now` for a Harpoon reads
+`mv.get("carried", p.target_bloon)`, so a ReturnToSender harpoon without a carried bloon never falls back to its
+target. `side.homing` keeps the ids of dead projectiles until the bloon's next event (digested; ported as is).
+`math.hypot` (MotionCurve scale / travelled, ReturnToSender travelled) is mirrored with `std::hypot` then f32; a 1-ulp
+libm difference would only show at a float32 rounding boundary (none seen).
+
+### 9.8 Package 3 status: the remaining task types (2026-10-18, branch `cpp-tasks`)
 
 **Package 3 status.** `bloonsim/cpp/full/fs_tasks.cpp` (+ `fs_tasks.h`, included by `fs.h`: the TaskType codes 30..39,
 the live kinds 30..35, `NodeExt3` (node fields, the `x3` dict of `static._x3`) and `LiveTask`) ports, statement by

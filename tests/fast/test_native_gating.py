@@ -166,10 +166,10 @@ def test_rollout_counts_fallback_reasons(gd, cfull, no_env):
 
 
 def test_rollout_strict_action_tick(gd, cfull, no_env):
-    """An action the C++ engine does not apply (SetCursor): a strict Rollout stops at its tick, native until then; a
-    [C3] PlaceTower of a native type stays native."""
+    """An action the C++ engine does not apply (SetLives; SetCursor is native since package 6): a strict Rollout stops
+    at its tick, native until then; a [C3] PlaceTower of a native type stays native."""
     from bloonsim.fast import NativeRequired, Rollout
-    from bloonsim.match.actions import PlaceTower, SendBloons, SetCursor
+    from bloonsim.match.actions import PlaceTower, SendBloons, SetCursor, SetLives
 
     m = _idle(gd)
     m.step(600)
@@ -178,16 +178,17 @@ def test_rollout_strict_action_tick(gd, cfull, no_env):
     r.submit(1, SendBloons("RedGroup1"))
     t0 = r.tick
     r.submit(0, PlaceTower("DartMonkey", 60.0, 150.0), at_tick=t0 + 20)
-    r.submit(0, SetCursor(60.0, 150.0), at_tick=t0 + 40)
+    r.submit(0, SetCursor(60.0, 150.0), at_tick=t0 + 30)
+    r.submit(0, SetLives(5), at_tick=t0 + 40)
     with pytest.raises(NativeRequired) as ei:
         r.step(100)
-    assert ei.value.reason.kind == "action" and ei.value.reason.startswith("SetCursor")
+    assert ei.value.reason.kind == "action" and ei.value.reason.startswith("SetLives")
     assert r.tick == t0 + 40 == ei.value.tick and r.python_ticks == 0
     last = r.state.action_results[-1]
-    assert type(last.action) is PlaceTower and last.accepted and len(r.state.sides[0].towers) == 1
+    assert type(last.action) is SetCursor and last.accepted and len(r.state.sides[0].towers) == 1
     # not strict: the action tick runs on Python and is counted
     r2 = Rollout(m.state, gd)
-    r2.submit(0, SetCursor(60.0, 150.0), at_tick=t0 + 40)
+    r2.submit(0, SetLives(5), at_tick=t0 + 40)
     r2.step(100)
     assert [w.kind for w in r2.fallback_counts][:1] == ["action"]
 

@@ -374,6 +374,8 @@ static void do_leak(Ctx& c, Side& side, i64 row) {
     data.push_back(KV{K::natural, Val::bo(natural)});
     c.emit(K::EV_BLOON_LEAKED, (int)side.index, (int)side.index, std::move(data));
     lose_lives(c, side.index, rbe);
+    // [WS9] CBloonEscapedEvent -> CTargetMovement::OnTargetLost @0x100411792 (package 2, fs_projectiles.cpp)
+    if (!side.homing.empty()) homing_event(c, side, HE_ESCAPED, side.bloons.id[row], false, 0);
 }
 
 // engine.bloons._pop; returns the children ids, and whether they are already in the table
@@ -423,6 +425,8 @@ static std::pair<std::vector<i64>, bool> pop_one(Ctx& c, Side& side, i64 row, st
     float nhf = -b.health[row];
     double overflow = (double)(nhf > 0.0f ? nhf : 0.0f);  // float(max(F32(0.0), -health))
     if (ctypes.empty()) {
+        // [WS9] CBloonPoppedEvent without children: a homing projectile aimed at the bloon gets a null target
+        if (!side.homing.empty()) homing_event(c, side, HE_POPPED, pid, false, 0);
         if (pstat) status_on_pop(c, side, row, {}, true);
         return {{}, false};
     }
@@ -430,6 +434,7 @@ static std::pair<std::vector<i64>, bool> pop_one(Ctx& c, Side& side, i64 row, st
     double neg_h = f32(-(double)b.health[row]);
     double thr = f32((double)true_rbe(d, ti, (double)b.max_health[row]) - (double)b.max_health[row]);
     if ((ml && kill74 && neg_h > thr) || (rbed && neg_h >= thr)) {
+        if (!side.homing.empty()) homing_event(c, side, HE_POPPED, pid, false, 0);
         if (pstat) status_on_pop(c, side, row, {}, true);
         return {{}, false};
     }
@@ -485,6 +490,8 @@ static std::pair<std::vector<i64>, bool> pop_one(Ctx& c, Side& side, i64 row, st
         rows_out.push_back(std::move(nr));
     }
     side.stats.bump_int(K::children, n);
+    // [WS9] CBloonPoppedEvent (PopBloon 0x10010b287) carries the first child: a homing projectile follows it
+    if (!side.homing.empty()) homing_event(c, side, HE_POPPED, pid, true, child_ids[0]);
     if (pstat || ml || pool_mode) {
         // the status seam and the overkill damage need the children in the table
         flush(b, pending);
@@ -597,6 +604,8 @@ static void do_regrow(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending)
     b.alive[row] = 0;
     leave_natural_list(side, row);
     side.stats.bump_int(K::regrows, 1);
+    // [WS9] CBloonUpgradedEvent: a homing projectile follows the new bloon (@0x100411686)
+    if (!side.homing.empty()) homing_event(c, side, HE_UPGRADED, b.id[row], true, nid);
 }
 
 // ------------------------------------------------------------------------------------------------------------
