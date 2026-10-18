@@ -122,6 +122,70 @@ def test_trace_camo_regen_zomg_sends_spawn_plain_zomgs(zomg_frame):
         assert not {s["type"] for s in b["statuses"]} & {0x400, 0x800}
 
 
+MINE = "battles_tv/btdb_20261017_163720_mine_Arena_m1.btrace"
+
+
+@pytest.fixture(scope="module")
+def mine(game_data_root):
+    """Mine trace field 0, frames 13723-13725: 5 waves (head a Rainbow with 1 bloon left); the regrow BlackGroup1 seen
+    first in frame 13725 arrives in the tick where the Rainbow head spawns its last bloon."""
+    path = require_trace(trace_path(MINE))
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.trace.reader import Trace
+    from bloonsim.trace.setup import trace_setup
+
+    tr = Trace.open(path)
+    frames = {}
+    for fr in tr.frames(0):
+        if fr.tick > 13725:
+            break
+        if fr.slot == 0 and fr.tick >= 13723:
+            frames[fr.tick] = fr
+    st = trace_setup(tr, load_game_data(game_data_root), fit_map=False)
+    return frames, st, load_game_data(game_data_root, st.mode, st.ruleset)
+
+
+def test_mine_arrival_into_a_full_queue_whose_head_finishes(mine):
+    """[fix-sends] The receiver enqueues without a test (HandleSentBloonWave @0x1004dd1b3 -> SendBloonWave
+    @0x1001567ae): the arrival joins the back while the head's last spawn removes it in the same tick (frame 13725:
+    5 waves, the new one last at -Interval, the promoted head not ticked yet). The old receiver cap dropped it."""
+    from bloonsim.f32 import f32
+    from bloonsim.match.actions import SendBloons
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import Match
+    from bloonsim.match.scenario import PlayerSpec, Scenario, build_state
+    from bloonsim.trace.inputs import _find_send
+    from bloonsim.trace.view import bloon_name
+
+    F, st, gd = mine
+    q0 = _queue(F[13723])
+    assert len(q0) == 5 and q0[0]["count"] == 1 and len(_queue(F[13724])) == 5
+    real = _queue(F[13725])
+    new = real[-1]
+    assert len(real) == 5 and new["ptr"] not in {w["ptr"] for w in q0}
+    names = [_find_send(gd, bloon_name(w["bloon_type"]), w["count"], w["raw_interval"]) for w in q0]
+    send = _find_send(gd, bloon_name(new["bloon_type"]), new["count"], new["raw_interval"])
+    los = tuple(Loadout(tuple(st.towers[i]), tuple(st.powers[i])) for i in (0, 1))
+    cfg = MatchConfig(map_name=st.map_name, loadouts=los, seed=0, map_sides=st.map_sides, mode=st.mode,
+                      ruleset=st.ruleset, spectator=True, lottery_tower=st.lottery_tower)
+    ms = build_state(Scenario(config=cfg, round=30, time_into_round=0.0, natural_waves="none",
+                              players=(PlayerSpec(100_000, 0, 100), PlayerSpec(100_000, 0, 100)),
+                              incoming_sends=(tuple(names), ())), gd)
+    for w, rw in zip(ms.sides[0].spawner.send_queue, q0):
+        w.camo, w.regrow = bool(rw["camo"]), bool(rw["regen"])
+    head = ms.sides[0].spawner.send_queue[0]
+    head.remaining_count, head.timer = 1, f32(q0[0]["timer"])
+    m = Match.from_state(ms, gd)
+    m.submit(1, [SendBloons(send, camo=bool(new["camo"]), regrow=bool(new["regen"]))])
+    m.step()  # frame 13724: purchase (message in flight)
+    assert len(m.state.sides[0].spawner.send_queue) == 5
+    m.step()  # frame 13725: arrival + the head's last spawn
+    sim = m.state.sides[0].spawner.send_queue
+    assert [(w.bloon, w.remaining_count, w.regrow) for w in sim] == \
+        [(bloon_name(w["bloon_type"]), w["count"], bool(w["regen"])) for w in real]
+    assert [w.timer for w in sim] == pytest.approx([w["timer"] for w in real], abs=1e-6)
+
+
 def test_old_check_refused_it(trace):
     from bloonsim.match.actions import RejectReason, SendBloons
 
