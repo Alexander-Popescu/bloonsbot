@@ -473,7 +473,7 @@ bool data_from_pack(PyObject* pack, Data* D) {
         D->mt_type = intern(m[0]);
         if (!as_i64(m[1], &D->mt_path) || !as_i64(m[2], &D->mt_tier)) return false;
     }
-    return true;
+    return actions_data_from_pack(pack, D);  // [C3] fs_actions.cpp
 }
 
 // ------------------------------------------------------------------------------------------------------------
@@ -760,6 +760,7 @@ int data_add_spec(Data* D, PyObject* key, PyObject* d) {
         if (!weapon_from(wsq[i], w.get())) return -1;
         ts->weapons.push_back(std::move(w));
     }
+    if (!life_from(d, ts.get())) return -1;  // [C3] fs_actions.cpp
     int idx = (int)D->specs.size();
     D->specs.push_back(std::move(ts));
     D->spec_index.emplace(k, idx);
@@ -1344,7 +1345,7 @@ static PyObject* player_to(const Player& p) {
 
 static bool pending_from(PyObject* o, PendingAction* a) {
     Seq t(o);
-    if (!t.ok() || t.size() != 9) { PyErr_SetString(PyExc_ValueError, "pending tuple"); return false; }
+    if (!t.ok() || (t.size() != 9 && t.size() != 10)) { PyErr_SetString(PyExc_ValueError, "pending tuple"); return false; }
     a->obj = t[0];
     Py_INCREF(a->obj);
     i64 kind;
@@ -1353,6 +1354,7 @@ static bool pending_from(PyObject* o, PendingAction* a) {
     a->bloonset = t[5] == Py_None ? -1 : intern(t[5]);
     if (!as_bool(t[6], &a->camo) || !as_bool(t[7], &a->regrow)) return false;
     a->power = t[8] == Py_None ? -1 : intern(t[8]);
+    if (t.size() == 10 && !pending_extra_from(t[9], a)) return false;  // [C3] tower action arguments
     return true;
 }
 
@@ -1458,10 +1460,19 @@ bool state_from_pack(std::shared_ptr<const Data> data, PyObject* pack, State* s)
     }
     {
         Seq cf(t[13]);
-        if (!cf.ok() || cf.size() != 4) return false;
+        if (!cf.ok() || (cf.size() != 4 && cf.size() != 5)) return false;
         if (!opt_i64(cf[0], &s->has_max_round, &s->max_round) || !opt_i64(cf[1], &s->has_max_ticks, &s->max_ticks) ||
             !as_f64(cf[2], &s->network_latency) || !as_i64(cf[3], &s->host_slot))
             return false;
+        if (cf.size() == 5) {  // [C3] MatchConfig.loadouts[i].towers
+            Seq lo(cf[4]);
+            if (!lo.ok() || lo.size() != 2) return false;
+            for (int i = 0; i < 2; i++) {
+                Seq names(lo[i]);
+                if (!names.ok()) return false;
+                for (Py_ssize_t j = 0; j < names.size(); j++) s->players[i].loadout_towers.push_back(intern(names[j]));
+            }
+        }
     }
     (void)t[14];
     return true;

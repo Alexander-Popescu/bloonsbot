@@ -137,7 +137,7 @@ def test_other_reason_kinds(gd, cfull, no_env):
 def test_rollout_strict_refuses_an_unported_tower(gd, cfull, no_env):
     from bloonsim.fast import NativeRequired, Rollout
 
-    ms = zoo_state(gd, "py", ("DartMonkey", "BombTower", "TackTower"), tiers=2)
+    ms = zoo_state(gd, "py", ("DartMonkey", "IceTower", "TackTower"), tiers=2)
     r = Rollout(ms, gd, require_native=True)
     assert not r.is_native and r.fallback_reason.kind == "tower_type"
     with pytest.raises(NativeRequired) as ei:
@@ -150,7 +150,7 @@ def test_rollout_counts_fallback_reasons(gd, cfull, no_env):
     from bloonsim import fast
     from bloonsim.fast import Rollout
 
-    ms = zoo_state(gd, "py", ("DartMonkey", "BombTower", "TackTower"), tiers=2)
+    ms = zoo_state(gd, "py", ("DartMonkey", "IceTower", "TackTower"), tiers=2)
     m = Match.from_state(ms, gd)
     before = fast.FALLBACK_TICKS["tower_type"]
     r = Rollout(ms, gd)
@@ -166,9 +166,10 @@ def test_rollout_counts_fallback_reasons(gd, cfull, no_env):
 
 
 def test_rollout_strict_action_tick(gd, cfull, no_env):
-    """A PlaceTower is applied by Python (until C3): a strict Rollout stops at its tick, native until then."""
+    """An action the C++ engine does not apply (SetCursor): a strict Rollout stops at its tick, native until then; a
+    [C3] PlaceTower of a native type stays native."""
     from bloonsim.fast import NativeRequired, Rollout
-    from bloonsim.match.actions import PlaceTower, SendBloons
+    from bloonsim.match.actions import PlaceTower, SendBloons, SetCursor
 
     m = _idle(gd)
     m.step(600)
@@ -176,14 +177,17 @@ def test_rollout_strict_action_tick(gd, cfull, no_env):
     assert r.is_native
     r.submit(1, SendBloons("RedGroup1"))
     t0 = r.tick
-    r.submit(0, PlaceTower("DartMonkey", 60.0, 150.0), at_tick=t0 + 40)
+    r.submit(0, PlaceTower("DartMonkey", 60.0, 150.0), at_tick=t0 + 20)
+    r.submit(0, SetCursor(60.0, 150.0), at_tick=t0 + 40)
     with pytest.raises(NativeRequired) as ei:
         r.step(100)
-    assert ei.value.reason.kind == "action" and ei.value.reason.startswith("PlaceTower")
+    assert ei.value.reason.kind == "action" and ei.value.reason.startswith("SetCursor")
     assert r.tick == t0 + 40 == ei.value.tick and r.python_ticks == 0
+    last = r.state.action_results[-1]
+    assert type(last.action) is PlaceTower and last.accepted and len(r.state.sides[0].towers) == 1
     # not strict: the action tick runs on Python and is counted
     r2 = Rollout(m.state, gd)
-    r2.submit(0, PlaceTower("DartMonkey", 60.0, 150.0), at_tick=t0 + 40)
+    r2.submit(0, SetCursor(60.0, 150.0), at_tick=t0 + 40)
     r2.step(100)
     assert [w.kind for w in r2.fallback_counts][:1] == ["action"]
 
@@ -219,12 +223,12 @@ def test_strict_cpp_full_match(gd, cfull, no_env):
     with pytest.raises(NativeRequired) as ei:
         make_strict(_idle(gd, "py"))
     assert ei.value.reason.kind == "disabled"
-    ms = zoo_state(gd, "cpp_full", ("DartMonkey", "BombTower", "TackTower"), tiers=2)
+    ms = zoo_state(gd, "cpp_full", ("DartMonkey", "IceTower", "TackTower"), tiers=2)
     z = make_strict(Match.from_state(ms, gd))
     with pytest.raises(NativeRequired) as ei:
         z.step(10)
     assert ei.value.reason.kind == "tower_type"
-    z2 = Match.from_state(zoo_state(gd, "cpp_full", ("DartMonkey", "BombTower", "TackTower"), tiers=2), gd)
+    z2 = Match.from_state(zoo_state(gd, "cpp_full", ("DartMonkey", "IceTower", "TackTower"), tiers=2), gd)
     z2.step(10)
     assert sum(fallback_counts(z2).values()) == 10
 
