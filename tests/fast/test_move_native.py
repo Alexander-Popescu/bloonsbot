@@ -218,6 +218,87 @@ def test_import_export_mid_flight(gd, cfull, move_native, name):
     assert r.python_ticks == 0
 
 
+def _patched_gd(gd, tower: str, seqs, patch):
+    """A shallow copy of ``gd`` whose resolved towers ``(tower, seq)`` are replaced by ``patch(ResolvedTower)`` (both
+    engines read every spec through ``GameData.resolved``; the copy gets its own C++ Data and spec memo)."""
+    import copy
+
+    from bloonsim.data.upgrades import ResolutionPolicy
+    from bloonsim.unknowns import UnknownsConfig
+
+    g = copy.copy(gd)
+    g._resolved = dict(gd._resolved)
+    for seq in seqs:
+        for pol in {ResolutionPolicy(), ResolutionPolicy.from_unknowns(UnknownsConfig())}:
+            g._resolved[((tower, tuple(seq)), pol)] = patch(gd.resolved(tower, tuple(seq), pol))
+    return g
+
+
+def _replace_tasks(rt, slot, fn):
+    import dataclasses
+
+    ws = list(rt.weapons)
+    ws[slot] = fn(ws[slot])
+    return dataclasses.replace(rt, weapons=tuple(ws))
+
+
+@pytest.mark.slow
+def test_rotate_around_tower_patched_spec(gd, cfull, move_native):
+    """RotateAroundTower (Glaive Lord orbit, Boomerang 4/x) with the slot's RestoreAmmo terminate child replaced by
+    a cosmetic Effect and TotalAmmo dropped (package 3 ports RestoreAmmo): orbit spawn on the world grid with prev =
+    the launch point, Speed * dt per tick, TerminateOnCompletedRevolution, collisions along the orbit."""
+    import dataclasses
+
+    from bloonsim.data.towers import TaskSpec
+
+    from .zoos import Zoo, zoo_state
+
+    def weapon(w):
+        tasks = tuple(dataclasses.replace(t, children=tuple(TaskSpec("Effect", {}) if c.type == "RestoreAmmo" else c
+                                                            for c in t.children)) for t in w.tasks)
+        return dataclasses.replace(w, params={k: v for k, v in w.params.items() if k != "TotalAmmo"}, tasks=tasks)
+
+    seqs = [(0, 0, 0, 0), (0, 0, 0, 0, 1, 1)]
+    g = _patched_gd(gd, "BoomerangThrower", seqs, lambda rt: _replace_tasks(rt, 1, weapon))
+    z = Zoo(("BoomerangThrower@4/0", "BoomerangThrower@4/2", "BoomerangThrower@2/2"), 2, 27, "mine",
+            loadout=("BoomerangThrower", "DartMonkey", "TackTower"))
+    seen = _lockstep(g, zoo_state(g, z), 1800, 1)
+    assert seen["RotateAroundTower"] and seen["GoToTarget"], seen
+
+
+@pytest.mark.slow
+def test_rbe_projectile_patched_spec(gd, cfull, move_native):
+    """RBEProjectile (CRBELimitedProjectile: MaxRBE cap, MinRequiredPathTraversal, own TargetingFilter, captured RBE
+    as an InformDamageFromParentTask amount, its Terminate) on a Dart Monkey whose dart is turned into one."""
+    import dataclasses
+
+    from .zoos import Zoo, zoo_state
+
+    def weapon(w):
+        t0 = w.tasks[0]
+        dmg = dataclasses.replace(t0.children[0], params={**t0.children[0].params, "InformDamageFromParentTask": True})
+        p = {**t0.params, "MaxRBE": 7, "MinRequiredPathTraversal": 0.15, "NumPersists": -1,
+             "TargetingFilter": {"Exclude": {"BloonType": ["Lead"]}}, "TasksToProcessOnTerminate": [1]}
+        rbe = dataclasses.replace(t0, type="RBEProjectile", params=p, children=(dmg, t0.children[0]))
+        return dataclasses.replace(w, tasks=(rbe,) + tuple(w.tasks[1:]))
+
+    seqs = [(0, 1), (1, 0)]
+    g = _patched_gd(gd, "DartMonkey", seqs, lambda rt: _replace_tasks(rt, 0, weapon))
+    z = Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 25, "park")
+    seen = _lockstep(g, zoo_state(g, z), 1800, 1)
+    ids: set = set()
+    m = Match.from_state(zoo_state(g, z), g)
+    rbe = 0
+    for _ in range(300):
+        m.step(1)
+        for s in m.state.sides:
+            for t in s.tasks.values():
+                if getattr(t, "kind", "") == "projectile" and t.private.get("rbe_cur") and t.id not in ids:
+                    ids.add(t.id)
+                    rbe += 1
+    assert rbe, seen
+
+
 def _seqs(tdef) -> list[tuple[int, ...]]:
     import itertools
 

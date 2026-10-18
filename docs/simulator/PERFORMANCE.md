@@ -635,6 +635,58 @@ sort algorithm (timsort here, libc++ insertion sort in the game); fs_actions.cpp
 `data.mask._sqrtf` takes `v ** 0.5` (C `pow`), mirrored as `std::pow(v, 0.5)`. The land mask test allows PATH pixels
 (a Dart Monkey can be placed on parts of park's track in both engines); not checked against the game here.
 
+### 9.6 Package 2 status: projectile movements and the bloon store (2026-10-18, branch `cpp-move`)
+
+**Package 2 status.** Every movement of `engine.projectiles` but MoveToTouch runs natively in
+`bloonsim/cpp/full/fs_projectiles.cpp` (rows B-36, B-38, B-46, B-85, B-89, B-92, B-93, B-95..B-101, B-103 of
+`cpp_resync_b.md`):
+
+| movement / feature | C++ | Python reference |
+|---|---|---|
+| Target (homing) | `spawn_projectile` MV_TARGET (normalised f32 dir, spotter cut-off with `draw_target_range`), `seek` (First = max distance travelled from -1.0, Last, Close, Strong; ties = last), `move_target` (f32 turn chain, world-grid step), `target_on_collision` | `_move_target`, `_seek`, `_angle_off`, `_target_on_collision` |
+| bloon events | `homing_event` called from `fs_bloons.cpp` (escape after `lose_lives`; pop without children before the status seam; pop with children with the first child; regrow at the end of `do_regrow`); `SideState.homing` is the 14th element of the side tuple | `homing_event`, `homing_set`, `bloons._leak / _pop / _no_child_event / _regrow` |
+| GoToTarget | `move_goto` (float32 scalars on the world grid, point = world origin when unarmed), `goto_retarget` (strict `<`) | `_move_goto`, `_goto_retarget` |
+| MotionCurve | `init_curve` (polar rotation, `hypot` scale, one tower-RNG draw), `move_curve` (300-sample cache, `bez_len`); the rotated curves / lengths are shared `CurveSet`s with their Python tuples kept for export | `_init_curve`, `_move_curve`, `_bez_pt`, `_bez_len`, `_rot_pt` |
+| RotateAroundTower | spawn on the orbit (prev = launch point), `move_rotate` | `_move_rotate`, `_orbit_pos` |
+| ReturnToSender / Harpoon | `rts_fire` (lock, StartOnTarget collision inside FireAt), `move_rts` (PullTarget on the world grid), `cutoff_now` (CHarpoon::OnCutOffEnd fires every sub-task at the carried bloon), the Harpoon OnCollision branch, terminate tasks on the carried bloon | `_rts_fire`, `_move_rts`, `_cutoff_now`, `on_collision`, `terminate` |
+| RBEProjectile | `rbe_on_collision` (route-length fraction, own filter, uint RBE, InformDamageFromParentTask amount via `TCtx.has_inform`), RBE terminate | `_rbe_on_collision`, `true_rbe`, `tasks.core.damage` |
+| bloon store | `store_can_fire` (dead ids leave, MOAB-class blocks, Ceramic 3), `UseBloonStore` gate / push in `fs_weapons.cpp`, `can_rotate` every tick | `weapons.store_can_fire`, `_process_weapon` |
+
+State: `fs_move.h` holds the static `MoveSpec` (compiled by `static._move_spec`, node key `mvs`) and the per-projectile
+`MvState`; `private["mv"]` is rebuilt from `MvState` only on export (`proj_priv_to_py`, Python's key order per
+movement) and parsed back on import (`mv_import`), so the hot path never touches the dict. `rbe_cur` is written back
+to `private` when it changes. `_cfull` ABI 9 (side tuple + homing, node keys `mvs` / `harpoon` / `rbe`, Damage
+`inform_from_parent`, weapon `use_store` / `store_cap`). The bridge no longer refuses `side.homing`, the movement types
+of `static.NATIVE_MV_TYPES` with the keys of `NATIVE_MV_KEYS`, RBE projectiles or `bloon_store`.
+
+**Native coverage.** `bridge.NATIVE_TOWER_TYPES` + `static.PACKAGE2_TOWER_TYPES`: Boomerang Thrower 70 / 91 (4/x:
+RestoreAmmo), Bloonchipper 70 / 91 (x/4: TimerFire), Monkey Sub 34 / 91 (RemoveStatusEffect 3/x, DamageSpread x/4),
+Monkey Apprentice 14 / 91 (ChainTasks 2/x+, LaunchAircraft x/4). Buccaneer x/4 (MOAB Takedown Harpoon) now compiles:
+70 / 91 Buccaneer sequences (4/x LaunchAircraft). Still refused by other packages: Ninja (CreateTower,
+BloonSpawnedEvent), Spike Factory (RandomFire OnlyTargetPathLocations), Engineer (Effect with sub-tasks), Bomb x/4
+(TimerFire), Ace / Heli (aircraft). MoveToTouch stays refused (no 6.24 data); RBEProjectile with a Collectable child
+(Engineer 4/x, `rbe_money`) is refused.
+
+**Tests.** `tools/diff_engines.py --strict --every 1 --native-towers all`, no divergence and every tick native:
+`tower:BoomerangThrower` tiers 2 / 4 park, 4 mine (3600), 3 interchange; `tower:MonkeySub` 2 park, 3 mine, 3
+interchange; `tower:Bloonchipper` 2 / 4 park, 4 mine, 4 interchange; `tower:MonkeyApprentice` 2 park;
+`bucc_harpoon`. `tests/fast/test_move_native.py`: fast zoos (600 ticks, digests every 10) with a census that the
+movement really occurs; slow 3600-tick zoos every tick (`boomer_glaive`, `sub_chipper`, the tower zoos on mine /
+interchange); Harpoon on MOABs through native UseAbility; the Sub spotter cut-off (travelled = -1); import / export
+of live Target / GoToTarget / MotionCurve / ReturnToSender projectiles, homing observers and stores mid-flight;
+RotateAroundTower and RBEProjectile on patched specs (a `GameData` copy whose resolved Boomerang 4/0 drops
+RestoreAmmo / TotalAmmo, whose Dart dart becomes an RBEProjectile); the per-sequence sweep of the four towers (slow);
+the Boomerang trace windows of `verify/test_boomerang_trace2.py` with the Boomerang native (that file now re-fetches
+the tower / projectile objects after each tick, as a native tick exports new ones).
+
+**Python reference notes.** `_move_rotate` keeps the last centre when the tower is gone (B-100 said OnCutOffEnd +
+terminate; Python wins, ported as is). `_angle_off` takes the double `sin/cos` of the sim heading, not the stored
+float32 `dir` the game's GetAngleBetweenVectors reads (ported as is). `_cutoff_now` for a Harpoon reads
+`mv.get("carried", p.target_bloon)`, so a ReturnToSender harpoon without a carried bloon never falls back to its
+target. `side.homing` keeps the ids of dead projectiles until the bloon's next event (digested; ported as is).
+`math.hypot` (MotionCurve scale / travelled, ReturnToSender travelled) is mirrored with `std::hypot` then f32; a 1-ulp
+libm difference would only show at a float32 rounding boundary (none seen).
+
 ## 10. Benchmarks and baseline 2026-10-17
 
 The training-shaped benchmark set the Phase C porters measure against (`tools/bench/`, `tools/bench_sim.py suite`),
