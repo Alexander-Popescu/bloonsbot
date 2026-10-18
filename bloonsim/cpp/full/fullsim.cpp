@@ -120,6 +120,10 @@ static const char* const PREWARM[] = {
     "weapon_status_without_tower", "native:weapon_status.fire", "StatusEffect.Kill", "CrippleMOAB", "StrongGlueTop",
     "StrongGlueBottom", "Foam", "pending_add", "ability_target", "target_screen", "tap", "open",
     "bloon_round_reducer", "CreateTower", "CreateTower:spec",
+    // [package 3] fs_tasks.cpp
+    "Damage", "Duration", "MultiLayerDamage", "Plasma", "fire_modifiers", "prev_target_pos", "removed_slots",
+    "sacrifice_bonus", "sacrificed", "sold", "tower_id", "tower_sold", "unsellable", "side0.libc_rand",
+    "side1.libc_rand",
     // dynamic keys
     "Rainbow", "MOAB", "BFB", "side0.clock_seed", "side1.clock_seed", "cash_collectable", "cash_bank",
 };

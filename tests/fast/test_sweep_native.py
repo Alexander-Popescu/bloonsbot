@@ -83,7 +83,7 @@ def test_sweep_verified_types_are_native(gd, cfull, tool):
 
 
 def test_precheck_refusal_names_the_refused_action(gd, cfull, monkeypatch):
-    """A native PlaceTower due in the same tick as a refused UpgradeTower (Bomb 1/3 -> 1/4, TimerFire): the Python
+    """A native PlaceTower due in the same tick as a refused UpgradeTower (Apprentice 1/3 -> 1/4, LaunchAircraft): the Python
     tick is attributed to the UpgradeTower, not to the placement (the CI streams' 'PlaceTower <native type>
     (lifecycle not native or no map mask)' entries were such ticks); a placement of a type outside the set is still
     named, and an UpgradeTower of an unknown id is not a refusal."""
@@ -96,9 +96,10 @@ def test_precheck_refusal_names_the_refused_action(gd, cfull, monkeypatch):
 
     monkeypatch.delenv(bridge.NATIVE_TOWERS_ENV, raising=False)
     monkeypatch.delenv(fast.REQUIRE_NATIVE_ENV, raising=False)
-    ms = zoo_state(gd, "py", ("BombTower", "DartMonkey", "TackTower"), tiers=4)
+    # [package 3] Bomb x/4 (TimerFire) is native now: Apprentice 1/3 -> 1/4 (LaunchAircraft) is the refused upgrade
+    ms = zoo_state(gd, "py", ("MonkeyApprentice", "DartMonkey", "TackTower"), tiers=4)
     bomb = next(t.id for t in ms.sides[0].towers.values()
-                if t.type_name == "BombTower" and tuple(t.upgrade_seq).count(1) == 3)
+                if t.type_name == "MonkeyApprentice" and tuple(t.upgrade_seq).count(1) == 3)
     m = Match.from_state(ms, gd)
     r = Rollout(ms, gd)
     assert r.is_native, r.fallback_reason

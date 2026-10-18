@@ -164,7 +164,8 @@ def _lockstep(gd, ms, ticks: int, actions=(), python_ticks: int = 0, every: int 
         for s in m.state.sides:
             kinds.update(t.kind for t in s.tasks.values())
         assert r.digest() == m.digest(), m.tick
-    assert r.python_ticks == python_ticks
+    if python_ticks >= 0:  # (-1: any number of Python ticks)
+        assert r.python_ticks == python_ticks
     return kinds, m
 
 
@@ -307,21 +308,27 @@ def _temple_state(gd, map_name: str, rnd: int, victims: tuple):
         incoming_sends=(sends, sends), trust_positions=True), gd)
 
 
+_VICTIMS_STATUS = (("BombTower", (0, 0, 1, 1)), ("MortarTower", (0, 0, 0)), ("SuperMonkey", (0, 1)),
+                   ("MortarTower", (1, 1)), ("SuperMonkey", (0, 0)), ("BombTower", (0, 0, 0)))
+_VICTIMS_PLAIN = (("DartMonkey", (0, 0)), ("TackTower", (0, 1)), ("SuperMonkey", (0, 1)),
+                  ("DartMonkey", (1, 1)), ("SuperMonkey", (0, 0)), ("TackTower", (0, 0)))
+
+
+@pytest.mark.parametrize("victims,native", [(_VICTIMS_PLAIN, True), (_VICTIMS_STATUS, False)])
 @pytest.mark.parametrize("map_name,rnd", [("park", 22), ("mine", 26)])
-def test_temple_sacrifice_native(gd, cfull, native_all, map_name, rnd):
+def test_temple_sacrifice_native(gd, cfull, native_all, map_name, rnd, victims, native):
     """Super 3/0 -> 4/0 (native UpgradeTower): the Sacrifice task flags the towers in range (Bomb / Mortar: category 0,
     Super Monkeys: 3), they are removed after their Process, the live "sacrifice" enables the bonus slots after the
-    animation, slot 7 fires with its per-fire Damage modifier, the unused slots are removed. Digest-equal every tick,
-    never on Python."""
+    animation, slot 7 fires with its per-fire Damage modifier, the unused slots are removed. Digest-equal every tick.
+    Victims without statuses: never on Python. Status-applying victims (Bomb stun, Mortar): the upgrade tick runs on
+    Python (fs_actions.cpp sacrifice_unsafe: their GoneTower would be read), then their in-flight projectiles do."""
     from bloonsim.match.actions import UpgradeTower
 
-    victims = (("BombTower", (0, 0, 1, 1)), ("MortarTower", (0, 0, 0)), ("SuperMonkey", (0, 1)),
-               ("MortarTower", (1, 1)), ("SuperMonkey", (0, 0)), ("BombTower", (0, 0, 0)))
     ms = _temple_state(gd, map_name, rnd, victims)
     supers = [(s.index, t.id) for s in ms.sides for t in s.towers.values()
               if t.type_name == "SuperMonkey" and tuple(t.upgrade_seq) == (0, 0, 0)]
     acts = [(5, side, UpgradeTower(tid, 0)) for side, tid in supers]
-    kinds, m = _lockstep(gd, ms, 900, actions=acts)
+    kinds, m = _lockstep(gd, ms, 900, actions=acts, python_ticks=0 if native else -1)
     assert "sacrifice" in kinds
     for side, tid in supers:
         s = m.state.sides[side]

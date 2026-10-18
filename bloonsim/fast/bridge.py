@@ -604,6 +604,38 @@ def _upgrade_refused(gd: "GameData", t: Any, path: Any) -> bool:
     return bool((pack.get("life") or {}).get("reason"))
 
 
+def _tree_has(tasks: Any, pred: Any) -> bool:
+    return any(pred(t) or _tree_has(t.children, pred) for t in tasks)
+
+
+def _sacrifice_unsafe(gd: "GameData", side: Any, t: Any, nseq: tuple[int, ...]) -> bool:
+    """[package 3] fs_actions.cpp ``sacrifice_unsafe``: the upgrade to ``nseq`` has a Sacrifice weapon (the Temple) and
+    a status-capable tower (or one a bloon status references) stands within twice its TargetRange."""
+    from bloonsim.f32 import f32
+
+    def sac(x: Any) -> bool:
+        return x.type == "Sacrifice"
+
+    def status(x: Any) -> bool:
+        return x.type == "StatusEffect" and bool(x.params.get("Status"))
+
+    r = -1.0
+    for w in gd.resolved(t.type_name, nseq).weapons:
+        if w is not None and _tree_has(w.tasks, sac):
+            r = max(r, float(f32(float(w.params.get("TargetRange", 0.0)))))
+    if r < 0.0:
+        return False
+    lim = 2.0 * r
+    refs = {getattr(inst, "source_tower", None) for sts in side.bloons.statuses.values() for inst in sts.values()}
+    for o in side.towers.values():
+        if o.id == t.id or (o.x - t.x) ** 2 + (o.y - t.y) ** 2 >= lim * lim:
+            continue
+        if o.id in refs or any(w is not None and _tree_has(w.tasks, status)
+                               for w in gd.resolved(o.type_name, tuple(o.upgrade_seq)).weapons):
+            return True
+    return False
+
+
 def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
     """The ``action`` reason for the tick at ``ms.tick``: the first due pending action the C++ engine does not apply
     (``pending_pack`` kind 0)."""
@@ -635,7 +667,20 @@ def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
                     return FallbackReason("action", "UpgradeTower of an unknown tower id in a tick with a placement on "
                                                     "that field (it may name the tower placed first)")
                 continue  # [sweep] rejected natively (no_such_tower)
+            if "removed_slots" in t.flags:
+                return FallbackReason("action", "UpgradeTower of a Temple whose sacrifice removed weapon slots")
             if not _upgrade_refused(gd, t, sa.action.path):
+                from bloonsim.fast import _upgrade_sequences
+
+                nseq = tuple(t.upgrade_seq) + (sa.action.path,)
+                try:
+                    unsafe = (nseq in _upgrade_sequences(gd, t.type_name)
+                              and _sacrifice_unsafe(gd, ms.sides[sa.player & 1], t, nseq))
+                except (LookupError, ValueError, TypeError):
+                    unsafe = False
+                if unsafe:
+                    return FallbackReason("action", "UpgradeTower to a Temple whose sacrifice would remove a "
+                                                    "status-applying tower (GoneTower)")
                 continue  # [sweep] a legal upgrade to a native spec, or an illegal one (rejected natively)
             return FallbackReason("action", "UpgradeTower (the upgraded spec does not compile or its lifecycle is not "
                                             "native)")

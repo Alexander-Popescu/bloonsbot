@@ -844,6 +844,29 @@ static bool spec_has(const TowerSpec& ts, int type) {
 }
 static bool spec_has_status(const TowerSpec& ts) { return spec_has(ts, TT_STATUS); }
 
+// [package 3] the Temple upgrade (a spec with a Sacrifice weapon: MaxShots 1, fired in this tick's TOWERS phase)
+// removes its victims like a sale. A status-capable tower (or one a status references) within twice the Sacrifice
+// weapon's TargetRange (a bound over the range modifiers) would leave a GoneTower the native engine does not apply
+// (the sale rule) -> the tick runs on Python. Mirrored by bridge._sacrifice_unsafe.
+static bool sacrifice_unsafe(const Data& d, const Side& sd, const Tower& t, const TowerSpec& ns) {
+    double r = -1.0;
+    for (size_t i = 0; i < ns.weapons.size(); i++) {
+        const WeaponSpec* w = ns.weapon((i64)i);
+        if (!w) continue;
+        for (auto& n : w->tasks)
+            if (node_has(n, TT_SACRIFICE)) r = std::max(r, w->target_range);
+    }
+    if (r < 0.0) return false;
+    double lim = 2.0 * r;
+    for (auto& o : sd.towers) {
+        if (o.id == t.id || o.spec < 0) continue;
+        double dx = o.x - t.x, dy = o.y - t.y;
+        if (dx * dx + dy * dy >= lim * lim) continue;
+        if (spec_has_status(*d.specs[(size_t)o.spec]) || status_refs_tower(sd, o.id)) return true;
+    }
+    return false;
+}
+
 // engine.towers.remove_tower for a native tower (no children / parent / reducer flag): TerminateOnTowerRemoved
 // projectiles die, the others keep a GoneTower snapshot; then status.on_tower_removed (fs_status.cpp) with the same
 // snapshot. A sale whose GoneTower a status or a status-applying projectile would read is refused by the precheck
@@ -1275,17 +1298,7 @@ bool tower_actions_precheck(const State& s) {
                     // [package 3] the Temple upgrade: its Sacrifice (MaxShots 1, this tick's TOWERS phase) removes
                     // the victims like a sale; a status-applying tower or projectile there would read a GoneTower
                     // (the sale rule below) -> the tick runs on Python
-                    if (spec_has(*d.specs[(size_t)idx], TT_SACRIFICE)) {
-                        const Side& sd = s.sides[p];
-                        for (auto& o2 : sd.towers)
-                            if (o2.id != t->id && o2.spec >= 0 &&
-                                (spec_has_status(*d.specs[(size_t)o2.spec]) || status_refs_tower(sd, o2.id)))
-                                return false;
-                        for (auto& k : sd.tasks)
-                            if (k.alive && k.kind == TK_PROJECTILE && k.p.owner_tower != t->id &&
-                                spec_has_status(*d.specs[(size_t)k.p.spec]))
-                                return false;
-                    }
+                    if (sacrifice_unsafe(d, s.sides[p], *t, *d.specs[(size_t)idx])) return false;
                     add.push_back(nseq);
                 }
                 for (auto& n : add) o->seqs.push_back(n);
