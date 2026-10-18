@@ -106,7 +106,7 @@
   },
   {
    "kind": "action",
-   "detail": "SellTower (RoundSellPriceModifier, or a GoneTower read by statuses)",
+   "detail": "SellTower (RoundSellPriceModifier, or a pending RandomFire of the tower or its aircraft)",
    "streams": [
     "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
@@ -116,7 +116,7 @@
     "random:the_rift:s2:r-:t9000",
     "random:the_rift:s5:r-:t2400"
    ],
-   "note": "sale with a RoundSellPriceModifier or a GoneTower read by statuses: 1 tick each"
+   "note": "sale with a RoundSellPriceModifier or a pending RandomFire taking the removed tower / plane as user_tower (package 6+: GoneTower status sales are native): 1 tick each"
   },
   {
    "kind": "action",
@@ -130,7 +130,6 @@
     "meta:park:s3:r18:t-",
     "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
-    "random:park:s3:r-:t2400",
     "random:park:s3:r-:t9000",
     "random:the_rift:s1:r-:t9000",
     "random:the_rift:s2:r-:t9000",
