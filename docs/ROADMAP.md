@@ -198,7 +198,7 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   first. Replaces the homogeneous rushes of `analysis/sends.py` `affordable_rushes` (line 592: one variant x n,
   optional boost). Done when: a test lists, for fixed cash and round, every affordable plan (none missing, none
   unaffordable, prices from the send quote), and the time per call is measured. Depends on: nothing.
-- [ ] **B3 Full reaction set and one policy** (subject unchanged; branch `dec-vuln`). The defender's reactions inside
+- [x] **B3 Full reaction set and one policy** (subject unchanged; branch `dec-vuln`, `018075e`..`a77ee13`). The defender's reactions inside
   a fork: Tower Boost, Red Hot Spikes, the other loadout powers, farm sells plus emergency buys, targeting changes,
   abilities. ONE policy object is shared by the fork and the live player, so the fork's defender does exactly what
   the player would do at that moment (today the fork's only reaction is Tower Boost, `analysis/_core.py:437-441`,
@@ -206,6 +206,15 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   `players/scripted.py:942-945`). Done when: the fork and the match player call the same policy object, and a test
   shows the same held / not held in the fork and in the played match for a boost-dependent rush and a sell-to-buy
   rush. Depends on: B1.
+  Status 2026-10-18 (`dec-vuln`): done, pending merge. `decision/reactions.py`: the catalogue (Tower / Track powers
+  with the keep-last rule of `meta.json`, sell-and-upgrade, emergency buys, targeting, abilities) and
+  `ReactionPolicy` (trigger on the RBE of sends started on our field or a leak, reaction delay, retries), owned by
+  the SearchPlayer and copied into every vulnerability fork; the scripted power reflexes are off when
+  `SearchConfig.vuln_finder` is on (default). `tests/decision/test_vulnfinder.py`: fork == played match (verdict,
+  lives, leak tick, reaction ticks) for a Tower Boost-dependent rush with and without the boost, a Red Hot Spikes
+  rush and a sell-and-upgrade rush. The kill finder calls the shared helpers; its model of the *opponent's*
+  reactions keeps its own timing rules (Tower Boost at first spawn, Red Hot Spikes timed to the leak), which is a
+  model of them, not our policy.
 - [ ] **B8 Kill finder** (branch `dec-kill`; `killfinder.py`, wired as the kill check). Forks each B7 plan on the
   exact engine against the opponent's board from the belief; verdict kill / not kill / unresolved. Robust to the
   opponent's reactions: the B3 policy on their side, with emergency buys and sells up to the belief's cash upper
@@ -242,6 +251,14 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   `SearchConfig`, tests show holes found and closed (including a blimp hole and one that is open only while Tower
   Boost is on cooldown), two consecutive leaks cannot both pass, and B8 and B9 share one measured fork budget.
   Depends on: B7, B3, B4b.
+  Status 2026-10-18 (`dec-vuln`): first version. `decision/vulnfinder.py` `find_vulnerabilities` (opponent lattice
+  from `rushes.enumerate_for_state` with the belief's cash bound and Bloon Boost window, strict native forks with
+  the B3 policy, no-reaction / monotone-joint / cheapest-holding / rescue sets, the armed set, report worst first),
+  `fix_with_reactions`, wired as the threat check (`SearchConfig.vuln_finder`, default on; `legacy_threat` preset),
+  every fork in `SearchPlayer.vuln_trace`; checkpoints take its verdict (`checkpoints.reserve_schedule(judge=)`,
+  `vulnfinder.checkpoint_judge`). Budget 24 forks / 60k ticks per think (as B8), measured 1.5 forks per 0.1 s on one
+  core. Open: the tolerance is still there (`vuln_tolerance_frac` 10 % + the no-rush baseline's leaks) until B10;
+  a blimp-hole test; one shared B8/B9 budget; unresolved forks fail rather than escalate.
 - [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)

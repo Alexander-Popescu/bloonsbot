@@ -42,8 +42,8 @@ Observation (+ bloons appearing on our track)
 |---|---|---|
 | `rushes.py` `enumerate_sends` | Every send plan a sender can afford from a cash amount or interval at its unlock round: bloon type x count, camo / regrow, mixed waves, spacing, Bloon Boost, the loadout's offensive powers; prices from the send quote; cheapest first, deterministic order. Shared by the kill and the vulnerability finder. Replaces `analysis/sends.py` `affordable_rushes` (homogeneous rushes only). | in flight on branch `dec-kill` (B7) |
 | `killfinder.py` | Forks each plan on the exact engine against the opponent's board from the belief; verdict kill / not kill / unresolved. A kill must hold against the opponent's reactions (the reactions policy on their side, with buys and sells up to the belief's cash upper bound). Unresolved escalates to a longer fork and is never a kill. Runs every decision tick within a forks-per-decision budget (cheapest first, stop at the first robust kill, cache by board signature); forks/s and time per decision are measured. | in flight on branch `dec-kill` (B8) |
-| reactions policy | ONE policy object that both the fork's defender and the live player call: Tower Boost, Red Hot Spikes, the other loadout powers, farm sells plus emergency buys, targeting changes, abilities. Same state in, same reactions out, in the fork and in the match (today the fork fires Tower Boost at first spawn and the scripted layer may withhold it, §6). | in flight on branch `dec-vuln` (B3) |
-| `vulnfinder.py` | The opponent's affordable rushes (from `enumerate_sends` over the belief's cash upper bound and their powers) forked against our board with our reactions; verdict held / not held, and for held the reaction that holds. Replaces the 30 % lives tolerance (`config.py` `threat_tolerance_frac`): a leak is acceptable only if the planner's line still holds against best response. Shares the fork budget with the kill finder. | in flight on branch `dec-vuln` (B9) |
+| reactions policy | ONE policy object that both the fork's defender and the live player call: Tower Boost, Red Hot Spikes, the other loadout powers, farm sells plus emergency buys, targeting changes, abilities. Same state in, same reactions out, in the fork and in the match (today the fork fires Tower Boost at first spawn and the scripted layer may withhold it, §6). | `reactions.py` `ReactionPolicy` on branch `dec-vuln` (B3; §1 "Vulnerability finder and reactions"); the kill finder shares its helpers, its opponent reactions are still its own timing rules |
+| `vulnfinder.py` | The opponent's affordable rushes (from `enumerate_sends` over the belief's cash upper bound and their powers) forked against our board with our reactions; verdict held / not held, and for held the reaction that holds. Replaces the 30 % lives tolerance (`config.py` `threat_tolerance_frac`): a leak is acceptable only if the planner's line still holds against best response. Shares the fork budget with the kill finder. | `vulnfinder.py` on branch `dec-vuln` (B3; also judges checkpoints, B9); tolerance `vuln_tolerance_frac` 10 % + the no-rush baseline's leaks until the planner exists |
 | `belief.py` | Opponent cash as an interval from the exact income model (payouts, eco, farms, banks and interest, discounts), tightened by observed spending and inferred sends; eco; banks; powers and cooldowns from activations; queued sends kept and paid; the opponent field seen with a view latency. Invariant, tested: the interval contains the true cash at every income tick. | in flight on branch `dec-belief` (B4b) |
 | `checkpoints.py` `reserve_schedule` | R(t) per checkpoint: what we must hold (cash or defence) at t so that the rush the opponent can afford by banking until calendar round r is held; built on `analysis/eco.py` `max_cash_at` / `latest_safe_buy`. Consumed by the vulnerability finder and the planner. | in flight on branch `dec-belief` (B2) |
 | `lines.py`, `planner.py` | A line = the eco/build sequence (eco sends, buys, upgrades, sells, power uses, with timing) as a searched object; the `meta` script is its initial point. Hard constraint: no hole against a best-response opponent now or at any checkpoint; objective: income and board strength against the opponent's best line. Re-planned in the match when the belief or the board changes. | in flight on branch `dec-plan` (B10, B11) |
@@ -286,6 +286,103 @@ delayed); whether a player sees sent bloons on every frame and can tell them fro
 assumes per-tick observations); bank withdrawals and the opponent's cash being hidden (`VisibilityConfig`); spawn
 timing under latency.
 
+### Vulnerability finder and reactions (2026-10-18, roadmap B3)
+
+**Question.** Can the opponent, with the cash and Bloon Boost the belief allows them, break our board now, and does
+the reaction we will really execute hold it? `vulnfinder.find_vulnerabilities` answers it on strict native forks;
+`reactions.ReactionPolicy` is the reaction, the same object in the forks and in the live player.
+
+**Reaction catalogue** (`reactions.reaction_catalogue`, built from the belief state at think time; what we can
+execute at that moment):
+
+| kind | reactions | price (preference) |
+|---|---|---|
+| `target` | `target:Strong`, `target:First`: every attack tower whose allowed modes have it and that is not on it | 1 |
+| `ability` | `abilities`: UseAbility on every ability slot of our attack towers | 2 |
+| `power` | every Tower and Track power with a use left, ready within `ready_slack_s` (5 s), allowed by the keep-last rule: Tower Boost and its variants (InstantUse), Red Hot Spikes / glue / acid / bundles / pineapples / lightning piles placed on our sent route at `track_fraction` (85 %, the leak path near the exit, `track_point`), Glue Storm, Spike Storm, Shield, Juggerlanche. Bloon / Economy / Sabotage powers act on the opponent or the economy: not reactions | 10 (Tower Boost), 11 (RHS), 12 |
+| `buy` | `buy:<label>`: the player's defence candidates (base-plan prefixes, single upgrades, a new tower), funded by cash and, when short, by selling eco towers cheapest first | 20 + cost / 100 + 10 per sell |
+| `sell_buy` | sell every eco tower (Banana Farm, Monkey Bank), then the cheapest legal upgrades the cash buys, repeatedly (the kill finder's sell-and-upgrade, shared) | 50 + sells |
+
+The actions are fixed when the catalogue is built (tower ids, spots), so the fork and the player issue the same
+actions. **Keep-last rule** (`power_allowed`, from the base strategy's `tower_boost` / `red_hot_spikes` policies,
+`ReactionConfig.from_script`): a power's last use is not offered before `keep_one_until_round` unless lives <=
+`emergency_lives` (meta: Tower Boost 14 / 40, Red Hot Spikes 12 / 30). This is the one boost policy of B3: the
+scripted reflexes (`ScriptedPlayer._powers`) are off when the finder is on.
+
+**The policy** (`ReactionPolicy.decide(ReactionView)`, called at the player's decision ticks, live and in forks):
+
+* *trigger*: each opponent send that started spawning on our field adds its RBE to a window of `react_window_s`
+  (8 s); the policy triggers at the first decision where the window reaches the arming's gate, or our lives dropped
+  since the previous decision (`react_on_leak`). The gate is `max(react_min_rbe, react_gate_frac x RBE of the
+  smallest judged rush)` (60 RBE floor, half the smallest rush), set per arming, so eco sends do not fire reactions;
+* *delay*: actions go out `react_delay_s` (0.25 s) after the trigger, at the decision cadence, stamped like the
+  runner stamps any player action (`react_stamp_ticks`, the runner's reaction delay, 0 by default);
+* *actions*: every armed reaction's actions once, in order; an action refused as not possible yet
+  (`power_not_ready`, `power_locked`, `insufficient_cash`, `ability_not_ready`) is re-issued at the next decision,
+  up to `retries` (30) times;
+* *arming*: the think's armed set applies at the first decision after `latency_ticks`; a fork copy
+  (`fork_copy(set, from_tick, gate)`) carries the live memory (window, last lives, pending retries) and keeps the
+  currently armed set until that tick, exactly as the live player does.
+
+While the policy responds (triggered within the window, or actions pending) the SearchPlayer pauses eco, builds and
+scheduled rushes: the forks assume we spend on nothing else during the rush.
+
+**Fork** (`VulnForker`, a `KillFinder` on our field: the opponent kept alive and paying with the belief's cash
+bound at the plan's exact purchase ticks, a `queue_full` refusal retried on the next tick, Bloon Boost at its tick,
+the B1 horizon). At every decision tick the forker builds the policy's view natively: our lives, and the waves that
+started on our field since the previous decision, from the FIFO queue arithmetic (`started = arrived - (queue
+length - 1)`, `arrived` = waves present at the fork point + accepted sends - sends in flight) with each wave's RBE.
+Verdict: `dead`, `broken` (more than `tolerance + allowance` lives lost: the fork stops there), `held` (rush gone with
+at most that), `unresolved`, `error` (a tick needed Python). `allowance` is the no-rush baseline fork's natural leaks
+over the longest plan horizon (`VulnReport.baseline_lost`; a baseline death is `already`). Tolerance in the player:
+`vuln_tolerance_frac` (10 %) of our lives, capped by `threat_tolerance_max`.
+
+**Search per think** (`find_vulnerabilities`, plans in the lattice's prior order, strongest first): no-reaction fork;
+if broken, every *monotone* reaction together (`all` = powers, abilities, sell-and-upgrade: assumed never to hurt);
+if that holds, singles cheapest first then up to `vuln_reaction_pairs` pairs until one holds (`held_by`); if it does
+not, the *rescue* sets (each targeting change and each buy alone, targeting with `all`). Targeting is not monotone:
+on the round-10 Park board with Tower Boost used up, `6 x White+r` all-out breaks with no reaction (5 lives), breaks
+with Strong targeting (5), breaks with Strong targeting + Red Hot Spikes (4) and is held by Red Hot Spikes alone (0).
+The armed set is the set credited with the most needing plans (a direct hold, or containing the plan's `held_by`),
+cheapest on ties; needing plans not forked with it are forked with it (`verify_armed`); with a targeting change in
+the armed set, the plans held without reactions are re-forked too. Plans of a family dominated by a hold (counts
+<=) are inferred held, by a hopeless plan (counts >=) inferred not held. `react_default` (empty by default) arms
+monotone insurance reactions when no plan needs one: an insurance Tower Boost fired on eco sends twice by round 4 on
+Park vs meta.
+
+**Player hook** (`SearchConfig.vuln_finder`, default on; preset `legacy_threat` keeps the old threat check and the
+scripted power reflexes). Every `threat_period_s` (skipped while its inputs are unchanged, as before): the opponent's
+lattice (`vulnfinder.opponent_plans` = `rushes.enumerate_for_state` for their side, cash `belief.cash_hi`, Bloon Boost
+window from `OpponentBelief.powers(tick)`, `vuln_plans` 12 plans, all-out spacing), the finder with the defence
+candidates as `buy` reactions, and on a failing report `fix_with_reactions` (each candidate bought at the fork point
+with its price as extra cash, the worst `fix_threats` plans forked with the armed set). The result applies after
+`latency_ticks`: the policy is armed with the report's set and gate; a failing report becomes a defence order (or
+danger: eco paused) as before. Every fork goes to `SearchPlayer.vuln_trace` (plan, reaction set, verdict, lives,
+leak tick, the reactions issued with their ticks). **Checkpoints** (B9): with `checkpoint_reserve` on, the checkpoint
+evaluation's "held" comes from `vulnfinder.checkpoint_judge`: the opponent's lattice at the checkpoint's cash bound
+and round, forked against the board plus the plan prefix, with the full reaction set (`checkpoint_vuln_forks` forks
+per prefix).
+
+**Budget** (counted in forks and ticks, never wall time): `vuln_forks` 24 and `vuln_ticks` 60 000 per think (the
+kill finder's numbers), `vuln_fix_forks` 14 for the purchase search. Measured (one busy core, inline): park r10 with
+12 plans and an exhaustive budget, 25 forks / 68 779 ticks in 1.7 s, 1.5 rush x reaction forks per 0.1 s, ~41 k
+ticks/s; a SearchPlayer vs meta match on Park to round 14: 56 threat thinks, mean 13 forks and 0.55 s, max 1.7 s.
+At the design-of-record cadence (every 0.1 s) one core covers ~1.5 forks per tick: the finder must run on the pool
+and reuse verdicts across ticks (open).
+
+**B3 acceptance** (`tests/decision/test_vulnfinder.py`): the fork's verdict, lives lost, first leak tick and the
+ticks of every reaction action equal the played match's when a `PolicyPlayer` defender (the same policy, live, every
+6 ticks) faces a `PlanSender` attacker playing the same plan, for a Tower Boost-dependent rush (park r10, 16 pink
+groups boosted: broken without, held with Tower Boost, both identical), the Red Hot Spikes rush and the
+sell-and-upgrade rush.
+
+**Limits.** The live trigger reads `SEND_STARTED` on our own field from the match (the fact of bloons appearing on
+our track, as the legacy opponent model did); the Observation-only source is the belief's inferred waves
+(`sendinfer`), which appear at the first spawn, a few ticks after the head start the fork sees: switching needs the
+forker to time waves by their first spawn. The fork assumes the base plan spends nothing between the think and the
+rush. Reaction actions are fixed at think time (a tower sold or upgraded since makes an action fail, never a different
+one). The armed set is one per think; two rushes needing different reactions get the one covering more of them.
+
 ## 2. Modules
 
 | Module | Role |
@@ -294,7 +391,9 @@ timing under latency.
 | `opponent.py` | `OpponentModel` (legacy, `SearchConfig.belief="ledger"`): point estimate from observable facts plus `SEND_STARTED` events read from the match |
 | `belief.py` | `OpponentBelief` (default): cash / income intervals, banks, farms, powers with a ready window, view latency, from the Observation only (§"Belief and checkpoints"); `build_belief`: clone of the true state with every hidden item replaced (opponent cash/income -> upper bounds, bank balances zeroed, lives -> last observed value, power trackers -> from the activations seen; of the sends against us only the visible spawning wave is kept) |
 | `sendinfer.py` | `SendInference`: the sends the opponent bought, inferred from the bloons appearing on our track (natural schedule removed): candidates, price / eco range, purchase window |
-| `checkpoints.py` | `reserve_schedule(belief, bot_plan)` -> `Checkpoint`s (round, opponent bound, strongest rushes, held / steps needed / reserve / deadline), `reserve_at` = R(t) |
+| `checkpoints.py` | `reserve_schedule(belief, bot_plan)` -> `Checkpoint`s (round, opponent bound, strongest rushes, held / steps needed / reserve / deadline), `reserve_at` = R(t); `judge=` takes the vulnerability finder's verdict |
+| `reactions.py` | The reaction catalogue (what we can execute now) and `ReactionPolicy`, the one reaction policy of the forks and the live player; shared helpers of the kill finder (`rhs_point`, `sell_buy_actions`) (§1 "Vulnerability finder and reactions") |
+| `vulnfinder.py` | `find_vulnerabilities`: the opponent's lattice against our board on strict native forks with our policy; `fix_with_reactions`; `checkpoint_judge`; `PlanSender` / `PolicyPlayer` for played-match checks |
 | `executor.py` | `Rollout` (ForkJob + cash for a candidate purchase + lives multiplier), `InlineExecutor`, persistent fork-start `PoolExecutor` |
 | `search.py` | `threat_check`, `fix_search`, `kill_check` (pure functions of a belief state) on top of `analysis.sends.affordable_rushes` and `analysis.coverage.rush_job` |
 | `rushes.py` | the rush lattice: `enumerate_sends` / `Lattice` (affordable plans with exact purchase ticks, spacing, Bloon Boost timing), for both sides |
