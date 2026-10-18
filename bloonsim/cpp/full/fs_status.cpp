@@ -1290,7 +1290,9 @@ void do_status_task(Ctx& c, const TaskNode& node, TCtx& t) {
     if (!side.bloons.alive[t.hit_row]) return;
     if (node.filter.active && !filter_accepts(side.bloons, t.hit_row, node.filter)) return;
     Tower* tw = tctx_tower(t);  // a removed tower's gone_tower on the projectile: refused by the support check
-    apply_status(c, side, t.hit_row, *node.status, tw != nullptr, tw ? tw->id : 0, t.owner_player, false, -1);
+    // [package 4] status.apply_status reads CanPopAllBloons on the fire-time snapshot (flag_from_snapshot)
+    apply_status(c, side, t.hit_row, *node.status, tw != nullptr, tw ? tw->id : 0, t.owner_player,
+                 snap_flag(t.snap, KM::CanPopAllBloons, false), -1);
 }
 
 }  // namespace fs

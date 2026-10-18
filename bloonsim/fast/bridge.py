@@ -44,6 +44,8 @@ _ICESHARDS = STATUS_FLAGS["IceShards"]
 _SEND_FACTOR_KEYS = ("BloonCostMultiplier", "CamoCostMultiplier", "RegrowCostMultiplier", "IncomeNegativeMultiplier",
                      "IncomePositiveMultiplier")
 _NET_KINDS = frozenset({"sent_wave", "bloon_boost", "round_complete", "host_start_round", "net_tick", "lives"})
+#: [package 4] live task kinds of engine.modifiers / powers_economy run by fs_modifiers.cpp
+_MOD_TASK_KINDS = frozenset({"tower_modifier", "tower_modifier_round_duration"})
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -66,7 +68,8 @@ def _default_unknowns(unk: Any) -> bool:
 #: the state keys the C++ tower code models, and the re-synced tower types (bloonsim/fast/static.py, wave 1)
 from bloonsim.fast.static import (NATIVE_MV_KEYS as _MV_KEYS, NATIVE_PROJECTILE_PRIVATE as _PPRIV_KEYS,  # noqa: E402
                                   NATIVE_TOWER_FLAGS as _FLAG_KEYS, NATIVE_WEAPON_PRIVATE as _WPRIV_KEYS,
-                                  PACKAGE3_TOWER_TYPES as _PKG3, PACKAGE5_TOWER_TYPES as _PKG5,
+                                  PACKAGE3_TOWER_TYPES as _PKG3, PACKAGE4_TOWER_TYPES as _PKG4,
+                                  PACKAGE5_TOWER_TYPES as _PKG5,
                                   WAVE1_TOWER_TYPES as _WAVE1)
 
 #: [C2] Tower types whose placed instances may run on the C++ engine (stage 2: fs_targeting / fs_tasks /
@@ -81,8 +84,9 @@ from bloonsim.fast.static import (NATIVE_MV_KEYS as _MV_KEYS, NATIVE_PROJECTILE_
 #: [wave 2, package 3] + Mortar Tower (RandomFire with package 1's statuses: every sequence digest-equal,
 #: tests/fast/test_tasks_native.py).
 #: ``BLOONSIM_NATIVE_TOWERS=all|none|Type1,Type2`` overrides it (read at every check; ``all`` = every type).
+#: [package 4] + Monkey Village (the modifier stack, auras, TowerModifier tasks: fs_modifiers.cpp).
 #: [package 5] + Banana Farm (every sequence, bank included) and the Monkey Farmer (fs_collectables.cpp).
-NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1 | _PKG3 | _PKG5
+NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1 | _PKG3 | _PKG4 | _PKG5
 NATIVE_TOWERS_ENV = "BLOONSIM_NATIVE_TOWERS"
 _TOWERS_ROUTED = "towers/tasks run on Python (C++ tower engine not re-synced with the 2026-10-17 trace fixes)"
 _ENV_MEMO: list[Any] = [None, None]  # (last env value, parsed)
@@ -141,15 +145,16 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
         return tower_type_reason(root.type_name, tid)
     if t.kind != "tower" or t.parent_id is not None or t.children:
         return FallbackReason("tower_state", f"tower kind {t.kind}", tid)
-    if t.modifiers or t.store is not None:
-        return FallbackReason("tower_state", "tower modifiers / store", tid)
+    # [package 4] the modifier stack and auras are native (fs_modifiers.cpp)
+    if t.store is not None:
+        return FallbackReason("tower_state", "tower store", tid)
     b = t.bank  # [package 5] the Monkey Bank is native (fs_collectables.cpp)
     if b is not None and not all(type(v) is float for v in (b.balance, b.max_money, b.interest_multiplier,
                                                               b.last_round_end_balance)):
         return FallbackReason("tower_state", "bank field types", tid)
     if t.lifetime_left is not None or t.round_lifetime_left is not None:
         return FallbackReason("tower_state", "tower lifetime", tid)
-    if not set(t.flags) <= _FLAG_KEYS or t.flags.get("has_aura"):
+    if not set(t.flags) <= _FLAG_KEYS:
         return FallbackReason("tower_state", f"tower flags {sorted(set(t.flags) - _FLAG_KEYS)}", tid)
     # [tv2-dartling] manual-target firing (CWeapon::Fire 0x10036decb) is native since the wave-1 re-sync
     for ws in t.weapons:
@@ -233,8 +238,8 @@ def _live_reason(gd: "GameData", task: Any) -> FallbackReason | None:
         return FallbackReason("task", f"live {task.kind} reference", owner)
     if not tower_type_native(ref[1]):
         return tower_type_reason(ref[1], owner)
-    if task.modifier_snapshot or task.spec is not None:
-        return FallbackReason("task", f"live {task.kind} modifier snapshot / embedded spec", owner)
+    if task.spec is not None:  # [package 4] the modifier snapshot is carried (fs_tasks.h LiveTask::snap)
+        return FallbackReason("task", f"live {task.kind} embedded spec", owner)
     why = _live_shape(task)
     if why:
         return FallbackReason("task", f"live {task.kind}: {why}", owner)
@@ -266,8 +271,8 @@ def _col_task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
     else:
         ref, path = task.task_ref
         rf = task.rf
-        if task.user_tower is not None or task.spec is not None or task.modifier_snapshot:
-            return FallbackReason("task", "randomfire of a removed tower / embedded spec / modifiers", owner)
+        if task.user_tower is not None or task.spec is not None:  # [package 4] the snapshot is carried
+            return FallbackReason("task", "randomfire of a removed tower / embedded spec", owner)
         # [package 3] path_only (OnlyTargetPathLocations) is native; the placement search is not
         if tuple(rf) != _RF_KEYS or rf["place_only"] or type(task.wait) is not float:
             return FallbackReason("task", "randomfire state", owner)
@@ -285,11 +290,14 @@ def _col_task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
 def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
     from bloonsim.fast.static import SpecUnsupported, ensure_spec
 
-    if getattr(task, "kind", None) in LIVE_KINDS and hasattr(task, "task_ref"):
-        return _live_reason(gd, task)
-    if getattr(task, "kind", None) in _COL_KINDS:
+    kind = getattr(task, "kind", None)
+    if kind in LIVE_KINDS and hasattr(task, "task_ref"):
+        return _live_reason(gd, task)  # [package 3]
+    if kind in _MOD_TASK_KINDS:
+        return None  # [package 4] TowerModifier live tasks (fs_modifiers.cpp); their towers are checked as towers
+    if kind in _COL_KINDS:
         return _col_task_reason(gd, task)
-    if getattr(task, "kind", None) != "projectile":
+    if kind != "projectile":
         return FallbackReason("task", f"live task {getattr(task, 'kind', type(task).__name__)}")
     owner = getattr(task, "owner_tower", None)
     ref, path = task.task_ref
@@ -297,8 +305,6 @@ def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
         return FallbackReason("task", "projectile reference", owner)
     if not tower_type_native(ref[1]):
         return tower_type_reason(ref[1], owner)
-    if task.modifier_snapshot:
-        return FallbackReason("task", "projectile modifier snapshot", owner)
     pr = task.private
     if "task" in pr or "rbe_max" in pr:
         return FallbackReason("task", "projectile kind", owner)
@@ -552,7 +558,49 @@ def _tower_pack(gd: "GameData", t: Any) -> tuple:
     bank = None if b is None else (b.balance, b.max_money, b.interest_multiplier, b.last_round_end_balance)
     return (t.id, t.type_name, t.x, t.y, tuple(t.upgrade_seq), t.kind, t.parent_id, list(t.children), t.owner,
             t.placed_tick, t.total_spent, t.targeting, t.aim_point, t.rng_state, weapons, bool(t.modifiers_dirty),
-            bool(t.enabled), t.flags, spec, bank)
+            bool(t.enabled), t.flags, spec, bank, _mods_pack(t.modifiers))
+
+
+def _mods_pack(mods: Any) -> list:
+    """engine.modifiers.ModifierInstance list / tuple -> fs_modifiers.cpp mod_from packs."""
+    return [(m.insertion_id, m.level, m.source, m.values, bool(m.is_aura), bool(m.terminate_on_upgrade),
+             bool(m.terminate_on_target_change), m.params, m.task_id) for m in mods]
+
+
+def _mod_unpack(t: tuple) -> Any:
+    from bloonsim.engine.modifiers import ModifierInstance
+
+    return ModifierInstance(insertion_id=t[0], level=t[1], source=t[2], values=t[3], is_aura=t[4],
+                            terminate_on_upgrade=t[5], terminate_on_target_change=t[6], params=t[7], task_id=t[8])
+
+
+def _modtask_pack(t: Any) -> tuple:
+    """TowerModifierTask / RoundDurationState -> fs_modifiers.cpp modtask_from packs."""
+    if t.kind == "tower_modifier_round_duration":
+        return (t.kind, t.id, t.modifier_task, t.end_round, t.power, bool(t.alive), bool(t.remove_on_round_end))
+    return (t.kind, t.id, t.owner_player, t.source_name, t.source_tower, t.level, t.values, t.range, t.origin,
+            t.duration, t.elapsed, bool(t.is_aura), bool(t.use_range_modifier), bool(t.replaces_level),
+            bool(t.stackable), bool(t.terminate_on_upgrade), bool(t.terminate_on_target_change),
+            bool(t.modify_new_towers), bool(t.apply_to_user), t.tower_filter, t.weapon_slot, tuple(t.task_path),
+            t.created_upgrades, t.created_targeting, t.power, list(t.targets), list(t.seen), bool(t.moving_power),
+            bool(t.src_enabled), bool(t.alive))
+
+
+def _modtask_unpack(t: tuple) -> Any:
+    if t[0] == "tower_modifier_round_duration":
+        from bloonsim.engine.tasks.powers_economy import RoundDurationState
+
+        return RoundDurationState(id=t[1], modifier_task=t[2], end_round=t[3], power=t[4], alive=t[5],
+                                  remove_on_round_end=t[6])
+    from bloonsim.engine.modifiers import TowerModifierTask
+
+    return TowerModifierTask(
+        id=t[1], owner_player=t[2], source_name=t[3], source_tower=t[4], level=t[5], values=t[6], range=t[7],
+        origin=t[8], duration=t[9], elapsed=t[10], is_aura=t[11], use_range_modifier=t[12], replaces_level=t[13],
+        stackable=t[14], terminate_on_upgrade=t[15], terminate_on_target_change=t[16], modify_new_towers=t[17],
+        apply_to_user=t[18], tower_filter=t[19], weapon_slot=t[20], task_path=t[21], created_upgrades=t[22],
+        created_targeting=t[23], power=t[24], targets=t[25], seen=t[26], moving_power=t[27], src_enabled=t[28],
+        alive=t[29])
 
 
 def _col_task_pack(gd: "GameData", c: Any) -> tuple:
@@ -576,7 +624,7 @@ def _col_task_pack(gd: "GameData", c: Any) -> tuple:
     return ("randomfire", c.id, c.owner_tower, c.owner_player, spec, int(ref[3]), tuple(path), c.origin[0],
             c.origin[1], rf["lehmer"], bool(rf["path_only"]), bool(rf["place_only"]), bool(rf["full_range"]),
             rf["target_bloon"], c.wait, c.target_bloon, bool(c.can_hit_camo), c.weapon_slot, bool(c.alive),
-            bool(c.remove_on_round_end))
+            bool(c.remove_on_round_end), _mods_pack(c.modifier_snapshot))
 
 
 def _col_task_unpack(t: tuple) -> Any:
@@ -600,56 +648,61 @@ def _col_task_unpack(t: tuple) -> Any:
     from bloonsim.engine.tasks.core import RandomFireState
 
     return RandomFireState(id=t[1], owner_tower=t[2], owner_player=t[3], task_ref=(t[4], t[5]), origin=t[6], rf=t[7],
-                           wait=t[8], target_bloon=t[9], can_hit_camo=t[10], weapon_slot=t[11], modifier_snapshot=(),
+                           wait=t[8], target_bloon=t[9], can_hit_camo=t[10], weapon_slot=t[11],
+                           modifier_snapshot=tuple(_mod_unpack(m) for m in t[14]),
                            kind="randomfire", alive=t[12], remove_on_round_end=t[13], spec=None, user_tower=None)
 
 
 def _live_pack(gd: "GameData", t: Any) -> tuple:
-    """A package-3 live task as the tagged tuple of ``fs_io.cpp live_from``."""
+    """A package-3 live task as the tagged tuple of ``fs_io.cpp live_from`` (the modifier_snapshot last)."""
     from bloonsim.fast.static import ensure_spec
 
     ref, path = t.task_ref
     spec = ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
     head = (t.kind, t.id, t.owner_tower, t.owner_player, spec, int(ref[3]), tuple(path), t.alive)
+    tail = (_mods_pack(t.modifier_snapshot),)
     k = t.kind
     if k in _TIMER_KINDS:
         e = t.effect
         ef = None if e is None else (e["has_duration"], e["anim_t"], e["loops"], e["stage"], e["anim_end"])
         return head + (t.delay, t.indices, t.origin, t.elapsed, t.loops_left, t.heading, t.target_bloon,
                        t.target_point, t.hit_bloon, t.can_hit_camo, t.weapon_slot, t.underground_ok,
-                       t.remove_on_round_end, t.child_dir, ef)
+                       t.remove_on_round_end, t.child_dir, ef) + tail
     if k == "aoe":
         return head + (t.x, t.y, t.duration, t.elapsed, t.can_hit_camo, t.weapon_slot, t.remove_on_round_end,
-                       t.underground_ok)
+                       t.underground_ok) + tail
     return head + (t.origin, t.chain_id,  # chain
                    [(float(n["timer"]), n["jumps"], n["x"], n["y"], n["lines"]) for n in t.nodes], t.lit,
-                   list(t.lines.values()), t.state, t.linger, t.can_hit_camo, t.weapon_slot, t.remove_on_round_end)
+                   list(t.lines.values()), t.state, t.linger, t.can_hit_camo, t.weapon_slot,
+                   t.remove_on_round_end) + tail
 
 
 def _live_unpack(t: tuple) -> Any:
     from bloonsim.engine.tasks.core import AoeState, ChainState, TimerState
 
     kind, tid, owner, player, ref, path, alive = t[:7]
-    r = t[7:]
+    r = t[7:-1]
+    snap = tuple(_mod_unpack(m) for m in t[-1])
     if kind in _TIMER_KINDS:
         (delay, indices, origin, elapsed, loops_left, heading, tb, tp, hb, camo, slot, ug, rore, cd, ef) = r
         effect = None if ef is None else dict(zip(_EFFECT_KEYS, ef))
         return TimerState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path), delay=delay,
                           indices=indices, origin=origin, elapsed=elapsed, loops_left=loops_left, heading=heading,
                           target_bloon=tb, target_point=tp, hit_bloon=hb, can_hit_camo=camo, weapon_slot=slot,
-                          modifier_snapshot=(), underground_ok=ug, kind=kind, alive=alive, remove_on_round_end=rore,
+                          modifier_snapshot=snap, underground_ok=ug, kind=kind, alive=alive, remove_on_round_end=rore,
                           spec=None, child_dir=cd, effect=effect)
     if kind == "aoe":
         x, y, duration, elapsed, camo, slot, rore, ug = r
         return AoeState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path), x=x, y=y,
-                        duration=duration, elapsed=elapsed, can_hit_camo=camo, weapon_slot=slot, modifier_snapshot=(),
-                        kind=kind, alive=alive, remove_on_round_end=rore, spec=None, underground_ok=ug)
+                        duration=duration, elapsed=elapsed, can_hit_camo=camo, weapon_slot=slot,
+                        modifier_snapshot=snap, kind=kind, alive=alive, remove_on_round_end=rore, spec=None,
+                        underground_ok=ug)
     origin, chain_id, nodes, lit, lines, state, linger, camo, slot, rore = r  # chain
     return ChainState(id=tid, owner_tower=owner, owner_player=player, task_ref=(ref, path), origin=origin,
                       chain_id=chain_id,
                       nodes=[{"timer": np.float32(a), "jumps": j, "x": x, "y": y, "lines": ln} for a, j, x, y, ln in nodes],
                       lit=lit, lines=dict(enumerate(lines)), state=state, linger=linger, can_hit_camo=camo,
-                      weapon_slot=slot, modifier_snapshot=(), kind=kind, alive=alive, remove_on_round_end=rore,
+                      weapon_slot=slot, modifier_snapshot=snap, kind=kind, alive=alive, remove_on_round_end=rore,
                       spec=None)
 
 
@@ -658,13 +711,15 @@ def _task_pack(gd: "GameData", p: Any) -> tuple:
 
     if p.kind in LIVE_KINDS:
         return _live_pack(gd, p)  # package 3
+    if p.kind in _MOD_TASK_KINDS:
+        return _modtask_pack(p)
     if p.kind != "projectile":
         return _col_task_pack(gd, p)  # package 5
     ref, path = p.task_ref
     spec = ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
     return (p.id, p.owner_tower, p.owner_player, spec, int(ref[3]), tuple(path), p.x, p.y, p.prev_x, p.prev_y,
             p.heading, p.speed, bool(p.alive), p.travelled, p.elapsed, p.pierce_left, bool(p.landed), p.target_bloon,
-            bool(p.can_hit_camo), list(p.hit_moabs), p.private)
+            bool(p.can_hit_camo), list(p.hit_moabs), p.private, _mods_pack(p.modifier_snapshot))
 
 
 def _side_pack(side: Any, gd: "GameData") -> tuple:
@@ -824,20 +879,23 @@ def _tower_unpack(t: tuple) -> Any:
                          last_round_end_balance=t[19][3])
     return TowerState(id=t[0], type_name=t[1], x=t[2], y=t[3], upgrade_seq=t[4], kind=t[5], parent_id=t[6],
                       children=t[7], owner=t[8], placed_tick=t[9], total_spent=t[10], targeting=t[11], aim_point=t[12],
-                      rng_state=t[13], weapons=weapons, modifiers=[], modifiers_dirty=t[15], enabled=t[16], bank=bank,
-                      store=None, lifetime_left=None, round_lifetime_left=None, flags=t[17])
+                      rng_state=t[13], weapons=weapons, modifiers=[_mod_unpack(m) for m in t[20]],
+                      modifiers_dirty=t[15], enabled=t[16], bank=bank, store=None, lifetime_left=None,
+                      round_lifetime_left=None, flags=t[17])
 
 
 def _task_unpack(t: tuple) -> Any:
     from bloonsim.engine.projectiles import ProjectileState
 
     if isinstance(t[0], str):
-        return _live_unpack(t) if t[0] in LIVE_KINDS else _col_task_unpack(t)
-
+        if t[0] in LIVE_KINDS:
+            return _live_unpack(t)  # package 3
+        return _modtask_unpack(t) if t[0].startswith("tower_modifier") else _col_task_unpack(t)
     return ProjectileState(id=t[0], owner_tower=t[1], owner_player=t[2], task_ref=(t[3], t[4]), x=t[5], y=t[6],
                            prev_x=t[7], prev_y=t[8], heading=t[9], speed=t[10], kind="projectile", alive=t[11],
                            travelled=t[12], elapsed=t[13], pierce_left=t[14], landed=t[15], target_bloon=t[16],
-                           can_hit_camo=t[17], hit_moabs=t[18], modifier_snapshot=(), private=t[19])
+                           can_hit_camo=t[17], hit_moabs=t[18], modifier_snapshot=tuple(_mod_unpack(m) for m in t[20]),
+                           private=t[19])
 
 
 def _player_unpack(p: Any, t: tuple) -> None:

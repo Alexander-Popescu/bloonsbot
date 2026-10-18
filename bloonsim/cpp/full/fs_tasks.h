@@ -64,8 +64,7 @@ struct ChainNode {
 };
 
 // The state of a package-3 live task (Task::l): the fields of engine.tasks.core TimerState / AoeState / ChainState
-// that the C++ engine models (modifier_snapshot (), spec None, no user_tower: the bridge
-// refuses the others).
+// that the C++ engine models (spec None: the bridge refuses embedded specs).
 struct LiveTask {
     i64 id = 0, owner_tower = 0, owner_player = 0;
     int spec = -1;  // task_ref = (weapon ref of spec `spec` slot ref_slot, path)
@@ -76,7 +75,8 @@ struct LiveTask {
     bool has_slot = false;
     i64 weapon_slot = 0;
     bool remove_on_round_end = false;
-    double ox = 0.0, oy = 0.0;  // origin (timer / chain / randomfire), x / y (aoe)
+    ModSnap snap;  // modifier_snapshot (the firing context's fire-time stack; nullptr = ())
+    double ox = 0.0, oy = 0.0;  // origin (timer / chain), x / y (aoe)
     // TimerState (timer / timerfire / effect)
     double delay = 0.0, elapsed = 0.0;  // aoe: elapsed too
     std::vector<int> indices;

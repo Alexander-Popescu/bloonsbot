@@ -232,6 +232,18 @@ def test_dartling_ray_and_rocket_storm(gd, cfull, native_all, map_name, rnd):
     assert ray & hit  # the rays hit something
 
 
+@pytest.mark.parametrize("map_name,rnd", [("mine", 28), ("park", 25)])
+def test_village_beacon_and_mortar_with_auras(gd, cfull, native_all, map_name, rnd):
+    """Village 4/1 (Energy Beacon ChainTasks + MultiLayerDamage, its auras over the others) and 1/4, Mortar 4/1 and
+    1/4 (RandomFire), Dart: everything native and digest-equal every tick."""
+    from .helpers import zoo_state
+
+    ms = zoo_state(gd, "py", ("MonkeyVillage", "MortarTower", "DartMonkey"), tiers=5, round_index=rnd,
+                   map_name=map_name)
+    kinds, _ = _lockstep(gd, ms, 1200)
+    assert "chain" in kinds
+
+
 def test_dartling_rocket_storm_ability(gd, cfull, native_all):
     ms = _tower_zoo(gd, "DartlingGun", 5, "interchange", 25)
     acts, n = _ability_actions(gd, ms, 700, 1500)
@@ -298,10 +310,11 @@ def every_sequence_check(gd, tower: str, ticks: int = 1200, every: int = 20, abi
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("tower", ["DartlingGun", "TackTower", "MortarTower"])
+@pytest.mark.parametrize("tower", ["DartlingGun", "TackTower", "MortarTower", "MonkeyVillage"])
 def test_package3_every_upgrade_sequence(gd, cfull, native_all, tower):
-    """Every upgrade sequence of the towers package 3 completes (with package 1's statuses for the Mortar) compiles,
-    runs natively and stays digest-equal; abilities every 400 ticks."""
+    """Every upgrade sequence of the towers package 3 completes (with package 1's statuses for the Mortar, package
+    4's modifiers for the Village's 4/x Energy Beacon chains) compiles, runs natively and stays digest-equal;
+    abilities every 400 ticks."""
     assert every_sequence_check(gd, tower, abilities=400) == 91
 
 

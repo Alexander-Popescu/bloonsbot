@@ -9,9 +9,16 @@ Boost for ``boost`` zoos). Names:
   ``tests/fast/test_full_tick.py``);
 * ``meta``: the meta strategy's loadout towers;
 * ``groupN``: the tower zoo groups of ``test_core_diff.py`` (every loadout tower, three per group);
-* ``tower:<TypeName>``: four copies of one tower type (two per upgrade path), loadout filled with other towers.
+* ``tower:<TypeName>``: four copies of one tower type (two per upgrade path), loadout filled with other towers;
+* package 4 (modifiers): ``village`` / ``village_mix`` (Village auras over native towers), ``village_cta`` (Call To
+  Arms used), ``tower_boost`` / ``village_boost`` (Tower Boost used on both fields), ``bucc_aura`` (Buccaneer x/2
+  x/3 Crow's Nest), ``dart_fanclub`` (Super Monkey Fan Club used).
 
-``--tiers`` / ``--round`` / ``--map`` override a zoo's values.
+A tower entry ``Type@a/b`` places that crosspath (``a`` tiers on path 1, ``b`` on path 2, the higher path bought
+first) instead of the ``tiers`` combo. A zoo's ``prelude`` runs one tick on the Python engine before the zoo starts
+(the actions the C++ engine does not apply natively): ``tower_boost`` = ActivatePower(TowerPower_Boost) for both
+players, ``abilities`` = UseAbility on every tower with an ability. ``--tiers`` / ``--round`` / ``--map`` override a
+zoo's values.
 """
 
 from __future__ import annotations
@@ -35,7 +42,11 @@ class Zoo:
     boost: bool = False
     loadout: tuple[str, ...] | None = None  # None = ``towers`` (three distinct types)
     ticks: int = 600  # default length of a diff run
+    prelude: tuple[str, ...] = ()  # "tower_boost" / "abilities": one Python tick before the zoo starts
 
+
+TOWER_BOOST = "TowerPower_Boost"
+_MODS_LOADOUT = ("MonkeyVillage", "DartMonkey", "TackTower")
 
 FIXED: dict[str, Zoo] = {
     "idle": Zoo((), loadout=("DartMonkey", "TackTower", "BombTower"), round=28, ticks=3000),
@@ -44,6 +55,28 @@ FIXED: dict[str, Zoo] = {
     "stage2a_rift": Zoo(("DartlingGun", "MonkeyBuccaneer", "DartMonkey"), 2, 20, "the_rift"),
     "stage2a_hydro": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 3, 32, "hydro_dam"),
     "stage2a_mine": Zoo(("TackTower", "SuperMonkey", "DartlingGun"), 3, 28, "mine"),
+    # package 4 (fs_modifiers.cpp)
+    "village": Zoo(("MonkeyVillage", "DartMonkey", "TackTower"), 2, 25, "park"),
+    "village_mix": Zoo(("MonkeyVillage@2/2", "DartMonkey", "SuperMonkey", "MonkeyVillage@0/3", "DartMonkey@0/2"), 3,
+                       28, "mine", loadout=("MonkeyVillage", "DartMonkey", "SuperMonkey")),
+    "village_cta": Zoo(("MonkeyVillage@2/4", "DartMonkey", "TackTower"), 2, 25, "park", prelude=("abilities",)),
+    "tower_boost": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 25, "park", prelude=("tower_boost",)),
+    "village_boost": Zoo(("MonkeyVillage@2/2", "DartMonkey", "TackTower"), 2, 26, "interchange",
+                         prelude=("tower_boost",), loadout=_MODS_LOADOUT),
+    # Buccaneer x/2+ (Crow's Nest: a TowerModifier slot whose root task is in DisabledTasks, so it compiles and never
+    # fires) next to Villages
+    "bucc_aura": Zoo(("MonkeyBuccaneer@2/2", "MonkeyBuccaneer@0/3", "MonkeyVillage@2/2", "MonkeyBuccaneer@1/2"), 3,
+                     26, "park", loadout=("MonkeyBuccaneer", "MonkeyVillage", "DartMonkey")),
+    "dart_fanclub": Zoo(("DartMonkey@2/4", "DartMonkey@4/2", "TackTower"), 2, 25, "park", prelude=("abilities",),
+                        loadout=("DartMonkey", "TackTower", "SuperMonkey")),
+    # Villages over Banana Farms and Monkey Farmers (package 5): RandomFire snapshots, the farmer's CollectCollectables
+    # range through Mod.TargetRange on its snapshot
+    "village_farm": Zoo(("MonkeyVillage@2/2", "BananaFarm@2/2", "MonkeyFarmer", "MonkeyVillage@1/2"), 2, 24, "park",
+                        loadout=("MonkeyVillage", "BananaFarm", "MonkeyFarmer")),
+    # the abilities only begin (WINDUP) in the start state: the TowerModifier tasks fire in the zoo's first tick, on
+    # each engine (the native fire-time handler)
+    "ability_fire": Zoo(("DartMonkey@2/4", "MonkeyVillage@2/4", "TackTower"), 2, 27, "mine",
+                        prelude=("begin_abilities",)),
 }
 
 
@@ -91,7 +124,15 @@ def zoo_state(gd: Any, zoo: Zoo, core: str = "py", seed: int = 5) -> Any:
 
     from .helpers import _combo
 
-    lo = Loadout(tuple(zoo.loadout or zoo.towers))
+    def seq_of(name: str, k: int, n: int) -> tuple[str, tuple[int, ...]]:
+        if "@" not in name:
+            return name, _combo(gd, name, (k * 2 // n) % 2, zoo.tiers)
+        base, ab = name.split("@", 1)
+        a, b = (int(x) for x in ab.split("/"))
+        hi, lo_ = (0, 1) if a >= b else (1, 0)
+        return base, (hi,) * max(a, b) + (lo_,) * min(a, b)
+
+    lo = Loadout(tuple(dict.fromkeys(x.split("@")[0] for x in (zoo.loadout or zoo.towers))))
     cfg = MatchConfig(map_name=zoo.map, loadouts=(lo, lo), seed=seed, core=core)
     placed = zoo.towers + zoo.towers if len(zoo.towers) > 1 else zoo.towers * 4
     specs = []
@@ -108,14 +149,65 @@ def zoo_state(gd: Any, zoo: Zoo, core: str = "py", seed: int = 5) -> Any:
             off = 22.0 if k % 2 == 0 else -22.0
             x = min(max(float(r.xs[j]) - dy / norm * off, 5.0), 235.0)
             y = min(max(float(r.ys[j]) + dx / norm * off, 5.0), 315.0)
-            out.append(TowerSpec(name, x, y, _combo(gd, name, (k * 2 // len(placed)) % 2, zoo.tiers)))
+            tname, seq = seq_of(name, k, len(placed))
+            out.append(TowerSpec(tname, x, y, seq))
         specs.append(tuple(out))
     elapsed = {BLOON_BOOST: 1000.0} if zoo.boost else {}
+    if "tower_boost" in zoo.prelude:
+        elapsed[TOWER_BOOST] = 1000.0
     sc = Scenario(config=cfg, round=zoo.round, time_into_round=0.0,
                   players=tuple(PlayerSpec(cash=0.0, income=250.0, lives=10**6, towers=specs[i],
                                            power_elapsed=dict(elapsed)) for i in (0, 1)),
                   incoming_sends=(SENDS, SENDS), trust_positions=True)
-    return build_state(sc, gd)
+    st = build_state(sc, gd)
+    if "begin_abilities" in zoo.prelude:
+        _begin_abilities(gd, st)
+    return run_prelude(gd, st, zoo.prelude) if set(zoo.prelude) - {"begin_abilities"} else st
+
+
+def _begin_abilities(gd: Any, state: Any) -> None:
+    """What the UseAbility action does (engine.abilities.use_ability, ``begin=True``): BeginFiring on every ability
+    slot, so the TOWERS phase of the next tick fires it."""
+    from bloonsim.engine.weapons import begin_firing
+
+    for side in state.sides:
+        for t in side.towers.values():
+            rt = gd.resolved(t.type_name, tuple(t.upgrade_seq))
+            for slot, w in enumerate(rt.weapons):
+                if w is not None and w.params.get("ManuallyFired") and t.weapons[slot] is not None:
+                    assert begin_firing(side, t, t.weapons[slot], w)
+
+
+def prelude_actions(gd: Any, state: Any, prelude: tuple[str, ...]) -> list[tuple[int, Any]]:
+    """(player, action) of a zoo prelude (see the module docstring)."""
+    from bloonsim.match.actions import ActivatePower, UseAbility
+
+    acts: list[tuple[int, Any]] = []
+    if "tower_boost" in prelude:
+        acts += [(p, ActivatePower(TOWER_BOOST)) for p in (0, 1)]
+    if "abilities" in prelude:
+        for p, side in enumerate(state.sides):
+            for t in side.towers.values():
+                rt = gd.resolved(t.type_name, tuple(t.upgrade_seq))
+                if any(w is not None and w.params.get("ManuallyFired") for w in rt.weapons):
+                    acts.append((p, UseAbility(t.id)))
+    return acts
+
+
+def run_prelude(gd: Any, state: Any, prelude: tuple[str, ...]) -> Any:
+    """One tick on the Python engine with the prelude's actions (every one must be accepted)."""
+    from bloonsim.match.match import Match
+
+    m = Match.from_state(state, gd)
+    acts = prelude_actions(gd, state, prelude)
+    for p, a in acts:
+        m.submit(p, [a])
+    n0 = len(m.state.action_results)
+    m.step(1)
+    res = m.state.action_results[n0:]
+    bad = [r for r in res if not r.accepted]
+    assert len(res) == len(acts) and not bad, f"prelude {prelude}: rejected {bad}"
+    return m.state
 
 
 def zoo_actions(zoo: Zoo, tick: int) -> list[tuple[int, Any]]:

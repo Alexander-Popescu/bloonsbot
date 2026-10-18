@@ -137,7 +137,7 @@ def test_other_reason_kinds(gd, cfull, no_env):
 def test_rollout_strict_refuses_an_unported_tower(gd, cfull, no_env):
     from bloonsim.fast import NativeRequired, Rollout
 
-    ms = zoo_state(gd, "py", ("DartMonkey", "BombTower", "TackTower"), tiers=2)
+    ms = zoo_state(gd, "py", ("DartMonkey", "IceTower", "TackTower"), tiers=2)
     r = Rollout(ms, gd, require_native=True)
     assert not r.is_native and r.fallback_reason.kind == "tower_type"
     with pytest.raises(NativeRequired) as ei:
@@ -150,7 +150,7 @@ def test_rollout_counts_fallback_reasons(gd, cfull, no_env):
     from bloonsim import fast
     from bloonsim.fast import Rollout
 
-    ms = zoo_state(gd, "py", ("DartMonkey", "BombTower", "TackTower"), tiers=2)
+    ms = zoo_state(gd, "py", ("DartMonkey", "IceTower", "TackTower"), tiers=2)
     m = Match.from_state(ms, gd)
     before = fast.FALLBACK_TICKS["tower_type"]
     r = Rollout(ms, gd)
@@ -219,12 +219,12 @@ def test_strict_cpp_full_match(gd, cfull, no_env):
     with pytest.raises(NativeRequired) as ei:
         make_strict(_idle(gd, "py"))
     assert ei.value.reason.kind == "disabled"
-    ms = zoo_state(gd, "cpp_full", ("DartMonkey", "BombTower", "TackTower"), tiers=2)
+    ms = zoo_state(gd, "cpp_full", ("DartMonkey", "IceTower", "TackTower"), tiers=2)
     z = make_strict(Match.from_state(ms, gd))
     with pytest.raises(NativeRequired) as ei:
         z.step(10)
     assert ei.value.reason.kind == "tower_type"
-    z2 = Match.from_state(zoo_state(gd, "cpp_full", ("DartMonkey", "BombTower", "TackTower"), tiers=2), gd)
+    z2 = Match.from_state(zoo_state(gd, "cpp_full", ("DartMonkey", "IceTower", "TackTower"), tiers=2), gd)
     z2.step(10)
     assert sum(fallback_counts(z2).values()) == 10
 
@@ -290,12 +290,13 @@ def test_parallel_require_native(gd, cfull, no_env):
     strict = run_what_ifs([job], workers=0, gd=gd, require_native=True)
     assert strict[0].digest == plain[0].digest and strict[0].end_tick == plain[0].end_tick
     # a state that falls back mid-job (an unported tower on the field) aborts it
-    z = zoo_state(gd, "py", ("DartMonkey", "BombTower", "TackTower"), tiers=2)
+    # (IceTower: StatusEffect:Ice; the Bomb Tower's TowerModifier compiles since package 4)
+    z = zoo_state(gd, "py", ("DartMonkey", "IceTower", "TackTower"), tiers=2)
     zjob = WhatIfJob(state_bytes=to_bytes(z), horizon_ticks=30, tag="zoo")
-    no_env.setenv(bridge.NATIVE_TOWERS_ENV, "DartMonkey,BombTower,TackTower")
+    no_env.setenv(bridge.NATIVE_TOWERS_ENV, "DartMonkey,IceTower,TackTower")
     with pytest.raises(NativeRequired) as ei:
         run_what_ifs([zjob], workers=0, gd=gd, require_native=True)
-    assert ei.value.reason.kind == "spec" and ei.value.reason.startswith("BombTower")
+    assert ei.value.reason.kind == "spec" and ei.value.reason.startswith("IceTower")
     # the extension is checked before any worker starts
     no_env.setattr(fast, "lib", None)
     with pytest.raises(NativeRequired) as ei:

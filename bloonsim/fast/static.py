@@ -139,6 +139,7 @@ TT_COSMETIC, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS, TT_
 #: [wave 2, package 3] TaskNode codes 30+ (fs_tasks.h TaskType3)
 (TT3_TIMERFIRE, TT3_CHAIN, _TT3_RESERVED_32, TT3_RAY, TT3_ENABLE_SLOT, TT3_RESTORE_AMMO, TT3_EFFECT_SUB,
  TT3_DAMAGE_SPREAD, TT3_TRAP) = range(30, 39)
+TT_TOWER_MODIFIER = 40  # package 4 (fs_modifiers.cpp)
 #: [status] spec keys whose weapon trees hold a StatusEffect task with a Status (bridge: a removed tower's
 #: projectile carrying "gone_tower" would apply statuses with it, which stays on Python)
 STATUS_SPECS: set[str] = set()
@@ -161,6 +162,12 @@ WAVE1_TOWER_TYPES: frozenset[str] = frozenset({"DartMonkey", "TackTower", "Dartl
 #: [wave 2, package 3] tower types made native by the remaining task types (with package 1's statuses): every
 #: upgrade sequence compiles and is digest-equal (tests/fast/test_tasks_native.py test_package3_every_upgrade_sequence)
 PACKAGE3_TOWER_TYPES: frozenset[str] = frozenset({"MortarTower"})
+#: [package 4] tower types unlocked by the modifier stack (fs_modifiers.cpp): every compiling Village sequence (70 /
+#: 91; 4/x Energy Beacon needs ChainTasks) is digest-equal with auras over native towers (tests/fast/
+#: test_modifiers_native.py, PERFORMANCE.md §9 "Package 4 status")
+#: Bomb Tower: every one of its 70 compiling upgrade sequences was digest-equal in the package-4 sweep (the 4/x
+#: TimerFire tiers are refused by the spec and fall back per tower until package 3 lands).
+PACKAGE4_TOWER_TYPES: frozenset[str] = frozenset({"MonkeyVillage", "BombTower"})
 #: Wave 2 package 5 (fs_collectables.cpp): every Banana Farm sequence and the Monkey Farmer are digest-equal
 #: (tests/fast/test_collect_native.py)
 PACKAGE5_TOWER_TYPES: frozenset[str] = frozenset({"BananaFarm", "MonkeyFarmer"})
@@ -183,14 +190,15 @@ NATIVE_MV_KEYS: frozenset[str] = frozenset({"type", "fdir", "cutoff"})
 #: unknown type is refused too)
 WAVE2_TASK_TYPES: dict[str, str] = {
     "StatusEffect IceShards / ViralFrost / TargetAll / ApplyOnSpawn / ApplyForDuration": "fs_status.cpp + fs_tasks.cpp",
-    "TowerModifier": "fs_modifiers.cpp",
+    "TowerModifier.Area / RoundDuration": "fs_modifiers.cpp",
     "OverclockTask": "fs_modifiers.cpp", "Collectable.LivesRange": "fs_collectables.cpp",
     "IncomeChange (Economy powers)": "fs_powers.cpp", "LaunchAircraft": "fs_aircraft.cpp",
     "Harpoon": "fs_projectiles.cpp", "RBEProjectile": "fs_projectiles.cpp", "CreateTower": "fs_subtowers.cpp",
     # [package 3] still refused, owner file fs_tasks.cpp; each waits on another package's state (cpp_resync_b.md B7):
-    # ChangeSubtaskEnabled (runtime disabled_tasks: Heli x/4 aircraft), Sacrifice (Temple fire modifiers:
-    # fs_modifiers.cpp), the Cobra tasks (Collectable + player-level state), BloonSpawnedEvent (Sabotage),
-    # RandomFire with OnlyTargetPlacementLocations (sub-tower placement: CreateTower)
+    # ChangeSubtaskEnabled (runtime disabled_tasks: Heli x/4 aircraft), Sacrifice (Temple: the removal and
+    # sacrifice_enable_weapons fire modifiers run from the upgrade action, Python until C3), the Cobra tasks
+    # (Collectable + player-level state), BloonSpawnedEvent (Sabotage), RandomFire with OnlyTargetPlacementLocations
+    # (sub-tower placement: CreateTower)
     "ChangeSubtaskEnabled": "fs_tasks.cpp",
     "Sacrifice": "fs_tasks.cpp", "BloonAdjustment": "fs_tasks.cpp", "BoostReducer": "fs_tasks.cpp",
     "PlayerDamage": "fs_tasks.cpp", "BloonSpawnedEvent": "fs_tasks.cpp",
@@ -320,7 +328,32 @@ def _c_aoe(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dic
     # [package 3] Duration > 0: a live "aoe" task refires every tick (fs_tasks.cpp do_aoe / live_aoe)
     d["x3"] = _x3(duration=float(p.get("Duration", 0.0) or 0.0))
     d.update(code=TT_AOE, range=float(p.get("Range", 0.0)), can_hit_lead=p.get("CanHitLead", True) is not False,
-             sort=bool(p.get("Sort")), max_targets=int(p.get("MaxTargets", -1)))
+             sort=bool(p.get("Sort")), max_targets=int(p.get("MaxTargets", -1)),
+             use_range_modifier=bool(p.get("UseRangeModifier")))
+
+
+def _c_tower_modifier(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.modifiers.fire_tower_modifier's task parameters (fs_modifiers.cpp fire_tower_modifier). The child tasks
+    (Effects) are not run by the handler."""
+    from bloonsim.engine.modifiers import parse_modifier_values
+
+    p = task.params
+    if "Area" in p:
+        raise SpecUnsupported("TowerModifier.Area")  # report_unimplemented in the reference
+    if p.get("RoundDuration") is not None:
+        raise SpecUnsupported("TowerModifier.RoundDuration")  # power tasks only (powers_economy.attach_round_duration)
+    raw = p.get("Duration")
+    atu = p.get("ApplyToUserTower")
+    d.update(code=TT_TOWER_MODIFIER, level=int(p.get("PriorityLevel", 0)),
+             duration=f32(float(raw)) if raw is not None and float(raw) > 0 else None,
+             values=parse_modifier_values(p.get("Modifier")), range=f32(float(p.get("Range", 0.0))),
+             target_is_wto=bool(p.get("TargetIsWeaponTaskOrigin")),
+             apply_to_user=bool(atu) if atu is not None else False,  # UnknownsConfig.apply_to_user_tower_default
+             replaces_level=bool(p.get("ReplacesPriorityLevel", False)), stackable=bool(p.get("Stackable", True)),
+             term_upg=bool(p.get("TerminateOnUserUpgrade", False)),
+             term_tgt=bool(p.get("TerminateOnUserTargetChange", False)),
+             modify_new=bool(p.get("ModifyNewlySpawnedTowers", True)),
+             tower_filter=dict(p.get("TargetingFilter") or {}))
 
 
 # ---- [wave 2, package 3] the remaining task types (fs_tasks.cpp; docs/simulator/cpp_resync_b.md B5.1 / B5.2) ----
@@ -413,9 +446,10 @@ def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
     radius = p.get("Radius")
     if radius is None:
         radius = _default_radius(gd, weapon, path, task)
-    lifetime = None
+    lifetime = lifetime_raw = None
     if p.get("HasLimitedDuration", "LimitedDuration" in p) and "LimitedDuration" in p:
-        lifetime = f32(float(p["LimitedDuration"]))
+        lifetime_raw = float(p["LimitedDuration"])  # the base of Mod.ProjectileLifetime
+        lifetime = f32(lifetime_raw)
     spread = p.get("SpreadAngle")
     direction = None
     if mtype == "Forward" and "Direction" in mv:
@@ -430,7 +464,8 @@ def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
              ignore_status_v=tuple(p.get("IgnoreStatusEffect") or ()),
              ignore=_status_names_filter(p.get("IgnoreStatusEffect")),
              filter=compile_filter(gd, p.get("TargetingFilter")), filter_v=p.get("TargetingFilter"),
-             lifetime=lifetime, terminate_on_zero=bool(p.get("TerminateOnZeroPersists", True)),
+             lifetime=lifetime, lifetime_raw=lifetime_raw,
+             terminate_on_zero=bool(p.get("TerminateOnZeroPersists", True)),
              remove_on_round_end=bool(p.get("RemoveOnRoundEnd", False)),
              grows_on_round_end=bool(p.get("GrowsOnRoundEnd", False)),
              amount_to_grow=int(p.get("AmountToGrow", 0)), max_growth=int(p.get("MaxGrowth", 0)),
@@ -495,7 +530,8 @@ def _c_randomfire(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
              wait_hi=float(w[1]) if len(w) > 1 else 0.0, full_range=bool(p.get("FireFullRange", False)),
              target_is_origin=bool(p.get("TargetIsWeaponTaskOrigin")),
              min_range=float(p.get("MinimumRange", 0.0) or 0.0),
-             path_only=bool(p.get("OnlyTargetPathLocations")))
+             path_only=bool(p.get("OnlyTargetPathLocations")),  # [package 3]
+             use_range_modifier=bool(p.get("UseRangeModifier")))  # [package 4]
 
 
 def _c_income_change(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
@@ -517,9 +553,9 @@ def _c_collect_collectables(gd: "GameData", weapon: Any, task: Any, path: tuple[
 
 #: TaskSpec.type -> compiler (fills the node dict). A type missing here is refused ("task:<type>"): WAVE2_TASK_TYPES.
 NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire, "AreaOfEffect": _c_aoe,
-                                  "Projectile": _c_projectile, "Collectable": _c_collectable,
-                                  "RandomFire": _c_randomfire, "IncomeChange": _c_income_change,
-                                  "CollectCollectables": _c_collect_collectables}
+                                  "Projectile": _c_projectile, "TowerModifier": _c_tower_modifier,
+                                  "Collectable": _c_collectable, "RandomFire": _c_randomfire,
+                                  "IncomeChange": _c_income_change, "CollectCollectables": _c_collect_collectables}
 # [wave 2, package 3] (RandomFire: package 5's compiler + the path search)
 NODE_COMPILERS.update({"TimerFire": _c_timerfire, "ChainTasks": _c_chain, "RayIntersect": _c_ray,
                        "EnableWeaponSlot": _c_enable_slot, "RestoreAmmo": _c_restore_ammo,

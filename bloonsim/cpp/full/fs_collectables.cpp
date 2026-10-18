@@ -89,8 +89,10 @@ double add_cash_source(Ctx& c, i64 player, double amount, int source) {
     return amount;
 }
 
-// modifiers.effective_value / tasks.snap_value: identity (towers with modifiers are refused; package 4 hooks in here)
-static inline double mod_value(const Tower*, int, double base) { return base; }
+// [package 4] modifiers.effective_value on a (possibly missing) tower's stack (fs_modifiers.cpp)
+static inline double tower_mod_value(const Tower* t, int stat, double base) {
+    return t ? mod_value(t->mods, stat, base) : base;
+}
 
 // ------------------------------------------------------------------------------------------------------------
 // RNG helpers (collectables.draw_unit / lerp_range, core._lehmer_u / _lerp)
@@ -188,7 +190,7 @@ double bank_withdraw(Ctx& c, i64 player, i64 tower_id) {
 
 // collectables._collect_amount: trunc(f32(Mod.CollectableMoney(value) * MoneyMultiplier))
 static inline double collect_amount(const Tower* t, double value, double mm) {
-    double v = mod_value(t, KC().value, value);
+    double v = tower_mod_value(t, KM::CollectableMoney, value);  // int stat: truncated per step
     return std::trunc(f32(v * mm));
 }
 
@@ -453,7 +455,7 @@ static void collect_collectables(Ctx& c, const TaskNode& n, TCtx& t) {
         return;
     }
     double px = f32(tw->x), py = f32(tw->y);
-    double rng = f32(mod_value(tw, -1, cn.cc_range));  // snap_value(TargetRange): identity
+    double rng = f32(snap_value(t.snap, KM::TargetRange, cn.cc_range));  // [package 4] the fire-time snapshot
     double r2 = f32(rng * rng);
     std::vector<Task*> cs;
     collectables_of(side, -1, &cs);
@@ -497,7 +499,8 @@ static void random_point(ColTask& st, double max_r, const ColNode& cn, double* o
 // core._random_fire_sub_tasks (CRandomFireTask::FireSubTasks @0x10041c10a); `t` = the context the children copy
 static void random_fire_sub_tasks(Ctx& c, const TaskNode& n, TCtx& t, ColTask& st, double orx, double ory) {
     const ColNode& cn = n.col;
-    double rng = cn.rf_range;  // UseRangeModifier: snap_value identity
+    double rng = cn.rf_range;
+    if (cn.rf_urm) rng = f32(snap_value(t.snap, KM::TargetRange, rng));  // [package 4] UseRangeModifier
     double max_r = f32(rng + f32(-15.0));
     double ox = f32(orx), oy = f32(ory);
     double offx, offy;
@@ -579,6 +582,7 @@ static void random_fire(Ctx& c, const TaskNode& n, TCtx& t) {
     k.can_hit_camo = t.can_hit_camo;
     k.has_weapon_slot = t.has_slot;
     k.weapon_slot = t.weapon_slot;
+    k.snap = t.snap;  // RandomFireState.modifier_snapshot
     k.remove_on_round_end = false;
     add_live_task(c, *t.side, std::move(task));
 }
@@ -708,6 +712,7 @@ static void process_random_fire(Ctx& c, Side& side, Task& task) {
     t.ref_slot = st.ref_slot;
     t.path = st.path;
     t.can_hit_camo = st.can_hit_camo;
+    t.snap = st.snap;
     random_fire_sub_tasks(c, *st.node, t, st, st.ox, st.oy);
     task.alive = false;
 }
@@ -782,7 +787,8 @@ bool col_node_from(PyObject* d, TaskNode* n) {
             return dk_f64(d, "rf_range", &cn.rf_range) && dk_f64(d, "wait_lo", &cn.wait_lo) &&
                    dk_f64(d, "wait_hi", &cn.wait_hi) && dk_bool(d, "full_range", &cn.full_range) &&
                    dk_bool(d, "target_is_origin", &cn.target_is_origin) && dk_f64(d, "min_range", &cn.min_range) &&
-                   dk_bool(d, "path_only", &cn.path_only);  // [package 3] OnlyTargetPathLocations
+                   dk_bool(d, "path_only", &cn.path_only) &&  // [package 3] OnlyTargetPathLocations
+                   dk_bool(d, "use_range_modifier", &cn.rf_urm);
         case TT_INCOME_CHANGE:
             return dk_f64(d, "ic_lo", &cn.ic_lo) && dk_f64(d, "ic_hi", &cn.ic_hi) && dk_f64(d, "ic_mul", &cn.ic_mul) &&
                    dk_f64(d, "bim", &cn.bim);
@@ -839,7 +845,8 @@ static bool ref_node(const Data& d, ColTask& k, int want) {
 // ("hover_collect", id, owner_player, target, cx, cy, elapsed, delay, owner_tower, alive, remove_on_round_end,
 //  speed, follows_cursor)
 // ("randomfire", id, owner_tower, owner_player, spec, slot, path, ox, oy, lehmer, path_only, place_only,
-//  full_range, rf_target|None, wait, target_bloon|None, can_hit_camo, weapon_slot|None, alive, remove_on_round_end)
+//  full_range, rf_target|None, wait, target_bloon|None, can_hit_camo, weapon_slot|None, alive, remove_on_round_end,
+//  modifier_snapshot)
 bool col_task_from(const Data& d, PyObject* o, Task& task) {
     Seq s(o);
     int kind = intern(s[0]);
@@ -875,8 +882,9 @@ bool col_task_from(const Data& d, PyObject* o, Task& task) {
                as_f64(s[11], &k.speed) && as_bool(s[12], &k.follows_cursor);
     }
     if (kind == kc.k_randomfire) {
-        if (s.size() != 20) { PyErr_SetString(PyExc_ValueError, "randomfire tuple"); return false; }
+        if (s.size() != 21) { PyErr_SetString(PyExc_ValueError, "randomfire tuple"); return false; }
         task.kind = TK_RANDOMFIRE;
+        if (!modsnap_from(s[20], &k.snap)) return false;  // [package 4] modifier_snapshot
         i64 spec;
         bool ok = as_i64(s[1], &k.id) && as_i64(s[2], &k.owner_tower) && as_i64(s[3], &k.owner_player) &&
                   as_i64(s[4], &spec) && as_i64(s[5], &k.ref_slot) && path_from(s[6], &k.path) &&
@@ -955,10 +963,11 @@ PyObject* col_task_to(const Data& d, const Task& task) {
     rf.push_back(KV{kc.place_only, Val::bo(k.place_only)});
     rf.push_back(KV{kc.full_range, Val::bo(k.full_range)});
     rf.push_back(KV{kc.target_bloon, Val::opt_int(k.has_rf_target, k.rf_target)});
-    return Py_BuildValue("(OLLLNN(dd)NdNNNNN)", pystr(kc.k_randomfire), k.id, k.owner_tower, k.owner_player,
+    return Py_BuildValue("(OLLLNN(dd)NdNNNNNN)", pystr(kc.k_randomfire), k.id, k.owner_tower, k.owner_player,
                          val_to_py(w->ref), ints_tuple(k.path), k.ox, k.oy, dict_to_py(rf), k.wait,
                          opt_int_py(k.has_target, k.target_bloon), B(k.can_hit_camo),
-                         opt_int_py(k.has_weapon_slot, k.weapon_slot), B(task.alive), B(k.remove_on_round_end));
+                         opt_int_py(k.has_weapon_slot, k.weapon_slot), B(task.alive), B(k.remove_on_round_end),
+                         modsnap_to(k.snap));
 }
 
 }  // namespace fs
