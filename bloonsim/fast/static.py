@@ -172,7 +172,8 @@ NATIVE_MV_KEYS: frozenset[str] = frozenset({"type", "fdir", "cutoff"})
 #: Task types the spec compiler refuses today, by the wave-2 file expected to port them (documentation; any other
 #: unknown type is refused too)
 WAVE2_TASK_TYPES: dict[str, str] = {
-    "StatusEffect (with a Status)": "fs_status.cpp", "TowerModifier": "fs_modifiers.cpp",
+    "StatusEffect IceShards / ViralFrost / TargetAll / ApplyOnSpawn / ApplyForDuration": "fs_status.cpp + fs_tasks.cpp",
+    "TowerModifier": "fs_modifiers.cpp",
     "Collectable": "fs_collectables.cpp", "LaunchAircraft": "fs_aircraft.cpp", "RandomFire": "fs_tasks.cpp",
     "TimerFire": "fs_tasks.cpp", "ChainTasks": "fs_tasks.cpp", "DamageSpread": "fs_tasks.cpp",
     "RayIntersect": "fs_tasks.cpp", "Harpoon": "fs_projectiles.cpp", "RBEProjectile": "fs_projectiles.cpp",
