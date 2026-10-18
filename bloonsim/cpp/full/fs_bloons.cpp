@@ -1,16 +1,10 @@
-// BLOONS phase: engine.bloons.process_bloons (+ the status seam engine.status.tick_statuses / on_pop for the
-// statuses ported so far), add_bloon, pops, regrow, leaks.
+// BLOONS phase: engine.bloons.process_bloons, add_bloon, pops (MultiLayerDamage / RBEDamage overkill), regrow, leaks.
+// The status seams (tick_statuses, regrow_rate, on_pop / on_regrow / on_delete, remove_on_pop) are fs_status.cpp.
 #include "fs.h"
+#include "fs_decl.h"
 
 namespace fs {
 
-constexpr u64 ST_BLOON_SPEED_BOOST = 1ull << 20;  // STATUS_FLAGS["BloonSpeedBoost"]
-constexpr u64 ST_SPEED_FX = 1ull << 21;           // STATUS_FLAGS["BloonSpeedBoostEffect"] (visual, CParticleEffectStatusEffect)
-constexpr u64 ST_ICE = 1ull << 0, ST_STUN = 1ull << 6, ST_MULTILAYER = 1ull << 12, ST_RBEDAMAGE = 1ull << 31;
-constexpr u64 STOP_MASK = ST_ICE | ST_STUN;
-constexpr u64 OVERKILL_MASK = ST_MULTILAYER | ST_RBEDAMAGE;
-constexpr u64 GLUE_MASK = (1ull << 1) | (1ull << 37) | (1ull << 38);                       // Glue, StrongGlueTop/Bottom
-constexpr u64 PAUSE_MASK = (1ull << 0) | (1ull << 23) | (1ull << 24) | (1ull << 26) | (1ull << 29);  // Ice Shred Curve Vac Misdir
 constexpr i64 BF_LOCKED = 0x1, BF_NOMOVE = 0x4;
 constexpr i64 HIT_MEMORY_RING = 20, MOAB_ANCESTOR_RING = 16;
 constexpr float REGROW_INTERVAL = 3.0f;
@@ -251,159 +245,6 @@ static i64 true_rbe(const Data& d, int ti, double max_health) {
 }
 
 // ------------------------------------------------------------------------------------------------------------
-// statuses (engine.status): the generic CStatusEffect path
-// ------------------------------------------------------------------------------------------------------------
-
-struct StatusTick {
-    double factor = 1.0;
-    bool stop = false;
-    i64 extra = 0;
-    std::vector<double> scales;
-    bool no_effect = true;
-};
-
-static void sparse_pop_statuses(Bloons& b, i64 row) {
-    b.statuses.st[row] = 0;
-    b.statuses.v[row].clear();
-}
-
-// engine.status._process_one (generic statuses only; DoT and RangeFromTower come with the towers stage)
-static bool process_one(Ctx& c, Side& side, i64 row, StatusInst& st) {
-    bool expired = false;
-    if (!st.permanent) {
-        st.remaining = f32(st.remaining - DT);
-        if (st.bit == ST_SPEED_FX) expired = st.remaining < 0.0;  // CParticleEffectStatusEffect::Process: 0 > remaining
-        else if (st.remaining <= 0.0) expired = true;
-    }
-    (void)c; (void)side; (void)row;
-    return expired;
-}
-
-static StatusTick tick_statuses(Ctx& c, Side& side, i64 row) {
-    Bloons& b = side.bloons;
-    StatusTick out;
-    i64 fl = b.engine_flags.st[row] ? b.engine_flags.v[row] : 0;
-    if (fl & BF_LOCKED) { out.stop = true; out.no_effect = false; return out; }
-    if (!b.statuses.st[row] || b.statuses.v[row].empty()) {
-        if (fl & BF_NOMOVE) { out.stop = true; out.no_effect = false; }
-        return out;
-    }
-    bool stun_seen = false;
-    long long cur = -1;
-    bool first = true;
-    for (;;) {
-        auto& sts = b.statuses.v[row];
-        // nxt = min(k for k in sts if k > cur)
-        bool found = false;
-        u64 best = 0;
-        for (auto& s : sts)
-            if ((first || s.bit > (u64)cur) && (!found || s.bit < best)) { best = s.bit; found = true; }
-        if (!found) break;
-        first = false;
-        cur = (long long)best;
-        size_t idx = 0;
-        while (sts[idx].bit != best) idx++;
-        StatusInst& st = sts[idx];
-        bool expired = process_one(c, side, row, st);
-        if (st.speed_scale != 1.0) out.scales.push_back(st.speed_scale);
-        if (best == ST_STUN) stun_seen = true;
-        if (expired) {
-            // _run_remove: nothing for the generic statuses; then erase
-            auto& sts2 = b.statuses.v[row];
-            for (size_t k = 0; k < sts2.size(); k++)
-                if (sts2[k].bit == best) { sts2.erase(sts2.begin() + k); break; }
-        }
-    }
-    auto& sts = b.statuses.v[row];
-    bool stop = stun_seen;
-    for (auto& s : sts)
-        if (s.bit & STOP_MASK) stop = true;
-    if (!stop) {
-        static int k_stop_path = intern("stop_path");
-        for (auto& s : sts) {
-            const Val* v = dget(s.params, k_stop_path);
-            if (v && ((v->t == Val::BOOL && v->b) || (v->t == Val::INT && v->i))) { stop = true; break; }
-        }
-    }
-    fl = b.engine_flags.st[row] ? b.engine_flags.v[row] : 0;
-    if (fl & BF_NOMOVE) stop = true;
-    i64 extra = 0;
-    for (auto& s : sts)
-        if (s.bit == ST_ICE) extra = 0x1;  // DAMAGE_TYPE_FLAGS["Piercing"]
-    if (sts.empty()) sparse_pop_statuses(b, row);
-    if (out.scales.empty() && !stop && !extra) return out;
-    double factor = 1.0;
-    for (double k : out.scales) factor = f32(factor * k);
-    out.factor = factor;
-    out.stop = stop;
-    out.extra = extra;
-    out.no_effect = false;
-    return out;
-}
-
-// engine.status.regrow_rate
-static float regrow_rate(Side& side, i64 row) {
-    Bloons& b = side.bloons;
-    if (b.engine_flags.st[row] && (b.engine_flags.v[row] & BF_LOCKED)) return 0.0f;
-    if (!b.statuses.st[row] || b.statuses.v[row].empty()) return 1.0f;
-    auto& sts = b.statuses.v[row];
-    for (auto& s : sts)
-        if (s.bit & PAUSE_MASK) return 0.0f;
-    for (auto& s : sts)
-        if (s.bit & GLUE_MASK) return 0.5f;
-    return 1.0f;
-}
-
-static bool status_immune(const BloonType& bt, u64 bit) { return (bt.status_immunity_bits & bit) != 0; }
-
-// _add_instance(allow_override=False) on a row
-static bool add_instance(Bloons& b, i64 row, StatusInst inst) {
-    if (!b.statuses.st[row]) { b.statuses.st[row] = stamp(); b.statuses.v[row].clear(); b.statuses.any = true; }
-    auto& sts = b.statuses.v[row];
-    for (auto& s : sts)
-        if (s.bit == inst.bit) return false;
-    sts.push_back(std::move(inst));
-    return true;
-}
-
-// engine.status.on_pop for the generic statuses (survivors lose a layer and are copied to the children)
-static void on_pop(Ctx& c, Side& side, i64 prow, const std::vector<i64>& child_ids) {
-    Bloons& b = side.bloons;
-    if (!b.statuses.st[prow] || b.statuses.v[prow].empty()) return;
-    std::vector<StatusInst> sts = b.statuses.v[prow];
-    std::sort(sts.begin(), sts.end(), [](const StatusInst& a, const StatusInst& z) { return a.bit < z.bit; });
-    std::vector<StatusInst> survivors;
-    for (auto& st : sts) {
-        if (st.bit & OVERKILL_MASK) continue;
-        if (st.layers_left == -1) survivors.push_back(st);
-        else if (st.layers_left - 1 > 0) {
-            StatusInst s2 = st;
-            s2.layers_left = st.layers_left - 1;
-            survivors.push_back(s2);
-        }
-    }
-    b.statuses.st[prow] = 0;
-    b.statuses.v[prow].clear();
-    b.overflow.st[prow] = 0;
-    if (survivors.empty()) return;
-    static int k_ignore = intern("IgnoreImmunity");
-    for (i64 cid : child_ids) {
-        i64 crow = b.row_of(cid);
-        const BloonType& bt = c.d.bloons[b.type_idx[crow]];
-        for (auto& st : survivors) {
-            const Val* ig = dget(st.params, k_ignore);
-            bool force = ig && ((ig->t == Val::BOOL && ig->b) || (ig->t == Val::INT && ig->i != 0));
-            if (status_immune(bt, st.bit) && !force) continue;
-            // TargetingFilter on statuses: none of the ported statuses carry one (support check)
-            StatusInst nw = st;
-            if (st.bit == ST_BLOON_SPEED_BOOST && !st.permanent) nw.remaining = st.duration;  // full_duration
-            if (st.bit == ST_SPEED_FX) nw.duration = st.remaining;  // GetCopy: duration = the parent's remaining
-            add_instance(b, crow, std::move(nw));
-        }
-    }
-}
-
-// ------------------------------------------------------------------------------------------------------------
 // spawn pattern, add_bloon
 // ------------------------------------------------------------------------------------------------------------
 
@@ -460,8 +301,7 @@ i64 add_bloon(Ctx& c, Side& side, int type_name, bool sent, bool camo, bool regr
             st.speed_scale = f32(m.speed_multiplier);
             st.has_src_player = true;
             st.source_player = m.owner_player;
-            st.params.push_back(KV{K::source, Val::st(m.source)});
-            st.params.push_back(KV{K::modifier_id, Val::in(m.id)});
+            st.P = boost_params(m.source, m.id);
             st.duration = f32(m.remaining);
             bool replaced = false;
             for (auto& s : statuses)
@@ -482,8 +322,7 @@ i64 add_bloon(Ctx& c, Side& side, int type_name, bool sent, bool camo, bool regr
                 fx.layers_left = m.affects_children ? -1 : 1;
                 fx.has_src_player = true;
                 fx.source_player = m.owner_player;
-                fx.params.push_back(KV{K::source, Val::st(m.source)});
-                fx.params.push_back(KV{K::modifier_id, Val::in(m.id)});
+                fx.P = boost_params(m.source, m.id);
                 fx.duration = f32(m.remaining);
                 statuses.push_back(fx);
             }
@@ -538,7 +377,36 @@ static void do_leak(Ctx& c, Side& side, i64 row) {
 }
 
 // engine.bloons._pop; returns the children ids, and whether they are already in the table
-static std::pair<std::vector<i64>, bool> pop_one(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending) {
+// engine.bloons._multilayer: every child takes ApplyDamage(overflow, the parent's last damage type)
+static void multilayer_damage(Ctx& c, Side& side, int dtype, const std::vector<i64>& child_ids, double overflow) {
+    Bloons& b = side.bloons;
+    for (i64 cid : child_ids) {
+        i64 crow = b.row_of(cid);
+        if (!str_of(dtype).empty()) {
+            if (!b.last_damage_type.st[crow]) b.last_damage_type.st[crow] = stamp();
+            b.last_damage_type.v[crow] = dtype;
+            b.last_damage_type.any = true;
+        }
+        apply_damage_f(c, side, crow, overflow, dtype, false, false, 0);
+    }
+}
+// engine.bloons._rbe_pool (rbe_damage_spend = "true_rbe_pool")
+static void rbe_pool(Ctx& c, Side& side, int dtype, const std::vector<i64>& child_ids, double overflow) {
+    Bloons& b = side.bloons;
+    double pool = f32(overflow);
+    for (i64 cid : child_ids) {
+        if (!(pool > 0.0)) break;
+        i64 crow = b.row_of(cid);
+        apply_damage_f(c, side, crow, pool, dtype, false, false, 0);
+        if (b.health[crow] <= 0)
+            pool = f32(pool - (double)true_rbe(c.d, (int)b.type_idx[crow], (double)b.max_health[crow]));
+        else
+            pool = 0.0;
+    }
+}
+
+static std::pair<std::vector<i64>, bool> pop_one(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending,
+                                                 bool top) {
     const Data& d = c.d;
     Bloons& b = side.bloons;
     i64 pid = b.id[row];
@@ -550,11 +418,22 @@ static std::pair<std::vector<i64>, bool> pop_one(Ctx& c, Side& side, i64 row, st
     std::vector<int> ctypes = bt.children;
     if (b.freeplay[row] && !bt.is_moab && ctypes.size() > 1) ctypes.resize(1);
     bool pstat = b.statuses.st[row] && !b.statuses.v[row].empty();
+    bool ml = false, rbed = false;
+    bool kill74 = status_mld_kill(b, row, &ml, &rbed);
+    float nhf = -b.health[row];
+    double overflow = (double)(nhf > 0.0f ? nhf : 0.0f);  // float(max(F32(0.0), -health))
     if (ctypes.empty()) {
-        if (pstat) on_pop(c, side, row, {});
+        if (pstat) status_on_pop(c, side, row, {}, true);
         return {{}, false};
     }
-    // MultiLayerDamage / RBEDamage: not carried by the statuses ported so far (support check)
+    // [RE-BLOONS] no children: MultiLayer Kill (+0x74) and -h > X, or RBEDamage and -h >= X (X of the parent)
+    double neg_h = f32(-(double)b.health[row]);
+    double thr = f32((double)true_rbe(d, ti, (double)b.max_health[row]) - (double)b.max_health[row]);
+    if ((ml && kill74 && neg_h > thr) || (rbed && neg_h >= thr)) {
+        if (pstat) status_on_pop(c, side, row, {}, true);
+        return {{}, false};
+    }
+    bool pool_mode = rbed && overflow > 0;
     i64 n = (i64)ctypes.size();
     // world x (side-local + field origin, carried by the routes): GetMinX / GetMaxX are world coordinates
     float wox = (side.ms && !side.ms->routes.empty()) ? side.ms->routes[0].ox : 0.0f;
@@ -606,33 +485,43 @@ static std::pair<std::vector<i64>, bool> pop_one(Ctx& c, Side& side, i64 row, st
         rows_out.push_back(std::move(nr));
     }
     side.stats.bump_int(K::children, n);
-    if (pstat) {
+    if (pstat || ml || pool_mode) {
+        // the status seam and the overkill damage need the children in the table
         flush(b, pending);
         for (auto& nr : rows_out) append_row(b, nr);
         i64 prow = b.row_of(pid);
-        on_pop(c, side, prow, child_ids);
+        int dtype = b.last_damage_type.st[prow] ? b.last_damage_type.v[prow] : K::empty;
+        if (ml && overflow > 0) multilayer_damage(c, side, dtype, child_ids, overflow);
+        if (pool_mode) rbe_pool(c, side, dtype, child_ids, overflow);
+        if (pstat) status_on_pop(c, side, prow, child_ids, !top);
         return {child_ids, true};
     }
     for (auto& nr : rows_out) pending.push_back(std::move(nr));
     return {child_ids, false};
 }
 
+// CBloonManager::RecursivePop (breadth-first), then RemoveOnPop on the surviving children and the top bloon's
+// DeleteBloon
 static void pop_recursive(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending) {
     Bloons& b = side.bloons;
     std::vector<i64> level{row};
+    std::vector<i64> survivors;
     while (!level.empty()) {
         std::vector<i64> nxt;
         for (i64 r : level) {
-            auto res = pop_one(c, side, r, pending);
+            auto res = pop_one(c, side, r, pending, r == row);
             if (res.second) {
                 for (i64 cid : res.first) {
                     i64 crow = b.row_of(cid);
                     if (b.alive[crow] && b.health[crow] <= 0) nxt.push_back(crow);
+                    else survivors.push_back(cid);
                 }
             }
         }
         level.swap(nxt);
     }
+    if (!survivors.empty()) status_remove_on_pop(side, survivors);
+    if (b.statuses.st[row]) status_on_delete(c, side, row);
 }
 
 // regrow_target (graph fallback for bloons without a recorded history)
@@ -694,31 +583,17 @@ static void do_regrow(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending)
     if (b.last_damage_type.st[row]) { nr.st_ldt = stamp(); nr.ldt = b.last_damage_type.v[row]; b.last_damage_type.st[row] = 0; }
     b.regrow_history.st[row] = 0;
     if (has_new_hist) { nr.st_hist = stamp(); nr.hist = std::move(new_hist); }
-    // engine.status.on_regrow: ClearStatusEffects(true) (a layer lost, 0 -> dropped), then GetCopy + AddStatusEffect
-    // on the new bloon (StatusImmunity, no TargetingFilter). Natively only BloonSpeedBoost (bridge check_supported):
-    // its GetCopy restores the full duration (full_duration) and it has no Apply/Remove.
-    if (b.statuses.st[row]) {
-        std::vector<StatusInst> sts = std::move(b.statuses.v[row]);
-        b.statuses.st[row] = 0;
-        b.statuses.v[row].clear();
-        std::sort(sts.begin(), sts.end(), [](const StatusInst& a, const StatusInst& z) { return a.bit < z.bit; });
-        std::vector<StatusInst> out;
-        static int k_ignore = intern("IgnoreImmunity");
-        for (auto& st : sts) {
-            if (!(st.bit & OVERKILL_MASK) && st.layers_left != -1) {
-                if (st.layers_left - 1 <= 0) continue;
-                st.layers_left -= 1;
-            }
-            const Val* ig = dget(st.params, k_ignore);
-            bool force = ig && ((ig->t == Val::BOOL && ig->b) || (ig->t == Val::INT && ig->i != 0));
-            if (status_immune(nt, st.bit) && !force) continue;
-            if (st.bit == ST_BLOON_SPEED_BOOST && !st.permanent) st.remaining = st.duration;  // full_duration
-            if (st.bit == ST_SPEED_FX) st.duration = st.remaining;  // GetCopy: duration = the parent's remaining
-            out.push_back(std::move(st));
-        }
-        if (!out.empty()) { nr.st_statuses = stamp(); nr.statuses = std::move(out); }
+    // engine.status.on_regrow (the new row must be in the table): ClearStatusEffects(true) on the old bloon, GetCopy
+    // + AddStatusEffect (+ Apply) on the new one, then DeleteBloon of the old one
+    if (b.statuses.st[row] && !b.statuses.v[row].empty()) {
+        flush(b, pending);
+        append_row(b, nr);
+        status_on_regrow(c, side, row, b.row_of(nid));
+    } else {
+        pending.push_back(std::move(nr));
     }
-    pending.push_back(std::move(nr));
+    b.statuses.st[row] = 0;  // b.statuses.pop(old, None)
+    b.statuses.v[row].clear();
     b.alive[row] = 0;
     leave_natural_list(side, row);
     side.stats.bump_int(K::regrows, 1);
@@ -760,8 +635,35 @@ void process_bloons(Ctx& c) {
             active[i] = b.alive[i] && !leak[i];
         }
         const std::vector<float>& stab = d.speed_table(rnd);
+        float late = F(late_speed_factor(rnd));
+        // speed (float32): base * statuses (or the chain), ZOMG floor, late ramp, Euler step, rows lo..hi-1
+        auto move = [&](i64 lo, i64 hi) {
+            for (i64 i = lo; i < hi; i++) {
+                i64 ti = b.type_idx[i];
+                float base = stab[ti];
+                float s = has_s[i] ? s_over[i] : base * factor[i];
+                if (d.zomg_idx >= 0 && ti == d.zomg_idx) s = np_max(s, base * 0.5f);
+                float ls = late * s;
+                float stp = ls * DT_F;
+                if (active[i] && !stop[i]) {
+                    b.distance[i] = b.distance[i] + stp;
+                    const Route* r = ms.route(b.route[i]);
+                    if (!r->ug.empty()) {
+                        bool ug;
+                        route_point(*r, b.distance[i], &b.x[i], &b.y[i], &ug);
+                        b.underground[i] = ug && d.bloons[ti].can_ug;
+                    } else {
+                        route_point(*r, b.distance[i], &b.x[i], &b.y[i], nullptr);
+                        b.underground[i] = 0;
+                    }
+                }
+            }
+        };
+        i64 front = 0;
         if (b.statuses.any || b.engine_flags.any) {
-            std::vector<i64> rows;
+            // [tv2-ice] a ViralFrost anywhere: moves and status ticks alternate by vector position (status.needs_interleave)
+            bool interleave = needs_interleave(b);
+            std::vector<i64> rows;  // status.iter_status_ids (no status spreads to another bloon natively)
             for (i64 i = 0; i < n0; i++)
                 if (b.statuses.st[i] || b.engine_flags.st[i]) rows.push_back(i);
             for (i64 i : rows) {
@@ -769,6 +671,10 @@ void process_bloons(Ctx& c) {
                 bool ef_ok = b.engine_flags.st[i] && b.engine_flags.v[i] != 0;
                 if (!st_ok && !ef_ok) continue;
                 if (!active[i]) continue;
+                if (interleave && i > front) {
+                    move(front, i);
+                    front = i;
+                }
                 StatusTick st = tick_statuses(c, side, i);
                 factor[i] = F(st.factor);
                 if (st.scales.size() > 1) {
@@ -781,29 +687,11 @@ void process_bloons(Ctx& c) {
                 if (b.regrow[i]) rate[i] = regrow_rate(side, i);
             }
         }
-        float late = F(late_speed_factor(rnd));
+        move(front, n0);
         bool any_regrow = false;
         for (i64 i = 0; i < n0; i++) any_regrow = any_regrow || b.regrow[i];
         std::vector<i64> todo;
         for (i64 i = 0; i < n0; i++) {
-            i64 ti = b.type_idx[i];
-            float base = stab[ti];
-            float s = has_s[i] ? s_over[i] : base * factor[i];
-            if (d.zomg_idx >= 0 && ti == d.zomg_idx) s = np_max(s, base * 0.5f);
-            float ls = late * s;
-            float stp = ls * DT_F;
-            if (active[i] && !stop[i]) {
-                b.distance[i] = b.distance[i] + stp;
-                const Route* r = ms.route(b.route[i]);
-                if (!r->ug.empty()) {
-                    bool ug;
-                    route_point(*r, b.distance[i], &b.x[i], &b.y[i], &ug);
-                    b.underground[i] = ug && d.bloons[ti].can_ug;
-                } else {
-                    route_point(*r, b.distance[i], &b.x[i], &b.y[i], nullptr);
-                    b.underground[i] = 0;
-                }
-            }
             if (any_regrow && active[i] && b.regrow[i]) {
                 float inc = rate[i] * DT_F;
                 b.regrow_timer[i] = b.regrow_timer[i] + inc;

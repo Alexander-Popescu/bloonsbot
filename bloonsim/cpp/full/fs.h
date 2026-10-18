@@ -334,7 +334,9 @@ struct Filter {
     bool inc_camo = false, inc_regen = false, exc_camo = false, exc_regen = false;
 };
 
-enum TaskType : int { TT_COSMETIC = 0, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS };
+#include "fs_status.h"  // status state types (StatusInst, StatusSpec, GoneTower): fs_status.cpp
+
+enum TaskType : int { TT_COSMETIC = 0, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS, TT_STATUS };
 enum MoveType : int { MV_NONE = 0, MV_FORWARD };
 enum Collision : int { COLL_ONCE = 1, COLL_CONTINUAL = 2, COLL_NONE = 4 };
 
@@ -343,6 +345,7 @@ struct TaskNode {
     int type_name = -1;  // interned TaskSpec.type
     std::vector<TaskNode> children;
     std::vector<int> disabled;  // DisabledTasks
+    std::shared_ptr<const StatusSpec> status;  // TT_STATUS (fs_status.cpp do_status_task)
     // Projectile
     i64 num_persists = 1;
     bool force_persists = false;
@@ -432,6 +435,7 @@ struct TowerSpec {
     // [verify1] the tower sprite's FirePosition (engine.weapons.launch_position) as (a0, r), float32
     bool has_fire_pos = false;
     double fp_a0 = 0.0, fp_r = 0.0;
+    double placement_radius = 0.0;  // [status] float(tower_field PlacementRadius or 0.0): Vac pull, GoneTower
     std::vector<std::unique_ptr<WeaponSpec>> weapons;  // by slot (nullptr = empty)
     const WeaponSpec* weapon(i64 slot) const {
         return slot >= 0 && slot < (i64)weapons.size() ? weapons[slot].get() : nullptr;
@@ -489,22 +493,6 @@ struct Sparse {
     bool has(i64 r) const { return st[r] != 0; }
 };
 
-struct StatusInst {
-    u64 bit = 0;
-    double remaining = 0;
-    i64 layers_left = -1;
-    double speed_scale = 1.0;
-    double damage_rate = -1.0;
-    double dot_timer = 0.0;
-    bool has_src_tower = false;
-    i64 source_tower = 0;
-    bool has_src_player = false;
-    i64 source_player = 0;
-    Dict params;
-    bool permanent = false;
-    double duration = 0.0;
-};
-
 struct Bloons {
     i64 n = 0;
     std::vector<i64> id;
@@ -526,6 +514,7 @@ struct Bloons {
     Sparse<int> last_damage_type;  // interned damage type name ("" allowed)
     Sparse<i64> engine_flags;
     Sparse<std::vector<i64>> regrow_history;  // tuple
+    std::vector<GoneTower> gone;  // removed towers still referenced by statuses (StatusInst::gone), fs_status.cpp
 
     void resize(i64 m);
     i64 row_of(i64 bid) const {  // ids ascending
