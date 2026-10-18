@@ -82,6 +82,43 @@ def test_sweep_verified_types_are_native(gd, cfull, tool):
                 assert r is not None and r.kind == "spec" and r.startswith(f"{name}{seq}"), (name, s)
 
 
+def test_precheck_refusal_names_the_refused_action(gd, cfull, monkeypatch):
+    """A native PlaceTower due in the same tick as a refused UpgradeTower (Bomb 1/3 -> 1/4, TimerFire): the Python
+    tick is attributed to the UpgradeTower, not to the placement (the CI streams' 'PlaceTower <native type>
+    (lifecycle not native or no map mask)' entries were such ticks); a placement of a type outside the set is still
+    named, and an UpgradeTower of an unknown id is not a refusal."""
+    from bloonsim import fast
+    from bloonsim.fast import Rollout, bridge
+    from bloonsim.match.actions import PlaceTower, UpgradeTower
+    from bloonsim.match.match import Match
+
+    from .helpers import zoo_state
+
+    monkeypatch.delenv(bridge.NATIVE_TOWERS_ENV, raising=False)
+    monkeypatch.delenv(fast.REQUIRE_NATIVE_ENV, raising=False)
+    ms = zoo_state(gd, "py", ("BombTower", "DartMonkey", "TackTower"), tiers=4)
+    bomb = next(t.id for t in ms.sides[0].towers.values()
+                if t.type_name == "BombTower" and tuple(t.upgrade_seq).count(1) == 3)
+    m = Match.from_state(ms, gd)
+    r = Rollout(ms, gd)
+    assert r.is_native, r.fallback_reason
+    # an unknown tower id (rejected natively) next to a native placement: no Python tick
+    for p, a in ((1, PlaceTower("DartMonkey", 60.0, 200.0)), (0, UpgradeTower(99999, 0))):
+        m.submit(p, [a])
+        r.submit(p, a)
+    m.step(2)
+    r.step(2)
+    assert r.digest() == m.digest() and r.python_ticks == 0, r.fallback_counts
+    for p, a in ((1, PlaceTower("DartMonkey", 120.0, 160.0)), (0, UpgradeTower(bomb, 1))):
+        m.submit(p, [a])
+        r.submit(p, a)
+    m.step(1)
+    r.step(1)
+    assert r.digest() == m.digest()
+    labels = [k.label for k in r.fallback_counts]
+    assert len(labels) == 1 and labels[0].startswith("action: UpgradeTower (the upgraded spec"), labels
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("tower", ["BananaFarm", "Bloonchipper", "BombTower", "BoomerangThrower", "CobraMonkey",
                                    "DartMonkey", "DartlingGun", "GlueGunner", "HeliPilot", "MonkeyAce",

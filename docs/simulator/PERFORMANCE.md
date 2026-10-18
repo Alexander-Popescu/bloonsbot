@@ -835,6 +835,21 @@ were also swept at round 3 for 3600 ticks on hydro_dam (two or three round trans
 AllowFiringOnlyOnRoundStart / ReloadOnRoundStart paths), digest-equal. Ice Tower, Spike Factory and the Engineer
 compile at no sequence and stay outside the set (the Ice Tower stays the gating tests' unported example).
 
+**CI streams (`tools/diff_streams.py`).** The allowlist entries `PlaceTower <Bloonchipper | BombTower |
+BoomerangThrower | MonkeyBuccaneer | SuperMonkey | TackTower | GlueGunner> (lifecycle not native ... or no map mask)`
+were misattributed. Each of those placements is native (empty base life reason, park and the_rift have masks).
+`fs_actions.cpp tower_actions_precheck` refused the tick because of the other player's action in the same tick, either
+an UpgradeTower to a refused tier or a SellTower of a status / RandomFire tower. The old `bridge.due_action_reason`
+returned the first due PlaceTower whatever refused the tick. It now names the refused action, the same way as the
+precheck: a placement only for its own reasons (type, life reason, missing mask), an UpgradeTower only when the next
+purchase is legal and refused, an unknown id skipped (rejected natively) except an unknown-id upgrade after a placement
+on that field (`tests/fast/test_sweep_native.py::test_precheck_refusal_names_the_refused_action`). Random loadouts are
+drawn from the native set, so the four new types re-rolled them: the fast preset's `the_rift` seed 2 became
+Cobra-heavy (1.2 % native: Cobra 2/x+ is package 3), replaced by seed 5 (97.8 %, Sniper and Mortar in the loadouts).
+New allowlisted reasons: `task: randomfire of a removed tower` (a sold Mortar's pending RandomFire) and, in random
+streams, the Cobra's package-3 tiers (`tower flags ['bloon_adjustment' / 'boost_reducer']` after a BloonAdjustment /
+BoostReducer ran on Python). No stream diverged.
+
 Tower x combo grid (generated: `tools/sweep_towers.py --merge ...`; a cell aggregates the purchase orders of a combo):
 
 | tower | native | ok / seqs | eq | 0/0 | 1/0 | 2/0 | 3/0 | 4/0 | 0/1 | 1/1 | 2/1 | 3/1 | 4/1 | 0/2 | 1/2 | 2/2 | 3/2 | 4/2 | 0/3 | 1/3 | 2/3 | 0/4 | 1/4 | 2/4 |
