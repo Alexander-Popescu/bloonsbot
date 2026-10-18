@@ -319,7 +319,11 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
     weapon_sprite_draw(side, t, ws, w);  // [tv-super] the draw after the previous tick
     // CBaseTower::ProcessWeapon @0x1002b2d96: FindTarget for every slot. [tv2-engineer] CWeapon::Process
     // @0x10036cfd8 reads the slot enable (+0x48) only before BeginFiring: a disabled slot runs its timers
-    i64 tgt = find_weapon_target(c, side, t, ts, w, ws);
+    i64 tgt;
+    {
+        FS_PROF(PR_FINDW);
+        tgt = find_weapon_target(c, side, t, ts, w, ws);
+    }
     ws.has_target = tgt >= 0;
     ws.target = tgt >= 0 ? tgt : 0;
     if (ws.has_target) {

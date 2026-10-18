@@ -77,13 +77,23 @@ void advance_sequence(Tower& t, i64 slot) {
 }
 
 std::vector<i64> runnable_slots(Tower& t, const TowerSpec& ts) {
+    std::vector<i64> out;
+    runnable_slots_into(t, ts, out);
+    return out;
+}
+
+// [C4a] runnable_slots into a caller's (scratch) vector: the common no-sequence case allocates nothing
+void runnable_slots_into(Tower& t, const TowerSpec& ts, std::vector<i64>& res) {
+    res.clear();
+    if (!ts.fires_in_sequence) {
+        for (auto& ws : t.weapons)
+            if (ws.present) res.push_back(ws.slot);
+        dpop(t.flags, K2::seq_groups);
+        return;
+    }
     std::vector<i64> slots;
     for (auto& ws : t.weapons)
         if (ws.present) slots.push_back(ws.slot);
-    if (!ts.fires_in_sequence) {
-        dpop(t.flags, K2::seq_groups);
-        return slots;
-    }
     const Val* cur = dget(t.flags, K2::seq_groups);
     // [C4a] flags["seq_groups"] already the spec's list of int tuples (the common case): nothing to rebuild
     bool same = cur && cur->t == Val::LIST && cur->l.size() == ts.firing_sequence.size();
@@ -114,15 +124,13 @@ std::vector<i64> runnable_slots(Tower& t, const TowerSpec& ts) {
         i64 s = grp[(size_t)(((p % n) + n) % n)];
         if (std::find(current.begin(), current.end(), s) == current.end()) current.push_back(s);
     }
-    std::vector<i64> out;
     for (i64 s : slots) {
-        if (std::find(current.begin(), current.end(), s) != current.end()) out.push_back(s);
+        if (std::find(current.begin(), current.end(), s) != current.end()) res.push_back(s);
         else if (std::find(listed.begin(), listed.end(), s) == listed.end()) {
             const WeaponSpec* w = ts.weapon(s);
-            if (w && w->manually_fired) out.push_back(s);
+            if (w && w->manually_fired) res.push_back(s);
         }
     }
-    return out;
 }
 
 static void process_tower(Ctx& c, Side& side, Tower& t) {
@@ -132,7 +140,9 @@ static void process_tower(Ctx& c, Side& side, Tower& t) {
     // [pw-sabotage] CBaseTower::ProcessWeapon 0x1002b2ddb: no weapon Process while not functionally enabled
     if (!t.mods.empty() && !functionally_enabled(t)) return;
     const TowerSpec& ts = spec_of(c.s, t);
-    for (i64 slot : runnable_slots(t, ts)) {
+    Scratch<i64> slots_s;  // [C4a]
+    runnable_slots_into(t, ts, *slots_s);
+    for (i64 slot : *slots_s) {
         if (slot < 0 || slot >= (i64)t.weapons.size()) continue;
         WeaponSt& ws = t.weapons[(size_t)slot];
         const WeaponSpec* w = ts.weapon(slot);

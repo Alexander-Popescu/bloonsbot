@@ -39,9 +39,11 @@ enum ProfId : int {
     PR_POP,
     PR_SPAWN_PROJ,
     PR_COMPACT,
+    PR_FINDW,
     PR_CNT_CELLS,  // counters only (calls = count): scan cells visited, scan rows visited, eligibility tests
     PR_CNT_ROWS,
     PR_CNT_ELIG,
+    PR_CNT_ALLOC,  // operator new calls inside the module (FS_PROFILE builds replace operator new to count them)
     PR_N
 };
 
@@ -49,6 +51,7 @@ enum ProfId : int {
 struct ProfAcc {
     double ns[PR_N] = {};
     uint64_t calls[PR_N] = {};
+    uint64_t allocs[PR_N] = {};  // operator new calls inside the scope (inclusive)
     uint64_t ticks = 0;
 };
 inline ProfAcc g_prof;
@@ -59,11 +62,12 @@ inline uint64_t prof_now() {
 }
 struct ProfScope {
     int id;
-    uint64_t t0;
-    explicit ProfScope(int i) : id(i), t0(prof_now()) {}
+    uint64_t t0, a0;
+    explicit ProfScope(int i) : id(i), t0(prof_now()), a0(g_prof.calls[PR_CNT_ALLOC]) {}
     ~ProfScope() {
         g_prof.ns[id] += (double)(prof_now() - t0);
         g_prof.calls[id]++;
+        g_prof.allocs[id] += g_prof.calls[PR_CNT_ALLOC] - a0;
     }
 };
 #define FS_PROF_CAT2(a, b) a##b

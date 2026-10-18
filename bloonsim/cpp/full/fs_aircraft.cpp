@@ -523,7 +523,9 @@ static void process_flying(Ctx& c, Side& side, Tower& a) {
     if (a.enabled) {
         recombine_if_dirty(c, side, a);
         i64 id = a.id;
-        for (i64 slot : runnable_slots(a, ts)) {
+        Scratch<i64> slots_s;  // [C4a]
+        runnable_slots_into(a, ts, *slots_s);
+        for (i64 slot : *slots_s) {
             if (slot < 0 || slot >= (i64)a.weapons.size()) continue;
             WeaponSt& ws = a.weapons[(size_t)slot];
             const WeaponSpec* w = ts.weapon(slot);

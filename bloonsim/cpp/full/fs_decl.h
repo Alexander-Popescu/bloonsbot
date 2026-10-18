@@ -205,6 +205,7 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w,
 
 void advance_sequence(Tower& t, i64 slot);
 std::vector<i64> runnable_slots(Tower& t, const TowerSpec& ts);  // towers.runnable_slots (also the AIRCRAFT phase)
+void runnable_slots_into(Tower& t, const TowerSpec& ts, std::vector<i64>& out);  // [C4a] the same, into `out`
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_aircraft.cpp (engine.aircraft, engine.subtowers aircraft phase; entry points in fs_aircraft.h) -- package 6

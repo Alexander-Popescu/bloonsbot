@@ -384,6 +384,18 @@ static PyGetSetDef SIM_GETSET[] = {
 // module
 // ------------------------------------------------------------------------------------------------------------
 
+#ifdef FS_PROFILE
+// [C4a] count the module's heap allocations (profile builds only; -fvisibility=hidden keeps the replacement local)
+void* operator new(size_t n) {
+    fs::g_prof.calls[fs::PR_CNT_ALLOC]++;
+    void* p = std::malloc(n ? n : 1);
+    if (!p) throw std::bad_alloc();
+    return p;
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
+#endif
+
 // [C4a] FS_PROFILE timers (fs_prof.h): prof_reset() clears them, prof_table() -> str (None without FS_PROFILE)
 static PyObject* mod_prof_reset(PyObject*, PyObject*) {
 #ifdef FS_PROFILE
@@ -398,20 +410,23 @@ static PyObject* mod_prof_table(PyObject*, PyObject*) {
         "AIRCRAFT", "CLEAN_TARGETS", "rest (profile/round end/income)", "  build_grid", "  select_target",
         "  rows_in_range", "  filter", "  find_target", "  scan_distance_grid", "  process_weapon", "  fire",
         "  process_projectile", "  projectile move", "  projectile collide", "  apply_damage", "  tick_statuses",
-        "  bloon move", "  pops / leaks / regrows", "  spawn_projectile", "  bloon compaction", "  # scan cells", "  # scan rows", "  # eligibility tests"};
+        "  bloon move", "  pops / leaks / regrows", "  spawn_projectile", "  bloon compaction", "  find_weapon_target", "  # scan cells", "  # scan rows", "  # eligibility tests", "  # operator new"};
     const fs::ProfAcc& a = fs::g_prof;
     double ticks = a.ticks ? (double)a.ticks : 1.0;
     std::string out;
     char line[200];
-    std::snprintf(line, sizeof line, "%-34s %10s %10s %12s\n", "phase / kernel", "us/tick", "calls/tick", "ns/call");
+    std::snprintf(line, sizeof line, "%-34s %10s %10s %12s %11s\n", "phase / kernel", "us/tick", "calls/tick", "ns/call",
+                  "allocs/tick");
     out += line;
     for (int i = 0; i < fs::PR_N; i++) {
         if (!a.calls[i]) continue;
-        std::snprintf(line, sizeof line, "%-34s %10.3f %10.2f %12.1f\n", names[i], a.ns[i] / ticks / 1000.0,
-                      (double)a.calls[i] / ticks, a.ns[i] / (double)a.calls[i]);
+        std::snprintf(line, sizeof line, "%-34s %10.3f %10.2f %12.1f %11.2f\n", names[i], a.ns[i] / ticks / 1000.0,
+                      (double)a.calls[i] / ticks, a.ns[i] / (double)a.calls[i], (double)a.allocs[i] / ticks);
         out += line;
     }
-    std::snprintf(line, sizeof line, "ticks: %llu\n", (unsigned long long)a.ticks);
+    std::snprintf(line, sizeof line, "ticks: %llu (sizeof Task %zu, Projectile %zu, Tower %zu, Val %zu)\n",
+                  (unsigned long long)a.ticks, sizeof(fs::Task), sizeof(fs::Projectile), sizeof(fs::Tower),
+                  sizeof(fs::Val));
     out += line;
     return PyUnicode_FromString(out.c_str());
 #else
