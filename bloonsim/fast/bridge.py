@@ -42,6 +42,8 @@ _NATIVE_STATUS_BITS = frozenset({_SPEED_BOOST, STATUS_FLAGS["BloonSpeedBoostEffe
 _SEND_FACTOR_KEYS = ("BloonCostMultiplier", "CamoCostMultiplier", "RegrowCostMultiplier", "IncomeNegativeMultiplier",
                      "IncomePositiveMultiplier")
 _NET_KINDS = frozenset({"sent_wave", "bloon_boost", "round_complete", "host_start_round", "net_tick", "lives"})
+#: [package 4] live task kinds of engine.modifiers / powers_economy run by fs_modifiers.cpp
+_MOD_TASK_KINDS = frozenset({"tower_modifier", "tower_modifier_round_duration"})
 _BOOST_PARAM_KEYS = frozenset({"source", "modifier_id"})
 
 
@@ -136,11 +138,12 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
         return tower_type_reason(root.type_name, tid)
     if t.kind != "tower" or t.parent_id is not None or t.children:
         return FallbackReason("tower_state", f"tower kind {t.kind}", tid)
-    if t.modifiers or t.bank is not None or t.store is not None:
-        return FallbackReason("tower_state", "tower modifiers / bank / store", tid)
+    # [package 4] the modifier stack and auras are native (fs_modifiers.cpp)
+    if t.bank is not None or t.store is not None:
+        return FallbackReason("tower_state", "tower bank / store", tid)
     if t.lifetime_left is not None or t.round_lifetime_left is not None:
         return FallbackReason("tower_state", "tower lifetime", tid)
-    if not set(t.flags) <= _FLAG_KEYS or t.flags.get("has_aura"):
+    if not set(t.flags) <= _FLAG_KEYS:
         return FallbackReason("tower_state", f"tower flags {sorted(set(t.flags) - _FLAG_KEYS)}", tid)
     # [tv2-dartling] manual-target firing (CWeapon::Fire 0x10036decb) is native since the wave-1 re-sync
     for ws in t.weapons:
@@ -152,7 +155,10 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
 def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
     from bloonsim.fast.static import SpecUnsupported, ensure_spec
 
-    if getattr(task, "kind", None) != "projectile":
+    kind = getattr(task, "kind", None)
+    if kind in _MOD_TASK_KINDS:
+        return None  # [package 4] TowerModifier live tasks (fs_modifiers.cpp); their towers are checked as towers
+    if kind != "projectile":
         return FallbackReason("task", f"live task {getattr(task, 'kind', type(task).__name__)}")
     owner = getattr(task, "owner_tower", None)
     ref, path = task.task_ref
@@ -160,8 +166,6 @@ def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
         return FallbackReason("task", "projectile reference", owner)
     if not tower_type_native(ref[1]):
         return tower_type_reason(ref[1], owner)
-    if task.modifier_snapshot:
-        return FallbackReason("task", "projectile modifier snapshot", owner)
     pr = task.private
     if "task" in pr or "rbe_max" in pr:
         return FallbackReason("task", "projectile kind", owner)
@@ -391,17 +395,61 @@ def _tower_pack(gd: "GameData", t: Any) -> tuple:
                 w.cooldown_override, w.sequence_pos, w.private) for w in t.weapons]
     return (t.id, t.type_name, t.x, t.y, tuple(t.upgrade_seq), t.kind, t.parent_id, list(t.children), t.owner,
             t.placed_tick, t.total_spent, t.targeting, t.aim_point, t.rng_state, weapons, bool(t.modifiers_dirty),
-            bool(t.enabled), t.flags, spec)
+            bool(t.enabled), t.flags, spec, _mods_pack(t.modifiers))
+
+
+def _mods_pack(mods: Any) -> list:
+    """engine.modifiers.ModifierInstance list / tuple -> fs_modifiers.cpp mod_from packs."""
+    return [(m.insertion_id, m.level, m.source, m.values, bool(m.is_aura), bool(m.terminate_on_upgrade),
+             bool(m.terminate_on_target_change), m.params, m.task_id) for m in mods]
+
+
+def _mod_unpack(t: tuple) -> Any:
+    from bloonsim.engine.modifiers import ModifierInstance
+
+    return ModifierInstance(insertion_id=t[0], level=t[1], source=t[2], values=t[3], is_aura=t[4],
+                            terminate_on_upgrade=t[5], terminate_on_target_change=t[6], params=t[7], task_id=t[8])
+
+
+def _modtask_pack(t: Any) -> tuple:
+    """TowerModifierTask / RoundDurationState -> fs_modifiers.cpp modtask_from packs."""
+    if t.kind == "tower_modifier_round_duration":
+        return (t.kind, t.id, t.modifier_task, t.end_round, t.power, bool(t.alive), bool(t.remove_on_round_end))
+    return (t.kind, t.id, t.owner_player, t.source_name, t.source_tower, t.level, t.values, t.range, t.origin,
+            t.duration, t.elapsed, bool(t.is_aura), bool(t.use_range_modifier), bool(t.replaces_level),
+            bool(t.stackable), bool(t.terminate_on_upgrade), bool(t.terminate_on_target_change),
+            bool(t.modify_new_towers), bool(t.apply_to_user), t.tower_filter, t.weapon_slot, tuple(t.task_path),
+            t.created_upgrades, t.created_targeting, t.power, list(t.targets), list(t.seen), bool(t.moving_power),
+            bool(t.src_enabled), bool(t.alive))
+
+
+def _modtask_unpack(t: tuple) -> Any:
+    if t[0] == "tower_modifier_round_duration":
+        from bloonsim.engine.tasks.powers_economy import RoundDurationState
+
+        return RoundDurationState(id=t[1], modifier_task=t[2], end_round=t[3], power=t[4], alive=t[5],
+                                  remove_on_round_end=t[6])
+    from bloonsim.engine.modifiers import TowerModifierTask
+
+    return TowerModifierTask(
+        id=t[1], owner_player=t[2], source_name=t[3], source_tower=t[4], level=t[5], values=t[6], range=t[7],
+        origin=t[8], duration=t[9], elapsed=t[10], is_aura=t[11], use_range_modifier=t[12], replaces_level=t[13],
+        stackable=t[14], terminate_on_upgrade=t[15], terminate_on_target_change=t[16], modify_new_towers=t[17],
+        apply_to_user=t[18], tower_filter=t[19], weapon_slot=t[20], task_path=t[21], created_upgrades=t[22],
+        created_targeting=t[23], power=t[24], targets=t[25], seen=t[26], moving_power=t[27], src_enabled=t[28],
+        alive=t[29])
 
 
 def _task_pack(gd: "GameData", p: Any) -> tuple:
     from bloonsim.fast.static import ensure_spec
 
+    if p.kind in _MOD_TASK_KINDS:
+        return _modtask_pack(p)
     ref, path = p.task_ref
     spec = ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
     return (p.id, p.owner_tower, p.owner_player, spec, int(ref[3]), tuple(path), p.x, p.y, p.prev_x, p.prev_y,
             p.heading, p.speed, bool(p.alive), p.travelled, p.elapsed, p.pierce_left, bool(p.landed), p.target_bloon,
-            bool(p.can_hit_camo), list(p.hit_moabs), p.private)
+            bool(p.can_hit_camo), list(p.hit_moabs), p.private, _mods_pack(p.modifier_snapshot))
 
 
 def _side_pack(side: Any, gd: "GameData") -> tuple:
@@ -555,17 +603,21 @@ def _tower_unpack(t: tuple) -> Any:
                            private=w[10]) for w in t[14]]
     return TowerState(id=t[0], type_name=t[1], x=t[2], y=t[3], upgrade_seq=t[4], kind=t[5], parent_id=t[6],
                       children=t[7], owner=t[8], placed_tick=t[9], total_spent=t[10], targeting=t[11], aim_point=t[12],
-                      rng_state=t[13], weapons=weapons, modifiers=[], modifiers_dirty=t[15], enabled=t[16], bank=None,
-                      store=None, lifetime_left=None, round_lifetime_left=None, flags=t[17])
+                      rng_state=t[13], weapons=weapons, modifiers=[_mod_unpack(m) for m in t[19]],
+                      modifiers_dirty=t[15], enabled=t[16], bank=None, store=None, lifetime_left=None,
+                      round_lifetime_left=None, flags=t[17])
 
 
 def _task_unpack(t: tuple) -> Any:
     from bloonsim.engine.projectiles import ProjectileState
 
+    if isinstance(t[0], str):
+        return _modtask_unpack(t)
     return ProjectileState(id=t[0], owner_tower=t[1], owner_player=t[2], task_ref=(t[3], t[4]), x=t[5], y=t[6],
                            prev_x=t[7], prev_y=t[8], heading=t[9], speed=t[10], kind="projectile", alive=t[11],
                            travelled=t[12], elapsed=t[13], pierce_left=t[14], landed=t[15], target_bloon=t[16],
-                           can_hit_camo=t[17], hit_moabs=t[18], modifier_snapshot=(), private=t[19])
+                           can_hit_camo=t[17], hit_moabs=t[18], modifier_snapshot=tuple(_mod_unpack(m) for m in t[20]),
+                           private=t[19])
 
 
 def _player_unpack(p: Any, t: tuple) -> None:

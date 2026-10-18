@@ -136,6 +136,7 @@ def build_pack(gd: "GameData") -> dict[str, Any]:
 
 #: TaskNode codes (bloonsim/cpp/full/fs.h TaskType; the run_task registry in fs_tasks.cpp)
 TT_COSMETIC, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS = range(6)
+TT_TOWER_MODIFIER = 40  # package 4 (fs_modifiers.cpp)
 #: Projectile movement codes (fs.h MoveType; the movement registry in fs_projectiles.cpp)
 MV_NONE, MV_FORWARD = 0, 1
 
@@ -169,7 +170,7 @@ NATIVE_MV_KEYS: frozenset[str] = frozenset({"type", "fdir", "cutoff"})
 #: Task types the spec compiler refuses today, by the wave-2 file expected to port them (documentation; any other
 #: unknown type is refused too)
 WAVE2_TASK_TYPES: dict[str, str] = {
-    "StatusEffect (with a Status)": "fs_status.cpp", "TowerModifier": "fs_modifiers.cpp",
+    "StatusEffect (with a Status)": "fs_status.cpp", "TowerModifier.Area / RoundDuration": "fs_modifiers.cpp",
     "Collectable": "fs_collectables.cpp", "LaunchAircraft": "fs_aircraft.cpp", "RandomFire": "fs_tasks.cpp",
     "TimerFire": "fs_tasks.cpp", "ChainTasks": "fs_tasks.cpp", "DamageSpread": "fs_tasks.cpp",
     "RayIntersect": "fs_tasks.cpp", "Harpoon": "fs_projectiles.cpp", "RBEProjectile": "fs_projectiles.cpp",
@@ -285,7 +286,32 @@ def _c_aoe(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dic
     if float(p.get("Duration", 0.0) or 0.0) > 0.0:
         raise SpecUnsupported("AreaOfEffect.Duration")  # TODO(wave 2): live "aoe" tasks
     d.update(code=TT_AOE, range=float(p.get("Range", 0.0)), can_hit_lead=p.get("CanHitLead", True) is not False,
-             sort=bool(p.get("Sort")), max_targets=int(p.get("MaxTargets", -1)))
+             sort=bool(p.get("Sort")), max_targets=int(p.get("MaxTargets", -1)),
+             use_range_modifier=bool(p.get("UseRangeModifier")))
+
+
+def _c_tower_modifier(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.modifiers.fire_tower_modifier's task parameters (fs_modifiers.cpp fire_tower_modifier). The child tasks
+    (Effects) are not run by the handler."""
+    from bloonsim.engine.modifiers import parse_modifier_values
+
+    p = task.params
+    if "Area" in p:
+        raise SpecUnsupported("TowerModifier.Area")  # report_unimplemented in the reference
+    if p.get("RoundDuration") is not None:
+        raise SpecUnsupported("TowerModifier.RoundDuration")  # power tasks only (powers_economy.attach_round_duration)
+    raw = p.get("Duration")
+    atu = p.get("ApplyToUserTower")
+    d.update(code=TT_TOWER_MODIFIER, level=int(p.get("PriorityLevel", 0)),
+             duration=f32(float(raw)) if raw is not None and float(raw) > 0 else None,
+             values=parse_modifier_values(p.get("Modifier")), range=f32(float(p.get("Range", 0.0))),
+             target_is_wto=bool(p.get("TargetIsWeaponTaskOrigin")),
+             apply_to_user=bool(atu) if atu is not None else False,  # UnknownsConfig.apply_to_user_tower_default
+             replaces_level=bool(p.get("ReplacesPriorityLevel", False)), stackable=bool(p.get("Stackable", True)),
+             term_upg=bool(p.get("TerminateOnUserUpgrade", False)),
+             term_tgt=bool(p.get("TerminateOnUserTargetChange", False)),
+             modify_new=bool(p.get("ModifyNewlySpawnedTowers", True)),
+             tower_filter=dict(p.get("TargetingFilter") or {}))
 
 
 def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
@@ -301,9 +327,10 @@ def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
     radius = p.get("Radius")
     if radius is None:
         radius = _default_radius(gd, weapon, path, task)
-    lifetime = None
+    lifetime = lifetime_raw = None
     if p.get("HasLimitedDuration", "LimitedDuration" in p) and "LimitedDuration" in p:
-        lifetime = f32(float(p["LimitedDuration"]))
+        lifetime_raw = float(p["LimitedDuration"])  # the base of Mod.ProjectileLifetime
+        lifetime = f32(lifetime_raw)
     spread = p.get("SpreadAngle")
     direction = None
     if mtype == "Forward" and "Direction" in mv:
@@ -318,7 +345,8 @@ def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
              ignore_status_v=tuple(p.get("IgnoreStatusEffect") or ()),
              ignore=_status_names_filter(p.get("IgnoreStatusEffect")),
              filter=compile_filter(gd, p.get("TargetingFilter")), filter_v=p.get("TargetingFilter"),
-             lifetime=lifetime, terminate_on_zero=bool(p.get("TerminateOnZeroPersists", True)),
+             lifetime=lifetime, lifetime_raw=lifetime_raw,
+             terminate_on_zero=bool(p.get("TerminateOnZeroPersists", True)),
              remove_on_round_end=bool(p.get("RemoveOnRoundEnd", False)),
              grows_on_round_end=bool(p.get("GrowsOnRoundEnd", False)),
              amount_to_grow=int(p.get("AmountToGrow", 0)), max_growth=int(p.get("MaxGrowth", 0)),
@@ -336,7 +364,7 @@ def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
 
 #: TaskSpec.type -> compiler (fills the node dict). A type missing here is refused ("task:<type>"): WAVE2_TASK_TYPES.
 NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire, "AreaOfEffect": _c_aoe,
-                                  "Projectile": _c_projectile}
+                                  "Projectile": _c_projectile, "TowerModifier": _c_tower_modifier}
 
 
 def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict[str, Any]:

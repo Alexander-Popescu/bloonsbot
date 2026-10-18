@@ -61,6 +61,7 @@ static void run_proj_children(Ctx& c, Side& side, Projectile& p, const std::vect
         t.has_heading = true; t.heading = p.heading;
         t.can_hit_camo = p.can_hit_camo;
         t.ug_ok = p.underground_ok;
+        t.snap = p.snap;
         run_task(c, task.children[i], t);
     }
 }
@@ -272,7 +273,7 @@ static void step_world(Side& side, Projectile& p, double sx, double sy) {
 // CForwardMovement::Process @0x1003f4f3e (engine.projectiles._move_forward)
 static void move_forward(Ctx& c, Side& side, Projectile& p, Task& task) {
     const TaskNode& n = *p.node;
-    double spd = f32(p.speed);  // snap_value_p: identity without a modifier snapshot
+    double spd = f32(snap_value(p.snap, KM::ProjectileSpeed, p.speed));  // snap_value_p
     if (spd != 0.0) {
         double dx, dy;
         if (p.has_fdir && p.fdh == p.heading) {  // the stored game direction (spawn_projectile), unless re-aimed
@@ -319,7 +320,7 @@ void process_projectile(Ctx& c, Side& side, Task& task) {
     move(c, side, p, task);
     if (!task.alive) return;
     p.elapsed = f32(p.elapsed + DT);
-    if (p.node->has_lifetime && p.elapsed > p.node->lifetime) terminate(c, side, p, task);
+    if (p.has_lt && p.elapsed > p.lt) terminate(c, side, p, task);  // private["lifetime"] (strict >)
 }
 
 // engine.projectiles.on_round_ended (CProjectile::HandleEvent(CRoundEndedEvent))
@@ -369,10 +370,14 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
             heading = std::atan2(sdx, -sdy);
         }
     }
+    // [WS9][merge] CProjectile::FireAt 0x10041a06c-0x10041a0b8: !ForcePersists -> CalculatePoppingPower (the
+    // fire-time snapshot's Mod.PoppingPower, then max(p, 1)); ForcePersists keeps NumPersists verbatim
     i64 np = n.num_persists;
     if (np != -1) {
-        if (!n.force_persists) np = std::max(np, (i64)1);
+        if (!n.force_persists) np = std::max(py_int(snap_value(t.snap, KM::PoppingPower, (double)np)), (i64)1);
     }
+    bool has_lt = n.has_lifetime;  // f32(Mod.ProjectileLifetime(LimitedDuration))
+    double lt = has_lt ? f32(snap_value(t.snap, KM::ProjectileLifetime, n.lifetime_raw)) : 0.0;
     Task task;
     task.kind = TK_PROJECTILE;
     Projectile& p = task.p;
@@ -393,6 +398,9 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
     p.can_hit_camo = t.can_hit_camo;
     p.radius = n.radius;
     p.underground_ok = t.ug_ok;
+    p.snap = t.snap;
+    p.has_lt = has_lt;
+    p.lt = lt;
     p.has_weapon_slot = t.has_slot;
     p.weapon_slot = t.weapon_slot;
     Dict& pr = p.priv;
@@ -407,7 +415,7 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
     pr.push_back(KV{K2::ignore_status, n.ignore_status_v});
     pr.push_back(KV{K2::filter, n.filter_v});
     pr.push_back(KV{K2::underground_ok, Val::bo(t.ug_ok)});
-    pr.push_back(KV{K2::lifetime, Val::opt_fl(n.has_lifetime, n.lifetime)});
+    pr.push_back(KV{K2::lifetime, Val::opt_fl(has_lt, lt)});
     pr.push_back(KV{K2::terminate_on_zero, Val::bo(n.terminate_on_zero)});
     pr.push_back(KV{K2::remove_on_round_end, Val::bo(n.remove_on_round_end)});
     pr.push_back(KV{K2::grows_on_round_end, Val::bo(n.grows_on_round_end)});
@@ -446,7 +454,7 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
         m.push_back(KV{K2::fdir, Val::tuple({Val::fl(fx), Val::fl(fy), Val::fl(p.heading)})});
         if (n.has_cutoff) {
             p.has_cutoff = true;
-            p.cutoff = f32(f32(n.cutoff_raw));
+            p.cutoff = f32(snap_value(t.snap, KM::ProjectileCutOff, f32(n.cutoff_raw)));  // Mod.ProjectileCutOff
             m.push_back(KV{K2::cutoff, Val::fl(p.cutoff)});
         }
     }

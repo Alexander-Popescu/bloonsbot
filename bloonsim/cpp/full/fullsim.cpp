@@ -19,6 +19,7 @@
 #include "fs_projectiles.cpp"
 #include "fs_weapons.cpp"
 #include "fs_towers.cpp"
+#include "fs_modifiers.cpp"
 
 namespace fs {
 
@@ -287,6 +288,7 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     using namespace fs;
     init_keys();
     init_keys2();
+    init_keys_mod();
     DataType.tp_name = "bloonsim._cfull.Data";
     DataType.tp_basicsize = sizeof(PyData);
     DataType.tp_flags = Py_TPFLAGS_DEFAULT;
@@ -310,7 +312,8 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     PyModule_AddObject(m, "Sim", (PyObject*)&SimType);
     // bump with every pack-format change; bloonsim/fast ignores a stale build
     // 3: spawner tuple without head_starts_next_tick (G4); 4: tower spec packs with fire positions, TargetsIndependently,
-    // MultiFire offset angles (wave 1 re-sync)
-    PyModule_AddIntConstant(m, "ABI", 4);
+    // MultiFire offset angles (wave 1 re-sync); 5: tower / projectile packs carry modifiers / snapshots, modifier
+    // live-task packs, TowerModifier nodes, AoE use_range_modifier, projectile lifetime_raw (package 4)
+    PyModule_AddIntConstant(m, "ABI", 5);
     return m;
 }

@@ -114,7 +114,10 @@ static void do_damage(Ctx& c, const TaskNode& n, TCtx& t) {
     Side& side = *t.side;
     if (!side.bloons.alive[t.hit_row]) return;
     Tower* tw = tctx_tower(t);
-    apply_damage(c, side, t.hit_row, n.amount, n.damage_type, false, tw != nullptr, tw ? tw->id : 0);
+    // Mod.Damage(Amount) and the CanPopAllBloons flag on the fire-time snapshot (fs_modifiers.cpp)
+    i64 amount = py_int(snap_value(t.snap, KM::Damage, (double)n.amount));
+    bool can_pop_all = snap_flag(t.snap, KM::CanPopAllBloons, false);
+    apply_damage(c, side, t.hit_row, amount, n.damage_type, can_pop_all, tw != nullptr, tw ? tw->id : 0);
 }
 
 struct AoeChange {
@@ -133,7 +136,9 @@ static void do_aoe(Ctx& c, const TaskNode& n, TCtx& t) {
     const Data& d = c.d;
     double cx = f32(t.ox), cy = f32(t.oy);
     std::vector<i64> rows;
-    rows_in_range(d, side, cx, cy, n.range, t.can_hit_camo, t.ug_ok, &rows);  // UseRangeModifier: identity
+    double rng = n.range;  // float(Range)
+    if (n.use_range_modifier) rng = snap_value(t.snap, KM::TargetRange, rng);  // Mod.TargetRange on the snapshot
+    rows_in_range(d, side, cx, cy, rng, t.can_hit_camo, t.ug_ok, &rows);
     const Bloons& b = side.bloons;
     // [tv2-glue] engine.tasks.core._aoe_weapon_filter: the owning weapon's TargetingFilter, before Sort / MaxTargets
     // (CAreaOfEffectTask::FireAt 0x10039bb0f-0x10039bc4b)
@@ -197,7 +202,7 @@ static i64 acquire_target(Ctx& c, TCtx& t, double ax, double ay, const std::vect
     Tower* tw = tctx_tower(t);
     if (tw && t.has_slot) {
         const WeaponSpec* w = spec_of(c.s, *tw).weapon(t.weapon_slot);
-        if (w) rng = w->target_range;
+        if (w) rng = f32(mod_value(tw->mods, KM::TargetRange, w->target_range));  // weapons.weapon_range
     }
     std::vector<i64> rows;
     rows_in_range(c.d, side, ax, ay, rng, t.can_hit_camo, t.ug_ok, &rows);
@@ -215,9 +220,10 @@ static void do_multifire(Ctx& c, const TaskNode& n, TCtx& t) {
     Side& side = *t.side;
     Bloons& b = side.bloons;
     i64 n0 = n.fire_count;
-    i64 cnt = n0;  // Mod.FireCount: identity without modifiers
+    i64 cnt = py_int(snap_value(t.snap, KM::FireCount, (double)n0));  // Mod.FireCount on the snapshot
     if (cnt <= 0) return;
     double inc_deg = f32(n.angle_increment);
+    if (cnt != n0 && cnt >= 2) inc_deg = f32(f32(f32((double)n0) * inc_deg) / f32((double)(cnt - 1)));
     double base = n.aim_at_target ? (t.has_heading ? t.heading : 0.0) : PI_D / 2;  // sim heading of `local`
     double init = n.initial_offset * DEG_TO_RAD;
     double inc = inc_deg * DEG_TO_RAD;
@@ -328,7 +334,7 @@ static void do_multifire(Ctx& c, const TaskNode& n, TCtx& t) {
 
 // engine.tasks.run_task: the fire-time registry. Every TaskType code here is compiled by bloonsim/fast/static.py
 // (_node); a type without a case is refused there (SpecUnsupported "task:<type>"), so the default is unreachable.
-// TODO(wave 2): StatusEffect with a Status (fs_status.cpp), TowerModifier (fs_modifiers.cpp), Collectable / bank
+// TODO(wave 2): StatusEffect with a Status (fs_status.cpp), Collectable / bank
 // (fs_collectables.cpp), LaunchAircraft (fs_aircraft.cpp), RandomFire / TimerFire / ChainTasks / DamageSpread /
 // RayIntersect / Effect with sub-tasks, MultiFire ShotDelay, AreaOfEffect Duration (live "aoe" / "timer" kinds)
 void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
@@ -339,6 +345,7 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_DAMAGE: do_damage(c, node, t); return;
         case TT_MULTIFIRE: do_multifire(c, node, t); return;
         case TT_AOE: do_aoe(c, node, t); return;
+        case TT_TOWER_MODIFIER: fire_tower_modifier(c, node, t); return;  // fs_modifiers.cpp
         default: return;  // unreachable: refused by the spec compiler
     }
 }
@@ -347,12 +354,14 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
 // live tasks: phases TASKS / CLEAN_TARGETS, the round-end hook
 // ------------------------------------------------------------------------------------------------------------
 
-// one live task's Process: the live-kind registry (engine.tasks.LIVE_PROCESSORS). Only projectiles are imported
-// (bloonsim/fast/static.py task_reason refuses the other kinds).
-// TODO(wave 2): "aoe", "timer", "tower_modifier", "collectable", "chain", "randomfire", ... (one TaskKind each)
+// one live task's Process: the live-kind registry (engine.tasks.LIVE_PROCESSORS). Projectiles and the modifier kinds
+// are imported (bloonsim/fast/bridge.py _task_reason refuses the other kinds).
+// TODO(wave 2): "aoe", "timer", "collectable", "chain", "randomfire", ... (one TaskKind each)
 static void process_live(Ctx& c, Side& side, Task& task) {
     switch (task.kind) {
         case TK_PROJECTILE: process_projectile(c, side, task); return;
+        case TK_TOWER_MODIFIER: process_tower_modifier_task(c, side, task); return;  // fs_modifiers.cpp
+        case TK_ROUND_DURATION: process_round_duration(c, side, task); return;
         default: return;  // unreachable
     }
 }
@@ -389,6 +398,7 @@ void clean_targets(Ctx& c) {
     const Bloons& b = side.bloons;
     const std::vector<float>& lut = side.ms->lut;  // bloons._route_lut (route_length_lut, NaN = no route)
     for (auto& t : side.tasks) {
+        if (t.kind != TK_PROJECTILE) continue;  // the modifier kinds have no target_bloon
         Projectile& p = t.p;
         if (!p.has_target) continue;
         i64 r = b.row_of(p.target_bloon);
@@ -405,16 +415,14 @@ void clean_targets(Ctx& c) {
 void tasks_on_round_end(Ctx& c, int slot) {
     Side& side = c.s.sides[slot];
     size_t n = side.tasks.size(), np = side.pending_tasks.size();
-    for (size_t i = 0; i < n; i++) {
-        Task& t = side.tasks[i];
-        if (!t.alive) continue;
-        on_round_ended(c, side, t);
-    }
-    for (size_t i = 0; i < np; i++) {
-        Task& t = side.pending_tasks[i];
-        if (!t.alive) continue;
-        on_round_ended(c, side, t);
-    }
+    // other kinds opt in with remove_on_round_end (silent): TowerModifierTask has none, RoundDurationState False
+    auto one = [&](Task& t) {
+        if (!t.alive) return;
+        if (t.kind == TK_PROJECTILE) on_round_ended(c, side, t);
+        else if (t.kind == TK_ROUND_DURATION && t.rd->remove_on_round_end) t.alive = false;
+    };
+    for (size_t i = 0; i < n; i++) one(side.tasks[i]);
+    for (size_t i = 0; i < np; i++) one(side.pending_tasks[i]);
 }
 
 }  // namespace fs
