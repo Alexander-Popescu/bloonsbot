@@ -764,6 +764,7 @@ int data_add_spec(Data* D, PyObject* key, PyObject* d) {
     }
     if (!life_from(d, ts.get())) return -1;  // [C3] fs_actions.cpp
     if (!air_spec_from(d, &ts->air)) return -1;  // package 6 fs_aircraft.cpp
+    if (!power_spec_from(d, ts.get())) return -1;  // package 8 fs_powers.cpp
     int idx = (int)D->specs.size();
     D->specs.push_back(std::move(ts));
     D->spec_index.emplace(k, idx);
@@ -1192,6 +1193,7 @@ static PyObject* task_to(const Data& d, const Task& task) {
     std::vector<i64> path(p.path.begin(), p.path.end());
     const WeaponSpec* w = d.specs[p.spec]->weapon(p.ref_slot);
     PyObject* ref = val_to_py(w->ref);
+    if (PyTuple_Check(ref) && PyTuple_GET_SIZE(ref) == 0) path.clear();  // [package 8] no reference: task_ref ((), ())
     return Py_BuildValue("(LLLNNddddddOddLONONNN)", p.id, p.owner_tower, p.owner_player, ref, ints_to_tuple(path), p.x,
                          p.y, p.prev_x, p.prev_y, p.heading, p.speed, task.alive ? Py_True : Py_False, p.travelled,
                          p.elapsed, p.pierce_left, p.landed ? Py_True : Py_False,

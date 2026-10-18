@@ -60,6 +60,7 @@ struct ModNodeSpec {
     bool target_is_wto = false;  // TargetIsWeaponTaskOrigin
     bool apply_to_user = false;  // ApplyToUserTower (default UnknownsConfig.apply_to_user_tower_default = False)
     bool replaces_level = false, stackable = true, term_upg = false, term_tgt = false, modify_new = true;
+    bool modify_moving = true;  // [package 8] ModifyMovingTowers (default true; read for power-fired tasks only)
     Val tower_filter;  // dict(TargetingFilter or {})
     TowerFilter flt;
 };

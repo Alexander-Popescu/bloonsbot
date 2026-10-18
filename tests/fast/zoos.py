@@ -43,6 +43,10 @@ class Zoo:
     loadout: tuple[str, ...] | None = None  # None = ``towers`` (three distinct types)
     ticks: int = 600  # default length of a diff run
     prelude: tuple[str, ...] = ()  # "tower_boost" / "abilities": one Python tick before the zoo starts
+    # [package 8] "Power@offset[@frac]": ActivatePower by both players at the zoo's tick + offset (natively applied);
+    # the powers' trackers are added and ready; a placed (PlacementMode Tower) power drops at the point ``frac``
+    # (default 0.3) along the field's first route
+    powers: tuple[str, ...] = ()
 
 
 TOWER_BOOST = "TowerPower_Boost"
@@ -107,6 +111,19 @@ FIXED: dict[str, Zoo] = {
     # package 2 x 6: aircraft Target projectiles (Ace 3/0 Neva-Miss darts, Heli 4/x Apache missiles)
     "air_target": Zoo(("MonkeyAce@3/0", "HeliPilot@4/0", "MonkeyAce@3/0", "HeliPilot@4/2"), 0, 27, "park",
                       loadout=("MonkeyAce", "HeliPilot", "DartMonkey")),
+    # package 8 (fs_powers.cpp): powers activated inside the run (ready trackers, both players); the meta loadout's
+    # Tower Boost + Red Hot Spikes (a second boost before the cooldown is rejected, the third after it is accepted)
+    "power_meta": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 25, "park", ticks=2400,
+                      powers=("TowerPower_Boost@0", "TrackPower_RedHotSpikes@3@0.25", "TrackPower_RedHotSpikes@60@0.45",
+                              "TowerPower_Boost@600", "TrackPower_RedHotSpikes@900@0.6", "TowerPower_Boost@1810")),
+    "power_tower": Zoo(("MonkeyVillage@2/2", "DartMonkey", "TackTower"), 2, 26, "mine", ticks=1800,
+                       loadout=_MODS_LOADOUT,
+                       powers=("TowerPower_ImprovedBoost@0", "TowerPower_IntenseBoost@30", "TowerPower_LongBoost@60",
+                               "TowerPower_Empowered@90", "TowerPower_PopBoost@120", "TowerPower_RangeBoost@150")),
+    "power_track": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 27, "park", ticks=1800,
+                       powers=("TrackPower_BetterBundles@0@0.2", "TrackPower_EvenBetterBundles@20@0.3",
+                               "TrackPower_BestBundles@40@0.4", "TrackPower_MonkeyGlue@60@0.5",
+                               "TrackPower_LotsOfGlue@80@0.6", "TrackPower_MonkeyAcid@100@0.7")),
 }
 
 
@@ -190,9 +207,54 @@ def zoo_state(gd: Any, zoo: Zoo, core: str = "py", seed: int = 5) -> Any:
                                            power_elapsed=dict(elapsed)) for i in (0, 1)),
                   incoming_sends=(SENDS, SENDS), trust_positions=True)
     st = build_state(sc, gd)
+    if zoo.powers:
+        _ready_powers(gd, st, zoo.powers)
     if "begin_abilities" in zoo.prelude:
         _begin_abilities(gd, st)
     return run_prelude(gd, st, zoo.prelude) if set(zoo.prelude) - {"begin_abilities"} else st
+
+
+def _ready_powers(gd: Any, state: Any, entries: tuple[str, ...]) -> None:
+    """[package 8] Both players get a ready tracker (elapsed 1000) for every power named in ``entries``."""
+    from bloonsim.match.powers import init_trackers
+
+    names = list(dict.fromkeys(e.split("@")[0] for e in entries))
+    for p in state.players:
+        have = {t.power for t in p.powers}
+        p.powers = list(p.powers) + init_trackers(gd, tuple(n for n in names if n not in have))
+        for t in p.powers:
+            if t.power in names:
+                t.elapsed = 1000.0
+
+
+def power_point(gd: Any, map_name: str, player: int, frac: float) -> tuple[float, float]:
+    """[package 8] A drop point on field ``player``'s first route (the route vertex at ``frac`` of its length)."""
+    from bloonsim.engine.paths import side_routes
+    from bloonsim.unknowns import UnknownsConfig
+
+    side = MatchConfig(map_name=map_name, loadouts=(Loadout(()), Loadout(()))).map_sides[player]
+    routes = side_routes(gd, map_name, side, UnknownsConfig().link_flag_underground_bit)
+    r = routes[min(routes)]
+    j = int(frac * (len(r.xs) - 1))
+    return float(r.xs[j]), float(r.ys[j])
+
+
+def power_actions(gd: Any, zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
+    """[package 8] ``(submit tick, StampedAction)`` of the zoo's ``powers`` entries (both players)."""
+    from bloonsim.match.actions import ActivatePower, StampedAction
+
+    out = []
+    for e in zoo.powers:
+        parts = e.split("@")
+        name, off = parts[0], int(parts[1]) if len(parts) > 1 else 0
+        frac = float(parts[2]) if len(parts) > 2 else 0.3
+        pd = gd.powers[name]
+        for p in (0, 1):
+            x = y = None
+            if pd.placement_mode == "Tower":
+                x, y = power_point(gd, zoo.map, p, frac)
+            out.append((tick + off, StampedAction(tick=tick + off, player=p, seq=-1, action=ActivatePower(name, x, y))))
+    return sorted(out, key=lambda a: a[0])
 
 
 def _begin_abilities(gd: Any, state: Any) -> None:
@@ -284,10 +346,14 @@ def run_prelude(gd: Any, state: Any, prelude: tuple[str, ...]) -> Any:
     return m.state
 
 
-def zoo_actions(zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
-    """``(submit tick, StampedAction)`` of the zoo's opening actions (Bloon Boost on both fields)."""
+def zoo_actions(zoo: Zoo, tick: int, gd: Any = None) -> list[tuple[int, Any]]:
+    """``(submit tick, StampedAction)`` of the zoo's opening actions (Bloon Boost on both fields; [package 8] the
+    ``powers`` entries, which need ``gd``)."""
     from bloonsim.match.actions import ActivatePower, StampedAction
 
-    if not zoo.boost:
-        return []
-    return [(tick, StampedAction(tick=tick, player=p, seq=-1, action=ActivatePower(BLOON_BOOST))) for p in (0, 1)]
+    out = []
+    if zoo.boost:
+        out = [(tick, StampedAction(tick=tick, player=p, seq=-1, action=ActivatePower(BLOON_BOOST))) for p in (0, 1)]
+    if zoo.powers:
+        out = sorted(out + power_actions(gd, zoo, tick), key=lambda a: a[0])
+    return out

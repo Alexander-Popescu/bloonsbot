@@ -476,7 +476,7 @@ static bool native_kind(const State& s, const PendingAction& a) {
     if (a.kind == 2) {
         auto it = s.data->power_index.find(a.power);
         if (it == s.data->power_index.end()) return false;
-        return s.data->powers[it->second].category == K::Bloon;
+        return s.data->powers[it->second].category == K::Bloon || pw_native(*s.data, a.power);  // [pkg8] fs_powers
     }
     return false;
 }
@@ -564,6 +564,7 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
 }
 
 static ActionRes do_power(Ctx& c, const PendingAction& a) {
+    if (pw_native(c.d, a.power)) return pw_activate(c, a);  // [package 8] Tower / Track powers: fs_powers.cpp
     int player = (int)a.player;
     Player& p = c.s.players[player];
     PowerTracker* t = nullptr;

@@ -436,6 +436,7 @@ def _c_tower_modifier(gd: "GameData", weapon: Any, task: Any, path: tuple[int, .
              term_upg=bool(p.get("TerminateOnUserUpgrade", False)),
              term_tgt=bool(p.get("TerminateOnUserTargetChange", False)),
              modify_new=bool(p.get("ModifyNewlySpawnedTowers", True)),
+             modify_moving=bool(p.get("ModifyMovingTowers", True)),  # [package 8] moving_power of power tasks
              tower_filter=dict(p.get("TargetingFilter") or {}))
 
 

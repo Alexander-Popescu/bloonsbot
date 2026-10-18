@@ -144,6 +144,10 @@ struct TCtx {
     // [package 2] extra["inform_damage_amount"] (CRBELimitedProjectile::OnCollision -> InformDamageFromParentTask)
     bool has_inform = false;
     i64 inform_amount = 0;
+    // [package 8] extra["power"] (interned name, -1 = none) and the transient power tower (match.powers
+    // _fire_power_tasks: kind "power", not in side.towers; tctx_tower returns it)
+    int power = -1;
+    Tower* ptower = nullptr;
 };
 
 // engine.projectiles.fire_direction: extra["dir"] while its heading is the context's heading, else the float32 unit

@@ -1,0 +1,242 @@
+"""Package 8: the powers the full-tick C++ engine applies natively (``bloonsim/cpp/full/fs_powers.cpp``).  [pkg8]
+
+A power is native once its weapon (``match.powers.power_weapon``) compiles into a C++ spec (``static._weapon``, key
+``power|<TypeName>``) carrying a ``"power"`` entry (``fs_powers.h`` PowSpec) and its activation path is ported:
+
+* category **Tower** whose root tasks read no weapon target (``powers_tower._uses_target``) and are not Tower Mega
+  Boost: ``powers_tower.fire_tower_power_tasks`` with no tower (the Tower Boost family);
+* category **Track** with ``PlacementMode: Tower`` (Red Hot Spikes, Bundles, Glue, Lots Of Glue, Acid): the drop
+  point check, the transient power tower and ``powers_track.power_context`` (Red Hot Spikes: the legacy context).
+
+Every other power is refused with :func:`power_reason` (its ActivatePower tick runs on Python, a
+``FallbackReason("action", ...)`` from ``bridge.due_action_reason``). Power projectiles in an imported state (task
+reference ``("weapon", folder, file)``, or none with the TaskSpec in ``private["task"]``) map back to the power spec
+(:func:`projectile_ref`).
+"""
+
+from __future__ import annotations
+
+import math
+from typing import TYPE_CHECKING, Any
+
+from bloonsim.f32 import f32
+
+if TYPE_CHECKING:
+    from bloonsim.data.gamedata import GameData
+
+#: fs_powers.h PowKind
+PW_TOWER, PW_TRACK_PLACED = 1, 2
+#: weapon-target modes power_context scans with (other modes leave the weapon without a target)
+_TARGET_MODES = ("First", "Last", "Close", "Strong")
+
+
+def power_spec_key(name: str) -> str:
+    return f"power|{name}"
+
+
+def _memo(gd: "GameData") -> dict[str, Any]:
+    from bloonsim.fast.static import _SPECS
+
+    return _SPECS.setdefault(gd, {})
+
+
+def _launch_offset(gd: "GameData", type_name: str) -> tuple[float, float] | None:
+    """``weapons.launch_position``'s offset for a power tower (no upgrades, rotation 0), float32; None without a
+    sprite FirePosition (the tower position itself)."""
+    root = getattr(gd, "root", None)
+    if root is None:
+        return None
+    from bloonsim.data.fire_position import fire_position
+
+    tdef = gd.towers.get(type_name)
+    upf = (getattr(tdef, "raw", None) or {}).get("SpriteUpgradeDefinition")
+    fx, fy = fire_position(root, type_name, 0, 0, upf)
+    if fx == 0.0 and fy == 0.0:
+        return None
+    fx, fy = f32(fx), f32(fy)
+    a0 = f32(math.atan2(float(fy), float(fx)))
+    if a0 < 0.0:
+        a0 = f32(a0 + f32(2.0 * math.pi))
+    a = f32(f32(f32(f32(0.0) * f32(math.pi)) / f32(180.0)) + a0)
+    r = f32(math.sqrt(f32(f32(fx * fx) + f32(fy * fy))))
+    return (f32(r * f32(math.cos(a))), f32(r * f32(math.sin(a))))
+
+
+def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
+    """The C++ spec pack of power ``name`` (weapon slot 0 + the ``"power"`` entry); SpecUnsupported when the native
+    engine does not run it."""
+    from types import SimpleNamespace
+
+    from bloonsim.engine.tasks.powers_tower import MEGA_BOOST_POWER, _rules_raw, _uses_target
+    from bloonsim.engine.tasks.powers_track import LEGACY_CONTEXT_POWERS
+    from bloonsim.fast.static import SpecUnsupported, _weapon
+    from bloonsim.match.powers import _power_tower_seed, power_weapon
+    from bloonsim.unknowns import UnknownsConfig
+
+    pd = gd.powers.get(name)
+    if pd is None:
+        raise SpecUnsupported(f"unknown power {name}")
+    w = power_weapon(gd, pd)
+    if w is None:
+        raise SpecUnsupported(f"{name}: no weapon")
+    cat, mode = pd.category, pd.placement_mode
+    legacy = name in LEGACY_CONTEXT_POWERS
+    tower_type = pd.tower_type or pd.type_name
+    if cat == "Tower":
+        if name == MEGA_BOOST_POWER:
+            raise SpecUnsupported(f"{name}: seeded tower selection (powers_tower.mega_boost) not ported")
+        if _uses_target(w):
+            raise SpecUnsupported(f"{name}: weapon target (powers_tower.get_strongest_bloon) not ported")
+        kind, ref = PW_TOWER, ()
+    elif cat == "Track" and mode == "Tower" and pd.targeting_side != "Opponent":
+        kind = PW_TRACK_PLACED
+        ref = () if legacy else ("weapon", w.folder, w.file)
+        if legacy and not all(t.type == "Projectile" or t.type in ("Effect", "TextEffect", "AddChildSprite",
+                                                                   "ParticleEffect") for t in w.tasks):
+            raise SpecUnsupported(f"{name}: legacy context with non-projectile root tasks")
+    else:
+        raise SpecUnsupported(f"{name}: category {cat} / PlacementMode {mode} / TargetingSide {pd.targeting_side} "
+                              f"not ported")
+    weapon = _weapon(gd, w, ref)  # SpecUnsupported for task types the C++ engine does not run
+    unk = UnknownsConfig()
+    seed = _power_tower_seed(SimpleNamespace(unknowns=unk, report_unknown=lambda *a: None), pd)
+    fp = None
+    target_mode = None
+    target_range = 0.0
+    camo = ug = False
+    launch = None
+    if kind == PW_TRACK_PLACED:
+        td = gd.towers.get(tower_type)
+        if td is not None:  # (None: _track_power_placement_ok refuses every drop point; so does fs_powers.cpp)
+            fp = (bool(td.can_be_placed_in_water), bool(td.can_be_placed_on_land), bool(td.can_be_placed_on_path),
+                  bool(td.can_be_placed_anywhere), bool(td.can_be_overlapped), float(td.placement_radius),
+                  float(td.placement_w), float(td.placement_h))
+        if not legacy:
+            from bloonsim.engine.towers import TowerState, tower_field
+            from bloonsim.engine.weapons import weapon_camo, weapon_range
+
+            tower = TowerState(id=0, type_name=tower_type, x=0.0, y=0.0, kind="power")
+            m = w.params.get("SelfTargetMode") or tower_field(gd, tower, "TargetingMode", "First") or "First"
+            target_mode = str(m) if m in _TARGET_MODES else None
+            target_range = float(weapon_range(tower, w))
+            camo = bool(weapon_camo(gd, tower, w))
+            if unk.can_target_underground != "weapon_flag_only":
+                raise SpecUnsupported("UnknownsConfig.can_target_underground")
+            ug = bool(w.params.get("CanTargetUnderground", False))
+            launch = _launch_offset(gd, tower_type)
+    pos = None if pd.placement_position is None else (float(pd.placement_position[0]),
+                                                      float(pd.placement_position[1]))
+    life = {"reason": "power", "targeting": "First", "tf_mode": None, "avail": [], "allowed": [], "placement_seq": [],
+            "rotates": False, "has_aura": False, "swapped_last": [], "active_slots": [True], "sets_target_mode": False,
+            "placement_radius": 0.0, "new_ammo": [None]}
+    return {
+        "type_name": tower_type, "can_target_camo": False, "target_is_weapon_origin": False,
+        "fires_in_sequence": False, "firing_sequence": [], "can_spot_for_towers": False,
+        "use_default_range_circle": False, "default_range_size": 0.0, "fire_pos": None, "placement_radius": 0.0,
+        "weapons": [weapon], "life": life,
+        "power": {"name": name, "category": str(cat), "kind": kind, "legacy": legacy,
+                  "ignore_default": bool(_rules_raw(gd, "TowerBoostIgnoreDefaultBehaviour", False)),
+                  "tower_type": tower_type, "seed": int(seed), "fp": fp, "pos": pos, "roots": tuple(w.tasks),
+                  "launch": launch, "target_mode": target_mode, "target_range": target_range, "camo": camo,
+                  "ug": ug},
+    }
+
+
+def ensure_power_spec(gd: "GameData", data: Any, name: str) -> int:
+    """The spec index of power ``name`` in ``data`` (compiled once); SpecUnsupported when it is not native."""
+    from bloonsim.fast.static import SpecUnsupported
+
+    memo = _memo(gd)
+    key = power_spec_key(name)
+    hit = memo.get(key)
+    if isinstance(hit, int):
+        return hit
+    if isinstance(hit, str):
+        raise SpecUnsupported(hit)
+    try:
+        pack = compile_power_spec(gd, name)
+    except SpecUnsupported as e:
+        memo[key] = str(e)
+        raise
+    idx = data.add_spec(key, pack)
+    memo[key] = idx
+    return idx
+
+
+def power_reason(gd: "GameData", name: str) -> str | None:
+    """None when ActivatePower(``name``) is applied natively, else why not."""
+    from bloonsim.fast.static import SpecUnsupported, data_for
+
+    try:
+        ensure_power_spec(gd, data_for(gd), name)
+    except SpecUnsupported as e:
+        return str(e)
+    return None
+
+
+def native_power(gd: "GameData", name: str) -> bool:
+    return power_reason(gd, name) is None
+
+
+def _power_of_weapon(gd: "GameData", ref: tuple) -> str | None:
+    """The native power whose weapon reference ``("weapon", folder, file)`` is ``ref``."""
+    from bloonsim.match.powers import power_weapon
+
+    memo = _memo(gd)
+    key = ("power_ref", tuple(ref))
+    if key in memo:
+        return memo[key]
+    out = None
+    for name, pd in gd.powers.items():
+        w = power_weapon(gd, pd)
+        if w is not None and ("weapon", w.folder, w.file) == tuple(ref) and native_power(gd, name):
+            out = name
+            break
+    memo[key] = out
+    return out
+
+
+def _embedded_root(gd: "GameData", task: Any) -> tuple[str, int] | None:
+    """(power, root index) of a legacy power projectile's embedded TaskSpec (identity first, then equality)."""
+    from bloonsim.engine.tasks.powers_track import LEGACY_CONTEXT_POWERS
+    from bloonsim.match.powers import power_weapon
+
+    for name in sorted(LEGACY_CONTEXT_POWERS):
+        pd = gd.powers.get(name)
+        w = power_weapon(gd, pd) if pd is not None else None
+        if w is None or not native_power(gd, name):
+            continue
+        for i, t in enumerate(w.tasks):
+            if t is task:
+                return name, i
+        for i, t in enumerate(w.tasks):
+            if t == task:
+                return name, i
+    return None
+
+
+def projectile_reason(gd: "GameData", p: Any) -> str | None:
+    """None when the power projectile ``p`` (reference ``("weapon", ...)`` or none) maps to a native power spec."""
+    ref, path = p.task_ref
+    if not ref:
+        emb = p.private.get("task")
+        if emb is None or tuple(path) != () or _embedded_root(gd, emb) is None:
+            return "power projectile without a native power spec"
+        return None
+    if ref[0] != "weapon" or len(ref) != 3 or not path:
+        return "projectile reference"
+    name = _power_of_weapon(gd, ref)
+    if name is None:
+        return f"power projectile {ref[1]}/{ref[2]} (power not native)"
+    return None
+
+
+def projectile_ref(gd: "GameData", data: Any, p: Any) -> tuple[int, int, tuple[int, ...]]:
+    """(spec index, weapon slot, task path) fs_io.cpp task_from reads for a power projectile (a legacy one: the root
+    index as the path; fs_io.cpp task_to exports the empty reference's path as ())."""
+    ref, path = p.task_ref
+    if not ref:
+        name, i = _embedded_root(gd, p.private["task"])
+        return ensure_power_spec(gd, data, name), 0, (i,)
+    name = _power_of_weapon(gd, ref)
+    return ensure_power_spec(gd, data, name), 0, tuple(path)

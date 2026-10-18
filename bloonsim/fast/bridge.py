@@ -297,19 +297,29 @@ def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
         return FallbackReason("task", f"live task {getattr(task, 'kind', type(task).__name__)}")
     owner = getattr(task, "owner_tower", None)
     ref, path = task.task_ref
-    if not ref or ref[0] not in ("tower", "aircraft") or not path:  # [package 6] list-aircraft weapons
-        return FallbackReason("task", "projectile reference", owner)
-    if not tower_type_native(ref[1]):
-        return tower_type_reason(ref[1], owner)
     pr = task.private
-    if "task" in pr:
-        return FallbackReason("task", "projectile kind", owner)
-    if not set(pr) <= _PPRIV_KEYS:
-        return FallbackReason("task", f"projectile private {sorted(set(pr) - _PPRIV_KEYS)}", owner)
+    power = not ref or ref[0] == "weapon"  # [package 8] power projectiles (bloonsim/fast/powers.py)
+    if power:
+        from bloonsim.fast.powers import projectile_reason
+
+        why = projectile_reason(gd, task)
+        if why:
+            return FallbackReason("task", why, owner)
+    else:
+        if ref[0] not in ("tower", "aircraft") or not path:  # [package 6] list-aircraft weapons
+            return FallbackReason("task", "projectile reference", owner)
+        if not tower_type_native(ref[1]):
+            return tower_type_reason(ref[1], owner)
+        if "task" in pr:
+            return FallbackReason("task", "projectile kind", owner)
+    if not set(pr) - {"task"} <= _PPRIV_KEYS:
+        return FallbackReason("task", f"projectile private {sorted(set(pr) - _PPRIV_KEYS - {'task'})}", owner)
     mv = pr.get("mv") or {}
     # [package 2] Target / GoToTarget / MotionCurve / RotateAroundTower / ReturnToSender are native (fs_projectiles.cpp)
     if mv.get("type") not in _MV_TYPES or set(mv) - _MV_KEYS:
         return FallbackReason("task", f"projectile movement {mv.get('type')}", owner)
+    if power:
+        return None
     try:
         ensure_ref_spec(gd, data_for(gd), ref)
     except SpecUnsupported as e:
@@ -432,14 +442,16 @@ def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
     due = [sa for sa in ms.pending_actions if sa.tick <= ms.tick]
     for sa in due:
         if pending_pack(sa, gd)[4] == 0:
+            a = sa.action
+            pd = gd.powers.get(a.power) if type(a).__name__ == "ActivatePower" else None
+            if pd is not None and pd.category != "Bloon":  # [package 8] the power's refusal (bloonsim/fast/powers.py)
+                return FallbackReason("action", f"ActivatePower {a.power}: {_power_action_reason(gd, a)}")
             return FallbackReason("action", f"{type(sa.action).__name__} (applied by the Python engine)")
     # [C3] a tower action fs_actions.cpp refused in its pre-tick check (tower_actions_precheck)
     for sa in due:
         pk = pending_pack(sa, gd)
         kind, extra = pk[4], pk[9]
         name = type(sa.action).__name__
-        if kind == 2 and getattr(gd.powers.get(sa.action.power), "category", None) != "Bloon":
-            return FallbackReason("action", f"ActivatePower {sa.action.power} (non-Bloon powers: package 8)")
         if kind == PA_PLACE and (sa.action.tower in ms.config.loadouts[sa.player].towers
                                  or sa.action.tower == "MonkeyFarmer"):
             what = "type not native or its spec does not compile" if extra[3] < 0 else \
@@ -684,8 +696,13 @@ def _task_pack(gd: "GameData", p: Any) -> tuple:
     if p.kind != "projectile":
         return _col_task_pack(gd, p)
     ref, path = p.task_ref
-    spec = ensure_ref_spec(gd, data_for(gd), ref)  # [package 6] tower or list-aircraft weapon
-    return (p.id, p.owner_tower, p.owner_player, spec, int(ref[3]), tuple(path), p.x, p.y, p.prev_x, p.prev_y,
+    if not ref or ref[0] == "weapon":  # [package 8] power projectiles (bloonsim/fast/powers.py)
+        from bloonsim.fast.powers import projectile_ref
+
+        spec, slot, path = projectile_ref(gd, data_for(gd), p)
+    else:
+        spec, slot = ensure_ref_spec(gd, data_for(gd), ref), int(ref[3])  # [package 6] tower / list-aircraft weapon
+    return (p.id, p.owner_tower, p.owner_player, spec, slot, tuple(path), p.x, p.y, p.prev_x, p.prev_y,
             p.heading, p.speed, bool(p.alive), p.travelled, p.elapsed, p.pierce_left, bool(p.landed), p.target_bloon,
             bool(p.can_hit_camo), list(p.hit_moabs), p.private, _mods_pack(p.modifier_snapshot))
 
@@ -779,6 +796,15 @@ def _tower_extra(sa: Any, gd: "GameData | None") -> tuple[int, tuple] | None:
     return None
 
 
+def _power_action_reason(gd: "GameData", a: Any) -> str | None:
+    """[package 8] None when fs_powers.cpp applies ActivatePower ``a`` (a non-Bloon power), else why not."""
+    from bloonsim.fast.powers import power_reason
+
+    if not all(v is None or type(v) in (int, float) for v in (a.x, a.y)):
+        return "non-numeric position"
+    return power_reason(gd, a.power)
+
+
 def pending_pack(sa: Any, gd: "GameData | None" = None) -> tuple:
     from bloonsim.match.actions import ActivatePower, SendBloons
 
@@ -795,6 +821,8 @@ def pending_pack(sa: Any, gd: "GameData | None" = None) -> tuple:
             pd = gd.powers.get(a.power)
             if pd is not None and pd.category == "Bloon" and not native_bloon_power(gd, a.power):
                 kind = 0
+            elif pd is not None and pd.category != "Bloon" and _power_action_reason(gd, a) is not None:
+                kind = 0  # [package 8] only the powers fs_powers.cpp ports (bloonsim/fast/powers.py)
         return (sa, sa.tick, sa.player, sa.seq, kind, None, False, False, a.power, None)
     tx = _tower_extra(sa, gd)
     if tx is not None:

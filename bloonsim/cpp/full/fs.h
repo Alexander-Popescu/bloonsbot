@@ -334,6 +334,7 @@ struct Rules {
 // ---- stage 2: towers, weapons, task trees (compiled per resolved tower by bloonsim/fast/static.py) ----
 
 #include "fs_actions.h"  // [C3] native tower actions: tower table, masks, TowerLife
+#include "fs_powers.h"   // wave 2 package 8: compiled powers (PowSpec)
 
 // A TargetingFilter (engine.targeting.filter_accepts): Include/Exclude by BloonType and StatusEffect
 struct Filter {
@@ -471,6 +472,7 @@ struct TowerSpec {
     AirSpec air;  // package 6: an aircraft spec's flight fields (fs_aircraft.h)
     std::vector<std::unique_ptr<WeaponSpec>> weapons;  // by slot (nullptr = empty)
     TowerLife life;  // [C3] fs_actions.cpp
+    std::shared_ptr<const PowSpec> pw;  // package 8: a compiled power weapon's spec (fs_powers.h; null for towers)
     const WeaponSpec* weapon(i64 slot) const {
         return slot >= 0 && slot < (i64)weapons.size() ? weapons[slot].get() : nullptr;
     }
