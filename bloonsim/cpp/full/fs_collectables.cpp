@@ -71,9 +71,8 @@ const double KEEP_TOP = 30.0, KEEP_INNER = 10.0;
 // economy hooks (match.economy)
 // ------------------------------------------------------------------------------------------------------------
 
-// powers_sabotage.money_multiplier (CGameProfile::GetMoneyMult): 1.0 without AddCashMult profile tasks, which the
-// support check refuses (package 8 replaces this with the profile product)
-static double money_mult(Ctx&, i64, int) { return 1.0; }
+// powers_sabotage.money_multiplier (CGameProfile::GetMoneyMult): [package 8] the AddCashMult profile product
+static double money_mult(Ctx& c, i64 player, int source) { return pw_money_mult(c.s, player, source); }
 
 double add_cash_source(Ctx& c, i64 player, double amount, int source) {
     Player& p = c.s.players[(size_t)player];

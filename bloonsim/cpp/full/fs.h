@@ -237,6 +237,8 @@ struct MapSide {
     i64 send_node = 0;
     std::vector<float> lut;  // route_length_lut: start node -> length (NaN = no route)
     std::vector<float> lens;  // engine.targeting.route_lengths: start node -> length (0 = no route)
+    // [B-147] powers_track.shield_points (side-local, computed in Python by static.ensure_map): CreateAtPathPoint
+    std::vector<std::pair<double, double>> shield;
     const Route* route(i64 node) const {
         if (node < 0 || node >= (i64)node_to_route.size() || node_to_route[node] < 0) return nullptr;
         return &routes[node_to_route[node]];
@@ -336,6 +338,7 @@ struct Rules {
 // ---- stage 2: towers, weapons, task trees (compiled per resolved tower by bloonsim/fast/static.py) ----
 
 #include "fs_actions.h"  // [C3] native tower actions: tower table, masks, TowerLife
+#include "fs_powers.h"   // wave 2 package 8: compiled powers (PowSpec)
 
 // A TargetingFilter (engine.targeting.filter_accepts): Include/Exclude by BloonType and StatusEffect
 struct Filter {
@@ -363,6 +366,9 @@ struct TaskNode {
     std::vector<TaskNode> children;
     std::vector<int> disabled;  // DisabledTasks
     std::shared_ptr<const StatusSpec> status;  // TT_STATUS (fs_status.cpp do_status_task)
+    // [package 8] the TaskSpec of a power weapon's node (static.py "obj"): the embedded spec of a live task fired
+    // without a task reference (engine.tasks.core: spec=None if tctx.ref else task)
+    Val obj;
     // Projectile
     i64 num_persists = 1;
     bool force_persists = false;
@@ -422,10 +428,12 @@ struct TaskNode {
     // Collectable / RandomFire / IncomeChange / CollectCollectables (fs_collectables.h)
     ColNode col;
     SubNode sub;  // package 7: CreateTower / RandomFire placement search (fs_subtowers.h)
+    std::shared_ptr<const PwNode> pwn;  // package 8 power task nodes (fs_powers.h)
 };
 
 struct WeaponSpec {
     Val ref;  // ("tower", type, seq, slot): the task reference of live tasks
+    bool noref = false;  // [package 8] ref == (): a power weapon fired without a task reference
     double base_cooldown = 0, base_fire_delay = 0, target_range = 0;  // f32, computed in Python
     bool requires_target = true;  // RequiresTargetToFire is not False
     bool can_fire_no_target_round = false;
@@ -477,6 +485,7 @@ struct TowerSpec {
     AirSpec air;  // package 6: an aircraft spec's flight fields (fs_aircraft.h)
     std::vector<std::unique_ptr<WeaponSpec>> weapons;  // by slot (nullptr = empty)
     TowerLife life;  // [C3] fs_actions.cpp
+    std::shared_ptr<const PowSpec> pw;  // package 8: a compiled power weapon's spec (fs_powers.h; null for towers)
     const WeaponSpec* weapon(i64 slot) const {
         return slot >= 0 && slot < (i64)weapons.size() ? weapons[slot].get() : nullptr;
     }
@@ -597,6 +606,8 @@ struct SpawnModifier {
     bool affects_children = true;
     i64 persists = -1;
     Dict params;
+    // [package 8] what engine.tasks.powers_bloon.apply_at_spawn reads from params (fs_powers.cpp, built on first use)
+    std::shared_ptr<const SmCache> cache;
 };
 
 struct RoundSlot {
@@ -726,6 +737,7 @@ struct Task {
     Box<ModTask> m;        // TK_TOWER_MODIFIER (fs_modifiers.cpp)
     Box<RoundDurTask> rd;  // TK_ROUND_DURATION
     ColTask c;  // kinds TK_COLLECTABLE / TK_HOVER_COLLECT / TK_RANDOMFIRE (fs_collectables.h)
+    Box<PwTask> pw;  // package 8 power live kinds TK_PW_* (fs_powers.h; the id is mirrored in c.id)
     bool is_live3() const { return kind >= TK_TIMER && kind <= TK_SPAWN_EVENT; }
     i64 id() const {
         if (kind == TK_PROJECTILE) return p.id;
@@ -739,9 +751,11 @@ struct Task {
         if (kind == TK_PROJECTILE) return &p.has_target;
         if (kind == TK_RANDOMFIRE) return &c.has_target;
         if (kind == TK_TIMER || kind == TK_TIMERFIRE || kind == TK_EFFECT) return &l.has_target;  // TimerState
+        if (kind == TK_PW_FOT) return &pw->has_target;  // [B-147] FireOverTimeState
         return nullptr;
     }
     i64 target_bloon() const {
+        if (kind == TK_PW_FOT) return pw->target_bloon;
         return kind == TK_PROJECTILE ? p.target_bloon : (is_live3() ? l.target_bloon : c.target_bloon);
     }
 };

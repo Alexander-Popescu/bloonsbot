@@ -942,6 +942,8 @@ static Tower* find_tower(Ctx& c, int player, i64 id, int* reason) {
 // match.economy.add_cash (money multiplier 1 on a native field)
 static void add_cash(Ctx& c, int player, double amount, int source, int stat_key) {
     Player& p = c.s.players[player];
+    double mult = pw_money_mult(c.s, player, source);  // [package 8] AddCashMult profile tasks (fs_powers.cpp)
+    if (mult != 1.0) amount = amount * mult;
     p.cash += amount;
     p.stats.bump_float(stat_key, amount);
     Dict data;
@@ -976,7 +978,8 @@ static ActionRes do_place(Ctx& c, const PendingAction& a) {
         return reject(c, a, K::R_NOT_IN_LOADOUT);
     }
     double x = f32(a.x), y = f32(a.y);
-    // Price Gouge's UI gate (UITowerCostMult) does not exist on a native field
+    ActionRes gate;
+    if (!farmer && pw_place_gate(c, a, p, td->base_cost, &gate)) return gate;  // [package 8] Price Gouge's UI gate
     double price = farmer ? 0.0 : tower_price(c, p, td->base_cost, nullptr, x, y, td->name);
     if (!(price <= pl.cash)) {  // cash before the mask (tower_placement::can_place); always gated natively
         ActionRes res = reject(c, a, K::R_INSUFFICIENT_CASH);
@@ -1086,7 +1089,8 @@ static ActionRes do_sell(Ctx& c, const PendingAction& a) {
     if (!t) return reject(c, a, reason);
     const ActRules& R = c.d.act.rules;
     if (!R.can_sell_any_towers) return reject(c, a, KA::R_SELL_BLOCKED);
-    // Sell Freeze (DisableUIFeature) does not exist on a native field; RoundSellPriceModifier != 0: precheck
+    if (pw_ui_disabled(c.s, p, PWF_SELLING)) return reject(c, a, KA::R_SELL_BLOCKED);  // [package 8] Sell Freeze
+    // RoundSellPriceModifier != 0: precheck
     i64 value = py_int(f32(f32(t->total_spent) * f32(R.sell_price_modifier)));
     dset(t->flags, K2::sold, Val::bo(true));  // [verify2] removed after its Process in this tick's TOWERS phase
     i64 tid = t->id;
@@ -1150,7 +1154,7 @@ static ActionRes do_ability(Ctx& c, const PendingAction& a) {
     int reason;
     Tower* t = find_tower(c, p, a.tower_id, &reason);
     if (!t) return reject(c, a, reason);
-    // Deactivated Abilities (DisableUIFeature) does not exist on a native field
+    if (pw_ui_disabled(c.s, p, PWF_ABILITIES)) return reject(c, a, KA::R_ABILITIES_BLOCKED);  // [pkg8] Deactivated Abilities
     const TowerSpec& ts = spec_of(c.s, *t);
     std::vector<i64> slots;
     for (size_t i = 0; i < ts.weapons.size(); i++)

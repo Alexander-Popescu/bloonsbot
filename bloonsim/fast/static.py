@@ -473,8 +473,6 @@ def _c_tower_modifier(gd: "GameData", weapon: Any, task: Any, path: tuple[int, .
     p = task.params
     if "Area" in p:
         raise SpecUnsupported("TowerModifier.Area")  # report_unimplemented in the reference
-    if p.get("RoundDuration") is not None:
-        raise SpecUnsupported("TowerModifier.RoundDuration")  # power tasks only (powers_economy.attach_round_duration)
     raw = p.get("Duration")
     atu = p.get("ApplyToUserTower")
     d.update(code=TT_TOWER_MODIFIER, level=int(p.get("PriorityLevel", 0)),
@@ -486,6 +484,9 @@ def _c_tower_modifier(gd: "GameData", weapon: Any, task: Any, path: tuple[int, .
              term_upg=bool(p.get("TerminateOnUserUpgrade", False)),
              term_tgt=bool(p.get("TerminateOnUserTargetChange", False)),
              modify_new=bool(p.get("ModifyNewlySpawnedTowers", True)),
+             modify_moving=bool(p.get("ModifyMovingTowers", True)),  # [package 8] moving_power of power tasks
+             # [package 8] powers_economy.attach_round_duration (power tasks only; anchor "cast")
+             round_duration=int(p.get("RoundDuration", 0)) if p.get("RoundDuration") is not None else 0,
              tower_filter=dict(p.get("TargetingFilter") or {}))
 
 
@@ -777,6 +778,165 @@ NODE_COMPILERS.update({"TimerFire": _c_timerfire, "ChainTasks": _c_chain, "RayIn
                        "DamageSpread": _c_damage_spread, "TrapBloon": _c_trap, "Sacrifice": _c_sacrifice,
                        "RemoveStatusEffect": _c_remove_status, "BloonSpawnedEvent": _c_spawn_event})
 
+# ---- wave 2 package 8 (bloonsim/cpp/full/fs_powers.cpp; codes = fs_powers.h PwTaskType) --------------------------
+TT_PW_PROFILE, TT_PW_INCOME, TT_PW_MONEY, TT_PW_IOT, TT_PW_CPP, TT_PW_CFL, TT_PW_BURST, TT_PW_SPAWN, TT_PW_STATUS = \
+    range(80, 89)
+#: power names whose weapon is being compiled (bloonsim/fast/powers.py compile_power_spec): the power-only branches
+#: of shared task types (StatusEffect TargetAll / ApplyOnSpawn / ApplyForDuration) compile only there
+POWER_STACK: list[str] = []
+#: TT_PW_STATUS kinds: engine.status.apply_status with Duration = the task time / CDamageMultiplierStatusEffect /
+#: the timed CMultiLayerDamageEffect (powers_tower.apply_power_status)
+PS_GENERIC, PS_DMG_MULT, PS_TIMED_MLD = 0, 1, 2
+#: task types only power weapons use, compiled by :func:`_node_powers` (fs_powers.h PwTaskType)
+POWER_NODE_TYPES: dict[str, int] = {
+    "DisableUIFeature": TT_PW_PROFILE, "AddCashMult": TT_PW_PROFILE, "UITowerCostMult": TT_PW_PROFILE,
+    "MoneyChange": TT_PW_MONEY, "IncomeOverTime": TT_PW_IOT, "GrantCashPerPop": TT_PW_CPP,
+    "GiveCashForLeaks": TT_PW_CFL, "WeaponBurstFire": TT_PW_BURST, "ApplyBloonSpawnModifier": TT_PW_SPAWN}
+#: SpawnModifierInstance params fs_match.cpp / fs_bloons.cpp apply for a power-fired ApplyBloonSpawnModifier
+#: (send price / eco factors of match.sends.quote, the ParticleEffect status; speed 1.0 only)
+SPAWN_MOD_KEYS = frozenset({"Type", "Duration", "SpeedMultiplier", "Affects", "ParticleEffect", "BloonCostMultiplier",
+                            "CamoCostMultiplier", "RegrowCostMultiplier", "IncomeNegativeMultiplier",
+                            "IncomePositiveMultiplier"})
+
+
+#: [B-147] the track powers' own task types (engine.tasks.powers_track; fs_powers.cpp track_run_task)
+TT_PW_PATHPOINT, TT_PW_FOT, TT_PW_WIPE = 89, 90, 91
+TRACK_NODE_TYPES: dict[str, int] = {"CreateAtPathPoint": TT_PW_PATHPOINT, "FireOverTime": TT_PW_FOT,
+                                    "ScreenWipe": TT_PW_WIPE}
+
+
+def _node_track(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> dict[str, Any]:
+    """[B-147] CreateAtPathPoint / FireOverTime / ScreenWipe in a power weapon (their live states keep the power tower;
+    a tower weapon with one is refused)."""
+    from bloonsim.unknowns import UnknownsConfig
+
+    t = task.type
+    if not POWER_STACK:
+        raise SpecUnsupported(f"task:{t} outside a power weapon")
+    p = task.params
+    d["children"] = [_node(gd, weapon, c, path + (i,)) for i, c in enumerate(task.children)]
+    d.update(code=TRACK_NODE_TYPES[t], pw_type=t)
+    if t == "FireOverTime":
+        d.update(duration=f32(float(p.get("Duration", 0.0))), tick=f32(float(p.get("Tick", 0.0))))
+    elif t == "ScreenWipe":
+        sm = p.get("SpeedMultiplierRange") or (1.0, 1.0)
+        d.update(count=int(p.get("Count", 0)) & 0xFFFF, duration=f32(float(p.get("Duration", 0.0))),
+                 sm_lo=f32(float(sm[0])), sm_hi=f32(float(sm[1]) if len(sm) > 1 else 1.0),
+                 oob=float(UnknownsConfig().screen_wipe_oob_slot_value))
+    return d
+
+
+def is_power_node(t: str, p: Any) -> bool:
+    """[package 8] A task node compiled by :func:`_node_powers` (IncomeChange: its Economy-power form only)."""
+    if t == "IncomeChange":
+        return bool(p.get("CopyOpponentsEco")) or p.get("MoneyPerRound") is not None
+    return t in POWER_NODE_TYPES
+
+
+def _node_powers(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> dict[str, Any]:
+    """[package 8] The power-only task types (fs_powers.cpp pw_node_from): the sabotage profile tasks
+    (powers_sabotage.sabotage_profile_task), the Economy tasks of powers_economy (IncomeChange with MoneyPerRound /
+    CopyOpponentsEco, MoneyChange, IncomeOverTime, GrantCashPerPop, GiveCashForLeaks, WeaponBurstFire) and
+    ApplyBloonSpawnModifier (Budget Bloons). Their children are not run by the handlers (GrantCashPerPop's would be:
+    refused)."""
+    from bloonsim.engine.status import affects_flag
+    from bloonsim.engine.tasks.powers_sabotage import _source_mask
+
+    p = task.params
+    t = task.type
+    if t == "StatusEffect":  # powers_tower.fire_status_effect / apply_power_status (broadcast statuses)
+        return _node_power_status(gd, task, path, d)
+    if t == "IncomeChange":
+        rng = p.get("MoneyRange", [0, 0])
+        d.update(code=TT_PW_INCOME, pw_type=t, lo=float(rng[0]), hi=float(rng[1]),
+                 money_mul=f32(float(p.get("MoneyMultiplier", 1.0))), mpr=f32(float(p.get("MoneyPerRound", 0.0))),
+                 bim=f32(float(gd.rules.bonus_income_mul)), copy=bool(p.get("CopyOpponentsEco")),
+                 copy_cap=float(p.get("CopyCap", 10000.0)), never_reduce=bool(p.get("NeverReduce")))
+        return d
+    code = POWER_NODE_TYPES[t]
+    d.update(code=code, pw_type=t)
+    if code == TT_PW_PROFILE:
+        dis = t == "DisableUIFeature"
+        d.update(duration_time=f32(float(p.get("DurationTime", 0.0) or 0.0)),
+                 duration_round=int(p.get("DurationRound", 0) or 0),
+                 disable_abilities=dis and bool(p.get("DisableAbilities", False)),
+                 disable_powers=dis and bool(p.get("DisablePowers", False)),
+                 disable_selling=dis and bool(p.get("DisableSellingTowers", False)),
+                 multiplier=1.0 if dis else f32(float(p.get("Multiplier", 1.0))),
+                 source_mask=_source_mask(p) if t == "AddCashMult" else 0)
+    elif code == TT_PW_MONEY:
+        rng = p.get("MoneyRange", [0, 0])
+        d.update(lo=float(rng[0]), hi=float(rng[1]), money_mul=f32(float(p.get("MoneyMultiplier", 1.0))),
+                 mpr=f32(float(p.get("MoneyPerRound", 0.0))), money_eco=f32(float(p.get("MoneyEcoMult", 0.0))),
+                 max_money=f32(float(p.get("MaxMoney", -1.0))))
+    elif code == TT_PW_IOT:
+        d.update(num_persists=int(p.get("NumPersists", 0)), duration_time=f32(float(p.get("DurationTime", 0.0))),
+                 duration_round=int(p.get("DurationRound", 0)), multiplier=f32(float(p.get("IncomeMultiplier", 1.0))))
+    elif code == TT_PW_CPP:
+        if task.children:
+            raise SpecUnsupported("GrantCashPerPop sub-tasks (powers_economy.on_bloon_popped run_tasks)")
+        d.update(amount=f32(float(p.get("Amount", 0.0))), duration=f32(float(p.get("Duration", 0.0))))
+    elif code == TT_PW_CFL:
+        d.update(duration_leaks=int(p.get("DurationLeaks", 0)), duration_time=f32(float(p.get("DurationTime", 1.0))),
+                 duration_round=int(p.get("DurationRound", 0)),
+                 cfl=[f32(float(p.get(k, 0.0))) for k in ("MoneyPerLeak", "MoneyPerRBE", "MoneyCap", "IncomePerLeak",
+                                                          "IncomePerRBE", "IncomeCap")])
+    elif code == TT_PW_BURST:
+        d.update(multiplier=f32(float(p.get("MaxShotsMult", 1.0))), tower_filter=dict(p.get("TargetingFilter") or {}))
+    else:  # TT_PW_SPAWN: engine.tasks.powers.apply_bloon_spawn_modifier (+ powers_bloon.apply_at_spawn)
+        from bloonsim.fast.powers import spawn_params_reason
+
+        params = {k: v for k, v in p.items() if k != "Tasks"}
+        why = spawn_params_reason(gd, params)
+        if why:
+            raise SpecUnsupported(f"ApplyBloonSpawnModifier: {why}")
+        affects = affects_flag(p.get("Affects", "PlayerSent"))
+        if affects == 0:
+            raise SpecUnsupported("ApplyBloonSpawnModifier.Affects (report_unimplemented)")
+        d.update(remaining=f32(float(p.get("Duration", 0.0))), sm_params=params, sm_affects=int(affects),
+                 sm_persists=int(p.get("Persists", -1)), sm_speed=float(p.get("SpeedMultiplier", 1.0)),
+                 sm_interval=float(p.get("IntervalMultiplier", 1.0)),
+                 sm_health=float(p.get("HealthMultiplier", 1.0)), sm_children=bool(p.get("AffectsChildren", True)))
+    return d
+
+
+def _node_power_status(gd: "GameData", task: Any, path: tuple[int, ...], d: dict[str, Any]) -> dict[str, Any]:
+    """[package 8] A StatusEffect with TargetAll / ApplyOnSpawn / ApplyForDuration in a power weapon
+    (powers_tower.fire_status_effect; fs_powers.cpp pw_status_fire): its own fields, the targeting filter, and per
+    status kind what apply_power_status builds (``status_params``: the params engine.status.apply_status sees, the
+    Duration replaced per application)."""
+    p = task.params
+    name = p.get("Status") or ""
+    if len(path) != 1:
+        raise SpecUnsupported("broadcast StatusEffect below a root task")  # its live task maps back by root index
+    if not name:
+        raise SpecUnsupported("broadcast StatusEffect without a Status")
+    if name == "DamageMultiplier":
+        kind = PS_DMG_MULT
+    elif name == "MultiLayerDamage" and p.get("Duration") is not None:
+        kind = PS_TIMED_MLD
+    elif name in ("IceShards", "ViralFrost", "MoveToPath", "TempestTornado") or name not in STATUS_FLAGS:
+        raise SpecUnsupported(f"broadcast StatusEffect:{name}")
+    else:
+        kind = PS_GENERIC
+    sp = dict(p)
+    sp["Duration"] = 0.0  # replaced by max(remaining, 0.0) at each Apply (its key position kept)
+    for k in ("TargetAll", "ApplyOnSpawn", "ApplyForDuration"):
+        sp.pop(k, None)
+    flags = STATUS_FLAGS.get(name, 0)
+    d.update(code=TT_PW_STATUS, pw_type="StatusEffect", ps_kind=kind, root=int(path[0]), spec_obj=task,
+             remaining=f32(float(p.get("Duration", 0.0) or 0.0)), target_all=bool(p.get("TargetAll")),
+             on_spawn=bool(p.get("ApplyOnSpawn")), for_duration=bool(p.get("ApplyForDuration")),
+             to_natural=bool(p.get("ApplyToNatural", False)), to_sent=bool(p.get("ApplyToPlayerSent", True)),
+             filter=compile_filter(gd, p.get("TargetingFilter")), name_bit=int(flags),
+             can_pop_all=bool(p.get("CanPopAllBloons", False)), ignore_immunity=bool(p.get("IgnoreImmunity", False)),
+             dm_mult=f32(float(p.get("DamageRate", -1.0))), dm_add=f32(float(int(p.get("Amount", 0)) & 0xFFFFFFFF)),
+             layers=-1 if int(p.get("NumPersists", 0) or 0) <= 0 else int(p.get("NumPersists", 0) or 0),
+             num_persists_raw=p.get("NumPersists", 0), allow_override=bool(p.get("AllowTimeRemainingOverride", False)),
+             kill=bool(p.get("Kill", False)), remove_on_pop=bool(p.get("RemoveOnPop", True)),
+             status_params=sp if kind == PS_GENERIC else None)
+    return d
+
 
 # ---- wave 2 package 7 (bloonsim/cpp/full/fs_subtowers.cpp; codes = fs_subtowers.h SubTaskType) ----------------
 TT_CREATE_TOWER, TT_OVERCLOCK = 70, 71
@@ -868,6 +1028,8 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
     p = task.params
     t = task.type
     d: dict[str, Any] = {"type": t, "disabled": [int(i) for i in (p.get("DisabledTasks") or ())], "children": []}
+    if POWER_STACK:  # [package 8] fs.h TaskNode::obj: the embedded spec of a live task of a no-reference power
+        d["obj"] = task
     if t in COSMETIC_TYPES:
         if task.children and t == "Effect":
             # [tv2-engineer] engine.tasks.core.effect_with_tasks: a live "effect" fires the children at its end
@@ -882,14 +1044,20 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
             d["code"] = TT_NOOP_STATUS
             return d
         # [status] fs_status.cpp apply_status (engine.tasks.core.status_effect); not native: the powers_tower
-        # branches. [pkg1+] the weapon statuses (IceShards / ViralFrost) fire their clone natively
-        # (fs_weapons.cpp fire_from_bloon, fs_status.cpp viral_fire)
+        # branches outside a power weapon. [pkg1+] the weapon statuses (IceShards / ViralFrost) fire their clone
+        # natively (fs_weapons.cpp fire_from_bloon, fs_status.cpp viral_fire)
+        if (p.get("TargetAll") or p.get("ApplyOnSpawn") or p.get("ApplyForDuration")) and POWER_STACK:
+            return _node_powers(gd, weapon, task, path, d)  # [package 8] powers_tower.fire_status_effect
         if p.get("TargetAll") or p.get("ApplyOnSpawn") or p.get("ApplyForDuration"):
             raise SpecUnsupported(f"StatusEffect:{name} (TargetAll / ApplyOnSpawn / ApplyForDuration)")
         d.update(code=TT_STATUS, status_params=dict(p), filter=compile_filter(gd, p.get("TargetingFilter")))
         return d
     if t in PKG7_NODE_TYPES or (t == "RandomFire" and p.get("OnlyTargetPlacementLocations")):
         return _node_pkg7(gd, weapon, task, path, d)  # [package 7] fs_subtowers.cpp
+    if is_power_node(t, p):
+        return _node_powers(gd, weapon, task, path, d)  # [package 8] fs_powers.cpp
+    if t in TRACK_NODE_TYPES:
+        return _node_track(gd, weapon, task, path, d)  # [B-147] fs_powers.cpp track_run_task
     comp = NODE_COMPILERS.get(t)
     if comp is None:
         raise SpecUnsupported(f"task:{t}")
@@ -1211,8 +1379,15 @@ def ensure_map(gd: "GameData", data: Any, map_name: str, side: str, unknowns: An
     msd = gd.map(map_name).sides[side]
     pat = [tuple(int(i) for i in row) for row in msd.spawn_pattern] if msd.spawn_pattern else None
     lut = np.ascontiguousarray(route_length_lut(routes), dtype=np.float32)
+    # [B-147] powers_track.shield_points (CreateAtPathPoint): a function of the map side and the unknowns only
+    from types import SimpleNamespace
+
+    from bloonsim.engine.tasks.powers_track import shield_points
+
+    shield = shield_points(SimpleNamespace(map_name=map_name, map_side=side), gd,
+                           SimpleNamespace(unknowns=unknowns, report_unknown=lambda *a, **k: None))
     data.add_map(map_name, side, packs, [int(n) for n in msd.spawn_nodes], pat, int(msd.bloon_send_path),
-                 lut.tobytes())
+                 lut.tobytes(), [(float(x), float(y)) for x, y in shield])
     mask = getattr(msd, "mask", None)  # [C3] engine.placement.can_place (data.mask.mask_allows)
     if mask is not None:
         px = np.ascontiguousarray(mask.px, dtype=np.uint8)

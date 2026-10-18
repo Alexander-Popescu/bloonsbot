@@ -920,6 +920,61 @@ clears FireFullRange after it (harmless). DamageSpread's overkill instance has p
 "flag_0x74": True}` (no "Status" key). `gd.load_game_data` memoizes the GameData: a test that patches
 `gd._resolved` must build its own (`build_game_data`).
 
+### 9.10 Package 8 status: powers (2026-10-18, branch `cpp-powers`)
+
+**Package 8 status.** `bloonsim/cpp/full/fs_powers.cpp` / `fs_powers.h` (rows B-140..B-149 of `cpp_resync_b.md` and
+A-62, A-63, A-66..A-69 of `cpp_resync_a.md`, marked `[pkg8]`); routing in `bloonsim/fast/powers.py`:
+
+| category | native | refused (reason) |
+|---|---|---|
+| Tower | Boost, ImprovedBoost, IntenseBoost, LongBoost, Empowered, PopBoost, RangeBoost (B-142); BigBloonBeatdown, BigBloonBuster, BigBloonSlow, CamoShred, DamageBoost (B-143: TargetAll / ApplyOnSpawn statuses, live `status_on_spawn`); MegaBoost (B-145: the seeded free upgrade pass, `pw_precheck` checks every upgrade of the pass before the tick); Snipe (B-144: `strongest_bloon` = GetStrongestBloon, the Effect sub-task with its TaskSpec embedded) | - |
+| Track | RedHotSpikes, BetterBundles, EvenBetterBundles, BestBundles, MonkeyGlue, LotsOfGlue, MonkeyAcid (B-146: drop point, transient power tower, `power_context`); ExplodingMegaPineapples, LightningBolts, GlueStorm, SpikeStorm, Juggerlanche, Shield (B-147: `instant_use_position`, package 3's TimerFire / AoE Duration / ChainTasks / RandomFire, fs_powers.cpp FireOverTime / ScreenWipe / CreateAtPathPoint with the counted power tower) | - |
+| Sabotage | all 13 (B-148, Knock Out's picked tower, the profile tasks and UI gates) | - |
+| Economy | all 13 (B-149) | - |
+| Bloon | all 14 (B-140 / B-141: `pw_apply_at_spawn` = `powers_bloon.apply_at_spawn`, upkeep with RemoveModifier, Mega Boost's modifier, Camo Regrow Efficiency on the generic Self branch) | - |
+
+Only the cards without a weapon (BLANK, Bounty, ...) are refused ("no weapon"). Live tasks fired without a task
+reference (Snipe's Effect) carry the TaskSpec: `TaskNode::obj` (static.py, power weapons only) -> `LiveTask::emb`,
+the last entry of every package-3 live tuple (`bridge._live_pack` / `fast/powers.py live_ref`); package-3 live tasks
+of a `("weapon", ...)` reference (Pineapples' TimerFire, Glue Storm's AoE, the bolts' chains) import too. Shield's
+exit points are `powers_track.shield_points`, computed by `static.ensure_map` (add_map's optional 8th argument).
+
+A Mega Boost pass that reaches a non-native upgrade spec (e.g. Engineer 4/0), an upgrade of a sub-tower, or that shares
+its tick with a tower action of the caster runs that tick on Python (`fast/powers.py:mega_reason` names it). The C++
+fix of B-141: a second speed spawn modifier no longer replaces the first (Python and the game keep the first), and
+`pop_one` no longer reads `back()` of an empty Regen history (an upgraded regrow bloon).
+
+**Tests.** `tools/diff_engines.py --strict --every 1`: zoos `power_bloon` (round 26, park: every Bloon power, sends
+with camo / regrow, rank-ups of natural and sent bloons, Ceramics into halved sent MOABs) and `power_bloon2` (round
+32, mine), `power_mega`, `power_instant` (Glue Storm, Spike Storm, Pineapples, three Snipes; 2400 ticks) and
+`power_live` (Lightning Bolts x3, Juggerlanche x2, Shield; 2400 ticks), every tick native, no divergence.
+`tests/fast/test_powers_native.py` (zoos, the Snipe target, live track / embedded-spec round trips, Bloon power
+effects, Mega Boost pass / refusals, state round trips with an in-flight `bloon_boost`, the random power stream now
+with every Bloon power), `tests/powers/test_bloon_powers.py` (routing: every Bloon power native, empty Regen history
+and overlapping speed modifiers digest-equal, an unreadable filter refused).
+
+**Throughput.** Strict C++ `Rollout` over the whole zoo (2400 ticks, both players' activations, digest off) vs the
+Python engine on its first 600 ticks, one process, Apple clang 17 build:
+
+| zoo | C++ ticks/s | Python ticks/s | ratio |
+|---|---|---|---|
+| `power_meta` (Tower Boost + Red Hot Spikes) | 30,600 | 775 | x39 |
+| `power_bloon` (round 26, every Bloon power, sends) | 30,600 | 742 | x41 |
+| `power_bloon2` (round 32, tiers 3) | 19,900 | 625 | x32 |
+| `power_mega` (two Mega Boost passes) | 58,700 | 587 | x100 |
+| `power_eco` | 149,700 | 1,688 | x89 |
+| `power_instant` (Glue Storm, Spike Storm's 200 spikes, Pineapples, Snipe) | 23,300 | 120 | x194 |
+| `power_live` (Lightning Bolts, Juggerlanche, Shield) | 30,000 | 789 | x38 |
+
+A field with a TargetingFilter spawn modifier (a dict param) or any bloon status keeps the GIL (`nogil_field`), as
+before. Acceptance (after merging packages 3 and 1+, `_cfull` ABI 15): `tools/train_smoke.py --matches 12 --workers
+6 --maps hydro_dam,park,mine,interchange,swamp,the_rift --rounds 10 --seed 111 --check-digests --tower-powers` exits 0
+(8,866 aggregate ticks/s, 2 Python checks digest-equal, Tower Boost activations native). `tools/diff_streams.py`
+fast and slow presets: every stream equal, the meta streams 100% native; the allowlist lost the two power entries
+and "projectile reference" (11 entries), and gained two status reasons the random streams now reach because their
+fields no longer sit on Python behind the Red Hot Spikes piles ("GoneTower shared by a status and a live task",
+"projectile of a removed tower with StatusEffect tasks").
+
 ### 9.11 Tower coverage sweep (2026-10-18, branch `cpp-sweep`)
 
 **Tool.** `tools/sweep_towers.py` lists every tower type of the game data (`load_game_data().towers`: the 22

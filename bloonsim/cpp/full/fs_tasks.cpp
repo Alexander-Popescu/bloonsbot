@@ -41,6 +41,7 @@ HitResult apply_damage(Ctx& c, Side& side, i64 row, i64 amount, int dtype, bool 
 // ------------------------------------------------------------------------------------------------------------
 
 Tower* tctx_tower(TCtx& t) {
+    if (t.ptower) return t.ptower;  // [package 8] the transient power tower
     if (t.tower_ptr) return t.tower_ptr;  // a removed user tower (RandomFire)
     return t.has_tower ? t.side->tower(t.tower_id) : nullptr;
 }
@@ -185,6 +186,11 @@ static void live_head(Ctx& c, TCtx& t, LiveTask& l, const TaskNode& n) {
     l.has_slot = t.has_slot;
     l.weapon_slot = t.weapon_slot;
     l.snap = t.snap;  // modifier_snapshot=tctx.modifier_snapshot
+    // [package 8] spec=None if tctx.ref else task: a power weapon fired without a reference embeds the TaskSpec
+    if (t.spec >= 0 && t.spec < (int)c.d.specs.size() && c.d.specs[t.spec]) {
+        const WeaponSpec* w = c.d.specs[t.spec]->weapon(t.ref_slot);
+        if (w && w->noref) l.emb = n.obj;
+    }
 }
 
 // the live task just added by add_live_task (deque references stay valid while tasks are appended)
@@ -936,14 +942,19 @@ static void spawn_event_status(Ctx& c, const TaskNode& child, TCtx& t, double re
 static TCtx ctx_from_live(Side& side, const LiveTask& l);
 
 // CBloonManager::Add's CBloonSpawnedEvent -> CBloonSpawnedEventWeaponTask::HandleEvent @0x1003a0154, per live task
-// (tasks then pending, as listed before the first handler runs)
+// (tasks then pending, as listed before the first handler runs); [package 8] a "status_on_spawn" power task in the
+// same list runs powers_tower.status_task_on_spawn (fs_powers.cpp pw_status_on_spawn)
 void on_bloon_spawned(Ctx& c, Side& side, i64 bid) {
     std::vector<Task*> subs;
     for (auto& tk : side.tasks)
-        if (tk.kind == TK_SPAWN_EVENT && tk.alive) subs.push_back(&tk);
+        if ((tk.kind == TK_SPAWN_EVENT || tk.kind == TK_PW_STATUS) && tk.alive) subs.push_back(&tk);
     for (auto& tk : side.pending_tasks)
-        if (tk.kind == TK_SPAWN_EVENT && tk.alive) subs.push_back(&tk);
+        if ((tk.kind == TK_SPAWN_EVENT || tk.kind == TK_PW_STATUS) && tk.alive) subs.push_back(&tk);
     for (Task* tp : subs) {
+        if (tp->kind == TK_PW_STATUS) {
+            pw_status_on_spawn(c, side, *tp, bid);
+            continue;
+        }
         LiveTask& l = tp->l;
         l.count -= 1;
         i64 row = side.bloons.row_of(bid);
@@ -1179,6 +1190,10 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_REMOVE_STATUS: do_remove_status(c, node, t); return;
         case TT_SPAWN_EVENT: do_spawn_event(c, node, t); return;
         case TT_CREATE_TOWER: case TT_OVERCLOCK: sub_run_task(c, node, t); return;  // package 7 (fs_subtowers.cpp)
+        case TT_PW_PROFILE: case TT_PW_INCOME: case TT_PW_MONEY: case TT_PW_IOT: case TT_PW_CPP: case TT_PW_CFL:
+        case TT_PW_BURST: case TT_PW_SPAWN: case TT_PW_STATUS:
+        case TT_PW_PATHPOINT: case TT_PW_FOT: case TT_PW_WIPE:
+            pw_run_task(c, node, t); return;  // package 8 power tasks (fs_powers.cpp)
         default: return;  // unreachable: refused by the spec compiler
     }
 }
@@ -1300,6 +1315,9 @@ static void process_live(Ctx& c, Side& side, Task& task) {
         case TK_SACRIFICE: live_sacrifice(c, side, task); return;
         case TK_SPAWN_EVENT: live_spawn_event(task); return;
         case TK_COLLECTABLE: case TK_HOVER_COLLECT: case TK_RANDOMFIRE: col_process_live(c, side, task); return;
+        case TK_PW_PROFILE: case TK_PW_IOT: case TK_PW_CPP: case TK_PW_CFL: case TK_PW_STATUS:
+        case TK_PW_FOT: case TK_PW_WIPE:
+            pw_process_live(c, side, task); return;  // package 8 (fs_powers.cpp)
         default: return;  // unreachable
     }
 }
