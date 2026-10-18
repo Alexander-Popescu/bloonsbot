@@ -12,14 +12,21 @@ to C++ as soon as the state is supported again. Results are bit-identical to ``M
     r.step(600)
     r2 = r.clone()
     ms = r.state                       # exported MatchState (read it; call invalidate() after editing it)
+
+Fallback accounting [C2/C5]: every tick run on Python is counted in ``fallback_counts`` (``FallbackReason`` -> ticks;
+also ``bloonsim.fast.FALLBACK_TICKS`` by kind, process-wide). ``require_native=True`` (default:
+``BLOONSIM_REQUIRE_NATIVE``) raises :class:`~bloonsim.fast.NativeRequired` instead of running such a tick (the state
+is left exported and consistent at the tick that would have run on Python).
 """
 
 from __future__ import annotations
 
 from bisect import insort
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
-from bloonsim.fast import Unsupported, available, bridge
+from bloonsim.fast import FALLBACK_TICKS, FallbackReason, NativeRequired, Unsupported, available, bridge
+from bloonsim.fast import extension_problem, strict_default
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -34,10 +41,11 @@ def _sa_key(sa: "StampedAction") -> tuple[int, int, int]:
 class Rollout:
     """See the module docstring. ``copy=False`` adopts ``state`` (it then belongs to the Rollout)."""
 
-    __slots__ = ("gd", "_ms", "_sim", "_dirty", "_match", "python_ticks", "native", "options", "_py_i", "_sim_i")
+    __slots__ = ("gd", "_ms", "_sim", "_dirty", "_match", "python_ticks", "native", "options", "_py_i", "_sim_i",
+                 "require_native", "fallback_counts", "_why")
 
     def __init__(self, state: "MatchState", gd: "GameData", *, copy: bool = True, native: bool = True,
-                 options: dict[str, Any] | None = None) -> None:
+                 options: dict[str, Any] | None = None, require_native: bool | None = None) -> None:
         from bloonsim.match.snapshot import clone_state
 
         self.gd = gd
@@ -47,23 +55,55 @@ class Rollout:
         self._match: Any = None
         #: ticks run on the Python engine (fallback) so far
         self.python_ticks = 0
+        #: FallbackReason -> ticks run on Python for it (this Rollout only; a clone starts empty)
+        self.fallback_counts: Counter[FallbackReason] = Counter()
         #: Match options of the Python fallback ticks (``Match.options()``); phase overrides disable the C++ engine
         self.options = dict(options or {})
+        #: True: a tick that would run on Python raises NativeRequired (None = BLOONSIM_REQUIRE_NATIVE)
+        self.require_native = strict_default() if require_native is None else bool(require_native)
+        #: why the C++ engine is off for this Rollout (None = it may run)
+        self._why: FallbackReason | None = None
+        if not native:
+            self._why = FallbackReason("disabled", "Rollout(native=False)")
+        elif not available():
+            self._why = extension_problem()
+        elif self.options.get("phase_overrides"):
+            self._why = FallbackReason("disabled", "phase overrides force the Python engine")
         #: False: never use the C++ engine (a pure-Python Rollout, e.g. for comparisons)
-        self.native = native and available() and not self.options.get("phase_overrides")
+        self.native = self._why is None
         self._py_i = len(self._ms.action_results)  # poll_results cursors
         self._sim_i = 0
         self._attach()
 
     # ---- C++ <-> Python ----
     def _attach(self) -> bool:
-        if self._sim is None and self.native and bridge.check_supported(self._ms, self.gd) is None:
-            try:
-                self._sim = bridge.to_sim(self._ms, self.gd, check=False)
-                self._dirty = False
-            except Unsupported:
-                self._sim = None
+        if self._sim is None and self.native:
+            why = bridge.check_supported(self._ms, self.gd)
+            if why is None:
+                try:
+                    self._sim = bridge.to_sim(self._ms, self.gd, check=False)
+                    self._dirty = False
+                except Unsupported as e:
+                    self._sim = None
+                    why = e.reason
+            self._why = why
         return self._sim is not None
+
+    @property
+    def fallback_reason(self) -> FallbackReason | None:
+        """Why the live state is on Python (None while native)."""
+        return None if self._sim is not None else self._why
+
+    def _python_tick(self, why: FallbackReason | None) -> None:
+        """Run one tick on the Python engine for ``why`` (or raise when strict)."""
+        if why is None:
+            why = FallbackReason("disabled", "Python engine")
+        if self.require_native:
+            raise NativeRequired(why, tick=self._ms.tick)
+        self._py_match()._step_one()
+        self.python_ticks += 1
+        self.fallback_counts[why] += 1
+        FALLBACK_TICKS[why.kind] += 1
 
     def _sync(self) -> None:
         if self._sim is not None and self._dirty:
@@ -113,6 +153,9 @@ class Rollout:
         r.native = self.native
         r.options = self.options
         r.python_ticks = 0
+        r.fallback_counts = Counter()
+        r.require_native = self.require_native
+        r._why = self._why
         r._match = None
         r._py_i = self._py_i
         r._sim_i = self._sim_i
@@ -162,8 +205,7 @@ class Rollout:
             if self._sim is None and not self._attach():
                 if self._ms.result is not None:
                     break
-                self._py_match()._step_one()
-                self.python_ticks += 1
+                self._python_tick(self._why)
                 done += 1
                 continue
             ran, code = self._sim.step(n - done)
@@ -176,8 +218,7 @@ class Rollout:
                 self._detach()
                 if self._ms.result is not None:
                     break
-                self._py_match()._step_one()
-                self.python_ticks += 1
+                self._python_tick(bridge.due_action_reason(self._ms, self.gd))
                 done += 1
         return done
 
