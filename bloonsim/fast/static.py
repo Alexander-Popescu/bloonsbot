@@ -148,8 +148,8 @@ class SpecUnsupported(Exception):
 
 # ---- what the C++ engine runs (wave 1; docs/simulator/PERFORMANCE.md section 9 "Wave 1 status") ----------------
 
-#: Tower types whose specs are native (the content expected in ``bridge.NATIVE_TOWER_TYPES``). Every placed tower of
-#: such a type still needs :func:`tower_reason` to be None (its upgrade path compiles, no modifiers, ...).
+#: Tower types re-synced in wave 1 (``bridge.NATIVE_TOWER_TYPES``). Every placed tower of such a type still passes
+#: ``bridge._tower_reason`` (its upgrade path compiles, no modifiers, only the state keys below, ...).
 WAVE1_TOWER_TYPES: frozenset[str] = frozenset({"DartMonkey", "TackTower", "DartlingGun", "SuperMonkey",
                                                "MonkeyBuccaneer"})
 #: TowerState.flags keys the C++ tower code reads / writes (fs_weapons.cpp, fs_towers.cpp)
@@ -176,53 +176,6 @@ WAVE2_TASK_TYPES: dict[str, str] = {
     "CreateTower": "fs_towers.cpp", "Sacrifice": "fs_towers.cpp", "EnableWeaponSlot": "fs_weapons.cpp",
     "RestoreAmmo": "fs_weapons.cpp", "Effect with sub-tasks": "fs_tasks.cpp",
 }
-
-
-def tower_reason(gd: "GameData", t: Any, types: Any = WAVE1_TOWER_TYPES) -> str | None:
-    """Why the C++ engine cannot run tower ``t`` (None = it can). ``types``: the native tower types (None = any
-    type whose spec compiles). The bridge's support check should call this for every placed tower."""
-    if types is not None and t.type_name not in types:
-        return f"tower type {t.type_name} not native"
-    if t.kind != "tower" or t.parent_id is not None or t.children:
-        return f"tower kind {t.kind}"
-    if t.modifiers or t.bank is not None or t.store is not None:
-        return "tower modifiers / bank / store"
-    if t.lifetime_left is not None or t.round_lifetime_left is not None:
-        return "tower lifetime"
-    if not set(t.flags) <= NATIVE_TOWER_FLAGS or t.flags.get("has_aura"):
-        return f"tower flags {sorted(set(t.flags) - NATIVE_TOWER_FLAGS)}"
-    for ws in t.weapons:
-        if ws is not None and not set(ws.private) <= NATIVE_WEAPON_PRIVATE:
-            return f"weapon private {sorted(set(ws.private) - NATIVE_WEAPON_PRIVATE)}"
-    try:
-        ensure_spec(gd, data_for(gd), t.type_name, tuple(t.upgrade_seq))
-    except SpecUnsupported as e:
-        return f"{t.type_name}{tuple(t.upgrade_seq)}: {e}"
-    return None
-
-
-def task_reason(gd: "GameData", task: Any, types: Any = WAVE1_TOWER_TYPES) -> str | None:
-    """Why the C++ engine cannot run live task ``task`` (None = it can)."""
-    if getattr(task, "kind", None) != "projectile":
-        return f"live task {getattr(task, 'kind', type(task).__name__)}"
-    if task.modifier_snapshot:
-        return "projectile modifier snapshot"
-    ref, path = task.task_ref
-    if not ref or ref[0] != "tower" or not path:
-        return "projectile reference"
-    if types is not None and ref[1] not in types:
-        return f"projectile of tower type {ref[1]} not native"
-    pr = task.private
-    if not set(pr) <= NATIVE_PROJECTILE_PRIVATE:
-        return f"projectile private {sorted(set(pr) - NATIVE_PROJECTILE_PRIVATE)}"
-    mv = pr.get("mv") or {}
-    if mv.get("type") not in (None, "Forward") or not set(mv) <= NATIVE_MV_KEYS:
-        return "projectile movement"
-    try:
-        ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
-    except SpecUnsupported as e:
-        return f"projectile spec: {e}"
-    return None
 
 
 def compile_filter(gd: "GameData", flt: Any) -> Any:

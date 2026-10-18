@@ -196,13 +196,28 @@ def test_cpp_full_game_over_identical(gd, cfull):
 # stage 2: towers on the C++ engine (supported towers only: the run must stay native)
 # ---------------------------------------------------------------------------------------------------------------
 
-#: groups of towers whose low tiers the C++ engine supports (stage 2a: Forward darts, Damage, MultiFire, AoE)
+#: groups of towers the C++ engine runs (wave 1: Dart Monkey, Tack Tower, Dartling Gun, Super Monkey, Buccaneer;
+#: Forward darts, Damage, MultiFire, AoE, launch points, TargetsIndependently, manual fire). Tier 4 picks 3/1 and 1/3
+#: crosspaths (Super Monkey 1/3: the Robo Monkey arms with their own sprite FirePosition)
 NATIVE_ZOOS = [
     (("DartMonkey", "TackTower", "SuperMonkey"), 2, 25, "park"),
     (("DartlingGun", "MonkeyBuccaneer", "DartMonkey"), 2, 20, "the_rift"),
     (("DartMonkey", "TackTower", "SuperMonkey"), 3, 32, "hydro_dam"),
     (("TackTower", "SuperMonkey", "DartlingGun"), 3, 28, "mine"),
+    (("DartMonkey", "TackTower", "SuperMonkey"), 4, 30, "interchange"),
+    (("DartlingGun", "SuperMonkey", "DartMonkey"), 4, 22, "mine"),
+    (("MonkeyBuccaneer", "DartlingGun", "TackTower"), 2, 26, "park"),  # Buccaneer x/3: aura TowerModifier
 ]
+
+
+@pytest.fixture
+def wave1(monkeypatch):
+    """The wave-1 native tower set, whatever the environment says."""
+    from bloonsim.fast import bridge, static
+
+    monkeypatch.delenv(bridge.NATIVE_TOWERS_ENV, raising=False)
+    monkeypatch.setattr(bridge, "NATIVE_TOWER_TYPES", static.WAVE1_TOWER_TYPES)
+    return bridge
 
 
 def _native_zoo(gd, towers, tiers, rnd, map_name, ticks, every, boost=False, sends=True):
@@ -214,8 +229,8 @@ def _native_zoo(gd, towers, tiers, rnd, map_name, ticks, every, boost=False, sen
     kw = {} if sends else {"sends": ()}
     ms = zoo_state(gd, "py", towers, tiers=tiers, round_index=rnd, map_name=map_name, boost_ready=boost, **kw)
     m = Match.from_state(ms, gd)
-    r = Rollout(ms, gd)
-    assert r.is_native, towers
+    r = Rollout(ms, gd, require_native=True)  # a Python tick raises NativeRequired
+    assert r.is_native, (towers, r.fallback_reason)
     if boost:
         for p in (0, 1):
             m.submit(p, [ActivatePower(BLOON_BOOST)])
@@ -232,36 +247,132 @@ def _native_zoo(gd, towers, tiers, rnd, map_name, ticks, every, boost=False, sen
 def _native_towers() -> bool:
     from bloonsim.fast import bridge
 
-    return bridge.NATIVE_TOWERS
+    return bool(bridge.native_tower_types() is None or bridge.native_tower_types())
 
 
-#: the C++ tower engine predates the 2026-10-17 trace fixes: towers are routed to Python (bridge.NATIVE_TOWERS)
-needs_native_towers = pytest.mark.skipif("not __import__('bloonsim.fast.bridge', fromlist=['x']).NATIVE_TOWERS",
-                                         reason="towers routed to Python (bridge.NATIVE_TOWERS off)")
-
-
-@needs_native_towers
-@pytest.mark.parametrize("towers,tiers,rnd,map_name", NATIVE_ZOOS[:2])
-def test_native_tower_zoo(gd, cfull, towers, tiers, rnd, map_name):
+@pytest.mark.parametrize("towers,tiers,rnd,map_name", NATIVE_ZOOS[:2] + NATIVE_ZOOS[4:6])
+def test_native_tower_zoo(gd, cfull, wave1, towers, tiers, rnd, map_name):
     _native_zoo(gd, towers, tiers, rnd, map_name, 600, 10)
 
 
-@needs_native_towers
 @pytest.mark.slow
 @pytest.mark.parametrize("towers,tiers,rnd,map_name", NATIVE_ZOOS)
-def test_native_tower_zoo_long(gd, cfull, towers, tiers, rnd, map_name):
-    _native_zoo(gd, towers, tiers, rnd, map_name, 3600, 30, boost=True)
+def test_native_tower_zoo_long(gd, cfull, wave1, towers, tiers, rnd, map_name):
+    """Digest-equal every tick for 3600 ticks with Bloon Boost (round ends / starts, reseeds included)."""
+    _native_zoo(gd, towers, tiers, rnd, map_name, 3600, 1, boost=True)
 
 
-@pytest.mark.parametrize("towers,tiers,rnd,map_name", NATIVE_ZOOS[:2])
-def test_tower_zoo_routed_to_python_identical(gd, cfull, towers, tiers, rnd, map_name):
-    """While bridge.NATIVE_TOWERS is off, a Rollout with towers runs every tick on Python: digests stay equal."""
+def _seqs(tdef) -> list[tuple[int, ...]]:
+    import itertools
+
+    out = []
+    for a, b in tdef.legal_combos or [(0, 0)]:
+        for pos in itertools.combinations(range(a + b), b):
+            out.append(tuple(1 if i in pos else 0 for i in range(a + b)))
+    return out
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("tower", ["DartMonkey", "DartlingGun", "MonkeyBuccaneer", "SuperMonkey", "TackTower"])
+def test_native_every_upgrade_sequence(gd, cfull, wave1, tower):
+    """Every upgrade sequence of a wave-1 tower whose spec compiles runs natively (never falls back) and stays
+    digest-equal: six sequences per field, rounds 18+ with sends and Bloon Boost, 1200 ticks, digests every 20."""
+    from bloonsim.fast import Rollout, static
+    from bloonsim.match.actions import ActivatePower
+    from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state
+    from bloonsim.engine.paths import side_routes
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.unknowns import UnknownsConfig
+
+    ok = []
+    for s in _seqs(gd.towers[tower]):
+        try:
+            static.compile_spec(gd, tower, s)
+            ok.append(s)
+        except static.SpecUnsupported:
+            pass
+    assert len(ok) >= 14
+    maps = ("park", "mine", "interchange", "the_rift", "hydro_dam")
+    for ci in range(0, len(ok), 6):
+        chunk, map_name, rnd = ok[ci:ci + 6], maps[(ci // 6) % 5], 18 + (ci // 6) % 15
+        cfg = MatchConfig(map_name=map_name, loadouts=(Loadout((tower,)),) * 2, seed=5, core="py")
+        specs = []
+        for side in cfg.map_sides:
+            r = side_routes(gd, map_name, side, UnknownsConfig().link_flag_underground_bit)
+            r = r[min(r)]
+            n = len(r.xs)
+            out = []
+            for k, seq in enumerate(chunk):
+                j = int((k + 1) * (n - 1) / (len(chunk) + 1))
+                j2 = min(j + 1, n - 1)
+                dx, dy = float(r.xs[j2] - r.xs[j]), float(r.ys[j2] - r.ys[j])
+                norm = max((dx * dx + dy * dy) ** 0.5, 1e-6)
+                off = 22.0 if k % 2 == 0 else -22.0
+                out.append(TowerSpec(tower, min(max(float(r.xs[j]) - dy / norm * off, 5.0), 235.0),
+                                     min(max(float(r.ys[j]) + dx / norm * off, 5.0), 315.0), seq))
+            specs.append(tuple(out))
+        sends = ("CeramicGroup1", "RainbowGroup1", "MOABSpaced1", "ZebraGroup1", "LeadGroup1")
+        ms = build_state(Scenario(config=cfg, round=rnd, time_into_round=0.0, players=tuple(
+            PlayerSpec(cash=0.0, income=250.0, lives=10**6, towers=specs[i], power_elapsed={BLOON_BOOST: 1000.0})
+            for i in (0, 1)), incoming_sends=(sends, sends), trust_positions=True), gd)
+        m = Match.from_state(ms, gd)
+        ro = Rollout(ms, gd, require_native=True)
+        for p in (0, 1):
+            m.submit(p, [ActivatePower(BLOON_BOOST)])
+            ro.submit(p, ActivatePower(BLOON_BOOST))
+        for _ in range(60):
+            m.step(20)
+            ro.step(20)
+            assert ro.digest() == m.digest(), (tower, chunk, map_name, m.tick)
+        assert ro.python_ticks == 0
+
+
+def test_native_tower_actions_identical(gd, cfull, wave1):
+    """Tower actions run on Python for their tick (PlaceTower, UpgradeTower, SetTargeting, SetAimPoint, SellTower with
+    live projectiles); the Rollout goes back to C++ right after each one and stays digest-equal."""
     from bloonsim.fast import Rollout
+    from bloonsim.match.actions import PlaceTower, SellTower, SetAimPoint, SetTargeting, UpgradeTower
 
     from .helpers import zoo_state
 
-    if _native_towers():
-        pytest.skip("towers are native")
+    ms = zoo_state(gd, "py", ("DartMonkey", "DartlingGun", "SuperMonkey"), tiers=2, round_index=24)
+    for p in ms.players:
+        p.cash = 100000.0
+    m = Match.from_state(ms, gd)
+    r = Rollout(ms, gd)
+    assert r.is_native
+    t0 = m.tick
+    ids = {s.index: sorted(s.towers) for s in ms.sides}
+    plan = {
+        20: [(0, PlaceTower("DartMonkey", 120.0, 160.0)), (1, PlaceTower("SuperMonkey", 100.0, 140.0))],
+        60: [(0, UpgradeTower(ids[0][0], 0)), (1, UpgradeTower(ids[1][2], 1))],
+        90: [(0, SetTargeting(ids[0][0], "Strong")), (1, SetTargeting(ids[1][0], "Last"))],
+        120: [(0, SetAimPoint(ids[0][1], 50.0, 50.0)), (1, SetAimPoint(ids[1][1], 200.0, 300.0))],
+        200: [(0, SellTower(ids[0][3])), (1, SellTower(ids[1][4]))],
+        260: [(0, UpgradeTower(ids[0][2], 1)), (0, SetTargeting(ids[0][5], "Close"))],
+    }
+    for dt, acts in plan.items():
+        for p, a in acts:
+            m.submit(p, [a], at_tick=t0 + dt)
+            r.submit(p, a, at_tick=t0 + dt)
+    for _ in range(40):
+        m.step(10)
+        r.step(10)
+        assert r.digest() == m.digest(), m.tick
+    accepted = [a for a in m.state.action_results if a.accepted]
+    assert len(accepted) >= 9, [(a.action, a.reason) for a in m.state.action_results]
+    assert 0 < r.python_ticks <= len(plan) and r.is_native
+
+
+@pytest.mark.parametrize("towers,tiers,rnd,map_name", NATIVE_ZOOS[:2])
+def test_tower_zoo_routed_to_python_identical(gd, cfull, monkeypatch, towers, tiers, rnd, map_name):
+    """With the native tower set empty, a Rollout with towers runs every tick on Python: digests stay equal."""
+    from bloonsim.fast import Rollout, bridge
+
+    from .helpers import zoo_state
+
+    monkeypatch.delenv(bridge.NATIVE_TOWERS_ENV, raising=False)
+    monkeypatch.setattr(bridge, "NATIVE_TOWER_TYPES", frozenset())
     ms = zoo_state(gd, "py", towers, tiers=tiers, round_index=rnd, map_name=map_name)
     m = Match.from_state(ms, gd)
     r = Rollout(ms, gd)
@@ -271,6 +382,34 @@ def test_tower_zoo_routed_to_python_identical(gd, cfull, towers, tiers, rnd, map
         r.step(50)
         assert r.digest() == m.digest(), (towers, m.tick)
     assert r.python_ticks == 300
+
+
+@pytest.mark.parametrize("name", ["meta_vs_idle", "easy_vs_meta", "meta_vs_meta"])
+def test_golden_matches_cpp_full(gd, cfull, wave1, monkeypatch, name):
+    """The three golden matches on ``core="cpp_full"`` against ``core="py"``, digests every 60 ticks. Their loadouts
+    hold unported towers (Bloonchipper, Banana Farm, Monkey Apprentice): those ticks fall back to Python, the others
+    (no tower yet, or only wave-1 towers on the fields) run natively."""
+    from bloonsim.match.runner import PlayerSlot, run_headless_match
+    from tests.conformance.test_determinism import GOLDEN_MATCHES, _player
+
+    from bloonsim.match.config import Loadout, MatchConfig, VisibilityConfig
+    from bloonsim.players.scripted import load_strategy
+    from bloonsim.unknowns import UnknownsConfig
+
+    s0, s1, seed, ticks = GOLDEN_MATCHES[name]
+    los = tuple(Loadout(tuple(load_strategy(s).towers)) if s else Loadout(("DartMonkey", "BananaFarm",
+                                                                             "MonkeyVillage")) for s in (s0, s1))
+    out = {}
+    for core in ("py", "cpp_full"):
+        cfg = MatchConfig(map_name="park", loadouts=los, seed=seed, unknowns=UnknownsConfig(),
+                          visibility=(VisibilityConfig(), VisibilityConfig()), max_ticks=ticks, core=core)
+        slots = (PlayerSlot(_player(gd, s0), decision_period_ticks=6),
+                 PlayerSlot(_player(gd, s1), decision_period_ticks=6))
+        out[core] = run_headless_match(cfg, slots, gd, digest_every=60)
+    py, cf = out["py"], out["cpp_full"]
+    assert len(py.digests) >= ticks // 60
+    assert _diff(py.digests, cf.digests) == []
+    assert py.digest() == cf.digest()
 
 
 def test_regrow_status_copy_identical(gd, cfull):

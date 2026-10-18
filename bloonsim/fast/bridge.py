@@ -62,20 +62,22 @@ def _default_unknowns(unk: Any) -> bool:
     return ok
 
 
-_FLAG_KEYS = frozenset({"has_aura", "seq_groups", "seq_pos", "rotation_deg", "can_rotate", "facing"})
-_WPRIV_KEYS = frozenset({"rounds_since_shot"})
+#: the state keys the C++ tower code models, and the re-synced tower types (bloonsim/fast/static.py, wave 1)
+from bloonsim.fast.static import (NATIVE_MV_KEYS as _MV_KEYS, NATIVE_PROJECTILE_PRIVATE as _PPRIV_KEYS,  # noqa: E402
+                                  NATIVE_TOWER_FLAGS as _FLAG_KEYS, NATIVE_WEAPON_PRIVATE as _WPRIV_KEYS,
+                                  WAVE1_TOWER_TYPES as _WAVE1)
 
-#: [C2] Tower types whose placed instances may run on the C++ engine (fs_towers.cpp, stage 2). A type belongs here
-#: once its C++ port is digest-equal to the Python engine on the semantics snapshot (docs/simulator/PERFORMANCE.md
-#: §9, ``tests/fast``). Empty since the real-trace verification of 2026-10-17 (docs/simulator/engine_semantics.md
-#: "Verified against real trace 2026-10-17"): the C++ tower code predates the sprite FirePosition launch point,
-#: weapon-sprite fire points and the TargetsIndependently search origin, float32 fire directions, MaxShots in Fire,
-#: FirePlacementSequence clearing the target, CleanTargets, Sandbox "round in progress" and DrawSortTowers. A field
-#: with a tower (or a tower's projectile) outside the set runs on Python, tick for tick, never a silent divergence;
-#: bloons, spawning, rounds, cash, sends and Bloon Boost stay native. A type in the set still falls back per tower
-#: when its compiled spec (``static.ensure_spec``) or its state is unsupported.
+#: [C2] Tower types whose placed instances may run on the C++ engine (stage 2: fs_targeting / fs_tasks /
+#: fs_projectiles / fs_weapons / fs_towers.cpp). A type belongs here once its C++ port is digest-equal to the Python
+#: engine on the semantics snapshot (docs/simulator/PERFORMANCE.md §9, ``tests/fast``). [wave 1] The re-sync with the
+#: 2026-10-17 trace fixes (sprite FirePosition launch points, weapon-sprite fire points, TargetsIndependently search
+#: origin, float32 fire directions, MaxShots in Fire, CleanTargets, manual-mode fire) makes every compiling upgrade
+#: sequence of Dart Monkey, Tack Tower, Dartling Gun, Super Monkey and Monkey Buccaneer digest-equal tick for tick
+#: (tests/fast/test_full_tick.py native zoos, PERFORMANCE.md §9 "Wave 1 status"). A field with a tower (or a tower's
+#: projectile) outside the set runs on Python, tick for tick, never a silent divergence; a type in the set still falls
+#: back per tower when its compiled spec (``static.ensure_spec``) or its state is unsupported.
 #: ``BLOONSIM_NATIVE_TOWERS=all|none|Type1,Type2`` overrides it (read at every check; ``all`` = every type).
-NATIVE_TOWER_TYPES: frozenset[str] = frozenset()
+NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1
 NATIVE_TOWERS_ENV = "BLOONSIM_NATIVE_TOWERS"
 _TOWERS_ROUTED = "towers/tasks run on Python (C++ tower engine not re-synced with the 2026-10-17 trace fixes)"
 _ENV_MEMO: list[Any] = [None, None]  # (last env value, parsed)
@@ -139,13 +141,11 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
     if t.lifetime_left is not None or t.round_lifetime_left is not None:
         return FallbackReason("tower_state", "tower lifetime", tid)
     if not set(t.flags) <= _FLAG_KEYS or t.flags.get("has_aura"):
-        return FallbackReason("tower_state", "tower flags", tid)
-    if t.targeting in ("ManualActive", "ManualPassive"):
-        # [tv2-dartling] manual-target firing (CWeapon::Fire 0x10036decb) is Python-only
-        return FallbackReason("tower_state", "manual aim", tid)
+        return FallbackReason("tower_state", f"tower flags {sorted(set(t.flags) - _FLAG_KEYS)}", tid)
+    # [tv2-dartling] manual-target firing (CWeapon::Fire 0x10036decb) is native since the wave-1 re-sync
     for ws in t.weapons:
         if ws is not None and not set(ws.private) <= _WPRIV_KEYS:
-            return FallbackReason("tower_state", "weapon private", tid)
+            return FallbackReason("tower_state", f"weapon private {sorted(set(ws.private) - _WPRIV_KEYS)}", tid)
     return spec_reason(gd, t.type_name, t.upgrade_seq, tid)
 
 
@@ -165,8 +165,10 @@ def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
     pr = task.private
     if "task" in pr or "rbe_max" in pr:
         return FallbackReason("task", "projectile kind", owner)
+    if not set(pr) <= _PPRIV_KEYS:
+        return FallbackReason("task", f"projectile private {sorted(set(pr) - _PPRIV_KEYS)}", owner)
     mv = pr.get("mv") or {}
-    if mv.get("type") not in (None, "Forward") or set(mv) - {"type", "cutoff"}:
+    if mv.get("type") not in (None, "Forward") or set(mv) - _MV_KEYS:
         return FallbackReason("task", "projectile movement", owner)
     try:
         ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
