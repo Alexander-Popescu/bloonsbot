@@ -11,7 +11,42 @@ enum PowKind : int {
     PW_NONE = 0,
     PW_TOWER = 1,         // category Tower: powers_tower.fire_tower_power_tasks (no tower, origin (0, 0), no target)
     PW_TRACK_PLACED = 2,  // category Track, PlacementMode Tower: a transient power tower at the drop point
+    PW_SABOTAGE = 3,      // category Sabotage: a "sabotage_power" message; on arrival the tasks on the victim's field
 };
+
+// task-node codes of this package (fs.h TaskType; bloonsim/fast/powers.py TT_PW_*)
+enum PwTaskType : int { TT_PW_PROFILE = 80 };
+// live-task kinds of this package (fs.h TaskKind; the id is mirrored in Task::c.id so Task::id() finds it)
+enum PwTaskKind : int { TK_PW_PROFILE = 80 };
+inline bool pw_task_kind(int k) { return k >= 80 && k < 90; }
+
+// a compiled DisableUIFeature / AddCashMult / UITowerCostMult node (powers_sabotage.sabotage_profile_task)
+struct PwNode {
+    int task_type = -1;           // interned TaskSpec.type
+    double duration_time = 0.0;   // f32(DurationTime or 0)
+    i64 duration_round = 0;       // int(DurationRound or 0)
+    bool disable_abilities = false, disable_powers = false, disable_selling = false;
+    double multiplier = 1.0;      // f32(Multiplier) (AddCashMult / UITowerCostMult)
+    i64 source_mask = 0;          // powers_sabotage._source_mask (AddCashMult)
+};
+
+// engine.tasks.powers_sabotage.SabotageProfileTask (live kind "sabotage_profile")
+struct PwTask {
+    i64 id = 0;
+    int task_type = -1;  // interned
+    i64 player = 0;
+    int power = -1;      // interned str
+    i64 caster = 0;
+    double duration_time = 0.0;
+    i64 duration_round = 0, end_round = 0;
+    double elapsed = 0.0;
+    bool disable_abilities = false, disable_powers = false, disable_selling = false;
+    double multiplier = 1.0;
+    i64 source_mask = 0;
+};
+
+// UI features of DisableUIFeature (powers_sabotage.FEATURE_*)
+enum PwFeature : int { PWF_ABILITIES = 0, PWF_POWERS = 1, PWF_SELLING = 2 };
 
 // A compiled power (TowerSpec::pw; the spec's weapon slot 0 is the power weapon, match.powers.power_weapon)
 struct PowSpec {
@@ -35,14 +70,36 @@ struct PowSpec {
     int target_mode = -1;     // weapon SelfTargetMode / tower TargetingMode (-1: no weapon target)
     double target_range = 0.0;  // weapons.weapon_range (no modifiers on a power tower)
     bool camo = false, ug = false;  // weapons.weapon_camo, weapons._underground_ok
+    // PW_SABOTAGE: PlacementMode TargetTower (ActivatePower.target_tower_id picks one of the victim's towers:
+    // powers_sabotage.knock_out_target) / the arrival fires at the payload position (TargetTower, Tower)
+    bool pick_tower = false, fire_at = false;
 };
 
 struct Ctx;
 struct PendingAction;
 struct ActionRes;
 struct Data;
+struct State;
 struct TowerSpec;
+struct TaskNode;
+struct Task;
+struct Side;
+struct NetMsg;
+struct TCtx;
 void init_keys_powers();
 bool power_spec_from(PyObject* spec_pack, TowerSpec* ts);  // the "power" entry of a spec pack (absent = not a power)
 bool pw_native(const Data& d, int power);                  // a compiled native power spec exists
 ActionRes pw_activate(Ctx& c, const PendingAction& a);     // match.powers.activate_power (native powers)
+bool pw_on_message(Ctx& c, const NetMsg& m);               // a power NetMessage (true = handled)
+// task layer (fs_tasks.cpp / fs_io.cpp hooks)
+bool pw_node_from(PyObject* d, TaskNode* n);               // TT_PW_* node fields
+void pw_run_task(Ctx& c, const TaskNode& node, TCtx& t);   // TT_PW_* fire-time handlers
+void pw_process_live(Ctx& c, Side& side, Task& task);      // TK_PW_* live processors
+int pw_task_kind_of(const char* name);                     // the TK_PW_* of a live-kind name, -1 = not ours
+bool pw_task_from(PyObject* o, Task& task);                // ("sabotage_profile", ...) packs
+PyObject* pw_task_to(const Task& task);
+// profile effects (powers_sabotage.ui_feature_disabled / money_multiplier / ui_gate_price)
+bool pw_ui_disabled(const State& s, int player, int feature);
+double pw_money_mult(const State& s, i64 player, int source);  // source: the interned economy.CashSource value
+// Price Gouge's UI gate in PlaceTower: true (and *res filled) when the gate rejects the purchase
+bool pw_place_gate(Ctx& c, const PendingAction& a, int player, double base, ActionRes* res);

@@ -606,6 +606,30 @@ NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire
                                   "Collectable": _c_collectable, "RandomFire": _c_randomfire,
                                   "IncomeChange": _c_income_change, "CollectCollectables": _c_collect_collectables}
 
+# ---- wave 2 package 8 (bloonsim/cpp/full/fs_powers.cpp; codes = fs_powers.h PwTaskType) --------------------------
+TT_PW_PROFILE = 80
+#: task types only power weapons use, compiled by :func:`_node_powers`
+POWER_NODE_TYPES: frozenset[str] = frozenset({"DisableUIFeature", "AddCashMult", "UITowerCostMult"})
+
+
+def _node_powers(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> dict[str, Any]:
+    """[package 8] The power-only task types: the sabotage profile tasks (powers_sabotage.sabotage_profile_task:
+    DurationTime / DurationRound, the DisableUIFeature flags, Multiplier, the AddCashMult source mask). Their
+    children are not run by the handlers."""
+    from bloonsim.engine.tasks.powers_sabotage import _source_mask
+
+    p = task.params
+    t = task.type
+    dis = t == "DisableUIFeature"
+    d.update(code=TT_PW_PROFILE, pw_type=t, duration_time=f32(float(p.get("DurationTime", 0.0) or 0.0)),
+             duration_round=int(p.get("DurationRound", 0) or 0),
+             disable_abilities=dis and bool(p.get("DisableAbilities", False)),
+             disable_powers=dis and bool(p.get("DisablePowers", False)),
+             disable_selling=dis and bool(p.get("DisableSellingTowers", False)),
+             multiplier=1.0 if dis else f32(float(p.get("Multiplier", 1.0))),
+             source_mask=_source_mask(p) if t == "AddCashMult" else 0)
+    return d
+
 
 def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict[str, Any]:
     from bloonsim.engine.tasks import COSMETIC_TYPES
@@ -631,6 +655,8 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
             raise SpecUnsupported(f"StatusEffect:{name} (weapon status fire)")
         d.update(code=TT_STATUS, status_params=dict(p), filter=compile_filter(gd, p.get("TargetingFilter")))
         return d
+    if t in POWER_NODE_TYPES:
+        return _node_powers(gd, weapon, task, path, d)  # [package 8] fs_powers.cpp
     comp = NODE_COMPILERS.get(t)
     if comp is None:
         raise SpecUnsupported(f"task:{t}")

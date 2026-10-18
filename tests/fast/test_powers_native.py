@@ -20,8 +20,12 @@ NATIVE_POWERS = frozenset({
     "TowerPower_Empowered", "TowerPower_PopBoost", "TowerPower_RangeBoost",
     "TrackPower_RedHotSpikes", "TrackPower_BetterBundles", "TrackPower_EvenBetterBundles", "TrackPower_BestBundles",
     "TrackPower_MonkeyGlue", "TrackPower_LotsOfGlue", "TrackPower_MonkeyAcid",
+    "SabotagePower_Cripple", "SabotagePower_DeactivatedAbilities", "SabotagePower_EcoChoke", "SabotagePower_EcoNerf",
+    "SabotagePower_ExtraSlow", "SabotagePower_KnockOut", "SabotagePower_LongSlow", "SabotagePower_PowerLock",
+    "SabotagePower_PriceGouge", "SabotagePower_SellFreeze", "SabotagePower_Slow", "SabotagePower_TeamTowerStun",
+    "SabotagePower_TowerBlindness",
 })
-ZOOS = ["power_meta", "power_tower", "power_track"]
+ZOOS = ["power_meta", "power_tower", "power_track", "power_sabotage", "power_sabotage2"]
 
 
 @pytest.fixture(scope="module")
@@ -141,8 +145,53 @@ def test_compile_verdicts(gd, cfull):
     assert "StatusEffect" in verdict["TowerPower_DamageBoost"]
     assert "task:TimerFire" in verdict["TrackPower_ExplodingMegaPineapples"]
     for name, why in verdict.items():
-        if gd.powers[name].category in ("Bloon", "Sabotage", "Economy"):
+        if gd.powers[name].category in ("Bloon", "Economy"):
             assert why and "not ported" in why, (name, why)
+
+
+def test_sabotage_gates(gd, cfull, nset):
+    """Player 0's sabotages lock player 1's UI natively: Sell Freeze (SellTower), Deactivated Abilities (UseAbility),
+    Price Gouge (PlaceTower's UI price), Power Lock (ActivatePower); Knock Out picks one of the victim's towers
+    (a bad id is POWER_INVALID_TARGET); strict, digest-equal every tick."""
+    from bloonsim.match.actions import ActivatePower, PlaceTower, SellTower, UseAbility
+
+    z, st, _ = _zoo(gd, "power_sabotage", powers=())
+    from tests.fast.zoos import _ready_powers
+
+    _ready_powers(gd, st, ("SabotagePower_SellFreeze", "SabotagePower_DeactivatedAbilities",
+                           "SabotagePower_PriceGouge", "SabotagePower_PowerLock", "SabotagePower_KnockOut"))
+    from bloonsim.engine.placement import can_place
+
+    mine = sorted(st.sides[0].towers)
+    theirs = sorted(st.sides[1].towers)
+    spot = next((float(x), float(y)) for y in range(20, 300, 10) for x in range(20, 220, 10)
+                if all(can_place(st.sides[p], gd, z.map, "DartMonkey", float(x), float(y)).ok for p in (0, 1)))
+    for p in st.players:  # the plain price fits, Price Gouge's UI price does not
+        p.cash = float(gd.towers["DartMonkey"].base_cost) * 1.05
+    m, r = _pair(gd, st)
+    t0 = m.tick
+    plan = [(0, 0, ActivatePower("SabotagePower_KnockOut", target_tower_id=mine[0])),
+            (1, 0, ActivatePower("SabotagePower_KnockOut", target_tower_id=theirs[0])),
+            (40, 0, ActivatePower("SabotagePower_SellFreeze")),
+            (80, 0, ActivatePower("SabotagePower_DeactivatedAbilities")),
+            (120, 0, ActivatePower("SabotagePower_PriceGouge")),
+            (160, 0, ActivatePower("SabotagePower_PowerLock")),
+            (200, 1, SellTower(theirs[1])), (201, 1, UseAbility(theirs[0])),
+            (202, 1, PlaceTower("DartMonkey", *spot)), (203, 1, ActivatePower("SabotagePower_SellFreeze")),
+            (204, 0, PlaceTower("DartMonkey", *spot))]
+    for dt, p, a in plan:
+        m.submit(p, [a], at_tick=t0 + dt)
+        r.submit(p, a, at_tick=t0 + dt)
+    _lockstep(m, r, 260, 1)
+    assert r.python_ticks == 0
+    got = [(x.player, x.accepted, x.reason.value if x.reason else None) for x in m.state.action_results]
+    assert got == [(0, False, "power_invalid_target")] + [(0, True, None)] * 5 + [
+        (1, False, "sell_blocked"), (1, False, "abilities_blocked"), (1, False, "insufficient_cash"),
+        (1, False, "power_locked"), (0, True, None)], got
+    live = sorted(t.task_type for t in r.state.sides[1].tasks.values() if t.kind == "sabotage_profile")
+    assert live == ["DisableUIFeature"] * 3 + ["UITowerCostMult"], live
+    ko = [e.data for e in r.state.events.events if e.kind.value == "power_activated"][0]
+    assert (ko["x"], ko["y"]) == (st.sides[1].towers[theirs[0]].x, st.sides[1].towers[theirs[0]].y)
 
 
 def test_rejections_native(gd, cfull, nset):
@@ -224,13 +273,44 @@ def test_power_projectile_round_trip(gd, cfull, nset):
         assert r2.python_ticks == 0
 
 
+def test_sabotage_round_trip(gd, cfull, nset):
+    """An in-flight "sabotage_power" message and live sabotage_profile tasks survive a C++ import / export unchanged;
+    a Rollout started from either state stays digest-equal."""
+    from bloonsim.fast import bridge
+    from bloonsim.match.snapshot import clone_state, state_digest
+
+    z, st, acts = _zoo(gd, "power_sabotage")
+    m = Match.from_state(st, gd)
+    for _, sa in acts:
+        m.submit(sa.player, [sa.action], at_tick=sa.tick)
+    seen = set()
+    for _ in range(400):
+        m.step(1)
+        ms = m.state
+        what = ("net" if any(x.kind == "sabotage_power" for x in ms.network) else None,
+                "task" if any(t.kind == "sabotage_profile" for s in ms.sides for t in s.tasks.values()) else None)
+        new = {w for w in what if w} - seen
+        if not new:
+            continue
+        seen |= new
+        sim = bridge.to_sim(ms, gd)
+        out = bridge.template_like(ms)
+        bridge.export_into(sim, out)
+        assert state_digest(out) == state_digest(ms), new
+        m2, r2 = _pair(gd, clone_state(ms))
+        _lockstep(m2, r2, 200, 1)
+        assert r2.python_ticks == 0
+    assert seen == {"net", "task"}, seen
+
+
 def _stream(gd, seed: int, ticks: int, map_name: str = "park"):
-    """A seeded random stream on both fields: every native power (random drop points, some off the track), sends,
-    and Dart / Tack placements (late towers missed by a running boost)."""
+    """A seeded random stream on both fields: every native power (random drop points, some off the track; Knock Out
+    on a random opponent tower), sells and abilities of the starting towers (under Sell Freeze / Deactivated
+    Abilities), sends, and Dart / Tack placements (late towers missed by a running boost)."""
     import random
 
     from bloonsim.engine.placement import can_place
-    from bloonsim.match.actions import ActivatePower, PlaceTower, SendBloons, StampedAction
+    from bloonsim.match.actions import ActivatePower, PlaceTower, SellTower, SendBloons, StampedAction, UseAbility
     from tests.fast.zoos import _ready_powers, power_point
 
     z, st, _ = _zoo(gd, "power_meta", map=map_name)
@@ -249,8 +329,14 @@ def _stream(gd, seed: int, ticks: int, map_name: str = "park"):
             if gd.powers[n].placement_mode == "Tower":
                 x, y = (power_point(gd, z.map, p, rng.random()) if rng.random() < 0.8
                         else (rng.uniform(0, 240), rng.uniform(0, 320)))
-            a = ActivatePower(n, x, y)
-        elif roll < 0.6:
+            tt = None
+            if gd.powers[n].placement_mode == "TargetTower":  # Knock Out: an opponent tower, or a bad id
+                tt = rng.choice(sorted(st.sides[1 - p].towers) + [10 ** 6])
+            a = ActivatePower(n, x, y, tt)
+        elif roll < 0.65:
+            ids = sorted(st.sides[p].towers)
+            a = SellTower(rng.choice(ids)) if rng.random() < 0.5 else UseAbility(rng.choice(ids))
+        elif roll < 0.75:
             for _ in range(30):
                 x, y = float(rng.randrange(10, 230)), float(rng.randrange(10, 310))
                 if can_place(st.sides[p], gd, z.map, "DartMonkey", x, y).ok:

@@ -25,7 +25,11 @@ if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
 
 #: fs_powers.h PowKind
-PW_TOWER, PW_TRACK_PLACED = 1, 2
+PW_TOWER, PW_TRACK_PLACED, PW_SABOTAGE = 1, 2, 3
+#: live-task kinds of power tasks run by fs_powers.cpp (bridge: _task_reason / _task_pack / _task_unpack)
+TASK_KINDS: frozenset[str] = frozenset({"sabotage_profile"})
+#: NetMessage kinds of power activations fs_powers.cpp delivers (bridge.check_supported)
+NET_KINDS: frozenset[str] = frozenset({"sabotage_power"})
 #: weapon-target modes power_context scans with (other modes leave the weapon without a target)
 _TARGET_MODES = ("First", "Last", "Close", "Strong")
 
@@ -94,6 +98,8 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
         if legacy and not all(t.type == "Projectile" or t.type in ("Effect", "TextEffect", "AddChildSprite",
                                                                    "ParticleEffect") for t in w.tasks):
             raise SpecUnsupported(f"{name}: legacy context with non-projectile root tasks")
+    elif cat == "Sabotage" and pd.targeting_side == "Opponent" and mode in ("InstantUse", "TargetTower"):
+        kind, ref = PW_SABOTAGE, ()  # sab.post_activation; on_message -> _fire_power_tasks (no reference)
     else:
         raise SpecUnsupported(f"{name}: category {cat} / PlacementMode {mode} / TargetingSide {pd.targeting_side} "
                               f"not ported")
@@ -138,7 +144,8 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
                   "ignore_default": bool(_rules_raw(gd, "TowerBoostIgnoreDefaultBehaviour", False)),
                   "tower_type": tower_type, "seed": int(seed), "fp": fp, "pos": pos, "roots": tuple(w.tasks),
                   "launch": launch, "target_mode": target_mode, "target_range": target_range, "camo": camo,
-                  "ug": ug},
+                  "ug": ug, "pick_tower": kind == PW_SABOTAGE and mode == "TargetTower",
+                  "fire_at": kind == PW_SABOTAGE and mode in ("TargetTower", "Tower")},
     }
 
 
@@ -240,3 +247,55 @@ def projectile_ref(gd: "GameData", data: Any, p: Any) -> tuple[int, int, tuple[i
         return ensure_power_spec(gd, data, name), 0, (i,)
     name = _power_of_weapon(gd, ref)
     return ensure_power_spec(gd, data, name), 0, tuple(path)
+
+
+# ---- live power tasks (fs_powers.cpp pw_task_from / pw_task_to; keep in sync) --------------------------------------
+
+_PROFILE_INTS = ("player", "caster", "duration_round", "end_round", "source_mask")
+_PROFILE_FLOATS = ("duration_time", "elapsed", "multiplier")
+_PROFILE_BOOLS = ("disable_abilities", "disable_powers", "disable_selling", "alive")
+
+
+def task_reason(gd: "GameData", t: Any) -> str | None:
+    """None when fs_powers.cpp carries the live power task ``t`` exactly."""
+    if t.kind == "sabotage_profile":
+        if t.task_type not in ("DisableUIFeature", "AddCashMult", "UITowerCostMult") or type(t.power) is not str:
+            return "sabotage_profile fields"
+        if not all(type(getattr(t, k)) is int for k in ("id",) + _PROFILE_INTS):
+            return "sabotage_profile field types"
+        if not all(type(getattr(t, k)) is float for k in _PROFILE_FLOATS):
+            return "sabotage_profile field types"
+        if not all(type(getattr(t, k)) is bool for k in _PROFILE_BOOLS):
+            return "sabotage_profile field types"
+        return None
+    return f"live task {t.kind}"
+
+
+def task_pack(t: Any) -> tuple:
+    return (t.kind, t.id, t.task_type, t.player, t.power, t.caster, t.duration_time, t.duration_round, t.end_round,
+            t.elapsed, t.disable_abilities, t.disable_powers, t.disable_selling, t.multiplier, t.source_mask, t.alive)
+
+
+def task_unpack(t: tuple) -> Any:
+    from bloonsim.engine.tasks.powers_sabotage import SabotageProfileTask
+
+    return SabotageProfileTask(id=t[1], task_type=t[2], player=t[3], power=t[4], caster=t[5], duration_time=t[6],
+                               duration_round=t[7], end_round=t[8], elapsed=t[9], disable_abilities=t[10],
+                               disable_powers=t[11], disable_selling=t[12], multiplier=t[13], source_mask=t[14],
+                               kind="sabotage_profile", alive=t[15])
+
+
+def message_reason(gd: "GameData", m: Any) -> str | None:
+    """None when fs_powers.cpp delivers the power NetMessage ``m`` exactly."""
+    p = m.payload
+    name = p.get("power") if isinstance(p, dict) else None
+    pd = gd.powers.get(name) if isinstance(name, str) else None
+    if pd is None or pd.category != "Sabotage":
+        return f"net message {m.kind} payload"
+    if list(p) != ["power", "caster", "target", "x", "y", "target_tower_id"]:
+        return f"net message {m.kind} payload keys"
+    if not all(type(p[k]) is int for k in ("caster", "target")) or \
+            not all(p[k] is None or type(p[k]) in (int, float) for k in ("x", "y")):
+        return f"net message {m.kind} payload types"
+    why = power_reason(gd, name)
+    return None if why is None else f"net message {m.kind}: {why}"

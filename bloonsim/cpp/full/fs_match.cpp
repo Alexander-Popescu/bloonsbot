@@ -304,6 +304,7 @@ static void deliver_messages(Ctx& c) {
             handle_round_complete(c, m);
         } else if (m.kind == K::host_start_round) {
             // no effect (synced clocks)
+        } else if (pw_on_message(c, m)) {  // [package 8] sabotage_power / power_effect (fs_powers.cpp)
         } else {
             c.report(K::unimplemented, intern("net:" + str_of(m.kind)));
         }
@@ -316,6 +317,8 @@ static void deliver_messages(Ctx& c) {
 
 static void add_cash_income(Ctx& c, int player, double amount) {
     Player& p = c.s.players[player];
+    double mult = pw_money_mult(c.s, player, K::income);  // [package 8] Eco Nerf / Eco Choke (GetMoneyMult)
+    if (mult != 1.0) amount = amount * mult;
     p.cash += amount;
     p.stats.bump_float(K::cash_income, amount);
     Dict data;
@@ -571,6 +574,7 @@ static ActionRes do_power(Ctx& c, const PendingAction& a) {
     for (auto& tr : p.powers)
         if (tr.power == a.power) { t = &tr; break; }
     if (!t) return make_result(c, a, false, K::R_NOT_IN_LOADOUT);
+    if (pw_ui_disabled(c.s, player, PWF_POWERS)) return make_result(c, a, false, K::R_POWER_LOCKED);  // Power Lock
     if (t->uses >= t->max_uses) return make_result(c, a, false, K::R_POWER_NO_USES);
     if (p.global_power_lock > 0.0) return make_result(c, a, false, K::R_POWER_LOCKED);
     if (t->elapsed < cooldown_of(c.s, c.d, player, t->pidx)) return make_result(c, a, false, K::R_POWER_NOT_READY);

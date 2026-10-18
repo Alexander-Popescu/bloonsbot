@@ -323,6 +323,7 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_RANDOMFIRE: case TT_COLLECTABLE: case TT_INCOME_CHANGE: case TT_COLLECT_COLLECTABLES:
             col_run_task(c, node, t); return;  // fs_collectables.cpp
         case TT_STATUS: do_status_task(c, node, t); return;  // StatusEffect with a Status (fs_status.cpp)
+        case TT_PW_PROFILE: pw_run_task(c, node, t); return;  // package 8 power tasks (fs_powers.cpp)
         default: return;  // unreachable: refused by the spec compiler
     }
 }
@@ -340,6 +341,7 @@ static void process_live(Ctx& c, Side& side, Task& task) {
         case TK_TOWER_MODIFIER: process_tower_modifier_task(c, side, task); return;  // fs_modifiers.cpp
         case TK_ROUND_DURATION: process_round_duration(c, side, task); return;
         case TK_COLLECTABLE: case TK_HOVER_COLLECT: case TK_RANDOMFIRE: col_process_live(c, side, task); return;
+        case TK_PW_PROFILE: pw_process_live(c, side, task); return;  // package 8 (fs_powers.cpp)
         default: return;  // unreachable
     }
 }

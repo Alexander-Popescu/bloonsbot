@@ -417,6 +417,7 @@ struct TaskNode {
     std::shared_ptr<const ModNodeSpec> mod;
     // Collectable / RandomFire / IncomeChange / CollectCollectables (fs_collectables.h)
     ColNode col;
+    std::shared_ptr<const PwNode> pwn;  // package 8 power task nodes (fs_powers.h)
 };
 
 struct WeaponSpec {
@@ -720,6 +721,7 @@ struct Task {
     Box<ModTask> m;        // TK_TOWER_MODIFIER (fs_modifiers.cpp)
     Box<RoundDurTask> rd;  // TK_ROUND_DURATION
     ColTask c;  // kinds TK_COLLECTABLE / TK_HOVER_COLLECT / TK_RANDOMFIRE (fs_collectables.h)
+    Box<PwTask> pw;  // package 8 power live kinds TK_PW_* (fs_powers.h; the id is mirrored in c.id)
     i64 id() const {
         if (kind == TK_PROJECTILE) return p.id;
         if (kind == TK_TOWER_MODIFIER) return m->id;

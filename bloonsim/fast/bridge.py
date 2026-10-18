@@ -43,6 +43,8 @@ _ICESHARDS = STATUS_FLAGS["IceShards"]
 #: [pw-eco] SBloonSpawnModifier keys that match.sends.quote applies to the sender's price / eco (not in fs_match.cpp).
 _SEND_FACTOR_KEYS = ("BloonCostMultiplier", "CamoCostMultiplier", "RegrowCostMultiplier", "IncomeNegativeMultiplier",
                      "IncomePositiveMultiplier")
+_PW_TASK_KINDS = frozenset({"sabotage_profile"})  # [package 8] bloonsim/fast/powers.py TASK_KINDS
+_PW_NET_KINDS = frozenset({"sabotage_power"})  # [package 8] bloonsim/fast/powers.py NET_KINDS
 _NET_KINDS = frozenset({"sent_wave", "bloon_boost", "round_complete", "host_start_round", "net_tick", "lives"})
 #: [package 4] live task kinds of engine.modifiers / powers_economy run by fs_modifiers.cpp
 _MOD_TASK_KINDS = frozenset({"tower_modifier", "tower_modifier_round_duration"})
@@ -293,6 +295,11 @@ def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
         return None  # [package 4] TowerModifier live tasks (fs_modifiers.cpp); their towers are checked as towers
     if kind in _COL_KINDS:
         return _col_task_reason(gd, task)
+    if kind in _PW_TASK_KINDS:  # [package 8] live power tasks (fs_powers.cpp)
+        from bloonsim.fast import powers
+
+        why = powers.task_reason(gd, task)
+        return FallbackReason("task", why) if why else None
     if kind != "projectile":
         return FallbackReason("task", f"live task {getattr(task, 'kind', type(task).__name__)}")
     owner = getattr(task, "owner_tower", None)
@@ -423,6 +430,13 @@ def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
         if s:
             return R("power", s)
     for m in ms.network:
+        if m.kind in _PW_NET_KINDS:  # [package 8] power messages (fs_powers.cpp pw_on_message)
+            from bloonsim.fast.powers import message_reason
+
+            s = message_reason(gd, m)
+            if s:
+                return R("power", s)
+            continue
         if m.kind not in _NET_KINDS:
             return R("network", f"net message {m.kind}")
         if m.kind == "bloon_boost":
@@ -693,6 +707,10 @@ def _task_pack(gd: "GameData", p: Any) -> tuple:
 
     if p.kind in _MOD_TASK_KINDS:
         return _modtask_pack(p)
+    if p.kind in _PW_TASK_KINDS:  # [package 8]
+        from bloonsim.fast.powers import task_pack
+
+        return task_pack(p)
     if p.kind != "projectile":
         return _col_task_pack(gd, p)
     ref, path = p.task_ref
@@ -802,6 +820,8 @@ def _power_action_reason(gd: "GameData", a: Any) -> str | None:
 
     if not all(v is None or type(v) in (int, float) for v in (a.x, a.y)):
         return "non-numeric position"
+    if a.target_tower_id is not None and type(a.target_tower_id) is not int:
+        return "non-int target_tower_id"
     return power_reason(gd, a.power)
 
 
@@ -958,6 +978,10 @@ def _tower_unpack(t: tuple) -> Any:
 def _task_unpack(t: tuple) -> Any:
     from bloonsim.engine.projectiles import ProjectileState
 
+    if isinstance(t[0], str) and t[0] in _PW_TASK_KINDS:  # [package 8]
+        from bloonsim.fast.powers import task_unpack
+
+        return task_unpack(t)
     if isinstance(t[0], str):
         return _modtask_unpack(t) if t[0].startswith("tower_modifier") else _col_task_unpack(t)
     return ProjectileState(id=t[0], owner_tower=t[1], owner_player=t[2], task_ref=(t[3], t[4]), x=t[5], y=t[6],

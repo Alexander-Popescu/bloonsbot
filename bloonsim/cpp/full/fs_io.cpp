@@ -652,6 +652,7 @@ static bool node_from(PyObject* d, TaskNode* n) {
                    dk_bool(d, "sort", &n->sort) && dk_i64(d, "max_targets", &n->max_targets) &&
                    dk_bool(d, "use_range_modifier", &n->use_range_modifier);
         case TT_TOWER_MODIFIER: return modnode_from(d, n);  // fs_modifiers.cpp
+        case TT_PW_PROFILE: return pw_node_from(d, n);  // package 8 fs_powers.cpp
         case TT_STATUS: {  // fs_status_io.cpp status_spec_from_py (the task params) + the TargetingFilter
             PyObject* sp = getk(d, "status_params");
             PyObject* flt = getk(d, "filter");
@@ -1128,6 +1129,7 @@ static bool task_from(const Data& d, PyObject* o, Task& task) {
     if (s.ok() && s.size() > 0 && PyUnicode_Check(s[0])) {  // ("<kind>", ...)
         const char* k = PyUnicode_AsUTF8(s[0]);
         if (k && std::strncmp(k, "tower_modifier", 14) == 0) return modtask_from(o, task);  // fs_modifiers.cpp
+        if (k && pw_task_kind_of(k) >= 0) return pw_task_from(o, task);                    // package 8 fs_powers.cpp
         return col_task_from(d, o, task);                                                  // fs_collectables.cpp
     }
     if (!s.ok() || s.size() != 22) { PyErr_SetString(PyExc_ValueError, "task tuple"); return false; }
@@ -1188,6 +1190,7 @@ static bool task_from(const Data& d, PyObject* o, Task& task) {
 
 static PyObject* task_to(const Data& d, const Task& task) {
     if (task.kind == TK_TOWER_MODIFIER || task.kind == TK_ROUND_DURATION) return modtask_to(task);  // fs_modifiers.cpp
+    if (pw_task_kind(task.kind)) return pw_task_to(task);  // package 8 fs_powers.cpp
     if (task.kind != TK_PROJECTILE) return col_task_to(d, task);  // fs_collectables.cpp
     const Projectile& p = task.p;
     std::vector<i64> path(p.path.begin(), p.path.end());

@@ -124,6 +124,17 @@ FIXED: dict[str, Zoo] = {
                        powers=("TrackPower_BetterBundles@0@0.2", "TrackPower_EvenBetterBundles@20@0.3",
                                "TrackPower_BestBundles@40@0.4", "TrackPower_MonkeyGlue@60@0.5",
                                "TrackPower_LotsOfGlue@80@0.6", "TrackPower_MonkeyAcid@100@0.7")),
+    # sabotage: "sabotage_power" messages, the tasks on the victim's field, profile tasks (cash multipliers, UI locks)
+    "power_sabotage": Zoo(("MonkeyVillage@2/2", "DartMonkey", "TackTower"), 2, 26, "park", ticks=1800,
+                          loadout=_MODS_LOADOUT,
+                          powers=("SabotagePower_Slow@0", "SabotagePower_TeamTowerStun@30",
+                                  "SabotagePower_PriceGouge@60", "SabotagePower_EcoNerf@90",
+                                  "SabotagePower_SellFreeze@120", "SabotagePower_DeactivatedAbilities@150",
+                                  "SabotagePower_EcoChoke@180")),
+    "power_sabotage2": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 27, "mine", ticks=1800,
+                           powers=("SabotagePower_ExtraSlow@0", "SabotagePower_LongSlow@30",
+                                   "SabotagePower_TowerBlindness@60", "SabotagePower_Cripple@90",
+                                   "SabotagePower_PowerLock@120")),
 }
 
 
