@@ -81,6 +81,9 @@ def _scenarios(gd) -> dict[str, tuple[str, int, tuple, dict]]:
     spikes = dataclasses.replace(spikes, children=(_proj((_dmg(),), 4),))  # (Forward instead of the MotionCurve pile)
     trap = _real(gd, "MonkeyEngineer", (0, 0, 0, 0), 3, (0,))  # path search, x mod int(maxR), TargetIsWeaponTaskOrigin
     trap = dataclasses.replace(trap, children=(_aoe(15.0, 3),))
+    strike = _real(gd, "MonkeySub", (0, 0, 1, 1, 1, 1), 3, (0, 0))  # DamageSpread 6000, Range 93.75 (First Strike)
+    rbe = _real(gd, "MonkeyEngineer", (0, 0, 0, 0), 3, (0, 0, 0))  # Bloon Trap: [MultiLayerDamage Kill, TrapBloon]
+    trap_hit = tuple(c for c in rbe.children[:2])
     assassin = _real(gd, "BombTower", (0, 0, 1, 1, 1, 1), 1, (0, 1))  # TimerFire 0.1 s (MOAB Assassin)
     supavac = _real(gd, "Bloonchipper", (0, 0, 1, 1, 1, 1), 2, (1,))  # TimerFire 0.2 s, InitialTime 0, 40 loops
     supavac = dataclasses.replace(supavac, params={**supavac.params, "NumLoops": 6}, children=(_aoe(25.0, 4),))
@@ -94,6 +97,9 @@ def _scenarios(gd) -> dict[str, tuple[str, int, tuple, dict]]:
         "randomfire_mortar": ("park", 25, (mortar,), {}),
         "randomfire_wait": ("mine", 28, (farm, supply, _proj((_dmg(),))), {"CooldownTime": 0.4}),
         "randomfire_path": ("mine", 28, (spikes, trap), {"CooldownTime": 0.3}),
+        "damage_spread": ("park", 25, (_proj((strike,), 1),), {"CooldownTime": 1.5}),
+        "trap_bloon": ("park", 25, (_proj(trap_hit, 1, TargetingFilter=rbe.params["TargetingFilter"]),),
+                       {"CooldownTime": 0.6}),
         "randomfire_path_park": ("park", 25, (spikes, trap, _proj((_dmg(),))), {"CooldownTime": 0.5}),
         "shotdelay_native": ("park", 25, (T("MultiFire", {"FireCount": 5, "ShotDelay": 0.05, "AngleIncrement": 10.0,
                                                          "InitialOffset": -20.0}, (_proj((_dmg(),)),)),
@@ -165,6 +171,7 @@ def _lockstep(gd, ms, ticks: int, actions=(), python_ticks: int = 0, every: int 
 _EXPECT = {"timerfire_on_hit": {"timerfire"}, "timerfire_loops": {"timerfire"}, "aoe_duration": {"aoe"},
            "chain_root": {"chain"}, "chain_on_hit": {"chain"}, "randomfire_mortar": set(),
            "randomfire_wait": {"randomfire"}, "randomfire_path": set(), "randomfire_path_park": set(),
+           "damage_spread": set(), "trap_bloon": set(),
            "shotdelay_native": {"timer"}, "effect_sub": {"effect"}}
 
 
@@ -173,7 +180,7 @@ def test_synthetic_task_zoo(gd, cfull, native_all, name):
     sgd, ms = synthetic_inputs(name, gd)
     kinds, m = _lockstep(sgd, ms, 600)
     assert _EXPECT[name] <= kinds, kinds
-    assert any(s.stats.get("damage_by_tower") for s in m.state.sides)
+    assert any(s.stats.get("damage_by_tower") or s.stats.get("pops_by_tower") for s in m.state.sides)
     if name.startswith("randomfire_path"):  # the path search found the track (TowerState.flags["prev_target_pos"])
         assert any(t.flags.get("prev_target_pos") for s in m.state.sides for t in s.towers.values())
 

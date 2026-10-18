@@ -924,6 +924,81 @@ static void do_restore_ammo(Ctx& c, const TaskNode& n, TCtx& t) {
     }
 }
 
+// ------------------------------------------------------------------------------------------------------------
+// DamageSpread / TrapBloon (engine.tasks.core.damage_spread, engine.tasks.special.trap_bloon)
+// ------------------------------------------------------------------------------------------------------------
+
+// CDamageSpreadTask::FireAt @0x1006eb370 + ApplyDamageWave @0x1006eb594 (model "binary")
+static void do_damage_spread(Ctx& c, const TaskNode& n, TCtx& t) {
+    Side& side = *t.side;
+    const Data& d = c.d;
+    Bloons& b = side.bloons;
+    double cx = f32(t.ox), cy = f32(t.oy);
+    std::vector<i64> rows;
+    rows_in_range(d, side, cx, cy, n.range, t.can_hit_camo, true, &rows);
+    if (rows.size() > 1) {  // _strength_then_distance: rbe descending, then distance descending (stable)
+        std::stable_sort(rows.begin(), rows.end(), [&](i64 a, i64 q) {
+            i64 ra = d.bloons[b.type_idx[a]].rbe, rq = d.bloons[b.type_idx[q]].rbe;
+            if (ra != rq) return ra > rq;
+            double da = -(double)b.distance[a], dq = -(double)b.distance[q];
+            if (!(da == dq || (std::isnan(da) && std::isnan(dq)))) {
+                if (std::isnan(da)) return false;
+                if (std::isnan(dq)) return true;
+                return da < dq;
+            }
+            return false;
+        });
+    }
+    u64 pool = (u64)n.amount & 0xFFFFFFFFull;
+    Tower* tw = tctx_tower(t);
+    bool hs = tw != nullptr;
+    i64 src = tw ? tw->id : 0;
+    bool did = true;
+    while (did && !rows.empty() && pool != 0) {
+        did = false;
+        for (i64 r : rows) {
+            if (!b.alive[r]) continue;
+            if (untouchable(b, r)) continue;
+            float dmg;
+            float pf = (float)pool;
+            if (b.popped[r]) {
+                int ti = (int)b.type_idx[r];
+                const BloonType& bt = d.bloons[ti];
+                if (ti == d.red_idx || bt.children.empty()) continue;
+                float hp = (float)initial_health(d, bt.children[0], side.round.round, false, false);
+                dmg = pf < hp ? pf : hp;  // Python min(hp, pool)
+                apply_damage_f(c, side, r, (double)dmg, n.damage_type, false, hs, src);
+                if (!(bt.status_immunity_bits & ST_MULTILAYER) && n.status)
+                    apply_status(c, side, r, *n.status, hs, src, t.owner_player, false, -1);
+            } else {
+                float h = b.health[r];
+                dmg = pf < h ? pf : h;
+                apply_damage_f(c, side, r, (double)dmg, n.damage_type, false, hs, src);
+            }
+            pool = (u64)f2i(F(pf - dmg)) & 0xFFFFFFFFull;
+            did = true;
+            if (pool == 0) break;
+        }
+    }
+}
+
+// CTrapBloonTask::FireAt @0x10037e742 (a sold tower's trap: its projectile carries the GoneTower, which the bridge
+// keeps on Python for status trees)
+static void do_trap(Ctx& c, const TaskNode& n, TCtx& t) {
+    Tower* tw = tctx_tower(t);
+    if (!t.has_row || !tw || !n.x.removes_bloon) return;
+    Side& side = *t.side;
+    Bloons& b = side.bloons;
+    i64 row = t.hit_row;
+    if (!b.alive[row]) return;
+    i64 rbe = c.d.bloons[b.type_idx[row]].rbe;
+    if (tw->has_parent && side.tower(tw->parent_id)) side.stats.map_add(K2::pops_by_tower, tw->parent_id, Val::in(rbe));
+    side.stats.map_add(K2::pops_by_tower, tw->id, Val::in(rbe));
+    set_bloon_flags(b, row, BF_LOCKED, 0);
+    static int k_plasma = intern("Plasma");
+    apply_damage(c, side, row, f2i(F(F((float)rbe) * 2000.0f)), k_plasma, true, false, 0);
+}
+
 // engine.tasks.run_task: the fire-time registry. Every TaskType code here is compiled by bloonsim/fast/static.py
 // (_node); a type without a case is refused there (SpecUnsupported "task:<type>"), so the default is unreachable.
 // TODO(wave 2): TowerModifier (fs_modifiers.cpp), Collectable / bank (fs_collectables.cpp), LaunchAircraft
@@ -947,6 +1022,8 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_ENABLE_SLOT: do_enable_slot(c, node, t); return;
         case TT_RESTORE_AMMO: do_restore_ammo(c, node, t); return;
         case TT_EFFECT_SUB: do_effect(c, node, t); return;
+        case TT_DAMAGE_SPREAD: do_damage_spread(c, node, t); return;
+        case TT_TRAP: do_trap(c, node, t); return;
         default: return;  // unreachable: refused by the spec compiler
     }
 }

@@ -566,7 +566,7 @@ static bool x3_from(PyObject* d, NodeExt3* x) {
            dk_f64(d, "fx_duration", &x->fx_duration) && dk_bool(d, "fx_use_direction", &x->fx_use_direction) &&
            dk_i64(d, "fx_loops", &x->fx_loops) && dk_bool(d, "fx_has_stage", &x->fx_has_stage) &&
            dk_f64(d, "fx_stage", &x->fx_stage) && dk_f64(d, "fx_anim_end", &x->fx_anim_end) &&
-           dk_f64(d, "ray_range", &x->ray_range);
+           dk_f64(d, "ray_range", &x->ray_range) && dk_bool(d, "removes_bloon", &x->removes_bloon);
 }
 
 static bool node_from(PyObject* d, TaskNode* n) {
@@ -671,6 +671,22 @@ static bool node_from(PyObject* d, TaskNode* n) {
             return dk_f64(d, "range", &n->range) && dk_bool(d, "can_hit_lead", &n->can_hit_lead) &&
                    dk_bool(d, "sort", &n->sort) && dk_i64(d, "max_targets", &n->max_targets);
         case TT_CHAIN: return dk_i64(d, "num_persists", &n->num_persists);
+        case TT_DAMAGE_SPREAD: {
+            // [package 3] the pool, its damage type and range; the overkill status of a popped parent: Python passes
+            // {"Kill": True} to status._apply_overkill (no "Status" key: the instance params are exactly
+            // {"Kill": True, "flag_0x74": True}), so the spec is parsed from that dict and typed MultiLayerDamage here
+            PyObject* dt = getk(d, "damage_type");
+            PyObject* sp = getk(d, "spread_status");
+            if (!dt || !sp) return false;
+            n->damage_type = intern(dt);
+            auto spec = std::make_shared<StatusSpec>();
+            if (!status_spec_from_py(sp, spec.get())) return false;
+            spec->name = intern("MultiLayerDamage");
+            spec->name_bit = spec->type_bit = ST_MULTILAYER;
+            spec->kill = true;
+            n->status = spec;
+            return dk_i64(d, "amount", &n->amount) && dk_f64(d, "range", &n->range);
+        }
         case TT_STATUS: {  // fs_status_io.cpp status_spec_from_py (the task params) + the TargetingFilter
             PyObject* sp = getk(d, "status_params");
             PyObject* flt = getk(d, "filter");

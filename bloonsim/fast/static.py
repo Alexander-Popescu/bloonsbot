@@ -137,7 +137,8 @@ def build_pack(gd: "GameData") -> dict[str, Any]:
 #: TaskNode codes (bloonsim/cpp/full/fs.h TaskType; the run_task registry in fs_tasks.cpp)
 TT_COSMETIC, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS, TT_STATUS = range(7)
 #: [wave 2, package 3] TaskNode codes 30+ (fs_tasks.h TaskType3)
-TT3_TIMERFIRE, TT3_CHAIN, TT3_RANDOMFIRE, TT3_RAY, TT3_ENABLE_SLOT, TT3_RESTORE_AMMO, TT3_EFFECT_SUB = range(30, 37)
+(TT3_TIMERFIRE, TT3_CHAIN, TT3_RANDOMFIRE, TT3_RAY, TT3_ENABLE_SLOT, TT3_RESTORE_AMMO, TT3_EFFECT_SUB,
+ TT3_DAMAGE_SPREAD, TT3_TRAP) = range(30, 39)
 #: [status] spec keys whose weapon trees hold a StatusEffect task with a Status (bridge: a removed tower's
 #: projectile carrying "gone_tower" would apply statuses with it, which stays on Python)
 STATUS_SPECS: set[str] = set()
@@ -184,11 +185,10 @@ WAVE2_TASK_TYPES: dict[str, str] = {
     "CollectCollectables": "fs_collectables.cpp", "LaunchAircraft": "fs_aircraft.cpp",
     "Harpoon": "fs_projectiles.cpp", "RBEProjectile": "fs_projectiles.cpp", "CreateTower": "fs_subtowers.cpp",
     # [package 3] still refused, owner file fs_tasks.cpp; each waits on another package's state (cpp_resync_b.md B7):
-    # DamageSpread (MultiLayerDamage overkill status: fs_status.cpp), TrapBloon (bloon engine flags: fs_status.cpp),
     # ChangeSubtaskEnabled (runtime disabled_tasks: Heli x/4 aircraft), Sacrifice (Temple fire modifiers:
-    # fs_modifiers.cpp), the Cobra tasks (Collectable + MultiLayerDamage towers), BloonSpawnedEvent (Sabotage),
-    # RandomFire with OnlyTargetPathLocations (path search) / OnlyTargetPlacementLocations (sub-tower placement)
-    "DamageSpread": "fs_tasks.cpp", "TrapBloon": "fs_tasks.cpp", "ChangeSubtaskEnabled": "fs_tasks.cpp",
+    # fs_modifiers.cpp), the Cobra tasks (Collectable + player-level state), BloonSpawnedEvent (Sabotage),
+    # RandomFire with OnlyTargetPlacementLocations (sub-tower placement: CreateTower)
+    "ChangeSubtaskEnabled": "fs_tasks.cpp",
     "Sacrifice": "fs_tasks.cpp", "BloonAdjustment": "fs_tasks.cpp", "BoostReducer": "fs_tasks.cpp",
     "PlayerDamage": "fs_tasks.cpp", "BloonSpawnedEvent": "fs_tasks.cpp",
     "RandomFire (placement search)": "fs_tasks.cpp",
@@ -291,7 +291,7 @@ _X3_DEFAULTS: dict[str, Any] = {
     "rf_path_only": False, "rf_place_only": False, "rf_full_range": False, "rf_target_is_origin": False,
     "slot_index": 0, "has_slot_index": False, "enable": True, "round_robin": False, "proxied": False,
     "ammo_amount": 0, "fx_has_duration": False, "fx_duration": 0.0, "fx_use_direction": False, "fx_loops": 1,
-    "fx_has_stage": False, "fx_stage": 0.0, "fx_anim_end": 0.0, "ray_range": 0.0,
+    "fx_has_stage": False, "fx_stage": 0.0, "fx_anim_end": 0.0, "ray_range": 0.0, "removes_bloon": False,
 }
 
 
@@ -380,6 +380,20 @@ def _c_restore_ammo(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...
     d["code"] = TT3_RESTORE_AMMO
 
 
+def _c_damage_spread(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.core.damage_spread (model "binary"); the popped-parent overkill status of fs_status.cpp."""
+    p = task.params
+    d["x3"] = _x3()
+    d.update(code=TT3_DAMAGE_SPREAD, amount=int(p.get("Amount", 0)), damage_type=str(p.get("DamageType", "")),
+             range=float(p.get("Range", 0.0)), spread_status={"Kill": True, "flag_0x74": True})
+
+
+def _c_trap(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.special.trap_bloon (trap_bloon_flag_2fd "ignore": the bridge runs default UnknownsConfig)."""
+    d["x3"] = _x3(removes_bloon=bool(task.params.get("RemovesBloon", False)))
+    d["code"] = TT3_TRAP
+
+
 def _effect_sub(task: Any, d: dict[str, Any]) -> None:
     """engine.tasks.core.effect_with_tasks: the Duration / animation-end state computed once (EFFECT_STAGE_LENGTH);
     the cases the reference only reports (no Duration and no known animation end, animation speed != 1) refuse."""
@@ -454,7 +468,8 @@ NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire
                                   "Projectile": _c_projectile}
 # [wave 2, package 3]
 NODE_COMPILERS.update({"TimerFire": _c_timerfire, "ChainTasks": _c_chain, "RandomFire": _c_random_fire,
-                       "RayIntersect": _c_ray, "EnableWeaponSlot": _c_enable_slot, "RestoreAmmo": _c_restore_ammo})
+                       "RayIntersect": _c_ray, "EnableWeaponSlot": _c_enable_slot, "RestoreAmmo": _c_restore_ammo,
+                       "DamageSpread": _c_damage_spread, "TrapBloon": _c_trap})
 
 
 def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict[str, Any]:
@@ -564,6 +579,8 @@ def ensure_spec(gd: "GameData", data: Any, type_name: str, seq: tuple[int, ...])
 def _has_status_node(x: Any) -> bool:
     if isinstance(x, dict):
         if x.get("code") == TT_STATUS and "status_params" in x:
+            return True
+        if x.get("code") == TT3_TRAP:  # [package 3] a sold tower's trap counts its pops on the GoneTower (Python)
             return True
         return any(_has_status_node(v) for k, v in x.items() if k in ("tasks", "children"))
     if isinstance(x, list):

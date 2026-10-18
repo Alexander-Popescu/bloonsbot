@@ -13,6 +13,8 @@ enum TaskType3 : int {
     TT_ENABLE_SLOT,      // EnableWeaponSlot
     TT_RESTORE_AMMO,     // RestoreAmmo
     TT_EFFECT_SUB,       // Effect with sub-tasks (live "effect")
+    TT_DAMAGE_SPREAD,    // DamageSpread (First Strike; the MultiLayerDamage overkill spec in TaskNode::status)
+    TT_TRAP,             // TrapBloon (Bloon Trap)
 };
 // live-task kinds besides TK_PROJECTILE (engine.tasks.LIVE_PROCESSORS)
 enum TaskKind3 : int {
@@ -46,6 +48,8 @@ struct NodeExt3 {
     i64 ammo_amount = 0;
     // RayIntersect: float(the weapon's TargetRange) (the range without a tower; with one: weapon_range)
     double ray_range = 0.0;
+    // TrapBloon
+    bool removes_bloon = false;
     // Effect with sub-tasks (engine.tasks.core.effect_with_tasks, computed in Python)
     bool fx_has_duration = false;
     double fx_duration = 0.0;  // f32(Duration) or 0
