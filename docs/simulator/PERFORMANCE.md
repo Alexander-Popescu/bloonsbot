@@ -14,6 +14,7 @@ Status: 2026-10-14, branch `cppsync` (C++ core synced with main 162d20a + `hooks
 
 ```
 python tools/build_core.py          # clang++ -O2 -ffp-contract=off, then an FMA scan of the binary and an import test
+                                    # [C7] checked against bloonsim/cpp/TOOLCHAIN.json (§12.2)
 python tools/bench_sim.py match --map park --rounds 15 [--core py|cpp] [--phases] [--profile] [--rollout 600]
 python tools/bench_sim.py dense [--dense-round 28] [--core py|cpp] [--phases] [--profile]
 python -m pytest -q tests/fast      # differential tests (skip when the extension is not built); -m slow for long ones
@@ -378,6 +379,9 @@ for towers or projectiles (counts are tens), no more work on the `_ccore` hot-lo
    Python.
 7. **C7 Pinned toolchain**: compiler version pinned and recorded; this machine is the reference platform
    (cross-platform bit identity of `std::atan2/sin/cos` in `fs_towers.cpp` is not a goal).
+   - C6 / C7 status (branch `cpp-ci`): §12. Bot-stream engine diffs run in the CI gate with a fallback allowlist.
+     The toolchain is pinned in `bloonsim/cpp/TOOLCHAIN.json` and stamped into `_cfull.BUILD_INFO`. The 1 % sampling
+     of training matches waits for the training loop (C5).
 
 ### 9.1 Wave 1 status (2026-10-17, branch `cpp-core`)
 
@@ -797,6 +801,131 @@ sets the parent-level `upgrade_seq` (the sentry runs the upgraded spec with base
 `subtowers._create` appends the sub-tower to `parent.children` although its comment says the sentry is not in the
 +0x128 list (removal recurses into it; the reseed and the upgrade loop skip it by kind); ported as is.
 
+### 9.11 Tower coverage sweep (2026-10-18, branch `cpp-sweep`)
+
+**Tool.** `tools/sweep_towers.py` lists every tower type of the game data (`load_game_data().towers`: the 22
+loadout towers, sub-tower types built by a CreateTower, AircraftList bodies, LaunchAircraft aircraft, powers' track
+objects and lobby / test types) and every upgrade sequence (`fast._upgrade_sequences`: 91 purchase orders of the 21
+legal combos). Per sequence:
+
+* **compile verdict**: `bridge.spec_reason` (and the list aircraft's `static.compile_aircraft_spec` for Ace / Heli):
+  `ok`, or the structured `FallbackReason` (kind `spec` + detail) with the package expected to unlock it. The table is
+  committed as `tests/fast/sweep_verdicts.json` (`--write-verdicts`); `tests/fast/test_sweep_native.py` fails when a
+  verdict changes, so a package that unlocks or breaks a tier shows up as a diff of that file.
+* **digest verdict** (loadout towers, compiling sequences): six sequences per field on both fields along the first
+  route, natural round 18 + chunk % 15 with the zoo send queue, on `park` and a rotating other map (mine, interchange,
+  the_rift, hydro_dam); one to three more copies per field placed through PlaceTower at 3 % / 25 % / 50 % of the run
+  and upgraded through UpgradeTower along a sequence whose prefixes all compile; UseAbility on every ManuallyFired
+  tower (first slot at four ticks, each slot explicitly once); SetTargeting cycling the tower's allowed modes and
+  SetAimPoint for the Manual modes at six ticks; SendBloons every 10 % of the run. The Python `Match` and a `Rollout`
+  (`BLOONSIM_NATIVE_TOWERS=all`) are compared by `state_digest` every tick for 1200 ticks; a chunk that is not
+  digest-equal with zero Python ticks is re-run one sequence at a time, and a divergence is explained by
+  `tools/diff_engines.py` (first divergent tick, trace view and state fields) in the JSON. `--towers`, `--ticks`,
+  `--maps`, `--round`, `--quick`, `--verdicts-only`, `--merge`.
+
+**Result (main 8178ef1 + this branch).** Every compiling sequence of every loadout tower is digest-equal every tick
+with no Python tick (1099 compiling sequences of 19 towers, 2 maps each; Ice Tower, Spike Factory and the Engineer
+compile at no sequence). Package 3 / 8 merges: re-run `--write-verdicts` and the digest sweep for the unlocked tiers.
+Note: the Ninja's Shadow Double never fires in real play (its slot is inactive at every tier); the sweep exercises
+it only through the `begin_shadow` package-7 tests. No C++ fix and no new refusal was needed. The four towers no
+package had claimed whose every compiling sequence passed join the native set as `static.PACKAGE9_TOWER_TYPES`
+(sweep-verified): **Glue Gunner** (19 / 91), **Sniper** (70 / 91), **Mortar** (91 / 91), **Cobra** (5 / 91). They
+were also swept at round 3 for 3600 ticks on hydro_dam (two or three round transitions inside the run:
+AllowFiringOnlyOnRoundStart / ReloadOnRoundStart paths), digest-equal. Ice Tower, Spike Factory and the Engineer
+compile at no sequence and stay outside the set (the Ice Tower stays the gating tests' unported example).
+
+Tower x combo grid (generated: `tools/sweep_towers.py --merge ...`; a cell aggregates the purchase orders of a combo):
+
+| tower | native | ok / seqs | eq | 0/0 | 1/0 | 2/0 | 3/0 | 4/0 | 0/1 | 1/1 | 2/1 | 3/1 | 4/1 | 0/2 | 1/2 | 2/2 | 3/2 | 4/2 | 0/3 | 1/3 | 2/3 | 0/4 | 1/4 | 2/4 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| BananaFarm | yes | 91 / 91 | 91 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Bloonchipper | yes | 70 / 91 | 70 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | TF | TF | TF |
+| BombTower | yes | 70 / 91 | 70 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | TF | TF | TF |
+| BoomerangThrower | yes | 70 / 91 | 70 | ✓ | ✓ | ✓ | ✓ | RA | ✓ | ✓ | ✓ | ✓ | RA | ✓ | ✓ | ✓ | ✓ | RA | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| CobraMonkey | yes | 5 / 91 | 5 | ✓ | ✓ | BA | BR | BR | ✓ | ✓ | BA | BR | BR | PD | PD | PD | BR | BR | BR | BR | BR | BR | BR | BR |
+| DartMonkey | yes | 91 / 91 | 91 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| DartlingGun | yes | 49 / 91 | 49 | ✓ | ✓ | ✓ | ✓ | RI | ✓ | ✓ | ✓ | ✓ | RI | ✓ | ✓ | ✓ | ✓ | RI | ✓ | ✓ | ✓ | EW | EW | EW |
+| GlueGunner | yes | 19 / 91 | 19 | ✓ | ✓ | ✓ | RS | RS | ✓ | ✓ | ✓ | RS | RS | ✓ | ✓ | ✓ | RS | RS | RS | RS | RS | RS | RS | RS |
+| HeliPilot | yes | 70 / 91 | 70 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | RT | RT | RT |
+| IceTower |  | 0 / 91 | - | RS | RS | RS | RS | VF | RS | RS | RS | RS | VF | RS | RS | RS | RS | VF | IS | IS | IS | IS | IS | IS |
+| MonkeyAce | yes | 5 / 91 | 5 | ✓ | ✓ | ✓ | ✓ | ✓ | TF | TF | TF | TF | TF | TF | TF | TF | TF | TF | TF | TF | TF | TF | TF | TF |
+| MonkeyApprentice | yes | 14 / 91 | 14 | ✓ | ✓ | CT | CT | CT | ✓ | ✓ | CT | CT | CT | ✓ | ✓ | CT | CT | CT | ✓ | ✓ | CT | LA | LA | CT |
+| MonkeyBuccaneer | yes | 70 / 91 | 70 | ✓ | ✓ | ✓ | ✓ | LA | ✓ | ✓ | ✓ | ✓ | LA | ✓ | ✓ | ✓ | ✓ | LA | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| MonkeyEngineer |  | 0 / 91 | - | EF | EF | EF | EF | EF | EF | EF | EF | EF | EF | EF | EF | EF | EF | EF | EF | EF | EF | EF | EF | EF |
+| MonkeySub | yes | 34 / 91 | 34 | ✓ | ✓ | ✓ | RS | RS | ✓ | ✓ | ✓ | RS | RS | ✓ | ✓ | ✓ | RS | RS | ✓ | ✓ | ✓ | DS | DS | DS |
+| MonkeyVillage | yes | 70 / 91 | 70 | ✓ | ✓ | ✓ | ✓ | CT | ✓ | ✓ | ✓ | ✓ | CT | ✓ | ✓ | ✓ | ✓ | CT | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| MortarTower | yes | 91 / 91 | 91 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| NinjaMonkey | yes | 70 / 91 | 70 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | BS | BS | BS |
+| SniperMonkey | yes | 70 / 91 | 70 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | LA | LA | LA |
+| SpikeFactory |  | 0 / 91 | - | RP | RP | RP | RP | RP | RP | RP | RP | RP | RP | RP | RP | RP | RP | RP | RP | RP | RP | RP | RP | RP |
+| SuperMonkey | yes | 70 / 91 | 70 | ✓ | ✓ | ✓ | ✓ | SC | ✓ | ✓ | ✓ | ✓ | SC | ✓ | ✓ | ✓ | ✓ | SC | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| TackTower | yes | 70 / 91 | 70 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | SD | SD | SD |
+
+Other tower types (compile verdict only; sub-tower / aircraft types run inside their parent's zoos):
+
+| type | category | parent | ok / seqs | refusals |
+|---|---|---|---|---|
+| AcePlane | aircraft | MonkeyAce | 5 / 91 | 86 x aircraft: task:TimerFire |
+| AircraftCarrier | launched | MonkeyBuccaneer | 1 / 1 |  |
+| BloonPower | other |  | 1 / 1 |  |
+| EconomyPower | other |  | 1 / 1 |  |
+| ExplodingPineapple | other |  | 0 / 1 | 1 x task:TimerFire |
+| HeliPilotAircraft | aircraft | HeliPilot | 70 / 91 | 21 x aircraft: task:RedeployTower |
+| MonkeyEngineerSentry | subtower | MonkeyEngineer | 91 / 91 |  |
+| MonkeyEngineerSentryTier4 | subtower | MonkeyEngineer | 91 / 91 |  |
+| MonkeyFarmer | other |  | 1 / 1 |  |
+| PhoenixPlane | launched | MonkeyApprentice | 1 / 1 |  |
+| Power | other |  | 1 / 1 |  |
+| RoadSpikes | other |  | 1 / 1 |  |
+| RoboFarmer | other |  | 1 / 1 |  |
+| SabotagePower | other |  | 1 / 1 |  |
+| SupplyDropPlane | launched | SniperMonkey | 1 / 1 |  |
+| TestTower | other |  | 1 / 1 |  |
+| TowerPower | other |  | 1 / 1 |  |
+| TrackPower_BestBundles | other |  | 1 / 1 |  |
+| TrackPower_BetterBundles | other |  | 1 / 1 |  |
+| TrackPower_EvenBetterBundles | other |  | 1 / 1 |  |
+| TrackPower_ExplodingMegaPineapples | other |  | 0 / 1 | 1 x task:TimerFire |
+| TrackPower_GlueStorm | other |  | 0 / 1 | 1 x AreaOfEffect.Duration |
+| TrackPower_Juggerlanche | other |  | 0 / 1 | 1 x task:ScreenWipe |
+| TrackPower_LightningBolts | other |  | 0 / 1 | 1 x task:FireOverTime |
+| TrackPower_LotsOfGlue | other |  | 1 / 1 |  |
+| TrackPower_MonkeyAcid | other |  | 1 / 1 |  |
+| TrackPower_MonkeyGlue | other |  | 1 / 1 |  |
+| TrackPower_RedHotSpikes | other |  | 1 / 1 |  |
+| TrackPower_Shield | other |  | 0 / 1 | 1 x task:CreateAtPathPoint |
+| TrackPower_SpikeStorm | other |  | 0 / 1 | 1 x RandomFire.OnlyTargetPathLocations |
+
+Refusals of loadout towers by the package expected to unlock them (`3` = remaining task types, in flight; `1+` =
+a statuses follow-up no package claims: RemoveStatusEffect (B-121) and the IceShards / ViralFrost weapon fire, the
+latter also needs package 3's task layer; `6+` = a package-6 follow-up: launched aircraft (B-161) and Heli x/4
+RedeployTower; powers' track objects (`8`) are listed in the table above):
+
+| package | reason | towers (sequences) |
+|---|---|---|
+| 1+ | `task:RemoveStatusEffect` | GlueGunner 72, IceTower 34, MonkeySub 36 |
+| 1+/3 | `StatusEffect:IceShards (weapon status fire)` | IceTower 36 |
+| 1+/3 | `StatusEffect:ViralFrost (weapon status fire)` | IceTower 21 |
+| 3 | `Effect with sub-tasks` | MonkeyEngineer 91 |
+| 3 | `MultiFire.ShotDelay` | TackTower 21 |
+| 3 | `RandomFire.OnlyTargetPathLocations` | SpikeFactory 91 |
+| 3 | `aircraft: task:TimerFire` | MonkeyAce 86 |
+| 3 | `task:BloonAdjustment` | CobraMonkey 4 |
+| 3 | `task:BloonSpawnedEvent` | NinjaMonkey 21 |
+| 3 | `task:BoostReducer` | CobraMonkey 72 |
+| 3 | `task:ChainTasks` | MonkeyApprentice 71, MonkeyVillage 21 |
+| 3 | `task:DamageSpread` | MonkeySub 21 |
+| 3 | `task:EnableWeaponSlot` | DartlingGun 21 |
+| 3 | `task:PlayerDamage` | CobraMonkey 10 |
+| 3 | `task:RayIntersect` | DartlingGun 21 |
+| 3 | `task:RestoreAmmo` | BoomerangThrower 21 |
+| 3 | `task:Sacrifice` | SuperMonkey 21 |
+| 3 | `task:TimerFire` | Bloonchipper 21, BombTower 21 |
+| 6+ | `aircraft: task:RedeployTower` | HeliPilot 21 |
+| 6+ | `task:LaunchAircraft` | MonkeyApprentice 6, MonkeyBuccaneer 21, SniperMonkey 21 |
+
+Legend: ✓ every purchase order digest-equal with no Python tick; ✗ diverged (alone); ✗m only in a mix; P digest-equal with Python ticks; E an engine raised; `k/n` = k of n orders; codes = refused by the spec (CT ChainTasks, TF TimerFire, SD ShotDelay, AD AreaOfEffect.Duration, DS DamageSpread, EW EnableWeaponSlot, RA RestoreAmmo, CS ChangeSubtaskEnabled, TB TrapBloon, BS BloonSpawnedEvent, EF Effect with sub-tasks, BR BoostReducer, PD PlayerDamage, BA BloonAdjustment, TG TransferGame, SC Sacrifice, RP OnlyTargetPathLocations, RI RayIntersect, LA LaunchAircraft, RT RedeployTower, RS RemoveStatusEffect, IS IceShards, VF ViralFrost, AC aircraft).
+
 ## 10. Benchmarks and baseline 2026-10-17
 
 
@@ -1142,3 +1271,154 @@ Tests: `tests/fast/test_native_gating.py` (native set and env override, per-towe
 strict Rollout / Match, action ticks, fallback counts, `training_check`, `run_what_ifs(require_native=True)`) and
 `tests/fast/test_diff_engines.py` (a divergence planted in the Python INCOME phase reported at the exact tick and field
 for `--every` 1 / 60 / 600, ignores, scan, strict, the action-log replay reproducing a scripted match, the CLI).
+
+## 12. CI engine diffs (C6) and the pinned toolchain (C7)
+
+Branch `cpp-ci` (2026-10-18, from main `8178ef1`, `_cfull` ABI 11).
+
+### 12.1 Engine-diff streams (`tools/diff_streams.py`, `tests/ci`)
+
+**What runs.** A stream is recorded on the Python reference and replayed on the full-tick C++ engine:
+
+1. Record: a `core="py"` Match driven by `runner.drive` one tick at a time. `state_digest` is kept at every 60th tick,
+   at every tick right after an action was submitted (its apply tick) and at the last tick.
+2. Replay: the action log (submit ticks, submit order, so the same `seq`) on a `fast.Rollout` from the same start
+   state, with the **production native set** (`BLOONSIM_NATIVE_TOWERS` unset; `--native-towers all|none|A,B` for ad hoc
+   runs). The digest is compared at every sampled tick.
+3. On the first mismatch, `diff_engines.diff_engines` reruns the inputs on both engines up to that tick and explains it.
+   If that rerun finds no divergence, the Python replay of the log does not reproduce the recording: a replay problem,
+   not an engine one, and the report says so.
+4. The Rollout's fallback reasons (C++-side ticks run on Python, `FallbackReason` without the tower id) are checked
+   against `tests/ci/known_fallbacks.json`.
+
+Kinds of stream:
+- `meta`: `load_strategy("meta")` against itself (Bloonchipper, Banana Farm, Monkey Apprentice), decisions every 6
+  ticks, on `park, hydro_dam, mine, interchange, swamp, the_rift`.
+- `random`: two `RandomActionPlayer`s (seeded; each decision every 6 ticks submits one action with probability 0.6).
+  Actions come from the whole catalogue: PlaceTower (the first legal spot of 10 random ones, else an illegal one),
+  UpgradeTower, SetTargeting (bogus modes included), SetAimPoint, UseAbility (with and without a target tower),
+  TowerCommand (flight_mode / move_target), SellTower, ActivatePower (the forced Boosts Only powers), CollectAt /
+  HoverCollect / SetCursor, WithdrawBank and SendBloons (camo / regrow). About 5 % of tower ids are bogus. Loadouts are
+  two native types plus one random type from `gd.player_towers`. Players start with 12,000 cash and 10^6 lives.
+  Types outside the native set and non-Bloon powers (`EARLY_POWER_CATEGORIES`, Python-only until package 8) appear
+  only in the last 40 % of the stream, so most of it runs natively and the end still exercises the hand-overs.
+
+Presets (`diff_streams.PRESETS`, ids `kind:map:sSEED:rROUNDS:tMAXTICKS`):
+
+| preset | streams | runtime (this machine) |
+|---|---|---|
+| `fast` (in `tools/ci_local.py`) | meta, 6 rounds, seed 1, on the six maps; random, 2400 ticks, on park (seed 3) and the_rift (seed 2) | ~55 s for `tests/ci` (12 tests) |
+| `slow` (`-m slow`) | meta, 18 rounds, seeds 1-3, on the six maps; random, 9000 ticks, seeds 1-3, on park and the_rift | ~16 min (24 streams; ~525 s Python recording, ~300 s C++ replay, measured while the gate ran alongside) |
+
+**Commands.**
+
+```
+python3 -I tools/venv_run.py <wt> tools/ci_local.py                          # the gate (tests/ci fast preset included)
+python3 -I tools/venv_run.py <wt> -m pytest -q -m slow tests/ci              # the full variant
+python3 -I tools/venv_run.py <wt> tools/ci_local.py --streams [fast|slow]    # the stream table instead of pytest
+python3 -I tools/venv_run.py <wt> tools/diff_streams.py --maps park,mine --seeds 1,2 --rounds 12 --every 30
+python3 -I tools/venv_run.py <wt> tools/diff_streams.py --kind random --maps park --seeds 4 --max-ticks 5000
+python3 -I tools/venv_run.py <wt> tools/diff_streams.py --preset fast --update-allowlist
+```
+
+`diff_streams.py` prints one row per stream: ticks, actions accepted / submitted, digest samples, native-tick share,
+Python ticks, seconds on each engine, and the result. Then come the native-tick share per map and the fallback
+reasons, each with its allowlist status (`known` / `NEW`) and any `allowlist stale` entries. Exit codes: 0 = all equal
+and no new reason, 1 = a divergence, 4 = a new fallback reason, 2 = a usage error.
+
+**Reading a failure.**
+- `DIGEST MISMATCH at sampled state.tick T` is followed by the `diff_engines` report. `FIRST DIVERGENCE: state.tick
+  T0` is the exact tick: the trace frame is T0-1, the first slot / entity / field comes first (real = Python,
+  sim = C++), then every differing state field (RNG streams, tasks, events ...). Reproduce it with `diff_engines.py`:
+  the recorded inputs are deterministic, so `diff_streams.py --maps M --seeds S --rounds R` gives the same stream.
+- A `NEW fallback reasons` failure means the C++ side ran ticks on Python for a reason not in the allowlist. Either a
+  refusal was introduced (a regression: fix it), or a package changed what is refused (a type became native and its
+  higher tiers are now the refusal, a reason's text changed). Then refresh the allowlist.
+- `allowlist stale` (a `UserWarning` at the end of the module, and a line in the CLI table) means an entry was recorded
+  for a stream that ran but no longer produced it: the refusal is gone. Refresh the allowlist to drop it.
+
+**Updating the allowlist when a package lands.** Merge, rebuild (`tools/build_core.py`), then run
+`diff_streams.py --preset fast --update-allowlist` and `--preset slow --update-allowlist`. Each run records the
+streams it ran: entries of streams that did not run are kept, and entries whose streams all ran without them are
+dropped. New entries get the detail as an escaped glob, and a `spec` reason's upgrade sequence becomes `(*)` (one
+entry per tower type and cause). Fill in the `note` of new entries. Review the diff of `known_fallbacks.json`: it is
+the list of what the C++ engine still refuses on bot-shaped play.
+
+**Status on main (2026-10-18, `8178ef1`).** Every stream is digest-equal on every sample.
+
+Native-tick share of the C++ side (the share of ticks not run on Python):
+
+| stream | park | hydro_dam | mine | interchange | swamp | the_rift |
+|---|---|---|---|---|---|---|
+| meta, 6 rounds (fast) | 100 % | 100 % (2 Boost ticks) | 100 % | 100 % | 100 % | 100 % |
+| meta, 18 rounds, seeds 1-3 (slow) | 65.5 % | 49.7 % | 65.7 % | 67.0 % | 64.6 % | 66.5 % |
+| random, 2400 ticks (fast) | 85.0 % | | | | | 99.6 % |
+| random, 9000 ticks, seeds 1-3 (slow) | 59.1 % | | | | | 66.1 % |
+
+The allowlist (17 entries) is the current list of refusals. By Python ticks over the slow preset:
+- `spec: MonkeyApprentice(*): task:ChainTasks`: 130,818 ticks in all 18 meta streams. The meta Apprentice upgrade
+  (seq `(1, 0, 0)`) holds every later tick of the match on Python. This is the biggest refusal for meta training.
+- `task: projectile reference`: 15,921 ticks. These are Red Hot Spikes and other power projectiles (package 8).
+- `tower_type: SpikeFactory`: 7,006 ticks.
+- `spec: BombTower(*): task:TimerFire`: 3,894 ticks.
+- `spec: BoomerangThrower(*): task:RestoreAmmo`: 288 ticks.
+- `task: projectile of a removed tower with StatusEffect tasks`: 10 ticks.
+- One-tick action refusals:
+  - `ActivatePower TowerPower_Boost / TrackPower_RedHotSpikes` (package 8);
+  - `UpgradeTower` to a non-compiling tier;
+  - `SellTower` with a RoundSellPriceModifier / GoneTower;
+  - `PlaceTower SpikeFactory`;
+  - `PlaceTower <native type> (lifecycle not native ... or no map mask)`: six types, random streams only, worth a look.
+
+Tests: `tests/ci/test_engine_diff_streams.py`:
+- `test_stream_fast[*]` (8) and `test_stream_slow[*]` (24, slow);
+- a divergence planted in the Python INCOME phase, reported as state.tick 138, `player.cash`;
+- random-stream catalogue coverage: every action kind, accepted and rejected ones, action ticks sampled;
+- the allowlist logic (classification, escaping, stale entries, update) and the format of the allowlist file.
+
+### 12.2 Pinned toolchain (C7)
+
+`bloonsim/cpp/TOOLCHAIN.json` holds the pin. `bloonsim/toolchain.py` reads and compares it; it uses the standard
+library only, so `build_core` can use it before importing the fresh module. The pin records:
+- the compiler: Apple clang, major 17 (`Apple clang version 17.0.0 (clang-1700.6.3.2)`, target
+  `arm64-apple-darwin25.5.0`), read from `<cxx> --version` by the build script;
+- the flag groups: link `-bundle -undefined dynamic_lookup`, `-std=c++17`, release `-O2 -DNDEBUG` / debug `-O0 -g`,
+  common `-ffp-contract=off -fno-fast-math -fno-unsafe-math-optimizations -fPIC -Wall -Wno-unused-function
+  -fvisibility=hidden`;
+- Python 3.14.6, numpy 2.5.3, platform `darwin-arm64`.
+
+This machine is the reference platform; cross-platform bit identity is not a goal.
+
+`tools/build_core.py`:
+- **Before building**, it compares the installed toolchain with the pin. A different compiler family, compiler major
+  version, flag list (order included) or platform fails the build with the list of drifts. `--allow-toolchain-drift`
+  builds anyway: it prints a `!!` banner, records `DRIFT: ...` in `BUILD_INFO["toolchain"]` and appends
+  `TOOLCHAIN DRIFT ALLOWED: ...` to the `import ok` line. A different exact compiler version, Python or numpy version
+  is only a warning. `--pin-toolchain` rewrites the pin from the installed compiler. Use it only when the reference
+  compiler is changed on purpose, and then re-run `tests/fast` and `tests/ci`.
+- **The FMA scan** is unchanged.
+- **The full module** is compiled through `bloonsim/cpp/full/module_stamp.cpp`. That file renames and wraps
+  `fullsim.cpp`'s `PyInit__cfull` (so `fullsim.cpp` is unchanged) and adds `_cfull.BUILD_INFO`: a JSON string, passed
+  as `-DBLOONSIM_BUILD_INFO`, holding the compiler, flags, Python / numpy, platform, debug flag, expected ABI, sha256 of
+  `bloonsim/cpp/full/*`, build time and the pin verdict.
+- **After the import test**, each module must export the ABI its Python side expects (`ABI = N` read from
+  `bloonsim/core.py` / `bloonsim/fast/__init__.py`). If not, the library is removed and the build fails. The `_cfull`
+  stamp's source hash must equal the sources.
+
+`bloonsim.fast`:
+- `build_info()` returns the parsed stamp.
+- `extension_problem()` also reports a **stale build**: a file in `bloonsim/cpp/full` with a newer mtime than the
+  loaded library, and a source hash different from the stamp's. A checkout or merge that only touches mtimes is not
+  stale. It is reported as `FallbackReason("extension", "stale build: ... changed after _cfull...so was built")`, so
+  `training_check` / `native_problems` and `require_extension` (used by `diff_engines`) refuse it.
+- `Rollout` still runs a loaded build whose ABI matches; only the training gate and the strict tools refuse it.
+
+Tests: `tests/fast/test_toolchain.py`. The pin is well formed and its flag groups are the build script's. The running
+build matches the pin (stamp present, ABI, family / major, flags, verdict `pinned`, platform, source hash current,
+`extension_problem()` None). The installed compiler matches the pin. Further cases:
+- the version parser (Apple clang, LLVM clang, gcc);
+- drift classification (major, family, flags as hard; exact version, numpy as soft);
+- `check_toolchain` refusing a drift unless allowed;
+- C-string escaping of the stamp;
+- `stale_reason` with real mtimes (newer + changed = stale, touched only = not stale, older = not stale);
+- `extension_problem` / `require_extension` / `training_check` on a monkeypatched source list with a newer mtime.
