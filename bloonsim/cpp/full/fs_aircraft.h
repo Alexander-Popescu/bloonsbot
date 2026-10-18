@@ -15,6 +15,12 @@ struct AirSpec {
     bool present = false;
     double radius = 0.0, speed = 0.0;  // f32(float(AircraftRadius)), f32(float(AircraftSpeed)) (aircraft.radius / speed)
     bool rotates = false;              // bool(RotatesToTarget) (flags["rotates_to_target"], every tick)
+    i64 init_mode = AM_FOLLOW_PATH;    // InitialFlightMode (aircraft._new_state)
+    i64 default_path = 0;              // DefaultFlightPath
+    bool terminate_at_end = false;     // TerminateAtEndOfPath
+    i64 modes = 0;                     // aircraft.available_modes bits (TowerCommand flight_mode / patrol)
+    // a placed tower's spec: the spec index of its list aircraft (static.ensure_spec "aircraft_spec"), -1 = none
+    int child_spec = -1;
 };
 
 // engine.aircraft.AirState (TowerState.flags["air"]): the fields of a list aircraft (curves () and custom_path None:
@@ -52,6 +58,16 @@ struct PendingAction;
 // fs_actions.cpp tower_actions_precheck: false when a due tower action touches an aircraft or a tower with aircraft
 // in a way fs_actions.cpp does not apply (the tick then runs on Python)
 bool air_action_native(const State& s, const PendingAction& a);
+struct Side;
+struct ActionRes;
+// fs_actions.cpp create_tower: spawn the placed tower's list aircraft (engine.subtowers.spawn_aircraft +
+// aircraft.init_list_aircraft) when its spec names one
+void air_spawn_list_aircraft(Ctx& c, Side& side, i64 parent_id);
+// fs_actions.cpp do_command: the flight commands of engine.subtowers.tower_command / aircraft.command; returns false
+// when the tower has no flying aircraft (the caller keeps its UNSUPPORTED rejection)
+bool air_tower_command(Ctx& c, const PendingAction& a, Tower& t, ActionRes* out);
+// fs_actions.cpp apply_tower_action: SetCursor (match.match._do_set_cursor)
+ActionRes air_set_cursor(Ctx& c, const PendingAction& a);
 
 // import / export hooks (fs_io.cpp)
 bool air_spec_from(PyObject* d, AirSpec* a);  // the spec pack's "air": absent / None | dict

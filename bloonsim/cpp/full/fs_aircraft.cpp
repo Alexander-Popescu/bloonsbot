@@ -562,16 +562,208 @@ void apply_cursor(State& s) {
     }
 }
 
-// fs_actions.cpp's pre-tick check: an action on an aircraft id, or on a tower that has aircraft (sale / upgrade:
-// children; flight commands: TowerCommand), runs on Python (placement of an AircraftList tower is refused by its
-// TowerLife reason "AircraftList")
+// fs_actions.cpp's pre-tick check: the sale or upgrade of a tower that has aircraft (engine.towers.remove_tower /
+// apply_upgrade recurse into the children: not in fs_actions.cpp) runs on Python. An aircraft id is rejected
+// NO_SUCH_TOWER by both engines (match._find_tower); flight commands are native (air_tower_command).
 bool air_action_native(const State& s, const PendingAction& a) {
-    if (a.kind == PA_PLACE || a.kind == PA_COLLECT || a.kind == PA_HOVER) return true;
-    for (auto& t : s.sides[(size_t)(a.player & 1)].towers) {
-        if (t.id != a.tower_id) continue;
-        if (t.kind == K2::k_aircraft) return false;
-        return t.children.empty();
+    if (a.kind != PA_SELL && a.kind != PA_UPGRADE) return true;
+    for (auto& t : s.sides[(size_t)(a.player & 1)].towers)
+        if (t.id == a.tower_id) return t.children.empty();
+    return true;
+}
+
+// engine.subtowers.spawn_aircraft (AircraftList[0]; the others are reported by Python, and refused by static.py) +
+// engine.towers.create_tower(kind="aircraft", parent_id) + engine.aircraft.init_list_aircraft
+void air_spawn_list_aircraft(Ctx& c, Side& side, i64 parent_id) {
+    Tower* parent = side.tower(parent_id);
+    if (!parent) return;
+    const TowerSpec& ps = spec_of(c.s, *parent);
+    if (ps.air.child_spec < 0) return;
+    const TowerSpec& ts = *c.d.specs[(size_t)ps.air.child_spec];
+    const TowerLife& L = ts.life;
+    Tower t;
+    t.id = c.s.new_id();
+    t.type_name = ts.type_name;
+    t.x = f32(parent->x);
+    t.y = f32(parent->y);
+    t.owner = parent->owner;
+    t.placed_tick = c.tick;
+    t.total_spent = 0.0;
+    t.kind = K2::k_aircraft;
+    t.has_parent = true;
+    t.parent_id = parent_id;
+    parent->children.push_back(t.id);
+    t.rng_state = parent->rng_state;  // copied to sub-objects (ES §7.1)
+    t.upgrade_seq = parent->upgrade_seq;
+    dset(t.flags, intern("parent_type"), Val::st(parent->type_name));
+    t.spec = ps.air.child_spec;
+    t.targeting = L.targeting;
+    t.weapons.resize(ts.weapons.size());
+    for (size_t slot = 0; slot < ts.weapons.size(); slot++) {
+        const WeaponSpec* w = ts.weapon((i64)slot);
+        WeaponSt& ws = t.weapons[slot];
+        if (!w) { ws.present = false; continue; }
+        // engine.towers._new_weapon
+        ws = WeaponSt();
+        ws.present = true;
+        ws.slot = (i64)slot;
+        ws.enabled = L.slot_active((i64)slot);
+        if (w->starts_on_cooldown) ws.phase = WP_COOLDOWN;
+        if (slot < L.new_ammo.size() && L.new_ammo[slot].first) {
+            ws.has_ammo = true;
+            ws.ammo = L.new_ammo[slot].second;
+        }
     }
+    dset(t.flags, K2::has_aura, Val::bo(L.has_aura));
+    i64 id = t.id;
+    side.towers.push_back(std::move(t));
+    Tower& a = side.towers.back();
+    // AllowFiringOnlyOnRoundStart aircraft weapons: refused by static.py (no list aircraft has one)
+    fire_placement_sequence(c, side, a, ts, L.placement_seq);
+    Tower* ap = side.tower(id);
+    parent = side.tower(parent_id);
+    if (!ap || !parent) return;
+    // aircraft._new_state
+    AirSt& st = ap->air;
+    st = AirSt();
+    st.present = true;
+    st.mode = ts.air.init_mode;
+    st.prev_mode = st.mode;
+    st.path_index = ts.air.default_path;
+    st.terminate_at_end = ts.air.terminate_at_end;
+    dset(ap->flags, KAIR::air, Val::none());  // placeholder: the bridge exports the AirState here
+    dset(ap->flags, KAIR::rotates_to_target, Val::bo(ts.air.rotates));
+    if (!dget(ap->flags, K2::rotation_deg)) dset(ap->flags, K2::rotation_deg, Val::fl(0.0));
+    // init_list_aircraft
+    ap->x = f32(parent->x);
+    ap->y = f32(parent->y);
+    set_rotation(*ap, 90.0);  // [fix-air] SetAircraftAngle(90)
+    st.mtx = ap->x;
+    st.mty = f32(ap->y + MOVE_TARGET_OFFSET_Y);
+    if (st.mode != AM_PURSUIT) st.has_pursuit = false;  // set_flight_mode
+    st.cx = f32(parent->x);
+    st.cy = f32(parent->y);
+    st.pax = ap->x; st.pay = ap->y; st.pbx = ap->x; st.pby = ap->y;
+}
+
+// match.match._do_set_cursor: the player's cursor (f32); apply_cursor hands it to FollowPlayer aircraft
+ActionRes air_set_cursor(Ctx& c, const PendingAction& a) {
+    Player& p = c.s.players[(size_t)a.player];
+    p.has_cursor = true;
+    p.cursor_x = f32(a.x);
+    p.cursor_y = f32(a.y);
+    return make_result(c, a, true, -1);
+}
+
+// Python float(v) / int(v) / str(v) of a command argument (TypeError / ValueError -> false)
+static bool arg_float(PyObject* args, Py_ssize_t i, double* out) {
+    if (i >= PyTuple_Size(args)) return false;
+    PyObject* f = PyNumber_Float(PyTuple_GET_ITEM(args, i));
+    if (!f) { PyErr_Clear(); return false; }
+    *out = PyFloat_AS_DOUBLE(f);
+    Py_DECREF(f);
+    return true;
+}
+static bool arg_int(PyObject* args, Py_ssize_t i, i64* out) {
+    if (i >= PyTuple_Size(args)) return false;
+    PyObject* v = PyNumber_Long(PyTuple_GET_ITEM(args, i));
+    if (!v) { PyErr_Clear(); return false; }
+    long long x = PyLong_AsLongLong(v);
+    Py_DECREF(v);
+    if (x == -1 && PyErr_Occurred()) { PyErr_Clear(); return false; }
+    *out = x;
+    return true;
+}
+
+// engine.subtowers.tower_command -> engine.aircraft.command on the tower's first aircraft (+0x128[0])
+bool air_tower_command(Ctx& c, const PendingAction& a, Tower& t, ActionRes* out) {
+    Side& side = c.s.sides[(size_t)a.player];
+    Tower* plane = nullptr;
+    for (i64 cid : t.children) {
+        Tower* ch = side.tower(cid);
+        if (ch && ch->kind == K2::k_aircraft) { plane = ch; break; }
+    }
+    const std::string& cmd = str_of(a.str_arg);
+    bool known = cmd == "flight_mode" || cmd == "move_target" || cmd == "patrol" || cmd == "flight_path";
+    if (!plane || !plane->air.present || !known) return false;
+    AirSt& st = plane->air;
+    const TowerSpec& ts = spec_of(c.s, *plane);
+    PyObject* act = PyObject_GetAttrString(a.obj, "action");
+    PyObject* args0 = act ? PyObject_GetAttrString(act, "args") : nullptr;
+    Py_XDECREF(act);
+    PyObject* args = args0 ? PySequence_Tuple(args0) : nullptr;
+    Py_XDECREF(args0);
+    if (!args) { PyErr_Clear(); args = PyTuple_New(0); }
+    int err = 0;  // 0 ok, 1 "mode", 2 "args"
+    if (cmd == "flight_mode") {
+        if (PyTuple_Size(args) < 1) {
+            err = 2;
+        } else {
+            PyObject* s = PyObject_Str(PyTuple_GET_ITEM(args, 0));
+            i64 mode = 0;
+            if (s) {
+                const char* m = PyUnicode_AsUTF8(s);
+                std::string ms = m ? m : "";
+                if (ms == "FollowPath") mode = AM_FOLLOW_PATH;
+                else if (ms == "Patrol") mode = AM_PATROL;
+                else if (ms == "FollowPlayer") mode = AM_FOLLOW_PLAYER;
+                else if (ms == "LockInPlace") mode = AM_LOCK_IN_PLACE;
+                else if (ms == "RedeployTower") mode = AM_REDEPLOY;
+                else if (ms == "Pursuit") mode = AM_PURSUIT;
+                Py_DECREF(s);
+            } else {
+                PyErr_Clear();
+            }
+            if (mode == 0 || !(ts.air.modes & mode)) {
+                err = 1;
+            } else {
+                st.pax = plane->x; st.pay = plane->y; st.pbx = plane->x; st.pby = plane->y;
+                st.patrol_idx = 0;
+                st.mode = mode;
+                if (mode != AM_PURSUIT) st.has_pursuit = false;
+            }
+        }
+    } else if (cmd == "move_target") {
+        double x, y;
+        if (arg_float(args, 0, &x) && arg_float(args, 1, &y)) { st.mtx = f32(x); st.mty = f32(y); }
+        else err = 2;
+    } else if (cmd == "patrol") {
+        if (!(ts.air.modes & AM_PATROL)) {
+            err = 1;
+        } else {
+            st.mode = AM_PATROL;  // set_flight_mode before the arguments are read (as Python)
+            st.has_pursuit = false;
+            double v[4];
+            bool ok = true;
+            for (int i = 0; i < 4 && ok; i++) ok = arg_float(args, i, &v[i]);
+            if (ok) {
+                st.pax = f32(v[0]); st.pay = f32(v[1]); st.pbx = f32(v[2]); st.pby = f32(v[3]);
+                st.patrol_idx = 0;
+            } else {
+                err = 2;
+            }
+        }
+    } else {  // flight_path (custom paths / curve flight are refused by the support check)
+        i64 delta;
+        if (st.mode != AM_FOLLOW_PATH || st.use_target_path) {
+            err = 1;
+        } else if (!arg_int(args, 0, &delta)) {
+            err = 2;
+        } else {
+            i64 n = (i64)unit_paths().size();
+            st.path_index = (((st.path_index + delta) % n) + n) % n;  // switch_to_path(..., on_path=False)
+            st.on_path = false;
+            st.jtx = st.jty = st.jdx = st.jdy = 0.0;
+            st.has_path = true;
+        }
+    }
+    Py_DECREF(args);
+    if (err) {
+        *out = make_result(c, a, false, KA::R_INVALID_ARGUMENT);
+        return true;
+    }
+    *out = make_result(c, a, true, -1);
+    out->info.push_back(KV{KA::tower_id, Val::in(a.tower_id)});
     return true;
 }
 
@@ -613,14 +805,28 @@ static bool a_opt_i64(PyObject* o, bool* has, i64* out) {
 }
 
 bool air_spec_from(PyObject* d, AirSpec* a) {
+    PyObject* cs = PyDict_GetItemString(d, "aircraft_spec");  // a placed tower: its list aircraft's spec index
+    if (cs && cs != Py_None) {
+        i64 v;
+        if (!a_i64(cs, &v)) return false;
+        a->child_spec = (int)v;
+    }
     PyObject* v = PyDict_GetItemString(d, "air");  // borrowed; absent = not an aircraft spec
     if (!v || v == Py_None) return true;
     PyObject* r = PyDict_GetItemString(v, "radius");
     PyObject* s = PyDict_GetItemString(v, "speed");
     PyObject* rt = PyDict_GetItemString(v, "rotates");
-    if (!r || !s || !rt) { PyErr_SetString(PyExc_ValueError, "aircraft spec pack"); return false; }
+    PyObject* im = PyDict_GetItemString(v, "init_mode");
+    PyObject* dp = PyDict_GetItemString(v, "default_path");
+    PyObject* te = PyDict_GetItemString(v, "terminate_at_end");
+    PyObject* md = PyDict_GetItemString(v, "modes");
+    if (!r || !s || !rt || !im || !dp || !te || !md) {
+        PyErr_SetString(PyExc_ValueError, "aircraft spec pack");
+        return false;
+    }
     a->present = true;
-    return a_f64(r, &a->radius) && a_f64(s, &a->speed) && a_bool(rt, &a->rotates);
+    return a_f64(r, &a->radius) && a_f64(s, &a->speed) && a_bool(rt, &a->rotates) && a_i64(im, &a->init_mode) &&
+           a_i64(dp, &a->default_path) && a_bool(te, &a->terminate_at_end) && a_i64(md, &a->modes);
 }
 
 // (mode, prev_mode, path_index, on_path, dist, vel, centre, terminate_at_end, move_target, (patrol a, patrol b),

@@ -18,7 +18,8 @@
 namespace fs {
 
 enum PendingKind : int {
-    PA_PLACE = 3, PA_UPGRADE, PA_SELL, PA_TARGETING, PA_AIM, PA_ABILITY, PA_COMMAND, PA_COLLECT, PA_WITHDRAW, PA_HOVER
+    PA_PLACE = 3, PA_UPGRADE, PA_SELL, PA_TARGETING, PA_AIM, PA_ABILITY, PA_COMMAND, PA_COLLECT, PA_WITHDRAW, PA_HOVER,
+    PA_CURSOR  // package 6: SetCursor (fs_aircraft.cpp air_set_cursor)
 };
 
 namespace KA {
@@ -69,6 +70,7 @@ int pending_action_name(int kind) {
         case PA_COLLECT: return KA::CollectAt;
         case PA_WITHDRAW: return KA::WithdrawBank;
         case PA_HOVER: return KA::HoverCollect;
+        case PA_CURSOR: return intern("SetCursor");
     }
     return K::unknown;
 }
@@ -245,6 +247,7 @@ bool pending_extra_from(PyObject* e, PendingAction* a) {
                    opt_i64(t[2], &a->has_target_tower, &a->target_tower);
         case PA_COLLECT:
         case PA_HOVER:
+        case PA_CURSOR:
             return need(2) && as_f64(t[0], &a->x) && as_f64(t[1], &a->y);
     }
     return true;
@@ -672,6 +675,7 @@ static i64 create_tower(Ctx& c, Side& side, int player, const TowerDefA& td, int
         if (w && w->allow_firing_only_on_round_start && side.round.active) reset_for_round(side, ws, *w);
     }
     fire_placement_sequence(c, side, tb, ts, L.placement_seq);
+    air_spawn_list_aircraft(c, side, id);  // package 6: AircraftList (subtowers.spawn_aircraft), fs_aircraft.cpp
     return id;
 }
 
@@ -1137,6 +1141,8 @@ static ActionRes do_command(Ctx& c, const PendingAction& a) {
     int reason;
     Tower* t = find_tower(c, (int)a.player, a.tower_id, &reason);
     if (!t) return reject(c, a, reason);
+    ActionRes air_res;
+    if (air_tower_command(c, a, *t, &air_res)) return air_res;  // package 6 flight commands: fs_aircraft.cpp
     c.report(K::unimplemented, intern("TowerCommand:" + str_of(a.str_arg)));
     return reject(c, a, K::R_UNSUPPORTED);
 }
@@ -1178,6 +1184,7 @@ ActionRes apply_tower_action(Ctx& c, const PendingAction& a) {
         case PA_COLLECT: return do_collect(c, a);
         case PA_WITHDRAW: return do_withdraw(c, a);
         case PA_HOVER: return do_hover(c, a);
+        case PA_CURSOR: return air_set_cursor(c, a);  // package 6: fs_aircraft.cpp
     }
     return reject(c, a, K::R_UNSUPPORTED);  // unreachable: the precheck refuses unknown kinds
 }
@@ -1276,6 +1283,7 @@ bool tower_actions_precheck(const State& s) {
             case PA_COLLECT:
             case PA_WITHDRAW:
             case PA_HOVER:
+            case PA_CURSOR:
                 break;
             default:
                 return false;

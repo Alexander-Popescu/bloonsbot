@@ -703,8 +703,8 @@ def _player_pack(p: Any) -> tuple:
 
 
 #: [C3] fs_actions.cpp PendingKind codes of the tower actions
-PA_PLACE, PA_UPGRADE, PA_SELL, PA_TARGETING, PA_AIM, PA_ABILITY, PA_COMMAND, PA_COLLECT, PA_WITHDRAW, PA_HOVER = \
-    range(3, 13)
+PA_PLACE, PA_UPGRADE, PA_SELL, PA_TARGETING, PA_AIM, PA_ABILITY, PA_COMMAND, PA_COLLECT, PA_WITHDRAW, PA_HOVER, \
+    PA_CURSOR = range(3, 14)  # [package 6] PA_CURSOR: SetCursor (fs_aircraft.cpp air_set_cursor)
 
 
 def _int(v: Any) -> bool:
@@ -764,6 +764,8 @@ def _tower_extra(sa: Any, gd: "GameData | None") -> tuple[int, tuple] | None:
         return (PA_HOVER, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
     if t is A.WithdrawBank:
         return (PA_WITHDRAW, (a.tower_id,)) if _int(a.tower_id) else None
+    if t is A.SetCursor:  # [package 6]
+        return (PA_CURSOR, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
     return None
 
 

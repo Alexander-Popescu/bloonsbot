@@ -1,0 +1,258 @@
+"""Wave 2 package 6: aircraft in the C++ engine (bloonsim/cpp/full/fs_aircraft.cpp).  [perf]
+
+Monkey Ace FollowPath planes (on the unit figure-8 / circle paths, off path after a flight_path switch and the
+rejoin), Heli Pilot list aircraft in FollowPlayer (fixed target and the SetCursor input), LockInPlace, Patrol and
+Pursuit (the strength-grid scan, same-tick re-picks), avoidance between aircraft, UpdateRotationToTarget, map clamping,
+ForwardFiring darts, Villages over aircraft; native placement of AircraftList towers and the flight TowerCommands. A
+``Rollout(require_native=True)`` stays digest-equal to the Python engine every tick.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from bloonsim.match.config import Loadout, MatchConfig
+from bloonsim.match.match import Match
+
+AIR_LOADOUT = ("MonkeyAce", "HeliPilot", "DartMonkey")
+
+
+@pytest.fixture(scope="module")
+def cfull():
+    from bloonsim import fast
+
+    if not fast.available():
+        pytest.skip("bloonsim._cfull is not built (python tools/build_core.py)")
+    return fast.lib
+
+
+@pytest.fixture
+def airset(monkeypatch):
+    """The native tower set with the package-6 types, whatever the environment says; strictness off by default."""
+    from bloonsim import fast
+    from bloonsim.fast import bridge, static
+
+    monkeypatch.delenv(bridge.NATIVE_TOWERS_ENV, raising=False)
+    monkeypatch.delenv(fast.REQUIRE_NATIVE_ENV, raising=False)
+    monkeypatch.setattr(bridge, "NATIVE_TOWER_TYPES", bridge.NATIVE_TOWER_TYPES | static.PACKAGE6_TOWER_TYPES)
+    return bridge
+
+
+def _zoo_pair(gd, name: str, **override):
+    from bloonsim.fast import Rollout
+    from tests.fast.zoos import get_zoo, zoo_state
+
+    st = zoo_state(gd, get_zoo(gd, name, **override))
+    m = Match.from_state(st, gd)
+    r = Rollout(m.state, gd, require_native=True)
+    assert r.is_native, r.fallback_counts
+    return m, r
+
+
+def _lockstep(m, r, ticks: int, every: int) -> None:
+    for _ in range(ticks // every):
+        m.step(every)
+        r.step(every)
+        assert r.digest() == m.digest(), m.tick
+    assert r.python_ticks == 0
+
+
+ZOOS = ["ace", "ace_paths", "heli", "heli_cursor", "heli_pursuit", "heli_lock", "heli_patrol", "air_village"]
+
+
+@pytest.mark.parametrize("name", ZOOS)
+def test_zoo_digest_equal(gd, cfull, airset, name):
+    """Each flight-mode zoo: 600 ticks, digests every 10, no Python tick."""
+    m, r = _zoo_pair(gd, name)
+    _lockstep(m, r, 600, 10)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ZOOS)
+def test_zoo_every_tick_3600(gd, cfull, airset, name):
+    """Each flight-mode zoo: 3600 ticks, digests every tick."""
+    m, r = _zoo_pair(gd, name)
+    _lockstep(m, r, 3600, 1)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name,map_,rnd", [("heli_pursuit", "mine", 28), ("ace_paths", "interchange", 27),
+                                           ("heli_patrol", "interchange", 27), ("heli_cursor", "mine", 28)])
+def test_zoo_other_maps(gd, cfull, airset, name, map_, rnd):
+    m, r = _zoo_pair(gd, name, map=map_, round=rnd)
+    _lockstep(m, r, 2400, 1)
+
+
+def test_flight_states_exercised(gd, cfull, airset):
+    """The zoos really fly every mode: an Ace plane off its path rejoins, Helis pursue (with re-picks) and patrol."""
+    from bloonsim.engine import aircraft as air
+
+    m, r = _zoo_pair(gd, "ace_paths")
+    off = [t.id for t in m.state.sides[0].towers.values() if (st := air.state(t)) is not None and not st.on_path]
+    assert off
+    r.step(300)
+    rs = r.state
+    assert all(air.state(rs.sides[0].towers[i]).on_path for i in off[:1])
+    m, r = _zoo_pair(gd, "heli_pursuit")
+    picks = set()
+    for _ in range(60):
+        r.step(5)
+        for t in r.state.sides[0].towers.values():
+            st = air.state(t)
+            if st is not None and st.mode == air.PURSUIT and st.pursuit is not None:
+                picks.add((t.id, st.pursuit))
+    assert len(picks) > 8
+
+
+def test_import_export_round_trip(gd, cfull, airset):
+    """AirState, the aircraft flags (None placeholder for "air"), the cursor and aircraft projectile references
+    survive a C++ import / export unchanged."""
+    from bloonsim.fast import bridge
+    from bloonsim.match.snapshot import state_digest
+    from tests.fast.zoos import get_zoo, zoo_state
+
+    st = zoo_state(gd, get_zoo(gd, "heli_cursor"))
+    m = Match.from_state(st, gd)
+    m.step(120)  # live darts with ("aircraft", ...) references
+    ms = m.state
+    assert any(p.task_ref[0][0] == "aircraft" for s in ms.sides for p in s.tasks.values()
+               if getattr(p, "task_ref", None))
+    sim = bridge.to_sim(ms, gd)
+    out = bridge.template_like(ms)
+    bridge.export_into(sim, out)
+    assert state_digest(out) == state_digest(ms)
+    assert out.players[0].cursor == ms.players[0].cursor == (120.0, 100.0)
+    t = next(t for t in out.sides[0].towers.values() if t.kind == "aircraft")
+    assert list(t.flags) == list(ms.sides[0].towers[t.id].flags)
+
+
+def _idle(gd, cash: float = 100000.0) -> Match:
+    m = Match.new(MatchConfig(map_name="park", loadouts=(Loadout(AIR_LOADOUT), Loadout(AIR_LOADOUT)), seed=11,
+                              max_round=40, core="py"), gd)
+    for p in m.state.players:
+        p.lives = 10 ** 6
+        p.cash = cash
+    m.step(30)
+    return m
+
+
+def _spots(gd, m: Match, side: int, n: int, tower: str) -> list[tuple[float, float]]:
+    from bloonsim.engine.placement import can_place
+
+    out: list[tuple[float, float]] = []
+    for y in range(30, 300, 11):
+        for x in range(25, 220, 13):
+            if any((x - a) ** 2 + (y - b) ** 2 < 3600 for a, b in out):
+                continue
+            if can_place(m.state.sides[side], gd, "park", tower, float(x), float(y)).ok:
+                out.append((float(x), float(y)))
+                if len(out) == n:
+                    return out
+    raise AssertionError("no free spots")
+
+
+def _run(m, r, plan: dict[int, list], ticks: int, every: int = 1) -> None:
+    t0 = m.tick
+    for dt, acts in sorted(plan.items()):
+        for p, a in acts:
+            m.submit(p, [a], at_tick=t0 + dt)
+            r.submit(p, a, at_tick=t0 + dt)
+    for _ in range(ticks // every):
+        m.step(every)
+        r.step(every)
+        assert r.digest() == m.digest(), m.tick
+
+
+def test_native_placement_and_flight_commands(gd, cfull, airset):
+    """PlaceTower of Ace / Heli creates the list aircraft natively (fs_actions create_tower -> fs_aircraft
+    air_spawn_list_aircraft); TowerCommand flight_mode / move_target / patrol / flight_path applied natively, with the
+    Python rejections (mode not available, bad arguments after the patrol mode switch, unknown command, an aircraft
+    id); digest-equal every tick, no Python tick."""
+    from bloonsim.fast import Rollout
+    from bloonsim.match.actions import PlaceTower, TowerCommand
+
+    m = _idle(gd)
+    r = Rollout(m.state, gd, require_native=True)
+    a0, a1 = _spots(gd, m, 0, 2, "HeliPilot")
+    b0, b1 = _spots(gd, m, 1, 2, "HeliPilot")
+    n0 = len(m.state.action_results)
+    nid = m.state.ids.next_id
+    _run(m, r, {1: [(0, PlaceTower("HeliPilot", *a0)), (0, PlaceTower("MonkeyAce", *a1)),
+                    (1, PlaceTower("MonkeyAce", *b0)), (1, PlaceTower("HeliPilot", *b1))]}, 120)
+    heli0 = next(t.id for t in m.state.sides[0].towers.values() if t.type_name == "HeliPilot")
+    ace0 = next(t.id for t in m.state.sides[0].towers.values() if t.type_name == "MonkeyAce")
+    ace1 = next(t.id for t in m.state.sides[1].towers.values() if t.type_name == "MonkeyAce")
+    heli1 = next(t.id for t in m.state.sides[1].towers.values() if t.type_name == "HeliPilot")
+    plane0 = m.state.sides[0].towers[heli0].children[0]
+    assert nid <= heli0 < plane0 and r.python_ticks == 0
+    plan = {
+        1: [(0, TowerCommand(heli0, "flight_mode", ("LockInPlace",))), (0, TowerCommand(heli0, "move_target", (50, 60))),
+            (1, TowerCommand(heli1, "patrol", (20.0, 40.0, 200.0, 250.0))), (0, TowerCommand(ace0, "flight_path", (1,)))],
+        60: [(0, TowerCommand(heli0, "flight_mode", ("Pursuit",))),  # not available at 0/0: invalid_argument
+             (1, TowerCommand(heli1, "patrol", (1.0,))),  # args error after the mode switch
+             (1, TowerCommand(ace1, "flight_path", ("2",))), (0, TowerCommand(ace0, "redeploy", ())),
+             (0, TowerCommand(plane0, "flight_mode", ("Patrol",))), (0, TowerCommand(heli0, "flight_mode", ()))],
+        200: [(0, TowerCommand(heli0, "flight_mode", ("FollowPlayer",))), (1, TowerCommand(heli1, "move_target", ("x",)))],
+    }
+    _run(m, r, plan, 900)
+    assert r.python_ticks == 0
+    got = [(type(a.action).__name__, a.accepted, a.reason.value if a.reason else None)
+           for a in m.state.action_results[n0:]]
+    assert got.count(("PlaceTower", True, None)) == 4, got
+    assert ("TowerCommand", False, "invalid_argument") in got and ("TowerCommand", False, "unsupported") in got
+    assert ("TowerCommand", False, "no_such_tower") in got
+    assert sum(g == ("TowerCommand", True, None) for g in got) >= 5, got
+
+
+def test_set_cursor_native(gd, cfull, airset):
+    """SetCursor is applied natively (fs_aircraft air_set_cursor) and FollowPlayer Helis fly to each new cursor
+    (match.apply_cursor in fs_match step_tick); digest-equal every tick, no Python tick."""
+    from bloonsim.fast import Rollout
+    from bloonsim.match.actions import PlaceTower, SetCursor
+
+    m = _idle(gd)
+    r = Rollout(m.state, gd, require_native=True)
+    a0, = _spots(gd, m, 0, 1, "HeliPilot")
+    b0, = _spots(gd, m, 1, 1, "HeliPilot")
+    plan = {1: [(0, PlaceTower("HeliPilot", *a0)), (1, PlaceTower("HeliPilot", *b0))]}
+    for k in range(6):
+        plan[30 + 90 * k] = [(0, SetCursor(30.0 + 35.0 * k, 280.0 - 40.0 * k)), (1, SetCursor(200.0 - 30.0 * k, 50.0))]
+    _run(m, r, plan, 600)
+    assert r.python_ticks == 0
+    assert m.state.players[1].cursor == r.state.players[1].cursor == (50.0, 50.0)
+
+
+def test_aircraft_tower_upgrade_and_sale_fall_back(gd, cfull, airset):
+    """An upgrade or a sale of a tower with aircraft runs that tick on Python (children), then native again."""
+    from bloonsim.fast import Rollout
+    from bloonsim.match.actions import PlaceTower, SellTower, UpgradeTower
+
+    m = _idle(gd)
+    r = Rollout(m.state, gd)
+    a0, a1 = _spots(gd, m, 0, 2, "HeliPilot")
+    _run(m, r, {1: [(0, PlaceTower("HeliPilot", *a0)), (0, PlaceTower("MonkeyAce", *a1))]}, 30)
+    heli = next(t.id for t in m.state.sides[0].towers.values() if t.type_name == "HeliPilot")
+    ace = next(t.id for t in m.state.sides[0].towers.values() if t.type_name == "MonkeyAce")
+    _run(m, r, {1: [(0, UpgradeTower(heli, 0))], 40: [(0, UpgradeTower(heli, 0))], 80: [(0, UpgradeTower(ace, 0))],
+                120: [(0, SellTower(ace))]}, 300)
+    assert r.python_ticks == 4
+    assert m.state.sides[0].towers[heli].upgrade_seq == (0, 0)
+
+
+def test_compile_verdicts(gd, cfull):
+    """Which aircraft specs compile (static.compile_aircraft_spec / ensure_aircraft_spec)."""
+    from bloonsim.fast.static import SpecUnsupported, compile_aircraft_spec
+
+    def ok(t, seq):
+        try:
+            compile_aircraft_spec(gd, t, seq)
+            return True
+        except SpecUnsupported:
+            return False
+
+    assert all(ok("MonkeyAce", s) for s in [(), (0,), (0, 0), (0, 0, 0, 0)])
+    assert not ok("MonkeyAce", (0, 0, 0))  # Target movement (package 2)
+    assert not ok("MonkeyAce", (1,))  # TimerFire (package 3)
+    assert all(ok("HeliPilot", s) for s in [(), (0, 0, 0), (1, 1, 1), (0, 0, 0, 1, 1), (1, 1, 1, 0, 0)])
+    assert not ok("HeliPilot", (0, 0, 0, 0))  # Target movement
+    assert not ok("HeliPilot", (1, 1, 1, 1))  # RedeployTower / ChangeSubtaskEnabled / Collectable LivesRange

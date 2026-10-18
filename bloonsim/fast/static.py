@@ -639,6 +639,7 @@ def ensure_spec(gd: "GameData", data: Any, type_name: str, seq: tuple[int, ...])
     except SpecUnsupported as e:
         memo[key] = str(e)
         raise
+    _attach_aircraft(gd, data, type_name, tuple(seq), pack)
     idx = data.add_spec(key, pack)
     memo[key] = idx
     if _has_status_node(pack["weapons"]):
@@ -720,6 +721,17 @@ def compile_aircraft_spec(gd: "GameData", parent_type: str, seq: tuple[int, ...]
     dur = tf("Duration", None)
     if dur is not None and float(dur) > 0:
         raise SpecUnsupported("aircraft Duration")
+    from bloonsim.engine import aircraft as air
+
+    # aircraft.available_modes: AvailableFlightModes; an upgrade FlightMode Pursuit appends the four modes
+    modes = 0
+    for m in (tf("AvailableFlightModes", ()) or ()):
+        modes |= air.MODE_BITS.get(m, 0)
+    fm = tf("FlightMode", None)
+    if fm == "Pursuit":
+        modes |= air.FOLLOW_PLAYER | air.LOCK_IN_PLACE | air.PURSUIT | air.PATROL
+    elif fm in air.MODE_BITS:
+        modes |= air.FOLLOW_PLAYER | air.LOCK_IN_PLACE | air.PATROL | air.MODE_BITS[fm]
     weapons: list[Any] = []
     for slot, w in enumerate(rt.weapons):
         weapons.append(None if w is None else _weapon(gd, w, ("aircraft", parent_type, tuple(seq), slot)))
@@ -747,7 +759,10 @@ def compile_aircraft_spec(gd: "GameData", parent_type: str, seq: tuple[int, ...]
         "weapons": weapons,
         "life": life,
         "air": {"radius": f32(float(tf("AircraftRadius", 0.0))), "speed": f32(float(tf("AircraftSpeed", 0.0))),
-                "rotates": bool(tf("RotatesToTarget", False))},
+                "rotates": bool(tf("RotatesToTarget", False)),
+                "init_mode": air.MODE_BITS.get(str(tf("InitialFlightMode", "FollowPath")), air.FOLLOW_PATH),
+                "default_path": int(tf("DefaultFlightPath", 0)),
+                "terminate_at_end": bool(tf("TerminateAtEndOfPath", False)), "modes": modes},
     }
 
 
@@ -770,6 +785,36 @@ def ensure_aircraft_spec(gd: "GameData", data: Any, parent_type: str, seq: tuple
     if _has_status_node(pack["weapons"]):
         STATUS_SPECS.add(key)
     return idx
+
+
+def _attach_aircraft(gd: "GameData", data: Any, type_name: str, seq: tuple[int, ...], pack: dict[str, Any]) -> None:
+    """[package 6] A tower with one list aircraft whose spec compiles is created natively (fs_actions.cpp create_tower
+    -> fs_aircraft.cpp air_spawn_list_aircraft): ``pack["aircraft_spec"]`` = the aircraft spec index and the
+    TowerLife reason "AircraftList" dropped. Kept: several AircraftList entries, an aircraft spec that does not
+    compile, RedeployTower / TerminateAtEndOfPath initial flight, AllowFiringOnlyOnRoundStart aircraft weapons."""
+    life = pack.get("life")
+    if not life or "AircraftList" not in life["reason"].split(";"):
+        return
+    td = gd.towers.get(type_name)
+    prt = gd.resolved(type_name, seq)
+    names = prt.tower_fields.get("AircraftList", (td.raw if td is not None else {}).get("AircraftList", ())) or ()
+    if len(names) != 1:
+        return
+    try:
+        if aircraft_type_of(gd, type_name, seq) not in gd.towers:
+            return
+        idx = ensure_aircraft_spec(gd, data, type_name, seq)
+        apack = compile_aircraft_spec(gd, type_name, seq)  # memoized parts only: cheap enough at compile time
+    except SpecUnsupported:
+        return
+    from bloonsim.engine import aircraft as air
+
+    if apack["air"]["init_mode"] == air.REDEPLOY or apack["air"]["terminate_at_end"]:
+        return
+    if any(w is not None and w["allow_firing_only_on_round_start"] for w in apack["weapons"]):
+        return
+    pack["aircraft_spec"] = idx
+    life["reason"] = ";".join(r for r in life["reason"].split(";") if r != "AircraftList")
 
 
 def ref_spec_key(ref: Any) -> str:
