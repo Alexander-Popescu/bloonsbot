@@ -583,7 +583,7 @@ def store(ds: Path, rec: dict[str, Any], inputs_json: dict[str, Any], source: Pa
     man["extractor_version"] = EXTRACTOR_VERSION
     man.setdefault("matches", {})[mid] = {
         "source": str(source), "source_sha256": sha256_file(source), "source_size": source.stat().st_size,
-        "format_version": rec["source"]["format_version"], "game": rec["source"]["game"],
+        "format_version": rec["source"].get("format_version"), "game": rec["source"].get("game"),
         "extractor_version": EXTRACTOR_VERSION, "record_sha256": sha256_json(rec),
         "inputs_sha256": rec["fingerprint"]["inputs_sha256"], "kind": rec["kind"], "map": rec["map"],
         "mode": rec["mode"], "ruleset": rec["ruleset"], "final_round": rec["result"]["final_round"],
