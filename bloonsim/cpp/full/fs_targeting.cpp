@@ -113,6 +113,14 @@ void build_grid(const Data& d, Side& side) {
     };
     i64* rows = g.rows.data();
     i64* gk = g.keys.data();
+    g.gd2e.resize((size_t)n);
+    g.grbe.resize((size_t)n);
+    auto finish = [&]() {  // [C4a] the scan's comparison keys in grid order
+        for (i64 j = 0; j < n; j++) {
+            g.gd2e[(size_t)j] = d2e[rows[j]];
+            g.grbe[(size_t)j] = -rk[rows[j]];
+        }
+    };
     if (n < GRID_TABLE_MIN) {  // small fields: one sort, no cell table (the queries walk every row)
         for (i64 i = 0; i < n; i++) rows[i] = i;
         std::sort(rows, rows + n, [&](i64 a, i64 c) {
@@ -120,6 +128,7 @@ void build_grid(const Data& d, Side& side) {
             return less(a, c);
         });
         for (i64 j = 0; j < n; j++) gk[j] = keys[rows[j]];
+        finish();
         return;
     }
     // [C4a] a counting sort by key (rows ascending), then each cell sorted by the rest of the key
@@ -151,6 +160,7 @@ void build_grid(const Data& d, Side& side) {
         for (i64 j = lo; j < hi; j++) gk[j] = k;
         lo = hi;
     }
+    finish();
 }
 
 Grid& get_grid(const Data& d, Side& side) {
@@ -356,15 +366,20 @@ static i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, bool last, bool glob
     const i64 nl = (i64)L.size();
     float best_dd = 0.0f;
     i64 best_rb = 0;
-    auto dd_of = [&](i64 i) { return L[clip_i(b.route[i], 0, nl - 1)] - b.distance[i]; };
-    auto beats_best = [&](i64 a) -> bool {  // beats(a, best)
-        float da = dd_of(a), dq = best_dd;
-        if (da == dq) return d.bloons[b.type_idx[a]].rbe > best_rb;
+    // [C4a] keys of grid index `pos` (row j): the build's values while no bloon moved since (the same numbers)
+    const bool keyed = !g.moved && g.gd2e.size() == g.rows.size();
+    auto dd_of = [&](size_t pos, i64 i) {
+        return keyed ? g.gd2e[pos] : L[clip_i(b.route[i], 0, nl - 1)] - b.distance[i];
+    };
+    auto rb_of = [&](size_t pos, i64 i) { return keyed ? g.grbe[pos] : d.bloons[b.type_idx[i]].rbe; };
+    auto beats_best = [&](size_t pos, i64 a) -> bool {  // beats(a, best)
+        float da = dd_of(pos, a), dq = best_dd;
+        if (da == dq) return rb_of(pos, a) > best_rb;
         return dq > da;
     };
-    auto set_best = [&](i64 j) {
-        best_dd = dd_of(j);
-        best_rb = d.bloons[b.type_idx[j]].rbe;
+    auto set_best = [&](size_t pos, i64 j) {
+        best_dd = dd_of(pos, j);
+        best_rb = rb_of(pos, j);
     };
     i64 wx0 = 0, wx1 = 0, wy0 = 0, wy1 = 0;
     if (!glob) {
@@ -392,16 +407,19 @@ static i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, bool last, bool glob
     i64 best = -1;
     // one cell's list (grid order), as the reference's walk over the cells in key order
     auto cell = [&](size_t lo, size_t hi) {
+        FS_COUNT(PR_CNT_CELLS, 1);
         for (size_t s = 0; s < hi - lo; s++) {
-            i64 j = g.rows[last ? hi - 1 - s : lo + s];
+            size_t pos = last ? hi - 1 - s : lo + s;
+            i64 j = g.rows[pos];
+            FS_COUNT(PR_CNT_ROWS, 1);
             if (!b.alive[j]) continue;
-            if (best >= 0 && beats_best(j) == last) {
+            if (best >= 0 && beats_best(pos, j) == last) {
                 if (glob) continue;
                 break;
             }
             if (ok(j)) {
                 best = j;
-                set_best(j);
+                set_best(pos, j);
                 break;
             }
         }
@@ -427,9 +445,10 @@ static i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, bool last, bool glob
             }
     }
     for (size_t s = 0; s < ng - ncell; s++) {
-        i64 j = g.rows[last ? ng - 1 - s : ncell + s];
+        size_t pos = last ? ng - 1 - s : ncell + s;
+        i64 j = g.rows[pos];
         if (!b.alive[j]) continue;
-        if (best >= 0 && beats_best(j) == last) continue;
+        if (best >= 0 && beats_best(pos, j) == last) continue;
         if (ok(j)) return b.id[j];
     }
     return best < 0 ? -1 : b.id[best];
@@ -461,6 +480,7 @@ i64 select_target(Ctx& c, Side& side, double x, double y, double r, bool camo_ok
         const float fr = (float)r;
         const bool excl = !side.target_exclude_types.empty();
         auto elig = [&](i64 i) -> bool {
+            FS_COUNT(PR_CNT_ELIG, 1);
             if (!b.alive[i] || b.popped[i]) return false;
             if (!camo_ok && b.camo[i]) return false;
             if (!ug_ok && b.underground[i]) return false;

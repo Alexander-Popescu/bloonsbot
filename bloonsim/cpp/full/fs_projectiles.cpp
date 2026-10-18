@@ -165,12 +165,13 @@ static void collide_rows(const Data& d, Side& side, const Projectile& p, double 
         i64 y0 = std::min(std::max((i64)std::floor((double)qb0) - 1, (i64)0), GRID_ROWS - 1);
         i64 y1 = std::min(std::max((i64)std::floor((double)qb1) + 1, (i64)0), GRID_ROWS - 1);
         const i64* gk = g.keys.data();
+        const i64* cs = g.cell_start.empty() ? nullptr : g.cell_start.data();  // [C4a] the same ranges by table
         for (i64 cx = x0; cx <= x1; cx++) {
-            i64 lo = std::lower_bound(gk, gk + ng, cx * GRID_ROWS + y0) - gk;
-            i64 hi = std::upper_bound(gk, gk + ng, cx * GRID_ROWS + y1) - gk;
+            i64 lo = cs ? cs[cx * GRID_ROWS + y0] : std::lower_bound(gk, gk + ng, cx * GRID_ROWS + y0) - gk;
+            i64 hi = cs ? cs[cx * GRID_ROWS + y1 + 1] : std::upper_bound(gk, gk + ng, cx * GRID_ROWS + y1) - gk;
             for (i64 j = lo; j < hi; j++) cand.push_back(g.rows[j]);
         }
-        i64 lo = std::lower_bound(gk, gk + ng, GRID_COLS * GRID_ROWS) - gk;
+        i64 lo = cs ? cs[GRID_COLS * GRID_ROWS] : std::lower_bound(gk, gk + ng, GRID_COLS * GRID_ROWS) - gk;
         for (i64 j = lo; j < ng; j++) cand.push_back(g.rows[j]);
     }
     std::vector<i64>& rows = *rows_s;

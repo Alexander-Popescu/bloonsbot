@@ -41,26 +41,35 @@ static void sp_move(Sparse<T>& s, i64 to, i64 from) {
 // BloonTable.compact: stable removal of dead rows (the sparse dicts drop the dead ids)
 static void compact(Bloons& b) {
     if (b.n == 0) return;
-    i64 w = 0;
-    bool all = true;
+    i64 first = -1;
     for (i64 i = 0; i < b.n; i++)
-        if (!b.alive[i]) { all = false; break; }
-    if (all) return;
-    for (i64 i = 0; i < b.n; i++) {
-        if (!b.alive[i]) continue;
-        if (w != i) {
-            b.id[w] = b.id[i]; b.alive[w] = b.alive[i]; b.popped[w] = b.popped[i]; b.type_idx[w] = b.type_idx[i];
-            b.spawned_type_idx[w] = b.spawned_type_idx[i]; b.health[w] = b.health[i];
-            b.max_health[w] = b.max_health[i]; b.route[w] = b.route[i]; b.distance[w] = b.distance[i];
-            b.x[w] = b.x[i]; b.y[w] = b.y[i]; b.camo[w] = b.camo[i]; b.regrow[w] = b.regrow[i];
-            b.regrow_timer[w] = b.regrow_timer[i]; b.sent[w] = b.sent[i]; b.natural[w] = b.natural[i];
-            b.underground[w] = b.underground[i]; b.spawn_round[w] = b.spawn_round[i]; b.freeplay[w] = b.freeplay[i];
-            sp_move(b.statuses, w, i); sp_move(b.hit_ring, w, i); sp_move(b.moab_ancestors, w, i);
-            sp_move(b.overflow, w, i); sp_move(b.last_damage_type, w, i); sp_move(b.engine_flags, w, i);
-            sp_move(b.regrow_history, w, i);
+        if (!b.alive[i]) { first = i; break; }
+    if (first < 0) return;
+    FS_PROF(PR_COMPACT);
+    // [C4a] column by column: row first + k takes the k-th live row after `first` (the same moves as a row-by-row
+    // pass, every column independent; sources always lie at or after their destination)
+    Scratch<i64> src_s;
+    std::vector<i64>& src = *src_s;
+    for (i64 i = first; i < b.n; i++)
+        if (b.alive[i]) src.push_back(i);
+    const size_t m = src.size();
+    const i64* sp = src.data();
+    auto col = [&](auto& v) {
+        auto* p = v.data();
+        for (size_t k = 0; k < m; k++) p[first + (i64)k] = std::move(p[sp[k]]);
+    };
+    col(b.id); col(b.alive); col(b.popped); col(b.type_idx); col(b.spawned_type_idx); col(b.health);
+    col(b.max_health); col(b.route); col(b.distance); col(b.x); col(b.y); col(b.camo); col(b.regrow);
+    col(b.regrow_timer); col(b.sent); col(b.natural); col(b.underground); col(b.spawn_round); col(b.freeplay);
+    auto spc = [&](auto& s) {
+        if (!s.any) {  // nothing present: the stamps are all 0 and the values default (sp_move would keep them so)
+            return;
         }
-        w++;
-    }
+        for (size_t k = 0; k < m; k++) sp_move(s, first + (i64)k, sp[k]);
+    };
+    spc(b.statuses); spc(b.hit_ring); spc(b.moab_ancestors); spc(b.overflow); spc(b.last_damage_type);
+    spc(b.engine_flags); spc(b.regrow_history);
+    i64 w = first + (i64)m;
     b.resize(w);
     b.n = w;
 }

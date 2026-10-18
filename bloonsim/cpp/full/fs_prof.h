@@ -38,6 +38,10 @@ enum ProfId : int {
     PR_BMOVE,
     PR_POP,
     PR_SPAWN_PROJ,
+    PR_COMPACT,
+    PR_CNT_CELLS,  // counters only (calls = count): scan cells visited, scan rows visited, eligibility tests
+    PR_CNT_ROWS,
+    PR_CNT_ELIG,
     PR_N
 };
 
@@ -65,8 +69,10 @@ struct ProfScope {
 #define FS_PROF_CAT2(a, b) a##b
 #define FS_PROF_CAT(a, b) FS_PROF_CAT2(a, b)
 #define FS_PROF(id) ::fs::ProfScope FS_PROF_CAT(fs_prof_, __LINE__)(id)
+#define FS_COUNT(id, n) (::fs::g_prof.calls[id] += (uint64_t)(n))
 #else
 #define FS_PROF(id) ((void)0)
+#define FS_COUNT(id, n) ((void)0)
 #endif
 
 }  // namespace fs

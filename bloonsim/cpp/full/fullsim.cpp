@@ -398,7 +398,7 @@ static PyObject* mod_prof_table(PyObject*, PyObject*) {
         "AIRCRAFT", "CLEAN_TARGETS", "rest (profile/round end/income)", "  build_grid", "  select_target",
         "  rows_in_range", "  filter", "  find_target", "  scan_distance_grid", "  process_weapon", "  fire",
         "  process_projectile", "  projectile move", "  projectile collide", "  apply_damage", "  tick_statuses",
-        "  bloon move", "  pops / leaks / regrows", "  spawn_projectile"};
+        "  bloon move", "  pops / leaks / regrows", "  spawn_projectile", "  bloon compaction", "  # scan cells", "  # scan rows", "  # eligibility tests"};
     const fs::ProfAcc& a = fs::g_prof;
     double ticks = a.ticks ? (double)a.ticks : 1.0;
     std::string out;

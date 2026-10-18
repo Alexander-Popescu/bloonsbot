@@ -44,14 +44,14 @@ using u8 = unsigned char;
 // ------------------------------------------------------------------------------------------------------------
 
 // bloonsim.f32.f32: round a Python float (double) to float32, returned as a double
-inline double f32(double x) {
-    volatile float y = (float)x;
-    return (double)y;
-}
-inline float F(double x) {
-    volatile float y = (float)x;
-    return y;
-}
+// [C4a] a plain conversion: IEEE binary32 rounding (round to nearest even) on arm64 / x86-64 SSE, which have no
+// excess precision; the compiler may not drop a double -> float -> double round trip (it changes the value), and
+// -ffp-contract=off keeps it out of fused operations. (Was a volatile store / load, the same value, slower.)
+inline double f32(double x) { return (double)(float)x; }
+inline float F(double x) { return (float)x; }
+#if defined(__FLT_EVAL_METHOD__) && __FLT_EVAL_METHOD__ != 0
+#error "f32 / F need FLT_EVAL_METHOD 0 (no excess precision)"
+#endif
 constexpr float DT_F = 0.016666668f;  // constants.DT
 const double DT = (double)DT_F;
 
@@ -754,6 +754,10 @@ struct Grid {
     // `moved`: a bloon position was written after the build (statuses / ReturnToSender pull) -> windows are not safe,
     // the queries walk every row as the reference does.
     std::vector<i64> cell_start;
+    // [C4a] per grid index: distance to the path end and RBE at the build (valid while !moved; type_idx of a grid row
+    // does not change until the next build)
+    std::vector<float> gd2e;
+    std::vector<i64> grbe;
     bool moved = false;
     float max_addon = 0.0f;  // max(0, hit_addon) over the bloon table (window margin)
 };
