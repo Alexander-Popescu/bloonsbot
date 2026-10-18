@@ -834,7 +834,9 @@ Boomerang (4/x RestoreAmmo), Bloonchipper (x/4 TimerFire), Monkey Sub (RemoveSta
 (x/1+ TimerFire, `test_aircraft_native` sweep), Ninja (x/4 Sabotage Supply Lines: BloonSpawnedEvent; also the
 `test_subtowers_native` sweep). `static.PACKAGE7_TOWER_TYPES` += Monkey Engineer, MonkeyEngineerSentry,
 MonkeyEngineerSentryTier4 (real data: 70 / 91 sequences compile, every one digest-equal; Effect with sub-tasks and
-TrapBloon). Banana Farm sales with pending RandomFires stay native.
+TrapBloon). Banana Farm and Engineer sales with pending RandomFires stay native; a CreateTower fired by a sold
+Engineer's pending RandomFire (its `user_tower`) draws the `side<i>.clock_seed` seed as `towers.create_tower` does
+for a parent missing from `side.towers` (`fs_subtowers.cpp create_subtower`, a one-line shared edit).
 
 **Still refused (owner / reason):** ChangeSubtaskEnabled (Heli x/4, whose RedeployTower is `binary_only` in the
 reference: it only reports unimplemented, so the tier stays refused; the runtime `private["disabled_tasks"]` is not
