@@ -521,7 +521,9 @@ raising the per-think budgets at the same latency, or an anytime search that reu
 | `rushes.py` | the rush lattice: `enumerate_sends` / `Lattice` (affordable plans with exact purchase ticks, spacing, Bloon Boost timing), for both sides |
 | `killfinder.py` | `find_kill`: the plans against a board on strict native forks, defender reactions, pruning, fork/tick budget (§1 "Kill finder") |
 | `forkpool.py` | the finders' fork executor: `InProcessExecutor` / `ForkPool` (spawn workers, base sent once per think, speculative prefetch, hard failures), `ForkJob`, escalation of unresolved forks, `CycleBudget` and `think_order` (§1 "Fork executor and budgets") |
-| `player.py` | `SearchPlayer(ScriptedPlayer)`: thinks, virtual latency, orders, defence candidate generation, reports |
+| `player.py` | `SearchPlayer(LineMixin, ScriptedPlayer)`: thinks, virtual latency, orders, defence candidate generation, reports; with `SearchConfig.planner` the plan is a searched line (§8) |
+| `lines.py` | `Line`: the parametrised eco/build line (eco windows, build steps with round/cash triggers and book slots, boost policy), the scripted-strategy converter, JSON, `LinePlayer` / `LineMixin` (§8) |
+| `planner.py` | line evaluation against the opponent's best response, line search per map, regression gate, in-match `Planner` (§8) |
 | `arena.py` | player specs, parallel tournaments, summaries |
 | `latency.py` | wall-clock latency of thinks / act() with the worker pool |
 
@@ -720,8 +722,8 @@ stochastic evaluation) and Phase D (training: hold-table surrogate, league, RL).
   mid-rush are not modelled. Next: a small opponent policy prior (from replays / the pool) in the rollouts.
 * Threats are homogeneous rushes (one variant x n, optional boost); mixed rushes and multi-wave pressure are not
   searched.
-* The economy layer is the meta plan's eco; no eco/defence deferral search yet (`analysis.eco.latest_safe_buy`
-  is the tool for it).
+* The economy layer was the meta plan's eco; the planner (§8) replaces it by a line searched against the
+  opponent's best response (flag `SearchConfig.planner`).
 * Opening: the base plan's opening; a per-map opening book chosen by self-play tournaments is the next step.
 * Self-play / training: tune `SearchConfig` (margins, horizons, periods) by tournaments; learn a value surrogate
   for the hold/kill forks (strategic review §3.11) to cut think cost 10-100x; learn opponent type priors.
@@ -788,3 +790,215 @@ ticks: with 28 samples a "reaction" cannot yet be told apart from the player's n
 rushes were held with no life lost; none killed. Rush size: median 2.4 x the sender's income. These are two matches:
 the tables are plumbing until more matches are recorded (RUNBOOK §10); no Assault / Boosts Only match is recorded
 yet.
+
+## 8. Planner (2026-10-18, branch `dec-plan`)
+
+No scripted play between threats. The bot checks (a) whether an affordable rush kills the opponent now (kill
+finder), (b) whether the opponent can break the board now or at a checkpoint and what holds it (vulnerability
+finder, checkpoint reserve), and (c) otherwise plays the **eco/build line found by search** against the opponent's
+best response. The planner is (c). Code: `decision/lines.py` (format, converter, execution), `decision/planner.py`
+(evaluation, search, gate, in-match `Planner`); stored lines: `decision/plans/<map>.json`; tests:
+`tests/decision/test_planner.py`.
+
+### 8.1 Line format (`lines.Line`)
+
+| Part | Fields | Executed by |
+|---|---|---|
+| eco windows `EcoWindow(from_round, policy, reserve)` | window i applies for `from_round_i <= round < from_round_{i+1}` (the first from 0); `policy` = `EcoPolicy` (send choice, `start_round`/`stop_round`, `min_eco_per_dollar`, `max_income`, `enabled`); `reserve` = cash eco leaves untouched | `LineMixin._eco` swaps `cfg.eco` / `cfg.eco_reserve` per window |
+| build steps `LineStep` | the `BuildStep` fields (kind, tower, ref, path, `min_round`, `by_round` = urgent from then on, spot policy, explicit position) plus `min_cash` (a non-urgent step waits for that much free cash) and `book_slot` (the k-th opening-book spot of its tower type on the player's side: positions come from the map's placement candidates, side-independent) | `LineMixin._build`, `LineMixin.reset` |
+| boost policy | `base.tower_boost`, `base.red_hot_spikes` (`PowerPolicy`) | `ScriptedPlayer._powers` |
+| the rest | `base`: reactive defence, bananas, queue limits, scheduled rushes (the planner's lines carry none: kills are the kill finder's) | `ScriptedPlayer` |
+
+`line_from_config(cfg)` turns any scripted strategy into a line (one window, its steps); `line.to_config() == cfg`
+for `meta` and `easy`, and the converted meta line played by `LinePlayer` issues exactly the scripted player's
+action stream in a headless C++ match (test). So `meta` is the search's initial point, not the policy. Lines are
+frozen data compared by equality (never hashed) and round-trip through JSON (`line_to_dict` / `line_from_dict`).
+
+### 8.2 Evaluation: worst case against the best response (`planner.evaluate_lines`)
+
+Three trajectories per (line, map), whole matches to round 30 on the strict C++ engine (`fast.Rollout(...,
+require_native=True)`, forks inside `strict_native()` / `KillFinder(require_native=True)`; any Python tick is a
+`PlanError`), the line as player 0:
+
+| Trajectory | Opponent | What it measures |
+|---|---|---|
+| `adversary` | `meta` with its scheduled rushes; at each checkpoint of the docs/strategy/02 calendar (4, 8, 10, 12, 13, 15, 18, 20, 22) the opponent's **best response** is searched | survival (hard constraint), eco advantage, win |
+| `mirror` | the same line (plain `LinePlayer`) | win (side asymmetry) |
+| `eco` | `eco_greedy_line()`: meta without rushes, eco from round 2 to the end (never banks) | eco advantage, win |
+
+**Checkpoint best response** (`checkpoint_check`):
+
+* *Cash* (`EvalConfig.cash_source`): `"belief"` (default) = our `decision.belief.OpponentBelief`, fed with our own
+  Observations during the trajectory, projected to the checkpoint with `decision.checkpoints.opponent_bound_at`
+  (`analysis.eco.max_cash_bound`: the belief's cash and income upper bounds, eco at the best eco per dollar, visible
+  farms and banks, latest round start). With `bank_rounds` = k > 0 the projection starts k rounds before the
+  checkpoint ("they bank from round r - k"); with 0 it is the belief's bound at the checkpoint. `"true"` = exact
+  `analysis.eco.max_cash_at` on the true state from the bank round (diagnostic).
+* *Verdict*: the vulnerability finder (agent dec-vuln; `decision.vulnfinder.find_vulnerabilities`, the same call
+  the live player's threat think makes). Candidates: `vulnfinder.opponent_plans` (the rush lattice of
+  `decision.rushes` for the opponent: complementary pairs, camo / regrow, `allout` / `spaced:2`, Bloon Boost at its
+  exact tick inside the belief's boost window), 16 plans in the lattice's prior order. Forks: strict native
+  (`VulnForker`, the kill finder's machinery on our field, the opponent paying with the bound, the B1 horizon); the
+  line reacts through its `decision.reactions.ReactionPolicy` (`ReactionConfig.from_script` of the line: Tower
+  Boost, Red Hot Spikes with the line's keep-last rules, sell-and-upgrade, targeting, abilities), plus the line's
+  own next open steps offered as emergency buys (`reaction_buys`: prefixes of the next build steps the cash it holds
+  pays for; that is how cash kept in reserve counts). Budget 32 forks per checkpoint. Held = the finder's report is
+  safe: every plan held by the armed reaction set with at most 10 % of our lives lost (`SearchConfig.vuln_tolerance_frac`)
+  plus the no-rush baseline's natural leaks. A Python tick is a `PlanError`. A checkpoint not reached because the
+  line died is broken.
+
+**R(t)** (`EvalConfig.respect_reserve`, default on): the line under evaluation is played by a `SearchPlayer` with
+its threat / kill thinks off and `checkpoint_reserve` on (`planner.line_player`): eco keeps
+`checkpoints.reserve_at` of the schedule `reserve_schedule` computes every 10 s, and a checkpoint the board does not
+hold makes its plan steps a defence order. With the thinks off the schedule judges checkpoints with its legacy
+homogeneous forks (`reserve_schedule(judge=...)` with `vulnfinder.checkpoint_judge` needs the live reaction policy,
+which only runs with the thinks on: preset `planner` in the match). Off: the plain `LinePlayer`.
+
+Score (`LineEval.key`, lexicographic): broken checkpoints; their violation (lives lost beyond the tolerance, at
+least 1 per broken checkpoint, a death = lives + 1; the finder stops a fork at the break, so a break short of death
+counts its overshoot only); eco advantage (`cash + 20 x income` of the line minus the opponent's at rounds 13/22/30,
+mean over the adversary and eco trajectories); win rate over the three trajectories (a lives lead at the round limit
+counts as a win).
+
+**How hard is the constraint?** The meta line (without its rushes), plain, 9 checkpoints, vulnerability-finder
+verdicts (lives lost / tolerance incl. natural leaks; "dead" = 150):
+
+| Adversary cash | park | the_rift |
+|---|---|---|
+| real cash (`cash_source=true, bank_rounds=0`) | 2 broken: r13 3xZebra+c+r 18/15, r18 40xLead 24/23 | 3 broken: r13 36/33, r18 23/21, r20 1xBFB 57/15 |
+| belief bound at the checkpoint (`bank_rounds=0`) | 9 broken, all by 1-10 lives (r4 16/15 ... r12 41/31) | 7 broken (r22 1xZOMG dead, the rest by 1-10) |
+| belief bound, two-round bank (default) | 9 broken (r22 1xZOMG+39xLead dead) | 8 broken (r22 dead) |
+
+Belief bound vs real cash at the checkpoint (park): r4 512 / 411, r8 1090 / 12, r13 3314 / 1171, r18 7385 / 3953,
+r22 4114 / 285; with the two-round projection r12 7044 (exact `max_cash_at` bank from the true state: 2573), r20
+19105. With the reaction policy most breaks are narrow (a few lives over 10 %); the round-22 ZOMG of the projected
+bound kills. The search runs on the belief's bound at the checkpoint (`--bank-rounds 0`); the two-round projection
+is reported, not searched (infeasible near meta).
+
+**Eco cost of respecting R(t)** (meta line, belief bound, against the non-banking eco-greedy opponent): the
+schedule's reserve stops eco from about round 8: income at round 13 / 22 is 399 / 399 on park (plain line: 557 /
+716) and 457 / 461 on the_rift (577 / 723); the eco advantage in the eco trajectory falls from -497 to -6489
+(park) and from +37 to -3921 (the_rift). It buys survival only against the weaker threat: with the
+vulnerability-finder verdict against the belief bound at the checkpoint, broken checkpoints fall 9 -> 5 (park; 4,
+8, 10 and 18 now held; eco advantage over both trajectories -4076) and 7 -> 6 (the_rift; violation 163, eco
+advantage -3619); against the two-round bank (earlier kill-finder verdict) 9 -> 8 / 9 -> 7. That is over-defence:
+R(t) pays for defence against a bound several times the real cash. Where to tighten it (measured on these
+trajectories):
+
+1. *Projection*: from the same start, `opponent_bound_at` / `max_cash_bound` reaches 2.7x what the exact
+   `max_cash_at` plan reaches over two rounds (r12: 7044 vs 2573). `max_cash_at` replays the queue and pays eco back
+   only when it returns by the checkpoint; the ratio bound compounds eco at the best ratio and counts the latest
+   (fail-safe) round start. Use the exact plan, or the expected round start, for R(t).
+2. *Belief now*: at the checkpoint itself (no projection) the bound is 1.3-3x the real cash (r13 3314 vs 1171,
+   r18 7385 vs 3953); opponent eco sends seen as bloons on our track should lower the bound.
+3. *R(t) when nothing holds*: when not even the whole plan holds the checkpoint (`needs = len(plan) + 1`) the
+   reserve is the cost of the whole plan, so eco stops for good. A reserve that cannot buy a hold should not stop
+   eco (or should be capped at what changes the verdict).
+
+Cost: an evaluation is 3 matches to round 30 plus up to 216 checkpoint forks. Measured on 8 workers with the
+machine at load 40-50 of 16 cores (other agents running): 6.6 lines per minute with the plain line (98 lines in
+886 s; after the b104f9a merge 8.1 and 9.4 per minute in the two searches of 8.3), about 1.2 per minute with R(t) (its reserve schedule forks every 10 s in all three trajectories: ~140 s
+per trajectory). Idle-machine numbers: one plain evaluation is ~25-35 CPU-s.
+
+### 8.3 Search (`planner.search_lines`)
+
+(1 + 8) local search per map, all maps' mutants in one pool batch per generation, deterministic for a seed
+(`random.Random`). Mutation operators (`mutate`): eco reserve of a window starting at a calendar round, eco start
+round, eco on/off for a window, round triggers (`min_round` +-1, deadline +-1) and `min_cash` of a step, swapping
+the book slots of two place steps of a type, and (wide search) block shifts: a run of 2-16 consecutive steps one
+round earlier or later (steps are bought strictly in order, so moving one late step alone rarely changes the
+board). A mutant replaces the incumbent only when its key is strictly smaller. The result per map is saved with its
+evaluation and the evaluation config in `decision/plans/<map>.json`.
+
+`python -m bloonsim.decision.planner search park,the_rift [--wide] [--generations N --pop N --workers 8]`,
+`... eval park,the_rift` (meta line and stored line), `... gate park,the_rift [--strict]`.
+
+**Step 1, small search: eco cadence + the first three build steps** (park and the_rift, vulnerability-finder
+verdict with main b104f9a: `own_field_sends` timing in the forks and one escalation of unresolved forks; belief
+bound at the checkpoint, plain line: `search park,the_rift --generations 6 --pop 8 --n-steps 3 --bank-rounds 0
+--no-reserve`; 98 line evaluations in 727 s on 8 workers, machine shared with other agents: 8.1 lines/min). Worst
+plan per checkpoint, lives lost (B = broken; tolerance 15 + natural leaks; a broken checkpoint whose listed plan
+lost few lives is broken by another plan the finder could not resolve):
+
+| Checkpoint | park, meta line | park, searched | the_rift, meta line | the_rift, searched |
+|---|---|---|---|---|
+| 4 | 19xPink boost, 16 B | 19xPink, 5 | 26xPink, 14 | 26xPink, 14 |
+| 8 | 19xBlack+9xPink boost, 21 B | 9xWhite+r boost, 19 B | 9xWhite+r, 7 | 9xWhite+r, 7 |
+| 10 | 26xWhite boost, 24 B | 14xLead+r boost, 17 | 18xBlack+r boost, 16 | 23xWhite boost, 8 |
+| 12 | 5xZebra+c+r boost, 32 B | 7xZebra+c+r boost, 38 B | 13xZebra+6xWhite boost, 35 B | 5xZebra+c+r boost, 35 B |
+| 13 | 7xZebra+c+r boost, 24 B | 7xZebra+c+r boost, 33 B | 8xZebra+c+r boost, 39 B | 7xZebra+c+r boost, 20 B |
+| 15 | 16xLeadGroup, 33 B | 21xLeadGroup, 35 B | 2xCeramic+c+r, 0 B | 12xLead+c+r, 17 B |
+| 18 | 6xCeramic+c+r boost, 24 B | 4xCeramic+c+r boost, 6 | 6xCeramic+c+r boost, 22 B | 8xCeramic+c+r boost, 4 B |
+| 20 | 1xBFB+11xLead boost, 37 B | 1xBFB+1xCeramic+c+r boost, 39 B | 2xBFB+1xCeramic+c+r boost, 37 B | 2xBFB+4xCeramic+c+r boost, 34 B |
+| 22 | 40xLead boost, 34 B | 3xBFBGroup boost, 35 B | 1xZOMG boost, dead B | 1xZOMG+39xPink boost, dead B |
+| broken / violation | 9 / 24 | **6 / 21** | 6 / 165 | **6 / 158** |
+| eco advantage | 579 | **1242** | 2118 | -2269 |
+
+park (`meta+park+g6`): Chipper on book slot 3; eco keeps $50 from round 8, $200 from 10, $500 from 12, nothing
+from 15: rounds 4, 10 and 18 now hold and the eco advantage doubled (the kept cash buys the next steps when a rush
+comes: emergency buys). the_rift (`meta+the_rift+g5`): eco keeps $300 from round 8, off in rounds 13-14, $800 from
+15, $500 from 22: no checkpoint more held (round 10 by a wider margin), violation 165 -> 158, at an eco cost of
+4400 (the key ranks the violation before the eco advantage).
+
+**Step 2, wide search from step 1** (all build steps and block shifts: `search park,the_rift --wide --generations 8
+--pop 8 --start-from <step-1 plans> --bank-rounds 0 --no-reserve`; 130 evaluations in 833 s: 9.4 lines/min):
+
+| Checkpoint | park, step 1 | park, wide (stored) | the_rift, step 1 | the_rift, wide (stored) |
+|---|---|---|---|---|
+| 4 | 19xPink, 5 | 19xPink, 5 | 26xPink, 14 | 26xPink, 14 |
+| 8 | 9xWhite+r boost, 19 B | 9xWhite+r boost, 19 B | 9xWhite+r, 7 | 9xWhite+r, 7 |
+| 10 | 14xLead+r boost, 17 | 14xLead+r boost, 17 | 23xWhite boost, 8 | 23xWhite boost, 8 |
+| 12 | 7xZebra+c+r boost, 38 B | 7xZebra+c+r boost, 25 B | 5xZebra+c+r boost, 35 B | same |
+| 13 | 7xZebra+c+r boost, 33 B | 7xZebra+c+r boost, 16 B | 7xZebra+c+r boost, 20 B | same |
+| 15 | 21xLeadGroup, 35 B | 3xCeramic+c+r, 16 B | 12xLead+c+r, 17 B | same |
+| 18 | 4xCeramic+c+r boost, 6 | 40xLead boost, 3 | 8xCeramic+c+r boost, 4 B | same |
+| 20 | 1xBFB+1xCeramic+c+r boost, 39 B | 2xBFB boost, 32 B | 2xBFB+4xCeramic+c+r boost, 34 B | same |
+| 22 | 3xBFBGroup boost, 35 B | 2xBFBGroup boost, 16 B | 1xZOMG+39xPink boost, dead B | same |
+| broken / violation | 6 / 21 | **6 / 15** | 6 / 158 | 6 / 158 |
+| eco advantage | 1242 | -334 | -2269 | **-1587** |
+
+park (`meta+park+g5`): eco off in rounds 15-17 on top of step 1: every broken checkpoint from 12 on breaks by less
+(violation 21 -> 15), paid with 1576 of eco advantage. the_rift (`meta+the_rift+g8`): eco keeps nothing from round 18 (was $800)
+and $200 from 22 (was $500): same checkpoints, eco advantage +682. Neither search reaches a feasible line:
+the breaks from round 12 on need more defence than any eco cadence near meta buys against the bound (8.5). These
+two lines are the stored `decision/plans/park.json` / `the_rift.json`.
+
+(Earlier runs on 2026-10-18, before the kill finder and the vulnerability finder landed or before the b104f9a
+merge, are superseded.)
+
+### 8.4 In-match use (`Planner`, `SearchConfig.planner`, preset `planner`)
+
+`SearchPlayer` is `LineMixin + ScriptedPlayer`. With `SearchConfig.planner` (default off: the scripted base plan,
+the old path) `Planner.attach` gives it the map's stored line (else the base strategy as a line) before the step
+state is built; preset `planner` also drops the scripted rushes (the kill finder kills) and turns
+`checkpoint_reserve` on, so the line's eco keeps R(t) (`budget.reserve += reserve_at(...)`, the B2 path of the
+belief agent). Between threat checks the next action comes from the line (eco windows, triggers, book slots). When a
+threat check fails, `Planner.on_unsafe` re-plans instead of following the script: a fix made of the line's next
+open steps (the fix search's plan prefixes, one pool batch of `fix_candidates x fix_threats` forks at decision
+cadence) becomes a line change, those steps due now (their cost is reserved and eco stops until they are bought);
+no fix: the current eco window keeps the next two steps' cost in reserve until the next checkpoint round (instead
+of the blanket eco pause). Extra purchases (an upgrade off the line, a new tower) stay defence orders. Every change
+is logged in the decision trace (`orders`, `report()["plan"]`). Arena specs: `search:planner` (thinks on, line
+between threats), `search:off,planner=1` (the stored line alone), `search:default` (unchanged scripted path).
+`Planner.reserve_fn` / `LineMixin.line_reserve_fn` remain as a per-window reserve hook (unused by the presets).
+
+### 8.5 Limits and open questions
+
+* The default hard constraint (belief bound, two-round bank, rush lattice) is infeasible for any line near meta
+  (8.2). Either the bound is tightened (the three points in 8.2) or the constraint is restated (e.g. "no hole
+  against the real-cash threat now and the exact bank at the next checkpoint"): a user / coordinator decision.
+* Stored lines (`decision/plans/park.json`, `the_rift.json`) come from the search on the belief's bound at the
+  checkpoint with the plain line; the gate re-checks them under that recorded config. They are not feasible
+  (`gate --strict` fails), so D2/B10's "done when" is not met.
+* The line's fork reactions are its `ReactionPolicy` (powers, Red Hot Spikes, sell-and-upgrade, targeting) and its
+  next steps as emergency buys. The line does not see the adversary bank (it reacts at the checkpoint only).
+* Information (B4a): the in-match `Planner` reads only the Observation and the threat report; the offline
+  evaluation harness (`play_trajectory`) is a match driver like `arena` / `latency`: it binds a `_MatchView` of its
+  `fast.Rollout` for the `SearchPlayer`'s belief gateway (`belief.belief_from_match`) and judges each checkpoint
+  from the true state of its own rollout (the opponent paying with the belief bound, not its cash). Its forks go
+  through `find_vulnerabilities` with the default in-process executor: the pool parallelises whole evaluations
+  (one line x map per worker), so a shared `ForkPool` would only add IPC.
+* Banked cash with `cash_source=true`: farm and bank inflows during the bank window are not counted.
+* One seed, player 0 only; deterministic matches, so per-line scores have no variance estimate (B5).
+* The ROADMAP gate on tuning applies: the economy (A2-A10) is unverified, so stored lines are provisional and must
+  be searched again after A2-A10.

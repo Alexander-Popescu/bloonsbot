@@ -145,6 +145,14 @@ class SearchConfig:
     fork_cycle_forks: int = 0
     fork_cycle_ticks: int = 0
 
+    # ---- planner: the eco/build line between threats (decision/planner.py) ----
+    #: play the map's searched line (decision/plans/<map>.json; else the base strategy as a line) through
+    #: ``planner.Planner``; False = the scripted base plan (the old path)
+    planner: bool = False
+    #: re-plan the line's next steps when a threat check fails (pulled-forward steps, eco hold) instead of a
+    #: one-off defence order / eco pause
+    planner_replan: bool = True
+
     def with_(self, **kw: object) -> "SearchConfig":
         return replace(self, **kw)
 
@@ -158,6 +166,7 @@ PRESETS: dict[str, SearchConfig] = {
     "legacy_kill": SearchConfig(name="legacy_kill", kill_finder=False),
     "legacy_threat": SearchConfig(name="legacy_threat", vuln_finder=False),
     "pool": SearchConfig(name="pool", fork_workers=15),  # the finders' forks on 15 spawn workers
+    "planner": SearchConfig(name="planner", planner=True, base_rushes=False, checkpoint_reserve=True),
 }
 
 
