@@ -843,13 +843,54 @@ TrapBloon). Banana Farm and Engineer sales with pending RandomFires stay native;
 Engineer's pending RandomFire (its `user_tower`) draws the `side<i>.clock_seed` seed as `towers.create_tower` does
 for a parent missing from `side.towers` (`fs_subtowers.cpp create_subtower`, a one-line shared edit).
 
+**B-10 native.** An upgrade whose TowerUpgrade sets `TargetingMode` on a tower with TowerModifier tasks (Sub and
+Village tier-4 upgrades) no longer refuses its lifecycle: `fs_actions.cpp apply_upgrade` fires the previous
+PlacementFiringSequence with the new weapons, then `fs_modifiers.cpp end_upgrade_shot_modifiers` ends the
+TerminateOnUserUpgrade TowerModifier tasks that shot created (ids from `next_id` before the shot, live then pending),
+as `engine.towers._fire_on_upgrade_target_mode` does; the static lifecycle reason "upgrade TargetingMode with
+TowerModifier tasks" is gone (`test_modifiers_native.py::test_upgrade_set_target_mode_with_tower_modifiers`: both
+fields, four such upgrades, four modifier tasks ended, every tick digest-equal and native).
+
+**Temple precheck.** An UpgradeTower to a Temple runs its tick on Python when a status-capable tower (or one a bloon
+status references) stands within twice the Sacrifice TargetRange (`fs_actions.cpp sacrifice_unsafe`, mirrored by
+`bridge._sacrifice_unsafe` / `due_action_reason`): the sacrificed tower's GoneTower is not built natively (package 1 /
+cpp-air2's shared GoneTower index). The sacrificed status towers' projectiles then stay on Python until they expire
+("task: projectile of a removed tower with StatusEffect tasks", as after a sale).
+
+**Sweep (final build, `tools/sweep_towers.py` / `test_sweep_native.py::test_digest_sweep`, 1200 ticks, digests every
+tick, park + a rotating map).** Sub 91 / 91 and Village 91 / 91 digest-equal with no Python tick (the tier-4 upgrades
+now native); Super 91 / 91 digest-equal, 61 with no Python tick and 30 with known Python ticks (62 Temple action ticks
++ 528 GoneTower projectile ticks over the run, `KNOWN_ACTION_TICKS` / `KNOWN_FOLLOW_ON` of the test); Mortar, Spike
+Factory, Glue, Engineer (70 compiling), Ninja, Apprentice (70 compiling), Bomb, Bloonchipper, Boomerang, Tack,
+Dartling, Ace: every compiling sequence digest-equal (slow test passed). `tests/fast/sweep_verdicts.json` regenerated
+(unchanged). The sweep tally ranks `-mix` verdicts (KeyError `'py-mix'` on a sequence solo-run on its second map).
+
+**CI streams.** `diff_streams.py --preset fast`: every stream equal, meta streams 100 % native on all six maps (2
+TowerPower_Boost ticks on hydro_dam), random park s3 7.2 % (Cobra), random the_rift s5 99.5 %; the allowlist was
+unchanged. `--preset slow`: all 24 streams equal (meta to round 18: park 99.1 %, mine 89.2 %, interchange 94.0 %, the_rift
+66.5 %, swamp 64.6 %, hydro_dam 49.7 % native); the remaining Python ticks are projectiles whose reference is not a tower
+(power projectiles such as the Red Hot Spikes piles, activated once per meta stream: "task: projectile reference", 92k
+ticks, package 8), Cobra BloonAdjustment / BoostReducer / PlayerDamage (tower flags and specs, package 9) and the
+package-8 power actions; the stale package-3 entries (ChainTasks, TimerFire, RestoreAmmo, Spike Factory type and
+placement, "PlaceTower ... lifecycle not native") were dropped (11 entries left).
+
+**Pool.** `tools/train_smoke.py --matches 12 --workers 6 --maps hydro_dam,park,mine,interchange,swamp,the_rift
+--rounds 14 --seed 27 --check-digests`: exit 0, no PoolError, 2 matches re-run on Python digest-equal (7,687 ticks/s
+aggregate on 6 workers while two slow sweeps ran on the same machine).
+
+**Gating tests.** The "unported tower" examples of `test_native_gating.py` / `test_full_tick.py` / `test_pool.py`
+stay the Ice Tower (still the one loadout type outside the native set on this branch; Spike Factory was never used
+there). When cpp-status2 makes the Ice Tower native, the `spec` examples can use a refused Cobra tier (`(0, 0)`
+BloonAdjustment, `(1, 1)` PlayerDamage) and the `tower_type` examples a type removed through
+`BLOONSIM_NATIVE_TOWERS`.
+
 **Still refused (owner / reason):** ChangeSubtaskEnabled (Heli x/4, whose RedeployTower is `binary_only` in the
 reference: it only reports unimplemented, so the tier stays refused; the runtime `private["disabled_tasks"]` is not
 modelled), the Cobra tasks BloonAdjustment / BoostReducer / PlayerDamage (player-level counters, the round reducers
 and the PlayerDamage network message: Cobra compiles 5 / 91), TransferGame / RedeployTower (`binary_only`), Engineer
 4/x (the Bloon Trap's RBEProjectile > Collectable rbe_money: package 5 / 2), a BloonSpawnedEvent child other than a
 StatusEffect (none in the data), an upgrade of a tower with `removed_slots` (a Temple's crosspath after the
-sacrifice) runs its tick on Python. A sold Spike Factory's spikes (GoneTower on status projectiles) stay on Python
+sacrifice) and an upgrade to a Temple near status towers (above) run their tick on Python. A sold Spike Factory's spikes (GoneTower on status projectiles) stay on Python
 until they expire (package 1's support check).
 
 **Verification.** `tools/diff_engines.py --strict --every 1 --native-towers all`: zoos `tasks_timers` (Tack 2/4,
