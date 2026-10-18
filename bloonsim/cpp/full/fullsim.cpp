@@ -8,8 +8,13 @@
 //                                 Python, 3 a stop condition holds ([C3] StopWhen)
 //   Sim.clone() / Sim.dump()      copy / export pack
 //   Sim.submit(...)               queue a natively applied action (SendBloons, Bloon Boost, [C3] tower actions)
+//   Sim.state_hash(logs=False)    [C5] 64-bit hash of the exported state (fs_hash.cpp), for sampling checks
 //   accessors for rollouts: tick, lives(p), game_over(p), cash(p), result(), queue_len(side), ...
+//   gil_stats() / set_release_gil(on) / PREWARMED   [C5] GIL-free stepping (see "GIL and threads" below)
 #include "fs.h"
+
+#include <atomic>
+#include <mutex>
 
 #include "fs_io.cpp"
 #include "fs_bloons.cpp"
@@ -30,10 +35,145 @@
 #include "fs_aircraft.cpp"  // package 6: aircraft
 #include "fs_subtowers.cpp"  // package 7: sub-towers, lifetimes, abilities
 #include "fs_powers.cpp"    // package 8: powers
+#include "fs_hash.cpp"  // [C5] Sim.state_hash
 
 namespace fs {
 
 u64 next_stamp() { return stamp(); }
+
+// ------------------------------------------------------------------------------------------------------------
+// [C5] GIL and threads
+// ------------------------------------------------------------------------------------------------------------
+//
+// Sim.step releases the GIL only for runs of ticks that provably touch no Python object. The tick does call into
+// Python (or changes Python reference counts, or writes engine-global tables) on these paths, which keep the GIL:
+//   * due actions: apply_pending_actions takes PyObject_GetAttrString(action) for every result and moves owned
+//     references of the StampedAction objects; do_power reads action.x / .y; TowerCommand reads its arguments; an
+//     upgrade whose spec is not compiled yet calls the Python spec compiler (Data.set_spec_compiler), which adds to
+//     the shared Data;
+//   * tower removal (sale, sub-tower lifetime): make_gone_tower imports bloonsim.engine.status and builds a
+//     GoneTower object stored in the private dict of the tower's projectiles;
+//   * CreateTower: spec_for may call the Python spec compiler;
+//   * projectiles: every spawn copies Vals owning Python objects (the on_hit_v / on_term_v / dmg_types_v /
+//     ignore_status_v / filter_v / rbe_filter_v / move_type_v tuples of the shared static Data) into the private
+//     dict (Py_INCREF), every dead projectile drops them (Py_DECREF); tower flags, weapon / projectile private
+//     dicts, status params, modifier values may hold such OBJ Vals too;
+//   * interning a string not seen before (the global intern table and a new Python str), e.g. the first run of a
+//     `static int k = intern("...")`;
+//   * the speed-table memo of the shared Data (Data::speed_table, written on the first tick of a new round);
+//   * the global dict-insertion stamp counter (fs_bloons.cpp g_stamp, a plain u64: two ticks running at once in two
+//     threads could hand out a stamp twice or make it go backwards, which reorders exported dicts).
+// So a field with towers, live tasks or bloon statuses always steps with the GIL (removing the PyObject* from the
+// live state is the C4 runtime-layout work). A run without them (bloons, rounds, spawning, sends, income, network)
+// is stepped with the GIL released: the strings it may intern are interned at module init (PREWARMED), the speed
+// tables of the reachable rounds are filled first, and the chunk ends before any tick that needs the GIL.
+//
+// Engine work is serialized by g_engine_mx (process-wide): every tick (GIL-free chunk or GIL-held tick) and every
+// call that may write engine globals or a shared Data (imports, submit, Data.add_*) holds it, and waits for it with
+// the GIL released (a thread holding the GIL never blocks on the lock, so the holder always gets the GIL back). So
+// a GIL-free chunk lets other Python threads run (players, observations, I/O) while one Sim steps, but two Sims
+// never tick at the same time: parallel engine threads need a per-State stamp counter and the C4 layout. Training
+// parallelism is processes (bloonsim/match/pool.py). Nested sections of one thread (a GIL-held tick calling the
+// spec compiler, which calls Data.add_spec) do not relock. gil_stats() counts the ticks run each way and any
+// string interned without the GIL (must stay 0).
+
+static std::mutex g_engine_mx;
+static thread_local int g_excl_depth = 0;
+static std::atomic<bool> g_release_gil{true};
+static std::atomic<long long> g_nogil_ticks{0}, g_gil_ticks{0}, g_nogil_chunks{0}, g_intern_violations{0};
+constexpr long long NOGIL_MIN_TICKS = 16;    // shorter runs keep the GIL (the release costs more than it frees)
+constexpr long long NOGIL_MAX_CHUNK = 4096;  // another thread waits at most one chunk (~5 ms on an idle field)
+
+struct EngineWrite {
+    bool locked = false;
+    EngineWrite() {
+        if (g_excl_depth++ > 0) return;
+        if (!g_engine_mx.try_lock()) {
+            Py_BEGIN_ALLOW_THREADS
+            g_engine_mx.lock();
+            Py_END_ALLOW_THREADS
+        }
+        locked = true;
+    }
+    ~EngineWrite() {
+        --g_excl_depth;
+        if (locked) g_engine_mx.unlock();
+    }
+    EngineWrite(const EngineWrite&) = delete;
+    EngineWrite& operator=(const EngineWrite&) = delete;
+};
+
+// the literal strings the engine interns lazily (`intern("...")` outside the init_keys functions) plus the dynamic
+// keys of the GIL-free paths (freeplay wave bloons, the round seed stream); interned at module init so a GIL-free
+// tick only reads the intern table. tests/fast/test_pool.py checks that every `intern("literal")` of the engine
+// sources is listed here.
+static const char* const PREWARM[] = {
+    "SetCursor", "action:UpgradeTower (native spec)", "air", "rotates_to_target", "AircraftSpeed", "parent_type",
+    "child_spacing_px", "spawn_modifier_affects:", "ParticleEffect", "collectable_spawned", "collectable_expired",
+    "collected", "bank_deposited", "bank_interest", "bank_withdrawn", "value", "tower", "balance", "before", "after",
+    "lives", "collectable", "bank", "hover_collect", "randomfire", "lehmer", "path_only", "place_only", "full_range",
+    "target_bloon", "Collectable without tower", "Collectable.Bank without MaxMoney weapon", "RemoveOnRoundEnd",
+    "Collectable.Bank without tower", "CollectCollectables without tower", "ZOMG", "Ceramic", "Red", "Juggernaut",
+    "rbe_max", "rbe_cur", "rbe_min_trav", "rbe_filter", "bloon_store", "dir", "target", "travelled", "acs",
+    "term_no_target", "spot", "spot_r2", "point", "armed", "curves", "lens", "origin", "idx", "s", "waited", "delay",
+    "center", "angle", "turned", "returning", "start_on_target", "speed", "return_speed", "carried",
+    "host.round_seed", "flag_0x74", "move_to_path_without_tower", "SelectTargetLocation", "native:ViralFrost.fire",
+    "weapon_status_without_tower", "native:weapon_status.fire", "StatusEffect.Kill", "CrippleMOAB", "StrongGlueTop",
+    "StrongGlueBottom", "Foam", "pending_add", "ability_target", "target_screen", "tap", "open",
+    "bloon_round_reducer", "CreateTower", "CreateTower:spec",
+    // dynamic keys
+    "Rainbow", "MOAB", "BFB", "side0.clock_seed", "side1.clock_seed", "cash_collectable", "cash_bank",
+};
+
+static bool val_has_obj(const Val& v) {
+    if (v.t == Val::OBJ) return true;
+    for (auto& x : v.l)
+        if (val_has_obj(x)) return true;
+    for (auto& kv : v.d)
+        if (val_has_obj(kv.v)) return true;
+    return false;
+}
+static bool dict_has_obj(const Dict& d) {
+    for (auto& kv : d)
+        if (val_has_obj(kv.v)) return true;
+    return false;
+}
+static bool stats_have_obj(const Stats& st) {
+    for (auto& e : st.e) {
+        if (val_has_obj(e.v)) return true;
+        for (auto& m : e.map)
+            if (val_has_obj(m.second)) return true;
+    }
+    return false;
+}
+
+// per tick (cheap): nothing on the field whose tick paths touch Python (see above)
+static bool nogil_field_quick(const State& s) {
+    for (auto& sd : s.sides)
+        if (!sd.towers.empty() || !sd.tasks.empty() || !sd.pending_tasks.empty() || !sd.homing.empty() ||
+            sd.bloons.statuses.any)
+            return false;
+    return true;
+}
+
+// once per chunk: also no OBJ Val that a tick of such a field could copy or drop (network payloads, spawn modifier
+// params, stats), and no Bloon Boost message in flight (its delivery copies the power's spawn-modifier params from
+// the shared Data; a new one is only posted by an action, which runs with the GIL)
+static bool nogil_field(const State& s) {
+    if (!nogil_field_quick(s)) return false;
+    for (auto& sd : s.sides) {
+        for (auto& m : sd.spawn_modifiers)
+            if (dict_has_obj(m.params)) return false;
+        if (stats_have_obj(sd.stats)) return false;
+    }
+    for (auto& p : s.players)
+        if (stats_have_obj(p.stats)) return false;
+    for (auto& m : s.network)
+        if (m.kind == K::bloon_boost || dict_has_obj(m.payload)) return false;
+    return true;
+}
+
+static inline bool action_due(const State& s) { return !s.pending.empty() && s.pending.front().tick <= s.tick; }
 
 bool data_from_pack(PyObject* pack, Data* D);
 bool data_add_map(Data* D, PyObject* args);
@@ -56,6 +196,7 @@ static PyObject* data_new(PyTypeObject* type, PyObject* args, PyObject*) {
     PyData* self = (PyData*)type->tp_alloc(type, 0);
     if (!self) return nullptr;
     self->d = new std::shared_ptr<Data>(std::make_shared<Data>());
+    EngineWrite xl;  // [C5] interns
     if (!data_from_pack(pack, self->d->get())) {
         Py_DECREF(self);
         if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "bad static pack");
@@ -68,6 +209,7 @@ static void data_dealloc(PyData* self) {
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
 static PyObject* data_add_map_py(PyData* self, PyObject* args) {
+    EngineWrite xl;  // [C5] the Data is shared by running Sims
     if (!data_add_map(self->d->get(), args)) {
         if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "bad map pack");
         return nullptr;
@@ -83,6 +225,7 @@ static PyObject* data_has_map(PyData* self, PyObject* args) {
 static PyObject* data_add_spec_py(PyData* self, PyObject* args) {
     PyObject *key, *pack;
     if (!PyArg_ParseTuple(args, "UO", &key, &pack)) return nullptr;
+    EngineWrite xl;
     int idx = data_add_spec(self->d->get(), key, pack);
     if (idx < 0) {
         if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "bad spec pack");
@@ -101,6 +244,7 @@ static PyObject* data_spec_index(PyData* self, PyObject* key) {
 }
 
 static PyObject* data_add_mask_py(PyData* self, PyObject* args) {
+    EngineWrite xl;
     if (!data_add_mask(self->d->get(), args)) {
         if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "bad mask pack");
         return nullptr;
@@ -108,6 +252,7 @@ static PyObject* data_add_mask_py(PyData* self, PyObject* args) {
     Py_RETURN_NONE;
 }
 static PyObject* data_set_spec_compiler(PyData* self, PyObject* fn) {
+    EngineWrite xl;
     ActData& A = (*self->d)->act;
     PyObject* old = A.spec_compiler;
     A.spec_compiler = nullptr;
@@ -138,8 +283,18 @@ static PyTypeObject DataType = {PyVarObject_HEAD_INIT(nullptr, 0)};
 struct PySim {
     PyObject_HEAD
     State* s;
+    int busy;  // [C5] 1 while a GIL-free chunk steps this Sim (read / written with the GIL held)
 };
 static PyTypeObject SimType = {PyVarObject_HEAD_INIT(nullptr, 0)};
+
+// [C5] a Sim being stepped GIL-free by another thread must not be touched: RuntimeError instead of a data race
+static bool sim_busy(PySim* self) {
+    if (!self->busy) return false;
+    PyErr_SetString(PyExc_RuntimeError, "this Sim is being stepped in another thread");
+    return true;
+}
+#define SIM_GUARD(self, fail) \
+    if (sim_busy(self)) return fail
 
 static PyObject* sim_new(PyTypeObject* type, PyObject* args, PyObject*) {
     PyObject *data, *pack;
@@ -147,6 +302,7 @@ static PyObject* sim_new(PyTypeObject* type, PyObject* args, PyObject*) {
     PySim* self = (PySim*)type->tp_alloc(type, 0);
     if (!self) return nullptr;
     self->s = new State();
+    EngineWrite xl;  // [C5] interns
     if (!state_from_pack(*((PyData*)data)->d, pack, self->s)) {
         Py_DECREF(self);
         if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "bad state pack");
@@ -197,16 +353,83 @@ static bool stop_hit(const State& s, const StopWhen& w) {
     return false;
 }
 
+// [C5] up to `budget` ticks with the GIL released (the caller checked nogil_field and that no action is due). Stops
+// before a tick that would need the GIL (a due action, a tower / task / status on the field, a round whose speed
+// table was not filled), at the match end or when a stop condition holds; returns the ticks run.
+static long long run_nogil(State& s, const StopWhen& w, long long budget, int* busy) {
+    EngineWrite xl;  // the engine lock for the whole chunk
+    i64 rmax[2];
+    for (int i = 0; i < 2; i++) {  // the Data memo of the rounds this chunk can reach
+        i64 r = s.sides[(size_t)i].round.round;
+        s.data->speed_table(r);
+        s.data->speed_table(r + 1);
+        rmax[i] = r + 1;
+    }
+    if (budget > NOGIL_MAX_CHUNK) budget = NOGIL_MAX_CHUNK;
+    size_t nstr = g_strs.size();
+    long long k = 0;
+    *busy = 1;  // set and cleared with the GIL held: other threads see it in sim_busy
+    Py_BEGIN_ALLOW_THREADS
+    while (k < budget) {
+        if (s.result.set) break;
+        if (w.any && stop_hit(s, w)) break;
+        if (action_due(s) || !nogil_field_quick(s)) break;
+        if (s.sides[0].round.round > rmax[0] || s.sides[1].round.round > rmax[1]) break;
+        step_tick(s, false);
+        k++;
+    }
+    Py_END_ALLOW_THREADS
+    *busy = 0;
+    if (g_strs.size() != nstr) g_intern_violations += (long long)(g_strs.size() - nstr);
+    g_nogil_ticks += k;
+    g_nogil_chunks += 1;
+    return k;
+}
+
 // step(n, skip_first=False, stop=None) -> (ticks run, code): 0 done, 1 match over, 2 a due action needs Python,
-// 3 a stop condition holds
-static PyObject* sim_step(PySim* self, PyObject* args, PyObject* kwargs) {
-    static const char* kwlist[] = {"n", "skip_first", "stop", nullptr};
-    long long n;
+// 3 a stop condition holds. [C5] vectorcall (no tuple / kwargs parsing); GIL-free runs as described above.
+static PyObject* sim_step(PySim* self, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
+    PyObject *o_n = nullptr, *o_skip = nullptr, *o_stop = nullptr;
+    if (nargs > 3) {
+        PyErr_SetString(PyExc_TypeError, "step() takes at most 3 arguments");
+        return nullptr;
+    }
+    if (nargs > 0) o_n = args[0];
+    if (nargs > 1) o_skip = args[1];
+    if (nargs > 2) o_stop = args[2];
+    if (kwnames) {
+        Py_ssize_t nk = PyTuple_GET_SIZE(kwnames);
+        for (Py_ssize_t i = 0; i < nk; i++) {
+            PyObject* k = PyTuple_GET_ITEM(kwnames, i);
+            PyObject** slot = nullptr;
+            if (PyUnicode_CompareWithASCIIString(k, "n") == 0) slot = &o_n;
+            else if (PyUnicode_CompareWithASCIIString(k, "skip_first") == 0) slot = &o_skip;
+            else if (PyUnicode_CompareWithASCIIString(k, "stop") == 0) slot = &o_stop;
+            if (!slot) {
+                PyErr_Format(PyExc_TypeError, "step() got an unexpected keyword argument '%U'", k);
+                return nullptr;
+            }
+            if (*slot) {
+                PyErr_Format(PyExc_TypeError, "step() got multiple values for argument '%U'", k);
+                return nullptr;
+            }
+            *slot = args[nargs + i];
+        }
+    }
+    if (!o_n) {
+        PyErr_SetString(PyExc_TypeError, "step() missing required argument 'n'");
+        return nullptr;
+    }
+    long long n = PyLong_AsLongLong(o_n);
+    if (n == -1 && PyErr_Occurred()) return nullptr;
     int skip_first = 0;
-    PyObject* stop = nullptr;
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "L|pO", (char**)kwlist, &n, &skip_first, &stop)) return nullptr;
+    if (o_skip) {
+        skip_first = PyObject_IsTrue(o_skip);
+        if (skip_first < 0) return nullptr;
+    }
     StopWhen w;
-    if (!stop_from(stop, &w)) return nullptr;
+    if (!stop_from(o_stop, &w)) return nullptr;
+    SIM_GUARD(self, nullptr);
     State& s = *self->s;
     long long ran = 0;
     int code = 0;
@@ -214,26 +437,57 @@ static PyObject* sim_step(PySim* self, PyObject* args, PyObject* kwargs) {
         if (s.result.set) { code = 1; break; }
         if (w.any && stop_hit(s, w)) { code = 3; break; }
         bool skip = skip_first && ran == 0;
-        if (!skip && !due_actions_native(s)) { code = 2; break; }
-        step_tick(s, skip);
+        if (!skip && n - ran >= NOGIL_MIN_TICKS && g_release_gil.load(std::memory_order_relaxed) && g_excl_depth == 0 &&
+            !action_due(s) && nogil_field(s)) {
+            long long k = run_nogil(s, w, n - ran, &self->busy);
+            ran += k;
+            if (k > 0) continue;  // re-check the match end / stop / what the next tick needs
+        }
+        bool ok;
+        {
+            EngineWrite xl;  // GIL-held tick: may intern, compile a spec, fill the speed memo
+            ok = skip || due_actions_native(s);
+            if (ok) step_tick(s, skip);
+        }
+        if (!ok) { code = 2; break; }
         if (PyErr_Occurred()) return nullptr;
+        g_gil_ticks += 1;
         ran++;
     }
     if (code == 0 && s.result.set) code = 1;
     if (code == 0 && w.any && stop_hit(s, w)) code = 3;
-    return Py_BuildValue("(Li)", ran, code);
+    PyObject* r = PyTuple_New(2);
+    if (!r) return nullptr;
+    PyTuple_SET_ITEM(r, 0, PyLong_FromLongLong(ran));
+    PyTuple_SET_ITEM(r, 1, PyLong_FromLong(code));
+    return r;
 }
 
 static PyObject* sim_clone(PySim* self, PyObject*) {
+    SIM_GUARD(self, nullptr);
     PySim* o = (PySim*)SimType.tp_alloc(&SimType, 0);
     if (!o) return nullptr;
     o->s = new State(*self->s);
     return (PyObject*)o;
 }
 
-static PyObject* sim_dump(PySim* self, PyObject*) { return state_to_pack(*self->s); }
+static PyObject* sim_dump(PySim* self, PyObject*) {
+    SIM_GUARD(self, nullptr);
+    return state_to_pack(*self->s);
+}
+
+static PyObject* sim_state_hash(PySim* self, PyObject* args, PyObject* kwargs) {
+    static const char* kwlist[] = {"logs", nullptr};
+    int logs = 0;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|p", (char**)kwlist, &logs)) return nullptr;
+    SIM_GUARD(self, nullptr);
+    u64 h = 0;
+    if (!state_hash(*self->s, logs != 0, &h)) return nullptr;
+    return PyLong_FromUnsignedLongLong((unsigned long long)h);
+}
 
 static PyObject* sim_clear_log(PySim* self, PyObject*) {
+    SIM_GUARD(self, nullptr);
     State& s = *self->s;
     s.new_events.clear();
     for (auto& r : s.new_results) Py_XDECREF(r.action);
@@ -248,6 +502,8 @@ static PyObject* sim_submit(PySim* self, PyObject* args) {
     int kind, camo, regrow;
     if (!PyArg_ParseTuple(args, "OLLLiOppO|O", &obj, &tick, &player, &seq, &kind, &bs, &camo, &regrow, &pw, &extra))
         return nullptr;
+    SIM_GUARD(self, nullptr);
+    EngineWrite xl;  // [C5] interns
     PendingAction a;
     a.tick = tick; a.player = player; a.seq = seq; a.kind = kind;
     a.bloonset = bs == Py_None ? -1 : intern(bs);
@@ -266,14 +522,28 @@ static PyObject* sim_submit(PySim* self, PyObject* args) {
     Py_RETURN_NONE;
 }
 
-static PyObject* sim_lives(PySim* self, PyObject* a) { return PyLong_FromLongLong(self->s->players[PyLong_AsLong(a) & 1].lives); }
-static PyObject* sim_game_over(PySim* self, PyObject* a) { return PyBool_FromLong(self->s->players[PyLong_AsLong(a) & 1].game_over); }
-static PyObject* sim_cash(PySim* self, PyObject* a) { return PyFloat_FromDouble(self->s->players[PyLong_AsLong(a) & 1].cash); }
-static PyObject* sim_income(PySim* self, PyObject* a) { return PyFloat_FromDouble(self->s->players[PyLong_AsLong(a) & 1].income); }
+static PyObject* sim_lives(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
+    return PyLong_FromLongLong(self->s->players[PyLong_AsLong(a) & 1].lives);
+}
+static PyObject* sim_game_over(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
+    return PyBool_FromLong(self->s->players[PyLong_AsLong(a) & 1].game_over);
+}
+static PyObject* sim_cash(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
+    return PyFloat_FromDouble(self->s->players[PyLong_AsLong(a) & 1].cash);
+}
+static PyObject* sim_income(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
+    return PyFloat_FromDouble(self->s->players[PyLong_AsLong(a) & 1].income);
+}
 static PyObject* sim_queue_len(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
     return PyLong_FromSize_t(self->s->sides[PyLong_AsLong(a) & 1].spawner.send_queue.size());
 }
 static PyObject* sim_inflight_sends(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
     long sender = PyLong_AsLong(a);
     long long q = 0;
     for (auto& m : self->s->network)
@@ -281,18 +551,22 @@ static PyObject* sim_inflight_sends(PySim* self, PyObject* a) {
     return PyLong_FromLongLong(q);
 }
 static PyObject* sim_queued_against(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
     return PyLong_FromLongLong(queued_against(*self->s, (int)(PyLong_AsLong(a) & 1)));
 }
 static PyObject* sim_sent_alive(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
     const Bloons& b = self->s->sides[PyLong_AsLong(a) & 1].bloons;
     for (i64 i = 0; i < b.n; i++)
         if (b.sent[i] && b.alive[i]) Py_RETURN_TRUE;
     Py_RETURN_FALSE;
 }
 static PyObject* sim_n_bloons(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
     return PyLong_FromLongLong(self->s->sides[PyLong_AsLong(a) & 1].bloons.n);
 }
 static PyObject* sim_result(PySim* self, PyObject*) {
+    SIM_GUARD(self, nullptr);
     const ResultRec& r = self->s->result;
     if (!r.set) Py_RETURN_NONE;
     PyObject* w = r.has_winner ? PyLong_FromLongLong(r.winner) : (Py_INCREF(Py_None), Py_None);
@@ -300,6 +574,7 @@ static PyObject* sim_result(PySim* self, PyObject*) {
 }
 static PyObject* sim_results_since(PySim* self, PyObject* a) {
     // (index -> (tick, player, seq, accepted, reason|None)) for new results from `index` on
+    SIM_GUARD(self, nullptr);
     Py_ssize_t start = PyLong_AsSsize_t(a);
     const auto& v = self->s->new_results;
     PyObject* l = PyList_New(0);
@@ -319,6 +594,8 @@ static PyObject* sim_apply_status(PySim* self, PyObject* args) {
     long long bid, player;
     PyObject *params, *src;
     if (!PyArg_ParseTuple(args, "iLOOL", &slot, &bid, &params, &src, &player)) return nullptr;
+    SIM_GUARD(self, nullptr);
+    EngineWrite xl;
     StatusSpec sp;
     if (!status_spec_from_py(params, &sp)) return nullptr;
     State& s = *self->s;
@@ -333,25 +610,44 @@ static PyObject* sim_apply_status(PySim* self, PyObject* args) {
     return PyBool_FromLong(r);
 }
 
-static PyObject* sim_get_tick(PySim* self, void*) { return PyLong_FromLongLong(self->s->tick); }
-static PyObject* sim_get_action_seq(PySim* self, void*) { return PyLong_FromLongLong(self->s->action_seq); }
+static PyObject* sim_get_tick(PySim* self, void*) {
+    SIM_GUARD(self, nullptr);
+    return PyLong_FromLongLong(self->s->tick);
+}
+static PyObject* sim_get_action_seq(PySim* self, void*) {
+    SIM_GUARD(self, nullptr);
+    return PyLong_FromLongLong(self->s->action_seq);
+}
 static int sim_set_action_seq(PySim* self, PyObject* v, void*) {
+    SIM_GUARD(self, -1);
     long long x = PyLong_AsLongLong(v);
     if (x == -1 && PyErr_Occurred()) return -1;
     self->s->action_seq = x;
     return 0;
 }
-static PyObject* sim_get_round(PySim* self, void*) { return PyLong_FromLongLong(self->s->round.current); }
-static PyObject* sim_get_n_results(PySim* self, void*) { return PyLong_FromSize_t(self->s->new_results.size()); }
-static PyObject* sim_get_n_pending(PySim* self, void*) { return PyLong_FromSize_t(self->s->pending.size()); }
+static PyObject* sim_get_round(PySim* self, void*) {
+    SIM_GUARD(self, nullptr);
+    return PyLong_FromLongLong(self->s->round.current);
+}
+static PyObject* sim_get_n_results(PySim* self, void*) {
+    SIM_GUARD(self, nullptr);
+    return PyLong_FromSize_t(self->s->new_results.size());
+}
+static PyObject* sim_get_n_pending(PySim* self, void*) {
+    SIM_GUARD(self, nullptr);
+    return PyLong_FromSize_t(self->s->pending.size());
+}
 static PyObject* sim_get_next_pending_tick(PySim* self, void*) {
+    SIM_GUARD(self, nullptr);
     if (self->s->pending.empty()) Py_RETURN_NONE;
     return PyLong_FromLongLong(self->s->pending.front().tick);
 }
 
 static PyMethodDef SIM_METHODS[] = {
-    {"step", (PyCFunction)(void (*)(void))sim_step, METH_VARARGS | METH_KEYWORDS,
+    {"step", (PyCFunction)(void (*)(void))sim_step, METH_FASTCALL | METH_KEYWORDS,
      "step(n, skip_first=False, stop=None) -> (ticks run, code): 0 done, 1 match over, 2 needs Python, 3 stopped."},
+    {"state_hash", (PyCFunction)(void (*)(void))sim_state_hash, METH_VARARGS | METH_KEYWORDS,
+     "[C5] state_hash(logs=False) -> 64-bit hash of the exported state (fs_hash.cpp; not the Python state_digest)."},
     {"clone", (PyCFunction)sim_clone, METH_NOARGS, "Independent copy."},
     {"dump", (PyCFunction)sim_dump, METH_NOARGS, "Export pack (bloonsim/fast/bridge.py)."},
     {"clear_log", (PyCFunction)sim_clear_log, METH_NOARGS, "Forget the new events / action results."},
@@ -379,13 +675,42 @@ static PyGetSetDef SIM_GETSET[] = {
     {"next_pending_tick", (getter)sim_get_next_pending_tick, nullptr, nullptr, nullptr},
     {nullptr, nullptr, nullptr, nullptr, nullptr}};
 
+// [C5] module functions
+static PyObject* mod_gil_stats(PyObject*, PyObject*) {
+    return Py_BuildValue("{s:L,s:L,s:L,s:L,s:O}", "nogil_ticks", (long long)g_nogil_ticks.load(), "gil_ticks",
+                         (long long)g_gil_ticks.load(), "nogil_chunks", (long long)g_nogil_chunks.load(),
+                         "intern_violations", (long long)g_intern_violations.load(), "release",
+                         g_release_gil.load() ? Py_True : Py_False);
+}
+static PyObject* mod_set_release_gil(PyObject*, PyObject* on) {
+    int v = PyObject_IsTrue(on);
+    if (v < 0) return nullptr;
+    bool old = g_release_gil.exchange(v != 0);
+    return PyBool_FromLong(old);
+}
+static PyObject* mod_reset_gil_stats(PyObject*, PyObject*) {
+    g_nogil_ticks = 0;
+    g_gil_ticks = 0;
+    g_nogil_chunks = 0;
+    g_intern_violations = 0;
+    Py_RETURN_NONE;
+}
+
+static PyMethodDef MODULE_METHODS[] = {
+    {"gil_stats", (PyCFunction)mod_gil_stats, METH_NOARGS,
+     "[C5] {nogil_ticks, gil_ticks, nogil_chunks, intern_violations, release}: ticks stepped without / with the GIL."},
+    {"set_release_gil", (PyCFunction)mod_set_release_gil, METH_O,
+     "[C5] Enable / disable GIL-free runs of Sim.step (process-wide); returns the previous setting."},
+    {"reset_gil_stats", (PyCFunction)mod_reset_gil_stats, METH_NOARGS, "[C5] Zero the gil_stats counters."},
+    {nullptr, nullptr, 0, nullptr}};
+
 }  // namespace fs
 
 // ------------------------------------------------------------------------------------------------------------
 // module
 // ------------------------------------------------------------------------------------------------------------
 
-static PyModuleDef MODULE = {PyModuleDef_HEAD_INIT, "_cfull", "bloonsim full-tick C++ engine", -1, nullptr};
+static PyModuleDef MODULE = {PyModuleDef_HEAD_INIT, "_cfull", "bloonsim full-tick C++ engine", -1, fs::MODULE_METHODS};
 
 PyMODINIT_FUNC PyInit__cfull(void) {
     using namespace fs;
@@ -396,6 +721,7 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     init_keys_air();
     init_keys_sub();  // package 7
     init_keys_powers();
+    for (const char* p : PREWARM) intern(std::string(p));  // [C5] GIL-free ticks only read the intern table
     DataType.tp_name = "bloonsim._cfull.Data";
     DataType.tp_basicsize = sizeof(PyData);
     DataType.tp_flags = Py_TPFLAGS_DEFAULT;
@@ -417,6 +743,14 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     PyModule_AddObject(m, "Data", (PyObject*)&DataType);
     Py_INCREF(&SimType);
     PyModule_AddObject(m, "Sim", (PyObject*)&SimType);
+    {
+        const size_t np = sizeof(PREWARM) / sizeof(PREWARM[0]);
+        PyObject* pw = PyTuple_New((Py_ssize_t)np);
+        if (!pw) return nullptr;
+        for (size_t i = 0; i < np; i++) PyTuple_SET_ITEM(pw, (Py_ssize_t)i, PyUnicode_FromString(PREWARM[i]));
+        PyModule_AddObject(m, "PREWARMED", pw);
+    }
+    PyModule_AddIntConstant(m, "NOGIL_MIN_TICKS", (long)NOGIL_MIN_TICKS);
     // bump with every pack-format change; bloonsim/fast ignores a stale build
     // 3: spawner tuple without head_starts_next_tick (G4); 4: tower spec packs with fire positions, TargetsIndependently,
     // MultiFire offset angles (wave 1 re-sync); 5: typed status params (fs_status_io.cpp), TT_STATUS nodes, spec

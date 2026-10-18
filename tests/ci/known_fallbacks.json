@@ -13,7 +13,8 @@
     "meta:mine:s3:r18:t-",
     "random:park:s1:r-:t9000",
     "random:the_rift:s1:r-:t9000",
-    "random:the_rift:s2:r-:t9000"
+    "random:the_rift:s2:r-:t9000",
+    "random:the_rift:s5:r-:t2400"
    ],
    "note": "Monkey Boost activation: non-Bloon powers are applied by Python until package 8 (1 tick each)"
   },
@@ -79,7 +80,6 @@
    "kind": "action",
    "detail": "PlaceTower SpikeFactory (type not native or its spec does not compile)",
    "streams": [
-    "random:park:s3:r-:t2400",
     "random:park:s3:r-:t9000"
    ],
    "note": "Spike Factory is outside the native tower set"
@@ -107,10 +107,11 @@
    "streams": [
     "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
+    "random:park:s3:r-:t2400",
     "random:park:s3:r-:t9000",
     "random:the_rift:s1:r-:t9000",
-    "random:the_rift:s2:r-:t2400",
-    "random:the_rift:s2:r-:t9000"
+    "random:the_rift:s2:r-:t9000",
+    "random:the_rift:s5:r-:t2400"
    ],
    "note": "sale with a RoundSellPriceModifier or a GoneTower read by statuses: 1 tick each"
   },
@@ -207,6 +208,14 @@
     "random:the_rift:s3:r-:t9000"
    ],
    "note": "a projectile whose task_ref is not a tower / aircraft weapon (Red Hot Spikes and other power projectiles: package 8)"
+  },
+  {
+   "kind": "task",
+   "detail": "randomfire of a removed tower / embedded spec",
+   "streams": [
+    "random:the_rift:s5:r-:t2400"
+   ],
+   "note": "a sold Mortar / Farm's pending RandomFire keeps firing from the removed tower (user_tower): Python until its wait ends (package 3 / B-125)"
   },
   {
    "kind": "tower_type",
