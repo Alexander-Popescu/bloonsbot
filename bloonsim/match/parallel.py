@@ -106,7 +106,8 @@ def _native_gate(state: Any, gd: "GameData") -> Any:
     cfg = state.config
     memo = _WORKER.setdefault("_checked", set())
     try:
-        key: Any = (id(gd), hash(cfg), cfg)
+        key: Any = (id(gd), cfg)  # identity-cache key (the config is a frozen dataclass); never an ordering
+        memo.__contains__(key)  # raises TypeError when a field is unhashable
     except TypeError:  # an unhashable field: check every job
         key = None
     if key is None or key not in memo:
