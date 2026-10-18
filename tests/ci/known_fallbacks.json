@@ -13,7 +13,6 @@
     "meta:mine:s2:r18:t-",
     "meta:mine:s3:r18:t-",
     "random:park:s1:r-:t9000",
-    "random:park:s3:r-:t2400",
     "random:the_rift:s1:r-:t9000",
     "random:the_rift:s2:r-:t9000",
     "random:the_rift:s5:r-:t2400"
@@ -38,7 +37,6 @@
     "meta:the_rift:s3:r18:t-",
     "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
-    "random:park:s3:r-:t2400",
     "random:park:s3:r-:t9000",
     "random:the_rift:s1:r-:t9000",
     "random:the_rift:s2:r-:t9000",
@@ -110,7 +108,6 @@
    "streams": [
     "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
-    "random:park:s3:r-:t2400",
     "random:park:s3:r-:t9000",
     "random:the_rift:s1:r-:t9000",
     "random:the_rift:s2:r-:t9000",
@@ -134,7 +131,8 @@
     "random:park:s3:r-:t9000",
     "random:the_rift:s1:r-:t9000",
     "random:the_rift:s2:r-:t9000",
-    "random:the_rift:s3:r-:t9000"
+    "random:the_rift:s3:r-:t9000",
+    "random:the_rift:s5:r-:t2400"
    ],
    "note": "the upgraded spec does not compile: 1 tick, then the spec reason of that tier holds the field"
   },
@@ -154,6 +152,14 @@
     "random:the_rift:s3:r-:t9000"
    ],
    "note": "Boomerang Thrower tier with RestoreAmmo (unported task type)"
+  },
+  {
+   "kind": "spec",
+   "detail": "CobraMonkey(*): task:BloonAdjustment",
+   "streams": [
+    "random:park:s3:r-:t2400"
+   ],
+   "note": "Cobra tier with BloonAdjustment (package 3 leaves it refused); [pkg1+] reached once the stream's Glue 3/x runs natively"
   },
   {
    "kind": "spec",
@@ -179,6 +185,14 @@
     "meta:the_rift:s3:r18:t-"
    ],
    "note": "the meta loadout's Apprentice upgrade (seq (1, 0, 0), ChainTasks): from mid-game on, ~35 % of meta-vs-meta ticks (50 % on hydro_dam) run on Python; the biggest refusal for meta training"
+  },
+  {
+   "kind": "spec",
+   "detail": "NinjaMonkey(*): task:BloonSpawnedEvent",
+   "streams": [
+    "random:the_rift:s5:r-:t2400"
+   ],
+   "note": "Ninja x/4 Sabotage Supply Lines (package 3)"
   },
   {
    "kind": "task",
@@ -214,12 +228,28 @@
    "note": "a projectile whose task_ref is not a tower / aircraft weapon (Red Hot Spikes and other power projectiles: package 8)"
   },
   {
-   "kind": "task",
-   "detail": "randomfire of a removed tower / embedded spec",
+   "kind": "tower_state",
+   "detail": "tower flags [[]'bloon_adjustment', 'bloon_round_reducer', 'boost_reducer'[]]",
    "streams": [
-    "random:the_rift:s5:r-:t2400"
+    "random:park:s3:r-:t2400"
    ],
-   "note": "a sold Mortar / Farm's pending RandomFire keeps firing from the removed tower (user_tower): Python until its wait ends (package 3 / B-125)"
+   "note": ""
+  },
+  {
+   "kind": "tower_state",
+   "detail": "tower flags [[]'bloon_adjustment', 'boost_reducer'[]]",
+   "streams": [
+    "random:park:s3:r-:t2400"
+   ],
+   "note": ""
+  },
+  {
+   "kind": "tower_state",
+   "detail": "tower flags [[]'bloon_adjustment'[]]",
+   "streams": [
+    "random:park:s3:r-:t2400"
+   ],
+   "note": "the three Cobra flag sets: player-level Cobra counters (package 3 leaves BloonAdjustment / BoostReducer refused)"
   },
   {
    "kind": "tower_type",
