@@ -30,7 +30,9 @@ How it works
    starts, tower reseeds and lives are inputs derived from the trace (``HostStartRound``, ``HostRoundScheduled``,
    ``SetLives``; :func:`bloonsim.trace.inputs.derive_actions`) instead of the host scheduler, the round-start reseed
    and leaks. ``SPECTATOR_NOTE`` is printed. Mirror-only inputs (``SetCash``, ``CollectAt``, ``RemoveBloon``, aircraft
-   ``SetCursor``) are derived too, and ``late`` timed actions (Track powers) run after the tick's phases.
+   ``SetCursor``) are derived too, ``late`` timed actions (Track powers) run after the tick's phases, and
+   ``tracker_only`` power uses (a Tower / Bloon power the spectator's CheckPlayerHasPower refuses) only count on the
+   tracker (:func:`use_power_tracker`).
 7. ``--ignore-label 'LABELGLOB::PATHGLOB'`` drops a field only on entities whose label matches; ``--scan`` runs to the
    end and lists the first occurrence of every distinct (slot, field, entity types) difference.
 Exit code: 0 = no divergence, 1 = divergence, 2 = usage / input error.
@@ -259,8 +261,9 @@ SPECTATOR_NOTE = ("spectator mode (MatchConfig.spectator): both fields are mirro
                   "the trace instead of the host scheduler / leaks / the upgrade step; cash is synced from the "
                   "recording (SetCash) and never gates a purchase; sends skip the sender-side queue check; the "
                   "owner's collections (CollectAt), empty-region removals (RemoveBloon, mirror-only) and "
-                  "FollowPlayer aircraft cursors (SetCursor) are derived; Track powers apply after the tick "
-                  "(--no-spectator turns it off)")
+                  "FollowPlayer aircraft cursors (SetCursor) are derived; Track powers apply after the tick; Tower / "
+                  "Bloon powers missing from player 0's loadout only count on their tracker (--no-spectator turns it "
+                  "off)")
 
 
 def is_spectating(tr: Trace) -> bool:
@@ -287,6 +290,19 @@ def trace_round_start_tick(frames: Iterable[Frame]) -> int | None:
         if fr.round is not None and fr.round["round"] >= 1:
             return fr.tick
     return None
+
+
+def use_power_tracker(ms: Any, ta: I.TimedAction) -> None:
+    """[spec-check] A ``tracker_only`` power use (``inputs.MIRROR_CHECKED_POWER_CATEGORIES``): the tracker counts it
+    (``tracker.Use``: uses + 1, elapsed 0, as ``match.powers.activate_power``) and nothing fires. Applied before the
+    stamped tick's step, so the step's tracker update adds dt as after a real use. No global lock: a mirror never sets
+    it (``SPECTATOR_IGNORE``)."""
+    from bloonsim.match.powers import tracker
+
+    t = tracker(ms, ta.player, getattr(ta.action, "power", ""))
+    if t is not None:
+        t.uses += 1
+        t.elapsed = 0.0
 
 
 def listed_sim_towers(side: Any) -> list[Any]:
@@ -326,7 +342,10 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
             ta = queue[qi]
             if ta.tick < ms.tick:
                 rep.notes.append(f"action stamped {ta.tick} submitted late at {ms.tick}: {ta.action}")
-            match.submit(ta.player, [ta.action], at_tick=ms.tick)
+            if ta.tracker_only:
+                use_power_tracker(ms, ta)
+            else:
+                match.submit(ta.player, [ta.action], at_tick=ms.tick)
             qi += 1
 
     for t, by_slot in group_ticks(frames):

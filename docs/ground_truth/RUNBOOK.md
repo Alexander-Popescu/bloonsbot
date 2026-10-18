@@ -177,7 +177,20 @@ Further mirror rules and inputs (all only in spectator mode):
 * **Track powers apply after the tick.** A mirror receives the power event after `CGame::Process`: the Monkey Acid
   blob is listed in frame t but first collides in t + 1 (park 1965). Track power uses are `late` timed actions; the
   diff applies them in END_CHECK of their tick (`trace.diff._LateActions`). Other categories are applied at tick
-  start as before (not observed to lag: mine Tower Boost 10817).
+  start as before (not observed to lag: mine Tower Boosts 10817 and 18570 show their `CApplyTowerModifierTask` in the
+  tracker's frame).
+* **Tower and Bloon powers need player 0's loadout.** `ActivateTowerBoost` and `ActivateBloonBoost` first call
+  `CGameScreen::CheckPlayerHasPower` (@0x1004d3d3c; calls at 0x1004d44d9 / 0x1004d4ecc) and on failure only
+  `_NKAssert` and return: no task fires, but the tracker has already counted the use. For any player but the local
+  one the check ignores the player and looks the power up in one player's list (`CGameScreen+0xa60 + i*0x330`,
+  `i = (+0x308 == 0)`); on a spectator that is player 0's list. Mine: player 1's Range Boost at 21218 is not in player
+  0's loadout; its tracker goes to uses 1 / elapsed 0, but no modifier task appears on either field through the end
+  of the trace (21249) and the Tack keeps its recorded cooldown 1.51 and range 55 (the sim had boosted it to 1.0067 /
+  88 and fired an extra shot at 21236). Player 0's Tower Boosts (not in player 1's loadout) do fire. Derived as
+  `ActivatePower` with `tracker_only` (JSON `"tracker_only": true`): `trace.diff` adds the use to the tracker
+  (uses + 1, elapsed 0, `use_power_tracker`) and fires nothing. The trace ends 31 ticks after the use, so "never" is
+  read from the binary, not from the trace alone. Swamp (identical power loadouts) and park (only Economy uses) are
+  not affected.
 * **Empty regions (mirror-only).** The owner declares regions of its track empty (`CGame::HandleDeclaredEmptyRegions`
   0x100218e9e, ES §1.3) and the mirror deletes the bloons there: they vanish without popping, children or a leak
   (park field 1: about every 2 s from tick 2657). Derived as `RemoveBloon(type, distance)` for bloons that vanish

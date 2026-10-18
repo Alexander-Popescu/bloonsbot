@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
@@ -274,6 +275,51 @@ def test_track_power_uses_are_late_on_a_mirror(gd):
     assert [(a.tick, a.late) for a in acts if isinstance(a.action, A.ActivatePower)] == [(2, False)]
     js = I.to_json([I.TimedAction(2, 0, A.ActivatePower(track, 1.0, 2.0), late=True)])
     assert js["actions"][0]["late"] is True and I.from_json(js)[0][0].late
+
+
+def test_tower_power_missing_from_player_0s_loadout_only_counts_on_the_mirror(gd, tmp_path):
+    """[spec-check] Mine trace: player 0's Tower Boost fires on the mirror, player 1's Range Boost (21218, not in player
+    0's loadout) changes only its tracker: the spectator's CheckPlayerHasPower reads player 0's power list."""
+    from bloonsim.match.match import Match
+    from bloonsim.trace.diff import run_diff, use_power_tracker
+    from bloonsim.trace.reader import Trace
+    from bloonsim.trace.sim_export import export_match
+    from bloonsim.trace.view import Names
+
+    keys = {1: "TowerPower_Boost", 2: "TowerPower_RangeBoost"}
+    names = lambda: SimpleNamespace(tower=lambda f: "?", power=lambda k: keys[k], classes=None)  # noqa: E731
+
+    def fr(slot, t, key, n):
+        return Frame(slot=slot, tick=t, frame={}, powers=[{"key": key, "elapsed": 1.0, "uses": n}])
+
+    frames = [fr(0, 1, 1, 0), fr(1, 1, 2, 0), fr(0, 2, 1, 1), fr(1, 2, 2, 1)]
+    acts, notes = I.derive_actions(frames, names, gd, spectator=True)
+    got = [(a.tick, a.player, a.action.power, a.tracker_only) for a in acts if isinstance(a.action, A.ActivatePower)]
+    assert got == [(2, 0, "TowerPower_Boost", False), (2, 1, "TowerPower_RangeBoost", True)]
+    assert any("tracker only" in n for n in notes)
+    acts, _ = I.derive_actions(frames, names, gd)  # an authoritative trace: no such gate
+    assert not any(a.tracker_only for a in acts)
+    js = I.to_json([I.TimedAction(2, 1, A.ActivatePower("TowerPower_RangeBoost"), tracker_only=True)])
+    assert js["actions"][0]["tracker_only"] is True and I.from_json(js)[0][0].tracker_only
+
+    # trace.diff: the use counts on the tracker (the step's update adds dt) and fires nothing (the fixture's rules force
+    # the Boosts Only powers: player 1's Tower Boost stands in for the refused power)
+    cfg = _config(True)
+    ta = I.TimedAction(5, 1, A.ActivatePower("TowerPower_Boost"), tracker_only=True)
+
+    def before(match):
+        if match.tick == 5:
+            use_power_tracker(match.state, ta)
+
+    m = Match.new(cfg, gd)
+    export_match(m, tmp_path / "p.btrace", 12, before_step=before)
+    t1 = next(p for p in m.state.players[1].powers if p.power == "TowerPower_Boost")
+    assert t1.uses == 1 and 0.0 < t1.elapsed < 0.2
+    assert not [k for k in m.state.sides[1].tasks.values() if getattr(k, "kind", "") == "tower_modifier"]
+    tr = Trace.open(tmp_path / "p.btrace")
+    assert not run_diff(tr.frames(), lambda: Names.of_trace(tr), gd, cfg, [ta], tol=0.0).diverged
+    fired = dataclasses.replace(ta, tracker_only=False)  # a normal use: refused here (not charged), tracker unchanged
+    assert run_diff(tr.frames(), lambda: Names.of_trace(tr), gd, cfg, [fired], tol=0.0).diverged
 
 
 def test_late_actions_apply_after_the_tick(gd):

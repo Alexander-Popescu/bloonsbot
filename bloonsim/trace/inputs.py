@@ -51,6 +51,9 @@ class TimedAction:
     #: [spectator] applied after the tick's phases (``trace.diff`` runs it in END_CHECK) instead of at APPLY_ACTIONS:
     #: a mirror handles some network events after ``CGame::Process`` (:data:`MIRROR_LATE_POWER_CATEGORIES`)
     late: bool = False
+    #: [spectator] an ``ActivatePower`` whose power does nothing on the mirror: ``trace.diff`` only counts the use on
+    #: the power's tracker (uses + 1, elapsed 0) and fires no tasks (:data:`MIRROR_CHECKED_POWER_CATEGORIES`)
+    tracker_only: bool = False
 
 
 def ordinal_ref(k: int) -> int:
@@ -69,6 +72,8 @@ def to_json(actions: Iterable[TimedAction], tower_ref: str = REF_ORDINAL, notes:
         e = {"tick": ta.tick, "player": ta.player, "type": type(ta.action).__name__, "args": args}
         if ta.late:
             e["late"] = True
+        if ta.tracker_only:
+            e["tracker_only"] = True
         out.append(e)
     return {"format": FORMAT, "version": VERSION, "tower_ref": tower_ref, "actions": out, "notes": list(notes)}
 
@@ -86,7 +91,8 @@ def from_json(d: dict) -> tuple[list[TimedAction], str]:
         if cls is None:
             raise ValueError(f"unknown action type {e['type']!r}")
         args = {k: tuple(v) if isinstance(v, list) else v for k, v in e.get("args", {}).items()}
-        out.append(TimedAction(int(e["tick"]), int(e["player"]), cls(**args), bool(e.get("late", False))))
+        out.append(TimedAction(int(e["tick"]), int(e["player"]), cls(**args), bool(e.get("late", False)),
+                               bool(e.get("tracker_only", False))))
     return out, str(d.get("tower_ref", REF_ORDINAL))
 
 
@@ -223,6 +229,9 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       - [spec-power] a power of a category in :data:`MIRROR_LATE_POWER_CATEGORIES` -> its ``ActivatePower`` is
         ``late`` (applied after the tick's phases: the mirror handles the power event after ``CGame::Process``, so
         e.g. a Monkey Acid blob is listed in frame ``t`` but first collides in ``t + 1``).
+      - [spec-check] a Tower / Bloon power (:data:`MIRROR_CHECKED_POWER_CATEGORIES`) that is not among player 0's
+        trackers -> its ``ActivatePower`` is ``tracker_only`` (the spectator's CheckPlayerHasPower refuses it: the
+        tracker counts the use, nothing fires). Other Tower / Bloon uses apply at tick start, in the tracker's frame.
       - [spec-empty] a bloon of field s listed in frame ``t - 1`` and absent from frame ``t`` that was not popped
         (popped byte clear, health > 0), left no child (no new bloon within :data:`EMPTY_CHILD_DIST` of its
         distance), was near no task that hit something this tick (:data:`EMPTY_HIT_RADIUS`) and did not leak
@@ -254,15 +263,24 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     uses: list[dict[int, int]] = [{}, {}]
     every = 1
 
-    def add(tick: int, player: int, action: A.Action, late: bool = False) -> None:
+    def add(tick: int, player: int, action: A.Action, late: bool = False, tracker_only: bool = False) -> None:
         nonlocal seq
-        out.append((tick - tick_offset, player, seq, TimedAction(tick - tick_offset, player, action, late)))
+        out.append((tick - tick_offset, player, seq,
+                    TimedAction(tick - tick_offset, player, action, late, tracker_only)))
         seq += 1
 
     def late_power(pname: str) -> bool:
         """[spec-power] a mirror applies this power's network event after CGame::Process"""
         pd = gd.powers.get(pname) if (spectator and gd is not None) else None
         return pd is not None and pd.category in MIRROR_LATE_POWER_CATEGORIES
+
+    powers_of: list[set[str]] = [set(), set()]  # [spec-check] power names of each field's trackers
+
+    def unchecked_power(pname: str) -> bool:
+        """[spec-check] a mirror's CheckPlayerHasPower refuses this power (it is not in player 0's loadout)"""
+        pd = gd.powers.get(pname) if (spectator and gd is not None) else None
+        listed = powers_of[MIRROR_POWER_LIST_SLOT]
+        return pd is not None and pd.category in MIRROR_CHECKED_POWER_CATEGORIES and bool(listed) and pname not in listed
 
     cash_seen: list[tuple[float, float] | None] = [None, None]
     sacrifice_until = [-1, -1]  # [spec-temple] last frame in which a vanished tower counts as sacrificed
@@ -495,6 +513,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             add(t - send_latency_ticks, 1 - s, A.SendBloons(send, bool(w["camo"]), bool(w["regen"])))
         piles: list[tuple[float, float]] | None = None
         for pw in fr.powers:
+            powers_of[s].add(nm.power(pw["key"]))
+        for pw in fr.powers:
             prev = uses[s].get(pw["key"])
             uses[s][pw["key"]] = pw["uses"]
             if prev is None or pw["uses"] <= prev:
@@ -503,6 +523,13 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             for _ in range(pw["uses"] - prev):
                 if pname in power_towers_now:
                     power_towers_now.discard(pname)
+                    continue
+                if unchecked_power(pname):
+                    # [spec-check] CheckPlayerHasPower @0x1004d3d3c on a spectator tests one fixed power list (player
+                    # 0's): ActivateTowerBoost / ActivateBloonBoost assert and return, only the tracker counts the use
+                    add(t, s, A.ActivatePower(pname), tracker_only=True)
+                    notes.append(f"tick {t}: power {pname} used by player {s} is not in player "
+                                 f"{MIRROR_POWER_LIST_SLOT}'s loadout: no effect on the mirror (tracker only)")
                     continue
                 if _is_track_power(gd, pname):
                     # [rhs] the power tower fires once and is destroyed in its placement tick (FireWeaponAndDestroy),
@@ -546,6 +573,17 @@ SACRIFICE_WINDOW = 2
 #: frames, after the field's step): Battles TV trace btdb_20261017_170603 tick 1965, the Monkey Acid blob listed in
 #: its first frame first collides one tick later (pierce 35 vs 26 and 10 glues when applied before the step)
 MIRROR_LATE_POWER_CATEGORIES: frozenset[str] = frozenset({"Track"})
+#: [spec-check] power categories whose activation a spectator gates with ``CGameScreen::CheckPlayerHasPower``
+#: @0x1004d3d3c (called first by ActivateTowerBoost @0x1004d44d9 and ActivateBloonBoost @0x1004d4ecc; on failure both
+#: _NKAssert and return, so no task is fired while the tracker already counted the use). For a non-local player the
+#: check ignores the player argument and looks the power up in ONE player's list (``CGameScreen+0xa60 + i*0x330``,
+#: ``i = (+0x308 == 0)``), on a spectator player 0's (:data:`MIRROR_POWER_LIST_SLOT`). Mine trace
+#: btdb_20261017_163720: player 0's Tower Boosts (10817, 18570; not in player 1's loadout) fire a
+#: ``CApplyTowerModifierTask`` in the tracker's frame; player 1's Range Boost at 21218 (not in player 0's loadout)
+#: fires nothing through the end of the trace (21249): the Tack keeps cooldown 1.51 and range 55.
+MIRROR_CHECKED_POWER_CATEGORIES: frozenset[str] = frozenset({"Tower", "Bloon"})
+#: [spec-check] the player whose power list a spectator's CheckPlayerHasPower reads (see above)
+MIRROR_POWER_LIST_SLOT = 0
 #: [spec-collect] largest |text effect - pickup| (game px) for a mirror collection
 MIRROR_COLLECT_TOL = 3.0
 #: [spec-empty] a new bloon within this track distance of a vanished one is its child (a pop or a regrow)
