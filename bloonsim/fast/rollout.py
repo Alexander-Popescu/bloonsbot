@@ -81,7 +81,7 @@ class Rollout:
     """See the module docstring. ``copy=False`` adopts ``state`` (it then belongs to the Rollout)."""
 
     __slots__ = ("gd", "_ms", "_sim", "_dirty", "_match", "python_ticks", "native", "options", "_py_i", "_sim_i",
-                 "require_native", "fallback_counts", "_why", "stopped")
+                 "require_native", "fallback_counts", "_why", "stopped", "_stop", "_stop_pack")
 
     def __init__(self, state: "MatchState", gd: "GameData", *, copy: bool = True, native: bool = True,
                  options: dict[str, Any] | None = None, require_native: bool | None = None) -> None:
@@ -104,6 +104,8 @@ class Rollout:
         self._why: FallbackReason | None = None
         #: [C3] the StopWhen condition that ended the last ``step`` ("lives0", "lives1", "round", "queue"), else None
         self.stopped: str | None = None
+        self._stop: StopWhen | None = None  # [C5] the last StopWhen and its packed tuple (reused while identical)
+        self._stop_pack: tuple | None = None
         if not native:
             self._why = FallbackReason("disabled", "Rollout(native=False)")
         elif not available():
@@ -198,6 +200,8 @@ class Rollout:
         r.require_native = self.require_native
         r._why = self._why
         r.stopped = None
+        r._stop = self._stop
+        r._stop_pack = self._stop_pack
         r._match = None
         r._py_i = self._py_i
         r._sim_i = self._sim_i
@@ -243,9 +247,26 @@ class Rollout:
     def step(self, n: int = 1, *, stop: StopWhen | None = None) -> int:
         """Run up to ``n`` ticks (stops when the match ends, or [C3] when a ``stop`` condition holds before a tick:
         :attr:`stopped` then names it); returns the ticks run."""
-        done = 0
         self.stopped = None
-        sp = stop.pack() if stop is not None else None
+        if stop is None:
+            sp = None
+        elif stop is self._stop:
+            sp = self._stop_pack
+        else:
+            sp = self._stop_pack = stop.pack()
+            self._stop = stop
+        sim = self._sim
+        done = 0
+        if sim is not None and n > 0:  # [C5] the common case in one native call
+            done, code = sim.step(n, False, sp)
+            if done:
+                self._dirty = True
+            if code == 0 or code == 1:
+                return done
+            if code == 3:
+                self.stopped = self._hit_native(stop) if stop is not None else None
+                return done
+            # code 2 (a due action needs the Python engine): the loop below runs that tick
         while done < n:
             if self._sim is None and not self._attach():
                 if self._ms.result is not None:
