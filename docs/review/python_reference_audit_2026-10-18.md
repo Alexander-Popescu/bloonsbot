@@ -32,7 +32,7 @@ Verdict scale: **matches game** (binary and/or trace agree with Python on everyt
 | 12 | orphan sentry draws `clock_seed` | matches game (value is unobservable) | optional cleanup |
 | 13 | `round.active` never cleared after round 1 | matches game (binary + 3 traces) | none |
 | 14 | Overclock Range 12.5 vs "Range 20" | matches game (file 20 x 0.625) | doc fix (B-130) |
-| E1 | Red Hot Spikes camo | probably wrong (known, kept for goldens) | fix + goldens; recording R1 |
+| E1 | Red Hot Spikes camo | probably wrong (known, kept for goldens) | fix + goldens; recording R1 (**applied** 2026-10-18) |
 | E2 | Lightning Bolts first-bolt target | unverifiable | lldb read or recording R5 |
 | E3 | Ninja Sabotage timer one tick (swamp 11896) | unverifiable | forced-bloon replay test T3 |
 | E4 | leak-path DeleteBloon Remove | matches game for 6.24 data | none |
@@ -367,6 +367,11 @@ track powers already use it.
 
 **Action.** Fix: drop RHS from `LEGACY_CONTEXT_POWERS`, regenerate the goldens, move `semantics-v1`. Confirm with
 recording R1.
+
+**Status.** Applied 2026-10-18 (branch `fix-rhs`): `LEGACY_CONTEXT_POWERS` is empty, the RHS pile gets the full
+`power_context` (weapon task reference, `can_hit_camo` True; test `test_red_hot_spikes_hits_camo`). Only the
+`easy_vs_meta` golden changed (from tick 3000: the two piles' digested `task_ref` / `can_hit_camo`; no camo bloon
+touches them, bloons and pierce identical). Recording R1 still open.
 
 ### E2. Lightning Bolts first-bolt target
 
