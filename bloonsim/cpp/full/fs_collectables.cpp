@@ -532,8 +532,7 @@ static void random_fire_sub_tasks(Ctx& c, const TaskNode& n, TCtx& t, ColTask& s
             bool same = px == ox && py == oy;
             if (!same) {
                 ct.has_heading = true;
-                ct.heading = heading_to(ox, oy, px, py);
-            }
+                ct.heading = heading_to(ox, oy, px, py);            }
             // [tv2-farm] each child gets FireAt(origin, dir = the random offset itself)
             ct.has_dir = true;
             ct.dir_x = offx; ct.dir_y = offy;
