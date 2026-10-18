@@ -169,6 +169,9 @@ def main() -> None:
                     help="build even if the compiler major version / flags differ from bloonsim/cpp/TOOLCHAIN.json")
     ap.add_argument("--pin-toolchain", action="store_true",
                     help="rewrite bloonsim/cpp/TOOLCHAIN.json from the installed compiler, then build")
+    ap.add_argument("--profile", action="store_true",
+                    help="[C4a] _cfull only: compile the FS_PROFILE phase / kernel timers (_cfull.prof_reset / "
+                         "prof_table); a measuring build, never for training")
     a = ap.parse_args()
     cxx = compiler()
     if a.pin_toolchain:
@@ -183,12 +186,16 @@ def main() -> None:
         smoke("bloonsim._ccore", OUT, drift if not a.check_only else "", built=not a.check_only)
     if a.only in (None, "full"):
         if not a.check_only:
+            verdict = "pinned" if not drift else f"DRIFT: {drift}"
+            if a.profile:
+                verdict += "; FS_PROFILE timers"
             info = tc.build_info(cur, abi=tc.read_expected_abi(ABI_SOURCES["bloonsim._cfull"]),
-                                 verdict="pinned" if not drift else f"DRIFT: {drift}", debug=a.debug,
+                                 verdict=verdict, debug=a.debug,
                                  sources_hash=tc.sources_sha256(),
                                  built=datetime.datetime.now().isoformat(timespec="seconds"))
             stamp = tc.c_string_define(STAMP_DEFINE, json.dumps(info, sort_keys=True, separators=(",", ":")))
-            build(a.debug, FULL_SRC, FULL_OUT, numpy_inc=False, defines=[stamp], cxx=cxx)
+            defines = [stamp] + (["-DFS_PROFILE"] if a.profile else [])
+            build(a.debug, FULL_SRC, FULL_OUT, numpy_inc=False, defines=defines, cxx=cxx)
         check_no_fma(FULL_OUT)
         smoke("bloonsim._cfull", FULL_OUT, drift if not a.check_only else "", built=not a.check_only)
 

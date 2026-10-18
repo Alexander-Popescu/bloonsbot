@@ -1480,6 +1480,147 @@ The gap to close is ~175× at round 20 and ~330× at round 30 against the Python
   reached, because the meta mirror ends by lives first.
 - **Peak counts** are 30-tick samples and can miss shorter spikes.
 
+### 10.9 C4a: hot-loop breakdown before / after (2026-10-18, branch `cpp-perf`)
+
+C4a makes the native full tick faster without changing a single result: every change keeps the reference's float32
+operations in their order (no FMA, `-ffp-contract=off`), its tie rules and its container orders. The gates after
+every step: the zoos strict every-tick equal (`tools/diff_engines.py --strict --every 1 --ticks 1800`; at the end
+53: the 28 of wave 2, groups 0 / 5 / 7, idle, tasks_timers, tasks_chain, tasks_weapons, tasks_spawn, ice, ice_viral,
+ice_shards, glue_rs, sub_rs, phoenix, supply_drop, carrier, air_sale and power_meta / track / bloon / mega / instant /
+live / eco / sabotage), `tests/fast` + `tests/conformance` + `tests/ci -m "not slow"` (291 + 1205 passed, 23
+xfailed at the end), the slow native sweeps (77 passed, before the merges), and `tools/diff_streams.py --preset fast`
+(every stream equal, exit 0). No Python engine change, no golden change. ABI 17 (internal state only: the export is
+unchanged).
+
+**Throughput, final (every package merged: main 6e34d7f against cpp-perf; ticks/s, both fields, one core, Apple
+M-series, `bench_sim.py training --engines cpp_full --kinds meta,fields --cache-dir <fresh>`, step without
+players).** "Before" is main 6e34d7f built and run on the same machine with the same fresh snapshot cache minutes
+earlier; every board below is native on both sides.
+
+| board | before (main 6e34d7f) | after (cpp-perf) | × |
+|---|---|---|---|
+| meta r5 (6 maps) | 131k–205k (median 178k) | 245k–415k (median 323k) | 1.8–2.0 |
+| meta r12 (6 maps) | 117k–140k | 229k–274k | 1.8–2.1 |
+| meta r20 hydro_dam / interchange / mine / park / the_rift | 56.9k / 53.0k / 62.2k / 62.9k / 51.2k | **103.6k / 95.5k / 102.3k / 109.2k / 93.9k** | 1.6–1.8 |
+| meta r30 interchange / mine / park / the_rift (18–24 towers, up to 330 bloons) | 19.9k / 20.6k / 16.4k / 19.8k | **37.6k / 41.1k / 34.6k / 40.9k** | 1.9–2.1 |
+| dense (round 28) | 27.4k | **60.1k** | 2.2 |
+| zoo (round 25, 12 towers, 213 bloons) | 33.8k | **82.4k** | 2.4 |
+| idle | 708k | **1.05M** | 1.5 |
+| fork + rollout, meta r20 (5 maps) | 81k–106k | 137k–175k | 1.6–1.8 |
+| fork + rollout, meta r30 interchange / mine / park / the_rift | 26.2k / 43.8k / 28.8k / 26.5k | 47.2k / 74.9k / 54.7k / 51.8k | 1.7–2.0 |
+| both scripted players every 6 ticks, median | 2,735 | 2,873 | (the players' Python dominates) |
+| `Rollout.clone` (median) | 25 µs | 12 µs | 2.1 |
+| `cbreak` zoo / idle, 6,000 ticks (after the package 3 / Ice merge) | – | 93k / 1.18M | |
+
+swamp r20 / r30 and hydro_dam r30 are never reached (the meta mirror ends by lives). Earlier, before the merges (ABI
+11, the pre-package-3 engine), the same work measured: zoo 34k (main a21011e) → 61k (C4a part 1, c8480e9) → 82k; meta
+r5 134k–199k → 253k–420k; r12 113k–138k → 237k–273k; idle 679k → 1.00M.
+
+**Late boards (the real targets now that rounds 20–30 and `dense` run natively).** Profile build, µs per tick:
+
+| | meta park r30 | meta mine r30 | dense |
+|---|---|---|---|
+| tick (profile build) | 36.4 | 33.0 | 21.8 |
+| BLOONS (grid / move / pops / compaction / statuses) | 11.3 (3.2 / 2.2 / 1.8 / 1.4 / 0.8) | 9.4 (2.1 / 1.5 / 1.9 / 1.2 / 1.0) | 7.0 (2.0 / 1.6 / 0.6 / 0.6 / 0.7) |
+| TOWERS (weapon slots; First / Last scan) | 17.4 (54; 9.8) | 16.4 (68; 7.2) | 11.6 (36; 6.6) |
+| per scan: cells / rows / eligibility tests | 15 / 29 / 19 | 8 / 19 / 15 | 16 / 23 / 14 |
+| TASKS (collision) | 6.9 (2.2) | 6.3 (2.5) | 2.6 (0.6) |
+| operator new per tick | 68 | 78 | 31 |
+
+TOWERS is half of a late tick: ~200 ns per First / Last scan, most of it the eligibility tests of rows that sit in a
+visited cell but fail the range or camo test (~19 per scan at park r30), then ~55 ns of state machine per slot.
+BLOONS grows with the bloon count (grid ~10 ns, move ~7 ns, compaction ~4 ns per bloon), and the pops of 330-bloon
+fields allocate (the children's hit rings / ancestors / histories are state). The 100k target on a round-30 board
+needs another ~3×: the next steps are a cheaper eligibility walk (per-cell addon bounds, rows of a cell fully inside
+the range skip the range test), compaction folded into the grid build, and pooled row vectors for the children.
+
+**Per-kernel profile, zoo (before the merges: c8480e9 against d175e85; 1,800 ticks, `build_core.py --only full
+--profile`, µs per tick, both fields).** The
+timers cost about 20 ns per scope (the profile build runs the zoo at 15.4 µs/tick against 12.3 µs plain), so the
+small per-call numbers carry that overhead.
+
+| phase / kernel | c8480e9 | final | per call c8480e9 → final | what changed |
+|---|---|---|---|---|
+| tick | 18.8 | 15.4 | | |
+| BLOONS | 6.79 | 6.32 | | |
+| &nbsp;&nbsp;build_grid | 2.30 | 2.27 | 1,147 → 1,133 ns | (C4a part 1: counting sort, cell table, row keys) |
+| &nbsp;&nbsp;bloon move | 2.04 | 2.00 | 1,024 → 1,005 ns | (part 1: route buckets) |
+| &nbsp;&nbsp;pops / leaks / regrows | 0.97 | 0.50 | 862 → 446 ns, 17.1 → 3.2 allocations | children ids, levels, survivors, new rows in scratch buffers; the parent's ring / history read in place; one column resize per appended batch |
+| &nbsp;&nbsp;bloon compaction | 0.60 | 0.60 | | (tried memmove runs: slower with the many short runs a pop leaves; kept row by row) |
+| TOWERS | 7.80 | 5.84 | | |
+| &nbsp;&nbsp;process_weapon | 7.32 | 5.35 | 458 → 335 ns | the per-tick aim kept unevaluated (below); in-place flag writes |
+| &nbsp;&nbsp;find_weapon_target | 5.37 | 4.14 | 336 → 259 ns | |
+| &nbsp;&nbsp;First / Last scan | 3.61 | 2.40 | 301 → 200 ns; cells 236 → 187, rows 327 → 223, eligibility tests 161 → 86 per tick | non-empty cells only (cell jumping), range-circle pruning |
+| &nbsp;&nbsp;fire | 1.10 | 0.38 | 1,480 → 516 ns | the spawned task built in place, no private dict |
+| TASKS | 3.09 | 2.50 | | |
+| &nbsp;&nbsp;projectile collide | 1.97 | 1.51 | 182 → 140 ns | candidates, masks, circle and line test in one pass |
+| &nbsp;&nbsp;spawn_projectile | 0.80 | 0.11 | 488 → 68 ns, 9.9 → 1.7 allocations | lazy private dict, in-place construction |
+| CLEAN_TARGETS | 0.50 | 0.19 | 252 → 96 ns | dead tasks removed by shifting the shorter side |
+| operator new per tick | 44.1 | 20.6 | | |
+
+The same build on `z:air_target` (32 towers, 177 Target projectiles): 25.1k → 30.9k ticks/s plain; TASKS is
+there 42 µs/tick of which the Target movement is ~113 ns per projectile (three atan2, a cos / sin and a sqrt per
+tick, all needed for the exact heading) and AIRCRAFT ~16 µs (left alone: the aircraft code is being reworked on
+`cpp-air2`).
+
+**What changed, per kernel (since c8480e9; part 1 is listed at the end).**
+
+- *Projectile private dict (`Projectile::lazy_priv`).* A native spawn stores none of the keys `spawn_projectile`
+  builds (radius, collision, on_hit, on_term, dmg_type, dmg_types, only_target, ignore_status, filter,
+  underground_ok, lifetime, terminate_on_zero, remove_on_round_end, grows_on_round_end, term_tasks_only_at_zero,
+  terminate_on_tower_removed, only_past_cutoff, weapon_slot, the RBE keys, mv): they are the TaskNode's constants and
+  typed mirrors that never change after the spawn (rbe_cur is mirrored in `mv.rbe_cur`), so `proj_priv_to_py`
+  rebuilds them in the spawn's order. `priv` keeps only the keys added after "mv" (hid, payload_fired, wpos,
+  weapon_detached, gone_tower) in insertion order; "wpos" is a placeholder there, valued (wx, wy) on export. The two
+  readers of a spawn-built key go through the mirror (`proj_term_on_tower_removed`, rbe_cur). An imported projectile
+  keeps its whole dict.
+- *Spawn in place.* The Task is constructed at the end of the live deque `add_live_task` would use, so a spawn moves
+  no 1 KB Task; a ReturnToSender projectile (whose StartOnTarget collision runs sub-tasks that must be appended
+  before it) is still built aside and appended last. A native MotionCurve keeps its curves as numbers only, the
+  Python tuples are built on export.
+- *Collision.* One pass over the candidate cells does the masks, the circle test and, when the circle misses, the
+  CircleToLine sweep test; each is a pure test of the row, so the hits are the reference's in its order.
+- *Grid scans.* A window column's cells are consecutive keys, so their rows are one range of the grid: the scan jumps
+  from a cell's first row to the next cell (`cell_start[key + 1]`) instead of probing every window cell; the global
+  scan likewise. While no bloon moved since the build, a cell whose rectangle is farther than f32(r) + max
+  |hit_addon| (1e-5 relative + 1 unit of slack; border cells extend to infinity, keys are clipped) is skipped: it
+  holds no row that passes the range test, so the walk over the other cells and the pick are unchanged.
+- *Weapon aim.* `WeaponState.aim_angle` is re-aimed every tick but read only by Fire and the export:
+  `WeaponSt::set_aim_to` keeps the two points and `aim()` evaluates the same `atan2(x1 - x0, -(y1 - y0))` when read.
+  The field is renamed (`aim_v`) so code merged later that reads it directly fails to compile.
+- *Pops, CLEAN_TARGETS, scratch.* Pops lease their buffers; `flush` resizes the columns once per batch; dead tasks are
+  removed by moving the live tasks after the first dead one or the live tasks before the last dead one (then popping
+  the front), whichever is fewer, same survivors in the same order; scratch leases take one thread_local lookup; the
+  bloon store is filtered in place; `dset_fl` / `dset_bo` overwrite a flag of the same kind in place.
+- *Part 1 (c8480e9 and before):* the `FS_PROFILE` profiler, per-thread scratch buffers, the counting-sort grid with
+  the per-cell start table (48+ bloons) and per-row keys, `rows_in_range` by cells, in-scan eligibility for the
+  First / Last / global scans, bucketed route segments, column compaction, plain float conversions, collision ranges
+  from the cell table, in-place `wpos`, no PyObject traffic per spawn, the atomic insertion stamp, the lazy Rollout
+  template.
+
+**Exactness traps (read before touching these kernels).**
+
+- *The grid's `moved` flag.* Statuses and the ReturnToSender pull write bloon positions after the grid build. Every
+  shortcut that trusts a row's cell (the cell windows of `rows_in_range`, the circle pruning of the scans, the per-row
+  distance / RBE keys) must check `g.moved` and fall back to the reference walk; a missed check changes a target only
+  on the rare tick where a moved bloon crosses a cell edge, so the zoos alone do not catch it.
+- *Per-build row keys.* `gd2e` / `grbe` are the distance-to-end and RBE of each grid row at the build; they are valid
+  only until a bloon moves (same flag) and only for the row order of that build.
+- *Nested scratch leasing.* A collision can spawn and process another projectile, a spotter search runs inside a
+  weapon: a lease must be a scope (`Scratch<T>`), released in LIFO order, never kept across a call that may lease the
+  same type, and never resized through a stale reference after a nested lease.
+- *Dict insertion order.* A lazily built dict must give the export the reference's key order: spawn-built keys
+  first, then later keys in the order they were added (payload_fired before hid on a StartOnTarget spawn), wpos at
+  its first write.
+- *Deque order of spawned tasks.* Constructing a task in place is only exact when nothing between the slot's creation
+  and the end of the spawn appends to the same deque (ReturnToSender is excluded for that reason).
+
+**Where the zoo's time goes now (plain build, ~12.3 µs/tick at 1,800 ticks).** Roughly BLOONS 5.2 µs (grid 1.9,
+move 1.7, compaction 0.5, pops 0.4), TOWERS 4.6 µs (16 weapon slots: ~150 ns of scan, ~130 ns of state machine,
+flags and libm per slot), TASKS 2.0 µs (collision ~110 ns per projectile), the rest 0.4 µs. The next steps with
+measured value: the grid build (counting sort over 386 cells per side per tick), the weapon slot overhead, and the
+Target movement's libm calls.
+
 ### 10.10 C5: process pool and GIL (2026-10-18, branch `cpp-proc`)
 
 **Pool API (`bloonsim/match/pool.py`).** `run_matches(jobs, workers=None, *, gd, root, mode, ruleset,

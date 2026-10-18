@@ -97,7 +97,7 @@ struct StatusTick {
     double factor = 1.0;
     bool stop = false;
     i64 extra = 0;
-    std::vector<double> scales;
+    SmallVec<double, 8> scales;  // [C4a] inline storage (was a std::vector: one allocation per status bloon per tick)
     bool no_effect = true;
 };
 

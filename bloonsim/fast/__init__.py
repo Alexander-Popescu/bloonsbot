@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from bloonsim.match.config import MatchConfig
 
 #: ABI of bloonsim/cpp/full this Python code calls; a stale build is ignored
-ABI = 16
+ABI = 17
 
 #: why ``lib`` is None ("" when the extension loaded)
 LOAD_ERROR = ""

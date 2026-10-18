@@ -54,15 +54,14 @@ u64 next_stamp() { return stamp(); }
 //   * tower removal (sale, sub-tower lifetime): make_gone_tower imports bloonsim.engine.status and builds a
 //     GoneTower object stored in the private dict of the tower's projectiles;
 //   * CreateTower: spec_for may call the Python spec compiler;
-//   * projectiles: every spawn copies Vals owning Python objects (the on_hit_v / on_term_v / dmg_types_v /
-//     ignore_status_v / filter_v / rbe_filter_v / move_type_v tuples of the shared static Data) into the private
-//     dict (Py_INCREF), every dead projectile drops them (Py_DECREF); tower flags, weapon / projectile private
-//     dicts, status params, modifier values may hold such OBJ Vals too;
+//   * projectiles: [C4a] a native spawn no longer copies the spec's Python tuples (the spawn-built private keys are
+//     rebuilt from the TaskNode on export: Projectile::lazy_priv); imported projectiles still hold
+//     them, and tower flags, weapon / projectile private dicts, status params, modifier values may hold OBJ Vals;
 //   * interning a string not seen before (the global intern table and a new Python str), e.g. the first run of a
 //     `static int k = intern("...")`;
 //   * the speed-table memo of the shared Data (Data::speed_table, written on the first tick of a new round);
-//   * the global dict-insertion stamp counter (fs_bloons.cpp g_stamp, a plain u64: two ticks running at once in two
-//     threads could hand out a stamp twice or make it go backwards, which reorders exported dicts).
+//   * (fixed in C4a: the dict-insertion stamp counter fs_bloons.cpp g_stamp is atomic, so parallel ticks draw
+//     distinct per-thread increasing stamps).
 // So a field with towers, live tasks or bloon statuses always steps with the GIL (removing the PyObject* from the
 // live state is the C4 runtime-layout work). A run without them (bloons, rounds, spawning, sends, income, network)
 // is stepped with the GIL released: the strings it may intern are interned at module init (PREWARMED), the speed
@@ -72,7 +71,8 @@ u64 next_stamp() { return stamp(); }
 // call that may write engine globals or a shared Data (imports, submit, Data.add_*) holds it, and waits for it with
 // the GIL released (a thread holding the GIL never blocks on the lock, so the holder always gets the GIL back). So
 // a GIL-free chunk lets other Python threads run (players, observations, I/O) while one Sim steps, but two Sims
-// never tick at the same time: parallel engine threads need a per-State stamp counter and the C4 layout. Training
+// never tick at the same time: parallel engine threads need the rest of the C4 layout (the stamp counter is atomic
+// since C4a; the FS_PROFILE timers of a profile build are not thread-safe). Training
 // parallelism is processes (bloonsim/match/pool.py). Nested sections of one thread (a GIL-held tick calling the
 // spec compiler, which calls Data.add_spec) do not relock. gil_stats() counts the ticks run each way and any
 // string interned without the GIL (must stay 0).
@@ -704,7 +704,12 @@ static PyObject* mod_reset_gil_stats(PyObject*, PyObject*) {
     Py_RETURN_NONE;
 }
 
+static PyObject* mod_prof_reset(PyObject*, PyObject*);  // [C4a] FS_PROFILE timers (defined below)
+static PyObject* mod_prof_table(PyObject*, PyObject*);
+
 static PyMethodDef MODULE_METHODS[] = {
+    {"prof_reset", (PyCFunction)mod_prof_reset, METH_NOARGS, "[C4a] clear the FS_PROFILE timers"},
+    {"prof_table", (PyCFunction)mod_prof_table, METH_NOARGS, "[C4a] FS_PROFILE timer table (None without FS_PROFILE)"},
     {"gil_stats", (PyCFunction)mod_gil_stats, METH_NOARGS,
      "[C5] {nogil_ticks, gil_ticks, nogil_chunks, intern_violations, release}: ticks stepped without / with the GIL."},
     {"set_release_gil", (PyCFunction)mod_set_release_gil, METH_O,
@@ -717,6 +722,58 @@ static PyMethodDef MODULE_METHODS[] = {
 // ------------------------------------------------------------------------------------------------------------
 // module
 // ------------------------------------------------------------------------------------------------------------
+
+#ifdef FS_PROFILE
+// [C4a] count the module's heap allocations (profile builds only; -fvisibility=hidden keeps the replacement local)
+void* operator new(size_t n) {
+    fs::g_prof.calls[fs::PR_CNT_ALLOC]++;
+    void* p = std::malloc(n ? n : 1);
+    if (!p) throw std::bad_alloc();
+    return p;
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
+#endif
+
+namespace fs {
+// [C4a] FS_PROFILE timers (fs_prof.h): prof_reset() clears them, prof_table() -> str (None without FS_PROFILE)
+static PyObject* mod_prof_reset(PyObject*, PyObject*) {
+#ifdef FS_PROFILE
+    fs::g_prof = fs::ProfAcc{};
+#endif
+    Py_RETURN_NONE;
+}
+static PyObject* mod_prof_table(PyObject*, PyObject*) {
+#ifdef FS_PROFILE
+    static const char* names[fs::PR_N] = {
+        "tick", "apply_actions", "network", "round_start_timers", "BLOONS", "TASKS", "TOWERS", "ROUND_SPAWNING",
+        "AIRCRAFT", "CLEAN_TARGETS", "rest (profile/round end/income)", "  build_grid", "  select_target",
+        "  rows_in_range", "  filter", "  find_target", "  scan_distance_grid", "  process_weapon", "  fire",
+        "  process_projectile", "  projectile move", "  projectile collide", "  apply_damage", "  tick_statuses",
+        "  bloon move", "  pops / leaks / regrows", "  spawn_projectile", "  bloon compaction", "  find_weapon_target", "  # scan cells", "  # scan rows", "  # eligibility tests", "  # operator new"};
+    const fs::ProfAcc& a = fs::g_prof;
+    double ticks = a.ticks ? (double)a.ticks : 1.0;
+    std::string out;
+    char line[200];
+    std::snprintf(line, sizeof line, "%-34s %10s %10s %12s %11s\n", "phase / kernel", "us/tick", "calls/tick", "ns/call",
+                  "allocs/tick");
+    out += line;
+    for (int i = 0; i < fs::PR_N; i++) {
+        if (!a.calls[i]) continue;
+        std::snprintf(line, sizeof line, "%-34s %10.3f %10.2f %12.1f %11.2f\n", names[i], a.ns[i] / ticks / 1000.0,
+                      (double)a.calls[i] / ticks, a.ns[i] / (double)a.calls[i], (double)a.allocs[i] / ticks);
+        out += line;
+    }
+    std::snprintf(line, sizeof line, "ticks: %llu (sizeof Task %zu, Projectile %zu, Tower %zu, Val %zu)\n",
+                  (unsigned long long)a.ticks, sizeof(fs::Task), sizeof(fs::Projectile), sizeof(fs::Tower),
+                  sizeof(fs::Val));
+    out += line;
+    return PyUnicode_FromString(out.c_str());
+#else
+    Py_RETURN_NONE;
+#endif
+}
+}  // namespace fs
 
 static PyModuleDef MODULE = {PyModuleDef_HEAD_INIT, "_cfull", "bloonsim full-tick C++ engine", -1, fs::MODULE_METHODS};
 
@@ -775,7 +832,9 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // TT3_REMOVE_STATUS); 15: [package 8] spec "power" entry (+ "mega" / "target" / "instant" / "fot_retarget"),
     // TowerModifier modify_moving, ("sabotage_profile" / "fireovertime" / "screenwipe", ...) live tasks, power node
     // fields and "obj", the live tuples' embedded spec, add_map's shield points (fs_powers.cpp); 16: [package 6+]
-    // AirState curves / custom_path, AirSpec duration, node "launch", projectile gone_tower as a shared GoneTower
-    PyModule_AddIntConstant(m, "ABI", 16);
+    // AirState curves / custom_path, AirSpec duration, node "launch", projectile gone_tower as a shared GoneTower;
+    // 17: [C4a] projectile private dict built on export (lazy_priv), weapon aim kept unevaluated (aim_v / aim()),
+    // the hot-loop work of PERFORMANCE.md 10.9
+    PyModule_AddIntConstant(m, "ABI", 17);
     return m;
 }
