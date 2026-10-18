@@ -109,7 +109,7 @@ class _Econ:
 
     @property
     def any(self) -> bool:
-        return bool(self.banana_round_hi or self.bank_deposit_hi or self.income_hi or self.rate_hi)
+        return bool(self.banana_round_hi or self.bank_deposit_hi or self.inc_hi or self.rate_hi)
 
 
 @dataclass(slots=True)
@@ -250,7 +250,7 @@ class OpponentBelief:
         self.min_income = float(r.min_give_cash_amount)
         self.max_income = float(r.max_give_cash_amount)
         self.ledger_lo = self.ledger_hi = float(r.initial_cash)
-        self.income_lo = self.income_hi = float(r.initial_income)
+        self.inc_lo = self.inc_hi = float(r.initial_income)
         self.towers: dict[int, _Tower] = {}
         self.sold_x_hi = 0.0
         self.rate_hi_accrued = 0.0
@@ -318,7 +318,7 @@ class OpponentBelief:
             self.cash_seen = float(obs.opponent.cash)
         if obs.opponent.income is not None:
             self.income_seen = float(obs.opponent.income)
-            self.income_lo = self.income_hi = self.income_seen
+            self.inc_lo = self.inc_hi = self.income_seen
         self.round = int(obs.round)
         self.last_tick = obs.tick
 
@@ -336,8 +336,8 @@ class OpponentBelief:
                 self._round_start(events[ei][1])
                 ei += 1
             else:
-                self.ledger_hi += self.income_hi
-                self.ledger_lo += self.income_lo
+                self.ledger_hi += self.inc_hi
+                self.ledger_lo += self.inc_lo
                 pi += 1
         self._paid_until = max(self._paid_until, tick)
 
@@ -353,9 +353,9 @@ class OpponentBelief:
                 t.econ = e = tower_econ(self.gd, t.type_name, t.p1, t.p2, round_index)
             self._credit_round(t)
             if e.income_hi:
-                self.income_hi = self._clamp(self.income_hi + e.income_hi)
+                self.inc_hi = self._clamp(self.inc_hi + e.income_hi)
                 if t.round_starts_seen >= 1:
-                    self.income_lo = self._clamp(self.income_lo + e.income_lo)
+                    self.inc_lo = self._clamp(self.inc_lo + e.income_lo)
             t.round_starts_seen += 1
 
     def _credit_round(self, t: _Tower) -> None:
@@ -400,8 +400,8 @@ class OpponentBelief:
         lo, hi, e_lo, e_hi = self._wave_effect(w, self._paid_until)
         self.ledger_lo += lo
         self.ledger_hi += hi
-        self.income_lo = self._clamp(self.income_lo + e_lo)
-        self.income_hi = self._clamp(self.income_hi + e_hi)
+        self.inc_lo = self._clamp(self.inc_lo + e_lo)
+        self.inc_hi = self._clamp(self.inc_hi + e_hi)
 
     def _board(self, towers: Any, round_index: int) -> None:
         seen = set()
@@ -498,8 +498,8 @@ class OpponentBelief:
             return Bound(self.income_seen, self.income_seen)
         _, _, olo, ohi = self._open()
         _, _, hlo, hhi = self._hidden()
-        lo = self._clamp(self.income_lo + olo + hlo)
-        hi = self._clamp(self.income_hi + ohi + hhi)
+        lo = self._clamp(self.inc_lo + olo + hlo)
+        hi = self._clamp(self.inc_hi + ohi + hhi)
         return Bound(min(lo, hi), hi)
 
     def staleness_s(self) -> float:

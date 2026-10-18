@@ -122,10 +122,10 @@ def test_opponent_model_and_belief(gd):
     m = _short_match(gd, me, opp, max_round=4)
     true = m.state.players[1]
     model = me.model
-    assert model.sends_seen > 0 and model.towers
-    # sends still queued or in flight are invisible: the estimate may be above the truth by their cost only
-    assert abs(model.income_est - true.income) <= 40.0
-    assert model.cash_est >= true.cash - 150.0
+    # the interval belief (decision/belief.py): sends inferred from the bloons on our track, true upper bounds
+    assert model.sends.waves and model.towers
+    assert true.income <= model.income().hi + 1e-6
+    assert true.cash <= model.cash().hi + 1e-6
     b = build_belief(m.state, gd, 0, model, me.scfg)
     assert b.players[1].cash == pytest.approx(model.cash_hi(me.scfg.opp_cash_margin, me.scfg.opp_cash_abs))
     assert all(a.player == 0 for a in b.pending_actions)

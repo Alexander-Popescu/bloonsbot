@@ -110,6 +110,9 @@ class SearchPlayer(ScriptedPlayer):
     # ------------------------------------------------------------------ lifecycle
     def _init_search_state(self) -> None:
         self.model: Any = None
+        self._checkpoints: list[Any] = []  # checkpoints.Checkpoint, latest schedule (checkpoint_reserve)
+        self._cp_plan: Any = None
+        self._next_cp = 0
         self._due: list[_Due] = []
         self._kill: KillOrder | None = None
         self._defence: DefenceOrder | None = None
@@ -146,7 +149,12 @@ class SearchPlayer(ScriptedPlayer):
         if self._executor is None:
             self._executor = InlineExecutor()
         gd = self._gd_()
-        self.model = OpponentModel(gd, info.player)
+        if self.scfg.belief == "interval":
+            from bloonsim.decision.belief import OpponentBelief
+
+            self.model = OpponentBelief(gd, info.player, map_name=info.map_name, map_side=info.my_map_side)
+        else:
+            self.model = OpponentModel(gd, info.player)
 
     def _gd_(self) -> "GameData":
         if self._gd is None:
@@ -184,6 +192,11 @@ class SearchPlayer(ScriptedPlayer):
             except Exception as e:  # noqa: BLE001 - robustness: the plan goes on without the search
                 self._note(f"tick {obs.tick}: search failed: {type(e).__name__}: {e}")
                 self.orders.append(f"t{obs.tick} search_error {type(e).__name__}")
+        if self.scfg.checkpoint_reserve and self._match is not None:
+            try:
+                self._checkpoint_think(obs)
+            except Exception as e:  # noqa: BLE001 - robustness: no reserve rather than no player
+                self._note(f"tick {obs.tick}: checkpoints failed: {type(e).__name__}: {e}")
         budget = _Budget(float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending))
         out: list[_Pending] = []
         self._update_alert(obs)
@@ -195,6 +208,8 @@ class SearchPlayer(ScriptedPlayer):
             if not defending:
                 self._build(obs, budget, out)
             if not defending and obs.tick > self._danger_until:
+                if self.scfg.checkpoint_reserve:
+                    budget.reserve += self._checkpoint_reserve(obs)  # R(t): eco only above it (B2)
                 self._eco(obs, budget, out)
         self._bananas(obs, out)
         self._pending.extend(out)
@@ -595,6 +610,91 @@ class SearchPlayer(ScriptedPlayer):
         extra = [c for c in out if c.kind != "plan"]
         keep = plan[: cfg.fix_max_plan_steps] + extra
         return keep[: max(1, cfg.fix_candidates)]
+
+    # ------------------------------------------------------------------ checkpoints (B2, flag checkpoint_reserve)
+    def _checkpoint_plan(self, obs: "Observation", belief: Any) -> Any:
+        """The base plan's next defence steps (one action each, in plan order) for the checkpoint evaluation."""
+        from bloonsim.analysis.eco import step_cost
+        from bloonsim.decision.checkpoints import BotPlan, PlanStep
+
+        gd = self._gd_()
+        econ = set(self.cfg.defence.economy_towers)
+        out: list[Any] = []
+        acts: list[Any] = []
+        placed: set[str] = set()
+        prev = 0.0
+        for i, s in enumerate(self.cfg.build):
+            if len(out) >= self.scfg.checkpoint_plan_steps:
+                break
+            if self._step_skipped[i] or self._step_done[i] or self._step_is_done(i, obs):
+                continue
+            if s.kind == "place" and s.tower not in econ:
+                spot = self._choose_spot(obs, s)
+                if spot is None:
+                    break
+                a: Any = PlaceTower(s.tower, spot[0], spot[1])
+                placed.add(s.ref)
+            elif s.kind == "upgrade" and self._ref_tower_type(s.ref) not in econ:
+                tv = None if s.ref in placed else self._tower_view(obs, s.ref)
+                if tv is None:
+                    break  # upgrades of a tower placed in this plan have no id in the fork
+                a = UpgradeTower(tv.id, s.path)
+            else:
+                continue
+            acts.append(a)
+            try:
+                cost = step_cost(belief, obs.player, tuple(acts), gd)
+            except Exception:  # noqa: BLE001
+                break
+            out.append(PlanStep(label=f"plan:{i}", cost=cost - prev, actions=(a,), steps=(i,)))
+            prev = cost
+        return BotPlan(cash=float(obs.me.cash or 0.0), income=float(obs.me.income or 0.0), steps=tuple(out),
+                       lives=int(obs.me.lives or 0))
+
+    def _checkpoint_think(self, obs: "Observation") -> None:
+        """Every ``checkpoint_period_s``: the checkpoint schedule on the belief state (forks). A checkpoint our
+        board does not hold turns its plan steps into a defence order, bought as soon as cash allows (the reserve
+        keeps that cash from eco until then)."""
+        from bloonsim.decision.checkpoints import reserve_schedule
+        from bloonsim.decision.search import DefenceCandidate
+
+        cfg = self.scfg
+        if obs.tick >= self._next_cp and obs.round >= cfg.threat_from_round:
+            self._next_cp = obs.tick + int(round(cfg.checkpoint_period_s / self._dt()))
+            belief = self._belief()
+            self._cp_plan = self._checkpoint_plan(obs, belief)
+            self._checkpoints = reserve_schedule(
+                self.model, self._cp_plan, state=belief, horizon_rounds=cfg.checkpoint_horizon_rounds,
+                next_round_in=obs.next_round_in, evaluate=True, executor=self._executor,
+                max_checkpoints=cfg.checkpoint_max, tolerance_frac=cfg.threat_tolerance_frac, sim_s=cfg.threat_sim_s)
+            for cp in self._checkpoints:
+                if cp.held is False:
+                    self.orders.append(f"t{obs.tick} r{obs.round} checkpoint r{cp.round} "
+                                       f"{cp.rush.key if cp.rush else '-'} opp${cp.opp_cash_hi:.0f} needs {cp.needs} "
+                                       f"reserve ${cp.reserve:.0f}")
+        if self._defence is not None or self._cp_plan is None:
+            return
+        for k, cp in enumerate(self._checkpoints):
+            if cp.held is not False or not cp.needs or cp.reserve <= 0:
+                continue
+            steps = tuple(j for s in self._cp_plan.steps[:cp.needs] for j in s.steps)
+            if not steps:
+                continue
+            cand = DefenceCandidate(actions=(), cost=cp.reserve, label=f"checkpoint:r{cp.round}", kind="plan",
+                                    steps=steps)
+            self._defence = DefenceOrder(cand=cand, created=obs.tick,
+                                         expires=obs.tick + int(round(cfg.defence_order_s / self._dt())))
+            self.orders.append(f"t{obs.tick} r{obs.round} defend checkpoint r{cp.round} ${cp.reserve:.0f}")
+            self._checkpoints[k] = replace(cp, reserve=0.0)  # the order reserves its own cost
+            break
+
+    def _checkpoint_reserve(self, obs: "Observation") -> float:
+        from bloonsim.decision.checkpoints import reserve_at
+
+        if not self._checkpoints:
+            return 0.0
+        return reserve_at(self._checkpoints, obs.tick, float(obs.me.income or 0.0),
+                          getattr(self.model, "payouts", ()))
 
     # ------------------------------------------------------------------ reporting
     def report(self) -> dict[str, Any]:
