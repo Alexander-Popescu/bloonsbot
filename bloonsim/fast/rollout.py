@@ -3,13 +3,18 @@
 A :class:`Rollout` holds a private copy of a ``MatchState``. While the state is supported by the full-tick C++
 engine the live state is the C++ one (``bloonsim._cfull.Sim``): ``step`` runs ticks without touching Python
 objects, ``clone`` copies flat arrays, and the accessors (``lives``, ``cash``, ``queued_against`` ...) read C++
-fields. SendBloons and Bloon-category ActivatePower actions are applied natively; any other action (or a state the
-C++ engine does not model) makes the Rollout export its state and run those ticks on the Python engine, then go back
-to C++ as soon as the state is supported again. Results are bit-identical to ``Match.step`` with ``core="py"``.
+fields. SendBloons, Bloon-category ActivatePower and [C3] the tower actions (PlaceTower, UpgradeTower, SellTower,
+SetTargeting, SetAimPoint, UseAbility, TowerCommand, CollectAt, HoverCollect, WithdrawBank;
+bloonsim/cpp/full/fs_actions.cpp) are applied natively; any other
+action (or a state the C++ engine does not model) makes the Rollout export its state and run those ticks on the
+Python engine, then go back to C++ as soon as the state is supported again. Results are bit-identical to
+``Match.step`` with ``core="py"``.
 
     r = Rollout(match.state, gd)       # private copy
     r.submit(1, SendBloons("CeramicGroup1"))
     r.step(600)
+    r.step(3600, stop=StopWhen(lives_below=(150, None), round_reached=20))  # [C3] native stop conditions
+    r.stopped                          # "lives0" / "lives1" / "round" / "queue" / None (budget or match end)
     r2 = r.clone()
     ms = r.state                       # exported MatchState (read it; call invalidate() after editing it)
 
@@ -23,6 +28,7 @@ from __future__ import annotations
 
 from bisect import insort
 from collections import Counter
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from bloonsim.fast import FALLBACK_TICKS, FallbackReason, NativeRequired, Unsupported, available, bridge
@@ -38,11 +44,44 @@ def _sa_key(sa: "StampedAction") -> tuple[int, int, int]:
     return (sa.tick, sa.player, sa.seq)
 
 
+@dataclass(frozen=True, slots=True)
+class StopWhen:
+    """[C3] Stop conditions of :meth:`Rollout.step` (checked before every tick, the first one included; the tick
+    budget is ``step``'s ``n``). Evaluated natively in ``Sim.step`` and identically on Python fallback ticks.
+
+    * ``lives_below[p]``: player ``p``'s lives < N (``lives_below=(None, 1)`` = player 1 dies; a dead player also ends
+      the match, which stops ``step`` anyway);
+    * ``round_reached``: ``state.round.current >= R``;
+    * ``queue_empty``: field S has an empty send queue and no sent wave in flight toward it (``inflight_sends(1 - S)``
+      is 0), i.e. every send against it has started spawning."""
+
+    lives_below: tuple[int | None, int | None] = (None, None)
+    round_reached: int | None = None
+    queue_empty: int | None = None
+
+    def pack(self) -> tuple:
+        return (self.lives_below[0], self.lives_below[1], self.round_reached, self.queue_empty)
+
+    def hit(self, ms: "MatchState") -> str | None:
+        """Which condition holds for ``ms`` ("lives0", "lives1", "round", "queue"), None = none."""
+        for p in (0, 1):
+            n = self.lives_below[p]
+            if n is not None and ms.players[p].lives < n:
+                return f"lives{p}"
+        if self.round_reached is not None and ms.round.current >= self.round_reached:
+            return "round"
+        s = self.queue_empty
+        if s is not None and not ms.sides[s].spawner.send_queue and \
+                not any(m.kind == "sent_wave" and m.sender == 1 - s for m in ms.network):
+            return "queue"
+        return None
+
+
 class Rollout:
     """See the module docstring. ``copy=False`` adopts ``state`` (it then belongs to the Rollout)."""
 
     __slots__ = ("gd", "_ms", "_sim", "_dirty", "_match", "python_ticks", "native", "options", "_py_i", "_sim_i",
-                 "require_native", "fallback_counts", "_why")
+                 "require_native", "fallback_counts", "_why", "stopped")
 
     def __init__(self, state: "MatchState", gd: "GameData", *, copy: bool = True, native: bool = True,
                  options: dict[str, Any] | None = None, require_native: bool | None = None) -> None:
@@ -63,6 +102,8 @@ class Rollout:
         self.require_native = strict_default() if require_native is None else bool(require_native)
         #: why the C++ engine is off for this Rollout (None = it may run)
         self._why: FallbackReason | None = None
+        #: [C3] the StopWhen condition that ended the last ``step`` ("lives0", "lives1", "round", "queue"), else None
+        self.stopped: str | None = None
         if not native:
             self._why = FallbackReason("disabled", "Rollout(native=False)")
         elif not available():
@@ -156,6 +197,7 @@ class Rollout:
         r.fallback_counts = Counter()
         r.require_native = self.require_native
         r._why = self._why
+        r.stopped = None
         r._match = None
         r._py_i = self._py_i
         r._sim_i = self._sim_i
@@ -198,29 +240,57 @@ class Rollout:
         return sa
 
     # ---- stepping ----
-    def step(self, n: int = 1) -> int:
-        """Run up to ``n`` ticks (stops when the match ends); returns the ticks run."""
+    def step(self, n: int = 1, *, stop: StopWhen | None = None) -> int:
+        """Run up to ``n`` ticks (stops when the match ends, or [C3] when a ``stop`` condition holds before a tick:
+        :attr:`stopped` then names it); returns the ticks run."""
         done = 0
+        self.stopped = None
+        sp = stop.pack() if stop is not None else None
         while done < n:
             if self._sim is None and not self._attach():
                 if self._ms.result is not None:
                     break
+                if stop is not None:
+                    self.stopped = stop.hit(self._ms)
+                    if self.stopped is not None:
+                        break
                 self._python_tick(self._why)
                 done += 1
                 continue
-            ran, code = self._sim.step(n - done)
+            ran, code = self._sim.step(n - done, False, sp)
             done += ran
             if ran:
                 self._dirty = True
             if code == 1:
                 break
+            if code == 3:  # a stop condition holds (native check)
+                self.stopped = self._hit_native(stop) if stop is not None else None
+                break
             if code == 2:  # a due action needs the Python engine: run that tick there
                 self._detach()
                 if self._ms.result is not None:
                     break
+                if stop is not None:
+                    self.stopped = stop.hit(self._ms)
+                    if self.stopped is not None:
+                        break
                 self._python_tick(bridge.due_action_reason(self._ms, self.gd))
                 done += 1
         return done
+
+    def _hit_native(self, stop: StopWhen) -> str | None:
+        """:meth:`StopWhen.hit` on the live Sim (no export)."""
+        sim = self._sim
+        for p in (0, 1):
+            n = stop.lives_below[p]
+            if n is not None and sim.lives(p) < n:
+                return f"lives{p}"
+        if stop.round_reached is not None and sim.round >= stop.round_reached:
+            return "round"
+        s = stop.queue_empty
+        if s is not None and sim.queue_len(s) == 0 and sim.inflight_sends(1 - s) == 0:
+            return "queue"
+        return None
 
     # ---- accessors ----
     @property

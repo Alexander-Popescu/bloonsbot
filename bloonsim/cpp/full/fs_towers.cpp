@@ -21,6 +21,7 @@ int First, Last, Close, AnyInRange, Strong, Any, ManualActive, ManualPassive, Ar
 int k_tower, k_subtower, k_aircraft, k_power, Forward;
 int Ice, Piercing;
 int rot_game, sprite_rot, aim_dir, wpos, fdir;
+int sold, gone_tower, weapon_detached;
 }  // namespace K2
 
 void init_keys2() {
@@ -45,6 +46,7 @@ void init_keys2() {
     I(k_tower, "tower") I(k_subtower, "subtower") I(k_aircraft, "aircraft") I(k_power, "power") I(Forward, "Forward")
     I(Ice, "Ice") I(Piercing, "Piercing")
     I(rot_game, "rot_game") I(sprite_rot, "sprite_rot") I(aim_dir, "aim_dir") I(wpos, "wpos") I(fdir, "fdir")
+    I(sold, "sold") I(gone_tower, "gone_tower") I(weapon_detached, "weapon_detached")
 #undef I
 }
 
@@ -138,6 +140,13 @@ void process_towers(Ctx& c) {
         if (!t) continue;
         if (t->kind == K2::k_aircraft || t->kind == K2::k_power) continue;
         process_tower(c, side, *t);
+        // [verify2] CTowerManager::Process 0x10016dede: a tower flagged for removal (SellTower: flags["sold"]) still
+        // ran its Process this tick, then CTowerRemovedEvent and removal ([C3] fs_actions.cpp remove_tower)
+        t = side.tower(id);
+        if (t) {
+            const Val* sold = dget(t->flags, K2::sold);
+            if (sold && sold->truthy()) remove_tower(c, side, id);
+        }
     }
 }
 
