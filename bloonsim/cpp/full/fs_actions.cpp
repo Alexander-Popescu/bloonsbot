@@ -844,8 +844,7 @@ void remove_tower(Ctx& c, Side& side, i64 tower_id) {
         if (task.kind != TK_PROJECTILE) return;
         Projectile& p = task.p;
         if (p.owner_tower != tower_id || !task.alive) return;
-        const Val* term = dget(p.priv, K2::terminate_on_tower_removed);
-        if (term && term->truthy()) {
+        if (proj_term_on_tower_removed(p)) {
             task.alive = false;
             return;
         }

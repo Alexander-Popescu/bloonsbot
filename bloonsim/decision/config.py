@@ -67,6 +67,25 @@ class SearchConfig:
     #: lethal one becomes a kill order whose sends wait for the cash (eco and plan purchases pause meanwhile)
     kill_save_horizon_s: float = 0.0
 
+    # ---- kill finder (decision/killfinder.py, DESIGN.md "Kill finder"): the kill check when on ----
+    #: True: the rush lattice + exact kill finder (native forks, defender reactions); False: the legacy
+    #: kill_check (homogeneous affordable rushes, Tower Boost only, lives x (1 + kill_lives_margin))
+    kill_finder: bool = True
+    kill_finder_forks: int = 24  # forks per kill think (budget; never wall time)
+    #: simulated ticks per kill think (0 = no tick budget): 60000 ticks = 1000 s of forks, ~1-2 s of one core
+    #: (DESIGN.md "Kill finder" budget policy)
+    kill_finder_ticks: int = 60000
+    kill_finder_plans: int = 256  # lattice size after the prior ordering
+    kill_finder_refine: int = 6  # forks spent refining the first robust kill downwards
+    kill_finder_spacings: str = "allout,spaced:2"
+    kill_finder_reactions: str = "tower_boost,red_hot_spikes,sell_buy"
+    kill_finder_robust: bool = True  # a kill must survive the reactions
+    kill_finder_margin: float = 0.0  # the defender's lives x (1 + margin) in the forks
+    kill_finder_prune: float = 0.25  # subset-of-a-failure pruning margin (< 0: off)
+    kill_finder_assume_ready: bool = False  # the opponent's powers ready whatever the tracker says
+    kill_finder_pairs: int = 8  # two-variant compositions in the lattice
+    kill_trace_max: int = 4000  # evaluated-plan records kept in SearchPlayer.kill_trace
+
     # ---- planner: the eco/build line between threats (decision/planner.py) ----
     #: play the map's searched line (decision/plans/<map>.json; else the base strategy as a line) through
     #: ``planner.Planner``; False = the scripted base plan (the old path)
@@ -85,6 +104,7 @@ PRESETS: dict[str, SearchConfig] = {
     "attack_only": SearchConfig(name="attack_only", defence=False),
     "off": SearchConfig(name="off", defence=False, attack=False),
     "fast": SearchConfig(name="fast", strip_other=True),
+    "legacy_kill": SearchConfig(name="legacy_kill", kill_finder=False),
     "planner": SearchConfig(name="planner", planner=True, base_rushes=False),
 }
 

@@ -10,7 +10,10 @@ Layers (each act, every ``think_every_ticks`` of the base strategy):
    * *threat check* every ``threat_period_s``: can the opponent (cash/income from :mod:`.opponent`) buy a rush that
      breaks our board? If so, *fix search*: the cheapest defence purchase that holds the worst rushes;
    * *kill check* every ``kill_period_s`` while we have cash: is there a rush we can afford now that kills the
-     opponent with a lives margin?
+     opponent? With ``kill_finder`` (default) every plan of the rush lattice (:mod:`.rushes`) is judged by the
+     exact kill finder (:mod:`.killfinder`: native forks, their Tower Boost / Red Hot Spikes / sell-and-upgrade
+     reactions) and each evaluated plan is logged in :attr:`kill_trace`; otherwise the legacy
+     ``search.kill_check`` (homogeneous rushes, Tower Boost only, a lives margin).
 
    A think launched at tick t is computed on the belief state of tick t and its result takes effect at
    ``t + latency_ticks`` (the async search's latency budget); the base plan keeps acting in between.
@@ -51,6 +54,11 @@ class KillOrder:
     label: str
     cost: float
     boosted: bool = False
+    #: not-before tick offsets (after ``created``) of the remaining sends, in order (kill finder plans with spacing
+    #: or a delayed start; empty = each send as soon as the queue and the cash allow)
+    offsets: list[int] = field(default_factory=list)
+    boost_at: int = 0  # fire the boost together with this send index (0 = the first)
+    issued: int = 0
 
 
 @dataclass(slots=True)
@@ -126,6 +134,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._threat_skips = 0
         self.thinks: list[ThinkRecord] = []
         self.orders: list[str] = []
+        #: the kill finder's decision trace: one record per evaluated plan (``killfinder.PlanVerdict.as_dict``
+        #: plus the think's tick, round, cash and verdict); training data
+        self.kill_trace: list[dict[str, Any]] = []
         #: wall seconds of every act() call (reflex + any think launched in it)
         self.act_wall: list[float] = []
 
@@ -254,20 +265,66 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             cash = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
             sig = self._kill_signature(obs, cash)
             if cash >= cfg.kill_min_cash and sig != self._kill_sig:
-                from bloonsim.decision.search import kill_check
-
                 t0 = time.perf_counter()
-                n0 = len(self._executor.stats.history)
                 belief = self._belief()
-                rep = kill_check(belief, gd, me, cfg, self._executor, cash=cash, income=float(obs.me.income or 0.0))
-                outcome = (f"lethal {rep.option.key} ${rep.option.cost:.0f}" if rep.lethal
-                           else "already dying" if rep.already
-                           else f"no kill (max dmg {rep.max_damage}, {rep.unresolved} unresolved)")
-                self._record("kill", obs, n0, outcome, t0)
-                self._due.append(_Due(obs.tick + cfg.latency_ticks, "kill", rep))
+                if cfg.kill_finder:
+                    res = self._kill_finder_think(obs, belief, cash)
+                    lethal = res.kill
+                    outcome = (f"lethal {res.best.plan.key} ${res.best.cost:.0f}" if res.best is not None
+                               else "already dying" if res.verdict == "already"
+                               else f"{res.verdict} ({res.forks} forks, {res.pruned} pruned, {res.unresolved} "
+                                    f"unresolved{', exhausted' if res.exhausted else ''})")
+                    self.thinks.append(ThinkRecord(kind="kill", tick=obs.tick, round=obs.round, forks=res.forks,
+                                                   ticks=res.ticks,
+                                                   max_fork_ticks=max((v.ticks for v in res.evaluated), default=0),
+                                                   wall_s=time.perf_counter() - t0, outcome=outcome))
+                    self._due.append(_Due(obs.tick + cfg.latency_ticks, "kill", res))
+                else:
+                    from bloonsim.decision.search import kill_check
+
+                    n0 = len(self._executor.stats.history)
+                    rep = kill_check(belief, gd, me, cfg, self._executor, cash=cash,
+                                     income=float(obs.me.income or 0.0))
+                    lethal = rep.lethal
+                    outcome = (f"lethal {rep.option.key} ${rep.option.cost:.0f}" if rep.lethal
+                               else "already dying" if rep.already
+                               else f"no kill (max dmg {rep.max_damage}, {rep.unresolved} unresolved)")
+                    self._record("kill", obs, n0, outcome, t0)
+                    self._due.append(_Due(obs.tick + cfg.latency_ticks, "kill", rep))
                 self._kill_busy = True
-                self._kill_sig = None if rep.lethal else sig
+                self._kill_sig = None if lethal else sig
             self._next_kill = obs.tick + int(round(cfg.kill_period_s / dt))
+
+    def _kill_finder_think(self, obs: "Observation", belief: Any, cash: float) -> Any:
+        """The kill check on the rush lattice and the exact kill finder (``SearchConfig.kill_finder``): every
+        affordable plan at our round against the opponent's board in the belief, their reactions modelled from
+        the belief's power trackers (derived from the activations seen). Logs every evaluated plan."""
+        from bloonsim.decision.killfinder import KillBudget, find_kill
+        from bloonsim.decision.rushes import lattice_for_state
+
+        cfg = self.scfg
+        gd = self._gd_()
+        me = obs.player
+        lat = lattice_for_state(belief, me, gd, cash=cash, income=float(obs.me.income or 0.0),
+                                spacing_options=cfg.kill_finder_spacings, horizon_s=cfg.kill_horizon_s,
+                                max_pairs=cfg.kill_finder_pairs)
+        plans = lat.plans(cfg.kill_finder_plans)
+        bud = KillBudget(max_forks=max(1, cfg.kill_finder_forks),
+                         max_ticks=cfg.kill_finder_ticks if cfg.kill_finder_ticks > 0 else None,
+                         refine_forks=cfg.kill_finder_refine, robust=cfg.kill_finder_robust,
+                         prune_margin=cfg.kill_finder_prune if cfg.kill_finder_prune >= 0 else None)
+        reactions = tuple(r.strip() for r in cfg.kill_finder_reactions.split(",") if r.strip())
+        res = find_kill(belief, 1 - me, plans, bud, gd=gd, sim_s=cfg.kill_sim_s, lives_margin=cfg.kill_finder_margin,
+                        reactions=reactions, assume_ready=cfg.kill_finder_assume_ready,
+                        strip_attacker=cfg.strip_other, expand=lat.siblings)  # our true cash: own pending
+        # purchases are in the belief and pay in the fork; the lattice plans with what is left of the cash
+        head = {"tick": obs.tick, "round": obs.round, "cash": round(cash, 2), "think": res.verdict,
+                "opp_lives": res.lives, "plans_total": res.plans_total}
+        for v in res.evaluated:
+            if len(self.kill_trace) >= cfg.kill_trace_max:
+                break
+            self.kill_trace.append({**head, **v.as_dict()})
+        return res
 
     def _skip_threat(self, obs: "Observation") -> bool:
         """A check that came back safe is not repeated while its inputs are unchanged (round, our board, our
@@ -295,8 +352,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         lives = obs.opponent.lives
         if lives is None and self.model is not None:
             lives = self.model.lives
-        return (obs.round, int(math.log(max(cash, 1.0)) / math.log(1.15)), towers, lives,
-                bool(bb and bb.uses_left > 0 and bb.ready_in <= 0))
+        sig = (obs.round, int(math.log(max(cash, 1.0)) / math.log(1.15)), towers, lives,
+               bool(bb and bb.uses_left > 0 and bb.ready_in <= 0))
+        if self.scfg.kill_finder and self.model is not None:
+            # the finder also models the opponent's reactions: a power they used (visible banner) or their cash
+            # bound (what a sell-and-upgrade reaction can buy, 25% steps) changes the answer
+            ocash = self.model.cash_hi(self.scfg.opp_cash_margin, self.scfg.opp_cash_abs)
+            sig += (len(self.model.activations), int(math.log(max(ocash, 1.0)) / math.log(1.25)))
+        return sig
 
     def _apply_due(self, obs: "Observation") -> None:
         due = [d for d in self._due if d.ready <= obs.tick]
@@ -323,6 +386,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             elif d.kind == "kill":
                 self._kill_busy = False
                 rep = d.payload
+                if hasattr(rep, "best"):  # the kill finder's KillResult
+                    if rep.kill and rep.best is not None and self._kill is None:
+                        self._kill = self._order_from_plan(rep.best.plan, obs.tick)
+                        self.orders.append(f"t{obs.tick} r{obs.round} kill {rep.best.plan.key} ${rep.best.cost:.0f}")
+                    continue
                 if rep.lethal and rep.option is not None and self._kill is None:
                     o = rep.option
                     self._kill = KillOrder(sends=[(s.bloonset, s.camo, s.regrow) for s in o.rush.sends],
@@ -333,6 +401,19 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     self.orders.append(f"t{obs.tick} r{obs.round} kill {o.key} ${o.cost:.0f}")
 
     # ------------------------------------------------------------------ orders
+    def _order_from_plan(self, plan: Any, tick: int) -> KillOrder:
+        """A kill order for a kill finder plan applied at ``tick``: its sends in order, its spacing as not-before
+        offsets (none for all-out plans: the queue and the cash pace them), its boost with the planned send."""
+        offs = list(plan.offsets()) if plan.spacing != "allout" else []
+        if offs and plan.purchase_ticks:  # a delayed start keeps its delay from the decision tick
+            lead = max(0, plan.purchase_ticks[0] - plan.tick0)
+            offs = [o + lead for o in offs]
+        bi = plan.boost_index()
+        span = offs[-1] if offs else (plan.purchase_ticks[-1] - plan.purchase_ticks[0] if plan.purchase_ticks else 0)
+        return KillOrder(sends=[(s.bloonset, s.camo, s.regrow) for s in plan.sends], boost=bi is not None,
+                         created=tick, expires=tick + span + int(round(self.scfg.kill_order_s / self._dt())),
+                         label=plan.key, cost=plan.cost, offsets=offs, boost_at=bi or 0)
+
     def _kill_orders(self, obs: "Observation", budget: _Budget, out: list[_Pending]) -> bool:
         k = self._kill
         if k is None:
@@ -340,26 +421,40 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if obs.tick > k.expires or not k.sends:
             self._kill = None
             return False
-        if k.boost and not k.boosted:
+
+        def boost() -> None:
             name = self.cfg.power_names.bloon_boost
             pv = self._power_views(obs).get(name)
             if pv is not None and pv.uses_left > 0 and pv.ready_in <= 0 and not self._pending_kind("power"):
                 out.append(_Pending(ActivatePower(name), obs.tick, "power"))
             k.boosted = True
+
+        if k.boost and not k.boosted and k.issued >= k.boost_at:
+            boost()
         menu = {o.bloonset: o for o in obs.send_menu}
         cap = self._queue_capacity(obs)
         while k.sends and cap > 0:
+            if k.offsets and obs.tick < k.created + k.offsets[0]:
+                break  # spaced plan: not yet
             name, camo, regrow = k.sends[0]
             opt = menu.get(name)
             if opt is None or not opt.unlocked:
                 k.sends.pop(0)
+                if k.offsets:
+                    k.offsets.pop(0)
+                k.issued += 1
                 continue
             cost, camo, regrow = self._send_cost(opt, camo, regrow)
             if cost is None or cost > budget.free:
                 break
+            if k.boost and not k.boosted and k.issued >= k.boost_at:
+                boost()
             self._issue_send(obs, opt, camo, regrow, cost, out)
             budget.spend(cost)
             k.sends.pop(0)
+            if k.offsets:
+                k.offsets.pop(0)
+            k.issued += 1
             cap -= 1
         # reserve the rest of the rush
         rest = 0.0

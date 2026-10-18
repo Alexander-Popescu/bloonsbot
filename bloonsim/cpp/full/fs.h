@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -29,6 +30,9 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include "fs_prof.h"     // [C4a] FS_PROFILE timers (no-ops by default)
+#include "fs_scratch.h"  // [C4a] reusable per-thread scratch vectors
 
 namespace fs {
 
@@ -41,14 +45,14 @@ using u8 = unsigned char;
 // ------------------------------------------------------------------------------------------------------------
 
 // bloonsim.f32.f32: round a Python float (double) to float32, returned as a double
-inline double f32(double x) {
-    volatile float y = (float)x;
-    return (double)y;
-}
-inline float F(double x) {
-    volatile float y = (float)x;
-    return y;
-}
+// [C4a] a plain conversion: IEEE binary32 rounding (round to nearest even) on arm64 / x86-64 SSE, which have no
+// excess precision; the compiler may not drop a double -> float -> double round trip (it changes the value), and
+// -ffp-contract=off keeps it out of fused operations. (Was a volatile store / load, the same value, slower.)
+inline double f32(double x) { return (double)(float)x; }
+inline float F(double x) { return (float)x; }
+#if defined(__FLT_EVAL_METHOD__) && __FLT_EVAL_METHOD__ != 0
+#error "f32 / F need FLT_EVAL_METHOD 0 (no excess precision)"
+#endif
 constexpr float DT_F = 0.016666668f;  // constants.DT
 const double DT = (double)DT_F;
 
@@ -202,6 +206,25 @@ inline Val* dget_mut(Dict& d, int k) {
         if (kv.k == k) return &kv.v;
     return nullptr;
 }
+// [C4a] d[k] = float / bool: an existing value of the same kind is overwritten in place (no temporary Val)
+inline void dset_fl(Dict& d, int k, double x) {
+    for (auto& kv : d)
+        if (kv.k == k) {
+            if (kv.v.t == Val::FLT) kv.v.f = x;
+            else kv.v = Val::fl(x);
+            return;
+        }
+    d.push_back(KV{k, Val::fl(x)});
+}
+inline void dset_bo(Dict& d, int k, bool x) {
+    for (auto& kv : d)
+        if (kv.k == k) {
+            if (kv.v.t == Val::BOOL) kv.v.b = x;
+            else kv.v = Val::bo(x);
+            return;
+        }
+    d.push_back(KV{k, Val::bo(x)});
+}
 inline bool dpop(Dict& d, int k) {  // d.pop(k, None); True when it was present
     for (size_t j = 0; j < d.size(); j++)
         if (d[j].k == k) { d.erase(d.begin() + (long)j); return true; }
@@ -224,8 +247,13 @@ struct Route {
     bool ug_left_open = false;
     float length = 0.0f;
     float ox = 0.0f, oy = 0.0f;  // field origin: route_point returns world - origin (side-local)
+    // [C4a] segment search start per ROUTE_BUCKET_W of distance: bucket[b] = the segment index of distance b * w
+    // (a lower bound of the searched index, then a forward walk); empty when cum is not sorted / finite
+    std::vector<int> bucket;
+    void build_bucket();
     std::vector<float> lxs, lys;  // [package 3] the side-local points (RuntimeRoute.xs / ys: RandomFire path search)
 };
+constexpr float ROUTE_BUCKET_W = 4.0f;
 
 struct MapSide {
     int map_name = -1, side_name = -1;
@@ -650,7 +678,21 @@ struct WeaponSt {
     double timer = 0.0;
     bool has_target = false;
     i64 target = 0;
-    double aim_angle = 0.0;
+    // WeaponState.aim_angle: read through aim(), written through set_aim(). [C4a] set_aim_to keeps the heading from
+    // (x0, y0) to (x1, y1) unevaluated (weapons.process_weapon re-aims every tick; Fire and the export read it), the
+    // same atan2 when it is read
+    double aim_v = 0.0;
+    bool aim_lazy = false;
+    double aim_x0 = 0, aim_y0 = 0, aim_x1 = 0, aim_y1 = 0;
+    double aim() const { return aim_lazy ? std::atan2(aim_x1 - aim_x0, -(aim_y1 - aim_y0)) : aim_v; }
+    void set_aim(double a) {
+        aim_v = a;
+        aim_lazy = false;
+    }
+    void set_aim_to(double x0, double y0, double x1, double y1) {  // = set_aim(heading_to(x0, y0, x1, y1))
+        aim_lazy = true;
+        aim_x0 = x0; aim_y0 = y0; aim_x1 = x1; aim_y1 = y1;
+    }
     bool enabled = true;
     bool has_ammo = false;
     i64 ammo = 0;
@@ -703,7 +745,14 @@ struct Projectile {
     i64 target_bloon = 0;
     bool can_hit_camo = false;
     std::vector<i64> hit_moabs;
-    Dict priv;  // ProjectileState.private, exactly as Python builds it (export order)
+    Dict priv;  // ProjectileState.private, exactly as Python builds it (export order); see lazy_priv
+    // [C4a] a natively spawned projectile stores no spawn-built private keys (radius .. weapon_slot, the RBE keys, mv):
+    // their values are the compiled TaskNode's constants and the typed mirrors below, rebuilt on export
+    // (fs_projectiles.cpp proj_priv_to_py) in the spawn's order; `priv` then holds only the keys added after "mv"
+    // (hid, payload_fired, wpos, weapon_detached, gone_tower) in insertion order. An imported projectile keeps the
+    // whole dict (lazy_priv false). Readers of a spawn-built key go through the typed mirror (rbe_cur: mv.rbe_cur,
+    // terminate_on_tower_removed: proj_term_on_tower_removed)
+    bool lazy_priv = false;
     // typed mirrors of priv
     double radius = 0;
     bool underground_ok = false;
@@ -718,6 +767,8 @@ struct Projectile {
     // priv too, it is state); re-seeded from x/y when it does not round to them
     bool has_w = false;
     double wx = 0, wy = 0;
+    // [C4a] lazy_priv: priv holds the "wpos" key as a placeholder (its position), valued (wx, wy) on export
+    bool wkey = false;
     // [verify1] mirrors private["mv"]["fdir"]: the normalised Forward direction and the heading it belongs to
     bool has_fdir = false;
     double fdx = 0, fdy = 0, fdh = 0;
@@ -766,6 +817,17 @@ struct Grid {
     bool valid = false;
     i64 n = 0;
     std::vector<i64> rows, keys;
+    // [C4a] cell_start[k] = first grid index of cell key k (k = 0 .. GRID_COLS * GRID_ROWS, the last one the overflow
+    // list; cell_start[ovk + 1] = n), so a range query walks only the cells of its window, still in grid order.
+    // `moved`: a bloon position was written after the build (statuses / ReturnToSender pull) -> windows are not safe,
+    // the queries walk every row as the reference does.
+    std::vector<i64> cell_start;
+    // [C4a] per grid index: distance to the path end and RBE at the build (valid while !moved; type_idx of a grid row
+    // does not change until the next build)
+    std::vector<float> gd2e;
+    std::vector<i64> grbe;
+    bool moved = false;
+    float max_addon = 0.0f;  // max(0, hit_addon) over the bloon table (window margin)
 };
 
 struct Side {

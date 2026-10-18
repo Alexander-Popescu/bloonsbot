@@ -568,7 +568,10 @@ static void fire_track_placed(Ctx& c, int caster, int spec, const PowSpec& ps, d
         run_task(c, n, ct);
         if (ps.legacy && n.type == TT_PROJECTILE && side.tasks.size() == before + 1 && i < ps.roots.size()) {
             Task& nt = side.tasks.back();  // spawn_projectile: private["task"] = task (the first key) without a ref
-            if (nt.kind == TK_PROJECTILE) nt.p.priv.insert(nt.p.priv.begin(), KV{KP::task, ps.roots[i]});
+            if (nt.kind == TK_PROJECTILE) {
+                proj_priv_materialize(nt.p);  // [C4a] the spawn-built keys must exist to go after "task"
+                nt.p.priv.insert(nt.p.priv.begin(), KV{KP::task, ps.roots[i]});
+            }
         }
     }
 }

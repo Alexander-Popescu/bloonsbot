@@ -200,6 +200,8 @@ void on_round_ended(Ctx& c, Side& side, Task& task);
 bool move_node_from(PyObject* d, TaskNode* n);
 bool mv_import(Projectile& p);
 PyObject* proj_priv_to_py(const Projectile& p);
+bool proj_term_on_tower_removed(const Projectile& p);  // bool(private.get("terminate_on_tower_removed"))
+void proj_priv_materialize(Projectile& p);  // [C4a] lazy private dict -> the full dict (for a key placed among them)
 enum HomingEvent : int { HE_POPPED = 0, HE_UPGRADED = 1, HE_ESCAPED = 2 };
 void homing_event(Ctx& c, Side& side, int kind, i64 bid, bool has_new, i64 new_bid);
 bool homing_from_py(PyObject* o, Side& side);
@@ -224,6 +226,7 @@ bool fire_from_bloon(Ctx& c, Side& side, Tower& t, i64 slot, i64 row, u64 src_st
 
 void advance_sequence(Tower& t, i64 slot);
 std::vector<i64> runnable_slots(Tower& t, const TowerSpec& ts);  // towers.runnable_slots (also the AIRCRAFT phase)
+void runnable_slots_into(Tower& t, const TowerSpec& ts, std::vector<i64>& out);  // [C4a] the same, into `out`
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_aircraft.cpp (engine.aircraft, engine.subtowers aircraft phase; entry points in fs_aircraft.h) -- package 6
