@@ -239,8 +239,67 @@ def test_tack_blade_maelstrom_timers(gd, cfull, native_all):
     assert "timer" in kinds
 
 
+def every_sequence_check(gd, tower: str, ticks: int = 1200, every: int = 20, abilities: int = 0) -> int:
+    """Every upgrade sequence of ``tower`` (six per field, rounds 18+ with sends and Bloon Boost) natively and
+    digest-equal every ``every`` ticks (``abilities``: UseAbility on every ability slot that often). Returns the number
+    of sequences run. Every sequence must compile."""
+    import itertools
+
+    from bloonsim.engine.paths import side_routes
+    from bloonsim.fast import static
+    from bloonsim.match.actions import ActivatePower
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state
+    from bloonsim.unknowns import UnknownsConfig
+
+    seqs = []
+    for a, b in gd.towers[tower].legal_combos or [(0, 0)]:
+        for pos in itertools.combinations(range(a + b), b):
+            seqs.append(tuple(1 if i in pos else 0 for i in range(a + b)))
+    for s in seqs:
+        static.compile_spec(gd, tower, s)  # raises SpecUnsupported
+    maps = ("park", "mine", "interchange", "the_rift", "hydro_dam")
+    sends = ("CeramicGroup1", "RainbowGroup1", "MOABSpaced1", "ZebraGroup1", "LeadGroup1")
+    for ci in range(0, len(seqs), 6):
+        chunk, map_name, rnd = seqs[ci:ci + 6], maps[(ci // 6) % 5], 18 + (ci // 6) % 15
+        cfg = MatchConfig(map_name=map_name, loadouts=(Loadout((tower,)),) * 2, seed=5, core="py")
+        specs = []
+        for side in cfg.map_sides:
+            r = side_routes(gd, map_name, side, UnknownsConfig().link_flag_underground_bit)
+            r = r[min(r)]
+            n = len(r.xs)
+            out = []
+            for k, seq in enumerate(chunk):
+                j = int((k + 1) * (n - 1) / (len(chunk) + 1))
+                j2 = min(j + 1, n - 1)
+                dx, dy = float(r.xs[j2] - r.xs[j]), float(r.ys[j2] - r.ys[j])
+                norm = max((dx * dx + dy * dy) ** 0.5, 1e-6)
+                off = 22.0 if k % 2 == 0 else -22.0
+                out.append(TowerSpec(tower, min(max(float(r.xs[j]) - dy / norm * off, 5.0), 235.0),
+                                     min(max(float(r.ys[j]) + dx / norm * off, 5.0), 315.0), seq))
+            specs.append(tuple(out))
+        ms = build_state(Scenario(config=cfg, round=rnd, time_into_round=0.0, players=tuple(
+            PlayerSpec(cash=0.0, income=250.0, lives=10**6, towers=specs[i], power_elapsed={BLOON_BOOST: 1000.0})
+            for i in (0, 1)), incoming_sends=(sends, sends), trust_positions=True), gd)
+        acts = [(1, p, ActivatePower(BLOON_BOOST)) for p in (0, 1)]
+        n_py = 0
+        if abilities:
+            more, n_py = _ability_actions(gd, ms, abilities, ticks)
+            acts += more
+        _lockstep(gd, ms, ticks, actions=acts, python_ticks=n_py, every=every)
+    return len(seqs)
+
+
 @pytest.mark.slow
-@pytest.mark.parametrize("tower,period", [("DartlingGun", 700), ("TackTower", 1250)])
+@pytest.mark.parametrize("tower", ["DartlingGun", "TackTower", "MortarTower"])
+def test_package3_every_upgrade_sequence(gd, cfull, native_all, tower):
+    """Every upgrade sequence of the towers package 3 completes (with package 1's statuses for the Mortar) compiles,
+    runs natively and stays digest-equal; abilities every 400 ticks."""
+    assert every_sequence_check(gd, tower, abilities=400) == 91
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("tower,period", [("DartlingGun", 700), ("TackTower", 1250), ("MortarTower", 700)])
 @pytest.mark.parametrize("map_name,rnd", [("park", 25), ("mine", 28), ("interchange", 30)])
 def test_package3_tower_zoo_long(gd, cfull, native_all, tower, period, map_name, rnd):
     ms = _tower_zoo(gd, tower, 5, map_name, rnd)

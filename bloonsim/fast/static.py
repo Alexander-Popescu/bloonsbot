@@ -157,6 +157,9 @@ class SpecUnsupported(Exception):
 #: ``bridge._tower_reason`` (its upgrade path compiles, no modifiers, only the state keys below, ...).
 WAVE1_TOWER_TYPES: frozenset[str] = frozenset({"DartMonkey", "TackTower", "DartlingGun", "SuperMonkey",
                                                "MonkeyBuccaneer"})
+#: [wave 2, package 3] tower types made native by the remaining task types (with package 1's statuses): every
+#: upgrade sequence compiles and is digest-equal (tests/fast/test_tasks_native.py test_package3_every_upgrade_sequence)
+PACKAGE3_TOWER_TYPES: frozenset[str] = frozenset({"MortarTower"})
 #: TowerState.flags keys the C++ tower code reads / writes (fs_weapons.cpp, fs_towers.cpp)
 NATIVE_TOWER_FLAGS: frozenset[str] = frozenset({"has_aura", "seq_groups", "seq_pos", "rotation_deg", "rot_game",
                                                 "can_rotate", "facing",
