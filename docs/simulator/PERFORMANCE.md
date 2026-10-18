@@ -799,9 +799,9 @@ sets the parent-level `upgrade_seq` (the sentry runs the upgraded spec with base
 
 ### 9.9 Package 3 status: the remaining task types (2026-10-18, branch `cpp-tasks`)
 
-**Package 3 status.** `bloonsim/cpp/full/fs_tasks.cpp` (+ `fs_tasks.h`, included by `fs.h`: the TaskType codes 30..39,
-the live kinds 30..35, `NodeExt3` (node fields, the `x3` dict of `static._x3`) and `LiveTask`) ports, statement by
-statement from `engine/tasks/core.py` / `special.py`:
+**Package 3 status.** `bloonsim/cpp/full/fs_tasks.cpp` (+ `fs_tasks.h`, included by `fs.h`: the TaskType codes 30..39
+and 45 (BloonSpawnedEvent; 40 is package 4's TT_TOWER_MODIFIER), the live kinds 30..36, `NodeExt3` (node fields, the
+`x3` dict of `static._x3`) and `LiveTask`) ports, statement by statement from `engine/tasks/core.py` / `special.py`:
 
 | task type | C++ | live kind |
 |---|---|---|
@@ -813,41 +813,59 @@ statement from `engine/tasks/core.py` / `special.py`:
 | RayIntersect | `do_ray` (model binary_geometry: `ray_radius` from the scaled sprite bounds, float32 segment test, `weapon_range` over the stack) | - |
 | EnableWeaponSlot / RestoreAmmo | `do_enable_slot` / `do_restore_ammo` (SlotIndex, first enabled slot, RoundRobin) | - |
 | DamageSpread | `do_damage_spread` (raw u32 pool, StrengthThenDistance, popped parents through package 1's `apply_status` with the `{Kill, flag_0x74}` MultiLayerDamage spec) | - |
+| RemoveStatusEffect | `do_remove_status` -> fs_status `remove_status_named` (Camo / Regen columns, then the status entry); a Status without a STATUS_FLAGS bit is refused (the reference only reports it) | - |
 | TrapBloon | `do_trap` (IncPopCount on parent + tower, BF_LOCKED, `f32(RBE * 2000)` Plasma, can pop all) | - |
 | Sacrifice | `do_sacrifice` (slots disabled, strict `r^2` range test, categories, unsellable / sold / sacrificed flags, TOWER_SOLD value 0) | `sacrifice` (`live_sacrifice` -> `sacrifice_enable_weapons`: bonus slots, slot 7's per-fire Damage modifier via `with_fire_modifiers` in CWeapon::Fire, removed slots) |
-| RandomFire | ONE implementation: package 5's `fs_collectables.cpp` (`random_fire`, `random_fire_sub_tasks`, `process_random_fire`) extended with OnlyTargetPathLocations (`rf_path_search`: `find_nearest_path` on the side-local route points, `flags["prev_target_pos"]`, the `side<i>.libc_rand` jitter) and the sold owner (`ColTask::user_tower`, shared per tower, set by `remove_tower`, carried by the bridge, deep-copied by State clones) | `randomfire` (package 5) |
+| BloonSpawnedEvent | `do_spawn_event` (f32 Duration, count -1, origin (0, 0)); `on_bloon_spawned` (called last by `fs_bloons.cpp add_bloon`, like `bloons.spawn`: the live tasks then the pending ones, count -= 1, alive / not popped / TargetingFilter, every child at the bloon with path + i; a StatusEffect child with AllowTimeRemainingOverride through `spawn_event_status`: a spec copy whose Duration (and params "Duration") is the time remaining); not ended by a sale (the owner-less context applies statuses without a source tower, as the reference) | `bloon_spawned_event` (`live_spawn_event`) |
+| RandomFire | ONE implementation: package 5's `fs_collectables.cpp` (`random_fire`, `random_fire_sub_tasks`, `process_random_fire`) with OnlyTargetPathLocations (`rf_path_search`: `find_nearest_path` on the side-local route points, `flags["prev_target_pos"]`, the `side<i>.libc_rand` jitter), else package 7's OnlyTargetPlacementLocations (`sub_place_search`), and the sold owner (`ColTask::user_tower`) | `randomfire` (package 5) |
 
 Live tasks are tagged tuples (`fs_io.cpp live_from / live_to`, `bridge._live_pack / _live_unpack`; the modifier
 snapshot last); `bridge._live_shape` checks every field's Python type so the export rebuilds identical dataclasses
 (chain node timers are numpy float32, chain `lines` keys 0..n-1). CLEAN_TARGETS clears `target_bloon` on TimerState
-as on projectiles and RandomFireState; round end removes the kinds with `remove_on_round_end` (AoeState).
+as on projectiles and RandomFireState; round end removes the kinds with `remove_on_round_end` (AoeState). `_cfull`
+ABI 12 (on top of package 7's 11: the package-3 live tuples incl. `bloon_spawned_event`, node key `x3`, route local
+points, randomfire `path_only` + `user_tower`).
 
-**Native towers.** `bridge.NATIVE_TOWER_TYPES` += `static.PACKAGE3_TOWER_TYPES` = Mortar Tower (91 / 91 sequences, with
-package 1's statuses). With this package Dartling Gun (4/x Ray of Doom, x/4 Rocket Storm) and Tack Tower (x/4 Blade
-Maelstrom) compile at every sequence (91 / 91 each), the Village's 4/x Energy Beacon chains complete it (91 / 91), Bomb
-Tower only waits on Target movement (x/4), Super Monkey compiles at every sequence (Temple included), Banana Farm sales
-with pending RandomFires stay native.
+**Native towers.** `static.PACKAGE3_TOWER_TYPES` = Mortar Tower, Spike Factory, Glue Gunner (91 / 91 sequences each,
+abilities every 400 ticks, `test_package3_every_upgrade_sequence`). With this package these towers already in the
+native set compile at every sequence and were re-swept digest-equal (91 / 91 each unless noted): Dartling (Ray of
+Doom, Rocket Storm), Tack (Blade Maelstrom), Village (Energy Beacon), Super Monkey (Temple), Bomb (x/4 TimerFire),
+Boomerang (4/x RestoreAmmo), Bloonchipper (x/4 TimerFire), Monkey Sub (RemoveStatusEffect, First Strike), Monkey Ace
+(x/1+ TimerFire, `test_aircraft_native` sweep), Ninja (x/4 Sabotage Supply Lines: BloonSpawnedEvent; also the
+`test_subtowers_native` sweep). `static.PACKAGE7_TOWER_TYPES` += Monkey Engineer, MonkeyEngineerSentry,
+MonkeyEngineerSentryTier4 (real data: 70 / 91 sequences compile, every one digest-equal; Effect with sub-tasks and
+TrapBloon). Banana Farm sales with pending RandomFires stay native.
 
-**Still refused (owner):** ChangeSubtaskEnabled (Heli x/4; aircraft, package 6), BloonAdjustment / BoostReducer /
-PlayerDamage (Cobra; player-level counters and the PlayerDamage message), TransferGame / RedeployTower (binary_only),
-BloonSpawnedEvent (Ninja x/4; Target movement first, package 2), RandomFire OnlyTargetPlacementLocations (Engineer
-sentries / Ninja Shadow Double: CreateTower, package 7); an upgrade of a tower with `removed_slots` (a Temple's
-crosspath after the sacrifice) runs its tick on Python.
+**Still refused (owner / reason):** ChangeSubtaskEnabled (Heli x/4, whose RedeployTower is `binary_only` in the
+reference: it only reports unimplemented, so the tier stays refused; the runtime `private["disabled_tasks"]` is not
+modelled), the Cobra tasks BloonAdjustment / BoostReducer / PlayerDamage (player-level counters, the round reducers
+and the PlayerDamage network message: Cobra compiles 5 / 91), TransferGame / RedeployTower (`binary_only`), Engineer
+4/x (the Bloon Trap's RBEProjectile > Collectable rbe_money: package 5 / 2), a BloonSpawnedEvent child other than a
+StatusEffect (none in the data), an upgrade of a tower with `removed_slots` (a Temple's crosspath after the
+sacrifice) runs its tick on Python. A sold Spike Factory's spikes (GoneTower on status projectiles) stay on Python
+until they expire (package 1's support check).
 
-**Verification.** `tools/diff_engines.py --strict --every 1`: tower:DartlingGun tiers 5 park 1,200 / mine 3,600 ticks,
-tower:MortarTower tiers 5 park 3,600 ticks, tower:MonkeyVillage tiers 5 mine 3,600 ticks: no divergence, all native;
-`scratch`-style ability runs (UseAbility every 400 / 700 ticks) for Tack 0/4, Dartling 1/4, Mortar on park / mine /
-interchange: no divergence. `tests/fast/test_tasks_native.py`: synthetic towers (the real data's TimerFire, ChainTasks,
-RandomFire incl. the path search, AoE Duration, Effect with sub-tasks, ShotDelay, DamageSpread, TrapBloon grafted onto a
-Dart 0/0 weapon of a private GameData) digest-equal every tick for 600 ticks (3,600 with Bloon Boost, slow); Dartling /
-Tack / Mortar / Village zoos with abilities; every upgrade sequence of Dartling, Tack, Mortar, Village (slow); a Village
-4/1 + Mortar + Dart aura zoo; a farm sold with pending RandomFires; the Temple upgrade with victims of both categories.
+**Verification.** `tools/diff_engines.py --strict --every 1 --native-towers all`: zoos `tasks_timers` (Tack 2/4,
+Bomb 2/4 and 4/2, Chipper 2/4, abilities begun), `tasks_chain` (Apprentice, Village 4/1, Engineer 3/2),
+`tasks_weapons` (Dartling 2/4 and 4/1, Boomerang 4/2, Sub 2/3), `tasks_spawn` (Ninja 2/4, Spike Factory 2/4 and
+4/2, Mortar 2/4), 1200 ticks each: no divergence, every tick native. `tests/fast/test_tasks_native.py`: synthetic
+towers (the real data's task trees grafted onto a Dart 0/0 weapon of a private GameData) every tick for 600 ticks
+(3,600 slow); the four zoos (fast every 5 ticks, slow every tick for 2400); Dartling / Tack / Mortar / Village /
+Ninja / Sub zoos with abilities; a Ninja state imported mid-Sabotage; every upgrade sequence of Dartling, Tack,
+Mortar, Village, Super, Bomb, Spike Factory, Glue, Sub, Chipper, Boomerang, Ninja with abilities (slow); seeded
+random action streams (placements, upgrades along compiling sequences, UseAbility, sales, sends; three loadouts,
+3000 ticks every tick, slow); a farm sold with pending RandomFires; the Temple upgrade with victims of both
+categories. `tests/fast/test_subtowers_native.py`: the real-data Engineer (sentries, foam, Overclock; every compiling
+sequence, slow).
 
-**Python reference notes.** `engine.tasks.core.random_fire` builds the `rf` dict before the wait draw and clears
-FireFullRange after it (the draw does not depend on it, so the order is harmless). DamageSpread's overkill instance has
-params `{"Kill": True, "flag_0x74": True}` (no "Status" key, unlike a StatusEffect-applied MultiLayerDamage).
-`gd.load_game_data` memoizes the GameData: a test that patches `gd._resolved` must build its own
-(`build_game_data`), or every later test (and the C++ spec memo keyed on that object) sees the patched tower.
+**Python reference notes.** `engine.tasks.core._find_nearest_path` (core.py:1048) squares with `np.float32 ** 2`,
+which is libm `powf(x, 2)`: not always the correctly rounded `x * x` (about 0.6% of inputs differ by one ulp; the
+game's float multiply would round correctly). `fs_tasks.cpp np_square_pow` mirrors it with a volatile exponent so
+LLVM cannot rewrite it into a multiply; it showed as a 1-ulp target difference in Spike Storm (range 625). Suspected
+reference bug: report, do not change. `engine.tasks.core.random_fire` builds the `rf` dict before the wait draw and
+clears FireFullRange after it (harmless). DamageSpread's overkill instance has params `{"Kill": True,
+"flag_0x74": True}` (no "Status" key). `gd.load_game_data` memoizes the GameData: a test that patches
+`gd._resolved` must build its own (`build_game_data`).
 
 ## 10. Benchmarks and baseline 2026-10-17
 
