@@ -331,7 +331,7 @@ Other zoos (scratch, 1800 ticks, digest-equal): Dart / Tack / Super on hydro_dam
 Source: `docs/review/strategic_review_2.md` §2.4 and `docs/ROADMAP.md` Phase C (items C1-C7 there, with "done when"
 criteria).
 
-**Status on main (2026-10-17):** `bloonsim/fast/bridge.py` sets `NATIVE_TOWERS = False` (since the real-trace
+**Status on main (2026-10-17, before wave 1; see §9.1 for the re-synced tower port):** `bloonsim/fast/bridge.py` sets `NATIVE_TOWERS = False` (since the real-trace
 verification; checked in `36e50b4`). Every state with a tower or a live task, and every Sandbox match, runs the
 Python tick; only bloons, spawning, rounds, cash, sends and Bloon Boost run natively. The stage 1 idle-field numbers
 (541k / 704k ticks/s) therefore do not describe any match with towers, and the stage 2a tower port (five towers at
@@ -378,6 +378,84 @@ for towers or projectiles (counts are tens), no more work on the `_ccore` hot-lo
    Python.
 7. **C7 Pinned toolchain**: compiler version pinned and recorded; this machine is the reference platform
    (cross-platform bit identity of `std::atan2/sin/cos` in `fs_towers.cpp` is not a goal).
+
+### 9.1 Wave 1 status (2026-10-17, branch `cpp-core`)
+
+**Layout.** `fs_towers.cpp` is split into one file per subsystem, all included by the unity build `fullsim.cpp`
+after `fs_io / fs_bloons / fs_round / fs_match`; every cross-file function is declared in `fs_decl.h` (with the
+shared constants, the float32 angle helpers `angle_from_dir / vector_from_angle / world_add_w`, `TCtx` and
+`fire_direction`):
+
+| file | owns |
+|---|---|
+| `fs_targeting.cpp` | grid build, eligibility, TargetingFilter, `find_target`, `scan_distance_grid`, `select_target` |
+| `fs_tasks.cpp` | `run_task` (fire-time registry), Damage, MultiFire, AreaOfEffect, the live-kind registry (`process_live`), TASKS, CLEAN_TARGETS, round-end hook |
+| `fs_projectiles.cpp` | FireAt (`spawn_projectile`), collision, the movement registry (`move`), terminate, round-end handling |
+| `fs_weapons.cpp` | weapon state machine, Fire, launch positions, weapon sprite draw, round-start hook |
+| `fs_towers.cpp` | stage-2 keys, TOWERS phase, firing sequences, reseed, Monkey Town |
+
+Spec compilation (`bloonsim/fast/static.py`): `NODE_COMPILERS` maps a TaskSpec type to its compiler; anything else
+raises `SpecUnsupported("task:<type>")` (documented targets in `WAVE2_TASK_TYPES`). The state keys the C++ code
+models are `static.NATIVE_TOWER_FLAGS / NATIVE_WEAPON_PRIVATE / NATIVE_PROJECTILE_PRIVATE / NATIVE_MV_KEYS`, which
+`bridge._tower_reason / _task_reason` check. `_cfull` ABI 4 (spec packs carry fire positions, TargetsIndependently,
+MultiFire offset angles).
+
+**Drift fixed against the semantics snapshot** (Python reference, ES section / commit tag):
+
+- [verify1] `CBaseTower::GetLaunchPosition`: root tasks start at the tower sprite's FirePosition rotated by the game
+  angle `flags["rot_game"]`, summed on the world float32 grid ([tv2-dart]); aim angle taken from the launch point.
+- [verify1] `RotateToFaceTarget` also writes `rot_game` (`angle_from_dir`); [tv-super] a TargetsIndependently weapon
+  never turns the tower.
+- [tv-super] weapon sprite FirePosition (`DefaultSprite`): `weapon_sprite_draw` (`sprite_rot`, `aim_dir` in
+  `WeaponState.private`), weapon launch position, TargetsIndependently search origin (tower + 0.1 x (launch - tower)).
+- [tv2-dartling] manual-mode fire (ManualActive / ManualPassive): fire at the manual target, direction = aim - tower;
+  manual towers are no longer refused.
+- [verify1] the fire vector `extra["dir"]` (target - launch point) handed to the root tasks; [tv2-apprentice]
+  [tv2-dartling] float32 spread applied to that vector (GetAngleFromVector2 + spread, GetVector2FromAngle);
+  [verify1] Forward direction normalised in float32 and kept in `private["mv"]["fdir"]`.
+- [verify1] MultiFire float32 angle chain (FireShots: wrapped atan2 of the passed direction + InitialOffset, deg +=
+  AngleIncrement per child), [tv2-bucc] `_offset_vec` offsets on the world grid, MOAB mark skipped for a popped
+  target.
+- [tv2-dart][verify2] the world-position shadow `private["wpos"]` is state (it was kept only in C++ and not exported).
+- [verify1] `prev = pos` also when the collision killed the projectile.
+- [verify1] CLEAN_TARGETS (`NullifyTargetIfInvalid`) also drops a popped target and one at its path end.
+- [tv2-engineer] reseed: a CreateTower sub-tower child takes no step.
+- Checked unchanged: weapon state machine incl. `CanFireWithNoTargetsAndRoundInProgress` and the `round.active`
+  gate [fix-farm], FiresOnRoundEnd cooldown after the round-start shot [fix-weapons2], disabled slots still
+  FindTarget [tv2-engineer], MaxShots in Fire [tv-bucc], grid-order First / Last scans [fix-weapons2], underground
+  rules, Close ties, hit rings / pierce on immune hits, AoE order (RBE then distance), damage path. Placement,
+  upgrades (`on_tower_upgraded`, FirePlacementSequence), sells and sacrifices are actions applied on Python (C3), so
+  their tick runs on Python and the next tick re-imports the result.
+
+**Native coverage.** `bridge.NATIVE_TOWER_TYPES` = Dart Monkey, Tack Tower, Dartling Gun, Super Monkey, Monkey
+Buccaneer. Every upgrade sequence of these whose spec compiles runs natively and stays digest-equal (slow test
+`test_native_every_upgrade_sequence`, 1200 ticks per six sequences, digests every 20; zoos every tick for 3600 ticks
+with Bloon Boost on park, the_rift, hydro_dam, mine, interchange; `tools/diff_engines.py --zoo stage2a_* --strict
+--every 1`: no divergence, all ticks native):
+
+| tower | native sequences | still refused (why) |
+|---|---|---|
+| DartMonkey | 70 / 91 | 21: `TowerModifier` (x/4 ability) |
+| TackTower | 70 / 91 | 21: `MultiFire.ShotDelay` (4/x) |
+| DartlingGun | 49 / 91 | 21 `RayIntersect` (4/x), 21 `EnableWeaponSlot` (x/4) |
+| SuperMonkey | 49 / 91 | 42: `StatusEffect:MultiLayerDamage` (3/x, 4/x) |
+| MonkeyBuccaneer | 14 / 91 | 50 `TowerModifier` (x/2+ aura), 21 `Harpoon` (ReturnToSender), 6 `LaunchAircraft` |
+
+**Still falls back (wave 2).** Task types: StatusEffect with a Status, TowerModifier, Collectable, LaunchAircraft,
+RandomFire, TimerFire, ChainTasks, DamageSpread, RayIntersect, Harpoon, RBEProjectile, CreateTower, Sacrifice,
+EnableWeaponSlot, RestoreAmmo, Effect with sub-tasks, MultiFire ShotDelay, AreaOfEffect Duration. Movements: Target,
+GoToTarget, MotionCurve, RotateAroundTower, ReturnToSender, MoveToTouch. Live kinds other than projectile (aoe,
+timer, tower_modifier, collectable, chain, randomfire). Statuses other than the Bloon Boost speed pair. Tower state:
+modifiers / auras, bank, store, lifetimes, aircraft and sub-towers, ForwardFiring / UseBloonStore / MaxMoney weapons,
+runtime `disabled_tasks` / `fire_modifiers` / `target_screen` weapon keys. All tower actions (C3).
+
+**Extension points (TODO(wave 2) markers).** `fs_tasks.cpp run_task` (a case per TaskType) and `process_live` (a
+case per TaskKind); `fs_projectiles.cpp move` (a case per MoveType); `static.NODE_COMPILERS` (+ a TaskType code in
+`fs.h` and `static.py`); new files declare their functions in `fs_decl.h` and are added to `fullsim.cpp`; new state
+keys go into the `static.NATIVE_*` sets the bridge checks.
+
+**Sanity number** (`tools/bench_sim.py zoo`, Dart / Tack / Super 2 tiers, park round 28, 1800 ticks): Match py 763
+ticks/s, Match cpp 2185, Rollout (C++) 47112, digests equal. No performance work in wave 1.
 
 ## 10. Benchmarks and baseline 2026-10-17
 
