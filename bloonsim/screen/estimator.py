@@ -267,9 +267,11 @@ class StateEstimator:
     def __init__(self, gd: Any, calib: Calibration, loadout: Sequence[str], *, powers: Sequence[str] | None = None,
                  start_t: float = 0.0, opponent_loadout: Sequence[str] | None = None,
                  field_occluders: Sequence[tuple[float, float, float, float]] = (), widgets_every: int = 3,
-                 towers_every: int = 4, parallel: bool | str = True, identify_budget: int = 2) -> None:
+                 towers_every: int = 4, parallel: bool | str = True, identify_budget: int = 2,
+                 detector: str = "pursuit") -> None:
         """``parallel``: True = threads, ``"process"`` = two worker processes for the fields (fastest; slower
-        start-up), False = everything in the calling thread."""
+        start-up), False = everything in the calling thread. ``detector``: the bloon detector
+        (``FieldReader.method``: "pursuit" default, "ncc" the earlier one)."""
         from bloonsim.engine.bloons import bloon_speed
         from bloonsim.screen.art import default_art
 
@@ -287,7 +289,7 @@ class StateEstimator:
         self.sides = {s: SideModel.build(gd, art, calib.map_name, s, occluder_rects=field_occluders)
                       for s in ("left", "right")}
         bm = default_bloon_model()
-        self.field_readers = {s: FieldReader(self.sides[s], bm) for s in self.sides}
+        self.field_readers = {s: FieldReader(self.sides[s], bm, method=detector) for s in self.sides}
         self.tower_reader = TowerReader(default_tower_model())
         self.hud = HudReader(calib.resolved)
         self._round = 0
@@ -338,7 +340,7 @@ class StateEstimator:
             if parallel == "process":  # two detection processes (the readers are GIL-bound)
                 from bloonsim.screen import workers
 
-                self._procs = workers.make_pool(calib.map_name, field_occluders)
+                self._procs = workers.make_pool(calib.map_name, field_occluders, detector=detector)
             else:
                 self._pool = ThreadPoolExecutor(max_workers=2)
             self._tower_pool = ThreadPoolExecutor(max_workers=1)
