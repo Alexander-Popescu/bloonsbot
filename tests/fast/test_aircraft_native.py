@@ -239,6 +239,86 @@ def test_aircraft_tower_upgrade_and_sale_fall_back(gd, cfull, airset):
     assert m.state.sides[0].towers[heli].upgrade_seq == (0, 0)
 
 
+def compiling_sequences(gd, tower: str) -> list[tuple[int, ...]]:
+    """Every legal upgrade sequence of ``tower`` whose tower spec and list-aircraft spec compile."""
+    import itertools
+
+    from bloonsim.fast import static
+
+    out = []
+    for a, b in gd.towers[tower].legal_combos or [(0, 0)]:
+        for pos in itertools.combinations(range(a + b), b):
+            s = tuple(1 if i in pos else 0 for i in range(a + b))
+            try:
+                static.compile_spec(gd, tower, s)
+                static.compile_aircraft_spec(gd, tower, s)
+            except static.SpecUnsupported:
+                continue
+            out.append(s)
+    return out
+
+
+def sweep_chunk_state(gd, tower: str, chunk, map_name: str, rnd: int, prelude: tuple[str, ...]):
+    """Six sequences per field along the first route, rounds 18+ with sends, then the flight prelude (one Python
+    tick)."""
+    from bloonsim.engine.paths import side_routes
+    from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state
+    from bloonsim.unknowns import UnknownsConfig
+    from tests.fast.zoos import SENDS, run_prelude
+
+    cfg = MatchConfig(map_name=map_name, loadouts=(Loadout((tower,)),) * 2, seed=5, core="py")
+    specs = []
+    for side in cfg.map_sides:
+        rr = side_routes(gd, map_name, side, UnknownsConfig().link_flag_underground_bit)
+        rr = rr[min(rr)]
+        n = len(rr.xs)
+        out = []
+        for k, seq in enumerate(chunk):
+            j = int((k + 1) * (n - 1) / (len(chunk) + 1))
+            j2 = min(j + 1, n - 1)
+            dx, dy = float(rr.xs[j2] - rr.xs[j]), float(rr.ys[j2] - rr.ys[j])
+            norm = max((dx * dx + dy * dy) ** 0.5, 1e-6)
+            off = 22.0 if k % 2 == 0 else -22.0
+            out.append(TowerSpec(tower, min(max(float(rr.xs[j]) - dy / norm * off, 5.0), 235.0),
+                                 min(max(float(rr.ys[j]) + dx / norm * off, 5.0), 315.0), seq))
+        specs.append(tuple(out))
+    ms = build_state(Scenario(config=cfg, round=rnd, time_into_round=0.0, players=tuple(
+        PlayerSpec(cash=0.0, income=250.0, lives=10**6, towers=specs[i]) for i in (0, 1)),
+        incoming_sends=(SENDS, SENDS), trust_positions=True), gd)
+    return run_prelude(gd, ms, prelude) if prelude else ms
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("tower", ["MonkeyAce", "HeliPilot"])
+def test_native_every_upgrade_sequence(gd, cfull, airset, tower):
+    """Every compiling upgrade sequence of Ace / Heli runs natively and stays digest-equal: six per field, five maps,
+    flight preludes cycling (none, ace_path / pursuit, patrol, lock, cursor), 1200 ticks, digests every 5."""
+    from bloonsim.fast import Rollout
+
+    ok = compiling_sequences(gd, tower)
+    assert len(ok) >= (4 if tower == "MonkeyAce" else 30), ok
+    maps = ("park", "mine", "interchange", "the_rift", "hydro_dam")
+    preludes = ((), ("warm:60", "ace_path", "pursuit"), ("patrol",), ("lock",), ("cursor",))
+    for ci in range(0, len(ok), 6):
+        k = ci // 6
+        chunk = ok[ci:ci + 6]
+        ms = sweep_chunk_state(gd, tower, chunk, maps[k % 5], 18 + k % 15, preludes[k % 5])
+        m = Match.from_state(ms, gd)
+        ro = Rollout(m.state, gd, require_native=True)
+        for _ in range(240):
+            m.step(5)
+            ro.step(5)
+            assert ro.digest() == m.digest(), (tower, chunk, m.tick)
+        assert ro.python_ticks == 0
+
+
+def test_default_native_set():
+    from bloonsim.fast import bridge, static
+
+    assert static.PACKAGE6_TOWER_TYPES == {"MonkeyAce", "HeliPilot"}
+    assert static.PACKAGE6_TOWER_TYPES <= bridge.NATIVE_TOWER_TYPES
+
+
 def test_compile_verdicts(gd, cfull):
     """Which aircraft specs compile (static.compile_aircraft_spec / ensure_aircraft_spec)."""
     from bloonsim.fast.static import SpecUnsupported, compile_aircraft_spec

@@ -612,7 +612,8 @@ upgrade-set target mode on a tower with TowerModifier tasks); an upgrade to such
 placement in the same tick; a sale under RoundSellPriceModifier, whose GoneTower a status / status-applying projectile
 reads, or of a tower with RandomFire tasks (a pending RandomFire keeps the removed tower as `user_tower`, which the
 bridge does not carry either); non-int / non-str arguments. SetCursor, the Sandbox / spectator actions, Overclock (tap /
-pick, package 7) and flight commands (package 6) stay on Python.
+pick, package 7) and flight commands (package 6) stay on Python. [pkg6] SetCursor, the flight commands and the
+placement of Ace / Heli are native since package 6 (9.6).
 
 **Stop conditions.** `Sim.step(n, skip_first=False, stop=(lives_below_0, lives_below_1, round_reached, queue_empty))`
 returns code 3 when one holds before a tick (the first included); `Rollout.step(n, stop=StopWhen(...))` exposes it and
@@ -634,6 +635,63 @@ CanBeOverlapped types are compared (`less(a, b)` and `less(b, a)` are both true)
 sort algorithm (timsort here, libc++ insertion sort in the game); fs_actions.cpp refuses such types instead of guessing.
 `data.mask._sqrtf` takes `v ** 0.5` (C `pow`), mirrored as `std::pow(v, 0.5)`. The land mask test allows PATH pixels
 (a Dart Monkey can be placed on parts of park's track in both engines); not checked against the game here.
+
+### 9.6 Package 6 status: aircraft (2026-10-18, branch `cpp-air`)
+
+**Package 6 status.** The list aircraft of placed towers fly natively: `bloonsim/cpp/full/fs_aircraft.cpp` (+
+`fs_aircraft.h`, included by `fs.h`; cross-file declarations in `fs_decl.h`), a statement-by-statement port of
+`engine/aircraft.py`, `engine/subtowers.py` `_process_flying` / `process_aircraft` and `match.match.apply_cursor`
+(rows B-06, B-22, B-25, B-40, B-42, B-68, B-160, B-162..B-165, B-170 marked `[pkg6]` in `cpp_resync_b.md`):
+
+- the AIRCRAFT phase (`step_tick` after ROUND_SPAWNING): `rotates_to_target` every tick, `recombine_if_dirty`, the
+  weapons in `runnable_slots` order (FiringSequence included: Ace 4/0 Spectre), `elapsed`, then `UpdateMotion`;
+- flight: FollowPath on the unit paths (figure-8s / circle built with the f32 `_loop` formula, `CPath::Move`), off path
+  after a `flight_path` switch (`nearest_by_heading`, the 0.0533 rad turn, join test, `nearest_distance`),
+  FollowPlayer / LockInPlace towards the movement target, Patrol (d^2 < 400), Pursuit (target = the strength-grid scan
+  `scan_strength_grid` through the camo / underground filter, stand-off vector, `Mod.AircraftSpeed`, the re-pick in the
+  tick a target dies with a zero step), avoidance between the field's aircraft, the generic move with map clamping,
+  `UpdateRotationToTarget` (4.25 rad/s, no turn under d^2 7000), all sums on the world grid (`f32.world_add` incl. its
+  half-origin guard), libm on doubles rounded as the reference;
+- weapons (`fs_weapons.cpp`): ForwardFiring (aim and `extra["dir"]` from `rotation_deg`, no manual mode, no re-aim
+  from the launch point), the aircraft branch of RotateToFaceTarget (`set_rotation`), launch positions from
+  `rotation_deg`; aircraft weapon references `("aircraft", parent, seq, slot)`;
+- actions (one-line hooks in `fs_actions.cpp`): PlaceTower of an AircraftList tower creates its plane
+  (`air_spawn_list_aircraft`: id, RNG copy, flags in Python's order, the plane's placement sequence,
+  `init_list_aircraft` at 90 degrees), TowerCommand `flight_mode` / `move_target` / `patrol` / `flight_path` with the
+  Python rejections (`air_tower_command`), and **SetCursor** (new pending kind 13, `air_set_cursor`; `apply_cursor`
+  runs every tick after APPLY_ACTIONS);
+- specs: `static.compile_aircraft_spec` / `ensure_aircraft_spec` (key `aircraft|parent|seq`: the parent's resolved
+  `.aircraft` with the aircraft type's raw fields as fallback, flight fields `AirSpec`), `static._attach_aircraft`
+  (the parent spec's `aircraft_spec`, TowerLife reason AircraftList dropped), ForwardFiring weapons compile;
+- import / export: the tower tuple's 22nd element is the AirState field tuple (the flags entry holds a `None`
+  placeholder at Python's key position; `bridge._air_unpack` rebuilds the dataclass), the player tuple carries the
+  cursor; `bridge._aircraft_reason` checks the state shapes; `_cfull` ABI 9.
+
+**Native.** `bridge.NATIVE_TOWER_TYPES` adds **Monkey Ace** and **Heli Pilot** (`static.PACKAGE6_TOWER_TYPES`): every
+compiling sequence, Ace 4 / 91 (0/0, 1/0, 2/0, 4/0) and Heli 49 / 91 (every combo up to 3/x and x/3), digest-equal.
+
+**Still on Python / refused.** Ace 3/x (Target movement, package 2) and x/1+ (TimerFire, package 3); Heli 4/x (Target
+movement) and x/4 (RedeployTower / ChangeSubtaskEnabled tasks, LivesRange collectables, the RedeployTower flight mode);
+LaunchAircraft and launched aircraft (Phoenix, Supply Drop, Aircraft Carrier: curve flight, custom paths, Duration /
+TerminateAtEndOfPath removal); the sale or upgrade of a tower with aircraft (`remove_tower` / `apply_upgrade` recurse
+into the children: `air_action_native` makes that tick run on Python; the next tick is native again).
+
+**Verification.** `tools/diff_engines.py --strict --every 1`, all ticks native, no divergence: zoos `ace` 600, `heli`
+1200, `air_village` 1200 (mine), `ace_paths` 3600 (off path + rejoin), `heli_cursor` 3600, `heli_pursuit` 3600,
+`heli_lock` 3600, `heli_patrol` 3600 (park), and `heli_pursuit` / `heli_cursor` on mine, `ace_paths` / `heli_patrol`
+on interchange, 2400 each. `tests/fast/test_aircraft_native.py`: the eight zoos (600 ticks every 10; slow: 3600 every
+tick, other maps 2400), that the zoos really fly every mode, the import / export round trip, native placement and
+flight commands (rejections included) with zero Python ticks, native SetCursor, the one-tick fallback of upgrades /
+sales, compile verdicts, the default set; slow sweep of every compiling Ace / Heli sequence (six per field, five maps,
+flight preludes, 1200 ticks, digests every 5). The real-trace aircraft tests (`verify/test_heli_flight_trace3.py`,
+`test_heli_trace2.py`, `test_ace_trace2.py`) are Sandbox replays, Python-only by design: no `core="cpp_full"` switch.
+
+**Python reference notes.** `aircraft._live_row` follows a `("first_child", side)` scratch map that nothing writes, so
+a pursued / curve target is simply dropped when popped (the next pick happens in the same tick with a zero step).
+`subtowers._process_flying` calls `process_weapon` without `global_range` (B-165 says 1000 for global modes; no list
+aircraft weapon has one). A `flight_path` switch before the plane's first motion leaves it frozen off path (`vel` is
+still (0, 0), so the off-path step and turn are zero); the zoo `ace_paths` therefore switches after 90 ticks. Off-path
+flight is not clamped to the map (planes fly to y < 0 while turning). Not checked against the game here.
 
 ## 10. Benchmarks and baseline 2026-10-17
 
