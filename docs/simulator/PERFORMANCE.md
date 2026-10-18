@@ -633,3 +633,93 @@ The gap to close is ~175× at round 20 and ~330× at round 30 against the Python
 - **Late snapshots on two maps.** swamp (rounds 20 and 30, and its round-22 rush) and hydro_dam (round 30) are never
   reached, because the meta mirror ends by lives first.
 - **Peak counts** are 30-tick samples and can miss shorter spikes.
+## 11. Bridge (wave 1: native set, no silent fallback, engine diff)
+
+**Per-tower native set (C2).** `bloonsim/fast/bridge.py` has `NATIVE_TOWER_TYPES: frozenset[str]` (empty until a
+tower type's C++ port is digest-equal on the snapshot) instead of the global flag; `NATIVE_TOWERS` remains as a
+read-only alias (True when any type may run natively). `BLOONSIM_NATIVE_TOWERS=all|none|Type1,Type2` overrides the
+set per process (read at every check; `all` = every type). `check_supported(ms, gd)` decides per field: native only
+if every placed tower (its type in the effective set — sub-objects by their root's type —, its state modelled, its
+compiled spec accepted by `static.ensure_spec`), every live task (tower projectiles gated by the owner type and the
+spec), status, spawn modifier, network message and pending action is supported. Helpers: `native_tower_types()`,
+`tower_type_native(name)`, `tower_type_reason(name)`, `spec_reason(gd, name, seq)`, `config_reason(cfg, gd)`,
+`due_action_reason(ms, gd)`.
+
+**Fallback reasons.** `check_supported` returns a `bloonsim.fast.FallbackReason(kind, detail, tower_id=None)`: a
+`str` whose value is the human detail (old string comparisons keep working), with `.kind`, `.detail`, `.tower_id`,
+`.label` (`"kind: detail (tower N)"`); picklable. Kinds (`fast.REASON_KINDS`): `extension` (missing / stale build),
+`disabled` (`Rollout(native=False)`, phase overrides, `core` not `cpp_full`), `tower_type` (outside the native set),
+`tower_state` (sub-tower / aircraft, modifiers, bank / store, lifetime, flags, manual aim, weapon private), `spec`
+(`SpecUnsupported`: unported task type, movement, status, weapon flag), `task`, `homing`, `status`, `bloons`,
+`spawn_modifier`, `power`, `network`, `config` (UnknownsConfig, mode / ruleset, Sandbox, spectator), `stats`,
+`round`, `action` (a due action other than SendBloons / a native Bloon power: Python until C3), `import`.
+
+**Counting.** Every tick a C++-capable stepper runs on Python is counted: `Rollout.fallback_counts` and
+`drive.fallback_counts(match)` (a `Counter` of reasons, keyed without the tower id), process-wide
+`fast.FALLBACK_TICKS` (by kind); `fast.format_counts(counter)` prints them. `Rollout.fallback_reason` says why the live
+state is on Python right now.
+
+**No silent fallback (C5).**
+- `Rollout(state, gd, require_native=True)` raises `fast.NativeRequired(reason)` (`.reason`, `.reasons`, `.tick`) the
+  first time a tick would run on Python; the state is left exported at that tick. Default: `BLOONSIM_REQUIRE_NATIVE`
+  (`1` = strict), else False.
+- `Match` with `core="cpp_full"`: `drive.make_strict(match)` (or `match.require_native = True`, or the env switch)
+  makes `step_full` raise the same way; `make_strict` also raises right away when the match would not reach the
+  full-tick engine (extension, `core`, phase overrides, Sandbox / spectator). `Match.fork` does not copy the flag.
+- `core.full_tick` raises `NativeRequired` under `BLOONSIM_REQUIRE_NATIVE=1` when `cpp_full` is asked for without
+  the extension (otherwise it still quietly means Python).
+- `fast.training_check(config, gd, upgrades=False)` (training entry points) raises `NativeRequired` listing every
+  problem: the extension missing or stale (ABI), a config the C++ engine never runs, a loadout tower outside the
+  native set, a native loadout type whose base spec does not compile (`upgrades=True`: at any legal upgrade order;
+  `fast.native_problems` returns the list instead). What only shows up later (a tier whose spec does not compile, a
+  non-native action) is caught per tick by strict steppers.
+- `run_what_ifs(..., require_native=True)`: checks the extension before any worker starts; each job runs
+  `training_check` on its state's config (once per config per process), switches it to `core="cpp_full"` and steps a
+  strict Match; the first fallback raises `NativeRequired` in the caller. Custom runners get
+  `WorkerContext.require_native`.
+
+Until C3 lands every action other than SendBloons / a native Bloon power is a fallback tick (`action`), so a strict
+run with placements / upgrades stops at the first one.
+
+**Engine diff tool (`tools/diff_engines.py`, C6 groundwork).** Runs the same inputs on `core="py"` (a `Match`) and the
+C++ engine (a `Rollout`, `BLOONSIM_NATIVE_TOWERS=all` unless `--native-towers`) and reports the first divergent tick
+in the style of `bloonsim.trace.diff` (`real` = Python, `sim` = C++): `FIRST DIVERGENCE: state.tick T` (trace frame
+tick T-1), slot, entity, field, values; "all differences in that frame" from the trace view (`sim_export` +
+`view.canonical`); then "state fields that differ" from a bit-exact walk of both `MatchState`s (RNG streams, private
+dicts, events, pending actions: what the digest covers but the trace view does not), labelled with tower / task /
+bloon ids. Digests are compared every `--every` ticks (default 60); a mismatch restarts from the last equal checkpoint
+(engine clones) and compares every tick, so the tick is exact. It also prints how many C++-side ticks ran on Python
+and why.
+
+```
+python3 -I tools/venv_run.py <worktree> tools/diff_engines.py --list-zoos
+  ... tools/diff_engines.py --zoo stage2a_park [--ticks 1200] [--every 30]
+  ... tools/diff_engines.py --zoo tower:BombTower --tiers 2 --round 25 --map park
+  ... tools/diff_engines.py --match meta:meta --map park --rounds 15 [--save-log run.json]
+  ... tools/diff_engines.py --match meta:meta --map park --rounds 15 --sample-digests [--digests-out d.json]
+  ... tools/diff_engines.py --replay run.json | --scenario pkg.mod:fn | --loadout0 A,B,C --max-ticks 6000
+options: --scan  --ignore GLOB (view paths like projectiles, bloons.*.x; state paths like sides.*.tasks, events)
+         --ignore-label 'LABELGLOB::PATHGLOB'  --tol X (trace view only; default exact)  --show N
+         --native-towers all|none|A,B|env  --strict (a C++-side Python tick is an error, exit 3)
+exit: 0 no divergence, 1 divergence, 2 usage / input error, 3 strict fallback
+```
+
+`--match S0:S1` records two ScriptedPlayers (decisions every 6 ticks) on the Python engine, checks that replaying the
+action log on Python reproduces the recorded state (else exit 2: a replay problem, not an engine one), then replays the
+log on both engines. `--sample-digests [N]` compares (and lists) the digests every N ticks (600 by default) for CI. The
+zoos live in `tests/fast/zoos.py` (`idle`, `idle_boost`, `stage2a_park|rift|hydro|mine`, `meta`, `groupN`,
+`tower:<Type>`; `--tiers` / `--round` / `--map` override). GameData is loaded once per process and the C++ static
+tables once per GameData; `diff_engines(inputs, gd, ...)` is importable for repeated runs.
+
+First runs (2026-10-17, this branch, C++ engine as on `semantics-v1`): `--zoo idle_boost` no divergence; `--zoo
+stage2a_park` with native towers diverges at state.tick 53 on `sides[*].towers[*].flags['rot_game']` (the C++ tower
+code predates the rotation fix) and, with that ignored, at state.tick 65 on Dart Monkey dart positions /
+`weapons[0].aim_angle` (FirePosition launch point); `--match meta:meta --map park --rounds 15 --sample-digests`:
+396 actions, 17,362 ticks, 29 digest samples equal, 25.6 s, but every C++-side tick ran on Python (`tower flags`
+16,038, `tower modifiers / bank / store` 720, Bloonchipper spec `UseBloonStore` 603, the first `PlaceTower` 1): the
+meta loadout has no native tower yet.
+
+Tests: `tests/fast/test_native_gating.py` (native set and env override, per-tower `tower_type` / `spec` reasons,
+strict Rollout / Match, action ticks, fallback counts, `training_check`, `run_what_ifs(require_native=True)`) and
+`tests/fast/test_diff_engines.py` (a divergence planted in the Python INCOME phase reported at the exact tick and field
+for `--every` 1 / 60 / 600, ignores, scan, strict, the action-log replay reproducing a scripted match, the CLI).
