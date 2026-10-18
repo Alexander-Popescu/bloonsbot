@@ -18,7 +18,9 @@ does not support). Build: ``python tools/build_core.py`` (``--only full``). See 
 No silent fallback [C5]: ``Rollout(require_native=True)``, ``Match.require_native = True`` (``drive.make_strict``),
 ``run_what_ifs(require_native=True)`` or ``BLOONSIM_REQUIRE_NATIVE=1`` raise :class:`NativeRequired` the first time
 a tick would run on Python; :func:`training_check` refuses a training configuration up front (extension missing or
-stale, a loadout tower outside the native set, a config the C++ engine never runs).
+stale, a loadout tower outside the native set, a config the C++ engine never runs). Training runs matches through
+the process pool ``bloonsim.match.pool.run_matches``; :func:`state_hash` / ``Rollout.state_hash`` is the cheap
+native 64-bit hash for sampling checks (not the Python ``state_digest``).
 """
 
 from __future__ import annotations
