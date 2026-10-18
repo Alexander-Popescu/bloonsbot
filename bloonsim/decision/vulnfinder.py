@@ -32,7 +32,8 @@ Search (:func:`find_vulnerabilities`), in the lattice's prior order (strongest f
 4. the armed set: the reaction set that holds the most plans that need a reaction (a set is credited for a plan
    when its fork held it, or when it contains the plan's ``held_by``), cheapest on ties; then every plan that needs
    a reaction and was not forked with the armed set is forked with it (budget permitting; otherwise its verdict is
-   ``inferred``). A plan held without reactions is assumed held with the armed set too (reactions do not hurt).
+   ``inferred``). A plan held without reactions is assumed held with a monotone armed set; when the armed set
+   contains a targeting change (which can hurt), those plans are forked with it too.
 
 The report (:class:`VulnReport`) lists every evaluated plan with its verdict under the armed set, worst first
 (deaths, then breaks, then unresolved forks; earlier leaks first; cheaper plans first). The player arms the set and
@@ -143,6 +144,7 @@ class VulnReport:
     exhausted: bool = False
     plans_total: int = 0
     opp_cash: float = 0.0
+    gate_rbe: float = 0.0  # the policy's trigger threshold in every fork (and in the live arming)
     baseline_lost: int = 0  # natural leaks without a rush (the allowance on top of the tolerance)
     already: bool = False  # we die without any rush
     trace: list[dict[str, Any]] = field(default_factory=list)  # one record per fork
@@ -405,10 +407,12 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
                          opp_cash: float | None = None, tolerance: int = 0, sim_s: float = 15.0,
                          armed_from: int | None = None, next_decision: int | None = None, period: int = 6,
                          stamp_delay: int = 0, candidates: Sequence[Any] = (), strip_attacker: bool = False,
-                         require_native: bool = True, forker: VulnForker | None = None) -> VulnReport:
+                         require_native: bool = True, forker: VulnForker | None = None,
+                         default_armed: Sequence[str] = (), gate_frac: float = 0.5) -> VulnReport:
     """Judge the opponent's ``plans`` against our field ``me`` with our reaction policy (module docstring).
     ``policy``: the live player's policy (only copied); ``armed_from``: the tick the result applies live (default:
-    the state's tick); ``candidates``: emergency purchases offered to the reaction catalogue."""
+    the state's tick); ``candidates``: emergency purchases offered to the reaction catalogue; ``default_armed``:
+    reaction keys armed when no plan needs a reaction (monotone ones only)."""
     from bloonsim.analysis._core import get_gd
 
     t0 = time.perf_counter()
@@ -418,11 +422,15 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
                               next_decision=next_decision, period=period, stamp_delay=stamp_delay,
                               strip_attacker=strip_attacker, require_native=require_native)
     at = int(state.tick if armed_from is None else armed_from)
+    # one trigger gate for every fork of this think (and the live arming): a fraction of the smallest candidate
+    # rush's RBE, at least the configured floor; eco sends below it do not fire the reactions
+    gate = max(float(policy.cfg.min_rbe), float(gate_frac) * min((p.rbe for p in plans), default=0))
     cat = reaction_catalogue(vf._ms, gd, me, policy.cfg, candidates=candidates)
     sets, joint, rescue = reaction_sets(cat, bud.max_pairs)
     rep = VulnReport(tick=int(state.tick), me=int(me), tolerance=vf.tolerance, armed=(), vulns=[],
                      catalogue=tuple(r.key for r in cat), plans_total=len(plans),
-                     opp_cash=float(opp_cash if opp_cash is not None else state.players[1 - me].cash))
+                     opp_cash=float(opp_cash if opp_cash is not None else state.players[1 - me].cash),
+                     gate_rbe=gate)
 
     def left() -> bool:
         if vf.forks >= bud.max_forks:
@@ -431,7 +439,7 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
 
     def fork(v: RushVuln, rs: tuple[Reaction, ...]) -> ForkOutcome:
         key = reaction_set_key(rs)
-        o = vf.run_vuln(v.plan, policy.fork_copy(rs, at), set_key=key)
+        o = vf.run_vuln(v.plan, policy.fork_copy(rs, at, gate), set_key=key)
         v.tried[key] = o.verdict
         rep.trace.append({"plan": v.plan.key, "cost": round(v.plan.cost, 2), "rbe": v.plan.rbe, **o.as_dict()})
         return o
@@ -440,7 +448,7 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
         # natural leaks without any rush, over the longest plan horizon: an allowance on top of the tolerance (the
         # rush is judged on what it adds; a dying baseline is reported as ``already``)
         hz = max(vf.horizon_end(p) for p in plans)
-        b = vf.run_vuln(None, policy.fork_copy((), at), set_key="baseline", end_tick=hz)
+        b = vf.run_vuln(None, policy.fork_copy((), at, gate), set_key="baseline", end_tick=hz)
         rep.baseline_lost = b.lives_lost
         rep.trace.append({"plan": "baseline", "cost": 0.0, "rbe": 0, **b.as_dict()})
         if b.verdict == "dead":
@@ -535,15 +543,23 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
         if best is None or rank < best[0]:
             best = (rank, rs)
     armed: tuple[Reaction, ...] = best[1] if best is not None else ()
+    if not armed and default_armed:  # insurance (monotone reactions only: the holds stay holds)
+        armed = tuple(r for r in cat if r.key in set(default_armed) and r.kind in MONOTONE_KINDS)
     rep.armed = armed
     akey = reaction_set_key(armed)
 
     # final verdicts under the armed set
+    risky = any(r.kind not in MONOTONE_KINDS for r in armed)
     for v in rep.vulns:
         if v.inferred:
             continue
         if v.held_by == "none":
             v.verdict, v.outcome = HELD, v.base
+            if risky and bud.verify_armed and left():  # a targeting change in the armed set can hurt: check
+                o = outcomes.get((v.plan.key, akey)) or fork(v, armed)
+                v.outcome, v.verdict = o, o.verdict
+            elif risky:
+                v.inferred = f"held without reactions; {akey} not forked (budget)"
             continue
         o = outcomes.get((v.plan.key, akey))
         if o is None and v.held_by is not None and armed and bud.verify_armed and left():
@@ -557,10 +573,10 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
             o2 = v.base
             v.outcome = o2
             v.verdict = o2.verdict if o2 is not None else "unresolved"
-            if v in hopeless:
-                v.inferred = "nothing holds it (all monotone reactions together and every rescue set failed)"
-            elif armed or v.held_by is None:
+            if not any(v is h for h in hopeless) and (armed or v.held_by is None):
                 v.inferred = f"armed {akey} not forked (budget)"
+        if any(v is h for h in hopeless) and not v.held:
+            v.inferred = "nothing holds it (all monotone reactions together and every rescue set failed)"
     rep.vulns.sort(key=lambda v: v.severity())
     rep.forks, rep.ticks = vf.forks, vf.ticks
     rep.wall_s = time.perf_counter() - t0
@@ -611,7 +627,8 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
         held = True
         lost = 0
         for v in worst:
-            o = vf.run_vuln(v.plan, policy.fork_copy(report.armed, at), set_key=report.armed_key + "|" + c.label)
+            o = vf.run_vuln(v.plan, policy.fork_copy(report.armed, at, report.gate_rbe),
+                            set_key=report.armed_key + "|" + c.label)
             forks += 1
             held = held and o.held
             lost += loss(o)
@@ -626,6 +643,66 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
     if not held and lost >= base_lost:
         return FixReport(choice=None, held_all=False, lives_lost=base_lost, baseline_lost=base_lost, table=table)
     return FixReport(choice=choice, held_all=held, lives_lost=lost, baseline_lost=base_lost, table=table)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# candidates from the belief, and the checkpoint judge (B9: checkpoints consume the finder's verdict)
+# ------------------------------------------------------------------------------------------------------------------
+
+def power_avail_from_belief(belief: Any, tick: int) -> Any:
+    """The opponent's Bloon Boost for the rush lattice from the interval belief (``OpponentBelief.powers``: uses
+    left, earliest ready time); None when the belief has no power view (the state's trackers are used)."""
+    from bloonsim.analysis._core import BLOON_BOOST
+    from bloonsim.decision.rushes import PowerAvail
+
+    if belief is None or not hasattr(belief, "powers") or not callable(belief.powers):
+        return None
+    for pb in belief.powers(int(tick)):
+        if pb.power == BLOON_BOOST:
+            return PowerAvail(float(pb.ready_in_lo) if pb.uses_left > 0 else None)
+    return PowerAvail(None)
+
+
+def opponent_plans(state: "MatchState", me: int, gd: "GameData", *, cash: float, income: float | None = None,
+                   belief: Any = None, spacing_options: str = "allout", max_plans: int = 12, max_variants: int = 6,
+                   max_pairs: int = 4, horizon_s: float = 6.0) -> list[RushPlan]:
+    """The opponent's candidate rushes: :func:`.rushes.enumerate_for_state` for their side with the belief's cash
+    upper bound and Bloon Boost window."""
+    from bloonsim.decision.rushes import enumerate_for_state
+
+    return enumerate_for_state(state, 1 - me, gd, cash=cash, income=income,
+                               powers=power_avail_from_belief(belief, int(state.tick)),
+                               spacing_options=spacing_options, max_plans=max_plans, max_variants=max_variants,
+                               max_pairs=max_pairs, horizon_s=horizon_s)
+
+
+def checkpoint_judge(gd: "GameData", me: int, policy: ReactionPolicy, *, belief: Any = None, max_forks: int = 8,
+                     max_plans: int = 6, tolerance_frac: float = 0.10, sim_s: float = 15.0, period: int = 6,
+                     spacing_options: str = "allout", default_armed: Sequence[str] = ()) -> Any:
+    """A ``holds`` function for :func:`.checkpoints.reserve_schedule` (``judge=``): whether our board, with the
+    first plan steps bought at the fork point, holds every rush of the lattice the checkpoint's opponent cash bound
+    buys (``rushes.enumerate_for_state`` at the checkpoint's round), with our full reaction set. Returns
+    ``(held, detail)``."""
+
+    def judge(cp: Any, state: "MatchState", steps: Sequence[Any]) -> tuple[bool, str]:
+        cost = float(sum(s.cost for s in steps))
+        plans = opponent_plans(state, me, gd, cash=float(cp.opp_cash_hi), income=float(cp.opp_income_hi),
+                               belief=belief, spacing_options=spacing_options, max_plans=max_plans)
+        if not plans:
+            return True, f"cp{cp.round}:k{len(steps)}:no plans"
+        tol = min(1000, int(int(state.players[me].lives) * float(tolerance_frac)))
+        vf = VulnForker(state, me, gd, sim_s=sim_s, attacker_cash=float(cp.opp_cash_hi), tolerance=tol,
+                        period=period, defender_cash_bonus=cost)
+        for s in steps:
+            for a in s.actions:
+                vf.base.submit(me, a)
+        rep = find_vulnerabilities(state, me, plans, policy, VulnBudget(max_forks=max_forks), gd=gd,
+                                   forker=vf, default_armed=default_armed)
+        worst = rep.failing[0] if rep.failing else None
+        return rep.safe, (f"cp{cp.round}:k{len(steps)}:{'held' if rep.safe else 'NOT held'} armed={rep.armed_key} "
+                          f"forks={rep.forks}" + (f" worst={worst.plan.key}:{worst.verdict}" if worst else ""))
+
+    return judge
 
 
 # ------------------------------------------------------------------------------------------------------------------

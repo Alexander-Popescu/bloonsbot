@@ -223,10 +223,12 @@ def strongest_rushes(gd: "GameData", round_index: int, cash: float, *, boost: bo
 def reserve_schedule(belief: "OpponentBelief", bot_plan: BotPlan, *, state: "MatchState | None" = None,
                      horizon_rounds: int = 6, next_round_in: float | None = None, evaluate: bool = False,
                      executor: Any = None, max_checkpoints: int = 3, rushes_per_checkpoint: int = 2,
-                     tolerance_frac: float = 0.30, sim_s: float = 15.0) -> list["Checkpoint"]:
+                     tolerance_frac: float = 0.30, sim_s: float = 15.0, judge: Any = None) -> list["Checkpoint"]:
     """Upcoming checkpoints within ``horizon_rounds`` rounds, with the opponent's bound there and (``evaluate``,
     needs ``state``: the belief ``MatchState`` of :func:`bloonsim.decision.belief.build_belief`) whether our board
-    holds, the plan steps it needs and their reserve. See the module docstring."""
+    holds, the plan steps it needs and their reserve. See the module docstring. ``judge(cp, state, steps) ->
+    (held, detail)`` replaces the built-in single-family forks (the vulnerability finder's
+    ``vulnfinder.checkpoint_judge``: the opponent's rush lattice at the checkpoint, our full reaction set)."""
     gd = belief.gd
     now_round = max(int(belief.round), 0)
     hi_round = now_round + max(1, int(horizon_rounds))
@@ -256,7 +258,7 @@ def reserve_schedule(belief: "OpponentBelief", bot_plan: BotPlan, *, state: "Mat
         if len(out) >= max_checkpoints:
             break
     if evaluate and state is not None:
-        out = [_evaluate(cp, belief, bot_plan, state, executor, tolerance_frac, sim_s) for cp in out]
+        out = [_evaluate(cp, belief, bot_plan, state, executor, tolerance_frac, sim_s, judge) for cp in out]
     return out
 
 
@@ -290,15 +292,16 @@ def _boost_ready_fn(belief: "OpponentBelief") -> Any:
 
 
 def _evaluate(cp: Checkpoint, belief: "OpponentBelief", plan: BotPlan, state: "MatchState", executor: Any,
-              tol_frac: float, sim_s: float) -> Checkpoint:
-    """Smallest prefix of the plan that holds every rush of the checkpoint (forks on ``state``)."""
+              tol_frac: float, sim_s: float, judge: Any = None) -> Checkpoint:
+    """Smallest prefix of the plan that holds every rush of the checkpoint (forks on ``state``; with ``judge``,
+    the judge's verdict on the prefix)."""
     from bloonsim.analysis.coverage import rush_job
     from bloonsim.analysis.sends import Rush
     from bloonsim.analysis._core import SendOrder
     from bloonsim.decision.executor import InlineExecutor, Rollout
     from bloonsim.match.snapshot import clone_state
 
-    if not cp.rushes:
+    if not cp.rushes and judge is None:
         return replace(cp, held=True, needs=0, reserve=0.0)
     me = belief.me
     opp = 1 - me
@@ -313,6 +316,10 @@ def _evaluate(cp: Checkpoint, belief: "OpponentBelief", plan: BotPlan, state: "M
 
     def holds(k: int) -> bool:
         steps = plan.steps[:k]
+        if judge is not None:
+            ok, why = judge(cp, st, steps)
+            detail.append(why)
+            return bool(ok)
         acts = tuple((0, me, a) for s in steps for a in s.actions)
         cost = sum(s.cost for s in steps)
         rolls = [Rollout(job=rush_job(r, me, belief.gd, sim_s=sim_s, stop="first_leak", tolerance=tol, react=True,

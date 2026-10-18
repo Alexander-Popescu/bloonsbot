@@ -20,8 +20,8 @@ Two parts:
 
   - *trigger*: the opponent's sends that started spawning on our field (``SEND_STARTED``, the bloons appearing on
     our track) add their RBE to a sliding window of ``window_s``; the policy triggers at the first decision where
-    the window holds ``min_rbe`` or more (a rush, not an eco send), or (``on_leak``) where our lives dropped since
-    the previous decision;
+    the window holds the arming's gate (``gate_rbe``, at least ``min_rbe``: a rush, not an eco send), or
+    (``on_leak``) where our lives dropped since the previous decision;
   - *delay*: it acts ``delay_ticks`` after the trigger (the bot sees the rush, then reacts), at its decision
     cadence; the armed set is active only from ``armed_from`` (the tick the think's result applies);
   - *actions*: every armed reaction's actions, in order (sells before purchases), once; an action refused because
@@ -193,6 +193,7 @@ class ReactionConfig:
     window_s: float = 8.0
     on_leak: bool = True  # a life lost also triggers
     retries: int = 30  # re-issues of an action refused as not possible yet (one per decision)
+    ready_slack_s: float = 5.0  # a power still cooling down is offered when ready within this many seconds
     track_fraction: float = RHS_FRACTION  # placed track powers: fraction of our sent route
     eco_types: tuple[str, ...] = ECO_TOWERS
     target_modes: tuple[str, ...] = ("Strong", "First")  # targeting reactions offered
@@ -271,6 +272,8 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
                 continue
             if not native_power(gd, t.power):
                 continue
+            if power_ready_tick(ms, gd, side, t.power) > int(ms.tick) + int(round(cfg.ready_slack_s * 60.0)):
+                continue  # cooling down beyond the slack: not executable at this moment
             if pd.placement_mode == "Tower":
                 pt = track_point(gd, sd.map_name, sd.map_side, t.power, cfg.track_fraction)
                 if pt is None:
@@ -367,6 +370,7 @@ class ReactionPolicy:
         self.cfg = cfg or ReactionConfig()
         self.armed: tuple[Reaction, ...] = ()
         self.armed_from = 0
+        self.gate_rbe = float(self.cfg.min_rbe)
         self.window: list[tuple[int, int]] = []  # (decision tick first seen, rbe)
         self.last_lives: int | None = None
         self.triggered_at: int | None = None
@@ -374,28 +378,32 @@ class ReactionPolicy:
         self.queue: list[_Issued] = []  # to issue at the next decision (retries)
         self.waiting: list[_Issued] = []  # issued, result not seen yet
         self.log: list[PolicyLog] = []
-        self._next_arm: tuple[tuple[Reaction, ...], int] | None = None  # fork copies: (set, tick) armed later
+        #: fork copies: (set, tick, gate) armed at the first decision at or after tick
+        self._next_arm: tuple[tuple[Reaction, ...], int, float | None] | None = None
         self._ev_tick = 0  # live: SEND_STARTED events read up to this tick (exclusive)
         self._rbe: dict[str, int] = {}
 
     # ---- arming ----
-    def arm(self, reactions: Sequence[Reaction], from_tick: int) -> None:
+    def arm(self, reactions: Sequence[Reaction], from_tick: int, gate_rbe: float | None = None) -> None:
         """Arm ``reactions`` from ``from_tick`` on (replaces the armed set; a new trigger is needed; actions already
-        issued keep their retries)."""
+        issued keep their retries). ``gate_rbe``: the trigger's RBE threshold for this arming (at least
+        ``cfg.min_rbe``; the finder scales it with the rushes it judged, so eco sends do not fire the reactions)."""
         self.armed = tuple(reactions)
         self.armed_from = int(from_tick)
+        self.gate_rbe = max(float(self.cfg.min_rbe), float(gate_rbe or 0.0))
         self.triggered_at = None
         self.fired = False
         self._next_arm = None
-        self.log.append(PolicyLog(int(from_tick), f"arm {reaction_set_key(self.armed)}"))
+        self.log.append(PolicyLog(int(from_tick), f"arm {reaction_set_key(self.armed)} gate {self.gate_rbe:.0f}"))
 
-    def fork_copy(self, reactions: Sequence[Reaction] | None = None, from_tick: int | None = None) -> "ReactionPolicy":
+    def fork_copy(self, reactions: Sequence[Reaction] | None = None, from_tick: int | None = None,
+                  gate_rbe: float | None = None) -> "ReactionPolicy":
         """A copy for a fork: the same memory and armed set; with ``reactions``, that set is armed at the first
         decision at or after ``from_tick`` (the tick the think's result applies in the live player, which then calls
         :meth:`arm`; until then the current set stays armed, as it does live)."""
         p = ReactionPolicy.__new__(ReactionPolicy)
         p.gd, p.side, p.cfg = self.gd, self.side, self.cfg
-        p.armed, p.armed_from = self.armed, self.armed_from
+        p.armed, p.armed_from, p.gate_rbe = self.armed, self.armed_from, self.gate_rbe
         p.window = list(self.window)
         p.last_lives = self.last_lives
         p.triggered_at, p.fired = self.triggered_at, self.fired
@@ -405,7 +413,8 @@ class ReactionPolicy:
         p._next_arm = self._next_arm
         p._ev_tick, p._rbe = self._ev_tick, self._rbe
         if reactions is not None:
-            p._next_arm = (tuple(reactions), int(self.armed_from if from_tick is None else from_tick))
+            p._next_arm = (tuple(reactions), int(self.armed_from if from_tick is None else from_tick),
+                           gate_rbe)
         return p
 
     @property
@@ -421,12 +430,18 @@ class ReactionPolicy:
         """Triggered and armed: the rush response is under way (the live player pauses eco and builds)."""
         return self.triggered_at is not None and bool(self.armed)
 
+    def responding_at(self, tick: int) -> bool:
+        """The policy triggered on a rush within the last ``window_s`` (or still has actions to issue)."""
+        if self.triggered_at is None or not self.armed:
+            return False
+        return not self.idle or int(tick) - self.triggered_at <= int(round(self.cfg.window_s * 60.0))
+
     # ---- the decision ----
     def decide(self, view: ReactionView) -> list[Any]:
         cfg = self.cfg
         t = int(view.tick)
         if self._next_arm is not None and t >= self._next_arm[1]:
-            self.arm(self._next_arm[0], t)
+            self.arm(self._next_arm[0], t, self._next_arm[2])
         for rbe in view.started:
             self.window.append((t, int(rbe)))
         span = int(round(cfg.window_s * 60.0))
@@ -447,7 +462,7 @@ class ReactionPolicy:
             return []
         if self.triggered_at is None:
             rbe = sum(r for _, r in self.window)
-            if rbe >= cfg.min_rbe or (cfg.on_leak and leak):
+            if rbe >= self.gate_rbe or (cfg.on_leak and leak):
                 self.triggered_at = t
                 self.log.append(PolicyLog(t, f"trigger rbe={rbe} leak={leak}"))
             else:
