@@ -281,6 +281,9 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/app.py", "ui/__main__.py", "ui/huma
                       "analysis/selective_pop.py",
                       # the decision layer only measures/reports latency; decisions depend on work budgets, not time
                       "decision/arena.py", "decision/executor.py", "decision/latency.py", "decision/player.py",
+                      # the finders and the fork executor report wall time per think (`wall_s`, pool stats); their
+                      # budgets are forks and simulated ticks, and verdicts are identical on any worker count
+                      "decision/killfinder.py", "decision/vulnfinder.py", "decision/forkpool.py",
                       # [C5] the training pool reports match wall time and enforces a run timeout; outcomes never
                       # depend on the clock
                       "match/pool.py"}

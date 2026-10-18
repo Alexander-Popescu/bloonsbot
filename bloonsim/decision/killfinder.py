@@ -100,6 +100,8 @@ class PlanVerdict:
     reactions: dict[str, str] = field(default_factory=dict)
     robust: bool | None = None  # None: not checked (not a kill, or robustness off)
     note: str = ""
+    #: the no-reaction fork was unresolved and re-run with a longer horizon ("" = not escalated; see KillFinder.fork)
+    escalated: str = ""
 
     @property
     def cost(self) -> float:
@@ -115,7 +117,7 @@ class PlanVerdict:
                 "lives_taken": self.lives_taken, "leak_tick": self.leak_tick, "death_tick": self.death_tick,
                 "ticks": self.ticks, "sends": self.plan.n_sends, "bought": self.sends_bought,
                 "rejected": list(self.rejected), "reactions": dict(self.reactions), "robust": self.robust,
-                "note": self.note}
+                "note": self.note, "escalated": self.escalated}
 
 
 @dataclass(slots=True)
@@ -183,17 +185,29 @@ class _Fork:
     bought: int
     rejected: tuple[str, ...]
     note: str = ""
+    escalated: str = ""
 
 
 class KillFinder:
-    """Per-decision fork machinery for attacks on field ``side`` (the defender; the attacker is ``1 - side``)."""
+    """Per-decision fork machinery for attacks on field ``side`` (the defender; the attacker is ``1 - side``).
+
+    Fork execution (:mod:`.forkpool`): ``executor`` runs the forks (None: ``forkpool.resolve_executor``, in-process
+    unless a default pool is set); ``escalate`` > 0 re-runs an unresolved fork once with its horizon x ``escalate``
+    when ``room(forks, ticks)`` (set by the search from its budget) allows it (:meth:`fork`)."""
 
     def __init__(self, state: "MatchState", side: int, gd: "GameData", *, sim_s: float = 30.0,
                  lives_margin: float = 0.0, reactions: Iterable[str] = REACTIONS, assume_ready: bool = False,
                  strip_attacker: bool = False, require_native: bool = True,
-                 attacker_cash: float | None = None) -> None:
+                 attacker_cash: float | None = None, executor: Any = None, escalate: float = 0.0) -> None:
         from bloonsim.fast.rollout import Rollout
 
+        self.executor = executor
+        self.escalate = float(escalate)
+        self._session: Any = None
+        #: (forks, ticks) -> whether the search's budget has room for that much more work (escalation gate)
+        self.room: Callable[[int, int], bool] | None = None
+        #: (job, record) -> the jobs the search will likely ask for next (speculative, pool only)
+        self.followups: Callable[[Any, Any], list[Any]] | None = None
         self.gd = gd
         self.side = d = int(side)
         self.attacker = a = 1 - d
@@ -274,9 +288,64 @@ class KillFinder:
         tail = rush_tail_s(plan.rush, self.gd, sim_s=self.sim_s, state=self._ms, defender=self.side)
         return max(plan.last_pop_tick, plan.purchase_ticks[-1]) + secs_to_ticks(tail)
 
+    # ---- fork execution (decision/forkpool.py) ----
+    def session(self) -> Any:
+        """The executor session of this finder's base (opened on first use)."""
+        if self._session is None:
+            from bloonsim.decision.forkpool import resolve_executor
+
+            self._session = resolve_executor(self.executor).open(self)
+        return self._session
+
+    def close(self) -> None:
+        """Release the executor session (the workers drop this base)."""
+        if self._session is not None:
+            self._session.close()
+            self._session = None
+
+    @property
+    def lookahead(self) -> int:
+        """Speculative forks the executor overlaps with the one the search waits for (0: in-process)."""
+        return int(getattr(self.session(), "lookahead", 0))
+
+    def prefetch(self, jobs: Iterable[Any]) -> None:
+        if self.lookahead:
+            self.session().prefetch(jobs)
+
+    def kill_job(self, plan: RushPlan | None, reactions: Sequence[str] = (), *, leak_hint: int | None = None,
+                 end_tick: int | None = None) -> Any:
+        from bloonsim.decision.forkpool import ForkJob
+
+        return ForkJob(kind="kill", plan=plan, reactions=tuple(reactions), leak_hint=leak_hint, end_tick=end_tick)
+
+    def fork(self, job: Any) -> Any:
+        """The record of ``job`` from the executor, counted in this finder's budget (``forks`` / ``ticks``). An
+        ``unresolved`` record is re-run once with the horizon x ``escalate`` when ``room`` allows it; the record
+        then says so (``escalated``; both runs are counted)."""
+        from bloonsim.decision.forkpool import escalated_job
+
+        s = self.session()
+        rec = s.result(job)
+        self.forks += 1
+        self.ticks += int(rec.ticks)
+        if rec.verdict == "unresolved" and self.escalate > 0 and job.escalation == 0:
+            j2 = escalated_job(job, self, self.escalate)
+            if self.room is None or self.room(1, int(j2.end_tick) - self.tick0):
+                r2 = s.result(j2)
+                self.forks += 1
+                self.ticks += int(r2.ticks)
+                lost = getattr(rec, "lives_taken", getattr(rec, "lives_lost", 0))
+                r2.escalated = (f"unresolved at {rec.end_tick} ({lost} lives) -> {r2.verdict} at {r2.end_tick} "
+                                f"(horizon x{self.escalate:g})")
+                return r2
+            rec.escalated = "unresolved; not escalated (budget)"
+        return rec
+
     # ---- one fork ----
-    def run(self, plan: RushPlan | None, reactions: Sequence[str] = (), *, leak_hint: int | None = None) -> _Fork:
-        """Fork the base state, play ``plan`` (None = no rush) with the defender's ``reactions``, and judge it."""
+    def run(self, plan: RushPlan | None, reactions: Sequence[str] = (), *, leak_hint: int | None = None,
+            end_tick: int | None = None) -> _Fork:
+        """Fork the base state, play ``plan`` (None = no rush) with the defender's ``reactions``, and judge it
+        (``end_tick`` overrides the horizon)."""
         from bloonsim.fast import NativeRequired
         from bloonsim.fast.rollout import StopWhen
         from bloonsim.match.actions import ActivatePower, SendBloons
@@ -285,7 +354,7 @@ class KillFinder:
         r = self.base.clone()
         start = r.tick
         lives0 = r.lives(d)
-        end = self.horizon_end(plan)
+        end = self.horizon_end(plan) if end_tick is None else int(end_tick)
         # events: (tick, order, player, action, kind) -- kind "send" (index) / "power" / "react"
         ev: list[tuple[int, int, int, Any, Any]] = []
         k = 0
@@ -396,7 +465,7 @@ class KillFinder:
 def _verdict(plan: RushPlan, f: _Fork) -> PlanVerdict:
     return PlanVerdict(plan=plan, verdict=f.verdict, lives_before=f.lives_before, lives_taken=f.lives_taken,
                        leak_tick=f.leak_tick, death_tick=f.death_tick, end_tick=f.end_tick, ticks=f.ticks,
-                       sends_bought=f.bought, rejected=f.rejected, note=f.note)
+                       sends_bought=f.bought, rejected=f.rejected, note=f.note, escalated=f.escalated)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -412,19 +481,22 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
               reactions: Iterable[str] = REACTIONS, assume_ready: bool = False, strip_attacker: bool = False,
               require_native: bool = True, attacker_cash: float | None = None,
               expand: Callable[[RushPlan], Sequence[RushPlan]] | None = None,
-              finder: KillFinder | None = None) -> KillResult:
+              finder: KillFinder | None = None, executor: Any = None, escalate: float = 0.0) -> KillResult:
     """Search ``plans`` (attacker ``1 - side`` sends them at field ``side``) for the cheapest robust kill within
     ``budget`` forks. ``attacker_cash``: the attacker's cash in the forks (default: the state's). ``expand``: finer
     plans of a plan's family for the refinement (``rushes.Lattice.siblings``), besides the cheaper family members
-    in ``plans``. See the module docstring for the order, the reactions and the pruning rules."""
+    in ``plans``. See the module docstring for the order, the reactions and the pruning rules. ``executor`` /
+    ``escalate``: :class:`KillFinder` (fork execution and the escalation of unresolved forks)."""
     from bloonsim.analysis._core import get_gd
 
     t_start = time.perf_counter()
     gd = get_gd(gd)
     bud = budget if isinstance(budget, KillBudget) else KillBudget(max_forks=int(budget) if budget else 32)
+    own = finder is None
     kf = finder or KillFinder(state, side, gd, sim_s=sim_s, lives_margin=lives_margin, reactions=reactions,
                               assume_ready=assume_ready, strip_attacker=strip_attacker,
-                              require_native=require_native, attacker_cash=attacker_cash)
+                              require_native=require_native, attacker_cash=attacker_cash, executor=executor,
+                              escalate=escalate)
     res = KillResult(verdict="none", best=None, evaluated=[], tick=int(state.tick), side=int(side), lives=kf.lives0,
                      plans_total=len(plans))
 
@@ -433,23 +505,49 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
             return False
         return bud.max_ticks is None or kf.ticks < bud.max_ticks
 
+    def room(forks: int, ticks: int) -> bool:  # escalation: the re-run must fit the budget entirely
+        return kf.forks + forks <= bud.max_forks and (bud.max_ticks is None or kf.ticks + ticks <= bud.max_ticks)
+
+    def follow(job: Any, rec: Any) -> list[Any]:  # what the search will ask next (speculative, pool only)
+        if job.plan is None:
+            return []
+        if not job.reactions and rec.verdict == "kill" and bud.robust and kf.reactions:
+            return [kf.kill_job(job.plan, kf.reactions, leak_hint=rec.leak_tick)]
+        if job.reactions == kf.reactions and job.escalation == 0 and rec.verdict != "kill" and bud.report_reactions:
+            return [kf.kill_job(job.plan, (r,), leak_hint=job.leak_hint) for r in kf.reactions]
+        return []
+
+    kf.room = room
+    kf.followups = follow
+
     def finish(verdict: str) -> KillResult:
         res.verdict = verdict
         res.forks, res.ticks = kf.forks, kf.ticks
         res.unresolved = sum(1 for v in res.evaluated if v.verdict == "unresolved")
         res.wall_s = time.perf_counter() - t_start
+        if own:
+            kf.close()
         return res
-
-    if bud.baseline and left():
-        b = kf.run(None)
-        if b.verdict == "kill":
-            return finish("already")
 
     #: (plan, lives taken, how): forks that did not kill (held / unresolved), for the subset pruning; "how" is
     #: "" for the no-reaction fork and "reactions" for a kill that the combined reactions held
     failures: list[tuple[RushPlan, int, str]] = []
     reported: set[tuple] = set()  # compositions whose single reactions were already reported
     done: set[str] = set()
+
+    def ahead(start: int) -> None:
+        """Start the no-reaction forks of the next plans the loop will evaluate (as pruned now) on idle workers."""
+        n = min(kf.lookahead, bud.max_forks - kf.forks)
+        if n <= 0:
+            return
+        jobs = []
+        for q in plans[start:]:
+            if len(jobs) >= n:
+                break
+            if q.key in done or pruned(q):
+                continue
+            jobs.append(kf.kill_job(q))
+        kf.prefetch(jobs)
 
     def pruned(p: RushPlan) -> str:
         if bud.cost_prune and res.best is not None and p.cost >= res.best.plan.cost:
@@ -467,8 +565,10 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
         if not bud.robust or not kf.reactions:
             v.robust = True if bud.robust else None
             return True
-        f = kf.run(v.plan, kf.reactions, leak_hint=v.leak_tick)
+        f = kf.fork(kf.kill_job(v.plan, kf.reactions, leak_hint=v.leak_tick))
         v.reactions["all"] = f.verdict
+        if f.escalated:
+            v.note = (v.note + "; " if v.note else "") + f"reactions fork {f.escalated}"
         if f.verdict == "kill":
             for r in kf.reactions:
                 v.reactions[r] = "kill*"
@@ -483,11 +583,11 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
             for r in kf.reactions:
                 if not left():
                     break
-                v.reactions[r] = kf.run(v.plan, (r,), leak_hint=v.leak_tick).verdict
+                v.reactions[r] = kf.fork(kf.kill_job(v.plan, (r,), leak_hint=v.leak_tick)).verdict
         return False
 
     def evaluate(p: RushPlan) -> PlanVerdict:
-        v = _verdict(p, kf.run(p))
+        v = _verdict(p, kf.fork(kf.kill_job(p)))
         done.add(p.key)
         res.evaluated.append(v)
         if v.kill:
@@ -512,13 +612,24 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
         spent0 = kf.forks
         while lo <= hi and kf.forks - spent0 < bud.refine_forks and left():
             mid = (lo + hi) // 2
+            if kf.lookahead:  # this probe and both possible next ones
+                nxt = [mid, (lo + mid - 1) // 2, (mid + 1 + hi) // 2]
+                kf.prefetch([kf.kill_job(sib[i]) for i in nxt if lo <= i <= hi and sib[i].key not in done])
             w = evaluate(sib[mid])
             if w.kill and w.robust is not False:
                 hi = mid - 1
             else:
                 lo = mid + 1
 
-    for p in plans:
+    if bud.baseline and left():
+        if kf.lookahead:
+            kf.prefetch([kf.kill_job(None)])
+            ahead(0)
+        b = kf.fork(kf.kill_job(None))
+        if b.verdict == "kill":
+            return finish("already")
+
+    for i, p in enumerate(plans):
         if p.key in done:
             continue
         if not left():
@@ -531,6 +642,8 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
                 res.evaluated.append(PlanVerdict(plan=p, verdict="pruned", note=why))
             done.add(p.key)
             continue
+        if kf.lookahead:
+            ahead(i)
         v = evaluate(p)
         if v.kill and v.robust is not False and res.best is v:
             refine(v)

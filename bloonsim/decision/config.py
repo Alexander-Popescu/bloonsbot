@@ -128,6 +128,31 @@ class SearchConfig:
     react_stamp_ticks: int = 0  # ticks between our decision and its actions (the runner's reaction delay)
     checkpoint_vuln_forks: int = 8  # forks per checkpoint plan prefix when the finder judges checkpoints
 
+    # ---- fork executor and budgets (decision/forkpool.py; DESIGN.md "Fork executor and budgets") ----
+    #: where the finders' forks run: 0 = in the deciding process; N = the shared spawn pool of N workers (same
+    #: decisions either way: budgets are counted on the records the search consumes, never on wall time)
+    fork_workers: int = 0
+    #: speculative forks in flight per think on the pool (0 = one per worker)
+    fork_lookahead: int = 0
+    #: an unresolved fork of the kill / vulnerability finder is re-run once with its horizon x this, when the
+    #: think's budget has room for the whole re-run (0 = off: unresolved stays unresolved)
+    fork_escalate: float = 2.0
+    #: which finder spends the decision cycle's budget first: "auto" (kill first when the last kill think found a
+    #: robust or fragile kill, else the vulnerability finder), "kill", "vuln" (forkpool.think_order)
+    fork_priority: str = "auto"
+    #: forks / simulated ticks per decision cycle shared by the thinks launched in one act (0 = no shared cap:
+    #: each think keeps its own kill_finder_* / vuln_* budget; the fix search counts forks only)
+    fork_cycle_forks: int = 0
+    fork_cycle_ticks: int = 0
+
+    # ---- planner: the eco/build line between threats (decision/planner.py) ----
+    #: play the map's searched line (decision/plans/<map>.json; else the base strategy as a line) through
+    #: ``planner.Planner``; False = the scripted base plan (the old path)
+    planner: bool = False
+    #: re-plan the line's next steps when a threat check fails (pulled-forward steps, eco hold) instead of a
+    #: one-off defence order / eco pause
+    planner_replan: bool = True
+
     def with_(self, **kw: object) -> "SearchConfig":
         return replace(self, **kw)
 
@@ -140,6 +165,8 @@ PRESETS: dict[str, SearchConfig] = {
     "fast": SearchConfig(name="fast", strip_other=True),
     "legacy_kill": SearchConfig(name="legacy_kill", kill_finder=False),
     "legacy_threat": SearchConfig(name="legacy_threat", vuln_finder=False),
+    "pool": SearchConfig(name="pool", fork_workers=15),  # the finders' forks on 15 spawn workers
+    "planner": SearchConfig(name="planner", planner=True, base_rushes=False, checkpoint_reserve=True),
 }
 
 

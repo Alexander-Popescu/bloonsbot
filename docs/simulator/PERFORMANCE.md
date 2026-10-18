@@ -1306,6 +1306,13 @@ Options:
 - `training --engines cpp_full --json part.json` runs one engine group in one process.
 - The JSON keeps every row, including the per-map phase timers and the digests.
 
+**Stale cache.** The snapshots in the main checkout's `scratch/bench_cache/` predate the powers port (package 8) and
+must be regenerated before they are used again; §10.9 and §10.11 were measured with a fresh cache. Either delete the
+directory or pass a new one:
+`python3 -I "$R/tools/venv_run.py" "$WT" tools/bench_sim.py suite --cache-dir scratch/bench_cache_new --json
+scratch/bench_cache_new/suite.json --md scratch/bench_cache_new/suite.md` (generating the snapshots of all six maps
+takes about 3 min).
+
 ### 10.3 Baseline: meta vs meta
 
 Medians over the maps that reach the round, in ticks/s (clone in ms). The `cpp_full` value matches `cpp` in every
@@ -1735,6 +1742,66 @@ IceTower loadout / a Python tick / Tower Boost / a worker exception / a dead wor
 check and replay, `state_hash`, GIL release with a spinning thread, threads vs sequential, prewarm coverage,
 no export / digest without `digest_every`; slow: 32 matches on 16 workers with a 1/16 Python sample, outcomes
 equal on 3 workers).
+
+### 10.11 Phase C final numbers (2026-10-18, main 2953e3f + `cpp-obs`, measured at b104f9a)
+
+The final gate after every package and `cpp-perf` were merged (branch `verify-c`, ABI 17).
+
+**Gates.**
+- Slow native sweeps on main 2953e3f, every file passed: `test_sweep_native.py` 21 / 21 (every loadout tower, run
+  per tower group), `test_tasks_native.py` 41, `test_powers_native.py` 21, `test_aircraft_native.py` 15,
+  `test_aircraft_launched.py` 3, `test_move_native.py` 15, `test_modifiers_native.py` 10, `test_ice_native.py` 5,
+  `test_subtowers_native.py` 17, `test_collect_native.py` 5 (`test_status_native.py` and `test_actions_native.py`
+  have no slow tests). `test_pool.py` slow (32 matches on 16 workers): 1 passed, after the `cpp-obs` merge.
+- `tools/diff_streams.py --preset slow --update-allowlist`: every stream equal, 100 % native on the six meta maps;
+  `tests/ci/known_fallbacks.json` unchanged (8 entries). After the merge of main (b104f9a), `--preset fast`: every
+  stream equal, exit 0.
+- `tools/sweep_towers.py --write-verdicts`: `tests/fast/sweep_verdicts.json` unchanged.
+
+**Benchmark.** `tools/bench_sim.py suite --cache-dir <fresh>` at b104f9a, both engine groups, fresh snapshot cache,
+suite wall 712 s. **The machine was loaded** (load average 37–41 on 16 cores, four agents running pools), so every
+number below is a lower bound: py and cpp ran about 2× slower than the §10.3 baseline on the same snapshots, and
+cpp_full on the late boards about 1.5–3× slower than §10.9's quiet-machine run. Compare columns within this table;
+for the per-board C++ speed on a quiet machine use §10.9.
+
+Meta vs meta, medians over the maps that reach the round (ticks/s; clone in ms; cpp_full is native on every row):
+
+| Round | step py | step cpp | step cpp_full (range) | players py | players cpp_full | rollout py | rollout cpp_full (range) | clone py | clone cpp_full |
+|---|---|---|---|---|---|---|---|---|---|
+| 5 | 846 | 1,628 | **302k** (221k–408k) | 573 | 1,863 | 713 | 194k (50k–315k) | 0.32 | 0.010 |
+| 12 | 637 | 1,089 | **211k** (86k–249k) | 630 | 1,549 | 712 | 222k (32k–266k) | 0.38 | 0.016 |
+| 20 | 479 | 746 | **78k** (38k–103k) | 455 | 1,153 | 693 | 145k (48k–166k) | 0.37 | 0.014 |
+| 30 | 230 | 425 | **32k** (19k–36k) | 229 | 769 | 290 | 50k (45k–68k) | 0.46 | 0.027 |
+
+Overall medians: step 503 / 992 / 103k, players 446 / 747 / 1,252, rollout 583 / 981 / 162k, clone 0.372 / 0.477 /
+0.015 ms (py / cpp / cpp_full). The `players` phase drives `Match(core="cpp_full")` with the Python observation
+builder (§10.12: a `Match` has no live C++ state), so the scripted players dominate it; the pool's native
+observations are measured by `train_smoke` below.
+
+Rushes and fields (ticks/s; clone ms):
+
+| Scenario | Peaks (bloons / proj. / towers) | py | cpp | cpp_full |
+|---|---|---|---|---|
+| rush r13: boosted regrow zebras ×5 per side (6 maps) | 75–167 / 7–20 / 10–12 | 226–512 | 581–724 | 36.2k–80.6k (native) |
+| rush r22: BFB + ZOMG + MOAB, boosted (5 maps) | 229–359 / 15–18 / 14 | 167–339 | 404–699 | 27.6k–54.1k (native) |
+| dense (park r28, 12 towers) | 241 / 8 / 12 | 279 | 772 | 19.8k (native); clone 0.011 |
+| zoo (Dart / Tack / Super t2, r25) | 288 / 27 / 12 | 462 | 1,445 | 67.4k (native); clone 0.004 |
+| idle (no towers, r28, Bloon Boost) | 56 / 0 / 0 | 5,060 | 28,697 | 950k (native); clone 0.003 |
+
+**Digest check:** 77 windows compared across py, cpp and cpp_full, 0 mismatches.
+
+**Against the baseline and the target.** The §10.3 / §10.4 Python baseline ran 300–1,400 ticks/s on these boards
+(1,389 at round 5, 302 at round 30). Every meta, rush and field window now runs natively: even on the loaded machine
+cpp_full is 140–360× this run's py medians (round 5: 302k vs 846; round 30: 32k vs 230) and 107–217× the quiet
+baseline medians. The 100k-per-round target is met at rounds 5 and 12 (medians 302k / 211k; mine and park r12 dipped
+to 86k / 98k under load), reached at round 20 only on park (103k; median 78k here, 94k–109k on the quiet machine in
+§10.9), and missed at round 30 (32k here, 35k–41k quiet: about 3× short) and on `dense` (19.8k here, 60k quiet). The
+next work for the late boards is §10.9's list (cheaper eligibility walk, compaction folded into the grid build,
+pooled row vectors for the children).
+
+**train_smoke:** not measured (machine loaded). The command for the next quiet run:
+`tools/train_smoke.py --matches 24 --workers 8 --maps hydro_dam,park,mine,interchange,swamp,the_rift --rounds 30
+--seed 7 --check-digests --tower-powers --obs both` (strict pool, must exit 0 with no `PoolError`).
 
 ### 10.12 Native observation path (2026-10-18, branch `cpp-obs`)
 

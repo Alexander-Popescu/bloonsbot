@@ -224,6 +224,10 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   a reacting opponent holds rejected, no kill verdict with rush bloons alive at the horizon, and forks per decision
   and wall time per decision on the pool are recorded in `docs/decision/DESIGN.md`. Depends on: B7, B3 (a
   Tower-Boost-only reaction stub until it lands), C3 and C5 (done).
+  Status 2026-10-18 (`dec-forkpool`): unresolved forks escalate (re-run once with the horizon x 2 within the think's
+  budget, recorded in `kill_trace`), and forks per decision and wall time per decision on the pool are recorded
+  (DESIGN.md "Fork executor and budgets": kill think 0.19-0.46 s on 16 workers vs 0.53-1.96 s in-process on the four
+  test boards). Shares the executor and the per-cycle budget with B9 (see B9's status).
 - [ ] **B4b Belief rewrite** (subject widened; branch `dec-belief`; `belief.py`). Opponent cash as an interval from
   the exact income model (payout ticks, eco, farms, banks and interest, village discounts), tightened by observed
   spending (towers, upgrades, sells) and inferred sends (bloons appearing on our track); powers and cooldowns from
@@ -258,7 +262,17 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   every fork in `SearchPlayer.vuln_trace`; checkpoints take its verdict (`checkpoints.reserve_schedule(judge=)`,
   `vulnfinder.checkpoint_judge`). Budget 24 forks / 60k ticks per think (as B8), measured 1.5 forks per 0.1 s on one
   core. Open: the tolerance is still there (`vuln_tolerance_frac` 10 % + the no-rush baseline's leaks) until B10;
-  a blimp-hole test; one shared B8/B9 budget; unresolved forks fail rather than escalate.
+  a blimp-hole test.
+  Status 2026-10-18 (`dec-forkpool`, B8 + B9): one fork executor for both finders (`decision/forkpool.py`:
+  in-process or a persistent spawn pool, `SearchConfig.fork_workers`; base sent once per think, speculative
+  prefetch, budgets counted on consumption so decisions are identical on any worker count; hard failure on a Python
+  tick, a dead worker or a stale build); unresolved forks escalate once (horizon x `fork_escalate` = 2) within the
+  think's budget and the trace says so; one budget per decision cycle shared by both thinks (`fork_cycle_forks` /
+  `fork_cycle_ticks`, priority rule `fork_priority`). Measured (DESIGN.md "Fork executor and budgets"): batch forks
+  per 0.1 s 0.75-1.26 in-process, 2.7-3.5 on 4 workers, 4.0-5.9 on 8, 6.0-9.2 on 16 (park / offside, rounds 13 / 22);
+  base transfer 40-53 KB, ~2 ms each way; a SearchPlayer-vs-meta match to round 20 is identical with the pool on and
+  off, threat think p50 0.31 -> 0.13 s, p95 2.58 -> 0.78 s. Open for B8 / B9: the design-of-record cadence (every 0.1 s)
+  needs an anytime search that reuses verdicts across ticks; the shared cycle budget is off by default (no cap).
 - [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)
@@ -271,7 +285,16 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   steps. Banking-opponent test (`tests/decision/test_checkpoints.py`, `checkpoint_banker` on shipwreck): the base
   plan dies on round 14 without R(t) and survives with it. Open: B9 / B10 consuming R(t); held is judged with the
   rush sent now against the planned board (the checkpoint's natural round is not added).
-- [ ] **B10 Lines and planner** (branch `dec-plan`; `lines.py`, `planner.py`). The eco/build line (eco sends, buys,
+- [~] **B10 Lines and planner** (branch `dec-plan`; `lines.py`, `planner.py`; `docs/decision/DESIGN.md` §8). Status
+  2026-10-18: line format + converter (the meta line reproduces the scripted player's action stream), evaluation
+  (adversary checkpoints judged by the vulnerability finder on the belief's cash bound, mirror, eco-greedy; strict
+  C++ forks through a process pool), (1+8) search per map, stored lines `decision/plans/park.json` /
+  `the_rift.json`, regression gate (`python -m bloonsim.decision.planner gate`), in-match `Planner` (preset
+  `planner`: the stored line, R(t) on, re-planning on a failed threat think). Stored lines (small then wide
+  search): park 9 broken checkpoints -> 6, the_rift 6 -> 6 (violation 165 -> 158); 8-9 lines/min on 8 workers.
+  Not done: no line is feasible (the belief's bound breaks every line near meta from round 12; the two-round
+  projection is 2.7x the exact bank, see DESIGN §8.2 for where to tighten it), and B5 has not compared the planned
+  player with the meta script. The eco/build line (eco sends, buys,
   upgrades, sells, power uses, with timing) is a searched object; the meta script is only its initial point. Hard
   constraint: no hole against a best-response opponent, now or at any checkpoint (B9, B2). Objective: income and
   board strength against the opponent's best line. Re-planned in the match when the belief or the board changes.

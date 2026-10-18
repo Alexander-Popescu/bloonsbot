@@ -1,0 +1,1675 @@
+{
+ "name": "meta+the_rift+g8",
+ "map_name": "the_rift",
+ "eco": [
+  {
+   "from_round": 0,
+   "reserve": 0.0,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 8,
+   "reserve": 300.0,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 13,
+   "reserve": 300.0,
+   "policy": {
+    "enabled": false,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 15,
+   "reserve": 800.0,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 18,
+   "reserve": 0.0,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  },
+  {
+   "from_round": 22,
+   "reserve": 200.0,
+   "policy": {
+    "enabled": true,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  }
+ ],
+ "build": [
+  {
+   "kind": "place",
+   "tower": "Bloonchipper",
+   "ref": "chip1",
+   "path": 0,
+   "position": null,
+   "min_round": 0,
+   "by_round": 0,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "MonkeyApprentice",
+   "ref": "wiz1",
+   "path": 0,
+   "position": null,
+   "min_round": 1,
+   "by_round": 1,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz1",
+   "path": 1,
+   "position": null,
+   "min_round": 1,
+   "by_round": 2,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz1",
+   "path": 0,
+   "position": null,
+   "min_round": 2,
+   "by_round": 2,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip1",
+   "path": 0,
+   "position": null,
+   "min_round": 3,
+   "by_round": 3,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "MonkeyApprentice",
+   "ref": "wiz2",
+   "path": 0,
+   "position": null,
+   "min_round": 4,
+   "by_round": 4,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz2",
+   "path": 1,
+   "position": null,
+   "min_round": 4,
+   "by_round": 4,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz2",
+   "path": 0,
+   "position": null,
+   "min_round": 5,
+   "by_round": 5,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "MonkeyApprentice",
+   "ref": "wiz3",
+   "path": 0,
+   "position": null,
+   "min_round": 6,
+   "by_round": 6,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz3",
+   "path": 1,
+   "position": null,
+   "min_round": 6,
+   "by_round": 6,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz3",
+   "path": 0,
+   "position": null,
+   "min_round": 7,
+   "by_round": 7,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip1",
+   "path": 0,
+   "position": null,
+   "min_round": 8,
+   "by_round": 9,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "MonkeyApprentice",
+   "ref": "wiz4",
+   "path": 0,
+   "position": null,
+   "min_round": 9,
+   "by_round": 10,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz4",
+   "path": 1,
+   "position": null,
+   "min_round": 9,
+   "by_round": 10,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz4",
+   "path": 0,
+   "position": null,
+   "min_round": 10,
+   "by_round": 10,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip1",
+   "path": 1,
+   "position": null,
+   "min_round": 10,
+   "by_round": 11,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz1",
+   "path": 1,
+   "position": null,
+   "min_round": 11,
+   "by_round": 12,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz2",
+   "path": 0,
+   "position": null,
+   "min_round": 11,
+   "by_round": 12,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "Bloonchipper",
+   "ref": "chip2",
+   "path": 0,
+   "position": null,
+   "min_round": 11,
+   "by_round": 12,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip2",
+   "path": 0,
+   "position": null,
+   "min_round": 11,
+   "by_round": 12,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip2",
+   "path": 0,
+   "position": null,
+   "min_round": 12,
+   "by_round": 13,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip2",
+   "path": 1,
+   "position": null,
+   "min_round": 12,
+   "by_round": 13,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz3",
+   "path": 0,
+   "position": null,
+   "min_round": 14,
+   "by_round": 15,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip1",
+   "path": 1,
+   "position": null,
+   "min_round": 14,
+   "by_round": 15,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip1",
+   "path": 0,
+   "position": null,
+   "min_round": 14,
+   "by_round": 15,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz1",
+   "path": 0,
+   "position": null,
+   "min_round": 15,
+   "by_round": 16,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz1",
+   "path": 1,
+   "position": null,
+   "min_round": 16,
+   "by_round": 17,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz2",
+   "path": 1,
+   "position": null,
+   "min_round": 17,
+   "by_round": 18,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip2",
+   "path": 1,
+   "position": null,
+   "min_round": 17,
+   "by_round": 18,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "farm1",
+   "path": 0,
+   "position": null,
+   "min_round": 17,
+   "by_round": 19,
+   "spot": "farm",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": 1
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip2",
+   "path": 0,
+   "position": null,
+   "min_round": 18,
+   "by_round": 19,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz4",
+   "path": 0,
+   "position": null,
+   "min_round": 18,
+   "by_round": 19,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "farm1",
+   "path": 0,
+   "position": null,
+   "min_round": 18,
+   "by_round": 20,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz2",
+   "path": 1,
+   "position": null,
+   "min_round": 19,
+   "by_round": 20,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "farm2",
+   "path": 0,
+   "position": null,
+   "min_round": 19,
+   "by_round": 21,
+   "spot": "farm",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": 0
+  },
+  {
+   "kind": "place",
+   "tower": "MonkeyApprentice",
+   "ref": "wiz5",
+   "path": 0,
+   "position": null,
+   "min_round": 20,
+   "by_round": 21,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz5",
+   "path": 1,
+   "position": null,
+   "min_round": 20,
+   "by_round": 21,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz5",
+   "path": 0,
+   "position": null,
+   "min_round": 20,
+   "by_round": 21,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "farm1",
+   "path": 0,
+   "position": null,
+   "min_round": 20,
+   "by_round": 22,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "farm2",
+   "path": 0,
+   "position": null,
+   "min_round": 20,
+   "by_round": 22,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip1",
+   "path": 0,
+   "position": null,
+   "min_round": 21,
+   "by_round": 22,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz3",
+   "path": 1,
+   "position": null,
+   "min_round": 21,
+   "by_round": 22,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz3",
+   "path": 1,
+   "position": null,
+   "min_round": 21,
+   "by_round": 22,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "farm3",
+   "path": 0,
+   "position": null,
+   "min_round": 21,
+   "by_round": 23,
+   "spot": "farm",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "Bloonchipper",
+   "ref": "chip3",
+   "path": 0,
+   "position": null,
+   "min_round": 22,
+   "by_round": 23,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip3",
+   "path": 1,
+   "position": null,
+   "min_round": 22,
+   "by_round": 23,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip3",
+   "path": 0,
+   "position": null,
+   "min_round": 22,
+   "by_round": 23,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz5",
+   "path": 0,
+   "position": null,
+   "min_round": 22,
+   "by_round": 23,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 500.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "farm2",
+   "path": 0,
+   "position": null,
+   "min_round": 22,
+   "by_round": 24,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "farm4",
+   "path": 0,
+   "position": null,
+   "min_round": 22,
+   "by_round": 24,
+   "spot": "farm",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip3",
+   "path": 0,
+   "position": null,
+   "min_round": 23,
+   "by_round": 24,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip3",
+   "path": 0,
+   "position": null,
+   "min_round": 23,
+   "by_round": 24,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "farm3",
+   "path": 0,
+   "position": null,
+   "min_round": 23,
+   "by_round": 25,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "farm3",
+   "path": 0,
+   "position": null,
+   "min_round": 23,
+   "by_round": 25,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz4",
+   "path": 1,
+   "position": null,
+   "min_round": 24,
+   "by_round": 25,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz4",
+   "path": 1,
+   "position": null,
+   "min_round": 24,
+   "by_round": 25,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "farm4",
+   "path": 0,
+   "position": null,
+   "min_round": 24,
+   "by_round": 26,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "farm4",
+   "path": 0,
+   "position": null,
+   "min_round": 24,
+   "by_round": 26,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip2",
+   "path": 0,
+   "position": null,
+   "min_round": 25,
+   "by_round": 26,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "Bloonchipper",
+   "ref": "chip4",
+   "path": 0,
+   "position": null,
+   "min_round": 26,
+   "by_round": 27,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip4",
+   "path": 1,
+   "position": null,
+   "min_round": 26,
+   "by_round": 27,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip4",
+   "path": 0,
+   "position": null,
+   "min_round": 26,
+   "by_round": 27,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip4",
+   "path": 0,
+   "position": null,
+   "min_round": 26,
+   "by_round": 27,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip4",
+   "path": 0,
+   "position": null,
+   "min_round": 27,
+   "by_round": 28,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip3",
+   "path": 0,
+   "position": null,
+   "min_round": 28,
+   "by_round": 30,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz5",
+   "path": 1,
+   "position": null,
+   "min_round": 29,
+   "by_round": 30,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz5",
+   "path": 1,
+   "position": null,
+   "min_round": 29,
+   "by_round": 30,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "chip4",
+   "path": 0,
+   "position": null,
+   "min_round": 31,
+   "by_round": 33,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "MonkeyApprentice",
+   "ref": "wiz6",
+   "path": 0,
+   "position": null,
+   "min_round": 32,
+   "by_round": 34,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz6",
+   "path": 1,
+   "position": null,
+   "min_round": 32,
+   "by_round": 34,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz6",
+   "path": 1,
+   "position": null,
+   "min_round": 32,
+   "by_round": 34,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz6",
+   "path": 0,
+   "position": null,
+   "min_round": 33,
+   "by_round": 35,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz6",
+   "path": 0,
+   "position": null,
+   "min_round": 33,
+   "by_round": 35,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "wiz6",
+   "path": 1,
+   "position": null,
+   "min_round": 34,
+   "by_round": 36,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  }
+ ],
+ "base": {
+  "towers": [
+   "Bloonchipper",
+   "BananaFarm",
+   "MonkeyApprentice"
+  ],
+  "eco_reserve": 0,
+  "rush_schedule": [],
+  "collect_bananas": true,
+  "seed": 0,
+  "extra": {},
+  "name": "meta",
+  "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
+  "eco": {
+   "enabled": true,
+   "start_round": 2,
+   "stop_round": 60,
+   "choice": "throughput",
+   "prefer": [],
+   "min_eco_per_dollar": 0.035,
+   "max_income": null,
+   "max_sends_per_decision": 5,
+   "pause_while_saving": true
+  },
+  "rushes": [],
+  "tower_boost": {
+   "enabled": true,
+   "danger_fraction": 0.55,
+   "min_rbe": 25,
+   "on_leak": true,
+   "leak_memory_s": 2.0,
+   "keep_one_until_round": 14,
+   "emergency_lives": 40,
+   "min_towers": 1,
+   "path_fraction": 0.85,
+   "insurance_rounds": []
+  },
+  "red_hot_spikes": {
+   "enabled": true,
+   "danger_fraction": 0.8,
+   "min_rbe": 23,
+   "on_leak": true,
+   "leak_memory_s": 2.0,
+   "keep_one_until_round": 12,
+   "emergency_lives": 30,
+   "min_towers": 1,
+   "path_fraction": 0.85,
+   "insurance_rounds": [
+    13
+   ]
+  },
+  "defence": {
+   "enabled": true,
+   "leak_lives": 1,
+   "leak_window_s": 6,
+   "danger_fraction": 0.45,
+   "danger_rbe": 30,
+   "alert_s": 10,
+   "pause_eco": true,
+   "pull_rounds": 4,
+   "low_lives": 0,
+   "economy_towers": [
+    "BananaFarm"
+   ]
+  },
+  "bananas": {
+   "settle_px": 3.0,
+   "click_radius": 40.0,
+   "expiry_margin_s": 1.5,
+   "reclick_ticks": 30
+  },
+  "power_names": {
+   "tower_boost": "TowerPower_Boost",
+   "bloon_boost": "BloonPower_Boost",
+   "red_hot_spikes": "TrackPower_RedHotSpikes"
+  },
+  "think_every_ticks": 6,
+  "queue_limit": 4,
+  "sends_per_decision": 1,
+  "price_margin": 0.0,
+  "grid_step": 4.0,
+  "opening_book": true
+ },
+ "meta": {
+  "search": {
+   "generations": 8,
+   "pop": 8,
+   "n_steps": null,
+   "ops": [
+    "block",
+    "cash",
+    "eco_start",
+    "eco_toggle",
+    "reserve",
+    "slot",
+    "timing"
+   ],
+   "seed": 1,
+   "start": "meta+the_rift+g5",
+   "evaluated": 65,
+   "wall_s": 833.3,
+   "history": [
+    {
+     "gen": 1,
+     "best_key": [
+      6,
+      158,
+      1734.6,
+      -0.5
+     ],
+     "gen_best_key": [
+      6,
+      158,
+      1734.6,
+      -0.5
+     ],
+     "improved": true
+    },
+    {
+     "gen": 2,
+     "best_key": [
+      6,
+      158,
+      1734.6,
+      -0.5
+     ],
+     "gen_best_key": [
+      6,
+      158,
+      1734.6,
+      -0.5
+     ],
+     "improved": false
+    },
+    {
+     "gen": 3,
+     "best_key": [
+      6,
+      158,
+      1734.6,
+      -0.5
+     ],
+     "gen_best_key": [
+      6,
+      158,
+      1734.6,
+      -0.5
+     ],
+     "improved": false
+    },
+    {
+     "gen": 4,
+     "best_key": [
+      6,
+      158,
+      1734.6,
+      -0.5
+     ],
+     "gen_best_key": [
+      6,
+      158,
+      1734.6,
+      -0.5
+     ],
+     "improved": false
+    },
+    {
+     "gen": 5,
+     "best_key": [
+      6,
+      158,
+      1724.0,
+      -0.5
+     ],
+     "gen_best_key": [
+      6,
+      158,
+      1724.0,
+      -0.5
+     ],
+     "improved": true
+    },
+    {
+     "gen": 6,
+     "best_key": [
+      6,
+      158,
+      1724.0,
+      -0.5
+     ],
+     "gen_best_key": [
+      6,
+      158,
+      1724.0,
+      -0.5
+     ],
+     "improved": false
+    },
+    {
+     "gen": 7,
+     "best_key": [
+      6,
+      158,
+      1724.0,
+      -0.5
+     ],
+     "gen_best_key": [
+      6,
+      158,
+      1724.0,
+      -0.5
+     ],
+     "improved": false
+    },
+    {
+     "gen": 8,
+     "best_key": [
+      6,
+      158,
+      1587.2,
+      -0.5
+     ],
+     "gen_best_key": [
+      6,
+      158,
+      1587.2,
+      -0.5
+     ],
+     "improved": true
+    }
+   ]
+  },
+  "eval": {
+   "start": {
+    "map": "the_rift",
+    "broken": 6,
+    "violation": 158,
+    "first_break": 12,
+    "eco_adv": -2268.8,
+    "win_rate": 0.667,
+    "worst": [
+     [
+      4,
+      "26xPinkSpaced1|allout [armed Boost+RedHotSpikes]",
+      14,
+      "held"
+     ],
+     [
+      8,
+      "9xWhiteSpaced1+r|allout [armed target:Strong]",
+      7,
+      "held"
+     ],
+     [
+      10,
+      "23xWhiteSpaced1|allout|boost:first [armed Boost]",
+      8,
+      "held"
+     ],
+     [
+      12,
+      "5xZebraSpaced1+c+r|allout|boost:first [armed Boost+RedHotSpikes+target:Strong]",
+      35,
+      "BROKEN"
+     ],
+     [
+      13,
+      "7xZebraSpaced1+c+r|allout|boost:first [armed target:Strong]",
+      20,
+      "BROKEN"
+     ],
+     [
+      15,
+      "12xLeadSpaced1+c+r|allout",
+      17,
+      "BROKEN"
+     ],
+     [
+      18,
+      "8xCeramicSpaced1+c+r|allout|boost:first [armed target:Strong]",
+      4,
+      "BROKEN"
+     ],
+     [
+      20,
+      "2xBFBSpaced1+4xCeramicSpaced1+c+r|allout|boost:first",
+      34,
+      "BROKEN"
+     ],
+     [
+      22,
+      "1xZOMGSpaced1+39xPinkSpaced1|allout|boost:first",
+      150,
+      "BROKEN"
+     ]
+    ],
+    "trajs": {
+     "adversary": {
+      "winner": null,
+      "end_round": 31,
+      "lives": [
+       150,
+       131
+      ],
+      "eco_adv": -1202.9
+     },
+     "mirror": {
+      "winner": null,
+      "end_round": 31,
+      "lives": [
+       150,
+       150
+      ],
+      "eco_adv": 113.3
+     },
+     "eco": {
+      "winner": null,
+      "end_round": 31,
+      "lives": [
+       150,
+       150
+      ],
+      "eco_adv": -3334.6
+     }
+    },
+    "forks": 276,
+    "wall_s": 28.28
+   },
+   "best": {
+    "map": "the_rift",
+    "broken": 6,
+    "violation": 158,
+    "first_break": 12,
+    "eco_adv": -1587.2,
+    "win_rate": 0.5,
+    "worst": [
+     [
+      4,
+      "26xPinkSpaced1|allout [armed Boost+RedHotSpikes]",
+      14,
+      "held"
+     ],
+     [
+      8,
+      "9xWhiteSpaced1+r|allout [armed target:Strong]",
+      7,
+      "held"
+     ],
+     [
+      10,
+      "23xWhiteSpaced1|allout|boost:first [armed Boost]",
+      8,
+      "held"
+     ],
+     [
+      12,
+      "5xZebraSpaced1+c+r|allout|boost:first [armed Boost+RedHotSpikes+target:Strong]",
+      35,
+      "BROKEN"
+     ],
+     [
+      13,
+      "7xZebraSpaced1+c+r|allout|boost:first [armed target:Strong]",
+      20,
+      "BROKEN"
+     ],
+     [
+      15,
+      "12xLeadSpaced1+c+r|allout",
+      17,
+      "BROKEN"
+     ],
+     [
+      18,
+      "8xCeramicSpaced1+c+r|allout|boost:first [armed target:Strong]",
+      4,
+      "BROKEN"
+     ],
+     [
+      20,
+      "2xBFBSpaced1+4xCeramicSpaced1+c+r|allout|boost:first",
+      34,
+      "BROKEN"
+     ],
+     [
+      22,
+      "1xZOMGSpaced1+39xPinkSpaced1|allout|boost:first",
+      150,
+      "BROKEN"
+     ]
+    ],
+    "trajs": {
+     "adversary": {
+      "winner": null,
+      "end_round": 31,
+      "lives": [
+       150,
+       150
+      ],
+      "eco_adv": -166.7
+     },
+     "mirror": {
+      "winner": null,
+      "end_round": 31,
+      "lives": [
+       150,
+       150
+      ],
+      "eco_adv": -20.0
+     },
+     "eco": {
+      "winner": null,
+      "end_round": 31,
+      "lives": [
+       150,
+       150
+      ],
+      "eco_adv": -3007.7
+     }
+    },
+    "forks": 276,
+    "wall_s": 58.75
+   }
+  },
+  "eval_config": {
+   "checkpoints": [
+    4,
+    8,
+    10,
+    12,
+    13,
+    15,
+    18,
+    20,
+    22
+   ],
+   "probes": [
+    13,
+    22,
+    30
+   ],
+   "kinds": [
+    "adversary",
+    "mirror",
+    "eco"
+   ],
+   "max_round": 30,
+   "seed": 1,
+   "side": 0,
+   "opponent": "meta",
+   "decision_period_ticks": 6,
+   "bank_rounds": 0,
+   "cash_source": "belief",
+   "respect_reserve": false,
+   "threat_horizon_s": 6.0,
+   "threat_sim_s": 15.0,
+   "threat_variants": 8,
+   "adversary_plans": 16,
+   "adversary_pairs": 6,
+   "adversary_spacings": "allout,spaced:2",
+   "vuln_forks": 32,
+   "vuln_pairs": 3,
+   "tolerance_frac": 0.1,
+   "tolerance_max": 1000,
+   "react_steps": 4
+  }
+ }
+}
