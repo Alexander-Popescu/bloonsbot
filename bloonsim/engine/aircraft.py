@@ -18,7 +18,10 @@ Everything here was read from the 6.24 binary (static analysis; addresses in the
   These share the generic move (0x10029eb12): ``step = min(|v|^2, speed) * dt * v/|v|``, clamped to the map.
 * Rotation: ``CBaseTower+0xbc`` in degrees = direction angle + 90 (``TowerState.flags["rotation_deg"]``, the
   simulator's heading convention in degrees). Aircraft with ``RotatesToTarget`` turn towards their movement goal
-  at 4.25 rad/s (``UpdateRotationToTarget`` @0x10029fa6a).
+  at 4.25 rad/s (``UpdateRotationToTarget`` @0x10029fa6a, called by every mode but FollowPath after the move; no
+  turn while the goal is closer than d^2 7000). A placed tower's list aircraft start at 90
+  (``tower_placement::make_tower`` -> ``CBaseTower::SetAircraftAngle(90)`` @0x1002b21e2); launched ones at 0 and
+  their path / curve flight sets it every tick. 0 = facing up, clockwise (the sprite rotation).
 * Coordinates: the simulator's side frame (0..240 x 0..320) stands for the map rect ``CMap+0x68``.
 """
 
@@ -59,6 +62,8 @@ AVOID_PUSH = 100.0
 AVOID_GAIN = 35.0
 #: [RE-AIR] CONFIRMED UpdateRotationToTarget @0x10029fa6a: max turn 4.25 rad/s (@0x100b19b7c), none when d^2 < 7000
 TURN_RATE = 4.25
+#: [fix-air] CONFIRMED tower_placement::make_tower 0x100539fcb: SetAircraftAngle(90.0f @0x100b0f0cc) on placement
+PLACED_AIRCRAFT_ANGLE = 90.0
 #: [RE-AIR] CONFIRMED GenerateCurveToTarget @0x10029df00: (200, -50) @0x100b19b80, +-200 @0x100b107cc / @0x100b107c8
 CURVE_OUT = (200.0, -50.0)
 CURVE_SIDE = 200.0
@@ -392,6 +397,11 @@ def init_list_aircraft(side: "SideState", gd: "GameData", ctx: "StepContext", pa
     ``GeneratePath(parent position)``: centre = the runway, path ``DefaultFlightPath``, on the path at distance 0."""
     st = _new_state(gd, a)
     a.x, a.y = f32(parent.x), f32(parent.y)
+    # [fix-air] CONFIRMED tower_placement::make_tower 0x100539fcb-0x100539fd6 (and the remote placement,
+    # CNetworkGameController::HandleEvent<15> 0x10021c574-0x10021c57f): CBaseTower::SetAircraftAngle(90) @0x1002b21e2
+    # sets every list aircraft's +0xbc to 90 (SetAngle, vfunc +0xc8). Real trace btdb_20261017_213437 (HeliPilot):
+    # angle 90.0 from the first frame until the first turn (tick 695). Launched aircraft keep the CBaseTower 0.
+    set_rotation(a, PLACED_AIRCRAFT_ANGLE)
     st.move_target = (a.x, f32(a.y + MOVE_TARGET_OFFSET_Y))
     set_flight_mode(a, st, st.mode)
     st.centre = (f32(parent.x), f32(parent.y))

@@ -32,6 +32,11 @@ class TowerView:
     targeting: str | None  # None when hidden
     ability_ready: tuple[tuple[int, float], ...] | None  # (slot, seconds left); None when hidden
     sell_value: int | None  # own towers only
+    #: [fix-air] facing in degrees, 0 = up, clockwise (the sprite rotation ``ui.render.blit_sprite`` takes).
+    #: Aircraft: the game's own CBaseTower+0xbc (``engine.aircraft``: 90 at placement, ``UpdateRotationToTarget``
+    #: / path flight / ``RotateToFaceTarget`` after), kept exactly; towers: the simulator heading. Both are
+    #: ``TowerState.flags["rotation_deg"]`` (mod 360 here).
+    angle: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,7 +273,7 @@ def _tower_views(ms: "MatchState", gd: "GameData", side_idx: int, *, own: bool,
                     ready = ()
         out.append(TowerView(id=t.id, type_name=t.type_name, x=t.x, y=t.y, p1=t.p1, p2=t.p2, kind=t.kind,
                              targeting=t.targeting if show_targeting else None, ability_ready=ready,
-                             sell_value=sell))
+                             sell_value=sell, angle=float(t.flags.get("rotation_deg", 0.0) or 0.0) % 360.0))
     return tuple(out)
 
 
