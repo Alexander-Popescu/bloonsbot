@@ -25,6 +25,7 @@ Run from any checkout (``<repo>`` = the checkout root)::
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import sys
 import time
@@ -32,6 +33,8 @@ from pathlib import Path
 
 from bloonsim.trace import dataset as DS
 from bloonsim.trace import dataset_tables as DT
+
+print = functools.partial(print, flush=True)  # noqa: A001 - progress lines while long validations run
 
 
 def rebuild_tables(ds: Path) -> dict:

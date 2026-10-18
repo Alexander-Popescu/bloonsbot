@@ -242,9 +242,16 @@ GIL findings: `docs/simulator/PERFORMANCE.md` §10.10.
 - [ ] **D4 Small RL policy.** Factored action space (eco send, build step go/wait, rush go/hold/boost, Tower Boost,
   spikes) at about 1 s cadence, the scripted plan as behaviour prior, win reward plus a small annealed shaping term.
   Done when: it beats the D3 champion mixture with a significant Elo gain (B5) on held-out maps. Depends on: D3, C5.
-- [ ] **D5 Replays as data.** Once one real dump parses (`docs/ground_truth/RUNBOOK.md` §8): opening books,
-  rush-timing distributions, opponent priors (feeds B6). Not imitation of the decision layer. Done when: the dataset
-  builder produces these three outputs from real dumps. Depends on: a parsed real replay dump.
+- [~] **D5 Real matches as data.** Reframed 2026-10-18: from recorder traces of real matches (Battles TV spectator
+  traces, private matches), not the game's replay dumps (dropped over anti-cheat concerns). Opening books,
+  rush-timing distributions, opponent priors (feeds B6). Not imitation of the decision layer. Status: pipeline done
+  (`bloonsim/trace/dataset.py`, `dataset_tables.py`, `tools/build_dataset.py`; `docs/decision/DESIGN.md` §7,
+  recording guide `docs/ground_truth/RUNBOOK.md` §10): records, send timing, rush events with the defender's
+  response and reaction delay, openings, powers, eco, farms, and priors (`OpponentPriors.p_rush`, rush size,
+  reaction delay, opening clusters), validated by a spectator-mode replay of the stored inputs. Data: 3 Battles TV
+  matches (2 default rules, 1 Speed Bananza), no Assault / Boosts Only match. Done when: the dataset holds about 10
+  default-rules matches per competitive map and some private Assault / Boosts Only matches, and B6 reads the priors.
+  Depends on: recordings (user, RUNBOOK §10).
 
 ## Phase E: live play
 

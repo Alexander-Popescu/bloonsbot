@@ -195,3 +195,64 @@ stochastic evaluation) and Phase D (training: hold-table surrogate, league, RL).
 * Opening: the base plan's opening; a per-map opening book chosen by self-play tournaments is the next step.
 * Self-play / training: tune `SearchConfig` (margins, horizons, periods) by tournaments; learn a value surrogate
   for the hold/kill forks (strategic review §3.11) to cut think cost 10-100x; learn opponent type priors.
+
+## 7. Real-match data (2026-10-18, ROADMAP D5)
+
+The search plays the exact line against a worst-case opponent; against humans it also needs what strong players
+actually do. That comes from recorded real matches: recorder traces of Battles TV matches (and private matches),
+never the game's replay dump format. Recording procedure: `docs/ground_truth/RUNBOOK.md` §10.
+
+**Pipeline.** `bloonsim/trace/dataset.py` turns one trace into one match record (one pass over the frames feeds
+`trace.inputs.derive_actions` in spectator mode and a state scan); `bloonsim/trace/dataset_tables.py` derives the
+tables and priors; `tools/build_dataset.py` builds, ingests (`--ingest`), reports coverage (`--check`) and
+validates (`--validate`). Output in `game_data/datasets/real_matches/` (git-ignored): `manifest.json` (source trace,
+sha256, recorder format version, game build, extractor version, record and inputs fingerprints), `matches.jsonl`,
+`inputs/<match_id>.json` (every derived input, mirror inputs included, for simulator replays), `tables.json`,
+`priors.json`. Standard library + numpy.
+
+**Match record** (schema `bloonsim-real-match` v1): map, sides, mode, ruleset and rules, loadouts, round start ticks
+per field, lives at every change, (cash, income, lives) every second, the board (spent, towers, farms) at each round
+start, the players' decisions in trace ticks with round and ticks since the round start (placements with position,
+upgrades with path / tier / upgrade name, sells (Temple sacrifices flagged), targeting, abilities, sends with
+bloonset / bloon / count / cost / eco, powers with category), every sent wave from the receiver's queue (sender
+stamp, arrival, head-of-queue tick = first spawn, end, the sender's cash and income before it), per-round counts of
+collections / aim points / cursor inputs, and the result (final lives, winner when a player's lives reached 0).
+Cash on a mirror is the network copy (RUNBOOK §4): within a few ticks of the owner's ledger, not exact.
+
+**Tables** (per `mode/ruleset` group; Speed_Bananza is never pooled with the default economy) and their consumers:
+
+| Table | Content | Consumer |
+|---|---|---|
+| `send_timing[map][round]` | sends per sender-round, ticks after the round start (all sends, first send), spacing, bloonsets, camo / regrow / Bloon-Boost-covered fractions, cost per sender-round | scripted base plan's send schedule; opponent model (expected send timing) |
+| `rushes` | rush events: a cluster of one player's sends (gaps <= 3 s) costing at least max($250, 1 x the sender's income); composition, family (coarse class of the costliest bloon), boost, the defender's lives before / after (until 30 s after the last wave spawned), held / died, the defender's response | threat check (which rush families humans send when), B6 priced insurance (cost of a rush, how often it is held) |
+| `reaction` | delay from a rush's first spawn on the defender's track to the defender's first defensive action (place / upgrade / sell / targeting / ability / Tower or Track power), the power-only delay, and the baseline gap between defensive actions outside rushes | fork rollouts (opponent reaction inside a fork, today only Tower Boost at first spawn), B5 reaction-delay noise |
+| `openings[map]` | the first 5 placements per player (tower, field-local position, tick, round), their upgrades before round 6, counts of opening keys (first three tower types), farms by round | per-map opening book (D2), opponent model (expected board early) |
+| `powers` | uses per power with round and ticks after the round start, uses per loadout, first-use round | `OpponentModel.power_state` priors, boost policy |
+| `eco[map][round]` | income, cash, board value, lives, farms at the round start; sends, eco gained, send cost per round | opponent cash / income bounds; eco-vs-defence balance |
+| `farms` | per player farms, tiers, banks, Monkey Farmers, farm sells, collections per round | bank / farm terms in the opponent cash bound (B4b) |
+
+**Priors** (`priors.json`, read with `dataset_tables.OpponentPriors`): `p_rush(round, income, cash)` = P(none / a
+rush of each family starts in this round | the sender's income and cash at the round start), one outcome per
+sender-round, additive smoothing, back-off from (round bucket x income bucket x cash bucket) to coarser cells when a
+cell has fewer than 4 sender-rounds; `rush_size` (rush cost over the sender's income and over its cash);
+`reaction_delay` (empirical quantiles, samples and a log-normal fit; `sample_reaction_delay(rng)`);
+`opening_clusters` (smoothed opening-key frequencies per map). The B6 rule prices insurance as P(rush) x cost(rush)
+from `p_rush` and `rush_size`, replacing the hand-set 30 % lives tolerance; nothing in `bloonsim/decision/` reads
+the priors yet (wiring is B6).
+
+**Validation.** Per match: the stored inputs hash to the record's fingerprint; a fresh extraction gives the same
+fingerprints; the deriver's sends equal the sent waves seen in the receivers' queues (bloonset, camo, regrow, tick,
+for every send); and the stored inputs replayed through the simulator in spectator mode reach the same first
+divergence as freshly derived ones (park: no divergence through trace tick 16157, first divergence 16158, a
+Dartling projectile's y by 4e-4 px).
+
+**Numbers from the first three traces** (Battles TV, Arena; mine and park default rules, swamp Speed Bananza):
+mine 245 decisions / 180 sends / 15 rush events, park 402 / 292 / 13, swamp 1302 / 163 / 10. Default rules (28 rush
+events over 78 sender-rounds): the round-13 rush is park player 0's 11 Zebra groups ($2420, held at 46 lives; the
+defender placed a Glue Gunner 310 ticks after the first Zebra spawned); the largest swing is mine round 18, player
+0's Ceramic + regrow MOAB rush with a Bloon Boost ($3150; 125 -> 47 lives). Reaction delay: median 297 ticks
+(4.9 s), p10 72, p90 905 ticks, but the baseline gap between defensive actions outside rushes has a median of 335
+ticks: with 28 samples a "reaction" cannot yet be told apart from the player's normal build cadence. 13 of 28
+rushes were held with no life lost; none killed. Rush size: median 2.4 x the sender's income. These are two matches:
+the tables are plumbing until more matches are recorded (RUNBOOK §10); no Assault / Boosts Only match is recorded
+yet.
