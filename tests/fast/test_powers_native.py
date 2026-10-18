@@ -1,0 +1,319 @@
+"""Wave 2 package 8: powers in the C++ engine (bloonsim/cpp/full/fs_powers.cpp).  [perf]
+
+ActivatePower is applied natively for the powers ``bloonsim/fast/powers.py`` compiles (the Tower Boost family, the
+placed Track powers: Red Hot Spikes, Bundles, Glue, Lots Of Glue, Acid): the tracker / lock / cooldown checks, the
+drop-point check, the transient power tower, the power weapon's task tree (TowerModifier tasks on the caster's towers,
+power projectiles on the track), the POWER_ACTIVATED event and the action result. Every other power is refused with a
+precise ``FallbackReason`` and its tick runs on Python. A ``Rollout(require_native=True)`` stays digest-equal to the
+Python engine every tick.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from bloonsim.match.match import Match
+
+#: the powers fs_powers.cpp applies (bloonsim/fast/powers.py compile_power_spec)
+NATIVE_POWERS = frozenset({
+    "TowerPower_Boost", "TowerPower_ImprovedBoost", "TowerPower_IntenseBoost", "TowerPower_LongBoost",
+    "TowerPower_Empowered", "TowerPower_PopBoost", "TowerPower_RangeBoost",
+    "TrackPower_RedHotSpikes", "TrackPower_BetterBundles", "TrackPower_EvenBetterBundles", "TrackPower_BestBundles",
+    "TrackPower_MonkeyGlue", "TrackPower_LotsOfGlue", "TrackPower_MonkeyAcid",
+})
+ZOOS = ["power_meta", "power_tower", "power_track"]
+
+
+@pytest.fixture(scope="module")
+def cfull():
+    from bloonsim import fast
+
+    if not fast.available():
+        pytest.skip("bloonsim._cfull is not built (python tools/build_core.py)")
+    return fast.lib
+
+
+@pytest.fixture
+def nset(monkeypatch, gd):
+    """Every tower type may run natively (the per-spec check still applies); strictness off by default."""
+    from bloonsim import fast
+    from bloonsim.fast import bridge
+
+    monkeypatch.delenv(bridge.NATIVE_TOWERS_ENV, raising=False)
+    monkeypatch.delenv(fast.REQUIRE_NATIVE_ENV, raising=False)
+    monkeypatch.setattr(bridge, "NATIVE_TOWER_TYPES", frozenset(gd.towers))
+    return bridge
+
+
+def _pair(gd, ms, strict: bool = True):
+    from bloonsim.fast import Rollout
+    from bloonsim.match.snapshot import clone_state
+
+    m = Match.from_state(clone_state(ms), gd)
+    r = Rollout(ms, gd, require_native=strict)
+    assert r.is_native, r.fallback_reason
+    return m, r
+
+
+def _submit(m, r, acts) -> None:
+    for _, sa in acts:
+        m.submit(sa.player, [sa.action], at_tick=sa.tick)
+        r.submit(sa.player, sa.action, at_tick=sa.tick)
+
+
+def _lockstep(m, r, ticks: int, every: int) -> None:
+    for _ in range(ticks // every):
+        m.step(every)
+        r.step(every)
+        assert r.digest() == m.digest(), m.tick
+
+
+def _zoo(gd, name: str, **override):
+    from tests.fast.zoos import get_zoo, zoo_actions, zoo_state
+
+    z = get_zoo(gd, name, **override)
+    st = zoo_state(gd, z)
+    return z, st, zoo_actions(z, st.tick, gd)
+
+
+def _accepted_powers(ms) -> list[str]:
+    return [r.action.power for r in ms.action_results if type(r.action).__name__ == "ActivatePower" and r.accepted]
+
+
+@pytest.mark.parametrize("name", ZOOS)
+def test_power_zoo(gd, cfull, nset, name):
+    """The zoo's activations (both players) are applied natively; digest-equal every 10 ticks for 600 ticks."""
+    z, st, acts = _zoo(gd, name)
+    m, r = _pair(gd, st)
+    _submit(m, r, acts)
+    _lockstep(m, r, 600, 10)
+    assert r.python_ticks == 0
+    got = _accepted_powers(m.state)
+    want = {e.split("@")[0] for e in z.powers if int(e.split("@")[1]) < 600}
+    assert set(got) == want and len(got) >= 2 * len(want) - 2, got
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ZOOS)
+def test_power_zoo_every_tick(gd, cfull, nset, name):
+    """The whole zoo (boost expiries, rejected and accepted re-activations, projectiles used up), every tick."""
+    z, st, acts = _zoo(gd, name)
+    m, r = _pair(gd, st)
+    _submit(m, r, acts)
+    _lockstep(m, r, z.ticks, 1)
+    assert r.python_ticks == 0
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name,map_,rnd", [("power_meta", "mine", 28), ("power_track", "hydro_dam", 30),
+                                           ("power_tower", "park", 25)])
+def test_power_zoo_other_maps(gd, cfull, nset, name, map_, rnd):
+    z, st, acts = _zoo(gd, name, map=map_, round=rnd)
+    m, r = _pair(gd, st)
+    _submit(m, r, acts)
+    _lockstep(m, r, 1800, 3)
+    assert r.python_ticks == 0
+
+
+def test_power_events_and_results(gd, cfull, nset):
+    """POWER_ACTIVATED / POWER_EXPIRED events, the trackers, global lock and side.stats["power_towers"] match after
+    the meta zoo's activations (the exported state is the digest's; this checks they happened)."""
+    z, st, acts = _zoo(gd, "power_meta")
+    m, r = _pair(gd, st)
+    _submit(m, r, acts)
+    _lockstep(m, r, 930, 30)
+    rs = r.state
+    kinds = [e.kind.value for e in rs.events.events]
+    assert kinds.count("power_activated") == 8 and kinds.count("power_expired") == 2
+    assert [len(s.stats["power_towers"]) for s in rs.sides] == [3, 3]
+    assert any(p.task_ref == ((), ()) and "task" in p.private for s in rs.sides for p in s.tasks.values()
+               if p.kind == "projectile")
+
+
+def test_compile_verdicts(gd, cfull):
+    """Exactly :data:`NATIVE_POWERS` compile; every other power has a precise refusal."""
+    from bloonsim.fast.powers import power_reason
+
+    verdict = {name: power_reason(gd, name) for name in gd.powers}
+    assert {n for n, v in verdict.items() if v is None} == NATIVE_POWERS
+    assert "seeded tower selection" in verdict["TowerPower_MegaBoost"]
+    assert "weapon target" in verdict["TowerPower_Snipe"]
+    assert "StatusEffect" in verdict["TowerPower_DamageBoost"]
+    assert "task:TimerFire" in verdict["TrackPower_ExplodingMegaPineapples"]
+    for name, why in verdict.items():
+        if gd.powers[name].category in ("Bloon", "Sabotage", "Economy"):
+            assert why and "not ported" in why, (name, why)
+
+
+def test_rejections_native(gd, cfull, nset):
+    """Rejections in Python's order, natively: a drop point off the track or with no position
+    (POWER_INVALID_TARGET), a fourth use (POWER_NO_USES), a power outside the trackers (NOT_IN_LOADOUT), a boost on
+    cooldown (POWER_NOT_READY); a rejected placement uses nothing."""
+    from bloonsim.match.actions import ActivatePower
+    from tests.fast.zoos import power_point
+
+    z, st, _ = _zoo(gd, "power_meta")
+    m, r = _pair(gd, st)
+    t0 = m.tick
+    p0 = power_point(gd, z.map, 0, 0.35)
+    plan = [(0, 0, ActivatePower("TrackPower_RedHotSpikes", 2.0, 2.0)),
+            (0, 1, ActivatePower("TrackPower_RedHotSpikes")),
+            (1, 0, ActivatePower("TrackPower_RedHotSpikes", *p0)), (2, 0, ActivatePower("TrackPower_RedHotSpikes", *p0)),
+            (3, 0, ActivatePower("TrackPower_RedHotSpikes", *p0)), (4, 0, ActivatePower("TrackPower_RedHotSpikes", *p0)),
+            (5, 1, ActivatePower("TowerPower_PopBoost")), (6, 1, ActivatePower("TowerPower_Boost")),
+            (7, 1, ActivatePower("TowerPower_Boost"))]
+    for dt, p, a in plan:
+        m.submit(p, [a], at_tick=t0 + dt)
+        r.submit(p, a, at_tick=t0 + dt)
+    _lockstep(m, r, 60, 1)
+    assert r.python_ticks == 0
+    got = [(x.player, x.accepted, x.reason.value if x.reason else None) for x in m.state.action_results]
+    assert got == [(0, False, "power_invalid_target"), (1, False, "power_invalid_target"), (0, True, None),
+                   (0, True, None), (0, True, None), (0, False, "power_no_uses"), (1, False, "not_in_loadout"),
+                   (1, True, None), (1, False, "power_not_ready")], got
+
+
+def test_refused_power_falls_back(gd, cfull, nset):
+    """A power fs_powers.cpp does not port runs its activation tick on Python with a precise reason (strict:
+    NativeRequired); the two engines stay digest-equal."""
+    from bloonsim.fast import NativeRequired, Rollout
+    from bloonsim.match.actions import ActivatePower
+    from bloonsim.match.snapshot import clone_state
+    from tests.fast.zoos import _ready_powers, power_point
+
+    z, st, _ = _zoo(gd, "power_meta")
+    _ready_powers(gd, st, ("TowerPower_MegaBoost", "TrackPower_LightningBolts"))
+    strict = Rollout(clone_state(st), gd, require_native=True)
+    strict.submit(0, ActivatePower("TowerPower_MegaBoost"))
+    with pytest.raises(NativeRequired) as ei:
+        strict.step(3)
+    assert ei.value.reason.kind == "action" and "TowerPower_MegaBoost" in ei.value.reason
+    assert "seeded tower selection" in ei.value.reason
+    m, r = _pair(gd, st, strict=False)
+    for p, a in [(0, ActivatePower("TowerPower_MegaBoost")),
+                 (1, ActivatePower("TrackPower_LightningBolts", *power_point(gd, z.map, 1, 0.4)))]:
+        m.submit(p, [a], at_tick=m.tick + 2)
+        r.submit(p, a, at_tick=m.tick + 2)
+    _lockstep(m, r, 120, 1)
+    assert r.python_ticks >= 1
+    reasons = {w.kind for w in r.fallback_counts}
+    assert "action" in reasons, r.fallback_counts
+
+
+def test_power_projectile_round_trip(gd, cfull, nset):
+    """Power projectiles (no reference with the TaskSpec in private["task"]; ("weapon", folder, file) references)
+    survive a C++ import / export unchanged, and a Rollout started with them in flight stays digest-equal."""
+    from bloonsim.fast import bridge
+    from bloonsim.match.snapshot import clone_state, state_digest
+
+    for name in ("power_meta", "power_track"):
+        z, st, acts = _zoo(gd, name)
+        m = Match.from_state(st, gd)
+        for _, sa in acts:
+            m.submit(sa.player, [sa.action], at_tick=sa.tick)
+        m.step(130)
+        ms = m.state
+        refs = {p.task_ref[0][:1] for s in ms.sides for p in s.tasks.values() if p.kind == "projectile"}
+        assert (() in refs) if name == "power_meta" else (("weapon",) in refs), refs
+        sim = bridge.to_sim(ms, gd)
+        out = bridge.template_like(ms)
+        bridge.export_into(sim, out)
+        assert state_digest(out) == state_digest(ms)
+        m2, r2 = _pair(gd, clone_state(ms))
+        _lockstep(m2, r2, 300, 5)
+        assert r2.python_ticks == 0
+
+
+def _stream(gd, seed: int, ticks: int, map_name: str = "park"):
+    """A seeded random stream on both fields: every native power (random drop points, some off the track), sends,
+    and Dart / Tack placements (late towers missed by a running boost)."""
+    import random
+
+    from bloonsim.engine.placement import can_place
+    from bloonsim.match.actions import ActivatePower, PlaceTower, SendBloons, StampedAction
+    from tests.fast.zoos import _ready_powers, power_point
+
+    z, st, _ = _zoo(gd, "power_meta", map=map_name)
+    _ready_powers(gd, st, tuple(sorted(NATIVE_POWERS)))
+    for p in st.players:
+        p.cash = 1e6
+    rng = random.Random(seed)
+    names = sorted(NATIVE_POWERS)
+    acts = []
+    for dt in range(1, ticks, 7):
+        p = rng.randrange(2)
+        roll = rng.random()
+        if roll < 0.45:
+            n = rng.choice(names)
+            x = y = None
+            if gd.powers[n].placement_mode == "Tower":
+                x, y = (power_point(gd, z.map, p, rng.random()) if rng.random() < 0.8
+                        else (rng.uniform(0, 240), rng.uniform(0, 320)))
+            a = ActivatePower(n, x, y)
+        elif roll < 0.6:
+            for _ in range(30):
+                x, y = float(rng.randrange(10, 230)), float(rng.randrange(10, 310))
+                if can_place(st.sides[p], gd, z.map, "DartMonkey", x, y).ok:
+                    break
+            a = PlaceTower(rng.choice(["DartMonkey", "TackTower"]), x, y)
+        else:
+            a = SendBloons(rng.choice(["RedGroup1", "BlueGroup1", "GreenGroup1", "CeramicGroup1"]))
+        acts.append((st.tick + dt, StampedAction(tick=st.tick + dt, player=p, seq=-1, action=a)))
+    return st, acts
+
+
+def test_random_power_stream_short(gd, cfull, nset):
+    st, acts = _stream(gd, 5, 600)
+    m, r = _pair(gd, st)
+    _submit(m, r, acts)
+    _lockstep(m, r, 600, 2)
+    assert r.python_ticks == 0
+    assert len(set(_accepted_powers(m.state))) >= 6
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("seed,map_", [(3, "park"), (11, "mine")])
+def test_random_power_stream(gd, cfull, nset, seed, map_):
+    """3000 ticks of the random stream, strict, digest-equal every tick."""
+    st, acts = _stream(gd, seed, 3000, map_)
+    m, r = _pair(gd, st)
+    _submit(m, r, acts)
+    _lockstep(m, r, 3000, 1)
+    assert r.python_ticks == 0
+    assert set(_accepted_powers(m.state)) >= {"TowerPower_Boost", "TrackPower_RedHotSpikes"}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("map_", ["park", "mine"])
+def test_power_sweep(gd, cfull, nset, map_):
+    """Every power in the data, on the meta loadout zoo: activated by player 0 at +0, player 1 at +45, both at +400;
+    900 ticks, digests every 5. A native power never leaves C++; a refused one runs its ticks on Python, digest-equal."""
+    from bloonsim.match.actions import ActivatePower, StampedAction
+    from tests.fast.zoos import _ready_powers, power_point
+
+    bad = []
+    for name in sorted(gd.powers):
+        z, st, _ = _zoo(gd, "power_meta", map=map_, powers=())
+        _ready_powers(gd, st, (name,))
+        for pl in st.players:  # one Bloon power per loadout (bridge: "several bloon powers")
+            if gd.powers[name].category == "Bloon":
+                pl.powers = [t for t in pl.powers if gd.powers[t.power].category != "Bloon" or t.power == name]
+        pd = gd.powers[name]
+        acts = []
+        for dt, ps in ((0, (0,)), (45, (1,)), (400, (0, 1))):
+            for p in ps:
+                x = y = None
+                if pd.placement_mode == "Tower":
+                    x, y = power_point(gd, z.map, p, 0.2 + dt / 1000.0)
+                acts.append((st.tick + dt, StampedAction(tick=st.tick + dt, player=p, seq=-1,
+                                                         action=ActivatePower(name, x, y))))
+        m, r = _pair(gd, st, strict=False)
+        _submit(m, r, acts)
+        try:
+            _lockstep(m, r, 900, 5)
+        except AssertionError as e:
+            bad.append((name, str(e)))
+            continue
+        if name in NATIVE_POWERS and r.python_ticks:
+            bad.append((name, dict(r.fallback_counts)))
+    assert not bad, bad
