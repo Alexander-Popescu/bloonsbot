@@ -135,7 +135,8 @@ class SearchPlayer(ScriptedPlayer):
 
     def bind_match(self, match: Any, index: int) -> None:
         """Privileged handle, used only to build the belief state (:mod:`.belief`, which scrubs what a player cannot
-        see) and to read the sends that start on our own field (:mod:`.opponent`). Decisions never read the
+        see; the legacy :mod:`.opponent` model also reads the sends that start on our field, the default
+        :class:`~bloonsim.decision.belief.OpponentBelief` reads only the Observation). Decisions never read the
         opponent's true values from it (lives and powers come from the Observation through the opponent model)."""
         self._match = match
         self._me = index
