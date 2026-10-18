@@ -320,6 +320,7 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_RANDOMFIRE: case TT_COLLECTABLE: case TT_INCOME_CHANGE: case TT_COLLECT_COLLECTABLES:
             col_run_task(c, node, t); return;  // fs_collectables.cpp
         case TT_STATUS: do_status_task(c, node, t); return;  // StatusEffect with a Status (fs_status.cpp)
+        case TT_CREATE_TOWER: case TT_OVERCLOCK: sub_run_task(c, node, t); return;  // package 7 (fs_subtowers.cpp)
         default: return;  // unreachable: refused by the spec compiler
     }
 }

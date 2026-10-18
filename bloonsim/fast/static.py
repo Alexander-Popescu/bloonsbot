@@ -271,7 +271,14 @@ NATIVE_AIRCRAFT_FLAGS: frozenset[str] = frozenset({"parent_type", "has_aura", "a
 PACKAGE6_TOWER_TYPES: frozenset[str] = frozenset({"MonkeyAce", "HeliPilot"})
 #: WeaponState.private keys: FiresOnRoundEnd round count, [tv-super] weapon sprite angle and last fire direction
 NATIVE_WEAPON_PRIVATE: frozenset[str] = frozenset({"rounds_since_shot", "sprite_rot", "aim_dir",
-                                                   "bloon_store"})  # [package 2] CBloonStore
+                                                   "bloon_store",  # [package 2] CBloonStore
+                                                   "target_screen"})  # [package 7] Overclock tap / pick
+#: [package 7] (fs_subtowers.cpp) tower types made native by the sub-tower / ability port (PERFORMANCE.md §9.8); a
+#: CreateTower sub-tower is gated by its parent's type; the Overclock target waits in flags["ability_target"]
+PACKAGE7_TOWER_TYPES: frozenset[str] = frozenset()
+NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"ability_target"}
+#: [package 7] TowerState.flags keys of a CreateTower sub-tower (pending until its first TOWERS loop ends)
+NATIVE_SUBTOWER_FLAGS: frozenset[str] = NATIVE_TOWER_FLAGS | {"pending_add"}
 #: ProjectileState.private keys of a native projectile (spawn_projectile's keys, then payload / hit id / the world
 #: position shadow; "gone_tower" / "weapon_detached" are written by Python on a sale / weapon swap and only carried)
 NATIVE_PROJECTILE_PRIVATE: frozenset[str] = frozenset({
@@ -298,7 +305,7 @@ WAVE2_TASK_TYPES: dict[str, str] = {
     "RandomFire path / placement targeting": "fs_tasks.cpp", "IncomeChange (Economy powers)": "fs_powers.cpp",
     "TimerFire": "fs_tasks.cpp", "ChainTasks": "fs_tasks.cpp", "DamageSpread": "fs_tasks.cpp",
     "RayIntersect": "fs_tasks.cpp", "RBEProjectile > Collectable (rbe_money)": "fs_collectables.cpp",
-    "Movement MoveToTouch": "fs_projectiles.cpp", "CreateTower": "fs_towers.cpp", "Sacrifice": "fs_towers.cpp", "EnableWeaponSlot": "fs_weapons.cpp",
+    "Movement MoveToTouch": "fs_projectiles.cpp", "Sacrifice": "fs_towers.cpp", "EnableWeaponSlot": "fs_weapons.cpp",
     "RestoreAmmo": "fs_weapons.cpp", "Effect with sub-tasks": "fs_tasks.cpp",
 }
 
@@ -606,6 +613,90 @@ NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire
                                   "IncomeChange": _c_income_change, "CollectCollectables": _c_collect_collectables}
 
 
+# ---- wave 2 package 7 (bloonsim/cpp/full/fs_subtowers.cpp; codes = fs_subtowers.h SubTaskType) ----------------
+TT_CREATE_TOWER, TT_OVERCLOCK = 70, 71
+PKG7_NODE_TYPES: frozenset[str] = frozenset({"CreateTower", "OverclockTask"})
+_PKG7_STACK: set[str] = set()  # sub-tower spec keys being compiled (a Ninja's Shadow Double is a NinjaMonkey)
+_CT_COMBOS: "weakref.WeakKeyDictionary[Any, dict[str, set[tuple[int, int]]]]" = weakref.WeakKeyDictionary()
+
+
+def _create_tower_combos(gd: "GameData", sub_type: str) -> set[tuple[int, int]]:
+    """Every (p1, p2) a CreateTower with UseParentTowerUpgradeLevel can give a ``sub_type`` tower: the legal combos of
+    each tower type with such a task (subtowers.create_subtower reads the parent's live tiers)."""
+    memo = _CT_COMBOS.get(gd)
+    if memo is None:
+        memo = {}
+
+        def walk(tasks: Any, out: set[str]) -> None:
+            for t in tasks:
+                if t.type == "CreateTower" and t.params.get("UseParentTowerUpgradeLevel") and t.params.get("TowerType"):
+                    out.add(str(t.params["TowerType"]))
+                walk(t.children, out)
+
+        for name, td in gd.towers.items():
+            combos = list(td.legal_combos or [(0, 0)])
+            subs: set[str] = set()
+            for a, b in combos:
+                for w in gd.resolved(name, (0,) * a + (1,) * b).weapons:
+                    if w is not None:
+                        walk(w.tasks, subs)
+            for s in subs:
+                memo.setdefault(s, set()).update((int(a), int(b)) for a, b in combos)
+        _CT_COMBOS[gd] = memo
+    return memo.get(sub_type, set())
+
+
+def _ensure_sub_spec(gd: "GameData", type_name: str, seq: tuple[int, ...]) -> None:
+    """Compile a sub-tower spec with the node that creates it (fs_subtowers.cpp finds it through spec_for)."""
+    key = spec_key(type_name, seq)
+    if key in _PKG7_STACK:
+        return  # compiled further up this stack (a self-creating type)
+    _PKG7_STACK.add(key)
+    try:
+        ensure_spec(gd, data_for(gd), type_name, seq)
+    finally:
+        _PKG7_STACK.discard(key)
+
+
+def _node_pkg7(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> dict[str, Any]:
+    """[package 7] CreateTower (subtowers.create_subtower), OverclockTask (special.overclock_task) and RandomFire with
+    OnlyTargetPlacementLocations (core._random_fire_sub_tasks place_only: the placement search, else _c_randomfire)."""
+    import dataclasses
+
+    p = task.params
+    t = task.type
+    d["children"] = [_node(gd, weapon, c, path + (i,)) for i, c in enumerate(task.children)]
+    if t == "RandomFire":
+        plain = dataclasses.replace(task, params={k: v for k, v in p.items() if k != "OnlyTargetPlacementLocations"})
+        _c_randomfire(gd, weapon, plain, path, d)
+        pt = p.get("PlacementTowerType")
+        if pt is not None and str(pt) not in gd.towers:
+            raise SpecUnsupported("RandomFire.PlacementTowerType")  # can_place would raise in the reference
+        d["sub"] = {"place_type": None if pt is None else str(pt)}
+        return d
+    if t == "OverclockTask":
+        d["code"] = TT_OVERCLOCK
+        return d
+    typ = p.get("TowerType")
+    if not typ or str(typ) not in gd.towers:
+        raise SpecUnsupported("CreateTower.TowerType")  # reported unimplemented by the reference
+    typ = str(typ)
+    if any(c["code"] != TT_COSMETIC for c in d["children"]):
+        raise SpecUnsupported("CreateTower children")  # run on the sub-tower without a task reference
+    _ensure_sub_spec(gd, typ, ())
+    upl = bool(p.get("UseParentTowerUpgradeLevel"))
+    if upl:
+        for a, b in sorted(_create_tower_combos(gd, typ)):
+            _ensure_sub_spec(gd, typ, (0,) * a + (1,) * b)
+    rt = gd.resolved(typ, ())
+    dur = rt.tower_fields.get("Duration", gd.towers[typ].raw.get("Duration"))
+    tl = p.get("TowerLifetime")
+    d.update(code=TT_CREATE_TOWER, sub={
+        "tower_type": typ, "use_parent_level": upl, "round_life": None if tl is None else f32(float(tl)),
+        "life": f32(float(dur)) if dur is not None and float(dur) > 0 else None})
+    return d
+
+
 def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict[str, Any]:
     from bloonsim.engine.tasks import COSMETIC_TYPES
 
@@ -630,6 +721,8 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
             raise SpecUnsupported(f"StatusEffect:{name} (weapon status fire)")
         d.update(code=TT_STATUS, status_params=dict(p), filter=compile_filter(gd, p.get("TargetingFilter")))
         return d
+    if t in PKG7_NODE_TYPES or (t == "RandomFire" and p.get("OnlyTargetPlacementLocations")):
+        return _node_pkg7(gd, weapon, task, path, d)  # [package 7] fs_subtowers.cpp
     comp = NODE_COMPILERS.get(t)
     if comp is None:
         raise SpecUnsupported(f"task:{t}")
