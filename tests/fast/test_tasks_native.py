@@ -1,0 +1,239 @@
+"""[wave 2, package 3] The remaining task types on the C++ engine (``bloonsim/cpp/full/fs_tasks.cpp``): digest-equal to the
+Python reference, every tick, with the Rollout never falling back (``require_native``).
+
+Two kinds of runs:
+
+* **real towers** whose every task now compiles: Dartling Gun 4/x (RayIntersect) and x/4 (Rocket Storm:
+  EnableWeaponSlot / RestoreAmmo / AcquireTarget rockets with ammo), Tack Tower x/4 (Blade Maelstrom: MultiFire
+  ShotDelay timers). Abilities are UseAbility actions, applied by the Python engine for their tick (C3); the live
+  tasks they create then run natively.
+* **synthetic towers**: the real towers using TimerFire / ChainTasks / RandomFire / AreaOfEffect Duration / Effect
+  with sub-tasks also need other wave-2 packages (statuses, movements, collectables, sub-towers), so each of these
+  task types is grafted, with the real data's parameters, onto a Dart Monkey 0/0 weapon of a private GameData
+  (``gd._resolved`` patched). Both engines read the same patched ResolvedTower.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+
+from bloonsim.data.towers import TaskSpec
+
+T = TaskSpec
+BLOON_BOOST = "BloonPower_Boost"
+_FWD = {"Type": "Forward", "Speed": 503.125, "CutOffDistance": 100.625}
+
+
+@pytest.fixture(scope="module")
+def cfull():
+    from bloonsim import fast
+
+    if fast.lib is None:
+        pytest.skip(fast.LOAD_ERROR)
+    return fast.lib
+
+
+@pytest.fixture
+def native_all(monkeypatch):
+    from bloonsim.fast import bridge
+
+    monkeypatch.setenv(bridge.NATIVE_TOWERS_ENV, "all")
+    return bridge
+
+
+def _proj(children: tuple, persists: int = 2, **kw) -> TaskSpec:
+    p = {"NumPersists": persists, "TerminateOnZeroPersists": True, "CollisionType": "Once", "Movement": dict(_FWD)}
+    p.update(kw)
+    return T("Projectile", p, tuple(children))
+
+
+def _dmg(amount: int = 1, dtype: str = "Plasma") -> TaskSpec:
+    return T("Damage", {"DamageType": dtype, "Amount": amount})
+
+
+def _aoe(rng: float, mx: int = -1, children: tuple = (), **kw) -> TaskSpec:
+    p = {"Range": rng, "MaxTargets": mx}
+    p.update(kw)
+    return T("AreaOfEffect", p, tuple(children) or (_dmg(),))
+
+
+def _real(gd, tower: str, seq: tuple, slot: int, path: tuple) -> TaskSpec:
+    node = gd.resolved(tower, seq).weapons[slot].tasks[path[0]]
+    for i in path[1:]:
+        node = node.children[i]
+    return node
+
+
+def _scenarios(gd) -> dict[str, tuple[str, int, tuple, dict]]:
+    """name -> (map, round, root tasks of the Dart Monkey 0/0 weapon, weapon param overrides)."""
+    chain = _real(gd, "MonkeyApprentice", (0, 0, 0, 0), 1, (0,))  # ChainLightning: NumPersists 4, NumJumps 3
+    beacon = _real(gd, "MonkeyVillage", (0, 0, 0, 0), 1, (0,))  # EnergyBeacon: NumPersists 1, NumJumps 0
+    beacon = dataclasses.replace(beacon, children=tuple(c for c in beacon.children if c.type == "Damage"))
+    mortar = _real(gd, "MortarTower", (1, 1), 0, (0,))  # RandomFire Range 37.5, TargetIsWeaponTaskOrigin
+    mortar = dataclasses.replace(mortar, children=(_aoe(18.75, 8),))
+    farm = _real(gd, "BananaFarm", (0, 0, 0, 0), 0, (0,))  # RandomFire Range 75, FireFullRange, wait 0-2 s
+    farm = dataclasses.replace(farm, children=(_proj((_dmg(),), 3),))
+    supply = _real(gd, "SupplyDropPlane", (0, 0, 0, 0), 0, (0,))  # RandomFire wait 1.5-2.5 s, not full range
+    supply = dataclasses.replace(supply, children=(_aoe(30.0, 6),))
+    assassin = _real(gd, "BombTower", (0, 0, 1, 1, 1, 1), 1, (0, 1))  # TimerFire 0.1 s (MOAB Assassin)
+    supavac = _real(gd, "Bloonchipper", (0, 0, 1, 1, 1, 1), 2, (1,))  # TimerFire 0.2 s, InitialTime 0, 40 loops
+    supavac = dataclasses.replace(supavac, params={**supavac.params, "NumLoops": 6}, children=(_aoe(25.0, 4),))
+    return {
+        "timerfire_on_hit": ("park", 25, (_proj((_dmg(), dataclasses.replace(assassin, children=(_aoe(30.0, 5),)))),),
+                             {}),
+        "timerfire_loops": ("mine", 28, (supavac, _proj((_dmg(),))), {}),
+        "aoe_duration": ("park", 25, (_proj((_dmg(), _aoe(25.0, 10, Duration=0.5)), 1),), {}),
+        "chain_root": ("mine", 28, (chain,), {"TargetRange": 75.0}),
+        "chain_on_hit": ("interchange", 30, (_proj((_dmg(), beacon, chain), 2),), {}),
+        "randomfire_mortar": ("park", 25, (mortar,), {}),
+        "randomfire_wait": ("mine", 28, (farm, supply, _proj((_dmg(),))), {"CooldownTime": 0.4}),
+        "shotdelay_native": ("park", 25, (T("MultiFire", {"FireCount": 5, "ShotDelay": 0.05, "AngleIncrement": 10.0,
+                                                         "InitialOffset": -20.0}, (_proj((_dmg(),)),)),
+                                         _proj((_dmg(), T("MultiFire", {"FireCount": 3, "ShotDelay": 0.1,
+                                                                       "AngleIncrement": 120.0, "AimAtTarget": False},
+                                                         (_proj((_dmg(),), 1),))), 1)), {}),
+        "effect_sub": ("park", 25, (_proj((_dmg(), T("Effect", {"SpriteFile": "engineer_foam_puddle_spawn.json"},
+                                                    (_aoe(20.0, 4),)),
+                                           T("Effect", {"Duration": 0.25, "UseDirection": True},
+                                             (_proj((_dmg(),), 1),))), 1),), {}),
+    }
+
+
+def _synthetic_gd(tasks: tuple, wparams: dict):
+    """A private GameData (never the memoized ``load_game_data`` one: its caches stay clean) whose Dart Monkey 0/0
+    weapon (slot 0) runs ``tasks``."""
+    from bloonsim.data.gamedata import build_game_data
+    from bloonsim.data.locate import find_game_data_root
+    from bloonsim.data.upgrades import ResolutionPolicy
+
+    gd = build_game_data(find_game_data_root(None))
+    rt = gd.resolved("DartMonkey", ())
+    w = rt.weapons[0]
+    weapons = (dataclasses.replace(w, tasks=tuple(tasks), params={**w.params, **wparams}),) + tuple(rt.weapons[1:])
+    gd._resolved[(("DartMonkey", ()), ResolutionPolicy())] = dataclasses.replace(rt, weapons=weapons)
+    return gd
+
+
+def synthetic_inputs(name: str, gd=None):
+    """(GameData, start state) of a synthetic scenario: four Dart Monkeys 0/0 per field running the grafted tree."""
+    from bloonsim.data.gamedata import load_game_data
+
+    from .zoos import Zoo, zoo_state
+
+    base = gd if gd is not None else load_game_data()
+    mp, rnd, tasks, wparams = _scenarios(base)[name]
+    sgd = _synthetic_gd(tasks, wparams)
+    z = Zoo(("DartMonkey",), tiers=0, round=rnd, map=mp, loadout=("DartMonkey", "TackTower", "SuperMonkey"))
+    return sgd, zoo_state(sgd, z)
+
+
+def _lockstep(gd, ms, ticks: int, actions=(), python_ticks: int = 0, every: int = 1):
+    """Python Match and a Rollout side by side; digests equal every ``every`` ticks and the Rollout runs every tick
+    natively but ``python_ticks`` (the ticks of actions applied by Python). Returns (live-task kinds seen on the
+    Python side, the Python Match)."""
+    from bloonsim.fast import Rollout
+    from bloonsim.match.match import Match
+    from bloonsim.match.snapshot import clone_state
+
+    m = Match.from_state(clone_state(ms), gd)
+    r = Rollout(clone_state(ms), gd, require_native=not python_ticks)
+    assert r.is_native, r.fallback_reason
+    t0 = m.tick
+    for at, p, a in actions:
+        m.submit(p, [a], at_tick=t0 + at)
+        r.submit(p, a, at_tick=t0 + at)
+    kinds: set[str] = set()
+    for _ in range(ticks // every):
+        m.step(every)
+        r.step(every)
+        for s in m.state.sides:
+            kinds.update(t.kind for t in s.tasks.values())
+        assert r.digest() == m.digest(), m.tick
+    assert r.python_ticks == python_ticks
+    return kinds, m
+
+
+#: the live kinds each synthetic scenario must create (else the scenario tests nothing)
+_EXPECT = {"timerfire_on_hit": {"timerfire"}, "timerfire_loops": {"timerfire"}, "aoe_duration": {"aoe"},
+           "chain_root": {"chain"}, "chain_on_hit": {"chain"}, "randomfire_mortar": set(),
+           "randomfire_wait": {"randomfire"}, "shotdelay_native": {"timer"}, "effect_sub": {"effect"}}
+
+
+@pytest.mark.parametrize("name", sorted(_EXPECT))
+def test_synthetic_task_zoo(gd, cfull, native_all, name):
+    sgd, ms = synthetic_inputs(name, gd)
+    kinds, m = _lockstep(sgd, ms, 600)
+    assert _EXPECT[name] <= kinds, kinds
+    assert any(s.stats.get("damage_by_tower") for s in m.state.sides)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", sorted(_EXPECT))
+def test_synthetic_task_zoo_long(gd, cfull, native_all, name):
+    """3600 ticks (round ends / starts included) with Bloon Boost."""
+    from bloonsim.match.actions import ActivatePower
+
+    sgd, ms = synthetic_inputs(name, gd)
+    for p in ms.players:
+        for tr in p.powers:
+            if tr.power == BLOON_BOOST:
+                tr.elapsed = 1000.0
+    kinds, _ = _lockstep(sgd, ms, 3600,
+                         actions=[(1, 0, ActivatePower(BLOON_BOOST)), (1, 1, ActivatePower(BLOON_BOOST))])
+    assert _EXPECT[name] <= kinds, kinds
+
+
+def _tower_zoo(gd, tower: str, tiers: int, map_name: str, rnd: int):
+    from .zoos import get_zoo, zoo_state
+
+    return zoo_state(gd, get_zoo(gd, f"tower:{tower}", tiers=tiers, map=map_name, round=rnd))
+
+
+def _ability_actions(gd, ms, period: int, ticks: int) -> tuple[list, int]:
+    """UseAbility for every ability slot every ``period`` ticks from tick 30; (actions, number of action ticks)."""
+    from bloonsim.engine.abilities import tower_ability_slots
+    from bloonsim.match.actions import UseAbility
+
+    out = []
+    for k in range(30, ticks, period):
+        for side in ms.sides:
+            for t in side.towers.values():
+                for slot in tower_ability_slots(gd, t):
+                    out.append((k, t.owner, UseAbility(t.id, slot)))
+    return out, len({k for k, _, _ in out})
+
+
+@pytest.mark.parametrize("map_name,rnd", [("park", 25), ("mine", 28)])
+def test_dartling_ray_and_rocket_storm(gd, cfull, native_all, map_name, rnd):
+    """Dartling 4/1 (Ray of Doom) and 1/4 (Rocket Storm: the rockets fire natively with their ammo)."""
+    ms = _tower_zoo(gd, "DartlingGun", 5, map_name, rnd)
+    ray = {t.id for s in ms.sides for t in s.towers.values() if tuple(t.upgrade_seq) == (0, 0, 0, 0, 1)}
+    assert ray and any(tuple(t.upgrade_seq) == (1, 1, 1, 1, 0) for s in ms.sides for t in s.towers.values())
+    _, m = _lockstep(gd, ms, 900)
+    hit = set().union(*(set(s.stats.get("damage_by_tower") or {}) for s in m.state.sides))
+    assert ray & hit  # the rays hit something
+
+
+def test_dartling_rocket_storm_ability(gd, cfull, native_all):
+    ms = _tower_zoo(gd, "DartlingGun", 5, "interchange", 25)
+    acts, n = _ability_actions(gd, ms, 700, 1500)
+    _lockstep(gd, ms, 1500, actions=acts, python_ticks=n)
+
+
+def test_tack_blade_maelstrom_timers(gd, cfull, native_all):
+    """Tack 0/4: the ability's MultiFire ShotDelay schedules 59 live timers per burst (fired on Python, run natively)."""
+    ms = _tower_zoo(gd, "TackTower", 5, "park", 25)
+    acts, n = _ability_actions(gd, ms, 1300, 300)
+    kinds, _ = _lockstep(gd, ms, 300, actions=acts, python_ticks=n)
+    assert "timer" in kinds
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("tower,period", [("DartlingGun", 700), ("TackTower", 1250)])
+@pytest.mark.parametrize("map_name,rnd", [("park", 25), ("mine", 28), ("interchange", 30)])
+def test_package3_tower_zoo_long(gd, cfull, native_all, tower, period, map_name, rnd):
+    ms = _tower_zoo(gd, tower, 5, map_name, rnd)
+    acts, n = _ability_actions(gd, ms, period, 3600)
+    _lockstep(gd, ms, 3600, actions=acts, python_ticks=n)
