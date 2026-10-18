@@ -31,10 +31,10 @@ NATIVE_POWERS = frozenset({
     "EconomyPower_GeneticallyEnhancedCrops", "EconomyPower_ImprovedEcoBoost", "EconomyPower_RubberToGold",
     "EconomyPower_SaltedWounds", "EconomyPower_SuperEcoBoost",
     "TowerPower_BigBloonBeatdown", "TowerPower_BigBloonBuster", "TowerPower_BigBloonSlow", "TowerPower_CamoShred",
-    "TowerPower_DamageBoost", "BloonPower_CamoRegrowEfficiency",
+    "TowerPower_DamageBoost", "BloonPower_CamoRegrowEfficiency", "TowerPower_MegaBoost",
 })
 ZOOS = ["power_meta", "power_tower", "power_track", "power_sabotage", "power_sabotage2", "power_eco", "power_eco2",
-        "power_status", "power_status2", "power_bloon", "power_bloon2"]
+        "power_status", "power_status2", "power_bloon", "power_bloon2", "power_mega"]
 
 
 @pytest.fixture(scope="module")
@@ -172,7 +172,6 @@ def test_compile_verdicts(gd, cfull):
 
     verdict = {name: power_reason(gd, name) for name in gd.powers}
     assert {n for n, v in verdict.items() if v is None} == NATIVE_POWERS
-    assert "seeded tower selection" in verdict["TowerPower_MegaBoost"]
     assert "weapon target" in verdict["TowerPower_Snipe"]
     assert "task:TimerFire" in verdict["TrackPower_ExplodingMegaPineapples"]
     from bloonsim.fast.powers import bloon_power_reason
@@ -269,15 +268,15 @@ def test_refused_power_falls_back(gd, cfull, nset):
     from tests.fast.zoos import _ready_powers, power_point
 
     z, st, _ = _zoo(gd, "power_meta")
-    _ready_powers(gd, st, ("TowerPower_MegaBoost", "TrackPower_LightningBolts"))
+    _ready_powers(gd, st, ("TowerPower_Snipe", "TrackPower_LightningBolts"))
     strict = Rollout(clone_state(st), gd, require_native=True)
-    strict.submit(0, ActivatePower("TowerPower_MegaBoost"))
+    strict.submit(0, ActivatePower("TowerPower_Snipe"))
     with pytest.raises(NativeRequired) as ei:
         strict.step(3)
-    assert ei.value.reason.kind == "action" and "TowerPower_MegaBoost" in ei.value.reason
-    assert "seeded tower selection" in ei.value.reason
+    assert ei.value.reason.kind == "action" and "TowerPower_Snipe" in ei.value.reason
+    assert "weapon target" in ei.value.reason
     m, r = _pair(gd, st, strict=False)
-    for p, a in [(0, ActivatePower("TowerPower_MegaBoost")),
+    for p, a in [(0, ActivatePower("TowerPower_Snipe")),
                  (1, ActivatePower("TrackPower_LightningBolts", *power_point(gd, z.map, 1, 0.4)))]:
         m.submit(p, [a], at_tick=m.tick + 2)
         r.submit(p, a, at_tick=m.tick + 2)
@@ -285,6 +284,46 @@ def test_refused_power_falls_back(gd, cfull, nset):
     assert r.python_ticks >= 1
     reasons = {w.kind for w in r.fallback_counts}
     assert "action" in reasons, r.fallback_counts
+
+
+def test_mega_boost_pass(gd, cfull, nset):
+    """[B-145] Tower Mega Boost's free upgrade pass runs natively when every upgrade of the pass has a native spec
+    (TOWER_UPGRADED events with "mega_boost", the seed's unknown report); a pass that reaches a refused spec (Tack
+    0/4) or a tower action of the caster in the same tick runs that tick on Python with the precise reason, and the
+    engines stay digest-equal."""
+    from bloonsim.fast import NativeRequired, Rollout
+    from bloonsim.match.actions import ActivatePower, SetTargeting
+    from bloonsim.match.snapshot import clone_state
+
+    z, st, acts = _zoo(gd, "power_mega")
+    m, r = _pair(gd, st)
+    _submit(m, r, acts)
+    _lockstep(m, r, 30, 1)
+    assert r.python_ticks == 0
+    ups = [e for e in m.state.events.events if e.kind.value == "tower_upgraded" and e.data.get("mega_boost")]
+    assert {e.player for e in ups} == {0, 1} and len(ups) >= 12, ups
+    # a pass reaching Tack 0/4 (refused) on player 1's field
+    z2, st2, acts2 = _zoo(gd, "power_mega", towers=("DartMonkey@2/2", "SuperMonkey@3/0", "TackTower@0/3",
+                                                    "DartMonkey@1/0", "SuperMonkey@2/1", "TackTower@3/2"))
+    strict = Rollout(clone_state(st2), gd, require_native=True)
+    for _, sa in acts2[:2]:
+        strict.submit(sa.player, sa.action, at_tick=sa.tick)
+    with pytest.raises(NativeRequired) as ei:
+        strict.step(2)
+    assert "TowerPower_MegaBoost" in ei.value.reason and "TackTower" in ei.value.reason, ei.value.reason
+    m2, r2 = _pair(gd, st2, strict=False)
+    _submit(m2, r2, acts2[:2])
+    _lockstep(m2, r2, 60, 1)
+    assert r2.python_ticks >= 1
+    # a tower action of the caster in the activation tick
+    m3, r3 = _pair(gd, clone_state(st), strict=False)
+    tid = sorted(st.sides[0].towers)[0]
+    for a in (SetTargeting(tid, "Last"), ActivatePower("TowerPower_MegaBoost")):
+        m3.submit(0, [a], at_tick=m3.tick + 1)
+        r3.submit(0, a, at_tick=m3.tick + 1)
+    _lockstep(m3, r3, 30, 1)
+    assert r3.python_ticks == 1
+    assert any("same tick" in w for w in r3.fallback_counts), r3.fallback_counts
 
 
 def test_power_projectile_round_trip(gd, cfull, nset):

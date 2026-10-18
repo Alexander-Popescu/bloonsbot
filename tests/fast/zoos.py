@@ -130,6 +130,11 @@ FIXED: dict[str, Zoo] = {
                        powers=("TrackPower_BetterBundles@0@0.2", "TrackPower_EvenBetterBundles@20@0.3",
                                "TrackPower_BestBundles@40@0.4", "TrackPower_MonkeyGlue@60@0.5",
                                "TrackPower_LotsOfGlue@80@0.6", "TrackPower_MonkeyAcid@100@0.7")),
+    # Tower Mega Boost (B-145): the seeded free upgrade pass over every tower (a 3/x Super Monkey skipped before the
+    # draw, 4/x and 3/2 towers on their fixed path, x/3 at the cap), twice
+    "power_mega": Zoo(("DartMonkey@2/2", "SuperMonkey@3/0", "DartMonkey@0/3", "DartMonkey@1/0", "SuperMonkey@2/1",
+                       "TackTower@3/2"), 2, 26, "park", ticks=2400,
+                      powers=("TowerPower_MegaBoost@0", "TowerPower_MegaBoost@1850")),
     # sabotage: "sabotage_power" messages, the tasks on the victim's field, profile tasks (cash multipliers, UI locks)
     "power_sabotage": Zoo(("MonkeyVillage@2/2", "DartMonkey", "TackTower"), 2, 26, "park", ticks=1800,
                           loadout=_MODS_LOADOUT,

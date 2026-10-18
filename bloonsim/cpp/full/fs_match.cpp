@@ -500,7 +500,8 @@ static bool native_kind(const State& s, const PendingAction& a) {
     if (a.kind == 2) {
         auto it = s.data->power_index.find(a.power);
         if (it == s.data->power_index.end()) return false;
-        return s.data->powers[it->second].category == K::Bloon || pw_native(*s.data, a.power);  // [pkg8] fs_powers
+        if (s.data->powers[it->second].category == K::Bloon) return true;
+        return pw_native(*s.data, a.power) && pw_precheck(s, a);  // [pkg8] fs_powers.cpp (Tower Mega Boost's pass)
     }
     return false;
 }

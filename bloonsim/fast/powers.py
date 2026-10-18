@@ -3,8 +3,10 @@
 A power is native once its weapon (``match.powers.power_weapon``) compiles into a C++ spec (``static._weapon``, key
 ``power|<TypeName>``) carrying a ``"power"`` entry (``fs_powers.h`` PowSpec) and its activation path is ported:
 
-* category **Tower** whose root tasks read no weapon target (``powers_tower._uses_target``) and are not Tower Mega
-  Boost: ``powers_tower.fire_tower_power_tasks`` with no tower (the Tower Boost family);
+* category **Tower** whose root tasks read no weapon target (``powers_tower._uses_target``):
+  ``powers_tower.fire_tower_power_tasks`` with no tower (the Tower Boost family); Tower Mega Boost's upgrade pass
+  (``powers_tower.mega_boost``) first, native when fs_powers.cpp ``pw_precheck`` finds every upgrade of the pass
+  native (:func:`mega_reason` names the refusal);
 * category **Track** with ``PlacementMode: Tower`` (Red Hot Spikes, Bundles, Glue, Lots Of Glue, Acid): the drop
   point check, the transient power tower and ``powers_track.power_context`` (Red Hot Spikes: the legacy context).
 
@@ -96,10 +98,20 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
     cat, mode = pd.category, pd.placement_mode
     legacy = name in LEGACY_CONTEXT_POWERS
     tower_type = pd.tower_type or pd.type_name
+    mega = None
     if cat == "Tower":
         if name == MEGA_BOOST_POWER:
-            raise SpecUnsupported(f"{name}: seeded tower selection and free upgrade pass (powers_tower.mega_boost: "
-                                  "needs a pre-tick native-spec check of every tower's next upgrade) not ported")
+            # [B-145] powers_tower.mega_boost: every tower (TowerBoostUpgradeTowerCount -1: no libc rand pick), the
+            # seeded path draws, the free upgrades; fs_powers.cpp pw_precheck checks every upgrade's spec pre-tick
+            count = int(_rules_raw(gd, "TowerBoostUpgradeTowerCount", -1))
+            if count > 0:
+                raise SpecUnsupported(f"{name}: TowerBoostUpgradeTowerCount {count} (libc rand selection) not ported")
+            from bloonsim.engine.tasks.powers_tower import MEGA_BOOST_EXCLUDED_TYPES
+
+            mega = {"rule": int(_rules_raw(gd, "TowerBoostUpgradePath", -1)),
+                    "excluded": tuple(sorted(MEGA_BOOST_EXCLUDED_TYPES)),
+                    "temple": tuple(sorted(n for n, td in gd.towers.items()
+                                           if (getattr(td, "raw", None) or {}).get("ConfirmLevel4FirstUpgrade")))}
         if _uses_target(w):
             raise SpecUnsupported(f"{name}: weapon target (powers_tower.get_strongest_bloon) and Effect sub-tasks "
                                   "(live 'effect' task, task layer of package 3: not merged) not ported")
@@ -183,7 +195,8 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
                   "ug": ug, "pick_tower": kind == PW_SABOTAGE and mode == "TargetTower",
                   "fire_at": kind == PW_SABOTAGE and mode in ("TargetTower", "Tower"),
                   # fire_tower_power_tasks' extra["weapon_target_range"] (TargetAll statuses)
-                  "wtr": float(w.params.get("TargetRange", math.inf))},
+                  "wtr": float(w.params.get("TargetRange", math.inf)),
+                  "mega": mega},
     }
 
 
@@ -397,6 +410,47 @@ def task_unpack(t: tuple) -> Any:
                                duration_round=t[7], end_round=t[8], elapsed=t[9], disable_abilities=t[10],
                                disable_powers=t[11], disable_selling=t[12], multiplier=t[13], source_mask=t[14],
                                kind="sabotage_profile", alive=t[15])
+
+
+def mega_reason(ms: Any, gd: "GameData", player: int) -> str | None:
+    """[B-145] Why fs_powers.cpp pw_precheck refuses a due Tower Mega Boost of ``player`` (None = native): the
+    upgrade pass of powers_tower.mega_boost planned on the pre-tick state (the seed drawn from a copy of the
+    player's stream), each upgrade's spec checked as an UpgradeTower's (bridge._upgrade_refused)."""
+    from bloonsim.engine.tasks.powers_tower import (MEGA_BOOST_EXCLUDED_TYPES, _can_upgrade_flag,
+                                                    _is_temple_candidate, _levels, _rules_raw, mega_path)
+    from bloonsim.fast.bridge import _upgrade_refused, pending_pack
+    from bloonsim.rng import MINSTD_MODULUS, Stream, fnv1a64, minstd_next, splitmix64
+
+    for sa in ms.pending_actions:
+        if sa.tick <= ms.tick and (sa.player & 1) == player and pending_pack(sa, gd)[4] >= 3:
+            return f"a tower action of player {player} in the same tick ({type(sa.action).__name__})"
+    name = f"player{player}.mega_boost_seed"
+    s = ms.rng.streams.get(name)
+    st = Stream(state=s.state if s is not None else splitmix64((ms.rng.seed ^ fnv1a64(name)) & 0xFFFFFFFFFFFFFFFF))
+    state = (st.minstd_seed() & 0xFFFFFFFF) % MINSTD_MODULUS or 1
+    rule = int(_rules_raw(gd, "TowerBoostUpgradePath", -1))
+    side = ms.sides[player]
+    for t in list(side.towers.values()):
+        if t.kind in ("aircraft", "power") or t.type_name in MEGA_BOOST_EXCLUDED_TYPES or _is_temple_candidate(gd, t):
+            continue
+        state = minstd_next(state)
+        if mega_path(t, rule, 0) == -1 or not _can_upgrade_flag(gd, t):
+            continue
+        path = mega_path(t, rule, state & 1)
+        if path == -1:
+            continue
+        tdef = gd.towers[t.type_name]
+        lv = list(_levels(t))
+        lv[path] += 1
+        if lv[path] > len(tdef.upgrade_prices[path]) or (lv[0], lv[1]) not in tdef.legal_combos:
+            continue
+        if t.kind != "tower":
+            return f"upgrade of the {t.kind} {t.type_name} {t.id}"
+        if any((c := side.towers.get(cid)) is None or c.kind not in ("aircraft", "subtower") for cid in t.children):
+            return f"upgrade of {t.type_name} {t.id} with children"
+        if _upgrade_refused(gd, t, path):
+            return f"{t.type_name} {tuple(t.upgrade_seq)} + path {path}: the upgraded spec is not native"
+    return None
 
 
 # ---- Bloon powers (fs_powers.cpp pw_apply_at_spawn, fs_match.cpp bloon_boost_arrival) ------------------------------

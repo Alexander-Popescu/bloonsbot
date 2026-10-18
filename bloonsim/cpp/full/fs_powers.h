@@ -139,6 +139,11 @@ struct PowSpec {
     // powers_sabotage.knock_out_target) / the arrival fires at the payload position (TargetTower, Tower)
     bool pick_tower = false, fire_at = false;
     double wtr = HUGE_VAL;  // fire_tower_power_tasks' extra["weapon_target_range"] (weapon TargetRange, inf)
+    // Tower Mega Boost (powers_tower.mega_boost): TowerBoostUpgradePath, the excluded types (Engineer sentries), the
+    // ConfirmLevel4FirstUpgrade types (temple candidates at 3/x)
+    bool mega = false;
+    i64 mega_rule = -1;
+    std::vector<int> mega_excluded, mega_temple;
 };
 
 struct Ctx;
@@ -159,6 +164,9 @@ ActionRes pw_activate(Ctx& c, const PendingAction& a);     // match.powers.activ
 bool pw_on_message(Ctx& c, const NetMsg& m);               // a power NetMessage (true = handled)
 // [C5] a power message whose delivery fires a power weapon (the tick keeps the GIL: fullsim.cpp nogil_field)
 bool pw_message_needs_gil(const NetMsg& m);
+// fs_match.cpp due_actions_native: a due native ActivatePower whose effect the pre-tick state decides (Tower Mega
+// Boost: every upgrade of its pass has a native spec; no tower action of the caster in the same tick)
+bool pw_precheck(const State& s, const PendingAction& a);
 // task layer (fs_tasks.cpp / fs_io.cpp hooks)
 bool pw_node_from(PyObject* d, TaskNode* n);               // TT_PW_* node fields
 void pw_run_task(Ctx& c, const TaskNode& node, TCtx& t);   // TT_PW_* fire-time handlers

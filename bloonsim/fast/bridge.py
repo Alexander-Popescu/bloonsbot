@@ -534,6 +534,13 @@ def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
 
                 return FallbackReason("action", f"ActivatePower {bloon_power_reason(gd, a.power)}")
             return FallbackReason("action", f"{type(sa.action).__name__} (applied by the Python engine)")
+    for sa in due:  # [B-145] fs_powers.cpp pw_precheck: Tower Mega Boost's upgrade pass
+        if type(sa.action).__name__ == "ActivatePower" and sa.action.power == "TowerPower_MegaBoost":
+            from bloonsim.fast.powers import mega_reason
+
+            why = mega_reason(ms, gd, sa.player & 1)
+            if why:
+                return FallbackReason("action", f"ActivatePower TowerPower_MegaBoost: {why}")
     # [C3] a tower action fs_actions.cpp refused in its pre-tick check (tower_actions_precheck)
     placed: set[int] = set()
     for sa in due:

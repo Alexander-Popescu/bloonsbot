@@ -20,7 +20,8 @@ namespace fs {
 
 namespace KP {
 static int task, power_towers, PowerEnergyCost, R_POWER_INVALID_TARGET, sabotage_power, target_tower_id, task_type,
-    power_expired, sabotage_profile, DisableUIFeature, AddCashMult, UITowerCostMult, Sabotage;
+    power_expired, sabotage_profile, DisableUIFeature, AddCashMult, UITowerCostMult, Sabotage, mega_seed0, mega_seed1,
+    mega_boost_seed, stream, mega_spec, mega_boost;
 // powers_sabotage.CASH_SOURCE_FLAG: economy.CashSource value -> eMoneySource flag
 static std::vector<std::pair<int, i64>> cash_flags;
 }
@@ -39,7 +40,9 @@ void init_keys_powers() {
     I(R_POWER_INVALID_TARGET, "power_invalid_target") I(sabotage_power, "sabotage_power")
     I(target_tower_id, "target_tower_id") I(task_type, "task_type") I(power_expired, "power_expired")
     I(sabotage_profile, "sabotage_profile") I(DisableUIFeature, "DisableUIFeature") I(AddCashMult, "AddCashMult")
-    I(UITowerCostMult, "UITowerCostMult") I(Sabotage, "Sabotage")
+    I(UITowerCostMult, "UITowerCostMult") I(Sabotage, "Sabotage") I(mega_seed0, "player0.mega_boost_seed")
+    I(mega_seed1, "player1.mega_boost_seed") I(mega_boost_seed, "mega_boost_seed") I(stream, "stream")
+    I(mega_spec, "power:TowerPower_MegaBoost:upgrade spec") I(mega_boost, "mega_boost")
 #undef I
     const std::pair<const char*, i64> flags[] = {{"income", 0x4}, {"sell", 0x2}, {"collectable", 0x80}, {"bank", 0x80},
                                                  {"power", 0x8}, {"pop", 0x20}, {"tax", 0x10}, {"leak", 0x40},
@@ -107,6 +110,17 @@ bool power_spec_from(PyObject* d, TowerSpec* ts) {
     Seq rs(roots);
     if (!rs.ok()) return false;
     for (Py_ssize_t i = 0; i < rs.size(); i++) ps->roots.push_back(Val::ob(rs[i]));
+    PyObject* mega = getk(p, "mega");
+    if (mega && mega != Py_None) {  // Tower Mega Boost
+        PyObject* ex = PyDict_Check(mega) ? getk(mega, "excluded") : nullptr;
+        PyObject* tp = PyDict_Check(mega) ? getk(mega, "temple") : nullptr;
+        if (!ex || !tp || !dk_i64(mega, "rule", &ps->mega_rule)) return false;
+        Seq se(ex), st(tp);
+        if (!se.ok() || !st.ok()) return false;
+        for (Py_ssize_t i = 0; i < se.size(); i++) ps->mega_excluded.push_back(intern(se[i]));
+        for (Py_ssize_t i = 0; i < st.size(); i++) ps->mega_temple.push_back(intern(st[i]));
+        ps->mega = true;
+    }
     ts->pw = std::move(ps);
     return true;
 }
@@ -193,6 +207,147 @@ static void fire_power_tasks(Ctx& c, int caster, int field, int spec, const PowS
 // (static refusal otherwise), so no GetStrongestBloon
 static void fire_tower_power(Ctx& c, int player, int spec, const PowSpec& ps) {
     if (ps.ignore_default) return;  // rules+0x9b TowerBoostIgnoreDefaultBehaviour: no FirePowerTasks
+    fire_power_tasks(c, player, player, spec, ps, false, 0.0, 0.0, true, ps.wtr);
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// Tower Mega Boost (powers_tower.mega_boost: CGameScreen::ActivateTowerMegaBoost, UpgradeTowersFromBoostActivation)
+// ------------------------------------------------------------------------------------------------------------
+
+static i64 mega_level(const Tower& t, i64 path) {
+    i64 n = 0;
+    for (i64 x : t.upgrade_seq) n += x == path;
+    return n;
+}
+
+// powers_tower.mega_path (GetTowerUpgradePathForTowerBoostActivation; +0x101 never set)
+static i64 mega_path(const Tower& t, i64 rule, i64 fallback) {
+    i64 a = mega_level(t, 0), b = mega_level(t, 1);
+    i64 path;
+    if (rule >= 0) path = rule;
+    else if (a == 4 || b == 4) path = a > b ? 1 : 0;
+    else if (a == 3 && b == 2) path = 0;
+    else if (a == 2 && b == 3) path = 1;
+    else if (rule == -1 || a == b) path = fallback;
+    else if (rule == -2) path = a < b ? 1 : 0;
+    else path = a >= b ? 1 : 0;
+    if (path != 0 && path != 1) return -1;
+    i64 d = path == 0 ? a : b, o = path == 0 ? b : a;
+    if (d > 3) return -1;
+    if (d >= 2 && o >= 3) return -1;
+    return path;
+}
+
+struct MegaStep {
+    i64 id, path, tier;
+};
+
+// the upgrades of the pass (selection: every tower but aircraft / power towers, Engineer sentries dropped; temple
+// candidates skipped before the draw: mega_boost_temple_choice "decline"); state = seed mod (2^31 - 1) or 1, one
+// MINSTD step per drawn tower, fallback = state & 1. An upgrade changes neither another tower's levels nor the
+// selection (no Temple without the accept flag), so the pass is planned first.
+static void mega_plan(const Data& d, const Side& side, const PowSpec& ps, i64 seed, std::vector<MegaStep>* out) {
+    i64 state = seed % MINSTD_M;
+    if (!state) state = 1;
+    for (const Tower& t : side.towers) {
+        if (t.kind == K2::k_aircraft || t.kind == K2::k_power || contains(ps.mega_excluded, t.type_name)) continue;
+        if (contains(ps.mega_temple, t.type_name) && mega_level(t, 0) == 3) continue;
+        state = minstd_next(state);
+        i64 fallback = state & 1;
+        const TowerDefA* td = d.act.tower(t.type_name);
+        if (mega_path(t, ps.mega_rule, 0) == -1 || !td || td->combos.empty()) continue;  // _can_upgrade_flag
+        i64 path = mega_path(t, ps.mega_rule, fallback);
+        if (path == -1) continue;
+        i64 lv[2] = {mega_level(t, 0), mega_level(t, 1)};
+        lv[path] += 1;
+        if (lv[path] > (i64)td->prices[path].size() ||
+            std::find(td->combos.begin(), td->combos.end(), std::make_pair(lv[0], lv[1])) == td->combos.end())
+            continue;  // CTowerFactory::ApplyUpgrade fails
+        out->push_back(MegaStep{t.id, path, lv[path]});
+    }
+}
+
+static int mega_stream(int player) { return player ? KP::mega_seed1 : KP::mega_seed0; }
+
+// Stream.minstd_seed of `name` without drawing (a copy of its state, or the state it would be created with)
+static i64 peek_minstd_seed(const State& s, int name) {
+    bool found = false;
+    u64 st = 0;
+    for (auto& p : s.streams)
+        if (p.first == name) { st = p.second; found = true; }
+    if (!found) st = splitmix64(s.rng_seed ^ fnv1a64(str_of(name)));
+    const u64 n = (u64)(MINSTD_M - 1);
+    u64 rem = (u64)(((unsigned __int128)1 << 64) % n);
+    unsigned __int128 limit = ((unsigned __int128)1 << 64) - rem;
+    for (;;) {
+        st = st + 0x9E3779B97F4A7C15ull;
+        u64 z = st;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        z = z ^ (z >> 31);
+        if ((unsigned __int128)z < limit) return 1 + (i64)(z % n);
+    }
+}
+
+bool pw_precheck(const State& s, const PendingAction& a) {
+    const Data& d = *s.data;
+    int spec = power_spec_index(d, a.power);
+    if (spec < 0 || !d.specs[(size_t)spec]->pw->mega) return true;
+    const PowSpec& ps = *d.specs[(size_t)spec]->pw;
+    int p = (int)(a.player & 1);
+    for (auto& b : s.pending) {  // an earlier tower action of the caster may change the pool or a tower's levels
+        if (b.tick > s.tick) break;
+        if (b.kind >= 3 && (int)(b.player & 1) == p) return false;
+    }
+    const Side& side = s.sides[(size_t)p];
+    std::vector<MegaStep> plan;
+    mega_plan(d, side, ps, peek_minstd_seed(s, mega_stream(p)) & 0xFFFFFFFFLL, &plan);
+    for (auto& st : plan) {
+        const Tower* t = nullptr;
+        for (auto& x : side.towers)
+            if (x.id == st.id) t = &x;
+        if (!t || t->kind != K2::k_tower) return false;  // a sub-tower's upgrade: not the action path
+        PendingAction up;
+        up.kind = PA_UPGRADE;
+        up.player = p;
+        up.tower_id = st.id;
+        if (!air_action_native(s, up)) return false;  // package 6: children of the upgraded tower
+        std::vector<i64> nseq = t->upgrade_seq;
+        nseq.push_back(st.path);
+        int idx = spec_for(d, t->type_name, nseq);
+        if (idx < 0 || !d.specs[(size_t)idx]->life.native) return false;
+    }
+    return true;
+}
+
+// mega_boost: the seed (UnknownsConfig.mega_boost_seed "stream": reported, then the player's stream), the free
+// upgrades (engine.towers.apply_upgrade with price 0, TOWER_UPGRADED with "mega_boost"), then FirePowerTasks
+static void mega_boost(Ctx& c, int player, int spec, const PowSpec& ps) {
+    Side& side = c.s.sides[(size_t)player];
+    c.report(K::unknown, KP::mega_boost_seed, KP::stream);
+    i64 seed = stream_minstd_seed(c.s, mega_stream(player)) & 0xFFFFFFFFLL;
+    std::vector<MegaStep> plan;
+    mega_plan(c.d, side, ps, seed, &plan);
+    for (auto& st : plan) {
+        Tower* t = side.tower(st.id);
+        std::vector<i64> nseq = t->upgrade_seq;
+        nseq.push_back(st.path);
+        int ns = spec_for(c.d, t->type_name, nseq);  // checked by pw_precheck
+        if (ns < 0 || !c.d.specs[(size_t)ns]->life.native) {
+            c.report(K::unimplemented, KP::mega_spec);
+            continue;
+        }
+        apply_upgrade(c, side, *t, st.path, 0.0, ns);
+        t = side.tower(st.id);
+        Dict data;
+        data.push_back(KV{KA::tower_id, Val::in(st.id)});
+        data.push_back(KV{KA::path, Val::in(st.path)});
+        data.push_back(KV{KA::tier, Val::in(st.tier)});
+        data.push_back(KV{K::cost, Val::fl(0.0)});
+        data.push_back(KV{KA::upgrade_seq, Val::int_tuple(t->upgrade_seq)});
+        data.push_back(KV{KP::mega_boost, Val::bo(true)});
+        c.emit(KA::EV_TOWER_UPGRADED, player, player, std::move(data));
+    }
     fire_power_tasks(c, player, player, spec, ps, false, 0.0, 0.0, true, ps.wtr);
 }
 
@@ -354,6 +509,7 @@ ActionRes pw_activate(Ctx& c, const PendingAction& a) {
     p.global_power_lock = f32(c.d.rules.power_global_cooldown);
     int target_side = player;
     if (ps.kind == PW_TOWER) {
+        if (ps.mega) mega_boost(c, player, spec, ps);  // powers_tower.activate_tower_power 0x1004d46f1
         fire_tower_power(c, player, spec, ps);
     } else if (ps.kind == PW_SABOTAGE) {
         // [pw-sabotage] sab.post_activation: event 51 -> FirePowerTasks on the victim's own field
