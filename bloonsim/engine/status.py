@@ -102,6 +102,8 @@ _PAUSE_MASK = sum(STATUS_FLAGS[n] for n in REGROW_PAUSE_STATUSES)
 _ICE = STATUS_FLAGS["Ice"]
 _NAPALM = STATUS_FLAGS["Napalm"]
 _SPEED_BOOST = STATUS_FLAGS["BloonSpeedBoost"]
+#: [fix-sends] visual statuses of the spawn modifiers (engine.tasks.powers_bloon): no gameplay effect
+_SPEED_FX = STATUS_FLAGS["BloonSpeedBoostEffect"]
 _OVERKILL_MASK = sum(STATUS_FLAGS[n] for n in OVERKILL_STATUSES)
 #: Statuses whose behaviour is a movement/holding effect not described in ES. [WS4b] BloonChipperSuck, ShredBloon
 #: and MoveOnCurve are implemented (ES §5.8); [WS9] MoveToPath, TempestTornado, VacStatus, HoldBloon (ES §5.9).
@@ -235,7 +237,10 @@ def _process_one(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
             _dot_damage(side, gd, ctx, row, st)
     if not st.permanent:
         st.remaining = f32(st.remaining - dt)
-        if st.remaining <= 0.0:
+        if st.bit == _SPEED_FX:
+            # [fix-sends] CParticleEffectStatusEffect::Process @0x1001fa93a: expired only when 0 > remaining (0x1001fab45)
+            expired = st.remaining < 0.0
+        elif st.remaining <= 0.0:
             expired = True
     return expired
 
@@ -661,6 +666,11 @@ def _copy_for_child(st: StatusInstance, ctx: "StepContext | None") -> StatusInst
         mode = ctx.unknowns.bloon_boost_child_copy if ctx is not None else "full_duration"
         if mode == "full_duration":
             new.remaining = st.duration  # CModifySpeedStatusEffect::GetCopy resets the remaining time
+    if st.bit == _SPEED_FX:
+        # [fix-sends] CParticleEffectStatusEffect::GetCopy @0x1001fa830: a new effect built with the parent's remaining
+        # (+0x18) as its duration (ctor: duration = remaining). Swamp trace frame 1705: the Red 480 popped from the Blue
+        # 308 gets BloonSpeedBoost 11.433342 (full) but BloonSpeedBoostEffect 7.533388 (the parent's remaining).
+        new.duration = st.remaining
     return new
 
 

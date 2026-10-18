@@ -5,6 +5,7 @@
 namespace fs {
 
 constexpr u64 ST_BLOON_SPEED_BOOST = 1ull << 20;  // STATUS_FLAGS["BloonSpeedBoost"]
+constexpr u64 ST_SPEED_FX = 1ull << 21;           // STATUS_FLAGS["BloonSpeedBoostEffect"] (visual, CParticleEffectStatusEffect)
 constexpr u64 ST_ICE = 1ull << 0, ST_STUN = 1ull << 6, ST_MULTILAYER = 1ull << 12, ST_RBEDAMAGE = 1ull << 31;
 constexpr u64 STOP_MASK = ST_ICE | ST_STUN;
 constexpr u64 OVERKILL_MASK = ST_MULTILAYER | ST_RBEDAMAGE;
@@ -271,7 +272,8 @@ static bool process_one(Ctx& c, Side& side, i64 row, StatusInst& st) {
     bool expired = false;
     if (!st.permanent) {
         st.remaining = f32(st.remaining - DT);
-        if (st.remaining <= 0.0) expired = true;
+        if (st.bit == ST_SPEED_FX) expired = st.remaining < 0.0;  // CParticleEffectStatusEffect::Process: 0 > remaining
+        else if (st.remaining <= 0.0) expired = true;
     }
     (void)c; (void)side; (void)row;
     return expired;
@@ -395,6 +397,7 @@ static void on_pop(Ctx& c, Side& side, i64 prow, const std::vector<i64>& child_i
             // TargetingFilter on statuses: none of the ported statuses carry one (support check)
             StatusInst nw = st;
             if (st.bit == ST_BLOON_SPEED_BOOST && !st.permanent) nw.remaining = st.duration;  // full_duration
+            if (st.bit == ST_SPEED_FX) nw.duration = st.remaining;  // GetCopy: duration = the parent's remaining
             add_instance(b, crow, std::move(nw));
         }
     }
@@ -464,6 +467,26 @@ i64 add_bloon(Ctx& c, Side& side, int type_name, bool sent, bool camo, bool regr
             for (auto& s : statuses)
                 if (s.bit == st.bit) { s = st; replaced = true; }
             if (!replaced) statuses.push_back(st);
+        }
+        // engine.tasks.powers_bloon step 7a: the ParticleEffect visual status (remaining, layers; first one wins)
+        static int k_particle = intern("ParticleEffect");
+        const Val* pe = dget(m.params, k_particle);
+        if (pe && pe->t == Val::STR && !str_of(pe->s).empty()) {
+            bool have = false;
+            for (auto& s : statuses)
+                if (s.bit == ST_SPEED_FX) have = true;
+            if (!have) {
+                StatusInst fx;
+                fx.bit = ST_SPEED_FX;
+                fx.remaining = f32(m.remaining);
+                fx.layers_left = m.affects_children ? -1 : 1;
+                fx.has_src_player = true;
+                fx.source_player = m.owner_player;
+                fx.params.push_back(KV{K::source, Val::st(m.source)});
+                fx.params.push_back(KV{K::modifier_id, Val::in(m.id)});
+                fx.duration = f32(m.remaining);
+                statuses.push_back(fx);
+            }
         }
         if (m.health_multiplier != 1.0) health = f32(health * f32(m.health_multiplier));
         if (m.persists > 0) m.persists -= 1;
@@ -690,6 +713,7 @@ static void do_regrow(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending)
             bool force = ig && ((ig->t == Val::BOOL && ig->b) || (ig->t == Val::INT && ig->i != 0));
             if (status_immune(nt, st.bit) && !force) continue;
             if (st.bit == ST_BLOON_SPEED_BOOST && !st.permanent) st.remaining = st.duration;  // full_duration
+            if (st.bit == ST_SPEED_FX) st.duration = st.remaining;  // GetCopy: duration = the parent's remaining
             out.push_back(std::move(st));
         }
         if (!out.empty()) { nr.st_statuses = stamp(); nr.statuses = std::move(out); }

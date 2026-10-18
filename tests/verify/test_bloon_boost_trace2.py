@@ -119,6 +119,30 @@ def test_sim_group_expires_with_the_trace(sim):
     assert SPEED in sim["red"][LOST - 1] and SPEED not in sim["red"].get(LOST, {})
 
 
+FX = 1 << 21  # BloonSpeedBoostEffect (CParticleEffectStatusEffect, ParticleEffect "bloon_boost_status.json")
+
+
+def test_trace_visual_status(trace):
+    """The visual status rides along: same remaining at spawn, lost with the group; a child's copy keeps the parent's
+    *remaining* (GetCopy @0x1001fa830), not the full duration."""
+    F = trace[0]
+    red = _bloon(F[FIRST], 271)
+    assert _st(red, FX)["remaining"] == _st(red, SPEED)["remaining"] and _st(red, FX)["layers"] == -1
+    assert _st(_bloon(F[LOST], 271), FX) is None
+    child = _st(_bloon(F[BLUE_POP], 480), FX)
+    assert child["remaining"] == pytest.approx(7.533388, abs=1e-6) and child["duration"] == child["remaining"]
+
+
+def test_sim_visual_status_matches_the_trace(trace, sim):
+    F = trace[0]
+    assert sim["red"][FIRST][FX] == sim["red"][FIRST][SPEED]
+    assert FX in sim["red"][LOST - 1] and FX not in sim["red"].get(LOST, {})
+    rem, dur = sim["child"][BLUE_POP][FX]
+    real = _st(_bloon(F[BLUE_POP], 480), FX)
+    assert rem == dur and rem == pytest.approx(real["remaining"], abs=1e-6)
+    assert FX not in sim["child"].get(LOST, {SPEED: None}) and SPEED in sim["child"][LOST - 1]
+
+
 def test_sim_child_gets_the_full_duration(trace, sim):
     F = trace[0]
     assert sim["blue"][BLUE_SPAWN][SPEED][1] == pytest.approx(_st(_bloon(F[BLUE_SPAWN], 308), SPEED)["duration"],

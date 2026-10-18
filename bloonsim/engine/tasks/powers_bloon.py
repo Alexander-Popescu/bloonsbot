@@ -30,8 +30,15 @@ fields in ``SpawnModifierInstance.params`` (the verbatim weapon fields).
    (@0x100172b26: 0x100172c24 -> delete): the oldest speed modifier wins. ``PopBloon`` copies a status to a child
    only if the status filter accepts the child (0x10010b7bb), so a MOAB-class-only boost reaches the MOABs of a BFB
    but not a MOAB's Ceramics;
-7. ParticleEffect / CompoundEffect / BonusHealthEffect add visual statuses only (BloonSpeedBoostEffect 0x200000,
-   MOABSpeedBoostEffect 1<<35, MOABHealthBoostEffect 1<<36): not simulated.
+   The status's ``Process`` (@0x1001e1d54) does ``remaining -= dt`` and expires at ``remaining <= 0``; ``GetCopy``
+   (@0x1001e1c90) gives a child ``remaining = duration``. [fix-sends] CONFIRMED by the swamp Battles TV trace: a
+   bloon spawned 2 ticks after the cast frame carries 12 - 3 dt (the window starts before the cast tick's upkeep)
+   and the whole group loses the status 720 ticks after the cast frame;
+7. visual statuses (no gameplay effect, but in the bloon's status mask): ParticleEffect (any modifier that sets it)
+   -> BloonSpeedBoostEffect 0x200000 (remaining, the speed status's layers and filter; expires at remaining < 0;
+   a child copy keeps the parent's *remaining*); CompoundEffect on a MOAB-class bloon -> MOABSpeedBoostEffect 1<<35
+   (one layer, expires at remaining <= 0). BonusHealthEffect (MOABHealthBoostEffect 1<<36) is not emitted: it ends
+   when the bonus health is gone and its "_destroyed" sprite animation has played (cosmetic animation state).
 After the loop, a sent MOAB-class bloon (final type) is halved while round < DifficultyMOABFullStrengthRound
 (0x100109de7-0x100109e3e).
 
@@ -90,6 +97,8 @@ MEGA_BOOST_AFFECTS = AFFECTS_NATURAL | AFFECTS_PLAYER_SENT  # orb $0x6 @0x1004d4
 _NATIVE_KEYS = frozenset({"Type", "Duration", "SpeedMultiplier", "Affects", "ParticleEffect"})
 
 _SPEED_BOOST = STATUS_FLAGS["BloonSpeedBoost"]
+_SPEED_FX = STATUS_FLAGS["BloonSpeedBoostEffect"]
+_MOAB_SPEED_FX = STATUS_FLAGS["MOABSpeedBoostEffect"]
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -144,14 +153,33 @@ def apply_at_spawn(side: "SideState", gd: "GameData", ctx: "StepContext", type_n
             cur = rank_increase(cur, up, p.get("UpgradeBloonMax"))
         if m.health_multiplier != 1.0:
             health = f32(health * f32(m.health_multiplier))
+        params: dict[str, Any] = {"source": m.source, "modifier_id": m.id}
+        if flt:
+            params["TargetingFilter"] = flt  # PopBloon copies the status only to children the filter accepts
+        layers = -1 if m.affects_children else 1
+        rem = f32(m.remaining)
         if m.speed_multiplier != 1.0 and _SPEED_BOOST not in statuses:
-            params: dict[str, Any] = {"source": m.source, "modifier_id": m.id}
-            if flt:
-                params["TargetingFilter"] = flt  # PopBloon copies the status only to children the filter accepts
+            # duration = remaining = the modifier's remaining time (ctor @0x1001e1c34-0x1001e1c3f); GetCopy gives a
+            # child this duration back (@0x1001e1d05, keep flag +0x84 = 0 here, 0x10010980a)
             statuses[_SPEED_BOOST] = StatusInstance(
-                bit=_SPEED_BOOST, remaining=f32(m.remaining), layers_left=-1 if m.affects_children else 1,
-                speed_scale=f32(m.speed_multiplier), source_player=m.owner_player, params=params,
-                duration=f32(m.remaining))  # [CHECK] GetCopy restores this on children
+                bit=_SPEED_BOOST, remaining=rem, layers_left=layers, speed_scale=f32(m.speed_multiplier),
+                source_player=m.owner_player, params=dict(params), duration=rem)
+        if p.get("ParticleEffect") and _SPEED_FX not in statuses:
+            # [fix-sends] step 7a (0x10010983d-0x100109921): whenever the ParticleEffect string is set (not only with a
+            # speed status), CParticleEffectStatusEffect(0x200000, remaining, layers, sprite, the modifier's filter);
+            # AddStatusEffect refresh 0 (an existing one wins). Its Process expires it at remaining < 0 and its
+            # GetCopy (@0x1001fa830) gives a child duration = remaining = the parent's remaining (engine.status)
+            statuses[_SPEED_FX] = StatusInstance(bit=_SPEED_FX, remaining=rem, layers_left=layers,
+                                                 source_player=m.owner_player, params=dict(params), duration=rem)
+        if p.get("CompoundEffect") and BLOON_TYPE_FLAGS[cur] >= MOAB_CLASS_MIN_FLAG and _MOAB_SPEED_FX not in statuses:
+            # [fix-sends] step 7b (0x100109926-0x100109a77): only when the "{type}" scene loads (BloonSprites has
+            # moab/bfb/zomg_trail.json only): CVisualStatusEffect(1<<35, remaining, layers 1), +0x78 = -1, +0x7c = 1:
+            # Process (@0x10059fb2c) expires it at remaining <= 0 (no second sprite); one layer, so a pop drops it
+            statuses[_MOAB_SPEED_FX] = StatusInstance(bit=_MOAB_SPEED_FX, remaining=rem, layers_left=1,
+                                                      source_player=m.owner_player, params=dict(params),
+                                                      duration=rem)
+        # step 7c BonusHealthEffect (MOABHealthBoostEffect 1<<36) is not emitted: its lifetime follows the armour
+        # sprite's animation (docs/simulator/powers/bloon.md)
     upgraded = cur != orig
     if (upgraded and sent and BLOON_TYPE_FLAGS[cur] >= MOAB_CLASS_MIN_FLAG > BLOON_TYPE_FLAGS[orig]
             and round_index < gd.rules.difficulty_moab_full_strength_round):
