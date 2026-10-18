@@ -42,9 +42,11 @@ static void run_proj_children(Ctx& c, Side& side, Projectile& p, const std::vect
     Tower* tw = p.owner_tower ? side.tower(p.owner_tower) : nullptr;
     bool has_tb = has_row || p.has_target;
     i64 tb = has_row ? side.bloons.id[hit_row] : p.target_bloon;
-    // copy what the children need: `p` stays valid (tasks live in a deque) but its fields may change
+    // copy what the children need: `p` stays valid (tasks live in a deque) but its fields may change. [C4a] each child
+    // gets a fresh copy of the same context (fields as read at its turn), its path buffer reused across the loop
+    TCtx t;
     for (int i : indices) {
-        TCtx t;
+        t = TCtx();
         t.side = &side;
         t.owner_player = p.owner_player;
         t.has_tower = tw != nullptr;
@@ -493,7 +495,8 @@ static void target_on_collision(Projectile& p) {
 
 // projectiles._seek (CTargetMovement::FindTarget @0x100411d0c): -1 or the row of this tick's target
 static i64 seek(Ctx& c, Side& side, const Projectile& p, const MoveSpec& ms) {
-    std::vector<i64> rows;
+    Scratch<i64> rows_s;  // [C4a] reused buffer
+    std::vector<i64>& rows = *rows_s;
     rows_in_range(c.d, side, p.x, p.y, ms.target_range, p.can_hit_camo, false, &rows);
     if (rows.empty()) return -1;
     const Bloons& b = side.bloons;
@@ -638,7 +641,8 @@ static void goto_retarget(Ctx& c, Side& side, Projectile& p, Task& task) {
     MvState& m = p.mv;
     if (!m.armed) return;
     const MoveSpec& ms = *p.node->mvs;
-    std::vector<i64> rows;
+    Scratch<i64> rows_s;  // [C4a] reused buffer
+    std::vector<i64>& rows = *rows_s;
     rows_in_range(c.d, side, p.x, p.y, ms.next_target_range, true, true, &rows);
     const Bloons& b = side.bloons;
     i64 best = -1;

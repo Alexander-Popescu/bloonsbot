@@ -107,7 +107,8 @@ static void do_aoe(Ctx& c, const TaskNode& n, TCtx& t) {
     Side& side = *t.side;
     const Data& d = c.d;
     double cx = f32(t.ox), cy = f32(t.oy);
-    std::vector<i64> rows;
+    Scratch<i64> rows_s;  // [C4a] reused buffer
+    std::vector<i64>& rows = *rows_s;
     double rng = n.range;  // float(Range)
     if (n.use_range_modifier) rng = snap_value(t.snap, KM::TargetRange, rng);  // Mod.TargetRange on the snapshot
     rows_in_range(d, side, cx, cy, rng, t.can_hit_camo, t.ug_ok, &rows);
@@ -176,7 +177,8 @@ static i64 acquire_target(Ctx& c, TCtx& t, double ax, double ay, const std::vect
         const WeaponSpec* w = spec_of(c.s, *tw).weapon(t.weapon_slot);
         if (w) rng = f32(mod_value(tw->mods, KM::TargetRange, w->target_range));  // weapons.weapon_range
     }
-    std::vector<i64> rows;
+    Scratch<i64> rows_s;  // [C4a] reused buffer
+    std::vector<i64>& rows = *rows_s;
     rows_in_range(c.d, side, ax, ay, rng, t.can_hit_camo, t.ug_ok, &rows);
     if (!picked.empty() && !rows.empty()) {
         std::vector<i64> keep;

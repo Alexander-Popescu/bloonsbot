@@ -239,11 +239,17 @@ static i64 scan_strength_grid(Ctx& c, Side& side, const std::vector<i64>& elig) 
     const Data& d = c.d;
     i64 n = g.n;
     if (g.rows.empty()) return -1;
-    std::vector<u8> ok((size_t)n, 0);
+    Scratch<u8> ok_s;  // [C4a] reused buffers
+    Scratch<float> dd_s;
+    Scratch<i64> rb_s;
+    std::vector<u8>& ok = *ok_s;
+    std::vector<float>& dd = *dd_s;
+    std::vector<i64>& rb = *rb_s;
+    ok.assign((size_t)n, 0);
     for (i64 i : elig)
         if (i < n) ok[(size_t)i] = 1;
-    std::vector<float> dd((size_t)n);
-    std::vector<i64> rb((size_t)n);
+    dd.resize((size_t)n);
+    rb.resize((size_t)n);
     for (i64 i = 0; i < n; i++) {
         dd[(size_t)i] = dist_to_end(side, i);
         rb[(size_t)i] = d.bloons[b.type_idx[i]].rbe;
@@ -282,7 +288,8 @@ static i64 scan_strength_grid(Ctx& c, Side& side, const std::vector<i64>& elig) 
 static i64 pursuit_target(Ctx& c, Side& side, Tower& a, const TowerSpec& ts) {
     const Val* v = dget(a.flags, K2::can_target_camo);
     bool camo = mod_flag(a.mods, KM::CanTargetCamo, ts.can_target_camo || (v && v->truthy()));
-    std::vector<i64> rows;
+    Scratch<i64> rows_s;  // [C4a]
+    std::vector<i64>& rows = *rows_s;
     rows_in_range(c.d, side, a.x, a.y, std::numeric_limits<double>::infinity(), camo, false, &rows);
     if (rows.empty()) return -1;
     return scan_strength_grid(c, side, rows);
