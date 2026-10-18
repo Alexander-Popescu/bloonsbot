@@ -188,7 +188,8 @@ def test_farmer_native(gd, cfull, native):
 
 def test_collect_actions_on_python_then_native_again(gd, cfull, native):
     """CollectAt / HoverCollect / WithdrawBank / UpgradeTower / SellTower with live pickups and pending RandomFires:
-    those ticks run on Python, the Rollout returns to C++ after them, digest-equal every tick."""
+    [C3] the collect / bank / upgrade actions are native; the sale of a farm (a RandomFire may outlive it: user_tower)
+    runs on Python until the field is supported again; digest-equal every tick."""
     from bloonsim.fast import Rollout
     from bloonsim.match.actions import CollectAt, HoverCollect, SellTower, UpgradeTower, WithdrawBank
 

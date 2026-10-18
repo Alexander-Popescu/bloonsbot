@@ -180,12 +180,23 @@ void on_round_ended(Ctx& c, Side& side, Task& task);
 // ------------------------------------------------------------------------------------------------------------
 
 void process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w);
+bool begin_firing(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w);  // weapons.begin_firing
+void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w);   // weapons.fire (count_shot=True)
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_towers.cpp (engine.towers)
 // ------------------------------------------------------------------------------------------------------------
 
 void advance_sequence(Tower& t, i64 slot);
+
+// ------------------------------------------------------------------------------------------------------------
+// fs_actions.cpp ([C3] native tower actions: match.match._do_place / _do_upgrade / ..., engine.towers lifecycle,
+// engine.placement, data.mask; entry points in fs.h)
+// ------------------------------------------------------------------------------------------------------------
+
+void init_keys_actions();
+int spec_for(const Data& d, int type_name, const std::vector<i64>& seq);  // static._spec_compiler, -1 = unsupported
+void fire_placement_sequence(Ctx& c, Side& side, Tower& t, const TowerSpec& ts, const std::vector<i64>& seq);
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_modifiers.cpp (engine.modifiers, powers_sabotage.functionally_enabled, the TowerModifier task)
