@@ -279,6 +279,12 @@ NATIVE_WEAPON_PRIVATE: frozenset[str] = frozenset({"rounds_since_shot", "sprite_
 #: Doubles created natively (tests/fast/test_subtowers_native.py). The Engineer (and its sentry types) joins once
 #: package 3's Effect with sub-tasks lands (its sweep on patched data is digest-equal).
 PACKAGE7_TOWER_TYPES: frozenset[str] = frozenset({"NinjaMonkey"})
+#: [sweep] ("package 9": tools/sweep_towers.py, PERFORMANCE.md §9.11) tower types no package claimed whose every
+#: compiling upgrade sequence was digest-equal in the all-tower coverage sweep (both fields, park + another map, native
+#: placements / upgrades / abilities / targeting / sends, digests every tick, no Python tick): Glue 19 / 91 (3/x, x/3
+#: RemoveStatusEffect refused), Sniper 70 / 91 (x/4 LaunchAircraft), Mortar 91 / 91, Cobra 5 / 91 (BoostReducer,
+#: PlayerDamage, BloonAdjustment: package 3). Their refused tiers fall back per tower (bridge.spec_reason).
+PACKAGE9_TOWER_TYPES: frozenset[str] = frozenset({"GlueGunner", "SniperMonkey", "MortarTower", "CobraMonkey"})
 NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"ability_target"}
 #: [package 7] TowerState.flags keys of a CreateTower sub-tower (pending until its first TOWERS loop ends)
 NATIVE_SUBTOWER_FLAGS: frozenset[str] = NATIVE_TOWER_FLAGS | {"pending_add"}
