@@ -375,6 +375,7 @@ for towers or projectiles (counts are tens), no more work on the `_ccore` hot-lo
    Target: 100k ticks/s on busy fields.
 5. **C5 Processes** with a forked, inherited data pack; the training entry point fails hard on a Python fallback
    (today a stale or missing build silently falls back with a warning, a 50x slowdown) and logs the reasons.
+   Status: the pool, the GIL findings and the per-call overhead are in §10.10 (branch `cpp-proc`).
 6. **C6 Differential tests on bot-generated action streams**; digest a 1 % sample of training matches against
    Python.
 7. **C7 Pinned toolchain**: compiler version pinned and recorded; this machine is the reference platform
@@ -834,6 +835,21 @@ were also swept at round 3 for 3600 ticks on hydro_dam (two or three round trans
 AllowFiringOnlyOnRoundStart / ReloadOnRoundStart paths), digest-equal. Ice Tower, Spike Factory and the Engineer
 compile at no sequence and stay outside the set (the Ice Tower stays the gating tests' unported example).
 
+**CI streams (`tools/diff_streams.py`).** The allowlist entries `PlaceTower <Bloonchipper | BombTower |
+BoomerangThrower | MonkeyBuccaneer | SuperMonkey | TackTower | GlueGunner> (lifecycle not native ... or no map mask)`
+were misattributed. Each of those placements is native (empty base life reason, park and the_rift have masks).
+`fs_actions.cpp tower_actions_precheck` refused the tick because of the other player's action in the same tick, either
+an UpgradeTower to a refused tier or a SellTower of a status / RandomFire tower. The old `bridge.due_action_reason`
+returned the first due PlaceTower whatever refused the tick. It now names the refused action, the same way as the
+precheck: a placement only for its own reasons (type, life reason, missing mask), an UpgradeTower only when the next
+purchase is legal and refused, an unknown id skipped (rejected natively) except an unknown-id upgrade after a placement
+on that field (`tests/fast/test_sweep_native.py::test_precheck_refusal_names_the_refused_action`). Random loadouts are
+drawn from the native set, so the four new types re-rolled them: the fast preset's `the_rift` seed 2 became
+Cobra-heavy (1.2 % native: Cobra 2/x+ is package 3), replaced by seed 5 (97.8 %, Sniper and Mortar in the loadouts).
+New allowlisted reasons: `task: randomfire of a removed tower` (a sold Mortar's pending RandomFire) and, in random
+streams, the Cobra's package-3 tiers (`tower flags ['bloon_adjustment' / 'boost_reducer']` after a BloonAdjustment /
+BoostReducer ran on Python). No stream diverged.
+
 Tower x combo grid (generated: `tools/sweep_towers.py --merge ...`; a cell aggregates the purchase orders of a combo):
 
 | tower | native | ok / seqs | eq | 0/0 | 1/0 | 2/0 | 3/0 | 4/0 | 0/1 | 1/1 | 2/1 | 3/1 | 4/1 | 0/2 | 1/2 | 2/2 | 3/2 | 4/2 | 0/3 | 1/3 | 2/3 | 0/4 | 1/4 | 2/4 |
@@ -1181,6 +1197,122 @@ The gap to close is ~175× at round 20 and ~330× at round 30 against the Python
 - **Late snapshots on two maps.** swamp (rounds 20 and 30, and its round-22 rush) and hydro_dam (round 30) are never
   reached, because the meta mirror ends by lives first.
 - **Peak counts** are 30-tick samples and can miss shorter spikes.
+
+### 10.10 C5: process pool and GIL (2026-10-18, branch `cpp-proc`)
+
+**Pool API (`bloonsim/match/pool.py`).** `run_matches(jobs, workers=None, *, gd, root, mode, ruleset,
+start_method="spawn", check_every=0, check_fraction=0.0, upgrades=False, setup=None, timeout=None)` plays whole
+matches in worker processes on the C++ engine and returns one `MatchOutcome` per job **in job order** (winner,
+reason, end tick / round, lives, actions, rejected, native `state_hash`, optional `hashes` samples, `digest` and
+`checked` for Python-checked jobs, optional `action_log`, wall time, pid). A `MatchJob` is a `MatchConfig` (its
+own seed, `max_round` / `max_ticks`) plus two `PlayerSpec`s (scripted strategy or a `"module:function"` factory,
+decision period, reaction delay, `tower_powers`) or a recorded action stream (`actions`, replayed without players).
+Helpers: `meta_jobs(n, maps, max_round, seed)` (job i: `maps[i % len]`, seed `seed + i`), `replay_job`,
+`play_match` / `run_job` (one job in this process), `reference_match` (the job on `core="py"`), `preflight`,
+`sample_indices`, `summary`.
+
+- **Hard failure.** Before any worker starts, the parent checks the extension (a missing, stale-ABI or stale-source
+  build) and runs `fast.training_check` once per distinct configuration (compared by equality up to seed / core, no
+  `hash()`). Workers run `Rollout(require_native=True)`. Any failure raises `PoolError` in the caller with `kind`
+  (`extension`, `config`, `native`, `digest`, `error`, `init`, `crash`, `timeout`, `lost`), the job `index` / `tag`,
+  the `tick` and the `FallbackReason`; the other jobs are cancelled, the workers terminated, and no partial list is
+  returned. A dead worker (`os._exit`, segfault) is `crash`; a worker exception keeps its traceback in `detail`.
+- **Python check (C6 sampling).** `check_every=k` or `check_fraction=f` (e.g. 0.01: `ceil(n·f)` jobs spread evenly,
+  index 0 first) re-runs those jobs in the worker on the Python engine (`runner.run_headless_match` with fresh
+  players, or the action stream) and compares the final `state_digest`; a difference is `PoolError("digest")` with
+  both digests and the end tick (`tools/diff_engines.py` finds the first divergent tick).
+- **Determinism.** A job is self-contained, so outcomes do not depend on the worker count, start method or worker
+  (tested inline / 1 / 2 / 3 / 16 workers, `state_hash` included). `spawn` is the default (macOS-safe); `fork`
+  inherits the GameData. Each worker loads the GameData once (from disk with a fingerprint check, or unpickled once
+  when the caller passes `gd`) and compiles the static tables once.
+- **The match loop** (`play_match`) is `runner.drive` on a `Rollout`: before a due tick every player whose decision
+  is due observes (`build_observation` on the state exported at that tick), acts and its actions are submitted; the
+  C++ engine then steps to the next decision tick in one call. A Python-checked pool match is digest-equal to
+  `run_headless_match(core="py")` with the same players (`tests/fast/test_pool.py`).
+
+**Measured matches/s** (`tools/train_smoke.py --rounds 8 --replay`, meta vs meta without Tower Boost / Red Hot
+Spikes, maps park / mine / hydro_dam / interchange, seeds 1.., spawn, this machine: 16 cores; each run includes
+worker start-up, ~1–1.5 s):
+
+| workers | matches | players: matches/s | players: ticks/s | s per match (in worker) | replay: matches/s | replay: ticks/s |
+|---|---|---|---|---|---|---|
+| 1 | 64 | 0.73 | 7.9k | 1.37 | 9.0 | 98k |
+| 4 | 64 | 2.79 | 30k | 1.41 | 31 | 341k |
+| 8 | 64 / 256 | 4.48 / 4.99 | 49k / 54k | 1.71 / 1.58 | 45 / 61 | 488k / 660k |
+| 12 | 256 | 5.79 | 63k | 2.01 | 69 | 755k |
+| 16 | 64 / 256 | 5.43 / 6.42 | 59k / 70k | 2.59 / 2.41 | 45 / 72 | 490k / 786k |
+
+A round-8 match is 10.9k ticks. With players, ~85 % of a match is Python: `build_observation` ~0.3 ms per player
+per decision (1.07 s of a 1.45 s match), the export for the observation ~0.1 ms per decision, the scripted
+`act` ~0.04 ms; the engine itself steps these early boards at ~75k–170k ticks/s (`replay` rows: 98k ticks/s per
+process, players and observations removed). Scaling is near-linear to 4 workers and flattens above 8: the time per
+match grows from 1.4 s to 2.4 s at 16 workers (the cores do not all run at the same speed; memory traffic), and
+short runs pay the worker start-up. Training throughput is therefore bounded by the Python player side until the
+observation is built natively (phase D).
+
+Hard failures seen in these runs (by design): the meta players' **Tower Boost** activation (`ActivatePower
+TowerPower_Boost (non-Bloon powers: package 8)`, e.g. hydro_dam seed 111 at tick 6660; hence `tower_powers=False`
+for the table) and an **UpgradeTower** to a tier whose spec does not compile (hydro_dam seed 27 at tick 11880 with
+`--rounds 10`; `training_check(upgrades=True)` lists `Bloonchipper(1,1,1,1,0,0): task:TimerFire` and
+`MonkeyApprentice(0,0,0,0): task:ChainTasks`, package 3). Use `run_matches(upgrades=True)` to refuse such a
+loadout up front.
+
+**GIL.** `Sim.step` releases the GIL only for runs of at least 16 ticks on a field without towers, live tasks or bloon
+statuses (and without OBJ values in network payloads / spawn-modifier params / stats, and no Bloon Boost message in
+flight). The tick does touch Python on these paths, which keep the GIL (`fullsim.cpp` "GIL and threads"):
+
+- due actions: `apply_pending_actions` reads `StampedAction.action` (`PyObject_GetAttrString`) for every result and
+  moves owned references; `do_power` reads `action.x / .y`; TowerCommand reads its arguments; an upgrade spec not yet
+  compiled calls the Python spec compiler;
+- tower removal (sale, sub-tower lifetime): `make_gone_tower` imports `bloonsim.engine.status` and builds a
+  `GoneTower`;
+- CreateTower: `spec_for` may call the Python spec compiler;
+- **every projectile spawn** copies Vals owning shared Python tuples from the static Data (`on_hit_v`, `on_term_v`,
+  `dmg_types_v`, `ignore_status_v`, `filter_v`, `rbe_filter_v`) into the private dict (`Py_INCREF`), every dead
+  projectile drops them (`Py_DECREF`); tower flags, weapon / projectile private dicts, status params and modifier
+  values may hold such OBJ Vals too;
+- interning a new string (global table + a new Python str), the speed-table memo in the shared Data, and the global
+  dict-insertion stamp counter (`fs_bloons.cpp g_stamp`, a plain `u64`).
+
+So every board with towers steps with the GIL; removing the `PyObject*` from the live state is the C4 layout work.
+On a tower-free field the GIL is released (the strings such ticks may intern are interned at module init,
+`_cfull.PREWARMED`, checked against the sources by a test; the speed tables of the reachable rounds are filled
+first). Engine work is serialized by one process-wide lock (two Sims never tick at once, because of `g_stamp` and
+the shared memo), so the release lets other Python threads run while a Sim steps, not several Sims in parallel;
+a Sim being stepped GIL-free raises `RuntimeError` if another thread touches it. `_cfull.gil_stats()` counts the
+ticks run each way and strings interned without the GIL (always 0 in the tests); `_cfull.set_release_gil(False)`
+switches the release off. Training parallelism is processes.
+
+**Per-call overhead** (a finished match, so no tick runs; ns per call, this machine):
+
+| call | main (before) | `cpp-proc` |
+|---|---|---|
+| `Sim.step(1)` | 67 | 31 |
+| `Sim.step(1, False, stop)` | 91 | 41 |
+| `Rollout.step(1)` | 148 | 94 |
+| `Rollout.step(1, stop=StopWhen(...))` | 195 | 106 |
+
+`Sim.step` is a vectorcall method (no argument tuple / keyword parsing, result tuple built directly); `Rollout.step`
+makes one native call for the common case and reuses the packed `StopWhen` while the same object is passed;
+`StopWhen` is evaluated in C++ (C3). Against a meta-board tick of ~6 µs the remaining overhead is < 2 % even at
+`step(1)`. `Rollout.clone` is 21 µs (`Sim.clone` 5 µs; the rest is `bridge.template_like` copying the event log).
+
+**Digests.** `Rollout.step` never exports or digests; `Match(core="cpp_full", digest_every=None).step(n)` runs one
+C++ chunk, writes the state back once and never digests (tested by counting `export_into` / `state_digest`).
+`Sim.state_hash(logs=False)` (`fs_hash.cpp`, also `Rollout.state_hash()`, `fast.state_hash(ms, gd)`) is a 64-bit
+hash of the export pack computed in C++ (~33 µs on a round-6 meta board vs 3–14 ms for an export + `state_digest`):
+every field the export writes, in pack order, type-tagged (floats by bit pattern, strings by content, sets
+order-independent, dataclasses by fields; a tower's spec index hashed as its spec key, since indices depend on the
+process's compile order). It is **not** the Python `state_digest` (compare hashes with hashes), but it is stable
+across runs and processes, equal across clones, and equal for a Python-stepped state imported with
+`fast.state_hash`. `logs=True` adds the event / action-result logs since the last export.
+
+Tests: `tests/fast/test_pool.py` (fast: 2 workers x 2 matches, determinism inline / 1 / 2 workers, refusals of an
+IceTower loadout / a Python tick / Tower Boost / a worker exception / a dead worker / a digest mismatch, Python
+check and replay, `state_hash`, GIL release with a spinning thread, threads vs sequential, prewarm coverage,
+no export / digest without `digest_every`; slow: 32 matches on 16 workers with a 1/16 Python sample, outcomes
+equal on 3 workers).
+
 ## 11. Bridge (wave 1: native set, no silent fallback, engine diff)
 
 **Per-tower native set (C2).** `bloonsim/fast/bridge.py` has `NATIVE_TOWER_TYPES: frozenset[str]` (empty until a

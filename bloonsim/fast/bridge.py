@@ -490,6 +490,54 @@ def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
     return None
 
 
+def _place_refusal(ms: "MatchState", gd: "GameData", sa: Any, extra: tuple) -> str | None:
+    """[sweep] Why fs_actions.cpp ``tower_actions_precheck`` refuses this PlaceTower (None = it does not): the type is
+    outside the native set / its base spec does not compile, the base spec's lifecycle is not native (``life.reason``
+    non-empty after the list aircraft is attached), or the field's map has no placement mask."""
+    from bloonsim.fast.static import SpecUnsupported, _attach_aircraft, compile_spec
+
+    if extra[3] < 0:
+        return "type not native or its spec does not compile"
+    try:
+        pack = compile_spec(gd, sa.action.tower, ())
+        _attach_aircraft(gd, data_for(gd), sa.action.tower, (), pack)
+        life = (pack.get("life") or {}).get("reason") or ""
+    except (SpecUnsupported, LookupError, ValueError, TypeError):
+        life = "?"
+    if life:
+        return f"lifecycle not native: compile_spec life reason {life!r}"
+    side = ms.sides[sa.player & 1]
+    try:
+        mask = getattr(gd.map(side.map_name).sides[side.map_side], "mask", None)
+    except (LookupError, ValueError, TypeError):
+        mask = None
+    if mask is None:
+        return f"no placement mask for {side.map_name} / {side.map_side}"
+    return None
+
+
+def _upgrade_refused(gd: "GameData", t: Any, path: Any) -> bool:
+    """[sweep] fs_actions.cpp's precheck of an UpgradeTower of an existing tower: a legal next purchase whose spec does
+    not compile or whose lifecycle is not native is refused (an illegal one is rejected natively)."""
+    from bloonsim.fast import _upgrade_sequences
+    from bloonsim.fast.static import SpecUnsupported, _attach_aircraft, compile_spec
+
+    nseq = tuple(t.upgrade_seq) + (path,)
+    try:
+        if nseq not in _upgrade_sequences(gd, t.type_name):
+            return False
+    except (LookupError, ValueError, TypeError):
+        return True
+    if spec_reason(gd, t.type_name, nseq) is not None:
+        return True
+    try:
+        pack = compile_spec(gd, t.type_name, nseq)
+        _attach_aircraft(gd, data_for(gd), t.type_name, nseq, pack)
+    except (SpecUnsupported, LookupError, ValueError, TypeError):
+        return True
+    return bool((pack.get("life") or {}).get("reason"))
+
+
 def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
     """The ``action`` reason for the tick at ``ms.tick``: the first due pending action the C++ engine does not apply
     (``pending_pack`` kind 0)."""
@@ -498,6 +546,7 @@ def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
         if pending_pack(sa, gd)[4] == 0:
             return FallbackReason("action", f"{type(sa.action).__name__} (applied by the Python engine)")
     # [C3] a tower action fs_actions.cpp refused in its pre-tick check (tower_actions_precheck)
+    placed: set[int] = set()
     for sa in due:
         pk = pending_pack(sa, gd)
         kind, extra = pk[4], pk[9]
@@ -506,13 +555,27 @@ def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
             return FallbackReason("action", f"ActivatePower {sa.action.power} (non-Bloon powers: package 8)")
         if kind == PA_PLACE and (sa.action.tower in ms.config.loadouts[sa.player].towers
                                  or sa.action.tower == "MonkeyFarmer"):
-            what = "type not native or its spec does not compile" if extra[3] < 0 else \
-                "lifecycle not native (compile_spec life reason) or no map mask"
-            return FallbackReason("action", f"{name} {sa.action.tower} ({what})")
+            # [sweep] name the placement only when fs_actions.cpp refused the placement itself (a native type whose
+            # base spec has a native lifecycle on a masked map passes; the refusal is then a later action's)
+            what = _place_refusal(ms, gd, sa, extra)
+            if what is not None:
+                return FallbackReason("action", f"{name} {sa.action.tower} ({what})")
+            placed.add(sa.player & 1)
+            continue
         if kind == PA_UPGRADE:
+            t = ms.sides[sa.player & 1].towers.get(sa.action.tower_id)
+            if t is None:
+                if (sa.player & 1) in placed:
+                    return FallbackReason("action", "UpgradeTower of an unknown tower id in a tick with a placement on "
+                                                    "that field (it may name the tower placed first)")
+                continue  # [sweep] rejected natively (no_such_tower)
+            if not _upgrade_refused(gd, t, sa.action.path):
+                continue  # [sweep] a legal upgrade to a native spec, or an illegal one (rejected natively)
             return FallbackReason("action", "UpgradeTower (the upgraded spec does not compile or its lifecycle is not "
                                             "native)")
         if kind == PA_SELL:
+            if ms.sides[sa.player & 1].towers.get(sa.action.tower_id) is None:
+                continue  # [sweep] rejected natively
             return FallbackReason("action", "SellTower (RoundSellPriceModifier, or a GoneTower read by statuses)")
     return FallbackReason("action", "a due action the C++ engine does not apply")
 

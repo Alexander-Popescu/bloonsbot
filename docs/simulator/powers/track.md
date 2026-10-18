@@ -28,11 +28,12 @@ cash cost (`PowerEnergyCost`). `PowerGlobalCooldown` of the ruleset applies (4 s
 | `CWeapon::Fire` @0x10036db8e: user tower, `CanHitCamo` = weapon `CanSelfTargetCamo` if present, else `Mod.CanTargetCamo(tower CanTargetCamo)` (true for every track tower); FireAt(target, launch position, target − launch) | 0x10036dd7a-0x10036de31, 0x10036dff1-0x10036e024 | `power_context`: `ref = ("weapon", folder, file)`, `can_hit_camo`, `underground_ok` = weapon `CanTargetUnderground`, origin = `launch_position` (no track sprite has a FirePosition) |
 | [fix-manual] Root projectiles are recorded with no target: `CProjectile::FireAt` @0x10041a02e stores the passed bloon unconditionally (+0x2e8, 0x10041a051), yet the park trace's three Monkey Acid blobs have +0x2e8 = 0 with bloons 2-10 px from the drop point (range 12.5), so the GetFirstBloon above returned null there (cause not visible statically) | 0x10036df97, 0x10041a051 | `run_root_tasks` / `root_task_context`: root Projectile / RBEProjectile / Harpoon tasks get `target_bloon = None` (no behavioural effect for the piles; RHS legacy context unchanged). Lightning Bolts keeps the GetFirstBloon bloon for its first bolt (open question 5) |
 
-**Red Hot Spikes keeps the old context** (`LEGACY_CONTEXT_POWERS`): it is the only track power in the golden matches,
-and every field of its pile is in the state digest. Its pile is therefore still fired without a task reference and
-with `can_hit_camo = False`, while the binary gives it camo detection like every other track power (CWeapon::Fire
-above). Fixing it is a one-line change (drop it from `LEGACY_CONTEXT_POWERS`) plus a golden regeneration. The mine
-Battles TV trace (3 RHS piles) has no camo bloon on a pile, so it cannot show the difference.
+**Red Hot Spikes gets the full context too** (2026-10-18, audit E1): its pile is fired with the weapon task reference
+and `can_hit_camo = True`, as CWeapon::Fire above gives every track power. It used to keep the old WS4 context
+(`LEGACY_CONTEXT_POWERS`, now empty: no task reference, no camo) for golden compatibility; dropping it changed only
+the `easy_vs_meta` golden (the pile's digested `task_ref` / `can_hit_camo`; no camo bloon touches a pile in that
+match). The mine Battles TV trace (3 RHS piles) has no camo bloon on a pile, so it cannot show the difference
+(recording R1 of the audit). Test: `test_red_hot_spikes_hits_camo`.
 
 **Placement** (`_track_power_placement_ok`, unchanged): the mask rule over the tower's PlacementRadius, then
 `DoesTowerOverlap`. Path-only towers (spikes, glue, acid) need a PATH pixel under the circle; `CanBePlacedAnywhere`
@@ -48,7 +49,7 @@ Red Hot Spikes.
 
 | Power | Status | Task tree | Effect as implemented | Evidence |
 |---|---|---|---|---|
-| Red Hot Spikes | DONE (unchanged template) | Projectile | 20-pierce Continual Plasma-1 pile, never expires (no lifetime, `RemoveAfterRoundStart` never read); legacy context (no camo, see §1) | ES §9.4; mine trace (3 uses) |
+| Red Hot Spikes | DONE (unchanged template) | Projectile | 20-pierce Continual Plasma-1 pile, never expires (no lifetime, `RemoveAfterRoundStart` never read); full context: hits camo (§1) | ES §9.4; mine trace (3 uses) |
 | Better / Even Better / Best Bundles | DONE | Projectile (+ audio Effect) | as RHS with `NumPersists` 30 / 40 / 50; full context: hits camo | data; same code path as RHS |
 | Spike Storm | DONE | Effect; MultiFire 200 × RandomFire(OnlyTargetPathLocations, Range 625 world) → Projectile(MotionCurve, RandomDelay 0.5); Effect | power tower at the field centre (120, 160); each shot: RandomFire seeds its Lehmer generator from the tower RNG, `FireFullRange` is cleared (path-only), up to 102 `FindNearestPath` tries within `Range − 15`; the pile flies on its curve (Speed 125 world) after its random delay and collides only once landed (`OnlyCollidePastCutOff`); 3 pierce, Continual, radius 25, Plasma 1 + MOABMauler 2, lifetime 7.5 s (strict `>`). Lead and every non-MOAB bloon are immune to MOABMauler, so a pile touching a **Lead** loses all its pierce (`TaskCanDamageBloon` on every Damage sub-task, ES §5.4). Piles can land on off-screen parts of a path. | data; ES §5.6d/§5.10 (RandomFire, MotionCurve); FirePowerTasks PlacementPosition (§1) |
 | Monkey Glue | DONE | Effect; Projectile(IgnoreStatusEffect Glue, Continual, 40) → StatusEffect Glue | blob radius = ½ untrimmed `glue_splat` height = 16.25; each non-glued bloon it touches costs 1 pierce and gets Glue (Duration 11.428, DamageRate 2.29, SpeedScale 0.5); glued bloons are ignored afterwards; no lifetime (`HasLimitedDuration` false: the game never advances its elapsed time) | park trace: the blobs' recorded `elapsed` stays 0 for 150-800 ticks |
@@ -117,7 +118,8 @@ Existing knobs used unchanged: `track_power_seed` (0, CONFIRMED), `track_power_u
 
 ## 4. Open questions
 
-1. Red Hot Spikes camo (§1): binary says it hits camo; the sim keeps camo off for golden compatibility.
+1. ~~Red Hot Spikes camo (§1): binary says it hits camo; the sim keeps camo off for golden compatibility.~~ Applied
+   2026-10-18 (camo on, full context); a trace with a camo bloon on a pile (audit recording R1) would confirm it.
 2. Juggerlanche's out-of-range shuffle slot (§2.2): needs one lldb read.
 3. The phase in which a local player's power click runs relative to `CGame::Process` (shared with every power; the
    spectator traces only show the network path).
