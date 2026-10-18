@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 import numpy as np
+from numpy.random import Generator  # the caller's seeded generator; this module never creates or seeds one
 
 TABLES_VERSION = 1
 RUSH_GAP_TICKS = 180
@@ -557,7 +558,7 @@ class OpponentPriors:
             return None
         return float(np.quantile(np.asarray(s, dtype=float), q))
 
-    def sample_reaction_delay(self, rng: np.random.Generator) -> float | None:
+    def sample_reaction_delay(self, rng: Generator) -> float | None:
         ln = self.data["reaction_delay"]["lognormal"]
         if ln is None:
             return self.reaction_delay(float(rng.random()))
