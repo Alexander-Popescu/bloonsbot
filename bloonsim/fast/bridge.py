@@ -70,6 +70,7 @@ from bloonsim.fast.static import NATIVE_MV_TYPES as _MV_TYPES, PACKAGE2_TOWER_TY
 from bloonsim.fast.static import (NATIVE_MV_KEYS as _MV_KEYS, NATIVE_PROJECTILE_PRIVATE as _PPRIV_KEYS,  # noqa: E402
                                   NATIVE_TOWER_FLAGS as _FLAG_KEYS, NATIVE_WEAPON_PRIVATE as _WPRIV_KEYS,
                                   PACKAGE4_TOWER_TYPES as _PKG4, PACKAGE5_TOWER_TYPES as _PKG5,
+                                  PACKAGE6_TOWER_TYPES as _PKG6,
                                   WAVE1_TOWER_TYPES as _WAVE1)
 
 #: [C2] Tower types whose placed instances may run on the C++ engine (stage 2: fs_targeting / fs_tasks /
@@ -84,8 +85,11 @@ from bloonsim.fast.static import (NATIVE_MV_KEYS as _MV_KEYS, NATIVE_PROJECTILE_
 #: ``BLOONSIM_NATIVE_TOWERS=all|none|Type1,Type2`` overrides it (read at every check; ``all`` = every type).
 #: [package 4] + Monkey Village (the modifier stack, auras, TowerModifier tasks: fs_modifiers.cpp).
 #: [package 5] + Banana Farm (every sequence, bank included) and the Monkey Farmer (fs_collectables.cpp).
-#: [package 2] + Boomerang, Bloonchipper, Monkey Sub, Monkey Apprentice (non-Forward movements, the bloon store).
-NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1 | _PKG4 | _PKG5 | _PKG2
+#: [package 6] + Monkey Ace and Heli Pilot (list aircraft in fs_aircraft.cpp; every compiling sequence: Ace 0/0 1/0
+#: 2/0 4/0, Heli 49 / 91 up to 3/x and x/3).
+#: [package 2] + Boomerang, Bloonchipper, Monkey Sub, Monkey Apprentice (non-Forward movements, the bloon store);
+#: the Target movement also opens Ace 3/0 and Heli 4/x aircraft (Ace 5 / 91, Heli 70 / 91 sequences compile).
+NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1 | _PKG4 | _PKG5 | _PKG6 | _PKG2
 NATIVE_TOWERS_ENV = "BLOONSIM_NATIVE_TOWERS"
 _TOWERS_ROUTED = "towers/tasks run on Python (C++ tower engine not re-synced with the 2026-10-17 trace fixes)"
 _ENV_MEMO: list[Any] = [None, None]  # (last env value, parsed)
@@ -142,8 +146,14 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
     tid = t.id
     if not tower_type_native(root.type_name):
         return tower_type_reason(root.type_name, tid)
-    if t.kind != "tower" or t.parent_id is not None or t.children:
+    if t.kind == "aircraft":
+        return _aircraft_reason(gd, side, t, root)  # [package 6] fs_aircraft.cpp
+    if t.kind != "tower" or t.parent_id is not None:
         return FallbackReason("tower_state", f"tower kind {t.kind}", tid)
+    for cid in t.children:  # [package 6] a placed tower's list aircraft are native (checked as towers)
+        c = side.towers.get(cid)
+        if c is None or c.kind != "aircraft" or c.flags.get("launched"):
+            return FallbackReason("tower_state", "tower children (sub-towers / launched aircraft)", tid)
     # [package 4] the modifier stack and auras are native (fs_modifiers.cpp)
     if t.store is not None:
         return FallbackReason("tower_state", "tower store", tid)
@@ -160,6 +170,83 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
         if ws is not None and not set(ws.private) <= _WPRIV_KEYS:
             return FallbackReason("tower_state", f"weapon private {sorted(set(ws.private) - _WPRIV_KEYS)}", tid)
     return spec_reason(gd, t.type_name, t.upgrade_seq, tid)
+
+
+def _f2(v: Any) -> bool:
+    return type(v) is tuple and len(v) == 2 and type(v[0]) is float and type(v[1]) is float
+
+
+def _air_state_ok(st: Any) -> str | None:
+    """[package 6] The AirState shapes fs_aircraft.cpp imports and exports exactly (list aircraft only)."""
+    from bloonsim.engine.aircraft import REDEPLOY
+
+    if st.custom_path is not None or st.curves != () or st.use_target_path:
+        return "launched-aircraft flight (custom path / curve flight)"
+    if st.mode == REDEPLOY:
+        return "RedeployTower flight mode"
+    if st.terminate_at_end or st.remove:
+        return "aircraft removal (TerminateAtEndOfPath)"
+    ints = (st.mode, st.prev_mode, st.path_index, st.patrol_idx, st.curve_idx)
+    if not all(type(v) is int for v in ints) or not all(type(v) is float for v in (st.dist, st.elapsed)):
+        return "aircraft field types"
+    if not all(type(v) is bool for v in (st.on_path, st.terminate_at_end, st.use_target_path, st.has_path, st.remove)):
+        return "aircraft field types"
+    if not all(_f2(v) for v in (st.vel, st.centre, st.move_target, st.join_t, st.join_d)):
+        return "aircraft vector types"
+    if type(st.patrol) is not tuple or len(st.patrol) != 2 or not all(_f2(p) for p in st.patrol):
+        return "aircraft patrol types"
+    if not all(v is None or type(v) is int for v in (st.pursuit, st.curve_target)):
+        return "aircraft target types"
+    return None
+
+
+def _aircraft_reason(gd: "GameData", side: Any, t: Any, root: Any) -> FallbackReason | None:
+    """[package 6] A placed tower's list aircraft (Monkey Ace, Heli Pilot) flies in fs_aircraft.cpp."""
+    from bloonsim.engine.aircraft import AirState
+    from bloonsim.fast.static import NATIVE_AIRCRAFT_FLAGS, SpecUnsupported, ensure_aircraft_spec
+
+    R = FallbackReason
+    tid = t.id
+    if root is t or root.kind != "tower" or root.parent_id is not None or tid not in root.children:
+        return R("tower_state", "aircraft without a placed parent tower", tid)
+    if t.flags.get("launched") or t.flags.get("parent_type") != root.type_name \
+            or tuple(t.upgrade_seq) != tuple(root.upgrade_seq):
+        return R("tower_state", "launched aircraft (LaunchAircraft)", tid)
+    if t.children or t.store is not None or t.bank is not None:
+        return R("tower_state", "aircraft children / store / bank", tid)
+    if t.lifetime_left is not None or t.round_lifetime_left is not None:
+        return R("tower_state", "aircraft lifetime", tid)
+    if not set(t.flags) <= NATIVE_AIRCRAFT_FLAGS:
+        return R("tower_state", f"aircraft flags {sorted(set(t.flags) - NATIVE_AIRCRAFT_FLAGS)}", tid)
+    st = t.flags.get("air")
+    if not isinstance(st, AirState):
+        return R("tower_state", "aircraft without flight state", tid)
+    why = _air_state_ok(st)
+    if why:
+        return R("tower_state", why, tid)
+    for ws in t.weapons:
+        if ws is not None and not set(ws.private) <= _WPRIV_KEYS:
+            return R("tower_state", f"weapon private {sorted(set(ws.private) - _WPRIV_KEYS)}", tid)
+    try:
+        ensure_aircraft_spec(gd, data_for(gd), root.type_name, tuple(root.upgrade_seq))
+    except SpecUnsupported as e:
+        return R("spec", f"{root.type_name}{tuple(root.upgrade_seq)} aircraft: {e}", tid)
+    return None
+
+
+def _air_pack(st: Any) -> tuple:
+    return (st.mode, st.prev_mode, st.path_index, st.on_path, st.dist, st.vel, st.centre, st.terminate_at_end,
+            st.move_target, st.patrol, st.patrol_idx, st.pursuit, st.use_target_path, st.curve_idx, st.curve_target,
+            st.join_t, st.join_d, st.has_path, st.elapsed, st.remove)
+
+
+def _air_unpack(t: tuple) -> Any:
+    from bloonsim.engine.aircraft import AirState
+
+    return AirState(mode=t[0], prev_mode=t[1], path_index=t[2], on_path=t[3], dist=t[4], vel=t[5], centre=t[6],
+                    terminate_at_end=t[7], move_target=t[8], patrol=t[9], patrol_idx=t[10], pursuit=t[11],
+                    use_target_path=t[12], curve_idx=t[13], curves=(), curve_target=t[14], join_t=t[15],
+                    join_d=t[16], custom_path=None, has_path=t[17], elapsed=t[18], remove=t[19])
 
 
 _COL_KINDS = ("collectable", "hover_collect", "randomfire")
@@ -199,7 +286,7 @@ def _col_task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
 
 
 def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
-    from bloonsim.fast.static import SpecUnsupported, ensure_spec
+    from bloonsim.fast.static import SpecUnsupported, ensure_ref_spec
 
     kind = getattr(task, "kind", None)
     if kind in _MOD_TASK_KINDS:
@@ -210,7 +297,7 @@ def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
         return FallbackReason("task", f"live task {getattr(task, 'kind', type(task).__name__)}")
     owner = getattr(task, "owner_tower", None)
     ref, path = task.task_ref
-    if not ref or ref[0] != "tower" or not path:
+    if not ref or ref[0] not in ("tower", "aircraft") or not path:  # [package 6] list-aircraft weapons
         return FallbackReason("task", "projectile reference", owner)
     if not tower_type_native(ref[1]):
         return tower_type_reason(ref[1], owner)
@@ -224,12 +311,12 @@ def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
     if mv.get("type") not in _MV_TYPES or set(mv) - _MV_KEYS:
         return FallbackReason("task", f"projectile movement {mv.get('type')}", owner)
     try:
-        ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
+        ensure_ref_spec(gd, data_for(gd), ref)
     except SpecUnsupported as e:
         return FallbackReason("spec", f"projectile spec: {e}", owner)
-    from bloonsim.fast.static import STATUS_SPECS, spec_key
+    from bloonsim.fast.static import STATUS_SPECS, ref_spec_key
 
-    if "gone_tower" in pr and spec_key(ref[1], tuple(ref[2])) in STATUS_SPECS:
+    if "gone_tower" in pr and ref_spec_key(ref) in STATUS_SPECS:
         # [status] a sold tower's projectile applies statuses with its GoneTower: not carried natively
         return FallbackReason("task", "projectile of a removed tower with StatusEffect tasks", owner)
     return None
@@ -476,9 +563,17 @@ def _bloons_pack(b: Any) -> tuple:
 
 
 def _tower_pack(gd: "GameData", t: Any) -> tuple:
-    from bloonsim.fast.static import ensure_spec
+    from bloonsim.fast.static import ensure_aircraft_spec, ensure_spec
 
-    spec = ensure_spec(gd, data_for(gd), t.type_name, tuple(t.upgrade_seq))
+    flags, air = t.flags, None
+    if t.kind == "aircraft":  # [package 6] the parent's list-aircraft spec; AirState as a tuple (None placeholder)
+        spec = ensure_aircraft_spec(gd, data_for(gd), t.flags["parent_type"], tuple(t.upgrade_seq))
+        if "air" in flags:
+            air = _air_pack(flags["air"])
+            flags = dict(flags)
+            flags["air"] = None
+    else:
+        spec = ensure_spec(gd, data_for(gd), t.type_name, tuple(t.upgrade_seq))
     weapons = [None if w is None else
                (w.slot, int(w.phase), w.timer, w.target, w.aim_angle, bool(w.enabled), w.ammo, w.shots_this_round,
                 w.cooldown_override, w.sequence_pos, w.private) for w in t.weapons]
@@ -486,7 +581,7 @@ def _tower_pack(gd: "GameData", t: Any) -> tuple:
     bank = None if b is None else (b.balance, b.max_money, b.interest_multiplier, b.last_round_end_balance)
     return (t.id, t.type_name, t.x, t.y, tuple(t.upgrade_seq), t.kind, t.parent_id, list(t.children), t.owner,
             t.placed_tick, t.total_spent, t.targeting, t.aim_point, t.rng_state, weapons, bool(t.modifiers_dirty),
-            bool(t.enabled), t.flags, spec, bank, _mods_pack(t.modifiers))
+            bool(t.enabled), flags, spec, bank, _mods_pack(t.modifiers), air)
 
 
 def _mods_pack(mods: Any) -> list:
@@ -582,14 +677,14 @@ def _col_task_unpack(t: tuple) -> Any:
 
 
 def _task_pack(gd: "GameData", p: Any) -> tuple:
-    from bloonsim.fast.static import ensure_spec
+    from bloonsim.fast.static import ensure_ref_spec
 
     if p.kind in _MOD_TASK_KINDS:
         return _modtask_pack(p)
     if p.kind != "projectile":
         return _col_task_pack(gd, p)
     ref, path = p.task_ref
-    spec = ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
+    spec = ensure_ref_spec(gd, data_for(gd), ref)  # [package 6] tower or list-aircraft weapon
     return (p.id, p.owner_tower, p.owner_player, spec, int(ref[3]), tuple(path), p.x, p.y, p.prev_x, p.prev_y,
             p.heading, p.speed, bool(p.alive), p.travelled, p.elapsed, p.pierce_left, bool(p.landed), p.target_bloon,
             bool(p.can_hit_camo), list(p.hit_moabs), p.private, _mods_pack(p.modifier_snapshot))
@@ -614,12 +709,12 @@ def _player_pack(p: Any) -> tuple:
     return (p.index, p.loadout, p.cash, p.income, p.lives, p.income_timer, p.income_multiplier, p.game_time,
             [(t.power, t.max_uses, t.uses, t.elapsed) for t in p.powers], p.global_power_lock,
             p.send_unlock_reducers, bool(p.game_over), p.synced_opponent_cash, p.synced_opponent_income,
-            _stats_pack(p.stats), p.net_tick_timer, p.synced_opponent_lives)
+            _stats_pack(p.stats), p.net_tick_timer, p.synced_opponent_lives, p.cursor)
 
 
 #: [C3] fs_actions.cpp PendingKind codes of the tower actions
-PA_PLACE, PA_UPGRADE, PA_SELL, PA_TARGETING, PA_AIM, PA_ABILITY, PA_COMMAND, PA_COLLECT, PA_WITHDRAW, PA_HOVER = \
-    range(3, 13)
+PA_PLACE, PA_UPGRADE, PA_SELL, PA_TARGETING, PA_AIM, PA_ABILITY, PA_COMMAND, PA_COLLECT, PA_WITHDRAW, PA_HOVER, \
+    PA_CURSOR = range(3, 14)  # [package 6] PA_CURSOR: SetCursor (fs_aircraft.cpp air_set_cursor)
 
 
 def _int(v: Any) -> bool:
@@ -679,6 +774,8 @@ def _tower_extra(sa: Any, gd: "GameData | None") -> tuple[int, tuple] | None:
         return (PA_HOVER, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
     if t is A.WithdrawBank:
         return (PA_WITHDRAW, (a.tower_id,)) if _int(a.tower_id) else None
+    if t is A.SetCursor:  # [package 6]
+        return (PA_CURSOR, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
     return None
 
 
@@ -821,6 +918,8 @@ def _tower_unpack(t: tuple) -> Any:
 
         bank = BankState(balance=t[19][0], max_money=t[19][1], interest_multiplier=t[19][2],
                          last_round_end_balance=t[19][3])
+    if t[21] is not None:  # [package 6] the flags entry holds a None placeholder: same key position
+        t[17]["air"] = _air_unpack(t[21])
     return TowerState(id=t[0], type_name=t[1], x=t[2], y=t[3], upgrade_seq=t[4], kind=t[5], parent_id=t[6],
                       children=t[7], owner=t[8], placed_tick=t[9], total_spent=t[10], targeting=t[11], aim_point=t[12],
                       rng_state=t[13], weapons=weapons, modifiers=[_mod_unpack(m) for m in t[20]],
@@ -857,6 +956,7 @@ def _player_unpack(p: Any, t: tuple) -> None:
     p.stats = _stats_unpack(t[14])
     p.net_tick_timer = t[15]
     p.synced_opponent_lives = t[16]
+    p.cursor = t[17]  # [package 6] SetCursor position (fs_aircraft.cpp apply_cursor)
 
 
 def template_like(ms: "MatchState") -> "MatchState":

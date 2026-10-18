@@ -644,6 +644,7 @@ void step_tick(State& s, bool skip_apply) {
     Ctx c(s, s.tick);
     for (auto& sd : s.sides) sd.grid.valid = false;  // StepContext.scratch is per tick
     if (!skip_apply) apply_pending_actions(c);
+    apply_cursor(s);  // match.match.apply_cursor (end of APPLY_ACTIONS; idempotent): fs_aircraft.cpp
     deliver_messages(c);
     process_round_start_timers(c);
     for (int slot = 0; slot < 2; slot++) {
@@ -653,7 +654,7 @@ void step_tick(State& s, bool skip_apply) {
         process_live_tasks(c);
         process_towers(c);
         process_spawning(c);
-        // AIRCRAFT: no aircraft on a supported field
+        process_aircraft(c);  // AIRCRAFT (engine.subtowers.process_aircraft): fs_aircraft.cpp
         clean_targets(c);
         process_profile(c);
         process_round_end_check(c);

@@ -329,6 +329,7 @@ struct Rules {
 };
 
 #include "fs_collectables.h"  // wave 2 package 5: collectables / bank / RandomFire state structs
+#include "fs_aircraft.h"      // wave 2 package 6: aircraft flight state (AirSpec, AirSt)
 
 // ---- stage 2: towers, weapons, task trees (compiled per resolved tower by bloonsim/fast/static.py) ----
 
@@ -450,6 +451,7 @@ struct WeaponSpec {
     // [package 2] UseBloonStore (CBloonStore, Bloonchipper): BloonStoreCap, else UnknownsConfig.bloon_store_default_cap
     bool use_store = false;
     i64 store_cap = 10;
+    bool forward_firing = false;  // [RE-AIR] ForwardFiring (+0xf4): fire along the tower rotation (package 6)
     BankParams bank;  // MaxMoney / InterestMultiplier (fs_collectables.h)
     std::vector<TaskNode> tasks;
 };
@@ -466,6 +468,7 @@ struct TowerSpec {
     bool has_fire_pos = false;
     double fp_a0 = 0.0, fp_r = 0.0;
     double placement_radius = 0.0;  // [status] float(tower_field PlacementRadius or 0.0): Vac pull, GoneTower
+    AirSpec air;  // package 6: an aircraft spec's flight fields (fs_aircraft.h)
     std::vector<std::unique_ptr<WeaponSpec>> weapons;  // by slot (nullptr = empty)
     TowerLife life;  // [C3] fs_actions.cpp
     const WeaponSpec* weapon(i64 slot) const {
@@ -663,6 +666,7 @@ struct Tower {
     int spec = -1;  // Data::specs index of (type_name, upgrade_seq)
     ModList mods;   // TowerState.modifiers (fs_modifiers.cpp)
     BankSt bank;    // TowerState.bank (fs_collectables.h)
+    AirSt air;      // TowerState.flags["air"] (fs_aircraft.h; the flags entry holds a None placeholder)
 };
 
 // engine.projectiles.ProjectileState (stage 2a: Forward / no movement)
@@ -786,6 +790,8 @@ struct Player {
     i64 synced_lives = 0;
     Stats stats;
     double net_tick_timer = 0;
+    bool has_cursor = false;  // PlayerState.cursor (SetCursor; fs_aircraft.cpp apply_cursor)
+    double cursor_x = 0, cursor_y = 0;
     std::vector<int> loadout_towers;  // [C3] MatchConfig.loadouts[index].towers (PlaceTower's loadout test)
 };
 

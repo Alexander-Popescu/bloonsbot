@@ -203,6 +203,16 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w);   //
 // ------------------------------------------------------------------------------------------------------------
 
 void advance_sequence(Tower& t, i64 slot);
+std::vector<i64> runnable_slots(Tower& t, const TowerSpec& ts);  // towers.runnable_slots (also the AIRCRAFT phase)
+
+// ------------------------------------------------------------------------------------------------------------
+// fs_aircraft.cpp (engine.aircraft, engine.subtowers aircraft phase; entry points in fs_aircraft.h) -- package 6
+// ------------------------------------------------------------------------------------------------------------
+
+namespace KAIR {  // interned by init_keys_air
+extern int air, rotates_to_target, AircraftSpeed;
+}
+void air_set_rotation(Tower& a, double rot);  // aircraft.set_rotation (rotation_deg + facing)
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_actions.cpp ([C3] native tower actions: match.match._do_place / _do_upgrade / ..., engine.towers lifecycle,

@@ -111,6 +111,7 @@ LONG_ZOOS = [
     ("tower:MonkeySub", 3, 26, "interchange", ("Target", "homing")),
     ("tower:Bloonchipper", 4, 28, "mine", ("ReturnToSender", "store")),
     ("tower:Bloonchipper", 4, 26, "interchange", ("ReturnToSender", "store")),
+    ("air_target", None, None, None, ("Target", "homing")),  # aircraft-fired Target projectiles (package 6)
 ]
 
 

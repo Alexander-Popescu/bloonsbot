@@ -86,6 +86,27 @@ FIXED: dict[str, Zoo] = {
                          loadout=("BoomerangThrower", "DartMonkey", "TackTower")),
     "sub_chipper": Zoo(("MonkeySub@2/2", "Bloonchipper@3/2", "MonkeySub@0/3", "Bloonchipper@4/2"), 2, 27,
                        "interchange", loadout=("MonkeySub", "Bloonchipper", "DartMonkey")),
+    # package 6 (fs_aircraft.cpp): Monkey Ace FollowPath planes (figure-8 / circle paths; 4/0 Spectre fires in
+    # sequence), Heli Pilot list aircraft in FollowPlayer (fixed movement target), Villages over aircraft
+    "ace": Zoo(("MonkeyAce", "MonkeyAce@2/0", "MonkeyAce@1/0", "MonkeyAce@4/0"), 0, 25, "park",
+               loadout=("MonkeyAce", "DartMonkey", "TackTower")),
+    "heli": Zoo(("HeliPilot", "HeliPilot@2/0", "HeliPilot@3/2", "HeliPilot@1/3"), 0, 25, "park",
+                loadout=("HeliPilot", "DartMonkey", "TackTower")),
+    "ace_paths": Zoo(("MonkeyAce", "MonkeyAce@2/0", "MonkeyAce@1/0", "MonkeyAce@4/0"), 0, 25, "park",
+                     loadout=("MonkeyAce", "DartMonkey", "TackTower"), prelude=("warm:90", "ace_path")),
+    "heli_cursor": Zoo(("HeliPilot", "HeliPilot@2/0", "HeliPilot@3/2", "HeliPilot@1/3"), 0, 25, "park",
+                       loadout=("HeliPilot", "DartMonkey", "TackTower"), prelude=("cursor",)),
+    "heli_pursuit": Zoo(("HeliPilot@2/0", "HeliPilot@2/1", "HeliPilot@3/2", "HeliPilot@0/2"), 0, 25, "park",
+                        loadout=("HeliPilot", "DartMonkey", "TackTower"), prelude=("pursuit",)),
+    "heli_lock": Zoo(("HeliPilot", "HeliPilot@2/0", "HeliPilot@3/2", "HeliPilot@1/3"), 0, 25, "park",
+                     loadout=("HeliPilot", "DartMonkey", "TackTower"), prelude=("lock",)),
+    "heli_patrol": Zoo(("HeliPilot", "HeliPilot@2/0", "HeliPilot@3/2", "HeliPilot@1/3"), 0, 25, "park",
+                       loadout=("HeliPilot", "DartMonkey", "TackTower"), prelude=("patrol",)),
+    "air_village": Zoo(("MonkeyAce@2/0", "HeliPilot@2/1", "MonkeyVillage@2/2", "HeliPilot@0/2"), 0, 26, "mine",
+                       loadout=("MonkeyAce", "HeliPilot", "MonkeyVillage")),
+    # package 2 x 6: aircraft Target projectiles (Ace 3/0 Neva-Miss darts, Heli 4/x Apache missiles)
+    "air_target": Zoo(("MonkeyAce@3/0", "HeliPilot@4/0", "MonkeyAce@3/0", "HeliPilot@4/2"), 0, 27, "park",
+                      loadout=("MonkeyAce", "HeliPilot", "DartMonkey")),
 }
 
 
@@ -200,6 +221,45 @@ def prelude_actions(gd: Any, state: Any, prelude: tuple[str, ...]) -> list[tuple
                 rt = gd.resolved(t.type_name, tuple(t.upgrade_seq))
                 if any(w is not None and w.params.get("ManuallyFired") for w in rt.weapons):
                     acts.append((p, UseAbility(t.id)))
+    acts += _flight_actions(gd, state, prelude)
+    return acts
+
+
+def _flight_actions(gd: Any, state: Any, prelude: tuple[str, ...]) -> list[tuple[int, Any]]:
+    """[package 6] Flight preludes (engine.aircraft.command through TowerCommand, match.apply_cursor via SetCursor):
+
+    * ``cursor``: SetCursor(120, 100) for both players (FollowPlayer aircraft fly to it);
+    * ``pursuit``: flight mode Pursuit on every aircraft that has it (Heli x/2+ path 1), LockInPlace on the others;
+    * ``lock``: flight mode LockInPlace and a movement target per aircraft;
+    * ``patrol``: a two-point patrol per aircraft (Heli);
+    * ``ace_path``: flight_path +1 / +2 on Ace planes (they leave their path: UpdateMotionOffPath, then rejoin)."""
+    from bloonsim.engine import aircraft as air
+    from bloonsim.match.actions import SetCursor, TowerCommand
+
+    acts: list[tuple[int, Any]] = []
+    if "cursor" in prelude:
+        acts += [(p, SetCursor(120.0, 100.0)) for p in (0, 1)]
+    for p, side in enumerate(state.sides):
+        k = 0
+        for t in side.towers.values():
+            if t.kind != "tower" or not t.children:
+                continue
+            plane = side.towers.get(t.children[0])
+            st = air.state(plane) if plane is not None else None
+            if st is None:
+                continue
+            modes = air.available_modes(gd, plane)
+            if "pursuit" in prelude and air.LOCK_IN_PLACE in modes:
+                mode = "Pursuit" if air.PURSUIT in modes else "LockInPlace"
+                acts.append((p, TowerCommand(t.id, "flight_mode", (mode,))))
+            if "lock" in prelude and air.LOCK_IN_PLACE in modes:
+                acts.append((p, TowerCommand(t.id, "flight_mode", ("LockInPlace",))))
+                acts.append((p, TowerCommand(t.id, "move_target", (40.0 + 50.0 * k, 80.0 + 40.0 * k))))
+            if "patrol" in prelude and air.PATROL in modes:
+                acts.append((p, TowerCommand(t.id, "patrol", (30.0 + 20.0 * k, 50.0, 210.0 - 20.0 * k, 280.0))))
+            if "ace_path" in prelude and st.mode == air.FOLLOW_PATH:
+                acts.append((p, TowerCommand(t.id, "flight_path", (1 + k % 2,))))
+            k += 1
     return acts
 
 
@@ -208,6 +268,11 @@ def run_prelude(gd: Any, state: Any, prelude: tuple[str, ...]) -> Any:
     from bloonsim.match.match import Match
 
     m = Match.from_state(state, gd)
+    # "warm:N": N Python ticks before the prelude's actions (aircraft already in flight)
+    warm = sum(int(x.split(":", 1)[1]) for x in prelude if x.startswith("warm:"))
+    if warm:
+        m.step(warm)
+        state = m.state
     acts = prelude_actions(gd, state, prelude)
     for p, a in acts:
         m.submit(p, [a])
