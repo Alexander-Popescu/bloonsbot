@@ -1272,6 +1272,20 @@ bool tower_actions_precheck(const State& s) {
                     nseq.push_back(a.path);
                     int idx = spec_for(d, t->type_name, nseq);
                     if (idx < 0 || !d.specs[(size_t)idx]->life.native) return false;
+                    // [package 3] the Temple upgrade: its Sacrifice (MaxShots 1, this tick's TOWERS phase) removes
+                    // the victims like a sale; a status-applying tower or projectile there would read a GoneTower
+                    // (the sale rule below) -> the tick runs on Python
+                    if (spec_has(*d.specs[(size_t)idx], TT_SACRIFICE)) {
+                        const Side& sd = s.sides[p];
+                        for (auto& o2 : sd.towers)
+                            if (o2.id != t->id && o2.spec >= 0 &&
+                                (spec_has_status(*d.specs[(size_t)o2.spec]) || status_refs_tower(sd, o2.id)))
+                                return false;
+                        for (auto& k : sd.tasks)
+                            if (k.alive && k.kind == TK_PROJECTILE && k.p.owner_tower != t->id &&
+                                spec_has_status(*d.specs[(size_t)k.p.spec]))
+                                return false;
+                    }
                     add.push_back(nseq);
                 }
                 for (auto& n : add) o->seqs.push_back(n);
