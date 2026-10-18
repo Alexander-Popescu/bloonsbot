@@ -364,17 +364,40 @@ void process_live_tasks(Ctx& c) {
 // Phase CLEAN_TARGETS (engine.tasks.clean_targets)
 void clean_targets(Ctx& c) {
     Side& side = c.s.sides[c.slot];
-    bool any_dead = false;
-    for (auto& t : side.tasks)
-        if (!t.alive) { any_dead = true; break; }
-    if (any_dead) {  // [C4a] stable in-place compaction (no new deque per tick)
-        size_t w = 0;
-        for (size_t i = 0; i < side.tasks.size(); i++) {
-            if (!side.tasks[i].alive) continue;
-            if (w != i) side.tasks[w] = std::move(side.tasks[i]);
-            w++;
+    // [C4a] stable in-place removal of the dead tasks (no new deque per tick), shifting whichever side moves fewer live
+    // tasks: toward the front (the live tasks after the first dead one) or toward the back (the live tasks before the
+    // last dead one, then the freed front slots popped). The same survivors in the same order either way.
+    std::deque<Task>& tq = side.tasks;
+    const size_t nt = tq.size();
+    size_t first = nt, last = 0, live_after_first = 0, live_before_last = 0, live_seen = 0;
+    for (size_t i = 0; i < nt; i++) {
+        if (tq[i].alive) {
+            live_seen++;
+            if (first < nt) live_after_first++;
+            continue;
         }
-        side.tasks.erase(side.tasks.begin() + (long)w, side.tasks.end());
+        if (first == nt) first = i;
+        last = i;
+        live_before_last = live_seen;
+    }
+    if (first < nt) {
+        if (live_before_last < live_after_first) {
+            size_t w = last;  // the next slot to fill, from the back
+            for (size_t i = last; i-- > 0;) {
+                if (!tq[i].alive) continue;
+                tq[w] = std::move(tq[i]);
+                w--;
+            }
+            for (size_t k = 0; k <= w; k++) tq.pop_front();
+        } else {
+            size_t w = first;
+            for (size_t i = first + 1; i < nt; i++) {
+                if (!tq[i].alive) continue;
+                tq[w] = std::move(tq[i]);
+                w++;
+            }
+            tq.erase(tq.begin() + (long)w, tq.end());
+        }
     }
     const Bloons& b = side.bloons;
     const std::vector<float>& lut = side.ms->lut;  // bloons._route_lut (route_length_lut, NaN = no route)

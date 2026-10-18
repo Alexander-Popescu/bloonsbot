@@ -89,8 +89,8 @@ static void rotate_to_face_target(Side& side, Tower& t, WeaponSt& ws, const Weap
         return;
     }
     double h = heading_to(t.x, t.y, bx, by);
-    dset(t.flags, K2::rotation_deg, Val::fl(f32(py_mod(h * RAD_TO_DEG, 360.0))));
-    dset(t.flags, K2::rot_game, Val::fl(angle_from_dir(f32(bx - t.x), f32(by - t.y))));
+    dset_fl(t.flags, K2::rotation_deg, f32(py_mod(h * RAD_TO_DEG, 360.0)));
+    dset_fl(t.flags, K2::rot_game, angle_from_dir(f32(bx - t.x), f32(by - t.y)));
 }
 
 // [tv-super] engine.weapons.weapon_sprite_draw (CWeapon::Draw @0x10036d4ae, modelled before the weapon's FindTarget)
@@ -113,7 +113,7 @@ static void weapon_sprite_draw(Side& side, Tower& t, WeaponSt& ws, const WeaponS
     } else {
         rot = f32(val_num(dget(t.flags, K2::rot_game), 0.0));
     }
-    dset(ws.priv, K2::sprite_rot, Val::fl(rot));
+    dset_fl(ws.priv, K2::sprite_rot, rot);
 }
 
 bool begin_firing(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
@@ -335,7 +335,7 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
     // [package 2] UseBloonStore (CBloonStore::Process): tower+0x261 = CanFire every tick; fires / begins only while it
     // can (fs_projectiles.cpp store_can_fire)
     bool can_store = w.use_store ? store_can_fire(c.d, side, ws, w) : true;
-    if (w.use_store) dset(t.flags, K2::can_rotate, Val::bo(can_store));
+    if (w.use_store) dset_bo(t.flags, K2::can_rotate, can_store);
     if (ws.phase == WP_WINDUP) {
         rotate_to_face_target(side, t, ws, w);
         ws.timer = f32(ws.timer + DT);
