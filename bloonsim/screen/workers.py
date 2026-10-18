@@ -35,6 +35,16 @@ def detect(side: str, unit: Any, canon: Any, exclude: Any, avoid: Any, allow_reg
     return fr.detect_bloons(unit, canon, exclude=exclude, allow_regrow=allow_regrow, avoid=avoid)
 
 
+def detect_timed(side: str, unit: Any, canon: Any, exclude: Any, avoid: Any, allow_regrow: bool
+                 ) -> tuple[list, float]:
+    """``detect`` plus the CPU milliseconds it took in this worker (load-independent cost, unlike wall time)."""
+    import time
+
+    c0 = time.thread_time()
+    out = detect(side, unit, canon, exclude, avoid, allow_regrow)
+    return out, (time.thread_time() - c0) * 1000
+
+
 def warm(_x: int = 0) -> bool:
     return "readers" in _STATE
 

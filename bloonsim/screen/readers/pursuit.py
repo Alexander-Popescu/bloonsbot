@@ -379,9 +379,10 @@ class PursuitDetector:
         for i, fam in enumerate(bank.families):
             area = float(bank.family_area[i])
             if bank.rotates.get(bank.family_type[fam]):
-                if lab is not None and nlab and cnt[i] >= 0.25 * area:
+                # 15 %: a MOAB-class bloon entering or leaving the field shows half of itself or less
+                if lab is not None and nlab and cnt[i] >= 0.15 * area:
                     per = np.bincount(lab[fg][p[i]], minlength=nlab + 1)[1:]
-                    if per.max(initial=0) >= 0.25 * area:
+                    if per.max(initial=0) >= 0.15 * area:
                         air.append(fam)
             elif cnt[i] >= max(8.0, 0.08 * area):
                 small.append(fam)

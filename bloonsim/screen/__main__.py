@@ -10,7 +10,8 @@ Offline (files only):
 Live (touch the system; never run by the test suite):
   doctor                                           (permissions, game window)
   capture   --out shot.png                         (one screenshot of the game window)
-  live      --calib calib.json --loadout ... [--seconds 30] [--live]   (estimate at 10 Hz; --live arms input)
+  live      --calib calib.json --loadout ... [--seconds 30] [--latency-log lat.jsonl]
+            (read-only: estimate at 10 Hz, print the observation latency and the reaction_delay_ticks it implies)
 """
 
 from __future__ import annotations
@@ -196,21 +197,28 @@ def cmd_live(a: argparse.Namespace) -> int:
               f"{cal.geometry.frame_size}): recalibrate")
         return 1
     cal.geometry = cal.geometry.with_window(win)
+    from bloonsim.screen.live import FreshnessLog, LiveLoop, ObservationPipeline, ThreadedCapture
+
     est = _estimator(a, cal, gd)
-    t0 = time.monotonic()
-    n = 0
+    tcap = ThreadedCapture(cap, hz=a.capture_hz)
+    fresh = FreshnessLog(path=a.latency_log, every=0)
+    pipe = ObservationPipeline(tcap, est, freshness=fresh, full_every=0)
+    def show(s: Any) -> None:  # read-only: no executor, no input
+        if s.seq % 10 == 0:
+            st = s.stages_ms()
+            print(f"{_summary(s.estimate)} | age {st['total']:.0f} ms (capture {st['capture']:.0f}, perceive "
+                  f"{st['perceive']:.0f})", flush=True)
+
+    loop = LiveLoop(pipe, None, hz=a.hz, on_frame=show)
     try:
-        while time.monotonic() - t0 < a.seconds:
-            t = time.monotonic() - t0
-            frame, win = cap.grab()
-            e = est.update(frame, t)
-            n += 1
-            if n % 10 == 0:
-                print(_summary(e), flush=True)
-            time.sleep(max(0.0, 0.1 - (time.monotonic() - t0 - t)))
+        st = loop.run(seconds=a.seconds)
     finally:
+        tcap.close()
         est.close()
-    print(f"{n} frames in {time.monotonic() - t0:.1f} s")
+        fresh.close()
+    print(f"{st.frames} frames in {st.wall_s:.1f} s ({st.hz:.1f} Hz)")
+    print("observation latency ms:", json.dumps(fresh.summary()))
+    print("reaction_delay_ticks (p90 latency, no decision / input time):", fresh.reaction_delay_ticks())
     return 0
 
 
@@ -256,6 +264,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--seconds", type=float, default=30.0)
     s.add_argument("--cli", action="store_true")
     s.add_argument("--live", action="store_true", help="(reserved) arm real input; this command only reads")
+    s.add_argument("--hz", type=float, default=10.0)
+    s.add_argument("--capture-hz", type=float, default=15.0, help="capture thread rate (overlaps perception)")
+    s.add_argument("--latency-log", default=None, help="JSON lines: per-frame capture / perceive / build ms")
     s.set_defaults(fn=cmd_live)
     a = p.parse_args(argv)
     return int(a.fn(a) or 0)

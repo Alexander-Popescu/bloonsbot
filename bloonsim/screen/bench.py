@@ -15,9 +15,10 @@ Scores (docs/io/README.md "Accuracy"):
 
 * **detections** per frame against the drawn Observation, two protocols:
   ``strict`` -- every bloon whose centre is visible (not under props layers >= 4 or HUD overlays) is truth;
-  ``visible`` -- bloons with less than ``min_visible`` of their silhouette visible (stacked under others in a
-  grouped send) are don't-care: neither a miss nor, when detected, a false positive (Caltech / CityPersons
-  protocol for heavily occluded objects). Recall, precision, type and variant (type + camo + regrow) accuracy,
+  ``visible`` -- every bloon with some of its silhouette on screen is truth (also when its centre is off-field or
+  under an overlay), and those with less than ``min_visible`` of it visible (stacked under others in a grouped
+  send, mostly outside the field) are don't-care: neither a miss nor, when detected, a false positive (Caltech /
+  CityPersons protocol for heavily occluded objects). Recall, precision, type and variant (type + camo + regrow) accuracy,
   position error; per type; for bloons at the path ends (entering or leaving the field, partly outside it: recall
   only); at 1x and at 2x speed.
 * **observation**: the same scores for the estimator's tracked Observation (what the decision layer consumes).
@@ -49,6 +50,15 @@ SEND_ROTATION = (
 #: covers more of the match than a few seconds
 BURST = 10
 BURST_GAP = 180
+
+
+def _loadavg() -> float:
+    import os
+
+    try:
+        return float(os.getloadavg()[0])
+    except (AttributeError, OSError):
+        return 0.0
 
 
 def build_match(gd: Any, map_name: str = "park", seed: int = 3, sends: int = 8) -> Any:
@@ -149,6 +159,7 @@ def run_bench(gd: Any, map_name: str = "park", frames: int = 20, scale: float = 
     per_type: dict[str, list[int]] = {}
     nums = {"cash": 0, "lives": 0, "round": 0}
     lat: list[float] = []
+    cpu_main: list[float] = []
     stages: dict[str, list[float]] = {}
     total = frames + fast_frames
     obs = None
@@ -160,8 +171,10 @@ def run_bench(gd: Any, map_name: str = "park", frames: int = 20, scale: float = 
         m.step(12 if fast else 6)  # 10 Hz of game time; 2x speed for the fast frames
         f, geo, obs = frame_at(i + 1)
         t1 = time.perf_counter()
+        c1 = time.thread_time()
         e = est.update(f, m.time - t_start)
         lat.append(time.perf_counter() - t1)
+        cpu_main.append((time.thread_time() - c1) * 1000)
         for k, v in e.timings_ms.items():
             stages.setdefault(k, []).append(v)
         me = obs.me
@@ -181,6 +194,9 @@ def run_bench(gd: Any, map_name: str = "park", frames: int = 20, scale: float = 
                     return False
                 return not (sm.extra_occluders is not None and sm.extra_occluders[iy, ix])
 
+            def drawn(b: Any, vf: dict = vf) -> bool:  # some of it on screen (its centre may be off-field / hidden)
+                return vf.get(b.id, 0.0) > 0.0
+
             def ign(b: Any, vf: dict = vf) -> bool:
                 return vf.get(b.id, 0.0) < min_visible
 
@@ -191,20 +207,20 @@ def run_bench(gd: Any, map_name: str = "park", frames: int = 20, scale: float = 
             dets = e.detections.get(side, ())
             speed = "2x" if fast else "1x"
             sc.add("strict", score_bloons(truth, dets, visible=vis))
-            sc.add("partial", score_bloons(truth, dets, visible=vis, ignore=lambda b, vf=vf: vf.get(b.id, 0.0) < 0.3))
+            sc.add("partial", score_bloons(truth, dets, visible=drawn, ignore=lambda b, vf=vf: vf.get(b.id, 0.0) < 0.3))
             for lo, hi in VIS_BUCKETS:  # recall per visibility band (everything outside the band don't-care)
                 sc.add(f"vis_{lo:.2f}-{hi:.2f}", score_bloons(
-                    truth, dets, visible=vis, ignore=lambda b, vf=vf, lo=lo, hi=hi: not lo <= vf.get(b.id, 0.0) < hi))
-            sc.add("visible", score_bloons(truth, dets, visible=vis, ignore=ign))
-            sc.add(f"visible_{speed}", score_bloons(truth, dets, visible=vis, ignore=ign))
-            sc.add("observation", score_bloons(truth, tracked.get(side, ()), visible=vis, ignore=ign))
-            sc.add(f"observation_{speed}", score_bloons(truth, tracked.get(side, ()), visible=vis, ignore=ign))
+                    truth, dets, visible=drawn, ignore=lambda b, vf=vf, lo=lo, hi=hi: not lo <= vf.get(b.id, 0.0) < hi))
+            sc.add("visible", score_bloons(truth, dets, visible=drawn, ignore=ign))
+            sc.add(f"visible_{speed}", score_bloons(truth, dets, visible=drawn, ignore=ign))
+            sc.add("observation", score_bloons(truth, tracked.get(side, ()), visible=drawn, ignore=ign))
+            sc.add(f"observation_{speed}", score_bloons(truth, tracked.get(side, ()), visible=drawn, ignore=ign))
             ends = [b for b in truth if at_end(b)]
             sc.add("path_ends", score_bloons(ends, [d for d in dets if any(
-                (d.x - b.x) ** 2 + (d.y - b.y) ** 2 <= 64 for b in ends)], visible=vis, ignore=ign))
+                (d.x - b.x) ** 2 + (d.y - b.y) ** 2 <= 64 for b in ends)], visible=drawn, ignore=ign))
             for tn in {b.type_name for b in truth}:
                 sub = [b for b in truth if b.type_name == tn]
-                s1 = score_bloons(sub, dets, visible=vis, ignore=ign)
+                s1 = score_bloons(sub, dets, visible=drawn, ignore=ign)
                 row = per_type.setdefault(tn, [0, 0, 0])
                 row[0] += s1.truth
                 row[1] += s1.matched
@@ -218,6 +234,9 @@ def run_bench(gd: Any, map_name: str = "park", frames: int = 20, scale: float = 
             tower_ok += 1
     est.close()
     lat_ms = np.array(lat[2:] or lat) * 1000
+    cm = np.array(cpu_main[2:] or cpu_main)
+    dc = stages.get("detect_cpu") or [0.0] * len(cpu_main)  # one per frame, like cpu_main
+    cd = np.array(dc[2:] or dc)
     bloons = sc.summary("visible")
     return {
         "map": map_name, "frames": frames, "fast_frames": fast_frames, "frame_size": list(f0.shape[:2]),
@@ -232,7 +251,7 @@ def run_bench(gd: Any, map_name: str = "park", frames: int = 20, scale: float = 
             "truth": sc.summary(f"vis_{lo:.2f}-{hi:.2f}")["truth"],
             "recall": sc.summary(f"vis_{lo:.2f}-{hi:.2f}")["recall"]} for lo, hi in VIS_BUCKETS},
         "bloons_by_speed": {k: sc.summary(f"visible_{k}") for k in ("1x", "2x") if f"visible_{k}" in sc.s},
-        "bloons_path_ends": sc.summary("path_ends"),
+        "bloons_path_ends": {k: v for k, v in sc.summary("path_ends").items() if k in ("truth", "recall", "type_acc")},
         "observation": sc.summary("observation"),
         "observation_by_speed": {k: sc.summary(f"observation_{k}") for k in ("1x", "2x")
                                  if f"observation_{k}" in sc.s},
@@ -243,4 +262,11 @@ def run_bench(gd: Any, map_name: str = "park", frames: int = 20, scale: float = 
         "latency_ms": {"mean": round(float(lat_ms.mean()), 1), "p95": round(float(np.percentile(lat_ms, 95)), 1),
                        "max": round(float(lat_ms.max()), 1),
                        "stages_mean": {k: round(float(np.mean(v[2:] or v)), 1) for k, v in stages.items()}},
+        # CPU per frame, which machine load inflates far less than wall time: the estimator thread (canon, HUD,
+        # tracking, towers) and the slower side's detection (its own process / thread, beside the HUD read);
+        # their sum bounds the frame's critical path on two free cores
+        "cpu_ms": {"main_mean": round(float(np.mean(cm)), 1), "detect_mean": round(float(np.mean(cd)), 1),
+                   "critical_mean": round(float(np.mean(cm + cd)), 1),
+                   "critical_p95": round(float(np.percentile(cm + cd, 95)), 1)},
+        "loadavg": round(_loadavg(), 1),
     }
