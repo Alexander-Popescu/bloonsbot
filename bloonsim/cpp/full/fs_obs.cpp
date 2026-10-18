@@ -21,6 +21,9 @@
 //        EventKind member i is visible (observation.OPPONENT_EVENT_VISIBILITY, computed by bloonsim/fast/obs.py).
 // pre_events / pre_results: the visible events / own results of the Python mirror's logs (what the last export wrote)
 //        since since_tick, already copied (or None): they precede the Sim's new events / results.
+// pre_sends (optional 6th argument, for Observation.own_field_sends): (starts_tick, bloonset) of the opponent's
+//        SEND_STARTED events on the observer's field in the mirror's log from since_tick - OWN_SEND_LOOKBACK_TICKS
+//        (observation.own_send_starts), or None.
 #include <cstring>
 
 namespace fs {
@@ -36,7 +39,7 @@ const char* const OC_NAMES[OC_N] = {"Observation", "PlayerView", "BoardView", "T
 // the fields in the order the builders below pass them (looked up by name: the declaration order may differ)
 const std::vector<const char*> OC_FIELDS[OC_N] = {
     {"player", "tick", "time", "round", "round_phase", "next_round_in", "next_income_in", "me", "opponent", "my_board",
-     "opponent_board", "send_menu", "events", "action_results", "match_over", "winner"},
+     "opponent_board", "send_menu", "events", "action_results", "match_over", "winner", "own_field_sends"},
     {"index", "cash", "income", "lives", "powers", "loadout_towers"},
     {"side", "map_side", "towers", "bloons", "collectables", "incoming_sends"},
     {"id", "type_name", "x", "y", "p1", "p2", "kind", "targeting", "ability_ready", "sell_value", "angle"},
@@ -412,6 +415,118 @@ PyObject* board(const State& s, int side_idx, PyObject* towers, PyObject* bloons
     return mk(OC_BOARD, {o_i(side_idx), o_s(s.sides[(size_t)side_idx].map_side), towers, bloons, colls, sends});
 }
 
+// ---- own_field_sends (observation.own_field_sends, exactly) ----
+// observation.OWN_SEND_LOOKBACK_TICKS
+const i64 OWN_SEND_LOOKBACK_TICKS = 1800;
+
+// observation.sent_step
+double own_sent_step(i64 q, double interval) {
+    double iv = f32(interval);
+    double dur = f32((double)q * iv);
+    return q > 0 ? f32(dur / (double)q) : 0.0;
+}
+
+// observation.sent_first_delay
+i64 own_first_delay(double step) {
+    double t = f32(-step);
+    for (i64 k = 0; k < 1000000; k++) {
+        t = f32(t + DT);
+        if (t >= step) return k;
+    }
+    return 0;
+}
+
+// observation._head_ticks lookup: ticks the head has been head, or -1
+i64 own_head_ticks(double step, i64 q, i64 rem_now, double timer_now) {
+    double t = f32(-step);
+    i64 rem = q, n = 0;
+    while (rem > 0 && n < 10000000) {
+        n++;
+        t = f32(t + DT);
+        if (t >= step) {
+            t = f32(t - step);
+            rem--;
+        }
+        if (rem <= 0) break;
+        if (rem < q && rem == rem_now && t == timer_now) return n;
+    }
+    return -1;
+}
+
+// (first_tick, bloonset, bloon, spawned, quantity, new)
+PyObject* own_entry(i64 f, int bloonset, int bloon, i64 spawned, i64 q, bool is_new) {
+    PyObject* t = PyTuple_New(6);
+    if (!t) return nullptr;
+    PyTuple_SET_ITEM(t, 0, o_i(f));
+    PyTuple_SET_ITEM(t, 1, o_s(bloonset));
+    PyTuple_SET_ITEM(t, 2, o_s(bloon));
+    PyTuple_SET_ITEM(t, 3, o_i(spawned));
+    PyTuple_SET_ITEM(t, 4, o_i(q));
+    PyTuple_SET_ITEM(t, 5, o_b(is_new));
+    return t;
+}
+
+// observation._own_field_sends: pre = the Python mirror's (starts_tick, bloonset) part (observation.own_send_starts
+// on the mirror's log, or None); the Sim's new SEND_STARTED events follow it
+PyObject* own_field_sends(const State& s, int player, i64 since, PyObject* pre) {
+    const Data& d = *s.data;
+    int opp = 1 - player;
+    i64 lo = since - OWN_SEND_LOOKBACK_TICKS;
+    std::vector<std::pair<i64, int>> starts;
+    if (pre && pre != Py_None) {
+        Py_ssize_t n = PyTuple_GET_SIZE(pre);
+        for (Py_ssize_t j = 0; j < n; j++) {
+            PyObject* it = PyTuple_GET_ITEM(pre, j);
+            if (!PyTuple_Check(it) || PyTuple_GET_SIZE(it) != 2) {
+                PyErr_SetString(PyExc_TypeError, "observation: pre_sends items must be (starts_tick, bloonset)");
+                return nullptr;
+            }
+            i64 st = PyLong_AsLongLong(PyTuple_GET_ITEM(it, 0));
+            if (st == -1 && PyErr_Occurred()) return nullptr;
+            int bs = intern(PyTuple_GET_ITEM(it, 1));
+            if (bs < 0) return nullptr;
+            starts.emplace_back(st, bs);
+        }
+    }
+    const auto& ev = s.new_events;
+    size_t i = ev.size();
+    while (i > 0 && ev[i - 1].tick >= lo) i--;
+    for (; i < ev.size(); i++) {
+        const EvRec& e = ev[i];
+        if (e.kind != K::EV_SEND_STARTED || !e.has_side || e.side != player || !e.has_player || e.player != opp)
+            continue;
+        const Val* st = dget(e.data, K::starts_tick);
+        const Val* bs = dget(e.data, K::bloonset);
+        starts.emplace_back(st && st->t == Val::INT ? st->i : e.tick,
+                            bs && bs->t == Val::STR ? bs->s : intern(std::string("")));
+    }
+    const auto& sq = s.sides[(size_t)player].spawner.send_queue;
+    bool has_head = !sq.empty() && sq[0].has_sender && sq[0].sender == opp;
+    if (has_head && !starts.empty()) starts.pop_back();  // the head's own SEND_STARTED
+    std::vector<PyObject*> out;
+    for (auto& [st, bs] : starts) {
+        auto it = d.send_index.find(bs);
+        if (it == d.send_index.end()) continue;
+        const SendDef& sd = d.sends[(size_t)it->second];
+        i64 f = st + own_first_delay(own_sent_step(sd.quantity, sd.interval));
+        if (since <= f && f < s.tick) out.push_back(own_entry(f, bs, sd.bloon, sd.quantity, sd.quantity, true));
+    }
+    if (has_head) {
+        const WaveRuntime& w = sq[0];
+        auto it = d.send_index.find(w.bloonset);
+        if (it != d.send_index.end()) {
+            const SendDef& sd = d.sends[(size_t)it->second];
+            i64 spawned = sd.quantity - w.remaining_count;
+            if (spawned >= 1) {
+                i64 n = own_head_ticks(w.interval, sd.quantity, w.remaining_count, w.timer);
+                i64 f = n >= 0 ? s.tick - n + own_first_delay(w.interval) : -1;
+                out.push_back(own_entry(f, w.bloonset, sd.bloon, spawned, sd.quantity, f >= since && f >= 0));
+            }
+        }
+    }
+    return tup(out);
+}
+
 }  // namespace
 
 // _cfull.obs_register({"classes": {name: (cls, field names)}, "EventKind": cls, "RejectReason": cls})
@@ -520,8 +635,13 @@ PyObject* obs_build(const State& s, PyObject* const* args, Py_ssize_t nargs) {
         PyErr_SetString(PyExc_RuntimeError, "observation: call _cfull.obs_register first (bloonsim/fast/obs.py)");
         return nullptr;
     }
-    if (nargs != 5) {
-        PyErr_SetString(PyExc_TypeError, "observation(player, vis, since_tick, pre_events, pre_results)");
+    if (nargs != 5 && nargs != 6) {
+        PyErr_SetString(PyExc_TypeError, "observation(player, vis, since_tick, pre_events, pre_results[, pre_sends])");
+        return nullptr;
+    }
+    PyObject* pre_sends = nargs == 6 ? args[5] : Py_None;
+    if (pre_sends != Py_None && !PyTuple_Check(pre_sends)) {
+        PyErr_SetString(PyExc_TypeError, "observation: pre_sends must be a tuple or None");
         return nullptr;
     }
     long pl = PyLong_AsLong(args[0]);
@@ -635,7 +755,8 @@ PyObject* obs_build(const State& s, PyObject* const* args, Py_ssize_t nargs) {
                        o_f(py_max0(s.data->rules.give_cash_timer - me_p.income_timer)), me, opponent, my_board,
                        opp_board, send_menu(s, player), visible_events(s, player, mask, since, pre_ev),
                        own_results(s, player, since, pre_res), o_b(s.result.set),
-                       (s.result.set && s.result.has_winner) ? o_i(s.result.winner) : o_none()});
+                       (s.result.set && s.result.has_winner) ? o_i(s.result.winner) : o_none(),
+                       own_field_sends(s, player, since, pre_sends)});
 }
 
 // (tick, round, result | None, (lives0, lives1), (cash0, cash1), (income0, income1), rejected): result =

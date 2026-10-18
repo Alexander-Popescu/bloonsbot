@@ -144,10 +144,10 @@ class SearchPlayer(ScriptedPlayer):
         self.act_wall: list[float] = []
 
     def bind_match(self, match: Any, index: int) -> None:
-        """Privileged handle, used only to build the belief state (:mod:`.belief`, which scrubs what a player cannot
-        see; the legacy :mod:`.opponent` model also reads the sends that start on our field, the default
-        :class:`~bloonsim.decision.belief.OpponentBelief` reads only the Observation). Decisions never read the
-        opponent's true values from it (lives and powers come from the Observation through the opponent model)."""
+        """Privileged handle (B4a): passed only to :func:`.belief.belief_from_match` (the scrubbed fork state) and
+        :func:`.belief.audit_from_match` (diagnostics); no other code under ``bloonsim/decision/`` reads it
+        (tests/decision/test_decision.py runs a headless match with a guarded handle). Everything a decision reads
+        comes from the Observation (lives, powers, the waves on our track: ``own_field_sends``)."""
         self._match = match
         self._me = index
 
@@ -193,7 +193,9 @@ class SearchPlayer(ScriptedPlayer):
             raise RuntimeError("SearchPlayer.act called before reset")
         self._ingest(obs)
         if self.model is not None:
-            self.model.update(obs, self._match.state if self._match is not None else None)
+            self.model.update(obs)
+        if self.reactions is not None:
+            self.reactions.observe(obs)  # every observation: the waves seen on our track (own_field_sends)
         if obs.match_over or obs.tick < self._next_think:
             return ()
         self._next_think = obs.tick + max(1, self.cfg.think_every_ticks)
@@ -242,9 +244,14 @@ class SearchPlayer(ScriptedPlayer):
 
     # ------------------------------------------------------------------ thinks
     def _belief(self) -> Any:
-        from bloonsim.decision.belief import build_belief
+        from bloonsim.decision.belief import belief_from_match
 
-        return build_belief(self._match.state, self._gd_(), self._me, self.model, self.scfg)
+        return belief_from_match(self._match, self._gd_(), self._me, self.model, self.scfg)
+
+    def _audit(self) -> None:
+        from bloonsim.decision.belief import audit_from_match
+
+        audit_from_match(self.model, self._match)
 
     def _record(self, kind: str, obs: "Observation", n0: int, outcome: str, t0: float) -> None:
         st = self._executor.stats
@@ -271,7 +278,7 @@ class SearchPlayer(ScriptedPlayer):
             t0 = time.perf_counter()
             n0 = len(self._executor.stats.history)
             belief = self._belief()
-            self.model.audit(self._match.state)
+            self._audit()
             opp_cash = self.model.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs)
             rep = threat_check(belief, gd, me, cfg, self._executor, opp_cash=opp_cash,
                                opp_income=self.model.income_hi(belief))
@@ -377,7 +384,7 @@ class SearchPlayer(ScriptedPlayer):
         if self.reactions is None:
             return []
         before = len(self.reactions.log)
-        acts = self.reactions.live(obs, self._match.state if self._match is not None else None)
+        acts = self.reactions.live(obs)
         for entry in self.reactions.log[before:]:
             if not entry.what.startswith("arm"):
                 self.orders.append(f"t{entry.tick} r{obs.round} react {entry.what}")
@@ -395,7 +402,7 @@ class SearchPlayer(ScriptedPlayer):
         me = obs.player
         t0 = time.perf_counter()
         belief = self._belief()
-        self.model.audit(self._match.state)
+        self._audit()
         opp_cash = self.model.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs)
         plans = opponent_plans(belief, me, gd, cash=opp_cash, income=self.model.income_hi(belief), belief=self.model,
                                spacing_options=cfg.vuln_spacings, max_plans=cfg.vuln_plans,

@@ -118,9 +118,12 @@ def plan_named(gd, ms, cash, key, n=16):
     return hit[0], plans
 
 
-def setup(gd, kind, cash, *, min_rbe=20.0):
+def setup(gd, kind, cash, *, min_rbe=20.0, track_fraction=None):
     ms = board(gd, kind)
-    pol = ReactionPolicy(gd, ME, ReactionConfig(min_rbe=min_rbe))
+    cfg = ReactionConfig(min_rbe=min_rbe)
+    if track_fraction is not None:
+        cfg = ReactionConfig(min_rbe=min_rbe, track_fraction=track_fraction)
+    pol = ReactionPolicy(gd, ME, cfg)
     vf = VulnForker(ms, ME, gd, attacker_cash=cash, tolerance=0, next_decision=ms.tick, period=PERIOD)
     cat = {r.key: r for r in reaction_catalogue(vf._ms, gd, ME, pol.cfg)}
     return ms, pol, vf, cat
@@ -146,7 +149,6 @@ def play(gd, vf, plan, reactions, cfg, end_tick):
     pol = ReactionPolicy(gd, ME, cfg)
     pol.arm(reactions, st.tick)
     dp = PolicyPlayer(pol)
-    dp.bind_match(m)
     slots = (PlayerSlot(player=PlanSender(plan), decision_period_ticks=1),
              PlayerSlot(player=dp, decision_period_ticks=PERIOD))
     start_players(m, slots)
@@ -174,8 +176,14 @@ def assert_fork_equals_play(gd, vf, pol, plan, rs):
 # reactions that hold (and one that does not)
 # ------------------------------------------------------------------------------------------------------------------
 
+#: Red Hot Spikes spot for the "rhs" board: since the trigger is the first bloon on our track (B4a, not the wave
+#: becoming queue head ~1 s earlier), the default 0.85 of the route is reached too late for the 6xWhite rush (2 lives
+#: lost); at 0.7 it holds it, and nothing else does
+RHS_TRACK = 0.7
+
+
 def test_held_only_with_red_hot_spikes(gd):
-    ms, pol, vf, cat = setup(gd, "rhs", 1100.0)
+    ms, pol, vf, cat = setup(gd, "rhs", 1100.0, track_fraction=RHS_TRACK)
     assert "RedHotSpikes" in cat and "Boost" not in cat  # Tower Boost used up: not executable, not offered
     plan, _ = plan_named(gd, ms, 1100.0, "6xWhiteSpaced1+r|allout")
     res = all_singles(vf, pol, plan, cat, ms.tick)
@@ -229,7 +237,7 @@ def test_fork_equals_played_match_boost_dependent(gd):
 
 
 def test_fork_equals_played_match_rhs_and_sell_buy(gd):
-    ms, pol, vf, cat = setup(gd, "rhs", 1100.0)
+    ms, pol, vf, cat = setup(gd, "rhs", 1100.0, track_fraction=RHS_TRACK)
     plan, _ = plan_named(gd, ms, 1100.0, "6xWhiteSpaced1+r|allout")
     assert assert_fork_equals_play(gd, vf, pol, plan, (cat["RedHotSpikes"],)).held
     assert not assert_fork_equals_play(gd, vf, pol, plan, (cat["target:Strong"],)).held

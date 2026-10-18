@@ -460,7 +460,8 @@ class Rollout:
                 if why is None:
                     ev, res = self._mirror_logs()
                     pe, pr = obs.mirror_parts(ev, res, player, vis, since_tick) if (ev or res) else (None, None)
-                    o = sim.observation(player, obs.vis_pack(vis), since_tick, pe, pr)
+                    o = sim.observation(player, obs.vis_pack(vis), since_tick, pe, pr,
+                                        obs.mirror_sends(ev, player, since_tick))
                     if not isinstance(o, str):
                         return o
                     why = FallbackReason("observation", o)

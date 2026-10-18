@@ -27,7 +27,7 @@ vulnerabilities, as an always-on instant-win condition next to optimal play. Con
 **One decision tick, in priority order:**
 
 ```
-Observation (+ bloons appearing on our track)
+Observation (incl. own_field_sends: the opponent's waves on our track)
   -> belief            cash interval, eco, banks, powers + cooldowns, queued sends, view latency
   -> kill finder       enumerate_sends(our cash, our powers)      forked vs their board, their reactions
   -> vuln finder       enumerate_sends(their cash bound, powers)  forked vs our board, our reactions
@@ -66,7 +66,7 @@ exact questions for the simulator; the third is what the tuned scripted plan alr
 the `meta` `ScriptedPlayer` plan (reflex layer and fallback) steered by fork-rollout searches:
 
 ```
-             Observation (+ SEND_STARTED on our own track)
+             Observation (own_field_sends: the waves on our own track)
                       |
         OpponentModel (cash/income ledger)          belief = scrubbed clone of the match
                       |                                      |
@@ -311,8 +311,9 @@ scripted reflexes (`ScriptedPlayer._powers`) are off when the finder is on.
 
 **The policy** (`ReactionPolicy.decide(ReactionView)`, called at the player's decision ticks, live and in forks):
 
-* *trigger*: each opponent send that started spawning on our field adds its RBE to a window of `react_window_s`
-  (8 s); the policy triggers at the first decision where the window reaches the arming's gate, or our lives dropped
+* *trigger*: each opponent send whose first bloon appeared on our track (`Observation.own_field_sends` entries
+  flagged `new`, read from every observation by `ReactionPolicy.observe`; §3 "Observation") adds its RBE to a window
+  of `react_window_s` (8 s); the policy triggers at the first decision where the window reaches the arming's gate, or our lives dropped
   since the previous decision (`react_on_leak`). The gate is `max(react_min_rbe, react_gate_frac x RBE of the
   smallest judged rush)` (60 RBE floor, half the smallest rush), set per arming, so eco sends do not fire reactions;
 * *delay*: actions go out `react_delay_s` (0.25 s) after the trigger, at the decision cadence, stamped like the
@@ -329,9 +330,14 @@ scheduled rushes: the forks assume we spend on nothing else during the rush.
 
 **Fork** (`VulnForker`, a `KillFinder` on our field: the opponent kept alive and paying with the belief's cash
 bound at the plan's exact purchase ticks, a `queue_full` refusal retried on the next tick, Bloon Boost at its tick,
-the B1 horizon). At every decision tick the forker builds the policy's view natively: our lives, and the waves that
-started on our field since the previous decision, from the FIFO queue arithmetic (`started = arrived - (queue
-length - 1)`, `arrived` = waves present at the fork point + accepted sends - sends in flight) with each wave's RBE.
+the B1 horizon). At every decision tick the forker builds the policy's view: our lives, and the waves whose first
+bloon appeared on our track before that tick, exactly what the live player's `own_field_sends` lists at the same
+tick: the waves that left the queue (`popped = arrived - queue length`, `arrived` = waves present at the fork point
++ accepted sends - sends in flight; waves never interleave, so they are counted in arrival order) plus the head once
+it has spawned (its `remaining_count` read from the exported state, ~0.12 ms; while it has not, its first spawn tick
+is predicted with the float32 recurrence and the state is read again only at the first decision after it, so about
+one export per wave; with an interval spawn modifier, not in Boosts Only, every decision reads it). A wave at the fork
+point counts as already seen when its first bloon is out (`_first_spawned`), as the belief keeps it.
 Verdict: `dead`, `broken` (more than `tolerance + allowance` lives lost: the fork stops there), `held` (rush gone with
 at most that), `unresolved`, `error` (a tick needed Python). `allowance` is the no-rush baseline fork's natural leaks
 over the longest plan horizon (`VulnReport.baseline_lost`; a baseline death is `already`). Tolerance in the player:
@@ -376,10 +382,17 @@ ticks of every reaction action equal the played match's when a `PolicyPlayer` de
 groups boosted: broken without, held with Tower Boost, both identical), the Red Hot Spikes rush and the
 sell-and-upgrade rush.
 
-**Limits.** The live trigger reads `SEND_STARTED` on our own field from the match (the fact of bloons appearing on
-our track, as the legacy opponent model did); the Observation-only source is the belief's inferred waves
-(`sendinfer`), which appear at the first spawn, a few ticks after the head start the fork sees: switching needs the
-forker to time waves by their first spawn. The fork assumes the base plan spends nothing between the think and the
+**Trigger timing (2026-10-18, B4a).** Until then the live trigger read `SEND_STARTED` (the wave becoming queue
+head) from the match; it now reads the Observation (`own_field_sends`), so a wave counts at the first decision after
+its first bloon, later than before by the send's first-spawn delay (`2 x step`: 5 ticks for PinkGroup1, 59 for
+WhiteSpaced1, 71 for BlackSpaced1, up to 719 for ZOMGSpaced1), rounded to the 6-tick cadence. Fork and live player
+both register a wave at the same decision tick (the forker models the same cadence), so the acceptance test's
+reaction ticks stay identical between fork and play. Measured consequence on the `rhs` board: Red Hot Spikes at the
+default 0.85 of the route now comes too late for `6 x White+r` (2 lives lost instead of 0); at 0.7 it holds it (the
+test uses 0.7). The default spot (`red_hot_spikes.path_fraction` of the strategy) is worth re-tuning for the later
+trigger.
+
+**Limits.** The fork assumes the base plan spends nothing between the think and the
 rush. Reaction actions are fixed at think time (a tower sold or upgraded since makes an action fail, never a different
 one). The armed set is one per think; two rushes needing different reactions get the one covering more of them.
 
@@ -388,7 +401,7 @@ one). The armed set is one per think; two rushes needing different reactions get
 | Module | Role |
 |---|---|
 | `config.py` | `SearchConfig`: work budgets (forks, horizons), margins, periods; presets and `"name,key=value"` overrides |
-| `opponent.py` | `OpponentModel` (legacy, `SearchConfig.belief="ledger"`): point estimate from observable facts plus `SEND_STARTED` events read from the match |
+| `opponent.py` | `OpponentModel` (legacy, `SearchConfig.belief="ledger"`): point estimate from observable facts; sends from `Observation.own_field_sends` (plain price) |
 | `belief.py` | `OpponentBelief` (default): cash / income intervals, banks, farms, powers with a ready window, view latency, from the Observation only (§"Belief and checkpoints"); `build_belief`: clone of the true state with every hidden item replaced (opponent cash/income -> upper bounds, bank balances zeroed, lives -> last observed value, power trackers -> from the activations seen; of the sends against us only the visible spawning wave is kept) |
 | `sendinfer.py` | `SendInference`: the sends the opponent bought, inferred from the bloons appearing on our track (natural schedule removed): candidates, price / eco range, purchase window |
 | `checkpoints.py` | `reserve_schedule(belief, bot_plan)` -> `Checkpoint`s (round, opponent bound, strongest rushes, held / steps needed / reserve / deadline), `reserve_at` = R(t); `judge=` takes the vulnerability finder's verdict |
@@ -419,10 +432,52 @@ the `Observation`, through the opponent model, never from the true state (2026-1
   (identical to the true trackers in a meta-vs-meta check, 27 samples to round 14).
 
 Since 2026-10-18 the opponent belief (`OpponentBelief`) reads only the `Observation`: the sends come from the
-bloons appearing on our track (`sendinfer.py`), not from `SEND_STARTED` events (the legacy `OpponentModel` still
-does, `SearchConfig.belief="ledger"`). Simplifications kept: opponent tower targeting and bloon health are not
+bloons appearing on our track (`sendinfer.py`), not from `SEND_STARTED` events; the legacy `OpponentModel`
+(`SearchConfig.belief="ledger"`) and the reaction policy read `own_field_sends` (below). Simplifications kept: opponent tower targeting and bloon health are not
 scrubbed; the opponent's board is read from its authoritative field, not a lagging mirror
 (`UnknownsConfig.network_latency_s` = 0; the belief's `latency_s` hook widens its bound when it is not).
+
+**B4a rule (enforced 2026-10-18).** Nothing under `bloonsim/decision/` reads the match or its state except the two
+gateways of `belief.py` (`belief.PRIVILEGED_READERS`): `belief_from_match` (the scrubbed fork state of
+`build_belief`: forks need a whole state; every hidden item is replaced there by an Observation-only estimate) and
+`audit_from_match` (the model's diagnostics against the true values, reported, never read by a decision).
+`SearchPlayer.bind_match` stores the handle only to pass it to those two. Enforced by
+`tests/decision/test_decision.py`: a static audit (no `x._match.<attr>`, no `.events.since`, `match.state` only in
+the gateways) and a headless match (SearchPlayer with the vulnerability finder against meta's rushes, default and
+ledger belief) whose bound match is a guard that records every attribute read from a decision frame outside the
+gateways (the player swallows search exceptions, so the guard records, then the test asserts none). The previous
+B4a tests (`test_decision_horizon.py` (d)) only called `_kill_signature` with a stub match and `build_belief` on a
+state, never a whole player: they could not see the reaction policy's `self._match.state` read in `_react` (added
+by B3) nor the ledger's `ms.events.since` (documented as an allowed exception at the time).
+
+**Observation fields the decision layer adds (2026-10-18).** `Observation.own_field_sends` (`match/observation.py`
+`own_field_sends`; native: `fs_obs.cpp` `own_field_sends`, equal field by field in
+`tests/fast/test_observation_native.py` and `tests/decision/test_own_field_sends.py`): the opponent's sends a player
+sees on its own track, visible under every `VisibilityConfig` (own field). A flat tuple of small tuples, one per wave:
+
+| index | name | type | meaning |
+|---|---|---|---|
+| 0 | `first_tick` | int | tick of the wave's first bloon on our track (`-1` when not derivable: an interval spawn modifier, not in Boosts Only) |
+| 1 | `bloonset` | str | the send (identified from its bloon type and spacing; the menu is common knowledge) |
+| 2 | `bloon` | str | its bloon type (`gd.send(bloonset).bloon`) |
+| 3 | `spawned` | int | bloons spawned so far (`quantity` once it finished) |
+| 4 | `quantity` | int | the send's bloon count (count and spacing follow from the bloonset) |
+| 5 | `new` | bool | its first bloon appeared since the previous observation: `since_tick <= first_tick < tick` |
+
+Entries, in this order: every wave that finished spawning and whose first spawn is in `[since_tick, tick)` (`new`,
+`spawned = quantity`; a single-bloon send starts and leaves the queue between two observations), then the wave
+spawning now (the queue head, once `spawned >= 1`; `new` only in the first observation after its first spawn). So
+each wave is listed `new` exactly once, at the first observation after its first bloon. Sources: the queue head
+(`remaining_count`, `interval`, `timer`: its first tick is `tick - n + first_delay(interval)`, `n` = ticks it has been
+head, looked up from `(remaining_count, timer)` on the fresh-wave float32 recurrence) and the opponent's
+`SEND_STARTED` events on our field from `since_tick - OWN_SEND_LOOKBACK_TICKS` (1800 ticks, >= the longest first
+delay 719 + 1, checked by a test) without the head's own event (the latest one): `first_tick = starts_tick +
+first_delay(step)`, `step = f32(f32(q x f32(Interval)) / q)`, `first_delay` = ticks from `timer = -step` until `timer
+>= step` (`sent_first_delay`). Native path: `Sim.observation` takes an optional sixth argument, the mirror log's
+`(starts_tick, bloonset)` part (`fast/obs.py` `mirror_sends`); the Sim's new events follow it. Camo / regrow are not
+in the entry (a popped wave's flags are only in its SEND_QUEUED event, possibly long before); they are visible on
+the bloons themselves (`my_board.bloons`). The screen perception (`bloonsim/screen/`) does not fill the field yet
+(default `()`).
 
 ## 4. Determinism and latency
 

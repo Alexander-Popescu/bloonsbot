@@ -308,6 +308,11 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   opponent power trackers derived from observed activations, goldens regenerated for the config change only).
   Nothing under `bloonsim/decision/` reads match state outside the Observation; a test with the opponent fields
   hidden runs. `VisibilityConfig` still to be reconciled with the real client (`FEATURE_QUEUE.md` §2, E1).
+  2026-10-18 (`dec-obs-events`): B3's reaction trigger and the ledger model still read `SEND_STARTED` from the match;
+  now `Observation.own_field_sends` (the opponent's waves on our track, first-spawn tick; Python and `fs_obs.cpp`
+  builders equal) feeds them, the forker times waves by their first spawn at the same decision ticks (B3 acceptance:
+  identical reaction ticks), and B4a is enforced by a static audit plus a headless match with a guarded match handle
+  (only `belief_from_match` / `audit_from_match` may read it). `docs/decision/DESIGN.md` §3.
 - **B6 Priced insurance instead of a lives tolerance: retired 2026-10-18.** The tolerance goes in B9; whether a leak
   is acceptable is decided by B10's best-response constraint, not by P(rush) x cost(rush) with a hand-set prior.
   Opponent priors (D5) order the search; they do not license a leak.
