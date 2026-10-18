@@ -25,11 +25,11 @@ if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
 
 #: fs_powers.h PowKind
-PW_TOWER, PW_TRACK_PLACED, PW_SABOTAGE = 1, 2, 3
+PW_TOWER, PW_TRACK_PLACED, PW_SABOTAGE, PW_ECONOMY, PW_ECO_OPP = 1, 2, 3, 4, 5
 #: live-task kinds of power tasks run by fs_powers.cpp (bridge: _task_reason / _task_pack / _task_unpack)
-TASK_KINDS: frozenset[str] = frozenset({"sabotage_profile"})
-#: NetMessage kinds of power activations fs_powers.cpp delivers (bridge.check_supported)
-NET_KINDS: frozenset[str] = frozenset({"sabotage_power"})
+TASK_KINDS: frozenset[str] = frozenset({"sabotage_profile", "income_over_time", "cash_per_pop", "cash_for_leaks"})
+#: NetMessage kinds fs_powers.cpp delivers (bridge.check_supported)
+NET_KINDS: frozenset[str] = frozenset({"sabotage_power", "power_effect", "opponent_bloon_leaks"})
 #: weapon-target modes power_context scans with (other modes leave the weapon without a target)
 _TARGET_MODES = ("First", "Last", "Close", "Strong")
 
@@ -100,6 +100,10 @@ def compile_power_spec(gd: "GameData", name: str) -> dict[str, Any]:
             raise SpecUnsupported(f"{name}: legacy context with non-projectile root tasks")
     elif cat == "Sabotage" and pd.targeting_side == "Opponent" and mode in ("InstantUse", "TargetTower"):
         kind, ref = PW_SABOTAGE, ()  # sab.post_activation; on_message -> _fire_power_tasks (no reference)
+    elif cat == "Economy" and mode == "InstantUse" and pd.targeting_side in ("Self", "Opponent"):
+        # Self: the generic branch (_fire_power_tasks on the caster's field, no tower); Opponent: "power_effect" +
+        # _fire_mirror_tasks (match.powers.activate_power)
+        kind, ref = (PW_ECONOMY if pd.targeting_side == "Self" else PW_ECO_OPP), ()
     else:
         raise SpecUnsupported(f"{name}: category {cat} / PlacementMode {mode} / TargetingSide {pd.targeting_side} "
                               f"not ported")
@@ -268,31 +272,86 @@ def task_reason(gd: "GameData", t: Any) -> str | None:
         if not all(type(getattr(t, k)) is bool for k in _PROFILE_BOOLS):
             return "sabotage_profile field types"
         return None
-    return f"live task {t.kind}"
+    fields = _ECO_FIELDS.get(t.kind)
+    if fields is None:
+        return f"live task {t.kind}"
+    for name, typ in fields:
+        if type(getattr(t, name)) is not typ:
+            return f"{t.kind} field types"
+    if t.remove_on_round_end:
+        return f"{t.kind} remove_on_round_end"
+    if t.kind == "cash_per_pop":
+        if t.children != ():
+            return "cash_per_pop sub-tasks"
+        if type(t.origin) is not tuple or len(t.origin) != 2 or not all(type(v) is float for v in t.origin):
+            return "cash_per_pop origin"
+    return None
+
+
+#: powers_economy live states: the fields fs_powers.cpp carries (with their Python types), tuple order after the kind
+_ECO_FIELDS: dict[str, tuple[tuple[str, type], ...]] = {
+    "income_over_time": (("id", int), ("owner_player", int), ("num_persists", int), ("duration_time", float),
+                         ("end_round", int), ("multiplier", float), ("power", str), ("elapsed", float),
+                         ("alive", bool), ("remove_on_round_end", bool)),
+    "cash_per_pop": (("id", int), ("owner_player", int), ("amount", float), ("duration", float), ("cap", float),
+                     ("given", float), ("elapsed", float), ("capped", bool), ("power", str), ("origin", tuple),
+                     ("alive", bool), ("remove_on_round_end", bool)),
+    "cash_for_leaks": (("id", int), ("owner_player", int), ("reporter", bool), ("duration_leaks", int),
+                       ("duration_time", float), ("end_round", int), ("money_per_leak", float),
+                       ("money_per_rbe", float), ("money_cap", float), ("income_per_leak", float),
+                       ("income_per_rbe", float), ("income_cap", float), ("power", str), ("money_given", float),
+                       ("income_given", float), ("batch_leaks", int), ("batch_rbe", int), ("timer", float),
+                       ("elapsed", float), ("total_leaks", int), ("alive", bool), ("remove_on_round_end", bool)),
+}
 
 
 def task_pack(t: Any) -> tuple:
+    if t.kind != "sabotage_profile":
+        return (t.kind,) + tuple(getattr(t, name) for name, _ in _ECO_FIELDS[t.kind])
     return (t.kind, t.id, t.task_type, t.player, t.power, t.caster, t.duration_time, t.duration_round, t.end_round,
             t.elapsed, t.disable_abilities, t.disable_powers, t.disable_selling, t.multiplier, t.source_mask, t.alive)
 
 
 def task_unpack(t: tuple) -> Any:
+    from bloonsim.engine.tasks import powers_economy as eco
     from bloonsim.engine.tasks.powers_sabotage import SabotageProfileTask
 
+    if t[0] != "sabotage_profile":
+        cls = {"income_over_time": eco.IncomeOverTimeState, "cash_per_pop": eco.CashPerPopState,
+               "cash_for_leaks": eco.CashForLeaksState}[t[0]]
+        kw = {name: v for (name, _), v in zip(_ECO_FIELDS[t[0]], t[1:])}
+        if t[0] == "cash_per_pop":
+            kw["children"] = ()
+        return cls(kind=t[0], **kw)
     return SabotageProfileTask(id=t[1], task_type=t[2], player=t[3], power=t[4], caster=t[5], duration_time=t[6],
                                duration_round=t[7], end_round=t[8], elapsed=t[9], disable_abilities=t[10],
                                disable_powers=t[11], disable_selling=t[12], multiplier=t[13], source_mask=t[14],
                                kind="sabotage_profile", alive=t[15])
 
 
+def native_price_modifier(m: Any) -> bool:
+    """A live spawn modifier of a power-fired ApplyBloonSpawnModifier fs_powers.cpp creates (Budget Bloons:
+    PlayerSent, unlimited, speed / interval / health 1.0, only the send price / eco factor keys besides the
+    native ones); match.sends.quote's factors run in fs_match.cpp do_send."""
+    from bloonsim.fast.static import SPAWN_MOD_KEYS
+
+    return (m.affects == 4 and m.persists == -1 and m.speed_multiplier == 1.0 and m.interval_multiplier == 1.0
+            and m.health_multiplier == 1.0 and m.affects_children is True and set(m.params) <= SPAWN_MOD_KEYS)
+
+
 def message_reason(gd: "GameData", m: Any) -> str | None:
     """None when fs_powers.cpp delivers the power NetMessage ``m`` exactly."""
     p = m.payload
+    if m.kind == "opponent_bloon_leaks":
+        if not isinstance(p, dict) or list(p) != ["leaks", "rbe"] or not all(type(v) is int for v in p.values()):
+            return f"net message {m.kind} payload"
+        return None
     name = p.get("power") if isinstance(p, dict) else None
     pd = gd.powers.get(name) if isinstance(name, str) else None
-    if pd is None or pd.category != "Sabotage":
+    if pd is None or pd.category != ("Sabotage" if m.kind == "sabotage_power" else "Economy"):
         return f"net message {m.kind} payload"
-    if list(p) != ["power", "caster", "target", "x", "y", "target_tower_id"]:
+    keys = ["power", "caster", "target", "x", "y"] + (["target_tower_id"] if m.kind == "sabotage_power" else [])
+    if list(p) != keys:
         return f"net message {m.kind} payload keys"
     if not all(type(p[k]) is int for k in ("caster", "target")) or \
             not all(p[k] is None or type(p[k]) in (int, float) for k in ("x", "y")):

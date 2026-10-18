@@ -397,8 +397,9 @@ void fire_tower_modifier(Ctx& c, const TaskNode& n, TCtx& t) {
     m.seen.clear();
     for (auto& tw : side.towers) m.seen.push_back(tw.id);
     for (i64 id : targets) add_to_tower(c, m, *side.tower(id));
+    i64 mid = m.id;
     add_live_task(c, side, std::move(task));
-    // RoundDuration (power tasks only) is refused by the spec compiler
+    if (s.round_duration > 0) pw_attach_round_duration(c, side, mid, t, s.round_duration);  // [package 8] fs_powers
 }
 
 // ------------------------------------------------------------------------------------------------------------
@@ -615,6 +616,8 @@ bool modnode_from(PyObject* d, TaskNode* n) {
     if (!ok) return false;
     if (PyObject* mm = PyDict_GetItemString(d, "modify_moving"))  // [package 8] (absent = True)
         if (!as_bool(mm, &s->modify_moving)) return false;
+    if (PyObject* rd = PyDict_GetItemString(d, "round_duration"))  // [package 8] (absent = 0)
+        if (!as_i64(rd, &s->round_duration)) return false;
     if (!val_from_py_deep(flt, &s->tower_filter) || !tower_filter_from(s->tower_filter, &s->flt)) {
         PyErr_SetString(PyExc_ValueError, "TowerModifier TargetingFilter shape");
         return false;

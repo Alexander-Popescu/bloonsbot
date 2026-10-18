@@ -12,29 +12,60 @@ enum PowKind : int {
     PW_TOWER = 1,         // category Tower: powers_tower.fire_tower_power_tasks (no tower, origin (0, 0), no target)
     PW_TRACK_PLACED = 2,  // category Track, PlacementMode Tower: a transient power tower at the drop point
     PW_SABOTAGE = 3,      // category Sabotage: a "sabotage_power" message; on arrival the tasks on the victim's field
+    PW_ECONOMY = 4,       // TargetingSide Self, InstantUse: _fire_power_tasks on the caster's field (no tower)
+    PW_ECO_OPP = 5,       // Economy, TargetingSide Opponent: a "power_effect" message + the caster-side mirror tasks
 };
 
-// task-node codes of this package (fs.h TaskType; bloonsim/fast/powers.py TT_PW_*)
-enum PwTaskType : int { TT_PW_PROFILE = 80 };
+// task-node codes of this package (fs.h TaskType; bloonsim/fast/static.py TT_PW_*)
+enum PwTaskType : int {
+    TT_PW_PROFILE = 80,  // DisableUIFeature / AddCashMult / UITowerCostMult (powers_sabotage.sabotage_profile_task)
+    TT_PW_INCOME = 81,   // IncomeChange with MoneyPerRound / CopyOpponentsEco (powers_economy.eco_income_change)
+    TT_PW_MONEY = 82,    // MoneyChange (powers_economy.money_change)
+    TT_PW_IOT = 83,      // IncomeOverTime (powers_economy.income_over_time)
+    TT_PW_CPP = 84,      // GrantCashPerPop (powers_economy.grant_cash_per_pop)
+    TT_PW_CFL = 85,      // GiveCashForLeaks (powers_economy.give_cash_for_leaks)
+    TT_PW_BURST = 86,    // WeaponBurstFire (powers_economy.weapon_burst_fire)
+    TT_PW_SPAWN = 87,    // ApplyBloonSpawnModifier (engine.tasks.powers.apply_bloon_spawn_modifier; Budget Bloons)
+};
 // live-task kinds of this package (fs.h TaskKind; the id is mirrored in Task::c.id so Task::id() finds it)
-enum PwTaskKind : int { TK_PW_PROFILE = 80 };
+enum PwTaskKind : int {
+    TK_PW_PROFILE = 80,  // "sabotage_profile"
+    TK_PW_IOT = 81,      // "income_over_time"
+    TK_PW_CPP = 82,      // "cash_per_pop"
+    TK_PW_CFL = 83,      // "cash_for_leaks"
+};
 inline bool pw_task_kind(int k) { return k >= 80 && k < 90; }
 
-// a compiled DisableUIFeature / AddCashMult / UITowerCostMult node (powers_sabotage.sabotage_profile_task)
+// a compiled power-only task node (bloonsim/fast/static.py _node_powers; the fields of its type)
 struct PwNode {
+    int code = -1;                // TT_PW_*
     int task_type = -1;           // interned TaskSpec.type
-    double duration_time = 0.0;   // f32(DurationTime or 0)
+    double duration_time = 0.0;   // f32(DurationTime) (profile default 0, GiveCashForLeaks default 1.0)
     i64 duration_round = 0;       // int(DurationRound or 0)
     bool disable_abilities = false, disable_powers = false, disable_selling = false;
-    double multiplier = 1.0;      // f32(Multiplier) (AddCashMult / UITowerCostMult)
+    double multiplier = 1.0;      // f32(Multiplier / IncomeMultiplier / MaxShotsMult)
     i64 source_mask = 0;          // powers_sabotage._source_mask (AddCashMult)
+    // IncomeChange / MoneyChange
+    double lo = 0.0, hi = 0.0;    // MoneyRange
+    double money_mul = 1.0, mpr = 0.0, bim = 1.0, copy_cap = 10000.0, money_eco = 0.0, max_money = -1.0;
+    bool copy = false, never_reduce = false;
+    // IncomeOverTime / GrantCashPerPop / GiveCashForLeaks
+    i64 num_persists = 0, duration_leaks = 0;
+    double amount = 0.0, duration = 0.0;
+    double cfl[6] = {0, 0, 0, 0, 0, 0};  // MoneyPerLeak, MoneyPerRBE, MoneyCap, IncomePerLeak, IncomePerRBE, IncomeCap
+    // WeaponBurstFire
+    TowerFilter flt;
+    // ApplyBloonSpawnModifier
+    double remaining = 0.0;
+    Dict sm_params;
 };
 
-// engine.tasks.powers_sabotage.SabotageProfileTask (live kind "sabotage_profile")
+// the live power tasks: engine.tasks.powers_sabotage.SabotageProfileTask ("sabotage_profile") and
+// engine.tasks.powers_economy IncomeOverTimeState / CashPerPopState / CashForLeaksState (their fields)
 struct PwTask {
     i64 id = 0;
-    int task_type = -1;  // interned
-    i64 player = 0;
+    int task_type = -1;  // interned (profile)
+    i64 player = 0;      // profile: the field's owner; economy: owner_player
     int power = -1;      // interned str
     i64 caster = 0;
     double duration_time = 0.0;
@@ -43,6 +74,14 @@ struct PwTask {
     bool disable_abilities = false, disable_powers = false, disable_selling = false;
     double multiplier = 1.0;
     i64 source_mask = 0;
+    i64 num_persists = 0;                                   // income_over_time
+    double amount = 0.0, duration = 0.0, cap = 50000.0, given = 0.0;  // cash_per_pop
+    bool capped = false;
+    double ox = 0.0, oy = 0.0;                              // cash_per_pop origin (children () only)
+    bool reporter = false;                                  // cash_for_leaks
+    i64 duration_leaks = 0, batch_leaks = 0, batch_rbe = 0, total_leaks = 0;
+    double cfl[6] = {0, 0, 0, 0, 0, 0};
+    double money_given = 0.0, income_given = 0.0, timer = 1.0;
 };
 
 // UI features of DisableUIFeature (powers_sabotage.FEATURE_*)
@@ -103,3 +142,13 @@ bool pw_ui_disabled(const State& s, int player, int feature);
 double pw_money_mult(const State& s, i64 player, int source);  // source: the interned economy.CashSource value
 // Price Gouge's UI gate in PlaceTower: true (and *res filled) when the gate rejects the purchase
 bool pw_place_gate(Ctx& c, const PendingAction& a, int player, double base, ActionRes* res);
+// economy hooks (one line each at the reference's call sites)
+struct Rules;
+void pw_on_pop(Ctx& c, Side& side);               // engine.bloons._pop: pop_observers -> on_bloon_popped
+void pw_on_leak(Ctx& c, Side& side, i64 row);     // engine.bloons._leak: leak_observers -> on_bloon_escaped
+void pw_on_cash_bonus(Ctx& c, int player);        // match.economy.process_income: on_cash_bonus_given
+// modifiers.fire_tower_modifier -> powers_economy.attach_round_duration (RoundDuration > 0)
+void pw_attach_round_duration(Ctx& c, Side& side, i64 modifier_task, const TCtx& t, i64 round_duration);
+// match.sends.quote with the sender's spawn modifiers: powers_bloon.send_cost_multiplier / the eco factors
+double pw_send_cost_mult(const Side& side, const Rules& r, bool camo, bool regrow, bool moab);
+double pw_send_eco(const Side& side, double eco);

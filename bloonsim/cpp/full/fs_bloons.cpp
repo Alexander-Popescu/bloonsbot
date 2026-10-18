@@ -374,6 +374,7 @@ static void do_leak(Ctx& c, Side& side, i64 row) {
     data.push_back(KV{K::natural, Val::bo(natural)});
     c.emit(K::EV_BLOON_LEAKED, (int)side.index, (int)side.index, std::move(data));
     lose_lives(c, side.index, rbe);
+    pw_on_leak(c, side, row);  // [package 8] leak_observers: Salted Wounds (fs_powers.cpp)
     // [WS9] CBloonEscapedEvent -> CTargetMovement::OnTargetLost @0x100411792 (package 2, fs_projectiles.cpp)
     if (!side.homing.empty()) homing_event(c, side, HE_ESCAPED, side.bloons.id[row], false, 0);
 }
@@ -417,6 +418,7 @@ static std::pair<std::vector<i64>, bool> pop_one(Ctx& c, Side& side, i64 row, st
     b.alive[row] = 0;
     leave_natural_list(side, row);
     side.stats.bump_int(K::pops, 1);
+    pw_on_pop(c, side);  // [package 8] pop_observers: Rubber to Gold (fs_powers.cpp)
     std::vector<int> ctypes = bt.children;
     if (b.freeplay[row] && !bt.is_moab && ctypes.size() > 1) ctypes.resize(1);
     bool pstat = b.statuses.st[row] && !b.statuses.v[row].empty();

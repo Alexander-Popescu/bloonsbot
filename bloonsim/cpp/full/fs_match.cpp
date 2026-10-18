@@ -382,6 +382,7 @@ static void process_income(Ctx& c) {
     if (p.income_timer >= period) {
         p.income_timer = f32(p.income_timer - period);
         add_cash_income(c, slot, p.income * p.income_multiplier);
+        pw_on_cash_bonus(c, slot);  // [package 8] CCashBonusGiven: Eco Amplifier (fs_powers.cpp)
     }
     p.net_tick_timer = f32(p.net_tick_timer + DT);
     if (p.net_tick_timer >= f32(2.0)) {
@@ -522,9 +523,7 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
     bool camo_ok = rnd >= r.camo_unlock_round;  // MOAB-class accepts the toggles (match.sends.quote)
     bool regrow_ok = !r.disable_regen_bloons && rnd >= r.regen_unlock_round;
     bool allowed = (!a.camo || camo_ok) && (!a.regrow || regrow_ok);
-    double m = 1.0;
-    if (a.camo && !moab) m = f32(m * f32(r.camo_cost_mod));
-    if (a.regrow && !moab) m = f32(m * f32(r.regen_cost_mod));
+    double m = pw_send_cost_mult(c.s.sides[player], r, a.camo, a.regrow, moab);  // [package 8] Budget Bloons
     double cost = f32(m * f32(sd.cost));
     double base = f32(sd.income_change);
     double mul = f32(r.bloon_spawn_income_mul);
@@ -535,6 +534,7 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
     } else {
         eco = f32(mul * base);
     }
+    eco = pw_send_eco(c.s.sides[player], eco);  // [package 8] IncomeNegative / IncomePositiveMultiplier
     if (!unlocked) return make_result(c, a, false, K::R_SEND_LOCKED);
     if (!allowed) return make_result(c, a, false, K::R_MODIFIER_LOCKED);
     if (queued_against(c.s, player) >= 5) return make_result(c, a, false, K::R_QUEUE_FULL);

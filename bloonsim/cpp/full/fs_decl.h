@@ -148,6 +148,7 @@ struct TCtx {
     // _fire_power_tasks: kind "power", not in side.towers; tctx_tower returns it)
     int power = -1;
     Tower* ptower = nullptr;
+    bool mirror = false;  // extra["mirror"] (match.powers._fire_mirror_tasks: GiveCashForLeaks' paying copy)
 };
 
 // engine.projectiles.fire_direction: extra["dir"] while its heading is the context's heading, else the float32 unit

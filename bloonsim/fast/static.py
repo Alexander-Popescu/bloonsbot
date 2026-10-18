@@ -433,8 +433,6 @@ def _c_tower_modifier(gd: "GameData", weapon: Any, task: Any, path: tuple[int, .
     p = task.params
     if "Area" in p:
         raise SpecUnsupported("TowerModifier.Area")  # report_unimplemented in the reference
-    if p.get("RoundDuration") is not None:
-        raise SpecUnsupported("TowerModifier.RoundDuration")  # power tasks only (powers_economy.attach_round_duration)
     raw = p.get("Duration")
     atu = p.get("ApplyToUserTower")
     d.update(code=TT_TOWER_MODIFIER, level=int(p.get("PriorityLevel", 0)),
@@ -447,6 +445,8 @@ def _c_tower_modifier(gd: "GameData", weapon: Any, task: Any, path: tuple[int, .
              term_tgt=bool(p.get("TerminateOnUserTargetChange", False)),
              modify_new=bool(p.get("ModifyNewlySpawnedTowers", True)),
              modify_moving=bool(p.get("ModifyMovingTowers", True)),  # [package 8] moving_power of power tasks
+             # [package 8] powers_economy.attach_round_duration (power tasks only; anchor "cast")
+             round_duration=int(p.get("RoundDuration", 0)) if p.get("RoundDuration") is not None else 0,
              tower_filter=dict(p.get("TargetingFilter") or {}))
 
 
@@ -617,27 +617,81 @@ NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire
                                   "IncomeChange": _c_income_change, "CollectCollectables": _c_collect_collectables}
 
 # ---- wave 2 package 8 (bloonsim/cpp/full/fs_powers.cpp; codes = fs_powers.h PwTaskType) --------------------------
-TT_PW_PROFILE = 80
-#: task types only power weapons use, compiled by :func:`_node_powers`
-POWER_NODE_TYPES: frozenset[str] = frozenset({"DisableUIFeature", "AddCashMult", "UITowerCostMult"})
+TT_PW_PROFILE, TT_PW_INCOME, TT_PW_MONEY, TT_PW_IOT, TT_PW_CPP, TT_PW_CFL, TT_PW_BURST, TT_PW_SPAWN = range(80, 88)
+#: task types only power weapons use, compiled by :func:`_node_powers` (fs_powers.h PwTaskType)
+POWER_NODE_TYPES: dict[str, int] = {
+    "DisableUIFeature": TT_PW_PROFILE, "AddCashMult": TT_PW_PROFILE, "UITowerCostMult": TT_PW_PROFILE,
+    "MoneyChange": TT_PW_MONEY, "IncomeOverTime": TT_PW_IOT, "GrantCashPerPop": TT_PW_CPP,
+    "GiveCashForLeaks": TT_PW_CFL, "WeaponBurstFire": TT_PW_BURST, "ApplyBloonSpawnModifier": TT_PW_SPAWN}
+#: SpawnModifierInstance params fs_match.cpp / fs_bloons.cpp apply for a power-fired ApplyBloonSpawnModifier
+#: (send price / eco factors of match.sends.quote, the ParticleEffect status; speed 1.0 only)
+SPAWN_MOD_KEYS = frozenset({"Type", "Duration", "SpeedMultiplier", "Affects", "ParticleEffect", "BloonCostMultiplier",
+                            "CamoCostMultiplier", "RegrowCostMultiplier", "IncomeNegativeMultiplier",
+                            "IncomePositiveMultiplier"})
+
+
+def is_power_node(t: str, p: Any) -> bool:
+    """[package 8] A task node compiled by :func:`_node_powers` (IncomeChange: its Economy-power form only)."""
+    if t == "IncomeChange":
+        return bool(p.get("CopyOpponentsEco")) or p.get("MoneyPerRound") is not None
+    return t in POWER_NODE_TYPES
 
 
 def _node_powers(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> dict[str, Any]:
-    """[package 8] The power-only task types: the sabotage profile tasks (powers_sabotage.sabotage_profile_task:
-    DurationTime / DurationRound, the DisableUIFeature flags, Multiplier, the AddCashMult source mask). Their
-    children are not run by the handlers."""
+    """[package 8] The power-only task types (fs_powers.cpp pw_node_from): the sabotage profile tasks
+    (powers_sabotage.sabotage_profile_task), the Economy tasks of powers_economy (IncomeChange with MoneyPerRound /
+    CopyOpponentsEco, MoneyChange, IncomeOverTime, GrantCashPerPop, GiveCashForLeaks, WeaponBurstFire) and
+    ApplyBloonSpawnModifier (Budget Bloons). Their children are not run by the handlers (GrantCashPerPop's would be:
+    refused)."""
+    from bloonsim.engine.status import affects_flag
     from bloonsim.engine.tasks.powers_sabotage import _source_mask
 
     p = task.params
     t = task.type
-    dis = t == "DisableUIFeature"
-    d.update(code=TT_PW_PROFILE, pw_type=t, duration_time=f32(float(p.get("DurationTime", 0.0) or 0.0)),
-             duration_round=int(p.get("DurationRound", 0) or 0),
-             disable_abilities=dis and bool(p.get("DisableAbilities", False)),
-             disable_powers=dis and bool(p.get("DisablePowers", False)),
-             disable_selling=dis and bool(p.get("DisableSellingTowers", False)),
-             multiplier=1.0 if dis else f32(float(p.get("Multiplier", 1.0))),
-             source_mask=_source_mask(p) if t == "AddCashMult" else 0)
+    if t == "IncomeChange":
+        rng = p.get("MoneyRange", [0, 0])
+        d.update(code=TT_PW_INCOME, pw_type=t, lo=float(rng[0]), hi=float(rng[1]),
+                 money_mul=f32(float(p.get("MoneyMultiplier", 1.0))), mpr=f32(float(p.get("MoneyPerRound", 0.0))),
+                 bim=f32(float(gd.rules.bonus_income_mul)), copy=bool(p.get("CopyOpponentsEco")),
+                 copy_cap=float(p.get("CopyCap", 10000.0)), never_reduce=bool(p.get("NeverReduce")))
+        return d
+    code = POWER_NODE_TYPES[t]
+    d.update(code=code, pw_type=t)
+    if code == TT_PW_PROFILE:
+        dis = t == "DisableUIFeature"
+        d.update(duration_time=f32(float(p.get("DurationTime", 0.0) or 0.0)),
+                 duration_round=int(p.get("DurationRound", 0) or 0),
+                 disable_abilities=dis and bool(p.get("DisableAbilities", False)),
+                 disable_powers=dis and bool(p.get("DisablePowers", False)),
+                 disable_selling=dis and bool(p.get("DisableSellingTowers", False)),
+                 multiplier=1.0 if dis else f32(float(p.get("Multiplier", 1.0))),
+                 source_mask=_source_mask(p) if t == "AddCashMult" else 0)
+    elif code == TT_PW_MONEY:
+        rng = p.get("MoneyRange", [0, 0])
+        d.update(lo=float(rng[0]), hi=float(rng[1]), money_mul=f32(float(p.get("MoneyMultiplier", 1.0))),
+                 mpr=f32(float(p.get("MoneyPerRound", 0.0))), money_eco=f32(float(p.get("MoneyEcoMult", 0.0))),
+                 max_money=f32(float(p.get("MaxMoney", -1.0))))
+    elif code == TT_PW_IOT:
+        d.update(num_persists=int(p.get("NumPersists", 0)), duration_time=f32(float(p.get("DurationTime", 0.0))),
+                 duration_round=int(p.get("DurationRound", 0)), multiplier=f32(float(p.get("IncomeMultiplier", 1.0))))
+    elif code == TT_PW_CPP:
+        if task.children:
+            raise SpecUnsupported("GrantCashPerPop sub-tasks (powers_economy.on_bloon_popped run_tasks)")
+        d.update(amount=f32(float(p.get("Amount", 0.0))), duration=f32(float(p.get("Duration", 0.0))))
+    elif code == TT_PW_CFL:
+        d.update(duration_leaks=int(p.get("DurationLeaks", 0)), duration_time=f32(float(p.get("DurationTime", 1.0))),
+                 duration_round=int(p.get("DurationRound", 0)),
+                 cfl=[f32(float(p.get(k, 0.0))) for k in ("MoneyPerLeak", "MoneyPerRBE", "MoneyCap", "IncomePerLeak",
+                                                          "IncomePerRBE", "IncomeCap")])
+    elif code == TT_PW_BURST:
+        d.update(multiplier=f32(float(p.get("MaxShotsMult", 1.0))), tower_filter=dict(p.get("TargetingFilter") or {}))
+    else:  # TT_PW_SPAWN: engine.tasks.powers.apply_bloon_spawn_modifier
+        params = {k: v for k, v in p.items() if k != "Tasks"}
+        if set(params) - SPAWN_MOD_KEYS:
+            raise SpecUnsupported(f"ApplyBloonSpawnModifier keys {sorted(set(params) - SPAWN_MOD_KEYS)}")
+        if affects_flag(p.get("Affects", "PlayerSent")) != 4 or float(p.get("SpeedMultiplier", 1.0)) != 1.0:
+            raise SpecUnsupported("ApplyBloonSpawnModifier: not a PlayerSent price / eco modifier")
+        d.update(remaining=f32(float(p.get("Duration", 0.0))), sm_params=params)
     return d
 
 
@@ -751,7 +805,7 @@ def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict
         return d
     if t in PKG7_NODE_TYPES or (t == "RandomFire" and p.get("OnlyTargetPlacementLocations")):
         return _node_pkg7(gd, weapon, task, path, d)  # [package 7] fs_subtowers.cpp
-    if t in POWER_NODE_TYPES:
+    if is_power_node(t, p):
         return _node_powers(gd, weapon, task, path, d)  # [package 8] fs_powers.cpp
     comp = NODE_COMPILERS.get(t)
     if comp is None:

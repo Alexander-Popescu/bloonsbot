@@ -137,6 +137,18 @@ FIXED: dict[str, Zoo] = {
                            powers=("SabotagePower_ExtraSlow@0", "SabotagePower_LongSlow@30",
                                    "SabotagePower_TowerBlindness@60", "SabotagePower_Cripple@90",
                                    "SabotagePower_PowerLock@120")),
+    # economy: income / cash changes, Eco Amplifier, Rubber to Gold pops, round-duration farm modifiers, burst fire
+    "power_eco": Zoo(("BananaFarm@2/2", "BananaFarm", "DartMonkey"), 2, 26, "park", ticks=2400,
+                     loadout=("BananaFarm", "DartMonkey", "TackTower"),
+                     powers=("EconomyPower_EcoBoost@0", "EconomyPower_BetterSoil@30", "EconomyPower_CashInjection@60",
+                             "EconomyPower_GeneticallyEnhancedCrops@90", "EconomyPower_EcoAmplifier@120",
+                             "EconomyPower_RubberToGold@150", "EconomyPower_CopyEco@180")),
+    # Salted Wounds (leaks on weak fields, "power_effect" / "opponent_bloon_leaks"), Budget Bloons, Dual / Fertile
+    "power_eco2": Zoo(("BananaFarm", "DartMonkey", "TackTower"), 1, 30, "mine", ticks=2400,
+                      loadout=("BananaFarm", "DartMonkey", "TackTower"),
+                      powers=("EconomyPower_SaltedWounds@0", "EconomyPower_BudgetBloons@30",
+                              "EconomyPower_DualEcoBoost@60", "EconomyPower_FertileSoil@90",
+                              "EconomyPower_ImprovedEcoBoost@120", "EconomyPower_SuperEcoBoost@150")),
     # package 7 (fs_subtowers.cpp): Ninjas whose inactive Shadow Double slot is wound up (begin_shadow): the first
     # TOWERS phase fires it (RandomFire placement search, CreateTower), the shadow Ninjas join after the loop
     # (pending_add, draw sort), shoot, and leave when their round-time TowerLifetime (10 s) runs out

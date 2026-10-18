@@ -43,8 +43,7 @@ _ICESHARDS = STATUS_FLAGS["IceShards"]
 #: [pw-eco] SBloonSpawnModifier keys that match.sends.quote applies to the sender's price / eco (not in fs_match.cpp).
 _SEND_FACTOR_KEYS = ("BloonCostMultiplier", "CamoCostMultiplier", "RegrowCostMultiplier", "IncomeNegativeMultiplier",
                      "IncomePositiveMultiplier")
-_PW_TASK_KINDS = frozenset({"sabotage_profile"})  # [package 8] bloonsim/fast/powers.py TASK_KINDS
-_PW_NET_KINDS = frozenset({"sabotage_power"})  # [package 8] bloonsim/fast/powers.py NET_KINDS
+from bloonsim.fast.powers import NET_KINDS as _PW_NET_KINDS, TASK_KINDS as _PW_TASK_KINDS  # noqa: E402 [package 8]
 _NET_KINDS = frozenset({"sent_wave", "bloon_boost", "round_complete", "host_start_round", "net_tick", "lives"})
 #: [package 4] live task kinds of engine.modifiers / powers_economy run by fs_modifiers.cpp
 _MOD_TASK_KINDS = frozenset({"tower_modifier", "tower_modifier_round_duration"})
@@ -423,9 +422,9 @@ def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
     if r:
         return r
     for side in ms.sides:
-        for sm in side.spawn_modifiers:  # [pw-eco] Budget Bloons etc.: send price / eco factors are Python-only
-            if any(float(sm.params.get(k, 1.0)) != 1.0 for k in _SEND_FACTOR_KEYS):
-                return R("spawn_modifier", "spawn modifier send price/eco factors")
+        for sm in side.spawn_modifiers:  # [package 8] send price / eco factors: fs_powers.cpp pw_send_cost_mult / eco
+            if any(type(sm.params.get(k, 1.0)) not in (int, float) for k in _SEND_FACTOR_KEYS):
+                return R("spawn_modifier", "spawn modifier send price/eco factor types")
         b = side.bloons
         r = _status_reason(side)
         if r:
@@ -508,10 +507,11 @@ def _bloon_power_reason(side: Any) -> str | None:
     filter; a second speed modifier replaces the first, the game keeps the first; no CRoundManager::RemoveModifier;
     no empty Regen history)."""
     from bloonsim.engine.tasks.powers_bloon import native_spawn_modifier
+    from bloonsim.fast.powers import native_price_modifier
 
     speed = 0
     for m in side.spawn_modifiers:
-        if not native_spawn_modifier(m):
+        if not native_spawn_modifier(m) and not native_price_modifier(m):  # [package 8] Budget Bloons
             return f"spawn modifier {m.source} (Python only)"
         speed += m.speed_multiplier != 1.0
     if speed > 1:

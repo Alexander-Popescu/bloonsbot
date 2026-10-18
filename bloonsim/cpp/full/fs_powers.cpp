@@ -25,7 +25,14 @@ static int task, power_towers, PowerEnergyCost, R_POWER_INVALID_TARGET, sabotage
 static std::vector<std::pair<int, i64>> cash_flags;
 }
 
+// the Economy section (below)
+static void init_keys_eco();
+static int eco_power_effect_key();
+static void fire_mirror_tasks(Ctx& c, int caster, int spec, const PowSpec& ps);
+static bool eco_on_message(Ctx& c, const NetMsg& m);
+
 void init_keys_powers() {
+    init_keys_eco();
     using namespace KP;
 #define I(v, s) v = intern(s);
     I(task, "task") I(power_towers, "power_towers") I(PowerEnergyCost, "PowerEnergyCost")
@@ -357,6 +364,19 @@ ActionRes pw_activate(Ctx& c, const PendingAction& a) {
         pl.push_back(KV{KP::target_tower_id, ttid});
         post(c, player, KP::sabotage_power, std::move(pl));
         target_side = 1 - player;
+    } else if (ps.kind == PW_ECONOMY) {
+        fire_power_tasks(c, player, player, spec, ps, false, 0.0, 0.0, false);  // the generic Self branch
+    } else if (ps.kind == PW_ECO_OPP) {
+        // [pw-eco] "power_effect" to the opponent, then the caster-side mirror copies (_fire_mirror_tasks)
+        Dict pl;
+        pl.push_back(KV{K::power, Val::st(pd.name)});
+        pl.push_back(KV{K::caster, Val::in(player)});
+        pl.push_back(KV{K::target, Val::in(1 - player)});
+        pl.push_back(KV{K::x, vx});
+        pl.push_back(KV{K::y, vy});
+        post(c, player, eco_power_effect_key(), std::move(pl));
+        fire_mirror_tasks(c, player, spec, ps);
+        target_side = 1 - player;
     } else {
         fire_track_placed(c, player, spec, ps, x, y);  // track_power_charges_base_cost is False
     }
@@ -378,6 +398,7 @@ ActionRes pw_activate(Ctx& c, const PendingAction& a) {
 // ------------------------------------------------------------------------------------------------------------
 
 bool pw_on_message(Ctx& c, const NetMsg& m) {
+    if (eco_on_message(c, m)) return true;
     if (m.kind != KP::sabotage_power) return false;
     const Val* pv = dget(m.payload, K::power);
     int spec = (pv && pv->t == Val::STR) ? power_spec_index(c.d, pv->s) : -1;
@@ -402,17 +423,68 @@ bool pw_node_from(PyObject* d, TaskNode* n) {
     PyObject* tt = getk(d, "pw_type");
     if (!tt) return false;
     s->task_type = intern(tt);
-    bool ok = dk_f64(d, "duration_time", &s->duration_time) && dk_i64(d, "duration_round", &s->duration_round) &&
-              dk_bool(d, "disable_abilities", &s->disable_abilities) && dk_bool(d, "disable_powers", &s->disable_powers) &&
-              dk_bool(d, "disable_selling", &s->disable_selling) && dk_f64(d, "multiplier", &s->multiplier) &&
-              dk_i64(d, "source_mask", &s->source_mask);
-    if (!ok) return false;
+    s->code = n->type;
+    bool ok = true;
+    switch (n->type) {
+        case TT_PW_PROFILE:
+            ok = dk_f64(d, "duration_time", &s->duration_time) && dk_i64(d, "duration_round", &s->duration_round) &&
+                 dk_bool(d, "disable_abilities", &s->disable_abilities) &&
+                 dk_bool(d, "disable_powers", &s->disable_powers) && dk_bool(d, "disable_selling", &s->disable_selling) &&
+                 dk_f64(d, "multiplier", &s->multiplier) && dk_i64(d, "source_mask", &s->source_mask);
+            break;
+        case TT_PW_INCOME:
+            ok = dk_f64(d, "lo", &s->lo) && dk_f64(d, "hi", &s->hi) && dk_f64(d, "money_mul", &s->money_mul) &&
+                 dk_f64(d, "mpr", &s->mpr) && dk_f64(d, "bim", &s->bim) && dk_bool(d, "copy", &s->copy) &&
+                 dk_f64(d, "copy_cap", &s->copy_cap) && dk_bool(d, "never_reduce", &s->never_reduce);
+            break;
+        case TT_PW_MONEY:
+            ok = dk_f64(d, "lo", &s->lo) && dk_f64(d, "hi", &s->hi) && dk_f64(d, "money_mul", &s->money_mul) &&
+                 dk_f64(d, "mpr", &s->mpr) && dk_f64(d, "money_eco", &s->money_eco) &&
+                 dk_f64(d, "max_money", &s->max_money);
+            break;
+        case TT_PW_IOT:
+            ok = dk_i64(d, "num_persists", &s->num_persists) && dk_f64(d, "duration_time", &s->duration_time) &&
+                 dk_i64(d, "duration_round", &s->duration_round) && dk_f64(d, "multiplier", &s->multiplier);
+            break;
+        case TT_PW_CPP: ok = dk_f64(d, "amount", &s->amount) && dk_f64(d, "duration", &s->duration); break;
+        case TT_PW_CFL: {
+            ok = dk_i64(d, "duration_leaks", &s->duration_leaks) && dk_f64(d, "duration_time", &s->duration_time) &&
+                 dk_i64(d, "duration_round", &s->duration_round);
+            PyObject* v = getk(d, "cfl");
+            if (!ok || !v) return false;
+            Seq q(v);
+            if (!q.ok() || q.size() != 6) return false;
+            for (int i = 0; i < 6; i++)
+                if (!as_f64(q[i], &s->cfl[i])) return false;
+            break;
+        }
+        case TT_PW_BURST: {
+            PyObject* flt = getk(d, "tower_filter");
+            Val fv;
+            ok = flt && dk_f64(d, "multiplier", &s->multiplier) && val_from_py_deep(flt, &fv) &&
+                 tower_filter_from(fv, &s->flt);
+            break;
+        }
+        case TT_PW_SPAWN: {
+            PyObject* sp = getk(d, "sm_params");
+            ok = sp && dk_f64(d, "remaining", &s->remaining) && dict_from_py(sp, &s->sm_params);
+            break;
+        }
+        default: ok = false;
+    }
+    if (!ok) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "power task node");
+        return false;
+    }
     n->pwn = std::move(s);
     return true;
 }
 
+static void eco_run_task(Ctx& c, const PwNode& n, TCtx& t);
+
 void pw_run_task(Ctx& c, const TaskNode& node, TCtx& t) {
     const PwNode& n = *node.pwn;
+    if (n.code != TT_PW_PROFILE) return eco_run_task(c, n, t);
     Side& side = *t.side;
     Task task;
     task.kind = TK_PW_PROFILE;
@@ -446,8 +518,10 @@ static void profile_terminate(Ctx& c, Side& side, Task& task) {
     c.emit(KP::power_expired, (int)s.caster, (int)side.index, std::move(data));
 }
 
+static void eco_process_live(Ctx& c, Side& side, Task& task);
+
 void pw_process_live(Ctx& c, Side& side, Task& task) {
-    if (task.kind != TK_PW_PROFILE) return;
+    if (task.kind != TK_PW_PROFILE) return eco_process_live(c, side, task);
     PwTask& s = *task.pw;
     s.elapsed = f32(s.elapsed + DT);
     if (s.duration_time > 0.0 && s.elapsed >= s.duration_time) {
@@ -509,15 +583,495 @@ bool pw_place_gate(Ctx& c, const PendingAction& a, int player, double base, Acti
     return true;
 }
 
+// ------------------------------------------------------------------------------------------------------------
+// Economy (engine.tasks.powers_economy): IncomeChange (MoneyPerRound / CopyOpponentsEco), MoneyChange,
+// IncomeOverTime, GrantCashPerPop, GiveCashForLeaks, TowerModifier RoundDuration, WeaponBurstFire; and the
+// power-fired ApplyBloonSpawnModifier (engine.tasks.powers) with the send price / eco factors of match.sends.quote
+// ------------------------------------------------------------------------------------------------------------
+
+namespace KP {
+static int copy_eco, per_leak, power_effect, opponent_bloon_leaks, leaks, pop_observers, leak_observers, cash_power,
+    cash_pop, cash_per_leak, pop, income_over_time, cash_per_pop, cash_for_leaks, BloonCostMultiplier,
+    CamoCostMultiplier, RegrowCostMultiplier, IncomeNegativeMultiplier, IncomePositiveMultiplier;
+}
+
+static void init_keys_eco() {
+    using namespace KP;
+#define I(v, s) v = intern(s);
+    I(copy_eco, "copy_eco") I(per_leak, "per_leak") I(power_effect, "power_effect")
+    I(opponent_bloon_leaks, "opponent_bloon_leaks") I(leaks, "leaks") I(pop_observers, "pop_observers")
+    I(leak_observers, "leak_observers") I(cash_power, "cash_power") I(cash_pop, "cash_pop")
+    I(cash_per_leak, "cash_per_leak") I(pop, "pop") I(income_over_time, "income_over_time")
+    I(cash_per_pop, "cash_per_pop") I(cash_for_leaks, "cash_for_leaks") I(BloonCostMultiplier, "BloonCostMultiplier")
+    I(CamoCostMultiplier, "CamoCostMultiplier") I(RegrowCostMultiplier, "RegrowCostMultiplier")
+    I(IncomeNegativeMultiplier, "IncomeNegativeMultiplier") I(IncomePositiveMultiplier, "IncomePositiveMultiplier")
+#undef I
+}
+
+static const u64 U32 = 0xFFFFFFFFull;
+
+// powers_economy._observe: side.stats[key] = n (n > 0) or popped
+static void observe(Stats& st, int key, i64 delta) {
+    Stat* s = st.find(key);
+    i64 n = delta;
+    if (s) n += s->v.t == Val::INT ? s->v.i : (i64)s->v.f;
+    if (n > 0) {
+        if (s) {
+            s->v = Val::in(n);
+        } else {
+            Stat ns;
+            ns.key = key;
+            ns.kind = Stat::NUM;
+            ns.v = Val::in(n);
+            st.e.push_back(std::move(ns));
+        }
+    } else if (s) {
+        st.e.erase(st.e.begin() + (s - st.e.data()));
+    }
+}
+
+static bool observed(Stats& st, int key) {  // side.stats.get(key) truthy
+    Stat* s = st.find(key);
+    return s && s->kind == Stat::NUM && s->v.truthy();
+}
+
+static double round_factor(const Side& side) {  // powers_economy._round_factor
+    i64 r = side.round.round;
+    return r > 0 ? f32((double)r) : 1.0;
+}
+
+// powers_economy._set_income: a direct write of the base income (no clamp)
+static void set_income(Ctx& c, i64 player, double value, int why) {
+    Player& p = c.s.players[(size_t)player];
+    double before = p.income;
+    p.income = value;
+    p.stats.bump_float(K::income_delta, p.income - before);
+    Dict data;
+    data.push_back(KV{K::delta, Val::fl(p.income - before)});
+    data.push_back(KV{K::income, Val::fl(p.income)});
+    data.push_back(KV{K::source, Val::st(why)});
+    c.emit(K::EV_INCOME_CHANGED, (int)player, -1, std::move(data));
+}
+
+static void set_income_multiplier(Ctx& c, i64 player, double value) {  // SetIncomeMultiplier: stored when > 0
+    double v = f32(value);
+    if (v > 0.0) c.s.players[(size_t)player].income_multiplier = v;
+}
+
+template <class F>
+static void each_live(Side& side, int kind, F f) {  // powers_economy._live (tasks, then the pending ones)
+    std::vector<Task*> out;
+    for (auto& t : side.tasks)
+        if (t.kind == kind && t.alive) out.push_back(&t);
+    for (auto& t : side.pending_tasks)
+        if (t.kind == kind && t.alive) out.push_back(&t);
+    for (Task* t : out) f(*t);
+}
+
+static Task new_pw_task(Ctx& c, int kind, const TCtx& t) {
+    Task task;
+    task.kind = kind;
+    task.pw.make();
+    PwTask& s = *task.pw;
+    s.id = c.s.new_id();
+    task.c.id = s.id;
+    s.player = t.owner_player;
+    s.power = t.power >= 0 ? t.power : K::empty;  // str(tctx.extra.get("power", ""))
+    return task;
+}
+
+static void end_income_over_time(Ctx& c, Task& task) {  // _end_income_over_time (RestoreIncome)
+    if (!task.alive) return;
+    task.alive = false;
+    PwTask& s = *task.pw;
+    Player& p = c.s.players[(size_t)s.player];
+    set_income_multiplier(c, s.player, f32(f32(p.income_multiplier) / s.multiplier));
+}
+
+static void cfl_try_terminate(Side& side, Task& task) {  // _cash_for_leaks_try_terminate
+    PwTask& s = *task.pw;
+    bool end = (s.duration_leaks > 0 && (i64)((u64)s.total_leaks & U32) >= s.duration_leaks) ||
+               (s.duration_time > 0.0 && s.elapsed >= s.duration_time) ||
+               (s.end_round > 0 && side.round.round == s.end_round);
+    if (end && task.alive) {
+        task.alive = false;
+        if (s.reporter) observe(side.stats, KP::leak_observers, -1);
+    }
+}
+
+static double param_f(const Dict& d, int key) {  // float(params.get(key, 1.0))
+    const Val* v = dget(d, key);
+    if (!v) return 1.0;
+    if (v->t == Val::INT) return (double)v->i;
+    if (v->t == Val::FLT) return v->f;
+    return 1.0;  // unreachable: static.py SPAWN_MOD_KEYS / bridge check the types
+}
+
+// powers_economy.weapon_burst_fire: every candidate tower (filter, strict d^2 < r^2 around the fire point) fires each
+// weapon trunc(MaxShotsMult * MaxShots) times with shots reset to 0, then shots restored
+static void burst_fire(Ctx& c, const PwNode& n, TCtx& t) {
+    Side& side = *t.side;
+    double r = f32(10000.0);
+    double r2 = f32(r * r);
+    std::vector<i64> ids;
+    for (auto& tw : side.towers)
+        if (tw.kind != K2::k_aircraft && tw.kind != K2::k_power) ids.push_back(tw.id);
+    for (i64 id : ids) {
+        Tower* tw = side.tower(id);
+        if (!tw || !filter_ok(n.flt, tw->type_name)) continue;
+        double dx = f32(tw->x - t.ox), dy = f32(tw->y - t.oy);
+        if (!(f32(f32(dx * dx) + f32(dy * dy)) < r2)) continue;
+        const TowerSpec& ts = spec_of(c.s, *tw);
+        size_t nw = tw->weapons.size();
+        for (size_t slot = 0; slot < nw; slot++) {
+            tw = side.tower(id);
+            if (!tw || slot >= tw->weapons.size() || !tw->weapons[slot].present) continue;
+            if (slot >= ts.weapons.size() || !ts.weapons[slot]) continue;
+            const WeaponSpec& w = *ts.weapons[slot];
+            u64 mx = (u64)(w.has_max_shots ? w.max_shots : 0) & U32;
+            i64 cnt = py_int(f32(n.multiplier * f32((double)mx)));
+            i64 saved = tw->weapons[slot].shots_this_round;
+            for (i64 k = 0; k < cnt; k++) {
+                tw = side.tower(id);
+                tw->weapons[slot].shots_this_round = 0;
+                fire(c, side, *tw, tw->weapons[slot], w, true);
+            }
+            tw = side.tower(id);
+            tw->weapons[slot].shots_this_round = saved;
+        }
+    }
+}
+
+static void eco_run_task(Ctx& c, const PwNode& n, TCtx& t) {
+    Side& side = *t.side;
+    i64 owner = t.owner_player;
+    switch (n.code) {
+        case TT_PW_INCOME: {  // eco_income_change (CIncomeChangeTask::FireAt)
+            Tower* tw = tctx_tower(t);
+            double u = tw ? draw_unit(*tw) : 0.0;
+            double d = f32(lerp_range(n.lo, n.hi, u) * n.money_mul);
+            if (n.mpr > 0.0) d = f32(d + f32(n.mpr * round_factor(side)));
+            d = f32(n.bim * d);
+            update_income(c, (int)owner, d);
+            if (!n.copy) return;
+            const Player& p = c.s.players[(size_t)owner];
+            // _mirror_income ("synced"): the net-tick copy of the opponent's income, else its own
+            double base = p.has_sync_income ? p.synced_income : c.s.players[(size_t)(1 - owner)].income;
+            double nw = n.money_mul * base > n.copy_cap ? n.copy_cap : base * n.money_mul;
+            if (n.never_reduce && p.income > nw) return;
+            set_income(c, owner, nw, KP::copy_eco);
+            return;
+        }
+        case TT_PW_MONEY: {  // money_change (CMoneyChangeTask::FireAt)
+            Tower* tw = tctx_tower(t);
+            double u = tw ? draw_unit(*tw) : 0.0;
+            double v = f32(lerp_range(n.lo, n.hi, u) * n.money_mul);
+            if (n.mpr != 0.0) v = f32(v + f32(n.mpr * round_factor(side)));
+            if (n.money_eco != 0.0) v = f32(c.s.players[(size_t)owner].income * n.money_eco + v);
+            if (n.max_money > 0.0 && !(n.max_money > v)) v = n.max_money;
+            add_cash(c, (int)owner, v, K::power, KP::cash_power);
+            return;
+        }
+        case TT_PW_IOT: {  // income_over_time
+            Task task = new_pw_task(c, TK_PW_IOT, t);
+            PwTask& s = *task.pw;
+            s.num_persists = n.num_persists;
+            s.duration_time = n.duration_time;
+            s.end_round = n.duration_round > 0 ? side.round.round + n.duration_round : 0;
+            s.multiplier = n.multiplier;
+            const Player& p = c.s.players[(size_t)owner];
+            set_income_multiplier(c, owner, f32(s.multiplier * f32(p.income_multiplier)));
+            add_live_task(c, side, std::move(task));
+            return;
+        }
+        case TT_PW_CPP: {  // grant_cash_per_pop
+            Task task = new_pw_task(c, TK_PW_CPP, t);
+            PwTask& s = *task.pw;
+            s.amount = n.amount;
+            s.duration = n.duration;
+            s.ox = t.ox;
+            s.oy = t.oy;
+            observe(side.stats, KP::pop_observers, 1);
+            add_live_task(c, side, std::move(task));
+            return;
+        }
+        case TT_PW_CFL: {  // give_cash_for_leaks (reporter on the victim's field, payer = the caster-side mirror copy)
+            Task task = new_pw_task(c, TK_PW_CFL, t);
+            PwTask& s = *task.pw;
+            s.reporter = !t.mirror;
+            s.duration_leaks = n.duration_leaks;
+            s.duration_time = n.duration_time;
+            s.end_round = n.duration_round > 0 ? side.round.round + n.duration_round : 0;
+            for (int i = 0; i < 6; i++) s.cfl[i] = n.cfl[i];
+            if (s.reporter) observe(side.stats, KP::leak_observers, 1);
+            add_live_task(c, side, std::move(task));
+            return;
+        }
+        case TT_PW_BURST: burst_fire(c, n, t); return;
+        case TT_PW_SPAWN: {  // engine.tasks.powers.apply_bloon_spawn_modifier (PlayerSent, speed 1.0)
+            SpawnModifier sm;
+            sm.id = c.s.new_id();
+            sm.source = t.power >= 0 ? t.power : K::empty;
+            sm.owner_player = owner;
+            sm.remaining = n.remaining;
+            sm.affects = 4;
+            sm.params = n.sm_params;
+            side.spawn_modifiers.push_back(sm);
+            for (auto& w : side.spawner.send_queue)
+                w.modifiers.push_back(WaveModifier{sm.id, sm.interval_multiplier, sm.remaining});
+            return;
+        }
+        default: return;
+    }
+}
+
+static void eco_process_live(Ctx& c, Side& side, Task& task) {
+    PwTask& s = *task.pw;
+    switch (task.kind) {
+        case TK_PW_IOT:  // live_income_over_time
+            s.elapsed = f32(s.elapsed + DT);
+            if (s.duration_time > 0.0 && s.elapsed >= s.duration_time) end_income_over_time(c, task);
+            if (s.end_round > 0 && side.round.round == s.end_round) end_income_over_time(c, task);
+            return;
+        case TK_PW_CPP:  // live_cash_per_pop (the test comes before elapsed += dt)
+            if (s.elapsed >= s.duration || s.given >= s.cap) {
+                task.alive = false;
+                observe(side.stats, KP::pop_observers, -1);
+            }
+            s.elapsed = f32(s.elapsed + DT);
+            return;
+        case TK_PW_CFL: {  // live_cash_for_leaks
+            s.elapsed = f32(s.elapsed + DT);
+            if (!s.reporter) return;
+            s.timer = f32(s.timer - DT);
+            if (!(0.0 > s.timer)) return;
+            s.timer = 1.0;  // LEAK_REPORT_PERIOD
+            Dict pl;
+            pl.push_back(KV{KP::leaks, Val::in(s.batch_leaks)});
+            pl.push_back(KV{K::rbe, Val::in(s.batch_rbe)});
+            post(c, side.index, KP::opponent_bloon_leaks, std::move(pl));
+            s.batch_leaks = 0;
+            s.batch_rbe = 0;
+            cfl_try_terminate(side, task);
+            return;
+        }
+        default: return;
+    }
+}
+
+void pw_on_pop(Ctx& c, Side& side) {  // on_bloon_popped
+    if (!observed(side.stats, KP::pop_observers)) return;
+    each_live(side, TK_PW_CPP, [&](Task& task) {
+        PwTask& s = *task.pw;
+        if (s.capped) return;
+        double a = s.amount;
+        if (f32(s.given + s.amount) > s.cap) {
+            a = f32(s.cap - s.given);
+            s.capped = true;
+        }
+        add_cash(c, (int)s.player, a, KP::pop, KP::cash_pop);
+        s.given = f32(s.given + a);
+    });
+}
+
+void pw_on_leak(Ctx& c, Side& side, i64 row) {  // on_bloon_escaped
+    if (!observed(side.stats, KP::leak_observers)) return;
+    const Bloons& b = side.bloons;
+    i64 rbe = (i64)((u64)true_rbe(c.d, (int)b.type_idx[row], (double)b.max_health[row]) & U32);
+    each_live(side, TK_PW_CFL, [&](Task& task) {
+        PwTask& s = *task.pw;
+        if (!s.reporter) return;
+        s.total_leaks = (i64)((u64)(s.total_leaks + 1) & U32);
+        s.batch_leaks = (i64)((u64)(s.batch_leaks + 1) & U32);
+        s.batch_rbe = (i64)((u64)(s.batch_rbe + rbe) & U32);
+    });
+}
+
+void pw_on_cash_bonus(Ctx& c, int player) {  // on_cash_bonus_given
+    Side& side = c.s.sides[(size_t)player];
+    each_live(side, TK_PW_IOT, [&](Task& task) {
+        PwTask& s = *task.pw;
+        if (s.num_persists <= 0) return;
+        s.num_persists -= 1;
+        if (s.num_persists == 0) end_income_over_time(c, task);
+    });
+}
+
+// powers_economy._on_leak_message on the receiving client (the caster): every payer
+static void on_leak_message(Ctx& c, const NetMsg& m) {
+    double leaks = (double)((u64)payload_int(m.payload, KP::leaks, 0) & U32);
+    double rbe = (double)((u64)payload_int(m.payload, K::rbe, 0) & U32);
+    Side& side = c.s.sides[(size_t)(1 - m.sender)];
+    each_live(side, TK_PW_CFL, [&](Task& task) {
+        PwTask& s = *task.pw;
+        if (s.reporter) return;
+        double money = f32(s.cfl[0] * f32(leaks)) + 0.0 + f32(s.cfl[1] * f32(rbe));
+        if (s.cfl[2] > 0.0 && s.money_given + money > s.cfl[2]) money = f32(s.cfl[2] - s.money_given);
+        double inc = f32(s.cfl[3] * f32(leaks)) + 0.0 + f32(s.cfl[4] * f32(rbe));
+        if (s.cfl[5] > 0.0 && s.income_given + inc > s.cfl[5]) inc = f32(s.cfl[5] - s.income_given);
+        if (money != 0.0) add_cash(c, (int)s.player, money, KP::per_leak, KP::cash_per_leak);
+        if (inc != 0.0) set_income(c, s.player, c.s.players[(size_t)s.player].income + inc, KP::per_leak);
+        s.money_given = f32(s.money_given + f32(money));
+        s.income_given = f32(s.income_given + f32(inc));
+        cfl_try_terminate(side, task);
+    });
+}
+
+void pw_attach_round_duration(Ctx& c, Side& side, i64 modifier_task, const TCtx& t, i64 round_duration) {
+    Task task;  // powers_economy.attach_round_duration (UnknownsConfig.eco_round_duration_anchor "cast")
+    task.kind = TK_ROUND_DURATION;
+    task.rd.make();
+    RoundDurTask& r = *task.rd;
+    r.id = c.s.new_id();
+    r.modifier_task = modifier_task;
+    r.end_round = side.round.round + round_duration;
+    r.power = t.power >= 0 ? t.power : K::empty;
+    add_live_task(c, side, std::move(task));
+}
+
+double pw_send_cost_mult(const Side& side, const Rules& r, bool camo, bool regrow, bool moab) {
+    double m = 1.0;
+    for (auto& x : side.spawn_modifiers) m = f32(m * f32(param_f(x.params, KP::BloonCostMultiplier)));
+    if (!moab) {
+        if (camo) {
+            double cc = f32(r.camo_cost_mod);
+            for (auto& x : side.spawn_modifiers) cc = f32(cc * f32(param_f(x.params, KP::CamoCostMultiplier)));
+            m = f32(m * cc);
+        }
+        if (regrow) {
+            double rr = f32(r.regen_cost_mod);
+            for (auto& x : side.spawn_modifiers) rr = f32(rr * f32(param_f(x.params, KP::RegrowCostMultiplier)));
+            m = f32(m * rr);
+        }
+    }
+    return m;
+}
+
+double pw_send_eco(const Side& side, double eco) {
+    if (side.spawn_modifiers.empty()) return eco;
+    double neg = 1.0, pos = 1.0;
+    for (auto& x : side.spawn_modifiers) {
+        neg = f32(neg * f32(param_f(x.params, KP::IncomeNegativeMultiplier)));
+        pos = f32(pos * f32(param_f(x.params, KP::IncomePositiveMultiplier)));
+    }
+    return f32(eco * (eco < 0.0 ? neg : pos));
+}
+
+static int eco_power_effect_key() { return KP::power_effect; }
+
+// "power_effect" (match.powers.on_message -> _apply_power_message: InstantUse, so no position) and
+// "opponent_bloon_leaks" (powers_economy._on_leak_message) arrivals
+static bool eco_on_message(Ctx& c, const NetMsg& m) {
+    if (m.kind == KP::opponent_bloon_leaks) {
+        on_leak_message(c, m);
+        return true;
+    }
+    if (m.kind != KP::power_effect) return false;
+    const Val* pv = dget(m.payload, K::power);
+    int spec = (pv && pv->t == Val::STR) ? power_spec_index(c.d, pv->s) : -1;
+    if (spec < 0) return false;  // unreachable: bridge.check_supported refuses the message
+    const PowSpec& ps = *c.d.specs[(size_t)spec]->pw;
+    i64 target = payload_int(m.payload, K::target, 1 - m.sender);
+    i64 caster = payload_int(m.payload, K::caster, m.sender);
+    fire_power_tasks(c, (int)caster, (int)target, spec, ps, false, 0.0, 0.0, false);
+    return true;
+}
+
+// match.powers._fire_mirror_tasks: the GiveCashForLeaks roots on the caster's field, extra["mirror"]
+static void fire_mirror_tasks(Ctx& c, int caster, int spec, const PowSpec& ps) {
+    const WeaponSpec& w = *c.d.specs[(size_t)spec]->weapon(0);
+    for (const TaskNode& n : w.tasks) {
+        if (n.type != TT_PW_CFL) continue;
+        TCtx t;
+        t.side = &c.s.sides[(size_t)caster];
+        t.owner_player = caster;
+        t.has_slot = true;
+        t.weapon_slot = 0;
+        t.power = ps.name;
+        t.spec = spec;
+        t.ref_slot = 0;
+        t.mirror = true;
+        run_task(c, n, t);
+    }
+}
+
 // ---- import / export (bloonsim/fast/powers.py task_pack / task_unpack; keep in sync) ----
 // ("sabotage_profile", id, task_type, player, power, caster, duration_time, duration_round, end_round, elapsed,
 //  disable_abilities, disable_powers, disable_selling, multiplier, source_mask, alive)
+// ("income_over_time", id, owner_player, num_persists, duration_time, end_round, multiplier, power, elapsed, alive,
+//  remove_on_round_end)
+// ("cash_per_pop", id, owner_player, amount, duration, cap, given, elapsed, capped, power, origin, alive,
+//  remove_on_round_end)   [children () only]
+// ("cash_for_leaks", id, owner_player, reporter, duration_leaks, duration_time, end_round, money_per_leak,
+//  money_per_rbe, money_cap, income_per_leak, income_per_rbe, income_cap, power, money_given, income_given,
+//  batch_leaks, batch_rbe, timer, elapsed, total_leaks, alive, remove_on_round_end)
 
-int pw_task_kind_of(const char* name) { return std::strcmp(name, "sabotage_profile") == 0 ? TK_PW_PROFILE : -1; }
+int pw_task_kind_of(const char* name) {
+    if (std::strcmp(name, "sabotage_profile") == 0) return TK_PW_PROFILE;
+    if (std::strcmp(name, "income_over_time") == 0) return TK_PW_IOT;
+    if (std::strcmp(name, "cash_per_pop") == 0) return TK_PW_CPP;
+    if (std::strcmp(name, "cash_for_leaks") == 0) return TK_PW_CFL;
+    return -1;
+}
+
+static bool eco_task_from(PyObject* o, int kind, Task& task) {
+    Seq s(o);
+    task.kind = kind;
+    task.pw.make();
+    PwTask& t = *task.pw;
+    bool rore = false, ok = false;
+    if (kind == TK_PW_IOT && s.ok() && s.size() == 11) {
+        ok = as_i64(s[1], &t.id) && as_i64(s[2], &t.player) && as_i64(s[3], &t.num_persists) &&
+             as_f64(s[4], &t.duration_time) && as_i64(s[5], &t.end_round) && as_f64(s[6], &t.multiplier) &&
+             as_f64(s[8], &t.elapsed) && as_bool(s[9], &task.alive) && as_bool(s[10], &rore);
+        if (ok) t.power = intern(s[7]);
+    } else if (kind == TK_PW_CPP && s.ok() && s.size() == 13) {
+        Seq og(s[10]);
+        ok = as_i64(s[1], &t.id) && as_i64(s[2], &t.player) && as_f64(s[3], &t.amount) &&
+             as_f64(s[4], &t.duration) && as_f64(s[5], &t.cap) && as_f64(s[6], &t.given) &&
+             as_f64(s[7], &t.elapsed) && as_bool(s[8], &t.capped) && og.ok() && og.size() == 2 &&
+             as_f64(og[0], &t.ox) && as_f64(og[1], &t.oy) && as_bool(s[11], &task.alive) && as_bool(s[12], &rore);
+        if (ok) t.power = intern(s[9]);
+    } else if (kind == TK_PW_CFL && s.ok() && s.size() == 23) {
+        ok = as_i64(s[1], &t.id) && as_i64(s[2], &t.player) && as_bool(s[3], &t.reporter) &&
+             as_i64(s[4], &t.duration_leaks) && as_f64(s[5], &t.duration_time) && as_i64(s[6], &t.end_round) &&
+             as_f64(s[14], &t.money_given) && as_f64(s[15], &t.income_given) && as_i64(s[16], &t.batch_leaks) &&
+             as_i64(s[17], &t.batch_rbe) && as_f64(s[18], &t.timer) && as_f64(s[19], &t.elapsed) &&
+             as_i64(s[20], &t.total_leaks) && as_bool(s[21], &task.alive) && as_bool(s[22], &rore);
+        for (int i = 0; ok && i < 6; i++) ok = as_f64(s[7 + i], &t.cfl[i]);
+        if (ok) t.power = intern(s[13]);
+    }
+    if (!ok || rore) {  // remove_on_round_end True is refused by bloonsim/fast/powers.py task_reason
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "power live-task tuple");
+        return false;
+    }
+    task.c.id = t.id;
+    return true;
+}
+
+static PyObject* eco_task_to(const Task& task) {
+    const PwTask& t = *task.pw;
+    PyObject* al = task.alive ? Py_True : Py_False;
+    if (task.kind == TK_PW_IOT)
+        return Py_BuildValue("(OLLLdLdOdOO)", pystr(KP::income_over_time), t.id, t.player, t.num_persists,
+                             t.duration_time, t.end_round, t.multiplier, pystr(t.power), t.elapsed, al, Py_False);
+    if (task.kind == TK_PW_CPP)
+        return Py_BuildValue("(OLLdddddOO(dd)OO)",pystr(KP::cash_per_pop), t.id, t.player, t.amount, t.duration,
+                             t.cap, t.given, t.elapsed, t.capped ? Py_True : Py_False, pystr(t.power), t.ox, t.oy,
+                             al, Py_False);
+    return Py_BuildValue("(OLLOLdLddddddOddLLddLOO)", pystr(KP::cash_for_leaks), t.id, t.player,
+                         t.reporter ? Py_True : Py_False, t.duration_leaks, t.duration_time, t.end_round, t.cfl[0],
+                         t.cfl[1], t.cfl[2], t.cfl[3], t.cfl[4], t.cfl[5], pystr(t.power), t.money_given,
+                         t.income_given, t.batch_leaks, t.batch_rbe, t.timer, t.elapsed, t.total_leaks, al, Py_False);
+}
 
 bool pw_task_from(PyObject* o, Task& task) {
     Seq s(o);
-    if (!s.ok() || s.size() != 16) { PyErr_SetString(PyExc_ValueError, "sabotage_profile tuple"); return false; }
+    if (!s.ok() || s.size() < 1) { PyErr_SetString(PyExc_ValueError, "power live-task tuple"); return false; }
+    PyObject* k = s[0];
+    int kind = PyUnicode_Check(k) ? pw_task_kind_of(PyUnicode_AsUTF8(k)) : -1;
+    if (kind != TK_PW_PROFILE) return eco_task_from(o, kind, task);
+    if (s.size() != 16) { PyErr_SetString(PyExc_ValueError, "sabotage_profile tuple"); return false; }
     task.kind = TK_PW_PROFILE;
     task.pw.make();
     PwTask& t = *task.pw;
@@ -534,6 +1088,7 @@ bool pw_task_from(PyObject* o, Task& task) {
 }
 
 PyObject* pw_task_to(const Task& task) {
+    if (task.kind != TK_PW_PROFILE) return eco_task_to(task);
     const PwTask& t = *task.pw;
     return Py_BuildValue("(OLOLOLdLLdOOOdLO)", pystr(KP::sabotage_profile), t.id, pystr(t.task_type), t.player,
                          pystr(t.power), t.caster, t.duration_time, t.duration_round, t.end_round, t.elapsed,

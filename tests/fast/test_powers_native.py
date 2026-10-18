@@ -1,9 +1,10 @@
 """Wave 2 package 8: powers in the C++ engine (bloonsim/cpp/full/fs_powers.cpp).  [perf]
 
 ActivatePower is applied natively for the powers ``bloonsim/fast/powers.py`` compiles (the Tower Boost family, the
-placed Track powers: Red Hot Spikes, Bundles, Glue, Lots Of Glue, Acid): the tracker / lock / cooldown checks, the
-drop-point check, the transient power tower, the power weapon's task tree (TowerModifier tasks on the caster's towers,
-power projectiles on the track), the POWER_ACTIVATED event and the action result. Every other power is refused with a
+placed Track powers: Red Hot Spikes, Bundles, Glue, Lots Of Glue, Acid; every Sabotage power; every Economy power):
+the tracker / lock / cooldown checks, the drop-point / picked-tower checks, the transient power tower, the power
+weapon's task tree (TowerModifier tasks, power projectiles, sabotage profile tasks, the Economy tasks and their live
+states), the power NetMessages, the POWER_ACTIVATED event and the action result. Every other power is refused with a
 precise ``FallbackReason`` and its tick runs on Python. A ``Rollout(require_native=True)`` stays digest-equal to the
 Python engine every tick.
 """
@@ -24,8 +25,12 @@ NATIVE_POWERS = frozenset({
     "SabotagePower_ExtraSlow", "SabotagePower_KnockOut", "SabotagePower_LongSlow", "SabotagePower_PowerLock",
     "SabotagePower_PriceGouge", "SabotagePower_SellFreeze", "SabotagePower_Slow", "SabotagePower_TeamTowerStun",
     "SabotagePower_TowerBlindness",
+    "EconomyPower_BetterSoil", "EconomyPower_BudgetBloons", "EconomyPower_CashInjection", "EconomyPower_CopyEco",
+    "EconomyPower_DualEcoBoost", "EconomyPower_EcoAmplifier", "EconomyPower_EcoBoost", "EconomyPower_FertileSoil",
+    "EconomyPower_GeneticallyEnhancedCrops", "EconomyPower_ImprovedEcoBoost", "EconomyPower_RubberToGold",
+    "EconomyPower_SaltedWounds", "EconomyPower_SuperEcoBoost",
 })
-ZOOS = ["power_meta", "power_tower", "power_track", "power_sabotage", "power_sabotage2"]
+ZOOS = ["power_meta", "power_tower", "power_track", "power_sabotage", "power_sabotage2", "power_eco", "power_eco2"]
 
 
 @pytest.fixture(scope="module")
@@ -145,7 +150,7 @@ def test_compile_verdicts(gd, cfull):
     assert "StatusEffect" in verdict["TowerPower_DamageBoost"]
     assert "task:TimerFire" in verdict["TrackPower_ExplodingMegaPineapples"]
     for name, why in verdict.items():
-        if gd.powers[name].category in ("Bloon", "Economy"):
+        if gd.powers[name].category == "Bloon":
             assert why and "not ported" in why, (name, why)
 
 
@@ -273,23 +278,85 @@ def test_power_projectile_round_trip(gd, cfull, nset):
         assert r2.python_ticks == 0
 
 
-def test_sabotage_round_trip(gd, cfull, nset):
-    """An in-flight "sabotage_power" message and live sabotage_profile tasks survive a C++ import / export unchanged;
-    a Rollout started from either state stays digest-equal."""
+@pytest.mark.parametrize("name", ["power_eco", "power_eco2"])
+def test_economy_effects(gd, cfull, nset, name):
+    """The Economy zoos exercise every live effect natively (strict, digest-equal every 3 ticks): Cash Injection /
+    Rubber to Gold cash, the Eco Amplifier / Rubber to Gold / Salted Wounds live tasks and their observers, the
+    round-duration farm modifiers, Genetically Enhanced Crops' burst, Salted Wounds' leak reports and income, Budget
+    Bloons' spawn modifier."""
+    z, st, acts = _zoo(gd, name)
+    m, r = _pair(gd, st)
+    _submit(m, r, acts)
+    seen = set()
+    for _ in range(z.ticks // 3):
+        m.step(3)
+        r.step(3)
+        ms = m.state
+        for s in ms.sides:
+            seen |= {t.kind for t in s.tasks.values() if t.kind != "projectile"}
+            seen |= {k for k in ("pop_observers", "leak_observers") if k in s.stats}
+            seen |= {"spawn:" + sm.source for sm in s.spawn_modifiers}
+        seen |= {x.kind for x in ms.network}
+        assert r.digest() == m.digest(), m.tick
+    assert r.python_ticks == 0
+    stats = [p.stats for p in m.state.players]
+    sources = {e.data.get("source") for e in m.state.events.events if e.kind.value == "income_changed"}
+    if name == "power_eco":
+        assert {"income_over_time", "cash_per_pop", "tower_modifier_round_duration", "pop_observers"} <= seen, seen
+        assert all(s.get("cash_power", 0) > 0 and s.get("cash_pop", 0) > 0 for s in stats), stats
+        assert "copy_eco" in sources, sources
+    else:
+        assert {"cash_for_leaks", "leak_observers", "opponent_bloon_leaks",
+                "spawn:EconomyPower_BudgetBloons", "tower_modifier_round_duration"} <= seen, seen
+        assert "per_leak" in sources, sources
+
+
+def test_budget_bloons_send_price(gd, cfull, nset):
+    """Budget Bloons halves the caster's send price and eco loss natively (match.sends.quote's spawn-modifier
+    factors in fs_match.cpp do_send); the other player pays full price."""
+    from bloonsim.match.actions import ActivatePower, SendBloons
+
+    z, st, _ = _zoo(gd, "power_eco2", powers=())
+    from tests.fast.zoos import _ready_powers
+
+    _ready_powers(gd, st, ("EconomyPower_BudgetBloons",))
+    for p in st.players:
+        p.cash = 1e6
+    for s in st.sides:  # the zoo's full send queues would refuse the sends (QUEUE_FULL)
+        s.spawner.send_queue = []
+    m, r = _pair(gd, st)
+    t0 = m.tick
+    plan = [(0, 0, ActivatePower("EconomyPower_BudgetBloons")), (5, 0, SendBloons("RedGroup1", camo=True)),
+            (5, 1, SendBloons("RedGroup1", camo=True))]
+    for dt, p, a in plan:
+        m.submit(p, [a], at_tick=t0 + dt)
+        r.submit(p, a, at_tick=t0 + dt)
+    _lockstep(m, r, 30, 1)
+    assert r.python_ticks == 0
+    spent = [m.state.players[i].stats.get("spent", 0) for i in (0, 1)]
+    got = [(x.player, x.accepted, x.reason.value if x.reason else None) for x in m.state.action_results]
+    assert 0 < spent[0] < spent[1], (spent, got)
+
+
+@pytest.mark.parametrize("name,nets,kinds", [
+    ("power_sabotage", {"sabotage_power"}, {"sabotage_profile"}),
+    ("power_eco", set(), {"income_over_time", "cash_per_pop", "tower_modifier_round_duration"}),
+    ("power_eco2", {"power_effect", "opponent_bloon_leaks"}, {"cash_for_leaks"})])
+def test_power_state_round_trip(gd, cfull, nset, name, nets, kinds):
+    """In-flight power messages and live power tasks survive a C++ import / export unchanged; a Rollout started from
+    each state with a new kind in it stays digest-equal."""
     from bloonsim.fast import bridge
     from bloonsim.match.snapshot import clone_state, state_digest
 
-    z, st, acts = _zoo(gd, "power_sabotage")
+    z, st, acts = _zoo(gd, name)
     m = Match.from_state(st, gd)
     for _, sa in acts:
         m.submit(sa.player, [sa.action], at_tick=sa.tick)
     seen = set()
-    for _ in range(400):
+    for _ in range(600):
         m.step(1)
         ms = m.state
-        what = ("net" if any(x.kind == "sabotage_power" for x in ms.network) else None,
-                "task" if any(t.kind == "sabotage_profile" for s in ms.sides for t in s.tasks.values()) else None)
-        new = {w for w in what if w} - seen
+        new = ({x.kind for x in ms.network} & nets | {t.kind for s in ms.sides for t in s.tasks.values()} & kinds) - seen
         if not new:
             continue
         seen |= new
@@ -300,7 +367,7 @@ def test_sabotage_round_trip(gd, cfull, nset):
         m2, r2 = _pair(gd, clone_state(ms))
         _lockstep(m2, r2, 200, 1)
         assert r2.python_ticks == 0
-    assert seen == {"net", "task"}, seen
+    assert seen == nets | kinds, seen
 
 
 def _stream(gd, seed: int, ticks: int, map_name: str = "park"):
