@@ -127,7 +127,7 @@ def inputs_from_zoo(gd: "GameData", name: str, *, ticks: int | None = None, **ov
 
     z = get_zoo(gd, name, **override)
     st = zoo_state(gd, z)
-    return Inputs(st, zoo_actions(z, st.tick), st.tick + (ticks or z.ticks),
+    return Inputs(st, zoo_actions(z, st.tick, gd), st.tick + (ticks or z.ticks),
                   f"zoo {name}: towers {','.join(z.towers) or '-'} tiers {z.tiers} round {z.round} map {z.map}"
                   + (" + Bloon Boost" if z.boost else ""))
 

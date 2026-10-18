@@ -119,13 +119,13 @@ def test_pool_fails_on_a_python_tick(gd, jobs):
     assert e.reason.kind in ("action", "tower_type") and "Bloonchipper" in str(e)
 
 
-def test_pool_fails_on_a_tower_power_until_package_8(gd):
-    from bloonsim.match.pool import PoolError, meta_jobs, run_matches
+def test_pool_runs_tower_powers_natively(gd):
+    """[package 8] The strict pool runs a meta mirror that activates Tower Boost (tick 6660) without a Python tick."""
+    from bloonsim.match.pool import meta_jobs, run_matches
 
     j = meta_jobs(1, maps=("hydro_dam",), max_round=6, seed=111)  # this mirror activates Tower Boost at tick 6660
-    with pytest.raises(PoolError) as ei:
-        run_matches(j, workers=0, gd=gd)
-    assert ei.value.kind == "native" and ei.value.tick == 6660 and "TowerPower_Boost" in str(ei.value)
+    on = run_matches(j, workers=0, gd=gd)
+    assert on[0].end_round >= 6
     off = run_matches(meta_jobs(1, maps=("hydro_dam",), max_round=6, seed=111, tower_powers=False), workers=0, gd=gd)
     assert off[0].end_round >= 6
 

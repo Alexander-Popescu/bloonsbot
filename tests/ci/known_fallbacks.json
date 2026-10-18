@@ -3,59 +3,13 @@
  "entries": [
   {
    "kind": "action",
-   "detail": "ActivatePower TowerPower_Boost (non-Bloon powers: package 8)",
-   "streams": [
-    "meta:hydro_dam:s1:r18:t-",
-    "meta:hydro_dam:s1:r6:t-",
-    "meta:hydro_dam:s2:r18:t-",
-    "meta:hydro_dam:s3:r18:t-",
-    "meta:mine:s1:r18:t-",
-    "meta:mine:s2:r18:t-",
-    "meta:mine:s3:r18:t-",
-    "meta:park:s1:r18:t-",
-    "meta:park:s2:r18:t-",
-    "meta:park:s3:r18:t-",
-    "random:the_rift:s1:r-:t9000",
-    "random:the_rift:s2:r-:t9000",
-    "random:the_rift:s5:r-:t2400"
-   ],
-   "note": "Monkey Boost activation: non-Bloon powers are applied by Python until package 8 (1 tick each)"
-  },
-  {
-   "kind": "action",
-   "detail": "ActivatePower TrackPower_RedHotSpikes (non-Bloon powers: package 8)",
-   "streams": [
-    "meta:hydro_dam:s1:r18:t-",
-    "meta:hydro_dam:s2:r18:t-",
-    "meta:hydro_dam:s3:r18:t-",
-    "meta:interchange:s1:r18:t-",
-    "meta:interchange:s2:r18:t-",
-    "meta:interchange:s3:r18:t-",
-    "meta:mine:s1:r18:t-",
-    "meta:mine:s2:r18:t-",
-    "meta:mine:s3:r18:t-",
-    "meta:park:s1:r18:t-",
-    "meta:park:s2:r18:t-",
-    "meta:park:s3:r18:t-",
-    "meta:swamp:s1:r18:t-",
-    "meta:swamp:s2:r18:t-",
-    "meta:swamp:s3:r18:t-",
-    "meta:the_rift:s1:r18:t-",
-    "meta:the_rift:s2:r18:t-",
-    "meta:the_rift:s3:r18:t-",
-    "random:park:s2:r-:t9000",
-    "random:the_rift:s1:r-:t9000",
-    "random:the_rift:s2:r-:t9000"
-   ],
-   "note": "Red Hot Spikes activation: Python until package 8 (1 tick); the spikes then keep the field on Python ('task: projectile reference')"
-  },
-  {
-   "kind": "action",
    "detail": "SellTower (RoundSellPriceModifier, or a GoneTower read by statuses)",
    "streams": [
     "random:park:s2:r-:t9000",
+    "random:park:s3:r-:t9000",
     "random:the_rift:s1:r-:t9000",
     "random:the_rift:s2:r-:t9000",
+    "random:the_rift:s3:r-:t9000",
     "random:the_rift:s5:r-:t2400"
    ],
    "note": "sale with a RoundSellPriceModifier or a GoneTower read by statuses: 1 tick each"
@@ -82,6 +36,7 @@
     "random:park:s2:r-:t9000",
     "random:park:s3:r-:t2400",
     "random:park:s3:r-:t9000",
+    "random:the_rift:s1:r-:t9000",
     "random:the_rift:s2:r-:t9000",
     "random:the_rift:s3:r-:t9000"
    ],
@@ -93,6 +48,8 @@
    "streams": [
     "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
+    "random:park:s3:r-:t9000",
+    "random:the_rift:s1:r-:t9000",
     "random:the_rift:s2:r-:t9000"
    ],
    "note": ""
@@ -104,46 +61,35 @@
     "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
     "random:park:s3:r-:t2400",
+    "random:park:s3:r-:t9000",
     "random:the_rift:s1:r-:t9000",
     "random:the_rift:s2:r-:t9000"
    ],
    "note": ""
   },
   {
-   "kind": "task",
-   "detail": "projectile reference",
+   "kind": "status",
+   "detail": "GoneTower shared by a status and a live task",
    "streams": [
-    "meta:hydro_dam:s1:r18:t-",
-    "meta:hydro_dam:s2:r18:t-",
-    "meta:hydro_dam:s3:r18:t-",
-    "meta:interchange:s1:r18:t-",
-    "meta:interchange:s2:r18:t-",
-    "meta:interchange:s3:r18:t-",
-    "meta:mine:s1:r18:t-",
-    "meta:mine:s2:r18:t-",
-    "meta:mine:s3:r18:t-",
-    "meta:park:s1:r18:t-",
-    "meta:park:s2:r18:t-",
-    "meta:park:s3:r18:t-",
-    "meta:swamp:s1:r18:t-",
-    "meta:swamp:s2:r18:t-",
-    "meta:swamp:s3:r18:t-",
-    "meta:the_rift:s1:r18:t-",
-    "meta:the_rift:s2:r18:t-",
-    "meta:the_rift:s3:r18:t-",
-    "random:park:s1:r-:t9000",
-    "random:park:s2:r-:t9000",
-    "random:park:s3:r-:t9000",
-    "random:the_rift:s1:r-:t9000",
     "random:the_rift:s3:r-:t9000"
    ],
-   "note": "a projectile whose task_ref is not a tower / aircraft weapon (Red Hot Spikes and other power projectiles: package 8)"
+   "note": "surfaced by package 8: the field no longer sits on Python behind the Red Hot Spikes / power projectile reasons"
+  },
+  {
+   "kind": "task",
+   "detail": "projectile of a removed tower with StatusEffect tasks",
+   "streams": [
+    "random:park:s2:r-:t9000",
+    "random:the_rift:s1:r-:t9000"
+   ],
+   "note": "surfaced by package 8: the field no longer sits on Python behind the Red Hot Spikes / power projectile reasons"
   },
   {
    "kind": "tower_state",
    "detail": "tower flags [[]'bloon_adjustment', 'bloon_round_reducer', 'boost_reducer'[]]",
    "streams": [
-    "random:park:s3:r-:t2400"
+    "random:park:s3:r-:t2400",
+    "random:park:s3:r-:t9000"
    ],
    "note": ""
   },
@@ -151,12 +97,12 @@
    "kind": "tower_state",
    "detail": "tower flags [[]'bloon_adjustment', 'boost_reducer'[]]",
    "streams": [
+    "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
     "random:park:s3:r-:t2400",
     "random:park:s3:r-:t9000",
     "random:the_rift:s1:r-:t9000",
-    "random:the_rift:s2:r-:t9000",
-    "random:the_rift:s3:r-:t9000"
+    "random:the_rift:s2:r-:t9000"
    ],
    "note": ""
   },
@@ -180,6 +126,8 @@
    "streams": [
     "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
+    "random:park:s3:r-:t9000",
+    "random:the_rift:s1:r-:t9000",
     "random:the_rift:s2:r-:t9000"
    ],
    "note": ""

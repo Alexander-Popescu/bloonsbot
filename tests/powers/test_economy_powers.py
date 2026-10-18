@@ -544,13 +544,33 @@ def test_budget_bloons_halves_negative_eco_only(egd):
     assert q.income_change == f32(q0.income_change * f32(float(p["IncomeNegativeMultiplier"])))
 
 
-def test_budget_bloons_routes_the_cpp_engine_to_python(egd):
+def test_budget_bloons_runs_natively(egd):
+    """[package 8] Budget Bloons' spawn modifier is native: fs_match.cpp do_send applies match.sends.quote's
+    spawn-modifier price / eco factors (fs_powers.cpp pw_send_cost_mult / pw_send_eco); sends priced under it stay
+    digest-equal."""
+    from bloonsim import fast
     from bloonsim.fast.bridge import check_supported
+    from bloonsim.match.actions import SendBloons
+    from bloonsim.match.match import Match
+    from bloonsim.match.snapshot import clone_state, state_digest
 
     power = "EconomyPower_BudgetBloons"
     m = eco_match(egd, ((power,), ()), round=30)
     assert activate(m, 0, power).accepted
-    assert check_supported(m.state, egd) == "spawn modifier send price/eco factors"
+    assert check_supported(m.state, egd) is None
+    if not fast.available():
+        return
+    py = Match.from_state(clone_state(m.state), egd)
+    r = fast.Rollout(clone_state(m.state), egd, require_native=True)
+    for i, (camo, regrow) in enumerate(((False, False), (True, False), (True, True))):
+        a = SendBloons("RedGroup1", camo=camo, regrow=regrow)
+        py.submit(0, [a], at_tick=py.tick + 1 + i)
+        r.submit(0, a, at_tick=py.tick + 1 + i)
+    for _ in range(60):
+        py.step(1)
+        r.step(1)
+        assert r.digest() == state_digest(py.state), py.tick
+    assert r.python_ticks == 0
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -684,12 +704,35 @@ def test_gec_fires_every_farm_max_shots_mult_times_max_shots(egd):
 
 @pytest.mark.parametrize("power", ["EconomyPower_EcoAmplifier", "EconomyPower_RubberToGold",
                                    "EconomyPower_SaltedWounds", "EconomyPower_BetterSoil"])
-def test_live_eco_effects_run_on_python(egd, power):
+def test_live_eco_effects_run_natively(egd, power):
+    """[package 8] The live Economy effects run in fs_powers.cpp: a state holding one is native, and a strict C++
+    Rollout from it stays digest-equal to the Python engine every tick over several rounds (Better Soil's
+    RoundDuration companion ends its CollectableMoney modifier three rounds later)."""
+    from bloonsim import fast
     from bloonsim.fast.bridge import check_supported
+    from bloonsim.match.match import Match
+    from bloonsim.match.snapshot import clone_state, state_digest
 
-    m = eco_match(egd, ((power,), ()), towers=((TowerSpec("BananaFarm", *FARM_AT[0]),), ()))
+    if not fast.available():
+        pytest.skip("bloonsim._cfull is not built (python tools/build_core.py)")
+    m = eco_match(egd, ((power,), ()), round=6, natural_waves="from_round",
+                  towers=((TowerSpec("BananaFarm", *FARM_AT[0]),), ()))
     assert activate(m, 0, power).accepted
-    assert check_supported(m.state, egd) is not None
+    assert check_supported(m.state, egd) is None
+    py = Match.from_state(clone_state(m.state), egd)
+    r = fast.Rollout(clone_state(m.state), egd, require_native=True)
+    r0 = m.state.sides[0].round.round
+    left = 120  # ticks still run once round r0 + 3 has started
+    for _ in range(15000):
+        py.step(1)
+        r.step(1)
+        assert r.digest() == state_digest(py.state), py.tick
+        if py.state.sides[0].round.round >= r0 + 3:
+            left -= 1
+            if left == 0:
+                break
+    assert r.python_ticks == 0
+    assert left == 0
 
 
 def test_fork_is_deterministic_with_eco_tasks_alive(egd):

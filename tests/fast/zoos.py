@@ -45,6 +45,14 @@ class Zoo:
     loadout: tuple[str, ...] | None = None  # None = ``towers`` (three distinct types)
     ticks: int = 600  # default length of a diff run
     prelude: tuple[str, ...] = ()  # "tower_boost" / "abilities": one Python tick before the zoo starts
+    # [package 8] "Power@offset[@frac]": ActivatePower by both players at the zoo's tick + offset (natively applied);
+    # the powers' trackers are added and ready; a placed (PlacementMode Tower) power drops at the point ``frac``
+    # (default 0.3) along the field's first route
+    powers: tuple[str, ...] = ()
+    # [package 8] "Bloonset@offset[@flags]": SendBloons by both players at the zoo's tick + offset (flags: "c" camo,
+    # "r" regrow); ``cash`` is each player's start cash
+    sends: tuple[str, ...] = ()
+    cash: float = 0.0
 
 
 TOWER_BOOST = "TowerPower_Boost"
@@ -109,6 +117,91 @@ FIXED: dict[str, Zoo] = {
     # package 2 x 6: aircraft Target projectiles (Ace 3/0 Neva-Miss darts, Heli 4/x Apache missiles)
     "air_target": Zoo(("MonkeyAce@3/0", "HeliPilot@4/0", "MonkeyAce@3/0", "HeliPilot@4/2"), 0, 27, "park",
                       loadout=("MonkeyAce", "HeliPilot", "DartMonkey")),
+    # package 8 (fs_powers.cpp): powers activated inside the run (ready trackers, both players); the meta loadout's
+    # Tower Boost + Red Hot Spikes (a second boost before the cooldown is rejected, the third after it is accepted)
+    "power_meta": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 25, "park", ticks=2400,
+                      powers=("TowerPower_Boost@0", "TrackPower_RedHotSpikes@3@0.25", "TrackPower_RedHotSpikes@60@0.45",
+                              "TowerPower_Boost@600", "TrackPower_RedHotSpikes@900@0.6", "TowerPower_Boost@1810")),
+    "power_tower": Zoo(("MonkeyVillage@2/2", "DartMonkey", "TackTower"), 2, 26, "mine", ticks=1800,
+                       loadout=_MODS_LOADOUT,
+                       powers=("TowerPower_ImprovedBoost@0", "TowerPower_IntenseBoost@30", "TowerPower_LongBoost@60",
+                               "TowerPower_Empowered@90", "TowerPower_PopBoost@120", "TowerPower_RangeBoost@150")),
+    "power_track": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 27, "park", ticks=1800,
+                       powers=("TrackPower_BetterBundles@0@0.2", "TrackPower_EvenBetterBundles@20@0.3",
+                               "TrackPower_BestBundles@40@0.4", "TrackPower_MonkeyGlue@60@0.5",
+                               "TrackPower_LotsOfGlue@80@0.6", "TrackPower_MonkeyAcid@100@0.7")),
+    # Tower Mega Boost (B-145): the seeded free upgrade pass over every tower (a 3/x Super Monkey skipped before the
+    # draw, 4/x and 3/2 towers on their fixed path, x/3 at the cap), twice
+    "power_mega": Zoo(("DartMonkey@2/2", "SuperMonkey@3/0", "DartMonkey@0/3", "DartMonkey@1/0", "SuperMonkey@2/1",
+                       "TackTower@3/2"), 2, 26, "park", ticks=2400,
+                      powers=("TowerPower_MegaBoost@0", "TowerPower_MegaBoost@1850")),
+    # [B-147] InstantUse track powers (the power tower at powers_track.instant_use_position: Glue Storm's AoE over
+    # time, Spike Storm's 200 RandomFire spikes at the PlacementPosition corner) and the placed Exploding Mega
+    # Pineapples (TimerFire > AoE); [B-144] Bloon Snipe (GetStrongestBloon, the Effect sub-tasks, HoldBloon)
+    "power_instant": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 28, "park", ticks=2400, cash=50000.0,
+                         powers=("TrackPower_GlueStorm@0", "TrackPower_SpikeStorm@30",
+                                 "TrackPower_ExplodingMegaPineapples@60@0.35", "TowerPower_Snipe@90",
+                                 "TrackPower_ExplodingMegaPineapples@200@0.5", "TowerPower_Snipe@700",
+                                 "TrackPower_GlueStorm@1300", "TowerPower_Snipe@1310"),
+                         sends=("MOABSpaced1@80", "CeramicGroup1@85@cr", "MOABSpaced1@690")),
+    # [B-147] the live track tasks: Lightning Bolts (FireOverTime > ChainTasks, placed), Juggerlanche (ScreenWipe:
+    # the shuffled offsets, one juggernaut per tick), Shield (CreateAtPathPoint: an RBEProjectile at each exit)
+    "power_live": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 28, "mine", ticks=2400, cash=50000.0,
+                      powers=("TrackPower_LightningBolts@0@0.3", "TrackPower_Juggerlanche@30", "TrackPower_Shield@60",
+                              "TrackPower_LightningBolts@300@0.6", "TrackPower_Juggerlanche@600",
+                              "TrackPower_LightningBolts@1200@0.45"),
+                      sends=("MOABSpaced1@40", "CeramicGroup1@45@cr", "ZebraGroup1@500@r")),
+    # sabotage: "sabotage_power" messages, the tasks on the victim's field, profile tasks (cash multipliers, UI locks)
+    "power_sabotage": Zoo(("MonkeyVillage@2/2", "DartMonkey", "TackTower"), 2, 26, "park", ticks=1800,
+                          loadout=_MODS_LOADOUT,
+                          powers=("SabotagePower_Slow@0", "SabotagePower_TeamTowerStun@30",
+                                  "SabotagePower_PriceGouge@60", "SabotagePower_EcoNerf@90",
+                                  "SabotagePower_SellFreeze@120", "SabotagePower_DeactivatedAbilities@150",
+                                  "SabotagePower_EcoChoke@180")),
+    "power_sabotage2": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 27, "mine", ticks=1800,
+                           powers=("SabotagePower_ExtraSlow@0", "SabotagePower_LongSlow@30",
+                                   "SabotagePower_TowerBlindness@60", "SabotagePower_Cripple@90",
+                                   "SabotagePower_PowerLock@120")),
+    # broadcast statuses (TargetAll now, ApplyOnSpawn for the duration: MOABs from the send queue, camo children)
+    "power_status": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 28, "park", ticks=2400,
+                        powers=("TowerPower_BigBloonBeatdown@0", "TowerPower_CamoShred@30",
+                                "TowerPower_DamageBoost@60")),
+    "power_status2": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 30, "mine", ticks=2400,
+                         powers=("TowerPower_BigBloonBuster@0", "TowerPower_BigBloonSlow@30")),
+    # economy: income / cash changes, Eco Amplifier, Rubber to Gold pops, round-duration farm modifiers, burst fire
+    "power_eco": Zoo(("BananaFarm@2/2", "BananaFarm", "DartMonkey"), 2, 26, "park", ticks=2400,
+                     loadout=("BananaFarm", "DartMonkey", "TackTower"),
+                     powers=("EconomyPower_EcoBoost@0", "EconomyPower_BetterSoil@30", "EconomyPower_CashInjection@60",
+                             "EconomyPower_GeneticallyEnhancedCrops@90", "EconomyPower_EcoAmplifier@120",
+                             "EconomyPower_RubberToGold@150", "EconomyPower_CopyEco@180")),
+    # Salted Wounds (leaks on weak fields, "power_effect" / "opponent_bloon_leaks"), Budget Bloons, Dual / Fertile
+    "power_eco2": Zoo(("BananaFarm", "DartMonkey", "TackTower"), 1, 30, "mine", ticks=2400,
+                      loadout=("BananaFarm", "DartMonkey", "TackTower"),
+                      powers=("EconomyPower_SaltedWounds@0", "EconomyPower_BudgetBloons@30",
+                              "EconomyPower_DualEcoBoost@60", "EconomyPower_FertileSoil@90",
+                              "EconomyPower_ImprovedEcoBoost@120", "EconomyPower_SuperEcoBoost@150")),
+    # Bloon powers (fs_powers.cpp pw_apply_at_spawn): filters, persists, rank-ups (Upgrade Bloons up to Rainbow, Mega
+    # Boost on natural and sent bloons: Ceramics into sent MOABs halved before round 30), health multipliers, the
+    # first speed status, the MOAB trail status, interval modifiers on queued waves (Jam Packed / Crowded Bloons),
+    # Camo Regrow Efficiency on the caster's own field; sends (regrow: an upgraded bloon's empty regrow history)
+    "power_bloon": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 2, 26, "park", ticks=2400, cash=50000.0,
+                       powers=("BloonPower_UpgradeBloons@0", "BloonPower_MegaBoost@40", "BloonPower_MoabBoost@80",
+                               "BloonPower_BeefyMoabs@120", "BloonPower_JamPacked@160", "BloonPower_QuickShot@200",
+                               "BloonPower_CamoRegrowEfficiency@240", "BloonPower_TurboMoabs@280",
+                               "BloonPower_EmpoweredMoabs@320", "BloonPower_CrowdedBloons@360",
+                               "BloonPower_Boost@400", "BloonPower_MegaBoost@1000", "BloonPower_UpgradeBloons@1250",
+                               "BloonPower_JamPacked@1290", "BloonPower_CrowdedBloons@1330",
+                               "BloonPower_CamoRegrowEfficiency@1370", "BloonPower_MegaBoost@1850"),
+                       sends=("ZebraGroup1@50@r", "CeramicGroup1@100@r", "MOABSpaced1@500", "LeadGroup1@560@cr",
+                              "CeramicGroup1@620@cr", "RainbowGroup1@700@r", "MOABSpaced1@1010", "CeramicGroup1@1260@r",
+                              "ZebraGroup1@1300@cr", "LeadGroup1@1420@r", "CeramicGroup1@1860@r", "MOABSpaced1@1900")),
+    "power_bloon2": Zoo(("DartMonkey", "TackTower", "SuperMonkey"), 3, 32, "mine", ticks=2400, cash=50000.0,
+                        powers=("BloonPower_MegaBoost@0", "BloonPower_SuperBoost@40", "BloonPower_ImprovedBoost@80",
+                                "BloonPower_LongBoost@120", "BloonPower_TurboMoabs@160", "BloonPower_UpgradeBloons@200",
+                                "BloonPower_EmpoweredMoabs@240", "BloonPower_JamPacked@280"),
+                        sends=("CeramicGroup1@10@r", "MOABSpaced1@60", "ZebraGroup1@130@cr", "CeramicGroup1@210@cr",
+                               "LeadGroup1@300@r", "MOABSpaced1@500")),
+
     # package 6+ (fs_aircraft.cpp): LaunchAircraft planes. Phoenix (Apprentice x/4 ability, begun in the start state:
     # PathOrigin centre, circle path, Duration 23 s), Supply Drop (Sniper x/4 ability: custom path from two RNG draws per
     # node, RandomFire crates, TerminateAtEndOfPath), Aircraft Carrier (Buccaneer 4/x, launched on its own: curve
@@ -245,10 +338,12 @@ def zoo_state(gd: Any, zoo: Zoo, core: str = "py", seed: int = 5) -> Any:
     if "tower_boost" in zoo.prelude:
         elapsed[TOWER_BOOST] = 1000.0
     sc = Scenario(config=cfg, round=zoo.round, time_into_round=0.0,
-                  players=tuple(PlayerSpec(cash=0.0, income=250.0, lives=10**6, towers=specs[i],
+                  players=tuple(PlayerSpec(cash=float(zoo.cash), income=250.0, lives=10**6, towers=specs[i],
                                            power_elapsed=dict(elapsed)) for i in (0, 1)),
                   incoming_sends=((), ()) if "camo_regrow" in zoo.prelude else (SENDS, SENDS), trust_positions=True)
     st = build_state(sc, gd)
+    if zoo.powers:
+        _ready_powers(gd, st, zoo.powers)
     if "begin_abilities" in zoo.prelude:
         _begin_abilities(gd, st)
     if "begin_shadow" in zoo.prelude:
@@ -280,6 +375,64 @@ def _camo_regrow_sends(gd: Any, state: Any) -> None:
             spawning.enqueue_sent_wave(side, gd, ctx, name, camo=camo, regrow=regrow, sender=1 - i)
 
 
+def _ready_powers(gd: Any, state: Any, entries: tuple[str, ...]) -> None:
+    """[package 8] Both players get a ready tracker (elapsed 1000) for every power named in ``entries``."""
+    from bloonsim.match.powers import init_trackers
+
+    names = list(dict.fromkeys(e.split("@")[0] for e in entries))
+    for p in state.players:
+        have = {t.power for t in p.powers}
+        p.powers = list(p.powers) + init_trackers(gd, tuple(n for n in names if n not in have))
+        for t in p.powers:
+            if t.power in names:
+                t.elapsed = 1000.0
+
+
+def power_point(gd: Any, map_name: str, player: int, frac: float) -> tuple[float, float]:
+    """[package 8] A drop point on field ``player``'s first route (the route vertex at ``frac`` of its length)."""
+    from bloonsim.engine.paths import side_routes
+    from bloonsim.unknowns import UnknownsConfig
+
+    side = MatchConfig(map_name=map_name, loadouts=(Loadout(()), Loadout(()))).map_sides[player]
+    routes = side_routes(gd, map_name, side, UnknownsConfig().link_flag_underground_bit)
+    r = routes[min(routes)]
+    j = int(frac * (len(r.xs) - 1))
+    return float(r.xs[j]), float(r.ys[j])
+
+
+def power_actions(gd: Any, zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
+    """[package 8] ``(submit tick, StampedAction)`` of the zoo's ``powers`` entries (both players)."""
+    from bloonsim.match.actions import ActivatePower, StampedAction
+
+    out = []
+    for e in zoo.powers:
+        parts = e.split("@")
+        name, off = parts[0], int(parts[1]) if len(parts) > 1 else 0
+        frac = float(parts[2]) if len(parts) > 2 else 0.3
+        pd = gd.powers[name]
+        for p in (0, 1):
+            x = y = None
+            if pd.placement_mode == "Tower":
+                x, y = power_point(gd, zoo.map, p, frac)
+            out.append((tick + off, StampedAction(tick=tick + off, player=p, seq=-1, action=ActivatePower(name, x, y))))
+    return sorted(out, key=lambda a: a[0])
+
+
+def send_actions(zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
+    """[package 8] ``(submit tick, StampedAction)`` of the zoo's ``sends`` entries (both players)."""
+    from bloonsim.match.actions import SendBloons, StampedAction
+
+    out = []
+    for e in zoo.sends:
+        parts = e.split("@")
+        name, off = parts[0], int(parts[1]) if len(parts) > 1 else 0
+        fl = parts[2] if len(parts) > 2 else ""
+        for p in (0, 1):
+            a = SendBloons(name, camo="c" in fl, regrow="r" in fl)
+            out.append((tick + off, StampedAction(tick=tick + off, player=p, seq=-1, action=a)))
+    return out
+
+
 def _begin_abilities(gd: Any, state: Any, inactive: bool = False) -> None:
     """What the UseAbility action does (engine.abilities.use_ability, ``begin=True``): BeginFiring on every ability
     slot, so the TOWERS phase of the next tick fires it. ``inactive``: only the slots that are not active (a Ninja's
@@ -294,8 +447,6 @@ def _begin_abilities(gd: Any, state: Any, inactive: bool = False) -> None:
                 if w is None or not w.params.get("ManuallyFired") or ws is None or (inactive and ws.enabled):
                     continue
                 assert begin_firing(side, t, ws, w)
-
-
 
 
 def prelude_actions(gd: Any, state: Any, prelude: tuple[str, ...]) -> list[tuple[int, Any]]:
@@ -374,10 +525,16 @@ def run_prelude(gd: Any, state: Any, prelude: tuple[str, ...]) -> Any:
     return m.state
 
 
-def zoo_actions(zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
-    """``(submit tick, StampedAction)`` of the zoo's opening actions (Bloon Boost on both fields)."""
+def zoo_actions(zoo: Zoo, tick: int, gd: Any = None) -> list[tuple[int, Any]]:
+    """``(submit tick, StampedAction)`` of the zoo's opening actions (Bloon Boost on both fields; [package 8] the
+    ``powers`` entries, which need ``gd``)."""
     from bloonsim.match.actions import ActivatePower, StampedAction
 
-    if not zoo.boost:
-        return []
-    return [(tick, StampedAction(tick=tick, player=p, seq=-1, action=ActivatePower(BLOON_BOOST))) for p in (0, 1)]
+    out = []
+    if zoo.boost:
+        out = [(tick, StampedAction(tick=tick, player=p, seq=-1, action=ActivatePower(BLOON_BOOST))) for p in (0, 1)]
+    if zoo.powers:
+        out = sorted(out + power_actions(gd, zoo, tick), key=lambda a: a[0])
+    if zoo.sends:
+        out = sorted(out + send_actions(zoo, tick), key=lambda a: a[0])
+    return out

@@ -34,6 +34,7 @@
 #include "fs_actions.cpp"  // [C3] native tower actions
 #include "fs_aircraft.cpp"  // package 6: aircraft
 #include "fs_subtowers.cpp"  // package 7: sub-towers, lifetimes, abilities
+#include "fs_powers.cpp"    // package 8: powers
 #include "fs_hash.cpp"  // [C5] Sim.state_hash
 
 namespace fs {
@@ -126,6 +127,8 @@ static const char* const PREWARM[] = {
     "side1.libc_rand",
     // [package 6+] fs_aircraft.cpp
     "LaunchAircraft", "aircraft:RedeployTower", "launched",
+    // [package 8] fs_match.cpp (Mega Boost's bloon modifier)
+    "BloonPower_MegaBoost", "UpgradeBloon",
     // dynamic keys
     "Rainbow", "MOAB", "BFB", "side0.clock_seed", "side1.clock_seed", "cash_collectable", "cash_bank",
 };
@@ -174,7 +177,7 @@ static bool nogil_field(const State& s) {
     for (auto& p : s.players)
         if (stats_have_obj(p.stats)) return false;
     for (auto& m : s.network)
-        if (m.kind == K::bloon_boost || dict_has_obj(m.payload)) return false;
+        if (m.kind == K::bloon_boost || pw_message_needs_gil(m) || dict_has_obj(m.payload)) return false;
     return true;
 }
 
@@ -725,6 +728,7 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     init_keys_actions();
     init_keys_air();
     init_keys_sub();  // package 7
+    init_keys_powers();
     for (const char* p : PREWARM) intern(std::string(p));  // [C5] GIL-free ticks only read the intern table
     DataType.tp_name = "bloonsim._cfull.Data";
     DataType.tp_basicsize = sizeof(PyData);
@@ -768,8 +772,10 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // OverclockTask, RandomFire placement search); 12: [package 3] live tuples timer / timerfire / effect / aoe / chain /
     // sacrifice, node "x3", route local points, randomfire path_only + user_tower; 14: [pkg1+] weapon-status nodes
     // (IceShards / ViralFrost) compiled, projectile private "wse_src" (RemoveStatusEffect: package 3's
-    // TT3_REMOVE_STATUS; 13 / 15 are cpp-powers'); 16: [package 6+] AirState curves / custom_path, AirSpec duration,
-    // node "launch", projectile gone_tower as a shared GoneTower
+    // TT3_REMOVE_STATUS); 15: [package 8] spec "power" entry (+ "mega" / "target" / "instant" / "fot_retarget"),
+    // TowerModifier modify_moving, ("sabotage_profile" / "fireovertime" / "screenwipe", ...) live tasks, power node
+    // fields and "obj", the live tuples' embedded spec, add_map's shield points (fs_powers.cpp); 16: [package 6+]
+    // AirState curves / custom_path, AirSpec duration, node "launch", projectile gone_tower as a shared GoneTower
     PyModule_AddIntConstant(m, "ABI", 16);
     return m;
 }
