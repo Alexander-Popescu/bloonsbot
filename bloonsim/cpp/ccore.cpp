@@ -555,10 +555,12 @@ enum Mode { M_FIRST = 0, M_LAST = 1, M_CLOSE = 2, M_STRONG = 3, M_ROWS = 4 };
 //   mode 0..3 -> bloon id (int) or None; mode 4 -> int64 rows (rows_in_range + filter, scan order)
 PyObject* target_scan(PyObject*, PyObject* args) {
     PyObject *bt, *grows, *hit_addon, *rbe_tab, *lens, *eflags, *statuses, *flt;
+    PyObject *gkeys = Py_None, *win = Py_None;  // [fix-weapons2] engine.targeting.scan_distance_grid (First / Last)
     double xd, yd, rd;
-    int camo_ok, ug_ok, mode;
-    if (!PyArg_ParseTuple(args, "OOOOOdddppOOOi", &bt, &grows, &hit_addon, &rbe_tab, &lens, &xd, &yd, &rd, &camo_ok,
-                          &ug_ok, &eflags, &statuses, &flt, &mode))
+    int camo_ok, ug_ok, mode, x_major = 1;
+    long long gcols = 24, grows_n = 16;
+    if (!PyArg_ParseTuple(args, "OOOOOdddppOOOi|OOpLL", &bt, &grows, &hit_addon, &rbe_tab, &lens, &xd, &yd, &rd,
+                          &camo_ok, &ug_ok, &eflags, &statuses, &flt, &mode, &gkeys, &win, &x_major, &gcols, &grows_n))
         return nullptr;
     if (!arr_ok(grows, K_I64, 0, "grid rows")) return nullptr;
     npy_intp ng = arr_len(grows);
@@ -645,6 +647,70 @@ PyObject* target_scan(PyObject*, PyObject* args) {
         return out;
     }
     if (rows.empty()) Py_RETURN_NONE;
+    if ((mode == M_FIRST || mode == M_LAST) && gkeys != Py_None) {
+        // [fix-weapons2] CBloonManager::GetFirstBloon(pos, r) @0x10010781c / GetFirstBloon() @0x10010837a (win None) /
+        // GetLastBloon(pos, r) @0x100107be2: cell lists in rebuild order, live BloonCompare_DistanceThenStrength
+        // @0x100109397 before the eligibility tests (mirrors engine.targeting.scan_distance_grid)
+        if (!arr_ok(gkeys, K_I64, 0, "grid keys") || arr_len(gkeys) != ng) {
+            if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "grid keys");
+            return nullptr;
+        }
+        const i64* gk = arr_data<i64>(gkeys);
+        bool glob = win == Py_None;
+        long long wx0 = 0, wx1 = 0, wy0 = 0, wy1 = 0;
+        if (!glob && !PyArg_ParseTuple(win, "LLLL", &wx0, &wx1, &wy0, &wy1)) return nullptr;
+        std::vector<u8> ok((size_t)nmax, 0);
+        for (i64 i : rows) ok[(size_t)i] = 1;
+        std::vector<float> dd((size_t)nmax, 0.0f);
+        std::vector<i64> rb((size_t)nmax, 0);
+        for (npy_intp j = 0; j < ng; j++) {
+            i64 i = gr[j];
+            dd[(size_t)i] = L[clip_i(route[i], 0, nl - 1)] - dist[i];
+            i64 t = py_index(type_idx[i], nrbe);
+            if (t < 0) { PyErr_SetString(PyExc_IndexError, "type_idx"); return nullptr; }
+            rb[(size_t)i] = rbe[t];
+        }
+        auto beats = [&](i64 a, i64 c) -> bool {  // BloonCompare_DistanceThenStrength(a, c)
+            float da = dd[(size_t)a], dc = dd[(size_t)c];
+            if (da == dc) return rb[(size_t)a] > rb[(size_t)c];
+            return dc > da;
+        };
+        const bool last = mode == M_LAST;
+        const i64 ovk = gcols * grows_n;
+        npy_intp ncell = std::lower_bound(gk, gk + ng, ovk) - gk;
+        i64 best = -1;
+        npy_intp lo = 0;
+        while (lo < ncell) {
+            npy_intp hi = lo;
+            while (hi < ncell && gk[hi] == gk[lo]) hi++;
+            bool in = true;
+            if (!glob) {
+                i64 k = gk[lo];
+                i64 cx = x_major ? k / grows_n : k % gcols, cy = x_major ? k % grows_n : k / gcols;
+                in = cx >= wx0 && cx <= wx1 && cy >= wy0 && cy <= wy1;
+            }
+            if (in) {
+                for (npy_intp s = 0; s < hi - lo; s++) {
+                    i64 j = gr[last ? hi - 1 - s : lo + s];
+                    if (!alive[j]) continue;
+                    if (best >= 0 && beats(j, best) == last) {
+                        if (glob) continue;
+                        break;
+                    }
+                    if (ok[(size_t)j]) { best = j; break; }
+                }
+            }
+            lo = hi;
+        }
+        for (npy_intp s = 0; s < ng - ncell; s++) {
+            i64 j = gr[last ? ng - 1 - s : ncell + s];
+            if (!alive[j]) continue;
+            if (best >= 0 && beats(j, best) == last) continue;
+            if (ok[(size_t)j]) return PyLong_FromLongLong(bid[j]);
+        }
+        if (best < 0) Py_RETURN_NONE;
+        return PyLong_FromLongLong(bid[best]);
+    }
     size_t best = 0;
     if (mode == M_CLOSE) {
         // m = d2.min(); idx = flatnonzero(d2 == m)[-1]   (a NaN makes numpy raise: no match)
@@ -875,6 +941,6 @@ PyMODINIT_FUNC PyInit__ccore(void) {
     PyObject* m = PyModule_Create(&MODULE);
     if (!m) return nullptr;
     // bump with every signature change; bloonsim/core.py ignores a stale build (falls back to Python)
-    PyModule_AddIntConstant(m, "ABI", 4);
+    PyModule_AddIntConstant(m, "ABI", 5);
     return m;
 }

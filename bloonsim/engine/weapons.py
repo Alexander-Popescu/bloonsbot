@@ -30,9 +30,9 @@ WS3 implementation notes:
 * Base times: ``CooldownTime * CooldownTimeMultiplier`` and ``FireDelayTime * FireDelayTimeMultiplier``
   (multipliers default 1; float32), or ``WeaponState.cooldown_override`` for farms.
 * ``BeginFiring`` also refuses once ``MaxShots`` shots were fired this round (``shots_this_round``; INFERRED
-  placement of the check). ``FiresOnRoundEnd`` weapons skip the state machine and fire only from
-  :func:`on_round_start` ([RE-ECO] CONFIRMED: despite the name they fire at ROUND START, see
-  ``_fire_on_round_start``).
+  placement of the check). ``FiresOnRoundEnd`` weapons fire only from :func:`on_round_start` ([RE-ECO]
+  CONFIRMED: despite the name they fire at ROUND START, see ``_fire_on_round_start``), then cool down and go IDLE
+  ([fix-weapons2]: IDLE never begins firing them, a cooldown end always goes IDLE).
 * ``DisabledOnTargetModes`` and a disabled slot (``WeaponState.enabled``) block ``BeginFiring`` (from IDLE and at
   the cooldown end, which then goes IDLE); targeting, running timers and a committed wind-up continue
   ([tv2-engineer] CWeapon::Process @0x10036cfd8).
@@ -456,9 +456,10 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
     # and a committed wind-up still fires (real trace: the Engineer's inactive SpawnTurret slot, StartsOnCooldown,
     # counts its cooldown from placement and builds a sentry 5 s + 0.45 s after it).
     p = spec.params
-    if p.get("FiresOnRoundEnd"):
-        ws.target = find_weapon_target(side, gd, ctx, tower, spec, global_range=global_range, ws=ws)
-        return
+    # [fix-weapons2] FiresOnRoundEnd (+0x160) weapons (Monkey Bank income) run the same machine; they are begun only
+    # by the round-start event (_fire_on_round_start, Fire + EnterCooldown): IDLE never begins firing (0x10036d0ab)
+    # and a cooldown end goes IDLE even after a successful BeginFiring (0x10036d1d7)
+    round_start_only = bool(p.get("FiresOnRoundEnd"))
     if p.get("DefaultSprite"):
         weapon_sprite_draw(side, gd, tower, ws, spec)  # [tv-super] the draw after the previous tick
     ws.target = find_weapon_target(side, gd, ctx, tower, spec, global_range=global_range, ws=ws)
@@ -500,12 +501,12 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
             # 0x10036d173-0x10036d1d5: ManuallyFired, slot disabled (+0x48), mode in DisabledOnTargetModes (+0x1a0)
             # or a refused BeginFiring -> BecomeIdle
             if (manual or not ws.enabled or tower.targeting in (p.get("DisabledOnTargetModes") or ())
-                    or not begin_firing(side, tower, ws, spec, sandbox=sandbox)):
+                    or not begin_firing(side, tower, ws, spec, sandbox=sandbox) or round_start_only):
                 ws.phase = WeaponPhase.IDLE
                 ws.timer = 0.0
         return
     # IDLE (0x10036d07e: only while the slot is enabled)
-    if manual or not ws.enabled:
+    if manual or not ws.enabled or round_start_only:
         return
     disabled_modes = p.get("DisabledOnTargetModes") or ()
     if tower.targeting in disabled_modes:
@@ -897,8 +898,11 @@ def _fire_on_round_start(side: "SideState", gd: "GameData", ctx: "StepContext", 
     ``FiresOnRoundEnd`` (+0x160) weapon counts the round (+0x168); once the count reaches
     ``NumberOfRoundsBetweenShots`` (+0x164, ctor default 0 @0x10036c71b) it runs BeginFiring(null) and, if that
     started the wind-up, Fire + EnterCooldown at once; the count restarts at 0. CWeapon::Process never begins firing
-    such a weapon from IDLE and returns it to IDLE after its cooldown (0x10036d0ab, 0x10036d1d7), which
-    ``process_weapon`` models by skipping it: the sim keeps it IDLE."""
+    such a weapon from IDLE and returns it to IDLE after its cooldown (0x10036d0ab, 0x10036d1d7), see
+    ``_process_weapon``. [fix-weapons2] CONFIRMED by the park trace btdb_20261017_170603 slot 1: the x/3 Monkey Bank
+    (farm 731, ``MonkeyBankIncome`` = weapon slot 2, CooldownTime 1.0) shows COOLDOWN timer 1/60 in the round-start frame
+    12501 and IDLE again 60 ticks later without a second shot; a weapon still cooling down at the next round start
+    does not fire (0x10036ca62)."""
     if not ws.enabled or ws.phase != WeaponPhase.IDLE:
         return
     n = int(ws.private.get("rounds_since_shot", 0)) + 1
@@ -907,6 +911,5 @@ def _fire_on_round_start(side: "SideState", gd: "GameData", ctx: "StepContext", 
         return
     if begin_firing(side, tower, ws, spec):
         fire(side, gd, ctx, tower, ws, spec)
-        ws.phase = WeaponPhase.IDLE
-        ws.timer = 0.0
+        enter_cooldown(ws)  # [fix-weapons2] 0x10036ca9e: CooldownTime runs, then Process returns it to IDLE
     ws.private["rounds_since_shot"] = 0

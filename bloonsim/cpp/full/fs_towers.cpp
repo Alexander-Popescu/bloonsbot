@@ -283,6 +283,77 @@ static i64 find_target(Ctx& c, Side& side, const std::vector<i64>& rows, int mod
     return -1;
 }
 
+// [fix-weapons2] engine.targeting.grid_window / scan_distance_grid: CBloonManager::GetFirstBloon(pos, r)
+// @0x10010781c, GetFirstBloon() @0x10010837a (glob), GetLastBloon(pos, r) @0x100107be2. Cell lists in rebuild order,
+// live BloonCompare_DistanceThenStrength @0x100109397 before the eligibility tests. Returns a bloon id or -1.
+static i64 scan_distance_grid(Ctx& c, Side& side, const std::vector<i64>& elig, bool last, bool glob, double x,
+                              double y, double r) {
+    Grid& g = get_grid(c.d, side);
+    const Bloons& b = side.bloons;
+    const Data& d = c.d;
+    i64 n = g.n;
+    std::vector<u8> ok((size_t)n, 0);
+    for (i64 i : elig) ok[(size_t)i] = 1;
+    std::vector<float> dd((size_t)n);
+    std::vector<i64> rb((size_t)n);
+    for (i64 i = 0; i < n; i++) {
+        dd[(size_t)i] = dist_to_end(side, i);
+        rb[(size_t)i] = d.bloons[b.type_idx[i]].rbe;
+    }
+    auto beats = [&](i64 a, i64 q) -> bool {
+        float da = dd[(size_t)a], dq = dd[(size_t)q];
+        if (da == dq) return rb[(size_t)a] > rb[(size_t)q];
+        return dq > da;
+    };
+    i64 wx0 = 0, wx1 = 0, wy0 = 0, wy1 = 0;
+    if (!glob) {
+        float gox, goy;
+        field_origin(side, &gox, &goy);
+        float fx = (float)x + gox, fy = (float)y + goy, fr = (float)r;
+        auto edge = [&](float p, float sign, float cell, i64 hi) -> i64 {
+            float q = (p + sign * fr) / cell;
+            float v = std::floor(q) + sign;
+            if (v != v) return 0;
+            double dv = std::min(std::max((double)v, 0.0), (double)hi);
+            return (i64)dv;
+        };
+        wx0 = edge(fx, -1.0f, CELL_W, GRID_COLS - 1);
+        wx1 = edge(fx, 1.0f, CELL_W, GRID_COLS - 1);
+        wy0 = edge(fy, -1.0f, CELL_H, GRID_ROWS - 1);
+        wy1 = edge(fy, 1.0f, CELL_H, GRID_ROWS - 1);
+    }
+    const i64 ovk = GRID_COLS * GRID_ROWS;
+    size_t ng = g.rows.size();
+    size_t ncell = (size_t)(std::lower_bound(g.keys.begin(), g.keys.end(), ovk) - g.keys.begin());
+    i64 best = -1;
+    size_t lo = 0;
+    while (lo < ncell) {
+        size_t hi = lo;
+        while (hi < ncell && g.keys[hi] == g.keys[lo]) hi++;
+        i64 k = g.keys[lo];
+        i64 cx = k / GRID_ROWS, cy = k % GRID_ROWS;  // x_major
+        if (glob || (cx >= wx0 && cx <= wx1 && cy >= wy0 && cy <= wy1)) {
+            for (size_t s = 0; s < hi - lo; s++) {
+                i64 j = g.rows[last ? hi - 1 - s : lo + s];
+                if (!b.alive[j]) continue;
+                if (best >= 0 && beats(j, best) == last) {
+                    if (glob) continue;
+                    break;
+                }
+                if (ok[(size_t)j]) { best = j; break; }
+            }
+        }
+        lo = hi;
+    }
+    for (size_t s = 0; s < ng - ncell; s++) {
+        i64 j = g.rows[last ? ng - 1 - s : ncell + s];
+        if (!b.alive[j]) continue;
+        if (best >= 0 && beats(j, best) == last) continue;
+        if (ok[(size_t)j]) return b.id[j];
+    }
+    return best < 0 ? -1 : b.id[best];
+}
+
 // engine.targeting.select_target (rows_in_range + apply_filter + find_target)
 static i64 select_target(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok,
                          const Filter& flt, int mode, double ox, double oy, double facing, double arc) {
@@ -300,6 +371,11 @@ static i64 select_target(Ctx& c, Side& side, double x, double y, double r, bool 
             keep.push_back(i);
         }
         rows.swap(keep);
+    }
+    if ((mode == K2::First || mode == K2::Last || is_global_mode(mode)) && ox == x && oy == y) {
+        if (rows.empty()) return -1;
+        bool glob = is_global_mode(mode) || (mode == K2::First && std::isinf(r));
+        return scan_distance_grid(c, side, rows, mode == K2::Last, glob, x, y, r);
     }
     return find_target(c, side, rows, mode, ox, oy, facing, arc);
 }
@@ -1234,7 +1310,9 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
     // CBaseTower::ProcessWeapon @0x1002b2d96: FindTarget for every slot. [tv2-engineer] CWeapon::Process
     // @0x10036cfd8 reads the slot enable (+0x48) only before BeginFiring: a disabled slot runs its timers (idle, and
     // at the cooldown end -> idle). Mirrors engine.weapons._process_weapon.
-    if (w.fires_on_round_end) return;
+    // [fix-weapons2] FiresOnRoundEnd (+0x160) weapons run the same machine but are begun only by the round-start
+    // event: IDLE never begins firing (0x10036d0ab), a cooldown end goes IDLE even after BeginFiring (0x10036d1d7)
+    bool round_start_only = w.fires_on_round_end;
     if (ws.has_target) {
         i64 r = side.bloons.row_of(ws.target);
         if (r >= 0) ws.aim_angle = heading_to(t.x, t.y, (double)side.bloons.x[r], (double)side.bloons.y[r]);
@@ -1254,14 +1332,15 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
         ws.timer = f32(ws.timer + DT);
         double cd = ws.has_cd_override ? ws.cd_override : w.base_cooldown;  // Mod.Cooldown: identity
         if (f32(f32(cd) - ws.timer) <= 0.0) {
-            if (manual || !ws.enabled || contains(w.disabled_on_modes, t.targeting) || !begin_firing(side, t, ws, w)) {
+            if (manual || !ws.enabled || contains(w.disabled_on_modes, t.targeting) || !begin_firing(side, t, ws, w) ||
+                round_start_only) {
                 ws.phase = WP_IDLE;
                 ws.timer = 0.0;
             }
         }
         return;
     }
-    if (manual || !ws.enabled) return;
+    if (manual || !ws.enabled || round_start_only) return;
     if (contains(w.disabled_on_modes, t.targeting)) return;
     begin_firing(side, t, ws, w);
 }
@@ -1362,8 +1441,7 @@ static void fire_on_round_start(Ctx& c, Side& side, Tower& t, WeaponSt& ws, cons
         i64 tid = t.id, slot = ws.slot;
         fire(c, side, t, ws, w);
         Tower* tt = side.tower(tid);
-        tt->weapons[(size_t)slot].phase = WP_IDLE;
-        tt->weapons[(size_t)slot].timer = 0.0;
+        enter_cooldown(tt->weapons[(size_t)slot]);  // [fix-weapons2] 0x10036ca9e
     }
     dset(ws.priv, K2::rounds_since_shot, Val::in(0));
 }

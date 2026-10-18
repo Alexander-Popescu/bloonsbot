@@ -25,7 +25,8 @@ if TYPE_CHECKING:
 #: ABI of bloonsim/cpp/ccore.cpp this Python code calls; a stale build is ignored (rebuild: tools/build_core.py)
 #: 4: ``make_routes`` takes the per-route ``underground_left_open`` flags (``(lo, hi]`` "node_only" span), the grid
 #: overflow test is ``radius > min(cellW, cellH)``, and ``collide_rows`` uses CircleToLine (RE-BLOONS / WS9 sync).
-ABI = 4
+#: 5: [fix-weapons2] ``target_scan`` takes the grid keys / cell window (First / Last grid scan).
+ABI = 5
 
 try:  # pragma: no cover - depends on the local build
     from bloonsim import _ccore as lib  # type: ignore[attr-defined]

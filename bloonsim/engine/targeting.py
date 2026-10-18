@@ -14,7 +14,8 @@
 * Spotting (``CanSpotFromOtherTowers``): with no own target, try towers with ``CanSpotForTowers`` (default true,
   false for Banana Farm), nearest first, using their position and range.
 * Candidates are scanned through the 24x16 grid (cell lists sorted by the comparator, MOAB-class in an overflow
-  list). Equal keys follow list order (INFERRED: insertion order).
+  list). Equal keys follow the bloon vector order (stable sort at the rebuild). [fix-weapons2] First / Last / Any
+  compare live values against the rebuild-time cell order and can end a cell early (:func:`scan_distance_grid`).
 * There is no line of sight anywhere.
 
 Implementation notes (WS3):
@@ -421,7 +422,10 @@ def select_target(side: "SideState", gd: "GameData", ctx: "StepContext", x: floa
 
     [perf] With the C++ core the whole scan runs in ``ccore.cpp target_scan`` for the modes First/Last/Close/
     AnyInRange/Strong/Any/Manual*, filters included; Arc and unknown modes scan in C++ and pick in Python. A field
-    with ``target_exclude_types`` set (analysis hook) always takes the Python path (``core.use_cpp_targeting``)."""
+    with ``target_exclude_types`` set (analysis hook) always takes the Python path (``core.use_cpp_targeting``).
+
+    [fix-weapons2] First / Last / Any / Manual* pick through the grid scan of :func:`scan_distance_grid` (live
+    comparator over rebuild-time cell order), not the global minimum of :func:`find_target`."""
     if _core.use_cpp_targeting(ctx, side):
         if mode in NO_TARGET_MODES:
             return None
@@ -433,12 +437,116 @@ def select_target(side: "SideState", gd: "GameData", ctx: "StepContext", x: floa
         if code is not None and cf is not _UNSUPPORTED and origin[0] == x and origin[1] == y:
             st = bloon_static(gd)
             b = side.bloons
+            gkeys, win = None, None
+            if code in (0, 1):  # [fix-weapons2] First / Last / global: the grid scan of scan_distance_grid
+                gkeys = g.keys
+                if not (mode in GLOBAL_MODES or (mode == "First" and math.isinf(r))):
+                    win = grid_window(side, x, y, r)
             return _core.lib.target_scan(b, g.rows, st.hit_addon, st.rbe, route_lengths(side, gd, ctx), float(x),
                                          float(y), float(r), bool(camo_ok), bool(underground_ok), b.engine_flags,
-                                         b.statuses, cf, code)
+                                         b.statuses, cf, code, gkeys, win, bool(g.x_major), C.GRID_COLS, C.GRID_ROWS)
     rows = rows_in_range(side, gd, ctx, x, y, r, camo_ok=camo_ok, underground_ok=underground_ok)
     rows = apply_filter(side, gd, rows, targeting_filter)
+    if (mode in ("First", "Last") or mode in GLOBAL_MODES) and origin[0] == x and origin[1] == y:
+        if rows.size == 0:
+            return None
+        g = get_grid(side, gd, ctx)
+        ok = np.zeros(g.n, dtype=np.bool_)
+        ok[rows] = True
+        glob = mode in GLOBAL_MODES or (mode == "First" and math.isinf(r))
+        row = scan_distance_grid(side, gd, ctx, g, ok, "Last" if mode == "Last" else "First",
+                                 None if glob else grid_window(side, x, y, r))
+        return None if row is None else int(side.bloons.id[row])
     return find_target(side, gd, ctx, rows, mode, origin, facing, arc)
+
+
+def grid_window(side: "SideState", x: float, y: float, r: float) -> tuple[int, int, int, int]:
+    """[fix-weapons2] CONFIRMED cells scanned by ``CBloonManager::GetFirstBloon(pos, r)`` @0x10010781c (and
+    ``GetLastBloon`` @0x100107be2): ``clamp(floorf((pos - r) / cell) - 1, 0, 23|15) .. clamp(floorf((pos + r) / cell)
+    + 1, ...)`` in float32 (constants -1.0 @0x100b0da80, +1.0 @0x100b0dfb0), on the world position."""
+    cw, ch = C.GRID_CELL_PX
+    ox, oy = field_origin(side)
+    fx, fy, fr = F32(F32(x) + F32(ox)), F32(F32(y) + F32(oy)), F32(r)
+
+    def edge(p: Any, sign: float, cell: float, hi: int) -> int:
+        with np.errstate(over="ignore", invalid="ignore"):
+            q = F32(F32(p + F32(sign) * fr) / F32(cell))
+            v = float(F32(np.floor(q) + F32(sign)))
+        if v != v:
+            return 0
+        return int(min(max(v, 0.0), float(hi)))
+
+    return (edge(fx, -1.0, cw, C.GRID_COLS - 1), edge(fx, 1.0, cw, C.GRID_COLS - 1),
+            edge(fy, -1.0, ch, C.GRID_ROWS - 1), edge(fy, 1.0, ch, C.GRID_ROWS - 1))
+
+
+def scan_distance_grid(side: "SideState", gd: "GameData", ctx: "StepContext", g: Grid, ok: np.ndarray, mode: str,
+                       window: tuple[int, int, int, int] | None) -> int | None:
+    """[fix-weapons2] CONFIRMED scan of the by-distance grid by ``CBloonManager::GetFirstBloon(pos, r)`` @0x10010781c,
+    ``GetFirstBloon()`` @0x10010837a (``window`` None: every cell) and ``GetLastBloon(pos, r)`` @0x100107be2 (mode
+    "Last"). ``ok``: per row, the eligibility tests (flags +0x2fc/+0x2f8/+0x2f9, range, CTargetingFilter incl. camo and
+    underground). Returns a row or None.
+
+    The cell lists are sorted by ``BloonCompare_DistanceThenStrength`` @0x100109397 when the grid is rebuilt
+    (``CBloonManager::RebuildGrid`` @0x10010c1f0, stable list sort 0x10010c538), but the getters compare **live**
+    values: per cell (x outer, y inner), walking the list (backwards for Last), a node that does not beat the best so
+    far (Last: that beats it) ends the cell (0x100107a45 / 0x100107e17; ``GetFirstBloon()`` only skips the node,
+    0x1001083de), **before** the popped / range / filter tests; the first node passing them becomes the best and the
+    scan moves to the next cell. Then the overflow list: a node not beating the best is skipped, the first one passing
+    the tests is returned at once (0x100107bca, 0x100107fa7, 0x10010849e). So a bloon whose distance changed after the
+    rebuild (MoveToPath / Distraction, popped in the same tick) can hide the rest of its cell. Real trace
+    btdb_20261017_170603_park slot 0 tick 22265: Green 15701 (sorted first in its cell at the rebuild) is sent back to
+    185.6 and popped by the Ninja's Distraction; the Boomerang 1095 and Ninja 1081 (First) keep the Blue 15700 (229.61,
+    the cell above) instead of the Yellow 15702 (231.04) behind the Green in its cell.
+
+    INFERRED: a row already removed (``alive`` false) is not in the list (boost auto-unlink on delete)."""
+    b = side.bloons
+    n = g.n
+    if g.rows.size == 0:
+        return None
+    d2e = dist_to_end(side, gd, ctx, np.arange(n, dtype=np.int64)).tolist()
+    rbe = bloon_static(gd).rbe[b.type_idx[:n]].tolist()
+    alive = b.alive[:n].tolist()
+    okl = ok.tolist()
+    last = mode == "Last"
+
+    def beats(a: int, c: int) -> bool:  # BloonCompare_DistanceThenStrength(a, c)
+        if d2e[a] == d2e[c]:
+            return rbe[a] > rbe[c]
+        return d2e[c] > d2e[a]
+
+    keys = g.keys
+    n_cells = int(np.searchsorted(keys, OVERFLOW_KEY, "left"))
+    rows = g.rows.tolist()
+    starts = [0] + (np.flatnonzero(np.diff(keys[:n_cells])) + 1).tolist() if n_cells else []
+    best = None
+    for si, lo in enumerate(starts):
+        hi = starts[si + 1] if si + 1 < len(starts) else n_cells
+        if window is not None:
+            k = int(keys[lo])
+            cx, cy = (k // C.GRID_ROWS, k % C.GRID_ROWS) if g.x_major else (k % C.GRID_COLS, k // C.GRID_COLS)
+            if not (window[0] <= cx <= window[1] and window[2] <= cy <= window[3]):
+                continue
+        seq = rows[lo:hi]
+        for j in (reversed(seq) if last else seq):
+            if not alive[j]:
+                continue
+            if best is not None and beats(j, best) == last:
+                if window is None:
+                    continue
+                break
+            if okl[j]:
+                best = j
+                break
+    ov = rows[n_cells:]
+    for j in (reversed(ov) if last else ov):
+        if not alive[j]:
+            continue
+        if best is not None and beats(j, best) == last:
+            continue
+        if okl[j]:
+            return j
+    return best
 
 
 _ROW_OF = _core.lib.row_of if _core.PURE_FAST else None

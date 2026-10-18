@@ -86,10 +86,13 @@ def test_number_of_rounds_between_shots(monkeypatch):
     side = SimpleNamespace(round=SimpleNamespace(active=True))
     tower, ws, spec = _round_start_weapon({"NumberOfRoundsBetweenShots": 2})
     for _ in range(4):
+        ws.phase = WeaponPhase.IDLE  # the 1 s cooldown of a shot ends long before the next round start
         W._fire_on_round_start(side, None, None, tower, ws, spec)
-    assert fired == [1, 1] and ws.phase == WeaponPhase.IDLE
+    # [fix-weapons2] Fire + EnterCooldown (0x10036ca98-0x10036ca9e)
+    assert fired == [1, 1] and ws.phase == WeaponPhase.COOLDOWN and ws.timer == 0.0
     tower, ws, spec = _round_start_weapon({})
     for _ in range(3):
+        ws.phase = WeaponPhase.IDLE
         W._fire_on_round_start(side, None, None, tower, ws, spec)
     assert len(fired) == 5
     ws.phase = WeaponPhase.COOLDOWN  # only an IDLE weapon fires (0x10036ca62)
