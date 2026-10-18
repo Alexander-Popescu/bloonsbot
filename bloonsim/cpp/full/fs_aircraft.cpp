@@ -577,7 +577,8 @@ bool air_action_native(const State& s, const PendingAction& a) {
         const Tower* ch = nullptr;
         for (auto& x : side.towers)
             if (x.id == cid) ch = &x;
-        if (!ch || ch->kind != K2::k_aircraft || !ch->air.present) return false;
+        // [pkg7] CreateTower sub-towers too: removed with the tower, skipped by the upgrade's child loop
+        if (!ch || ((ch->kind != K2::k_aircraft || !ch->air.present) && ch->kind != K2::k_subtower)) return false;
         if (a.kind == PA_SELL) {
             if (spec_has_status(*s.data->specs[(size_t)ch->spec]) || status_refs_tower(side, cid)) return false;
             for (auto& k : side.tasks)

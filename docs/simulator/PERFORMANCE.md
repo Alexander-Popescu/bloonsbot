@@ -752,7 +752,53 @@ target. `side.homing` keeps the ids of dead projectiles until the bloon's next e
 `math.hypot` (MotionCurve scale / travelled, ReturnToSender travelled) is mirrored with `std::hypot` then f32; a 1-ulp
 libm difference would only show at a float32 rounding boundary (none seen).
 
+### 9.8 Package 7 status: sub-towers, lifetimes and abilities (2026-10-18, branch `cpp-subtowers`)
+
+**Package 7 status.** `bloonsim/cpp/full/fs_subtowers.cpp` / `fs_subtowers.h` (rows B-07, B-11, B-13, B-17, B-18,
+B-21, B-23, B-24, B-37, B-125, B-130, B-131 of `cpp_resync_b.md`, marked `[pkg7]`):
+
+| feature | C++ | Python reference |
+|---|---|---|
+| tower lifetimes | `sub_tick_lifetime` (first in `process_tower`; real-time `lifetime_left` always, `round_lifetime_left` while the round runs, `<= 0` removes and skips the Process); `Tower::sub` (`SubSt`), tower tuple [22] | `towers.tick_lifetime`, `_lifetime_runs` |
+| pending join | `sub_pending` (the TOWERS loop skips `pending_add`), `sub_join_pending` (flag dropped, `draw_sort_towers`) | `towers.process_towers` |
+| CreateTower | `create_subtower` (TT_CREATE_TOWER): `create_tower(kind="subtower")` from the base `(type, ())` spec, then RNG 1, `pending_add`, the parent-level spec, `round_lifetime_left`; specs compiled with the node (`static._node_pkg7`, every legal combo of the parent types) and found by `spec_for` | `subtowers.create_subtower`, `_create`, `towers.create_tower` |
+| placement search | `sub_place_search` (OnlyTargetPlacementLocations: 30 re-draws, `can_place`), hooked in `fs_collectables.cpp random_fire_sub_tasks` | `core._random_fire_sub_tasks`, `_placement_ok`, `placement.can_place` |
+| removal | children through `air_remove_children` (generic recursion + parent unlink), `sub_on_remove` (BoostReducer flag); the sale precheck admits sub-tower children | `towers.remove_tower` |
+| Overclock | `overclock_task` (TT_OVERCLOCK), `sub_use_ability` in `do_ability` (tap / pick with `fire(count_shot=False)` / direct target, `overclock_target_ok`), `sub_tap_to_idle` in the COOLDOWN branch, the `ability_target` pop after a ManuallyFired Fire | `special.overclock_task`, `abilities.use_ability`, `weapons._process_weapon` |
+
+`_cfull` ABI 11 (tower tuple + lifetimes, node key `sub`). Bridge: sub-towers are checked as towers gated by their
+parent's type (`_tower_reason` sub branch, `static.NATIVE_SUBTOWER_FLAGS` = tower flags + `pending_add`), float
+lifetimes are accepted, `flags["ability_target"]` (int) and `private["target_screen"]` ("tap" / "open") are native
+state, a live RandomFire with `place_only` is imported.
+
+**Native coverage.** `static.PACKAGE7_TOWER_TYPES = {"NinjaMonkey"}`: 70 / 91 Ninja sequences compile and are
+digest-equal (x/4 waits for BloonSpawnedEvent, package 3). The Shadow Double slot is inactive at every tier, so real
+play never builds a shadow; the zoo prelude `begin_shadow` winds it up (a committed wind-up fires whatever the slot
+enable), which runs the placement search and CreateTower natively on real data. Engineer: every real sequence needs
+Effect with sub-tasks (and 4/x TrapBloon), package 3; it joins the native set (with `MonkeyEngineerSentry` /
+`MonkeyEngineerSentryTier4`) when `cpp-tasks` is merged and re-swept. Until then its sentries and Overclock are tested
+on a patched `GameData` (SpawnTurret's RandomFire fires the CreateTower directly after a WaitTimeRange, so the
+sentry is created in the TASKS phase and is pending in that tick's TOWERS loop): 55 / 91 sequences digest-equal.
+
+**Tests.** `tools/diff_engines.py --strict --every 1 --native-towers all`: zoos `ninja` (1200 ticks) and `ninja_mix`
+(3600), no divergence, every tick native. `tests/fast/test_subtowers_native.py`: Ninja zoos (fast, and every tick for
+3600 ticks on four maps, slow), Shadow Doubles re-armed across round ends / starts with a fresh import every 250 ticks
+(the reseed of live sub-towers, slow), import / export of sub-towers, compile verdicts, the patched Engineer
+(sentries, Overclock tap / pick / direct / rejections, Overclock on a sentry and between rounds), a seeded random
+action stream (placements, upgrades, Overclock uses, sales, sends; 3000 ticks every tick, slow), the per-sequence sweep
+of Ninja and the patched Engineer (slow), and every ManuallyFired ability of the native towers through the native
+UseAbility action at several ticks (slow).
+
+**Python reference notes.** `subtowers.create_subtower` adds `extra["dir"]` to the target point whatever set it: from
+a RandomFire without TargetIsWeaponTaskOrigin (the Shadow Double) the dir is the random offset itself, so the shadow
+lands at origin + 2 x offset (the game's CCreateTowerTask::FireAt adds the direction to its FireAt *position*, which is
+the RandomFire origin); ported as is. `create_subtower` syncs the weapons with the base `(type, ())` spec and only then
+sets the parent-level `upgrade_seq` (the sentry runs the upgraded spec with base-spec weapon states); ported as is.
+`subtowers._create` appends the sub-tower to `parent.children` although its comment says the sentry is not in the
++0x128 list (removal recurses into it; the reseed and the upgrade loop skip it by kind); ported as is.
+
 ## 10. Benchmarks and baseline 2026-10-17
+
 
 The training-shaped benchmark set the Phase C porters measure against (`tools/bench/`, `tools/bench_sim.py suite`),
 and the baseline recorded on `semantics-v1`. Compare C++ work against these numbers, not against section 2: the

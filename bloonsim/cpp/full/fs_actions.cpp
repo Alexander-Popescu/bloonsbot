@@ -855,6 +855,7 @@ void remove_tower(Ctx& c, Side& side, i64 tower_id) {
     if (idx == side.towers.size()) return;
     Tower t = std::move(side.towers[idx]);
     side.towers.erase(side.towers.begin() + (long)idx);
+    sub_on_remove(c, t);  // package 7: the BoostReducer flag (fs_subtowers.cpp)
     air_remove_children(c, side, t);  // package 6: aircraft children, parent unlink (fs_aircraft.cpp)
     if (status_refs_tower(side, tower_id)) {
         int gidx = status_make_gone_tower(side, t, c.d.specs[(size_t)t.spec]->placement_radius);
@@ -1112,8 +1113,8 @@ static bool stat_truthy(Stats& st, int key) {
     return !s->list.empty();
 }
 
-// match.match._do_ability -> engine.abilities.use_ability(begin=True); tower-targeted (OverclockTask) abilities are
-// refused by the spec compiler
+// match.match._do_ability -> engine.abilities.use_ability(begin=True); tower-targeted (OverclockTask) abilities: the
+// tap / pick / target branches in fs_subtowers.cpp sub_use_ability (package 7)
 static ActionRes do_ability(Ctx& c, const PendingAction& a) {
     int p = (int)a.player;
     int reason;
@@ -1131,7 +1132,9 @@ static ActionRes do_ability(Ctx& c, const PendingAction& a) {
     bool ready = slot >= 0 && slot < (i64)t->weapons.size() && t->weapons[(size_t)slot].present &&
                  t->weapons[(size_t)slot].phase == WP_IDLE && t->weapons[(size_t)slot].enabled;
     if (!t->enabled || !ready) return reject(c, a, KA::R_ABILITY_NOT_READY);
-    if (!begin_firing(c.s.sides[p], *t, t->weapons[(size_t)slot], *ts.weapon(slot)))
+    int sub = sub_use_ability(c, a, *t, slot);  // package 7: Overclock tap / pick / target (fs_subtowers.cpp)
+    if (sub >= 0) return reject(c, a, sub);
+    if (sub == -2 && !begin_firing(c.s.sides[p], *t, t->weapons[(size_t)slot], *ts.weapon(slot)))
         return reject(c, a, KA::R_ABILITY_NOT_READY);
     Dict data;
     data.push_back(KV{KA::tower_id, Val::in(a.tower_id)});

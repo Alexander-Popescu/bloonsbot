@@ -565,6 +565,7 @@ static bool node_from(PyObject* d, TaskNode* n) {
     n->children.resize(cs.size());
     for (Py_ssize_t i = 0; i < cs.size(); i++)
         if (!node_from(cs[i], &n->children[i])) return false;
+    if (!sub_node_from(d, n)) return false;  // package 7 "sub" (CreateTower, RandomFire placement): fs_subtowers.cpp
     switch (n->type) {
         case TT_PROJECTILE: {
             i64 coll, mv;
@@ -1040,7 +1041,8 @@ static bool int_list_types(const Data& d, PyObject* tup, std::vector<int>* out) 
 //          sequence_pos, private)
 static bool tower_from(const Data& d, PyObject* o, Tower& t) {
     Seq s(o);
-    if (!s.ok() || s.size() != 22) { PyErr_SetString(PyExc_ValueError, "tower tuple"); return false; }
+    if (!s.ok() || s.size() != 23) { PyErr_SetString(PyExc_ValueError, "tower tuple"); return false; }
+    if (!sub_life_from(s[22], t)) return false;  // package 7 fs_subtowers.cpp (lifetime_left, round_lifetime_left)
     if (!air_from(s[21], t)) return false;  // package 6 fs_aircraft.cpp (flags["air"] holds a None placeholder)
     if (!col_bank_from(s[19], t)) return false;  // fs_collectables.cpp
     if (!mods_from(s[20], &t.mods)) return false;  // fs_modifiers.cpp
@@ -1099,11 +1101,11 @@ static PyObject* tower_to(const Tower& t) {
     PyObject* aim;
     if (t.has_aim) aim = Py_BuildValue("(dd)", t.aim_x, t.aim_y);
     else { aim = Py_None; Py_INCREF(aim); }
-    return Py_BuildValue("(LOddNONNLLdONLNOONiNNN)", t.id, pystr(t.type_name), t.x, t.y, ints_to_tuple(t.upgrade_seq),
+    return Py_BuildValue("(LOddNONNLLdONLNOONiNNNN)", t.id, pystr(t.type_name), t.x, t.y, ints_to_tuple(t.upgrade_seq),
                          pystr(t.kind), opt_int_py(t.has_parent, t.parent_id), ints_to_list(t.children), t.owner,
                          t.placed_tick, t.total_spent, pystr(t.targeting), aim, t.rng_state, ws,
                          t.modifiers_dirty ? Py_True : Py_False, t.enabled ? Py_True : Py_False, dict_to_py(t.flags), t.spec,
-                         col_bank_to(t), mods_to(t.mods), air_to(t));
+                         col_bank_to(t), mods_to(t.mods), air_to(t), sub_life_to(t));
 }
 
 // ---- live tasks (projectiles) ----

@@ -116,7 +116,7 @@ std::vector<i64> runnable_slots(Tower& t, const TowerSpec& ts) {
 }
 
 static void process_tower(Ctx& c, Side& side, Tower& t) {
-    // tick_lifetime: towers with lifetimes are refused by the support check
+    if (!sub_tick_lifetime(c, side, t)) return;  // package 7 tick_lifetime (fs_subtowers.cpp): removed, `t` is gone
     if (!t.enabled) return;
     recombine_if_dirty(c, side, t);  // fs_modifiers.cpp (Village auras)
     // [pw-sabotage] CBaseTower::ProcessWeapon 0x1002b2ddb: no weapon Process while not functionally enabled
@@ -138,7 +138,7 @@ void process_towers(Ctx& c) {
     for (i64 id : ids) {
         Tower* t = side.tower(id);
         if (!t) continue;
-        if (t->kind == K2::k_aircraft || t->kind == K2::k_power) continue;
+        if (t->kind == K2::k_aircraft || t->kind == K2::k_power || sub_pending(*t)) continue;  // [pkg7] pending_add
         process_tower(c, side, *t);
         // [verify2] CTowerManager::Process 0x10016dede: a tower flagged for removal (SellTower: flags["sold"]) still
         // ran its Process this tick, then CTowerRemovedEvent and removal ([C3] fs_actions.cpp remove_tower)
@@ -148,6 +148,7 @@ void process_towers(Ctx& c) {
             if (sold && sold->truthy()) remove_tower(c, side, id);
         }
     }
+    sub_join_pending(c, side);  // [pkg7] CreateTower towers join after the loop, then the draw sort (fs_subtowers.cpp)
 }
 
 // ------------------------------------------------------------------------------------------------------------

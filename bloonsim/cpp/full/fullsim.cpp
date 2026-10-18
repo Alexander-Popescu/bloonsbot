@@ -28,6 +28,7 @@
 #include "fs_collectables.cpp"
 #include "fs_actions.cpp"  // [C3] native tower actions
 #include "fs_aircraft.cpp"  // package 6: aircraft
+#include "fs_subtowers.cpp"  // package 7: sub-towers, lifetimes, abilities
 #include "fs_powers.cpp"    // package 8: powers
 
 namespace fs {
@@ -393,6 +394,7 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     init_keys_mod();
     init_keys_actions();
     init_keys_air();
+    init_keys_sub();  // package 7
     init_keys_powers();
     DataType.tp_name = "bloonsim._cfull.Data";
     DataType.tp_basicsize = sizeof(PyData);
@@ -424,7 +426,9 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // loadouts in the config tuple, the actions pack, spec "life", Data.add_mask / set_spec_compiler, Sim.step stop);
     // 9: package 6 aircraft (tower tuple + AirState tuple, player tuple + cursor, spec "air", ForwardFiring weapons);
     // 10: [package 2] side tuple + homing, projectile nodes mvs / harpoon / rbe, Damage inform_from_parent, weapon
-    // use_store / store_cap; 11: [package 8] spec "power" entry (fs_powers.cpp), TowerModifier modify_moving
-    PyModule_AddIntConstant(m, "ABI", 11);
+    // use_store / store_cap; 11: [package 7] tower tuple + (lifetime_left, round_lifetime_left), node "sub" (CreateTower,
+    // OverclockTask, RandomFire placement search); 12: [package 8] spec "power" entry, TowerModifier modify_moving,
+    // ("sabotage_profile", ...) live tasks, power node fields (fs_powers.cpp)
+    PyModule_AddIntConstant(m, "ABI", 12);
     return m;
 }

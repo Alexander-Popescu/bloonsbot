@@ -504,6 +504,7 @@ static void random_fire_sub_tasks(Ctx& c, const TaskNode& n, TCtx& t, ColTask& s
     double ox = f32(orx), oy = f32(ory);
     double offx, offy;
     random_point(st, max_r, cn, &offx, &offy);
+    if (st.place_only && !st.path_only) sub_place_search(c, n, t, st, max_r, ox, oy, &offx, &offy);  // package 7
     double px = f32(ox + offx), py = f32(oy + offy);
     bool has_tb = st.has_rf_target;
     i64 tb = st.rf_target;
@@ -540,7 +541,7 @@ static void random_fire(Ctx& c, const TaskNode& n, TCtx& t) {
     ColTask st;
     st.lehmer = seed + (seed < 1 ? 1 : 0);
     st.path_only = false;
-    st.place_only = false;
+    st.place_only = n.sub.place_only;  // package 7: OnlyTargetPlacementLocations (fs_subtowers.cpp)
     st.full_range = cn.full_range;
     st.has_rf_target = t.has_target;
     st.rf_target = t.target_bloon;
