@@ -203,26 +203,121 @@ def test_mirror_collection_from_pickup_turning_into_text_effect():
     assert not [a for a in acts if isinstance(a.action, A.CollectAt)]
 
 
-def _bloon(bid, d, status=0, health=1.0, x=0.0, y=0.0):
-    return {"id": bid, "type": 1, "distance": d, "health": health, "removed": 0, "flags": bytes(8),
-            "status_mask": status, "x": x, "y": y}
+def _flags():
+    from bloonsim.constants import BLOON_TYPE_FLAGS, STATUS_FLAGS
+
+    return BLOON_TYPE_FLAGS, STATUS_FLAGS
+
+
+RED = _flags()[0]["Red"]
+BLUE = _flags()[0]["Blue"]
+GLUE = _flags()[1]["Glue"]
+REGEN = _flags()[1]["Regen"]
+
+
+def _bloon(bid, d, status=0, health=1.0, x=0.0, y=0.0, btype=None, popped=False):
+    flags = bytearray(8)
+    flags[4] = int(popped)
+    return {"id": bid, "type": RED if btype is None else btype, "distance": d, "health": health, "removed": 0,
+            "flags": bytes(flags), "status_mask": status, "x": x, "y": y}
+
+
+def _removals(frames, classes=None):
+    acts, _ = I.derive_actions(frames, _names(classes=classes), None, spectator=True)
+    return [(a.tick, a.action.bloon, a.action.distance) for a in acts if isinstance(a.action, A.RemoveBloon)]
 
 
 def test_empty_region_removal_of_a_bloon_that_vanished_without_pop_child_or_leak():
     far = _bloon(9, 500.0, x=200.0, y=200.0)
-    frames = [Frame(slot=0, tick=1, frame={}, bloons=[_bloon(1, 100.0), _bloon(2, 200.0, status=8), far]),
+    frames = [Frame(slot=0, tick=1, frame={}, bloons=[_bloon(1, 100.0), _bloon(2, 200.0, status=GLUE), far]),
               Frame(slot=0, tick=2, frame={}, bloons=[far]),  # 1 (no status) and 2 (glued) vanish together
               Frame(slot=0, tick=3, frame={}, bloons=[_bloon(3, 300.0), far]),
               Frame(slot=0, tick=4, frame={}, bloons=[_bloon(4, 300.0), far]),  # 3 -> child 4: a pop
-              Frame(slot=0, tick=5, frame={}, bloons=[_bloon(5, 50.0, status=8), _bloon(4, 300.0), far]),
+              Frame(slot=0, tick=5, frame={}, bloons=[_bloon(5, 50.0, status=GLUE), _bloon(4, 300.0), far]),
               Frame(slot=0, tick=6, frame={}, bloons=[_bloon(4, 300.0), far])]  # glued 5 alone: damage over time
-    acts, _ = I.derive_actions(frames, _names(), None, spectator=True)
-    rem = [(a.tick, a.action) for a in acts if isinstance(a.action, A.RemoveBloon)]
-    assert rem == [(2, A.RemoveBloon(I.bloon_name(1), 100.0)), (2, A.RemoveBloon(I.bloon_name(1), 200.0))]
-    # a hit nearby (a new projectile) explains the vanishing
-    hit = Frame(slot=0, tick=2, frame={}, bloons=[far], tasks=[_task(7, 4, 0.0, 0.0, proj=1)])
-    acts, _ = I.derive_actions([frames[0], hit], _names(), None, spectator=True)
-    assert not [a for a in acts if isinstance(a.action, A.RemoveBloon)]
+    assert _removals(frames) == [(2, "Red", 100.0), (2, "Red", 200.0)]
+    # a hit nearby (a new projectile that hit something) explains the vanishing of a Red
+    hit = Frame(slot=0, tick=2, frame={}, bloons=[far], tasks=[_task(7, 4, 0.0, 0.0, proj=1, hits=1)])
+    assert _removals([frames[0], hit]) == []
+
+
+def test_empty_region_hitter_veto_needs_an_unexplained_hit():
+    """[park] 7990: a task within 60 px vetoes only when it hit something that is not a bloon seen newly popped near it;
+    pickups / text effects never hit."""
+    far = _bloon(9, 500.0, x=200.0, y=200.0)
+    f1 = Frame(slot=0, tick=1, frame={}, bloons=[_bloon(1, 100.0), far, _bloon(3, 400.0, x=10.0)],
+               tasks=[_task(7, 4, 0.0, 0.0, proj=1, pierce=5)])
+    pickup = Frame(slot=0, tick=2, frame={}, bloons=[far, _bloon(3, 400.0, x=10.0)],
+                   tasks=[_task(7, 4, 0.0, 0.0, proj=1, pierce=5), _task(8, 1, 1.0, 1.0, hits=3)])
+    assert _removals([f1, pickup], CLASSES) == [(2, "Red", 100.0)]
+    # the projectile lost one pierce on bloon 3, which shows popped next to it: explained, no veto
+    popped3 = Frame(slot=0, tick=2, frame={}, bloons=[far, _bloon(3, 400.0, x=10.0, popped=True)],
+                    tasks=[_task(7, 4, 0.0, 0.0, proj=1, pierce=4)])
+    assert _removals([f1, popped3], CLASSES) == [(2, "Red", 100.0)]
+    # two pierce lost, one popped bloon: one hit unexplained -> veto
+    two = Frame(slot=0, tick=2, frame={}, bloons=[far, _bloon(3, 400.0, x=10.0, popped=True)],
+                tasks=[_task(7, 4, 0.0, 0.0, proj=1, pierce=3)])
+    assert _removals([f1, two], CLASSES) == []
+
+
+def test_empty_region_dot_guard_only_for_childless_reds_and_benign_statuses():
+    """[park] 11015: Regen / Camo cannot kill; 12830 / 15370: a DoT death of a bloon with children leaves children."""
+    far = _bloon(9, 500.0, x=200.0, y=200.0)
+    for b, want in ((_bloon(1, 100.0, status=REGEN), True), (_bloon(1, 100.0, status=GLUE), False),
+                    (_bloon(1, 100.0, status=GLUE, btype=BLUE), True)):
+        frames = [Frame(slot=0, tick=1, frame={}, bloons=[b, far]), Frame(slot=0, tick=2, frame={}, bloons=[far])]
+        assert bool(_removals(frames)) is want, b
+
+
+def test_empty_region_removes_a_popped_parent_before_its_children():
+    """[park] 12106 / 23116: at a sync tick a popped non-Red bloon that vanished with no new bloon nearby is removed;
+    the sim's RemoveBloon then accepts a popped row."""
+    far = _bloon(9, 500.0, x=200.0, y=200.0)
+    frames = [Frame(slot=0, tick=1, frame={}, bloons=[_bloon(1, 100.0), _bloon(2, 250.0, btype=BLUE, popped=True),
+                                                      _bloon(3, 300.0, popped=True), far]),
+              Frame(slot=0, tick=2, frame={}, bloons=[far])]
+    assert _removals(frames) == [(2, "Red", 100.0), (2, "Blue", 250.0)]
+
+
+def test_remove_bloon_falls_back_to_a_popped_row(gd):
+    from bloonsim.match.match import Match
+
+    m = Match.new(_config(True), gd)
+    m.submit(0, [A.HostStartRound(1)], at_tick=0)
+    side = m.state.sides[1]
+    for _ in range(600):
+        m.step()
+        if side.bloons.n:
+            break
+    from bloonsim.engine.bloons import tables
+
+    b = side.bloons
+    b.popped[0] = True
+    name, d, bid = tables(gd).order[int(b.type_idx[0])], float(b.distance[0]), int(b.id[0])
+    m.submit(1, [A.RemoveBloon(name, d)])
+    m.step()
+    res = m.state.action_results[-1]
+    assert res.accepted and res.info["bloon_id"] == bid and res.info.get("popped")
+
+
+def test_empty_region_cadence_and_child_matching():
+    """[park] 14523: a frame with only glued Reds vanishing, 121 ticks after a sync frame, is a sync frame too; 15856:
+    a new bloon is the child of the vanished bloon whose predicted distance (+ last step) is nearest."""
+    far = _bloon(9, 900.0, x=200.0, y=200.0)
+
+    def fr(t, bloons):
+        return Frame(slot=0, tick=t, frame={}, bloons=bloons + [far])
+
+    frames = [fr(9, [_bloon(1, 100.0)]), fr(10, []),  # sync frame at 10
+              fr(130, [_bloon(2, 200.0, status=GLUE)]), fr(131, []),  # 121 ticks later: cadence
+              fr(200, [_bloon(3, 300.0, status=GLUE)]), fr(201, [])]  # off cadence: a DoT death
+    assert _removals(frames) == [(10, "Red", 100.0), (131, "Red", 200.0)]
+    # parent 4 moved 5 per tick (predicted 310), parent 5 stood still at 304: the child at 309.5 belongs to 4, so 5
+    # (a Blue: no DoT guard) vanished without a child
+    kids = [fr(1, [_bloon(4, 300.0, btype=BLUE), _bloon(5, 304.0, btype=BLUE)]),
+            fr(2, [_bloon(4, 305.0, btype=BLUE), _bloon(5, 304.0, btype=BLUE)]),
+            fr(3, [_bloon(6, 309.5)])]
+    assert _removals(kids) == [(3, "Blue", 304.0)]
 
 
 def test_empty_region_leak_margin_uses_the_bloons_own_route():
@@ -234,9 +329,7 @@ def test_empty_region_leak_margin_uses_the_bloons_own_route():
     far = on(0, _bloon(9, 500.0, x=200.0, y=200.0))
     frames = [Frame(slot=1, tick=1, frame={}, bloons=[far, on(1, _bloon(1, 300.0)), on(1, _bloon(2, 200.0))]),
               Frame(slot=1, tick=2, frame={}, bloons=[far])]
-    acts, _ = I.derive_actions(frames, _names(), None, spectator=True)
-    assert [(a.tick, a.action) for a in acts if isinstance(a.action, A.RemoveBloon)] == [
-        (2, A.RemoveBloon(I.bloon_name(1), 200.0))]
+    assert _removals(frames) == [(2, "Red", 200.0)]
 
 
 def test_remove_bloon_deletes_the_matching_sim_bloon(gd):
@@ -320,6 +413,40 @@ def test_tower_power_missing_from_player_0s_loadout_only_counts_on_the_mirror(gd
     assert not run_diff(tr.frames(), lambda: Names.of_trace(tr), gd, cfg, [ta], tol=0.0).diverged
     fired = dataclasses.replace(ta, tracker_only=False)  # a normal use: refused here (not charged), tracker unchanged
     assert run_diff(tr.frames(), lambda: Names.of_trace(tr), gd, cfg, [fired], tol=0.0).diverged
+
+
+def test_upgrade_rng_of_a_tower_that_fired_is_set_again_after_the_tick(gd):
+    """[park] 18777-19601: farm 731 fired after its upgrade in the same tick; the frame RNG (the upgrade's rng_state) is
+    past those draws, so trace.diff sets it again after the tick's phases (the upgrade itself stays at tick start)."""
+    from bloonsim.engine.phases import Phase
+    from bloonsim.match.match import Match
+    from bloonsim.trace.diff import _LateActions, _new_match
+
+    def tw(ul0, shots, rng):
+        return {"id": 50, "type": 1, "removed": 0, "x": 100.0, "y": 100.0, "target_mode": 1, "ul0": ul0, "ul1": 0,
+                "rng": rng, "weapons": [{"slot": 0, "manual": 0, "shots": shots, "state": 1, "timer": 0.0}]}
+
+    for shots, want in ((3, True), (2, False)):
+        frames = [Frame(slot=0, tick=1, frame={}, towers=[tw(0, 2, 11)]),
+                  Frame(slot=0, tick=2, frame={}, towers=[tw(1, shots, 22)])]
+        acts, _ = I.derive_actions(frames, _names("DartMonkey"), None, spectator=True)
+        up = [a for a in acts if isinstance(a.action, A.UpgradeTower)]
+        assert [(a.action.rng_state, a.rng_after) for a in up] == [(22, want)]
+    js = I.to_json([dataclasses.replace(up[0], rng_after=True)])
+    assert js["actions"][0]["rng_after"] is True and I.from_json(js)[0][0].rng_after
+
+    probe = Match.new(_config(True), gd)
+    spot = _spot(gd, probe.state.sides[0], "DartMonkey")
+    ta = I.TimedAction(3, 0, A.UpgradeTower(I.ordinal_ref(0), 0, rng_state=12345), rng_after=True)
+    m, _rr = _new_match(_config(True), gd, I.REF_ORDINAL, (), [ta])
+    late = m.phase_overrides[Phase.END_CHECK]
+    assert isinstance(late, _LateActions)
+    m.submit(0, [A.PlaceTower("DartMonkey", *spot)], at_tick=0)
+    m.step(3)
+    tower = next(t for t in m.state.sides[0].towers.values())
+    tower.rng_state = 777  # as if the tower drew during tick 3 after its upgrade
+    late._late_rng(m.state, 3)
+    assert tower.rng_state == 12345
 
 
 def test_late_actions_apply_after_the_tick(gd):

@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 
+from bloonsim.constants import STATUS_FLAGS
 from bloonsim.match import actions as A
 from bloonsim.rng import minstd_next
 from bloonsim.trace.reader import Frame
@@ -54,6 +55,10 @@ class TimedAction:
     #: [spectator] an ``ActivatePower`` whose power does nothing on the mirror: ``trace.diff`` only counts the use on
     #: the power's tracker (uses + 1, elapsed 0) and fires no tasks (:data:`MIRROR_CHECKED_POWER_CATEGORIES`)
     tracker_only: bool = False
+    #: [spectator] an ``UpgradeTower`` whose ``rng_state`` is the tower's RNG at the END of the tick (the tower also
+    #: fired in that tick): ``trace.diff`` sets it again after the tick's phases, so the draws made after the upgrade are
+    #: not applied twice (park trace 18777-19601). The upgrade itself stays at APPLY_ACTIONS (park 1463).
+    rng_after: bool = False
 
 
 def ordinal_ref(k: int) -> int:
@@ -74,6 +79,8 @@ def to_json(actions: Iterable[TimedAction], tower_ref: str = REF_ORDINAL, notes:
             e["late"] = True
         if ta.tracker_only:
             e["tracker_only"] = True
+        if ta.rng_after:
+            e["rng_after"] = True
         out.append(e)
     return {"format": FORMAT, "version": VERSION, "tower_ref": tower_ref, "actions": out, "notes": list(notes)}
 
@@ -92,7 +99,7 @@ def from_json(d: dict) -> tuple[list[TimedAction], str]:
             raise ValueError(f"unknown action type {e['type']!r}")
         args = {k: tuple(v) if isinstance(v, list) else v for k, v in e.get("args", {}).items()}
         out.append(TimedAction(int(e["tick"]), int(e["player"]), cls(**args), bool(e.get("late", False)),
-                               bool(e.get("tracker_only", False))))
+                               bool(e.get("tracker_only", False)), bool(e.get("rng_after", False))))
     return out, str(d.get("tower_ref", REF_ORDINAL))
 
 
@@ -233,12 +240,17 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         trackers -> its ``ActivatePower`` is ``tracker_only`` (the spectator's CheckPlayerHasPower refuses it: the
         tracker counts the use, nothing fires). Other Tower / Bloon uses apply at tick start, in the tracker's frame.
       - [spec-empty] a bloon of field s listed in frame ``t - 1`` and absent from frame ``t`` that was not popped
-        (popped byte clear, health > 0), left no child (no new bloon within :data:`EMPTY_CHILD_DIST` of its
-        distance), was near no task that hit something this tick (:data:`EMPTY_HIT_RADIUS`) and did not leak
-        (distance below the largest distance recorded on its route minus :data:`EMPTY_LEAK_MARGIN`), in a frame where at
-        least one such bloon had no status (a glued bloon alone may have died of damage over time) ->
-        ``RemoveBloon(type, distance at t - 1)`` by player s at ``t`` (``CGame::HandleDeclaredEmptyRegions``,
-        mirror-only).
+        (popped byte clear, health > 0), left no child (no new bloon is nearest to its predicted distance, last
+        distance + last step, within :data:`EMPTY_CHILD_DIST`; ties within :data:`EMPTY_CHILD_TIE` for stacked
+        parents), if a Red: was near no task that hit something this tick (:data:`EMPTY_HIT_RADIUS`; hits explained by
+        bloons seen newly popped nearby and pickup / text / hover tasks do not count, ``_MirrorDeriver._hitters``) and
+        did not leak (distance below the largest distance recorded on its route minus :data:`EMPTY_LEAK_MARGIN`), in a
+        frame where at least one such bloon cannot have died of damage over time (not a Red, or a Red with no status
+        but Regen / Camo) -> ``RemoveBloon(type, distance at t - 1)`` by player s at ``t``
+        (``CGame::HandleDeclaredEmptyRegions``, mirror-only). In such a sync frame a popped non-Red bloon that
+        vanished with no new bloon within :data:`EMPTY_POPPED_CHILD_DIST` is removed too (the region took it before its
+        children spawned). A frame with only statused Reds counts when it lies 1-2 declaration periods
+        (:data:`EMPTY_SYNC_PERIOD` ± :data:`EMPTY_SYNC_TOL`) from the neighbouring sync frames of its field.
       - [spec-heli] a FollowPlayer aircraft (the first entry of its parent's ``AircraftList``, InitialFlightMode
         FollowPlayer; the aircraft's id is its parent tower's id + 1) has no recorded cursor: its position is only
         sampled where it fires (a new positioned non-projectile task it owns, e.g. ``CMultiFireTask``: the position
@@ -263,10 +275,11 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     uses: list[dict[int, int]] = [{}, {}]
     every = 1
 
-    def add(tick: int, player: int, action: A.Action, late: bool = False, tracker_only: bool = False) -> None:
+    def add(tick: int, player: int, action: A.Action, late: bool = False, tracker_only: bool = False,
+            rng_after: bool = False) -> None:
         nonlocal seq
         out.append((tick - tick_offset, player, seq,
-                    TimedAction(tick - tick_offset, player, action, late, tracker_only)))
+                    TimedAction(tick - tick_offset, player, action, late, tracker_only, rng_after)))
         seq += 1
 
     def late_power(pname: str) -> bool:
@@ -338,10 +351,15 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                 # (event 17 @0x10021ce6c): the frame's RNG is that value, assuming nothing draws after the upgrade in
                 # the same tick (A.UpgradeTower.rng_state)
                 up_rng = int(tw["rng"]) if spectator else None
+                # [park] the tower also fired in this frame: its frame RNG is past the draws made after the upgrade
+                fired = spectator and any(
+                    (p := (manual_shots[s].get((tid, int(wp["slot"]))) if wp.get("manual")
+                           else tr.shots.get(int(wp["slot"])))) is not None and int(wp["shots"]) > p
+                    for wp in tw.get("weapons") or ())
                 for path, key in ((0, "ul0"), (1, "ul1")):
                     have = tr.ul0 if path == 0 else tr.ul1
                     for _ in range(max(0, int(tw[key]) - have)):
-                        add(t, s, A.UpgradeTower(tr.ref, path, rng_state=up_rng))
+                        add(t, s, A.UpgradeTower(tr.ref, path, rng_state=up_rng), rng_after=fired)
                         tr.seq.append(path)
                         bought = True
                 tr.ul0, tr.ul1 = int(tw["ul0"]), int(tw["ul1"])
@@ -588,9 +606,20 @@ MIRROR_POWER_LIST_SLOT = 0
 MIRROR_COLLECT_TOL = 3.0
 #: [spec-empty] a new bloon within this track distance of a vanished one is its child (a pop or a regrow)
 EMPTY_CHILD_DIST = 6.0
-#: [spec-empty] a task that is new or whose hits / pierce changed within this radius (game px) of a vanished bloon
-#: may have popped it
+#: [park] new bloons whose distance is within this of the nearest predicted parent distance are children of every such
+#: parent (stacked parents)
+EMPTY_CHILD_TIE = 0.5
+#: [park] a popped parent with no new bloon within this track distance left no children: removed by the region
+EMPTY_POPPED_CHILD_DIST = 12.0
+#: [spec-empty] a task that hit something within this radius (game px) of a vanished bloon may have popped it
 EMPTY_HIT_RADIUS = 60.0
+#: [park] task classes that never damage a bloon (no hitter veto)
+EMPTY_NON_DAMAGE_TASKS: tuple[str, ...] = ("CCollectCollectableTask", "CCollectableTask", "CTextEffectTask")
+#: [park] statuses that cannot kill a bloon over time (Regen, Camo): a bloon with only these counts as status-free
+EMPTY_BENIGN_STATUSES = STATUS_FLAGS["Regen"] | STATUS_FLAGS["Camo"]
+#: [park] empty-region declaration period (ticks) and tolerance of the cadence rule (_MirrorDeriver._cadence)
+EMPTY_SYNC_PERIOD = 121
+EMPTY_SYNC_TOL = 2
 #: [spec-empty] a vanished bloon this close to the largest distance recorded on its route (field, path_index) leaked
 EMPTY_LEAK_MARGIN = 15.0
 
@@ -608,6 +637,9 @@ class _MirrorDeriver:
         self.live: list[dict[Any, Any]] = [{}, {}]  # ptr -> vtable of the previous frame's live tasks
         self.max_dist: list[dict[int, float]] = [{}, {}]  # route (path_index) -> largest recorded distance
         self.empty: list[tuple[int, int, str, float, int]] = []  # (tick, slot, bloon, distance, route)
+        self.pp: list[dict[int, float]] = [{}, {}]  # bloon id -> distance two frames back (its last step)
+        self.sync_ticks: list[list[int]] = [[], []]  # [park] frames with a removal that cannot be a DoT death
+        self.pending: list[tuple[int, int, list[tuple[int, int, str, float, int]]]] = []  # statused-Red-only frames
         self.air: dict[tuple[int, int], list[tuple[int, float, float, float]]] = {}
         self.n_collect = 0
         self._air_kind: dict[tuple[str, tuple[int, ...]], float | None] = {}
@@ -616,7 +648,7 @@ class _MirrorDeriver:
     def feed(self, fr: Frame, nm: Any, cmap: dict[int, str], towers: dict[int, _TowerTrack]) -> None:
         s, t = fr.slot, fr.tick
         self._collect(fr, s, t, cmap)
-        self._empty(fr, s, t)
+        self._empty(fr, s, t, cmap)
         if self.gd is not None and (self.local_slot is None or s != self.local_slot):
             self._aircraft(fr, s, t, nm, cmap, towers)
         self.tasks[s] = {k.get("ptr"): _task_key(k) for k in fr.tasks}
@@ -651,43 +683,108 @@ class _MirrorDeriver:
                         break
         self.picks[s], self.texts[s], self.hover[s] = picks, texts, hover
 
-    def _empty(self, fr: Frame, s: int, t: int) -> None:
-        """[spec-empty] bloons that vanished without a pop, a child or a leak."""
+    def _hitters(self, fr: Frame, s: int, cmap: dict[int, str], newly: list[tuple[float, float]]
+                 ) -> list[tuple[float, float]]:
+        """[spec-empty] positions of the tasks that hit something this tick and whose hits are not explained by the
+        bloons seen newly popped within :data:`EMPTY_HIT_RADIUS` (a hit shows as the popped byte one frame before the
+        bloon goes). The hit count of a task is its hits increase / pierce drop / death this tick (a new task: its
+        hits, or 1 when born dead). Pickups, text effects and hover pulls never hit ([park] 7990: three Blues kept by
+        such tasks gave 68 differences)."""
+        old = self.tasks[s]
+        r2 = EMPTY_HIT_RADIUS * EMPTY_HIT_RADIUS
+        out = []
+        for k in fr.tasks:
+            if cmap and cmap.get(k.get("vtable"), "").endswith(EMPTY_NON_DAMAGE_TASKS):
+                continue
+            o = old.get(k.get("ptr"))
+            hits, pierce, dead = int(k.get("hits", 0)), int(k.get("pierce", 0)), bool(k.get("dead"))
+            if o is None or o[0] != k.get("vtable") or o[1]:
+                drop = hits if hits > 0 else (1 if dead else 0)
+            else:
+                drop = max(hits - o[2], o[3] - pierce, 1 if dead else 0)
+            if drop <= 0:
+                continue
+            kx, ky = float(k["x"]), float(k["y"])
+            if sum(1 for px, py in newly if (px - kx) ** 2 + (py - ky) ** 2 < r2) >= drop:
+                continue
+            out.append((kx, ky))
+        return out
+
+    def _empty(self, fr: Frame, s: int, t: int, cmap: dict[int, str] | None = None) -> None:
+        """[spec-empty] bloons that vanished without a pop, a child or a leak (rules: :func:`derive_actions`)."""
         cur = {b["id"]: b for b in fr.bloons}
         prev = self.bloons[s]
         if prev:
             new_d = [float(b["distance"]) for b in fr.bloons if b["id"] not in prev]
-            old = self.tasks[s]
-            # new tasks (a reused address with another class, or a task that was dead) and tasks whose hits / pierce
-            # changed this tick
-            hitters = [(float(k["x"]), float(k["y"])) for k in fr.tasks
-                       if (o := old.get(k.get("ptr"))) is None or o[1] or o != _task_key(k)]
+            # [park] each new bloon is the child of ONE vanished bloon: the one whose predicted distance (last distance
+            # + its last step: a DoT pop spawns the child at the moved position in the same frame, 15856) is nearest;
+            # stacked parents (ties within EMPTY_CHILD_TIE) all count
+            pred = {bid: float(b["distance"]) * 2.0 - self.pp[s].get(bid, float(b["distance"]))
+                    for bid, b in prev.items() if bid not in cur}
+            parents: set[int] = set()
+            for nd in new_d:
+                if not pred:
+                    break
+                best = min(abs(v - nd) for v in pred.values())
+                parents.update(vid for vid, v in pred.items()
+                               if abs(v - nd) < EMPTY_CHILD_DIST and abs(v - nd) <= best + EMPTY_CHILD_TIE)
+            newly = [(float(b["x"]), float(b["y"])) for bid, b in cur.items()
+                     if _popped(b) and not (bid in prev and _popped(prev[bid]))]
+            hitters = self._hitters(fr, s, cmap or {}, newly)
             r2 = EMPTY_HIT_RADIUS * EMPTY_HIT_RADIUS
             cands: list[tuple[int, int, str, float, int]] = []
-            clean = False
+            clean = plain = False
             for bid, b in prev.items():
-                if bid in cur or b.get("removed") or float(b.get("health", 1.0)) <= 0.0:
-                    continue
-                flags = b.get("flags") or b""
-                if len(flags) > 4 and flags[4]:  # popped (CBloon +0x2fc)
+                if bid in cur:
                     continue
                 d = float(b["distance"])
-                if any(abs(nd - d) < EMPTY_CHILD_DIST for nd in new_d):
+                route = int(b.get("path_index", 0) or 0)
+                red = bloon_name(b["type"]) == "Red"
+                if _popped(b):
+                    # [park] a popped parent (children due next tick) deleted by the region at a sync tick before its
+                    # children spawn (12106, 23116): vanished with no new bloon within EMPTY_POPPED_CHILD_DIST
+                    if not red and not any(abs(nd - d) < EMPTY_POPPED_CHILD_DIST for nd in new_d):
+                        cands.append((t, s, bloon_name(b["type"]), d, route))
+                    continue
+                if b.get("removed") or float(b.get("health", 1.0)) <= 0.0 or bid in parents:
                     continue
                 bx, by = float(b["x"]), float(b["y"])
-                if any((hx - bx) ** 2 + (hy - by) ** 2 < r2 for hx, hy in hitters):
+                # a pop of a bloon with children leaves children (checked above): the hitter veto guards childless Reds
+                if red and any((hx - bx) ** 2 + (hy - by) ** 2 < r2 for hx, hy in hitters):
                     continue
-                cands.append((t, s, bloon_name(b["type"]), d, int(b.get("path_index", 0) or 0)))
-                clean = clean or not b.get("status_mask")
-            # a bloon with a status may have been popped by damage over time (glue): such vanishings count only in a
-            # frame where a status-free bloon vanished the same way (the sync tick; park trace: 2657, 2777, 2899, ...)
+                cands.append((t, s, bloon_name(b["type"]), d, route))
+                plain = True
+                # a bloon with a status may have died of damage over time (glue), but only a childless Red: a DoT death
+                # of a bloon with children leaves children (12830, 15370). Regen and Camo cannot kill (11015).
+                clean = clean or not red or not (int(b.get("status_mask") or 0) & ~EMPTY_BENIGN_STATUSES)
+            # such vanishings count only in a frame where a bloon vanished that cannot have died of DoT (the sync tick;
+            # park trace: 2657, 2777, 2899, ...); a frame with only statused Reds may still be one by the cadence
             if clean:
                 self.empty.extend(cands)
+                self.sync_ticks[s].append(t)
+            elif plain:
+                self.pending.append((t, s, cands))
         md = self.max_dist[s]
         for b in fr.bloons:
             r = int(b.get("path_index", 0) or 0)
             md[r] = max(md.get(r, 0.0), float(b["distance"]))
+        self.pp[s] = {bid: float(b["distance"]) for bid, b in prev.items()}
         self.bloons[s] = cur
+
+    def _cadence(self) -> int:
+        """[park] the owner declares empty regions every ~:data:`EMPTY_SYNC_PERIOD` ticks (gaps 118-123 over 93 sync
+        ticks): a frame with only statused Reds vanishing 1 or 2 periods (± :data:`EMPTY_SYNC_TOL`) from the
+        neighbouring sync ticks of its field is a sync tick too (14523 and 17 similar frames). Returns the count."""
+        n = 0
+        for t, s, cands in self.pending:
+            ticks = self.sync_ticks[s]
+            before = [S for S in ticks if S < t]
+            after = [S for S in ticks if S > t]
+            near = ([before[-1]] if before else []) + ([after[0]] if after else [])
+            if any(abs(abs(t - S) - k * EMPTY_SYNC_PERIOD) <= EMPTY_SYNC_TOL for S in near for k in (1, 2)):
+                self.empty.extend(cands)
+                n += 1
+        return n
 
     def _follow_player_speed(self, parent: str, seq: tuple[int, ...]) -> float | None:
         """AircraftSpeed of the parent's first aircraft when it starts in FollowPlayer, else None."""
@@ -743,6 +840,7 @@ class _MirrorDeriver:
 
     # ---- end of the trace ----
     def finish(self, notes: list[str]) -> None:
+        n_cadence = self._cadence()
         n_empty = 0
         for t, s, bname, dist, route in self.empty:
             # [fix-tool2] against the bloon's own route: mine field 1 route 1 ends at 1497.82, route 0 at 1581.45, and
@@ -784,7 +882,13 @@ class _MirrorDeriver:
             notes.append(f"spectator: {n_cur} SetCursor from the position samples of {n_used} of {len(self.air)} "
                          f"FollowPlayer aircraft (largest error at a sample {worst:.3g} px)")
         notes.append(f"spectator: {self.n_collect} mirror collections (CollectAt), {n_empty} empty-region removals "
-                     f"(RemoveBloon, mirror-only)")
+                     f"(RemoveBloon, mirror-only; {n_cadence} sync frames found by the declaration cadence)")
+
+
+def _popped(b: dict[str, Any]) -> bool:
+    """The bloon record's popped byte (CBloon +0x2fc)."""
+    flags = b.get("flags") or b""
+    return len(flags) > 4 and bool(flags[4])
 
 
 def _task_key(k: dict[str, Any]) -> tuple[Any, bool, int, int]:

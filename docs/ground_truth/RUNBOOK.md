@@ -194,12 +194,30 @@ Further mirror rules and inputs (all only in spectator mode):
 * **Empty regions (mirror-only).** The owner declares regions of its track empty (`CGame::HandleDeclaredEmptyRegions`
   0x100218e9e, ES §1.3) and the mirror deletes the bloons there: they vanish without popping, children or a leak
   (park field 1: about every 2 s from tick 2657). Derived as `RemoveBloon(type, distance)` for bloons that vanish
-  unpopped (health > 0), leave no child within 6 of their distance, are not within 60 px of a task that hit something
-  that tick and did not leak (distance within 15 of the largest distance recorded on the bloon's own route: mine
-  field 1 route 1 ends at 1497.82, route 0 at 1581.45, and its 11 route-1 leaks at 21206-21246 were removals with a
-  field-wide maximum), in a frame where at least one such bloon had no status (a glued bloon alone may have
-  died of damage over time). The sim deletes the live bloon of that type nearest the distance (within 0.5); there is
-  no region model.
+  unpopped (health > 0), leave no child, and did not leak (distance within 15 of the largest distance recorded on the
+  bloon's own route: mine field 1 route 1 ends at 1497.82, route 0 at 1581.45, and its 11 route-1 leaks at
+  21206-21246 were removals with a field-wide maximum). Rules (park survey; park now derives 604 removals, 246
+  before, and compares to the end):
+  - *Children.* Each new bloon is the child of the one vanished bloon whose predicted distance (last distance + its
+    last step) is nearest, within 6; parents within 0.5 of that best all count (stacked parents). A DoT pop spawns the
+    child at the moved position in the same frame (15856).
+  - *Hitter veto, Reds only.* A Red within 60 px of a task that hit something this tick is kept: the task's hits
+    increase / pierce drop / death, minus the bloons seen newly popped within 60 px of it; pickups, text effects and
+    hover pulls never hit (7990: three Blues kept by such tasks gave 68 differences). A bloon with children would have
+    left children, so the veto does not apply to it.
+  - *Sync frame.* The removals of a frame count only when one of its candidates cannot have died of damage over time:
+    any non-Red (12830, 15370), or a Red whose only statuses are Regen / Camo (11015). A frame with only statused Reds
+    counts when it lies 1 or 2 declaration periods (121 ± 2 ticks; gaps 118-123 over 93 sync ticks) from the
+    neighbouring sync frames of its field (14523 and 17 similar frames).
+  - *Popped parents.* In a sync frame a popped non-Red bloon that vanished with no new bloon within 12 is removed too:
+    the region took it before its children spawned (12106, 23116); the sim's `RemoveBloon` falls back to a popped row.
+  The sim deletes the live bloon of that type nearest the distance (within 0.5), unpopped first; there is no region
+  model.
+* **Upgrade RNG after a shot.** An `UpgradeTower` carries the frame's tower RNG (`rng_state`, event 17). When the tower
+  also fired in that frame, that RNG is already past the draws made after the upgrade, so it is derived with
+  `rng_after` and `trace.diff` sets it again after the tick's phases (`_LateActions._late_rng`); the upgrade itself
+  stays at tick start (park 1463: its effects show in the same tick). Park 18777-19601: farm 731 fired after its
+  1/4 -> 2/4 upgrade (shots 25 -> 29) and the draws were applied twice.
 * **FollowPlayer aircraft (Heli).** A spectating trace records no player cursor (`cursor_x/y` is 0). The Heli
   aircraft is not a recorded tower; its position is known only where it fires (its new `CMultiFireTask`, = the
   position at the start of that tick). Between two such samples a constant cursor is solved

@@ -964,7 +964,8 @@ def _do_set_cash(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
 
 def _do_remove_bloon(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     """[spectator] Mirror-only empty-region removal (actions.RemoveBloon): ``engine.bloons.remove_bloon`` of the live,
-    unpopped bloon of that type nearest the recorded distance."""
+    unpopped bloon of that type nearest the recorded distance; [park] else of a popped one (its children not spawned
+    yet: the region deletes a popped parent before its children appear, park trace 12106 / 23116)."""
     from bloonsim.engine import bloons as B
     from bloonsim.match.actions import REMOVE_BLOON_TOL, RejectReason
 
@@ -973,18 +974,19 @@ def _do_remove_bloon(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     side = ms.sides[sa.player]
     b = side.bloons
     order = B.tables(gd).order
-    best, err = None, float(REMOVE_BLOON_TOL)
-    for row in range(b.n):
-        if not b.alive[row] or b.popped[row] or order[int(b.type_idx[row])] != sa.action.bloon:
-            continue
-        e = abs(float(b.distance[row]) - float(sa.action.distance))
-        if e <= err:
-            best, err = row, e
-    if best is None:
-        return reject(RejectReason.INVALID_ARGUMENT, why="no such bloon")
-    bid = int(b.id[best])
-    B.remove_bloon(side, best, counts_as_popped=True)
-    return _ok(ctx, sa, bloon_id=bid)
+    for popped in (False, True):
+        best, err = None, float(REMOVE_BLOON_TOL)
+        for row in range(b.n):
+            if not b.alive[row] or bool(b.popped[row]) != popped or order[int(b.type_idx[row])] != sa.action.bloon:
+                continue
+            e = abs(float(b.distance[row]) - float(sa.action.distance))
+            if e <= err:
+                best, err = row, e
+        if best is not None:
+            bid = int(b.id[best])
+            B.remove_bloon(side, best, counts_as_popped=True)
+            return _ok(ctx, sa, bloon_id=bid, **({"popped": True} if popped else {}))
+    return reject(RejectReason.INVALID_ARGUMENT, why="no such bloon")
 
 
 def _do_set_cursor(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
