@@ -65,7 +65,7 @@ def _default_unknowns(unk: Any) -> bool:
 #: the state keys the C++ tower code models, and the re-synced tower types (bloonsim/fast/static.py, wave 1)
 from bloonsim.fast.static import (NATIVE_MV_KEYS as _MV_KEYS, NATIVE_PROJECTILE_PRIVATE as _PPRIV_KEYS,  # noqa: E402
                                   NATIVE_TOWER_FLAGS as _FLAG_KEYS, NATIVE_WEAPON_PRIVATE as _WPRIV_KEYS,
-                                  WAVE1_TOWER_TYPES as _WAVE1)
+                                  PACKAGE5_TOWER_TYPES as _PKG5, WAVE1_TOWER_TYPES as _WAVE1)
 
 #: [C2] Tower types whose placed instances may run on the C++ engine (stage 2: fs_targeting / fs_tasks /
 #: fs_projectiles / fs_weapons / fs_towers.cpp). A type belongs here once its C++ port is digest-equal to the Python
@@ -77,7 +77,8 @@ from bloonsim.fast.static import (NATIVE_MV_KEYS as _MV_KEYS, NATIVE_PROJECTILE_
 #: projectile) outside the set runs on Python, tick for tick, never a silent divergence; a type in the set still falls
 #: back per tower when its compiled spec (``static.ensure_spec``) or its state is unsupported.
 #: ``BLOONSIM_NATIVE_TOWERS=all|none|Type1,Type2`` overrides it (read at every check; ``all`` = every type).
-NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1
+#: [package 5] + Banana Farm (every sequence, bank included) and the Monkey Farmer (fs_collectables.cpp).
+NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1 | _PKG5
 NATIVE_TOWERS_ENV = "BLOONSIM_NATIVE_TOWERS"
 _TOWERS_ROUTED = "towers/tasks run on Python (C++ tower engine not re-synced with the 2026-10-17 trace fixes)"
 _ENV_MEMO: list[Any] = [None, None]  # (last env value, parsed)
