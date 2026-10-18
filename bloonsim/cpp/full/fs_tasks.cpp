@@ -31,39 +31,9 @@ bool task_can_damage_bloon(const Data& d, const Bloons& b, i64 row, int dtype) {
 
 static inline u64 stamp_next() { return stamp(); }  // fs_bloons.cpp (dict insertion stamps)
 
+// engine.damage.apply_damage: fs_status.cpp apply_damage_f (float amounts, the DamageMultiplier status)
 HitResult apply_damage(Ctx& c, Side& side, i64 row, i64 amount, int dtype, bool can_pop_all, bool has_src, i64 src) {
-    const Data& d = c.d;
-    Bloons& b = side.bloons;
-    if (!side.damage_exclude_types.empty() && contains(side.damage_exclude_types, (int)b.type_idx[row]))
-        return HitResult();
-    i64 flag = d.damage_flag(dtype);
-    i64 mask = immunity_mask(d, b, row);
-    bool bounce = !task_can_damage_bloon(d, b, row, dtype);
-    if (flag != 0 && (flag & mask) && !can_pop_all) {
-        HitResult h;
-        h.bounce = bounce;
-        return h;
-    }
-    double dd = (double)amount;  // DamageMultiplier statuses are refused by the support check
-    bool was_popped = b.popped[row];
-    double new_health = f32((double)b.health[row] - dd);
-    // last_damage_type[bid] = damage_type or ""
-    if (!b.last_damage_type.has(row)) b.last_damage_type.st[row] = stamp_next();
-    b.last_damage_type.v[row] = dtype;
-    b.last_damage_type.any = true;
-    // bloons.mark_damage
-    b.health[row] = F(new_health);
-    if (b.health[row] <= 0) b.popped[row] = 1;
-    bool marked = new_health <= 0.0;
-    if (has_src) {
-        side.stats.map_add(K2::damage_by_tower, src, Val::fl(dd));
-        if (marked && !was_popped) side.stats.map_add(K2::pops_by_tower, src, Val::in(1));
-    }
-    HitResult h;
-    h.damaged = true;
-    h.marked = marked;
-    h.bounce = bounce;
-    return h;
+    return apply_damage_f(c, side, row, (double)amount, dtype, can_pop_all, has_src, src);
 }
 
 // ------------------------------------------------------------------------------------------------------------
@@ -341,6 +311,7 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_AOE: do_aoe(c, node, t); return;
         case TT_RANDOMFIRE: case TT_COLLECTABLE: case TT_INCOME_CHANGE: case TT_COLLECT_COLLECTABLES:
             col_run_task(c, node, t); return;  // fs_collectables.cpp
+        case TT_STATUS: do_status_task(c, node, t); return;  // StatusEffect with a Status (fs_status.cpp)
         default: return;  // unreachable: refused by the spec compiler
     }
 }

@@ -105,7 +105,7 @@ static double lehmer_u(i64* st) {
     *st = lehmer_next(*st);
     return f32(f32((double)*st) * LEHMER_UNIT_F);
 }
-static inline double lerp_f(double a, double b, double t) { return f32(f32(f32(f32(b) - f32(a)) * f32(t)) + f32(a)); }
+static inline double rf_lerp(double a, double b, double t) { return f32(f32(f32(f32(b) - f32(a)) * f32(t)) + f32(a)); }
 
 // ------------------------------------------------------------------------------------------------------------
 // bank (collectables.deposit_to_bank / apply_bank_interest / withdraw_bank)
@@ -478,7 +478,7 @@ static void collect_collectables(Ctx& c, const TaskNode& n, TCtx& t) {
 
 // core._random_point (CRandomFireTask::GenerateRandomPoint @0x10041beca)
 static void random_point(ColTask& st, double max_r, const ColNode& cn, double* offx, double* offy) {
-    double ang = lerp_f(0.0, 359.0, lehmer_u(&st.lehmer));
+    double ang = rf_lerp(0.0, 359.0, lehmer_u(&st.lehmer));
     double base;
     if (st.full_range) {
         base = f32(max_r);
@@ -542,7 +542,7 @@ static void random_fire(Ctx& c, const TaskNode& n, TCtx& t) {
     st.full_range = cn.full_range;
     st.has_rf_target = t.has_target;
     st.rf_target = t.target_bloon;
-    double wait = lerp_f(cn.wait_lo, cn.wait_hi, lehmer_u(&st.lehmer));
+    double wait = rf_lerp(cn.wait_lo, cn.wait_hi, lehmer_u(&st.lehmer));
     if (0.0 >= wait) {
         random_fire_sub_tasks(c, n, t, st, t.ox, t.oy);
         return;
