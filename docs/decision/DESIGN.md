@@ -439,7 +439,38 @@ kill think first when the last kill think found a robust or a fragile kill (a ki
 reactions), else the threat think first (whether or not the board is at risk: survival first, the order before the
 shared budget). A think whose turn comes with the cycle exhausted waits for the next act.
 
-FORKPOOL_NUMBERS
+**Measured** (2026-10-18, this machine: 16 cores; `tools/bench_forkpool.py boards`, results in
+`docs/decision/results/forkpool_boards.json`; meta-vs-meta boards, attacker player 0 with at least 2000 $, the
+player's think budgets 24 forks / 60 000 ticks, escalation on). "Batch": 48 independent no-reaction kill forks at
+once (mean 4200-5500 simulated ticks each), the executor's throughput at full load. "Kill" / "threat": wall seconds
+of one `find_kill` / `find_vulnerabilities` think (11-16 / 16-24 forks consumed, identical on every worker count).
+
+| board | | 0 (in-process) | 1 | 4 | 8 | 16 |
+|---|---|---|---|---|---|---|
+| park r13 | batch forks / 0.1 s | 1.26 | 1.00 | 3.46 | 5.94 | 7.47 |
+| | kill / threat think s | 0.53 / 1.16 | 0.67 / 1.58 | 0.31 / 0.59 | 0.36 / 0.57 | 0.46 / 0.43 |
+| park r22 | batch forks / 0.1 s | 0.84 | 0.77 | 2.80 | 4.72 | 7.48 |
+| | kill / threat think s | 1.69 / 1.11 | 1.74 / 1.39 | 0.53 / 0.49 | 0.35 / 0.37 | 0.19 / 0.36 |
+| offside r13 | batch forks / 0.1 s | 0.98 | 0.96 | 3.36 | 5.81 | 9.19 |
+| | kill / threat think s | 1.16 / 1.28 | 1.39 / 1.36 | 0.39 / 0.47 | 0.27 / 0.32 | 0.23 / 0.23 |
+| offside r22 | batch forks / 0.1 s | 0.75 | 0.71 | 2.68 | 4.03 | 5.96 |
+| | kill / threat think s | 1.96 / 1.90 | 2.04 / 2.06 | 0.61 / 0.97 | 0.45 / 0.52 | 0.19 / 0.43 |
+
+* **Transfer**: the base is 40-53 KB pickled; 1.6-2.1 ms to pickle in the parent (up to 6 ms with all cores busy),
+  1.4-1.9 ms to unpickle and build the strict base Rollout in a worker (up to 5 ms busy): about the cost of 1/40 of
+  one fork, once per worker per think. A job is a few KB. Pool start-up (16 spawn workers, GameData pickled once):
+  0.15-0.3 s, once per process (`shared_pool`).
+* **Throughput** scales 2.7-3.4x on 4 workers, 4.0-6.1x on 8, 6-9.4x on 16 (the cores do not all run at the same
+  speed, memory traffic; PERFORMANCE.md §10.10 saw the same flattening for whole matches). One worker is 5-25 %
+  slower than in-process (its speculative fork can delay the needed one; use >= 4 workers).
+* **Think latency** falls 3-10x at 16 workers, to 0.19-0.46 s; it is bounded by the searches' dependency chains
+  (no-reaction fork -> robust re-check -> refinement; baseline -> plan -> joint set -> single sets -> armed set), not
+  by throughput. The speculation costs CPU: over the 8 thinks, 36 / 96 / 162 forks run and never consumed on 4 / 8 /
+  16 workers (10 / 22 / 33 % of the jobs).
+* **Results are identical** on 0, 1, 4, 8, 16 workers on every board (verdicts, budgets, traces; checked by the
+  benchmark and `tests/decision/test_forkpool.py`).
+
+FORKPOOL_MATCH
 
 ## 2. Modules
 
