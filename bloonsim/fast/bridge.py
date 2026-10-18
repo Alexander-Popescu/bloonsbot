@@ -36,15 +36,16 @@ _ARR = (("id", np.int64), ("alive", np.bool_), ("popped", np.bool_), ("type_idx"
         ("spawn_round", np.int64), ("freeplay", np.bool_))
 
 _SPEED_BOOST = STATUS_FLAGS["BloonSpeedBoost"]
-#: statuses fs_bloons.cpp carries: Bloon Boost's speed status and its ParticleEffect visual status [fix-sends]
-_NATIVE_STATUS_BITS = frozenset({_SPEED_BOOST, STATUS_FLAGS["BloonSpeedBoostEffect"]})
+#: [status] every status type is native (fs_status.cpp); see _status_reason for the refused cases
+_STATUS_BITS = frozenset(STATUS_FLAGS.values())
+_VIRAL = STATUS_FLAGS["ViralFrost"]
+_ICESHARDS = STATUS_FLAGS["IceShards"]
 #: [pw-eco] SBloonSpawnModifier keys that match.sends.quote applies to the sender's price / eco (not in fs_match.cpp).
 _SEND_FACTOR_KEYS = ("BloonCostMultiplier", "CamoCostMultiplier", "RegrowCostMultiplier", "IncomeNegativeMultiplier",
                      "IncomePositiveMultiplier")
 _NET_KINDS = frozenset({"sent_wave", "bloon_boost", "round_complete", "host_start_round", "net_tick", "lives"})
 #: [package 4] live task kinds of engine.modifiers / powers_economy run by fs_modifiers.cpp
 _MOD_TASK_KINDS = frozenset({"tower_modifier", "tower_modifier_round_duration"})
-_BOOST_PARAM_KEYS = frozenset({"source", "modifier_id"})
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -178,6 +179,38 @@ def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
         ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
     except SpecUnsupported as e:
         return FallbackReason("spec", f"projectile spec: {e}", owner)
+    from bloonsim.fast.static import STATUS_SPECS, spec_key
+
+    if "gone_tower" in pr and spec_key(ref[1], tuple(ref[2])) in STATUS_SPECS:
+        # [status] a sold tower's projectile applies statuses with its GoneTower: not carried natively
+        return FallbackReason("task", "projectile of a removed tower with StatusEffect tasks", owner)
+    return None
+
+
+def _status_reason(side: Any) -> FallbackReason | None:
+    """[status] Every status type runs in fs_status.cpp (typed params, exported key by key; engine flags too). Refused:
+    the weapon statuses that would fire a weapon (IceShards from a live tower, ViralFrost with depth > 0: the clone
+    fire / GetLastBloon belong to the task layer), a GoneTower shared with a live task (its RNG would diverge), and
+    shapes the typed import cannot hold (fs_status_io.cpp raises; checked cheaply here)."""
+    R = FallbackReason
+    b = side.bloons
+    if not b.statuses:
+        return None
+    task_gone = any("gone_tower" in (getattr(t, "private", None) or {})
+                    for t in list(side.tasks.values()) + list(side.pending_tasks))
+    for sts in b.statuses.values():
+        for bit, st in sts.items():
+            if st.bit != bit or bit not in _STATUS_BITS:
+                return R("status", f"status {bit:#x}")
+            for v in (st.remaining, st.speed_scale, st.damage_rate, st.dot_timer, st.duration):
+                if type(v) is not float:
+                    return R("status", "status field type")
+            if bit == _VIRAL and st.params.get("wse", {}).get("depth") != 0:
+                return R("status", "ViralFrost spread (task layer: GetLastBloon + weapon clone fire)", st.source_tower)
+            if bit == _ICESHARDS and st.source_tower is not None and st.source_tower in side.towers:
+                return R("status", "IceShards from a live tower (task layer: weapon clone fire)", st.source_tower)
+            if task_gone and "gone_tower" in st.params:
+                return R("status", "GoneTower shared by a status and a live task", st.source_tower)
     return None
 
 
@@ -223,19 +256,9 @@ def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
             if any(float(sm.params.get(k, 1.0)) != 1.0 for k in _SEND_FACTOR_KEYS):
                 return R("spawn_modifier", "spawn modifier send price/eco factors")
         b = side.bloons
-        if b.engine_flags:
-            return R("bloons", "engine flags")
-        for bid, sts in b.statuses.items():
-            for bit, st in sts.items():
-                if bit not in _NATIVE_STATUS_BITS or st.bit != bit:
-                    return R("status", f"status {bit:#x}")
-                if not set(st.params) <= _BOOST_PARAM_KEYS:
-                    return R("status", "status params")
-                for v in (st.remaining, st.speed_scale, st.damage_rate, st.dot_timer, st.duration):
-                    if type(v) is not float:
-                        return R("status", "status field type")
-                if st.damage_rate > 0 or st.source_tower is not None:
-                    return R("status", "status DoT/source tower", st.source_tower)
+        r = _status_reason(side)
+        if r:
+            return r
         for v in b.overflow.values():
             if type(v) is not float:
                 return R("bloons", "overflow type")

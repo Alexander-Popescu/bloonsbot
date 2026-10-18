@@ -157,7 +157,7 @@ def test_modifier_import_export_roundtrip(gd, cfull, all_native):
 
 def test_village_sequences_compile(gd):
     """Every Village sequence compiles except the 4/x ChainTasks (Energy Beacon); Bomb Tower's ability TowerModifier
-    compiles (its 3/x Stun and x/4 TimerFire are the remaining refusals)."""
+    compiles (with package 1's statuses only its x/4 TimerFire is refused)."""
     import itertools
 
     from bloonsim.fast import static
@@ -174,5 +174,5 @@ def test_village_sequences_compile(gd):
         return out
 
     assert refusals("MonkeyVillage") == {"task:ChainTasks": 21}
-    assert set(refusals("BombTower")) == {"StatusEffect:Stun", "task:TimerFire"}
+    assert refusals("BombTower") == {"task:TimerFire": 21}
     assert refusals("DartMonkey") == {}

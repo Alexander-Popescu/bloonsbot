@@ -1,6 +1,7 @@
 // Python <-> C++ conversion: interned strings, Val/Dict, the static Data pack and the state pack.
 // The pack formats are defined by bloonsim/fast/static.py and bloonsim/fast/bridge.py (keep them in sync).
 #include "fs.h"
+#include "fs_decl.h"  // status_from_py / status_to_py (fs_status_io.cpp)
 
 namespace fs {
 
@@ -651,6 +652,14 @@ static bool node_from(PyObject* d, TaskNode* n) {
                    dk_bool(d, "sort", &n->sort) && dk_i64(d, "max_targets", &n->max_targets) &&
                    dk_bool(d, "use_range_modifier", &n->use_range_modifier);
         case TT_TOWER_MODIFIER: return modnode_from(d, n);  // fs_modifiers.cpp
+        case TT_STATUS: {  // fs_status_io.cpp status_spec_from_py (the task params) + the TargetingFilter
+            PyObject* sp = getk(d, "status_params");
+            PyObject* flt = getk(d, "filter");
+            auto spec = std::make_shared<StatusSpec>();
+            if (!sp || !flt || !status_spec_from_py(sp, spec.get()) || !filter_from(flt, &n->filter)) return false;
+            n->status = spec;
+            return true;
+        }
         default: return true;
     }
 }
@@ -722,6 +731,8 @@ int data_add_spec(Data* D, PyObject* key, PyObject* d) {
               dk_bool(d, "use_default_range_circle", &ts->use_default_range_circle) &&
               dk_f64(d, "default_range_size", &ts->default_range_size);
     if (!ok) return -1;
+    if (PyObject* pr = PyDict_GetItemString(d, "placement_radius"))  // [status] Vac pull / GoneTower snapshot
+        if (!as_f64(pr, &ts->placement_radius)) return -1;
     PyObject* fp = getk(d, "fire_pos");  // None or (a0, r)
     if (!fp) return -1;
     if (fp != Py_None) {
@@ -910,25 +921,6 @@ static PyObject* wave_to(const WaveRuntime& w) {
                          pystr(w.bloonset), opt_int_py(w.has_sender, w.sender), w.queued_tick);
 }
 
-static bool status_from(PyObject* o, StatusInst* st) {
-    Seq t(o);
-    if (!t.ok() || t.size() != 11) { PyErr_SetString(PyExc_ValueError, "status tuple"); return false; }
-    unsigned long long bit = PyLong_AsUnsignedLongLongMask(t[0]);
-    if (PyErr_Occurred()) return false;
-    st->bit = bit;
-    return as_f64(t[1], &st->remaining) && as_i64(t[2], &st->layers_left) && as_f64(t[3], &st->speed_scale) &&
-           as_f64(t[4], &st->damage_rate) && as_f64(t[5], &st->dot_timer) &&
-           opt_i64(t[6], &st->has_src_tower, &st->source_tower) &&
-           opt_i64(t[7], &st->has_src_player, &st->source_player) && dict_from_py(t[8], &st->params) &&
-           as_bool(t[9], &st->permanent) && as_f64(t[10], &st->duration);
-}
-static PyObject* status_to(const StatusInst& st) {
-    return Py_BuildValue("(KdLddNNNNOd)", (unsigned long long)st.bit, st.remaining, st.layers_left, st.speed_scale,
-                         st.damage_rate, PyFloat_FromDouble(st.dot_timer), opt_int_py(st.has_src_tower, st.source_tower),
-                         opt_int_py(st.has_src_player, st.source_player), dict_to_py(st.params),
-                         st.permanent ? Py_True : Py_False, st.duration);
-}
-
 // sparse dict import: [(bid, value)] in dict order -> rows (stamped in that order)
 template <class T, class F>
 static bool sparse_from(PyObject* o, Bloons& b, Sparse<T>& sp, F conv, const char* what) {
@@ -981,12 +973,14 @@ static bool bloons_from(PyObject* o, Bloons& b) {
               buf_copy(t[19], &b.freeplay, n, "freeplay");
     if (!ok) return false;
     b.resize(n);
-    ok = sparse_from(t[20], b, b.statuses, [](PyObject* v, std::vector<StatusInst>* out) {
+    b.gone.clear();
+    std::vector<std::pair<PyObject*, int>> gone_memo;  // GoneTower identity -> Bloons::gone index
+    ok = sparse_from(t[20], b, b.statuses, [&b, &gone_memo](PyObject* v, std::vector<StatusInst>* out) {
              Seq s(v);
              if (!s.ok()) return false;
              out->resize(s.size());
              for (Py_ssize_t i = 0; i < s.size(); i++)
-                 if (!status_from(s[i], &(*out)[i])) return false;
+                 if (!status_from_py(s[i], &(*out)[i], b, gone_memo)) return false;
              return true;
          }, "statuses") &&
          sparse_from(t[21], b, b.hit_ring, [](PyObject* v, std::vector<i64>* out) { return ints_from(v, out); }, "hit_ring") &&
@@ -1003,11 +997,13 @@ static bool bloons_from(PyObject* o, Bloons& b) {
 
 static PyObject* bloons_to(const Bloons& b) {
     i64 n = b.n;
-    PyObject* sts = sparse_to(b, b.statuses, [](const std::vector<StatusInst>& v) {
+    std::vector<PyObject*> gone_cache;  // one GoneTower object per Bloons::gone entry in this export
+    PyObject* sts = sparse_to(b, b.statuses, [&b, &gone_cache](const std::vector<StatusInst>& v) {
         PyObject* l = PyList_New((Py_ssize_t)v.size());
-        for (size_t i = 0; i < v.size(); i++) PyList_SET_ITEM(l, i, status_to(v[i]));
+        for (size_t i = 0; i < v.size(); i++) PyList_SET_ITEM(l, i, status_to_py(v[i], b, gone_cache));
         return l;
     });
+    for (PyObject* o : gone_cache) Py_XDECREF(o);
     PyObject* ring = sparse_to(b, b.hit_ring, [](const std::vector<i64>& v) { return ints_to_list(v); });
     PyObject* anc = sparse_to(b, b.moab_ancestors, [](const std::vector<i64>& v) { return ints_to_list(v); });
     PyObject* ovf = sparse_to(b, b.overflow, [](double v) { return PyFloat_FromDouble(v); });
