@@ -32,9 +32,12 @@ NATIVE_POWERS = frozenset({
     "EconomyPower_SaltedWounds", "EconomyPower_SuperEcoBoost",
     "TowerPower_BigBloonBeatdown", "TowerPower_BigBloonBuster", "TowerPower_BigBloonSlow", "TowerPower_CamoShred",
     "TowerPower_DamageBoost", "BloonPower_CamoRegrowEfficiency", "TowerPower_MegaBoost",
+    # [B-144] [B-147]
+    "TowerPower_Snipe", "TrackPower_ExplodingMegaPineapples", "TrackPower_GlueStorm", "TrackPower_Juggerlanche",
+    "TrackPower_LightningBolts", "TrackPower_Shield", "TrackPower_SpikeStorm",
 })
 ZOOS = ["power_meta", "power_tower", "power_track", "power_sabotage", "power_sabotage2", "power_eco", "power_eco2",
-        "power_status", "power_status2", "power_bloon", "power_bloon2", "power_mega"]
+        "power_status", "power_status2", "power_bloon", "power_bloon2", "power_mega", "power_instant", "power_live"]
 
 
 @pytest.fixture(scope="module")
@@ -172,8 +175,10 @@ def test_compile_verdicts(gd, cfull):
 
     verdict = {name: power_reason(gd, name) for name in gd.powers}
     assert {n for n, v in verdict.items() if v is None} == NATIVE_POWERS
-    assert "weapon target" in verdict["TowerPower_Snipe"]
-    assert "task:TimerFire" in verdict["TrackPower_ExplodingMegaPineapples"]
+    # every power with a weapon is native (the cards without one are refused as such)
+    for name, why in verdict.items():
+        if gd.powers[name].category != "Bloon" and why is not None:
+            assert why.endswith("no weapon"), (name, why)
     from bloonsim.fast.powers import bloon_power_reason
 
     for name, why in verdict.items():
@@ -260,8 +265,24 @@ def test_rejections_native(gd, cfull, nset):
 
 
 def test_refused_power_falls_back(gd, cfull, nset):
-    """A power fs_powers.cpp does not port runs its activation tick on Python with a precise reason (strict:
-    NativeRequired); the two engines stay digest-equal."""
+    """A power fs_powers.cpp refuses runs its activation tick on Python with a precise reason (strict:
+    NativeRequired); the two engines stay digest-equal. Every power with a weapon is native now, so the refusal is
+    injected into the compile memo (bloonsim/fast/powers.py ensure_power_spec); the whole memo is restored after (its
+    derived entries too)."""
+    from bloonsim.fast.powers import _memo, power_spec_key
+
+    memo = _memo(gd)
+    saved = dict(memo)
+    for name in ("TowerPower_Snipe", "TrackPower_LightningBolts"):
+        memo[power_spec_key(name)] = f"{name}: refused for the test"
+    try:
+        _refused_body(gd)
+    finally:
+        memo.clear()
+        memo.update(saved)
+
+
+def _refused_body(gd):
     from bloonsim.fast import NativeRequired, Rollout
     from bloonsim.match.actions import ActivatePower
     from bloonsim.match.snapshot import clone_state
@@ -274,7 +295,7 @@ def test_refused_power_falls_back(gd, cfull, nset):
     with pytest.raises(NativeRequired) as ei:
         strict.step(3)
     assert ei.value.reason.kind == "action" and "TowerPower_Snipe" in ei.value.reason
-    assert "weapon target" in ei.value.reason
+    assert "refused for the test" in ei.value.reason
     m, r = _pair(gd, st, strict=False)
     for p, a in [(0, ActivatePower("TowerPower_Snipe")),
                  (1, ActivatePower("TrackPower_LightningBolts", *power_point(gd, z.map, 1, 0.4)))]:
@@ -348,6 +369,61 @@ def test_power_projectile_round_trip(gd, cfull, nset):
         m2, r2 = _pair(gd, clone_state(ms))
         _lockstep(m2, r2, 300, 5)
         assert r2.python_ticks == 0
+
+
+@pytest.mark.parametrize("name,at,kinds", [
+    ("power_live", 34, {"fireovertime", "screenwipe", "chain"}),
+    ("power_instant", 95, {"aoe", "timerfire", "effect"})])
+def test_live_track_round_trip(gd, cfull, nset, name, at, kinds):
+    """[B-144] [B-147] The live track states (FireOverTimeState / ScreenWipeState with their counted power tower,
+    the ("weapon", ...) AoE / TimerFire / chain tasks) and Bloon Snipe's Effect task (no reference: the TaskSpec
+    embedded) survive a C++ import / export unchanged; a Rollout started from them stays digest-equal and native."""
+    from bloonsim.fast import bridge
+    from bloonsim.match.snapshot import clone_state, state_digest
+
+    z, st, acts = _zoo(gd, name)
+    m = Match.from_state(st, gd)
+    for _, sa in acts:
+        m.submit(sa.player, [sa.action], at_tick=sa.tick)
+    m.step(at)
+    ms = m.state
+    live = {t.kind for s in ms.sides for t in s.tasks.values()}
+    assert kinds <= live, live
+    if name == "power_instant":
+        assert any(t.kind == "effect" and t.spec is not None and t.task_ref == ((), ())
+                   for s in ms.sides for t in s.tasks.values())
+    for s in ms.sides:
+        for t in s.tasks.values():
+            assert bridge._task_reason(gd, t) is None, (t.kind, bridge._task_reason(gd, t))
+    sim = bridge.to_sim(ms, gd)
+    out = bridge.template_like(ms)
+    bridge.export_into(sim, out)
+    assert state_digest(out) == state_digest(ms)
+    m2, r2 = _pair(gd, clone_state(ms))
+    _lockstep(m2, r2, 300, 1)
+    assert r2.python_ticks == 0
+
+
+def test_snipe_strongest(gd, cfull, nset):
+    """[B-144] Bloon Snipe's target is GetStrongestBloon's (the highest RBE, then the closest to the exit) and its
+    Effect kills it after 0.3 s; both engines agree every tick."""
+    from bloonsim.engine.targeting import bloon_static
+
+    z, st, acts = _zoo(gd, "power_instant")
+    bs = bloon_static(gd)
+    m, r = _pair(gd, st)
+    _submit(m, r, acts)
+    _lockstep(m, r, 91, 1)
+    effects = [t for s in m.state.sides for t in s.tasks.values() if t.kind == "effect" and t.spec is not None]
+    assert len(effects) == 2, effects
+    for s, e in zip(m.state.sides, sorted(effects, key=lambda t: t.owner_player)):
+        b = s.bloons
+        alive = [i for i in range(len(b.id)) if b.alive[i] and not b.popped[i]]
+        rbe = {i: int(bs.rbe[b.type_idx[i]]) for i in alive}
+        top = max(rbe.values())
+        assert e.hit_bloon is not None and rbe[next(i for i in alive if b.id[i] == e.hit_bloon)] == top
+    _lockstep(m, r, 60, 1)
+    assert r.python_ticks == 0
 
 
 @pytest.mark.parametrize("name", ["power_eco", "power_eco2"])
