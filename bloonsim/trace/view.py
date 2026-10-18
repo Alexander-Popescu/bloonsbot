@@ -134,6 +134,7 @@ def canonical(fr: Frame, names: Names, xform: Xform | None = None) -> dict[str, 
                        "pursuit": bindex.get(pid, -1) if (mode == F.FLIGHT_PURSUIT and pid) else -1,
                        "weapons": weapons(a)})
     view["aircraft"] = va
+    tby_id = {t["id"]: t for t in towers}
     vp = []
     for k in fr.tasks:
         # a projectile is listed for one more frame with dead = 1 after it dies (the sim export lists it too:
@@ -142,7 +143,8 @@ def canonical(fr: Frame, names: Names, xform: Xform | None = None) -> dict[str, 
             continue
         x, y = xy(k["x"], k["y"])
         px, py = xy(k["px"], k["py"])
-        vp.append({"_id": k["id"], "dead": int(bool(k["dead"])), "x": x, "y": y, "px": px, "py": py,
+        vp.append({"_id": k["id"], "_owner_type": _owner_type(k["owner_tower_id"], tby_id, names),
+                   "dead": int(bool(k["dead"])), "x": x, "y": y, "px": px, "py": py,
                    "pierce": k["pierce"], "hits": k["hits"],
                    "owner": tindex.get(k["owner_tower_id"], -1),
                    "target": bindex.get(k["target_id"], -1) if k["target_id"] else -1})
@@ -153,6 +155,18 @@ def canonical(fr: Frame, names: Names, xform: Xform | None = None) -> dict[str, 
 def aircraft_compared(real: dict[str, Any], sim: dict[str, Any]) -> bool:
     """Whether two canonical views both carry aircraft (a v1-v3 frame has ``aircraft`` None: not compared)."""
     return real.get("aircraft") is not None and sim.get("aircraft") is not None
+
+
+def _owner_type(owner_id: int, towers: dict[int, dict[str, Any]], names: Names) -> str:
+    """[fix-tool2] Label of a projectile's owner: the listed tower's type, ``"aircraft of <type>"`` for an aircraft
+    (not a listed tower; its id is its parent's + 1 and the parent has sub-objects, ``n_children``), else ""."""
+    t = towers.get(owner_id)
+    if t is not None:
+        return names.tower(t["type"])
+    p = towers.get(owner_id - 1) if owner_id else None
+    if p is not None and int(p.get("n_children", 0) or 0) > 0:
+        return f"aircraft of {names.tower(p['type'])}"
+    return ""
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -215,7 +229,7 @@ def close(a: Any, b: Any, tol: float, abs_tol: float = 0.0) -> bool:
 def _label(section: str, i: int, a: dict[str, Any], b: dict[str, Any]) -> str:
     kind = {"bloons": "bloon", "towers": "tower", "projectiles": "projectile", "sent_queue": "sent wave",
             "weapons": "weapon slot", "aircraft": "aircraft"}.get(section, section)
-    what = a.get("type") or a.get("bloon") or ""
+    what = a.get("type") or a.get("bloon") or a.get("_owner_type") or ""  # (projectiles: the owner's type)
     ids = f"real id {a.get('_id')} / sim id {b.get('_id')}" if "_id" in a else ""
     inner = ", ".join(x for x in (str(what) if what else "", ids) if x)
     return f"{kind} #{i}" + (f" ({inner})" if inner else "")

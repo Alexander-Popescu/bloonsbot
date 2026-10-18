@@ -146,7 +146,11 @@ three extra inputs derived from the trace (`derive_actions(spectator=True)`):
   in one sequence (`HandleHostStartingARound` @0x1004dbe0f). Arrivals are found from new `timer` records and from
   tower RNG resets (a message whose timer fires later than an existing one adds no timer, `AddTimer` @0x1004d2ade).
   Example: round 1 starts at frame 360, but the towers are reseeded at the message's arrival (frame 362 on park, 367
-  on swamp, 369 on mine).
+  on swamp, 369 on mine). A reset counts only when every tower present in both frames sits on the reseed sequence
+  with its index rising over slot 0's then slot 1's towers (one sequence over both fields), and towers upgraded in
+  that frame are left out: an upgrade carries the owner's tower RNG (event 17), which can itself look like a reseed
+  value (mine 11925, swamp 10 cases: false reseeds that shifted every tower's RNG; swamp 8399: a real reseed in the
+  frame of an upgrade, missed before).
 * `SetLives(n)` whenever a field's recorded lives change (network event 9): leaks and lives gifts change nothing on
   a mirror (`CGame::ApplyPlayerDamage` returns at once for simulation type 1), so `player.lives` is compared against
   the values the players' clients sent.
@@ -173,28 +177,76 @@ Further mirror rules and inputs (all only in spectator mode):
 * **Track powers apply after the tick.** A mirror receives the power event after `CGame::Process`: the Monkey Acid
   blob is listed in frame t but first collides in t + 1 (park 1965). Track power uses are `late` timed actions; the
   diff applies them in END_CHECK of their tick (`trace.diff._LateActions`). Other categories are applied at tick
-  start as before (not observed to lag: mine Tower Boost 10817).
+  start as before (not observed to lag: mine Tower Boosts 10817 and 18570 show their `CApplyTowerModifierTask` in the
+  tracker's frame).
+* **Tower and Bloon powers need player 0's loadout.** `ActivateTowerBoost` and `ActivateBloonBoost` first call
+  `CGameScreen::CheckPlayerHasPower` (@0x1004d3d3c; calls at 0x1004d44d9 / 0x1004d4ecc) and on failure only
+  `_NKAssert` and return: no task fires, but the tracker has already counted the use. For any player but the local
+  one the check ignores the player and looks the power up in one player's list (`CGameScreen+0xa60 + i*0x330`,
+  `i = (+0x308 == 0)`); on a spectator that is player 0's list. Mine: player 1's Range Boost at 21218 is not in player
+  0's loadout; its tracker goes to uses 1 / elapsed 0, but no modifier task appears on either field through the end
+  of the trace (21249) and the Tack keeps its recorded cooldown 1.51 and range 55 (the sim had boosted it to 1.0067 /
+  88 and fired an extra shot at 21236). Player 0's Tower Boosts (not in player 1's loadout) do fire. Derived as
+  `ActivatePower` with `tracker_only` (JSON `"tracker_only": true`): `trace.diff` adds the use to the tracker
+  (uses + 1, elapsed 0, `use_power_tracker`) and fires nothing. The trace ends 31 ticks after the use, so "never" is
+  read from the binary, not from the trace alone. Swamp (identical power loadouts) and park (only Economy uses) are
+  not affected.
 * **Empty regions (mirror-only).** The owner declares regions of its track empty (`CGame::HandleDeclaredEmptyRegions`
   0x100218e9e, ES §1.3) and the mirror deletes the bloons there: they vanish without popping, children or a leak
   (park field 1: about every 2 s from tick 2657). Derived as `RemoveBloon(type, distance)` for bloons that vanish
-  unpopped (health > 0), leave no child within 6 of their distance, are not within 60 px of a task that hit something
-  that tick and did not leak, in a frame where at least one such bloon had no status (a glued bloon alone may have
-  died of damage over time). The sim deletes the live bloon of that type nearest the distance (within 0.5); there is
-  no region model.
+  unpopped (health > 0), leave no child, and did not leak (distance within 15 of the largest distance recorded on the
+  bloon's own route: mine field 1 route 1 ends at 1497.82, route 0 at 1581.45, and its 11 route-1 leaks at
+  21206-21246 were removals with a field-wide maximum). Rules (park survey; park now derives 604 removals, 246
+  before, and compares to the end):
+  - *Children.* Each new bloon is the child of the one vanished bloon whose predicted distance (last distance + its
+    last step) is nearest, within 6; parents within 0.5 of that best all count (stacked parents). A DoT pop spawns the
+    child at the moved position in the same frame (15856).
+  - *Hitter veto, Reds only.* A Red within 60 px of a task that hit something this tick is kept: the task's hits
+    increase / pierce drop / death, minus the bloons seen newly popped within 60 px of it; pickups, text effects and
+    hover pulls never hit (7990: three Blues kept by such tasks gave 68 differences). A bloon with children would have
+    left children, so the veto does not apply to it.
+  - *Sync frame.* Leaks are taken out first (a leaking bloon also vanishes childless; mine 12222: a route-1 Blue leak
+    made a glued Red's DoT death a removal). The removals of a frame count only when one of its candidates cannot have
+    died of damage over time:
+    any non-Red (12830, 15370), or a Red whose only statuses are Regen / Camo (11015). A frame with only statused Reds
+    counts when it lies 1 or 2 declaration periods (121 ± 2 ticks; gaps 118-123 over 93 sync ticks) from the
+    neighbouring sync frames of its field (14523 and 17 similar frames).
+  - *Popped parents.* In a sync frame a popped non-Red bloon that vanished with no new bloon within 12 is removed too:
+    the region took it before its children spawned (12106, 23116); the sim's `RemoveBloon` falls back to a popped row.
+  The sim deletes the live bloon of that type nearest the distance (within 0.5), unpopped first; there is no region
+  model.
+* **Upgrade RNG after a shot.** An `UpgradeTower` carries the frame's tower RNG (`rng_state`, event 17). When the tower
+  also fired in that frame, that RNG is already past the draws made after the upgrade, so it is derived with
+  `rng_after` and `trace.diff` sets it again after the tick's phases (`_LateActions._late_rng`); the upgrade itself
+  stays at tick start (park 1463: its effects show in the same tick). Park 18777-19601: farm 731 fired after its
+  1/4 -> 2/4 upgrade (shots 25 -> 29) and the draws were applied twice.
 * **FollowPlayer aircraft (Heli), trace v4.** A v4 trace records every aircraft each tick (`aircraft` records),
   including its movement target (`CAircraft+0x380`): on a mirror that is the cursor the owner's client sent (network
   event 27, `HandleEvent<27>` @0x10021d366). `derive_actions` then emits `SetCursor` whenever the field's first
   FollowPlayer aircraft's target changes (one tick later when the recorded step into that frame still flew toward
-  the old target) and the fire-sample solver below is not used. The diff prints `note: aircraft: compared ...`.
+  the old target; `inputs._AircraftCursor`) and neither the fire-sample solver nor `heli_gap_plan` below is used for
+  v4 frames. The diff prints `note: aircraft: compared ...`.
 * **FollowPlayer aircraft (Heli), traces v1-v3.** A spectating trace records no player cursor (`cursor_x/y` is 0). The Heli
   aircraft is not a recorded tower; its position is known only where it fires (its new `CMultiFireTask`, = the
   position at the start of that tick). Between two such samples a constant cursor is solved
   (`inputs.follow_player_cursor`, bisection along the ray to the next sample) so that the FollowPlayer flight model
   (`step = min(|v|^2, speed) * dt * v/|v|`, world-unit rounding) reaches the next sample; it is emitted as `SetCursor`
-  at the first sample's tick. Both fields are handled. Limits: the path between samples is a guess (the real cursor
-  moved), so a sim Heli can come into range of a bloon the real one never saw (mine tick 11074: the sim fires in a
-  gap without samples); with several Helis on a field one cursor drives them all and it is solved from one leader at a
-  time; `AvoidOtherAircraft` pushes and map clamping are not inverted (swamp: errors up to 30 px with 12 Helis).
+  at the first sample's tick. Both fields are handled. Fire gaps of 60 ticks or more (`inputs.heli_gap_plan`):
+  (b) when the samples after the gap creep toward a fixed cursor (slow approach, `|v|^2 < speed`), that cursor and the
+  arrival direction are fitted; if the aircraft did not arrive straight from the gap's first sample, it came along the
+  arrival ray, so the plan holds a cursor `Q` on that ray from the gap's start and sets the fitted cursor at the
+  back-dated tick at which the flight from `Q` reaches the next sample exactly (when the samples after the gap are
+  flown at full speed instead, the arrival direction is theirs and the cursor is that segment's: mine 12012-12638,
+  hold at the bottom edge, return at 12575); (a) not firing is information: `Q` is
+  the ray point (every 3 ticks of the final leg) whose flight has the fewest ticks within the aircraft weapon's
+  TargetRange (78.125 for the Heli) of a bloon of the previous frame while the weapon is ready (the shortest observed
+  fire interval after the gap's first shot), then the farthest. Mine 11000-11363: hold at game (99.9, 232.0), return
+  at 11096 (the survey's hand fit: park from 11030, return at 11086); the sim no longer fires at 11074. Limits: the
+  path between samples is still a guess; underground and camo bloons count as targets, range modifiers are ignored,
+  the holding pattern is a straight flight to `Q`; with several Helis on a field one cursor drives them all and it is
+  solved from one leader at a time; `AvoidOtherAircraft` pushes and map clamping are not inverted (swamp: errors up to
+  30 px with 12 Helis). Trace v4 (aircraft recorded every tick, above) supersedes all of this: v4 frames use
+  `_AircraftCursor` only, v1-v3 frames this solver plus `heli_gap_plan`.
 * **Temple.** A placed tower that vanishes up to 2 frames after a Temple (Sacrifice) upgrade on its field is
   sacrificed, not sold (swamp: SuperMonkey 926 gone at 12250 after 924's tier 4 at 12249).
 * Not handled: Dartling (ManualPassive) aim points are still derived from the shot direction after the revealing

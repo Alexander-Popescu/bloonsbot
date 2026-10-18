@@ -30,10 +30,12 @@ How it works
    starts, tower reseeds and lives are inputs derived from the trace (``HostStartRound``, ``HostRoundScheduled``,
    ``SetLives``; :func:`bloonsim.trace.inputs.derive_actions`) instead of the host scheduler, the round-start reseed
    and leaks. ``SPECTATOR_NOTE`` is printed. Mirror-only inputs (``SetCash``, ``CollectAt``, ``RemoveBloon``, aircraft
-   ``SetCursor``) are derived too, and ``late`` timed actions (Track powers) run after the tick's phases.
+   ``SetCursor``) are derived too, ``late`` timed actions (Track powers) run after the tick's phases, and
+   ``tracker_only`` power uses (a Tower / Bloon power the spectator's CheckPlayerHasPower refuses) only count on the
+   tracker (:func:`use_power_tracker`).
 6a. [rec-v4] A v4 trace records every aircraft: they are compared as the ``aircraft`` section and FollowPlayer
-   ``SetCursor`` comes from their recorded movement targets (any trace); the report notes whether aircraft are
-   compared (:func:`aircraft_note`).
+   ``SetCursor`` comes from their recorded movement targets (any trace; v1-v3 traces use the fire-sample solver
+   plus ``heli_gap_plan`` instead); the report notes whether aircraft are compared (:func:`aircraft_note`).
 7. ``--ignore-label 'LABELGLOB::PATHGLOB'`` drops a field only on entities whose label matches; ``--scan`` runs to the
    end and lists the first occurrence of every distinct (slot, field, entity types) difference.
 Exit code: 0 = no divergence, 1 = divergence, 2 = usage / input error.
@@ -193,16 +195,48 @@ class _LateActions:
     (a mirror handles some network events after ``CGame::Process``: ``inputs.MIRROR_LATE_POWER_CATEGORIES``), then
     the usual end-of-match check runs."""
 
-    def __init__(self, rr: _RefResolver, actions: Sequence[I.TimedAction]) -> None:
+    def __init__(self, rr: _RefResolver, actions: Sequence[I.TimedAction],
+                 rng_after: Sequence[I.TimedAction] = ()) -> None:
         self.rr = rr
         self.queue = sorted(actions, key=lambda a: a.tick)
         self.i = 0
         self.seq = 1 << 40  # after every submitted action's seq
+        self.rng_queue = sorted(rng_after, key=lambda a: a.tick)
+        self.ri = 0
+
+    def _tower_id(self, ta: I.TimedAction, tid: int) -> int:
+        k = I.ref_ordinal(tid) if self.rr.ordinal else None
+        if k is None:
+            return tid
+        lst = self.rr.placed[ta.player]
+        return lst[k] if k < len(lst) and lst[k] is not None else 0
+
+    def _late_rng(self, ms: Any, tick: int) -> None:
+        """[park] ``rng_after`` upgrades: the frame's tower RNG set again after the tick's phases (as
+        ``engine.towers.apply_upgrade`` does for ``mirror_rng``: the tower and its non-subtower children)."""
+        from bloonsim.constants import MINSTD_MODULUS
+
+        while self.ri < len(self.rng_queue) and self.rng_queue[self.ri].tick <= tick:
+            ta = self.rng_queue[self.ri]
+            self.ri += 1
+            rng = getattr(ta.action, "rng_state", None)
+            if rng is None or ta.tick != tick:
+                continue
+            side = ms.sides[ta.player]
+            tower = side.towers.get(self._tower_id(ta, int(ta.action.tower_id)))
+            if tower is None:
+                continue
+            tower.rng_state = int(rng) % MINSTD_MODULUS or 1
+            for cid in tower.children:
+                c = side.towers.get(cid)
+                if c is not None and c.kind != "subtower":
+                    c.rng_state = tower.rng_state
 
     def __call__(self, ms: Any, gd: Any, ctx: Any) -> None:
         from bloonsim.match.actions import StampedAction
         from bloonsim.match.match import apply_action, check_match_end
 
+        self._late_rng(ms, ctx.tick)
         while self.i < len(self.queue) and self.queue[self.i].tick <= ctx.tick:
             ta = self.queue[self.i]
             self.i += 1
@@ -222,7 +256,8 @@ class _LateActions:
 
 
 def _new_match(config: "MatchConfig", gd: "GameData", tower_ref: str,
-               late: Sequence[I.TimedAction] = ()) -> tuple["Match", _RefResolver]:
+               late: Sequence[I.TimedAction] = (),
+               rng_after: Sequence[I.TimedAction] = ()) -> tuple["Match", _RefResolver]:
     from bloonsim.engine.phases import Phase
     from bloonsim.match.match import Match
     from bloonsim.trace.sim_export import DeadTaskRecorder
@@ -230,8 +265,8 @@ def _new_match(config: "MatchConfig", gd: "GameData", tower_ref: str,
     rr = _RefResolver(tower_ref)
     # DeadTaskRecorder: the frame lists the tasks that died this tick with dead = 1, like the game's recorder
     overrides: dict[Any, Any] = {Phase.APPLY_ACTIONS: rr, Phase.CLEAN_TARGETS: DeadTaskRecorder()}
-    if late:
-        overrides[Phase.END_CHECK] = _LateActions(rr, late)
+    if late or rng_after:
+        overrides[Phase.END_CHECK] = _LateActions(rr, late, rng_after)
     return Match.new(config, gd, phase_overrides=overrides), rr
 
 
@@ -262,8 +297,10 @@ SPECTATOR_NOTE = ("spectator mode (MatchConfig.spectator): both fields are mirro
                   "the trace instead of the host scheduler / leaks / the upgrade step; cash is synced from the "
                   "recording (SetCash) and never gates a purchase; sends skip the sender-side queue check; the "
                   "owner's collections (CollectAt), empty-region removals (RemoveBloon, mirror-only) and "
-                  "FollowPlayer aircraft cursors (SetCursor) are derived; Track powers apply after the tick "
-                  "(--no-spectator turns it off)")
+                  "FollowPlayer aircraft cursors (SetCursor: from the recorded movement targets in a v4 trace, "
+                  "else solved from fire samples) are derived; Track powers apply after the tick; Tower / "
+                  "Bloon powers missing from player 0's loadout only count on their tracker (--no-spectator turns it "
+                  "off)")
 
 
 def aircraft_note(tr: Trace, other: Trace | None = None) -> str:
@@ -303,6 +340,48 @@ def trace_round_start_tick(frames: Iterable[Frame]) -> int | None:
     return None
 
 
+def use_power_tracker(ms: Any, ta: I.TimedAction) -> None:
+    """[spec-check] A ``tracker_only`` power use (``inputs.MIRROR_CHECKED_POWER_CATEGORIES``): the tracker counts it
+    (``tracker.Use``: uses + 1, elapsed 0, as ``match.powers.activate_power``) and nothing fires. Applied before the
+    stamped tick's step, so the step's tracker update adds dt as after a real use. No global lock: a mirror never sets
+    it (``SPECTATOR_IGNORE``)."""
+    from bloonsim.match.powers import tracker
+
+    t = tracker(ms, ta.player, getattr(ta.action, "power", ""))
+    if t is not None:
+        t.uses += 1
+        t.elapsed = 0.0
+
+
+def underground_test(gd: "GameData", map_name: str, sides: Sequence[str]) -> Callable[[int, int, float], bool]:
+    """[spec-heli] ``fn(slot, path_index, distance)``: whether a bloon of that field is underground (default
+    UnknownsConfig routes; the record's ``path_index`` is the route's start node, as the sim exports it). Unknown
+    routes are above ground."""
+    from bloonsim.engine.paths import side_routes
+    from bloonsim.unknowns import UnknownsConfig
+
+    unk = UnknownsConfig()
+    routes = [side_routes(gd, map_name, sd, unk.link_flag_underground_bit, underground_span=unk.underground_span)
+              for sd in sides]
+
+    def fn(slot: int, path_index: int, distance: float) -> bool:
+        r = routes[slot].get(int(path_index)) if 0 <= slot < len(routes) else None
+        if r is None:
+            return False
+        return any((lo < distance <= hi) if r.underground_left_open else (lo <= distance < hi)
+                   for lo, hi in r.underground)
+
+    return fn
+
+
+def listed_sim_towers(side: Any) -> list[Any]:
+    """The sim towers a frame lists, in order: everything in ``side.towers`` but aircraft (the recorder writes
+    CTowerManager's towers only; ``sim_export`` skips aircraft the same way). [fix-tool2] The RNG sync indexes the real
+    frame's towers with this list: walking ``side.towers`` itself matched a tower placed after a Heli against the wrong
+    entry (mine trace 13411: BananaFarm 950 behind the HeliPilotAircraft at index 4 was never synced)."""
+    return [t for t in side.towers.values() if getattr(t, "kind", "tower") != "aircraft"]
+
+
 def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData", config: "MatchConfig",
              actions: Sequence[I.TimedAction], *, tower_ref: str = I.REF_ORDINAL, offset: int = 0,
              tol: float = 0.0, ignore: Sequence[str] = (), sync_rng: bool = True, max_ticks: int | None = None,
@@ -318,7 +397,7 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
 
     from bloonsim.engine.phases import Phase
 
-    match, rr = _new_match(config, gd, tower_ref, [a for a in actions if a.late])
+    match, rr = _new_match(config, gd, tower_ref, [a for a in actions if a.late], [a for a in actions if a.rng_after])
     ms = match.state
     ex = SimExporter(gd, dead=match.phase_overrides[Phase.CLEAN_TARGETS])
     rep = DiffReport(diverged=False, offset=offset, notes=list(notes))
@@ -332,7 +411,10 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
             ta = queue[qi]
             if ta.tick < ms.tick:
                 rep.notes.append(f"action stamped {ta.tick} submitted late at {ms.tick}: {ta.action}")
-            match.submit(ta.player, [ta.action], at_tick=ms.tick)
+            if ta.tracker_only:
+                use_power_tracker(ms, ta)
+            else:
+                match.submit(ta.player, [ta.action], at_tick=ms.tick)
             qi += 1
 
     for t, by_slot in group_ticks(frames):
@@ -351,7 +433,7 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
         if sync_rng:
             for s, fr in by_slot.items():
                 real_towers = [tw for tw in fr.towers if not tw["removed"]]
-                for i, st in enumerate(ms.sides[s].towers.values()):
+                for i, st in enumerate(listed_sim_towers(ms.sides[s])):
                     if st.id in seen_towers[s]:
                         continue
                     seen_towers[s].add(st.id)
@@ -672,7 +754,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                            send_latency_ticks=a.send_latency_ticks,
                                            loadouts=(loadouts[0].towers, loadouts[1].towers), sandbox=sandbox,
                                            xform=xform, classes=lambda: tr.classes,
-                                           local_slot=(tr.match or {}).get("local_slot"), spectator=spectator)
+                                           local_slot=(tr.match or {}).get("local_slot"), spectator=spectator,
+                                           underground=underground_test(gd, map_name, sides) if spectator else None)
         ref = I.REF_ORDINAL
         notes += dnotes
         if a.derive_only:

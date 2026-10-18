@@ -121,8 +121,8 @@ def test_round_trip_many_chunks_and_view(tmp_path):
     assert v["towers"][0]["type"] == "DartMonkey" and v["towers"][0]["target_mode"] == "First"
     assert v["towers"][0]["weapons"][0]["target"] == 0
     # "dead": the game lists a dead projectile for one more frame; the view compares it (sim_export.DeadTaskRecorder)
-    assert v["projectiles"] == [{"_id": 99, "dead": 0, "x": 11.0, "y": 21.0, "px": 9.0, "py": 19.0, "pierce": 2, "hits": 0,
-                                 "owner": 0, "target": 0}]
+    assert v["projectiles"] == [{"_id": 99, "_owner_type": "DartMonkey", "dead": 0, "x": 11.0, "y": 21.0, "px": 9.0,
+                                 "py": 19.0, "pierce": 2, "hits": 0, "owner": 0, "target": 0}]
     assert v["powers"] == {"Boost": {"elapsed": 15.0, "uses": 1}}
     assert v["sent_queue"][0]["bloon"] == "Red"
     assert list(compare(v, canonical(frames[1], Names.of_trace(tr)))) == []
@@ -140,6 +140,31 @@ def test_compare_reports_field_and_entity():
     assert "bloon #0 (Red" in d[0].label
     assert list(compare(canonical(a, names), canonical(b, names), tol=0.1)) == []
     assert list(compare(canonical(a, names), canonical(b, names), ignore=["bloons.*.x"])) == []
+
+
+def test_projectile_labels_name_the_owner_type():
+    """[fix-tool2] A projectile's label carries its owner's tower type, or "aircraft of <type>" for an aircraft (not a
+    listed tower: id = parent id + 1, parent with sub-objects), so ``--ignore-label`` globs can select them."""
+    import fnmatch  # (trace.diff applies --ignore-label globs with fnmatchcase, as below)
+
+    def tower(tid, flag, n_children=0):
+        return {"id": tid, "type": flag, "x": 0.0, "y": 0.0, "ul0": 0, "ul1": 0, "target_mode": 1, "rng": 1,
+                "removed": 0, "n_children": n_children, "weapons": []}
+
+    def proj(pid, owner, pierce):
+        return {"id": pid, "is_projectile": 1, "dead": 0, "x": 1.0, "y": 1.0, "px": 1.0, "py": 1.0, "pierce": pierce,
+                "hits": 0, "owner_tower_id": owner, "target_id": 0}
+
+    names = Names(["DartMonkey", "HeliPilot"], [], tower_mode=1)
+    frs = []
+    for pierce in (1, 2):
+        frs.append(Frame(slot=0, tick=0, frame={}, towers=[tower(5, 0), tower(7, 1, n_children=1)],
+                         tasks=[proj(1, 5, pierce), proj(2, 8, pierce), proj(3, 0, pierce)]))
+    d = list(compare(canonical(frs[0], names), canonical(frs[1], names)))
+    assert [x.label for x in d] == ["projectile #0 (DartMonkey, real id 1 / sim id 1)",
+                                    "projectile #1 (aircraft of HeliPilot, real id 2 / sim id 2)",
+                                    "projectile #2 (real id 3 / sim id 3)"]
+    assert [x.path for x in d if fnmatch.fnmatchcase(x.label, "*HeliPilot*")] == ["projectiles[1].pierce"]
 
 
 def test_truncated_trace_reads_complete_chunks(tmp_path):

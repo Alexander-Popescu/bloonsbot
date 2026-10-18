@@ -208,3 +208,35 @@ def test_message_scan_finds_timers_and_reseeds_whose_timer_was_dropped():
     for f in frames:
         sc.feed(f)
     assert sc.result() == [(3, 2, "timer+reseed"), (5, 0, "reseed")]
+
+
+def test_message_scan_ignores_upgrade_rngs_and_needs_one_sequence_over_both_fields():
+    """[fix-tool2] Mine trace t11925: an upgrade sets the owner's tower RNG (event 17), here x_3 + one draw after the
+    mirror's x_3 + three draws; read as a reseed it shifted every tower. An upgraded tower does not take part, a reseed
+    needs the indices j to run upwards over slot 0's then slot 1's towers, and a real reseed in the frame of an upgrade
+    (swamp t8399) is still found."""
+    from bloonsim.rng import minstd_next as n
+
+    x1, x2, x3 = 16807, 282475249, 1622650073
+
+    def tw(tid, rng, ul0=0):
+        return dict(_tower(tid, rng), ul0=ul0)
+
+    def run(frames):
+        sc = I.SpectatorMessageScan()
+        for f in frames:
+            sc.feed(f)
+        return sc.result()
+
+    def fr(slot, t, towers):
+        return Frame(slot=slot, tick=t, frame={}, towers=towers)
+
+    upgrade = [fr(0, 1, [tw(1, x1), tw(2, n(n(n(x3))))]), fr(1, 1, []),
+               fr(0, 2, [tw(1, x1), tw(2, n(x3), ul0=1)]), fr(1, 2, [])]
+    assert run(upgrade) == []
+    wrong_order = [fr(0, 1, [tw(1, n(x2)), tw(2, n(n(x1)))]), fr(1, 1, []),
+                   fr(0, 2, [tw(1, x2), tw(2, n(x1))]), fr(1, 2, [])]  # each went back, but j = 2 before j = 1
+    assert run(wrong_order) == []
+    reseed_and_upgrade = [fr(0, 1, [tw(1, n(x1))]), fr(1, 1, [tw(5, 123), tw(6, n(n(x3)))]),
+                          fr(0, 2, [tw(1, x1)]), fr(1, 2, [tw(5, 456, ul0=1), tw(6, x3)])]
+    assert run(reseed_and_upgrade) == [(2, 0, "reseed")]
