@@ -6,16 +6,13 @@
    "detail": "ActivatePower TowerPower_Boost (non-Bloon powers: package 8)",
    "streams": [
     "meta:hydro_dam:s1:r18:t-",
-    "meta:hydro_dam:s1:r6:t-",
     "meta:hydro_dam:s2:r18:t-",
     "meta:hydro_dam:s3:r18:t-",
     "meta:mine:s1:r18:t-",
     "meta:mine:s2:r18:t-",
     "meta:mine:s3:r18:t-",
     "random:park:s1:r-:t9000",
-    "random:park:s3:r-:t2400",
     "random:the_rift:s1:r-:t9000",
-    "random:the_rift:s2:r-:t2400",
     "random:the_rift:s2:r-:t9000"
    ],
    "note": "Monkey Boost activation: non-Bloon powers are applied by Python until package 8 (1 tick each)"
@@ -38,7 +35,6 @@
     "meta:the_rift:s3:r18:t-",
     "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
-    "random:park:s3:r-:t2400",
     "random:park:s3:r-:t9000",
     "random:the_rift:s1:r-:t9000",
     "random:the_rift:s2:r-:t9000",
@@ -133,7 +129,6 @@
     "random:park:s3:r-:t2400",
     "random:park:s3:r-:t9000",
     "random:the_rift:s1:r-:t9000",
-    "random:the_rift:s2:r-:t2400",
     "random:the_rift:s2:r-:t9000",
     "random:the_rift:s3:r-:t9000"
    ],
@@ -208,7 +203,6 @@
     "meta:the_rift:s3:r18:t-",
     "random:park:s1:r-:t9000",
     "random:park:s2:r-:t9000",
-    "random:park:s3:r-:t2400",
     "random:the_rift:s1:r-:t9000",
     "random:the_rift:s3:r-:t9000"
    ],
