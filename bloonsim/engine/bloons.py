@@ -14,7 +14,9 @@ Engine rules (docs/simulator/engine_semantics.md "ES" §2.1, §3; all CONFIRMED 
       speed scale, then the ZOMG floor ``max(s, 0.5*base)``. No move if Ice/Stun or stopped. Then
       ``distance += max(1, (round-85)/115*6.6) * s * dt``. All of this is float32. The bloon moves even when it
       is marked popped.
-   3. If marked popped: pop it (children, below). Else, if a regrow is due: upgrade it.
+   3. If marked popped: pop it (children, below). Else, if a regrow is due: upgrade it. A regrow due on a popped
+      bloon still drops the last history entry first, so its children copy the shorter history
+      (:func:`_regen_pop_back`).
 4. Children and regrown bloons are appended (they don't move this tick). Then the spatial grid is rebuilt
    (a derived cache in ``ctx.scratch``).
 
@@ -640,10 +642,28 @@ def _resolve(ms: "MatchState", side: "SideState", gd: "GameData", ctx: "StepCont
         if leak[i]:
             _leak(ms, side, gd, ctx, t, i)
         elif b.popped[i]:
+            if due[i]:
+                _regen_pop_back(b, i)
             _pop_recursive(side, gd, ctx, t, routes, i, pending)  # [RE-BLOONS] breadth-first RecursivePop
         elif due[i]:
             _regrow(side, gd, ctx, t, i, pending)
     _flush(side, pending)
+
+
+def _regen_pop_back(b: BloonTable, row: int) -> None:
+    """[fix-regen] CONFIRMED: a regrow that comes due on a bloon marked popped still shortens its type history.
+
+    ``CRegenStatusEffect::Process`` @0x1001eaba2 (inside ``CBloon::Process``, CBloonManager::Process @0x10010baaa)
+    tail-calls ``CRegenStatusEffect::UpgradeBloon`` @0x1001eac20 at ``timer >= 3.0``: with >= 2 entries it pops the
+    back of the history deque (+0x78) and writes the new back to the bloon's upgrade type (+0x288). Only then does
+    CBloonManager::Process test the popped flag (@0x10010baad -> PopBloon) before the upgrade type
+    (@0x10010bbc1 -> CBloonManager::UpgradeBloon). So the pop wins, but PopBloon's GetCopy (@0x10010b7ce,
+    deque copy @0x1001eab5e) hands the **shortened** history to the children, whose Apply pushes their own type
+    (@0x1001eaa99-0x1001eaaed); the first child gets the timer remainder (@0x10010b7e8)."""
+    bid = int(b.id[row])
+    h = b.regrow_history.get(bid)
+    if h is not None and len(h) >= 2:
+        b.regrow_history[bid] = h[:-1]
 
 
 # [perf] C++ core (bloonsim/cpp/ccore.cpp bloons_leak / bloons_move): the vectorized part of the phase above, bit
