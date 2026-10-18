@@ -248,14 +248,33 @@ GIL findings: `docs/simulator/PERFORMANCE.md` §10.10.
 
 ## Phase E: live play
 
-Status: not started; nothing has run against the real client. Perception numbers so far are from synthetic frames.
+Status (2026-10-18, branch `live-e`): the offline half is done; nothing has run against the real client yet.
 
-- [ ] **E1 Live calibration on the real client.** Run `docs/io/LIVE_CALIBRATION.md` steps 1-6 (read-only) and
-  replace the provisional HUD layout (`screen/layout.py` `live_guess`); read the round timer. Done when: perception
-  accuracy is measured on recorded real frames and the layout is no longer provisional. Depends on: nothing.
-- [ ] **E2 Asynchronous actuation with measured latency.** `screen/actuator.py` `verify` no longer blocks the 10 Hz
-  estimator loop (up to 0.8 s today, lines 365-385); click-to-screen latency measured. Done when: the estimator keeps
-  10 Hz during actuation and the latency distribution is recorded. Depends on: E1.
+* **Perception.** The pursuit detector (`screen/readers/pursuit.py`) runs on a harder synthetic bench: round 24,
+  every send type including MOAB-class, grouped and spaced, camo / regrow, 1x and 2x, path ends. Headline protocol
+  (bloons at least 65 % visible): recall 0.956, precision 0.928, type 0.993. The old detector scores
+  0.787 / 0.887 / 0.714 on the same bench.
+* **Actuation.** Asynchronous (`actuator.AsyncExecutor`). The estimator keeps 10 Hz while 20 actions are executed
+  and verified.
+* **Observation freshness.** Timestamped (`screen/live.py`), with a `reaction_delay_ticks` hook for the decision
+  layer.
+* **Real client.** The read-only recording plan and tool are in place (`LIVE_CALIBRATION.md` 6b,
+  `tools/record_frames.py`).
+
+Numbers are in `docs/io/README.md`.
+
+- [ ] **E1 Live calibration on the real client.** Run `docs/io/LIVE_CALIBRATION.md` steps 1-6b (read-only),
+  including the recording plan, and replace the provisional HUD layout (`screen/layout.py` `live_guess`); read the
+  round timer. Done when: perception accuracy is measured on recorded real frames and the layout is no longer
+  provisional. Depends on: nothing. Status: plan and recorder ready, waiting for the user's recordings. Still
+  missing: a labelling and overlay tool for scoring real frames.
+- [x] **E2 Asynchronous actuation with measured latency.** Done 2026-10-18 on the synthetic real-time loop.
+  * The executor runs on its own thread and is verified by later frames. The loop spends at most 0.15 ms per frame
+    in actuator calls and holds 9.99 Hz during 20 actions.
+  * Click-to-screen is 43 ms mean (p95 109). Click-to-verified is 171 ms mean (p95 234).
+  * Observation latency is about 110–140 ms mean.
+  * Measured offline. The real client's numbers come with E1 (`live --latency-log`).
+  * Open: the cash checks are lenient (one income payout of slack), so a refused send can pass.
 - [ ] **E3 Opponent economy live.** Opponent send inference from their field's bloon composition; wire
   `screen/estimator.py` `OpponentEconomy.eco()` and `refund()` (never called today, so bounds only widen). Done when:
   on a recorded real match the opponent cash bound contains the true value (from the trace) at every income tick.

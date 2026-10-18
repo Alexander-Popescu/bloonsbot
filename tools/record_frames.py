@@ -8,8 +8,9 @@ only *captures*: it imports the capture classes of ``bloonsim.screen.backends`` 
 Output directory::
 
     meta.json          what was recorded (label, map, notes, window, machine, start time, settings)
-    index.jsonl        one line per saved frame: i, file, t_capture_start / t_capture_end (monotonic s),
-                       wall (Unix time), capture_ms, window x / y / w / h (points), scale, frame w / h
+    index.jsonl        one line per captured frame: i, file (null when the image was dropped), t_capture_start /
+                       t_capture_end (monotonic s), wall (Unix time), capture_ms, window x / y / w / h
+                       (points), scale, frame w / h
     frame_000000.png   the frames (lossless)
 
 Frames are written on a separate thread so capture timing stays regular; when the disk falls behind, frames
@@ -22,6 +23,7 @@ Usage (from the repo root, through tools/venv_run.py)::
     record_frames.py --out screen_calibration/rec/park_r1 --seconds 20 --hz 5 --map park --label "round 1"
     record_frames.py --out ... --frames 1                             # one still
     record_frames.py --out ... --seconds 30 --hz 10 --cli             # screencapture CLI fallback (slow)
+    record_frames.py --out ... --seconds 10 --hz 30                   # capture timing (most images dropped)
 """
 
 from __future__ import annotations
@@ -76,6 +78,7 @@ def record(out: Path, *, seconds: float | None, frames: int | None, hz: float, c
             else "quartz", "hz": hz, "seconds": seconds, "frames": frames, "machine": platform.platform(),
             "python": platform.python_version(), **meta_extra}
     period = 1.0 / hz if hz > 0 else 0.0
+    dropped_rows: list[dict] = []
     t0 = time.monotonic()
     nxt = t0
     i = 0
@@ -101,8 +104,9 @@ def record(out: Path, *, seconds: float | None, frames: int | None, hz: float, c
                    "frame_h": int(frame.shape[0])}
             try:
                 q.put_nowait((frame, row))
-            except queue.Full:
+            except queue.Full:  # the disk is behind: keep the timing row, drop the image
                 stats["dropped"] += 1
+                dropped_rows.append({**row, "file": None})
             i += 1
             if i % 25 == 0:
                 print(f"{i} frames, {stats['saved']} saved, {stats['dropped']} dropped", flush=True)
@@ -117,6 +121,8 @@ def record(out: Path, *, seconds: float | None, frames: int | None, hz: float, c
     finally:
         q.put(None)
         th.join()
+        for row in dropped_rows:  # capture timing of the frames whose image was dropped (file: null)
+            index.write(json.dumps(row) + "\n")
         index.close()
         meta.update({"duration_s": round(time.monotonic() - t0, 3), **stats})
         (out / "meta.json").write_text(json.dumps(meta, indent=1, default=str))
