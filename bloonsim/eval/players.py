@@ -1,0 +1,291 @@
+"""Player factories of the evaluation harness (``PlayerSpec.factory = "bloonsim.eval.players:player"``).
+
+``player(spec, gd)`` reads ``spec.params`` (``(key, value)`` pairs) and builds, by ``kind``:
+
+* ``scripted``: ``ScriptedPlayer`` of ``strategy`` (``meta``, ``easy``, ``pool:<name>`` = ``tests/ws7/strategies``,
+  or a JSON path); ``build_until_round`` drops build steps whose ``min_round`` is later (a planted weakness for
+  tests), ``rushes=False`` drops its scheduled rushes;
+* ``search``: the decision player (:class:`bloonsim.decision.player.SearchPlayer`) with ``preset`` (a
+  :func:`bloonsim.decision.config.preset` string such as ``"default"`` or ``"default,kill_lives_margin=0.3"``);
+  thinks run inline, bound to the match's Rollout by the pool;
+* ``br``: :class:`BestResponsePlayer` with ``finder`` (``killfinder`` = the exact kill finder, default |
+  ``legacy`` | ``greedy`` = the fallback stub | ``external``) plus options (``SearchConfig`` overrides for the
+  first two, :class:`~bloonsim.eval.killfinder.GreedyKillFinder` arguments for the stub);
+* ``factory``: ``params["factory"]`` (``"module:function"``) called as ``fn(spec, gd)`` -- any other player;
+* ``replay``: interface stub (:class:`ReplayPlayer`).
+
+Every player is wrapped in a :class:`Recorder`, whose ``eval_report()`` (returned by the pool in
+``MatchOutcome.reports``) holds the player's leaks and, for a best-response player, its attempts. Reports are
+deterministic (no wall times).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+from typing import TYPE_CHECKING, Any, Sequence
+
+from bloonsim.decision.player import KillOrder, SearchPlayer
+from bloonsim.eval.killfinder import GreedyKillFinder, KillFinder, external_finder
+
+if TYPE_CHECKING:
+    from bloonsim.data.gamedata import GameData
+    from bloonsim.match.actions import Action
+    from bloonsim.match.observation import Observation
+    from bloonsim.match.pool import PlayerSpec
+    from bloonsim.players.base import MatchInfo
+
+FACTORY = "bloonsim.eval.players:player"
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# recorder
+# ----------------------------------------------------------------------------------------------------------------
+
+class Recorder:
+    """Forwards everything to the wrapped player and records its own lives per observation: ``leaks`` =
+    ``(tick, round, lives lost since the previous observation)`` (tick granularity = the decision period)."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+        self.name = getattr(inner, "name", type(inner).__name__)
+        self._leaks: list[tuple[int, int, int]] = []
+        self._last: int | None = None
+
+    def __getattr__(self, key: str) -> Any:  # only for attributes the recorder does not have (bind_match, cfg, ...)
+        if key == "inner":
+            raise AttributeError(key)
+        return getattr(self.inner, key)
+
+    def reset(self, info: "MatchInfo") -> None:
+        self._leaks = []
+        self._last = None
+        self.inner.reset(info)
+
+    def act(self, obs: "Observation") -> Sequence["Action"]:
+        lives = obs.me.lives
+        if lives is not None:
+            if self._last is not None and lives < self._last:
+                self._leaks.append((obs.tick, obs.round, self._last - lives))
+            self._last = lives
+        return self.inner.act(obs)
+
+    def eval_report(self) -> dict[str, Any]:
+        rep: dict[str, Any] = {"name": self.name, "leaks": list(self._leaks)}
+        inner = getattr(self.inner, "eval_report", None)
+        if inner is not None:
+            rep.update(inner())
+        return rep
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# best-response opponent
+# ----------------------------------------------------------------------------------------------------------------
+
+class BestResponsePlayer(SearchPlayer):
+    """An eco line (``base`` strategy without its scheduled rushes, no threat checks) plus a kill finder aimed at
+    the evaluated bot's board.
+
+    * ``finder="killfinder"`` (default): the exact kill finder (:mod:`bloonsim.decision.killfinder`, every plan of
+      the rush lattice of :mod:`bloonsim.decision.rushes` forked against the bot's board from the belief, the bot's
+      Tower Boost / Red Hot Spikes / sell-and-upgrade reactions; a kill must survive them) through ``SearchPlayer``
+      with ``attack=True, defence=False``; its kill orders are the attempts, its "lethal" thinks the kills found.
+      ``overrides``: ``SearchConfig`` fields (``kill_finder_forks``, ``kill_period_s``, ...);
+    * ``finder="legacy"``: the same with the legacy homogeneous ``search.kill_check`` (``kill_finder=False``);
+    * a :class:`bloonsim.eval.killfinder.KillFinder` object (the greedy **fallback stub**, or a finder another agent
+      plugs in): asked at every decision while no rush is in progress; a plan becomes a ``KillOrder`` (the decision
+      player's machinery) and an attempt."""
+
+    name = "br"
+
+    def __init__(self, finder: KillFinder | str, *, gd: "GameData | None" = None, base: str = "meta",
+                 overrides: dict[str, Any] | None = None) -> None:
+        from bloonsim.decision.config import preset
+
+        mode = finder if isinstance(finder, str) else None
+        if mode not in (None, "killfinder", "legacy"):
+            raise ValueError(f"unknown best-response mode {finder!r}")
+        self.finder: KillFinder | None = None if mode else finder  # type: ignore[assignment]
+        self.mode = mode or self.finder.name  # type: ignore[union-attr]
+        scfg = preset("attack_only" if mode else "off")
+        # no threat checks: the scripted power reflexes of the base strategy defend (vuln_finder off; with it on
+        # they would be replaced by a reaction policy that only threat thinks arm)
+        kw: dict[str, Any] = dict(name=f"br-{self.mode}", base=base, base_rushes=False, vuln_finder=False)
+        if mode == "legacy":
+            kw["kill_finder"] = False
+        if mode and overrides:
+            kw.update({k: type(getattr(scfg, k))(v) for k, v in overrides.items()})
+        scfg = dataclasses.replace(scfg, **kw)
+        super().__init__(scfg, gd=gd, name=f"br:{self.mode}")
+        self.attempts: list[dict[str, Any]] = []
+
+    def reset(self, info: "MatchInfo") -> None:
+        super().reset(info)
+        self.attempts = []
+        if self.finder is not None:
+            self.finder.reset(info)
+
+    def _act(self, obs: "Observation") -> Sequence["Action"]:
+        if (self.finder is not None and self.info is not None and not obs.match_over
+                and obs.tick >= self._next_think and self._kill is None):
+            plan = self.finder.find(obs, self)
+            if plan is not None and plan.sends:
+                dt = self._dt()
+                self._kill = KillOrder(sends=list(plan.sends), boost=plan.boost, created=obs.tick,
+                                       expires=obs.tick + int(round(plan.expires_s / dt)), label=plan.label,
+                                       cost=plan.cost)
+                self.attempts.append({"tick": obs.tick, "round": obs.round, "family": plan.family,
+                                      "label": plan.label, "cost": round(plan.cost, 1), "lethal": plan.lethal,
+                                      "target_lives": obs.opponent.lives})
+        return super()._act(obs)
+
+    def _eco(self, obs: "Observation", budget: Any, out: list) -> None:
+        if self.finder is not None and self.finder.saving(obs, self):
+            return
+        super()._eco(obs, budget, out)
+
+    def eval_report(self) -> dict[str, Any]:
+        if self.finder is not None:
+            return {"br": {"finder": self.finder.name, "verified": bool(self.finder.verified),
+                           "attempts": list(self.attempts),
+                           "lethal_found": any(a["lethal"] for a in self.attempts),
+                           "checkpoints": list(getattr(self.finder, "checkpoints", ()))}}
+        # kill orders "t<tick> r<round> kill <key> $<cost>", lethal verdicts from the kill thinks
+        attempts = []
+        for o in self.orders:
+            parts = o.split()
+            if len(parts) >= 4 and parts[2] == "kill":
+                key = parts[3]
+                attempts.append({"tick": int(parts[0][1:]), "round": int(parts[1][1:]), "family": key_family(key),
+                                 "label": key, "cost": float(parts[4].lstrip("$")) if len(parts) > 4 else 0.0,
+                                 "lethal": True, "target_lives": None})
+        kills = [t for t in self.thinks if t.kind == "kill"]
+        return {"br": {"finder": self.mode, "verified": True, "attempts": attempts,
+                       "lethal_found": any(t.outcome.startswith("lethal") for t in kills),
+                       "kill_thinks": len(kills), "kill_forks": sum(t.forks for t in kills),
+                       "first_lethal_round": next((t.round for t in kills if t.outcome.startswith("lethal")), None)}}
+
+
+_NUM = re.compile(r"\d+")
+
+
+def key_family(key: str) -> str:
+    """A rush key -> its family label: the variant names without counts and variant numbers, the spacing when not
+    all-out, ``+boost``. Kill finder keys (``"4xZebraGroup1+2xRainbowGroup1|spaced:2|boost:first"``) and legacy
+    ``RushOption`` keys both map to readable groups (``"ZebraGroup+RainbowGroup spaced:2 +boost"``)."""
+    parts = key.split("|")
+    names = []
+    for tok in parts[0].split("+"):
+        m = re.match(r"^\d+x(.+)$", tok) or re.match(r"^(.+?)x\d+", tok)
+        name = _NUM.sub("", m.group(1) if m else tok)
+        if name and name.lower() not in ("boost", "camo", "regrow") and name not in names:
+            names.append(name)
+    low = key.lower()
+    out = "+".join(names) or key
+    if "camo" in low:
+        out += " camo"
+    if "regrow" in low:
+        out += " regrow"
+    spacing = parts[1] if len(parts) > 1 else "allout"
+    if spacing != "allout":
+        out += f" {spacing}"
+    if "boost" in low:
+        out += " +boost"
+    return out
+
+
+def make_finder(name: str, params: dict[str, Any]) -> KillFinder | str:
+    """``killfinder`` (also ``auto``, ``search``) -> the exact kill finder of ``decision.killfinder``; ``legacy`` ->
+    the old homogeneous kill check; ``greedy`` -> the fallback stub (no simulation); ``external`` -> a finder from
+    ``decision.killfinder.make_eval_finder`` when one exists (else the exact finder)."""
+    if name in ("killfinder", "auto", "search"):
+        return "killfinder"
+    if name == "legacy":
+        return "legacy"
+    if name == "external":
+        ext = external_finder(params)
+        return ext if ext is not None else "killfinder"
+    if name != "greedy":
+        raise ValueError(f"unknown kill finder {name!r} (killfinder | legacy | greedy | external)")
+    return GreedyKillFinder(**params)
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# replay stub
+# ----------------------------------------------------------------------------------------------------------------
+
+class ReplayPlayer:
+    """**Interface stub** for replay-driven opponents (human replays are another agent's work).
+
+    Contract: ``ReplayPlayer(path, gd=gd)`` loads a recorded human game (one side's timestamped actions plus the
+    map / loadout), ``reset(info)`` picks the side and checks the map and loadout, ``act(obs)`` returns the recorded
+    actions whose time has come (re-anchored to round starts so a different opponent does not shift the build),
+    and adapts placements that the evaluated bot's board makes illegal. The harness needs nothing else: the
+    loadout comes from ``cfg.towers`` (the recorded loadout), results from the pool."""
+
+    def __init__(self, path: str, *, gd: Any = None) -> None:
+        raise NotImplementedError(
+            f"replay opponents are not implemented yet (replay {path!r}); see bloonsim.eval.players.ReplayPlayer")
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# factory
+# ----------------------------------------------------------------------------------------------------------------
+
+def scripted_config(strategy: str, *, tower_powers: bool = True, build_until_round: int | None = None,
+                    rushes: bool = True) -> Any:
+    from bloonsim.decision.arena import strategy_config
+    from bloonsim.players.scripted import PowerPolicy
+
+    cfg = strategy_config(strategy)
+    if not tower_powers:
+        cfg = dataclasses.replace(cfg, tower_boost=PowerPolicy(enabled=False), red_hot_spikes=PowerPolicy(enabled=False))
+    if build_until_round is not None:
+        cfg = dataclasses.replace(cfg, build=tuple(s for s in cfg.build if s.min_round <= int(build_until_round)))
+    if not rushes:
+        cfg = dataclasses.replace(cfg, rushes=(), rush_schedule=())
+    return cfg
+
+
+def build_inner(spec: "PlayerSpec", gd: "GameData") -> Any:
+    p = dict(spec.params)
+    kind = p.pop("kind", "scripted")
+    if kind == "scripted":
+        from bloonsim.players.scripted import ScriptedPlayer
+
+        cfg = scripted_config(p.pop("strategy", spec.strategy), tower_powers=spec.tower_powers,
+                              build_until_round=p.pop("build_until_round", None), rushes=p.pop("rushes", True))
+        return ScriptedPlayer(cfg, gd=gd)
+    if kind == "search":
+        from bloonsim.decision.config import preset
+
+        return SearchPlayer(preset(p.pop("preset", "default")), gd=gd)
+    if kind == "br":
+        base = p.pop("base", "meta")
+        name = p.pop("finder", "killfinder")
+        finder = make_finder(name, p)
+        if isinstance(finder, str):  # killfinder / legacy: the remaining options are SearchConfig overrides
+            return BestResponsePlayer(finder, gd=gd, base=base, overrides=p)
+        return BestResponsePlayer(finder, gd=gd, base=base)
+    if kind == "factory":
+        from bloonsim.engine.phases import resolve
+
+        return resolve(p["factory"])(spec, gd)
+    if kind == "replay":
+        return ReplayPlayer(p.get("path", ""), gd=gd)
+    raise ValueError(f"unknown player kind {kind!r}")
+
+
+def player(spec: "PlayerSpec", gd: "GameData") -> Recorder:
+    """The pool factory: :func:`build_inner` wrapped in a :class:`Recorder`."""
+    return Recorder(build_inner(spec, gd))
+
+
+def loadout(spec: "PlayerSpec", gd: "GameData") -> tuple[str, ...]:
+    """The tower loadout of the player ``spec`` builds (its strategy's tower list)."""
+    p = player(spec, gd)
+    cfg = getattr(p, "cfg", None)
+    towers = tuple(getattr(cfg, "towers", ()) or ())
+    if not towers:
+        raise ValueError(f"player {p.name!r} has no tower list (cfg.towers); give the factory player one")
+    return towers

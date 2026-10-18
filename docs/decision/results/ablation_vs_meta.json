@@ -1,0 +1,4538 @@
+{
+ "config": {
+  "bot": "search",
+  "opponent": "meta",
+  "maps": [
+   "park",
+   "the_rift",
+   "offside",
+   "shipwreck",
+   "hydro_dam"
+  ],
+  "seed": 1,
+  "rounds": null,
+  "max_minutes": 40.0,
+  "max_games": 20,
+  "batch": 10,
+  "workers": 16,
+  "sprt": {
+   "elo0": 0.0,
+   "elo1": 50.0,
+   "alpha": 0.05,
+   "beta": 0.05
+  },
+  "sprt_stop": false,
+  "adjudicate": "lives",
+  "jitter": {
+   "period": [
+    4,
+    8
+   ],
+   "phase": true,
+   "delay": [
+    0,
+    12
+   ],
+   "latency_s": [
+    0.0,
+    0.0
+   ]
+  },
+  "check_fraction": 0.0,
+  "kill_window_s": 60.0,
+  "timeout_s": null,
+  "ablate": "vuln_finder=0;kill_finder=0"
+ },
+ "meta": {
+  "date": "2026-10-18",
+  "commit": "aa65031",
+  "stopped_by": "max_games",
+  "batch": 10,
+  "max_games": 20,
+  "workers": 16
+ },
+ "games": 20,
+ "wall_s": 1360.1740892080124,
+ "games_per_s": 0.04411200042410465,
+ "overall": {
+  "rate": {
+   "w": 10,
+   "d": 0,
+   "l": 10,
+   "n": 20,
+   "score": 0.5,
+   "lo": 0.2992980081982123,
+   "hi": 0.7007019918017877
+  },
+  "elo": {
+   "elo": -0.0,
+   "lo": -147.77181014156616,
+   "hi": 147.77181014156616,
+   "clamped": false,
+   "n": 20
+  }
+ },
+ "sprt": {
+  "elo0": 0.0,
+  "elo1": 50.0,
+  "alpha": 0.05,
+  "beta": 0.05,
+  "llr": -0.2063944410059133,
+  "lower": -2.9444389791664403,
+  "upper": 2.9444389791664403,
+  "decision": null
+ },
+ "cells": [
+  {
+   "map": "park",
+   "side": 0,
+   "rate": {
+    "w": 0,
+    "d": 0,
+    "l": 2,
+    "n": 2,
+    "score": 0.0,
+    "lo": 0.0,
+    "hi": 0.6576197724933469
+   },
+   "elo": {
+    "elo": -279.58800173440756,
+    "lo": null,
+    "hi": 113.38647455051654,
+    "clamped": true,
+    "n": 2
+   }
+  },
+  {
+   "map": "park",
+   "side": 1,
+   "rate": {
+    "w": 2,
+    "d": 0,
+    "l": 0,
+    "n": 2,
+    "score": 1.0,
+    "lo": 0.34238022750665303,
+    "hi": 1.0
+   },
+   "elo": {
+    "elo": 279.58800173440756,
+    "lo": -113.3864745505166,
+    "hi": null,
+    "clamped": true,
+    "n": 2
+   }
+  },
+  {
+   "map": "the_rift",
+   "side": 0,
+   "rate": {
+    "w": 2,
+    "d": 0,
+    "l": 0,
+    "n": 2,
+    "score": 1.0,
+    "lo": 0.34238022750665303,
+    "hi": 1.0
+   },
+   "elo": {
+    "elo": 279.58800173440756,
+    "lo": -113.3864745505166,
+    "hi": null,
+    "clamped": true,
+    "n": 2
+   }
+  },
+  {
+   "map": "the_rift",
+   "side": 1,
+   "rate": {
+    "w": 1,
+    "d": 0,
+    "l": 1,
+    "n": 2,
+    "score": 0.5,
+    "lo": 0.09453120573423074,
+    "hi": 0.9054687942657693
+   },
+   "elo": {
+    "elo": -0.0,
+    "lo": -392.5193160975757,
+    "hi": 392.51931609757594,
+    "clamped": false,
+    "n": 2
+   }
+  },
+  {
+   "map": "offside",
+   "side": 0,
+   "rate": {
+    "w": 2,
+    "d": 0,
+    "l": 0,
+    "n": 2,
+    "score": 1.0,
+    "lo": 0.34238022750665303,
+    "hi": 1.0
+   },
+   "elo": {
+    "elo": 279.58800173440756,
+    "lo": -113.3864745505166,
+    "hi": null,
+    "clamped": true,
+    "n": 2
+   }
+  },
+  {
+   "map": "offside",
+   "side": 1,
+   "rate": {
+    "w": 2,
+    "d": 0,
+    "l": 0,
+    "n": 2,
+    "score": 1.0,
+    "lo": 0.34238022750665303,
+    "hi": 1.0
+   },
+   "elo": {
+    "elo": 279.58800173440756,
+    "lo": -113.3864745505166,
+    "hi": null,
+    "clamped": true,
+    "n": 2
+   }
+  },
+  {
+   "map": "shipwreck",
+   "side": 0,
+   "rate": {
+    "w": 0,
+    "d": 0,
+    "l": 2,
+    "n": 2,
+    "score": 0.0,
+    "lo": 0.0,
+    "hi": 0.6576197724933469
+   },
+   "elo": {
+    "elo": -279.58800173440756,
+    "lo": null,
+    "hi": 113.38647455051654,
+    "clamped": true,
+    "n": 2
+   }
+  },
+  {
+   "map": "shipwreck",
+   "side": 1,
+   "rate": {
+    "w": 0,
+    "d": 0,
+    "l": 2,
+    "n": 2,
+    "score": 0.0,
+    "lo": 0.0,
+    "hi": 0.6576197724933469
+   },
+   "elo": {
+    "elo": -279.58800173440756,
+    "lo": null,
+    "hi": 113.38647455051654,
+    "clamped": true,
+    "n": 2
+   }
+  },
+  {
+   "map": "hydro_dam",
+   "side": 0,
+   "rate": {
+    "w": 1,
+    "d": 0,
+    "l": 1,
+    "n": 2,
+    "score": 0.5,
+    "lo": 0.09453120573423074,
+    "hi": 0.9054687942657693
+   },
+   "elo": {
+    "elo": -0.0,
+    "lo": -392.5193160975757,
+    "hi": 392.51931609757594,
+    "clamped": false,
+    "n": 2
+   }
+  },
+  {
+   "map": "hydro_dam",
+   "side": 1,
+   "rate": {
+    "w": 0,
+    "d": 0,
+    "l": 2,
+    "n": 2,
+    "score": 0.0,
+    "lo": 0.0,
+    "hi": 0.6576197724933469
+   },
+   "elo": {
+    "elo": -279.58800173440756,
+    "lo": null,
+    "hi": 113.38647455051654,
+    "clamped": true,
+    "n": 2
+   }
+  }
+ ],
+ "sides": [
+  {
+   "side": 0,
+   "rate": {
+    "w": 5,
+    "d": 0,
+    "l": 5,
+    "n": 10,
+    "score": 0.5,
+    "lo": 0.236593090512564,
+    "hi": 0.7634069094874361
+   },
+   "elo": {
+    "elo": -0.0,
+    "lo": -203.50161162773185,
+    "hi": 203.50161162773196,
+    "clamped": false,
+    "n": 10
+   }
+  },
+  {
+   "side": 1,
+   "rate": {
+    "w": 5,
+    "d": 0,
+    "l": 5,
+    "n": 10,
+    "score": 0.5,
+    "lo": 0.236593090512564,
+    "hi": 0.7634069094874361
+   },
+   "elo": {
+    "elo": -0.0,
+    "lo": -203.50161162773185,
+    "hi": 203.50161162773196,
+    "clamped": false,
+    "n": 10
+   }
+  }
+ ],
+ "by_opponent": {
+  "meta": {
+   "rate": {
+    "w": 10,
+    "d": 0,
+    "l": 10,
+    "n": 20,
+    "score": 0.5,
+    "lo": 0.2992980081982123,
+    "hi": 0.7007019918017877
+   },
+   "elo": {
+    "elo": -0.0,
+    "lo": -147.77181014156616,
+    "hi": 147.77181014156616,
+    "clamped": false,
+    "n": 20
+   }
+  }
+ },
+ "adjudicated": 0,
+ "bot": {
+  "deaths": 10,
+  "death_round": {
+   "19": 5,
+   "20": 2,
+   "32": 3
+  },
+  "death_round_q": [
+   19,
+   19,
+   32
+  ],
+  "leak_events": 70,
+  "leak_s_q": [
+   183.61666666666667,
+   724.15,
+   741.1666666666666
+  ],
+  "first_leak_round_q": [
+   8,
+   19,
+   32
+  ],
+  "games_with_leak": 13,
+  "lives_lost_by_round_bucket": {
+   "1-5": 1,
+   "6-10": 9,
+   "11-15": 34,
+   "16-20": 662,
+   "21-25": 3,
+   "31-35": 497
+  }
+ },
+ "exploitability": null,
+ "records": [
+  {
+   "index": 0,
+   "map": "park",
+   "bot_side": 0,
+   "seed": 1016164991,
+   "opponent": "meta",
+   "winner": 1,
+   "reason": "lives",
+   "end_round": 32,
+   "end_tick": 44485,
+   "bot_lives": 0,
+   "opp_lives": 51,
+   "score": 0.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     6,
+     4,
+     12
+    ],
+    "opp": [
+     4,
+     0,
+     10
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [
+    [
+     44416,
+     32,
+     20
+    ],
+    [
+     44422,
+     32,
+     8
+    ],
+    [
+     44434,
+     32,
+     4
+    ],
+    [
+     44452,
+     32,
+     15
+    ],
+    [
+     44458,
+     32,
+     3
+    ],
+    [
+     44464,
+     32,
+     17
+    ],
+    [
+     44470,
+     32,
+     28
+    ],
+    [
+     44476,
+     32,
+     28
+    ],
+    [
+     44482,
+     32,
+     21
+    ]
+   ],
+   "state_hash": 5067463622335787037,
+   "rejected": 31
+  },
+  {
+   "index": 1,
+   "map": "park",
+   "bot_side": 1,
+   "seed": 1114088975,
+   "opponent": "meta",
+   "winner": 1,
+   "reason": "lives",
+   "end_round": 32,
+   "end_tick": 45109,
+   "bot_lives": 137,
+   "opp_lives": 0,
+   "score": 1.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     5,
+     1,
+     7
+    ],
+    "opp": [
+     7,
+     3,
+     6
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [
+    [
+     45096,
+     32,
+     4
+    ],
+    [
+     45101,
+     32,
+     5
+    ],
+    [
+     45106,
+     32,
+     4
+    ]
+   ],
+   "state_hash": 1462524563920692975,
+   "rejected": 0
+  },
+  {
+   "index": 2,
+   "map": "the_rift",
+   "bot_side": 0,
+   "seed": 1381391840,
+   "opponent": "meta",
+   "winner": 0,
+   "reason": "lives",
+   "end_round": 20,
+   "end_tick": 24396,
+   "bot_lives": 150,
+   "opp_lives": 0,
+   "score": 1.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     6,
+     5,
+     5
+    ],
+    "opp": [
+     4,
+     1,
+     1
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [],
+   "state_hash": 340014028784909209,
+   "rejected": 0
+  },
+  {
+   "index": 3,
+   "map": "the_rift",
+   "bot_side": 1,
+   "seed": 958438296,
+   "opponent": "meta",
+   "winner": 0,
+   "reason": "lives",
+   "end_round": 19,
+   "end_tick": 20951,
+   "bot_lives": 0,
+   "opp_lives": 150,
+   "score": 0.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     4,
+     3,
+     1
+    ],
+    "opp": [
+     7,
+     3,
+     11
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [
+    [
+     20695,
+     19,
+     104
+    ],
+    [
+     20939,
+     19,
+     4
+    ],
+    [
+     20943,
+     19,
+     8
+    ],
+    [
+     20947,
+     19,
+     12
+    ]
+   ],
+   "state_hash": 7005723789520902327,
+   "rejected": 0
+  },
+  {
+   "index": 4,
+   "map": "offside",
+   "bot_side": 0,
+   "seed": 1295943086,
+   "opponent": "meta",
+   "winner": 0,
+   "reason": "lives",
+   "end_round": 32,
+   "end_tick": 45948,
+   "bot_lives": 14,
+   "opp_lives": 0,
+   "score": 1.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     5,
+     1,
+     11
+    ],
+    "opp": [
+     7,
+     6,
+     8
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [
+    [
+     17126,
+     14,
+     2
+    ],
+    [
+     17146,
+     14,
+     3
+    ],
+    [
+     17151,
+     14,
+     3
+    ],
+    [
+     17171,
+     14,
+     2
+    ],
+    [
+     45941,
+     32,
+     25
+    ],
+    [
+     45946,
+     32,
+     63
+    ]
+   ],
+   "state_hash": 16732835366302771856,
+   "rejected": 0
+  },
+  {
+   "index": 5,
+   "map": "offside",
+   "bot_side": 1,
+   "seed": 1772869752,
+   "opponent": "meta",
+   "winner": 1,
+   "reason": "lives",
+   "end_round": 32,
+   "end_tick": 45208,
+   "bot_lives": 150,
+   "opp_lives": 0,
+   "score": 1.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     5,
+     1,
+     11
+    ],
+    "opp": [
+     7,
+     6,
+     2
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [],
+   "state_hash": 12724425006082734134,
+   "rejected": 0
+  },
+  {
+   "index": 6,
+   "map": "shipwreck",
+   "bot_side": 0,
+   "seed": 1555123227,
+   "opponent": "meta",
+   "winner": 1,
+   "reason": "lives",
+   "end_round": 19,
+   "end_tick": 21450,
+   "bot_lives": 0,
+   "opp_lives": 150,
+   "score": 0.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     4,
+     2,
+     11
+    ],
+    "opp": [
+     7,
+     5,
+     8
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [
+    [
+     21442,
+     19,
+     104
+    ]
+   ],
+   "state_hash": 13823174054080662320,
+   "rejected": 0
+  },
+  {
+   "index": 7,
+   "map": "shipwreck",
+   "bot_side": 1,
+   "seed": 1670395475,
+   "opponent": "meta",
+   "winner": 0,
+   "reason": "lives",
+   "end_round": 32,
+   "end_tick": 44137,
+   "bot_lives": 0,
+   "opp_lives": 136,
+   "score": 0.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     5,
+     2,
+     8
+    ],
+    "opp": [
+     6,
+     3,
+     9
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [
+    [
+     21557,
+     19,
+     6
+    ],
+    [
+     21597,
+     19,
+     2
+    ],
+    [
+     44052,
+     32,
+     30
+    ],
+    [
+     44067,
+     32,
+     8
+    ],
+    [
+     44097,
+     32,
+     5
+    ],
+    [
+     44102,
+     32,
+     15
+    ],
+    [
+     44107,
+     32,
+     8
+    ],
+    [
+     44112,
+     32,
+     8
+    ],
+    [
+     44122,
+     32,
+     24
+    ],
+    [
+     44132,
+     32,
+     12
+    ]
+   ],
+   "state_hash": 8807234454886587333,
+   "rejected": 0
+  },
+  {
+   "index": 8,
+   "map": "hydro_dam",
+   "bot_side": 0,
+   "seed": 105894130,
+   "opponent": "meta",
+   "winner": 0,
+   "reason": "lives",
+   "end_round": 19,
+   "end_tick": 22940,
+   "bot_lives": 149,
+   "opp_lives": 0,
+   "score": 1.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     6,
+     4,
+     12
+    ],
+    "opp": [
+     8,
+     5,
+     6
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [
+    [
+     6610,
+     5,
+     1
+    ]
+   ],
+   "state_hash": 10545186128808748309,
+   "rejected": 58
+  },
+  {
+   "index": 9,
+   "map": "hydro_dam",
+   "bot_side": 1,
+   "seed": 594378188,
+   "opponent": "meta",
+   "winner": 0,
+   "reason": "lives",
+   "end_round": 19,
+   "end_tick": 23021,
+   "bot_lives": 0,
+   "opp_lives": 150,
+   "score": 0.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     7,
+     6,
+     6
+    ],
+    "opp": [
+     8,
+     2,
+     3
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [
+    [
+     10863,
+     8,
+     3
+    ],
+    [
+     10891,
+     8,
+     2
+    ],
+    [
+     10954,
+     8,
+     1
+    ],
+    [
+     10961,
+     8,
+     1
+    ],
+    [
+     11003,
+     8,
+     1
+    ],
+    [
+     11017,
+     8,
+     1
+    ],
+    [
+     17135,
+     14,
+     11
+    ],
+    [
+     17142,
+     14,
+     3
+    ],
+    [
+     17170,
+     14,
+     2
+    ],
+    [
+     17212,
+     14,
+     2
+    ],
+    [
+     17233,
+     14,
+     1
+    ],
+    [
+     17268,
+     14,
+     2
+    ],
+    [
+     17296,
+     14,
+     1
+    ],
+    [
+     17303,
+     14,
+     2
+    ],
+    [
+     23015,
+     19,
+     104
+    ]
+   ],
+   "state_hash": 3014341875901959001,
+   "rejected": 57
+  },
+  {
+   "index": 10,
+   "map": "park",
+   "bot_side": 0,
+   "seed": 425329176,
+   "opponent": "meta",
+   "winner": 1,
+   "reason": "lives",
+   "end_round": 32,
+   "end_tick": 43591,
+   "bot_lives": 0,
+   "opp_lives": 150,
+   "score": 0.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     7,
+     0,
+     2
+    ],
+    "opp": [
+     5,
+     1,
+     10
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [
+    [
+     33866,
+     25,
+     3
+    ],
+    [
+     43442,
+     32,
+     4
+    ],
+    [
+     43449,
+     32,
+     8
+    ],
+    [
+     43470,
+     32,
+     8
+    ],
+    [
+     43477,
+     32,
+     18
+    ],
+    [
+     43484,
+     32,
+     4
+    ],
+    [
+     43505,
+     32,
+     4
+    ],
+    [
+     43519,
+     32,
+     8
+    ],
+    [
+     43526,
+     32,
+     7
+    ],
+    [
+     43533,
+     32,
+     15
+    ],
+    [
+     43540,
+     32,
+     10
+    ],
+    [
+     43547,
+     32,
+     19
+    ],
+    [
+     43561,
+     32,
+     16
+    ],
+    [
+     43575,
+     32,
+     3
+    ],
+    [
+     43582,
+     32,
+     12
+    ],
+    [
+     43589,
+     32,
+     6
+    ]
+   ],
+   "state_hash": 2312171241997383172,
+   "rejected": 0
+  },
+  {
+   "index": 11,
+   "map": "park",
+   "bot_side": 1,
+   "seed": 1946937944,
+   "opponent": "meta",
+   "winner": 1,
+   "reason": "lives",
+   "end_round": 30,
+   "end_tick": 42024,
+   "bot_lives": 144,
+   "opp_lives": 0,
+   "score": 1.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     4,
+     2,
+     6
+    ],
+    "opp": [
+     5,
+     3,
+     8
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [
+    [
+     21282,
+     19,
+     3
+    ],
+    [
+     21294,
+     19,
+     3
+    ]
+   ],
+   "state_hash": 13180060387979449,
+   "rejected": 32
+  },
+  {
+   "index": 12,
+   "map": "the_rift",
+   "bot_side": 0,
+   "seed": 1873272228,
+   "opponent": "meta",
+   "winner": 0,
+   "reason": "lives",
+   "end_round": 19,
+   "end_tick": 20536,
+   "bot_lives": 150,
+   "opp_lives": 0,
+   "score": 1.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     7,
+     6,
+     6
+    ],
+    "opp": [
+     7,
+     0,
+     7
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [],
+   "state_hash": 1309939960258119662,
+   "rejected": 0
+  },
+  {
+   "index": 13,
+   "map": "the_rift",
+   "bot_side": 1,
+   "seed": 597305605,
+   "opponent": "meta",
+   "winner": 1,
+   "reason": "lives",
+   "end_round": 32,
+   "end_tick": 43448,
+   "bot_lives": 150,
+   "opp_lives": 0,
+   "score": 1.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     8,
+     2,
+     11
+    ],
+    "opp": [
+     8,
+     0,
+     1
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [],
+   "state_hash": 6474275437608410715,
+   "rejected": 0
+  },
+  {
+   "index": 14,
+   "map": "offside",
+   "bot_side": 0,
+   "seed": 1880808240,
+   "opponent": "meta",
+   "winner": 0,
+   "reason": "lives",
+   "end_round": 25,
+   "end_tick": 35011,
+   "bot_lives": 150,
+   "opp_lives": 0,
+   "score": 1.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     6,
+     4,
+     9
+    ],
+    "opp": [
+     8,
+     4,
+     7
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [],
+   "state_hash": 876965692021537984,
+   "rejected": 0
+  },
+  {
+   "index": 15,
+   "map": "offside",
+   "bot_side": 1,
+   "seed": 564476238,
+   "opponent": "meta",
+   "winner": 1,
+   "reason": "lives",
+   "end_round": 32,
+   "end_tick": 45734,
+   "bot_lives": 150,
+   "opp_lives": 0,
+   "score": 1.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     8,
+     0,
+     8
+    ],
+    "opp": [
+     5,
+     3,
+     7
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [],
+   "state_hash": 3620303116636518326,
+   "rejected": 0
+  },
+  {
+   "index": 16,
+   "map": "shipwreck",
+   "bot_side": 0,
+   "seed": 1283224496,
+   "opponent": "meta",
+   "winner": 1,
+   "reason": "lives",
+   "end_round": 20,
+   "end_tick": 23094,
+   "bot_lives": 0,
+   "opp_lives": 150,
+   "score": 0.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     4,
+     2,
+     8
+    ],
+    "opp": [
+     8,
+     3,
+     0
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [],
+   "state_hash": 7675044869359685792,
+   "rejected": 0
+  },
+  {
+   "index": 17,
+   "map": "shipwreck",
+   "bot_side": 1,
+   "seed": 1579477806,
+   "opponent": "meta",
+   "winner": 0,
+   "reason": "lives",
+   "end_round": 20,
+   "end_tick": 23039,
+   "bot_lives": 0,
+   "opp_lives": 150,
+   "score": 0.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     7,
+     3,
+     4
+    ],
+    "opp": [
+     7,
+     4,
+     2
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [
+    [
+     23033,
+     20,
+     104
+    ]
+   ],
+   "state_hash": 6510948572651381385,
+   "rejected": 0
+  },
+  {
+   "index": 18,
+   "map": "hydro_dam",
+   "bot_side": 0,
+   "seed": 933910527,
+   "opponent": "meta",
+   "winner": 1,
+   "reason": "lives",
+   "end_round": 19,
+   "end_tick": 23378,
+   "bot_lives": 0,
+   "opp_lives": 150,
+   "score": 0.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     4,
+     1,
+     7
+    ],
+    "opp": [
+     6,
+     1,
+     5
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [
+    [
+     23369,
+     19,
+     104
+    ]
+   ],
+   "state_hash": 17638936939384644597,
+   "rejected": 51
+  },
+  {
+   "index": 19,
+   "map": "hydro_dam",
+   "bot_side": 1,
+   "seed": 285821184,
+   "opponent": "meta",
+   "winner": 0,
+   "reason": "lives",
+   "end_round": 19,
+   "end_tick": 23019,
+   "bot_lives": 0,
+   "opp_lives": 145,
+   "score": 0.0,
+   "adjudicated": false,
+   "jitter": {
+    "bot": [
+     6,
+     0,
+     10
+    ],
+    "opp": [
+     4,
+     2,
+     2
+    ]
+   },
+   "latency_s": 0.0,
+   "bot_leaks": [
+    [
+     23010,
+     19,
+     104
+    ]
+   ],
+   "state_hash": 3913568467436560213,
+   "rejected": 0
+  }
+ ],
+ "ablations": [
+  {
+   "flag": "vuln_finder=0",
+   "variant": "search:default,vuln_finder=0",
+   "variant_summary": {
+    "config": {
+     "bot": "search:default,vuln_finder=0",
+     "opponent": "meta",
+     "maps": [
+      "park",
+      "the_rift",
+      "offside",
+      "shipwreck",
+      "hydro_dam"
+     ],
+     "seed": 1,
+     "rounds": null,
+     "max_minutes": 40.0,
+     "max_games": 20,
+     "batch": 10,
+     "workers": 16,
+     "sprt": {
+      "elo0": 0.0,
+      "elo1": 50.0,
+      "alpha": 0.05,
+      "beta": 0.05
+     },
+     "sprt_stop": false,
+     "adjudicate": "lives",
+     "jitter": {
+      "period": [
+       4,
+       8
+      ],
+      "phase": true,
+      "delay": [
+       0,
+       12
+      ],
+      "latency_s": [
+       0.0,
+       0.0
+      ]
+     },
+     "check_fraction": 0.0,
+     "kill_window_s": 60.0,
+     "timeout_s": null,
+     "ablate": null
+    },
+    "meta": {
+     "date": "2026-10-18",
+     "commit": "aa65031",
+     "stopped_by": "max_games",
+     "batch": 10,
+     "max_games": 20,
+     "workers": 16
+    },
+    "games": 20,
+    "wall_s": 0.0,
+    "games_per_s": null,
+    "overall": {
+     "rate": {
+      "w": 9,
+      "d": 0,
+      "l": 11,
+      "n": 20,
+      "score": 0.45,
+      "lo": 0.2581978582556243,
+      "hi": 0.6579146575496577
+     },
+     "elo": {
+      "elo": -34.86007028756008,
+      "lo": -183.33417896521001,
+      "hi": 113.61403839008999,
+      "clamped": false,
+      "n": 20
+     }
+    },
+    "sprt": {
+     "elo0": 0.0,
+     "elo1": 50.0,
+     "alpha": 0.05,
+     "beta": 0.05,
+     "llr": -0.49421757763016894,
+     "lower": -2.9444389791664403,
+     "upper": 2.9444389791664403,
+     "decision": null
+    },
+    "cells": [
+     {
+      "map": "park",
+      "side": 0,
+      "rate": {
+       "w": 0,
+       "d": 0,
+       "l": 2,
+       "n": 2,
+       "score": 0.0,
+       "lo": 0.0,
+       "hi": 0.6576197724933469
+      },
+      "elo": {
+       "elo": -279.58800173440756,
+       "lo": null,
+       "hi": 113.38647455051654,
+       "clamped": true,
+       "n": 2
+      }
+     },
+     {
+      "map": "park",
+      "side": 1,
+      "rate": {
+       "w": 2,
+       "d": 0,
+       "l": 0,
+       "n": 2,
+       "score": 1.0,
+       "lo": 0.34238022750665303,
+       "hi": 1.0
+      },
+      "elo": {
+       "elo": 279.58800173440756,
+       "lo": -113.3864745505166,
+       "hi": null,
+       "clamped": true,
+       "n": 2
+      }
+     },
+     {
+      "map": "the_rift",
+      "side": 0,
+      "rate": {
+       "w": 2,
+       "d": 0,
+       "l": 0,
+       "n": 2,
+       "score": 1.0,
+       "lo": 0.34238022750665303,
+       "hi": 1.0
+      },
+      "elo": {
+       "elo": 279.58800173440756,
+       "lo": -113.3864745505166,
+       "hi": null,
+       "clamped": true,
+       "n": 2
+      }
+     },
+     {
+      "map": "the_rift",
+      "side": 1,
+      "rate": {
+       "w": 0,
+       "d": 0,
+       "l": 2,
+       "n": 2,
+       "score": 0.0,
+       "lo": 0.0,
+       "hi": 0.6576197724933469
+      },
+      "elo": {
+       "elo": -279.58800173440756,
+       "lo": null,
+       "hi": 113.38647455051654,
+       "clamped": true,
+       "n": 2
+      }
+     },
+     {
+      "map": "offside",
+      "side": 0,
+      "rate": {
+       "w": 2,
+       "d": 0,
+       "l": 0,
+       "n": 2,
+       "score": 1.0,
+       "lo": 0.34238022750665303,
+       "hi": 1.0
+      },
+      "elo": {
+       "elo": 279.58800173440756,
+       "lo": -113.3864745505166,
+       "hi": null,
+       "clamped": true,
+       "n": 2
+      }
+     },
+     {
+      "map": "offside",
+      "side": 1,
+      "rate": {
+       "w": 2,
+       "d": 0,
+       "l": 0,
+       "n": 2,
+       "score": 1.0,
+       "lo": 0.34238022750665303,
+       "hi": 1.0
+      },
+      "elo": {
+       "elo": 279.58800173440756,
+       "lo": -113.3864745505166,
+       "hi": null,
+       "clamped": true,
+       "n": 2
+      }
+     },
+     {
+      "map": "shipwreck",
+      "side": 0,
+      "rate": {
+       "w": 0,
+       "d": 0,
+       "l": 2,
+       "n": 2,
+       "score": 0.0,
+       "lo": 0.0,
+       "hi": 0.6576197724933469
+      },
+      "elo": {
+       "elo": -279.58800173440756,
+       "lo": null,
+       "hi": 113.38647455051654,
+       "clamped": true,
+       "n": 2
+      }
+     },
+     {
+      "map": "shipwreck",
+      "side": 1,
+      "rate": {
+       "w": 1,
+       "d": 0,
+       "l": 1,
+       "n": 2,
+       "score": 0.5,
+       "lo": 0.09453120573423074,
+       "hi": 0.9054687942657693
+      },
+      "elo": {
+       "elo": -0.0,
+       "lo": -392.5193160975757,
+       "hi": 392.51931609757594,
+       "clamped": false,
+       "n": 2
+      }
+     },
+     {
+      "map": "hydro_dam",
+      "side": 0,
+      "rate": {
+       "w": 0,
+       "d": 0,
+       "l": 2,
+       "n": 2,
+       "score": 0.0,
+       "lo": 0.0,
+       "hi": 0.6576197724933469
+      },
+      "elo": {
+       "elo": -279.58800173440756,
+       "lo": null,
+       "hi": 113.38647455051654,
+       "clamped": true,
+       "n": 2
+      }
+     },
+     {
+      "map": "hydro_dam",
+      "side": 1,
+      "rate": {
+       "w": 0,
+       "d": 0,
+       "l": 2,
+       "n": 2,
+       "score": 0.0,
+       "lo": 0.0,
+       "hi": 0.6576197724933469
+      },
+      "elo": {
+       "elo": -279.58800173440756,
+       "lo": null,
+       "hi": 113.38647455051654,
+       "clamped": true,
+       "n": 2
+      }
+     }
+    ],
+    "sides": [
+     {
+      "side": 0,
+      "rate": {
+       "w": 4,
+       "d": 0,
+       "l": 6,
+       "n": 10,
+       "score": 0.4,
+       "lo": 0.16818032970623614,
+       "hi": 0.6873262302663417
+      },
+      "elo": {
+       "elo": -70.4365036222725,
+       "lo": -277.70159459786686,
+       "hi": 136.82858735332184,
+       "clamped": false,
+       "n": 10
+      }
+     },
+     {
+      "side": 1,
+      "rate": {
+       "w": 5,
+       "d": 0,
+       "l": 5,
+       "n": 10,
+       "score": 0.5,
+       "lo": 0.236593090512564,
+       "hi": 0.7634069094874361
+      },
+      "elo": {
+       "elo": -0.0,
+       "lo": -203.50161162773185,
+       "hi": 203.50161162773196,
+       "clamped": false,
+       "n": 10
+      }
+     }
+    ],
+    "by_opponent": {
+     "meta": {
+      "rate": {
+       "w": 9,
+       "d": 0,
+       "l": 11,
+       "n": 20,
+       "score": 0.45,
+       "lo": 0.2581978582556243,
+       "hi": 0.6579146575496577
+      },
+      "elo": {
+       "elo": -34.86007028756008,
+       "lo": -183.33417896521001,
+       "hi": 113.61403839008999,
+       "clamped": false,
+       "n": 20
+      }
+     }
+    },
+    "adjudicated": 0,
+    "bot": {
+     "deaths": 11,
+     "death_round": {
+      "19": 9,
+      "32": 2
+     },
+     "death_round_q": [
+      19,
+      19,
+      32
+     ],
+     "leak_events": 99,
+     "leak_s_q": [
+      271.8,
+      381.1,
+      748.4666666666667
+     ],
+     "first_leak_round_q": [
+      8,
+      19,
+      32
+     ],
+     "games_with_leak": 13,
+     "lives_lost_by_round_bucket": {
+      "1-5": 7,
+      "6-10": 15,
+      "11-15": 83,
+      "16-20": 820,
+      "31-35": 349
+     }
+    },
+    "exploitability": null
+   },
+   "pairs": {
+    "w": 1,
+    "d": 17,
+    "l": 2,
+    "n": 20,
+    "score": 0.475,
+    "lo": 0.27853670242073214,
+    "hi": 0.6795195554819088
+   },
+   "pair_elo": {
+    "elo": -17.386277512436106,
+    "lo": -165.33272511050887,
+    "hi": 130.5601700856366,
+    "clamped": false,
+    "n": 20
+   },
+   "sprt": {
+    "elo0": 0.0,
+    "elo1": 50.0,
+    "alpha": 0.05,
+    "beta": 0.05,
+    "llr": -0.35030600931804123,
+    "lower": -2.9444389791664403,
+    "upper": 2.9444389791664403,
+    "decision": null
+   },
+   "mean_score_diff": -0.05,
+   "mean_score_diff_ci": [
+    -0.22269004421557742,
+    0.1226900442155774
+   ],
+   "records": [
+    {
+     "index": 0,
+     "map": "park",
+     "bot_side": 0,
+     "seed": 1016164991,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 32,
+     "end_tick": 44930,
+     "bot_lives": 0,
+     "opp_lives": 58,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       6,
+       4,
+       12
+      ],
+      "opp": [
+       4,
+       0,
+       10
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       44842,
+       32,
+       8
+      ],
+      [
+       44848,
+       32,
+       4
+      ],
+      [
+       44854,
+       32,
+       8
+      ],
+      [
+       44860,
+       32,
+       21
+      ],
+      [
+       44878,
+       32,
+       5
+      ],
+      [
+       44890,
+       32,
+       10
+      ],
+      [
+       44896,
+       32,
+       10
+      ],
+      [
+       44902,
+       32,
+       16
+      ],
+      [
+       44908,
+       32,
+       5
+      ],
+      [
+       44914,
+       32,
+       12
+      ],
+      [
+       44920,
+       32,
+       21
+      ],
+      [
+       44926,
+       32,
+       24
+      ]
+     ],
+     "state_hash": 12440616516932622066,
+     "rejected": 0
+    },
+    {
+     "index": 1,
+     "map": "park",
+     "bot_side": 1,
+     "seed": 1114088975,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 32,
+     "end_tick": 46313,
+     "bot_lives": 150,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       5,
+       1,
+       7
+      ],
+      "opp": [
+       7,
+       3,
+       6
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [],
+     "state_hash": 2931731917150240744,
+     "rejected": 2
+    },
+    {
+     "index": 2,
+     "map": "the_rift",
+     "bot_side": 0,
+     "seed": 1381391840,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 30,
+     "end_tick": 41192,
+     "bot_lives": 150,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       6,
+       5,
+       5
+      ],
+      "opp": [
+       4,
+       1,
+       1
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [],
+     "state_hash": 12618321402382275434,
+     "rejected": 0
+    },
+    {
+     "index": 3,
+     "map": "the_rift",
+     "bot_side": 1,
+     "seed": 958438296,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 21024,
+     "bot_lives": 0,
+     "opp_lives": 150,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       4,
+       3,
+       1
+      ],
+      "opp": [
+       7,
+       3,
+       11
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       20983,
+       19,
+       4
+      ],
+      [
+       20987,
+       19,
+       8
+      ],
+      [
+       20995,
+       19,
+       3
+      ],
+      [
+       20999,
+       19,
+       3
+      ],
+      [
+       21015,
+       19,
+       13
+      ],
+      [
+       21019,
+       19,
+       115
+      ]
+     ],
+     "state_hash": 16484645296267682073,
+     "rejected": 0
+    },
+    {
+     "index": 4,
+     "map": "offside",
+     "bot_side": 0,
+     "seed": 1295943086,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 32,
+     "end_tick": 45760,
+     "bot_lives": 83,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       5,
+       1,
+       11
+      ],
+      "opp": [
+       7,
+       6,
+       8
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       45726,
+       32,
+       5
+      ],
+      [
+       45731,
+       32,
+       29
+      ],
+      [
+       45736,
+       32,
+       17
+      ],
+      [
+       45741,
+       32,
+       16
+      ]
+     ],
+     "state_hash": 13062496517926579121,
+     "rejected": 0
+    },
+    {
+     "index": 5,
+     "map": "offside",
+     "bot_side": 1,
+     "seed": 1772869752,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 32,
+     "end_tick": 45415,
+     "bot_lives": 150,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       5,
+       1,
+       11
+      ],
+      "opp": [
+       7,
+       6,
+       2
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [],
+     "state_hash": 17138108084754783105,
+     "rejected": 0
+    },
+    {
+     "index": 6,
+     "map": "shipwreck",
+     "bot_side": 0,
+     "seed": 1555123227,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 22943,
+     "bot_lives": 0,
+     "opp_lives": 150,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       4,
+       2,
+       11
+      ],
+      "opp": [
+       7,
+       5,
+       8
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       17074,
+       14,
+       4
+      ],
+      [
+       22894,
+       19,
+       4
+      ],
+      [
+       22898,
+       19,
+       4
+      ],
+      [
+       22902,
+       19,
+       8
+      ],
+      [
+       22906,
+       19,
+       16
+      ],
+      [
+       22910,
+       19,
+       16
+      ],
+      [
+       22914,
+       19,
+       25
+      ],
+      [
+       22922,
+       19,
+       9
+      ],
+      [
+       22926,
+       19,
+       12
+      ],
+      [
+       22938,
+       19,
+       10
+      ],
+      [
+       22942,
+       19,
+       40
+      ]
+     ],
+     "state_hash": 15923838491499304218,
+     "rejected": 0
+    },
+    {
+     "index": 7,
+     "map": "shipwreck",
+     "bot_side": 1,
+     "seed": 1670395475,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 22921,
+     "bot_lives": 0,
+     "opp_lives": 144,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       5,
+       2,
+       8
+      ],
+      "opp": [
+       6,
+       3,
+       9
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       22907,
+       19,
+       5
+      ],
+      [
+       22912,
+       19,
+       13
+      ],
+      [
+       22917,
+       19,
+       112
+      ]
+     ],
+     "state_hash": 14135515226755463983,
+     "rejected": 0
+    },
+    {
+     "index": 8,
+     "map": "hydro_dam",
+     "bot_side": 0,
+     "seed": 105894130,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 23118,
+     "bot_lives": 0,
+     "opp_lives": 146,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       6,
+       4,
+       12
+      ],
+      "opp": [
+       8,
+       5,
+       6
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       5962,
+       4,
+       4
+      ],
+      [
+       5974,
+       4,
+       2
+      ],
+      [
+       6028,
+       4,
+       1
+      ],
+      [
+       16684,
+       14,
+       4
+      ],
+      [
+       16690,
+       14,
+       5
+      ],
+      [
+       16702,
+       14,
+       3
+      ],
+      [
+       16720,
+       14,
+       3
+      ],
+      [
+       16732,
+       14,
+       2
+      ],
+      [
+       16780,
+       14,
+       1
+      ],
+      [
+       16792,
+       14,
+       1
+      ],
+      [
+       16816,
+       14,
+       1
+      ]
+     ],
+     "state_hash": 6568859158991714763,
+     "rejected": 0
+    },
+    {
+     "index": 9,
+     "map": "hydro_dam",
+     "bot_side": 1,
+     "seed": 594378188,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 23385,
+     "bot_lives": 0,
+     "opp_lives": 150,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       7,
+       6,
+       6
+      ],
+      "opp": [
+       8,
+       2,
+       3
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       10877,
+       8,
+       4
+      ],
+      [
+       23358,
+       19,
+       14
+      ],
+      [
+       23365,
+       19,
+       4
+      ],
+      [
+       23379,
+       19,
+       104
+      ]
+     ],
+     "state_hash": 12065953892942826592,
+     "rejected": 0
+    },
+    {
+     "index": 10,
+     "map": "park",
+     "bot_side": 0,
+     "seed": 425329176,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 32,
+     "end_tick": 44286,
+     "bot_lives": 0,
+     "opp_lives": 150,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       7,
+       0,
+       2
+      ],
+      "opp": [
+       5,
+       1,
+       10
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       44226,
+       32,
+       8
+      ],
+      [
+       44240,
+       32,
+       5
+      ],
+      [
+       44247,
+       32,
+       24
+      ],
+      [
+       44254,
+       32,
+       10
+      ],
+      [
+       44261,
+       32,
+       2
+      ],
+      [
+       44268,
+       32,
+       14
+      ],
+      [
+       44275,
+       32,
+       26
+      ],
+      [
+       44282,
+       32,
+       27
+      ]
+     ],
+     "state_hash": 14818408848284997174,
+     "rejected": 0
+    },
+    {
+     "index": 11,
+     "map": "park",
+     "bot_side": 1,
+     "seed": 1946937944,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 30,
+     "end_tick": 42014,
+     "bot_lives": 150,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       4,
+       2,
+       6
+      ],
+      "opp": [
+       5,
+       3,
+       8
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [],
+     "state_hash": 13522249534770368335,
+     "rejected": 0
+    },
+    {
+     "index": 12,
+     "map": "the_rift",
+     "bot_side": 0,
+     "seed": 1873272228,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 26,
+     "end_tick": 34814,
+     "bot_lives": 150,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       7,
+       6,
+       6
+      ],
+      "opp": [
+       7,
+       0,
+       7
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [],
+     "state_hash": 14795575806585613271,
+     "rejected": 0
+    },
+    {
+     "index": 13,
+     "map": "the_rift",
+     "bot_side": 1,
+     "seed": 597305605,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 20463,
+     "bot_lives": 0,
+     "opp_lives": 150,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       8,
+       2,
+       11
+      ],
+      "opp": [
+       8,
+       0,
+       1
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       20434,
+       19,
+       5
+      ],
+      [
+       20442,
+       19,
+       14
+      ],
+      [
+       20450,
+       19,
+       17
+      ],
+      [
+       20458,
+       19,
+       113
+      ]
+     ],
+     "state_hash": 5321639726962705836,
+     "rejected": 0
+    },
+    {
+     "index": 14,
+     "map": "offside",
+     "bot_side": 0,
+     "seed": 1880808240,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 32,
+     "end_tick": 45805,
+     "bot_lives": 128,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       6,
+       4,
+       9
+      ],
+      "opp": [
+       8,
+       4,
+       7
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       45796,
+       32,
+       14
+      ],
+      [
+       45802,
+       32,
+       8
+      ]
+     ],
+     "state_hash": 4300950730229211098,
+     "rejected": 0
+    },
+    {
+     "index": 15,
+     "map": "offside",
+     "bot_side": 1,
+     "seed": 564476238,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 32,
+     "end_tick": 44932,
+     "bot_lives": 150,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       8,
+       0,
+       8
+      ],
+      "opp": [
+       5,
+       3,
+       7
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [],
+     "state_hash": 15998074978681562599,
+     "rejected": 0
+    },
+    {
+     "index": 16,
+     "map": "shipwreck",
+     "bot_side": 0,
+     "seed": 1283224496,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 22902,
+     "bot_lives": 0,
+     "opp_lives": 150,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       4,
+       2,
+       8
+      ],
+      "opp": [
+       8,
+       3,
+       0
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       11606,
+       9,
+       4
+      ],
+      [
+       17070,
+       14,
+       3
+      ],
+      [
+       22838,
+       19,
+       5
+      ],
+      [
+       22842,
+       19,
+       9
+      ],
+      [
+       22846,
+       19,
+       8
+      ],
+      [
+       22850,
+       19,
+       13
+      ],
+      [
+       22854,
+       19,
+       5
+      ],
+      [
+       22858,
+       19,
+       5
+      ],
+      [
+       22862,
+       19,
+       8
+      ],
+      [
+       22866,
+       19,
+       4
+      ],
+      [
+       22874,
+       19,
+       3
+      ],
+      [
+       22878,
+       19,
+       9
+      ],
+      [
+       22882,
+       19,
+       5
+      ],
+      [
+       22886,
+       19,
+       9
+      ],
+      [
+       22890,
+       19,
+       26
+      ],
+      [
+       22894,
+       19,
+       4
+      ],
+      [
+       22898,
+       19,
+       16
+      ]
+     ],
+     "state_hash": 2106594174891404927,
+     "rejected": 0
+    },
+    {
+     "index": 17,
+     "map": "shipwreck",
+     "bot_side": 1,
+     "seed": 1579477806,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 32,
+     "end_tick": 44643,
+     "bot_lives": 150,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       7,
+       3,
+       4
+      ],
+      "opp": [
+       7,
+       4,
+       2
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [],
+     "state_hash": 7330930270531999812,
+     "rejected": 0
+    },
+    {
+     "index": 18,
+     "map": "hydro_dam",
+     "bot_side": 0,
+     "seed": 933910527,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 23473,
+     "bot_lives": 0,
+     "opp_lives": 89,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       4,
+       1,
+       7
+      ],
+      "opp": [
+       6,
+       1,
+       5
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       11185,
+       8,
+       4
+      ],
+      [
+       11257,
+       8,
+       3
+      ],
+      [
+       16653,
+       14,
+       9
+      ],
+      [
+       16669,
+       14,
+       4
+      ],
+      [
+       16677,
+       14,
+       4
+      ],
+      [
+       16697,
+       14,
+       2
+      ],
+      [
+       16721,
+       14,
+       2
+      ],
+      [
+       16729,
+       14,
+       4
+      ],
+      [
+       16733,
+       14,
+       3
+      ],
+      [
+       16757,
+       14,
+       2
+      ],
+      [
+       16781,
+       14,
+       2
+      ]
+     ],
+     "state_hash": 2162567802172379929,
+     "rejected": 0
+    },
+    {
+     "index": 19,
+     "map": "hydro_dam",
+     "bot_side": 1,
+     "seed": 285821184,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 23471,
+     "bot_lives": 0,
+     "opp_lives": 149,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       6,
+       0,
+       10
+      ],
+      "opp": [
+       4,
+       2,
+       2
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       16290,
+       14,
+       11
+      ],
+      [
+       16302,
+       14,
+       4
+      ],
+      [
+       16308,
+       14,
+       3
+      ],
+      [
+       16314,
+       14,
+       3
+      ],
+      [
+       16356,
+       14,
+       2
+      ],
+      [
+       16362,
+       14,
+       1
+      ]
+     ],
+     "state_hash": 159281885573169455,
+     "rejected": 0
+    }
+   ]
+  },
+  {
+   "flag": "kill_finder=0",
+   "variant": "search:default,kill_finder=0",
+   "variant_summary": {
+    "config": {
+     "bot": "search:default,kill_finder=0",
+     "opponent": "meta",
+     "maps": [
+      "park",
+      "the_rift",
+      "offside",
+      "shipwreck",
+      "hydro_dam"
+     ],
+     "seed": 1,
+     "rounds": null,
+     "max_minutes": 40.0,
+     "max_games": 20,
+     "batch": 10,
+     "workers": 16,
+     "sprt": {
+      "elo0": 0.0,
+      "elo1": 50.0,
+      "alpha": 0.05,
+      "beta": 0.05
+     },
+     "sprt_stop": false,
+     "adjudicate": "lives",
+     "jitter": {
+      "period": [
+       4,
+       8
+      ],
+      "phase": true,
+      "delay": [
+       0,
+       12
+      ],
+      "latency_s": [
+       0.0,
+       0.0
+      ]
+     },
+     "check_fraction": 0.0,
+     "kill_window_s": 60.0,
+     "timeout_s": null,
+     "ablate": null
+    },
+    "meta": {
+     "date": "2026-10-18",
+     "commit": "aa65031",
+     "stopped_by": "max_games",
+     "batch": 10,
+     "max_games": 20,
+     "workers": 16
+    },
+    "games": 20,
+    "wall_s": 0.0,
+    "games_per_s": null,
+    "overall": {
+     "rate": {
+      "w": 8,
+      "d": 0,
+      "l": 12,
+      "n": 20,
+      "score": 0.4,
+      "lo": 0.21880653237281705,
+      "hi": 0.6134184992377469
+     },
+     "elo": {
+      "elo": -70.4365036222725,
+      "lo": -221.07932780657302,
+      "hi": 80.20632056202807,
+      "clamped": false,
+      "n": 20
+     }
+    },
+    "sprt": {
+     "elo0": 0.0,
+     "elo1": 50.0,
+     "alpha": 0.05,
+     "beta": 0.05,
+     "llr": -0.7820407142544248,
+     "lower": -2.9444389791664403,
+     "upper": 2.9444389791664403,
+     "decision": null
+    },
+    "cells": [
+     {
+      "map": "park",
+      "side": 0,
+      "rate": {
+       "w": 1,
+       "d": 0,
+       "l": 1,
+       "n": 2,
+       "score": 0.5,
+       "lo": 0.09453120573423074,
+       "hi": 0.9054687942657693
+      },
+      "elo": {
+       "elo": -0.0,
+       "lo": -392.5193160975757,
+       "hi": 392.51931609757594,
+       "clamped": false,
+       "n": 2
+      }
+     },
+     {
+      "map": "park",
+      "side": 1,
+      "rate": {
+       "w": 1,
+       "d": 0,
+       "l": 1,
+       "n": 2,
+       "score": 0.5,
+       "lo": 0.09453120573423074,
+       "hi": 0.9054687942657693
+      },
+      "elo": {
+       "elo": -0.0,
+       "lo": -392.5193160975757,
+       "hi": 392.51931609757594,
+       "clamped": false,
+       "n": 2
+      }
+     },
+     {
+      "map": "the_rift",
+      "side": 0,
+      "rate": {
+       "w": 1,
+       "d": 0,
+       "l": 1,
+       "n": 2,
+       "score": 0.5,
+       "lo": 0.09453120573423074,
+       "hi": 0.9054687942657693
+      },
+      "elo": {
+       "elo": -0.0,
+       "lo": -392.5193160975757,
+       "hi": 392.51931609757594,
+       "clamped": false,
+       "n": 2
+      }
+     },
+     {
+      "map": "the_rift",
+      "side": 1,
+      "rate": {
+       "w": 1,
+       "d": 0,
+       "l": 1,
+       "n": 2,
+       "score": 0.5,
+       "lo": 0.09453120573423074,
+       "hi": 0.9054687942657693
+      },
+      "elo": {
+       "elo": -0.0,
+       "lo": -392.5193160975757,
+       "hi": 392.51931609757594,
+       "clamped": false,
+       "n": 2
+      }
+     },
+     {
+      "map": "offside",
+      "side": 0,
+      "rate": {
+       "w": 1,
+       "d": 0,
+       "l": 1,
+       "n": 2,
+       "score": 0.5,
+       "lo": 0.09453120573423074,
+       "hi": 0.9054687942657693
+      },
+      "elo": {
+       "elo": -0.0,
+       "lo": -392.5193160975757,
+       "hi": 392.51931609757594,
+       "clamped": false,
+       "n": 2
+      }
+     },
+     {
+      "map": "offside",
+      "side": 1,
+      "rate": {
+       "w": 2,
+       "d": 0,
+       "l": 0,
+       "n": 2,
+       "score": 1.0,
+       "lo": 0.34238022750665303,
+       "hi": 1.0
+      },
+      "elo": {
+       "elo": 279.58800173440756,
+       "lo": -113.3864745505166,
+       "hi": null,
+       "clamped": true,
+       "n": 2
+      }
+     },
+     {
+      "map": "shipwreck",
+      "side": 0,
+      "rate": {
+       "w": 0,
+       "d": 0,
+       "l": 2,
+       "n": 2,
+       "score": 0.0,
+       "lo": 0.0,
+       "hi": 0.6576197724933469
+      },
+      "elo": {
+       "elo": -279.58800173440756,
+       "lo": null,
+       "hi": 113.38647455051654,
+       "clamped": true,
+       "n": 2
+      }
+     },
+     {
+      "map": "shipwreck",
+      "side": 1,
+      "rate": {
+       "w": 0,
+       "d": 0,
+       "l": 2,
+       "n": 2,
+       "score": 0.0,
+       "lo": 0.0,
+       "hi": 0.6576197724933469
+      },
+      "elo": {
+       "elo": -279.58800173440756,
+       "lo": null,
+       "hi": 113.38647455051654,
+       "clamped": true,
+       "n": 2
+      }
+     },
+     {
+      "map": "hydro_dam",
+      "side": 0,
+      "rate": {
+       "w": 1,
+       "d": 0,
+       "l": 1,
+       "n": 2,
+       "score": 0.5,
+       "lo": 0.09453120573423074,
+       "hi": 0.9054687942657693
+      },
+      "elo": {
+       "elo": -0.0,
+       "lo": -392.5193160975757,
+       "hi": 392.51931609757594,
+       "clamped": false,
+       "n": 2
+      }
+     },
+     {
+      "map": "hydro_dam",
+      "side": 1,
+      "rate": {
+       "w": 0,
+       "d": 0,
+       "l": 2,
+       "n": 2,
+       "score": 0.0,
+       "lo": 0.0,
+       "hi": 0.6576197724933469
+      },
+      "elo": {
+       "elo": -279.58800173440756,
+       "lo": null,
+       "hi": 113.38647455051654,
+       "clamped": true,
+       "n": 2
+      }
+     }
+    ],
+    "sides": [
+     {
+      "side": 0,
+      "rate": {
+       "w": 4,
+       "d": 0,
+       "l": 6,
+       "n": 10,
+       "score": 0.4,
+       "lo": 0.16818032970623614,
+       "hi": 0.6873262302663417
+      },
+      "elo": {
+       "elo": -70.4365036222725,
+       "lo": -277.70159459786686,
+       "hi": 136.82858735332184,
+       "clamped": false,
+       "n": 10
+      }
+     },
+     {
+      "side": 1,
+      "rate": {
+       "w": 4,
+       "d": 0,
+       "l": 6,
+       "n": 10,
+       "score": 0.4,
+       "lo": 0.16818032970623614,
+       "hi": 0.6873262302663417
+      },
+      "elo": {
+       "elo": -70.4365036222725,
+       "lo": -277.70159459786686,
+       "hi": 136.82858735332184,
+       "clamped": false,
+       "n": 10
+      }
+     }
+    ],
+    "by_opponent": {
+     "meta": {
+      "rate": {
+       "w": 8,
+       "d": 0,
+       "l": 12,
+       "n": 20,
+       "score": 0.4,
+       "lo": 0.21880653237281705,
+       "hi": 0.6134184992377469
+      },
+      "elo": {
+       "elo": -70.4365036222725,
+       "lo": -221.07932780657302,
+       "hi": 80.20632056202807,
+       "clamped": false,
+       "n": 20
+      }
+     }
+    },
+    "adjudicated": 0,
+    "bot": {
+     "deaths": 12,
+     "death_round": {
+      "19": 6,
+      "20": 1,
+      "28": 1,
+      "31": 2,
+      "32": 2
+     },
+     "death_round_q": [
+      19,
+      19,
+      32
+     ],
+     "leak_events": 114,
+     "leak_s_q": [
+      285.85,
+      695.2833333333333,
+      751.7
+     ],
+     "first_leak_round_q": [
+      8,
+      19,
+      32
+     ],
+     "games_with_leak": 13,
+     "lives_lost_by_round_bucket": {
+      "1-5": 1,
+      "6-10": 9,
+      "11-15": 34,
+      "16-20": 572,
+      "26-30": 189,
+      "31-35": 521
+     }
+    },
+    "exploitability": null
+   },
+   "pairs": {
+    "w": 1,
+    "d": 16,
+    "l": 3,
+    "n": 20,
+    "score": 0.45,
+    "lo": 0.2581978582556243,
+    "hi": 0.6579146575496577
+   },
+   "pair_elo": {
+    "elo": -34.86007028756008,
+    "lo": -183.33417896521001,
+    "hi": 113.61403839008999,
+    "clamped": false,
+    "n": 20
+   },
+   "sprt": {
+    "elo0": 0.0,
+    "elo1": 50.0,
+    "alpha": 0.05,
+    "beta": 0.05,
+    "llr": -0.49421757763016894,
+    "lower": -2.9444389791664403,
+    "upper": 2.9444389791664403,
+    "decision": null
+   },
+   "mean_score_diff": -0.1,
+   "mean_score_diff_ci": [
+    -0.2959963984540054,
+    0.09599639845400537
+   ],
+   "records": [
+    {
+     "index": 0,
+     "map": "park",
+     "bot_side": 0,
+     "seed": 1016164991,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 28,
+     "end_tick": 38644,
+     "bot_lives": 0,
+     "opp_lives": 150,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       6,
+       4,
+       12
+      ],
+      "opp": [
+       4,
+       0,
+       10
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       36346,
+       27,
+       5
+      ],
+      [
+       36352,
+       27,
+       5
+      ],
+      [
+       36358,
+       27,
+       12
+      ],
+      [
+       36406,
+       27,
+       22
+      ],
+      [
+       36412,
+       27,
+       5
+      ],
+      [
+       36418,
+       27,
+       9
+      ],
+      [
+       36424,
+       27,
+       15
+      ],
+      [
+       36436,
+       27,
+       2
+      ],
+      [
+       36442,
+       27,
+       4
+      ],
+      [
+       36448,
+       27,
+       8
+      ],
+      [
+       36460,
+       27,
+       5
+      ],
+      [
+       36472,
+       27,
+       6
+      ],
+      [
+       36484,
+       27,
+       2
+      ],
+      [
+       36490,
+       27,
+       2
+      ],
+      [
+       36496,
+       27,
+       4
+      ],
+      [
+       36508,
+       27,
+       4
+      ],
+      [
+       36532,
+       27,
+       2
+      ],
+      [
+       36550,
+       27,
+       1
+      ],
+      [
+       36574,
+       27,
+       1
+      ]
+     ],
+     "state_hash": 37266034508477519,
+     "rejected": 31
+    },
+    {
+     "index": 1,
+     "map": "park",
+     "bot_side": 1,
+     "seed": 1114088975,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 32,
+     "end_tick": 45119,
+     "bot_lives": 0,
+     "opp_lives": 25,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       5,
+       1,
+       7
+      ],
+      "opp": [
+       7,
+       3,
+       6
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       45026,
+       32,
+       7
+      ],
+      [
+       45041,
+       32,
+       7
+      ],
+      [
+       45046,
+       32,
+       2
+      ],
+      [
+       45051,
+       32,
+       9
+      ],
+      [
+       45056,
+       32,
+       19
+      ],
+      [
+       45066,
+       32,
+       10
+      ],
+      [
+       45071,
+       32,
+       13
+      ],
+      [
+       45076,
+       32,
+       17
+      ],
+      [
+       45081,
+       32,
+       20
+      ],
+      [
+       45086,
+       32,
+       3
+      ],
+      [
+       45091,
+       32,
+       22
+      ],
+      [
+       45096,
+       32,
+       2
+      ],
+      [
+       45101,
+       32,
+       4
+      ],
+      [
+       45106,
+       32,
+       4
+      ],
+      [
+       45111,
+       32,
+       3
+      ],
+      [
+       45116,
+       32,
+       2
+      ]
+     ],
+     "state_hash": 231052267015516803,
+     "rejected": 0
+    },
+    {
+     "index": 2,
+     "map": "the_rift",
+     "bot_side": 0,
+     "seed": 1381391840,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 31,
+     "end_tick": 42980,
+     "bot_lives": 0,
+     "opp_lives": 45,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       6,
+       5,
+       5
+      ],
+      "opp": [
+       4,
+       1,
+       1
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       41711,
+       30,
+       4
+      ],
+      [
+       41717,
+       30,
+       12
+      ],
+      [
+       41723,
+       30,
+       16
+      ],
+      [
+       41729,
+       30,
+       12
+      ],
+      [
+       41741,
+       30,
+       3
+      ],
+      [
+       41747,
+       30,
+       3
+      ],
+      [
+       41753,
+       30,
+       4
+      ],
+      [
+       41765,
+       30,
+       2
+      ],
+      [
+       41783,
+       30,
+       3
+      ],
+      [
+       41789,
+       30,
+       3
+      ],
+      [
+       41849,
+       30,
+       8
+      ],
+      [
+       41909,
+       30,
+       1
+      ],
+      [
+       41915,
+       30,
+       1
+      ],
+      [
+       41921,
+       30,
+       3
+      ],
+      [
+       42941,
+       31,
+       13
+      ],
+      [
+       42947,
+       31,
+       4
+      ],
+      [
+       42959,
+       31,
+       5
+      ],
+      [
+       42977,
+       31,
+       35
+      ]
+     ],
+     "state_hash": 13279331473698401906,
+     "rejected": 0
+    },
+    {
+     "index": 3,
+     "map": "the_rift",
+     "bot_side": 1,
+     "seed": 958438296,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 20951,
+     "bot_lives": 0,
+     "opp_lives": 150,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       4,
+       3,
+       1
+      ],
+      "opp": [
+       7,
+       3,
+       11
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       20695,
+       19,
+       104
+      ],
+      [
+       20939,
+       19,
+       4
+      ],
+      [
+       20943,
+       19,
+       8
+      ],
+      [
+       20947,
+       19,
+       12
+      ]
+     ],
+     "state_hash": 7005723789520902327,
+     "rejected": 0
+    },
+    {
+     "index": 4,
+     "map": "offside",
+     "bot_side": 0,
+     "seed": 1295943086,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 31,
+     "end_tick": 45143,
+     "bot_lives": 0,
+     "opp_lives": 104,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       5,
+       1,
+       11
+      ],
+      "opp": [
+       7,
+       6,
+       8
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       17126,
+       14,
+       2
+      ],
+      [
+       17146,
+       14,
+       3
+      ],
+      [
+       17151,
+       14,
+       3
+      ],
+      [
+       17171,
+       14,
+       2
+      ],
+      [
+       45096,
+       31,
+       5
+      ],
+      [
+       45101,
+       31,
+       5
+      ],
+      [
+       45106,
+       31,
+       4
+      ],
+      [
+       45116,
+       31,
+       29
+      ],
+      [
+       45121,
+       31,
+       12
+      ],
+      [
+       45126,
+       31,
+       9
+      ],
+      [
+       45131,
+       31,
+       26
+      ],
+      [
+       45136,
+       31,
+       14
+      ],
+      [
+       45141,
+       31,
+       18
+      ]
+     ],
+     "state_hash": 9501740310152180405,
+     "rejected": 0
+    },
+    {
+     "index": 5,
+     "map": "offside",
+     "bot_side": 1,
+     "seed": 1772869752,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 25,
+     "end_tick": 34929,
+     "bot_lives": 150,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       5,
+       1,
+       11
+      ],
+      "opp": [
+       7,
+       6,
+       2
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [],
+     "state_hash": 14671597119576355317,
+     "rejected": 0
+    },
+    {
+     "index": 6,
+     "map": "shipwreck",
+     "bot_side": 0,
+     "seed": 1555123227,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 21520,
+     "bot_lives": 0,
+     "opp_lives": 150,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       4,
+       2,
+       11
+      ],
+      "opp": [
+       7,
+       5,
+       8
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [],
+     "state_hash": 1893961963340799964,
+     "rejected": 0
+    },
+    {
+     "index": 7,
+     "map": "shipwreck",
+     "bot_side": 1,
+     "seed": 1670395475,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 32,
+     "end_tick": 45109,
+     "bot_lives": 0,
+     "opp_lives": 51,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       5,
+       2,
+       8
+      ],
+      "opp": [
+       6,
+       3,
+       9
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       21557,
+       19,
+       6
+      ],
+      [
+       21597,
+       19,
+       2
+      ],
+      [
+       45057,
+       32,
+       32
+      ],
+      [
+       45067,
+       32,
+       7
+      ],
+      [
+       45072,
+       32,
+       4
+      ],
+      [
+       45077,
+       32,
+       13
+      ],
+      [
+       45082,
+       32,
+       2
+      ],
+      [
+       45087,
+       32,
+       13
+      ],
+      [
+       45092,
+       32,
+       5
+      ],
+      [
+       45097,
+       32,
+       3
+      ],
+      [
+       45102,
+       32,
+       10
+      ],
+      [
+       45107,
+       32,
+       28
+      ]
+     ],
+     "state_hash": 9524505221235622904,
+     "rejected": 0
+    },
+    {
+     "index": 8,
+     "map": "hydro_dam",
+     "bot_side": 0,
+     "seed": 105894130,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 18,
+     "end_tick": 21858,
+     "bot_lives": 149,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       6,
+       4,
+       12
+      ],
+      "opp": [
+       8,
+       5,
+       6
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       6610,
+       5,
+       1
+      ]
+     ],
+     "state_hash": 1513509189264720922,
+     "rejected": 58
+    },
+    {
+     "index": 9,
+     "map": "hydro_dam",
+     "bot_side": 1,
+     "seed": 594378188,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 23021,
+     "bot_lives": 0,
+     "opp_lives": 150,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       7,
+       6,
+       6
+      ],
+      "opp": [
+       8,
+       2,
+       3
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       10863,
+       8,
+       3
+      ],
+      [
+       10891,
+       8,
+       2
+      ],
+      [
+       10954,
+       8,
+       1
+      ],
+      [
+       10961,
+       8,
+       1
+      ],
+      [
+       11003,
+       8,
+       1
+      ],
+      [
+       11017,
+       8,
+       1
+      ],
+      [
+       17135,
+       14,
+       11
+      ],
+      [
+       17142,
+       14,
+       3
+      ],
+      [
+       17170,
+       14,
+       2
+      ],
+      [
+       17212,
+       14,
+       2
+      ],
+      [
+       17233,
+       14,
+       1
+      ],
+      [
+       17268,
+       14,
+       2
+      ],
+      [
+       17296,
+       14,
+       1
+      ],
+      [
+       17303,
+       14,
+       2
+      ],
+      [
+       23015,
+       19,
+       104
+      ]
+     ],
+     "state_hash": 6883998544397032572,
+     "rejected": 57
+    },
+    {
+     "index": 10,
+     "map": "park",
+     "bot_side": 0,
+     "seed": 425329176,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 32,
+     "end_tick": 44361,
+     "bot_lives": 59,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       7,
+       0,
+       2
+      ],
+      "opp": [
+       5,
+       1,
+       10
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       44303,
+       32,
+       10
+      ],
+      [
+       44324,
+       32,
+       16
+      ],
+      [
+       44331,
+       32,
+       32
+      ],
+      [
+       44338,
+       32,
+       9
+      ],
+      [
+       44345,
+       32,
+       4
+      ],
+      [
+       44359,
+       32,
+       10
+      ]
+     ],
+     "state_hash": 10772592990405270016,
+     "rejected": 31
+    },
+    {
+     "index": 11,
+     "map": "park",
+     "bot_side": 1,
+     "seed": 1946937944,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 31,
+     "end_tick": 43389,
+     "bot_lives": 130,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       4,
+       2,
+       6
+      ],
+      "opp": [
+       5,
+       3,
+       8
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       21202,
+       19,
+       3
+      ],
+      [
+       21206,
+       19,
+       3
+      ],
+      [
+       21210,
+       19,
+       5
+      ],
+      [
+       21214,
+       19,
+       3
+      ],
+      [
+       21218,
+       19,
+       2
+      ],
+      [
+       21226,
+       19,
+       2
+      ],
+      [
+       21238,
+       19,
+       2
+      ]
+     ],
+     "state_hash": 17466997003234801265,
+     "rejected": 31
+    },
+    {
+     "index": 12,
+     "map": "the_rift",
+     "bot_side": 0,
+     "seed": 1873272228,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 20536,
+     "bot_lives": 150,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       7,
+       6,
+       6
+      ],
+      "opp": [
+       7,
+       0,
+       7
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [],
+     "state_hash": 1309939960258119662,
+     "rejected": 0
+    },
+    {
+     "index": 13,
+     "map": "the_rift",
+     "bot_side": 1,
+     "seed": 597305605,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 20541,
+     "bot_lives": 150,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       8,
+       2,
+       11
+      ],
+      "opp": [
+       8,
+       0,
+       1
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [],
+     "state_hash": 4970725305240345438,
+     "rejected": 0
+    },
+    {
+     "index": 14,
+     "map": "offside",
+     "bot_side": 0,
+     "seed": 1880808240,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 24,
+     "end_tick": 32721,
+     "bot_lives": 150,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       6,
+       4,
+       9
+      ],
+      "opp": [
+       8,
+       4,
+       7
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [],
+     "state_hash": 550808860634759410,
+     "rejected": 0
+    },
+    {
+     "index": 15,
+     "map": "offside",
+     "bot_side": 1,
+     "seed": 564476238,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 32,
+     "end_tick": 45514,
+     "bot_lives": 150,
+     "opp_lives": 0,
+     "score": 1.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       8,
+       0,
+       8
+      ],
+      "opp": [
+       5,
+       3,
+       7
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [],
+     "state_hash": 11362032664541132775,
+     "rejected": 0
+    },
+    {
+     "index": 16,
+     "map": "shipwreck",
+     "bot_side": 0,
+     "seed": 1283224496,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 20,
+     "end_tick": 23094,
+     "bot_lives": 0,
+     "opp_lives": 150,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       4,
+       2,
+       8
+      ],
+      "opp": [
+       8,
+       3,
+       0
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [],
+     "state_hash": 7675044869359685792,
+     "rejected": 0
+    },
+    {
+     "index": 17,
+     "map": "shipwreck",
+     "bot_side": 1,
+     "seed": 1579477806,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 22984,
+     "bot_lives": 0,
+     "opp_lives": 150,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       7,
+       3,
+       4
+      ],
+      "opp": [
+       7,
+       4,
+       2
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       22977,
+       19,
+       104
+      ]
+     ],
+     "state_hash": 8307992067715132641,
+     "rejected": 0
+    },
+    {
+     "index": 18,
+     "map": "hydro_dam",
+     "bot_side": 0,
+     "seed": 933910527,
+     "opponent": "meta",
+     "winner": 1,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 23378,
+     "bot_lives": 0,
+     "opp_lives": 58,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       4,
+       1,
+       7
+      ],
+      "opp": [
+       6,
+       1,
+       5
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       23369,
+       19,
+       104
+      ]
+     ],
+     "state_hash": 6251054685293948165,
+     "rejected": 51
+    },
+    {
+     "index": 19,
+     "map": "hydro_dam",
+     "bot_side": 1,
+     "seed": 285821184,
+     "opponent": "meta",
+     "winner": 0,
+     "reason": "lives",
+     "end_round": 19,
+     "end_tick": 23072,
+     "bot_lives": 0,
+     "opp_lives": 145,
+     "score": 0.0,
+     "adjudicated": false,
+     "jitter": {
+      "bot": [
+       6,
+       0,
+       10
+      ],
+      "opp": [
+       4,
+       2,
+       2
+      ]
+     },
+     "latency_s": 0.0,
+     "bot_leaks": [
+      [
+       23064,
+       19,
+       104
+      ]
+     ],
+     "state_hash": 12674064182939606782,
+     "rejected": 0
+    }
+   ]
+  }
+ ]
+}

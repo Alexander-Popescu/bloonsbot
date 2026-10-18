@@ -1,0 +1,582 @@
+"""Adversarial evaluation harness: randomised, stratified matches on the strict C++ pool, Elo with confidence
+intervals, SPRT stopping and exploitability summaries.  [ROADMAP B5]
+
+``evaluate(EvalConfig(bot="search", opponent="br"))`` plays the evaluated bot against an opponent kind in
+batches of complete map x side blocks on :func:`bloonsim.match.pool.run_matches` (C++ engine, a Python tick fails
+the run) until the SPRT decides or ``max_games`` is reached, and returns a JSON-able summary;
+:func:`to_markdown` formats it. CLI: ``tools/evaluate.py``.
+
+Player specs (bot and opponent, :func:`parse_spec`)
+---------------------------------------------------
+
+* ``meta``, ``easy``, ``scripted:<strategy>[,k=v...]`` -- a ``ScriptedPlayer`` (``<strategy>``: ``meta``, ``easy``,
+  ``pool:<name>`` for ``tests/ws7/strategies``, or a JSON path; options ``build_until_round``, ``rushes``);
+  scripted mirrors are a smoke test, not a yardstick;
+* ``search[:<preset>]`` -- the decision player (``SearchPlayer``), preset string of ``decision.config.preset``;
+* ``br[:killfinder|legacy|greedy|external][,k=v...]`` -- the best-response rusher (an eco line plus a kill finder
+  aimed at the bot's board, :class:`bloonsim.eval.players.BestResponsePlayer`): ``killfinder`` (default) is the
+  exact finder of ``decision.killfinder`` (options: ``SearchConfig`` overrides such as ``kill_finder_forks=12``),
+  ``legacy`` the old homogeneous kill check, ``greedy`` the no-simulation fallback stub;
+* ``exploiters`` / ``exploiters:<name>`` -- a saved opponent configuration from ``bloonsim/eval/exploiters.json``
+  (all members: one drawn per game from the game's seed);
+* ``replay:<path>`` -- replay-driven opponent (interface stub, ``players.ReplayPlayer``);
+* ``<module>:<function>`` -- any ``PlayerSpec`` factory ``fn(spec, gd)`` (its player needs ``cfg.towers``).
+
+Randomisation (per game ``i``, all drawn from ``numpy.random.SeedSequence([seed, i])``)
+-------------------------------------------------------------------------------------
+
+* the match seed;
+* per player: decision period ``U{period}`` ticks, first decision ``U[0, period)`` (phase), reaction delay
+  ``U{delay}`` ticks (one value per match: the pool stamps every action of a player with the same delay);
+* map and side by stratification: game ``i`` is cell ``i mod 2M`` of the ``M`` maps x 2 sides, so every complete
+  block of ``2M`` games has each map x side once;
+* observation latency ``UnknownsConfig.network_latency_s`` from ``latency_s`` when it is not (0, 0); the C++ pool
+  refuses configurations it cannot run (``PoolError`` "config"), never falls back silently.
+
+Outcomes of game ``i`` depend only on ``(seed, i)`` and the specs, never on the batch size or worker count; the
+SPRT is evaluated after each batch, so where it stops depends on ``batch`` (and ``max_games``).
+
+Ablation (``ablate="vuln_finder=0;kill_finder=0"``, ``"belief=ledger"``, ``"checkpoint_reserve=1"``; decision-player
+bots only): every game is played by the bot and by each variant (the bot with that variant's ``SearchConfig``
+overrides; variants separated by ``;``) on identical draws (seed, map, side, jitter, opponent). A pair is a win for the variant when it scored more on that game, a loss when
+less, a draw when equal; the pair Elo, its interval and the SPRT are computed on the pairs (a paired comparison
+through a common opponent, not a direct match), plus the mean score difference with a normal 95% interval.
+
+A game that reaches the round / tick limit is adjudicated (``adjudicate="lives"``: more lives wins, equal lives is a
+draw; ``"draw"``: every limit is a draw).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime as _dt
+import json
+import math
+import subprocess
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+import numpy as np
+
+from bloonsim.eval.stats import SPRT, WDL, Z95, elo, fmt_elo, fmt_rate, quantiles, rate
+
+FACTORY = "bloonsim.eval.players:player"
+EXPLOITERS = Path(__file__).with_name("exploiters.json")
+#: the five competitive maps of the strategy docs
+COMPETITIVE_MAPS = ("park", "the_rift", "offside", "shipwreck", "hydro_dam")
+TICKS_PER_S = 60
+SCRIPTED_SHORT = ("meta", "easy")
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# configuration
+# ----------------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class Jitter:
+    """Per-player randomisation ranges (inclusive integer tick ranges; ``latency_s`` uniform)."""
+
+    period: tuple[int, int] = (4, 8)
+    phase: bool = True
+    delay: tuple[int, int] = (0, 12)
+    latency_s: tuple[float, float] = (0.0, 0.0)
+
+
+@dataclass(frozen=True, slots=True)
+class EvalConfig:
+    bot: str = "search"
+    opponent: str = "br"
+    maps: tuple[str, ...] = COMPETITIVE_MAPS
+    seed: int = 1
+    rounds: int | None = None
+    max_minutes: float = 40.0
+    max_games: int = 200
+    batch: int = 40
+    workers: int | None = None
+    sprt: SPRT = field(default_factory=SPRT)
+    sprt_stop: bool = True
+    adjudicate: str = "lives"
+    jitter: Jitter = field(default_factory=Jitter)
+    check_fraction: float = 0.0
+    #: a best-response attempt "killed" the bot when the bot died within this many seconds of it
+    kill_window_s: float = 60.0
+    timeout_s: float | None = None
+    #: ablation: ``"key=value[,...]"`` SearchConfig overrides, several variants separated by ``;``; every game is
+    #: also played by each variant (same seed, map, side, jitter, opponent) and the SPRT decides on the pairs
+    ablate: str | None = None
+
+    @property
+    def block(self) -> int:
+        return 2 * len(self.maps)
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# player specs
+# ----------------------------------------------------------------------------------------------------------------
+
+def _value(v: str) -> Any:
+    low = v.lower()
+    if low in ("true", "yes", "on"):
+        return True
+    if low in ("false", "no", "off"):
+        return False
+    for conv in (int, float):
+        try:
+            return conv(v)
+        except ValueError:
+            pass
+    return v
+
+
+def _options(parts: Sequence[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for p in parts:
+        if not p:
+            continue
+        if "=" not in p:
+            raise ValueError(f"option {p!r} is not key=value")
+        k, v = p.split("=", 1)
+        out[k.strip()] = _value(v.strip())
+    return out
+
+
+def _packaged() -> tuple[str, ...]:
+    from bloonsim.players.scripted import available_strategies
+
+    return available_strategies()
+
+
+def variant_spec(bot: str, ablate: str) -> str:
+    """The bot spec with ``ablate`` (``"key=value[,key=value]"``, ``SearchConfig`` fields) applied: only for the
+    decision player (``search[:preset]``)."""
+    (label, params), = parse_spec(bot)
+    if params["kind"] != "search":
+        raise ValueError(f"--ablate needs a decision-player bot (search[:preset]), not {bot!r}")
+    from bloonsim.decision.config import preset
+
+    spec = f"{params['preset']},{ablate}"
+    preset(spec)  # validates the keys and values now, not in a worker
+    return f"search:{spec}"
+
+
+def load_exploiters(path: str | Path = EXPLOITERS) -> dict[str, str]:
+    with open(path, encoding="utf-8") as fh:
+        return dict(json.load(fh)["members"])
+
+
+def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
+    """``text`` -> candidate ``(label, params)`` (one, or several for ``exploiters``: one is drawn per game)."""
+    t = text.strip()
+    if t in SCRIPTED_SHORT or ("," not in t and ":" not in t and t in _packaged()):
+        return [(t, {"kind": "scripted", "strategy": t})]
+    head, _, rest = t.partition(":")
+    if head == "scripted":
+        strat, *opts = rest.split(",")
+        return [(t, {"kind": "scripted", "strategy": strat, **_options(opts)})]
+    if head == "search":
+        return [(t, {"kind": "search", "preset": rest or "default"})]
+    if t == "br" or t.startswith(("br:", "br,")):
+        name, *opts = t[2:].lstrip(":").split(",")
+        return [(t, {"kind": "br", "finder": name or "killfinder", **_options(opts)})]
+    if head == "exploiters":
+        members = load_exploiters()
+        if rest:
+            if rest not in members:
+                raise ValueError(f"no exploiter {rest!r} (have {sorted(members)})")
+            return [(f"exploiters:{rest}", parse_spec(members[rest])[0][1])]
+        return [(f"exploiters:{k}", parse_spec(v)[0][1]) for k, v in sorted(members.items())]
+    if head == "replay":
+        return [(t, {"kind": "replay", "path": rest})]
+    if rest and "." in head:
+        return [(t, {"kind": "factory", "factory": t})]
+    if head == "pool" and rest:  # bloonsim.decision.arena naming
+        return [(t, {"kind": "scripted", "strategy": t})]
+    raise ValueError(f"unknown player spec {text!r}")
+
+
+def player_spec(params: dict[str, Any], period: int, phase: int, delay: int) -> Any:
+    from bloonsim.match.pool import PlayerSpec
+
+    if params.get("kind") == "search" and delay > 0:
+        # the decision player knows its own actuation delay (its reaction policy stamps actions that much later)
+        params = {**params, "preset": f"{params['preset']},react_stamp_ticks={delay}"}
+    return PlayerSpec(factory=FACTORY, decision_period_ticks=period, decision_offset_ticks=phase,
+                      reaction_delay_ticks=delay, params=tuple(sorted(params.items())))
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# jobs
+# ----------------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class GameMeta:
+    index: int
+    map_name: str
+    bot_side: int
+    seed: int
+    opponent: str
+    jitter: tuple[tuple[int, int, int], tuple[int, int, int]]  # per player index: (period, phase, delay)
+    latency_s: float
+
+
+def _draw_player(rng: np.random.Generator, j: Jitter) -> tuple[int, int, int]:
+    lo, hi = j.period
+    period = int(rng.integers(max(1, lo), max(1, hi) + 1))
+    phase = int(rng.integers(0, period)) if j.phase else 0
+    dlo, dhi = j.delay
+    delay = int(rng.integers(max(0, dlo), max(0, dhi) + 1))
+    return period, phase, delay
+
+
+def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
+               _loadouts: dict[str, tuple[str, ...]] | None = None) -> tuple[list[Any], list[GameMeta]]:
+    """Jobs ``start .. start+count-1`` (see the module docstring for the randomisation)."""
+    from bloonsim.eval.players import loadout
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.pool import MatchJob, PlayerSpec
+    from bloonsim.unknowns import UnknownsConfig
+
+    bots = parse_spec(cfg.bot)
+    if len(bots) != 1:
+        raise ValueError("the evaluated bot must be one player spec")
+    bot_label, bot_params = bots[0]
+    opps = parse_spec(cfg.opponent)
+    cache = _loadouts if _loadouts is not None else {}
+
+    def towers(params: dict[str, Any]) -> tuple[str, ...]:
+        key = json.dumps(params, sort_keys=True, default=str)
+        if key not in cache:
+            cache[key] = loadout(PlayerSpec(factory=FACTORY, params=tuple(sorted(params.items()))), gd)
+        return cache[key]
+
+    jobs, metas = [], []
+    for i in range(start, start + count):
+        rng = np.random.default_rng(np.random.SeedSequence([int(cfg.seed), int(i)]))
+        cell = i % cfg.block
+        map_name = cfg.maps[cell // 2]
+        bot_side = cell % 2
+        mseed = int(rng.integers(1, 2**31 - 1))
+        jb = _draw_player(rng, cfg.jitter)
+        jo = _draw_player(rng, cfg.jitter)
+        lo, hi = cfg.jitter.latency_s
+        lat = float(rng.uniform(lo, hi)) if hi > 0 else 0.0
+        k = int(rng.integers(0, len(opps)))
+        opp_label, opp_params = opps[k]
+        pb = player_spec(bot_params, *jb)
+        po = player_spec(opp_params, *jo)
+        players = (pb, po) if bot_side == 0 else (po, pb)
+        lo0 = Loadout(towers(bot_params if bot_side == 0 else opp_params))
+        lo1 = Loadout(towers(opp_params if bot_side == 0 else bot_params))
+        unk = dataclasses.replace(UnknownsConfig(), network_latency_s=lat) if lat > 0 else UnknownsConfig()
+        mc = MatchConfig(map_name=map_name, loadouts=(lo0, lo1), seed=mseed, max_round=cfg.rounds,
+                         max_ticks=int(cfg.max_minutes * 60 * TICKS_PER_S), unknowns=unk, core="cpp_full")
+        jit = (jb, jo) if bot_side == 0 else (jo, jb)
+        jobs.append(MatchJob(config=mc, players=players, tag=f"g{i}:{map_name}:bot{bot_side}:{opp_label}"))
+        metas.append(GameMeta(index=i, map_name=map_name, bot_side=bot_side, seed=mseed, opponent=opp_label,
+                              jitter=jit, latency_s=lat))
+    return jobs, metas
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# records
+# ----------------------------------------------------------------------------------------------------------------
+
+def bot_score(winner: int | None, reason: str | None, lives: tuple[int, int], bot: int,
+              adjudicate: str = "lives") -> tuple[float, bool]:
+    """(score, adjudicated) from the bot's side."""
+    if winner is not None:
+        return (1.0 if winner == bot else 0.0), False
+    if reason == "limit" and adjudicate == "lives":
+        mine, theirs = lives[bot], lives[1 - bot]
+        return (1.0 if mine > theirs else 0.0 if mine < theirs else 0.5), True
+    return 0.5, reason == "limit"
+
+
+def make_record(cfg: EvalConfig, m: GameMeta, o: Any) -> dict[str, Any]:
+    b = m.bot_side
+    score, adj = bot_score(o.winner, o.reason, o.lives, b, cfg.adjudicate)
+    rb, ro = o.reports[b] or {}, o.reports[1 - b] or {}
+    rec: dict[str, Any] = {
+        "index": m.index, "map": m.map_name, "bot_side": b, "seed": m.seed, "opponent": m.opponent,
+        "winner": o.winner, "reason": o.reason, "end_round": o.end_round, "end_tick": o.end_tick,
+        "bot_lives": o.lives[b], "opp_lives": o.lives[1 - b], "score": score, "adjudicated": adj,
+        "jitter": {"bot": list(m.jitter[b]), "opp": list(m.jitter[1 - b])}, "latency_s": m.latency_s,
+        "bot_leaks": rb.get("leaks", []), "state_hash": o.state_hash, "rejected": o.rejected,
+    }
+    br = ro.get("br")
+    if br is not None:
+        attempts = br.get("attempts", [])
+        bot_dead = o.winner == 1 - b and o.reason == "lives"
+        window = int(cfg.kill_window_s * TICKS_PER_S)
+        killer = None
+        if bot_dead:
+            before = [a for a in attempts if a["tick"] <= o.end_tick and o.end_tick - a["tick"] <= window]
+            if before:
+                killer = before[-1]["family"]
+        rec["br"] = {"finder": br.get("finder"), "verified": br.get("verified"), "attempts": attempts,
+                     "lethal_found": bool(br.get("lethal_found")), "killed_by": killer,
+                     "first_lethal_round": br.get("first_lethal_round"), "kill_thinks": br.get("kill_thinks"),
+                     "kill_forks": br.get("kill_forks"), "checkpoints": br.get("checkpoints", [])}
+    return rec
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# summary
+# ----------------------------------------------------------------------------------------------------------------
+
+def summarize(cfg: EvalConfig, records: Sequence[dict[str, Any]], *, wall_s: float = 0.0,
+              meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    x = WDL.of([r["score"] for r in records])
+    cells = []
+    for mp in cfg.maps:
+        for side in (0, 1):
+            xs = WDL.of([r["score"] for r in records if r["map"] == mp and r["bot_side"] == side])
+            cells.append({"map": mp, "side": side, **{"rate": rate(xs), "elo": elo(xs)}})
+    sides = [{"side": s, "rate": rate(WDL.of([r["score"] for r in records if r["bot_side"] == s])),
+              "elo": elo(WDL.of([r["score"] for r in records if r["bot_side"] == s]))} for s in (0, 1)]
+    by_opp: dict[str, Any] = {}
+    for lab in sorted({r["opponent"] for r in records}):
+        xo = WDL.of([r["score"] for r in records if r["opponent"] == lab])
+        by_opp[lab] = {"rate": rate(xo), "elo": elo(xo)}
+    out: dict[str, Any] = {
+        "config": _config_dict(cfg), "meta": meta or {}, "games": len(records), "wall_s": wall_s,
+        "games_per_s": len(records) / wall_s if wall_s > 0 else None,
+        "overall": {"rate": rate(x), "elo": elo(x)}, "sprt": cfg.sprt.as_dict(x), "cells": cells, "sides": sides,
+        "by_opponent": by_opp, "adjudicated": sum(1 for r in records if r["adjudicated"]),
+        "bot": _bot_summary(records), "exploitability": _exploit_summary(records),
+    }
+    return out
+
+
+def _bot_summary(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    deaths = [r["end_round"] for r in records if r["score"] == 0.0 and r["reason"] == "lives"]
+    leak_s = [t / TICKS_PER_S for r in records for (t, _rnd, _n) in r["bot_leaks"]]
+    first = [r["bot_leaks"][0][1] for r in records if r["bot_leaks"]]
+    lost_by_round: Counter[int] = Counter()
+    for r in records:
+        for (_t, rnd, n) in r["bot_leaks"]:
+            lost_by_round[(rnd - 1) // 5 * 5 + 1 if rnd > 0 else 0] += n
+    return {"deaths": len(deaths), "death_round": dict(sorted(Counter(deaths).items())),
+            "death_round_q": quantiles(deaths), "leak_events": len(leak_s), "leak_s_q": quantiles(leak_s),
+            "first_leak_round_q": quantiles(first), "games_with_leak": len(first),
+            "lives_lost_by_round_bucket": {f"{k}-{k + 4}" if k else "0": v for k, v in sorted(lost_by_round.items())}}
+
+
+def _exploit_summary(records: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    rs = [r for r in records if "br" in r]
+    if not rs:
+        return None
+    n = len(rs)
+    verified = [r for r in rs if r["br"]["verified"]]
+    killed = [r for r in rs if r["br"]["killed_by"] is not None]
+    att = [len(r["br"]["attempts"]) for r in rs]
+    att_rounds = [a["round"] for r in rs for a in r["br"]["attempts"]]
+    first = [r["br"]["first_lethal_round"] for r in verified if r["br"].get("first_lethal_round") is not None]
+    forks = [r["br"]["kill_forks"] for r in verified if r["br"].get("kill_forks") is not None]
+    return {
+        "games": n, "finders": sorted({r["br"]["finder"] for r in rs}),
+        "br_wins": sum(1 for r in rs if r["score"] == 0.0),
+        "lethal_found_frac": (sum(1 for r in verified if r["br"]["lethal_found"]) / len(verified)) if verified else None,
+        "kill_frac": len(killed) / n, "killed_by": dict(Counter(r["br"]["killed_by"] for r in killed).most_common()),
+        "attempts_per_game": sum(att) / n, "attempt_round_q": quantiles(att_rounds),
+        "attempt_families": dict(Counter(a["family"] for r in rs for a in r["br"]["attempts"]).most_common(8)),
+        "kill_round": dict(sorted(Counter(r["end_round"] for r in killed).items())),
+        #: verified finders: the round of the first predicted kill, and the share of attempts that killed (a
+        #: predicted kill the bot survived = a reaction or purchase the finder's defender model does not make)
+        "first_lethal_round_q": quantiles(first),
+        "attempt_success": (len(killed) / sum(att)) if sum(att) else None,
+        "forks_per_game": (sum(forks) / len(forks)) if forks else None,
+    }
+
+
+def _config_dict(cfg: EvalConfig) -> dict[str, Any]:
+    d = dataclasses.asdict(cfg)
+    d["maps"] = list(cfg.maps)
+    return d
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# run
+# ----------------------------------------------------------------------------------------------------------------
+
+def git_commit(root: str | Path | None = None) -> str:
+    try:
+        out = subprocess.run(["git", "-C", str(root or Path(__file__).resolve().parents[2]), "rev-parse", "--short",
+                              "HEAD"], capture_output=True, text=True, timeout=10)
+        return out.stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def evaluate(cfg: EvalConfig, gd: Any = None, progress: Callable[[str], None] | None = None) -> dict[str, Any]:
+    """Run the evaluation (see the module docstring); returns :func:`summarize` plus ``records``."""
+    from bloonsim.match.pool import run_matches
+
+    if gd is None:
+        from bloonsim.data.gamedata import load_game_data
+
+        gd = load_game_data()
+    block = cfg.block
+    batch = max(1, math.ceil(max(cfg.batch, 1) / block)) * block
+    max_games = max(1, math.ceil(cfg.max_games / block)) * block
+    _check_nested(cfg)
+    flags = [f.strip() for f in (cfg.ablate or "").split(";") if f.strip()]
+    cfg_bs = [dataclasses.replace(cfg, bot=variant_spec(cfg.bot, f), ablate=None) for f in flags]
+    records: list[dict[str, Any]] = []
+    rec_bs: list[list[dict[str, Any]]] = [[] for _ in cfg_bs]
+    loadouts: dict[str, tuple[str, ...]] = {}
+    t0 = time.perf_counter()
+    decision = None
+    while len(records) < max_games:
+        n = min(batch, max_games - len(records))
+        jobs, metas = build_jobs(cfg, gd, len(records), n, loadouts)
+        for cb in cfg_bs:  # the same games (seed, map, side, jitter, opponent) with the flags flipped
+            jobs = jobs + build_jobs(cb, gd, len(records), n, loadouts)[0]
+        outs = run_matches(jobs, workers=cfg.workers, gd=gd, check_fraction=cfg.check_fraction,
+                           timeout=cfg.timeout_s)
+        records.extend(make_record(cfg, m, o) for m, o in zip(metas, outs[:n]))
+        for k, cb in enumerate(cfg_bs):
+            rec_bs[k].extend(make_record(cb, m, o) for m, o in zip(metas, outs[n * (k + 1):n * (k + 2)]))
+        if cfg_bs:  # SPRT per variant on its pairs; stop when every variant is decided
+            xs = [(f, pair_wdl(records, rb)) for f, rb in zip(flags, rec_bs)]
+            ds = [cfg.sprt.decide(x) for _, x in xs]
+            decision = "all decided" if all(ds) else None
+            line = "; ".join(f"{f}: pairs {x.w}-{x.d}-{x.l} Elo {fmt_elo(elo(x))} LLR {cfg.sprt.llr(x):+.2f}"
+                             + (f" -> {d}" if d else "") for (f, x), d in zip(xs, ds))
+            xb = WDL.of([r["score"] for r in records])
+            line = f"base {xb.w}-{xb.d}-{xb.l} Elo {fmt_elo(elo(xb))}; " + line
+        else:
+            x = WDL.of([r["score"] for r in records])
+            decision = cfg.sprt.decide(x)
+            line = (f"{x.w}-{x.d}-{x.l} Elo {fmt_elo(elo(x))}, LLR {cfg.sprt.llr(x):+.2f} "
+                    f"{cfg.sprt.bounds[0]:+.2f}..{cfg.sprt.bounds[1]:+.2f}" + (f" -> {decision}" if decision else ""))
+        if progress is not None:
+            progress(f"[{time.perf_counter() - t0:7.1f}s] {len(records)} games: {line}")
+        if decision and cfg.sprt_stop:
+            break
+    wall = time.perf_counter() - t0
+    meta = {"date": _dt.date.today().isoformat(), "commit": git_commit(), "stopped_by": decision or "max_games",
+            "batch": batch, "max_games": max_games, "workers": cfg.workers}
+    out = summarize(cfg, records, wall_s=wall, meta=meta)
+    out["records"] = records
+    if cfg_bs:
+        out["ablations"] = [_ablation(cfg, f, cb, records, rb, meta) for f, cb, rb in zip(flags, cfg_bs, rec_bs)]
+        out["games_per_s"] = (1 + len(cfg_bs)) * len(records) / wall if wall > 0 else None
+    return out
+
+
+def _ablation(cfg: EvalConfig, flag: str, cfg_b: EvalConfig, records: Sequence[dict[str, Any]],
+              rec_b: Sequence[dict[str, Any]], meta: dict[str, Any]) -> dict[str, Any]:
+    vs = summarize(cfg_b, rec_b, meta=meta)
+    x = pair_wdl(records, rec_b)
+    diffs = [b["score"] - a["score"] for a, b in zip(records, rec_b)]
+    mean = sum(diffs) / len(diffs)
+    sd = math.sqrt(sum((d - mean) ** 2 for d in diffs) / max(1, len(diffs) - 1))
+    half = Z95 * sd / math.sqrt(len(diffs))
+    return {"flag": flag, "variant": cfg_b.bot, "variant_summary": vs, "pairs": rate(x), "pair_elo": elo(x),
+            "sprt": cfg.sprt.as_dict(x), "mean_score_diff": mean, "mean_score_diff_ci": [mean - half, mean + half],
+            "records": list(rec_b)}
+
+
+def _check_nested(cfg: EvalConfig) -> None:
+    """Matches run on ``run_matches`` worker processes; a decision player with ``fork_workers > 0`` would start its
+    own fork pool inside each of them (nested pools oversubscribe the cores). Refused unless ``workers == 0``."""
+    if cfg.workers == 0:
+        return
+    from bloonsim.decision.config import preset
+
+    for text in [cfg.bot, cfg.opponent] + [variant_spec(cfg.bot, f) for f in (cfg.ablate or "").split(";")
+                                            if f.strip()]:
+        for _, params in parse_spec(text):
+            if params.get("kind") == "search" and preset(params["preset"]).fork_workers > 0:
+                raise ValueError(f"{text!r} has fork_workers > 0: nested fork pools inside run_matches workers; "
+                                 "use fork_workers=0 (the default) or workers=0")
+
+
+def pair_wdl(base: Sequence[dict[str, Any]], variant: Sequence[dict[str, Any]]) -> WDL:
+    """Paired comparison on common games: the variant "wins" a pair when it scored more than the base on the same
+    game (seed, map, side, jitter, opponent), "loses" when less, "draws" when equal."""
+    w = d = l = 0  # noqa: E741
+    for a, b in zip(base, variant):
+        if b["score"] > a["score"]:
+            w += 1
+        elif b["score"] < a["score"]:
+            l += 1  # noqa: E741
+        else:
+            d += 1
+    return WDL(w, d, l)
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# markdown
+# ----------------------------------------------------------------------------------------------------------------
+
+def to_markdown(s: dict[str, Any], title: str | None = None) -> str:
+    c, m = s["config"], s["meta"]
+    j = c["jitter"]
+    sp = s["sprt"]
+    ov = s["overall"]
+    lines = [f"### {title or c['bot'] + ' vs ' + c['opponent']}", "",
+             f"{m.get('date', '?')}, commit `{m.get('commit', '?')}`, seed {c['seed']}, {s['games']} games "
+             f"({len(c['maps'])} maps x 2 sides per block, batch {m.get('batch')}, max {m.get('max_games')}), "
+             f"rounds {c['rounds'] or 'unlimited'} / {c['max_minutes']:g} min (adjudication: {c['adjudicate']}, "
+             f"{s['adjudicated']} games adjudicated), maps {', '.join(c['maps'])}.",
+             f"Jitter per player: decision period U{{{j['period'][0]}..{j['period'][1]}}} ticks"
+             f"{', random phase' if j['phase'] else ''}, reaction delay U{{{j['delay'][0]}..{j['delay'][1]}}} ticks"
+             + (f", network latency U[{j['latency_s'][0]:g}, {j['latency_s'][1]:g}] s" if j["latency_s"][1] > 0
+                else ", no network latency") + ".",
+             "",
+             f"**Overall: {fmt_rate(ov['rate'])} (W-D-L, score [95% CI]), Elo {fmt_elo(ov['elo'])}.** "
+             f"SPRT elo0 {sp['elo0']:g} / elo1 {sp['elo1']:g}, alpha {sp['alpha']:g} beta {sp['beta']:g}: LLR "
+             f"{sp['llr']:+.2f} in [{sp['lower']:+.2f}, {sp['upper']:+.2f}] -> "
+             f"**{sp['decision'] or 'undecided'}** (stopped by {m.get('stopped_by', '?')}).",
+             "", "| map | side | W-D-L score [95% CI] | Elo [95% CI] |", "|---|---|---|---|"]
+    for cell in s["cells"]:
+        lines.append(f"| {cell['map']} | {cell['side']} | {fmt_rate(cell['rate'])} | {fmt_elo(cell['elo'])} |")
+    for sd in s["sides"]:
+        lines.append(f"| all | {sd['side']} | {fmt_rate(sd['rate'])} | {fmt_elo(sd['elo'])} |")
+    if len(s["by_opponent"]) > 1:
+        lines += ["", "| opponent | W-D-L score [95% CI] | Elo [95% CI] |", "|---|---|---|"]
+        lines += [f"| {k} | {fmt_rate(v['rate'])} | {fmt_elo(v['elo'])} |" for k, v in s["by_opponent"].items()]
+    b = s["bot"]
+    lines += ["", f"Bot deaths {b['deaths']}/{s['games']}, death round {b['death_round'] or '-'} (q10/50/90 "
+                  f"{b['death_round_q'] or '-'}); leaks in {b['games_with_leak']} games, leak time q10/50/90 "
+                  f"{_q(b['leak_s_q'], 's')}, first-leak round q10/50/90 {b['first_leak_round_q'] or '-'}; lives "
+                  f"lost by round {b['lives_lost_by_round_bucket'] or '-'}."]
+    ex = s.get("exploitability")
+    if ex:
+        lf = ex["lethal_found_frac"]
+        lines += ["", f"Exploitability ({', '.join(ex['finders'])}): best response won {ex['br_wins']}/{ex['games']}; "
+                      f"kill by an attempt (bot dead within {c['kill_window_s']:g} s of it) in "
+                      f"{100 * ex['kill_frac']:.0f}% of games"
+                      + (f", lethal rush predicted in {100 * lf:.0f}% (first predicted kill round q10/50/90 "
+                         f"{ex['first_lethal_round_q'] or '-'}, {ex['forks_per_game'] or 0:.0f} finder forks/game)"
+                         if lf is not None else
+                         " (greedy stub: no lethality prediction)")
+                      + f"; killing families {ex['killed_by'] or '-'}, kill rounds {ex['kill_round'] or '-'}; "
+                        f"{ex['attempts_per_game']:.1f} attempts/game (rounds q10/50/90 {ex['attempt_round_q']}"
+                        + (f", {100 * ex['attempt_success']:.0f}% of attempts killed"
+                           if ex["attempt_success"] is not None else "") + "), "
+                        f"families tried {ex['attempt_families']}."]
+    for ab in s.get("ablations") or ():
+        vs, ps = ab["variant_summary"], ab["sprt"]
+        lo, hi = ab["mean_score_diff_ci"]
+        lines += ["", f"**Ablation `{ab['flag']}`** (`{ab['variant']}` on the same {s['games']} games): variant vs "
+                      f"opponent {fmt_rate(vs['overall']['rate'])}, Elo {fmt_elo(vs['overall']['elo'])}; pairs "
+                      f"variant-better / equal / worse {ab['pairs']['w']} / {ab['pairs']['d']} / {ab['pairs']['l']}, "
+                      f"pair Elo {fmt_elo(ab['pair_elo'])}, mean score difference {ab['mean_score_diff']:+.3f} "
+                      f"[{lo:+.3f}, {hi:+.3f}]; SPRT on the pairs: LLR {ps['llr']:+.2f} in "
+                      f"[{ps['lower']:+.2f}, {ps['upper']:+.2f}] -> **{ps['decision'] or 'undecided'}**.",
+                  "", "| map | side | variant W-D-L score [95% CI] | variant Elo [95% CI] |", "|---|---|---|---|"]
+        lines += [f"| {c['map']} | {c['side']} | {fmt_rate(c['rate'])} | {fmt_elo(c['elo'])} |" for c in vs["cells"]]
+    if s.get("games_per_s"):
+        lines += ["", f"Wall {s['wall_s']:.0f} s, {s['games_per_s']:.3f} games/s on {m.get('workers') or 'all'} "
+                      f"workers."]
+    return "\n".join(lines)
+
+
+def _q(q: list[float] | None, unit: str) -> str:
+    return "-" if not q else "/".join(f"{v:.0f}" for v in q) + f" {unit}"

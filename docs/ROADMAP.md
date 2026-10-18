@@ -316,6 +316,21 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   Elo ± 95 % CI per map and side and the exploitability summary, stops by SPRT, and the tables in
   `docs/decision/DESIGN.md` §5 are replaced by its output. Depends on: nothing to start; B11 to evaluate the full
   player; D6 makes it cheaper.
+  **Harness landed 2026-10-18** (`bloonsim/eval/`, `tools/evaluate.py`, tests `tests/decision/test_evaluate.py`):
+  any bot spec (scripted, `search[:preset]`, a `module:function` factory) against `br` (best-response rusher: an
+  eco line plus the B8 kill finder aimed at the bot's board; `br:legacy` = the old kill check, `br:greedy` = a
+  no-simulation fallback stub), `exploiters[:name]` (`bloonsim/eval/exploiters.json`), scripted strategies (smoke)
+  or `replay:` (interface stub); per-game seeds, decision period / phase / reaction delay draws per player, optional
+  `network_latency_s`, complete map x side blocks on the strict C++ pool with native observations; Wilson and Elo
+  95 % intervals per map and side, SPRT at batch boundaries, bot death and leak distributions, exploitability summary
+  (best-response win rate, predicted and realised kills, first predicted kill round, killing rush families);
+  ablation mode (`--ablate "vuln_finder=0;kill_finder=0"`: the same games per variant, paired W-D-L, pair Elo, SPRT
+  on the pairs); markdown + JSON. DESIGN §5 now holds its output. Still open: belief noise is not randomised (needs a
+  B4b hook); reaction delay and decision period are drawn once per match (the pool stamps a player's actions with one
+  delay); the sim has no lagging view of the opponent field, so observation latency cannot be sampled; the best
+  response is one fixed finder configuration (not a search over exploiters, D3); a decision-player game costs
+  5-15 min of one core, so the first runs are 20 games per arm and their intervals are wide; human replay opponents
+  wait for D5.
 - [x] **B1 Horizon from bloon speed** (`a5a354b`, `c82bde5`, tests in `tests/decision/test_decision_horizon.py`;
   review 2 §2.1). `decision/search.py` `_breaks` read only `dead` and `lives_lost`, so a fork that ended before the
   rush resolved counted as held (threat) or not lethal (kill). Fixed: horizon from the slowest rush bloon's remaining

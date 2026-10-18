@@ -47,7 +47,7 @@ Observation (incl. own_field_sends: the opponent's waves on our track)
 | `belief.py` | Opponent cash as an interval from the exact income model (payouts, eco, farms, banks and interest, discounts), tightened by observed spending and inferred sends; eco; banks; powers and cooldowns from activations; queued sends kept and paid; the opponent field seen with a view latency. Invariant, tested: the interval contains the true cash at every income tick. | in flight on branch `dec-belief` (B4b) |
 | `checkpoints.py` `reserve_schedule` | R(t) per checkpoint: what we must hold (cash or defence) at t so that the rush the opponent can afford by banking until calendar round r is held; built on `analysis/eco.py` `max_cash_at` / `latest_safe_buy`. Consumed by the vulnerability finder and the planner. | in flight on branch `dec-belief` (B2) |
 | `lines.py`, `planner.py` | A line = the eco/build sequence (eco sends, buys, upgrades, sells, power uses, with timing) as a searched object; the `meta` script is its initial point. Hard constraint: no hole against a best-response opponent now or at any checkpoint; objective: income and board strength against the opponent's best line. Re-planned in the match when the belief or the board changes. | in flight on branch `dec-plan` (B10, B11) |
-| `bloonsim/eval/`, `tools/evaluate.py` | Opponents: best-response searchers and exploiters; scripted pool only as a smoke test. Randomisation (map, side, seed, jitter, reaction delay, belief noise); Wilson / Elo CIs, SPRT, an exploitability summary. Replaces the §5 tables. | in flight on branch `dec-eval` (B5) |
+| `bloonsim/eval/`, `tools/evaluate.py` | Opponents: best-response searchers and exploiters; scripted pool only as a smoke test. Randomisation (map, side, seed, jitter, reaction delay, belief noise); Wilson / Elo CIs, SPRT, an exploitability summary. Replaces the §5 tables. | harness on branch `dec-eval` (B5): `br` (kill finder aimed at the bot), exploiter pool, jitter, Wilson / Elo / SPRT, exploitability summary, ablation mode; no belief noise yet (§5) |
 
 Inputs from outside the decision layer: opening books, send-timing distributions, human reaction delays and opponent
 priors from the replay dataset (branch `data-replays`, ROADMAP D5; priors order the search, they never license a
@@ -598,40 +598,80 @@ its result applies at `t + latency_ticks` (default 30 = 0.5 s); the base plan ac
 bot acts at least every 0.1 s. Results do not depend on wall time: tournaments run thinks inline, many matches in
 parallel; `latency.py` measures the same thinks on the persistent pool.
 
-## 5. Results (2026-10-16, seed 1, both sides = as player 0/host/left and as player 1)
+## 5. Results (evaluation harness, ROADMAP B5)
 
-**These tables are not evidence.** Scripted matches are deterministic: seeds 1 and 2 gave identical results, so
-each row is one deterministic outcome per (map, side) with zero variance, and the 10 games per row are 5 maps x 2
-sides, not samples. A 6-4 vs 5-5 difference cannot rank configurations. They were also measured before the
-horizon fix of §1 (blimp threats were judged held, blimp kills never found) and before lives/powers came from the
-Observation. Stochastic evaluation (decision jitter, reaction delay, model noise, map and side stratification)
-with sequential tests (SPRT / Elo with confidence intervals) is Phase B item 5 of `docs/ROADMAP.md`; until then the
-rows below are a record of what was run, not a ranking.
+The deterministic 10-game tables that stood here (2026-10-16: 5 maps x 2 sides, one outcome per cell, zero
+variance, measured before the horizon fix) are replaced by the output of `tools/evaluate.py` (`bloonsim/eval/`):
+every game has its own seed and per-player jitter draws (decision period U{4..8} ticks with a random phase,
+reaction delay U{0..12} ticks), games come in complete blocks of the 5 competitive maps (park, the_rift, offside,
+shipwreck, hydro_dam) x 2 sides, the strict C++ pool runs them (native observations, a Python tick fails the run),
+and the statistics are Wilson 95 % intervals on the score, Elo with the interval mapped from Wilson, and a Wald SPRT
+(H0 Elo <= 0, H1 Elo >= 50, alpha = beta = 0.05) at batch boundaries. Assumptions in `bloonsim/eval/stats.py`;
+draws count half; Elo with `*` is clamped (all wins or all losses), its open end is printed as +-inf.
 
-**vs `meta`, 5 competitive maps (park, the_rift, offside, shipwreck, hydro_dam), 10 games per row**
+**Caveats for every number below.** 20 games per arm (2 blocks): intervals are +-150 Elo wide, and no SPRT
+decided. Run 2026-10-18 on a machine shared with three other agents (16 match workers, wall times inflated); the
+thinks run inline in the match process (`fork_workers = 0`: no nested fork pools inside the `run_matches`
+workers; the harness refuses `fork_workers > 0` there). They measure, they do not rank: rerun with more games on a
+quiet machine before acting on a difference.
 
-| SearchPlayer config | W-L | Note |
-|---|---|---|
-| baseline: meta vs meta | 50% by symmetry (player 0 wins 38%) | 10 maps x 2 seeds |
-| v1: break tolerance 3% of lives, kill margin 0.35 | 3-7 | over-defends: 20-33 defence orders, ends 100-250 income behind |
-| v2: tolerance 30%, plan-step discount, kill baseline, margin 0.35 | 5-5 | |
-| v2 + save-for-kill (20 s) | 4-6 | |
-| **v2 + kill margin 0.15 (= default)** | **6-4** | park 2-0, the other four maps 1-1 each |
+**Current decision player (commit `aa65031` = main `b104f9a` + harness; `search` = `SearchConfig()` defaults:
+kill finder, vulnerability finder with the reaction policy, belief "interval"), 20 games per opponent, seed 1**
 
-Default on swamp (not in the five): 0-1. Meta on the other four maps was not run (time cap; one game takes
-10-30 min with inline thinks).
+Command: `tools/evaluate.py --bot search --opponent <opp> --ablate "vuln_finder=0;kill_finder=0" --max-games 20
+--batch 10 --workers 16 --seed 1 --no-sprt-stop` (full output with per-map tables and every game record:
+`docs/decision/results/ablation_vs_<opp>.md` / `.json`).
 
-**vs the rest of the pool, default config, 10 maps x 2 sides (`docs/decision/results/res_final.jsonl`)**
+| Opponent | W-D-L | score [95% CI] | Elo [95% CI] | bot deaths (rounds) |
+|---|---|---|---|---|
+| `meta` | 10-0-10 | 50% [30, 70] | +0 [-148, +148] | 10/20 (19: 5, 20: 2, 32: 3) |
+| `checkpoint_banker` | 19-0-1 | 95% [76, 99] | +512 [+204, +819] | 1/20 (14) |
 
-| Opponent | SearchPlayer | meta (baseline) |
-|---|---|---|
-| easy | 20-0 | 20-0 (2 seeds: 40-0) |
-| pool:meta_v0 | 20-0 | 40-0 |
-| pool:early_rush | 20-0 | 40-0 |
-| pool:greedy_farm | 20-0 | 40-0 |
-| pool:eco_rush | **16-4 (80%)** | 29-11 (72%) |
+Against `meta` the bot loses half its games, mostly at rounds 19-20 (meta's round-18 MOAB and the round-19/20
+follow-up) and at 32; by map and side the outcomes split (shipwreck 0-4, park side 0 0-2, offside 4-0).
 
-Losses: cards 2, swamp 2 (all vs eco_rush). The first five-map run of v1 had 9-0-1 vs eco_rush.
+**Ablation (same 20 games per opponent, one flag flipped; pairs = variant better / equal / worse on the same game)**
+
+| Opponent | variant | variant W-D-L | pairs | pair Elo [95% CI] | mean score diff [95% CI] |
+|---|---|---|---|---|---|
+| `meta` | `vuln_finder=0` (legacy threat check + scripted reflexes) | 9-0-11 | 1 / 17 / 2 | -17 [-165, +131] | -0.05 [-0.22, +0.12] |
+| `meta` | `kill_finder=0` (legacy kill check) | 8-0-12 | 1 / 16 / 3 | -35 [-183, +114] | -0.10 [-0.30, +0.10] |
+| `checkpoint_banker` | `vuln_finder=0` | 18-0-2 | 0 / 19 / 1 | -17 [-165, +131] | -0.05 [-0.15, +0.05] |
+| `checkpoint_banker` | `kill_finder=0` | 19-0-1 | 0 / 20 / 0 | +0 [-148, +148] | 0.00 |
+
+Reading: neither finder changes the result of more than 4 of 20 games against these opponents; the point
+estimates lean towards the new finders (the legacy variants lose 1-2 more games), with intervals that cover zero.
+Outcomes are dominated by map and side: most pairs have the same result although at most 3 of 20 pairs ended in
+the same final state (the flags do change the games; with the kill finder off the bot kills `checkpoint_banker`
+1-5 rounds earlier or later).
+
+**Best-response opponent (`br`: the meta eco line without its scripted rushes, the kill finder aimed at the
+bot's board every 3 s, scripted power reflexes).** The 20-game ablation against `br` on the current defaults was
+not run (stopped to free the shared machine). Earlier runs, for the record:
+
+| Bot (commit) | Opponent | games | W-D-L | Elo [95% CI] | SPRT |
+|---|---|---|---|---|---|
+| decision player before the kill finder (`f11615d`) | `br:greedy` (fallback stub, no simulation) | 100 | 66-0-34 | +115 [+44, +187] | H1 |
+| decision player before the kill finder (`f11615d`) | `meta` | 100 | 49-0-51 | -7 [-75, +61] | undecided |
+| decision player with kill finder, before belief (`9504b45`) | `br` | 20 (stopped) | 14-0-6 | +147 [-13, +308] | undecided |
+| `meta` (scripted) | `br` | 8 | 5-0-3 | +89 [-142, +320] | - |
+| meta build cut after round 5 (planted weakness) | `br` | 8 | 0-0-8 | -492* [-inf, -127] | - |
+
+Exploitability against the planted weakness (`tests/decision/test_evaluate.py`): the kill finder predicted a robust
+kill in 62 % of the games (first predicted kill round 8-14) and the bot died to one of its rushes in 62 %; against
+the full meta build the first predicted kill comes at round 17+ and only 38 % of games end in a kill. Against the
+pre-kill-finder decision player (`br:greedy`, 100 games) the stub won 34, 23 % of games ended within 60 s of one
+of its rushes (RainbowGroup 12, CeramicSpaced 5, CeramicGroup 4, ZebraGroup 2).
+
+Throughput (2026-10-18, loaded machine, 16 workers): decision player vs scripted 0.04-0.07 games/s (5-15 min of
+one core per game; base and two variants counted); decision player vs `br` 0.02-0.06 games/s (both sides fork);
+scripted vs scripted full games 1.25 games/s (meta vs meta, 48 games). Native observations make scripted matches
+much faster; decision-player games are dominated by the inline thinks.
+
+Not randomised yet: belief / model noise (no hook in `decision/belief.py`); per-action reaction delay and
+within-match decision-period changes (the pool stamps all of a player's actions with one delay, the period is a
+per-match draw); observation latency (the sim reads the opponent's authoritative field: no lagging mirror;
+`--latency` samples `UnknownsConfig.network_latency_s`, the command delivery latency, off in the runs above).
 
 **Latency** (`python -m bloonsim.decision.latency park meta 12 15`, 15-worker pool, park vs meta to round 13):
 
