@@ -4,30 +4,33 @@
 // a spotter search inside a weapon) take the next vector of the stack, so a caller's buffer is never clobbered.
 // thread_local keeps independent Sims on different threads apart (the GIL is held today; C4 wants to release it).
 #pragma once
-#include <deque>
+#include <memory>
 #include <vector>
 
 namespace fs {
 
+// [C4a] one thread_local per element type holding the stack and its depth (one TLS lookup per lease; the lease keeps
+// the pool pointer for its release); the vectors are heap-held so their addresses survive the stack's growth
+template <class T>
+struct ScratchPool {
+    std::vector<std::unique_ptr<std::vector<T>>> p;
+    size_t d = 0;
+};
+
 template <class T>
 struct Scratch {
-    static std::deque<std::vector<T>>& pool() {
-        static thread_local std::deque<std::vector<T>> p;
-        return p;
+    static ScratchPool<T>& pool() {
+        static thread_local ScratchPool<T> sp;
+        return sp;
     }
-    static size_t& depth() {
-        static thread_local size_t d = 0;
-        return d;
-    }
+    ScratchPool<T>* sp;
     std::vector<T>* v;
-    Scratch() {
-        auto& p = pool();
-        size_t& d = depth();
-        if (d == p.size()) p.emplace_back();
-        v = &p[d++];
+    Scratch() : sp(&pool()) {
+        if (sp->d == sp->p.size()) sp->p.emplace_back(new std::vector<T>());
+        v = sp->p[sp->d++].get();
         v->clear();
     }
-    ~Scratch() { depth()--; }
+    ~Scratch() { sp->d--; }
     Scratch(const Scratch&) = delete;
     Scratch& operator=(const Scratch&) = delete;
     std::vector<T>& operator*() { return *v; }
