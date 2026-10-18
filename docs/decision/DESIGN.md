@@ -300,6 +300,8 @@ following the script: a fix made of the line's next open steps (the fix search's
 reserved and eco stops until they are bought); no fix: the current eco window keeps the next two steps' cost in
 reserve until the next checkpoint round (replacing the blanket eco pause). Extra purchases (an upgrade off the
 line, a new tower) stay defence orders. Every change is logged in the decision trace (`orders`, `report()["plan"]`).
+Arena specs: `search:planner` (searches on, line between threats), `search:off,planner=1` (the stored line alone,
+no thinks), `search:default` (unchanged scripted path).
 `Planner.reserve_fn(obs)` / `LineMixin.line_reserve_fn` is the hook for the checkpoint reserve schedule
 (`decision.checkpoints.reserve_schedule`, agent dec-belief): an extra reserve applied to every window.
 

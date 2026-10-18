@@ -54,6 +54,10 @@ def test_multi_window_line_json_and_validation():
     assert not two.is_plain()
     assert two.window(11) is w0 and two.window(12).reserve == 300.0
     assert line_from_dict(json.loads(json.dumps(line_to_dict(two)))) == two
+    from bloonsim.decision.lines import line_diff
+
+    d = line_diff(line, two)
+    assert d[0].startswith("eco: ") and "keep $300" in d[0] and d[1].startswith("step 1 ") and len(d) == 2
     with pytest.raises(ValueError):
         replace(line, eco=(EcoWindow(3, w0.policy),))  # the first window must start at round 0
 

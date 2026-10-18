@@ -161,6 +161,20 @@ class Line:
         return f"{self.name} [{self.map_name or 'any'}] eco: {eco}; first steps: {steps}"
 
 
+def line_diff(a: Line, b: Line) -> list[str]:
+    """What ``b`` changes against ``a`` (same build order): eco windows and every step whose triggers or slot
+    differ, e.g. ``"step 12 upgrade chip1.0: r8-9 -> r7-8"``."""
+    out: list[str] = []
+    if a.eco != b.eco:
+        out.append("eco: " + ", ".join(f"r{w.from_round}+{'' if w.policy.enabled else ' off'}"
+                                       f"{f' start r{w.policy.start_round}' if w.policy.start_round else ''}"
+                                       f"{f' keep ${w.reserve:.0f}' if w.reserve else ''}" for w in b.eco))
+    for i, (x, y) in enumerate(zip(a.build, b.build)):
+        if x != y:
+            out.append(f"step {i} {_step_label(x)} -> {_step_label(y).split('@', 1)[1]}")
+    return out
+
+
 def _step_label(s: LineStep) -> str:
     what = f"{s.kind} {s.tower or s.ref}" + (f".{s.path}" if s.kind == "upgrade" else "")
     when = f"r{s.min_round}" + (f"-{s.by_round}" if s.by_round is not None and s.by_round != s.min_round else "")
