@@ -567,7 +567,8 @@ def test_random_power_stream(gd, cfull, nset, seed, map_):
     _submit(m, r, acts)
     _lockstep(m, r, 3000, 1)
     assert r.python_ticks == 0
-    assert set(_accepted_powers(m.state)) >= {"TowerPower_Boost", "TrackPower_RedHotSpikes"}
+    acc = set(_accepted_powers(m.state))  # [package 8] the pool holds every Bloon power too
+    assert len(acc) >= 10 and {n.split("_")[0] for n in acc} >= {"TowerPower", "TrackPower", "BloonPower"}, acc
 
 
 @pytest.mark.slow

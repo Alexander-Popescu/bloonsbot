@@ -827,7 +827,22 @@ effects, Mega Boost pass / refusals, state round trips with an in-flight `bloon_
 with every Bloon power), `tests/powers/test_bloon_powers.py` (routing: every Bloon power native, empty Regen history
 and overlapping speed modifiers digest-equal, an unreadable filter refused).
 
-**Throughput.** BENCH_PLACEHOLDER
+**Throughput.** Strict C++ `Rollout` over the whole zoo (2400 ticks, both players' activations, digest off) vs the
+Python engine on its first 600 ticks, one process, Apple clang 17 build:
+
+| zoo | C++ ticks/s | Python ticks/s | ratio |
+|---|---|---|---|
+| `power_meta` (Tower Boost + Red Hot Spikes) | 30,600 | 775 | x39 |
+| `power_bloon` (round 26, every Bloon power, sends) | 30,600 | 742 | x41 |
+| `power_bloon2` (round 32, tiers 3) | 19,900 | 625 | x32 |
+| `power_mega` (two Mega Boost passes) | 58,700 | 587 | x100 |
+| `power_eco` | 149,700 | 1,688 | x89 |
+
+A field with a TargetingFilter spawn modifier (a dict param) or any bloon status keeps the GIL (`nogil_field`), as
+before. Acceptance: `tools/train_smoke.py --matches 12 --workers 6 --maps hydro_dam,park,mine,interchange,swamp,
+the_rift --rounds 7 --seed 111 --check-digests --tower-powers` exits 0 (9,380 aggregate ticks/s, 2 Python checks
+digest-equal, Tower Boost activations native); with `--rounds 9` or `10` job `meta:hydro_dam:117` stops at tick
+11880 on a refused Apprentice UpgradeTower (package 3's task layer), not on a power.
 
 ### 9.11 Tower coverage sweep (2026-10-18, branch `cpp-sweep`)
 
