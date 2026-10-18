@@ -629,43 +629,46 @@ require_native=True)`, forks inside `strict_native()` / `KillFinder(require_nati
   farms and banks, latest round start). With `bank_rounds` = k > 0 the projection starts k rounds before the
   checkpoint ("they bank from round r - k"); with 0 it is the belief's bound at the checkpoint. `"true"` = exact
   `analysis.eco.max_cash_at` on the true state from the bank round (diagnostic).
-* *Rushes* (`adversary_rushes`): the rush lattice of `decision.rushes.enumerate_for_state` (agent dec-kill): every
-  affordable composition (homogeneous and complementary pairs, camo / regrow), `allout` / `spaced:2`, Bloon Boost
-  `first` / `mid` when the opponent's power allows, exact purchase ticks, at the full cash fraction, ordered by the
-  lattice's prior (round-robin over threat tag sets), 24 plans per checkpoint.
-* *Forks*: `decision.killfinder.KillFinder.run` on the line's board: the plan's exact purchase and boost ticks, the
-  attacker paying with the bound, the B1 horizon, verdict kill / held / unresolved. The line reacts with its powers
-  (Tower Boost at the first spawn, Red Hot Spikes before the leak) and with **purchases**: `reaction_buys` gives
-  its next open build steps (economy towers skipped, in order, at most 4) that its cash pays for, submitted into the
-  finder's base rollout 1 s after the checkpoint (every fork, a clone, carries them). That is what the line player's
-  reactive defence does on a leak, and it is how cash kept in reserve counts. The search stops at the first kill.
-* *Verdict*: broken when the worst plan kills the line, takes more than 30 % of its lives, or is unresolved. A
-  checkpoint not reached because the line died is broken.
+* *Verdict*: the vulnerability finder (agent dec-vuln; `decision.vulnfinder.find_vulnerabilities`, the same call
+  the live player's threat think makes). Candidates: `vulnfinder.opponent_plans` (the rush lattice of
+  `decision.rushes` for the opponent: complementary pairs, camo / regrow, `allout` / `spaced:2`, Bloon Boost at its
+  exact tick inside the belief's boost window), 16 plans in the lattice's prior order. Forks: strict native
+  (`VulnForker`, the kill finder's machinery on our field, the opponent paying with the bound, the B1 horizon); the
+  line reacts through its `decision.reactions.ReactionPolicy` (`ReactionConfig.from_script` of the line: Tower
+  Boost, Red Hot Spikes with the line's keep-last rules, sell-and-upgrade, targeting, abilities), plus the line's
+  own next open steps offered as emergency buys (`reaction_buys`: prefixes of the next build steps the cash it holds
+  pays for; that is how cash kept in reserve counts). Budget 32 forks per checkpoint. Held = the finder's report is
+  safe: every plan held by the armed reaction set with at most 10 % of our lives lost (`SearchConfig.vuln_tolerance_frac`)
+  plus the no-rush baseline's natural leaks. A Python tick is a `PlanError`. A checkpoint not reached because the
+  line died is broken.
 
 **R(t)** (`EvalConfig.respect_reserve`, default on): the line under evaluation is played by a `SearchPlayer` with
 its threat / kill thinks off and `checkpoint_reserve` on (`planner.line_player`): eco keeps
-`checkpoints.reserve_at` of the schedule `reserve_schedule` computes every 10 s (forks on the belief state), and a
-checkpoint the board does not hold makes its plan steps a defence order. Off: the plain `LinePlayer`.
+`checkpoints.reserve_at` of the schedule `reserve_schedule` computes every 10 s, and a checkpoint the board does not
+hold makes its plan steps a defence order. With the thinks off the schedule judges checkpoints with its legacy
+homogeneous forks (`reserve_schedule(judge=...)` with `vulnfinder.checkpoint_judge` needs the live reaction policy,
+which only runs with the thinks on: preset `planner` in the match). Off: the plain `LinePlayer`.
 
 Score (`LineEval.key`, lexicographic): broken checkpoints; their violation (lives lost beyond the tolerance, at
-least 1 per broken checkpoint, a death = lives + 1: the gradient toward feasibility); eco advantage (`cash + 20 x
-income` of the line minus the opponent's at rounds 13/22/30, mean over the adversary and eco trajectories); win
-rate over the three trajectories (a lives lead at the round limit counts as a win).
+least 1 per broken checkpoint, a death = lives + 1; the finder stops a fork at the break, so a break short of death
+counts its overshoot only); eco advantage (`cash + 20 x income` of the line minus the opponent's at rounds 13/22/30,
+mean over the adversary and eco trajectories); win rate over the three trajectories (a lives lead at the round limit
+counts as a win).
 
-**How hard is the constraint?** The meta line (without its rushes) on park / the_rift, 9 checkpoints:
+**How hard is the constraint?** The meta line (without its rushes), plain, 9 checkpoints, vulnerability-finder
+verdicts (lives lost / tolerance incl. natural leaks; "dead" = 150):
 
-| Adversary cash | park: broken, worst cash bound vs real | the_rift: broken |
+| Adversary cash | park | the_rift |
 |---|---|---|
-| real cash (no bank, `cash_source=true, bank_rounds=0`) | 2 (r13 3xZebra+c+r dead, r18 98 lives) | (not run) |
-| belief bound at the checkpoint (`bank_rounds=0`) | 9; bound / real: r13 3314 / 1171, r18 7385 / 3953, r22 4114 / 285 | 7 |
-| exact two-round bank (`cash_source=true`) | 9 (all deaths but r18); r12 2573, r22 7580 | 9 |
-| belief bound, two-round bank (default) | 9, all deaths; r12 7044, r15 11249, r20 19105 | 9 |
+| real cash (`cash_source=true, bank_rounds=0`) | 2 broken: r13 3xZebra+c+r 18/15, r18 40xLead 24/23 | 3 broken: r13 36/33, r18 23/21, r20 1xBFB 57/15 |
+| belief bound at the checkpoint (`bank_rounds=0`) | 9 broken, all by 1-10 lives (r4 16/15 ... r12 41/31) | 7 broken (r22 1xZOMG dead, the rest by 1-10) |
+| belief bound, two-round bank (default) | 9 broken (r22 1xZOMG+39xLead dead) | 8 broken (r22 dead) |
 
-With the rush lattice (25-40 sends bought back to back as the queue frees, mixed compositions, Bloon Boost at the
-exact tick) a two-round bank kills the meta board at every checkpoint, and the belief's projected bound is 2.7x the
-exact bank at round 12 and 2.5x at round 22. The hard constraint is therefore infeasible near meta under the
-default; the search runs on the belief's bound at the checkpoint (`--bank-rounds 0`), where meta holds some early
-checkpoints and the violation term gives a gradient.
+Belief bound vs real cash at the checkpoint (park): r4 512 / 411, r8 1090 / 12, r13 3314 / 1171, r18 7385 / 3953,
+r22 4114 / 285; with the two-round projection r12 7044 (exact `max_cash_at` bank from the true state: 2573), r20
+19105. With the reaction policy most breaks are narrow (a few lives over 10 %); the round-22 ZOMG of the projected
+bound kills. The search runs on the belief's bound at the checkpoint (`--bank-rounds 0`); the two-round projection
+is reported, not searched (infeasible near meta).
 
 **Eco cost of respecting R(t)** (meta line, belief bound, against the non-banking eco-greedy opponent): the
 schedule's reserve stops eco from about round 8: income at round 13 / 22 is 399 / 399 on park (plain line: 557 /
