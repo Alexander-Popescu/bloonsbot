@@ -59,8 +59,8 @@ from bloonsim.decision.lines import (EcoWindow, Line, LinePlayer, eco_greedy_lin
                                      stored_line, strategy_line)
 
 if TYPE_CHECKING:
-    from bloonsim.analysis.sends import RushOption
     from bloonsim.data.gamedata import GameData
+    from bloonsim.decision.rushes import RushPlan
     from bloonsim.match.observation import Observation
     from bloonsim.match.state import MatchState
 
@@ -109,12 +109,18 @@ class EvalConfig:
     bank_rounds: int = 2
     threat_horizon_s: float = 6.0
     threat_sim_s: float = 15.0
-    threat_variants: int = 6
-    threat_boosted: int = 2
+    threat_variants: int = 8  # dominant send variants of the adversary's lattice
+    #: the adversary's rush lattice (decision.rushes): plans per checkpoint after the prior ordering, complementary
+    #: pairs, cash fractions (1.0 = everything it has: the strongest plan of each composition)
+    adversary_plans: int = 24
+    adversary_pairs: int = 8
+    adversary_fractions: tuple[float, ...] = (1.0,)
+    #: the line's power reactions in the checkpoint forks (decision.killfinder.REACTIONS names)
+    reactions: tuple[str, ...] = ("tower_boost", "red_hot_spikes")
     tolerance_frac: float = 0.30
     tolerance_max: int = 1000
     #: the defender buys its next open line steps with the cash it holds (``reaction_buys``) this many seconds after
-    #: the rush starts (about when the first bloons appear); ``react_steps`` = 0 switches the purchases off
+    #: the checkpoint (rushes start within the lattice's horizon); ``react_steps`` = 0 switches the purchases off
     react_s: float = 1.0
     react_steps: int = 4
 
@@ -251,28 +257,18 @@ def strict_native() -> Iterator[None]:
             os.environ[REQUIRE_NATIVE_ENV] = old
 
 
-def adversary_rushes(state: "MatchState", sender: int, gd: "GameData", *, cash: float, income: float,
-                     horizon_s: float, max_variants: int, boosted_top: int) -> list["RushOption"]:
-    """The rushes the adversary may send: every affordable one within ``horizon_s`` from ``cash`` / ``income``.
+def adversary_rushes(state: "MatchState", sender: int, gd: "GameData", ecfg: "EvalConfig", *, cash: float,
+                     income: float) -> list["RushPlan"]:
+    """The rushes the adversary may send: the rush lattice of ``decision.rushes`` (``enumerate_for_state``: every
+    affordable composition, homogeneous and complementary pairs, camo / regrow, ``allout`` / ``spaced:2``, Bloon
+    Boost first / mid when its power allows, exact purchase ticks) from ``cash`` / ``income``, at the cash fractions
+    ``ecfg.adversary_fractions`` (default: everything it has), ordered by the lattice's prior (round-robin over
+    threat tag sets) and truncated to ``ecfg.adversary_plans``."""
+    from bloonsim.decision.rushes import enumerate_for_state
 
-    REPLACE when ``decision.rushes.enumerate_sends`` (agent dec-kill) lands: it is used when importable, called as
-    ``enumerate_sends(state, sender, gd, cash=, income=, horizon_s=, max_variants=, boosted_top=)``; until then
-    (or if that call fails with a TypeError) ``analysis.sends.affordable_rushes`` (the largest homogeneous rush of
-    each dominant variant, the largest ones also with Bloon Boost)."""
-    try:
-        from bloonsim.decision.rushes import enumerate_sends  # type: ignore[import-not-found]
-    except ImportError:
-        enumerate_sends = None
-    if enumerate_sends is not None:
-        try:
-            return list(enumerate_sends(state, sender, gd, cash=cash, income=income, horizon_s=horizon_s,
-                                        max_variants=max_variants, boosted_top=boosted_top))
-        except TypeError:
-            pass
-    from bloonsim.analysis.sends import affordable_rushes
-
-    return affordable_rushes(state, sender, horizon_s, gd, cash=cash, income=income, timing="burst",
-                             max_variants=max_variants, boosted_top=boosted_top)
+    return enumerate_for_state(state, sender, gd, cash=cash, income=income, max_plans=ecfg.adversary_plans,
+                               horizon_s=ecfg.threat_horizon_s, max_variants=ecfg.threat_variants,
+                               max_pairs=ecfg.adversary_pairs, fractions=tuple(ecfg.adversary_fractions))
 
 
 def _tolerance(lives: int, ecfg: EvalConfig) -> int:
@@ -329,12 +325,16 @@ def reaction_buys(player: Any, state: "MatchState", gd: "GameData", me: int, max
 
 def checkpoint_check(state: "MatchState", me: int, gd: "GameData", ecfg: EvalConfig, *, rnd: int,
                      bank_state: "MatchState | None" = None, reaction: Sequence[Any] = ()) -> CheckpointResult:
-    """The adversary's best response at a checkpoint: every affordable rush (from the banked cash bound) forked
-    against ``me``'s board (strict native forks). ``bank_state``: the state ``bank_rounds`` earlier. ``reaction``:
-    the defender's purchases (:func:`reaction_buys`), submitted ``react_s`` after the rush starts."""
-    from bloonsim.analysis._core import run_fork, secs_to_ticks
-    from bloonsim.analysis.coverage import rush_job
+    """The adversary's best response at a checkpoint: the rush lattice (:func:`adversary_rushes`, from the banked
+    cash bound) forked against ``me``'s board with ``decision.killfinder.KillFinder.run`` (strict native forks, the
+    plan's exact purchase and boost ticks, the attacker paying with the bound, the B1 horizon). The defender reacts
+    with its powers (``ecfg.reactions``: Tower Boost at the first spawn, Red Hot Spikes before the leak) and with
+    its purchases ``reaction`` (:func:`reaction_buys`), submitted ``react_s`` after the checkpoint. A plan breaks the
+    line when it kills it, takes more than the tolerance, or is unresolved at the horizon. Stops at the first kill.
+    ``bank_state``: the state ``bank_rounds`` earlier (for the banked cash bound)."""
+    from bloonsim.analysis._core import secs_to_ticks
     from bloonsim.constants import DT
+    from bloonsim.decision.killfinder import KillFinder
 
     opp = 1 - me
     lives = int(state.players[me].lives)
@@ -346,30 +346,39 @@ def checkpoint_check(state: "MatchState", me: int, gd: "GameData", ecfg: EvalCon
 
         plan = max_cash_at(bank_state, opp, (state.tick - bank_state.tick) * DT, gd, inflows=None)
         bound = max(bound, float(plan.cash_end))
-        income = max(income, float(plan.projection.income_at(state.tick)))
     tol = _tolerance(lives, ecfg)
-    opts = adversary_rushes(state, opp, gd, cash=bound, income=income, horizon_s=ecfg.threat_horizon_s,
-                            max_variants=ecfg.threat_variants, boosted_top=ecfg.threat_boosted)
+    # plans at the real income: the fork's attacker earns its real income, so purchases happen as planned
+    plans = adversary_rushes(state, opp, gd, ecfg, cash=bound, income=income)
     worst: tuple | None = None
     forks = ticks = 0
-    with strict_native():
-        for o in opts:
-            at = secs_to_ticks(o.rush.start_s + ecfg.react_s)
-            job = rush_job(o, me, gd, sim_s=ecfg.threat_sim_s, stop="first_leak", tolerance=tol, react=True,
-                           timed_ticks=tuple((at, me, a) for a in reaction), state=state)
-            r = run_fork(state, gd, job)
-            forks += 1
-            ticks += r.ticks_run
-            # deaths, then real leaks, then unresolved forks (decision.search._worst_key); then the cheaper rush
-            k = (not r.dead[me], not r.lives_lost[me] > tol, r.resolved, -r.lives_lost[me], o.cost, o.key)
-            if worst is None or k < worst[0]:
-                worst = (k, o, r)
+    if plans:
+        with strict_native():
+            kf = KillFinder(state, me, gd, sim_s=ecfg.threat_sim_s, reactions=tuple(ecfg.reactions),
+                            attacker_cash=bound, require_native=True)
+            at = kf.tick0 + secs_to_ticks(ecfg.react_s)
+            for a in reaction:  # pending in the base rollout: every fork (a clone) carries them
+                kf.base.submit(me, a, at_tick=at)
+            for p in plans:
+                f = kf.run(p, kf.reactions)
+                forks += 1
+                ticks += f.ticks
+                if f.verdict == "error":
+                    raise PlanError("native", f"checkpoint fork r{rnd} {p.key}: {f.note}")
+                dead = f.verdict == "kill"
+                unresolved = f.verdict == "unresolved"
+                # deaths, then real leaks, then unresolved forks (decision.search._worst_key); then the cheaper rush
+                k = (not dead, not f.lives_taken > tol, not unresolved, -f.lives_taken, p.cost, p.key)
+                if worst is None or k < worst[0]:
+                    worst = (k, p, f, dead, unresolved)
+                if dead:
+                    break
     if worst is None:
-        return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, True, "", 0, False, False, tol, 0, 0)
-    _, o, r = worst
-    held = not (r.dead[me] or r.lives_lost[me] > tol or not r.resolved)
-    return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, held, o.key, int(r.lives_lost[me]),
-                            bool(r.dead[me]), not r.resolved, tol, forks, ticks, len(reaction))
+        return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, True, "", 0, False, False, tol, forks, ticks,
+                                len(reaction))
+    _, p, f, dead, unresolved = worst
+    held = not (dead or f.lives_taken > tol or unresolved)
+    return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, held, p.key, int(f.lives_taken), dead,
+                            unresolved, tol, forks, ticks, len(reaction))
 
 
 _CHECKED: list[Any] = []  # configs already accepted by fast.training_check in this process (equality, no hash())
