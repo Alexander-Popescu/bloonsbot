@@ -357,6 +357,10 @@ for towers or projectiles (counts are tens), no more work on the `_ccore` hot-lo
      `a1d380d`, placement overlap rule `763c845`, MoveToPath child copy `36eb8c0`, sacrifice timing `33b72e9`), all
      mirrored in `fs_bloons.cpp` / `fs_round.cpp` / `fs_match.cpp` where native; `tests/fast` digest-equal,
      `tools/ci_local.py` 1600 passed.
+   - 2026-10-17 (late) → main after the `fix-weapons2` merge: bank income weapon enters cooldown after its
+     round-start shot (`8f63002`) and First/Last target scans walk the grid in rebuild order and stop a cell at the
+     first non-beating node (`2c345fb`, `_ccore` ABI 5, `fs_towers.cpp` mirrored); goldens unchanged;
+     `tools/ci_local.py` 1628 passed.
 2. **C2 Per-tower native set** instead of the global `NATIVE_TOWERS` flag. Re-sync `fs_towers.cpp` once against
    the snapshot. Port in order of bot usage: meta loadout towers, Banana Farm and bank, Village, Bomb, the three
    Boosts Only powers. Training loadouts may not use unported towers (rather than porting Heli, the Bloonchipper

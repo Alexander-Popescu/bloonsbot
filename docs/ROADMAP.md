@@ -65,9 +65,22 @@ the Monkey Farmer, so all of those are now in the sim: lottery tower (`ea45239`)
 Boosts** (branches pw-tower/bloon/eco/sabotage/track, merged `6d07a41`; per-category evidence in
 `docs/simulator/powers/*.md`). Spectator traces are mirrors: cash/income/global lock are network copies and round
 flow comes from the host's messages (reseed 7 ticks late), so they verify combat and powers, not the economy; A2,
-A5, A6 still need the private match. Open from the replays: a farm placed mid-round sits idle until the next
-round start (fix in progress), spectator round driving in the diff (in progress), Red Hot Spikes should detect
-camo per the binary (goldens change; decide), Juggerlanche's out-of-bounds shuffle slot (knob).
+A5, A6 still need the private match.
+Late 2026-10-17: the replays drove 17 engine fixes (all from the binary, each with a trace regression test:
+`round.active` never clears outside Sandbox, farm upgrade rescale/re-spread, sender queue check = the sender's
+mirror and no receiver cap, chain lightning skips underground bloons, homing First = max distance travelled,
+regrow copies statuses via GetCopy and shortens the history when the regen timer is due in the pop tick, pop and
+delete paths run status Remove, MOAB sends accept camo/regrow toggles at base price, visual status bits, placement
+overlap = box-vs-circle with edge test, Distraction child copy, sacrifice removal timing, bank income weapon
+cooldown, grid-order First/Last target scan) plus a spectator mode in the diff that replays every mirror input
+(round messages, reseeds, lives, cash, upgrade RNGs, collections, empty-region removals, Heli cursors, late Track
+powers, tracker-only opponent powers) and recorder v4 (aircraft recorded every tick with their movement target).
+Stock diff (`--ignore player.cash --ignore player.income`): mine 25,273 frames to tick 12,637 (Heli fire gap: v4
+recording needed), park 32,316 frames to 16,158 (a Dartling dart 4e-4 px off: aim-point derivation), swamp 5,945
+frames to 2,973 (24 Helis on one field: v4 recording needed). Goldens regenerated once (`917d368`), `semantics-v1`
+moved. Still open: Red Hot Spikes camo detection per the binary (goldens change; decide), Juggerlanche's
+out-of-bounds shuffle slot (knob), Lightning Bolts first-bolt target, leak-path DeleteBloon Remove, Strong-mode
+grid scan ties, Ninja Sabotage ability timer one-tick miss (swamp 11896).
 Recording policy decided 2026-10-17: every match type is recorded with the read-only recorder. How to record and
 what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklist".
 
