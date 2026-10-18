@@ -1080,14 +1080,15 @@ Legend: ✓ every purchase order digest-equal with no Python tick; ✗ diverged 
 * **The status-pass re-queue** (`status.iter_status_ids`): `fs_bloons.cpp` counts the status entries before / after each
   bloon's walk while a ViralFrost is on the field (`interleave`); when they grew, the later rows that now carry a status
   join this pass in vector order (so a chain can run several hops in one tick, as in the reference).
-* **RemoveStatusEffect** (B-121): `fs_status.cpp do_remove_status_task` (run_task code 96, `static._c_remove_status_p1`,
-  node `amount` = the STATUS_FLAGS bit): hit row alive, the Camo / Regen columns, then `RemoveStatusEffect(bit)`; an
-  unknown Status name stays refused (the reference only reports it). **Overlap**: package 3 (`cpp-tasks`) ports the
-  same rule as `TT3_REMOVE_STATUS` (its `_c_remove_status` in `NODE_COMPILERS`; this branch registers its compiler with
-  `setdefault`): when both land keep one compiler and one C++ case.
+* **RemoveStatusEffect** (B-121): this branch first ported it as its own node code (96, `do_remove_status_task`);
+  package 3 ports the same rule as `TT3_REMOVE_STATUS` (`fs_tasks.cpp do_remove_status` -> `fs_status.cpp
+  remove_status_named`, `static._c_remove_status`), so at the merge of main the package 3 compiler and C++ case were
+  kept and code 96 dropped (same semantics: hit row alive, the Camo / Regen columns, then `RemoveStatusEffect(bit)`;
+  an unknown Status name stays refused).
 * `bridge._status_reason` no longer refuses IceShards with a live tower or ViralFrost with depth > 0 (the source tower
   is on the field, so `_tower_reason` has checked its type and spec); `static._node` compiles IceShards / ViralFrost
-  StatusEffect tasks. `_cfull` ABI 20 (node code 96 + `amount`; 20 skips the numbers the branches in flight use).
+  StatusEffect tasks. `_cfull` ABI 14 after the package 3 merge (package 3 = 12, cpp-powers = 13; the weapon-status
+  nodes and the projectile private `wse_src`).
 
 **Coverage.** Compile verdicts (`tests/fast/sweep_verdicts.json` regenerated): **Ice Tower 91 / 91** (was 0),
 **Glue Gunner 70 / 91** (was 19; x/4 refused by `AreaOfEffect.Duration`, package 3), **Monkey Sub 70 / 91** (was 34;
@@ -1097,7 +1098,13 @@ Python tick; **Sub 70 / 70 digest-equal**, 40 with no Python tick: the other 30 
 5 and 9) run exactly one Python tick per in-run upgrade into 4/0, 4/1 or 4/2 (the 15 orders), the UpgradeTower action
 tick that `bridge.due_action_reason` refuses with the existing lifecycle reason `upgrade TargetingMode with
 TowerModifier tasks` (B-10; a package 0b / 4 refusal, not a status one); the same towers placed at 4/x run natively.
-No run diverged. The Ice Tower joins the native set as `static.PACKAGE10_TOWER_TYPES` (one union line in `bridge.py`);
+No run diverged.
+
+**After the package 3 merge** (main 957f072: AreaOfEffect.Duration, DamageSpread and the upgrade lifecycles native):
+compile verdicts regenerated, **Ice, Glue and Sub 91 / 91** each; the re-sweep (`tools/sweep_towers.py --towers
+GlueGunner,MonkeySub,IceTower`, same settings, 32 runs per tower) is **91 / 91 digest-equal with no Python tick for all
+three** (Glue x/4 and Sub x/4 included; the Sub's 4/x upgrade lifecycle refusal is gone, every Sub sequence's lifecycle
+compiles). The Ice Tower joins the native set as `static.PACKAGE10_TOWER_TYPES` (one union line in `bridge.py`);
 the gating, full-tick and pool tests' unported example is Cobra 3/x and x/3 (`task:BoostReducer`, still refused after
 package 3, which makes every zoo tower type native; the pool's up-front `tower_type` refusal leaves the Cobra out
 through `BLOONSIM_NATIVE_TOWERS`).
@@ -1113,8 +1120,8 @@ placements, upgrades along the natively applied tiers, abilities, camo / regrow 
 
 **Still refused / not covered.** Sales stay a reason to fall back when a sold tower's projectile carries StatusEffect
 tasks (`gone_tower`, unchanged from package 1). A removed tower's IceShards / ViralFrost clone still fires in the game
-but not in the reference (`weapon_status_without_tower` is reported by both engines). Glue x/4 and Sub x/4 wait for
-package 3.
+but not in the reference (`weapon_status_without_tower` is reported by both engines). Glue x/4 and Sub x/4 are native
+since the package 3 merge.
 
 ## 10. Benchmarks and baseline 2026-10-17
 

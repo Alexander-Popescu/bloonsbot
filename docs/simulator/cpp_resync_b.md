@@ -349,7 +349,7 @@ IceTower       0/0 [ok, native since pkg1+ (PACKAGE10): 91 / 91 compile and dige
                T:AreaOfEffect,Damage,MultiFire,Projectile,RemoveStatusEffect,StatusEffect W:t.!RotatesToTarget
                3/0 4/0: +S:Slow    0/1 0/2: +S:Permafrost    0/3: +S:IceShards,Permafrost
                0/4, 2/4: +S:AbsoluteZero,AbsoluteZeroPermafrost,IceShards,Permafrost W:CanTargetUnderground,ManuallyFired
-GlueGunner     0/0 [ok, native since the sweep (PACKAGE9): pkg1+ 70 / 91 compile, 70 / 70 digest-equal with no Python tick; x/4 AreaOfEffect.Duration (package 3)]: M:Forward P:ForcePersists,LimitedDuration,RemoveOnRoundEnd S:Glue
+GlueGunner     0/0 [ok, native since the sweep (PACKAGE9): after pkg1+ and package 3, 91 / 91 compile and digest-equal, no Python tick]: M:Forward P:ForcePersists,LimitedDuration,RemoveOnRoundEnd S:Glue
                T:AreaOfEffect,Projectile,StatusEffect
                3/0 4/0: +S:-Glue,StrongGlueTop T:RemoveStatusEffect    0/3: +S:-Glue,StrongGlueBottom T:RemoveStatusEffect
                0/4: +P:AoE.Duration S:-Glue,StrongGlueBottom T:RemoveStatusEffect W:CanTargetUnderground,ManuallyFired
@@ -396,7 +396,7 @@ CobraMonkey    0/0 [ok, native since the sweep (PACKAGE9): 5 / 91 (0/0, 1/0, 0/1
                0/3: +T:BoostReducer,Collectable,PlayerDamage W:MaxShots,ReloadOnRoundStart,StartsOnCooldown,TotalAmmo
                0/4: +T:AreaOfEffect,BoostReducer,Collectable,PlayerDamage,TransferGame W:ManuallyFired,MaxShots,
                     ReloadOnRoundStart,SelfTargetMode,StartsOnCooldown,TargetsIndependently,TotalAmmo
-MonkeySub      0/0 [ok, native (pkg2); pkg1+ sweep: 70 / 91 compile, 70 / 70 digest-equal (an upgrade into 4/x runs its action tick on Python: B-10 lifecycle); x/4 DamageSpread (package 3)]: M:Forward,Target T:Damage,MultiFire,Projectile W:DefaultSprite,StartsOnCooldown
+MonkeySub      0/0 [ok, native (pkg2); after pkg1+ and package 3, 91 / 91 compile and digest-equal, no Python tick (4/x upgrades included)]: M:Forward,Target T:Damage,MultiFire,Projectile W:DefaultSprite,StartsOnCooldown
                2/0: +W:CanSpotFromOtherTowers
                3/0: +S:-Camo,-Regen T:AreaOfEffect,RemoveStatusEffect,TowerModifier W:CanSpotFromOtherTowers,
                     SelfTargetMode,TargetsIndependently,t.PlacementFiringSequence X:mod:perm
