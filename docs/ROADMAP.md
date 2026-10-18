@@ -363,6 +363,14 @@ engine.
   builder produces the four outputs from the traces in `game_data/traces/`, every extracted rush event replays in the
   sim with its recorded outcome, and the outputs are versioned files B4b, B10 and D4 can read. Depends on: A1
   traces; a parsed replay dump for volume.
+  Status 2026-10-18 (merged from `data-replays`): pipeline done (`bloonsim/trace/dataset.py`, `dataset_tables.py`,
+  `tools/build_dataset.py`; `docs/decision/DESIGN.md` §7; recording guide `docs/ground_truth/RUNBOOK.md` §10):
+  match records, send timing, rush events with the defender's response and reaction delay, openings, powers, eco,
+  farms, and priors (`OpponentPriors.p_rush`, rush size, reaction delay, opening clusters), validated by a
+  spectator-mode replay of the stored inputs. Data: 3 Battles TV matches (2 default rules, 1 Speed Bananza), no
+  Assault / Boosts Only match, so the numbers are plumbing, not evidence. Needs about 10 default-rules matches per
+  competitive map and private Assault / Boosts Only matches (user, RUNBOOK §10). Nothing in `bloonsim/decision/`
+  reads the priors yet.
 - [ ] **D6 Native observation and reward path.** Build the Observation (and a reward signal) natively from the C++
   state instead of exporting a Python `MatchState` per decision. Done when: a pooled match with players spends under
   30 % of its time in Python (about 85 % today, §10.10), the native Observation equals the Python one field by field

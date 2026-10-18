@@ -347,6 +347,10 @@ Common problems:
 
 ## 8. Replay capture (Battles TV)
 
+**Not used (2026-10-18):** parsing the game's own replay dumps was dropped over anti-cheat concerns. The real-match
+dataset is built from recorder traces only ([section 10](#10-growing-the-real-match-dataset)). The steps below are
+kept for reference.
+
 Goal: keep a local copy of the Battles TV replays the game **already downloads** while you browse it, then turn them
 into a dataset. Format and addresses: `REPLAY_FORMAT.md`.
 
@@ -437,3 +441,45 @@ read the round start ticks from `round.active` and the `timer` records with `--i
 
 After each trace: add the result to `docs/simulator/engine_semantics.md` "Verified against real trace", close the
 matching gap or knob in `docs/simulator/CONFORMANCE.md`, and tick the ROADMAP item (A13).
+
+## 10. Growing the real-match dataset
+
+Goal (ROADMAP D5): opening books, rush timing and opponent priors from what strong players actually do. The dataset
+is built from recorder traces only (`bloonsim/trace/dataset.py`, tables in `bloonsim/trace/dataset_tables.py`,
+design in `docs/decision/DESIGN.md` §7). Each Battles TV match you watch with the recorder becomes one record.
+
+**What to record (in this order):**
+
+1. Battles TV matches under the **default rules** (not Speed, Bananza or other modifier modes: those are kept in a
+   separate group and never pooled with the default economy). Prefer high-ranked players.
+2. Maps the dataset does not cover yet. `--check` (below) lists them; today only mine and park have default-rules
+   matches. Aim for about 10 matches per competitive map first, then 30 or more (the priors are per 5-round bucket,
+   so a bucket needs a few dozen player-rounds before its numbers mean much).
+3. Matches with big rushes, MOAB-class sends and all three boosts; long matches (round 20 or later).
+4. **Watch each match to the end**, until a player's lives reach 0, so the record has a winner. The three current
+   traces ended earlier (`result.ended = "trace_end"`; only the player with more lives is known).
+5. Private matches against your own second account under Assault / Boosts Only (the bot's target rules; Battles TV
+   matches are Arena with FreePowerups): section 1 rules apply. They land in `validation/`; add them with `--ingest`.
+
+**How (a batch of N matches takes about N x 7 minutes plus a few seconds per match to ingest):**
+
+1. Launch once per session: `python3 -I tools/venv_run.py . tools/trace/launch_traced.py --wait`.
+2. Open Battles TV and watch matches back to back. Each match is written to its own file under
+   `game_data/traces/battles_tv/` (about 25-35 MB for a 20-round match under the default rules; a Bananza match to
+   round 34 was 180 MB).
+3. Quit the game after the batch, then build:
+   ```
+   python3 -I tools/venv_run.py . tools/build_dataset.py
+   python3 -I tools/venv_run.py . tools/build_dataset.py --check
+   ```
+   The first command ingests every new trace under `battles_tv/` and `private/` (traces already in the manifest with
+   the same sha256 are skipped; about 15 s per default-rules match, 70 s for a long Bananza match) and rebuilds
+   `tables.json` and `priors.json` in `game_data/datasets/real_matches/` (git-ignored, like the traces). `--check`
+   prints the coverage (maps, rounds, groups, rush events, reaction samples, missing competitive maps) and stale
+   entries.
+4. A single trace (for example a private match from `validation/`):
+   `python3 -I tools/venv_run.py . tools/build_dataset.py --ingest game_data/traces/validation/<file>.btrace`.
+5. Optional check that a record reproduces its trace in the simulator (spectator mode; seconds per 1000 ticks):
+   `python3 -I tools/venv_run.py . tools/build_dataset.py --validate <match_id> --max-ticks 6000`.
+
+Do not share the dataset: it holds other players' matches (section 0).
