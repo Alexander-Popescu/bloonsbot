@@ -9,8 +9,10 @@ constexpr i64 BF_LOCKED = 0x1, BF_NOMOVE = 0x4;
 constexpr i64 HIT_MEMORY_RING = 20, MOAB_ANCESTOR_RING = 16;
 constexpr float REGROW_INTERVAL = 3.0f;
 
-u64 g_stamp = 0;  // global dict-insertion counter (only the relative order matters)
-inline u64 stamp() { return ++g_stamp; }
+// global dict-insertion counter (only the relative order within one State matters). [C4a] atomic: Sims ticking in
+// parallel threads draw distinct, per-thread increasing stamps, so every State's insertion order stays exact
+std::atomic<u64> g_stamp{0};
+inline u64 stamp() { return g_stamp.fetch_add(1, std::memory_order_relaxed) + 1; }
 
 // ------------------------------------------------------------------------------------------------------------
 // Bloons storage
@@ -41,26 +43,35 @@ static void sp_move(Sparse<T>& s, i64 to, i64 from) {
 // BloonTable.compact: stable removal of dead rows (the sparse dicts drop the dead ids)
 static void compact(Bloons& b) {
     if (b.n == 0) return;
-    i64 w = 0;
-    bool all = true;
+    i64 first = -1;
     for (i64 i = 0; i < b.n; i++)
-        if (!b.alive[i]) { all = false; break; }
-    if (all) return;
-    for (i64 i = 0; i < b.n; i++) {
-        if (!b.alive[i]) continue;
-        if (w != i) {
-            b.id[w] = b.id[i]; b.alive[w] = b.alive[i]; b.popped[w] = b.popped[i]; b.type_idx[w] = b.type_idx[i];
-            b.spawned_type_idx[w] = b.spawned_type_idx[i]; b.health[w] = b.health[i];
-            b.max_health[w] = b.max_health[i]; b.route[w] = b.route[i]; b.distance[w] = b.distance[i];
-            b.x[w] = b.x[i]; b.y[w] = b.y[i]; b.camo[w] = b.camo[i]; b.regrow[w] = b.regrow[i];
-            b.regrow_timer[w] = b.regrow_timer[i]; b.sent[w] = b.sent[i]; b.natural[w] = b.natural[i];
-            b.underground[w] = b.underground[i]; b.spawn_round[w] = b.spawn_round[i]; b.freeplay[w] = b.freeplay[i];
-            sp_move(b.statuses, w, i); sp_move(b.hit_ring, w, i); sp_move(b.moab_ancestors, w, i);
-            sp_move(b.overflow, w, i); sp_move(b.last_damage_type, w, i); sp_move(b.engine_flags, w, i);
-            sp_move(b.regrow_history, w, i);
+        if (!b.alive[i]) { first = i; break; }
+    if (first < 0) return;
+    FS_PROF(PR_COMPACT);
+    // [C4a] column by column: row first + k takes the k-th live row after `first` (the same moves as a row-by-row
+    // pass, every column independent; sources always lie at or after their destination)
+    Scratch<i64> src_s;
+    std::vector<i64>& src = *src_s;
+    for (i64 i = first; i < b.n; i++)
+        if (b.alive[i]) src.push_back(i);
+    const size_t m = src.size();
+    const i64* sp = src.data();
+    auto col = [&](auto& v) {
+        auto* p = v.data();
+        for (size_t k = 0; k < m; k++) p[first + (i64)k] = std::move(p[sp[k]]);
+    };
+    col(b.id); col(b.alive); col(b.popped); col(b.type_idx); col(b.spawned_type_idx); col(b.health);
+    col(b.max_health); col(b.route); col(b.distance); col(b.x); col(b.y); col(b.camo); col(b.regrow);
+    col(b.regrow_timer); col(b.sent); col(b.natural); col(b.underground); col(b.spawn_round); col(b.freeplay);
+    auto spc = [&](auto& s) {
+        if (!s.any) {  // nothing present: the stamps are all 0 and the values default (sp_move would keep them so)
+            return;
         }
-        w++;
-    }
+        for (size_t k = 0; k < m; k++) sp_move(s, first + (i64)k, sp[k]);
+    };
+    spc(b.statuses); spc(b.hit_ring); spc(b.moab_ancestors); spc(b.overflow); spc(b.last_damage_type);
+    spc(b.engine_flags); spc(b.regrow_history);
+    i64 w = first + (i64)m;
     b.resize(w);
     b.n = w;
 }
@@ -87,9 +98,9 @@ struct NewRow {
     i64 ef = 0;
 };
 
-static void append_row(Bloons& b, NewRow& r) {
+// row i = b.n, the columns already at least i + 1 long (append_row / flush resize)
+static void fill_row(Bloons& b, NewRow& r) {
     i64 i = b.n;
-    b.resize(i + 1);
     b.n = i + 1;
     b.id[i] = r.id; b.alive[i] = r.alive; b.popped[i] = r.popped; b.type_idx[i] = r.type_idx;
     b.spawned_type_idx[i] = r.spawned; b.health[i] = r.health; b.max_health[i] = r.max_health; b.route[i] = r.route;
@@ -105,14 +116,40 @@ static void append_row(Bloons& b, NewRow& r) {
     if (r.st_hist) { b.regrow_history.st[i] = r.st_hist; b.regrow_history.v[i] = std::move(r.hist); b.regrow_history.any = true; }
 }
 
+static void append_row(Bloons& b, NewRow& r) {
+    b.resize(b.n + 1);
+    fill_row(b, r);
+}
+
+// [C4a] one resize of every column for the whole batch (the rows are written in order, as append_row would)
 static void flush(Bloons& b, std::vector<NewRow>& pending) {
-    for (auto& r : pending) append_row(b, r);
+    if (pending.empty()) return;
+    b.resize(b.n + (i64)pending.size());
+    for (auto& r : pending) fill_row(b, r);
     pending.clear();
 }
 
 // ------------------------------------------------------------------------------------------------------------
 // routes
 // ------------------------------------------------------------------------------------------------------------
+
+void Route::build_bucket() {
+    bucket.clear();
+    size_t n = cum.size();
+    if (n < 2) return;
+    for (size_t i = 0; i < n; i++) {
+        if (!std::isfinite(cum[i])) return;
+        if (i && cum[i] < cum[i - 1]) return;
+    }
+    if (!(cum[n - 1] >= 0.0f) || cum[n - 1] > 1e7f) return;
+    size_t nb = (size_t)(cum[n - 1] / ROUTE_BUCKET_W) + 2;
+    bucket.resize(nb);
+    for (size_t b = 0; b < nb; b++) {
+        float v = (float)b * ROUTE_BUCKET_W;
+        i64 k = (i64)(std::upper_bound(cum.begin(), cum.end(), v) - cum.begin()) - 1;
+        bucket[b] = (int)(k < 0 ? 0 : k);
+    }
+}
 
 // RuntimeRoute.point_at: position_at + underground_mask at one distance (float32, numpy semantics)
 void route_point(const Route& r, float d, float* ox, float* oy, bool* ug) {
@@ -123,6 +160,16 @@ void route_point(const Route& r, float d, float* ox, float* oy, bool* ug) {
         float dc = np_min(np_max(d, 0.0f), r.cum[n - 1]);
         i64 k;
         if (std::isnan(dc)) k = (i64)n - 1;
+        else if (!r.bucket.empty()) {
+            // [C4a] the same index as the searchsorted below: start at a lower bound (the bucket of a distance at
+            // least one bucket below dc), walk to the last cum <= dc (cum sorted and finite, dc finite)
+            i64 b = (i64)(dc / ROUTE_BUCKET_W) - 1;
+            if (b < 0) b = 0;
+            if (b >= (i64)r.bucket.size()) b = (i64)r.bucket.size() - 1;
+            k = r.bucket[(size_t)b];
+            const float* cum = r.cum.data();
+            while (k + 1 < (i64)n && !(dc < cum[k + 1])) k++;
+        }
         else k = (i64)(std::upper_bound(r.cum.begin(), r.cum.end(), dc, [](float v, float e) { return lt_nan_last(v, e); }) -
                        r.cum.begin()) - 1;
         if (k < 0) k = 0;
@@ -380,10 +427,13 @@ static void rbe_pool(Ctx& c, Side& side, int dtype, const std::vector<i64>& chil
     }
 }
 
-static std::pair<std::vector<i64>, bool> pop_one(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending,
-                                                 bool top) {
+// [C4a] the children ids go to `child_ids` (a caller's reused buffer, cleared here); returns whether the children
+// are already in the table. The parent's ring / history are read in place (nothing writes them before the children
+// are built), the children types from the BloonType
+static bool pop_one(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending, bool top, std::vector<i64>& child_ids) {
     const Data& d = c.d;
     Bloons& b = side.bloons;
+    child_ids.clear();
     i64 pid = b.id[row];
     int ti = (int)b.type_idx[row];
     const BloonType& bt = d.bloons[ti];
@@ -391,18 +441,19 @@ static std::pair<std::vector<i64>, bool> pop_one(Ctx& c, Side& side, i64 row, st
     leave_natural_list(side, row);
     side.stats.bump_int(K::pops, 1);
     pw_on_pop(c, side);  // [package 8] pop_observers: Rubber to Gold (fs_powers.cpp)
-    std::vector<int> ctypes = bt.children;
-    if (b.freeplay[row] && !bt.is_moab && ctypes.size() > 1) ctypes.resize(1);
+    const int* ctypes = bt.children.data();
+    size_t nct = bt.children.size();
+    if (b.freeplay[row] && !bt.is_moab && nct > 1) nct = 1;
     bool pstat = b.statuses.st[row] && !b.statuses.v[row].empty();
     bool ml = false, rbed = false;
     bool kill74 = status_mld_kill(b, row, &ml, &rbed);
     float nhf = -b.health[row];
     double overflow = (double)(nhf > 0.0f ? nhf : 0.0f);  // float(max(F32(0.0), -health))
-    if (ctypes.empty()) {
+    if (nct == 0) {
         // [WS9] CBloonPoppedEvent without children: a homing projectile aimed at the bloon gets a null target
         if (!side.homing.empty()) homing_event(c, side, HE_POPPED, pid, false, 0);
         if (pstat) status_on_pop(c, side, row, {}, true);
-        return {{}, false};
+        return false;
     }
     // [RE-BLOONS] no children: MultiLayer Kill (+0x74) and -h > X, or RBEDamage and -h >= X (X of the parent)
     double neg_h = f32(-(double)b.health[row]);
@@ -410,31 +461,33 @@ static std::pair<std::vector<i64>, bool> pop_one(Ctx& c, Side& side, i64 row, st
     if ((ml && kill74 && neg_h > thr) || (rbed && neg_h >= thr)) {
         if (!side.homing.empty()) homing_event(c, side, HE_POPPED, pid, false, 0);
         if (pstat) status_on_pop(c, side, row, {}, true);
-        return {{}, false};
+        return false;
     }
     bool pool_mode = rbed && overflow > 0;
-    i64 n = (i64)ctypes.size();
+    i64 n = (i64)nct;
     // world x (side-local + field origin, carried by the routes): GetMinX / GetMaxX are world coordinates
     float wox = (side.ms && !side.ms->routes.empty()) ? side.ms->routes[0].ox : 0.0f;
     float wx = b.x[row] + wox;
     double sp = n > 1 ? child_spacing(c, ti, (double)wx, (double)b.health[row], (double)b.max_health[row]) : 0.0;
     double dist = (double)b.distance[row];
     bool has_hist = b.regrow_history.st[row] != 0;
-    std::vector<i64> phist = has_hist ? b.regrow_history.v[row] : std::vector<i64>();
+    const std::vector<i64>& phist = b.regrow_history.v[row];  // read only when has_hist
     i64 half = n / 2;
     i64 rnd = side.round.round;
     i64 route = b.route[row];
     const Route* r = side.ms->route(route);
     bool child_fp = b.freeplay[row];  // freeplay_status_inherited
     bool has_ring = b.hit_ring.st[row] && !b.hit_ring.v[row].empty();
-    std::vector<i64> ring = has_ring ? b.hit_ring.v[row] : std::vector<i64>();
-    std::vector<i64> anc = b.moab_ancestors.st[row] ? b.moab_ancestors.v[row] : std::vector<i64>();
+    const std::vector<i64>& ring = b.hit_ring.v[row];  // read only when has_ring
+    Scratch<i64> anc_s;
+    std::vector<i64>& anc = *anc_s;
+    if (b.moab_ancestors.st[row]) anc.assign(b.moab_ancestors.v[row].begin(), b.moab_ancestors.v[row].end());
     if (bt.is_moab) {
         anc.push_back(pid);
         if ((i64)anc.size() > MOAB_ANCESTOR_RING) anc.erase(anc.begin(), anc.end() - MOAB_ANCESTOR_RING);
     }
-    std::vector<i64> child_ids;
-    std::vector<NewRow> rows_out;
+    Scratch<NewRow> rows_out_s;
+    std::vector<NewRow>& rows_out = *rows_out_s;
     for (i64 i = 0; i < n; i++) {
         int cti = ctypes[i];
         const BloonType& ct = d.bloons[cti];
@@ -469,30 +522,34 @@ static std::pair<std::vector<i64>, bool> pop_one(Ctx& c, Side& side, i64 row, st
     if (pstat || ml || pool_mode) {
         // the status seam and the overkill damage need the children in the table
         flush(b, pending);
-        for (auto& nr : rows_out) append_row(b, nr);
+        flush(b, rows_out);
         i64 prow = b.row_of(pid);
         int dtype = b.last_damage_type.st[prow] ? b.last_damage_type.v[prow] : K::empty;
         if (ml && overflow > 0) multilayer_damage(c, side, dtype, child_ids, overflow);
         if (pool_mode) rbe_pool(c, side, dtype, child_ids, overflow);
         if (pstat) status_on_pop(c, side, prow, child_ids, !top);
-        return {child_ids, true};
+        return true;
     }
     for (auto& nr : rows_out) pending.push_back(std::move(nr));
-    return {child_ids, false};
+    return false;
 }
 
 // CBloonManager::RecursivePop (breadth-first), then RemoveOnPop on the surviving children and the top bloon's
-// DeleteBloon
+// DeleteBloon. [C4a] level / next level / survivors / children ids in scratch buffers
 static void pop_recursive(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending) {
     Bloons& b = side.bloons;
-    std::vector<i64> level{row};
-    std::vector<i64> survivors;
+    Scratch<i64> level_s, nxt_s, surv_s, kids_s;
+    std::vector<i64>& level = *level_s;
+    std::vector<i64>& survivors = *surv_s;
+    std::vector<i64>& kids = *kids_s;
+    level.push_back(row);
     while (!level.empty()) {
-        std::vector<i64> nxt;
+        std::vector<i64>& nxt = *nxt_s;
+        nxt.clear();
         for (i64 r : level) {
-            auto res = pop_one(c, side, r, pending, r == row);
-            if (res.second) {
-                for (i64 cid : res.first) {
+            bool in_table = pop_one(c, side, r, pending, r == row, kids);
+            if (in_table) {
+                for (i64 cid : kids) {
                     i64 crow = b.row_of(cid);
                     if (b.alive[crow] && b.health[crow] <= 0) nxt.push_back(crow);
                     else survivors.push_back(cid);
@@ -620,9 +677,25 @@ void process_bloons(Ctx& c) {
         const Data& d = c.d;
         const MapSide& ms = *side.ms;
         i64 rnd = side.round.round;
-        std::vector<u8> leak(n0), active(n0), stop(n0, 0), due(n0, 0);
-        std::vector<float> factor(n0, 1.0f), rate(n0, 1.0f), s_over(n0, 0.0f);
-        std::vector<u8> has_s(n0, 0);
+        // [C4a] per-tick columns in reused scratch buffers
+        Scratch<u8> leak_s, active_s, stop_s, due_s, has_s_s;
+        Scratch<float> factor_s, rate_s, s_over_s;
+        std::vector<u8>& leak = *leak_s;
+        std::vector<u8>& active = *active_s;
+        std::vector<u8>& stop = *stop_s;
+        std::vector<u8>& due = *due_s;
+        std::vector<u8>& has_s = *has_s_s;
+        std::vector<float>& factor = *factor_s;
+        std::vector<float>& rate = *rate_s;
+        std::vector<float>& s_over = *s_over_s;
+        leak.resize((size_t)n0);
+        active.resize((size_t)n0);
+        stop.assign((size_t)n0, 0);
+        due.assign((size_t)n0, 0);
+        has_s.assign((size_t)n0, 0);
+        factor.assign((size_t)n0, 1.0f);
+        rate.assign((size_t)n0, 1.0f);
+        s_over.assign((size_t)n0, 0.0f);
         for (i64 i = 0; i < n0; i++) {
             i64 node = b.route[i];
             float L = (node >= 0 && node < (i64)ms.lut.size()) ? ms.lut[node] : std::numeric_limits<float>::quiet_NaN();
@@ -633,6 +706,7 @@ void process_bloons(Ctx& c) {
         float late = F(late_speed_factor(rnd));
         // speed (float32): base * statuses (or the chain), ZOMG floor, late ramp, Euler step, rows lo..hi-1
         auto move = [&](i64 lo, i64 hi) {
+            FS_PROF(PR_BMOVE);
             for (i64 i = lo; i < hi; i++) {
                 i64 ti = b.type_idx[i];
                 float base = stab[ti];
@@ -661,7 +735,8 @@ void process_bloons(Ctx& c) {
             // status.iter_status_ids: rows with a statuses entry or engine flags in vector order; [pkg1+] a ViralFrost
             // spread gives a later row its first status in this pass, which is then processed too (only a ViralFrost
             // fire adds statuses to another bloon during the pass, so the key count runs with `interleave` only)
-            std::vector<i64> rows;
+            Scratch<i64> rows_s;  // [C4a] reused buffer (a lease: tick_statuses may lease its own)
+            std::vector<i64>& rows = *rows_s;
             for (i64 i = 0; i < n0; i++)
                 if (b.statuses.st[i] || b.engine_flags.st[i]) rows.push_back(i);
             auto n_keys = [&]() {
@@ -711,7 +786,8 @@ void process_bloons(Ctx& c) {
         move(front, n0);
         bool any_regrow = false;
         for (i64 i = 0; i < n0; i++) any_regrow = any_regrow || b.regrow[i];
-        std::vector<i64> todo;
+        Scratch<i64> todo_s;
+        std::vector<i64>& todo = *todo_s;
         for (i64 i = 0; i < n0; i++) {
             if (any_regrow && active[i] && b.regrow[i]) {
                 float inc = rate[i] * DT_F;
@@ -724,7 +800,9 @@ void process_bloons(Ctx& c) {
             if (leak[i] || (active[i] && b.popped[i]) || due[i]) todo.push_back(i);
         }
         if (!todo.empty()) {
-            std::vector<NewRow> pending;
+            FS_PROF(PR_POP);
+            Scratch<NewRow> pending_s;  // [C4a] reused buffer
+            std::vector<NewRow>& pending = *pending_s;
             for (i64 i : todo) {
                 if (leak[i]) do_leak(c, side, i);
                 else if (b.popped[i]) {

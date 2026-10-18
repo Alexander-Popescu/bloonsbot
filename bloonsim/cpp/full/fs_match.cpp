@@ -667,21 +667,50 @@ static void apply_pending_actions(Ctx& c) {
 // ------------------------------------------------------------------------------------------------------------
 
 void step_tick(State& s, bool skip_apply) {
+    FS_PROF(PR_TICK);
     Ctx c(s, s.tick);
     for (auto& sd : s.sides) sd.grid.valid = false;  // StepContext.scratch is per tick
-    if (!skip_apply) apply_pending_actions(c);
-    apply_cursor(s);  // match.match.apply_cursor (end of APPLY_ACTIONS; idempotent): fs_aircraft.cpp
-    deliver_messages(c);
-    process_round_start_timers(c);
+    {
+        FS_PROF(PR_APPLY);
+        if (!skip_apply) apply_pending_actions(c);
+        apply_cursor(s);  // match.match.apply_cursor (end of APPLY_ACTIONS; idempotent): fs_aircraft.cpp
+    }
+    {
+        FS_PROF(PR_NETWORK);
+        deliver_messages(c);
+    }
+    {
+        FS_PROF(PR_ROUND_TIMERS);
+        process_round_start_timers(c);
+    }
     for (int slot = 0; slot < 2; slot++) {
         if (s.players[slot].game_over) continue;
         c.slot = slot;
-        process_bloons(c);
-        process_live_tasks(c);
-        process_towers(c);
-        process_spawning(c);
-        process_aircraft(c);  // AIRCRAFT (engine.subtowers.process_aircraft): fs_aircraft.cpp
-        clean_targets(c);
+        {
+            FS_PROF(PR_BLOONS);
+            process_bloons(c);
+        }
+        {
+            FS_PROF(PR_TASKS);
+            process_live_tasks(c);
+        }
+        {
+            FS_PROF(PR_TOWERS);
+            process_towers(c);
+        }
+        {
+            FS_PROF(PR_SPAWNING);
+            process_spawning(c);
+        }
+        {
+            FS_PROF(PR_AIRCRAFT);
+            process_aircraft(c);  // AIRCRAFT (engine.subtowers.process_aircraft): fs_aircraft.cpp
+        }
+        {
+            FS_PROF(PR_CLEAN);
+            clean_targets(c);
+        }
+        FS_PROF(PR_REST);
         process_profile(c);
         process_round_end_check(c);
         process_income(c);
@@ -689,6 +718,9 @@ void step_tick(State& s, bool skip_apply) {
     c.slot = -1;
     check_match_end(c);
     s.tick += 1;
+#ifdef FS_PROFILE
+    g_prof.ticks++;
+#endif
 }
 
 // ------------------------------------------------------------------------------------------------------------

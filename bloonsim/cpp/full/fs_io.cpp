@@ -889,6 +889,7 @@ bool data_add_map(Data* D, PyObject* args) {
             r.ox = (float)ox;
             r.oy = (float)oy;
         }
+        r.build_bucket();  // [C4a] route_point's segment search table
         if (t.size() == 12) {  // [package 3] side-local points
             if (!buf_copy(t[10], &r.lxs, n, "lxs") || !buf_copy(t[11], &r.lys, n, "lys")) return false;
         }
@@ -1154,11 +1155,12 @@ static bool tower_from(const Data& d, PyObject* o, Tower& t) {
         i64 phase;
         w.present = true;
         ok = as_i64(q[0], &w.slot) && as_i64(q[1], &phase) && as_f64(q[2], &w.timer) &&
-             opt_i64(q[3], &w.has_target, &w.target) && as_f64(q[4], &w.aim_angle) && as_bool(q[5], &w.enabled) &&
+             opt_i64(q[3], &w.has_target, &w.target) && as_f64(q[4], &w.aim_v) && as_bool(q[5], &w.enabled) &&
              opt_i64(q[6], &w.has_ammo, &w.ammo) && as_i64(q[7], &w.shots_this_round) &&
              opt_f64(q[8], &w.has_cd_override, &w.cd_override) && as_i64(q[9], &w.sequence_pos);
         if (!ok) return false;
         w.phase = (int)phase;
+        w.aim_lazy = false;  // aim_v holds the imported aim_angle
         Val pv;
         if (!val_from_py_deep(q[10], &pv) || pv.t != Val::DICT) { PyErr_SetString(PyExc_TypeError, "weapon private"); return false; }
         w.priv = std::move(pv.d);
@@ -1175,7 +1177,7 @@ static PyObject* tower_to(const Tower& t) {
         const WeaponSt& w = t.weapons[i];
         if (!w.present) { Py_INCREF(Py_None); PyList_SET_ITEM(ws, i, Py_None); continue; }
         PyList_SET_ITEM(ws, i, Py_BuildValue("(LidNdONLNLN)", w.slot, w.phase, w.timer, opt_int_py(w.has_target, w.target),
-                                             w.aim_angle, w.enabled ? Py_True : Py_False, opt_int_py(w.has_ammo, w.ammo),
+                                             w.aim(), w.enabled ? Py_True : Py_False, opt_int_py(w.has_ammo, w.ammo),
                                              w.shots_this_round, opt_float_py(w.has_cd_override, w.cd_override),
                                              w.sequence_pos, dict_to_py(w.priv)));
     }

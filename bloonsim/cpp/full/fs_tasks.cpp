@@ -113,7 +113,8 @@ static void aoe_change(TCtx& t, const void* a) {
 static void aoe_apply(Ctx& c, const TaskNode& n, TCtx& t, double cx, double cy) {
     Side& side = *t.side;
     const Data& d = c.d;
-    std::vector<i64> rows;
+    Scratch<i64> rows_s;  // [C4a] reused buffer
+    std::vector<i64>& rows = *rows_s;
     double rng = n.range;  // float(Range)
     if (n.use_range_modifier) rng = snap_value(t.snap, KM::TargetRange, rng);  // Mod.TargetRange on the snapshot
     rows_in_range(d, side, cx, cy, rng, t.can_hit_camo, t.ug_ok, &rows);
@@ -320,7 +321,8 @@ static i64 acquire_target(Ctx& c, TCtx& t, double ax, double ay, const std::vect
         const WeaponSpec* w = spec_of(c.s, *tw).weapon(t.weapon_slot);
         if (w) rng = f32(mod_value(tw->mods, KM::TargetRange, w->target_range));  // weapons.weapon_range
     }
-    std::vector<i64> rows;
+    Scratch<i64> rows_s;  // [C4a] reused buffer
+    std::vector<i64>& rows = *rows_s;
     rows_in_range(c.d, side, ax, ay, rng, t.can_hit_camo, t.ug_ok, &rows);
     if (!picked.empty() && !rows.empty()) {
         std::vector<i64> keep;
@@ -1343,14 +1345,40 @@ void process_live_tasks(Ctx& c) {
 // Phase CLEAN_TARGETS (engine.tasks.clean_targets)
 void clean_targets(Ctx& c) {
     Side& side = c.s.sides[c.slot];
-    bool any_dead = false;
-    for (auto& t : side.tasks)
-        if (!t.alive) { any_dead = true; break; }
-    if (any_dead) {
-        std::deque<Task> keep;
-        for (auto& t : side.tasks)
-            if (t.alive) keep.push_back(std::move(t));
-        side.tasks.swap(keep);
+    // [C4a] stable in-place removal of the dead tasks (no new deque per tick), shifting whichever side moves fewer live
+    // tasks: toward the front (the live tasks after the first dead one) or toward the back (the live tasks before the
+    // last dead one, then the freed front slots popped). The same survivors in the same order either way.
+    std::deque<Task>& tq = side.tasks;
+    const size_t nt = tq.size();
+    size_t first = nt, last = 0, live_after_first = 0, live_before_last = 0, live_seen = 0;
+    for (size_t i = 0; i < nt; i++) {
+        if (tq[i].alive) {
+            live_seen++;
+            if (first < nt) live_after_first++;
+            continue;
+        }
+        if (first == nt) first = i;
+        last = i;
+        live_before_last = live_seen;
+    }
+    if (first < nt) {
+        if (live_before_last < live_after_first) {
+            size_t w = last;  // the next slot to fill, from the back
+            for (size_t i = last; i-- > 0;) {
+                if (!tq[i].alive) continue;
+                tq[w] = std::move(tq[i]);
+                w--;
+            }
+            for (size_t k = 0; k <= w; k++) tq.pop_front();
+        } else {
+            size_t w = first;
+            for (size_t i = first + 1; i < nt; i++) {
+                if (!tq[i].alive) continue;
+                tq[w] = std::move(tq[i]);
+                w++;
+            }
+            tq.erase(tq.begin() + (long)w, tq.end());
+        }
     }
     const Bloons& b = side.bloons;
     const std::vector<float>& lut = side.ms->lut;  // bloons._route_lut (route_length_lut, NaN = no route)
