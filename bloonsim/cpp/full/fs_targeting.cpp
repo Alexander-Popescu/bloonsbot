@@ -356,8 +356,12 @@ i64 find_target(Ctx& c, Side& side, const std::vector<i64>& rows, int mode, doub
 // live BloonCompare_DistanceThenStrength @0x100109397 before the eligibility tests. Returns a bloon id or -1.
 // [C4a] the scan with the eligibility as a predicate `ok(row)` (no state changes during a scan, so testing a row when
 // the walk reaches it gives the same answers as a set built before the walk)
+// [C4a] prune_r >= 0: `ok` includes the range test (dx^2 + dy^2 <= (f32(r) + hit_addon)^2 from (x, y)), so a cell
+// whose rectangle lies farther than f32(r) + max |hit_addon| holds no eligible row and is skipped (the walk over the
+// other cells, and so the pick, is unchanged). Only while no bloon moved since the build (rows sit in their cells).
 template <class OK>
-static i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, bool last, bool glob, double x, double y, double r) {
+static i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, bool last, bool glob, double x, double y, double r,
+                          double prune_r = -1.0) {
     Grid& g = get_grid(c.d, side);
     const Bloons& b = side.bloons;
     const Data& d = c.d;
@@ -435,14 +439,56 @@ static i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, bool last, bool glob
             lo = hi;
         }
     } else if (glob) {
-        for (i64 k = 0; k < ovk; k++)
-            if (cs[k + 1] > cs[k]) cell((size_t)cs[k], (size_t)cs[k + 1]);
+        // [C4a] the non-empty cells in key order, jumping from one cell's first row to the next (g.keys per row)
+        for (size_t pos = 0; pos < ncell;) {
+            size_t hi = (size_t)cs[g.keys[pos] + 1];
+            cell(pos, hi);
+            pos = hi;
+        }
     } else {
-        for (i64 cx = wx0; cx <= wx1; cx++)
-            for (i64 cy = wy0; cy <= wy1; cy++) {
-                i64 k = cx * GRID_ROWS + cy;  // x_major
-                if (cs[k + 1] > cs[k]) cell((size_t)cs[k], (size_t)cs[k + 1]);
+        // [C4a] the circle of radius Rs around the world point: a conservative bound (1e-5 relative + 1 unit against
+        // the float32 roundings of the range test, the cell keys and the world shift); a border cell also holds the
+        // bloons beyond the grid edge (keys are clipped), so its rectangle extends to infinity on that side. A
+        // column's window cells are consecutive keys: their rows are one range of the grid, walked cell by cell
+        double Rs = -1.0, pwx = 0.0, pwy = 0.0;
+        if (prune_r >= 0.0 && keyed) {
+            const float fr = (float)prune_r;
+            double R = (double)fr + (double)g.max_addon;
+            float gox, goy;
+            field_origin(side, &gox, &goy);
+            pwx = (double)(float)x + (double)gox;
+            pwy = (double)(float)y + (double)goy;
+            if (fr >= 0.0f && std::isfinite(R) && std::isfinite(pwx) && std::isfinite(pwy)) Rs = R * (1.0 + 1e-5) + 1.0;
+        }
+        const double CW = (double)CELL_W, CH = (double)CELL_H;
+        const i64* gkeys = g.keys.data();
+        for (i64 cx = wx0; cx <= wx1; cx++) {
+            const i64 kb = cx * GRID_ROWS;  // x_major
+            size_t pos = (size_t)cs[kb + wy0], end = (size_t)cs[kb + wy1 + 1];
+            if (pos >= end) continue;
+            double rem = -1.0;
+            if (Rs >= 0.0) {
+                double lo = cx == 0 ? -INFINITY : (double)cx * CW, hi = cx == GRID_COLS - 1 ? INFINITY : (double)(cx + 1) * CW;
+                double ddx = pwx < lo ? lo - pwx : (pwx > hi ? pwx - hi : 0.0);
+                if (ddx > Rs) continue;
+                rem = Rs * Rs - ddx * ddx;
             }
+            while (pos < end) {
+                const i64 k = gkeys[pos];
+                const size_t hi = (size_t)cs[k + 1];
+                if (rem >= 0.0) {
+                    const i64 cy = k - kb;
+                    double lo = cy == 0 ? -INFINITY : (double)cy * CH, up = cy == GRID_ROWS - 1 ? INFINITY : (double)(cy + 1) * CH;
+                    double ddy = pwy < lo ? lo - pwy : (pwy > up ? pwy - up : 0.0);
+                    if (ddy * ddy > rem) {
+                        pos = hi;
+                        continue;
+                    }
+                }
+                cell(pos, hi);
+                pos = hi;
+            }
+        }
     }
     for (size_t s = 0; s < ng - ncell; s++) {
         size_t pos = last ? ng - 1 - s : ncell + s;
@@ -501,7 +547,7 @@ i64 select_target(Ctx& c, Side& side, double x, double y, double r, bool camo_ok
         };
         bool glob = is_global_mode(mode) || (mode == K2::First && std::isinf(r));
         FS_PROF(PR_SCAN);
-        return scan_grid_impl(c, side, elig, mode == K2::Last, glob, x, y, r);
+        return scan_grid_impl(c, side, elig, mode == K2::Last, glob, x, y, r, no_range ? -1.0 : r);
     }
     Scratch<i64> rows_s;
     std::vector<i64>& rows = *rows_s;

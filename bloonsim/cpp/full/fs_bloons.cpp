@@ -56,26 +56,9 @@ static void compact(Bloons& b) {
         if (b.alive[i]) src.push_back(i);
     const size_t m = src.size();
     const i64* sp = src.data();
-    // [C4a] the plain columns move by runs of consecutive live rows (memmove; a run's source lies at or after its
-    // destination, the runs in ascending order, so each lands before the next is read)
-    Scratch<i64> runs_s;  // (source start, length) pairs
-    std::vector<i64>& runs = *runs_s;
-    for (size_t k = 0; k < m;) {
-        size_t e = k + 1;
-        while (e < m && sp[e] == sp[e - 1] + 1) e++;
-        runs.push_back(sp[k]);
-        runs.push_back((i64)(e - k));
-        k = e;
-    }
     auto col = [&](auto& v) {
         auto* p = v.data();
-        using T = std::remove_reference_t<decltype(*p)>;
-        static_assert(std::is_trivially_copyable<T>::value, "plain column");
-        i64 w = first;
-        for (size_t q = 0; q < runs.size(); q += 2) {
-            std::memmove(p + w, p + runs[q], (size_t)runs[q + 1] * sizeof(T));
-            w += runs[q + 1];
-        }
+        for (size_t k = 0; k < m; k++) p[first + (i64)k] = std::move(p[sp[k]]);
     };
     col(b.id); col(b.alive); col(b.popped); col(b.type_idx); col(b.spawned_type_idx); col(b.health);
     col(b.max_health); col(b.route); col(b.distance); col(b.x); col(b.y); col(b.camo); col(b.regrow);
