@@ -112,10 +112,11 @@ def test_unported_spec_is_refused_even_when_listed(gd, cfull, no_env):
     from bloonsim.fast import bridge
 
     no_env.setenv(bridge.NATIVE_TOWERS_ENV, "all")
-    ms = zoo_state(gd, "py", ("NinjaMonkey", "DartMonkey", "TackTower"), tiers=0)
+    # (NinjaMonkey 0/0 compiles since package 7: CreateTower; the Ice Tower's ViralFrost is the unported example)
+    ms = zoo_state(gd, "py", ("IceTower", "DartMonkey", "TackTower"), tiers=0)
     why = bridge.check_supported(ms, gd)
-    assert why.kind == "spec" and why.startswith("NinjaMonkey()")
-    assert ms.sides[0].towers[why.tower_id].type_name == "NinjaMonkey"
+    assert why.kind == "spec" and why.startswith("IceTower()")
+    assert ms.sides[0].towers[why.tower_id].type_name == "IceTower"
 
 
 def test_other_reason_kinds(gd, cfull, no_env):
@@ -261,8 +262,8 @@ def test_training_check(gd, cfull, no_env):
     no_env.setenv(bridge.NATIVE_TOWERS_ENV, "all")
     with pytest.raises(NativeRequired) as ei:
         training_check(dataclasses.replace(cfg, loadouts=tuple(
-            dataclasses.replace(lo, towers=("DartMonkey", "NinjaMonkey", "TackTower")) for lo in cfg.loadouts)), gd)
-    assert ei.value.reason.kind == "spec" and ei.value.reason.startswith("NinjaMonkey")
+            dataclasses.replace(lo, towers=("DartMonkey", "IceTower", "TackTower")) for lo in cfg.loadouts)), gd)
+    assert ei.value.reason.kind == "spec" and ei.value.reason.startswith("IceTower")
     with pytest.raises(NativeRequired) as ei:
         training_check(dataclasses.replace(cfg, spectator=True), gd)
     assert ei.value.reason.kind == "config"

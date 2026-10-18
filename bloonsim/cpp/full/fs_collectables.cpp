@@ -515,6 +515,8 @@ static void random_fire_sub_tasks(Ctx& c, const TaskNode& n, TCtx& t, ColTask& s
             Redraw* r = (Redraw*)a;
             random_point(*r->st, r->max_r, *r->cn, x, y);
         }, &rd);
+    } else if (st.place_only) {
+        sub_place_search(c, n, t, st, max_r, ox, oy, &offx, &offy);  // package 7 (fs_subtowers.cpp)
     }
     double px = f32(ox + offx), py = f32(oy + offy);
     bool has_tb = st.has_rf_target;
@@ -532,7 +534,8 @@ static void random_fire_sub_tasks(Ctx& c, const TaskNode& n, TCtx& t, ColTask& s
             bool same = px == ox && py == oy;
             if (!same) {
                 ct.has_heading = true;
-                ct.heading = heading_to(ox, oy, px, py);            }
+                ct.heading = heading_to(ox, oy, px, py);
+            }
             // [tv2-farm] each child gets FireAt(origin, dir = the random offset itself)
             ct.has_dir = true;
             ct.dir_x = offx; ct.dir_y = offy;
@@ -550,8 +553,8 @@ static void random_fire(Ctx& c, const TaskNode& n, TCtx& t) {
     if (!tower_rng_next(c, t, &seed)) seed = 1;
     ColTask st;
     st.lehmer = seed + (seed < 1 ? 1 : 0);
-    st.path_only = cn.path_only;
-    st.place_only = false;
+    st.path_only = cn.path_only;       // [package 3] OnlyTargetPathLocations
+    st.place_only = n.sub.place_only;  // package 7: OnlyTargetPlacementLocations (fs_subtowers.cpp)
     st.full_range = cn.full_range;
     st.has_rf_target = t.has_target;
     st.rf_target = t.target_bloon;

@@ -191,7 +191,7 @@ static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const TowerSpec& ts,
 // Fire (engine.weapons.fire)
 // ------------------------------------------------------------------------------------------------------------
 
-void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
+void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w, bool count_shot) {
     // [tv-bucc] CWeapon::Fire 0x10036dbbc-0x10036dbe1: MaxShots != 0 and shots >= MaxShots -> nothing is created or
     // counted (the caller still enters cooldown)
     if (w.has_max_shots && w.max_shots != 0 && ws.shots_this_round >= w.max_shots) return;
@@ -299,6 +299,7 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
         sub.path.assign(1, i);
         run_task(c, w.tasks[i], sub);
     }
+    if (!count_shot) return;  // [pkg7] an Overclock pick: no shot / ammo / sequence bookkeeping
     Tower* tt = side.tower(tid);  // the deque keeps `t` valid; re-fetch for clarity
     WeaponSt& wss = tt->weapons[(size_t)slot];
     wss.shots_this_round += 1;
@@ -346,12 +347,13 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
             }
             fire(c, side, t, ws, w);
             enter_cooldown(ws);
-            // ManuallyFired: flags.pop("ability_target") (ability targets are refused by the support check)
+            if (manual) dpop(t.flags, KS::ability_target);  // [pkg7] an Overclock pick is used by this Fire only
         }
         return;
     }
     if (ws.phase == WP_COOLDOWN) {
         ws.timer = f32(ws.timer + DT);
+        if (sub_tap_to_idle(ws)) return;  // [pkg7] [seg-a] a tower-targeted ability's tap: IDLE, screen open
         if (f32(effective_cooldown(t, ws, w) - ws.timer) <= 0.0) {
             if (manual || !ws.enabled || contains(w.disabled_on_modes, t.targeting) || !begin_firing(side, t, ws, w) ||
                 round_start_only) {

@@ -1095,6 +1095,7 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_TRAP: do_trap(c, node, t); return;
         case TT_SACRIFICE: do_sacrifice(c, node, t); return;
         case TT_REMOVE_STATUS: do_remove_status(c, node, t); return;
+        case TT_CREATE_TOWER: case TT_OVERCLOCK: sub_run_task(c, node, t); return;  // package 7 (fs_subtowers.cpp)
         default: return;  // unreachable: refused by the spec compiler
     }
 }

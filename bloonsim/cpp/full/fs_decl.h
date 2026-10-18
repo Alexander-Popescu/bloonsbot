@@ -202,7 +202,8 @@ bool store_can_fire(const Data& d, Side& side, WeaponSt& ws, const WeaponSpec& w
 
 void process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w);
 bool begin_firing(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w);  // weapons.begin_firing
-void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w);   // weapons.fire (count_shot=True)
+void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w,
+          bool count_shot = true);  // weapons.fire ([pkg7] count_shot=False: an Overclock pick)
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_towers.cpp (engine.towers)

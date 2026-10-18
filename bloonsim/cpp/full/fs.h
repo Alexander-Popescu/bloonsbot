@@ -331,6 +331,7 @@ struct Rules {
 
 #include "fs_collectables.h"  // wave 2 package 5: collectables / bank / RandomFire state structs
 #include "fs_aircraft.h"      // wave 2 package 6: aircraft flight state (AirSpec, AirSt)
+#include "fs_subtowers.h"     // wave 2 package 7: sub-towers / lifetimes / abilities (SubNode, SubSt)
 
 // ---- stage 2: towers, weapons, task trees (compiled per resolved tower by bloonsim/fast/static.py) ----
 
@@ -420,6 +421,7 @@ struct TaskNode {
     std::shared_ptr<const ModNodeSpec> mod;
     // Collectable / RandomFire / IncomeChange / CollectCollectables (fs_collectables.h)
     ColNode col;
+    SubNode sub;  // package 7: CreateTower / RandomFire placement search (fs_subtowers.h)
 };
 
 struct WeaponSpec {
@@ -671,6 +673,7 @@ struct Tower {
     ModList mods;   // TowerState.modifiers (fs_modifiers.cpp)
     BankSt bank;    // TowerState.bank (fs_collectables.h)
     AirSt air;      // TowerState.flags["air"] (fs_aircraft.h; the flags entry holds a None placeholder)
+    SubSt sub;      // TowerState.lifetime_left / round_lifetime_left (fs_subtowers.h)
 };
 
 // engine.projectiles.ProjectileState (stage 2a: Forward / no movement)

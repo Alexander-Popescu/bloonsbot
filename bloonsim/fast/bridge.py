@@ -71,6 +71,7 @@ from bloonsim.fast.static import (NATIVE_MV_KEYS as _MV_KEYS, NATIVE_PROJECTILE_
                                   NATIVE_TOWER_FLAGS as _FLAG_KEYS, NATIVE_WEAPON_PRIVATE as _WPRIV_KEYS,
                                   PACKAGE3_TOWER_TYPES as _PKG3, PACKAGE4_TOWER_TYPES as _PKG4,
                                   PACKAGE5_TOWER_TYPES as _PKG5, PACKAGE6_TOWER_TYPES as _PKG6,
+                                  PACKAGE7_TOWER_TYPES as _PKG7, NATIVE_SUBTOWER_FLAGS as _SUB_FLAG_KEYS,
                                   WAVE1_TOWER_TYPES as _WAVE1)
 
 #: [C2] Tower types whose placed instances may run on the C++ engine (stage 2: fs_targeting / fs_tasks /
@@ -91,7 +92,8 @@ from bloonsim.fast.static import (NATIVE_MV_KEYS as _MV_KEYS, NATIVE_PROJECTILE_
 #: 2/0 4/0, Heli 49 / 91 up to 3/x and x/3).
 #: [package 2] + Boomerang, Bloonchipper, Monkey Sub, Monkey Apprentice (non-Forward movements, the bloon store);
 #: the Target movement also opens Ace 3/0 and Heli 4/x aircraft (Ace 5 / 91, Heli 70 / 91 sequences compile).
-NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1 | _PKG3 | _PKG4 | _PKG5 | _PKG6 | _PKG2
+#: [package 7] + static.PACKAGE7_TOWER_TYPES (CreateTower sub-towers, lifetimes, Overclock: fs_subtowers.cpp).
+NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1 | _PKG3 | _PKG4 | _PKG5 | _PKG6 | _PKG2 | _PKG7
 NATIVE_TOWERS_ENV = "BLOONSIM_NATIVE_TOWERS"
 _TOWERS_ROUTED = "towers/tasks run on Python (C++ tower engine not re-synced with the 2026-10-17 trace fixes)"
 _ENV_MEMO: list[Any] = [None, None]  # (last env value, parsed)
@@ -150,12 +152,20 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
         return tower_type_reason(root.type_name, tid)
     if t.kind == "aircraft":
         return _aircraft_reason(gd, side, t, root)  # [package 6] fs_aircraft.cpp
-    if t.kind != "tower" or t.parent_id is not None:
+    sub = t.kind == "subtower"  # [package 7] CreateTower sub-towers (fs_subtowers.cpp)
+    if sub:
+        # an orphan (its parent removed before a pending RandomFire of the removed tower built it: Python only until
+        # package 3) is gated by its own type above
+        if root is not t and (root.kind != "tower" or root.parent_id is not None or tid not in root.children):
+            return FallbackReason("tower_state", "sub-tower of a non-tower parent", tid)
+        if t.children:
+            return FallbackReason("tower_state", "sub-tower children", tid)
+    elif t.kind != "tower" or t.parent_id is not None:
         return FallbackReason("tower_state", f"tower kind {t.kind}", tid)
-    for cid in t.children:  # [package 6] a placed tower's list aircraft are native (checked as towers)
+    for cid in t.children:  # [package 6] list aircraft, [package 7] CreateTower sub-towers (checked as towers)
         c = side.towers.get(cid)
-        if c is None or c.kind != "aircraft" or c.flags.get("launched"):
-            return FallbackReason("tower_state", "tower children (sub-towers / launched aircraft)", tid)
+        if c is None or c.kind not in ("aircraft", "subtower") or c.flags.get("launched"):
+            return FallbackReason("tower_state", "tower children (launched aircraft)", tid)
     # [package 4] the modifier stack and auras are native (fs_modifiers.cpp)
     if t.store is not None:
         return FallbackReason("tower_state", "tower store", tid)
@@ -163,10 +173,17 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
     if b is not None and not all(type(v) is float for v in (b.balance, b.max_money, b.interest_multiplier,
                                                               b.last_round_end_balance)):
         return FallbackReason("tower_state", "bank field types", tid)
-    if t.lifetime_left is not None or t.round_lifetime_left is not None:
-        return FallbackReason("tower_state", "tower lifetime", tid)
-    if not set(t.flags) <= _FLAG_KEYS:
-        return FallbackReason("tower_state", f"tower flags {sorted(set(t.flags) - _FLAG_KEYS)}", tid)
+    # [package 7] lifetimes are native (fs_subtowers.cpp sub_tick_lifetime)
+    if not all(v is None or type(v) is float for v in (t.lifetime_left, t.round_lifetime_left)):
+        return FallbackReason("tower_state", "tower lifetime types", tid)
+    keys = _SUB_FLAG_KEYS if sub else _FLAG_KEYS
+    if not set(t.flags) <= keys:
+        return FallbackReason("tower_state", f"tower flags {sorted(set(t.flags) - keys)}", tid)
+    at = t.flags.get("ability_target")  # [package 7] an Overclock target waiting for the Fire
+    if "ability_target" in t.flags and type(at) is not int:
+        return FallbackReason("tower_state", "ability_target type", tid)
+    if any(ws is not None and ws.private.get("target_screen", "tap") not in ("tap", "open") for ws in t.weapons):
+        return FallbackReason("tower_state", "target_screen value", tid)
     # [tv2-dartling] manual-target firing (CWeapon::Fire 0x10036decb) is native since the wave-1 re-sync
     for ws in t.weapons:
         if ws is not None and not set(ws.private) <= _WPRIV_KEYS:
@@ -368,8 +385,9 @@ def _col_task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
             why = _tower_reason(gd, None, ut)
             if why:
                 return FallbackReason("task", f"randomfire user tower: {why}", owner)
-        # [package 3] path_only (OnlyTargetPathLocations) is native; the placement search is not
-        if tuple(rf) != _RF_KEYS or rf["place_only"] or type(task.wait) is not float:
+        # [package 3] path_only (OnlyTargetPathLocations, fs_tasks.cpp rf_path_search) and [package 7] place_only
+        # (fs_subtowers.cpp sub_place_search) are native
+        if tuple(rf) != _RF_KEYS or type(task.wait) is not float:
             return FallbackReason("task", "randomfire state", owner)
     if not ref or ref[0] != "tower" or not path:
         return FallbackReason("task", f"{kind} reference", owner)
@@ -685,7 +703,8 @@ def _tower_pack(gd: "GameData", t: Any) -> tuple:
     bank = None if b is None else (b.balance, b.max_money, b.interest_multiplier, b.last_round_end_balance)
     return (t.id, t.type_name, t.x, t.y, tuple(t.upgrade_seq), t.kind, t.parent_id, list(t.children), t.owner,
             t.placed_tick, t.total_spent, t.targeting, t.aim_point, t.rng_state, weapons, bool(t.modifiers_dirty),
-            bool(t.enabled), flags, spec, bank, _mods_pack(t.modifiers), air)
+            bool(t.enabled), flags, spec, bank, _mods_pack(t.modifiers), air,
+            (t.lifetime_left, t.round_lifetime_left))  # [package 7] lifetimes (fs_subtowers.cpp)
 
 
 def _mods_pack(mods: Any) -> list:
@@ -1093,8 +1112,8 @@ def _tower_unpack(t: tuple) -> Any:
     return TowerState(id=t[0], type_name=t[1], x=t[2], y=t[3], upgrade_seq=t[4], kind=t[5], parent_id=t[6],
                       children=t[7], owner=t[8], placed_tick=t[9], total_spent=t[10], targeting=t[11], aim_point=t[12],
                       rng_state=t[13], weapons=weapons, modifiers=[_mod_unpack(m) for m in t[20]],
-                      modifiers_dirty=t[15], enabled=t[16], bank=bank, store=None, lifetime_left=None,
-                      round_lifetime_left=None, flags=t[17])
+                      modifiers_dirty=t[15], enabled=t[16], bank=bank, store=None, lifetime_left=t[22][0],
+                      round_lifetime_left=t[22][1], flags=t[17])
 
 
 def _task_unpack(t: tuple) -> Any:
