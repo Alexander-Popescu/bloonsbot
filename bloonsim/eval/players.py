@@ -8,7 +8,9 @@
 * ``search``: the decision player (:class:`bloonsim.decision.player.SearchPlayer`) with ``preset`` (a
   :func:`bloonsim.decision.config.preset` string such as ``"default"`` or ``"default,kill_lives_margin=0.3"``);
   thinks run inline, bound to the match's Rollout by the pool;
-* ``br``: :class:`BestResponsePlayer` with ``finder`` (``greedy`` | ``search`` | ``auto``) plus finder options;
+* ``br``: :class:`BestResponsePlayer` with ``finder`` (``killfinder`` = the exact kill finder, default |
+  ``legacy`` | ``greedy`` = the fallback stub | ``external``) plus options (``SearchConfig`` overrides for the
+  first two, :class:`~bloonsim.eval.killfinder.GreedyKillFinder` arguments for the stub);
 * ``factory``: ``params["factory"]`` (``"module:function"``) called as ``fn(spec, gd)`` -- any other player;
 * ``replay``: interface stub (:class:`ReplayPlayer`).
 
@@ -20,10 +22,11 @@ deterministic (no wall times).
 from __future__ import annotations
 
 import dataclasses
+import re
 from typing import TYPE_CHECKING, Any, Sequence
 
 from bloonsim.decision.player import KillOrder, SearchPlayer
-from bloonsim.eval.killfinder import GreedyKillFinder, KillFinder, external_finder, family_of
+from bloonsim.eval.killfinder import GreedyKillFinder, KillFinder, external_finder
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -80,24 +83,38 @@ class Recorder:
 # ----------------------------------------------------------------------------------------------------------------
 
 class BestResponsePlayer(SearchPlayer):
-    """An eco line (``base`` strategy without its scheduled rushes) plus a kill finder against the evaluated bot.
+    """An eco line (``base`` strategy without its scheduled rushes, no threat checks) plus a kill finder aimed at
+    the evaluated bot's board.
 
-    ``finder`` = a :class:`bloonsim.eval.killfinder.KillFinder` (greedy stub, dec-kill's finder): asked at every
-    decision while no rush is in progress; a plan becomes a ``KillOrder`` (the decision player's machinery) and an
-    attempt. ``finder="search"``: no external finder; the decision layer's own fork-verified kill check runs
-    (``SearchPlayer`` with ``attack=True, defence=False``) and its kill orders are the attempts."""
+    * ``finder="killfinder"`` (default): the exact kill finder (:mod:`bloonsim.decision.killfinder`, every plan of
+      the rush lattice of :mod:`bloonsim.decision.rushes` forked against the bot's board from the belief, the bot's
+      Tower Boost / Red Hot Spikes / sell-and-upgrade reactions; a kill must survive them) through ``SearchPlayer``
+      with ``attack=True, defence=False``; its kill orders are the attempts, its "lethal" thinks the kills found.
+      ``overrides``: ``SearchConfig`` fields (``kill_finder_forks``, ``kill_period_s``, ...);
+    * ``finder="legacy"``: the same with the legacy homogeneous ``search.kill_check`` (``kill_finder=False``);
+    * a :class:`bloonsim.eval.killfinder.KillFinder` object (the greedy **fallback stub**, or a finder another agent
+      plugs in): asked at every decision while no rush is in progress; a plan becomes a ``KillOrder`` (the decision
+      player's machinery) and an attempt."""
 
     name = "br"
 
     def __init__(self, finder: KillFinder | str, *, gd: "GameData | None" = None, base: str = "meta",
-                 preset_name: str = "attack_only") -> None:
+                 overrides: dict[str, Any] | None = None) -> None:
         from bloonsim.decision.config import preset
 
-        self.finder: KillFinder | None = None if finder == "search" else finder  # type: ignore[assignment]
-        label = "search" if self.finder is None else self.finder.name
-        scfg = preset(preset_name if self.finder is None else "off")
-        scfg = dataclasses.replace(scfg, name=f"br-{label}", base=base, base_rushes=False)
-        super().__init__(scfg, gd=gd, name=f"br:{label}")
+        mode = finder if isinstance(finder, str) else None
+        if mode not in (None, "killfinder", "legacy"):
+            raise ValueError(f"unknown best-response mode {finder!r}")
+        self.finder: KillFinder | None = None if mode else finder  # type: ignore[assignment]
+        self.mode = mode or self.finder.name  # type: ignore[union-attr]
+        scfg = preset("attack_only" if mode else "off")
+        kw: dict[str, Any] = dict(name=f"br-{self.mode}", base=base, base_rushes=False)
+        if mode == "legacy":
+            kw["kill_finder"] = False
+        if mode and overrides:
+            kw.update({k: type(getattr(scfg, k))(v) for k, v in overrides.items()})
+        scfg = dataclasses.replace(scfg, **kw)
+        super().__init__(scfg, gd=gd, name=f"br:{self.mode}")
         self.attempts: list[dict[str, Any]] = []
 
     def reset(self, info: "MatchInfo") -> None:
@@ -131,39 +148,63 @@ class BestResponsePlayer(SearchPlayer):
                            "attempts": list(self.attempts),
                            "lethal_found": any(a["lethal"] for a in self.attempts),
                            "checkpoints": list(getattr(self.finder, "checkpoints", ()))}}
-        # search: kill orders "t<tick> r<round> kill <key> $<cost>", lethal verdicts from the kill thinks
+        # kill orders "t<tick> r<round> kill <key> $<cost>", lethal verdicts from the kill thinks
         attempts = []
         for o in self.orders:
             parts = o.split()
             if len(parts) >= 4 and parts[2] == "kill":
                 key = parts[3]
-                attempts.append({"tick": int(parts[0][1:]), "round": int(parts[1][1:]), "family": _key_family(key),
+                attempts.append({"tick": int(parts[0][1:]), "round": int(parts[1][1:]), "family": key_family(key),
                                  "label": key, "cost": float(parts[4].lstrip("$")) if len(parts) > 4 else 0.0,
                                  "lethal": True, "target_lives": None})
-        lethal = any(t.kind == "kill" and t.outcome.startswith("lethal") for t in self.thinks)
-        return {"br": {"finder": "search", "verified": True, "attempts": attempts, "lethal_found": lethal,
-                       "kill_thinks": sum(1 for t in self.thinks if t.kind == "kill")}}
+        kills = [t for t in self.thinks if t.kind == "kill"]
+        return {"br": {"finder": self.mode, "verified": True, "attempts": attempts,
+                       "lethal_found": any(t.outcome.startswith("lethal") for t in kills),
+                       "kill_thinks": len(kills), "kill_forks": sum(t.forks for t in kills),
+                       "first_lethal_round": next((t.round for t in kills if t.outcome.startswith("lethal")), None)}}
 
 
-def _key_family(key: str) -> str:
-    """``RushOption.key`` (e.g. ``"ZebraGroup1x4+regrow+boost"``) -> family label."""
-    name = key.split("x", 1)[0] if "x" in key else key
-    rest = key.lower()
-    return family_of(name, camo="camo" in rest, regrow="regrow" in rest, boost="boost" in rest)
+_NUM = re.compile(r"\d+")
+
+
+def key_family(key: str) -> str:
+    """A rush key -> its family label: the variant names without counts and variant numbers, the spacing when not
+    all-out, ``+boost``. Kill finder keys (``"4xZebraGroup1+2xRainbowGroup1|spaced:2|boost:first"``) and legacy
+    ``RushOption`` keys both map to readable groups (``"ZebraGroup+RainbowGroup spaced:2 +boost"``)."""
+    parts = key.split("|")
+    names = []
+    for tok in parts[0].split("+"):
+        m = re.match(r"^\d+x(.+)$", tok) or re.match(r"^(.+?)x\d+", tok)
+        name = _NUM.sub("", m.group(1) if m else tok)
+        if name and name.lower() not in ("boost", "camo", "regrow") and name not in names:
+            names.append(name)
+    low = key.lower()
+    out = "+".join(names) or key
+    if "camo" in low:
+        out += " camo"
+    if "regrow" in low:
+        out += " regrow"
+    spacing = parts[1] if len(parts) > 1 else "allout"
+    if spacing != "allout":
+        out += f" {spacing}"
+    if "boost" in low:
+        out += " +boost"
+    return out
 
 
 def make_finder(name: str, params: dict[str, Any]) -> KillFinder | str:
-    """``greedy`` -> the stub; ``search`` -> the decision layer's kill check; ``auto`` -> dec-kill's finder if it
-    exists, else the stub."""
-    if name == "search":
-        return "search"
-    if name == "auto":
+    """``killfinder`` (also ``auto``, ``search``) -> the exact kill finder of ``decision.killfinder``; ``legacy`` ->
+    the old homogeneous kill check; ``greedy`` -> the fallback stub (no simulation); ``external`` -> a finder from
+    ``decision.killfinder.make_eval_finder`` when one exists (else the exact finder)."""
+    if name in ("killfinder", "auto", "search"):
+        return "killfinder"
+    if name == "legacy":
+        return "legacy"
+    if name == "external":
         ext = external_finder(params)
-        if ext is not None:
-            return ext
-        name = "greedy"
+        return ext if ext is not None else "killfinder"
     if name != "greedy":
-        raise ValueError(f"unknown kill finder {name!r} (greedy | search | auto)")
+        raise ValueError(f"unknown kill finder {name!r} (killfinder | legacy | greedy | external)")
     return GreedyKillFinder(**params)
 
 
@@ -218,8 +259,12 @@ def build_inner(spec: "PlayerSpec", gd: "GameData") -> Any:
 
         return SearchPlayer(preset(p.pop("preset", "default")), gd=gd)
     if kind == "br":
-        finder = make_finder(p.pop("finder", "greedy"), {k: v for k, v in p.items() if k not in ("base",)})
-        return BestResponsePlayer(finder, gd=gd, base=p.get("base", "meta"))
+        base = p.pop("base", "meta")
+        name = p.pop("finder", "killfinder")
+        finder = make_finder(name, p)
+        if isinstance(finder, str):  # killfinder / legacy: the remaining options are SearchConfig overrides
+            return BestResponsePlayer(finder, gd=gd, base=base, overrides=p)
+        return BestResponsePlayer(finder, gd=gd, base=base)
     if kind == "factory":
         from bloonsim.engine.phases import resolve
 

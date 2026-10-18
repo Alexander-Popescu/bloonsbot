@@ -8,19 +8,22 @@ one, eco and builds held until the rush is out) and records it as an *attempt*.
 Implementations
 ---------------
 
-* :class:`GreedyKillFinder` -- **STUB** (``br:greedy``). No simulation: at checkpoint rounds it dumps its saved
-  cash into the strongest affordable send (highest unit cost it can buy ``min_count`` times), with Bloon Boost. It
-  stands in for the real kill finder until ``decision.killfinder`` (dec-kill) is merged; its "kill found" is
-  realised, not predicted (an attempt after which the bot died within the kill window).
-* ``br:search`` -- the decision layer's fork-verified kill check (:func:`bloonsim.decision.search.kill_check` via
-  ``SearchPlayer`` preset ``attack_only``): every 3 s, every dominant affordable rush simulated against the bot's
-  board; "kill found" is the fork's lethal verdict.
-* ``br:auto`` -- the dec-kill finder when ``bloonsim.decision.killfinder`` exposes
-  ``make_eval_finder(**params) -> KillFinder`` (this module's protocol), else the greedy stub (reported as such).
+* ``br`` / ``br:killfinder`` (default) -- the exact kill finder of :mod:`bloonsim.decision.killfinder` (the rush
+  lattice of :mod:`bloonsim.decision.rushes`, native forks, the defender's reactions; a kill must be robust) run by
+  ``SearchPlayer`` with ``attack=True, defence=False`` every ``kill_period_s``; "kill found" is its lethal verdict.
+  It does not go through this protocol: the decision player executes its own kill orders.
+* ``br:legacy`` -- the same player with the legacy homogeneous kill check (``search.kill_check``).
+* :class:`GreedyKillFinder` -- **fallback STUB** (``br:greedy``), kept for runs without forks and as a weak
+  reference opponent. No simulation: at checkpoint rounds it dumps its saved cash into the strongest affordable
+  send (highest unit cost it can buy ``min_count`` times), with Bloon Boost; its "kill found" is realised, not
+  predicted (an attempt after which the bot died within the kill window).
+* ``br:external`` -- a finder from ``bloonsim.decision.killfinder.make_eval_finder(**params) -> KillFinder`` (this
+  module's protocol) when such a function exists, else the exact finder.
 
-The protocol is deliberately small so the dec-kill / dec-vuln agents can plug their finders in without touching the
-harness: ``reset(info)``, ``find(obs, player) -> RushPlan | None``, ``saving(obs, player) -> bool`` (pause eco to
-bank for a planned rush), ``name``, ``verified`` (True when ``find`` predicts lethality by simulation).
+The protocol is deliberately small so other finders (a vulnerability-aware exploiter, a learned policy) plug in
+without touching the harness: ``reset(info)``, ``find(obs, player) -> RushPlan | None``, ``saving(obs, player) ->
+bool`` (pause eco to bank for a planned rush), ``name``, ``verified`` (True when ``find`` predicts lethality by
+simulation).
 """
 
 from __future__ import annotations
@@ -77,7 +80,7 @@ def family_of(bloonset: str, camo: bool = False, regrow: bool = False, boost: bo
 
 
 class GreedyKillFinder:
-    """**STUB** best-response finder (until ``decision.killfinder`` lands): no simulation.
+    """**Fallback STUB** best-response finder (the exact one is ``br:killfinder``): no simulation.
 
     Checkpoint rounds ``from_round, from_round + every, ...``: during the ``save_rounds`` rounds before a checkpoint
     and the checkpoint round until it fires, eco is paused (the player banks; its build order still buys defence);

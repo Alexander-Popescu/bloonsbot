@@ -1,7 +1,7 @@
 """Adversarial evaluation harness: randomised, stratified matches on the strict C++ pool, Elo with confidence
 intervals, SPRT stopping and exploitability summaries.  [ROADMAP B5]
 
-``evaluate(EvalConfig(bot="search", opponent="br:greedy"))`` plays the evaluated bot against an opponent kind in
+``evaluate(EvalConfig(bot="search", opponent="br"))`` plays the evaluated bot against an opponent kind in
 batches of complete map x side blocks on :func:`bloonsim.match.pool.run_matches` (C++ engine, a Python tick fails
 the run) until the SPRT decides or ``max_games`` is reached, and returns a JSON-able summary;
 :func:`to_markdown` formats it. CLI: ``tools/evaluate.py``.
@@ -13,8 +13,10 @@ Player specs (bot and opponent, :func:`parse_spec`)
   ``pool:<name>`` for ``tests/ws7/strategies``, or a JSON path; options ``build_until_round``, ``rushes``);
   scripted mirrors are a smoke test, not a yardstick;
 * ``search[:<preset>]`` -- the decision player (``SearchPlayer``), preset string of ``decision.config.preset``;
-* ``br[:greedy|search|auto][,k=v...]`` -- the best-response rusher (eco line + kill finder against the bot's
-  board, :mod:`bloonsim.eval.killfinder`; ``greedy`` is a stub until dec-kill's finder is merged);
+* ``br[:killfinder|legacy|greedy|external][,k=v...]`` -- the best-response rusher (an eco line plus a kill finder
+  aimed at the bot's board, :class:`bloonsim.eval.players.BestResponsePlayer`): ``killfinder`` (default) is the
+  exact finder of ``decision.killfinder`` (options: ``SearchConfig`` overrides such as ``kill_finder_forks=12``),
+  ``legacy`` the old homogeneous kill check, ``greedy`` the no-simulation fallback stub;
 * ``exploiters`` / ``exploiters:<name>`` -- a saved opponent configuration from ``bloonsim/eval/exploiters.json``
   (all members: one drawn per game from the game's seed);
 * ``replay:<path>`` -- replay-driven opponent (interface stub, ``players.ReplayPlayer``);
@@ -80,7 +82,7 @@ class Jitter:
 @dataclass(frozen=True, slots=True)
 class EvalConfig:
     bot: str = "search"
-    opponent: str = "br:greedy"
+    opponent: str = "br"
     maps: tuple[str, ...] = COMPETITIVE_MAPS
     seed: int = 1
     rounds: int | None = None
@@ -150,7 +152,7 @@ def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
         return [(t, {"kind": "search", "preset": rest or "default"})]
     if t == "br" or t.startswith(("br:", "br,")):
         name, *opts = t[2:].lstrip(":").split(",")
-        return [(t, {"kind": "br", "finder": name or "greedy", **_options(opts)})]
+        return [(t, {"kind": "br", "finder": name or "killfinder", **_options(opts)})]
     if head == "exploiters":
         members = load_exploiters()
         if rest:
@@ -285,7 +287,8 @@ def make_record(cfg: EvalConfig, m: GameMeta, o: Any) -> dict[str, Any]:
                 killer = before[-1]["family"]
         rec["br"] = {"finder": br.get("finder"), "verified": br.get("verified"), "attempts": attempts,
                      "lethal_found": bool(br.get("lethal_found")), "killed_by": killer,
-                     "checkpoints": br.get("checkpoints", [])}
+                     "first_lethal_round": br.get("first_lethal_round"), "kill_thinks": br.get("kill_thinks"),
+                     "kill_forks": br.get("kill_forks"), "checkpoints": br.get("checkpoints", [])}
     return rec
 
 
@@ -340,6 +343,8 @@ def _exploit_summary(records: Sequence[dict[str, Any]]) -> dict[str, Any] | None
     killed = [r for r in rs if r["br"]["killed_by"] is not None]
     att = [len(r["br"]["attempts"]) for r in rs]
     att_rounds = [a["round"] for r in rs for a in r["br"]["attempts"]]
+    first = [r["br"]["first_lethal_round"] for r in verified if r["br"].get("first_lethal_round") is not None]
+    forks = [r["br"]["kill_forks"] for r in verified if r["br"].get("kill_forks") is not None]
     return {
         "games": n, "finders": sorted({r["br"]["finder"] for r in rs}),
         "br_wins": sum(1 for r in rs if r["score"] == 0.0),
@@ -348,6 +353,11 @@ def _exploit_summary(records: Sequence[dict[str, Any]]) -> dict[str, Any] | None
         "attempts_per_game": sum(att) / n, "attempt_round_q": quantiles(att_rounds),
         "attempt_families": dict(Counter(a["family"] for r in rs for a in r["br"]["attempts"]).most_common(8)),
         "kill_round": dict(sorted(Counter(r["end_round"] for r in killed).items())),
+        #: verified finders: the round of the first predicted kill, and the share of attempts that killed (a
+        #: predicted kill the bot survived = a reaction or purchase the finder's defender model does not make)
+        "first_lethal_round_q": quantiles(first),
+        "attempt_success": (len(killed) / sum(att)) if sum(att) else None,
+        "forks_per_game": (sum(forks) / len(forks)) if forks else None,
     }
 
 
@@ -450,10 +460,14 @@ def to_markdown(s: dict[str, Any], title: str | None = None) -> str:
         lines += ["", f"Exploitability ({', '.join(ex['finders'])}): best response won {ex['br_wins']}/{ex['games']}; "
                       f"kill by an attempt (bot dead within {c['kill_window_s']:g} s of it) in "
                       f"{100 * ex['kill_frac']:.0f}% of games"
-                      + (f", lethal rush predicted in {100 * lf:.0f}%" if lf is not None else
+                      + (f", lethal rush predicted in {100 * lf:.0f}% (first predicted kill round q10/50/90 "
+                         f"{ex['first_lethal_round_q'] or '-'}, {ex['forks_per_game'] or 0:.0f} finder forks/game)"
+                         if lf is not None else
                          " (greedy stub: no lethality prediction)")
                       + f"; killing families {ex['killed_by'] or '-'}, kill rounds {ex['kill_round'] or '-'}; "
-                        f"{ex['attempts_per_game']:.1f} attempts/game (rounds q10/50/90 {ex['attempt_round_q']}), "
+                        f"{ex['attempts_per_game']:.1f} attempts/game (rounds q10/50/90 {ex['attempt_round_q']}"
+                        + (f", {100 * ex['attempt_success']:.0f}% of attempts killed"
+                           if ex["attempt_success"] is not None else "") + "), "
                         f"families tried {ex['attempt_families']}."]
     if s.get("games_per_s"):
         lines += ["", f"Wall {s['wall_s']:.0f} s, {s['games_per_s']:.3f} games/s on {m.get('workers') or 'all'} "

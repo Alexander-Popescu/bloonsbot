@@ -83,15 +83,40 @@ def test_parse_spec() -> None:
         "kind": "scripted", "strategy": "pool:eco_rush", "build_until_round": 5}
     assert parse_spec("search")[0][1] == {"kind": "search", "preset": "default"}
     assert parse_spec("search:default,kill_lives_margin=0.3")[0][1]["preset"] == "default,kill_lives_margin=0.3"
-    assert parse_spec("br")[0][1] == {"kind": "br", "finder": "greedy"}
-    assert parse_spec("br:search")[0][1] == {"kind": "br", "finder": "search"}
-    assert parse_spec("br,camo=1")[0][1] == {"kind": "br", "finder": "greedy", "camo": 1}
+    assert parse_spec("br")[0][1] == {"kind": "br", "finder": "killfinder"}
+    assert parse_spec("br:greedy,camo=1")[0][1] == {"kind": "br", "finder": "greedy", "camo": 1}
+    assert parse_spec("br,kill_finder_forks=8")[0][1] == {"kind": "br", "finder": "killfinder",
+                                                           "kill_finder_forks": 8}
     ex = parse_spec("exploiters")
     assert len(ex) >= 3 and all(lab.startswith("exploiters:") for lab, _ in ex)
     assert parse_spec("exploiters:eco_rush")[0][1]["strategy"] == "pool:eco_rush"
     assert parse_spec("tests.x:make")[0][1] == {"kind": "factory", "factory": "tests.x:make"}
     with pytest.raises(ValueError):
         parse_spec("nonsense")
+
+
+def test_key_family() -> None:
+    from bloonsim.eval.players import key_family
+
+    assert key_family("4xZebraGroup1+2xRainbowGroup1|spaced:2|boost:first") == "ZebraGroup+RainbowGroup spaced:2 +boost"
+    assert key_family("12xCeramicSpaced1|allout") == "CeramicSpaced"
+    assert key_family("ZebraGroup1x4+regrow+boost") == "ZebraGroup regrow +boost"
+
+
+@pytest.mark.needs_game_data
+def test_best_response_modes(gd) -> None:
+    from bloonsim.eval.killfinder import GreedyKillFinder
+    from bloonsim.eval.players import BestResponsePlayer, build_inner
+    from bloonsim.eval.harness import player_spec
+
+    kf = build_inner(player_spec(parse_spec("br,kill_finder_forks=8")[0][1], 6, 0, 0), gd)
+    assert isinstance(kf, BestResponsePlayer) and kf.finder is None and kf.mode == "killfinder"
+    assert kf.scfg.kill_finder and kf.scfg.attack and not kf.scfg.defence and kf.scfg.kill_finder_forks == 8
+    assert not kf.scfg.base_rushes
+    leg = build_inner(player_spec(parse_spec("br:legacy")[0][1], 6, 0, 0), gd)
+    assert leg.mode == "legacy" and not leg.scfg.kill_finder
+    gr = build_inner(player_spec(parse_spec("br:greedy")[0][1], 6, 0, 0), gd)
+    assert isinstance(gr.finder, GreedyKillFinder) and not gr.scfg.attack
 
 
 @pytest.mark.needs_game_data
@@ -143,6 +168,7 @@ def test_deterministic_and_worker_independent(gd) -> None:
     assert [r["seed"] for r in other["records"]] != [r["seed"] for r in s0["records"]]
 
 
+@pytest.mark.slow
 @pytest.mark.needs_game_data
 def test_self_play_elo_covers_zero(gd, slow_ok) -> None:
     cfg = EvalConfig(bot="meta", opponent="meta", maps=("park", "the_rift"), seed=1, max_games=48, batch=48,
@@ -154,21 +180,27 @@ def test_self_play_elo_covers_zero(gd, slow_ok) -> None:
     assert 0 < s["overall"]["rate"]["w"] < 48  # jitter makes the mirror non-deterministic across games
 
 
+@pytest.mark.slow
 @pytest.mark.needs_game_data
 def test_best_response_finds_planted_weakness(gd, slow_ok) -> None:
     # planted weakness: the meta build order cut after round 5 (no defence for the mid game)
-    weak = EvalConfig(bot="scripted:meta,build_until_round=5", opponent="br:greedy", maps=("park", "the_rift"),
+    # opponent: the exact kill finder aimed at the bot's board
+    weak = EvalConfig(bot="scripted:meta,build_until_round=5", opponent="br", maps=("park", "the_rift"),
                       seed=1, max_games=8, batch=8, sprt_stop=False)
     s = evaluate(weak, gd)
     ex = s["exploitability"]
-    assert ex is not None and ex["games"] == 8
+    assert ex is not None and ex["games"] == 8 and ex["finders"] == ["killfinder"]
     assert ex["br_wins"] >= 7
-    assert ex["kill_frac"] >= 0.75
+    assert ex["lethal_found_frac"] >= 0.5  # the finder predicted a robust kill in most games
+    assert ex["kill_frac"] >= 0.5  # and the bot died to one of its rushes
     assert ex["killed_by"]  # the killing rush families are named
-    # the full meta build holds the same opponent better
+    assert ex["first_lethal_round_q"][1] <= 16  # the hole is found in the mid game, where it was planted
+    # the full meta build holds the same opponent better, and its first predicted kill comes later
     full = evaluate(dataclasses.replace(weak, bot="meta"), gd)
-    assert full["exploitability"]["kill_frac"] < ex["kill_frac"]
+    fx = full["exploitability"]
+    assert fx["kill_frac"] < ex["kill_frac"]
     assert full["overall"]["rate"]["score"] > s["overall"]["rate"]["score"]
+    assert fx["first_lethal_round_q"][1] > ex["first_lethal_round_q"][1]
 
 
 def test_jitter_defaults() -> None:

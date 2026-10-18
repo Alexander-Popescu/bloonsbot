@@ -1,14 +1,14 @@
 """Adversarial evaluation: the bot against an opponent kind, randomised and stratified, Elo +- 95% CI, SPRT stop.
 
 Usage (from the worktree root, through tools/venv_run.py):
-  tools/evaluate.py [--bot search] [--opponent br:greedy] [--max-games 200] [--batch 40] [--workers 16]
+  tools/evaluate.py [--bot search] [--opponent br] [--max-games 200] [--batch 40] [--workers 16]
                     [--maps park,the_rift,offside,shipwreck,hydro_dam] [--seed 1] [--rounds N] [--max-minutes 40]
                     [--elo0 0] [--elo1 50] [--alpha 0.05] [--beta 0.05] [--no-sprt-stop]
                     [--period 4,8] [--delay 0,12] [--no-phase] [--latency 0,0] [--adjudicate lives|draw]
                     [--check-fraction 0] [--kill-window 60] [--json out.json] [--md out.md] [--title T]
 
 Player specs (--bot / --opponent): meta, easy, scripted:<strategy>[,k=v], search[:<preset>],
-br[:greedy|search|auto][,k=v], exploiters[:<name>], replay:<path> (stub), <module>:<function> (a PlayerSpec
+br[:killfinder|legacy|greedy|external][,k=v] (default killfinder: the exact kill finder; greedy: fallback stub), exploiters[:<name>], replay:<path> (stub), <module>:<function> (a PlayerSpec
 factory). See bloonsim/eval/harness.py.
 
 Prints one progress line per batch and the markdown summary; --json writes the summary with every game record,
@@ -30,7 +30,7 @@ def _pair(text: str, conv: type) -> tuple:
 def _args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bot", default="search")
-    ap.add_argument("--opponent", default="br:greedy")
+    ap.add_argument("--opponent", default="br")
     ap.add_argument("--max-games", type=int, default=200)
     ap.add_argument("--batch", type=int, default=40)
     ap.add_argument("--workers", type=int, default=None)
