@@ -202,6 +202,7 @@ class _Frame:
         self.dbpf = self.dbp.reshape(-1)
         self.upf = self.up.reshape(-1)
         self.fgpf = np.pad(fg, P).reshape(-1)
+        self.tab: np.ndarray | None = None  # (n_px, 8): frame rgb, background rgb, |f - b|^2, fg (one gather)
 
 
 class PursuitDetector:
@@ -211,7 +212,7 @@ class PursuitDetector:
                  residual_threshold: float = 40.0, gate_threshold: float = 24.0, max_rounds: int = 4,
                  min_frac: float = 0.12, min_px: int = 14, bg_ratio: float = 0.6, search_radius: int = 1, top_k: int = 3) -> None:
         self.top_k = top_k  # families tried per coarse peak
-        self.along = 6  # search +-this many units along the route around a coarse peak
+        self.along = 4  # search +-this many units along the route around a coarse peak
         self.place_mode = "fit"
         self.place_lambda = 0.5
         self.restrict_changed = True
@@ -513,17 +514,23 @@ class PursuitDetector:
         ax = np.rint(cx - ox).astype(np.int64)
         ay = np.rint(cy - oy).astype(np.int64)
         pads = [self._padded(tp, sub) for tp in tps]
-        IDX = np.stack([p[0] for p in pads])
-        S = np.stack([p[1] for p in pads])
         L = np.array([p[2] for p in pads])
+        lm = int(L.max())  # pad only to the longest template of this batch
+        IDX = np.stack([p[0][:lm] for p in pads])
+        S = np.stack([p[1][:lm] for p in pads])
         live_px = np.arange(IDX.shape[1])[None, :] < L[:, None]
         base = (ay + P) * Wp + (ax + P)
         I = np.where(live_px, base[:, None] + IDX, 0)  # flat index 0 is padding: u = 0, nothing counts there
         np.clip(I, 0, fr.upf.size - 1, out=I)
-        F = fr.fpf[I]
-        ds = ((F - S) ** 2).sum(axis=2)
-        dsb = ((self.bgpf[I] - S) ** 2).sum(axis=2)
-        dbv = fr.dbpf[I]
+        if fr.tab is None:
+            fr.tab = np.concatenate([fr.fpf, self.bgpf, fr.dbpf[:, None], fr.fgpf[:, None]], axis=1)
+        T = fr.tab[I]  # (n, L, 8)
+        dF = T[..., 0:3] - S
+        dB = T[..., 3:6] - S
+        ds = (dF * dF).sum(axis=2)
+        dsb = (dB * dB).sum(axis=2)
+        dbv = T[..., 6]
+        fgv = T[..., 7]
         wts = fr.upf[I]  # 1: unexplained; ``share``^k: explained k times (a same-colour bloon behind may share it)
         disc = (wts > 0) & (dsb > DISC2)
         good = disc & (ds < TAU2) & (ds < 0.5 * dbv)
@@ -534,7 +541,7 @@ class PursuitDetector:
         # selection score between candidates (types, camo, silhouettes, damage stages)
         cap = 4.0 * TAU2
         rgain = (wts * (np.minimum(dbv, cap) - np.minimum(ds, cap))).sum(axis=1)
-        free = (wts * fr.fgpf[I]).sum(axis=1)
+        free = (wts * fgv).sum(axis=1)
         self._last_nd = (disc * wts).sum(axis=1)
         self._last_fresh = (good & (wts > 0.99)).sum(axis=1)  # matching px nothing explained yet
         if sub > 1:
@@ -685,9 +692,8 @@ class PursuitDetector:
                 sh_list = [np.full(nc, s) for s in coarse]
             else:
                 sh_list = [best_sh - 1.0, best_sh + 1.0]
-            sxs, sys_ = zip(*(self._snap_many(ccx, ccy, sh) for sh in sh_list))
-            sx_all, sy_all = np.concatenate(sxs), np.concatenate(sys_)
             k = len(sh_list)
+            sx_all, sy_all = self._snap_many(np.tile(ccx, k), np.tile(ccy, k), np.concatenate(sh_list))
             ng, nb, loss, free, _ax, _ay = self._batch(fr, reps * k, sx_all, sy_all, sub=self.search_sub)
             key = np.where((free >= 0.5 * np.tile(need, k)) & (ng >= 0.3 * np.tile(need, k)),
                            self._place_key(ng, nb, self._last_nd, loss), -np.inf).reshape(k, nc)
@@ -757,8 +763,7 @@ class PursuitDetector:
                 # stale: a bloon accepted earlier in this round (usually one drawn above it) took px; search the
                 # placement along the route again on what is left
                 stats["conflicts"] += 1
-                sx, sy = zip(*(self._snap_many(np.array([bx]), np.array([by]), float(sh)) for sh in shifts))
-                sx, sy = np.concatenate(sx), np.concatenate(sy)
+                sx, sy = self._snap_many(np.full(len(shifts), bx), np.full(len(shifts), by), shifts)
                 r1 = self._batch(fr, [tp] * len(sx), sx, sy)
                 j = int(np.argmax(self._place_key(r1[0], r1[1], self._last_nd, r1[2])))
                 fresh = int(self._last_fresh[j])

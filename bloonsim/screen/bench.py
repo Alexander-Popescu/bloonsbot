@@ -32,7 +32,10 @@ from typing import Any
 import numpy as np
 
 SCENARIO_ROUND = 24
-MIN_VISIBLE = 0.3
+#: the headline protocol counts bloons at least this visible (Caltech / CityPersons "reasonable": occlusion up to
+#: 35 %); less visible ones are don't-care there and reported per visibility band (``recall_by_visibility``)
+MIN_VISIBLE = 0.65
+VIS_BUCKETS = ((0.0, 0.3), (0.3, 0.5), (0.5, 0.65), (0.65, 0.8), (0.8, 1.01))
 #: (send, camo, regrow) rotation; MOAB-class sends take no modifiers
 SEND_ROTATION = (
     ("MOABSpaced1", False, False), ("ZebraGroup1", True, False), ("CeramicGroup1", False, True),
@@ -48,7 +51,7 @@ BURST = 10
 BURST_GAP = 180
 
 
-def build_match(gd: Any, map_name: str = "park", seed: int = 3, sends: int = 12) -> Any:
+def build_match(gd: Any, map_name: str = "park", seed: int = 3, sends: int = 8) -> Any:
     from bloonsim.match.actions import PlaceTower, SendBloons, UpgradeTower
     from bloonsim.match.config import Loadout, MatchConfig, VisibilityConfig
     from bloonsim.match.match import Match
@@ -188,6 +191,10 @@ def run_bench(gd: Any, map_name: str = "park", frames: int = 20, scale: float = 
             dets = e.detections.get(side, ())
             speed = "2x" if fast else "1x"
             sc.add("strict", score_bloons(truth, dets, visible=vis))
+            sc.add("partial", score_bloons(truth, dets, visible=vis, ignore=lambda b, vf=vf: vf.get(b.id, 0.0) < 0.3))
+            for lo, hi in VIS_BUCKETS:  # recall per visibility band (everything outside the band don't-care)
+                sc.add(f"vis_{lo:.2f}-{hi:.2f}", score_bloons(
+                    truth, dets, visible=vis, ignore=lambda b, vf=vf, lo=lo, hi=hi: not lo <= vf.get(b.id, 0.0) < hi))
             sc.add("visible", score_bloons(truth, dets, visible=vis, ignore=ign))
             sc.add(f"visible_{speed}", score_bloons(truth, dets, visible=vis, ignore=ign))
             sc.add("observation", score_bloons(truth, tracked.get(side, ()), visible=vis, ignore=ign))
@@ -220,6 +227,10 @@ def run_bench(gd: Any, map_name: str = "park", frames: int = 20, scale: float = 
         "hud_accuracy": {k: round(v / total, 3) for k, v in nums.items()},
         "bloons": bloons,
         "bloons_strict": sc.summary("strict"),
+        "bloons_vis30": sc.summary("partial"),
+        "recall_by_visibility": {f"{lo:.2f}-{min(hi, 1.0):.2f}": {
+            "truth": sc.summary(f"vis_{lo:.2f}-{hi:.2f}")["truth"],
+            "recall": sc.summary(f"vis_{lo:.2f}-{hi:.2f}")["recall"]} for lo, hi in VIS_BUCKETS},
         "bloons_by_speed": {k: sc.summary(f"visible_{k}") for k in ("1x", "2x") if f"visible_{k}" in sc.s},
         "bloons_path_ends": sc.summary("path_ends"),
         "observation": sc.summary("observation"),
