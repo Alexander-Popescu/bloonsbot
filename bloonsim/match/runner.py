@@ -6,6 +6,7 @@ ticks; it is used by ``ui.app``. Speed changes how many ticks run per wall secon
 ``drive`` is the one loop shared by headless runs and the UI: before each tick, every player whose decision is due
 gets an Observation (events/results since its previous one) and its actions are stamped for
 ``tick + reaction_delay_ticks``. ``start_players`` calls ``Player.reset`` with the visibility-filtered MatchInfo.
+[D] ``drive_rollout`` is the same loop on a ``bloonsim.fast.Rollout`` (C++ engine) with native observations.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
+    from bloonsim.fast import Rollout
     from bloonsim.match.config import MatchConfig
     from bloonsim.match.match import Match
     from bloonsim.match.state import MatchResult
@@ -72,10 +74,16 @@ class RealtimePacer:
         self._carry = 0.0
 
 
-def start_players(match: "Match", slots: tuple[PlayerSlot, PlayerSlot]) -> None:
-    """``Player.reset(MatchInfo)`` for both players (call once before the first ``drive``)."""
+def start_players(match: "Match | Rollout", slots: tuple[PlayerSlot, PlayerSlot]) -> None:
+    """``Player.reset(MatchInfo)`` for both players (call once before the first ``drive`` / ``drive_rollout``)."""
     for i, s in enumerate(slots):
-        s.player.reset(match.info(i))
+        if hasattr(match, "info"):
+            info = match.info(i)
+        else:  # a Rollout
+            from bloonsim.match.match import match_info
+
+            info = match_info(match.state, match.gd, i)
+        s.player.reset(info)
         s.next_decision_tick = max(s.next_decision_tick, match.tick)
         s.last_observed_tick = match.tick
 
@@ -97,6 +105,39 @@ def drive(match: "Match", slots: tuple[PlayerSlot, PlayerSlot], n_ticks: int) ->
                 match.submit(i, list(acts), at_tick=t + max(0, s.reaction_delay_ticks))
             s.next_decision_tick = t + max(1, s.decision_period_ticks)
         match.step()
+
+
+def drive_rollout(r: "Rollout", slots: tuple[PlayerSlot, PlayerSlot], n_ticks: int, *,
+                  native_obs: bool | None = None) -> int:
+    """[D] :func:`drive` on a :class:`bloonsim.fast.Rollout` (the C++ engine, ``core="cpp_full"``): before each due
+    tick every player whose decision is due gets ``Rollout.observe`` (built natively by ``Sim.observation`` while the
+    Rollout is native: no state export per decision; ``native_obs=False`` or a field the native builder does not make
+    uses the Python builder, see ``Rollout.observe``), and its actions are stamped ``reaction_delay_ticks`` later;
+    between decisions the engine runs in one call. Returns the ticks run. The observations, actions and states are
+    those of :func:`drive` on a ``Match`` of the same state (``bloonsim.match.pool`` plays matches with this loop).
+
+    ``Match.observe`` (and so :func:`drive`) always uses the Python builder: a ``Match`` keeps its state in Python
+    between steps (``core="cpp_full"`` imports and writes it back around every ``step``), so there is no live C++ state
+    to observe."""
+    vis = r.config.visibility
+    t0 = r.tick
+    end = t0 + max(0, int(n_ticks))
+    while r.tick < end and not r.over:
+        t = r.tick
+        for i, s in enumerate(slots):
+            if t < s.next_decision_tick:
+                continue
+            obs = r.observe(i, vis[i], s.last_observed_tick, native=native_obs)
+            s.last_observed_tick = t
+            acts = s.player.act(obs)
+            if acts:
+                at = t + max(0, s.reaction_delay_ticks)
+                for a in acts:
+                    r.submit(i, a, at_tick=at)
+            s.next_decision_tick = t + max(1, s.decision_period_ticks)
+        nxt = min(min(s.next_decision_tick for s in slots), end)
+        r.step(max(1, nxt - t))
+    return r.tick - t0
 
 
 def run_headless(config: "MatchConfig", slots: tuple[PlayerSlot, PlayerSlot], gd: "GameData",
