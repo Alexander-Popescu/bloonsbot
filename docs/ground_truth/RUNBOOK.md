@@ -123,9 +123,10 @@ python3 -I tools/venv_run.py . -m bloonsim.trace.diff game_data/traces/<file>.bt
 * `--against other.btrace` compares two traces, for example two real runs, or a real run against a sim export.
 
 Not derived from traces (listed in the notes): click collection of bananas, bank withdrawal, tower commands
-(aircraft flight-mode changes) and the target of a power that places no tower. Expect the first divergence there
-when a match uses them. (The final notes line printed by `derive_actions` still also lists ManualPassive aim points
-and ability targets; that line is stale, ROADMAP H7.)
+(aircraft flight-mode changes are derived from v4 aircraft records only, see below; the Chinook redeploy never) and
+the target of a power that places no tower. Expect the first divergence there when a match uses them. (The final
+notes line printed by `derive_actions` still also lists ManualPassive aim points and ability targets; that line is
+stale, ROADMAP H7.)
 
 Sandbox exclusions: when the mode is Sandbox (recorded, or `--mode Sandbox`), the diff adds `player.cash`,
 `player.income` and `powers` to the ignore list (`SANDBOX_IGNORE`, `bloonsim/trace/diff.py`) because the sim does
@@ -226,6 +227,22 @@ Further mirror rules and inputs (all only in spectator mode):
   FollowPlayer aircraft's target changes (one tick later when the recorded step into that frame still flew toward
   the old target; `inputs._AircraftCursor`) and neither the fire-sample solver nor `heli_gap_plan` below is used for
   v4 frames. The diff prints `note: aircraft: compared ...`.
+* **Flight-mode commands, trace v4** (`inputs._AircraftCommands`, fix-air). From the same records, per aircraft (the
+  tower's first aircraft, `child_index` 0; the command names its parent's placement ordinal): a new flight mode
+  (`+0x340`) in frame t -> `TowerCommand(tower, "flight_mode", (name,))` at t (the upgrade panel button,
+  `CTowerUpgradeScreen_Tablet::ChangeFlightMode` @0x1006cc6a4: next entry of AvailableFlightModes, patrol points :=
+  the aircraft's position, `SetFlightMode(mode, true)`, movement target kept; it runs before the tick's motion: the
+  recorded patrol points at the switch are the position at the end of frame t - 1); a new LockInPlace movement target
+  -> `TowerCommand(tower, "move_target", (x, y))` at t (the `AircraftPathScreen` click: `Input` @0x1004ada4e calls
+  `UpdatePoint(GetPosition(0, 3), true)` @0x1004ad7b6 on the mouse release, which sets the target and closes the
+  screen; the release point is not recorded, the target is; t + 1 on a mirror when the step into t still flew toward
+  the old target); new Patrol points -> `patrol` (unverified); a new FollowPath path index -> `flight_path` (Ace,
+  unverified). RedeployTower transitions are not commands (the Chinook pick-up; `UpdateMotion` restores `+0x344`
+  itself). The notes print `aircraft (trace v4): TowerCommand from the recorded flight state: ...`. Real trace
+  `validation/btdb_20261017_213437_bloon_circles_Sandbox_m1.btrace` (one Heli: FollowPlayer, LockInPlace at 3041
+  with the lock point clicked at 3169, Pursuit at 3478): no divergence over all 4703 ticks at the default tolerance;
+  at `--tol 0` only 1-ulp projectile positions remain (Heli darts flown past world x 128, where the side frame cannot
+  hold the world value, and Quad Dart spawn y, unexplained float32 rounding).
 * **FollowPlayer aircraft (Heli), traces v1-v3.** A spectating trace records no player cursor (`cursor_x/y` is 0). The Heli
   aircraft is not a recorded tower; its position is known only where it fires (its new `CMultiFireTask`, = the
   position at the start of that tick). Between two such samples a constant cursor is solved
