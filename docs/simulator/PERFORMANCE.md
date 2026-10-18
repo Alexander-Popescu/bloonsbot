@@ -963,12 +963,17 @@ Python engine on its first 600 ticks, one process, Apple clang 17 build:
 | `power_bloon2` (round 32, tiers 3) | 19,900 | 625 | x32 |
 | `power_mega` (two Mega Boost passes) | 58,700 | 587 | x100 |
 | `power_eco` | 149,700 | 1,688 | x89 |
+| `power_instant` (Glue Storm, Spike Storm's 200 spikes, Pineapples, Snipe) | 23,300 | 120 | x194 |
+| `power_live` (Lightning Bolts, Juggerlanche, Shield) | 30,000 | 789 | x38 |
 
 A field with a TargetingFilter spawn modifier (a dict param) or any bloon status keeps the GIL (`nogil_field`), as
-before. Acceptance: `tools/train_smoke.py --matches 12 --workers 6 --maps hydro_dam,park,mine,interchange,swamp,
-the_rift --rounds 7 --seed 111 --check-digests --tower-powers` exits 0 (9,380 aggregate ticks/s, 2 Python checks
-digest-equal, Tower Boost activations native); with `--rounds 9` or `10` job `meta:hydro_dam:117` stops at tick
-11880 on a refused Apprentice UpgradeTower (package 3's task layer), not on a power.
+before. Acceptance (after merging packages 3 and 1+, `_cfull` ABI 15): `tools/train_smoke.py --matches 12 --workers
+6 --maps hydro_dam,park,mine,interchange,swamp,the_rift --rounds 10 --seed 111 --check-digests --tower-powers` exits 0
+(8,866 aggregate ticks/s, 2 Python checks digest-equal, Tower Boost activations native). `tools/diff_streams.py`
+fast and slow presets: every stream equal, the meta streams 100% native; the allowlist lost the two power entries
+and "projectile reference" (11 entries), and gained two status reasons the random streams now reach because their
+fields no longer sit on Python behind the Red Hot Spikes piles ("GoneTower shared by a status and a live task",
+"projectile of a removed tower with StatusEffect tasks").
 
 ### 9.11 Tower coverage sweep (2026-10-18, branch `cpp-sweep`)
 
