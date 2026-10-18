@@ -290,9 +290,11 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   (adversary checkpoints judged by the vulnerability finder on the belief's cash bound, mirror, eco-greedy; strict
   C++ forks through a process pool), (1+8) search per map, stored lines `decision/plans/park.json` /
   `the_rift.json`, regression gate (`python -m bloonsim.decision.planner gate`), in-match `Planner` (preset
-  `planner`: the stored line, R(t) on, re-planning on a failed threat think). Not done: no line is feasible (the
-  belief's bound breaks every line near meta from round 12; the two-round projection is 2.7x the exact bank, see
-  DESIGN §8.2 for where to tighten it), and B5 has not compared the planned player with the meta script. The eco/build line (eco sends, buys,
+  `planner`: the stored line, R(t) on, re-planning on a failed threat think). Stored lines (small then wide
+  search): park 9 broken checkpoints -> 6, the_rift 6 -> 6 (violation 165 -> 158); 8-9 lines/min on 8 workers.
+  Not done: no line is feasible (the belief's bound breaks every line near meta from round 12; the two-round
+  projection is 2.7x the exact bank, see DESIGN §8.2 for where to tighten it), and B5 has not compared the planned
+  player with the meta script. The eco/build line (eco sends, buys,
   upgrades, sells, power uses, with timing) is a searched object; the meta script is only its initial point. Hard
   constraint: no hole against a best-response opponent, now or at any checkpoint (B9, B2). Objective: income and
   board strength against the opponent's best line. Re-planned in the match when the belief or the board changes.
