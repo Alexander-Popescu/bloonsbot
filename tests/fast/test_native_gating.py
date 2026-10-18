@@ -294,12 +294,13 @@ def test_parallel_require_native(gd, cfull, no_env):
     strict = run_what_ifs([job], workers=0, gd=gd, require_native=True)
     assert strict[0].digest == plain[0].digest and strict[0].end_tick == plain[0].end_tick
     # a state that falls back mid-job (an unported tower on the field) aborts it
-    z = zoo_state(gd, "py", ("DartMonkey", "BombTower", "TackTower"), tiers=2)
+    # (IceTower: StatusEffect:Ice; the Bomb Tower's TowerModifier compiles since package 4)
+    z = zoo_state(gd, "py", ("DartMonkey", "IceTower", "TackTower"), tiers=2)
     zjob = WhatIfJob(state_bytes=to_bytes(z), horizon_ticks=30, tag="zoo")
-    no_env.setenv(bridge.NATIVE_TOWERS_ENV, "DartMonkey,BombTower,TackTower")
+    no_env.setenv(bridge.NATIVE_TOWERS_ENV, "DartMonkey,IceTower,TackTower")
     with pytest.raises(NativeRequired) as ei:
         run_what_ifs([zjob], workers=0, gd=gd, require_native=True)
-    assert ei.value.reason.kind == "spec" and ei.value.reason.startswith("BombTower")
+    assert ei.value.reason.kind == "spec" and ei.value.reason.startswith("IceTower")
     # the extension is checked before any worker starts
     no_env.setattr(fast, "lib", None)
     with pytest.raises(NativeRequired) as ei:

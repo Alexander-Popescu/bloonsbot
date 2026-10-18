@@ -12,8 +12,10 @@
 //   fs_projectiles.cpp projectile tasks: spawn (FireAt), collision, movements (registry), terminate
 //   fs_weapons.cpp     weapon state machine, Fire, launch positions, round-start hook
 //   fs_towers.cpp      tower lifecycle (TOWERS phase, firing sequences, reseed), stage-2 keys
-// Planned (wave 2): fs_status.cpp, fs_modifiers.cpp, fs_collectables.cpp, fs_aircraft.cpp, fs_powers.cpp,
-// fs_actions.cpp. A new file declares its cross-file functions here and is added to fullsim.cpp.
+//   fs_modifiers.cpp   modifier stack, TowerModifier task (fire + live kinds), auras, IsFunctionallyEnabled
+//                      (state structs in fs_modifiers.h, included by fs.h)
+// Planned (wave 2): fs_status.cpp, fs_collectables.cpp, fs_aircraft.cpp, fs_powers.cpp, fs_actions.cpp. A new file
+// declares its cross-file functions here and is added to fullsim.cpp.
 #pragma once
 
 #include "fs.h"
@@ -138,6 +140,7 @@ struct TCtx {
     i64 mark_moab = 0;
     bool has_dir = false;
     double dir_x = 0, dir_y = 0, dir_h = 0;
+    ModSnap snap;  // modifier_snapshot (CWeapon::Fire's copy of the tower's stack; nullptr = empty)
 };
 
 // engine.projectiles.fire_direction: extra["dir"] while its heading is the context's heading, else the float32 unit
@@ -194,6 +197,26 @@ void advance_sequence(Tower& t, i64 slot);
 void init_keys_actions();
 int spec_for(const Data& d, int type_name, const std::vector<i64>& seq);  // static._spec_compiler, -1 = unsupported
 void fire_placement_sequence(Ctx& c, Side& side, Tower& t, const TowerSpec& ts, const std::vector<i64>& seq);
+
+// ------------------------------------------------------------------------------------------------------------
+// fs_modifiers.cpp (engine.modifiers, powers_sabotage.functionally_enabled, the TowerModifier task)
+// ------------------------------------------------------------------------------------------------------------
+
+namespace KM {  // modifier stat names (interned by init_keys_mod)
+extern int Cooldown, AbilityCooldown, FireDelay, TargetRange, CanTargetCamo, CanPopAllBloons, PoppingPower, Damage,
+    FireCount, ProjectileLifetime, ProjectileCutOff, ProjectileSpeed, IsFunctionallyEnabled, CollectableMoney;
+}
+// modifiers.apply_stack over a stack (identity for an empty one): float32 x*a + b per pair, ints truncated per step
+double mod_value(const ModList& mods, int stat, double base);
+double snap_value(const ModSnap& s, int stat, double base);
+bool mod_flag(const ModList& mods, int stat, bool base);
+bool snap_flag(const ModSnap& s, int stat, bool base);
+bool functionally_enabled(const Tower& t);
+ModSnap take_snapshot(const Tower& t);
+void recombine_if_dirty(Ctx& c, Side& side, Tower& t);
+void fire_tower_modifier(Ctx& c, const TaskNode& n, TCtx& t);
+void process_tower_modifier_task(Ctx& c, Side& side, Task& task);
+void process_round_duration(Ctx& c, Side& side, Task& task);
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_collectables.cpp (engine.collectables, tasks.special collectable / income_change / collect_collectables,

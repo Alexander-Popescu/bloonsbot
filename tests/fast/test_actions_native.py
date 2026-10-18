@@ -236,26 +236,26 @@ def test_upgrade_sell_target_rejections(gd, cfull, wave1):
 
 
 def test_unsupported_upgrade_falls_back_one_tick(gd, cfull, wave1):
-    """An upgrade to a spec the C++ engine does not compile (Dart x/4: TowerModifier) runs that tick on Python (a
-    strict Rollout raises NativeRequired at that tick); the field is then Python-only (the tower is not native)."""
+    """An upgrade to a spec the C++ engine does not compile (Super 4/x Temple: Sacrifice) runs that tick on Python
+    (a strict Rollout raises NativeRequired at that tick); the field is then Python-only (the tower is not native)."""
     from bloonsim.fast import NativeRequired, Rollout
     from bloonsim.match.actions import PlaceTower, UpgradeTower
 
-    m, r = _pair(gd, wave1, strict=False)
+    m, r = _pair(gd, wave1, strict=False, cash=500000.0)
     a0, = _spots(gd, m, 0, 1)
-    _run(m, r, {1: [(0, PlaceTower("DartMonkey", *a0))]}, 3)
+    _run(m, r, {1: [(0, PlaceTower("SuperMonkey", *a0))]}, 3)
     d1, = m.state.sides[0].towers
-    _run(m, r, {1: [(0, UpgradeTower(d1, 1))] * 3}, 3)  # three in one tick: the precheck's sequence overlay
-    assert r.python_ticks == 0 and m.state.sides[0].towers[d1].upgrade_seq == (1, 1, 1)
+    _run(m, r, {1: [(0, UpgradeTower(d1, 0))] * 3}, 3)  # three in one tick: the precheck's sequence overlay
+    assert r.python_ticks == 0 and m.state.sides[0].towers[d1].upgrade_seq == (0, 0, 0)
     strict = Rollout(m.state, gd, require_native=True)
-    plan = {1: [(0, UpgradeTower(d1, 1))]}
+    plan = {1: [(0, UpgradeTower(d1, 0))]}
     t0 = strict.tick
-    strict.submit(0, UpgradeTower(d1, 1), at_tick=t0 + 4)
+    strict.submit(0, UpgradeTower(d1, 0), at_tick=t0 + 4)
     with pytest.raises(NativeRequired) as ei:
         strict.step(10)
     assert ei.value.reason.kind == "action" and "UpgradeTower" in ei.value.reason and strict.tick == t0 + 4
     _run(m, r, plan, 6)
-    assert r.python_ticks > 0 and m.state.sides[0].towers[d1].upgrade_seq == (1, 1, 1, 1)
+    assert r.python_ticks > 0 and m.state.sides[0].towers[d1].upgrade_seq == (0, 0, 0, 0)
 
 
 def test_use_ability_begin_path(gd, cfull, wave1):
@@ -331,6 +331,45 @@ def test_farm_collect_bank_actions(gd, cfull, wave1, monkeypatch):
     assert all(type(g) is float for _, g in gains)
     assert any(g > 0 for k, g in gains if k is CollectAt) and any(g > 0 for k, g in gains if k is WithdrawBank), gains
     assert any(type(a.action) is HoverCollect and a.info["claimed"] for a in m.state.action_results[n0:])
+    assert r.python_ticks == 0
+
+
+def test_village_cost_aura_and_fanclub(gd, cfull, wave1, monkeypatch):
+    """[pkg4] A Monkey Village (aura with a Cost pair) placed natively; Darts placed and upgraded in its range pay the
+    aura price (combine_auras at the point / the tower's own stack); Dart 0/4 Fan Club's ManuallyFired TowerModifier
+    through UseAbility; Village upgrades re-aura; digest-equal every tick, no Python tick."""
+    from bloonsim.fast import Rollout, static
+    from bloonsim.match.actions import PlaceTower, SendBloons, UpgradeTower, UseAbility
+
+    monkeypatch.setattr(wave1, "NATIVE_TOWER_TYPES", static.WAVE1_TOWER_TYPES | static.PACKAGE4_TOWER_TYPES)
+    lo = Loadout(("MonkeyVillage", "DartMonkey", "TackTower"))
+    m = Match.new(MatchConfig(map_name="park", loadouts=(lo, lo), seed=7, max_round=40, core="py"), gd)
+    for p in m.state.players:
+        p.lives = 10 ** 6
+        p.cash = 200000.0
+    m.step(30)
+    r = Rollout(m.state, gd, require_native=True)
+    assert r.is_native
+    v0, = _spots(gd, m, 0, 1, tower="MonkeyVillage")
+    _run(m, r, {1: [(0, PlaceTower("MonkeyVillage", *v0))]}, 3)
+    near = sorted(_spots(gd, m, 0, 12, tower="DartMonkey"), key=lambda s: (s[0] - v0[0]) ** 2 + (s[1] - v0[1]) ** 2)
+    n0 = len(m.state.action_results)
+    _run(m, r, {1: [(0, PlaceTower("DartMonkey", *near[0])), (0, PlaceTower("DartMonkey", *near[1])),
+                    (0, PlaceTower("DartMonkey", *near[-1]))]}, 3)
+    darts = sorted(t for t, tw in m.state.sides[0].towers.items() if tw.type_name == "DartMonkey")
+    vil = min(t for t, tw in m.state.sides[0].towers.items() if tw.type_name == "MonkeyVillage")
+    plan = {1: [(0, UpgradeTower(darts[0], 1))] * 4 + [(0, UpgradeTower(darts[1], 0))] * 2,
+            5: [(0, UpgradeTower(vil, 0)), (0, UpgradeTower(vil, 1))],
+            9: [(0, UpgradeTower(darts[1], 0)), (0, UpgradeTower(darts[2], 0))],
+            400: [(1, SendBloons("RedGroup1"))] * 3}
+    for k in range(5):
+        plan.setdefault(420 + 250 * k, []).append((0, UseAbility(darts[0])))
+    _run(m, r, plan, 1700)
+    res = m.state.action_results[n0:]
+    costs = [a.info["cost"] for a in res if type(a.action) is PlaceTower and a.accepted]
+    assert len(costs) == 3 and min(costs) < 200.0, costs  # the Village's Cost aura at the point
+    assert all(a.accepted for a in res if type(a.action) is UpgradeTower), _reasons(m.state, n0)
+    assert any(type(a.action) is UseAbility and a.accepted for a in res), _reasons(m.state, n0)
     assert r.python_ticks == 0
 
 

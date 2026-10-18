@@ -209,6 +209,10 @@ inline bool dpop(Dict& d, int k) {  // d.pop(k, None); True when it was present
 PyObject* dict_to_py(const Dict& d);             // new reference
 bool dict_from_py(PyObject* o, Dict* out);
 
+}  // namespace fs
+#include "fs_modifiers.h"  // package 4: modifier stack state (ModList, ModTask, ...)
+namespace fs {
+
 // ------------------------------------------------------------------------------------------------------------
 // static data (GameData), compiled by bloonsim/fast/static.py
 // ------------------------------------------------------------------------------------------------------------
@@ -340,7 +344,8 @@ struct Filter {
 
 #include "fs_status.h"  // status state types (StatusInst, StatusSpec, GoneTower): fs_status.cpp
 
-enum TaskType : int { TT_COSMETIC = 0, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS, TT_STATUS };
+enum TaskType : int { TT_COSMETIC = 0, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS, TT_STATUS,
+                      TT_TOWER_MODIFIER = 40 /* fs_modifiers.cpp */ };
 enum MoveType : int { MV_NONE = 0, MV_FORWARD };
 enum Collision : int { COLL_ONCE = 1, COLL_CONTINUAL = 2, COLL_NONE = 4 };
 
@@ -363,7 +368,8 @@ struct TaskNode {
     bool has_ignore = false;
     Filter filter;  // TargetingFilter (projectile / weapon)
     bool has_lifetime = false;
-    double lifetime = 0.0;  // f32(LimitedDuration)
+    double lifetime = 0.0;      // f32(LimitedDuration)
+    double lifetime_raw = 0.0;  // float(LimitedDuration) (the base of Mod.ProjectileLifetime)
     bool terminate_on_zero = true, remove_on_round_end = false, grows_on_round_end = false;
     i64 amount_to_grow = 0, max_growth = 0;
     bool term_tasks_only_at_zero = false, terminate_on_tower_removed = false, only_past_cutoff = false;
@@ -393,6 +399,8 @@ struct TaskNode {
     double range = 0.0;
     bool use_range_modifier = false, can_hit_lead = true, sort = false;
     i64 max_targets = -1;
+    // TowerModifier (fs_modifiers.cpp)
+    std::shared_ptr<const ModNodeSpec> mod;
     // Collectable / RandomFire / IncomeChange / CollectCollectables (fs_collectables.h)
     ColNode col;
 };
@@ -638,6 +646,7 @@ struct Tower {
     bool enabled = true;
     Dict flags;
     int spec = -1;  // Data::specs index of (type_name, upgrade_seq)
+    ModList mods;   // TowerState.modifiers (fs_modifiers.cpp)
     BankSt bank;    // TowerState.bank (fs_collectables.h)
 };
 
@@ -674,15 +683,26 @@ struct Projectile {
     // [verify1] mirrors private["mv"]["fdir"]: the normalised Forward direction and the heading it belongs to
     bool has_fdir = false;
     double fdx = 0, fdy = 0, fdh = 0;
+    // ProjectileState.modifier_snapshot; private["lifetime"] (Mod.ProjectileLifetime at fire time, None = no limit)
+    ModSnap snap;
+    bool has_lt = false;
+    double lt = 0;
 };
 
-enum TaskKind : int { TK_PROJECTILE = 0 };
+enum TaskKind : int { TK_PROJECTILE = 0, TK_TOWER_MODIFIER = 1, TK_ROUND_DURATION = 2 };
 struct Task {
     int kind = TK_PROJECTILE;
     bool alive = true;
     Projectile p;
+    Box<ModTask> m;        // TK_TOWER_MODIFIER (fs_modifiers.cpp)
+    Box<RoundDurTask> rd;  // TK_ROUND_DURATION
     ColTask c;  // kinds TK_COLLECTABLE / TK_HOVER_COLLECT / TK_RANDOMFIRE (fs_collectables.h)
-    i64 id() const { return kind == TK_PROJECTILE ? p.id : c.id; }
+    i64 id() const {
+        if (kind == TK_PROJECTILE) return p.id;
+        if (kind == TK_TOWER_MODIFIER) return m->id;
+        if (kind == TK_ROUND_DURATION) return rd->id;
+        return c.id;
+    }
     // the live task's target_bloon (engine.tasks.clean_targets): nullptr when the kind has none
     bool* has_target_bloon() {
         if (kind == TK_PROJECTILE) return &p.has_target;

@@ -24,6 +24,7 @@
 #include "fs_weapons.cpp"
 #include "fs_towers.cpp"
 // wave 2
+#include "fs_modifiers.cpp"
 #include "fs_collectables.cpp"
 #include "fs_actions.cpp"  // [C3] native tower actions
 
@@ -387,6 +388,7 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     using namespace fs;
     init_keys();
     init_keys2();
+    init_keys_mod();
     init_keys_actions();
     DataType.tp_name = "bloonsim._cfull.Data";
     DataType.tp_basicsize = sizeof(PyData);
@@ -413,8 +415,9 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // 3: spawner tuple without head_starts_next_tick (G4); 4: tower spec packs with fire positions, TargetsIndependently,
     // MultiFire offset angles (wave 1 re-sync); 5: typed status params (fs_status_io.cpp), TT_STATUS nodes, spec
     // placement_radius; 6: tower tuple + bank, collectable / hover_collect / randomfire task tuples (package 5);
-    // 7: [C3] native tower actions (pending extra tuple, loadouts in the config tuple, the actions pack, spec "life",
-    // Data.add_mask / set_spec_compiler, Sim.step stop)
-    PyModule_AddIntConstant(m, "ABI", 7);
+    // 7: tower / projectile packs carry modifiers / snapshots, modifier live-task packs, TowerModifier nodes, AoE
+    // use_range_modifier, projectile lifetime_raw (package 4); 8: [C3] native tower actions (pending extra tuple,
+    // loadouts in the config tuple, the actions pack, spec "life", Data.add_mask / set_spec_compiler, Sim.step stop)
+    PyModule_AddIntConstant(m, "ABI", 8);
     return m;
 }

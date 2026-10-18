@@ -285,12 +285,69 @@ int spec_for(const Data& d, int type_name, const std::vector<i64>& seq) {
 // match.match._roundf (MATHS::roundf: halves away from zero) on a double
 static inline double roundf_py(double v) { return v >= 0.0 ? std::floor(v + 0.5) : -std::floor(-v + 0.5); }
 
-// match.match.tower_price: the buying tower's own stack (`upgrade` = an upgrade of an existing tower). The Cost pairs
-// (tower modifiers, auras at the point, Price Gouge) are empty on a native field.
-static double tower_price(Ctx& c, int player, double base, bool upgrade) {
+// powers_sabotage._moving_power_tasks: alive timed power TowerModifier tasks with ModifyMovingTowers (Team Tower
+// Stun, Price Gouge), task order then the pending ones
+static std::vector<ModTask*> moving_power_tasks(Side& side) {
+    std::vector<ModTask*> out;
+    auto one = [&](Task& t) {
+        if (t.kind == TK_TOWER_MODIFIER && t.alive && t.m->moving_power && !t.m->has_src && !t.m->is_aura)
+            out.push_back(&*t.m);
+    };
+    for (auto& t : side.tasks) one(t);
+    for (auto& t : side.pending_tasks) one(t);
+    return out;
+}
+
+// powers_sabotage.placing_cost_pairs: the Cost pairs the tower being placed at (x, y) holds from moving power
+// modifiers (stack per level, ReplacesPriorityLevel / not Stackable clear the level), (level, task order)
+static std::vector<const ModPair*> placing_cost_pairs(Side& side, double x, double y, int type_name) {
+    std::vector<const ModPair*> out;
+    std::vector<ModTask*> tasks = moving_power_tasks(side);
+    if (tasks.empty()) return out;
+    Tower probe;
+    probe.x = f32(x);
+    probe.y = f32(y);
+    probe.type_name = type_name;
+    struct E {
+        i64 level, n;
+        const ModPair* pair;
+    };
+    std::vector<E> stack;
+    for (size_t n = 0; n < tasks.size(); n++) {
+        ModTask& t = *tasks[n];
+        if (!in_range_inclusive(t, probe)) continue;
+        if (t.replaces_level || !t.stackable) {
+            i64 lv = t.level;
+            stack.erase(std::remove_if(stack.begin(), stack.end(), [lv](const E& e) { return e.level == lv; }),
+                        stack.end());
+        }
+        stack.push_back(E{t.level, (i64)n, t.values ? t.values->get(k_Cost) : nullptr});
+    }
+    std::stable_sort(stack.begin(), stack.end(), [](const E& a, const E& b) {
+        return a.level != b.level ? a.level < b.level : a.n < b.n;
+    });
+    for (auto& e : stack)
+        if (e.pair) out.push_back(e.pair);
+    return out;
+}
+
+// powers_sabotage.on_tower_placed: a tower placed while a moving power modifier is alive carries it, then is "seen"
+static void on_tower_placed(Ctx& c, Side& side, i64 tower_id) {
+    for (ModTask* m : moving_power_tasks(side)) {
+        if (contains_l(m->seen, tower_id)) continue;
+        Tower* t = side.tower(tower_id);
+        if (t && in_range_inclusive(*m, *t)) add_to_tower(c, *m, *t);
+        m->seen.push_back(tower_id);
+    }
+}
+
+// match.match.tower_price: the buying tower's own stack. Placement (`tower` null): the auras at the point for the type
+// (modifiers.combine_auras, no excluded source) then Price Gouge's moving Cost pairs; upgrade: the tower's modifiers.
+static double tower_price(Ctx& c, int player, double base, const Tower* tower, double x = 0.0, double y = 0.0,
+                          int type_name = -1) {
     const ActRules& R = c.d.act.rules;
     double p = f32(f32(base) * f32(R.price_modifier));
-    if (upgrade) p = f32(roundf_py(p));
+    if (tower) p = f32(roundf_py(p));
     double rpm = f32(R.round_price_modifier);
     if (rpm != 0.0) {
         i64 n = std::max<i64>(c.s.sides[player].round.round, 1) - 1;
@@ -299,6 +356,23 @@ static double tower_price(Ctx& c, int player, double base, bool upgrade) {
         } else {
             p = f32(p + f32(f32((double)n) * f32(rpm * p)));
         }
+    }
+    std::vector<const ModPair*> pairs;
+    std::vector<ModPair> aura;
+    Side& side = c.s.sides[player];
+    if (tower) {
+        for (auto& m : tower->mods) pairs.push_back(m->values ? m->values->get(k_Cost) : nullptr);
+    } else {
+        aura = combine_auras(side, x, y, type_name, -1);
+        const ModPair* ap = nullptr;
+        for (auto& q : aura)
+            if (q.stat == k_Cost) ap = &q;
+        pairs.push_back(ap);
+        for (const ModPair* q : placing_cost_pairs(side, x, y, type_name)) pairs.push_back(q);
+    }
+    for (const ModPair* q : pairs) {
+        if (!q || q->flag) continue;  // modifiers.is_flag_pair
+        p = f32(f32(p * f32(q->fa)) + f32(q->fb));
     }
     return (double)py_int(f32(roundf_py(f32(p / f32(5.0))) * f32(5.0)));
 }
@@ -380,16 +454,16 @@ static inline double sqrtf_py(double v) {
     return v >= 0.0 ? f32(std::pow(v, 0.5)) : std::numeric_limits<double>::quiet_NaN();
 }
 
-struct Box {
+struct PBox {  // data.mask placement AABB (left, right, top, bottom)
     double left, right, top, bottom;
 };
 
 // data.mask.placement_aabb
-static Box placement_aabb(const TowerDefA& fp, double x, double y) {
+static PBox placement_aabb(const TowerDefA& fp, double x, double y) {
     double w = f32(fp.w), h = f32(fp.h);
     double left = f32(x + f32(w * -0.5));
     double top = f32(y + f32(h * -0.5));
-    return Box{left, f32(left + w), top, f32(top + h)};
+    return PBox{left, f32(left + w), top, f32(top + h)};
 }
 
 // data.mask.segment_circle_intersects (LineCircleIntersection as a segment, float32)
@@ -413,7 +487,7 @@ static bool segment_circle(double p0x, double p0y, double p1x, double p1y, doubl
 }
 
 // data.mask.aabb_circle_collide (Collide(AABoundingBox2D, BoundingCircle2D), float32)
-static bool aabb_circle(const Box& bx, double cx, double cy, double r) {
+static bool aabb_circle(const PBox& bx, double cx, double cy, double r) {
     double w = f32(bx.right - bx.left), h = f32(bx.bottom - bx.top);
     double mx = f32(f32(w * 0.5) + bx.left), my = f32(f32(h * 0.5) + bx.top);
     double ddx = f32(cx - mx), ddy = f32(cy - my);
@@ -439,7 +513,7 @@ static bool footprints_overlap(const TowerDefA& fn, double xn, double yn, const 
     }
     if (fn.use_radius) return aabb_circle(placement_aabb(fo, px, py), nx, ny, f32(fn.radius));
     if (fo.use_radius) return aabb_circle(placement_aabb(fn, nx, ny), px, py, f32(fo.radius));
-    Box a = placement_aabb(fn, nx, ny), b = placement_aabb(fo, px, py);
+    PBox a = placement_aabb(fn, nx, ny), b = placement_aabb(fo, px, py);
     return a.right > b.left && b.right > a.left && a.bottom > b.top && b.bottom > a.top;
 }
 
@@ -861,7 +935,7 @@ static ActionRes do_place(Ctx& c, const PendingAction& a) {
     }
     double x = f32(a.x), y = f32(a.y);
     // Price Gouge's UI gate (UITowerCostMult) does not exist on a native field
-    double price = farmer ? 0.0 : tower_price(c, p, td->base_cost, false);
+    double price = farmer ? 0.0 : tower_price(c, p, td->base_cost, nullptr, x, y, td->name);
     if (!(price <= pl.cash)) {  // cash before the mask (tower_placement::can_place); always gated natively
         ActionRes res = reject(c, a, K::R_INSUFFICIENT_CASH);
         res.info.push_back(KV{K::cost, Val::fl(price)});
@@ -878,7 +952,7 @@ static ActionRes do_place(Ctx& c, const PendingAction& a) {
         return res;
     }
     i64 id = create_tower(c, side, p, *td, a.spec, x, y, price);
-    // powers_sabotage.on_tower_placed: no moving power modifier on a native field
+    on_tower_placed(c, side, id);  // [pw-sabotage] moving power modifiers reach the placing tower
     draw_sort_towers(c, side);  // [verify1] complete_placement 0x10053db6d
     spend(c, p, price);
     Dict data;
@@ -931,7 +1005,7 @@ static ActionRes do_upgrade(Ctx& c, const PendingAction& a) {
         return res;
     }
     const TowerDefA* td = c.d.act.tower(t->type_name);
-    double price = tower_price(c, p, td->prices[a.path][(size_t)(tier - 1)], true);
+    double price = tower_price(c, p, td->prices[a.path][(size_t)(tier - 1)], t);
     if (!(price <= c.s.players[p].cash)) {
         ActionRes res = reject(c, a, K::R_INSUFFICIENT_CASH);
         res.info.push_back(KV{K::cost, Val::fl(price)});

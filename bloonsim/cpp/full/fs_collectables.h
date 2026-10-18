@@ -36,6 +36,7 @@ struct ColNode {
     double wait_lo = 0, wait_hi = 0;           // float(WaitTimeRange)
     bool full_range = false, target_is_origin = false;
     double min_range = 0.0;                    // float(MinimumRange or 0)
+    bool rf_urm = false;                       // UseRangeModifier (package 4: Mod.TargetRange on the snapshot)
     // IncomeChange (engine.tasks.special.income_change)
     double ic_lo = 0, ic_hi = 0, ic_mul = 1.0, bim = 1.0;
     // CollectCollectables (engine.collectables.fire_collect_collectables)
@@ -80,6 +81,7 @@ struct ColTask {
     bool has_target = false;  // target_bloon (CLEAN_TARGETS clears it)
     i64 target_bloon = 0;
     bool can_hit_camo = false;
+    ModSnap snap;  // randomfire: RandomFireState.modifier_snapshot (package 4)
 };
 
 // engine.collectables.BankState (TowerState.bank)

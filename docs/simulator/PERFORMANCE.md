@@ -439,7 +439,7 @@ with Bloon Boost on park, the_rift, hydro_dam, mine, interchange; `tools/diff_en
 | TackTower | 70 / 91 | 21: `MultiFire.ShotDelay` (4/x) |
 | DartlingGun | 49 / 91 | 21 `RayIntersect` (4/x), 21 `EnableWeaponSlot` (x/4) |
 | SuperMonkey | 49 / 91 | 42: `StatusEffect:MultiLayerDamage` (3/x, 4/x); [pkg1] these now compile (`TT_STATUS`), the 4/x ones still refuse `TowerModifier` |
-| MonkeyBuccaneer | 14 / 91 | 50 `TowerModifier` (x/2+ aura), 21 `Harpoon` (ReturnToSender), 6 `LaunchAircraft` |
+| MonkeyBuccaneer | 14 / 91 | 50 `TowerModifier` (x/2+ aura), 21 `Harpoon` (ReturnToSender), 6 `LaunchAircraft`; [pkg4] the TowerModifier ones now compile (49 / 91) |
 
 **Still falls back (wave 2).** Task types: StatusEffect with a Status, TowerModifier, Collectable, LaunchAircraft,
 RandomFire, TimerFire, ChainTasks, DamageSpread, RayIntersect, Harpoon, RBEProjectile, CreateTower, Sacrifice,
@@ -529,7 +529,58 @@ removed source towers, native `apply_status` against Python, import/export, refu
 ticks, `require_native`, `python_ticks == 0`); `tools/diff_engines.py --scenario
 tests.fast.test_status_native:scenario_<family>_<live|gone>`.
 
-### 9.3 Package 0b status: native tower actions and stop conditions (2026-10-18, branch `cpp-actions`)
+### 9.4 Package 4 status: modifiers (2026-10-18, branch `cpp-mods`)
+
+**Package 4 status.** The tower modifier stack runs natively in `bloonsim/cpp/full/fs_modifiers.cpp` (state structs in
+`fs_modifiers.h`, included by `fs.h`; declarations in `fs_decl.h`), a statement-by-statement port of
+`engine/modifiers.py`, `powers_sabotage.functionally_enabled` / `on_modifier_task_process` and
+`powers_economy.live_round_duration` (rows marked `[pkg4]` in `cpp_resync_b.md`):
+
+- `ModInst` (ModifierInstance, immutable, shared through `std::shared_ptr`) in `Tower::mods` (level / insertion-id
+  order, stable sort), `ModSnap` fire-time snapshots in `TCtx::snap`, `Projectile::snap` and pending RandomFire tasks;
+  values keep the Python types of the pairs (a non-pair value as `(v, v)`, lists for ActiveWeapon / EnabledSubtasks).
+- `apply_stack` = `f32(f32(x*a) + b)` per pair with the int stats (PoppingPower, Damage, FireCount, CollectableMoney)
+  truncated per step, flag pairs skipped; `apply_flag` = `(x and a) or b`; `functionally_enabled` = the
+  `[override, value]` reading. Effective values: cooldown (AbilityCooldown for ManuallyFired) / FireDelay / range /
+  CanTargetCamo every tick in `fs_weapons.cpp`; spotters (functional enable + effective range); MultiFire acquire range;
+  on the snapshot: PoppingPower, ProjectileLifetime (of float(LimitedDuration)), ProjectileCutOff, ProjectileSpeed,
+  Damage + CanPopAllBloons, FireCount (+ AngleIncrement rescale), AoE / RandomFire UseRangeModifier, the status
+  CanPopAllBloons, the farmer's CollectCollectables range; `Mod.CollectableMoney` on the collecting tower.
+- `TT_TOWER_MODIFIER` (code 40, `static._c_tower_modifier`; Area and RoundDuration refused): aura / timed / permanent
+  tasks, the re-fired identical aura (id consumed, old task kept), ReplacesPriorityLevel / Stackable, ApplyToUserTower,
+  TowerType filters, aircraft children, `seen` / ModifyNewlySpawnedTowers. Live kinds `tower_modifier` (source
+  validity: removed / upgraded / retargeted, functional-enable transitions incl. the re-apply on re-enable, moving power
+  tasks, `elapsed >= duration`, POWER_EXPIRED) and `tower_modifier_round_duration`. `recombine_if_dirty` +
+  `combine_auras` (first changing aura per carried stat, d^2 through the source's own stack, disabled sources skipped)
+  in `process_tower`, then the IsFunctionallyEnabled gate.
+- Import / export: tower tuple + modifiers (after package 5's bank), projectile tuple + snapshot, RandomFire tuple +
+  snapshot, modifier live tasks as `("tower_modifier" | "tower_modifier_round_duration", ...)`; `_cfull` ABI 7.
+
+**Native.** `bridge.NATIVE_TOWER_TYPES` adds **Monkey Village** (`static.PACKAGE4_TOWER_TYPES`; 70 / 91 sequences,
+4/x needs ChainTasks). The bridge no longer refuses tower modifiers, `has_aura`, projectile / RandomFire snapshots or
+the two modifier task kinds. With packages 1 and 5 merged, the compiling sequences are: Dart 91 / 91 (x/4 Fan Club),
+Village 70, Tack 70, Super 70 (4/x Temple needs Sacrifice), Bomb 70 (x/4 TimerFire; Bomb is not in the native set
+yet, every compiling sequence is digest-equal), Buccaneer 49, Dartling 49. Tower Boost: the cast runs on Python
+(ActivatePower, package 8), the live boost task (all towers existing at cast, running cooldowns shortened at once,
+expiry after 721 ticks with POWER_EXPIRED) runs natively; likewise the victim side of sabotage TowerModifiers (Knock
+Out, Team Tower Stun, Slow ...).
+
+**Verification.** `tools/diff_engines.py --strict --every 1` (all ticks native, no divergence): zoos `village` 600,
+`village_mix` 1200, `village_cta` 1200, `tower_boost` 1200, `village_boost` 1200, `bucc_aura` 1200, `dart_fanclub` 1200,
+`ability_fire` 1500 (abilities begun in the start state: the TowerModifiers fire natively), `village_farm` 2400,
+`tower:MonkeyVillage --tiers 3/4`. Every compiling sequence of Village / Dart / Tack / Super / Bomb / Buccaneer /
+Dartling, six per field with Villages or fillers in aura range, abilities begun in every other chunk, 1200 ticks,
+digests every 5, `require_native`: no divergence. `tests/fast/test_modifiers_native.py`: the zoos (600 ticks every 10;
+slow: 3600 ticks every tick), Tower Boost expiry, sabotage arrivals (Knock Out on an aura source), Fertile Soil
+RoundDuration, Villages over farms (RandomFire snapshots), import / export round trip, compile verdicts, Village in the
+default set. `tests/verify/test_village_trace2.py` is a Sandbox trace (Sandbox stays on Python by design): no
+`core="cpp_full"` switch.
+
+**Still on Python.** Per-fire `fire_modifiers` (Temple), TowerModifier Area / RoundDuration firing (power tasks are
+fired by Python anyway), OverclockTask (package 7), the sabotage profile tasks (Price Gouge's UITowerCostMult, ...),
+moving power modifiers over aircraft (aircraft are package 6), price modifiers in the (Python) purchase actions.
+
+### 9.5 Package 0b status: native tower actions and stop conditions (2026-10-18, branch `cpp-actions`)
 
 **Package 0b status.** C3 is done for every native tower type: `bloonsim/cpp/full/fs_actions.cpp` (+ `fs_actions.h`,
 included by `fs.h`) applies PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility (the button's
@@ -544,15 +595,20 @@ TerminateOnTowerRemoved projectiles, gives the others the `gone_tower` GoneTower
 `TowerCommand:<cmd>` unimplemented report) in Python's order and types. After the package 5 merge also CollectAt,
 HoverCollect and WithdrawBank (through `col_collect_at` / `col_hover_collect` / `bank_withdraw`), the lobby Monkey
 Farmer (`farmer_refusal`, free), Banana Farm placement while the round is active (`reset_for_round`, B-04) and
-upgrades during a round (`on_tower_upgraded`: `rescale_shots`, re-spread cooldown, B-30). Per-spec lifecycle data comes from
+upgrades during a round (`on_tower_upgraded`: `rescale_shots`, re-spread cooldown, B-30). After the package 4 merge
+the prices carry the Cost pairs (placement: `combine_auras` at the point for the type, then Price Gouge's moving power
+pairs `placing_cost_pairs`; upgrade: the tower's own stack incl. the combined aura entry), a placed tower picks up
+moving power modifiers (`on_tower_placed`), aura towers (Monkey Village) are created natively (`has_aura`; the stack is
+recombined by `process_tower`) and an upgrade marks the stack dirty. Per-spec lifecycle data comes from
 `compile_spec()["life"]`; an upgrade's spec is compiled on demand through `Data.set_spec_compiler` (the Python
 `ensure_spec`). `bridge.pending_pack` carries the arguments (kinds 3..11, a 10th "extra" tuple), the state pack carries
 the config loadouts; `_cfull` ABI 6.
 
 What still runs the action's tick on Python (`tower_actions_precheck` -> `Sim.step` code 2, reason from
 `bridge.due_action_reason`): a placement of a type outside the native set or whose base spec does not compile; a
-lifecycle the C++ engine does not create (`life["reason"]`: Duration, AircraftList, auras, CanBeOverlapped types); an
-upgrade to such a spec or one that does not compile (Dart x/4, Tack 4/x, ...); an upgrade naming an unknown id after a
+lifecycle the C++ engine does not create (`life["reason"]`: Duration, AircraftList, CanBeOverlapped types, an
+upgrade-set target mode on a tower with TowerModifier tasks); an upgrade to such a spec or one that does not compile
+(Super 4/x Temple, Village 4/x, ...); an upgrade naming an unknown id after a
 placement in the same tick; a sale under RoundSellPriceModifier, whose GoneTower a status / status-applying projectile
 reads, or of a tower with RandomFire tasks (a pending RandomFire keeps the removed tower as `user_tower`, which the
 bridge does not carry either); non-int / non-str arguments. SetCursor, the Sandbox / spectator actions, Overclock (tap /
@@ -568,8 +624,9 @@ conditions (`StopWhen.hit`). `queue_empty=S`: field S has an empty send queue an
 Bloon Boost): 32,365 ticks all native, no divergence; park 7,600 ticks every tick: no divergence. Tests:
 `tests/fast/test_actions_native.py` (the recorded scripted match replayed on a strict Rollout, 12,000 ticks, digests
 every 60, zero Python ticks; every rejection reason; the one-tick fallback of an unsupported upgrade; UseAbility on
-SuperMonkey x/4; Banana Farm / Monkey Farmer / CollectAt / HoverCollect / WithdrawBank every tick for 5,000 ticks; stop
-conditions native and on Python); `test_full_tick.py::test_native_tower_actions_identical` now
+SuperMonkey x/4; Banana Farm / Monkey Farmer / CollectAt / HoverCollect / WithdrawBank every tick for 5,000 ticks; a
+Village's Cost aura on native placements / upgrades and Dart 0/4 Fan Club through UseAbility; stop conditions native
+and on Python); `test_full_tick.py::test_native_tower_actions_identical` now
 requires zero Python ticks.
 
 **Python reference notes.** `towers.draw_sort_towers`'s comparator is not a strict weak order when two different

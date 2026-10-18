@@ -164,7 +164,9 @@ def _actions_pack(gd: "GameData") -> dict[str, Any]:
 def _life(gd: "GameData", type_name: str, seq: tuple[int, ...], rt: Any, tf: Any) -> dict[str, Any]:
     """What PlaceTower / UpgradeTower / SetTargeting read from the resolved tower (engine.towers.create_tower,
     apply_upgrade, _sync_weapons, match.allowed_target_modes). ``reason`` (empty = native) lists the lifecycle parts
-    fs_actions.cpp does not create: lifetimes, aircraft, auras, CanBeOverlapped (draw sort order with several such types is not a strict weak order)."""
+    fs_actions.cpp does not create: lifetimes, aircraft, CanBeOverlapped (draw sort order with several such types is
+    not a strict weak order), an upgrade-set target mode on a tower with TowerModifier tasks (the extra shot's
+    TerminateOnUserUpgrade modifiers end at once: engine.towers._fire_on_upgrade_target_mode)."""
     from types import SimpleNamespace
 
     from bloonsim.engine.towers import _has_aura, _upgrade_sets_target_mode
@@ -178,9 +180,15 @@ def _life(gd: "GameData", type_name: str, seq: tuple[int, ...], rt: Any, tf: Any
         reasons.append("Duration")
     if tf("AircraftList", ()):
         reasons.append("AircraftList")
-    has_aura = _has_aura(rt)
-    if has_aura:
-        reasons.append("aura")
+    has_aura = _has_aura(rt)  # [pkg4] auras are native (fs_modifiers.cpp)
+    sets_mode = bool(seq) and _upgrade_sets_target_mode(gd, SimpleNamespace(type_name=type_name, upgrade_seq=tuple(seq)),
+                                                         seq[-1])
+
+    def _has_tm(tasks: Any) -> bool:
+        return any(t.type == "TowerModifier" or _has_tm(t.children) for t in tasks)
+
+    if sets_mode and any(w is not None and _has_tm(w.tasks) for w in rt.weapons):
+        reasons.append("upgrade TargetingMode with TowerModifier tasks")
     if td is not None and bool(getattr(td, "can_be_overlapped", False)):
         reasons.append("CanBeOverlapped")
     tower = SimpleNamespace(type_name=type_name, upgrade_seq=tuple(seq))
@@ -201,7 +209,7 @@ def _life(gd: "GameData", type_name: str, seq: tuple[int, ...], rt: Any, tf: Any
         "has_aura": bool(has_aura),
         "swapped_last": [int(s) for s in rt.swapped_slots_last],
         "active_slots": [bool(a) for a in rt.active_slots],
-        "sets_target_mode": bool(seq) and _upgrade_sets_target_mode(gd, tower, seq[-1]),  # type: ignore[arg-type]
+        "sets_target_mode": sets_mode,
         "placement_radius": float(tf("PlacementRadius", 0.0) or 0.0),
         "new_ammo": ammo,
     }
@@ -213,6 +221,7 @@ def _life(gd: "GameData", type_name: str, seq: tuple[int, ...], rt: Any, tf: Any
 
 #: TaskNode codes (bloonsim/cpp/full/fs.h TaskType; the run_task registry in fs_tasks.cpp)
 TT_COSMETIC, TT_PROJECTILE, TT_DAMAGE, TT_MULTIFIRE, TT_AOE, TT_NOOP_STATUS, TT_STATUS = range(7)
+TT_TOWER_MODIFIER = 40  # package 4 (fs_modifiers.cpp)
 #: [status] spec keys whose weapon trees hold a StatusEffect task with a Status (bridge: a removed tower's
 #: projectile carrying "gone_tower" would apply statuses with it, which stays on Python)
 STATUS_SPECS: set[str] = set()
@@ -232,6 +241,10 @@ class SpecUnsupported(Exception):
 #: ``bridge._tower_reason`` (its upgrade path compiles, no modifiers, only the state keys below, ...).
 WAVE1_TOWER_TYPES: frozenset[str] = frozenset({"DartMonkey", "TackTower", "DartlingGun", "SuperMonkey",
                                                "MonkeyBuccaneer"})
+#: [package 4] tower types unlocked by the modifier stack (fs_modifiers.cpp): every compiling Village sequence (70 /
+#: 91; 4/x Energy Beacon needs ChainTasks) is digest-equal with auras over native towers (tests/fast/
+#: test_modifiers_native.py, PERFORMANCE.md §9 "Package 4 status")
+PACKAGE4_TOWER_TYPES: frozenset[str] = frozenset({"MonkeyVillage"})
 #: Wave 2 package 5 (fs_collectables.cpp): every Banana Farm sequence and the Monkey Farmer are digest-equal
 #: (tests/fast/test_collect_native.py)
 PACKAGE5_TOWER_TYPES: frozenset[str] = frozenset({"BananaFarm", "MonkeyFarmer"})
@@ -253,7 +266,7 @@ NATIVE_MV_KEYS: frozenset[str] = frozenset({"type", "fdir", "cutoff"})
 #: unknown type is refused too)
 WAVE2_TASK_TYPES: dict[str, str] = {
     "StatusEffect IceShards / ViralFrost / TargetAll / ApplyOnSpawn / ApplyForDuration": "fs_status.cpp + fs_tasks.cpp",
-    "TowerModifier": "fs_modifiers.cpp",
+    "TowerModifier.Area / RoundDuration": "fs_modifiers.cpp",
     "Collectable.LivesRange": "fs_collectables.cpp", "LaunchAircraft": "fs_aircraft.cpp",
     "RandomFire path / placement targeting": "fs_tasks.cpp", "IncomeChange (Economy powers)": "fs_powers.cpp",
     "TimerFire": "fs_tasks.cpp", "ChainTasks": "fs_tasks.cpp", "DamageSpread": "fs_tasks.cpp",
@@ -370,7 +383,32 @@ def _c_aoe(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dic
     if float(p.get("Duration", 0.0) or 0.0) > 0.0:
         raise SpecUnsupported("AreaOfEffect.Duration")  # TODO(wave 2): live "aoe" tasks
     d.update(code=TT_AOE, range=float(p.get("Range", 0.0)), can_hit_lead=p.get("CanHitLead", True) is not False,
-             sort=bool(p.get("Sort")), max_targets=int(p.get("MaxTargets", -1)))
+             sort=bool(p.get("Sort")), max_targets=int(p.get("MaxTargets", -1)),
+             use_range_modifier=bool(p.get("UseRangeModifier")))
+
+
+def _c_tower_modifier(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.modifiers.fire_tower_modifier's task parameters (fs_modifiers.cpp fire_tower_modifier). The child tasks
+    (Effects) are not run by the handler."""
+    from bloonsim.engine.modifiers import parse_modifier_values
+
+    p = task.params
+    if "Area" in p:
+        raise SpecUnsupported("TowerModifier.Area")  # report_unimplemented in the reference
+    if p.get("RoundDuration") is not None:
+        raise SpecUnsupported("TowerModifier.RoundDuration")  # power tasks only (powers_economy.attach_round_duration)
+    raw = p.get("Duration")
+    atu = p.get("ApplyToUserTower")
+    d.update(code=TT_TOWER_MODIFIER, level=int(p.get("PriorityLevel", 0)),
+             duration=f32(float(raw)) if raw is not None and float(raw) > 0 else None,
+             values=parse_modifier_values(p.get("Modifier")), range=f32(float(p.get("Range", 0.0))),
+             target_is_wto=bool(p.get("TargetIsWeaponTaskOrigin")),
+             apply_to_user=bool(atu) if atu is not None else False,  # UnknownsConfig.apply_to_user_tower_default
+             replaces_level=bool(p.get("ReplacesPriorityLevel", False)), stackable=bool(p.get("Stackable", True)),
+             term_upg=bool(p.get("TerminateOnUserUpgrade", False)),
+             term_tgt=bool(p.get("TerminateOnUserTargetChange", False)),
+             modify_new=bool(p.get("ModifyNewlySpawnedTowers", True)),
+             tower_filter=dict(p.get("TargetingFilter") or {}))
 
 
 def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
@@ -386,9 +424,10 @@ def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
     radius = p.get("Radius")
     if radius is None:
         radius = _default_radius(gd, weapon, path, task)
-    lifetime = None
+    lifetime = lifetime_raw = None
     if p.get("HasLimitedDuration", "LimitedDuration" in p) and "LimitedDuration" in p:
-        lifetime = f32(float(p["LimitedDuration"]))
+        lifetime_raw = float(p["LimitedDuration"])  # the base of Mod.ProjectileLifetime
+        lifetime = f32(lifetime_raw)
     spread = p.get("SpreadAngle")
     direction = None
     if mtype == "Forward" and "Direction" in mv:
@@ -403,7 +442,8 @@ def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
              ignore_status_v=tuple(p.get("IgnoreStatusEffect") or ()),
              ignore=_status_names_filter(p.get("IgnoreStatusEffect")),
              filter=compile_filter(gd, p.get("TargetingFilter")), filter_v=p.get("TargetingFilter"),
-             lifetime=lifetime, terminate_on_zero=bool(p.get("TerminateOnZeroPersists", True)),
+             lifetime=lifetime, lifetime_raw=lifetime_raw,
+             terminate_on_zero=bool(p.get("TerminateOnZeroPersists", True)),
              remove_on_round_end=bool(p.get("RemoveOnRoundEnd", False)),
              grows_on_round_end=bool(p.get("GrowsOnRoundEnd", False)),
              amount_to_grow=int(p.get("AmountToGrow", 0)), max_growth=int(p.get("MaxGrowth", 0)),
@@ -466,7 +506,8 @@ def _c_randomfire(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
     d.update(code=TT_RANDOMFIRE, rf_range=f32(float(p.get("Range", 10.0))), wait_lo=float(w[0]),
              wait_hi=float(w[1]) if len(w) > 1 else 0.0, full_range=bool(p.get("FireFullRange", False)),
              target_is_origin=bool(p.get("TargetIsWeaponTaskOrigin")),
-             min_range=float(p.get("MinimumRange", 0.0) or 0.0))
+             min_range=float(p.get("MinimumRange", 0.0) or 0.0),
+             use_range_modifier=bool(p.get("UseRangeModifier")))  # [package 4]
 
 
 def _c_income_change(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
@@ -488,9 +529,9 @@ def _c_collect_collectables(gd: "GameData", weapon: Any, task: Any, path: tuple[
 
 #: TaskSpec.type -> compiler (fills the node dict). A type missing here is refused ("task:<type>"): WAVE2_TASK_TYPES.
 NODE_COMPILERS: dict[str, Any] = {"Damage": _c_damage, "MultiFire": _c_multifire, "AreaOfEffect": _c_aoe,
-                                  "Projectile": _c_projectile, "Collectable": _c_collectable,
-                                  "RandomFire": _c_randomfire, "IncomeChange": _c_income_change,
-                                  "CollectCollectables": _c_collect_collectables}
+                                  "Projectile": _c_projectile, "TowerModifier": _c_tower_modifier,
+                                  "Collectable": _c_collectable, "RandomFire": _c_randomfire,
+                                  "IncomeChange": _c_income_change, "CollectCollectables": _c_collect_collectables}
 
 
 def _node(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...]) -> dict[str, Any]:

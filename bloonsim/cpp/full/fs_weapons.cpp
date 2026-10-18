@@ -10,7 +10,20 @@ static bool round_active(const Side& side) { return side.round.active; }
 static bool weapon_camo(const Tower& t, const TowerSpec& ts, const WeaponSpec& w) {
     if (w.has_self_camo) return w.self_camo;
     const Val* v = dget(t.flags, K2::can_target_camo);
-    return ts.can_target_camo || (v && v->truthy());  // Mod.CanTargetCamo: identity without modifiers
+    return mod_flag(t.mods, KM::CanTargetCamo, ts.can_target_camo || (v && v->truthy()));  // Mod.CanTargetCamo
+}
+
+// weapons.weapon_range / effective_fire_delay / effective_cooldown: the base values through the tower's stack
+// (re-evaluated every tick: a Tower Boost shortens a running cooldown at once)
+static inline double weapon_range(const Tower& t, const WeaponSpec& w) {
+    return f32(mod_value(t.mods, KM::TargetRange, w.target_range));
+}
+static inline double effective_fire_delay(const Tower& t, const WeaponSpec& w) {
+    return f32(mod_value(t.mods, KM::FireDelay, w.base_fire_delay));
+}
+static inline double effective_cooldown(const Tower& t, const WeaponSt& ws, const WeaponSpec& w) {
+    double base = ws.has_cd_override ? ws.cd_override : w.base_cooldown;
+    return f32(mod_value(t.mods, w.manually_fired ? KM::AbilityCooldown : KM::Cooldown, base));
 }
 
 // ------------------------------------------------------------------------------------------------------------
@@ -118,7 +131,7 @@ static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const TowerSpec& ts,
     if (is_no_target_mode(mode)) return -1;
     bool camo = weapon_camo(t, ts, w);
     bool ug = w.can_target_underground;
-    double r = is_global_mode(mode) ? std::numeric_limits<double>::infinity() : w.target_range;
+    double r = is_global_mode(mode) ? std::numeric_limits<double>::infinity() : weapon_range(t, w);
     double facing = val_num(dget(t.flags, K2::facing), 0.0);
     double px = t.x, py = t.y;
     if (w.targets_independently && w.has_wfp) {
@@ -136,7 +149,9 @@ static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const TowerSpec& ts,
         std::vector<Sp> spotters;
         for (auto& o : side.towers) {
             if (o.id == t.id || o.owner != t.owner || o.kind != K2::k_tower) continue;
-            if (!spec_of(c.s, o).can_spot_for_towers) continue;  // towers with modifiers are refused
+            if (!spec_of(c.s, o).can_spot_for_towers) continue;
+            // [pw-sabotage] ProcessWeapon 0x1002b309d: a disabled tower does not spot
+            if (!o.mods.empty() && !functionally_enabled(o)) continue;
             double dx = o.x - t.x, dy = o.y - t.y;
             spotters.push_back(Sp{dx * dx + dy * dy, o.id});
         }
@@ -151,8 +166,8 @@ static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const TowerSpec& ts,
             for (auto& wp : os.weapons)
                 if (wp) { w0 = wp.get(); break; }
             if (!w0) continue;
-            tgt = select_target(c, side, o->x, o->y, w0->target_range, camo, ug, w.filter, mode, o->x, o->y, facing,
-                                w.targeting_arc);
+            tgt = select_target(c, side, o->x, o->y, weapon_range(*o, *w0), camo, ug, w.filter, mode, o->x, o->y,
+                                facing, w.targeting_arc);
             if (tgt >= 0) {
                 dset(t.flags, K2::spotter, Val::in(o->id));
                 break;
@@ -243,6 +258,7 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
     base.heading = ws.aim_angle;
     base.can_hit_camo = weapon_camo(t, ts, w);
     base.ug_ok = w.can_target_underground;
+    base.snap = take_snapshot(t);  // CWeapon::Fire copies the stack (fire_modifiers are refused by the support check)
     if (has_mdir) {
         base.has_dir = true;
         base.dir_x = mdx; base.dir_y = mdy; base.dir_h = ws.aim_angle;
@@ -290,7 +306,7 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
     if (ws.phase == WP_WINDUP) {
         rotate_to_face_target(side, t, ws, w);
         ws.timer = f32(ws.timer + DT);
-        if (ws.timer >= w.base_fire_delay) {  // Mod.FireDelay: identity
+        if (ws.timer >= effective_fire_delay(t, w)) {
             fire(c, side, t, ws, w);
             enter_cooldown(ws);
             // ManuallyFired: flags.pop("ability_target") (ability targets are refused by the support check)
@@ -299,8 +315,7 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
     }
     if (ws.phase == WP_COOLDOWN) {
         ws.timer = f32(ws.timer + DT);
-        double cd = ws.has_cd_override ? ws.cd_override : w.base_cooldown;  // Mod.Cooldown: identity
-        if (f32(f32(cd) - ws.timer) <= 0.0) {
+        if (f32(effective_cooldown(t, ws, w) - ws.timer) <= 0.0) {
             if (manual || !ws.enabled || contains(w.disabled_on_modes, t.targeting) || !begin_firing(side, t, ws, w) ||
                 round_start_only) {
                 ws.phase = WP_IDLE;

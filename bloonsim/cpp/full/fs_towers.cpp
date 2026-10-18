@@ -118,7 +118,9 @@ static std::vector<i64> runnable_slots(Tower& t, const TowerSpec& ts) {
 static void process_tower(Ctx& c, Side& side, Tower& t) {
     // tick_lifetime: towers with lifetimes are refused by the support check
     if (!t.enabled) return;
-    if (t.modifiers_dirty) t.modifiers_dirty = false;  // recombine_if_dirty: no auras on a supported field
+    recombine_if_dirty(c, side, t);  // fs_modifiers.cpp (Village auras)
+    // [pw-sabotage] CBaseTower::ProcessWeapon 0x1002b2ddb: no weapon Process while not functionally enabled
+    if (!t.mods.empty() && !functionally_enabled(t)) return;
     const TowerSpec& ts = spec_of(c.s, t);
     for (i64 slot : runnable_slots(t, ts)) {
         if (slot < 0 || slot >= (i64)t.weapons.size()) continue;
