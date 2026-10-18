@@ -265,6 +265,12 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   rush resolved counted as held (threat) or not lethal (kill). Fixed: horizon from the slowest rush bloon's remaining
   path plus children, an explicit "unresolved" verdict, stop when every rush bloon and child is gone. Caveat: an
   unresolved fork fails instead of escalating (over-defends on boards that slow blimps); B8 and B9 escalate.
+  Status 2026-10-18 (merged from `dec-kill`): B7 and B8 landed: `decision/rushes.py` (every affordable composition,
+  spacing, Bloon Boost; up to 960 plans cut to 256) and `decision/killfinder.py` (strict C++ forks, kill / held /
+  unresolved, robust vs Tower Boost + Red Hot Spikes + sell-and-upgrade; `kill_trace` per plan), on by default
+  (`SearchConfig.kill_finder`, preset `legacy_kill` keeps the old path). Measured: a 30 s fork costs 22-37 ms at
+  round 13 and 50-113 ms at round 22 on one busy core, so the kill search runs asynchronously every 3 s with a budget
+  of 24 forks / 60k ticks; `docs/decision/DESIGN.md` "Kill finder". B3's reaction side for the threat check is `dec-vuln`.
 - [x] **B4a No privileged reads** (`c82bde5`, `e0f849e`: `opponent_lives` defaults to EXACT (verify in-game),
   opponent power trackers derived from observed activations, goldens regenerated for the config change only).
   Nothing under `bloonsim/decision/` reads match state outside the Observation; a test with the opponent fields
