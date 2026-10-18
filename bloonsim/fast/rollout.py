@@ -4,7 +4,8 @@ A :class:`Rollout` holds a private copy of a ``MatchState``. While the state is 
 engine the live state is the C++ one (``bloonsim._cfull.Sim``): ``step`` runs ticks without touching Python
 objects, ``clone`` copies flat arrays, and the accessors (``lives``, ``cash``, ``queued_against`` ...) read C++
 fields. SendBloons, Bloon-category ActivatePower and [C3] the tower actions (PlaceTower, UpgradeTower, SellTower,
-SetTargeting, SetAimPoint, UseAbility, TowerCommand; bloonsim/cpp/full/fs_actions.cpp) are applied natively; any other
+SetTargeting, SetAimPoint, UseAbility, TowerCommand, CollectAt, HoverCollect, WithdrawBank;
+bloonsim/cpp/full/fs_actions.cpp) are applied natively; any other
 action (or a state the C++ engine does not model) makes the Rollout export its state and run those ticks on the
 Python engine, then go back to C++ as soon as the state is supported again. Results are bit-identical to
 ``Match.step`` with ``core="py"``.

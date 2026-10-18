@@ -8,8 +8,9 @@
 // Scope (docs/simulator/cpp_resync_b.md section B7, package 0 remainder): what a native field can hold. A due action
 // the C++ engine cannot apply exactly makes tower_actions_precheck() return false, so the whole tick runs on Python
 // (Sim.step code 2): a placement of a tower type whose (type, ()) spec does not compile or whose lifecycle is not
-// ported (TowerLife.native: lifetimes, aircraft, auras, round-start weapons, CanBeOverlapped), an upgrade to such a
-// spec, a sale under a RoundSellPriceModifier, CollectAt / WithdrawBank (package 5, cpp-collect). Everything that is
+// ported (TowerLife.native: lifetimes, aircraft, auras, CanBeOverlapped), an upgrade to such a spec, a sale under a
+// RoundSellPriceModifier or whose GoneTower a status reads. CollectAt / HoverCollect / WithdrawBank call package 5's
+// fs_collectables entry points. Everything that is
 // zero on a native field is skipped with a comment: tower modifiers (Cost pairs, auras, Price Gouge), the sabotage
 // UI gates (Sell Freeze, Deactivated Abilities, UITowerCostMult), money multipliers, Monkey Farmer (pack time).
 #include "fs_decl.h"
@@ -17,7 +18,7 @@
 namespace fs {
 
 enum PendingKind : int {
-    PA_PLACE = 3, PA_UPGRADE, PA_SELL, PA_TARGETING, PA_AIM, PA_ABILITY, PA_COMMAND, PA_COLLECT, PA_WITHDRAW
+    PA_PLACE = 3, PA_UPGRADE, PA_SELL, PA_TARGETING, PA_AIM, PA_ABILITY, PA_COMMAND, PA_COLLECT, PA_WITHDRAW, PA_HOVER
 };
 
 namespace KA {
@@ -25,8 +26,10 @@ int tower_id, path, tier, upgrade_seq, value, mode, slot, why, blocking_tower, s
 int EV_TOWER_PLACED, EV_TOWER_UPGRADED, EV_TOWER_SOLD, EV_TARGETING_CHANGED, EV_ABILITY_USED;
 int R_INVALID_PLACEMENT, R_NO_SUCH_TOWER, R_NOT_OWNER, R_MAX_TIER, R_ILLEGAL_CROSSPATH, R_UPGRADE_LOCKED,
     R_SELL_BLOCKED, R_INVALID_TARGET_MODE, R_NO_ABILITY, R_ABILITY_NOT_READY, R_ABILITIES_BLOCKED, R_INVALID_ARGUMENT;
-int mask, bounds, overlap, why_path, why_rng;
-int PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand, CollectAt, WithdrawBank;
+int mask, bounds, overlap, why_path, why_rng, claimed, MonkeyFarmer, BananaFarm, farmer_no_data, farmer_lobby,
+    farmer_farm;
+int PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand, CollectAt, WithdrawBank,
+    HoverCollect;
 }  // namespace KA
 
 void init_keys_actions() {
@@ -47,6 +50,10 @@ void init_keys_actions() {
     I(PlaceTower, "PlaceTower") I(UpgradeTower, "UpgradeTower") I(SellTower, "SellTower")
     I(SetTargeting, "SetTargeting") I(SetAimPoint, "SetAimPoint") I(UseAbility, "UseAbility")
     I(TowerCommand, "TowerCommand") I(CollectAt, "CollectAt") I(WithdrawBank, "WithdrawBank")
+    I(HoverCollect, "HoverCollect") I(claimed, "claimed") I(MonkeyFarmer, "MonkeyFarmer") I(BananaFarm, "BananaFarm")
+    I(farmer_no_data, "MonkeyFarmer: not in the game data")
+    I(farmer_lobby, "MonkeyFarmer: LobbyRules.ShouldAllowMonkeyFarmer is false")
+    I(farmer_farm, "MonkeyFarmer: needs a BananaFarm in the loadout")
 #undef I
 }
 
@@ -61,6 +68,7 @@ int pending_action_name(int kind) {
         case PA_COMMAND: return KA::TowerCommand;
         case PA_COLLECT: return KA::CollectAt;
         case PA_WITHDRAW: return KA::WithdrawBank;
+        case PA_HOVER: return KA::HoverCollect;
     }
     return K::unknown;
 }
@@ -96,6 +104,7 @@ bool actions_data_from_pack(PyObject* pack, Data* D) {
               dk_bool(rules, "compound_round_price", &R.compound_round_price) &&
               dk_bool(rules, "can_upgrade_towers", &R.can_upgrade_towers) &&
               dk_bool(rules, "can_sell_any_towers", &R.can_sell_any_towers) &&
+              dk_bool(rules, "should_allow_monkey_farmer", &R.should_allow_monkey_farmer) &&
               dk_i64(rules, "max_upgrade_path1", &R.max_upgrade_path1) &&
               dk_i64(rules, "max_upgrade_path2", &R.max_upgrade_path2);
     if (!ok) return false;
@@ -235,6 +244,7 @@ bool pending_extra_from(PyObject* e, PendingAction* a) {
             return need(3) && as_i64(t[0], &a->tower_id) && opt_i64(t[1], &a->has_slot, &a->slot) &&
                    opt_i64(t[2], &a->has_target_tower, &a->target_tower);
         case PA_COLLECT:
+        case PA_HOVER:
             return need(2) && as_f64(t[0], &a->x) && as_f64(t[1], &a->y);
     }
     return true;
@@ -578,15 +588,70 @@ static i64 create_tower(Ctx& c, Side& side, int player, const TowerDefA& td, int
     sync_rotates(t, L.rotates);
     i64 id = t.id;
     side.towers.push_back(std::move(t));
-    // AllowFiringOnlyOnRoundStart (reset_for_round while the round is active) and AircraftList: refused by TowerLife
-    fire_placement_sequence(c, side, side.towers.back(), ts, L.placement_seq);
+    // [RE-ECO] AllowFiringOnlyOnRoundStart weapons placed while the round is active start as at a round start
+    // (CWeapon::HandleEvent(CTowerSpawnedEvent)); between rounds they fire through the normal state machine
+    // (farm_between_rounds "fire_immediately"). AircraftList: refused by TowerLife.
+    Tower& tb = side.towers.back();
+    for (auto& ws : tb.weapons) {
+        if (!ws.present) continue;
+        const WeaponSpec* w = ts.weapon(ws.slot);
+        if (w && w->allow_firing_only_on_round_start && side.round.active) reset_for_round(side, ws, *w);
+    }
+    fire_placement_sequence(c, side, tb, ts, L.placement_seq);
     return id;
+}
+
+// weapons._round_half_up (MATHS::roundf on a float32 value; NaN / inf unchanged)
+static double round_half_up(double v) {
+    if (std::isnan(v) || std::isinf(v)) return v;
+    double lo = std::floor(v);
+    return f32(v - lo) < 0.5 ? lo : std::ceil(v);
+}
+
+// weapons._cvttss2si_u32: NaN, inf and |v| >= 2^63 -> 0, else the low 32 bits of the truncation
+static i64 cvttss2si_u32(double v) {
+    if (std::isnan(v) || std::isinf(v) || std::fabs(v) >= 9223372036854775808.0) return 0;
+    return (i64)((unsigned long long)(i64)v & 0xFFFFFFFFull);
+}
+
+// weapons.rescale_shots
+static i64 rescale_shots(i64 shots, i64 total_ammo, i64 max_shots) {
+    double old = f32((double)(-total_ammo));
+    double s = f32((double)(shots & 0xFFFFFFFFll));
+    double q;
+    if (old == 0.0) q = s == 0.0 ? std::numeric_limits<double>::quiet_NaN() : std::numeric_limits<double>::infinity();
+    else q = f32(s / old);
+    double v = f32(q * f32((double)(max_shots & 0xFFFFFFFFll)));
+    return cvttss2si_u32(round_half_up(v));
+}
+
+// [fix-farm] weapons.on_tower_upgraded: while the round is active, AllowFiringOnlyOnRoundStart weapons rescale their
+// shot count to the new MaxShots and re-spread the cooldown (phase and timer untouched)
+static void on_tower_upgraded(Side& side, Tower& t, const TowerSpec& old, const TowerSpec& nw,
+                              const std::vector<i64>& fresh) {
+    if (!side.round.active) return;
+    for (auto& ws : t.weapons) {
+        if (!ws.present) continue;
+        const WeaponSpec* w = nw.weapon(ws.slot);
+        if (!w || !w->allow_firing_only_on_round_start) continue;
+        const WeaponSpec* ow = contains_l(fresh, ws.slot) ? nullptr : old.weapon(ws.slot);
+        i64 total;
+        if (w->spread_cooldown && ow) total = -(ow->has_max_shots ? ow->max_shots : 0);
+        else total = w->has_total_ammo ? w->total_ammo : -1;
+        i64 mx = w->has_max_shots ? w->max_shots : 0;
+        ws.shots_this_round = rescale_shots(ws.shots_this_round, total, mx);
+        if (w->spread_cooldown) {  // collectables.spread_cooldown
+            ws.has_cd_override = true;
+            ws.cd_override = f32(f32(side.round.spawn_window) / (double)std::max<i64>(1, mx));
+        }
+    }
 }
 
 // engine.towers._detach_tasks: live projectiles of a replaced / removed weapon slot (trace export flag only)
 static void detach_tasks(Side& side, i64 tower_id, const std::vector<i64>& slots) {
     if (slots.empty()) return;
     for (auto& k : side.tasks) {
+        if (k.kind != TK_PROJECTILE) continue;  // only tasks with a private dict (projectiles) are marked
         Projectile& p = k.p;
         if (p.owner_tower != tower_id) continue;
         if (contains_l(slots, p.ref_slot)) dset(p.priv, K2::weapon_detached, Val::bo(true));
@@ -603,7 +668,7 @@ static void apply_upgrade(Ctx& c, Side& side, Tower& t, i64 path, double price, 
     t.spec = new_spec;
     // _sync_weapons (UnknownsConfig.weapon_on_swap "new_weapon_idle")
     std::vector<WeaponSt> out(nw.weapons.size());
-    std::vector<i64> replaced;
+    std::vector<i64> replaced, fresh;
     for (size_t slot = 0; slot < nw.weapons.size(); slot++) {
         const WeaponSpec* w = nw.weapon((i64)slot);
         bool has_cur = slot < t.weapons.size() && t.weapons[slot].present;
@@ -615,6 +680,7 @@ static void apply_upgrade(Ctx& c, Side& side, Tower& t, i64 path, double price, 
         const WeaponSpec* ow = old.weapon((i64)slot);
         if (!has_cur || !ow || contains_l(nw.life.swapped_last, (i64)slot)) {
             new_weapon(out[slot], (i64)slot, *w, nw.life);
+            fresh.push_back((i64)slot);
             if (has_cur) replaced.push_back((i64)slot);
             continue;
         }
@@ -641,6 +707,7 @@ static void apply_upgrade(Ctx& c, Side& side, Tower& t, i64 path, double price, 
     dset(tt->flags, K2::has_aura, Val::bo(NL.has_aura));
     tt->modifiers_dirty = true;
     tt->rng_state = minstd_next(tt->rng_state);
+    on_tower_upgraded(side, *tt, old, nw, fresh);  // [fix-farm] CTowerUpgradedEvent before FirePlacementSequence
     fire_placement_sequence(c, side, *tt, nw, NL.placement_seq);
 }
 
@@ -682,19 +749,20 @@ static bool status_refs_tower(const Side& side, i64 tower_id) {
 }
 
 // a task tree with a StatusEffect node (static.STATUS_SPECS): its projectiles read the GoneTower after a sale
-static bool node_has_status(const TaskNode& n) {
-    if (n.type == TT_STATUS) return true;
+static bool node_has(const TaskNode& n, int type) {
+    if (n.type == type) return true;
     for (auto& ch : n.children)
-        if (node_has_status(ch)) return true;
+        if (node_has(ch, type)) return true;
     return false;
 }
-static bool spec_has_status(const TowerSpec& ts) {
+static bool spec_has(const TowerSpec& ts, int type) {
     for (auto& w : ts.weapons)
         if (w)
             for (auto& n : w->tasks)
-                if (node_has_status(n)) return true;
+                if (node_has(n, type)) return true;
     return false;
 }
+static bool spec_has_status(const TowerSpec& ts) { return spec_has(ts, TT_STATUS); }
 
 // engine.towers.remove_tower for a native tower (no children / parent / reducer flag): TerminateOnTowerRemoved
 // projectiles die, the others keep a GoneTower snapshot; then status.on_tower_removed (fs_status.cpp) with the same
@@ -713,6 +781,8 @@ void remove_tower(Ctx& c, Side& side, i64 tower_id) {
     }
     PyObject* gone = nullptr;
     auto visit = [&](Task& task) {
+        // collectables / hover pulls have no private dict; a pending RandomFire's user_tower: refused by the precheck
+        if (task.kind != TK_PROJECTILE) return;
         Projectile& p = task.p;
         if (p.owner_tower != tower_id || !task.alive) return;
         const Val* term = dget(p.priv, K2::terminate_on_tower_removed);
@@ -765,15 +835,33 @@ static void add_cash(Ctx& c, int player, double amount, int source, int stat_key
     c.emit(K::EV_CASH_CHANGED, player, -1, std::move(data));
 }
 
+// match.match.farmer_refusal -> the interned "MonkeyFarmer: <why>" text, -1 = allowed
+static int farmer_refusal(const Data& d, const Player& pl) {
+    if (!d.act.tower(KA::MonkeyFarmer)) return KA::farmer_no_data;
+    if (!d.act.rules.should_allow_monkey_farmer) return KA::farmer_lobby;
+    if (!contains(pl.loadout_towers, KA::BananaFarm)) return KA::farmer_farm;
+    return -1;
+}
+
 static ActionRes do_place(Ctx& c, const PendingAction& a) {
     int p = (int)a.player;
     const Player& pl = c.s.players[p];
     const TowerDefA* td = c.d.act.tower(a.str_arg);
-    // the lobby Monkey Farmer (not a loadout tower) is applied by Python (bridge.pending_pack kind 0)
-    if (!contains(pl.loadout_towers, a.str_arg) || !td) return reject(c, a, K::R_NOT_IN_LOADOUT);
+    // the lobby Monkey Farmer: only when it is not a loadout tower (match.farmer_refusal; free, no Price Gouge gate)
+    bool farmer = a.str_arg == KA::MonkeyFarmer && !contains(pl.loadout_towers, a.str_arg);
+    if (farmer) {
+        int why = farmer_refusal(c.d, pl);
+        if (why >= 0) {
+            ActionRes res = reject(c, a, K::R_NOT_IN_LOADOUT);
+            res.info.push_back(KV{KA::why, Val::st(why)});
+            return res;
+        }
+    } else if (!contains(pl.loadout_towers, a.str_arg) || !td) {
+        return reject(c, a, K::R_NOT_IN_LOADOUT);
+    }
     double x = f32(a.x), y = f32(a.y);
     // Price Gouge's UI gate (UITowerCostMult) does not exist on a native field
-    double price = tower_price(c, p, td->base_cost, false);
+    double price = farmer ? 0.0 : tower_price(c, p, td->base_cost, false);
     if (!(price <= pl.cash)) {  // cash before the mask (tower_placement::can_place); always gated natively
         ActionRes res = reject(c, a, K::R_INSUFFICIENT_CASH);
         res.info.push_back(KV{K::cost, Val::fl(price)});
@@ -979,6 +1067,31 @@ static ActionRes do_command(Ctx& c, const PendingAction& a) {
     return reject(c, a, K::R_UNSUPPORTED);
 }
 
+// match.match._do_collect / _do_hover / _do_withdraw through package 5's fs_collectables entry points
+static ActionRes do_collect(Ctx& c, const PendingAction& a) {
+    double gained = col_collect_at(c, a.player, f32(a.x), f32(a.y));
+    ActionRes res = make_result(c, a, true, -1);
+    res.info.push_back(KV{K::cash, Val::fl(gained)});
+    return res;
+}
+
+static ActionRes do_hover(Ctx& c, const PendingAction& a) {
+    bool claimed = col_hover_collect(c, a.player, f32(a.x), f32(a.y));
+    ActionRes res = make_result(c, a, true, -1);
+    res.info.push_back(KV{KA::claimed, Val::bo(claimed)});
+    return res;
+}
+
+static ActionRes do_withdraw(Ctx& c, const PendingAction& a) {
+    int reason;
+    Tower* t = find_tower(c, (int)a.player, a.tower_id, &reason);
+    if (!t) return reject(c, a, reason);
+    double gained = bank_withdraw(c, a.player, a.tower_id);
+    ActionRes res = make_result(c, a, true, -1);
+    res.info.push_back(KV{K::cash, Val::fl(gained)});
+    return res;
+}
+
 ActionRes apply_tower_action(Ctx& c, const PendingAction& a) {
     switch (a.kind) {
         case PA_PLACE: return do_place(c, a);
@@ -988,9 +1101,11 @@ ActionRes apply_tower_action(Ctx& c, const PendingAction& a) {
         case PA_AIM: return do_aim(c, a);
         case PA_ABILITY: return do_ability(c, a);
         case PA_COMMAND: return do_command(c, a);
+        case PA_COLLECT: return do_collect(c, a);
+        case PA_WITHDRAW: return do_withdraw(c, a);
+        case PA_HOVER: return do_hover(c, a);
     }
-    // CollectAt / WithdrawBank: TODO(cpp-collect) fs_collectables (tower_actions_precheck keeps them on Python)
-    return reject(c, a, K::R_UNSUPPORTED);
+    return reject(c, a, K::R_UNSUPPORTED);  // unreachable: the precheck refuses unknown kinds
 }
 
 // ------------------------------------------------------------------------------------------------------------
@@ -1022,7 +1137,10 @@ bool tower_actions_precheck(const State& s) {
             case PA_PLACE: {
                 if (a.spec < 0 || a.spec >= (int)d.specs.size() || !d.specs[(size_t)a.spec]->life.native) {
                     // a type fs_actions.cpp cannot create: native only when rejected NOT_IN_LOADOUT
-                    if (d.act.tower(a.str_arg) && contains(s.players[p].loadout_towers, a.str_arg)) return false;
+                    const Player& pl = s.players[p];
+                    bool in_lo = contains(pl.loadout_towers, a.str_arg);
+                    bool farmer_ok = a.str_arg == KA::MonkeyFarmer && !in_lo && farmer_refusal(d, pl) < 0;
+                    if (d.act.tower(a.str_arg) && (in_lo || farmer_ok)) return false;
                     break;
                 }
                 const Side& side = s.sides[p];
@@ -1065,18 +1183,25 @@ bool tower_actions_precheck(const State& s) {
                 // carried natively (bridge: "projectile of a removed tower with StatusEffect tasks", "GoneTower
                 // shared by a status and a live task")
                 if (spec_has_status(*d.specs[(size_t)t->spec]) || status_refs_tower(s.sides[p], t->id)) return false;
-                for (auto& k : s.sides[p].tasks)
-                    if (k.alive && k.p.owner_tower == t->id && spec_has_status(*d.specs[(size_t)k.p.spec])) return false;
+                // [tv2-farm] a RandomFire pending at the removal keeps firing from the removed tower (user_tower):
+                // not carried natively (the tower's Process in the sale tick may still create one)
+                if (spec_has(*d.specs[(size_t)t->spec], TT_RANDOMFIRE)) return false;
+                for (auto& k : s.sides[p].tasks) {
+                    if (!k.alive) continue;
+                    if (k.kind == TK_RANDOMFIRE && k.c.owner_tower == t->id) return false;
+                    if (k.kind == TK_PROJECTILE && k.p.owner_tower == t->id && spec_has_status(*d.specs[(size_t)k.p.spec]))
+                        return false;
+                }
                 break;
             }
             case PA_TARGETING:
             case PA_AIM:
             case PA_ABILITY:
             case PA_COMMAND:
-                break;
             case PA_COLLECT:
             case PA_WITHDRAW:
-                return false;  // TODO(cpp-collect): fs_collectables collect_at / withdraw_bank
+            case PA_HOVER:
+                break;
             default:
                 return false;
         }

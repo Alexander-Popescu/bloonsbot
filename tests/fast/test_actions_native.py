@@ -282,6 +282,58 @@ def test_use_ability_begin_path(gd, cfull, wave1):
     assert r.python_ticks == 0
 
 
+def test_farm_collect_bank_actions(gd, cfull, wave1, monkeypatch):
+    """[pkg5] Banana Farm placements (mid-round reset) and upgrades during a round (on_tower_upgraded rescale), the
+    lobby Monkey Farmer (allowed / refused), CollectAt, HoverCollect, WithdrawBank (bank path, empty bank, unknown
+    tower) through fs_collectables: all native, digest-equal every tick."""
+    from bloonsim.fast import Rollout, static
+    from bloonsim.match.actions import CollectAt, HoverCollect, PlaceTower, UpgradeTower, WithdrawBank
+
+    monkeypatch.setattr(wave1, "NATIVE_TOWER_TYPES", static.WAVE1_TOWER_TYPES | static.PACKAGE5_TOWER_TYPES)
+    lo0, lo1 = ("BananaFarm", "DartMonkey", "TackTower"), ("DartMonkey", "TackTower", "SuperMonkey")
+    m = Match.new(MatchConfig(map_name="park", loadouts=(Loadout(lo0), Loadout(lo1)), seed=7, max_round=40,
+                              core="py"), gd)
+    for p in m.state.players:
+        p.lives = 10 ** 6
+        p.cash = 100000.0
+    m.step(30)
+    r = Rollout(m.state, gd, require_native=True)
+    assert r.is_native
+    f0, f1, f2 = _spots(gd, m, 0, 3, tower="BananaFarm")
+    g0, = _spots(gd, m, 1, 1, tower="BananaFarm")
+    n0 = len(m.state.action_results)
+    _run(m, r, {1: [(0, PlaceTower("BananaFarm", *f0)), (0, PlaceTower("MonkeyFarmer", *f2)),
+                    (1, PlaceTower("MonkeyFarmer", *g0))]}, 3)
+    farm = min(t for t, tw in m.state.sides[0].towers.items() if tw.type_name == "BananaFarm")
+    plan: dict[int, list] = {
+        450: [(0, PlaceTower("BananaFarm", *f1))],  # placed while the round is active
+        500: [(0, UpgradeTower(farm, 0))], 700: [(0, UpgradeTower(farm, 0))],
+        520: [(0, WithdrawBank(farm)), (0, WithdrawBank(424242))],
+    }
+    for k in range(12):
+        t = 600 + 150 * k
+        plan.setdefault(t, []).append((0, CollectAt(*f0)))
+        plan.setdefault(t + 70, []).append((0, HoverCollect(*f1)))
+    _run(m, r, plan, 2600)
+    farm2 = max(t for t, tw in m.state.sides[0].towers.items() if tw.type_name == "BananaFarm")
+    bank_plan = {1: [(0, UpgradeTower(farm2, 1))] * 3}  # the bank path (MaxMoney)
+    for k in range(4):
+        bank_plan[400 + 500 * k] = [(0, WithdrawBank(farm2)), (0, CollectAt(*f1))]
+    _run(m, r, bank_plan, 2400)
+    got = _reasons(m.state, n0)
+    assert got[:3] == [("PlaceTower", True, None), ("PlaceTower", True, None),
+                       ("PlaceTower", False, "not_in_loadout")], got
+    assert m.state.action_results[n0 + 2].info == {"why": "MonkeyFarmer: needs a BananaFarm in the loadout"}
+    assert ("WithdrawBank", False, "no_such_tower") in got
+    assert got.count(("UpgradeTower", True, None)) == 5, got
+    gains = [(type(a.action), a.info["cash"]) for a in m.state.action_results[n0:]
+             if type(a.action) in (CollectAt, WithdrawBank) and a.accepted]
+    assert all(type(g) is float for _, g in gains)
+    assert any(g > 0 for k, g in gains if k is CollectAt) and any(g > 0 for k, g in gains if k is WithdrawBank), gains
+    assert any(type(a.action) is HoverCollect and a.info["claimed"] for a in m.state.action_results[n0:])
+    assert r.python_ticks == 0
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # stop conditions
 # ---------------------------------------------------------------------------------------------------------------

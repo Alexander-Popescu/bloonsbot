@@ -19,6 +19,7 @@ struct TowerDefA {
 struct ActRules {
     double price_modifier = 1.0, round_price_modifier = 0.0, sell_price_modifier = 0.0, round_sell_price_modifier = 0.0;
     bool compound_round_price = false, can_upgrade_towers = true, can_sell_any_towers = true;
+    bool should_allow_monkey_farmer = false;  // LobbyRules.ShouldAllowMonkeyFarmer (match.farmer_refusal)
     i64 max_upgrade_path1 = -1, max_upgrade_path2 = -1;
 };
 

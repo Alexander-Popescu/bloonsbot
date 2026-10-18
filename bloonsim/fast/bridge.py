@@ -66,7 +66,7 @@ def _default_unknowns(unk: Any) -> bool:
 #: the state keys the C++ tower code models, and the re-synced tower types (bloonsim/fast/static.py, wave 1)
 from bloonsim.fast.static import (NATIVE_MV_KEYS as _MV_KEYS, NATIVE_PROJECTILE_PRIVATE as _PPRIV_KEYS,  # noqa: E402
                                   NATIVE_TOWER_FLAGS as _FLAG_KEYS, NATIVE_WEAPON_PRIVATE as _WPRIV_KEYS,
-                                  WAVE1_TOWER_TYPES as _WAVE1)
+                                  PACKAGE5_TOWER_TYPES as _PKG5, WAVE1_TOWER_TYPES as _WAVE1)
 
 #: [C2] Tower types whose placed instances may run on the C++ engine (stage 2: fs_targeting / fs_tasks /
 #: fs_projectiles / fs_weapons / fs_towers.cpp). A type belongs here once its C++ port is digest-equal to the Python
@@ -78,7 +78,8 @@ from bloonsim.fast.static import (NATIVE_MV_KEYS as _MV_KEYS, NATIVE_PROJECTILE_
 #: projectile) outside the set runs on Python, tick for tick, never a silent divergence; a type in the set still falls
 #: back per tower when its compiled spec (``static.ensure_spec``) or its state is unsupported.
 #: ``BLOONSIM_NATIVE_TOWERS=all|none|Type1,Type2`` overrides it (read at every check; ``all`` = every type).
-NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1
+#: [package 5] + Banana Farm (every sequence, bank included) and the Monkey Farmer (fs_collectables.cpp).
+NATIVE_TOWER_TYPES: frozenset[str] = _WAVE1 | _PKG5
 NATIVE_TOWERS_ENV = "BLOONSIM_NATIVE_TOWERS"
 _TOWERS_ROUTED = "towers/tasks run on Python (C++ tower engine not re-synced with the 2026-10-17 trace fixes)"
 _ENV_MEMO: list[Any] = [None, None]  # (last env value, parsed)
@@ -137,8 +138,12 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
         return tower_type_reason(root.type_name, tid)
     if t.kind != "tower" or t.parent_id is not None or t.children:
         return FallbackReason("tower_state", f"tower kind {t.kind}", tid)
-    if t.modifiers or t.bank is not None or t.store is not None:
-        return FallbackReason("tower_state", "tower modifiers / bank / store", tid)
+    if t.modifiers or t.store is not None:
+        return FallbackReason("tower_state", "tower modifiers / store", tid)
+    b = t.bank  # [package 5] the Monkey Bank is native (fs_collectables.cpp)
+    if b is not None and not all(type(v) is float for v in (b.balance, b.max_money, b.interest_multiplier,
+                                                              b.last_round_end_balance)):
+        return FallbackReason("tower_state", "bank field types", tid)
     if t.lifetime_left is not None or t.round_lifetime_left is not None:
         return FallbackReason("tower_state", "tower lifetime", tid)
     if not set(t.flags) <= _FLAG_KEYS or t.flags.get("has_aura"):
@@ -150,9 +155,47 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
     return spec_reason(gd, t.type_name, t.upgrade_seq, tid)
 
 
+_COL_KINDS = ("collectable", "hover_collect", "randomfire")
+_RF_KEYS = ("lehmer", "path_only", "place_only", "full_range", "target_bloon")
+
+
+def _col_task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
+    """[package 5] Live collectables, cursor / farmer pulls and pending RandomFires (fs_collectables.cpp)."""
+    from bloonsim.fast.static import SpecUnsupported, ensure_spec
+
+    kind = task.kind
+    owner = getattr(task, "owner_tower", None)
+    if kind == "hover_collect":
+        if not all(type(v) is float for v in (task.cx, task.cy, task.elapsed, task.delay, task.speed)):
+            return FallbackReason("task", "hover_collect field types", owner)
+        return None
+    if kind == "collectable":
+        ref, path = task.ref, task.path
+        if task.children or task.gives_lives or task.lives:
+            return FallbackReason("task", "collectable children / lives", owner)
+    else:
+        ref, path = task.task_ref
+        rf = task.rf
+        if task.user_tower is not None or task.spec is not None or task.modifier_snapshot:
+            return FallbackReason("task", "randomfire of a removed tower / embedded spec / modifiers", owner)
+        if tuple(rf) != _RF_KEYS or rf["path_only"] or rf["place_only"] or type(task.wait) is not float:
+            return FallbackReason("task", "randomfire state", owner)
+    if not ref or ref[0] != "tower" or not path:
+        return FallbackReason("task", f"{kind} reference", owner)
+    if not tower_type_native(ref[1]):
+        return tower_type_reason(ref[1], owner)
+    try:
+        ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
+    except SpecUnsupported as e:
+        return FallbackReason("spec", f"{kind} spec: {e}", owner)
+    return None
+
+
 def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
     from bloonsim.fast.static import SpecUnsupported, ensure_spec
 
+    if getattr(task, "kind", None) in _COL_KINDS:
+        return _col_task_reason(gd, task)
     if getattr(task, "kind", None) != "projectile":
         return FallbackReason("task", f"live task {getattr(task, 'kind', type(task).__name__)}")
     owner = getattr(task, "owner_tower", None)
@@ -297,17 +340,16 @@ def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
         pk = pending_pack(sa, gd)
         kind, extra = pk[4], pk[9]
         name = type(sa.action).__name__
-        if kind in (PA_COLLECT, PA_WITHDRAW):
-            return FallbackReason("action", f"{name} (fs_collectables, package 5)")
-        if kind == PA_PLACE and sa.action.tower in ms.config.loadouts[sa.player].towers:
+        if kind == PA_PLACE and (sa.action.tower in ms.config.loadouts[sa.player].towers
+                                 or sa.action.tower == "MonkeyFarmer"):
             what = "type not native or its spec does not compile" if extra[3] < 0 else \
                 "lifecycle not native (compile_spec life reason) or no map mask"
-            return FallbackReason("action", f"PlaceTower {sa.action.tower} ({what})")
+            return FallbackReason("action", f"{name} {sa.action.tower} ({what})")
         if kind == PA_UPGRADE:
             return FallbackReason("action", "UpgradeTower (the upgraded spec does not compile or its lifecycle is not "
                                             "native)")
         if kind == PA_SELL:
-            return FallbackReason("action", "SellTower (RoundSellPriceModifier)")
+            return FallbackReason("action", "SellTower (RoundSellPriceModifier, or a GoneTower read by statuses)")
     return FallbackReason("action", "a due action the C++ engine does not apply")
 
 
@@ -427,14 +469,67 @@ def _tower_pack(gd: "GameData", t: Any) -> tuple:
     weapons = [None if w is None else
                (w.slot, int(w.phase), w.timer, w.target, w.aim_angle, bool(w.enabled), w.ammo, w.shots_this_round,
                 w.cooldown_override, w.sequence_pos, w.private) for w in t.weapons]
+    b = t.bank
+    bank = None if b is None else (b.balance, b.max_money, b.interest_multiplier, b.last_round_end_balance)
     return (t.id, t.type_name, t.x, t.y, tuple(t.upgrade_seq), t.kind, t.parent_id, list(t.children), t.owner,
             t.placed_tick, t.total_spent, t.targeting, t.aim_point, t.rng_state, weapons, bool(t.modifiers_dirty),
-            bool(t.enabled), t.flags, spec)
+            bool(t.enabled), t.flags, spec, bank)
+
+
+def _col_task_pack(gd: "GameData", c: Any) -> tuple:
+    """[package 5] fs_collectables.cpp col_task_from tuples."""
+    from bloonsim.fast.static import ensure_spec
+
+    if c.kind == "hover_collect":
+        return ("hover_collect", c.id, c.owner_player, c.target, c.cx, c.cy, c.elapsed, c.delay, c.owner_tower,
+                bool(c.alive), bool(c.remove_on_round_end), c.speed, bool(c.follows_cursor))
+    if c.kind == "collectable":
+        ref, path = c.ref, c.path
+        spec = ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
+        return ("collectable", c.id, c.owner_tower, c.owner_player, spec, int(ref[3]), tuple(path), c.x, c.y, c.value,
+                c.money_multiplier, bool(c.gives_lives), c.elapsed, c.duration, c.collection_radius, c.speed,
+                c.heading, bool(c.alive), c.speed_decay, bool(c.keep_on_screen), bool(c.gives_cash_when_expired),
+                c.lives, c.lives_multiplier, bool(c.limit_health), c.bonus_manual, bool(c.click_only),
+                c.weapon_slot, c.dir_x, c.dir_y, bool(c.uncollected), bool(c.moving))
+    ref, path = c.task_ref
+    spec = ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
+    rf = c.rf
+    return ("randomfire", c.id, c.owner_tower, c.owner_player, spec, int(ref[3]), tuple(path), c.origin[0],
+            c.origin[1], rf["lehmer"], bool(rf["path_only"]), bool(rf["place_only"]), bool(rf["full_range"]),
+            rf["target_bloon"], c.wait, c.target_bloon, bool(c.can_hit_camo), c.weapon_slot, bool(c.alive),
+            bool(c.remove_on_round_end))
+
+
+def _col_task_unpack(t: tuple) -> Any:
+    """[package 5] fs_collectables.cpp col_task_to tuples -> the live-task dataclasses."""
+    if t[0] == "hover_collect":
+        from bloonsim.engine.collectables import HoverCollectState
+
+        return HoverCollectState(id=t[1], owner_player=t[2], target=t[3], cx=t[4], cy=t[5], elapsed=t[6], delay=t[7],
+                                 owner_tower=t[8], kind="hover_collect", alive=t[9], remove_on_round_end=t[10],
+                                 speed=t[11], follows_cursor=t[12])
+    if t[0] == "collectable":
+        from bloonsim.engine.collectables import CollectableState
+
+        return CollectableState(id=t[1], owner_tower=t[2], owner_player=t[3], x=t[6], y=t[7], value=t[8],
+                                money_multiplier=t[9], gives_lives=t[10], elapsed=t[11], duration=t[12],
+                                collection_radius=t[13], speed=t[14], heading=t[15], kind="collectable", alive=t[16],
+                                params=t[17], speed_decay=t[18], keep_on_screen=t[19], gives_cash_when_expired=t[20],
+                                lives=t[21], lives_multiplier=t[22], limit_health=t[23], bonus_manual=t[24],
+                                click_only=t[25], ref=t[4], path=t[5], weapon_slot=t[26], children=(), dir_x=t[27],
+                                dir_y=t[28], uncollected=t[29], moving=t[30])
+    from bloonsim.engine.tasks.core import RandomFireState
+
+    return RandomFireState(id=t[1], owner_tower=t[2], owner_player=t[3], task_ref=(t[4], t[5]), origin=t[6], rf=t[7],
+                           wait=t[8], target_bloon=t[9], can_hit_camo=t[10], weapon_slot=t[11], modifier_snapshot=(),
+                           kind="randomfire", alive=t[12], remove_on_round_end=t[13], spec=None, user_tower=None)
 
 
 def _task_pack(gd: "GameData", p: Any) -> tuple:
     from bloonsim.fast.static import ensure_spec
 
+    if p.kind != "projectile":
+        return _col_task_pack(gd, p)
     ref, path = p.task_ref
     spec = ensure_spec(gd, data_for(gd), ref[1], tuple(ref[2]))
     return (p.id, p.owner_tower, p.owner_player, spec, int(ref[3]), tuple(path), p.x, p.y, p.prev_x, p.prev_y,
@@ -464,7 +559,8 @@ def _player_pack(p: Any) -> tuple:
 
 
 #: [C3] fs_actions.cpp PendingKind codes of the tower actions
-PA_PLACE, PA_UPGRADE, PA_SELL, PA_TARGETING, PA_AIM, PA_ABILITY, PA_COMMAND, PA_COLLECT, PA_WITHDRAW = range(3, 12)
+PA_PLACE, PA_UPGRADE, PA_SELL, PA_TARGETING, PA_AIM, PA_ABILITY, PA_COMMAND, PA_COLLECT, PA_WITHDRAW, PA_HOVER = \
+    range(3, 13)
 
 
 def _int(v: Any) -> bool:
@@ -496,8 +592,8 @@ def _tower_extra(sa: Any, gd: "GameData | None") -> tuple[int, tuple] | None:
     a = sa.action
     t = type(a)
     if t is A.PlaceTower:
-        # the lobby Monkey Farmer (not a loadout tower: farmer_refusal rules) stays on Python
-        if gd is None or type(a.tower) is not str or a.tower == "MonkeyFarmer" or not (_num(a.x) and _num(a.y)):
+        # the lobby Monkey Farmer (not a loadout tower): farmer_refusal in fs_actions.cpp
+        if gd is None or type(a.tower) is not str or not (_num(a.x) and _num(a.y)):
             return None
         return PA_PLACE, (a.tower, float(a.x), float(a.y), placeable_spec(gd, a.tower))
     if t is A.UpgradeTower:
@@ -518,8 +614,10 @@ def _tower_extra(sa: Any, gd: "GameData | None") -> tuple[int, tuple] | None:
         return PA_ABILITY, (a.tower_id, a.slot, a.target_tower_id)
     if t is A.TowerCommand:
         return (PA_COMMAND, (a.tower_id, a.command)) if _int(a.tower_id) and type(a.command) is str else None
-    if t is A.CollectAt:  # TODO(cpp-collect): plumbing only; fs_actions.cpp keeps it on Python until package 5
+    if t is A.CollectAt:  # package 5 fs_collectables col_collect_at / col_hover_collect / bank_withdraw
         return (PA_COLLECT, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
+    if t is A.HoverCollect:
+        return (PA_HOVER, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
     if t is A.WithdrawBank:
         return (PA_WITHDRAW, (a.tower_id,)) if _int(a.tower_id) else None
     return None
@@ -657,14 +755,23 @@ def _tower_unpack(t: tuple) -> Any:
                WeaponState(slot=w[0], phase=WeaponPhase(w[1]), timer=w[2], target=w[3], aim_angle=w[4], enabled=w[5],
                            ammo=w[6], shots_this_round=w[7], cooldown_override=w[8], sequence_pos=w[9],
                            private=w[10]) for w in t[14]]
+    bank = None
+    if t[19] is not None:
+        from bloonsim.engine.collectables import BankState
+
+        bank = BankState(balance=t[19][0], max_money=t[19][1], interest_multiplier=t[19][2],
+                         last_round_end_balance=t[19][3])
     return TowerState(id=t[0], type_name=t[1], x=t[2], y=t[3], upgrade_seq=t[4], kind=t[5], parent_id=t[6],
                       children=t[7], owner=t[8], placed_tick=t[9], total_spent=t[10], targeting=t[11], aim_point=t[12],
-                      rng_state=t[13], weapons=weapons, modifiers=[], modifiers_dirty=t[15], enabled=t[16], bank=None,
+                      rng_state=t[13], weapons=weapons, modifiers=[], modifiers_dirty=t[15], enabled=t[16], bank=bank,
                       store=None, lifetime_left=None, round_lifetime_left=None, flags=t[17])
 
 
 def _task_unpack(t: tuple) -> Any:
     from bloonsim.engine.projectiles import ProjectileState
+
+    if isinstance(t[0], str):
+        return _col_task_unpack(t)
 
     return ProjectileState(id=t[0], owner_tower=t[1], owner_player=t[2], task_ref=(t[3], t[4]), x=t[5], y=t[6],
                            prev_x=t[7], prev_y=t[8], heading=t[9], speed=t[10], kind="projectile", alive=t[11],

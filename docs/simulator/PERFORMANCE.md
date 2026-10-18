@@ -458,7 +458,52 @@ keys go into the `static.NATIVE_*` sets the bridge checks.
 **Sanity number** (`tools/bench_sim.py zoo`, Dart / Tack / Super 2 tiers, park round 28, 1800 ticks): Match py 763
 ticks/s, Match cpp 2185, Rollout (C++) 47112, digests equal. No performance work in wave 1.
 
-### 9.2 Package 1 status: statuses (2026-10-18, branch `cpp-status`)
+### 9.2 Package 5 status: collectables and bank (2026-10-18, branch `cpp-collect`)
+
+**Native.** `bridge.NATIVE_TOWER_TYPES` adds **Banana Farm (all 91 upgrade sequences)** and the **Monkey Farmer**
+(`static.PACKAGE5_TOWER_TYPES`). New file `bloonsim/cpp/full/fs_collectables.cpp` (+ `fs_collectables.h`, included
+by `fs.h` inside `namespace fs`; declarations in `fs_decl.h`), ported from `engine/collectables.py`,
+`engine/tasks/special.py` and `engine/tasks/core.py`:
+
+- task types (`static.NODE_COMPILERS`, codes 50-53): **RandomFire** (seed = one tower MINSTD step, Lehmer-16807 wait
+  and point draws, FireFullRange / modulo radius, MinimumRange, TargetIsWeaponTaskOrigin, the random offset as the
+  children's fire direction), **Collectable** (two tower-RNG draws, MoneyRangeIncreasePerRound, CollectableIncomeMul,
+  Bank deposits, AutoCollect, `_spawn_motion` / `_unit` float32), **IncomeChange** (bank income, BonusIncomeMul),
+  **CollectCollectables** (the farmer: claim within Range, pull with Speed after CollectionDelay);
+- live kinds (codes 50-52): `collectable` (expiry, Forward + KeepOnScreen clamping with the per-field bounds, speed
+  decay), `hover_collect` (cursor and farmer pulls, `MoveTarget` arrival), `randomfire` (countdown, origin = the
+  tower's position when the wait runs out); CLEAN_TARGETS clears a pending RandomFire's target, the round-end hook
+  removes collectables whose params say RemoveOnRoundEnd;
+- `TowerState.bank` (import / export: the tower tuple gets a 20th element; `_cfull` ABI 6 after the merge with package 1's ABI 5): deposits capped at
+  MaxMoney, round-start interest `cvttss2si(f32(balance) * f32(InterestMultiplier))` then the cap, in
+  `weapons_on_round_start` before the FiresOnRoundEnd shot;
+- economy: `add_cash_source` (float64 cash, `cash_<source>` stat, CASH_CHANGED) with a `money_mult` hook (1.0; Eco
+  Nerf / Eco Choke profile tasks are refused, package 8) and a `mod_value` hook (identity: `Mod.CollectableMoney`,
+  `Mod.TargetRange`; towers with modifiers are refused, package 4).
+
+Checked unchanged (wave 1 code): the farm round-start reset and spread cooldown (`reset_for_round`), the
+FiresOnRoundEnd round-start shot + cooldown, MaxShots in Fire. `on_tower_upgraded` (shot rescale / re-spread) and
+the mid-round placement reset run inside the UpgradeTower / PlaceTower actions, i.e. on Python until package 0b; the
+state they leave is native.
+
+**Still on Python.** The CollectAt / HoverCollect / WithdrawBank actions (the C++ entry points `col_collect_at`,
+`col_hover_collect`, `bank_withdraw` are written, declared in `fs_decl.h`, not wired: package 0b), a pending
+RandomFire of a sold tower (`user_tower`), RandomFire OnlyTargetPathLocations / OnlyTargetPlacementLocations (package
+3), Collectables with LivesRange (`give_lives` not ported), the Economy-power IncomeChange (MoneyPerRound /
+CopyOpponentsEco, package 8). Bloonchipper still refuses on UseBloonStore (its CollectCollectables slot compiles).
+
+**Tests** (`tests/fast/test_collect_native.py`): `Rollout(require_native=True)` digest-equal to Python on farm path 1
+and path 2 tiers (incl. 4/2, 2/4 crosspaths), x/3 and x/4 banks with a preset balance (cap, interest, income), the
+farmer next to farms; fast versions every 5-10 ticks, slow versions every tick over >= 3 round starts; slow sweep of
+all 91 farm sequences (six per field, five maps); a mixed run with CollectAt / HoverCollect / WithdrawBank / a
+mid-round upgrade / a sale on Python ticks, digest-equal every tick. `tools/diff_engines.py --match easy:easy --map
+park --rounds 22 --every 1 --native-towers DartMonkey,TackTower,BananaFarm`: no divergence over 10874 ticks (9065
+native; the rest are ticks with modifiers on a tower (Tower Boost, package 4) and the action ticks). The farm / farmer / bank trace tests
+(`tests/verify/test_banana_farm_trace2.py`, `test_farm_upgrade_trace2.py`, `test_bank_income_round_start_trace.py`,
+`test_monkey_farmer.py`) drive the WS3 fake tick driver or Sandbox traces (both Python-only by design), so they got no
+`core="cpp_full"` switch.
+
+### 9.3 Package 1 status: statuses (2026-10-18, branch `cpp-status`)
 
 **Package 1 status.** Every status type runs natively in `fs_status.cpp` (rows A-10, A-16, A-19..A-22, A-31..A-51 of
 `cpp_resync_a.md`, marked `[pkg1]`): the generic CStatusEffect (DoT / Napalm / RangeFromTower, the expiry rules, the
@@ -496,19 +541,22 @@ by `static.ensure_map` -> `Data.add_mask`, `footprints_overlap` on world float32
 sequence, RNG step), the sold flag with removal after the tower's Process (`fs_towers.cpp`; `remove_tower` kills
 TerminateOnTowerRemoved projectiles, gives the others the `gone_tower` GoneTower object and calls package 1's
 `status_make_gone_tower` / `status_on_tower_removed`), and every Event / ActionResult (incl. ACTION_REJECTED and the
-`TowerCommand:<cmd>` unimplemented report) in Python's order and types. Per-spec lifecycle data comes from
+`TowerCommand:<cmd>` unimplemented report) in Python's order and types. After the package 5 merge also CollectAt,
+HoverCollect and WithdrawBank (through `col_collect_at` / `col_hover_collect` / `bank_withdraw`), the lobby Monkey
+Farmer (`farmer_refusal`, free), Banana Farm placement while the round is active (`reset_for_round`, B-04) and
+upgrades during a round (`on_tower_upgraded`: `rescale_shots`, re-spread cooldown, B-30). Per-spec lifecycle data comes from
 `compile_spec()["life"]`; an upgrade's spec is compiled on demand through `Data.set_spec_compiler` (the Python
 `ensure_spec`). `bridge.pending_pack` carries the arguments (kinds 3..11, a 10th "extra" tuple), the state pack carries
 the config loadouts; `_cfull` ABI 6.
 
 What still runs the action's tick on Python (`tower_actions_precheck` -> `Sim.step` code 2, reason from
 `bridge.due_action_reason`): a placement of a type outside the native set or whose base spec does not compile; a
-lifecycle the C++ engine does not create (`life["reason"]`: Duration, AircraftList, auras, AllowFiringOnlyOnRoundStart
-weapons (`on_tower_upgraded` rescale, package 5), CanBeOverlapped types); an upgrade to such a spec (Dart x/4, Tack
-4/x, ...); an upgrade naming an unknown id after a placement in the same tick; a sale under RoundSellPriceModifier or
-whose GoneTower a status / status-applying projectile reads; CollectAt / WithdrawBank (plumbing only, until package 5
-`cpp-collect` merges); the lobby Monkey Farmer; non-int / non-str arguments. Overclock (tap / pick) and flight commands
-stay with packages 7 and 6.
+lifecycle the C++ engine does not create (`life["reason"]`: Duration, AircraftList, auras, CanBeOverlapped types); an
+upgrade to such a spec or one that does not compile (Dart x/4, Tack 4/x, ...); an upgrade naming an unknown id after a
+placement in the same tick; a sale under RoundSellPriceModifier, whose GoneTower a status / status-applying projectile
+reads, or of a tower with RandomFire tasks (a pending RandomFire keeps the removed tower as `user_tower`, which the
+bridge does not carry either); non-int / non-str arguments. SetCursor, the Sandbox / spectator actions, Overclock (tap /
+pick, package 7) and flight commands (package 6) stay on Python.
 
 **Stop conditions.** `Sim.step(n, skip_first=False, stop=(lives_below_0, lives_below_1, round_reached, queue_empty))`
 returns code 3 when one holds before a tick (the first included); `Rollout.step(n, stop=StopWhen(...))` exposes it and
@@ -520,7 +568,8 @@ conditions (`StopWhen.hit`). `queue_empty=S`: field S has an empty send queue an
 Bloon Boost): 32,365 ticks all native, no divergence; park 7,600 ticks every tick: no divergence. Tests:
 `tests/fast/test_actions_native.py` (the recorded scripted match replayed on a strict Rollout, 12,000 ticks, digests
 every 60, zero Python ticks; every rejection reason; the one-tick fallback of an unsupported upgrade; UseAbility on
-SuperMonkey x/4; stop conditions native and on Python); `test_full_tick.py::test_native_tower_actions_identical` now
+SuperMonkey x/4; Banana Farm / Monkey Farmer / CollectAt / HoverCollect / WithdrawBank every tick for 5,000 ticks; stop
+conditions native and on Python); `test_full_tick.py::test_native_tower_actions_identical` now
 requires zero Python ticks.
 
 **Python reference notes.** `towers.draw_sort_towers`'s comparator is not a strict weak order when two different
