@@ -1019,10 +1019,23 @@ def _main(argv: Sequence[str] | None = None) -> int:
     g.add_argument("--workers", type=int, default=8)
     g.add_argument("--strict", action="store_true", help="also fail on any broken checkpoint")
     g.add_argument("--plans-dir", default=None)
+    for p in (s, e):
+        p.add_argument("--bank-rounds", type=int, default=None)
+        p.add_argument("--cash-source", choices=("belief", "true"), default=None)
+        p.add_argument("--no-reserve", action="store_true", help="the plain line (no checkpoint reserve R(t))")
     a = ap.parse_args(argv)
     maps = [m for m in a.maps.split(",") if m]
+
+    def eval_cfg() -> EvalConfig:
+        c = EvalConfig(max_round=a.max_round)
+        if a.bank_rounds is not None:
+            c = c.with_(bank_rounds=a.bank_rounds)
+        if a.cash_source is not None:
+            c = c.with_(cash_source=a.cash_source)
+        return c.with_(respect_reserve=False) if a.no_reserve else c
+
     if a.cmd == "search":
-        ecfg = EvalConfig(max_round=a.max_round)
+        ecfg = eval_cfg()
         start = None
         if a.start_from:
             start = {m: ln for m in maps if (ln := stored_line(m, a.start_from)) is not None}
@@ -1042,7 +1055,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
             Path(a.out).write_text(json.dumps(rep, indent=1) + "\n", encoding="utf-8")
         return 0
     if a.cmd == "eval":
-        ecfg = EvalConfig(max_round=a.max_round)
+        ecfg = eval_cfg()
         items = [(strategy_line("meta", rushes=False), m) for m in maps]
         items += [(ln, m) for m in maps if (ln := stored_line(m, a.plans_dir)) is not None]
         for (ln, m), ev in zip(items, evaluate_lines(items, ecfg, workers=a.workers)):
