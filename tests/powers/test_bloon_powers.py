@@ -595,9 +595,45 @@ def test_bridge_routes_new_modifiers_to_python(gdf, power):
     reason = bridge.check_supported(m.state, gdf)
     if native_bloon_power(gdf, power):
         assert reason is None
+    elif power == "BloonPower_CamoRegrowEfficiency":
+        # [package 8] its live spawn modifier only scales the caster's camo / regrow send price, which fs_match.cpp
+        # do_send applies (fs_powers.cpp pw_send_cost_mult): the state is native (the activation itself is not)
+        assert reason is None
+        _assert_sends_native(m, gdf)
     else:
-        # either pw-bloon's "Python only" refusal or pw-eco's send price/eco factor check fires first
-        assert reason is not None
+        assert reason is not None  # pw-bloon's "Python only" refusal
+
+
+def _assert_sends_native(m, gdf):
+    """Camo / regrow sends by both players from ``m``'s state: a strict C++ Rollout stays digest-equal."""
+    from bloonsim import fast
+    from bloonsim.match.actions import SendBloons
+    from bloonsim.match.match import Match
+    from bloonsim.match.snapshot import clone_state, state_digest
+
+    if not fast.available():
+        return
+    st = clone_state(m.state)
+    for p in st.players:
+        p.cash = 1e6
+    for s in st.sides:
+        s.spawner.send_queue = []
+        s.round.round = 30  # the sends and their camo / regrow toggles are unlocked
+    py = Match.from_state(clone_state(st), gdf)
+    r = fast.Rollout(st, gdf, require_native=True)
+    for i, (camo, regrow) in enumerate(((True, False), (False, True), (True, True))):
+        for p in (0, 1):
+            a = SendBloons("RedGroup1", camo=camo, regrow=regrow)
+            py.submit(p, [a], at_tick=py.tick + 1 + i)
+            r.submit(p, a, at_tick=py.tick + 1 + i)
+    for _ in range(60):
+        py.step(1)
+        r.step(1)
+        assert r.digest() == state_digest(py.state), py.tick
+    assert r.python_ticks == 0
+    spent = [p.stats.get("spent", 0) for p in py.state.players]
+    got = [(x.player, x.accepted, x.reason.value if x.reason else None) for x in py.state.action_results]
+    assert spent[0] != spent[1], (spent, got, st.sides[0].round.round)  # the caster's sends: the modifier's price
 
 
 def test_bridge_refuses_empty_regrow_history_and_overlap(gdf):
@@ -607,7 +643,9 @@ def test_bridge_refuses_empty_regrow_history_and_overlap(gdf):
     m = _armed(gdf, "BloonPower_UpgradeBloons")
     bid, _ = _spawn(m, gdf, "Red", regrow=True)
     m.state.sides[1].spawn_modifiers.clear()
-    assert bridge.check_supported(m.state, gdf) == "status params"  # the visual status carries the power's filter
+    # [status] every status runs in fs_status.cpp (the visual status with the power's filter in its params too), so
+    # the empty Regen history is the refusal with or without it
+    assert bridge.check_supported(m.state, gdf) == "empty regrow history"
     del m.state.sides[1].bloons.statuses[bid]
     assert bridge.check_supported(m.state, gdf) == "empty regrow history"
     m = _armed(gdf, "BloonPower_Boost")

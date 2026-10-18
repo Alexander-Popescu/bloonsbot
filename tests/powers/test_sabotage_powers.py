@@ -190,16 +190,31 @@ def test_effect_arrives_by_message_on_victim_field_only(sgd):
     assert not _mods(own, name)  # the caster's own towers are never touched
 
 
-def test_bridge_routes_sabotage_states_to_python(sgd):
+def test_bridge_runs_sabotage_states_natively(sgd):
+    """[package 8] The in-flight "sabotage_power" message and the live profile task run in fs_powers.cpp: a strict
+    C++ Rollout from the state with the message in flight stays digest-equal through its arrival and the profile."""
+    from bloonsim import fast
     from bloonsim.fast.bridge import check_supported
+    from bloonsim.match.match import Match
+    from bloonsim.match.snapshot import clone_state, state_digest
 
     m = _match(sgd, "SabotagePower_EcoNerf")
     _ready(m, 0)
     assert _act(m, 0, A.ActivatePower("SabotagePower_EcoNerf")).accepted
-    assert check_supported(m.state, sgd) == f"net message {sab.SABOTAGE_KIND}"
+    assert check_supported(m.state, sgd) is None
+    start = clone_state(m.state)
     m.step()
     assert any(t.kind == sab.PROFILE_TASK_KIND for t in m.state.sides[1].tasks.values())
-    assert check_supported(m.state, sgd) is not None  # the live profile task is Python-only
+    assert check_supported(m.state, sgd) is None
+    if not fast.available():
+        return
+    py = Match.from_state(clone_state(start), sgd)
+    r = fast.Rollout(start, sgd, require_native=True)
+    for _ in range(240):
+        py.step(1)
+        r.step(1)
+        assert r.digest() == state_digest(py.state), py.tick
+    assert r.python_ticks == 0
 
 
 # ------------------------------------------------------------------------------------------------------------------
