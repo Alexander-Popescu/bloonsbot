@@ -585,7 +585,8 @@ def _side_pack(side: Any, gd: "GameData") -> tuple:
             (r.round, bool(r.active), r.natural_alive, r.completed_at, r.spawn_window, r.pattern_round, r.pattern_pos),
             _stats_pack(side.stats), side.target_exclude_types, side.damage_exclude_types,
             [_tower_pack(gd, t) for t in side.towers.values()], [_task_pack(gd, t) for t in side.tasks.values()],
-            [_task_pack(gd, t) for t in side.pending_tasks])
+            [_task_pack(gd, t) for t in side.pending_tasks],
+            [(int(b), list(p)) for b, p in side.homing.items()])  # [package 2] homing observers
 
 
 def _player_pack(p: Any) -> tuple:
@@ -714,6 +715,7 @@ def _side_unpack(side: Any, t: tuple) -> None:
     side.towers = {tw.id: tw for tw in (_tower_unpack(x) for x in t[10])}
     side.tasks = {p.id: p for p in (_task_unpack(x) for x in t[11])}
     side.pending_tasks = [_task_unpack(x) for x in t[12]]
+    side.homing = {b: p for b, p in t[13]}
 
 
 def _tower_unpack(t: tuple) -> Any:

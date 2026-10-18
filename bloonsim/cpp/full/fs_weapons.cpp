@@ -303,10 +303,23 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
     }
     bool manual = w.manually_fired;
     if ((manual || w.starts_on_cooldown) && !round_active(side)) return;  // timers frozen between rounds
+    // [package 2] UseBloonStore (CBloonStore::Process): tower+0x261 = CanFire every tick; fires / begins only while it
+    // can (fs_projectiles.cpp store_can_fire)
+    bool can_store = w.use_store ? store_can_fire(c.d, side, ws, w) : true;
+    if (w.use_store) dset(t.flags, K2::can_rotate, Val::bo(can_store));
     if (ws.phase == WP_WINDUP) {
         rotate_to_face_target(side, t, ws, w);
         ws.timer = f32(ws.timer + DT);
-        if (ws.timer >= effective_fire_delay(t, w)) {
+        if (ws.timer >= effective_fire_delay(t, w) && can_store) {
+            if (w.use_store && ws.has_target) {
+                static int k_store = intern("bloon_store");
+                Val* st = dget_mut(ws.priv, k_store);
+                if (!st) {
+                    ws.priv.push_back(KV{k_store, Val::list({})});
+                    st = &ws.priv.back().v;
+                }
+                st->l.push_back(Val::in(ws.target));
+            }
             fire(c, side, t, ws, w);
             enter_cooldown(ws);
             // ManuallyFired: flags.pop("ability_target") (ability targets are refused by the support check)
@@ -326,6 +339,7 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
     }
     if (manual || !ws.enabled || round_start_only) return;
     if (contains(w.disabled_on_modes, t.targeting)) return;
+    if (!can_store) return;  // CBloonStore::Process: IDLE begins firing only while CanFire
     begin_firing(side, t, ws, w);
 }
 

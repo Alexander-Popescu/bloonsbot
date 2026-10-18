@@ -141,7 +141,12 @@ TT_TOWER_MODIFIER = 40  # package 4 (fs_modifiers.cpp)
 #: projectile carrying "gone_tower" would apply statuses with it, which stays on Python)
 STATUS_SPECS: set[str] = set()
 #: Projectile movement codes (fs.h MoveType; the movement registry in fs_projectiles.cpp)
-MV_NONE, MV_FORWARD = 0, 1
+MV_NONE, MV_FORWARD, MV_TARGET, MV_GOTO, MV_CURVE, MV_ROTATE, MV_RTS = range(7)
+#: [package 2] Movement.Type -> code (MoveToTouch stays refused: no 6.24 data uses it)
+MOVE_CODES: dict[Any, int] = {None: MV_NONE, "Forward": MV_FORWARD, "Target": MV_TARGET, "GoToTarget": MV_GOTO,
+                              "MotionCurve": MV_CURVE, "RotateAroundTower": MV_ROTATE, "ReturnToSender": MV_RTS}
+#: CTargetMovement::FindTarget modes (fs_move.h SeekMode)
+SEEK_MODES: dict[str, int] = {"First": 1, "Last": 2, "Close": 4, "Strong": 8}
 
 _SPECS: "weakref.WeakKeyDictionary[Any, dict[str, Any]]" = weakref.WeakKeyDictionary()
 

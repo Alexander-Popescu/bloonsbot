@@ -611,13 +611,13 @@ static bool node_from(PyObject* d, TaskNode* n) {
                 if (!ds.ok() || ds.size() != 2 || !as_f64(ds[0], &n->dir0) || !as_f64(ds[1], &n->dir1)) return false;
                 n->has_direction = true;
             }
-            return true;
+            return move_node_from(d, n);  // [package 2] fs_projectiles.cpp
         }
         case TT_DAMAGE: {
             PyObject* dt = getk(d, "damage_type");
             if (!dt) return false;
             n->damage_type = intern(dt);
-            return dk_i64(d, "amount", &n->amount);
+            return dk_i64(d, "amount", &n->amount) && dk_bool(d, "inform_from_parent", &n->inform_from_parent);
         }
         case TT_MULTIFIRE: {
             bool ok = dk_i64(d, "fire_count", &n->fire_count) && dk_f64(d, "angle_increment", &n->angle_increment) &&
@@ -692,7 +692,8 @@ static bool weapon_from(PyObject* d, WeaponSpec* w) {
               dk_i64(d, "rounds_between_shots", &w->rounds_between_shots) &&
               dk_bool(d, "can_target_underground", &w->can_target_underground) && dk_bool(d, "show_range", &w->show_range) &&
               dk_bool(d, "targets_independently", &w->targets_independently) &&
-              dk_bool(d, "sprite_draw", &w->sprite_draw) && col_weapon_from(d, &w->bank);
+              dk_bool(d, "sprite_draw", &w->sprite_draw) && col_weapon_from(d, &w->bank) &&
+              dk_bool(d, "use_store", &w->use_store) && dk_i64(d, "store_cap", &w->store_cap);
     if (!ok) return false;
     PyObject* wfp = getk(d, "wfp");  // None or (a0, r)
     if (!wfp) return false;
@@ -1176,7 +1177,7 @@ static bool task_from(const Data& d, PyObject* o, Task& task) {
         p.wx = v->l[0].f;
         p.wy = v->l[1].f;
     }
-    return true;
+    return mv_import(p);  // [package 2] private["mv"] of the other movements, the RBE keys (fs_projectiles.cpp)
 }
 
 static PyObject* task_to(const Data& d, const Task& task) {
@@ -1190,12 +1191,13 @@ static PyObject* task_to(const Data& d, const Task& task) {
                          p.y, p.prev_x, p.prev_y, p.heading, p.speed, task.alive ? Py_True : Py_False, p.travelled,
                          p.elapsed, p.pierce_left, p.landed ? Py_True : Py_False,
                          opt_int_py(p.has_target, p.target_bloon), p.can_hit_camo ? Py_True : Py_False,
-                         ints_to_list(p.hit_moabs), dict_to_py(p.priv), modsnap_to(p.snap));
+                         ints_to_list(p.hit_moabs), proj_priv_to_py(p), modsnap_to(p.snap));
 }
 
 static bool side_from(const Data& d, PyObject* o, Side& sd) {
     Seq t(o);
-    if (!t.ok() || t.size() != 13) { PyErr_SetString(PyExc_ValueError, "side tuple"); return false; }
+    if (!t.ok() || t.size() != 14) { PyErr_SetString(PyExc_ValueError, "side tuple"); return false; }
+    if (!homing_from_py(t[13], sd)) return false;  // [package 2] SideState.homing (fs_projectiles.cpp)
     if (!as_i64(t[0], &sd.index)) return false;
     sd.map_name = intern(t[1]);
     sd.map_side = intern(t[2]);
@@ -1295,8 +1297,9 @@ static PyObject* side_to(const Data& d, const Side& sd) {
     for (size_t i = 0; i < sd.tasks.size(); i++) PyList_SET_ITEM(tk, i, task_to(d, sd.tasks[i]));
     PyObject* pt = PyList_New((Py_ssize_t)sd.pending_tasks.size());
     for (size_t i = 0; i < sd.pending_tasks.size(); i++) PyList_SET_ITEM(pt, i, task_to(d, sd.pending_tasks[i]));
-    return Py_BuildValue("(LOONNNNNOONNN)", sd.index, pystr(sd.map_name), pystr(sd.map_side), bloons_to(sd.bloons), sp,
-                         mods, rnd, stats_to(sd.stats), sd.target_exclude, sd.damage_exclude, tw, tk, pt);
+    return Py_BuildValue("(LOONNNNNOONNNN)", sd.index, pystr(sd.map_name), pystr(sd.map_side), bloons_to(sd.bloons), sp,
+                         mods, rnd, stats_to(sd.stats), sd.target_exclude, sd.damage_exclude, tw, tk, pt,
+                         homing_to_py(sd));
 }
 
 static bool player_from(const Data& d, PyObject* o, Player& p) {

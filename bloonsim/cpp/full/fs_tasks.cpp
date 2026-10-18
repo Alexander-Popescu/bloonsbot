@@ -85,7 +85,9 @@ static void do_damage(Ctx& c, const TaskNode& n, TCtx& t) {
     if (!side.bloons.alive[t.hit_row]) return;
     Tower* tw = tctx_tower(t);
     // Mod.Damage(Amount) and the CanPopAllBloons flag on the fire-time snapshot (fs_modifiers.cpp)
-    i64 amount = py_int(snap_value(t.snap, KM::Damage, (double)n.amount));
+    // [package 2] InformDamageFromParentTask: an RBEProjectile collision passes min(rbe, remaining) as the Amount
+    i64 base = (n.inform_from_parent && t.has_inform) ? t.inform_amount : n.amount;
+    i64 amount = py_int(snap_value(t.snap, KM::Damage, (double)base));
     bool can_pop_all = snap_flag(t.snap, KM::CanPopAllBloons, false);
     apply_damage(c, side, t.hit_row, amount, n.damage_type, can_pop_all, tw != nullptr, tw ? tw->id : 0);
 }
