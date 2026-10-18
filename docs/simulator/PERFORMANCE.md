@@ -858,6 +858,11 @@ random action streams (placements, upgrades along compiling sequences, UseAbilit
 categories. `tests/fast/test_subtowers_native.py`: the real-data Engineer (sentries, foam, Overclock; every compiling
 sequence, slow).
 
+**Speed.** The package-3 zoos from their start state (both fields, rounds 25..28 with sends, abilities begun),
+`Rollout` 3000 ticks against `Match(core="py")` 300 ticks, same machine as section 10 with two test runs in the
+background: `tasks_timers` 28,267 vs 239 ticks/s (x118), `tasks_chain` 32,408 vs 514 (x63), `tasks_weapons` 24,000
+vs 425 (x57), `tasks_spawn` (180-spike Spike Storms) 13,338 vs 42 (x314); every tick native.
+
 **Python reference notes.** `engine.tasks.core._find_nearest_path` (core.py:1048) squares with `np.float32 ** 2`,
 which is libm `powf(x, 2)`: not always the correctly rounded `x * x` (about 0.6% of inputs differ by one ulp; the
 game's float multiply would round correctly). `fs_tasks.cpp np_square_pow` mirrors it with a volatile exponent so
