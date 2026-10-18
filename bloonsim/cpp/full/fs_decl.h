@@ -159,10 +159,6 @@ bool task_can_damage_bloon(const Data& d, const Bloons& b, i64 row, int dtype);
 HitResult apply_damage(Ctx& c, Side& side, i64 row, i64 amount, int dtype, bool can_pop_all, bool has_src, i64 src);
 
 void run_task(Ctx& c, const TaskNode& node, TCtx& t);
-// [package 3] StatusEffect with a Status is routed to fs_status.cpp (wave 2 package 1, branch cpp-status:
-// engine.tasks.core.status_effect -> engine.status.apply_status). static.py keeps refusing "StatusEffect:<Status>"
-// until that file merges; run_task then gets its case (`status_effect_task(c, node, t)`). Not defined here.
-void status_effect_task(Ctx& c, const TaskNode& n, TCtx& t);
 Tower* tctx_tower(TCtx& t);
 bool tower_rng_next(Ctx& c, TCtx& t, i64* out);
 void add_live_task(Ctx& c, Side& side, Task&& task);
@@ -187,5 +183,35 @@ void process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec
 // ------------------------------------------------------------------------------------------------------------
 
 void advance_sequence(Tower& t, i64 slot);
+
+// ------------------------------------------------------------------------------------------------------------
+// fs_status.cpp (engine.status, engine.damage.apply_damage); Python conversion in fs_status_io.cpp
+// ------------------------------------------------------------------------------------------------------------
+
+StatusInst* st_find(Bloons& b, i64 row, u64 bit);
+bool status_filter_ok(const StatusFilter& f, int type_name, u64 bits);
+// engine.damage.apply_damage with a float amount and the DamageMultiplier status (apply_damage forwards here)
+HitResult apply_damage_f(Ctx& c, Side& side, i64 row, double amount, int dtype, bool can_pop_all, bool has_src,
+                         i64 src);
+StatusTick tick_statuses(Ctx& c, Side& side, i64 row);
+float regrow_rate(Side& side, i64 row);
+bool needs_interleave(const Bloons& b);
+void status_on_delete(Ctx& c, Side& side, i64 row);
+void status_on_pop(Ctx& c, Side& side, i64 prow, const std::vector<i64>& child_ids, bool del);
+void status_on_regrow(Ctx& c, Side& side, i64 old_row, i64 new_row);
+void status_remove_on_pop(Side& side, const std::vector<i64>& child_ids);
+bool status_mld_kill(const Bloons& b, i64 row, bool* has_mld, bool* has_rbe);
+// CTowerRemovedEvent: the tower layer snapshots the removed tower once (GoneTower, shared with its tasks) and
+// notifies the statuses
+int status_make_gone_tower(Side& side, const Tower& t, double placement_radius);
+void status_on_tower_removed(Ctx& c, Side& side, i64 tower_id, int gone_idx);
+bool apply_status(Ctx& c, Side& side, i64 row, const StatusSpec& sp, bool has_src, i64 src, i64 player,
+                  bool snapshot_can_pop_all, int gone_idx);
+void do_status_task(Ctx& c, const TaskNode& node, TCtx& t);  // run_task TT_STATUS
+std::shared_ptr<const StatusParams> boost_params(int source, i64 modifier_id);
+// fs_status_io.cpp
+bool status_spec_from_py(PyObject* params, StatusSpec* out);
+bool status_from_py(PyObject* tup, StatusInst* st, Bloons& b, std::vector<std::pair<PyObject*, int>>& memo);
+PyObject* status_to_py(const StatusInst& st, const Bloons& b, std::vector<PyObject*>& cache);
 
 }  // namespace fs

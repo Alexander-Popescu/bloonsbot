@@ -438,14 +438,15 @@ with Bloon Boost on park, the_rift, hydro_dam, mine, interchange; `tools/diff_en
 | DartMonkey | 70 / 91 | 21: `TowerModifier` (x/4 ability) |
 | TackTower | 70 / 91 | 21: `MultiFire.ShotDelay` (4/x) |
 | DartlingGun | 49 / 91 | 21 `RayIntersect` (4/x), 21 `EnableWeaponSlot` (x/4) |
-| SuperMonkey | 49 / 91 | 42: `StatusEffect:MultiLayerDamage` (3/x, 4/x) |
+| SuperMonkey | 49 / 91 | 42: `StatusEffect:MultiLayerDamage` (3/x, 4/x); [pkg1] these now compile (`TT_STATUS`), the 4/x ones still refuse `TowerModifier` |
 | MonkeyBuccaneer | 14 / 91 | 50 `TowerModifier` (x/2+ aura), 21 `Harpoon` (ReturnToSender), 6 `LaunchAircraft` |
 
 **Still falls back (wave 2).** Task types: StatusEffect with a Status, TowerModifier, Collectable, LaunchAircraft,
 RandomFire, TimerFire, ChainTasks, DamageSpread, RayIntersect, Harpoon, RBEProjectile, CreateTower, Sacrifice,
 EnableWeaponSlot, RestoreAmmo, Effect with sub-tasks, MultiFire ShotDelay, AreaOfEffect Duration. Movements: Target,
 GoToTarget, MotionCurve, RotateAroundTower, ReturnToSender, MoveToTouch. Live kinds other than projectile (aoe,
-timer, tower_modifier, collectable, chain, randomfire). Statuses other than the Bloon Boost speed pair. Tower state:
+timer, tower_modifier, collectable, chain, randomfire). Statuses: native since package 1 (9.2) except the firing
+weapon statuses. Tower state:
 modifiers / auras, bank, store, lifetimes, aircraft and sub-towers, ForwardFiring / UseBloonStore / MaxMoney weapons,
 runtime `disabled_tasks` / `fire_modifiers` / `target_screen` weapon keys. All tower actions (C3).
 
@@ -456,6 +457,32 @@ keys go into the `static.NATIVE_*` sets the bridge checks.
 
 **Sanity number** (`tools/bench_sim.py zoo`, Dart / Tack / Super 2 tiers, park round 28, 1800 ticks): Match py 763
 ticks/s, Match cpp 2185, Rollout (C++) 47112, digests equal. No performance work in wave 1.
+
+### 9.2 Package 1 status: statuses (2026-10-18, branch `cpp-status`)
+
+**Package 1 status.** Every status type runs natively in `fs_status.cpp` (rows A-10, A-16, A-19..A-22, A-31..A-51 of
+`cpp_resync_a.md`, marked `[pkg1]`): the generic CStatusEffect (DoT / Napalm / RangeFromTower, the expiry rules, the
+speed chain), Glue / StrongGlue / GlueOnTrack, Ice / Permafrost / AbsoluteZero(+Permafrost) with diminishing
+returns, Stun, Daze, Slow / Sabotage / MOABSlow / CrippleMOAB, DamageMultiplier (in `apply_damage_f`, which
+`fs_tasks.cpp apply_damage` now forwards to), ShredBloon, MoveOnCurve, MoveToPath / TempestTornado (speed-0 first
+Process), VacStatus, BloonChipperSuck, HoldBloon, MultiLayerDamage / RBEDamage (no-children threshold, overflow
+damage, RBE pool, cascading copies, RemoveOnPop), Foam / SignalFlare, the BloonSpeedBoost pair, and the IceShards /
+ViralFrost bookkeeping with the ViralFrost interleaved move pass; plus ClearStatusEffects with the Remove pass,
+DeleteBloon of the top bloon after RecursivePop, regrow copies with Apply, engine flags, GoneTower (one shared entry
+per removed tower in `Bloons::gone`, exported as one Python object per entry), `apply_status` (CApplyStatusEffectTask,
+compiled from the task params by `status_spec_from_py`) behind `run_task` `TT_STATUS`, and the CTowerRemovedEvent hook
+(`status_make_gone_tower` / `status_on_tower_removed`, declared in `fs_decl.h`, for the tower layer's sell / remove).
+The params are typed per kind (`fs_status.h`; generic task params shared and immutable) and rebuilt key by key on
+export. `bridge._status_reason` replaces the status gate and refuses only: IceShards whose source tower is alive and
+ViralFrost with depth > 0 (the weapon-clone fire and GetLastBloon are the task layer's; a removed tower's IceShards
+only reports `weapon_status_without_tower`, exactly as Python), and a GoneTower shared by a status and a live task.
+The spec compiler now compiles StatusEffect tasks (refused: the TargetAll / ApplyOnSpawn / ApplyForDuration power
+branches and IceShards / ViralFrost tasks), so SuperMonkey x/4 (MultiLayerDamage in its manually fired slot) is native;
+specs carry `placement_radius` (ABI 5). Tests: `tests/fast/test_status_native.py` (stripped Glue / Ice / Bomb /
+Chipper / Apprentice / Ninja / Mortar / Sniper / Engineer / Cobra / Sub zoos, six injected families with live and
+removed source towers, native `apply_status` against Python, import/export, refusals: digest-equal every tick for 600
+ticks, `require_native`, `python_ticks == 0`); `tools/diff_engines.py --scenario
+tests.fast.test_status_native:scenario_<family>_<live|gone>`.
 
 ## 10. Benchmarks and baseline 2026-10-17
 
