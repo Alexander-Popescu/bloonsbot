@@ -536,16 +536,27 @@ def find_target_from_parent_mode(side: "SideState", gd: "GameData", ctx: "StepCo
                                  a: "TowerState") -> int | None:
     """``CAircraft::FindTargetFromParentMode`` @0x10029de16 (jump table 0x10029dee0), the user tower's mode:
     First -> ``GetFirstBloon()`` (global), Last / Close -> within 1000 of the parent, Strong -> the global
-    ``GetStrongestBloon()`` @0x100109400 (which ranks with the First comparator); anything else -> none."""
+    ``GetStrongestBloon()`` @0x100109400 (``targeting.scan_strength_grid``); anything else -> none."""
     from bloonsim.engine import targeting as T
+
+    import numpy as np
 
     parent = side.towers.get(a.parent_id) if a.parent_id is not None else None
     if parent is None:
         return None
     mode = parent.targeting or "First"
     if mode in ("First", "Strong"):
+        # [fix-air] jump table 0x10029dee0: First -> GetFirstBloon() @0x10010837a (the by-distance grid scan,
+        # every cell), Strong -> GetStrongestBloon() @0x100109400 (the strength-grid scan), as the getters walk
         rows = T.rows_in_range(side, gd, ctx, parent.x, parent.y, math.inf, camo_ok=True, underground_ok=True)
-        return T.find_target(side, gd, ctx, rows, "First", (parent.x, parent.y))
+        if rows.size == 0:
+            return None
+        g = T.get_grid(side, gd, ctx)
+        ok = np.zeros(g.n, dtype=np.bool_)
+        ok[rows[rows < g.n]] = True
+        row = (T.scan_strength_grid(side, gd, ctx, g, ok) if mode == "Strong"
+               else T.scan_distance_grid(side, gd, ctx, g, ok, "First", None))
+        return None if row is None else int(side.bloons.id[row])
     if mode in ("Last", "Close"):
         rows = T.rows_in_range(side, gd, ctx, parent.x, parent.y, PARENT_MODE_RANGE, camo_ok=True,
                                underground_ok=True)
@@ -687,15 +698,25 @@ def _generic_move(side: "SideState", gd: "GameData", ctx: "StepContext", a: "Tow
 
 
 def _pursuit_target(side: "SideState", gd: "GameData", ctx: "StepContext", a: "TowerState") -> int | None:
-    """UpdateMotion 0x10029e6c7-0x10029e783: ``GetStrongestBloon()`` @0x100109400 (global, ranked with the First
-    comparator) through a filter: not underground (term 0x40), not camo unless the plane detects camo."""
+    """UpdateMotion 0x10029e6c7-0x10029e783: ``GetStrongestBloon()`` @0x100109400 through a filter: not underground
+    (term 0x40), not camo unless the plane detects camo. [fix-air] The getter walks the strength-sorted grid lists
+    but ranks by distance (``targeting.scan_strength_grid``): within a cell the strongest bloon ahead of the best
+    wins (real trace btdb_20261017_213437 ticks 3771 / 3772), not the global First."""
+    import numpy as np
+
     from bloonsim.engine import modifiers
     from bloonsim.engine import targeting as T
 
     camo = bool(modifiers.has_flag(a, "CanTargetCamo", bool(_field(gd, a, "CanTargetCamo", False))
                                    or bool(a.flags.get("can_target_camo"))))
     rows = T.rows_in_range(side, gd, ctx, a.x, a.y, math.inf, camo_ok=camo, underground_ok=False)
-    return T.find_target(side, gd, ctx, rows, "First", (a.x, a.y))
+    if rows.size == 0:
+        return None
+    g = T.get_grid(side, gd, ctx)
+    ok = np.zeros(g.n, dtype=np.bool_)
+    ok[rows[rows < g.n]] = True
+    row = T.scan_strength_grid(side, gd, ctx, g, ok)
+    return None if row is None else int(side.bloons.id[row])
 
 
 def _follow_path(side: "SideState", gd: "GameData", ctx: "StepContext", a: "TowerState", st: AirState,

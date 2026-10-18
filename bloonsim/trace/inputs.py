@@ -262,9 +262,13 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       field's first FollowPlayer aircraft (CAircraft+0x380) -> ``SetCursor`` whenever it changes (:class:`_AircraftCursor`;
       one tick later on a non-local field when the recorded step still flew toward the old target). Replaces the v3
       local cursor and the [spec-heli] solver for that field.
+    * [fix-air] the same records' flight state -> ``TowerCommand`` (:class:`_AircraftCommands`): a new flight mode ->
+      ``flight_mode`` at ``t``; a new LockInPlace movement target (the AircraftPathScreen click) -> ``move_target``;
+      new Patrol points -> ``patrol``; a new FollowPath path index -> ``flight_path``.
     [spec-waves] Sent waves are told apart by their wave ``id`` (the game reuses a finished wave's memory, so the
     pointer is not an identity: Battles TV trace btdb_20261017_163720 tick 3021, wave 109 at wave 103's address).
-    Not derived (noted): click collection, bank withdrawal, tower commands (aircraft flight modes).
+    Not derived (noted): click collection, bank withdrawal, tower commands (aircraft flight state: only from v4
+    aircraft records).
     The sim stamp is ``t - tick_offset``. With subsampled traces (``every > 1``) stamps are only accurate to the
     sampling period.
     """
@@ -304,6 +308,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     sacrifice_until = [-1, -1]  # [spec-temple] last frame in which a vanished tower counts as sacrificed
     mirror = _MirrorDeriver(gd, xform, add, local_slot, underground) if spectator else None
     air = _AircraftCursor(xform, add, local_slot)
+    air_cmd = _AircraftCommands(xform, add, local_slot)
 
     manual_shots: list[dict[tuple[int, int], int]] = [{}, {}]
     manual_state: list[dict[tuple[int, int], int]] = [{}, {}]
@@ -456,6 +461,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             # actually fly to, on both fields (a mirror gets it from the owner's event 27); it replaces the local
             # cursor (v3) and the fire-sample solver ([spec-heli])
             air.feed(fr, s, t)
+            air_cmd.feed(fr, s, t, towers[s])  # [fix-air] flight mode / lock point / patrol / path commands
             cur = None
         else:
             cur = recorded_cursor(fr.player) if local_slot is not None and s == local_slot else None
@@ -586,13 +592,15 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         notes.append(f"spectator: {len(msgs)} SHostStartingARound arrivals (tower reseeds) from timer records / tower "
                      f"RNG resets ({n_dropped} seen by the reseed only: their timer was dropped by AddTimer)")
     air.finish(notes)
+    air_cmd.finish(notes)
     if mirror is not None:
         mirror.finish(notes)
         n_late = sum(1 for e in out if e[3].late)
         notes.append(f"spectator: {n_late} late power uses (applied after the tick's phases)")
     if every > 1:
         notes.append(f"trace recorded every {every} ticks: action stamps are accurate to {every} ticks only")
-    notes.append("not derived: click collection, bank withdrawal, tower commands, aim points of ManualPassive "
+    notes.append("not derived: click collection, bank withdrawal, tower commands (aircraft flight state only from v4 "
+                 "aircraft records; Chinook redeploy never), aim points of ManualPassive "
                  "towers, ability tower targets")
     out.sort(key=lambda e: (e[0], e[1], e[2]))
     return [e[3] for e in out], notes
@@ -731,6 +739,115 @@ class _AircraftCursor:
             notes.append(f"aircraft: {self.n_disagree} frames where the FollowPlayer aircraft of one field had "
                          "different movement targets (the cursor over a user tower's placement rect is skipped per "
                          "aircraft); the sim drives them all with the leader's cursor")
+
+
+class _AircraftCommands:
+    """[fix-air] ``TowerCommand`` inputs from the recorded aircraft state (trace v4), per aircraft (by id).
+
+    * a new flight mode (+0x340) in frame ``t`` -> ``TowerCommand(parent, "flight_mode", (name,))`` at ``t``: the
+      upgrade panel's button, ``CTowerUpgradeScreen_Tablet::ChangeFlightMode`` @0x1006cc6a4 (the next entry of
+      +0x460 AvailableFlightModes), sets the patrol points to the aircraft's position (+0x3b0..+0x3bc, idx +0x3c0 = 0)
+      and ``SetFlightMode(mode, true)`` @0x10029dd86 before the tick's motion (real trace btdb_20261017_213437:
+      LockInPlace at 3041 and Pursuit at 3478, both with patrol = the position at the end of the previous frame);
+      the movement target +0x380 is kept.
+    * LockInPlace: a new movement target in frame ``t`` -> ``TowerCommand(parent, "move_target", (x, y))`` at ``t``
+      (``t + 1`` on a mirror field when the step into ``t`` still flew toward the old target, :func:`target_lag`).
+      For LockInPlace (and Patrol) ChangeFlightMode opens the ``AircraftPathScreen``; its ``Input`` @0x1004ada4e
+      calls ``UpdatePoint(GetPosition(0, 3), true)`` @0x1004ad7b6 on the mouse release (touch state 8), which (state
+      2 = LockInPlace) calls ``SetMovementTarget(point)`` @0x10029fe76 and closes the screen. The release point
+      (eTouchType 3) is not recorded, the target is (trace: 3169, target (391.14548, 164.69545), the step of 3169
+      already flies to it).
+    * Patrol: new patrol points (+0x3b0 / +0x3b8) other than the ChangeFlightMode reset -> ``TowerCommand(parent,
+      "patrol", (ax, ay, bx, by))`` at ``t`` (``UpdatePoint`` state 1: ``SetFlightMode(2)``, both points, idx 0).
+      UNVERIFIED: no Patrol in a v4 trace yet.
+    * FollowPath (Ace): a new ``path_index`` -> ``TowerCommand(parent, "flight_path", (delta,))`` (ChangeFlightMode
+      mode 1: ``SwitchToPath((path + delta) mod 3, false)``). UNVERIFIED in a v4 trace.
+
+    The parent is the aircraft's ``parent_id`` tower (its placement ordinal); the command acts on the tower's first
+    aircraft, so only ``child_index`` 0 is derived (others are counted in a note), and RedeployTower transitions
+    (the Chinook pick-up and its automatic return) are not commands. FollowPlayer targets stay
+    :class:`_AircraftCursor`'s (``SetCursor``). UNVERIFIED: the order of a switch back to FollowPlayer and that frame's
+    cursor (no such switch in a v4 trace yet)."""
+
+    def __init__(self, xform: Any, add: Any, local_slot: int | None) -> None:
+        self.xform, self.add, self.local_slot = xform, add, local_slot
+        self.prev: list[dict[int, dict[str, Any]]] = [{}, {}]
+        self.n: dict[str, int] = {}
+        self.n_skipped = 0
+        self.n_lag = 0
+
+    def _cmd(self, t: int, s: int, ref: Any, name: str, args: tuple[Any, ...]) -> None:
+        self.add(t, s, A.TowerCommand(ref, name, args))
+        self.n[name] = self.n.get(name, 0) + 1
+
+    def _pt(self, s: int, x: float, y: float) -> tuple[float, float]:
+        px, py = _xy(self.xform, s, {"x": x, "y": y})
+        return float(px), float(py)
+
+    def feed(self, fr: Frame, s: int, t: int, towers: dict[int, "_TowerTrack"]) -> None:
+        cur: dict[int, dict[str, Any]] = {}
+        for a in fr.aircraft or []:
+            if a.get("removed"):
+                continue
+            cur[a["id"]] = a
+            p = self.prev[s].get(a["id"])
+            if p is None:
+                continue  # placement / launch: the initial state comes with the aircraft
+            mode, pmode = int(a.get("mode", 0)), int(p.get("mode", 0))
+            tgt = (float(a.get("target_x", 0.0)), float(a.get("target_y", 0.0)))
+            ptgt = (float(p.get("target_x", 0.0)), float(p.get("target_y", 0.0)))
+            pk = ("patrol_ax", "patrol_ay", "patrol_bx", "patrol_by")
+            pat = tuple(float(a.get(k, 0.0)) for k in pk)
+            ppat = tuple(float(p.get(k, 0.0)) for k in pk)
+            path, ppath = int(a.get("path_index", 0)), int(p.get("path_index", 0))
+            changed = (mode != pmode or (mode == F.FLIGHT_LOCK_IN_PLACE and tgt != ptgt)
+                       or (mode == F.FLIGHT_PATROL and pat != ppat)
+                       or (mode == F.FLIGHT_FOLLOW_PATH and path != ppath and not a.get("use_target_path")))
+            if not changed:
+                continue
+            tr = towers.get(int(a.get("parent_id", 0)))
+            if tr is None or tr.ref is None or int(a.get("child_index", 0)) != 0:
+                self.n_skipped += 1
+                continue
+            ref = tr.ref
+            if mode != pmode:
+                name = F.FLIGHT_MODES.get(mode)
+                # RedeployTower (0x10) is the Chinook's pick-up flight (its own UI path, not a flight-mode button);
+                # UpdateMotion 0x10029e865 / 0x10029ec08 restores +0x344 by itself afterwards: neither is a command
+                if name is None or F.FLIGHT_REDEPLOY in (mode, pmode):
+                    self.n_skipped += 1
+                    continue
+                self._cmd(t, s, ref, "flight_mode", (name,))
+                reset = (float(p["x"]), float(p["y"])) * 2
+                if mode == F.FLIGHT_PATROL and pat != reset:
+                    ax, ay = self._pt(s, pat[0], pat[1])
+                    bx, by = self._pt(s, pat[2], pat[3])
+                    self._cmd(t, s, ref, "patrol", (ax, ay, bx, by))
+                if mode == F.FLIGHT_LOCK_IN_PLACE and tgt != ptgt:
+                    self._cmd(t, s, ref, "move_target", self._pt(s, *tgt))
+                continue
+            if mode == F.FLIGHT_LOCK_IN_PLACE:
+                lag = 0
+                if self.local_slot is None or s != self.local_slot:
+                    lag = target_lag(p, a, ptgt, tgt)
+                self.n_lag += lag
+                self._cmd(t + lag, s, ref, "move_target", self._pt(s, *tgt))
+            elif mode == F.FLIGHT_PATROL:
+                ax, ay = self._pt(s, pat[0], pat[1])
+                bx, by = self._pt(s, pat[2], pat[3])
+                self._cmd(t, s, ref, "patrol", (ax, ay, bx, by))
+            else:
+                self._cmd(t, s, ref, "flight_path", ((path - ppath) % 3,))
+        self.prev[s] = cur
+
+    def finish(self, notes: list[str]) -> None:
+        if not self.n and not self.n_skipped:
+            return
+        parts = ", ".join(f"{v} {k}" for k, v in sorted(self.n.items())) or "none"
+        notes.append(f"aircraft (trace v4): TowerCommand from the recorded flight state: {parts}"
+                     + (f" ({self.n_lag} one tick later on a mirror)" if self.n_lag else "")
+                     + (f"; {self.n_skipped} changes not derived (not the tower's first aircraft / unknown mode)"
+                        if self.n_skipped else ""))
 
 
 class _MirrorDeriver:

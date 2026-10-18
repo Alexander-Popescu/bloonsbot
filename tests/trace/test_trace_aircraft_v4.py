@@ -185,6 +185,44 @@ def test_v4_frames_replace_the_v3_cursor_and_disagreeing_followers_are_noted():
     assert [a.action for a in acts if isinstance(a.action, A.SetCursor)] == [A.SetCursor(50.0, 60.0)]
 
 
+# ---- [fix-air] TowerCommand from the recorded flight state -------------------------------------------------------
+def _cmd_frames(states: list[dict]) -> list[Frame]:
+    """One local-slot (1) frame per state; the HeliPilot tower 11 with its aircraft 12 (child 0)."""
+    out = []
+    for t, st in enumerate(states, start=20):
+        a = {"id": 12, "parent_id": 11, "child_index": 0, "x": 100.0, "y": 100.0, "target_x": 90.0,
+             "target_y": 80.0, "mode": 4, "removed": 0, "speed": 85.0, "patrol_ax": 0.0, "patrol_ay": 0.0,
+             "patrol_bx": 0.0, "patrol_by": 0.0, "path_index": 0, "use_target_path": 0, "weapons": []}
+        a.update(st)
+        tw = {"id": 11, "type": 1 << 1, "x": 120.0, "y": 70.0, "ul0": 0, "ul1": 0, "target_mode": 0x1, "rng": 7,
+              "removed": 0, "weapons": []}
+        out.append(Frame(slot=1, tick=t, frame={}, towers=[tw], aircraft=[a]))
+    return out
+
+
+def test_tower_commands_from_flight_state():
+    names = lambda: SimpleNamespace(tower=lambda flag: "HeliPilot", power=lambda key: "?", classes=None)  # noqa: E731
+    lock = {"mode": 8, "patrol_ax": 100.0, "patrol_ay": 100.0, "patrol_bx": 100.0, "patrol_by": 100.0}
+    frames = _cmd_frames([{}, {}, lock, lock, {**lock, "target_x": 150.0, "target_y": 60.0},
+                          {**lock, "target_x": 150.0, "target_y": 60.0},
+                          {"mode": 2, "patrol_ax": 100.0, "patrol_ay": 100.0, "patrol_bx": 100.0, "patrol_by": 100.0},
+                          {"mode": 2, "patrol_ax": 40.0, "patrol_ay": 50.0, "patrol_bx": 160.0, "patrol_by": 200.0},
+                          {"mode": 4}])
+    acts, notes = I.derive_actions(frames, names, None, local_slot=1, xform=lambda s, x, y: (x - 16.0, y),
+                                   loadouts=((), ("HeliPilot",)))
+    ref = I.ordinal_ref(0)
+    cmds = [(a.tick, a.action) for a in acts if isinstance(a.action, A.TowerCommand)]
+    assert cmds == [(22, A.TowerCommand(ref, "flight_mode", ("LockInPlace",))),
+                    (24, A.TowerCommand(ref, "move_target", (134.0, 60.0))),
+                    (26, A.TowerCommand(ref, "flight_mode", ("Patrol",))),
+                    (27, A.TowerCommand(ref, "patrol", (24.0, 50.0, 144.0, 200.0))),
+                    (28, A.TowerCommand(ref, "flight_mode", ("FollowPlayer",)))]
+    assert any("TowerCommand from the recorded flight state: 3 flight_mode, 1 move_target, 1 patrol" in n
+               for n in notes)
+    # FollowPlayer targets stay SetCursor (no TowerCommand), the first frame carries the initial state
+    assert [a.tick for a in acts if isinstance(a.action, A.SetCursor)] == [20]
+
+
 # ---- a sim run with Helis, exported as v4, re-derived and replayed -------------------------------------------------
 TICKS = 1900
 TOWERS = ("DartMonkey", "HeliPilot")

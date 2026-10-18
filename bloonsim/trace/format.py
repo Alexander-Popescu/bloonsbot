@@ -148,7 +148,11 @@ FIELD_DEFAULTS: dict[int, dict[str, float]] = {
 #: same values as bloonsim.engine.aircraft.MODE_BITS)
 FLIGHT_MODES = {1: "FollowPath", 2: "Patrol", 4: "FollowPlayer", 8: "LockInPlace", 0x10: "RedeployTower",
                 0x20: "Pursuit"}
+FLIGHT_FOLLOW_PATH = 1
+FLIGHT_PATROL = 2
 FLIGHT_FOLLOW_PLAYER = 4
+FLIGHT_LOCK_IN_PLACE = 8
+FLIGHT_REDEPLOY = 0x10
 FLIGHT_PURSUIT = 0x20
 #: aircraft ``pursuit_id`` / ``curve_target_id``: the pointer was set but is not a bloon of the frame
 BLOON_REF_NOT_LIVE = 0xFFFFFFFF

@@ -549,6 +549,64 @@ def scan_distance_grid(side: "SideState", gd: "GameData", ctx: "StepContext", g:
     return best
 
 
+def scan_strength_grid(side: "SideState", gd: "GameData", ctx: "StepContext", g: Grid,
+                       ok: np.ndarray) -> int | None:
+    """[fix-air] CONFIRMED ``CBloonManager::GetStrongestBloon()`` @0x100109400 (no range: Heli Pursuit, the
+    aircraft parent mode Strong). It walks the *strength* hooks of the grid (+0x1888 cells, +0x3098 overflow; each
+    list stable-sorted by ``BloonCompare_StrengthThenDistance`` @0x100109525 at the rebuild: higher RBE, ties ->
+    smaller distToEnd, then list order) but ranks with ``BloonCompare_DistanceThenStrength`` @0x100109397 (smaller
+    live distToEnd, ties -> higher RBE):
+
+    * the overflow list first: its first node passing the tests (+0x2fc popped, +0x2f8 locked, +0x2f9 active, the
+      manager's CTargetingFilter) is the starting best (0x100109423-0x100109464);
+    * then every cell, x outer (24), y inner (16) (0x10010946f-0x10010950d): walking the list in strength order, a
+      node that does not beat the best is skipped (0x1001094b5), the first one that beats it and passes the tests
+      becomes the best and the scan moves to the next cell (0x1001094e4).
+
+    So within a cell the strongest bloon that is ahead of the best wins, not the one furthest along. Real trace
+    btdb_20261017_213437 tick 3771: the Heli's pursued White is popped; the new target is the Pink 123 (228.41), not
+    the Yellow 141 (230.51) in the same cell; 3772: the White 102 (204.34) over the Pink 144 (204.38) and the Red 145
+    (209.66) of its cell. ``ok``: per row, the tests. The strength order is the cell's First order (rebuild-time
+    distToEnd, :func:`build_grid`) stable-sorted by RBE. Returns a row or None."""
+    b = side.bloons
+    n = g.n
+    if g.rows.size == 0:
+        return None
+    d2e = dist_to_end(side, gd, ctx, np.arange(n, dtype=np.int64)).tolist()
+    rbe = bloon_static(gd).rbe[b.type_idx[:n]].tolist()
+    alive = b.alive[:n].tolist()
+    okl = ok.tolist()
+
+    def beats(a: int, c: int) -> bool:  # BloonCompare_DistanceThenStrength(a, c)
+        if d2e[a] == d2e[c]:
+            return rbe[a] > rbe[c]
+        return d2e[c] > d2e[a]
+
+    def strength(seq: list[int]) -> list[int]:
+        return sorted(seq, key=lambda j: -rbe[j])  # stable: First order within equal RBE
+
+    keys = g.keys
+    n_cells = int(np.searchsorted(keys, OVERFLOW_KEY, "left"))
+    rows = g.rows.tolist()
+    best = None
+    for j in strength(rows[n_cells:]):
+        if alive[j] and okl[j]:
+            best = j
+            break
+    starts = [0] + (np.flatnonzero(np.diff(keys[:n_cells])) + 1).tolist() if n_cells else []
+    for si, lo in enumerate(starts):
+        hi = starts[si + 1] if si + 1 < len(starts) else n_cells
+        for j in strength(rows[lo:hi]):
+            if not alive[j]:
+                continue
+            if best is not None and not beats(j, best):
+                continue
+            if okl[j]:
+                best = j
+                break
+    return best
+
+
 _ROW_OF = _core.lib.row_of if _core.PURE_FAST else None
 
 #: ccore.cpp target_scan modes

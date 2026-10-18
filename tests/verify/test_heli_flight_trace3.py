@@ -8,6 +8,9 @@ rotation +0xbc, flight mode +0x340 and movement target +0x380 every tick.
   on every placement (the remote one too, ``CNetworkGameController::HandleEvent<15>`` 0x10021c57f): the Heli starts
   at 90 and keeps it until ``UpdateRotationToTarget`` @0x10029fa6a first turns it (goal d^2 >= 7000, 4.25 rad/s =
   4.05845 degrees per tick; trace ticks 695-738).
+* Flight-mode inputs (``trace.inputs._AircraftCommands``): ChangeFlightMode @0x1006cc6a4 at frame 3041
+  (LockInPlace) and 3478 (Pursuit), the AircraftPathScreen lock point at 3169.
+* Pursuit target: ``CBloonManager::GetStrongestBloon()`` @0x100109400 (``targeting.scan_strength_grid``).
 """
 
 from __future__ import annotations
@@ -73,8 +76,42 @@ def test_rotation_holds_near_the_goal_and_turns_4_25_rad_per_s_far_away(sgd):
     assert math.isclose(90.0 - a.flags["rotation_deg"], 4.05845, abs_tol=1e-4)
 
 
+def test_pursuit_takes_the_strongest_bloon_ahead_in_its_cell(sgd):
+    """``GetStrongestBloon()`` @0x100109400: a Yellow 2 px ahead of a Pink in the same grid cell loses to the Pink
+    (strength order within the cell, BloonCompare_DistanceThenStrength across cells), unlike the global First."""
+    import numpy as np
+
+    from bloonsim.engine import targeting as T
+    from bloonsim.engine.phases import StepContext
+    from bloonsim.match.scenario import BloonSpec, PlayerSpec, Scenario, build_state
+    from bloonsim.match.config import Loadout, MatchConfig
+
+    cfg = MatchConfig(map_name="bloon_circles", loadouts=(Loadout(("DartMonkey",)), Loadout(("HeliPilot",))),
+                      map_sides=("left", "right"), mode="Sandbox", ruleset="Sandbox", sandbox=True)
+    for d in range(60, 400, 7):
+        sc = Scenario(config=cfg, round=0, time_into_round=0.0,
+                      players=(PlayerSpec(0.0, 0.0, 100), PlayerSpec(0.0, 0.0, 100)),
+                      bloons=((), (BloonSpec("Pink", 0, float(d)), BloonSpec("Yellow", 0, float(d + 2)))),
+                      natural_waves="none", trust_positions=True)
+        ms = build_state(sc, sgd)
+        side = ms.sides[1]
+        ctx = StepContext(ms=ms, gd=sgd, tick=0, slot=1)
+        g = T.build_grid(side, sgd, ctx)
+        if g.rows.size == 2 and g.keys[0] == g.keys[1]:
+            break
+    else:
+        pytest.fail("no spot with both bloons in one cell")
+    b = side.bloons
+    pink, yellow = (int(b.id[r]) for r in (0, 1))
+    ok = np.ones(g.n, dtype=np.bool_)
+    assert int(b.id[T.scan_strength_grid(side, sgd, ctx, g, ok)]) == pink
+    assert T.find_target(side, sgd, ctx, g.rows, "First", (0.0, 0.0)) == yellow
+    ok[0] = False  # the Pink not eligible (popped / camo ...): the Yellow
+    assert int(b.id[T.scan_strength_grid(side, sgd, ctx, g, ok)]) == yellow
+
+
 # ---- the real trace ---------------------------------------------------------------------------------------------------
-def _run(max_ticks: int, ignore=()):
+def _run(max_ticks: int | None, ignore=()):
     import bloonsim.trace.diff as D  # the setup of ``-m bloonsim.trace.diff`` (main), tol 0
     from bloonsim.data.gamedata import load_game_data
     from bloonsim.match.config import Loadout, MatchConfig
@@ -102,14 +139,40 @@ def _run(max_ticks: int, ignore=()):
 
 
 @pytest.fixture(scope="module")
-def follow_phase():
-    return _run(3040)
+def whole():
+    return _run(None)
 
 
-def test_follow_player_phase_aircraft_bit_exact(follow_phase):
-    """Ticks 1-3040 (FollowPlayer, 1122 cursor moves): every aircraft field, the angle included, matches exactly
-    (tol 0). Only the 1-ulp dart spawn positions listed below differ (projectiles, not the aircraft)."""
-    rep, _, _ = follow_phase
-    assert rep.last_tick == 3040
-    bad = [e for e in rep.scan.values() if not e.first.generic.startswith("projectiles.")]
-    assert bad == [], [f"{e.tick}: {e.first}" for e in bad]
+def test_flight_commands_derived_from_the_recorded_flight_state(whole):
+    """LockInPlace clicked at frame 3041 (patrol := the position at the end of 3040), its lock point set by the
+    AircraftPathScreen release at 3169 (the recorded target), Pursuit at 3478; stamps = frame - offset 1."""
+    from bloonsim.match.actions import TowerCommand
+    from bloonsim.trace.inputs import ordinal_ref
+
+    _, acts, notes = whole
+    cmds = [(a.tick, a.player, a.action) for a in acts if isinstance(a.action, TowerCommand)]
+    heli = ordinal_ref(0)
+    assert cmds == [(3040, 1, TowerCommand(heli, "flight_mode", ("LockInPlace",))),
+                    (3168, 1, TowerCommand(heli, "move_target", (391.1454772949219 - 256.0, 164.69544982910156))),
+                    (3477, 1, TowerCommand(heli, "flight_mode", ("Pursuit",)))]
+    assert any("TowerCommand from the recorded flight state: 2 flight_mode, 1 move_target" in n for n in notes)
+
+
+def test_whole_trace_matches(whole):
+    """All 4703 ticks at tol 0: FollowPlayer (1122 cursor moves; the angle from 90 at placement), LockInPlace (flies
+    to the clicked point and holds), Pursuit (GetStrongestBloon's strength-grid pick at 3635 / 3771 / 3772 ...),
+    every weapon, bloon and pop. What remains are 1-ulp projectile positions: Heli darts flown past world x 128 (the
+    side frame cannot hold the world value) and Quad Dart spawn y (unexplained float32 rounding)."""
+    import numpy as np
+
+    rep, _, _ = whole
+    assert rep.last_tick == 4703 and not rep.rejected
+    bad = []
+    for e in rep.scan.values():
+        d = e.first
+        if d.generic.split(".")[0] == "projectiles" and d.generic.rsplit(".", 1)[-1] in ("x", "y", "px", "py"):
+            ulp32 = float(np.spacing(np.float32(abs(float(d.real)))))
+            if abs(float(d.real) - float(d.sim)) <= ulp32 * 1.01:
+                continue
+        bad.append(f"{e.tick}: {d}")
+    assert bad == []
