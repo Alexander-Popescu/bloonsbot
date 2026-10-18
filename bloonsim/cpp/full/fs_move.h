@@ -42,7 +42,7 @@ struct MoveSpec {
 struct CurveSet {
     std::vector<std::array<double, 8>> pts;
     std::vector<double> lens;
-    Val pts_v, lens_v;  // the Python tuples (export)
+    Val pts_v, lens_v;  // the imported Python values (export); [C4a] None for a native init_curve (mv_to_val builds them)
 };
 
 struct MvState {

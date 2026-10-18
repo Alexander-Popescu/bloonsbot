@@ -53,8 +53,8 @@ u64 next_stamp() { return stamp(); }
 //   * tower removal (sale, sub-tower lifetime): make_gone_tower imports bloonsim.engine.status and builds a
 //     GoneTower object stored in the private dict of the tower's projectiles;
 //   * CreateTower: spec_for may call the Python spec compiler;
-//   * projectiles: [C4a] a native spawn no longer copies the spec's Python tuples (the private dict holds None
-//     placeholders, filled from the TaskNode on export: Projectile::node_priv); imported projectiles still hold
+//   * projectiles: [C4a] a native spawn no longer copies the spec's Python tuples (the spawn-built private keys are
+//     rebuilt from the TaskNode on export: Projectile::lazy_priv); imported projectiles still hold
 //     them, and tower flags, weapon / projectile private dicts, status params, modifier values may hold OBJ Vals;
 //   * interning a string not seen before (the global intern table and a new Python str), e.g. the first run of a
 //     `static int k = intern("...")`;

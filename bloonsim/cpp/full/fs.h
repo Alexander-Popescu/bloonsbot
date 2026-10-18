@@ -206,6 +206,25 @@ inline Val* dget_mut(Dict& d, int k) {
         if (kv.k == k) return &kv.v;
     return nullptr;
 }
+// [C4a] d[k] = float / bool: an existing value of the same kind is overwritten in place (no temporary Val)
+inline void dset_fl(Dict& d, int k, double x) {
+    for (auto& kv : d)
+        if (kv.k == k) {
+            if (kv.v.t == Val::FLT) kv.v.f = x;
+            else kv.v = Val::fl(x);
+            return;
+        }
+    d.push_back(KV{k, Val::fl(x)});
+}
+inline void dset_bo(Dict& d, int k, bool x) {
+    for (auto& kv : d)
+        if (kv.k == k) {
+            if (kv.v.t == Val::BOOL) kv.v.b = x;
+            else kv.v = Val::bo(x);
+            return;
+        }
+    d.push_back(KV{k, Val::bo(x)});
+}
 inline bool dpop(Dict& d, int k) {  // d.pop(k, None); True when it was present
     for (size_t j = 0; j < d.size(); j++)
         if (d[j].k == k) { d.erase(d.begin() + (long)j); return true; }
@@ -696,11 +715,14 @@ struct Projectile {
     i64 target_bloon = 0;
     bool can_hit_camo = false;
     std::vector<i64> hit_moabs;
-    Dict priv;  // ProjectileState.private, exactly as Python builds it (export order)
-    // [C4a] a natively spawned projectile keeps None placeholders under the spec-constant keys (on_hit, on_term,
-    // dmg_type, dmg_types, ignore_status, filter, rbe_filter): their values live once in the compiled TaskNode and are
-    // filled in on export (fs_projectiles.cpp proj_priv_to_py), so a spawn / death copies no Python reference
-    bool node_priv = false;
+    Dict priv;  // ProjectileState.private, exactly as Python builds it (export order); see lazy_priv
+    // [C4a] a natively spawned projectile stores no spawn-built private keys (radius .. weapon_slot, the RBE keys, mv):
+    // their values are the compiled TaskNode's constants and the typed mirrors below, rebuilt on export
+    // (fs_projectiles.cpp proj_priv_to_py) in the spawn's order; `priv` then holds only the keys added after "mv"
+    // (hid, payload_fired, wpos, weapon_detached, gone_tower) in insertion order. An imported projectile keeps the
+    // whole dict (lazy_priv false). Readers of a spawn-built key go through the typed mirror (rbe_cur: mv.rbe_cur,
+    // terminate_on_tower_removed: proj_term_on_tower_removed)
+    bool lazy_priv = false;
     // typed mirrors of priv
     double radius = 0;
     bool underground_ok = false;
@@ -715,6 +737,8 @@ struct Projectile {
     // priv too, it is state); re-seeded from x/y when it does not round to them
     bool has_w = false;
     double wx = 0, wy = 0;
+    // [C4a] lazy_priv: priv holds the "wpos" key as a placeholder (its position), valued (wx, wy) on export
+    bool wkey = false;
     // [verify1] mirrors private["mv"]["fdir"]: the normalised Forward direction and the heading it belongs to
     bool has_fdir = false;
     double fdx = 0, fdy = 0, fdh = 0;

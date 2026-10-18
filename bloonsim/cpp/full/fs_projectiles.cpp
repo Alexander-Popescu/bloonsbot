@@ -153,87 +153,74 @@ static void collide_rows(const Data& d, Side& side, const Projectile& p, double 
     i64 ng = (i64)g.rows.size();
     if (ng == 0) return;
     const Bloons& b = side.bloons;
-    Scratch<i64> cand_s, rows_s;  // [C4a] reused buffers
-    Scratch<u8> hit_s;
-    std::vector<i64>& cand = *cand_s;
-    {
-        float gox, goy;
-        field_origin(side, &gox, &goy);
-        float r = (float)pr_radius, fx = (float)p.x + gox, fy = (float)p.y + goy;  // world position (cells)
-        float a0 = fx - r, a1 = fx + r, b0 = fy - r, b1 = fy + r;
-        float qa0 = a0 / CELL_W, qa1 = a1 / CELL_W, qb0 = b0 / CELL_H, qb1 = b1 / CELL_H;
-        i64 x0 = std::min(std::max((i64)std::floor((double)qa0) - 1, (i64)0), GRID_COLS - 1);
-        i64 x1 = std::min(std::max((i64)std::floor((double)qa1) + 1, (i64)0), GRID_COLS - 1);
-        i64 y0 = std::min(std::max((i64)std::floor((double)qb0) - 1, (i64)0), GRID_ROWS - 1);
-        i64 y1 = std::min(std::max((i64)std::floor((double)qb1) + 1, (i64)0), GRID_ROWS - 1);
-        const i64* gk = g.keys.data();
-        const i64* cs = g.cell_start.empty() ? nullptr : g.cell_start.data();  // [C4a] the same ranges by table
-        for (i64 cx = x0; cx <= x1; cx++) {
-            i64 lo = cs ? cs[cx * GRID_ROWS + y0] : std::lower_bound(gk, gk + ng, cx * GRID_ROWS + y0) - gk;
-            i64 hi = cs ? cs[cx * GRID_ROWS + y1 + 1] : std::upper_bound(gk, gk + ng, cx * GRID_ROWS + y1) - gk;
-            for (i64 j = lo; j < hi; j++) cand.push_back(g.rows[j]);
-        }
-        i64 lo = cs ? cs[GRID_COLS * GRID_ROWS] : std::lower_bound(gk, gk + ng, GRID_COLS * GRID_ROWS) - gk;
-        for (i64 j = lo; j < ng; j++) cand.push_back(g.rows[j]);
-    }
-    std::vector<i64>& rows = *rows_s;
-    for (i64 i : cand) {
-        if (!b.alive[i] || b.popped[i]) continue;
-        if (b.underground[i]) continue;
-        if (!p.can_hit_camo && b.camo[i]) continue;
-        if (untouchable(b, i)) continue;
-        rows.push_back(i);
-    }
-    if (rows.empty()) return;
+    // [C4a] one pass over the candidate cells: the masks, the circle test, then (circle missed) CircleToLine along
+    // the sweep, each a pure test of the row, so the hits come out in the candidates' order as the three-pass
+    // reference (candidates, masks, circle for all + line for the misses) gives them
     const float fpx = (float)p.x, fpy = (float)p.y, fpr = (float)pr_radius;
-    std::vector<u8>& hit = *hit_s;
-    hit.resize(rows.size());
-    bool all = true;
-    for (size_t k = 0; k < rows.size(); k++) {
-        i64 i = rows[k];
-        float rb = d.bloons[b.type_idx[i]].radius;
+    const float sx = fpx, sy = fpy;
+    const float dx = (float)(p.prev_x - p.x), dy = (float)(p.prev_y - p.y);
+    const float dyy = dy * dy, dxx = dx * dx;
+    const float a = dyy + dxx;
+    const float m4a = -4.0f * a;
+    const float two_a = a + a;
+    const BloonType* bt = d.bloons.data();
+    const bool camo_ok = p.can_hit_camo;
+    const bool ef_any = b.engine_flags.any;
+    const i64* grow = g.rows.data();
+    auto test = [&](i64 i) {
+        if (!b.alive[i] || b.popped[i]) return;
+        if (b.underground[i]) return;
+        if (!camo_ok && b.camo[i]) return;
+        if (ef_any && untouchable(b, i)) return;
+        float rb = bt[b.type_idx[i]].radius;
         float ex = b.x[i] - fpx, ey = b.y[i] - fpy;
         float rr = rb + fpr;
         float exx = ex * ex, eyy = ey * ey;
         float d2 = exx + eyy;
         float rr2 = rr * rr;
-        hit[k] = d2 <= rr2;
-        all = all && hit[k];
-    }
-    if (!all) {
-        const float sx = fpx, sy = fpy;
-        const float dx = (float)(p.prev_x - p.x), dy = (float)(p.prev_y - p.y);
-        const float dyy = dy * dy, dxx = dx * dx;
-        const float a = dyy + dxx;
-        const float m4a = -4.0f * a;
-        const float two_a = a + a;
-        for (size_t k = 0; k < rows.size(); k++) {
-            if (hit[k]) continue;
-            i64 i = rows[k];
-            float rb = d.bloons[b.type_idx[i]].radius;
-            float fx = sx - b.x[i];
-            float fy = sy - b.y[i];
-            float dfx = dx * fx, dfy = dy * fy;
-            float bq = dfx + dfy;
-            bq = bq + bq;
-            float fxx = fx * fx, fyy = fy * fy;
-            float ff = fxx + fyy;
-            float rr = rb * rb;
-            float cc = ff - rr;
-            float bb = bq * bq;
-            float mc = m4a * cc;
-            float disc = bb + mc;
-            float dm = np_max(disc, 0.0f);
-            float s = (float)std::sqrt((double)dm);
-            float nb = -bq;
-            float t0 = (nb - s) / two_a;
-            float t1 = (nb + s) / two_a;
-            float tt = t1 * t0;
-            hit[k] = (disc >= 0.0f) && ((t1 >= 0.0f) || (tt < 0.0f)) && (t0 <= 1.0f) && ((t1 <= 1.0f) || (t0 >= 0.0f));
+        if (d2 <= rr2) {
+            out->push_back(i);
+            return;
         }
+        float fx = sx - b.x[i];
+        float fy = sy - b.y[i];
+        float dfx = dx * fx, dfy = dy * fy;
+        float bq = dfx + dfy;
+        bq = bq + bq;
+        float fxx = fx * fx, fyy = fy * fy;
+        float ff = fxx + fyy;
+        float rrl = rb * rb;
+        float cc = ff - rrl;
+        float bb = bq * bq;
+        float mc = m4a * cc;
+        float disc = bb + mc;
+        float dm = np_max(disc, 0.0f);
+        float s = (float)std::sqrt((double)dm);
+        float nb = -bq;
+        float t0 = (nb - s) / two_a;
+        float t1 = (nb + s) / two_a;
+        float tt = t1 * t0;
+        if ((disc >= 0.0f) && ((t1 >= 0.0f) || (tt < 0.0f)) && (t0 <= 1.0f) && ((t1 <= 1.0f) || (t0 >= 0.0f)))
+            out->push_back(i);
+    };
+    float gox, goy;
+    field_origin(side, &gox, &goy);
+    float r = (float)pr_radius, fx = (float)p.x + gox, fy = (float)p.y + goy;  // world position (cells)
+    float a0 = fx - r, a1 = fx + r, b0 = fy - r, b1 = fy + r;
+    float qa0 = a0 / CELL_W, qa1 = a1 / CELL_W, qb0 = b0 / CELL_H, qb1 = b1 / CELL_H;
+    i64 x0 = std::min(std::max((i64)std::floor((double)qa0) - 1, (i64)0), GRID_COLS - 1);
+    i64 x1 = std::min(std::max((i64)std::floor((double)qa1) + 1, (i64)0), GRID_COLS - 1);
+    i64 y0 = std::min(std::max((i64)std::floor((double)qb0) - 1, (i64)0), GRID_ROWS - 1);
+    i64 y1 = std::min(std::max((i64)std::floor((double)qb1) + 1, (i64)0), GRID_ROWS - 1);
+    const i64* gk = g.keys.data();
+    const i64* cs = g.cell_start.empty() ? nullptr : g.cell_start.data();  // [C4a] the same ranges by table
+    for (i64 cx = x0; cx <= x1; cx++) {
+        i64 lo = cs ? cs[cx * GRID_ROWS + y0] : std::lower_bound(gk, gk + ng, cx * GRID_ROWS + y0) - gk;
+        i64 hi = cs ? cs[cx * GRID_ROWS + y1 + 1] : std::upper_bound(gk, gk + ng, cx * GRID_ROWS + y1) - gk;
+        for (i64 j = lo; j < hi; j++) test(grow[j]);
     }
-    for (size_t k = 0; k < rows.size(); k++)
-        if (hit[k]) out->push_back(rows[k]);
+    i64 lo = cs ? cs[GRID_COLS * GRID_ROWS] : std::lower_bound(gk, gk + ng, GRID_COLS * GRID_ROWS) - gk;
+    for (i64 j = lo; j < ng; j++) test(grow[j]);
 }
 
 static void collide(Ctx& c, Side& side, Projectile& p, Task& task) {
@@ -296,6 +283,25 @@ static void keep_on_screen(Projectile& p) {
 // [tv2-dart][verify2] engine.projectiles._step_world / _wpos / _set_wpos: pos += step on the WORLD position (side-local
 // + field origin) on the world float32 grid; the exact world position is shadowed in private["wpos"] (state: kept in
 // priv and mirrored in wx/wy), re-seeded from x/y whenever something else moved the projectile
+// private["wpos"] = (p.wx, p.wy). [C4a] a lazy dict keeps a placeholder at the key's position (proj_priv_to_py
+// values it (wx, wy)); a full dict overwrites the stored float pair in place (same key position, same value)
+static void priv_set_wpos(Projectile& p) {
+    if (p.lazy_priv) {
+        if (!p.wkey) {
+            p.priv.push_back(KV{K2::wpos, Val()});
+            p.wkey = true;
+        }
+        return;
+    }
+    Val* wv = dget_mut(p.priv, K2::wpos);
+    if (wv && wv->t == Val::TUPLE && wv->l.size() == 2 && wv->l[0].t == Val::FLT && wv->l[1].t == Val::FLT) {
+        wv->l[0].f = p.wx;
+        wv->l[1].f = p.wy;
+    } else {
+        dset(p.priv, K2::wpos, Val::tuple({Val::fl(p.wx), Val::fl(p.wy)}));
+    }
+}
+
 static void step_world(Side& side, Projectile& p, double sx, double sy) {
     float gox, goy;
     field_origin(side, &gox, &goy);
@@ -316,14 +322,7 @@ static void step_world(Side& side, Projectile& p, double sx, double sy) {
     p.wx = f32(wx + sx);
     p.wy = f32(wy + sy);
     p.has_w = true;
-    // [C4a] private["wpos"] = (wx, wy): overwrite the stored float pair in place (same key position, same value)
-    Val* wv = dget_mut(p.priv, K2::wpos);
-    if (wv && wv->t == Val::TUPLE && wv->l.size() == 2 && wv->l[0].t == Val::FLT && wv->l[1].t == Val::FLT) {
-        wv->l[0].f = p.wx;
-        wv->l[1].f = p.wy;
-    } else {
-        dset(p.priv, K2::wpos, Val::tuple({Val::fl(p.wx), Val::fl(p.wy)}));
-    }
+    priv_set_wpos(p);
     p.x = f32(p.wx - ox);
     p.y = f32(p.wy - oy);
 }
@@ -381,7 +380,7 @@ static void set_wpos(Projectile& p, double wx, double wy, double ox, double oy) 
         p.wx = wx;
         p.wy = wy;
         p.has_w = true;
-        dset(p.priv, K2::wpos, Val::tuple({Val::fl(wx), Val::fl(wy)}));
+        priv_set_wpos(p);
         p.x = f32(wx - ox);
         p.y = f32(wy - oy);
     } else {
@@ -722,10 +721,9 @@ static void init_curve(Ctx& c, Projectile& p, const MoveSpec& ms, TCtx& t) {
     double scale = 1.0;
     if (has_scale && t.has_tp) scale = f32(std::hypot(f32(t.tpx) - p.x, f32(t.tpy) - p.y));
     auto cs = std::make_shared<CurveSet>();
-    std::vector<Val> cv, lv;
+    cs->pts.reserve(ms.curves.size());
     for (const auto& src : ms.curves) {
         std::array<double, 8> q;
-        std::vector<Val> pv;
         for (int k = 0; k < 4; k++) {
             double x, y;
             rot_pt(f32(src[2 * k]), f32(src[2 * k + 1]), rot, &x, &y);
@@ -735,17 +733,12 @@ static void init_curve(Ctx& c, Projectile& p, const MoveSpec& ms, TCtx& t) {
             }
             q[2 * k] = x;
             q[2 * k + 1] = y;
-            pv.push_back(Val::tuple({Val::fl(x), Val::fl(y)}));
         }
         cs->pts.push_back(q);
-        cv.push_back(Val::tuple(std::move(pv)));
     }
-    for (const auto& q : cs->pts) {
-        cs->lens.push_back(bez_len(q));
-        lv.push_back(Val::fl(cs->lens.back()));
-    }
-    cs->pts_v = Val::tuple(std::move(cv));
-    cs->lens_v = Val::tuple(std::move(lv));
+    cs->lens.reserve(cs->pts.size());
+    for (const auto& q : cs->pts) cs->lens.push_back(bez_len(q));
+    // [C4a] pts_v / lens_v stay None: mv_to_val builds the tuples from pts / lens (curve_tuples)
     m.cs = cs;
     m.cox = f32(p.x);
     m.coy = f32(p.y);
@@ -963,7 +956,7 @@ static void rbe_on_collision(Ctx& c, Side& side, Projectile& p, Task& task, i64 
     i64 remaining = m.rbe_max > m.rbe_cur ? m.rbe_max - m.rbe_cur : 0;
     m.rbe_cur = (i64)((u64)(m.rbe_cur + rbe) & 0xFFFFFFFFull);
     rbe_keys();
-    dset(p.priv, k_rbe_cur, Val::in(m.rbe_cur));
+    if (!p.lazy_priv) dset(p.priv, k_rbe_cur, Val::in(m.rbe_cur));  // [C4a] a lazy dict exports mv.rbe_cur
     run_proj_children(c, side, p, n.on_hit, true, row, p.x, p.y, true, std::min(rbe, remaining));
     if (m.rbe_cur >= m.rbe_max) {
         terminate(c, side, p, task);
@@ -1118,8 +1111,21 @@ static Val mv_to_val(const Projectile& p) {
             d.push_back(KV{KMV_armed, Val::bo(m.armed)});
             break;
         case MV_CURVE:
-            d.push_back(KV{KMV_curves, m.cs ? m.cs->pts_v : Val::tuple({})});
-            d.push_back(KV{KMV_lens, m.cs ? m.cs->lens_v : Val::tuple({})});
+            if (m.cs && m.cs->pts_v.t == Val::NONE) {
+                // [C4a] a native init_curve's set: ((x, y) x 4) per curve and the lengths, as floats
+                std::vector<Val> cv, lv;
+                for (const auto& q : m.cs->pts) {
+                    std::vector<Val> pv;
+                    for (int k = 0; k < 4; k++) pv.push_back(vpair(q[2 * k], q[2 * k + 1]));
+                    cv.push_back(Val::tuple(std::move(pv)));
+                }
+                for (double ln : m.cs->lens) lv.push_back(Val::fl(ln));
+                d.push_back(KV{KMV_curves, Val::tuple(std::move(cv))});
+                d.push_back(KV{KMV_lens, Val::tuple(std::move(lv))});
+            } else {
+                d.push_back(KV{KMV_curves, m.cs ? m.cs->pts_v : Val::tuple({})});
+                d.push_back(KV{KMV_lens, m.cs ? m.cs->lens_v : Val::tuple({})});
+            }
             d.push_back(KV{KMV_origin, vpair(m.cox, m.coy)});
             d.push_back(KV{KMV_idx, Val::in(m.cidx)});
             d.push_back(KV{KMV_s, Val::fl(m.cs_s)});
@@ -1145,28 +1151,69 @@ static Val mv_to_val(const Projectile& p) {
     return Val::dict(std::move(d));
 }
 
-// [C4a] the spec-constant private values of a natively spawned projectile (Projectile::node_priv), from its node
-static void node_priv_fill(Dict& d, const TaskNode& n) {
-    rbe_keys();
-    for (auto& kv : d) {
-        if (kv.k == K2::on_hit) kv.v = n.on_hit_v;
-        else if (kv.k == K2::on_term) kv.v = n.on_term_v;
-        else if (kv.k == K2::dmg_type) kv.v = n.dmg_type_v;
-        else if (kv.k == K2::dmg_types) kv.v = n.dmg_types_v;
-        else if (kv.k == K2::ignore_status) kv.v = n.ignore_status_v;
-        else if (kv.k == K2::filter) kv.v = n.filter_v;
-        else if (n.rbe && kv.k == k_rbe_filter) kv.v = n.rbe_filter_v;
+// [C4a] the private dict of a natively spawned projectile (Projectile::lazy_priv): the keys spawn_projectile builds,
+// in its order, from the node's constants and the typed mirrors (none of them changes after the spawn except
+// rbe_cur, mirrored in mv.rbe_cur), then the keys added after "mv" (p.priv)
+static Dict lazy_priv_dict(const Projectile& p) {
+    const TaskNode& n = *p.node;
+    Dict d;
+    d.reserve(23 + p.priv.size());
+    d.push_back(KV{K2::radius, Val::fl(n.radius)});
+    d.push_back(KV{K2::collision, Val::in(n.collision)});
+    d.push_back(KV{K2::on_hit, n.on_hit_v});
+    d.push_back(KV{K2::on_term, n.on_term_v});
+    d.push_back(KV{K2::dmg_type, n.dmg_type_v});
+    d.push_back(KV{K2::dmg_types, n.dmg_types_v});
+    d.push_back(KV{K2::only_target, Val::bo(n.only_target)});
+    d.push_back(KV{K2::ignore_status, n.ignore_status_v});
+    d.push_back(KV{K2::filter, n.filter_v});
+    d.push_back(KV{K2::underground_ok, Val::bo(p.underground_ok)});
+    d.push_back(KV{K2::lifetime, Val::opt_fl(p.has_lt, p.lt)});
+    d.push_back(KV{K2::terminate_on_zero, Val::bo(n.terminate_on_zero)});
+    d.push_back(KV{K2::remove_on_round_end, Val::bo(n.remove_on_round_end)});
+    d.push_back(KV{K2::grows_on_round_end, Val::bo(n.grows_on_round_end)});
+    d.push_back(KV{K2::term_tasks_only_at_zero, Val::bo(n.term_tasks_only_at_zero)});
+    d.push_back(KV{K2::terminate_on_tower_removed, Val::bo(n.terminate_on_tower_removed)});
+    d.push_back(KV{K2::only_past_cutoff, Val::bo(n.only_past_cutoff)});
+    d.push_back(KV{K2::weapon_slot, Val::opt_int(p.has_weapon_slot, p.weapon_slot)});
+    if (n.rbe) {
+        rbe_keys();
+        d.push_back(KV{k_rbe_max, Val::in(p.mv.rbe_max)});
+        d.push_back(KV{k_rbe_cur, Val::in(p.mv.rbe_cur)});
+        d.push_back(KV{k_rbe_min_trav, Val::fl(p.mv.rbe_min_trav)});
+        d.push_back(KV{k_rbe_filter, n.rbe_filter_v});
     }
+    if (n.move != MV_NONE && n.move != MV_FORWARD) {
+        d.push_back(KV{K2::mv, mv_to_val(p)});
+    } else {
+        Dict m;
+        m.push_back(KV{K::type, n.move_type_v});
+        if (n.move == MV_FORWARD) {
+            m.push_back(KV{K2::fdir, Val::tuple({Val::fl(p.fdx), Val::fl(p.fdy), Val::fl(p.fdh)})});
+            if (p.has_cutoff) m.push_back(KV{K2::cutoff, Val::fl(p.cutoff)});
+        }
+        d.push_back(KV{K2::mv, Val::dict(std::move(m))});
+    }
+    for (auto& kv : p.priv) {
+        if (p.wkey && kv.k == K2::wpos) d.push_back(KV{K2::wpos, Val::tuple({Val::fl(p.wx), Val::fl(p.wy)})});
+        else d.push_back(kv);
+    }
+    return d;
 }
 
 PyObject* proj_priv_to_py(const Projectile& p) {
+    if (p.lazy_priv && p.node) return dict_to_py(lazy_priv_dict(p));
     int mv = p.node ? p.node->move : MV_NONE;
-    const bool fill = p.node_priv && p.node;
-    if (!fill && (mv == MV_NONE || mv == MV_FORWARD)) return dict_to_py(p.priv);
+    if (mv == MV_NONE || mv == MV_FORWARD) return dict_to_py(p.priv);
     Dict copy = p.priv;
-    if (fill) node_priv_fill(copy, *p.node);
-    if (mv != MV_NONE && mv != MV_FORWARD) dset(copy, K2::mv, mv_to_val(p));
+    dset(copy, K2::mv, mv_to_val(p));
     return dict_to_py(copy);
+}
+
+bool proj_term_on_tower_removed(const Projectile& p) {
+    if (p.lazy_priv && p.node) return p.node->terminate_on_tower_removed;
+    const Val* term = dget(p.priv, K2::terminate_on_tower_removed);
+    return term && term->truthy();
 }
 
 // private["mv"] (and the RBE keys) -> MvState; TypeError on a shape the movement does not have
@@ -1386,7 +1433,21 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
     }
     bool has_lt = n.has_lifetime;  // f32(Mod.ProjectileLifetime(LimitedDuration))
     double lt = has_lt ? f32(snap_value(t.snap, KM::ProjectileLifetime, n.lifetime_raw)) : 0.0;
-    Task task;
+    // [C4a] built in place at the end of the live-task deque (add_live_task's), no Task move: nothing below runs a
+    // task or reads the deques, except a ReturnToSender's StartOnTarget collision (rts_fire), whose sub-tasks are
+    // appended before the projectile: that one is built aside and appended last
+    const bool in_place = n.move != MV_RTS;
+    std::unique_ptr<Task> aside;
+    Task* tp;
+    if (in_place) {
+        std::deque<Task>& dq = c.in_tasks ? side.pending_tasks : side.tasks;
+        dq.emplace_back();
+        tp = &dq.back();
+    } else {
+        aside.reset(new Task());
+        tp = aside.get();
+    }
+    Task& task = *tp;
     task.kind = TK_PROJECTILE;
     Projectile& p = task.p;
     p.id = c.s.new_id();
@@ -1412,46 +1473,21 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
     p.lt = lt;
     p.has_weapon_slot = t.has_slot;
     p.weapon_slot = t.weapon_slot;
+    // [C4a] private: radius, collision, on_hit, on_term, dmg_type, dmg_types, only_target, ignore_status, filter,
+    // underground_ok, lifetime, terminate_on_zero, remove_on_round_end, grows_on_round_end, term_tasks_only_at_zero,
+    // terminate_on_tower_removed, only_past_cutoff, weapon_slot, [rbe_max, rbe_cur, rbe_min_trav, rbe_filter], mv
+    // ({"type"}, Forward: fdir, cutoff) are not stored (Projectile::lazy_priv): proj_priv_to_py rebuilds them from `n`
+    // and the typed mirrors set here; p.priv takes the keys added from here on (a StartOnTarget collision's
+    // payload_fired, hid, ...) in insertion order
+    p.lazy_priv = true;
     Dict& pr = p.priv;
-    pr.reserve(22);
-    pr.push_back(KV{K2::radius, Val::fl(n.radius)});
-    pr.push_back(KV{K2::collision, Val::in(n.collision)});
-    // [C4a] placeholders for the spec-constant values (Projectile::node_priv): filled from `n` on export
-    p.node_priv = true;
-    pr.push_back(KV{K2::on_hit, Val()});
-    pr.push_back(KV{K2::on_term, Val()});
-    pr.push_back(KV{K2::dmg_type, Val()});
-    pr.push_back(KV{K2::dmg_types, Val()});
-    pr.push_back(KV{K2::only_target, Val::bo(n.only_target)});
-    pr.push_back(KV{K2::ignore_status, Val()});
-    pr.push_back(KV{K2::filter, Val()});
-    pr.push_back(KV{K2::underground_ok, Val::bo(t.ug_ok)});
-    pr.push_back(KV{K2::lifetime, Val::opt_fl(has_lt, lt)});
-    pr.push_back(KV{K2::terminate_on_zero, Val::bo(n.terminate_on_zero)});
-    pr.push_back(KV{K2::remove_on_round_end, Val::bo(n.remove_on_round_end)});
-    pr.push_back(KV{K2::grows_on_round_end, Val::bo(n.grows_on_round_end)});
-    pr.push_back(KV{K2::term_tasks_only_at_zero, Val::bo(n.term_tasks_only_at_zero)});
-    pr.push_back(KV{K2::terminate_on_tower_removed, Val::bo(n.terminate_on_tower_removed)});
-    pr.push_back(KV{K2::only_past_cutoff, Val::bo(n.only_past_cutoff)});
-    pr.push_back(KV{K2::weapon_slot, Val::opt_int(t.has_slot, t.weapon_slot)});
     if (n.rbe) {
         // [WS9] CRBELimitedProjectile: MaxRBE (uint), captured RBE 0, MinRequiredPathTraversal, its own filter (the
         // generic collision filter is None: static.py compiles it so)
-        rbe_keys();
         p.mv.rbe = true;
         p.mv.rbe_max = n.rbe_max;
         p.mv.rbe_cur = 0;
         p.mv.rbe_min_trav = n.rbe_min_trav;
-        pr.push_back(KV{k_rbe_max, Val::in(n.rbe_max)});
-        pr.push_back(KV{k_rbe_cur, Val::in(0)});
-        pr.push_back(KV{k_rbe_min_trav, Val::fl(n.rbe_min_trav)});
-        pr.push_back(KV{k_rbe_filter, Val()});  // [C4a] node_priv placeholder
-    }
-    // private["mv"] goes in before the movement's OnWeaponFired (a StartOnTarget collision may add payload_fired)
-    {
-        Dict m0;
-        m0.push_back(KV{K::type, n.move_type_v});
-        pr.push_back(KV{K2::mv, Val::dict(std::move(m0))});
     }
     if (n.move == MV_TARGET) {
         // [WS9] CTargetMovement::OnWeaponFired @0x1004117c2 (ES 5.6f)
@@ -1522,7 +1558,6 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
         rts_fire(c, side, p, task, *n.mvs, t);
     }
     if (n.move == MV_FORWARD) {
-        Dict& m = dget_mut(pr, K2::mv)->d;
         double fx, fy;
         if (n.has_direction) {
             p.heading = std::atan2(n.dir0, -n.dir1);
@@ -1547,12 +1582,10 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
         p.has_fdir = true;
         p.fdx = fx;
         p.fdy = fy;
-        p.fdh = p.heading;
-        m.push_back(KV{K2::fdir, Val::tuple({Val::fl(fx), Val::fl(fy), Val::fl(p.heading)})});
-        if (n.has_cutoff) {
+        p.fdh = p.heading;  // private["mv"]["fdir"] = (fdx, fdy, fdh) (lazy_priv)
+        if (n.has_cutoff) {  // private["mv"]["cutoff"] (lazy_priv)
             p.has_cutoff = true;
             p.cutoff = f32(snap_value(t.snap, KM::ProjectileCutOff, f32(n.cutoff_raw)));  // Mod.ProjectileCutOff
-            m.push_back(KV{K2::cutoff, Val::fl(p.cutoff)});
         }
     }
     if (n.random_orientation) {
@@ -1565,7 +1598,7 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
         pr.push_back(KV{K2::hid, Val::in(t.mark_id)});
         if (t.has_mark_moab) p.hit_moabs.push_back(t.mark_moab);
     }
-    add_live_task(c, side, std::move(task));
+    if (!in_place) add_live_task(c, side, std::move(*aside));
 }
 
 }  // namespace fs

@@ -183,6 +183,7 @@ void on_round_ended(Ctx& c, Side& side, Task& task);
 bool move_node_from(PyObject* d, TaskNode* n);
 bool mv_import(Projectile& p);
 PyObject* proj_priv_to_py(const Projectile& p);
+bool proj_term_on_tower_removed(const Projectile& p);  // bool(private.get("terminate_on_tower_removed"))
 enum HomingEvent : int { HE_POPPED = 0, HE_UPGRADED = 1, HE_ESCAPED = 2 };
 void homing_event(Ctx& c, Side& side, int kind, i64 bid, bool has_new, i64 new_bid);
 bool homing_from_py(PyObject* o, Side& side);
