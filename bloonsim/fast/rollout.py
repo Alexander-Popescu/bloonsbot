@@ -369,3 +369,13 @@ class Rollout:
         from bloonsim.match.snapshot import state_digest
 
         return state_digest(self.state, **kw)
+
+    def state_hash(self, *, logs: bool = False) -> int:
+        """[C5] ``Sim.state_hash``: a 64-bit hash of the C++ state computed natively (no export, ~30 µs), for
+        sampling checks. Not the Python ``state_digest``; stable across runs and processes, equal across clones. On a
+        Rollout running on Python the state is imported into a temporary Sim (:func:`bloonsim.fast.state_hash`)."""
+        if self._sim is not None:
+            return self._sim.state_hash(logs=logs)
+        from bloonsim.fast import state_hash
+
+        return state_hash(self._ms, self.gd, logs=logs)
