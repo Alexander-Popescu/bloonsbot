@@ -1830,6 +1830,147 @@ longer bounded by observation building; with players it runs at about half the r
 gains are the players' own logic (a policy evaluated in batch, or the scripted plan in C++) and the engine itself
 (§10.9's late-board work).
 
+### 10.13 C4b: late boards (2026-10-18, branch `cpp-perf2`)
+
+C4b continues C4a (§10.9) on the boards that matter for training: meta rounds 20 and 30, `dense` and the zoo. Every
+change keeps the reference's float32 operations in their order (no FMA, `-ffp-contract=off`), its tie rules, scan
+orders, container orders and RNG draw order. Gates after every step: the 53 zoos of §10.9 strict every tick
+(`tools/diff_engines.py --strict --every 1 --ticks 1800`, every tick native, no divergence) and the board digests
+equal to main (park r30 `a26dc0b7b4e25879`, mine r30 `487d7d1cfa79b59a`, dense `da425c7344df6b67`); at the end
+`tests/fast` + `tests/ci` + `tests/conformance -m "not slow"` (with `test_observation_native.py` and
+`tests/decision/test_own_field_sends.py`), `tools/diff_streams.py --preset fast`, and the slow native sweeps
+(`test_sweep_native.py`, `test_tasks_native.py -m slow`). No Python change, no golden change, ABI 17 (internal state
+only; `fs_obs.cpp` reads no field that moved).
+
+**How it was measured.** The machine is shared with other agents, so wall-clock numbers swing by up to 1.5× between
+runs, and the FS_PROFILE scope timers (wall clock) are inflated by preemption under load. C4b therefore compares builds
+by **thread CPU time**: `ab.py`-style runs alternate a detached worktree at main 2953e3f and the branch, in
+subprocesses, 1,800 ticks per board, 3 rounds × 3 runs, best of each. Time is attributed with a new **SIGPROF
+sampler**: `tools/build_core.py --only full --sample` builds FS_PROFILE without the scope timers (the counters stay)
+and adds `_cfull.prof_sample(hz)` / `_cfull.prof_samples()`, which return the interrupted pc and the frame-pointer
+chain of each sample (ITIMER_PROF, CPU time, so preemption does not skew it). Symbols come from `nm -n` on the module,
+instructions from `otool -tv`, outside-module pcs from `dladdr`. `FS_SPLIT` / `FS_INLINE_SPLIT` (fs_decl.h) keep
+chosen kernels out of line in the sample build only, so they get their own rows; the release build inlines them.
+
+**Throughput, thread CPU time (ticks/s, one core; main 2953e3f vs cpp-perf2, same machine, alternating).**
+
+| board | before (main) | after (cpp-perf2) | × |
+|---|---|---|---|
+| meta r30 park | 32.2k | **46.8k** | 1.45 |
+| meta r30 mine | 38.2k | **50.8k** | 1.33 |
+| meta r30 interchange | 35.3k | **49.2k** | 1.39 |
+| meta r30 the_rift | 37.4k | **51.0k** | 1.36 |
+| dense (round 28) | 55.8k | **77.8k** | 1.39 |
+| zoo (round 25) | 76.2k | **81.0k** | 1.06 |
+
+These were measured on a loaded machine (other agents' test suites running), which is why CPU time and alternation
+are used; the ratios are reproducible to a few percent across runs, the absolute numbers less so. The digests are
+equal on both sides. For reference, `bench_sim.py training` wall-clock numbers of main at the start of C4b (same
+machine, also loaded): r20 hydro_dam / interchange / mine / park / the_rift 98.8k / 90.7k / 97.7k / 102.8k / 90.1k;
+r30 interchange / mine / park / the_rift 37.0k / 39.2k / 33.3k / 39.1k; dense 57.3k; zoo 78.9k; idle 1.02M; fork +
+rollout r20 166k / 140k / 145k / 168k / 133k, r30 45.3k / 70.0k / 52.2k / 49.5k. A full `bench_sim` run of the branch
+(r20, idle and fork + rollout after) is still to be taken on a quiet machine; the r20 boards were not part of the
+alternating A/B, and their share of TOWERS and the scan memo is similar to r30's, so a similar ratio is expected but
+not measured.
+
+**Per-kernel profile, park r30.** "Before" is §10.9's profile build of main (scope timers, µs per tick, the timers
+add ~20 ns per scope); "after" is the SIGPROF sample of cpp-perf2 (3,245 samples over 200 × 1,171 ticks) scaled to
+the measured 21.4 µs per tick (46.8k ticks/s thread time). The two methods differ, so compare shares more than the
+last digit.
+
+| phase / kernel | before µs (main, timers) | after µs (sample) | after share |
+|---|---|---|---|
+| tick | 36.4 (31.1 µs thread time unprofiled) | 21.4 | 100 % |
+| BLOONS | 11.3 | 9.4 | 44 % |
+| · grid build | 3.2 | 3.4 | 16 % |
+| · move | 2.2 | 1.8 | 8 % |
+| · pops (pop_recursive) | 1.8 | 1.6 | 8 % |
+| · compaction | 1.4 | 1.2 (0.8 of it memmove) | 6 % |
+| · statuses | 0.8 | 0.9 | 4 % |
+| TOWERS | 17.4 | 5.8 | 27 % |
+| · First / Last scans (select_target) | 9.8 | 3.3 | 15 % |
+| TASKS (live tasks) | 6.9 | 3.8 | 18 % |
+| · collision | 2.2 | 1.9 | 9 % |
+| malloc / free (all callers) | 68 `operator new` per tick | ~1.0 | ~5 % |
+
+TOWERS fell by two thirds: the eligibility walk now reads the grid record of a row instead of the bloon columns
+whenever the row has not moved since the build, and about 70 % of the scans are answered by the memo. BLOONS is now
+the largest phase: the grid build (16 %) and the move (8 %) are per bloon and were only tidied, not restructured.
+
+**What changed, per kernel.**
+
+- **Per-row moved marks** (081e9c2). `g.moved` was set on almost every late tick (a Bloonchipper suck, an RTS pull,
+  a knockback status), which switched every scan to the slow live path. `grid_mark_moved(g, row)` (fs_decl.h) now sets
+  `g.moved` and marks the row, its cell and its column (`Grid::rmoved / cell_moved / col_moved`, cleared per build);
+  all 9 writers (8 in fs_status.cpp, the RTS pull in fs_projectiles.cpp) call it. A scan treats a cell as *clean* when
+  nothing moved or the cell carries no mark, and only dirty cells take the live path.
+- **Grid records** (081e9c2). `Grid::Rec {d2e, x, y, addon, rbe, row}` in grid order replaces `gd2e / grbe`: the scan
+  of a clean cell compares on the record and tests the range on the record's position and hit addon before touching
+  any bloon column; the `beats` test runs before `ok`, so rows that cannot win skip the eligibility test. Circle
+  pruning per column / cell is unchanged but honours the dirty marks.
+- **Force-inlined lambdas** (081e9c2, 09cf6ab). The scan, eligibility, range-query, collision-test and move lambdas
+  were out of line and read their captures through memory; `FS_INLINE` (always_inline) on them was the largest single
+  gain of C4a/C4b's kind. The move kernel and `route_point` read the bloon columns through hoisted local pointers (a u8
+  store aliases everything and forced the column pointers to reload).
+- **Packed grid sort key** (081e9c2, e15c74d). `(d2e NaN last, -rbe)` as one u64 (`sort_key`: order-preserving bits of
+  d2e with -0 as +0 and every NaN above +inf, then -rbe + 2³¹); the cell insertion sort, the large-cell `std::sort` and
+  the small-field sort compare the key and then the row. When an -rbe does not fit 32 bits the float comparator is
+  used as before.
+- **Chain lightning** (09cf6ab). `chain_attack` takes its last passing row by walking the candidate list from the back
+  and stopping at the first pass, instead of testing every row.
+- **Fewer allocations** (bacd3b6). `clear_status_effects` and `status_on_pop` sort / filter on stack arrays and a
+  `Scratch<StatusInst>`; `run_proj_children` keeps its path buffer across children; `run_children` and `fire` reuse one
+  `TCtx` per call; `aoe_apply` filters in place and builds the one-row id list once per row.
+- **Compaction by spans** (bacd3b6). `compact` copies the surviving rows as runs with one `memmove` per run per column
+  when there are few runs (`nruns * 8 <= m`), and rebuilds the sparse per-row maps (overflow, last damage type, engine
+  flags) by span too, resetting absent entries to `T()`.
+- **TOWERS scan memo** (033e20f). `select_target` is a pure function of the bloons, the grid and its arguments. During
+  `process_towers` the bloons change only through `run_task` and `remove_tower`, which now bump `Ctx::task_epoch`. The
+  memo (`Ctx::memo`, enabled by a RAII scope inside `process_towers` only) answers a scan whose arguments (side, point,
+  range, origin, facing, arc, camo / underground flags, mode, filter pointer when active) equal the previous one while
+  the epoch, the grid `build_id` and the tick are unchanged. Unknown modes (which report) are never memoised. A
+  tower's several weapon slots (a Wizard's, for instance) usually ask the same question, which is where the ~70 % hit rate comes from.
+- **Branchless `Bloons::row_of`** (033e20f), a lower bound without a data-dependent branch.
+
+**Exactness traps (in addition to §10.9's and `cpp_resync_a/b.md` §B8).**
+
+- A grid record is a copy of the bloon at build time. Every shortcut that reads it must check the row's moved mark
+  (and `g.moved` for the overflow cell and for the whole-grid shortcut); a writer that moves a bloon without
+  `grid_mark_moved` would make a scan pick a stale position. The 9 writers are listed above; a new one must use it.
+- The memo key must include everything the scan reads: the grid's `build_id` (a rebuild with the same bloon count
+  gives different rows), the tick, the task epoch (a projectile spawned by a slot can pop a bloon before the next
+  slot scans), and the filter (a slot-specific filter is part of the question). The memo is invalidated on entry to
+  and exit from `process_towers`, so nothing outside TOWERS sees it.
+- `Scratch` leases are thread-local pools: a lease of objects holding Python references (StatusInst) must be cleared
+  at release, or the pool outlives the interpreter and frees them at process exit (supply_drop's zoo exited 139 until
+  `~Scratch` cleared the vector).
+- Compaction of the sparse per-row maps must reset an entry with no source to `T()`, not leave the old value: a
+  stale overflow / engine-flag entry is invisible until a later pop reads it.
+- The packed key and the float comparator are the same strict total order only because `sort_key` maps -0 to +0 and
+  every NaN to one value above +inf (`eq_nan` / `lt_nan_last`); ties then fall to the row, as before.
+- Tried and dropped: a window-cell cache (a thread-local direct-mapped table of the cells a range window visits,
+  keyed by window, point and radius) was slower than the double arithmetic it saved (TLV access and hashing); grid
+  records without the per-row marks gained nothing because `g.moved` was set on nearly every late tick.
+
+**The gap to 100k ticks/s.** Not met: the r30 boards run at 46.8k–51.0k ticks/s thread time (1.33–1.45× main),
+`dense` at 77.8k, so the r30 boards need another ~2×. The sample shows no single kernel above 16 %: the remaining
+time is spread over the grid build, the move, the scans, collision, pops and compaction. Next steps, in expected
+order of value:
+
+1. **Incremental grid**: most bloons stay in their cell between ticks; keep the cell lists and patch moved / removed /
+   spawned rows (the order inside a cell is by (d2e, -rbe, row), which changes only for rows that moved), instead of
+   a full counting sort and insertion sort per tick (~3.4 µs at park r30).
+2. **Compaction deferred or folded into the grid build** (the memmove of every column is ~0.8 µs at park r30), or
+   column storage that tolerates holes until the build.
+3. **Per-weapon cell lists** cached in `WeaponSt` (a tower does not move, so the cells inside its range are fixed;
+   only the rows change).
+4. **A multi-entry memo** (a few recent questions instead of one), for boards where slots of different towers
+   interleave.
+5. **Smaller task records**: `Task` is 1,632 bytes, and every projectile spawn writes and every collision reads one;
+   a small inline vector for `TCtx::path` and splitting cold fields would cut the memset / memmove under `emplace_back`.
+6. The per-bloon move (route point lookup and status speed) is at ~1.8 µs; a SIMD-friendly layout of the status speed
+   multipliers would be the next step there.
+
 ## 11. Bridge (wave 1: native set, no silent fallback, engine diff)
 
 **Per-tower native set (C2).** `bloonsim/fast/bridge.py` has `NATIVE_TOWER_TYPES: frozenset[str]` (empty until a
