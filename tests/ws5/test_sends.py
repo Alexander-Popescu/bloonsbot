@@ -101,12 +101,23 @@ def test_camo_regrow_offset_knob(new_match):
     assert quote(m.state, m.gd, 0, "BlueGroup1", True, False).modifiers_allowed
 
 
-def test_moab_class_never_camo(new_match):
+def test_moab_class_accepts_camo_regrow_at_the_base_price(new_match):
+    """[fix-sends] CalculateSetCost skips camo/regrow for types > 0xfff; the send is accepted (swamp trace: 17 ZOMGGroup1
+    with camo and regen)."""
     m = _static(new_match)
     set_round(m, 30)
     m.state.players[0].cash = 10_000.0
-    (res,) = _send(m, 0, SendBloons("MOABGroup1", camo=True))
-    assert not res.accepted and res.reason is RejectReason.MODIFIER_LOCKED
+    base = quote(m.state, m.gd, 0, "MOABGroup1", False, False).cost
+    (res,) = _send(m, 0, SendBloons("MOABGroup1", camo=True, regrow=True))
+    assert res.accepted and res.info["cost"] == base
+    assert m.state.players[0].cash == 10_000.0 - base
+
+
+def test_moab_class_toggles_still_need_their_unlock_round(new_match):
+    m = _static(new_match)
+    set_round(m, 11)
+    m.state.players[0].cash = 10_000.0
+    assert not quote(m.state, m.gd, 0, "MOABGroup1", True, False).modifiers_allowed
 
 
 def test_float32_cost_knob(new_match):

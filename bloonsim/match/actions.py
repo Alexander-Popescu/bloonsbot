@@ -190,7 +190,7 @@ class RejectReason(enum.Enum):
     ABILITY_NOT_READY = "ability_not_ready"
     ABILITIES_BLOCKED = "abilities_blocked"
     SEND_LOCKED = "send_locked"  # unlock round not reached
-    MODIFIER_LOCKED = "modifier_locked"  # camo / regrow not unlocked / MOAB-class
+    MODIFIER_LOCKED = "modifier_locked"  # camo / regrow not unlocked yet (MOAB-class sends accept them, no effect)
     QUEUE_FULL = "queue_full"
     POWER_NO_USES = "power_no_uses"
     POWER_NOT_READY = "power_not_ready"

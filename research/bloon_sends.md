@@ -36,6 +36,7 @@ There are no separate camo/regrow `.bloonset` files: camo and regrow are toggles
 
 Send-cost formula (from `CBloonSpawningScreen::CalculateSetCost(CGameRules const&, CBloonManager const&, SBloonSetInfo const&, bool regrow, bool camo)`):
 `cost = Cost × Πmods × (camo ? 2.2×Πcamo : 1) × (regrow ? 1.8×Πregrow : 1)`; camo/regrow terms skipped for MOAB-class.
+Note [fix-sends]: the toggles are global, so a MOAB-class send *can* be bought with camo/regrow on (Battles TV trace swamp: 17 ZOMGGroup1 with both): same price, the wave carries the flags, and the blimps get neither status (MOAB StatusImmunity lists Camo and Regen). Buying them that way changes nothing.
 Costs are floats (e.g. camo grouped blue = 92.4); affordability check is `cost ≤ cash` (`CheckAvailability`). Display rounding UNKNOWN.
 
 Camo/regrow do **not** change IncomeChange (`CalculateIncomeChange` has no camo/regrow inputs) → they lower eco-per-$.

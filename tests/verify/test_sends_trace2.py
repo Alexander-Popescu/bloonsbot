@@ -97,6 +97,31 @@ def test_sim_accepts_the_send_against_the_mirror(trace):
     assert [w.timer for w in sim] == pytest.approx([w["timer"] for w in real], abs=1e-6)
 
 
+@pytest.fixture(scope="module")
+def zomg_frame():
+    path = require_trace(trace_path(TRACE))
+    from bloonsim.trace.reader import Trace
+
+    for fr in Trace.open(path).frames(1):
+        if fr.slot == 1 and fr.tick == 31349:
+            return fr
+    raise AssertionError("frame 31349 missing")
+
+
+def test_trace_camo_regen_zomg_sends_spawn_plain_zomgs(zomg_frame):
+    """[fix-sends] ES §8.1: field 1 queues ZOMGGroup1 waves with camo=1 regen=1 (player 0 kept the toggles on); the
+    ZOMGs on the track carry neither Camo (0x800) nor Regen (0x400): MOAB-class StatusImmunity refuses them in
+    AddStatusEffect (@0x100172b53). The sim accepts such sends at the base price (test_match_economy)."""
+    from bloonsim.trace.view import bloon_name
+
+    q = _queue(zomg_frame)
+    assert q and all(bloon_name(w["bloon_type"]) == "ZOMG" and w["camo"] and w["regen"] for w in q)
+    zomgs = [b for b in zomg_frame.bloons if not b["removed"] and bloon_name(b["type"]) == "ZOMG"]
+    assert zomgs
+    for b in zomgs:
+        assert not {s["type"] for s in b["statuses"]} & {0x400, 0x800}
+
+
 def test_old_check_refused_it(trace):
     from bloonsim.match.actions import RejectReason, SendBloons
 

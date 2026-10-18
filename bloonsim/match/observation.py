@@ -177,13 +177,19 @@ def build_observation(ms: "MatchState", gd: "GameData", player: int, visibility:
         collectables=gate(visibility.opponent_collectables, _collectable_views(ms, opp)),  # type: ignore[arg-type]
         incoming_sends=_queue_views(ms, opp) + _in_flight_views(ms, player))
 
+    from bloonsim.match.sends import is_moab_class
+
     menu = []
     for d in gd.sends:
         q = quote(ms, gd, player, d.name, False, False)
         qc = quote(ms, gd, player, d.name, True, False)
         qr = quote(ms, gd, player, d.name, False, True)
-        menu.append(SendOption(bloonset=d.name, cost=q.cost, camo_cost=qc.cost if qc.modifiers_allowed else None,
-                               regrow_cost=qr.cost if qr.modifiers_allowed else None,
+        # [fix-sends] a MOAB-class send accepts the camo/regrow toggles but they change nothing (price, statuses):
+        # the menu lists no camo/regrow price for it
+        moab = is_moab_class(gd, d.bloon)
+        menu.append(SendOption(bloonset=d.name, cost=q.cost,
+                               camo_cost=qc.cost if qc.modifiers_allowed and not moab else None,
+                               regrow_cost=qr.cost if qr.modifiers_allowed and not moab else None,
                                income_change=q.income_change, unlocked=q.unlocked))
 
     rs = ms.round

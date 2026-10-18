@@ -515,8 +515,8 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
     if (ur < 0) ur = 0;
     bool unlocked = r.can_send_bloons && rnd >= ur;
     bool moab = sd.moab;
-    bool camo_ok = !moab && rnd >= r.camo_unlock_round;
-    bool regrow_ok = !moab && !r.disable_regen_bloons && rnd >= r.regen_unlock_round;
+    bool camo_ok = rnd >= r.camo_unlock_round;  // MOAB-class accepts the toggles (match.sends.quote)
+    bool regrow_ok = !r.disable_regen_bloons && rnd >= r.regen_unlock_round;
     bool allowed = (!a.camo || camo_ok) && (!a.regrow || regrow_ok);
     double m = 1.0;
     if (a.camo && !moab) m = f32(m * f32(r.camo_cost_mod));

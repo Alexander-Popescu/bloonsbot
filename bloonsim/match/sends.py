@@ -9,9 +9,10 @@
    latency later (``engine.spawning.enqueue_sent_wave``). No ``BloonSpawnTimeMul``/``GapMul`` is applied to sends.
 
 * cost = ``Cost * prod(general cost factors) * (camo ? CamoCostMod * prod(camo factors) : 1)
-  * (regrow ? RegenCostMod * prod(regrow factors) : 1)``. Camo/regrow are not offered for MOAB-class. [RE-BLOONS]
-  CONFIRMED float32 in the order of CalculateSetCost (``UnknownsConfig.send_cost_arithmetic = "float32"``).
-  The game itself ignores camo/regrow for MOAB-class prices; the sim rejects such a request (MODIFIER_LOCKED).
+  * (regrow ? RegenCostMod * prod(regrow factors) : 1)``. [RE-BLOONS] CONFIRMED float32 in the order of
+  CalculateSetCost (``UnknownsConfig.send_cost_arithmetic = "float32"``).
+* [fix-sends] CONFIRMED: a MOAB-class send accepts camo/regrow (the toggles are global): its price ignores them
+  (type > 0xfff) and its bloons get neither status (MOAB-class StatusImmunity lists Camo and Regen).
 * eco = ``IncomeChange * BloonSpawnIncomeMul * (MonkeyTown: x(1 + m) if IncomeChange >= 0 else x(1 - m)) * power
   factors`` ([RE-BLOONS] CONFIRMED float32 result of double math); camo/regrow don't change it. Monkey Town
   ownership: ``UnknownsConfig.monkey_town_upgrade`` (CONFIRMED MonkeyVillage path 0 tier >= 3).
@@ -118,8 +119,12 @@ def quote(ms: "MatchState", gd: "GameData", player: int, bloonset: str, camo: bo
 
     moab = is_moab_class(gd, d.bloon)
     camo_round, regrow_round = modifier_unlock_rounds(ms, gd)
-    camo_ok = not moab and rnd >= camo_round
-    regrow_ok = not moab and not rules.disable_regen_bloons and rnd >= regrow_round
+    # [fix-sends] the toggles are global (UpdateAvailability: round only); a MOAB-class send accepts them: the price
+    # skips them (CalculateSetCost: type <= 0xfff only, @0x1004b4543) and the Camo/Regen statuses that
+    # CBloonWave::SpawnBloon adds (@0x10034adb7 / @0x10034ade6) are refused by StatusImmunity (AddStatusEffect
+    # @0x100172b53). Swamp trace 31189-32826: 17 ZOMGGroup1 with camo and regen, the ZOMG (31348) has neither status.
+    camo_ok = rnd >= camo_round
+    regrow_ok = not rules.disable_regen_bloons and rnd >= regrow_round
     modifiers_allowed = (not camo or camo_ok) and (not regrow or regrow_ok)
 
     side = ms.sides[player]
