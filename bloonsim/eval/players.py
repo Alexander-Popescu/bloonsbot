@@ -108,7 +108,9 @@ class BestResponsePlayer(SearchPlayer):
         self.finder: KillFinder | None = None if mode else finder  # type: ignore[assignment]
         self.mode = mode or self.finder.name  # type: ignore[union-attr]
         scfg = preset("attack_only" if mode else "off")
-        kw: dict[str, Any] = dict(name=f"br-{self.mode}", base=base, base_rushes=False)
+        # no threat checks: the scripted power reflexes of the base strategy defend (vuln_finder off; with it on
+        # they would be replaced by a reaction policy that only threat thinks arm)
+        kw: dict[str, Any] = dict(name=f"br-{self.mode}", base=base, base_rushes=False, vuln_finder=False)
         if mode == "legacy":
             kw["kill_finder"] = False
         if mode and overrides:

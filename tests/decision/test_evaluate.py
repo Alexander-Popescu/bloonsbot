@@ -112,7 +112,7 @@ def test_best_response_modes(gd) -> None:
     kf = build_inner(player_spec(parse_spec("br,kill_finder_forks=8")[0][1], 6, 0, 0), gd)
     assert isinstance(kf, BestResponsePlayer) and kf.finder is None and kf.mode == "killfinder"
     assert kf.scfg.kill_finder and kf.scfg.attack and not kf.scfg.defence and kf.scfg.kill_finder_forks == 8
-    assert not kf.scfg.base_rushes
+    assert not kf.scfg.base_rushes and not kf.scfg.vuln_finder
     leg = build_inner(player_spec(parse_spec("br:legacy")[0][1], 6, 0, 0), gd)
     assert leg.mode == "legacy" and not leg.scfg.kill_finder
     gr = build_inner(player_spec(parse_spec("br:greedy")[0][1], 6, 0, 0), gd)
@@ -188,9 +188,11 @@ def test_ablation_pairs_identical_games(gd) -> None:
     cfg = EvalConfig(bot="search:off", opponent="easy", maps=("park",), seed=5, rounds=6, max_games=2, batch=2,
                      workers=2, sprt_stop=False, ablate="name=off")
     s = evaluate(cfg, gd)
-    ab = s["ablation"]
+    (ab,) = s["ablations"]
     assert ab["variant"] == "search:off,name=off"
     assert [_key(r) for r in s["records"]] == [_key(r) for r in ab["records"]]
+    s2 = evaluate(dataclasses.replace(cfg, ablate="name=off;base_rushes=0"), gd)
+    assert len(s2["ablations"]) == 2 and [_key(r) for r in s2["records"]] == [_key(r) for r in s["records"]]
     assert ab["pairs"]["d"] == 2 and ab["mean_score_diff"] == 0.0
     assert "Ablation" in to_markdown(s)
 

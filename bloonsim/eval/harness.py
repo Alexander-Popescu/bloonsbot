@@ -36,9 +36,9 @@ Randomisation (per game ``i``, all drawn from ``numpy.random.SeedSequence([seed,
 Outcomes of game ``i`` depend only on ``(seed, i)`` and the specs, never on the batch size or worker count; the
 SPRT is evaluated after each batch, so where it stops depends on ``batch`` (and ``max_games``).
 
-Ablation (``ablate="belief=ledger"``, ``"kill_finder=0"``, ``"checkpoint_reserve=1"``; decision-player bots only):
-every game is played twice, by the bot and by the bot with the ``SearchConfig`` overrides, on identical draws
-(seed, map, side, jitter, opponent). A pair is a win for the variant when it scored more on that game, a loss when
+Ablation (``ablate="vuln_finder=0;kill_finder=0"``, ``"belief=ledger"``, ``"checkpoint_reserve=1"``; decision-player
+bots only): every game is played by the bot and by each variant (the bot with that variant's ``SearchConfig``
+overrides; variants separated by ``;``) on identical draws (seed, map, side, jitter, opponent). A pair is a win for the variant when it scored more on that game, a loss when
 less, a draw when equal; the pair Elo, its interval and the SPRT are computed on the pairs (a paired comparison
 through a common opponent, not a direct match), plus the mean score difference with a normal 95% interval.
 
@@ -104,8 +104,8 @@ class EvalConfig:
     #: a best-response attempt "killed" the bot when the bot died within this many seconds of it
     kill_window_s: float = 60.0
     timeout_s: float | None = None
-    #: ablation: ``"key=value[,...]"`` SearchConfig overrides; every game is also played by the bot with them
-    #: (same seed, map, side, jitter, opponent) and the SPRT decides on the pairs
+    #: ablation: ``"key=value[,...]"`` SearchConfig overrides, several variants separated by ``;``; every game is
+    #: also played by each variant (same seed, map, side, jitter, opponent) and the SPRT decides on the pairs
     ablate: str | None = None
 
     @property
@@ -200,6 +200,9 @@ def parse_spec(text: str) -> list[tuple[str, dict[str, Any]]]:
 def player_spec(params: dict[str, Any], period: int, phase: int, delay: int) -> Any:
     from bloonsim.match.pool import PlayerSpec
 
+    if params.get("kind") == "search" and delay > 0:
+        # the decision player knows its own actuation delay (its reaction policy stamps actions that much later)
+        params = {**params, "preset": f"{params['preset']},react_stamp_ticks={delay}"}
     return PlayerSpec(factory=FACTORY, decision_period_ticks=period, decision_offset_ticks=phase,
                       reaction_delay_ticks=delay, params=tuple(sorted(params.items())))
 
@@ -419,34 +422,38 @@ def evaluate(cfg: EvalConfig, gd: Any = None, progress: Callable[[str], None] | 
     block = cfg.block
     batch = max(1, math.ceil(max(cfg.batch, 1) / block)) * block
     max_games = max(1, math.ceil(cfg.max_games / block)) * block
-    cfg_b = dataclasses.replace(cfg, bot=variant_spec(cfg.bot, cfg.ablate), ablate=None) if cfg.ablate else None
+    flags = [f.strip() for f in (cfg.ablate or "").split(";") if f.strip()]
+    cfg_bs = [dataclasses.replace(cfg, bot=variant_spec(cfg.bot, f), ablate=None) for f in flags]
     records: list[dict[str, Any]] = []
-    rec_b: list[dict[str, Any]] = []
+    rec_bs: list[list[dict[str, Any]]] = [[] for _ in cfg_bs]
     loadouts: dict[str, tuple[str, ...]] = {}
     t0 = time.perf_counter()
     decision = None
     while len(records) < max_games:
         n = min(batch, max_games - len(records))
         jobs, metas = build_jobs(cfg, gd, len(records), n, loadouts)
-        if cfg_b is not None:  # the same games (seed, map, side, jitter, opponent) with the flag flipped
-            jobs_b, _ = build_jobs(cfg_b, gd, len(records), n, loadouts)
-            jobs = jobs + jobs_b
+        for cb in cfg_bs:  # the same games (seed, map, side, jitter, opponent) with the flags flipped
+            jobs = jobs + build_jobs(cb, gd, len(records), n, loadouts)[0]
         outs = run_matches(jobs, workers=cfg.workers, gd=gd, check_fraction=cfg.check_fraction,
                            timeout=cfg.timeout_s)
         records.extend(make_record(cfg, m, o) for m, o in zip(metas, outs[:n]))
-        if cfg_b is not None:
-            rec_b.extend(make_record(cfg_b, m, o) for m, o in zip(metas, outs[n:]))
-            x = pair_wdl(records, rec_b)
-            what = "pairs (variant vs base)"
+        for k, cb in enumerate(cfg_bs):
+            rec_bs[k].extend(make_record(cb, m, o) for m, o in zip(metas, outs[n * (k + 1):n * (k + 2)]))
+        if cfg_bs:  # SPRT per variant on its pairs; stop when every variant is decided
+            xs = [(f, pair_wdl(records, rb)) for f, rb in zip(flags, rec_bs)]
+            ds = [cfg.sprt.decide(x) for _, x in xs]
+            decision = "all decided" if all(ds) else None
+            line = "; ".join(f"{f}: pairs {x.w}-{x.d}-{x.l} Elo {fmt_elo(elo(x))} LLR {cfg.sprt.llr(x):+.2f}"
+                             + (f" -> {d}" if d else "") for (f, x), d in zip(xs, ds))
+            xb = WDL.of([r["score"] for r in records])
+            line = f"base {xb.w}-{xb.d}-{xb.l} Elo {fmt_elo(elo(xb))}; " + line
         else:
             x = WDL.of([r["score"] for r in records])
-            what = "games"
-        decision = cfg.sprt.decide(x)
+            decision = cfg.sprt.decide(x)
+            line = (f"{x.w}-{x.d}-{x.l} Elo {fmt_elo(elo(x))}, LLR {cfg.sprt.llr(x):+.2f} "
+                    f"{cfg.sprt.bounds[0]:+.2f}..{cfg.sprt.bounds[1]:+.2f}" + (f" -> {decision}" if decision else ""))
         if progress is not None:
-            e = elo(x)
-            progress(f"[{time.perf_counter() - t0:7.1f}s] {len(records)} {what}: {x.w}-{x.d}-{x.l} "
-                     f"Elo {fmt_elo(e)}, LLR {cfg.sprt.llr(x):+.2f} {cfg.sprt.bounds[0]:+.2f}..{cfg.sprt.bounds[1]:+.2f}"
-                     + (f" -> {decision}" if decision else ""))
+            progress(f"[{time.perf_counter() - t0:7.1f}s] {len(records)} games: {line}")
         if decision and cfg.sprt_stop:
             break
     wall = time.perf_counter() - t0
@@ -454,18 +461,23 @@ def evaluate(cfg: EvalConfig, gd: Any = None, progress: Callable[[str], None] | 
             "batch": batch, "max_games": max_games, "workers": cfg.workers}
     out = summarize(cfg, records, wall_s=wall, meta=meta)
     out["records"] = records
-    if cfg_b is not None:
-        vs = summarize(cfg_b, rec_b, meta=meta)
-        x = pair_wdl(records, rec_b)
-        diffs = [b["score"] - a["score"] for a, b in zip(records, rec_b)]
-        mean = sum(diffs) / len(diffs)
-        sd = math.sqrt(sum((d - mean) ** 2 for d in diffs) / max(1, len(diffs) - 1))
-        half = Z95 * sd / math.sqrt(len(diffs))
-        out["ablation"] = {"flag": cfg.ablate, "variant": cfg_b.bot, "variant_summary": vs, "pairs": rate(x),
-                           "pair_elo": elo(x), "sprt": cfg.sprt.as_dict(x), "mean_score_diff": mean,
-                           "mean_score_diff_ci": [mean - half, mean + half], "records": rec_b}
-        out["games_per_s"] = 2 * len(records) / wall if wall > 0 else None
+    if cfg_bs:
+        out["ablations"] = [_ablation(cfg, f, cb, records, rb, meta) for f, cb, rb in zip(flags, cfg_bs, rec_bs)]
+        out["games_per_s"] = (1 + len(cfg_bs)) * len(records) / wall if wall > 0 else None
     return out
+
+
+def _ablation(cfg: EvalConfig, flag: str, cfg_b: EvalConfig, records: Sequence[dict[str, Any]],
+              rec_b: Sequence[dict[str, Any]], meta: dict[str, Any]) -> dict[str, Any]:
+    vs = summarize(cfg_b, rec_b, meta=meta)
+    x = pair_wdl(records, rec_b)
+    diffs = [b["score"] - a["score"] for a, b in zip(records, rec_b)]
+    mean = sum(diffs) / len(diffs)
+    sd = math.sqrt(sum((d - mean) ** 2 for d in diffs) / max(1, len(diffs) - 1))
+    half = Z95 * sd / math.sqrt(len(diffs))
+    return {"flag": flag, "variant": cfg_b.bot, "variant_summary": vs, "pairs": rate(x), "pair_elo": elo(x),
+            "sprt": cfg.sprt.as_dict(x), "mean_score_diff": mean, "mean_score_diff_ci": [mean - half, mean + half],
+            "records": list(rec_b)}
 
 
 def pair_wdl(base: Sequence[dict[str, Any]], variant: Sequence[dict[str, Any]]) -> WDL:
@@ -533,8 +545,7 @@ def to_markdown(s: dict[str, Any], title: str | None = None) -> str:
                         + (f", {100 * ex['attempt_success']:.0f}% of attempts killed"
                            if ex["attempt_success"] is not None else "") + "), "
                         f"families tried {ex['attempt_families']}."]
-    ab = s.get("ablation")
-    if ab:
+    for ab in s.get("ablations") or ():
         vs, ps = ab["variant_summary"], ab["sprt"]
         lo, hi = ab["mean_score_diff_ci"]
         lines += ["", f"**Ablation `{ab['flag']}`** (`{ab['variant']}` on the same {s['games']} games): variant vs "
