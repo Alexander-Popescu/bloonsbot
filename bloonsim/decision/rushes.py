@@ -710,7 +710,7 @@ def lattice_for_state(state: "MatchState", sender: int, gd: "GameData", *, cash:
         try:
             opts = tuple(sorted((k, tuple(v) if isinstance(v, (list, tuple)) else v) for k, v in kw.items()))
             key = (ck, view, rnd, pw, parse_spacings(spacing_options), opts)
-            hash(key)
+            _LATTICES.get(key)  # an unhashable option: TypeError, no memo
         except TypeError:
             key = None
     if key is not None:
@@ -791,7 +791,7 @@ def catalogue_key(state: "MatchState", sender: int, gd: "GameData") -> tuple | N
                int(sender), int(side.round.round), int(state.players[sender].send_unlock_reducers),
                u.send_cost_arithmetic, bool(u.camo_regrow_unlock_offset_applies), tuple(u.monkey_town_upgrade),
                bool(owns_monkey_town(state, gd, sender)), mk)
-        hash(key)
+        _CATALOGUES.get(key)  # an unhashable field: TypeError, not cacheable
         return key
     except (AttributeError, KeyError, IndexError, TypeError):
         return None
