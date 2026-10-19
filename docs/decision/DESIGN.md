@@ -743,11 +743,14 @@ code actually ran. Command: `tools/evaluate.py --bot search --opponent <opp> --a
 | Code | Opponent | games | W-D-L | score [95% CI] | Elo [95% CI] | bot deaths | load avg | wall |
 |---|---|---|---|---|---|---|---|---|
 | `319989b` (before `dec-react`) | `br` | 40 (games 0-39) | 12-0-28 | 30% [18, 45] | -147 [-263, -32] | 28/40 | 10-40 (mean ~20) | 2425 s |
+| `e698001` (`dec-react` + `dec-bound`) | `meta` | 50 | 22-0-28 | 44% [31, 58] | -42 [-138, +54] | 28/50 | 6-19 (mean ~10) | 1861 s |
 
 | Code | Opponent | variant | variant W-D-L | pairs (better / equal / worse) | pair Elo [95% CI] | mean score diff [95% CI] |
 |---|---|---|---|---|---|---|
 | `319989b` | `br` | `vuln_finder=0` | 27-0-13 | 17 / 21 / 2 | +137 [+23, +251] | +0.375 [+0.194, +0.556] |
 | `319989b` | `br` | `kill_finder=0` | 17-0-23 | 8 / 29 / 3 | +44 [-63, +150] | +0.125 [-0.035, +0.285] |
+| `e698001` | `meta` | `vuln_finder=0` | 29-0-21 | 11 / 35 / 4 | +49 [-47, +145] | +0.140 [-0.008, +0.288] |
+| `e698001` | `meta` | `kill_finder=0` | 22-0-28 | 7 / 36 / 7 | -0 [-95, +95] | +0.000 [-0.148, +0.148] |
 
 The `br` run was started on `319989b`, and main moved under it: `run_matches` spawns new workers per batch, so its
 fifth batch (games 40-49) ran the `3c6e668` decision code with `319989b` configs and is left out above (the
@@ -758,6 +761,13 @@ an attempt in 60 %; deaths cluster at rounds 19-23 (MOAB / BFB rushes with Bloon
 shipwreck 0-10, offside 8-2. **Finding: against `br` both legacy variants beat the defaults; with the
 vulnerability finder off the bot wins 27 of 40 instead of 12 (17 pairs better, 2 worse; the pair interval excludes
 zero).** Wall 2980 s for 50 x 3 games (0.050 games/s), load average 10-40 from other agents' runs.
+
+Against `meta` on `e698001` (started after both merges, main unchanged during the run; the harness stamps `0bb6fa2`,
+which is `e698001` plus a docs commit): 22-0-28, Elo -42 [-138, +54], SPRT undecided (LLR -1.38). Deaths cluster at
+round 19 (11) and round 32 (9); by cell park side 0 0-5, hydro_dam 1-9, shipwreck 2-8, offside 9-1, the_rift 7-3.
+Neither legacy variant is worse: `vuln_finder=0` again leans better (29-0-21, pairs 11 / 4, interval just covers
+zero), `kill_finder=0` is neutral (7 / 7). Compared with the 20-game `b104f9a` run below (10-0-10) the bot is not
+measurably different against `meta`. Wall 1861 s for 50 x 3 games (0.081 games/s).
 
 **Current decision player (commit `aa65031` = main `b104f9a` + harness; `search` = `SearchConfig()` defaults:
 kill finder, vulnerability finder with the reaction policy, belief "interval"), 20 games per opponent, seed 1**
