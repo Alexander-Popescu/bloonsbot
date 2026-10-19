@@ -1,0 +1,1303 @@
+{
+ "games": [
+  {
+   "index": 0,
+   "map": "park",
+   "side": 0,
+   "seed": 1016164991,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_m5d5"
+  },
+  {
+   "index": 1,
+   "map": "park",
+   "side": 1,
+   "seed": 1114088975,
+   "won": false,
+   "dead": true,
+   "end_round": 21,
+   "killer": "1xBFBSpaced1|allout|boost:first",
+   "killer_round": 20,
+   "killer_cost": 2500.0,
+   "br_cash": 2693,
+   "lethal_for_s": 7.7,
+   "last_think": 23521,
+   "planned": 2784,
+   "lenient": 2784,
+   "true_cash_at_think": 1986,
+   "belief_cash": [
+    0,
+    2847
+   ],
+   "last_text": "armed none; break:1xBFBSpaced1+2xLeadSpaced1+c+r|allout|boost:first:broken (4 failing) -> fix up:Monkey#14394.1->12 $500 held=False",
+   "last_exhausted": false,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "judged",
+   "rush_event": {
+    "first_spawn": 24248,
+    "event": 24251,
+    "reaction": null,
+    "waves_cost": 2500.0,
+    "first_leak": 26131
+   },
+   "class": "c",
+   "why": "shape judged not held at [23281, 23521] and the fix search found no holding purchase (5 thinks: no fix / held=False)",
+   "flags": [],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 2,
+   "map": "the_rift",
+   "side": 0,
+   "seed": 1381391840,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_m5d5"
+  },
+  {
+   "index": 3,
+   "map": "the_rift",
+   "side": 1,
+   "seed": 958438296,
+   "won": false,
+   "dead": true,
+   "end_round": 21,
+   "killer": "3xZebraSpaced1+15xWhiteSpaced1|allout|boost:mid",
+   "killer_round": 21,
+   "killer_cost": 1725.0,
+   "br_cash": 1867,
+   "lethal_for_s": 23.2,
+   "last_think": 25187,
+   "planned": 5901,
+   "lenient": 5901,
+   "true_cash_at_think": 1249,
+   "belief_cash": [
+    0,
+    5901
+   ],
+   "last_text": "armed none; break:40xPinkSpaced1|allout:dead (12 failing) -> no fix",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 24617,
+    "event": 25355,
+    "reaction": null,
+    "waves_cost": 3215.0,
+    "first_leak": 26383
+   },
+   "bot_kills": [
+    [
+     22779,
+     0
+    ]
+   ],
+   "class": "f",
+   "why": "killing shape not in the bot's lattice although affordable by the planned cash",
+   "flags": [
+    "bot lethal think(s) before br's order: [19067, 22747], bot kill orders 1",
+    "1 own kill order(s) before it cost br 0 lives",
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 4,
+   "map": "offside",
+   "side": 0,
+   "seed": 1295943086,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_m5d5"
+  },
+  {
+   "index": 5,
+   "map": "offside",
+   "side": 1,
+   "seed": 1772869752,
+   "won": false,
+   "dead": true,
+   "end_round": 19,
+   "killer": "1xZebraSpaced1+1xMOABSpaced1|allout|boost:first",
+   "killer_round": 18,
+   "killer_cost": 1625.0,
+   "br_cash": 991,
+   "lethal_for_s": 0.6,
+   "last_think": 20381,
+   "planned": 5543,
+   "lenient": 5543,
+   "true_cash_at_think": 991,
+   "belief_cash": [
+    0,
+    5543
+   ],
+   "last_text": "armed none; unresolved (4 of 12 plans unjudged: budget)",
+   "last_exhausted": true,
+   "last_evaluated": "8/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 21178,
+    "event": 21181,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": null
+   },
+   "class": "f",
+   "why": "killing shape not in the bot's lattice although affordable by the planned cash",
+   "flags": [
+    "last report exhausted (8/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 6,
+   "map": "shipwreck",
+   "side": 0,
+   "seed": 1555123227,
+   "won": false,
+   "dead": true,
+   "end_round": 22,
+   "killer": "19xWhiteSpaced1|allout|boost:mid",
+   "killer_round": 21,
+   "killer_cost": 1710.0,
+   "br_cash": 2001,
+   "lethal_for_s": 25.0,
+   "last_think": 25898,
+   "planned": 7295,
+   "lenient": 7295,
+   "true_cash_at_think": 1308,
+   "belief_cash": [
+    0,
+    7295
+   ],
+   "last_text": "armed none; break:40xPinkSpaced1|allout:dead (12 failing) -> no fix",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 25330,
+    "event": 26050,
+    "reaction": null,
+    "waves_cost": 3250.0,
+    "first_leak": 27806
+   },
+   "class": "f",
+   "why": "killing shape not in the bot's lattice although affordable by the planned cash",
+   "flags": [
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 7,
+   "map": "shipwreck",
+   "side": 1,
+   "seed": 1670395475,
+   "won": false,
+   "dead": true,
+   "end_round": 20,
+   "killer": "1xMOABSpaced1|allout|boost:first",
+   "killer_round": 19,
+   "killer_cost": 1500.0,
+   "br_cash": 1996,
+   "lethal_for_s": 5.7,
+   "last_think": 21832,
+   "planned": 5817,
+   "lenient": 5817,
+   "true_cash_at_think": 1346,
+   "belief_cash": [
+    0,
+    5817
+   ],
+   "last_text": "armed none; break:20xZebraSpaced1+20xPinkSpaced1|allout|boost:first:broken (6 failing) -> fix plan:22 $1200 held=True",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 22572,
+    "event": 22582,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": 23822
+   },
+   "class": "c",
+   "why": "a judged plan containing the killing order's MOABSpaced1 broke with no holding fix (t19292: 16xZebraSpaced1+4xMOABSpaced1|allout:dead)",
+   "flags": [
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 8,
+   "map": "hydro_dam",
+   "side": 0,
+   "seed": 105894130,
+   "won": false,
+   "dead": true,
+   "end_round": 19,
+   "killer": "1xMOABSpaced1|allout|boost:first",
+   "killer_round": 18,
+   "killer_cost": 1500.0,
+   "br_cash": 1847,
+   "lethal_for_s": 5.3,
+   "last_think": 21604,
+   "planned": 2866,
+   "lenient": 2866,
+   "true_cash_at_think": 1847,
+   "belief_cash": [
+    0,
+    2866
+   ],
+   "last_text": "armed none; break:1xMOABSpaced1+39xPinkSpaced1|allout|boost:first:broken (3 failing) -> fix up:Monkey#15504.0->10 $200 held=False",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 22211,
+    "event": 22216,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": 22978
+   },
+   "class": "g",
+   "why": "the bot's kill finder found a kill before br's order and no kill order followed",
+   "flags": [
+    "bot lethal think(s) before br's order: [20794], bot kill orders 0",
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 9,
+   "map": "hydro_dam",
+   "side": 1,
+   "seed": 594378188,
+   "won": false,
+   "dead": true,
+   "end_round": 19,
+   "killer": "2xZebraSpaced1+1xMOABSpaced1|allout|boost:first",
+   "killer_round": 18,
+   "killer_cost": 1750.0,
+   "br_cash": 3957,
+   "lethal_for_s": 0.5,
+   "last_think": 20320,
+   "planned": 5044,
+   "lenient": 5044,
+   "true_cash_at_think": 3957,
+   "belief_cash": [
+    0,
+    5044
+   ],
+   "last_text": "armed none; break:11xZebraSpaced1+2xMOABSpaced1|allout|boost:first:broken (2 failing) -> fix up:Monkey#13972.0->11 $200 held=False",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 21249,
+    "event": 21251,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": 22042
+   },
+   "class": "c",
+   "why": "shape judged not held at [20320, 20320] and the fix search found no holding purchase (3 thinks: no fix / held=False)",
+   "flags": [
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 10,
+   "map": "park",
+   "side": 0,
+   "seed": 425329176,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_m5d5"
+  },
+  {
+   "index": 11,
+   "map": "park",
+   "side": 1,
+   "seed": 1946937944,
+   "won": false,
+   "dead": true,
+   "end_round": 22,
+   "killer": "2xZebraSpaced1|allout",
+   "killer_round": 21,
+   "killer_cost": 250.0,
+   "br_cash": 597,
+   "lethal_for_s": 16.7,
+   "last_think": 24618,
+   "planned": 4104,
+   "lenient": 4104,
+   "true_cash_at_think": 847,
+   "belief_cash": [
+    0,
+    4104
+   ],
+   "last_text": "armed none; break:40xPinkSpaced1|allout:dead (13 failing) -> no fix [rush event t24618]",
+   "last_exhausted": true,
+   "last_evaluated": "13/13",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 24612,
+    "event": 24810,
+    "reaction": null,
+    "waves_cost": 2750.0,
+    "first_leak": 26282
+   },
+   "class": "c",
+   "why": "shape judged not held at [24618] and the fix search found no holding purchase (16 thinks: no fix / held=False)",
+   "flags": [
+    "last report exhausted (13/13, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 12,
+   "map": "the_rift",
+   "side": 0,
+   "seed": 1873272228,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_m5d5"
+  },
+  {
+   "index": 13,
+   "map": "the_rift",
+   "side": 1,
+   "seed": 597305605,
+   "won": false,
+   "dead": true,
+   "end_round": 21,
+   "killer": "1xBFBSpaced1|allout|boost:first",
+   "killer_round": 21,
+   "killer_cost": 2500.0,
+   "br_cash": 2940,
+   "lethal_for_s": 6.7,
+   "last_think": 24090,
+   "planned": 6426,
+   "lenient": 6426,
+   "true_cash_at_think": 2299,
+   "belief_cash": [
+    0,
+    6426
+   ],
+   "last_text": "armed none; break:1xBFBSpaced1+10xLeadSpaced1+c+r|allout|boost:first:dead (6 failing) -> fix plan:24 $4000 held=False",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 24602,
+    "event": 24610,
+    "reaction": null,
+    "waves_cost": 2500.0,
+    "first_leak": 25818
+   },
+   "class": "g",
+   "why": "the bot's kill finder found a kill before br's order and no kill order followed",
+   "flags": [
+    "bot lethal think(s) before br's order: [19066], bot kill orders 0",
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 14,
+   "map": "offside",
+   "side": 0,
+   "seed": 1880808240,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_m5d5"
+  },
+  {
+   "index": 15,
+   "map": "offside",
+   "side": 1,
+   "seed": 564476238,
+   "won": false,
+   "dead": true,
+   "end_round": 19,
+   "killer": "1xMOABSpaced1|allout|boost:first",
+   "killer_round": 18,
+   "killer_cost": 1500.0,
+   "br_cash": 1848,
+   "lethal_for_s": 5.7,
+   "last_think": 20512,
+   "planned": 4019,
+   "lenient": 4019,
+   "true_cash_at_think": 1147,
+   "belief_cash": [
+    0,
+    4055
+   ],
+   "last_text": "armed none; break:9xZebraSpaced1+2xMOABSpaced1|allout|boost:first:broken (2 failing) -> fix up:Monkey#15278.1->01 $250 held=False",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 21130,
+    "event": 21136,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": 22024
+   },
+   "class": "c",
+   "why": "a judged plan containing the killing order's MOABSpaced1 broke with no holding fix (t20032: 8xZebraSpaced1+2xMOABSpaced1|allout|boost:first:broken)",
+   "flags": [
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 16,
+   "map": "shipwreck",
+   "side": 0,
+   "seed": 1283224496,
+   "won": false,
+   "dead": true,
+   "end_round": 19,
+   "killer": "1xMOABSpaced1|allout|boost:first",
+   "killer_round": 18,
+   "killer_cost": 1500.0,
+   "br_cash": 1631,
+   "lethal_for_s": 5.2,
+   "last_think": 20122,
+   "planned": 4743,
+   "lenient": 4743,
+   "true_cash_at_think": 940,
+   "belief_cash": [
+    0,
+    4743
+   ],
+   "last_text": "armed target:First; break:11xZebraSpaced1+2xMOABSpaced1|allout|boost:first:broken (2 failing) -> no fix",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 20763,
+    "event": 20770,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": 22174
+   },
+   "class": "c",
+   "why": "a judged plan containing the killing order's MOABSpaced1 broke with no holding fix (t19642: 9xZebraSpaced1+2xMOABSpaced1|allout|boost:first:broken)",
+   "flags": [
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 17,
+   "map": "shipwreck",
+   "side": 1,
+   "seed": 1579477806,
+   "won": false,
+   "dead": true,
+   "end_round": 18,
+   "killer": "15xLeadGroup1|allout|boost:first",
+   "killer_round": 17,
+   "killer_cost": 3000.0,
+   "br_cash": 3680,
+   "lethal_for_s": 0.6,
+   "last_think": 19036,
+   "planned": 4576,
+   "lenient": 4576,
+   "true_cash_at_think": 2990,
+   "belief_cash": [
+    0,
+    4576
+   ],
+   "last_text": "armed none; break:40xZebraSpaced1|allout|boost:first:broken (5 failing) -> fix up:Bloonc#10638.0->11 $250 held=False",
+   "last_exhausted": true,
+   "last_evaluated": "11/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 19113,
+    "event": 19302,
+    "reaction": null,
+    "waves_cost": 800.0,
+    "first_leak": 20086
+   },
+   "class": "f",
+   "why": "killing shape not in the bot's lattice although affordable by the planned cash",
+   "flags": [
+    "last report exhausted (11/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 18,
+   "map": "hydro_dam",
+   "side": 0,
+   "seed": 933910527,
+   "won": false,
+   "dead": true,
+   "end_round": 21,
+   "killer": "1xBFBSpaced1|allout",
+   "killer_round": 20,
+   "killer_cost": 2500.0,
+   "br_cash": 2715,
+   "lethal_for_s": 25.1,
+   "last_think": 24969,
+   "planned": 7198,
+   "lenient": 7198,
+   "true_cash_at_think": 2067,
+   "belief_cash": [
+    0,
+    7198
+   ],
+   "last_text": "armed none; break:1xBFBSpaced1+3xCeramicSpaced1+c+r|allout:dead (7 failing) -> no fix [rush event t24969]",
+   "last_exhausted": true,
+   "last_evaluated": "13/13",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 25890,
+    "event": 25897,
+    "reaction": 25913,
+    "waves_cost": 1500.0,
+    "first_leak": 27885
+   },
+   "bot_kills": [
+    [
+     21961,
+     0
+    ]
+   ],
+   "class": "c",
+   "why": "shape judged not held at [24209, 24321, 24561] and the fix search found no holding purchase (14 thinks: no fix / held=False)",
+   "flags": [
+    "bot lethal think(s) before br's order: [20825, 21377], bot kill orders 1",
+    "1 own kill order(s) before it cost br 0 lives",
+    "last report exhausted (13/13, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 19,
+   "map": "hydro_dam",
+   "side": 1,
+   "seed": 285821184,
+   "won": false,
+   "dead": true,
+   "end_round": 19,
+   "killer": "1xMOABSpaced1|allout|boost:first",
+   "killer_round": 18,
+   "killer_cost": 1500.0,
+   "br_cash": 1703,
+   "lethal_for_s": 5.7,
+   "last_think": 21240,
+   "planned": 4374,
+   "lenient": 4374,
+   "true_cash_at_think": 1703,
+   "belief_cash": [
+    0,
+    4374
+   ],
+   "last_text": "armed none; break:10xZebraSpaced1+2xMOABSpaced1|allout|boost:first:broken (2 failing) -> fix new:Bloonchi $600 held=False",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 21844,
+    "event": 21846,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": 22608
+   },
+   "class": "c",
+   "why": "a judged plan containing the killing order's MOABSpaced1 broke with no holding fix (t20520: 30xZebraSpaced1+2xMOABSpaced1|allout|boost:first:broken)",
+   "flags": [
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 20,
+   "map": "park",
+   "side": 0,
+   "seed": 730992690,
+   "won": false,
+   "dead": true,
+   "end_round": 25,
+   "killer": "2xBFBGroup1|allout|boost:first",
+   "killer_round": 24,
+   "killer_cost": 5000.0,
+   "br_cash": 5906,
+   "lethal_for_s": 0.5,
+   "last_think": 31324,
+   "planned": 9855,
+   "lenient": 9855,
+   "true_cash_at_think": 5846,
+   "belief_cash": [
+    0,
+    9855
+   ],
+   "last_text": "armed none; break:1xZOMGSpaced1|allout:dead (4 failing) -> no fix",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 31494,
+    "event": 31498,
+    "reaction": null,
+    "waves_cost": 2500.0,
+    "first_leak": 32692
+   },
+   "class": "c",
+   "why": "shape judged not held at [28684, 29404, 29644] and the fix search found no holding purchase (11 thinks: no fix / held=False)",
+   "flags": [
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 21,
+   "map": "park",
+   "side": 1,
+   "seed": 1315587362,
+   "won": false,
+   "dead": true,
+   "end_round": 26,
+   "killer": "2xBFBGroup1|allout|boost:first",
+   "killer_round": 25,
+   "killer_cost": 5000.0,
+   "br_cash": 5417,
+   "lethal_for_s": 5.3,
+   "last_think": 34006,
+   "planned": 6506,
+   "lenient": 6506,
+   "true_cash_at_think": 4904,
+   "belief_cash": [
+    0,
+    6506
+   ],
+   "last_text": "armed none; break:2xBFBGroup1|allout|boost:first:broken (2 failing) -> fix up:Bloonc#51290.1->01 $300 held=False",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "judged",
+   "rush_event": {
+    "first_spawn": 34282,
+    "event": 34286,
+    "reaction": null,
+    "waves_cost": 2500.0,
+    "first_leak": 35566
+   },
+   "class": "c",
+   "why": "shape judged not held at [30606, 30846, 32806] and the fix search found no holding purchase (12 thinks: no fix / held=False)",
+   "flags": [
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 22,
+   "map": "the_rift",
+   "side": 0,
+   "seed": 152675979,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_m5d5"
+  },
+  {
+   "index": 23,
+   "map": "the_rift",
+   "side": 1,
+   "seed": 52851245,
+   "won": false,
+   "dead": true,
+   "end_round": 22,
+   "killer": "1xBFBSpaced1+1xLeadSpaced1|allout|boost:first",
+   "killer_round": 21,
+   "killer_cost": 2590.0,
+   "br_cash": 2666,
+   "lethal_for_s": 0.6,
+   "last_think": 25051,
+   "planned": 8450,
+   "lenient": 8450,
+   "true_cash_at_think": 2606,
+   "belief_cash": [
+    0,
+    8450
+   ],
+   "last_text": "armed none; break:1xBFBSpaced1+4xCeramicSpaced1+c+r|allout|boost:first:broken (6 failing) -> fix up:Monkey#13335.1->12 $500 held=False",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 25669,
+    "event": 25674,
+    "reaction": null,
+    "waves_cost": 2500.0,
+    "first_leak": 26815
+   },
+   "bot_kills": [
+    [
+     19059,
+     0
+    ]
+   ],
+   "class": "c",
+   "why": "a judged plan containing the killing order's BFBSpaced1 broke with no holding fix (t22356: 1xBFBSpaced1+3xLeadSpaced1+c+r|allout:dead)",
+   "flags": [
+    "bot lethal think(s) before br's order: [19024], bot kill orders 1",
+    "1 own kill order(s) before it cost br 0 lives",
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 24,
+   "map": "offside",
+   "side": 0,
+   "seed": 75930463,
+   "won": false,
+   "dead": true,
+   "end_round": 30,
+   "killer": "11xZebraSpaced1|allout|boost:mid",
+   "killer_round": 28,
+   "killer_cost": 1375.0,
+   "br_cash": 1412,
+   "lethal_for_s": 64.5,
+   "last_think": 40593,
+   "planned": 15832,
+   "lenient": 15832,
+   "true_cash_at_think": 884,
+   "belief_cash": [
+    0,
+    15832
+   ],
+   "last_text": "armed none; break:40xPinkSpaced1|allout:dead (13 failing) -> no fix [rush event t40593]",
+   "last_exhausted": true,
+   "last_evaluated": "13/13",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 37589,
+    "event": 40893,
+    "reaction": null,
+    "waves_cost": 14625.0,
+    "first_leak": null
+   },
+   "class": "f",
+   "why": "killing shape not in the bot's lattice although affordable by the planned cash",
+   "flags": [
+    "last report exhausted (13/13, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 25,
+   "map": "offside",
+   "side": 1,
+   "seed": 1144784322,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_m5d5"
+  },
+  {
+   "index": 26,
+   "map": "shipwreck",
+   "side": 0,
+   "seed": 1719730838,
+   "won": false,
+   "dead": true,
+   "end_round": 19,
+   "killer": "1xMOABSpaced1|allout|boost:first",
+   "killer_round": 18,
+   "killer_cost": 1500.0,
+   "br_cash": 1897,
+   "lethal_for_s": 6.8,
+   "last_think": 20503,
+   "planned": 4625,
+   "lenient": 4625,
+   "true_cash_at_think": 1148,
+   "belief_cash": [
+    0,
+    4625
+   ],
+   "last_text": "armed none; break:11xZebraSpaced1+2xMOABSpaced1|allout|boost:first:broken (2 failing) -> no fix",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 21130,
+    "event": 21133,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": 22288
+   },
+   "class": "c",
+   "why": "a judged plan containing the killing order's MOABSpaced1 broke with no holding fix (t20023: 9xZebraSpaced1+2xMOABSpaced1|allout|boost:first:dead)",
+   "flags": [
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 27,
+   "map": "shipwreck",
+   "side": 1,
+   "seed": 1832079351,
+   "won": false,
+   "dead": true,
+   "end_round": 21,
+   "killer": "2xZebraSpaced1|allout",
+   "killer_round": 21,
+   "killer_cost": 250.0,
+   "br_cash": 634,
+   "lethal_for_s": 21.5,
+   "last_think": 25160,
+   "planned": 6644,
+   "lenient": 6644,
+   "true_cash_at_think": 261,
+   "belief_cash": [
+    0,
+    6644
+   ],
+   "last_text": "armed none; break:40xPinkSpaced1|allout:dead (13 failing) -> no fix [rush event t25160]",
+   "last_exhausted": true,
+   "last_evaluated": "13/13",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 24962,
+    "event": 25424,
+    "reaction": null,
+    "waves_cost": 3000.0,
+    "first_leak": 26576
+   },
+   "class": "c",
+   "why": "shape judged not held at [24968, 25160] and the fix search found no holding purchase (15 thinks: no fix / held=False)",
+   "flags": [
+    "last report exhausted (13/13, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 28,
+   "map": "hydro_dam",
+   "side": 0,
+   "seed": 1303082243,
+   "won": false,
+   "dead": true,
+   "end_round": 19,
+   "killer": "1xZebraSpaced1+1xMOABSpaced1|allout|boost:first",
+   "killer_round": 18,
+   "killer_cost": 1625.0,
+   "br_cash": 1902,
+   "lethal_for_s": 0.5,
+   "last_think": 21517,
+   "planned": 1922,
+   "lenient": 1922,
+   "true_cash_at_think": 1270,
+   "belief_cash": [
+    0,
+    1922
+   ],
+   "last_text": "armed none; break:1xMOABSpaced1+15xPinkSpaced1|allout|boost:first:broken (2 failing) -> no fix",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 22387,
+    "event": 22392,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": 23197
+   },
+   "class": "c",
+   "why": "shape judged not held at [21272, 21517] and the fix search found no holding purchase (6 thinks: no fix / held=False)",
+   "flags": [
+    "1 exhausted reports read safe in the window",
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 29,
+   "map": "hydro_dam",
+   "side": 1,
+   "seed": 308415147,
+   "won": false,
+   "dead": true,
+   "end_round": 19,
+   "killer": "1xMOABSpaced1|allout|boost:first",
+   "killer_round": 18,
+   "killer_cost": 1500.0,
+   "br_cash": 1782,
+   "lethal_for_s": 8.0,
+   "last_think": 20880,
+   "planned": 3278,
+   "lenient": 3278,
+   "true_cash_at_think": 1782,
+   "belief_cash": [
+    0,
+    3306
+   ],
+   "last_text": "armed none; break:16xZebraSpaced1+1xMOABSpaced1|allout|boost:first:dead (2 failing) -> fix new:MonkeyAp $500 held=False",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 21482,
+    "event": 21488,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": 22264
+   },
+   "bot_kills": [
+    [
+     13272,
+     97
+    ]
+   ],
+   "class": "c",
+   "why": "a judged plan containing the killing order's MOABSpaced1 broke with no holding fix (t20400: 5xZebraSpaced1+1xMOABSpaced1|allout|boost:first:dead)",
+   "flags": [
+    "bot lethal think(s) before br's order: [13216], bot kill orders 1",
+    "counter-rush found 1x before the order (first t13248), sent 1x, dropped 0x",
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 30,
+   "map": "park",
+   "side": 0,
+   "seed": 613868751,
+   "won": false,
+   "dead": true,
+   "end_round": 21,
+   "killer": "1xBFBSpaced1|allout|boost:first",
+   "killer_round": 20,
+   "killer_cost": 2500.0,
+   "br_cash": 2967,
+   "lethal_for_s": 0.5,
+   "last_think": 24760,
+   "planned": 3105,
+   "lenient": 3105,
+   "true_cash_at_think": 2304,
+   "belief_cash": [
+    0,
+    3105
+   ],
+   "last_text": "armed none; break:1xBFBSpaced1|allout|boost:first:broken (6 failing) -> fix new:Bloonchi $600 held=False",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "judged",
+   "rush_event": {
+    "first_spawn": 25322,
+    "event": 25327,
+    "reaction": null,
+    "waves_cost": 2500.0,
+    "first_leak": 26951
+   },
+   "class": "c",
+   "why": "shape judged not held at [24270, 24515, 24760] and the fix search found no holding purchase (4 thinks: no fix / held=False)",
+   "flags": [
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 31,
+   "map": "park",
+   "side": 1,
+   "seed": 1475291323,
+   "won": true,
+   "dead": false,
+   "end_round": 25,
+   "class": "win",
+   "tag": "_m5d5"
+  },
+  {
+   "index": 32,
+   "map": "the_rift",
+   "side": 0,
+   "seed": 1347721058,
+   "won": true,
+   "dead": false,
+   "end_round": 21,
+   "class": "win",
+   "tag": "_m5d5"
+  },
+  {
+   "index": 33,
+   "map": "the_rift",
+   "side": 1,
+   "seed": 797236217,
+   "won": false,
+   "dead": true,
+   "end_round": 21,
+   "killer": "18xWhiteSpaced1|allout|boost:mid",
+   "killer_round": 21,
+   "killer_cost": 1620.0,
+   "br_cash": 1901,
+   "lethal_for_s": 23.2,
+   "last_think": 25187,
+   "planned": 5146,
+   "lenient": 5146,
+   "true_cash_at_think": 1270,
+   "belief_cash": [
+    0,
+    5146
+   ],
+   "last_text": "armed none; break:40xPinkSpaced1|allout:dead (12 failing) -> no fix",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 24614,
+    "event": 25331,
+    "reaction": null,
+    "waves_cost": 3215.0,
+    "first_leak": 26107
+   },
+   "bot_kills": [
+    [
+     22779,
+     56
+    ]
+   ],
+   "class": "f",
+   "why": "killing shape not in the bot's lattice although affordable by the planned cash",
+   "flags": [
+    "bot lethal think(s) before br's order: [22747], bot kill orders 1",
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 34,
+   "map": "offside",
+   "side": 0,
+   "seed": 622681305,
+   "won": false,
+   "dead": true,
+   "end_round": 30,
+   "killer": "1xBFBGroup1|allout",
+   "killer_round": 29,
+   "killer_cost": 2500.0,
+   "br_cash": 2722,
+   "lethal_for_s": 10.9,
+   "last_think": 41719,
+   "planned": 19284,
+   "lenient": 19284,
+   "true_cash_at_think": 2248,
+   "belief_cash": [
+    0,
+    19284
+   ],
+   "last_text": "armed none; break:40xLeadSpaced1+c+r|allout:dead (12 failing) -> no fix",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 41848,
+    "event": 41852,
+    "reaction": null,
+    "waves_cost": 2500.0,
+    "first_leak": 42160
+   },
+   "bot_kills": [],
+   "class": "f",
+   "why": "killing shape not in the bot's lattice although affordable by the planned cash",
+   "flags": [
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 35,
+   "map": "offside",
+   "side": 1,
+   "seed": 482288327,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_m5d5"
+  },
+  {
+   "index": 36,
+   "map": "shipwreck",
+   "side": 0,
+   "seed": 292326096,
+   "won": false,
+   "dead": true,
+   "end_round": 24,
+   "killer": "1xBFBGroup1+8xZebraSpaced1|allout|boost:first",
+   "killer_round": 23,
+   "killer_cost": 3500.0,
+   "br_cash": 2732,
+   "lethal_for_s": 0.6,
+   "last_think": 31162,
+   "planned": 17689,
+   "lenient": 17689,
+   "true_cash_at_think": 2732,
+   "belief_cash": [
+    0,
+    17689
+   ],
+   "last_text": "armed none; break:40xPinkSpaced1|allout|boost:mid:broken (11 failing) -> fix new:Bloonchi $600 held=False",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 31332,
+    "event": 31336,
+    "reaction": null,
+    "waves_cost": 2500.0,
+    "first_leak": 32272
+   },
+   "class": "c",
+   "why": "a judged plan containing the killing order's BFBGroup1 broke with no holding fix (t27664: 4xBFBGroup1|allout|boost:first:broken)",
+   "flags": [
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 37,
+   "map": "shipwreck",
+   "side": 1,
+   "seed": 296143693,
+   "won": false,
+   "dead": true,
+   "end_round": 21,
+   "killer": "1xMOABGroup1|allout|boost:first",
+   "killer_round": 20,
+   "killer_cost": 1500.0,
+   "br_cash": 1563,
+   "lethal_for_s": 6.7,
+   "last_think": 23639,
+   "planned": 7161,
+   "lenient": 7161,
+   "true_cash_at_think": 860,
+   "belief_cash": [
+    0,
+    7161
+   ],
+   "last_text": "armed none; break:1xBFBSpaced1+3xCeramicSpaced1+c+r|allout|boost:first:dead (10 failing) -> fix up:Monkey#17520.1->11 $250 held=False",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 23829,
+    "event": 23835,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": 24913
+   },
+   "class": "g",
+   "why": "the bot's kill finder found a kill before br's order and no kill order followed",
+   "flags": [
+    "bot lethal think(s) before br's order: [19383], bot kill orders 0",
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  },
+  {
+   "index": 38,
+   "map": "hydro_dam",
+   "side": 0,
+   "seed": 746714903,
+   "won": true,
+   "dead": false,
+   "end_round": 23,
+   "class": "win",
+   "tag": "_m5d5"
+  },
+  {
+   "index": 39,
+   "map": "hydro_dam",
+   "side": 1,
+   "seed": 1812497005,
+   "won": false,
+   "dead": true,
+   "end_round": 19,
+   "killer": "1xMOABSpaced1|allout|boost:first",
+   "killer_round": 19,
+   "killer_cost": 1500.0,
+   "br_cash": 1962,
+   "lethal_for_s": 5.8,
+   "last_think": 21725,
+   "planned": 2776,
+   "lenient": 2776,
+   "true_cash_at_think": 1352,
+   "belief_cash": [
+    0,
+    2776
+   ],
+   "last_text": "armed none; break:1xMOABSpaced1+39xPinkSpaced1|allout|boost:first:broken (2 failing) -> fix new:MonkeyAp $500 held=False",
+   "last_exhausted": true,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 22564,
+    "event": 22565,
+    "reaction": 22565,
+    "waves_cost": 1500.0,
+    "first_leak": 23327
+   },
+   "class": "c",
+   "why": "shape judged not held at [20243, 20339] and the fix search found no holding purchase (11 thinks: no fix / held=False)",
+   "flags": [
+    "last report exhausted (12/12, safe=False)"
+   ],
+   "tag": "_m5d5"
+  }
+ ],
+ "counts": {
+  "c": 18,
+  "f": 7,
+  "g": 3
+ }
+}
