@@ -44,9 +44,9 @@
   }
  },
  "leak_tolerance": {
-  "lives": [[0, 35], [10, 15], [13, 5], [22, 0]],
+  "lives": "0:35,10:15,13:5,22:0",
   "max": 1000,
-  "note": "lives a rush may take at a checkpoint round (entries [from_round, lives], the last entry with from_round <= round applies; never lives - 1); natural leaks of the no-rush baseline come on top. Read by the planner's checkpoint judge and the live vulnerability finder (SearchConfig.leak_tolerance = table). Leaks pay only through eco: the planner ranks eco advantage above lives lost within the tolerance"
+  "note": "lives a rush may take at a checkpoint round (\"from_round:lives,...\", the format of SearchConfig.leak_tolerance_lives; the last entry with from_round <= round applies; never lives - 1); natural leaks of the no-rush baseline come on top. Read by the planner's checkpoint judge and the live vulnerability finder (SearchConfig.leak_tolerance = table). Leaks pay only through eco: the planner ranks eco advantage above lives lost within the tolerance"
  },
  "fit": {
   "source": "defaults (no recorded Assault / Boosts Only match yet)",

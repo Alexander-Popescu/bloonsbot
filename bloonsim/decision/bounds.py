@@ -303,15 +303,29 @@ def tolerance_table(path: str | Path | None = None) -> dict[str, Any]:
     return dict(load_bounds(path)["leak_tolerance"])
 
 
-def leak_tolerance(rnd: int, lives: int, *, path: str | Path | None = None) -> int:
-    """Lives a rush may take at round ``rnd`` (the ``leak_tolerance.lives`` table: the last entry whose from-round
-    is <= ``rnd``), never more than ``max`` nor than ``lives - 1`` (a death is never tolerated)."""
+def parse_lives_table(spec: str) -> list[tuple[int, int]]:
+    """``"0:35,10:15,13:5,22:0"`` -> [(from_round, lives), ...] sorted by round."""
+    out = []
+    for item in str(spec).split(","):
+        item = item.strip()
+        if item:
+            r0, n = item.split(":", 1)
+            out.append((int(r0), int(n)))
+    if not out:
+        raise ValueError(f"empty leak tolerance table {spec!r}")
+    return sorted(out)
+
+
+def leak_tolerance(rnd: int, lives: int, *, table: str | None = None, path: str | Path | None = None) -> int:
+    """Lives a rush may take at round ``rnd``: ``table`` (a ``"from_round:lives,..."`` string, e.g. a config
+    override) else ``bounds.json`` ``leak_tolerance.lives``; the last entry whose from-round is <= ``rnd``, never
+    more than ``max`` nor than ``lives - 1`` (a death is never tolerated)."""
     t = tolerance_table(path)
-    table: Sequence[Sequence[int]] = t["lives"]
-    tol = int(table[0][1])
-    for r0, n in table:
-        if int(rnd) >= int(r0):
-            tol = int(n)
+    rows = parse_lives_table(table if table is not None else t["lives"])
+    tol = rows[0][1]
+    for r0, n in rows:
+        if int(rnd) >= r0:
+            tol = n
     return max(0, min(int(t.get("max", 1000)), tol, int(lives) - 1))
 
 
