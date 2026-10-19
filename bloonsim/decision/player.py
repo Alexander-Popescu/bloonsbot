@@ -182,6 +182,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         #: (tick, action) of this decision's reaction actions not yet handed to the match (simulator path; the early
         #: path has them pending in the match): stamped into every belief state of the decision (I2)
         self._react_now: tuple[tuple[int, Any], ...] = ()
+        #: purchase cost of this decision's reaction actions (I3: the kill think's cash leaves it out)
+        self._react_spend = 0.0
+        #: (tick, cost, kind) of every purchase issued (the last 30 s): the cash a kill think's funding lost by the
+        #: time its order is created (I3)
+        self._spend_log: list[tuple[int, float, str]] = []
         #: the kill gate (``kill_gate`` "cheapest": killfinder.KillGate), the pending kill waiting for one payout
         #: (``kill_pending_reserve``) and the per-match counts of due kill thinks run / skipped (by reason)
         self._kill_gate: Any = None
@@ -271,6 +276,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         react: list[Any] = []
         early = False
         self._react_now = ()
+        self._react_spend = 0.0
+        react_costs: list[float] = []
         if self.searching:
             try:
                 self._apply_due(obs)
@@ -278,6 +285,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 # on this decision (the policy saw the wave: no think is waited for); 2. the vulnerability re-check
                 # against the wave on the field; 3. the kill think on the opponent's lowered cash
                 react = self._react(obs)  # before the think: the forks copy the policy's memory as of now
+                if react:  # what the reaction's purchases cost (I3: out of this decision's kill think and budget)
+                    towers = {t.id: t for t in self._my_towers(obs)}
+                    react_costs = [float(self._action_cost(obs, a, towers) or 0.0) for a in react]
+                    self._react_spend = sum(react_costs)
                 if react and self.early_submit is not None:
                     # a live runner takes the reaction now, before the thinks spend their wall time (in the
                     # simulator the match waits for act, so the actions apply at this tick either way)
@@ -313,7 +324,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if self.reactions is not None and self.searching:
             # the reaction policy replaces the scripted power reflexes (one policy for forks and play, B3); while
             # it responds to a rush, eco and builds pause (the forks assume no other spending)
-            out.extend(_Pending(a, obs.tick, "react") for a in react)
+            costs = react_costs if len(react_costs) == len(react) else [0.0] * len(react)
+            out.extend(_Pending(a, obs.tick, "react", cost=c) for a, c in zip(react, costs))
+            budget.spend(sum(costs))  # the reaction's purchases go first (they are stamped first)
             responding = self.reactions.responding_at(obs.tick)
         else:
             self._powers(obs, out)
@@ -331,6 +344,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self._eco(obs, budget, out)
         self._bananas(obs, out)
         self._pending.extend(out)
+        log = self._spend_log
+        log.extend((obs.tick, float(p.cost), p.kind) for p in out if p.cost > 0)
+        if log and log[0][0] < obs.tick - 1800:
+            self._spend_log = [x for x in log if x[0] >= obs.tick - 1800]
         self.stats["issued"] += len(out)
         for p in out:
             self.stats["by_kind"][p.kind] = self.stats["by_kind"].get(p.kind, 0) + 1
@@ -459,7 +476,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         ev = event is not None and cfg.kill_finder  # a rush event: the opponent just spent, think now
         if (cfg.attack and (ev or not self._kill_busy) and self._kill is None and obs.round >= cfg.kill_from_round
                 and (ev or obs.tick >= self._next_kill)):
-            cash = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
+            # our cash: pending purchases and this decision's reaction purchases left out (I3: a buy reaction issued in
+            # this act is not pending yet)
+            cash = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending) - self._react_spend
             sig = self._kill_signature(obs, cash)
             gate = None
             st = self.kill_gate_stats
@@ -787,6 +806,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._counter = None
             return
         if c["verified"] and c["verified_at"] is not None and c["verified_at"] < obs.tick:
+            why = self._kill_unaffordable(obs, res)
+            if why:  # I3: the event's fix / reaction purchases since the kill think took its cash
+                self._counter = None
+                self._drop_kill(obs, res.best.plan.key, f"counter-rush unaffordable ({why})")
+                return
             self._kill = self._order_from_plan(res.best.plan, obs.tick)
             self.kill_gate_stats["sent"] += 1
             margin = (f"defence {c.get('mode') or 'held'}, worst case {c.get('lives_left')} lives left, margin "
@@ -1110,7 +1134,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         cost = float(res.best.cost)
         f = res.funding or {}
         st = self.kill_gate_stats
+        why = self._kill_unaffordable(obs, res)
+        if why:  # I3: what was bought since the think (a fix, a reaction) or a boost now gone: re-think instead
+            self._drop_kill(obs, plan.key, why)
+            return
+        spent = self._spent_since(res.tick)
         avail_now = f.get("avail_now")
+        if avail_now is not None:
+            avail_now = float(avail_now) - spent
         if avail_now is None or cost <= float(avail_now) + 1e-9:
             self._kill = self._order_from_plan(plan, obs.tick)
             st["sent"] += 1
@@ -1118,7 +1149,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return
         short = cost - float(avail_now)
         if (self.scfg.kill_pending_reserve and f.get("payout_tick") is not None
-                and cost <= float(f.get("avail_payout", 0.0)) + 1e-9 and not f.get("sells")):
+                and cost <= float(f.get("avail_payout", 0.0)) - spent + 1e-9 and not f.get("sells")):
             pay = int(f["payout_tick"])
             self._kill_pending = {"plan": plan, "cost": cost, "shortfall": short, "created": obs.tick,
                                   "payout_tick": pay, "sig": self._kill_pending_sig(obs),
@@ -1139,6 +1170,44 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         st["sent_sell"] += 1 if ids else 0
         self.orders.append(f"t{obs.tick} r{obs.round} kill {plan.key} ${cost:.0f} selling {len(ids)} eco towers "
                            f"(${sold:.0f}, short ${short:.0f})")
+
+    def _spent_since(self, tick: int) -> float:
+        """Cash committed to purchases issued after a think at ``tick`` (its own decision's reaction purchases are
+        already out of the think's cash: I3)."""
+        return sum(c for t, c, k in self._spend_log if t > tick or (t == tick and k != "react"))
+
+    def _kill_unaffordable(self, obs: "Observation", res: Any) -> str:
+        """Why a kill think's result can no longer be sent as planned when its order is created ("" = it can): its
+        Bloon Boost is gone, or the purchases issued since the think (a defence fix, a reaction buy, the plan's
+        steps) took the cash its funding counted on (``res.funding``: cash + the horizon's payouts + the sells; the
+        cash now less pending purchases without one). A partial rush would face a reaction modelled against the
+        whole plan (I3, REVIEW_CORRECTNESS_2026-10-19)."""
+        plan = res.best.plan
+        cost = float(res.best.cost)
+        if plan.boost_index() is not None:
+            pv = self._power_views(obs).get(self.cfg.power_names.bloon_boost)
+            if pv is None or pv.uses_left <= 0:
+                return "its Bloon Boost is no longer available"
+        f = res.funding or {}
+        if f.get("avail_now") is not None:
+            spent = self._spent_since(res.tick)
+            avail = max(float(f["avail_now"]), float(f.get("avail_payout") or 0.0) if self.scfg.kill_pending_reserve
+                        and not f.get("sells") else 0.0)
+            avail += sum(float(v) for _, v in f.get("sells") or ()) - spent
+            if cost > avail + 1e-6:
+                return f"${spent:.0f} spent since the think at t{res.tick}: ${avail:.0f} of its funding left"
+            return ""
+        free = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
+        if cost > free + 1e-6:
+            return f"free cash ${free:.0f}"
+        return ""
+
+    def _drop_kill(self, obs: "Observation", key: str, why: str) -> None:
+        """An unaffordable kill result: dropped, and the next decision thinks again (I3)."""
+        self.kill_gate_stats["dropped_unaffordable"] = self.kill_gate_stats.get("dropped_unaffordable", 0) + 1
+        self.orders.append(f"t{obs.tick} r{obs.round} kill dropped {key}: {why}; re-think")
+        self._kill_sig = None
+        self._next_kill = obs.tick
 
     def _kill_pending_sig(self, obs: "Observation") -> tuple:
         """What releases a pending kill: the opponent's board, lives and powers used (not their cash bound, which

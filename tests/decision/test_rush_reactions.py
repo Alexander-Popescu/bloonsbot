@@ -356,6 +356,47 @@ def test_counter_rush_waits_for_the_verdict(gd):
         assert recs[0]["kill_ready"] <= tick
 
 
+@pytest.mark.needs_game_data
+def test_kill_orders_rechecked_for_affordability(gd):
+    """I3 (REVIEW_CORRECTNESS_2026-10-19): the kill think's cash leaves this decision's reaction purchases out (a
+    buy reaction issued in the same act is not pending yet), and a verified counter-rush whose funding a purchase
+    issued since its think took (the event's fix) is dropped and re-thought, never sent as a trickle."""
+    from types import SimpleNamespace
+
+    from bloonsim.decision.forkpool import CycleBudget
+    from bloonsim.decision.killfinder import GateCheck
+    from bloonsim.match.observation import build_observation
+
+    p, plan = _counter_run(gd, seconds=1.0)
+    ms = p._match.state
+    obs = build_observation(ms, gd, ME, ms.config.visibility[ME], ms.tick)
+    seen: list = []
+    p._kill_gate_check = lambda o, b, cash: (seen.append(cash), GateCheck(False, "cash"))[1]
+    p._cycle = CycleBudget()
+    p._kill, p._kill_busy, p._next_kill, p._pending, p._counter = None, False, 0, [], None
+    p._react_spend = 200.0
+    p._kill_step(obs)
+    assert seen and seen[0] == pytest.approx(float(obs.me.cash) - 200.0)
+
+    assert plan.boost_index() is None
+    res = SimpleNamespace(tick=obs.tick - 30, best=SimpleNamespace(plan=plan, cost=plan.cost), kill=True,
+                          funding={"avail_now": plan.cost + 50.0, "cash": plan.cost + 50.0})
+
+    def counter():
+        return {"res": res, "event": SimpleNamespace(first_tick=obs.tick - 60, tick=obs.tick - 30), "rec": None,
+                "expires": obs.tick + 600, "verified": True, "verified_at": obs.tick - 6, "mode": "held",
+                "lives_left": 100}
+
+    p._spend_log = [(obs.tick - 12, 300.0, "upgrade")]  # a fix bought after the kill think
+    p._kill, p._counter = None, counter()
+    p._counter_step(obs)
+    assert p._kill is None and p._counter is None and "kill dropped" in p.orders[-1], p.orders[-3:]
+    p._spend_log = []
+    p._counter = counter()
+    p._counter_step(obs)
+    assert p._kill is not None and p._kill.label == plan.key, p.orders[-3:]
+
+
 def _no_tolerance(gd, my_lives, defended):
     """No leak tolerance (and no fix buys within reach): the field is never held within the tolerance."""
     ms = _board(gd, 6, my_cash=2500.0, opp_cash=900.0, opp_lives=10, defended=defended, opp_board="chip+wiz",
