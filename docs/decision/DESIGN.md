@@ -478,6 +478,29 @@ of one `find_kill` / `find_vulnerabilities` think (11-16 / 16-24 forks consumed,
 | offside r22 | batch forks / 0.1 s | 0.75 | 0.71 | 2.68 | 4.03 | 5.96 |
 | | kill / threat think s | 1.96 / 1.90 | 2.04 / 2.06 | 0.61 / 0.97 | 0.45 / 0.52 | 0.19 / 0.43 |
 
+**Re-measured** (2026-10-18 22:11, main `4ef0dc6` = code `e698001`, after the native Observation path and C4b;
+`tools/bench_forkpool.py boards 0,4,8`, `docs/decision/results/forkpool_boards.json` now holds this run, the first one
+is in git history; load average 16-35 during the run, mean ~23, other agents' pools running). Same boards, same forks:
+mean fork ticks, forks consumed, verdicts and budgets are identical to the first run and across worker counts.
+
+| board | | 0 (in-process) | 4 | 8 | batch × vs first run (0 / 4 / 8) |
+|---|---|---|---|---|---|
+| park r13 | batch forks / 0.1 s | 3.49 | 10.56 | 12.89 | 2.8 / 3.1 / 2.2 |
+| | kill / threat think s | 0.19 / 0.54 | 0.17 / 0.37 | 0.25 / 0.33 | |
+| park r22 | batch forks / 0.1 s | 2.56 | 7.28 | 12.34 | 3.0 / 2.6 / 2.6 |
+| | kill / threat think s | 0.51 / 0.39 | 0.23 / 0.19 | 0.14 / 0.10 | |
+| offside r13 | batch forks / 0.1 s | 3.12 | 9.15 | 17.18 | 3.2 / 2.7 / 3.0 |
+| | kill / threat think s | 0.39 / 0.39 | 0.19 / 0.19 | 0.16 / 0.17 | |
+| offside r22 | batch forks / 0.1 s | 2.31 | 7.44 | 11.86 | 3.1 / 2.8 / 2.9 |
+| | kill / threat think s | 0.58 / 0.63 | 0.24 / 0.44 | 0.19 / 0.25 | |
+
+The executor's throughput rose 2.2-3.2× on every board and worker count (a fork is ~3× cheaper on the engine: C4b
+and the native paths since the first run), in-process thinks take 0.19-0.63 s instead of 0.53-1.96 s, and 8 workers
+now give 12-17 forks per 0.1 s (more than 16 workers did before) with thinks of 0.10-0.33 s. Scaling over in-process:
+2.8-3.2× on 4 workers, 3.7-5.5× on 8 (load ~23). Transfer unchanged (40-53 KB, 1.5-2.1 ms pickle, 1.4-1.8 ms
+unpickle + Rollout); speculation wasted 37 / 104 of 369 / 436 jobs on 4 / 8 workers (10 / 24 %). The bullets below
+describe the first run.
+
 * **Transfer**: the base is 40-53 KB pickled; 1.6-2.1 ms to pickle in the parent (up to 6 ms with all cores busy),
   1.4-1.9 ms to unpickle and build the strict base Rollout in a worker (up to 5 ms busy): about the cost of 1/40 of
   one fork, once per worker per think. A job is a few KB. Pool start-up (16 spawn workers, GameData pickled once):
