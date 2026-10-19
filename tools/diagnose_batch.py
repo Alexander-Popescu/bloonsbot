@@ -153,11 +153,40 @@ def classify(s: dict[str, Any]) -> dict[str, Any]:
                              "waves_cost": e0["cost"], "first_leak": lt[0] if lt else None}
         if e0["reaction_tick"] is not None and lt and e0["reaction_tick"] > lt[0]:
             flags.append("reaction after the first leak")
+    # earlier orders whose sends were still queued: the bot's belief sees only the head of its send queue
+    if rp is not None and not rp.get("error"):
+        tn = ((rp.get("true") or {}).get("no_rush") or {}).get("lost") or 0
+        bn = ((rp.get("belief") or {}).get("no_rush") or {}).get("lost") or 0
+        if tn > bn + 10:
+            flags.append(f"queued sends invisible to the belief: no-rush fork loses {tn} on the true state vs {bn} "
+                         f"on the belief")
+    cr = s.get("counter_rush") or {}
+    found_before = [t for t in cr.get("found", []) if t < T]
+    sent_before = [t for t in cr.get("sent", []) if t < T]
+    if found_before:
+        flags.append(f"counter-rush found {len(found_before)}x before the order (first t{found_before[0]}), sent "
+                     f"{len(sent_before)}x, dropped {len([t for t in cr.get('dropped', []) if t < T])}x")
+    kres = s.get("bot_kill_results")
+    if kres is None:  # older files: from the order log and br's leaks
+        kres = []
+        for o in s.get("bot_orders_all", []):
+            p = o.split()
+            if len(p) >= 4 and p[2] == "kill":
+                t0 = int(p[0][1:])
+                kres.append({"tick": t0, "br_lives_lost_60s": sum(n for (t, _r, n) in s.get("br_leaks", [])
+                                                                   if t0 <= t <= t0 + 60 * TPS)})
+    failed_kills = [k2 for k2 in kres if k2["tick"] < T and k2["br_lives_lost_60s"] == 0]
+    if kres:
+        out["bot_kills"] = [(k2["tick"], k2["br_lives_lost_60s"]) for k2 in kres if k2["tick"] < T]
+    if failed_kills:
+        flags.append(f"{len(failed_kills)} own kill order(s) before it cost br 0 lives")
     # primary class
     cls, why = "other", ""
     planned = out.get("planned")
-    if own_lethal and not own_orders:
+    if (own_lethal or found_before) and not own_orders:
         cls, why = "g", "the bot's kill finder found a kill before br's order and no kill order followed"
+    elif found_before and not sent_before and not [o for o in own_orders if int(o.split()[0][1:]) >= found_before[0]]:
+        cls, why = "g", "a counter-rush was found before br's order and never sent (no survive verdict)"
     elif seen_broken and nofix:
         cls, why = "c", (f"shape judged not held at {[x[0] for x in seen_broken][:3]} and the fix search found no "
                          f"holding purchase ({len(nofix)} thinks: no fix / held=False)")
@@ -165,9 +194,9 @@ def classify(s: dict[str, Any]) -> dict[str, Any]:
                                                          "unjudged"):
         cls, why = "h", "last report exhausted with the killing shape unjudged"
     elif seen_held:
-        if rp is not None and (rp.get("belief") or {}).get("armed_now", {}).get("verdict") == "held" and \
+        if rp is not None and (rp.get("true") or {}).get("armed_now", {}).get("verdict") == "held" and \
                 (rp.get("match_lost_by_end") or 0) > (rp.get("tolerance") or 0):
-            cls, why = "e", "finder (belief fork) held br's actual sends; the match leaked"
+            cls, why = "e", "the true-state fork of br's actual sends (policy only) held; the match leaked"
         else:
             cls, why = "d", "the shape was judged held; the match lost (reaction timing / live behaviour)"
     elif seen_broken:

@@ -156,7 +156,8 @@ class Diag:
     """One pass over the game (see the module docstring)."""
 
     def __init__(self, args: argparse.Namespace, gd: Any, job: Any, meta: Any, *, oracle: bool = False,
-                 attempts: list[dict[str, Any]] | None = None) -> None:
+                 attempts: list[dict[str, Any]] | None = None,
+                 decomp_targets: list[dict[str, Any]] | None = None) -> None:
         self.args, self.gd, self.job, self.meta = args, gd, job, meta
         self.b = meta.bot_side
         self.o = 1 - self.b
@@ -176,6 +177,11 @@ class Diag:
         self._pre_dec: dict[int, int] = {}  # attempt tick -> the bot's last decision tick before it (pass 2)
         self.vuln_reports: list[dict[str, Any]] = []  # every VulnReport of the bot (find_vulnerabilities wrapper)
         self._in_oracle = False
+        self.actions_log: list[tuple[int, int, int, Any]] = []  # (decision tick, apply tick, player, action)
+        self.kill_actions: list[tuple[int, int, Any, str]] = []  # (apply tick, player, action, kill order label)
+        self.decomp_targets: list[dict[str, Any]] = decomp_targets or []
+        self.decomps: dict[int, dict[str, Any]] = {}
+        self.hook: Any = None
 
     # -- the loop (bloonsim.match.pool._play with hooks) --
     def play(self) -> dict[str, Any]:
@@ -223,8 +229,11 @@ class Diag:
             vfmod.find_vulnerabilities = orig
 
     def _loop(self, r: Any, slots: Any, vis: Any, targets: list[int], t_wall: float) -> dict[str, Any]:
+        dec_targets = {x["tick"]: x for x in self.decomp_targets}
         while not r.over:
             t = r.tick
+            if t in dec_targets and t not in self.decomps:
+                self._decompose(dec_targets[t])
             if any(t >= s.next_decision_tick for s in slots):
                 for i, s in enumerate(slots):
                     if t < s.next_decision_tick:
@@ -242,11 +251,15 @@ class Diag:
                                     self._replay_attempt(T, obs)
                                 finally:
                                     self._in_oracle = False
+                    if self.hook is not None:
+                        self.hook(self, i, t, obs)  # tooling hook (tools/diag_kill_repro.py); must not mutate
                     pre = self._pre(i, obs)
                     acts = s.player.act(obs)
                     at = t + max(0, s.reaction_delay_ticks)
                     for a in acts:
                         r.submit(i, a, at_tick=at)
+                        self.actions_log.append((t, at, i, a))
+                    self._log_kill_actions(i, acts, at, pre)
                     self._post(i, obs, acts, at, pre)
                     s.next_decision_tick = t + max(1, s.decision_period_ticks)
             nxt = min(s.next_decision_tick for s in slots)
@@ -254,6 +267,55 @@ class Diag:
         oc = r.outcome()
         return {"winner": oc.winner, "reason": oc.reason, "end_tick": oc.tick, "end_round": oc.round,
                 "lives": list(oc.lives), "state_hash": r.state_hash(), "wall_s": round(time.perf_counter() - t_wall, 1)}
+
+    # -- kill orders: the actions each player submitted for them, and the decomposition forks --
+    def _log_kill_actions(self, i: int, acts: Any, at: int, pre: dict[str, Any]) -> None:
+        from bloonsim.match.actions import ActivatePower, SendBloons
+
+        inner = _inner(self.slots[i])
+        orders = getattr(inner, "orders", ())
+        new_orders = orders[pre["orders"]:]
+        k = getattr(inner, "_kill", None) or pre["kill"]
+        if k is None and not any(" kill " in o for o in new_orders):
+            return
+        label = k.label if k is not None else next(o.split()[3] for o in new_orders if " kill " in o)
+        for a in acts or ():
+            if isinstance(a, SendBloons) or (isinstance(a, ActivatePower) and "Bloon" in str(a.power)
+                                             and "Boost" in str(a.power)):
+                self.kill_actions.append((at, i, a, label))
+
+    def _decompose(self, tg: dict[str, Any]) -> None:
+        """Fork the true state at the tick a kill order was created (before any decision at that tick) and replay
+        from the pass-1 action log: (1) the attacker's kill actions only (the defender passive: what both finders'
+        forks assume, minus reactions), (2) plus the defender's power activations, (3) plus every defender action
+        (its builds, upgrades, sells, sends: the live play the forks do not model), (4) every action of both
+        players (= the match; sanity). Defender lives lost by the horizon in each."""
+        from bloonsim.match.actions import ActivatePower
+
+        T, att = tg["tick"], tg["attacker"]
+        dfd = 1 - att
+        kill = [(at, a) for (at, a) in tg["actions"]]
+        if not kill:
+            return
+        end = min(max(at for at, _ in kill) + int(self.args.replay_window_s * TPS), tg.get("end", 10 ** 9))
+        log = [(dec, at, p, a) for (dec, at, p, a) in tg["log"] if dec >= T and at <= end]
+        variants = {
+            "kill_only": [(at, att, a) for at, a in kill],
+            "plus_def_powers": [(at, att, a) for at, a in kill]
+            + [(at, p, a) for (_d, at, p, a) in log if p == dfd and isinstance(a, ActivatePower)],
+            "plus_def_all": [(at, att, a) for at, a in kill] + [(at, p, a) for (_d, at, p, a) in log if p == dfd],
+            "full_match": [(at, p, a) for (_d, at, p, a) in log],
+        }
+        out: dict[str, Any] = {"tick": T, "attacker": "bot" if att == self.b else "br", "label": tg["label"],
+                               "end_tick": end, "lives0": int(self.r.lives(dfd))}
+        for name, acts in variants.items():
+            rr = self.r.clone()
+            for at, p, a in sorted(acts, key=lambda x: x[0]):
+                rr.submit(p, a, at_tick=max(at, rr.tick))
+            while not rr.over and rr.tick < end:
+                rr.step(min(600, end - rr.tick))
+            out[name] = {"lost": int(out["lives0"] - rr.lives(dfd)), "dead": bool(rr.game_over(dfd))}
+        self.decomps[T] = out
 
     # -- per decision --
     def _pre(self, i: int, obs: Any) -> dict[str, Any]:
@@ -504,6 +566,26 @@ def attempts_of(d: Diag) -> list[dict[str, Any]]:
     return out
 
 
+def decomp_targets_of(d: Diag, args: argparse.Namespace, res: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every kill order of either player from ``--from-round`` (pass 1) with the actions submitted for it."""
+    out = []
+    for i in (0, 1):
+        inner = _inner(d.slots[i])
+        orders = []
+        for o in inner.orders:
+            p = o.split()
+            if len(p) >= 4 and p[2] == "kill":
+                orders.append((int(p[0][1:]), int(p[1][1:]), p[3]))
+        for j, (T, rnd, label) in enumerate(orders):
+            if rnd < args.from_round:
+                continue
+            nxt = orders[j + 1][0] if j + 1 < len(orders) else 10 ** 9
+            acts = [(at, a) for (at, p, a, lab) in d.kill_actions if p == i and lab == label and T <= at < nxt]
+            out.append({"tick": T, "attacker": i, "label": label, "actions": acts, "log": d.actions_log,
+                        "end": res["end_tick"]})
+    return out
+
+
 def _shape(key: str) -> tuple:
     """A plan key without counts: (variant names, spacing, boost)."""
     import re
@@ -560,9 +642,39 @@ def summarize(d: Diag, res: dict[str, Any], meta: Any, bot_spec: str) -> dict[st
         a["family"] = _family(a["label"])
         a["n_actions"] = len(a.pop("actions"))
     killer = None
+    for rp in d.replays:
+        rp["match_lost_by_end"] = sum(n for (t, _r, n) in d.lives_hist if rp["decision_tick"] < t <= rp.get("end_tick", 0))
     if dead:
         win = [a for a in atts if a["tick"] <= res["end_tick"] and res["end_tick"] - a["tick"] <= 60 * TPS]
         killer = win[-1] if win else None
+        # the decisive order: the last one in the window from whose decision the bot survives without it (the
+        # true-state no-rush replay fork is not dead: the bot was not already doomed by sends queued earlier)
+        reps = {rp["attempt_tick"]: rp for rp in d.replays if not rp.get("error")}
+        ok = [a for a in win if a["tick"] in reps and (reps[a["tick"]].get("true") or {}).get("no_rush", {})
+              .get("verdict") != "dead"]
+        if ok:
+            killer = ok[-1]
+        for a in win:
+            a["judged_before"] = judged_before(d.vuln_reports, a, window_s=60.0)
+            rp = reps.get(a["tick"])
+            if rp is not None:
+                a["true_no_rush"] = (rp.get("true") or {}).get("no_rush")
+                a["belief_no_rush"] = (rp.get("belief") or {}).get("no_rush")
+        s_window = [{k: a.get(k) for k in ("tick", "round", "label", "cost", "true_no_rush", "belief_no_rush")}
+                    for a in win]
+    else:
+        s_window = []
+    br_leaks = list(getattr(d.slots[d.o].player, "_leaks", []))
+    bot_kill_res = []
+    for o in bot.orders:
+        p = o.split()
+        if len(p) >= 4 and p[2] == "kill":
+            t0 = int(p[0][1:])
+            bot_kill_res.append({"tick": t0, "round": int(p[1][1:]), "label": p[3],
+                              "br_lives_lost_60s": sum(n for (t, _r, n) in br_leaks if t0 <= t <= t0 + 60 * TPS)})
+    counter = {"found": [int(o.split()[0][1:]) for o in bot.orders if "counter-rush found" in o],
+               "dropped": [int(o.split()[0][1:]) for o in bot.orders if "counter-rush dropped" in o],
+               "sent": [int(o.split()[0][1:]) for o in bot.orders if " counter-rush after" in o]}
     if killer is not None:
         killer["br_cash_at"] = next((row.get("br_cash") for row in d.rows if row["who"] == "br"
                                      and row["tick"] == killer["tick"] and row["kind"] == "br-order"), None)
@@ -574,9 +686,6 @@ def summarize(d: Diag, res: dict[str, Any], meta: Any, bot_spec: str) -> dict[st
     first_leak_after = None
     if killer is not None:
         first_leak_after = next((x for x in leaks if x[0] >= killer["tick"]), None)
-    for rp in d.replays:
-        lost = sum(n for (t, _r, n) in leaks if rp["decision_tick"] < t <= rp.get("end_tick", 0))
-        rp["match_lost_by_end"] = lost
     rush = []
     for e in bot.rush_events:
         if e.get("round", 0) >= d.args.from_round:
@@ -588,6 +697,8 @@ def summarize(d: Diag, res: dict[str, Any], meta: Any, bot_spec: str) -> dict[st
     return {"index": meta.index, "map": meta.map_name, "bot_side": b, "seed": meta.seed, "bot": bot_spec,
             "opponent": meta.opponent, "jitter": {"bot": list(meta.jitter[b]), "opp": list(meta.jitter[1 - b])},
             "result": res, "bot_won": res["winner"] == b, "bot_dead": dead, "killer": killer, "attempts": atts,
+            "death_window": s_window, "br_leaks": br_leaks, "bot_kill_results": bot_kill_res,
+            "decompositions": sorted(d.decomps.values(), key=lambda x: x["tick"]), "counter_rush": counter,
             "first_br_lethal": first_br_lethal, "bot_lethal_thinks": bot_kills[:20],
             "bot_kill_orders": bot_kill_orders[:20], "first_leak_after_killer": first_leak_after,
             "leaks": leaks, "rush_events": rush, "econ": d.econ,
@@ -639,6 +750,16 @@ def to_md(s: dict[str, Any]) -> str:
                      f"{rp.get('match_lost_by_end')} by t{rp.get('end_tick')}; true-state fork "
                      f"{json.dumps(rp.get('true'))}; belief fork {json.dumps(rp.get('belief'))}"
                      + (f"; error {rp['error']}" if rp.get("error") else ""))
+    if s.get("decompositions"):
+        L += ["", "## Kill orders decomposed (true state at the order; defender lives lost by the horizon)", "",
+              "| order tick | attacker | plan | lives | kill sends only | + defender powers | + every defender "
+              "action | full match |", "|---|---|---|---|---|---|---|---|"]
+        for x in s["decompositions"]:
+            def c(v: dict[str, Any] | None) -> str:
+                return "-" if not v else f"{v['lost']}{' DEAD' if v['dead'] else ''}"
+            L.append(f"| {x['tick']} | {x['attacker']} | {x['label'].replace('|', '/')} | {x['lives0']} | "
+                     f"{c(x.get('kill_only'))} | {c(x.get('plus_def_powers'))} | {c(x.get('plus_def_all'))} | "
+                     f"{c(x.get('full_match'))} |")
     if s["rush_events"]:
         L += ["", "## Rush events (bot)", ""]
         for e in s["rush_events"]:
@@ -706,7 +827,7 @@ def main(argv: list[str] | None = None) -> int:
     d, res = d1, res1
     if a.oracle:
         atts = [x for x in attempts_of(d1) if x["round"] >= a.from_round and x["actions"]]
-        d2 = Diag(a, gd, job, meta, oracle=True, attempts=atts)
+        d2 = Diag(a, gd, job, meta, oracle=True, attempts=atts, decomp_targets=decomp_targets_of(d1, a, res1))
         res2 = d2.play()
         print(f"pass 2 (oracle): hash {res2['state_hash']} ({res2['wall_s']} s)"
               + ("" if res2["state_hash"] == res1["state_hash"] else " MISMATCH: the oracle perturbed the game"),
