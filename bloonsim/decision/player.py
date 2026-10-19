@@ -925,17 +925,15 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
     def _trigger_args(self, obs: "Observation", event: Any, plans: Sequence[Any]) -> dict[str, Any]:
         """The arming trigger of this think (``react_trigger``; DESIGN.md "Reaction triggers"): "class" = the bloon
-        types of the judged plans (and of the field waves of a rush event) minus the types the opponent sent within
-        ``react_eco_lookback_s`` before (their eco stream; before the event's first wave for an event think);
-        "price" = the rush detector's threshold and price table now. The finder fixes it for all its forks."""
-        from bloonsim.decision.reactions import plan_classes
-
+        types of the plans the finder judges with a reaction set (and of the field waves of a rush event) minus the
+        types the opponent sent within ``react_eco_lookback_s`` before (their eco stream; before the event's first
+        wave for an event think); "price" = the rush detector's threshold and price table now. The finder fixes the
+        trigger of each fork and of the live arming."""
         cfg = self.scfg
         kind = cfg.react_trigger
         out: dict[str, Any] = {"trigger": kind}
         if kind == "class" and self.reactions is not None:
-            gd = self._gd_()
-            cls = set(plan_classes(gd, plans))
+            cls: set[str] = set()
             if event is not None:
                 cls |= {self.reactions.bloon_of(w) for w in event.waves if w}
             look = int(round(cfg.react_eco_lookback_s / self._dt()))
@@ -1159,6 +1157,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if k is None:
             return False
         if obs.tick > k.expires or not k.sends:
+            if k.sends:  # what became of a kill order (kill_gate_stats "issued_all" / "expired")
+                self.kill_gate_stats["expired"] = self.kill_gate_stats.get("expired", 0) + 1
+                self.orders.append(f"t{obs.tick} r{obs.round} kill expired {k.label}: {k.issued} of "
+                                   f"{k.issued + len(k.sends)} sends issued")
             self._kill = None
             return False
         if k.sells:  # sell-funded kill: the eco sells first, the sends from the next decision on (their cash)
@@ -1214,6 +1216,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 rest += c or 0.0
         budget.reserve += rest
         if not k.sends:
+            self.kill_gate_stats["issued_all"] = self.kill_gate_stats.get("issued_all", 0) + 1
+            self.orders.append(f"t{obs.tick} r{obs.round} kill issued {k.label}: all {k.issued} sends")
             self._kill = None
             return False
         return True

@@ -63,7 +63,7 @@ DEFENSIVE_CATEGORIES: tuple[str, ...] = ("Tower", "Track")
 RETRY_REASONS: frozenset[str] = frozenset({"power_not_ready", "power_locked", "insufficient_cash",
                                            "ability_not_ready"})
 #: how long the live policy remembers the opponent waves seen on our track (``ReactionPolicy.recent_classes``)
-ECO_MEMORY_TICKS = 60 * 60
+ECO_MEMORY_TICKS = 300 * 60
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -353,7 +353,7 @@ class Trigger:
     construction). Every kind also fires on the RBE gate (``rbe``: RBE of the opponent waves first seen on our track
     within the policy's window) and, with ``ReactionConfig.on_leak``, on a life lost:
 
-    * ``rbe``: the RBE gate only (the rule before 2026-10-20);
+    * ``rbe``: the RBE gate only (the rule before 2026-10-19, branch ``dec-trigger``);
     * ``class``: a wave whose bloon type (``Observation.own_field_sends`` ``bloon``) is in ``classes`` first seen
       within the window: the first spawn of a wave of a judged plan's bloon class (the classes the opponent sent as
       eco recently are left out by the finder's caller, so an eco stream does not fire the reactions);

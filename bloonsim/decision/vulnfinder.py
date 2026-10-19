@@ -484,12 +484,13 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
     reaction keys armed when no plan needs a reaction (monotone ones only). ``executor`` / ``escalate``: fork
     execution and the escalation of unresolved forks (``killfinder.KillFinder``; :mod:`.forkpool`).
 
-    ``trigger``: the arming's trigger kind (``reactions.TRIGGER_KINDS``) or a ready :class:`~.reactions.Trigger`.
-    One trigger per think, used by every fork and returned in ``VulnReport.trigger`` for the live arming: its RBE
-    gate is ``max(min_rbe, gate_frac x the smallest plan's RBE)``; "class" fires on the first spawn of a wave whose
-    bloon type is in ``trigger_classes`` (default: the plans' send classes) minus ``trigger_exclude`` (the classes
-    the opponent sends as eco); "price" on the window's plain price reaching ``trigger_price = (threshold,
-    {bloonset: price})``."""
+    ``trigger``: the arming's trigger kind (``reactions.TRIGGER_KINDS``) or a ready :class:`~.reactions.Trigger`
+    (then used by every fork). The live arming's trigger is returned in ``VulnReport.trigger``; its RBE gate is
+    ``max(min_rbe, gate_frac x the smallest plan's RBE)`` in every kind. "class" fires on the first spawn of a wave
+    whose bloon type is in the plan's send classes (per fork; live: the classes of the plans judged with a reaction
+    set, :class:`_Triggers`), plus ``trigger_classes`` (the field waves of a rush event) and the classes already in
+    the policy's window or queued at the fork point, minus ``trigger_exclude`` (the classes the opponent sends as
+    eco); "price" on the window's plain price reaching ``trigger_price = (threshold, {bloonset: price})``."""
     from bloonsim.analysis._core import get_gd
 
     t0 = time.perf_counter()
@@ -505,11 +506,18 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
     # / price condition comes on top (``reactions.Trigger``)
     rbe_gate = max(float(policy.cfg.min_rbe), float(gate_frac) * min((p.rbe for p in plans), default=0))
     if isinstance(trigger, Trigger):
-        trig = replace(trigger, rbe=max(float(policy.cfg.min_rbe), float(trigger.rbe)))
+        trig = _Triggers(gd, replace(trigger, rbe=max(float(policy.cfg.min_rbe), float(trigger.rbe))))
     else:
-        cls = plan_classes(gd, plans) if trigger_classes is None else frozenset(trigger_classes)
         thr, table = trigger_price if trigger_price is not None else (0.0, None)
-        trig = make_trigger(trigger, rbe_gate, classes=cls, exclude=trigger_exclude, price=float(thr), prices=table)
+        trig = _Triggers(gd, None, kind=trigger, rbe=rbe_gate, exclude=trigger_exclude, price=float(thr),
+                         prices=table)
+        if trigger == "class":
+            # the classes the live policy may already hold in its window or that are queued toward us at the fork
+            # point (every fork sees them), plus the caller's (the field waves of a rush event)
+            base = set(trigger_classes or ())
+            base |= {policy.bloon_of(w[2]) for w in policy.window if len(w) > 2 and w[2]}
+            base |= {policy.bloon_of(n) for _, n in vf._pre if n}
+            trig.base = frozenset(b for b in base if b)
     try:
         return _find_vulnerabilities(vf, state, me, plans, policy, bud, gd, opp_cash, armed_from, candidates,
                                      default_armed, trig, t0)
@@ -518,17 +526,68 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
             vf.close()
 
 
+class _Triggers:
+    """The triggers of one think (``find_vulnerabilities``). A fixed :class:`~.reactions.Trigger` is used by every
+    fork and armed live as is. A "class" trigger is per plan: the fork of plan P fires on ``base`` (the classes of
+    the waves the policy holds or that are queued toward us at the fork point, and the caller's) plus P's send
+    classes, minus ``exclude`` (the opponent's eco classes); the live arming gets ``base`` plus the classes of every
+    plan forked with a non-empty reaction set in this think (:meth:`note`, on consumption only, so the pool's
+    speculation cannot change it), minus ``exclude``. For every plan judged with a reaction set and every wave its
+    fork can see (the waves at the fork point: their classes are in ``base``; the plan's own: in both sets), the live
+    arming fires exactly when the fork does, so fork and play stay identical, while a class only seen in plans that
+    held without reactions never fires the reactions live."""
+
+    def __init__(self, gd: "GameData", fixed: Trigger | None, *, kind: str = "rbe", rbe: float = 0.0,
+                 exclude: Iterable[str] = (), price: float = 0.0, prices: Any = None) -> None:
+        self.gd = gd
+        self.fixed = fixed
+        self.kind, self.rbe, self.price, self.prices = kind, float(rbe), float(price), prices
+        self.exclude = frozenset(exclude)
+        self.base: frozenset[str] = frozenset()
+        self.used: set[str] = set()
+        self._per: dict[str, Trigger] = {}
+        self._shared = None if fixed is not None or kind == "class" else make_trigger(
+            kind, self.rbe, price=self.price, prices=prices)
+
+    @property
+    def rbe_gate(self) -> float:
+        return self.fixed.rbe if self.fixed is not None else self.rbe
+
+    def for_plan(self, plan: RushPlan | None) -> Trigger:
+        if self.fixed is not None:
+            return self.fixed
+        if self._shared is not None:
+            return self._shared
+        key = plan.key if plan is not None else ""
+        t = self._per.get(key)
+        if t is None:
+            cls = self.base | (plan_classes(self.gd, [plan]) if plan is not None else frozenset())
+            t = self._per[key] = make_trigger("class", self.rbe, classes=cls, exclude=self.exclude)
+        return t
+
+    def note(self, plan: RushPlan | None) -> None:
+        if self.fixed is None and self._shared is None and plan is not None:
+            self.used |= plan_classes(self.gd, [plan])
+
+    def live(self) -> Trigger:
+        if self.fixed is not None:
+            return self.fixed
+        if self._shared is not None:
+            return self._shared
+        return make_trigger("class", self.rbe, classes=self.base | frozenset(self.used), exclude=self.exclude)
+
+
 def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: Sequence[RushPlan],
                           policy: ReactionPolicy, bud: VulnBudget, gd: "GameData", opp_cash: float | None,
                           armed_from: int | None, candidates: Sequence[Any], default_armed: Sequence[str],
-                          gate: Trigger, t0: float) -> VulnReport:
+                          trig: _Triggers, t0: float) -> VulnReport:
     at = int(state.tick if armed_from is None else armed_from)
     cat = reaction_catalogue(vf._ms, gd, me, policy.cfg, candidates=candidates)
     sets, joint, rescue = reaction_sets(cat, bud.max_pairs)
     rep = VulnReport(tick=int(state.tick), me=int(me), tolerance=vf.tolerance, armed=(), vulns=[],
                      catalogue=tuple(r.key for r in cat), plans_total=len(plans),
                      opp_cash=float(opp_cash if opp_cash is not None else state.players[1 - me].cash),
-                     gate_rbe=gate.rbe, trigger=gate)
+                     gate_rbe=trig.rbe_gate, trigger=trig.live())
 
     def left() -> bool:
         if vf.forks >= bud.max_forks:
@@ -539,7 +598,8 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
         return vf.forks + forks <= bud.max_forks and (bud.max_ticks is None or vf.ticks + ticks <= bud.max_ticks)
 
     def mk(plan: RushPlan, rs: tuple[Reaction, ...], allowance: int | None = None) -> Any:
-        return vf.vuln_job(plan, policy.fork_copy(rs, at, gate), set_key=reaction_set_key(rs), allowance=allowance)
+        return vf.vuln_job(plan, policy.fork_copy(rs, at, trig.for_plan(plan)), set_key=reaction_set_key(rs),
+                           allowance=allowance)
 
     jkey = reaction_set_key(joint)
 
@@ -561,6 +621,8 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
 
     def fork(v: RushVuln, rs: tuple[Reaction, ...]) -> ForkOutcome:
         key = reaction_set_key(rs)
+        if rs:
+            trig.note(v.plan)  # judged with a reaction set: its classes go into the live arming's trigger
         o = vf.fork(mk(v.plan, rs))
         v.tried[key] = o.verdict
         rep.trace.append({"plan": v.plan.key, "cost": round(v.plan.cost, 2), "rbe": v.plan.rbe, **o.as_dict()})
@@ -599,7 +661,7 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
         # natural leaks without any rush, over the longest plan horizon: an allowance on top of the tolerance (the
         # rush is judged on what it adds; a dying baseline is reported as ``already``)
         hz = max(vf.horizon_end(p) for p in plans)
-        bjob = vf.vuln_job(None, policy.fork_copy((), at, gate), set_key="baseline", end_tick=hz)
+        bjob = vf.vuln_job(None, policy.fork_copy((), at, trig.for_plan(None)), set_key="baseline", end_tick=hz)
         if vf.lookahead:  # the plans' forks start meanwhile, guessing no natural leak (allowance 0)
             vf.prefetch([bjob])
             ahead(0, 0)
@@ -723,6 +785,7 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
         if any(v is h for h in hopeless) and not v.held:
             v.inferred = "nothing holds it (all monotone reactions together and every rescue set failed)"
     rep.vulns.sort(key=lambda v: v.severity())
+    rep.trigger = trig.live()  # base + the classes of every plan judged with a reaction set
     rep.forks, rep.ticks = vf.forks, vf.ticks
     rep.wall_s = time.perf_counter() - t0
     return rep

@@ -253,20 +253,23 @@ def test_fork_equals_play_class_trigger_b3_boost_board(gd):
 
 
 def test_finder_records_the_trigger(gd):
-    """find_vulnerabilities fixes one trigger for its forks and returns it for the live arming."""
-    from bloonsim.decision.vulnfinder import VulnBudget, find_vulnerabilities
+    """find_vulnerabilities gives each fork its plan's class trigger and the live arming the classes of the plans it
+    judged with a reaction set: a plan held without reactions adds nothing; an eco class is left out."""
+    from bloonsim.decision.vulnfinder import VulnBudget, VulnForker, find_vulnerabilities
 
     ms = cheap_board(gd)
-    plan = cheap_plan(gd, ms)
+    plan = cheap_plan(gd, ms)  # breaks without a reaction: judged with reaction sets
+    small = cheap_plan(gd, ms, count=1, bloonset="RedGroup1")  # held without reactions
     pol = ReactionPolicy(gd, ME, ReactionConfig(min_rbe=60.0, delay_ticks=0))
-    rep = find_vulnerabilities(ms, ME, [plan], pol, VulnBudget(max_forks=4, max_ticks=None, baseline=False), gd=gd,
-                               opp_cash=plan.cost + 50.0, tolerance=0, next_decision=ms.tick, period=PERIOD,
-                               trigger="class", trigger_exclude={"Blue"})
-    assert rep.trigger == Trigger("class", rep.gate_rbe, classes=frozenset({"Pink"}))
-    rep2 = find_vulnerabilities(ms, ME, [plan], pol, VulnBudget(max_forks=4, max_ticks=None, baseline=False), gd=gd,
-                                opp_cash=plan.cost + 50.0, tolerance=0, next_decision=ms.tick, period=PERIOD,
-                                trigger="class", trigger_exclude={"Pink"})
-    assert rep2.trigger == Trigger("rbe", rep2.gate_rbe)  # the eco class excluded: the RBE gate only
+    queued = {pol.bloon_of(n) for _, n in VulnForker(ms, ME, gd)._pre if n}  # the fork point's waves (base)
+    bud = VulnBudget(max_forks=8, max_ticks=None, baseline=False)
+    kw = dict(gd=gd, opp_cash=plan.cost + 50.0, tolerance=0, next_decision=ms.tick, period=PERIOD, trigger="class")
+    rep = find_vulnerabilities(ms, ME, [plan, small], pol, bud, **kw)
+    by = {v.plan.key: v for v in rep.vulns}
+    assert by[small.key].held_by == "none" and by[plan.key].held_by not in ("none", None), rep.as_dict()
+    assert rep.trigger.kind == "class" and rep.trigger.classes == frozenset({"Pink"} | queued), (rep.trigger, queued)
+    rep2 = find_vulnerabilities(ms, ME, [plan], pol, bud, trigger_exclude={"Pink"} | queued, **kw)
+    assert rep2.trigger == Trigger("rbe", rep2.gate_rbe)  # the eco classes excluded: the RBE gate only
 
 
 # ------------------------------------------------------------------------------------------------------------------

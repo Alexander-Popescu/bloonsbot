@@ -613,11 +613,10 @@ above the 8-worker p50 of the event's thinks (44-169 ms), below their p90 (225-3
 159-683 ms).
 
 **Still timer-driven:** the threat and kill thinks between events (4 s / 3 s, skip signatures), the checkpoint
-evaluation (10 s), the arming between events. The reaction trigger is still the arming's RBE gate (half the
-smallest judged rush, at least 60 RBE), not the rush's price: a rush below the gate fires nothing until the event
-think's arming applies (12 ticks later), which then triggers at once on the window. **Follow-up** (needs
-`vulnfinder.py`, owned by `dec-bound`): trigger on the rush's price too, with the forker's policy view carrying the
-waves' prices so forks and play stay identical.
+evaluation (10 s), the arming between events. The reaction trigger was the arming's RBE gate (half the
+smallest judged rush, at least 60 RBE), not the rush's price: a rush below the gate fired nothing until the event
+think's arming applied (12 ticks later), which then triggered at once on the window. **Done** on branch
+`dec-trigger`: the trigger is chosen per arming by the finder (next section "Reaction triggers and the kill gate").
 
 **Limits.** The modelled event latency (12 ticks = 0.2 s) is below the in-process wall time of an event's two
 thinks on later boards (see the table): in-process play is optimistic there, the pool is not. The survival
