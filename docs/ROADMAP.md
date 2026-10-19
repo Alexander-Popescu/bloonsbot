@@ -582,6 +582,14 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   reaction delays become the reaction-delay model of the opponent in B8. Done when: the test set is in the repo, B8
   and B9 agree with the replayed outcome on every position the sim reproduces, and the disagreements are listed with
   their cause. Depends on: D5, B8, B9.
+- [ ] **D10 Tower placements tuned correctly** (user request 2026-10-19, `docs/backlog/FEATURE_QUEUE.md` §5).
+  Placements are "extremely important in high level play due to tower specific behaviors such as piercing bloons
+  into the direction of the track in parallel". Today's spots are a path-coverage heuristic (`maps_ai/spots.py`
+  book). Spots are to be scored by simulated damage per tower type, upgrade path and targeting mode against the
+  sends that matter (projectile geometry from the real engine, not a range circle), searched by the planner as
+  positions (not only book slots), and checked against the recorded human placements (D5) per map / side. Done
+  when: searched spots beat the book spots in the paired B5 evaluation on every competitive map and match or beat
+  the pro placements on the recorded games. Depends on: C4, B10; D5 for the pro reference.
 - [ ] **D3 League of exploiters** (subject changed: over the full decision player, not over scripted knobs).
   Exploiters searched or trained against the current champion (lines, send timing, power use that beat it); the
   champion re-planned against a mixture of past exploiters; exploitability tracked per generation (B5); held-out maps

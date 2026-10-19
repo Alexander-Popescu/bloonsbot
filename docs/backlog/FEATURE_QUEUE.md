@@ -78,3 +78,32 @@ matches against players" (`docs/decision/DESIGN.md` §9 "Opponent cash model"). 
   rush's round start (DESIGN §9 "Fitting"), and the leak table against the lives humans lose to rushes they survive.
 - After a refit: re-run the planner search (DESIGN §8.3) and the B5 evaluation; the stored lines are only as good as
   these numbers.
+
+## 5. Tower placements must be tuned correctly (user request 2026-10-19)
+
+User: placements "are extremely important in high level play due to tower specific behaviors such as piercing
+bloons into the direction of the track in parallel, etc." Today's spots are a geometric heuristic only: the opening
+book (`bloonsim/maps_ai/book.json`, built by `maps_ai/book.py` from `maps_ai/spots.py` path-coverage scores and the
+greedy `maps_ai/layout.py`), the k-th placement of a tower type takes the k-th book spot
+(`players/scripted.py` `_choose_spot`, `decision/lines.py` `book_slot`); the planner only swaps book slots. No
+line of sight, no projectile geometry, no human/pro reference. This is not good enough for high-level play.
+
+- **Score spots by simulated damage, per tower type and upgrade path**, not by path coverage: fork the engine with
+  the tower at each candidate spot against the sends that matter for it (early eco streams, the rush classes the
+  vulnerability finder uses, MOAB-class later) and rank by pops / leaks / time-to-kill. Tower-specific behaviour
+  must come out of the real projectile simulation: dart and tack pierce along straight track segments (a pierce
+  projectile fired parallel to the track hits many bloons in a line, so the spot and the targeting mode matter),
+  glue/ice slow zones placed before the main damage, Mortar and Dartling aim points, Spike Factory and Monkey
+  Buccaneer footprints on the track direction, range-circle overlap with the path near the exit for MOAB-class.
+- **Targeting mode is part of the placement**: evaluate first / last / strong / close per spot with the plan's
+  towers, and the hand aim for Dartling (`match/actions.py` aim).
+- **Per upgrade path**: a spot that is right for 0-0 may be wrong for 2-3 (range changes, Juggernaut / Ring of Fire
+  / Spike Storm geometry). Store the chosen spot per step of the line, not per tower type.
+- **Pro reference**: once the user's recordings exist (item 4; `docs/ground_truth/RUNBOOK.md` §10), extract the
+  human placements per map / side / tower type (ROADMAP D5 opening book, DESIGN §7 `openings[map]`), compare them to
+  the searched spots, and treat a disagreement as a bug in the scorer until explained.
+- **Search inside the match**: the plan search (`decision/planner.py`) should mutate positions (nearby legal spots,
+  not only book slots) and the vulnerability / kill forks should use the real spot, so a placement is judged by
+  the same verdicts as everything else.
+- Acceptance: on each competitive map, the searched spots beat the book spots in the paired B5 evaluation and
+  match or beat the pro placements on the recorded games.
