@@ -63,6 +63,8 @@ class KillOrder:
     offsets: list[int] = field(default_factory=list)
     boost_at: int = 0  # fire the boost together with this send index (0 = the first)
     issued: int = 0
+    #: eco tower ids to sell before the sends (a kill funded by the kill gate's sell bound)
+    sells: list[int] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -178,6 +180,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         #: (tick, action) of this decision's reaction actions not yet handed to the match (simulator path; the early
         #: path has them pending in the match): stamped into every belief state of the decision (I2)
         self._react_now: tuple[tuple[int, Any], ...] = ()
+        #: the kill gate (``kill_gate`` "cheapest": killfinder.KillGate), the pending kill waiting for one payout
+        #: (``kill_pending_reserve``) and the per-match counts of due kill thinks run / skipped (by reason)
+        self._kill_gate: Any = None
+        self._kill_pending: dict[str, Any] | None = None
+        self.kill_gate_stats: dict[str, Any] = {"due": 0, "ran": 0, "ran_event": 0, "ran_sell": 0, "skipped": {},
+                                                "found": 0, "sent": 0, "sent_sell": 0, "pending": 0,
+                                                "pending_sent": 0, "pending_dropped": 0}
 
     def bind_match(self, match: Any, index: int) -> None:
         """Privileged handle (B4a): passed only to :func:`.belief.belief_from_match` (the scrubbed fork state) and
@@ -282,6 +291,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     self._event_rec["react_wall_ms"] = round((time.perf_counter() - self._act_t0) * 1000.0, 2)
                 self._think(obs, event)
                 self._counter_step(obs)
+                self._kill_pending_step(obs)
             except Exception as e:  # noqa: BLE001 - robustness: the plan goes on without the search
                 from bloonsim.decision.forkpool import ForkPoolError
 
@@ -315,6 +325,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             if not defending and obs.tick > self._danger_until:
                 if self.scfg.checkpoint_reserve:
                     budget.reserve += self._checkpoint_reserve(obs)  # R(t): eco only above it (B2)
+                budget.reserve += self._kill_pending_reserve(obs)  # a kill waiting for one payout (capped)
                 self._eco(obs, budget, out)
         self._bananas(obs, out)
         self._pending.extend(out)
@@ -439,11 +450,26 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 and (ev or obs.tick >= self._next_kill)):
             cash = float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
             sig = self._kill_signature(obs, cash)
-            if cash >= cfg.kill_min_cash and (ev or sig != self._kill_sig):
-                t0 = time.perf_counter()
+            gate = None
+            st = self.kill_gate_stats
+            st["due"] += 1
+            if cfg.kill_finder and cfg.kill_gate == "cheapest":  # DESIGN.md "Kill gate"
                 belief = self._belief()
+                gate = self._kill_gate_check(obs, belief, cash)
+                run = gate.run
+            else:
+                belief = None
+                run = cash >= cfg.kill_min_cash and (ev or sig != self._kill_sig)
+                if not run:
+                    gate_skip = "cash" if cash < cfg.kill_min_cash else "signature"
+                    st["skipped"][gate_skip] = st["skipped"].get(gate_skip, 0) + 1
+            if run:
+                st["ran"] += 1
+                st["ran_event"] += 1 if ev else 0
+                t0 = time.perf_counter()
+                belief = belief if belief is not None else self._belief()
                 if cfg.kill_finder:
-                    res = self._kill_finder_think(obs, belief, cash)
+                    res = self._kill_finder_think(obs, belief, cash, gate)
                     lethal = res.kill
                     outcome = (f"lethal {res.best.plan.key} ${res.best.cost:.0f}" if res.best is not None
                                else "already dying" if res.verdict == "already"
@@ -481,10 +507,75 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self._kill_sig = None if lethal else sig
             self._next_kill = obs.tick + int(round(cfg.kill_period_s / dt))
 
-    def _kill_finder_think(self, obs: "Observation", belief: Any, cash: float) -> Any:
+    def _kill_gate_sig(self, obs: "Observation") -> tuple:
+        """What invalidates the kill gate's "not a kill" verdicts: the round, the opponent's board and lives, the
+        powers they used (visible banners) and their cash bound (25 % steps: their sell-and-upgrade reaction)."""
+        towers = tuple(sorted((t.type_name, t.p1, t.p2) for t in (obs.opponent_board.towers or ())))
+        lives = obs.opponent.lives
+        if lives is None and self.model is not None:
+            lives = self.model.lives
+        sig: tuple = (obs.round, towers, lives)
+        if self.model is not None:
+            ocash = self.model.cash_hi(self.scfg.opp_cash_margin, self.scfg.opp_cash_abs)
+            sig += (len(getattr(self.model, "activations", ())), int(math.log(max(ocash, 1.0)) / math.log(1.25)))
+        return sig
+
+    def _kill_gate_check(self, obs: "Observation", belief: Any, cash: float) -> Any:
+        """The kill gate (``kill_gate`` "cheapest"; :class:`.killfinder.KillGate`): the lattice our cash affords up
+        to the next payout (``kill_pending_reserve``; else ``kill_horizon_s``), then with the eco towers' sell value,
+        minus the plans known to fail against this opponent. Counts a skip by reason."""
+        from bloonsim.analysis._core import secs_to_ticks
+        from bloonsim.decision.killfinder import KillGate
+        from bloonsim.decision.reactions import sell_values
+        from bloonsim.decision.rushes import cash_available, lattice_for_state
+
+        cfg = self.scfg
+        gd = self._gd_()
+        me = obs.player
+        st = self.kill_gate_stats
+        if self._kill_gate is None:
+            self._kill_gate = KillGate(cfg.kill_finder_prune if cfg.kill_finder_prune >= 0 else None)
+        gate = self._kill_gate
+        gate.observe(self._kill_gate_sig(obs))  # a pending kill is released by _kill_pending_step
+        income = float(obs.me.income or 0.0)
+        kw = dict(spacing_options=cfg.kill_finder_spacings, max_pairs=cfg.kill_finder_pairs)
+        first = lattice_for_state(belief, me, gd, cash=cash, income=income, horizon_s=cfg.kill_horizon_s, **kw)
+        h_now = secs_to_ticks(cfg.kill_horizon_s)
+        tick = int(first.view.tick)
+        nxt = next((p for p in first.pays if p >= tick + h_now), None)
+        horizon = cfg.kill_horizon_s
+        if cfg.kill_pending_reserve and nxt is not None:
+            horizon = max(horizon, (nxt + 2 - tick) / 60.0)  # the next payout is spendable from its tick + 1
+
+        def lattice_for(c: float) -> Any:
+            if c == cash and horizon == cfg.kill_horizon_s:
+                return first
+            return lattice_for_state(belief, me, gd, cash=c, income=income, horizon_s=horizon, **kw)
+
+        eco = tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",)
+        sells = sell_values(belief, gd, me, eco) if cfg.kill_gate == "cheapest" else []
+        if self._kill_pending is not None:
+            res_gate = None
+            why = "pending"
+        else:
+            res_gate = gate.check(lattice_for, cash, sells, max_plans=cfg.kill_finder_plans)
+            why = res_gate.reason
+        if res_gate is None or not res_gate.run:
+            st["skipped"][why] = st["skipped"].get(why, 0) + 1
+            from bloonsim.decision.killfinder import GateCheck
+
+            return res_gate or GateCheck(False, why)
+        res_gate.funding.update(avail_now=float(cash_available(first.view, cfg.kill_horizon_s, first.pays)),
+                                payout_tick=nxt, cash=float(cash))
+        if res_gate.reason == "run_sell":
+            st["ran_sell"] += 1
+        return res_gate
+
+    def _kill_finder_think(self, obs: "Observation", belief: Any, cash: float, gate: Any = None) -> Any:
         """The kill check on the rush lattice and the exact kill finder (``SearchConfig.kill_finder``): every
         affordable plan at our round against the opponent's board in the belief, their reactions modelled from
-        the belief's power trackers (derived from the activations seen). Logs every evaluated plan."""
+        the belief's power trackers (derived from the activations seen). Logs every evaluated plan. ``gate``: the
+        kill gate's check (its plans, lattice and attacker cash; the verdicts are recorded in the gate)."""
         from bloonsim.decision.killfinder import KillBudget, find_kill
         from bloonsim.decision.rushes import lattice_for_state
 
@@ -496,10 +587,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             # the opponent's cash in the forks (their reactions: sell-and-upgrade) as the plans are enumerated: the
             # belief's bound after it saw the wave (reporting / tests)
             rec["opp_cash_kill"] = round(float(belief.players[1 - me].cash), 2)
-        lat = lattice_for_state(belief, me, gd, cash=cash, income=float(obs.me.income or 0.0),
-                                spacing_options=cfg.kill_finder_spacings, horizon_s=cfg.kill_horizon_s,
-                                max_pairs=cfg.kill_finder_pairs)
-        plans = lat.plans(cfg.kill_finder_plans)
+        if gate is not None:
+            lat, plans = gate.lattice, gate.plans
+        else:
+            lat = lattice_for_state(belief, me, gd, cash=cash, income=float(obs.me.income or 0.0),
+                                    spacing_options=cfg.kill_finder_spacings, horizon_s=cfg.kill_horizon_s,
+                                    max_pairs=cfg.kill_finder_pairs)
+            plans = lat.plans(cfg.kill_finder_plans)
         forks, ticks = self._cycle.grant(max(1, cfg.kill_finder_forks),
                                          cfg.kill_finder_ticks if cfg.kill_finder_ticks > 0 else None)
         bud = KillBudget(max_forks=forks, max_ticks=ticks,
@@ -509,8 +603,15 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         res = find_kill(belief, 1 - me, plans, bud, gd=gd, sim_s=cfg.kill_sim_s, lives_margin=cfg.kill_finder_margin,
                         reactions=reactions, assume_ready=cfg.kill_finder_assume_ready,
                         strip_attacker=cfg.strip_other, expand=lat.siblings, executor=self._forks,
-                        escalate=cfg.fork_escalate)  # our true cash: own pending
-        # purchases are in the belief and pay in the fork; the lattice plans with what is left of the cash
+                        escalate=cfg.fork_escalate,
+                        attacker_cash=gate.attacker_cash if gate is not None else None)  # our true cash: own pending
+        # purchases are in the belief and pay in the fork; the lattice plans with what is left of the cash (plus
+        # the eco towers' sell value for a gate's sell-funded plans)
+        if gate is not None:
+            res.funding = dict(gate.funding)
+            self._kill_gate.record(res)
+        if res.kill:
+            self.kill_gate_stats["found"] += 1
         self._cycle.spend("kill", res.forks, res.ticks)
         self._kill_hot = res.verdict in ("kill", "fragile")  # fork_priority "auto": a kill is within reach
         head = {"tick": obs.tick, "round": obs.round, "cash": round(cash, 2), "think": res.verdict,
@@ -661,6 +762,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return
         if c["verified"] and c["verified_at"] is not None and c["verified_at"] < obs.tick:
             self._kill = self._order_from_plan(res.best.plan, obs.tick)
+            self.kill_gate_stats["sent"] += 1
             margin = (f"defence {c.get('mode') or 'held'}, worst case {c.get('lives_left')} lives left, margin "
                       f"{self.scfg.counter_rush_min_lives}")
             self.orders.append(f"t{obs.tick} r{obs.round} kill {res.best.plan.key} ${res.best.cost:.0f} counter-rush "
@@ -770,7 +872,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         try:
             rep = find_vulnerabilities(belief, me, plans, self.reactions, bud, tolerance=tol, candidates=cands,
                                        default_armed=default, gate_frac=cfg.react_gate_frac, executor=self._forks,
-                                       escalate=cfg.fork_escalate, forker=forker, **common)
+                                       escalate=cfg.fork_escalate, forker=forker,
+                                       **self._trigger_args(obs, event, plans), **common)
         finally:
             if forker is not None:
                 forker.close()
@@ -830,6 +933,27 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._due.append(_Due(obs.tick + latency, "survive", (rep, event, lives_left)))
             return
         self._due.append(_Due(obs.tick + latency, "vuln", (rep, fix, event, tol)))
+
+    def _trigger_args(self, obs: "Observation", event: Any, plans: Sequence[Any]) -> dict[str, Any]:
+        """The arming trigger of this think (``react_trigger``; DESIGN.md "Reaction triggers"): "class" = the bloon
+        types of the plans the finder judges with a reaction set (and of the field waves of a rush event) minus the
+        types the opponent sent within ``react_eco_lookback_s`` before (their eco stream; before the event's first
+        wave for an event think); "price" = the rush detector's threshold and price table now. The finder fixes the
+        trigger of each fork and of the live arming."""
+        cfg = self.scfg
+        kind = cfg.react_trigger
+        out: dict[str, Any] = {"trigger": kind}
+        if kind == "class" and self.reactions is not None:
+            cls: set[str] = set()
+            if event is not None:
+                cls |= {self.reactions.bloon_of(w) for w in event.waves if w}
+            look = int(round(cfg.react_eco_lookback_s / self._dt()))
+            until = int(event.first_tick) if event is not None else None
+            out["trigger_classes"] = frozenset(c for c in cls if c)
+            out["trigger_exclude"] = self.reactions.recent_classes(obs.tick, look, until)
+        elif kind == "price" and self.rush is not None:
+            out["trigger_price"] = (self.rush.threshold_now(self._opp_income()), self.rush.price_table(obs))
+        return out
 
     def _skip_threat(self, obs: "Observation") -> bool:
         """A check that came back safe is not repeated while its inputs are unchanged (round, our board, our
@@ -895,7 +1019,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             if d.kind == "vuln":
                 rep, fix, event, tol = d.payload
                 if self.reactions is not None:
-                    self.reactions.arm(rep.armed, obs.tick, rep.gate_rbe)
+                    self.reactions.arm(rep.armed, obs.tick, rep.trigger if rep.trigger is not None else rep.gate_rbe)
                 self._accept_leaks(obs, rep, fix, tol)
                 if event is not None:
                     left = min(((v.outcome or v.base).lives_before - (v.outcome or v.base).lives_lost
@@ -937,8 +1061,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     if rep.kill and rep.best is not None and self._kill is None and unheld is not None:
                         self._hold_kill(obs, rep, unheld)  # a rush on our field not verified held: wait (counter)
                     elif rep.kill and rep.best is not None and self._kill is None:
-                        self._kill = self._order_from_plan(rep.best.plan, obs.tick)
-                        self.orders.append(f"t{obs.tick} r{obs.round} kill {rep.best.plan.key} ${rep.best.cost:.0f}")
+                        self._start_kill(obs, rep)
                     continue
                 if rep.lethal and rep.option is not None and self._kill is None:
                     o = rep.option
@@ -948,6 +1071,94 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                                                         / dt)),
                                            label=o.key, cost=o.cost)
                     self.orders.append(f"t{obs.tick} r{obs.round} kill {o.key} ${o.cost:.0f}")
+
+    # ------------------------------------------------------------------ kill funding (DESIGN.md "Kill gate")
+    def _start_kill(self, obs: "Observation", res: Any) -> None:
+        """A robust kill from a kill think: sent now when the cash of the think's normal horizon pays it; a
+        ``kill_pending`` (eco keeps the cash back, capped) when it needs the next payout; with eco sells first when it
+        needs their value (the gate's sell-funded plans)."""
+        plan = res.best.plan
+        cost = float(res.best.cost)
+        f = res.funding or {}
+        st = self.kill_gate_stats
+        avail_now = f.get("avail_now")
+        if avail_now is None or cost <= float(avail_now) + 1e-9:
+            self._kill = self._order_from_plan(plan, obs.tick)
+            st["sent"] += 1
+            self.orders.append(f"t{obs.tick} r{obs.round} kill {plan.key} ${cost:.0f}")
+            return
+        short = cost - float(avail_now)
+        if (self.scfg.kill_pending_reserve and f.get("payout_tick") is not None
+                and cost <= float(f.get("avail_payout", 0.0)) + 1e-9 and not f.get("sells")):
+            pay = int(f["payout_tick"])
+            self._kill_pending = {"plan": plan, "cost": cost, "shortfall": short, "created": obs.tick,
+                                  "payout_tick": pay, "sig": self._kill_pending_sig(obs),
+                                  "expires": pay + int(round(self.scfg.kill_order_s / self._dt()))}
+            st["pending"] += 1
+            self.orders.append(f"t{obs.tick} r{obs.round} kill_pending {plan.key} ${cost:.0f} short ${short:.0f} "
+                               f"until the payout at t{pay}: eco keeps ${self._kill_pending_reserve(obs):.0f}")
+            return
+        sold, ids = 0.0, []
+        for tid, v in f.get("sells") or ():
+            if float(avail_now) + sold >= cost:
+                break
+            ids.append(int(tid))
+            sold += float(v)
+        self._kill = self._order_from_plan(plan, obs.tick)
+        self._kill.sells = ids
+        st["sent"] += 1
+        st["sent_sell"] += 1 if ids else 0
+        self.orders.append(f"t{obs.tick} r{obs.round} kill {plan.key} ${cost:.0f} selling {len(ids)} eco towers "
+                           f"(${sold:.0f}, short ${short:.0f})")
+
+    def _kill_pending_sig(self, obs: "Observation") -> tuple:
+        """What releases a pending kill: the opponent's board, lives and powers used (not their cash bound, which
+        moves with every payout)."""
+        sig = self._kill_gate_sig(obs)
+        return sig[1:3] + (sig[3],) if len(sig) > 3 else sig[1:3]
+
+    def _drop_kill_pending(self, obs: "Observation", why: str) -> None:
+        kp, self._kill_pending = self._kill_pending, None
+        if kp is not None:
+            self.kill_gate_stats["pending_dropped"] += 1
+            self.orders.append(f"t{obs.tick} r{obs.round} kill_pending dropped {kp['plan'].key}: {why}")
+
+    def _kill_pending_step(self, obs: "Observation") -> None:
+        """Send a pending kill once the cash is there; drop it when the opponent board changed, a kill order is
+        already out, or after its payout + ``kill_order_s``."""
+        kp = self._kill_pending
+        if kp is None:
+            return
+        if self._kill is not None:
+            self._drop_kill_pending(obs, "another kill order is out")
+        elif self._kill_pending_sig(obs) != kp["sig"]:
+            self._drop_kill_pending(obs, "opponent board changed")
+        elif obs.tick > kp["expires"]:
+            self._drop_kill_pending(obs, "cash not there in time")
+        elif float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending) >= kp["cost"] - 1e-9:
+            self._kill_pending = None
+            self._kill = self._order_from_plan(kp["plan"], obs.tick)
+            self.kill_gate_stats["pending_sent"] += 1
+            self.kill_gate_stats["sent"] += 1
+            self.orders.append(f"t{obs.tick} r{obs.round} kill {kp['plan'].key} ${kp['cost']:.0f} (kill_pending "
+                               f"from t{kp['created']}: cash there)")
+
+    def _kill_pending_reserve(self, obs: "Observation") -> float:
+        """Cash eco keeps for a pending kill: the checkpoint reserve rule (``checkpoints.reserve_at``: the kill's
+        cost minus our income until its payout) with the cash model's cap (``bounds.json`` ``reserve_cap_*``)."""
+        kp = self._kill_pending
+        if kp is None:
+            return 0.0
+        from bloonsim.decision.bounds import load_bounds
+        from bloonsim.decision.checkpoints import Checkpoint, reserve_at
+
+        rp = float(load_bounds().get("fit", {}).get("round_payouts_ref", 7.0))
+        cp = Checkpoint(round=int(obs.round), tick=kp["payout_tick"], earliest_tick=kp["payout_tick"],
+                        reasons=("kill_pending",), opp_cash_hi=0.0, opp_income_hi=0.0, rush=None,
+                        reserve=kp["cost"], buy_by_tick=kp["payout_tick"] + 1, plan_cost=kp["cost"],
+                        round_payouts=rp)
+        return reserve_at([cp], obs.tick, float(obs.me.income or 0.0), getattr(self.model, "payouts", ()),
+                          cash_model=self._cash_model())
 
     # ------------------------------------------------------------------ orders
     def _order_from_plan(self, plan: Any, tick: int) -> KillOrder:
@@ -968,8 +1179,21 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if k is None:
             return False
         if obs.tick > k.expires or not k.sends:
+            if k.sends:  # what became of a kill order (kill_gate_stats "issued_all" / "expired")
+                self.kill_gate_stats["expired"] = self.kill_gate_stats.get("expired", 0) + 1
+                self.orders.append(f"t{obs.tick} r{obs.round} kill expired {k.label}: {k.issued} of "
+                                   f"{k.issued + len(k.sends)} sends issued")
             self._kill = None
             return False
+        if k.sells:  # sell-funded kill: the eco sells first, the sends from the next decision on (their cash)
+            from bloonsim.match.actions import SellTower
+
+            mine = {t.id for t in self._my_towers(obs)}
+            for tid in k.sells:
+                if tid in mine:
+                    out.append(_Pending(SellTower(tid), obs.tick, "sell"))
+            k.sells = []
+            return True
 
         def boost() -> None:
             name = self.cfg.power_names.bloon_boost
@@ -1014,6 +1238,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 rest += c or 0.0
         budget.reserve += rest
         if not k.sends:
+            self.kill_gate_stats["issued_all"] = self.kill_gate_stats.get("issued_all", 0) + 1
+            self.orders.append(f"t{obs.tick} r{obs.round} kill issued {k.label}: all {k.issued} sends")
             self._kill = None
             return False
         return True

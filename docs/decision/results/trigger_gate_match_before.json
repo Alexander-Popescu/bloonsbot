@@ -1,0 +1,71 @@
+{
+ "date": "2026-10-18",
+ "before": "default,react_trigger=rbe,kill_gate=cash,kill_pending_reserve=0",
+ "after": "default",
+ "match": [
+  {
+   "scenario": "match:park:r22",
+   "preset": "default,react_trigger=rbe,kill_gate=cash,kill_pending_reserve=0",
+   "wall_s": 87.8,
+   "result": {
+    "winner": null,
+    "reason": "limit",
+    "round": 23,
+    "lives": [
+     150,
+     150
+    ]
+   },
+   "kill_gate": {
+    "due": 143,
+    "ran": 56,
+    "ran_event": 2,
+    "ran_sell": 0,
+    "skipped": {
+     "cash": 70,
+     "signature": 17
+    },
+    "found": 4,
+    "sent": 4,
+    "sent_sell": 0,
+    "pending": 0,
+    "pending_sent": 0,
+    "pending_dropped": 0,
+    "issued_all": 3
+   },
+   "kill_thinks": 56,
+   "kill_thinks_on_events": 2,
+   "kill_verdicts": {
+    "lethal": 4,
+    "none": 42,
+    "fragile": 2,
+    "already": 8
+   },
+   "kill_forks": 869,
+   "kill_wall_s": 22.9,
+   "rush_events": 15,
+   "reactions_issued": 9,
+   "triggers": {
+    "rbe": 6
+   },
+   "kill_orders": [
+    "t23520 r20 kill 1xBFBSpaced1|allout|boost:first $2500",
+    "t23520 r20 kill issued 1xBFBSpaced1|allout|boost:first: all 1 sends",
+    "t23700 r20 kill 2xZebraSpaced1|allout $250",
+    "t23706 r20 kill issued 2xZebraSpaced1|allout: all 2 sends",
+    "t23880 r20 kill 6xZebraSpaced1|allout $750",
+    "t24522 r20 kill issued 6xZebraSpaced1|allout: all 6 sends",
+    "t26358 r21 kill 30xLeadSpaced1|allout|boost:first $2700"
+   ],
+   "react_orders": [
+    "t9096 r7 react trigger rbe=150 leak=False",
+    "t9456 r8 react trigger rbe=105 leak=False",
+    "t12336 r11 react trigger rbe=137 leak=False",
+    "t13458 r12 react trigger rbe=110 leak=False",
+    "t15570 r14 react trigger rbe=138 leak=False",
+    "t20262 r18 react trigger rbe=616 leak=False"
+   ],
+   "label": "before"
+  }
+ ]
+}
