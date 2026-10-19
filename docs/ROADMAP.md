@@ -295,6 +295,12 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   steps. Banking-opponent test (`tests/decision/test_checkpoints.py`, `checkpoint_banker` on shipwreck): the base
   plan dies on round 14 without R(t) and survives with it. Open: B9 / B10 consuming R(t); held is judged with the
   rush sent now against the planned board (the checkpoint's natural round is not added).
+  Status 2026-10-19 (`dec-bound`): the schedule takes the opponent cash model (`reserve_schedule(cash_model=)`, the
+  player's `SearchConfig.cash_bound`, default `lenient`: DESIGN §9) instead of the projected upper bound; R(t) is
+  capped per checkpoint at half the plan's cost and one round of our income, and a checkpoint that not even the
+  whole plan holds keeps no reserve (`Checkpoint.unheld`). Meta line vs eco-greedy on park to round 16: the longest
+  eco freeze by R(t) is 0 ticks with the lenient model vs 3636 (more than a round) with the worst case; income at
+  round 16 615 vs 399 (`test_capped_reserve_never_freezes_eco_for_more_than_a_round`).
 - [~] **B10 Lines and planner** (branch `dec-plan`; `lines.py`, `planner.py`; `docs/decision/DESIGN.md` §8). Status
   2026-10-18: line format + converter (the meta line reproduces the scripted player's action stream), evaluation
   (adversary checkpoints judged by the vulnerability finder on the belief's cash bound, mirror, eco-greedy; strict

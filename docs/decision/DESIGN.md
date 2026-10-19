@@ -1005,12 +1005,12 @@ between threats), `search:off,planner=1` (the stored line alone), `search:defaul
 
 ### 8.5 Limits and open questions
 
-* The default hard constraint (belief bound, two-round bank, rush lattice) is infeasible for any line near meta
-  (8.2). Either the bound is tightened (the three points in 8.2) or the constraint is restated (e.g. "no hole
-  against the real-cash threat now and the exact bank at the next checkpoint"): a user / coordinator decision.
-* Stored lines (`decision/plans/park.json`, `the_rift.json`) come from the search on the belief's bound at the
-  checkpoint with the plain line; the gate re-checks them under that recorded config. They are not feasible
-  (`gate --strict` fails), so D2/B10's "done when" is not met.
+* The old hard constraint (belief bound, two-round bank, rush lattice) was infeasible for any line near meta
+  (8.2). Decided 2026-10-19 (user): the bound is a lenient, tunable estimate and the tolerance a per-round table
+  (§9). The stored lines are now searched under that default (§9.5).
+* Stored lines (`decision/plans/park.json`, `the_rift.json`) come from the search with the plain line (no R(t));
+  the gate re-checks them under the recorded config (`gate --cash-preset worst_case` re-judges them against the
+  old bound as a report). The 2026-10-18 lines' evaluation is kept in each file's `meta.previous`.
 * The line's fork reactions are its `ReactionPolicy` (powers, Red Hot Spikes, sell-and-upgrade, targeting) and its
   next steps as emergency buys. The line does not see the adversary bank (it reacts at the checkpoint only).
 * Information (B4a): the in-match `Planner` reads only the Observation and the threat report; the offline
