@@ -734,6 +734,31 @@ thinks run inline in the match process (`fork_workers = 0`: no nested fork pools
 workers; the harness refuses `fork_workers > 0` there). They measure, they do not rank: rerun with more games on a
 quiet machine before acting on a difference.
 
+**Baselines for the bounds / reaction changes (2026-10-18, 8 match workers, seed 1, `--no-sprt-stop`).** The
+reference numbers for `dec-react` (3c6e668) and `dec-bound` (e698001), each labelled with the commit whose decision
+code actually ran. Command: `tools/evaluate.py --bot search --opponent <opp> --ablate "vuln_finder=0;kill_finder=0"
+--max-games 50 --batch 10 --workers 8 --seed 1 --no-sprt-stop`; per-game JSON and full tables in
+`docs/decision/results/baseline_<commit>_vs_<opp>.md` / `.json`.
+
+| Code | Opponent | games | W-D-L | score [95% CI] | Elo [95% CI] | bot deaths | load avg | wall |
+|---|---|---|---|---|---|---|---|---|
+| `319989b` (before `dec-react`) | `br` | 40 (games 0-39) | 12-0-28 | 30% [18, 45] | -147 [-263, -32] | 28/40 | 10-40 (mean ~20) | 2425 s |
+
+| Code | Opponent | variant | variant W-D-L | pairs (better / equal / worse) | pair Elo [95% CI] | mean score diff [95% CI] |
+|---|---|---|---|---|---|---|
+| `319989b` | `br` | `vuln_finder=0` | 27-0-13 | 17 / 21 / 2 | +137 [+23, +251] | +0.375 [+0.194, +0.556] |
+| `319989b` | `br` | `kill_finder=0` | 17-0-23 | 8 / 29 / 3 | +44 [-63, +150] | +0.125 [-0.035, +0.285] |
+
+The `br` run was started on `319989b`, and main moved under it: `run_matches` spawns new workers per batch, so its
+fifth batch (games 40-49) ran the `3c6e668` decision code with `319989b` configs and is left out above (the
+harness's own 50-game summary in `baseline_319989b_vs_br.md`, also stamped with the wrong end commit `e698001`:
+16-0-34, Elo -131 [-233, -29], SPRT H0; games 40-49 alone 4-0-6). Exploitability over the 50 games: `br` found a
+lethal rush in 96 % of games (first predicted kill round q10/50/90 18 / 19 / 26) and killed the bot within 60 s of
+an attempt in 60 %; deaths cluster at rounds 19-23 (MOAB / BFB rushes with Bloon Boost, ZebraSpaced);
+shipwreck 0-10, offside 8-2. **Finding: against `br` both legacy variants beat the defaults; with the
+vulnerability finder off the bot wins 27 of 40 instead of 12 (17 pairs better, 2 worse; the pair interval excludes
+zero).** Wall 2980 s for 50 x 3 games (0.050 games/s), load average 10-40 from other agents' runs.
+
 **Current decision player (commit `aa65031` = main `b104f9a` + harness; `search` = `SearchConfig()` defaults:
 kill finder, vulnerability finder with the reaction policy, belief "interval"), 20 games per opponent, seed 1**
 
@@ -765,8 +790,8 @@ the same final state (the flags do change the games; with the kill finder off th
 1-5 rounds earlier or later).
 
 **Best-response opponent (`br`: the meta eco line without its scripted rushes, the kill finder aimed at the
-bot's board every 3 s, scripted power reflexes).** The 20-game ablation against `br` on the current defaults was
-not run (stopped to free the shared machine). Earlier runs, for the record:
+bot's board every 3 s, scripted power reflexes).** The ablation against `br` on the defaults ran on `319989b`
+(40 clean games, "Baselines" above). Earlier runs, for the record:
 
 | Bot (commit) | Opponent | games | W-D-L | Elo [95% CI] | SPRT |
 |---|---|---|---|---|---|
