@@ -1906,8 +1906,17 @@ orders, container orders and RNG draw order. Gates after every step: the 53 zoos
 equal to main (park r30 `a26dc0b7b4e25879`, mine r30 `487d7d1cfa79b59a`, dense `da425c7344df6b67`); at the end
 `tests/fast` + `tests/ci` + `tests/conformance -m "not slow"` (with `test_observation_native.py` and
 `tests/decision/test_own_field_sends.py`), `tools/diff_streams.py --preset fast`, and the slow native sweeps
-(`test_sweep_native.py`, `test_tasks_native.py -m slow`). No Python change, no golden change, ABI 17 (internal state
+(`test_sweep_native.py`, `test_tasks_native.py -m slow`). No `bloonsim` Python change (only `tools/build_core.py --sample`), no golden change,
+ABI 17 (internal state
 only; `fs_obs.cpp` reads no field that moved).
+
+Results at the end (main c8dbc1f merged): zoos 53/53 strict every tick (after every step and on the last engine
+code); `tests/fast` + `tests/conformance -m "not slow"` 1,387 passed up to `test_no_nondeterministic_imports`, which
+fails on main's own `decision/planner.py` (`import random`, `import time`; earlier `decision/killfinder.py`), not on
+anything here, and the rest of conformance with `test_own_field_sends.py` 1,194 passed, 23 xfailed; `tests/ci`
+passed with the previous merge (0d7a37a + 33b2a4f); `test_observation_native.py` + `test_own_field_sends.py` 71
+passed; `diff_streams --preset fast` every stream equal, exit 0; `test_tasks_native.py -m slow` 41 passed. The slow
+`test_sweep_native.py` was stopped unfinished at wrap-up and still has to be run on the merged branch.
 
 **How it was measured.** The machine is shared with other agents, so wall-clock numbers swing by up to 1.5× between
 runs, and the FS_PROFILE scope timers (wall clock) are inflated by preemption under load. C4b therefore compares builds
