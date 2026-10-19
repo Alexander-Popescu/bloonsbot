@@ -238,7 +238,9 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   plan not already known to fail against this opponent (earlier "not a kill" verdicts and their subsets, dropped
   when the opponent's board, lives, powers, cash bucket or the round change); a kill one payout away is a
   `kill_pending` (eco keeps its cost through the capped checkpoint reserve); a sell-funded kill sells eco towers
-  first; per-match counts in `SearchPlayer.kill_gate_stats`. Measured (Park, search vs meta to round 22): KILL_COUNTS.
+  first; per-match counts in `SearchPlayer.kill_gate_stats`. Measured (Park, search vs meta to round 22): kill
+  thinks run 56 of 143 due -> 139 of 144, on rush events 2 of 15 -> 18 of 20, kill forks 869 -> 2349; kills sent
+  4 -> 3 (one through `kill_pending`, sent at the payout).
   Open: the kill thinks still follow the 3 s period between events; the kills the finder found in that match did
   not kill the real opponent (fork vs real disagreement, not investigated here).
 - [ ] **B4b Belief rewrite** (subject widened; branch `dec-belief`; `belief.py`). Opponent cash as an interval from
@@ -312,7 +314,10 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   Measured first reaction after the rush's first spawn (forks = play; gate = half the plan's RBE): base board 89 ->
   5 ticks, rhs 305 -> 5 (broken -> held), farms never -> 5 (broken -> held), a cheap 6 x PinkSpaced1 rush on a weak
   round-6 board never -> 3 (broken -> held). Open: an eco wave of a class that a judged plan shares fires the
-  armed set (first appearances of a new eco class); the forks cannot see that cost. TRIGGER_MATCH.
+  armed set (first appearances of a new eco class); the forks cannot see that cost. In the search-vs-meta match
+  to round 22: 3 class triggers (2 on new eco classes at rounds 4 / 6, the round-13 zebra rush), lives 150 either
+  way; on the planted boards the live SearchPlayer's reaction ticks are unchanged (its periodic think had armed no
+  set for those plans; the event re-check's RBE gate fired).
 - [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)

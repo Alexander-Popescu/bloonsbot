@@ -680,7 +680,34 @@ known to fail against this opponent; `kill_min_cash` and the skip signature appl
   `no_plan` / `known_fail` / `pending` (or `cash` / `signature` with the old gate), found, sent, pending, pending sent
   / dropped, orders fully issued / expired).
 
-MATCH_RESULTS
+**Measured in play** (`tools/bench_trigger.py boards match`, in-process; results in
+`docs/decision/results/trigger_gate_*.json`; "before" = `react_trigger=rbe,kill_gate=cash,kill_pending_reserve=0`,
+the rules before this branch on the same code; "after" = the defaults):
+
+| | before | after |
+|---|---|---|
+| Park, `search:default` vs `meta`, seed 1, to the round-23 limit: kill thinks run / due | 56 / 143 (skipped: 70 `cash`, 17 `signature`) | 139 / 144 (skipped: 3 `known_fail`, 2 `pending`) |
+| kill thinks on rush events | 2 of 15 events | 18 of 20 |
+| kill forks, wall time in the deciding process | 869, 22.9 s | 2349, 46.3 s |
+| robust kills found / sent | 4 / 4 (round 20-21; 3 orders fully issued, the last cut by the round limit) | 3 / 3 (2 fully issued; one `kill_pending` 40 x LeadSpaced1 boosted, $334 short, eco kept $751, sent at the payout 384 ticks later) |
+| reaction triggers (rbe / class) | 6 / - | 7 / 3 (class: a Blue wave at round 4 and a Green one at round 6, first appearances of new eco classes, and the round-13 zebra rush at round 14) |
+| lives at the end (bot, meta) | 150, 150 | 150, 150 |
+| SearchPlayer on the B3 / cheap boards, first reaction after the rush's first spawn | base 41, rhs none, farms 593, cheap none (0 lives lost on every board) | base 41, rhs none, farms 593, cheap 617 (0 lives lost) |
+
+In play the trigger's effect depends on the armed set: on the planted boards the SearchPlayer's periodic think had
+armed nothing for a pink / white / black plan before the rush (the rush event's re-check armed it, and its RBE gate
+fired on the window), so the class trigger changed no reaction tick there; the fork table above isolates the
+trigger. The policy's "issue" decisions (retries included) went from 9 to 64 in the match. A first version gave the
+live arming the classes of every judged plan: class triggers on 5 classes, and a 15-RBE Pink eco wave at round 18
+spent the armed set seconds before the round-18 MOAB, which then cost 47 lives; restricting the live classes to the plans judged with a reaction set and a 120 s eco memory removed
+it (150 lives). The kills found in both runs were sent and fully issued and the meta opponent lost no life: the
+kill finder's verdict and the real outcome disagree at rounds 20-21 (belief board / reactions; not investigated on
+this branch).
+
+**Limits.** The first wave of a rush is indistinguishable from an eco send of the same bloon type: a class trigger
+fires the armed set on the first appearance of a new eco class that a judged plan shares (the forks only see the
+plan, so they cannot price that); the eco memory only removes classes already seen. The kill gate runs a think per
+due period whenever the cash grew (new plan keys), about 2.5 x the kill forks of the cash gate.
 
 ## 2. Modules
 
