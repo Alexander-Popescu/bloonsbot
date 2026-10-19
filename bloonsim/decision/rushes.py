@@ -744,6 +744,25 @@ _QUOTE_RULES = ("can_send_bloons", "bloon_unlock_round_offset", "bloon_unlock_ro
                 "bloon_spawn_income_mul", "monkey_town_income_multiplier")
 
 
+def warm_caches(state: "MatchState", gd: "GameData") -> None:
+    """Fill the per-match caches before the match clock starts (a live runner calls it once on the first state, as
+    the scrubbed belief or the start state): both sides' send catalogues, Pareto fronts and compositions, the
+    payout-timer trajectories, the bloon-tree / crossing-time tables of the horizon, and the decision modules
+    themselves (imports). Exact caches only, so warming never changes an answer; it moves the first think's cold
+    start (lattice enumeration, catalogue quotes, imports) out of the first decision."""
+    import bloonsim.decision.killfinder  # noqa: F401  (imports of the first think)
+    import bloonsim.decision.verdicts  # noqa: F401
+    import bloonsim.decision.vulnfinder  # noqa: F401
+    from bloonsim.analysis.coverage import rush_tail_s
+
+    for side in (0, 1):
+        for kw in (dict(spacing_options="allout,spaced:2", horizon_s=2.0, max_pairs=8),
+                   dict(spacing_options="allout", max_variants=6, max_pairs=4, horizon_s=6.0)):
+            lat = lattice_for_state(state, side, gd, cash=max(float(state.players[side].cash), 1500.0), **kw)
+            for p in lat.plans(12)[:3]:
+                rush_tail_s(p.rush, gd, sim_s=15.0, state=state, defender=1 - side)
+
+
 def clear_caches() -> None:
     """Empty the lattice memo, the catalogue cache and the static-part cache (tests)."""
     _LATTICES.clear()
