@@ -73,7 +73,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 from bloonsim.analysis._core import BLOON_BOOST, TOWER_BOOST, prepare_fork, secs_to_ticks
 # the reaction helpers are shared with the vulnerability finder's reaction policy (decision/reactions.py)
 from bloonsim.decision.reactions import ECO_TOWERS, RED_HOT_SPIKES, RHS_FRACTION, power_ready_tick, rhs_point
-from bloonsim.decision.reactions import sell_buy_actions
+from bloonsim.decision.reactions import placement_candidates, sell_buy_actions
 from bloonsim.decision.rushes import RushPlan
 
 if TYPE_CHECKING:
@@ -87,6 +87,29 @@ KNOWN_REACTIONS: tuple[str, ...] = REACTIONS + ("income",)
 CHECK_TICKS = 30
 #: the ``income`` reaction: ticks between the defender's checks for an affordable upgrade from the first spawn on
 INCOME_TICKS = 60
+#: the defender's lookahead sub-forks per reaction fork (``SearchConfig.kill_defender_forks``): two per choice
+#: between an upgrade and a placement, so one lookahead choice; later choices take the cheaper option
+DEFENDER_FORKS = 2
+#: the defender's reaction delay without a dataset (ticks from the first rush spawn to its first defensive action):
+#: the real-match quantiles (DESIGN.md §7: median 297 ticks = 4.9 s, p10 72 = 1.2 s, p90 905)
+REACTION_DELAY_TICKS: dict[float, int] = {0.1: 72, 0.5: 297, 0.9: 905}
+#: the quantile a kill must survive: the fastest plausible defender (p10)
+DEFENDER_DELAY_Q = 0.1
+
+
+def defender_delay(priors: Any = None, q: float = DEFENDER_DELAY_Q) -> tuple[int, str]:
+    """(ticks, source) of the defender's reaction delay at quantile ``q``: the replay dataset's
+    ``OpponentPriors.reaction_delay(q)`` when ``priors`` has samples, else the hand-set quantiles
+    (:data:`REACTION_DELAY_TICKS`; the nearest one)."""
+    if priors is not None:
+        try:
+            v = priors.reaction_delay(float(q))
+        except (KeyError, AttributeError, TypeError):
+            v = None
+        if v is not None:
+            return max(0, int(round(float(v)))), f"dataset p{int(round(q * 100))}"
+    k = min(REACTION_DELAY_TICKS, key=lambda x: (abs(x - float(q)), x))
+    return REACTION_DELAY_TICKS[k], f"hand-set p{int(round(k * 100))}"
 #: retries of a reaction refused because its power is not ready yet (float32 cooldown edge)
 _POWER_RETRIES = 3
 __all__ = ["ECO_TOWERS", "GATE_SKIPS", "RED_HOT_SPIKES", "RHS_FRACTION", "REACTIONS", "GateCheck", "KillBudget",
@@ -118,6 +141,10 @@ class PlanVerdict:
     note: str = ""
     #: the no-reaction fork was unresolved and re-run with a longer horizon ("" = not escalated; see KillFinder.fork)
     escalated: str = ""
+    #: the defender's reaction delay of the robustness forks (ticks after the first rush spawn; None: not checked)
+    reaction_delay: int | None = None
+    #: the defender's placements and lookahead choices in the robustness forks ((tick, what), reporting)
+    defender: tuple[tuple[int, str], ...] = ()
 
     @property
     def cost(self) -> float:
@@ -133,7 +160,8 @@ class PlanVerdict:
                 "lives_taken": self.lives_taken, "leak_tick": self.leak_tick, "death_tick": self.death_tick,
                 "ticks": self.ticks, "sends": self.plan.n_sends, "bought": self.sends_bought,
                 "rejected": list(self.rejected), "reactions": dict(self.reactions), "robust": self.robust,
-                "note": self.note, "escalated": self.escalated}
+                "note": self.note, "escalated": self.escalated, "reaction_delay": self.reaction_delay,
+                "defender": [list(x) for x in self.defender]}
 
 
 @dataclass(slots=True)
@@ -209,6 +237,10 @@ class _Fork:
     rejected: tuple[str, ...]
     note: str = ""
     escalated: str = ""
+    subforks: int = 0  # the defender's lookahead sub-forks inside this fork (counted in the think's budget)
+    sub_ticks: int = 0  # their simulated ticks
+    delay: int = 0  # the defender's reaction delay in this fork (ticks after the first rush spawn)
+    choices: tuple[tuple[int, str], ...] = ()  # the defender's placements and lookahead choices (tick, what)
 
 
 class KillFinder:
@@ -221,9 +253,18 @@ class KillFinder:
     def __init__(self, state: "MatchState", side: int, gd: "GameData", *, sim_s: float = 30.0,
                  lives_margin: float = 0.0, reactions: Iterable[str] = REACTIONS, assume_ready: bool = False,
                  strip_attacker: bool = False, require_native: bool = True,
-                 attacker_cash: float | None = None, executor: Any = None, escalate: float = 0.0) -> None:
+                 attacker_cash: float | None = None, executor: Any = None, escalate: float = 0.0,
+                 reaction_delay: int = 0, places: bool = True, defender_forks: int = DEFENDER_FORKS,
+                 defender_towers: Sequence[str] | None = None) -> None:
         from bloonsim.fast.rollout import Rollout
 
+        #: ticks from the first rush spawn to the defender's first reaction (the fastest plausible human: the
+        #: dataset's p10, :func:`defender_delay`); 0 = at the first spawn
+        self.reaction_delay = max(0, int(reaction_delay))
+        self.places = bool(places)  # the ``income`` reaction also places towers of the defender's loadout
+        self.defender_forks = max(0, int(defender_forks))  # lookahead sub-forks per reaction fork (2 per choice)
+        self.defender_towers: tuple[str, ...] = tuple(
+            defender_towers if defender_towers is not None else state.players[int(side)].loadout.towers)
         self.executor = executor
         self.escalate = float(escalate)
         self._session: Any = None
@@ -282,6 +323,19 @@ class KillFinder:
         if reaction == "income":  # any attack tower with a legal upgrade left
             return _cheapest_upgrade(ms, self.gd, self.side) is not None
         return False
+
+    def robust_sets(self) -> tuple[tuple[str, ...], ...]:
+        """The reaction sets a kill must survive to be robust ("Defender model"): every available reaction together
+        (the catalogue's powers, sell-and-upgrade with the cash upper bound, the income model with placements) and,
+        when both ``income`` and ``sell_buy`` are available, the income model without the eco sell (the defender
+        keeps its farms and builds from cash and income: not dominated by the joint set, whose sell-and-upgrade
+        spends the cash on upgrades at the first reaction)."""
+        if not self.reactions:
+            return ()
+        out = [self.reactions]
+        if "income" in self.reactions and "sell_buy" in self.reactions:
+            out.append(tuple(r for r in self.reactions if r != "sell_buy"))
+        return tuple(out)
 
     def _ready_tick(self, power: str) -> int:
         """First tick the defender's ``power`` is ready (its tracker accumulates float32 dt every tick)."""
@@ -351,14 +405,14 @@ class KillFinder:
 
         s = self.session()
         rec = s.result(job)
-        self.forks += 1
-        self.ticks += int(rec.ticks)
+        self.forks += 1 + int(getattr(rec, "subforks", 0))
+        self.ticks += int(rec.ticks) + int(getattr(rec, "sub_ticks", 0))
         if rec.verdict == "unresolved" and self.escalate > 0 and job.escalation == 0:
             j2 = escalated_job(job, self, self.escalate)
             if self.room is None or self.room(1, int(j2.end_tick) - self.tick0):
                 r2 = s.result(j2)
-                self.forks += 1
-                self.ticks += int(r2.ticks)
+                self.forks += 1 + int(getattr(r2, "subforks", 0))
+                self.ticks += int(r2.ticks) + int(getattr(r2, "sub_ticks", 0))
                 lost = getattr(rec, "lives_taken", getattr(rec, "lives_lost", 0))
                 r2.escalated = (f"unresolved at {rec.end_tick} ({lost} lives) -> {r2.verdict} at {r2.end_tick} "
                                 f"(horizon x{self.escalate:g})")
@@ -370,7 +424,8 @@ class KillFinder:
     def run(self, plan: RushPlan | None, reactions: Sequence[str] = (), *, leak_hint: int | None = None,
             end_tick: int | None = None) -> _Fork:
         """Fork the base state, play ``plan`` (None = no rush) with the defender's ``reactions``, and judge it
-        (``end_tick`` overrides the horizon)."""
+        (``end_tick`` overrides the horizon). The defender's reactions start ``reaction_delay`` ticks after the first
+        rush spawn (module docstring "Defender model")."""
         from bloonsim.fast import NativeRequired
         from bloonsim.fast.rollout import StopWhen
         from bloonsim.match.actions import ActivatePower, SendBloons
@@ -380,6 +435,7 @@ class KillFinder:
         start = r.tick
         lives0 = r.lives(d)
         end = self.horizon_end(plan) if end_tick is None else int(end_tick)
+        delay = max(0, int(self.reaction_delay)) if reactions else 0
         # events: (tick, order, player, action, kind) -- kind "send" (index) / "power" / "react"
         ev: list[tuple[int, int, int, Any, Any]] = []
         k = 0
@@ -390,7 +446,7 @@ class KillFinder:
             if plan.boost_tick is not None:
                 ev.append((plan.boost_tick, k, a, ActivatePower(BLOON_BOOST), ("boost", 0)))
                 k += 1
-            first = max(plan.first_spawn_tick, start)
+            first = max(plan.first_spawn_tick, start) + delay  # the defender's first possible reaction
             for name in reactions:
                 if name == "tower_boost":
                     ev.append((max(first, self._ready_tick(TOWER_BOOST)), k, d, ActivatePower(TOWER_BOOST),
@@ -412,97 +468,212 @@ class KillFinder:
                         ev.append((first + 1, k, d, u, ("react", 0)))
                         k += 1
                 k += 1
-        # ``income``: from the first spawn on, every INCOME_TICKS the defender spends its cash (income and pops
-        # included) on its cheapest legal upgrades, as a real opponent keeps building while a slow rush crosses (the
-        # frozen board died to a lone BFB that meta held without a leak: DESIGN.md "Frozen defender")
-        inc_next = (max(plan.first_spawn_tick, start) + 2) if plan is not None and "income" in reactions else None
-        inc_min: list[float | None] = [None]  # cheapest upgrade price at the last check (prices only rise)
         ev.sort(key=lambda e: (e[0], e[1]))
-        sent_total = len(plan.sends) if plan is not None else 0
-        out_seq: dict[int, tuple[int, int, Any, Any]] = {}  # seq -> (order, player, action, kind)
-        bought = 0
-        rejected: list[str] = []
-        leak = death = None
-        stop: Any = StopWhen(lives_below=(None, lives0) if d == 1 else (lives0, None))
-        verdict = "unresolved"
-        note = ""
-        ei = 0
-
-        def sends_in() -> bool:  # every send bought or refused for good (none waiting, none unanswered)
-            return bought + len(rejected) >= sent_total and not any(kd[0] == "send" for _, _, _, kd in out_seq.values())
-
-        def gone() -> bool:  # nothing queued or in flight toward the defender, no sent bloon alive on its field
-            return r.queue_len(d) == 0 and r.inflight_sends(a) == 0 and not r.sent_alive(d)
-
+        st = _KillRun(r=r, ev=ev, sent_total=len(plan.sends) if plan is not None else 0, lives0=lives0,
+                      stop=StopWhen(lives_below=(None, lives0) if d == 1 else (lives0, None)))
+        # ``income``: from the first spawn (+ the reaction delay) on, every INCOME_TICKS the defender spends its cash
+        # (income and pops included) on its cheapest legal upgrades and, with ``places``, a new tower of its
+        # loadout, as a real opponent keeps building while a slow rush crosses (the frozen board died to a lone BFB
+        # that meta held without a leak: DESIGN.md "Frozen defender", "Defender model")
+        if plan is not None and "income" in reactions:
+            st.inc_next = max(plan.first_spawn_tick, start) + delay + 2
+            st.place_min = self._place_min() if self.places else None
+        st.look = max(0, int(self.defender_forks)) if plan is not None and "income" in reactions else 0
         try:
-            while True:
-                if r.over:
-                    break
-                now = r.tick
-                if now >= end:
-                    break
-                while ei < len(ev) and ev[ei][0] <= now:
-                    _, order, p, act, kind = ev[ei]
-                    sa = r.submit(p, act)
-                    out_seq[sa.seq] = (order, p, act, kind)
-                    ei += 1
-                if inc_next is not None and now >= inc_next:
-                    inc_next = now + INCOME_TICKS
-                    if inc_min[0] is None or r.cash(d) >= inc_min[0]:
-                        st = r.state
-                        _, ups = sell_buy_actions(st, self.gd, d, sell=False)
+            self._drive(st, plan, end)
+        except NativeRequired as e:
+            st.verdict, st.note = "error", f"NativeRequired: {e}"
+        lives_end = st.r.lives(d)
+        self.forks += 1
+        self.ticks += st.r.tick - start
+        return _Fork(verdict=st.verdict, lives_before=lives0, lives_taken=max(0, lives0 - lives_end),
+                     leak_tick=st.leak, death_tick=st.death, end_tick=st.r.tick, ticks=st.r.tick - start,
+                     bought=st.bought, rejected=tuple(st.rejected), note=st.note, subforks=st.subforks,
+                     sub_ticks=st.sub_ticks, delay=delay, choices=tuple(st.choices))
+
+    def _place_min(self) -> float | None:
+        """Price of the cheapest useful tower of the defender's loadout (the placement gate), None without one."""
+        from bloonsim.players.scripted import _tower_range
+
+        pm = float(self.gd.rules.price_modifier)
+        prices = [float(self.gd.towers[t].base_cost) * pm for t in self.defender_towers
+                  if t in self.gd.towers and t not in ECO_TOWERS and _tower_range(self.gd, t) > 0.0]
+        return min(prices) if prices else None
+
+    def _drive(self, st: "_KillRun", plan: RushPlan | None, end: int) -> None:
+        """Step ``st`` to its verdict (the fork loop of :meth:`run`; a lookahead sub-fork runs the same loop on a
+        clone of ``st``)."""
+        from bloonsim.match.actions import PlaceTower
+
+        d, r = self.side, st.r
+        while True:
+            if r.over:
+                break
+            now = r.tick
+            if now >= end:
+                break
+            ev = st.ev
+            while st.ei < len(ev) and ev[st.ei][0] <= now:
+                _, order, p, act, kind = ev[st.ei]
+                sa = r.submit(p, act)
+                st.out_seq[sa.seq] = (order, p, act, kind)
+                st.ei += 1
+            if st.inc_next is not None and now >= st.inc_next:
+                st.inc_next = now + INCOME_TICKS
+                cash = r.cash(d)
+                up_ok = st.inc_min is not None and cash >= st.inc_min
+                pl_ok = st.place_min is not None and cash >= st.place_min
+                if up_ok or pl_ok:
+                    ms = r.state
+                    _, ups = sell_buy_actions(ms, self.gd, d, sell=False)
+                    pc = None
+                    if pl_ok:
+                        cands = placement_candidates(ms, self.gd, d, self.defender_towers)
+                        pc = cands[0] if cands and cands[0][0] <= cash else None
+                        if not cands:
+                            st.place_min = None  # no free spot for any useful tower: placements are over
+                    choice = "up" if ups else ""
+                    if pc is not None:
+                        if not ups:
+                            choice = "place"
+                        else:
+                            up_price = _cheapest_upgrade(ms, self.gd, d)
+                            if st.look >= 2:  # one lookahead sub-fork per option: the defender takes the better
+                                choice = self._lookahead(st, plan, end, ups, pc)
+                            else:  # else the cheaper
+                                choice = "place" if pc[0] < (up_price if up_price is not None else math.inf) else "up"
+                    if choice == "place":
+                        sa = r.submit(d, pc[1])
+                        st.out_seq[sa.seq] = (-1, d, pc[1], ("react", 0))
+                        _, ups = sell_buy_actions(ms, self.gd, d, cash=cash - pc[0], sell=False)
+                        st.choices.append((now, "place:" + pc[1].tower))
+                    if choice in ("up", "place"):
                         for u in ups:
                             sa = r.submit(d, u)
-                            out_seq[sa.seq] = (-1, d, u, ("react", 0))
-                        inc_min[0] = _cheapest_upgrade(st, self.gd, d, after=ups)
-                        if inc_min[0] is None:
-                            inc_next = None  # nothing left to upgrade
-                nxt = ev[ei][0] if ei < len(ev) else end
-                if inc_next is not None:
-                    nxt = min(nxt, inc_next)
-                all_in = sends_in()
-                n = min(nxt, end) - now
-                if all_in:
-                    n = min(n, CHECK_TICKS)
-                n = max(1, n)
-                r.step(n, stop=stop)
-                if out_seq:
-                    for seq, ok, why in r.poll_results():
-                        item = out_seq.pop(seq, None)
-                        if item is None:
-                            continue
-                        order, p, act, kind = item
-                        if kind[0] == "send":
-                            if ok:
-                                bought += 1
-                            elif why == "queue_full":  # a queue race: retry on the next tick, first in line
-                                ev.insert(ei, (r.tick, order, p, act, kind))
-                            else:
-                                rejected.append(f"{act.bloonset}:{why}")
-                        elif kind[0] == "react" and not ok and why == "power_not_ready" and kind[1] > 0:
-                            ev.insert(ei, (r.tick, order, p, act, ("react", kind[1] - 1)))
-                        elif not ok and kind[0] == "boost":
-                            note = f"boost refused: {why}"
-                if r.stopped is not None and r.stopped.startswith("lives") and leak is None:
-                    leak = r.tick - 1
-                    stop = None
-                if r.over or r.game_over(d):
-                    death = r.tick - 1
-                    verdict = "kill"
-                    break
-                if plan is not None and sends_in() and gone():
-                    verdict = "held"
-                    break
-            if verdict == "unresolved" and (plan is None or (sends_in() and gone())):
-                verdict = "held"  # no rush, or the rush is gone exactly at the horizon
-        except NativeRequired as e:
-            verdict, note = "error", f"NativeRequired: {e}"
-        lives_end = r.lives(d)
-        self.forks += 1
-        self.ticks += r.tick - start
-        return _Fork(verdict=verdict, lives_before=lives0, lives_taken=max(0, lives0 - lives_end), leak_tick=leak,
-                     death_tick=death, end_tick=r.tick, ticks=r.tick - start, bought=bought,
-                     rejected=tuple(rejected), note=note)
+                            st.out_seq[sa.seq] = (-1, d, u, ("react", 0))
+                    # prices only rise; a new tower brings new upgrades (no id yet): check again next time
+                    st.inc_min = 0.0 if choice == "place" else _cheapest_upgrade(ms, self.gd, d, after=ups)
+                    if st.inc_min is None and st.place_min is None:
+                        st.inc_next = None  # nothing left to upgrade or place
+            nxt = ev[st.ei][0] if st.ei < len(ev) else end
+            if st.inc_next is not None:
+                nxt = min(nxt, st.inc_next)
+            all_in = st.sends_in()
+            n = min(nxt, end) - now
+            if all_in:
+                n = min(n, CHECK_TICKS)
+            n = max(1, n)
+            r.step(n, stop=st.stop)
+            if st.out_seq:
+                for seq, ok, why in r.poll_results():
+                    item = st.out_seq.pop(seq, None)
+                    if item is None:
+                        continue
+                    order, p, act, kind = item
+                    if kind[0] == "send":
+                        if ok:
+                            st.bought += 1
+                        elif why == "queue_full":  # a queue race: retry on the next tick, first in line
+                            ev.insert(st.ei, (r.tick, order, p, act, kind))
+                        else:
+                            st.rejected.append(f"{act.bloonset}:{why}")
+                    elif kind[0] == "react" and not ok and why == "power_not_ready" and kind[1] > 0:
+                        ev.insert(st.ei, (r.tick, order, p, act, ("react", kind[1] - 1)))
+                    elif kind[0] == "react" and not ok and isinstance(act, PlaceTower) and why != "insufficient_cash":
+                        st.place_min = None  # the spot was refused: no further placements in this fork
+                    elif not ok and kind[0] == "boost":
+                        st.note = f"boost refused: {why}"
+            if r.stopped is not None and r.stopped.startswith("lives") and st.leak is None:
+                st.leak = r.tick - 1
+                st.stop = None
+            if r.over or r.game_over(d):
+                st.death = r.tick - 1
+                st.verdict = "kill"
+                break
+            if plan is not None and st.sends_in() and st.gone(d, self.attacker):
+                st.verdict = "held"
+                break
+        if st.verdict == "unresolved" and (plan is None or (st.sends_in() and st.gone(d, self.attacker))):
+            st.verdict = "held"  # no rush, or the rush is gone exactly at the horizon
+
+    def _lookahead(self, st: "_KillRun", plan: RushPlan | None, end: int, ups: Sequence[Any],
+                   pc: tuple[float, Any]) -> str:
+        """The defender's choice between its affordable upgrades and a new tower: one sub-fork per option (a clone
+        of the fork now, the option bought, the rest played with the cheaper-first rule and no further lookahead);
+        the option after which the defender survives with the fewest lives lost wins (ties: the cheaper)."""
+        cash = st.r.cash(self.side)
+        res = {}
+        for opt in ("up", "place"):
+            c = st.clone()
+            c.look = 0
+            acts = list(ups) if opt == "up" else [pc[1]] + list(
+                sell_buy_actions(c.r.state, self.gd, self.side, cash=cash - pc[0], sell=False)[1])
+            for x in acts:
+                sa = c.r.submit(self.side, x)
+                c.out_seq[sa.seq] = (-1, self.side, x, ("react", 0))
+            t0 = c.r.tick
+            self._drive(c, plan, end)
+            st.subforks += 1
+            st.sub_ticks += c.r.tick - t0 + c.sub_ticks
+            res[opt] = (c.verdict == "kill", st.lives0 - c.r.lives(self.side))
+        up_price = _cheapest_upgrade(st.r.state, self.gd, self.side) or math.inf
+        cheaper = "place" if pc[0] < up_price else "up"
+        best = min(("up", "place"), key=lambda o: (res[o], o != cheaper))
+        st.look -= 2
+        st.choices.append((st.r.tick, f"lookahead up={res['up']} place={res['place']} -> {best}"))
+        return best
+
+
+class _KillRun:
+    """The mutable state of one kill fork (:meth:`KillFinder.run`): the rollout, the pending events and action
+    results, the verdict so far and the defender's ``income`` state; :meth:`clone` copies it for a lookahead
+    sub-fork (the rollout is a native copy)."""
+
+    __slots__ = ("r", "ev", "ei", "out_seq", "bought", "rejected", "leak", "death", "stop", "verdict", "note",
+                 "sent_total", "lives0", "inc_next", "inc_min", "place_min", "look", "subforks", "sub_ticks",
+                 "choices")
+
+    def __init__(self, r: Any, ev: list, sent_total: int, lives0: int, stop: Any) -> None:
+        self.r = r
+        self.ev = ev
+        self.ei = 0
+        self.out_seq: dict[int, tuple[int, int, Any, Any]] = {}  # seq -> (order, player, action, kind)
+        self.bought = 0
+        self.rejected: list[str] = []
+        self.leak: int | None = None
+        self.death: int | None = None
+        self.stop = stop
+        self.verdict = "unresolved"
+        self.note = ""
+        self.sent_total = sent_total
+        self.lives0 = lives0
+        self.inc_next: int | None = None  # next income check (None: no income reaction, or nothing left to buy)
+        self.inc_min: float | None = 0.0  # cheapest upgrade at the last check (0: check now; None: none left)
+        self.place_min: float | None = None  # cheapest useful tower of the loadout (None: no placements)
+        self.look = 0  # lookahead sub-forks left (two per choice)
+        self.subforks = 0
+        self.sub_ticks = 0
+        self.choices: list[tuple[int, str]] = []
+
+    def clone(self) -> "_KillRun":
+        c = _KillRun.__new__(_KillRun)
+        for k in self.__slots__:
+            setattr(c, k, getattr(self, k))
+        c.r = self.r.clone()
+        c.ev = list(self.ev)
+        c.out_seq = dict(self.out_seq)
+        c.rejected = list(self.rejected)
+        c.choices = list(self.choices)
+        c.subforks = c.sub_ticks = 0
+        return c
+
+    def sends_in(self) -> bool:  # every send bought or refused for good (none waiting, none unanswered)
+        return (self.bought + len(self.rejected) >= self.sent_total
+                and not any(kd[0] == "send" for _, _, _, kd in self.out_seq.values()))
+
+    def gone(self, d: int, a: int) -> bool:  # nothing queued or in flight toward the defender, no sent bloon alive
+        r = self.r
+        return r.queue_len(d) == 0 and r.inflight_sends(a) == 0 and not r.sent_alive(d)
 
 
 def _cheapest_upgrade(ms: "MatchState", gd: "GameData", side: int, after: Sequence[Any] = ()) -> float | None:
@@ -553,12 +724,16 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
               reactions: Iterable[str] = REACTIONS, assume_ready: bool = False, strip_attacker: bool = False,
               require_native: bool = True, attacker_cash: float | None = None,
               expand: Callable[[RushPlan], Sequence[RushPlan]] | None = None,
-              finder: KillFinder | None = None, executor: Any = None, escalate: float = 0.0) -> KillResult:
+              finder: KillFinder | None = None, executor: Any = None, escalate: float = 0.0,
+              reaction_delay: int = 0, places: bool = True, defender_forks: int = DEFENDER_FORKS,
+              defender_towers: Sequence[str] | None = None) -> KillResult:
     """Search ``plans`` (attacker ``1 - side`` sends them at field ``side``) for the cheapest robust kill within
     ``budget`` forks. ``attacker_cash``: the attacker's cash in the forks (default: the state's). ``expand``: finer
     plans of a plan's family for the refinement (``rushes.Lattice.siblings``), besides the cheaper family members
     in ``plans``. See the module docstring for the order, the reactions and the pruning rules. ``executor`` /
-    ``escalate``: :class:`KillFinder` (fork execution and the escalation of unresolved forks)."""
+    ``escalate``: :class:`KillFinder` (fork execution and the escalation of unresolved forks). ``reaction_delay``
+    / ``places`` / ``defender_forks`` / ``defender_towers``: the defender model (:class:`KillFinder`; module
+    docstring "Defender model"); a direct call reacts at the first spawn (delay 0, stricter than the player's p10)."""
     from bloonsim.analysis._core import get_gd
 
     t_start = time.perf_counter()
@@ -568,7 +743,8 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
     kf = finder or KillFinder(state, side, gd, sim_s=sim_s, lives_margin=lives_margin, reactions=reactions,
                               assume_ready=assume_ready, strip_attacker=strip_attacker,
                               require_native=require_native, attacker_cash=attacker_cash, executor=executor,
-                              escalate=escalate)
+                              escalate=escalate, reaction_delay=reaction_delay, places=places,
+                              defender_forks=defender_forks, defender_towers=defender_towers)
     res = KillResult(verdict="none", best=None, evaluated=[], tick=int(state.tick), side=int(side), lives=kf.lives0,
                      plans_total=len(plans))
 
@@ -584,7 +760,7 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
         if job.plan is None:
             return []
         if not job.reactions and rec.verdict == "kill" and bud.robust and kf.reactions:
-            return [kf.kill_job(job.plan, kf.reactions, leak_hint=rec.leak_tick)]
+            return [kf.kill_job(job.plan, rs, leak_hint=rec.leak_tick) for rs in kf.robust_sets()]
         if job.reactions == kf.reactions and job.escalation == 0 and rec.verdict != "kill" and bud.report_reactions:
             return [kf.kill_job(job.plan, (r,), leak_hint=job.leak_hint) for r in kf.reactions]
         return []
@@ -651,10 +827,19 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
         if not bud.robust or not kf.reactions:
             v.robust = True if bud.robust else None
             return True
-        f = capped(kf.fork(kf.kill_job(v.plan, kf.reactions, leak_hint=v.leak_tick)))
-        v.reactions["all"] = f.verdict
-        if f.escalated:
-            v.note = (v.note + "; " if v.note else "") + f"reactions fork {f.escalated}"
+        # every robustness set must still kill (the joint reactions, then the income model without the eco sell:
+        # KillFinder.robust_sets); the first that does not decides "fragile". Not gated by the budget (a think may
+        # overshoot by these forks, as by the one robust re-check before)
+        for i, rs in enumerate(kf.robust_sets()):
+            f = capped(kf.fork(kf.kill_job(v.plan, rs, leak_hint=v.leak_tick)))
+            name = "all" if i == 0 else "+".join(rs)
+            v.reactions[name] = f.verdict
+            v.reaction_delay = int(getattr(f, "delay", 0))
+            v.defender = v.defender + tuple(getattr(f, "choices", ()))
+            if f.escalated:
+                v.note = (v.note + "; " if v.note else "") + f"reactions fork {name} {f.escalated}"
+            if f.verdict != "kill":
+                break
         if f.verdict == "kill":
             for r in kf.reactions:
                 v.reactions[r] = "kill*"
