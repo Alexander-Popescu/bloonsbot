@@ -317,6 +317,15 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   Done when: the planner returns a line for each competitive map from the meta initial point, a test checks the
   constraint at every step of it, the player re-plans in match, and B5 shows the planned player beating the meta
   script player with a CI that excludes zero. Depends on: B9, B2, B4b; final numbers after A2-A10 (gate).
+  Status 2026-10-19 (`dec-bound`, user decision: lenient, tunable bounds; more eco is preferable, early leaks are
+  fine): the judge uses the opponent cash model (`EvalConfig.cash_source="model"`, preset `lenient`, judged at the
+  checkpoint) and the per-round leak table of `decision/bounds.json`; the score ranks eco advantage above lives lost
+  within the tolerance; a harness fix (the belief was one decision stale at a checkpoint) removed a projected round
+  gap from every "at the checkpoint" bound. Re-searched (same seeds): the_rift's stored line is **feasible** (0
+  broken, eco advantage +267), park's breaks 2 checkpoints (r13 by 5 lives, r20 by 1; violation 4; eco -765); meta
+  under the new rules: park 4 broken, the_rift 6. Against the old two-round worst case every line still breaks 8-9
+  (DESIGN §9.5). Open: park feasible; B5 comparison with the meta script; R(t) in the search (the lines are searched
+  plain); bounds tuned from recorded Assault matches (FEATURE_QUEUE §4).
 - [ ] **B11 The always-on decision player** (integration; branches `dec-kill` for the kill-check wiring and
   `dec-plan` for in-match re-planning). Every decision tick runs belief, kill finder, vulnerability finder and the
   planner step, in that priority (kill, then close a hole, then the line); budgets counted in forks; results apply
