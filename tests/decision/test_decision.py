@@ -126,8 +126,18 @@ def test_opponent_model_and_belief(gd):
     assert model.sends.waves and model.towers
     assert true.income <= model.income().hi + 1e-6
     assert true.cash <= model.cash().hi + 1e-6
+    # the opponent's cash in the belief state is the cash model's (SearchConfig.cash_bound, decision/bounds.py):
+    # worst_case = the upper bound with the margins (the expectation before 2026-10-19); the default (lenient) =
+    # its estimate, inside the belief's interval and below the worst case
+    from bloonsim.decision.bounds import live_cash
+
+    worst = model.cash_hi(me.scfg.opp_cash_margin, me.scfg.opp_cash_abs)
+    bw = build_belief(m.state, gd, 0, model, me.scfg.with_(cash_bound="worst_case"))
+    assert bw.players[1].cash == pytest.approx(worst)
     b = build_belief(m.state, gd, 0, model, me.scfg)
-    assert b.players[1].cash == pytest.approx(model.cash_hi(me.scfg.opp_cash_margin, me.scfg.opp_cash_abs))
+    assert me.scfg.cash_bound == "lenient"
+    assert b.players[1].cash == pytest.approx(live_cash(model, me.scfg))
+    assert model.cash().lo - 1e-6 <= b.players[1].cash <= min(worst, model.wealth().hi) + 1e-6
     assert all(a.player == 0 for a in b.pending_actions)
     assert not any(x.sender == 1 and x.kind in ("sent_wave", "bloon_boost") for x in b.network)
     assert len(b.sides[0].spawner.send_queue) <= 1

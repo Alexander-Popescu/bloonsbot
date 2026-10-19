@@ -31,7 +31,7 @@ vulnerabilities, as an always-on instant-win condition next to optimal play. Con
 Observation (incl. own_field_sends: the opponent's waves on our track)
   -> belief            cash interval, eco, banks, powers + cooldowns, queued sends, view latency
   -> kill finder       enumerate_sends(our cash, our powers)      forked vs their board, their reactions
-  -> vuln finder       enumerate_sends(their cash bound, powers)  forked vs our board, our reactions
+  -> vuln finder       enumerate_sends(their cash estimate, powers) forked vs our board, our reactions (§9)
   -> reserve schedule  R(t) per checkpoint
   -> planner           next step of the searched line, no unheld hole now or at a checkpoint
   => robust kill: send it now  |  hole: close it (reaction, buy, or drop the line step)  |  else: line step
@@ -47,6 +47,7 @@ Observation (incl. own_field_sends: the opponent's waves on our track)
 | `vulnfinder.py` | The opponent's affordable rushes (from `enumerate_sends` over the belief's cash upper bound and their powers) forked against our board with our reactions; verdict held / not held, and for held the reaction that holds. Replaces the 30 % lives tolerance (`config.py` `threat_tolerance_frac`): a leak is acceptable only if the planner's line still holds against best response. Shares the fork budget with the kill finder. | `vulnfinder.py` on branch `dec-vuln` (B3; also judges checkpoints, B9); tolerance `vuln_tolerance_frac` 10 % + the no-rush baseline's leaks until the planner exists |
 | `belief.py` | Opponent cash as an interval from the exact income model (payouts, eco, farms, banks and interest, discounts), tightened by observed spending and inferred sends; eco; banks; powers and cooldowns from activations; queued sends kept and paid; the opponent field seen with a view latency. Invariant, tested: the interval contains the true cash at every income tick. | in flight on branch `dec-belief` (B4b) |
 | `checkpoints.py` `reserve_schedule` | R(t) per checkpoint: what we must hold (cash or defence) at t so that the rush the opponent can afford by banking until calendar round r is held; built on `analysis/eco.py` `max_cash_at` / `latest_safe_buy`. Consumed by the vulnerability finder and the planner. | in flight on branch `dec-belief` (B2) |
+| `bounds.py`, `bounds.json` | The opponent cash model (user decision 2026-10-19: a reasonable estimate with named, tunable slack instead of the worst case, because the bot reacts in real time) and the per-round leak tolerance; one JSON for every tunable, fitted from the real-match dataset. Consumed by the planner's judge, the checkpoint schedule, both finders. | branch `dec-bound` (§9) |
 | `lines.py`, `planner.py` | A line = the eco/build sequence (eco sends, buys, upgrades, sells, power uses, with timing) as a searched object; the `meta` script is its initial point. Hard constraint: no hole against a best-response opponent now or at any checkpoint; objective: income and board strength against the opponent's best line. Re-planned in the match when the belief or the board changes. | in flight on branch `dec-plan` (B10, B11) |
 | `bloonsim/eval/`, `tools/evaluate.py` | Opponents: best-response searchers and exploiters; scripted pool only as a smoke test. Randomisation (map, side, seed, jitter, reaction delay, belief noise); Wilson / Elo CIs, SPRT, an exploitability summary. Replaces the §5 tables. | harness on branch `dec-eval` (B5): `br` (kill finder aimed at the bot), exploiter pool, jitter, Wilson / Elo / SPRT, exploitability summary, ablation mode; no belief noise yet (§5) |
 
@@ -545,14 +546,15 @@ at most one decision period, 6 ticks, later):
 5. **the vulnerability re-check** (`_vuln_think(obs, event)`, first in the cycle: `forkpool.think_order(...,
    rush_event=True)`): the first plan is the field itself (no further send; the waves seen are in the belief state,
    the head once its first bloon is out; horizon = the seen waves' crossing tail + the head's spawn span), then the
-   opponent's lattice on the lowered cash bound; no baseline fork (it would count the rush as natural leaks: the last
+   opponent's lattice on the cash after the wave (`bounds.live_cash`, §9); no baseline fork (it would count the rush as natural leaks: the last
    periodic baseline's allowance is kept); the reaction catalogue's `buy` (with eco sells) and `sell_buy` reactions
    plus defence candidates the cash we hold now pays (pulled-forward plan steps, single upgrades, a new tower); a
    failing report runs `fix_with_reactions` on those. Result (arming, defence order or line change, the field
    verdict) after `rush_latency_ticks` = 12 ticks;
-6. **the kill think** on the same decision with the opponent's cash bound after the send (`build_belief` takes
-   `cash_hi`; the record keeps the bound before the wave, after it, and the one the plans were enumerated against);
-   result after 12 ticks;
+6. **the kill think** on the same decision with the opponent's cash after the send (`build_belief` takes
+   `bounds.live_cash`: the lenient estimate by default since the `dec-bound` merge, `cash_hi` with
+   `cash_bound="worst_case"`; the record keeps the upper bound before the wave, after it, and the cash the plans were
+   enumerated against); result after 12 ticks;
 7. counter-rush step, then the base plan's orders (defence order first, eco and builds paused while the policy
    responds).
 
@@ -573,8 +575,10 @@ worst case L lives left, margin 20)` (T = the cluster's first spawn; L = the few
 is dropped after `counter_rush_wait_s` (3 s). A kill found by a periodic think while the last event's verdict is not
 held (within `react_window_s`) waits the same way.
 
-**Leak tolerance** (`leak_tolerance_lives`, "from_round:lives"): 25 lives before round 10, 10 from 10, 4 from 13,
-0 from 22, plus the no-rush baseline's natural leaks, capped by lives - 1. The vulnerability finder arms the
+**Leak tolerance** (`leak_tolerance_lives`, "from_round:lives"; since the `dec-bound` merge the default None reads
+`decision/bounds.json`, §9.3: 35 lives before round 10, 15 from 10, 5 from 13, 0 from 22; this section's
+measurements used the earlier local default 25 / 10 / 4 / 0), plus the no-rush baseline's natural leaks, capped by
+lives - 1. The vulnerability finder arms the
 cheapest set that keeps the loss within it, so a fix is bought only for a loss beyond it; a plan held with a loss is
 logged once per round and plan (`accept-leak <plan> -L lives within tolerance T+B: no defence bought for it`).
 `dec-bound`'s `bounds.json` table replaces this local default when it lands.
@@ -943,12 +947,21 @@ require_native=True)`, forks inside `strict_native()` / `KillFinder(require_nati
 
 **Checkpoint best response** (`checkpoint_check`):
 
-* *Cash* (`EvalConfig.cash_source`): `"belief"` (default) = our `decision.belief.OpponentBelief`, fed with our own
+* *Cash* (`EvalConfig.cash_source`): `"model"` (default since 2026-10-19, §9) = the opponent cash model
+  `decision.bounds.OpponentCashModel` of `EvalConfig.cash_preset` (default `lenient`: a reasonable estimate with
+  named slack, judged at the checkpoint itself; `worst_case` = exactly `"belief"` with `bank_rounds` 2; `exact_now`
+  = exactly `"belief"` with `bank_rounds` 0). `"belief"` = our `decision.belief.OpponentBelief`, fed with our own
   Observations during the trajectory, projected to the checkpoint with `decision.checkpoints.opponent_bound_at`
   (`analysis.eco.max_cash_bound`: the belief's cash and income upper bounds, eco at the best eco per dollar, visible
   farms and banks, latest round start). With `bank_rounds` = k > 0 the projection starts k rounds before the
   checkpoint ("they bank from round r - k"); with 0 it is the belief's bound at the checkpoint. `"true"` = exact
-  `analysis.eco.max_cash_at` on the true state from the bank round (diagnostic).
+  `analysis.eco.max_cash_at` on the true state from the bank round (diagnostic). Harness fix (2026-10-19): the
+  line's Observation of the checkpoint tick now feeds the belief before the checkpoint is judged; before, the belief
+  was one decision stale (still in the previous round), so "the bound at the checkpoint" was a projection across
+  the round gap to the latest round start (park r8: 1090 instead of the belief's 177; real cash 12). All numbers
+  below that predate it carry that inflation.
+* *Tolerance* (`EvalConfig.leak_tolerance`): `"table"` (default since 2026-10-19) = the per-round lives table of
+  `decision/bounds.json` (§9), `"frac"` = `tolerance_frac` x lives (10 %).
 * *Verdict*: the vulnerability finder (agent dec-vuln; `decision.vulnfinder.find_vulnerabilities`, the same call
   the live player's threat think makes). Candidates: `vulnfinder.opponent_plans` (the rush lattice of
   `decision.rushes` for the opponent: complementary pairs, camo / regrow, `allout` / `spaced:2`, Bloon Boost at its
@@ -972,8 +985,10 @@ which only runs with the thinks on: preset `planner` in the match). Off: the pla
 Score (`LineEval.key`, lexicographic): broken checkpoints; their violation (lives lost beyond the tolerance, at
 least 1 per broken checkpoint, a death = lives + 1; the finder stops a fork at the break, so a break short of death
 counts its overshoot only); eco advantage (`cash + 20 x income` of the line minus the opponent's at rounds 13/22/30,
-mean over the adversary and eco trajectories); win rate over the three trajectories (a lives lead at the round limit
-counts as a win).
+mean over the adversary and eco trajectories); since 2026-10-19 the lives lost within the tolerance (sum over the
+held checkpoints of the worst plan's loss, `LineEval.lives_within`: "more eco is generally preferable, it's ok to
+leak some bloons early game to set up better later", so eco ranks above them); win rate over the three trajectories
+(a lives lead at the round limit counts as a win).
 
 **How hard is the constraint?** The meta line (without its rushes), plain, 9 checkpoints, vulnerability-finder
 verdicts (lives lost / tolerance incl. natural leaks; "dead" = 150):
@@ -1009,6 +1024,15 @@ trajectories):
 3. *R(t) when nothing holds*: when not even the whole plan holds the checkpoint (`needs = len(plan) + 1`) the
    reserve is the cost of the whole plan, so eco stops for good. A reserve that cannot buy a hold should not stop
    eco (or should be capped at what changes the verdict).
+
+**Resolved 2026-10-19 (branch `dec-bound`, §9).** The user's decision: the cash can be more lenient, because the bot
+reacts in real time to a rush (upgrade, build towers, counter rush); reasonable bounds, tuned through real matches.
+(1) The judge and the schedule use the opponent cash model's estimate (`lenient`: at most 4 payouts of the estimated
+income ahead or now, x 1.15) instead of the projected upper bound; (2) eco sends seen on our track cap the estimate
+(an opponent still sending eco is not banking), the stale-belief artifact is fixed; (3) the reserve is capped at
+half the plan's cost and one round of our income, and a checkpoint that not even the whole plan holds keeps no
+reserve (`Checkpoint.unheld`). The worst case stays selectable (`cash_preset` / `SearchConfig.cash_bound`
+`"worst_case"`). The tables above are the pre-2026-10-19 rules; the new numbers are in §9.
 
 Cost: an evaluation is 3 matches to round 30 plus up to 216 checkpoint forks. Measured on 8 workers with the
 machine at load 40-50 of 16 cores (other agents running): 6.6 lines per minute with the plain line (98 lines in
@@ -1099,12 +1123,12 @@ between threats), `search:off,planner=1` (the stored line alone), `search:defaul
 
 ### 8.5 Limits and open questions
 
-* The default hard constraint (belief bound, two-round bank, rush lattice) is infeasible for any line near meta
-  (8.2). Either the bound is tightened (the three points in 8.2) or the constraint is restated (e.g. "no hole
-  against the real-cash threat now and the exact bank at the next checkpoint"): a user / coordinator decision.
-* Stored lines (`decision/plans/park.json`, `the_rift.json`) come from the search on the belief's bound at the
-  checkpoint with the plain line; the gate re-checks them under that recorded config. They are not feasible
-  (`gate --strict` fails), so D2/B10's "done when" is not met.
+* The old hard constraint (belief bound, two-round bank, rush lattice) was infeasible for any line near meta
+  (8.2). Decided 2026-10-19 (user): the bound is a lenient, tunable estimate and the tolerance a per-round table
+  (§9). The stored lines are now searched under that default (§9.5).
+* Stored lines (`decision/plans/park.json`, `the_rift.json`) come from the search with the plain line (no R(t));
+  the gate re-checks them under the recorded config (`gate --cash-preset worst_case` re-judges them against the
+  old bound as a report). The 2026-10-18 lines' evaluation is kept in each file's `meta.previous`.
 * The line's fork reactions are its `ReactionPolicy` (powers, Red Hot Spikes, sell-and-upgrade, targeting) and its
   next steps as emergency buys. The line does not see the adversary bank (it reacts at the checkpoint only).
 * Information (B4a): the in-match `Planner` reads only the Observation and the threat report; the offline
@@ -1117,3 +1141,183 @@ between threats), `search:off,planner=1` (the stored line alone), `search:defaul
 * One seed, player 0 only; deterministic matches, so per-line scores have no variance estimate (B5).
 * The ROADMAP gate on tuning applies: the economy (A2-A10) is unverified, so stored lines are provisional and must
   be searched again after A2-A10.
+
+## 9. Opponent cash model (2026-10-19, branch `dec-bound`)
+
+**Decision (user, 2026-10-19, authoritative).** "The cash thing can be more lenient, because the bot reacts in real
+time to a rush (upgrade / build towers / counter rush). Reasonable bounds that can be tuned through real matches
+against players." And: "more eco is generally preferable", "it's ok to leak some bloons early game to set up better
+later". So the planner, the checkpoint schedule and both finders stop judging against the opponent's worst case
+(the belief's upper bound projected two rounds ahead, 8.2) and use a reasonable estimate with explicit, named slack;
+a checkpoint breaks only on a death or a loss beyond a per-round lives table; and the planner's score ranks eco
+above lives lost within that table. Code: `decision/bounds.py`, parameters `decision/bounds.json` (loaded once, no
+`hash()`), tests `tests/decision/test_bounds.py`.
+
+### 9.1 The model (`bounds.OpponentCashModel`)
+
+`estimate(belief, end_tick=None, starts=None)` -> `CashEstimate(cash, income, lo, hi, preset, tick, parts)`: the
+cash the opponent is assumed to spend on a rush at `end_tick` (default: now), `lo` = the belief's lower bound now,
+`hi` = the worst case at `end_tick`, and the preset that produced it (recorded in every `Checkpoint.cash_model` and
+`CheckpointResult.cash_preset`). Presets in `bounds.json`:
+
+| Preset | Mode | What it returns | Used by |
+|---|---|---|---|
+| `worst_case` | `bound` | the belief's cash upper bound now; ahead: `checkpoints.opponent_bound_at` (`max_cash_bound`, eco at the best ratio, latest round start); live: x (1 + `opp_cash_margin`) + `opp_cash_abs` | the behaviour before 2026-10-19; presets `worst_case`, `legacy_kill`, `legacy_threat` |
+| `lenient` | `estimate` | see below | the default everywhere |
+| `exact_now` | `now` | the belief's cash upper bound now, never projected, no margin | what the 2026-10-18 lines were searched against (`bank_rounds` 0) |
+
+`lenient` (parameters and defaults; every one is a field of the preset):
+
+| Parameter | Default | Meaning | Why this default |
+|---|---|---|---|
+| `income_pos` | 0.5 | income estimate `i = income_lo + income_pos x (income_hi - income_lo)` | the income interval drifts both ways late (lo -> 0 from natural bloons seen as eco, hi 2x the truth on the_rift r25+); the midpoint is within 2x of the truth on every sampled board |
+| `rush_income_mult` | 4.0 | a banking opponent holds at most this many payouts of `i` (now and at any horizon) | the real-match prior (two Arena matches, 28 rushes): rush cost median 2.4x the sender's income; meta banks 2.0x for its r13 rush and 6.2x for r18; 4.0 is between the median and meta's largest bank until the user's recordings give a p75 (`from_priors`) |
+| `sends_seen_lower` | on | an eco send seen on our track caps the cash now at `i x (payouts since its earliest purchase + 1)` | an opponent still sending eco spends its income (park rounds 5-12: real cash 1-70 while the bound is 100-334) |
+| `bank_frac` | 0.6 | ahead of a checkpoint: plus `bank_frac x (i x payouts + visible bananas)` until then (the total again <= `rush_income_mult x i`) | the user's default; the prior's fit is median rush / payouts per round (2.4 / 7 = 0.34) |
+| `slack_frac` | 0.15 | x (1 + slack) on the estimate, then clipped to [cash_lo, worst case] | margin for a bank larger than the cap; never above the old bound |
+| `horizon_rounds` | 0 | the planner's adversary is judged at the checkpoint from the belief there (no bank window) | the bot sees a bank build up and reacts (the user's argument); 2 = the old default |
+| `powers` | `certain` | Bloon Boost counts from the latest ready time (surely off cooldown, uses left) instead of the earliest | the opponent's tracker is only known to a window; the bot sees the boost and reacts |
+| `reserve_cap_frac` | 0.5 | R(t) per checkpoint <= half the whole plan's cost | a reserve is for buying the next steps, not a bank |
+| `reserve_cap_rounds` | 1.0 | R(t) per checkpoint <= one round of our income (the round before the checkpoint, in payouts) | R(t) rises by one income per payout inside the window, so eco freezes for at most about one round |
+
+With a capped model the checkpoint schedule (`reserve_schedule(cash_model=)`) also keeps **no reserve for a checkpoint
+that not even the whole plan holds** (`Checkpoint.unheld`, status "unheld"; the player logs it and buys nothing for
+it): a reserve that cannot buy the hold only stops eco. Without a model (`cash_model=None`, `reserve_at` without
+one) everything is as before.
+
+Estimates on a played board (park, the stored line vs meta, `test_lenient_inside_the_interval_and_below_the_worst_case`
+prints them; meta vs meta in brackets from the diagnostic run): the estimate equals the belief's upper bound while
+that bound is small (r4 512, true 411) and cuts it when it is not (r18 vs meta: 3051 vs the bound 4628, true 3953 --
+meta's r18 bank is above the cap, the bot meets it with its reactions; the_rift r25, meta vs meta, from the
+interval: 4 x 676 x 1.15 = 3110 vs the bound 15819, true 330).
+Two rounds ahead the worst case reaches 3460 / 6431 / 12066 / 18444 at r4 / 8 / 13 / 18, the lenient model 1345 /
+2174 / 2937 / 3329.
+
+### 9.2 Where it is wired
+
+| Consumer | Before | Now |
+|---|---|---|
+| planner judge (`planner.checkpoint_check`, `play_trajectory`) | `cash_source="belief"`, `bank_rounds` 2 | `cash_source="model"`, `cash_preset="lenient"` (the bound of `estimate_at_round`; `worst_case` reproduces the old cash exactly, test); opponent plans with the preset's Bloon Boost rule |
+| checkpoint schedule (`checkpoints.reserve_schedule`, `reserve_at`) | `opponent_bound_at`, uncapped reserve, a plan that cannot hold reserves its whole cost | `cash_model=` the player's `SearchConfig.cash_bound` model: estimate, capped reserve, unheld checkpoints keep none |
+| vulnerability finder, live (`player._vuln_think`, `vulnfinder.opponent_plans`, `checkpoint_judge`) | `cash_hi(margin, abs)`, Bloon Boost at the earliest ready time, 10 % lives | `bounds.live_cash(model, cfg)` (the preset's estimate now), `boost=` the preset's rule, tolerance from the lives table (`bounds.vuln_tolerance`: the planner and the live player agree) |
+| kill finder's defender (`belief.build_belief`: the opponent's cash in the belief state, which sell-and-upgrade spends) | `cash_hi(margin, abs)` | `live_cash`: "fragile" now means a reaction saves them with the estimate plus slack, not with the upper bound |
+| `SearchConfig` | -- | `cash_bound` (preset name, default `lenient`; `worst_case` / `legacy_*` presets keep the bound); `leak_tolerance_lives` (dec-react's field: None = the bounds.json table, a string overrides it, `""` = the 10 % rule of the legacy presets) |
+
+A preset name may carry overrides for tuning runs: `lenient:slack_frac=0.3:reserve_cap_rounds=none` (in
+`SearchConfig.cash_bound`, `EvalConfig.cash_preset`, `planner ... --cash-preset`). The decision code still reads only
+the Observation and the belief (the B4a audits pass); no engine change, goldens unchanged.
+
+### 9.3 Leak tolerance and the score
+
+`bounds.json` `leak_tolerance.lives` = `"0:35,10:15,13:5,22:0"` (the `"from_round:lives,..."` format of
+`SearchConfig.leak_tolerance_lives`, branch `dec-react`): lives a rush may take at a checkpoint of that round (the last
+entry with from-round <= round; never `lives - 1`), the no-rush baseline's natural leaks on top. Generous before
+round 10 (an early leak that buys eco is fine), a few lives from round 13, nothing from round 22 (a leak there is
+MOAB-class). **One table, one parser:** `bounds.json` is the single source; `config.leak_tolerance(table, round)` is
+the only parser (None = the bounds.json table); the planner's judge (`EvalConfig.leak_tolerance="table"`,
+`bounds.leak_tolerance`), the live vulnerability finder and the rush-event re-check (`SearchPlayer._tolerance` ->
+`bounds.vuln_tolerance`) and the checkpoint judge all go through it. `SearchConfig.leak_tolerance_lives` None = the
+table, a string overrides it (tuning, tests), `""` = the old 10 % of lives (legacy presets); `EvalConfig.leak_tolerance
+="frac"` does the same for the planner. (dec-react's local default before the merge was 25 / 10 / 4 / 0; the
+planner searches of §9.5 used 35 / 15 / 5 / 0.)
+
+Score order (`LineEval.key`): broken checkpoints (a death or a loss beyond the table), their violation, **eco
+advantage at r13 / r22 / r30, then lives lost within the tolerance** (`lives_within`), then win rate. The
+coordinator's note asked for the generous early tolerance only "if the eco payoff is positive". A post-hoc re-check
+against a stricter tolerance is not exact: the vulnerability finder's armed reaction set depends on the tolerance
+(measured on park r4: with 35 lives it arms Tower Boost alone and loses 35, with 15 it arms Boost + Red Hot Spikes
+and loses 12), so the condition is carried by the score instead: a leak only pays when it buys eco, because eco
+ranks above `lives_within` and a line that leaks without an eco gain loses to one that does not.
+
+A side effect worth knowing: with a generous tolerance the live player arms fewer reactions (it accepts the leak and
+keeps the power for later).
+
+### 9.4 Fitting from real matches
+
+The model is tuned from the real-match dataset (section 7), not from the simulator's meta script:
+
+1. Record Assault / Boosts Only matches (`docs/ground_truth/RUNBOOK.md` §10), build the dataset
+   (`python tools/build_dataset.py`; output `game_data/datasets/real_matches/priors.json`).
+2. `python -m bloonsim.decision.bounds fit [--dataset DIR] [--group G]` prints the fit, `--write` stores it:
+   table `priors.json` -> group (default: the first `Assault/*` group) -> `rush_size.cost_over_income` (rush cost
+   over the sender's income at the rush, `dataset_tables.build_priors`). `rush_income_mult` = its p75 (a strong
+   rush), `bank_frac` = its median / `fit.round_payouts_ref` (7 payouts per round: the share of a round's income that
+   builds the median rush in one round), clipped to [0.1, 1]. `OpponentCashModel.from_priors(priors)` is the same in
+   code; `fit.source` records the dataset.
+3. `slack_frac` (manual until the dataset has enough rushes): the fraction of recorded rushes whose cost exceeds
+   `rush_income_mult x income_before x (1 + slack_frac)` (the `rushes` table has `cost`, `income_before`,
+   `cash_before`); aim for about 10 %.
+4. The lives table: the `rushes` table's lives before / after for rushes the defender survived (`held`) by round
+   bucket; the table should not be tighter than what strong humans accept.
+5. After a refit: re-run the planner search (8.3, same seeds) and B5.
+
+No dataset is built in this checkout yet (the three Arena traces are not Assault), so the defaults stand
+(`fit.source` says so); `test_from_priors_sets_the_parameters` runs on the dataset when present, else on a synthetic
+priors group of the documented shape.
+
+### 9.5 Planner results with the lenient default
+
+Same procedure and seeds as 8.3 (seed 1, plain line `--no-reserve`, workers 8 on a shared machine), default
+evaluation config (`cash_source="model"`, `cash_preset="lenient"`, `leak_tolerance="table"`, harness fix of 8.2):
+`search park,the_rift --generations 6 --pop 8 --n-steps 3` (98 evaluations, 438 s), then `--wide --generations 8
+--pop 8 --start-from <narrow>` (130 evaluations, 549 s; 13-14 lines/min). Stored: `meta+park+g8`, `meta+the_rift+g6`
+(the 2026-10-18 lines' evaluation is in `meta.previous`).
+
+| Map | Line | Broken / violation | Eco advantage | Lives within tolerance |
+|---|---|---|---|---|
+| park | meta (start) | 4 / 11 | +579 | 49 |
+| park | narrow best | 2 / 9 | +1112 | 75 |
+| park | **wide best (stored)** | **2 / 4** | -765 | 78 |
+| the_rift | meta (start) | 6 / 19 | +2118 | 48 |
+| the_rift | narrow best | 3 / 154 (r18 death) | +753 | 71 |
+| the_rift | **wide best (stored)** | **0 / 0: feasible** | +267 | 56 |
+
+park (`meta+park+g8`): eco from round 0 at >= 4 eco per dollar, off in rounds 12-14, back from 15; the wide step
+traded 1877 of eco advantage for violation 9 -> 4 (the key ranks the violation first). the_rift (`meta+the_rift+g6`):
+Bloonchipper a round later, eco keeps $800 from round 12, off in 20-21: **the first feasible stored line** -- every
+checkpoint holds against the lenient adversary, the worst loss 19 lives at round 8 (tolerance 35).
+
+Lives lost / tolerance per checkpoint (worst plan under the armed set; B = broken), the same lines under the three
+rule sets (all with the harness fix; the old-rules columns are what the 2026-10-18 lines were searched against, their
+recorded numbers predate the fix):
+
+| Line | Rules | 4 | 8 | 10 | 12 | 13 | 15 | 18 | 20 | 22 | Broken / viol. | Eco adv. |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| park meta | old default (2-round bank, 10 %) | 16/15B | 21/18B | 38/31B | 41/31B | 24/15B | 42/32B | 26/23B | 54/36B | dead | 9 / 200 | +579 |
+| park meta | old rules (bound at the cp, 10 %) | 16/15B | 17/15B | 12/18 | 10/15 | 24/15B | 4/15B | 26/23B | 0/15 | 0/29 | 5 / 8 | +579 |
+| park meta | **new default** | 27/35 | 37/35B | 12/18 | 10/15 | 9/5B | 4/5B | 15/11B | 0/5 | 0/4 | 4 / 11 | +579 |
+| park 2026-10-18 | new default | 25/35 | 39/35B | 15/18 | 0/15 | 9/5B | 0/5 | 0/5 | 0/5 | 4/0B | 3 / 11 | -334 |
+| park stored | old default | 16/15B | 21/18B | 37/33B | 35/31B | 20/15B | 130/15B | 14/15 | 40/37B | dead | 8 / 280 | -765 |
+| park stored | **new default** | 34/35 | 17/35 | 17/18 | 5/15 | 10/5B | 0/5 | 5/5 | 6/5B | 0/6 | **2 / 4** | -765 |
+| the_rift meta | old default | 8/15 | 23/18B | 36/35B | 43/33B | 38/33B | 41/31B | 25/21B | 38/33B | dead | 8 / 169 | +2118 |
+| the_rift meta | old rules | 8/15 | 5/15 | 13/18 | 18/15B | 35/33B | 18/15B | 26/21B | 45/33B | 39/31B | 6 / 26 | +2118 |
+| the_rift meta | **new default** | 30/35 | 5/35 | 13/18 | 18/15B | 22/14B | 8/5B | 18/11B | 18/5B | 5/4B | 6 / 19 | +2118 |
+| the_rift 2026-10-18 | new default | 30/35 | 5/35 | 12/18 | 20/15B | 15/5B | 0/5B | 0/5B | 10/5B | 12/4B | 6 / 24 | -1587 |
+| the_rift stored | old default | 20/15B | 19/18B | 39/35B | 42/33B | 17/15B | 26/15B | 0/15 | 38/35B | dead | 8 / 170 | +267 |
+| the_rift stored | **new default** | 16/35 | 19/35 | 16/18 | 0/15 | 0/5 | 0/5 | 0/5 | 0/5 | 5/8 | **0 / 0** | +267 |
+
+(Tolerance = the table value + the no-rush baseline's natural leaks; "0/5B" = broken by an unresolved fork; "dead" =
+the projected ZOMG / BFB rush at round 22 kills.) Against the old two-round bank every line still breaks 8-9
+checkpoints and dies at round 22: that bound is what made the constraint infeasible. The eco advantage is the
+deterministic mean over the adversary and eco trajectories (one seed): the stored lines buy their holds with eco
+against the eco-greedy opponent (park -1958 there, the_rift -1710) while gaining against meta (+428, +2244).
+`planner gate park,the_rift --cash-preset worst_case` (the stored lines, the worst-case preset with the new leak
+table): park 9 broken / violation 187, the_rift 8 / 173, both dead at round 22 (bounds there 16445 / 20329 vs real
+cash 304 / 24). The gate stays green after the `dec-react` merge (the stored evaluations reproduce exactly).
+
+**Eco cost of R(t) with the cap** (meta line played with the checkpoint reserve, `EvalConfig(respect_reserve=True)`,
+against the eco-greedy opponent; the line's income at rounds 13 / 22; `lenient uncapped` =
+`cash_preset="lenient:reserve_cap_frac=none:reserve_cap_rounds=none"`):
+
+| R(t) | park income r13 / r22 | the_rift income r13 / r22 |
+|---|---|---|
+| none (plain line) | 557 / 716 | 577 / 723 |
+| **lenient, capped (default)** | **500 / 627** | **530 / 546** |
+| lenient, uncapped | 466 / 567 | 475 / 602 |
+| worst case (before) | 399 / 399 | 457 / 461 |
+
+The worst-case row reproduces 8.2 exactly (eco frozen from round 8). With the lenient model and the cap, R(t) costs
+57-89 income on park and 47-177 on the_rift instead of 160-317 / 120-262; the cap itself is worth 34-60 income on
+park and 55 at the_rift's round 13 (the_rift r22 is lower with the cap than without: one seed, not analysed). The
+freeze test (meta vs eco-greedy, park, to round
+16) sees no eco freeze at all with the default and 3636 ticks (more than a round) with the worst case.

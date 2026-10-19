@@ -44,8 +44,15 @@ def test_dataset_rush_definition_is_reused():
 
 
 def test_leak_tolerance_table():
+    # the default table is decision/bounds.json's (dec-bound, 2026-10-19: the single source, "0:35,10:15,13:5,22:0";
+    # this branch's local default before the merge was "0:25,10:10,13:4,22:0"); a config string overrides it
+    from bloonsim.decision.bounds import tolerance_table
+
     t = SearchConfig().leak_tolerance_lives
-    assert [leak_tolerance(t, r) for r in (1, 6, 9, 10, 12, 13, 21, 22, 30)] == [25, 25, 25, 10, 10, 4, 4, 0, 0]
+    assert t is None and tolerance_table()["lives"] == "0:35,10:15,13:5,22:0"
+    assert [leak_tolerance(t, r) for r in (1, 6, 9, 10, 12, 13, 21, 22, 30)] == [35, 35, 35, 15, 15, 5, 5, 0, 0]
+    old = "0:25,10:10,13:4,22:0"
+    assert [leak_tolerance(old, r) for r in (1, 6, 9, 10, 12, 13, 21, 22, 30)] == [25, 25, 25, 10, 10, 4, 4, 0, 0]
     assert leak_tolerance("5:3", 2) == 0 and leak_tolerance("5:3;9:1", 9) == 1
 
 
@@ -282,7 +289,13 @@ def test_reaction_does_not_wait_for_a_slow_think(gd):
     # simulated time: the same ticks whatever the think's wall time
     assert b["reaction_tick"] == b["tick"] == a["tick"] == a["reaction_tick"]
     assert b["vuln"][0]["wall_ms"] > a["vuln"][0]["wall_ms"] + 20.0 * max(1, b["vuln"][0]["forks"]) * 0.9
-    assert fast.orders == slow.orders
+    # the decisions do not depend on wall time: the slow executor alone gives the same orders. (With the early
+    # hook the reaction's actions are already pending in the match when the thinks build their belief state, so
+    # the forks start from a different base; under the lenient cash model of dec-bound that changes a later
+    # accept-leak log line, so the early run is compared on the event ticks only.)
+    slow_plain, _ = _play(gd, ms, plan, preset(_REACT), seconds=4.0, executor=_SlowExecutor())
+    assert fast.orders == slow_plain.orders
+    assert [o for o in fast.orders if "react issue" in o] == [o for o in slow.orders if "react issue" in o]
     # wall time: with a live runner's hook the reaction leaves before any think of the event decision ran
     at_event = [e for e in early if e[0] == b["tick"]]
     assert at_event and at_event[0][1] == 0, early
@@ -292,21 +305,29 @@ def test_reaction_does_not_wait_for_a_slow_think(gd):
 _COUNTER = "default,react_default=Boost,react_min_rbe=1,react_gate_frac=0,base_rushes=0,kill_min_cash=100"
 
 
-def _counter_run(gd, executor=None, opp_board="chip+wiz", opp_lives=10, seconds=8.0):
+def _counter_run(gd, executor=None, opp_board="chip+wiz", opp_lives=10, seconds=8.0, extra=""):
     ms = _board(gd, 6, my_cash=2500.0, opp_cash=900.0, opp_lives=opp_lives, opp_board=opp_board)
     plan = _plan(gd, ms, 900.0)
-    p, _ = _play(gd, ms, plan, preset(_COUNTER), seconds=seconds, executor=executor, event_kills_only=True)
+    p, _ = _play(gd, ms, plan, preset(_COUNTER + extra), seconds=seconds, executor=executor, event_kills_only=True)
     return p, plan
 
 
 @pytest.mark.needs_game_data
-def test_kill_think_plans_on_the_cash_lowered_by_the_send(gd):
+@pytest.mark.parametrize("cash_bound", ["worst_case", "lenient"])
+def test_kill_think_plans_on_the_cash_lowered_by_the_send(gd, cash_bound):
+    """The kill think on the event decision plans against the opponent cash after the belief saw the wave. With the
+    worst-case bound (the expectation before dec-bound) that is the upper bound, lowered by the wave's price x the
+    search margin; with the default lenient cash model (decision/bounds.py) the defender's cash in the belief state
+    is the model's estimate, never above that bound."""
     # one Bloonchipper: the belief's cash bound for that board stays above zero, so the drop is visible
-    p, plan = _counter_run(gd, opp_board="chip", opp_lives=20, seconds=1.0)
+    p, plan = _counter_run(gd, opp_board="chip", opp_lives=20, seconds=1.0, extra=f",cash_bound={cash_bound}")
     rec = _first_event(p, plan)
     margin = p.scfg.opp_cash_margin
     assert rec.get("kill_think_tick") == rec["tick"], rec  # the kill think ran on the event decision
     assert rec["payouts_between"] == 0 and len(rec["waves"]) == 1, rec
+    if cash_bound == "lenient":
+        assert 0.0 <= rec["opp_cash_kill"] <= rec["opp_cash_hi_now"] + 1e-6, rec
+        return
     # the plans were enumerated against the bound after the belief saw the wave: lower by the wave's price (x the
     # search margin), less the eco the send may already have paid back (at most one payout here)
     assert rec["opp_cash_kill"] == pytest.approx(rec["opp_cash_hi_now"])

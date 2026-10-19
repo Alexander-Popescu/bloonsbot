@@ -15,6 +15,11 @@ each checkpoint within the horizon :func:`reserve_schedule` gives
 ``reserve_at(checkpoints, tick, income)`` is the reserve R(t) the eco decision keeps: for every checkpoint not yet
 reached, its reserve minus our own income until its deadline.
 
+With a cash model (``cash_model=``, :mod:`bloonsim.decision.bounds`, the default of ``SearchConfig.cash_bound``)
+the opponent's cash at a checkpoint is the model's estimate instead of the upper bound, each reserve is capped
+(``reserve_cap_frac`` of the plan's cost, ``reserve_cap_rounds`` rounds of our income) and a checkpoint that not
+even the whole plan holds keeps no reserve (``Checkpoint.unheld``). Without one: the upper bound, uncapped.
+
 Round timing (``match.rounds``): round r + 1 starts at the latest at ``start(r) + window(r) + 10 + r`` s (the
 host's fail-safe timer) and at the earliest ``window(r) + 2`` s after ``start(r)``. The opponent's cash is bounded
 at the latest start (more payouts), the deadline is the earliest start: both conservative. A checkpoint rush is
@@ -88,10 +93,22 @@ class Checkpoint:
     reserve: float = 0.0  # cash those steps cost
     buy_by_tick: int | None = None
     detail: tuple[str, ...] = ()
+    #: the cash model preset that produced ``opp_cash_hi`` (decision.bounds; "worst_case" = the upper bound)
+    cash_model: str = "worst_case"
+    #: not even the whole plan holds: with a capped model the reserve is skipped (eco is not frozen for a defence
+    #: that cannot buy the hold) and the checkpoint is reported "unheld"
+    unheld: bool = False
+    plan_cost: float = 0.0  # the whole plan's cost (the reserve cap's base)
+    round_payouts: float = 0.0  # income payouts in the round before the checkpoint (the reserve cap's unit)
 
     @property
     def safe(self) -> bool:
         return self.held is not False
+
+    @property
+    def status(self) -> str:
+        return ("unevaluated" if self.held is None else "held" if self.held else "unheld" if self.unheld
+                else f"needs {self.needs}")
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -223,12 +240,16 @@ def strongest_rushes(gd: "GameData", round_index: int, cash: float, *, boost: bo
 def reserve_schedule(belief: "OpponentBelief", bot_plan: BotPlan, *, state: "MatchState | None" = None,
                      horizon_rounds: int = 6, next_round_in: float | None = None, evaluate: bool = False,
                      executor: Any = None, max_checkpoints: int = 3, rushes_per_checkpoint: int = 2,
-                     tolerance_frac: float = 0.30, sim_s: float = 15.0, judge: Any = None) -> list["Checkpoint"]:
+                     tolerance_frac: float = 0.30, sim_s: float = 15.0, judge: Any = None,
+                     cash_model: Any = None) -> list["Checkpoint"]:
     """Upcoming checkpoints within ``horizon_rounds`` rounds, with the opponent's bound there and (``evaluate``,
     needs ``state``: the belief ``MatchState`` of :func:`bloonsim.decision.belief.build_belief`) whether our board
     holds, the plan steps it needs and their reserve. See the module docstring. ``judge(cp, state, steps) ->
     (held, detail)`` replaces the built-in single-family forks (the vulnerability finder's
-    ``vulnfinder.checkpoint_judge``: the opponent's rush lattice at the checkpoint, our full reaction set)."""
+    ``vulnfinder.checkpoint_judge``: the opponent's rush lattice at the checkpoint, our full reaction set).
+    ``cash_model``: a :class:`bloonsim.decision.bounds.OpponentCashModel` whose estimate replaces the upper bound
+    (None = the upper bound, :func:`opponent_bound_at`); a model with a reserve cap also skips the reserve of a
+    checkpoint that not even the whole plan holds (``unheld``)."""
     gd = belief.gd
     now_round = max(int(belief.round), 0)
     hi_round = now_round + max(1, int(horizon_rounds))
@@ -239,11 +260,19 @@ def reserve_schedule(belief: "OpponentBelief", bot_plan: BotPlan, *, state: "Mat
     mt = bool(belief.sends._monkey_town)
     out: list[Checkpoint] = []
     prev_top: str | None = None
+    model_name = "worst_case" if cash_model is None else str(cash_model.name)
+    plan_cost = float(sum(s.cost for s in bot_plan.steps))
     for r in range(now_round + 1, hi_round + 1):
         if r not in starts:
             continue
         et, lt = starts[r]
-        cash, inc = opponent_bound_at(belief, lt, starts, monkey_town=mt)
+        if cash_model is None:
+            cash, inc = opponent_bound_at(belief, lt, starts, monkey_town=mt)
+        else:
+            est = cash_model.estimate(belief, lt, starts, monkey_town=mt)
+            cash, inc = est.cash, est.income
+        prev_lt = starts[r - 1][1] if (r - 1) in starts else belief.last_tick
+        round_payouts = float(belief._payouts_between(prev_lt, lt)) if hasattr(belief, "_payouts_between") else 0.0
         fams = strongest_rushes(gd, r, cash, boost=boost_ready(lt), monkey_town=mt, top=rushes_per_checkpoint)
         top_key = f"{fams[0].bloonset}+{fams[0].camo}+{fams[0].regrow}" if fams else None
         reasons = list(unlocks.get(r, []))
@@ -254,17 +283,24 @@ def reserve_schedule(belief: "OpponentBelief", bot_plan: BotPlan, *, state: "Mat
             continue
         out.append(Checkpoint(round=r, tick=lt, earliest_tick=et, reasons=tuple(reasons), opp_cash_hi=cash,
                               opp_income_hi=inc, rush=fams[0] if fams else None, rushes=tuple(fams),
-                              buy_by_tick=et))
+                              buy_by_tick=et, cash_model=model_name, plan_cost=plan_cost,
+                              round_payouts=round_payouts))
         if len(out) >= max_checkpoints:
             break
     if evaluate and state is not None:
-        out = [_evaluate(cp, belief, bot_plan, state, executor, tolerance_frac, sim_s, judge) for cp in out]
+        skip_unheld = cash_model is not None and (cash_model.reserve_cap_frac is not None
+                                                  or cash_model.reserve_cap_rounds is not None)
+        out = [_evaluate(cp, belief, bot_plan, state, executor, tolerance_frac, sim_s, judge, skip_unheld)
+               for cp in out]
     return out
 
 
-def reserve_at(checkpoints: Sequence[Checkpoint], tick: int, income: float, payouts: Sequence[int] = ()) -> float:
+def reserve_at(checkpoints: Sequence[Checkpoint], tick: int, income: float, payouts: Sequence[int] = (),
+               *, cash_model: Any = None) -> float:
     """R(t): cash to keep at ``tick`` so that every upcoming checkpoint's planned defence is affordable by its
-    deadline (our own income until then counts; eco bought now does not)."""
+    deadline (our own income until then counts; eco bought now does not). ``cash_model`` with a reserve cap
+    (``bounds.OpponentCashModel.reserve_cap``): each checkpoint's reserve is capped at ``reserve_cap_frac`` of the
+    plan's cost and ``reserve_cap_rounds`` rounds of our income, so eco freezes for at most about that long."""
     import bisect
 
     best = 0.0
@@ -275,7 +311,12 @@ def reserve_at(checkpoints: Sequence[Checkpoint], tick: int, income: float, payo
             n = bisect.bisect_left(payouts, cp.buy_by_tick) - bisect.bisect_left(payouts, tick)
         else:
             n = int((cp.buy_by_tick - tick) * float(DT) // 6.0)
-        best = max(best, cp.reserve - max(0.0, income) * n)
+        need = float(cp.reserve)
+        if cash_model is not None:
+            cap = cash_model.reserve_cap(cp.plan_cost, income, cp.round_payouts)
+            if cap is not None:
+                need = min(need, cap)
+        best = max(best, need - max(0.0, income) * n)
     return max(0.0, best)
 
 
@@ -292,9 +333,10 @@ def _boost_ready_fn(belief: "OpponentBelief") -> Any:
 
 
 def _evaluate(cp: Checkpoint, belief: "OpponentBelief", plan: BotPlan, state: "MatchState", executor: Any,
-              tol_frac: float, sim_s: float, judge: Any = None) -> Checkpoint:
+              tol_frac: float, sim_s: float, judge: Any = None, skip_unheld: bool = False) -> Checkpoint:
     """Smallest prefix of the plan that holds every rush of the checkpoint (forks on ``state``; with ``judge``,
-    the judge's verdict on the prefix)."""
+    the judge's verdict on the prefix). Not even the whole plan holds: ``unheld``; with ``skip_unheld`` its
+    reserve is 0 (no eco freeze for a defence that cannot buy the hold)."""
     from bloonsim.analysis.coverage import rush_job
     from bloonsim.analysis.sends import Rush
     from bloonsim.analysis._core import SendOrder
@@ -336,7 +378,8 @@ def _evaluate(cp: Checkpoint, belief: "OpponentBelief", plan: BotPlan, state: "M
         return replace(cp, held=True, needs=0, reserve=0.0, detail=tuple(detail))
     if n == 0 or not holds(n):
         need = n + 1
-        return replace(cp, held=False, needs=need, reserve=sum(s.cost for s in plan.steps), detail=tuple(detail))
+        reserve = 0.0 if skip_unheld else sum(s.cost for s in plan.steps)
+        return replace(cp, held=False, needs=need, reserve=reserve, detail=tuple(detail) + ("unheld",), unheld=True)
     lo, hi = 0, n  # holds(lo) False, holds(hi) True
     while hi - lo > 1:
         mid = (lo + hi) // 2

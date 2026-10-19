@@ -36,7 +36,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Sequence
 
-from bloonsim.decision.config import SearchConfig, leak_tolerance
+from bloonsim.decision.config import SearchConfig
 from bloonsim.decision.lines import LineMixin
 from bloonsim.match.actions import ActivatePower, PlaceTower, SendBloons, UpgradeTower
 from bloonsim.players.scripted import ScriptedPlayer, _Budget, _Pending
@@ -664,14 +664,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self._counter = None
 
     def _tolerance(self, obs: "Observation") -> int:
-        """Lives a rush may cost and still count as held (``leak_tolerance_lives`` by round bucket, else
-        ``vuln_tolerance_frac`` of our lives), capped by our lives - 1 and ``threat_tolerance_max``."""
-        cfg = self.scfg
-        lives = int(obs.me.lives or 0)
-        if cfg.leak_tolerance_lives.strip():
-            tol = leak_tolerance(cfg.leak_tolerance_lives, int(obs.round))
-            return max(0, min(int(cfg.threat_tolerance_max), tol, lives - 1))
-        return max(0, min(int(cfg.threat_tolerance_max), int(lives * float(cfg.vuln_tolerance_frac))))
+        """Lives a rush may cost and still count as held: ``bounds.vuln_tolerance`` (the leak table of
+        ``decision/bounds.json``, or ``leak_tolerance_lives`` when set, by round bucket; ``""`` =
+        ``vuln_tolerance_frac`` of our lives), capped by our lives - 1 and ``threat_tolerance_max``. The planner's
+        judge reads the same table."""
+        from bloonsim.decision.bounds import vuln_tolerance
+
+        return vuln_tolerance(self.scfg, int(obs.round), int(obs.me.lives or 0))
 
     def _field_plan(self, belief: Any, me: int, event: Any) -> tuple[Any, float]:
         """The rush on the field as a plan of the vulnerability finder: no further send (the waves seen are in the
@@ -726,13 +725,15 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         t0 = time.perf_counter()
         belief = self._belief()
         self._audit()
-        opp_cash = self.model.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs)
+        from bloonsim.decision.bounds import boost_mode, live_cash
+
+        opp_cash = live_cash(self.model, cfg)  # SearchConfig.cash_bound (decision/bounds.py)
         plans = opponent_plans(belief, me, gd, cash=opp_cash, income=self.model.income_hi(belief), belief=self.model,
                                spacing_options=cfg.vuln_spacings, max_plans=cfg.vuln_plans,
                                max_variants=cfg.vuln_variants, max_pairs=cfg.vuln_pairs,
-                               horizon_s=cfg.threat_horizon_s)
+                               horizon_s=cfg.threat_horizon_s, boost=boost_mode(cfg))
         cands = self._defence_candidates(obs, belief)
-        tol = self._tolerance(obs)
+        tol = self._tolerance(obs)  # the leak table (bounds.json unless SearchConfig.leak_tolerance_lives is set)
         if survive:
             tol = max(0, int(obs.me.lives or 0) - int(cfg.counter_rush_min_lives))
         period = max(1, int(self._dec_period))
@@ -1196,6 +1197,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             judge = None
             if cfg.vuln_finder and self.reactions is not None and self.searching:
                 # B9: the finder's verdict with the full reaction set (only when the policy reacts live)
+                from bloonsim.decision.bounds import boost_mode, vuln_tolerance
                 from bloonsim.decision.vulnfinder import checkpoint_judge
 
                 judge = checkpoint_judge(self._gd_(), obs.player, self.reactions, belief=self.model,
@@ -1203,12 +1205,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                          sim_s=cfg.threat_sim_s, period=max(1, int(self._dec_period)),
                                          spacing_options=cfg.vuln_spacings,
                                          default_armed=tuple(k for k in cfg.react_default.split(",") if k),
-                                         executor=self._forks)
+                                         executor=self._forks,
+                                         tolerance_fn=lambda rnd, lives: vuln_tolerance(cfg, rnd, lives),
+                                         boost=boost_mode(cfg))
             self._checkpoints = reserve_schedule(
                 self.model, self._cp_plan, state=belief, horizon_rounds=cfg.checkpoint_horizon_rounds,
                 next_round_in=obs.next_round_in, evaluate=True, executor=self._executor,
                 max_checkpoints=cfg.checkpoint_max, tolerance_frac=cfg.threat_tolerance_frac, sim_s=cfg.threat_sim_s,
-                judge=judge)
+                judge=judge, cash_model=self._cash_model())
             for cp in self._checkpoints:
                 if cp.held is False:
                     self.orders.append(f"t{obs.tick} r{obs.round} checkpoint r{cp.round} "
@@ -1236,7 +1240,17 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if not self._checkpoints:
             return 0.0
         return reserve_at(self._checkpoints, obs.tick, float(obs.me.income or 0.0),
-                          getattr(self.model, "payouts", ()))
+                          getattr(self.model, "payouts", ()), cash_model=self._cash_model())
+
+    def _cash_model(self) -> Any:
+        """The opponent cash model of ``SearchConfig.cash_bound`` for the checkpoint schedule (None = the upper
+        bound: "worst_case", or the old ledger model without an interval)."""
+        from bloonsim.decision.belief import OpponentBelief
+        from bloonsim.decision.bounds import model_for
+
+        if self.scfg.cash_bound == "worst_case" or not isinstance(self.model, OpponentBelief):
+            return None
+        return model_for(self.scfg.cash_bound)
 
     # ------------------------------------------------------------------ reporting
     def report(self) -> dict[str, Any]:

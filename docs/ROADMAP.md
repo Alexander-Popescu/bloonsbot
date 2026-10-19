@@ -228,6 +228,10 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   budget, recorded in `kill_trace`), and forks per decision and wall time per decision on the pool are recorded
   (DESIGN.md "Fork executor and budgets": kill think 0.19-0.46 s on 16 workers vs 0.53-1.96 s in-process on the four
   test boards). Shares the executor and the per-cycle budget with B9 (see B9's status).
+  Status 2026-10-19 (`dec-bound`): the opponent's sell-and-upgrade reaction spends the opponent cash model's
+  estimate (`decision/bounds.py`, `SearchConfig.cash_bound`, default `lenient`; DESIGN §9), not the belief's upper
+  bound: "fragile" = a reaction saves them with the estimate plus slack. `cash_bound="worst_case"` keeps the old
+  bound (tests run under both).
 - [ ] **B4b Belief rewrite** (subject widened; branch `dec-belief`; `belief.py`). Opponent cash as an interval from
   the exact income model (payout ticks, eco, farms, banks and interest, village discounts), tightened by observed
   spending (towers, upgrades, sells) and inferred sends (bloons appearing on our track); powers and cooldowns from
@@ -284,6 +288,13 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   reached, else 12 ticks later when the re-check's arming applies; verdicts 13-18 ticks after the first spawn;
   event thinks 44-169 ms p50 on 8 workers, 159-683 ms in-process (tables in DESIGN). Open: the tolerance table moves to
   `dec-bound`'s `bounds.json`; the reaction trigger is still the arming's RBE gate (not the rush's cost).
+  Status 2026-10-19 (`dec-bound`, user decision: lenient, tunable bounds because the bot reacts in real time): the
+  opponent's plans are enumerated against the cash model's estimate (`bounds.live_cash`, preset `lenient`; Bloon
+  Boost only once surely off cooldown) instead of the upper bound x 1.1 + 100, and the leak tolerance table moved to
+  `decision/bounds.json` (`leak_tolerance.lives` = "0:35,10:15,13:5,22:0", the single source;
+  `SearchConfig.leak_tolerance_lives` None = that table, a string overrides it, "" = the 10 % rule of the legacy
+  presets; one parser, `config.leak_tolerance`), the same table the planner's judge reads. Tuning from real
+  matches: FEATURE_QUEUE §4.
 - [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)
@@ -296,6 +307,12 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   steps. Banking-opponent test (`tests/decision/test_checkpoints.py`, `checkpoint_banker` on shipwreck): the base
   plan dies on round 14 without R(t) and survives with it. Open: B9 / B10 consuming R(t); held is judged with the
   rush sent now against the planned board (the checkpoint's natural round is not added).
+  Status 2026-10-19 (`dec-bound`): the schedule takes the opponent cash model (`reserve_schedule(cash_model=)`, the
+  player's `SearchConfig.cash_bound`, default `lenient`: DESIGN §9) instead of the projected upper bound; R(t) is
+  capped per checkpoint at half the plan's cost and one round of our income, and a checkpoint that not even the
+  whole plan holds keeps no reserve (`Checkpoint.unheld`). Meta line vs eco-greedy on park to round 16: the longest
+  eco freeze by R(t) is 0 ticks with the lenient model vs 3636 (more than a round) with the worst case; income at
+  round 16 615 vs 399 (`test_capped_reserve_never_freezes_eco_for_more_than_a_round`).
 - [~] **B10 Lines and planner** (branch `dec-plan`; `lines.py`, `planner.py`; `docs/decision/DESIGN.md` §8). Status
   2026-10-18: line format + converter (the meta line reproduces the scripted player's action stream), evaluation
   (adversary checkpoints judged by the vulnerability finder on the belief's cash bound, mirror, eco-greedy; strict
@@ -312,6 +329,15 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   Done when: the planner returns a line for each competitive map from the meta initial point, a test checks the
   constraint at every step of it, the player re-plans in match, and B5 shows the planned player beating the meta
   script player with a CI that excludes zero. Depends on: B9, B2, B4b; final numbers after A2-A10 (gate).
+  Status 2026-10-19 (`dec-bound`, user decision: lenient, tunable bounds; more eco is preferable, early leaks are
+  fine): the judge uses the opponent cash model (`EvalConfig.cash_source="model"`, preset `lenient`, judged at the
+  checkpoint) and the per-round leak table of `decision/bounds.json`; the score ranks eco advantage above lives lost
+  within the tolerance; a harness fix (the belief was one decision stale at a checkpoint) removed a projected round
+  gap from every "at the checkpoint" bound. Re-searched (same seeds): the_rift's stored line is **feasible** (0
+  broken, eco advantage +267), park's breaks 2 checkpoints (r13 by 5 lives, r20 by 1; violation 4; eco -765); meta
+  under the new rules: park 4 broken, the_rift 6. Against the old two-round worst case every line still breaks 8-9
+  (DESIGN §9.5). Open: park feasible; B5 comparison with the meta script; R(t) in the search (the lines are searched
+  plain); bounds tuned from recorded Assault matches (FEATURE_QUEUE §4).
 - [ ] **B11 The always-on decision player** (integration; branches `dec-kill` for the kill-check wiring and
   `dec-plan` for in-match re-planning). Every decision tick runs belief, kill finder, vulnerability finder and the
   planner step, in that priority (kill, then close a hole, then the line); budgets counted in forks; results apply

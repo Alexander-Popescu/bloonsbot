@@ -46,9 +46,16 @@ class SearchConfig:
     fix_max_plan_steps: int = 3  # base-plan prefixes (1..n next defence steps) among the candidates
     fix_cash_payouts: int = 2  # candidates may cost up to cash + this many income payouts
     defence_order_s: float = 20.0  # an unfulfilled defence order expires after this
-    #: opponent cash upper bound = estimate x (1 + margin) + abs (covers unseen sends' timing, farms, discounts)
+    #: opponent cash upper bound = estimate x (1 + margin) + abs (covers unseen sends' timing, farms, discounts);
+    #: used by the worst_case cash bound only
     opp_cash_margin: float = 0.10
     opp_cash_abs: float = 100.0
+    #: the opponent cash model preset (decision/bounds.py, bounds.json; DESIGN.md "Opponent cash model"): the cash
+    #: the vulnerability finder's opponent plans, the kill finder's defender (sell-and-upgrade) and the checkpoint
+    #: schedule use. "lenient" = a reasonable estimate with named slack (the bot reacts to a rush in real time);
+    #: "worst_case" = the belief's upper bound x (1 + opp_cash_margin) + opp_cash_abs (before 2026-10-19);
+    #: "exact_now" = the belief's upper bound now, no margin
+    cash_bound: str = "lenient"
 
     # ---- attack: is there a lethal rush we can afford now? ----
     attack: bool = True
@@ -117,9 +124,10 @@ class SearchConfig:
     #: baseline's natural leaks; capped by our lives - 1 and ``threat_tolerance_max``). User, 2026-10-19: "it's ok to
     #: leak some bloons early game to set up better later": generous before round 10, a few lives from 13, none
     #: from 22. The cheapest reaction set that keeps the loss within it is armed, and no defence is bought for a
-    #: loss within it (logged as ``accept-leak``). Empty: ``vuln_tolerance_frac``. ``dec-bound``'s ``bounds.json``
-    #: table replaces this local default when it lands.
-    leak_tolerance_lives: str = "0:25,10:10,13:4,22:0"
+    #: loss within it (logged as ``accept-leak``). None (default) = the table of ``decision/bounds.json``
+    #: (``leak_tolerance.lives``, the single source: the planner's judge reads the same one, DESIGN.md §9.3); a
+    #: string overrides it (tuning runs, tests); ``""`` = ``vuln_tolerance_frac`` (the rule before 2026-10-19)
+    leak_tolerance_lives: str | None = None
     vuln_fix_forks: int = 14  # forks of the defence-purchase search after a failing think
     vuln_trace_max: int = 4000  # fork records kept in SearchPlayer.vuln_trace
     #: seconds from the trigger (the decision that sees the rush) to the armed actions. 0 (2026-10-19, real-time
@@ -197,16 +205,25 @@ PRESETS: dict[str, SearchConfig] = {
     "attack_only": SearchConfig(name="attack_only", defence=False),
     "off": SearchConfig(name="off", defence=False, attack=False),
     "fast": SearchConfig(name="fast", strip_other=True),
-    "legacy_kill": SearchConfig(name="legacy_kill", kill_finder=False),
-    "legacy_threat": SearchConfig(name="legacy_threat", vuln_finder=False),
+    "legacy_kill": SearchConfig(name="legacy_kill", kill_finder=False, cash_bound="worst_case",
+                                leak_tolerance_lives=""),
+    "legacy_threat": SearchConfig(name="legacy_threat", vuln_finder=False, cash_bound="worst_case",
+                                  leak_tolerance_lives=""),
+    #: the default with the decision rules before 2026-10-19 (worst-case cash, 10 % lives tolerance): comparisons
+    "worst_case": SearchConfig(name="worst_case", cash_bound="worst_case", leak_tolerance_lives=""),
     "pool": SearchConfig(name="pool", fork_workers=15),  # the finders' forks on 15 spawn workers
     "planner": SearchConfig(name="planner", planner=True, base_rushes=False, checkpoint_reserve=True),
 }
 
 
-def leak_tolerance(table: str, round_: int) -> int:
-    """Lives tolerated at ``round_`` from a ``"from_round:lives,..."`` table (``SearchConfig.leak_tolerance_lives``):
-    the entry with the largest ``from_round`` <= ``round_`` (0 before the first entry)."""
+def leak_tolerance(table: str | None, round_: int) -> int:
+    """Lives tolerated at ``round_`` from a ``"from_round:lives,..."`` table (``SearchConfig.leak_tolerance_lives``;
+    None = the table of ``decision/bounds.json``): the entry with the largest ``from_round`` <= ``round_`` (0 before
+    the first entry). The one parser of the table (``bounds.leak_tolerance`` and the planner's judge call it)."""
+    if table is None:
+        from bloonsim.decision.bounds import tolerance_table
+
+        table = str(tolerance_table()["lives"])
     best: tuple[int, int] | None = None
     for part in table.replace(";", ",").split(","):
         part = part.strip()
