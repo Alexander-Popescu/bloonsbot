@@ -202,6 +202,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self.kill_gate_stats: dict[str, Any] = {"due": 0, "ran": 0, "ran_event": 0, "ran_sell": 0, "skipped": {},
                                                 "found": 0, "sent": 0, "sent_sell": 0, "pending": 0,
                                                 "pending_sent": 0, "pending_dropped": 0}
+        #: the spending rules of DIAG_BR fixes 5 / 6 (DESIGN.md "Early defence rule", "Counter-rush race"): threat
+        #: thinks under the early rule, failing plans it skipped, thinks whose every failing plan it skipped (no fix,
+        #: no eco pause), fixes switched to a held base-plan step; race checks run, races won (verified), lost,
+        #: unresolved, race kills sent, race re-forks
+        self.spend_stats: dict[str, int] = {"early_thinks": 0, "early_skipped_plans": 0, "early_no_fix": 0,
+                                            "early_plan_step": 0, "race_checks": 0, "race_won": 0, "race_lost": 0,
+                                            "race_unresolved": 0, "race_sent": 0, "race_forks": 0}
+        self._early_logged: set[tuple[int, str]] = set()  # (round, plan key): an early skip logged once per round
 
     def bind_match(self, match: Any, index: int) -> None:
         """Privileged handle (B4a): passed only to :func:`.belief.belief_from_match` (the scrubbed fork state) and
@@ -724,7 +732,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         cfg = self.scfg
         kinds = {k.strip() for k in cfg.react_kinds.split(",") if k.strip()}
         rc = ReactionConfig.from_script(
-            self.cfg, delay_ticks=int(round(cfg.react_delay_s / self._dt())), min_rbe=float(cfg.react_min_rbe),
+            self.cfg, live_policy=True,  # bounds.json power_policy: power scarcity, eco stream in the forks
+            delay_ticks=int(round(cfg.react_delay_s / self._dt())), min_rbe=float(cfg.react_min_rbe),
             window_s=float(cfg.react_window_s), on_leak=bool(cfg.react_on_leak), powers="powers" in kinds,
             sell_buy="sell_buy" in kinds, buys="buys" in kinds, targeting="targeting" in kinds,
             abilities="abilities" in kinds, eco_types=tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",))
@@ -855,6 +864,15 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                    f"that we survive within {self.scfg.counter_rush_wait_s:.1f} s")
             self._counter = None
             return
+        race = c.get("race") if c.get("mode") == "race" else None
+        if race is not None and c["verified"]:
+            k_now = self._race_kill_tick(race, obs.tick)
+            margin = self._spend_policy("counter_rush_race_margin_ticks")
+            if race["D"] is not None and k_now >= race["D"] - margin:  # the send slipped: the race is lost now
+                c.update(verified=False, verified_at=None, mode=None)
+                self.orders.append(f"t{obs.tick} r{obs.round} counter-rush race lost {res.best.plan.key}: they die "
+                                   f"at {k_now}, we die at {race['D']} (margin {margin}): not sent")
+                return
         if c["verified"] and c["verified_at"] is not None and c["verified_at"] < obs.tick:
             why = self._kill_unaffordable(obs, res)
             if why:  # I3: the event's fix / reaction purchases since the kill think took its cash
@@ -863,17 +881,229 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 return
             self._kill = self._order_from_plan(res.best.plan, obs.tick)
             self.kill_gate_stats["sent"] += 1
-            margin = (f"defence {c.get('mode') or 'held'}, worst case {c.get('lives_left')} lives left, margin "
-                      f"{self.scfg.counter_rush_min_lives}")
+            if race is not None:
+                self.spend_stats["race_sent"] += 1
+                d = race["D"]
+                margin = (f"counter-rush race: they die at {self._race_kill_tick(race, obs.tick)}, we die at "
+                          + ("never (every failing plan leaves us alive)" if d is None else
+                             f"{d}" + ("" if race["exact"] else " at the earliest"))
+                          + f", margin {self._spend_policy('counter_rush_race_margin_ticks')}")
+            else:
+                margin = (f"defence {c.get('mode') or 'held'}, worst case {c.get('lives_left')} lives left, margin "
+                          f"{self.scfg.counter_rush_min_lives}")
             self.orders.append(f"t{obs.tick} r{obs.round} kill {res.best.plan.key} ${res.best.cost:.0f} counter-rush "
                                f"after opponent send at tick {event.first_tick} ({margin})")
             if c["rec"] is not None:
                 c["rec"]["counter_mode"] = c.get("mode")
                 c["rec"]["counter_lives_left"] = c.get("lives_left")
+                if race is not None:
+                    c["rec"]["counter_race"] = {"K": self._race_kill_tick(race, obs.tick), "D": race["D"],
+                                                "exact": race["exact"]}
             if c["rec"] is not None:
                 c["rec"]["counter_tick"] = obs.tick
                 c["rec"]["counter"] = res.best.plan.key
             self._counter = None
+
+    # ------------------------------------------------------------------ spending rules (DIAG_BR fixes 5 / 6)
+    def _spend_policy(self, key: str) -> int:
+        """A spending-policy value: the ``SearchConfig`` field, None = ``decision/bounds.json`` ``spend_policy``."""
+        v = getattr(self.scfg, key)
+        if v is None or v == "":
+            from bloonsim.decision.bounds import load_bounds
+
+            v = load_bounds().get("spend_policy", {}).get(key, 0)
+        return int(v)
+
+    def _opp_estimate(self, opp_cash: float) -> tuple[float, float]:
+        """(cash, income) of the opponent cash model's estimate now (the preset's, or the lenient one when the
+        player plans with the worst case): the early defence rule's affordability, never the worst-case bound."""
+        from bloonsim.decision.belief import OpponentBelief
+        from bloonsim.decision.bounds import live_estimate, model_for
+
+        e = live_estimate(self.model, self.scfg)
+        if e is None and isinstance(self.model, OpponentBelief):
+            e = model_for("lenient").estimate(self.model)
+        if e is None:
+            return float(opp_cash), self._opp_income()
+        return float(e.cash), float(e.income)
+
+    def _early_defence(self, obs: "Observation", rep: Any, opp_cash: float) -> dict[str, Any] | None:
+        """The early defence rule (DIAG_BR fix 5; DESIGN.md "Early defence rule"). None when it does not apply (from
+        round ``early_defence_round``, or the rule off); else ``{"rep": the report restricted to the failing plans a
+        fix may be bought for (None: none), "skipped": [(plan key, reason)]}``. A failing plan qualifies when it is
+        beyond the leak tolerance (``dead`` / ``broken``: an ``unresolved`` / ``error`` fork shows no loss beyond it)
+        and the opponent's cash estimate affords it now plus at most one payout (its purchases up to the next payout
+        when the last one comes before it). The rush on the field (an event re-check's ``seen`` plan) is real and
+        always qualifies."""
+        from dataclasses import replace
+
+        from bloonsim.decision.vulnfinder import NOT_HELD
+
+        rnd = self._spend_policy("early_defence_round")
+        if rnd <= 0 or int(obs.round) >= rnd:
+            return None
+        cash, income = self._opp_estimate(opp_cash)
+        now = int(obs.tick)
+        pay = getattr(self.model, "_payouts_between", None)
+        keep: list[Any] = []
+        skipped: list[tuple[str, str]] = []
+        for v in rep.failing:
+            p = v.plan
+            if p.spacing == "seen":
+                keep.append(v)
+                continue
+            if v.verdict not in ("dead", "broken"):
+                skipped.append((p.key, f"{v.verdict}: no loss beyond the leak tolerance shown"))
+                continue
+            last = max((int(t) for t in p.purchase_ticks), default=now)
+            n = min(1, int(pay(now, last)) if pay is not None and last > now else 0)
+            budget = cash + income * n
+            if float(p.cost) > budget + 1e-6:
+                skipped.append((p.key, f"${p.cost:.0f} > the opponent's estimate ${cash:.0f} + {n} payout of "
+                                       f"${income:.0f}"))
+                continue
+            keep.append(v)
+        if not skipped:
+            return {"rep": rep, "skipped": []}
+        kept = {id(v) for v in keep}
+        sub = replace(rep, vulns=[v for v in rep.vulns if v.verdict not in NOT_HELD or id(v) in kept]) if keep \
+            else None
+        return {"rep": sub, "skipped": skipped}
+
+    def _log_early(self, obs: "Observation", early: dict[str, Any]) -> None:
+        """Count an early-rule think and log each skipped plan with its reason (once per round and plan: the
+        periodic thinks repeat it)."""
+        st = self.spend_stats
+        st["early_thinks"] += 1
+        st["early_skipped_plans"] += len(early["skipped"])
+        if early["rep"] is None:
+            st["early_no_fix"] += 1
+        for key, why in early["skipped"]:
+            if (int(obs.round), key) in self._early_logged:
+                continue
+            self._early_logged.add((int(obs.round), key))
+            self.orders.append(f"t{obs.tick} r{obs.round} early-defence skip {key}: {why}: no fix bought for it")
+
+    @staticmethod
+    def _prefer_plan_step(fix: Any, cands: Sequence[Any]) -> tuple[Any, bool]:
+        """The early rule's preference: the cheapest base-plan prefix that held every tested plan instead of a
+        catalogue purchase (``fix_with_reactions`` only discounts plan steps). Returns (fix, switched)."""
+        from dataclasses import replace
+
+        if fix is None:
+            return fix, False
+        by_label = {c.label: c for c in cands}
+        held = sorted((cost, label, lost) for label, cost, ok, lost in fix.table
+                      if ok and getattr(by_label.get(label), "kind", "") == "plan")
+        if not held:
+            return fix, False
+        cost, label, lost = held[0]
+        if fix.choice is not None and fix.choice.label == label:
+            return fix, False
+        return replace(fix, choice=by_label[label], held_all=True, lives_lost=lost), True
+
+    def _race_kill_tick(self, race: dict[str, Any], send_tick: int) -> int:
+        """The opponent's death tick in the kill's fork, shifted by the delay from the kill think to ``send_tick``."""
+        return int(race["K"]) + max(0, int(send_tick) - int(race["res_tick"]))
+
+    def _race_deaths(self, obs: "Observation", belief: Any, me: int, rep: Any, *, sim_s: float, opp_cash: float,
+                     period: int) -> dict[str, Any]:
+        """The counter-rush race's two ticks (DIAG_BR fix 6) after a failing survive re-check: K = the pending
+        kill's fork death tick of the opponent (shifted to the earliest send), D = the earliest death tick of ours
+        among the failing plans. Only "D >= K + margin or not" matters (once they die the match is over), so a plan
+        that broke (fewer than ``counter_rush_min_lives`` left: the fork stopped before any death) is decided by its
+        break tick when that already clears K + margin (a lower bound of its death), else it is re-forked with the
+        live policy, no tolerance and its horizon cut at K + margin, earliest break first: a death there is D (the
+        race is lost, the search stops), no death means D >= K + margin. ``resolved`` False (an incomplete report,
+        an unresolved or error survive fork, no kill death tick, more re-forks than ``counter_rush_race_forks``, an
+        error re-fork) keeps the no-send rule. ``D`` None = no failing plan kills us; ``exact`` False = D is a
+        lower bound."""
+        from bloonsim.decision.vulnfinder import VulnForker
+
+        cfg = self.scfg
+        res = self._counter["res"]
+        k = getattr(res.best, "death_tick", None)
+        out: dict[str, Any] = {"K": k, "res_tick": int(res.tick), "D": None, "exact": True, "resolved": False,
+                               "why": "", "forks": 0, "ticks": 0}
+        if k is None:
+            out["why"] = "the kill's fork has no death tick"
+            return out
+        if not rep.complete:
+            out["why"] = f"survive check incomplete ({len(rep.unjudged)} of {rep.plans_total} plans unjudged)"
+            return out
+        margin = self._spend_policy("counter_rush_race_margin_ticks")
+        cut = self._race_kill_tick(out, obs.tick + cfg.latency_ticks + period) + margin  # K at the earliest send
+        deaths: list[tuple[int, bool]] = []
+        refine: list[tuple[int, Any]] = []
+        for v in rep.failing:
+            o = v.outcome or v.base
+            if v.verdict == "dead" and o is not None and o.death_tick is not None:
+                deaths.append((int(o.death_tick), True))
+            elif v.verdict == "broken" and o is not None and int(o.end_tick) >= cut:
+                deaths.append((int(o.end_tick), False))
+            elif v.verdict in ("dead", "broken"):
+                refine.append((int(o.end_tick) if o is not None else int(obs.tick), v))
+            else:
+                out["why"] = f"{v.plan.key} {v.verdict}"
+                return out
+        if deaths and min(deaths)[0] < cut:  # a fork already died before K + margin: lost without re-forks
+            refine = []
+        if len(refine) > max(0, int(cfg.counter_rush_race_forks)):
+            out["why"] = f"{len(refine)} plans to re-fork (cap {cfg.counter_rush_race_forks})"
+            return out
+        if refine:
+            vf = VulnForker(belief, me, self._gd_(), sim_s=sim_s, attacker_cash=opp_cash, tolerance=1 << 30,
+                            next_decision=obs.tick + period, period=period, stamp_delay=cfg.react_stamp_ticks,
+                            strip_attacker=cfg.strip_other, executor=self._forks)
+            vf.allowance = 0
+            try:
+                for _, v in sorted(refine, key=lambda x: (x[0], x[1].plan.key)):
+                    o = vf.fork(vf.vuln_job(v.plan, self.reactions.fork_copy(), set_key="race", end_tick=cut,
+                                            allowance=0))
+                    if len(self.vuln_trace) < cfg.vuln_trace_max:
+                        self.vuln_trace.append({"tick": obs.tick, "round": obs.round, "mode": "race",
+                                                "plan": v.plan.key, "cost": round(v.plan.cost, 2), **o.as_dict()})
+                    if o.verdict == "error":
+                        out["why"] = f"{v.plan.key} race fork error"
+                        break
+                    if o.verdict == "dead" and o.death_tick is not None:
+                        deaths.append((int(o.death_tick), True))
+                        break  # dies before K + margin: the race is lost
+                    deaths.append((max(int(o.end_tick), cut), False))  # alive at the cut: D >= K + margin
+            finally:
+                out["forks"], out["ticks"] = vf.forks, vf.ticks
+                vf.close()
+            if out["why"]:
+                return out
+        out["resolved"] = True
+        if deaths:
+            out["D"], out["exact"] = min(deaths)
+        return out
+
+    def _race_verdict(self, obs: "Observation", c: dict[str, Any], race: dict[str, Any], lives_left: int) -> None:
+        """Apply a race result to the pending counter-rush ``c`` (a failing survive verdict): verified (mode
+        "race") when K at the next decision's send < D - margin, else logged once per counter-rush."""
+        st = self.spend_stats
+        key = c["res"].best.plan.key
+        if not race["resolved"]:
+            st["race_unresolved"] += 1
+            if c.get("race_logged") != "unresolved":
+                c["race_logged"] = "unresolved"
+                self.orders.append(f"t{obs.tick} r{obs.round} counter-rush race unresolved {key}: {race['why']}: "
+                                   f"not sent")
+            return
+        margin = self._spend_policy("counter_rush_race_margin_ticks")
+        k = self._race_kill_tick(race, obs.tick + max(1, int(self._dec_period)))
+        d = race["D"]
+        if d is None or k < d - margin:
+            st["race_won"] += 1
+            c.update(verified=True, verified_at=obs.tick, mode="race", lives_left=lives_left, race=race)
+            return
+        st["race_lost"] += 1
+        if c.get("race_logged") != "lost":
+            c["race_logged"] = "lost"
+            self.orders.append(f"t{obs.tick} r{obs.round} counter-rush race lost {key}: they die at {k}, we die at "
+                               f"{d}{'' if race['exact'] else ' at the earliest'} (margin {margin}): not sent")
 
     def _tolerance(self, obs: "Observation") -> int:
         """Lives a rush may cost and still count as held: ``bounds.vuln_tolerance`` (the leak table of
@@ -944,7 +1174,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         plans = opponent_plans(belief, me, gd, cash=opp_cash, income=self.model.income_hi(belief), belief=self.model,
                                spacing_options=cfg.vuln_spacings, max_plans=cfg.vuln_plans,
                                max_variants=cfg.vuln_variants, max_pairs=cfg.vuln_pairs,
-                               horizon_s=cfg.threat_horizon_s, boost=boost_mode(cfg))
+                               horizon_s=cfg.threat_horizon_s, boost=boost_mode(cfg),
+                               minimal=True)  # the single MOAB / BFB / ZOMG plans always (DIAG_BR fix 8)
         cands = self._defence_candidates(obs, belief)
         tol = self._tolerance(obs)  # the leak table (bounds.json unless SearchConfig.leak_tolerance_lives is set)
         if survive:
@@ -998,13 +1229,33 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if self.verdicts is not None and not survive:  # the think's forked verdicts seed the cache
             self._seed_threat(obs, rep, obs.tick + latency, periodic=event is None)
         fix = None
-        if rep.failing and cands and not survive:
+        early = self._early_defence(obs, rep, opp_cash) if rep.failing and not survive else None
+        fix_rep = rep if early is None else early["rep"]  # the early rule: only the plans a fix may be bought for
+        if early is not None:
+            self._log_early(obs, early)
+        if fix_rep is not None and fix_rep.failing and cands and not survive:
             fix_forks, _ = self._cycle.grant(cfg.vuln_fix_forks, None)
-            fix = fix_with_reactions(belief, me, rep, self.reactions, cands, threats=cfg.fix_threats,
+            fix = fix_with_reactions(belief, me, fix_rep, self.reactions, cands, threats=cfg.fix_threats,
                                      plan_discount=cfg.fix_plan_discount, max_forks=fix_forks,
                                      executor=self._forks, **common)
-            n_worst = min(max(1, cfg.fix_threats), sum(1 for v in rep.failing if v.verdict != "error"))
+            n_worst = min(max(1, cfg.fix_threats), sum(1 for v in fix_rep.failing if v.verdict != "error"))
             self._cycle.spend("fix", len(fix.table) * n_worst, 0)
+            if early is not None:
+                fix, switched = self._prefer_plan_step(fix, cands)
+                if switched:
+                    self.spend_stats["early_plan_step"] += 1
+                    self.orders.append(f"t{obs.tick} r{obs.round} early-defence prefer {fix.choice.label} "
+                                       f"${fix.choice.cost:.0f} (a held base-plan step over a catalogue purchase)")
+        early_accept = early is not None and early["rep"] is None  # every failing plan skipped: no fix, no pause
+        race = None
+        if (survive and not rep.safe and cfg.counter_rush_race and self.reactions is not None
+                and self._counter is not None and self._counter["event"].tick == event.tick
+                and not self._counter.get("race_done")):
+            race = self._race_deaths(obs, belief, me, rep, sim_s=sim_s, opp_cash=opp_cash, period=period)
+            self._counter["race_done"] = race["resolved"]  # a resolved race is run once per counter-rush
+            self.spend_stats["race_checks"] += 1
+            self.spend_stats["race_forks"] += race["forks"]
+            self._cycle.spend("threat", race["forks"], race["ticks"])
         head = {"tick": obs.tick, "round": obs.round, "opp_cash": round(opp_cash, 2), "armed": rep.armed_key,
                 "safe": rep.safe, "baseline_lost": rep.baseline_lost, "tolerance": tol, "cash_regime": regime,
                 "mode": "survive" if survive else "hold" if event is not None else "periodic"}
@@ -1024,9 +1275,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                    if worst is None else
                    f"break:{worst.plan.key}:{worst.verdict} ({len(rep.failing)} failing) -> "
                    + (f"fix {fix.choice.label} ${fix.choice.cost:.0f} held={fix.held_all}"
-                      if fix is not None and fix.choice is not None else "no fix"))
+                      if fix is not None and fix.choice is not None else
+                      "early-defence accept: no plan beyond tolerance and affordable" if early_accept else "no fix"))
+                   + (f" [early-defence: {len(early['skipped'])} of {len(rep.failing)} failing skipped]"
+                      if early is not None and early["skipped"] and not early_accept else "")
                    + (f" [rush event t{event.tick}]" if event is not None else "")
-                   + (f" [survive check: >= {lives_left} lives left]" if survive else ""))
+                   + (f" [survive check: >= {lives_left} lives left]" if survive else "")
+                   + ((f" [race: K {race['K']} D {race['D']}{'' if race['exact'] else '+'}]" if race["resolved"]
+                       else f" [race unresolved: {race['why']}]") if race is not None else ""))
         wall = time.perf_counter() - t0
         self.thinks.append(ThinkRecord(kind="threat", tick=obs.tick, round=obs.round, forks=rep.forks, ticks=rep.ticks,
                                        max_fork_ticks=max((t.get("ticks", 0) for t in rep.trace), default=0),
@@ -1046,9 +1302,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     "ready": obs.tick + latency, "mode": "survive" if survive else "hold",
                     "lives_left": lives_left})
         if survive:
-            self._due.append(_Due(obs.tick + latency, "survive", (rep, event, lives_left)))
+            self._due.append(_Due(obs.tick + latency, "survive", (rep, event, lives_left, race)))
             return
-        self._due.append(_Due(obs.tick + latency, "vuln", (rep, fix, event, tol)))
+        self._due.append(_Due(obs.tick + latency, "vuln", (rep, fix, event, tol, early_accept)))
 
     def _trigger_args(self, obs: "Observation", event: Any, plans: Sequence[Any]) -> dict[str, Any]:
         """The arming trigger of this think (``react_trigger``; DESIGN.md "Reaction triggers"): "class" = the bloon
@@ -1121,7 +1377,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         dt = self._dt()
         for d in due:
             if d.kind == "survive":
-                rep, event, lives_left = d.payload
+                rep, event, lives_left, race = (*d.payload, None)[:4]
                 c = self._counter
                 rec = self._record_of(event)
                 if rec is not None and rec.get("vuln"):
@@ -1132,6 +1388,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     c["checking"] = False
                     if rep.safe and not c["verified"]:
                         c.update(verified=True, verified_at=obs.tick, mode="survives", lives_left=lives_left)
+                    elif not rep.safe and not c["verified"] and race is not None:
+                        self._race_verdict(obs, c, race, lives_left)  # we die: does the kill land first?
                 continue
             if d.kind == "counter":
                 self._kill_busy = False
@@ -1140,7 +1398,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     self._hold_kill(obs, res, event)
                 continue
             if d.kind == "vuln":
-                rep, fix, event, tol = d.payload
+                rep, fix, event, tol, early_accept = (*d.payload, False)[:5]
                 if self.reactions is not None:
                     self.reactions.arm(rep.armed, obs.tick, rep.trigger if rep.trigger is not None else rep.gate_rbe)
                 self._accept_leaks(obs, rep, fix, tol)
@@ -1155,11 +1413,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     rec = self._record_of(event)
                     if rec is not None and rec.get("vuln") and "applied" not in rec["vuln"][-1]:
                         rec["vuln"][-1]["applied"] = obs.tick
-                d = _Due(d.ready, "threat", (rep, fix))
+                d = _Due(d.ready, "threat", (rep, fix, early_accept))
             if d.kind == "threat":
                 self._threat_busy = False
-                rep, fix = d.payload
-                if rep.safe:
+                rep, fix, early_accept = (*d.payload, False)[:3]
+                if rep.safe or early_accept:
+                    # early_accept: before early_defence_round every failing plan is unaffordable to the opponent's
+                    # estimate within a payout or not shown beyond the leak tolerance: no fix, no eco pause
                     self._danger_until = -1
                     continue
                 if getattr(rep, "status", None) == "unresolved":
@@ -1965,7 +2225,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                # the opponent cash model's regime per think (tick, kind, regime) for the diagnosis tooling
                "cash_regimes": [(t.tick, t.kind, t.cash_regime) for t in th if t.cash_regime][:400],
                "model": self.model.error_summary() if self.model is not None else {},
-               "rejects": dict(self.stats.get("rejects", {}))}
+               "rejects": dict(self.stats.get("rejects", {})),
+               "spend": dict(self.spend_stats)}  # early defence rule / counter-rush race counts
         if self.line_planner is not None:
             out["plan"] = self.line_planner.changes[:60]
         return out

@@ -809,6 +809,53 @@ fires the armed set on the first appearance of a new eco class that a judged pla
 plan, so they cannot price that); the eco memory only removes classes already seen. The kill gate runs a think per
 due period whenever the cash grew (new plan keys), about 2.5 x the kill forks of the cash gate.
 
+### Spending rules: early defence and the counter-rush race (2026-10-19, branch `dec-spend`)
+
+From the loss diagnosis against the best-response rusher (`docs/decision/DIAG_BR_2026-10-19.md` §3 and §5 fixes 5,
+6). Both are our policy, not the opponent model: `decision/bounds.json` `spend_policy` holds the defaults
+(`early_defence_round` 15, `counter_rush_race_margin_ticks` 60), `SearchConfig` fields of the same names override
+them (None = the file); every decision goes to `SearchPlayer.orders` and the counts to `SearchPlayer.spend_stats`
+(`report()["spend"]`).
+
+**Early defence rule** (`SearchPlayer._early_defence`, `_prefer_plan_step`; user, 2026-10-19: "more eco is
+preferable", early leaks within tolerance are fine). The diagnosis found the bot over-defending in rounds 10-14
+(+$2274 of towers, -$686 of eco sends against `vuln_finder=0`) and arriving at rounds 18-21 without the cash the fixes
+needed. Before round `early_defence_round` a failing threat think (periodic or a rush event's re-check) buys a fix
+only for the failing plans that are
+
+* beyond the leak tolerance: verdict `dead` or `broken` (an `unresolved` / `error` fork shows no loss beyond it), and
+* affordable to the opponent's **cash estimate** (`bounds.live_estimate`, the lenient preset when the player plans
+  with `worst_case`), never the worst-case bound: plan cost <= estimate + its income x min(1, payouts before the
+  plan's last purchase), i.e. never more than what they hold now plus one payout.
+
+The rush already on our field (the event re-check's `seen` plan) is paid for and real: it always qualifies. The fix
+search (`fix_with_reactions`) runs on the report restricted to the qualifying plans; when a base-plan prefix held
+every tested plan it is chosen over a cheaper catalogue purchase (logged `early-defence prefer plan:...`). A report
+whose every failing plan was skipped buys nothing **and pauses no eco** (the "no fix -> danger" pause is for a hole we
+cannot close, not for one we choose to leave open); the outcome reads `early-defence accept`. Each skipped plan is
+logged once per round: `early-defence skip <plan>: <reason>: no fix bought for it`. From the round on, or with
+`early_defence_round=0`, everything is as before (the 40-game baseline below runs that way).
+
+**Counter-rush race** (`SearchPlayer._race_deaths`, `_race_verdict`, `_counter_step`). Before, a counter-rush waited
+for a held or survive verdict; when the survive re-check said we die, waiting could not help (diagnosis games 10,
+17, 37: 11 / 16 / 8 kills found, none sent). Now, when the survive re-check fails, the race compares two ticks: K =
+the opponent's death tick in the kill's fork (`KillResult.best.death_tick`) shifted by the delay from the kill think
+to the send, and D = our earliest death among the failing survive plans. A survive fork stops when we drop under
+`counter_rush_min_lives`, before any death; its break tick is a lower bound of D_p and settles the plan when it is
+already >= K + margin; otherwise the plan is re-forked with the live policy as armed, no tolerance and the horizon cut
+at K + margin, earliest break first (`counter_rush_race_forks` 16 at most; a death there loses the race and stops the
+search, no death means D_p >= K + margin). If K < D - `counter_rush_race_margin_ticks` the kill is verified (mode
+`race`) and goes out on the next decision, logged `kill <plan> $C counter-rush after opponent send at tick T
+(counter-rush race: they die at K, we die at D[ at the earliest], margin 60)`; at the send K is recomputed from the
+real send tick and a slipped race is dropped (`counter-rush race lost`). K >= D - margin is logged `counter-rush
+race lost ...: not sent`; an incomplete survive report, an unresolved / error fork, no kill death tick or too many
+re-forks are `counter-rush race unresolved ...: not sent` (the old rule). A resolved race runs once per pending
+counter-rush; the affordability rule (I3) still applies at the send. Planted board (`test_rush_reactions.py`
+`test_counter_rush_race_sends_when_the_kill_lands_first`): 150 undefended lives vs 15 x BlackSpaced1 every 10 s,
+opponent at 2 lives: the first kill (5 x BlackSpaced1 boosted) loses its race (K 1734 vs D 1787, margin 60), the
+second (10 x BlackSpaced1 boosted) wins it (K 1931 vs D >= 2009) and is sent; with 8 or 40 lives the race is lost
+(D 1154-1259 < K) and nothing is sent.
+
 ### Verdict cache and the anytime loop (2026-10-19, branch `dec-reuse`, roadmap B11)
 
 **Why.** The design of record wants the kill and the vulnerability check on every decision tick (0.1 s); a full
@@ -941,6 +988,81 @@ decisions). The fallback think found no robust kill the cache did not have; it f
 had not seen (the cache's verdicts were held or missing at those thinks: a new wave had just dropped them). Wall
 time of an `act` (reporting only): p50 51-85 ms, p90 220-405 ms on the boards, about the same on 8 workers (the
 per-decision overhead, belief clone, lattices and the periodic thinks, dominates two forks).
+
+### Power scarcity, eco stream in forks, lattice coverage (2026-10-19, branch `dec-powers`)
+
+The top fixes of the loss diagnosis against the best-response rusher (`docs/decision/DIAG_BR_2026-10-19.md` §3 and
+§5, fixes 1, 2 and 8). Parameters: `decision/bounds.json` `power_policy` (our policy, opponent-independent: never
+fitted), read by `reactions.power_policy` into `ReactionConfig` through `ReactionConfig.from_script(...,
+live_policy=True)`, i.e. for the live SearchPlayer only; the planner's checkpoint judge and a bare `ReactionConfig()`
+keep the rules before this branch (its stored lines were searched without them).
+
+**Power scarcity** (fix 1). Tower Boost and Red Hot Spikes have 3 uses per match; the policy fired them on the
+opponent's eco send streams in rounds 2-14 (the armed set fired on the first wave over its RBE gate or of a judged
+class) and none were left for the round 18-23 MOAB-class rushes. Three rules:
+
+* *Power gate* (`power_gate`; `reactions.Trigger.power_price` / `power_classes`). The finder gives every fork's
+  trigger, and the live arming's, a condition for the set's **power** reactions: a wave in the policy's window of
+  one of the judged plan's *rush classes* (`reactions.rush_classes`: its MOAB-class bloons, else the type carrying
+  most of its RBE; minus the opponent's eco classes, `react_eco_lookback_s`), or the window's plain price (the
+  opponent's send catalogue, `vulnfinder.plain_prices`) reaching `max(power_min_price, power_price_frac x the plan's
+  cost)` = max($250, half the plan). The live arming takes the lowest price and the union of the classes of the
+  plans forked with a power in their set (as the class trigger takes the union of classes: it fires no later than
+  any of those forks). When the set's trigger fires without the power condition, the other reactions go out and
+  the powers wait (`ReactionPolicy.power_wait`, carried by fork copies, kept until the next arming); the power
+  condition alone also triggers. Waiting powers keep the policy deciding (not `idle`) but do not keep the response
+  open (`responding_at`: the eco pause), since the rush may never come. Game 3 of the diagnosis: both powers fired on
+  the $125 Zebra leading `1xZebra+1xMOAB boost`; the plan's rush class is MOAB, so they now wait for the MOAB.
+* *Scarcity price* (`power_scarcity_price` 35): added to a power reaction's preference price (Tower Boost 10 + 35,
+  Red Hot Spikes 11 + 35; targeting 1, abilities 2, buys 20 + cost / 100, `sell_buy` 50 + sells), and
+  `vulnfinder.reaction_sets(power_last=True)` tries every set without a power use (singles, then pairs) before any
+  set with one, so the armed set spends a power use only when no set without one holds the plan within the
+  tolerance. Selling the eco (`sell_buy`) stays behind the power, the last resort as before (a deviation from the
+  diagnosis's wording: a power use is cheaper than the farms).
+* *Reserve* (`power_reserve_round` 17, `power_reserve_uses` 2). Before round 17 the last 2 uses of each power are
+  `Reaction.reserved` in the catalogue (`VulnReport.catalogue` marks them `[reserved]`): `find_vulnerabilities`
+  offers them only to a plan whose no-reaction fork dies (`dead`), never to one merely over the tolerance. To tell
+  the two apart the no-reaction forks run past "broken" to death or the horizon when reserved uses exist
+  (`VulnForker.lethal_check`; the note says `lethal check: survives` when they do not die); a plan judged with the
+  reserved family is the only one that can make it into the armed set. A hopeless verdict (superset pruning) counts
+  only when the plan was judged with every reaction. The keep-last rule (`keep_one_until_round`) still applies.
+
+**Eco stream in forks** (fix 2; `eco_forks`, `eco_window_s` 12). A fork used to judge a rush on a field without
+the opponent's concurrent eco sends, so the armed set's trigger fired on the rush in the fork and on an eco wave
+live (a modelling gap, not a fork bug: §3 of the diagnosis). `vulnfinder.eco_stream` reads the live policy's
+Observation memory (`ReactionPolicy.stream`: first spawn tick and bloonset of every opponent wave seen on our track,
+`own_field_sends`) and replays the eco waves of the last `eco_window_s` (two payouts) at that period through the
+fork horizon, as purchase ticks (expected first spawn - network latency - the send's first-spawn delay, i.e. into an
+empty queue; only purchases at or after the fork point: earlier ones are in flight or queued, in the belief state
+when the queue is visible, `build_belief`). An eco wave is a plain bloonset buying at least the cash model's
+`eco_send_min_ratio` (0.035) income per dollar; a window whose eco waves cost more than the opponent's income over it
+is a rush paid from the bank (Zebra / Lead spaced sends pass the ratio), and the window before it is used (up to
+three back). `VulnForker.set_eco_stream` buys them in every fork (`find_vulnerabilities`, `fix_with_reactions`) next
+to the plan until the plan's last purchase (the no-rush baseline: to its horizon), a `queue_full` refusal retried on
+the next tick, the attacker given their price as extra cash (eco is paid from income, not from the cash the plans
+were built for); they count as waves toward us in arrival order (the policy's view) and not as plan sends (a fork is
+held once the plan's sends and every wave are gone). `ForkOutcome.eco` counts them. The visible queue was already
+in the belief state, so nothing else is added for it. Test (`tests/decision/test_eco_forks.py`, the B3 boost board
+with a scripted GreenGroup1 every 3 s and 16 x PinkGroup1 boosted 5 s after the fork point): the replayed purchase
+ticks are the scripted ones exactly; with the old rules the fork fires Tower Boost on the rush and the match on the
+next eco wave; with this branch fork == match (lives, first leak, every reaction tick) and the boost goes out on the
+rush. The B3 acceptance cases are unchanged (a fresh policy has no stream: no eco in the fork, same reaction ticks).
+The fork's horizon (`VulnForker.horizon_end`) adds the queue occupancy of the eco waves bought up to the plan's last
+purchase: they take the queue ahead of or between the plan's waves, and without it the shifted plans of the start
+offsets came out `unresolved` behind a Red-group stream (found by `test_search_player_without_match_is_the_base_strategy`
+after the `dec-robust` merge: a round-3 rush-event report read "unresolved, 3 failing" and paused eco).
+With `dec-robust`'s start offsets the plan is shifted, the eco stream is not (it keeps its own cadence: a later rush
+meets a different phase of the stream, which is what the offsets probe).
+
+**Lattice coverage** (fix 8). The 12-plan lattice is scaled to the opponent's cash estimate, so the cheap boosted
+single MOAB / BFB that killed games 4 and 18 of the diagnosis was never judged (`13-17xZebra+1xMOAB` was).
+`vulnfinder.opponent_plans(minimal=True)` (the live player; off for the planner) always adds
+`rushes.Lattice.minimal_plans`: one send of each MOAB-class bloon (MOAB, BFB, ZOMG: the cheapest plain unlocked
+variant, so from the round it unlocks: 18 / 20 / 22; on a price tie the one with the shortest queue occupancy,
+MOABGroup1 from round 20 and BFBGroup1 from 22, whose bloon spawns about 1 s after the purchase instead of 10 s, so a
+Bloon Boost fired with the purchase covers it), with and without Bloon Boost (`first`, when it is ready by then), when the cash estimate plus the payouts in the horizon pays it, whatever `max_plans` cuts: added to the
+lattice's plans (not replacing them) after its first third, so phase 1 forks them early. A larger plan of the same
+family held without reactions infers them held (subset pruning), so they cost a fork only when it matters.
 
 ### Verdicts robust to what the opponent controls (2026-10-19, branch `dec-robust`, roadmap B8 / B9)
 
@@ -1452,10 +1574,11 @@ require_native=True)`, forks inside `strict_native()` / `KillFinder(require_nati
   line reacts through its `decision.reactions.ReactionPolicy` (`ReactionConfig.from_script` of the line: Tower
   Boost, Red Hot Spikes with the line's keep-last rules, sell-and-upgrade, targeting, abilities), plus the line's
   own next open steps offered as emergency buys (`reaction_buys`: prefixes of the next build steps the cash it holds
-  pays for; that is how cash kept in reserve counts). Budget 32 forks per checkpoint. Held = the finder's report is
-  safe: every plan held by the armed reaction set with at most 10 % of our lives lost (`SearchConfig.vuln_tolerance_frac`)
-  plus the no-rush baseline's natural leaks. A Python tick is a `PlanError`. A checkpoint not reached because the
-  line died is broken.
+  pays for; that is how cash kept in reserve counts). Budget `EvalConfig.vuln_forks` = 128 forks per checkpoint
+  (32 until 2026-10-19: too small for a complete report, §9.5). Held = the finder's report is safe and complete:
+  every enumerated plan judged, and every plan held by the armed reaction set within the round's leak tolerance
+  (§9.3; 10 % of our lives before 2026-10-19) plus the no-rush baseline's natural leaks. A Python tick is a
+  `PlanError`. A checkpoint not reached because the line died is broken.
 
 **R(t)** (`EvalConfig.respect_reserve`, default on): the line under evaluation is played by a `SearchPlayer` with
 its threat / kill thinks off and `checkpoint_reserve` on (`planner.line_player`): eco keeps
@@ -1519,7 +1642,10 @@ reserve (`Checkpoint.unheld`). The worst case stays selectable (`cash_preset` / 
 Cost: an evaluation is 3 matches to round 30 plus up to 216 checkpoint forks. Measured on 8 workers with the
 machine at load 40-50 of 16 cores (other agents running): 6.6 lines per minute with the plain line (98 lines in
 886 s; after the b104f9a merge 8.1 and 9.4 per minute in the two searches of 8.3), about 1.2 per minute with R(t) (its reserve schedule forks every 10 s in all three trajectories: ~140 s
-per trajectory). Idle-machine numbers: one plain evaluation is ~25-35 CPU-s.
+per trajectory). Idle-machine numbers: one plain evaluation is ~25-35 CPU-s. With the complete judge (`vuln_forks`
+128, 2026-10-19, machine at load ~20 of 16 cores): a checkpoint takes 11-79 forks, an evaluation 180-390 forks; one
+evaluation is 22-33 worker-seconds with the plain line and 97-148 with R(t); the searches ran at 15 (plain) and 3.4-4.1
+(R(t)) lines per minute on 8 workers (§9.5).
 
 ### 8.3 Search (`planner.search_lines`)
 
@@ -1585,7 +1711,8 @@ the breaks from round 12 on need more defence than any eco cadence near meta buy
 two lines are the stored `decision/plans/park.json` / `the_rift.json`.
 
 (Earlier runs on 2026-10-18, before the kill finder and the vulnerability finder landed or before the b104f9a
-merge, are superseded.)
+merge, are superseded. Steps 1 and 2 are the 2026-10-18 rules and budget; the stored lines now come from the
+re-search of §9.5: lenient cash model, leak table, complete judge with `vuln_forks` 128, R(t) on.)
 
 ### 8.4 In-match use (`Planner`, `SearchConfig.planner`, preset `planner`)
 
@@ -1608,9 +1735,15 @@ between threats), `search:off,planner=1` (the stored line alone), `search:defaul
 * The old hard constraint (belief bound, two-round bank, rush lattice) was infeasible for any line near meta
   (8.2). Decided 2026-10-19 (user): the bound is a lenient, tunable estimate and the tolerance a per-round table
   (§9). The stored lines are now searched under that default (§9.5).
-* Stored lines (`decision/plans/park.json`, `the_rift.json`) come from the search with the plain line (no R(t));
-  the gate re-checks them under the recorded config (`gate --cash-preset worst_case` re-judges them against the
-  old bound as a report). The 2026-10-18 lines' evaluation is kept in each file's `meta.previous`.
+* Stored lines (`decision/plans/park.json`, `the_rift.json`, 2026-10-19 `dec-plansearch`) come from the search with
+  R(t) on (`respect_reserve`, better key than the plain search on both maps; §9.5), `vuln_forks` 128, one start
+  tick; the gate re-checks them under the recorded config (`gate --cash-preset worst_case` / `--vuln-forks N`
+  re-judge them as a report). Every replaced line's evaluation is kept in `meta.previous` (nested). offside,
+  shipwreck and hydro_dam have no stored line (the planner falls back to meta there).
+* Stored-line evaluation vs the live player: the planner judges a checkpoint at one start tick, the live player over
+  the offsets "0,6,18,36" (`dec-robust`); adopting the offsets in `EvalConfig` needs a new budget measurement and
+  a re-search (§9.5 "Start offsets"). The live player runs with the planner off by default; the stored lines reach a
+  match through preset `planner` (and B11).
 * The line's fork reactions are its `ReactionPolicy` (powers, Red Hot Spikes, sell-and-upgrade, targeting) and its
   next steps as emergency buys. The line does not see the adversary bank (it reacts at the checkpoint only).
 * Information (B4a): the in-match `Planner` reads only the Observation and the threat report; the offline
@@ -1625,10 +1758,10 @@ between threats), `search:off,planner=1` (the stored line alone), `search:defaul
   be searched again after A2-A10.
 * **Complete checkpoint judgements (2026-10-19, `dec-fixes`, B1).** A checkpoint is held only when the
   vulnerability finder judged every enumerated plan (`CheckpointResult.complete`, `evaluated` / `plans_total`,
-  `exhausted`); the recorded `vuln_forks` 32 leaves checkpoints incomplete (a risky armed set not forked), 128
-  finishes every checkpoint of the stored lines. Per checkpoint (complete / held) and the corrected "the_rift is not
-  feasible": §9.5 "Correction". The stored lines' recorded evaluations predate this and the gate's regression check
-  fails until they are re-searched.
+  `exhausted`); `vuln_forks` 32 left checkpoints incomplete (a risky armed set not forked), 64 still leaves
+  the_rift r10 exhausted, 128 finishes every checkpoint (192 gives the same verdicts): 128 is the default since
+  `dec-plansearch`, the lines were re-searched with it (§9.5), and the gate also fails on any incomplete checkpoint
+  under the recorded config.
 
 ## 9. Opponent cash model (2026-10-19, branch `dec-bound`)
 
@@ -1813,85 +1946,95 @@ No dataset is built in this checkout yet (the three Arena traces are not Assault
 columns), else on a synthetic priors group of the documented shape, and checks that only `FITTED` parameters move;
 `test_bank_up_extraction_from_match_records` checks the extraction on a hand-built record.
 
-### 9.5 Planner results with the lenient default
+### 9.5 Planner results with the lenient default and the complete judge
 
-Same procedure and seeds as 8.3 (seed 1, plain line `--no-reserve`, workers 8 on a shared machine), default
-evaluation config (`cash_source="model"`, `cash_preset="lenient"`, `leak_tolerance="table"`, harness fix of 8.2):
-`search park,the_rift --generations 6 --pop 8 --n-steps 3` (98 evaluations, 438 s), then `--wide --generations 8
---pop 8 --start-from <narrow>` (130 evaluations, 549 s; 13-14 lines/min). Stored: `meta+park+g8`, `meta+the_rift+g6`
-(the 2026-10-18 lines' evaluation is in `meta.previous`).
+**Procedure (2026-10-19, branch `dec-plansearch` from main fc65b45).** Default evaluation config: `cash_source="model"`,
+`cash_preset="lenient"`, `leak_tolerance="table"` (bounds.json), harness fix of 8.2, the complete judge (B1) with
+`vuln_forks` 128, **one start tick** (`checkpoint_check` calls `find_vulnerabilities` with its default
+`start_offsets=(0,)`; the live player's "0,6,18,36" of `dec-robust` is not applied, see the decision below). Seed 1,
+8 workers on a shared machine (load about 20 of 16 cores), the schedule of the earlier stored lines: narrow
+`search park,the_rift --generations 6 --pop 8 --n-steps 3`, then `--wide --generations 8 --pop 8 --start-from
+<narrow>`; once with the plain line (`--no-reserve`, as the earlier lines) and once with R(t) (`respect_reserve`, the
+default). Every checkpoint of every evaluation reported here is complete (16 / 16 plans judged, not exhausted).
 
-| Map | Line | Broken / violation | Eco advantage | Lives within tolerance |
-|---|---|---|---|---|
-| park | meta (start) | 4 / 11 | +579 | 49 |
-| park | narrow best | 2 / 9 | +1112 | 75 |
-| park | **wide best (stored)** | **2 / 4** | -765 | 78 |
-| the_rift | meta (start) | 6 / 19 | +2118 | 48 |
-| the_rift | narrow best | 3 / 154 (r18 death) | +753 | 71 |
-| the_rift | **wide best (stored)** | **0 / 0: feasible** | +267 | 56 |
+**Budget.** The previous stored lines (`meta+park+g8`, `meta+the_rift+g6`), adversary trajectory, recorded config
+(plain line), main fc65b45; lives lost / tolerance (tolerance = table + the no-rush baseline's natural leaks):
 
-park (`meta+park+g8`): eco from round 0 at >= 4 eco per dollar, off in rounds 12-14, back from 15; the wide step
-traded 1877 of eco advantage for violation 9 -> 4 (the key ranks the violation first). the_rift (`meta+the_rift+g6`):
-Bloonchipper a round later, eco keeps $800 from round 12, off in 20-21: **the first feasible stored line** -- every
-checkpoint holds against the lenient adversary, the worst loss 19 lives at round 8 (tolerance 35). **Withdrawn
-2026-10-19: three of those holds were exhausted reports; with complete reports r10 breaks (see "Correction" below).**
+| `vuln_forks` | park | the_rift |
+|---|---|---|
+| 64 | complete everywhere; 3 broken: r13 8/5, r18 8/5, r20 8/14 | r10 exhausted (1 risky armed set unjudged); 4 broken |
+| **128** | complete everywhere; the same 3 | complete everywhere; 4 broken: r10 19/18, r18 0/5 (unresolved), r20 14/13, r22 15/8 |
+| 192 | identical to 128 | identical to 128 |
 
-Lives lost / tolerance per checkpoint (worst plan under the armed set; B = broken), the same lines under the three
-rule sets (all with the harness fix; the old-rules columns are what the 2026-10-18 lines were searched against, their
-recorded numbers predate the fix):
+A checkpoint uses 11-79 forks (the_rift r10: 79), the adversary trajectory 223 (park) / 385 (the_rift) forks in 12 /
+15 s. 128 is the smallest of the three budgets complete on both maps and is now `EvalConfig.vuln_forks`. Cost of one
+evaluation (three trajectories, summed worker seconds): 22-33 s with the plain line, 97-148 s with R(t) (its reserve
+schedule forks every 10 s); the searches below ran at 15 (plain) and 3.4-4.1 (R(t)) lines per minute.
 
-| Line | Rules | 4 | 8 | 10 | 12 | 13 | 15 | 18 | 20 | 22 | Broken / viol. | Eco adv. |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| park meta | old default (2-round bank, 10 %) | 16/15B | 21/18B | 38/31B | 41/31B | 24/15B | 42/32B | 26/23B | 54/36B | dead | 9 / 200 | +579 |
-| park meta | old rules (bound at the cp, 10 %) | 16/15B | 17/15B | 12/18 | 10/15 | 24/15B | 4/15B | 26/23B | 0/15 | 0/29 | 5 / 8 | +579 |
-| park meta | **new default** | 27/35 | 37/35B | 12/18 | 10/15 | 9/5B | 4/5B | 15/11B | 0/5 | 0/4 | 4 / 11 | +579 |
-| park 2026-10-18 | new default | 25/35 | 39/35B | 15/18 | 0/15 | 9/5B | 0/5 | 0/5 | 0/5 | 4/0B | 3 / 11 | -334 |
-| park stored | old default | 16/15B | 21/18B | 37/33B | 35/31B | 20/15B | 130/15B | 14/15 | 40/37B | dead | 8 / 280 | -765 |
-| park stored | **new default** | 34/35 | 17/35 | 17/18 | 5/15 | 10/5B | 0/5 | 5/5 | 6/5B | 0/6 | **2 / 4** | -765 |
-| the_rift meta | old default | 8/15 | 23/18B | 36/35B | 43/33B | 38/33B | 41/31B | 25/21B | 38/33B | dead | 8 / 169 | +2118 |
-| the_rift meta | old rules | 8/15 | 5/15 | 13/18 | 18/15B | 35/33B | 18/15B | 26/21B | 45/33B | 39/31B | 6 / 26 | +2118 |
-| the_rift meta | **new default** | 30/35 | 5/35 | 13/18 | 18/15B | 22/14B | 8/5B | 18/11B | 18/5B | 5/4B | 6 / 19 | +2118 |
-| the_rift 2026-10-18 | new default | 30/35 | 5/35 | 12/18 | 20/15B | 15/5B | 0/5B | 0/5B | 10/5B | 12/4B | 6 / 24 | -1587 |
-| the_rift stored | old default | 20/15B | 19/18B | 39/35B | 42/33B | 17/15B | 26/15B | 0/15 | 38/35B | dead | 8 / 170 | +267 |
-| the_rift stored | **new default** | 16/35 | 19/35 | 16/18 | 0/15 | 0/5 | 0/5 | 0/5 | 0/5 | 5/8 | **0 / 0** | +267 |
+**Searches** (eco advantage = mean over the r13 / r22 / r30 probes of `cash + 20 x income`, line minus opponent;
+"vs meta" = the adversary trajectory, "vs greedy" = the eco-greedy trajectory, the key's eco term is their mean; wall
+time = both maps in one pool):
 
-(Tolerance = the table value + the no-rush baseline's natural leaks; "0/5B" = broken by an unresolved fork; "dead" =
-the projected ZOMG / BFB rush at round 22 kills.) Against the old two-round bank every line still breaks 8-9
-checkpoints and dies at round 22: that bound is what made the constraint infeasible. The eco advantage is the
-deterministic mean over the adversary and eco trajectories (one seed): the stored lines buy their holds with eco
-against the eco-greedy opponent (park -1958 there, the_rift -1710) while gaining against meta (+428, +2244).
-`planner gate park,the_rift --cash-preset worst_case` (the stored lines, the worst-case preset with the new leak
-table): park 9 broken / violation 187, the_rift 8 / 173, both dead at round 22 (bounds there 16445 / 20329 vs real
-cash 304 / 24). The gate stays green after the `dec-react` merge (the stored evaluations reproduce exactly).
+| Map | R(t) | Stage | Broken / violation | Eco adv. (vs meta / vs greedy) | Lives within | Wall |
+|---|---|---|---|---|---|---|
+| park | off | meta (start) | 4 / 8 | +579 (+1655 / -497) | 49 | |
+| park | off | narrow `meta+park+g3` | 2 / 5 | +883 (+855 / +911) | 79 | 402 s |
+| park | off | wide `meta+park+g7` | 2 / 4 | -1361 (-655 / -2067) | 58 | 508 s |
+| park | on | meta (start) | 5 / 9 | -1473 (+244 / -3190) | 40 | |
+| park | on | narrow `meta+park+g5` | 2 / 2 | -2802 (-793 / -4811) | 60 | 1452 s |
+| park | on | **wide `meta+park+g4` (stored)** | **2 / 2** | -1210 (-278 / -2142) | 40 | 2325 s |
+| the_rift | off | meta (start) | 6 / 16 | +2118 (+4198 / +37) | 48 | |
+| the_rift | off | narrow `meta+the_rift+g5` | 4 / 305 (r18, r22 dead) | +681 (+2011 / -649) | 48 | 402 s |
+| the_rift | off | wide `meta+the_rift+g8` | 4 / 9 | +278 (+2287 / -1731) | 79 | 508 s |
+| the_rift | on | meta (start) | 5 / 155 (r22 dead) | -1168 (+54 / -2389) | 34 | |
+| the_rift | on | narrow `meta+the_rift+g4` | 4 / 4 | +955 (+2978 / -1067) | 33 | 1452 s |
+| the_rift | on | **wide `meta+the_rift+g6` (stored)** | **2 / 2** | -673 (+1021 / -2368) | 33 | 2325 s |
 
-**Correction (2026-10-19, `dec-fixes`, REVIEW_CORRECTNESS B1): the_rift is not feasible.** The table above judged
-every checkpoint with `rep.safe` = "no evaluated plan fails", and the finder stopped silently when its budget ran out:
-the_rift r10 / r12 / r13 were "held" with 9 / 13 / 15 of 16 plans judged, park r10 with 15. With complete reports
-(every plan's no-reaction fork before any reaction set; an incomplete report is never held; `CheckpointResult`
-records `complete`, `evaluated` / `plans_total`, `exhausted`) the stored lines judge as follows (recorded config,
-seed 1, 8 workers; `judged` 16/16 everywhere; "u" = not held because the report stayed incomplete: a risky armed
-set, i.e. one with a targeting change, not forked on plans held without reactions):
+Per checkpoint, lives lost by the worst plan / tolerance (B = not held):
 
-| Line | Code | `vuln_forks` | 4 | 8 | 10 | 12 | 13 | 15 | 18 | 20 | 22 | Broken |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| park stored | B1 only (a15bc0e) | 32 | 31/35 | 17/35 | 19/18B | 5/15 | 8/5B | 0/5 | 5/5 | 6/5B | 0/6 | 3 |
-| park stored | B1 only (a15bc0e) | 64 / 128 / 256 (complete) | 31/35 | 17/35 | 17/18 | 5/15 | 8/5B | 0/5 | 5/5 | 6/5B | 0/6 | 2 |
-| the_rift stored | B1 only (a15bc0e) | 32 | 8/35 | 4/35 u | 20/18B | 16/15B | 12/5 u | 0/5 | 0/5 u | 0/5 u | 5/8 | 6 |
-| the_rift stored | B1 only (a15bc0e) | 64 | 8/35 | 1/35 | 20/18 u | 0/15 | 0/5 | 0/5 | 0/5 | 0/5 | 5/8 | 1 |
-| the_rift stored | B1 only (a15bc0e) | 128 / 256 (complete) | 8/35 | 1/35 | **19/18B** | 0/15 | 0/5 | 0/5 | 0/5 | 0/5 | 5/8 | **1** |
-| park stored | all fixes + main (0ec1e87) | 32 | 31/35 | 17/35 | 19/18B | 5/15 | 8/5B | 0/5 | 8/5 u | 8/14B | 0/6 | 4 |
-| park stored | all fixes + main (0ec1e87) | 128 (complete) | 31/35 | 17/35 | 8/18 | 5/15 | 8/5B | 0/5 | 8/5B | 8/14B | 0/6 | 3 |
-| the_rift stored | all fixes + main (0ec1e87) | 32 | 8/35 | 4/35 u | 20/18B | 16/15B | 12/5 u | 0/5 | 6/5 u | 8/13B | 15/8 u | 7 |
-| the_rift stored | all fixes + main (0ec1e87) | 128 (complete) | 8/35 | 1/35 | **19/18B** | 0/15 | 0/5 | 0/5 | 0/5B | 14/13B | 15/8B | **4** |
+| Line | 4 | 8 | 10 | 12 | 13 | 15 | 18 | 20 | 22 |
+|---|---|---|---|---|---|---|---|---|---|
+| park, plain search, wide | 17/35 | 28/35 | 4/15 | 0/15 | 0/5 | 0/5 | 0/5 | 8/5B | 5/4B |
+| **park stored (R(t))** | 21/35 | 4/35 | 1/15 | 18/32B | 6/14B | 0/5 | 0/5 | 0/5 | 0/0 |
+| the_rift, plain search, wide | 1/35 | 23/35 | 6/18 | 17/15B | 9/13 | 0/5 | 7/5B | 7/5B | 5/2B |
+| **the_rift stored (R(t))** | 13/35 | 0/35 | 3/18 | 0/15 | 0/5 | 0/5 | 0/13 | 10/20B | 4/4B |
 
-The complete judge needs about 2x the recorded budget (64 forks is still exhausted at the_rift r10; 128 finishes
-every checkpoint, 256 gives the same verdicts). With B1 alone the_rift breaks only at **r10: 19 lives against a
-tolerance of 18** (`7xLeadSpaced1+r` boosted, armed Boost + Strong), park stays at its recorded r13 / r20. With every
-fix and the merged `dec-trigger` / `dec-cashfix` changes (class triggers, the cash model's regimes, the per-plan
-natural-leak allowance M1 and the rejected-send rule M2) the stored lines judge worse: park r18 / r20 and the_rift
-r18 (an unresolved fork: "0/5B") / r20 / r22 break as well. The stored lines' recorded "feasible" / "2 broken" are
-therefore stale; the lines must be re-searched with `vuln_forks` >= 128 (the gate's regression check compares
-against the recorded verdicts and now fails for both maps).
+Breaking plans of the stored lines: park r12 `8xZebraSpaced1+8xPinkSpaced1|allout|boost:first` (armed Boost + Red
+Hot Spikes), r13 `3xZebraSpaced1+c+r|allout|boost:first` (armed Boost + Red Hot Spikes + target Strong); the_rift r20
+`1xBFBSpaced1+1xCeramicSpaced1+c+r|allout|boost:first`, r22 `3xBFBGroup1|allout|boost:first`. All four fail below
+the printed tolerance: the printed number adds the whole baseline's natural leaks, while the finder allows a plan only
+the leaks before its horizon ends (M1), or the fork is unresolved (M2); each counts 1 in the violation. Wall times
+include R(t)'s reserve forks; R(t) searches cost about 4x the plain ones.
+
+The stored lines (the better key per map; the plain search's best is in `meta.compared.plain`): park `meta+park+g4`
+(eco from round 0, keep $200 from round 22; Bloonchipper on book slot 1, Apprentice slot 2 at round 1); the_rift
+`meta+the_rift+g6` (eco keeps $50 from round 12, off in 13-14, back from 15; Apprentice on slot 3). With R(t) on, both
+maps reach 2 broken / violation 2, against 2 / 4 (park) and 4 / 9 (the_rift) for the plain search: the reserve buys the
+mid-game holds, and the eco cost is on the eco-greedy side (-2142 / -2368). Neither line is feasible; the late
+breaks (park r12-13, the_rift r20-22) are where the next search should push (more generations: both wide searches
+were still improving at generation 6-7). Income at r13 / r22 of the stored lines with and without R(t) was not
+measured (the evaluation runs were stopped by the coordinator under docs/AGENT_RULES.md); the meta line's numbers
+are the table "Eco cost of R(t) with the cap" below. `meta.previous` keeps every replaced line (nested, oldest
+innermost) and, for the lines replaced here, their complete re-judgement per budget (`previous.rejudged`).
+
+**Other competitive maps (offside, shipwreck, hydro_dam): not searched.** A narrow R(t) search was started and
+stopped after 4 generations on the user's instruction (one map at a time, docs/AGENT_RULES.md); nothing is stored.
+Its start evaluations (meta line, R(t), complete judge): offside 7 broken / violation 164 (r4 already breaks), eco
+-5406; shipwreck 6 / 17, eco -3984; hydro_dam 6 / 9, eco -5493. The planner falls back to the meta line there.
+
+**Start offsets (decision, 2026-10-19).** The stored lines are judged at one start tick. The live player
+(`SearchConfig.threat_start_offsets` "0,6,18,36") and `checkpoint_judge` judge a hold over four start ticks, so the
+planner searches against a weaker adversary than the live check uses. Recommendation: give `EvalConfig` the same
+offsets and re-search in the next planner wave, after measuring the complete budget with offsets (exhaustive offset
+forks cost 3.0-7.3x the one-tick forks on the `bench_robust` boards, so 128 will not finish; expect several hundred
+forks per checkpoint and R(t) evaluations of several minutes); not done here (no evaluations in this wave).
+
+**History (one paragraph).** The 2026-10-18 lines (belief bound, 10 % tolerance, `vuln_forks` 32) broke 6 checkpoints
+on both maps (8.3). Re-searched on 2026-10-19 under the lenient model and the leak table (plain line, 32 forks), park
+recorded 2 broken / violation 4 and the_rift 0 broken ("feasible"); the correctness review (B1) showed three of those
+holds were exhausted reports read as held: with complete reports (128 forks) and every `dec-fixes` / `dec-trigger` /
+`dec-cashfix` change, park broke 3 (r13, r18, r20) and the_rift 4 (r10 19/18, r18, r20, r22), the table "Budget"
+above. Those lines and their recorded evaluations are in `meta.previous` of the stored files.
 
 **Eco cost of R(t) with the cap** (meta line played with the checkpoint reserve, `EvalConfig(respect_reserve=True)`,
 against the eco-greedy opponent; the line's income at rounds 13 / 22; `lenient uncapped` =

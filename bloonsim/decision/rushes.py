@@ -59,6 +59,8 @@ PAIR_SHARES: tuple[float, ...] = (0.5, 0.75, 0.25)
 BOOST_MODES: tuple[str, ...] = ("none", "first", "mid")
 #: seconds of payouts precomputed for the dispatcher (a plan that is not bought by then is dropped)
 DISPATCH_WINDOW_S = 180.0
+#: the MOAB-class bloon types of :meth:`Lattice.minimal_plans` (one send each, with and without Bloon Boost)
+MINIMAL_BLOONS: tuple[str, ...] = ("MOAB", "BFB", "ZOMG")
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -623,6 +625,29 @@ class Lattice:
         if fast:
             self._plans_memo[memo_key] = out
             return list(out)
+        return out
+
+    def minimal_plans(self, bloons: Sequence[str] = MINIMAL_BLOONS) -> list[RushPlan]:
+        """One send of each of ``bloons`` (the cheapest plain, unlocked variant of that bloon type; on a price tie
+        the one that spawns soonest: the Group variant), with and
+        without Bloon Boost (``first``, when it is ready by then), on the first spacing option, whenever the cash
+        available within the horizon pays it: the cheap MOAB-class rushes a lattice scaled to the cash misses
+        (DIAG_BR_2026-10-19 fix 8; the vulnerability finder keeps them whatever ``max_plans`` cuts)."""
+        if not self.spacings:
+            return []
+        out: list[RushPlan] = []
+        sp = [(0, self.spacings[0])]
+        modes = [m for m in ("none", "first") if m in self.modes]
+        for b in bloons:
+            vs = [v for v in self.by_key.values() if v.bloon == b and not v.camo and not v.regrow]
+            if not vs:
+                continue
+            # cheapest; on a price tie the shortest queue occupancy (MOABGroup1 over MOABSpaced1 from round 20: its
+            # bloon spawns ~1 s after the purchase instead of ~10 s, inside a Bloon Boost fired with the purchase)
+            v = min(vs, key=lambda x: (x.cost, x.occupancy_ticks, x.key))
+            if v.cost > self.avail + 1e-9:
+                continue
+            out.extend(self._build((v,), (1,), (1.0,), float(v.cost) / max(self.avail, 1e-9), 0, sp, modes))
         return out
 
     def siblings(self, plan: RushPlan, steps: int = 8) -> list[RushPlan]:

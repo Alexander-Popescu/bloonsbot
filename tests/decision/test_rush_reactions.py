@@ -248,6 +248,16 @@ def _play(gd, ms, plan, scfg, *, seconds=10.0, executor=None, event_kills_only=F
 _REACT = "default,attack=0,react_default=Boost,react_min_rbe=1,react_gate_frac=0,base_rushes=0"
 
 
+@pytest.fixture
+def no_power_policy(monkeypatch):
+    """The insurance arming (``react_default=Boost``) on the first wave, as before ``dec-powers``: the power gate
+    (bounds.json ``power_policy``) would hold Tower Boost until the planted rush's price shows, and these tests time
+    the reaction path, not the power policy (``test_power_scarcity`` / ``test_eco_forks`` test that)."""
+    import bloonsim.decision.reactions as rx
+
+    monkeypatch.setattr(rx, "power_policy", lambda path=None: {})
+
+
 def _first_event(p, plan):
     evs = [r for r in p.rush_events if r["first_tick"] >= plan.first_spawn_tick - 2]
     assert evs, (p.rush_events, p.orders[-20:])
@@ -256,7 +266,7 @@ def _first_event(p, plan):
 
 @pytest.mark.needs_game_data
 @pytest.mark.parametrize("rnd,cash", [(6, 1200.0), (13, 3000.0)])
-def test_planted_rush_reaction_and_think_on_the_event_tick(gd, rnd, cash):
+def test_planted_rush_reaction_and_think_on_the_event_tick(gd, rnd, cash, no_power_policy):
     ms = _board(gd, rnd, my_cash=600.0, opp_cash=cash)
     plan = _plan(gd, ms, cash)
     p, t0 = _play(gd, ms, plan, preset(_REACT))
@@ -279,7 +289,7 @@ def test_planted_rush_reaction_and_think_on_the_event_tick(gd, rnd, cash):
 
 
 @pytest.mark.needs_game_data
-def test_reaction_does_not_wait_for_a_slow_think(gd):
+def test_reaction_does_not_wait_for_a_slow_think(gd, no_power_policy):
     ms = _board(gd, 6, my_cash=600.0, opp_cash=1200.0)
     plan = _plan(gd, ms, 1200.0)
     fast, _ = _play(gd, ms, plan, preset(_REACT), seconds=4.0)
@@ -438,6 +448,112 @@ def test_no_counter_rush_while_the_field_would_kill_us(gd):
     assert found and all("waiting for a survive verdict" in o for o in found), found
     assert any("counter-rush dropped" in o for o in p.orders)
     assert not [o for o in p.orders if o.split()[2:3] == ["kill"]], [o for o in p.orders if "kill" in o]
+
+
+@pytest.mark.needs_game_data
+def test_early_defence_rule(gd):
+    """DIAG_BR fix 5 (DESIGN.md "Early defence rule"): before ``early_defence_round`` a fix is bought only for a
+    failing plan beyond the leak tolerance (dead / broken) that the opponent's cash estimate affords now plus one
+    payout; the rush on the field always qualifies; a report whose every failing plan is skipped buys nothing and
+    pauses no eco; a held base-plan step is preferred over a cheaper catalogue purchase; from the round on (or with
+    the rule off) nothing changes."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from bloonsim.decision.player import _Due
+    from bloonsim.decision.search import DefenceCandidate, FixReport
+    from bloonsim.decision.vulnfinder import ForkOutcome, RushVuln, VulnReport
+
+    p, plan = _counter_run(gd, seconds=1.0)
+    cash, income = p._opp_estimate(0.0)
+    assert cash >= 0 and income > 0
+    t = int(p._match.state.tick)
+    obs = SimpleNamespace(tick=t, round=6, me=SimpleNamespace(lives=150))
+    # bought after the next payout (2 payout periods ahead): affordable with the estimate + one payout
+    ok = replace(plan, cost=cash + 0.5 * income, purchase_ticks=(t + 1200,), composition=(("RedGroup1", 1),))
+    dear = replace(plan, cost=cash + income + 500.0, purchase_ticks=(t,), composition=(("BlueGroup1", 2),))
+    late = replace(plan, cost=cash + income + 500.0, purchase_ticks=(t + 6000,), composition=(("GreenGroup1", 3),))
+    unres = replace(plan, cost=1.0, purchase_ticks=(t,), composition=(("PinkGroup1", 4),))
+    field = replace(plan, cost=cash * 10 + 1000.0, spacing="seen", composition=(("field", 1),))
+    held = replace(plan, cost=1.0, purchase_ticks=(t,), composition=(("YellowGroup1", 5),))
+
+    def vuln(pl, verdict):
+        return RushVuln(plan=pl, base=ForkOutcome(verdict=verdict, set_key="none", lives_before=150, lives_lost=40),
+                        verdict=verdict)
+
+    rep = VulnReport(tick=t, me=ME, tolerance=5, armed=(), plans_total=6,
+                     vulns=[vuln(field, "broken"), vuln(ok, "dead"), vuln(dear, "broken"), vuln(late, "broken"),
+                            vuln(unres, "unresolved"), vuln(held, "held")])
+    early = p._early_defence(obs, rep, cash)
+    assert early is not None
+    assert [v.plan.key for v in early["rep"].failing] == [field.key, ok.key]
+    assert {k for k, _ in early["skipped"]} == {dear.key, late.key, unres.key}, early["skipped"]
+    assert any("payout" in why for k, why in early["skipped"] if k == late.key)  # now + one payout at most
+    assert [v.plan.key for v in early["rep"].vulns if v.held] == [held.key]
+    rep2 = replace(rep, vulns=[vuln(dear, "broken"), vuln(unres, "unresolved")])
+    assert p._early_defence(obs, rep2, cash)["rep"] is None
+    assert p._early_defence(SimpleNamespace(tick=t, round=15), rep, cash) is None  # from the round on: off
+    p.scfg = p.scfg.with_(early_defence_round="0")
+    assert p._early_defence(obs, rep, cash) is None  # rule off
+    p.scfg = p.scfg.with_(early_defence_round=None)
+    # every failing plan skipped: no defence order, no eco pause (danger), even though the report is unsafe
+    p._defence, p._danger_until, p._due = None, -1, [_Due(t, "vuln", (rep2, None, None, 5, True))]
+    p._apply_due(SimpleNamespace(tick=t, round=6, me=SimpleNamespace(lives=150)))
+    assert p._defence is None and p._danger_until == -1
+    p._due = [_Due(t, "vuln", (rep2, None, None, 5, False))]
+    p._apply_due(SimpleNamespace(tick=t, round=6, me=SimpleNamespace(lives=150)))
+    assert p._danger_until > t  # the old rule: no fix, eco paused
+    # the preference for a held base-plan step
+    c_plan = DefenceCandidate(actions=(), cost=400.0, label="plan:3", kind="plan", steps=(3,))
+    c_up = DefenceCandidate(actions=(), cost=150.0, label="up:Bloonc#1.0->10")
+    fix = FixReport(choice=c_up, held_all=True, lives_lost=0, baseline_lost=40,
+                    table=[("plan:3", 400.0, True, 0), ("up:Bloonc#1.0->10", 150.0, True, 0)])
+    f2, switched = p._prefer_plan_step(fix, [c_plan, c_up])
+    assert switched and f2.choice is c_plan and f2.held_all
+    f3, switched = p._prefer_plan_step(replace(fix, table=[("plan:3", 400.0, False, 9), fix.table[1]]),
+                                       [c_plan, c_up])
+    assert not switched and f3.choice is c_up  # the plan step did not hold: the catalogue purchase stays
+
+
+def _race_run(gd, extra=""):
+    """Both sides die (DIAG_BR fix 6): 150 undefended lives against 15 x BlackSpaced1 sent 10 s apart (and the
+    opponent's remaining lattice), the opponent at 2 lives; the survive re-check fails (every judged plan takes us
+    under 20 lives) while the event's kill lands before the earliest death of ours."""
+    ms = _board(gd, 6, my_cash=2500.0, opp_cash=900.0, opp_lives=2, defended=False, opp_board="chip+wiz",
+                my_lives=150)
+    plan = _plan(gd, ms, 900.0, delay_s=10)
+    p, _ = _play(gd, ms, plan, preset(_COUNTER + ",leak_tolerance_lives=0:0,fix_candidates=1,fix_cash_payouts=0"
+                                      + extra), seconds=6.0, event_kills_only=True)
+    return p, plan
+
+
+@pytest.mark.needs_game_data
+def test_counter_rush_race_sends_when_the_kill_lands_first(gd):
+    """No survive verdict, but the kill's fork kills the opponent at K < D - 60 (D: our earliest death in the
+    survive forks, re-forked to it without tolerance): the kill goes out, logged with both ticks; a race with
+    K >= D - margin is logged as lost and nothing is sent."""
+    import re
+
+    p, plan = _race_run(gd)
+    rec = _first_event(p, plan)
+    assert not any(v["safe"] for v in rec["vuln"]), rec  # never held, never survives
+    sent = [o for o in p.orders if "counter-rush after opponent send" in o]
+    assert sent and "counter-rush race: they die at" in sent[0], [o for o in p.orders if "counter" in o]
+    m = re.search(r"they die at (\d+), we die at (\d+)", sent[0])
+    assert m and int(m.group(1)) < int(m.group(2)) - 60, sent[0]
+    assert rec["counter_mode"] == "race" and rec["counter_race"]["K"] == int(m.group(1)), rec
+    assert p.spend_stats["race_sent"] == 1 and p.spend_stats["race_forks"] > 0, p.spend_stats
+    lost = [o for o in p.orders if "counter-rush race lost" in o]  # the first kill (5 x Black) lands too late
+    for o in lost:
+        k, d = re.search(r"they die at (\d+), we die at (\d+)", o).groups()
+        assert int(k) >= int(d) - 60, o
+    # the same board with a margin no kill clears: K > D - margin, nothing sent
+    q, _ = _race_run(gd, ",counter_rush_race_margin_ticks=100000")
+    assert not [o for o in q.orders if o.split()[2:3] == ["kill"]], [o for o in q.orders if "kill" in o]
+    assert any("counter-rush race lost" in o for o in q.orders) and q.spend_stats["race_won"] == 0
+    # the rule off: the old no-send rule
+    r, _ = _race_run(gd, ",counter_rush_race=0")
+    assert not [o for o in r.orders if o.split()[2:3] == ["kill"]] and r.spend_stats["race_checks"] == 0
 
 
 @pytest.mark.needs_game_data

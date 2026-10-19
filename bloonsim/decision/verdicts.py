@@ -251,13 +251,14 @@ def policy_key(policy: Any, tick: int) -> tuple:
     t = int(tick)
     trig = policy.triggered_at is not None
     win = None
-    if policy.armed and not trig:  # the waves inside the window (RBE, and the send for class / price triggers)
+    wait = tuple(r.key for r in getattr(policy, "power_wait", ()))  # powers held back by the power gate
+    if policy.armed and (not trig or wait):  # the waves inside the window (RBE, and the send for class / price)
         span = int(round(float(policy.cfg.window_s) * 60.0))
         win = tuple(tuple(w[1:]) for w in policy.window if t - int(w[0]) <= span)
     trigger = getattr(policy, "trigger", None)
     tkey = trigger.describe() if trigger is not None and hasattr(trigger, "describe") else None
     return (bool(policy.responding_at(t)), trig, tuple(sorted(policy.fired_keys)), win, len(policy.queue),
-            len(policy.waiting), tkey)
+            len(policy.waiting), tkey) + ((wait,) if wait else ())
 
 
 def cash_need(policy: Any, obs: "Observation") -> float | None:

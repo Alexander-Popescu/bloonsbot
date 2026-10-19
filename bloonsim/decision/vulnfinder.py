@@ -63,7 +63,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Sequence
 
 from bloonsim.decision.killfinder import CHECK_TICKS, KillFinder
 from bloonsim.decision.reactions import (Reaction, ReactionPolicy, ReactionView, Trigger, make_trigger, plan_classes,
-                                         reaction_catalogue, reaction_set_key, send_rbe)
+                                         reaction_catalogue, reaction_set_key, rush_classes, send_rbe)
 from bloonsim.decision.rushes import RushPlan
 
 if TYPE_CHECKING:
@@ -123,6 +123,8 @@ class ForkOutcome:
     escalated: str = ""
     #: the no-rush baseline only: (ticks after the fork point, lives lost so far) at every leak (M1)
     leaks: tuple[tuple[int, int], ...] = ()
+    #: the opponent's eco sends the fork bought alongside the plan (``VulnForker.set_eco_stream``)
+    eco: int = 0
     #: start offset of this fork: ticks the opponent's plan was started later than its own schedule ("Start
     #: offsets"); on a combined outcome, the offset of the worst run
     offset: int = 0
@@ -145,6 +147,7 @@ class ForkOutcome:
                 "leak_tick": self.leak_tick, "death_tick": self.death_tick, "ticks": self.ticks,
                 "bought": self.bought, "rejected": list(self.rejected),
                 "reactions": [list(x) for x in self.reactions], "note": self.note, "escalated": self.escalated,
+                "eco": self.eco,
                 "offset": self.offset, "offsets": [list(x) for x in self.offsets],
                 "unjudged_offsets": list(self.unjudged_offsets)}
 
@@ -262,6 +265,72 @@ class VulnBudget:
 # the fork machinery
 # ------------------------------------------------------------------------------------------------------------------
 
+def plain_prices(state: "MatchState", sender: int, gd: "GameData") -> dict[str, float]:
+    """``{bloonset: price}`` of ``sender``'s plain sends (no camo / regrow) at its round on ``state`` (the engine
+    quote; locked bloonsets included): the power gate's price table."""
+    from bloonsim.analysis.sends import catalogue
+
+    return {v.bloonset: float(v.cost) for v in catalogue(state, sender, gd, include_locked=True,
+                                                          modifiers=((False, False),))}
+
+
+def eco_stream(policy: ReactionPolicy, state: "MatchState", me: int, gd: "GameData", *, horizon_s: float = 90.0,
+               max_back: int = 3) -> list[tuple[int, str]]:
+    """The opponent's expected eco sends from the fork point ``state.tick`` on (DESIGN "Eco stream in forks"): the
+    eco waves the live policy saw on our track (``ReactionPolicy.stream``: first spawn tick, bloonset; from
+    ``Observation.own_field_sends``) in the last ``cfg.eco_window_s`` replayed at that period through ``horizon_s``,
+    as (purchase tick, bloonset): purchase = expected first spawn - network latency - the send's first-spawn delay
+    (into an empty queue), only purchases at or after the fork point (earlier ones are in flight or queued: in the
+    state when visible). An eco wave: a plain bloonset buying >= ``cfg.eco_min_ratio`` income per dollar (the cash
+    model's eco rule). A window whose eco waves cost more than the opponent's income over it is a rush paid from the
+    bank, not a stream: the window before it is used instead (up to ``max_back`` windows). Empty with
+    ``cfg.eco_forks`` off or nothing seen. Reads only the policy's Observation memory and the (belief) state."""
+    cfg = policy.cfg
+    stream = getattr(policy, "stream", None)
+    if not getattr(cfg, "eco_forks", False) or not stream:
+        return []
+    from bloonsim.analysis._core import secs_to_ticks
+    from bloonsim.analysis.sends import catalogue, sender_view
+    from bloonsim.match.observation import sent_first_delay, sent_step
+
+    T = int(state.tick)
+    W = max(6, secs_to_ticks(float(cfg.eco_window_s)))
+    opp = 1 - int(me)
+    cat = {v.bloonset: v for v in catalogue(state, opp, gd, include_locked=True, modifiers=((False, False),))}
+
+    def eco(bs: str) -> bool:
+        v = cat.get(bs)
+        return v is not None and v.cost > 0 and float(v.eco) / float(v.cost) >= float(cfg.eco_min_ratio) - 1e-9
+
+    period = float(gd.rules.give_cash_timer) or 6.0
+    cap = max(0.0, float(state.players[opp].income)) * float(cfg.eco_window_s) / period
+    rows: list[tuple[int, str]] = []
+    k = 0
+    for k in range(1, max(1, int(max_back)) + 1):
+        lo, hi = T - k * W, T - (k - 1) * W
+        win = sorted((int(f), str(b)) for f, b in stream if lo <= int(f) < hi and eco(str(b)))
+        if win and sum(float(cat[b].cost) for _, b in win) <= cap + 1e-6:
+            rows = win
+            break
+    if not rows:
+        return []
+    lat = int(sender_view(state, opp, gd).latency_ticks)
+    end = T + secs_to_ticks(float(horizon_s))
+    delay = {b: sent_first_delay(sent_step(int(cat[b].quantity), float(cat[b].interval))) for _, b in rows}
+    out: list[tuple[int, str]] = []
+    j = k
+    while rows[0][0] + j * W < end:
+        for f, b in rows:
+            fe = f + j * W
+            if fe >= end:
+                break
+            p = fe - lat - delay[b]
+            if p >= T:
+                out.append((p, b))
+        j += 1
+    return sorted(out)
+
+
 def _first_spawned(gd: "GameData", w: Any) -> bool:
     """A queued sent wave has put at least one bloon on the track (``Observation.own_field_sends`` lists it)."""
     try:
@@ -304,6 +373,12 @@ class VulnForker(KillFinder):
             self.base.invalidate()
         self.tolerance = max(0, int(tolerance))
         self.allowance = 0  # natural leaks of the no-rush baseline (set by find_vulnerabilities)
+        #: power scarcity: no-reaction forks ("none") of a plan run past "broken" to tell a lethal plan ("dead",
+        #: which may spend a reserved power use) from one merely over the tolerance (set before the first fork)
+        self.lethal_check = False
+        #: the opponent's expected eco sends (absolute purchase tick, bloonset): :meth:`set_eco_stream`
+        self._eco: tuple[tuple[int, str], ...] = ()
+        self._eco_occ: dict[str, int] = {}  # bloonset -> queue occupancy ticks of the eco waves
         self.period = max(1, int(period))
         self.next_decision = int(self.tick0 + self.period if next_decision is None else next_decision)
         self.stamp_delay = max(0, int(stamp_delay))
@@ -321,6 +396,37 @@ class VulnForker(KillFinder):
         #: this decision (stamped into the belief state, I2). Their results reach the fork's policy at its next
         #: decision, as ``Observation.action_results`` reach the live one (its ``waiting`` clears, refusals retry)
         self._own_pending = [(int(sa.seq), sa.action) for sa in self._ms.pending_actions if sa.player == d]
+
+    def set_eco_stream(self, rows: Iterable[tuple[int, str]]) -> None:
+        """The opponent's eco sends every fork buys alongside its plan (``rows``: absolute purchase tick, bloonset;
+        :func:`eco_stream`): until the plan's last purchase (the no-rush baseline: to its horizon), a ``queue_full``
+        refusal retried on the next tick. The attacker gets their plain price as extra cash (eco is paid from income,
+        not from the cash the plans were built for). Call it before the first fork (the pool ships the forker then)."""
+        assert self._session is None, "set_eco_stream before the first fork"
+        rows = tuple(sorted((int(t), str(b)) for t, b in rows))
+        self._eco = rows
+        self._eco_occ: dict[str, int] = {}
+        if rows:
+            from bloonsim.analysis.sends import catalogue
+
+            cat = {v.bloonset: v for v in catalogue(self._ms, self.attacker, self.gd, include_locked=True,
+                                                     modifiers=((False, False),))}
+            self._eco_occ = {b: int(cat[b].occupancy_ticks) if b in cat else 0 for _, b in rows}
+            bonus = sum(float(cat[b].cost) if b in cat else 0.0 for _, b in rows)
+            if bonus > 0:
+                pl = self._ms.players[self.attacker]
+                pl.cash = float(pl.cash) + bonus
+                self.base.invalidate()
+
+    def horizon_end(self, plan: RushPlan | None) -> int:
+        """The B1 horizon, plus the queue time of the eco waves bought before the plan's last purchase (they take
+        the queue ahead of or between the plan's waves: without it an eco stream cuts every rush short)."""
+        end = super().horizon_end(plan)
+        if getattr(self, "_eco", ()) and plan is not None and plan.purchase_ticks:
+            cut = plan.purchase_ticks[-1]
+            occ = getattr(self, "_eco_occ", {})
+            end += sum(occ.get(b, 0) for t, b in self._eco if self.tick0 <= t <= cut)
+        return end
 
     def vuln_job(self, plan: RushPlan | None, policy: ReactionPolicy | None, *, set_key: str = "none",
                  end_tick: int | None = None, allowance: int | None = None) -> Any:
@@ -354,6 +460,12 @@ class VulnForker(KillFinder):
                 ev.append((t, i, SendBloons(so.bloonset, camo=so.camo, regrow=so.regrow), ("send", i)))
             if plan.boost_tick is not None:
                 ev.append((plan.boost_tick, len(plan.sends), ActivatePower(BLOON_BOOST), ("boost", 0)))
+        eco_rows = getattr(self, "_eco", ())
+        if eco_rows:  # the opponent's eco stream (set_eco_stream): until the plan's last purchase
+            cut = end if plan is None else (plan.purchase_ticks[-1] if plan.purchase_ticks else start - 1)
+            for j, (t, bs) in enumerate(eco_rows):
+                if start <= t <= cut and t < end:
+                    ev.append((t, 100_000 + j, SendBloons(bs), ("eco", j)))
         ev.sort(key=lambda e: (e[0], e[1]))
         sent_total = len(plan.sends) if plan is not None else 0
         order = list(self._pre)  # (RBE, bloonset) of the waves toward us, in arrival order (FIFO queue)
@@ -364,6 +476,7 @@ class VulnForker(KillFinder):
         out_seq: dict[int, tuple[int, Any, Any]] = {s: (-1, act, ("react", 0))
                                                      for s, act in getattr(self, "_own_pending", ())}
         bought = 0
+        eco_n = 0
         rejected: list[str] = []
         reacted: list[tuple[int, str]] = []
         pol_results: list[tuple[Any, bool, str | None]] = []
@@ -373,6 +486,9 @@ class VulnForker(KillFinder):
         broken_at = lives0 - tol  # lives below this: broken
         verdict = "unresolved"
         note = ""
+        # power scarcity: a no-reaction fork runs on past "broken" (to "dead" or the horizon) when asked
+        to_death = bool(getattr(self, "lethal_check", False)) and plan is not None and set_key == "none"
+        broke = False
         ei = 0
         dec = self.next_decision
         while dec < start:
@@ -430,7 +546,7 @@ class VulnForker(KillFinder):
                     _, o, act, kind = ev[ei]
                     sa = r.submit(a, act)
                     out_seq[sa.seq] = (o, act, kind)
-                    sent_now = sent_now or kind[0] == "send"
+                    sent_now = sent_now or kind[0] in ("send", "eco")
                     ei += 1
                 active = policy is not None and not policy.idle
                 if active and now >= dec:
@@ -469,6 +585,13 @@ class VulnForker(KillFinder):
                                 ev.insert(ei, (r.tick, o, act, kind))
                             else:
                                 rejected.append(f"{act.bloonset}:{why}")
+                        elif kind[0] == "eco":  # a wave toward us like any other (arrival order); no plan send
+                            if ok:
+                                accepted += 1
+                                eco_n += 1
+                                order.append((send_rbe(self.gd, act.bloonset), str(act.bloonset)))
+                            elif why == "queue_full":
+                                ev.insert(ei, (r.tick, o, act, kind))
                         elif kind[0] == "react":
                             pol_results.append((act, bool(ok), why))
                         elif not ok and kind[0] == "boost":
@@ -479,9 +602,11 @@ class VulnForker(KillFinder):
                     if plan is None:  # the no-rush baseline records every leak (M1: per-plan allowance)
                         leaks.append((r.tick - 1 - start, lives0 - r.lives(d)))
                     if r.lives(d) < broken_at:
-                        verdict = "broken"
-                        break
-                    nxt_stop = r.lives(d) if plan is None else broken_at
+                        if not to_death:
+                            verdict = "broken"
+                            break
+                        broke = True
+                    nxt_stop = r.lives(d) if plan is None or broke else broken_at
                     stop = StopWhen(lives_below=(None, nxt_stop) if d == 1 else (nxt_stop, None))
                 if r.over or r.game_over(d):
                     death = r.tick - 1
@@ -494,6 +619,9 @@ class VulnForker(KillFinder):
                 verdict = HELD
             if verdict == HELD and lives0 - r.lives(d) > tol:
                 verdict = "broken"
+            if broke and verdict != "dead":
+                verdict = "broken"
+                note = (note + "; " if note else "") + "lethal check: survives"
             if verdict == HELD and rejected:
                 # M2: a send refused for good (not a full queue) means a weaker rush than the plan: never a hold
                 verdict = "unresolved"
@@ -506,7 +634,7 @@ class VulnForker(KillFinder):
         return ForkOutcome(verdict=verdict, set_key=set_key, lives_before=lives0,
                            lives_lost=max(0, lives0 - lives_end), leak_tick=leak, death_tick=death, end_tick=r.tick,
                            ticks=r.tick - start, bought=bought, rejected=tuple(rejected), reactions=tuple(reacted),
-                           note=note, leaks=tuple(leaks))
+                           note=note, leaks=tuple(leaks), eco=eco_n)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -519,12 +647,13 @@ class VulnForker(KillFinder):
 MONOTONE_KINDS: frozenset[str] = frozenset({"power", "ability", "sell_buy"})
 
 
-def reaction_sets(cat: Sequence[Reaction], max_pairs: int = 3
+def reaction_sets(cat: Sequence[Reaction], max_pairs: int = 3, *, power_last: bool = False
                   ) -> tuple[list[tuple[Reaction, ...]], tuple[Reaction, ...], list[tuple[Reaction, ...]]]:
     """(candidate sets cheapest first: singles then pairs; the joint set ``all``: every monotone reaction
     (:data:`MONOTONE_KINDS`), the strongest response that cannot be weakened by its own parts; the rescue sets tried
     when ``all`` fails: each targeting change and each buy alone, and each with ``all``). Pairs combine the cheapest
-    non-buy reactions of different kinds (or two different powers)."""
+    non-buy reactions of different kinds (or two different powers). ``power_last`` (power scarcity): every set
+    without a power use (singles, then pairs) before any set with one."""
     singles = [(r,) for r in cat]
     joint = tuple(r for r in cat if r.kind in MONOTONE_KINDS)
     pairs: list[tuple[Reaction, ...]] = []
@@ -537,6 +666,9 @@ def reaction_sets(cat: Sequence[Reaction], max_pairs: int = 3
                 pairs.append((x, y))
     pairs.sort(key=lambda s: (sum(r.price for r in s), reaction_set_key(s)))
     sets = singles + [p for p in pairs if set(p) != set(joint)]
+    if power_last:  # selling the eco (sell_buy) stays behind a power use: the last resort, as before
+        cheap = [s for s in sets if not _has_power(s) and not any(r.kind == "sell_buy" for r in s)]
+        sets = cheap + [s for s in sets if not any(s is c for c in cheap)]
     rescue: list[tuple[Reaction, ...]] = []
     for r in cat:
         if r.kind in MONOTONE_KINDS:
@@ -549,6 +681,10 @@ def reaction_sets(cat: Sequence[Reaction], max_pairs: int = 3
 
 def _keys(s: Iterable[Reaction]) -> frozenset[str]:
     return frozenset(r.key for r in s)
+
+
+def _has_power(s: Iterable[Reaction]) -> bool:
+    return any(r.kind == "power" for r in s)
 
 
 def _boost_le(a: RushPlan, b: RushPlan) -> bool:
@@ -608,6 +744,8 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
                               next_decision=next_decision, period=period, stamp_delay=stamp_delay,
                               strip_attacker=strip_attacker, require_native=require_native, executor=executor,
                               escalate=escalate)
+    if not vf._eco and vf._session is None:  # the opponent's eco stream in every fork (DESIGN "Eco stream in forks")
+        vf.set_eco_stream(eco_stream(policy, state, me, gd))
     # one trigger for every fork of this think (and the live arming): the RBE gate is a fraction of the smallest
     # candidate rush's RBE, at least the configured floor (eco sends below it do not fire the reactions); the class
     # / price condition comes on top (``reactions.Trigger``)
@@ -625,6 +763,12 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
             base |= {policy.bloon_of(w[2]) for w in policy.window if len(w) > 2 and w[2]}
             base |= {policy.bloon_of(n) for _, n in vf._pre if n}
             trig.base = frozenset(b for b in base if b)
+        if policy.cfg.power_gate and not live_armed:
+            # power scarcity: the set's powers fire only on the judged rush (DESIGN "Power scarcity")
+            table = dict(trigger_price[1]) if trigger_price is not None and trigger_price[1] else \
+                plain_prices(state, 1 - me, gd)
+            trig.gate_powers(table, float(policy.cfg.power_min_price), float(policy.cfg.power_price_frac),
+                             min((p.cost for p in plans), default=0.0))
     try:
         return _find_vulnerabilities(vf, state, me, plans, policy, bud, gd, opp_cash, armed_from, candidates,
                                      default_armed, trig, t0, live_armed, baseline_leaks,
@@ -656,6 +800,24 @@ class _Triggers:
         self._per: dict[str, Trigger] = {}
         self._shared = None if fixed is not None or kind == "class" else make_trigger(
             kind, self.rbe, price=self.price, prices=prices)
+        # power gate (``gate_powers``): per plan (power price, rush classes); the live arming takes the lowest price
+        # and every class of the plans forked with a power in their set
+        self._pg: tuple[dict[str, float], float, float, float] | None = None
+        self._pg_used: list[tuple[float, frozenset[str]]] = []
+        self._pg_per: dict[str, Trigger] = {}
+
+    def gate_powers(self, prices: dict[str, float], min_price: float, frac: float, min_cost: float) -> None:
+        """Power reactions fire only on the judged rush (``reactions.Trigger`` power gate): per plan P at a window
+        price of ``max(min_price, frac x P.cost)`` or a wave of P's rush classes (minus the eco classes)."""
+        if self.fixed is None:
+            self._pg = (dict(prices), float(min_price), float(frac), float(min_cost))
+
+    def _power(self, plan: RushPlan | None) -> tuple[float, frozenset[str]]:
+        assert self._pg is not None
+        _, lo, frac, min_cost = self._pg
+        if plan is None:
+            return max(lo, frac * min_cost), frozenset()
+        return max(lo, frac * float(plan.cost)), frozenset(rush_classes(self.gd, plan)) - self.exclude
 
     @property
     def rbe_gate(self) -> float:
@@ -665,24 +827,42 @@ class _Triggers:
         if self.fixed is not None:
             return self.fixed
         if self._shared is not None:
-            return self._shared
-        key = plan.key if plan is not None else ""
-        t = self._per.get(key)
-        if t is None:
-            cls = self.base | (plan_classes(self.gd, [plan]) if plan is not None else frozenset())
-            t = self._per[key] = make_trigger("class", self.rbe, classes=cls, exclude=self.exclude)
-        return t
+            t = self._shared
+        else:
+            key = plan.key if plan is not None else ""
+            t = self._per.get(key)
+            if t is None:
+                cls = self.base | (plan_classes(self.gd, [plan]) if plan is not None else frozenset())
+                t = self._per[key] = make_trigger("class", self.rbe, classes=cls, exclude=self.exclude)
+        if self._pg is None or plan is None:
+            return t
+        g = self._pg_per.get(plan.key)
+        if g is None:
+            pp, pc = self._power(plan)
+            g = self._pg_per[plan.key] = replace(t, power_price=pp, power_classes=pc, prices=self._pg[0])
+        return g
 
-    def note(self, plan: RushPlan | None) -> None:
+    def note(self, plan: RushPlan | None, rs: Sequence[Reaction] = ()) -> None:
         if self.fixed is None and self._shared is None and plan is not None:
             self.used |= plan_classes(self.gd, [plan])
+        if self._pg is not None and plan is not None and _has_power(rs):
+            self._pg_used.append(self._power(plan))
 
     def live(self) -> Trigger:
         if self.fixed is not None:
             return self.fixed
         if self._shared is not None:
-            return self._shared
-        return make_trigger("class", self.rbe, classes=self.base | frozenset(self.used), exclude=self.exclude)
+            t = self._shared
+        else:
+            t = make_trigger("class", self.rbe, classes=self.base | frozenset(self.used), exclude=self.exclude)
+        if self._pg is None:
+            return t
+        if self._pg_used:
+            pp = min(p for p, _ in self._pg_used)
+            pc = frozenset().union(*(c for _, c in self._pg_used))
+        else:  # no plan forked with a power (an insurance arming): the cheapest plan's price
+            pp, pc = self._power(None)
+        return replace(t, power_price=pp, power_classes=pc, prices=self._pg[0])
 
 
 def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: Sequence[RushPlan],
@@ -694,10 +874,23 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
     at = int(state.tick if armed_from is None else armed_from)
     offs = tuple(k for k in start_offsets if k > 0)  # the offsets re-forked after a hold at offset 0
     first_tick = {p.key: p.purchase_ticks[0] for p in plans if p.purchase_ticks}
-    cat = [] if live_armed else reaction_catalogue(vf._ms, gd, me, policy.cfg, candidates=candidates)
-    sets, joint, rescue = reaction_sets(cat, bud.max_pairs)
+    cat_all = [] if live_armed else reaction_catalogue(vf._ms, gd, me, policy.cfg, candidates=candidates)
+    # power scarcity (DESIGN "Power scarcity"): sets without a power use first; the reserved uses (before
+    # ``reserve_round``) only against a plan that kills us without reactions (``lethal``)
+    power_last = float(policy.cfg.power_scarcity) > 0.0
+    cat = [r for r in cat_all if not r.reserved]
+    sets, joint, rescue = reaction_sets(cat, bud.max_pairs, power_last=power_last)
+    fam_lethal = (reaction_sets(cat_all, bud.max_pairs, power_last=power_last) if len(cat) < len(cat_all)
+                  else (sets, joint, rescue))
+    if len(cat) < len(cat_all):
+        vf.lethal_check = True  # no-reaction forks tell "dead" from "broken" (shipped with the forker's spec)
+
+    def family(v: RushVuln) -> tuple[list[tuple[Reaction, ...]], tuple[Reaction, ...], list[tuple[Reaction, ...]]]:
+        return fam_lethal if v.base is not None and v.base.verdict == "dead" else (sets, joint, rescue)
+
     rep = VulnReport(tick=int(state.tick), me=int(me), tolerance=vf.tolerance, armed=(), vulns=[],
-                     catalogue=tuple(r.key for r in cat), plans_total=len(plans),
+                     catalogue=tuple(r.key + ("[reserved]" if r.reserved else "") for r in cat_all),
+                     plans_total=len(plans),
                      opp_cash=float(opp_cash if opp_cash is not None else state.players[1 - me].cash),
                      gate_rbe=trig.rbe_gate, trigger=trig.live())
     live_key = "live:" + reaction_set_key(policy.armed)
@@ -733,8 +926,6 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
         return vf.vuln_job(plan, policy.fork_copy(rs, at, trig.for_plan(plan)), set_key=reaction_set_key(rs),
                            allowance=allowance)
 
-    jkey = reaction_set_key(joint)
-
     def job_offset(job: Any) -> int:
         """The start offset of ``job``'s plan (0 for the plans as given)."""
         p = job.plan
@@ -757,15 +948,17 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
         out: list[Any] = []
         if rec.held and offs and p.sends and job.escalation == 0 and job_offset(job) == 0:
             out = [offset_job(job, k) for k in offs]  # a hold at offset 0 is re-forked at every offset
-        if not cat or job_offset(job) != 0:
+        if not cat_all or job_offset(job) != 0:
             return out
         al = job.allowance
         if job.set_key == "none" and not rec.held:
-            return [mk(p, joint, al)] if joint else [mk(p, rs, al) for rs in rescue]
-        if joint and job.set_key == jkey:
-            if rec.held:
-                return out + [mk(p, rs, al) for rs in sets if _keys(rs) != _keys(joint)]
-            return [mk(p, rs, al) for rs in rescue]
+            s_, j_, r_ = fam_lethal if rec.verdict == "dead" else (sets, joint, rescue)
+            return [mk(p, j_, al)] if j_ else [mk(p, rs, al) for rs in r_]
+        for s_, j_, r_ in ((sets, joint, rescue), fam_lethal):
+            if j_ and job.set_key == reaction_set_key(j_):
+                if rec.held:
+                    return out + [mk(p, rs, al) for rs in s_ if _keys(rs) != _keys(j_)]
+                return [mk(p, rs, al) for rs in r_]
         return out
 
     vf.room = room
@@ -803,7 +996,7 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
     def fork(v: RushVuln, rs: tuple[Reaction, ...]) -> ForkOutcome:
         key = reaction_set_key(rs)
         if rs:
-            trig.note(v.plan)  # judged with a reaction set: its classes go into the live arming's trigger
+            trig.note(v.plan, rs)  # judged with a reaction set: its classes go into the live arming's trigger
         job0 = mk(v.plan, rs)
         o = vf.fork(job0)
         record(v, o)
@@ -914,24 +1107,25 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
         if why:
             v.inferred, v.held_by, v.outcome, v.verdict = why, None, v.base, v.base.verdict
             continue
-        if not cat:
+        p_sets, p_joint, p_rescue = family(v)  # reserved power uses only against a lethal plan
+        if not (p_sets or p_joint or p_rescue):
             continue
         if not left():
             rep.exhausted = True
             continue
-        if joint:
-            oj = fork(v, joint)
-            outcomes[(p.key, reaction_set_key(joint))] = oj
+        if p_joint:
+            oj = fork(v, p_joint)
+            outcomes[(p.key, reaction_set_key(p_joint))] = oj
             if oj.held and not oj.complete:  # held at offset 0, offsets unforked: the budget is spent
                 rep.exhausted = True
                 continue
             if holds(oj):
-                v.held_by = reaction_set_key(joint)
-                for rs in sets:  # the cheapest set that holds (at every start offset)
+                v.held_by = reaction_set_key(p_joint)
+                for rs in p_sets:  # the cheapest set that holds (at every start offset)
                     if not left():
                         rep.exhausted = True
                         break
-                    if _keys(rs) == _keys(joint):
+                    if _keys(rs) == _keys(p_joint):
                         continue
                     o = fork(v, rs)
                     outcomes[(p.key, reaction_set_key(rs))] = o
@@ -942,7 +1136,7 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
                         rep.exhausted = True
                         break
                 continue
-        for rs in rescue:  # the monotone reactions together failed (or there are none): targeting changes, buys
+        for rs in p_rescue:  # the monotone reactions together failed (or there are none): targeting changes, buys
             if not left():
                 rep.exhausted = True
                 break
@@ -955,7 +1149,8 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
                 rep.exhausted = True
                 break
         if v.held_by is None and all(v.tried.get(reaction_set_key(rs), HELD).rstrip("?") != HELD
-                                     for rs in rescue):
+                                     for rs in p_rescue) and \
+                (p_joint is fam_lethal[1] or not fam_lethal[1] or len(cat) == len(cat_all)):
             hopeless.append(v)  # nothing executable holds it (superset pruning)
 
     def flag_offsets() -> None:
@@ -982,9 +1177,10 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
     cands: dict[str, tuple[Reaction, ...]] = {}
     for v in needing:
         if v.held_by is not None:
-            for rs in [*sets, joint, *rescue]:
+            for rs in [*sets, joint, *rescue, *fam_lethal[0], fam_lethal[1], *fam_lethal[2]]:
                 if reaction_set_key(rs) == v.held_by:
                     cands[v.held_by] = rs
+                    break
     best: tuple | None = None
     for key, rs in cands.items():
         ks = _keys(rs)
@@ -1085,10 +1281,12 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
     best: tuple | None = None
     n_cand = min(len(candidates), max_forks // len(worst))  # each candidate costs exactly len(worst) forks
     grid: list[tuple[VulnForker, list[Any]]] = []
+    eco_rows = eco_stream(policy, state, me, gd)  # the same eco stream as the report's forks
     for c in candidates[:n_cand]:
         vf = VulnForker(state, me, gd, sim_s=sim_s, attacker_cash=opp_cash, tolerance=report.tolerance,
                         next_decision=next_decision, period=period, stamp_delay=stamp_delay,
                         strip_attacker=strip_attacker, defender_cash_bonus=float(c.cost), executor=executor)
+        vf.set_eco_stream(eco_rows)
         vf.allowance = report.baseline_lost
         for a in c.actions:  # bought at the fork point, before any rush
             vf.base.submit(me, a)
@@ -1150,16 +1348,31 @@ def power_avail_from_belief(belief: Any, tick: int, mode: str = "earliest") -> A
 
 def opponent_plans(state: "MatchState", me: int, gd: "GameData", *, cash: float, income: float | None = None,
                    belief: Any = None, spacing_options: str = "allout", max_plans: int = 12, max_variants: int = 6,
-                   max_pairs: int = 4, horizon_s: float = 6.0, boost: str = "earliest") -> list[RushPlan]:
+                   max_pairs: int = 4, horizon_s: float = 6.0, boost: str = "earliest",
+                   minimal: bool = False) -> list[RushPlan]:
     """The opponent's candidate rushes: :func:`.rushes.enumerate_for_state` for their side with ``cash`` (the
     cash model's estimate, :mod:`.bounds`; the belief's upper bound with ``SearchConfig.cash_bound="worst_case"``)
-    and the belief's Bloon Boost window (``boost``: see :func:`power_avail_from_belief`)."""
-    from bloonsim.decision.rushes import enumerate_for_state
+    and the belief's Bloon Boost window (``boost``: see :func:`power_avail_from_belief`).
 
-    return enumerate_for_state(state, 1 - me, gd, cash=cash, income=income,
-                               powers=power_avail_from_belief(belief, int(state.tick), boost),
-                               spacing_options=spacing_options, max_plans=max_plans, max_variants=max_variants,
-                               max_pairs=max_pairs, horizon_s=horizon_s)
+    ``minimal`` (the live player; DESIGN "Lattice coverage", DIAG_BR fix 8): the minimal single-MOAB, single-BFB
+    and single-ZOMG plans with and without Bloon Boost (``rushes.Lattice.minimal_plans``: from the round each
+    unlocks, when the cash estimate plus the payouts in ``horizon_s`` pays it) are always in the list, whatever
+    ``max_plans`` cuts: added to the ``max_plans`` lattice plans (not replacing them), after its first third. Off
+    for the planner's checkpoint judge (its stored lines were searched without them)."""
+    from bloonsim.decision.rushes import lattice_for_state
+
+    lat = lattice_for_state(state, 1 - me, gd, cash=cash, income=income,
+                            powers=power_avail_from_belief(belief, int(state.tick), boost),
+                            spacing_options=spacing_options, max_variants=max_variants, max_pairs=max_pairs,
+                            horizon_s=horizon_s)
+    plans = lat.plans(max_plans)
+    if minimal:
+        have = {p.key for p in plans}
+        extra = [p for p in lat.minimal_plans() if p.key not in have]
+        if extra:
+            pos = min(len(plans), max(1, int(max_plans) // 3))
+            plans = plans[:pos] + extra + plans[pos:]
+    return plans
 
 
 def checkpoint_judge(gd: "GameData", me: int, policy: ReactionPolicy, *, belief: Any = None, max_forks: int = 8,
@@ -1264,5 +1477,5 @@ class PolicyPlayer:
 
 
 __all__ = ["DEFAULT_START_OFFSETS", "ForkOutcome", "PlanSender", "PolicyPlayer", "RushVuln", "VulnBudget",
-           "VulnForker", "VulnReport", "find_vulnerabilities", "fix_with_reactions", "parse_offsets",
-           "reaction_sets", "shift_plan"]
+           "VulnForker", "VulnReport", "eco_stream", "find_vulnerabilities", "fix_with_reactions", "parse_offsets",
+           "plain_prices", "reaction_sets", "shift_plan"]
