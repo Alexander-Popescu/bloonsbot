@@ -976,9 +976,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if event is not None and not survive and self._last_baseline is not None:
             # M1: the last periodic baseline's natural leaks from now on, relative to this think (each plan is
             # allowed those before its horizon ends; the flat allowance stays the fallback)
-            t0, lk = self._last_baseline
-            before = max((n for t, n in lk if t0 + t < obs.tick), default=0)
-            leaks = tuple((t0 + t - obs.tick, n - before) for t, n in lk if t0 + t >= obs.tick)
+            # (b0, not t0: t0 is the think's wall-clock start; reusing it made the event thinks' wall_s a tick count)
+            b0, lk = self._last_baseline
+            before = max((n for t, n in lk if b0 + t < obs.tick), default=0)
+            leaks = tuple((b0 + t - obs.tick, n - before) for t, n in lk if b0 + t >= obs.tick)
         try:
             rep = find_vulnerabilities(belief, me, plans, self.reactions, bud, tolerance=tol, candidates=cands,
                                        default_armed=default, gate_frac=cfg.react_gate_frac, executor=self._forks,

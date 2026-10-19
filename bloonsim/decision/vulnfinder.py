@@ -48,6 +48,11 @@ where the other had none) with every count <= a plan held without reactions is i
 
 A no-rush baseline fork (over the longest plan horizon) measures the natural leaks; they are allowed on top of the
 tolerance (``VulnReport.baseline_lost``; a baseline death is ``VulnReport.already``).
+
+Start offsets (``start_offsets``; DESIGN.md "Verdicts robust to what the opponent controls"): the opponent chooses
+when a rush starts, so every fork that holds is re-forked with the plan started each offset later; a plan holds under
+a set only if every offset holds (the worst offset is its outcome), and offsets the budget leaves unforked make it
+unjudged.
 """
 
 from __future__ import annotations
