@@ -264,6 +264,12 @@ def test_search_player_uses_the_finder_and_logs_the_trace(gd):
         assert kills and not any("search_error" in o for o in p.orders), p.orders
         assert p.kill_trace and {"tick", "round", "plan", "verdict", "lives_taken", "reactions"} <= set(p.kill_trace[0])
         assert all(t.forks <= 6 for t in kills)
+        # the cash model's regime per think (reports only): "eco" before bank_min_round, "bound" for the worst case
+        want = "bound" if "worst_case" in spec else "eco"
+        assert all(r["cash_regime"] == want for r in p.kill_trace) and all(t.cash_regime == want for t in kills)
+        rep = p.report()
+        assert rep["thinks"]["kill"]["cash_regimes"] == {want: len(kills)}
+        assert rep["cash_regimes"] and all(r[2] == want for r in rep["cash_regimes"])
     legacy = run("legacy_kill,defence=0")
     assert [t for t in legacy.thinks if t.kind == "kill"] and not legacy.kill_trace
     assert not any("search_error" in o for o in legacy.orders), legacy.orders

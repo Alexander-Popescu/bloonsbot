@@ -30,7 +30,10 @@ Priors (``priors.json``, :class:`OpponentPriors`): ``rush_rate`` (P(a rush of fa
 sender's income and cash at the round start); one outcome per sender-round, the family of its costliest rush or
 none; additive smoothing and back-off from (round bucket, income
 bucket, cash bucket) to (round bucket, income bucket) to (round bucket) to all rounds), ``rush_size`` (rush cost
-in units of the sender's income and of its cash), ``reaction_delay`` (empirical quantiles plus a log-normal fit) and
+in units of the sender's income and of its cash; ``cash_over_income`` = the sender's cash at the rush over its
+income; ``bank_payouts`` / ``bank_rate`` = the bank-up before the rush, extracted from the match record's sends by
+:func:`_bank_up`: payouts since the sender's last eco send and the share of income banked over them; read by
+``decision.bounds.OpponentCashModel.from_priors``),``reaction_delay`` (empirical quantiles plus a log-normal fit) and
 ``opening_clusters`` (smoothed frequencies per map). Consumers: the belief / opponent model and the priced
 insurance rule (ROADMAP B6) read ``p_rush`` and ``rush_size``; evaluation and rollouts sample ``reaction_delay``.
 """
@@ -51,6 +54,11 @@ RUSH_GAP_TICKS = 180
 RUSH_MIN_COST = 250.0
 RUSH_INCOME_MULT = 1.0
 RUSH_WINDOW_TICKS = 1800
+#: an eco send: income change per dollar at least this (= ``bounds.json`` lenient ``eco_send_min_ratio``; plain
+#: Red..Rainbow sets 0.04, WhiteSpaced 0.033, Zebra / Lead groups and camo / regrow below)
+ECO_SEND_MIN_RATIO = 0.035
+#: ticks between income payouts (6 s at 60 ticks/s): the unit of ``payouts_since_eco_send``
+PAYOUT_TICKS = 360
 #: Bloon power uses within this many ticks of a send mark it as boosted
 BOOST_WINDOW_TICKS = 720
 OPENING_N = 5
@@ -151,11 +159,14 @@ def rush_events(rec: dict[str, Any]) -> list[dict[str, Any]]:
                 clusters.append([s])
         boosts = [a["tick"] for a in acts if a["p"] == p and a["type"] == "ActivatePower" and a.get("category") == "Bloon"]
         lives_d = rec["lives"][str(d)]
+        eco_sends = [s for s in sends if s.get("cost") and s.get("eco") is not None
+                     and float(s["eco"]) / float(s["cost"]) >= ECO_SEND_MIN_RATIO]
         for c in clusters:
             cost = float(sum(s["cost"] or 0.0 for s in c))
             inc = c[0].get("income_before")
             if cost < max(RUSH_MIN_COST, RUSH_INCOME_MULT * float(inc or 0.0)):
                 continue
+            bank_n, bank_rate = _bank_up(eco_sends, c[0])
             by_bloon: Counter[str] = Counter()
             comp: Counter[str] = Counter()
             for s in c:
@@ -182,6 +193,7 @@ def rush_events(rec: dict[str, Any]) -> list[dict[str, Any]]:
                 "regen_frac": sum(1 for s in c if s["regen"]) / len(c),
                 "composition": dict(sorted(comp.items())), "boosted": boosted,
                 "income_before": inc, "cash_before": c[0].get("cash_before"),
+                "payouts_since_eco_send": bank_n, "bank_rate": bank_rate,
                 "first_spawn": first_spawn, "spawn_end": spawn_end, "window_end": w1,
                 "lives_before": before, "lives_after": after, "lives_lost": lost,
                 "held": lost == 0 if lost is not None else None,
@@ -193,6 +205,26 @@ def rush_events(rec: dict[str, Any]) -> list[dict[str, Any]]:
             })
     out.sort(key=lambda e: (e["tick"], e["sender"]))
     return out
+
+
+def _bank_up(eco_sends: Sequence[dict[str, Any]], first: dict[str, Any]) -> tuple[int | None, float | None]:
+    """The bank-up before a rush (extracted from the match record's ``sends``: ``tick``, ``cost``, ``eco``,
+    ``cash_before``, ``income_before``): ``payouts_since_eco_send`` = whole payout periods (``PAYOUT_TICKS``) between
+    the sender's last eco send (:data:`ECO_SEND_MIN_RATIO`) before the rush's first send and that send (None
+    without an earlier eco send), and ``bank_rate`` = the cash gained over that stretch (``cash_before`` at the rush
+    minus the cash left after the eco send) over ``income_before`` x those payouts (None when a value is missing or
+    no payout passed). Payout ticks are not in the record: the count is ``(t_rush - t_eco) // PAYOUT_TICKS``."""
+    t0 = int(first["tick"])
+    prev = [s for s in eco_sends if int(s["tick"]) < t0]
+    if not prev:
+        return None, None
+    e = prev[-1]
+    n = (t0 - int(e["tick"])) // PAYOUT_TICKS
+    rate = None
+    cb, ecb, inc = first.get("cash_before"), e.get("cash_before"), first.get("income_before")
+    if n > 0 and cb is not None and ecb is not None and inc:
+        rate = (float(cb) - (float(ecb) - float(e["cost"]))) / (float(inc) * n)
+    return int(n), rate
 
 
 def _defensive(a: dict[str, Any]) -> bool:
@@ -425,6 +457,7 @@ def build_tables(recs: Sequence[dict[str, Any]]) -> dict[str, Any]:
 def params() -> dict[str, Any]:
     return {"rush_gap_ticks": RUSH_GAP_TICKS, "rush_min_cost": RUSH_MIN_COST, "rush_income_mult": RUSH_INCOME_MULT,
             "rush_window_ticks": RUSH_WINDOW_TICKS, "boost_window_ticks": BOOST_WINDOW_TICKS,
+            "eco_send_min_ratio": ECO_SEND_MIN_RATIO, "payout_ticks": PAYOUT_TICKS,
             "opening_n": OPENING_N, "opening_rounds": OPENING_ROUNDS, "families": list(FAMILIES),
             "round_buckets": [round_bucket(lo) for lo, _ in ROUND_BUCKETS], "income_edges": list(INCOME_EDGES),
             "cash_edges": list(CASH_EDGES), "defensive_types": list(DEFENSIVE_TYPES),
@@ -467,6 +500,12 @@ def build_priors(recs: Sequence[dict[str, Any]], tables: dict[str, Any]) -> dict
         delays = tg["reaction"]["samples"]
         size_inc = [e["cost"] / e["income_before"] for e in rushes if e.get("income_before")]
         size_cash = [e["cost"] / e["cash_before"] for e in rushes if e.get("cash_before")]
+        # what the sender HAD at the rush (the cash model's rush_income_mult) and the bank-up before it (bank_k,
+        # bank_frac); rushes from tables built before these columns simply lack them
+        had = [e["cash_before"] / e["income_before"] for e in rushes
+               if e.get("cash_before") is not None and e.get("income_before")]
+        bank_n = [e["payouts_since_eco_send"] for e in rushes if e.get("payouts_since_eco_send") is not None]
+        bank_r = [e["bank_rate"] for e in rushes if e.get("bank_rate") is not None]
         open_c: dict[str, Any] = {}
         for m, o in tg["openings"].items():
             tot = sum(o["keys"].values())
@@ -476,7 +515,9 @@ def build_priors(recs: Sequence[dict[str, Any]], tables: dict[str, Any]) -> dict
         out["groups"][g] = {
             "matches": len(rs),
             "rush_rate": dict(sorted(cells.items())),
-            "rush_size": {"cost_over_income": quantiles(size_inc), "cost_over_cash": quantiles(size_cash)},
+            "rush_size": {"cost_over_income": quantiles(size_inc), "cost_over_cash": quantiles(size_cash),
+                          "cash_over_income": quantiles(had), "bank_payouts": quantiles(bank_n),
+                          "bank_rate": quantiles(bank_r)},
             "reaction_delay": {"quantiles": quantiles(delays), "lognormal": _lognormal(delays),
                                "power": tg["reaction"]["power_delay"], "baseline_gap": tg["reaction"]["baseline_gap"],
                                "no_response": tg["reaction"]["no_response"], "samples": delays},

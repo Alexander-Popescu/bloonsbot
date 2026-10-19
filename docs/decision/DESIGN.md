@@ -1308,10 +1308,61 @@ above lives lost within that table. Code: `decision/bounds.py`, parameters `deci
 
 ### 9.1 The model (`bounds.OpponentCashModel`)
 
-`estimate(belief, end_tick=None, starts=None)` -> `CashEstimate(cash, income, lo, hi, preset, tick, parts)`: the
-cash the opponent is assumed to spend on a rush at `end_tick` (default: now), `lo` = the belief's lower bound now,
-`hi` = the worst case at `end_tick`, and the preset that produced it (recorded in every `Checkpoint.cash_model` and
-`CheckpointResult.cash_preset`). Presets in `bounds.json`:
+`estimate(belief, end_tick=None, starts=None)` -> `CashEstimate(cash, income, lo, hi, preset, tick, parts, regime,
+source)`: the cash the opponent is assumed to spend on a rush at `end_tick` (default: now), `lo` = the belief's lower
+bound now, `hi` = the worst case at `end_tick`, the preset that produced it (recorded in every
+`Checkpoint.cash_model` and `CheckpointResult.cash_preset`), the behaviour **regime** (`eco` / `banking:<payouts>`;
+`bound` / `now` for those modes) and the **source** of "now" (`measured` / `interval`).
+
+**Measurement side and behaviour prior (2026-10-19, branch `dec-cashfix`; review REVIEW_ARCHITECTURE 0.4, 4.1-4.3,
+user decision: the live bot reads the opponent's cash and income from the client's memory).** The model has two
+parts:
+
+* *Measurement* ("what they hold now"). When the Observation carries the opponent's cash (`VisibilityConfig
+  .opponent_cash` EXACT: the memory reader, the primary live path), "now" is that value plus at most the income of
+  the payouts that can have arrived since its age (`belief.measured_cash`: age = ticks since the observation that
+  carried it + `belief.latency_s`, the mirror lag; age 0 in the simulator = exact; older: `lo` 0, spending since is
+  not visible). No rush cap, no eco cap, no slack. With the cash hidden (the headless harness default, the screen
+  fallback) "now" is the interval estimate below (`income_pos`, `rush_income_mult` cap, the eco rule, `slack_frac`).
+* *Behaviour prior* ("what they will hold"), applied to the measured value or to the interval estimate alike:
+  `bank_frac` and the `rush_income_mult` cap ahead of a checkpoint, `horizon_rounds`, `powers`, and the banking
+  regime (`banking`, `bank_k`, `bank_k_full`, `bank_min_round`; the eco rule's `eco_send_min_ratio` feeds its
+  statistic).
+* Ours, not theirs: `reserve_cap_frac`, `reserve_cap_rounds`. The split is in `bounds.py` (`MEASUREMENT_PARAMS`
+  (empty), `INTERVAL_PARAMS`, `BEHAVIOUR_PARAMS`, `POLICY_PARAMS`) and in `bounds.json` `params`.
+
+**Eco rule (hidden cash; replaces "any wave with positive eco caps the cash").** `sends_seen_lower` caps "now" at
+`i x (payouts since the anchor's earliest purchase + 1)` where the anchor is the latest *eco send* that does not spend
+a bank (`belief.eco_rule`): an eco send is a certain wave whose every candidate buys >= `eco_send_min_ratio` (0.035)
+income per dollar (plain Red..Rainbow sets 0.04; not WhiteSpaced 0.033, Zebra / Lead groups 0.027-0.03, any camo or
+regrow set 0.015-0.023, Ceramic, MOAB-class); after `bank_k` payouts without an anchor (from round `bank_min_round`),
+the eco send that ends the gap and every later wave of the same RushDetector cluster (`reactions.RushDetector`, the
+replay dataset's gap rule, fed from the belief's own `update`) spend the bank, at most `min(i x payouts of the gap,
+their cash upper bound then)`, and are not anchors. A rush never moves the anchor; its price comes off the interval's
+upper bound (the belief subtracts every seen wave's cost). Before the fix a ZebraGroup1 rush (+6 eco) capped their
+cash at one payout mid-rush, exactly when the vulnerability re-check and the kill finder's defender read it. A first
+version split clusters by "spent faster than income + 2 payouts" on spawn ticks; it missed queue-paced rushes (24
+GreenGroup1 spawn at about 1.6 payouts per payout, like meta's eco bursts of up to 1.5) and was replaced by the
+bank-spend rule. Measured (`test_rush_mid_eco_is_not_an_eco_send`, a planted 24 x GreenGroup1 rush banked from round 8
+in meta's eco, hidden cash): mid-rush the estimate is 1642 (true 1148, interval hi 1642), the old rule gave 549 (eco
+cap 476 = one payout).
+
+**Banking regime (both sides).** `p` = payouts since the anchor's earliest purchase (before any eco send: since the
+match start), at most `cash_hi / i` (an opponent that spends on visible towers instead of eco is not banking; with
+the measured cash this is the exact cash trend). From round `bank_min_round` (6; humans do not eco-send earlier) and
+`p >= bank_k` (2) the regime is `banking:<p>` and the estimate (now and ahead) moves linearly from the lenient value to
+the worst case, reaching it at `bank_k_full` (6). The regime is in every `CashEstimate`, in the vulnerability and kill
+traces (`cash_regime`), in `ThinkRecord.cash_regime` and in `SearchPlayer.report()` (`cash_regimes`, and per think
+kind); it keys the kill gate's "not a kill" memory and the threat skip (a switch to `banking` drops the verdicts and
+makes the vulnerability check due at once). Measured on park, the probe playing meta and reading hidden cash:
+checkpoint_banker's round-22 bank-up (stops eco at round 9): at true cash 4498 the estimate is 5512 (`banking:18`,
+= the interval's upper bound) while the lenient model alone says 1366; every tick with true cash >= 3000 from round
+19 is in `banking` with the estimate in [true, hi]. meta to round 16: `eco` on 94.3 % of the decision ticks (meta
+without its rushes 94.4 %); the rest are real banks (meta holds 2-3.5 payouts at rounds 12-13 and 16 even without its
+all-outs, saving for upgrades): flagged ticks with less than `bank_k` payouts of true cash are 0.3 % / 0.1 % of all
+ticks (`test_meta_stays_in_the_eco_regime`).
+
+Presets in `bounds.json`:
 
 | Preset | Mode | What it returns | Used by |
 |---|---|---|---|
@@ -1325,9 +1376,11 @@ cash the opponent is assumed to spend on a rush at `end_tick` (default: now), `l
 |---|---|---|---|
 | `income_pos` | 0.5 | income estimate `i = income_lo + income_pos x (income_hi - income_lo)` | the income interval drifts both ways late (lo -> 0 from natural bloons seen as eco, hi 2x the truth on the_rift r25+); the midpoint is within 2x of the truth on every sampled board |
 | `rush_income_mult` | 4.0 | a banking opponent holds at most this many payouts of `i` (now and at any horizon) | the real-match prior (two Arena matches, 28 rushes): rush cost median 2.4x the sender's income; meta banks 2.0x for its r13 rush and 6.2x for r18; 4.0 is between the median and meta's largest bank until the user's recordings give a p75 (`from_priors`) |
-| `sends_seen_lower` | on | an eco send seen on our track caps the cash now at `i x (payouts since its earliest purchase + 1)` | an opponent still sending eco spends its income (park rounds 5-12: real cash 1-70 while the bound is 100-334) |
-| `bank_frac` | 0.6 | ahead of a checkpoint: plus `bank_frac x (i x payouts + visible bananas)` until then (the total again <= `rush_income_mult x i`) | the user's default; the prior's fit is median rush / payouts per round (2.4 / 7 = 0.34) |
-| `slack_frac` | 0.15 | x (1 + slack) on the estimate, then clipped to [cash_lo, worst case] | margin for a bank larger than the cap; never above the old bound |
+| `sends_seen_lower` | on | hidden cash: the eco anchor (eco rule above) caps the cash now at `i x (payouts since its earliest purchase + 1)` | an opponent still sending eco spends its income (park rounds 5-12: real cash 1-70 while the bound is 100-334) |
+| `eco_send_min_ratio` | 0.035 | an eco send: every candidate buys at least this income per dollar | the scripts' `min_eco_per_dollar`; separates the plain sets (0.04) from Zebra / Lead groups, camo, regrow, Ceramic, MOAB-class |
+| `bank_frac` | 0.6 | ahead of a checkpoint: plus `bank_frac x (i x payouts + visible bananas)` until then (the total again <= `max(now, rush_income_mult x i)`) | the user's default until the dataset's `bank_rate` gives a median (9.4) |
+| `slack_frac` | 0.15 | hidden cash only: x (1 + slack) on the estimate, then clipped to [cash_lo, worst case] | margin for a bank larger than the cap; never above the old bound; never on a measured value |
+| `banking` / `bank_k` / `bank_k_full` / `bank_min_round` | on / 2 / 6 / 6 | the banking regime above | the user's guidance (exploit on the eco margin, never on survival); `bank_k` fitted from the dataset (9.4) |
 | `horizon_rounds` | 0 | the planner's adversary is judged at the checkpoint from the belief there (no bank window) | the bot sees a bank build up and reacts (the user's argument); 2 = the old default |
 | `powers` | `certain` | Bloon Boost counts from the latest ready time (surely off cooldown, uses left) instead of the earliest | the opponent's tracker is only known to a window; the bot sees the boost and reacts |
 | `reserve_cap_frac` | 0.5 | R(t) per checkpoint <= half the whole plan's cost | a reserve is for buying the next steps, not a bank |
@@ -1391,12 +1444,28 @@ The model is tuned from the real-match dataset (section 7), not from the simulat
 
 1. Record Assault / Boosts Only matches (`docs/ground_truth/RUNBOOK.md` §10), build the dataset
    (`python tools/build_dataset.py`; output `game_data/datasets/real_matches/priors.json`).
-2. `python -m bloonsim.decision.bounds fit [--dataset DIR] [--group G]` prints the fit, `--write` stores it:
-   table `priors.json` -> group (default: the first `Assault/*` group) -> `rush_size.cost_over_income` (rush cost
-   over the sender's income at the rush, `dataset_tables.build_priors`). `rush_income_mult` = its p75 (a strong
-   rush), `bank_frac` = its median / `fit.round_payouts_ref` (7 payouts per round: the share of a round's income that
-   builds the median rush in one round), clipped to [0.1, 1]. `OpponentCashModel.from_priors(priors)` is the same in
-   code; `fit.source` records the dataset.
+2. `python -m bloonsim.decision.bounds fit [--dataset DIR] [--group G]` prints the fit, `--write` stores it
+   (`bounds.FITTED` only): table `priors.json` -> group (default: the first `Assault/*` group) -> `rush_size`
+   (`dataset_tables.build_priors` over the `rushes` table of `tables.json`):
+   * `rush_income_mult` = p75 of `cash_over_income` = `cash_before / income_before` of each rush (the cash the sender
+     HAD at the rush's first send, not what it spent: `cost / income` is truncated below 1 by the rush definition,
+     `RUSH_INCOME_MULT`, and is no longer used);
+   * `bank_k` = median of `bank_payouts` = the rush's `payouts_since_eco_send`: whole payout periods
+     (`PAYOUT_TICKS` 360) between the sender's last eco send (`ECO_SEND_MIN_RATIO` 0.035, = `eco_send_min_ratio`)
+     before the rush and the rush's first send, at least 1 (`bank_k_full` keeps its distance to `bank_k`);
+   * `bank_frac` = median of `bank_rate` = (`cash_before` at the rush minus the cash left after that eco send) /
+     (`income_before` x those payouts), clipped to [0.1, 1].
+   The two bank-up columns are extracted from the existing match records (`matches.jsonl` `sends`: `tick`, `cost`,
+   `eco`, `cash_before`, `income_before`) by `dataset_tables._bank_up` in `rush_events`; payout ticks are not in the
+   record, so the count is `(t_rush - t_eco) // 360`. A `priors.json` built before these columns fits nothing (the
+   base stays). `OpponentCashModel.from_priors(priors)` is the same in code; `fit.source` records the dataset.
+
+   **Not identifiable from the planned data (never "tune" these from matches and call it a fit):** `income_pos` (a
+   property of our interval, not of humans), `slack_frac` (manual by design, step 3), `horizon_rounds`, `powers`,
+   `reserve_cap_frac` / `reserve_cap_rounds` (bot policy), `eco_send_min_ratio` (a definition on the bloonset
+   table), `bank_k_full` (the ramp shape: the data give the onset, not how fast to trust it), `bank_min_round` (read
+   off `send_timing` by eye, not fitted), and the measurement side has no parameter (its age is the measured mirror
+   lag, `belief.latency_s`).
 3. `slack_frac` (manual until the dataset has enough rushes): the fraction of recorded rushes whose cost exceeds
    `rush_income_mult x income_before x (1 + slack_frac)` (the `rushes` table has `cost`, `income_before`,
    `cash_before`); aim for about 10 %.
@@ -1405,8 +1474,9 @@ The model is tuned from the real-match dataset (section 7), not from the simulat
 5. After a refit: re-run the planner search (8.3, same seeds) and B5.
 
 No dataset is built in this checkout yet (the three Arena traces are not Assault), so the defaults stand
-(`fit.source` says so); `test_from_priors_sets_the_parameters` runs on the dataset when present, else on a synthetic
-priors group of the documented shape.
+(`fit.source` says so); `test_from_priors_sets_the_parameters` runs on the dataset when present (with the bank-up
+columns), else on a synthetic priors group of the documented shape, and checks that only `FITTED` parameters move;
+`test_bank_up_extraction_from_match_records` checks the extraction on a hand-built record.
 
 ### 9.5 Planner results with the lenient default
 
