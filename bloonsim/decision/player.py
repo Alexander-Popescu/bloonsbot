@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Sequence
 
@@ -83,6 +84,7 @@ class ThinkRecord:
     max_fork_ticks: int
     wall_s: float  # wall time of the think in the deciding process (inline: CPU of all forks; pool: latency)
     outcome: str
+    cash_regime: str = ""  # the opponent cash model's regime at the think (bounds.live_regime; reports only)
 
 
 @dataclass(slots=True)
@@ -443,7 +445,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     self.thinks.append(ThinkRecord(kind="kill", tick=obs.tick, round=obs.round, forks=res.forks,
                                                    ticks=res.ticks,
                                                    max_fork_ticks=max((v.ticks for v in res.evaluated), default=0),
-                                                   wall_s=wall, outcome=outcome))
+                                                   wall_s=wall, outcome=outcome,
+                                                   cash_regime=getattr(self, "_kill_regime", "")))
                     if ev:
                         rec = self._event_rec
                         if rec is not None:
@@ -503,8 +506,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         # purchases are in the belief and pay in the fork; the lattice plans with what is left of the cash
         self._cycle.spend("kill", res.forks, res.ticks)
         self._kill_hot = res.verdict in ("kill", "fragile")  # fork_priority "auto": a kill is within reach
+        from bloonsim.decision.bounds import live_regime
+
+        self._kill_regime = live_regime(self.model, cfg)  # the defender's cash in the forks (reports only)
         head = {"tick": obs.tick, "round": obs.round, "cash": round(cash, 2), "think": res.verdict,
-                "opp_lives": res.lives, "plans_total": res.plans_total}
+                "opp_lives": res.lives, "plans_total": res.plans_total, "cash_regime": self._kill_regime}
         for v in res.evaluated:
             if len(self.kill_trace) >= cfg.kill_trace_max:
                 break
@@ -725,9 +731,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         t0 = time.perf_counter()
         belief = self._belief()
         self._audit()
-        from bloonsim.decision.bounds import boost_mode, live_cash
+        from bloonsim.decision.bounds import boost_mode, live_cash, live_regime
 
         opp_cash = live_cash(self.model, cfg)  # SearchConfig.cash_bound (decision/bounds.py)
+        regime = live_regime(self.model, cfg)  # reports only: eco / banking:<payouts> (measured: prefix)
         plans = opponent_plans(belief, me, gd, cash=opp_cash, income=self.model.income_hi(belief), belief=self.model,
                                spacing_options=cfg.vuln_spacings, max_plans=cfg.vuln_plans,
                                max_variants=cfg.vuln_variants, max_pairs=cfg.vuln_pairs,
@@ -778,7 +785,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             n_worst = min(max(1, cfg.fix_threats), sum(1 for v in rep.failing if v.verdict != "error"))
             self._cycle.spend("fix", len(fix.table) * n_worst, 0)
         head = {"tick": obs.tick, "round": obs.round, "opp_cash": round(opp_cash, 2), "armed": rep.armed_key,
-                "safe": rep.safe, "baseline_lost": rep.baseline_lost, "tolerance": tol}
+                "safe": rep.safe, "baseline_lost": rep.baseline_lost, "tolerance": tol, "cash_regime": regime}
         if event is not None:
             head["rush_event"] = event.tick
         for rec in rep.trace:
@@ -799,7 +806,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         wall = time.perf_counter() - t0
         self.thinks.append(ThinkRecord(kind="threat", tick=obs.tick, round=obs.round, forks=rep.forks, ticks=rep.ticks,
                                        max_fork_ticks=max((t.get("ticks", 0) for t in rep.trace), default=0),
-                                       wall_s=wall, outcome=outcome))
+                                       wall_s=wall, outcome=outcome, cash_regime=regime))
         if event is not None:
             fv = next((v for v in rep.vulns if v.plan.spacing == "seen"), None)
             rec = self._event_rec if self._event_rec is not None and self._event_rec.get("tick") == obs.tick else None
@@ -1265,7 +1272,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                         "mean_ticks": round(sum(t.ticks for t in xs) / len(xs), 1),
                         "max_fork_ticks": max(t.max_fork_ticks for t in xs),
                         "wall_mean_s": round(sum(t.wall_s for t in xs) / len(xs), 3),
-                        "wall_max_s": round(max(t.wall_s for t in xs), 3)}
+                        "wall_max_s": round(max(t.wall_s for t in xs), 3),
+                        "cash_regimes": dict(sorted(Counter(t.cash_regime.split(":")[0] if t.cash_regime
+                                                            else "-" for t in xs).items()))}
         aw = sorted(self.act_wall)
         if aw:
             by["act"] = {"n": len(aw), "p50_s": round(aw[len(aw) // 2], 4),
@@ -1275,6 +1284,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                           "reacted": sum(1 for r in self.rush_events if r.get("reaction_tick") is not None),
                           "counter_rushes": sum(1 for r in self.rush_events if r.get("counter_tick") is not None)}
         out = {"thinks": by, "orders": self.orders[:60], "n_orders": len(self.orders),
+               # the opponent cash model's regime per think (tick, kind, regime) for the diagnosis tooling
+               "cash_regimes": [(t.tick, t.kind, t.cash_regime) for t in th if t.cash_regime][:400],
                "model": self.model.error_summary() if self.model is not None else {},
                "rejects": dict(self.stats.get("rejects", {}))}
         if self.line_planner is not None:

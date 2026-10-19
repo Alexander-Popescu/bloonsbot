@@ -15,15 +15,23 @@ The bot reacts in real time to a rush (upgrades, towers, powers, a counter rush)
 * ``mode`` ``"now"`` (preset ``exact_now``): the belief's cash upper bound now, never projected, no margin;
 * ``mode`` ``"estimate"`` (preset ``lenient``, the default):
 
-  1. income ``i = income_lo + income_pos x (income_hi - income_lo)``;
-  2. cash now ``= clip(rush_income_mult x i, cash_lo, cash_hi)``: a banking opponent holds at most that many payouts
-     of its income (the rush-size prior of the real-match dataset: rushes cost ~2.4x the sender's income, median);
-     with ``sends_seen_lower`` an eco send seen on our track caps it further at ``i x (payouts since its earliest
-     purchase + 1)``: an opponent that is still sending eco is spending its income, not banking it;
-  3. at a tick ahead: plus ``bank_frac`` of the estimated income (and the visible farms' bananas) until then, the
-     total again at most ``rush_income_mult x i`` (the eco cap of step 2 does not apply ahead: they may stop eco);
-  4. times ``1 + slack_frac``, then clipped to ``[cash_lo, worst case]``: never above the old bound, never below
-     what the opponent surely has.
+  1. income ``i = income_lo + income_pos x (income_hi - income_lo)`` (exact when the income is shown);
+  2. cash now, **measurement side** (the Observation carries the opponent's cash: ``VisibilityConfig.opponent_cash``
+     EXACT, the live memory reader): the shown value plus at most the income of the payouts since its age
+     (``belief.measured_cash``); no cap, no eco rule, no slack;
+     **interval side** (hidden cash: headless harness default, screen fallback): ``clip(rush_income_mult x i,
+     cash_lo, cash_hi)``: a banking opponent holds at most that many payouts of its income; with
+     ``sends_seen_lower`` an eco send seen on our track caps it further at ``i x (payouts since its earliest
+     purchase + 1)``: an opponent that is still sending eco is spending its income. Eco send = every candidate
+     buys >= ``eco_send_min_ratio`` income per dollar and it does not spend a bank (``belief.eco_rule``: after
+     ``bank_k`` payouts without an eco send, the eco-ratio waves of that RushDetector cluster, up to the banked
+     amount, are a rush); a rush moves the interval's upper bound down by its price, never the eco cap;
+  3. at a tick ahead (behaviour prior, both sides): plus ``bank_frac`` of the estimated income (and the visible
+     farms' bananas) until then, the total again at most ``max(now, rush_income_mult x i)``;
+  4. hidden cash only: times ``1 + slack_frac``; then clipped to ``[cash_lo, worst case]``;
+  5. banking regime (behaviour prior, both sides, from round ``bank_min_round``): ``p`` = payouts since the last
+     eco send seen, at most ``cash_hi / i``; from ``bank_k`` the estimate moves linearly toward the worst case,
+     reaching it at ``bank_k_full``; the regime (``eco`` / ``banking:<p>``) is in every :class:`CashEstimate`.
 
 * ``powers``: ``"earliest"`` gives the opponent its Bloon Boost at the belief's earliest ready time (worst case);
   ``"certain"`` only once it is surely off cooldown (uses left, latest ready time).
@@ -33,8 +41,8 @@ The bot reacts in real time to a rush (upgrades, towers, powers, a counter rush)
   plan's cost and at that many rounds of our income (eco freezes for at most about one round); ``None`` = uncapped.
 
 Every :class:`CashEstimate` carries the preset that produced it. Presets live in ``bounds.json`` next to this module
-(loaded once; no ``hash()``); :meth:`OpponentCashModel.from_priors` fills ``rush_income_mult`` and ``bank_frac`` from
-the real-match priors (``bloonsim.trace.dataset_tables.OpponentPriors``), and ``python -m bloonsim.decision.bounds fit``
+(loaded once; no ``hash()``); :meth:`OpponentCashModel.from_priors` fills ``rush_income_mult``, ``bank_k`` and
+``bank_frac`` (:data:`FITTED`) from the real-match priors (``bloonsim.trace.dataset_tables.OpponentPriors``), and ``python -m bloonsim.decision.bounds fit``
 writes them into ``bounds.json`` (the fit procedure is in DESIGN section 9).
 
 The leak tolerance (lives a rush may take at a round before a checkpoint counts as broken) is in the same file:
@@ -57,6 +65,17 @@ BOUNDS_PATH = Path(__file__).with_name("bounds.json")
 PRESETS = ("worst_case", "lenient", "exact_now")
 MODES = ("bound", "now", "estimate")
 POWERS = ("earliest", "certain")
+#: which side of the model each parameter belongs to (DESIGN 9.1): MEASUREMENT parameters shape "now" when the
+#: opponent's cash is shown (none: the value itself, aged by ``belief.latency_s``); INTERVAL parameters shape "now"
+#: only when the cash is hidden; BEHAVIOUR parameters are the prior on what they will hold (projection ahead and the
+#: banking regime, both sides); POLICY parameters are ours (the reserve), not the opponent's
+MEASUREMENT_PARAMS: tuple[str, ...] = ()
+INTERVAL_PARAMS = ("income_pos", "rush_income_mult", "sends_seen_lower", "eco_send_min_ratio", "slack_frac")
+BEHAVIOUR_PARAMS = ("rush_income_mult", "bank_frac", "horizon_rounds", "powers", "banking", "bank_k", "bank_k_full",
+                    "bank_min_round", "eco_send_min_ratio")
+POLICY_PARAMS = ("reserve_cap_frac", "reserve_cap_rounds")
+#: fitted by ``from_priors`` / ``fit --write``; every other parameter is not identifiable from match records
+FITTED = ("rush_income_mult", "bank_k", "bank_k_full", "bank_frac")
 
 _LOADED: list[tuple[str, dict[str, Any]]] = []  # (path, data): loaded once per path (no hash())
 
@@ -88,10 +107,16 @@ class CashEstimate:
     preset: str
     tick: int
     parts: tuple[tuple[str, float], ...] = ()
+    #: the behaviour regime: "eco" (the lenient prior) or "banking:<payouts>" (no eco send seen for that many
+    #: payouts: the estimate moves toward the worst case); "bound" / "now" for those modes
+    regime: str = "eco"
+    #: where "now" came from: "measured" (the opponent's cash shown in the Observation, e.g. the live memory
+    #: reader) or "interval" (hidden cash: the belief's interval and the lenient caps)
+    source: str = "interval"
 
     def describe(self) -> str:
-        return (f"{self.preset}: ${self.cash:.0f} in [{self.lo:.0f}, {self.hi:.0f}] inc {self.income:.0f} "
-                + " ".join(f"{k}={v:.0f}" for k, v in self.parts))
+        return (f"{self.preset} [{self.source}, {self.regime}]: ${self.cash:.0f} in [{self.lo:.0f}, {self.hi:.0f}] "
+                f"inc {self.income:.0f} " + " ".join(f"{k}={v:.0f}" for k, v in self.parts))
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,12 +134,21 @@ class OpponentCashModel:
     powers: str = "certain"
     reserve_cap_frac: float | None = 0.5
     reserve_cap_rounds: float | None = 1.0
+    # the eco rule (hidden cash: which seen waves cap the estimate; both sides: the banking statistic)
+    eco_send_min_ratio: float = 0.035
+    # the banking regime (behaviour prior; both sides)
+    banking: bool = True
+    bank_k: float = 2.0
+    bank_k_full: float = 6.0
+    bank_min_round: int = 6
 
     def __post_init__(self) -> None:
         if self.mode not in MODES:
             raise ValueError(f"cash model mode {self.mode!r} (one of {MODES})")
         if self.powers not in POWERS:
             raise ValueError(f"cash model powers {self.powers!r} (one of {POWERS})")
+        if self.bank_k_full <= self.bank_k:
+            raise ValueError(f"cash model bank_k_full {self.bank_k_full} must exceed bank_k {self.bank_k}")
 
     # ---- construction ----
     @classmethod
@@ -132,22 +166,39 @@ class OpponentCashModel:
         return replace(self, **kw)
 
     @classmethod
-    def from_priors(cls, priors: Any, base: "OpponentCashModel | None" = None,
-                    round_payouts_ref: float | None = None) -> "OpponentCashModel":
+    def from_priors(cls, priors: Any, base: "OpponentCashModel | None" = None) -> "OpponentCashModel":
         """The lenient model with the real-match fit (``priors``: a ``dataset_tables.OpponentPriors`` or its group
-        dict): ``rush_income_mult`` = p75 of the rushes' cost over the sender's income (a strong rush), ``bank_frac``
-        = median rush size over the payouts of one round (``fit.round_payouts_ref``): the share of a round's income
-        that builds the median rush in one round, clipped to [0.1, 1]. Parameters without data keep ``base``."""
+        dict; table ``priors.json`` -> group -> ``rush_size``, built by ``dataset_tables.build_priors`` from the
+        ``rushes`` table):
+
+        * ``rush_income_mult`` = p75 of ``cash_over_income`` (the sender's cash at the rush's first send over its
+          income then: what they HAD, not what they spent; ``cost / income`` is truncated below 1 by the rush
+          definition and is not used);
+        * ``bank_k`` = median of ``bank_payouts`` (payouts between the sender's last eco send, eco per dollar >=
+          ``eco_send_min_ratio``, and the rush's first send; rushes with no earlier eco send are left out),
+          at least 1;
+        * ``bank_frac`` = median of ``bank_rate`` (cash gained between that eco send and the rush over income x
+          those payouts: the share of income they banked), clipped to [0.1, 1].
+
+        A statistic missing from the priors (an older ``priors.json``) keeps ``base``. Not fitted (not identifiable
+        from match records, DESIGN 9.4): ``income_pos``, ``slack_frac``, ``horizon_rounds``, ``powers``,
+        ``reserve_cap_*``, ``eco_send_min_ratio``, ``bank_k_full``, ``bank_min_round``."""
         base = base or cls.preset("lenient")
         data = getattr(priors, "data", priors)
-        coi = ((data or {}).get("rush_size") or {}).get("cost_over_income") or {}
-        if round_payouts_ref is None:
-            round_payouts_ref = float(load_bounds().get("fit", {}).get("round_payouts_ref", 7.0))
+        rs = (data or {}).get("rush_size") or {}
+        coi = rs.get("cash_over_income") or {}
+        bp = rs.get("bank_payouts") or {}
+        br = rs.get("bank_rate") or {}
         kw: dict[str, Any] = {}
         if coi.get("p75") is not None:
             kw["rush_income_mult"] = round(float(coi["p75"]), 3)
-        if coi.get("p50") is not None and round_payouts_ref > 0:
-            kw["bank_frac"] = round(min(1.0, max(0.1, float(coi["p50"]) / round_payouts_ref)), 3)
+        if bp.get("p50") is not None:
+            k = max(1.0, round(float(bp["p50"]), 1))
+            kw["bank_k"] = k
+            if base.bank_k_full <= k:
+                kw["bank_k_full"] = k + (base.bank_k_full - base.bank_k)
+        if br.get("p50") is not None:
+            kw["bank_frac"] = round(min(1.0, max(0.1, float(br["p50"]))), 3)
         return replace(base, name=f"{base.name}+priors" if kw else base.name, **kw)
 
     def to_dict(self) -> dict[str, Any]:
@@ -176,22 +227,31 @@ class OpponentCashModel:
         else:
             worst, worst_inc = float(c.hi), float(inc.hi)
         lo = max(0.0, float(c.lo))
+        measured = getattr(belief, "cash_seen", None) is not None
+        source = "measured" if measured else "interval"
         if self.mode == "bound":
-            return CashEstimate(float(worst), float(worst_inc), lo, float(worst), self.name, end)
+            return CashEstimate(float(worst), float(worst_inc), lo, float(worst), self.name, end, regime="bound",
+                                source=source)
         if self.mode == "now":
-            return CashEstimate(float(c.hi), float(inc.hi), lo, float(c.hi), self.name, now)
+            return CashEstimate(float(c.hi), float(inc.hi), lo, float(c.hi), self.name, now, regime="now",
+                                source=source)
         i_est = float(inc.lo) + float(self.income_pos) * (float(inc.hi) - float(inc.lo))
         parts: list[tuple[str, float]] = [("income", i_est)]
-        cap = float(c.hi)
-        if self.rush_income_mult is not None:
-            cap = min(cap, float(self.rush_income_mult) * i_est)
-            parts.append(("rush_cap", float(self.rush_income_mult) * i_est))
-        if self.sends_seen_lower:
-            eco_cap = _eco_cap(belief, i_est)
-            if eco_cap is not None:
-                cap = min(cap, eco_cap)
-                parts.append(("eco_cap", eco_cap))
-        cash_now = min(max(cap, lo), float(c.hi))
+        if measured:
+            # measurement side: the shown value (+ the income since its age), no cap, no eco rule, no slack
+            cash_now = float(c.hi)
+            parts.append(("measured", cash_now))
+        else:
+            cap = float(c.hi)
+            if self.rush_income_mult is not None:
+                cap = min(cap, float(self.rush_income_mult) * i_est)
+                parts.append(("rush_cap", float(self.rush_income_mult) * i_est))
+            if self.sends_seen_lower:
+                eco_cap = self.eco_cap(belief, i_est)
+                if eco_cap is not None:
+                    cap = min(cap, eco_cap)
+                    parts.append(("eco_cap", eco_cap))
+            cash_now = min(max(cap, lo), float(c.hi))
         parts.append(("now", cash_now))
         total = cash_now
         if ahead:
@@ -205,9 +265,47 @@ class OpponentCashModel:
             total = cash_now + proj
             if self.rush_income_mult is not None:  # the rush-size cap holds at any horizon
                 total = min(total, max(cash_now, float(self.rush_income_mult) * i_est))
-        est = total * (1.0 + float(self.slack_frac))
+        est = total if measured else total * (1.0 + float(self.slack_frac))
         est = max(lo, min(est, float(worst)))
-        return CashEstimate(float(est), float(min(i_est, worst_inc)), lo, float(worst), self.name, end, tuple(parts))
+        regime, w, p = self.regime(belief, i_est, float(c.hi))
+        if w > 0.0:
+            parts.append(("lenient", est))
+            est = est + w * (max(est, float(worst)) - est)
+        if p is not None:
+            parts.append(("bank_payouts", float(p)))
+        return CashEstimate(float(est), float(min(i_est, worst_inc)), lo, float(worst), self.name, end, tuple(parts),
+                            regime=regime, source=source)
+
+    # ---- the behaviour regime and the eco rule ----
+    def regime(self, belief: "OpponentBelief", income: float, cash_hi: float) -> tuple[str, float, float | None]:
+        """``(regime, weight, payouts)``: ``payouts`` = payouts since the last eco send seen
+        (``belief.payouts_since_eco_send``; before any: since the match start), capped by the payouts' worth of
+        cash they can hold (``cash_hi / income``: an opponent that spends on towers instead of eco is not banking);
+        from ``bank_k`` the regime is ``banking:<payouts>`` and the estimate moves toward the worst case with
+        ``weight = (payouts - bank_k) / (bank_k_full - bank_k)`` clipped to [0, 1]. Before round
+        ``bank_min_round`` (no eco sends yet in human play) or with ``banking`` off: ``"eco"``, weight 0."""
+        if not self.banking or int(getattr(belief, "round", 0)) < int(self.bank_min_round):
+            return "eco", 0.0, None
+        p = belief.payouts_since_eco_send(self.eco_send_min_ratio, self.bank_k, self.bank_min_round)
+        if p is None:
+            p = belief._payouts_between(0, int(belief.last_tick))
+        p_eff = float(p)
+        if income > 0:
+            p_eff = min(p_eff, max(0.0, float(cash_hi)) / float(income))
+        if p_eff < float(self.bank_k):
+            return "eco", 0.0, p_eff
+        w = min(1.0, max(0.0, (p_eff - float(self.bank_k)) / (float(self.bank_k_full) - float(self.bank_k))))
+        return f"banking:{int(p_eff)}", w, p_eff
+
+    def eco_cap(self, belief: "OpponentBelief", income: float) -> float | None:
+        """Hidden cash only: ``income x (payouts since the earliest purchase of the latest eco send seen + 1)``,
+        None without one. An eco send is a wave whose every candidate buys >= ``eco_send_min_ratio`` income per
+        dollar and that does not spend a bank (``belief.eco_rule``); a rush does not move this cap, its price comes
+        off the interval's upper bound (the belief subtracts every seen wave's cost)."""
+        k = belief.payouts_since_eco_send(self.eco_send_min_ratio, self.bank_k, self.bank_min_round)
+        if k is None:
+            return None
+        return max(0.0, income) * (k + 1)
 
     def estimate_at_round(self, belief: "OpponentBelief", rnd: int) -> CashEstimate:
         """At the latest start of round ``rnd`` (the convention of the checkpoint schedule); ``rnd`` <= the belief's
@@ -230,20 +328,6 @@ class OpponentCashModel:
         if self.reserve_cap_rounds is not None:
             caps.append(float(self.reserve_cap_rounds) * max(0.0, float(income)) * max(1.0, float(round_payouts)))
         return min(caps) if caps else None
-
-
-def _eco_cap(belief: "OpponentBelief", income: float) -> float | None:
-    """``income x (payouts since the earliest purchase of the latest eco send seen + 1)``, None without one."""
-    last = None
-    for w in belief.sends.waves:
-        if not w.certain or not w.candidates or w.eco_hi <= 0:
-            continue
-        if last is None or w.buy_lo >= last.buy_lo:
-            last = w
-    if last is None:
-        return None
-    k = belief._payouts_between(int(last.buy_lo), int(belief.last_tick))
-    return max(0.0, income) * (k + 1)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -277,16 +361,34 @@ def model_for(name: str | None) -> OpponentCashModel:
     return replace(m, name=name, **kw)
 
 
-def live_cash(model: Any, cfg: Any) -> float:
-    """The opponent cash the live finders plan with (``SearchConfig.cash_bound``): ``worst_case`` = the belief's
-    spending-power bound x (1 + ``opp_cash_margin``) + ``opp_cash_abs`` (the behaviour before 2026-10-19); any
-    other preset = its estimate now. The old ledger model (no interval) always gives its margin bound."""
+def live_estimate(model: Any, cfg: Any) -> CashEstimate | None:
+    """The estimate behind :func:`live_cash` (regime and source for the think traces); None for ``worst_case`` or
+    the old ledger model (their cash is the margin bound)."""
     from bloonsim.decision.belief import OpponentBelief
 
     name = getattr(cfg, "cash_bound", "worst_case")
     if name == "worst_case" or not isinstance(model, OpponentBelief):
+        return None
+    return model_for(name).estimate(model)
+
+
+def live_regime(model: Any, cfg: Any) -> str:
+    """The regime of the live estimate for reports: ``eco`` / ``banking:<payouts>``, ``bound`` for the margin
+    bound; prefixed ``measured:`` when the opponent's cash was shown."""
+    e = live_estimate(model, cfg)
+    if e is None:
+        return "bound"
+    return ("measured:" if e.source == "measured" else "") + e.regime
+
+
+def live_cash(model: Any, cfg: Any) -> float:
+    """The opponent cash the live finders plan with (``SearchConfig.cash_bound``): ``worst_case`` = the belief's
+    spending-power bound x (1 + ``opp_cash_margin``) + ``opp_cash_abs`` (the behaviour before 2026-10-19); any
+    other preset = its estimate now. The old ledger model (no interval) always gives its margin bound."""
+    e = live_estimate(model, cfg)
+    if e is None:
         return float(model.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs))
-    return float(model_for(name).estimate(model).cash)
+    return float(e.cash)
 
 
 def boost_mode(cfg: Any) -> str:
@@ -355,13 +457,13 @@ def _main(argv: Sequence[str] | None = None) -> int:
     group = a.group or next((g for g in groups if g.startswith("Assault")), groups[0])
     pri = OpponentPriors(raw["groups"][group], group)
     m = OpponentCashModel.from_priors(pri)
-    print(f"group {group}: rush_income_mult {m.rush_income_mult} bank_frac {m.bank_frac} "
-          f"(rush_size {json.dumps(pri.data.get('rush_size'))})")
+    print(f"group {group}: rush_income_mult {m.rush_income_mult} bank_frac {m.bank_frac} bank_k {m.bank_k} "
+          f"bank_k_full {m.bank_k_full} (rush_size {json.dumps(pri.data.get('rush_size'))})")
     if a.write:
         d = json.loads(BOUNDS_PATH.read_text(encoding="utf-8"))
-        d["presets"]["lenient"]["rush_income_mult"] = m.rush_income_mult
-        d["presets"]["lenient"]["bank_frac"] = m.bank_frac
-        n = (pri.data.get("rush_size") or {}).get("cost_over_income", {}) or {}
+        for k in FITTED:
+            d["presets"]["lenient"][k] = getattr(m, k)
+        n = (pri.data.get("rush_size") or {}).get("cash_over_income", {}) or {}
         d["fit"]["source"] = f"{ds.name}/priors.json group {group}, {n.get('n', 0)} rushes"
         BOUNDS_PATH.write_text(json.dumps(d, indent=1) + "\n", encoding="utf-8")
         clear_cache()

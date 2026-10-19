@@ -87,6 +87,11 @@ def test_presets_and_config_defaults():
     lenient = OpponentCashModel.preset("lenient")
     assert lenient.name == "lenient" and lenient.mode == "estimate" and lenient.horizon_rounds == 0
     assert lenient.slack_frac == pytest.approx(0.15) and lenient.sends_seen_lower and lenient.powers == "certain"
+    assert lenient.eco_send_min_ratio == 0.035
+    assert lenient.banking and (lenient.bank_k, lenient.bank_k_full, lenient.bank_min_round) == (2.0, 6.0, 6)
+    assert not OpponentCashModel.preset("worst_case").banking and not OpponentCashModel.preset("exact_now").banking
+    with pytest.raises(ValueError):
+        lenient.with_(bank_k_full=1.0)
     assert OpponentCashModel.preset() == lenient
     wc = OpponentCashModel.preset("worst_case")
     assert wc.mode == "bound" and wc.horizon_rounds == 2 and wc.reserve_cap_rounds is None
@@ -131,29 +136,65 @@ def test_leak_tolerance_table_and_live_finder_agree():
 
 
 def test_from_priors_sets_the_parameters():
-    """The real-match priors (game_data/datasets/real_matches/priors.json when built, else a synthetic group with
-    the documented shape) fill rush_income_mult (p75 of rush cost / income) and bank_frac (median / payouts per
-    round)."""
+    """The real-match priors (game_data/datasets/real_matches/priors.json when built with the bank-up columns, else
+    a synthetic group with the documented shape) fill rush_income_mult (p75 of cash_before / income_before at the
+    rush: what they HAD), bank_k (median payouts since the last eco send) and bank_frac (median banked share);
+    nothing else is fitted (bounds.FITTED)."""
+    from bloonsim.decision.bounds import FITTED
     from bloonsim.trace.dataset import default_dataset_dir
     from bloonsim.trace.dataset_tables import OpponentPriors
 
     path = default_dataset_dir() / "priors.json"
+    pri = None
     if path.is_file():
         raw = json.loads(path.read_text(encoding="utf-8"))
         g = sorted(raw["groups"])[0]
-        pri = OpponentPriors(raw["groups"][g], g)
-    else:
-        pri = OpponentPriors({"rush_size": {"cost_over_income": {"p10": 1.1, "p25": 1.6, "p50": 2.4, "p75": 3.5,
-                                                                 "p90": 6.0, "mean": 2.9, "n": 28},
-                                            "cost_over_cash": None}}, "Arena/Default")
-    coi = pri.data["rush_size"]["cost_over_income"]
+        if (raw["groups"][g].get("rush_size") or {}).get("bank_payouts"):
+            pri = OpponentPriors(raw["groups"][g], g)
+    if pri is None:
+        q = lambda *v: {"p10": v[0], "p25": v[1], "p50": v[2], "p75": v[3], "p90": v[4], "mean": v[2], "n": 28}  # noqa: E731
+        pri = OpponentPriors({"rush_size": {"cost_over_income": q(1.1, 1.6, 2.4, 3.5, 6.0), "cost_over_cash": None,
+                                            "cash_over_income": q(1.4, 2.0, 3.1, 4.6, 7.5),
+                                            "bank_payouts": q(1.0, 2.0, 3.0, 5.0, 9.0),
+                                            "bank_rate": q(0.2, 0.4, 0.7, 0.9, 1.0)}}, "Assault/BoostsOnly")
+    rs = pri.data["rush_size"]
+    base = OpponentCashModel.preset("lenient")
     m = OpponentCashModel.from_priors(pri)
-    assert m.rush_income_mult == pytest.approx(round(coi["p75"], 3))
-    ref = load_bounds()["fit"]["round_payouts_ref"]
-    assert m.bank_frac == pytest.approx(round(min(1.0, max(0.1, coi["p50"] / ref)), 3))
-    assert m.name == "lenient+priors" and m.slack_frac == OpponentCashModel.preset("lenient").slack_frac
-    # no rush data: the base parameters stay
-    assert OpponentCashModel.from_priors({"rush_size": {}}) == OpponentCashModel.preset("lenient")
+    assert m.rush_income_mult == pytest.approx(round(rs["cash_over_income"]["p75"], 3))
+    assert m.bank_k == pytest.approx(max(1.0, round(rs["bank_payouts"]["p50"], 1)))
+    assert m.bank_k_full > m.bank_k
+    assert m.bank_frac == pytest.approx(round(min(1.0, max(0.1, rs["bank_rate"]["p50"])), 3))
+    assert m.name == "lenient+priors"
+    changed = {k for k in base.to_dict() if getattr(m, k) != getattr(base, k)}
+    assert changed <= set(FITTED), changed  # slack_frac, income_pos, ... are never "fitted"
+    # an older priors.json (cost_over_income only) fits nothing: cost / income is truncated by the rush definition
+    old = {"rush_size": {"cost_over_income": rs["cost_over_income"]}}
+    assert OpponentCashModel.from_priors(old) == base
+    assert OpponentCashModel.from_priors({"rush_size": {}}) == base
+
+
+def test_bank_up_extraction_from_match_records():
+    """dataset_tables.rush_events adds payouts_since_eco_send / bank_rate from the record's sends, and build_priors
+    turns them (and cash_before / income_before) into the rush_size statistics from_priors reads."""
+    from bloonsim.trace import dataset_tables as dt
+
+    def send(t, bloonset, bloon, cost, eco, cash, inc=300.0):
+        return {"tick": t, "p": 0, "r": 9, "dt": 0, "bloonset": bloonset, "bloon": bloon, "camo": False,
+                "regen": False, "cost": cost, "eco": eco, "cash_before": cash, "income_before": inc,
+                "head": t + 10, "arrive": t + 1, "end": t + 40}
+
+    eco = [send(1000 + 360 * k, "GreenGroup1", "Green", 60.0, 2.4, 300.0) for k in range(3)]
+    zebra = [send(1000 + 360 * 2 + 360 * 4 + 20 * k, "ZebraGroup1", "Zebra", 220.0, 6.0, 1400.0 - 220 * k)
+             for k in range(6)]  # a rush four payouts after the last eco send; zebra groups are not eco sends
+    rec = {"match_id": "m", "map": "park", "mode": "Assault", "ruleset": "BoostsOnly", "kind": "private",
+           "ticks": [0, 9000], "actions": [], "sends": eco + zebra, "lives": {"0": [[0, 150]], "1": [[0, 150]]}}
+    ev = dt.rush_events(rec)
+    assert len(ev) == 1 and ev[0]["family"] == "BWZ"
+    assert ev[0]["payouts_since_eco_send"] == 4
+    # cash 1400 at the rush, 300 - 60 = 240 left after the last eco send: (1400 - 240) / (300 x 4)
+    assert ev[0]["bank_rate"] == pytest.approx((1400.0 - 240.0) / 1200.0)
+    assert dt.params()["eco_send_min_ratio"] == dt.ECO_SEND_MIN_RATIO == \
+           OpponentCashModel.preset("lenient").eco_send_min_ratio
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -319,3 +360,223 @@ def test_capped_reserve_never_freezes_eco_for_more_than_a_round(gd):
           f"income at the end {inc_l:.0f} vs {inc_w:.0f}")
     assert lenient <= round_len
     assert inc_l >= inc_w
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the eco rule, the banking regime and the measurement side (DESIGN 9.1)
+# ------------------------------------------------------------------------------------------------------------------
+
+class _CashProbe:
+    """Plays meta as player 0 and feeds an OpponentBelief with every Observation; every ``sample`` ticks records
+    (tick, round, true cash, true income, belief cash, lenient estimate, lenient-without-banking estimate)."""
+
+    name = "probe"
+
+    def __init__(self, gd, ref, sample=6, extra=None):
+        from bloonsim.decision.arena import make_player
+
+        self.inner, self.gd, self.ref, self.sample, self.extra = make_player("meta", gd), gd, ref, sample, extra
+        self.rows: list[tuple] = []
+        self.lenient = OpponentCashModel.preset("lenient")
+        self.flat = self.lenient.with_(banking=False)
+
+    def reset(self, info):
+        from bloonsim.decision.belief import OpponentBelief
+
+        self.inner.reset(info)
+        self.b = OpponentBelief(self.gd, info.player, map_name=info.map_name, map_side=info.my_map_side)
+
+    def act(self, obs):
+        self.b.update(obs)
+        if obs.tick % self.sample == 0:
+            p = self.ref[0].state.players[1]
+            self.rows.append((obs.tick, int(obs.round), float(p.cash), float(p.income), self.b.cash(),
+                              self.lenient.estimate(self.b), self.flat.estimate(self.b)))
+            if self.extra is not None:
+                self.extra(self, obs)
+        return self.inner.act(obs)
+
+
+def _cash_match(gd, opp, max_round, *, period=1, visibility=None, sample=6, extra=None):
+    from bloonsim.decision.arena import loadout_towers
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import Match
+    from bloonsim.match.runner import PlayerSlot, drive, start_players
+
+    ref = [None]
+    me = _CashProbe(gd, ref, sample=sample, extra=extra)
+    kw = {} if visibility is None else {"visibility": visibility}
+    cfg = MatchConfig(map_name="park", seed=1, max_round=max_round, core="cpp_full",
+                      loadouts=(Loadout(loadout_towers(me.inner)), Loadout(loadout_towers(opp))), **kw)
+    m = Match.new(cfg, gd)
+    ref[0] = m
+    slots = (PlayerSlot(player=me, decision_period_ticks=period), PlayerSlot(player=opp, decision_period_ticks=6))
+    start_players(m, slots)
+    while m.result is None:
+        drive(m, slots, 600)
+    return m, me
+
+
+def _old_eco_cap(b, income):
+    """The rule before 2026-10-19 (review 4.1): any certain wave with positive eco caps the cash."""
+    last = None
+    for w in b.sends.waves:
+        if w.certain and w.candidates and w.eco_hi > 0 and (last is None or w.buy_lo >= last.buy_lo):
+            last = w
+    return None if last is None else max(0.0, income) * (b._payouts_between(int(last.buy_lo), int(b.last_tick)) + 1)
+
+
+@pytest.mark.needs_game_data
+def test_rush_mid_eco_is_not_an_eco_send(gd):
+    """A planted rush of eco-ratio sets (24 GreenGroup1, eco 0.04 per dollar, banked from round 8) in the middle of
+    meta's send eco: the belief marks it as bank spending (the RushDetector cluster after bank_k payouts without an
+    eco send), the eco cap keeps its anchor on the last real eco send, the rush's price comes off the interval's
+    upper bound, and the estimate is never pulled down to "one payout" as the old rule (any wave with positive eco)
+    did."""
+    _native()
+    from dataclasses import replace
+
+    from bloonsim.players.scripted import Rush, RushSend, ScriptedPlayer, load_strategy
+
+    cfg = load_strategy("meta")
+    planted = Rush(round=9, name="planted", save_from_round=8, delay_s=1.0, min_cash=1440.0, max_wait_s=30.0,
+                   window_s=15.0, sends=(RushSend("GreenGroup1", count=24),))
+    opp = ScriptedPlayer(replace(cfg, rushes=(planted,)), gd=gd)
+    seen: list[tuple] = []
+
+    def extra(probe, obs):
+        b = probe.b
+        e = probe.flat.estimate(b)
+        c = b.cash()
+        i = dict(e.parts)["income"]
+        old = _old_eco_cap(b, i)
+        cap = min(c.hi, dict(e.parts).get("rush_cap", c.hi), old if old is not None else c.hi)
+        old_est = max(c.lo, min(c.hi, max(cap, c.lo) * 1.15))  # the lenient estimate under the old rule
+        seen.append((obs.tick, c.hi, e.cash, old, dict(e.parts).get("eco_cap"), old_est,
+                     float(probe.ref[0].state.players[1].cash), i))
+
+    m, probe = _cash_match(gd, opp, 11, extra=extra)
+    evs = m.state.events.events
+    r9 = min(e.tick for e in evs if e.kind.value == "round_started" and int(e.data.get("round", -1)) == 9)
+    greens = [e for e in evs if e.kind.value == "send_purchased" and e.player == 1
+              and e.data["bloonset"] == "GreenGroup1" and e.tick >= r9]  # eco pauses while the rush saves
+    groups: list[list] = []
+    for e in greens:  # the planted rush: the first burst of GreenGroup1 purchases after the save started
+        if groups and e.tick - groups[-1][-1].tick <= 360:  # the queue (5 slots) paces the purchases
+            groups[-1].append(e)
+        else:
+            groups.append([e])
+    buys = groups[0]
+    price = sum(float(e.data["cost"]) for e in buys)
+    assert len(buys) >= 20, len(buys)
+    t0, t1 = min(e.tick for e in buys), max(e.tick for e in buys)
+    anchor, wins = probe.b.eco_rule()
+    assert any(a <= t1 + 600 and b >= t0 for a, b, _ in wins), (wins, t0, t1)  # the rush spent a bank
+    during = [r for r in seen if t0 <= r[0] <= t1 + 3 * 360]
+    assert during
+    for tick, hi, est, old, new_cap, old_est, true, inc in during:
+        # the rush waves are not eco anchors: the new cap is never below the old one, the estimate never below
+        # the old rule's, and never above the interval (whose upper bound the rush's price came off)
+        assert new_cap is None or old is None or new_cap >= old - 1e-6, (tick, new_cap, old)
+        assert old_est - 1e-6 <= est <= hi + 1e-6
+    gap = max(during, key=lambda r: r[2] - r[5])
+    assert gap[2] - gap[5] >= 0.5 * gap[7], gap  # mid-rush the old rule cut the estimate by over half a payout
+    # the price comes off the interval's upper bound (cash_hi - rush price): hi across the rush grew by less than
+    # the income credited minus the price
+    before = [r for r in probe.rows if r[0] <= t0 - 6][-1]
+    end = [r for r in probe.rows if r[0] >= t1 + 60][0]
+    pays = probe.b._payouts_between(before[0], end[0])
+    inc_hi = 1.5 * max(r[3] for r in probe.rows if before[0] <= r[0] <= end[0])  # the belief's income hi, loosely
+    assert end[4].hi - before[4].hi <= -price + inc_hi * (pays + 1) + 1e-6, (before[4], end[4], price, pays)
+    print(f"planted rush ${price:.0f} t{t0}-{t1}; bank spending {wins}; largest difference at t{gap[0]}: true "
+          f"{gap[6]:.0f}, estimate {gap[2]:.0f} (eco cap {gap[4] or 0:.0f}), old rule {gap[5]:.0f} (eco cap "
+          f"{gap[3] or 0:.0f}), interval hi {gap[1]:.0f}")
+
+
+@pytest.mark.needs_game_data
+def test_banking_regime_tracks_a_banker(gd):
+    """checkpoint_banker stops eco at round 9 and banks for round 13 and for a ZOMG + BFB push at round 22: the
+    banking regime takes the estimate to the worst case (the interval's upper bound, which holds the true cash),
+    while the lenient model alone stays at its rush cap far below the true cash."""
+    _native()
+    from bloonsim.decision.arena import make_player
+
+    m, probe = _cash_match(gd, make_player("checkpoint_banker", gd), 22, period=6, sample=60)
+    rows = [r for r in probe.rows if r[1] >= 19]
+    big = [r for r in rows if r[2] >= 3000.0]  # deep in the round-22 bank-up
+    assert big, max(r[2] for r in rows)
+    for tick, rnd, true, inc, c, e, f in big:
+        assert e.regime.startswith("banking:"), (tick, e.describe())
+        assert c.lo - 1e-6 <= true <= c.hi + 1e-6
+        assert e.cash >= true - 1e-6, (tick, true, e.describe())  # tracks it from above, inside the interval
+        assert e.cash <= c.hi + 1e-6
+        assert f.cash < true, (tick, true, f.describe())  # the lenient-only model under-estimates the bank
+    worst = max(big, key=lambda r: r[2])
+    print(f"banker r{worst[1]} t{worst[0]}: true {worst[2]:.0f}, banking estimate {worst[5].cash:.0f} "
+          f"({worst[5].regime}), lenient only {worst[6].cash:.0f}, interval [{worst[4].lo:.0f}, {worst[4].hi:.0f}]")
+
+
+@pytest.mark.needs_game_data
+def test_meta_stays_in_the_eco_regime(gd):
+    """meta (with and without its banked all-outs) to round 16: the regime is "eco" on about 94 % of the decision
+    ticks; the rest are real banks (meta holds 2-3.5 payouts of cash at rounds 12-13 and 16 even without its rushes,
+    saving for upgrades), so the measured quantity is the false-positive rate: ticks flagged "banking" while the
+    opponent holds less than bank_k payouts of cash are <= 5 % of all ticks (measured: 0.1 % and 0.3 %)."""
+    _native()
+    from bloonsim.decision.lines import LinePlayer, strategy_line
+    from bloonsim.players.scripted import ScriptedPlayer, load_strategy
+
+    k = OpponentCashModel.preset("lenient").bank_k
+
+    def share(rows):
+        return sum(1 for r in rows if r[5].regime == "eco") / len(rows)
+
+    def false_pos(rows):
+        return sum(1 for r in rows if r[5].regime != "eco" and r[2] < k * r[3]) / len(rows)
+
+    _, plain = _cash_match(gd, LinePlayer(strategy_line("meta", rushes=False), gd=gd), 16, period=6)
+    _, meta = _cash_match(gd, ScriptedPlayer(load_strategy("meta"), gd=gd), 16, period=6)
+    print(f"eco regime share: meta without rushes {share(plain.rows):.3f} (false positives "
+          f"{false_pos(plain.rows):.3f}), meta {share(meta.rows):.3f} (false positives {false_pos(meta.rows):.3f})")
+    for probe in (plain, meta):
+        assert share(probe.rows) >= 0.9
+        assert false_pos(probe.rows) <= 0.05
+
+
+@pytest.mark.needs_game_data
+def test_measured_cash_is_the_primary_path(gd):
+    """With the opponent's cash and income shown (VisibilityConfig EXACT for player 0: the live memory reader) the
+    estimate now is the true cash (no rush cap, no eco cap, no slack), the source is "measured", and the
+    behaviour prior still shapes the projection ahead; an aged value adds at most the income since its age."""
+    _native()
+    from bloonsim.decision.arena import make_player
+    from bloonsim.match.config import VisibilityConfig, Visibility
+
+    vis = (VisibilityConfig(opponent_cash=Visibility.EXACT, opponent_income=Visibility.EXACT), VisibilityConfig())
+    aheads: list[tuple] = []
+
+    def extra(probe, obs):
+        if obs.tick % 600 == 0 and obs.round >= 4:
+            aheads.append((obs.round, probe.lenient.estimate_at_round(probe.b, obs.round + 2),
+                           OpponentCashModel.preset("worst_case").estimate_at_round(probe.b, obs.round + 2),
+                           probe.b.cash().hi))
+
+    m, probe = _cash_match(gd, make_player("checkpoint_banker", gd), 14, period=6, visibility=vis, extra=extra)
+    for tick, rnd, true, inc, c, e, f in probe.rows:
+        assert e.source == "measured" and c.lo == c.hi == pytest.approx(true), (tick, c, true)
+        assert e.cash == pytest.approx(true), (tick, e.describe(), true)
+        assert not any(k in dict(e.parts) for k in ("rush_cap", "eco_cap"))
+    assert aheads
+    for rnd, a, w, now in aheads:
+        assert now - 1e-6 <= a.cash <= w.cash + 1e-6 and a.source == "measured" and "banked" in dict(a.parts)
+    # an aged value (the memory mirror updates every 2 s): + the income of the payouts in the age, lo 0
+    b = probe.b
+    seen, inc = b.cash_seen, b.income().hi
+    b.cash_seen_tick = b.last_tick - 400  # over one payout period old
+    n = b._payouts_between(b.last_tick - 400, b.last_tick)
+    assert n >= 1
+    assert b.cash().hi == pytest.approx(seen + inc * n) and b.cash().lo == 0.0
+    assert OpponentCashModel.preset("lenient").estimate(b).cash == pytest.approx(seen + inc * n)
+    # the hidden-cash path on the same board: the interval estimate with its caps and slack
+    hidden = [r for r in _cash_match(gd, make_player("checkpoint_banker", gd), 6, period=6)[1].rows]
+    assert all(r[5].source == "interval" for r in hidden)
