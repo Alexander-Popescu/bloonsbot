@@ -380,10 +380,23 @@ def live_estimate(model: Any, cfg: Any) -> CashEstimate | None:
     the old ledger model (their cash is the margin bound)."""
     from bloonsim.decision.belief import OpponentBelief
 
+    from bloonsim.analysis import _core
+
     name = getattr(cfg, "cash_bound", "worst_case")
     if name == "worst_case" or not isinstance(model, OpponentBelief):
         return None
-    return model_for(name).estimate(model)
+    cm = model_for(name)
+    if not _core.FAST_PATHS:
+        return cm.estimate(model)
+    # [dec-overhead] one estimate per belief update (6-7 calls per decision read the same one): the belief changes
+    # only in ``OpponentBelief.update`` (its ``_version``), the estimate is a function of the belief and the model
+    key = (getattr(model, "_version", None), int(model.last_tick), cm)
+    memo = getattr(model, "_live_memo", None)
+    if key[0] is not None and memo is not None and memo[0] == key:
+        return memo[1]
+    est = cm.estimate(model)
+    model._live_memo = (key, est)
+    return est
 
 
 def live_regime(model: Any, cfg: Any) -> str:

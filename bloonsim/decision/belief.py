@@ -299,6 +299,8 @@ class OpponentBelief:
     # ------------------------------------------------------------------ update
     def update(self, obs: "Observation", ms: Any = None) -> None:  # noqa: ARG002 - ``ms`` kept for the old API
         """Advance to ``obs.tick`` (the state after tick ``obs.tick - 1``). Reads only the Observation."""
+        #: bumped on every update (the only mutation): memos of derived values key on it (``bounds.live_estimate``)
+        self._version = getattr(self, "_version", 0) + 1
         opp = self.opp
         if obs.opponent.lives is not None:
             self.lives = int(obs.opponent.lives)
@@ -755,6 +757,7 @@ def _eco_rule_defaults(min_ratio: float | None, bank_k: float | None, min_round:
 def _elapsed(pd: Any, used: tuple[int, ...], tick: int, cd: float) -> float:
     """``PowerTrackerState.elapsed`` at ``tick``: initial ``MaxCooldown x 0.5`` (HasInitialCooldown) or
     MaxCooldown, float32 ``+= dt`` per tick while below the cooldown, 0 at a use."""
+    from bloonsim.analysis import _core
     from bloonsim.match import powers as mpowers
 
     if used:
@@ -763,11 +766,44 @@ def _elapsed(pd: Any, used: tuple[int, ...], tick: int, cd: float) -> float:
         max_cd = f32(float(pd.max_cooldown))
         elapsed = f32(max_cd * mpowers.POWER_INITIAL_ELAPSED_FRACTION) if pd.has_initial_cooldown else max_cd
         n = tick
+    if _core.FAST_PATHS:
+        return _elapsed_table(float(elapsed), float(cd))(max(0, n))
     for _ in range(max(0, n)):
         if elapsed >= cd:
             break
         elapsed = f32(elapsed + DT)
     return float(elapsed)
+
+
+@lru_cache(maxsize=64)
+def _elapsed_table(start: float, cd: float) -> Any:
+    """[dec-overhead] :func:`_elapsed`'s float32 accumulation from ``start`` until it reaches ``cd`` (or stops
+    growing), computed once per (start, cooldown): ``f(n)`` = the value after at most ``n`` steps, exactly the loop's
+    (22 calls per decision ran it tick by tick from the last use)."""
+    vals = [start]
+    x = start
+    while x < cd and len(vals) < 1_000_000:
+        y = f32(x + DT)
+        if y == x:  # stuck (cannot happen for cooldowns of seconds): the loop would stay here
+            break
+        vals.append(y)
+        x = y
+    last = len(vals) - 1
+    reached = x >= cd
+
+    def f(n: int) -> float:
+        if n <= last:
+            return float(vals[n])
+        if reached or len(vals) < 1_000_000:
+            return float(vals[last])
+        e = vals[last]  # table cap (never for real cooldowns): continue the loop
+        for _ in range(n - last):
+            if e >= cd:
+                break
+            e = f32(e + DT)
+        return float(e)
+
+    return f
 
 
 @lru_cache(maxsize=256)

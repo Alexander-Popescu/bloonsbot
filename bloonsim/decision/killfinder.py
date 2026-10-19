@@ -372,9 +372,19 @@ class KillFinder:
         """B1 horizon: the plan's last spawn + ``analysis.coverage.rush_tail_s`` (or ``sim_s`` without a plan)."""
         if plan is None or not plan.sends:
             return self.tick0 + secs_to_ticks(self.sim_s)
+        from bloonsim.analysis import _core
         from bloonsim.analysis.coverage import rush_tail_s
 
-        tail = rush_tail_s(plan.rush, self.gd, sim_s=self.sim_s, state=self._ms, defender=self.side)
+        if not _core.FAST_PATHS:
+            tail = rush_tail_s(plan.rush, self.gd, sim_s=self.sim_s, state=self._ms, defender=self.side)
+            return max(plan.last_pop_tick, plan.purchase_ticks[-1]) + secs_to_ticks(tail)
+        # [dec-overhead] the tail depends on the plan only through its bloonsets and its boost (the slowest crossing
+        # of their bloon trees on this forker's fixed defender route and round): one computation per (sets, boost)
+        key = (frozenset(s.bloonset for s in plan.sends), plan.boost != "none")
+        memo = self.__dict__.setdefault("_tail_memo", {})
+        tail = memo.get(key)
+        if tail is None:
+            tail = memo[key] = rush_tail_s(plan.rush, self.gd, sim_s=self.sim_s, state=self._ms, defender=self.side)
         return max(plan.last_pop_tick, plan.purchase_ticks[-1]) + secs_to_ticks(tail)
 
     # ---- fork execution (decision/forkpool.py) ----

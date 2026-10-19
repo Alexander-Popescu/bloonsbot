@@ -792,8 +792,14 @@ class VerdictCache:
                             key=lambda v: (KILLS.index(v.verdict), float(v.plan.cost), v.plan_key)):
                 yield KILL, v.plan, "kill-reval"
             have = {v.plan_key for v in kv}
-            fresh = [p for p in st.kill_plans if not (st.known_fail is not None and st.known_fail(p))]
-            for p in fresh[: max(1, st.kill_top)]:
+            # the first ``kill_top`` plans not known to fail (only those are read: the scan stops there)
+            fresh: list["RushPlan"] = []
+            for p in st.kill_plans:
+                if len(fresh) >= max(1, st.kill_top):
+                    break
+                if not (st.known_fail is not None and st.known_fail(p)):
+                    fresh.append(p)
+            for p in fresh:
                 if p.key not in have:
                     yield KILL, p, "kill-new"
             top = {p.key for p in st.kill_plans[: max(1, st.kill_top)]}

@@ -55,6 +55,16 @@ if TYPE_CHECKING:
 
 @lru_cache(maxsize=1024)
 def _payout_offsets(timer: float, n_ticks: int, period: float) -> tuple[tuple[int, ...], float]:
+    from bloonsim.analysis import _core
+
+    if _core.FAST_PATHS and n_ticks > 0:
+        return _TIMER_TRAJ.offsets(timer, n_ticks, period)
+    return _payout_offsets_ref(timer, n_ticks, period)
+
+
+def _payout_offsets_ref(timer: float, n_ticks: int, period: float) -> tuple[tuple[int, ...], float]:
+    """The float32 income-timer recurrence of ``match.economy.process_income`` run ``n_ticks`` ticks from ``timer``:
+    (offsets of the paying ticks, the timer after them). The reference of :class:`_TimerTrajectories`."""
     per = f32(period)
     t = f32(timer)
     out = []
@@ -65,6 +75,77 @@ def _payout_offsets(timer: float, n_ticks: int, period: float) -> tuple[tuple[in
             t = f32(t - per)
             out.append(k)
     return tuple(out), t
+
+
+class _TimerTrajectories:
+    """[dec-overhead] The income-timer recurrence is a pure function of the timer value (``t -> f32(t + dt)``, minus
+    the period on a payout), so the timers a match produces lie on one trajectory: a decision 6 ticks after the last
+    starts 6 steps further along it. Each trajectory is stored once (the value before every step and the steps that
+    paid) and a query from a timer value found on it (searched forward from the last hit: decisions move forward)
+    is a bisection instead of ``n_ticks`` float32 steps; a value on no stored trajectory starts a new one. Exact: the
+    same recurrence, run once (a value found anywhere on a trajectory has that trajectory's future)."""
+
+    MAX_VALUES = 1 << 19  # per trajectory (8 bytes each); a query beyond it restarts the trajectory at its value
+    MAX_TRAJ = 6  # per period (least recently used dropped)
+    WINDOW = 4096  # steps searched forward from a trajectory's last hit
+
+    def __init__(self) -> None:
+        #: period (float32) -> trajectories [values before each step (array 'd'), paying step indices, last hit]
+        self._by_period: dict[float, list[list[Any]]] = {}
+
+    def clear(self) -> None:
+        self._by_period.clear()
+
+    def _find(self, trajs: list[list[Any]], t: float) -> tuple[list[Any], int] | None:
+        for k, tr in enumerate(trajs):
+            vals, _, hint = tr
+            try:
+                j = vals.index(t, hint, min(len(vals), hint + self.WINDOW))  # C-speed scan
+            except ValueError:
+                continue
+            tr[2] = j
+            if k:
+                trajs.insert(0, trajs.pop(k))
+            return tr, j
+        return None
+
+    def offsets(self, timer: float, n_ticks: int, period: float) -> tuple[tuple[int, ...], float]:
+        from array import array
+
+        per = f32(period)
+        t = f32(timer)
+        trajs = self._by_period.setdefault(per, [])
+        hit = self._find(trajs, t) if t == t else None  # NaN: never stored
+        if hit is not None and hit[1] + n_ticks + 1 > self.MAX_VALUES:
+            trajs.remove(hit[0])
+            hit = None
+        if hit is None:
+            if n_ticks + 1 > self.MAX_VALUES or t != t:
+                return _payout_offsets_ref(timer, n_ticks, period)
+            tr = [array("d", [t]), [], 0]
+            trajs.insert(0, tr)
+            del trajs[self.MAX_TRAJ:]
+            hit = (tr, 0)
+        tr, i = hit
+        vals, paid, _ = tr
+        need = i + n_ticks + 1
+        if len(vals) < need:
+            dt = DT
+            x = vals[-1]
+            k = len(vals) - 1  # the step from vals[k]
+            while k + 1 < need:
+                x = f32(x + dt)
+                if x >= per:
+                    x = f32(x - per)
+                    paid.append(k)
+                vals.append(x)
+                k += 1
+        lo = bisect.bisect_left(paid, i)
+        hi = bisect.bisect_left(paid, i + n_ticks)
+        return tuple(s - i for s in paid[lo:hi]), float(vals[i + n_ticks])
+
+
+_TIMER_TRAJ = _TimerTrajectories()
 
 
 def payout_ticks(timer: float, start_tick: int, end_tick: int, *, period: float = 6.0) -> list[int]:
