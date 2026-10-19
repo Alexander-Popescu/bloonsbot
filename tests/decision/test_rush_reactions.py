@@ -318,16 +318,20 @@ def _counter_run(gd, executor=None, opp_board="chip+wiz", opp_lives=10, seconds=
 def test_kill_think_plans_on_the_cash_lowered_by_the_send(gd, cash_bound):
     """The kill think on the event decision plans against the opponent cash after the belief saw the wave. With the
     worst-case bound (the expectation before dec-bound) that is the upper bound, lowered by the wave's price x the
-    search margin; with the default lenient cash model (decision/bounds.py) the defender's cash in the belief state
-    is the model's estimate, never above that bound."""
+    search margin. I4 (REVIEW_CORRECTNESS_2026-10-19): the kill finder's defender is funded with that upper bound
+    under every cash preset (the lenient estimate is the optimistic direction for a kill); the vulnerability
+    finder keeps the preset's estimate."""
     # one Bloonchipper: the belief's cash bound for that board stays above zero, so the drop is visible
     p, plan = _counter_run(gd, opp_board="chip", opp_lives=20, seconds=1.0, extra=f",cash_bound={cash_bound}")
     rec = _first_event(p, plan)
     margin = p.scfg.opp_cash_margin
     assert rec.get("kill_think_tick") == rec["tick"], rec  # the kill think ran on the event decision
     assert rec["payouts_between"] == 0 and len(rec["waves"]) == 1, rec
+    assert rec["opp_cash_kill"] == pytest.approx(rec["opp_cash_hi_now"], abs=0.01), rec  # I4: the upper bound
     if cash_bound == "lenient":
-        assert 0.0 <= rec["opp_cash_kill"] <= rec["opp_cash_hi_now"] + 1e-6, rec
+        # the vulnerability finder's opponent plans use the lenient estimate (<= the bound)
+        vt = [t for t in p.vuln_trace if t.get("rush_event") == rec["tick"]]
+        assert vt and all(t["opp_cash"] <= rec["opp_cash_hi_now"] + 1e-6 for t in vt), vt[:2]
         return
     # the plans were enumerated against the bound after the belief saw the wave: lower by the wave's price (x the
     # search margin), less the eco the send may already have paid back (at most one payout here)

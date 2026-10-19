@@ -22,7 +22,12 @@ worst case honestly:
     interest ``min(balance, MaxMoney) x (InterestMultiplier - 1)`` at each round start. Cash = ledger + withdrawn
     <= ledger + sum ``X_hi``: the bank is in ``hi``, never in ``lo``. The bank's IncomeChange (+30 / +80 per round
     start) goes into the income interval (``lo`` only after the bank has seen one round start);
-  - cash or income shown by the HUD (``VisibilityConfig`` EXACT) replace the interval.
+  - cash or income shown by the HUD or the memory reader (``VisibilityConfig`` EXACT) replace the interval; the cash
+    is aged by the ticks since it was shown plus ``latency_s`` (:meth:`OpponentBelief.measured_cash`).
+
+* **eco rule** (for :mod:`.bounds`): the waves seen are also grouped by ``reactions.RushDetector`` (the replay
+  dataset's gap rule); :meth:`OpponentBelief.eco_rule` gives the latest eco send that does not spend a bank and
+  :meth:`OpponentBelief.payouts_since_eco_send` the banking statistic.
 
 * **income** ``[lo, hi]``: start income, the eco of the inferred sends, bank IncomeChange, clamped like the engine.
 * **powers**: the loadout (Boosts Only: ``RulesInfo.forced_powers``; free choice: the powers seen so far plus unknown
@@ -265,7 +270,17 @@ class OpponentBelief:
         self.lives: int | None = None
         self.activations: list[tuple[int, str]] = []
         self.cash_seen: float | None = None
+        self.cash_seen_tick: int | None = None  # the observation tick of ``cash_seen`` (its age: now - this + latency)
         self.income_seen: float | None = None
+        # clusters of the waves seen on our track: RushDetector's grouping (reactions.py, the replay dataset's
+        # RUSH_* gap rule), fed with every observation; each entry is the detector's cluster list (first tick, end
+        # tick, bloonset, cost, rbe) per wave
+        from bloonsim.decision.reactions import RushDetector
+
+        self._rush = RushDetector(gd, mode="rush")
+        self.rush_clusters: list[list[Any]] = []
+        self._wave_ctx: dict[int, tuple[float, float, int]] = {}  # wave index -> (cash hi, income, round) before it
+        self._eco_state: dict[tuple[float, float, int], list[Any]] = {}  # eco rule progress per parameter set
         forced = tuple(r.forced_powers)
         self.loadout_known = bool(forced) or opponent_powers is not None
         self.loadout: tuple[str, ...] = forced if forced else tuple(opponent_powers or ())
@@ -301,10 +316,20 @@ class OpponentBelief:
         # 1. round starts and payouts up to obs.tick (exclusive), in tick order; a round start precedes the
         #    payout of its tick (ROUND_START_TIMERS runs before INCOME)
         self._advance(obs.tick)
-        # 2. sends seen on our track
+        # 2. sends seen on our track (and their clusters, for the cash model's eco rule)
+        if any(e[5] for e in obs.own_field_sends):
+            self._rush.observe(obs, self.income().lo)  # the player's RushDetector threshold convention (income lo)
+            cl = self._rush.cluster
+            if cl and (not self.rush_clusters or self.rush_clusters[-1] is not cl):
+                self.rush_clusters.append(cl)
         self.sends.update(obs)
+        ctx = None
         for w in self.sends.waves:
             if w.closed and w.index not in self._applied_waves:
+                if ctx is None:  # what they could hold just before these waves (the eco rule's bank-up size)
+                    inc = self.income()
+                    ctx = (float(self.cash().hi), 0.5 * float(inc.lo + inc.hi), int(self.round))
+                self._wave_ctx[w.index] = ctx
                 self._apply_wave(w)
                 self._applied_waves.add(w.index)
         # 3. the visible board
@@ -318,6 +343,7 @@ class OpponentBelief:
         # 5. HUD values when visible
         if obs.opponent.cash is not None:
             self.cash_seen = float(obs.opponent.cash)
+            self.cash_seen_tick = int(obs.tick)
         if obs.opponent.income is not None:
             self.income_seen = float(obs.opponent.income)
             self.inc_lo = self.inc_hi = self.income_seen
@@ -475,9 +501,10 @@ class OpponentBelief:
         return sum(_refund(t.spent_hi, self.gd) for t in self.towers.values())
 
     def cash(self) -> Bound:
-        """Their cash now (at ``last_tick``): a true interval in the simulator (see the module docstring)."""
+        """Their cash now (at ``last_tick``): a true interval in the simulator (see the module docstring). With the
+        cash shown (``VisibilityConfig.opponent_cash`` EXACT, the live memory reader): :meth:`measured_cash`."""
         if self.cash_seen is not None:
-            return Bound(self.cash_seen, self.cash_seen)
+            return self.measured_cash()
         olo, ohi, _, _ = self._open()
         hlo, hhi, _, _ = self._hidden()
         hi = self.ledger_hi + ohi + hhi + self.bank_hi() + self.rate_hi_accrued
@@ -485,6 +512,111 @@ class OpponentBelief:
             hi += self.liquidation_hi()  # sells within the stale window are not visible yet
         lo = max(0.0, self.ledger_lo + olo + hlo)
         return Bound(min(lo, hi), max(hi, 0.0))
+
+    def cash_age_ticks(self) -> int | None:
+        """How old the shown cash is: ticks since the observation that carried it plus the view latency
+        (``latency_s``: the mirror lag live, 0 in the simulator); None when the cash is hidden."""
+        if self.cash_seen is None or self.cash_seen_tick is None:
+            return None
+        return max(0, int(self.last_tick) - int(self.cash_seen_tick)) + int(self.latency_ticks)
+
+    def measured_cash(self) -> Bound:
+        """The measurement side of the cash model: the shown value, plus at most the income of the payouts that
+        can have arrived since it was taken (``cash_age_ticks``). Age 0 (the simulator with the cash visible):
+        the exact value. Older: ``hi`` adds the payouts, ``lo`` is 0 (spending since is not visible)."""
+        seen = float(self.cash_seen or 0.0)
+        age = self.cash_age_ticks() or 0
+        if age <= 0:
+            return Bound(seen, seen)
+        n = self._payouts_between(int(self.last_tick) - age, int(self.last_tick))
+        inc = self.income_seen if self.income_seen is not None else self._clamp(self.inc_hi)
+        return Bound(0.0, seen + max(0.0, float(inc)) * n)
+
+    # ---- the eco rule of the cash model (decision/bounds.py: sends_seen_lower, the banking regime) ----
+    def _cluster_of(self, tick: int) -> Any:
+        """The RushDetector cluster whose waves' first spawns span ``tick`` (+- the inference tolerance)."""
+        tol = int(self.sends._tol) + 2
+        for cl in reversed(self.rush_clusters):
+            if cl[0][0] - tol <= tick <= cl[-1][0] + tol:
+                return cl
+            if cl[-1][0] + tol < tick:
+                return None
+        return None
+
+    def eco_rule(self, min_ratio: float | None = None, bank_k: float | None = None, min_round: int | None = None
+                 ) -> tuple[Any, list[tuple[int, int, float]]]:
+        """``(last eco anchor, bank-spend stretches)`` of the cash model's eco rule, in purchase order over the closed
+        waves seen:
+
+        * an **eco send** is a certain wave whose every candidate buys >= ``min_ratio`` income per dollar
+          (:meth:`is_eco_send`); it becomes the **anchor** ("they spend their income") unless it spends a bank;
+        * a **bank-up** is ``bank_k`` or more payouts since the anchor's earliest purchase (from round
+          ``min_round``: before it every eco send anchors); the eco send that ends it, and every later wave of the
+          same RushDetector cluster (``rush_clusters``, the replay dataset's gap rule), spend the bank -- at most
+          ``min(income x payouts of the bank-up, their cash upper bound then)`` -- and are not anchors: a rush of
+          eco-ratio sets (pinks, greens) after a bank is a rush, not eco. Once that much is spent, or the cluster
+          ends, eco sends anchor again.
+
+        A rush moves the cash interval's upper bound down by its price (``_apply_wave``), never the anchor.
+        Defaults: the ``lenient`` preset of ``bounds.json``. Incremental: the state is kept per parameter set."""
+        min_ratio, bank_k, min_round = _eco_rule_defaults(min_ratio, bank_k, min_round)
+        key = (float(min_ratio), float(bank_k), int(min_round))
+        st = self._eco_state.get(key)
+        if st is None:
+            st = self._eco_state[key] = [0, None, 0.0, None, []]  # next wave pos, anchor, bank left, cluster, spans
+        pos, anchor, left, cluster, spans = st
+        waves = self.sends.waves
+        while pos < len(waves) and waves[pos].closed:
+            w = waves[pos]
+            pos += 1
+            if not w.certain or not w.candidates:
+                continue
+            ctx = self._wave_ctx.get(w.index)
+            if ctx is None:
+                continue
+            hi, inc, rnd = ctx
+            cl = self._cluster_of(int(w.first_tick))
+            if left > 0.0 and cluster is not None and cl is not cluster:
+                left, cluster = 0.0, None  # the bank-spending cluster ended
+            eco = self.is_eco_send(w, min_ratio)
+            if left <= 0.0 and eco and anchor is not None and rnd >= int(min_round):
+                gap = self._payouts_between(int(anchor.buy_lo), int(w.buy_lo))
+                if gap >= float(bank_k):
+                    left, cluster = min(max(0.0, inc) * gap, max(0.0, hi)), cl
+                    spans.append([int(w.first_tick), int(w.first_tick), 0.0])
+            if left > 0.0:
+                left -= float(w.cost_lo)
+                spans[-1][1] = int(w.first_tick)
+                spans[-1][2] += float(w.cost_lo)
+                if left <= 0.0:
+                    left, cluster = 0.0, None
+                continue
+            if eco:
+                anchor = w
+        st[:] = [pos, anchor, left, cluster, spans]
+        return anchor, [tuple(s) for s in spans]
+
+    def is_eco_send(self, w: Any, min_ratio: float) -> bool:
+        """A seen wave every candidate of which buys at least ``min_ratio`` income per dollar (the bloonset table's
+        IncomeChange / cost: plain Red..Rainbow sets 0.04, WhiteSpaced 0.033, Zebra / Lead groups 0.027-0.03,
+        camo / regrow 0.015-0.023, Ceramic and MOAB-class <= 0)."""
+        if not w.certain or not w.candidates:
+            return False
+        return min((c.eco / c.cost) if c.cost > 0 else 0.0 for c in w.candidates) >= float(min_ratio)
+
+    def last_eco_send(self, min_ratio: float | None = None, bank_k: float | None = None,
+                      min_round: int | None = None) -> Any:
+        """The eco anchor of :meth:`eco_rule` (None before any eco send)."""
+        return self.eco_rule(min_ratio, bank_k, min_round)[0]
+
+    def payouts_since_eco_send(self, min_ratio: float | None = None, bank_k: float | None = None,
+                               min_round: int | None = None) -> int | None:
+        """Payouts since the earliest possible purchase of :meth:`last_eco_send` (None before any eco send): the
+        banking statistic of the cash model (an opponent still sending eco spends its income)."""
+        w = self.last_eco_send(min_ratio, bank_k, min_round)
+        if w is None:
+            return None
+        return self._payouts_between(int(w.buy_lo), int(self.last_tick))
 
     def wealth(self) -> Bound:
         """Cash plus what they could withdraw from their banks now (the spending power without selling)."""
@@ -591,6 +723,18 @@ class OpponentBelief:
                 "hi_minus_true_mean": round(sum(over) / len(over), 1), "outside": bad}
 
 
+def _eco_rule_defaults(min_ratio: float | None, bank_k: float | None, min_round: int | None
+                       ) -> tuple[float, float, int]:
+    if min_ratio is not None and bank_k is not None and min_round is not None:
+        return float(min_ratio), float(bank_k), int(min_round)
+    from bloonsim.decision.bounds import OpponentCashModel
+
+    m = OpponentCashModel.preset("lenient")
+    return (float(m.eco_send_min_ratio if min_ratio is None else min_ratio),
+            float(m.bank_k if bank_k is None else bank_k),
+            int(m.bank_min_round if min_round is None else min_round))
+
+
 def _elapsed(pd: Any, used: tuple[int, ...], tick: int, cd: float) -> float:
     """``PowerTrackerState.elapsed`` at ``tick``: initial ``MaxCooldown x 0.5`` (HasInitialCooldown) or
     MaxCooldown, float32 ``+= dt`` per tick while below the cooldown, 0 at a use."""
@@ -642,21 +786,28 @@ class _Scaled:
 # ------------------------------------------------------------------------------------------------------------------
 
 def build_belief(ms: "MatchState", gd: "GameData", me: int, model: Any, cfg: "SearchConfig",
-                 own_pending: Sequence[tuple[int, Any]] = ()) -> "MatchState":
+                 own_pending: Sequence[tuple[int, Any]] = (), consumer: str = "vuln") -> "MatchState":
     """A private, scrubbed clone of ``ms`` for player ``me`` (events dropped). ``model``: an
     :class:`OpponentBelief` (or the old ``OpponentModel``). ``own_pending``: ``(tick, action)`` of ours decided at
     this decision but not yet handed to the match (the reaction policy's actions, returned by ``act`` after the
     thinks): stamped into the clone as the runner will stamp them, so every fork starts with them pending exactly
-    as with a live runner's early submission (I2, REVIEW_CORRECTNESS_2026-10-19)."""
+    as with a live runner's early submission (I2, REVIEW_CORRECTNESS_2026-10-19).
+
+    ``consumer`` (I4): the opponent's cash in the clone is per consumer, each in its conservative direction:
+    "vuln" (default: the vulnerability finder, the checkpoints; their forks override the attacker's cash with
+    the plans' bound anyway) gets the cash model's estimate (``bounds.live_cash``: lower = lenient for a threat);
+    "kill" (the kill finder, where the opponent is the *defender* whose sell-and-upgrade / income reactions spend
+    it) gets the upper bound ``model.cash_hi(opp_cash_margin, opp_cash_abs)`` whatever the preset or regime."""
     from bloonsim.decision.bounds import live_cash
     from bloonsim.match.snapshot import clone_state
 
     opp = 1 - me
     b = clone_state(ms, drop_events=True)
     p = b.players[opp]
-    # the cash model of SearchConfig.cash_bound (decision/bounds.py): what the kill finder's defender spends on
-    # sell-and-upgrade and what the opponent pays with in a fork (the upper bound only with "worst_case")
-    p.cash = live_cash(model, cfg)
+    if consumer == "kill":
+        p.cash = float(model.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs))
+    else:
+        p.cash = live_cash(model, cfg)
     p.income = model.income_hi(b) if isinstance(model, OpponentBelief) else model.income_est
     p.stats = {}
     # lives: what the HUD showed (never the true field value)
@@ -709,11 +860,11 @@ PRIVILEGED_READERS: tuple[str, ...] = ("belief_from_match", "audit_from_match")
 
 
 def belief_from_match(match: Any, gd: "GameData", me: int, model: Any, cfg: "SearchConfig",
-                      own_pending: Sequence[tuple[int, Any]] = ()) -> "MatchState":
+                      own_pending: Sequence[tuple[int, Any]] = (), consumer: str = "vuln") -> "MatchState":
     """B4a gateway: the scrubbed belief state (:func:`build_belief`) of the bound match. The fork machinery needs a
     whole state; what a player cannot see is replaced by the model's Observation-only estimates there.
     ``own_pending``: our actions of this decision not yet in the match (:func:`build_belief`)."""
-    return build_belief(match.state, gd, me, model, cfg, own_pending)
+    return build_belief(match.state, gd, me, model, cfg, own_pending, consumer)
 
 
 def audit_from_match(model: Any, match: Any) -> None:

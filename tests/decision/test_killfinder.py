@@ -270,9 +270,34 @@ def test_search_player_uses_the_finder_and_logs_the_trace(gd):
         assert kills and not any("search_error" in o for o in p.orders), p.orders
         assert p.kill_trace and {"tick", "round", "plan", "verdict", "lives_taken", "reactions"} <= set(p.kill_trace[0])
         assert all(t.forks <= 6 for t in kills)
+        # the cash model's regime per think (reports only): "eco" before bank_min_round, "bound" for the worst case
+        want = "bound" if "worst_case" in spec else "eco"
+        assert all(r["cash_regime"] == want for r in p.kill_trace) and all(t.cash_regime == want for t in kills)
+        rep = p.report()
+        assert rep["thinks"]["kill"]["cash_regimes"] == {want: len(kills)}
+        assert rep["cash_regimes"] and all(r[2] == want for r in rep["cash_regimes"])
     legacy = run("legacy_kill,defence=0")
     assert [t for t in legacy.thinks if t.kind == "kill"] and not legacy.kill_trace
     assert not any("search_error" in o for o in legacy.orders), legacy.orders
+
+
+def test_defender_cash_decides_robustness(gd):
+    """I4 (REVIEW_CORRECTNESS_2026-10-19): the defender's cash funds its sell-and-upgrade reaction, so a kill robust
+    against a defender funded with a low (lenient) estimate can be fragile against the same board with the upper
+    bound; SearchPlayer therefore funds the kill finder's defender with ``cash_hi`` (``belief.build_belief``
+    ``consumer="kill"``; test_rush_reactions checks the wiring)."""
+    from bloonsim.match.snapshot import clone_state
+
+    ms = boards(gd, "park")[13]
+    plans = _lattice(gd, ms, cash=2500.0, plans=40)[1]
+
+    def robust_with(cash):
+        st = clone_state(ms, drop_events=True)
+        st.players[1].cash = cash
+        return set(_robust_kills(find_kill(st, 1, plans, EXHAUSTIVE, gd=gd, attacker_cash=2500.0)))
+
+    low, high = robust_with(0.0), robust_with(3000.0)
+    assert low - high, (sorted(low), sorted(high))  # robust on the lenient side only: not a kill with the bound
 
 
 def test_frozen_defender_cap(gd):
