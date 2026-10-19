@@ -1,0 +1,55 @@
+{
+ "version": 1,
+ "doc": "Opponent cash model and leak tolerance (decision/bounds.py; docs/decision/DESIGN.md section 9). Tunables, not game data: refit with `python -m bloonsim.decision.bounds fit` once real matches are recorded.",
+ "default_preset": "lenient",
+ "presets": {
+  "worst_case": {
+   "mode": "bound",
+   "horizon_rounds": 2,
+   "bank_frac": 1.0,
+   "rush_income_mult": null,
+   "slack_frac": 0.0,
+   "income_pos": 1.0,
+   "sends_seen_lower": false,
+   "powers": "earliest",
+   "reserve_cap_frac": null,
+   "reserve_cap_rounds": null,
+   "note": "today's behaviour before 2026-10-19: the belief's upper bound (projected with analysis.eco.max_cash_bound when the checkpoint is ahead); the live player adds SearchConfig.opp_cash_margin / opp_cash_abs"
+  },
+  "lenient": {
+   "mode": "estimate",
+   "horizon_rounds": 0,
+   "bank_frac": 0.6,
+   "rush_income_mult": 4.0,
+   "slack_frac": 0.15,
+   "income_pos": 0.5,
+   "sends_seen_lower": true,
+   "powers": "certain",
+   "reserve_cap_frac": 0.5,
+   "reserve_cap_rounds": 1.0,
+   "note": "the default: a banking opponent holds at most rush_income_mult payouts of its estimated income (less when it sent eco recently); ahead of a checkpoint plus bank_frac of the income until then, the total again at most rush_income_mult payouts; x (1 + slack_frac), never above the worst case"
+  },
+  "exact_now": {
+   "mode": "now",
+   "horizon_rounds": 0,
+   "bank_frac": 0.0,
+   "rush_income_mult": null,
+   "slack_frac": 0.0,
+   "income_pos": 1.0,
+   "sends_seen_lower": false,
+   "powers": "earliest",
+   "reserve_cap_frac": null,
+   "reserve_cap_rounds": null,
+   "note": "the belief's cash upper bound now, no projection, no margin (the stored lines of 2026-10-18 were searched against this)"
+  }
+ },
+ "leak_tolerance": {
+  "lives": [[0, 35], [10, 15], [13, 5], [22, 0]],
+  "max": 1000,
+  "note": "lives a rush may take at a checkpoint round (entries [from_round, lives], the last entry with from_round <= round applies; never lives - 1); natural leaks of the no-rush baseline come on top. Read by the planner's checkpoint judge and the live vulnerability finder (SearchConfig.leak_tolerance = table). Leaks pay only through eco: the planner ranks eco advantage above lives lost within the tolerance"
+ },
+ "fit": {
+  "source": "defaults (no recorded Assault / Boosts Only match yet)",
+  "round_payouts_ref": 7.0
+ }
+}

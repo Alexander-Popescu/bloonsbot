@@ -10,13 +10,15 @@ reported as :class:`PlanError`), the line as player ``side``:
 
 * ``adversary``: line vs the reference opponent (``meta``, with its scheduled rushes). At every checkpoint round of
   the rush calendar (docs/strategy/02: 4, 8, 10, 12, 13, 15, 18, 20, 22) the opponent's best response is searched:
-  its cash is our ``decision.belief.OpponentBelief``'s spending-power bound (fed with our Observations) projected to
-  the checkpoint from ``bank_rounds`` rounds before (``decision.checkpoints.opponent_bound_at`` /
-  ``analysis.eco.max_cash_bound``; ``cash_source="true"``: exact ``max_cash_at`` on the true state); the
+  its cash is the opponent cash model's value on our ``decision.belief.OpponentBelief`` (fed with our Observations;
+  ``cash_source="model"``, ``cash_preset`` of ``decision/bounds.json``: "lenient" by default, "worst_case" = the
+  belief's spending-power bound projected from ``bank_rounds`` rounds before with
+  ``decision.checkpoints.opponent_bound_at``; ``cash_source="true"``: exact ``max_cash_at`` on the true state); the
   opponent's plans (``decision.vulnfinder.opponent_plans``: the rush lattice of ``decision.rushes``) are judged by
   ``decision.vulnfinder.find_vulnerabilities`` (strict native forks through the finder's fork executor, default
   in-process; the line's ``ReactionPolicy`` reacting, plus :func:`reaction_buys`). A checkpoint is **broken** when
-  the finder's report is not safe (a plan kills the line, costs more than the tolerance or stays unresolved);
+  the finder's report is not safe (a plan kills the line, costs more than the round's leak tolerance of
+  ``bounds.json`` -- generous early, 0 from round 22 -- or stays unresolved);
 * ``mirror``: line vs itself;
 * ``eco``: line vs the eco-greedy opponent (``lines.eco_greedy_line``: meta without rushes).
 
@@ -26,8 +28,9 @@ checkpoint reserve R(t) of ``decision.checkpoints.reserve_schedule`` (:func:`lin
 
 Score (:class:`LineEval`, lexicographic): broken checkpoints (the hard constraint: 0 = feasible), how badly they
 break (lives beyond the tolerance), then the eco advantage at rounds 13/22/30 (``cash + 20 x income`` of the line
-minus the opponent's, mean over the adversary and eco trajectories), then the win rate over the three trajectories
-(a lives lead at the round limit counts as a win).
+minus the opponent's, mean over the adversary and eco trajectories), then the lives lost within the tolerance (more
+eco beats a few lives: user decision 2026-10-19), then the win rate over the three trajectories (a lives lead at
+the round limit counts as a win).
 
 Search (:func:`search_line`): a (1+lambda) local search per map over the line's parameters, starting from the
 ``meta`` line (without its rushes): eco windows and reserves at the calendar rounds, the eco start round, round /
@@ -103,12 +106,20 @@ class EvalConfig:
     side: int = 0
     opponent: str = "meta"
     decision_period_ticks: int = 6
-    #: the adversary banks from this many rounds before a checkpoint (0 = no bank window)
+    #: cash_source "belief" / "true": the adversary banks from this many rounds before a checkpoint (0 = no bank
+    #: window); "model" uses the preset's horizon_rounds instead
     bank_rounds: int = 2
-    #: where the adversary's cash comes from: "belief" = our OpponentBelief's spending-power upper bound projected to
-    #: the checkpoint (decision.checkpoints.opponent_bound_at / analysis.eco.max_cash_bound: what the bot can
-    #: know); "true" = exact max_cash_at on the true state from the bank round (at least the real cash)
-    cash_source: str = "belief"
+    #: where the adversary's cash comes from: "model" (default) = the opponent cash model of ``cash_preset``
+    #: (decision.bounds.OpponentCashModel on our OpponentBelief: "lenient" = a reasonable estimate with slack,
+    #: "worst_case" = exactly "belief" with bank_rounds 2, "exact_now" = exactly "belief" with bank_rounds 0);
+    #: "belief" = our OpponentBelief's spending-power upper bound projected to the checkpoint
+    #: (decision.checkpoints.opponent_bound_at / analysis.eco.max_cash_bound); "true" = exact max_cash_at on the
+    #: true state from the bank round (at least the real cash; diagnostic)
+    cash_source: str = "model"
+    cash_preset: str = "lenient"
+    #: lives a rush may take at a checkpoint: "table" = decision/bounds.json leak_tolerance (per round, generous
+    #: early; the live vulnerability finder reads the same table), "frac" = tolerance_frac x lives
+    leak_tolerance: str = "table"
     #: the line's eco keeps the checkpoint reserve R(t) (decision.checkpoints.reserve_schedule, through a
     #: SearchPlayer with checkpoint_reserve; line_player); False = the plain line
     respect_reserve: bool = True
@@ -149,6 +160,15 @@ class CheckpointResult:
     forks: int
     fork_ticks: int
     reacted: int = 0  # purchases of the defender's reaction in the forks
+    #: the most lives any evaluated plan took under the armed set (natural leaks included; a plan held by a reaction
+    #: without its own armed fork is not counted)
+    max_lost: int = 0
+    cash_preset: str = ""  # the cash model preset of the bound ("" = cash_source belief / true)
+
+    def within_lost(self) -> int:
+        """Lives the worst plan of a held checkpoint takes (within the tolerance; 0 when broken: that is counted in
+        the violation)."""
+        return max(0, self.max_lost) if self.held else 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,13 +220,22 @@ class LineEval:
     def checkpoints(self) -> tuple[CheckpointResult, ...]:
         return tuple(c for t in self.trajs if t.kind == "adversary" for c in t.checkpoints)
 
+    @staticmethod
+    def _broken(c: CheckpointResult) -> bool:
+        return not c.held
+
     @property
     def broken(self) -> int:
-        return sum(1 for c in self.checkpoints if not c.held)
+        return sum(1 for c in self.checkpoints if self._broken(c))
 
     @property
     def first_break(self) -> int | None:
-        return min((c.round for c in self.checkpoints if not c.held), default=None)
+        return min((c.round for c in self.checkpoints if self._broken(c)), default=None)
+
+    @property
+    def lives_within(self) -> int:
+        """Lives lost within the tolerance, summed over the checkpoints that hold (ranks after the eco advantage)."""
+        return sum(c.within_lost() for c in self.checkpoints if not self._broken(c))
 
     @property
     def feasible(self) -> bool:
@@ -232,15 +261,20 @@ class LineEval:
         return v
 
     def key(self) -> tuple:
-        """Smaller is better: broken checkpoints (the hard constraint), how badly they break, then eco advantage,
-        then win rate."""
-        return (self.broken, self.violation, -round(self.eco_adv, 1), -round(self.win_rate, 3))
+        """Smaller is better: broken checkpoints (a death or a loss beyond the round's leak tolerance: the hard
+        constraint), how badly they break, then the eco advantage, then the lives lost within the tolerance (more
+        eco is preferable to a few lives early: user decision 2026-10-19), then the win rate."""
+        return (self.broken, self.violation, -round(self.eco_adv, 1), self.lives_within, -round(self.win_rate, 3))
 
     def summary(self) -> dict[str, Any]:
         return {"map": self.map_name, "broken": self.broken, "violation": self.violation,
-                "first_break": self.first_break,
+                "first_break": self.first_break, "lives_within": self.lives_within,
                 "eco_adv": round(self.eco_adv, 1), "win_rate": round(self.win_rate, 3),
-                "worst": [(c.round, c.worst, c.worst_lost, "held" if c.held else "BROKEN") for c in self.checkpoints],
+                "worst": [(c.round, c.worst, c.worst_lost, "BROKEN" if self._broken(c) else "held")
+                          for c in self.checkpoints],
+                "checkpoints": [{"round": c.round, "lives": c.lives, "max_lost": c.max_lost,
+                                 "tolerance": c.tolerance, "cash": round(c.cash_bound), "opp_cash": round(c.opp_cash),
+                                 "preset": c.cash_preset} for c in self.checkpoints],
                 "trajs": {t.kind: {"winner": t.winner, "end_round": t.end_round, "lives": list(t.lives),
                                    "eco_adv": round(t.eco_adv(), 1)} for t in self.trajs},
                 "forks": sum(t.forks for t in self.trajs), "wall_s": round(sum(t.wall_s for t in self.trajs), 2)}
@@ -262,7 +296,13 @@ def strict_native() -> Iterator[None]:
             os.environ[REQUIRE_NATIVE_ENV] = old
 
 
-def _tolerance(lives: int, ecfg: EvalConfig) -> int:
+def _tolerance(lives: int, ecfg: EvalConfig, rnd: int | None = None) -> int:
+    """Lives a rush may take at checkpoint ``rnd``: the bounds.json table (``leak_tolerance`` "table") or
+    ``tolerance_frac`` x lives."""
+    if ecfg.leak_tolerance == "table" and rnd is not None:
+        from bloonsim.decision.bounds import leak_tolerance
+
+        return min(int(ecfg.tolerance_max), leak_tolerance(rnd, lives))
     return max(0, min(int(ecfg.tolerance_max), int(lives * float(ecfg.tolerance_frac))))
 
 
@@ -342,6 +382,15 @@ def _belief_bound(belief: Any, gd: "GameData", rnd: int) -> float:
     return float(cash)
 
 
+def _cash_model(ecfg: EvalConfig) -> Any:
+    """The cash model of ``cash_source="model"`` (None otherwise)."""
+    if ecfg.cash_source != "model":
+        return None
+    from bloonsim.decision.bounds import model_for
+
+    return model_for(ecfg.cash_preset)
+
+
 def _true_bound(bank_state: "MatchState", state: "MatchState", opp: int, gd: "GameData") -> float:
     """``cash_source="true"``: the cash the opponent could hold now had it banked since ``bank_state`` (exact
     ``analysis.eco.max_cash_at`` on the true state, farm/bank inflows not counted), at least its real cash."""
@@ -365,7 +414,8 @@ def checkpoint_check(state: "MatchState", me: int, gd: "GameData", ecfg: EvalCon
     sell-and-upgrade, targeting, abilities) and the line's own next steps offered as emergency buys (``reaction``:
     :func:`reaction_buys`). The checkpoint is held when the finder's report is safe: every evaluated plan held by the
     armed reaction set within ``tolerance_frac`` of our lives (plus the no-rush baseline's natural leaks).
-    ``bound``: the adversary's cash (None = its real cash)."""
+    ``bound``: the adversary's cash (None = its real cash). The tolerance is the round's leak tolerance
+    (``ecfg.leak_tolerance``); ``max_lost`` is what the worst plan took within it (ranked after the eco advantage)."""
     from bloonsim.decision.vulnfinder import VulnBudget, find_vulnerabilities, opponent_plans
 
     opp = 1 - me
@@ -373,15 +423,17 @@ def checkpoint_check(state: "MatchState", me: int, gd: "GameData", ecfg: EvalCon
     opp_cash = float(state.players[opp].cash)
     income = float(state.players[opp].income)
     bound = opp_cash if bound is None else float(bound)
-    tol = _tolerance(lives, ecfg)
+    tol = _tolerance(lives, ecfg, rnd)
+    model = _cash_model(ecfg)
+    preset = model.name if model is not None else ""
     # plans at the real income: the fork's attacker earns its real income, so purchases happen as planned
     plans = opponent_plans(state, me, gd, cash=bound, income=income, belief=belief,
                            spacing_options=ecfg.adversary_spacings, max_plans=ecfg.adversary_plans,
                            max_variants=ecfg.threat_variants, max_pairs=ecfg.adversary_pairs,
-                           horizon_s=ecfg.threat_horizon_s)
+                           horizon_s=ecfg.threat_horizon_s, boost=model.powers if model is not None else "earliest")
     if not plans:
         return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, True, "", 0, False, False, tol, 0, 0,
-                                len(reaction))
+                                len(reaction), 0, preset)
     if policy is None:
         policy = default_policy(gd, me, None)
     with strict_native():
@@ -393,16 +445,22 @@ def checkpoint_check(state: "MatchState", me: int, gd: "GameData", ecfg: EvalCon
     if errors:
         o = errors[0].outcome or errors[0].base
         raise PlanError("native", f"checkpoint fork r{rnd} {errors[0].plan.key}: {o.note if o else ''}")
+    allow = int(rep.baseline_lost)
+    # lives of each plan under the armed set (a plan held by a reaction without its own armed fork: unknown, skipped;
+    # its no-reaction fork would overstate the loss)
+    max_lost = max((int(o.lives_lost) for v in rep.vulns
+                    if (o := (v.outcome or (v.base if (not v.held or v.held_by == "none") else None))) is not None),
+                   default=0)
     worst = rep.failing[0] if rep.failing else (rep.vulns[0] if rep.vulns else None)
     if worst is None:
-        return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, rep.safe, "", 0, False, False, tol,
-                                rep.forks, rep.ticks, len(reaction))
+        return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, rep.safe, "", 0, False, False, tol + allow,
+                                rep.forks, rep.ticks, len(reaction), max_lost, preset)
     o = worst.outcome or worst.base
     lost = int(o.lives_lost) if o is not None else 0
     key = worst.plan.key + (f" [armed {rep.armed_key}]" if rep.armed else "")
     return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, rep.safe, key, lost, worst.verdict == "dead",
-                            worst.verdict == "unresolved", tol + int(rep.baseline_lost), rep.forks, rep.ticks,
-                            len(reaction))
+                            worst.verdict == "unresolved", tol + allow, rep.forks, rep.ticks,
+                            len(reaction), max_lost, preset)
 
 
 def default_policy(gd: "GameData", me: int, script_cfg: Any, *, delay_ticks: int = 15) -> Any:
@@ -451,7 +509,9 @@ def line_player(line: Line, ecfg: "EvalConfig", gd: "GameData") -> Any:
     from bloonsim.decision.config import preset
     from bloonsim.decision.player import SearchPlayer
 
-    p = SearchPlayer(preset("off").with_(checkpoint_reserve=True, base_rushes=False), gd=gd, name=f"line:{line.name}")
+    cash_bound = ecfg.cash_preset if ecfg.cash_source == "model" else "worst_case"
+    p = SearchPlayer(preset("off").with_(checkpoint_reserve=True, base_rushes=False, cash_bound=cash_bound),
+                     gd=gd, name=f"line:{line.name}")
     p.set_line(line)
     p._init_state()
     return p
@@ -491,10 +551,18 @@ def play_trajectory(line: Line, map_name: str, kind: str, ecfg: EvalConfig, gd: 
     _training_check(cfg, gd)
     adversary = kind == "adversary"
     cps = sorted(set(ecfg.checkpoints)) if adversary else []
-    bank_at = {c - ecfg.bank_rounds: c for c in cps if ecfg.bank_rounds > 0 and c - ecfg.bank_rounds >= 1}
+    model = _cash_model(ecfg)  # cash_source "model": decision.bounds.OpponentCashModel of ecfg.cash_preset
+    horizon = int(model.horizon_rounds) if model is not None else int(ecfg.bank_rounds)
+    bank_at = {c - horizon: c for c in cps if horizon > 0 and c - horizon >= 1}
     marks = sorted(set(ecfg.probes) | set(cps) | set(bank_at))
     banks: dict[int, Any] = {}  # checkpoint round -> banked cash bound (or the true state, cash_source "true")
-    belief: Any = None  # our OpponentBelief, fed with our observations (cash_source "belief")
+    belief: Any = None  # our OpponentBelief, fed with our observations (cash_source "belief" / "model")
+
+    def bound_of(rnd: int) -> float:
+        if model is not None:
+            return float(model.estimate_at_round(belief, rnd).cash)
+        return _belief_bound(belief, gd, rnd)
+
     policy: Any = None  # the line's reaction policy in the checkpoint forks
     probes: list[Probe] = []
     cpr: list[CheckpointResult] = []
@@ -515,7 +583,7 @@ def play_trajectory(line: Line, map_name: str, kind: str, ecfg: EvalConfig, gd: 
             s.player.reset(match_info(st, gd, i))
             s.next_decision_tick = max(s.next_decision_tick, st.tick)
             s.last_observed_tick = st.tick
-        if cps and ecfg.cash_source == "belief":
+        if cps and ecfg.cash_source in ("belief", "model"):
             from bloonsim.decision.belief import OpponentBelief
 
             info = match_info(st, gd, me)
@@ -532,12 +600,11 @@ def play_trajectory(line: Line, map_name: str, kind: str, ecfg: EvalConfig, gd: 
                     if m in ecfg.probes:
                         probes.append(probe(st, m))
                     if m in bank_at:
-                        banks[bank_at[m]] = (_belief_bound(belief, gd, bank_at[m]) if belief is not None
-                                             else clone_state(st))
+                        banks[bank_at[m]] = bound_of(bank_at[m]) if belief is not None else clone_state(st)
                     if m in cps:
                         bound = banks.pop(m, None)
                         if belief is not None and bound is None:
-                            bound = _belief_bound(belief, gd, m)
+                            bound = bound_of(m)
                         elif bound is not None and belief is None:
                             bound = _true_bound(bound, st, opp, gd)
                         react = reaction_buys(mine, st, gd, me, ecfg.react_steps)
@@ -858,6 +925,17 @@ def search_lines(maps: Sequence[str], *, start: Line | dict[str, Line] | None = 
     return logs
 
 
+def _with_previous(line: Line, old: Line | None) -> Line:
+    """``line`` with ``meta["previous"]``: the stored line it replaces (name, evaluation, evaluation config, search
+    seed), carried over unchanged when that line already had one (so the record survives several searches)."""
+    if old is None:
+        return line
+    prev = old.meta.get("previous") or {
+        "name": old.name, "eval": old.meta.get("eval"), "eval_config": old.meta.get("eval_config"),
+        "search": {k: v for k, v in (old.meta.get("search") or {}).items() if k != "history"}}
+    return replace(line, meta={**line.meta, "previous": prev})
+
+
 def eval_config_to_dict(ecfg: EvalConfig) -> dict[str, Any]:
     from dataclasses import asdict
 
@@ -868,21 +946,33 @@ def eval_config_from_dict(d: Any) -> EvalConfig:
     from dataclasses import fields as dfields
 
     names = {f.name for f in dfields(EvalConfig)}
-    return EvalConfig(**{k: tuple(v) if isinstance(v, list) else v for k, v in dict(d).items() if k in names})
+    d = dict(d)
+    # configs recorded before 2026-10-19 (no cash model, no leak table) keep their meaning
+    d.setdefault("cash_source", "belief")
+    d.setdefault("leak_tolerance", "frac")
+    return EvalConfig(**{k: tuple(v) if isinstance(v, list) else v for k, v in d.items() if k in names})
 
 
 def gate(maps: Sequence[str], *, plans_dir: str | None = None, ecfg: EvalConfig | None = None, strict: bool = False,
-         workers: int | None = 8, gd: "GameData | None" = None) -> dict[str, LineEval]:
+         workers: int | None = 8, gd: "GameData | None" = None, cash_preset: str | None = None) -> dict[str, LineEval]:
     """The regression gate: re-evaluate each map's stored line (under the evaluation config recorded with it,
     unless ``ecfg``). Raises AssertionError naming every map whose line is missing, whose evaluation regressed
     against the recorded one (a checkpoint recorded as held is broken now, or more checkpoints are broken), or,
-    with ``strict``, that has any broken checkpoint (the D2 "done when": no affordable rush breaks the line)."""
+    with ``strict``, that has any broken checkpoint (the D2 "done when": no affordable rush breaks the line).
+    ``cash_preset``: re-check under that cash model preset instead (``cash_source="model"``): the regression
+    comparison then only applies when it is the recorded preset (another preset is a report, ``strict`` aside)."""
     jobs: list[tuple[Line, str, EvalConfig]] = []
+    other: list[str] = []  # maps judged under a preset other than the recorded one (no regression comparison)
     for m in maps:
         ln = stored_line(m, plans_dir)
         if ln is None:
             raise AssertionError(f"no stored line for {m} ({plan_path(m, plans_dir)})")
         cfg = ecfg or (eval_config_from_dict(ln.meta["eval_config"]) if "eval_config" in ln.meta else EvalConfig())
+        if cash_preset is not None:
+            rec = cfg
+            cfg = cfg.with_(cash_source="model", cash_preset=cash_preset)
+            if cfg != rec:
+                other.append(m)
         jobs.append((ln, m, cfg))
     by_map: dict[str, LineEval] = {}
     groups: list[EvalConfig] = []
@@ -896,7 +986,7 @@ def gate(maps: Sequence[str], *, plans_dir: str | None = None, ecfg: EvalConfig 
     bad = []
     for ln, m, _ in jobs:
         e = by_map[m]
-        rec = ln.meta.get("eval", {}).get("best", {})
+        rec = {} if m in other else ln.meta.get("eval", {}).get("best", {})
         held_before = {int(w[0]) for w in rec.get("worst", ()) if w[3] == "held"}
         lost = sorted(c.round for c in e.checkpoints if not c.held and c.round in held_before)
         if lost:
@@ -1043,9 +1133,13 @@ def _main(argv: Sequence[str] | None = None) -> int:
     g.add_argument("--workers", type=int, default=8)
     g.add_argument("--strict", action="store_true", help="also fail on any broken checkpoint")
     g.add_argument("--plans-dir", default=None)
+    g.add_argument("--cash-preset", default=None, help="re-check under this cash model preset (decision/bounds.json; "
+                                                       "default: the recorded evaluation config)")
     for p in (s, e):
         p.add_argument("--bank-rounds", type=int, default=None)
-        p.add_argument("--cash-source", choices=("belief", "true"), default=None)
+        p.add_argument("--cash-source", choices=("model", "belief", "true"), default=None)
+        p.add_argument("--cash-preset", default=None, help="cash model preset (decision/bounds.json; default lenient)")
+        p.add_argument("--leak-tolerance", choices=("table", "frac"), default=None)
         p.add_argument("--no-reserve", action="store_true", help="the plain line (no checkpoint reserve R(t))")
     a = ap.parse_args(argv)
     maps = [m for m in a.maps.split(",") if m]
@@ -1056,6 +1150,10 @@ def _main(argv: Sequence[str] | None = None) -> int:
             c = c.with_(bank_rounds=a.bank_rounds)
         if a.cash_source is not None:
             c = c.with_(cash_source=a.cash_source)
+        if a.cash_preset is not None:
+            c = c.with_(cash_preset=a.cash_preset)
+        if a.leak_tolerance is not None:
+            c = c.with_(leak_tolerance=a.leak_tolerance)
         return c.with_(respect_reserve=False) if a.no_reserve else c
 
     if a.cmd == "search":
@@ -1071,7 +1169,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
             rep[m] = {"start": lg.start.summary(), "best": lg.best.summary(), "line": lg.best_line.describe(),
                       "generations": lg.generations, "evaluated": lg.evaluated, "wall_s": round(lg.wall_s, 1)}
             if not a.no_save:
-                print("saved", save_line(lg.best_line, plan_path(m, a.plans_dir)))
+                print("saved", save_line(_with_previous(lg.best_line, stored_line(m, a.plans_dir)),
+                                         plan_path(m, a.plans_dir)))
         print(json.dumps(rep, indent=1))
         if a.out:
             from pathlib import Path
@@ -1085,7 +1184,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         for (ln, m), ev in zip(items, evaluate_lines(items, ecfg, workers=a.workers)):
             print(ln.name, json.dumps(ev.summary()))
         return 0
-    evs = gate(maps, workers=a.workers, strict=a.strict, plans_dir=a.plans_dir)
+    evs = gate(maps, workers=a.workers, strict=a.strict, plans_dir=a.plans_dir, cash_preset=a.cash_preset)
     for m, ev in evs.items():
         print(m, json.dumps(ev.summary()))
     return 0

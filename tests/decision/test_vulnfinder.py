@@ -380,8 +380,10 @@ def test_checkpoint_judge(gd):
 # the SearchPlayer hook
 # ------------------------------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("preset_name", ["default", "legacy_threat"])
+@pytest.mark.parametrize("preset_name", ["default", "worst_case", "legacy_threat"])
 def test_search_player_hook(gd, preset_name):
+    """The live threat think with the vulnerability finder, under the default cash model (lenient) and the worst
+    case (the cash bound before 2026-10-19: decision/bounds.py), and the legacy threat check."""
     from bloonsim.decision.arena import loadout_towers, make_player
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.match import Match
@@ -400,7 +402,7 @@ def test_search_player_hook(gd, preset_name):
     assert not [o for o in p.orders if "error" in o], p.orders
     threats = [t for t in p.thinks if t.kind == "threat"]
     assert threats
-    if preset_name == "default":
+    if preset_name in ("default", "worst_case"):
         assert p.reactions is not None and p.vuln_trace
         assert all(t["verdict"] != "error" for t in p.vuln_trace)
         assert all(t.outcome.startswith("armed ") for t in threats)

@@ -46,9 +46,19 @@ class SearchConfig:
     fix_max_plan_steps: int = 3  # base-plan prefixes (1..n next defence steps) among the candidates
     fix_cash_payouts: int = 2  # candidates may cost up to cash + this many income payouts
     defence_order_s: float = 20.0  # an unfulfilled defence order expires after this
-    #: opponent cash upper bound = estimate x (1 + margin) + abs (covers unseen sends' timing, farms, discounts)
+    #: opponent cash upper bound = estimate x (1 + margin) + abs (covers unseen sends' timing, farms, discounts);
+    #: used by the worst_case cash bound only
     opp_cash_margin: float = 0.10
     opp_cash_abs: float = 100.0
+    #: the opponent cash model preset (decision/bounds.py, bounds.json; DESIGN.md "Opponent cash model"): the cash
+    #: the vulnerability finder's opponent plans, the kill finder's defender (sell-and-upgrade) and the checkpoint
+    #: schedule use. "lenient" = a reasonable estimate with named slack (the bot reacts to a rush in real time);
+    #: "worst_case" = the belief's upper bound x (1 + opp_cash_margin) + opp_cash_abs (before 2026-10-19);
+    #: "exact_now" = the belief's upper bound now, no margin
+    cash_bound: str = "lenient"
+    #: lives a rush may take before the threat check fails: "table" = the per-round table of bounds.json (the
+    #: planner's judge reads the same one), "frac" = vuln_tolerance_frac x lives (before 2026-10-19)
+    leak_tolerance: str = "table"
 
     # ---- attack: is there a lethal rush we can afford now? ----
     attack: bool = True
@@ -163,8 +173,11 @@ PRESETS: dict[str, SearchConfig] = {
     "attack_only": SearchConfig(name="attack_only", defence=False),
     "off": SearchConfig(name="off", defence=False, attack=False),
     "fast": SearchConfig(name="fast", strip_other=True),
-    "legacy_kill": SearchConfig(name="legacy_kill", kill_finder=False),
-    "legacy_threat": SearchConfig(name="legacy_threat", vuln_finder=False),
+    "legacy_kill": SearchConfig(name="legacy_kill", kill_finder=False, cash_bound="worst_case", leak_tolerance="frac"),
+    "legacy_threat": SearchConfig(name="legacy_threat", vuln_finder=False, cash_bound="worst_case",
+                                  leak_tolerance="frac"),
+    #: the default with the decision rules before 2026-10-19 (worst-case cash, 10 % lives tolerance): comparisons
+    "worst_case": SearchConfig(name="worst_case", cash_bound="worst_case", leak_tolerance="frac"),
     "pool": SearchConfig(name="pool", fork_workers=15),  # the finders' forks on 15 spawn workers
     "planner": SearchConfig(name="planner", planner=True, base_rushes=False, checkpoint_reserve=True),
 }

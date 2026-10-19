@@ -36,7 +36,9 @@ The test ``tests/decision/test_belief.py`` plays headless matches and checks the
 every income tick for a bank user, a farm user and a pure-eco opponent.
 
 :func:`build_belief` is the in-simulator shortcut that turns the true ``MatchState`` into a simulatable belief state
-(a scrubbed clone): the opponent's cash and income become the belief's upper bounds, their bank balances are zeroed
+(a scrubbed clone): the opponent's cash becomes the cash model's value (``SearchConfig.cash_bound``,
+:mod:`.bounds`: the lenient estimate by default, the upper bound with "worst_case") and its income the belief's upper
+bound, their bank balances are zeroed
 (they are inside the cash bound), their pending actions, power trackers and lives come from what was observed, and
 of the sends against us only what a player sees is kept: the wave spawning on our track (and the whole queue when
 ``opponent_send_queue`` is visible).
@@ -642,12 +644,15 @@ class _Scaled:
 def build_belief(ms: "MatchState", gd: "GameData", me: int, model: Any, cfg: "SearchConfig") -> "MatchState":
     """A private, scrubbed clone of ``ms`` for player ``me`` (events dropped). ``model``: an
     :class:`OpponentBelief` (or the old ``OpponentModel``)."""
+    from bloonsim.decision.bounds import live_cash
     from bloonsim.match.snapshot import clone_state
 
     opp = 1 - me
     b = clone_state(ms, drop_events=True)
     p = b.players[opp]
-    p.cash = model.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs)
+    # the cash model of SearchConfig.cash_bound (decision/bounds.py): what the kill finder's defender spends on
+    # sell-and-upgrade and what the opponent pays with in a fork (the upper bound only with "worst_case")
+    p.cash = live_cash(model, cfg)
     p.income = model.income_hi(b) if isinstance(model, OpponentBelief) else model.income_est
     p.stats = {}
     # lives: what the HUD showed (never the true field value)

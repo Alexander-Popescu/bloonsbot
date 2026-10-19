@@ -461,13 +461,15 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         t0 = time.perf_counter()
         belief = self._belief()
         self._audit()
-        opp_cash = self.model.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs)
+        from bloonsim.decision.bounds import boost_mode, live_cash, vuln_tolerance
+
+        opp_cash = live_cash(self.model, cfg)  # SearchConfig.cash_bound (decision/bounds.py)
         plans = opponent_plans(belief, me, gd, cash=opp_cash, income=self.model.income_hi(belief), belief=self.model,
                                spacing_options=cfg.vuln_spacings, max_plans=cfg.vuln_plans,
                                max_variants=cfg.vuln_variants, max_pairs=cfg.vuln_pairs,
-                               horizon_s=cfg.threat_horizon_s)
+                               horizon_s=cfg.threat_horizon_s, boost=boost_mode(cfg))
         cands = self._defence_candidates(obs, belief)
-        tol = max(0, min(int(cfg.threat_tolerance_max), int(int(obs.me.lives or 0) * float(cfg.vuln_tolerance_frac))))
+        tol = vuln_tolerance(cfg, obs.round, int(obs.me.lives or 0))  # SearchConfig.leak_tolerance
         period = max(1, int(self._dec_period))
         common = dict(gd=gd, opp_cash=opp_cash, sim_s=cfg.threat_sim_s, armed_from=obs.tick + cfg.latency_ticks,
                       next_decision=obs.tick + period, period=period, stamp_delay=cfg.react_stamp_ticks,
@@ -848,6 +850,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             judge = None
             if cfg.vuln_finder and self.reactions is not None and self.searching:
                 # B9: the finder's verdict with the full reaction set (only when the policy reacts live)
+                from bloonsim.decision.bounds import boost_mode, vuln_tolerance
                 from bloonsim.decision.vulnfinder import checkpoint_judge
 
                 judge = checkpoint_judge(self._gd_(), obs.player, self.reactions, belief=self.model,
@@ -855,12 +858,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                          sim_s=cfg.threat_sim_s, period=max(1, int(self._dec_period)),
                                          spacing_options=cfg.vuln_spacings,
                                          default_armed=tuple(k for k in cfg.react_default.split(",") if k),
-                                         executor=self._forks)
+                                         executor=self._forks,
+                                         tolerance_fn=lambda rnd, lives: vuln_tolerance(cfg, rnd, lives),
+                                         boost=boost_mode(cfg))
             self._checkpoints = reserve_schedule(
                 self.model, self._cp_plan, state=belief, horizon_rounds=cfg.checkpoint_horizon_rounds,
                 next_round_in=obs.next_round_in, evaluate=True, executor=self._executor,
                 max_checkpoints=cfg.checkpoint_max, tolerance_frac=cfg.threat_tolerance_frac, sim_s=cfg.threat_sim_s,
-                judge=judge)
+                judge=judge, cash_model=self._cash_model())
             for cp in self._checkpoints:
                 if cp.held is False:
                     self.orders.append(f"t{obs.tick} r{obs.round} checkpoint r{cp.round} "
@@ -888,7 +893,17 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if not self._checkpoints:
             return 0.0
         return reserve_at(self._checkpoints, obs.tick, float(obs.me.income or 0.0),
-                          getattr(self.model, "payouts", ()))
+                          getattr(self.model, "payouts", ()), cash_model=self._cash_model())
+
+    def _cash_model(self) -> Any:
+        """The opponent cash model of ``SearchConfig.cash_bound`` for the checkpoint schedule (None = the upper
+        bound: "worst_case", or the old ledger model without an interval)."""
+        from bloonsim.decision.belief import OpponentBelief
+        from bloonsim.decision.bounds import model_for
+
+        if self.scfg.cash_bound == "worst_case" or not isinstance(self.model, OpponentBelief):
+            return None
+        return model_for(self.scfg.cash_bound)
 
     # ------------------------------------------------------------------ reporting
     def report(self) -> dict[str, Any]:

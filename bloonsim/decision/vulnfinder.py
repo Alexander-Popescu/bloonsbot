@@ -780,9 +780,11 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
 # candidates from the belief, and the checkpoint judge (B9: checkpoints consume the finder's verdict)
 # ------------------------------------------------------------------------------------------------------------------
 
-def power_avail_from_belief(belief: Any, tick: int) -> Any:
+def power_avail_from_belief(belief: Any, tick: int, mode: str = "earliest") -> Any:
     """The opponent's Bloon Boost for the rush lattice from the interval belief (``OpponentBelief.powers``: uses
-    left, earliest ready time); None when the belief has no power view (the state's trackers are used)."""
+    left, ready time: ``mode`` "earliest" = the earliest possible (worst case), "certain" = the latest, i.e. only
+    once it is surely off cooldown: ``bounds.OpponentCashModel.powers``); None when the belief has no power view
+    (the state's trackers are used)."""
     from bloonsim.analysis._core import BLOON_BOOST
     from bloonsim.decision.rushes import PowerAvail
 
@@ -790,38 +792,44 @@ def power_avail_from_belief(belief: Any, tick: int) -> Any:
         return None
     for pb in belief.powers(int(tick)):
         if pb.power == BLOON_BOOST:
-            return PowerAvail(float(pb.ready_in_lo) if pb.uses_left > 0 else None)
+            ready = pb.ready_in_hi if mode == "certain" else pb.ready_in_lo
+            return PowerAvail(float(ready) if pb.uses_left > 0 else None)
     return PowerAvail(None)
 
 
 def opponent_plans(state: "MatchState", me: int, gd: "GameData", *, cash: float, income: float | None = None,
                    belief: Any = None, spacing_options: str = "allout", max_plans: int = 12, max_variants: int = 6,
-                   max_pairs: int = 4, horizon_s: float = 6.0) -> list[RushPlan]:
-    """The opponent's candidate rushes: :func:`.rushes.enumerate_for_state` for their side with the belief's cash
-    upper bound and Bloon Boost window."""
+                   max_pairs: int = 4, horizon_s: float = 6.0, boost: str = "earliest") -> list[RushPlan]:
+    """The opponent's candidate rushes: :func:`.rushes.enumerate_for_state` for their side with ``cash`` (the
+    cash model's estimate, :mod:`.bounds`; the belief's upper bound with ``SearchConfig.cash_bound="worst_case"``)
+    and the belief's Bloon Boost window (``boost``: see :func:`power_avail_from_belief`)."""
     from bloonsim.decision.rushes import enumerate_for_state
 
     return enumerate_for_state(state, 1 - me, gd, cash=cash, income=income,
-                               powers=power_avail_from_belief(belief, int(state.tick)),
+                               powers=power_avail_from_belief(belief, int(state.tick), boost),
                                spacing_options=spacing_options, max_plans=max_plans, max_variants=max_variants,
                                max_pairs=max_pairs, horizon_s=horizon_s)
 
 
 def checkpoint_judge(gd: "GameData", me: int, policy: ReactionPolicy, *, belief: Any = None, max_forks: int = 8,
                      max_plans: int = 6, tolerance_frac: float = 0.10, sim_s: float = 15.0, period: int = 6,
-                     spacing_options: str = "allout", default_armed: Sequence[str] = (), executor: Any = None) -> Any:
+                     spacing_options: str = "allout", default_armed: Sequence[str] = (), executor: Any = None,
+                     tolerance_fn: Any = None, boost: str = "earliest") -> Any:
     """A ``holds`` function for :func:`.checkpoints.reserve_schedule` (``judge=``): whether our board, with the
-    first plan steps bought at the fork point, holds every rush of the lattice the checkpoint's opponent cash bound
+    first plan steps bought at the fork point, holds every rush of the lattice the checkpoint's opponent cash
     buys (``rushes.enumerate_for_state`` at the checkpoint's round), with our full reaction set. Returns
-    ``(held, detail)``."""
+    ``(held, detail)``. ``tolerance_fn(round, lives)`` (the leak-tolerance table, ``bounds.leak_tolerance``)
+    replaces ``tolerance_frac`` x lives."""
 
     def judge(cp: Any, state: "MatchState", steps: Sequence[Any]) -> tuple[bool, str]:
         cost = float(sum(s.cost for s in steps))
         plans = opponent_plans(state, me, gd, cash=float(cp.opp_cash_hi), income=float(cp.opp_income_hi),
-                               belief=belief, spacing_options=spacing_options, max_plans=max_plans)
+                               belief=belief, spacing_options=spacing_options, max_plans=max_plans, boost=boost)
         if not plans:
             return True, f"cp{cp.round}:k{len(steps)}:no plans"
-        tol = min(1000, int(int(state.players[me].lives) * float(tolerance_frac)))
+        lives = int(state.players[me].lives)
+        tol = (int(tolerance_fn(int(cp.round), lives)) if tolerance_fn is not None
+               else min(1000, int(lives * float(tolerance_frac))))
         vf = VulnForker(state, me, gd, sim_s=sim_s, attacker_cash=float(cp.opp_cash_hi), tolerance=tol,
                         period=period, defender_cash_bonus=cost, executor=executor)
         for s in steps:

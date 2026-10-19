@@ -257,11 +257,13 @@ def test_search_player_uses_the_finder_and_logs_the_trace(gd):
             drive(m, slots, 300)
         return p0
 
-    p = run("attack_only,kill_finder_forks=6")
-    kills = [t for t in p.thinks if t.kind == "kill"]
-    assert kills and not any("search_error" in o for o in p.orders), p.orders
-    assert p.kill_trace and {"tick", "round", "plan", "verdict", "lives_taken", "reactions"} <= set(p.kill_trace[0])
-    assert all(t.forks <= 6 for t in kills)
+    # the defender's sell-and-upgrade cash: the default cash model (lenient) and the worst case (decision/bounds.py)
+    for spec in ("attack_only,kill_finder_forks=6", "attack_only,kill_finder_forks=6,cash_bound=worst_case"):
+        p = run(spec)
+        kills = [t for t in p.thinks if t.kind == "kill"]
+        assert kills and not any("search_error" in o for o in p.orders), p.orders
+        assert p.kill_trace and {"tick", "round", "plan", "verdict", "lives_taken", "reactions"} <= set(p.kill_trace[0])
+        assert all(t.forks <= 6 for t in kills)
     legacy = run("legacy_kill,defence=0")
     assert [t for t in legacy.thinks if t.kind == "kill"] and not legacy.kill_trace
     assert not any("search_error" in o for o in legacy.orders), legacy.orders
