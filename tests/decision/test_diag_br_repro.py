@@ -73,21 +73,25 @@ def test_repro_robust_kill_held_by_the_defender_is_fragile_with_the_defender_mod
 
             def spy(o, belief, cash, gate=None):  # noqa: ANN001
                 res = real(o, belief, cash, gate)
-                if "think" not in got and res.best is not None and res.best.robust:
-                    got["think"] = (int(o.tick), res.best.plan.key, judge(bot, o, belief, res.best.plan))
+                if "order" not in got and res.best is not None and res.best.robust:
+                    got.setdefault("thinks", []).append((int(o.tick), res.best.plan.key,
+                                                         judge(bot, o, belief, res.best.plan)))
                 return res
 
             bot._kill_finder_think = spy
-        orders = [o for o in bot.orders if o.split()[2:4] == ["kill", got["think"][1]]] if "think" in got else []
-        if orders and t > int(orders[0].split()[0][1:]) + 3600:
-            got["order"] = orders[0]
+        if "order" not in got:
+            keys = {k for _, k, _ in got.get("thinks", [])}
+            sent = [o for o in bot.orders if o.split()[2:3] == ["kill"] and o.split()[3] in keys]
+            if sent:
+                got["order"] = sent[0]
+        if "order" in got and t > int(got["order"].split()[0][1:]) + 3600:
             raise _Stop
 
     d.hook = hook
     with pytest.raises(_Stop):
         d.play()
-    tick, key, res = got["think"]
     order_tick = int(got["order"].split()[0][1:])
+    tick, key, res = [x for x in got["thinks"] if x[0] <= order_tick and x[1] == got["order"].split()[3]][-1]
     before = [lv for tk, lv in got["lives"] if tk <= order_tick][-1]
     after = min(lv for tk, lv in got["lives"] if order_tick <= tk <= order_tick + 3600)
     # the model before sent it as a robust kill, and the real defender lost nothing ...
