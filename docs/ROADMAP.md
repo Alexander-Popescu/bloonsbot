@@ -583,10 +583,15 @@ are in place (`LIVE_CALIBRATION.md` 6b, `tools/record_frames.py`). Numbers: `doc
   capture, wait, perceive and build; synthetic end-to-end latency 108-144 ms mean (p90 135-192 ms), a reaction
   delay of 9-12 ticks; `FreshnessLog.reaction_delay_ticks()` / `slot_kwargs()` feed `PlayerSlot`. Done when: the
   real distributions are measured in E1 and fed into the B4b view latency and the B11 modelled latency.
-- [ ] **E3 Opponent economy live.** The B4b belief fed by perception: send inference from the bloons on our track
+- [~] **E3 Opponent economy live.** The B4b belief fed by perception: send inference from the bloons on our track
   and the opponent's visible spending (replaces `screen/estimator.py` `OpponentEconomy`, whose `eco()` and `refund()`
   are never called today, so its bounds only widen). Done when: on a recorded real match the cash interval contains
   the true value (from the trace) at every income tick. Depends on: E1, A3, B4b.
+  Status (branch `live-sends`, synthetic half): `screen/sends.py` fills `Observation.own_field_sends` in the engine
+  layout from the tracked bloons (natural schedule anchored on the HUD round, set spacing, motion checks, blimp
+  pieces); emitted waves call `OpponentEconomy.spend` / `eco`. Synthetic validation against the engine's field
+  (`screen/sendbench.py`): see docs/io/README.md "Send inference" for the numbers. Open: the real-client clips of
+  `LIVE_CALIBRATION.md` 6c; `refund()` still never called; the B4b belief is not yet fed from the screen.
 - [ ] **E7 Decision player live, dry run.** B11 on perceived state at 10 Hz with E6's latency; decisions logged, no
   input. Done when: on recorded real frames the kill and vulnerability verdicts match the sim's on the same position
   (from the trace), and the time from frame to decision is inside the tick. Depends on: B11, E0, E3, E6.

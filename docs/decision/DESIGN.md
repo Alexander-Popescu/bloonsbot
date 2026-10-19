@@ -815,8 +815,10 @@ first_delay(step)`, `step = f32(f32(q x f32(Interval)) / q)`, `first_delay` = ti
 >= step` (`sent_first_delay`). Native path: `Sim.observation` takes an optional sixth argument, the mirror log's
 `(starts_tick, bloonset)` part (`fast/obs.py` `mirror_sends`); the Sim's new events follow it. Camo / regrow are not
 in the entry (a popped wave's flags are only in its SEND_QUEUED event, possibly long before); they are visible on
-the bloons themselves (`my_board.bloons`). The screen perception (`bloonsim/screen/`) does not fill the field yet
-(default `()`).
+the bloons themselves (`my_board.bloons`). The screen perception fills the same field from the bloons it tracks on
+our track (`bloonsim/screen/sends.py`, branch `live-sends`; method, accuracy and limits in docs/io/README.md "Send
+inference"); its `first_tick` is in the live loop's tick frame, and a wave is listed `new` later than the engine
+lists it (the entrance is off-field on most maps, so the first bloon is seen 0.5-2 s after its spawn).
 
 ## 4. Determinism and latency
 
