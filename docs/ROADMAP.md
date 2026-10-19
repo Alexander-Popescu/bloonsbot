@@ -621,6 +621,13 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   positions (not only book slots), and checked against the recorded human placements (D5) per map / side. Done
   when: searched spots beat the book spots in the paired B5 evaluation on every competitive map and match or beat
   the pro placements on the recorded games. Depends on: C4, B10; D5 for the pro reference.
+  Status 2026-10-19 (branch `place-sim`): v1 scorer `bloonsim/maps_ai/simscore.py` (one tower on an empty field
+  vs fixed probe sends on the C++ engine, ~4 ms per fork; `docs/strategy/PLACEMENT_SIMSCORE_2026-10-19.md`). The
+  book Bloonchipper spot is never the simulated best on the 5 competitive maps (mean gain +0.11; park ranks it
+  11/13). The wizard book spots are within ~0.03 on half the rows. Planted pierce case: at equal coverage the
+  parallel spot's lead grows from +0.02 (pierce 1) to +0.20 (pierce 5). Opt-in `book build --simscore` writes
+  `book_sim.json`; nothing reads it by default. Open: line's earlier towers in the probe, natural-wave probe,
+  full-grid candidates, planner position mutations, the paired B5 evaluation.
 - [ ] **D3 League of exploiters** (subject changed: over the full decision player, not over scripted knobs).
   Exploiters searched or trained against the current champion (lines, send timing, power use that beat it); the
   champion re-planned against a mixture of past exploiters; exploitability tracked per generation (B5); held-out maps
