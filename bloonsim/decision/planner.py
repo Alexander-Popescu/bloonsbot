@@ -594,6 +594,15 @@ def play_trajectory(line: Line, map_name: str, kind: str, ecfg: EvalConfig, gd: 
             if any(t >= s.next_decision_tick for s in slots):
                 st = r.state
                 rnd = int(st.round.current)
+                seen: dict[int, Any] = {}
+                if belief is not None and t >= slots[me].next_decision_tick:
+                    # the line's Observation of this tick feeds the belief before a checkpoint is judged (before
+                    # 2026-10-19 the belief was one decision stale there: still in the previous round, so "at the
+                    # checkpoint" projected a whole round gap to the latest round start: park r8 1090 vs 177)
+                    s = slots[me]
+                    seen[me] = build_observation(st, gd, me, st.config.visibility[me], s.last_observed_tick)
+                    s.last_observed_tick = t
+                    belief.update(seen[me])
                 while mi < len(marks) and marks[mi] <= rnd:
                     m = marks[mi]
                     mi += 1
@@ -615,10 +624,10 @@ def play_trajectory(line: Line, map_name: str, kind: str, ecfg: EvalConfig, gd: 
                 for i, s in enumerate(slots):
                     if t < s.next_decision_tick:
                         continue
-                    obs = build_observation(st, gd, i, st.config.visibility[i], s.last_observed_tick)
-                    s.last_observed_tick = t
-                    if belief is not None and i == me:
-                        belief.update(obs)
+                    obs = seen.get(i)
+                    if obs is None:
+                        obs = build_observation(st, gd, i, st.config.visibility[i], s.last_observed_tick)
+                        s.last_observed_tick = t
                     acts = s.player.act(obs)
                     for a in acts or ():
                         r.submit(i, a, at_tick=t)

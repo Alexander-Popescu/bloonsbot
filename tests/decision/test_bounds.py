@@ -219,6 +219,20 @@ def test_planner_worst_case_preset_equals_the_old_belief_bound(gd):
     assert all(a.cash_bound <= b.cash_bound + 1e-6 for a, b in zip(len_.checkpoints, old.checkpoints))
 
 
+@pytest.mark.needs_game_data
+@pytest.mark.parametrize("cash_preset", ["lenient", "worst_case"])
+def test_planner_gate_runs_under_both_presets(gd, cash_preset):
+    """``planner.gate(..., cash_preset=)`` re-checks the stored line under either preset (small budget: two early
+    checkpoints, the adversary trajectory; another preset than the recorded one is a report, not a regression)."""
+    _native()
+    from bloonsim.decision.planner import EvalConfig, gate
+
+    small = EvalConfig(checkpoints=(4, 8), probes=(8,), kinds=("adversary",), max_round=9, respect_reserve=False)
+    evs = gate(["park"], ecfg=small, cash_preset=cash_preset, workers=0, gd=gd)
+    cps = evs["park"].checkpoints
+    assert [c.round for c in cps] == [4, 8] and all(c.cash_preset == cash_preset for c in cps)
+
+
 # ------------------------------------------------------------------------------------------------------------------
 # the reserve cap
 # ------------------------------------------------------------------------------------------------------------------
@@ -241,7 +255,6 @@ def test_reserve_at_is_capped_by_the_model():
 
 
 @pytest.mark.needs_game_data
-@pytest.mark.slow
 def test_capped_reserve_never_freezes_eco_for_more_than_a_round(gd):
     """The meta line with R(t) (checkpoint reserve) against the eco-greedy opponent to round 16: with the lenient
     model eco is never held below the reserve for longer than one round; the worst case holds it far longer."""
