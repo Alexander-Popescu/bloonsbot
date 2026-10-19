@@ -1,0 +1,8841 @@
+{
+ "index": 36,
+ "map": "shipwreck",
+ "bot_side": 0,
+ "seed": 292326096,
+ "bot": "search",
+ "opponent": "br",
+ "jitter": {
+  "bot": [
+   6,
+   4,
+   5
+  ],
+  "opp": [
+   7,
+   1,
+   11
+  ]
+ },
+ "result": {
+  "winner": 1,
+  "reason": "lives",
+  "end_tick": 26538,
+  "end_round": 21,
+  "lives": [
+   0,
+   150
+  ],
+  "state_hash": 12405050582655382574,
+  "wall_s": 126.0
+ },
+ "bot_won": false,
+ "bot_dead": true,
+ "killer": {
+  "tick": 25852,
+  "round": 21,
+  "label": "14xZebraSpaced1+6xWhiteSpaced1|allout|boost:mid",
+  "cost": 2290.0,
+  "lethal_streak_from": 25817,
+  "lethal_for_s": 0.6,
+  "br_cash_at": 1735,
+  "family": "ZebraSpaced+WhiteSpaced +boost",
+  "n_actions": 8,
+  "judged_before": [
+   {
+    "tick": 22264,
+    "plans_total": 12,
+    "evaluated": 9,
+    "exhausted": true,
+    "safe": false,
+    "forks": 22,
+    "killer_exact": "absent",
+    "killer_verdict": null,
+    "same_shape_judged": {},
+    "same_shape_unjudged": []
+   },
+   {
+    "tick": 22504,
+    "plans_total": 12,
+    "evaluated": 8,
+    "exhausted": true,
+    "safe": false,
+    "forks": 24,
+    "killer_exact": "absent",
+    "killer_verdict": null,
+    "same_shape_judged": {},
+    "same_shape_unjudged": []
+   },
+   {
+    "tick": 22744,
+    "plans_total": 12,
+    "evaluated": 8,
+    "exhausted": true,
+    "safe": false,
+    "forks": 24,
+    "killer_exact": "absent",
+    "killer_verdict": null,
+    "same_shape_judged": {},
+    "same_shape_unjudged": []
+   },
+   {
+    "tick": 22984,
+    "plans_total": 12,
+    "evaluated": 8,
+    "exhausted": true,
+    "safe": false,
+    "forks": 24,
+    "killer_exact": "absent",
+    "killer_verdict": null,
+    "same_shape_judged": {},
+    "same_shape_unjudged": []
+   },
+   {
+    "tick": 23224,
+    "plans_total": 12,
+    "evaluated": 12,
+    "exhausted": false,
+    "safe": false,
+    "forks": 17,
+    "killer_exact": "absent",
+    "killer_verdict": null,
+    "same_shape_judged": {},
+    "same_shape_unjudged": []
+   },
+   {
+    "tick": 23464,
+    "plans_total": 12,
+    "evaluated": 8,
+    "exhausted": true,
+    "safe": false,
+    "forks": 24,
+    "killer_exact": "absent",
+    "killer_verdict": null,
+    "same_shape_judged": {},
+    "same_shape_unjudged": []
+   },
+   {
+    "tick": 23704,
+    "plans_total": 12,
+    "evaluated": 8,
+    "exhausted": true,
+    "safe": false,
+    "forks": 24,
+    "killer_exact": "absent",
+    "killer_verdict": null,
+    "same_shape_judged": {},
+    "same_shape_unjudged": []
+   },
+   {
+    "tick": 23926,
+    "plans_total": 13,
+    "evaluated": 8,
+    "exhausted": true,
+    "safe": false,
+    "forks": 24,
+    "killer_exact": "absent",
+    "killer_verdict": null,
+    "same_shape_judged": {},
+    "same_shape_unjudged": []
+   },
+   {
+    "tick": 24166,
+    "plans_total": 12,
+    "evaluated": 12,
+    "exhausted": false,
+    "safe": true,
+    "forks": 9,
+    "killer_exact": "absent",
+    "killer_verdict": null,
+    "same_shape_judged": {},
+    "same_shape_unjudged": []
+   },
+   {
+    "tick": 24646,
+    "plans_total": 12,
+    "evaluated": 7,
+    "exhausted": true,
+    "safe": false,
+    "forks": 24,
+    "killer_exact": "absent",
+    "killer_verdict": null,
+    "same_shape_judged": {},
+    "same_shape_unjudged": []
+   },
+   {
+    "tick": 24886,
+    "plans_total": 12,
+    "evaluated": 9,
+    "exhausted": true,
+    "safe": false,
+    "forks": 24,
+    "killer_exact": "absent",
+    "killer_verdict": null,
+    "same_shape_judged": {},
+    "same_shape_unjudged": []
+   },
+   {
+    "tick": 25126,
+    "plans_total": 12,
+    "evaluated": 9,
+    "exhausted": true,
+    "safe": false,
+    "forks": 24,
+    "killer_exact": "absent",
+    "killer_verdict": null,
+    "same_shape_judged": {},
+    "same_shape_unjudged": []
+   },
+   {
+    "tick": 25318,
+    "plans_total": 13,
+    "evaluated": 3,
+    "exhausted": true,
+    "safe": false,
+    "forks": 24,
+    "killer_exact": "absent",
+    "killer_verdict": null,
+    "same_shape_judged": {},
+    "same_shape_unjudged": []
+   },
+   {
+    "tick": 25558,
+    "plans_total": 12,
+    "evaluated": 3,
+    "exhausted": true,
+    "safe": false,
+    "forks": 24,
+    "killer_exact": "absent",
+    "killer_verdict": null,
+    "same_shape_judged": {},
+    "same_shape_unjudged": []
+   },
+   {
+    "tick": 25642,
+    "plans_total": 13,
+    "evaluated": 2,
+    "exhausted": true,
+    "safe": false,
+    "forks": 24,
+    "killer_exact": "absent",
+    "killer_verdict": null,
+    "same_shape_judged": {},
+    "same_shape_unjudged": []
+   }
+  ],
+  "true_no_rush": {
+   "lost": 117,
+   "verdict": "held"
+  },
+  "belief_no_rush": {
+   "lost": 84,
+   "verdict": "held"
+  }
+ },
+ "attempts": [
+  {
+   "tick": 21603,
+   "round": 19,
+   "label": "7xLeadSpaced1+1xMOABSpaced1|allout|boost:first",
+   "cost": 2130.0,
+   "lethal_streak_from": 21568,
+   "lethal_for_s": 0.6,
+   "br_cash_at": null,
+   "family": "LeadSpaced+MOABSpaced +boost",
+   "n_actions": 9
+  },
+  {
+   "tick": 24823,
+   "round": 20,
+   "label": "1xBFBSpaced1|allout|boost:first",
+   "cost": 2500.0,
+   "lethal_streak_from": 24788,
+   "lethal_for_s": 0.6,
+   "br_cash_at": null,
+   "family": "BFBSpaced +boost",
+   "n_actions": 2,
+   "judged_before": [
+    {
+     "tick": 21232,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 21,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 21472,
+     "plans_total": 12,
+     "evaluated": 3,
+     "exhausted": true,
+     "safe": false,
+     "forks": 16,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 21712,
+     "plans_total": 12,
+     "evaluated": 2,
+     "exhausted": true,
+     "safe": false,
+     "forks": 15,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 21952,
+     "plans_total": 12,
+     "evaluated": 12,
+     "exhausted": false,
+     "safe": true,
+     "forks": 18,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 22024,
+     "plans_total": 13,
+     "evaluated": 10,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 22264,
+     "plans_total": 12,
+     "evaluated": 9,
+     "exhausted": true,
+     "safe": false,
+     "forks": 22,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 22504,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 22744,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 22984,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 23224,
+     "plans_total": 12,
+     "evaluated": 12,
+     "exhausted": false,
+     "safe": false,
+     "forks": 17,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 23464,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 23704,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 23926,
+     "plans_total": 13,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "judged",
+     "killer_verdict": "broken (nothing holds it (all monotone reactions together and every rescue set failed))",
+     "same_shape_judged": {
+      "1xBFBSpaced1|allout|boost:first": "broken (nothing holds it (all monotone reactions together and every rescue set failed))"
+     },
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 24166,
+     "plans_total": 12,
+     "evaluated": 12,
+     "exhausted": false,
+     "safe": true,
+     "forks": 9,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 24646,
+     "plans_total": 12,
+     "evaluated": 7,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "judged",
+     "killer_verdict": "broken (nothing holds it (all monotone reactions together and every rescue set failed))",
+     "same_shape_judged": {
+      "1xBFBSpaced1|allout|boost:first": "broken (nothing holds it (all monotone reactions together and every rescue set failed))"
+     },
+     "same_shape_unjudged": []
+    }
+   ],
+   "true_no_rush": {
+    "lost": 0,
+    "verdict": "held"
+   },
+   "belief_no_rush": {
+    "lost": 0,
+    "verdict": "held"
+   }
+  },
+  {
+   "tick": 25005,
+   "round": 20,
+   "label": "5xZebraSpaced1|allout",
+   "cost": 625.0,
+   "lethal_streak_from": 24788,
+   "lethal_for_s": 3.6,
+   "br_cash_at": null,
+   "family": "ZebraSpaced",
+   "n_actions": 5,
+   "judged_before": [
+    {
+     "tick": 21472,
+     "plans_total": 12,
+     "evaluated": 3,
+     "exhausted": true,
+     "safe": false,
+     "forks": 16,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 21712,
+     "plans_total": 12,
+     "evaluated": 2,
+     "exhausted": true,
+     "safe": false,
+     "forks": 15,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {
+      "34xZebraSpaced1|allout": "held"
+     },
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 21952,
+     "plans_total": 12,
+     "evaluated": 12,
+     "exhausted": false,
+     "safe": true,
+     "forks": 18,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {
+      "14xZebraSpaced1|allout": "held"
+     },
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 22024,
+     "plans_total": 13,
+     "evaluated": 10,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {
+      "21xZebraSpaced1|allout": "held"
+     },
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 22264,
+     "plans_total": 12,
+     "evaluated": 9,
+     "exhausted": true,
+     "safe": false,
+     "forks": 22,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {
+      "21xZebraSpaced1|allout": "held"
+     },
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 22504,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {
+      "21xZebraSpaced1|allout": "held"
+     },
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 22744,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 22984,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 23224,
+     "plans_total": 12,
+     "evaluated": 12,
+     "exhausted": false,
+     "safe": false,
+     "forks": 17,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {
+      "13xZebraSpaced1|allout": "held (held:subset of 13xZebraSpaced1|allout|boost:mid)",
+      "10xZebraSpaced1|allout": "held (held:subset of 13xZebraSpaced1|allout|boost:mid)",
+      "6xZebraSpaced1|allout": "held (held:subset of 13xZebraSpaced1|allout|boost:mid)"
+     },
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 23464,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": [
+      "19xZebraSpaced1|allout"
+     ]
+    },
+    {
+     "tick": 23704,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": [
+      "19xZebraSpaced1|allout"
+     ]
+    },
+    {
+     "tick": 23926,
+     "plans_total": 13,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": [
+      "25xZebraSpaced1|allout"
+     ]
+    },
+    {
+     "tick": 24166,
+     "plans_total": 12,
+     "evaluated": 12,
+     "exhausted": false,
+     "safe": true,
+     "forks": 9,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {
+      "19xZebraSpaced1|allout": "held (held:subset of 19xZebraSpaced1|allout|boost:first)"
+     },
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 24646,
+     "plans_total": 12,
+     "evaluated": 7,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": [
+      "24xZebraSpaced1|allout"
+     ]
+    },
+    {
+     "tick": 24886,
+     "plans_total": 12,
+     "evaluated": 9,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {
+      "30xZebraSpaced1|allout": "held"
+     },
+     "same_shape_unjudged": [
+      "23xZebraSpaced1|allout"
+     ]
+    }
+   ],
+   "true_no_rush": {
+    "lost": 107,
+    "verdict": "held"
+   },
+   "belief_no_rush": {
+    "lost": 0,
+    "verdict": "held"
+   }
+  },
+  {
+   "tick": 25852,
+   "round": 21,
+   "label": "14xZebraSpaced1+6xWhiteSpaced1|allout|boost:mid",
+   "cost": 2290.0,
+   "lethal_streak_from": 25817,
+   "lethal_for_s": 0.6,
+   "br_cash_at": 1735,
+   "family": "ZebraSpaced+WhiteSpaced +boost",
+   "n_actions": 8,
+   "judged_before": [
+    {
+     "tick": 22264,
+     "plans_total": 12,
+     "evaluated": 9,
+     "exhausted": true,
+     "safe": false,
+     "forks": 22,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 22504,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 22744,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 22984,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 23224,
+     "plans_total": 12,
+     "evaluated": 12,
+     "exhausted": false,
+     "safe": false,
+     "forks": 17,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 23464,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 23704,
+     "plans_total": 12,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 23926,
+     "plans_total": 13,
+     "evaluated": 8,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 24166,
+     "plans_total": 12,
+     "evaluated": 12,
+     "exhausted": false,
+     "safe": true,
+     "forks": 9,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 24646,
+     "plans_total": 12,
+     "evaluated": 7,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 24886,
+     "plans_total": 12,
+     "evaluated": 9,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 25126,
+     "plans_total": 12,
+     "evaluated": 9,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 25318,
+     "plans_total": 13,
+     "evaluated": 3,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 25558,
+     "plans_total": 12,
+     "evaluated": 3,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    },
+    {
+     "tick": 25642,
+     "plans_total": 13,
+     "evaluated": 2,
+     "exhausted": true,
+     "safe": false,
+     "forks": 24,
+     "killer_exact": "absent",
+     "killer_verdict": null,
+     "same_shape_judged": {},
+     "same_shape_unjudged": []
+    }
+   ],
+   "true_no_rush": {
+    "lost": 117,
+    "verdict": "held"
+   },
+   "belief_no_rush": {
+    "lost": 84,
+    "verdict": "held"
+   }
+  }
+ ],
+ "death_window": [
+  {
+   "tick": 24823,
+   "round": 20,
+   "label": "1xBFBSpaced1|allout|boost:first",
+   "cost": 2500.0,
+   "true_no_rush": {
+    "lost": 0,
+    "verdict": "held"
+   },
+   "belief_no_rush": {
+    "lost": 0,
+    "verdict": "held"
+   }
+  },
+  {
+   "tick": 25005,
+   "round": 20,
+   "label": "5xZebraSpaced1|allout",
+   "cost": 625.0,
+   "true_no_rush": {
+    "lost": 107,
+    "verdict": "held"
+   },
+   "belief_no_rush": {
+    "lost": 0,
+    "verdict": "held"
+   }
+  },
+  {
+   "tick": 25852,
+   "round": 21,
+   "label": "14xZebraSpaced1+6xWhiteSpaced1|allout|boost:mid",
+   "cost": 2290.0,
+   "true_no_rush": {
+    "lost": 117,
+    "verdict": "held"
+   },
+   "belief_no_rush": {
+    "lost": 84,
+    "verdict": "held"
+   }
+  }
+ ],
+ "br_leaks": [],
+ "bot_kills": [],
+ "counter_rush": {
+  "found": [],
+  "dropped": [],
+  "sent": []
+ },
+ "first_br_lethal": [
+  21568,
+  19,
+  "lethal 7xLeadSpaced1+1xMOABSpaced1|allout|boost:first $2130"
+ ],
+ "bot_lethal_thinks": [],
+ "bot_kill_orders": [],
+ "first_leak_after_killer": [
+  26314,
+  21,
+  3
+ ],
+ "leaks": [
+  [
+   26314,
+   21,
+   3
+  ],
+  [
+   26344,
+   21,
+   4
+  ],
+  [
+   26350,
+   21,
+   1
+  ],
+  [
+   26362,
+   21,
+   3
+  ],
+  [
+   26368,
+   21,
+   2
+  ],
+  [
+   26404,
+   21,
+   5
+  ],
+  [
+   26416,
+   21,
+   4
+  ],
+  [
+   26422,
+   21,
+   11
+  ],
+  [
+   26428,
+   21,
+   18
+  ],
+  [
+   26434,
+   21,
+   10
+  ],
+  [
+   26440,
+   21,
+   11
+  ],
+  [
+   26446,
+   21,
+   12
+  ],
+  [
+   26458,
+   21,
+   34
+  ],
+  [
+   26464,
+   21,
+   2
+  ],
+  [
+   26482,
+   21,
+   3
+  ],
+  [
+   26488,
+   21,
+   10
+  ],
+  [
+   26494,
+   21,
+   9
+  ],
+  [
+   26500,
+   21,
+   3
+  ],
+  [
+   26518,
+   21,
+   2
+  ],
+  [
+   26524,
+   21,
+   2
+  ]
+ ],
+ "rush_events": [
+  {
+   "tick": 22024,
+   "first_tick": 21777,
+   "round": 19,
+   "cost": 180.0,
+   "rbe": 92,
+   "reason": "trigger",
+   "armed": "Boost",
+   "reaction_tick": 22024,
+   "reaction": null,
+   "counter_tick": null,
+   "opp_cash_hi_now": 7884.59,
+   "vuln": [
+    {
+     "tick": 22024,
+     "field": "held",
+     "field_lost": 0,
+     "safe": false,
+     "armed": "none",
+     "fix": "up:Bloonc#6797.0->22",
+     "applied": 22036,
+     "mode": "hold",
+     "lives_left": 46
+    }
+   ]
+  },
+  {
+   "tick": 23926,
+   "first_tick": 23922,
+   "round": 20,
+   "cost": 1500.0,
+   "rbe": 616,
+   "reason": "rush",
+   "armed": "none",
+   "reaction_tick": null,
+   "reaction": null,
+   "counter_tick": null,
+   "opp_cash_hi_now": 6765.01,
+   "vuln": [
+    {
+     "tick": 23926,
+     "field": "held",
+     "field_lost": 0,
+     "safe": false,
+     "armed": "none",
+     "fix": "up:Monkey#18024.0->10",
+     "applied": 23938,
+     "mode": "hold",
+     "lives_left": 142
+    }
+   ]
+  },
+  {
+   "tick": 25318,
+   "first_tick": 25315,
+   "round": 21,
+   "cost": 2500.0,
+   "rbe": 3164,
+   "reason": "rush",
+   "armed": "none",
+   "reaction_tick": null,
+   "reaction": null,
+   "counter_tick": null,
+   "opp_cash_hi_now": 7470.77,
+   "vuln": [
+    {
+     "tick": 25318,
+     "field": "broken",
+     "field_lost": 10,
+     "safe": false,
+     "armed": "none",
+     "fix": null,
+     "applied": 25330,
+     "mode": "hold",
+     "lives_left": 140
+    }
+   ]
+  },
+  {
+   "tick": 25642,
+   "first_tick": 25315,
+   "round": 21,
+   "cost": 2875.0,
+   "rbe": 3371,
+   "reason": "rush",
+   "armed": "none",
+   "reaction_tick": null,
+   "reaction": null,
+   "counter_tick": null,
+   "opp_cash_hi_now": 6414.77,
+   "vuln": [
+    {
+     "tick": 25642,
+     "field": "broken",
+     "field_lost": 15,
+     "safe": false,
+     "armed": "none",
+     "fix": "up:Monkey#18576.1->11",
+     "applied": 25654,
+     "mode": "hold",
+     "lives_left": 135
+    }
+   ]
+  },
+  {
+   "tick": 26032,
+   "first_tick": 25315,
+   "round": 21,
+   "cost": 3250.0,
+   "rbe": 3578,
+   "reason": "rush",
+   "armed": "none",
+   "reaction_tick": null,
+   "reaction": null,
+   "counter_tick": null,
+   "opp_cash_hi_now": 7079.83,
+   "vuln": [
+    {
+     "tick": 26032,
+     "field": "broken",
+     "field_lost": 16,
+     "safe": false,
+     "armed": "none",
+     "fix": "new:MonkeyAp",
+     "applied": 26044,
+     "mode": "hold",
+     "lives_left": 134
+    }
+   ]
+  },
+  {
+   "tick": 26422,
+   "first_tick": 25315,
+   "round": 21,
+   "cost": 3625.0,
+   "rbe": 3785,
+   "reason": "rush",
+   "armed": "none",
+   "reaction_tick": null,
+   "reaction": null,
+   "counter_tick": null,
+   "opp_cash_hi_now": 7870.29,
+   "vuln": [
+    {
+     "tick": 26422,
+     "field": "broken",
+     "field_lost": 14,
+     "safe": false,
+     "armed": "none",
+     "fix": null,
+     "applied": 26434,
+     "mode": "hold",
+     "lives_left": 103
+    }
+   ]
+  }
+ ],
+ "econ": {
+  "0": {
+   "tick": 4,
+   "income": 250,
+   "cash": 650,
+   "board": 0,
+   "lives": 150,
+   "opp_income": 250,
+   "opp_cash": 650
+  },
+  "1": {
+   "tick": 364,
+   "income": 250,
+   "cash": 300,
+   "board": 480,
+   "lives": 150,
+   "opp_income": 250,
+   "opp_cash": 300
+  },
+  "2": {
+   "tick": 1720,
+   "income": 250,
+   "cash": 300,
+   "board": 1080,
+   "lives": 150,
+   "opp_income": 250,
+   "opp_cash": 300
+  },
+  "3": {
+   "tick": 2584,
+   "income": 269,
+   "cash": 408,
+   "board": 1240,
+   "lives": 150,
+   "opp_income": 269,
+   "opp_cash": 408
+  },
+  "4": {
+   "tick": 3736,
+   "income": 290,
+   "cash": 475,
+   "board": 1440,
+   "lives": 150,
+   "opp_income": 290,
+   "opp_cash": 475
+  },
+  "5": {
+   "tick": 5470,
+   "income": 335,
+   "cash": 132,
+   "board": 2040,
+   "lives": 150,
+   "opp_income": 334,
+   "opp_cash": 160
+  },
+  "6": {
+   "tick": 6592,
+   "income": 369,
+   "cash": 132,
+   "board": 2200,
+   "lives": 150,
+   "opp_income": 368,
+   "opp_cash": 161
+  },
+  "7": {
+   "tick": 7744,
+   "income": 388,
+   "cash": 14,
+   "board": 2800,
+   "lives": 150,
+   "opp_income": 389,
+   "opp_cash": 4
+  },
+  "8": {
+   "tick": 9268,
+   "income": 445,
+   "cash": 16,
+   "board": 2960,
+   "lives": 150,
+   "opp_income": 446,
+   "opp_cash": 1
+  },
+  "9": {
+   "tick": 10798,
+   "income": 470,
+   "cash": 1,
+   "board": 3920,
+   "lives": 150,
+   "opp_income": 504,
+   "opp_cash": 11
+  },
+  "10": {
+   "tick": 11752,
+   "income": 485,
+   "cash": 2,
+   "board": 4760,
+   "lives": 150,
+   "opp_income": 535,
+   "opp_cash": 6
+  },
+  "11": {
+   "tick": 12820,
+   "income": 534,
+   "cash": 15,
+   "board": 4960,
+   "lives": 150,
+   "opp_income": 558,
+   "opp_cash": 62
+  },
+  "12": {
+   "tick": 13786,
+   "income": 545,
+   "cash": 159,
+   "board": 5920,
+   "lives": 150,
+   "opp_income": 586,
+   "opp_cash": 1085
+  },
+  "13": {
+   "tick": 14380,
+   "income": 545,
+   "cash": 404,
+   "board": 6160,
+   "lives": 150,
+   "opp_income": 594,
+   "opp_cash": 291
+  },
+  "14": {
+   "tick": 15418,
+   "income": 545,
+   "cash": 139,
+   "board": 7680,
+   "lives": 150,
+   "opp_income": 615,
+   "opp_cash": 3
+  },
+  "15": {
+   "tick": 16864,
+   "income": 557,
+   "cash": 183,
+   "board": 8760,
+   "lives": 150,
+   "opp_income": 720,
+   "opp_cash": 8
+  },
+  "16": {
+   "tick": 17758,
+   "income": 564,
+   "cash": 985,
+   "board": 9320,
+   "lives": 150,
+   "opp_income": 734,
+   "opp_cash": 164
+  },
+  "17": {
+   "tick": 18550,
+   "income": 571,
+   "cash": 287,
+   "board": 10640,
+   "lives": 150,
+   "opp_income": 734,
+   "opp_cash": 1632
+  },
+  "18": {
+   "tick": 19870,
+   "income": 571,
+   "cash": 2572,
+   "board": 10640,
+   "lives": 150,
+   "opp_income": 741,
+   "opp_cash": 387
+  },
+  "19": {
+   "tick": 21340,
+   "income": 547,
+   "cash": 2562,
+   "board": 11200,
+   "lives": 150,
+   "opp_income": 748,
+   "opp_cash": 1986
+  },
+  "20": {
+   "tick": 23224,
+   "income": 547,
+   "cash": 3149,
+   "board": 12920,
+   "lives": 150,
+   "opp_income": 749,
+   "opp_cash": 90
+  },
+  "21": {
+   "tick": 25252,
+   "income": 551,
+   "cash": 497,
+   "board": 17600,
+   "lives": 150,
+   "opp_income": 675,
+   "opp_cash": 1300
+  }
+ },
+ "spend": {
+  "0": {
+   "tower": 600
+  },
+  "1": {
+   "tower": 750
+  },
+  "2": {
+   "tower": 200,
+   "eco_send": 475
+  },
+  "3": {
+   "tower": 250,
+   "eco_send": 525
+  },
+  "4": {
+   "tower": 750,
+   "eco_send": 1117
+  },
+  "5": {
+   "SetTargeting": 0,
+   "tower": 200,
+   "eco_send": 840
+  },
+  "6": {
+   "power:TowerPower_Boost": 0,
+   "power:TrackPower_RedHotSpikes": 0,
+   "tower": 750,
+   "eco_send": 480,
+   "SetTargeting": 0
+  },
+  "7": {
+   "tower": 200,
+   "eco_send": 1422,
+   "power:TowerPower_Boost": 0
+  },
+  "8": {
+   "tower": 1200,
+   "eco_send": 627
+  },
+  "9": {
+   "tower": 1050,
+   "eco_send": 360
+  },
+  "10": {
+   "eco_send": 1240,
+   "tower": 250
+  },
+  "11": {
+   "tower": 1200,
+   "eco_send": 264
+  },
+  "12": {
+   "tower": 300
+  },
+  "13": {
+   "tower": 1900
+  },
+  "14": {
+   "tower": 1350,
+   "power:BloonPower_Boost": 0,
+   "eco_send": 792
+  },
+  "15": {
+   "tower": 700,
+   "eco_send": 180
+  },
+  "16": {
+   "tower": 1650,
+   "eco_send": 180
+  },
+  "17": {},
+  "18": {
+   "attack_send": 1500,
+   "tower": 700
+  },
+  "19": {
+   "tower": 2150,
+   "power:TowerPower_Boost": 0
+  },
+  "20": {
+   "tower": 5850,
+   "eco_send": 90
+  },
+  "21": {
+   "tower": 1650
+  }
+ },
+ "oracle_holes": [
+  {
+   "tick": 19312,
+   "round": 17,
+   "cash": 3100,
+   "planned": 3594,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "target:First",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "40xLeadSpaced1|allout|boost:mid",
+     "cost": 3600,
+     "verdict": "broken",
+     "lost": 12,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    }
+   ]
+  },
+  {
+   "tick": 19552,
+   "round": 17,
+   "cash": 3833,
+   "planned": 3594,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "target:First",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "22xLeadGroup1|allout|boost:first",
+     "cost": 4400,
+     "verdict": "broken",
+     "lost": 13,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "first"
+    },
+    {
+     "plan": "18xZebraSpaced1+11xLeadGroup1|allout|boost:first",
+     "cost": 4450,
+     "verdict": "broken",
+     "lost": 12,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "first"
+    }
+   ]
+  },
+  {
+   "tick": 20272,
+   "round": 18,
+   "cash": 1128,
+   "planned": 1707,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "1xMOABSpaced1|allout",
+     "cost": 1500,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "1xMOABSpaced1|allout|boost:first",
+     "cost": 1500,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "first"
+    }
+   ]
+  },
+  {
+   "tick": 20512,
+   "round": 18,
+   "cash": 1128,
+   "planned": 1707,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "1xMOABSpaced1|allout",
+     "cost": 1500,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "1xMOABSpaced1|allout|boost:first",
+     "cost": 1500,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "first"
+    }
+   ]
+  },
+  {
+   "tick": 20992,
+   "round": 18,
+   "cash": 1238,
+   "planned": 1723,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "1xMOABSpaced1|allout",
+     "cost": 1500,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "1xMOABSpaced1|allout|boost:first",
+     "cost": 1500,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "first"
+    }
+   ]
+  },
+  {
+   "tick": 21232,
+   "round": 18,
+   "cash": 1238,
+   "planned": 1723,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "1xMOABSpaced1|allout",
+     "cost": 1500,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "1xMOABSpaced1|allout|boost:first",
+     "cost": 1500,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "first"
+    }
+   ]
+  },
+  {
+   "tick": 21472,
+   "round": 19,
+   "cash": 1986,
+   "planned": 2585,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "5xZebraSpaced1+1xMOABSpaced1|allout|boost:first",
+     "cost": 2125,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "first"
+    },
+    {
+     "plan": "7xLeadSpaced1+1xMOABSpaced1|allout",
+     "cost": 2130,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "7xLeadSpaced1+1xMOABSpaced1|allout|boost:first",
+     "cost": 2130,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "first"
+    },
+    {
+     "plan": "7xWhiteSpaced1+1xMOABSpaced1|allout|boost:first",
+     "cost": 2130,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "first"
+    }
+   ]
+  },
+  {
+   "tick": 21712,
+   "round": 19,
+   "cash": 2374,
+   "planned": 3446,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "target:First",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "12xZebraSpaced1+1xMOABSpaced1|allout",
+     "cost": 3000,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "17xLeadSpaced1+1xMOABSpaced1|allout",
+     "cost": 3030,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "17xWhiteSpaced1+1xMOABSpaced1|allout",
+     "cost": 3030,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "8xLeadSpaced1+1xMOABSpaced1|allout",
+     "cost": 2220,
+     "verdict": "broken",
+     "lost": 104,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    }
+   ]
+  },
+  {
+   "tick": 21952,
+   "round": 19,
+   "cash": 2284,
+   "planned": 870,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "target:First",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "16xLeadSpaced1+1xMOABSpaced1|allout",
+     "cost": 2940,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "16xWhiteSpaced1+1xMOABSpaced1|allout",
+     "cost": 2940,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "12xZebraSpaced1+1xMOABSpaced1|allout",
+     "cost": 3000,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "33xLeadSpaced1|allout|boost:mid",
+     "cost": 2970,
+     "verdict": "broken",
+     "lost": 6,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    }
+   ]
+  },
+  {
+   "tick": 22024,
+   "round": 19,
+   "cash": 3051,
+   "planned": 1765,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "target:First",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "15xZebraSpaced1+1xMOABSpaced1|allout",
+     "cost": 3375,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "21xLeadSpaced1+1xMOABSpaced1|allout|boost:mid",
+     "cost": 3390,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "21xWhiteSpaced1+1xMOABSpaced1|allout",
+     "cost": 3390,
+     "verdict": "broken",
+     "lost": 104,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    }
+   ]
+  },
+  {
+   "tick": 22264,
+   "round": 19,
+   "cash": 2961,
+   "planned": 1755,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "14xZebraSpaced1+1xMOABSpaced1|allout",
+     "cost": 3250,
+     "verdict": "broken",
+     "lost": 104,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "10xLeadSpaced1+1xMOABSpaced1|allout",
+     "cost": 2400,
+     "verdict": "broken",
+     "lost": 104,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "20xWhiteSpaced1+1xMOABSpaced1|allout",
+     "cost": 3300,
+     "verdict": "broken",
+     "lost": 104,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "20xLeadSpaced1+1xMOABSpaced1|allout|boost:mid",
+     "cost": 3300,
+     "verdict": "broken",
+     "lost": 16,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    }
+   ]
+  },
+  {
+   "tick": 22504,
+   "round": 19,
+   "cash": 3641,
+   "planned": 1779,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "target:First",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "24xLeadSpaced1+1xMOABSpaced1|allout|boost:mid",
+     "cost": 3660,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "24xWhiteSpaced1+1xMOABSpaced1|allout|boost:mid",
+     "cost": 3660,
+     "verdict": "dead",
+     "lost": 150,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "17xZebraSpaced1+1xMOABSpaced1|allout",
+     "cost": 3625,
+     "verdict": "broken",
+     "lost": 104,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "40xLeadSpaced1|allout|boost:mid",
+     "cost": 3600,
+     "verdict": "broken",
+     "lost": 16,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    }
+   ]
+  },
+  {
+   "tick": 23464,
+   "round": 20,
+   "cash": 839,
+   "planned": 1512,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "1xMOABGroup1|allout|boost:first",
+     "cost": 1500,
+     "verdict": "broken",
+     "lost": 104,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "first"
+    },
+    {
+     "plan": "1xMOABGroup1|allout",
+     "cost": 1500,
+     "verdict": "broken",
+     "lost": 12,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    }
+   ]
+  },
+  {
+   "tick": 23704,
+   "round": 20,
+   "cash": 839,
+   "planned": 1512,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "target:First",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "1xMOABGroup1|allout|boost:first",
+     "cost": 1500,
+     "verdict": "broken",
+     "lost": 104,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "first"
+    },
+    {
+     "plan": "1xMOABGroup1|allout",
+     "cost": 1500,
+     "verdict": "broken",
+     "lost": 8,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    }
+   ]
+  },
+  {
+   "tick": 24166,
+   "round": 20,
+   "cash": 2079,
+   "planned": 1436,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "1xBFBSpaced1|allout|boost:first",
+     "cost": 2500,
+     "verdict": "broken",
+     "lost": 15,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "first"
+    },
+    {
+     "plan": "1xBFBSpaced1|allout",
+     "cost": 2500,
+     "verdict": "broken",
+     "lost": 14,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    }
+   ]
+  },
+  {
+   "tick": 24646,
+   "round": 20,
+   "cash": 2839,
+   "planned": 2155,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "1xBFBSpaced1+9xLeadSpaced1|allout|boost:first",
+     "cost": 3310,
+     "verdict": "broken",
+     "lost": 15,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "first"
+    },
+    {
+     "plan": "1xBFBSpaced1+2xLeadSpaced1+c+r|allout|boost:first",
+     "cost": 3213,
+     "verdict": "broken",
+     "lost": 16,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "first"
+    },
+    {
+     "plan": "1xBFBSpaced1+7xZebraSpaced1|allout|boost:first",
+     "cost": 3375,
+     "verdict": "broken",
+     "lost": 16,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "first"
+    },
+    {
+     "plan": "1xBFBSpaced1|allout|boost:first",
+     "cost": 2500,
+     "verdict": "broken",
+     "lost": 18,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "first"
+    },
+    {
+     "plan": "39xLeadSpaced1|allout|boost:first",
+     "cost": 3510,
+     "verdict": "broken",
+     "lost": 15,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "first"
+    }
+   ]
+  },
+  {
+   "tick": 25318,
+   "round": 21,
+   "cash": 1300,
+   "planned": 2580,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "1xMOABGroup1|allout",
+     "cost": 1500,
+     "verdict": "broken",
+     "lost": 18,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "40xPinkSpaced1|allout|boost:mid",
+     "cost": 1680,
+     "verdict": "broken",
+     "lost": 21,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "11xZebraSpaced1+5xLeadSpaced1|allout",
+     "cost": 1825,
+     "verdict": "broken",
+     "lost": 18,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "15xZebraSpaced1|allout",
+     "cost": 1875,
+     "verdict": "broken",
+     "lost": 18,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "21xWhiteSpaced1|allout",
+     "cost": 1890,
+     "verdict": "broken",
+     "lost": 18,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "21xLeadSpaced1|allout|boost:mid",
+     "cost": 1890,
+     "verdict": "broken",
+     "lost": 20,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "mid"
+    }
+   ]
+  },
+  {
+   "tick": 25558,
+   "round": 21,
+   "cash": 1050,
+   "planned": 610,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "1xMOABGroup1|allout",
+     "cost": 1500,
+     "verdict": "broken",
+     "lost": 14,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "10xZebraSpaced1+4xLeadSpaced1|allout",
+     "cost": 1610,
+     "verdict": "broken",
+     "lost": 23,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "13xZebraSpaced1|allout",
+     "cost": 1625,
+     "verdict": "broken",
+     "lost": 23,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "19xLeadSpaced1|allout|boost:mid",
+     "cost": 1710,
+     "verdict": "broken",
+     "lost": 14,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "19xWhiteSpaced1|allout",
+     "cost": 1710,
+     "verdict": "broken",
+     "lost": 16,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "40xPinkSpaced1|allout|boost:mid",
+     "cost": 1680,
+     "verdict": "broken",
+     "lost": 16,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    }
+   ]
+  },
+  {
+   "tick": 25642,
+   "round": 21,
+   "cash": 1735,
+   "planned": 2470,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "4xZebraSpaced1+20xLeadSpaced1|allout|boost:mid",
+     "cost": 2300,
+     "verdict": "broken",
+     "lost": 16,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "4xZebraSpaced1+20xWhiteSpaced1|allout|boost:mid",
+     "cost": 2300,
+     "verdict": "broken",
+     "lost": 16,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "1xMOABGroup1|allout",
+     "cost": 1500,
+     "verdict": "broken",
+     "lost": 21,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "40xPinkSpaced1|allout|boost:mid",
+     "cost": 1680,
+     "verdict": "broken",
+     "lost": 15,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "26xLeadSpaced1|allout|boost:mid",
+     "cost": 2340,
+     "verdict": "broken",
+     "lost": 15,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "26xWhiteSpaced1|allout|boost:mid",
+     "cost": 2340,
+     "verdict": "broken",
+     "lost": 28,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "mid"
+    }
+   ]
+  },
+  {
+   "tick": 25882,
+   "round": 21,
+   "cash": 1360,
+   "planned": 2421,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "22xLeadSpaced1|allout|boost:mid",
+     "cost": 1980,
+     "verdict": "broken",
+     "lost": 15,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "22xWhiteSpaced1|allout|boost:mid",
+     "cost": 1980,
+     "verdict": "broken",
+     "lost": 15,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "40xPinkSpaced1|allout|boost:mid",
+     "cost": 1680,
+     "verdict": "broken",
+     "lost": 14,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "4xZebraSpaced1+17xLeadSpaced1|allout|boost:mid",
+     "cost": 2030,
+     "verdict": "broken",
+     "lost": 20,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "4xZebraSpaced1+17xWhiteSpaced1|allout|boost:mid",
+     "cost": 2030,
+     "verdict": "broken",
+     "lost": 20,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "1xMOABGroup1|allout",
+     "cost": 1500,
+     "verdict": "broken",
+     "lost": 14,
+     "affordable_by_planned": true,
+     "spacing": "allout",
+     "boost": "none"
+    }
+   ]
+  },
+  {
+   "tick": 26032,
+   "round": 21,
+   "cash": 1935,
+   "planned": 1318,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "15xZebraSpaced1+7xLeadSpaced1|allout|boost:mid",
+     "cost": 2505,
+     "verdict": "broken",
+     "lost": 13,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "21xZebraSpaced1|allout|boost:mid",
+     "cost": 2625,
+     "verdict": "broken",
+     "lost": 13,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "40xPinkSpaced1|allout|boost:mid",
+     "cost": 1680,
+     "verdict": "broken",
+     "lost": 13,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "1xBFBSpaced1|allout",
+     "cost": 2500,
+     "verdict": "broken",
+     "lost": 16,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    },
+    {
+     "plan": "29xLeadSpaced1|allout|boost:mid",
+     "cost": 2610,
+     "verdict": "broken",
+     "lost": 16,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "29xWhiteSpaced1|allout|boost:mid",
+     "cost": 2610,
+     "verdict": "broken",
+     "lost": 13,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    }
+   ]
+  },
+  {
+   "tick": 26272,
+   "round": 21,
+   "cash": 1685,
+   "planned": 1270,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "40xPinkSpaced1|allout|boost:mid",
+     "cost": 1680,
+     "verdict": "broken",
+     "lost": 16,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "26xWhiteSpaced1|allout|boost:mid",
+     "cost": 2340,
+     "verdict": "broken",
+     "lost": 16,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "26xLeadSpaced1|allout|boost:mid",
+     "cost": 2340,
+     "verdict": "broken",
+     "lost": 15,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "14xZebraSpaced1+6xLeadSpaced1|allout|boost:mid",
+     "cost": 2290,
+     "verdict": "broken",
+     "lost": 14,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "19xZebraSpaced1|allout|boost:mid",
+     "cost": 2375,
+     "verdict": "broken",
+     "lost": 14,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "1xMOABGroup1|allout",
+     "cost": 1500,
+     "verdict": "broken",
+     "lost": 13,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "none"
+    }
+   ]
+  },
+  {
+   "tick": 26422,
+   "round": 21,
+   "cash": 2276,
+   "planned": 1378,
+   "plans": 32,
+   "forks": 32,
+   "safe": false,
+   "armed": "none",
+   "tolerance": 5,
+   "failing": [
+    {
+     "plan": "40xPinkSpaced1|allout|boost:mid",
+     "cost": 1680,
+     "verdict": "broken",
+     "lost": 23,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "1xBFBSpaced1|allout|boost:first",
+     "cost": 2500,
+     "verdict": "broken",
+     "lost": 23,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "first"
+    },
+    {
+     "plan": "17xZebraSpaced1+8xLeadSpaced1|allout|boost:mid",
+     "cost": 2845,
+     "verdict": "broken",
+     "lost": 23,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "23xZebraSpaced1|allout|boost:mid",
+     "cost": 2875,
+     "verdict": "broken",
+     "lost": 23,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "33xLeadSpaced1|allout|boost:mid",
+     "cost": 2970,
+     "verdict": "broken",
+     "lost": 23,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    },
+    {
+     "plan": "33xWhiteSpaced1|allout|boost:mid",
+     "cost": 2970,
+     "verdict": "broken",
+     "lost": 23,
+     "affordable_by_planned": false,
+     "spacing": "allout",
+     "boost": "mid"
+    }
+   ]
+  }
+ ],
+ "replays": [
+  {
+   "attempt_tick": 21603,
+   "decision_tick": 21598,
+   "round": 19,
+   "label": "7xLeadSpaced1+1xMOABSpaced1|allout|boost:first",
+   "family": "LeadSpaced+MOABSpaced +boost",
+   "n_actions": 9,
+   "end_tick": 25008,
+   "armed_at_decision": "none",
+   "tolerance": 5,
+   "true": {
+    "armed_now": {
+     "lost": 0,
+     "verdict": "unresolved",
+     "leak_tick": null,
+     "death_tick": null,
+     "bought": 8,
+     "rejected": [],
+     "reactions": []
+    },
+    "no_reaction": {
+     "lost": 0,
+     "verdict": "unresolved",
+     "death_tick": null,
+     "bought": 8
+    },
+    "no_rush": {
+     "lost": 0,
+     "verdict": "held"
+    }
+   },
+   "belief": {
+    "armed_now": {
+     "lost": 0,
+     "verdict": "unresolved",
+     "leak_tick": null,
+     "death_tick": null,
+     "bought": 8,
+     "rejected": [],
+     "reactions": []
+    },
+    "no_reaction": {
+     "lost": 0,
+     "verdict": "unresolved",
+     "death_tick": null,
+     "bought": 8
+    },
+    "no_rush": {
+     "lost": 0,
+     "verdict": "held"
+    }
+   },
+   "match_lost_by_end": 0
+  },
+  {
+   "attempt_tick": 24823,
+   "decision_tick": 24820,
+   "round": 20,
+   "label": "1xBFBSpaced1|allout|boost:first",
+   "family": "BFBSpaced +boost",
+   "n_actions": 2,
+   "end_tick": 27234,
+   "armed_at_decision": "target:First",
+   "tolerance": 5,
+   "true": {
+    "armed_now": {
+     "lost": 150,
+     "verdict": "dead",
+     "leak_tick": 26362,
+     "death_tick": 26471,
+     "bought": 1,
+     "rejected": [],
+     "reactions": [
+      "SetTargeting(tower_id=1, mode='First')",
+      "SetTargeting(tower_id=23, mode='First')",
+      "SetTargeting(tower_id=1244, mode='First')",
+      "SetTargeting(tower_id=3318, mode='First')"
+     ]
+    },
+    "no_reaction": {
+     "lost": 150,
+     "verdict": "dead",
+     "death_tick": 26380,
+     "bought": 1
+    },
+    "no_rush": {
+     "lost": 0,
+     "verdict": "held"
+    }
+   },
+   "belief": {
+    "armed_now": {
+     "lost": 150,
+     "verdict": "dead",
+     "leak_tick": 26362,
+     "death_tick": 26471,
+     "bought": 1,
+     "rejected": [],
+     "reactions": [
+      "SetTargeting(tower_id=1, mode='First')",
+      "SetTargeting(tower_id=23, mode='First')",
+      "SetTargeting(tower_id=1244, mode='First')",
+      "SetTargeting(tower_id=3318, mode='First')"
+     ]
+    },
+    "no_reaction": {
+     "lost": 150,
+     "verdict": "dead",
+     "death_tick": 26380,
+     "bought": 1
+    },
+    "no_rush": {
+     "lost": 0,
+     "verdict": "held"
+    }
+   },
+   "match_lost_by_end": 149
+  },
+  {
+   "attempt_tick": 25005,
+   "decision_tick": 25000,
+   "round": 20,
+   "label": "5xZebraSpaced1|allout",
+   "family": "ZebraSpaced",
+   "n_actions": 5,
+   "end_tick": 27857,
+   "armed_at_decision": "none",
+   "tolerance": 5,
+   "true": {
+    "armed_now": {
+     "lost": 150,
+     "verdict": "dead",
+     "leak_tick": 26286,
+     "death_tick": 26427,
+     "bought": 5,
+     "rejected": [],
+     "reactions": []
+    },
+    "no_reaction": {
+     "lost": 150,
+     "verdict": "dead",
+     "death_tick": 26427,
+     "bought": 5
+    },
+    "no_rush": {
+     "lost": 107,
+     "verdict": "held"
+    }
+   },
+   "belief": {
+    "armed_now": {
+     "lost": 0,
+     "verdict": "held",
+     "leak_tick": null,
+     "death_tick": null,
+     "bought": 5,
+     "rejected": [],
+     "reactions": []
+    },
+    "no_reaction": {
+     "lost": 0,
+     "verdict": "held",
+     "death_tick": null,
+     "bought": 5
+    },
+    "no_rush": {
+     "lost": 0,
+     "verdict": "held"
+    }
+   },
+   "match_lost_by_end": 149
+  },
+  {
+   "attempt_tick": 25852,
+   "decision_tick": 25846,
+   "round": 21,
+   "label": "14xZebraSpaced1+6xWhiteSpaced1|allout|boost:mid",
+   "family": "ZebraSpaced+WhiteSpaced +boost",
+   "n_actions": 8,
+   "end_tick": 28900,
+   "armed_at_decision": "none",
+   "tolerance": 5,
+   "true": {
+    "armed_now": {
+     "lost": 150,
+     "verdict": "dead",
+     "leak_tick": 26344,
+     "death_tick": 26463,
+     "bought": 7,
+     "rejected": [],
+     "reactions": []
+    },
+    "no_reaction": {
+     "lost": 150,
+     "verdict": "dead",
+     "death_tick": 26463,
+     "bought": 7
+    },
+    "no_rush": {
+     "lost": 117,
+     "verdict": "held"
+    }
+   },
+   "belief": {
+    "armed_now": {
+     "lost": 150,
+     "verdict": "dead",
+     "leak_tick": 26389,
+     "death_tick": 26469,
+     "bought": 7,
+     "rejected": [],
+     "reactions": []
+    },
+    "no_reaction": {
+     "lost": 150,
+     "verdict": "dead",
+     "death_tick": 26469,
+     "bought": 7
+    },
+    "no_rush": {
+     "lost": 84,
+     "verdict": "held"
+    }
+   },
+   "match_lost_by_end": 149
+  }
+ ],
+ "br_kill_actions": [
+  {
+   "tick": 21614,
+   "round": 19,
+   "label": "7xLeadSpaced1+1xMOABSpaced1|allout|boost:first",
+   "action": "ActivatePower(power='BloonPower_Boost', x=None, y=None, target_tower_id=None)"
+  },
+  {
+   "tick": 21614,
+   "round": 19,
+   "label": "7xLeadSpaced1+1xMOABSpaced1|allout|boost:first",
+   "action": "SendBloons(bloonset='LeadSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 21621,
+   "round": 19,
+   "label": "7xLeadSpaced1+1xMOABSpaced1|allout|boost:first",
+   "action": "SendBloons(bloonset='LeadSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 21628,
+   "round": 19,
+   "label": "7xLeadSpaced1+1xMOABSpaced1|allout|boost:first",
+   "action": "SendBloons(bloonset='LeadSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 21635,
+   "round": 19,
+   "label": "7xLeadSpaced1+1xMOABSpaced1|allout|boost:first",
+   "action": "SendBloons(bloonset='LeadSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 21873,
+   "round": 19,
+   "label": "7xLeadSpaced1+1xMOABSpaced1|allout|boost:first",
+   "action": "SendBloons(bloonset='LeadSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 22118,
+   "round": 19,
+   "label": "7xLeadSpaced1+1xMOABSpaced1|allout|boost:first",
+   "action": "SendBloons(bloonset='LeadSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 22363,
+   "round": 19,
+   "label": "7xLeadSpaced1+1xMOABSpaced1|allout|boost:first",
+   "action": "SendBloons(bloonset='LeadSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 22608,
+   "round": 19,
+   "label": "7xLeadSpaced1+1xMOABSpaced1|allout|boost:first",
+   "action": "SendBloons(bloonset='MOABSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 24834,
+   "round": 20,
+   "label": "1xBFBSpaced1|allout|boost:first",
+   "action": "ActivatePower(power='BloonPower_Boost', x=None, y=None, target_tower_id=None)"
+  },
+  {
+   "tick": 24834,
+   "round": 20,
+   "label": "1xBFBSpaced1|allout|boost:first",
+   "action": "SendBloons(bloonset='BFBSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 25016,
+   "round": 20,
+   "label": "5xZebraSpaced1|allout",
+   "action": "SendBloons(bloonset='ZebraSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 25023,
+   "round": 20,
+   "label": "5xZebraSpaced1|allout",
+   "action": "SendBloons(bloonset='ZebraSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 25030,
+   "round": 20,
+   "label": "5xZebraSpaced1|allout",
+   "action": "SendBloons(bloonset='ZebraSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 25331,
+   "round": 21,
+   "label": "5xZebraSpaced1|allout",
+   "action": "SendBloons(bloonset='ZebraSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 25457,
+   "round": 21,
+   "label": "5xZebraSpaced1|allout",
+   "action": "SendBloons(bloonset='ZebraSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 25863,
+   "round": 21,
+   "label": "14xZebraSpaced1+6xWhiteSpaced1|allout|boost:mid",
+   "action": "SendBloons(bloonset='ZebraSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 25870,
+   "round": 21,
+   "label": "14xZebraSpaced1+6xWhiteSpaced1|allout|boost:mid",
+   "action": "SendBloons(bloonset='ZebraSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 25877,
+   "round": 21,
+   "label": "14xZebraSpaced1+6xWhiteSpaced1|allout|boost:mid",
+   "action": "SendBloons(bloonset='ZebraSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 25982,
+   "round": 21,
+   "label": "14xZebraSpaced1+6xWhiteSpaced1|allout|boost:mid",
+   "action": "SendBloons(bloonset='ZebraSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 26108,
+   "round": 21,
+   "label": "14xZebraSpaced1+6xWhiteSpaced1|allout|boost:mid",
+   "action": "SendBloons(bloonset='ZebraSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 26241,
+   "round": 21,
+   "label": "14xZebraSpaced1+6xWhiteSpaced1|allout|boost:mid",
+   "action": "SendBloons(bloonset='ZebraSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 26367,
+   "round": 21,
+   "label": "14xZebraSpaced1+6xWhiteSpaced1|allout|boost:mid",
+   "action": "SendBloons(bloonset='ZebraSpaced1', camo=False, regrow=False)"
+  },
+  {
+   "tick": 26500,
+   "round": 21,
+   "label": "14xZebraSpaced1+6xWhiteSpaced1|allout|boost:mid",
+   "action": "SendBloons(bloonset='ZebraSpaced1', camo=False, regrow=False)"
+  }
+ ],
+ "vuln_reports": {
+  "n": 110,
+  "exhausted": 45,
+  "exhausted_unsafe_hidden": 9
+ },
+ "bot_orders_all": [
+  "t2296 r2 rush-event rush RedGroup1+RedGroup1+RedGroup1 $275 (first spawn t1740)",
+  "t2896 r3 rush-event rush RedGroup1+RedGroup1+RedGroup1 $550 (first spawn t1740)",
+  "t3502 r3 rush-event rush RedGroup1+RedGroup1+RedGroup1 $825 (first spawn t1740)",
+  "t3772 r4 accept-leak 20xPinkSpaced1|allout -27 lives within tolerance 35+0: no defence bought for it",
+  "t4012 r4 accept-leak 14xPinkSpaced1|allout|boost:mid -11 lives within tolerance 35+0: no defence bought for it",
+  "t4036 r4 rush-event rush RedGroup1+BlueGroup1+BlueGroup1 $1084 (first spawn t1740)",
+  "t4048 r4 accept-leak 12xPinkSpaced1|allout|boost:first -14 lives within tolerance 35+0: no defence bought for it",
+  "t4306 r4 accept-leak 13xPinkSpaced1|allout|boost:first -14 lives within tolerance 35+0: no defence bought for it",
+  "t4546 r4 accept-leak 10xPinkSpaced1|allout|boost:first -1 lives within tolerance 35+0: no defence bought for it",
+  "t4756 r4 rush-event rush BlueGroup1+BlueGroup1+BlueGroup1 $294 (first spawn t4344)",
+  "t4768 r4 accept-leak 15xPinkSpaced1|allout|boost:first -21 lives within tolerance 35+0: no defence bought for it",
+  "t5026 r4 accept-leak 10xPinkSpaced1|allout|boost:mid -8 lives within tolerance 35+0: no defence bought for it",
+  "t5110 r4 rush-event rush BlueGroup1+BlueGroup1+BlueGroup1 $588 (first spawn t4344)",
+  "t5122 r4 accept-leak 16xPinkSpaced1|allout|boost:first -34 lives within tolerance 35+0: no defence bought for it",
+  "t5380 r4 accept-leak 11xPinkSpaced1|allout|boost:first -6 lives within tolerance 35+0: no defence bought for it",
+  "t5434 r4 rush-event rush BlueGroup1+BlueGroup1+BlueGroup1 $882 (first spawn t4344)",
+  "t5446 r4 accept-leak 17xPinkSpaced1|allout|boost:mid -22 lives within tolerance 35+0: no defence bought for it",
+  "t5704 r5 accept-leak 13xPinkSpaced1|allout|boost:mid -6 lives within tolerance 35+0: no defence bought for it",
+  "t5704 r5 react trigger rbe=108 leak=False",
+  "t5704 r5 react issue SetTargeting,SetTargeting,SetTargeting",
+  "t5878 r5 rush-event rush BlueGroup1+BlueGroup1+BlueGroup1 $1176 (first spawn t4344)",
+  "t5890 r5 accept-leak 14xPinkSpaced1|allout|boost:mid -12 lives within tolerance 35+0: no defence bought for it",
+  "t6148 r5 accept-leak 11xPinkSpaced1|allout|boost:mid -7 lives within tolerance 35+0: no defence bought for it",
+  "t6280 r5 rush-event rush BlueGroup1+BlueGroup1+BlueGroup1 $1470 (first spawn t4344)",
+  "t6292 r5 accept-leak 16xPinkSpaced1|allout|boost:mid -6 lives within tolerance 35+0: no defence bought for it",
+  "t6550 r5 accept-leak 19xPinkSpaced1|allout|boost:first -10 lives within tolerance 35+0: no defence bought for it",
+  "t6598 r6 rush-event rush BlueGroup1+BlueGroup1+BlueGroup1 $1764 (first spawn t4344)",
+  "t6610 r6 accept-leak 12xBlackSpaced1|allout|boost:first -14 lives within tolerance 35+0: no defence bought for it",
+  "t6610 r6 react trigger rbe=132 leak=False",
+  "t6610 r6 react issue ActivatePower,ActivatePower",
+  "t6868 r6 accept-leak 11xBlackSpaced1|allout|boost:first -23 lives within tolerance 35+0: no defence bought for it",
+  "t7108 r6 accept-leak 12xBlackSpaced1+6xPinkSpaced1|allout|boost:first -33 lives within tolerance 35+0: no defence bought for it",
+  "t7108 r6 defend plan:9 $250",
+  "t7348 r6 accept-leak 13xBlackSpaced1|allout|boost:first -35 lives within tolerance 35+0: no defence bought for it",
+  "t7702 r6 react trigger rbe=105 leak=False",
+  "t7702 r6 react issue SetTargeting",
+  "t7702 r6 rush-event trigger GreenGroup1+GreenGroup1+GreenGroup1 $300 (first spawn t7582)",
+  "t7714 r6 accept-leak 9xBlackSpaced1+4xPinkSpaced1|allout|boost:first -34 lives within tolerance 35+0: no defence bought for it",
+  "t7714 r6 react issue ActivatePower",
+  "t7972 r7 accept-leak 14xBlackSpaced1|allout|boost:first -35 lives within tolerance 35+0: no defence bought for it",
+  "t8212 r7 accept-leak 11xBlackSpaced1|allout|boost:first -10 lives within tolerance 35+0: no defence bought for it",
+  "t8452 r7 accept-leak 14xBlackSpaced1|allout|boost:first -17 lives within tolerance 35+0: no defence bought for it",
+  "t8482 r7 rush-event rush GreenGroup1+GreenGroup1+BlueGroup1 $402 (first spawn t8303)",
+  "t8494 r7 accept-leak 13xBlackSpaced1|allout|boost:first -20 lives within tolerance 35+0: no defence bought for it",
+  "t8752 r7 accept-leak 11xBlackSpaced1+5xPinkSpaced1|allout|boost:first -28 lives within tolerance 35+0: no defence bought for it",
+  "t8752 r7 react trigger rbe=147 leak=False",
+  "t8752 r7 react issue ActivatePower",
+  "t8848 r7 rush-event rush GreenGroup1+GreenGroup1+BlueGroup1 $804 (first spawn t8303)",
+  "t8860 r7 accept-leak 14xBlackSpaced1|allout|boost:first -20 lives within tolerance 35+0: no defence bought for it",
+  "t9118 r7 accept-leak 12xBlackSpaced1+5xPinkSpaced1|allout|boost:first -28 lives within tolerance 35+0: no defence bought for it",
+  "t9118 r7 defend plan:11+12 $900",
+  "t9202 r7 rush-event rush GreenGroup1+GreenGroup1+GreenGroup1 $1224 (first spawn t8303)",
+  "t9214 r7 accept-leak 11xBlackSpaced1+5xBlueGroup1|allout|boost:first -30 lives within tolerance 35+0: no defence bought for it",
+  "t9472 r8 accept-leak 8xBlackSpaced1+2xWhiteSpaced1+r|allout|boost:first -22 lives within tolerance 35+0: no defence bought for it",
+  "t9472 r8 defend new:Bloonchi $600",
+  "t9712 r8 accept-leak 23xPinkSpaced1|allout|boost:first -12 lives within tolerance 35+0: no defence bought for it",
+  "t9856 r8 rush-event rush YellowGroup1+YellowGroup1+YellowGroup1 $450 (first spawn t9743)",
+  "t9868 r8 defend up:Bloonc#1.1->21 $300",
+  "t10126 r8 accept-leak 37xPinkSpaced1|allout|boost:first -19 lives within tolerance 35+0: no defence bought for it",
+  "t10126 r8 defend up:Monkey#1244.0->21 $1200",
+  "t10366 r8 accept-leak 26xPinkSpaced1|allout|boost:first -4 lives within tolerance 35+0: no defence bought for it",
+  "t10366 r8 defend plan:12 $500",
+  "t10606 r8 accept-leak 14xBlackSpaced1+1xWhiteSpaced1+r|allout|boost:first -34 lives within tolerance 35+0: no defence bought for it",
+  "t10606 r8 defend up:Monkey#6064.0->10 $200",
+  "t10606 r8 rush-event rush YellowGroup1+YellowGroup1+BlueGroup1 $492 (first spawn t10464)",
+  "t10618 r8 accept-leak 27xPinkSpaced1|allout|boost:first -2 lives within tolerance 35+0: no defence bought for it",
+  "t10876 r9 accept-leak 16xBlackSpaced1+2xWhiteSpaced1+r|allout|boost:first -26 lives within tolerance 35+0: no defence bought for it",
+  "t10876 r9 defend up:Bloonc#1.1->22 $450",
+  "t11116 r9 defend new:Bloonchi $600",
+  "t11356 r9 accept-leak 14xBlackSpaced1+1xWhiteSpaced1+r|allout|boost:first -28 lives within tolerance 35+0: no defence bought for it",
+  "t11596 r9 accept-leak 13xWhiteSpaced1|allout|boost:first -6 lives within tolerance 35+0: no defence bought for it",
+  "t11680 r9 rush-event rush YellowGroup1+YellowGroup1+GreenGroup1 $510 (first spawn t11542)",
+  "t11950 r10 accept-leak 28xBlackSpaced1|allout|boost:first -8 lives within tolerance 15+0: no defence bought for it",
+  "t11950 r10 defend up:Bloonc#6797.0->10 $250",
+  "t12190 r10 accept-leak 7xWhiteSpaced1+r|allout|boost:first -10 lives within tolerance 15+0: no defence bought for it",
+  "t12430 r10 accept-leak 8xWhiteSpaced1+r|allout|boost:first -10 lives within tolerance 15+0: no defence bought for it",
+  "t12910 r11 accept-leak 14xWhiteGroup1|allout|boost:first -9 lives within tolerance 15+6: no defence bought for it",
+  "t12910 r11 defend new:MonkeyAp $500",
+  "t13150 r11 accept-leak 10xZebraSpaced1|allout|boost:first -3 lives within tolerance 15+0: no defence bought for it",
+  "t13192 r11 rush-event rush PinkGroup1+PinkGroup1+YellowGroup1 $615 (first spawn t13115)",
+  "t13204 r11 accept-leak 10xWhiteGroup1|allout|boost:first -7 lives within tolerance 15+0: no defence bought for it",
+  "t13462 r11 accept-leak 11xZebraSpaced1|allout|boost:first -9 lives within tolerance 15+0: no defence bought for it",
+  "t13462 r11 defend up:Monkey#8039.0->10 $200",
+  "t13702 r11 accept-leak 8xZebraSpaced1+2xLeadSpaced1+r|allout|boost:first -11 lives within tolerance 15+0: no defence bought for it",
+  "t13702 r11 defend up:Monkey#8039.0->10 $200",
+  "t13942 r12 defend plan:17 $1200",
+  "t14182 r12 accept-leak 11xZebraSpaced1|allout|boost:first -17 lives within tolerance 15+16: no defence bought for it",
+  "t14182 r12 defend up:Bloonc#6797.1->11 $300",
+  "t14422 r13 defend up:Bloonc#6797.1->12 $450",
+  "t14662 r13 accept-leak 12xZebraSpaced1+5xLeadSpaced1|allout|boost:first -9 lives within tolerance 5+6: no defence bought for it",
+  "t14662 r13 defend plan:17 $1200",
+  "t14902 r13 accept-leak 8xZebraSpaced1+3xLeadSpaced1|allout|boost:first -9 lives within tolerance 5+6: no defence bought for it",
+  "t14902 r13 defend up:Monkey#8039.1->11 $250",
+  "t15142 r13 accept-leak 15xLeadSpaced1|allout|boost:first -12 lives within tolerance 5+6: no defence bought for it",
+  "t15142 r13 defend new:MonkeyAp $500",
+  "t15382 r13 defend up:Monkey#1244.1->22 $500",
+  "t15580 r14 rush-event rush PinkGroup1+PinkGroup1+YellowGroup1 $615 (first spawn t15502)",
+  "t15934 r14 rush-event rush PinkGroup1+PinkGroup1+PinkGroup1 $630 (first spawn t15859)",
+  "t16318 r14 rush-event rush PinkGroup1+PinkGroup1+BlueGroup1 $672 (first spawn t16223)",
+  "t16672 r14 rush-event rush PinkGroup1+PinkGroup1+GreenGroup1 $690 (first spawn t16580)",
+  "t17182 r15 accept-leak 20xZebraSpaced1|allout|boost:first -4 lives within tolerance 5+0: no defence bought for it",
+  "t17902 r16 accept-leak 22xLeadSpaced1+15xPinkSpaced1|allout|boost:first -9 lives within tolerance 5+8: no defence bought for it",
+  "t20542 r18 defend new:MonkeyAp $500",
+  "t21262 r18 defend up:Monkey#15128.0->10 $200",
+  "t21502 r19 defend new:MonkeyAp $500",
+  "t21742 r19 accept-leak 34xZebraSpaced1|allout -1 lives within tolerance 5+0: no defence bought for it",
+  "t22024 r19 react trigger rbe=92 leak=False",
+  "t22024 r19 react issue ActivatePower",
+  "t22024 r19 rush-event trigger LeadSpaced1+LeadSpaced1 $180 (first spawn t21777)",
+  "t22036 r19 defend up:Bloonc#6797.0->22 $400",
+  "t22294 r19 defend new:MonkeyAp $500",
+  "t22534 r19 defend new:MonkeyAp $500",
+  "t23014 r19 defend up:Monkey#16629.1->01 $250",
+  "t23254 r20 defend plan:24 $4000",
+  "t23494 r20 accept-leak 19xZebraSpaced1|allout|boost:first -4 lives within tolerance 5+0: no defence bought for it",
+  "t23926 r20 rush-event rush MOABSpaced1 $1500 (first spawn t23922)",
+  "t23938 r20 accept-leak 2xCeramicSpaced1+c+r|allout|boost:first -3 lives within tolerance 5+0: no defence bought for it",
+  "t23938 r20 defend up:Monkey#18024.0->10 $200",
+  "t24676 r20 defend up:Monkey#18576.0->10 $200",
+  "t24916 r20 defend up:Monkey#16629.0->11 $200",
+  "t25156 r20 defend up:Monkey#18024.1->11 $250",
+  "t25318 r21 rush-event rush BFBSpaced1 $2500 (first spawn t25315)",
+  "t25588 r21 defend up:Monkey#15128.1->11 $250",
+  "t25642 r21 rush-event rush ZebraSpaced1+ZebraSpaced1+ZebraSpaced1 $2875 (first spawn t25315)",
+  "t25654 r21 defend up:Monkey#18576.1->11 $250",
+  "t25912 r21 defend up:Bloonc#10201.1->22 $450",
+  "t26032 r21 rush-event rush ZebraSpaced1+ZebraSpaced1+ZebraSpaced1 $3250 (first spawn t25315)",
+  "t26044 r21 defend new:MonkeyAp $500",
+  "t26302 r21 defend up:Monkey#16629.0->11 $200",
+  "t26422 r21 rush-event rush ZebraSpaced1+ZebraSpaced1+ZebraSpaced1 $3625 (first spawn t25315)"
+ ],
+ "rows": [
+  {
+   "tick": 16864,
+   "round": 15,
+   "who": "bot",
+   "lives": 150,
+   "cash": 183,
+   "income": 557,
+   "kind": "sample",
+   "text": "",
+   "true_cash": 8,
+   "true_income": 720,
+   "planned": 882,
+   "worst_case": 2642,
+   "belief_cash": [
+    0,
+    2311
+   ],
+   "belief_wealth": [
+    0,
+    2311
+   ],
+   "belief_income": [
+    687,
+    846
+   ],
+   "lenient": 882
+  },
+  {
+   "tick": 16912,
+   "round": 15,
+   "who": "bot",
+   "lives": 150,
+   "cash": 183,
+   "income": 557,
+   "kind": "think-threat",
+   "text": "armed none; safe",
+   "forks": 12,
+   "true_cash": 8,
+   "true_income": 720,
+   "planned": 882,
+   "worst_case": 2642,
+   "belief_cash": [
+    0,
+    2311
+   ],
+   "belief_wealth": [
+    0,
+    2311
+   ],
+   "belief_income": [
+    687,
+    846
+   ],
+   "lenient": 882,
+   "vuln": {
+    "opp_cash": 881.94,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": true,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 12,
+    "plans": 12,
+    "max_plan_cost": 1710.0,
+    "families": [
+     "10xZebraSpaced1+10xPinkSpaced1",
+     "10xZebraSpaced1+4xLeadSpaced1",
+     "13xZebraSpaced1",
+     "14xLeadSpaced1+10xPinkSpaced1",
+     "19xLeadSpaced1",
+     "1xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "4xLeadSpaced1+c+r",
+     "6xZebraSpaced1+9xLeadSpaced1",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 11,
+    "never_held": null
+   },
+   "judged": {
+    "evaluated": 12,
+    "plans_total": 12,
+    "exhausted": false
+   },
+   "oracle": {
+    "cash": 8,
+    "planned": 882,
+    "plans": 32,
+    "forks": 30,
+    "safe": true,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": []
+   }
+  },
+  {
+   "tick": 17081,
+   "round": 15,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (20 forks, 2 pruned, 0 unresolved, exhausted)",
+   "br_cash": 728,
+   "forks": 20
+  },
+  {
+   "tick": 17152,
+   "round": 15,
+   "who": "bot",
+   "lives": 150,
+   "cash": 250,
+   "income": 561,
+   "kind": "think-threat",
+   "text": "armed target:First; safe",
+   "forks": 16,
+   "true_cash": 728,
+   "true_income": 720,
+   "planned": 1764,
+   "worst_case": 3533,
+   "belief_cash": [
+    0,
+    3121
+   ],
+   "belief_wealth": [
+    0,
+    3121
+   ],
+   "belief_income": [
+    687,
+    846
+   ],
+   "lenient": 1764,
+   "vuln": {
+    "opp_cash": 1763.87,
+    "tolerance": 5,
+    "armed": "target:First",
+    "safe": true,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 16,
+    "plans": 12,
+    "max_plan_cost": 2610.0,
+    "families": [
+     "10xZebraSpaced1+14xLeadSpaced1",
+     "15xZebraSpaced1+15xPinkSpaced1",
+     "15xZebraSpaced1+7xLeadSpaced1",
+     "20xZebraSpaced1",
+     "21xLeadSpaced1+15xPinkSpaced1",
+     "29xLeadSpaced1",
+     "2xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "7xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 11,
+    "never_held": null
+   },
+   "judged": {
+    "evaluated": 12,
+    "plans_total": 12,
+    "exhausted": false
+   },
+   "oracle": {
+    "cash": 728,
+    "planned": 1764,
+    "plans": 32,
+    "forks": 30,
+    "safe": true,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": []
+   }
+  },
+  {
+   "tick": 17182,
+   "round": 15,
+   "who": "bot",
+   "lives": 150,
+   "cash": 250,
+   "income": 561,
+   "kind": "order",
+   "text": "t17182 r15 accept-leak 20xZebraSpaced1|allout|boost:first -4 lives within tolerance 5+0: no defence bought for it",
+   "true_cash": 728,
+   "true_income": 720,
+   "planned": 1764,
+   "worst_case": 3533,
+   "belief_cash": [
+    0,
+    3121
+   ],
+   "belief_wealth": [
+    0,
+    3121
+   ],
+   "belief_income": [
+    687,
+    846
+   ],
+   "lenient": 1764
+  },
+  {
+   "tick": 17392,
+   "round": 15,
+   "who": "bot",
+   "lives": 150,
+   "cash": 421,
+   "income": 564,
+   "kind": "think-threat",
+   "text": "armed none; safe",
+   "forks": 12,
+   "true_cash": 67,
+   "true_income": 727,
+   "planned": 890,
+   "worst_case": 2915,
+   "belief_cash": [
+    0,
+    2559
+   ],
+   "belief_wealth": [
+    0,
+    2559
+   ],
+   "belief_income": [
+    695,
+    854
+   ],
+   "lenient": 890,
+   "vuln": {
+    "opp_cash": 890.22,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": true,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 12,
+    "plans": 12,
+    "max_plan_cost": 1710.0,
+    "families": [
+     "10xZebraSpaced1+10xPinkSpaced1",
+     "10xZebraSpaced1+4xLeadSpaced1",
+     "13xZebraSpaced1",
+     "14xLeadSpaced1+10xPinkSpaced1",
+     "19xLeadSpaced1",
+     "1xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "4xLeadSpaced1+c+r",
+     "6xZebraSpaced1+9xLeadSpaced1",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 11,
+    "never_held": null
+   },
+   "judged": {
+    "evaluated": 12,
+    "plans_total": 12,
+    "exhausted": false
+   },
+   "oracle": {
+    "cash": 67,
+    "planned": 890,
+    "plans": 32,
+    "forks": 31,
+    "safe": true,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": []
+   }
+  },
+  {
+   "tick": 17392,
+   "round": 15,
+   "who": "bot",
+   "lives": 150,
+   "cash": 421,
+   "income": 564,
+   "kind": "think-kill",
+   "text": "none (24 forks, 0 pruned, 0 unresolved, exhausted)",
+   "forks": 24,
+   "true_cash": 67,
+   "true_income": 727,
+   "planned": 890,
+   "worst_case": 2915,
+   "belief_cash": [
+    0,
+    2559
+   ],
+   "belief_wealth": [
+    0,
+    2559
+   ],
+   "belief_income": [
+    695,
+    854
+   ],
+   "lenient": 890
+  },
+  {
+   "tick": 17632,
+   "round": 15,
+   "who": "bot",
+   "lives": 150,
+   "cash": 421,
+   "income": 564,
+   "kind": "sample",
+   "text": "",
+   "true_cash": 67,
+   "true_income": 727,
+   "planned": 890,
+   "worst_case": 2915,
+   "belief_cash": [
+    0,
+    2559
+   ],
+   "belief_wealth": [
+    0,
+    2559
+   ],
+   "belief_income": [
+    695,
+    854
+   ],
+   "lenient": 890
+  },
+  {
+   "tick": 17752,
+   "round": 15,
+   "who": "bot",
+   "lives": 150,
+   "cash": 985,
+   "income": 564,
+   "kind": "think-kill",
+   "text": "none (18 forks, 1 pruned, 0 unresolved, exhausted)",
+   "forks": 18,
+   "true_cash": 164,
+   "true_income": 734,
+   "planned": 1797,
+   "worst_case": 3137,
+   "belief_cash": [
+    0,
+    2761
+   ],
+   "belief_wealth": [
+    0,
+    2761
+   ],
+   "belief_income": [
+    702,
+    861
+   ],
+   "lenient": 1797
+  },
+  {
+   "tick": 17872,
+   "round": 16,
+   "who": "bot",
+   "lives": 150,
+   "cash": 985,
+   "income": 564,
+   "kind": "think-threat",
+   "text": "armed target:First; safe",
+   "forks": 12,
+   "true_cash": 164,
+   "true_income": 734,
+   "planned": 1797,
+   "worst_case": 3137,
+   "belief_cash": [
+    0,
+    2761
+   ],
+   "belief_wealth": [
+    0,
+    2761
+   ],
+   "belief_income": [
+    702,
+    861
+   ],
+   "lenient": 1797,
+   "vuln": {
+    "opp_cash": 1796.99,
+    "tolerance": 5,
+    "armed": "target:First",
+    "safe": true,
+    "baseline_lost": 8,
+    "rush_event": null,
+    "forks": 12,
+    "plans": 10,
+    "max_plan_cost": 2625.0,
+    "families": [
+     "10xZebraSpaced1+14xLeadSpaced1",
+     "15xZebraSpaced1+15xPinkSpaced1",
+     "15xZebraSpaced1+7xLeadSpaced1",
+     "21xZebraSpaced1",
+     "22xLeadSpaced1+15xPinkSpaced1",
+     "29xLeadSpaced1",
+     "2xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "7xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 9,
+    "never_held": [
+     "baseline",
+     8
+    ]
+   },
+   "judged": {
+    "evaluated": 9,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 164,
+    "planned": 1797,
+    "plans": 32,
+    "forks": 31,
+    "safe": true,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": []
+   }
+  },
+  {
+   "tick": 17902,
+   "round": 16,
+   "who": "bot",
+   "lives": 150,
+   "cash": 985,
+   "income": 564,
+   "kind": "order",
+   "text": "t17902 r16 accept-leak 22xLeadSpaced1+15xPinkSpaced1|allout|boost:first -9 lives within tolerance 5+8: no defence bought for it",
+   "true_cash": 164,
+   "true_income": 734,
+   "planned": 1797,
+   "worst_case": 3137,
+   "belief_cash": [
+    0,
+    2761
+   ],
+   "belief_wealth": [
+    0,
+    2761
+   ],
+   "belief_income": [
+    702,
+    861
+   ],
+   "lenient": 1797
+  },
+  {
+   "tick": 17932,
+   "round": 16,
+   "who": "bot",
+   "lives": 150,
+   "cash": 985,
+   "income": 564,
+   "kind": "think-kill",
+   "text": "fragile (17 forks, 0 pruned, 0 unresolved, exhausted)",
+   "forks": 17,
+   "true_cash": 164,
+   "true_income": 734,
+   "planned": 1797,
+   "worst_case": 3137,
+   "belief_cash": [
+    0,
+    2761
+   ],
+   "belief_wealth": [
+    0,
+    2761
+   ],
+   "belief_income": [
+    702,
+    861
+   ],
+   "lenient": 1797
+  },
+  {
+   "tick": 18112,
+   "round": 16,
+   "who": "bot",
+   "lives": 150,
+   "cash": 259,
+   "income": 568,
+   "kind": "think-threat",
+   "text": "armed none; safe",
+   "forks": 11,
+   "true_cash": 898,
+   "true_income": 734,
+   "planned": 2695,
+   "worst_case": 4044,
+   "belief_cash": [
+    0,
+    3586
+   ],
+   "belief_wealth": [
+    0,
+    3586
+   ],
+   "belief_income": [
+    702,
+    861
+   ],
+   "lenient": 2695,
+   "vuln": {
+    "opp_cash": 2695.49,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": true,
+    "baseline_lost": 6,
+    "rush_event": null,
+    "forks": 11,
+    "plans": 11,
+    "max_plan_cost": 3510.0,
+    "families": [
+     "14xZebraSpaced1+19xLeadSpaced1",
+     "20xZebraSpaced1+20xPinkSpaced1",
+     "21xZebraSpaced1+9xLeadSpaced1",
+     "23xLeadSpaced1+16xPinkSpaced1",
+     "28xZebraSpaced1",
+     "2xCeramicSpaced1+c+r",
+     "39xLeadSpaced1",
+     "40xPinkSpaced1",
+     "9xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 10,
+    "never_held": [
+     "baseline",
+     6
+    ]
+   },
+   "judged": {
+    "evaluated": 10,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 898,
+    "planned": 2695,
+    "plans": 32,
+    "forks": 30,
+    "safe": true,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": []
+   }
+  },
+  {
+   "tick": 18173,
+   "round": 16,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (19 forks, 2 pruned, 0 unresolved, exhausted)",
+   "br_cash": 898,
+   "forks": 19
+  },
+  {
+   "tick": 18352,
+   "round": 16,
+   "who": "bot",
+   "lives": 150,
+   "cash": 259,
+   "income": 568,
+   "kind": "sample",
+   "text": "",
+   "true_cash": 898,
+   "true_income": 734,
+   "planned": 2695,
+   "worst_case": 4044,
+   "belief_cash": [
+    0,
+    3586
+   ],
+   "belief_wealth": [
+    0,
+    3586
+   ],
+   "belief_income": [
+    702,
+    861
+   ],
+   "lenient": 2695
+  },
+  {
+   "tick": 18537,
+   "round": 16,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (15 forks, 2 pruned, 0 unresolved, exhausted)",
+   "br_cash": 1632,
+   "forks": 15
+  },
+  {
+   "tick": 18592,
+   "round": 17,
+   "who": "bot",
+   "lives": 150,
+   "cash": 287,
+   "income": 571,
+   "kind": "think-threat",
+   "text": "armed none; safe",
+   "forks": 10,
+   "true_cash": 1632,
+   "true_income": 734,
+   "planned": 3594,
+   "worst_case": 4952,
+   "belief_cash": [
+    0,
+    4411
+   ],
+   "belief_wealth": [
+    0,
+    4411
+   ],
+   "belief_income": [
+    702,
+    861
+   ],
+   "lenient": 3594,
+   "vuln": {
+    "opp_cash": 3593.98,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": true,
+    "baseline_lost": 6,
+    "rush_event": null,
+    "forks": 10,
+    "plans": 10,
+    "max_plan_cost": 4375.0,
+    "families": [
+     "12xLeadSpaced1+c+r",
+     "16xZebraSpaced1+23xLeadSpaced1",
+     "20xZebraSpaced1+20xPinkSpaced1",
+     "23xLeadSpaced1+16xPinkSpaced1",
+     "26xZebraSpaced1+12xLeadSpaced1",
+     "35xZebraSpaced1",
+     "3xCeramicSpaced1+c+r",
+     "40xLeadSpaced1",
+     "40xPinkSpaced1",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 9,
+    "never_held": [
+     "baseline",
+     6
+    ]
+   },
+   "judged": {
+    "evaluated": 9,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 1632,
+    "planned": 3594,
+    "plans": 32,
+    "forks": 30,
+    "safe": true,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": []
+   }
+  },
+  {
+   "tick": 18719,
+   "round": 17,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (13 forks, 0 pruned, 0 unresolved, exhausted)",
+   "br_cash": 1632,
+   "forks": 13
+  },
+  {
+   "tick": 18832,
+   "round": 17,
+   "who": "bot",
+   "lives": 150,
+   "cash": 858,
+   "income": 571,
+   "kind": "think-kill",
+   "text": "none (19 forks, 2 pruned, 0 unresolved, exhausted)",
+   "forks": 19,
+   "true_cash": 2366,
+   "true_income": 734,
+   "planned": 3594,
+   "worst_case": 5859,
+   "belief_cash": [
+    0,
+    5235
+   ],
+   "belief_wealth": [
+    0,
+    5235
+   ],
+   "belief_income": [
+    702,
+    861
+   ],
+   "lenient": 3594
+  },
+  {
+   "tick": 18832,
+   "round": 17,
+   "who": "bot",
+   "lives": 150,
+   "cash": 858,
+   "income": 571,
+   "kind": "think-threat",
+   "text": "armed Boost+RedHotSpikes; safe",
+   "forks": 7,
+   "true_cash": 2366,
+   "true_income": 734,
+   "planned": 3594,
+   "worst_case": 5859,
+   "belief_cash": [
+    0,
+    5235
+   ],
+   "belief_wealth": [
+    0,
+    5235
+   ],
+   "belief_income": [
+    702,
+    861
+   ],
+   "lenient": 3594,
+   "vuln": {
+    "opp_cash": 3593.98,
+    "tolerance": 5,
+    "armed": "Boost+RedHotSpikes",
+    "safe": true,
+    "baseline_lost": 6,
+    "rush_event": null,
+    "forks": 7,
+    "plans": 4,
+    "max_plan_cost": 4375.0,
+    "families": [
+     "26xZebraSpaced1+12xLeadSpaced1",
+     "35xZebraSpaced1",
+     "40xLeadSpaced1",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 3,
+    "never_held": [
+     "baseline",
+     6
+    ]
+   },
+   "judged": {
+    "evaluated": 3,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 2366,
+    "planned": 3594,
+    "plans": 32,
+    "forks": 30,
+    "safe": true,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": []
+   }
+  },
+  {
+   "tick": 18901,
+   "round": 17,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (13 forks, 0 pruned, 0 unresolved, exhausted)",
+   "br_cash": 2366,
+   "forks": 13
+  },
+  {
+   "tick": 19072,
+   "round": 17,
+   "who": "bot",
+   "lives": 150,
+   "cash": 858,
+   "income": 571,
+   "kind": "sample",
+   "text": "",
+   "true_cash": 2366,
+   "true_income": 734,
+   "planned": 3594,
+   "worst_case": 5859,
+   "belief_cash": [
+    0,
+    5235
+   ],
+   "belief_wealth": [
+    0,
+    5235
+   ],
+   "belief_income": [
+    702,
+    861
+   ],
+   "lenient": 3594
+  },
+  {
+   "tick": 19083,
+   "round": 17,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (12 forks, 0 pruned, 0 unresolved, exhausted)",
+   "br_cash": 3100,
+   "forks": 12
+  },
+  {
+   "tick": 19192,
+   "round": 17,
+   "who": "bot",
+   "lives": 150,
+   "cash": 1430,
+   "income": 571,
+   "kind": "think-kill",
+   "text": "none (16 forks, 2 pruned, 0 unresolved, exhausted)",
+   "forks": 16,
+   "true_cash": 3100,
+   "true_income": 734,
+   "planned": 3594,
+   "worst_case": 6766,
+   "belief_cash": [
+    0,
+    6060
+   ],
+   "belief_wealth": [
+    0,
+    6060
+   ],
+   "belief_income": [
+    702,
+    861
+   ],
+   "lenient": 3594
+  },
+  {
+   "tick": 19312,
+   "round": 17,
+   "who": "bot",
+   "lives": 150,
+   "cash": 1430,
+   "income": 571,
+   "kind": "think-threat",
+   "text": "armed target:First; safe",
+   "forks": 9,
+   "true_cash": 3100,
+   "true_income": 734,
+   "planned": 3594,
+   "worst_case": 6766,
+   "belief_cash": [
+    0,
+    6060
+   ],
+   "belief_wealth": [
+    0,
+    6060
+   ],
+   "belief_income": [
+    702,
+    861
+   ],
+   "lenient": 3594,
+   "vuln": {
+    "opp_cash": 3593.98,
+    "tolerance": 5,
+    "armed": "target:First",
+    "safe": true,
+    "baseline_lost": 6,
+    "rush_event": null,
+    "forks": 9,
+    "plans": 7,
+    "max_plan_cost": 4375.0,
+    "families": [
+     "12xLeadSpaced1+c+r",
+     "26xZebraSpaced1+12xLeadSpaced1",
+     "35xZebraSpaced1",
+     "3xCeramicSpaced1+c+r",
+     "40xLeadSpaced1",
+     "40xPinkSpaced1",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 6,
+    "never_held": [
+     "baseline",
+     6
+    ]
+   },
+   "judged": {
+    "evaluated": 6,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 3100,
+    "planned": 3594,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "target:First",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "40xLeadSpaced1|allout|boost:mid",
+      "cost": 3600,
+      "verdict": "broken",
+      "lost": 12,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 19447,
+   "round": 17,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (11 forks, 0 pruned, 0 unresolved, exhausted)",
+   "br_cash": 3833,
+   "forks": 11
+  },
+  {
+   "tick": 19552,
+   "round": 17,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2001,
+   "income": 571,
+   "kind": "think-threat",
+   "text": "armed none; safe",
+   "forks": 10,
+   "true_cash": 3833,
+   "true_income": 734,
+   "planned": 3594,
+   "worst_case": 7673,
+   "belief_cash": [
+    0,
+    6885
+   ],
+   "belief_wealth": [
+    0,
+    6885
+   ],
+   "belief_income": [
+    702,
+    861
+   ],
+   "lenient": 3594,
+   "vuln": {
+    "opp_cash": 3593.98,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": true,
+    "baseline_lost": 6,
+    "rush_event": null,
+    "forks": 10,
+    "plans": 10,
+    "max_plan_cost": 4375.0,
+    "families": [
+     "12xLeadSpaced1+c+r",
+     "16xZebraSpaced1+23xLeadSpaced1",
+     "20xZebraSpaced1+20xPinkSpaced1",
+     "23xLeadSpaced1+16xPinkSpaced1",
+     "26xZebraSpaced1+12xLeadSpaced1",
+     "35xZebraSpaced1",
+     "3xCeramicSpaced1+c+r",
+     "40xLeadSpaced1",
+     "40xPinkSpaced1",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 9,
+    "never_held": [
+     "baseline",
+     6
+    ]
+   },
+   "judged": {
+    "evaluated": 9,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 3833,
+    "planned": 3594,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "target:First",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "22xLeadGroup1|allout|boost:first",
+      "cost": 4400,
+      "verdict": "broken",
+      "lost": 13,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "first"
+     },
+     {
+      "plan": "18xZebraSpaced1+11xLeadGroup1|allout|boost:first",
+      "cost": 4450,
+      "verdict": "broken",
+      "lost": 12,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "first"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 19552,
+   "round": 17,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2001,
+   "income": 571,
+   "kind": "think-kill",
+   "text": "fragile (17 forks, 0 pruned, 0 unresolved, exhausted)",
+   "forks": 17,
+   "true_cash": 3833,
+   "true_income": 734,
+   "planned": 3594,
+   "worst_case": 7673,
+   "belief_cash": [
+    0,
+    6885
+   ],
+   "belief_wealth": [
+    0,
+    6885
+   ],
+   "belief_income": [
+    702,
+    861
+   ],
+   "lenient": 3594
+  },
+  {
+   "tick": 19792,
+   "round": 17,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2001,
+   "income": 571,
+   "kind": "sample",
+   "text": "",
+   "true_cash": 3833,
+   "true_income": 734,
+   "planned": 3594,
+   "worst_case": 7673,
+   "belief_cash": [
+    0,
+    6885
+   ],
+   "belief_wealth": [
+    0,
+    6885
+   ],
+   "belief_income": [
+    702,
+    861
+   ],
+   "lenient": 3594
+  },
+  {
+   "tick": 19811,
+   "round": 17,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (24 forks, 4 pruned, 0 unresolved, exhausted)",
+   "br_cash": 4567,
+   "forks": 24
+  },
+  {
+   "tick": 19912,
+   "round": 18,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2572,
+   "income": 571,
+   "kind": "think-kill",
+   "text": "none (13 forks, 0 pruned, 0 unresolved, exhausted)",
+   "forks": 13,
+   "true_cash": 387,
+   "true_income": 741,
+   "planned": 853,
+   "worst_case": 4010,
+   "belief_cash": [
+    0,
+    3555
+   ],
+   "belief_wealth": [
+    0,
+    3555
+   ],
+   "belief_income": [
+    613,
+    871
+   ],
+   "lenient": 853
+  },
+  {
+   "tick": 19993,
+   "round": 18,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (24 forks, 17 pruned, 0 unresolved, exhausted)",
+   "br_cash": 387,
+   "forks": 24
+  },
+  {
+   "tick": 20032,
+   "round": 18,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2572,
+   "income": 571,
+   "kind": "think-threat",
+   "text": "armed Boost; safe",
+   "forks": 24,
+   "true_cash": 387,
+   "true_income": 741,
+   "planned": 853,
+   "worst_case": 4010,
+   "belief_cash": [
+    0,
+    3555
+   ],
+   "belief_wealth": [
+    0,
+    3555
+   ],
+   "belief_income": [
+    613,
+    871
+   ],
+   "lenient": 853,
+   "vuln": {
+    "opp_cash": 853.3,
+    "tolerance": 5,
+    "armed": "Boost",
+    "safe": true,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 20,
+    "plans": 12,
+    "max_plan_cost": 1680.0,
+    "families": [
+     "10xZebraSpaced1+10xPinkSpaced1",
+     "10xZebraSpaced1+1xLeadSpaced1+c+r",
+     "13xZebraSpaced1",
+     "1xCeramicSpaced1+c+r",
+     "1xMOABSpaced1",
+     "40xPinkSpaced1",
+     "4xLeadSpaced1+c+r",
+     "6xZebraSpaced1+2xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 10,
+    "never_held": null
+   },
+   "judged": {
+    "evaluated": 11,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 387,
+    "planned": 853,
+    "plans": 32,
+    "forks": 30,
+    "safe": true,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": []
+   }
+  },
+  {
+   "tick": 20092,
+   "round": 18,
+   "who": "bot",
+   "lives": 150,
+   "cash": 1072,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "none (15 forks, 3 pruned, 0 unresolved, exhausted)",
+   "forks": 15,
+   "true_cash": 387,
+   "true_income": 741,
+   "planned": 853,
+   "worst_case": 4010,
+   "belief_cash": [
+    0,
+    3555
+   ],
+   "belief_wealth": [
+    0,
+    3555
+   ],
+   "belief_income": [
+    613,
+    871
+   ],
+   "lenient": 853
+  },
+  {
+   "tick": 20175,
+   "round": 18,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (17 forks, 3 pruned, 0 unresolved, exhausted)",
+   "br_cash": 1128,
+   "forks": 17
+  },
+  {
+   "tick": 20272,
+   "round": 18,
+   "who": "bot",
+   "lives": 150,
+   "cash": 1620,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed none; break:5xZebraSpaced1+1xMOABSpaced1|allout|boost:first:dead (1 failing) -> no fix",
+   "forks": 21,
+   "true_cash": 1128,
+   "true_income": 741,
+   "planned": 1707,
+   "worst_case": 4929,
+   "belief_cash": [
+    0,
+    4390
+   ],
+   "belief_wealth": [
+    0,
+    4390
+   ],
+   "belief_income": [
+    613,
+    871
+   ],
+   "lenient": 1707,
+   "vuln": {
+    "opp_cash": 1706.6,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 21,
+    "plans": 9,
+    "max_plan_cost": 2505.0,
+    "families": [
+     "15xZebraSpaced1+15xPinkSpaced1",
+     "15xZebraSpaced1+1xLeadSpaced1+c+r",
+     "20xZebraSpaced1",
+     "2xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "5xZebraSpaced1+1xMOABSpaced1",
+     "7xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 8,
+    "never_held": [
+     "5xZebraSpaced1+1xMOABSpaced1|allout|boost:first",
+     150
+    ]
+   },
+   "judged": {
+    "evaluated": 8,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 1128,
+    "planned": 1707,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "1xMOABSpaced1|allout",
+      "cost": 1500,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "1xMOABSpaced1|allout|boost:first",
+      "cost": 1500,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "first"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 20272,
+   "round": 18,
+   "who": "bot",
+   "lives": 150,
+   "cash": 1620,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "none (15 forks, 3 pruned, 0 unresolved, exhausted)",
+   "forks": 15,
+   "true_cash": 1128,
+   "true_income": 741,
+   "planned": 1707,
+   "worst_case": 4929,
+   "belief_cash": [
+    0,
+    4390
+   ],
+   "belief_wealth": [
+    0,
+    4390
+   ],
+   "belief_income": [
+    613,
+    871
+   ],
+   "lenient": 1707
+  },
+  {
+   "tick": 20512,
+   "round": 18,
+   "who": "bot",
+   "lives": 150,
+   "cash": 1620,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed none; break:5xZebraSpaced1+1xMOABSpaced1|allout|boost:first:dead (1 failing) -> fix new:MonkeyAp $500 held=False",
+   "forks": 21,
+   "true_cash": 1128,
+   "true_income": 741,
+   "planned": 1707,
+   "worst_case": 4929,
+   "belief_cash": [
+    0,
+    4390
+   ],
+   "belief_wealth": [
+    0,
+    4390
+   ],
+   "belief_income": [
+    613,
+    871
+   ],
+   "lenient": 1707,
+   "vuln": {
+    "opp_cash": 1706.6,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 21,
+    "plans": 9,
+    "max_plan_cost": 2505.0,
+    "families": [
+     "15xZebraSpaced1+15xPinkSpaced1",
+     "15xZebraSpaced1+1xLeadSpaced1+c+r",
+     "20xZebraSpaced1",
+     "2xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "5xZebraSpaced1+1xMOABSpaced1",
+     "7xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 8,
+    "never_held": [
+     "5xZebraSpaced1+1xMOABSpaced1|allout|boost:first",
+     150
+    ]
+   },
+   "judged": {
+    "evaluated": 8,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 1128,
+    "planned": 1707,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "1xMOABSpaced1|allout",
+      "cost": 1500,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "1xMOABSpaced1|allout|boost:first",
+      "cost": 1500,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "first"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 20539,
+   "round": 18,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (24 forks, 17 pruned, 0 unresolved, exhausted)",
+   "br_cash": 580,
+   "forks": 24
+  },
+  {
+   "tick": 20542,
+   "round": 18,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2167,
+   "income": 547,
+   "kind": "order",
+   "text": "t20542 r18 defend new:MonkeyAp $500",
+   "true_cash": 580,
+   "true_income": 745,
+   "planned": 2560,
+   "worst_case": 4527,
+   "belief_cash": [
+    0,
+    4025
+   ],
+   "belief_wealth": [
+    0,
+    4025
+   ],
+   "belief_income": [
+    613,
+    871
+   ],
+   "lenient": 2560
+  },
+  {
+   "tick": 20632,
+   "round": 18,
+   "who": "bot",
+   "lives": 150,
+   "cash": 1667,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "none (15 forks, 3 pruned, 0 unresolved, exhausted)",
+   "forks": 15,
+   "true_cash": 490,
+   "true_income": 748,
+   "planned": 862,
+   "worst_case": 4361,
+   "belief_cash": [
+    0,
+    3874
+   ],
+   "belief_wealth": [
+    0,
+    3874
+   ],
+   "belief_income": [
+    620,
+    878
+   ],
+   "lenient": 862
+  },
+  {
+   "tick": 20658,
+   "round": 18,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (24 forks, 17 pruned, 0 unresolved, exhausted)",
+   "br_cash": 490,
+   "forks": 24
+  },
+  {
+   "tick": 20658,
+   "round": 18,
+   "who": "br",
+   "kind": "br-order",
+   "text": "t20658 r18 rush-event rush MOABSpaced1 $1500 (first spawn t20655)",
+   "br_cash": 490
+  },
+  {
+   "tick": 20752,
+   "round": 18,
+   "who": "bot",
+   "lives": 150,
+   "cash": 1667,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed Boost; safe",
+   "forks": 24,
+   "true_cash": 490,
+   "true_income": 748,
+   "planned": 862,
+   "worst_case": 4361,
+   "belief_cash": [
+    0,
+    3874
+   ],
+   "belief_wealth": [
+    0,
+    3874
+   ],
+   "belief_income": [
+    620,
+    878
+   ],
+   "lenient": 862,
+   "vuln": {
+    "opp_cash": 861.58,
+    "tolerance": 5,
+    "armed": "Boost",
+    "safe": true,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 20,
+    "plans": 12,
+    "max_plan_cost": 1680.0,
+    "families": [
+     "10xZebraSpaced1+10xPinkSpaced1",
+     "10xZebraSpaced1+1xLeadSpaced1+c+r",
+     "13xZebraSpaced1",
+     "1xCeramicSpaced1+c+r",
+     "1xMOABSpaced1",
+     "40xPinkSpaced1",
+     "4xLeadSpaced1+c+r",
+     "6xZebraSpaced1+2xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 10,
+    "never_held": null
+   },
+   "judged": {
+    "evaluated": 11,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 490,
+    "planned": 862,
+    "plans": 32,
+    "forks": 29,
+    "safe": true,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": []
+   }
+  },
+  {
+   "tick": 20992,
+   "round": 18,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2215,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed none; break:5xZebraSpaced1+1xMOABSpaced1|allout|boost:first:dead (1 failing) -> no fix",
+   "forks": 21,
+   "true_cash": 1238,
+   "true_income": 748,
+   "planned": 1723,
+   "worst_case": 5287,
+   "belief_cash": [
+    0,
+    4716
+   ],
+   "belief_wealth": [
+    0,
+    4716
+   ],
+   "belief_income": [
+    620,
+    878
+   ],
+   "lenient": 1723,
+   "vuln": {
+    "opp_cash": 1723.16,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 21,
+    "plans": 9,
+    "max_plan_cost": 2505.0,
+    "families": [
+     "15xZebraSpaced1+15xPinkSpaced1",
+     "15xZebraSpaced1+1xLeadSpaced1+c+r",
+     "20xZebraSpaced1",
+     "2xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "5xZebraSpaced1+1xMOABSpaced1",
+     "7xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 8,
+    "never_held": [
+     "5xZebraSpaced1+1xMOABSpaced1|allout|boost:first",
+     150
+    ]
+   },
+   "judged": {
+    "evaluated": 8,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 1238,
+    "planned": 1723,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "1xMOABSpaced1|allout",
+      "cost": 1500,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "1xMOABSpaced1|allout|boost:first",
+      "cost": 1500,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "first"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 20992,
+   "round": 18,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2215,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "none (14 forks, 0 pruned, 0 unresolved, exhausted)",
+   "forks": 14,
+   "true_cash": 1238,
+   "true_income": 748,
+   "planned": 1723,
+   "worst_case": 5287,
+   "belief_cash": [
+    0,
+    4716
+   ],
+   "belief_wealth": [
+    0,
+    4716
+   ],
+   "belief_income": [
+    620,
+    878
+   ],
+   "lenient": 1723
+  },
+  {
+   "tick": 21022,
+   "round": 18,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (16 forks, 3 pruned, 0 unresolved, exhausted)",
+   "br_cash": 1238,
+   "forks": 16
+  },
+  {
+   "tick": 21232,
+   "round": 18,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2215,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed none; break:5xZebraSpaced1+1xMOABSpaced1|allout|boost:first:dead (1 failing) -> fix up:Monkey#15128.0->10 $200 held=False",
+   "forks": 21,
+   "true_cash": 1238,
+   "true_income": 748,
+   "planned": 1723,
+   "worst_case": 5287,
+   "belief_cash": [
+    0,
+    4716
+   ],
+   "belief_wealth": [
+    0,
+    4716
+   ],
+   "belief_income": [
+    620,
+    878
+   ],
+   "lenient": 1723,
+   "vuln": {
+    "opp_cash": 1723.16,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 21,
+    "plans": 9,
+    "max_plan_cost": 2505.0,
+    "families": [
+     "15xZebraSpaced1+15xPinkSpaced1",
+     "15xZebraSpaced1+1xLeadSpaced1+c+r",
+     "20xZebraSpaced1",
+     "2xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "5xZebraSpaced1+1xMOABSpaced1",
+     "7xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 8,
+    "never_held": [
+     "5xZebraSpaced1+1xMOABSpaced1|allout|boost:first",
+     150
+    ]
+   },
+   "judged": {
+    "evaluated": 8,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 1238,
+    "planned": 1723,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "1xMOABSpaced1|allout",
+      "cost": 1500,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "1xMOABSpaced1|allout|boost:first",
+      "cost": 1500,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "first"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 21262,
+   "round": 18,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2762,
+   "income": 547,
+   "kind": "order",
+   "text": "t21262 r18 defend up:Monkey#15128.0->10 $200",
+   "true_cash": 1986,
+   "true_income": 748,
+   "planned": 2585,
+   "worst_case": 6214,
+   "belief_cash": [
+    0,
+    5558
+   ],
+   "belief_wealth": [
+    0,
+    5558
+   ],
+   "belief_income": [
+    620,
+    878
+   ],
+   "lenient": 2585
+  },
+  {
+   "tick": 21352,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2562,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "none (13 forks, 0 pruned, 0 unresolved, exhausted)",
+   "forks": 13,
+   "true_cash": 1986,
+   "true_income": 748,
+   "planned": 2585,
+   "worst_case": 6214,
+   "belief_cash": [
+    0,
+    5558
+   ],
+   "belief_wealth": [
+    0,
+    5558
+   ],
+   "belief_income": [
+    620,
+    878
+   ],
+   "lenient": 2585
+  },
+  {
+   "tick": 21386,
+   "round": 19,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "fragile (17 forks, 0 pruned, 0 unresolved, exhausted)",
+   "br_cash": 1986,
+   "forks": 17
+  },
+  {
+   "tick": 21472,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2562,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed none; break:13xZebraSpaced1+1xMOABSpaced1|allout|boost:first:dead (1 failing) -> fix new:MonkeyAp $500 held=False",
+   "forks": 16,
+   "true_cash": 1986,
+   "true_income": 748,
+   "planned": 2585,
+   "worst_case": 6214,
+   "belief_cash": [
+    0,
+    5558
+   ],
+   "belief_wealth": [
+    0,
+    5558
+   ],
+   "belief_income": [
+    620,
+    878
+   ],
+   "lenient": 2585,
+   "vuln": {
+    "opp_cash": 2584.74,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 16,
+    "plans": 4,
+    "max_plan_cost": 3375.0,
+    "families": [
+     "13xZebraSpaced1+1xMOABSpaced1",
+     "20xZebraSpaced1+2xLeadSpaced1+c+r",
+     "27xZebraSpaced1",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 3,
+    "never_held": [
+     "13xZebraSpaced1+1xMOABSpaced1|allout|boost:first",
+     150
+    ]
+   },
+   "judged": {
+    "evaluated": 3,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 1986,
+    "planned": 2585,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "5xZebraSpaced1+1xMOABSpaced1|allout|boost:first",
+      "cost": 2125,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "first"
+     },
+     {
+      "plan": "7xLeadSpaced1+1xMOABSpaced1|allout",
+      "cost": 2130,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "7xLeadSpaced1+1xMOABSpaced1|allout|boost:first",
+      "cost": 2130,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "first"
+     },
+     {
+      "plan": "7xWhiteSpaced1+1xMOABSpaced1|allout|boost:first",
+      "cost": 2130,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "first"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 21502,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2562,
+   "income": 547,
+   "kind": "order",
+   "text": "t21502 r19 defend new:MonkeyAp $500",
+   "true_cash": 1986,
+   "true_income": 748,
+   "planned": 2585,
+   "worst_case": 6214,
+   "belief_cash": [
+    0,
+    5558
+   ],
+   "belief_wealth": [
+    0,
+    5558
+   ],
+   "belief_income": [
+    620,
+    878
+   ],
+   "lenient": 2585
+  },
+  {
+   "tick": 21532,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2062,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "none (13 forks, 0 pruned, 0 unresolved, exhausted)",
+   "forks": 13,
+   "true_cash": 1986,
+   "true_income": 748,
+   "planned": 2585,
+   "worst_case": 6214,
+   "belief_cash": [
+    0,
+    5558
+   ],
+   "belief_wealth": [
+    0,
+    5558
+   ],
+   "belief_income": [
+    620,
+    878
+   ],
+   "lenient": 2585
+  },
+  {
+   "tick": 21568,
+   "round": 19,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "lethal 7xLeadSpaced1+1xMOABSpaced1|allout|boost:first $2130",
+   "br_cash": 1986,
+   "forks": 16
+  },
+  {
+   "tick": 21603,
+   "round": 19,
+   "who": "br",
+   "kind": "br-order",
+   "text": "t21603 r19 kill 7xLeadSpaced1+1xMOABSpaced1|allout|boost:first $2130",
+   "br_cash": 2734
+  },
+  {
+   "tick": 21712,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2609,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed target:First; break:17xZebraSpaced1+1xMOABSpaced1|allout:dead (1 failing) -> no fix",
+   "forks": 15,
+   "true_cash": 2374,
+   "true_income": 763,
+   "planned": 3446,
+   "worst_case": 7140,
+   "belief_cash": [
+    0,
+    6400
+   ],
+   "belief_wealth": [
+    0,
+    6400
+   ],
+   "belief_income": [
+    620,
+    878
+   ],
+   "lenient": 3446,
+   "vuln": {
+    "opp_cash": 3446.32,
+    "tolerance": 5,
+    "armed": "target:First",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 15,
+    "plans": 3,
+    "max_plan_cost": 4250.0,
+    "families": [
+     "17xZebraSpaced1+1xMOABSpaced1",
+     "34xZebraSpaced1",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 0,
+    "never_held": [
+     "17xZebraSpaced1+1xMOABSpaced1|allout",
+     150
+    ]
+   },
+   "judged": {
+    "evaluated": 2,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 2374,
+    "planned": 3446,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "target:First",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "12xZebraSpaced1+1xMOABSpaced1|allout",
+      "cost": 3000,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "17xLeadSpaced1+1xMOABSpaced1|allout",
+      "cost": 3030,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "17xWhiteSpaced1+1xMOABSpaced1|allout",
+      "cost": 3030,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "8xLeadSpaced1+1xMOABSpaced1|allout",
+      "cost": 2220,
+      "verdict": "broken",
+      "lost": 104,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 21712,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2609,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "none (13 forks, 0 pruned, 0 unresolved, exhausted)",
+   "forks": 13,
+   "true_cash": 2374,
+   "true_income": 763,
+   "planned": 3446,
+   "worst_case": 7140,
+   "belief_cash": [
+    0,
+    6400
+   ],
+   "belief_wealth": [
+    0,
+    6400
+   ],
+   "belief_income": [
+    620,
+    878
+   ],
+   "lenient": 3446
+  },
+  {
+   "tick": 21742,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2609,
+   "income": 547,
+   "kind": "order",
+   "text": "t21742 r19 accept-leak 34xZebraSpaced1|allout -1 lives within tolerance 5+0: no defence bought for it",
+   "true_cash": 2374,
+   "true_income": 763,
+   "planned": 3446,
+   "worst_case": 7140,
+   "belief_cash": [
+    0,
+    6400
+   ],
+   "belief_wealth": [
+    0,
+    6400
+   ],
+   "belief_income": [
+    620,
+    878
+   ],
+   "lenient": 3446
+  },
+  {
+   "tick": 21952,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2609,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed Boost; safe",
+   "forks": 18,
+   "true_cash": 2284,
+   "true_income": 766,
+   "planned": 870,
+   "worst_case": 7041,
+   "belief_cash": [
+    0,
+    6310
+   ],
+   "belief_wealth": [
+    0,
+    6310
+   ],
+   "belief_income": [
+    624,
+    889
+   ],
+   "lenient": 870,
+   "vuln": {
+    "opp_cash": 869.86,
+    "tolerance": 5,
+    "armed": "Boost",
+    "safe": true,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 16,
+    "plans": 12,
+    "max_plan_cost": 1750.0,
+    "families": [
+     "10xZebraSpaced1+10xPinkSpaced1",
+     "10xZebraSpaced1+1xLeadSpaced1+c+r",
+     "14xZebraSpaced1",
+     "1xCeramicSpaced1+c+r",
+     "1xMOABSpaced1",
+     "3xZebraSpaced1+31xPinkSpaced1",
+     "3xZebraSpaced1+3xLeadSpaced1+c+r",
+     "40xPinkSpaced1",
+     "4xLeadSpaced1+c+r",
+     "7xZebraSpaced1+20xPinkSpaced1",
+     "7xZebraSpaced1+2xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 2,
+    "never_held": null
+   },
+   "judged": {
+    "evaluated": 12,
+    "plans_total": 12,
+    "exhausted": false
+   },
+   "oracle": {
+    "cash": 2284,
+    "planned": 870,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "target:First",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "16xLeadSpaced1+1xMOABSpaced1|allout",
+      "cost": 2940,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "16xWhiteSpaced1+1xMOABSpaced1|allout",
+      "cost": 2940,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "12xZebraSpaced1+1xMOABSpaced1|allout",
+      "cost": 3000,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "33xLeadSpaced1|allout|boost:mid",
+      "cost": 2970,
+      "verdict": "broken",
+      "lost": 6,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 22024,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 3157,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed none; break:1xMOABSpaced1+15xPinkSpaced1|allout:broken (2 failing) -> fix up:Bloonc#6797.0->22 $400 held=False [rush event t22024]",
+   "forks": 24,
+   "true_cash": 3051,
+   "true_income": 766,
+   "planned": 1765,
+   "worst_case": 7885,
+   "belief_cash": [
+    0,
+    7077
+   ],
+   "belief_wealth": [
+    0,
+    7077
+   ],
+   "belief_income": [
+    647,
+    888
+   ],
+   "lenient": 1765,
+   "vuln": {
+    "opp_cash": 1764.56,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": 22024,
+    "forks": 24,
+    "plans": 9,
+    "max_plan_cost": 2625.0,
+    "families": [
+     "15xZebraSpaced1+15xPinkSpaced1",
+     "15xZebraSpaced1+1xLeadSpaced1+c+r",
+     "1xMOABSpaced1+15xPinkSpaced1",
+     "21xZebraSpaced1",
+     "2xCeramicSpaced1+c+r",
+     "2xfield",
+     "40xPinkSpaced1",
+     "5xZebraSpaced1+1xMOABSpaced1",
+     "7xLeadSpaced1+c+r"
+    ],
+    "spacings": [
+     "allout",
+     "seen"
+    ],
+    "boosted": 2,
+    "never_held": [
+     "1xMOABSpaced1+15xPinkSpaced1|allout",
+     150
+    ]
+   },
+   "judged": {
+    "evaluated": 10,
+    "plans_total": 13,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 3051,
+    "planned": 1765,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "target:First",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "15xZebraSpaced1+1xMOABSpaced1|allout",
+      "cost": 3375,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "21xLeadSpaced1+1xMOABSpaced1|allout|boost:mid",
+      "cost": 3390,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "21xWhiteSpaced1+1xMOABSpaced1|allout",
+      "cost": 3390,
+      "verdict": "broken",
+      "lost": 104,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 22024,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 3157,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "none (12 forks, 0 pruned, 0 unresolved, exhausted)",
+   "forks": 12,
+   "true_cash": 3051,
+   "true_income": 766,
+   "planned": 1765,
+   "worst_case": 7885,
+   "belief_cash": [
+    0,
+    7077
+   ],
+   "belief_wealth": [
+    0,
+    7077
+   ],
+   "belief_income": [
+    647,
+    888
+   ],
+   "lenient": 1765
+  },
+  {
+   "tick": 22024,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 3157,
+   "income": 547,
+   "kind": "order",
+   "text": "t22024 r19 react trigger rbe=92 leak=False",
+   "true_cash": 3051,
+   "true_income": 766,
+   "planned": 1765,
+   "worst_case": 7885,
+   "belief_cash": [
+    0,
+    7077
+   ],
+   "belief_wealth": [
+    0,
+    7077
+   ],
+   "belief_income": [
+    647,
+    888
+   ],
+   "lenient": 1765
+  },
+  {
+   "tick": 22024,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 3157,
+   "income": 547,
+   "kind": "order",
+   "text": "t22024 r19 react issue ActivatePower",
+   "true_cash": 3051,
+   "true_income": 766,
+   "planned": 1765,
+   "worst_case": 7885,
+   "belief_cash": [
+    0,
+    7077
+   ],
+   "belief_wealth": [
+    0,
+    7077
+   ],
+   "belief_income": [
+    647,
+    888
+   ],
+   "lenient": 1765
+  },
+  {
+   "tick": 22024,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 3157,
+   "income": 547,
+   "kind": "order",
+   "text": "t22024 r19 rush-event trigger LeadSpaced1+LeadSpaced1 $180 (first spawn t21777)",
+   "true_cash": 3051,
+   "true_income": 766,
+   "planned": 1765,
+   "worst_case": 7885,
+   "belief_cash": [
+    0,
+    7077
+   ],
+   "belief_wealth": [
+    0,
+    7077
+   ],
+   "belief_income": [
+    647,
+    888
+   ],
+   "lenient": 1765
+  },
+  {
+   "tick": 22036,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 3157,
+   "income": 547,
+   "kind": "order",
+   "text": "t22036 r19 defend up:Bloonc#6797.0->22 $400",
+   "true_cash": 3051,
+   "true_income": 766,
+   "planned": 1765,
+   "worst_case": 7885,
+   "belief_cash": [
+    0,
+    7077
+   ],
+   "belief_wealth": [
+    0,
+    7077
+   ],
+   "belief_income": [
+    647,
+    888
+   ],
+   "lenient": 1765
+  },
+  {
+   "tick": 22204,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2757,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "fragile (16 forks, 0 pruned, 0 unresolved, exhausted)",
+   "forks": 16,
+   "true_cash": 2961,
+   "true_income": 770,
+   "planned": 1755,
+   "worst_case": 7885,
+   "belief_cash": [
+    0,
+    7077
+   ],
+   "belief_wealth": [
+    0,
+    7077
+   ],
+   "belief_income": [
+    627,
+    899
+   ],
+   "lenient": 1755
+  },
+  {
+   "tick": 22264,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2757,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed none; break:1xMOABSpaced1+15xPinkSpaced1|allout:broken (2 failing) -> fix new:MonkeyAp $500 held=False",
+   "forks": 22,
+   "true_cash": 2961,
+   "true_income": 770,
+   "planned": 1755,
+   "worst_case": 7885,
+   "belief_cash": [
+    0,
+    7077
+   ],
+   "belief_wealth": [
+    0,
+    7077
+   ],
+   "belief_income": [
+    627,
+    899
+   ],
+   "lenient": 1755,
+   "vuln": {
+    "opp_cash": 1754.9,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 22,
+    "plans": 9,
+    "max_plan_cost": 2625.0,
+    "families": [
+     "15xZebraSpaced1+15xPinkSpaced1",
+     "15xZebraSpaced1+1xLeadSpaced1+c+r",
+     "1xMOABSpaced1+15xPinkSpaced1",
+     "21xZebraSpaced1",
+     "2xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "5xZebraSpaced1+1xMOABSpaced1",
+     "7xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 2,
+    "never_held": [
+     "5xZebraSpaced1+1xMOABSpaced1|allout",
+     150
+    ]
+   },
+   "judged": {
+    "evaluated": 9,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 2961,
+    "planned": 1755,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "14xZebraSpaced1+1xMOABSpaced1|allout",
+      "cost": 3250,
+      "verdict": "broken",
+      "lost": 104,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "10xLeadSpaced1+1xMOABSpaced1|allout",
+      "cost": 2400,
+      "verdict": "broken",
+      "lost": 104,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "20xWhiteSpaced1+1xMOABSpaced1|allout",
+      "cost": 3300,
+      "verdict": "broken",
+      "lost": 104,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "20xLeadSpaced1+1xMOABSpaced1|allout|boost:mid",
+      "cost": 3300,
+      "verdict": "broken",
+      "lost": 16,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 22294,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2757,
+   "income": 547,
+   "kind": "order",
+   "text": "t22294 r19 defend new:MonkeyAp $500",
+   "true_cash": 2961,
+   "true_income": 770,
+   "planned": 890,
+   "worst_case": 7786,
+   "belief_cash": [
+    0,
+    6987
+   ],
+   "belief_wealth": [
+    0,
+    6987
+   ],
+   "belief_income": [
+    650,
+    897
+   ],
+   "lenient": 890
+  },
+  {
+   "tick": 22504,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2804,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed target:First; break:1xMOABSpaced1+16xPinkSpaced1|allout|boost:mid:broken (2 failing) -> fix new:MonkeyAp $500 held=False",
+   "forks": 24,
+   "true_cash": 3641,
+   "true_income": 773,
+   "planned": 1779,
+   "worst_case": 8659,
+   "belief_cash": [
+    0,
+    7781
+   ],
+   "belief_wealth": [
+    0,
+    7781
+   ],
+   "belief_income": [
+    635,
+    912
+   ],
+   "lenient": 1779,
+   "vuln": {
+    "opp_cash": 1779.05,
+    "tolerance": 5,
+    "armed": "target:First",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 24,
+    "plans": 9,
+    "max_plan_cost": 2672.0,
+    "families": [
+     "16xZebraSpaced1+16xPinkSpaced1",
+     "16xZebraSpaced1+1xLeadSpaced1+c+r",
+     "1xMOABSpaced1+16xPinkSpaced1",
+     "21xZebraSpaced1",
+     "2xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "5xZebraSpaced1+1xMOABSpaced1",
+     "7xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 3,
+    "never_held": [
+     "5xZebraSpaced1+1xMOABSpaced1|allout",
+     104
+    ]
+   },
+   "judged": {
+    "evaluated": 8,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 3641,
+    "planned": 1779,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "target:First",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "24xLeadSpaced1+1xMOABSpaced1|allout|boost:mid",
+      "cost": 3660,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "24xWhiteSpaced1+1xMOABSpaced1|allout|boost:mid",
+      "cost": 3660,
+      "verdict": "dead",
+      "lost": 150,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "17xZebraSpaced1+1xMOABSpaced1|allout",
+      "cost": 3625,
+      "verdict": "broken",
+      "lost": 104,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "40xLeadSpaced1|allout|boost:mid",
+      "cost": 3600,
+      "verdict": "broken",
+      "lost": 16,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 22534,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2804,
+   "income": 547,
+   "kind": "order",
+   "text": "t22534 r19 defend new:MonkeyAp $500",
+   "true_cash": 3641,
+   "true_income": 773,
+   "planned": 905,
+   "worst_case": 8593,
+   "belief_cash": [
+    0,
+    7721
+   ],
+   "belief_wealth": [
+    0,
+    7721
+   ],
+   "belief_income": [
+    656,
+    917
+   ],
+   "lenient": 905
+  },
+  {
+   "tick": 22564,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2304,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "none (13 forks, 0 pruned, 0 unresolved, exhausted)",
+   "forks": 13,
+   "true_cash": 3641,
+   "true_income": 773,
+   "planned": 905,
+   "worst_case": 8593,
+   "belief_cash": [
+    0,
+    7721
+   ],
+   "belief_wealth": [
+    0,
+    7721
+   ],
+   "belief_income": [
+    656,
+    917
+   ],
+   "lenient": 905
+  },
+  {
+   "tick": 22604,
+   "round": 19,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "fragile (12 forks, 0 pruned, 0 unresolved, exhausted)",
+   "br_cash": 3641,
+   "forks": 12
+  },
+  {
+   "tick": 22744,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2852,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed target:First; break:1xMOABSpaced1+16xPinkSpaced1|allout|boost:mid:broken (2 failing) -> no fix",
+   "forks": 24,
+   "true_cash": 290,
+   "true_income": 749,
+   "planned": 1812,
+   "worst_case": 6692,
+   "belief_cash": [
+    0,
+    5993
+   ],
+   "belief_wealth": [
+    0,
+    5993
+   ],
+   "belief_income": [
+    638,
+    938
+   ],
+   "lenient": 1812,
+   "vuln": {
+    "opp_cash": 1812.17,
+    "tolerance": 5,
+    "armed": "target:First",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 24,
+    "plans": 9,
+    "max_plan_cost": 2672.0,
+    "families": [
+     "16xZebraSpaced1+16xPinkSpaced1",
+     "16xZebraSpaced1+1xLeadSpaced1+c+r",
+     "1xMOABSpaced1+16xPinkSpaced1",
+     "21xZebraSpaced1",
+     "2xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "5xZebraSpaced1+1xMOABSpaced1",
+     "7xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 4,
+    "never_held": [
+     "1xMOABSpaced1+16xPinkSpaced1|allout|boost:mid",
+     12
+    ]
+   },
+   "judged": {
+    "evaluated": 8,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 290,
+    "planned": 1812,
+    "plans": 32,
+    "forks": 28,
+    "safe": true,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": []
+   }
+  },
+  {
+   "tick": 22744,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2852,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "none (13 forks, 0 pruned, 0 unresolved, exhausted)",
+   "forks": 13,
+   "true_cash": 290,
+   "true_income": 749,
+   "planned": 1812,
+   "worst_case": 6692,
+   "belief_cash": [
+    0,
+    5993
+   ],
+   "belief_wealth": [
+    0,
+    5993
+   ],
+   "belief_income": [
+    638,
+    938
+   ],
+   "lenient": 1812
+  },
+  {
+   "tick": 22984,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2852,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed none; break:1xMOABSpaced1+16xPinkSpaced1|allout|boost:mid:broken (2 failing) -> fix up:Monkey#16629.1->01 $250 held=False",
+   "forks": 24,
+   "true_cash": 290,
+   "true_income": 749,
+   "planned": 1820,
+   "worst_case": 6597,
+   "belief_cash": [
+    0,
+    5906
+   ],
+   "belief_wealth": [
+    0,
+    5906
+   ],
+   "belief_income": [
+    642,
+    941
+   ],
+   "lenient": 1820,
+   "vuln": {
+    "opp_cash": 1820.45,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 24,
+    "plans": 9,
+    "max_plan_cost": 2750.0,
+    "families": [
+     "16xZebraSpaced1+16xPinkSpaced1",
+     "16xZebraSpaced1+1xLeadSpaced1+c+r",
+     "1xMOABSpaced1+16xPinkSpaced1",
+     "22xZebraSpaced1",
+     "2xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "5xZebraSpaced1+1xMOABSpaced1",
+     "7xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 5,
+    "never_held": [
+     "5xZebraSpaced1+1xMOABSpaced1|allout",
+     150
+    ]
+   },
+   "judged": {
+    "evaluated": 8,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 290,
+    "planned": 1820,
+    "plans": 32,
+    "forks": 27,
+    "safe": true,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": []
+   }
+  },
+  {
+   "tick": 23014,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 2852,
+   "income": 547,
+   "kind": "order",
+   "text": "t23014 r19 defend up:Monkey#16629.1->01 $250",
+   "true_cash": 290,
+   "true_income": 749,
+   "planned": 1845,
+   "worst_case": 6506,
+   "belief_cash": [
+    0,
+    5824
+   ],
+   "belief_wealth": [
+    0,
+    5824
+   ],
+   "belief_income": [
+    665,
+    940
+   ],
+   "lenient": 1845
+  },
+  {
+   "tick": 23104,
+   "round": 19,
+   "who": "bot",
+   "lives": 150,
+   "cash": 3149,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "none (12 forks, 0 pruned, 0 unresolved, exhausted)",
+   "forks": 12,
+   "true_cash": 90,
+   "true_income": 749,
+   "planned": 925,
+   "worst_case": 6362,
+   "belief_cash": [
+    0,
+    5692
+   ],
+   "belief_wealth": [
+    0,
+    5692
+   ],
+   "belief_income": [
+    668,
+    941
+   ],
+   "lenient": 925
+  },
+  {
+   "tick": 23224,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 3149,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed none; break:1xMOABGroup1|allout:broken (1 failing) -> fix plan:24 $4000 held=True",
+   "forks": 17,
+   "true_cash": 90,
+   "true_income": 749,
+   "planned": 745,
+   "worst_case": 6362,
+   "belief_cash": [
+    0,
+    5692
+   ],
+   "belief_wealth": [
+    0,
+    5692
+   ],
+   "belief_income": [
+    345,
+    951
+   ],
+   "lenient": 745,
+   "vuln": {
+    "opp_cash": 745.43,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 17,
+    "plans": 6,
+    "max_plan_cost": 1680.0,
+    "families": [
+     "13xZebraSpaced1",
+     "1xCeramicSpaced1+c+r",
+     "1xMOABGroup1",
+     "40xPinkSpaced1",
+     "4xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 2,
+    "never_held": [
+     "1xMOABGroup1|allout",
+     15
+    ]
+   },
+   "judged": {
+    "evaluated": 12,
+    "plans_total": 12,
+    "exhausted": false
+   },
+   "oracle": {
+    "cash": 90,
+    "planned": 745,
+    "plans": 32,
+    "forks": 23,
+    "safe": true,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": []
+   }
+  },
+  {
+   "tick": 23254,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 3149,
+   "income": 547,
+   "kind": "order",
+   "text": "t23254 r20 defend plan:24 $4000",
+   "true_cash": 90,
+   "true_income": 749,
+   "planned": 793,
+   "worst_case": 6263,
+   "belief_cash": [
+    0,
+    5602
+   ],
+   "belief_wealth": [
+    0,
+    5602
+   ],
+   "belief_income": [
+    429,
+    950
+   ],
+   "lenient": 793
+  },
+  {
+   "tick": 23284,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 3149,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "fragile (20 forks, 0 pruned, 0 unresolved, exhausted)",
+   "forks": 20,
+   "true_cash": 90,
+   "true_income": 749,
+   "planned": 793,
+   "worst_case": 6263,
+   "belief_cash": [
+    0,
+    5602
+   ],
+   "belief_wealth": [
+    0,
+    5602
+   ],
+   "belief_income": [
+    429,
+    950
+   ],
+   "lenient": 793
+  },
+  {
+   "tick": 23464,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 3696,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "fragile (20 forks, 0 pruned, 0 unresolved, exhausted)",
+   "forks": 20,
+   "true_cash": 839,
+   "true_income": 749,
+   "planned": 1512,
+   "worst_case": 7388,
+   "belief_cash": [
+    0,
+    6626
+   ],
+   "belief_wealth": [
+    0,
+    6626
+   ],
+   "belief_income": [
+    345,
+    969
+   ],
+   "lenient": 1512
+  },
+  {
+   "tick": 23464,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 3696,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed none; break:1xMOABGroup1|allout|boost:first:broken (2 failing) -> fix plan:24 $4000 held=True",
+   "forks": 24,
+   "true_cash": 839,
+   "true_income": 749,
+   "planned": 1512,
+   "worst_case": 7388,
+   "belief_cash": [
+    0,
+    6626
+   ],
+   "belief_wealth": [
+    0,
+    6626
+   ],
+   "belief_income": [
+    345,
+    969
+   ],
+   "lenient": 1512,
+   "vuln": {
+    "opp_cash": 1511.56,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 24,
+    "plans": 9,
+    "max_plan_cost": 2376.0,
+    "families": [
+     "19xZebraSpaced1",
+     "1xMOABGroup1",
+     "2xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "6xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 7,
+    "never_held": [
+     "1xMOABGroup1|allout|boost:first",
+     104
+    ]
+   },
+   "judged": {
+    "evaluated": 8,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 839,
+    "planned": 1512,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "1xMOABGroup1|allout|boost:first",
+      "cost": 1500,
+      "verdict": "broken",
+      "lost": 104,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "first"
+     },
+     {
+      "plan": "1xMOABGroup1|allout",
+      "cost": 1500,
+      "verdict": "broken",
+      "lost": 12,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 23494,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 3696,
+   "income": 547,
+   "kind": "order",
+   "text": "t23494 r20 accept-leak 19xZebraSpaced1|allout|boost:first -4 lives within tolerance 5+0: no defence bought for it",
+   "true_cash": 839,
+   "true_income": 749,
+   "planned": 1512,
+   "worst_case": 7388,
+   "belief_cash": [
+    0,
+    6626
+   ],
+   "belief_wealth": [
+    0,
+    6626
+   ],
+   "belief_income": [
+    345,
+    969
+   ],
+   "lenient": 1512
+  },
+  {
+   "tick": 23514,
+   "round": 20,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "fragile (24 forks, 0 pruned, 0 unresolved, exhausted)",
+   "br_cash": 839,
+   "forks": 24
+  },
+  {
+   "tick": 23704,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 3696,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed none; break:1xMOABGroup1|allout|boost:first:broken (2 failing) -> fix plan:24 $4000 held=True",
+   "forks": 24,
+   "true_cash": 839,
+   "true_income": 749,
+   "planned": 1512,
+   "worst_case": 7388,
+   "belief_cash": [
+    0,
+    6626
+   ],
+   "belief_wealth": [
+    0,
+    6626
+   ],
+   "belief_income": [
+    345,
+    969
+   ],
+   "lenient": 1512,
+   "vuln": {
+    "opp_cash": 1511.56,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 24,
+    "plans": 9,
+    "max_plan_cost": 2376.0,
+    "families": [
+     "19xZebraSpaced1",
+     "1xMOABGroup1",
+     "2xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "6xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 7,
+    "never_held": [
+     "1xMOABGroup1|allout|boost:first",
+     104
+    ]
+   },
+   "judged": {
+    "evaluated": 8,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 839,
+    "planned": 1512,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "target:First",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "1xMOABGroup1|allout|boost:first",
+      "cost": 1500,
+      "verdict": "broken",
+      "lost": 104,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "first"
+     },
+     {
+      "plan": "1xMOABGroup1|allout",
+      "cost": 1500,
+      "verdict": "broken",
+      "lost": 8,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 23878,
+   "round": 20,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (16 forks, 1 pruned, 0 unresolved, exhausted)",
+   "br_cash": 1319,
+   "forks": 16
+  },
+  {
+   "tick": 23926,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 244,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed none; break:2xMOABGroup1|allout|boost:first:broken (2 failing) -> fix up:Monkey#18024.0->10 $200 held=False [rush event t23926]",
+   "forks": 24,
+   "true_cash": 1319,
+   "true_income": 760,
+   "planned": 2255,
+   "worst_case": 6765,
+   "belief_cash": [
+    0,
+    6059
+   ],
+   "belief_wealth": [
+    0,
+    6059
+   ],
+   "belief_income": [
+    369,
+    938
+   ],
+   "lenient": 2255,
+   "vuln": {
+    "opp_cash": 2254.92,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": 23926,
+    "forks": 24,
+    "plans": 8,
+    "max_plan_cost": 3125.0,
+    "families": [
+     "1xBFBSpaced1",
+     "1xfield",
+     "25xZebraSpaced1",
+     "2xCeramicSpaced1+c+r",
+     "2xMOABGroup1",
+     "40xPinkSpaced1",
+     "8xLeadSpaced1+c+r"
+    ],
+    "spacings": [
+     "allout",
+     "seen"
+    ],
+    "boosted": 7,
+    "never_held": [
+     "1xBFBSpaced1|allout|boost:first",
+     104
+    ]
+   },
+   "judged": {
+    "evaluated": 8,
+    "plans_total": 13,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 1319,
+    "planned": 2255,
+    "plans": 32,
+    "forks": 24,
+    "safe": true,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": []
+   }
+  },
+  {
+   "tick": 23926,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 244,
+   "income": 547,
+   "kind": "order",
+   "text": "t23926 r20 rush-event rush MOABSpaced1 $1500 (first spawn t23922)",
+   "true_cash": 1319,
+   "true_income": 760,
+   "planned": 2255,
+   "worst_case": 6765,
+   "belief_cash": [
+    0,
+    6059
+   ],
+   "belief_wealth": [
+    0,
+    6059
+   ],
+   "belief_income": [
+    369,
+    938
+   ],
+   "lenient": 2255
+  },
+  {
+   "tick": 23938,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 244,
+   "income": 547,
+   "kind": "order",
+   "text": "t23938 r20 accept-leak 2xCeramicSpaced1+c+r|allout|boost:first -3 lives within tolerance 5+0: no defence bought for it",
+   "true_cash": 1319,
+   "true_income": 760,
+   "planned": 2267,
+   "worst_case": 6682,
+   "belief_cash": [
+    0,
+    5984
+   ],
+   "belief_wealth": [
+    0,
+    5984
+   ],
+   "belief_income": [
+    373,
+    942
+   ],
+   "lenient": 2267
+  },
+  {
+   "tick": 23938,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 244,
+   "income": 547,
+   "kind": "order",
+   "text": "t23938 r20 defend up:Monkey#18024.0->10 $200",
+   "true_cash": 1319,
+   "true_income": 760,
+   "planned": 2267,
+   "worst_case": 6682,
+   "belief_cash": [
+    0,
+    5984
+   ],
+   "belief_wealth": [
+    0,
+    5984
+   ],
+   "belief_income": [
+    373,
+    942
+   ],
+   "lenient": 2267
+  },
+  {
+   "tick": 24060,
+   "round": 20,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (14 forks, 0 pruned, 0 unresolved, exhausted)",
+   "br_cash": 1319,
+   "forks": 14
+  },
+  {
+   "tick": 24166,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 591,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed none; safe",
+   "forks": 9,
+   "true_cash": 2079,
+   "true_income": 760,
+   "planned": 1436,
+   "worst_case": 7272,
+   "belief_cash": [
+    0,
+    6520
+   ],
+   "belief_wealth": [
+    0,
+    6520
+   ],
+   "belief_income": [
+    286,
+    963
+   ],
+   "lenient": 1436,
+   "vuln": {
+    "opp_cash": 1436.35,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": true,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 9,
+    "plans": 9,
+    "max_plan_cost": 2376.0,
+    "families": [
+     "19xZebraSpaced1",
+     "1xMOABGroup1",
+     "2xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "6xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 8,
+    "never_held": null
+   },
+   "judged": {
+    "evaluated": 12,
+    "plans_total": 12,
+    "exhausted": false
+   },
+   "oracle": {
+    "cash": 2079,
+    "planned": 1436,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "1xBFBSpaced1|allout|boost:first",
+      "cost": 2500,
+      "verdict": "broken",
+      "lost": 15,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "first"
+     },
+     {
+      "plan": "1xBFBSpaced1|allout",
+      "cost": 2500,
+      "verdict": "broken",
+      "lost": 14,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 24242,
+   "round": 20,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "none (14 forks, 0 pruned, 0 unresolved, exhausted)",
+   "br_cash": 2079,
+   "forks": 14
+  },
+  {
+   "tick": 24286,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 591,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "none (23 forks, 15 pruned, 0 unresolved, exhausted)",
+   "forks": 23,
+   "true_cash": 2079,
+   "true_income": 760,
+   "planned": 1436,
+   "worst_case": 7272,
+   "belief_cash": [
+    0,
+    6520
+   ],
+   "belief_wealth": [
+    0,
+    6520
+   ],
+   "belief_income": [
+    286,
+    963
+   ],
+   "lenient": 1436
+  },
+  {
+   "tick": 24526,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 1139,
+   "income": 547,
+   "kind": "sample",
+   "text": "",
+   "true_cash": 2839,
+   "true_income": 760,
+   "planned": 2155,
+   "worst_case": 8292,
+   "belief_cash": [
+    0,
+    7447
+   ],
+   "belief_wealth": [
+    0,
+    7447
+   ],
+   "belief_income": [
+    286,
+    963
+   ],
+   "lenient": 2155
+  },
+  {
+   "tick": 24606,
+   "round": 20,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "fragile (15 forks, 0 pruned, 0 unresolved, exhausted)",
+   "br_cash": 2839,
+   "forks": 15
+  },
+  {
+   "tick": 24646,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 1139,
+   "income": 547,
+   "kind": "think-threat",
+   "text": "armed target:First; break:2xCeramicSpaced1+c+r|allout|boost:first:broken (2 failing) -> fix up:Monkey#18576.0->10 $200 held=False",
+   "forks": 24,
+   "true_cash": 2839,
+   "true_income": 760,
+   "planned": 2155,
+   "worst_case": 8292,
+   "belief_cash": [
+    0,
+    7447
+   ],
+   "belief_wealth": [
+    0,
+    7447
+   ],
+   "belief_income": [
+    286,
+    963
+   ],
+   "lenient": 2155,
+   "vuln": {
+    "opp_cash": 2154.52,
+    "tolerance": 5,
+    "armed": "target:First",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 24,
+    "plans": 8,
+    "max_plan_cost": 3000.0,
+    "families": [
+     "1xBFBSpaced1",
+     "24xZebraSpaced1",
+     "2xCeramicSpaced1+c+r",
+     "2xMOABGroup1",
+     "40xPinkSpaced1",
+     "8xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 7,
+    "never_held": [
+     "1xBFBSpaced1|allout|boost:first",
+     13
+    ]
+   },
+   "judged": {
+    "evaluated": 7,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 2839,
+    "planned": 2155,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "1xBFBSpaced1+9xLeadSpaced1|allout|boost:first",
+      "cost": 3310,
+      "verdict": "broken",
+      "lost": 15,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "first"
+     },
+     {
+      "plan": "1xBFBSpaced1+2xLeadSpaced1+c+r|allout|boost:first",
+      "cost": 3213,
+      "verdict": "broken",
+      "lost": 16,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "first"
+     },
+     {
+      "plan": "1xBFBSpaced1+7xZebraSpaced1|allout|boost:first",
+      "cost": 3375,
+      "verdict": "broken",
+      "lost": 16,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "first"
+     },
+     {
+      "plan": "1xBFBSpaced1|allout|boost:first",
+      "cost": 2500,
+      "verdict": "broken",
+      "lost": 18,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "first"
+     },
+     {
+      "plan": "39xLeadSpaced1|allout|boost:first",
+      "cost": 3510,
+      "verdict": "broken",
+      "lost": 15,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "first"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 24646,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 1139,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "none (17 forks, 4 pruned, 0 unresolved, exhausted)",
+   "forks": 17,
+   "true_cash": 2839,
+   "true_income": 760,
+   "planned": 2155,
+   "worst_case": 8292,
+   "belief_cash": [
+    0,
+    7447
+   ],
+   "belief_wealth": [
+    0,
+    7447
+   ],
+   "belief_income": [
+    286,
+    963
+   ],
+   "lenient": 2155
+  },
+  {
+   "tick": 24676,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 1139,
+   "income": 547,
+   "kind": "order",
+   "text": "t24676 r20 defend up:Monkey#18576.0->10 $200",
+   "true_cash": 2839,
+   "true_income": 760,
+   "planned": 2155,
+   "worst_case": 8292,
+   "belief_cash": [
+    0,
+    7447
+   ],
+   "belief_wealth": [
+    0,
+    7447
+   ],
+   "belief_income": [
+    286,
+    963
+   ],
+   "lenient": 2155
+  },
+  {
+   "tick": 24788,
+   "round": 20,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "lethal 1xBFBSpaced1|allout|boost:first $2500",
+   "br_cash": 2839,
+   "forks": 3
+  },
+  {
+   "tick": 24823,
+   "round": 20,
+   "who": "br",
+   "kind": "br-order",
+   "text": "t24823 r20 kill 1xBFBSpaced1|allout|boost:first $2500",
+   "br_cash": 2839
+  },
+  {
+   "tick": 24826,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 939,
+   "income": 547,
+   "kind": "think-kill",
+   "text": "none (16 forks, 1 pruned, 0 unresolved, exhausted)",
+   "forks": 16,
+   "true_cash": 2839,
+   "true_income": 760,
+   "planned": 2155,
+   "worst_case": 8292,
+   "belief_cash": [
+    0,
+    7447
+   ],
+   "belief_wealth": [
+    0,
+    7447
+   ],
+   "belief_income": [
+    286,
+    963
+   ],
+   "lenient": 2155
+  },
+  {
+   "tick": 24886,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 196,
+   "income": 551,
+   "kind": "think-threat",
+   "text": "armed none; break:1xBFBSpaced1+7xZebraSpaced1|allout:broken (4 failing) -> fix up:Monkey#16629.0->11 $200 held=False",
+   "forks": 24,
+   "true_cash": 1000,
+   "true_income": 660,
+   "planned": 2873,
+   "worst_case": 9311,
+   "belief_cash": [
+    0,
+    8374
+   ],
+   "belief_wealth": [
+    0,
+    8374
+   ],
+   "belief_income": [
+    286,
+    963
+   ],
+   "lenient": 2873,
+   "vuln": {
+    "opp_cash": 2872.7,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 24,
+    "plans": 9,
+    "max_plan_cost": 3750.0,
+    "families": [
+     "10xLeadSpaced1+c+r",
+     "1xBFBSpaced1",
+     "1xBFBSpaced1+22xPinkSpaced1",
+     "1xBFBSpaced1+2xLeadSpaced1+c+r",
+     "1xBFBSpaced1+7xZebraSpaced1",
+     "30xZebraSpaced1",
+     "3xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 1,
+    "never_held": [
+     "1xBFBSpaced1|allout",
+     15
+    ]
+   },
+   "judged": {
+    "evaluated": 9,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 1000,
+    "planned": 2873,
+    "plans": 32,
+    "forks": 27,
+    "safe": true,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": []
+   }
+  },
+  {
+   "tick": 24916,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 196,
+   "income": 551,
+   "kind": "order",
+   "text": "t24916 r20 defend up:Monkey#16629.0->11 $200",
+   "true_cash": 1000,
+   "true_income": 660,
+   "planned": 2873,
+   "worst_case": 9311,
+   "belief_cash": [
+    0,
+    8374
+   ],
+   "belief_wealth": [
+    0,
+    8374
+   ],
+   "belief_income": [
+    286,
+    963
+   ],
+   "lenient": 2873
+  },
+  {
+   "tick": 24970,
+   "round": 20,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "lethal 5xZebraSpaced1|allout $625",
+   "br_cash": 1000,
+   "forks": 9
+  },
+  {
+   "tick": 25005,
+   "round": 20,
+   "who": "br",
+   "kind": "br-order",
+   "text": "t25005 r20 kill 5xZebraSpaced1|allout $625",
+   "br_cash": 1000
+  },
+  {
+   "tick": 25126,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 196,
+   "income": 551,
+   "kind": "think-threat",
+   "text": "armed none; break:1xBFBSpaced1+22xPinkSpaced1|allout:broken (4 failing) -> fix up:Monkey#18024.1->11 $250 held=False",
+   "forks": 24,
+   "true_cash": 625,
+   "true_income": 675,
+   "planned": 2873,
+   "worst_case": 9311,
+   "belief_cash": [
+    0,
+    8374
+   ],
+   "belief_wealth": [
+    0,
+    8374
+   ],
+   "belief_income": [
+    286,
+    963
+   ],
+   "lenient": 2873,
+   "vuln": {
+    "opp_cash": 2872.7,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": null,
+    "forks": 24,
+    "plans": 9,
+    "max_plan_cost": 3750.0,
+    "families": [
+     "10xLeadSpaced1+c+r",
+     "1xBFBSpaced1",
+     "1xBFBSpaced1+22xPinkSpaced1",
+     "1xBFBSpaced1+2xLeadSpaced1+c+r",
+     "1xBFBSpaced1+7xZebraSpaced1",
+     "30xZebraSpaced1",
+     "3xCeramicSpaced1+c+r",
+     "40xPinkSpaced1",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 1,
+    "never_held": [
+     "1xBFBSpaced1+7xZebraSpaced1|allout",
+     104
+    ]
+   },
+   "judged": {
+    "evaluated": 9,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 625,
+    "planned": 2873,
+    "plans": 32,
+    "forks": 25,
+    "safe": true,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": []
+   }
+  },
+  {
+   "tick": 25156,
+   "round": 20,
+   "who": "bot",
+   "lives": 150,
+   "cash": 196,
+   "income": 551,
+   "kind": "order",
+   "text": "t25156 r20 defend up:Monkey#18024.1->11 $250",
+   "true_cash": 625,
+   "true_income": 675,
+   "planned": 2873,
+   "worst_case": 9311,
+   "belief_cash": [
+    0,
+    8374
+   ],
+   "belief_wealth": [
+    0,
+    8374
+   ],
+   "belief_income": [
+    286,
+    963
+   ],
+   "lenient": 2873
+  },
+  {
+   "tick": 25318,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 497,
+   "income": 551,
+   "kind": "think-threat",
+   "text": "armed none; break:1xBFBSpaced1|allout:broken (3 failing) -> no fix [rush event t25318]",
+   "forks": 24,
+   "true_cash": 1300,
+   "true_income": 675,
+   "planned": 2580,
+   "worst_case": 7471,
+   "belief_cash": [
+    0,
+    6701
+   ],
+   "belief_wealth": [
+    0,
+    6701
+   ],
+   "belief_income": [
+    266,
+    856
+   ],
+   "lenient": 2580,
+   "vuln": {
+    "opp_cash": 2580.14,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 0,
+    "rush_event": 25318,
+    "forks": 24,
+    "plans": 3,
+    "max_plan_cost": 3212.8,
+    "families": [
+     "1xBFBSpaced1",
+     "1xBFBSpaced1+2xLeadSpaced1+c+r",
+     "1xfield"
+    ],
+    "spacings": [
+     "allout",
+     "seen"
+    ],
+    "boosted": 0,
+    "never_held": [
+     "1xBFBSpaced1+2xLeadSpaced1+c+r|allout",
+     13
+    ]
+   },
+   "judged": {
+    "evaluated": 3,
+    "plans_total": 13,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 1300,
+    "planned": 2580,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "1xMOABGroup1|allout",
+      "cost": 1500,
+      "verdict": "broken",
+      "lost": 18,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "40xPinkSpaced1|allout|boost:mid",
+      "cost": 1680,
+      "verdict": "broken",
+      "lost": 21,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "11xZebraSpaced1+5xLeadSpaced1|allout",
+      "cost": 1825,
+      "verdict": "broken",
+      "lost": 18,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "15xZebraSpaced1|allout",
+      "cost": 1875,
+      "verdict": "broken",
+      "lost": 18,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "21xWhiteSpaced1|allout",
+      "cost": 1890,
+      "verdict": "broken",
+      "lost": 18,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "21xLeadSpaced1|allout|boost:mid",
+      "cost": 1890,
+      "verdict": "broken",
+      "lost": 20,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "mid"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 25318,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 497,
+   "income": 551,
+   "kind": "think-kill",
+   "text": "none (24 forks, 13 pruned, 0 unresolved, exhausted)",
+   "forks": 24,
+   "true_cash": 1300,
+   "true_income": 675,
+   "planned": 2580,
+   "worst_case": 7471,
+   "belief_cash": [
+    0,
+    6701
+   ],
+   "belief_wealth": [
+    0,
+    6701
+   ],
+   "belief_income": [
+    266,
+    856
+   ],
+   "lenient": 2580
+  },
+  {
+   "tick": 25318,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 497,
+   "income": 551,
+   "kind": "order",
+   "text": "t25318 r21 rush-event rush BFBSpaced1 $2500 (first spawn t25315)",
+   "true_cash": 1300,
+   "true_income": 675,
+   "planned": 2580,
+   "worst_case": 7471,
+   "belief_cash": [
+    0,
+    6701
+   ],
+   "belief_wealth": [
+    0,
+    6701
+   ],
+   "belief_income": [
+    266,
+    856
+   ],
+   "lenient": 2580
+  },
+  {
+   "tick": 25453,
+   "round": 21,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "already dying",
+   "br_cash": 1175,
+   "forks": 1
+  },
+  {
+   "tick": 25558,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 497,
+   "income": 551,
+   "kind": "think-threat",
+   "text": "armed none; break:11xZebraSpaced1|allout:broken (3 failing) -> fix up:Monkey#15128.1->11 $250 held=False",
+   "forks": 24,
+   "true_cash": 1050,
+   "true_income": 685,
+   "planned": 610,
+   "worst_case": 5738,
+   "belief_cash": [
+    0,
+    5126
+   ],
+   "belief_wealth": [
+    0,
+    5126
+   ],
+   "belief_income": [
+    189,
+    872
+   ],
+   "lenient": 610,
+   "vuln": {
+    "opp_cash": 610.07,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 8,
+    "rush_event": null,
+    "forks": 24,
+    "plans": 4,
+    "max_plan_cost": 1470.0,
+    "families": [
+     "11xZebraSpaced1",
+     "35xPinkSpaced1",
+     "4xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 1,
+    "never_held": [
+     "11xZebraSpaced1|allout",
+     47
+    ]
+   },
+   "judged": {
+    "evaluated": 3,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 1050,
+    "planned": 610,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "1xMOABGroup1|allout",
+      "cost": 1500,
+      "verdict": "broken",
+      "lost": 14,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "10xZebraSpaced1+4xLeadSpaced1|allout",
+      "cost": 1610,
+      "verdict": "broken",
+      "lost": 23,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "13xZebraSpaced1|allout",
+      "cost": 1625,
+      "verdict": "broken",
+      "lost": 23,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "19xLeadSpaced1|allout|boost:mid",
+      "cost": 1710,
+      "verdict": "broken",
+      "lost": 14,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "19xWhiteSpaced1|allout",
+      "cost": 1710,
+      "verdict": "broken",
+      "lost": 16,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "40xPinkSpaced1|allout|boost:mid",
+      "cost": 1680,
+      "verdict": "broken",
+      "lost": 16,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 25588,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 1048,
+   "income": 551,
+   "kind": "order",
+   "text": "t25588 r21 defend up:Monkey#15128.1->11 $250",
+   "true_cash": 1735,
+   "true_income": 685,
+   "planned": 1240,
+   "worst_case": 6613,
+   "belief_cash": [
+    0,
+    5921
+   ],
+   "belief_wealth": [
+    0,
+    5921
+   ],
+   "belief_income": [
+    191,
+    887
+   ],
+   "lenient": 1240
+  },
+  {
+   "tick": 25635,
+   "round": 21,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "already dying",
+   "br_cash": 1735,
+   "forks": 1
+  },
+  {
+   "tick": 25642,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 798,
+   "income": 551,
+   "kind": "think-threat",
+   "text": "armed none; break:4xfield|seen:broken (2 failing) -> fix up:Monkey#18576.1->11 $250 held=False [rush event t25642]",
+   "forks": 24,
+   "true_cash": 1735,
+   "true_income": 685,
+   "planned": 2470,
+   "worst_case": 6415,
+   "belief_cash": [
+    0,
+    5741
+   ],
+   "belief_wealth": [
+    0,
+    5741
+   ],
+   "belief_income": [
+    181,
+    893
+   ],
+   "lenient": 2470,
+   "vuln": {
+    "opp_cash": 2470.2,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 8,
+    "rush_event": 25642,
+    "forks": 24,
+    "plans": 2,
+    "max_plan_cost": 3340.0,
+    "families": [
+     "1xBFBSpaced1+20xPinkSpaced1",
+     "4xfield"
+    ],
+    "spacings": [
+     "allout",
+     "seen"
+    ],
+    "boosted": 1,
+    "never_held": [
+     "4xfield|seen",
+     23
+    ]
+   },
+   "judged": {
+    "evaluated": 2,
+    "plans_total": 13,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 1735,
+    "planned": 2470,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "4xZebraSpaced1+20xLeadSpaced1|allout|boost:mid",
+      "cost": 2300,
+      "verdict": "broken",
+      "lost": 16,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "4xZebraSpaced1+20xWhiteSpaced1|allout|boost:mid",
+      "cost": 2300,
+      "verdict": "broken",
+      "lost": 16,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "1xMOABGroup1|allout",
+      "cost": 1500,
+      "verdict": "broken",
+      "lost": 21,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "40xPinkSpaced1|allout|boost:mid",
+      "cost": 1680,
+      "verdict": "broken",
+      "lost": 15,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "26xLeadSpaced1|allout|boost:mid",
+      "cost": 2340,
+      "verdict": "broken",
+      "lost": 15,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "26xWhiteSpaced1|allout|boost:mid",
+      "cost": 2340,
+      "verdict": "broken",
+      "lost": 28,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "mid"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 25642,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 798,
+   "income": 551,
+   "kind": "think-kill",
+   "text": "none (20 forks, 11 pruned, 0 unresolved, exhausted)",
+   "forks": 20,
+   "true_cash": 1735,
+   "true_income": 685,
+   "planned": 2470,
+   "worst_case": 6415,
+   "belief_cash": [
+    0,
+    5741
+   ],
+   "belief_wealth": [
+    0,
+    5741
+   ],
+   "belief_income": [
+    181,
+    893
+   ],
+   "lenient": 2470
+  },
+  {
+   "tick": 25642,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 798,
+   "income": 551,
+   "kind": "order",
+   "text": "t25642 r21 rush-event rush ZebraSpaced1+ZebraSpaced1+ZebraSpaced1 $2875 (first spawn t25315)",
+   "true_cash": 1735,
+   "true_income": 685,
+   "planned": 2470,
+   "worst_case": 6415,
+   "belief_cash": [
+    0,
+    5741
+   ],
+   "belief_wealth": [
+    0,
+    5741
+   ],
+   "belief_income": [
+    181,
+    893
+   ],
+   "lenient": 2470
+  },
+  {
+   "tick": 25654,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 798,
+   "income": 551,
+   "kind": "order",
+   "text": "t25654 r21 defend up:Monkey#18576.1->11 $250",
+   "true_cash": 1735,
+   "true_income": 685,
+   "planned": 2303,
+   "worst_case": 6415,
+   "belief_cash": [
+    0,
+    5741
+   ],
+   "belief_wealth": [
+    0,
+    5741
+   ],
+   "belief_income": [
+    101,
+    900
+   ],
+   "lenient": 2303
+  },
+  {
+   "tick": 25817,
+   "round": 21,
+   "who": "br",
+   "kind": "br-kill-think",
+   "text": "lethal 14xZebraSpaced1+6xWhiteSpaced1|allout|boost:mid $2290",
+   "br_cash": 1735,
+   "forks": 3
+  },
+  {
+   "tick": 25822,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 548,
+   "income": 551,
+   "kind": "think-kill",
+   "text": "none (17 forks, 4 pruned, 0 unresolved, exhausted)",
+   "forks": 17,
+   "true_cash": 1735,
+   "true_income": 685,
+   "planned": 646,
+   "worst_case": 6198,
+   "belief_cash": [
+    0,
+    5544
+   ],
+   "belief_wealth": [
+    0,
+    5544
+   ],
+   "belief_income": [
+    190,
+    934
+   ],
+   "lenient": 646
+  },
+  {
+   "tick": 25852,
+   "round": 21,
+   "who": "br",
+   "kind": "br-order",
+   "text": "t25852 r21 kill 14xZebraSpaced1+6xWhiteSpaced1|allout|boost:mid $2290",
+   "br_cash": 1735
+  },
+  {
+   "tick": 25882,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 548,
+   "income": 551,
+   "kind": "think-threat",
+   "text": "armed none; break:1xBFBSpaced1+2xLeadSpaced1+c+r|allout:broken (2 failing) -> fix up:Bloonc#10201.1->22 $450 held=False",
+   "forks": 24,
+   "true_cash": 1360,
+   "true_income": 700,
+   "planned": 2421,
+   "worst_case": 6336,
+   "belief_cash": [
+    0,
+    5669
+   ],
+   "belief_wealth": [
+    0,
+    5669
+   ],
+   "belief_income": [
+    105,
+    948
+   ],
+   "lenient": 2421,
+   "vuln": {
+    "opp_cash": 2420.52,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 6,
+    "rush_event": null,
+    "forks": 24,
+    "plans": 3,
+    "max_plan_cost": 3340.0,
+    "families": [
+     "1xBFBSpaced1+20xPinkSpaced1",
+     "1xBFBSpaced1+2xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 1,
+    "never_held": [
+     "1xBFBSpaced1+20xPinkSpaced1|allout|boost:mid",
+     104
+    ]
+   },
+   "judged": {
+    "evaluated": 2,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 1360,
+    "planned": 2421,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "22xLeadSpaced1|allout|boost:mid",
+      "cost": 1980,
+      "verdict": "broken",
+      "lost": 15,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "22xWhiteSpaced1|allout|boost:mid",
+      "cost": 1980,
+      "verdict": "broken",
+      "lost": 15,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "40xPinkSpaced1|allout|boost:mid",
+      "cost": 1680,
+      "verdict": "broken",
+      "lost": 14,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "4xZebraSpaced1+17xLeadSpaced1|allout|boost:mid",
+      "cost": 2030,
+      "verdict": "broken",
+      "lost": 20,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "4xZebraSpaced1+17xWhiteSpaced1|allout|boost:mid",
+      "cost": 2030,
+      "verdict": "broken",
+      "lost": 20,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "1xMOABGroup1|allout",
+      "cost": 1500,
+      "verdict": "broken",
+      "lost": 14,
+      "affordable_by_planned": true,
+      "spacing": "allout",
+      "boost": "none"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 25912,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 548,
+   "income": 551,
+   "kind": "order",
+   "text": "t25912 r21 defend up:Bloonc#10201.1->22 $450",
+   "true_cash": 1360,
+   "true_income": 700,
+   "planned": 653,
+   "worst_case": 6198,
+   "belief_cash": [
+    0,
+    5544
+   ],
+   "belief_wealth": [
+    0,
+    5544
+   ],
+   "belief_income": [
+    190,
+    946
+   ],
+   "lenient": 653
+  },
+  {
+   "tick": 26002,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 649,
+   "income": 551,
+   "kind": "think-kill",
+   "text": "none (22 forks, 15 pruned, 0 unresolved, exhausted)",
+   "forks": 22,
+   "true_cash": 1935,
+   "true_income": 705,
+   "planned": 1305,
+   "worst_case": 7206,
+   "belief_cash": [
+    0,
+    6460
+   ],
+   "belief_wealth": [
+    0,
+    6460
+   ],
+   "belief_income": [
+    190,
+    945
+   ],
+   "lenient": 1305
+  },
+  {
+   "tick": 26032,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 649,
+   "income": 551,
+   "kind": "think-threat",
+   "text": "armed none; break:18xZebraSpaced1|allout|boost:mid:broken (2 failing) -> fix new:MonkeyAp $500 held=False [rush event t26032]",
+   "forks": 24,
+   "true_cash": 1935,
+   "true_income": 705,
+   "planned": 1318,
+   "worst_case": 7080,
+   "belief_cash": [
+    0,
+    6345
+   ],
+   "belief_wealth": [
+    0,
+    6345
+   ],
+   "belief_income": [
+    195,
+    951
+   ],
+   "lenient": 1318,
+   "vuln": {
+    "opp_cash": 1318.13,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 6,
+    "rush_event": 26032,
+    "forks": 24,
+    "plans": 2,
+    "max_plan_cost": 3250.0,
+    "families": [
+     "18xZebraSpaced1",
+     "7xfield"
+    ],
+    "spacings": [
+     "allout",
+     "seen"
+    ],
+    "boosted": 1,
+    "never_held": [
+     "18xZebraSpaced1|allout|boost:mid",
+     25
+    ]
+   },
+   "judged": {
+    "evaluated": 2,
+    "plans_total": 13,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 1935,
+    "planned": 1318,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "15xZebraSpaced1+7xLeadSpaced1|allout|boost:mid",
+      "cost": 2505,
+      "verdict": "broken",
+      "lost": 13,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "21xZebraSpaced1|allout|boost:mid",
+      "cost": 2625,
+      "verdict": "broken",
+      "lost": 13,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "40xPinkSpaced1|allout|boost:mid",
+      "cost": 1680,
+      "verdict": "broken",
+      "lost": 13,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "1xBFBSpaced1|allout",
+      "cost": 2500,
+      "verdict": "broken",
+      "lost": 16,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     },
+     {
+      "plan": "29xLeadSpaced1|allout|boost:mid",
+      "cost": 2610,
+      "verdict": "broken",
+      "lost": 16,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "29xWhiteSpaced1|allout|boost:mid",
+      "cost": 2610,
+      "verdict": "broken",
+      "lost": 13,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 26032,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 649,
+   "income": 551,
+   "kind": "think-kill",
+   "text": "none (22 forks, 15 pruned, 0 unresolved, exhausted)",
+   "forks": 22,
+   "true_cash": 1935,
+   "true_income": 705,
+   "planned": 1318,
+   "worst_case": 7080,
+   "belief_cash": [
+    0,
+    6345
+   ],
+   "belief_wealth": [
+    0,
+    6345
+   ],
+   "belief_income": [
+    195,
+    951
+   ],
+   "lenient": 1318
+  },
+  {
+   "tick": 26032,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 649,
+   "income": 551,
+   "kind": "order",
+   "text": "t26032 r21 rush-event rush ZebraSpaced1+ZebraSpaced1+ZebraSpaced1 $3250 (first spawn t25315)",
+   "true_cash": 1935,
+   "true_income": 705,
+   "planned": 1318,
+   "worst_case": 7080,
+   "belief_cash": [
+    0,
+    6345
+   ],
+   "belief_wealth": [
+    0,
+    6345
+   ],
+   "belief_income": [
+    195,
+    951
+   ],
+   "lenient": 1318
+  },
+  {
+   "tick": 26044,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 649,
+   "income": 551,
+   "kind": "order",
+   "text": "t26044 r21 defend new:MonkeyAp $500",
+   "true_cash": 1935,
+   "true_income": 705,
+   "planned": 1318,
+   "worst_case": 7080,
+   "belief_cash": [
+    0,
+    6345
+   ],
+   "belief_wealth": [
+    0,
+    6345
+   ],
+   "belief_income": [
+    195,
+    951
+   ],
+   "lenient": 1318
+  },
+  {
+   "tick": 26272,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 149,
+   "income": 551,
+   "kind": "think-threat",
+   "text": "armed none; break:40xPinkSpaced1|allout|boost:mid:broken (4 failing) -> fix up:Monkey#16629.0->11 $200 held=False",
+   "forks": 24,
+   "true_cash": 1685,
+   "true_income": 715,
+   "planned": 1270,
+   "worst_case": 7080,
+   "belief_cash": [
+    0,
+    6345
+   ],
+   "belief_wealth": [
+    0,
+    6345
+   ],
+   "belief_income": [
+    115,
+    990
+   ],
+   "lenient": 1270,
+   "vuln": {
+    "opp_cash": 1270.06,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 7,
+    "rush_event": null,
+    "forks": 24,
+    "plans": 5,
+    "max_plan_cost": 2250.0,
+    "families": [
+     "18xZebraSpaced1",
+     "1xMOABGroup1",
+     "40xPinkSpaced1",
+     "6xLeadSpaced1+c+r",
+     "baseline"
+    ],
+    "spacings": [
+     "allout"
+    ],
+    "boosted": 2,
+    "never_held": [
+     "40xPinkSpaced1|allout|boost:mid",
+     16
+    ]
+   },
+   "judged": {
+    "evaluated": 4,
+    "plans_total": 12,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 1685,
+    "planned": 1270,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "40xPinkSpaced1|allout|boost:mid",
+      "cost": 1680,
+      "verdict": "broken",
+      "lost": 16,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "26xWhiteSpaced1|allout|boost:mid",
+      "cost": 2340,
+      "verdict": "broken",
+      "lost": 16,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "26xLeadSpaced1|allout|boost:mid",
+      "cost": 2340,
+      "verdict": "broken",
+      "lost": 15,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "14xZebraSpaced1+6xLeadSpaced1|allout|boost:mid",
+      "cost": 2290,
+      "verdict": "broken",
+      "lost": 14,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "19xZebraSpaced1|allout|boost:mid",
+      "cost": 2375,
+      "verdict": "broken",
+      "lost": 14,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "1xMOABGroup1|allout",
+      "cost": 1500,
+      "verdict": "broken",
+      "lost": 13,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "none"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 26302,
+   "round": 21,
+   "who": "bot",
+   "lives": 150,
+   "cash": 700,
+   "income": 551,
+   "kind": "order",
+   "text": "t26302 r21 defend up:Monkey#16629.0->11 $200",
+   "true_cash": 2401,
+   "true_income": 715,
+   "planned": 1366,
+   "worst_case": 7997,
+   "belief_cash": [
+    0,
+    7179
+   ],
+   "belief_wealth": [
+    0,
+    7179
+   ],
+   "belief_income": [
+    200,
+    988
+   ],
+   "lenient": 1366
+  },
+  {
+   "tick": 26314,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-3 lives -> 147"
+  },
+  {
+   "tick": 26344,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-4 lives -> 143"
+  },
+  {
+   "tick": 26350,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-1 lives -> 142"
+  },
+  {
+   "tick": 26362,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-3 lives -> 139"
+  },
+  {
+   "tick": 26368,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-2 lives -> 137"
+  },
+  {
+   "tick": 26392,
+   "round": 21,
+   "who": "bot",
+   "lives": 137,
+   "cash": 500,
+   "income": 551,
+   "kind": "think-kill",
+   "text": "none (24 forks, 15 pruned, 0 unresolved, exhausted)",
+   "forks": 24,
+   "true_cash": 2276,
+   "true_income": 720,
+   "planned": 1365,
+   "worst_case": 7997,
+   "belief_cash": [
+    0,
+    7179
+   ],
+   "belief_wealth": [
+    0,
+    7179
+   ],
+   "belief_income": [
+    200,
+    987
+   ],
+   "lenient": 1365
+  },
+  {
+   "tick": 26404,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-5 lives -> 132"
+  },
+  {
+   "tick": 26416,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-4 lives -> 128"
+  },
+  {
+   "tick": 26422,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-11 lives -> 117"
+  },
+  {
+   "tick": 26422,
+   "round": 21,
+   "who": "bot",
+   "lives": 117,
+   "cash": 500,
+   "income": 551,
+   "kind": "think-threat",
+   "text": "armed none; break:18xZebraSpaced1|allout|boost:mid:broken (2 failing) -> no fix [rush event t26422]",
+   "forks": 24,
+   "true_cash": 2276,
+   "true_income": 720,
+   "planned": 1378,
+   "worst_case": 7870,
+   "belief_cash": [
+    0,
+    7064
+   ],
+   "belief_wealth": [
+    0,
+    7064
+   ],
+   "belief_income": [
+    205,
+    993
+   ],
+   "lenient": 1378,
+   "vuln": {
+    "opp_cash": 1377.93,
+    "tolerance": 5,
+    "armed": "none",
+    "safe": false,
+    "baseline_lost": 7,
+    "rush_event": 26422,
+    "forks": 24,
+    "plans": 2,
+    "max_plan_cost": 3625.0,
+    "families": [
+     "10xfield",
+     "18xZebraSpaced1"
+    ],
+    "spacings": [
+     "allout",
+     "seen"
+    ],
+    "boosted": 1,
+    "never_held": [
+     "10xfield|seen",
+     14
+    ]
+   },
+   "judged": {
+    "evaluated": 2,
+    "plans_total": 13,
+    "exhausted": true
+   },
+   "oracle": {
+    "cash": 2276,
+    "planned": 1378,
+    "plans": 32,
+    "forks": 32,
+    "safe": false,
+    "armed": "none",
+    "tolerance": 5,
+    "failing": [
+     {
+      "plan": "40xPinkSpaced1|allout|boost:mid",
+      "cost": 1680,
+      "verdict": "broken",
+      "lost": 23,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "1xBFBSpaced1|allout|boost:first",
+      "cost": 2500,
+      "verdict": "broken",
+      "lost": 23,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "first"
+     },
+     {
+      "plan": "17xZebraSpaced1+8xLeadSpaced1|allout|boost:mid",
+      "cost": 2845,
+      "verdict": "broken",
+      "lost": 23,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "23xZebraSpaced1|allout|boost:mid",
+      "cost": 2875,
+      "verdict": "broken",
+      "lost": 23,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "33xLeadSpaced1|allout|boost:mid",
+      "cost": 2970,
+      "verdict": "broken",
+      "lost": 23,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     },
+     {
+      "plan": "33xWhiteSpaced1|allout|boost:mid",
+      "cost": 2970,
+      "verdict": "broken",
+      "lost": 23,
+      "affordable_by_planned": false,
+      "spacing": "allout",
+      "boost": "mid"
+     }
+    ]
+   }
+  },
+  {
+   "tick": 26422,
+   "round": 21,
+   "who": "bot",
+   "lives": 117,
+   "cash": 500,
+   "income": 551,
+   "kind": "think-kill",
+   "text": "none (24 forks, 15 pruned, 0 unresolved, exhausted)",
+   "forks": 24,
+   "true_cash": 2276,
+   "true_income": 720,
+   "planned": 1378,
+   "worst_case": 7870,
+   "belief_cash": [
+    0,
+    7064
+   ],
+   "belief_wealth": [
+    0,
+    7064
+   ],
+   "belief_income": [
+    205,
+    993
+   ],
+   "lenient": 1378
+  },
+  {
+   "tick": 26422,
+   "round": 21,
+   "who": "bot",
+   "lives": 117,
+   "cash": 500,
+   "income": 551,
+   "kind": "order",
+   "text": "t26422 r21 rush-event rush ZebraSpaced1+ZebraSpaced1+ZebraSpaced1 $3625 (first spawn t25315)",
+   "true_cash": 2276,
+   "true_income": 720,
+   "planned": 1378,
+   "worst_case": 7870,
+   "belief_cash": [
+    0,
+    7064
+   ],
+   "belief_wealth": [
+    0,
+    7064
+   ],
+   "belief_income": [
+    205,
+    993
+   ],
+   "lenient": 1378
+  },
+  {
+   "tick": 26428,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-18 lives -> 99"
+  },
+  {
+   "tick": 26434,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-10 lives -> 89"
+  },
+  {
+   "tick": 26440,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-11 lives -> 78"
+  },
+  {
+   "tick": 26446,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-12 lives -> 66"
+  },
+  {
+   "tick": 26458,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-34 lives -> 32"
+  },
+  {
+   "tick": 26464,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-2 lives -> 30"
+  },
+  {
+   "tick": 26482,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-3 lives -> 27"
+  },
+  {
+   "tick": 26488,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-10 lives -> 17"
+  },
+  {
+   "tick": 26494,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-9 lives -> 8"
+  },
+  {
+   "tick": 26500,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-3 lives -> 5"
+  },
+  {
+   "tick": 26518,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-2 lives -> 3"
+  },
+  {
+   "tick": 26524,
+   "round": 21,
+   "who": "bot",
+   "kind": "leak",
+   "text": "-2 lives -> 1"
+  }
+ ],
+ "from_round": 15
+}
