@@ -20,9 +20,11 @@ Two parts:
 
   - *trigger*: the opponent's sends whose first bloon appeared on our track (``Observation.own_field_sends``
     entries flagged ``new``; the forks see the same fact at the same decision: :class:`.vulnfinder.VulnForker`)
-    add their RBE to a sliding window of ``window_s``; the policy triggers at the first decision where
-    the window holds the arming's gate (``gate_rbe``, at least ``min_rbe``: a rush, not an eco send), or
-    (``on_leak``) where our lives dropped since the previous decision;
+    enter a sliding window of ``window_s``; the policy triggers at the first decision where the window holds the
+    arming's :class:`Trigger` (chosen by the finder per think, the same object in its forks and the live arming):
+    the RBE gate (``gate_rbe``, at least ``min_rbe``: a rush, not an eco send) always, plus for a ``class`` trigger
+    a wave of a judged plan's bloon class (its first spawn) and for a ``price`` trigger the waves' plain price
+    reaching the rush threshold; or (``on_leak``) where our lives dropped since the previous decision;
   - *delay*: it acts ``delay_ticks`` after the trigger (the bot sees the rush, then reacts), at its decision
     cadence; the armed set is active only from ``armed_from`` (the tick the think's result applies);
   - *actions*: every armed reaction's actions, in order (sells before purchases), once; an action refused because
@@ -39,7 +41,7 @@ The kill finder (:mod:`.killfinder`) models the *opponent's* reactions with the 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
 from bloonsim.analysis._core import TOWER_BOOST
@@ -60,6 +62,8 @@ DEFENSIVE_CATEGORIES: tuple[str, ...] = ("Tower", "Track")
 #: reject reasons worth a retry at the next decision (the action may become possible)
 RETRY_REASONS: frozenset[str] = frozenset({"power_not_ready", "power_locked", "insufficient_cash",
                                            "ability_not_ready"})
+#: how long the live policy remembers the opponent waves seen on our track (``ReactionPolicy.recent_classes``)
+ECO_MEMORY_TICKS = 60 * 60
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -338,16 +342,81 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
 # the policy
 # ------------------------------------------------------------------------------------------------------------------
 
+#: trigger kinds of an arming (:class:`Trigger`)
+TRIGGER_KINDS: tuple[str, ...] = ("rbe", "class", "price")
+
+
+@dataclass(frozen=True, slots=True)
+class Trigger:
+    """When an armed reaction set fires, chosen by the vulnerability finder per think and used by every fork of that
+    think and by the live arming of its result (one object: fork and live fire on the same decision by
+    construction). Every kind also fires on the RBE gate (``rbe``: RBE of the opponent waves first seen on our track
+    within the policy's window) and, with ``ReactionConfig.on_leak``, on a life lost:
+
+    * ``rbe``: the RBE gate only (the rule before 2026-10-20);
+    * ``class``: a wave whose bloon type (``Observation.own_field_sends`` ``bloon``) is in ``classes`` first seen
+      within the window: the first spawn of a wave of a judged plan's bloon class (the classes the opponent sent as
+      eco recently are left out by the finder's caller, so an eco stream does not fire the reactions);
+    * ``price``: the plain price of the window's waves (``prices``: the send catalogue at the think's round, a lower
+      bound: camo / regrow cost more) reaches ``price`` (the rush detector's threshold, ``RushDetector``)."""
+
+    kind: str = "rbe"
+    rbe: float = 0.0
+    classes: frozenset[str] = frozenset()
+    price: float = 0.0
+    prices: Mapping[str, float] = field(default_factory=dict, compare=False, hash=False)
+
+    def describe(self) -> str:
+        if self.kind == "class":
+            return f"class:{','.join(sorted(self.classes))}|rbe>={self.rbe:.0f}"
+        if self.kind == "price":
+            return f"price>={self.price:.0f}|rbe>={self.rbe:.0f}"
+        return f"rbe>={self.rbe:.0f}"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"kind": self.kind, "rbe": round(self.rbe, 2), "classes": sorted(self.classes),
+                "price": round(self.price, 2)}
+
+
+def plan_classes(gd: "GameData", plans: Iterable[Any]) -> frozenset[str]:
+    """Bloon types of the sends of ``plans`` (``rushes.RushPlan``)."""
+    out: set[str] = set()
+    for p in plans:
+        for s in getattr(p, "sends", ()):
+            try:
+                out.add(str(gd.send(s.bloonset).bloon))
+            except KeyError:
+                continue
+    return frozenset(out)
+
+
+def make_trigger(kind: str, rbe: float, *, classes: Iterable[str] = (), exclude: Iterable[str] = (),
+                 price: float = 0.0, prices: Mapping[str, float] | None = None) -> Trigger:
+    """The trigger of one arming: ``kind`` "class" with ``classes`` minus ``exclude`` (an empty set falls back to
+    "rbe"), "price" with ``price`` > 0 and a price table (else "rbe"), or "rbe"."""
+    if kind not in TRIGGER_KINDS:
+        raise ValueError(f"react_trigger must be one of {TRIGGER_KINDS}, got {kind!r}")
+    if kind == "class":
+        cls = frozenset(classes) - frozenset(exclude)
+        if cls:
+            return Trigger("class", float(rbe), classes=cls)
+    elif kind == "price" and price > 0 and prices:
+        return Trigger("price", float(rbe), price=float(price), prices=dict(prices))
+    return Trigger("rbe", float(rbe))
+
+
 @dataclass(slots=True)
 class ReactionView:
     """What the policy reads at one decision: the tick, our lives, the RBE of each opponent send whose first bloon
-    appeared on our track since the previous decision (before ``tick``), and the results of our own actions since then
-    ((action, accepted, reason))."""
+    appeared on our track since the previous decision (before ``tick``), their bloonsets (``names``, parallel to
+    ``started``; empty when unknown: the class and price triggers then see nothing), and the results of our own
+    actions since then ((action, accepted, reason))."""
 
     tick: int
     lives: int
     started: Sequence[int] = ()
     results: Sequence[tuple[Any, bool, str | None]] = ()
+    names: Sequence[str] = ()
 
 
 @dataclass(slots=True)
@@ -373,7 +442,13 @@ class ReactionPolicy:
         self.armed: tuple[Reaction, ...] = ()
         self.armed_from = 0
         self.gate_rbe = float(self.cfg.min_rbe)
-        self.window: list[tuple[int, int]] = []  # (decision tick first seen, rbe)
+        #: the arming's trigger (:class:`Trigger`; its ``rbe`` is ``gate_rbe``)
+        self.trigger = Trigger("rbe", self.gate_rbe)
+        self.window: list[tuple[int, int, str]] = []  # (decision tick first seen, rbe, bloonset)
+        #: live: (observation tick, bloon type) of every opponent wave first seen on our track in the last
+        #: ``ECO_MEMORY_TICKS`` (the classes the opponent sends as eco: :meth:`recent_classes`)
+        self.seen: list[tuple[int, str]] = []
+        self._cls: dict[str, str] = {}
         self.last_lives: int | None = None
         self.triggered_at: int | None = None
         self.fired = False
@@ -383,19 +458,63 @@ class ReactionPolicy:
         self.queue: list[_Issued] = []  # to issue at the next decision (retries)
         self.waiting: list[_Issued] = []  # issued, result not seen yet
         self.log: list[PolicyLog] = []
-        #: fork copies: (set, tick, gate) armed at the first decision at or after tick
-        self._next_arm: tuple[tuple[Reaction, ...], int, float | None] | None = None
-        #: live: RBE of the opponent's waves whose first bloon was seen on our track (``Observation.own_field_sends``
-        #: entries flagged ``new``) since the previous decision, and the tick of the last observation read
-        self._pending: list[int] = []
+        #: fork copies: (set, tick, gate or trigger) armed at the first decision at or after tick
+        self._next_arm: tuple[tuple[Reaction, ...], int, "float | Trigger | None"] | None = None
+        #: live: (RBE, bloonset) of the opponent's waves whose first bloon was seen on our track
+        #: (``Observation.own_field_sends`` entries flagged ``new``) since the previous decision, and the tick of the
+        #: last observation read
+        self._pending: list[tuple[int, str]] = []
         self._obs_tick = -1
         self._rbe: dict[str, int] = {}
 
+    # ---- trigger helpers ----
+    def bloon_of(self, bloonset: str) -> str:
+        """The bloon type of a send (cached; "" when unknown)."""
+        b = self._cls.get(bloonset)
+        if b is None:
+            try:
+                b = str(self.gd.send(bloonset).bloon)
+            except KeyError:
+                b = ""
+            self._cls[bloonset] = b
+        return b
+
+    def recent_classes(self, tick: int, lookback_ticks: int, until: int | None = None) -> frozenset[str]:
+        """Bloon types of the opponent waves first seen on our track in ``[tick - lookback_ticks, until)`` (``until``
+        default: no upper limit): the classes the opponent sent recently (eco), which a class trigger leaves out."""
+        lo = int(tick) - int(lookback_ticks)
+        hi = None if until is None else int(until)
+        return frozenset(b for t, b in self.seen if t >= lo and (hi is None or t < hi) and b)
+
+    def _as_trigger(self, gate: "float | Trigger | None") -> Trigger:
+        floor = float(self.cfg.min_rbe)
+        if isinstance(gate, Trigger):
+            return replace(gate, rbe=max(floor, float(gate.rbe)))
+        return Trigger("rbe", max(floor, float(gate or 0.0)))
+
+    def _fires(self) -> tuple[bool, str]:
+        """Whether the window holds the arming's trigger (the RBE gate, or the class / price condition)."""
+        trig = self.trigger
+        rbe = sum(w[1] for w in self.window)
+        if rbe >= trig.rbe:
+            return True, f"rbe={rbe}"
+        if trig.kind == "class":
+            for _, _, name in self.window:
+                b = self.bloon_of(name) if name else ""
+                if b and b in trig.classes:
+                    return True, f"class={b} rbe={rbe}"
+        elif trig.kind == "price":
+            cost = sum(float(trig.prices.get(name, 0.0)) for _, _, name in self.window)
+            if cost >= trig.price:
+                return True, f"price={cost:.0f} rbe={rbe}"
+        return False, f"rbe={rbe}"
+
     # ---- arming ----
-    def arm(self, reactions: Sequence[Reaction], from_tick: int, gate_rbe: float | None = None) -> None:
+    def arm(self, reactions: Sequence[Reaction], from_tick: int, gate_rbe: "float | Trigger | None" = None) -> None:
         """Arm ``reactions`` from ``from_tick`` on (replaces the armed set; actions already issued keep their
-        retries). ``gate_rbe``: the trigger's RBE threshold for this arming (at least ``cfg.min_rbe``; the finder
-        scales it with the rushes it judged, so eco sends do not fire the reactions).
+        retries). ``gate_rbe``: the arming's :class:`Trigger` (the finder's, the same in its forks), or the RBE
+        threshold of an RBE-only trigger (at least ``cfg.min_rbe``; the finder scales it with the rushes it judged,
+        so eco sends do not fire the reactions).
 
         Outside a response a new trigger is needed. **During a response** (the previous set triggered within
         ``window_s``: a think that ran on the rush itself, e.g. the rush-event re-check, applies its result while the
@@ -407,27 +526,34 @@ class ReactionPolicy:
         carry = self.triggered_at is not None and bool(self.armed) and t - self.triggered_at <= span
         self.armed = tuple(reactions)
         self.armed_from = t
-        self.gate_rbe = max(float(self.cfg.min_rbe), float(gate_rbe or 0.0))
+        self.trigger = self._as_trigger(gate_rbe)
+        self.gate_rbe = self.trigger.rbe
         self._next_arm = None
+        gate = (f"gate {self.gate_rbe:.0f}" if self.trigger.kind == "rbe"
+                else f"gate {self.gate_rbe:.0f} trigger {self.trigger.describe()}")
         if carry:
             self.fired = False  # the new set's reactions not fired yet go out at the next decision
-            self.log.append(PolicyLog(t, f"arm {reaction_set_key(self.armed)} gate {self.gate_rbe:.0f} (response "
+            self.log.append(PolicyLog(t, f"arm {reaction_set_key(self.armed)} {gate} (response "
                                          f"from {self.triggered_at}, done {','.join(sorted(self.fired_keys)) or '-'})"))
             return
         self.triggered_at = None
         self.fired = False
         self.fired_keys = frozenset()
-        self.log.append(PolicyLog(t, f"arm {reaction_set_key(self.armed)} gate {self.gate_rbe:.0f}"))
+        self.log.append(PolicyLog(t, f"arm {reaction_set_key(self.armed)} {gate}"))
 
     def fork_copy(self, reactions: Sequence[Reaction] | None = None, from_tick: int | None = None,
-                  gate_rbe: float | None = None) -> "ReactionPolicy":
+                  gate_rbe: "float | Trigger | None" = None) -> "ReactionPolicy":
         """A copy for a fork: the same memory and armed set; with ``reactions``, that set is armed at the first
-        decision at or after ``from_tick`` (the tick the think's result applies in the live player, which then calls
-        :meth:`arm`; until then the current set stays armed, as it does live)."""
+        decision at or after ``from_tick`` with ``gate_rbe`` (a :class:`Trigger` or an RBE gate; the tick the
+        think's result applies in the live player, which then calls :meth:`arm` with the same trigger; until then the
+        current set stays armed with its own trigger, as it does live)."""
         p = ReactionPolicy.__new__(ReactionPolicy)
         p.gd, p.side, p.cfg = self.gd, self.side, self.cfg
         p.armed, p.armed_from, p.gate_rbe = self.armed, self.armed_from, self.gate_rbe
+        p.trigger = self.trigger
         p.window = list(self.window)
+        p.seen = []  # the eco memory is read by the live player only (recent_classes)
+        p._cls = self._cls
         p.last_lives = self.last_lives
         p.triggered_at, p.fired, p.fired_keys = self.triggered_at, self.fired, self.fired_keys
         p.queue = [_Issued(i.action, i.retries) for i in self.queue]
@@ -465,8 +591,9 @@ class ReactionPolicy:
         t = int(view.tick)
         if self._next_arm is not None and t >= self._next_arm[1]:
             self.arm(self._next_arm[0], t, self._next_arm[2])
-        for rbe in view.started:
-            self.window.append((t, int(rbe)))
+        names = view.names
+        for i, rbe in enumerate(view.started):
+            self.window.append((t, int(rbe), str(names[i]) if i < len(names) else ""))
         span = int(round(cfg.window_s * 60.0))
         if self.window and t - self.window[0][0] > span:
             self.window = [w for w in self.window if t - w[0] <= span]
@@ -484,10 +611,10 @@ class ReactionPolicy:
         if not self.armed or t < self.armed_from:
             return []
         if self.triggered_at is None:
-            rbe = sum(r for _, r in self.window)
-            if rbe >= self.gate_rbe or (cfg.on_leak and leak):
+            fires, why = self._fires()
+            if fires or (cfg.on_leak and leak):
                 self.triggered_at = t
-                self.log.append(PolicyLog(t, f"trigger rbe={rbe} leak={leak}"))
+                self.log.append(PolicyLog(t, f"trigger {why} leak={leak}"))
             else:
                 return []
         if t < self.triggered_at + cfg.delay_ticks:
@@ -515,22 +642,26 @@ class ReactionPolicy:
         flagged ``new``) are kept for the next decision. An observation already read is ignored."""
         if int(obs.tick) <= self._obs_tick:
             return
-        self._obs_tick = int(obs.tick)
+        self._obs_tick = t = int(obs.tick)
         for e in obs.own_field_sends:
             if e[5]:
                 name = e[1]
                 if name not in self._rbe:
                     self._rbe[name] = send_rbe(self.gd, name)
-                self._pending.append(self._rbe[name])
+                self._pending.append((self._rbe[name], name))
+                self.seen.append((t, str(e[2]) if e[2] else self.bloon_of(name)))
+        if self.seen and t - self.seen[0][0] > ECO_MEMORY_TICKS:
+            self.seen = [s for s in self.seen if t - s[0] <= ECO_MEMORY_TICKS]
 
     def live_view(self, obs: "Observation") -> ReactionView:
         """The view from the Observation alone: the waves seen since the previous decision, our lives and the
         results of our actions."""
         self.observe(obs)
-        started, self._pending = self._pending, []
+        pend, self._pending = self._pending, []
         results = [(r.action, bool(r.accepted), r.reason.value if r.reason is not None else None)
                    for r in obs.action_results]
-        return ReactionView(tick=int(obs.tick), lives=int(obs.me.lives or 0), started=started, results=results)
+        return ReactionView(tick=int(obs.tick), lives=int(obs.me.lives or 0), started=[r for r, _ in pend],
+                            results=results, names=[n for _, n in pend])
 
     def live(self, obs: "Observation") -> list[Any]:
         """One live decision: the actions to submit now."""
@@ -603,6 +734,21 @@ class RushDetector:
             self._prices[key] = {v.bloonset: float(v.cost) for v in catalogue_for_round(
                 self.gd, key[0], monkey_town=mt, include_locked=True, modifiers=((False, False),))}
         return self._prices[key].get(bloonset, 0.0)
+
+    def price_table(self, obs: "Observation") -> dict[str, float]:
+        """The plain price of every send at the observation's round (the table :meth:`observe` prices waves with;
+        a price trigger's ``prices``)."""
+        self._price(obs, "")
+        from bloonsim.decision.sendinfer import _monkey_town_upgrade
+
+        tt, path, tier = _monkey_town_upgrade()
+        mt = any(t.type_name == tt and (t.p1 if path == 0 else t.p2) >= tier
+                 for t in (obs.opponent_board.towers or ()))
+        return dict(self._prices[(max(int(obs.round), 0), mt)])
+
+    def threshold_now(self, income: float = 0.0) -> float:
+        """The rush price threshold a new cluster would get now (a price trigger's ``price``)."""
+        return max(self.min_cost, self.income_mult * float(income or 0.0))
 
     def _span(self, bloonset: str) -> int:
         """Ticks from a wave's first spawn to its last (``(count - 1) x step``)."""
@@ -677,6 +823,7 @@ def with_delay(cfg: ReactionConfig, delay_ticks: int) -> ReactionConfig:
     return replace(cfg, delay_ticks=int(delay_ticks))
 
 
-__all__ = ["ECO_TOWERS", "RED_HOT_SPIKES", "RHS_FRACTION", "PolicyLog", "PowerReserve", "Reaction", "ReactionConfig",
-           "ReactionPolicy", "ReactionView", "RushDetector", "RushEvent", "action_key", "power_allowed", "power_ready_tick", "reaction_catalogue",
+__all__ = ["ECO_TOWERS", "RED_HOT_SPIKES", "RHS_FRACTION", "TRIGGER_KINDS", "PolicyLog", "PowerReserve", "Reaction",
+           "ReactionConfig", "ReactionPolicy", "ReactionView", "RushDetector", "RushEvent", "Trigger", "action_key",
+           "make_trigger", "plan_classes", "power_allowed", "power_ready_tick", "reaction_catalogue",
            "reaction_set_key", "rhs_point", "sell_buy_actions", "sell_values", "send_rbe", "track_point"]

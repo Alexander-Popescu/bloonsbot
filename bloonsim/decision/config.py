@@ -67,7 +67,17 @@ class SearchConfig:
     kill_boosted: int = 3
     #: the rush must kill an opponent with (1 + margin) x their lives (0.15: 6-4 vs meta; 0.35: 5-5)
     kill_lives_margin: float = 0.15
-    kill_min_cash: float = 300.0
+    kill_min_cash: float = 300.0  # the kill think's cash gate with kill_gate="cash" (and the legacy kill_check)
+    #: when a due kill think runs (kill finder only; DESIGN.md "Kill gate"): "cheapest" (default since 2026-10-20:
+    #: whenever our cash, plus the eco towers' sell value and the payouts up to the next one, reaches the cheapest
+    #: plan of the rush lattice not already known to fail against this opponent board; the last thinks' "not a kill"
+    #: verdicts are reused until the opponent's board, lives, powers, cash bound bucket or the round change),
+    #: "cash" (``kill_min_cash`` and the skip signature: the rule before)
+    kill_gate: str = "cheapest"
+    #: a robust kill that needs cash we will have by the next payout becomes a ``kill_pending``: eco keeps its cost
+    #: back (capped like the checkpoint reserve, ``bounds.json`` ``reserve_cap_*``) and the kill is sent when the
+    #: cash is there; dropped when the opponent board changes or after the payout + ``kill_order_s``
+    kill_pending_reserve: bool = True
     kill_refine: int = 4  # one batch of smaller counts of the winning variant
     kill_order_s: float = 15.0
     #: if nothing is lethal now: also try the rushes affordable after saving up to this many seconds (0 = off); a
@@ -145,6 +155,14 @@ class SearchConfig:
     react_default: str = ""
     #: the trigger gate of an arming: this fraction of the smallest judged rush's RBE (at least react_min_rbe)
     react_gate_frac: float = 0.5
+    #: the arming's trigger kind, chosen per think by the vulnerability finder and used by its forks and the live
+    #: arming alike (reactions.Trigger; DESIGN.md "Reaction triggers"): "class" (default since 2026-10-20: the first
+    #: spawn of a wave whose bloon type is in a judged plan, the classes the opponent sent within
+    #: ``react_eco_lookback_s`` left out; no class left = the RBE gate), "price" (the window's plain price reaches
+    #: the rush detector's threshold), "rbe" (the RBE gate only: the rule before). The RBE gate and the leak trigger
+    #: stay on under every kind
+    react_trigger: str = "class"
+    react_eco_lookback_s: float = 30.0
     react_stamp_ticks: int = 0  # ticks between our decision and its actions (the runner's reaction delay)
     checkpoint_vuln_forks: int = 8  # forks per checkpoint plan prefix when the finder judges checkpoints
 
