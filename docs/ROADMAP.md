@@ -472,6 +472,16 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   forks; break ticks as lower bounds, re-forks without tolerance cut at K + margin, at most 16, once per counter-rush),
   logged "counter-rush race: they die at K, we die at D"; K >= D - margin or anything unresolved keeps the no-send
   rule. Planted boards: sent at 150 undefended lives (K 1931 vs D >= 2009), not sent at 8-60 lives (D < K).
+  Status 2026-10-19 (`dec-inside-out`): the player is turned inside out (DESIGN "The spend decision"). One spend
+  decision makes every purchase from the finders' reports: reactions, the fix need (held until its latest safe
+  moment, `needed_by - fix_lead_ticks`, dropped when a later report holds), kill orders, the save-for-kill hold
+  (kill curve K(C) over 1..2 payouts, only while the vulnerability report clears the hold), the line step, eco only
+  without a hold and above R(t); every decision with a purchase or hold is in `spend_trace` with its reason.
+  `ScriptedPlayer` is actuation only for the search player (no scripted rushes, power reflexes, alert or eco gate);
+  `ScriptedBasePlayer` keeps the base-script order for `br` and the planner's line player (yardstick unchanged).
+  Legacy searches, `br:legacy`, legacy presets, `Planner.on_unsafe` removed. Unit tests only (planted boards);
+  open: the wave evaluation vs `br` (does save-for-fix move the "fix unaffordable" class), the threat cadence
+  (still the 4 s / 3 s timers plus events), `checkpoint_reserve` off by default (R(t) = 0 unless on).
 - [ ] **B5 Evaluation against best response** (subject changed: was stochastic evaluation of scripted
   configurations; branch `dec-eval`; `bloonsim/eval/`, `tools/evaluate.py`). Opponents: best-response searchers (the
   B8-B10 machinery aimed at the evaluated player), exploiters (D3); the scripted pool only as a smoke test.

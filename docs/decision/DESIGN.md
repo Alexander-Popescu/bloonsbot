@@ -10,8 +10,9 @@ Scope: BTD Battles 1, Assault, Boosts Only, the simulator as world model.
 
 ## Design of record (2026-10-18)
 
-This section is the design the decision layer is being rebuilt to; sections 1-6 below describe the current
-`SearchPlayer` (the `meta` script steered by threat and kill forks) and are kept until the branches named here land.
+This section is the design the decision layer is being rebuilt to; sections 1-6 below describe how `SearchPlayer`
+grew (the `meta` script steered by threat and kill forks) and are history where they contradict "The spend
+decision" below (2026-10-19), which is how the player decides now.
 Plan and "done when" criteria: `docs/ROADMAP.md` Phase B (items B2-B5, B7-B11).
 
 **Goal (user, 2026-10-18).** Better than any human. No scripted play: the bot constantly takes the enemy board and
@@ -39,6 +40,58 @@ Observation (incl. own_field_sends: the opponent's waves on our track)
   -> planner           next step of the searched line, no unheld hole now or at a checkpoint
   => robust kill: send it now  |  hole: close it (reaction, buy, or drop the line step)  |  else: line step
 ```
+
+### The spend decision (2026-10-19, branch `dec-inside-out`; design of record, implemented)
+
+`SearchPlayer` is no longer the `meta` script with finders bolted on. The finders report; **one spend decision**
+(`SearchPlayer._spend`) makes every purchase; `ScriptedPlayer` is actuation only for it (orders, book spots, send
+costs, queue capacity, step bookkeeping). The base strategy's scheduled rushes, power reflexes, reactive-defence alert
+and eco gate never run for the search player (`base_rushes` is gone). Data flow of one decision:
+
+```
+Observation ──> belief (OpponentBelief), reaction policy memory, rush detector, verdict cache      (B4a: obs only)
+     │
+     ├─ thinks (forks on the belief state; result applies latency_ticks / rush_latency_ticks later)
+     │    vuln report ──> armed reaction set; status safe | unsafe | unresolved | accept
+     │                    unsafe + fix  ──> FixNeed(fix, cost, needed_by = failing plan's first purchase)
+     │                    unsafe, no fix ─> danger (eco held until the next think)
+     │    kill report ──> robust kill now ──> kill order / kill pending / counter-rush (race, survive)
+     │                    nothing new affordable ──> kill curve K(C): plans affordable only after 1..N payouts,
+     │                                               cheapest first, forked with cash C_N ──> save-for-kill hold
+     │    checkpoints ──> R(t); an unheld checkpoint ──> FixNeed(needed_by = checkpoint deadline)
+     │
+     └─ _spend (priority order, one budget)
+          1 reaction actions (powers, emergency buys, sells, targeting)          [policy decided on this obs]
+          2 FixNeed: now < needed_by - fix_lead_ticks ? hold (cost - income until due) : buy
+          3 kill order in progress (sends, Bloon Boost; rest of the rush reserved)
+          4 save-for-kill hold (curve kill within kill_save_payouts payouts) only while the vuln report is
+            safe / accept, no FixNeed, no danger, no rush response; cash there -> kill think now, held plan first
+          5 line step (LineMixin._line_step: base strategy or planner line, a prior)  [not during 3, a response,
+            or a fix being bought; never from held cash]
+          6 eco (LineMixin._line_eco) only if no hold applies (fix, kill, danger, response, order) and above
+            R(t) + a pending kill's reserve
+          7 bananas
+        ──> spend_trace (tick, cash, bought, held + reason, need, threat status), spend_stats
+```
+
+Rules: a FixNeed whose next report holds without it is dropped (the money was held, not spent: `fix dropped`);
+the same fix keeps the earlier deadline across reports (no deferral loop: a plan the opponent affords now is due
+now); the hold reserves the fix's cost less our income until the due tick. The save-for-kill hold ends with the kill
+think it releases (a robust kill goes out through `_start_kill`, else the hold is dropped and the plan joins the kill
+gate's failure memory). `kill_save_payouts` (2), `kill_curve_forks` (4), `kill_curve_plans` (6), `fix_lead_ticks`
+(12). Every rule of the day stays: B1 (an unresolved report neither clears nor buys), I1-I4, power gate / scarcity /
+reserve, early defence, counter-rush race, start offsets, defender model, B4a; determinism (everything in ticks).
+`ScriptedBasePlayer` keeps the old base-script order (power reflexes, alert, a need bought at once, build, eco) for
+the players whose defence *is* the script: the best-response rusher `br` (also `kill_save_payouts=0`: the yardstick
+is unchanged) and the planner's line under evaluation. Removed with it (legacy third, review rec 5):
+`search.threat_check` / `fix_search` / `kill_check`, the `vuln_finder=False` / `kill_finder=False` legacy branches
+(now: no threat / kill thinks), `br:legacy`, presets `legacy_kill` / `legacy_threat`, `DefenceOrder`,
+`Planner.on_unsafe`, and the fields `base_rushes`, `planner_replan`, `kill_save_horizon_s`, `kill_variants`,
+`kill_boosted`, `kill_lives_margin`, `kill_refine`, `threat_variants`, `threat_boosted`. Tests:
+`tests/decision/test_spend.py` (planted round-18 BFB: the fix money held to `needed_by - 12`, then bought; dropped
+by a later safe report; planted curve: one-payout kill held, released, dropped without a survival verdict) and
+`test_search_player_without_match_is_the_base_strategy` (unbound: exactly the line, i.e. meta with rushes, power
+reflexes and alert off). Not measured in matches (AGENT_RULES): the coordinator's wave evaluation decides.
 
 **Module map and contracts** (all under `bloonsim/decision/` unless noted):
 
