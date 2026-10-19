@@ -29,12 +29,14 @@ Regenerate / check::
 
 [place-sim] Opt-in simulated-spot book (``maps_ai/simscore.py``; nothing reads it by default)::
 
-    python -m bloonsim.maps_ai.book build --simscore [--maps park,...] [--workers 4] [--k 12]
+    python -m bloonsim.maps_ai.book build --simscore [--maps park,...] [--steps 4] [--workers 4]
 
 writes ``book_sim.json`` (:data:`BOOK_SIM_PATH`), never ``book.json``: on the given maps (default: the five
-competitive maps) the first spot of every defence tower type of the meta build is the best simulated spot over the
-tower's 0-0 and first-upgrade stages (``simscore.sim_picks``), and the rest of the build is re-planned around those
-spots by :func:`plan_layout` (``occupied``); every other map keeps its ``book.json`` entry. A player uses it only
+competitive maps) the first ``--steps`` defence placements of the meta build (chip1, wiz1, wiz2, wiz3) are picked in
+sequence by the simulated scorer, each with the earlier picks standing (``simscore.sim_picks``; best spot and
+targeting mode summed over the step's 0-0 and first-upgrade stages), and the rest of the build is re-planned around
+them by :func:`plan_layout` (``occupied``); every other map keeps its ``book.json`` entry. The chosen targeting mode
+of each picked spot is in ``book_sim.json["simscore"]["picks"][map][side][k]["targeting"]``. A player uses it only
 when given it explicitly: ``ScriptedPlayer(cfg, book=load_book(BOOK_SIM_PATH))`` (the ``book`` argument;
 ``LineMixin.reset`` reads the same ``_book``), so the stored lines and the scripted players are unchanged.
 """
@@ -104,32 +106,23 @@ def build_book(gd: "GameData", build: Sequence[Any], params: ScoreParams = DEFAU
 
 
 def build_sim_book(gd: "GameData", base: Mapping[str, Any], build: Sequence[Any],
-                   picks: Mapping[str, Mapping[str, Mapping[str, Any]]], params: ScoreParams = DEFAULT_PARAMS,
-                   priority: str = "horizon") -> dict:
-    """[place-sim] ``base`` with, on every (map, side) of ``picks`` (``simscore.sim_picks``), the first place step
-    of each picked tower type on a simulated spot and the other place steps re-planned around them
-    (:func:`plan_layout` with those spots ``occupied``). The picked towers' spots must not overlap: among each
-    tower's ``ranked`` spots (best first; else its ``spot``) the assignment with the highest total score is taken
-    (:func:`_assign_picks`). Other maps keep their ``base`` entries."""
+                   picks: Mapping[str, Mapping[str, Sequence[Mapping[str, Any]]]],
+                   params: ScoreParams = DEFAULT_PARAMS, priority: str = "horizon") -> dict:
+    """[place-sim] ``base`` with, on every (map, side) of ``picks`` (``simscore.sim_picks``: per side the list of
+    step picks ``{"ref", "tower", "spot", "targeting", ...}``, picked in sequence so they never overlap), those place
+    steps on their simulated spots and the other place steps re-planned around them (:func:`plan_layout` with those
+    spots ``occupied``). Other maps keep their ``base`` entries. The picks (with the targeting mode of each spot)
+    are kept under ``"simscore"``; the per-type spot lists keep the book's format (k-th place step of a type -> its
+    k-th spot)."""
     import copy
 
     out = copy.deepcopy(dict(base))
-    out["simscore"] = {"maps": sorted(picks), "picks": {m: {s: {t: {k: v for k, v in p.items() if k != "ranked"}
-                                                                for t, p in ts.items()} for s, ts in sides.items()}
-                                                         for m, sides in picks.items()}}
+    out["simscore"] = {"maps": sorted(picks), "picks": copy.deepcopy(dict(picks))}
     place = [(_get(s, "ref"), _get(s, "tower")) for s in build if _get(s, "kind") == "place"]
     for m, sides in picks.items():
-        for side, towers in sides.items():
-            chosen = _assign_picks(gd, towers)
-            fixed: dict[str, tuple[str, tuple[float, float]]] = {}  # ref -> (tower, spot)
-            for tower, spot in chosen.items():
-                ref = next((r for r, t in place if t == tower), None)
-                if ref is not None:
-                    fixed[ref] = (tower, spot)
-                    rk = towers[tower].get("ranked") or []
-                    rec = out["simscore"]["picks"][m][side][tower]
-                    rec["spot"] = [spot[0], spot[1]]
-                    rec["score"] = next((s for x, y, s in rk if (float(x), float(y)) == spot), rec.get("score"))
+        for side, steps in sides.items():
+            fixed = {p["ref"]: (p["tower"], (float(p["spot"][0]), float(p["spot"][1]))) for p in steps
+                     if p.get("spot") is not None}
             rest = [s for s in build if _get(s, "ref") not in fixed]
             lay = plan_layout(gd, m, side, rest, params, priority,  # type: ignore[arg-type]
                               occupied=[(t, p) for t, p in fixed.values()])
@@ -146,68 +139,30 @@ def build_sim_book(gd: "GameData", base: Mapping[str, Any], build: Sequence[Any]
     return out
 
 
-def _assign_picks(gd: "GameData", towers: Mapping[str, Mapping[str, Any]],
-                  depth: int = 12) -> dict[str, tuple[float, float]]:
-    """tower -> spot: pairwise non-overlapping (``data.mask.footprints_overlap``), maximising the summed score over
-    every tower order (greedy per order: each tower takes its best ranked spot that overlaps none already taken;
-    only the first ``depth`` ranked spots are tried; a tower left without one is left out)."""
-    from itertools import permutations
-
-    from bloonsim.data.mask import footprints_overlap
-    from bloonsim.maps_ai.spots import tower_footprint
-
-    ranked = {t: [((float(x), float(y)), float(s)) for x, y, s in (p.get("ranked") or
-                                                                    [[*p["spot"], p.get("score", 0.0)]])][:depth]
-              for t, p in towers.items() if p.get("spot") is not None}
-    best: tuple[float, dict[str, tuple[float, float]]] = (-1.0, {})
-    for order in permutations(sorted(ranked)):
-        taken: dict[str, tuple[float, float]] = {}
-        total = 0.0
-        for t in order:
-            fp = tower_footprint(gd, t)
-            for spot, sc in ranked[t]:
-                if not any(footprints_overlap(fp, spot, tower_footprint(gd, o), q) for o, q in taken.items()):
-                    taken[t] = spot
-                    total += sc
-                    break
-        if (len(taken), total) > (len(best[1]), best[0]):
-            best = (total, taken)
-    return best[1]
-
-
 def _sim_main(gd: "GameData", argv: Sequence[str]) -> int:
-    """``build --simscore [--maps a,b] [--workers N] [--k K]``: write :data:`BOOK_SIM_PATH` (module docstring)."""
+    """``build --simscore [--maps a,b] [--steps N] [--workers N]``: write :data:`BOOK_SIM_PATH` (module docstring)."""
     import argparse
 
     from bloonsim.eval.harness import COMPETITIVE_MAPS
     from bloonsim.maps_ai import simscore
-    from bloonsim.maps_ai.layout import ECONOMY_TOWERS
     from bloonsim.players.scripted import load_strategy
 
     ap = argparse.ArgumentParser(prog="python -m bloonsim.maps_ai.book build --simscore")
     ap.add_argument("--maps", default=",".join(COMPETITIVE_MAPS))
+    ap.add_argument("--steps", type=int, default=simscore.LINE_STEPS)
     ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--k", type=int, default=simscore.DEFAULT_K)
     ap.add_argument("--strategy", default="meta")
     a = ap.parse_args([x for x in argv if x not in ("build", "--simscore")])
     cfg = load_strategy(a.strategy)
     base = load_book()
-    towers = {}
-    for s in cfg.build:
-        t = _get(s, "tower")
-        if _get(s, "kind") == "place" and t not in ECONOMY_TOWERS and t not in towers:
-            up = simscore.first_upgrade(a.strategy, t)
-            towers[t] = [()] + ([up] if up else [])
-    picks = simscore.sim_picks(gd, [m for m in a.maps.split(",") if m], towers, base, a.k, a.workers)
+    picks = simscore.sim_picks(gd, [m for m in a.maps.split(",") if m], a.steps, a.workers, a.strategy, base)
     params = ScoreParams(**base["params"]) if isinstance(base.get("params"), Mapping) else BOOK_PARAMS
     book = build_sim_book(gd, base, cfg.build, picks, params, str(base.get("priority", "horizon")))
     save_book(book, BOOK_SIM_PATH)
     probs = validate_book(gd, book)
-    chosen = book["simscore"]["picks"]
-    moved = sum(1 for sides in chosen.values() for ts in sides.values() for p in ts.values()
-                if p["book_spot"] is not None and p["spot"] != p["book_spot"])
-    total = sum(len(ts) for sides in chosen.values() for ts in sides.values())
-    print(f"wrote {BOOK_SIM_PATH} ({len(picks)} maps simulated, {moved}/{total} first spots moved); "
+    steps = [p for sides in picks.values() for lst in sides.values() for p in lst]
+    moved = sum(1 for p in steps if p["book_spot"] is not None and p["spot"] != p["book_spot"])
+    print(f"wrote {BOOK_SIM_PATH} ({len(picks)} maps simulated, {moved}/{len(steps)} step spots moved off the book); "
           f"problems: {len(probs)}")
     for p in probs[:50]:
         print("  ", p)
