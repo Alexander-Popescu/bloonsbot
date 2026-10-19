@@ -154,7 +154,8 @@ class BestResponsePlayer(SearchPlayer):
         attempts = []
         for o in self.orders:
             parts = o.split()
-            if len(parts) >= 4 and parts[2] == "kill":
+            # only sent kills ("kill issued / expired / dropped <key>: ..." lines report what became of them)
+            if len(parts) >= 4 and parts[2] == "kill" and (len(parts) == 4 or parts[4].startswith("$")):
                 key = parts[3]
                 attempts.append({"tick": int(parts[0][1:]), "round": int(parts[1][1:]), "family": key_family(key),
                                  "label": key, "cost": float(parts[4].lstrip("$")) if len(parts) > 4 else 0.0,
