@@ -292,6 +292,20 @@ class ReplayFeed(_FeedBase):
         assert self.t0 is not None and self.k0 is not None
         return self.t0 + (snap.tick - self.k0) / (TICKS_PER_SECOND * self.speed)
 
+    def next_due(self) -> float | None:
+        """When the next snapshot becomes readable on the feed's clock (None: the trace is over); starts the replay
+        clock on first use. The "as fast as possible" loop (``live.loop.TickClock``) moves its clock exactly here
+        before each ``step``, so every step releases one tick."""
+        if self._next is None and not self.done:
+            self._next = next(self.it, None)
+            if self._next is None:
+                self.done = True
+        if self._next is None:
+            return None
+        if self.t0 is None:
+            self.t0, self.k0 = self.clock(), self._next.tick
+        return self._due(self._next)
+
     def _poll(self) -> list[LiveSnapshot]:
         now = self.clock()
         if self._next is None and not self.done:

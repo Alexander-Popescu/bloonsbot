@@ -279,3 +279,156 @@ invisible without the net-tick hook.
 `decision_kwargs()` gives the decision layer `react_stamp_ticks` = 11 (E2's 171 ms click-to-verified) and the
 belief's `latency_s` (the mirror lag: 0 until the net-tick hook's ping is recorded; the value given to the feed
 otherwise).
+
+## 10. Real-time loop (`bloonsim/live/loop.py`, branch `live-loop`)
+
+**Requirement (user, 2026-10-19):** the bot reacts in real time to a rush (upgrade / build / counter-rush) while
+playing a human online, its Observation coming from this feed. `LiveLoop(feed, player, actuator, clock)` runs the
+decision player (`SearchPlayer`, unchanged) against `MemoryFeed` / `ReplayFeed` with wall-clock deadlines, hands its
+actions to an actuator and logs the latency of every decision.
+
+### 10.1 Threading model
+
+```
+loop thread (LiveLoop.run)          decider thread                     fork workers (ForkPool, spawn processes)
+--------------------------          --------------                     ----------------------------------------
+feed.step(): import every new       one DecisionRequest at a time:     forks of the kill / vulnerability finders;
+  snapshot, build the newest          DeadlineForks.arm(deadline)        the decider waits on their pipes with the
+  frame's Observation               LivePlayer.decide -> player.act       GIL released
+actuator.observe(frame)               reaction actions -> early_submit
+new opponent wave on our track?        -> actuator.submit (at once)
+  -> pending event; a running         thinks (forks), stopped at the
+     periodic decision is cancelled     deadline: partial verdict
+decider idle and (event pending     returned actions -> actuator.submit
+  or period_ticks since the last)   latency row -> LatencyLog
+  -> build the decision's
+     Observation + Importer.fork()
+     -> DecisionRequest
+```
+
+* The **loop thread** is the only one that touches the importer. A decision gets its own Observation, built with
+  `since_tick` = the previous decision's tick (the player sees every event and every new wave exactly once, whatever
+  frames it skipped), and its own fork base (`Importer.fork()`), both taken at dispatch (0.4-1.2 ms p50, below).
+  The player is bound (`bind_match`) to a view whose `state` is that fork: `belief_from_match` / `audit_from_match`
+  read it, nothing else (rule B4a). Frames keep arriving while the decider works; a periodic decision is dispatched
+  on the newest frame once the decider is idle and `period_ticks` (6, the player's cadence) have passed; frames in
+  between are imported, not decided on (no backlog).
+* The **decider thread** runs `player.act` for one request at a time. The reaction policy's actions leave through
+  `SearchPlayer.early_submit` before any think spends time (DESIGN.md "Rush events and reaction cadence" step 3);
+  the rest when `act` returns. `Actuator.submit` never blocks (`DryRunActuator` logs; the screen actuator
+  (`screen.actuator.AsyncExecutor`) is plugged here later: it already takes `observe(frame)` on the loop thread).
+* **Forks** run on `forkpool.ForkPool` processes (the measurement: 2 workers). `InProcessExecutor` also works, but its
+  C++ forks then run on the decider thread holding the GIL, so the loop thread stalls for each fork (6-40 ms).
+
+**Deadlines** (`DeadlineForks`, a wrapper around the player's fork executor). A periodic decision must return by the
+next decision frame's expected arrival (its frame's build time + `period_ticks` / 60 s, i.e. 100 ms); a decision
+triggered by a new send by `event_deadline_s` (0.4 s) after the send frame was built. At the deadline every open
+finder session stops after its current record: the finder's fork count gets `DEADLINE_MARK`, so its own budget check
+ends the search with the verdict it has (`KillResult` "none/fragile ... exhausted", `VulnReport` unresolved with the
+plans not judged listed, or the failures already forked): the anytime result, made of real forks only. The decision
+cycle's budget is closed (`CycleBudget.max_forks` = 0), so the cycle's other think runs at the next act and a fix
+search not yet started gets no fork. After `act` the loop removes the mark from the player's records (`thinks`,
+`cycle_log`, `rush_events`) and appends `[deadline]` to the think's outcome. Overrun past a deadline is bounded by the
+fork in flight, the robust re-check forks of a kill found just before it, a fix grid already started (at most
+`vuln_fix_forks` forks: `fix_with_reactions` does not check a budget per candidate), and the Python work before a
+think's first fork (belief, lattices, reaction catalogue: 300-460 ms on the first think of a match, cold caches).
+
+**Pre-emption.** A frame whose Observation lists a new opponent wave on our track (`own_field_sends`, `new`)
+cancels the deadline of a running periodic decision (`DeadlineForks.cancel`: its think stops at the next fork
+boundary) and makes the next decision an *event* decision on the newest frame: its Observation lists the wave as new,
+the player's detector sees it, and `LivePlayer` forces the player's cadence (`_next_think`) so it decides on that
+frame (otherwise a decision less than 6 ticks after the previous one would only ingest). A send seen during an event
+decision waits for it (the detector clusters the waves). The loop triggers on `own_field_sends`, not on
+`SEND_QUEUED` / `SEND_STARTED`: the player cannot see a wave before its first bloon is out (B4a).
+
+**Determinism.** Without a deadline the loop changes no verdict: forks are counted on consumption whatever the
+executor (forkpool docstring), and `DeadlineForks` without a deadline passes every record through. The "as fast as
+possible" mode (`realtime=False`) replays on the trace's own tick clock (`TickClock`, moved to each snapshot's due
+time: one tick per step), waits for every decision (lockstep) and sets no deadline: the same trace gives the same
+decisions and actions on every run and executor (`tests/live/test_loop.py`: in-process vs a 2-worker pool, equal
+action sequences, decision rows and orders). In real time, which frame a decision sees and where a deadline cuts a
+think depend on wall time, by design.
+
+**Hooks the player lacks** (implemented from outside in `LivePlayer`, wanted on `SearchPlayer` / the finders):
+a deadline on `act` (or a `should_stop` callback in `KillBudget` / `VulnBudget`'s budget test and `CycleBudget`) so the
+fork count is not marked; `act(obs, urgent=True)` instead of setting `_next_think`; a per-candidate budget check in
+`fix_with_reactions`; a warm-up think before the match clock starts (the first think's cold caches).
+
+**Replays as a participant.** A Battles TV trace has both fields as mirrors (`MatchConfig.spectator`) and a Sandbox
+trace `MatchConfig.sandbox`; the native engine refuses both (`fast.bridge.config_reason`), so `run_trace` sets them
+False on every fork base (`LiveLoop(fork_config=...)`): the forks run as the participant's would. Live, the fork base
+is a normal match and nothing is replaced.
+
+### 10.2 Latency log (`LatencyLog`, JSON lines, one row per decision)
+
+`loop.LATENCY_FIELDS` documents every field; the ones the table uses: `frame_age_ms` = act start - the client time
+of the decision's frame (the replay feed's source time is exact; live it is the anchored game clock, §9);
+`think_ms` = act wall time; `issue_delay_ms` = act start -> first action handed to the actuator;
+`send_to_decision_ms` = client time of the first frame that showed the new send -> the event decision complete;
+`send_to_action_ms` = the same frame -> the first action of that decision (a reaction through `early_submit`, or an
+order); `deadline_hit`, `overrun_ms`, `preempted`, `thinks` (kind, forks, ticks, wall ms, stopped, outcome).
+`LiveLoop.summary()` gives p50 / p95 / max of each.
+
+    python -m bloonsim.live.loop replay TRACE --workers 2 [--speed 1 | --fast] --log out.jsonl --summary out.json
+
+### 10.3 Measured on the recorded traces
+
+One real-time pass per trace (`run_trace`, `ReplayFeed` at speed 1 with per-tick delivery, i.e. what the
+shared-memory ring of §8 would give; the file channel adds its 0.5-1.5 s to every age), the `default` preset with
+`react_stamp_ticks` 11, forks on a 2-worker `ForkPool`, period 6 ticks (100 ms periodic deadline), event deadline
+0.4 s, dry-run actuator, our slot = the trace's local slot (0 for Battles TV). The machine was **not idle**: other
+agents' jobs held a load average of 4-8 on the 16 cores throughout (last column). Every pass kept real time (pass
+wall = trace length: the loop thread never fell behind). Times in ms, p50 / p95 / max (commit `a3d1c6f`; summary
+`docs/io/live_loop_summary.json`; the per-decision logs are not committed):
+
+| trace | mode | ticks (s) | decisions periodic / event (rush events) | frame age at decision | think (all) | think, periodic | think, event | send -> decision | send -> action (n) | thinks stopped by the deadline / thinks | overrun past deadline | pre-empted | dispatch p95 | loop frame p95 | load |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| mine 163720 | Arena (Battles TV) | 21248 (354) | 3332 / 132 (24) | 4.2 / 6.5 / 9.0 | 0.1 / 99 / 595 | 0.1 / 4.7 / 595 | 0.2 / 419 / 446 | 5.5 / 426 / 462 | 64 / 174 / 189 (4) | 166 / 207 | 9.6 / 52 / 496 | 4 | 1.2 | 0.9 | 7.8 |
+| park 170603 | Arena (Battles TV) | 23250 (388) | 3764 / 49 (6) | 4.0 / 6.2 / 8.8 | 0.1 / 34 / 435 | 0.1 / 27 / 329 | 0.2 / 421 / 435 | 4.3 / 425 / 439 | 9 (1) | 154 / 216 | 14 / 85 / 230 | 0 | 1.4 | 0.9 | 6.2 |
+| swamp 164552 | Arena (Battles TV, Speed_Bananza) | 33626 (560) | 4113 / 95 (12) | 4.7 / 8.4 / 28 | 0.1 / 140 / 10364 | 0.1 / 126 / 10364 | 0.2 / 419 / 1225 | 5.0 / 1203 / 3633 | 687 / 1239 / 1300 (2) | 247 / 259 | 370 / 1434 / 8428 | 15 | 2.0 | 1.3 | 4.2 |
+| wattle_resorts 030424 | Sandbox | 36004 (600) | 5989 / 0 (0) | 4.4 / 7.5 / 13 | 0.1 / 0.2 / 1272 | 0.1 / 0.2 / 1272 | - | - | - | 1 / 87 | 1173 | 0 | 3.0 | 2.3 | 6.5 |
+| bloon_circles 213437 | Sandbox | 4702 (78) | 784 / 0 (0) | 2.3 / 3.5 / 14 | 0.1 / 0.1 / 3.2 | 0.1 / 0.1 / 3.2 | - | - | - | 0 / 0 | - | 0 | 0.6 | 0.5 | 8.1 |
+| park Training 162657 | Training | 642 (11) | 108 / 0 (0) | 1.8 / 3.2 / 3.8 | 0.1 / 0.1 / 3.3 | 0.1 / 0.1 / 3.3 | - | - | - | 0 / 0 | - | 0 | 0.5 | 0.5 | 6.8 |
+| park Training 163257 | Training | 2368 (39) | 392 / 0 (0) | 2.2 / 3.4 / 4.4 | 0.1 / 0.1 / 460 | 0.1 / 0.1 / 460 | - | - | - | 1 / 1 | 360 | 0 | 0.6 | 0.5 | 7.3 |
+
+"send -> decision" counts every decision triggered by a new opponent wave (most are single eco waves the player's
+detector does not call a rush); "send -> action" only those where that decision issued an action. Frame age
+includes the feed's import and Observation build (§9). The Sandbox and Training traces have no opponent sends;
+bloon_circles and the Training matches reach no think (or one), wattle_resorts runs 87 (86 inside their 100 ms):
+they measure the loop's idle cost.
+
+**What the numbers say.**
+
+* **The loop itself is cheap and real-time.** Frame age at decision 4-5 ms p50, under 10 ms p95 (one 28 ms max);
+  dispatch (Observation + `Importer.fork`) 1.2-2.0 ms p95; the loop thread's own work per frame under 1.3 ms p95;
+  no pass fell behind its trace.
+* **Rush reaction, target 500 ms p95: met on mine and park, missed on swamp.** Send frame -> event decision
+  complete: p95 426 / 425 ms (mine / park), at the 0.4 s event deadline (most event thinks run to it). Swamp p95
+  1203 ms, max 3.6 s: late-game forks there take 1-1.5 s each (11-16k simulated ticks, BFB / ZOMG horizons, two
+  workers on a loaded machine) and a fork in flight cannot be interrupted, so a pre-empted periodic think or the
+  event's own last fork runs past the deadline (overrun p95 1.4 s). The reaction policy's actions do not wait for
+  thinks (`early_submit`): where an event decision issued one it left 9-189 ms after the send frame on mine / park.
+* **With 2 workers the deadlines cut almost every think, and the event re-check is a partial verdict.** Periodic
+  threat thinks stopped at 100 ms: 68 / 69 (mine), 88 / 89 (park), 113 / 114 (swamp), with 1-5 forks of a 60-fork
+  budget (p50); periodic kill thinks 77 / 96, 58 / 119, 122 / 126. Rush-event re-checks stopped at 0.4 s: 18 / 24,
+  6 / 6, 8 / 12, with 12-29 forks (p50); the event's kill think (the counter-rush) ran on only 6 / 24, 0 / 6, 4 / 12
+  rush events because the re-check used the whole deadline and closed the cycle. The verdicts then are what the
+  finders judged in time ("unresolved: n of 12 plans unjudged", or the failing plans already forked, "no fix" since
+  the fix search got no fork). This is the cost of the deadline with 2 workers, not of the loop: DESIGN.md's
+  measured event thinks take 44-169 ms p50 on 8-15 workers.
+* **Swamp lost 193 decisions to a hard fork failure**: from tick 3612 the opponent board's HeliPilot (aircraft
+  task `ChangeSubtaskEnabled`) needs the Python engine, so the strict pool raises `ForkPoolError("native")` out of
+  `act` (the player re-raises it by design) and those decisions are lost (logged as `error`; the loop goes on).
+  An engine gap (`fast.bridge`), not a loop one; live it would cost every think on such a board.
+* **First think of a match**: 300-600 ms before its first fork (cold caches: belief, lattices, catalogue), the
+  largest overrun on mine / park / Training.
+
+**Open.** (1) Worker count: the same passes with 8-15 workers on an idle machine would say how many thinks complete
+inside 100 ms / 0.4 s (one measurement, for the coordinator's wave run). (2) Interruptible forks: a fork in flight
+is the overrun floor late in a match (1-1.5 s on swamp); a per-fork tick cap at the deadline or abandoning the
+worker's job would bound it. (3) The player hooks listed in 10.1. (4) Live use needs the recorder gaps of §8 closed:
+"live online recording" (the recorder is dormant in matchmaking, so this loop cannot run online today),
+"low-latency live channel" (the file channel's 0.5-1.5 s would dominate every number above), "wall-clock stamp per
+frame" (live frame ages are a lower bound from the anchored game clock) and "net-tick arrival" (the opponent cash age).
+(5) The screen actuator (`AsyncExecutor`) plans some actions from `estimate.hud`, which the memory estimate does not
+have: an adapter is needed before it plugs in.
