@@ -763,17 +763,21 @@ class CycleBudget:
                 or (self.max_ticks is not None and self.ticks >= self.max_ticks))
 
 
-def think_order(priority: str, *, kill_hot: bool, at_risk: bool) -> tuple[str, str]:
+def think_order(priority: str, *, kill_hot: bool, at_risk: bool, rush_event: bool = False) -> tuple[str, str]:
     """Which finder spends the cycle budget first (``SearchConfig.fork_priority``):
 
     * ``"kill"`` / ``"vuln"``: always that one first;
-    * ``"auto"``: the kill finder first when a robust kill is possible (``kill_hot``: the last kill think found a
-      robust kill, or a fragile one, i.e. a kill without the opponent's reactions), else the vulnerability finder
-      first when our board is at risk (``at_risk``: the last threat report failed, a danger pause is on, or our
-      reaction policy is responding to a rush), else the vulnerability finder first as well (survival first; the
-      order of the thinks before the shared budget)."""
+    * ``"auto"``: on a rush event (``rush_event``: an opponent rush appeared on our track at this decision) the
+      vulnerability re-check against the wave on the field first and the kill think (the opponent just spent) right
+      after it in the same cycle, whatever ``kill_hot`` says; otherwise the kill finder first when a robust kill is
+      possible (``kill_hot``: the last kill think found a robust kill, or a fragile one, i.e. a kill without the
+      opponent's reactions), else the vulnerability finder first when our board is at risk (``at_risk``: the last
+      threat report failed, a danger pause is on, or our reaction policy is responding to a rush), else the
+      vulnerability finder first as well (survival first; the order of the thinks before the shared budget)."""
     if priority not in PRIORITIES:
         raise ValueError(f"fork_priority must be one of {PRIORITIES}, got {priority!r}")
+    if priority == "auto" and rush_event:
+        return ("threat", "kill")
     if priority == "kill" or (priority == "auto" and kill_hot):
         return ("kill", "threat")
     del at_risk  # at risk or not, the vulnerability finder goes first unless a kill is on
