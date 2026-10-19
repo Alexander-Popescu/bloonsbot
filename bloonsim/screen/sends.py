@@ -154,7 +154,7 @@ class _Track:
 class Spawn:
     """A bloon that appeared at our entrance (natural or sent)."""
 
-    tick: int  # estimated engine spawn tick (estimator tick frame)
+    tick: int  # estimated engine spawn tick (estimator tick frame), as a send (Bloon Boost speed when measured)
     bloon: str
     route: int
     track_id: int
@@ -163,6 +163,12 @@ class Spawn:
     regrow: bool = False
     natural: bool = False
     near_natural: bool = False
+    tick_nat: int | None = None  # the same at the plain speed (natural bloons are never boosted)
+    speed_ratio: float = 1.0  # measured / nominal speed
+
+    @property
+    def nat_tick(self) -> int:
+        return self.tick if self.tick_nat is None else self.tick_nat
 
 
 @dataclass(slots=True)
@@ -211,13 +217,19 @@ class SendInference:
     ``side_model``: the own side's ``readers.field.SideModel`` (routes, occluders: where each route becomes visible).
     ``on_emit(wave)``: called once per emitted wave (the estimator books the price into ``OpponentEconomy``)."""
 
+    #: Bloon Boost's SpeedMultiplier on sent bloons (BloonPower_Boost, ApplyBloonSpawnModifier: 1.2 for 12 s in 6.24)
+    BOOST_SPEED = 1.2
+
     def __init__(self, gd: Any, side_model: Any, map_name: str, map_side: str, *, confirm_hits: int = 2,
                  tol: int = 4, nat_tol: int = 4, amb_ticks: int = 12, dup_ticks: int = 2,
-                 established_units: float = 10.0, conflict_tol: int = 10,
+                 established_units: float = 10.0, conflict_tol: int = 10, boost_correction: bool = True,
+                 boost_ratio_min: float = 1.1,
                  on_emit: Callable[[InferredSend], None] | None = None) -> None:
         from bloonsim.unknowns import UnknownsConfig
 
         self.gd = gd
+        self.boost_correction = bool(boost_correction)
+        self.boost_ratio_min = float(boost_ratio_min)
         self.established_units = float(established_units)
         self.conflict_tol = int(conflict_tol)
         self._moab: dict[str, bool] = {}
@@ -233,12 +245,15 @@ class SendInference:
         self.send_node = int(mside.bloon_send_path)
         self._policy = UnknownsConfig().natural_spawn_without_pattern
         self.routes = dict(side_model.lookup.routes)
+        self._project = getattr(side_model.lookup, "project", None)
+        self.route_snap = 8.0
         self.entry_distance = {s: self._entry_distance(side_model, s) for s in self.routes}
         self._starts = {}
         for s, r in self.routes.items():
             xs, ys = r.positions_at([0.0])
             self._starts[s] = (float(xs[0]), float(ys[0]))
         self.tracks: dict[int, _Track] = {}
+        self.history: list[_Track] | None = None  # set to [] to keep forgotten track records (diagnostics)
         self.spawns: list[Spawn] = []
         self.waves: list[InferredSend] = []
         self._open: dict[str, InferredSend] = {}
@@ -311,7 +326,7 @@ class SendInference:
     def vis_lat(self, bloon: str) -> float:
         """Ticks from a sent bloon's spawn until its track is confirmed, at the latest."""
         late = 2.0 * self._radius(bloon) / self.v_tick(bloon) if self.is_moab(bloon) else 0.0
-        return self.hidden_ticks(bloon) + late + (self.confirm_hits + 2) * self.period + 2
+        return self.hidden_ticks(bloon) + late + (self.confirm_hits + 3) * self.period + 2
 
     # ---------------------------------------------------------------- main entry
     def update(self, tick: int, round_read: int | None, tracks: Sequence[Any],
@@ -387,7 +402,7 @@ class SendInference:
                 lst = rr.sched.get(s.bloon)
                 if not lst:
                     continue
-                rel = s.tick - R
+                rel = s.nat_tick - R
                 i = bisect.bisect_left(lst, rel - 2)
                 if i < len(lst) and lst[i] <= rel + 2:
                     n += 1
@@ -406,7 +421,7 @@ class SendInference:
         lst = rr.sched.get(s.bloon)
         if not lst or rr.start is None:
             return False
-        rel = s.tick - rr.start
+        rel = s.nat_tick - rr.start
         i = bisect.bisect_left(lst, rel - self.nat_tol)
         best = None
         while i < len(lst) and lst[i] <= rel + self.nat_tol:
@@ -424,7 +439,7 @@ class SendInference:
         lst = rr.sched.get(s.bloon)
         if not lst or rr.start is None:
             return False
-        rel = s.tick - rr.start
+        rel = s.nat_tick - rr.start
         i = bisect.bisect_left(lst, rel - self.amb_ticks)
         return i < len(lst) and lst[i] <= rel + self.amb_ticks
 
@@ -466,25 +481,28 @@ class SendInference:
             if tr.id not in seen_now:
                 continue
             rec = self.tracks.get(tr.id)
-            d = float(tr.distance)
             if rec is None:
-                rec = _Track(tr.id, str(tr.type_name), int(tr.route), bool(tr.camo), bool(tr.regrow), [(tick, d)], tick)
+                route, d = self._route_dist(tr)
+                rec = _Track(tr.id, str(tr.type_name), route, bool(tr.camo), bool(tr.regrow), [(tick, d)], tick)
                 self.tracks[tr.id] = rec
                 if self._replaces_confirmed(rec, tick, seen_now):
                     rec.status = "child"
             elif rec.last_tick != tick:
+                _r, d = self._route_dist(tr, rec.route)
                 rec.obs.append((tick, d))
                 rec.last_tick = tick
                 rec.camo, rec.regrow = bool(tr.camo), bool(tr.regrow)
             if rec.status != "new" or len(rec.obs) < self.confirm_hits:
                 continue
+            d = rec.obs[-1][1]
             if rec.route in self.entry_distance and \
                     d < self.entry_distance[rec.route] + self.margin(rec.bloon) and not self._too_far(rec):
                 continue  # not past the entrance edge yet
             ok = self._speed_ok(rec)
-            if not ok and len(rec.obs) < self.confirm_hits + (3 if ok is None else 1):
+            patience = 6 if self.is_moab(rec.bloon) else (4 if ok is None else 1)  # a half-visible blimp jitters
+            if not ok and len(rec.obs) < self.confirm_hits + patience:
                 continue  # wait for a (better) speed measurement
-            if not ok:
+            if not ok or self._in_blimp_shadow(rec):
                 rec.status = "ignored"
                 continue
             s = self._spawn_of(rec, tick)
@@ -494,6 +512,22 @@ class SendInference:
             rec.status = "spawn"
             out.append(s)
         return out
+
+    def _route_dist(self, tr: Any, route: int | None = None) -> tuple[int, float]:
+        """(route, distance along it) of a track. A position within ``route_snap`` units of the send route is put
+        on it (where routes overlap, e.g. one route's exit runs through the send entrance on park, the tracker's
+        nearest-start choice is arbitrary); otherwise the tracker's route. ``route`` given: the distance along it."""
+        if self._project is not None and hasattr(tr, "x"):
+            p = self._project(float(tr.x), float(tr.y))
+            if route is None:
+                sp = p.get(self.send_node)
+                if sp is not None and sp[1] <= self.route_snap and \
+                        sp[0] <= self.entry_distance.get(self.send_node, 0.0) + 200.0:
+                    return self.send_node, float(sp[0])
+                route = int(tr.route)
+            if route in p:
+                return route, float(p[route][0])
+        return (int(tr.route) if route is None else int(route)), float(tr.distance)
 
     def _replaces_confirmed(self, rec: _Track, tick: int, seen_now: set) -> bool:
         """A new track where a confirmed track of another type was until a frame or two ago (a pop, a type flip)."""
@@ -517,7 +551,65 @@ class SendInference:
             (self.confirm_hits + 1) + 12.0
         if self.is_moab(rec.bloon):
             lim += 2.0 * self._radius(rec.bloon)
-        return rec.obs[0][1] > lim
+        d0 = rec.obs[0][1]
+        return d0 > lim and not self._emerged(rec)
+
+    def _blimp_at(self, m: _Track, t: int) -> float | None:
+        """Distance of blimp track ``m`` at tick ``t`` (seen, or extrapolated at its speed within 2 s)."""
+        for tt, d in m.obs:
+            if tt == t:
+                return d
+        t0, d0 = min(m.obs, key=lambda o: abs(o[0] - t))
+        if abs(t - t0) > 120:
+            return None
+        return d0 + self.v_tick(m.bloon) * (t - t0)
+
+    def _blimps(self, rec: _Track, slower_by: float = 1.43) -> list[_Track]:
+        """MOAB-class tracks on ``rec``'s route at least ``slower_by`` slower than its type (empty for a blimp)."""
+        if self.is_moab(rec.bloon):
+            return []
+        v = self.v_tick(rec.bloon)
+        return [m for m in self.tracks.values() if m.id != rec.id and m.route == rec.route and m.obs
+                and self.is_moab(m.bloon) and v >= slower_by * self.v_tick(m.bloon)]
+
+    def _half_length(self, bloon: str) -> float:
+        """Half the blimp's length along the route (sprites: MOAB 111, BFB 155, ZOMG 175 units = 1.85-1.95 radii)."""
+        return 1.95 * self._radius(bloon) + 4.0
+
+    def _emerged(self, rec: _Track) -> bool:
+        """First seen just ahead of a slow blimp's nose while the blimp covered the entrance: a bloon sent behind the
+        blimp, hidden under it (blimps are drawn above bloons) until it overtook it. Its distance still gives its
+        spawn tick."""
+        t0, d0 = rec.obs[0]
+        entry = self.entry_distance.get(rec.route, 0.0) + self.margin(rec.bloon)
+        for m in self._blimps(rec):
+            dm = self._blimp_at(m, t0)
+            if dm is None:
+                continue
+            half = self._half_length(m.bloon)
+            if dm - half <= entry and abs(d0 - (dm + half)) <= 25.0:
+                return True
+        return False
+
+    def _in_blimp_shadow(self, rec: _Track) -> bool:
+        """A small bloon seen inside the body of a MOAB-class track of about its own speed (Red, Lead, Blue vs MOAB):
+        a piece of the blimp read as small bloons (the detector explains a blimp's silhouette only once it is placed;
+        a real bloon under a blimp is not detectable anyway). Pieces of a much slower blimp (BFB, ZOMG) fail the
+        speed check instead."""
+        if self.is_moab(rec.bloon):
+            return False
+        v = self.v_tick(rec.bloon)
+        for m in self.tracks.values():
+            if m.id == rec.id or m.route != rec.route or not self.is_moab(m.bloon) or not m.obs:
+                continue
+            if v >= 1.43 * self.v_tick(m.bloon):
+                continue
+            half = self._half_length(m.bloon)
+            for t, d in rec.obs:
+                dm = self._blimp_at(m, t)
+                if dm is not None and abs(d - dm) <= half:
+                    return True
+        return False
 
     def _radius(self, bloon: str) -> float:
         try:
@@ -525,17 +617,39 @@ class SendInference:
         except Exception:  # noqa: BLE001
             return 10.0
 
-    def _speed_ok(self, rec: _Track) -> bool | None:
-        """The track moves forward at its type's speed (x0.55..1.6: position noise, Bloon Boost x1.2): pieces of a
-        half-visible blimp crawl at the blimp's speed, bloons leaving by another route's start move backwards,
-        static misreads do not move. None: not enough frames past the entrance yet."""
-        d_entry = self.entry_distance.get(rec.route, 0.0)
-        pts = [(t, d) for t, d in rec.obs if d >= d_entry] or []
-        if len(pts) < 2 or pts[-1][0] - pts[0][0] < 4:
+    def _motion(self, rec: _Track) -> tuple[float, float, float] | None:
+        """(measured / nominal speed, rms residual in units, smallest step / expected step) over the track's frames
+        past the entrance: least-squares line through at least three frames (None: too few yet)."""
+        d_entry = self.entry_distance.get(rec.route, 0.0) + (self._radius(rec.bloon) if self.is_moab(rec.bloon)
+                                                             else 0.0)
+        pts = [(t, d) for t, d in rec.obs if d >= d_entry]
+        if len(pts) < 3 or pts[-1][0] - pts[0][0] < 4:
             return None
-        meas = (pts[-1][1] - pts[0][1]) / float(pts[-1][0] - pts[0][0])
+        n = float(len(pts))
+        mt = sum(t for t, _ in pts) / n
+        md = sum(d for _, d in pts) / n
+        stt = sum((t - mt) ** 2 for t, _ in pts)
+        meas = sum((t - mt) * (d - md) for t, d in pts) / stt if stt > 0 else 0.0
+        rms = math.sqrt(sum((d - md - meas * (t - mt)) ** 2 for t, d in pts) / n)
         v = self.v_tick(rec.bloon)
-        return 0.55 * v <= meas <= 1.6 * v
+        step = min((d1 - d0) / (v * (t1 - t0)) for (t0, d0), (t1, d1) in zip(pts, pts[1:]) if t1 > t0)
+        return meas / v, rms, step
+
+    def _speed_ratio(self, rec: _Track) -> float | None:
+        m = self._motion(rec)
+        return None if m is None else m[0]
+
+    def _speed_ok(self, rec: _Track) -> bool | None:
+        """The track moves forward steadily at its type's speed: slope x0.7..1.45 of the nominal speed (position
+        noise, Bloon Boost x1.2), a straight line (rms <= 2.5 units) and every step forward (>= 0.4 of the expected
+        step). Pieces of a half-visible blimp crawl at the blimp's speed or jump, bloons leaving by another route's
+        start move backwards, a track hopping between the bloons of a dense stream zigzags, static misreads do not
+        move. None: not enough frames past the entrance yet."""
+        m = self._motion(rec)
+        if m is None:
+            return None
+        ratio, rms, step = m
+        return 0.7 <= ratio <= 1.45 and rms <= 2.5 and step >= 0.4
 
     def _spawn_of(self, rec: _Track, tick: int) -> Spawn | None:
         route = rec.route
@@ -544,10 +658,16 @@ class SendInference:
         v = self.v_tick(rec.bloon)
         d_entry = self.entry_distance[route]
         # estimates from frames past the entrance edge (a half-visible bloon's position is biased), else all
-        past = [(t, d) for t, d in rec.obs if d >= d_entry + 6.0] or rec.obs
-        est = [t - 1 - d / v for t, d in past]
-        st = int(round(sum(est) / len(est)))
-        return Spawn(st, rec.bloon, route, rec.id, tick, rec.camo, rec.regrow)
+        edge = self._radius(rec.bloon) if self.is_moab(rec.bloon) else 6.0
+        past = [(t, d) for t, d in rec.obs if d >= d_entry + edge] or rec.obs
+        st = int(round(sum(t - 1 - d / v for t, d in past) / len(past)))
+        ratio = self._speed_ratio(rec) or 1.0
+        s = Spawn(st, rec.bloon, route, rec.id, tick, rec.camo, rec.regrow, tick_nat=st, speed_ratio=ratio)
+        if self.boost_correction and ratio >= self.boost_ratio_min:
+            # an opponent Bloon Boost (sent bloons x BOOST_SPEED, never natural ones): the send estimate at that speed
+            vb = v * self.BOOST_SPEED
+            s.tick = int(round(sum(t - 1 - d / vb for t, d in past) / len(past)))
+        return s
 
     # ---------------------------------------------------------------- waves
     def _fits(self, w: InferredSend, s: Spawn) -> tuple[dict[str, list[int]], bool]:
@@ -695,6 +815,10 @@ class SendInference:
                 w.uncertain = True
             elif w.count < 3:
                 return False
+        if not self.is_moab(w.bloon) and all(
+                (rec := self.tracks.get(sp.track_id)) is not None and self._in_blimp_shadow(rec) for sp in w.spawns):
+            w.uncertain = w.conflict = True  # a blimp found since: these were its pieces
+            return False
         if w.uncertain or self._conflicted(w):
             return False
         resolved = len(al) == 1 or all(si.quantity == 1 for si in al) or final
@@ -734,6 +858,8 @@ class SendInference:
 
     def _forget(self, tick: int) -> None:
         for tid in [k for k, t in self.tracks.items() if tick - t.last_tick > 240]:
+            if self.history is not None:
+                self.history.append(self.tracks[tid])
             del self.tracks[tid]
         for r in [k for k in self.rounds if self.round is not None and k < self.round - 1]:
             del self.rounds[r]

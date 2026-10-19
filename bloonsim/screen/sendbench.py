@@ -130,9 +130,11 @@ def equivalent_sets(gd: Any) -> dict[str, str]:
 def run_send_bench(gd: Any, map_name: str = "the_rift", *, start_round: int = 6, frames: int = 600,
                    ticks_per_frame: int = 6, seed: int = 11, scale: float = 1.3, noise: float = 4.0,
                    jitter_s: float = 0.004, parallel: bool | str = False, mean_gap_s: float = 5.0,
-                   progress: Any = None, on_frame: Any = None) -> dict:
+                   progress: Any = None, on_frame: Any = None, boosts: int = 0) -> dict:
     """Run the comparison; returns the summary plus the per-wave rows. ``on_frame(engine_obs, estimate,
-    estimator)`` is called after every frame (the live Observation is ``estimate.observation``)."""
+    estimator)`` is called after every frame (the live Observation is ``estimate.observation``). ``boosts``: the
+    opponent activates Bloon Boost this many times, evenly spread (sent bloons x1.2 speed for 12 s); waves that spawn
+    under it are scored apart (``boosted``)."""
     from bloonsim.match.events import EventKind
     from bloonsim.screen.calibrate import calibrate
     from bloonsim.screen.estimator import StateEstimator
@@ -165,6 +167,8 @@ def run_send_bench(gd: Any, map_name: str = "the_rift", *, start_round: int = 6,
         for _ in range(t.p2):
             est.note_action(UpgradeTower(tid, 1), 0.0)
     est.cash.value = None
+    if est.sends is not None:
+        est.sends.history = []  # keep forgotten track records for the miss diagnostics
     truth: list[dict] = []
     emitted: list[dict] = []
     layout_errors: list[str] = []
@@ -175,24 +179,35 @@ def run_send_bench(gd: Any, map_name: str = "the_rift", *, start_round: int = 6,
     lat: list[float] = []
     t_wall = time.perf_counter()
     last_ev = len(m.state.events.events)
+    from bloonsim.match.actions import ActivatePower
+
+    n_ticks = frames * ticks_per_frame
+    boost_at = [int((j + 0.5) * n_ticks / boosts) for j in range(boosts)] if boosts else []
+    boost_windows: list[tuple[int, int]] = []
     for i in range(frames):
         tick_from = int(m.state.tick) - tick0
         while k < len(sched) and sched[k][0] < tick_from + ticks_per_frame:
             _t, bs, camo, regrow = sched[k]
             m.submit(1, [SendBloons(bs, camo=camo, regrow=regrow)])
             k += 1
+        if boost_at and boost_at[0] < tick_from + ticks_per_frame:
+            boost_at.pop(0)
+            m.submit(1, [ActivatePower("BloonPower_Boost")])
         m.step(ticks_per_frame)
         evs = m.state.events.events
         for e in evs[last_ev:]:
             if e.kind is EventKind.ROUND_STARTED:
                 rounds_started += 1
                 true_starts[int(e.data.get("round", -1))] = int(e.tick)
+            elif e.kind is EventKind.POWER_ACTIVATED and e.player == 1 and "Bloon" in str(e.data.get("power", "")):
+                boost_windows.append((int(e.tick), int(e.tick) + 12 * 60 + 2))
         last_ev = len(evs)
         obs = m.observe(0)
         for e in obs.own_field_sends:
             if e[5]:
                 truth.append({"first_tick": int(e[0]), "bloonset": e[1], "bloon": e[2], "quantity": int(e[4]),
-                              "obs_tick": int(obs.tick)})
+                              "obs_tick": int(obs.tick),
+                              "boosted": any(a <= int(e[0]) < b for a, b in boost_windows)})
         c0 = time.perf_counter()
         t_game = float(m.state.tick) / 60.0 + float(rng.normal(0.0, jitter_s))
         es = est.update(frame(i + 1, obs), t_game)
@@ -225,6 +240,7 @@ def run_send_bench(gd: Any, map_name: str = "the_rift", *, start_round: int = 6,
     vis = {b: inf.vis_lat(b) for b in {w["bloon"] for w in truth}}
     scored = [w for w in truth if w["first_tick"] + vis[w["bloon"]] + 30 < end_tick]
     pairs, false = match_waves(scored, emitted)
+    _late, false = match_waves([w for w in truth if w not in scored], false)  # true waves seen late: not false
     false = [w for w in false if w["first_tick"] + 30 < end_tick]
     res = summarize_bench(gd, pairs, false, truth, emitted, layout_errors, rounds_started=rounds_started,
                           frames=frames, ticks_per_frame=ticks_per_frame, map_name=map_name, wall_s=wall,
@@ -234,6 +250,21 @@ def run_send_bench(gd: Any, map_name: str = "the_rift", *, start_round: int = 6,
     res["round_start_err"] = {r: (inf.round_starts.get(r) - t if inf.round_starts.get(r) is not None else None)
                               for r, t in sorted(true_starts.items())}
     res["start"] = {"tick": tick0, "round": round0, "end_tick": end_tick, "end_round": int(m.state.round.current)}
+    # for every missed or badly timed true wave: what the inference saw of that bloon type around it
+    diag_miss = []
+    for r in res["rows"]:
+        if r["detected"] and r.get("set_ok_eq") and abs(r.get("err", 0)) <= 6:
+            continue
+        b = gd.send(r["truth"]).bloon
+        f = r["first_tick"]
+        sp = [(s.tick, s.track_id, "N" if s.natural else ("n" if s.near_natural else "s"))
+              for s in inf.spawns if s.bloon == b and f - 60 <= s.tick <= f + 400]
+        tr = [(t.id, t.status, t.obs[0][0], round(t.obs[0][1], 1), len(t.obs),
+               None if inf._motion(t) is None else tuple(round(x, 2) for x in inf._motion(t)))
+              for t in [*inf.history, *inf.tracks.values()] if t.bloon == b and f - 30 <= t.obs[0][0] <= f + 500]
+        diag_miss.append({"truth": r["truth"], "first": f, "row": {k: r.get(k) for k in ("est", "err", "delay")},
+                          "spawns": sp, "tracks": tr[:20]})
+    res["diag_miss"] = diag_miss
     nat = [s for s in inf.spawns if s.natural]
     res["spawns"] = {"seen": len(inf.spawns), "natural": len(nat),
                      "near_natural_unemitted": sum(1 for w in inf.waves if w.emitted_tick is None and w.near_natural)}
@@ -248,7 +279,7 @@ def summarize_bench(gd: Any, pairs: list, false: list, truth: list, emitted: lis
     rows = []
     for tw, ew in pairs:
         r = {"truth": tw["bloonset"], "first_tick": tw["first_tick"], "cost": cost.get(tw["bloonset"], 0.0),
-             "detected": ew is not None}
+             "detected": ew is not None, "boosted": bool(tw.get("boosted", False))}
         if ew is not None:
             r.update(est=ew["bloonset"], set_ok=ew["bloonset"] == tw["bloonset"],
                      set_ok_eq=ew["bloonset"] == tw["bloonset"] or eq.get(ew["bloonset"]) == eq.get(tw["bloonset"],
@@ -278,6 +309,7 @@ def summarize_bench(gd: Any, pairs: list, false: list, truth: list, emitted: lis
         "rounds_started": rounds_started, "truth_waves": len(truth), "scored_waves": len(pairs),
         "emitted_waves": len(emitted),
         "all": stats(rows), "cost_ge_250": stats([r for r in rows if r["cost"] >= 250]),
+        "boosted": stats([r for r in rows if r["boosted"]]) if any(r["boosted"] for r in rows) else None,
         "by_type": by_type,
         "false_waves": len(false), "false_per_10_rounds": round(10.0 * len(false) / rounds, 2),
         "false": false[:30], "layout_errors": layout_errors[:20],
