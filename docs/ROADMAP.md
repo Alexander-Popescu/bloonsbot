@@ -232,6 +232,10 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   estimate (`decision/bounds.py`, `SearchConfig.cash_bound`, default `lenient`; DESIGN §9), not the belief's upper
   bound: "fragile" = a reaction saves them with the estimate plus slack. `cash_bound="worst_case"` keeps the old
   bound (tests run under both).
+  Status 2026-10-19 (`dec-cashfix`): the defender's cash is no longer cut to one payout mid-rush (the eco cap took
+  any positive-eco wave, a ZebraGroup1 rush included, so "fragile" read as "robust" exactly then); with the cash
+  shown it is the measured value. The regime is in every kill trace row and in the kill gate's "not a kill" key
+  (a switch to `banking` re-forks).
   Status 2026-10-19 (`dec-trigger`, user: "the kill check is constant"): the `kill_min_cash` gate is replaced by
   the kill gate (`SearchConfig.kill_gate="cheapest"`, `killfinder.KillGate`; DESIGN.md "Reaction triggers and the
   kill gate"): a due kill think runs whenever the lattice for our cash + the next payout (+ eco sell value) holds a
@@ -318,6 +322,11 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   to round 22: 3 class triggers (2 on new eco classes at rounds 4 / 6, the round-13 zebra rush), lives 150 either
   way; on the planted boards the live SearchPlayer's reaction ticks are unchanged (its periodic think had armed no
   set for those plans; the event re-check's RBE gate fired).
+  Status 2026-10-19 (`dec-cashfix`, review 4.1): the opponent's remaining lattice at a rush re-check is no longer
+  enumerated from a cash near zero: only eco-ratio sends (>= 0.035 income per dollar) that do not spend a bank cap
+  the hidden-cash estimate (a planted 24 x GreenGroup1 rush mid-eco: 1642 vs the old 549, true 1148); the regime
+  (`eco` / `banking:<p>`) is in every vulnerability trace row, and a switch to `banking` makes the check due at once
+  (it is part of the threat skip signature).
 - [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)
@@ -336,6 +345,12 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   whole plan holds keeps no reserve (`Checkpoint.unheld`). Meta line vs eco-greedy on park to round 16: the longest
   eco freeze by R(t) is 0 ticks with the lenient model vs 3636 (more than a round) with the worst case; income at
   round 16 615 vs 399 (`test_capped_reserve_never_freezes_eco_for_more_than_a_round`).
+  Status 2026-10-19 (`dec-cashfix`, DESIGN §9.1): the cash model is split into a measurement side (the opponent's
+  cash shown by the memory reader: that value, aged by the mirror lag; no cap, eco rule or slack) and a behaviour
+  prior (`bank_frac`, `rush_income_mult`, `horizon_rounds`, `powers`, the banking regime) applied to it or to the
+  hidden-cash interval estimate. The checkpoint estimate is worst case exactly when the opponent is visibly banking:
+  from round 6, 2 payouts without an eco send start `banking:<p>`, linear to the worst case at 6
+  (checkpoint_banker's round-22 bank: estimate 5512 at true 4498, the lenient model alone 1366).
 - [~] **B10 Lines and planner** (branch `dec-plan`; `lines.py`, `planner.py`; `docs/decision/DESIGN.md` §8). Status
   2026-10-18: line format + converter (the meta line reproduces the scripted player's action stream), evaluation
   (adversary checkpoints judged by the vulnerability finder on the belief's cash bound, mirror, eco-greedy; strict
