@@ -660,6 +660,10 @@ the last net tick) instead of perceived spending.
 - [ ] **E7 Decision player live, dry run.** B11 on perceived state at 10 Hz with E6's latency; decisions logged, no
   input. Done when: on recorded real frames the kill and vulnerability verdicts match the sim's on the same position
   (from the trace), and the time from frame to decision is inside the tick. Depends on: B11, E0, E3, E6.
+  Status (branch `live-loop`): the real-time loop on the memory feed (`bloonsim/live/loop.py`, LIVE_MEMORY.md §10):
+  decider thread with wall-clock deadlines (partial verdicts), rush pre-emption, dry-run actuator, latency log;
+  measured on the 7 recorded traces in real time with 2 fork workers: frame age 4-5 ms p50, send -> event decision
+  p95 426 / 425 ms (mine / park), 1203 ms (swamp, late-game forks); most thinks are cut by the deadline at 2 workers.
 - [ ] **E4 First inputs offline (user).** Tutorial / solo, never online first (`LIVE_CALIBRATION.md` step 7). Done
   when: the bot completes an offline match with every action verified by perception. Depends on: E2, E7.
 - [ ] **E5 Private match vs own second account (user).** Done when: a full private match is played and recorded (A1
