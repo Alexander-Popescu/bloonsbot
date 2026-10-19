@@ -47,7 +47,7 @@ def test_minimal_moab_class_plans(gd):
     assert not any(k.startswith(("1xMOABSpaced1|", "1xBFBSpaced1|")) for k in keys[1:7]), keys
     plain = opponent_plans(ms, ME, gd, cash=10000.0, **kw)
     assert len(plain) == 3 and _keys(plain) == [k for k in keys if k in _keys(plain)]  # the lattice kept, in order
-    assert len(keys) <= 3 + 6 and len(set(keys)) == len(keys)
+    assert len(keys) <= 3 + 6 + 4 and len(set(keys)) == len(keys)  # + the 4 cheap single-class plans
     assert keys[0] == plain[0].key  # the extras after the lattice's first third (max_plans 3: after one plan)
     # affordability: $2000 pays a MOAB, not a BFB nor a ZOMG
     mid = _keys(opponent_plans(ms, ME, gd, cash=2000.0, minimal=True, **kw))
@@ -62,3 +62,29 @@ def test_minimal_moab_class_plans(gd):
     # no Bloon Boost left: the unboosted ones only
     nob = _keys(opponent_plans(_state(gd, 22, boost_uses_left=0), ME, gd, cash=10000.0, minimal=True, **kw))
     assert "1xMOABGroup1|allout" in nob and not any("boost" in k for k in nob), nob
+
+
+def test_cheap_single_class_kills_survive_a_large_cash(gd):
+    """DIAG_BR fix 3 follow-up (spend_main games 6, 11, 24, 27, 33): with a large opponent cash the 12-plan lattice
+    is scaled to 40 sends a plan and the $125 1xZebraSpaced1 / $250 2xZebraSpaced1 that killed the bot at low lives
+    were never judged. ``opponent_plans(minimal=True)`` keeps the 4 cheapest single-class plans (bounds.json
+    ``lattice_policy.cheap_kills``) of the tagged, undominated front variants whatever the cash."""
+    from bloonsim.decision.bounds import load_bounds
+    from bloonsim.decision.vulnfinder import opponent_plans
+
+    assert load_bounds()["lattice_policy"]["cheap_kills"] == 4
+    ms = _state(gd, 12, boost_uses_left=1)
+    kw = dict(max_plans=12, max_variants=6, max_pairs=4, horizon_s=6.0)
+    plain = opponent_plans(ms, ME, gd, cash=6000.0, **kw)
+    assert not any(p.key in ("1xZebraSpaced1|allout", "2xZebraSpaced1|allout") for p in plain), _keys(plain)
+    plans = opponent_plans(ms, ME, gd, cash=6000.0, minimal=True, **kw)
+    by_key = {p.key: p for p in plans}
+    assert by_key["1xZebraSpaced1|allout"].cost == pytest.approx(125.0), _keys(plans)
+    assert by_key["2xZebraSpaced1|allout"].cost == pytest.approx(250.0), _keys(plans)
+    cheap = [p for p in plans if p.key not in {q.key for q in plain}]
+    assert len(cheap) == 4 and all(p.boost == "none" and len(p.composition) == 1 for p in cheap), _keys(cheap)
+    assert _keys(plans)[:4] == _keys(plain)[:4]  # inserted after the lattice's first third, the lattice kept
+    # tunable; 0 = the lattice (and the minimal MOAB-class plans: none before round 18) only
+    assert _keys(opponent_plans(ms, ME, gd, cash=6000.0, minimal=True, cheap=0, **kw)) == _keys(plain)
+    # a plain (untagged) variant is no class: no 1xPinkSpaced1 although it is the cheapest send of the front
+    assert "1xPinkSpaced1|allout" not in by_key

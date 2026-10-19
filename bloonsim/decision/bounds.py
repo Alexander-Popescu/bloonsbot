@@ -26,12 +26,16 @@ The bot reacts in real time to a rush (upgrades, towers, powers, a counter rush)
      buys >= ``eco_send_min_ratio`` income per dollar and it does not spend a bank (``belief.eco_rule``: after
      ``bank_k`` payouts without an eco send, the eco-ratio waves of that RushDetector cluster, up to the banked
      amount, are a rush); a rush moves the interval's upper bound down by its price, never the eco cap;
-  3. at a tick ahead (behaviour prior, both sides): plus ``bank_frac`` of the estimated income (and the visible
-     farms' bananas) until then, the total again at most ``max(now, rush_income_mult x i)``;
+  3. at a tick ahead: **measured** (the design of record since 2026-10-19: the live bot reads the opponent's cash
+     and income from memory, ``VisibilityConfig.memory()``, and the harness plays under it): the exact value plus
+     ``income x payouts`` until then (and the visible farms' bananas), no cap, no slack, no behaviour prior;
+     **interval** (hidden cash, legacy): plus ``bank_frac`` of the estimated income (and the bananas) until then,
+     the total again at most ``max(now, rush_income_mult x i)``;
   4. hidden cash only: times ``1 + slack_frac``; then clipped to ``[cash_lo, worst case]``;
-  5. banking regime (behaviour prior, both sides, from round ``bank_min_round``): ``p`` = payouts since the last
+  5. banking regime (hidden cash only, from round ``bank_min_round``): ``p`` = payouts since the last
      eco send seen, at most ``cash_hi / i``; from ``bank_k`` the estimate moves linearly toward the worst case,
-     reaching it at ``bank_k_full``; the regime (``eco`` / ``banking:<p>``) is in every :class:`CashEstimate`.
+     reaching it at ``bank_k_full``; the regime (``eco`` / ``banking:<p>``; ``exact`` on the measured path) is in
+     every :class:`CashEstimate`.
 
 * ``powers``: ``"earliest"`` gives the opponent its Bloon Boost at the belief's earliest ready time (worst case);
   ``"certain"`` only once it is surely off cooldown (uses left, latest ready time).
@@ -108,7 +112,8 @@ class CashEstimate:
     tick: int
     parts: tuple[tuple[str, float], ...] = ()
     #: the behaviour regime: "eco" (the lenient prior) or "banking:<payouts>" (no eco send seen for that many
-    #: payouts: the estimate moves toward the worst case); "bound" / "now" for those modes
+    #: payouts: the estimate moves toward the worst case); "exact" for a measured cash in estimate mode (no prior);
+    #: "bound" / "now" for those modes
     regime: str = "eco"
     #: where "now" came from: "measured" (the opponent's cash shown in the Observation, e.g. the live memory
     #: reader) or "interval" (hidden cash: the belief's interval and the lenient caps)
@@ -260,13 +265,22 @@ class OpponentCashModel:
             for r, (_, lt) in sorted(starts.items()):
                 if now < lt < end:
                     banana += belief.per_round_hi(r)[0]
-            proj = float(self.bank_frac) * (i_est * n + banana)
-            parts.append(("banked", proj))
+            if measured:
+                # the design of record (DESIGN 9 "Visible cash"): the exact value plus every payout of the exact
+                # income until then (and the visible farms' bananas): what they hold if they spend nothing
+                proj = i_est * n + banana
+                parts.append(("projected", proj))
+            else:
+                proj = float(self.bank_frac) * (i_est * n + banana)
+                parts.append(("banked", proj))
             total = cash_now + proj
-            if self.rush_income_mult is not None:  # the rush-size cap holds at any horizon
+            if self.rush_income_mult is not None and not measured:  # the rush-size cap holds at any horizon
                 total = min(total, max(cash_now, float(self.rush_income_mult) * i_est))
         est = total if measured else total * (1.0 + float(self.slack_frac))
         est = max(lo, min(est, float(worst)))
+        if measured:  # no behaviour prior on the visible path: no banking regime
+            return CashEstimate(float(est), float(min(i_est, worst_inc)), lo, float(worst), self.name, end,
+                                tuple(parts), regime="exact", source=source)
         regime, w, p = self.regime(belief, i_est, float(c.hi))
         if w > 0.0:
             parts.append(("lenient", est))

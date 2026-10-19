@@ -249,10 +249,11 @@ def write_summary(rows: list[dict[str, Any]], path: Path, title: str) -> None:
 
     losses = [r for r in rows if r["class"] not in ("win", "limit")]
     cnt = Counter(r["class"] for r in losses)
-    path.with_suffix(".json").write_text(json.dumps({"games": rows, "counts": dict(cnt)}, indent=1, default=str)
-                                         + "\n", encoding="utf-8")
+    vis = sorted({str(r.get("visibility", "hidden")) for r in rows})
+    path.with_suffix(".json").write_text(json.dumps({"games": rows, "counts": dict(cnt), "visibility": vis},
+                                                    indent=1, default=str) + "\n", encoding="utf-8")
     L = [f"### {title}", "", f"{len(rows)} games: {sum(r['won'] for r in rows)} wins, {len(losses)} losses; "
-         f"loss classes {dict(sorted(cnt.items()))}.", "",
+         f"loss classes {dict(sorted(cnt.items()))}; visibility {', '.join(vis)}.", "",
          "| game | map | side | result | class | killing order | cost / br cash | planned / lenient at last think | "
          "last report | why / flags |", "|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
@@ -274,6 +275,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--maps", default="park,the_rift,offside,shipwreck,hydro_dam")
     ap.add_argument("--oracle", action="store_true")
     ap.add_argument("--variant", default=None)
+    ap.add_argument("--visibility", default="memory", choices=("memory", "hidden", "full"),
+                    help="both players' view (default memory, the live feed; hidden = the runs before 2026-10-19)")
     ap.add_argument("--tag", default="")
     ap.add_argument("--summary", default=str(RESULTS / "diag_br_summary"))
     ap.add_argument("--title", default="diag-br loss classification")
@@ -283,7 +286,8 @@ def main(argv: list[str] | None = None) -> int:
     if not a.classify_only:
         jobs = []
         for i in idx:
-            argv_i = ["--index", str(i), "--seed", str(a.seed), "--maps", a.maps] + (["--oracle"] if a.oracle else []) \
+            argv_i = ["--index", str(i), "--seed", str(a.seed), "--maps", a.maps, "--visibility", a.visibility] \
+                + (["--oracle"] if a.oracle else []) \
                 + (["--variant", a.variant] if a.variant else []) + (["--tag", a.tag] if a.tag else [])
             jobs.append(argv_i)
         with ProcessPoolExecutor(max_workers=max(1, a.workers)) as ex:
@@ -301,6 +305,7 @@ def main(argv: list[str] | None = None) -> int:
         s = json.loads(p.read_text(encoding="utf-8"))
         c = classify(s)
         c["tag"] = a.tag
+        c["visibility"] = s.get("visibility", "hidden")  # per-game files before 2026-10-19 were all hidden
         rows.append(c)
         print(f"{i} {s['map']} side {s['bot_side']}: {c['class']} {c.get('why', '')}", flush=True)
     write_summary(rows, Path(a.summary), a.title)

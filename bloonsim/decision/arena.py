@@ -42,6 +42,8 @@ class MatchJob:
     max_minutes: float = 40.0
     max_round: int | None = None
     tag: str = ""
+    #: ``match.config.visibility_preset`` name: "memory" (the live bot's view, default), "hidden", "full"
+    visibility: str = "memory"
 
 
 def strategy_config(spec: str) -> Any:
@@ -73,7 +75,7 @@ def loadout_towers(player: Any) -> tuple[str, ...]:
 def play(job: MatchJob, gd: Any = None) -> dict[str, Any]:
     """Play one match; returns a JSON-able record."""
     from bloonsim.data.gamedata import load_game_data
-    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
     from bloonsim.match.state import MatchResult
@@ -81,7 +83,8 @@ def play(job: MatchJob, gd: Any = None) -> dict[str, Any]:
     gd = gd or load_game_data()
     players = [make_player(job.p0, gd), make_player(job.p1, gd)]
     config = MatchConfig(map_name=job.map_name, seed=int(job.seed), max_round=job.max_round,
-                         loadouts=(Loadout(loadout_towers(players[0])), Loadout(loadout_towers(players[1]))))
+                         loadouts=(Loadout(loadout_towers(players[0])), Loadout(loadout_towers(players[1]))),
+                         visibility=visibility_preset(job.visibility))
     m = Match.new(config, gd)
     for i, p in enumerate(players):
         bind = getattr(p, "bind_match", None)
@@ -102,6 +105,7 @@ def play(job: MatchJob, gd: Any = None) -> dict[str, Any]:
     r = m.result
     rec: dict[str, Any] = {
         "map": job.map_name, "p0": job.p0, "p1": job.p1, "seed": job.seed, "tag": job.tag,
+        "visibility": job.visibility,
         "winner": r.winner, "reason": r.reason, "round": r.round, "tick": r.tick,
         "lives": [p.lives for p in m.state.players], "income": [round(p.income, 1) for p in m.state.players],
         "wall_s": round(wall, 2),

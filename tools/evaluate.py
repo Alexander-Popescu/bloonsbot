@@ -6,7 +6,11 @@ Usage (from the worktree root, through tools/venv_run.py):
                     [--elo0 0] [--elo1 50] [--alpha 0.05] [--beta 0.05] [--no-sprt-stop]
                     [--period 4,8] [--delay 0,12] [--no-phase] [--latency 0,0] [--adjudicate lives|draw]
                     [--check-fraction 0] [--kill-window 60] [--json out.json] [--md out.md] [--title T]
-                    [--ablate key=value[,key=value]]
+                    [--ablate key=value[,key=value]] [--visibility memory|hidden|full]
+
+--visibility: what both players' Observations show (default memory: the live bot's memory feed, the opponent's
+cash / income / send queue exact; hidden = the screen view of the results before 2026-10-19). Stamped in the
+summary (config.visibility).
 
 --ablate (decision-player bots): every game is played twice on identical draws, by the bot and by the bot with
 the SearchConfig overrides (belief=ledger, kill_finder=0, checkpoint_reserve=1, ...); the SPRT decides on the pairs.
@@ -57,6 +61,9 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--timeout", type=float, default=None)
     ap.add_argument("--ablate", default=None, help="SearchConfig overrides, e.g. belief=ledger or kill_finder=0: "
                                                    "every game is also played with them; SPRT on the pairs")
+    ap.add_argument("--visibility", default="memory", choices=("memory", "hidden", "full"),
+                    help="what both players see: memory (default, the live bot's memory feed: opponent cash, income "
+                         "and send queue exact), hidden (the screen view of every result before 2026-10-19), full")
     ap.add_argument("--json", default=None)
     ap.add_argument("--md", default=None)
     ap.add_argument("--title", default=None)
@@ -75,9 +82,10 @@ def main(argv: list[str] | None = None) -> int:
         sprt=SPRT(A.elo0, A.elo1, A.alpha, A.beta), sprt_stop=not A.no_sprt_stop, adjudicate=A.adjudicate,
         jitter=Jitter(period=_pair(A.period, int), phase=not A.no_phase, delay=_pair(A.delay, int),
                       latency_s=_pair(A.latency, float)),
-        check_fraction=A.check_fraction, kill_window_s=A.kill_window, timeout_s=A.timeout, ablate=A.ablate)
+        check_fraction=A.check_fraction, kill_window_s=A.kill_window, timeout_s=A.timeout, ablate=A.ablate,
+        visibility=A.visibility)
     print(f"evaluate: {cfg.bot} vs {cfg.opponent}, maps {','.join(cfg.maps)}, seed {cfg.seed}, max {cfg.max_games} "
-          f"games, batch {cfg.batch}, workers {cfg.workers or 'all'}", flush=True)
+          f"games, batch {cfg.batch}, workers {cfg.workers or 'all'}, visibility {cfg.visibility}", flush=True)
     try:
         s = evaluate(cfg, progress=lambda line: print(line, flush=True))
     except PoolError as e:

@@ -588,12 +588,19 @@ def test_measured_cash_is_the_primary_path(gd):
         assert not any(k in dict(e.parts) for k in ("rush_cap", "eco_cap"))
     assert aheads
     for rnd, a, w, now in aheads:
-        assert now - 1e-6 <= a.cash <= w.cash + 1e-6 and a.source == "measured" and "banked" in dict(a.parts)
-    # an aged value (the memory mirror updates every 2 s): + the income of the payouts in the age, lo 0
+        # the visible path projects the exact value with the full income (no bank fraction, no cap: DESIGN 9)
+        assert now - 1e-6 <= a.cash <= w.cash + 1e-6 and a.source == "measured" and "projected" in dict(a.parts)
+        assert a.regime == "exact" and "banked" not in dict(a.parts)
+    # an aged value (the memory mirror updates every 2 s): + the income of the payouts in the age, lo 0. The age of
+    # an unchanged value is capped at one net-tick period (a sync re-sends the same cash); the view latency adds
+    from bloonsim.decision.belief import NET_SYNC_TICKS
+
     b = probe.b
     seen, inc = b.cash_seen, b.income().hi
-    b.cash_seen_tick = b.last_tick - 400  # over one payout period old
-    n = b._payouts_between(b.last_tick - 400, b.last_tick)
+    b.cash_seen_tick = b.last_tick - 400  # unchanged for over one payout period
+    assert b.cash_age_ticks() == NET_SYNC_TICKS == 120
+    b.latency_ticks = 400  # a mirror lag of 400 ticks (live: belief.latency_s)
+    n = b._payouts_between(b.last_tick - 400 - NET_SYNC_TICKS, b.last_tick)
     assert n >= 1
     assert b.cash().hi == pytest.approx(seen + inc * n) and b.cash().lo == 0.0
     assert OpponentCashModel.preset("lenient").estimate(b).cash == pytest.approx(seen + inc * n)
