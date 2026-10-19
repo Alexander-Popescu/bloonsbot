@@ -150,7 +150,32 @@ over the window since the last compared tick); **sim** when the replay itself di
 sim's divergence, reported by `trace.diff`); **documented** for the fields of section 3 marked so. The gate is zero
 builder mismatches.
 
-GATE_PLACEHOLDER
+Results (`python -m bloonsim.live.gate <trace> --every 6`, both players, every recorded trace with a usable
+replay; counts are field mismatches summed over the compared observations):
+
+| trace | mode | ticks | observations | builder | sim | documented | first sim divergence |
+|---|---|---|---|---|---|---|---|
+| mine 163720 | Arena (Battles TV) | 21249 | 7084 | **0** | 296156 | 36755 | trace tick 370 |
+| park 170603 | Arena (Battles TV) | 23251 | 7752 | **0** | 2499 | 30958 | 368 |
+| swamp 164552 | Arena (Battles TV) | 33627 | 11210 | **0** | 490233 | 462996 | 37 |
+| wattle_resorts 030424 | Sandbox | 36005 | 12002 | **0** | 57236 | 42900 | 1 |
+| bloon_circles 213437 | Sandbox | 4703 | 1568 | **0** | 6272 | 3489 | 1 |
+| park Training 162657 | Training | 643 | 216 | **0** | 1860 | 899 | 1 |
+| park Training 163257 | Training (tick offset 552) | 1818 | 606 | **0** | 1077 | 1069 | 552 |
+
+Per field: **zero builder mismatches on every field of every trace**. The exact fields (section 3: `me.*` cash /
+income / lives / powers, `round`, `opponent.lives` / powers, towers (type, position, tiers, targeting, weapons),
+bloons (type, health, position, distance, route, camo, regrow), `own_field_sends`, the events TOWER_PLACED /
+UPGRADED / SOLD, SEND_QUEUED / STARTED, POWER_ACTIVATED) match the replay wherever the replay matches the trace.
+The **sim** column is the sim's own divergence from the recording (cash from the first divergence, bloon positions
+and types after a leak or a missed pop; `trace.diff` reports the same ticks): the field the frame is read from
+differs between trace and replay, so the import (which follows the trace) cannot equal the replay there. The
+**documented** column, by field: `opponent.cash` / `income` (net-synced: the mirror's 2 s values, the sim's net
+model differs), `next_income_in` on mirrors, `next_round_in` / `round_phase` (gap "round-ended flag"),
+`action_results` (no action of ours in a recording), collectables (gap), `opponent_board.incoming_sends`,
+tower / aircraft `angle` (engine heading not validated), aircraft (v3 traces carry no aircraft records), and in
+Sandbox `events.lives_lost` / `round_started` / `targeting_changed` (per-field rounds and lives the engine's
+Sandbox does not keep the same way); `time` / tracker-only powers on Training.
 
 Synthetic snapshots (`test_sim_snapshots_reproduce_the_engine_observation`): a headless match (park, round 8, both
 boards with a Bloonchipper 2/0 and an Apprentice 0/1, sends by both players, an upgrade and a targeting change)
@@ -168,7 +193,24 @@ against the replay state (exact, side-local): a fork-vs-replay difference is exp
 trace there (the replay's own divergence, including sub-tolerance float32 ulps); the projection digest (sha256 of
 the canonical views without projectiles and ids, explained fields masked) equals the replay's.
 
-FORK_PLACEHOLDER
+Results (`python -m bloonsim.live.gate <trace> --forks 600,3000,6000,9000,12000,18000,24000,30000`, ticks past a
+trace's end skipped):
+
+| trace | sampled ticks | fork vs trace (diffs beyond tolerance) | unexplained fork vs replay | projection digest == replay |
+|---|---|---|---|---|
+| mine (Arena, Battles TV) | 600 .. 18000 (6) | 0 both slots | 0 | every tick |
+| park (Arena, Battles TV) | 600 .. 18000 (6) | 0 both slots | 0 | every tick |
+| swamp (Arena, Battles TV) | 600 .. 30000 (8) | 0 both slots | 0 | every tick |
+| wattle_resorts (Sandbox) | 600 .. 30000 (8) | slot 0: 0; slot 1: 14-15 (below) | 0 | every tick |
+| bloon_circles (Sandbox) | 600, 3000 | slot 0: 0; slot 1: 14 (below) | 0 | every tick |
+| park Training 162657 / 163257 | 600 | 0 both slots | 0 | every tick |
+
+The masked fields (fork != replay, fork == trace: the replay's own divergence) are mostly `player.income_timer`
+(float32 ulps), `player.cash` / `income` (the sim's cash divergence), `player.global_cd`, and on late samples the
+bloons and weapon timers where the replay had drifted. Slot 1 of the Sandbox traces: the trace holds the opponent
+field's power trackers the engine never creates there (`TrackPower_*`, `BloonPower_*` with `uses=0`) and an
+`EconomyPower_EcoBoost.elapsed` the engine keeps differently; the fork has the engine's set, equal to the replay.
+Status losses (bloon statuses the frame does not carry, gap "status-effect parameters") were 0-46 per sample.
 
 **What the fork loses** (the full `state_digest` never equals the replay's; the fields that differ at the sampled
 ticks): projectiles and other live tasks (`sides[*].tasks`, gap "projectile state"), bloon statuses other than Camo /

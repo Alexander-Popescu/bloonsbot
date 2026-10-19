@@ -567,7 +567,8 @@ the last net tick) instead of perceived spending.
   (`bloonsim/live/importer.py`: recorder snapshot -> engine `MatchState`, with synthesised SEND_STARTED and other
   events, tick renumbering, upgrade order) and the engine's own `build_observation` on it under
   `VisibilityConfig.memory()`; the finders fork from the same state (`Importer.fork`). Equality gate against the
-  spectator replay of every recorded trace: zero builder mismatches (E8_GATE_NUMBERS); fork projection digest equal
+  spectator replay of every recorded trace: zero builder mismatches (7 traces: 3 Battles TV, 2 Sandbox, 2 Training;
+  40438 observations, both players, every 6th tick); fork projection digest equal
   to the replay's at every sampled tick (explained differences masked: the replay's own divergence); the fork loses
   projectiles, non-Camo/Regen statuses and engine-internal bloon data. Feed: `MemoryFeed` over the growing recorder
   file, `ReplayFeed` in real time; per-tick delivery 15.6 ms p50 / 22 ms p90 end to end (age 0-2 ticks), the

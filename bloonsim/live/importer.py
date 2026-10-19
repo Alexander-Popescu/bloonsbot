@@ -482,7 +482,8 @@ class Importer:
         self.removed_ids[s] = {}
         for gid in [g for g in ids if g not in present]:
             sid = ids.pop(gid)
-            self.removed_ids[s][gid] = sid
+            if side.towers.get(sid) is not None and side.towers[sid].kind != "subtower":
+                self.removed_ids[s][gid] = sid  # a TOWER_SOLD candidate (sub-towers expire without one)
             if sid in side.towers:
                 TW.remove_tower(side, ctx, sid)
         order: list[int] = []
@@ -811,8 +812,7 @@ class Importer:
                         self._emit("targeting_changed", et, s, s, {"tower_id": sid,
                                                                    "mode": _MODE_BY_FLAG.get(int(t["target_mode"]))})
                 for gid, o in old.items():
-                    if gid not in new and gid in self.removed_ids[s] and not self._is_subtower(
-                            names.tower(int(o["type"])), o):
+                    if gid not in new and gid in self.removed_ids[s]:
                         value = int(math.trunc(f32(f32(float(o["spent"])) * f32(float(gd.rules.sell_price_modifier)))))
                         self._emit("tower_sold", et, s, s, {"tower_id": self.removed_ids[s][gid],
                                                             "type": names.tower(int(o["type"])), "value": value})
