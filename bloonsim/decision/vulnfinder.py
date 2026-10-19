@@ -93,6 +93,8 @@ class ForkOutcome:
     escalated: str = ""
     #: the no-rush baseline only: (ticks after the fork point, lives lost so far) at every leak (M1)
     leaks: tuple[tuple[int, int], ...] = ()
+    #: the opponent's eco sends the fork bought alongside the plan (``VulnForker.set_eco_stream``)
+    eco: int = 0
 
     @property
     def held(self) -> bool:
@@ -102,7 +104,8 @@ class ForkOutcome:
         return {"set": self.set_key, "verdict": self.verdict, "lives_lost": self.lives_lost,
                 "leak_tick": self.leak_tick, "death_tick": self.death_tick, "ticks": self.ticks,
                 "bought": self.bought, "rejected": list(self.rejected),
-                "reactions": [list(x) for x in self.reactions], "note": self.note, "escalated": self.escalated}
+                "reactions": [list(x) for x in self.reactions], "note": self.note, "escalated": self.escalated,
+                "eco": self.eco}
 
 
 @dataclass(slots=True)
@@ -226,6 +229,63 @@ def plain_prices(state: "MatchState", sender: int, gd: "GameData") -> dict[str, 
                                                           modifiers=((False, False),))}
 
 
+def eco_stream(policy: ReactionPolicy, state: "MatchState", me: int, gd: "GameData", *, horizon_s: float = 90.0,
+               max_back: int = 3) -> list[tuple[int, str]]:
+    """The opponent's expected eco sends from the fork point ``state.tick`` on (DESIGN "Eco stream in forks"): the
+    eco waves the live policy saw on our track (``ReactionPolicy.stream``: first spawn tick, bloonset; from
+    ``Observation.own_field_sends``) in the last ``cfg.eco_window_s`` replayed at that period through ``horizon_s``,
+    as (purchase tick, bloonset): purchase = expected first spawn - network latency - the send's first-spawn delay
+    (into an empty queue), only purchases at or after the fork point (earlier ones are in flight or queued: in the
+    state when visible). An eco wave: a plain bloonset buying >= ``cfg.eco_min_ratio`` income per dollar (the cash
+    model's eco rule). A window whose eco waves cost more than the opponent's income over it is a rush paid from the
+    bank, not a stream: the window before it is used instead (up to ``max_back`` windows). Empty with
+    ``cfg.eco_forks`` off or nothing seen. Reads only the policy's Observation memory and the (belief) state."""
+    cfg = policy.cfg
+    stream = getattr(policy, "stream", None)
+    if not getattr(cfg, "eco_forks", False) or not stream:
+        return []
+    from bloonsim.analysis._core import secs_to_ticks
+    from bloonsim.analysis.sends import catalogue, sender_view
+    from bloonsim.match.observation import sent_first_delay, sent_step
+
+    T = int(state.tick)
+    W = max(6, secs_to_ticks(float(cfg.eco_window_s)))
+    opp = 1 - int(me)
+    cat = {v.bloonset: v for v in catalogue(state, opp, gd, include_locked=True, modifiers=((False, False),))}
+
+    def eco(bs: str) -> bool:
+        v = cat.get(bs)
+        return v is not None and v.cost > 0 and float(v.eco) / float(v.cost) >= float(cfg.eco_min_ratio) - 1e-9
+
+    period = float(gd.rules.give_cash_timer) or 6.0
+    cap = max(0.0, float(state.players[opp].income)) * float(cfg.eco_window_s) / period
+    rows: list[tuple[int, str]] = []
+    k = 0
+    for k in range(1, max(1, int(max_back)) + 1):
+        lo, hi = T - k * W, T - (k - 1) * W
+        win = sorted((int(f), str(b)) for f, b in stream if lo <= int(f) < hi and eco(str(b)))
+        if win and sum(float(cat[b].cost) for _, b in win) <= cap + 1e-6:
+            rows = win
+            break
+    if not rows:
+        return []
+    lat = int(sender_view(state, opp, gd).latency_ticks)
+    end = T + secs_to_ticks(float(horizon_s))
+    delay = {b: sent_first_delay(sent_step(int(cat[b].quantity), float(cat[b].interval))) for _, b in rows}
+    out: list[tuple[int, str]] = []
+    j = k
+    while rows[0][0] + j * W < end:
+        for f, b in rows:
+            fe = f + j * W
+            if fe >= end:
+                break
+            p = fe - lat - delay[b]
+            if p >= T:
+                out.append((p, b))
+        j += 1
+    return sorted(out)
+
+
 def _first_spawned(gd: "GameData", w: Any) -> bool:
     """A queued sent wave has put at least one bloon on the track (``Observation.own_field_sends`` lists it)."""
     try:
@@ -271,6 +331,8 @@ class VulnForker(KillFinder):
         #: power scarcity: no-reaction forks ("none") of a plan run past "broken" to tell a lethal plan ("dead",
         #: which may spend a reserved power use) from one merely over the tolerance (set before the first fork)
         self.lethal_check = False
+        #: the opponent's expected eco sends (absolute purchase tick, bloonset): :meth:`set_eco_stream`
+        self._eco: tuple[tuple[int, str], ...] = ()
         self.period = max(1, int(period))
         self.next_decision = int(self.tick0 + self.period if next_decision is None else next_decision)
         self.stamp_delay = max(0, int(stamp_delay))
@@ -288,6 +350,22 @@ class VulnForker(KillFinder):
         #: this decision (stamped into the belief state, I2). Their results reach the fork's policy at its next
         #: decision, as ``Observation.action_results`` reach the live one (its ``waiting`` clears, refusals retry)
         self._own_pending = [(int(sa.seq), sa.action) for sa in self._ms.pending_actions if sa.player == d]
+
+    def set_eco_stream(self, rows: Iterable[tuple[int, str]]) -> None:
+        """The opponent's eco sends every fork buys alongside its plan (``rows``: absolute purchase tick, bloonset;
+        :func:`eco_stream`): until the plan's last purchase (the no-rush baseline: to its horizon), a ``queue_full``
+        refusal retried on the next tick. The attacker gets their plain price as extra cash (eco is paid from income,
+        not from the cash the plans were built for). Call it before the first fork (the pool ships the forker then)."""
+        assert self._session is None, "set_eco_stream before the first fork"
+        rows = tuple(sorted((int(t), str(b)) for t, b in rows))
+        self._eco = rows
+        if rows:
+            price = plain_prices(self._ms, self.attacker, self.gd)
+            bonus = sum(price.get(b, 0.0) for _, b in rows)
+            if bonus > 0:
+                pl = self._ms.players[self.attacker]
+                pl.cash = float(pl.cash) + bonus
+                self.base.invalidate()
 
     def vuln_job(self, plan: RushPlan | None, policy: ReactionPolicy | None, *, set_key: str = "none",
                  end_tick: int | None = None, allowance: int | None = None) -> Any:
@@ -321,6 +399,12 @@ class VulnForker(KillFinder):
                 ev.append((t, i, SendBloons(so.bloonset, camo=so.camo, regrow=so.regrow), ("send", i)))
             if plan.boost_tick is not None:
                 ev.append((plan.boost_tick, len(plan.sends), ActivatePower(BLOON_BOOST), ("boost", 0)))
+        eco_rows = getattr(self, "_eco", ())
+        if eco_rows:  # the opponent's eco stream (set_eco_stream): until the plan's last purchase
+            cut = end if plan is None else (plan.purchase_ticks[-1] if plan.purchase_ticks else start - 1)
+            for j, (t, bs) in enumerate(eco_rows):
+                if start <= t <= cut and t < end:
+                    ev.append((t, 100_000 + j, SendBloons(bs), ("eco", j)))
         ev.sort(key=lambda e: (e[0], e[1]))
         sent_total = len(plan.sends) if plan is not None else 0
         order = list(self._pre)  # (RBE, bloonset) of the waves toward us, in arrival order (FIFO queue)
@@ -331,6 +415,7 @@ class VulnForker(KillFinder):
         out_seq: dict[int, tuple[int, Any, Any]] = {s: (-1, act, ("react", 0))
                                                      for s, act in getattr(self, "_own_pending", ())}
         bought = 0
+        eco_n = 0
         rejected: list[str] = []
         reacted: list[tuple[int, str]] = []
         pol_results: list[tuple[Any, bool, str | None]] = []
@@ -400,7 +485,7 @@ class VulnForker(KillFinder):
                     _, o, act, kind = ev[ei]
                     sa = r.submit(a, act)
                     out_seq[sa.seq] = (o, act, kind)
-                    sent_now = sent_now or kind[0] == "send"
+                    sent_now = sent_now or kind[0] in ("send", "eco")
                     ei += 1
                 active = policy is not None and not policy.idle
                 if active and now >= dec:
@@ -439,6 +524,13 @@ class VulnForker(KillFinder):
                                 ev.insert(ei, (r.tick, o, act, kind))
                             else:
                                 rejected.append(f"{act.bloonset}:{why}")
+                        elif kind[0] == "eco":  # a wave toward us like any other (arrival order); no plan send
+                            if ok:
+                                accepted += 1
+                                eco_n += 1
+                                order.append((send_rbe(self.gd, act.bloonset), str(act.bloonset)))
+                            elif why == "queue_full":
+                                ev.insert(ei, (r.tick, o, act, kind))
                         elif kind[0] == "react":
                             pol_results.append((act, bool(ok), why))
                         elif not ok and kind[0] == "boost":
@@ -481,7 +573,7 @@ class VulnForker(KillFinder):
         return ForkOutcome(verdict=verdict, set_key=set_key, lives_before=lives0,
                            lives_lost=max(0, lives0 - lives_end), leak_tick=leak, death_tick=death, end_tick=r.tick,
                            ticks=r.tick - start, bought=bought, rejected=tuple(rejected), reactions=tuple(reacted),
-                           note=note, leaks=tuple(leaks))
+                           note=note, leaks=tuple(leaks), eco=eco_n)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -581,6 +673,8 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
                               next_decision=next_decision, period=period, stamp_delay=stamp_delay,
                               strip_attacker=strip_attacker, require_native=require_native, executor=executor,
                               escalate=escalate)
+    if not vf._eco and vf._session is None:  # the opponent's eco stream in every fork (DESIGN "Eco stream in forks")
+        vf.set_eco_stream(eco_stream(policy, state, me, gd))
     # one trigger for every fork of this think (and the live arming): the RBE gate is a fraction of the smallest
     # candidate rush's RBE, at least the configured floor (eco sends below it do not fire the reactions); the class
     # / price condition comes on top (``reactions.Trigger``)
@@ -1019,10 +1113,12 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
     best: tuple | None = None
     n_cand = min(len(candidates), max_forks // len(worst))  # each candidate costs exactly len(worst) forks
     grid: list[tuple[VulnForker, list[Any]]] = []
+    eco_rows = eco_stream(policy, state, me, gd)  # the same eco stream as the report's forks
     for c in candidates[:n_cand]:
         vf = VulnForker(state, me, gd, sim_s=sim_s, attacker_cash=opp_cash, tolerance=report.tolerance,
                         next_decision=next_decision, period=period, stamp_delay=stamp_delay,
                         strip_attacker=strip_attacker, defender_cash_bonus=float(c.cost), executor=executor)
+        vf.set_eco_stream(eco_rows)
         vf.allowance = report.baseline_lost
         for a in c.actions:  # bought at the fork point, before any rush
             vf.base.submit(me, a)
@@ -1195,4 +1291,4 @@ class PolicyPlayer:
 
 
 __all__ = ["ForkOutcome", "PlanSender", "PolicyPlayer", "RushVuln", "VulnBudget", "VulnForker", "VulnReport",
-           "find_vulnerabilities", "fix_with_reactions", "reaction_sets"]
+           "eco_stream", "find_vulnerabilities", "fix_with_reactions", "plain_prices", "reaction_sets"]
