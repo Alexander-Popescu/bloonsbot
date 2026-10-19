@@ -2,7 +2,8 @@
 
 Status: first version, 2026-10-14; horizon/unresolved/visibility fixes 2026-10-17 (strategic review 2 §2.1, §2.3);
 kill finder 2026-10-18 (§1 "Kill finder": replaces the kill check below when `kill_finder` is on, the default);
-rush events 2026-10-19 (§1 "Rush events and reaction cadence": a rush on our track starts the thinks at once).
+rush events 2026-10-19 (§1 "Rush events and reaction cadence": a rush on our track starts the thinks at once);
+reaction triggers per arming and the kill gate 2026-10-19 (§1 "Reaction triggers and the kill gate").
 Scope: BTD Battles 1, Assault, Boosts Only, the simulator as world model.
 
 ## Design of record (2026-10-18)
@@ -478,6 +479,29 @@ of one `find_kill` / `find_vulnerabilities` think (11-16 / 16-24 forks consumed,
 | offside r22 | batch forks / 0.1 s | 0.75 | 0.71 | 2.68 | 4.03 | 5.96 |
 | | kill / threat think s | 1.96 / 1.90 | 2.04 / 2.06 | 0.61 / 0.97 | 0.45 / 0.52 | 0.19 / 0.43 |
 
+**Re-measured** (2026-10-18 22:11, main `4ef0dc6` = code `e698001`, after the native Observation path and C4b;
+`tools/bench_forkpool.py boards 0,4,8`, `docs/decision/results/forkpool_boards.json` now holds this run, the first one
+is in git history; load average 16-35 during the run, mean ~23, other agents' pools running). Same boards, same forks:
+mean fork ticks, forks consumed, verdicts and budgets are identical to the first run and across worker counts.
+
+| board | | 0 (in-process) | 4 | 8 | batch × vs first run (0 / 4 / 8) |
+|---|---|---|---|---|---|
+| park r13 | batch forks / 0.1 s | 3.49 | 10.56 | 12.89 | 2.8 / 3.1 / 2.2 |
+| | kill / threat think s | 0.19 / 0.54 | 0.17 / 0.37 | 0.25 / 0.33 | |
+| park r22 | batch forks / 0.1 s | 2.56 | 7.28 | 12.34 | 3.0 / 2.6 / 2.6 |
+| | kill / threat think s | 0.51 / 0.39 | 0.23 / 0.19 | 0.14 / 0.10 | |
+| offside r13 | batch forks / 0.1 s | 3.12 | 9.15 | 17.18 | 3.2 / 2.7 / 3.0 |
+| | kill / threat think s | 0.39 / 0.39 | 0.19 / 0.19 | 0.16 / 0.17 | |
+| offside r22 | batch forks / 0.1 s | 2.31 | 7.44 | 11.86 | 3.1 / 2.8 / 2.9 |
+| | kill / threat think s | 0.58 / 0.63 | 0.24 / 0.44 | 0.19 / 0.25 | |
+
+The executor's throughput rose 2.2-3.2× on every board and worker count (a fork is ~3× cheaper on the engine: C4b
+and the native paths since the first run), in-process thinks take 0.19-0.63 s instead of 0.53-1.96 s, and 8 workers
+now give 12-17 forks per 0.1 s (more than 16 workers did before) with thinks of 0.10-0.33 s. Scaling over in-process:
+2.8-3.2× on 4 workers, 3.7-5.5× on 8 (load ~23). Transfer unchanged (40-53 KB, 1.5-2.1 ms pickle, 1.4-1.8 ms
+unpickle + Rollout); speculation wasted 37 / 104 of 369 / 436 jobs on 4 / 8 workers (10 / 24 %). The bullets below
+describe the first run.
+
 * **Transfer**: the base is 40-53 KB pickled; 1.6-2.1 ms to pickle in the parent (up to 6 ms with all cores busy),
   1.4-1.9 ms to unpickle and build the strict base Rollout in a worker (up to 5 ms busy): about the cost of 1/40 of
   one fork, once per worker per think. A job is a few KB. Pool start-up (16 spawn workers, GameData pickled once):
@@ -613,16 +637,100 @@ above the 8-worker p50 of the event's thinks (44-169 ms), below their p90 (225-3
 159-683 ms).
 
 **Still timer-driven:** the threat and kill thinks between events (4 s / 3 s, skip signatures), the checkpoint
-evaluation (10 s), the arming between events. The reaction trigger is still the arming's RBE gate (half the
-smallest judged rush, at least 60 RBE), not the rush's price: a rush below the gate fires nothing until the event
-think's arming applies (12 ticks later), which then triggers at once on the window. **Follow-up** (needs
-`vulnfinder.py`, owned by `dec-bound`): trigger on the rush's price too, with the forker's policy view carrying the
-waves' prices so forks and play stay identical.
+evaluation (10 s), the arming between events. The reaction trigger was the arming's RBE gate (half the
+smallest judged rush, at least 60 RBE), not the rush's price: a rush below the gate fired nothing until the event
+think's arming applied (12 ticks later), which then triggered at once on the window. **Done** on branch
+`dec-trigger`: the trigger is chosen per arming by the finder (next section "Reaction triggers and the kill gate").
 
 **Limits.** The modelled event latency (12 ticks = 0.2 s) is below the in-process wall time of an event's two
 thinks on later boards (see the table): in-process play is optimistic there, the pool is not. The survival
 re-check judges the opponent's remaining lattice too, so on an undefended board it fails even when the field wave
 alone leaves enough lives. An eco stream fires an event about once per payout.
+
+### Reaction triggers and the kill gate (2026-10-19, branch `dec-trigger`)
+
+**Reaction triggers.** The armed set fires on the arming's `reactions.Trigger`, which the vulnerability finder
+chooses per think (`SearchConfig.react_trigger`, default `class`) and records in `VulnReport.trigger`; the live
+player arms the think's result with it (`ReactionPolicy.arm(set, tick, trigger)`). Every kind keeps the RBE gate
+(`max(react_min_rbe, react_gate_frac x the smallest judged rush's RBE)`) and the leak trigger; the kind adds:
+
+| kind | fires when (at a decision, on the policy's 8 s window of waves first seen on our track) | where it is recorded |
+|---|---|---|
+| `rbe` | the window's RBE reaches the gate (the only rule before this branch) | `VulnReport.gate_rbe` = `Trigger.rbe`, all kinds |
+| `class` (default) | a window wave's bloon type (`own_field_sends` `bloon`) is in the trigger's classes: the first spawn of a wave of a judged plan's class. Per fork of plan P: the classes of the waves already in the window or queued toward us at the fork point (and of a rush event's field waves) plus P's send classes. Live: the same base plus the classes of every plan the think forked with a non-empty reaction set (counted on consumption, so the pool's speculation cannot change it). Both minus the classes the opponent sent within `react_eco_lookback_s` (120 s; for an event think: before the event's first wave), its eco stream. No class left: the RBE gate only | `VulnReport.trigger` (`classes`), `ReactionPolicy.trigger`, the arming's log line (`trigger class:...`) |
+| `price` | the window's plain price (the send catalogue at the think's round: a lower bound) reaches the rush detector's threshold `max(rush_min_cost, rush_income_mult x income)` | `VulnReport.trigger` (`price`, `prices`) |
+
+Fork = live by construction: for a plan judged with a reaction set, every wave its fork can see is either at the
+fork point (its class is in the base of both triggers) or the plan's own (its class is in both), so the live arming
+fires exactly when the fork does; `ReactionView.names` carries the waves' bloonsets next to their RBE (the forker
+reads them from the queue, the network and the accepted sends). A class seen only in plans held without reactions
+does not enter the live trigger, so it never fires the set. Measured on the B3 boards and the cheap-rush board
+(`tools/bench_trigger.py forks`, `docs/decision/results/trigger_gate_boards.json`: the board's reaction set armed
+from the fork point, gate = half the plan's RBE as one judged plan gives it; price threshold = half the plan's
+cost; fork == play on every row):
+
+| board / rush (reaction) | `rbe`: first reaction after first spawn, verdict | `class` | `price` |
+|---|---|---|---|
+| `base` 16 x PinkGroup1 boosted (Tower Boost) | 89 ticks, held | 5 ticks, held | 89, held |
+| `rhs` 6 x WhiteSpaced1+r (Red Hot Spikes at 0.7) | 305 ticks, broken (4 lives) | 5 ticks, held | 305, broken |
+| `farms` 18 x BlackSpaced1 boosted (sell-and-upgrade) | never (297 RBE gate), broken (4) | 5 ticks, held | never, broken |
+| `cheap` 6 x PinkSpaced1 at round 6, one of three attack towers sold (Tower Boost) | never (90 RBE < 120), broken (4) | 3 ticks, held | 243 ticks, held |
+
+(The B3 acceptance tests keep `gate_frac` 0, a 20-60 RBE gate: there the RBE trigger fires on the first wave too
+and the reaction ticks are unchanged.)
+
+**Kill gate** (`SearchConfig.kill_gate`, default `cheapest`; `killfinder.KillGate`, `SearchPlayer._kill_gate_check`).
+A due kill think (period 3 s, or a rush event) runs when the rush lattice our cash affords holds a plan not already
+known to fail against this opponent; `kill_min_cash` and the skip signature apply only with `kill_gate="cash"`.
+
+* *Bound*: the lattice for our cash plus the payouts up to and including the next one (`kill_pending_reserve`;
+  else within `kill_horizon_s`); when that has nothing new, the lattice for that plus the sell value of our eco
+  towers (Banana Farms, Monkey Banks: a sell-funded kill; its forks give us that cash). A lattice holds only
+  affordable plans, so "the bound reaches the cheapest plan not known to fail" = "the lattice has such a plan".
+* *Known to fail*: a plan a previous think forked without a robust kill (held, unresolved, a fragile kill, pruned),
+  or one of the same family with every count <= such a plan that took less than `1 - kill_finder_prune` of their
+  lives (the finder's own subset rule). The plans known to fail are removed before the think, so its budget goes to
+  new plans. Dropped when the round, the opponent's board or lives, the powers they used or their cash bound (25 %
+  steps) change.
+* *Funding* of a robust kill (`SearchPlayer._start_kill`): paid by cash and the payouts within `kill_horizon_s`:
+  sent now (as before); needs the next payout: a `kill_pending` (logged `kill_pending <plan> $C short $S until the
+  payout at tT: eco keeps $R`): eco keeps the cash through the checkpoint reserve rule (`checkpoints.reserve_at`,
+  capped by the cash model's `reserve_cap_frac` / `reserve_cap_rounds` of `bounds.json`), the kill goes out as soon
+  as the cash is there, dropped (logged) when the opponent board changes, another kill order is out, or after the
+  payout + `kill_order_s`; needs eco sells: the order sells those towers (cheapest first) and sends from the next
+  decision. A counter-rush (event kill) is sent as before.
+* *Counts* per match: `SearchPlayer.kill_gate_stats` (due, ran, ran on events, ran sell-funded, skipped by reason
+  `no_plan` / `known_fail` / `pending` (or `cash` / `signature` with the old gate), found, sent, pending, pending sent
+  / dropped, orders fully issued / expired).
+
+**Measured in play** (`tools/bench_trigger.py boards match`, in-process; results in
+`docs/decision/results/trigger_gate_*.json`; "before" = `react_trigger=rbe,kill_gate=cash,kill_pending_reserve=0`,
+the rules before this branch on the same code; "after" = the defaults):
+
+| | before | after |
+|---|---|---|
+| Park, `search:default` vs `meta`, seed 1, to the round-23 limit: kill thinks run / due | 56 / 143 (skipped: 70 `cash`, 17 `signature`) | 139 / 144 (skipped: 3 `known_fail`, 2 `pending`) |
+| kill thinks on rush events | 2 of 15 events | 18 of 20 |
+| kill forks, wall time in the deciding process | 869, 22.9 s | 2349, 46.3 s |
+| robust kills found / sent | 4 / 4 (round 20-21; 3 orders fully issued, the last cut by the round limit) | 3 / 3 (2 fully issued; one `kill_pending` 40 x LeadSpaced1 boosted, $334 short, eco kept $751, sent at the payout 384 ticks later) |
+| reaction triggers (rbe / class) | 6 / - | 7 / 3 (class: a Blue wave at round 4 and a Green one at round 6, first appearances of new eco classes, and the round-13 zebra rush at round 14) |
+| lives at the end (bot, meta) | 150, 150 | 150, 150 |
+| SearchPlayer on the B3 / cheap boards, first reaction after the rush's first spawn | base 41, rhs none, farms 593, cheap none (0 lives lost on every board) | base 41, rhs none, farms 593, cheap 617 (0 lives lost) |
+
+In play the trigger's effect depends on the armed set: on the planted boards the SearchPlayer's periodic think had
+armed nothing for a pink / white / black plan before the rush (the rush event's re-check armed it, and its RBE gate
+fired on the window), so the class trigger changed no reaction tick there; the fork table above isolates the
+trigger. The policy's "issue" decisions (retries included) went from 9 to 64 in the match. A first version gave the
+live arming the classes of every judged plan: class triggers on 5 classes, and a 15-RBE Pink eco wave at round 18
+spent the armed set seconds before the round-18 MOAB, which then cost 47 lives; restricting the live classes to the plans judged with a reaction set and a 120 s eco memory removed
+it (150 lives). The kills found in both runs were sent and fully issued and the meta opponent lost no life: the
+kill finder's verdict and the real outcome disagree at rounds 20-21 (belief board / reactions; not investigated on
+this branch).
+
+**Limits.** The first wave of a rush is indistinguishable from an eco send of the same bloon type: a class trigger
+fires the armed set on the first appearance of a new eco class that a judged plan shares (the forks only see the
+plan, so they cannot price that); the eco memory only removes classes already seen. The kill gate runs a think per
+due period whenever the cash grew (new plan keys), about 2.5 x the kill forks of the cash gate.
 
 ## 2. Modules
 
@@ -744,6 +852,8 @@ code actually ran. Command: `tools/evaluate.py --bot search --opponent <opp> --a
 |---|---|---|---|---|---|---|---|---|
 | `319989b` (before `dec-react`) | `br` | 40 (games 0-39) | 12-0-28 | 30% [18, 45] | -147 [-263, -32] | 28/40 | 10-40 (mean ~20) | 2425 s |
 | `e698001` (`dec-react` + `dec-bound`) | `meta` | 50 | 22-0-28 | 44% [31, 58] | -42 [-138, +54] | 28/50 | 6-19 (mean ~10) | 1861 s |
+| `e698001` (no ablation) | `br` | 50 | 20-0-30 | 40% [28, 54] | -70 [-167, +27] | 30/50 | 6-114 | 1260 s |
+| `e698001`, games 0-39 only | `br` | 40 | 13-0-27 | 32% [20, 48] | -127 [-240, -14] | 27/40 | | |
 
 | Code | Opponent | variant | variant W-D-L | pairs (better / equal / worse) | pair Elo [95% CI] | mean score diff [95% CI] |
 |---|---|---|---|---|---|---|
@@ -768,6 +878,14 @@ round 19 (11) and round 32 (9); by cell park side 0 0-5, hydro_dam 1-9, shipwrec
 Neither legacy variant is worse: `vuln_finder=0` again leans better (29-0-21, pairs 11 / 4, interval just covers
 zero), `kill_finder=0` is neutral (7 / 7). Compared with the 20-game `b104f9a` run below (10-0-10) the bot is not
 measurably different against `meta`. Wall 1861 s for 50 x 3 games (0.081 games/s).
+
+Before / after `dec-react` + `dec-bound` against `br` (same seed, so game i has the same map, side, seed and jitter
+draws in both runs): on games 0-39, `319989b` 12-0-28 and `e698001` 13-0-27; paired, `e698001` is better on 6, equal
+on 29, worse on 5 games, i.e. **no measurable change** against the best response. Over all 50 `e698001` games:
+20-0-30, Elo -70 [-167, +27], SPRT undecided; `br` predicted a lethal rush in 98 % of games (first predicted kill
+round q10/50/90 17 / 18 / 23 against 18 / 19 / 26 on `319989b`), killed within 60 s of an attempt in 60 %, 3.9
+attempts per game (2.7 before), deaths at rounds 19-23 in 26 of 30; shipwreck 0-10 again. The `vuln_finder=0`
+result above (legacy threat check much better against `br`) was measured on `319989b` and not re-run on `e698001`.
 
 **Current decision player (commit `aa65031` = main `b104f9a` + harness; `search` = `SearchConfig()` defaults:
 kill finder, vulnerability finder with the reaction policy, belief "interval"), 20 games per opponent, seed 1**
