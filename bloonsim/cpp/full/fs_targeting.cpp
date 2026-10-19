@@ -56,6 +56,21 @@ void field_origin(const Side& side, float* ox, float* oy) {
     }
 }
 
+// [C4b] (d2e NaN last, -rbe) as one unsigned key: d2e mapped to an order-preserving 32-bit pattern (-0 as +0, every
+// NaN equal and above +inf, as eq_nan / lt_nan_last order them), -rbe offset by 2^31 below it. Comparing the keys,
+// then the row, is the comparator `less` of build_grid; *ok is cleared when an -rbe does not fit 32 bits
+static inline u64 sort_key(float d2e, i64 rk, bool* ok) {
+    u32 u;
+    if (std::isnan(d2e)) u = 0xffffffffu;
+    else {
+        float f = d2e == 0.0f ? 0.0f : d2e;
+        std::memcpy(&u, &f, 4);
+        u = (u & 0x80000000u) ? ~u : (u | 0x80000000u);
+    }
+    if (rk < -(i64)0x80000000LL || rk > (i64)0x7fffffffLL) *ok = false;
+    return ((u64)u << 32) | (u64)(u32)(rk + (i64)0x80000000LL);
+}
+
 void build_grid(const Data& d, Side& side) {
     FS_PROF(PR_GRID);
     Bloons& b = side.bloons;
@@ -65,7 +80,9 @@ void build_grid(const Data& d, Side& side) {
     g.valid = true;
     g.n = b.n;
     g.moved = false;
+    g.build_id++;
     g.cell_start.clear();
+    g.rkey.clear();
     g.max_addon = 0.0f;
     const i64 overflow_key = GRID_COLS * GRID_ROWS;
     i64 n = b.n;
@@ -77,6 +94,10 @@ void build_grid(const Data& d, Side& side) {
     const float cmin = std::min(CELL_W, CELL_H);
     Scratch<i64> keys_s, rk_s, cur_s;
     Scratch<float> d2e_s;
+    Scratch<u64> sk_s;
+    std::vector<u64>& sk = *sk_s;
+    sk.resize((size_t)n);
+    bool packed = true;  // [C4b] every -rbe fits 32 bits: (d2e, -rbe) packed into one integer sort key
     std::vector<i64>& keys = *keys_s;
     std::vector<i64>& rk = *rk_s;
     std::vector<float>& d2e = *d2e_s;
@@ -98,6 +119,7 @@ void build_grid(const Data& d, Side& side) {
         i64 r = clip_i(b.route[i], 0, nl - 1);
         d2e[i] = L[r] - b.distance[i];
         rk[i] = -bt.rbe;
+        sk[i] = sort_key(d2e[i], rk[i], &packed);
         if (k != overflow_key) {
             float a = std::fabs(bt.hit_addon);
             if (std::isinf(a)) ma_fin = false;
@@ -113,26 +135,46 @@ void build_grid(const Data& d, Side& side) {
     };
     i64* rows = g.rows.data();
     i64* gk = g.keys.data();
-    g.gd2e.resize((size_t)n);
-    g.grbe.resize((size_t)n);
-    auto finish = [&]() {  // [C4a] the scan's comparison keys in grid order
+    g.rec.resize((size_t)n);
+    auto finish = [&]() {  // [C4a] the scan's comparison keys in grid order; [C4b] + position and hit addon
+        Grid::Rec* rc = g.rec.data();
         for (i64 j = 0; j < n; j++) {
-            g.gd2e[(size_t)j] = d2e[rows[j]];
-            g.grbe[(size_t)j] = -rk[rows[j]];
+            const i64 i = rows[j];
+            rc[j].d2e = d2e[i];
+            rc[j].x = b.x[i];
+            rc[j].y = b.y[i];
+            rc[j].addon = d.bloons[b.type_idx[i]].hit_addon;
+            rc[j].rbe = -rk[i];
+            rc[j].row = i;
         }
     };
     if (n < GRID_TABLE_MIN) {  // small fields: one sort, no cell table (the queries walk every row)
         for (i64 i = 0; i < n; i++) rows[i] = i;
-        std::sort(rows, rows + n, [&](i64 a, i64 c) {
-            if (keys[a] != keys[c]) return keys[a] < keys[c];
-            return less(a, c);
-        });
+        if (packed) {
+            const u64* skp = sk.data();
+            const i64* kp = keys.data();
+            std::sort(rows, rows + n, [skp, kp](i64 a, i64 c) {
+                if (kp[a] != kp[c]) return kp[a] < kp[c];
+                return skp[a] != skp[c] ? skp[a] < skp[c] : a < c;
+            });
+        } else {
+            std::sort(rows, rows + n, [&](i64 a, i64 c) {
+                if (keys[a] != keys[c]) return keys[a] < keys[c];
+                return less(a, c);
+            });
+        }
         for (i64 j = 0; j < n; j++) gk[j] = keys[rows[j]];
         finish();
         return;
     }
     // [C4a] a counting sort by key (rows ascending), then each cell sorted by the rest of the key
     g.cell_start.assign((size_t)overflow_key + 2, 0);
+    // [C4b] per-row cell keys and cleared moved marks (grid_mark_moved)
+    g.rkey.resize((size_t)n);
+    for (i64 i = 0; i < n; i++) g.rkey[(size_t)i] = (int)keys[i];
+    g.rmoved.assign((size_t)n, 0);
+    g.cell_moved.assign((size_t)overflow_key + 1, 0);
+    g.col_moved.assign((size_t)GRID_COLS, 0);
     i64* cs = g.cell_start.data();
     for (i64 i = 0; i < n; i++) cs[keys[i] + 1]++;
     for (i64 k = 0; k <= overflow_key; k++) cs[k + 1] += cs[k];
@@ -143,7 +185,19 @@ void build_grid(const Data& d, Side& side) {
         i64 k = keys[rows[lo]];
         i64 hi = cs[k + 1];
         if (hi - lo > 1) {
-            if (hi - lo <= 24) {  // insertion sort (small cells)
+            if (hi - lo <= 24 && packed) {  // insertion sort (small cells); [C4b] key pointer hoisted (rows stores alias)
+                const u64* skp = sk.data();
+                for (i64 j = lo + 1; j < hi; j++) {
+                    const i64 v = rows[j];
+                    const u64 kv = skp[v];
+                    i64 q = j;
+                    while (q > lo && kv < skp[rows[q - 1]]) {
+                        rows[q] = rows[q - 1];
+                        q--;
+                    }
+                    rows[q] = v;
+                }
+            } else if (hi - lo <= 24) {
                 for (i64 j = lo + 1; j < hi; j++) {
                     i64 v = rows[j];
                     i64 q = j;
@@ -153,6 +207,11 @@ void build_grid(const Data& d, Side& side) {
                     }
                     rows[q] = v;
                 }
+            } else if (packed) {  // [C4b] the packed key then the row: the same strict total order as `less`
+                const u64* skp = sk.data();
+                std::sort(rows + lo, rows + hi, [skp](i64 a, i64 c) {
+                    return skp[a] != skp[c] ? skp[a] < skp[c] : a < c;
+                });
             } else {
                 std::sort(rows + lo, rows + hi, less);
             }
@@ -203,7 +262,7 @@ void rows_in_range(const Data& d, Side& side, double x, double y, double r, bool
     const BloonType* bt = d.bloons.data();
     const bool ef_any = b.engine_flags.any;
     const u8 camo_pass = camo_ok ? 1 : 0, ug_pass = ug_ok ? 1 : 0;
-    auto scan = [&](i64 lo, i64 hi) {
+    auto scan = [&](i64 lo, i64 hi) FS_INLINE {
 #ifdef FS_PROFILE
         g_prof.calls[PR_FILTER] += (uint64_t)(hi - lo);  // rows visited (the table's "calls/tick" column)
 #endif
@@ -360,7 +419,7 @@ i64 find_target(Ctx& c, Side& side, const std::vector<i64>& rows, int mode, doub
 // whose rectangle lies farther than f32(r) + max |hit_addon| holds no eligible row and is skipped (the walk over the
 // other cells, and so the pick, is unchanged). Only while no bloon moved since the build (rows sit in their cells).
 template <class OK>
-static i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, bool last, bool glob, double x, double y, double r,
+FS_INLINE static inline i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, bool last, bool glob, double x, double y, double r,
                           double prune_r = -1.0) {
     Grid& g = get_grid(c.d, side);
     const Bloons& b = side.bloons;
@@ -370,20 +429,23 @@ static i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, bool last, bool glob
     const i64 nl = (i64)L.size();
     float best_dd = 0.0f;
     i64 best_rb = 0;
-    // [C4a] keys of grid index `pos` (row j): the build's values while no bloon moved since (the same numbers)
-    const bool keyed = !g.moved && g.gd2e.size() == g.rows.size();
-    auto dd_of = [&](size_t pos, i64 i) {
-        return keyed ? g.gd2e[pos] : L[clip_i(b.route[i], 0, nl - 1)] - b.distance[i];
-    };
-    auto rb_of = [&](size_t pos, i64 i) { return keyed ? g.grbe[pos] : d.bloons[b.type_idx[i]].rbe; };
-    auto beats_best = [&](size_t pos, i64 a) -> bool {  // beats(a, best)
-        float da = dd_of(pos, a), dq = best_dd;
-        if (da == dq) return rb_of(pos, a) > best_rb;
+    // [C4a] keys of grid index `pos`: the build's values while the row did not move since (the same numbers).
+    // [C4b] decided per cell: a cell holding no moved row (grid_mark_moved) walks the records, the others read the
+    // live values as the reference does
+    const bool has_rec = g.rec.size() == g.rows.size();
+    const bool any_moved = g.moved;
+    const bool marks = !g.rkey.empty();
+    const Grid::Rec* rec = g.rec.data();
+    const u8* cmoved = marks ? g.cell_moved.data() : nullptr;
+    auto cell_clean = [&](i64 k) FS_INLINE { return has_rec && (!any_moved || (marks && !cmoved[k])); };
+    auto beats_live = [&](i64 a) FS_INLINE -> bool {  // beats(a, best) on the live values
+        float da = L[clip_i(b.route[a], 0, nl - 1)] - b.distance[a], dq = best_dd;
+        if (da == dq) return d.bloons[b.type_idx[a]].rbe > best_rb;
         return dq > da;
     };
-    auto set_best = [&](size_t pos, i64 j) {
-        best_dd = dd_of(pos, j);
-        best_rb = rb_of(pos, j);
+    auto set_best_live = [&](i64 j) FS_INLINE {
+        best_dd = L[clip_i(b.route[j], 0, nl - 1)] - b.distance[j];
+        best_rb = d.bloons[b.type_idx[j]].rbe;
     };
     i64 wx0 = 0, wx1 = 0, wy0 = 0, wy1 = 0;
     if (!glob) {
@@ -410,20 +472,44 @@ static i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, bool last, bool glob
                          : (size_t)(std::lower_bound(g.keys.begin(), g.keys.end(), ovk) - g.keys.begin());
     i64 best = -1;
     // one cell's list (grid order), as the reference's walk over the cells in key order
-    auto cell = [&](size_t lo, size_t hi) {
+    auto cell = [&](size_t lo, size_t hi, i64 k) FS_INLINE {
         FS_COUNT(PR_CNT_CELLS, 1);
+        if (cell_clean(k)) {
+            // [C4b] a cell's rows are sorted by the keys of beats, so once a row fails to beat the best every later
+            // row fails too: testing the keys before the alive flag (a dead row is skipped either way) breaks at the
+            // same point as the reference's walk or picks nothing in both; `ok` tests alive itself
+            for (size_t s = 0; s < hi - lo; s++) {
+                size_t pos = last ? hi - 1 - s : lo + s;
+                const Grid::Rec& rw = rec[pos];
+                FS_COUNT(PR_CNT_ROWS, 1);
+                if (best >= 0) {
+                    bool beats = rw.d2e == best_dd ? rw.rbe > best_rb : best_dd > rw.d2e;
+                    if (beats == last) {
+                        if (glob) continue;
+                        break;
+                    }
+                }
+                if (ok(pos, rw.row)) {
+                    best = rw.row;
+                    best_dd = rw.d2e;
+                    best_rb = rw.rbe;
+                    break;
+                }
+            }
+            return;
+        }
         for (size_t s = 0; s < hi - lo; s++) {
             size_t pos = last ? hi - 1 - s : lo + s;
             i64 j = g.rows[pos];
             FS_COUNT(PR_CNT_ROWS, 1);
             if (!b.alive[j]) continue;
-            if (best >= 0 && beats_best(pos, j) == last) {
+            if (best >= 0 && beats_live(j) == last) {
                 if (glob) continue;
                 break;
             }
-            if (ok(j)) {
+            if (ok(pos, j)) {
                 best = j;
-                set_best(pos, j);
+                set_best_live(j);
                 break;
             }
         }
@@ -435,23 +521,25 @@ static i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, bool last, bool glob
             while (hi < ncell && g.keys[hi] == g.keys[lo]) hi++;
             i64 k = g.keys[lo];
             i64 cx = k / GRID_ROWS, cy = k % GRID_ROWS;  // x_major
-            if (glob || (cx >= wx0 && cx <= wx1 && cy >= wy0 && cy <= wy1)) cell(lo, hi);
+            if (glob || (cx >= wx0 && cx <= wx1 && cy >= wy0 && cy <= wy1)) cell(lo, hi, k);
             lo = hi;
         }
     } else if (glob) {
         // [C4a] the non-empty cells in key order, jumping from one cell's first row to the next (g.keys per row)
         for (size_t pos = 0; pos < ncell;) {
-            size_t hi = (size_t)cs[g.keys[pos] + 1];
-            cell(pos, hi);
+            const i64 k = g.keys[pos];
+            size_t hi = (size_t)cs[k + 1];
+            cell(pos, hi, k);
             pos = hi;
         }
     } else {
         // [C4a] the circle of radius Rs around the world point: a conservative bound (1e-5 relative + 1 unit against
         // the float32 roundings of the range test, the cell keys and the world shift); a border cell also holds the
         // bloons beyond the grid edge (keys are clipped), so its rectangle extends to infinity on that side. A
-        // column's window cells are consecutive keys: their rows are one range of the grid, walked cell by cell
+        // column's window cells are consecutive keys: their rows are one range of the grid, walked cell by cell.
+        // [C4b] only cells (columns) that hold no moved row are pruned: their rows still sit in their rectangles
         double Rs = -1.0, pwx = 0.0, pwy = 0.0;
-        if (prune_r >= 0.0 && keyed) {
+        if (prune_r >= 0.0 && has_rec && (!any_moved || marks)) {
             const float fr = (float)prune_r;
             double R = (double)fr + (double)g.max_addon;
             float gox, goy;
@@ -462,40 +550,49 @@ static i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, bool last, bool glob
         }
         const double CW = (double)CELL_W, CH = (double)CELL_H;
         const i64* gkeys = g.keys.data();
+        const u8* colm = marks ? g.col_moved.data() : nullptr;
         for (i64 cx = wx0; cx <= wx1; cx++) {
             const i64 kb = cx * GRID_ROWS;  // x_major
             size_t pos = (size_t)cs[kb + wy0], end = (size_t)cs[kb + wy1 + 1];
             if (pos >= end) continue;
             double rem = -1.0;
+            bool col_dirty = false;
             if (Rs >= 0.0) {
                 double lo = cx == 0 ? -INFINITY : (double)cx * CW, hi = cx == GRID_COLS - 1 ? INFINITY : (double)(cx + 1) * CW;
                 double ddx = pwx < lo ? lo - pwx : (pwx > hi ? pwx - hi : 0.0);
-                if (ddx > Rs) continue;
-                rem = Rs * Rs - ddx * ddx;
+                col_dirty = any_moved && colm[cx];
+                if (ddx > Rs && !col_dirty) continue;
+                rem = Rs * Rs - ddx * ddx;  // negative: every clean cell of the column is out of the circle
             }
             while (pos < end) {
                 const i64 k = gkeys[pos];
                 const size_t hi = (size_t)cs[k + 1];
-                if (rem >= 0.0) {
+                if (Rs >= 0.0 && !(col_dirty && cmoved[k])) {
                     const i64 cy = k - kb;
                     double lo = cy == 0 ? -INFINITY : (double)cy * CH, up = cy == GRID_ROWS - 1 ? INFINITY : (double)(cy + 1) * CH;
                     double ddy = pwy < lo ? lo - pwy : (pwy > up ? pwy - up : 0.0);
-                    if (ddy * ddy > rem) {
+                    if (rem < 0.0 || ddy * ddy > rem) {
                         pos = hi;
                         continue;
                     }
                 }
-                cell(pos, hi);
+                cell(pos, hi, k);
                 pos = hi;
             }
         }
     }
+    const bool ov_clean = cell_clean(ovk) || ncell == ng;
     for (size_t s = 0; s < ng - ncell; s++) {
         size_t pos = last ? ng - 1 - s : ncell + s;
         i64 j = g.rows[pos];
         if (!b.alive[j]) continue;
-        if (best >= 0 && beats_best(pos, j) == last) continue;
-        if (ok(j)) return b.id[j];
+        if (best >= 0) {
+            bool beats;
+            if (ov_clean) beats = rec[pos].d2e == best_dd ? rec[pos].rbe > best_rb : best_dd > rec[pos].d2e;
+            else beats = beats_live(j);
+            if (beats == last) continue;
+        }
+        if (ok(pos, j)) return b.id[j];
     }
     return best < 0 ? -1 : b.id[best];
 }
@@ -508,12 +605,47 @@ i64 scan_distance_grid(Ctx& c, Side& side, const std::vector<i64>& elig, bool la
     std::vector<u8>& ok = *ok_s;
     ok.assign((size_t)g.n, 0);
     for (i64 i : elig) ok[(size_t)i] = 1;
-    return scan_grid_impl(c, side, [&](i64 j) { return ok[(size_t)j] != 0; }, last, glob, x, y, r);
+    const Bloons& b = side.bloons;
+    return scan_grid_impl(c, side, [&](size_t, i64 j) { return b.alive[j] && ok[(size_t)j] != 0; }, last, glob, x, y,
+                          r);
 }
 
 // engine.targeting.select_target (rows_in_range + apply_filter + find_target)
+static i64 select_target_impl(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok,
+                              const Filter& flt, int mode, double ox, double oy, double facing, double arc);
+
+// [C4b] the TOWERS phase scans each weapon slot every tick, and a tower's slots often ask the same question in a row
+// (same point, range, camo / underground, mode, no filter). select_target is a pure function of the bloons, the grid
+// and its arguments, and inside process_towers the bloons change only through run_task / remove_tower (both bump
+// c.task_epoch), so the previous answer stands while the epoch, the grid build and the tick are the same. Unknown
+// modes (which report) are never memoised
 i64 select_target(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok, const Filter& flt,
                   int mode, double ox, double oy, double facing, double arc) {
+    const bool known = mode == K2::First || mode == K2::Last || is_global_mode(mode) || mode == K2::Strong ||
+                       mode == K2::Close || mode == K2::AnyInRange || mode == K2::Arc || is_no_target_mode(mode);
+    if (!c.scan_memo_on || !known) return select_target_impl(c, side, x, y, r, camo_ok, ug_ok, flt, mode, ox, oy, facing, arc);
+    const void* fk = flt.active ? (const void*)&flt : nullptr;
+    const u64 build = side.grid.valid ? side.grid.build_id : 0;
+    ScanMemo& m = c.memo;
+    if (m.valid && m.side == &side && m.epoch == c.task_epoch && build != 0 && m.build == build && m.tick == c.tick &&
+        m.flt == fk && m.x == x && m.y == y && m.r == r && m.ox == ox && m.oy == oy && m.facing == facing &&
+        m.arc == arc && m.camo == camo_ok && m.ug == ug_ok && m.mode == mode)
+        return m.result;
+    const i64 res = select_target_impl(c, side, x, y, r, camo_ok, ug_ok, flt, mode, ox, oy, facing, arc);
+    m.valid = side.grid.valid;
+    m.side = &side;
+    m.flt = fk;
+    m.epoch = c.task_epoch;
+    m.build = side.grid.build_id;
+    m.tick = c.tick;
+    m.x = x; m.y = y; m.r = r; m.ox = ox; m.oy = oy; m.facing = facing; m.arc = arc;
+    m.camo = camo_ok; m.ug = ug_ok; m.mode = mode;
+    m.result = res;
+    return res;
+}
+
+static i64 select_target_impl(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok,
+                              const Filter& flt, int mode, double ox, double oy, double facing, double arc) {
     FS_PROF(PR_SELECT);
     const Bloons& b = side.bloons;
     if ((mode == K2::First || mode == K2::Last || is_global_mode(mode)) && ox == x && oy == y) {
@@ -525,8 +657,35 @@ i64 select_target(Ctx& c, Side& side, double x, double y, double r, bool camo_ok
         const bool no_range = std::isinf(r);
         const float fr = (float)r;
         const bool excl = !side.target_exclude_types.empty();
-        auto elig = [&](i64 i) -> bool {
+        Grid& g = get_grid(d, side);
+        // [C4b] the build's records hold row i's live position unless it moved since (per-row marks)
+        const bool has_rec = g.rec.size() == g.rows.size();
+        const bool any_moved = g.moved;
+        const bool marks = !g.rkey.empty();
+        const u8* rmoved = marks ? g.rmoved.data() : nullptr;
+        const Grid::Rec* rec = g.rec.data();
+        auto elig = [&](size_t pos, i64 i) FS_INLINE -> bool {
             FS_COUNT(PR_CNT_ELIG, 1);
+            if (!no_range && has_rec && (!any_moved || (marks && !rmoved[i]))) {
+                // [C4b] the range test first, on the build's copies (equal to b.x / b.y / hit_addon while !moved);
+                // the tests are pure, so their order does not change the answer
+                const Grid::Rec& r = rec[pos];
+                float dx = r.x - fx;
+                float dy = r.y - fy;
+                float dxx = dx * dx;
+                float dyy = dy * dy;
+                float dd = dxx + dyy;
+                float rr = fr + r.addon;
+                float rr2 = rr * rr;
+                if (!(dd <= rr2)) { FS_COUNT(PR_FIND, 1); return false; }
+                if (!b.alive[i] || b.popped[i]) return false;
+                if (!camo_ok && b.camo[i]) return false;
+                if (!ug_ok && b.underground[i]) return false;
+                if (untouchable(b, i)) return false;
+                if (excl && contains(side.target_exclude_types, (int)b.type_idx[i])) return false;
+                if (flt.active && !filter_accepts(b, i, flt)) return false;
+                return true;
+            }
             if (!b.alive[i] || b.popped[i]) return false;
             if (!camo_ok && b.camo[i]) return false;
             if (!ug_ok && b.underground[i]) return false;
@@ -539,7 +698,7 @@ i64 select_target(Ctx& c, Side& side, double x, double y, double r, bool camo_ok
                 float dd = dxx + dyy;
                 float rr = fr + d.bloons[b.type_idx[i]].hit_addon;
                 float rr2 = rr * rr;
-                if (!(dd <= rr2)) return false;
+                if (!(dd <= rr2)) { FS_COUNT(PR_FIND, 1); return false; }
             }
             if (excl && contains(side.target_exclude_types, (int)b.type_idx[i])) return false;
             if (flt.active && !filter_accepts(b, i, flt)) return false;

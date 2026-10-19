@@ -390,7 +390,7 @@ static void curve_apply(Ctx& c, Side& side, i64 row) {
         float ex, ey;
         route_point(*r, F(nd), &ex, &ey, nullptr);
         b.distance[row] = F(nd);
-        side.grid.moved = true;  // [C4a] distance (and below the position) changed after the grid build
+        grid_mark_moved(side.grid, row);  // [C4a] distance (and below the position) changed after the grid build
         ut.rng() = minstd_next(ut.rng());
         double u1 = f32(f32((double)ut.rng()) * TWO_M31);
         double r1 = f32(60.0 + f32(40.0 * u1));
@@ -416,7 +416,7 @@ static void curve_apply(Ctx& c, Side& side, i64 row) {
             curve_point(st->curve, f32(st->elapsed / CURVE_DURATION), &x, &y);
             b.x[row] = F(x);
             b.y[row] = F(y);
-            side.grid.moved = true;  // [C4a] the grid's cell windows no longer bound this row
+            grid_mark_moved(side.grid, row);  // [C4a] the grid's cell windows no longer bound this row
         }
     }
     set_bloon_flags(b, row, BF_NOMOVE, 0);
@@ -432,7 +432,7 @@ static bool curve_process(Side& side, i64 row) {
         curve_point(st->curve, f32(st->elapsed / CURVE_DURATION), &x, &y);
         b.x[row] = F(x);
         b.y[row] = F(y);
-        side.grid.moved = true;  // [C4a]
+        grid_mark_moved(side.grid, row);  // [C4a]
     }
     return st->expired;
 }
@@ -473,7 +473,7 @@ static void shred_apply(Ctx& c, Side& side, i64 row) {
     if (ut) {
         b.x[row] = F(f32(ut.x()));
         b.y[row] = F(f32(ut.y()));
-        side.grid.moved = true;  // [C4a]
+        grid_mark_moved(side.grid, row);  // [C4a]
     }
     double rate0 = st->rate0;
     if (rate0 > st->remaining) { st->layers = 0; return; }
@@ -562,7 +562,7 @@ static void mtp_apply(Ctx& c, Side& side, i64 row, u64 bit) {
             double f = lerp_f(st->rlo, st->rhi, u);
             double nd = f32(f * (double)b.distance[row]);
             b.distance[row] = F(nd);
-            side.grid.moved = true;  // [C4a]
+            grid_mark_moved(side.grid, row);  // [C4a]
             const Route* r = side.ms->route(b.route[row]);
             float rx, ry;
             route_point(*r, F(nd), &rx, &ry, nullptr);
@@ -578,7 +578,7 @@ static void mtp_apply(Ctx& c, Side& side, i64 row, u64 bit) {
     st = st_find(b, row, bit);
     b.x[row] = F(st->pos[0]);
     b.y[row] = F(st->pos[1]);
-    side.grid.moved = true;  // [C4a]
+    grid_mark_moved(side.grid, row);  // [C4a]
 }
 static bool mtp_process(Ctx& c, Side& side, i64 row, u64 bit) {
     Bloons& b = side.bloons;
@@ -591,7 +591,7 @@ static bool mtp_process(Ctx& c, Side& side, i64 row, u64 bit) {
     st->pos[0] = px; st->pos[1] = py;
     b.x[row] = F(px);
     b.y[row] = F(py);
-    side.grid.moved = true;  // [C4a]
+    grid_mark_moved(side.grid, row);  // [C4a]
     double tx = st->target[0], ty = st->target[1];
     if (f32(f32(f32(tx - px) * dx) + f32(f32(ty - py) * dy)) <= 0.0) {
         st->pos[0] = tx; st->pos[1] = ty;
@@ -666,7 +666,7 @@ static bool vac_process(Ctx& c, Side& side, i64 row) {
     }
     UserTower ut = user_tower(side, *st);
     if (!ut) return st->expired;
-    side.grid.moved = true;  // [C4a] the bloon may move below
+    grid_mark_moved(side.grid, row);  // [C4a] the bloon may move below
     double tx = f32(ut.x() + st->v[0]);
     double ty = f32(ut.y() + st->v[1]);
     if (st->arrived) {
@@ -1015,16 +1015,22 @@ bool needs_interleave(const Bloons& b) {  // status.needs_interleave (a ViralFro
 static void clear_status_effects(Ctx& c, Side& side, i64 row, bool drop_all) {
     Bloons& b = side.bloons;
     if (!st_nonempty(b, row)) return;
-    std::vector<u64> gone;
-    for (u64 bit : st_sorted_bits(b, row)) {
+    // [C4b] on the stack: a row's statuses are keyed by distinct bits of a u64, so at most 64
+    u64 sorted[64], gone[64];
+    int ns = 0, ng = 0;
+    for (auto& si : b.statuses.v[row]) sorted[ns++] = si.bit;
+    std::sort(sorted, sorted + ns);
+    for (int q = 0; q < ns; q++) {
+        const u64 bit = sorted[q];
         StatusInst* st = st_find(b, row, bit);
         if (!(bit & ST_OVERKILL_MASK) && st->layers_left != -1) {
             st->layers_left -= 1;
-            if (st->layers_left <= 0) { gone.push_back(bit); continue; }
+            if (st->layers_left <= 0) { gone[ng++] = bit; continue; }
         }
-        if (drop_all) gone.push_back(bit);
+        if (drop_all) gone[ng++] = bit;
     }
-    for (u64 bit : gone) {
+    for (int q = 0; q < ng; q++) {
+        const u64 bit = gone[q];
         if (!st_find(b, row, bit)) continue;
         run_remove(c, side, row, bit);
         if (st_find(b, row, bit)) st_erase(b, row, bit);
@@ -1075,10 +1081,17 @@ void status_on_pop(Ctx& c, Side& side, i64 prow, const std::vector<i64>& child_i
     if (!st_nonempty(b, prow)) return;
     if (StatusInst* vac = st_find(b, prow, ST_VAC))
         if (!vac->released) vac_release(c, side, prow, 1.0, 1.0);
-    std::vector<StatusInst> survivors;
+    Scratch<StatusInst> surv_s;  // [C4b] a lease (copy_survivors may lease its own)
+    std::vector<StatusInst>& survivors = *surv_s;
     if (!child_ids.empty()) {
         clear_status_effects(c, side, prow, false);
-        for (u64 bit : st_sorted_bits(b, prow)) survivors.push_back(*st_find(b, prow, bit));
+        if (st_nonempty(b, prow)) {
+            u64 sorted[64];  // distinct bits of a u64: at most 64
+            int ns = 0;
+            for (auto& si : b.statuses.v[prow]) sorted[ns++] = si.bit;
+            std::sort(sorted, sorted + ns);
+            for (int q = 0; q < ns; q++) survivors.push_back(*st_find(b, prow, sorted[q]));
+        }
     }
     b.overflow.st[prow] = 0;
     if (!survivors.empty())

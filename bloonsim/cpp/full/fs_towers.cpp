@@ -153,6 +153,18 @@ static void process_tower(Ctx& c, Side& side, Tower& t) {
 
 void process_towers(Ctx& c) {
     Side& side = c.s.sides[c.slot];
+    // [C4b] repeated weapon scans answered from the memo while no task ran (fs_targeting.cpp select_target)
+    struct MemoScope {
+        Ctx& c;
+        explicit MemoScope(Ctx& cc) : c(cc) {
+            c.scan_memo_on = true;
+            c.memo.valid = false;
+        }
+        ~MemoScope() {
+            c.scan_memo_on = false;
+            c.memo.valid = false;
+        }
+    } memo_scope(c);
     Scratch<i64> ids_s;  // [C4a] reused buffer
     std::vector<i64>& ids = *ids_s;
     for (auto& t : side.towers) ids.push_back(t.id);

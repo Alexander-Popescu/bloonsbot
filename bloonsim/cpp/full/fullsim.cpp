@@ -16,6 +16,12 @@
 
 #include <atomic>
 #include <mutex>
+#ifdef FS_PROFILE
+#include <dlfcn.h>
+#include <signal.h>
+#include <sys/time.h>
+#include <sys/ucontext.h>
+#endif
 
 #include "fs_io.cpp"
 #include "fs_bloons.cpp"
@@ -729,8 +735,12 @@ static PyObject* mod_obs_register(PyObject*, PyObject* spec) {
 
 static PyObject* mod_prof_reset(PyObject*, PyObject*);  // [C4a] FS_PROFILE timers (defined below)
 static PyObject* mod_prof_table(PyObject*, PyObject*);
+static PyObject* mod_prof_sample(PyObject*, PyObject*);  // [C4b] FS_PROFILE sampler
+static PyObject* mod_prof_samples(PyObject*, PyObject*);
 
 static PyMethodDef MODULE_METHODS[] = {
+    {"prof_sample", (PyCFunction)mod_prof_sample, METH_O, "[C4b] start (hz > 0) / stop (0) the SIGPROF sampler"},
+    {"prof_samples", (PyCFunction)mod_prof_samples, METH_NOARGS, "[C4b] (module base, [stack tuples]) and clear"},
     {"prof_reset", (PyCFunction)mod_prof_reset, METH_NOARGS, "[C4a] clear the FS_PROFILE timers"},
     {"prof_table", (PyCFunction)mod_prof_table, METH_NOARGS, "[C4a] FS_PROFILE timer table (None without FS_PROFILE)"},
     {"gil_stats", (PyCFunction)mod_gil_stats, METH_NOARGS,
@@ -794,6 +804,66 @@ static PyObject* mod_prof_table(PyObject*, PyObject*) {
                   sizeof(fs::Val));
     out += line;
     return PyUnicode_FromString(out.c_str());
+#else
+    Py_RETURN_NONE;
+#endif
+}
+#ifdef FS_PROFILE
+static void prof_sig(int, siginfo_t*, void* ucv) {
+    if (!g_samp_on) return;
+    size_t i = g_samp_n;
+    if (i >= SAMP_CAP) return;
+    ucontext_t* u = (ucontext_t*)ucv;
+    uintptr_t* o = g_samp[i];
+    o[0] = (uintptr_t)u->uc_mcontext->__ss.__pc;
+    o[1] = (uintptr_t)u->uc_mcontext->__ss.__lr;
+    uintptr_t fp = (uintptr_t)u->uc_mcontext->__ss.__fp;
+    size_t k = 2;
+    for (; k < SAMP_DEPTH; k++) {
+        if (fp == 0 || (fp & 7)) break;
+        uintptr_t nfp = ((uintptr_t*)fp)[0];
+        o[k] = ((uintptr_t*)fp)[1];
+        if (nfp <= fp || nfp - fp > (1u << 20)) { k++; break; }
+        fp = nfp;
+    }
+    for (; k < SAMP_DEPTH; k++) o[k] = 0;
+    g_samp_n = i + 1;
+}
+#endif
+static PyObject* mod_prof_sample(PyObject*, PyObject* hz) {
+#ifdef FS_PROFILE
+    long v = PyLong_AsLong(hz);
+    if (v < 0 && PyErr_Occurred()) return nullptr;
+    struct itimerval it = {};
+    if (v > 0) {
+        struct sigaction sa = {};
+        sa.sa_sigaction = prof_sig;
+        sa.sa_flags = SA_SIGINFO | SA_RESTART;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGPROF, &sa, nullptr);
+        it.it_interval.tv_usec = it.it_value.tv_usec = 1000000 / v;
+        g_samp_on = 1;
+        setitimer(ITIMER_PROF, &it, nullptr);
+    } else {
+        setitimer(ITIMER_PROF, &it, nullptr);
+        g_samp_on = 0;
+    }
+#endif
+    Py_RETURN_NONE;
+}
+static PyObject* mod_prof_samples(PyObject*, PyObject*) {
+#ifdef FS_PROFILE
+    Dl_info di;
+    dladdr((void*)&mod_prof_samples, &di);
+    PyObject* lst = PyList_New(0);
+    for (size_t i = 0; i < g_samp_n; i++) {
+        PyObject* t = PyTuple_New(SAMP_DEPTH);
+        for (size_t k = 0; k < SAMP_DEPTH; k++) PyTuple_SET_ITEM(t, k, PyLong_FromUnsignedLongLong(g_samp[i][k]));
+        PyList_Append(lst, t);
+        Py_DECREF(t);
+    }
+    g_samp_n = 0;
+    return Py_BuildValue("(KN)", (unsigned long long)(uintptr_t)di.dli_fbase, lst);
 #else
     Py_RETURN_NONE;
 #endif

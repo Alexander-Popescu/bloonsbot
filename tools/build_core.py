@@ -172,7 +172,12 @@ def main() -> None:
     ap.add_argument("--profile", action="store_true",
                     help="[C4a] _cfull only: compile the FS_PROFILE phase / kernel timers (_cfull.prof_reset / "
                          "prof_table); a measuring build, never for training")
+    ap.add_argument("--sample", action="store_true",
+                    help="[C4b] _cfull only: the FS_PROFILE build without the scope timers (counters and the SIGPROF "
+                         "sampler _cfull.prof_sample / prof_samples only), so samples are not skewed by the clocks")
     a = ap.parse_args()
+    if a.sample:
+        a.profile = True
     cxx = compiler()
     if a.pin_toolchain:
         pin = tc.make_pin(tc.current_toolchain(cxx, False))
@@ -194,7 +199,7 @@ def main() -> None:
                                  sources_hash=tc.sources_sha256(),
                                  built=datetime.datetime.now().isoformat(timespec="seconds"))
             stamp = tc.c_string_define(STAMP_DEFINE, json.dumps(info, sort_keys=True, separators=(",", ":")))
-            defines = [stamp] + (["-DFS_PROFILE"] if a.profile else [])
+            defines = [stamp] + (["-DFS_PROFILE"] if a.profile else []) + (["-DFS_PROF_NOTIMERS"] if a.sample else [])
             build(a.debug, FULL_SRC, FULL_OUT, numpy_inc=False, defines=defines, cxx=cxx)
         check_no_fma(FULL_OUT)
         smoke("bloonsim._cfull", FULL_OUT, drift if not a.check_only else "", built=not a.check_only)

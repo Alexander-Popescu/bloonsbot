@@ -46,7 +46,9 @@ static void run_proj_children(Ctx& c, Side& side, Projectile& p, const std::vect
     // gets a fresh copy of the same context (fields as read at its turn), its path buffer reused across the loop
     TCtx t;
     for (int i : indices) {
+        std::vector<int> pbuf = std::move(t.path);  // [C4b] the path buffer kept across the reset (no allocation)
         t = TCtx();
+        t.path = std::move(pbuf);
         t.side = &side;
         t.owner_player = p.owner_player;
         t.has_tower = tw != nullptr;
@@ -58,7 +60,7 @@ static void run_proj_children(Ctx& c, Side& side, Projectile& p, const std::vect
         t.has_tp = true; t.tpx = atx; t.tpy = aty;
         t.has_row = has_row; t.hit_row = hit_row;
         t.spec = p.spec; t.ref_slot = p.ref_slot;
-        t.path = p.path;
+        t.path.assign(p.path.begin(), p.path.end());
         t.path.push_back(i);
         t.has_heading = true; t.heading = p.heading;
         t.can_hit_camo = p.can_hit_camo;
@@ -148,7 +150,7 @@ static void on_collision(Ctx& c, Side& side, Projectile& p, Task& task, i64 row)
 
 // CBloonManager::HandleCollision candidates (ccore.cpp collide_rows): cells around the current position, the
 // overflow list, masks (underground always rejected), the circle test, then CircleToLine along the sweep
-static void collide_rows(const Data& d, Side& side, const Projectile& p, double pr_radius, std::vector<i64>* out) {
+FS_SPLIT static void collide_rows(const Data& d, Side& side, const Projectile& p, double pr_radius, std::vector<i64>* out) {
     out->clear();
     Grid& g = get_grid(d, side);
     i64 ng = (i64)g.rows.size();
@@ -168,7 +170,7 @@ static void collide_rows(const Data& d, Side& side, const Projectile& p, double 
     const bool camo_ok = p.can_hit_camo;
     const bool ef_any = b.engine_flags.any;
     const i64* grow = g.rows.data();
-    auto test = [&](i64 i) {
+    auto test = [&](i64 i) FS_INLINE {
         if (!b.alive[i] || b.popped[i]) return;
         if (b.underground[i]) return;
         if (!camo_ok && b.camo[i]) return;
@@ -224,7 +226,7 @@ static void collide_rows(const Data& d, Side& side, const Projectile& p, double 
     for (i64 j = lo; j < ng; j++) test(grow[j]);
 }
 
-static void collide(Ctx& c, Side& side, Projectile& p, Task& task) {
+FS_SPLIT static void collide(Ctx& c, Side& side, Projectile& p, Task& task) {
     const TaskNode& n = *p.node;
     if (n.collision == COLL_NONE || !task.alive || p.pierce_left == 0) return;
     Scratch<i64> rows_s;  // [C4a] a lease: a nested collision (a spawned projectile) takes another buffer
@@ -871,7 +873,7 @@ static void move_rts(Ctx& c, Side& side, Projectile& p, Task& task) {
         float gox, goy;
         field_origin(side, &gox, &goy);
         // [verify2] PullTarget on the world grid
-        side.grid.moved = true;  // [C4a] the grid's cell windows no longer bound this row
+        grid_mark_moved(side.grid, r);  // [C4a] the grid's cell windows no longer bound this row
         b.x[r] = (float)f32(f32(f32((double)b.x[r] + gox) + sx) - gox);
         b.y[r] = (float)f32(f32(f32((double)b.y[r] + goy) + sy) - goy);
         double passed = f32(f32(f32(oy - p.y) * sy) + f32(f32(ox - p.x) * sx));

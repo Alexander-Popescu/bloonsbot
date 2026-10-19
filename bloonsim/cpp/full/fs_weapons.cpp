@@ -295,9 +295,10 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w, bool 
     }
     i64 tid = t.id, slot = ws.slot;
     // disabled_root_tasks: the spec's DisabledTasks (a runtime private["disabled_tasks"] is refused)
+    TCtx sub;  // [C4b] reused across the root tasks (the path buffer keeps its capacity)
     for (int i = 0; i < (int)w.tasks.size(); i++) {
         if (contains(w.disabled_tasks, i)) continue;
-        TCtx sub = base;
+        sub = base;
         sub.path.assign(1, i);
         run_task(c, w.tasks[i], sub);
     }

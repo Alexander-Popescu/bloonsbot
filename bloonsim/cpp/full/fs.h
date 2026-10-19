@@ -39,6 +39,7 @@ namespace fs {
 using i64 = long long;
 using u64 = unsigned long long;
 using u8 = unsigned char;
+using u32 = unsigned int;
 
 // ------------------------------------------------------------------------------------------------------------
 // numeric helpers (Python / numpy semantics)
@@ -598,10 +599,18 @@ struct Bloons {
     std::vector<GoneTower> gone;  // removed towers still referenced by statuses (StatusInst::gone), fs_status.cpp
 
     void resize(i64 m);
-    i64 row_of(i64 bid) const {  // ids ascending
-        auto it = std::lower_bound(id.begin(), id.begin() + n, bid);
-        if (it != id.begin() + n && *it == bid) return it - id.begin();
-        return -1;
+    i64 row_of(i64 bid) const {  // ids ascending. [C4b] branchless lower bound (the same row)
+        if (n <= 0) return -1;
+        const i64* const p0 = id.data();
+        const i64* base = p0;
+        size_t len = (size_t)n;
+        while (len > 1) {
+            const size_t half = len >> 1;
+            base = base[half] < bid ? base + half : base;
+            len -= half;
+        }
+        const i64 r = (base - p0) + (*base < bid ? 1 : 0);
+        return (r < n && p0[r] == bid) ? r : -1;
     }
 };
 
@@ -825,11 +834,22 @@ struct Grid {
     // the queries walk every row as the reference does.
     std::vector<i64> cell_start;
     // [C4a] per grid index: distance to the path end and RBE at the build (valid while !moved; type_idx of a grid row
-    // does not change until the next build)
-    std::vector<float> gd2e;
-    std::vector<i64> grbe;
+    // does not change until the next build). [C4b] one record per grid index with the position and hit addon too
+    // (the same values as b.x / b.y / the type's hit_addon while !moved), so a scan reads one line per row
+    struct Rec {
+        float d2e, x, y, addon;
+        i64 rbe, row;
+    };
+    std::vector<Rec> rec;
     bool moved = false;
+    // [C4b] which rows moved since the build (grid_mark_moved): per row, per cell key, per grid column, and the
+    // overflow list. Built with the cell table only (rkey empty otherwise: then `moved` alone says it)
+    std::vector<int> rkey;       // cell key of each row at the build
+    std::vector<u8> rmoved;      // per row
+    std::vector<u8> cell_moved;  // per cell key (overflow key included)
+    std::vector<u8> col_moved;   // per grid column
     float max_addon = 0.0f;  // max(0, hit_addon) over the bloon table (window margin)
+    u64 build_id = 0;        // [C4b] bumped by every build (the scan memo's grid identity)
 };
 
 struct Side {
@@ -1001,6 +1021,21 @@ struct State {
 // tick context and the engine entry points
 // ------------------------------------------------------------------------------------------------------------
 
+// [C4b] the last select_target of the TOWERS phase (fs_targeting.cpp): a weapon slot's scan with the inputs of the
+// previous one returns its answer while no task ran and no tower was removed since (TOWERS mutates bloons only
+// through run_task / remove_tower) and the grid is the same build
+struct ScanMemo {
+    bool valid = false;
+    const void* side = nullptr;
+    const void* flt = nullptr;  // nullptr: an inactive filter
+    u64 epoch = 0, build = 0;
+    i64 tick = 0;
+    double x = 0, y = 0, r = 0, ox = 0, oy = 0, facing = 0, arc = 0;
+    bool camo = false, ug = false;
+    int mode = -1;
+    i64 result = -1;
+};
+
 struct Ctx {
     State& s;
     const Data& d;
@@ -1010,6 +1045,10 @@ struct Ctx {
     void emit(int kind, int player, int side, Dict data);  // player/side -1 = None
     void report(int what_kind, int name, int detail = -1);  // report_unimplemented / report_unknown (detail str)
     bool in_tasks = false;  // inside the TASKS pass (engine.tasks.add_live_task goes to pending_tasks)
+    // [C4b] bumped by run_task and remove_tower; the scan memo is used inside process_towers only
+    u64 task_epoch = 0;
+    bool scan_memo_on = false;
+    ScanMemo memo;
 };
 
 // keys used in payloads / stats / events (interned at module init)

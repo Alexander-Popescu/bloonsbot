@@ -34,6 +34,28 @@ static const i64 GRID_COLS = 24, GRID_ROWS = 16;
 static const double SIDE_W = 240.0, SIDE_H = 320.0;
 static const i64 BF_INACTIVE = 0x2;  // BF_LOCKED, HIT_MEMORY_RING: fs_bloons.cpp
 
+// [C4b] force-inline a hot lambda / helper (keeps the captured locals in registers instead of a closure in memory)
+#define FS_INLINE __attribute__((always_inline))
+// [C4b] the sampler build (build_core.py --sample) keeps these kernels out of line so samples attribute to them
+#ifdef FS_PROF_NOTIMERS
+#define FS_SPLIT __attribute__((noinline))
+#define FS_INLINE_SPLIT __attribute__((noinline))
+#else
+#define FS_SPLIT
+#define FS_INLINE_SPLIT __attribute__((always_inline))
+#endif
+
+// [C4a] a bloon's position / distance was written after the grid build; [C4b] the row, its build cell and that cell's
+// column are marked, so the scans keep their shortcuts in the cells that hold no moved row
+static inline void grid_mark_moved(Grid& g, i64 row) {
+    g.moved = true;
+    if (row < 0 || (size_t)row >= g.rkey.size()) return;
+    g.rmoved[(size_t)row] = 1;
+    const int k = g.rkey[(size_t)row];
+    g.cell_moved[(size_t)k] = 1;
+    if (k < GRID_COLS * GRID_ROWS) g.col_moved[(size_t)(k / GRID_ROWS)] = 1;
+}
+
 static inline double heading_to(double x0, double y0, double x1, double y1) {
     return std::atan2(x1 - x0, -(y1 - y0));
 }

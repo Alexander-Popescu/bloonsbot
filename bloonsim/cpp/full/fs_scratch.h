@@ -30,7 +30,12 @@ struct Scratch {
         v = sp->p[sp->d++].get();
         v->clear();
     }
-    ~Scratch() { sp->d--; }
+    // [C4b] elements are destroyed at release, not at the next lease: a leased type that owns Python references
+    // (StatusInst) must not outlive the interpreter in the thread_local pool (a crash at exit otherwise)
+    ~Scratch() {
+        v->clear();
+        sp->d--;
+    }
     Scratch(const Scratch&) = delete;
     Scratch& operator=(const Scratch&) = delete;
     std::vector<T>& operator*() { return *v; }
