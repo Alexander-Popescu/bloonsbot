@@ -1,0 +1,182 @@
+{
+ "date": "2026-10-19",
+ "branch": "dec-robust",
+ "note": "diag_br evaluation games (tools/diagnose_game.py loop, seed 1, opponent br) replayed on the current code with the defender model OFF (threat_start_offsets=0, kill_defender_places=0, kill_defender_delay_q=-1, kill_defender_forks=0), stopped at tick 31000 / 36000 except games 3 and 9 (full); every robust kill think re-judged with the default defender model on the same belief; br_lost_60s = br's HUD lives lost within 60 s after the order",
+ "games": [
+  {
+   "index": 0,
+   "map": "park",
+   "result": "stopped at tick 31000",
+   "robust_thinks": 0,
+   "new_on_thinks": {}
+  },
+  {
+   "index": 12,
+   "map": "the_rift",
+   "result": "stopped at tick 31000",
+   "robust_thinks": 2,
+   "new_on_thinks": {
+    "fragile": 2
+   }
+  },
+  {
+   "index": 14,
+   "map": "offside",
+   "result": "stopped at tick 36000",
+   "robust_thinks": 0,
+   "new_on_thinks": {}
+  },
+  {
+   "index": 25,
+   "map": "offside",
+   "result": "stopped at tick 31000",
+   "robust_thinks": 0,
+   "new_on_thinks": {}
+  },
+  {
+   "index": 3,
+   "map": "the_rift",
+   "result": "{'winner': 0, 'reason': 'lives', 'end_tick': 43525, 'end_round': 32, 'lives': [150, 0], 'state_hash': 18124567119702636589, 'wall_s': 527.4}",
+   "robust_thinks": 3,
+   "new_on_thinks": {
+    "fragile": 3
+   }
+  },
+  {
+   "index": 32,
+   "map": "the_rift",
+   "result": "stopped at tick 31000",
+   "robust_thinks": 0,
+   "new_on_thinks": {}
+  },
+  {
+   "index": 35,
+   "map": "offside",
+   "result": "stopped at tick 36000",
+   "robust_thinks": 0,
+   "new_on_thinks": {}
+  },
+  {
+   "index": 5,
+   "map": "offside",
+   "result": "stopped at tick 36000",
+   "robust_thinks": 0,
+   "new_on_thinks": {}
+  },
+  {
+   "index": 9,
+   "map": "hydro_dam",
+   "result": "{'winner': 0, 'reason': 'lives', 'end_tick': 24147, 'end_round': 20, 'lives': [146, 0], 'state_hash': 11735226475321094544, 'wall_s': 171.2}",
+   "robust_thinks": 2,
+   "new_on_thinks": {
+    "fragile": 2
+   }
+  }
+ ],
+ "sent": [
+  {
+   "index": 12,
+   "order": "t19060 r18 kill 1xZebraSpaced1+1xMOABSpaced1|allout|boost:first $1625",
+   "key": "1xZebraSpaced1+1xMOABSpaced1|allout|boost:first",
+   "br_lost_60s": 0,
+   "new": {
+    "verdict": "fragile",
+    "nr": "kill",
+    "rx": {
+     "all": "held"
+    },
+    "defender": [
+     [
+      19165,
+      "lookahead up=(True, 150) place=(False, 0) -> place"
+     ],
+     [
+      19165,
+      "place:MonkeyApprentice"
+     ],
+     [
+      19285,
+      "place:MonkeyApprentice"
+     ],
+     [
+      19885,
+      "place:MonkeyApprentice"
+     ],
+     [
+      20545,
+      "place:MonkeyApprentice"
+     ]
+    ],
+    "forks": 5
+   }
+  },
+  {
+   "index": 3,
+   "order": "t22779 r20 kill 1xBFBSpaced1|allout|boost:first $2500",
+   "key": "1xBFBSpaced1|allout|boost:first",
+   "br_lost_60s": 0,
+   "new": {
+    "verdict": "fragile",
+    "nr": "kill",
+    "rx": {
+     "all": "held"
+    },
+    "defender": [
+     [
+      23303,
+      "place:MonkeyApprentice"
+     ],
+     [
+      23363,
+      "lookahead up=(False, 34) big=(False, 34) place=(False, 0) -> place"
+     ],
+     [
+      23363,
+      "place:MonkeyApprentice"
+     ],
+     [
+      23843,
+      "place:MonkeyApprentice"
+     ]
+    ],
+    "forks": 6
+   }
+  },
+  {
+   "index": 3,
+   "order": "t25723 r21 kill 1xBFBSpaced1|allout|boost:first $2500",
+   "key": "1xBFBSpaced1|allout|boost:first",
+   "br_lost_60s": 0,
+   "new": {
+    "verdict": "fragile",
+    "nr": "kill",
+    "rx": {
+     "all": "held"
+    },
+    "defender": [
+     [
+      26247,
+      "place:MonkeyApprentice"
+     ],
+     [
+      26307,
+      "lookahead up=(False, 0) big=(False, 0) place=(False, 0) -> up"
+     ],
+     [
+      26367,
+      "place:MonkeyApprentice"
+     ],
+     [
+      26727,
+      "place:MonkeyApprentice"
+     ],
+     [
+      27087,
+      "place:MonkeyApprentice"
+     ]
+    ],
+    "forks": 6
+   }
+  }
+ ]
+}

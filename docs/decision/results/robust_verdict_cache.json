@@ -1,0 +1,414 @@
+{
+ "date": "2026-10-19",
+ "branch": "dec-robust",
+ "note": "tools/bench_verdicts.py boards --workers 0: before = anytime,threat_start_offsets=0, after = anytime (offsets 0/6/18/36, the defender model on); same code",
+ "before": {
+  "preset": "anytime,threat_start_offsets=0",
+  "runs": [
+   {
+    "scenario": "board:base",
+    "workers": 0,
+    "wall_s": 41.1,
+    "summary": {
+     "ticks": 240,
+     "limit": 6,
+     "kill": {
+      "ticks": 102,
+      "na": 138,
+      "valid": 95,
+      "within_limit": 0.902,
+      "age_p50": 6,
+      "age_p90": 6,
+      "age_p99": 168,
+      "age_max": 168,
+      "miss_hard_change": 4,
+      "miss_event": 1,
+      "miss_other": 5
+     },
+     "threat": {
+      "ticks": 240,
+      "na": 0,
+      "valid": 216,
+      "within_limit": 0.8958,
+      "age_p50": 6,
+      "age_p90": 6,
+      "age_p99": 6,
+      "age_max": 18,
+      "miss_hard_change": 19,
+      "miss_event": 2,
+      "miss_other": 4
+     },
+     "forks_per_tick_mean": 1.983,
+     "forks_per_tick_max": 2,
+     "sim_ticks_per_tick_mean": 8550.4,
+     "kill_cov_mean": 0.0115,
+     "threat_cov_mean": 0.4427
+    },
+    "revals": {
+     "n": 306,
+     "flips": 8,
+     "by_age": {
+      "threat|age 31-120|flip": 1,
+      "threat|age 31-120|same": 8,
+      "threat|age 6|flip": 3,
+      "threat|age 6|same": 264,
+      "threat|age 7-30|flip": 4,
+      "threat|age 7-30|same": 26
+     },
+     "transitions": {
+      "threat:broken->held": 8
+     }
+    },
+    "checks": {
+     "n": 143,
+     "mismatches": 19,
+     "by_kind": {
+      "kill:ok": 55,
+      "threat:ok": 69,
+      "threat:MISMATCH": 19
+     },
+     "age_max": 234
+    }
+   },
+   {
+    "scenario": "board:rhs",
+    "workers": 0,
+    "wall_s": 44.5,
+    "summary": {
+     "ticks": 250,
+     "limit": 6,
+     "kill": {
+      "ticks": 114,
+      "na": 136,
+      "valid": 112,
+      "within_limit": 0.9474,
+      "age_p50": 6,
+      "age_p90": 6,
+      "age_p99": 24,
+      "age_max": 294,
+      "miss_hard_change": 3,
+      "miss_event": 0,
+      "miss_other": 3
+     },
+     "threat": {
+      "ticks": 250,
+      "na": 0,
+      "valid": 228,
+      "within_limit": 0.904,
+      "age_p50": 6,
+      "age_p90": 6,
+      "age_p99": 6,
+      "age_max": 18,
+      "miss_hard_change": 19,
+      "miss_event": 1,
+      "miss_other": 4
+     },
+     "forks_per_tick_mean": 1.992,
+     "forks_per_tick_max": 2,
+     "sim_ticks_per_tick_mean": 7869.9,
+     "kill_cov_mean": 0.0015,
+     "threat_cov_mean": 0.4243
+    },
+    "revals": {
+     "n": 365,
+     "flips": 19,
+     "by_age": {
+      "kill|age 6|same": 5,
+      "kill|age 7-30|same": 1,
+      "kill|age >120|same": 40,
+      "threat|age 31-120|flip": 4,
+      "threat|age 31-120|same": 10,
+      "threat|age 6|flip": 10,
+      "threat|age 6|same": 226,
+      "threat|age 7-30|flip": 5,
+      "threat|age 7-30|same": 64
+     },
+     "transitions": {
+      "threat:broken->held": 17,
+      "threat:held->broken": 2
+     }
+    },
+    "checks": {
+     "n": 145,
+     "mismatches": 24,
+     "by_kind": {
+      "kill:ok": 56,
+      "threat:ok": 65,
+      "threat:MISMATCH": 24
+     },
+     "age_max": 354
+    }
+   },
+   {
+    "scenario": "board:farms",
+    "workers": 0,
+    "wall_s": 50.6,
+    "summary": {
+     "ticks": 250,
+     "limit": 6,
+     "kill": {
+      "ticks": 34,
+      "na": 216,
+      "valid": 28,
+      "within_limit": 0.7941,
+      "age_p50": 6,
+      "age_p90": 6,
+      "age_p99": 78,
+      "age_max": 78,
+      "miss_hard_change": 2,
+      "miss_event": 0,
+      "miss_other": 5
+     },
+     "threat": {
+      "ticks": 250,
+      "na": 0,
+      "valid": 224,
+      "within_limit": 0.884,
+      "age_p50": 6,
+      "age_p90": 6,
+      "age_p99": 12,
+      "age_max": 156,
+      "miss_hard_change": 23,
+      "miss_event": 1,
+      "miss_other": 5
+     },
+     "forks_per_tick_mean": 1.992,
+     "forks_per_tick_max": 2,
+     "sim_ticks_per_tick_mean": 9819.6,
+     "kill_cov_mean": 0.01,
+     "threat_cov_mean": 0.5287
+    },
+    "revals": {
+     "n": 330,
+     "flips": 13,
+     "by_age": {
+      "threat|age 31-120|flip": 2,
+      "threat|age 31-120|same": 32,
+      "threat|age 6|flip": 5,
+      "threat|age 6|same": 230,
+      "threat|age 7-30|flip": 4,
+      "threat|age 7-30|same": 52,
+      "threat|age >120|flip": 2,
+      "threat|age >120|same": 3
+     },
+     "transitions": {
+      "threat:broken->held": 11,
+      "threat:held->broken": 2
+     }
+    },
+    "checks": {
+     "n": 74,
+     "mismatches": 7,
+     "by_kind": {
+      "threat:ok": 64,
+      "threat:MISMATCH": 7,
+      "kill:ok": 3
+     },
+     "age_max": 174
+    }
+   }
+  ]
+ },
+ "after": {
+  "preset": "anytime",
+  "runs": [
+   {
+    "scenario": "board:base",
+    "workers": 0,
+    "wall_s": 65.3,
+    "summary": {
+     "ticks": 240,
+     "limit": 6,
+     "kill": {
+      "ticks": 31,
+      "na": 209,
+      "valid": 27,
+      "within_limit": 0.8387,
+      "age_p50": 6,
+      "age_p90": 6,
+      "age_p99": 168,
+      "age_max": 168,
+      "miss_hard_change": 2,
+      "miss_event": 0,
+      "miss_other": 3
+     },
+     "threat": {
+      "ticks": 240,
+      "na": 0,
+      "valid": 214,
+      "within_limit": 0.8833,
+      "age_p50": 6,
+      "age_p90": 6,
+      "age_p99": 6,
+      "age_max": 18,
+      "miss_hard_change": 22,
+      "miss_event": 2,
+      "miss_other": 4
+     },
+     "forks_per_tick_mean": 2.517,
+     "forks_per_tick_max": 5,
+     "sim_ticks_per_tick_mean": 13111.8,
+     "kill_cov_mean": 0.0,
+     "threat_cov_mean": 0.541
+    },
+    "revals": {
+     "n": 313,
+     "flips": 9,
+     "by_age": {
+      "threat|age 31-120|flip": 5,
+      "threat|age 31-120|same": 40,
+      "threat|age 6|flip": 2,
+      "threat|age 6|same": 221,
+      "threat|age 7-30|flip": 1,
+      "threat|age 7-30|same": 42,
+      "threat|age >120|flip": 1,
+      "threat|age >120|same": 1
+     },
+     "transitions": {
+      "threat:broken->held": 6,
+      "threat:held->broken": 3
+     }
+    },
+    "checks": {
+     "n": 133,
+     "mismatches": 13,
+     "by_kind": {
+      "threat:ok": 109,
+      "threat:MISMATCH": 13,
+      "kill:ok": 11
+     },
+     "age_max": 186
+    }
+   },
+   {
+    "scenario": "board:rhs",
+    "workers": 0,
+    "wall_s": 62.9,
+    "summary": {
+     "ticks": 250,
+     "limit": 6,
+     "kill": {
+      "ticks": 141,
+      "na": 109,
+      "valid": 134,
+      "within_limit": 0.8652,
+      "age_p50": 6,
+      "age_p90": 6,
+      "age_p99": 18,
+      "age_max": 180,
+      "miss_hard_change": 7,
+      "miss_event": 0,
+      "miss_other": 12
+     },
+     "threat": {
+      "ticks": 250,
+      "na": 0,
+      "valid": 230,
+      "within_limit": 0.904,
+      "age_p50": 6,
+      "age_p90": 6,
+      "age_p99": 12,
+      "age_max": 18,
+      "miss_hard_change": 17,
+      "miss_event": 1,
+      "miss_other": 6
+     },
+     "forks_per_tick_mean": 2.416,
+     "forks_per_tick_max": 5,
+     "sim_ticks_per_tick_mean": 11919.0,
+     "kill_cov_mean": 0.2555,
+     "threat_cov_mean": 0.4287
+    },
+    "revals": {
+     "n": 312,
+     "flips": 5,
+     "by_age": {
+      "kill|age 6|same": 11,
+      "kill|age >120|same": 22,
+      "threat|age 31-120|same": 6,
+      "threat|age 6|flip": 5,
+      "threat|age 6|same": 230,
+      "threat|age 7-30|same": 27,
+      "threat|age >120|same": 11
+     },
+     "transitions": {
+      "threat:broken->held": 4,
+      "threat:held->broken": 1
+     }
+    },
+    "checks": {
+     "n": 128,
+     "mismatches": 4,
+     "by_kind": {
+      "threat:ok": 57,
+      "threat:MISMATCH": 4,
+      "kill:ok": 67
+     },
+     "age_max": 498
+    }
+   },
+   {
+    "scenario": "board:farms",
+    "workers": 0,
+    "wall_s": 77.6,
+    "summary": {
+     "ticks": 250,
+     "limit": 6,
+     "kill": {
+      "ticks": 147,
+      "na": 103,
+      "valid": 81,
+      "within_limit": 0.5442,
+      "age_p50": 6,
+      "age_p90": 6,
+      "age_p99": 12,
+      "age_max": 12,
+      "miss_hard_change": 11,
+      "miss_event": 0,
+      "miss_other": 56
+     },
+     "threat": {
+      "ticks": 250,
+      "na": 0,
+      "valid": 221,
+      "within_limit": 0.88,
+      "age_p50": 6,
+      "age_p90": 6,
+      "age_p99": 6,
+      "age_max": 156,
+      "miss_hard_change": 26,
+      "miss_event": 2,
+      "miss_other": 2
+     },
+     "forks_per_tick_mean": 3.084,
+     "forks_per_tick_max": 5,
+     "sim_ticks_per_tick_mean": 21108.5,
+     "kill_cov_mean": 0.1067,
+     "threat_cov_mean": 0.1503
+    },
+    "revals": {
+     "n": 258,
+     "flips": 4,
+     "by_age": {
+      "threat|age 31-120|same": 21,
+      "threat|age 6|same": 229,
+      "threat|age 7-30|same": 4,
+      "threat|age >120|flip": 4
+     },
+     "transitions": {
+      "threat:held->broken": 4
+     }
+    },
+    "checks": {
+     "n": 59,
+     "mismatches": 0,
+     "by_kind": {
+      "threat:ok": 35,
+      "kill:ok": 24
+     },
+     "age_max": 156
+    }
+   }
+  ]
+ }
+}
