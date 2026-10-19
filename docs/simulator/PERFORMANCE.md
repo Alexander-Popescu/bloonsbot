@@ -1799,9 +1799,22 @@ to 86k / 98k under load), reached at round 20 only on park (103k; median 78k her
 next work for the late boards is §10.9's list (cheaper eligibility walk, compaction folded into the grid build,
 pooled row vectors for the children).
 
-**train_smoke:** not measured (machine loaded). The command for the next quiet run:
-`tools/train_smoke.py --matches 24 --workers 8 --maps hydro_dam,park,mine,interchange,swamp,the_rift --rounds 30
---seed 7 --check-digests --tower-powers --obs both` (strict pool, must exit 0 with no `PoolError`).
+**train_smoke** (2026-10-18, main 319989b, ABI 17; 16 cores, load average 6–9 during the runs, a slow native sweep
+and two other agents running). Gate run: `tools/train_smoke.py --matches 24 --workers 8 --maps
+hydro_dam,park,mine,interchange,swamp,the_rift --rounds 30 --seed 7 --check-digests --tower-powers --obs both`:
+**exit 0, no `PoolError`**, every match strict native (the pool fails on any Python tick), outcomes (end tick, end
+round, lives, winner, `state_hash`) identical between the native and the Python observation builder on all 24
+matches, and the 2 Python-engine digest re-runs matched. The same command without `--check-digests` gives the
+throughput (the digest re-runs on the Python engine dominate the gate run's native row: 52.1 s wall, 0.46 matches/s):
+
+| observations | workers | wall | matches/s | ticks/s (sum of match ticks / wall) | per match (mean 37,235 ticks) |
+|---|---|---|---|---|---|
+| native (`Rollout.observe`) | 8 | 2.55 s | **9.43** | **351k** | 0.60 s |
+| Python builder (C5 path) | 8 | 18.25 s | 1.31 | 49.0k | 5.19 s |
+
+The native observation path makes a round-30 meta-vs-meta match about 8.6× cheaper than the Python builder (0.60 s
+vs 5.19 s per match in a worker), i.e. ~62k ticks/s inside a match including both scripted players' decisions every
+6 ticks (44k per worker over the wall time); 24 matches are only 3 per worker, so start-up and the longest match weigh on the wall time.
 
 ### 10.12 Native observation path (2026-10-18, branch `cpp-obs`)
 
