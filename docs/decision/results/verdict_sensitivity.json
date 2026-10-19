@@ -1,0 +1,1338 @@
+{
+ "date": "2026-10-18",
+ "preset": "anytime",
+ "identical_across_workers": {},
+ "sensitivity": {
+  "scenario": "sensitivity",
+  "delays": [
+   0,
+   6,
+   12,
+   18,
+   24,
+   30,
+   36
+  ],
+  "boards": {
+   "base": {
+    "plans": 12,
+    "pairs": 72,
+    "flips_vs_delay0": 10,
+    "flip_at_6_ticks": 0,
+    "rows": [
+     {
+      "plan": "25xBlackSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        19
+       ]
+      ],
+      "differs_from_0": [
+       36
+      ]
+     },
+     {
+      "plan": "18xBlackSpaced1+4xLeadSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        19
+       ]
+      ],
+      "differs_from_0": [
+       36
+      ]
+     },
+     {
+      "plan": "18xBlackSpaced1+2xLeadSpaced1+r|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        15
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        19
+       ]
+      ],
+      "differs_from_0": [
+       36
+      ]
+     },
+     {
+      "plan": "35xPinkSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        3
+       ]
+      ],
+      "differs_from_0": []
+     },
+     {
+      "plan": "9xWhiteSpaced1+r|allout|boost:first",
+      "verdicts": [
+       [
+        "broken",
+        16
+       ],
+       [
+        "broken",
+        19
+       ],
+       [
+        "broken",
+        18
+       ],
+       [
+        "held",
+        15
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "broken",
+        18
+       ],
+       [
+        "broken",
+        16
+       ]
+      ],
+      "differs_from_0": [
+       18
+      ]
+     },
+     {
+      "plan": "18xBlackSpaced1+8xPinkSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        19
+       ]
+      ],
+      "differs_from_0": [
+       36
+      ]
+     },
+     {
+      "plan": "12xBlackSpaced1+8xLeadSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        19
+       ]
+      ],
+      "differs_from_0": [
+       36
+      ]
+     },
+     {
+      "plan": "12xBlackSpaced1+4xLeadSpaced1+r|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "broken",
+        19
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "broken",
+        19
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        19
+       ]
+      ],
+      "differs_from_0": [
+       12,
+       24,
+       36
+      ]
+     },
+     {
+      "plan": "9xWhiteSpaced1+r|allout",
+      "verdicts": [
+       [
+        "broken",
+        17
+       ],
+       [
+        "broken",
+        16
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "broken",
+        18
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "broken",
+        16
+       ]
+      ],
+      "differs_from_0": []
+     },
+     {
+      "plan": "16xPinkGroup1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        4
+       ],
+       [
+        "held",
+        8
+       ],
+       [
+        "held",
+        4
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        13
+       ],
+       [
+        "held",
+        10
+       ]
+      ],
+      "differs_from_0": []
+     },
+     {
+      "plan": "12xBlackSpaced1+17xPinkSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        19
+       ]
+      ],
+      "differs_from_0": [
+       36
+      ]
+     },
+     {
+      "plan": "6xBlackSpaced1+12xLeadSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        9
+       ]
+      ],
+      "differs_from_0": []
+     }
+    ]
+   },
+   "rhs": {
+    "plans": 12,
+    "pairs": 72,
+    "flips_vs_delay0": 10,
+    "flip_at_6_ticks": 0,
+    "rows": [
+     {
+      "plan": "25xBlackSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        19
+       ]
+      ],
+      "differs_from_0": [
+       36
+      ]
+     },
+     {
+      "plan": "18xBlackSpaced1+4xLeadSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        19
+       ]
+      ],
+      "differs_from_0": [
+       36
+      ]
+     },
+     {
+      "plan": "18xBlackSpaced1+2xLeadSpaced1+r|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        15
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        19
+       ]
+      ],
+      "differs_from_0": [
+       36
+      ]
+     },
+     {
+      "plan": "35xPinkSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        3
+       ]
+      ],
+      "differs_from_0": []
+     },
+     {
+      "plan": "9xWhiteSpaced1+r|allout|boost:first",
+      "verdicts": [
+       [
+        "broken",
+        16
+       ],
+       [
+        "broken",
+        19
+       ],
+       [
+        "broken",
+        18
+       ],
+       [
+        "held",
+        15
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "broken",
+        18
+       ],
+       [
+        "broken",
+        16
+       ]
+      ],
+      "differs_from_0": [
+       18
+      ]
+     },
+     {
+      "plan": "18xBlackSpaced1+8xPinkSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        19
+       ]
+      ],
+      "differs_from_0": [
+       36
+      ]
+     },
+     {
+      "plan": "12xBlackSpaced1+8xLeadSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        19
+       ]
+      ],
+      "differs_from_0": [
+       36
+      ]
+     },
+     {
+      "plan": "12xBlackSpaced1+4xLeadSpaced1+r|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "broken",
+        19
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "broken",
+        19
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        19
+       ]
+      ],
+      "differs_from_0": [
+       12,
+       24,
+       36
+      ]
+     },
+     {
+      "plan": "9xWhiteSpaced1+r|allout",
+      "verdicts": [
+       [
+        "broken",
+        17
+       ],
+       [
+        "broken",
+        16
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "broken",
+        18
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "broken",
+        16
+       ]
+      ],
+      "differs_from_0": []
+     },
+     {
+      "plan": "16xPinkGroup1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        4
+       ],
+       [
+        "held",
+        8
+       ],
+       [
+        "held",
+        4
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        13
+       ],
+       [
+        "held",
+        10
+       ]
+      ],
+      "differs_from_0": []
+     },
+     {
+      "plan": "12xBlackSpaced1+17xPinkSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        19
+       ]
+      ],
+      "differs_from_0": [
+       36
+      ]
+     },
+     {
+      "plan": "6xBlackSpaced1+12xLeadSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        9
+       ]
+      ],
+      "differs_from_0": []
+     }
+    ]
+   },
+   "farms": {
+    "plans": 12,
+    "pairs": 72,
+    "flips_vs_delay0": 24,
+    "flip_at_6_ticks": 4,
+    "rows": [
+     {
+      "plan": "25xBlackSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        15
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        10
+       ],
+       [
+        "held",
+        11
+       ]
+      ],
+      "differs_from_0": [
+       12
+      ]
+     },
+     {
+      "plan": "18xBlackSpaced1+4xLeadSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        10
+       ],
+       [
+        "held",
+        11
+       ]
+      ],
+      "differs_from_0": [
+       12
+      ]
+     },
+     {
+      "plan": "18xBlackSpaced1+2xLeadSpaced1+r|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        10
+       ],
+       [
+        "held",
+        11
+       ]
+      ],
+      "differs_from_0": [
+       12
+      ]
+     },
+     {
+      "plan": "35xPinkSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ]
+      ],
+      "differs_from_0": []
+     },
+     {
+      "plan": "9xWhiteSpaced1+r|allout|boost:first",
+      "verdicts": [
+       [
+        "broken",
+        18
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "broken",
+        18
+       ],
+       [
+        "broken",
+        18
+       ],
+       [
+        "broken",
+        16
+       ],
+       [
+        "broken",
+        20
+       ],
+       [
+        "broken",
+        16
+       ]
+      ],
+      "differs_from_0": []
+     },
+     {
+      "plan": "18xBlackSpaced1+8xPinkSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        10
+       ],
+       [
+        "held",
+        11
+       ]
+      ],
+      "differs_from_0": [
+       12
+      ]
+     },
+     {
+      "plan": "12xBlackSpaced1+8xLeadSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        10
+       ],
+       [
+        "held",
+        11
+       ]
+      ],
+      "differs_from_0": [
+       12
+      ]
+     },
+     {
+      "plan": "12xBlackSpaced1+4xLeadSpaced1+r|allout|boost:first",
+      "verdicts": [
+       [
+        "broken",
+        18
+       ],
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "broken",
+        18
+       ],
+       [
+        "held",
+        15
+       ]
+      ],
+      "differs_from_0": [
+       6,
+       18,
+       24,
+       36
+      ]
+     },
+     {
+      "plan": "9xWhiteSpaced1+r|allout",
+      "verdicts": [
+       [
+        "held",
+        9
+       ],
+       [
+        "broken",
+        16
+       ],
+       [
+        "broken",
+        20
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "broken",
+        20
+       ],
+       [
+        "broken",
+        18
+       ]
+      ],
+      "differs_from_0": [
+       6,
+       12,
+       18,
+       24,
+       30,
+       36
+      ]
+     },
+     {
+      "plan": "16xPinkGroup1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        7
+       ],
+       [
+        "broken",
+        16
+       ],
+       [
+        "held",
+        12
+       ],
+       [
+        "held",
+        10
+       ],
+       [
+        "broken",
+        16
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        9
+       ]
+      ],
+      "differs_from_0": [
+       6,
+       24
+      ]
+     },
+     {
+      "plan": "12xBlackSpaced1+17xPinkSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "broken",
+        17
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        10
+       ],
+       [
+        "held",
+        11
+       ]
+      ],
+      "differs_from_0": [
+       12
+      ]
+     },
+     {
+      "plan": "6xBlackSpaced1+12xLeadSpaced1|allout|boost:first",
+      "verdicts": [
+       [
+        "broken",
+        19
+       ],
+       [
+        "held",
+        11
+       ],
+       [
+        "held",
+        7
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        3
+       ],
+       [
+        "held",
+        10
+       ],
+       [
+        "held",
+        15
+       ]
+      ],
+      "differs_from_0": [
+       6,
+       12,
+       18,
+       24,
+       30,
+       36
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "runs": []
+}

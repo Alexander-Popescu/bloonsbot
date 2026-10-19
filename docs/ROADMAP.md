@@ -391,6 +391,25 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   window), logged "counter-rush after opponent send at tick T (... lives left, margin 20)"; every event is recorded in
   `SearchPlayer.rush_events` (ticks, cash bound before / after, think wall ms; `tools/bench_rush.py`). Still
   timer-driven: the thinks between events, the checkpoints; still scripted: eco and builds between thinks.
+  Status 2026-10-19 (`dec-reuse`): verdict reuse across decision ticks (`decision/verdicts.py`, `verdict_cache`,
+  preset `anytime`, DESIGN §1 "Verdict cache and the anytime loop"). Every kill / threat fork verdict is kept with a
+  dependency signature from the Observation and the belief (hard fields drop it, soft ones are re-validated), and an
+  anytime loop spends `tick_forks` (2) forks per decision on the threat head, a robust kill, unverified plans and the
+  stalest verdicts; a robust kill it finds is sent like a think's, a hole it finds pulls the threat think forward; the
+  3-4 s thinks stay as the fallback and seed the cache. Measured on the B3 boards (identical on 0 and 8 workers):
+  the kill head is at most one decision old on 88-95 % of the decisions where a kill question is open, the threat
+  head on 86-90 %; the misses are hard changes (a verdict of the new state is usable one decision later), so the
+  95 % target holds only where hard changes touch < 5 % of decisions. In a park match against
+  `meta` to round 22 (identical on 0 and 8 workers): 88.3 % (kill) and 88.6 % (threat) within one decision, 2.00
+  forks per decision, no robust kill read from the cache that a fresh fork disagreed with (4 of 732 kill verdicts
+  differ, all held vs fragile), 64 of 1 189 threat verdicts differ (12 of them heads at age 6). Cached-vs-fresh
+  check on the boards: kill verdicts match (1 of 811 differs); 6-13 % of the threat verdicts read differ from a fresh fork (most of them
+  verdicts not re-validated for 18-190 ticks, a few at age 6), and the cause is measured, not a
+  missing field: the same plan forked from the same state with its start 6-36 ticks later flips 14-33 % of the
+  verdicts (`bench_verdicts.py sensitivity`), so a verdict is a function of the rush's start tick. Open: judge a
+  threat over a few start offsets (the opponent picks the tick) to make verdicts stable across decisions; the
+  per-decision overhead (belief clone, lattices: ~20 ms in Python) before 2 forks per 0.1 s fit real time; off by
+  default (`verdict_cache`) until B5 compares it.
 - [ ] **B5 Evaluation against best response** (subject changed: was stochastic evaluation of scripted
   configurations; branch `dec-eval`; `bloonsim/eval/`, `tools/evaluate.py`). Opponents: best-response searchers (the
   B8-B10 machinery aimed at the evaluated player), exploiters (D3); the scripted pool only as a smoke test.

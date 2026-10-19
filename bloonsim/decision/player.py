@@ -124,6 +124,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         #: before the thinks run (those actions are then not returned by ``act``); None in the simulator
         self.early_submit: Any = None
         self._act_t0 = 0.0
+        #: the replay dataset's opponent priors (``trace.dataset_tables.OpponentPriors``) or None: the anytime loop
+        #: orders the opponent's plans by ``p_rush`` when set (decision/verdicts.py)
+        self.priors: Any = None
         self.line_planner: Any = None
         if self.scfg.planner:
             from bloonsim.decision.planner import Planner
@@ -179,6 +182,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         #: a kill found by an event's kill think, waiting for the defence verdict (counter-rush)
         self._counter: dict[str, Any] | None = None
         self._accept_last: tuple[int, str] | None = None
+        #: the verdict cache and the anytime loop (``SearchConfig.verdict_cache``; decision/verdicts.py)
+        self.verdicts: Any = None
+        self._vc_lists: dict[str, tuple[tuple, list[Any]]] = {}  # kind -> (list signature, plans in loop order)
         #: the kill gate (``kill_gate`` "cheapest": killfinder.KillGate), the pending kill waiting for one payout
         #: (``kill_pending_reserve``) and the per-match counts of due kill thinks run / skipped (by reason)
         self._kill_gate: Any = None
@@ -222,6 +228,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
             self.rush = RushDetector(gd, mode=self.scfg.rush_trigger, min_cost=self.scfg.rush_min_cost,
                                      income_mult=self.scfg.rush_income_mult, gap_ticks=self.scfg.rush_gap_ticks)
+        if self.scfg.verdict_cache:
+            from bloonsim.decision.verdicts import Buckets, VerdictCache
+
+            self.verdicts = VerdictCache(gd, buckets=Buckets.from_config(self.scfg),
+                                         latency=self.scfg.tick_latency_ticks,
+                                         wave_min_rbe=self.scfg.verdict_wave_min_rbe)
 
     def _gd_(self) -> "GameData":
         if self._gd is None:
@@ -262,6 +274,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             self.reactions.observe(obs)  # every observation: the waves seen on our track (own_field_sends)
         if self.rush is not None:
             self.rush.observe(obs, self._opp_income())
+        if self.verdicts is not None:
+            self.verdicts.observe(obs)  # every observation: the opponent waves seen on our track (threat signature)
         if obs.match_over or obs.tick < self._next_think:
             return ()
         self._next_think = obs.tick + max(1, self.cfg.think_every_ticks)
@@ -283,6 +297,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 if event is not None:
                     self._event_rec["react_wall_ms"] = round((time.perf_counter() - self._act_t0) * 1000.0, 2)
                 self._think(obs, event)
+                if self.verdicts is not None:
+                    self._verdict_step(obs, event)  # invalidation, the anytime loop, the cached verdicts' orders
+                if self._cycle is not None and self._cycle.spent:
+                    self.cycle_log.append((obs.tick, tuple(self._cycle.spent)))
                 self._counter_step(obs)
                 self._kill_pending_step(obs)
             except Exception as e:  # noqa: BLE001 - robustness: the plan goes on without the search
@@ -383,8 +401,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self._threat_step(obs, event)
             else:
                 self._kill_step(obs, event)
-        if self._cycle.spent:
-            self.cycle_log.append((obs.tick, tuple(self._cycle.spent)))
+        # the cycle's spending goes to cycle_log in _act, after the anytime loop (decision/verdicts.py) spent too
 
     def _threat_step(self, obs: "Observation", event: Any = None) -> None:
         cfg = self.scfg
@@ -470,6 +487,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 if cfg.kill_finder:
                     res = self._kill_finder_think(obs, belief, cash, gate)
                     lethal = res.kill
+                    if self.verdicts is not None:  # the think's verdicts seed the cache (they apply with its result)
+                        self._seed_kill(obs, res, obs.tick + (cfg.rush_latency_ticks if ev else cfg.latency_ticks),
+                                        periodic=not ev)
                     outcome = (f"lethal {res.best.plan.key} ${res.best.cost:.0f}" if res.best is not None
                                else "already dying" if res.verdict == "already"
                                else f"{res.verdict} ({res.forks} forks, {res.pruned} pruned, {res.unresolved} "
@@ -897,6 +917,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         elif not survive:
             rep.baseline_lost = self._last_baseline_lost
         self._cycle.spend("threat", rep.forks, rep.ticks)
+        if self.verdicts is not None and not survive:  # the think's forked verdicts seed the cache
+            self._seed_threat(obs, rep, obs.tick + latency, periodic=event is None)
         fix = None
         if not rep.safe and cands and not survive:
             fix_forks, _ = self._cycle.grant(cfg.vuln_fix_forks, None)
@@ -1080,6 +1102,273 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                                                         / dt)),
                                            label=o.key, cost=o.cost)
                     self.orders.append(f"t{obs.tick} r{obs.round} kill {o.key} ${o.cost:.0f}")
+
+    # ------------------------------------------------------------------ verdict cache and the anytime loop
+    def _own_cash(self, obs: "Observation") -> float:
+        return float(obs.me.cash or 0.0) - sum(p.cost for p in self._pending)
+
+    def _verdict_sigs(self, obs: "Observation") -> dict[str, Any]:
+        """The kill and threat dependency signatures of this decision (decision/verdicts.py): Observation and belief
+        only (B4a)."""
+        from bloonsim.decision.bounds import live_cash
+        from bloonsim.decision.verdicts import (KILL, THREAT, cash_need, kill_signature, opp_boost_key,
+                                                opp_powers_key, policy_key, threat_signature)
+
+        cfg = self.scfg
+        m = self.model
+        ocash = live_cash(m, cfg) if m is not None else 0.0
+        oinc = float(getattr(m, "income_est", 0.0) or 0.0) if m is not None else 0.0
+        acts = tuple(getattr(m, "activations", ())) if m is not None else ()
+        lives = obs.opponent.lives
+        if lives is None and m is not None:
+            lives = m.lives
+        cash = self._own_cash(obs)
+        b = self.verdicts.buckets
+        # the opponent cash model's regime without its payout count (eco / banking): a switch drops both kinds, as it
+        # drops the kill gate's known failures and the threat skip
+        regime = self._regime_kind() if m is not None else ""
+        return {KILL: kill_signature(obs, opp_lives=lives, opp_activations=acts, opp_cash=ocash, own_cash=cash,
+                                     bloon_boost=self.cfg.power_names.bloon_boost, buckets=b,
+                                     opp_ready=opp_powers_key(m, obs.tick, b.ready_slack_s), regime=regime),
+                THREAT: threat_signature(obs, opp_activations=acts, opp_cash=ocash, opp_income=oinc, own_cash=cash,
+                                         waves_seen=self.verdicts.waves_seen,
+                                         policy_state=policy_key(self.reactions, obs.tick),
+                                         tolerance=self._tolerance(obs), allowance=self._last_baseline_lost,
+                                         buckets=b, need=cash_need(self.reactions, obs),
+                                         opp_boost=opp_boost_key(m, obs.tick, self.cfg.power_names.bloon_boost,
+                                                                 b.ready_slack_s), regime=regime)}
+
+    def _fork_params(self, obs: "Observation") -> Any:
+        """The forks of this decision, built exactly as the thinks build theirs (``_kill_finder_think``,
+        ``_vuln_think``): the kill finder's arguments, the vulnerability forker's, a fork copy of the live policy."""
+        from bloonsim.decision.bounds import live_cash
+        from bloonsim.decision.reactions import reaction_set_key
+        from bloonsim.decision.verdicts import CASH_REACTIONS, ForkParams
+
+        cfg = self.scfg
+        period = max(1, int(self._dec_period))
+        pol = self.reactions
+        return ForkParams(
+            me=int(obs.player),
+            kill=dict(sim_s=cfg.kill_sim_s, lives_margin=cfg.kill_finder_margin,
+                      reactions=tuple(r.strip() for r in cfg.kill_finder_reactions.split(",") if r.strip()),
+                      assume_ready=cfg.kill_finder_assume_ready, strip_attacker=cfg.strip_other,
+                      escalate=cfg.fork_escalate),
+            vuln=dict(sim_s=cfg.threat_sim_s, attacker_cash=live_cash(self.model, cfg) if self.model else None,
+                      tolerance=self._tolerance(obs), next_decision=obs.tick + period, period=period,
+                      stamp_delay=cfg.react_stamp_ticks, strip_attacker=cfg.strip_other, escalate=cfg.fork_escalate),
+            allowance=int(self._last_baseline_lost), policy=pol.fork_copy() if pol is not None else None,
+            set_key=reaction_set_key(pol.armed) if pol is not None else "none",
+            gate=int(round(float(pol.gate_rbe))) if pol is not None else 0, robust=bool(cfg.kill_finder_robust),
+            set_spends=pol is not None and any(r.kind in CASH_REACTIONS for r in pol.armed))
+
+    def _vc_kill_lattice(self, obs: "Observation", belief: Any, cash: float) -> tuple[Any, list[Any]]:
+        """Our kill lattice now (``_kill_finder_think``'s) and its plans in prior order (re-enumerated only when the
+        round, our cash in 5 % steps, our income or our Bloon Boost readiness changed: the loop rebuilds each plan it
+        forks from the current lattice)."""
+        from bloonsim.decision.rushes import lattice_for_state
+        from bloonsim.decision.verdicts import log_bucket, powers_key
+
+        cfg = self.scfg
+        lat = lattice_for_state(belief, obs.player, self._gd_(), cash=cash, income=float(obs.me.income or 0.0),
+                                spacing_options=cfg.kill_finder_spacings, horizon_s=cfg.kill_horizon_s,
+                                max_pairs=cfg.kill_finder_pairs)
+        bb = self.cfg.power_names.bloon_boost
+        key = (int(obs.round), log_bucket(cash, 1.05), log_bucket(float(obs.me.income or 0.0), 1.05),
+               powers_key(obs.me.powers, self.scfg.verdict_ready_slack_s, only_ready=(bb,)))
+        cur = self._vc_lists.get("kill")
+        if cur is None or cur[0] != key:
+            cur = (key, lat.plans(cfg.kill_finder_plans))
+            self._vc_lists["kill"] = cur
+        return lat, cur[1]
+
+    def _vc_threat_lattice(self, obs: "Observation", belief: Any) -> tuple[Any, list[Any]]:
+        """The opponent's lattice now (``_vuln_think``'s ``opponent_plans``) and its plans most likely first
+        (``verdicts.order_threats``: the dataset's ``p_rush`` when ``self.priors`` is set, else cost)."""
+        from bloonsim.decision.bounds import boost_mode, live_cash
+        from bloonsim.decision.rushes import lattice_for_state
+        from bloonsim.decision.verdicts import log_bucket, order_threats
+        from bloonsim.decision.vulnfinder import power_avail_from_belief
+
+        cfg = self.scfg
+        gd = self._gd_()
+        me = obs.player
+        ocash = live_cash(self.model, cfg)
+        oinc = self.model.income_hi(belief)
+        pw = power_avail_from_belief(self.model, int(belief.tick), boost_mode(cfg))
+        lat = lattice_for_state(belief, 1 - me, gd, cash=ocash, income=oinc, powers=pw,
+                                spacing_options=cfg.vuln_spacings, max_variants=cfg.vuln_variants,
+                                max_pairs=cfg.vuln_pairs, horizon_s=cfg.threat_horizon_s)
+        ready = None if pw is None or pw.bloon_boost_ready_in is None else pw.bloon_boost_ready_in <= 0.0
+        key = (int(obs.round), log_bucket(ocash, 1.05), log_bucket(oinc, 1.05), ready)
+        cur = self._vc_lists.get("threat")
+        if cur is None or cur[0] != key:
+            p_rush = None
+            if self.priors is not None:
+                p_rush = self.priors.p_rush(int(obs.round), income=oinc, cash=ocash)
+            cur = (key, order_threats(lat.plans(cfg.vuln_plans), gd, p_rush))
+            self._vc_lists["threat"] = cur
+        return lat, cur[1]
+
+    def _vc_gate(self, obs: "Observation") -> Any:
+        """The kill gate (``killfinder.KillGate``), created as ``_kill_gate_check`` creates it, with this decision's
+        opponent signature: its known-failure memory is shared by the kill thinks and the anytime loop."""
+        from bloonsim.decision.killfinder import KillGate
+
+        cfg = self.scfg
+        if self._kill_gate is None:
+            self._kill_gate = KillGate(cfg.kill_finder_prune if cfg.kill_finder_prune >= 0 else None)
+        self._kill_gate.observe(self._kill_gate_sig(obs))
+        return self._kill_gate
+
+    def _verdict_step(self, obs: "Observation", event: Any = None) -> None:
+        """One decision of the verdict cache (DESIGN.md "Verdict cache and the anytime loop"): (a) drop the verdicts
+        whose hard signature changed; (b) on a rush event the event thinks own the cycle (no loop forks); (c) else the
+        anytime loop spends ``tick_forks`` / ``tick_ticks`` on the tasks of ``VerdictCache.select_tasks``; (d) act on
+        the cached verdicts (a robust kill, a hole under the armed set, a counter-rush whose kill is gone) and record
+        the heads' ages."""
+        from bloonsim.decision.reactions import reaction_set_key
+        from bloonsim.decision.verdicts import LoopState, TickRecord
+        from bloonsim.decision.vulnfinder import MONOTONE_KINDS
+
+        vc = self.verdicts
+        cfg = self.scfg
+        now = int(obs.tick)
+        sigs = self._verdict_sigs(obs)
+        dropped = vc.invalidate(sigs) + vc.pending_drops
+        vc.pending_drops = 0
+        cash = self._own_cash(obs)
+        pol = self.reactions
+        st = LoopState(
+            now=now,
+            kill_ok=bool(cfg.attack and cfg.kill_finder and obs.round >= cfg.kill_from_round and self._kill is None
+                         and cash >= cfg.kill_min_cash),
+            threat_ok=bool(cfg.defence and cfg.vuln_finder and pol is not None and obs.round >= cfg.threat_from_round),
+            set_key=reaction_set_key(pol.armed) if pol is not None else "none",
+            gate=int(round(float(pol.gate_rbe))) if pol is not None else 0,
+            monotone=pol is None or all(r.kind in MONOTONE_KINDS for r in pol.armed),
+            opp_lives=int(dict(sigs["kill"].hard).get("opp_lives") or 0),
+            known_fail=self._vc_gate(obs).known_fail,
+            kill_top=max(1, cfg.kill_finder_forks))
+        st.kill_ok = st.kill_ok and self._kill_pending is None
+        st.kill_plans = self._vc_lists["kill"][1] if "kill" in self._vc_lists else []
+        st.threat_plans = self._vc_lists["threat"][1] if "threat" in self._vc_lists else []
+        forks = ticks = 0
+        if event is None and (st.kill_ok or st.threat_ok) and not self._cycle.exhausted:
+            belief = self._belief()
+            if st.kill_ok:
+                st.kill_lat, st.kill_plans = self._vc_kill_lattice(obs, belief, cash)
+                st.kill_ok = bool(st.kill_plans)  # nothing affordable: no kill question
+            if st.threat_ok:
+                st.threat_lat, st.threat_plans = self._vc_threat_lattice(obs, belief)
+            tasks = vc.select_tasks(st)
+            if tasks:
+                params = self._fork_params(obs)
+                f, t = self._cycle.grant(max(1, cfg.tick_forks), cfg.tick_ticks if cfg.tick_ticks > 0 else None)
+                forks, ticks = vc.run_tasks(tasks, state=belief, params=params, sigs=sigs, max_forks=f, max_ticks=t,
+                                            executor=self._forks)
+                self._cycle.spend("verdicts", forks, ticks)
+                if vc.last_kills:  # the loop's non-kills go to the kill gate's known-failure memory (one memory)
+                    from bloonsim.decision.killfinder import KillResult, PlanVerdict
+
+                    ev = [PlanVerdict(plan=p, verdict="kill" if c in ("robust", "fragile", "kill") else c,
+                                      lives_taken=lv, robust=None if c == "kill" else c == "robust")
+                          for p, c, lv in vc.last_kills]
+                    self._vc_gate(obs).record(KillResult(verdict="none", best=None, evaluated=ev, tick=now,
+                                                         side=1 - obs.player, lives=st.opp_lives))
+                vc.last = {"tick": now, "state": belief, "params": params, "kill_lat": st.kill_lat,
+                           "threat_lat": st.threat_lat, "set_key": st.set_key, "gate": st.gate,
+                           "monotone": st.monotone}
+        self._verdict_act(obs, st)
+        kh = vc.kill_head(now) if st.kill_ok else None
+        th = vc.threat_head(st.set_key, st.gate, st.monotone, now) if st.threat_ok else None
+        kc, tc = vc.coverage(st)
+        vc.records.append(TickRecord(tick=now, round=int(obs.round),
+                                     kill_age=(kh.age(now) if kh is not None else None) if st.kill_ok else -1,
+                                     threat_age=(th.age(now) if th is not None else None) if st.threat_ok else -1,
+                                     forks=forks, ticks=ticks, kill_cov=round(kc, 4), threat_cov=round(tc, 4),
+                                     event=event is not None, drops=dropped))
+
+    def _verdict_act(self, obs: "Observation", st: Any) -> None:
+        """Orders from the cached verdicts usable now, with the gating rules of the thinks' results: a robust kill
+        the loop found goes out like a kill think's (held as a counter-rush while a rush on our field is not verified
+        held); a pending counter-rush whose kill a later re-validation no longer finds robust is dropped; a hole
+        under the armed set that the last threat report did not know pulls the threat think to the next decision."""
+        from bloonsim.decision.killfinder import KillResult, PlanVerdict
+        from bloonsim.decision.verdicts import KILL
+
+        vc = self.verdicts
+        now = int(obs.tick)
+        me = obs.player
+        if st.kill_ok and self._counter is None and self._kill is None and self._kill_pending is None:
+            k = vc.robust_kill(now)
+            if k is not None and not k.acted:
+                vc.mark_acted(k)
+                vc.stats["loop_kills"] += 1
+                pv = PlanVerdict(plan=k.plan, verdict="kill", lives_taken=k.lives, leak_tick=k.leak_tick, robust=True,
+                                 note=f"verdict cache ({k.source}, age {k.age(now)})")
+                res = KillResult(verdict="kill", best=pv, evaluated=[pv], tick=k.tick, side=1 - me, lives=k.lives)
+                unheld = self._unheld_event(obs)
+                self.kill_gate_stats["found"] += 1
+                self.orders.append(f"t{now} r{obs.round} verdict-kill {k.plan_key} ${k.plan.cost:.0f} ({k.source}, "
+                                   f"age {k.age(now)})")
+                if unheld is not None:
+                    self._hold_kill(obs, res, unheld)
+                else:
+                    self._start_kill(obs, res)  # affordable now (the loop's lattice: cash within kill_horizon_s)
+        c = self._counter
+        if c is not None:
+            best = c["res"].best
+            v = vc.get(KILL, (best.plan.key,), now)
+            if v is not None and v.tick > int(c["res"].tick) and v.verdict != "robust":
+                self.orders.append(f"t{now} r{obs.round} counter-rush dropped {best.plan.key}: re-validated "
+                                   f"{v.verdict} at t{v.tick} (verdict cache)")
+                self._counter = None
+        if st.threat_ok and self._threat_safe and not self._threat_busy:
+            for v in vc.threats_under(st.set_key, st.gate, st.monotone, now):
+                if v.source != "think" and not v.acted and v.verdict != "held":
+                    vc.mark_acted(v)
+                    vc.stats["loop_holes"] += 1
+                    self._next_threat = now
+                    self._threat_sig = None
+                    self._threat_skips = 0
+                    self.orders.append(f"t{now} r{obs.round} verdict-hole {v.plan_key} {v.verdict} -{v.lives} lives "
+                                       f"under {st.set_key} (t{v.tick}): threat think at the next decision")
+                    break
+
+    def _seed_kill(self, obs: "Observation", res: Any, ready: int, *, periodic: bool) -> None:
+        """A kill think's verdicts into the cache; a periodic think also counts whether it found a robust kill the
+        cache did not have (the fallback's value)."""
+        vc = self.verdicts
+        sigs = self._verdict_sigs(obs)
+        vc.pending_drops += vc.invalidate(sigs)
+        if periodic:
+            vc.stats["think_kill"] += 1
+            if res.verdict == "kill" and vc.robust_kill(obs.tick) is None:
+                vc.stats["think_kill_new"] += 1
+        if (getattr(res, "funding", None) or {}).get("sells"):
+            return  # forked with the eco towers' sell value as extra cash: not the loop's question
+        vc.seed_kill(res, sig=sigs["kill"], tick=obs.tick, ready=ready)
+
+    def _seed_threat(self, obs: "Observation", rep: Any, ready: int, *, periodic: bool) -> None:
+        """A threat think's forked verdicts into the cache; a periodic think that fails while the cache's threat head
+        under the armed set was held (or missing) counts as a hole the loop did not see."""
+        from bloonsim.decision.reactions import reaction_set_key
+        from bloonsim.decision.vulnfinder import MONOTONE_KINDS
+
+        vc = self.verdicts
+        sigs = self._verdict_sigs(obs)
+        vc.pending_drops += vc.invalidate(sigs)
+        pol = self.reactions
+        if periodic and pol is not None:
+            vc.stats["think_threat"] = vc.stats.get("think_threat", 0) + 1
+            if not rep.safe:
+                vc.stats["think_threat_unsafe"] += 1
+                head = vc.threat_head(reaction_set_key(pol.armed), int(round(float(pol.gate_rbe))),
+                                      all(r.kind in MONOTONE_KINDS for r in pol.armed), obs.tick)
+                if head is None or head.verdict == "held":
+                    vc.stats["think_hole_new"] += 1
+        vc.seed_threat(rep, sig=sigs["threat"], tick=obs.tick, ready=ready)
 
     # ------------------------------------------------------------------ kill funding (DESIGN.md "Kill gate")
     def _start_kill(self, obs: "Observation", res: Any) -> None:
