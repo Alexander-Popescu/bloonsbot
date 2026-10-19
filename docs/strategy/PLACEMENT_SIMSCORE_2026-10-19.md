@@ -1,310 +1,354 @@
-# Simulated-damage spot scores vs the opening book (2026-10-19, branch `place-sim`)
+# Simulated-damage spot scores vs the opening book (2026-10-19, branch `place-sim`, v2)
 
-Task: `docs/backlog/FEATURE_QUEUE.md` §5 / `docs/ROADMAP.md` D10, v1. The user's requirement: placements "are
+Task: `docs/backlog/FEATURE_QUEUE.md` §5 / `docs/ROADMAP.md` D10. The user's requirement: placements "are
 extremely important in high level play due to tower specific behaviors such as piercing bloons into the direction
 of the track in parallel". Until now every spot came from a geometric path-coverage score (`maps_ai/spots.py`, the
-book `maps_ai/book.json`). This note describes the scorer that replaces the geometry with the real engine, compares
-it with the book on the five competitive maps, and says what the planner owner can switch on.
+book `maps_ai/book.json`). This note describes the scorer that uses the real engine instead, compares it with the
+book on the five competitive maps, and says what the planner owner can switch on.
 
 Code: `bloonsim/maps_ai/simscore.py`. Results: `docs/decision/results/placement_simscore_2026-10-19.json` (one
-summary file: every compare row with its candidates and scores). Tests: `tests/maps_ai/test_simscore.py`.
+summary file; v2 overwrote v1). Tests: `tests/maps_ai/test_simscore.py`.
+
+v2 (coordinator's list, in order):
+
+1. the line's earlier towers stand in the probe;
+2. a natural-wave probe, weighted 50 % like the book;
+3. full 8 px grid candidates;
+4. a targeting search per spot, with the mode stored in `book_sim.json`;
+5. camo and lead probes.
+
+All five are in. §2 shows what (5) found.
 
 ## 1. Method
 
-**One probe fork** = one tower on an empty field against one fixed send composition, on the full-tick C++ engine
-(`fast.rollout.Rollout`, strict native: a Python fallback tick raises).
+**One probe fork** runs the line's towers on an empty field against one fixed probe. It uses the full-tick C++
+engine (`fast.rollout.Rollout`, strict native: a Python fallback tick raises).
 
-- State: `match.scenario.build_state`, defender (player 0) on the requested side, the tower at the spot with its
-  upgrade sequence and targeting mode, 10^6 lives (leaks never end the fork), no natural waves. Both fields sit at
-  the probe's round with the round already completed (`completed_at` set): no next round is ever scheduled and the
-  weapons' round-in-progress flag stays set, as between two rounds of a real match.
-- The attacker buys the probe's sends in order with unlimited cash, each as soon as the receiver's queue mirror has
-  a slot (5-slot queue, network latency, `queue_full` races retried), so the stream arrives exactly as a real
-  all-out send would.
-- The fork ends when every send is bought and nothing sent is queued, in flight or alive ("cleared"), or at 120 s.
-- Measured: lives lost, RBE sent / leaked, pops, leaks, ticks from the first purchase to the clear.
+- **State** (`match.scenario.build_state`):
+  - the defender (player 0) is on the requested side with the line's earlier placements;
+  - each earlier tower has the upgrades the build buys before this place step;
+  - then comes the new tower at the candidate spot, with its upgrade stage and targeting mode;
+  - the defender has 10^6 lives, so leaks never end the fork.
+- **Sent probes**: there are no natural waves. Both fields sit "between rounds" (`completed_at` set), so no next
+  round is scheduled and the weapons stay armed.
+  - The attacker buys the probe's sends with unlimited cash as soon as the queue mirror has a slot. Network latency
+    and the 5-slot queue are real.
+  - A `queue_full` race is retried on the next tick. Any other rejected send is a hard error. That rule caught
+    camo, which cannot be sent before round 9 (`modifier_locked`).
+  - Cleared = nothing sent is queued, in flight or alive.
+- **Natural probes**: the probe round's natural waves (`rounds.start_round`) run on the defender's field. They walk
+  the natural routes with the map's spawn pattern.
+  - On park the natural route is the sent track walked the other way.
+  - `start_round` also schedules a failsafe next-round timer (`hw + 10 + r` s), so the scorer removes it. A
+    never-finishing dummy wave keeps the round from completing, so no completion path schedules the next round
+    either.
+  - Cleared = the spawn window is over and `Sim.n_bloons` is 0.
+  - Test: an empty field leaks exactly the round's RBE.
+- **Measured**: lives lost, RBE sent / leaked, pops, leaks, ticks to the clear.
 
-Pierce along a straight, the Bloonchipper's suck, the Wizard's bolts and everything else come out of the engine's
-projectile code; nothing about the tower is modelled in the scorer.
+**Probes** (the rush lattice's threat classes in `decision/rushes.py`, as fixed catalogue compositions, plus two
+natural rounds):
 
-**Probes** (the threat classes of `decision/rushes.py`'s lattice, as fixed catalogue compositions):
-
-| probe | round | sends | RBE | weight |
+| probe | round | content | RBE | weight |
 |---|---|---|---|---|
 | eco_grouped | 8 | 4 RedGroup1, 4 BlueGroup1, 2 GreenGroup1 | 110 | 1.0 |
 | eco_spaced | 8 | 4 BlueSpaced1, 3 PinkSpaced1 | 93 | 1.0 |
 | rush_ceramic | 18 | 4 CeramicGroup1, 3 RainbowGroup1 | 839 | 0.5 |
-| moab | 20 | 1 MOABGroup1 (only from 3 bought tiers) | 616 | 0.5 |
+| moab | 20 | 1 MOABGroup1 (from 3 bought tiers) | 616 | 0.5 |
+| camo (Wizard, Ninja) | 12 | 4 RedGroup1+c, 4 BlueGroup1+c, 2 GreenGroup1+c | 110 | 0.5 |
+| lead (Wizard, Chipper) | 12 | 4 LeadSpaced1 | 184 | 0.5 |
+| natural_r8 | 8 | the round's natural waves | 91 on park | 1.0 |
+| natural_r16 | 16 | the round's natural waves (20 zebras on park) | 460 on park | 0.5 |
 | rush_regrow (opt-in) | 18 | 3 RainbowGroup1+r | | 0 |
 
-The regrow rush is opt-in on purpose: one tower that pops part of a regrow rainbow lets every child regrow to the
-parent's type, so a lone 0-1 Dart makes the regrow version of the ceramic rush leak 950 to 1,200 lives (by spot)
-against 839 on the empty field. Scored in isolation, that rewards spots where the tower barely touches the rush. It belongs back in the
-set once the scorer runs with the line's whole board (§5). Camo and lead are not probed in v1.
-
-**Score** (weights are AI tuning, `simscore.W_HELD` / `W_CLEAR`). For each probe p, compared with the same probe on
-the empty field:
+**Score** (weights are AI tuning). For each probe p, compared with the same probe on the empty field:
 
     held_p  = 1 - lives_lost_p / lives_lost_empty_p
     clear_p = 1 - clear_ticks_p / clear_ticks_empty_p   if nothing leaked, else 0
-    score   = sum_p w_p (1.0 held_p + 0.25 clear_p) / sum_p w_p          (0 .. 1.25)
+    part    = sum_p w_p (1.0 held_p + 0.25 clear_p) / sum_p w_p     separately over the sent and the natural probes
+    score   = 0.5 part_sent + 0.5 part_natural                     (0 .. 1.25)
 
-A spot that holds a probe always beats one that leaks any of it. Among spots that hold, the one that clears sooner
-wins. Lives lost already counts the leaked RBE the way the game charges it, so pops are reported but not scored.
+The 0.5 is the book's `sent_share`, so a map is scored in both directions.
 
-**Candidates**: the 12 best legal centres of the book's own coverage score for that tower and stage
-(`book.BOOK_PARAMS`), no two closer than 20 px, plus the book spot. The book spot is the first book spot of the
-tower type. Dart and Tack have no book spots (they are not in the meta loadout), so their reference (`cov1`) is the
-coverage-best centre: the spot the layout would give a lone tower.
+- **Uninformative probes are dropped.** A probe whose outcome (lives lost, clear ticks) is the same at every scored
+  spot of a stage says nothing about the spot, so it leaves that stage's score (`dropped` in the JSON).
+- **The regrow rush is opt-in.** A lone tower that pops part of a regrow rainbow lets every child regrow, so it
+  leaks more than the empty field (950 to 1,200 lives against 839). Scored in isolation, that rewards spots that
+  barely touch the rush.
 
-**Cost**: 2,982 forks (30 empty-field baselines plus 2,952 spot forks), 3.69 M ticks, **3.2 s** wall on 4 workers.
-A fork takes ~4 ms because a nearly empty field steps at ~280k ticks/s per process. Compute is not what limits this
-scorer.
+**Candidates and passes** (one pool run per pass over all tasks):
 
-## 2. Book spot vs best simulated spot (5 competitive maps x 2 sides, 0-0 and the line's first upgrade)
+1. Every free legal centre on an 8 px grid is scored at the default targeting. Free means it overlaps no standing
+   tower. The grid is thinned to 20 px apart in coverage order. The book spot is always added. With pass 2, that is
+   21 to 127 scored spots per task.
+2. The 8 px neighbours of the 3 best spots are scored too.
+3. The best 6 spots and the book spot are scored in every targeting mode the tower allows among First / Last /
+   Strong / Close. A spot scores at its best mode.
 
-Towers: the meta loadout's defence towers (Bloonchipper: chip1, first upgrade path 1 at round 3 = 1-0; Monkey
-Apprentice: wiz1, first upgrade path 2 at round 1 = 0-1) plus Dart (0-1) and Tack (1-0) from the `easy` loadout.
-Ninja, Boomerang, Glue, Ice, Super, Spike Factory, Mortar, Dartling and Buccaneer are in no stored loadout, so
-they were not compared. The scorer takes any native tower; see §5. "ref rank" is the reference's rank among the
-13 (12) scored spots.
+**Lines.** The comparison scores the first 4 defence placements of the map's line:
+- park and the_rift use their stored line (`decision/plans/<map>.json`; its `book_slot`s pick the book spots);
+- the other maps use the meta build.
 
-| tower | stage | rows | ref not best | ref behind by > 0.03 | mean gain | max gain | mean dist px |
-|---|---|---|---|---|---|---|---|
-| Bloonchipper (book) | 0-0 | 10 | 10 | 8 | +0.108 | +0.258 | 95 |
-| Bloonchipper (book) | 1-0 | 10 | 10 | 8 | +0.112 | +0.202 | 74 |
-| MonkeyApprentice (book) | 0-0 | 10 | 8 | 4 | +0.022 | +0.046 | 49 |
-| MonkeyApprentice (book) | 0-1 | 10 | 8 | 5 | +0.044 | +0.098 | 54 |
-| DartMonkey (cov-best) | 0-0 | 10 | 10 | 2 | +0.028 | +0.088 | 52 |
-| DartMonkey (cov-best) | 0-1 | 10 | 10 | 4 | +0.051 | +0.173 | 72 |
-| TackTower (cov-best) | 0-0 | 10 | 8 | 2 | +0.020 | +0.066 | 81 |
-| TackTower (cov-best) | 1-0 | 10 | 6 | 4 | +0.036 | +0.116 | 46 |
+With chip1, wiz1, wiz2 and wiz3, step k is scored with steps 1..k-1 standing at their book spots and with the
+upgrades the line buys before step k. Each step is scored at two stages: placed (0-0) and after its first upgrade
+(Chipper 1-0, Wizard 0-1). The reference is the book spot at the tower's default mode, which is what the bot plays
+today. Dart (0-1) and Tack (1-0) from the `easy` loadout are also scored alone on the empty field. They are not in
+the book, so their reference is the coverage-best free centre (`cov1`).
 
-"behind by > 0.03": 0.03 is the measured local roughness of the score surface (§4). A smaller gap is not a reliable
-preference.
+**Cost.** The comparison was 72,260 forks and 101 M ticks, about 70 s on 4 workers. The sequential `book_sim`
+picks were 54,696 forks and 79 M ticks, under a minute. No match was run.
+
+## 2. Results
+
+Aggregate (all 5 maps x 2 sides). "ref behind by > 0.03": 0.03 is the measured local roughness of the score surface
+(the best spot vs its neighbours 4 to 8 px away: median 0.008, p90 0.031), so smaller gaps are not reliable. The
+last column is the gain from changing only the mode at the book spot.
+
+| step | tower | stage | rows | ref not best | ref behind by > 0.03 | mean gain | max gain | mean dist px | best mode not default | mean gain of targeting alone at ref |
+|---|---|---|---|---|---|---|---|---|---|---|
+| chip1 | Bloonchipper | 0-0 | 10 | 10 | 10 | +0.166 | +0.259 | 58 | 10 | +0.075 |
+| chip1 | Bloonchipper | first upgrade | 10 | 10 | 9 | +0.117 | +0.177 | 56 | 8 | +0.042 |
+| wiz1 | MonkeyApprentice | 0-0 | 10 | 10 | 3 | +0.025 | +0.063 | 91 | 1 | +0.004 |
+| wiz1 | MonkeyApprentice | first upgrade | 10 | 9 | 2 | +0.025 | +0.058 | 80 | 2 | +0.004 |
+| wiz2 | MonkeyApprentice | 0-0 | 10 | 10 | 4 | +0.024 | +0.040 | 67 | 2 | +0.007 |
+| wiz2 | MonkeyApprentice | first upgrade | 10 | 10 | 0 | +0.021 | +0.030 | 81 | 5 | +0.007 |
+| wiz3 | MonkeyApprentice | 0-0 | 10 | 10 | 0 | +0.023 | +0.028 | 50 | 1 | +0.012 |
+| wiz3 | MonkeyApprentice | first upgrade | 10 | 9 | 0 | +0.018 | +0.028 | 80 | 4 | +0.008 |
+| DartMonkey | DartMonkey | 0-0 | 10 | 10 | 6 | +0.041 | +0.098 | 90 | 9 | +0.004 |
+| DartMonkey | DartMonkey | first upgrade | 10 | 10 | 6 | +0.072 | +0.181 | 113 | 4 | +0.006 |
+| TackTower | TackTower | 0-0 | 10 | 9 | 2 | +0.023 | +0.061 | 116 | 0 | +0.000 |
+| TackTower | TackTower | first upgrade | 10 | 9 | 4 | +0.021 | +0.055 | 73 | 0 | +0.000 |
 
 Readings:
 
-- **Bloonchipper: the book spot is never the best** (20/20 rows), and on 16 of them it is behind by more than the
-  roughness. Park is the extreme case: the book chip spot ranks 11/13 on both sides. The book spot (126, 146) on park
-  left stops 38 of 110 RBE of the grouped eco stream and 50 of 93 of the spaced one. The simulated spot (96, 202)
-  stops 58 and 73. Shipwreck: +0.22 to +0.26 at 0-0. The coverage score cannot see the chipper's suck geometry.
-- **Monkey Apprentice: the book is close.** It is best on shipwreck (both sides, both stages), and the median gain
-  elsewhere is 0.036. The largest gains come at 0-1 on park (+0.07) and hydro_dam (+0.08 to +0.10), where the
-  fireball weapon changes the reach.
-- **Dart / Tack: the coverage-best centre is rarely the simulated best**, but at 0-0 the gaps are mostly within the
-  roughness. They grow with the first upgrade: Dart 0-1 on shipwreck +0.15 to +0.17, Tack 1-0 on offside +0.11.
-- **The upgrade matters** (FEATURE_QUEUE §5 "per upgrade path"): the best spot for 0-0 and the best for the first
-  upgrade differ in 22 of 40 (map, side, tower) cases. Part of this is the candidate list itself, which is the
-  coverage top-12 of each stage. The scorer is run per stage. `book_sim.json` takes the spot with the best sum over
-  both stages.
-- **The coverage order is a poor guide to the simulated order**: the simulated best is the coverage-best candidate
-  in only 6 of 80 rows, and it ranks 9th or worse by coverage in 28 of 80 (park chip: 9th of 13 on the left,
-  11th / 12th on the right).
+- **Bloonchipper (chip1): the book spot is wrong on every row.** It is behind by more than the roughness on 19 of
+  20 rows: mean gain +0.17 at 0-0 and +0.12 at 1-0.
+  - About half of the gain is targeting. The default First is never the Chipper's best mode at 0-0: Strong wins on
+    all 10 rows, and on 6 of 10 at 1-0. At the book spot, changing only the mode gains +0.075.
+  - The other half is the spot. On park left at 1-0, the book spot (126, 146) stops 49 of 110 RBE of the grouped
+    eco stream, 69 of 93 of the spaced one, and 83 of 91 of natural round 8. The simulated spot (120, 248) on Close
+    stops 69, 93 and 91.
+  - The Chipper's lead probe was dropped everywhere: at 0-0 and 1-0 it pops no lead.
+- **Wizard (wiz1-wiz3): the book is close.** The mean gain is +0.02 to +0.025, and the book is behind by more than
+  the roughness on only 9 of 60 rows:
+  - wiz1 on offside left (0-0) and on hydro_dam (both sides, both stages), up to +0.063;
+  - wiz2 at 0-0 on park left, offside right and shipwreck (both sides). Targeting adds almost nothing at the book spot (+0.004 to +0.012).
+  - The camo probe was dropped on all 60 Wizard rows: the 0-0 and 0-1 Apprentice pops no camo. So the camo probe
+    only matters once a Wizard upgrade or a Ninja that sees camo is in the loadout. The lead probe ranks Wizard spots
+    (it pops lead).
+- **Standing towers matter.** Once chip1 stands, many wiz1 spots hold the eco probes fully. wiz1 scores are
+  0.56-0.80 (0.70-0.80 on park), and the ranking is decided by the natural rounds, the ceramic rush and clear times. That is synergy
+  and ground competition, which v1 could not see.
+- **Dart / Tack:** the coverage-best free centre is not the simulated best on 38 of 40 rows. The gaps are larger
+  for the Dart: +0.04 at 0-0 and +0.07 at 0-1, up to +0.18 on shipwreck. The Tack's only mode is AnyInRange, so
+  there is no targeting search for it.
+- **The opt-in book** (`book_sim.json`, §4): 33 of 40 step spots moved off the book. 24 of the 40 picks use a
+  non-default mode: Strong 17, Close 4, Last 3, First 16. The Chipper takes Strong on all 10 sides.
 
-Full per-row table (generated by `python -m bloonsim.maps_ai.simscore compare`; ref = book or cov1, gain = best -
-ref, dist = px between the two spots, cov-best rank = rank of the coverage-best centre):
+Planted pierce case (`test_pierce_parallel_spot_beats_perpendicular_at_equal_coverage`, sent probes only): the_rift
+left, Dart, First targeting. The coverage heuristic rates the two spots equal (133.6 vs 133.1):
 
-| map | side | tower | stage | ref | ref score | ref rank | best score | gain | dist px | cov-best rank |
-|---|---|---|---|---|---|---|---|---|---|---|
-| park | left | Bloonchipper | 0-0 | book | 0.362 | 11/13 | 0.535 | +0.173 | 64 | 8 |
-| park | left | Bloonchipper | 1-0 | book | 0.486 | 11/13 | 0.683 | +0.197 | 64 | 5 |
-| park | left | MonkeyApprentice | 0-0 | book | 0.330 | 8/12 | 0.370 | +0.040 | 116 | 8 |
-| park | left | MonkeyApprentice | 0-1 | book | 0.612 | 8/12 | 0.686 | +0.074 | 116 | 8 |
-| park | left | DartMonkey | 0-0 | cov1 | 0.113 | 8/12 | 0.137 | +0.024 | 75 | 8 |
-| park | left | DartMonkey | 0-1 | cov1 | 0.218 | 8/12 | 0.262 | +0.044 | 75 | 8 |
-| park | left | TackTower | 0-0 | cov1 | 0.212 | 8/12 | 0.241 | +0.029 | 145 | 8 |
-| park | left | TackTower | 1-0 | cov1 | 0.290 | 5/12 | 0.301 | +0.011 | 48 | 5 |
-| park | right | Bloonchipper | 0-0 | book | 0.362 | 11/13 | 0.533 | +0.171 | 78 | 8 |
-| park | right | Bloonchipper | 1-0 | book | 0.486 | 11/13 | 0.688 | +0.202 | 79 | 8 |
-| park | right | MonkeyApprentice | 0-0 | book | 0.321 | 10/12 | 0.367 | +0.045 | 117 | 2 |
-| park | right | MonkeyApprentice | 0-1 | book | 0.619 | 9/12 | 0.690 | +0.071 | 104 | 7 |
-| park | right | DartMonkey | 0-0 | cov1 | 0.113 | 6/12 | 0.133 | +0.020 | 68 | 6 |
-| park | right | DartMonkey | 0-1 | cov1 | 0.213 | 7/12 | 0.266 | +0.052 | 68 | 7 |
-| park | right | TackTower | 0-0 | cov1 | 0.212 | 10/12 | 0.242 | +0.030 | 166 | 10 |
-| park | right | TackTower | 1-0 | cov1 | 0.290 | 3/12 | 0.301 | +0.011 | 48 | 3 |
-| the_rift | left | Bloonchipper | 0-0 | book | 0.366 | 8/12 | 0.380 | +0.014 | 53 | 8 |
-| the_rift | left | Bloonchipper | 1-0 | book | 0.536 | 4/12 | 0.553 | +0.016 | 53 | 4 |
-| the_rift | left | MonkeyApprentice | 0-0 | book | 0.280 | 6/13 | 0.302 | +0.022 | 51 | 5 |
-| the_rift | left | MonkeyApprentice | 0-1 | book | 0.601 | 10/13 | 0.650 | +0.049 | 70 | 7 |
-| the_rift | left | DartMonkey | 0-0 | cov1 | 0.113 | 5/12 | 0.118 | +0.005 | 27 | 5 |
-| the_rift | left | DartMonkey | 0-1 | cov1 | 0.222 | 5/12 | 0.231 | +0.009 | 35 | 5 |
-| the_rift | left | TackTower | 0-0 | cov1 | 0.282 | 2/12 | 0.289 | +0.008 | 28 | 2 |
-| the_rift | left | TackTower | 1-0 | cov1 | 0.310 | 3/12 | 0.366 | +0.056 | 34 | 3 |
-| the_rift | right | Bloonchipper | 0-0 | book | 0.382 | 3/12 | 0.392 | +0.010 | 40 | 3 |
-| the_rift | right | Bloonchipper | 1-0 | book | 0.528 | 4/12 | 0.555 | +0.027 | 27 | 4 |
-| the_rift | right | MonkeyApprentice | 0-0 | book | 0.271 | 11/13 | 0.294 | +0.022 | 70 | 6 |
-| the_rift | right | MonkeyApprentice | 0-1 | book | 0.627 | 4/13 | 0.638 | +0.011 | 30 | 9 |
-| the_rift | right | DartMonkey | 0-0 | cov1 | 0.113 | 4/12 | 0.121 | +0.008 | 47 | 4 |
-| the_rift | right | DartMonkey | 0-1 | cov1 | 0.226 | 4/12 | 0.238 | +0.012 | 40 | 4 |
-| the_rift | right | TackTower | 0-0 | cov1 | 0.273 | 2/12 | 0.282 | +0.009 | 31 | 2 |
-| the_rift | right | TackTower | 1-0 | cov1 | 0.319 | 3/12 | 0.379 | +0.060 | 31 | 3 |
-| offside | left | Bloonchipper | 0-0 | book | 0.351 | 4/13 | 0.398 | +0.047 | 48 | 9 |
-| offside | left | Bloonchipper | 1-0 | book | 0.430 | 5/13 | 0.577 | +0.147 | 40 | 4 |
-| offside | left | MonkeyApprentice | 0-0 | book | 0.275 | 6/13 | 0.307 | +0.032 | 62 | 8 |
-| offside | left | MonkeyApprentice | 0-1 | book | 0.610 | 4/13 | 0.640 | +0.030 | 45 | 6 |
-| offside | left | DartMonkey | 0-0 | cov1 | 0.102 | 6/12 | 0.117 | +0.016 | 40 | 6 |
-| offside | left | DartMonkey | 0-1 | cov1 | 0.199 | 8/12 | 0.226 | +0.027 | 40 | 8 |
-| offside | left | TackTower | 0-0 | cov1 | 0.207 | 9/12 | 0.256 | +0.049 | 159 | 9 |
-| offside | left | TackTower | 1-0 | cov1 | 0.237 | 11/12 | 0.345 | +0.108 | 140 | 11 |
-| offside | right | Bloonchipper | 0-0 | book | 0.351 | 6/13 | 0.398 | +0.047 | 48 | 7 |
-| offside | right | Bloonchipper | 1-0 | book | 0.430 | 7/13 | 0.564 | +0.134 | 41 | 5 |
-| offside | right | MonkeyApprentice | 0-0 | book | 0.275 | 6/12 | 0.320 | +0.046 | 50 | 7 |
-| offside | right | MonkeyApprentice | 0-1 | book | 0.616 | 4/12 | 0.639 | +0.023 | 64 | 5 |
-| offside | right | DartMonkey | 0-0 | cov1 | 0.102 | 6/12 | 0.117 | +0.016 | 40 | 6 |
-| offside | right | DartMonkey | 0-1 | cov1 | 0.199 | 8/12 | 0.222 | +0.023 | 40 | 8 |
-| offside | right | TackTower | 0-0 | cov1 | 0.194 | 9/12 | 0.260 | +0.066 | 161 | 9 |
-| offside | right | TackTower | 1-0 | cov1 | 0.229 | 11/12 | 0.345 | +0.116 | 161 | 11 |
-| shipwreck | left | Bloonchipper | 0-0 | book | 0.438 | 2/13 | 0.662 | +0.224 | 84 | 8 |
-| shipwreck | left | Bloonchipper | 1-0 | book | 0.628 | 2/13 | 0.753 | +0.125 | 84 | 5 |
-| shipwreck | left | MonkeyApprentice | 0-0 | book | 0.421 | 1/13 | 0.421 | +0.000 | 0 | 7 |
-| shipwreck | left | MonkeyApprentice | 0-1 | book | 0.705 | 1/13 | 0.705 | +0.000 | 0 | 10 |
-| shipwreck | left | DartMonkey | 0-0 | cov1 | 0.121 | 2/12 | 0.205 | +0.084 | 90 | 2 |
-| shipwreck | left | DartMonkey | 0-1 | cov1 | 0.225 | 3/12 | 0.398 | +0.173 | 90 | 3 |
-| shipwreck | left | TackTower | 0-0 | cov1 | 0.222 | 2/12 | 0.224 | +0.003 | 56 | 2 |
-| shipwreck | left | TackTower | 1-0 | cov1 | 0.292 | 1/12 | 0.292 | +0.000 | 0 | 1 |
-| shipwreck | right | Bloonchipper | 0-0 | book | 0.422 | 3/13 | 0.681 | +0.258 | 88 | 7 |
-| shipwreck | right | Bloonchipper | 1-0 | book | 0.603 | 2/13 | 0.763 | +0.160 | 88 | 5 |
-| shipwreck | right | MonkeyApprentice | 0-0 | book | 0.421 | 1/12 | 0.421 | +0.000 | 0 | 7 |
-| shipwreck | right | MonkeyApprentice | 0-1 | book | 0.696 | 1/12 | 0.696 | +0.000 | 0 | 8 |
-| shipwreck | right | DartMonkey | 0-0 | cov1 | 0.121 | 2/12 | 0.209 | +0.088 | 91 | 2 |
-| shipwreck | right | DartMonkey | 0-1 | cov1 | 0.225 | 5/12 | 0.373 | +0.148 | 91 | 5 |
-| shipwreck | right | TackTower | 0-0 | cov1 | 0.214 | 2/12 | 0.224 | +0.010 | 60 | 2 |
-| shipwreck | right | TackTower | 1-0 | cov1 | 0.293 | 1/12 | 0.293 | +0.000 | 0 | 1 |
-| hydro_dam | left | Bloonchipper | 0-0 | book | 0.318 | 9/12 | 0.382 | +0.065 | 226 | 10 |
-| hydro_dam | left | Bloonchipper | 1-0 | book | 0.402 | 9/12 | 0.462 | +0.060 | 142 | 10 |
-| hydro_dam | left | MonkeyApprentice | 0-0 | book | 0.227 | 2/13 | 0.231 | +0.004 | 12 | 6 |
-| hydro_dam | left | MonkeyApprentice | 0-1 | book | 0.433 | 5/13 | 0.532 | +0.098 | 48 | 3 |
-| hydro_dam | left | DartMonkey | 0-0 | cov1 | 0.093 | 4/12 | 0.101 | +0.008 | 20 | 4 |
-| hydro_dam | left | DartMonkey | 0-1 | cov1 | 0.174 | 2/12 | 0.190 | +0.016 | 20 | 2 |
-| hydro_dam | left | TackTower | 0-0 | cov1 | 0.120 | 1/12 | 0.120 | +0.000 | 0 | 1 |
-| hydro_dam | left | TackTower | 1-0 | cov1 | 0.144 | 1/12 | 0.144 | +0.000 | 0 | 1 |
-| hydro_dam | right | Bloonchipper | 0-0 | book | 0.318 | 8/12 | 0.386 | +0.068 | 225 | 10 |
-| hydro_dam | right | Bloonchipper | 1-0 | book | 0.402 | 8/12 | 0.458 | +0.056 | 125 | 9 |
-| hydro_dam | right | MonkeyApprentice | 0-0 | book | 0.222 | 4/13 | 0.231 | +0.009 | 12 | 6 |
-| hydro_dam | right | MonkeyApprentice | 0-1 | book | 0.421 | 5/13 | 0.501 | +0.080 | 59 | 2 |
-| hydro_dam | right | DartMonkey | 0-0 | cov1 | 0.093 | 4/12 | 0.101 | +0.008 | 21 | 4 |
-| hydro_dam | right | DartMonkey | 0-1 | cov1 | 0.183 | 2/12 | 0.187 | +0.004 | 218 | 2 |
-| hydro_dam | right | TackTower | 0-0 | cov1 | 0.111 | 1/12 | 0.111 | +0.000 | 0 | 1 |
-| hydro_dam | right | TackTower | 1-0 | cov1 | 0.136 | 1/12 | 0.136 | +0.000 | 0 | 1 |
+- A (56, 208) fires along a straight run;
+- B (128, 272) fires across the track.
 
-## 3. Pierce along the track (the user's example)
-
-**Planted case** (`test_pierce_parallel_spot_beats_perpendicular_at_equal_coverage`): the_rift left, Dart Monkey,
-First targeting. The two spots get equal coverage from the book's heuristic (133.6 vs 133.1):
-
-- A (56, 208): a parallel spot. The First target leaves the range circle along a straight run, so the dart flies
-  along the track.
-- B (128, 272): a perpendicular spot. The route leaves the circle across the line of fire.
-
-| Dart stage | pierce | score A - score B |
+| Dart stage | pierce | A - B |
 |---|---|---|
 | 0-0 | 1 | +0.020 |
 | 0-1 | 2 | +0.040 |
 | 0-2 | 5 | +0.195 |
 | 0-3 | Spike-o-pult | +0.226 |
 
-The lead grows with pierce, as the user said. At 0-2, A pops 53 of 93 RBE of the spaced stream and B pops 17. The
-test asserts a gap above 0.1 at 0-2 and more than three times the pierce-1 gap.
+Over whole maps, pairs at equal coverage (±3 %) were compared: A has the First target's line of fire within 25° of
+the track, B more than 60° across it. The parallel spot wins more often as pierce grows. On the_rift, wins of A /
+wins of B were 268 / 91 at pierce 1 and 349 / 47 at pierce 5; on shipwreck, 62 / 5 and 68 / 4 (v1 study,
+spaced-stream probe). "Parallel" is the line of fire at the moment of the shot, not the straight's extension
+beyond a corner. On mondrian, spots just past the end of a long straight lost to spots beside it up to pierce 5,
+because with First targeting a tower beside a straight already fires nearly along it.
 
-**The same effect over whole maps.** On the left side of 5 maps, every legal centre on a 8-px grid was scored for
-the Dart against the spaced eco stream. Each centre's line of fire was measured as |cos| between (tower -> the
-sent route's last in-range sample, the First target) and the route tangent there. Pairs at equal coverage (±3%):
-A has |cos| > 0.9 (parallel), B has |cos| < 0.5 (across). Wins of A / wins of B:
+Robustness:
+- **Deterministic** inline and on a spawn pool.
+- **No timing noise**: starting the probe 0 to 53 ticks later gives identical scores, because towers hold fire
+  until a target appears.
+- **Spatial roughness ~0.03** (see above).
 
-| map | pairs | pierce 1 (0-0) | pierce 5 (0-2) | 0-3 |
-|---|---|---|---|---|
-| park | 202 | 94 / 96 | 130 / 62 | 104 / 86 |
-| offside | 486 | 277 / 129 | 340 / 116 | 361 / 110 |
-| the_rift | 406 | 268 / 91 | 349 / 47 | 326 / 71 |
-| shipwreck | 73 | 62 / 5 | 68 / 4 | 61 / 10 |
-| mondrian | 104 | 48 / 40 | 58 / 42 | 47 / 51 |
+## 3. Full table
 
-The mean gain of A at 0-2 is +0.13 on the_rift and +0.14 on shipwreck, against +0.015 and +0.04 at pierce 1.
-"Parallel" means the line of fire at the moment of the shot. It does not mean "on the straight's extension beyond a
-corner". Mondrian (a rectilinear map) shows the difference. Take spots just past the end of the long x = 60
-straight and spots beside it at equal coverage, against the grouped eco stream. The spots past the end lost every
-pair from pierce 1 to pierce 5 (B won 164-187 of 187), and won only with the 0-3 Spike-o-pult (134 to 49). With
-First targeting, a tower beside a straight also fires nearly along it, because the leading bloon sits at the end of
-the chord. The engine sees this. A hand rule would have got it wrong.
+ref = book (line steps) or cov1 (singles); ref score = the reference at the default mode; best = best spot at its
+best mode; dist = px between the two spots. Generated by `python -m bloonsim.maps_ai.simscore compare`.
 
-## 4. Determinism and robustness
+| map | side | step | tower | stage | ref | ref score | ref rank | best score | best mode | gain | dist px |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| park | left | chip1 | Bloonchipper | 0-0 | book | 0.429 | 60/105 | 0.640 | Strong | +0.210 | 118 |
+| park | left | chip1 | Bloonchipper | 1-0 | book | 0.564 | 56/105 | 0.707 | Close | +0.143 | 102 |
+| park | right | chip1 | Bloonchipper | 0-0 | book | 0.429 | 59/99 | 0.640 | Strong | +0.210 | 118 |
+| park | right | chip1 | Bloonchipper | 1-0 | book | 0.564 | 54/99 | 0.707 | Close | +0.143 | 102 |
+| park | left | wiz1 | MonkeyApprentice | 0-0 | book | 0.701 | 8/107 | 0.717 | First | +0.016 | 131 |
+| park | left | wiz1 | MonkeyApprentice | 0-1 | book | 0.777 | 21/107 | 0.795 | First | +0.018 | 80 |
+| park | right | wiz1 | MonkeyApprentice | 0-0 | book | 0.698 | 9/95 | 0.715 | First | +0.017 | 31 |
+| park | right | wiz1 | MonkeyApprentice | 0-1 | book | 0.771 | 34/95 | 0.797 | First | +0.026 | 108 |
+| park | left | wiz2 | MonkeyApprentice | 0-0 | book | 0.835 | 73/103 | 0.874 | First | +0.039 | 63 |
+| park | left | wiz2 | MonkeyApprentice | 0-1 | book | 0.873 | 36/103 | 0.897 | First | +0.024 | 70 |
+| park | right | wiz2 | MonkeyApprentice | 0-0 | book | 0.850 | 39/97 | 0.874 | First | +0.024 | 160 |
+| park | right | wiz2 | MonkeyApprentice | 0-1 | book | 0.868 | 40/97 | 0.895 | Strong | +0.027 | 160 |
+| park | left | wiz3 | MonkeyApprentice | 0-0 | book | 0.907 | 27/106 | 0.927 | First | +0.019 | 32 |
+| park | left | wiz3 | MonkeyApprentice | 0-1 | book | 0.916 | 43/106 | 0.941 | Close | +0.024 | 154 |
+| park | right | wiz3 | MonkeyApprentice | 0-0 | book | 0.919 | 11/95 | 0.937 | First | +0.018 | 64 |
+| park | right | wiz3 | MonkeyApprentice | 0-1 | book | 0.934 | 5/95 | 0.954 | First | +0.020 | 125 |
+| park | left | DartMonkey | DartMonkey | 0-0 | cov1 | 0.126 | 41/104 | 0.175 | Last | +0.049 | 155 |
+| park | left | DartMonkey | DartMonkey | 0-1 | cov1 | 0.243 | 42/104 | 0.327 | First | +0.084 | 155 |
+| park | right | DartMonkey | DartMonkey | 0-0 | cov1 | 0.126 | 43/98 | 0.177 | Last | +0.050 | 132 |
+| park | right | DartMonkey | DartMonkey | 0-1 | cov1 | 0.243 | 43/98 | 0.330 | First | +0.087 | 144 |
+| park | left | TackTower | TackTower | 0-0 | cov1 | 0.253 | 13/100 | 0.269 | AnyInRange | +0.016 | 136 |
+| park | left | TackTower | TackTower | 1-0 | cov1 | 0.334 | 3/100 | 0.340 | AnyInRange | +0.006 | 113 |
+| park | right | TackTower | TackTower | 0-0 | cov1 | 0.253 | 8/93 | 0.273 | AnyInRange | +0.020 | 162 |
+| park | right | TackTower | TackTower | 1-0 | cov1 | 0.326 | 4/93 | 0.337 | AnyInRange | +0.011 | 8 |
+| the_rift | left | chip1 | Bloonchipper | 0-0 | book | 0.441 | 17/120 | 0.530 | Strong | +0.089 | 14 |
+| the_rift | left | chip1 | Bloonchipper | 1-0 | book | 0.580 | 21/120 | 0.613 | Strong | +0.033 | 26 |
+| the_rift | right | chip1 | Bloonchipper | 0-0 | book | 0.452 | 9/118 | 0.530 | Strong | +0.078 | 0 |
+| the_rift | right | chip1 | Bloonchipper | 1-0 | book | 0.592 | 14/118 | 0.613 | Strong | +0.021 | 11 |
+| the_rift | left | wiz1 | MonkeyApprentice | 0-0 | book | 0.686 | 21/109 | 0.704 | First | +0.017 | 100 |
+| the_rift | left | wiz1 | MonkeyApprentice | 0-1 | book | 0.770 | 20/109 | 0.792 | First | +0.022 | 100 |
+| the_rift | right | wiz1 | MonkeyApprentice | 0-0 | book | 0.682 | 27/109 | 0.709 | First | +0.027 | 99 |
+| the_rift | right | wiz1 | MonkeyApprentice | 0-1 | book | 0.773 | 19/109 | 0.796 | First | +0.023 | 90 |
+| the_rift | left | wiz2 | MonkeyApprentice | 0-0 | book | 0.851 | 4/108 | 0.859 | First | +0.009 | 39 |
+| the_rift | left | wiz2 | MonkeyApprentice | 0-1 | book | 0.873 | 7/108 | 0.887 | First | +0.013 | 8 |
+| the_rift | right | wiz2 | MonkeyApprentice | 0-0 | book | 0.852 | 4/109 | 0.855 | First | +0.003 | 61 |
+| the_rift | right | wiz2 | MonkeyApprentice | 0-1 | book | 0.866 | 7/109 | 0.875 | First | +0.009 | 87 |
+| the_rift | left | wiz3 | MonkeyApprentice | 0-0 | book | 0.898 | 85/120 | 0.924 | First | +0.026 | 87 |
+| the_rift | left | wiz3 | MonkeyApprentice | 0-1 | book | 0.916 | 38/120 | 0.939 | First | +0.024 | 87 |
+| the_rift | right | wiz3 | MonkeyApprentice | 0-0 | book | 0.901 | 64/115 | 0.925 | First | +0.024 | 48 |
+| the_rift | right | wiz3 | MonkeyApprentice | 0-1 | book | 0.918 | 38/115 | 0.944 | Strong | +0.026 | 82 |
+| the_rift | left | DartMonkey | DartMonkey | 0-0 | cov1 | 0.127 | 21/113 | 0.140 | Last | +0.013 | 29 |
+| the_rift | left | DartMonkey | DartMonkey | 0-1 | cov1 | 0.252 | 14/113 | 0.269 | First | +0.016 | 33 |
+| the_rift | right | DartMonkey | DartMonkey | 0-0 | cov1 | 0.127 | 20/112 | 0.140 | Last | +0.013 | 36 |
+| the_rift | right | DartMonkey | DartMonkey | 0-1 | cov1 | 0.246 | 20/112 | 0.273 | Strong | +0.027 | 43 |
+| the_rift | left | TackTower | TackTower | 0-0 | cov1 | 0.284 | 3/114 | 0.295 | AnyInRange | +0.011 | 11 |
+| the_rift | left | TackTower | TackTower | 1-0 | cov1 | 0.348 | 5/114 | 0.385 | AnyInRange | +0.037 | 33 |
+| the_rift | right | TackTower | TackTower | 0-0 | cov1 | 0.276 | 1/111 | 0.276 | AnyInRange | +0.000 | 0 |
+| the_rift | right | TackTower | TackTower | 1-0 | cov1 | 0.353 | 4/111 | 0.387 | AnyInRange | +0.034 | 33 |
+| offside | left | chip1 | Bloonchipper | 0-0 | book | 0.383 | 43/126 | 0.570 | Strong | +0.187 | 58 |
+| offside | left | chip1 | Bloonchipper | 1-0 | book | 0.497 | 37/126 | 0.674 | Strong | +0.177 | 63 |
+| offside | right | chip1 | Bloonchipper | 0-0 | book | 0.383 | 46/127 | 0.570 | Strong | +0.187 | 58 |
+| offside | right | chip1 | Bloonchipper | 1-0 | book | 0.497 | 40/127 | 0.674 | Strong | +0.177 | 63 |
+| offside | left | wiz1 | MonkeyApprentice | 0-0 | book | 0.633 | 42/122 | 0.697 | First | +0.063 | 115 |
+| offside | left | wiz1 | MonkeyApprentice | 0-1 | book | 0.764 | 32/122 | 0.786 | First | +0.022 | 108 |
+| offside | right | wiz1 | MonkeyApprentice | 0-0 | book | 0.673 | 17/122 | 0.695 | First | +0.022 | 106 |
+| offside | right | wiz1 | MonkeyApprentice | 0-1 | book | 0.764 | 30/122 | 0.789 | First | +0.025 | 103 |
+| offside | left | wiz2 | MonkeyApprentice | 0-0 | book | 0.830 | 51/125 | 0.858 | First | +0.027 | 107 |
+| offside | left | wiz2 | MonkeyApprentice | 0-1 | book | 0.864 | 21/125 | 0.889 | First | +0.026 | 85 |
+| offside | right | wiz2 | MonkeyApprentice | 0-0 | book | 0.822 | 61/126 | 0.854 | First | +0.032 | 89 |
+| offside | right | wiz2 | MonkeyApprentice | 0-1 | book | 0.849 | 53/126 | 0.876 | Strong | +0.027 | 83 |
+| offside | left | wiz3 | MonkeyApprentice | 0-0 | book | 0.902 | 18/124 | 0.923 | First | +0.021 | 65 |
+| offside | left | wiz3 | MonkeyApprentice | 0-1 | book | 0.924 | 5/124 | 0.931 | First | +0.007 | 78 |
+| offside | right | wiz3 | MonkeyApprentice | 0-0 | book | 0.892 | 48/125 | 0.917 | First | +0.024 | 98 |
+| offside | right | wiz3 | MonkeyApprentice | 0-1 | book | 0.932 | 1/125 | 0.932 | First | +0.000 | 0 |
+| offside | left | DartMonkey | DartMonkey | 0-0 | cov1 | 0.113 | 33/122 | 0.151 | Last | +0.038 | 64 |
+| offside | left | DartMonkey | DartMonkey | 0-1 | cov1 | 0.226 | 31/122 | 0.284 | Close | +0.057 | 64 |
+| offside | right | DartMonkey | DartMonkey | 0-0 | cov1 | 0.113 | 37/123 | 0.153 | Strong | +0.040 | 69 |
+| offside | right | DartMonkey | DartMonkey | 0-1 | cov1 | 0.215 | 41/123 | 0.281 | First | +0.066 | 62 |
+| offside | left | TackTower | TackTower | 0-0 | cov1 | 0.247 | 25/119 | 0.306 | AnyInRange | +0.059 | 143 |
+| offside | left | TackTower | TackTower | 1-0 | cov1 | 0.324 | 22/119 | 0.372 | AnyInRange | +0.047 | 125 |
+| offside | right | TackTower | TackTower | 0-0 | cov1 | 0.246 | 26/120 | 0.307 | AnyInRange | +0.061 | 143 |
+| offside | right | TackTower | TackTower | 1-0 | cov1 | 0.320 | 23/120 | 0.376 | AnyInRange | +0.055 | 125 |
+| shipwreck | left | chip1 | Bloonchipper | 0-0 | book | 0.444 | 9/24 | 0.702 | Strong | +0.259 | 88 |
+| shipwreck | left | chip1 | Bloonchipper | 1-0 | book | 0.611 | 7/24 | 0.753 | First | +0.142 | 88 |
+| shipwreck | right | chip1 | Bloonchipper | 0-0 | book | 0.443 | 9/24 | 0.702 | Strong | +0.259 | 89 |
+| shipwreck | right | chip1 | Bloonchipper | 1-0 | book | 0.605 | 7/24 | 0.753 | First | +0.148 | 89 |
+| shipwreck | left | wiz1 | MonkeyApprentice | 0-0 | book | 0.734 | 3/23 | 0.741 | First | +0.007 | 8 |
+| shipwreck | left | wiz1 | MonkeyApprentice | 0-1 | book | 0.788 | 1/23 | 0.788 | First | +0.000 | 0 |
+| shipwreck | right | wiz1 | MonkeyApprentice | 0-0 | book | 0.723 | 6/21 | 0.733 | First | +0.010 | 8 |
+| shipwreck | right | wiz1 | MonkeyApprentice | 0-1 | book | 0.776 | 5/21 | 0.789 | First | +0.013 | 106 |
+| shipwreck | left | wiz2 | MonkeyApprentice | 0-0 | book | 0.835 | 16/26 | 0.870 | Last | +0.035 | 9 |
+| shipwreck | left | wiz2 | MonkeyApprentice | 0-1 | book | 0.868 | 12/26 | 0.888 | Last | +0.020 | 92 |
+| shipwreck | right | wiz2 | MonkeyApprentice | 0-0 | book | 0.821 | 19/23 | 0.862 | First | +0.040 | 4 |
+| shipwreck | right | wiz2 | MonkeyApprentice | 0-1 | book | 0.873 | 5/23 | 0.893 | Close | +0.020 | 92 |
+| shipwreck | left | wiz3 | MonkeyApprentice | 0-0 | book | 0.891 | 16/21 | 0.918 | First | +0.027 | 7 |
+| shipwreck | left | wiz3 | MonkeyApprentice | 0-1 | book | 0.909 | 12/21 | 0.929 | First | +0.020 | 77 |
+| shipwreck | right | wiz3 | MonkeyApprentice | 0-0 | book | 0.887 | 23/26 | 0.915 | Strong | +0.028 | 0 |
+| shipwreck | right | wiz3 | MonkeyApprentice | 0-1 | book | 0.903 | 23/26 | 0.931 | First | +0.028 | 136 |
+| shipwreck | left | DartMonkey | DartMonkey | 0-0 | cov1 | 0.124 | 14/25 | 0.222 | Last | +0.098 | 102 |
+| shipwreck | left | DartMonkey | DartMonkey | 0-1 | cov1 | 0.237 | 12/25 | 0.419 | Strong | +0.181 | 96 |
+| shipwreck | right | DartMonkey | DartMonkey | 0-0 | cov1 | 0.124 | 13/23 | 0.218 | Close | +0.094 | 96 |
+| shipwreck | right | DartMonkey | DartMonkey | 0-1 | cov1 | 0.243 | 9/23 | 0.407 | Last | +0.164 | 96 |
+| shipwreck | left | TackTower | TackTower | 0-0 | cov1 | 0.230 | 2/23 | 0.255 | AnyInRange | +0.025 | 8 |
+| shipwreck | left | TackTower | TackTower | 1-0 | cov1 | 0.316 | 2/23 | 0.323 | AnyInRange | +0.007 | 8 |
+| shipwreck | right | TackTower | TackTower | 0-0 | cov1 | 0.230 | 2/23 | 0.253 | AnyInRange | +0.023 | 8 |
+| shipwreck | right | TackTower | TackTower | 1-0 | cov1 | 0.316 | 2/23 | 0.325 | AnyInRange | +0.009 | 8 |
+| hydro_dam | left | chip1 | Bloonchipper | 0-0 | book | 0.381 | 13/36 | 0.472 | Strong | +0.091 | 20 |
+| hydro_dam | left | chip1 | Bloonchipper | 1-0 | book | 0.483 | 11/36 | 0.574 | Strong | +0.092 | 9 |
+| hydro_dam | right | chip1 | Bloonchipper | 0-0 | book | 0.381 | 13/37 | 0.472 | Strong | +0.091 | 20 |
+| hydro_dam | right | chip1 | Bloonchipper | 1-0 | book | 0.483 | 9/37 | 0.574 | Strong | +0.092 | 9 |
+| hydro_dam | left | wiz1 | MonkeyApprentice | 0-0 | book | 0.556 | 11/34 | 0.595 | First | +0.040 | 264 |
+| hydro_dam | left | wiz1 | MonkeyApprentice | 0-1 | book | 0.711 | 4/34 | 0.757 | Strong | +0.045 | 56 |
+| hydro_dam | right | wiz1 | MonkeyApprentice | 0-0 | book | 0.567 | 4/33 | 0.601 | Strong | +0.033 | 52 |
+| hydro_dam | right | wiz1 | MonkeyApprentice | 0-1 | book | 0.684 | 9/33 | 0.742 | Close | +0.058 | 52 |
+| hydro_dam | left | wiz2 | MonkeyApprentice | 0-0 | book | 0.800 | 4/30 | 0.816 | First | +0.016 | 66 |
+| hydro_dam | left | wiz2 | MonkeyApprentice | 0-1 | book | 0.797 | 8/30 | 0.827 | First | +0.030 | 66 |
+| hydro_dam | right | wiz2 | MonkeyApprentice | 0-0 | book | 0.793 | 7/27 | 0.812 | Strong | +0.019 | 68 |
+| hydro_dam | right | wiz2 | MonkeyApprentice | 0-1 | book | 0.813 | 5/27 | 0.825 | Last | +0.011 | 68 |
+| hydro_dam | left | wiz3 | MonkeyApprentice | 0-0 | book | 0.836 | 7/29 | 0.858 | First | +0.022 | 48 |
+| hydro_dam | left | wiz3 | MonkeyApprentice | 0-1 | book | 0.845 | 5/29 | 0.869 | Close | +0.023 | 0 |
+| hydro_dam | right | wiz3 | MonkeyApprentice | 0-0 | book | 0.832 | 9/26 | 0.854 | First | +0.022 | 48 |
+| hydro_dam | right | wiz3 | MonkeyApprentice | 0-1 | book | 0.851 | 5/26 | 0.864 | Strong | +0.012 | 63 |
+| hydro_dam | left | DartMonkey | DartMonkey | 0-0 | cov1 | 0.106 | 9/38 | 0.114 | Close | +0.008 | 0 |
+| hydro_dam | left | DartMonkey | DartMonkey | 0-1 | cov1 | 0.189 | 9/38 | 0.212 | First | +0.023 | 221 |
+| hydro_dam | right | DartMonkey | DartMonkey | 0-0 | cov1 | 0.106 | 6/36 | 0.113 | First | +0.008 | 215 |
+| hydro_dam | right | DartMonkey | DartMonkey | 0-1 | cov1 | 0.189 | 10/36 | 0.206 | First | +0.017 | 215 |
+| hydro_dam | left | TackTower | TackTower | 0-0 | cov1 | 0.102 | 4/36 | 0.113 | AnyInRange | +0.011 | 277 |
+| hydro_dam | left | TackTower | TackTower | 1-0 | cov1 | 0.128 | 5/36 | 0.131 | AnyInRange | +0.003 | 277 |
+| hydro_dam | right | TackTower | TackTower | 0-0 | cov1 | 0.106 | 3/33 | 0.113 | AnyInRange | +0.006 | 272 |
+| hydro_dam | right | TackTower | TackTower | 1-0 | cov1 | 0.144 | 1/33 | 0.144 | AnyInRange | +0.000 | 0 |
 
-- **Deterministic**: equal inline twice and inline vs a 2-worker spawn pool (`test_scores_equal_across_workers`;
-  every job is self-contained, results in job order).
-- **No timing noise**: the same candidates with the probe started 0, 7, 17, 29, 41 or 53 ticks later give
-  bit-identical scores on 5 rows (a tower holds fire until a target appears). So one start offset is enough.
-- **Spatial roughness**: the best spot of a compare row beats its legal neighbours at ±4 / ±8 px by 0.008 in the
-  median and 0.031 at p90 (`simscore.ROUGHNESS` = 0.03). Where the best beats the reference by more than 0.02,
-  169 of 186 neighbours of the best spot still beat the reference, so the preferred area is real. The exact pixel
-  inside it is not.
+## 4. The opt-in switch (for the planner owner)
 
-## 5. Limits of v1 (what the scores do not see yet)
+    python -m bloonsim.maps_ai.book build --simscore [--maps park,...] [--steps 4] [--workers 4]
 
-1. **One tower alone.** There are no other towers (synergy, a Glue in front of the damage, the chip taking the
-   wizard's spot) and no farms competing for ground. `book_sim.json` handles overlaps (§6) but not synergy. Next
-   step: score a candidate with the line's earlier towers standing (the probe state takes any `TowerSpec` list).
-2. **Sent route only.** Probes are sends, so they walk `BloonSendPath`. Natural waves are not probed, and on park
-   the natural route is the same track walked the other way. The book weights the natural route at 50%, which
-   alone can explain part of the park disagreement. Next: a natural-round probe (start round R with
-   `natural_waves="from_round"` and stop at the next round start).
-3. **Candidates come from the coverage top-k.** A spot outside the coverage top 12 is never tried. The simulated
-   best already sits 9th or lower by coverage in 28 of 80 rows, so better spots very likely lie outside the list.
-   Cheap fix: score every legal centre on an 8-px grid. That is ~550 spots x 3 probes per stage, about 1 s on 4
-   workers.
-4. **Default targeting only in the comparison.** `score_spots(targeting=...)` scores any mode. On the planted pairs,
-   Close instead of First moved the A - B gap by 0.00 to 0.09 (shipwreck at 0-2 the most), so targeting x spot
-   is worth searching. It has not been searched.
-5. **Probe set is hand-picked.** No camo or lead, the regrow rush is opt-in (§1), and MOAB starts at 3 tiers. The
-   weights (1 / 1 / 0.5 / 0.5, held 1 vs clear 0.25) have not been tuned against outcomes.
-6. **Only Bloonchipper and Monkey Apprentice have book spots.** Dart and Tack are compared with the coverage-best
-   centre. The other towers the task lists are in no loadout we store. The scorer runs on every native tower (all
-   loadout towers are native now), so add them to `simscore.COMPARE_TOWERS` when a loadout uses them.
+This writes `bloonsim/maps_ai/book_sim.json` and never touches `book.json`.
 
-## 6. The opt-in switch (for the planner owner)
+- On the given maps (default: the five competitive maps), the first 4 defence placements of the meta build are
+  picked in sequence. Each step is scored with the earlier picks standing at their chosen modes. The pick is the
+  best spot and mode summed over the step's 0-0 and first-upgrade stages.
+- The rest of the build is re-planned around the picks (`plan_layout(occupied=...)`). Every other map keeps its
+  `book.json` entry. `validate_book`: 0 problems.
+- `book_sim.json["simscore"]["picks"][map][side]` lists the steps: `ref`, `tower`, `spot`, `targeting`, summed
+  `score`, and `book_spot` / `book_score`.
+  - `book_spot` is null when the book spot overlaps an earlier pick: wiz2 on the_rift left, wiz1 on both sides of
+    shipwreck, wiz3 on offside left, shipwreck left and hydro_dam (both sides).
 
-    python -m bloonsim.maps_ai.book build --simscore [--maps park,...] [--workers 4] [--k 12]
+Nothing reads it by default. The stored lines, the scripted players and `book.json` are unchanged. To use it:
 
-This writes `bloonsim/maps_ai/book_sim.json` and never touches `book.json`. On the given maps (default: the five
-competitive maps), the first spot of each meta defence tower type (chip1, wiz1) is a simulated spot. Each spot is
-scored over the tower's 0-0 and first-upgrade stages (summed; candidates are the union of both stages' coverage
-top-12 and the book spot). The two towers must not overlap, so among each tower's ranked spots the non-overlapping
-assignment with the highest total score is taken. On shipwreck this swaps the two: the chip takes the wizard's book
-spot, and the wizard moves next to the chip's old spot. The rest of the build is re-planned around those spots by
-`plan_layout(occupied=...)`. All other maps keep their `book.json` entries. `validate_book` passes (0 problems),
-and 20 of 20 first spots moved (1,542 forks, a few seconds). `book_sim.json["simscore"]["picks"]` lists, per map /
-side / tower, the chosen spot and its summed score next to the book spot and its score.
+- `ScriptedPlayer(cfg, book=load_book(BOOK_SIM_PATH))`. `LinePlayer(line, book=...)` passes the same keyword through,
+  and `LineMixin.reset` reads the same `_book`.
+- `SearchPlayer.__init__` has no `book` keyword (`decision/player.py`, not edited here). Until it gets one, set
+  `player._book` before the match.
+- `decision/reactions.py` calls `load_book()` directly.
+- **The targeting modes are not applied by any player yet.** The `place` step would need a `SetTargeting` after the
+  placement. This is the planner owner's change: read `picks[...][k]["targeting"]`.
+- A stored line's `book_slot` indexes `book.json` spots. With `book_sim.json`, re-search the line before comparing.
 
-Nothing reads it by default. The default book, the stored lines (`decision/plans/*.json`, whose `book_slot`s index
-`book.json`) and the scripted players are unchanged. To use it:
+## 5. Limits of v2 and next steps
 
-- scripted / line players: `ScriptedPlayer(cfg, book=load_book(BOOK_SIM_PATH))`. `LinePlayer(line, book=...)`
-  passes the same keyword through to `ScriptedPlayer.__init__`, and `LineMixin.reset` reads the same `_book`, so a
-  `book_slot` then indexes the simulated book's spots of that type. `SearchPlayer.__init__` has no `book` keyword
-  (`decision/player.py`, not edited here). Until it gets one, set `player._book = load_book(BOOK_SIM_PATH)` before
-  the match starts;
-- `decision/reactions.py` (the defender's placement candidates) calls `load_book()` directly. It would need the
-  same path to stay consistent;
-- a stored line's `book_slot` choices were searched against `book.json` spots. With `book_sim.json`, slot 0 of a
-  type is a different place, so re-search the line (one map at a time, the planner owner's job) before comparing.
+1. Only the first 4 defence placements are picked. Later placements (chip2 at round 11+, wiz4) come from the
+   coverage layout around them.
+2. A line step is scored at two stages (0-0 and first upgrade), not along the whole line's upgrades. The probe
+   rounds are fixed (8, 12, 16, 18, 20) whenever the tower is bought.
+3. Standing towers in the comparison stand at their book spots. `book_sim` uses the sequential picks. Picks are
+   greedy step by step, not a joint search over the four spots.
+4. The camo probe never had spot information for the towers in our loadouts: a 0-0 / 0-1 Wizard cannot see camo,
+   and no loadout has a Ninja. The lead probe ranks Wizard spots but not 0-0 / 1-0 Chipper spots, which cannot pop
+   lead.
+5. Probe weights (1 / 1 / 0.5 / 0.5, natural 50 %, held 1 vs clear 0.25) have not been tuned against outcomes.
+6. The paired B5 evaluation (book vs `book_sim`, with the targeting modes applied) is the wave coordinator's one
+   measurement. Nothing here is a win-rate claim.
 
-## 7. Recommendation for the planner
+Recommendation: apply `book_sim.json` for chip1 together with its targeting mode (Strong). That is the largest and
+most consistent gap, and half of it needs no new spot at all: changing only the mode gains +0.075 at the book
+spot. The Wizard can stay on the book for now. Next scorer step: position mutations in `decision/planner.py`
+scored by this module (ROADMAP D10).
 
-1. **Bloonchipper first.** The book chip spot is behind the simulated best by more than the roughness on 16 of 20
-   rows (mean +0.11), the largest and most consistent gap. Try `book_sim.json` for chip1 on park and shipwreck
-   first. Those are the rows with the largest gaps (+0.17 to +0.26).
-2. **Wizard: leave the book until the scorer sees the full board.** Its book spots are within ~0.03 of the best on
-   half the rows.
-3. **Measure the switch in the wave's one evaluation, not per branch**: book vs book_sim, paired, on the five
-   competitive maps against the best-response rusher (`docs/AGENT_RULES.md` §1). No match was run on this branch.
-4. **Next scorer steps, in order**: the line's earlier towers standing in the probe (limit 1), a natural-wave probe
-   (limit 2), a full-grid candidate set (limit 3), then position mutations in `decision/planner.py` scored by this
-   module (ROADMAP D10: "searched by the planner as positions"). The fork is ~4 ms, so the planner can afford a
-   few hundred spot forks per map side offline.
-
-## 8. Reproduce
+## 6. Reproduce
 
     python -m bloonsim.maps_ai.simscore compare --workers 4 --out docs/decision/results/placement_simscore_2026-10-19.json
-    python -m bloonsim.maps_ai.simscore score the_rift left DartMonkey --seq 11      # one stage's candidates
+    python -m bloonsim.maps_ai.simscore score park left MonkeyApprentice --seq 1     # one stage, all passes
     python -m bloonsim.maps_ai.book build --simscore                                 # book_sim.json
     python -m pytest tests/maps_ai/test_simscore.py -q

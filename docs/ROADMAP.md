@@ -596,8 +596,11 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   book Bloonchipper spot is never the simulated best on the 5 competitive maps (mean gain +0.11; park ranks it
   11/13). The wizard book spots are within ~0.03 on half the rows. Planted pierce case: at equal coverage the
   parallel spot's lead grows from +0.02 (pierce 1) to +0.20 (pierce 5). Opt-in `book build --simscore` writes
-  `book_sim.json`; nothing reads it by default. Open: line's earlier towers in the probe, natural-wave probe,
-  full-grid candidates, planner position mutations, the paired B5 evaluation.
+  `book_sim.json`; nothing reads it by default. v2 (same day): the line's earlier towers stand in the probe, a
+  natural-wave probe (50 %), 8 px grid candidates, a targeting search per spot (mode stored in `book_sim.json`),
+  camo / lead probes. Chip1's book spot is behind on 19/20 rows (mean +0.17 / +0.12; Strong beats First on all
+  0-0 rows, +0.075 from the mode alone); wiz1-3 within ~0.02. Open: players applying the targeting mode, planner
+  position mutations, the paired B5 evaluation.
 - [ ] **D3 League of exploiters** (subject changed: over the full decision player, not over scripted knobs).
   Exploiters searched or trained against the current champion (lines, send timing, power use that beat it); the
   champion re-planned against a mixture of past exploiters; exploitability tracked per generation (B5); held-out maps

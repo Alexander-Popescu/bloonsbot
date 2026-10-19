@@ -109,5 +109,7 @@ line of sight, no projectile geometry, no human/pro reference. This is not good 
   match or beat the pro placements on the recorded games.
 - Status 2026-10-19 (branch `place-sim`): v1 of the simulated scorer (first bullet) is done:
   `bloonsim/maps_ai/simscore.py`, the comparison with the book in `docs/strategy/PLACEMENT_SIMSCORE_2026-10-19.md`,
-  and an opt-in `book_sim.json` (`python -m bloonsim.maps_ai.book build --simscore`). Not done yet: targeting
-  search, the other towers on the board, planner position mutations, the pro reference.
+  and an opt-in `book_sim.json` (`python -m bloonsim.maps_ai.book build --simscore`). v2: the line's earlier
+  towers on the board, natural-wave probe, 8 px grid, targeting search per spot (mode in `book_sim.json`),
+  camo / lead probes. Not done yet: a player applying the stored targeting mode, planner position mutations,
+  the pro reference.
