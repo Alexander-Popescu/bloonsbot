@@ -247,6 +247,13 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   4 -> 3 (one through `kill_pending`, sent at the payout).
   Open: the kill thinks still follow the 3 s period between events; the kills the finder found in that match did
   not kill the real opponent (fork vs real disagreement, not investigated here).
+  Status 2026-10-19 (`dec-robust`, DESIGN.md "Defender model"): the defender's income reaction chooses each second
+  between cheap upgrades, the dearest affordable upgrades and a placement of its loadout's cheapest useful tower
+  (book / coverage spot, `reactions.placement_candidates`) by one lookahead sub-fork per option
+  (`kill_defender_forks` 3, counted in the budget); robust = kills the joint reactions and the income model without
+  the eco sell; the defender reacts after the dataset's p10 reaction delay (hand-set 72 ticks), recorded per verdict.
+  On replays of the DIAG_BR games all 3 sent kills that cost br nothing (and all 7 robust kill thinks) are fragile
+  under the model; a planted lone-BFB board flips robust -> fragile only with the lookahead's placement.
 - [ ] **B4b Belief rewrite** (subject widened; branch `dec-belief`; `belief.py`). Opponent cash as an interval from
   the exact income model (payout ticks, eco, farms, banks and interest, village discounts), tightened by observed
   spending (towers, upgrades, sells) and inferred sends (bloons appearing on our track); powers and cooldowns from
@@ -334,6 +341,25 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   the hidden-cash estimate (a planted 24 x GreenGroup1 rush mid-eco: 1642 vs the old 549, true 1148); the regime
   (`eco` / `banking:<p>`) is in every vulnerability trace row, and a switch to `banking` makes the check due at once
   (it is part of the threat skip signature).
+  Status 2026-10-19 (`dec-robust`, DESIGN.md "Verdicts robust to what the opponent controls"): a hold must hold at
+  every start offset (`threat_start_offsets` 0 / 6 / 18 / 36 ticks; offset forks only after a hold, the worst offset
+  is the plan's outcome, unforked offsets make the plan unjudged); the threat budgets x `threat_offset_budget` 2.5.
+  Exhaustive thinks on the B3 boards: 3-7x the forks, 2-8 of 12 one-tick holds break at a later start; the verdict
+  cache's threat mismatch rate 10-27 % -> 0-11 %; Park search vs meta (seed 1, 8 workers): dead at round 19 with
+  one start tick, 150 lives at round 22 with the offsets, 13.9 -> 41.5 forks per threat think, latency p50 0.12-0.16
+  -> 0.65 s, p95 0.55-0.81 -> 2.05 s. The planner's `checkpoint_check` keeps one start tick (its stored
+  lines; `find_vulnerabilities` defaults to `(0,)`) until its owner adopts the offsets.
+  Status 2026-10-19 (`dec-powers`, DIAG_BR fixes 1, 2, 8; DESIGN.md "Power scarcity, eco stream in forks, lattice
+  coverage"): an armed set's powers fire only on the judged rush (power gate: a rush-class wave or the window price
+  at max($250, half the plan)); a scarcity price puts every set without a power use first; before round 17 the last
+  2 uses of each power go only to a lethal plan; the opponent's observed eco stream is replayed in every fork (fork
+  == match on a scripted eco + rush test, B3 acceptance unchanged; the horizon counts the eco queue time); the
+  minimal MOAB / BFB / ZOMG plans (with and without boost) are always judged. Parameters in `bounds.json`
+  `power_policy` (live player only; the planner's judge unchanged). Measured with the diagnosis tooling (DIAG_BR
+  status): fix 1 on its ten games 1 -> 3 wins, Tower Boost rounds before r17 2.2 -> 1.0; all three on a stopped
+  partial sample of 15 games (before the dec-robust merge) 5 -> 3 wins (pair Elo -47, interval across zero), the
+  never-looked losses now judged and unaffordable (class c). Open: class c remains the loss mode (over-defence
+  before r15, counter-rush race: DIAG_BR fixes 5, 6); the bot still dies at r19-22 with power uses left.
 - [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)
@@ -567,6 +593,14 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   reaction delays become the reaction-delay model of the opponent in B8. Done when: the test set is in the repo, B8
   and B9 agree with the replayed outcome on every position the sim reproduces, and the disagreements are listed with
   their cause. Depends on: D5, B8, B9.
+- [ ] **D10 Tower placements tuned correctly** (user request 2026-10-19, `docs/backlog/FEATURE_QUEUE.md` §5).
+  Placements are "extremely important in high level play due to tower specific behaviors such as piercing bloons
+  into the direction of the track in parallel". Today's spots are a path-coverage heuristic (`maps_ai/spots.py`
+  book). Spots are to be scored by simulated damage per tower type, upgrade path and targeting mode against the
+  sends that matter (projectile geometry from the real engine, not a range circle), searched by the planner as
+  positions (not only book slots), and checked against the recorded human placements (D5) per map / side. Done
+  when: searched spots beat the book spots in the paired B5 evaluation on every competitive map and match or beat
+  the pro placements on the recorded games. Depends on: C4, B10; D5 for the pro reference.
 - [ ] **D3 League of exploiters** (subject changed: over the full decision player, not over scripted knobs).
   Exploiters searched or trained against the current champion (lines, send timing, power use that beat it); the
   champion re-planned against a mixture of past exploiters; exploitability tracked per generation (B5); held-out maps

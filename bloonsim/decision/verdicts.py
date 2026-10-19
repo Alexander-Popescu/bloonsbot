@@ -205,10 +205,14 @@ def opp_boost_key(belief: Any, tick: int, power: str, slack_s: float) -> tuple |
 def threat_signature(obs: "Observation", *, opp_activations: Sequence[tuple[int, str]], opp_cash: float,
                      opp_income: float, own_cash: float, waves_seen: int, policy_state: tuple, tolerance: int,
                      allowance: int, buckets: Buckets, need: float | None = None,
-                     opp_boost: tuple | None = None, regime: str = "") -> Signature:
+                     opp_boost: tuple | None = None, regime: str = "", offsets: Any = (0,)) -> Signature:
     """The dependency signature of a threat verdict (module docstring). ``waves_seen``: opponent waves seen on our
     track so far (:meth:`VerdictCache.observe`); ``policy_state``: :func:`policy_key` of our reaction policy;
-    ``need``: :func:`cash_need` of the armed set; ``opp_boost``: :func:`opp_boost_key`."""
+    ``need``: :func:`cash_need` of the armed set; ``opp_boost``: :func:`opp_boost_key`; ``offsets``: the start
+    offsets a verdict is judged over (``SearchConfig.threat_start_offsets``; a verdict judged over other offsets
+    answers another question)."""
+    from bloonsim.decision.vulnfinder import parse_offsets
+
     hard = (("round", int(obs.round)), ("phase", str(obs.round_phase)),
             ("own_board", board_key(obs.my_board.towers)), ("own_lives", obs.me.lives),
             ("own_powers", powers_key(obs.me.powers, buckets.ready_slack_s)),
@@ -216,7 +220,8 @@ def threat_signature(obs: "Observation", *, opp_activations: Sequence[tuple[int,
             ("opp_boost", opp_boost), ("regime", str(regime)),
             ("own_cash", own_cash_field(own_cash, need, buckets.own_cash)),
             ("waves", int(waves_seen)), ("own_queue", queue_key(obs.my_board.incoming_sends)),
-            ("policy", tuple(policy_state)), ("tolerance", int(tolerance)), ("allowance", int(allowance)))
+            ("policy", tuple(policy_state)), ("tolerance", int(tolerance)), ("allowance", int(allowance)),
+            ("offsets", parse_offsets(offsets)))
     soft = (("tick", int(obs.tick)), ("own_cash", round(float(own_cash), 2)), ("opp_cash", round(float(opp_cash), 2)),
             ("opp_income", round(float(opp_income), 2)),
             ("opp_cash_band", log_bucket(opp_cash, buckets.opp_cash)),
@@ -419,6 +424,8 @@ class ForkParams:
     gate: int = 0
     robust: bool = True
     set_spends: bool = False  # the armed set has a reaction that spends our cash (buy / sell_buy)
+    #: start offsets a threat verdict is judged over (``vulnfinder`` "Start offsets"; (0,) = one start tick)
+    offsets: tuple[int, ...] = (0,)
 
     def kill_finder(self, state: "MatchState", gd: "GameData", executor: Any = None) -> Any:
         from bloonsim.decision.killfinder import KillFinder
@@ -442,14 +449,45 @@ def kill_jobs_class(kf: Any, plan: "RushPlan", robust: bool) -> tuple[str, Any, 
     nr = kf.fork(kf.kill_job(plan))
     rx = None
     if nr.verdict == "kill" and robust and kf.reactions:
-        rx = kf.fork(kf.kill_job(plan, kf.reactions, leak_hint=nr.leak_tick))
+        for rs in kf.robust_sets():  # every robustness set must still kill (killfinder "Defender model")
+            rx = kf.fork(kf.kill_job(plan, rs, leak_hint=nr.leak_tick))
+            if rx.verdict != "kill":
+                break
     return kill_class(nr, rx, robust and bool(kf.reactions)), nr, rx
 
 
+def threat_job(vf: Any, plan: "RushPlan", params: ForkParams, offset: int = 0) -> Any:
+    """The fork job of ``plan`` started ``offset`` ticks later under the armed set (``params``)."""
+    from bloonsim.decision.vulnfinder import shift_plan
+
+    return vf.vuln_job(shift_plan(plan, offset), params.policy.fork_copy() if params.policy is not None else None,
+                       set_key=params.set_key, allowance=params.allowance)
+
+
 def threat_job_class(vf: Any, plan: "RushPlan", params: ForkParams) -> tuple[str, Any]:
-    o = vf.fork(vf.vuln_job(plan, params.policy.fork_copy() if params.policy is not None else None,
-                            set_key=params.set_key, allowance=params.allowance))
-    return str(o.verdict), o
+    """Fork ``plan`` the way :func:`.vulnfinder.find_vulnerabilities` judges it under one set: offset 0, then, if it
+    held, every other start offset of ``params.offsets`` until one does not hold. Returns (verdict, the worst
+    run's outcome: a failing offset, else the hold losing the most lives; ``offset`` / ``offsets`` set). A started
+    task completes its verdict (every offset), as an escalation does."""
+    from dataclasses import replace as _replace
+
+    o = vf.fork(threat_job(vf, plan, params))
+    if not o.held or not plan.sends or len(params.offsets) <= 1:
+        return str(o.verdict), o
+    worst, runs = o, [(0, o.verdict, o.lives_lost)]
+    for k in params.offsets:
+        if k <= 0:
+            continue
+        r = vf.fork(threat_job(vf, plan, params, k))
+        r.offset = int(k)
+        runs.append((int(k), r.verdict, r.lives_lost))
+        if not r.held:
+            worst = r
+            break
+        if r.lives_lost > worst.lives_lost:
+            worst = r
+    worst = _replace(worst, offsets=tuple(runs))
+    return str(worst.verdict), worst
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -845,14 +883,23 @@ class VerdictCache:
 
         try:
             if kf is not None:
-                kf.followups = (lambda job, rec: [kf.kill_job(job.plan, kf.reactions, leak_hint=rec.leak_tick)]
+                kf.followups = (lambda job, rec: [kf.kill_job(job.plan, rs, leak_hint=rec.leak_tick)
+                                                  for rs in kf.robust_sets()]
                                 if (not job.reactions and rec.verdict == "kill" and params.robust and kf.reactions)
                                 else [])
                 kf.prefetch([kf.kill_job(t.plan) for t in tasks[:max_forks] if t.kind == KILL])
             if vf is not None:
-                vf.prefetch([vf.vuln_job(t.plan, params.policy.fork_copy() if params.policy is not None else None,
-                                         set_key=params.set_key, allowance=params.allowance)
-                             for t in tasks[:max_forks] if t.kind == THREAT])
+                firsts = {t.plan.key: t.plan for t in tasks if t.kind == THREAT and t.plan.sends}
+
+                def vfollow(job: Any, rec: Any) -> list[Any]:  # a hold at offset 0: its other start offsets next
+                    p0 = firsts.get(job.plan.key) if job.plan is not None else None
+                    if (p0 is None or not rec.held or job.escalation or len(params.offsets) <= 1
+                            or job.plan.purchase_ticks != p0.purchase_ticks):
+                        return []
+                    return [threat_job(vf, p0, params, k) for k in params.offsets if k > 0]
+
+                vf.followups = vfollow
+                vf.prefetch([threat_job(vf, t.plan, params) for t in tasks[:max_forks] if t.kind == THREAT])
             for t in tasks:
                 f, k = spent()
                 if f >= max_forks or (max_ticks is not None and k >= max_ticks):
@@ -908,6 +955,8 @@ class VerdictCache:
                 continue
             for o in (v.base, v.outcome):
                 if o is None or o.verdict == "pending" or o.set_key not in ("none", armed_key):
+                    continue
+                if not getattr(o, "complete", True):  # held at offset 0, start offsets unforked: no verdict yet
                     continue
                 key = self.threat_key(v.plan.key, o.set_key, gate)
                 self.put(Verdict(THREAT, key, v.plan, str(o.verdict), int(tick), int(ready), sig,

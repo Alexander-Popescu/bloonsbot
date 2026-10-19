@@ -153,6 +153,75 @@ def sell_buy_actions(ms: "MatchState", gd: "GameData", side: int, *, eco_types: 
     return sells, ups
 
 
+_PLACE_PLANNERS: dict[tuple[str, str, tuple[str, ...], float], Any] = {}
+
+
+def _place_planner(gd: "GameData", map_name: str, map_side: str, types: tuple[str, ...], grid_step: float) -> Any:
+    """The coverage :class:`~bloonsim.players.scripted.SpotPlanner` of ``map_side`` for ``types`` (cached: the mask
+    tests and coverage maps are per map side and tower type)."""
+    key = (map_name, map_side, types, float(grid_step))
+    sp = _PLACE_PLANNERS.get(key)
+    if sp is None:
+        from bloonsim.players.scripted import FieldGeometry, SpotPlanner
+
+        sp = _PLACE_PLANNERS[key] = SpotPlanner(FieldGeometry.from_game_data(gd, map_name, map_side, types),
+                                                grid_step)
+    return sp
+
+
+def placement_candidates(ms: "MatchState", gd: "GameData", side: int, towers: Sequence[str], *,
+                         eco_types: Iterable[str] = ECO_TOWERS, grid_step: float = 8.0, book: Any = None,
+                         max_types: int = 1) -> list[tuple[float, Any]]:
+    """``(price, PlaceTower)`` of a new attack tower on ``side``'s board, cheapest type first (at most ``max_types``
+    types): the "new tower at the best coverage spot" defence candidate of ``SearchPlayer._defence_candidates``,
+    built from a state for either side. ``towers``: the side's loadout (eco types and towers without a targeting
+    range are not "useful"). The spot is the first free book spot of that type (``maps_ai/book.json``,
+    ``book``: a loaded book, default the shipped one), else the free spot of best path coverage within the type's
+    range (``SpotPlanner.choose(..., "coverage", ...)``); a type with no free valid spot is skipped."""
+    from bloonsim.match.actions import PlaceTower
+    from bloonsim.players.scripted import _tower_range, footprint_for
+
+    sd = ms.sides[side]
+    eco = set(eco_types)
+    pm = float(gd.rules.price_modifier)
+    useful = []
+    for t in dict.fromkeys(towers):
+        if t in eco or t not in gd.towers:
+            continue
+        rng = _tower_range(gd, t)
+        if rng <= 0.0:
+            continue
+        useful.append((float(gd.towers[t].base_cost) * pm, t, rng))
+    useful.sort()
+    if not useful:
+        return []
+    types = tuple(sorted(t for _, t, _ in useful))
+    sp = _place_planner(gd, sd.map_name, sd.map_side, types, grid_step)
+    occupied = [(sp.geom.footprints.get(x.type_name) or footprint_for(gd, x.type_name), (float(x.x), float(x.y)))
+                for x in sd.towers.values() if x.kind == "tower" and x.type_name in gd.towers]
+    if book is None:
+        from bloonsim.maps_ai.book import load_book
+
+        book = load_book()
+    from bloonsim.maps_ai.book import side_spots
+
+    spots = side_spots(book, sd.map_name, sd.map_side)
+    out: list[tuple[float, Any]] = []
+    for price, t, rng in useful:
+        if len(out) >= max_types:
+            break
+        p = None
+        for b in spots.get(t, ()):
+            if sp.geom.allows(t, b[0], b[1]) and sp.is_free(t, b, occupied):
+                p = b
+                break
+        if p is None:
+            p = sp.choose(t, "coverage", rng, occupied)
+        if p is not None:
+            out.append((price, PlaceTower(t, float(p[0]), float(p[1]))))
+    return out
+
+
 def power_ready_tick(ms: "MatchState", gd: "GameData", side: int, power: str) -> int:
     """First tick ``side``'s ``power`` is ready (its tracker accumulates float32 dt every tick)."""
     from bloonsim.constants import DT

@@ -640,6 +640,29 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             st["ran_sell"] += 1
         return res_gate
 
+    def _offset_budget(self) -> float:
+        """The threat budgets' multiplier: ``threat_offset_budget`` when the start offsets go beyond 0, else 1."""
+        from bloonsim.decision.vulnfinder import parse_offsets
+
+        cfg = self.scfg
+        return float(cfg.threat_offset_budget) if len(parse_offsets(cfg.threat_start_offsets)) > 1 else 1.0
+
+    def _defender_model(self, obs: "Observation") -> dict[str, Any]:
+        """The kill finder's defender model (DESIGN.md "Defender model"): its reaction delay (the dataset's
+        ``kill_defender_delay_q`` quantile, else the hand-set one), placements and lookahead budget, and its loadout
+        from the Observation (the loadout when visible, else the tower types seen on their board: B4a)."""
+        from bloonsim.decision.killfinder import defender_delay
+
+        cfg = self.scfg
+        delay = 0
+        if cfg.kill_defender_delay_q >= 0:
+            delay, _ = defender_delay(self.priors, cfg.kill_defender_delay_q)
+        towers = obs.opponent.loadout_towers
+        if towers is None:
+            towers = tuple(sorted({t.type_name for t in (obs.opponent_board.towers or ())}))
+        return dict(reaction_delay=int(delay), places=bool(cfg.kill_defender_places),
+                    defender_forks=int(cfg.kill_defender_forks), defender_towers=tuple(towers))
+
     def _kill_finder_think(self, obs: "Observation", belief: Any, cash: float, gate: Any = None) -> Any:
         """The kill check on the rush lattice and the exact kill finder (``SearchConfig.kill_finder``): every
         affordable plan at our round against the opponent's board in the belief, their reactions modelled from
@@ -672,7 +695,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         res = find_kill(belief, 1 - me, plans, bud, gd=gd, sim_s=cfg.kill_sim_s, lives_margin=cfg.kill_finder_margin,
                         reactions=reactions, assume_ready=cfg.kill_finder_assume_ready,
                         strip_attacker=cfg.strip_other, expand=lat.siblings, executor=self._forks,
-                        escalate=cfg.fork_escalate,
+                        escalate=cfg.fork_escalate, **self._defender_model(obs),
                         attacker_cash=gate.attacker_cash if gate is not None else None)  # our true cash: own pending
         # purchases are in the belief and pay in the fork; the lattice plans with what is left of the cash (plus
         # the eco towers' sell value for a gate's sell-funded plans)
@@ -940,7 +963,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         common = dict(gd=gd, opp_cash=opp_cash, sim_s=sim_s, armed_from=obs.tick + latency,
                       next_decision=obs.tick + period, period=period, stamp_delay=cfg.react_stamp_ticks,
                       strip_attacker=cfg.strip_other)
-        forks, ticks = self._cycle.grant(max(1, cfg.vuln_forks), cfg.vuln_ticks if cfg.vuln_ticks > 0 else None)
+        mult = self._offset_budget()
+        forks, ticks = self._cycle.grant(max(1, int(round(cfg.vuln_forks * mult))),
+                                         int(round(cfg.vuln_ticks * mult)) if cfg.vuln_ticks > 0 else None)
         bud = VulnBudget(max_forks=forks, max_ticks=ticks, max_pairs=cfg.vuln_reaction_pairs,
                          baseline=event is None)
         if event is not None:
@@ -953,14 +978,16 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if event is not None and not survive and self._last_baseline is not None:
             # M1: the last periodic baseline's natural leaks from now on, relative to this think (each plan is
             # allowed those before its horizon ends; the flat allowance stays the fallback)
-            t0, lk = self._last_baseline
-            before = max((n for t, n in lk if t0 + t < obs.tick), default=0)
-            leaks = tuple((t0 + t - obs.tick, n - before) for t, n in lk if t0 + t >= obs.tick)
+            # (b0, not t0: t0 is the think's wall-clock start; reusing it made the event thinks' wall_s a tick count)
+            b0, lk = self._last_baseline
+            before = max((n for t, n in lk if b0 + t < obs.tick), default=0)
+            leaks = tuple((b0 + t - obs.tick, n - before) for t, n in lk if b0 + t >= obs.tick)
         try:
             rep = find_vulnerabilities(belief, me, plans, self.reactions, bud, tolerance=tol, candidates=cands,
                                        default_armed=default, gate_frac=cfg.react_gate_frac, executor=self._forks,
                                        escalate=cfg.fork_escalate, forker=forker, live_armed=survive,
-                                       baseline_leaks=leaks, **self._trigger_args(obs, event, plans), **common)
+                                       baseline_leaks=leaks, start_offsets=cfg.threat_start_offsets,
+                                       **self._trigger_args(obs, event, plans), **common)
         finally:
             if forker is not None:
                 forker.close()
@@ -1203,7 +1230,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                          tolerance=self._tolerance(obs), allowance=self._last_baseline_lost,
                                          buckets=b, need=cash_need(self.reactions, obs),
                                          opp_boost=opp_boost_key(m, obs.tick, self.cfg.power_names.bloon_boost,
-                                                                 b.ready_slack_s), regime=regime)}
+                                                                 b.ready_slack_s), regime=regime,
+                                         offsets=cfg.threat_start_offsets)}
 
     def _fork_params(self, obs: "Observation") -> Any:
         """The forks of this decision, built exactly as the thinks build theirs (``_kill_finder_think``,
@@ -1211,6 +1239,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         from bloonsim.decision.bounds import live_cash
         from bloonsim.decision.reactions import reaction_set_key
         from bloonsim.decision.verdicts import CASH_REACTIONS, ForkParams
+        from bloonsim.decision.vulnfinder import parse_offsets
 
         cfg = self.scfg
         period = max(1, int(self._dec_period))
@@ -1220,14 +1249,15 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             kill=dict(sim_s=cfg.kill_sim_s, lives_margin=cfg.kill_finder_margin,
                       reactions=tuple(r.strip() for r in cfg.kill_finder_reactions.split(",") if r.strip()),
                       assume_ready=cfg.kill_finder_assume_ready, strip_attacker=cfg.strip_other,
-                      escalate=cfg.fork_escalate),
+                      escalate=cfg.fork_escalate, **self._defender_model(obs)),
             vuln=dict(sim_s=cfg.threat_sim_s, attacker_cash=live_cash(self.model, cfg) if self.model else None,
                       tolerance=self._tolerance(obs), next_decision=obs.tick + period, period=period,
                       stamp_delay=cfg.react_stamp_ticks, strip_attacker=cfg.strip_other, escalate=cfg.fork_escalate),
             allowance=int(self._last_baseline_lost), policy=pol.fork_copy() if pol is not None else None,
             set_key=reaction_set_key(pol.armed) if pol is not None else "none",
             gate=int(round(float(pol.gate_rbe))) if pol is not None else 0, robust=bool(cfg.kill_finder_robust),
-            set_spends=pol is not None and any(r.kind in CASH_REACTIONS for r in pol.armed))
+            set_spends=pol is not None and any(r.kind in CASH_REACTIONS for r in pol.armed),
+            offsets=parse_offsets(cfg.threat_start_offsets))
 
     def _vc_kill_lattice(self, obs: "Observation", belief: Any, cash: float) -> tuple[Any, list[Any]]:
         """Our kill lattice now (``_kill_finder_think``'s) and its plans in prior order (re-enumerated only when the
@@ -1856,13 +1886,14 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 from bloonsim.decision.vulnfinder import checkpoint_judge
 
                 judge = checkpoint_judge(self._gd_(), obs.player, self.reactions, belief=self.model,
-                                         max_forks=cfg.checkpoint_vuln_forks, tolerance_frac=cfg.vuln_tolerance_frac,
+                                         max_forks=max(1, int(round(cfg.checkpoint_vuln_forks * self._offset_budget()))),
+                                         tolerance_frac=cfg.vuln_tolerance_frac,
                                          sim_s=cfg.threat_sim_s, period=max(1, int(self._dec_period)),
                                          spacing_options=cfg.vuln_spacings,
                                          default_armed=tuple(k for k in cfg.react_default.split(",") if k),
                                          executor=self._forks,
                                          tolerance_fn=lambda rnd, lives: vuln_tolerance(cfg, rnd, lives),
-                                         boost=boost_mode(cfg))
+                                         boost=boost_mode(cfg), start_offsets=cfg.threat_start_offsets)
             self._checkpoints = reserve_schedule(
                 self.model, self._cp_plan, state=belief, horizon_rounds=cfg.checkpoint_horizon_rounds,
                 next_round_in=obs.next_round_in, evaluate=True, executor=self._executor,

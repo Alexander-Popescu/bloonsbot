@@ -1,0 +1,496 @@
+{
+ "date": "2026-10-19",
+ "branch": "dec-robust",
+ "note": "tools/bench_robust.py boards (one threat think, 12-plan lattice at 1500 $, tolerance 15; offsets 'one' = (0,), 'offsets' = (0, 6, 18, 36); boards run before the tick-aware phase-1 reserve) and match (search vs meta, Park, seed 1, to r22, 8 workers; threat wall_s = think latency; offset_forks counted in vuln_trace, capped at vuln_trace_max 4000)",
+ "boards": {
+  "base": {
+   "24": {
+    "one": {
+     "forks": 19,
+     "ticks": 57598,
+     "wall_s": 0.28,
+     "status": "safe",
+     "armed": "Boost",
+     "failing": 0,
+     "unjudged": 0,
+     "offset_forks": 0
+    },
+    "offsets": {
+     "forks": 16,
+     "ticks": 61637,
+     "wall_s": 0.28,
+     "status": "unsafe",
+     "armed": "none",
+     "failing": 3,
+     "unjudged": 9,
+     "offset_forks": 11
+    },
+    "changed": {
+     "12xBlackSpaced1+17xPinkSpaced1|allout|boost:first": [
+      "held",
+      null
+     ],
+     "12xBlackSpaced1+4xLeadSpaced1+r|allout|boost:first": [
+      "held",
+      null
+     ],
+     "12xBlackSpaced1+8xLeadSpaced1|allout|boost:first": [
+      "held",
+      null
+     ],
+     "16xPinkGroup1|allout|boost:first": [
+      "held",
+      null
+     ],
+     "18xBlackSpaced1+2xLeadSpaced1+r|allout|boost:first": [
+      "held",
+      "broken"
+     ],
+     "18xBlackSpaced1+4xLeadSpaced1|allout|boost:first": [
+      "held",
+      "broken"
+     ],
+     "18xBlackSpaced1+8xPinkSpaced1|allout|boost:first": [
+      "held",
+      null
+     ],
+     "25xBlackSpaced1|allout|boost:first": [
+      "held",
+      "broken"
+     ],
+     "6xBlackSpaced1+12xLeadSpaced1|allout|boost:first": [
+      "held",
+      null
+     ],
+     "9xWhiteSpaced1+r|allout": [
+      "held",
+      null
+     ],
+     "9xWhiteSpaced1+r|allout|boost:first": [
+      "held",
+      null
+     ]
+    }
+   },
+   "exhaustive": {
+    "one": {
+     "forks": 19,
+     "ticks": 57598,
+     "wall_s": 0.28,
+     "status": "safe",
+     "armed": "Boost",
+     "failing": 0,
+     "unjudged": 0,
+     "offset_forks": 0
+    },
+    "offsets": {
+     "forks": 138,
+     "ticks": 446417,
+     "wall_s": 2.35,
+     "status": "unsafe",
+     "armed": "Boost+RedHotSpikes+target:Strong",
+     "failing": 8,
+     "unjudged": 0,
+     "offset_forks": 86
+    },
+    "changed": {
+     "12xBlackSpaced1+17xPinkSpaced1|allout|boost:first": [
+      "held",
+      "broken"
+     ],
+     "12xBlackSpaced1+8xLeadSpaced1|allout|boost:first": [
+      "held",
+      "broken"
+     ],
+     "18xBlackSpaced1+2xLeadSpaced1+r|allout|boost:first": [
+      "held",
+      "broken"
+     ],
+     "18xBlackSpaced1+4xLeadSpaced1|allout|boost:first": [
+      "held",
+      "broken"
+     ],
+     "18xBlackSpaced1+8xPinkSpaced1|allout|boost:first": [
+      "held",
+      "broken"
+     ],
+     "25xBlackSpaced1|allout|boost:first": [
+      "held",
+      "broken"
+     ],
+     "9xWhiteSpaced1+r|allout": [
+      "held",
+      "broken"
+     ],
+     "9xWhiteSpaced1+r|allout|boost:first": [
+      "held",
+      "broken"
+     ]
+    }
+   }
+  },
+  "rhs": {
+   "24": {
+    "one": {
+     "forks": 19,
+     "ticks": 55453,
+     "wall_s": 0.27,
+     "status": "unsafe",
+     "armed": "RedHotSpikes",
+     "failing": 1,
+     "unjudged": 0,
+     "offset_forks": 0
+    },
+    "offsets": {
+     "forks": 16,
+     "ticks": 61637,
+     "wall_s": 0.28,
+     "status": "unsafe",
+     "armed": "none",
+     "failing": 3,
+     "unjudged": 9,
+     "offset_forks": 11
+    },
+    "changed": {
+     "12xBlackSpaced1+17xPinkSpaced1|allout|boost:first": [
+      "held",
+      null
+     ],
+     "12xBlackSpaced1+4xLeadSpaced1+r|allout|boost:first": [
+      "held",
+      null
+     ],
+     "12xBlackSpaced1+8xLeadSpaced1|allout|boost:first": [
+      "held",
+      null
+     ],
+     "16xPinkGroup1|allout|boost:first": [
+      "held",
+      null
+     ],
+     "18xBlackSpaced1+2xLeadSpaced1+r|allout|boost:first": [
+      "held",
+      "broken"
+     ],
+     "18xBlackSpaced1+4xLeadSpaced1|allout|boost:first": [
+      "held",
+      "broken"
+     ],
+     "18xBlackSpaced1+8xPinkSpaced1|allout|boost:first": [
+      "held",
+      null
+     ],
+     "25xBlackSpaced1|allout|boost:first": [
+      "held",
+      "broken"
+     ],
+     "6xBlackSpaced1+12xLeadSpaced1|allout|boost:first": [
+      "held",
+      null
+     ],
+     "9xWhiteSpaced1+r|allout": [
+      "held",
+      null
+     ],
+     "9xWhiteSpaced1+r|allout|boost:first": [
+      "broken",
+      null
+     ]
+    }
+   },
+   "exhaustive": {
+    "one": {
+     "forks": 19,
+     "ticks": 55453,
+     "wall_s": 0.27,
+     "status": "unsafe",
+     "armed": "RedHotSpikes",
+     "failing": 1,
+     "unjudged": 0,
+     "offset_forks": 0
+    },
+    "offsets": {
+     "forks": 90,
+     "ticks": 285651,
+     "wall_s": 1.44,
+     "status": "unsafe",
+     "armed": "RedHotSpikes",
+     "failing": 3,
+     "unjudged": 0,
+     "offset_forks": 50
+    },
+    "changed": {
+     "12xBlackSpaced1+4xLeadSpaced1+r|allout|boost:first": [
+      "held",
+      "broken"
+     ],
+     "9xWhiteSpaced1+r|allout": [
+      "held",
+      "broken"
+     ]
+    }
+   }
+  },
+  "farms": {
+   "24": {
+    "one": {
+     "forks": 20,
+     "ticks": 63198,
+     "wall_s": 0.32,
+     "status": "unsafe",
+     "armed": "sell_buy",
+     "failing": 1,
+     "unjudged": 0,
+     "offset_forks": 0
+    },
+    "offsets": {
+     "forks": 14,
+     "ticks": 60270,
+     "wall_s": 0.28,
+     "status": "unresolved",
+     "armed": "none",
+     "failing": 0,
+     "unjudged": 9,
+     "offset_forks": 9
+    },
+    "changed": {
+     "12xBlackSpaced1+17xPinkSpaced1|allout|boost:first": [
+      "held",
+      null
+     ],
+     "12xBlackSpaced1+4xLeadSpaced1+r|allout|boost:first": [
+      "held",
+      null
+     ],
+     "12xBlackSpaced1+8xLeadSpaced1|allout|boost:first": [
+      "held",
+      null
+     ],
+     "16xPinkGroup1|allout|boost:first": [
+      "held",
+      null
+     ],
+     "18xBlackSpaced1+8xPinkSpaced1|allout|boost:first": [
+      "held",
+      null
+     ],
+     "6xBlackSpaced1+12xLeadSpaced1|allout|boost:first": [
+      "held",
+      null
+     ],
+     "9xWhiteSpaced1+r|allout": [
+      "held",
+      null
+     ],
+     "9xWhiteSpaced1+r|allout|boost:first": [
+      "broken",
+      null
+     ]
+    }
+   },
+   "exhaustive": {
+    "one": {
+     "forks": 31,
+     "ticks": 100504,
+     "wall_s": 0.55,
+     "status": "unsafe",
+     "armed": "target:Strong+sell_buy",
+     "failing": 4,
+     "unjudged": 0,
+     "offset_forks": 0
+    },
+    "offsets": {
+     "forks": 92,
+     "ticks": 331263,
+     "wall_s": 1.82,
+     "status": "unsafe",
+     "armed": "sell_buy+target:Strong",
+     "failing": 7,
+     "unjudged": 0,
+     "offset_forks": 56
+    },
+    "changed": {
+     "12xBlackSpaced1+8xLeadSpaced1|allout|boost:first": [
+      "held",
+      "broken"
+     ],
+     "18xBlackSpaced1+4xLeadSpaced1|allout|boost:first": [
+      "held",
+      "broken"
+     ],
+     "18xBlackSpaced1+8xPinkSpaced1|allout|boost:first": [
+      "held",
+      "broken"
+     ]
+    }
+   }
+  }
+ },
+ "matches": [
+  {
+   "preset": "default,threat_start_offsets=0,kill_defender_places=0,kill_defender_delay_q=-1,kill_defender_forks=0",
+   "workers": 8,
+   "wall_s": 61.2,
+   "result": {
+    "winner": 1,
+    "reason": "lives",
+    "round": 19,
+    "lives": [
+     0,
+     150
+    ]
+   },
+   "threat": {
+    "thinks": 100,
+    "forks_mean": 13.89,
+    "forks_max": 24,
+    "ticks_mean": 36736,
+    "wall_mean": 0.288,
+    "wall_p50": 0.164,
+    "wall_p95": 0.81,
+    "wall_max": 1.163,
+    "outcomes": {
+     "armed": 100
+    },
+    "offset_forks": 0,
+    "trace_forks": 1388
+   },
+   "kill": {
+    "thinks": 124,
+    "forks_mean": 16.8,
+    "wall_mean": 0.155,
+    "verdicts": {
+     "none": 116,
+     "fragile": 8
+    },
+    "gate": {
+     "due": 127,
+     "ran": 124,
+     "ran_event": 18,
+     "ran_sell": 0,
+     "skipped": {
+      "known_fail": 3
+     },
+     "found": 0,
+     "sent": 0,
+     "sent_sell": 0,
+     "pending": 0,
+     "pending_sent": 0,
+     "pending_dropped": 0
+    }
+   },
+   "sent_kills": [],
+   "orders": []
+  },
+  {
+   "preset": "default,threat_start_offsets=0",
+   "workers": 8,
+   "wall_s": 49.5,
+   "result": {
+    "winner": 1,
+    "reason": "lives",
+    "round": 19,
+    "lives": [
+     0,
+     150
+    ]
+   },
+   "threat": {
+    "thinks": 100,
+    "forks_mean": 13.89,
+    "forks_max": 24,
+    "ticks_mean": 36736,
+    "wall_mean": 0.207,
+    "wall_p50": 0.117,
+    "wall_p95": 0.549,
+    "wall_max": 0.731,
+    "outcomes": {
+     "armed": 100
+    },
+    "offset_forks": 0,
+    "trace_forks": 1388
+   },
+   "kill": {
+    "thinks": 124,
+    "forks_mean": 17.02,
+    "wall_mean": 0.131,
+    "verdicts": {
+     "none": 116,
+     "fragile": 8
+    },
+    "gate": {
+     "due": 127,
+     "ran": 124,
+     "ran_event": 18,
+     "ran_sell": 0,
+     "skipped": {
+      "known_fail": 3
+     },
+     "found": 0,
+     "sent": 0,
+     "sent_sell": 0,
+     "pending": 0,
+     "pending_sent": 0,
+     "pending_dropped": 0
+    }
+   },
+   "sent_kills": [],
+   "orders": []
+  },
+  {
+   "preset": "default",
+   "workers": 8,
+   "wall_s": 146.5,
+   "result": {
+    "winner": null,
+    "reason": "limit",
+    "round": 23,
+    "lives": [
+     150,
+     150
+    ]
+   },
+   "threat": {
+    "thinks": 121,
+    "forks_mean": 41.45,
+    "forks_max": 60,
+    "ticks_mean": 114682,
+    "wall_mean": 0.853,
+    "wall_p50": 0.65,
+    "wall_p95": 2.046,
+    "wall_max": 2.461,
+    "outcomes": {
+     "armed": 121
+    },
+    "offset_forks": 2419,
+    "trace_forks": 4000
+   },
+   "kill": {
+    "thinks": 152,
+    "forks_mean": 17.3,
+    "wall_mean": 0.181,
+    "verdicts": {
+     "none": 139,
+     "fragile": 13
+    },
+    "gate": {
+     "due": 155,
+     "ran": 152,
+     "ran_event": 17,
+     "ran_sell": 0,
+     "skipped": {
+      "known_fail": 3
+     },
+     "found": 0,
+     "sent": 0,
+     "sent_sell": 0,
+     "pending": 0,
+     "pending_sent": 0,
+     "pending_dropped": 0
+    }
+   },
+   "sent_kills": [],
+   "orders": []
+  }
+ ]
+}
