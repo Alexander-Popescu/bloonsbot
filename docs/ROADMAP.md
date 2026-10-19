@@ -6,7 +6,8 @@ Status: 2026-10-18. Sources: the user's restated goal of 2026-10-18 (below and i
 `docs/review/strategic_review.md` §5.1, `docs/simulator/WORK_BREAKDOWN.md` and
 `docs/strategy/09_validation_and_milestones.md` (milestones) as the order of work. Index of all docs:
 [`docs/README.md`](README.md). Feature requests: `docs/backlog/FEATURE_QUEUE.md`. Design of record for the decision
-layer: `docs/decision/DESIGN.md` "Design of record (2026-10-18)".
+layer: `docs/decision/DESIGN.md` "Design of record (2026-10-18)". **Rules for agents (compute budget: unit tests
+only, no per-fix match evaluations; one evaluation per wave by the coordinator): `docs/AGENT_RULES.md`.**
 
 Scope: Steam Bloons TD Battles 1 v6.24, Assault, Boosts Only rules (Tower Boost, Bloon Boost, Red Hot Spikes),
 competitive map rotation.
