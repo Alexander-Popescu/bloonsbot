@@ -950,7 +950,36 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
         return replace(job0, plan=p, allowance=int(job0.allowance if al is None else al), end_tick=None,
                        escalation=0)
 
+    def spec_room() -> int:
+        """[dec-overhead] Speculative jobs worth starting: the forks the budget can still consume, the tick budget
+        included (its left-over ticks / the mean consumed fork, + 1), so the pool does not run forks a think can no
+        longer read (25-35 % of the jobs of a 60-fork offset think on 8 workers). Speculation never changes a
+        record, only which forks are already running when the search asks for them."""
+        from bloonsim.analysis import _core
+
+        n = bud.max_forks - vf.forks
+        if _core.FAST_PATHS and bud.max_ticks is not None and vf.forks > 0:
+            mean = max(1, vf.ticks // vf.forks)
+            n = min(n, -(-(bud.max_ticks - vf.ticks) // mean) + 1)
+        return max(0, n)
+
+    baseline_pending = [False]  # the baseline fork is running: the plans' prefetched jobs guess allowance 0
+
     def follow(job: Any, rec: Any) -> list[Any]:  # what the search will ask next (speculative, pool only)
+        from bloonsim.analysis import _core
+
+        if _core.FAST_PATHS and job.plan is not None:
+            # [dec-overhead] no follow-ups of a job whose allowance is a guess: before the baseline's leaks are known,
+            # or with another allowance than the plan's real one (the job itself is then never consumed, and every
+            # follow-up would carry the same wrong allowance: 10-20 wasted forks per offset think on 8 workers)
+            if baseline_pending[0]:
+                return []
+            real = allow_for(job.plan)
+            if int(job.allowance) != int(vf.allowance if real is None else real):
+                return []
+        return _follow(job, rec)[: spec_room()]
+
+    def _follow(job: Any, rec: Any) -> list[Any]:
         p = job.plan
         if p is None or (rec.verdict == "unresolved" and vf.escalate > 0 and job.escalation == 0):
             return []
@@ -1038,7 +1067,7 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
 
     def ahead(start: int, allowance: int | None = None) -> None:
         """Start the no-reaction forks of the next plans the loop will fork (as inferred now) on idle workers."""
-        n = min(vf.lookahead, bud.max_forks - vf.forks)
+        n = min(vf.lookahead, spec_room())
         jobs = []
         for q in plans[start:]:
             if len(jobs) >= n:
@@ -1057,7 +1086,11 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
         if vf.lookahead:  # the plans' forks start meanwhile, guessing no natural leak (allowance 0)
             vf.prefetch([bjob])
             ahead(0, 0)
-        b = vf.fork(bjob)
+        baseline_pending[0] = True
+        try:
+            b = vf.fork(bjob)
+        finally:
+            baseline_pending[0] = False
         rep.baseline_lost = b.lives_lost
         rep.trace.append({"plan": "baseline", "cost": 0.0, "rbe": 0, **b.as_dict()})
         if b.verdict == "dead":
@@ -1216,7 +1249,7 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
         need = [mk(v.plan, armed) for v in rep.vulns
                 if not v.inferred and (v.plan.key, akey) not in outcomes
                 and ((v.held_by == "none" and risky) or (v.held_by not in ("none", None)))]
-        vf.prefetch(need[: max(0, bud.max_forks - vf.forks)])
+        vf.prefetch(need[: spec_room()])
     for v in rep.vulns:
         if v.inferred:
             continue

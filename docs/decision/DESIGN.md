@@ -1223,6 +1223,61 @@ on the current code (the dec-fixes income reaction changed the bot's earlier pla
 without reactions), so `test_diag_br_repro` is inverted on the replay's first sent robust kill instead. Park search
 vs meta to r22 (`test_sent_kills_match_the_played_outcome`): no kill sent, as before.
 
+### Per-decision overhead (2026-10-19, branch `dec-overhead`)
+
+Where a decision's wall goes (`tools/bench_verdicts.py` boards, preset `anytime`, in-process; (a) Python outside
+the forks, (b) fork set-up and marshalling, (c) the forks: engine ticks plus the fork-side Python). Measured with
+exclusive timers per category (scratch profiler, one decision = one `act`):
+
+| board | (a) no-think decisions p50 / mean, before -> after | (a) think decisions p50, before -> after | (b) mean | (c) p50 |
+|---|---|---|---|---|
+| base | 2.9 / 3.5 -> 1.6 / 1.8 ms | 18 -> 12 ms | 0.9 ms | 62 ms |
+| rhs | 3.6 / 4.0 -> 1.9 / 2.2 ms | 22 -> 13 ms | 1.3 ms | 52 ms |
+| farms | 3.6 / 4.6 -> 1.7 / 2.0 ms | 19 -> 16 ms | 1.1 ms | 137 ms |
+
+On 8 workers (b) is ~2.5 ms per decision (job pickling 1.1-1.4, the forkers' state clone 0.7-1.0, the native
+attach 0.3-0.4) and (c) becomes the wait for the workers. The first threat think of a match pays ~210 ms once (the
+scripted spot planner's coverage tables in `_defence_candidates`): a live runner should warm them at match start.
+`rushes.warm_caches(state, gd)` fills the exact caches (both sides' catalogues, fronts, payout trajectories, the
+horizon tables, the decision imports) before the match clock starts; it is not wired into `bloonsim/live/loop.py`
+yet (the spot planner's tables need the player's own planner and are not covered).
+A threat think with start offsets (60 forks / 150 000 ticks) is 97 % engine: in-process 710-750 ms for 42-44 forks
+(16-18 ms per fork; parent Python 2-3 ms, fork-side Python 13-23 ms); on 8 workers 210-280 ms, of which the parent's
+Python is 2 ms and job pickling 6-7 ms. The 0.65 s p50 of the match is therefore ticks: fewer or shorter forks, or
+more workers, are what shorten it.
+
+What changed (every item exact; `analysis._core.FAST_PATHS` = False, or `BLOONSIM_REFERENCE_PATHS=1`, runs the
+reference computations, and the bench tools' JSON is identical both ways):
+
+* `rushes.lattice_for_state` memoises lattices by their exact inputs (the sender view: tick, cash, income, timer, the
+  receiver's queue; the catalogue key; round; powers; spacings; options): the kill gate, the kill think and the
+  anytime loop of one decision share one lattice. The send catalogue is cached per `catalogue_key` (round counter,
+  unlock reducers, the quote's unknowns, Monkey Town ownership, the sender field's spawn-modifier parameters: the
+  loadout's pricing), the Pareto front and compositions per (catalogue, round, variants, pairs). A cache per cash
+  *band* was not built: a plan's counts and purchase ticks are exact functions of the cash, so a band would change
+  verdicts; the 5 % bands remain only in the anytime loop's plan order (`_vc_lists`).
+* `Lattice.plans`: per-lattice memo; the level early stop (the order is level first and a level's ranks depend only
+  on its own plans: once the levels below fraction f fill `max_plans`, the finer fractions are cut anyway); `_build`
+  computes the spacing- and mode-independent fields once and skips keys already taken; `dispatch` finds the waves
+  still spawning by bisection (the pop ticks are non-decreasing); `order_plans` reads each key once. Kill lattice
+  (256 plans) 14.8 -> 4.0 ms, threat lattice (12 plans) 5.1 -> 0.8 ms on the B3 boards.
+* The payout timer (`analysis.eco._payout_offsets`) and the power trackers (`belief._elapsed`) are float32
+  recurrences: their trajectories are stored once and read by index instead of re-run tick by tick every decision.
+* `bounds.live_estimate`: one estimate per belief update (`OpponentBelief._version`; 6-7 reads per decision).
+* `KillFinder.horizon_end`: the tail per (bloonsets, boost) per forker (3 000 calls per board run).
+* The anytime loop's kill candidates stop scanning the kill gate's memory after `kill_top` fresh plans.
+* Fork scheduling (vulnerability finder, pool only; no verdict or budget changes: speculation is never counted):
+  no follow-up jobs of a job whose allowance is a guess (the plans prefetched during the baseline fork guess
+  allowance 0; their reaction-set and offset follow-ups carried the same wrong allowance) and no speculation beyond
+  what the tick budget can still consume. Unconsumed jobs of an offset think on 8 workers 15-23 -> 12-21. The offset
+  rule itself was already right: a plan broken at offset 0 gets no offset forks and the first failing offset ends
+  the plan, in `find_vulnerabilities` and in the anytime loop's `threat_job_class`.
+
+Not done (open): the belief clone (0.55 ms) and the forkers' second clone (`prepare_fork`, 0.7-0.9 ms per decision)
+remain; a forker adopting the belief would save one of them but the kill and the threat forker of a decision mutate
+opposite sides of it and the offline check reuses it. Think decisions keep 12-16 ms of Python (the finders' own logic,
+the kill gate's lattices at two horizons, the reaction catalogue). Tests: `tests/decision/test_overhead.py`.
+
 ## 2. Modules
 
 | Module | Role |
