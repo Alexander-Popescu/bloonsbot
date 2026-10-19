@@ -17,34 +17,41 @@ inside its bucket, the natural round's bloons moving) leaves the verdict valid b
 
 * kill verdict (our plan against the opponent's board): round and round phase; the opponent's board (type,
   upgrades, position, targeting of every tower, placed track items included); the opponent's lives; the opponent's
-  power activations seen (their reactions' availability); the opponent's cash estimate in ``opp_cash_step`` log
-  buckets (what their sell-and-upgrade reaction can buy); our powers (uses left of each, and Bloon Boost ready now
-  or within ``ready_slack_s``); the sends queued or in flight toward the opponent. Our cash only enters through
-  "still affordable": a cached plan is rebuilt from the current lattice (:func:`replan`) and dropped when it no
-  longer fits our cash (cost above the lattice's spendable cash or an incomplete dispatch).
+  power activations seen and their powers' readiness from the belief (ready now / within ``ready_slack_s``, earliest
+  and latest: their reactions); the opponent's cash estimate in ``opp_cash_step`` log buckets (what their
+  sell-and-upgrade reaction can buy; only for a verdict that is a kill); our powers (uses left of each, Bloon Boost
+  ready now or within ``ready_slack_s``); the sends queued or in flight toward the opponent. Our cash only enters
+  through "still affordable": a cached plan is rebuilt from the current lattice (:func:`replan`) and dropped when it
+  no longer fits our cash (:func:`fits`, checked on every loop tick: cost above the lattice's spendable cash, a
+  variant or boost mode gone).
 * threat verdict (an opponent plan against our board, with our armed reaction set): round and round phase; our
-  board; our lives; our powers (uses left, ready now, ready within ``ready_slack_s``) and the opponent's power
-  activations; our cash in ``own_cash_step`` buckets (what a buy / sell-and-upgrade reaction can pay); the opponent's
-  cash estimate and income in ``opp_cash_step`` / ``opp_income_step`` buckets (their lattice); the opponent waves seen
-  on our track (a counter of ``Observation.own_field_sends`` entries flagged new) and the queue toward us when it is
-  visible; the reaction policy's response state (responding, fired reactions); the leak tolerance and the no-rush
-  baseline's allowance. The reaction set and its trigger gate are part of the verdict's key, not of the signature:
-  re-arming selects other verdicts and leaves these valid.
+  board; our lives; our powers (uses left, ready now, ready within ``ready_slack_s``); the opponent's power
+  activations and their Bloon Boost's readiness; our cash only under a set that spends it (``buy`` /
+  ``sell_buy``): whether it still covers the set's need (:func:`cash_need`), and below it 5 % bands; the opponent
+  waves seen on our track (a counter of ``Observation.own_field_sends`` entries flagged new) and the queue toward
+  us when it is visible; the reaction policy's state (responding, triggered, fired reactions, actions pending, the
+  waves inside its trigger window, the arming's trigger); the leak tolerance and the no-rush baseline's allowance.
+  The opponent's cash estimate and income are soft: they shape their plans' schedules (re-derived by :func:`replan`
+  on every re-validation) and which plans exist (a new plan is simply unverified). The reaction set and its trigger
+  gate are part of the verdict's key, not of the signature: re-arming selects other verdicts and leaves these
+  valid.
 
 Any power use (ours: uses left; theirs: an activation) is a hard field of both kinds. A new opponent wave on our
 track is a hard field of threats only; a send of ours toward them is a hard field of kills only.
 
-**The anytime loop** (:func:`select_tasks`, :meth:`VerdictCache.run_tasks`), each decision tick without a rush event:
-(1) re-validate the worst threat under the armed reaction set (the threat *head*); (2) one kill task: re-validate a
-valid kill verdict when there is one, else the first kill plan without a valid verdict in the kill finder's prior order
-(skipping plans the finder's subset rule prunes), else the stalest kill verdict (round-robin); (3) the next opponent
-plan without a verdict (ordered by the dataset prior ``OpponentPriors.p_rush`` of its bloon family when present, else
-by cost, strongest first), else the stalest one. A task is started only while the tick's budget (``tick_forks``
-forks, ``tick_ticks`` simulated ticks) has room; once started it completes its verdict (the robust re-check of a
-kill, one escalation of an unresolved fork), which may overshoot the budget by those forks. Results apply
-``tick_latency_ticks`` later (virtual latency, as every think). Budgets are forks and simulated ticks, never wall
-time; jobs go through :mod:`.forkpool` sessions and are consumed in task order, so verdicts are identical on any
-worker count.
+**The anytime loop** (:meth:`VerdictCache.select_tasks`, :meth:`VerdictCache.run_tasks`), each decision tick without a
+rush event, in priority order: (1) re-validate the threat *head* (the freshest verdict of the worst class under the
+armed reaction set; after a hard change dropped it, its plan again); (2) re-validate an actionable kill (robust)
+until it is sent; (3) unverified plans: the kill lattice's first ``kill_top`` plans in the kill finder's prior order
+that the kill gate's known-failure memory (``killfinder.KillGate``, shared with the kill thinks: the loop records its
+non-kills there) does not already name, then the opponent's plans (ordered by the dataset prior
+``OpponentPriors.p_rush`` of their bloon family when present, else by cost, strongest first); (4) under a hole, the
+failing class's other plans, oldest first; (5) the stalest verdict of either kind (round-robin by age). A task is
+started only while the tick's budget (``tick_forks`` forks, ``tick_ticks`` simulated ticks) has room; once started it
+completes its verdict (the robust re-check of a kill, one escalation of an unresolved fork), which may overshoot the
+budget by those forks. Results apply ``tick_latency_ticks`` later (virtual latency, as every think); meanwhile the
+verdict they replace stays readable. Budgets are forks and simulated ticks, never wall time; jobs go through
+:mod:`.forkpool` sessions and are consumed in task order, so verdicts are identical on any worker count.
 """
 
 from __future__ import annotations
