@@ -79,6 +79,10 @@
   "eco_window_s": 12.0,
   "note": "OUR power policy, opponent-independent (never fitted from matches; DESIGN 'Power scarcity', reactions.power_policy -> ReactionConfig via from_script). Tower Boost / Red Hot Spikes have 3 uses per match. power_gate: an armed set's power reactions fire only on the judged rush (a wave of the plan's rush class, MOAB-class first, minus the opponent's eco classes, or the trigger window's plain price >= max(power_min_price, power_price_frac x the plan's cost)), not on an eco stream. power_scarcity_price: added to a power reaction's preference price (Tower Boost 10, Red Hot Spikes 11, buys 20 + cost/100, sell_buy 50 + sells): every set without a power use (except selling the eco) is tried first, a power set is armed only when none of those holds. power_reserve_*: before that round the last power_reserve_uses uses of each power are offered only against a plan that kills us without reactions (fork verdict dead), never for a loss merely above the leak tolerance. eco_forks / eco_window_s (DESIGN 'Eco stream in forks'): every vulnerability fork also buys the opponent's eco stream, the eco waves seen on our track in the last eco_window_s (2 payouts) replayed at that period (eco = presets.lenient.eco_send_min_ratio income per dollar), so the trigger is judged on the field it fires on live"
  },
+ "lattice_policy": {
+  "cheap_kills": 4,
+  "note": "OUR threat lattice, opponent-independent: opponent_plans(minimal=True) (the live vulnerability finder) always adds the cheap_kills cheapest single-class plans (rushes.Lattice.cheap_plans: 1, 2, 3 ... sends of each tagged, undominated variant of the Pareto front, cheapest first, first spacing, no boost) whatever the cash scaling of the 12-plan lattice; DIAG_BR fix 3 follow-up ($125 1xZebraSpaced1 / $250 2xZebraSpaced1 killed games 6, 11, 24, 27, 33 of spend_main). Each adds one plan to judge per think"
+ },
  "fit": {
   "source": "defaults (no recorded Assault / Boosts Only match yet)"
  }

@@ -29,6 +29,7 @@ Pass 2 (``--oracle``, the same game again, deterministic):
 
 Usage (from the worktree root, through tools/venv_run.py):
   tools/diagnose_game.py --index 3 [--seed 1] [--bot search] [--opponent br] [--variant k=v[,k=v]]
+                         [--visibility memory|hidden|full]
                          [--from-round 15] [--oracle] [--oracle-plans 32] [--oracle-forks 32]
                          [--md PATH] [--json PATH]
 Default outputs: docs/decision/results/diag_br_<match seed>.md / .json (``--variant`` adds a suffix).
@@ -147,7 +148,7 @@ def make_job(args: argparse.Namespace, gd: Any) -> tuple[Any, Any, str]:
 
     bot = variant_spec(args.bot, args.variant) if args.variant else args.bot
     cfg = EvalConfig(bot=bot, opponent=args.opponent, maps=tuple(m for m in args.maps.split(",") if m),
-                     seed=args.seed, max_minutes=args.max_minutes)
+                     seed=args.seed, max_minutes=args.max_minutes, visibility=getattr(args, "visibility", "memory"))
     jobs, metas = build_jobs(cfg, gd, args.index, 1)
     return jobs[0], metas[0], bot
 
@@ -703,7 +704,7 @@ def summarize(d: Diag, res: dict[str, Any], meta: Any, bot_spec: str) -> dict[st
                                                             "applied", "mode", "lives_left")}
                                     for v in (e.get("vuln") or [])]})
     return {"index": meta.index, "map": meta.map_name, "bot_side": b, "seed": meta.seed, "bot": bot_spec,
-            "opponent": meta.opponent, "jitter": {"bot": list(meta.jitter[b]), "opp": list(meta.jitter[1 - b])},
+            "opponent": meta.opponent, "visibility": getattr(d.args, "visibility", "memory"), "jitter": {"bot": list(meta.jitter[b]), "opp": list(meta.jitter[1 - b])},
             "result": res, "bot_won": res["winner"] == b, "bot_dead": dead, "killer": killer, "attempts": atts,
             "death_window": s_window, "br_leaks": br_leaks, "bot_kill_results": bot_kill_res,
             "decompositions": sorted(d.decomps.values(), key=lambda x: x["tick"]), "counter_rush": counter,
@@ -720,8 +721,8 @@ def summarize(d: Diag, res: dict[str, Any], meta: Any, bot_spec: str) -> dict[st
 def to_md(s: dict[str, Any]) -> str:
     r = s["result"]
     L = [f"# diag-br game {s['index']}: {s['map']} bot side {s['bot_side']} seed {s['seed']}", "",
-         f"Bot `{s['bot']}` vs `{s['opponent']}`; jitter bot {s['jitter']['bot']} opp {s['jitter']['opp']} "
-         f"(period, phase, delay). Result: winner {r['winner']} ({r['reason']}) at round {r['end_round']} tick "
+         f"Bot `{s['bot']}` vs `{s['opponent']}`, visibility {s.get('visibility', 'hidden')}; jitter bot "
+         f"{s['jitter']['bot']} opp {s['jitter']['opp']} (period, phase, delay). Result: winner {r['winner']} ({r['reason']}) at round {r['end_round']} tick "
          f"{r['end_tick']}, lives {r['lives']}, state hash {r['state_hash']}.", ""]
     k = s["killer"]
     if k:
@@ -811,6 +812,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--bot", default="search")
     ap.add_argument("--opponent", default="br")
     ap.add_argument("--variant", default=None, help="SearchConfig overrides of the bot, k=v[,k=v]")
+    ap.add_argument("--visibility", default="memory", choices=("memory", "hidden", "full"),
+                    help="both players' view (default memory, the live feed; hidden = the runs before 2026-10-19)")
     ap.add_argument("--maps", default="park,the_rift,offside,shipwreck,hydro_dam")
     ap.add_argument("--max-minutes", type=float, default=40.0)
     ap.add_argument("--from-round", type=int, default=15)

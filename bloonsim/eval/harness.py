@@ -107,6 +107,10 @@ class EvalConfig:
     #: ablation: ``"key=value[,...]"`` SearchConfig overrides, several variants separated by ``;``; every game is
     #: also played by each variant (same seed, map, side, jitter, opponent) and the SPRT decides on the pairs
     ablate: str | None = None
+    #: what both players' Observations show (``match.config.visibility_preset``): "memory" (default: the live bot's
+    #: memory feed, the opponent's cash / income / send queue exact as the client holds them), "hidden" (the screen
+    #: view used by every result before 2026-10-19), "full"; stamped in every summary through ``config``
+    visibility: str = "memory"
 
     @property
     def block(self) -> int:
@@ -235,7 +239,7 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
                _loadouts: dict[str, tuple[str, ...]] | None = None) -> tuple[list[Any], list[GameMeta]]:
     """Jobs ``start .. start+count-1`` (see the module docstring for the randomisation)."""
     from bloonsim.eval.players import loadout
-    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
     from bloonsim.match.pool import MatchJob, PlayerSpec
     from bloonsim.unknowns import UnknownsConfig
 
@@ -272,7 +276,8 @@ def build_jobs(cfg: EvalConfig, gd: Any, start: int, count: int,
         lo1 = Loadout(towers(opp_params if bot_side == 0 else bot_params))
         unk = dataclasses.replace(UnknownsConfig(), network_latency_s=lat) if lat > 0 else UnknownsConfig()
         mc = MatchConfig(map_name=map_name, loadouts=(lo0, lo1), seed=mseed, max_round=cfg.rounds,
-                         max_ticks=int(cfg.max_minutes * 60 * TICKS_PER_S), unknowns=unk, core="cpp_full")
+                         max_ticks=int(cfg.max_minutes * 60 * TICKS_PER_S), unknowns=unk, core="cpp_full",
+                         visibility=visibility_preset(cfg.visibility))
         jit = (jb, jo) if bot_side == 0 else (jo, jb)
         jobs.append(MatchJob(config=mc, players=players, tag=f"g{i}:{map_name}:bot{bot_side}:{opp_label}"))
         metas.append(GameMeta(index=i, map_name=map_name, bot_side=bot_side, seed=mseed, opponent=opp_label,
@@ -305,6 +310,7 @@ def make_record(cfg: EvalConfig, m: GameMeta, o: Any) -> dict[str, Any]:
         "bot_lives": o.lives[b], "opp_lives": o.lives[1 - b], "score": score, "adjudicated": adj,
         "jitter": {"bot": list(m.jitter[b]), "opp": list(m.jitter[1 - b])}, "latency_s": m.latency_s,
         "bot_leaks": rb.get("leaks", []), "state_hash": o.state_hash, "rejected": o.rejected,
+        "visibility": cfg.visibility,
     }
     br = ro.get("br")
     if br is not None:
@@ -527,7 +533,7 @@ def to_markdown(s: dict[str, Any], title: str | None = None) -> str:
              f"Jitter per player: decision period U{{{j['period'][0]}..{j['period'][1]}}} ticks"
              f"{', random phase' if j['phase'] else ''}, reaction delay U{{{j['delay'][0]}..{j['delay'][1]}}} ticks"
              + (f", network latency U[{j['latency_s'][0]:g}, {j['latency_s'][1]:g}] s" if j["latency_s"][1] > 0
-                else ", no network latency") + ".",
+                else ", no network latency") + f". Visibility: {c.get('visibility', 'hidden')}.",
              "",
              f"**Overall: {fmt_rate(ov['rate'])} (W-D-L, score [95% CI]), Elo {fmt_elo(ov['elo'])}.** "
              f"SPRT elo0 {sp['elo0']:g} / elo1 {sp['elo1']:g}, alpha {sp['alpha']:g} beta {sp['beta']:g}: LLR "

@@ -273,6 +273,13 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   state (the hidden queue is in the cash bound, as a player sees it). Open: the latency is a parameter of the belief
   (`latency_s`, purchase windows and stale sells), but the observation itself still reads the authoritative field
   (an engine/observation change, outside this branch).
+  Status 2026-10-19 (`dec-bank`, user decision: the live bot reads the opponent's cash, income and queue from memory):
+  the **visible path is the design of record**. The harness plays every match under `VisibilityConfig.memory()`
+  (`--visibility hidden` for the old comparisons, stamped in every summary); the cash model plans with the shown
+  value (age capped at one 2 s net tick, at most one payout added), projected as cash + income x payouts with no
+  slack, cap or banking regime; the belief takes `queue_visible` from the Observation (DESIGN 9.0). The interval /
+  eco rule / banking regime remain for the hidden path only (screen fallback), legacy; the planned banking rework
+  for it (DIAG_BR fix 3: estimate 1.3-25x the truth late) was dropped.
 - [ ] **B9 Vulnerability finder** (branch `dec-vuln`; `vulnfinder.py`). The opponent's affordable rushes (B7 over the
   belief's cash upper bound and their powers) forked against the bot's board with the bot's B3 reactions; verdict
   held / not held, with the reaction that holds; a hole is closed by a reaction, a buy, or by dropping the line step
@@ -495,6 +502,11 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   response is one fixed finder configuration (not a search over exploiters, D3); a decision-player game costs
   5-15 min of one core, so the first runs are 20 games per arm and their intervals are wide; human replay opponents
   wait for D5.
+  **2026-10-19 (`dec-bank`): the harness default is the memory view** (`EvalConfig.visibility = "memory"`, both
+  players: the opponent's cash, income and send queue as the live memory feed shows them; `tools/evaluate.py` /
+  `diagnose_*.py --visibility memory|hidden|full`, `arena.MatchJob.visibility`), stamped in every summary and game
+  record. Every result before this date is a hidden-view result and is not comparable with the next wave's numbers.
+  The planner's trajectories (stored-lines gate) still play hidden.
 - [x] **B1 Horizon from bloon speed** (`a5a354b`, `c82bde5`, tests in `tests/decision/test_decision_horizon.py`;
   review 2 §2.1). `decision/search.py` `_breaks` read only `dead` and `lives_lost`, so a fork that ended before the
   rush resolved counted as held (threat) or not lethal (kill). Fixed: horizon from the slowest rush bloon's remaining

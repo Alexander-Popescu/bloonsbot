@@ -650,6 +650,50 @@ class Lattice:
             out.extend(self._build((v,), (1,), (1.0,), float(v.cost) / max(self.avail, 1e-9), 0, sp, modes))
         return out
 
+    def cheap_plans(self, n: int) -> list[RushPlan]:
+        """The ``n`` cheapest single-variant plans of the threat classes, whatever the cash scaling of
+        :meth:`plans` (DIAG_BR_2026-10-19 fix 3 follow-up: the 12-plan lattice scaled to a large opponent cash had
+        no $125 1xZebraSpaced1 / $250 2xZebraSpaced1, which killed games 6, 11, 24, 27 and 33 at low lives).
+        Classes: the lattice front's variants (``max_variants``) that carry a threat tag (an immunity, camo,
+        regrow, ceramic, MOAB: an untagged bloon's kills come from volume, which the scaled lattice covers) and that
+        no other front variant dominates (no dearer, at least its RBE, every tag of it; on a full tie the faster
+        spawning). Known gap: late (round 24 on the Park test board) the 6-variant front holds the MOAB-class and
+        ceramic variants and no ZebraSpaced1, so its cheap kill is not offered. Candidates: 1, 2, 3, ... sends of
+        each class while
+        the cash available pays them; the ``n`` cheapest (cost, then RBE descending, then key), on the first
+        spacing option, without Bloon Boost."""
+        if n <= 0 or not self.spacings:
+            return []
+        # the lattice's own front (max_variants): a wider pool (the uncut Pareto front, 16 variants) puts WhiteSpaced1
+        # $90 and LeadSpaced1+r $162 ahead of 2xZebraSpaced1 with n = 4
+        tagged = [v for v in self.front if v.tags]
+
+        def rank(v: SendVariant) -> tuple:
+            return (float(v.cost), -float(v.rbe), int(v.occupancy_ticks), v.key)
+
+        def dominates(u: SendVariant, v: SendVariant) -> bool:
+            tu, tv = set(u.tags), set(v.tags)
+            if u is v or not tu >= tv or u.cost > v.cost or u.rbe < v.rbe:
+                return False
+            return tu > tv or u.cost < v.cost or u.rbe > v.rbe or rank(u) < rank(v)
+
+        classes = [v for v in tagged if not any(dominates(u, v) for u in tagged)]
+        cands: list[tuple[float, int, str, SendVariant, int]] = []
+        for v in classes:
+            for k in range(1, int(n) + 1):
+                if v.cost * k > self.avail + 1e-9 or k > self.max_sends:
+                    break
+                cands.append((float(v.cost) * k, -int(v.rbe) * k, v.key, v, k))
+        cands.sort(key=lambda c: c[:3])
+        out: list[RushPlan] = []
+        sp = [(0, self.spacings[0])]
+        modes = ["none"] if "none" in self.modes or not self.modes else self.modes[:1]
+        for cost, _, _, v, k in cands:
+            if len(out) >= n:
+                break
+            out.extend(self._build((v,), (k,), (1.0,), cost / max(self.avail, 1e-9), 0, sp, modes))
+        return out[:n]
+
     def siblings(self, plan: RushPlan, steps: int = 8) -> list[RushPlan]:
         """Cheaper plans of ``plan``'s family: every count scaled by k / ``steps`` (k = 1 .. steps - 1, at least
         one send of each variant), same spacing and boost, cheapest first."""

@@ -1829,6 +1829,62 @@ a checkpoint breaks only on a death or a loss beyond a per-round lives table; an
 above lives lost within that table. Code: `decision/bounds.py`, parameters `decision/bounds.json` (loaded once, no
 `hash()`), tests `tests/decision/test_bounds.py`.
 
+### 9.0 Visible cash: the design of record (2026-10-19, branch `dec-bank`)
+
+**Decision (user, 2026-10-19).** The live bot reads the opponent's cash, income and the sends queued on our field
+from the client's memory (`VisibilityConfig.memory()`, `docs/io/LIVE_MEMORY.md`: cash and income as of the last
+`CGameNetTickMessage`, every 2 s). So the **visible path is the design of record** and the hidden-cash machinery
+below (the interval estimate, the eco rule, the banking regime, `slack_frac`, `rush_income_mult`) is **legacy**: kept
+for the screen fallback and the old comparisons, not developed further. The banking-regime rework planned for the
+hidden path (the estimate was 1.3-25x br's true cash at the last threat think in 24 of 24 spend_main losses, DIAG_BR
+fix 3 status) was dropped: under the memory view that error does not exist.
+
+* **Harness.** Every evaluation match runs with both players under `VisibilityConfig.memory()`:
+  `match.config.visibility_preset` / `HARNESS_VISIBILITY = "memory"`, used by `eval.harness.EvalConfig.visibility`
+  (`tools/evaluate.py --visibility`), `decision.arena.MatchJob.visibility`, `tools/diagnose_game.py` /
+  `diagnose_batch.py --visibility`. `--visibility hidden` gives the screen view of every result before 2026-10-19;
+  the visibility is stamped in every summary (`config.visibility`, each game record, the diagnose summaries; files
+  without the stamp are hidden-view runs). The planner's trajectories (`planner.play_trajectory`, the stored-lines
+  gate) still play hidden: changing them re-judges the stored lines, a planner-owner decision.
+* **Cash now.** The shown value, no slack, no cap, no regime (`CashEstimate.regime == "exact"`, `source ==
+  "measured"`). Its age runs from the observation that first showed it (an unchanged value) and is capped at one
+  net-tick period (`belief.NET_SYNC_TICKS`, 120 ticks: a sync re-sends an unchanged cash) plus the view latency
+  (`belief.latency_s`); a payout inside that age is added (`belief.measured_cash`: hi = value + income x payouts,
+  lo = value when no payout can have arrived, else 0). Under the memory view that is at most one payout. The cash the
+  model plans with is `belief.wealth()`: the value plus what their visible banks can hold (withdrawable).
+* **Ahead (the fork horizon, a checkpoint).** `estimate(belief, end_tick, starts)` = cash now + income x payouts until
+  then + the visible farms' bananas at a round start in between (`parts["projected"]`): what they hold if they spend
+  nothing. No `bank_frac`, no `rush_income_mult` cap, no banking ramp. Selling is not added: the forks' existing
+  rules for the attacker apply unchanged.
+* **Consumers.** Every finder reads it through `bounds.live_cash` (the vulnerability finder's plans and forks, the
+  threat lattice's scaling, the verdict cache's `opp_cash` band); `belief.cash_hi(margin, abs)` (the kill finder's
+  defender, the kill gate's signature) drops `opp_cash_margin` / `opp_cash_abs` when the cash is shown. The regime key
+  of the kill gate, the threat skip and the verdict signatures is the constant `measured:exact`.
+* **Queue.** With `opponent_send_queue` shown the belief sets `queue_visible` from the Observation itself
+  (`my_board.incoming_sends` not None), so `build_belief` keeps the whole queue on our field in the forks.
+* **Tests** (`tests/decision/test_visible_cash.py`): the harness default and the stamp; a headless meta vs meta match
+  to round 10 under the memory view: at every decision the planned cash (`live_cash`, default preset) is the synced
+  value, at most one payout above it, and equal to the opponent's true cash at every decision with a fresh sync and no
+  payout in the last 2 s; the projection over two payouts.
+
+**Lattice: cheap single-class kills (same branch).** `opponent_plans(minimal=True)` (the live vulnerability finder)
+also keeps the `cheap` cheapest single-class plans (`rushes.Lattice.cheap_plans`; `bounds.json`
+`lattice_policy.cheap_kills` 4): 1, 2, 3 ... sends of each Pareto-front variant that carries a threat tag and that no
+other front variant dominates (no dearer, no less RBE, every tag of it), cheapest first, first spacing, no boost, added
+with the minimal MOAB-class plans after the lattice's first third. On the round-12 Park board at $6000 the lattice
+scaled to the cash has 40-send plans only; the cheap plans are 1x LeadSpaced1 $90, 1x ZebraSpaced1 $125, 2x
+LeadSpaced1 $180, 2x ZebraSpaced1 $250 (WhiteGroup1 is dominated by ZebraSpaced1, PinkSpaced1 carries no tag):
+the $125 / $250 Zebra kills of spend_main games 6, 11, 24, 27 and 33 (`test_cheap_single_class_kills_survive_a_large_
+cash`). Round 20, same board: 1x / 2x / 3x ZebraSpaced1, 1x LeadSpaced1+c+r. **Known gap:** the classes come from
+the lattice's 6-variant front (`vuln_variants`); on the same board at round 24 it holds the MOAB-class and ceramic
+variants and no ZebraSpaced1, so the cheap plans are LeadSpaced1+c+r x1-3 and CeramicSpaced1+c+r and the $125 Zebra
+kill (game 24 died to it at round 28) is not offered. A wider pool (the uncut Pareto front) was tried and rejected:
+with 4 plans it puts WhiteSpaced1 $90 and LeadSpaced1+r $162 ahead of 2x ZebraSpaced1. Settling it needs either a
+larger `cheap_kills` or a class choice from the board (which immunities it cannot pop). Cost: up to 4 more plans per
+vulnerability think. Not yet on the verdict cache's threat list
+(`player._vc_threat_lattice` builds `lat.plans(vuln_plans)` directly; hook: append `lat.minimal_plans()` and
+`lat.cheap_plans(n)` there, `player.py` is owned by another branch).
+
 ### 9.1 The model (`bounds.OpponentCashModel`)
 
 `estimate(belief, end_tick=None, starts=None)` -> `CashEstimate(cash, income, lo, hi, preset, tick, parts, regime,
@@ -1845,9 +1901,11 @@ parts:
   .opponent_cash` EXACT: the memory reader, the primary live path), "now" is that value plus at most the income of
   the payouts that can have arrived since its age (`belief.measured_cash`: age = ticks since the observation that
   carried it + `belief.latency_s`, the mirror lag; age 0 in the simulator = exact; older: `lo` 0, spending since is
-  not visible). No rush cap, no eco cap, no slack. With the cash hidden (the headless harness default, the screen
+  not visible; since `dec-bank` the age of an unchanged value, capped at one net tick, 9.0). No rush cap, no eco cap,
+  no slack. With the cash hidden (the headless harness default until `dec-bank`, the screen
   fallback) "now" is the interval estimate below (`income_pos`, `rush_income_mult` cap, the eco rule, `slack_frac`).
-* *Behaviour prior* ("what they will hold"), applied to the measured value or to the interval estimate alike:
+* *Behaviour prior* ("what they will hold"), applied to the interval estimate (since `dec-bank` the measured value
+  is projected with the full income and no prior, 9.0):
   `bank_frac` and the `rush_income_mult` cap ahead of a checkpoint, `horizon_rounds`, `powers`, and the banking
   regime (`banking`, `bank_k`, `bank_k_full`, `bank_min_round`; the eco rule's `eco_send_min_ratio` feeds its
   statistic).
@@ -1870,7 +1928,7 @@ bank-spend rule. Measured (`test_rush_mid_eco_is_not_an_eco_send`, a planted 24 
 in meta's eco, hidden cash): mid-rush the estimate is 1642 (true 1148, interval hi 1642), the old rule gave 549 (eco
 cap 476 = one payout).
 
-**Banking regime (both sides).** `p` = payouts since the anchor's earliest purchase (before any eco send: since the
+**Banking regime (hidden cash only since `dec-bank`, 9.0; legacy).** `p` = payouts since the anchor's earliest purchase (before any eco send: since the
 match start), at most `cash_hi / i` (an opponent that spends on visible towers instead of eco is not banking; with
 the measured cash this is the exact cash trend). From round `bank_min_round` (6; humans do not eco-send earlier) and
 `p >= bank_k` (2) the regime is `banking:<p>` and the estimate (now and ahead) moves linearly from the lenient value to

@@ -57,8 +57,11 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Sequence
 
-from bloonsim.constants import DT
+from bloonsim.constants import DT, NET_TICK_INTERVAL_S
 from bloonsim.f32 import f32
+
+#: the most a shown opponent cash can be old under the memory feed (one CGameNetTickMessage period), in ticks
+NET_SYNC_TICKS = int(math.ceil(NET_TICK_INTERVAL_S / float(DT) - 1e-9))
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -342,10 +345,16 @@ class OpponentBelief:
         for t in self.towers.values():
             if t.econ.rate_hi:
                 self.rate_hi_accrued += t.econ.rate_hi * dt_s
-        # 5. HUD values when visible
+        # 5. HUD / memory values when visible. The memory feed (VisibilityConfig.memory(), NET_SYNCED) holds the
+        #    value of the last net tick (every 2 s), so the value's age runs from the observation that first showed
+        #    it: an unchanged value across a payout is a stale sync (measured_cash adds that payout)
         if obs.opponent.cash is not None:
-            self.cash_seen = float(obs.opponent.cash)
-            self.cash_seen_tick = int(obs.tick)
+            v = float(obs.opponent.cash)
+            if self.cash_seen is None or v != self.cash_seen:
+                self.cash_seen_tick = int(obs.tick)
+            self.cash_seen = v
+        if obs.my_board.incoming_sends is not None:
+            self.queue_visible = True  # the opponent's sends queued on our field are shown (the memory feed)
         if obs.opponent.income is not None:
             self.income_seen = float(obs.opponent.income)
             self.inc_lo = self.inc_hi = self.income_seen
@@ -520,7 +529,10 @@ class OpponentBelief:
         (``latency_s``: the mirror lag live, 0 in the simulator); None when the cash is hidden."""
         if self.cash_seen is None or self.cash_seen_tick is None:
             return None
-        return max(0, int(self.last_tick) - int(self.cash_seen_tick)) + int(self.latency_ticks)
+        # the value is at most one net-tick period old (the mirror is re-synced every NET_SYNC_S): an unchanged
+        # value older than that is a fresh sync of the same cash
+        since = min(max(0, int(self.last_tick) - int(self.cash_seen_tick)), NET_SYNC_TICKS)
+        return since + int(self.latency_ticks)
 
     def measured_cash(self) -> Bound:
         """The measurement side of the cash model: the shown value, plus at most the income of the payouts that
@@ -531,6 +543,8 @@ class OpponentBelief:
         if age <= 0:
             return Bound(seen, seen)
         n = self._payouts_between(int(self.last_tick) - age, int(self.last_tick))
+        if n <= 0:
+            return Bound(seen, seen)  # no payout since: the value stands (an unchanged exact value is not stale)
         inc = self.income_seen if self.income_seen is not None else self._clamp(self.inc_hi)
         return Bound(0.0, seen + max(0.0, float(inc)) * n)
 
@@ -700,7 +714,10 @@ class OpponentBelief:
         return self.income().hi
 
     def cash_hi(self, margin: float = 0.0, abs_margin: float = 0.0) -> float:
-        """The spending-power upper bound (cash + banks), optionally widened by the search config's margins."""
+        """The spending-power upper bound (cash + banks), optionally widened by the search config's margins. With the
+        cash shown (the memory feed) the margins do not apply: the value is exact (plus the payout its age allows)."""
+        if self.cash_seen is not None:
+            return max(0.0, self.wealth().hi)
         return max(0.0, self.wealth().hi) * (1.0 + margin) + abs_margin
 
     def income_hi(self, ms: Any = None) -> float:  # noqa: ARG002

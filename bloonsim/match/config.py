@@ -79,6 +79,29 @@ class VisibilityConfig:
                    opponent_collectables=Visibility.EXACT, bloon_health=Visibility.EXACT)
 
 
+#: the visibility of evaluation matches (bloonsim/eval harness, decision/arena.py, tools/evaluate.py,
+#: tools/diagnose_*.py): "memory" (default since 2026-10-19: the live bot reads the opponent's cash, income and send
+#: queue from the client's memory, so the harness measures it the way it plays), "hidden" (the screen-only view of
+#: ``VisibilityConfig()``: the comparisons before that date), "full" (debugging)
+VISIBILITY_PRESETS = ("memory", "hidden", "full")
+HARNESS_VISIBILITY = "memory"
+
+
+def visibility_preset(name: str | None = None) -> tuple[VisibilityConfig, VisibilityConfig]:
+    """Both players' :class:`VisibilityConfig` for a preset name (:data:`VISIBILITY_PRESETS`; None = the harness
+    default :data:`HARNESS_VISIBILITY`)."""
+    name = name or HARNESS_VISIBILITY
+    if name == "memory":
+        v = VisibilityConfig.memory()
+    elif name == "hidden":
+        v = VisibilityConfig()
+    elif name == "full":
+        v = VisibilityConfig.full()
+    else:
+        raise ValueError(f"unknown visibility {name!r} (one of {VISIBILITY_PRESETS})")
+    return (v, v)
+
+
 @dataclass(frozen=True, slots=True)
 class MatchConfig:
     map_name: str  # LevelDefinitions directory name, e.g. "park"
