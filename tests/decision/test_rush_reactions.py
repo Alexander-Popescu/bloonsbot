@@ -245,7 +245,7 @@ def _play(gd, ms, plan, scfg, *, seconds=10.0, executor=None, event_kills_only=F
     return p, t0
 
 
-_REACT = "default,attack=0,react_default=Boost,react_min_rbe=1,react_gate_frac=0,base_rushes=0"
+_REACT = "default,attack=0,react_default=Boost,react_min_rbe=1,react_gate_frac=0"
 
 
 @pytest.fixture
@@ -313,7 +313,7 @@ def test_reaction_does_not_wait_for_a_slow_think(gd, no_power_policy):
     assert b["react_wall_ms"] < b["act_wall_ms"] - 20.0 * b["vuln"][0]["forks"] * 0.9, b
 
 
-_COUNTER = "default,react_default=Boost,react_min_rbe=1,react_gate_frac=0,base_rushes=0,kill_min_cash=100"
+_COUNTER = "default,react_default=Boost,react_min_rbe=1,react_gate_frac=0,kill_min_cash=100,kill_save_payouts=0"
 
 
 def _counter_run(gd, executor=None, opp_board="chip+wiz", opp_lives=10, seconds=8.0, extra=""):
@@ -496,13 +496,13 @@ def test_early_defence_rule(gd):
     p.scfg = p.scfg.with_(early_defence_round="0")
     assert p._early_defence(obs, rep, cash) is None  # rule off
     p.scfg = p.scfg.with_(early_defence_round=None)
-    # every failing plan skipped: no defence order, no eco pause (danger), even though the report is unsafe
-    p._defence, p._danger_until, p._due = None, -1, [_Due(t, "vuln", (rep2, None, None, 5, True))]
+    # every failing plan skipped: no fix need, no eco pause (danger), even though the report is unsafe
+    p._need, p._danger_until, p._due = None, -1, [_Due(t, "vuln", (rep2, None, None, 5, True))]
     p._apply_due(SimpleNamespace(tick=t, round=6, me=SimpleNamespace(lives=150)))
-    assert p._defence is None and p._danger_until == -1
+    assert p._need is None and p._danger_until == -1 and p._threat_status == "accept"
     p._due = [_Due(t, "vuln", (rep2, None, None, 5, False))]
     p._apply_due(SimpleNamespace(tick=t, round=6, me=SimpleNamespace(lives=150)))
-    assert p._danger_until > t  # the old rule: no fix, eco paused
+    assert p._danger_until > t and p._threat_status == "unsafe"  # the old rule: no fix, eco paused
     # the preference for a held base-plan step
     c_plan = DefenceCandidate(actions=(), cost=400.0, label="plan:3", kind="plan", steps=(3,))
     c_up = DefenceCandidate(actions=(), cost=150.0, label="up:Bloonc#1.0->10")
@@ -518,12 +518,17 @@ def test_early_defence_rule(gd):
 def _race_run(gd, extra=""):
     """Both sides die (DIAG_BR fix 6): 150 undefended lives against 15 x BlackSpaced1 sent 10 s apart (and the
     opponent's remaining lattice), the opponent at 2 lives; the survive re-check fails (every judged plan takes us
-    under 20 lives) while the event's kill lands before the earliest death of ours."""
+    under 20 lives) while the event's kill lands before the earliest death of ours.
+
+    fix_lead_ticks=600 buys the threat fix at the first think (t510) instead of at the latest safe moment: the
+    belief's estimate of the opponent's first purchase is later than the planted plan's first send, so the held fix
+    would come too late for this board (D 1870 < K 1931). With the fix in place the first kill (10 x Black, t702) is
+    race-lost (1734 vs 1787) and the re-found kill is sent (1931 vs 2009)."""
     ms = _board(gd, 6, my_cash=2500.0, opp_cash=900.0, opp_lives=2, defended=False, opp_board="chip+wiz",
                 my_lives=150)
     plan = _plan(gd, ms, 900.0, delay_s=10)
     p, _ = _play(gd, ms, plan, preset(_COUNTER + ",leak_tolerance_lives=0:0,fix_candidates=1,fix_cash_payouts=0"
-                                      + extra), seconds=6.0, event_kills_only=True)
+                                      + ",fix_lead_ticks=600" + extra), seconds=6.0, event_kills_only=True)
     return p, plan
 
 
@@ -543,7 +548,8 @@ def test_counter_rush_race_sends_when_the_kill_lands_first(gd):
     assert m and int(m.group(1)) < int(m.group(2)) - 60, sent[0]
     assert rec["counter_mode"] == "race" and rec["counter_race"]["K"] == int(m.group(1)), rec
     assert p.spend_stats["race_sent"] == 1 and p.spend_stats["race_forks"] > 0, p.spend_stats
-    lost = [o for o in p.orders if "counter-rush race lost" in o]  # the first kill (5 x Black) lands too late
+    lost = [o for o in p.orders if "counter-rush race lost" in o]  # the first try lands inside the margin
+    assert lost, [o for o in p.orders if "counter" in o]
     for o in lost:
         k, d = re.search(r"they die at (\d+), we die at (\d+)", o).groups()
         assert int(k) >= int(d) - 60, o

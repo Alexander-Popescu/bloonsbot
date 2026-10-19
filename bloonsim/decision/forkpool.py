@@ -60,7 +60,7 @@ if TYPE_CHECKING:
 BASES_KEPT = 6
 #: attributes of a forker that are not shipped to the workers (rebuilt or coordinator-only)
 _LOCAL_ATTRS = frozenset({"gd", "base", "executor", "_session", "room", "followups", "forks", "ticks",
-                          "_tail_memo"})
+                          "_tail_memo", "should_stop"})
 ERROR_KINDS = ("extension", "init", "native", "error", "crash", "timeout", "closed")
 
 

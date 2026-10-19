@@ -356,6 +356,34 @@ class LineMixin:
                     return
         super()._build(obs, budget, out)  # type: ignore[misc]
 
+    # ---- actuation for a decision layer (decision.player.SearchPlayer's spend decision): the line's own triggers,
+    # no scripted reflex (no reactive-defence alert, no scheduled rush, no power reflex) ----
+    def _line_step(self, obs: "Observation", budget: Any, out: list) -> int | None:
+        """Buy the line's next build step when its triggers allow it (``min_round``, ``timing``, ``min_cash`` before
+        its deadline; from its deadline on it is urgent: an unaffordable step reserves its cost in ``budget``).
+        Returns the step index considered (None: none open)."""
+        i = self._next_step(obs)  # type: ignore[attr-defined]
+        if i is None:
+            return None
+        s = self.cfg.build[i]  # type: ignore[attr-defined]
+        if obs.round < s.min_round or any(p.step == i for p in self._pending):  # type: ignore[attr-defined]
+            return i
+        if s.timing == "between_rounds" and not self._between_rounds(obs):  # type: ignore[attr-defined]
+            return i
+        urgent = obs.round >= s.deadline()
+        line = self._line
+        if line is not None and i < len(line.build):
+            ls = line.build[i]
+            if ls.min_cash > 0 and not urgent and budget.free < ls.min_cash:
+                return i
+        self._buy_step(obs, i, urgent, budget, out)  # type: ignore[attr-defined]
+        return i
+
+    def _line_eco(self, obs: "Observation", budget: Any, out: list) -> None:
+        """The eco window of the line at this round (its policy and reserve), then the eco sends it allows."""
+        self._apply_window(obs)
+        self._eco_sends(obs, budget, out)  # type: ignore[attr-defined]
+
 
 class LinePlayer(LineMixin, ScriptedPlayer):
     """A ``ScriptedPlayer`` playing a :class:`Line`."""

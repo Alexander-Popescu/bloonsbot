@@ -58,7 +58,12 @@ A small, always-on status table in a screen corner showing the bot's live analys
     checkpoint (`decision/checkpoints.py`, B2).
   - Our line: income, next eco send, time to the next planned buy (the planner, `decision/planner.py`, B10).
   - Power status: Tower Boost / Bloon Boost / Red Hot Spikes readiness and the plan for them.
-  - Current decision and why (e.g. "saving for 12x regrow ceramics in 6 s").
+  - Current decision and why (e.g. "saving for 12x regrow ceramics in 6 s"): `SearchPlayer.spend_trace` (one
+    record per decision with a purchase or a hold: cash, bought, held + reason, the fix need, the threat status).
+  - **Kill curve K(C)** (`SearchPlayer.kill_curve`): per payout level 1..N the cash, the cheapest plan not
+    affordable before, its verdict; the save-for-kill hold (plan, cost, payouts, ready tick).
+  - **Fix need** (`SearchPlayer._need`): the fix, its cost, the failing plans and the tick it is needed by; whether
+    its money is held or it is being bought.
 - Show it in the simulator UI and in the live-play overlay. Keep it small and readable; colour rows by urgency.
 - Data should come from what the bot actually computed (no extra simulation just for the table), with timestamps
   so stale analysis is visible.

@@ -112,10 +112,13 @@ def test_best_response_modes(gd) -> None:
     kf = build_inner(player_spec(parse_spec("br,kill_finder_forks=8")[0][1], 6, 0, 0), gd)
     assert isinstance(kf, BestResponsePlayer) and kf.finder is None and kf.mode == "killfinder"
     assert kf.scfg.kill_finder and kf.scfg.attack and not kf.scfg.defence and kf.scfg.kill_finder_forks == 8
-    assert not kf.scfg.base_rushes and not kf.scfg.vuln_finder
-    leg = build_inner(player_spec(parse_spec("br:legacy")[0][1], 6, 0, 0), gd)
-    assert leg.mode == "legacy" and not leg.scfg.kill_finder
-    gr = build_inner(player_spec(parse_spec("br:greedy")[0][1], 6, 0, 0), gd)
+    assert not kf.cfg.rushes and not kf.scfg.vuln_finder and kf.scfg.kill_save_payouts == 0
+    from bloonsim.decision.player import ScriptedBasePlayer
+
+    assert isinstance(kf, ScriptedBasePlayer)  # its defence is the base script (unchanged by the spend decision)
+    with pytest.raises(ValueError):
+        build_inner(player_spec(parse_spec("br:legacy")[0][1], 6, 0, 0), gd)  # removed 2026-10-19
+    gr =build_inner(player_spec(parse_spec("br:greedy")[0][1], 6, 0, 0), gd)
     assert isinstance(gr.finder, GreedyKillFinder) and not gr.scfg.attack
 
 
@@ -172,7 +175,7 @@ def test_variant_spec_and_pairs() -> None:
     from bloonsim.eval.harness import pair_wdl, variant_spec
 
     assert variant_spec("search", "belief=ledger") == "search:default,belief=ledger"
-    assert variant_spec("search:legacy_kill", "kill_finder=1") == "search:legacy_kill,kill_finder=1"
+    assert variant_spec("search:worst_case", "kill_finder=1") == "search:worst_case,kill_finder=1"
     with pytest.raises(ValueError):
         variant_spec("meta", "belief=ledger")
     with pytest.raises(AttributeError):
@@ -197,7 +200,7 @@ def test_ablation_pairs_identical_games(gd) -> None:
     (ab,) = s["ablations"]
     assert ab["variant"] == "search:off,name=off"
     assert [_key(r) for r in s["records"]] == [_key(r) for r in ab["records"]]
-    s2 = evaluate(dataclasses.replace(cfg, ablate="name=off;base_rushes=0"), gd)
+    s2 = evaluate(dataclasses.replace(cfg, ablate="name=off;kill_save_payouts=0"), gd)
     assert len(s2["ablations"]) == 2 and [_key(r) for r in s2["records"]] == [_key(r) for r in s["records"]]
     assert ab["pairs"]["d"] == 2 and ab["mean_score_diff"] == 0.0
     assert "Ablation" in to_markdown(s)

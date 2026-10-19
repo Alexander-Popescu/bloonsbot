@@ -13,10 +13,10 @@ Player specs (bot and opponent, :func:`parse_spec`)
   ``pool:<name>`` for ``tests/ws7/strategies``, or a JSON path; options ``build_until_round``, ``rushes``);
   scripted mirrors are a smoke test, not a yardstick;
 * ``search[:<preset>]`` -- the decision player (``SearchPlayer``), preset string of ``decision.config.preset``;
-* ``br[:killfinder|legacy|greedy|external][,k=v...]`` -- the best-response rusher (an eco line plus a kill finder
+* ``br[:killfinder|greedy|external][,k=v...]`` -- the best-response rusher (an eco line plus a kill finder
   aimed at the bot's board, :class:`bloonsim.eval.players.BestResponsePlayer`): ``killfinder`` (default) is the
   exact finder of ``decision.killfinder`` (options: ``SearchConfig`` overrides such as ``kill_finder_forks=12``),
-  ``legacy`` the old homogeneous kill check, ``greedy`` the no-simulation fallback stub;
+  ``greedy`` the no-simulation fallback stub;
 * ``exploiters`` / ``exploiters:<name>`` -- a saved opponent configuration from ``bloonsim/eval/exploiters.json``
   (all members: one drawn per game from the game's seed);
 * ``replay:<path>`` -- replay-driven opponent (interface stub, ``players.ReplayPlayer``);

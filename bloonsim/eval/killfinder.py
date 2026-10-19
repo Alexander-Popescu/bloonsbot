@@ -12,7 +12,6 @@ Implementations
   lattice of :mod:`bloonsim.decision.rushes`, native forks, the defender's reactions; a kill must be robust) run by
   ``SearchPlayer`` with ``attack=True, defence=False`` every ``kill_period_s``; "kill found" is its lethal verdict.
   It does not go through this protocol: the decision player executes its own kill orders.
-* ``br:legacy`` -- the same player with the legacy homogeneous kill check (``search.kill_check``).
 * :class:`GreedyKillFinder` -- **fallback STUB** (``br:greedy``), kept for runs without forks and as a weak
   reference opponent. No simulation: at checkpoint rounds it dumps its saved cash into the strongest affordable
   send (highest unit cost it can buy ``min_count`` times), with Bloon Boost; its "kill found" is realised, not

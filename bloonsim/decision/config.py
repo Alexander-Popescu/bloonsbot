@@ -14,10 +14,9 @@ from dataclasses import dataclass, replace
 @dataclass(frozen=True, slots=True)
 class SearchConfig:
     name: str = "default"
-    #: the scripted plan the search overlays steer, and the fallback when no search result is available
+    #: the strategy whose build order and eco policy are the line (the prior of the spend decision; its scheduled
+    #: rushes are never played: kills are the kill finder's)
     base: str = "meta"
-    #: keep the base plan's own scheduled rushes (the kill search fires on top of them)
-    base_rushes: bool = True
     #: think results are applied this many ticks after the think started (virtual latency of the async search)
     latency_ticks: int = 30
     #: forks remove the towers of the field not under test (2.4x faster forks, measured; see executor.Rollout.strip).
@@ -33,10 +32,7 @@ class SearchConfig:
     #: minimum seconds simulated after the last send spawned; the fork runs longer when the rush's slowest bloon
     #: (children included) needs longer to cross our sent route (analysis.coverage.rush_tail_s)
     threat_sim_s: float = 15.0
-    threat_variants: int = 6  # dominant send variants (reduced Pareto front)
-    threat_boosted: int = 2  # the largest ones also with Bloon Boost
-    #: a rush "breaks" us if it kills us or costs more than this fraction of our lives (lives only matter at 0;
-    #: a lower tolerance buys defence the opponent's real plan never tests, and loses the eco race)
+    #: the checkpoint schedule's tolerance without a vulnerability-finder judge (checkpoints.reserve_schedule)
     threat_tolerance_frac: float = 0.30
     threat_tolerance_max: int = 1000
     fix_candidates: int = 7  # defence purchases tried per think (x fix_threats forks: one pool batch)
@@ -45,7 +41,12 @@ class SearchConfig:
     fix_threats: int = 2  # against the worst failing threats
     fix_max_plan_steps: int = 3  # base-plan prefixes (1..n next defence steps) among the candidates
     fix_cash_payouts: int = 2  # candidates may cost up to cash + this many income payouts
-    defence_order_s: float = 20.0  # an unfulfilled defence order expires after this
+    defence_order_s: float = 20.0  # a fix need not bought this long after its deadline expires
+    #: the spend decision buys a fix need this many ticks before its ``needed_by`` tick (the failing plan's first
+    #: purchase, a checkpoint's deadline): the reaction / placement latency; until then its cost is held
+    fix_lead_ticks: int = 12
+    #: spend decision records kept in SearchPlayer.spend_trace
+    spend_trace_max: int = 4000
     #: opponent cash upper bound = estimate x (1 + margin) + abs (covers unseen sends' timing, farms, discounts);
     #: used by the worst_case cash bound and by the kill finder's defender (always: I4, belief.build_belief "kill")
     opp_cash_margin: float = 0.10
@@ -64,11 +65,7 @@ class SearchConfig:
     kill_period_s: float = 3.0
     kill_horizon_s: float = 2.0  # rushes we can buy within this many seconds (cash now + at most one payout)
     kill_sim_s: float = 30.0  # minimum, as threat_sim_s (a BFB needs ~80 s to cross Park's sent route)
-    kill_variants: int = 8
-    kill_boosted: int = 3
-    #: the rush must kill an opponent with (1 + margin) x their lives (0.15: 6-4 vs meta; 0.35: 5-5)
-    kill_lives_margin: float = 0.15
-    kill_min_cash: float = 300.0  # the kill think's cash gate with kill_gate="cash" (and the legacy kill_check)
+    kill_min_cash: float = 300.0  # the kill think's cash gate with kill_gate="cash" (and the verdict loop's)
     #: when a due kill think runs (kill finder only; DESIGN.md "Kill gate"): "cheapest" (default since 2026-10-19:
     #: whenever our cash, plus the eco towers' sell value and the payouts up to the next one, reaches the cheapest
     #: plan of the rush lattice not already known to fail against this opponent board; the last thinks' "not a kill"
@@ -79,15 +76,17 @@ class SearchConfig:
     #: back (capped like the checkpoint reserve, ``bounds.json`` ``reserve_cap_*``) and the kill is sent when the
     #: cash is there; dropped when the opponent board changes or after the payout + ``kill_order_s``
     kill_pending_reserve: bool = True
-    kill_refine: int = 4  # one batch of smaller counts of the winning variant
     kill_order_s: float = 15.0
-    #: if nothing is lethal now: also try the rushes affordable after saving up to this many seconds (0 = off); a
-    #: lethal one becomes a kill order whose sends wait for the cash (eco and plan purchases pause meanwhile)
-    kill_save_horizon_s: float = 0.0
+    #: the kill curve and save-for-kill (DESIGN.md "The spend decision"): when nothing our cash affords now is a
+    #: robust kill, the plans affordable only after 1 .. N more payouts are forked (cheapest first, at most
+    #: ``kill_curve_plans`` plans and ``kill_curve_forks`` forks per curve think); a robust one is held for (no eco,
+    #: no line step from that cash) while the vulnerability report says we survive the hold. 0 = off
+    kill_save_payouts: int = 2
+    kill_curve_forks: int = 4
+    kill_curve_plans: int = 6
 
-    # ---- kill finder (decision/killfinder.py, DESIGN.md "Kill finder"): the kill check when on ----
-    #: True: the rush lattice + exact kill finder (native forks, defender reactions); False: the legacy
-    #: kill_check (homogeneous affordable rushes, Tower Boost only, lives x (1 + kill_lives_margin))
+    # ---- kill finder (decision/killfinder.py, DESIGN.md "Kill finder"): the kill check ----
+    #: True: the rush lattice + exact kill finder (native forks, defender reactions); False: no kill thinks
     kill_finder: bool = True
     kill_finder_forks: int = 24  # forks per kill think (budget; never wall time)
     #: simulated ticks per kill think (0 = no tick budget): 60000 ticks = 1000 s of forks, ~1-2 s of one core
@@ -130,8 +129,8 @@ class SearchConfig:
     # ---- vulnerability finder and reactions (decision/vulnfinder.py, decision/reactions.py; DESIGN.md
     # "Vulnerability finder and reactions"): the threat check when on ----
     #: True: the opponent's rush lattice judged by native forks against our board with our reaction policy (the
-    #: one the live player runs); False: the legacy threat_check / fix_search (homogeneous rushes, Tower Boost at
-    #: first spawn, 30 % lives tolerance) and the scripted power reflexes
+    #: one the live player runs); False: no threat thinks and no reaction policy (no powers: the scripted
+    #: reflexes are not the decision player's; ScriptedBasePlayer keeps them)
     vuln_finder: bool = True
     vuln_forks: int = 24  # forks per threat think (budget; never wall time)
     vuln_ticks: int = 60000  # simulated ticks per threat think (0 = no tick budget)
@@ -263,12 +262,9 @@ class SearchConfig:
     verdict_wave_min_rbe: float = 0.0
 
     # ---- planner: the eco/build line between threats (decision/planner.py) ----
-    #: play the map's searched line (decision/plans/<map>.json; else the base strategy as a line) through
-    #: ``planner.Planner``; False = the scripted base plan (the old path)
+    #: the line is the map's searched line (decision/plans/<map>.json; else the base strategy as a line) through
+    #: ``planner.Planner``; False = the base strategy's build order and eco policy
     planner: bool = False
-    #: re-plan the line's next steps when a threat check fails (pulled-forward steps, eco hold) instead of a
-    #: one-off defence order / eco pause
-    planner_replan: bool = True
 
     def with_(self, **kw: object) -> "SearchConfig":
         return replace(self, **kw)
@@ -280,14 +276,10 @@ PRESETS: dict[str, SearchConfig] = {
     "attack_only": SearchConfig(name="attack_only", defence=False),
     "off": SearchConfig(name="off", defence=False, attack=False),
     "fast": SearchConfig(name="fast", strip_other=True),
-    "legacy_kill": SearchConfig(name="legacy_kill", kill_finder=False, cash_bound="worst_case",
-                                leak_tolerance_lives=""),
-    "legacy_threat": SearchConfig(name="legacy_threat", vuln_finder=False, cash_bound="worst_case",
-                                  leak_tolerance_lives=""),
     #: the default with the decision rules before 2026-10-19 (worst-case cash, 10 % lives tolerance): comparisons
     "worst_case": SearchConfig(name="worst_case", cash_bound="worst_case", leak_tolerance_lives=""),
     "pool": SearchConfig(name="pool", fork_workers=15),  # the finders' forks on 15 spawn workers
-    "planner": SearchConfig(name="planner", planner=True, base_rushes=False, checkpoint_reserve=True),
+    "planner": SearchConfig(name="planner", planner=True, checkpoint_reserve=True),
     #: the verdict cache and the anytime loop on (decision/verdicts.py): a kill and a threat verdict every tick
     "anytime": SearchConfig(name="anytime", verdict_cache=True),
 }
@@ -314,7 +306,7 @@ def leak_tolerance(table: str | None, round_: int) -> int:
 
 
 def preset(name: str) -> SearchConfig:
-    """A named preset; ``name`` may carry overrides: ``"default,kill_lives_margin=0.5,attack=0"``."""
+    """A named preset; ``name`` may carry overrides: ``"default,kill_save_payouts=3,attack=0"``."""
     parts = name.split(",")
     base = PRESETS[parts[0] or "default"]
     kw: dict[str, object] = {}

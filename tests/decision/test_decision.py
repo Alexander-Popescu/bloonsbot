@@ -28,52 +28,12 @@ def _book_spot(side: str, tower: str, k: int = 0):
 
 
 def test_preset_overrides():
-    c = preset("default,kill_lives_margin=0.5,attack=0,threat_variants=3")
-    assert c.kill_lives_margin == 0.5 and c.attack is False and c.threat_variants == 3
+    c = preset("default,kill_save_payouts=3,attack=0,fix_lead_ticks=6")
+    assert c.kill_save_payouts == 3 and c.attack is False and c.fix_lead_ticks == 6
     assert preset("off").defence is False and preset("off").attack is False
     assert isinstance(preset("default"), SearchConfig)
-
-
-@pytest.mark.needs_game_data
-def test_kill_check_finds_lethal_rush_on_weak_board(gd):
-    from bloonsim.decision.executor import InlineExecutor
-    from bloonsim.decision.search import kill_check
-    from bloonsim.match.scenario import TowerSpec
-
-    x, y = _book_spot("right", "Bloonchipper")
-    # base Bloonchipper (was 0/1): BaseSpeed x9/14 at load (CBloonFactory::Create 0x100082bb3) -- the slower
-    # rushes spend longer in range and a 0/1 chipper pops every affordable one
-    ms = _scenario_state(gd, my_cash=1500.0, opp_lives=20, rnd=2,
-                         opp_towers=(TowerSpec("Bloonchipper", x, y, ()),))
-    cfg = SearchConfig(kill_variants=3, kill_boosted=0, kill_refine=2, kill_sim_s=20.0)
-    rep = kill_check(ms, gd, 0, cfg, InlineExecutor(), cash=1500.0, income=300.0)
-    assert not rep.already
-    assert rep.lethal and rep.option is not None
-    assert rep.option.cost <= 1200.0
-    # the refined rush is no more expensive than the largest lethal one evaluated
-    assert rep.option.cost <= min(e.option.cost for e in rep.evaluated if e.result.dead[1])
-
-
-@pytest.mark.needs_game_data
-def test_threat_check_and_fix_on_empty_board(gd):
-    from bloonsim.decision.executor import InlineExecutor
-    from bloonsim.decision.search import DefenceCandidate, fix_search, threat_check
-    from bloonsim.match.actions import PlaceTower
-
-    ms = _scenario_state(gd, my_cash=2000.0, opp_cash=400.0)
-    cfg = SearchConfig(threat_variants=3, threat_boosted=0, threat_sim_s=12.0, fix_threats=1)
-    ex = InlineExecutor()
-    rep = threat_check(ms, gd, 0, cfg, ex, opp_cash=400.0, opp_income=300.0)
-    assert not rep.safe and rep.failing
-    x, y = _book_spot("left", "Bloonchipper")
-    wx, wy = _book_spot("left", "MonkeyApprentice")
-    cands = [DefenceCandidate((PlaceTower("Bloonchipper", x, y),), 600.0, "chip"),
-             DefenceCandidate((PlaceTower("Bloonchipper", x, y), PlaceTower("MonkeyApprentice", wx, wy)), 1100.0,
-                              "chip+wiz")]
-    fix = fix_search(ms, gd, 0, cfg, ex, rep, cands)
-    assert fix.choice is not None
-    assert fix.lives_lost < fix.baseline_lost
-    assert ex.stats.jobs == len(rep.evaluated) + 2 * min(len(rep.failing), cfg.fix_threats)
+    for gone in ("base_rushes", "kill_lives_margin", "threat_variants", "planner_replan"):  # removed 2026-10-19
+        assert not hasattr(SearchConfig(), gone)
 
 
 @pytest.mark.needs_game_data
@@ -93,7 +53,7 @@ def test_inline_and_pool_executors_agree(gd):
     assert [(r.lives_lost, r.end_tick, r.reason) for r in a] == [(r.lives_lost, r.end_tick, r.reason) for r in b]
 
 
-def _short_match(gd, p0, p1, max_round):
+def _short_match(gd, p0, p1, max_round, bind=True):
     from bloonsim.decision.arena import loadout_towers
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
@@ -102,7 +62,7 @@ def _short_match(gd, p0, p1, max_round):
                       loadouts=(Loadout(loadout_towers(p0)), Loadout(loadout_towers(p1))))
     m = Match.new(cfg, gd)
     for i, p in enumerate((p0, p1)):
-        if hasattr(p, "bind_match"):
+        if bind and hasattr(p, "bind_match"):
             p.bind_match(m, i)
     slots = (PlayerSlot(p0, 6), PlayerSlot(p1, 6))
     start_players(m, slots)
@@ -147,16 +107,26 @@ def test_opponent_model_and_belief(gd):
 
 @pytest.mark.needs_game_data
 def test_search_player_without_match_is_the_base_strategy(gd):
-    """Unbound (no belief state available), SearchPlayer plays exactly its scripted base plan."""
+    """Unbound (no belief state: nothing threatens, nothing kills), the spend decision plays the line: the base
+    strategy's build order and eco policy, exactly the scripted player's purchases with its reflexes off (no
+    scheduled rushes, no power reflexes, no reactive-defence alert: those are not the decision player's)."""
+    from dataclasses import replace
+
     from bloonsim.decision.player import SearchPlayer
-    from bloonsim.players.scripted import ScriptedPlayer, load_strategy
+    from bloonsim.players.scripted import DefencePolicy, PowerPolicy, ScriptedPlayer, load_strategy
 
     def run(p0):
-        return _short_match(gd, p0, ScriptedPlayer(load_strategy("meta"), gd=gd), max_round=3)
+        return _short_match(gd, p0, ScriptedPlayer(load_strategy("meta"), gd=gd), max_round=4, bind=False)
 
-    a = run(SearchPlayer(preset("default"), gd=gd))
-    b = run(ScriptedPlayer(load_strategy("meta"), gd=gd))
+    sp = SearchPlayer(preset("default"), gd=gd)
+    assert not sp.cfg.rushes and not sp.cfg.rush_schedule  # scripted rushes are off for the search player
+    a = run(sp)
+    line_only = replace(load_strategy("meta"), rushes=(), rush_schedule=(), defence=DefencePolicy(enabled=False),
+                        tower_boost=PowerPolicy(enabled=False), red_hot_spikes=PowerPolicy(enabled=False))
+    b = run(ScriptedPlayer(line_only, gd=gd))
     assert a.digest() == b.digest()
+    assert sp.stats["by_kind"].get("place") and sp.stats["by_kind"].get("send")  # it built and sent eco
+    assert not sp.stats["by_kind"].get("power")
 
 
 # ---------------------------------------------------------------------------------------------------------------

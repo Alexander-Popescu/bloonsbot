@@ -40,10 +40,9 @@ better. The result per map is stored in ``decision/plans/<map>.json`` with its e
 stored line (regression against the recorded evaluation; ``strict``: no checkpoint broken).
 
 In the match (:class:`Planner`, ``SearchConfig.planner``): ``SearchPlayer`` plays the stored line of the map (else
-the meta line) through ``lines.LineMixin``; when a threat check reports the line unsafe, :meth:`Planner.on_unsafe`
-re-plans the next steps (the fix search's plan prefixes become pulled-forward deadlines of the line; no fix: the
-current eco window keeps the next steps' cost in reserve until the next checkpoint) and logs the change in the
-decision trace. Preset ``planner`` also turns ``checkpoint_reserve`` on (R(t) in the match).
+the meta line) through ``lines.LineMixin`` as the prior of its spend decision (a fix the vulnerability finder needs is
+the player's ``FixNeed``, not a line edit). Preset ``planner`` also turns ``checkpoint_reserve`` on (R(t) in the
+match).
 """
 
 from __future__ import annotations
@@ -524,11 +523,11 @@ def line_player(line: Line, ecfg: "EvalConfig", gd: "GameData") -> Any:
     if not ecfg.respect_reserve:
         return LinePlayer(line, gd=gd)
     from bloonsim.decision.config import preset
-    from bloonsim.decision.player import SearchPlayer
+    from bloonsim.decision.player import ScriptedBasePlayer
 
     cash_bound = ecfg.cash_preset if ecfg.cash_source == "model" else "worst_case"
-    p = SearchPlayer(preset("off").with_(checkpoint_reserve=True, base_rushes=False, cash_bound=cash_bound),
-                     gd=gd, name=f"line:{line.name}")
+    p = ScriptedBasePlayer(preset("off").with_(checkpoint_reserve=True, cash_bound=cash_bound),
+                           gd=gd, name=f"line:{line.name}")
     p.set_line(line)
     p._init_state()
     return p
@@ -1044,19 +1043,17 @@ def gate(maps: Sequence[str], *, plans_dir: str | None = None, ecfg: EvalConfig 
 # =====================================================================================================
 
 class Planner:
-    """The line a ``SearchPlayer`` plays and its re-planning between threats (see the module docstring).
+    """The line a ``SearchPlayer`` plays (see the module docstring): a prior of its spend decision, which buys the
+    fixes the vulnerability finder needs itself (``player.FixNeed``; the in-match line edits of ``on_unsafe`` were
+    removed with it on 2026-10-19).
 
-    ``line_for(map)``: the stored searched line of the map, else the ``fallback`` strategy's line. ``on_unsafe``:
-    called when a threat check fails; returns True when it handled the threat by a line change (the player then
-    issues no defence order for it). ``changes``: the decision trace of plan changes. ``reserve_fn(obs)``: optional
-    extra eco reserve (the checkpoint reserve schedule), applied to every eco window."""
+    ``line_for(map)``: the stored searched line of the map, else the ``fallback`` strategy's line. ``changes``: the
+    decision trace of plan changes. ``reserve_fn(obs)``: optional extra eco reserve (the checkpoint reserve
+    schedule), applied to every eco window."""
 
-    def __init__(self, *, plans_dir: str | None = None, fallback: str = "meta", replan: bool = True,
-                 hold_steps: int = 2, reserve_fn: Any = None) -> None:
+    def __init__(self, *, plans_dir: str | None = None, fallback: str = "meta", reserve_fn: Any = None) -> None:
         self.plans_dir = plans_dir
         self.fallback = fallback
-        self.replan = replan
-        self.hold_steps = hold_steps
         self.reserve_fn = reserve_fn
         self.changes: list[str] = []
         self.source = ""
@@ -1078,64 +1075,6 @@ class Planner:
         player.line_reserve_fn = self.reserve_fn
         self.changes = [f"line {line.name} ({self.source})"]
         return line
-
-    def _note(self, player: Any, obs: "Observation", what: str) -> None:
-        msg = f"t{obs.tick} r{obs.round} plan {what}"
-        self.changes.append(msg)
-        orders = getattr(player, "orders", None)
-        if orders is not None:
-            orders.append(msg)
-
-    def _open_steps(self, player: Any, obs: "Observation") -> list[int]:
-        return [i for i in range(len(player.cfg.build))
-                if not player._step_skipped[i] and not player._step_done[i] and not player._step_is_done(i, obs)]
-
-    def on_unsafe(self, player: Any, obs: "Observation", report: Any, fix: Any) -> bool:
-        """Re-plan the next steps of the line when the threat check failed. A fix made of the line's next steps
-        (``DefenceCandidate`` kind "plan" whose steps are the first open steps, in order) becomes a line change:
-        those steps are due now (``by_round`` = this round), so the step machinery buys them first and reserves
-        their cost. No fix: the current eco window keeps the next ``hold_steps`` steps' cost in reserve until the
-        next checkpoint round. Anything else (an extra upgrade or tower) is left to the player's defence order."""
-        line = player.line
-        if line is None or not self.replan:
-            return False
-        open_steps = self._open_steps(player, obs)
-        choice = getattr(fix, "choice", None) if fix is not None else None
-        if choice is not None:
-            steps = list(getattr(choice, "steps", ()) or ())
-            if choice.kind != "plan" or not steps or steps != open_steps[:len(steps)]:
-                return False
-            new = line
-            for i in steps:
-                s = new.build[i]
-                new = new.with_step(i, min_round=min(s.min_round, obs.round), by_round=obs.round)
-            if new != line:
-                player.replace_line(new)
-                self._note(player, obs, f"pull steps {steps} to r{obs.round} (fix {choice.label} "
-                                        f"${choice.cost:.0f})")
-            return True
-        nxt = [c for c in CHECKPOINTS if c > obs.round]
-        until = nxt[0] if nxt else None
-        cost = 0.0
-        k = player.knowledge
-        for i in open_steps[:max(1, self.hold_steps)]:
-            s = player.cfg.build[i]
-            if k is None:
-                break
-            if s.kind == "place":
-                cost += k.place_cost(s.tower) or 0.0
-            elif s.kind == "upgrade":
-                tv = player._tower_view(obs, s.ref)
-                if tv is not None:
-                    cost += k.upgrade_cost(tv.type_name, s.path, tv.p1 if s.path == 0 else tv.p2) or 0.0
-        if cost <= 0:
-            return False
-        w = line.window(obs.round)
-        if w.reserve >= cost:
-            return True
-        player.replace_line(_set_window(line, obs.round, until=until, reserve=cost))
-        self._note(player, obs, f"hold eco: keep ${cost:.0f} until r{until} (no fix)")
-        return True
 
 
 # =====================================================================================================
