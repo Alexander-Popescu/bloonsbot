@@ -408,6 +408,14 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   Boost + Strong)**, DESIGN §9.5. With every fix and the merged `dec-trigger` / `dec-cashfix` (0ec1e87, 128
   forks, complete) park breaks 3 (r13, r18, r20) and the_rift 4 (r10, r18, r20, r22). Open: re-search both lines
   with complete reports (`vuln_forks` 128); the gate's regression check fails until then.
+  Status 2026-10-19 (`dec-plansearch`): `EvalConfig.vuln_forks` 128 by default (smallest complete budget: 64 leaves
+  the_rift r10 exhausted, 192 = 128); the gate also fails on an incomplete checkpoint. Re-searched (seed 1, narrow
+  6x8 then wide 8x8, one start tick) with and without R(t); stored the R(t) lines (better key on both maps): park 2
+  broken (r12, r13) / violation 2 / eco -1210 (plain search: 2 / 4 / -1361), the_rift 2 (r20, r22) / 2 / -673
+  (plain: 4 / 9 / +278); every checkpoint complete. Not feasible yet. offside / shipwreck / hydro_dam not searched
+  (stopped under docs/AGENT_RULES.md; meta there: 6-7 broken). Open: judge with the live start offsets
+  ("0,6,18,36") in `EvalConfig` after a budget measurement, then re-search; longer wide searches (still improving at
+  generation 6-7); the other three maps, one at a time; income with / without R(t) of the stored lines (DESIGN §9.5).
 - [ ] **B11 The always-on decision player** (integration; branches `dec-kill` for the kill-check wiring and
   `dec-plan` for in-match re-planning). Every decision tick runs belief, kill finder, vulnerability finder and the
   planner step, in that priority (kill, then close a hole, then the line); budgets counted in forks; results apply
