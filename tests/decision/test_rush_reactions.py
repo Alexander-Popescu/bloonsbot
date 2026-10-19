@@ -518,18 +518,20 @@ def test_early_defence_rule(gd):
 def _race_run(gd, extra=""):
     """Both sides die (DIAG_BR fix 6): 150 undefended lives against 15 x BlackSpaced1 sent 10 s apart (and the
     opponent's remaining lattice), the opponent at 2 lives; the survive re-check fails (every judged plan takes us
-    under 20 lives) while the event's kill lands before the earliest death of ours."""
+    under 20 lives) while the event's kill lands before the earliest death of ours.
+
+    fix_lead_ticks=600 buys the threat fix at the first think (t510) instead of at the latest safe moment: the
+    belief's estimate of the opponent's first purchase is later than the planted plan's first send, so the held fix
+    would come too late for this board (D 1870 < K 1931). With the fix in place the first kill (10 x Black, t702) is
+    race-lost (1734 vs 1787) and the re-found kill is sent (1931 vs 2009)."""
     ms = _board(gd, 6, my_cash=2500.0, opp_cash=900.0, opp_lives=2, defended=False, opp_board="chip+wiz",
                 my_lives=150)
     plan = _plan(gd, ms, 900.0, delay_s=10)
     p, _ = _play(gd, ms, plan, preset(_COUNTER + ",leak_tolerance_lives=0:0,fix_candidates=1,fix_cash_payouts=0"
-                                      + extra), seconds=6.0, event_kills_only=True)
+                                      + ",fix_lead_ticks=600" + extra), seconds=6.0, event_kills_only=True)
     return p, plan
 
 
-@pytest.mark.xfail(strict=True, reason="dec-inside-out: the planted board's D moved (1834 < K 1931: no scripted "
-                   "alert pulls build steps on leaks any more); the race rule itself runs and logs 'race lost'. "
-                   "Re-plant the board (open item)")
 @pytest.mark.needs_game_data
 def test_counter_rush_race_sends_when_the_kill_lands_first(gd):
     """No survive verdict, but the kill's fork kills the opponent at K < D - 60 (D: our earliest death in the
@@ -546,7 +548,8 @@ def test_counter_rush_race_sends_when_the_kill_lands_first(gd):
     assert m and int(m.group(1)) < int(m.group(2)) - 60, sent[0]
     assert rec["counter_mode"] == "race" and rec["counter_race"]["K"] == int(m.group(1)), rec
     assert p.spend_stats["race_sent"] == 1 and p.spend_stats["race_forks"] > 0, p.spend_stats
-    lost = [o for o in p.orders if "counter-rush race lost" in o]  # the first kill (5 x Black) lands too late
+    lost = [o for o in p.orders if "counter-rush race lost" in o]  # the first try lands inside the margin
+    assert lost, [o for o in p.orders if "counter" in o]
     for o in lost:
         k, d = re.search(r"they die at (\d+), we die at (\d+)", o).groups()
         assert int(k) >= int(d) - 60, o

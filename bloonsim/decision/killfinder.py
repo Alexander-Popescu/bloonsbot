@@ -279,6 +279,8 @@ class KillFinder:
         self._session: Any = None
         #: (forks, ticks) -> whether the search's budget has room for that much more work (escalation gate)
         self.room: Callable[[int, int], bool] | None = None
+        #: a live deadline (``find_vulnerabilities(should_stop=)``): the budget test fails once it returns True
+        self.should_stop: Callable[[], bool] | None = None
         #: (job, record) -> the jobs the search will likely ask for next (speculative, pool only)
         self.followups: Callable[[Any, Any], list[Any]] | None = None
         self.gd = gd
@@ -778,14 +780,17 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
               expand: Callable[[RushPlan], Sequence[RushPlan]] | None = None,
               finder: KillFinder | None = None, executor: Any = None, escalate: float = 0.0,
               reaction_delay: int = 0, places: bool = True, defender_forks: int = DEFENDER_FORKS,
-              defender_towers: Sequence[str] | None = None) -> KillResult:
+              defender_towers: Sequence[str] | None = None,
+              should_stop: Callable[[], bool] | None = None) -> KillResult:
     """Search ``plans`` (attacker ``1 - side`` sends them at field ``side``) for the cheapest robust kill within
     ``budget`` forks. ``attacker_cash``: the attacker's cash in the forks (default: the state's). ``expand``: finer
     plans of a plan's family for the refinement (``rushes.Lattice.siblings``), besides the cheaper family members
     in ``plans``. See the module docstring for the order, the reactions and the pruning rules. ``executor`` /
     ``escalate``: :class:`KillFinder` (fork execution and the escalation of unresolved forks). ``reaction_delay``
     / ``places`` / ``defender_forks`` / ``defender_towers``: the defender model (:class:`KillFinder`; module
-    docstring "Defender model"); a direct call reacts at the first spawn (delay 0, stricter than the player's p10)."""
+    docstring "Defender model"); a direct call reacts at the first spawn (delay 0, stricter than the player's p10).
+    ``should_stop``: checked at every fork boundary of the budget test (a live deadline): once it returns True the
+    search ends with the verdicts it has (``exhausted``; true fork counts)."""
     from bloonsim.analysis._core import get_gd
 
     t_start = time.perf_counter()
@@ -801,11 +806,13 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
                      plans_total=len(plans))
 
     def left(extra: int = 0) -> bool:
-        if kf.forks + extra >= bud.max_forks:
+        if kf.forks + extra >= bud.max_forks or (should_stop is not None and should_stop()):
             return False
         return bud.max_ticks is None or kf.ticks < bud.max_ticks
 
     def room(forks: int, ticks: int) -> bool:  # escalation: the re-run must fit the budget entirely
+        if should_stop is not None and should_stop():
+            return False
         return kf.forks + forks <= bud.max_forks and (bud.max_ticks is None or kf.ticks + ticks <= bud.max_ticks)
 
     def follow(job: Any, rec: Any) -> list[Any]:  # what the search will ask next (speculative, pool only)

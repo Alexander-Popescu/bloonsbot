@@ -59,7 +59,8 @@ if TYPE_CHECKING:
 #: bases (forker states) a worker keeps; the parent mirrors the same LRU
 BASES_KEPT = 6
 #: attributes of a forker that are not shipped to the workers (rebuilt or coordinator-only)
-_LOCAL_ATTRS = frozenset({"gd", "base", "executor", "_session", "room", "followups", "forks", "ticks"})
+_LOCAL_ATTRS = frozenset({"gd", "base", "executor", "_session", "room", "followups", "forks", "ticks",
+                          "should_stop"})
 ERROR_KINDS = ("extension", "init", "native", "error", "crash", "timeout", "closed")
 
 

@@ -702,7 +702,8 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
                          trigger_classes: Iterable[str] | None = None, trigger_exclude: Iterable[str] = (),
                          trigger_price: tuple[float, Any] | None = None, live_armed: bool = False,
                          baseline_leaks: Sequence[tuple[int, int]] | None = None,
-                         start_offsets: "Sequence[int] | str | None" = (0,)) -> VulnReport:
+                         start_offsets: "Sequence[int] | str | None" = (0,),
+                         should_stop: Any = None) -> VulnReport:
     """Judge the opponent's ``plans`` against our field ``me`` with our reaction policy (module docstring).
 
     ``start_offsets`` (DESIGN.md "Start offsets"): the opponent chooses when a rush starts, so a fork that holds is
@@ -733,7 +734,10 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
     whose bloon type is in the plan's send classes (per fork; live: the classes of the plans judged with a reaction
     set, :class:`_Triggers`), plus ``trigger_classes`` (the field waves of a rush event) and the classes already in
     the policy's window or queued at the fork point, minus ``trigger_exclude`` (the classes the opponent sends as
-    eco); "price" on the window's plain price reaching ``trigger_price = (threshold, {bloonset: price})``."""
+    eco); "price" on the window's plain price reaching ``trigger_price = (threshold, {bloonset: price})``.
+
+    ``should_stop``: checked at every fork boundary of the budget test (a live deadline): once True the think ends
+    with the verdicts it has (the plans left are unjudged: an incomplete report, never safe, B1)."""
     from bloonsim.analysis._core import get_gd
 
     t0 = time.perf_counter()
@@ -744,6 +748,7 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
                               next_decision=next_decision, period=period, stamp_delay=stamp_delay,
                               strip_attacker=strip_attacker, require_native=require_native, executor=executor,
                               escalate=escalate)
+    vf.should_stop = should_stop
     if not vf._eco and vf._session is None:  # the opponent's eco stream in every fork (DESIGN "Eco stream in forks")
         vf.set_eco_stream(eco_stream(policy, state, me, gd))
     # one trigger for every fork of this think (and the live arming): the RBE gate is a fraction of the smallest
@@ -897,14 +902,18 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
     if live_armed:  # the live policy as armed now (I1): its set and trigger, nothing re-armed
         rep.armed, rep.gate_rbe, rep.trigger = tuple(policy.armed), float(policy.gate_rbe), policy.trigger
 
+    stop = getattr(vf, "should_stop", None)
+
     def left() -> bool:
-        if vf.forks >= bud.max_forks:
+        if vf.forks >= bud.max_forks or (stop is not None and stop()):
             return False
         return bud.max_ticks is None or vf.ticks < bud.max_ticks
 
     owed = [0]  # no-reaction forks still owed to later plans (phase 1): an escalation may not spend them
 
     def room(forks: int, ticks: int) -> bool:  # escalation: the re-run must fit the budget entirely
+        if stop is not None and stop():
+            return False
         return (vf.forks + forks + owed[0] <= bud.max_forks
                 and (bud.max_ticks is None or vf.ticks + ticks <= bud.max_ticks))
 
@@ -1254,7 +1263,7 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
                        threats: int = 2, sim_s: float = 15.0, armed_from: int | None = None,
                        next_decision: int | None = None, period: int = 6, stamp_delay: int = 0,
                        plan_discount: float = 0.5, strip_attacker: bool = False, max_forks: int = 24,
-                       executor: Any = None) -> Any:
+                       executor: Any = None, should_stop: Any = None) -> Any:
     """``search.fix_search`` for the vulnerability finder: each candidate purchase is bought at the fork point (its
     price given as extra cash, as ``fix_search`` does) and the worst ``threats`` failing plans are forked with the
     report's armed reaction set; the cheapest candidate that holds them all, else the one losing the fewest lives
@@ -1304,8 +1313,12 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
         if vf.lookahead:
             vf.session().prefetch_all(jobs)
         grid.append((vf, jobs))
+    outs: list[list[ForkOutcome]] = []
     try:
-        outs = [[vf.fork(j) for j in jobs] for vf, jobs in grid]
+        for vf, jobs in grid:  # per candidate: a live deadline (``should_stop``) ends the grid between candidates
+            if should_stop is not None and should_stop():
+                break
+            outs.append([vf.fork(j) for j in jobs])
     finally:
         for vf, _ in grid:
             vf.close()

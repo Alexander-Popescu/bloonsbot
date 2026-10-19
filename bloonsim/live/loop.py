@@ -318,11 +318,11 @@ class LivePlayer:
     a match view whose ``state`` is the decision's importer fork, its ``early_submit`` routed to the actuator, its
     fork executor wrapped in :class:`DeadlineForks` (pass the wrapper as the player's ``fork_executor``).
 
-    Hooks the player does not have, done here from outside (wanted on ``SearchPlayer``: a ``deadline`` on
-    ``act`` / ``CycleBudget`` checked by the finders' budget test, ``act(obs, urgent=True)``, and the true fork
-    count on a stopped think):
+    ``SearchPlayer`` hooks used (dec-inside-out): ``should_stop`` = the deadline's ``expired`` (checked at every
+    fork boundary of the finders' budget tests) and ``act(obs, urgent=True)`` on an event decision. Still done here
+    from outside (the fork-count mark is kept so the stopped thinks are tagged; it can go once the player tags them):
 
-    * an event decision forces the player's cadence (``_next_think``) so it decides on that frame;
+    * an event decision of a player without ``act(urgent=)`` forces its cadence (``_next_think``);
     * at the deadline the current ``CycleBudget`` (``_cycle``) is closed (``max_forks`` = 0);
     * the records of a stopped think (``thinks``, ``cycle_log``, ``rush_events``) get the true fork count back
       (:data:`DEADLINE_MARK` removed) and ``[deadline]`` on the outcome."""
@@ -340,6 +340,8 @@ class LivePlayer:
             player.early_submit = self._early
         if forks is not None:
             forks.on_expire = self._close_cycle
+            if hasattr(player, "should_stop"):  # SearchPlayer's deadline hook, checked at every fork boundary
+                player.should_stop = forks.expired
 
     def reset(self, info: Any) -> None:
         self.player.reset(info)
@@ -356,14 +358,15 @@ class LivePlayer:
     def decide(self, req: DecisionRequest) -> tuple[Sequence[Any], dict[str, Any]]:
         p = self.player
         self.view.state = req.fork
-        if req.kind == "event" and hasattr(p, "_next_think"):
+        urgent = req.kind == "event" and hasattr(p, "warm_up")  # SearchPlayer.act(obs, urgent=True)
+        if req.kind == "event" and not urgent and hasattr(p, "_next_think"):
             p._next_think = min(int(p._next_think), int(req.obs.tick))
         thinks = getattr(p, "thinks", None)
         n_th = len(thinks) if thinks is not None else 0
         n_cy = len(getattr(p, "cycle_log", ()) or ())
         n_ev = len(getattr(p, "rush_events", ()) or ())
         try:
-            out = p.act(req.obs)
+            out = p.act(req.obs, urgent=True) if urgent else p.act(req.obs)
         finally:
             self.view.state = None
         info: dict[str, Any] = {"thinks": [], "rush_event": len(getattr(p, "rush_events", ()) or ()) > n_ev}
