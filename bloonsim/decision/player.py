@@ -308,16 +308,26 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
     def warm_up(self, obs: "Observation") -> None:
         """Before the match clock starts (a live runner, after ``reset``): build what the first decision would build
-        lazily (game data, the spot planner's coverage tables for the first build steps, our rush lattice on the
-        belief state when a match view is bound), so the first decision's latency is not spent on caches. No think,
-        no fork, no order, no belief update; the decision state (timers, reports, orders) is left as it was."""
-        from bloonsim.decision.rushes import lattice_for_state
+        lazily (game data, the spot planner's coverage tables for every loadout tower the fix candidates place, the
+        first build steps' spots, :func:`rushes.warm_caches` on the match state, our rush lattice on the belief state
+        when a match view is bound), so the first decision's latency is not spent on caches. Exact caches only: no
+        think, no fork, no order, no belief update; the decision state (timers, reports, orders) is left as it was."""
+        from bloonsim.decision.rushes import lattice_for_state, warm_caches
 
         gd = self._gd_()
         if self.planner is not None:
+            if self.knowledge is not None and self.info is not None:
+                self.planner.min_dist()
+                for tower in self.info.my_towers:
+                    self.planner.coverage(self.knowledge.tower_range.get(tower, 0.0), "coverage")
             for s in self.cfg.build[:4]:
                 if s.kind == "place":
                     self._choose_spot(obs, s)
+        if self._match is not None and getattr(self._match, "state", None) is not None:
+            try:
+                warm_caches(self._match.state, gd)
+            except Exception as e:  # noqa: BLE001 - a cache warm-up never stops the match
+                self._note(f"warm_up: {type(e).__name__}: {e}")
         if self._match is not None and getattr(self._match, "state", None) is not None and self.model is not None:
             try:
                 belief = self._belief("kill")
