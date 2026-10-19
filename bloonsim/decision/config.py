@@ -98,6 +98,17 @@ class SearchConfig:
     kill_finder_spacings: str = "allout,spaced:2"
     #: "income" (2026-10-19, dec-fixes): the defender spends its cash and income on upgrades while the rush crosses
     kill_finder_reactions: str = "tower_boost,red_hot_spikes,sell_buy,income"
+    #: the defender model (DESIGN.md "Defender model"): the ``income`` reaction also places the cheapest useful
+    #: tower of their loadout at the best free book / coverage spot; between its options (cheap upgrades, the
+    #: dearest affordable upgrades, a placement) the defender chooses by a lookahead of one sub-fork per option, at
+    #: most this many sub-forks per reaction fork (counted in the think's fork budget; later choices take the
+    #: cheaper option). 3 = one choice among three options (DIAG_BR fix 4: one big upgrade held a "robust" kill)
+    kill_defender_places: bool = True
+    kill_defender_forks: int = 3
+    #: the defender's reaction delay: this quantile of the replay dataset's reaction delay
+    #: (``OpponentPriors.reaction_delay``; without a dataset the hand-set p10 72 ticks / median 297): a kill is
+    #: robust only against the fastest plausible defender (0.1 = p10, 1.2 s). < 0: react at the first spawn
+    kill_defender_delay_q: float = 0.1
     kill_finder_robust: bool = True  # a kill must survive the reactions
     kill_finder_margin: float = 0.0  # the defender's lives x (1 + margin) in the forks
     kill_finder_prune: float = 0.25  # subset-of-a-failure pruning margin (< 0: off)
@@ -129,6 +140,14 @@ class SearchConfig:
     vuln_pairs: int = 4
     vuln_spacings: str = "allout"
     vuln_reaction_pairs: int = 3  # two-reaction sets tried per plan after the singles
+    #: start offsets (ticks after the plan's own schedule) an opponent plan must hold at (DESIGN.md "Start
+    #: offsets"; the opponent chooses when a rush starts): 6 = the decision cadence, 18 / 36 = the measured start-tick
+    #: sensitivity range. Offset forks run only after the offset-0 fork held; "0" = one start tick (the rule before)
+    threat_start_offsets: str = "0,6,18,36"
+    #: the threat think's budgets (``vuln_forks`` / ``vuln_ticks``, ``checkpoint_vuln_forks``) x this when the offsets
+    #: go beyond 0: a held plan costs one more fork per offset, so 24 forks left 9 of 12 plans unjudged on the B3
+    #: boards and the counter-rush survive check never completed (DESIGN.md "Start offsets"); 1 = the same budget
+    threat_offset_budget: float = 2.5
     #: a rush is held if we lose at most this fraction of our lives (plus the no-rush baseline's natural leaks);
     #: only when ``leak_tolerance_lives`` is empty
     vuln_tolerance_frac: float = 0.10

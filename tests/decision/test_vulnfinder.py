@@ -190,12 +190,21 @@ def test_held_only_with_red_hot_spikes(gd):
     assert not res["none"].held
     assert res["RedHotSpikes"].held, res["RedHotSpikes"].as_dict()
     assert [k for k, o in res.items() if o.held] == ["RedHotSpikes"], {k: o.verdict for k, o in res.items()}
-    # the finder (one plan) finds it and arms it; the targeting change alone or with it does not hold
+    # the finder (one plan, one start tick) finds it and arms it; the targeting change alone or with it does not hold
     rep = find_vulnerabilities(ms, ME, [plan], pol, VulnBudget(max_forks=50, max_ticks=None, baseline=False), gd=gd,
-                               opp_cash=1100.0, tolerance=0, next_decision=ms.tick, period=PERIOD, gate_frac=0.0)
+                               opp_cash=1100.0, tolerance=0, next_decision=ms.tick, period=PERIOD, gate_frac=0.0,
+                               start_offsets=(0,))
     v = rep.vulns[0]
     assert v.held_by == "RedHotSpikes" and v.verdict == "held" and rep.armed_key == "RedHotSpikes", rep.as_dict()
     assert rep.safe
+    # over the default start offsets (DESIGN.md "Start offsets") the hold is not robust: started 6-24 ticks later the
+    # same rush breaks with Red Hot Spikes (tests/decision/test_robust.py)
+    from bloonsim.decision.vulnfinder import DEFAULT_START_OFFSETS
+
+    rep = find_vulnerabilities(ms, ME, [plan], pol, VulnBudget(max_forks=50, max_ticks=None, baseline=False), gd=gd,
+                               opp_cash=1100.0, tolerance=0, next_decision=ms.tick, period=PERIOD, gate_frac=0.0,
+                               start_offsets=DEFAULT_START_OFFSETS)
+    assert not rep.safe and rep.vulns[0].tried["RedHotSpikes"] != "held", rep.as_dict()
 
 
 def test_held_only_with_farm_sell_and_upgrades(gd):
@@ -427,7 +436,9 @@ def test_checkpoint_judge(gd):
 
     ms = board(gd, "base")
     pol = ReactionPolicy(gd, ME, ReactionConfig())
-    judge = checkpoint_judge(gd, ME, pol, max_forks=8, max_plans=4)
+    # 30 forks: the small bound's plans hold at offset 0 and need their start offsets (and a reaction for the one that
+    # breaks at offset 36); 8 forks judged them at one start tick only (the rule before "Start offsets")
+    judge = checkpoint_judge(gd, ME, pol, max_forks=30, max_plans=4)
     small = SimpleNamespace(round=10, opp_cash_hi=200.0, opp_income_hi=500.0)
     big = SimpleNamespace(round=10, opp_cash_hi=6000.0, opp_income_hi=500.0)
     ok_small, why_small = judge(small, ms, ())
