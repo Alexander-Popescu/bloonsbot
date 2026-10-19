@@ -37,9 +37,12 @@ built with the belief's cash/income (``sender_view(state, opp, cash=..., income=
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Iterable, Sequence
 
+from bloonsim.analysis import _core as acore
 from bloonsim.analysis._core import BLOON_BOOST, SendOrder, secs_to_ticks, ticks_to_secs
 from bloonsim.analysis.sends import Rush, SendVariant, SenderView, dominant_variants, runtime_ticks
 from bloonsim.constants import DT, SEND_QUEUE_SIZE
@@ -213,7 +216,68 @@ def dispatch(view: SenderView, sends: Sequence[SendVariant], *, start_tick: int 
     """Purchase ticks of ``sends`` in order: each at the first tick ``>= start_tick`` (and ``>= previous purchase
     + gap_ticks``) where the receiver's queue (the sender's mirror: waves still spawning on the purchase's arrival
     tick) has a free slot and the cash covers it. ``analysis.sends.plan_dispatch`` plus the gap; payouts at tick p
-    are spendable from p + 1; each purchase applies its eco at once (clamped income)."""
+    are spendable from p + 1; each purchase applies its eco at once (clamped income).
+
+    [perf] The pop ticks are non-decreasing (``sender_view`` builds the queue in order, each purchase pops after the
+    previous one), so the waves still spawning on an arrival tick are a suffix found by bisection; a view whose pops
+    are not sorted takes the linear count (:func:`_dispatch_linear`, the reference)."""
+    pops0 = view.queue_pops
+    if not acore.FAST_PATHS or any(pops0[k] > pops0[k + 1] for k in range(len(pops0) - 1)):
+        return _dispatch_linear(view, sends, start_tick=start_tick, gap_ticks=gap_ticks, pays=pays)
+    pays = payouts(view) if pays is None else pays
+    end = pays[-1] + 1 if pays else view.tick + secs_to_ticks(DISPATCH_WINDOW_S)
+    t = view.tick if start_tick is None else max(view.tick, int(start_tick))
+    pi = 0
+    npays = len(pays)
+    cash, income, mult = view.cash, view.income, view.income_multiplier
+    pops = list(pops0)
+    bought: list[int] = []
+    starts: list[int] = []
+    ends: list[int] = []
+    lat = view.latency_ticks
+    mn, mx = view.min_income, view.max_income
+    i, n = 0, len(sends)
+    while i < n and t <= end:
+        while pi < npays and pays[pi] < t:
+            cash += income * mult
+            pi += 1
+        arrive = t + lat
+        first = bisect_left(pops, arrive)  # pops[first:] are still spawning on the arrival tick
+        room = SEND_QUEUE_SIZE - (len(pops) - first)
+        while (i < n and room > 0 and sends[i].cost <= cash
+               and (not bought or gap_ticks <= 0 or t >= bought[-1] + gap_ticks)):
+            v = sends[i]
+            cash -= v.cost
+            income = max(income + v.eco, mn)  # SenderView.clamp, inlined
+            if mx > 0:
+                income = min(income, mx)
+            start = max(arrive, (pops[-1] + 1) if pops else arrive)  # G4: into an empty queue on the arrival tick
+            pop = start + v.occupancy_ticks - 1
+            pops.append(pop)
+            bought.append(t)
+            starts.append(start)
+            ends.append(pop)
+            room -= 1
+            i += 1
+        if i == n:
+            break
+        nxt = [t + 1]
+        if room <= 0:
+            nxt.append(pops[bisect_left(pops, arrive)] + 1 - lat)
+        if gap_ticks > 0 and bought and t < bought[-1] + gap_ticks:
+            nxt.append(bought[-1] + gap_ticks)
+        if sends[i].cost > cash:
+            if pi >= npays:
+                break
+            nxt.append(pays[pi] + 1)
+        t = max(nxt)  # every blocking condition is monotone: none can hold before its own earliest tick
+    return Dispatch(purchase_ticks=tuple(bought), wave_starts=tuple(starts), wave_pops=tuple(ends),
+                    complete=(i == n), cash_after=cash, income_after=income)
+
+
+def _dispatch_linear(view: SenderView, sends: Sequence[SendVariant], *, start_tick: int | None = None,
+                     gap_ticks: int = 0, pays: Sequence[int] | None = None) -> Dispatch:
+    """:func:`dispatch` with a linear count of the waves still spawning (any order of the view's pops)."""
     pays = payouts(view) if pays is None else pays
     end = pays[-1] + 1 if pays else view.tick + secs_to_ticks(DISPATCH_WINDOW_S)
     t = view.tick if start_tick is None else max(view.tick, int(start_tick))
@@ -308,6 +372,38 @@ def order_plans(plans: Sequence[RushPlan]) -> list[RushPlan]:
     a board without camo detection meets a camo plan early even when camo sends have a poor RBE per $), inside a
     tag set round-robin over compositions (boost and spacing variants of one composition do not crowd out the
     others), then prior score, RBE, cost, key."""
+    if not acore.FAST_PATHS:
+        return _order_plans_ref(plans)
+    # [perf] each plan's key once (``RushPlan.key`` is a property built from the composition on every read)
+    keyed = [(p.key, p) for p in plans]
+    by_comp: dict[tuple, list[tuple[str, RushPlan]]] = {}
+    for kp in keyed:
+        p = kp[1]
+        by_comp.setdefault((p.level, p.composition), []).append(kp)
+    crank: dict[str, int] = {}
+    for g in by_comp.values():
+        g.sort(key=lambda kp: (-kp[1].prior, -kp[1].rbe, kp[1].cost, kp[0]))
+        for i, kp in enumerate(g):
+            crank[kp[0]] = i
+    by_tags: dict[tuple, list[tuple[str, RushPlan]]] = {}
+    tag_keys: dict[frozenset, tuple] = {}
+    for kp in keyed:
+        p = kp[1]
+        tk = tag_keys.get(p.tags)
+        if tk is None:
+            tk = tag_keys[p.tags] = tuple(sorted(p.tags))
+        by_tags.setdefault((p.level, tk), []).append(kp)
+    trank: dict[str, int] = {}
+    for g in by_tags.values():
+        g.sort(key=lambda kp: (crank[kp[0]], -kp[1].prior, -kp[1].rbe, kp[1].cost, kp[0]))
+        for i, kp in enumerate(g):
+            trank[kp[0]] = i
+    keyed.sort(key=lambda kp: (kp[1].level, trank[kp[0]], -kp[1].prior, -kp[1].rbe, kp[1].cost, kp[0]))
+    return [p for _, p in keyed]
+
+
+def _order_plans_ref(plans: Sequence[RushPlan]) -> list[RushPlan]:
+    """:func:`order_plans` without the key cache (the reference)."""
     by_comp: dict[tuple, list[RushPlan]] = {}
     for p in plans:
         by_comp.setdefault((p.level, p.composition), []).append(p)
@@ -342,6 +438,39 @@ def enumerate_sends(round: int, cash: float, eco_state: SenderView, unlocked: Se
                    boost_modes=boost_modes).plans(max_plans, fractions)
 
 
+#: [perf] the cash-independent part of a lattice per (catalogue, round, max_variants, max_pairs): the Pareto front,
+#: the variants by key and the compositions (only for an immutable catalogue: a tuple, e.g. :func:`catalogue_cached`'s)
+_STATIC: "OrderedDict[tuple, tuple]" = OrderedDict()
+_STATIC_SIZE = 64
+
+
+def _static_part(unlocked: Sequence[SendVariant], rnd: int, max_variants: int | None, max_pairs: int
+                 ) -> tuple[list[SendVariant], dict[str, SendVariant], list[tuple[tuple[SendVariant, ...],
+                                                                                 tuple[float, ...]]]]:
+    """(front, by_key, compositions) of :class:`Lattice` for the catalogue ``unlocked`` at round ``rnd``: what the
+    lattice builds before it looks at the cash. Cached for a tuple catalogue (the entry holds the tuple, so its id
+    cannot be reused while cached); a new list every call (callers may not mutate the shared ones)."""
+    key = ((id(unlocked), int(rnd), max_variants, int(max_pairs))
+           if type(unlocked) is tuple and acore.FAST_PATHS else None)
+    hit = _STATIC.get(key) if key is not None else None
+    if hit is not None and hit[0] is unlocked:
+        _STATIC.move_to_end(key)
+        _, front, by_key, comps = hit
+        return list(front), dict(by_key), list(comps)
+    vs = [v for v in unlocked if v.unlocked and v.unlock_round <= int(rnd) and v.cost > 0]
+    front = list(dominant_variants(vs, max_variants)) if vs else []
+    by_key = {v.key: v for v in vs}
+    comps: list[tuple[tuple[SendVariant, ...], tuple[float, ...]]] = [((v,), (1.0,)) for v in front]
+    for a, b in _pairs(front, max_pairs):
+        for s in PAIR_SHARES:
+            comps.append(((a, b), (s, 1.0 - s)))
+    if key is not None:
+        _STATIC[key] = (unlocked, tuple(front), dict(by_key), tuple(comps))
+        while len(_STATIC) > _STATIC_SIZE:
+            _STATIC.popitem(last=False)
+    return front, by_key, comps
+
+
 class Lattice:
     """The plan generator behind :func:`enumerate_sends`, kept per decision so the kill finder can ask for finer
     plans later (:meth:`siblings`: the same composition, spacing and boost with fewer sends)."""
@@ -357,31 +486,82 @@ class Lattice:
         self.powers = powers or PowerAvail()
         self.spacings = parse_spacings(spacing_options)
         self.max_sends = int(max_sends)
-        vs = [v for v in unlocked if v.unlocked and v.unlock_round <= int(round) and v.cost > 0]
-        self.front = list(dominant_variants(vs, max_variants)) if vs else []
-        self.by_key = {v.key: v for v in vs}
+        self.front, self.by_key, self.comps = _static_part(unlocked, int(round), max_variants, max_pairs)
         self.pays = payouts(view)
         self.avail = cash_available(view, horizon_s, self.pays)
-        comps: list[tuple[tuple[SendVariant, ...], tuple[float, ...]]] = [((v,), (1.0,)) for v in self.front]
-        for a, b in _pairs(self.front, max_pairs):
-            for s in PAIR_SHARES:
-                comps.append(((a, b), (s, 1.0 - s)))
-        self.comps = comps
         modes = [m for m in boost_modes if m in BOOST_MODES]
         if self.powers.bloon_boost_ready_in is None:
             modes = [m for m in modes if m == "none"]
         self.modes = modes
+        #: (max_plans, fractions) -> the ordered plans (the lattice is immutable once built: a second ask is a copy)
+        self._plans_memo: dict[tuple, list[RushPlan]] = {}
 
     def _build(self, comp: Sequence[SendVariant], counts: Sequence[int], shares: tuple[float, ...],
                frac: float, level: int, spacings: Sequence[tuple[int, SpacingOption]],
-               modes: Sequence[str]) -> list[RushPlan]:
+               modes: Sequence[str], skip: "dict[str, RushPlan] | None" = None) -> list[RushPlan]:
+        """The plans of one composition and count vector, one per spacing and boost mode whose dispatch completes.
+        ``skip``: keys already taken (:meth:`plans` keeps the first plan of a key): those plans are not built, and a
+        spacing whose every plan is taken is not dispatched. [perf] The fields that do not depend on the spacing or
+        the boost mode are computed once (the same expressions, so the same values)."""
+        if not acore.FAST_PATHS:
+            return self._build_ref(comp, counts, shares, frac, level, spacings, modes)
+        view, powers = self.view, self.powers
+        seq = [v for v, c in zip(comp, counts) for _ in range(c)]
+        pairs = list(zip(comp, counts))
+        comp_key = "+".join(f"{n}x{k}" for k, n in ((v.key, c) for v, c in pairs))  # RushPlan.key's prefix
+        out = []
+        common: dict | None = None
+        for sp_i, sp in spacings:
+            keys = {mode: f"{comp_key}|{sp.name}" + (f"|boost:{mode}" if mode != "none" else "") for mode in modes}
+            if skip is not None and all(k in skip for k in keys.values()):
+                continue
+            start = view.tick + secs_to_ticks(sp.start_delay_s)
+            d = dispatch(view, seq, start_tick=start, gap_ticks=secs_to_ticks(sp.gap_s), pays=self.pays)
+            if not d.complete:
+                continue
+            first = d.wave_starts[0] + first_spawn_ticks(seq[0]) if d.wave_starts else view.tick
+            for mode in modes:
+                if skip is not None and keys[mode] in skip:
+                    continue
+                bt = None
+                if mode == "first":
+                    bt = d.purchase_ticks[0]
+                elif mode == "mid":
+                    bt = d.purchase_ticks[len(seq) // 2]
+                    if bt == d.purchase_ticks[0]:
+                        continue  # the same plan as "first"
+                if bt is not None and powers.bloon_boost_ready_in is not None and \
+                        ticks_to_secs(bt - view.tick) + 1e-9 < powers.bloon_boost_ready_in:
+                    continue
+                if common is None:
+                    score = _score(pairs, "none")
+                    common = dict(sends=tuple(v.order for v in seq), composition=tuple((v.key, c) for v, c in pairs),
+                                  cost=sum(v.cost * c for v, c in pairs), eco=sum(v.eco * c for v, c in pairs),
+                                  rbe=sum(v.rbe * c for v, c in pairs), tick0=view.tick,
+                                  tags=frozenset().union(*(v.tags for v in comp)), score=score,
+                                  boosted=score * 1.15, comp_keys=tuple(v.key for v in comp))
+                c = common
+                out.append(RushPlan(
+                    sends=c["sends"], purchase_ticks=d.purchase_ticks, wave_starts=d.wave_starts,
+                    wave_pops=d.wave_pops, first_spawn_tick=first, boost_tick=bt,
+                    composition=c["composition"], spacing=sp.name, boost=mode,
+                    fraction=float(frac), level=level + sp_i,  # spacing variants: one level finer than all-out
+                    cost=c["cost"], eco=c["eco"], rbe=c["rbe"],
+                    prior=c["boosted"] if mode != "none" else c["score"],  # _score(pairs, mode)
+                    tick0=c["tick0"], family=(c["comp_keys"], shares, sp.name, mode), tags=c["tags"]))
+        return out
+
+    def _build_ref(self, comp: Sequence[SendVariant], counts: Sequence[int], shares: tuple[float, ...],
+                   frac: float, level: int, spacings: Sequence[tuple[int, SpacingOption]],
+                   modes: Sequence[str]) -> list[RushPlan]:
+        """:meth:`_build` as it was before dec-overhead (the reference: every field per plan, no ``skip``)."""
         view, powers = self.view, self.powers
         seq = [v for v, c in zip(comp, counts) for _ in range(c)]
         pairs = list(zip(comp, counts))
         out = []
         for sp_i, sp in spacings:
             start = view.tick + secs_to_ticks(sp.start_delay_s)
-            d = dispatch(view, seq, start_tick=start, gap_ticks=secs_to_ticks(sp.gap_s), pays=self.pays)
+            d = _dispatch_linear(view, seq, start_tick=start, gap_ticks=secs_to_ticks(sp.gap_s), pays=self.pays)
             if not d.complete:
                 continue
             first = d.wave_starts[0] + first_spawn_ticks(seq[0]) if d.wave_starts else view.tick
@@ -409,11 +589,22 @@ class Lattice:
 
     def plans(self, max_plans: int = 256, fractions: Sequence[float] = FRACTIONS) -> list[RushPlan]:
         """The lattice, ordered by the cheap prior (level, prior score, RBE, cost, key), truncated."""
+        fast = acore.FAST_PATHS
+        memo_key = (int(max_plans), tuple(float(f) for f in fractions))
+        hit = self._plans_memo.get(memo_key) if fast else None
+        if hit is not None:
+            return list(hit)
         if not self.front or self.avail < min(v.cost for v in self.front):
             return []
         sps = list(enumerate(self.spacings))
         plans: dict[str, RushPlan] = {}
+        # [perf] the order is level first and a level's ranks depend only on its own plans; fraction f makes the
+        # plans of levels f .. f + (spacings - 1), so once fraction f is done no plan of level <= f can come: when
+        # those already fill ``max_plans`` the coarser-to-finer rest would be cut by the truncation anyway
+        by_level: dict[int, int] = {}
         for level, frac in enumerate(fractions):
+            if fast and level > 0 and sum(n for lv, n in by_level.items() if lv < level) >= max(0, int(max_plans)):
+                break
             budget = self.avail * float(frac)
             for comp, shares in self.comps:
                 counts = [int(math.floor(budget * s / v.cost + 1e-9)) for v, s in zip(comp, shares)]
@@ -423,9 +614,16 @@ class Lattice:
                 if tot > self.max_sends:  # scale down proportionally to the cap
                     k = self.max_sends / tot
                     counts = [max(1, int(c * k)) for c in counts]
-                for p in self._build(comp, counts, shares, frac, level, sps, self.modes):
-                    plans.setdefault(p.key, p)
-        return order_plans(list(plans.values()))[:max(0, int(max_plans))]
+                for p in self._build(comp, counts, shares, frac, level, sps, self.modes,
+                                     skip=plans if fast else None):
+                    if p.key not in plans:
+                        plans[p.key] = p
+                        by_level[p.level] = by_level.get(p.level, 0) + 1
+        out = order_plans(list(plans.values()))[:max(0, int(max_plans))]
+        if fast:
+            self._plans_memo[memo_key] = out
+            return list(out)
+        return out
 
     def siblings(self, plan: RushPlan, steps: int = 8) -> list[RushPlan]:
         """Cheaper plans of ``plan``'s family: every count scaled by k / ``steps`` (k = 1 .. steps - 1, at least
@@ -465,11 +663,114 @@ def lattice_for_state(state: "MatchState", sender: int, gd: "GameData", *, cash:
                       income: float | None = None, powers: PowerAvail | None = None,
                       spacing_options: Sequence[SpacingOption | str] | str = DEFAULT_SPACINGS,
                       **kw: object) -> Lattice:
-    """The :class:`Lattice` of :func:`enumerate_for_state` (for :meth:`Lattice.siblings`)."""
+    """The :class:`Lattice` of :func:`enumerate_for_state` (for :meth:`Lattice.siblings`).
+
+    [perf] Lattices are memoised by their exact inputs (:data:`_LATTICES`: the sender view -- tick, cash, income,
+    income timer, the receiver's queue --, the catalogue key, the round, the powers, the spacings and the keyword
+    options): the kill gate, the kill think and the anytime loop of one decision ask for the same lattice and get
+    the same object; any input that differs (another tick, another cash) builds a new one. The catalogue is cached
+    per :func:`catalogue_key` (round, loadout pricing)."""
     from bloonsim.analysis.sends import catalogue, sender_view
 
     view = sender_view(state, sender, gd, cash=cash, income=income)
     rnd = int(state.sides[sender].round.round)  # the sender's own round counter (match.sends.quote)
     pw = powers if powers is not None else PowerAvail.from_state(state, sender, gd)
-    return Lattice(rnd, view.cash, view, catalogue(state, sender, gd), pw, spacing_options,
-                   **kw)  # type: ignore[arg-type]
+    if not acore.FAST_PATHS:
+        return Lattice(rnd, view.cash, view, catalogue(state, sender, gd), pw, spacing_options,
+                       **kw)  # type: ignore[arg-type]
+    ck = catalogue_key(state, sender, gd)
+    cat = catalogue_cached(state, sender, gd, key=ck)
+    key = None
+    if ck is not None:
+        try:
+            opts = tuple(sorted((k, tuple(v) if isinstance(v, (list, tuple)) else v) for k, v in kw.items()))
+            key = (ck, view, rnd, pw, parse_spacings(spacing_options), opts)
+            hash(key)
+        except TypeError:
+            key = None
+    if key is not None:
+        hit = _LATTICES.get(key)
+        if hit is not None and hit[0] is gd:
+            _LATTICES.move_to_end(key)
+            LATTICE_STATS["hits"] += 1
+            return hit[1]
+    LATTICE_STATS["misses"] += 1
+    lat = Lattice(rnd, view.cash, view, cat, pw, spacing_options, **kw)  # type: ignore[arg-type]
+    if key is not None:
+        _LATTICES[key] = (gd, lat)
+        while len(_LATTICES) > _LATTICES_SIZE:
+            _LATTICES.popitem(last=False)
+    return lat
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# caches (dec-overhead): exact keys only, so a cached answer is the answer the computation would give
+# ------------------------------------------------------------------------------------------------------------------
+
+_LATTICES: "OrderedDict[tuple, tuple]" = OrderedDict()  # key -> (gd, Lattice)
+_LATTICES_SIZE = 32
+_CATALOGUES: "OrderedDict[tuple, tuple]" = OrderedDict()
+_CATALOGUES_SIZE = 32
+#: hits / misses of the lattice memo and the catalogue cache (reporting and tests)
+LATTICE_STATS: dict[str, int] = {"hits": 0, "misses": 0, "catalogue_hits": 0, "catalogue_misses": 0}
+#: the rules a send quote reads (``match.sends.quote`` / ``unlock_round`` / ``modifier_unlock_rounds``)
+_QUOTE_RULES = ("can_send_bloons", "bloon_unlock_round_offset", "bloon_unlock_round_multiplier", "camo_unlock_round",
+                "regen_unlock_round", "disable_regen_bloons", "camo_cost_mod", "regen_cost_mod",
+                "bloon_spawn_income_mul", "monkey_town_income_multiplier")
+
+
+def clear_caches() -> None:
+    """Empty the lattice memo, the catalogue cache and the static-part cache (tests)."""
+    _LATTICES.clear()
+    _CATALOGUES.clear()
+    _STATIC.clear()
+    for k in LATTICE_STATS:
+        LATTICE_STATS[k] = 0
+
+
+def catalogue_key(state: "MatchState", sender: int, gd: "GameData") -> tuple | None:
+    """Everything ``analysis.sends.catalogue(state, sender, gd)`` reads, as a hashable key (None: not cacheable):
+    the GameData and its quote rules, the sender's round counter (unlocks), its unlock reducers, the unknowns the
+    quote reads (cost arithmetic, the camo / regrow unlock offset, the Monkey Town upgrade), whether the sender owns a
+    Monkey Town (eco x (1 +/- MTIM)) and the parameters of the spawn modifiers on its own field (cost and income
+    multipliers). The loadout enters through the last two (the towers it owns, the powers it fired)."""
+    from bloonsim.match.sends import owns_monkey_town
+
+    try:
+        u = state.config.unknowns
+        side = state.sides[sender]
+        mods = getattr(side, "spawn_modifiers", None)
+        mk = None if mods is None else tuple(tuple(sorted((str(k), repr(v)) for k, v in dict(m.params).items()))
+                                             for m in mods)
+        rules = gd.rules
+        key = (id(gd), id(gd.sends), len(gd.sends), tuple(getattr(rules, r, None) for r in _QUOTE_RULES),
+               int(sender), int(side.round.round), int(state.players[sender].send_unlock_reducers),
+               u.send_cost_arithmetic, bool(u.camo_regrow_unlock_offset_applies), tuple(u.monkey_town_upgrade),
+               bool(owns_monkey_town(state, gd, sender)), mk)
+        hash(key)
+        return key
+    except (AttributeError, KeyError, IndexError, TypeError):
+        return None
+
+
+def catalogue_cached(state: "MatchState", sender: int, gd: "GameData", *, key: tuple | None = None
+                     ) -> tuple[SendVariant, ...]:
+    """``analysis.sends.catalogue(state, sender, gd)``, cached per :func:`catalogue_key` (the same tuple object
+    while its key is unchanged: a new round, a Monkey Town or a cost modifier is a new key)."""
+    from bloonsim.analysis.sends import catalogue
+
+    if key is None:
+        key = catalogue_key(state, sender, gd)
+    if key is None:
+        return catalogue(state, sender, gd)
+    hit = _CATALOGUES.get(key)
+    if hit is not None and hit[0] is gd:
+        _CATALOGUES.move_to_end(key)
+        LATTICE_STATS["catalogue_hits"] += 1
+        return hit[1]
+    LATTICE_STATS["catalogue_misses"] += 1
+    cat = tuple(catalogue(state, sender, gd))
+    _CATALOGUES[key] = (gd, cat)
+    while len(_CATALOGUES) > _CATALOGUES_SIZE:
+        _CATALOGUES.popitem(last=False)
+    return cat
