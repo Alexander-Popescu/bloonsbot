@@ -15,8 +15,8 @@ Per frame (``StateEstimator.update``):
    * powers: uses / cooldowns from our own activations (``PowerDef.max_cooldown``) and the button reading;
    * send menu: prices / unlocks from ``match.sends.quote`` on a shadow ``MatchState`` at the read round.
 4. **Hidden state** (``OpponentEconomy``): interval bounds on the opponent's cash and income from the start rules,
-   the payout clock, the towers / upgrades we see them buy, and the sends we see arrive (bloons on the send route
-   beyond the natural round's composition).
+   the payout clock, the towers / upgrades we see them buy, and the sends we see arrive (``screen.sends``: waves of
+   bloons entering our track beyond the natural schedule, also listed in ``Observation.own_field_sends``).
 
 The result is ``Estimate``: the Observation the bot consumes (same type as the simulator's) plus confidences,
 flags and the opponent bounds.

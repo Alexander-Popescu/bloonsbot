@@ -9,7 +9,7 @@ Per estimator frame (:meth:`SendInference.update`):
 
 1. **Fresh spawns.** A track counts as a new bloon at our entrance when (a) it lies on the send route (a position
    within 8 units of it is put on it: where routes overlap the tracker's route is arbitrary) or a natural route;
-   (b) it was first seen at most ``confirm_hits + 1`` frames of travel (+12 units) past the point where the route
+   (b) it was first seen at most ``confirm_hits + 2`` frames of travel (+12 units) past the point where the route
    becomes visible (``entry_distance``: the entrance is off-field on most maps, 28 units on the_rift, 50 on park),
    two radii later for a blimp (found only once a good part is inside), or just ahead of the nose of a slow blimp
    that covered the entrance (sent behind it and hidden under it until it overtook it); (c) it reached
@@ -17,11 +17,11 @@ Per estimator frame (:meth:`SendInference.update`):
    its type over at least three frames: slope 0.7-1.45 of its nominal speed, straight (rms <= 2.5 units), every step
    forward (pieces crawl at the blimp's speed, bloons leaving through the send entrance move backwards, a track
    hopping in a dense stream zigzags); (e) it is not inside the body of a blimp of about its speed (a piece), nor a
-   new track replacing a confirmed track of another type at the same spot (a pop, a type flip). A blimp's broken
-   tracks are merged. Its spawn tick is ``frame tick - 1 - distance / (speed x dt)`` (a new bloon does not move in
+   new track replacing a confirmed track of a bigger type at the same spot (a pop). Broken tracks (same type, at the
+   predicted position) are merged. Its spawn tick is ``frame tick - 1 - distance / (speed x dt)`` (a new bloon does not move in
    its spawn tick; the speed is ``engine.bloons.bloon_speed`` at the read round), averaged over the frames past the
-   entrance edge; when the measured speed is >= 1.1x the nominal one (an opponent Bloon Boost: sent bloons x1.2) the
-   send estimate uses 1.2x (the natural matching keeps the plain speed).
+   entrance edge; when the measured speed is >= 1.12x the nominal one over 4+ clean frames (an opponent Bloon Boost:
+   sent bloons x1.2) the send estimate uses 1.2x (the natural matching keeps the plain speed).
 2. **Natural bloons out.** The natural schedule of the round is exact relative to the round start tick
    (``engine.spawning.natural_wave_runtime``, the float32 recurrence of ``tick_wave``). The round start lies between
    the last frame that read round ``r - 1`` and the first that reads ``r``; it is refined by fitting the schedule

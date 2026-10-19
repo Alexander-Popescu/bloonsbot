@@ -254,7 +254,7 @@ tracks.
 **Method** (details in the module docstring):
 
 1. *Fresh spawns.* A track is a new bloon at our entrance when it lies on the send route (positions within 8 units
-   of it are put on it), was first seen within about three frames of travel of the point where the route becomes
+   of it are put on it), was first seen within about four frames of travel of the point where the route becomes
    visible (`entry_distance`: 28 units on the_rift, 50 on park: the entrances are off-field), got 10 units past that
    point, and moves like its type over at least three frames (slope 0.7-1.45 of the nominal speed, straight, every
    step forward). This rejects the three false-spawn sources the synthetic runs showed: pieces of a half-visible
@@ -285,10 +285,34 @@ time on the game clock (`ObservationPipeline`), the same frame as `Observation.t
 layer makes (`first_tick < tick`, cluster gaps) hold; an offset to the engine's own tick count does not matter.
 Error sources: position error (0.7 units, about 1 tick for a Red, less for faster types); a missed first bloon of a
 spaced set (one step late: 19-81 ticks); Bloon Boost (sent bloons x1.2: the age is overestimated by 17 %; corrected
-when the measured speed is >= 1.1x nominal); on the real client also the capture time vs the game tick (display
+when the measured speed is >= 1.12x nominal over 4+ clean frames); on the real client also the capture time vs the game tick (display
 delay, a constant offset) and clock drift (unmeasured).
 
-SENDBENCH_NUMBERS
+SENDBENCH_TABLE
+
+**Limits.**
+
+* *Delay.* A wave is listed 0.9-1.5 s (54-90 ticks, median) after its first spawn, against 4-5 ticks for the
+  engine's field: the entrance is off-field (28 units on the_rift, 50 on park), a track must reach 10 units inside
+  and show three frames of motion, a grouped / spaced pair needs a second bloon (or two group gaps without one), and a
+  multi-bloon set needs two bloons. Blimps are found late (a BFB only once its centre is 20+ units inside: 4-7 s).
+  `RushDetector` and `ReactionPolicy` get the wave that much later than in the simulator; the forks model the
+  engine's timing.
+* *Sends behind a slow blimp* (BFB, ZOMG crawl over the entrance for 10-20 s) are hidden under it and seen only
+  when they overtake it, often too far along the route, or among the blimp's pieces: most are missed.
+* *Heavily stacked groups* (RedGroup1: 4.7 units apart, under the detector's 4.5-unit same-type merge) often give
+  one track per group, and a lone bloon of a multi-bloon set is never listed: such waves are missed (cheap ones).
+* *A missed first bloon* of a spaced set puts `first_tick` one step late (19-81 ticks); the one-bloon pairs are
+  listed as the cheaper set (an observer cannot tell them apart unless they come back to back).
+* *Natural overlap.* On a shared entrance a sent bloon within 4 ticks of an unused natural expectation of its type
+  is taken as natural; near-natural waves need three bloons. When the round start is unknown (attached mid-round,
+  HUD round misread, generated rounds past the file's 43) the round's natural types are withheld for that round.
+* *Not modelled:* opponent towers changing natural bloons (Cobra rank-ups), slowing towers near the entrance (a
+  slowed bloon fails the motion check), Bloon Boost when the measured speed is noisy (then `first_tick` is early by
+  up to 17 % of the bloon's age at first sight), the camo / regrow price (the plain price is booked).
+* *Real client* (LIVE_CALIBRATION.md 6c): the tick clock (`round((t - start_t) x 60)` vs the game's own ticks over
+  minutes), the display delay of a captured frame, the HUD round changing on the start tick, each map's entry
+  distance and the real bloon speeds are assumptions until measured.
 
 ## Real-time loop (synthetic)
 
