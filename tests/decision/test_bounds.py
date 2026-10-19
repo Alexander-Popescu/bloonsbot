@@ -108,7 +108,7 @@ def test_presets_and_config_defaults():
         model_for("lenient:nope=1")
     # SearchConfig: the default is lenient with the per-round table; the legacy presets keep the old rules
     assert preset("default").cash_bound == "lenient" and preset("default").leak_tolerance_lives is None
-    for name in ("legacy_kill", "legacy_threat", "worst_case"):
+    for name in ("worst_case",):
         assert preset(name).cash_bound == "worst_case" and preset(name).leak_tolerance_lives == ""
     from bloonsim.decision.planner import EvalConfig, eval_config_from_dict
 
@@ -123,7 +123,7 @@ def test_leak_tolerance_table_and_live_finder_agree():
     assert leak_tolerance(4, 20) == 19  # never a death
     cfg = preset("default")
     assert all(vuln_tolerance(cfg, r, 150) == leak_tolerance(r, 150) for r in range(1, 31))
-    legacy = preset("legacy_threat")
+    legacy = preset("worst_case")
     assert vuln_tolerance(legacy, 5, 150) == 15 and vuln_tolerance(legacy, 25, 150) == 15
     # a config string overrides the bounds.json table, through the same parser (config.leak_tolerance)
     over = cfg.with_(leak_tolerance_lives="0:25,10:10,13:4,22:0")

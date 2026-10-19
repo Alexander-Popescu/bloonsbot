@@ -241,8 +241,8 @@ def test_reactions_can_save_the_defender(gd):
 
 
 def test_search_player_uses_the_finder_and_logs_the_trace(gd):
-    """SearchPlayer with ``kill_finder`` (default) thinks with the finder and logs every evaluated plan; the
-    legacy kill check stays selectable (``kill_finder=False``)."""
+    """SearchPlayer with ``kill_finder`` (default) thinks with the finder and logs every evaluated plan (the kill
+    curve's too); ``kill_finder=False`` runs no kill think."""
     from bloonsim.decision.arena import loadout_towers, make_player
     from bloonsim.decision.config import preset
     from bloonsim.decision.player import SearchPlayer
@@ -276,9 +276,8 @@ def test_search_player_uses_the_finder_and_logs_the_trace(gd):
         rep = p.report()
         assert rep["thinks"]["kill"]["cash_regimes"] == {want: len(kills)}
         assert rep["cash_regimes"] and all(r[2] == want for r in rep["cash_regimes"])
-    legacy = run("legacy_kill,defence=0")
-    assert [t for t in legacy.thinks if t.kind == "kill"] and not legacy.kill_trace
-    assert not any("search_error" in o for o in legacy.orders), legacy.orders
+    off = run("attack_only,kill_finder=0")  # no kill finder: no kill thinks (the legacy kill check is gone)
+    assert not [t for t in off.thinks if t.kind in ("kill", "curve")] and not off.kill_trace
 
 
 def test_defender_cash_decides_robustness(gd):

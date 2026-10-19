@@ -6,10 +6,10 @@
   or a JSON path); ``build_until_round`` drops build steps whose ``min_round`` is later (a planted weakness for
   tests), ``rushes=False`` drops its scheduled rushes;
 * ``search``: the decision player (:class:`bloonsim.decision.player.SearchPlayer`) with ``preset`` (a
-  :func:`bloonsim.decision.config.preset` string such as ``"default"`` or ``"default,kill_lives_margin=0.3"``);
+  :func:`bloonsim.decision.config.preset` string such as ``"default"`` or ``"default,kill_save_payouts=3"``);
   thinks run inline, bound to the match's Rollout by the pool;
 * ``br``: :class:`BestResponsePlayer` with ``finder`` (``killfinder`` = the exact kill finder, default |
-  ``legacy`` | ``greedy`` = the fallback stub | ``external``) plus options (``SearchConfig`` overrides for the
+  ``greedy`` = the fallback stub | ``external``) plus options (``SearchConfig`` overrides for the
   first two, :class:`~bloonsim.eval.killfinder.GreedyKillFinder` arguments for the stub);
 * ``factory``: ``params["factory"]`` (``"module:function"``) called as ``fn(spec, gd)`` -- any other player;
 * ``replay``: interface stub (:class:`ReplayPlayer`).
@@ -25,7 +25,7 @@ import dataclasses
 import re
 from typing import TYPE_CHECKING, Any, Sequence
 
-from bloonsim.decision.player import KillOrder, SearchPlayer
+from bloonsim.decision.player import KillOrder, ScriptedBasePlayer, SearchPlayer
 from bloonsim.eval.killfinder import GreedyKillFinder, KillFinder, external_finder
 
 if TYPE_CHECKING:
@@ -82,16 +82,17 @@ class Recorder:
 # best-response opponent
 # ----------------------------------------------------------------------------------------------------------------
 
-class BestResponsePlayer(SearchPlayer):
-    """An eco line (``base`` strategy without its scheduled rushes, no threat checks) plus a kill finder aimed at
-    the evaluated bot's board.
+class BestResponsePlayer(ScriptedBasePlayer):
+    """An eco line (``base`` strategy without its scheduled rushes, no threat checks, its scripted power reflexes
+    and reactive-defence alert: ``ScriptedBasePlayer``, unchanged by the decision player's spend decision) plus a
+    kill finder aimed at the evaluated bot's board.
 
     * ``finder="killfinder"`` (default): the exact kill finder (:mod:`bloonsim.decision.killfinder`, every plan of
       the rush lattice of :mod:`bloonsim.decision.rushes` forked against the bot's board from the belief, the bot's
       Tower Boost / Red Hot Spikes / sell-and-upgrade reactions; a kill must survive them) through ``SearchPlayer``
-      with ``attack=True, defence=False``; its kill orders are the attempts, its "lethal" thinks the kills found.
-      ``overrides``: ``SearchConfig`` fields (``kill_finder_forks``, ``kill_period_s``, ...);
-    * ``finder="legacy"``: the same with the legacy homogeneous ``search.kill_check`` (``kill_finder=False``);
+      with ``attack=True, defence=False`` (no kill curve: ``kill_save_payouts=0``, the yardstick as before);
+      its kill orders are the attempts, its "lethal" thinks the kills found. ``overrides``: ``SearchConfig`` fields
+      (``kill_finder_forks``, ``kill_period_s``, ...; ``kill_save_payouts=2`` gives it save-for-kill);
     * a :class:`bloonsim.eval.killfinder.KillFinder` object (the greedy **fallback stub**, or a finder another agent
       plugs in): asked at every decision while no rush is in progress; a plan becomes a ``KillOrder`` (the decision
       player's machinery) and an attempt."""
@@ -103,16 +104,14 @@ class BestResponsePlayer(SearchPlayer):
         from bloonsim.decision.config import preset
 
         mode = finder if isinstance(finder, str) else None
-        if mode not in (None, "killfinder", "legacy"):
+        if mode not in (None, "killfinder"):
             raise ValueError(f"unknown best-response mode {finder!r}")
         self.finder: KillFinder | None = None if mode else finder  # type: ignore[assignment]
         self.mode = mode or self.finder.name  # type: ignore[union-attr]
         scfg = preset("attack_only" if mode else "off")
         # no threat checks: the scripted power reflexes of the base strategy defend (vuln_finder off; with it on
         # they would be replaced by a reaction policy that only threat thinks arm)
-        kw: dict[str, Any] = dict(name=f"br-{self.mode}", base=base, base_rushes=False, vuln_finder=False)
-        if mode == "legacy":
-            kw["kill_finder"] = False
+        kw: dict[str, Any] = dict(name=f"br-{self.mode}", base=base, vuln_finder=False, kill_save_payouts=0)
         if mode and overrides:
             kw.update({k: type(getattr(scfg, k))(v) for k, v in overrides.items()})
         scfg = dataclasses.replace(scfg, **kw)
@@ -196,18 +195,16 @@ def key_family(key: str) -> str:
 
 
 def make_finder(name: str, params: dict[str, Any]) -> KillFinder | str:
-    """``killfinder`` (also ``auto``, ``search``) -> the exact kill finder of ``decision.killfinder``; ``legacy`` ->
-    the old homogeneous kill check; ``greedy`` -> the fallback stub (no simulation); ``external`` -> a finder from
-    ``decision.killfinder.make_eval_finder`` when one exists (else the exact finder)."""
+    """``killfinder`` (also ``auto``, ``search``) -> the exact kill finder of ``decision.killfinder``; ``greedy`` ->
+    the fallback stub (no simulation); ``external`` -> a finder from ``decision.killfinder.make_eval_finder`` when
+    one exists (else the exact finder). (``legacy``, the homogeneous ``search.kill_check``, was removed 2026-10-19.)"""
     if name in ("killfinder", "auto", "search"):
         return "killfinder"
-    if name == "legacy":
-        return "legacy"
     if name == "external":
         ext = external_finder(params)
         return ext if ext is not None else "killfinder"
     if name != "greedy":
-        raise ValueError(f"unknown kill finder {name!r} (killfinder | legacy | greedy | external)")
+        raise ValueError(f"unknown kill finder {name!r} (killfinder | greedy | external)")
     return GreedyKillFinder(**params)
 
 
@@ -265,7 +262,7 @@ def build_inner(spec: "PlayerSpec", gd: "GameData") -> Any:
         base = p.pop("base", "meta")
         name = p.pop("finder", "killfinder")
         finder = make_finder(name, p)
-        if isinstance(finder, str):  # killfinder / legacy: the remaining options are SearchConfig overrides
+        if isinstance(finder, str):  # killfinder: the remaining options are SearchConfig overrides
             return BestResponsePlayer(finder, gd=gd, base=base, overrides=p)
         return BestResponsePlayer(finder, gd=gd, base=base)
     if kind == "factory":

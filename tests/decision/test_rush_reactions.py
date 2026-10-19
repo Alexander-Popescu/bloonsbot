@@ -245,7 +245,7 @@ def _play(gd, ms, plan, scfg, *, seconds=10.0, executor=None, event_kills_only=F
     return p, t0
 
 
-_REACT = "default,attack=0,react_default=Boost,react_min_rbe=1,react_gate_frac=0,base_rushes=0"
+_REACT = "default,attack=0,react_default=Boost,react_min_rbe=1,react_gate_frac=0"
 
 
 @pytest.fixture
@@ -313,7 +313,7 @@ def test_reaction_does_not_wait_for_a_slow_think(gd, no_power_policy):
     assert b["react_wall_ms"] < b["act_wall_ms"] - 20.0 * b["vuln"][0]["forks"] * 0.9, b
 
 
-_COUNTER = "default,react_default=Boost,react_min_rbe=1,react_gate_frac=0,base_rushes=0,kill_min_cash=100"
+_COUNTER = "default,react_default=Boost,react_min_rbe=1,react_gate_frac=0,kill_min_cash=100,kill_save_payouts=0"
 
 
 def _counter_run(gd, executor=None, opp_board="chip+wiz", opp_lives=10, seconds=8.0, extra=""):
@@ -496,13 +496,13 @@ def test_early_defence_rule(gd):
     p.scfg = p.scfg.with_(early_defence_round="0")
     assert p._early_defence(obs, rep, cash) is None  # rule off
     p.scfg = p.scfg.with_(early_defence_round=None)
-    # every failing plan skipped: no defence order, no eco pause (danger), even though the report is unsafe
-    p._defence, p._danger_until, p._due = None, -1, [_Due(t, "vuln", (rep2, None, None, 5, True))]
+    # every failing plan skipped: no fix need, no eco pause (danger), even though the report is unsafe
+    p._need, p._danger_until, p._due = None, -1, [_Due(t, "vuln", (rep2, None, None, 5, True))]
     p._apply_due(SimpleNamespace(tick=t, round=6, me=SimpleNamespace(lives=150)))
-    assert p._defence is None and p._danger_until == -1
+    assert p._need is None and p._danger_until == -1 and p._threat_status == "accept"
     p._due = [_Due(t, "vuln", (rep2, None, None, 5, False))]
     p._apply_due(SimpleNamespace(tick=t, round=6, me=SimpleNamespace(lives=150)))
-    assert p._danger_until > t  # the old rule: no fix, eco paused
+    assert p._danger_until > t and p._threat_status == "unsafe"  # the old rule: no fix, eco paused
     # the preference for a held base-plan step
     c_plan = DefenceCandidate(actions=(), cost=400.0, label="plan:3", kind="plan", steps=(3,))
     c_up = DefenceCandidate(actions=(), cost=150.0, label="up:Bloonc#1.0->10")

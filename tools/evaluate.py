@@ -12,7 +12,7 @@ Usage (from the worktree root, through tools/venv_run.py):
 the SearchConfig overrides (belief=ledger, kill_finder=0, checkpoint_reserve=1, ...); the SPRT decides on the pairs.
 
 Player specs (--bot / --opponent): meta, easy, scripted:<strategy>[,k=v], search[:<preset>],
-br[:killfinder|legacy|greedy|external][,k=v] (default killfinder: the exact kill finder; greedy: fallback stub), exploiters[:<name>], replay:<path> (stub), <module>:<function> (a PlayerSpec
+br[:killfinder|greedy|external][,k=v] (default killfinder: the exact kill finder; greedy: fallback stub), exploiters[:<name>], replay:<path> (stub), <module>:<function> (a PlayerSpec
 factory). See bloonsim/eval/harness.py.
 
 Prints one progress line per batch and the markdown summary; --json writes the summary with every game record,

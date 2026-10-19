@@ -199,7 +199,8 @@ def test_evaluation_is_deterministic_across_workers(gd):
 
 @pytest.mark.needs_game_data
 def test_search_player_uses_the_planner(gd):
-    """SearchConfig.planner: the player plays the map's line and logs plan changes; off, it is the scripted path."""
+    """SearchConfig.planner: the player plays the map's line (the prior of its spend decision); off, the base
+    strategy's build order and eco are the line."""
     _native()
     from bloonsim.decision.arena import MatchJob, play
 
@@ -211,38 +212,6 @@ def test_search_player_uses_the_planner(gd):
     from bloonsim.decision.player import SearchPlayer
 
     assert SearchPlayer(preset("default"), gd=gd).line_planner is None
-
-
-@pytest.mark.needs_game_data
-def test_planner_on_unsafe_edits_the_line(gd):
-    """A plan-prefix fix becomes pulled deadlines of the line; no fix becomes an eco hold until the next checkpoint."""
-    from types import SimpleNamespace
-
-    from bloonsim.decision.config import preset
-    from bloonsim.decision.player import SearchPlayer
-    from bloonsim.decision.search import DefenceCandidate
-    from bloonsim.match.config import Loadout, MatchConfig
-    from bloonsim.match.match import Match
-    from bloonsim.match.observation import build_observation
-
-    tw = tuple(load_strategy("meta").towers)
-    m = Match.new(MatchConfig(map_name="park", loadouts=(Loadout(tw), Loadout(tw)), seed=1), gd)
-    p = SearchPlayer(preset("planner"), gd=gd)
-    p.reset(m.info(0))
-    obs = build_observation(m.state, gd, 0, m.state.config.visibility[0], 0)
-    p.act(obs)
-    obs = replace(obs, round=5)
-    first = p.line_planner._open_steps(p, obs)[0]
-    fix = SimpleNamespace(choice=DefenceCandidate(actions=(), cost=100.0, label="plan:x", kind="plan",
-                                                  steps=(first,)))
-    assert p.line_planner.on_unsafe(p, obs, None, fix)
-    assert p.line.build[first].by_round == 5 and p.cfg.build[first].by_round == 5
-    before = p.line
-    assert p.line_planner.on_unsafe(p, obs, None, None)  # no fix: hold eco until the next checkpoint
-    w = p.line.window(5)
-    w8, b8 = p.line.window(8), before.window(8)  # from the next checkpoint on, the line is unchanged
-    assert w.reserve > before.window(5).reserve and (w8.policy, w8.reserve) == (b8.policy, b8.reserve)
-    assert any("hold eco" in c for c in p.line_planner.changes) and any("pull steps" in c for c in p.orders)
 
 
 @pytest.mark.slow

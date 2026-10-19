@@ -1083,14 +1083,22 @@ class ScriptedPlayer:
         return cost, camo, regrow
 
     def _eco(self, obs: "Observation", budget: _Budget, out: list[_Pending]) -> None:
+        """The scripted eco decision: no eco while a scheduled rush saves or fires, or while the reactive-defence
+        alert pauses it; otherwise :meth:`_eco_sends`."""
+        if self.cfg.eco.pause_while_saving and self._rush_active():
+            return
+        if self._alerted(obs) and self.cfg.defence.pause_eco:
+            return
+        self._eco_sends(obs, budget, out)
+
+    def _eco_sends(self, obs: "Observation", budget: _Budget, out: list[_Pending]) -> None:
+        """Actuation of the eco policy (``cfg.eco``: its rounds, income cap and send choice) with the cash
+        ``budget`` leaves free above ``cfg.eco_reserve``. No reflex reads here: the scripted player gates it in
+        :meth:`_eco`, the decision player in its spend decision (``decision.player``)."""
         pol = self.cfg.eco
         if not pol.enabled or obs.round < pol.start_round:
             return
         if pol.stop_round is not None and obs.round >= pol.stop_round:
-            return
-        if pol.pause_while_saving and self._rush_active():
-            return
-        if self._alerted(obs) and self.cfg.defence.pause_eco:
             return
         income = obs.me.income
         if pol.max_income is not None and income is not None and income >= pol.max_income:
