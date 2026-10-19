@@ -180,6 +180,17 @@ def classify(s: dict[str, Any]) -> dict[str, Any]:
         out["bot_kills"] = [(k2["tick"], k2["br_lives_lost_60s"]) for k2 in kres if k2["tick"] < T]
     if failed_kills:
         flags.append(f"{len(failed_kills)} own kill order(s) before it cost br 0 lives")
+    # the killing order's heaviest send (a MOAB-class variant, else its first variant) inside a plan the bot judged
+    # broken without a holding fix (a superset of the killing plan broke: the board cannot hold that bloon class)
+    import re as _re
+
+    names = list(shape[0])
+    heavy = next((n for n in names if _re.match(r"(ZOMG|BFB|MOAB)", n)), names[0] if names else "")
+    heavy_broken = []
+    for r in threat_rows:
+        m = _re.search(r"break:(.+?):(dead|broken|unresolved)\b", str(r.get("text")))
+        if m and heavy and heavy in m.group(1) and ("no fix" in str(r.get("text")) or "held=False" in str(r.get("text"))):
+            heavy_broken.append((r["tick"], heavy, m.group(1) + ":" + m.group(2)))
     # primary class
     cls, why = "other", ""
     planned = out.get("planned")
@@ -190,6 +201,9 @@ def classify(s: dict[str, Any]) -> dict[str, Any]:
     elif seen_broken and nofix:
         cls, why = "c", (f"shape judged not held at {[x[0] for x in seen_broken][:3]} and the fix search found no "
                          f"holding purchase ({len(nofix)} thinks: no fix / held=False)")
+    elif heavy_broken and nofix:
+        cls, why = "c", (f"a judged plan containing the killing order's {heavy_broken[0][1]} broke with no holding "
+                         f"fix (t{heavy_broken[0][0]}: {heavy_broken[0][2]})")
     elif lastj is not None and lastj["exhausted"] and (lastj["same_shape_unjudged"] or lastj["killer_exact"] ==
                                                          "unjudged"):
         cls, why = "h", "last report exhausted with the killing shape unjudged"

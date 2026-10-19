@@ -1,0 +1,963 @@
+{
+ "games": [
+  {
+   "index": 0,
+   "map": "park",
+   "side": 0,
+   "seed": 1016164991,
+   "won": false,
+   "dead": true,
+   "end_round": 30,
+   "killer": "2xZebraSpaced1|allout",
+   "killer_round": 29,
+   "killer_cost": 250.0,
+   "br_cash": 1955,
+   "lethal_for_s": 0.5,
+   "last_think": 40924,
+   "planned": 1994,
+   "lenient": 1994,
+   "true_cash_at_think": 1955,
+   "belief_cash": [
+    0,
+    10392
+   ],
+   "last_text": "break:4xBFBGroup1:lost150 -> no fix",
+   "rush_event": {
+    "first_spawn": 41035,
+    "event": 41170,
+    "reaction": null,
+    "waves_cost": 250.0,
+    "first_leak": null
+   },
+   "bot_kills": [
+    [
+     23362,
+     0
+    ],
+    [
+     31660,
+     0
+    ],
+    [
+     38446,
+     0
+    ]
+   ],
+   "class": "f",
+   "why": "killing shape not in the bot's lattice although affordable by the planned cash",
+   "flags": [
+    "bot lethal think(s) before br's order: [23332, 31630, 38416], bot kill orders 4",
+    "3 own kill order(s) before it cost br 0 lives"
+   ],
+   "tag": "_vf0"
+  },
+  {
+   "index": 1,
+   "map": "park",
+   "side": 1,
+   "seed": 1114088975,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 2,
+   "map": "the_rift",
+   "side": 0,
+   "seed": 1381391840,
+   "won": false,
+   "dead": true,
+   "end_round": 19,
+   "killer": "2xZebraSpaced1+1xMOABSpaced1|allout|boost:first",
+   "killer_round": 18,
+   "killer_cost": 1750.0,
+   "br_cash": 3685,
+   "lethal_for_s": 0.5,
+   "last_think": 19343,
+   "planned": 818,
+   "lenient": 818,
+   "true_cash_at_think": 3685,
+   "belief_cash": [
+    0,
+    5267
+   ],
+   "last_text": "break:4xMOABSpaced1@1.62s+boost:lost47 -> fix up:Bloonc#2.1->23 $1600 held=False",
+   "rush_event": {
+    "first_spawn": 20254,
+    "event": 20255,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": 21065
+   },
+   "bot_kills": [
+    [
+     19211,
+     0
+    ]
+   ],
+   "class": "a",
+   "why": "killing order $1750 > planned opponent cash $818 (br had 3685)",
+   "flags": [
+    "bot lethal think(s) before br's order: [19181], bot kill orders 1",
+    "1 own kill order(s) before it cost br 0 lives"
+   ],
+   "tag": "_vf0"
+  },
+  {
+   "index": 3,
+   "map": "the_rift",
+   "side": 1,
+   "seed": 958438296,
+   "won": true,
+   "dead": false,
+   "end_round": 26,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 4,
+   "map": "offside",
+   "side": 0,
+   "seed": 1295943086,
+   "won": true,
+   "dead": false,
+   "end_round": 30,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 5,
+   "map": "offside",
+   "side": 1,
+   "seed": 1772869752,
+   "won": true,
+   "dead": false,
+   "end_round": 25,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 6,
+   "map": "shipwreck",
+   "side": 0,
+   "seed": 1555123227,
+   "won": true,
+   "dead": false,
+   "end_round": 30,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 7,
+   "map": "shipwreck",
+   "side": 1,
+   "seed": 1670395475,
+   "won": true,
+   "dead": false,
+   "end_round": 26,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 8,
+   "map": "hydro_dam",
+   "side": 0,
+   "seed": 105894130,
+   "won": true,
+   "dead": false,
+   "end_round": 20,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 9,
+   "map": "hydro_dam",
+   "side": 1,
+   "seed": 594378188,
+   "won": true,
+   "dead": false,
+   "end_round": 16,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 10,
+   "map": "park",
+   "side": 0,
+   "seed": 425329176,
+   "won": false,
+   "dead": true,
+   "end_round": 26,
+   "killer": "1xBFBGroup1|allout|boost:first",
+   "killer_round": 25,
+   "killer_cost": 2500.0,
+   "br_cash": 3488,
+   "lethal_for_s": 0.5,
+   "last_think": 34181,
+   "planned": 1780,
+   "lenient": 1780,
+   "true_cash_at_think": 2748,
+   "belief_cash": [
+    0,
+    6746
+   ],
+   "last_text": "break:3xBFBGroup1:lost50 -> fix up:Monkey#52583.1->01 $250 held=False",
+   "rush_event": {
+    "first_spawn": 34383,
+    "event": 34384,
+    "reaction": null,
+    "waves_cost": 2500.0,
+    "first_leak": 35805
+   },
+   "bot_kills": [
+    [
+     29036,
+     0
+    ],
+    [
+     29218,
+     0
+    ],
+    [
+     32571,
+     117
+    ]
+   ],
+   "class": "a",
+   "why": "killing order $2500 > planned opponent cash $1780 (br had 3488)",
+   "flags": [
+    "bot lethal think(s) before br's order: [28819, 29001, 29183, 32536], bot kill orders 3",
+    "counter-rush found 1x before the order (first t28833), sent 0x, dropped 1x",
+    "2 own kill order(s) before it cost br 0 lives"
+   ],
+   "tag": "_vf0"
+  },
+  {
+   "index": 11,
+   "map": "park",
+   "side": 1,
+   "seed": 1946937944,
+   "won": false,
+   "dead": true,
+   "end_round": 23,
+   "killer": "2xZebraSpaced1|allout",
+   "killer_round": 23,
+   "killer_cost": 250.0,
+   "br_cash": 2026,
+   "lethal_for_s": 41.8,
+   "last_think": 28106,
+   "planned": 1050,
+   "lenient": 1050,
+   "true_cash_at_think": 2276,
+   "belief_cash": [
+    0,
+    8759
+   ],
+   "last_text": "break:7xZebraSpaced1:lost150 -> no fix",
+   "rush_event": {
+    "first_spawn": 26412,
+    "event": 28578,
+    "reaction": null,
+    "waves_cost": 4590.0,
+    "first_leak": null
+   },
+   "bot_kills": [
+    [
+     19642,
+     8
+    ],
+    [
+     25642,
+     0
+    ],
+    [
+     25826,
+     0
+    ],
+    [
+     27754,
+     0
+    ]
+   ],
+   "class": "f",
+   "why": "killing shape not in the bot's lattice although affordable by the planned cash",
+   "flags": [
+    "bot lethal think(s) before br's order: [19610, 25610, 25794, 27722], bot kill orders 4",
+    "3 own kill order(s) before it cost br 0 lives"
+   ],
+   "tag": "_vf0"
+  },
+  {
+   "index": 12,
+   "map": "the_rift",
+   "side": 0,
+   "seed": 1873272228,
+   "won": false,
+   "dead": true,
+   "end_round": 23,
+   "killer": "1xZebraSpaced1|allout",
+   "killer_round": 22,
+   "killer_cost": 125.0,
+   "br_cash": 862,
+   "lethal_for_s": 15.8,
+   "last_think": 26326,
+   "planned": 2240,
+   "lenient": 2240,
+   "true_cash_at_think": 987,
+   "belief_cash": [
+    0,
+    10209
+   ],
+   "last_text": "break:8xPinkSpaced1:lost113 -> no fix",
+   "rush_event": {
+    "first_spawn": 26143,
+    "event": 26641,
+    "reaction": null,
+    "waves_cost": 3000.0,
+    "first_leak": null
+   },
+   "bot_kills": [
+    [
+     18703,
+     0
+    ],
+    [
+     22763,
+     33
+    ],
+    [
+     25871,
+     0
+    ],
+    [
+     26326,
+     0
+    ]
+   ],
+   "class": "f",
+   "why": "killing shape not in the bot's lattice although affordable by the planned cash",
+   "flags": [
+    "bot lethal think(s) before br's order: [18668, 22728, 25836, 26291], bot kill orders 4",
+    "3 own kill order(s) before it cost br 0 lives"
+   ],
+   "tag": "_vf0"
+  },
+  {
+   "index": 13,
+   "map": "the_rift",
+   "side": 1,
+   "seed": 597305605,
+   "won": false,
+   "dead": true,
+   "end_round": 23,
+   "killer": "3xZebraSpaced1+13xWhiteSpaced1|allout|boost:mid",
+   "killer_round": 21,
+   "killer_cost": 1545.0,
+   "br_cash": 1641,
+   "lethal_for_s": 15.9,
+   "last_think": 25106,
+   "planned": 958,
+   "lenient": 958,
+   "true_cash_at_think": 987,
+   "belief_cash": [
+    0,
+    10022
+   ],
+   "last_text": "break:6xLeadSpaced1+c+r:lost150 -> no fix",
+   "rush_event": {
+    "first_spawn": 24778,
+    "event": 25514,
+    "reaction": null,
+    "waves_cost": 3215.0,
+    "first_leak": null
+   },
+   "bot_kills": [
+    [
+     19082,
+     0
+    ],
+    [
+     24418,
+     0
+    ]
+   ],
+   "class": "a",
+   "why": "killing order $1545 > planned opponent cash $958 (br had 1641)",
+   "flags": [
+    "bot lethal think(s) before br's order: [19050, 24386], bot kill orders 3",
+    "2 own kill order(s) before it cost br 0 lives"
+   ],
+   "tag": "_vf0"
+  },
+  {
+   "index": 14,
+   "map": "offside",
+   "side": 0,
+   "seed": 1880808240,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 15,
+   "map": "offside",
+   "side": 1,
+   "seed": 564476238,
+   "won": false,
+   "dead": true,
+   "end_round": 20,
+   "killer": "1xMOABGroup1|allout|boost:first",
+   "killer_round": 20,
+   "killer_cost": 1500.0,
+   "br_cash": 950,
+   "lethal_for_s": 0.5,
+   "last_think": 23536,
+   "planned": 2585,
+   "lenient": 2585,
+   "true_cash_at_think": 950,
+   "belief_cash": [
+    0,
+    5781
+   ],
+   "last_text": "break:13xRainbowGroup1@0.35s+boost:lost50 -> fix up:Monkey#16841.0->10 $200 held=False",
+   "rush_event": {
+    "first_spawn": 23830,
+    "event": 23832,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": 24632
+   },
+   "bot_kills": [],
+   "class": "f",
+   "why": "killing shape not in the bot's lattice although affordable by the planned cash",
+   "flags": [],
+   "tag": "_vf0"
+  },
+  {
+   "index": 16,
+   "map": "shipwreck",
+   "side": 0,
+   "seed": 1283224496,
+   "won": false,
+   "dead": true,
+   "end_round": 21,
+   "killer": "12xZebraSpaced1|allout|boost:mid",
+   "killer_round": 20,
+   "killer_cost": 1500.0,
+   "br_cash": 1083,
+   "lethal_for_s": 0.5,
+   "last_think": 24634,
+   "planned": 2421,
+   "lenient": 2421,
+   "true_cash_at_think": 1083,
+   "belief_cash": [
+    0,
+    3521
+   ],
+   "last_text": "break:6xLeadSpaced1+c+r:lost146 (3 unresolved) -> no fix",
+   "rush_event": {
+    "first_spawn": 24860,
+    "event": 25122,
+    "reaction": null,
+    "waves_cost": 375.0,
+    "first_leak": 24862
+   },
+   "bot_kills": [],
+   "class": "f",
+   "why": "killing shape not in the bot's lattice although affordable by the planned cash",
+   "flags": [],
+   "tag": "_vf0"
+  },
+  {
+   "index": 17,
+   "map": "shipwreck",
+   "side": 1,
+   "seed": 1579477806,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 18,
+   "map": "hydro_dam",
+   "side": 0,
+   "seed": 933910527,
+   "won": true,
+   "dead": false,
+   "end_round": 20,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 19,
+   "map": "hydro_dam",
+   "side": 1,
+   "seed": 285821184,
+   "won": false,
+   "dead": true,
+   "end_round": 22,
+   "killer": "18xZebraSpaced1|allout|boost:mid",
+   "killer_round": 20,
+   "killer_cost": 2250.0,
+   "br_cash": 2309,
+   "lethal_for_s": 102.9,
+   "last_think": 25464,
+   "planned": 1778,
+   "lenient": 1778,
+   "true_cash_at_think": 3973,
+   "belief_cash": [
+    0,
+    6542
+   ],
+   "last_text": "break:3xBFBSpaced1@1.60s:lost118 -> fix new:MonkeyAp $500 held=False",
+   "rush_event": {
+    "first_spawn": 19679,
+    "event": 26028,
+    "reaction": null,
+    "waves_cost": 2430.0,
+    "first_leak": 26004
+   },
+   "bot_kills": [
+    [
+     22386,
+     0
+    ]
+   ],
+   "class": "a",
+   "why": "killing order $2250 > planned opponent cash $1778 (br had 2309)",
+   "flags": [
+    "bot lethal think(s) before br's order: [22356], bot kill orders 1",
+    "1 own kill order(s) before it cost br 0 lives"
+   ],
+   "tag": "_vf0"
+  },
+  {
+   "index": 20,
+   "map": "park",
+   "side": 0,
+   "seed": 730992690,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 21,
+   "map": "park",
+   "side": 1,
+   "seed": 1315587362,
+   "won": true,
+   "dead": false,
+   "end_round": 30,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 22,
+   "map": "the_rift",
+   "side": 0,
+   "seed": 152675979,
+   "won": false,
+   "dead": true,
+   "end_round": 23,
+   "killer": "11xZebraSpaced1+5xWhiteSpaced1|allout|boost:mid",
+   "killer_round": 21,
+   "killer_cost": 1825.0,
+   "br_cash": 1375,
+   "lethal_for_s": 21.2,
+   "last_think": 26060,
+   "planned": 850,
+   "lenient": 850,
+   "true_cash_at_think": 1375,
+   "belief_cash": [
+    0,
+    7754
+   ],
+   "last_text": "break:7xPinkSpaced1:lost150 -> no fix",
+   "rush_event": {
+    "first_spawn": 25446,
+    "event": 26320,
+    "reaction": null,
+    "waves_cost": 3340.0,
+    "first_leak": 27925
+   },
+   "bot_kills": [
+    [
+     23520,
+     125
+    ],
+    [
+     25140,
+     120
+    ]
+   ],
+   "class": "a",
+   "why": "killing order $1825 > planned opponent cash $850 (br had 1375)",
+   "flags": [
+    "bot lethal think(s) before br's order: [23490, 25110], bot kill orders 2"
+   ],
+   "tag": "_vf0"
+  },
+  {
+   "index": 23,
+   "map": "the_rift",
+   "side": 1,
+   "seed": 52851245,
+   "won": true,
+   "dead": false,
+   "end_round": 19,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 24,
+   "map": "offside",
+   "side": 0,
+   "seed": 75930463,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 25,
+   "map": "offside",
+   "side": 1,
+   "seed": 1144784322,
+   "won": true,
+   "dead": false,
+   "end_round": 25,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 26,
+   "map": "shipwreck",
+   "side": 0,
+   "seed": 1719730838,
+   "won": false,
+   "dead": true,
+   "end_round": 19,
+   "killer": "1xZebraSpaced1+1xMOABSpaced1|allout|boost:first",
+   "killer_round": 18,
+   "killer_cost": 1625.0,
+   "br_cash": 1243,
+   "lethal_for_s": 0.5,
+   "last_think": 21033,
+   "planned": 2655,
+   "lenient": 2655,
+   "true_cash_at_think": 1243,
+   "belief_cash": [
+    0,
+    3884
+   ],
+   "last_text": "break:3xMOABSpaced1@3.45s+boost:lost145 -> fix up:Monkey#7939.0->11 $200 held=False",
+   "rush_event": {
+    "first_spawn": 21920,
+    "event": 21923,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": 22993
+   },
+   "class": "f",
+   "why": "killing shape not in the bot's lattice although affordable by the planned cash",
+   "flags": [],
+   "tag": "_vf0"
+  },
+  {
+   "index": 27,
+   "map": "shipwreck",
+   "side": 1,
+   "seed": 1832079351,
+   "won": false,
+   "dead": true,
+   "end_round": 28,
+   "killer": "1xZebraSpaced1|allout",
+   "killer_round": 27,
+   "killer_cost": 125.0,
+   "br_cash": 862,
+   "lethal_for_s": 12.5,
+   "last_think": 37592,
+   "planned": 840,
+   "lenient": 840,
+   "true_cash_at_think": 862,
+   "belief_cash": [
+    0,
+    22167
+   ],
+   "last_text": "break:8xPinkSpaced1:lost150 (1 unresolved) -> no fix",
+   "rush_event": {
+    "first_spawn": 37106,
+    "event": 37760,
+    "reaction": null,
+    "waves_cost": 750.0,
+    "first_leak": null
+   },
+   "bot_kills": [
+    [
+     29248,
+     0
+    ],
+    [
+     37112,
+     0
+    ]
+   ],
+   "class": "f",
+   "why": "killing shape not in the bot's lattice although affordable by the planned cash",
+   "flags": [
+    "bot lethal think(s) before br's order: [29216, 37080], bot kill orders 2",
+    "2 own kill order(s) before it cost br 0 lives"
+   ],
+   "tag": "_vf0"
+  },
+  {
+   "index": 28,
+   "map": "hydro_dam",
+   "side": 0,
+   "seed": 1303082243,
+   "won": false,
+   "dead": true,
+   "end_round": 22,
+   "class": "other",
+   "why": "no br kill order within 60 s of the death (eco sends / scripted rushes leaked the bot out)",
+   "tag": "_vf0"
+  },
+  {
+   "index": 29,
+   "map": "hydro_dam",
+   "side": 1,
+   "seed": 308415147,
+   "won": false,
+   "dead": true,
+   "end_round": 23,
+   "killer": "1xBFBSpaced1|allout",
+   "killer_round": 21,
+   "killer_cost": 2500.0,
+   "br_cash": 3507,
+   "lethal_for_s": 138.0,
+   "last_think": 27624,
+   "planned": 1320,
+   "lenient": 1320,
+   "true_cash_at_think": 2900,
+   "belief_cash": [
+    0,
+    16389
+   ],
+   "last_text": "break:5xBFBSpaced1:lost145 (2 unresolved) -> fix new:MonkeyAp $500 held=False",
+   "rush_event": {
+    "first_spawn": 28796,
+    "event": 28800,
+    "reaction": null,
+    "waves_cost": 2500.0,
+    "first_leak": null
+   },
+   "bot_kills": [
+    [
+     21792,
+     0
+    ]
+   ],
+   "class": "a",
+   "why": "killing order $2500 > planned opponent cash $1320 (br had 3507)",
+   "flags": [
+    "bot lethal think(s) before br's order: [21760], bot kill orders 2",
+    "1 own kill order(s) before it cost br 0 lives"
+   ],
+   "tag": "_vf0"
+  },
+  {
+   "index": 30,
+   "map": "park",
+   "side": 0,
+   "seed": 613868751,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 31,
+   "map": "park",
+   "side": 1,
+   "seed": 1475291323,
+   "won": true,
+   "dead": false,
+   "end_round": 30,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 32,
+   "map": "the_rift",
+   "side": 0,
+   "seed": 1347721058,
+   "won": false,
+   "dead": true,
+   "end_round": 25,
+   "class": "other",
+   "why": "no br kill order within 60 s of the death (eco sends / scripted rushes leaked the bot out)",
+   "tag": "_vf0"
+  },
+  {
+   "index": 33,
+   "map": "the_rift",
+   "side": 1,
+   "seed": 797236217,
+   "won": false,
+   "dead": true,
+   "end_round": 21,
+   "killer": "1xZebraSpaced1|allout",
+   "killer_round": 21,
+   "killer_cost": 125.0,
+   "br_cash": 939,
+   "lethal_for_s": 18.5,
+   "last_think": 24387,
+   "planned": 3026,
+   "lenient": 3026,
+   "true_cash_at_think": 939,
+   "belief_cash": [
+    0,
+    6021
+   ],
+   "last_text": "break:8xPinkSpaced1:lost150 (1 unresolved) -> no fix",
+   "rush_event": {
+    "first_spawn": 24194,
+    "event": 24651,
+    "reaction": null,
+    "waves_cost": 3000.0,
+    "first_leak": null
+   },
+   "bot_kills": [
+    [
+     19283,
+     0
+    ]
+   ],
+   "class": "f",
+   "why": "killing shape not in the bot's lattice although affordable by the planned cash",
+   "flags": [
+    "bot lethal think(s) before br's order: [19251, 24379, 24395], bot kill orders 3",
+    "1 own kill order(s) before it cost br 0 lives"
+   ],
+   "tag": "_vf0"
+  },
+  {
+   "index": 34,
+   "map": "offside",
+   "side": 0,
+   "seed": 622681305,
+   "won": true,
+   "dead": false,
+   "end_round": 30,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 35,
+   "map": "offside",
+   "side": 1,
+   "seed": 482288327,
+   "won": true,
+   "dead": false,
+   "end_round": 30,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 36,
+   "map": "shipwreck",
+   "side": 0,
+   "seed": 292326096,
+   "won": true,
+   "dead": false,
+   "end_round": 32,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 37,
+   "map": "shipwreck",
+   "side": 1,
+   "seed": 296143693,
+   "won": true,
+   "dead": false,
+   "end_round": 23,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 38,
+   "map": "hydro_dam",
+   "side": 0,
+   "seed": 746714903,
+   "won": true,
+   "dead": false,
+   "end_round": 19,
+   "class": "win",
+   "tag": "_vf0"
+  },
+  {
+   "index": 39,
+   "map": "hydro_dam",
+   "side": 1,
+   "seed": 1812497005,
+   "won": false,
+   "dead": true,
+   "end_round": 23,
+   "killer": "1xBFBGroup1|allout",
+   "killer_round": 22,
+   "killer_cost": 2500.0,
+   "br_cash": 2795,
+   "lethal_for_s": 147.8,
+   "last_think": 28103,
+   "planned": 2012,
+   "lenient": 2012,
+   "true_cash_at_think": 4165,
+   "belief_cash": [
+    0,
+    15548
+   ],
+   "last_text": "break:7xCeramicSpaced1+c+r:lost132 (1 unresolved) -> fix new:MonkeyAp $500 held=False",
+   "rush_event": {
+    "first_spawn": 27522,
+    "event": 28637,
+    "reaction": null,
+    "waves_cost": 3220.0,
+    "first_leak": 29273
+   },
+   "bot_kills": [
+    [
+     24191,
+     0
+    ],
+    [
+     26567,
+     9
+    ]
+   ],
+   "class": "a",
+   "why": "killing order $2500 > planned opponent cash $2012 (br had 2795)",
+   "flags": [
+    "bot lethal think(s) before br's order: [23801, 24161, 26537], bot kill orders 2",
+    "counter-rush found 1x before the order (first t23813), sent 0x, dropped 1x",
+    "1 own kill order(s) before it cost br 0 lives"
+   ],
+   "tag": "_vf0"
+  }
+ ],
+ "counts": {
+  "f": 8,
+  "a": 7,
+  "other": 2
+ }
+}

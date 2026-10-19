@@ -1,0 +1,335 @@
+{
+ "games": [
+  {
+   "index": 0,
+   "map": "park",
+   "side": 0,
+   "seed": 1016164991,
+   "won": false,
+   "dead": true,
+   "end_round": 23,
+   "killer": "8xZebraSpaced1+4xWhiteSpaced1|allout|boost:mid",
+   "killer_round": 21,
+   "killer_cost": 1360.0,
+   "br_cash": 1493,
+   "lethal_for_s": 22.8,
+   "last_think": 26236,
+   "planned": 1201,
+   "lenient": 1201,
+   "true_cash_at_think": 832,
+   "belief_cash": [
+    0,
+    3343
+   ],
+   "last_text": "armed none; break:1xMOABGroup1|allout:dead (13 failing) -> no fix [rush event t26236]",
+   "last_exhausted": false,
+   "last_evaluated": "13/13",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 25515,
+    "event": 26626,
+    "reaction": null,
+    "waves_cost": 3625.0,
+    "first_leak": 29200
+   },
+   "bot_kills": [
+    [
+     24544,
+     0
+    ],
+    [
+     24724,
+     0
+    ]
+   ],
+   "class": "a",
+   "why": "killing order $1360 > planned opponent cash $1201 (br had 1493)",
+   "flags": [
+    "bot lethal think(s) before br's order: [24514, 24694], bot kill orders 2",
+    "2 own kill order(s) before it cost br 0 lives"
+   ],
+   "tag": "_vf200"
+  },
+  {
+   "index": 2,
+   "map": "the_rift",
+   "side": 0,
+   "seed": 1381391840,
+   "won": true,
+   "dead": false,
+   "end_round": 19,
+   "class": "win",
+   "tag": "_vf200"
+  },
+  {
+   "index": 5,
+   "map": "offside",
+   "side": 1,
+   "seed": 1772869752,
+   "won": true,
+   "dead": false,
+   "end_round": 25,
+   "class": "win",
+   "tag": "_vf200"
+  },
+  {
+   "index": 9,
+   "map": "hydro_dam",
+   "side": 1,
+   "seed": 594378188,
+   "won": false,
+   "dead": true,
+   "end_round": 19,
+   "killer": "1xMOABSpaced1|allout|boost:first",
+   "killer_round": 18,
+   "killer_cost": 1500.0,
+   "br_cash": 1953,
+   "lethal_for_s": 0.5,
+   "last_think": 21678,
+   "planned": 3578,
+   "lenient": 3578,
+   "true_cash_at_think": 1953,
+   "belief_cash": [
+    0,
+    4897
+   ],
+   "last_text": "armed target:Strong; break:17xZebraSpaced1+1xMOABSpaced1|allout|boost:first:dead (4 failing) -> no fix",
+   "last_exhausted": false,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 22341,
+    "event": 22343,
+    "reaction": 22343,
+    "waves_cost": 1500.0,
+    "first_leak": null
+   },
+   "class": "c",
+   "why": "shape judged not held at [20698] and the fix search found no holding purchase (10 thinks: no fix / held=False)",
+   "flags": [],
+   "tag": "_vf200"
+  },
+  {
+   "index": 12,
+   "map": "the_rift",
+   "side": 0,
+   "seed": 1873272228,
+   "won": true,
+   "dead": false,
+   "end_round": 23,
+   "class": "win",
+   "tag": "_vf200"
+  },
+  {
+   "index": 14,
+   "map": "offside",
+   "side": 0,
+   "seed": 1880808240,
+   "won": true,
+   "dead": false,
+   "end_round": 22,
+   "class": "win",
+   "tag": "_vf200"
+  },
+  {
+   "index": 15,
+   "map": "offside",
+   "side": 1,
+   "seed": 564476238,
+   "won": true,
+   "dead": false,
+   "end_round": 25,
+   "class": "win",
+   "tag": "_vf200"
+  },
+  {
+   "index": 25,
+   "map": "offside",
+   "side": 1,
+   "seed": 1144784322,
+   "won": false,
+   "dead": true,
+   "end_round": 32,
+   "killer": "2xBFBGroup1|allout",
+   "killer_round": 30,
+   "killer_cost": 5000.0,
+   "br_cash": 1899,
+   "lethal_for_s": 106.5,
+   "last_think": 42261,
+   "planned": 1439,
+   "lenient": 1439,
+   "true_cash_at_think": 6849,
+   "belief_cash": [
+    0,
+    21516
+   ],
+   "last_text": "armed target:Strong; break:40xPinkSpaced1|allout|boost:mid:broken (5 failing) -> fix new:MonkeyAp $500 held=False",
+   "last_exhausted": false,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 42560,
+    "event": 42561,
+    "reaction": null,
+    "waves_cost": 2500.0,
+    "first_leak": 44961
+   },
+   "bot_kills": [
+    [
+     20109,
+     0
+    ],
+    [
+     28935,
+     0
+    ],
+    [
+     36675,
+     0
+    ]
+   ],
+   "class": "c",
+   "why": "shape judged not held at [41049, 41529, 41769] and the fix search found no holding purchase (16 thinks: no fix / held=False)",
+   "flags": [
+    "bot lethal think(s) before br's order: [20079, 28905, 36657], bot kill orders 3",
+    "counter-rush found 1x before the order (first t36669), sent 1x, dropped 0x",
+    "3 own kill order(s) before it cost br 0 lives",
+    "bound: order $5000 > planned $1439 at the last think (true 6849)"
+   ],
+   "tag": "_vf200"
+  },
+  {
+   "index": 29,
+   "map": "hydro_dam",
+   "side": 1,
+   "seed": 308415147,
+   "won": false,
+   "dead": true,
+   "end_round": 19,
+   "killer": "1xZebraSpaced1+1xMOABSpaced1|allout|boost:first",
+   "killer_round": 19,
+   "killer_cost": 1625.0,
+   "br_cash": 1451,
+   "lethal_for_s": 0.5,
+   "last_think": 21872,
+   "planned": 877,
+   "lenient": 877,
+   "true_cash_at_think": 1451,
+   "belief_cash": [
+    0,
+    2955
+   ],
+   "last_text": "armed none; break:1xMOABSpaced1|allout|boost:first:broken (2 failing) -> fix new:MonkeyAp $500 held=False",
+   "last_exhausted": false,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "absent",
+   "rush_event": {
+    "first_spawn": 22644,
+    "event": 22648,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": 23456
+   },
+   "class": "c",
+   "why": "shape judged not held at [20912, 21152, 21632] and the fix search found no holding purchase (7 thinks: no fix / held=False)",
+   "flags": [
+    "bound: order $1625 > planned $877 at the last think (true 1451)"
+   ],
+   "tag": "_vf200"
+  },
+  {
+   "index": 32,
+   "map": "the_rift",
+   "side": 0,
+   "seed": 1347721058,
+   "won": true,
+   "dead": false,
+   "end_round": 19,
+   "class": "win",
+   "tag": "_vf200"
+  },
+  {
+   "index": 33,
+   "map": "the_rift",
+   "side": 1,
+   "seed": 797236217,
+   "won": false,
+   "dead": true,
+   "end_round": 20,
+   "killer": "1xMOABGroup1|allout|boost:first",
+   "killer_round": 20,
+   "killer_cost": 1500.0,
+   "br_cash": 2190,
+   "lethal_for_s": 0.5,
+   "last_think": 21907,
+   "planned": 632,
+   "lenient": 632,
+   "true_cash_at_think": 1594,
+   "belief_cash": [
+    0,
+    4075
+   ],
+   "last_text": "armed none; break:1xMOABGroup1|allout:dead (2 failing) -> no fix",
+   "last_exhausted": false,
+   "last_evaluated": "12/12",
+   "last_safe": false,
+   "killer_in_last": "judged",
+   "rush_event": {
+    "first_spawn": 22133,
+    "event": 22139,
+    "reaction": null,
+    "waves_cost": 1500.0,
+    "first_leak": null
+   },
+   "bot_kills": [
+    [
+     19531,
+     0
+    ],
+    [
+     21995,
+     0
+    ]
+   ],
+   "class": "c",
+   "why": "shape judged not held at [21907] and the fix search found no holding purchase (17 thinks: no fix / held=False)",
+   "flags": [
+    "bot lethal think(s) before br's order: [19395, 21963], bot kill orders 2",
+    "counter-rush found 1x before the order (first t19411), sent 1x, dropped 0x",
+    "2 own kill order(s) before it cost br 0 lives",
+    "bound: order $1500 > planned $632 at the last think (true 1594)"
+   ],
+   "tag": "_vf200"
+  },
+  {
+   "index": 34,
+   "map": "offside",
+   "side": 0,
+   "seed": 622681305,
+   "won": true,
+   "dead": false,
+   "end_round": 26,
+   "class": "win",
+   "tag": "_vf200"
+  },
+  {
+   "index": 35,
+   "map": "offside",
+   "side": 1,
+   "seed": 482288327,
+   "won": true,
+   "dead": false,
+   "end_round": 23,
+   "class": "win",
+   "tag": "_vf200"
+  }
+ ],
+ "counts": {
+  "a": 1,
+  "c": 4
+ }
+}
