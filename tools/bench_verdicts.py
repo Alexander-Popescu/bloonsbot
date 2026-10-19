@@ -185,6 +185,46 @@ def run_match(gd, preset_name, workers, max_round, check_every):
                                       "lives": [x.lives for x in m.state.players]}})
 
 
+def run_sensitivity(gd, delays=(0, 6, 12, 18, 24, 30, 36), n_plans=12):
+    """Timing sensitivity of one verdict: from one state (each B3 board at its snapshot, the attacker's lattice at
+    1500 $), every plan forked with its whole schedule delayed by ``delays`` ticks (no reaction armed, tolerance 15):
+    how often the verdict at a delay differs from the one at delay 0. A cached verdict is re-asked one decision (6
+    ticks) later, i.e. with the rush 6 ticks later in the same world: this is the floor of any reuse."""
+    from dataclasses import replace
+
+    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.decision.vulnfinder import VulnForker
+
+    sys.path.insert(0, str(ROOT / "tests" / "decision"))
+    import test_vulnfinder as tv
+
+    out = {}
+    for kind in B3:
+        ms = tv.board(gd, kind)
+        plans = lattice_for_state(ms, 0, gd, cash=1500.0, max_variants=6, max_pairs=4,
+                                  spacing_options="allout").plans(n_plans)
+        vf = VulnForker(ms, 1, gd, attacker_cash=1500.0, tolerance=15, next_decision=ms.tick + PERIOD, period=PERIOD)
+        rows = []
+        for p in plans:
+            vs = []
+            for d in delays:
+                q = replace(p, purchase_ticks=tuple(t + d for t in p.purchase_ticks),
+                            wave_starts=tuple(t + d for t in p.wave_starts),
+                            wave_pops=tuple(t + d for t in p.wave_pops), first_spawn_tick=p.first_spawn_tick + d,
+                            boost_tick=None if p.boost_tick is None else p.boost_tick + d)
+                o = vf.run_vuln(q, None)
+                vs.append((o.verdict, int(o.lives_lost)))
+            rows.append({"plan": p.key, "verdicts": vs,
+                         "differs_from_0": [d for d, v in zip(delays, vs) if v[0] != vs[0][0]]})
+        n = len(rows) * (len(delays) - 1)
+        flips = sum(len(r["differs_from_0"]) for r in rows)
+        six = sum(1 for r in rows if 6 in r["differs_from_0"])
+        out[kind] = {"plans": len(rows), "pairs": n, "flips_vs_delay0": flips, "flip_at_6_ticks": six, "rows": rows}
+        print(f"sensitivity board:{kind}: {flips}/{n} (plan, delay) verdicts differ from delay 0; at 6 ticks "
+              f"{six}/{len(rows)} plans", flush=True)
+    return {"scenario": "sensitivity", "delays": list(delays), "boards": out}
+
+
 def _reval_summary(revals):
     by_age = Counter()
     flips = Counter()
@@ -237,12 +277,12 @@ def _print(run):
     print(f"  check: {c['n']} verdicts, {c['mismatches']} mismatches {json.dumps(c['by_kind'])}")
     for m in c["list"][:10]:
         print(f"    MISMATCH {json.dumps(m)}")
-    print(f"  act wall ms {run['act_wall_ms']}")
+    print(f"  act wall ms {run['act_wall_ms']}", flush=True)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("what", nargs="*", choices=("boards", "match"))
+    ap.add_argument("what", nargs="*", choices=("boards", "match", "sensitivity"))
     ap.add_argument("--workers", type=int, nargs="+", default=[0, 8])
     ap.add_argument("--preset", default="anytime")
     ap.add_argument("--max-round", type=int, default=22)
@@ -253,6 +293,7 @@ def main() -> None:
 
     gd = load_game_data()
     runs = []
+    sens = run_sensitivity(gd) if "sensitivity" in a.what else None
     for w in a.workers:
         if "boards" in a.what:
             for kind in B3:
@@ -275,8 +316,8 @@ def main() -> None:
         r["all_orders"] = len(r["all_orders"])
     if a.out:
         Path(a.out).write_text(json.dumps({"date": time.strftime("%Y-%m-%d"), "preset": a.preset,
-                                           "identical_across_workers": ident, "runs": runs}, indent=1,
-                                          default=str) + "\n")
+                                           "identical_across_workers": ident, "sensitivity": sens, "runs": runs},
+                                          indent=1, default=str) + "\n")
         print(f"\nwrote {a.out}")
 
 
