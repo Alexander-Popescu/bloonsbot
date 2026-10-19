@@ -2,7 +2,8 @@
 
 Status: first version, 2026-10-14; horizon/unresolved/visibility fixes 2026-10-17 (strategic review 2 §2.1, §2.3);
 kill finder 2026-10-18 (§1 "Kill finder": replaces the kill check below when `kill_finder` is on, the default);
-rush events 2026-10-19 (§1 "Rush events and reaction cadence": a rush on our track starts the thinks at once).
+rush events 2026-10-19 (§1 "Rush events and reaction cadence": a rush on our track starts the thinks at once);
+reaction triggers per arming and the kill gate 2026-10-19 (§1 "Reaction triggers and the kill gate").
 Scope: BTD Battles 1, Assault, Boosts Only, the simulator as world model.
 
 ## Design of record (2026-10-18)
@@ -622,6 +623,64 @@ think's arming applied (12 ticks later), which then triggered at once on the win
 thinks on later boards (see the table): in-process play is optimistic there, the pool is not. The survival
 re-check judges the opponent's remaining lattice too, so on an undefended board it fails even when the field wave
 alone leaves enough lives. An eco stream fires an event about once per payout.
+
+### Reaction triggers and the kill gate (2026-10-19, branch `dec-trigger`)
+
+**Reaction triggers.** The armed set fires on the arming's `reactions.Trigger`, which the vulnerability finder
+chooses per think (`SearchConfig.react_trigger`, default `class`) and records in `VulnReport.trigger`; the live
+player arms the think's result with it (`ReactionPolicy.arm(set, tick, trigger)`). Every kind keeps the RBE gate
+(`max(react_min_rbe, react_gate_frac x the smallest judged rush's RBE)`) and the leak trigger; the kind adds:
+
+| kind | fires when (at a decision, on the policy's 8 s window of waves first seen on our track) | where it is recorded |
+|---|---|---|
+| `rbe` | the window's RBE reaches the gate (the only rule before this branch) | `VulnReport.gate_rbe` = `Trigger.rbe`, all kinds |
+| `class` (default) | a window wave's bloon type (`own_field_sends` `bloon`) is in the trigger's classes: the first spawn of a wave of a judged plan's class. Per fork of plan P: the classes of the waves already in the window or queued toward us at the fork point (and of a rush event's field waves) plus P's send classes. Live: the same base plus the classes of every plan the think forked with a non-empty reaction set (counted on consumption, so the pool's speculation cannot change it). Both minus the classes the opponent sent within `react_eco_lookback_s` (120 s; for an event think: before the event's first wave), its eco stream. No class left: the RBE gate only | `VulnReport.trigger` (`classes`), `ReactionPolicy.trigger`, the arming's log line (`trigger class:...`) |
+| `price` | the window's plain price (the send catalogue at the think's round: a lower bound) reaches the rush detector's threshold `max(rush_min_cost, rush_income_mult x income)` | `VulnReport.trigger` (`price`, `prices`) |
+
+Fork = live by construction: for a plan judged with a reaction set, every wave its fork can see is either at the
+fork point (its class is in the base of both triggers) or the plan's own (its class is in both), so the live arming
+fires exactly when the fork does; `ReactionView.names` carries the waves' bloonsets next to their RBE (the forker
+reads them from the queue, the network and the accepted sends). A class seen only in plans held without reactions
+does not enter the live trigger, so it never fires the set. Measured on the B3 boards and the cheap-rush board
+(`tools/bench_trigger.py forks`, `docs/decision/results/trigger_gate_boards.json`: the board's reaction set armed
+from the fork point, gate = half the plan's RBE as one judged plan gives it; price threshold = half the plan's
+cost; fork == play on every row):
+
+| board / rush (reaction) | `rbe`: first reaction after first spawn, verdict | `class` | `price` |
+|---|---|---|---|
+| `base` 16 x PinkGroup1 boosted (Tower Boost) | 89 ticks, held | 5 ticks, held | 89, held |
+| `rhs` 6 x WhiteSpaced1+r (Red Hot Spikes at 0.7) | 305 ticks, broken (4 lives) | 5 ticks, held | 305, broken |
+| `farms` 18 x BlackSpaced1 boosted (sell-and-upgrade) | never (297 RBE gate), broken (4) | 5 ticks, held | never, broken |
+| `cheap` 6 x PinkSpaced1 at round 6, one of three attack towers sold (Tower Boost) | never (90 RBE < 120), broken (4) | 3 ticks, held | 243 ticks, held |
+
+(The B3 acceptance tests keep `gate_frac` 0, a 20-60 RBE gate: there the RBE trigger fires on the first wave too
+and the reaction ticks are unchanged.)
+
+**Kill gate** (`SearchConfig.kill_gate`, default `cheapest`; `killfinder.KillGate`, `SearchPlayer._kill_gate_check`).
+A due kill think (period 3 s, or a rush event) runs when the rush lattice our cash affords holds a plan not already
+known to fail against this opponent; `kill_min_cash` and the skip signature apply only with `kill_gate="cash"`.
+
+* *Bound*: the lattice for our cash plus the payouts up to and including the next one (`kill_pending_reserve`;
+  else within `kill_horizon_s`); when that has nothing new, the lattice for that plus the sell value of our eco
+  towers (Banana Farms, Monkey Banks: a sell-funded kill; its forks give us that cash). A lattice holds only
+  affordable plans, so "the bound reaches the cheapest plan not known to fail" = "the lattice has such a plan".
+* *Known to fail*: a plan a previous think forked without a robust kill (held, unresolved, a fragile kill, pruned),
+  or one of the same family with every count <= such a plan that took less than `1 - kill_finder_prune` of their
+  lives (the finder's own subset rule). The plans known to fail are removed before the think, so its budget goes to
+  new plans. Dropped when the round, the opponent's board or lives, the powers they used or their cash bound (25 %
+  steps) change.
+* *Funding* of a robust kill (`SearchPlayer._start_kill`): paid by cash and the payouts within `kill_horizon_s`:
+  sent now (as before); needs the next payout: a `kill_pending` (logged `kill_pending <plan> $C short $S until the
+  payout at tT: eco keeps $R`): eco keeps the cash through the checkpoint reserve rule (`checkpoints.reserve_at`,
+  capped by the cash model's `reserve_cap_frac` / `reserve_cap_rounds` of `bounds.json`), the kill goes out as soon
+  as the cash is there, dropped (logged) when the opponent board changes, another kill order is out, or after the
+  payout + `kill_order_s`; needs eco sells: the order sells those towers (cheapest first) and sends from the next
+  decision. A counter-rush (event kill) is sent as before.
+* *Counts* per match: `SearchPlayer.kill_gate_stats` (due, ran, ran on events, ran sell-funded, skipped by reason
+  `no_plan` / `known_fail` / `pending` (or `cash` / `signature` with the old gate), found, sent, pending, pending sent
+  / dropped, orders fully issued / expired).
+
+MATCH_RESULTS
 
 ## 2. Modules
 

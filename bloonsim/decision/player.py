@@ -526,8 +526,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         if self._kill_gate is None:
             self._kill_gate = KillGate(cfg.kill_finder_prune if cfg.kill_finder_prune >= 0 else None)
         gate = self._kill_gate
-        if gate.observe(self._kill_gate_sig(obs)) and self._kill_pending is not None:
-            self._drop_kill_pending(obs, "opponent board changed")
+        gate.observe(self._kill_gate_sig(obs))  # a pending kill is released by _kill_pending_step
         income = float(obs.me.income or 0.0)
         kw = dict(spacing_options=cfg.kill_finder_spacings, max_pairs=cfg.kill_finder_pairs)
         first = lattice_for_state(belief, me, gd, cash=cash, income=income, horizon_s=cfg.kill_horizon_s, **kw)
@@ -1076,7 +1075,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 and cost <= float(f.get("avail_payout", 0.0)) + 1e-9 and not f.get("sells")):
             pay = int(f["payout_tick"])
             self._kill_pending = {"plan": plan, "cost": cost, "shortfall": short, "created": obs.tick,
-                                  "payout_tick": pay, "sig": self._kill_gate_sig(obs),
+                                  "payout_tick": pay, "sig": self._kill_pending_sig(obs),
                                   "expires": pay + int(round(self.scfg.kill_order_s / self._dt()))}
             st["pending"] += 1
             self.orders.append(f"t{obs.tick} r{obs.round} kill_pending {plan.key} ${cost:.0f} short ${short:.0f} "
@@ -1095,6 +1094,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self.orders.append(f"t{obs.tick} r{obs.round} kill {plan.key} ${cost:.0f} selling {len(ids)} eco towers "
                            f"(${sold:.0f}, short ${short:.0f})")
 
+    def _kill_pending_sig(self, obs: "Observation") -> tuple:
+        """What releases a pending kill: the opponent's board, lives and powers used (not their cash bound, which
+        moves with every payout)."""
+        sig = self._kill_gate_sig(obs)
+        return sig[1:3] + (sig[3],) if len(sig) > 3 else sig[1:3]
+
     def _drop_kill_pending(self, obs: "Observation", why: str) -> None:
         kp, self._kill_pending = self._kill_pending, None
         if kp is not None:
@@ -1109,7 +1114,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             return
         if self._kill is not None:
             self._drop_kill_pending(obs, "another kill order is out")
-        elif self._kill_gate_sig(obs) != kp["sig"]:
+        elif self._kill_pending_sig(obs) != kp["sig"]:
             self._drop_kill_pending(obs, "opponent board changed")
         elif obs.tick > kp["expires"]:
             self._drop_kill_pending(obs, "cash not there in time")

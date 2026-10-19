@@ -351,7 +351,7 @@ def test_kill_pending_reserve_capped_and_released(gd):
     obs = _obs(1000, 300.0, tw)
     plan = SimpleNamespace(key="20xPinkGroup1|allout", cost=1000.0)
     p._kill_pending = {"plan": plan, "cost": 1000.0, "shortfall": 200.0, "created": 1000, "payout_tick": 1300,
-                       "sig": p._kill_gate_sig(obs), "expires": 2200}
+                       "sig": p._kill_pending_sig(obs), "expires": 2200}
     r = p._kill_pending_reserve(obs)
     cap = model_for("lenient").reserve_cap(1000.0, 250.0, 7.0)
     assert 0.0 < r <= cap + 1e-9 and cap < 1000.0, (r, cap)  # capped as the checkpoint reserve (bounds.json)
