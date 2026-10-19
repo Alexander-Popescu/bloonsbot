@@ -377,6 +377,9 @@ class ReactionPolicy:
         self.last_lives: int | None = None
         self.triggered_at: int | None = None
         self.fired = False
+        #: keys of the reactions whose actions went out in the current response (a re-arming during the response
+        #: does not issue them again: :meth:`arm`)
+        self.fired_keys: frozenset[str] = frozenset()
         self.queue: list[_Issued] = []  # to issue at the next decision (retries)
         self.waiting: list[_Issued] = []  # issued, result not seen yet
         self.log: list[PolicyLog] = []
@@ -390,16 +393,31 @@ class ReactionPolicy:
 
     # ---- arming ----
     def arm(self, reactions: Sequence[Reaction], from_tick: int, gate_rbe: float | None = None) -> None:
-        """Arm ``reactions`` from ``from_tick`` on (replaces the armed set; a new trigger is needed; actions already
-        issued keep their retries). ``gate_rbe``: the trigger's RBE threshold for this arming (at least
-        ``cfg.min_rbe``; the finder scales it with the rushes it judged, so eco sends do not fire the reactions)."""
+        """Arm ``reactions`` from ``from_tick`` on (replaces the armed set; actions already issued keep their
+        retries). ``gate_rbe``: the trigger's RBE threshold for this arming (at least ``cfg.min_rbe``; the finder
+        scales it with the rushes it judged, so eco sends do not fire the reactions).
+
+        Outside a response a new trigger is needed. **During a response** (the previous set triggered within
+        ``window_s``: a think that ran on the rush itself, e.g. the rush-event re-check, applies its result while the
+        rush is on the field) the trigger is kept, so the new set's reactions go out at the next decision without
+        waiting for another trigger, and reactions already fired in this response (same key) are not issued again
+        (a second Tower Boost use, an upgrade bought twice). Forks apply the same rule (one policy object)."""
+        t = int(from_tick)
+        span = int(round(self.cfg.window_s * 60.0))
+        carry = self.triggered_at is not None and bool(self.armed) and t - self.triggered_at <= span
         self.armed = tuple(reactions)
-        self.armed_from = int(from_tick)
+        self.armed_from = t
         self.gate_rbe = max(float(self.cfg.min_rbe), float(gate_rbe or 0.0))
+        self._next_arm = None
+        if carry:
+            self.fired = False  # the new set's reactions not fired yet go out at the next decision
+            self.log.append(PolicyLog(t, f"arm {reaction_set_key(self.armed)} gate {self.gate_rbe:.0f} (response "
+                                         f"from {self.triggered_at}, done {','.join(sorted(self.fired_keys)) or '-'})"))
+            return
         self.triggered_at = None
         self.fired = False
-        self._next_arm = None
-        self.log.append(PolicyLog(int(from_tick), f"arm {reaction_set_key(self.armed)} gate {self.gate_rbe:.0f}"))
+        self.fired_keys = frozenset()
+        self.log.append(PolicyLog(t, f"arm {reaction_set_key(self.armed)} gate {self.gate_rbe:.0f}"))
 
     def fork_copy(self, reactions: Sequence[Reaction] | None = None, from_tick: int | None = None,
                   gate_rbe: float | None = None) -> "ReactionPolicy":
@@ -411,7 +429,7 @@ class ReactionPolicy:
         p.armed, p.armed_from, p.gate_rbe = self.armed, self.armed_from, self.gate_rbe
         p.window = list(self.window)
         p.last_lives = self.last_lives
-        p.triggered_at, p.fired = self.triggered_at, self.fired
+        p.triggered_at, p.fired, p.fired_keys = self.triggered_at, self.fired, self.fired_keys
         p.queue = [_Issued(i.action, i.retries) for i in self.queue]
         p.waiting = [_Issued(i.action, i.retries) for i in self.waiting]
         p.log = []
@@ -477,8 +495,11 @@ class ReactionPolicy:
         if not self.fired:
             self.fired = True
             for r in self.armed:
+                if r.key in self.fired_keys:
+                    continue  # already issued in this response (re-armed during it)
                 for a in r.actions:
                     self.queue.append(_Issued(a, cfg.retries))
+            self.fired_keys = self.fired_keys | {r.key for r in self.armed}
         if not self.queue:
             return []
         out = [i.action for i in self.queue]
@@ -516,6 +537,138 @@ class ReactionPolicy:
         return self.decide(self.live_view(obs))
 
 
+# ------------------------------------------------------------------------------------------------------------------
+# rush events: the opponent's waves on our track that start the thinks at once (SearchConfig.rush_trigger)
+# ------------------------------------------------------------------------------------------------------------------
+
+@dataclass(slots=True)
+class RushEvent:
+    """An opponent rush seen on our track (:class:`RushDetector`). Ticks are absolute; ``cost`` is the plain price
+    of the waves seen (a lower bound: camo / regrow cost more)."""
+
+    tick: int  # the decision tick that saw it (the thinks start here)
+    first_tick: int  # first-spawn tick of the cluster's first wave
+    wave_tick: int  # first-spawn tick of the latest wave (the one that made it an event)
+    waves: tuple[str, ...]  # bloonsets of the cluster so far, in order
+    cost: float
+    threshold: float
+    rbe: int
+    reason: str  # "rush" | "any" | "trigger"
+    round: int = 0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"tick": self.tick, "first_tick": self.first_tick, "wave_tick": self.wave_tick,
+                "waves": list(self.waves), "cost": round(self.cost, 2), "threshold": round(self.threshold, 2),
+                "rbe": self.rbe, "reason": self.reason, "round": self.round}
+
+
+class RushDetector:
+    """Clusters the opponent's waves seen on our track (``Observation.own_field_sends`` entries flagged ``new``) the
+    way the replay dataset clusters a player's sends (``trace/dataset_tables.py`` ``RUSH_*``): a wave joins the
+    current cluster when it starts at most ``gap_ticks`` after the previous wave's last spawn (first spawn + (count
+    - 1) x step: back-to-back waves are queued), and a cluster is a rush once its plain price reaches
+    ``max(min_cost, income_mult x the opponent's income estimate at the cluster's first wave)``. ``mode``: "rush"
+    (an event when a cluster first reaches the threshold, and again each time it adds as much), "any" (every decision
+    with a new wave), "off". Reads only the Observation (B4a); call :meth:`observe` with every observation and
+    :meth:`take` at a decision."""
+
+    def __init__(self, gd: "GameData", *, mode: str = "rush", min_cost: float = 250.0, income_mult: float = 1.0,
+                 gap_ticks: int = 180) -> None:
+        if mode not in ("rush", "any", "off"):
+            raise ValueError(f"rush_trigger must be 'rush', 'any' or 'off', got {mode!r}")
+        self.gd = gd
+        self.mode = mode
+        self.min_cost = float(min_cost)
+        self.income_mult = float(income_mult)
+        self.gap_ticks = int(gap_ticks)
+        self.cluster: list[tuple[int, int, str, float, int]] = []  # (first tick, end tick, bloonset, cost, rbe)
+        self.threshold = self.min_cost
+        self.fired_cost = 0.0  # the cluster's cost at its last event (0: none yet)
+        self.events: list[RushEvent] = []
+        self._new = False  # a new wave since the last take ("any")
+        self._event: RushEvent | None = None
+        self._obs_tick = -1
+        self._prices: dict[tuple[int, bool], dict[str, float]] = {}
+        self._steps: dict[str, tuple[int, int]] = {}
+
+    def _price(self, obs: "Observation", bloonset: str) -> float:
+        from bloonsim.analysis.sends import catalogue_for_round
+        from bloonsim.decision.sendinfer import _monkey_town_upgrade
+
+        tt, path, tier = _monkey_town_upgrade()
+        mt = any(t.type_name == tt and (t.p1 if path == 0 else t.p2) >= tier
+                 for t in (obs.opponent_board.towers or ()))
+        key = (max(int(obs.round), 0), mt)
+        if key not in self._prices:
+            self._prices[key] = {v.bloonset: float(v.cost) for v in catalogue_for_round(
+                self.gd, key[0], monkey_town=mt, include_locked=True, modifiers=((False, False),))}
+        return self._prices[key].get(bloonset, 0.0)
+
+    def _span(self, bloonset: str) -> int:
+        """Ticks from a wave's first spawn to its last (``(count - 1) x step``)."""
+        if bloonset not in self._steps:
+            from bloonsim.match.observation import sent_step
+
+            try:
+                d = self.gd.send(bloonset)
+                q = int(d.quantity)
+                step = float(sent_step(q, float(d.interval)))
+                self._steps[bloonset] = (q, int(math.ceil(max(0, q - 1) * step * 60.0 - 1e-9)))
+            except KeyError:
+                self._steps[bloonset] = (1, 0)
+        return self._steps[bloonset][1]
+
+    def observe(self, obs: "Observation", income: float = 0.0) -> None:
+        """Read one observation (once per tick); ``income``: the opponent's income estimate (belief)."""
+        if self.mode == "off" or int(obs.tick) <= self._obs_tick:
+            return
+        self._obs_tick = int(obs.tick)
+        for e in obs.own_field_sends:
+            if not e[5]:
+                continue
+            first = int(e[0]) if int(e[0]) >= 0 else int(obs.tick) - 1
+            name = str(e[1])
+            cost = self._price(obs, name)
+            rbe = send_rbe(self.gd, name) if name else 0
+            if not self.cluster or first - self.cluster[-1][1] > self.gap_ticks:
+                self.cluster = []
+                self.threshold = max(self.min_cost, self.income_mult * float(income or 0.0))
+                self.fired_cost = 0.0
+            self.cluster.append((first, first + self._span(name), name, cost, rbe))
+            self._new = True
+            total = sum(c[3] for c in self.cluster)
+            # an event when the cluster reaches the threshold, and again each time it adds the threshold's worth
+            # (a rush right after a stream of eco sends is still seen; a stream fires about once per payout)
+            if self.mode == "rush" and total - self.fired_cost >= self.threshold:
+                self.fired_cost = total
+                self._event = self._make(int(obs.tick), "rush", int(obs.round))
+
+    def _make(self, tick: int, reason: str, rnd: int) -> RushEvent:
+        c = self.cluster
+        return RushEvent(tick=tick, first_tick=c[0][0] if c else tick, wave_tick=c[-1][0] if c else tick,
+                         waves=tuple(x[2] for x in c), cost=sum(x[3] for x in c), threshold=self.threshold,
+                         rbe=sum(x[4] for x in c), reason=reason, round=rnd)
+
+    def take(self, tick: int, *, triggered: bool = False, round_: int = 0) -> RushEvent | None:
+        """The event of this decision (None: none). ``triggered``: our reaction policy triggered at this decision
+        (its RBE gate or a leak), which makes the current cluster an event too."""
+        ev, self._event = self._event, None
+        new, self._new = self._new, False
+        if self.mode == "off":
+            return None
+        if ev is None and self.mode == "any" and new:
+            ev = self._make(int(tick), "any", round_)
+        if ev is None and triggered and self.cluster and self.fired_cost <= 0.0:
+            # the policy's RBE gate fired before the cluster's cost made it a rush (once per cluster: a trigger
+            # caused by the arming of an event think's own result is not another event)
+            ev = self._make(int(tick), "trigger", round_)
+            self.fired_cost = ev.cost
+        if ev is not None:
+            ev.tick = int(tick)
+            self.events.append(ev)
+        return ev
+
+
 def reactions_by_key(reactions: Iterable[Reaction]) -> Mapping[str, Reaction]:
     return {r.key: r for r in reactions}
 
@@ -525,5 +678,5 @@ def with_delay(cfg: ReactionConfig, delay_ticks: int) -> ReactionConfig:
 
 
 __all__ = ["ECO_TOWERS", "RED_HOT_SPIKES", "RHS_FRACTION", "PolicyLog", "PowerReserve", "Reaction", "ReactionConfig",
-           "ReactionPolicy", "ReactionView", "action_key", "power_allowed", "power_ready_tick", "reaction_catalogue",
+           "ReactionPolicy", "ReactionView", "RushDetector", "RushEvent", "action_key", "power_allowed", "power_ready_tick", "reaction_catalogue",
            "reaction_set_key", "rhs_point", "sell_buy_actions", "sell_values", "send_rbe", "track_point"]
