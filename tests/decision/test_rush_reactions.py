@@ -376,6 +376,9 @@ def test_counter_rush_over_tolerance_but_surviving(gd):
     assert surv and surv[0]["applied"] < tick and surv[0]["lives_left"] >= 20, rec
     assert not [v for v in rec["vuln"] if v["mode"] == "hold" and v["safe"]]  # it never became "held"
     assert rec["counter_tick"] == tick and rec["counter_mode"] == "survives"
+    # I1: the survive forks run the live policy as armed (no catalogue, no candidate sets)
+    st = [t for t in p.vuln_trace if t.get("mode") == "survive"]
+    assert st and all(t["set"] == "live:" + t["armed"] for t in st), st[:3]
 
 
 @pytest.mark.needs_game_data

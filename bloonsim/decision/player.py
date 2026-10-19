@@ -872,7 +872,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         try:
             rep = find_vulnerabilities(belief, me, plans, self.reactions, bud, tolerance=tol, candidates=cands,
                                        default_armed=default, gate_frac=cfg.react_gate_frac, executor=self._forks,
-                                       escalate=cfg.fork_escalate, forker=forker,
+                                       escalate=cfg.fork_escalate, forker=forker, live_armed=survive,
                                        **self._trigger_args(obs, event, plans), **common)
         finally:
             if forker is not None:
@@ -891,7 +891,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             n_worst = min(max(1, cfg.fix_threats), sum(1 for v in rep.failing if v.verdict != "error"))
             self._cycle.spend("fix", len(fix.table) * n_worst, 0)
         head = {"tick": obs.tick, "round": obs.round, "opp_cash": round(opp_cash, 2), "armed": rep.armed_key,
-                "safe": rep.safe, "baseline_lost": rep.baseline_lost, "tolerance": tol}
+                "safe": rep.safe, "baseline_lost": rep.baseline_lost, "tolerance": tol,
+                "mode": "survive" if survive else "hold" if event is not None else "periodic"}
         if event is not None:
             head["rush_event"] = event.tick
         for rec in rep.trace:

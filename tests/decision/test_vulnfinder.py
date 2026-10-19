@@ -211,6 +211,25 @@ def test_held_only_with_farm_sell_and_upgrades(gd):
     assert rep.vulns[0].held_by == "sell_buy" and rep.armed_key == "sell_buy" and rep.safe, rep.as_dict()
 
 
+def test_survive_mode_judges_only_the_live_armed_set(gd):
+    """I1 (REVIEW_CORRECTNESS_2026-10-19): the counter-rush survive re-check forks the live policy as it is armed
+    (``live_armed``: no catalogue, no candidate sets, no re-arming), because its verdict only clears a counter-rush
+    and never arms anything. A rush only ``sell_buy`` holds is "safe" for the ordinary search but not for a live
+    policy armed with a targeting change only."""
+    ms, pol, vf, cat = setup(gd, "farms", 1100.0)
+    plan, _ = plan_named(gd, ms, 1100.0, "18xBlackSpaced1|allout|boost:first")
+    kw = dict(gd=gd, opp_cash=1100.0, tolerance=0, next_decision=ms.tick, period=PERIOD, gate_frac=0.0)
+    bud = VulnBudget(max_forks=50, max_ticks=None, baseline=False)
+    assert find_vulnerabilities(ms, ME, [plan], pol, bud, **kw).safe  # the ordinary search: sell_buy holds it
+    pol.arm((cat["target:Strong"],), ms.tick)
+    rep = find_vulnerabilities(ms, ME, [plan], pol, bud, live_armed=True, **kw)
+    assert not rep.safe and rep.armed_key == "target:Strong" and rep.catalogue == (), rep.as_dict()
+    assert all(t["set"] == "live:target:Strong" for t in rep.trace), rep.trace
+    pol.arm((cat["sell_buy"],), ms.tick)
+    rep = find_vulnerabilities(ms, ME, [plan], pol, bud, live_armed=True, **kw)
+    assert rep.safe and rep.armed_key == "sell_buy", rep.as_dict()
+
+
 def test_not_held_at_all(gd):
     ms, pol, vf, cat = setup(gd, "farms", 1100.0)
     plan, _ = plan_named(gd, ms, 1100.0, "6xLeadSpaced1+r|allout")

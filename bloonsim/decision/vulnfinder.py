@@ -506,8 +506,13 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
                          default_armed: Sequence[str] = (), gate_frac: float = 0.5, executor: Any = None,
                          escalate: float = 0.0, trigger: str | Trigger = "rbe",
                          trigger_classes: Iterable[str] | None = None, trigger_exclude: Iterable[str] = (),
-                         trigger_price: tuple[float, Any] | None = None) -> VulnReport:
+                         trigger_price: tuple[float, Any] | None = None, live_armed: bool = False) -> VulnReport:
     """Judge the opponent's ``plans`` against our field ``me`` with our reaction policy (module docstring).
+
+    ``live_armed`` (the counter-rush survive re-check, I1): every plan is forked once with a copy of the live policy
+    exactly as it is armed now (its set and trigger, no re-arming, no catalogue, no candidate sets), because the
+    verdict only clears a counter-rush and never arms anything: "safe" then means the reactions the live player
+    will really execute hold every plan.
     ``policy``: the live player's policy (only copied); ``armed_from``: the tick the result applies live (default:
     the state's tick); ``candidates``: emergency purchases offered to the reaction catalogue; ``default_armed``:
     reaction keys armed when no plan needs a reaction (monotone ones only). ``executor`` / ``escalate``: fork
@@ -549,7 +554,7 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
             trig.base = frozenset(b for b in base if b)
     try:
         return _find_vulnerabilities(vf, state, me, plans, policy, bud, gd, opp_cash, armed_from, candidates,
-                                     default_armed, trig, t0)
+                                     default_armed, trig, t0, live_armed)
     finally:
         if own:
             vf.close()
@@ -609,14 +614,17 @@ class _Triggers:
 def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: Sequence[RushPlan],
                           policy: ReactionPolicy, bud: VulnBudget, gd: "GameData", opp_cash: float | None,
                           armed_from: int | None, candidates: Sequence[Any], default_armed: Sequence[str],
-                          trig: _Triggers, t0: float) -> VulnReport:
+                          trig: _Triggers, t0: float, live_armed: bool = False) -> VulnReport:
     at = int(state.tick if armed_from is None else armed_from)
-    cat = reaction_catalogue(vf._ms, gd, me, policy.cfg, candidates=candidates)
+    cat = [] if live_armed else reaction_catalogue(vf._ms, gd, me, policy.cfg, candidates=candidates)
     sets, joint, rescue = reaction_sets(cat, bud.max_pairs)
     rep = VulnReport(tick=int(state.tick), me=int(me), tolerance=vf.tolerance, armed=(), vulns=[],
                      catalogue=tuple(r.key for r in cat), plans_total=len(plans),
                      opp_cash=float(opp_cash if opp_cash is not None else state.players[1 - me].cash),
                      gate_rbe=trig.rbe_gate, trigger=trig.live())
+    live_key = "live:" + reaction_set_key(policy.armed)
+    if live_armed:  # the live policy as armed now (I1): its set and trigger, nothing re-armed
+        rep.armed, rep.gate_rbe, rep.trigger = tuple(policy.armed), float(policy.gate_rbe), policy.trigger
 
     def left() -> bool:
         if vf.forks >= bud.max_forks:
@@ -630,6 +638,8 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
                 and (bud.max_ticks is None or vf.ticks + ticks <= bud.max_ticks))
 
     def mk(plan: RushPlan, rs: tuple[Reaction, ...], allowance: int | None = None) -> Any:
+        if live_armed:
+            return vf.vuln_job(plan, policy.fork_copy(), set_key=live_key, allowance=allowance)
         return vf.vuln_job(plan, policy.fork_copy(rs, at, trig.for_plan(plan)), set_key=reaction_set_key(rs),
                            allowance=allowance)
 
@@ -693,7 +703,8 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
         # natural leaks without any rush, over the longest plan horizon: an allowance on top of the tolerance (the
         # rush is judged on what it adds; a dying baseline is reported as ``already``)
         hz = max(vf.horizon_end(p) for p in plans)
-        bjob = vf.vuln_job(None, policy.fork_copy((), at, trig.for_plan(None)), set_key="baseline", end_tick=hz)
+        bpol = policy.fork_copy() if live_armed else policy.fork_copy((), at, trig.for_plan(None))
+        bjob = vf.vuln_job(None, bpol, set_key="baseline", end_tick=hz)
         if vf.lookahead:  # the plans' forks start meanwhile, guessing no natural leak (allowance 0)
             vf.prefetch([bjob])
             ahead(0, 0)
@@ -772,6 +783,15 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
                 break
         if v.held_by is None and all(reaction_set_key(rs) in v.tried for rs in rescue):
             hopeless.append(v)  # nothing executable holds it (superset pruning)
+
+    if live_armed:  # every fork already ran with the live armed set: its verdict is the plan's verdict
+        for v in rep.vulns:
+            if not v.inferred and v.base is not None:
+                v.outcome, v.verdict = v.base, v.base.verdict
+        rep.vulns.sort(key=lambda v: v.severity())
+        rep.forks, rep.ticks = vf.forks, vf.ticks
+        rep.wall_s = time.perf_counter() - t0
+        return rep
 
     # the armed set: credited per needing plan by a direct hold or by containing the plan's held_by
     needing = [v for v in rep.vulns if v.held_by not in ("none",) and not v.inferred]
