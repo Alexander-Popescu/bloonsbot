@@ -1179,4 +1179,19 @@ checkpoints and dies at round 22: that bound is what made the constraint infeasi
 deterministic mean over the adversary and eco trajectories (one seed): the stored lines buy their holds with eco
 against the eco-greedy opponent (park -1958 there, the_rift -1710) while gaining against meta (+428, +2244).
 
-INCOME_PLACEHOLDER
+**Eco cost of R(t) with the cap** (meta line played with the checkpoint reserve, `EvalConfig(respect_reserve=True)`,
+against the eco-greedy opponent; the line's income at rounds 13 / 22; `lenient uncapped` =
+`cash_preset="lenient:reserve_cap_frac=none:reserve_cap_rounds=none"`):
+
+| R(t) | park income r13 / r22 | the_rift income r13 / r22 |
+|---|---|---|
+| none (plain line) | 557 / 716 | 577 / 723 |
+| **lenient, capped (default)** | **500 / 627** | **530 / 546** |
+| lenient, uncapped | 466 / 567 | 475 / 602 |
+| worst case (before) | 399 / 399 | 457 / 461 |
+
+The worst-case row reproduces 8.2 exactly (eco frozen from round 8). With the lenient model and the cap, R(t) costs
+57-89 income on park and 47-177 on the_rift instead of 160-317 / 120-262; the cap itself is worth 34-60 income on
+park and 55 at the_rift's round 13 (the_rift r22 is lower with the cap than without: one seed, not analysed). The
+freeze test (meta vs eco-greedy, park, to round
+16) sees no eco freeze at all with the default and 3636 ticks (more than a round) with the worst case.
