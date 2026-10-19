@@ -350,6 +350,17 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   one start tick, 150 lives at round 22 with the offsets, 13.9 -> 41.5 forks per threat think, latency p50 0.12-0.16
   -> 0.65 s, p95 0.55-0.81 -> 2.05 s. The planner's `checkpoint_check` keeps one start tick (its stored
   lines; `find_vulnerabilities` defaults to `(0,)`) until its owner adopts the offsets.
+  Status 2026-10-19 (`dec-powers`, DIAG_BR fixes 1, 2, 8; DESIGN.md "Power scarcity, eco stream in forks, lattice
+  coverage"): an armed set's powers fire only on the judged rush (power gate: a rush-class wave or the window price
+  at max($250, half the plan)); a scarcity price puts every set without a power use first; before round 17 the last
+  2 uses of each power go only to a lethal plan; the opponent's observed eco stream is replayed in every fork (fork
+  == match on a scripted eco + rush test, B3 acceptance unchanged; the horizon counts the eco queue time); the
+  minimal MOAB / BFB / ZOMG plans (with and without boost) are always judged. Parameters in `bounds.json`
+  `power_policy` (live player only; the planner's judge unchanged). Measured with the diagnosis tooling (DIAG_BR
+  status): fix 1 on its ten games 1 -> 3 wins, Tower Boost rounds before r17 2.2 -> 1.0; all three on a stopped
+  partial sample of 15 games (before the dec-robust merge) 5 -> 3 wins (pair Elo -47, interval across zero), the
+  never-looked losses now judged and unaffordable (class c). Open: class c remains the loss mode (over-defence
+  before r15, counter-rush race: DIAG_BR fixes 5, 6); the bot still dies at r19-22 with power uses left.
 - [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)

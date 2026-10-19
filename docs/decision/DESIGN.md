@@ -942,6 +942,81 @@ had not seen (the cache's verdicts were held or missing at those thinks: a new w
 time of an `act` (reporting only): p50 51-85 ms, p90 220-405 ms on the boards, about the same on 8 workers (the
 per-decision overhead, belief clone, lattices and the periodic thinks, dominates two forks).
 
+### Power scarcity, eco stream in forks, lattice coverage (2026-10-19, branch `dec-powers`)
+
+The top fixes of the loss diagnosis against the best-response rusher (`docs/decision/DIAG_BR_2026-10-19.md` §3 and
+§5, fixes 1, 2 and 8). Parameters: `decision/bounds.json` `power_policy` (our policy, opponent-independent: never
+fitted), read by `reactions.power_policy` into `ReactionConfig` through `ReactionConfig.from_script(...,
+live_policy=True)`, i.e. for the live SearchPlayer only; the planner's checkpoint judge and a bare `ReactionConfig()`
+keep the rules before this branch (its stored lines were searched without them).
+
+**Power scarcity** (fix 1). Tower Boost and Red Hot Spikes have 3 uses per match; the policy fired them on the
+opponent's eco send streams in rounds 2-14 (the armed set fired on the first wave over its RBE gate or of a judged
+class) and none were left for the round 18-23 MOAB-class rushes. Three rules:
+
+* *Power gate* (`power_gate`; `reactions.Trigger.power_price` / `power_classes`). The finder gives every fork's
+  trigger, and the live arming's, a condition for the set's **power** reactions: a wave in the policy's window of
+  one of the judged plan's *rush classes* (`reactions.rush_classes`: its MOAB-class bloons, else the type carrying
+  most of its RBE; minus the opponent's eco classes, `react_eco_lookback_s`), or the window's plain price (the
+  opponent's send catalogue, `vulnfinder.plain_prices`) reaching `max(power_min_price, power_price_frac x the plan's
+  cost)` = max($250, half the plan). The live arming takes the lowest price and the union of the classes of the
+  plans forked with a power in their set (as the class trigger takes the union of classes: it fires no later than
+  any of those forks). When the set's trigger fires without the power condition, the other reactions go out and
+  the powers wait (`ReactionPolicy.power_wait`, carried by fork copies, kept until the next arming); the power
+  condition alone also triggers. Waiting powers keep the policy deciding (not `idle`) but do not keep the response
+  open (`responding_at`: the eco pause), since the rush may never come. Game 3 of the diagnosis: both powers fired on
+  the $125 Zebra leading `1xZebra+1xMOAB boost`; the plan's rush class is MOAB, so they now wait for the MOAB.
+* *Scarcity price* (`power_scarcity_price` 35): added to a power reaction's preference price (Tower Boost 10 + 35,
+  Red Hot Spikes 11 + 35; targeting 1, abilities 2, buys 20 + cost / 100, `sell_buy` 50 + sells), and
+  `vulnfinder.reaction_sets(power_last=True)` tries every set without a power use (singles, then pairs) before any
+  set with one, so the armed set spends a power use only when no set without one holds the plan within the
+  tolerance. Selling the eco (`sell_buy`) stays behind the power, the last resort as before (a deviation from the
+  diagnosis's wording: a power use is cheaper than the farms).
+* *Reserve* (`power_reserve_round` 17, `power_reserve_uses` 2). Before round 17 the last 2 uses of each power are
+  `Reaction.reserved` in the catalogue (`VulnReport.catalogue` marks them `[reserved]`): `find_vulnerabilities`
+  offers them only to a plan whose no-reaction fork dies (`dead`), never to one merely over the tolerance. To tell
+  the two apart the no-reaction forks run past "broken" to death or the horizon when reserved uses exist
+  (`VulnForker.lethal_check`; the note says `lethal check: survives` when they do not die); a plan judged with the
+  reserved family is the only one that can make it into the armed set. A hopeless verdict (superset pruning) counts
+  only when the plan was judged with every reaction. The keep-last rule (`keep_one_until_round`) still applies.
+
+**Eco stream in forks** (fix 2; `eco_forks`, `eco_window_s` 12). A fork used to judge a rush on a field without
+the opponent's concurrent eco sends, so the armed set's trigger fired on the rush in the fork and on an eco wave
+live (a modelling gap, not a fork bug: §3 of the diagnosis). `vulnfinder.eco_stream` reads the live policy's
+Observation memory (`ReactionPolicy.stream`: first spawn tick and bloonset of every opponent wave seen on our track,
+`own_field_sends`) and replays the eco waves of the last `eco_window_s` (two payouts) at that period through the
+fork horizon, as purchase ticks (expected first spawn - network latency - the send's first-spawn delay, i.e. into an
+empty queue; only purchases at or after the fork point: earlier ones are in flight or queued, in the belief state
+when the queue is visible, `build_belief`). An eco wave is a plain bloonset buying at least the cash model's
+`eco_send_min_ratio` (0.035) income per dollar; a window whose eco waves cost more than the opponent's income over it
+is a rush paid from the bank (Zebra / Lead spaced sends pass the ratio), and the window before it is used (up to
+three back). `VulnForker.set_eco_stream` buys them in every fork (`find_vulnerabilities`, `fix_with_reactions`) next
+to the plan until the plan's last purchase (the no-rush baseline: to its horizon), a `queue_full` refusal retried on
+the next tick, the attacker given their price as extra cash (eco is paid from income, not from the cash the plans
+were built for); they count as waves toward us in arrival order (the policy's view) and not as plan sends (a fork is
+held once the plan's sends and every wave are gone). `ForkOutcome.eco` counts them. The visible queue was already
+in the belief state, so nothing else is added for it. Test (`tests/decision/test_eco_forks.py`, the B3 boost board
+with a scripted GreenGroup1 every 3 s and 16 x PinkGroup1 boosted 5 s after the fork point): the replayed purchase
+ticks are the scripted ones exactly; with the old rules the fork fires Tower Boost on the rush and the match on the
+next eco wave; with this branch fork == match (lives, first leak, every reaction tick) and the boost goes out on the
+rush. The B3 acceptance cases are unchanged (a fresh policy has no stream: no eco in the fork, same reaction ticks).
+The fork's horizon (`VulnForker.horizon_end`) adds the queue occupancy of the eco waves bought up to the plan's last
+purchase: they take the queue ahead of or between the plan's waves, and without it the shifted plans of the start
+offsets came out `unresolved` behind a Red-group stream (found by `test_search_player_without_match_is_the_base_strategy`
+after the `dec-robust` merge: a round-3 rush-event report read "unresolved, 3 failing" and paused eco).
+With `dec-robust`'s start offsets the plan is shifted, the eco stream is not (it keeps its own cadence: a later rush
+meets a different phase of the stream, which is what the offsets probe).
+
+**Lattice coverage** (fix 8). The 12-plan lattice is scaled to the opponent's cash estimate, so the cheap boosted
+single MOAB / BFB that killed games 4 and 18 of the diagnosis was never judged (`13-17xZebra+1xMOAB` was).
+`vulnfinder.opponent_plans(minimal=True)` (the live player; off for the planner) always adds
+`rushes.Lattice.minimal_plans`: one send of each MOAB-class bloon (MOAB, BFB, ZOMG: the cheapest plain unlocked
+variant, so from the round it unlocks: 18 / 20 / 22; on a price tie the one with the shortest queue occupancy,
+MOABGroup1 from round 20 and BFBGroup1 from 22, whose bloon spawns about 1 s after the purchase instead of 10 s, so a
+Bloon Boost fired with the purchase covers it), with and without Bloon Boost (`first`, when it is ready by then), when the cash estimate plus the payouts in the horizon pays it, whatever `max_plans` cuts: added to the
+lattice's plans (not replacing them) after its first third, so phase 1 forks them early. A larger plan of the same
+family held without reactions infers them held (subset pruning), so they cost a fork only when it matters.
+
 ### Verdicts robust to what the opponent controls (2026-10-19, branch `dec-robust`, roadmap B8 / B9)
 
 Two choices that belong to the opponent were fixed in the forks: when a rush starts (threat side: the verdict was a

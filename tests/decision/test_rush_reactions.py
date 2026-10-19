@@ -248,6 +248,16 @@ def _play(gd, ms, plan, scfg, *, seconds=10.0, executor=None, event_kills_only=F
 _REACT = "default,attack=0,react_default=Boost,react_min_rbe=1,react_gate_frac=0,base_rushes=0"
 
 
+@pytest.fixture
+def no_power_policy(monkeypatch):
+    """The insurance arming (``react_default=Boost``) on the first wave, as before ``dec-powers``: the power gate
+    (bounds.json ``power_policy``) would hold Tower Boost until the planted rush's price shows, and these tests time
+    the reaction path, not the power policy (``test_power_scarcity`` / ``test_eco_forks`` test that)."""
+    import bloonsim.decision.reactions as rx
+
+    monkeypatch.setattr(rx, "power_policy", lambda path=None: {})
+
+
 def _first_event(p, plan):
     evs = [r for r in p.rush_events if r["first_tick"] >= plan.first_spawn_tick - 2]
     assert evs, (p.rush_events, p.orders[-20:])
@@ -256,7 +266,7 @@ def _first_event(p, plan):
 
 @pytest.mark.needs_game_data
 @pytest.mark.parametrize("rnd,cash", [(6, 1200.0), (13, 3000.0)])
-def test_planted_rush_reaction_and_think_on_the_event_tick(gd, rnd, cash):
+def test_planted_rush_reaction_and_think_on_the_event_tick(gd, rnd, cash, no_power_policy):
     ms = _board(gd, rnd, my_cash=600.0, opp_cash=cash)
     plan = _plan(gd, ms, cash)
     p, t0 = _play(gd, ms, plan, preset(_REACT))
@@ -279,7 +289,7 @@ def test_planted_rush_reaction_and_think_on_the_event_tick(gd, rnd, cash):
 
 
 @pytest.mark.needs_game_data
-def test_reaction_does_not_wait_for_a_slow_think(gd):
+def test_reaction_does_not_wait_for_a_slow_think(gd, no_power_policy):
     ms = _board(gd, 6, my_cash=600.0, opp_cash=1200.0)
     plan = _plan(gd, ms, 1200.0)
     fast, _ = _play(gd, ms, plan, preset(_REACT), seconds=4.0)
