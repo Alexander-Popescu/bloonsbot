@@ -214,6 +214,34 @@ The `reaction_delay_ticks` it prints is what the decision layer's simulated reac
    (visible fraction estimated from the labels).
 4. Compare `capture_ms` and the `live` latency log with the synthetic numbers in [README.md](README.md).
 
+## 6c. Send inference clip (read-only)
+
+The bot rebuilds `Observation.own_field_sends` (the opponent's waves on our track) from the bloons entering our
+field (README "Send inference"). Synthetic numbers exist; these clips check it on the real client. Record them from
+**your own private or offline match against your second account or a friend** (the sender must log what they send),
+or from a Battles TV replay whose send log is known (a recorded real match with its trace: `trace/`).
+
+| # | clip name | what the opponent sends (log the round and the moment of each send) | settings |
+|---|---|---|---|
+| 1 | `x1_spaced` | between rounds 6 and 12: BlueSpaced1, PinkSpaced1, BlackSpaced1, WhiteSpaced1, ZebraSpaced1, one at a time, 5 s apart | `--seconds 60 --hz 10` |
+| 2 | `x2_grouped` | the same rounds: RedGroup1, BlueGroup1, GreenGroup1, YellowGroup1, PinkGroup1, then two at once (queued back to back) | `--seconds 60 --hz 10` |
+| 3 | `x3_overlap` | during a natural round of the same type (round 4 or 7: Reds / Blues / Greens; round 9: Yellows), a few sets of that type | `--seconds 60 --hz 10` |
+| 4 | `x4_heavy` | round 15 or later: RainbowGroup1, CeramicSpaced1, CeramicGroup1, then MOAB, BFB (and a set right behind the blimp) | `--seconds 90 --hz 10` |
+| 5 | `x5_boost` | any round: Bloon Boost, then three or four sets within its 12 s | `--seconds 30 --hz 10` |
+
+Use the competitive maps with one entrance first (`the_rift`), then `park` (separate natural and send entrances,
+and the natural route leaves through the send entrance). Keep the HUD round number on screen at every round start
+(the natural schedule is anchored on it). Then, offline:
+
+1. Run the clip through the estimator (`--calib`, `--loadout`, as in step 6) and log `own_field_sends` per frame.
+2. Against the send log: per wave, the right bloon type and set, `first_tick` against the moment the first bloon
+   appears at the entrance (frame-accurate in the clip: count frames from the round start), the delay to the frame
+   that lists it `new`, and the waves listed that were never sent (natural bloons, children, blimp pieces).
+3. Check what the synthetic bench cannot: the real clock (does `round((t - start_t) x 60)` track the game's tick
+   over minutes, or does the game slow down when frames drop?), the display delay between a game tick and the
+   captured image (a constant offset in `first_tick`), the HUD round number changing on the round's start tick,
+   the entry distance per map (where the first bloon is detected) and the real bloon speeds (Bloon Boost 1.2).
+
 ## 7. First real input: offline only
 
 This step is the only one that moves the mouse. Do it in the **tutorial** or an **offline** match, keep the game

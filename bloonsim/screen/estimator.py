@@ -15,8 +15,8 @@ Per frame (``StateEstimator.update``):
    * powers: uses / cooldowns from our own activations (``PowerDef.max_cooldown``) and the button reading;
    * send menu: prices / unlocks from ``match.sends.quote`` on a shadow ``MatchState`` at the read round.
 4. **Hidden state** (``OpponentEconomy``): interval bounds on the opponent's cash and income from the start rules,
-   the payout clock, the towers / upgrades we see them buy, and the sends we see arrive (bloons on the send route
-   beyond the natural round's composition).
+   the payout clock, the towers / upgrades we see them buy, and the sends we see arrive (``screen.sends``: waves of
+   bloons entering our track beyond the natural schedule, also listed in ``Observation.own_field_sends``).
 
 The result is ``Estimate``: the Observation the bot consumes (same type as the simulator's) plus confidences,
 flags and the opponent bounds.
@@ -268,10 +268,11 @@ class StateEstimator:
                  start_t: float = 0.0, opponent_loadout: Sequence[str] | None = None,
                  field_occluders: Sequence[tuple[float, float, float, float]] = (), widgets_every: int = 3,
                  towers_every: int = 4, parallel: bool | str = True, identify_budget: int = 2,
-                 detector: str = "pursuit") -> None:
+                 detector: str = "pursuit", send_inference: bool = True) -> None:
         """``parallel``: True = threads, ``"process"`` = two worker processes for the fields (fastest; slower
         start-up), False = everything in the calling thread. ``detector``: the bloon detector
-        (``FieldReader.method``: "pursuit" default, "ncc" the earlier one)."""
+        (``FieldReader.method``: "pursuit" default, "ncc" the earlier one). ``send_inference``: fill
+        ``Observation.own_field_sends`` from the bloons entering our track (``screen.sends``)."""
         from bloonsim.engine.bloons import bloon_speed
         from bloonsim.screen.art import default_art
 
@@ -323,6 +324,13 @@ class StateEstimator:
         self.power_last: dict[str, float] = {}
         self.econ = OpponentEconomy(r.initial_cash, r.initial_cash, r.initial_income, r.initial_income, self.period,
                                     start_t)
+        self._cur_t = start_t
+        self.sends = None
+        if send_inference:
+            from bloonsim.screen.sends import SendInference
+
+            self.sends = SendInference(gd, self.sides[calib.my_map_side], calib.map_name, calib.my_map_side,
+                                       on_emit=self._book_send)
         self.frame_i = 0
         self.flags: dict[str, Any] = {"side_mismatch": False, "cash_disagreements": 0}
         self._last_hud: HudRead | None = None
@@ -386,6 +394,18 @@ class StateEstimator:
             self.power_uses[action.power] += 1
             self.power_last[action.power] = t
         return None
+
+    # ---- opponent sends seen on our track (screen.sends) ----
+    def _book_send(self, wave: Any) -> None:
+        """An inferred opponent send: its plain price comes off the opponent's cash bounds and its eco is added to
+        their income bounds (``OpponentEconomy.spend`` / ``eco``). Plain price: camo / regrow cost more, so the
+        lower bound of what they paid (the upper cash bound stays an upper bound)."""
+        opt = next((o for o in self._send_menu(max(int(self.round.value or 0), 0)) if o.bloonset == wave.bloonset),
+                   None)
+        if opt is None:
+            return
+        self.econ.spend(self._cur_t, float(opt.cost), f"send {wave.bloonset}")
+        self.econ.eco(float(opt.income_change))
 
     # ---- shadow sim (static queries) ----
     def _send_menu(self, rnd: int) -> tuple[SendOption, ...]:
@@ -495,6 +515,16 @@ class StateEstimator:
         tm["detect_cpu"] = max((r[1] for r in res.values()), default=0.0)
         tracked = {s: self.trackers[s].update(dets[s], t) for s in self.sides}
         tm["bloons"] = (_time.perf_counter() - t2) * 1000
+        own_sends: tuple = ()
+        if self.sends is not None:  # the opponent's waves entering our track -> own_field_sends
+            t4 = _time.perf_counter()
+            self._cur_t = t
+            self.econ.advance(t)
+            tick = int(round((t - self.start_t) * TICKS_PER_S))
+            rnd_read = int(self.round.value) if self.round.value is not None else None
+            own_sends = self.sends.update(tick, rnd_read, self.trackers[own_side].tracks,
+                                          self.trackers[own_side].speed)
+            tm["sends"] = (_time.perf_counter() - t4) * 1000
 
         # 3. opponent towers (presence every frame, identification every ``towers_every`` frames)
         t3 = _time.perf_counter()
@@ -502,7 +532,7 @@ class StateEstimator:
         tm["towers"] = (_time.perf_counter() - t3) * 1000
         self.econ.advance(t)
 
-        obs = self._observation(t, tracked, widgets)
+        obs = self._observation(t, tracked, widgets, own_sends)
         return Estimate(obs, t, self.econ.cash_bounds, self.econ.income_bounds, conf, dict(self.flags), widgets,
                         dets, tm)
 
@@ -599,7 +629,8 @@ class StateEstimator:
             self.opp_types = tuple(t for t, _ in c.most_common(3))
 
     # ---- observation ----
-    def _observation(self, t: float, tracked: dict[str, list[TrackedBloon]], hud: HudRead | None) -> Observation:
+    def _observation(self, t: float, tracked: dict[str, list[TrackedBloon]], hud: HudRead | None,
+                     own_sends: tuple = ()) -> Observation:
         gd = self.gd
         tick = int(round((t - self.start_t) * TICKS_PER_S))
         rnd = int(self.round.value or 0)
@@ -654,7 +685,8 @@ class StateEstimator:
             next_income_in=self.next_income_in(t), me=me, opponent=opponent,
             my_board=BoardView(0, own_side, tuple(own_towers), bloons(own_side), None, None),
             opponent_board=BoardView(1, opp_side, opp_towers, bloons(opp_side), None, my_sends),
-            send_menu=self._send_menu(rnd), events=(), action_results=(), match_over=False, winner=None)
+            send_menu=self._send_menu(rnd), events=(), action_results=(), match_over=False, winner=None,
+            own_field_sends=tuple(own_sends))
 
     def close(self) -> None:
         for name in ("_pool", "_tower_pool", "_procs"):

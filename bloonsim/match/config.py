@@ -63,6 +63,21 @@ class VisibilityConfig:
         """Everything visible (debugging, training oracles). Never the default for a player."""
         return cls(**{name: Visibility.EXACT for name in cls.__dataclass_fields__})
 
+    @classmethod
+    def memory(cls) -> "VisibilityConfig":
+        """[live] What the live bot reads from the client's memory (``bloonsim.live``, docs/io/LIVE_MEMORY.md): the
+        client's own field exactly, the opponent's field as its mirror holds it (towers, targeting, bloons with
+        health, power trackers, loadout, collectables: exact up to the network latency of the commands that drive
+        the mirror), the opponent's sends queued on our field (our own authoritative queue), and the opponent's cash
+        and income as of the last ``CGameNetTickMessage`` (2.0 s cadence, ES §1.3). Lives are the event-9 value the
+        mirror holds (exact up to latency), so they stay EXACT like the boards."""
+        return cls(opponent_cash=Visibility.NET_SYNCED, opponent_income=Visibility.NET_SYNCED,
+                   opponent_lives=Visibility.EXACT, opponent_towers=Visibility.EXACT,
+                   opponent_tower_targeting=Visibility.EXACT, opponent_bloons=Visibility.EXACT,
+                   opponent_send_queue=Visibility.EXACT, opponent_power_activations=Visibility.EXACT,
+                   opponent_power_state=Visibility.EXACT, opponent_loadout=Visibility.EXACT,
+                   opponent_collectables=Visibility.EXACT, bloon_health=Visibility.EXACT)
+
 
 @dataclass(frozen=True, slots=True)
 class MatchConfig:

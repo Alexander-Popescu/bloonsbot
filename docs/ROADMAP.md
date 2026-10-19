@@ -407,6 +407,25 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   window), logged "counter-rush after opponent send at tick T (... lives left, margin 20)"; every event is recorded in
   `SearchPlayer.rush_events` (ticks, cash bound before / after, think wall ms; `tools/bench_rush.py`). Still
   timer-driven: the thinks between events, the checkpoints; still scripted: eco and builds between thinks.
+  Status 2026-10-19 (`dec-reuse`): verdict reuse across decision ticks (`decision/verdicts.py`, `verdict_cache`,
+  preset `anytime`, DESIGN §1 "Verdict cache and the anytime loop"). Every kill / threat fork verdict is kept with a
+  dependency signature from the Observation and the belief (hard fields drop it, soft ones are re-validated), and an
+  anytime loop spends `tick_forks` (2) forks per decision on the threat head, a robust kill, unverified plans and the
+  stalest verdicts; a robust kill it finds is sent like a think's, a hole it finds pulls the threat think forward; the
+  3-4 s thinks stay as the fallback and seed the cache. Measured on the B3 boards (identical on 0 and 8 workers):
+  the kill head is at most one decision old on 88-95 % of the decisions where a kill question is open, the threat
+  head on 86-90 %; the misses are hard changes (a verdict of the new state is usable one decision later), so the
+  95 % target holds only where hard changes touch < 5 % of decisions. In a park match against
+  `meta` to round 22 (identical on 0 and 8 workers): 88.3 % (kill) and 88.6 % (threat) within one decision, 2.00
+  forks per decision, no robust kill read from the cache that a fresh fork disagreed with (4 of 732 kill verdicts
+  differ, all held vs fragile), 64 of 1 189 threat verdicts differ (12 of them heads at age 6). Cached-vs-fresh
+  check on the boards: kill verdicts match (1 of 811 differs); 6-13 % of the threat verdicts read differ from a fresh fork (most of them
+  verdicts not re-validated for 18-190 ticks, a few at age 6), and the cause is measured, not a
+  missing field: the same plan forked from the same state with its start 6-36 ticks later flips 14-33 % of the
+  verdicts (`bench_verdicts.py sensitivity`), so a verdict is a function of the rush's start tick. Open: judge a
+  threat over a few start offsets (the opponent picks the tick) to make verdicts stable across decisions; the
+  per-decision overhead (belief clone, lattices: ~20 ms in Python) before 2 forks per 0.1 s fit real time; off by
+  default (`verdict_cache`) until B5 compares it.
 - [ ] **B5 Evaluation against best response** (subject changed: was stochastic evaluation of scripted
   configurations; branch `dec-eval`; `bloonsim/eval/`, `tools/evaluate.py`). Opponents: best-response searchers (the
   B8-B10 machinery aimed at the evaluated player), exploiters (D3); the scripted pool only as a smoke test.
@@ -578,6 +597,12 @@ and the estimator keeps 10 Hz while 20 actions are executed and verified. Observ
 are in place (`LIVE_CALIBRATION.md` 6b, `tools/record_frames.py`). Numbers: `docs/io/README.md`. Steps marked
 **(user)** are run by the user on the real client; agents prepare them and never send input to an online match.
 
+**Memory feed (user decision 2026-10-19, E8).** The live bot reads the game state from the client's memory and builds
+the Observation from it (`bloonsim/live/`, `docs/io/LIVE_MEMORY.md`). Screen perception (E0, E1's perception part,
+E3's perception input) is now a **fallback and cross-check** of that feed, never a second decision path; the
+actuator (E2) and the latency work (E6) stay. E3's opponent economy reads the memory Observation (cash / income as of
+the last net tick) instead of perceived spending.
+
 - [x] **E0 Perception to ≥ 0.9 on the synthetic bench** (merged from `live-e`). Bloons: recall 0.956, precision
   0.928, type 0.993 on the harder bench (`tests/screen/test_screen_bench.py` requires ≥ 0.92 / 0.9 / 0.95, 2x
   recall ≥ 0.9, detection CPU < 150 ms). Weak spots: White on the white path (0.65 recall), bloons under 30 %
@@ -599,10 +624,15 @@ are in place (`LIVE_CALIBRATION.md` 6b, `tools/record_frames.py`). Numbers: `doc
   capture, wait, perceive and build; synthetic end-to-end latency 108-144 ms mean (p90 135-192 ms), a reaction
   delay of 9-12 ticks; `FreshnessLog.reaction_delay_ticks()` / `slot_kwargs()` feed `PlayerSlot`. Done when: the
   real distributions are measured in E1 and fed into the B4b view latency and the B11 modelled latency.
-- [ ] **E3 Opponent economy live.** The B4b belief fed by perception: send inference from the bloons on our track
+- [~] **E3 Opponent economy live.** The B4b belief fed by perception: send inference from the bloons on our track
   and the opponent's visible spending (replaces `screen/estimator.py` `OpponentEconomy`, whose `eco()` and `refund()`
   are never called today, so its bounds only widen). Done when: on a recorded real match the cash interval contains
   the true value (from the trace) at every income tick. Depends on: E1, A3, B4b.
+  Status (branch `live-sends`, synthetic half): `screen/sends.py` fills `Observation.own_field_sends` in the engine
+  layout from the tracked bloons (natural schedule anchored on the HUD round, set spacing, motion checks, blimp
+  pieces); emitted waves call `OpponentEconomy.spend` / `eco`. Synthetic validation against the engine's field
+  (`screen/sendbench.py`): see docs/io/README.md "Send inference" for the numbers. Open: the real-client clips of
+  `LIVE_CALIBRATION.md` 6c; `refund()` still never called; the B4b belief is not yet fed from the screen.
 - [ ] **E7 Decision player live, dry run.** B11 on perceived state at 10 Hz with E6's latency; decisions logged, no
   input. Done when: on recorded real frames the kill and vulnerability verdicts match the sim's on the same position
   (from the trace), and the time from frame to decision is inside the tick. Depends on: B11, E0, E3, E6.
@@ -611,6 +641,19 @@ are in place (`LIVE_CALIBRATION.md` 6b, `tools/record_frames.py`). Numbers: `doc
 - [ ] **E5 Private match vs own second account (user).** Done when: a full private match is played and recorded (A1
   tooling) and the trace is diffed against the bot's own predictions. Depends on: E3, E4, B4a. This is the step
   before any online play.
+- [~] **E8 Memory feed** (branch `live-memory`, offline half done; `docs/io/LIVE_MEMORY.md`). One importer
+  (`bloonsim/live/importer.py`: recorder snapshot -> engine `MatchState`, with synthesised SEND_STARTED and other
+  events, tick renumbering, upgrade order) and the engine's own `build_observation` on it under
+  `VisibilityConfig.memory()`; the finders fork from the same state (`Importer.fork`). Equality gate against the
+  spectator replay of every recorded trace: zero builder mismatches (7 traces: 3 Battles TV, 2 Sandbox, 2 Training;
+  40438 observations, both players, every 6th tick); fork projection digest equal
+  to the replay's at every sampled tick (explained differences masked: the replay's own divergence); the fork loses
+  projectiles, non-Camo/Regen statuses and engine-internal bloon data. Feed: `MemoryFeed` over the growing recorder
+  file, `ReplayFeed` in real time; per-tick delivery 15.6 ms p50 / 22 ms p90 end to end (age 0-2 ticks), the
+  recorder's file channel adds 0.5-1.5 s. Done when: (user) the read-only validation session of LIVE_MEMORY.md §7
+  passes on a Training match, and the recorder gaps that block live play are closed by the user's decision: the
+  recorder staying armed in matchmaking (dormant today), a low-latency channel (shared-memory ring), the net-tick
+  and round-ended hooks. Depends on: the user's session; B4b for `latency_s` (measured mirror lag).
 
 ## Why this order
 

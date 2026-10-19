@@ -3,7 +3,9 @@
 Status: first version, 2026-10-14; horizon/unresolved/visibility fixes 2026-10-17 (strategic review 2 §2.1, §2.3);
 kill finder 2026-10-18 (§1 "Kill finder": replaces the kill check below when `kill_finder` is on, the default);
 rush events 2026-10-19 (§1 "Rush events and reaction cadence": a rush on our track starts the thinks at once);
-reaction triggers per arming and the kill gate 2026-10-19 (§1 "Reaction triggers and the kill gate").
+reaction triggers per arming and the kill gate 2026-10-19 (§1 "Reaction triggers and the kill gate");
+verdict cache and the anytime loop 2026-10-19 (§1 "Verdict cache and the anytime loop", `verdict_cache`, preset
+`anytime`).
 Scope: BTD Battles 1, Assault, Boosts Only, the simulator as world model.
 
 ## Design of record (2026-10-18)
@@ -463,6 +465,14 @@ one). The armed set is one per think; two rushes needing different reactions get
   supersedes them (they go through the counter-rush gate).
 * *Head with first tick -1 (M6).* `ReactionPolicy.observe` asserts that no `own_field_sends` entry has an unknown first
   tick (interval spawn modifiers: not in Boosts Only).
+* *Verdict cache (`dec-reuse`, `decision/verdicts.py`).* A think seeds only forked plans (an unjudged plan of an
+  exhausted report has no entry); `VerdictCache.threat_status(plans, ...)` answers "safe" only when every plan has a
+  valid held verdict under the armed set, "unresolved" when one has none (a held `threat_head` alone is not "safe");
+  the anytime loop's belief funds the kill forks' defender with the cash upper bound (I4; its threat forks set the
+  attacker cash explicitly); a "verdict-kill" goes through `_start_kill` / the counter-rush gate, so the
+  affordability rule applies to it (with no funding record: free cash now). Open: the loop's kill forks do not run
+  the kill finder's no-rush baseline, so the frozen-defender cap does not apply to them (`verdict_cache` is off by
+  default).
 
 **Affordability rule (I3).** A kill or counter-rush result becomes an order only if it can still be sent as planned:
 the think's funding (`KillResult.funding`: cash + the horizon's payouts + the sells) less the purchases issued since
@@ -798,6 +808,139 @@ fires the armed set on the first appearance of a new eco class that a judged pla
 plan, so they cannot price that); the eco memory only removes classes already seen. The kill gate runs a think per
 due period whenever the cash grew (new plan keys), about 2.5 x the kill forks of the cash gate.
 
+### Verdict cache and the anytime loop (2026-10-19, branch `dec-reuse`, roadmap B11)
+
+**Why.** The design of record wants the kill and the vulnerability check on every decision tick (0.1 s); a full
+think is up to 24 dependent forks (0.25 s on 8-16 workers, 0.6 s in-process) and runs every 3-4 s. Most of what a
+think answers does not change between two ticks, so `decision/verdicts.py` keeps every fork's answer (a *verdict*:
+one kill plan's class, or one opponent plan's verdict under our armed reaction set) across decision ticks, says
+exactly what it depends on, and spends a small per-tick fork budget on re-validating the answers the player reads
+and on filling the missing ones. `SearchConfig.verdict_cache` (off by default; preset `anytime`), `tick_forks` (2),
+`tick_ticks` (12 000 simulated ticks), `tick_latency_ticks` (6: one decision), bucket sizes
+`verdict_own_cash_step` / `verdict_opp_cash_step` / `verdict_opp_income_step` (1.25: 25 % bands),
+`verdict_ready_slack_s` (5 s), `verdict_wave_min_rbe` (0: every opponent wave is a hard change).
+
+**Dependency signature** (`kill_signature`, `threat_signature`): explicit tuples of named fields from the
+Observation and the belief only (B4a; no `hash()` of Python objects). The engine's `state_hash` is not used: it
+covers the whole state, natural bloons, RNG and every timer, so it changes on every tick and no verdict would live
+past its tick. A *hard* field that changes drops the verdict; a *soft* one (recorded with it) only makes it due for
+re-validation, which the loop's round-robin does anyway; a verdict also names the hard fields it does not depend on
+(`free_fields`).
+
+| field | kill verdict (our plan vs their board) | threat verdict (their plan vs our board, armed set) |
+|---|---|---|
+| round, round phase (`ROUND` / `BETWEEN`) | hard | hard |
+| their board (type, upgrades, position, targeting, placed track items) | hard | - |
+| our board (same) | - | hard |
+| their lives (HUD, else the belief's last) | hard | - |
+| our lives | - | hard |
+| their power activations seen | hard | hard |
+| their powers' readiness (belief, earliest / latest: ready now, within 5 s) | hard (all: their reactions) | hard (Bloon Boost) |
+| our powers (uses left of each; readiness now / within 5 s) | hard (readiness of Bloon Boost only) | hard (all) |
+| the cash model's regime (`eco` / `banking`, no payout count; `bounds.live_regime`) | hard | hard |
+| their cash estimate (`bounds.live_cash`) | hard, 25 % band, only for a verdict that is a kill (their sell-and-upgrade reaction) | soft (their plan's schedule is re-derived) |
+| their income | - | soft |
+| our cash | soft: "still affordable" (`fits` on every loop tick, `replan` on re-validation) | under a set that spends cash (`buy` / `sell_buy`): hard, "the set's need is still covered" (`cash_need`) and below it 5 % bands; else not read |
+| sends queued / in flight toward them (ours) | hard | - |
+| opponent waves seen on our track (`own_field_sends` new entries), the queue toward us when visible | - | hard |
+| reaction policy: responding, triggered, reactions fired, actions pending, the waves inside the trigger window, the arming's trigger | - | hard |
+| leak tolerance, the no-rush baseline's allowance | - | hard |
+| tick, natural bloons, exact cash values | soft | soft |
+
+The reaction set and its trigger gate are part of a threat verdict's key, not of the signature: re-arming selects
+other verdicts. Under a monotone armed set a hold without reactions counts as a hold (the vulnerability finder's
+rule). A plan is identified by its key (composition, counts, spacing, boost); `replan` rebuilds it from the
+current lattice with exact purchase ticks from now, and a plan that no longer fits is dropped (`fits` /
+`replan`: a variant, spacing or boost mode gone, the cost above the lattice's spendable cash).
+
+**Invalidation rules** (tested in `tests/decision/test_verdicts.py`): a board change drops that board's kind (ours:
+threats, theirs: kills); cash inside its band keeps every verdict; a new opponent wave drops threats, not kills; a
+send of ours drops kills; any power use (ours or theirs) drops both; a regime switch drops both; the defender's cash
+only drops kill verdicts that are kills; our cash only drops threat verdicts under a cash-spending set, when its
+need is no longer covered.
+
+**The anytime loop** (`VerdictCache.select_tasks` / `run_tasks`; `SearchPlayer._verdict_step`), every decision after
+the thinks: (a) invalidate from this decision's signatures; (b) on a rush event, no loop forks (the event thinks
+own the decision, as before); (c) otherwise, in priority order while `tick_forks` / `tick_ticks` last: the threat
+*head* (the freshest verdict of the worst class under the armed set; after a hard change dropped it, its plan again);
+one kill task while the kill question is open (`kill_min_cash`, no kill order or pending kill): a robust kill
+(re-validated each tick until it is sent), else the first uncached plan among the kill lattice's first
+`kill_finder_forks` plans in the finder's prior order that the kill gate's known-failure memory does not name, else
+the stalest kill verdict; unverified opponent plans (by the dataset's `OpponentPriors.p_rush` of their bloon family
+when `SearchPlayer.priors` is set, else by cost); under a hole, the failing class's other plans; the stalest verdict
+of either kind. With `tick_forks` 2 the head and the kill task take both forks while the kill question is open: the
+other opponent plans are covered on the decisions without one (most of them: the meta base plan spends its cash) or
+with a third fork. A started task completes its
+verdict (the robust re-check of a kill, one escalation): a tick may overshoot by those forks. A re-validation keeps
+the previous verdict readable until the new one is usable (`tick_latency_ticks`). The kill gate's known-failure
+memory (`killfinder.KillGate`, branch `dec-trigger`) is the one failure memory: the loop skips what it names and
+records its own non-kills there. Deterministic on any worker count: jobs go through `forkpool` sessions, are
+prefetched together and consumed in task order (budgets counted on consumption).
+
+**Hooks.** A robust kill the loop found goes out through `_start_kill` on the decision it is usable, held as a
+counter-rush while a rush on our field is not verified held (the gating of the thinks' kills); a pending
+counter-rush whose kill a later re-validation no longer finds robust is dropped; a threat verdict that fails under
+the armed set while the last threat report was safe pulls the threat think to the next decision (the full think
+re-arms and buys). The periodic thinks stay as the fallback: their verdicts seed the cache when they apply, and the
+cache counts what a periodic think found that it had not (`think_kill_new`, `think_hole_new`).
+
+**Cached vs fresh: the timing floor.** The check (`tools/bench_verdicts.py --check-every N`) compares every verdict
+the player reads at a sampled decision with a full fork of the same plan from that decision's belief state. Kill
+verdicts: 1 of 811 differs on the boards (`farms`, a fragile kill 30 ticks old, fresh: held) once `fits` was swept
+on every loop tick (before, verdicts of plans our cash no longer paid were read: 77 of 129 checks on `base`). Threat
+verdicts: 14 / 176, 33 / 262, 8 / 135 differ on `base`, `rhs`, `farms` (mostly verdicts not re-validated for 18-190
+ticks, a few at age 6; the loop's own re-validations at age 6 flip 1 / 226, 13 / 229, 5 / 221), and the mismatches
+left are not missing signature fields (the ones found were added: the opponent's Bloon Boost and power readiness,
+the trigger window's waves, the armed set's cash need, a plan our cash no longer pays): with every hard
+and soft field equal (same cash, same opponent cash, same schedule relative to the tick), the same plan forked 24
+ticks later from the same world gave `held` (5 lives) at the cached tick and `broken` (33) at the later one; forking
+the later plan *on the earlier state with its start delayed by 24 ticks* reproduces the later verdict exactly (33
+lives, leak tick 13109), and delays of 6-36 ticks on the earlier state all give `broken` (33-36 lives) while 0 gives
+`held` (board `base`, round 10, `35xBlackSpaced1+4xLeadSpaced1+r|allout|boost:mid`). A verdict is a function of the
+state *and the rush's start tick*; a cached verdict re-read one decision later answers the rush six ticks earlier
+than the fresh fork asks about. Measured from one state per B3 board (`sensitivity`, 12 opponent plans, start
+delays 6-36 ticks, no reaction, tolerance 15; `docs/decision/results/verdict_sensitivity.json`): 10 / 72, 10 / 72 and
+24 / 72 (plan, delay) verdicts differ from the delay-0 verdict on `base`, `rhs`, `farms`; at a 6-tick delay 0, 0 and
+4 of 12 plans. No signature short of the tick itself removes this; the loop bounds it by re-validating the verdicts
+the player reads every decision. The rule this suggests (not implemented here): judge a threat over a few start
+offsets (the opponent chooses the tick), so that "held" means held at every nearby start and the verdict becomes
+stable across decisions.
+
+**Measured** (`tools/bench_verdicts.py`, preset `anytime`; results in `docs/decision/results/verdict_cache_boards.json`
+and `verdict_cache_match.json`). Age = ticks from the state a verdict was computed or re-validated on to the decision
+reading it (6 = the previous decision, the floor with `tick_latency_ticks` 6); "within 6" = share of the decisions
+after warm-up where the kind applies (threats: from `threat_from_round`; kills: cash >= `kill_min_cash`, no kill
+order or pending kill, a non-empty lattice) whose head verdict is valid and at most 6 ticks old. Misses by cause: a
+hard change at that decision (every verdict of the old state is dropped and none of the new one can be usable before
+the latency), a rush event (the event thinks own the decision), other. Identical per-tick records and orders on 0 and
+8 workers in every scenario.
+
+| scenario | kill: within 6 / misses (hard, event, other) | threat: within 6 / misses (hard, event, other) | loop forks / decision (sim ticks) | check: verdicts / mismatches | re-validations at age 6: flips |
+|---|---|---|---|---|---|
+| board `base` (r10, 16 x Pink boosted) | 93.5 % of 153 / 4, 1, 5 | 90.4 % of 240 / 18, 2, 3 | 1.98 (6 493) | 453 / 14 (all threat) | 1 / 226 |
+| board `rhs` (6 x White+r) | 95.3 % of 127 / 3, 0, 3 | 88.8 % of 250 / 23, 1, 4 | 1.99 (7 521) | 495 / 33 (all threat) | 13 / 229 |
+| board `farms` (18 x Black boosted) | 88.1 % of 168 / 8, 0, 12 | 85.6 % of 250 / 33, 2, 1 | 1.99 (9 204) | 436 / 9 (8 threat, 1 kill) | 5 / 221 |
+| match `park` vs `meta` to r22 (seed 1, check every 20th decision) | 88.3 % of 1 690 / 81, 2, 114 | 88.6 % of 4 399 / 433, 21, 47 | 2.00 (6 036) | 1 921 / 68 (64 threat, of them 12 heads all at age 6; 4 kill, held vs fragile, age 42-372, none robust) | 250 / 4 001 threat, 1 / 48 kill |
+
+In the match the kill misses "other" (114) are decisions where the kill lattice changed under a still-valid
+signature (a new cheapest plan the loop had not forked yet: kill coverage 13 % of the top 24) and no cached plan of
+the head's class was usable; the drops by field were the opponent's queue and board, the phase and the round
+(kill), the policy state and the waves (threat), with the regime switch 176 / 82 times. The 12 head mismatches
+at age 6 are the timing floor (a plan judged one decision earlier); no robust kill was ever read from the cache that
+a fresh fork judged otherwise. The fallback thinks found 0 robust kills the cache lacked and 34 holes it had not
+seen (the loop itself found 31 holes and 2 kills first).
+
+Reading the table: the heads are re-validated every decision (threat age p50 / p90 / p99 6 / 6 / 6-12 on the
+boards); the misses are almost all hard changes (the rush's waves, our purchases, the policy's response, round and
+phase changes, the regime switch): a verdict of the new state exists one decision later, so the target of 95 % within
+6 ticks is reachable only where hard changes touch fewer than 5 % of the decisions. Coverage of the other plans is
+what the leftover forks buy: 3-29 % of the kill lattice's first 24 plans and 20-37 % of the opponent's 12 plans
+have a usable verdict at a decision on the boards (a rush in progress drops the threat verdicts every few
+decisions). The fallback think found no robust kill the cache did not have; it found 3-5 holes per board the cache
+had not seen (the cache's verdicts were held or missing at those thinks: a new wave had just dropped them). Wall
+time of an `act` (reporting only): p50 51-85 ms, p90 220-405 ms on the boards, about the same on 8 workers (the
+per-decision overhead, belief clone, lattices and the periodic thinks, dominates two forks).
+
 ## 2. Modules
 
 | Module | Role |
@@ -814,6 +957,7 @@ due period whenever the cash grew (new plan keys), about 2.5 x the kill forks of
 | `rushes.py` | the rush lattice: `enumerate_sends` / `Lattice` (affordable plans with exact purchase ticks, spacing, Bloon Boost timing), for both sides |
 | `killfinder.py` | `find_kill`: the plans against a board on strict native forks, defender reactions, pruning, fork/tick budget (§1 "Kill finder") |
 | `forkpool.py` | the finders' fork executor: `InProcessExecutor` / `ForkPool` (spawn workers, base sent once per think, speculative prefetch, hard failures), `ForkJob`, escalation of unresolved forks, `CycleBudget` and `think_order` (§1 "Fork executor and budgets") |
+| `verdicts.py` | `VerdictCache`: kill / threat verdicts kept across decision ticks with a dependency signature (Observation and belief only), re-validation, the anytime loop's task order and per-tick fork budget, the offline cached-vs-fresh check (`fresh_verdict`) (§1 "Verdict cache and the anytime loop") |
 | `player.py` | `SearchPlayer(LineMixin, ScriptedPlayer)`: thinks, virtual latency, orders, defence candidate generation, reports; with `SearchConfig.planner` the plan is a searched line (§8) |
 | `lines.py` | `Line`: the parametrised eco/build line (eco windows, build steps with round/cash triggers and book slots, boost policy), the scripted-strategy converter, JSON, `LinePlayer` / `LineMixin` (§8) |
 | `planner.py` | line evaluation against the opponent's best response, line search per map, regression gate, in-match `Planner` (§8) |
@@ -841,6 +985,16 @@ bloons appearing on our track (`sendinfer.py`), not from `SEND_STARTED` events; 
 (`SearchConfig.belief="ledger"`) and the reaction policy read `own_field_sends` (below). Simplifications kept: opponent tower targeting and bloon health are not
 scrubbed; the opponent's board is read from its authoritative field, not a lagging mirror
 (`UnknownsConfig.network_latency_s` = 0; the belief's `latency_s` hook widens its bound when it is not).
+
+**Live visibility (2026-10-19, `VisibilityConfig.memory()`).** The live bot reads the client's memory
+(`bloonsim/live/`, docs/io/LIVE_MEMORY.md); its Observation is `build_observation` on the state imported from memory,
+under the `memory` preset: our field exact; the opponent's field as the client's mirror holds it (towers, targeting,
+bloons with health, power trackers, loadout: exact up to the network latency of the opponent's commands); the
+opponent's sends queued on our field (our own queue: visible from their arrival, not only from their first bloon);
+opponent cash and income `NET_SYNCED` (the last 2 s net tick; their age in ticks comes beside the Observation,
+`live.memobs.ages`). It becomes the harness default once the decision layer is tuned for it; the belief's
+`latency_s` is then the measured mirror lag and `react_stamp_ticks` the actuation delay (E2: 171 ms = 11 ticks).
+Nothing in `bloonsim/decision/` reads memory: the memory feed builds the Observation (rule B4a unchanged).
 
 **B4a rule (enforced 2026-10-18).** Nothing under `bloonsim/decision/` reads the match or its state except the two
 gateways of `belief.py` (`belief.PRIVILEGED_READERS`): `belief_from_match` (the scrubbed fork state of
@@ -881,8 +1035,10 @@ first_delay(step)`, `step = f32(f32(q x f32(Interval)) / q)`, `first_delay` = ti
 >= step` (`sent_first_delay`). Native path: `Sim.observation` takes an optional sixth argument, the mirror log's
 `(starts_tick, bloonset)` part (`fast/obs.py` `mirror_sends`); the Sim's new events follow it. Camo / regrow are not
 in the entry (a popped wave's flags are only in its SEND_QUEUED event, possibly long before); they are visible on
-the bloons themselves (`my_board.bloons`). The screen perception (`bloonsim/screen/`) does not fill the field yet
-(default `()`).
+the bloons themselves (`my_board.bloons`). The screen perception fills the same field from the bloons it tracks on
+our track (`bloonsim/screen/sends.py`, branch `live-sends`; method, accuracy and limits in docs/io/README.md "Send
+inference"); its `first_tick` is in the live loop's tick frame, and a wave is listed `new` later than the engine
+lists it (the entrance is off-field on most maps, so the first bloon is seen 0.5-2 s after its spawn).
 
 ## 4. Determinism and latency
 

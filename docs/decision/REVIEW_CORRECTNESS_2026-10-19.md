@@ -31,6 +31,7 @@ the decision tests. Two findings were confirmed by running code (scratch scripts
 | M4 wall-time assertion | fixed in 0ec1e87 (printed only) |
 | M5 test excuses the divergence | fixed in 867a8bc (the early run compares the full orders and vuln trace) |
 | M6 head `-1` entry | n/a for Boosts Only (no interval spawn modifier); assertion added in 0ec1e87 (`ReactionPolicy.observe`) |
+| B1 / I3 / I4 in the verdict cache (`dec-reuse`) | fixed in the dec-reuse merge commit: `VerdictCache.threat_status` (no "safe" from an exhausted think), "verdict-kill" orders through the affordability check, the loop's kill defender on `cash_hi`; open: no frozen-defender cap in the loop's kill forks |
 | (coordinator) park search-vs-meta kills that never killed | fixed in 6589e61: the frozen defender (no-rush cap at the first leak, `income` reaction), not I3 / I4 |
 
 ## Findings
