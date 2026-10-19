@@ -196,15 +196,22 @@ def test_placements_make_the_lone_bfb_fragile(gd):
     ms, plan = _planted(gd)
     kw = dict(gd=gd, attacker_cash=4000.0, reactions=REACT, reaction_delay=72,
               defender_towers=("SuperMonkey", "BananaFarm"))
-    frozen = find_kill(ms, 1, [plan], KillBudget(**BUD), places=False, **kw)
-    assert frozen.verdict == "kill" and frozen.best.robust, frozen.as_dict()  # upgrades only: "robust"
-    res = find_kill(ms, 1, [plan], KillBudget(**BUD), places=True, **kw)
+    # the model before: cheapest upgrades only (no placement, no lookahead): "robust"
+    frozen = find_kill(ms, 1, [plan], KillBudget(**BUD), places=False, defender_forks=0, **kw)
+    assert frozen.verdict == "kill" and frozen.best.robust, frozen.as_dict()
+    # placements, the cheaper rule (no lookahead): the Super Monkey is dearer than an upgrade, never placed
+    cheap = find_kill(ms, 1, [plan], KillBudget(**BUD), places=True, defender_forks=0, **kw)
+    assert cheap.verdict == "kill", cheap.as_dict()
+    # the default model: the lookahead weighs cheap upgrades, the dearest upgrades and a Super Monkey
+    res = find_kill(ms, 1, [plan], KillBudget(**BUD), **kw)
     v = res.evaluated[0]
     assert res.verdict == "fragile" and v.robust is False, res.as_dict()
     assert v.reactions["all"] == "kill"  # the joint set's sell-and-upgrade spends the cash on upgrades first ...
     assert v.reactions["tower_boost+red_hot_spikes+income"] == "held"  # ... building from income holds it
+    look = [w for _, w in v.defender if w.startswith("lookahead")]
+    # (the joint fork's lookahead comes first; the income fork's last): the Super Monkey holds with the fewest lives
+    assert look and "place=(False" in look[-1] and look[-1].endswith("-> place"), v.defender
     assert any(w == "place:SuperMonkey" for _, w in v.defender), v.defender
-    assert any(w.startswith("lookahead") and w.endswith("-> place") for _, w in v.defender), v.defender
     # the lookahead sub-forks are counted in the think's budget
     assert res.forks > frozen.forks
 

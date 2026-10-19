@@ -1,18 +1,17 @@
-"""Reproduction (docs/decision/DIAG_BR_2026-10-19.md): a "robust kill" of the kill finder that one ordinary purchase
-of the defender holds.
+"""Reproduction (docs/decision/DIAG_BR_2026-10-19.md fix 4), inverted by the defender model (branch ``dec-robust``,
+DESIGN.md "Defender model"): a "robust kill" of the kill finder that the real defender holds is no longer robust.
 
-Game 3 of ``tools/evaluate.py --bot search --opponent br --seed 1`` (the_rift, the bot on side 1, br on side 0;
-afd7465 defaults). At tick 19075 the bot's kill think calls ``1xZebraSpaced1+1xMOABSpaced1|allout|boost:first``
-($1625) a robust kill: the kill finder's fork (``KillFinder.run``, br's Tower Boost / Red Hot Spikes /
-sell-and-upgrade reactions) kills br at ~tick 20630, on the bot's belief and on the true state alike. In the match the
-bot sends it (order at 19107) and br loses 0 lives: br holds $3399 at that round start and its scripted build buys one
-upgrade (tower 2, path 0) at tick 19096, before the first rush bloon spawns. The true-state fork with that single
-upgrade added loses 0 lives. The fork's defender model spends its cash only through ``sell_buy`` (eco towers sold,
-then the *cheapest* legal upgrades first, at the first spawn), which spreads $3399 over cheap tiers and still dies.
-
-The test asserts the discrepancy as it is today; a fix of the defender model (e.g. the defender's affordable
-purchase that holds best, or its plan's next build steps, as a reaction) should flip the first assertion, and the
-test should then be inverted. Slow: it replays the game to round 18 (about 30-60 s).
+The diagnosis (code of ``afd7465``) found it in game 3 of ``tools/evaluate.py --bot search --opponent br --seed 1``
+(the_rift, the bot on side 1): at tick 19075 ``1xZebraSpaced1+1xMOABSpaced1|allout|boost:first`` was a robust kill
+that one upgrade br really bought (tower 2 path 0, $3399 in hand) held completely; the fork's defender spent its cash
+only on the cheapest tiers. That exact state is gone on the current code (the dec-fixes income reaction and the
+frozen-defender cap changed the bot's earlier decisions; the same plan forked at 19075 is held without reactions),
+so the test replays the same game with the defender model **off** (the rules before ``dec-robust``:
+``kill_defender_places=0, kill_defender_forks=0, kill_defender_delay_q=-1``, one start tick for threats) and takes
+the bot's first robust kill think: there the model before calls the kill robust, the bot sends it and br loses no life
+within 60 s; the defender model (income with the dearest upgrades and placements chosen by lookahead, the p10
+reaction delay, the income set without the eco sell) calls the same plan on the same belief **fragile**: a reacting
+defender holds it. Slow: the replay runs to about round 21 (several minutes in-process).
 """
 
 from __future__ import annotations
@@ -25,76 +24,75 @@ import pytest
 pytestmark = [pytest.mark.needs_game_data, pytest.mark.slow]
 
 ROOT = Path(__file__).resolve().parents[2]
-KEY = "1xZebraSpaced1+1xMOABSpaced1|allout|boost:first"
-TICK = 19075
+OLD = "threat_start_offsets=0,kill_defender_places=0,kill_defender_delay_q=-1,kill_defender_forks=0"
 
 
 class _Stop(Exception):
     pass
 
 
-def test_repro_kill_finder_robust_kill_held_by_one_planned_upgrade() -> None:
+def test_repro_robust_kill_held_by_the_defender_is_fragile_with_the_defender_model() -> None:
     sys.path.insert(0, str(ROOT / "tools"))
     import argparse
 
     import diagnose_game as dg
 
-    from bloonsim.analysis._core import BLOON_BOOST
     from bloonsim.data.gamedata import load_game_data
-    from bloonsim.decision.belief import build_belief
-    from bloonsim.decision.killfinder import KillFinder
-    from bloonsim.decision.rushes import lattice_for_state
-    from bloonsim.match.actions import ActivatePower, SendBloons, UpgradeTower
-    from bloonsim.match.snapshot import clone_state
+    from bloonsim.decision.config import SearchConfig
+    from bloonsim.decision.killfinder import KillBudget, defender_delay, find_kill
 
     gd = load_game_data()
-    args = argparse.Namespace(index=3, seed=1, bot="search", opponent="br", variant=None,
+    args = argparse.Namespace(index=3, seed=1, bot="search", opponent="br", variant=OLD,
                               maps="park,the_rift,offside,shipwreck,hydro_dam", max_minutes=40.0, from_round=99,
                               sample_s=1e9, oracle_plans=0, oracle_forks=0, replay_window_s=40.0)
     job, meta, _ = dg.make_job(args, gd)
     assert meta.map_name == "the_rift" and meta.bot_side == 1
     d = dg.Diag(args, gd, job, meta)
-    got: dict = {}
+    att = meta.bot_side
+    got: dict = {"lives": []}
+    new = SearchConfig()
+
+    def judge(bot, obs, belief, plan):
+        cfg = bot.scfg
+        delay, _ = defender_delay(bot.priors, new.kill_defender_delay_q)
+        towers = obs.opponent.loadout_towers or tuple(sorted({t.type_name for t in obs.opponent_board.towers or ()}))
+        reactions = tuple(r.strip() for r in cfg.kill_finder_reactions.split(",") if r.strip())
+        return find_kill(belief, 1 - att, [plan], KillBudget(max_forks=60, refine_forks=0, report_reactions=False),
+                         gd=gd, sim_s=cfg.kill_sim_s, reactions=reactions, reaction_delay=delay,
+                         places=new.kill_defender_places, defender_forks=new.kill_defender_forks,
+                         defender_towers=tuple(towers))
 
     def hook(dd, i, t, obs):  # noqa: ANN001
-        if i != 1 or t != TICK:
+        if i != att:
             return
-        bot = dd.slots[1].player.inner
-        cfg = bot.scfg
-        true_ms = dd.r.state
-        belief = build_belief(true_ms, gd, 1, bot.model, cfg)
-        cash = float(obs.me.cash or 0.0) - sum(p.cost for p in bot._pending)
-        lat = lattice_for_state(belief, 1, gd, cash=cash, income=float(obs.me.income or 0.0),
-                                spacing_options=cfg.kill_finder_spacings, horizon_s=cfg.kill_horizon_s,
-                                max_pairs=cfg.kill_finder_pairs)
-        plan = next((q for p0 in lat.plans(4096) for q in [p0, *lat.siblings(p0)] if q.key == KEY), None)
-        assert plan is not None
-        reactions = tuple(r.strip() for r in cfg.kill_finder_reactions.split(",") if r.strip())
-        for name, ms in (("belief", belief), ("true", clone_state(true_ms, drop_events=True))):
-            kf = KillFinder(ms, 0, gd, sim_s=cfg.kill_sim_s, reactions=reactions)
-            try:
-                got[name] = kf.run(plan, kf.reactions).verdict
-            finally:
-                kf.close()
-        # the plan on the true state plus br's one purchase of the match (UpgradeTower(2, path 0) at tick 19096)
-        rr = dd.r.clone()
-        l0 = rr.lives(0)
-        acts = [(t_, 1, SendBloons(so.bloonset, camo=so.camo, regrow=so.regrow))
-                for so, t_ in zip(plan.sends, plan.purchase_ticks)]
-        acts.append((plan.boost_tick, 1, ActivatePower(BLOON_BOOST)))
-        acts.append((19096, 0, UpgradeTower(2, 0)))
-        for t_, p, a in sorted(acts, key=lambda x: x[0]):
-            rr.submit(p, a, at_tick=max(t_, rr.tick))
-        end = max(plan.purchase_ticks) + 90 * 60
-        while not rr.over and rr.tick < end:
-            rr.step(min(600, end - rr.tick))
-        got["with_upgrade_lost"] = l0 - rr.lives(0)
-        raise _Stop
+        bot = dd.slots[att].player.inner
+        got["lives"].append((int(t), obs.opponent.lives))
+        if "wrapped" not in got:
+            got["wrapped"] = True
+            real = bot._kill_finder_think
+
+            def spy(o, belief, cash, gate=None):  # noqa: ANN001
+                res = real(o, belief, cash, gate)
+                if "think" not in got and res.best is not None and res.best.robust:
+                    got["think"] = (int(o.tick), res.best.plan.key, judge(bot, o, belief, res.best.plan))
+                return res
+
+            bot._kill_finder_think = spy
+        orders = [o for o in bot.orders if o.split()[2:4] == ["kill", got["think"][1]]] if "think" in got else []
+        if orders and t > int(orders[0].split()[0][1:]) + 3600:
+            got["order"] = orders[0]
+            raise _Stop
 
     d.hook = hook
     with pytest.raises(_Stop):
         d.play()
-    # today: the finder's robust kill (belief and true state agree: not a belief error) ...
-    assert got["belief"] == "kill" and got["true"] == "kill"
-    # ... that one affordable upgrade the defender really bought holds completely
-    assert got["with_upgrade_lost"] == 0
+    tick, key, res = got["think"]
+    order_tick = int(got["order"].split()[0][1:])
+    before = [lv for tk, lv in got["lives"] if tk <= order_tick][-1]
+    after = min(lv for tk, lv in got["lives"] if order_tick <= tk <= order_tick + 3600)
+    # the model before sent it as a robust kill, and the real defender lost nothing ...
+    assert before - after == 0, (got["order"], before, after)
+    # ... the defender model calls it fragile on the same belief (a reacting defender holds it)
+    v = res.evaluated[0]
+    assert res.verdict == "fragile" and v.robust is False, (tick, key, res.as_dict())
+    assert v.reaction_delay == defender_delay(None)[0]
