@@ -87,9 +87,10 @@ KNOWN_REACTIONS: tuple[str, ...] = REACTIONS + ("income",)
 CHECK_TICKS = 30
 #: the ``income`` reaction: ticks between the defender's checks for an affordable upgrade from the first spawn on
 INCOME_TICKS = 60
-#: the defender's lookahead sub-forks per reaction fork (``SearchConfig.kill_defender_forks``): two per choice
-#: between an upgrade and a placement, so one lookahead choice; later choices take the cheaper option
-DEFENDER_FORKS = 2
+#: the defender's lookahead sub-forks per reaction fork (``SearchConfig.kill_defender_forks``): one per option of a
+#: choice (cheap upgrades / the dearest upgrades / a placement), so one lookahead choice; later choices take the
+#: cheaper option
+DEFENDER_FORKS = 3
 #: the defender's reaction delay without a dataset (ticks from the first rush spawn to its first defensive action):
 #: the real-match quantiles (DESIGN.md §7: median 297 ticks = 4.9 s, p10 72 = 1.2 s, p90 905)
 REACTION_DELAY_TICKS: dict[float, int] = {0.1: 72, 0.5: 297, 0.9: 905}
@@ -333,7 +334,8 @@ class KillFinder:
         if not self.reactions:
             return ()
         out = [self.reactions]
-        if "income" in self.reactions and "sell_buy" in self.reactions:
+        # (the defender model off -- no placements, no lookahead -- keeps the joint set alone: the rule before)
+        if "income" in self.reactions and "sell_buy" in self.reactions and (self.places or self.defender_forks):
             out.append(tuple(r for r in self.reactions if r != "sell_buy"))
         return tuple(out)
 
@@ -532,27 +534,38 @@ class KillFinder:
                         pc = cands[0] if cands and cands[0][0] <= cash else None
                         if not cands:
                             st.place_min = None  # no free spot for any useful tower: placements are over
-                    choice = "up" if ups else ""
+                    # the defender's options this second: "up" its affordable upgrades cheapest first (the rule
+                    # before), "big" the same cash on the dearest affordable upgrades first (a real defender buys
+                    # its build's next big upgrade: DIAG_BR fix 4), "place" a new tower plus cheap upgrades with
+                    # the rest
+                    opts: dict[str, list[Any]] = {}
+                    if ups:
+                        opts["up"] = list(ups)
+                        bigs = _upgrades_dearest_first(ms, self.gd, d, cash)
+                        if [repr(u) for u in bigs] != [repr(u) for u in ups]:
+                            opts["big"] = bigs
                     if pc is not None:
-                        if not ups:
-                            choice = "place"
-                        else:
+                        opts["place"] = [pc[1]] + list(sell_buy_actions(ms, self.gd, d, cash=cash - pc[0],
+                                                                        sell=False)[1])
+                    choice = next(iter(opts), "")
+                    if len(opts) >= 2:
+                        if st.look >= len(opts):  # one lookahead sub-fork per option: the defender takes the best
+                            choice = self._lookahead(st, plan, end, opts)
+                        elif "place" in opts:  # else the cheaper of an upgrade and a placement
                             up_price = _cheapest_upgrade(ms, self.gd, d)
-                            if st.look >= 2:  # one lookahead sub-fork per option: the defender takes the better
-                                choice = self._lookahead(st, plan, end, ups, pc)
-                            else:  # else the cheaper
-                                choice = "place" if pc[0] < (up_price if up_price is not None else math.inf) else "up"
+                            choice = "place" if pc[0] < (up_price if up_price is not None else math.inf) else "up"
+                        else:
+                            choice = "up"
+                    acts = opts.get(choice, [])
+                    for u in acts:
+                        sa = r.submit(d, u)
+                        st.out_seq[sa.seq] = (-1, d, u, ("react", 0))
                     if choice == "place":
-                        sa = r.submit(d, pc[1])
-                        st.out_seq[sa.seq] = (-1, d, pc[1], ("react", 0))
-                        _, ups = sell_buy_actions(ms, self.gd, d, cash=cash - pc[0], sell=False)
                         st.choices.append((now, "place:" + pc[1].tower))
-                    if choice in ("up", "place"):
-                        for u in ups:
-                            sa = r.submit(d, u)
-                            st.out_seq[sa.seq] = (-1, d, u, ("react", 0))
+                    elif choice == "big":
+                        st.choices.append((now, "big:" + ",".join(f"{u.tower_id}.{u.path}" for u in acts)))
                     # prices only rise; a new tower brings new upgrades (no id yet): check again next time
-                    st.inc_min = 0.0 if choice == "place" else _cheapest_upgrade(ms, self.gd, d, after=ups)
+                    st.inc_min = 0.0 if choice == "place" else _cheapest_upgrade(ms, self.gd, d, after=acts)
                     if st.inc_min is None and st.place_min is None:
                         st.inc_next = None  # nothing left to upgrade or place
             nxt = ev[st.ei][0] if st.ei < len(ev) else end
@@ -596,18 +609,15 @@ class KillFinder:
         if st.verdict == "unresolved" and (plan is None or (st.sends_in() and st.gone(d, self.attacker))):
             st.verdict = "held"  # no rush, or the rush is gone exactly at the horizon
 
-    def _lookahead(self, st: "_KillRun", plan: RushPlan | None, end: int, ups: Sequence[Any],
-                   pc: tuple[float, Any]) -> str:
-        """The defender's choice between its affordable upgrades and a new tower: one sub-fork per option (a clone
-        of the fork now, the option bought, the rest played with the cheaper-first rule and no further lookahead);
-        the option after which the defender survives with the fewest lives lost wins (ties: the cheaper)."""
-        cash = st.r.cash(self.side)
+    def _lookahead(self, st: "_KillRun", plan: RushPlan | None, end: int, opts: Mapping[str, Sequence[Any]]) -> str:
+        """The defender's choice among its purchase options (``up`` / ``big`` / ``place``: :meth:`_drive`): one
+        sub-fork per option (a clone of the fork now, the option bought, the rest played with the cheaper rule and no
+        further lookahead); the option after which the defender survives with the fewest lives lost wins (ties: in
+        the order up, big, place)."""
         res = {}
-        for opt in ("up", "place"):
+        for opt, acts in opts.items():
             c = st.clone()
             c.look = 0
-            acts = list(ups) if opt == "up" else [pc[1]] + list(
-                sell_buy_actions(c.r.state, self.gd, self.side, cash=cash - pc[0], sell=False)[1])
             for x in acts:
                 sa = c.r.submit(self.side, x)
                 c.out_seq[sa.seq] = (-1, self.side, x, ("react", 0))
@@ -616,11 +626,10 @@ class KillFinder:
             st.subforks += 1
             st.sub_ticks += c.r.tick - t0 + c.sub_ticks
             res[opt] = (c.verdict == "kill", st.lives0 - c.r.lives(self.side))
-        up_price = _cheapest_upgrade(st.r.state, self.gd, self.side) or math.inf
-        cheaper = "place" if pc[0] < up_price else "up"
-        best = min(("up", "place"), key=lambda o: (res[o], o != cheaper))
-        st.look -= 2
-        st.choices.append((st.r.tick, f"lookahead up={res['up']} place={res['place']} -> {best}"))
+        order = {"up": 0, "big": 1, "place": 2}
+        best = min(opts, key=lambda o: (res[o], order.get(o, 9)))
+        st.look -= len(opts)
+        st.choices.append((st.r.tick, "lookahead " + " ".join(f"{o}={res[o]}" for o in opts) + f" -> {best}"))
         return best
 
 
@@ -674,6 +683,41 @@ class _KillRun:
     def gone(self, d: int, a: int) -> bool:  # nothing queued or in flight toward the defender, no sent bloon alive
         r = self.r
         return r.queue_len(d) == 0 and r.inflight_sends(a) == 0 and not r.sent_alive(d)
+
+
+def _upgrades_dearest_first(ms: "MatchState", gd: "GameData", side: int, cash: float) -> list[Any]:
+    """The upgrades ``cash`` buys on ``side``'s attack towers, the dearest affordable legal upgrade first,
+    repeatedly (the ``income`` reaction's "big" option: one big upgrade instead of many cheap tiers)."""
+    from bloonsim.data.upgrades import is_legal_combo, tiers_of
+    from bloonsim.match.actions import UpgradeTower
+
+    pm = float(gd.rules.price_modifier)
+    towers = [t for t in ms.sides[side].towers.values()
+              if t.kind == "tower" and t.type_name in gd.towers and t.type_name not in ECO_TOWERS]
+    tiers = {t.id: list(tiers_of(tuple(t.upgrade_seq))) for t in towers}
+    types = {t.id: t.type_name for t in towers}
+    total = float(cash)
+    out = []
+    while True:
+        best = None
+        for tid in sorted(tiers):
+            p = tiers[tid]
+            td = gd.towers[types[tid]]
+            for path in (0, 1):
+                prices = td.upgrade_prices[path] if path < len(td.upgrade_prices) else ()
+                n = [p[0], p[1]]
+                n[path] += 1
+                if p[path] >= len(prices) or not is_legal_combo(gd, types[tid], n[0], n[1]):
+                    continue
+                c = float(prices[p[path]]) * pm
+                if c <= total and (best is None or (-c, tid, path) < (-best[0], best[1], best[2])):
+                    best = (c, tid, path)
+        if best is None:
+            return out
+        c, tid, path = best
+        total -= c
+        tiers[tid][path] += 1
+        out.append(UpgradeTower(tid, path))
 
 
 def _cheapest_upgrade(ms: "MatchState", gd: "GameData", side: int, after: Sequence[Any] = ()) -> float | None:

@@ -99,11 +99,12 @@ class SearchConfig:
     #: "income" (2026-10-19, dec-fixes): the defender spends its cash and income on upgrades while the rush crosses
     kill_finder_reactions: str = "tower_boost,red_hot_spikes,sell_buy,income"
     #: the defender model (DESIGN.md "Defender model"): the ``income`` reaction also places the cheapest useful
-    #: tower of their loadout at the best free book / coverage spot; between an affordable upgrade and an affordable
-    #: placement the defender chooses by a lookahead of one sub-fork per option, at most this many sub-forks per
-    #: reaction fork (counted in the think's fork budget; later choices take the cheaper option)
+    #: tower of their loadout at the best free book / coverage spot; between its options (cheap upgrades, the
+    #: dearest affordable upgrades, a placement) the defender chooses by a lookahead of one sub-fork per option, at
+    #: most this many sub-forks per reaction fork (counted in the think's fork budget; later choices take the
+    #: cheaper option). 3 = one choice among three options (DIAG_BR fix 4: one big upgrade held a "robust" kill)
     kill_defender_places: bool = True
-    kill_defender_forks: int = 2
+    kill_defender_forks: int = 3
     #: the defender's reaction delay: this quantile of the replay dataset's reaction delay
     #: (``OpponentPriors.reaction_delay``; without a dataset the hand-set p10 72 ticks / median 297): a kill is
     #: robust only against the fastest plausible defender (0.1 = p10, 1.2 s). < 0: react at the first spawn

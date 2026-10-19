@@ -33,7 +33,7 @@ def test_defaults():
     from bloonsim.decision.config import SearchConfig
 
     assert parse_offsets(SearchConfig().threat_start_offsets) == OFFS == (0, 6, 18, 36)
-    assert SearchConfig().kill_defender_forks == 2 and SearchConfig().kill_defender_delay_q == 0.1
+    assert SearchConfig().kill_defender_forks == 3 and SearchConfig().kill_defender_delay_q == 0.1
 
 
 def _strip(d):
@@ -241,7 +241,7 @@ def test_fastest_reaction_delay_rule(gd):
                           opponent_board=SimpleNamespace(towers=(SimpleNamespace(type_name="DartMonkey"),
                                                                  SimpleNamespace(type_name="BananaFarm"))))
     m = p._defender_model(obs)
-    assert m == dict(reaction_delay=72, places=True, defender_forks=2, defender_towers=("BananaFarm", "DartMonkey"))
+    assert m == dict(reaction_delay=72, places=True, defender_forks=3, defender_towers=("BananaFarm", "DartMonkey"))
     p.priors = Pri()
     assert p._defender_model(obs)["reaction_delay"] == 40
     # the verdict record reports the delay of its robustness forks
