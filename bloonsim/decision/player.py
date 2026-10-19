@@ -175,6 +175,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         #: a kill found by an event's kill think, waiting for the defence verdict (counter-rush)
         self._counter: dict[str, Any] | None = None
         self._accept_last: tuple[int, str] | None = None
+        #: (tick, action) of this decision's reaction actions not yet handed to the match (simulator path; the early
+        #: path has them pending in the match): stamped into every belief state of the decision (I2)
+        self._react_now: tuple[tuple[int, Any], ...] = ()
 
     def bind_match(self, match: Any, index: int) -> None:
         """Privileged handle (B4a): passed only to :func:`.belief.belief_from_match` (the scrubbed fork state) and
@@ -256,6 +259,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._next_think = obs.tick + max(1, self.cfg.think_every_ticks)
         react: list[Any] = []
         early = False
+        self._react_now = ()
         if self.searching:
             try:
                 self._apply_due(obs)
@@ -268,6 +272,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     # simulator the match waits for act, so the actions apply at this tick either way)
                     self.early_submit(list(react))
                     early = True
+                elif react:
+                    # the simulator: the match gets them after act returns; every belief state of this decision
+                    # has them pending as the runner will stamp them, as the early path has them in the match (I2)
+                    at = obs.tick + int(self.scfg.react_stamp_ticks)
+                    self._react_now = tuple((at, a) for a in react)
                 event = self._rush_event(obs)
                 if event is not None:
                     self._event_rec["react_wall_ms"] = round((time.perf_counter() - self._act_t0) * 1000.0, 2)
@@ -320,7 +329,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
     def _belief(self) -> Any:
         from bloonsim.decision.belief import belief_from_match
 
-        return belief_from_match(self._match, self._gd_(), self._me, self.model, self.scfg)
+        return belief_from_match(self._match, self._gd_(), self._me, self.model, self.scfg,
+                                 own_pending=self._react_now)
 
     def _audit(self) -> None:
         from bloonsim.decision.belief import audit_from_match

@@ -263,6 +263,10 @@ class VulnForker(KillFinder):
         # started = its first bloon is on our track (what the live policy has seen: Observation.own_field_sends)
         self._pre_started = 1 if q and _first_spawned(gd, q[0]) else 0
         self._pre_arrived = len(q)
+        #: our actions already pending at the fork point (seq, action): e.g. the reaction the live policy issued at
+        #: this decision (stamped into the belief state, I2). Their results reach the fork's policy at its next
+        #: decision, as ``Observation.action_results`` reach the live one (its ``waiting`` clears, refusals retry)
+        self._own_pending = [(int(sa.seq), sa.action) for sa in self._ms.pending_actions if sa.player == d]
 
     def vuln_job(self, plan: RushPlan | None, policy: ReactionPolicy | None, *, set_key: str = "none",
                  end_tick: int | None = None, allowance: int | None = None) -> Any:
@@ -302,7 +306,9 @@ class VulnForker(KillFinder):
         n_pre_flight = len(self._pre) - self._pre_arrived
         accepted = 0
         started_seen = self._pre_started
-        out_seq: dict[int, tuple[int, Any, Any]] = {}  # seq -> (order, action, kind)
+        # seq -> (order, action, kind); our actions pending at the fork point deliver their results to the policy
+        out_seq: dict[int, tuple[int, Any, Any]] = {s: (-1, act, ("react", 0))
+                                                     for s, act in getattr(self, "_own_pending", ())}
         bought = 0
         rejected: list[str] = []
         reacted: list[tuple[int, str]] = []

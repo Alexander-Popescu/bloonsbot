@@ -289,13 +289,14 @@ def test_reaction_does_not_wait_for_a_slow_think(gd):
     # simulated time: the same ticks whatever the think's wall time
     assert b["reaction_tick"] == b["tick"] == a["tick"] == a["reaction_tick"]
     assert b["vuln"][0]["wall_ms"] > a["vuln"][0]["wall_ms"] + 20.0 * max(1, b["vuln"][0]["forks"]) * 0.9
-    # the decisions do not depend on wall time: the slow executor alone gives the same orders. (With the early
-    # hook the reaction's actions are already pending in the match when the thinks build their belief state, so
-    # the forks start from a different base; under the lenient cash model of dec-bound that changes a later
-    # accept-leak log line, so the early run is compared on the event ticks only.)
+    # the decisions do not depend on wall time: the slow executor alone gives the same orders, and so does the live
+    # runner's early hook: the forks of the event decision start with the decision's reaction pending in both paths
+    # (I2, REVIEW_CORRECTNESS_2026-10-19: the simulator stamps it into the belief state as the runner will)
     slow_plain, _ = _play(gd, ms, plan, preset(_REACT), seconds=4.0, executor=_SlowExecutor())
     assert fast.orders == slow_plain.orders
-    assert [o for o in fast.orders if "react issue" in o] == [o for o in slow.orders if "react issue" in o]
+    assert fast.orders == slow.orders
+    assert [{k: v for k, v in x.items() if k != "wall_s"} for x in fast.vuln_trace] == \
+        [{k: v for k, v in x.items() if k != "wall_s"} for x in slow.vuln_trace]
     # wall time: with a live runner's hook the reaction leaves before any think of the event decision ran
     at_event = [e for e in early if e[0] == b["tick"]]
     assert at_event and at_event[0][1] == 0, early
