@@ -430,7 +430,8 @@ class Lattice:
         return order_plans(list(plans.values()))[:max(0, int(max_plans))]
 
     def minimal_plans(self, bloons: Sequence[str] = MINIMAL_BLOONS) -> list[RushPlan]:
-        """One send of each of ``bloons`` (the cheapest plain, unlocked variant of that bloon type), with and
+        """One send of each of ``bloons`` (the cheapest plain, unlocked variant of that bloon type; on a price tie
+        the one that spawns soonest: the Group variant), with and
         without Bloon Boost (``first``, when it is ready by then), on the first spacing option, whenever the cash
         available within the horizon pays it: the cheap MOAB-class rushes a lattice scaled to the cash misses
         (DIAG_BR_2026-10-19 fix 8; the vulnerability finder keeps them whatever ``max_plans`` cuts)."""
@@ -443,7 +444,9 @@ class Lattice:
             vs = [v for v in self.by_key.values() if v.bloon == b and not v.camo and not v.regrow]
             if not vs:
                 continue
-            v = min(vs, key=lambda x: (x.cost, x.unlock_round, x.key))
+            # cheapest; on a price tie the shortest queue occupancy (MOABGroup1 over MOABSpaced1 from round 20: its
+            # bloon spawns ~1 s after the purchase instead of ~10 s, inside a Bloon Boost fired with the purchase)
+            v = min(vs, key=lambda x: (x.cost, x.occupancy_ticks, x.key))
             if v.cost > self.avail + 1e-9:
                 continue
             out.extend(self._build((v,), (1,), (1.0,), float(v.cost) / max(self.avail, 1e-9), 0, sp, modes))
