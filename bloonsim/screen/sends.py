@@ -234,7 +234,7 @@ class SendInference:
     def __init__(self, gd: Any, side_model: Any, map_name: str, map_side: str, *, confirm_hits: int = 2,
                  tol: int = 6, nat_tol: int = 4, amb_ticks: int = 12, dup_ticks: int = 2,
                  established_units: float = 10.0, conflict_tol: int = 10, boost_correction: bool = True,
-                 boost_ratio_min: float = 1.1,
+                 boost_ratio_min: float = 1.12,
                  on_emit: Callable[[InferredSend], None] | None = None) -> None:
         from bloonsim.unknowns import UnknownsConfig
 
@@ -597,7 +597,7 @@ class SendInference:
         MOAB-class blimp is found only once a good part of it is on the field: up to two radii later."""
         v = self.v_tick(rec.bloon)
         lim = self.entry_distance.get(rec.route, 0.0) + self.margin(rec.bloon) + v * self.period * \
-            (self.confirm_hits + 1) + 12.0
+            (self.confirm_hits + 2) + 12.0
         if self.is_moab(rec.bloon):
             lim += 2.0 * self._radius(rec.bloon)
         d0 = rec.obs[0][1]
@@ -698,6 +698,8 @@ class SendInference:
         if m is None:
             return None
         ratio, rms, step = m
+        if self.is_moab(rec.bloon):  # a blimp's placement jitters more (damage stages, size): no backward jump
+            return 0.7 <= ratio <= 1.45 and rms <= 5.0 and step >= -1.5
         return 0.7 <= ratio <= 1.45 and rms <= 2.5 and step >= 0.4
 
     def _spawn_of(self, rec: _Track, tick: int) -> Spawn | None:
@@ -710,9 +712,11 @@ class SendInference:
         edge = self._radius(rec.bloon) if self.is_moab(rec.bloon) else 6.0
         past = [(t, d) for t, d in rec.obs if d >= d_entry + edge] or rec.obs
         st = int(round(sum(t - 1 - d / v for t, d in past) / len(past)))
-        ratio = self._speed_ratio(rec) or 1.0
+        mo = self._motion(rec)
+        ratio = mo[0] if mo is not None else 1.0
         s = Spawn(st, rec.bloon, route, rec.id, tick, rec.camo, rec.regrow, tick_nat=st, speed_ratio=ratio)
-        if self.boost_correction and ratio >= self.boost_ratio_min:
+        npts = sum(1 for _t, d in rec.obs if d >= d_entry)
+        if self.boost_correction and ratio >= self.boost_ratio_min and npts >= 4 and mo is not None and mo[1] <= 1.5:
             # an opponent Bloon Boost (sent bloons x BOOST_SPEED, never natural ones): the send estimate at that speed
             vb = v * self.BOOST_SPEED
             s.tick = int(round(sum(t - 1 - d / vb for t, d in past) / len(past)))
@@ -817,9 +821,9 @@ class SendInference:
             self._emit_check(w, tick, final=True)
 
     def _min_delay(self, w: InferredSend) -> int:
+        """Shortest first-spawn delay of the sets still possible for ``w`` (also after it was listed: a one-bloon
+        wave listed as the cheaper of two sets may be the other one)."""
         sets = {si.name: si for si in self.families.get(w.bloon, ())}
-        if w.bloonset:
-            return sets[w.bloonset].first_delay
         return min((sets[n].first_delay for n in w.alive if n in sets), default=0)
 
     def _strength(self, w: InferredSend) -> tuple:

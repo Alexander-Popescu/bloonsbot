@@ -265,6 +265,18 @@ def run_send_bench(gd: Any, map_name: str = "the_rift", *, start_round: int = 6,
         diag_miss.append({"truth": r["truth"], "first": f, "row": {k: r.get(k) for k in ("est", "err", "delay")},
                           "spawns": sp, "tracks": tr[:20]})
     res["diag_miss"] = diag_miss
+    # for every false wave: the tracks behind it
+    allt = {t.id: t for t in [*inf.history, *inf.tracks.values()]}
+    diag_false = []
+    for fw in res["false"]:
+        w = next((x for x in inf.waves if x.emitted_tick is not None and x.first_tick == fw["first_tick"]
+                  and x.bloonset == fw["bloonset"]), None)
+        if w is None:
+            continue
+        diag_false.append({"wave": fw, "spawns": [
+            (sp.tick, sp.track_id, sp.route, [(t, round(d, 1)) for t, d in allt[sp.track_id].obs[:6]]
+             if sp.track_id in allt else None) for sp in w.spawns]})
+    res["diag_false"] = diag_false
     nat = [s for s in inf.spawns if s.natural]
     res["spawns"] = {"seen": len(inf.spawns), "natural": len(nat),
                      "near_natural_unemitted": sum(1 for w in inf.waves if w.emitted_tick is None and w.near_natural)}
@@ -331,16 +343,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tpf", type=int, default=6, help="ticks per frame (6 = 1x at 10 Hz, 12 = 2x)")
     ap.add_argument("--seed", type=int, default=11)
     ap.add_argument("--gap", type=float, default=5.0, help="mean seconds between sends")
+    ap.add_argument("--boosts", type=int, default=0, help="opponent Bloon Boost activations, evenly spread")
     ap.add_argument("--out", default=None, help="JSON file for the full result")
     a = ap.parse_args(argv)
     ensure_pygame()
     gd = load_game_data()
     res = run_send_bench(gd, a.map, start_round=a.start_round, frames=a.frames, ticks_per_frame=a.tpf, seed=a.seed,
-                         mean_gap_s=a.gap, progress=lambda s: print(s, flush=True))
+                         mean_gap_s=a.gap, boosts=a.boosts, progress=lambda s: print(s, flush=True))
     if a.out:
         with open(a.out, "w", encoding="utf-8") as fh:
             json.dump(res, fh, indent=1)
-    short = {k: v for k, v in res.items() if k not in ("rows", "diag", "false")}
+    short = {k: v for k, v in res.items() if k not in ("rows", "diag", "false", "diag_miss", "diag_false")}
     print(json.dumps(short, indent=1))
     print("false waves:", json.dumps(res["false"]))
     return 0
