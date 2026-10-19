@@ -292,7 +292,42 @@ corrected when the measured speed is >= 1.12x nominal over 4+ clean frames, whic
 the real client also the capture time vs the game tick (display delay, a constant offset) and clock drift
 (unmeasured).
 
-SENDBENCH_TABLE
+**Synthetic validation** (`sendbench.py`). An engine match is played to 150 ticks before the start round, with
+both sides' towers, huge lives and an opponent sending random sets from `SEND_POOL` (cheap to ZOMG, grouped and
+spaced, a few with Bloon Boost) about every 5 s. The renderer draws the own side, the detector, tracker and
+`SendInference` run on the frames, and the result is compared with the engine's own `own_field_sends`. A wave
+counts as detected when a listed wave of the same bloon type has its first spawn within 90 ticks. Frames are 6
+ticks apart (10 fps) at 1.3x scale with pixel noise 4 and capture jitter 4 ms, the same settings as the bloon bench.
+Reproduce: `python -m bloonsim.screen.sendbench --map the_rift --start-round 6 --frames 1100` (also `--tpf`,
+`--seed`, `--gap`, `--boosts`, `--out`).
+
+| run | map, rounds, speed | true waves | detected | detected, cost >= 250 | `first_tick` err p90 (all / >= 250) | false waves |
+|---|---|---|---|---|---|---|
+| A | the_rift r6-10, 1x | 28 | 0.61 | 0.80 | 2 / 2 | 0 in 5 rounds |
+| B | park r8-12, 1x | 27 | 0.74 | 0.82 | 21 / 6.2 | 1 in 5 rounds |
+| C | the_rift r10-14, 2x (12 ticks/frame), boosts | 24 | 0.71 | 0.83 | 7.2 / 12.6 | 1 in 5 rounds |
+| D | the_rift r16-19, 1x | 17 | 0.82 | 0.80 | 1 / 1 | 1 in 4 rounds |
+| **pooled** | 96 waves, 19 rounds | 96 | **0.71** | **0.81** (30/37) | **6.0 / 5.1** | **1.6 per 10 rounds** |
+
+Against the targets:
+
+* *Detection, cost >= 250, right type:* 0.81, target 0.9, **not met**. Every detected wave has the right type
+  up to the one-bloon pairs (set accuracy 1.00 for those pairs, 0.77 strict: a MOABSpaced1 is listed as MOABGroup1). Of
+  the 7 missed 250+ waves, 3 were hidden behind a BFB camping on the entrance (Limits). One MOABGroup1 came back to
+  back with a MOAB whose estimate was 19 ticks off and was taken as the same wave. Three were RainbowGroup1 next to
+  a MOAB wave: in run D, one had its spawns found but the wave was dropped, and one was first seen 165+ units in;
+  the one in C was not diagnosed. Without the BFB-hidden waves, runs A and B detect 17 of 18. Cost < 250: 0.64
+  (BlackGroup1 0/4, WhiteGroup1 0/3, RedGroup1 2/6: stacking and the two-bloon rule).
+* *`first_tick` error <= 6 ticks p90:* **met**. 250+: p50 1, p90 5.1, max 19. All detected waves: p50 1, p90
+  6.0, max 37, 91 % within 6. Unboosted at 1x the p90 is 2-3 ticks. The tail comes from boosted waves (8 waves:
+  p50 6, p90 12, mean -7.6, early because the correction rarely fires on 2x frames) and from spaced sets whose first
+  bloon was missed (one step late, 29-37 ticks).
+* *False waves <= 1 per 10 rounds:* 1.6 pooled, **not met** (A+B: 1 per 10). The false ones are a lone bloon
+  are a RedGroup1 (C), a LeadGroup1 (B) and a WhiteSpaced1 (D): multi-bloon sets put together from tracks that
+  passed the spawn checks without being a send (not diagnosed further).
+* *Delay* from the first spawn to the listing: median 83 ticks (1.4 s), p90 135, against about 5 for the engine's
+  field. 250+ median 87, p90 330 (blimps). Round start fitted within 2 ticks. The whole bench frame (render,
+  detector, tracker, inference) is 130-150 ms.
 
 **Limits.**
 
