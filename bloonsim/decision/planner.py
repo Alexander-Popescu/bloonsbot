@@ -131,8 +131,11 @@ class EvalConfig:
     adversary_plans: int = 16
     adversary_pairs: int = 6
     adversary_spacings: str = "allout,spaced:2"
-    #: the vulnerability finder's budget per checkpoint (forks; reaction pairs tried after the singles)
-    vuln_forks: int = 32
+    #: the vulnerability finder's budget per checkpoint (forks; reaction pairs tried after the singles). 128 is the
+    #: smallest budget that completes every checkpoint of the stored lines (64 leaves the_rift r10 exhausted, 192
+    #: gives the same verdicts; DESIGN §9.5); a checkpoint uses 11-79 forks, an evaluation 220-390 (12-15 CPU-s for
+    #: the adversary trajectory, plain line). An incomplete report is never held (B1).
+    vuln_forks: int = 128
     vuln_pairs: int = 3
     #: a plan is held if we lose at most this fraction of our lives (SearchConfig.vuln_tolerance_frac)
     tolerance_frac: float = 0.10
@@ -950,12 +953,15 @@ def search_lines(maps: Sequence[str], *, start: Line | dict[str, Line] | None = 
 
 def _with_previous(line: Line, old: Line | None) -> Line:
     """``line`` with ``meta["previous"]``: the stored line it replaces (name, evaluation, evaluation config, search
-    seed), carried over unchanged when that line already had one (so the record survives several searches)."""
+    without its history), with that line's own ``previous`` nested inside (so every earlier evaluation survives
+    several searches; the oldest is the innermost)."""
     if old is None:
         return line
-    prev = old.meta.get("previous") or {
+    prev: dict[str, Any] = {
         "name": old.name, "eval": old.meta.get("eval"), "eval_config": old.meta.get("eval_config"),
         "search": {k: v for k, v in (old.meta.get("search") or {}).items() if k != "history"}}
+    if old.meta.get("previous"):
+        prev["previous"] = old.meta["previous"]
     return replace(line, meta={**line.meta, "previous": prev})
 
 
@@ -977,25 +983,31 @@ def eval_config_from_dict(d: Any) -> EvalConfig:
 
 
 def gate(maps: Sequence[str], *, plans_dir: str | None = None, ecfg: EvalConfig | None = None, strict: bool = False,
-         workers: int | None = 8, gd: "GameData | None" = None, cash_preset: str | None = None) -> dict[str, LineEval]:
+         workers: int | None = 8, gd: "GameData | None" = None, cash_preset: str | None = None,
+         vuln_forks: int | None = None) -> dict[str, LineEval]:
     """The regression gate: re-evaluate each map's stored line (under the evaluation config recorded with it,
     unless ``ecfg``). Raises AssertionError naming every map whose line is missing, whose evaluation regressed
     against the recorded one (a checkpoint recorded as held is broken now, or more checkpoints are broken), or,
     with ``strict``, that has any broken checkpoint (the D2 "done when": no affordable rush breaks the line).
     ``cash_preset``: re-check under that cash model preset instead (``cash_source="model"``): the regression
-    comparison then only applies when it is the recorded preset (another preset is a report, ``strict`` aside)."""
+    comparison then only applies when it is the recorded preset (another preset is a report, ``strict`` aside).
+    ``vuln_forks``: the same with another vulnerability-finder budget (budget measurement). Under the recorded
+    config every checkpoint must also be complete (``CheckpointResult.complete``: the finder judged every plan;
+    an incomplete report means the recorded budget is too small for the line)."""
     jobs: list[tuple[Line, str, EvalConfig]] = []
-    other: list[str] = []  # maps judged under a preset other than the recorded one (no regression comparison)
+    other: list[str] = []  # maps judged under a config other than the recorded one (no regression comparison)
     for m in maps:
         ln = stored_line(m, plans_dir)
         if ln is None:
             raise AssertionError(f"no stored line for {m} ({plan_path(m, plans_dir)})")
         cfg = ecfg or (eval_config_from_dict(ln.meta["eval_config"]) if "eval_config" in ln.meta else EvalConfig())
+        rec = cfg
         if cash_preset is not None:
-            rec = cfg
             cfg = cfg.with_(cash_source="model", cash_preset=cash_preset)
-            if cfg != rec:
-                other.append(m)
+        if vuln_forks is not None:
+            cfg = cfg.with_(vuln_forks=int(vuln_forks))
+        if cfg != rec:
+            other.append(m)
         jobs.append((ln, m, cfg))
     by_map: dict[str, LineEval] = {}
     groups: list[EvalConfig] = []
@@ -1016,6 +1028,9 @@ def gate(maps: Sequence[str], *, plans_dir: str | None = None, ecfg: EvalConfig 
             bad.append(f"{m}: checkpoints {lost} were held, now broken")
         if rec and e.broken > int(rec.get("broken", 0)):
             bad.append(f"{m}: {e.broken} broken checkpoints, recorded {rec.get('broken')}")
+        cut = [f"r{c.round} {c.evaluated}/{c.plans_total}" for c in e.checkpoints if not c.complete]
+        if cut and m not in other:
+            bad.append(f"{m}: incomplete checkpoints under the recorded budget ({', '.join(cut)})")
         if strict and not e.feasible:
             first = next(c for c in e.checkpoints if not c.held)
             bad.append(f"{m}: {e.broken} broken (first at round {first.round}: {first.worst}, lost {first.worst_lost})")
@@ -1158,6 +1173,10 @@ def _main(argv: Sequence[str] | None = None) -> int:
     g.add_argument("--plans-dir", default=None)
     g.add_argument("--cash-preset", default=None, help="re-check under this cash model preset (decision/bounds.json; "
                                                        "default: the recorded evaluation config)")
+    for p in (s, e, g):
+        p.add_argument("--vuln-forks", type=int, default=None,
+                       help="vulnerability-finder forks per checkpoint (default EvalConfig.vuln_forks; gate: the "
+                            "recorded value)")
     for p in (s, e):
         p.add_argument("--bank-rounds", type=int, default=None)
         p.add_argument("--cash-source", choices=("model", "belief", "true"), default=None)
@@ -1177,6 +1196,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
             c = c.with_(cash_preset=a.cash_preset)
         if a.leak_tolerance is not None:
             c = c.with_(leak_tolerance=a.leak_tolerance)
+        if a.vuln_forks is not None:
+            c = c.with_(vuln_forks=a.vuln_forks)
         return c.with_(respect_reserve=False) if a.no_reserve else c
 
     if a.cmd == "search":
@@ -1207,7 +1228,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
         for (ln, m), ev in zip(items, evaluate_lines(items, ecfg, workers=a.workers)):
             print(ln.name, json.dumps(ev.summary()))
         return 0
-    evs = gate(maps, workers=a.workers, strict=a.strict, plans_dir=a.plans_dir, cash_preset=a.cash_preset)
+    evs = gate(maps, workers=a.workers, strict=a.strict, plans_dir=a.plans_dir, cash_preset=a.cash_preset,
+               vuln_forks=a.vuln_forks)
     for m, ev in evs.items():
         print(m, json.dumps(ev.summary()))
     return 0

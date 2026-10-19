@@ -225,6 +225,23 @@ class SearchConfig:
     #: (tolerance = our lives - this) says every judged plan leaves us at least this many lives (a death or an
     #: unresolved fork still blocks it). Coordinator, 2026-10-19: leaking is acceptable when it sets up a win
     counter_rush_min_lives: int = 20
+    #: counter-rush race (DIAG_BR fix 6; DESIGN.md "Counter-rush race"): when the survive re-check says we die at
+    #: tick D (its forks' death tick) and the kill's fork says the opponent dies at tick K < D - margin (K shifted by
+    #: the delay from the kill think to the send), the kill goes out without a survive verdict; K >= D - margin or
+    #: either tick unresolved keeps the no-send rule
+    counter_rush_race: bool = True
+    #: the race margin in ticks; None = ``decision/bounds.json`` ``spend_policy.counter_rush_race_margin_ticks``
+    counter_rush_race_margin_ticks: int | None = None
+    #: survive plans that broke (fewer than ``counter_rush_min_lives`` left) before dying are re-forked without
+    #: tolerance up to K + margin when their break tick does not already clear the race; at most this many (more:
+    #: unresolved, no send). A resolved race runs once per counter-rush
+    counter_rush_race_forks: int = 16
+    #: early defence rule (DIAG_BR fix 5; DESIGN.md "Early defence rule"; user: "more eco is preferable", early leaks
+    #: within tolerance are fine): before this round a failing threat think buys a fix only for plans that are beyond
+    #: the leak tolerance (dead / broken) and that the opponent's cash estimate (not the worst case) affords now plus
+    #: one payout; a held base-plan step is preferred over a catalogue purchase; every skipped fix is logged. None =
+    #: ``decision/bounds.json`` ``spend_policy.early_defence_round``; 0 = off
+    early_defence_round: int | None = None
 
     # ---- verdict cache and the anytime loop (decision/verdicts.py; DESIGN.md "Verdict cache and the anytime loop")
     #: keep every kill / threat verdict across decision ticks with a dependency signature (Observation and belief
