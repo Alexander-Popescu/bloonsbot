@@ -170,8 +170,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._pre_wave: tuple[int, float, int] | None = None  # (tick, opp cash bound, payouts due) before a new wave
         self._event_rec: dict[str, Any] | None = None  # the record of the event being thought about
         self._last_baseline_lost = 0  # natural leaks of the last periodic vulnerability think's baseline
-        #: the field verdict of the latest event re-check: (event tick, held, tick it applied)
-        self._field_verdict: tuple[int, bool, int] | None = None
+        #: the field verdict of the latest event re-check: (event tick, held, tick it applied, worst lives left)
+        self._field_verdict: tuple[int, bool, int, int] | None = None
         #: a kill found by an event's kill think, waiting for the defence verdict (counter-rush)
         self._counter: dict[str, Any] | None = None
         self._accept_last: tuple[int, str] | None = None
@@ -347,7 +347,6 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._cycle = CycleBudget(max_forks=cfg.fork_cycle_forks or None, max_ticks=cfg.fork_cycle_ticks or None)
         at_risk = (not self._threat_safe or obs.tick <= self._danger_until
                    or (self.reactions is not None and self.reactions.responding_at(obs.tick)))
-        recheck = None
         if event is not None:  # the event thinks supersede pending results of the same finder
             drop: set[str] = set()
             if cfg.defence and cfg.vuln_finder:
@@ -357,14 +356,18 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 drop |= {"kill", "counter"}
                 self._kill_busy = False
             self._due = [d for d in self._due if d.kind not in drop]
-        elif (self._counter is not None and not self._threat_busy and not self._counter.get("verified")
-              and (self._field_verdict is None or obs.tick - self._field_verdict[2] >= cfg.latency_ticks)):
-            # a counter-rush waits for a held verdict: re-check the field (at most every latency_ticks)
-            recheck = self._counter["event"]
+        c = self._counter
+        if (event is None and c is not None and not c["verified"] and not c.get("checking")
+                and cfg.defence and cfg.vuln_finder
+                and (c.get("checked_at") is None or obs.tick - c["checked_at"] >= cfg.latency_ticks)):
+            # a counter-rush waits for a verdict that we survive: the survival re-check of the field, first in the
+            # cycle (at once, then at most every latency_ticks)
+            c["checking"], c["checked_at"] = True, obs.tick
+            self._vuln_think(obs, c["event"], survive=True)
         for kind in think_order(cfg.fork_priority, kill_hot=self._kill_hot, at_risk=at_risk,
                                 rush_event=event is not None):
             if kind == "threat":
-                self._threat_step(obs, event or recheck)
+                self._threat_step(obs, event)
             else:
                 self._kill_step(obs, event)
         if self._cycle.spent:
@@ -615,10 +618,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         held = fv is not None and fv[0] == event.tick and fv[1]
         self._counter = {"res": res, "event": event, "rec": self._record_of(event),
                          "expires": obs.tick + int(round(self.scfg.counter_rush_wait_s / self._dt())),
-                         "verified": held, "verified_at": fv[2] if held and fv is not None else None}
+                         "verified": held, "verified_at": fv[2] if held and fv is not None else None,
+                         "mode": "held" if held else None, "lives_left": fv[3] if held and fv is not None else None}
         self.orders.append(f"t{obs.tick} r{obs.round} counter-rush found {res.best.plan.key} ${res.best.cost:.0f} "
                            f"after opponent send at tick {event.first_tick}: "
-                           + ("defence held, send next decision" if held else "waiting for a held verdict"))
+                           + ("defence held, send next decision" if held else "waiting for a survive verdict"))
 
     def _unheld_event(self, obs: "Observation") -> Any:
         """The rush event whose field verdict (the latest re-check) is not held, within ``react_window_s`` of it, or
@@ -641,14 +645,19 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         res, event = c["res"], c["event"]
         if self._kill is not None or obs.tick > c["expires"]:
             if self._kill is None:
-                self.orders.append(f"t{obs.tick} r{obs.round} counter-rush dropped {res.best.plan.key}: defence "
-                                   f"not verified held within {self.scfg.counter_rush_wait_s:.1f} s")
+                self.orders.append(f"t{obs.tick} r{obs.round} counter-rush dropped {res.best.plan.key}: no verdict "
+                                   f"that we survive within {self.scfg.counter_rush_wait_s:.1f} s")
             self._counter = None
             return
         if c["verified"] and c["verified_at"] is not None and c["verified_at"] < obs.tick:
             self._kill = self._order_from_plan(res.best.plan, obs.tick)
+            margin = (f"defence {c.get('mode') or 'held'}, worst case {c.get('lives_left')} lives left, margin "
+                      f"{self.scfg.counter_rush_min_lives}")
             self.orders.append(f"t{obs.tick} r{obs.round} kill {res.best.plan.key} ${res.best.cost:.0f} counter-rush "
-                               f"after opponent send at tick {event.first_tick}")
+                               f"after opponent send at tick {event.first_tick} ({margin})")
+            if c["rec"] is not None:
+                c["rec"]["counter_mode"] = c.get("mode")
+                c["rec"]["counter_lives_left"] = c.get("lives_left")
             if c["rec"] is not None:
                 c["rec"]["counter_tick"] = obs.tick
                 c["rec"]["counter"] = res.best.plan.key
@@ -692,7 +701,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                         tick0=int(belief.tick))
         return plan, sim_s
 
-    def _vuln_think(self, obs: "Observation", event: Any = None) -> None:
+    def _vuln_think(self, obs: "Observation", event: Any = None, survive: bool = False) -> None:
         """The threat check with the vulnerability finder: the opponent's rush lattice (belief cash upper bound and
         Bloon Boost window) against our board with our reaction policy; a failing report runs the defence-purchase
         search with the armed reactions. Logs every fork in :attr:`vuln_trace`.
@@ -702,7 +711,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         bound; no baseline fork (it would count the rush as natural leaks: the last periodic baseline's allowance is
         kept); defence candidates the cash we hold now pays (pulled-forward plan steps, upgrades, a new tower; eco
         sells come in through the catalogue's ``buy`` and ``sell_buy`` reactions); the result applies after
-        ``rush_latency_ticks``."""
+        ``rush_latency_ticks``.
+
+        ``survive`` (a pending counter-rush, with ``event``): the same re-check with the tolerance at our lives minus
+        ``counter_rush_min_lives`` and no natural-leak allowance, so "held" means we survive every judged plan
+        with that margin (a death or an unresolved fork still fails); no fix search, and the result neither arms
+        nor buys anything: it only clears the counter-rush."""
         from bloonsim.decision.vulnfinder import (VulnBudget, VulnForker, find_vulnerabilities, fix_with_reactions,
                                                   opponent_plans)
 
@@ -719,6 +733,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                horizon_s=cfg.threat_horizon_s)
         cands = self._defence_candidates(obs, belief)
         tol = self._tolerance(obs)
+        if survive:
+            tol = max(0, int(obs.me.lives or 0) - int(cfg.counter_rush_min_lives))
         period = max(1, int(self._dec_period))
         latency = cfg.rush_latency_ticks if event is not None else cfg.latency_ticks
         sim_s = cfg.threat_sim_s
@@ -738,8 +754,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             forker = VulnForker(belief, me, gd, sim_s=sim_s, attacker_cash=opp_cash, tolerance=tol,
                                 next_decision=obs.tick + period, period=period, stamp_delay=cfg.react_stamp_ticks,
                                 strip_attacker=cfg.strip_other, executor=self._forks, escalate=cfg.fork_escalate)
-            forker.allowance = self._last_baseline_lost
-        default = tuple(k.strip() for k in cfg.react_default.split(",") if k.strip())
+            forker.allowance = 0 if survive else self._last_baseline_lost
+        default =tuple(k.strip() for k in cfg.react_default.split(",") if k.strip())
         try:
             rep = find_vulnerabilities(belief, me, plans, self.reactions, bud, tolerance=tol, candidates=cands,
                                        default_armed=default, gate_frac=cfg.react_gate_frac, executor=self._forks,
@@ -749,11 +765,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 forker.close()
         if event is None:
             self._last_baseline_lost = rep.baseline_lost
-        else:
+        elif not survive:
             rep.baseline_lost = self._last_baseline_lost
         self._cycle.spend("threat", rep.forks, rep.ticks)
         fix = None
-        if not rep.safe and cands:
+        if not rep.safe and cands and not survive:
             fix_forks, _ = self._cycle.grant(cfg.vuln_fix_forks, None)
             fix = fix_with_reactions(belief, me, rep, self.reactions, cands, threats=cfg.fix_threats,
                                      plan_discount=cfg.fix_plan_discount, max_forks=fix_forks,
@@ -768,13 +784,17 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             if len(self.vuln_trace) >= cfg.vuln_trace_max:
                 break
             self.vuln_trace.append({**head, **rec})
-        self._threat_safe = rep.safe
+        if not survive:
+            self._threat_safe = rep.safe
         worst = rep.failing[0] if rep.failing else None
+        lives_left = min(((v.outcome or v.base).lives_before - (v.outcome or v.base).lives_lost
+                          for v in rep.vulns if (v.outcome or v.base) is not None), default=int(obs.me.lives or 0))
         outcome = (f"armed {rep.armed_key}; " + ("safe" if rep.safe else
                    f"break:{worst.plan.key}:{worst.verdict} ({len(rep.failing)} failing) -> "
                    + (f"fix {fix.choice.label} ${fix.choice.cost:.0f} held={fix.held_all}"
                       if fix is not None and fix.choice is not None else "no fix"))
-                   + (f" [rush event t{event.tick}]" if event is not None else ""))
+                   + (f" [rush event t{event.tick}]" if event is not None else "")
+                   + (f" [survive check: >= {lives_left} lives left]" if survive else ""))
         wall = time.perf_counter() - t0
         self.thinks.append(ThinkRecord(kind="threat", tick=obs.tick, round=obs.round, forks=rep.forks, ticks=rep.ticks,
                                        max_fork_ticks=max((t.get("ticks", 0) for t in rep.trace), default=0),
@@ -791,7 +811,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     "field_lost": (fv.outcome or fv.base).lives_lost if fv is not None and (fv.outcome or fv.base)
                     else None, "safe": rep.safe, "armed": rep.armed_key, "tolerance": tol,
                     "fix": fix.choice.label if fix is not None and fix.choice is not None else None,
-                    "ready": obs.tick + latency})
+                    "ready": obs.tick + latency, "mode": "survive" if survive else "hold",
+                    "lives_left": lives_left})
+        if survive:
+            self._due.append(_Due(obs.tick + latency, "survive", (rep, event, lives_left)))
+            return
         self._due.append(_Due(obs.tick + latency, "vuln", (rep, fix, event, tol)))
 
     def _skip_threat(self, obs: "Observation") -> bool:
@@ -836,6 +860,19 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._due = [d for d in self._due if d.ready > obs.tick]
         dt = self._dt()
         for d in due:
+            if d.kind == "survive":
+                rep, event, lives_left = d.payload
+                c = self._counter
+                rec = self._record_of(event)
+                if rec is not None and rec.get("vuln"):
+                    for v in rec["vuln"]:
+                        if v.get("mode") == "survive" and "applied" not in v:
+                            v["applied"] = obs.tick
+                if c is not None and c["event"].tick == event.tick:
+                    c["checking"] = False
+                    if rep.safe and not c["verified"]:
+                        c.update(verified=True, verified_at=obs.tick, mode="survives", lives_left=lives_left)
+                continue
             if d.kind == "counter":
                 self._kill_busy = False
                 res, event = d.payload
@@ -848,10 +885,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                     self.reactions.arm(rep.armed, obs.tick, rep.gate_rbe)
                 self._accept_leaks(obs, rep, fix, tol)
                 if event is not None:
-                    self._field_verdict = (event.tick, rep.safe, obs.tick)
+                    left = min(((v.outcome or v.base).lives_before - (v.outcome or v.base).lives_lost
+                                for v in rep.vulns if (v.outcome or v.base) is not None),
+                               default=int(obs.me.lives or 0))
+                    self._field_verdict = (event.tick, rep.safe, obs.tick, left)
                     c = self._counter
                     if c is not None and c["event"].tick == event.tick and rep.safe and not c["verified"]:
-                        c["verified"], c["verified_at"] = True, obs.tick
+                        c.update(verified=True, verified_at=obs.tick, mode="held", lives_left=left)
                     rec = self._record_of(event)
                     if rec is not None and rec.get("vuln") and "applied" not in rec["vuln"][-1]:
                         rec["vuln"][-1]["applied"] = obs.tick

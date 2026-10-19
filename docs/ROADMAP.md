@@ -322,8 +322,9 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   Status 2026-10-19 (`dec-react`): event-driven part of the cadence. An opponent rush seen on our track starts both
   thinks on that decision instead of the 3-4 s timers (vulnerability re-check first, then the kill think on the cash
   bound lowered by the send; `fork_priority="auto"` rush rule); a kill found then is a counter-rush, sent on a later
-  decision once the field verdict is held (never while the rush is not held, also for a periodic kill found in that
-  window), logged "counter-rush after opponent send at tick T"; every event is recorded in
+  decision once the field verdict is held or a survival re-check leaves at least `counter_rush_min_lives` (20) on
+  every judged plan (never while we would die or a fork is unresolved; also for a periodic kill found in that
+  window), logged "counter-rush after opponent send at tick T (... lives left, margin 20)"; every event is recorded in
   `SearchPlayer.rush_events` (ticks, cash bound before / after, think wall ms; `tools/bench_rush.py`). Still
   timer-driven: the thinks between events, the checkpoints; still scripted: eco and builds between thinks.
 - [ ] **B5 Evaluation against best response** (subject changed: was stochastic evaluation of scripted

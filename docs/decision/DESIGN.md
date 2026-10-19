@@ -561,12 +561,17 @@ field; the trigger is kept, its new reactions go out on the decision it applies,
 that response is not issued again (fork copies follow the same rule).
 
 **Counter-rush** (`counter_rush`, default on). A kill found by an event's kill think (robust: `KillResult.kill`;
-fragile kills within `dec-bound`'s slack when it lands) is held until a field verdict for that event says held
-(`VulnReport.safe`: the field plan and the opponent's remaining lattice, within the tolerance); it is sent on the
-next decision after that verdict applied, never before, and logged `kill <plan> counter-rush after opponent send at
-tick T` (T = the cluster's first spawn). Without a held verdict the field is re-checked at most every
-`latency_ticks`; the kill is dropped after `counter_rush_wait_s` (3 s). A kill found by a periodic think while the
-last event's verdict is not held (within `react_window_s`) waits the same way.
+fragile kills within `dec-bound`'s slack when it lands) is held until a verdict for that event says we
+**survive**: either the event's re-check is held (`VulnReport.safe`: the field plan and the opponent's remaining
+lattice, within the leak tolerance), or a **survival re-check** (coordinator, 2026-10-19: leaking is acceptable when
+it sets up a win) is: the same forks with the tolerance at our lives - `counter_rush_min_lives` (20) and no
+natural-leak allowance, so every judged plan must leave at least 20 lives; a death or an unresolved fork (a leak
+past the horizon) still fails it. It runs at once when the kill arrives without a held verdict, then at most every
+`latency_ticks`, and neither arms nor buys anything. The kill is sent on the next decision after that verdict
+applied, never before, and logged `kill <plan> counter-rush after opponent send at tick T (defence held|survives,
+worst case L lives left, margin 20)` (T = the cluster's first spawn; L = the fewest lives any judged fork leaves). It
+is dropped after `counter_rush_wait_s` (3 s). A kill found by a periodic think while the last event's verdict is not
+held (within `react_window_s`) waits the same way.
 
 **Leak tolerance** (`leak_tolerance_lives`, "from_round:lives"): 25 lives before round 10, 10 from 10, 4 from 13,
 0 from 22, plus the no-rush baseline's natural leaks, capped by lives - 1. The vulnerability finder arms the
@@ -596,21 +601,24 @@ goes out on that decision, nothing leaks; the round-18 MOAB: event 6 ticks after
 broken (12 lives > tolerance 4), a fix bought (an upgrade), no reaction available; the round-22 BFB + 2 x MOAB push
 (round 23): event 5 ticks after its first spawn, the field held (0 lives). Kill thinks ran on only 2 of 20 events
 (the meta base plan spends its cash: under `kill_min_cash` 300 at the others) and found no kill, so the match has no
-counter-rush; the counter-rush path is covered by `test_rush_reactions.py` (a round-6 board: the event's re-check
-fails, a fix is bought, the re-check 12 ticks later holds, the kill goes out one decision after that verdict applies,
-30 ticks after the event; and an undefended board where it is never sent). Modelled event latency 12 ticks = 200 ms:
+counter-rush; the counter-rush path is covered by `test_rush_reactions.py` (round-6 boards: the kill goes out one
+decision after the held or survival verdict applies, including a field over a zero leak tolerance that leaves
+far more than 20 lives; with 8 lives and no defence it is never sent; these numbers predate the survival rule,
+which changes no tick of the match above since it ran no counter-rush). Modelled event latency 12 ticks = 200 ms:
 above the 8-worker p50 of the event's thinks (44-169 ms), below their p90 (225-305 ms) and below in-process (p50
 159-683 ms).
 
 **Still timer-driven:** the threat and kill thinks between events (4 s / 3 s, skip signatures), the checkpoint
 evaluation (10 s), the arming between events. The reaction trigger is still the arming's RBE gate (half the
 smallest judged rush, at least 60 RBE), not the rush's price: a rush below the gate fires nothing until the event
-think's arming applies (12 ticks later), which then triggers at once on the window.
+think's arming applies (12 ticks later), which then triggers at once on the window. **Follow-up** (needs
+`vulnfinder.py`, owned by `dec-bound`): trigger on the rush's price too, with the forker's policy view carrying the
+waves' prices so forks and play stay identical.
 
 **Limits.** The modelled event latency (12 ticks = 0.2 s) is below the in-process wall time of an event's two
-thinks on later boards (see the table): in-process play is optimistic there, the pool is not. The rule "never
-counter-rush before a held verdict" also holds when the field verdict is a loss above the tolerance that we
-survive; whether a robust kill should go out then is open. An eco stream fires an event about once per payout.
+thinks on later boards (see the table): in-process play is optimistic there, the pool is not. The survival
+re-check judges the opponent's remaining lattice too, so on an undefended board it fails even when the field wave
+alone leaves enough lives. An eco stream fires an event about once per payout.
 
 ## 2. Modules
 

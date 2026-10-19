@@ -174,6 +174,10 @@ class SearchConfig:
     #: is verified held (never before); it waits at most ``counter_rush_wait_s`` for that verdict
     counter_rush: bool = True
     counter_rush_wait_s: float = 3.0
+    #: a counter-rush also goes out when the field is not held within the leak tolerance but a survival re-check
+    #: (tolerance = our lives - this) says every judged plan leaves us at least this many lives (a death or an
+    #: unresolved fork still blocks it). Coordinator, 2026-10-19: leaking is acceptable when it sets up a win
+    counter_rush_min_lives: int = 20
 
     # ---- planner: the eco/build line between threats (decision/planner.py) ----
     #: play the map's searched line (decision/plans/<map>.json; else the base strategy as a line) through

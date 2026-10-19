@@ -137,7 +137,8 @@ def _spot(side, tower, k=0):
     return side_spots(load_book(), "park", side)[tower][k]
 
 
-def _board(gd, rnd, *, my_cash, opp_cash, opp_lives=150, my_income=300.0, defended=True, opp_board="chip00"):
+def _board(gd, rnd, *, my_cash, opp_cash, opp_lives=150, my_income=300.0, defended=True, opp_board="chip00",
+           my_lives=150):
     from bloonsim.match import powers as mp
     from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state
 
@@ -157,7 +158,7 @@ def _board(gd, rnd, *, my_cash, opp_cash, opp_lives=150, my_income=300.0, defend
         theirs = [TowerSpec("Bloonchipper", x, y, (0, 0)), TowerSpec("MonkeyApprentice", wx, wy, (1,))]
     cfg = MatchConfig(map_name="park", loadouts=(Loadout(META), Loadout(META)), seed=1, core="cpp_full")
     sc = Scenario(config=cfg, round=rnd, time_into_round=0.0,
-                  players=(PlayerSpec(cash=my_cash, income=my_income, lives=150, towers=tuple(mine)),
+                  players=(PlayerSpec(cash=my_cash, income=my_income, lives=my_lives, towers=tuple(mine)),
                            PlayerSpec(cash=opp_cash, income=300.0, lives=opp_lives, towers=tuple(theirs))),
                   natural_waves="none")
     ms = build_state(sc, gd)
@@ -314,14 +315,14 @@ def test_kill_think_plans_on_the_cash_lowered_by_the_send(gd):
 
 
 @pytest.mark.needs_game_data
-def test_counter_rush_waits_for_the_hold(gd):
+def test_counter_rush_waits_for_the_verdict(gd):
     p, plan = _counter_run(gd)
-    # counter-rush: sent on a decision after a held field verdict for its event, never before
+    # counter-rush: sent on a decision after a held (or survive) field verdict for its event, never before
     sent = [o for o in p.orders if "counter-rush after opponent send" in o]
     assert sent, [o for o in p.orders if "counter" in o or "rush" in o]
     for o in sent:
         tick = int(o.split()[0][1:])
-        t_send = int(o.rsplit("tick ", 1)[1])
+        t_send = int(o.rsplit("tick ", 1)[1].split()[0])
         recs = [r for r in p.rush_events if r["first_tick"] == t_send and r.get("counter_tick") == tick]
         assert recs, (o, p.rush_events)
         held = [v for v in recs[0].get("vuln", []) if v["safe"] and v.get("applied") is not None]
@@ -329,20 +330,43 @@ def test_counter_rush_waits_for_the_hold(gd):
         assert recs[0]["kill_ready"] <= tick
 
 
-@pytest.mark.needs_game_data
-def test_no_counter_rush_while_the_field_is_not_held(gd):
-    """No defence and no leak tolerance: a kill the event finds waits for a held verdict (and is dropped without
-    one)."""
-    ms = _board(gd, 6, my_cash=2500.0, opp_cash=900.0, opp_lives=10, defended=False, opp_board="chip+wiz")
+def _no_tolerance(gd, my_lives, defended):
+    """No leak tolerance (and no fix buys within reach): the field is never held within the tolerance."""
+    ms = _board(gd, 6, my_cash=2500.0, opp_cash=900.0, opp_lives=10, defended=defended, opp_board="chip+wiz",
+                my_lives=my_lives)
     plan = _plan(gd, ms, 900.0)
     p, _ = _play(gd, ms, plan, preset(_COUNTER + ",leak_tolerance_lives=0:0,fix_candidates=1,fix_cash_payouts=0"),
                  seconds=6.0, event_kills_only=True)
+    return p, plan
+
+
+@pytest.mark.needs_game_data
+def test_counter_rush_over_tolerance_but_surviving(gd):
+    """The field loses more than the (zero) tolerance but leaves far more than ``counter_rush_min_lives``: the robust
+    kill goes out one decision after the survival verdict applies, with the lives margin in its reason."""
+    p, plan = _no_tolerance(gd, 150, True)
     rec = _first_event(p, plan)
-    assert rec["vuln"] and not any(v["safe"] for v in rec["vuln"]), rec  # never held
+    assert rec["vuln"][0]["mode"] == "hold" and not rec["vuln"][0]["safe"], rec  # not held within the tolerance
+    sent = [o for o in p.orders if "counter-rush after opponent send" in o]
+    assert sent and "defence survives, worst case" in sent[0] and "margin 20" in sent[0], sent
+    tick = int(sent[0].split()[0][1:])
+    surv = [v for v in rec["vuln"] if v["mode"] == "survive" and v["safe"]]
+    assert surv and surv[0]["applied"] < tick and surv[0]["lives_left"] >= 20, rec
+    assert not [v for v in rec["vuln"] if v["mode"] == "hold" and v["safe"]]  # it never became "held"
+    assert rec["counter_tick"] == tick and rec["counter_mode"] == "survives"
+
+
+@pytest.mark.needs_game_data
+def test_no_counter_rush_while_the_field_would_kill_us(gd):
+    """Eight lives left and an undefended field that takes them: no survival verdict, no kill (neither the event's
+    nor a periodic think's), the counter-rush is dropped."""
+    p, plan = _no_tolerance(gd, 8, False)
+    rec = _first_event(p, plan)
+    assert rec["vuln"] and not any(v["safe"] for v in rec["vuln"]), rec
+    assert any(v["mode"] == "survive" for v in rec["vuln"]), rec
     found = [o for o in p.orders if "counter-rush found" in o]
-    assert found and all("waiting for a held verdict" in o for o in found), found
+    assert found and all("waiting for a survive verdict" in o for o in found), found
     assert any("counter-rush dropped" in o for o in p.orders)
-    # no kill goes out while the rush on our field is not held: neither the event's nor a periodic think's
     assert not [o for o in p.orders if o.split()[2:3] == ["kill"]], [o for o in p.orders if "kill" in o]
 
 
