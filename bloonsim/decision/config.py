@@ -95,7 +95,8 @@ class SearchConfig:
     kill_finder_plans: int = 256  # lattice size after the prior ordering
     kill_finder_refine: int = 6  # forks spent refining the first robust kill downwards
     kill_finder_spacings: str = "allout,spaced:2"
-    kill_finder_reactions: str = "tower_boost,red_hot_spikes,sell_buy"
+    #: "income" (2026-10-19, dec-fixes): the defender spends its cash and income on upgrades while the rush crosses
+    kill_finder_reactions: str = "tower_boost,red_hot_spikes,sell_buy,income"
     kill_finder_robust: bool = True  # a kill must survive the reactions
     kill_finder_margin: float = 0.0  # the defender's lives x (1 + margin) in the forks
     kill_finder_prune: float = 0.25  # subset-of-a-failure pruning margin (< 0: off)

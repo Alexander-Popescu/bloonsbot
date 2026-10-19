@@ -168,7 +168,13 @@ def test_finds_known_lethal_rush(gd, map_name):
         print(f"{map_name} r{rnd}: finder {res.best.plan.key} ${res.best.cost:.0f} ({res.forks} forks); "
               f"lattice: {len(kills)} robust kills of {len(plans)}, cheapest "
               f"${min(v.plan.cost for v in kills.values()):.0f} ({ex.forks} forks)")
-        assert res.forks < ex.forks  # pruning and the early exit save forks
+        # pruning and the early exit save forks (against the exhaustive run with the same baseline and reaction
+        # reports: the frozen defender cap turns late kills into unresolved plans whose single reactions are run)
+        from dataclasses import replace
+
+        ex2 = find_kill(ms, 1, plans, replace(EXHAUSTIVE, baseline=True, report_reactions=True), gd=gd,
+                        attacker_cash=4000.0)
+        assert res.forks < ex2.forks, (res.forks, ex2.forks)
     assert found >= 1, f"{map_name}: no robust kill with 4000 $ at rounds 13/22"
 
 
@@ -267,6 +273,85 @@ def test_search_player_uses_the_finder_and_logs_the_trace(gd):
     legacy = run("legacy_kill,defence=0")
     assert [t for t in legacy.thinks if t.kind == "kill"] and not legacy.kill_trace
     assert not any("search_error" in o for o in legacy.orders), legacy.orders
+
+
+def test_frozen_defender_cap(gd):
+    """A kill fork whose death comes after the no-rush fork's first natural leak is not the rush's (the defender's
+    board is frozen in the fork while the real one keeps building): reported unresolved when the finder runs its
+    baseline (park r13 meta board: the frozen board leaks 60 lives to the natural rounds before 40 x Pink kills)."""
+    ms = boards(gd, "park")[13]
+    plans = sorted(_lattice(gd, ms, cash=2500.0, plans=40)[1], key=lambda p: (p.cost, p.key))[:3]
+    bud = dict(max_forks=200, refine_forks=0, stop_at_first_robust=False, prune_margin=None, cost_prune=False,
+               report_reactions=False)
+    raw = find_kill(ms, 1, plans, KillBudget(baseline=False, **bud), gd=gd, attacker_cash=2500.0)
+    cap = find_kill(ms, 1, plans, KillBudget(baseline=True, **bud), gd=gd, attacker_cash=2500.0)
+    _assert_native(cap)
+    assert cap.natural_leak is not None and raw.natural_leak is None
+    killed = {v.plan.key: v for v in raw.evaluated if v.kill}
+    late = [k for k, v in killed.items() if v.death_tick >= cap.natural_leak]
+    assert late, (cap.natural_leak, {k: v.death_tick for k, v in killed.items()})
+    by_key = {v.plan.key: v for v in cap.evaluated}
+    for k in late:
+        assert by_key[k].verdict == "unresolved" and "frozen defender" in by_key[k].note, by_key[k].as_dict()
+    for v in cap.evaluated:
+        if v.kill:
+            assert v.death_tick < cap.natural_leak
+
+
+@pytest.mark.slow
+def test_sent_kills_match_the_played_outcome(gd):
+    """Park, search vs meta, seed 1, to round 22 (``tools/bench_trigger.py match``): every robust kill the player
+    sends must kill in the played match when the match lasts past the fork's death tick (shifted by the order's
+    delay after the think). Before the frozen defender cap 3-4 kills went out at rounds 20-21, every send issued,
+    and meta finished on 150 lives (a single 1xZebraSpaced1 was a 150-life "kill": the frozen board's natural
+    leaks)."""
+    from bloonsim.decision.arena import loadout_towers, make_player
+    from bloonsim.decision.config import preset
+    from bloonsim.decision.player import SearchPlayer
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import Match
+    from bloonsim.match.runner import PlayerSlot, drive, start_players
+
+    p = SearchPlayer(preset("default"), gd=gd)
+    q = make_player("meta", gd)
+    cfg = MatchConfig(map_name="park", seed=1, max_round=22, core="cpp_full",
+                      loadouts=(Loadout(loadout_towers(p)), Loadout(loadout_towers(q))))
+    m = Match.new(cfg, gd)
+    p.bind_match(m, 0)
+    thinks: list = []
+    real = p._kill_finder_think
+
+    def spy(obs, belief, cash, gate=None):
+        res = real(obs, belief, cash, gate)
+        thinks.append((obs.tick, res))
+        return res
+
+    p._kill_finder_think = spy
+    slots = (PlayerSlot(p, 6), PlayerSlot(q, 6))
+    start_players(m, slots)
+    lives: list[tuple[int, int]] = []
+    while m.result is None:
+        drive(m, slots, 6)
+        lives.append((m.state.tick, int(m.state.players[1].lives)))
+    end = m.state.tick
+    checked = []
+    for o in p.orders:
+        w = o.split()
+        if w[2:3] != ["kill"] or w[3] in ("expired", "issued"):
+            continue
+        tick, key = int(w[0][1:]), w[3]
+        th = [(t, r) for t, r in thinks if t <= tick and r.best is not None and r.best.plan.key == key]
+        assert th, o
+        t, r = th[-1]
+        v = r.best
+        assert v.robust and v.verdict == "kill"
+        due = v.death_tick + (tick - t) + 600  # the sends left (tick - t) after the think; 10 s of slack
+        if due > end:
+            continue  # the match ended before the fork's death: nothing to compare
+        after = [lv for tk, lv in lives if tick <= tk <= due]
+        checked.append((o, min(after)))
+        assert min(after) <= 0 or (m.result.winner == 0), (o, v.as_dict(), min(after), r.natural_leak)
+    print("sent kills checked against the play:", checked, "kill gate", p.kill_gate_stats)
 
 
 @pytest.mark.slow
