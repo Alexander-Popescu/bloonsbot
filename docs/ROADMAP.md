@@ -562,6 +562,12 @@ and the estimator keeps 10 Hz while 20 actions are executed and verified. Observ
 are in place (`LIVE_CALIBRATION.md` 6b, `tools/record_frames.py`). Numbers: `docs/io/README.md`. Steps marked
 **(user)** are run by the user on the real client; agents prepare them and never send input to an online match.
 
+**Memory feed (user decision 2026-10-19, E8).** The live bot reads the game state from the client's memory and builds
+the Observation from it (`bloonsim/live/`, `docs/io/LIVE_MEMORY.md`). Screen perception (E0, E1's perception part,
+E3's perception input) is now a **fallback and cross-check** of that feed, never a second decision path; the
+actuator (E2) and the latency work (E6) stay. E3's opponent economy reads the memory Observation (cash / income as of
+the last net tick) instead of perceived spending.
+
 - [x] **E0 Perception to ≥ 0.9 on the synthetic bench** (merged from `live-e`). Bloons: recall 0.956, precision
   0.928, type 0.993 on the harder bench (`tests/screen/test_screen_bench.py` requires ≥ 0.92 / 0.9 / 0.95, 2x
   recall ≥ 0.9, detection CPU < 150 ms). Weak spots: White on the white path (0.65 recall), bloons under 30 %
@@ -600,6 +606,19 @@ are in place (`LIVE_CALIBRATION.md` 6b, `tools/record_frames.py`). Numbers: `doc
 - [ ] **E5 Private match vs own second account (user).** Done when: a full private match is played and recorded (A1
   tooling) and the trace is diffed against the bot's own predictions. Depends on: E3, E4, B4a. This is the step
   before any online play.
+- [~] **E8 Memory feed** (branch `live-memory`, offline half done; `docs/io/LIVE_MEMORY.md`). One importer
+  (`bloonsim/live/importer.py`: recorder snapshot -> engine `MatchState`, with synthesised SEND_STARTED and other
+  events, tick renumbering, upgrade order) and the engine's own `build_observation` on it under
+  `VisibilityConfig.memory()`; the finders fork from the same state (`Importer.fork`). Equality gate against the
+  spectator replay of every recorded trace: zero builder mismatches (7 traces: 3 Battles TV, 2 Sandbox, 2 Training;
+  40438 observations, both players, every 6th tick); fork projection digest equal
+  to the replay's at every sampled tick (explained differences masked: the replay's own divergence); the fork loses
+  projectiles, non-Camo/Regen statuses and engine-internal bloon data. Feed: `MemoryFeed` over the growing recorder
+  file, `ReplayFeed` in real time; per-tick delivery 15.6 ms p50 / 22 ms p90 end to end (age 0-2 ticks), the
+  recorder's file channel adds 0.5-1.5 s. Done when: (user) the read-only validation session of LIVE_MEMORY.md §7
+  passes on a Training match, and the recorder gaps that block live play are closed by the user's decision: the
+  recorder staying armed in matchmaking (dormant today), a low-latency channel (shared-memory ring), the net-tick
+  and round-ended hooks. Depends on: the user's session; B4b for `latency_s` (measured mirror lag).
 
 ## Why this order
 

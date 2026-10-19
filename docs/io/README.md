@@ -11,6 +11,12 @@ Everything has been built and tested **offline**, on synthetic frames drawn by t
 art. Nothing has been run against the real client yet. [LIVE_CALIBRATION.md](LIVE_CALIBRATION.md) is the runbook
 for the first live steps.
 
+**Role since 2026-10-19 (user decision):** the live bot reads the game state from the client's memory
+(`bloonsim/live/`, [LIVE_MEMORY.md](LIVE_MEMORY.md)): the memory feed builds the decision layer's Observation. Screen
+*reading* is a cross-check of that feed only, never a second decision path; the actuator (clicks, verification
+against the next Observations) is still this layer's. `bloonsim.live.feed.MemoryFeed` offers the same loop interface
+as `ObservationPipeline` (`step()`, `FreshnessLog`, `slot_kwargs()`), so `LiveLoop` runs on either.
+
 ## Modules
 
 | module | role |
