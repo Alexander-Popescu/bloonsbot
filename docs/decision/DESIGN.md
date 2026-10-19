@@ -1134,4 +1134,49 @@ priors group of the documented shape.
 
 ### 9.5 Planner results with the lenient default
 
-RESULTS_PLACEHOLDER
+Same procedure and seeds as 8.3 (seed 1, plain line `--no-reserve`, workers 8 on a shared machine), default
+evaluation config (`cash_source="model"`, `cash_preset="lenient"`, `leak_tolerance="table"`, harness fix of 8.2):
+`search park,the_rift --generations 6 --pop 8 --n-steps 3` (98 evaluations, 438 s), then `--wide --generations 8
+--pop 8 --start-from <narrow>` (130 evaluations, 549 s; 13-14 lines/min). Stored: `meta+park+g8`, `meta+the_rift+g6`
+(the 2026-10-18 lines' evaluation is in `meta.previous`).
+
+| Map | Line | Broken / violation | Eco advantage | Lives within tolerance |
+|---|---|---|---|---|
+| park | meta (start) | 4 / 11 | +579 | 49 |
+| park | narrow best | 2 / 9 | +1112 | 75 |
+| park | **wide best (stored)** | **2 / 4** | -765 | 78 |
+| the_rift | meta (start) | 6 / 19 | +2118 | 48 |
+| the_rift | narrow best | 3 / 154 (r18 death) | +753 | 71 |
+| the_rift | **wide best (stored)** | **0 / 0: feasible** | +267 | 56 |
+
+park (`meta+park+g8`): eco from round 0 at >= 4 eco per dollar, off in rounds 12-14, back from 15; the wide step
+traded 1877 of eco advantage for violation 9 -> 4 (the key ranks the violation first). the_rift (`meta+the_rift+g6`):
+Bloonchipper a round later, eco keeps $800 from round 12, off in 20-21: **the first feasible stored line** -- every
+checkpoint holds against the lenient adversary, the worst loss 19 lives at round 8 (tolerance 35).
+
+Lives lost / tolerance per checkpoint (worst plan under the armed set; B = broken), the same lines under the three
+rule sets (all with the harness fix; the old-rules columns are what the 2026-10-18 lines were searched against, their
+recorded numbers predate the fix):
+
+| Line | Rules | 4 | 8 | 10 | 12 | 13 | 15 | 18 | 20 | 22 | Broken / viol. | Eco adv. |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| park meta | old default (2-round bank, 10 %) | 16/15B | 21/18B | 38/31B | 41/31B | 24/15B | 42/32B | 26/23B | 54/36B | dead | 9 / 200 | +579 |
+| park meta | old rules (bound at the cp, 10 %) | 16/15B | 17/15B | 12/18 | 10/15 | 24/15B | 4/15B | 26/23B | 0/15 | 0/29 | 5 / 8 | +579 |
+| park meta | **new default** | 27/35 | 37/35B | 12/18 | 10/15 | 9/5B | 4/5B | 15/11B | 0/5 | 0/4 | 4 / 11 | +579 |
+| park 2026-10-18 | new default | 25/35 | 39/35B | 15/18 | 0/15 | 9/5B | 0/5 | 0/5 | 0/5 | 4/0B | 3 / 11 | -334 |
+| park stored | old default | 16/15B | 21/18B | 37/33B | 35/31B | 20/15B | 130/15B | 14/15 | 40/37B | dead | 8 / 280 | -765 |
+| park stored | **new default** | 34/35 | 17/35 | 17/18 | 5/15 | 10/5B | 0/5 | 5/5 | 6/5B | 0/6 | **2 / 4** | -765 |
+| the_rift meta | old default | 8/15 | 23/18B | 36/35B | 43/33B | 38/33B | 41/31B | 25/21B | 38/33B | dead | 8 / 169 | +2118 |
+| the_rift meta | old rules | 8/15 | 5/15 | 13/18 | 18/15B | 35/33B | 18/15B | 26/21B | 45/33B | 39/31B | 6 / 26 | +2118 |
+| the_rift meta | **new default** | 30/35 | 5/35 | 13/18 | 18/15B | 22/14B | 8/5B | 18/11B | 18/5B | 5/4B | 6 / 19 | +2118 |
+| the_rift 2026-10-18 | new default | 30/35 | 5/35 | 12/18 | 20/15B | 15/5B | 0/5B | 0/5B | 10/5B | 12/4B | 6 / 24 | -1587 |
+| the_rift stored | old default | 20/15B | 19/18B | 39/35B | 42/33B | 17/15B | 26/15B | 0/15 | 38/35B | dead | 8 / 170 | +267 |
+| the_rift stored | **new default** | 16/35 | 19/35 | 16/18 | 0/15 | 0/5 | 0/5 | 0/5 | 0/5 | 5/8 | **0 / 0** | +267 |
+
+(Tolerance = the table value + the no-rush baseline's natural leaks; "0/5B" = broken by an unresolved fork; "dead" =
+the projected ZOMG / BFB rush at round 22 kills.) Against the old two-round bank every line still breaks 8-9
+checkpoints and dies at round 22: that bound is what made the constraint infeasible. The eco advantage is the
+deterministic mean over the adversary and eco trajectories (one seed): the stored lines buy their holds with eco
+against the eco-greedy opponent (park -1958 there, the_rift -1710) while gaining against meta (+428, +2244).
+
+INCOME_PLACEHOLDER
