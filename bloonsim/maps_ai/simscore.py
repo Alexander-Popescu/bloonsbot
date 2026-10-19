@@ -78,7 +78,6 @@ import json
 import math
 import os
 import sys
-import time
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
@@ -180,7 +179,6 @@ class ProbeResult:
     bought: int
     rejected: int
     ticks: int  # ticks simulated
-    wall_s: float = 0.0
     error: str = ""
 
 
@@ -222,7 +220,6 @@ def run_probe(gd: "GameData", job: ProbeJob) -> ProbeResult:
     from bloonsim.fast.rollout import Rollout
     from bloonsim.match.actions import SendBloons
 
-    t_wall = time.perf_counter()
     probe = PROBES[job.probe]
     variants = _sends(gd, probe)
     rbe_sent = int(sum(int(v.rbe) for v in variants))
@@ -277,7 +274,7 @@ def run_probe(gd: "GameData", job: ProbeJob) -> ProbeResult:
                        leaks=int(st.get("leaks", 0)),
                        clear_ticks=int((cleared_at if cleared_at is not None else r.tick) - t0),
                        cleared=cleared_at is not None, bought=bought, rejected=rejected, ticks=int(r.tick - start),
-                       wall_s=round(time.perf_counter() - t_wall, 4), error=error)
+                       error=error)
 
 
 # =====================================================================================================
@@ -550,9 +547,7 @@ def compare(gd: "GameData", maps: Sequence[str], towers: Mapping[str, tuple[int,
         jobs += stage_jobs(m, side, tower, seq, [c[0] for c in cand], pr)[1]
     log(f"simscore compare: {len(plan)} stages, {len(base_jobs)} baseline + {len(jobs)} spot forks, "
         f"{workers} workers")
-    t0 = time.perf_counter()
     res = run_jobs(gd, base_jobs + jobs, workers)
-    wall = time.perf_counter() - t0
     base = dict(zip(base_keys, res[:len(base_jobs)]))
     spot_res = res[len(base_jobs):]
     out_rows = []
@@ -585,7 +580,7 @@ def compare(gd: "GameData", maps: Sequence[str], towers: Mapping[str, tuple[int,
             "probes": {n: asdict(p) for n, p in PROBES.items()},
             "baselines": {f"{m}/{s}/{p}": {"lives_lost": r.lives_lost, "rbe_sent": r.rbe_sent,
                                            "clear_ticks": r.clear_ticks} for (m, s, p), r in base.items()},
-            "forks": len(res), "ticks": ticks, "wall_s": round(wall, 1), "workers": workers, "rows": out_rows}
+            "forks": len(res), "ticks": ticks, "workers": workers, "rows": out_rows}
 
 
 def sim_picks(gd: "GameData", maps: Sequence[str], towers: Mapping[str, Sequence[tuple[int, ...]]],
@@ -714,10 +709,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     a = ap.parse_args(list(sys.argv[1:] if argv is None else argv))
     gd = load_game_data()
     if a.cmd == "score":
-        t0 = time.perf_counter()
         st = score_spots(gd, a.map_name, a.side, a.tower, tuple(int(ch) for ch in a.seq), a.targeting, a.k,
                          workers=a.workers)
-        print(f"{st.forks} forks, {st.ticks} ticks, {time.perf_counter() - t0:.1f} s")
+        print(f"{st.forks} forks, {st.ticks} ticks")
         for i, sp in enumerate(st.spots):
             pr = " ".join(f"{n}:{r.lives_lost}/{r.clear_ticks}" for n, r in sp.results.items())
             print(f"{i + 1:2d} {sp.spot} score {sp.score:.4f} cov {sp.coverage:.1f} {sp.tags} {pr}")
@@ -728,7 +722,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     summary = compare(gd, [m for m in a.maps.split(",") if m], towers, a.k, a.workers)
     md = markdown_table(summary)
     print(md)
-    print(f"forks {summary['forks']}, ticks {summary['ticks']}, wall {summary['wall_s']} s, workers {a.workers}")
+    print(f"forks {summary['forks']}, ticks {summary['ticks']}, workers {a.workers}")
     if a.out:
         write_summary(a.out, summary)
     if a.md:

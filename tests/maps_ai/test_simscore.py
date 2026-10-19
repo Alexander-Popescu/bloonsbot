@@ -21,8 +21,8 @@ from bloonsim.maps_ai import simscore as ss
 pytestmark = pytest.mark.needs_game_data
 
 
-def _key(r: ss.ProbeResult) -> tuple:
-    return replace(r, wall_s=0.0)
+def _key(r: ss.ProbeResult) -> ss.ProbeResult:
+    return r  # every field is simulated (no wall clock in the scorer)
 
 
 def test_probe_set_and_moab_gate():
