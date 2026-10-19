@@ -323,14 +323,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             for s in self.cfg.build[:4]:
                 if s.kind == "place":
                     self._choose_spot(obs, s)
-        if self._match is not None and getattr(self._match, "state", None) is not None:
-            try:
-                warm_caches(self._match.state, gd)
-            except Exception as e:  # noqa: BLE001 - a cache warm-up never stops the match
-                self._note(f"warm_up: {type(e).__name__}: {e}")
         if self._match is not None and getattr(self._match, "state", None) is not None and self.model is not None:
             try:
-                belief = self._belief("kill")
+                belief = self._belief("kill")  # the scrubbed belief state (B4a: never the match's own state)
+                warm_caches(belief, gd)
                 lattice_for_state(belief, obs.player, gd, cash=float(obs.me.cash or 0.0),
                                   income=float(obs.me.income or 0.0), spacing_options=self.scfg.kill_finder_spacings,
                                   horizon_s=self.scfg.kill_horizon_s,

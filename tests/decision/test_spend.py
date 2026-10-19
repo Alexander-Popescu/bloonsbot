@@ -202,3 +202,14 @@ def test_no_kill_hold_without_a_survival_verdict(gd, monkeypatch):
     p._spend(obs, [], [])
     assert p._kill_hold is None and p.spend_stats["kill_hold_dropped"] == 1 and p.spend_stats["kill_held"] == 0
     assert not any(r["held"] for r in p.spend_trace)
+
+
+@pytest.mark.needs_game_data
+def test_warm_up_fills_caches_and_changes_no_decision_state(gd):
+    """warm_up (a live runner, before the match clock): the spot planner's coverage tables for the loadout's towers
+    are built; no order, no think timer, no need, no note."""
+    p, ms, obs = _setup(gd, 6, 600.0)
+    before = (list(p.orders), p._next_think, p._need, dict(p.spend_stats))
+    p.warm_up(obs)
+    assert (list(p.orders), p._next_think, p._need, dict(p.spend_stats)) == before
+    assert p.planner is not None and len(p.planner._cov) >= 1 and p.planner._min_dist is not None
