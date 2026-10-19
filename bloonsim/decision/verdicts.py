@@ -41,12 +41,13 @@ track is a hard field of threats only; a send of ours toward them is a hard fiel
 
 **The anytime loop** (:meth:`VerdictCache.select_tasks`, :meth:`VerdictCache.run_tasks`), each decision tick without a
 rush event, in priority order: (1) re-validate the threat *head* (the freshest verdict of the worst class under the
-armed reaction set; after a hard change dropped it, its plan again); (2) re-validate an actionable kill (robust)
-until it is sent; (3) unverified plans: the kill lattice's first ``kill_top`` plans in the kill finder's prior order
-that the kill gate's known-failure memory (``killfinder.KillGate``, shared with the kill thinks: the loop records its
-non-kills there) does not already name, then the opponent's plans (ordered by the dataset prior
-``OpponentPriors.p_rush`` of their bloon family when present, else by cost, strongest first); (4) under a hole, the
-failing class's other plans, oldest first; (5) the stalest verdict of either kind (round-robin by age). A task is
+armed reaction set; after a hard change dropped it, its plan again); (2) one kill task while the kill question is
+open: an actionable (robust) kill until it is sent, else the first of the kill lattice's first ``kill_top`` plans in
+the kill finder's prior order that is not cached and that the kill gate's known-failure memory
+(``killfinder.KillGate``, shared with the kill thinks: the loop records its non-kills there) does not name, else the
+stalest kill verdict; (3) unverified opponent plans (ordered by the dataset prior ``OpponentPriors.p_rush`` of their
+bloon family when present, else by cost, strongest first); (4) under a hole, the failing class's other plans, oldest
+first; (5) the stalest verdict of either kind (round-robin by age). A task is
 started only while the tick's budget (``tick_forks`` forks, ``tick_ticks`` simulated ticks) has room; once started it
 completes its verdict (the robust re-check of a kill, one escalation of an unresolved fork), which may overshoot the
 budget by those forks. Results apply ``tick_latency_ticks`` later (virtual latency, as every think); meanwhile the
@@ -344,6 +345,15 @@ def _parts(lat: "Lattice", plan: "RushPlan") -> tuple | None:
     if mode not in lat.modes or float(plan.cost) > float(lat.avail) + 1e-6:
         return None
     return comp, shares, sp_i, sp, mode
+
+
+def schedule_key(plan: "RushPlan") -> tuple:
+    """A plan's schedule relative to the tick it was planned on: purchase ticks, wave starts and pops, first spawn,
+    boost tick (the dependency of a verdict on the sender's exact cash and payouts)."""
+    t0 = int(plan.tick0)
+    return (tuple(int(t) - t0 for t in plan.purchase_ticks), tuple(int(t) - t0 for t in plan.wave_starts),
+            tuple(int(t) - t0 for t in plan.wave_pops), int(plan.first_spawn_tick) - t0,
+            None if plan.boost_tick is None else int(plan.boost_tick) - t0)
 
 
 def fits(lat: "Lattice", plan: "RushPlan") -> bool:
@@ -720,22 +730,40 @@ class VerdictCache:
             return True
 
         # the remaining tasks in priority order, generated lazily (each one rebuilt only when it is reached)
-        def rest() -> Iterable[tuple[str, "RushPlan", str]]:
-            kv = self.valid(KILL) if st.kill_ok else []
-            under = self.threats_under(st.set_key, st.gate, st.monotone) if st.threat_ok else []
-            # (2) an actionable kill (robust, or not yet re-checked): re-validated every tick until it is sent; a
-            # fragile kill is not actionable and goes to the round-robin like a failure
+        def kill_cands(kv: list[Verdict]) -> Iterable[tuple[str, "RushPlan", str]]:
+            """The kill tasks in order: an actionable kill (robust, or not yet re-checked: re-validated every tick
+            until it is sent), the lattice's first ``kill_top`` plans in prior order not known to fail (the kill
+            gate's memory) and not cached, the stalest kill verdict (a fragile kill is not actionable: it is in
+            this round-robin like a failure; the lattice's top plans first among equal ages), and with no kill
+            verdict cached at all (a hard change dropped what the kill gate still remembers as failures) the gate's
+            known failures in prior order, so the kill question keeps a fresh answer."""
             for v in sorted((v for v in kv if v.verdict in ("robust", "kill")),
                             key=lambda v: (KILLS.index(v.verdict), float(v.plan.cost), v.plan_key)):
                 yield KILL, v.plan, "kill-reval"
-            # (3) unverified plans: kill plans in prior order among the lattice's first ``kill_top`` not known to
-            # fail (the kill gate's memory), then the opponent's plans most likely first
-            if st.kill_ok:
-                have = {v.plan_key for v in kv}
-                fresh = [p for p in st.kill_plans if not (st.known_fail is not None and st.known_fail(p))]
-                for p in fresh[: max(1, st.kill_top)]:
-                    if p.key not in have:
-                        yield KILL, p, "kill-new"
+            have = {v.plan_key for v in kv}
+            fresh = [p for p in st.kill_plans if not (st.known_fail is not None and st.known_fail(p))]
+            for p in fresh[: max(1, st.kill_top)]:
+                if p.key not in have:
+                    yield KILL, p, "kill-new"
+            top = {p.key for p in st.kill_plans[: max(1, st.kill_top)]}
+            for v in sorted((v for v in kv if v.verdict not in ("robust", "kill")),
+                            key=lambda v: (v.tick, v.plan_key not in top, v.plan_key)):
+                yield KILL, v.plan, "kill-stale"
+            if not kv:
+                for p in st.kill_plans[: max(1, st.kill_top)]:
+                    yield KILL, p, "kill-known"
+
+        # the remaining tasks in priority order, generated lazily (each one rebuilt only when it is reached)
+        def rest() -> Iterable[tuple[str, "RushPlan", str]]:
+            kv = self.valid(KILL) if st.kill_ok else []
+            under = self.threats_under(st.set_key, st.gate, st.monotone) if st.threat_ok else []
+            # (2) one kill task every tick while the kill question is open (its answer stays one decision old)
+            kc = iter(kill_cands(kv)) if st.kill_ok else iter(())
+            for item in kc:
+                yield item
+                if (KILL, (item[1].key,)) in taken:
+                    break
+            # (3) unverified opponent plans, most likely first
             if st.threat_ok:
                 have_t = {v.plan_key for v in under}
                 for p in st.threat_plans:
@@ -749,17 +777,14 @@ class VerdictCache:
                                 key=lambda v: (v.tick, v.plan_key)):
                     yield THREAT, v.plan, "threat-class"
             # (5) the stalest verdict of either kind (round-robin by age; the kill lattice's top plans first among
-            # equal ages); with no kill verdict cached at all (a hard change dropped what the kill gate still
-            # remembers as failures), the gate's known failures in prior order keep the kill question answered
+            # equal ages), then whatever kill task is left
             top = {p.key for p in st.kill_plans[: max(1, st.kill_top)]}
             stale = [(v.tick, 0 if v.plan_key in top else 1, KILL, v.plan_key, v.plan) for v in kv
                      if v.verdict not in ("robust", "kill")]
             stale += [(v.tick, 0, THREAT, v.plan_key, v.plan) for v in under]
             for _t, _o, kind, _k, plan in sorted(stale, key=lambda x: x[:4]):
                 yield kind, plan, ("kill-stale" if kind == KILL else "threat-stale")
-            if st.kill_ok and not kv:
-                for p in st.kill_plans[: max(1, st.kill_top)]:
-                    yield KILL, p, "kill-known"
+            yield from kc
 
         for kind, plan, why in rest():
             if len(out) >= self.max_tasks:
@@ -772,11 +797,16 @@ class VerdictCache:
 
     def sweep(self, st: LoopState) -> int:
         """Drop the verdicts whose plan no longer fits the current lattice (our cash for kills, the opponent's cash
-        estimate for threats: :func:`fits`), so the player never reads a verdict on a plan that cannot be sent."""
+        estimate for threats: :func:`fits`), so the player never reads a verdict on a plan that cannot be sent. (A
+        stricter rule, dropping a verdict whose plan rebuilt now has another relative schedule, was measured on the B3
+        boards: it dropped 70-111 threat verdicts per board, cut the threat head's coverage to 51-70 % and removed
+        none of the cached-vs-fresh mismatches; DESIGN "Verdict cache and the anytime loop".)"""
         n = 0
         for (kind, key), v in list(self.entries.items()):
             lat = st.kill_lat if kind == KILL else st.threat_lat
-            if lat is not None and not fits(lat, v.plan):
+            if lat is None:
+                continue
+            if not fits(lat, v.plan):
                 self.drop(kind, key)
                 n += 1
         return n

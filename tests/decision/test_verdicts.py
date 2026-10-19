@@ -233,7 +233,8 @@ def _loop(gd, ms, params, klat, tlat, executor, ticks=8):
         st = LoopState(now=int(ms.tick), kill_ok=True, threat_ok=True, kill_plans=kplans, threat_plans=tplans,
                        kill_lat=klat, threat_lat=tlat, set_key="none", gate=60, kill_top=3)
         tasks = vc.select_tasks(st)
-        vc.run_tasks(tasks, state=ms, params=params, sigs=sigs, max_forks=2, max_ticks=None, executor=executor)
+        # three forks: the threat head and one kill task take two every tick while the kill question is open
+        vc.run_tasks(tasks, state=ms, params=params, sigs=sigs, max_forks=3, max_ticks=None, executor=executor)
         st.now = int(ms.tick) + 6
         cov.append(vc.coverage(st))
     return vc, cov
