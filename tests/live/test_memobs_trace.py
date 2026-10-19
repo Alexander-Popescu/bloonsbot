@@ -71,6 +71,22 @@ def _sim_importer(gd, match):
     return ex, Importer(ctx)
 
 
+def _export(match, path, ticks, chunk_bytes=16384):
+    """``trace.sim_export.export_match`` with small zlib chunks (the recorder flushes about once per second)."""
+    from bloonsim.trace.sim_export import SimExporter, install_dead_task_recorder
+    from bloonsim.trace.writer import TraceWriter
+
+    ex = SimExporter(match.gd, dead=install_dead_task_recorder(match))
+    with TraceWriter(path, header_extra={"match": {"index": 0, "local_slot": 0, "spectating": False,
+                                                   "source": "bloonsim"}}, chunk_bytes=chunk_bytes) as w:
+        w.records(ex.header_records(match.state))
+        for _ in range(ticks):
+            match.step()
+            for slot in (0, 1):
+                w.records(ex.frame_records(match.state, slot))
+    return path
+
+
 #: fields the sim-sourced snapshot cannot reproduce by construction (see live.gate.DOCUMENTED)
 SIM_DOCUMENTED = ("opponent.cash", "opponent.income", "action_results", "my_board.collectables",
                   "opponent_board.collectables", "opponent_board.incoming_sends", "round_phase", "time",
@@ -264,10 +280,9 @@ def test_fork_steps_like_a_match(gd):
 def test_growing_reader_matches_the_whole_file(gd, tmp_path):
     from bloonsim.live.feed import GrowingTraceReader
     from bloonsim.trace.reader import Trace
-    from bloonsim.trace.sim_export import export_match
 
     m = _match(gd)
-    src = export_match(m, tmp_path / "src.btrace", 240)
+    src = _export(m, tmp_path / "src.btrace", 240)
     data = src.read_bytes()
     dst = tmp_path / "live.btrace"
     rd = GrowingTraceReader(dst)
@@ -281,15 +296,36 @@ def test_growing_reader_matches_the_whole_file(gd, tmp_path):
     assert all(s.complete for s in got)
 
 
+def test_memory_feed_over_the_growing_file(gd, tmp_path):
+    """MemoryFeed imports every new snapshot in order and observes the newest; a step with nothing new times out."""
+    from bloonsim.live.feed import GrowingTraceReader, MemoryFeed
+    from bloonsim.screen.live import FreshnessLog
+
+    m = _match(gd)
+    src = _export(_match(gd), tmp_path / "src.btrace", 180)
+    data = src.read_bytes()
+    dst = tmp_path / "live.btrace"
+    dst.write_bytes(data[: len(data) // 2])
+    _ex, imp = _sim_importer(gd, m)
+    feed = MemoryFeed(GrowingTraceReader(dst), imp, 0, freshness=FreshnessLog(every=0))
+    s1 = feed.step(timeout=1.0)
+    dst.write_bytes(data)
+    s2 = feed.step(timeout=1.0)
+    assert s2.observation.tick > s1.observation.tick
+    assert feed.snapshots == 180 and imp.n == 180
+    assert s2.estimate.snapshot.tick == s2.observation.tick - 1
+    with pytest.raises(TimeoutError):
+        feed.step(timeout=0.05)
+
+
 def test_replay_feed_steps_and_logs(gd, tmp_path):
     from bloonsim.live.feed import ReplayFeed
     from bloonsim.live.importer import snapshots_of
     from bloonsim.screen.live import FreshnessLog
     from bloonsim.trace.reader import Trace
-    from bloonsim.trace.sim_export import export_match
 
     m = _match(gd)
-    src = export_match(_match(gd), tmp_path / "src.btrace", 300)
+    src = _export(_match(gd), tmp_path / "src.btrace", 300)
     ex, imp = _sim_importer(gd, m)
     imp.ctx.offset = 0  # an export's frame tick is state.tick - 1, like the recorder's
     feed = ReplayFeed(snapshots_of(Trace.open(src).frames()), imp, 0, speed=20.0, freshness=FreshnessLog(every=0))

@@ -294,7 +294,12 @@ class Importer:
         from bloonsim.engine.phases import StepContext
 
         if self.aligner is not None:
+            before = self.aligner.offset
             self.aligner.feed(snap)
+            if before is not None and self.aligner.offset != before:
+                # the round-1 alignment replaced the income-timer estimate (Training delays round 1: 2 -> 552 on
+                # btdb_20261017_163257; equal in a match whose round 1 starts on the standard timer)
+                self.ctx.notes.append(f"tick offset {before} -> {self.aligner.offset} at frame {snap.tick}")
         ms = self.ms
         T = self.engine_tick(snap.tick)
         ms.tick = T
@@ -587,6 +592,15 @@ class Importer:
                 t.flags["rotation_deg"] = f32(float(ang) % 360.0)
         bl = side.bloons
         alive_ids = set(bl.id[: bl.n].tolist()) if bl.n else set()
+        recorded = {int(w["slot"]) for w in rec.get("weapons", ())}
+        if recorded:
+            # a slot the game emptied (CWeaponSlot::RemoveWeapon: Temple sacrifice) has no weapon record: the engine
+            # keeps it empty too (TowerState.flags["removed_slots"], engine.towers._sync_weapons)
+            gone = [i for i, ws in enumerate(t.weapons) if ws is not None and i not in recorded]
+            if gone:
+                for i in gone:
+                    t.weapons[i] = None
+                t.flags["removed_slots"] = tuple(sorted(set(t.flags.get("removed_slots") or ()) | set(gone)))
         for w in rec.get("weapons", ()):
             slot = int(w["slot"])
             if slot >= len(t.weapons) or t.weapons[slot] is None:
@@ -777,6 +791,9 @@ class Importer:
                         continue
                     tname = names.tower(int(t["type"]))
                     o = old.get(gid)
+                    tw0 = self.ms.sides[s].towers.get(sid)
+                    if tw0 is not None and tw0.kind == "subtower":
+                        continue  # made by a CreateTower task: the engine emits no TOWER_PLACED for it
                     if o is None:
                         x, y = self.ctx.xy(s, float(t["x"]), float(t["y"]))
                         self._emit("tower_placed", et, s, s, {"tower_id": sid, "type": tname, "x": x, "y": y,
@@ -794,7 +811,8 @@ class Importer:
                         self._emit("targeting_changed", et, s, s, {"tower_id": sid,
                                                                    "mode": _MODE_BY_FLAG.get(int(t["target_mode"]))})
                 for gid, o in old.items():
-                    if gid not in new and gid in self.removed_ids[s]:
+                    if gid not in new and gid in self.removed_ids[s] and not self._is_subtower(
+                            names.tower(int(o["type"])), o):
                         value = int(math.trunc(f32(f32(float(o["spent"])) * f32(float(gd.rules.sell_price_modifier)))))
                         self._emit("tower_sold", et, s, s, {"tower_id": self.removed_ids[s][gid],
                                                             "type": names.tower(int(o["type"])), "value": value})

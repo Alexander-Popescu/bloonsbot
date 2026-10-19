@@ -183,6 +183,12 @@ RECORDER_GAPS: tuple[RecorderGap, ...] = (
         "uncompressed records of both slots, a seq counter written last) or flush every tick with zlevel 0.",
         "MemoryFeed reads the growing file incrementally (complete chunks only)"),
     RecorderGap(
+        "wall-clock stamp per frame",
+        "exact Observation age (t_capture_start of MemoryFeed)",
+        "frame record: append mach_absolute_time() (u64, converted with mach_timebase_info) taken right after the "
+        "slot's FixedProcess returned.",
+        "MemoryFeed anchors the game clock to the best-delivered tick (a lower bound of the delivery delay)"),
+    RecorderGap(
         "net-tick arrival",
         "age_ticks of the opponent's cash / income (NET_SYNCED); exact synced value",
         "hook CGameScreen::HandleGameNetTick (@0x1004dc122, called per CGameNetTickMessage): record the message's "
@@ -196,8 +202,8 @@ RECORDER_GAPS: tuple[RecorderGap, ...] = (
     RecorderGap(
         "natural wave runtimes",
         "fork: natural spawns of the current round",
-        "for each CRound wave of rm (+0x30 natural round object): count, interval, timer (like the sent 'wave' "
-        "record, queue = 2).",
+        "for each CBloonWave of the current CRound held by the CRoundManager (offset to be located with "
+        "gen_layout.py, as RM_SENT was): count, interval, timer, like the sent 'wave' record with a new queue value.",
         "rebuilt from the round file at the round's age (exact while no spawn modifier is active)"),
     RecorderGap(
         "bloon natural / sent flag and regrow state",

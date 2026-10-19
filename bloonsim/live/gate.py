@@ -77,6 +77,17 @@ MIRROR_DOCUMENTED: dict[str, str] = {
                       "f32/f64 sums drift apart by ~1e-4 s per minute",
 }
 
+#: documented in a Sandbox trace only (not the bot's mode; the sim's Sandbox is a comparison aid, MatchConfig.sandbox)
+SANDBOX_DOCUMENTED: dict[str, str] = {
+    "events.lives_lost": "Sandbox lives stop at 0 without ending the game: every further leak emits LIVES_LOST in the "
+                         "sim, while the client's lives stay at 0 (no change for the importer to see; trace "
+                         "btdb_20261017_030424 slot 1: 7 changes, the last 130 -> 0 at tick 3427)",
+    "events.round_started": "Sandbox rounds start per field from the HUD button (SandboxStartRound inputs); a "
+                            "restart of the same round number is not a rise the importer can see",
+    "events.targeting_changed": "the trace-derived inputs carry a SetTargeting for a mode an upgrade set; the engine "
+                                "emits TARGETING_CHANGED for it, the client's mode only changed with the upgrade",
+}
+
 #: documented when the trace records no aircraft (format v1-v3): the importer keeps the engine-created aircraft at
 #: their spawn point (only v4 aircraft records carry their position / facing)
 NO_AIRCRAFT_DOCUMENTED = ("my_board.aircraft", "opponent_board.aircraft")
@@ -252,6 +263,7 @@ class GateReport:
     obs_ms: list[float] = field(default_factory=list)
     skipped_towers: list[str] = field(default_factory=list)
     first_sim_divergence: int | None = None
+    net_ages: list[float] = field(default_factory=list)  # opponent cash age (ticks since the last detected net tick)
 
     @property
     def builder_mismatches(self) -> int:
@@ -270,6 +282,8 @@ class GateReport:
                 "first_sim_divergence": self.first_sim_divergence,
                 "import_ms": {"p50": q(self.import_ms, 0.5), "p90": q(self.import_ms, 0.9), "max": q(self.import_ms, 1)},
                 "observation_ms": {"p50": q(self.obs_ms, 0.5), "p90": q(self.obs_ms, 0.9), "max": q(self.obs_ms, 1)},
+                "opponent_cash_age_ticks": {"p50": q(self.net_ages, 0.5), "p90": q(self.net_ages, 0.9),
+                                            "max": q(self.net_ages, 1)},
                 "skipped_towers": self.skipped_towers,
                 "fields": {k: dataclasses.asdict(v) for k, v in sorted(self.fields.items())
                            if v.builder or v.sim or v.documented}}
@@ -279,7 +293,8 @@ class GateReport:
         lines = [f"== {s['trace']}: mode {s['mode']} spectator={s['spectator']} offset {s['offset']} ticks {s['ticks']} "
                  f"observations {s['observations']} builder mismatches {s['builder_mismatches']} "
                  f"(first sim divergence at trace tick {s['first_sim_divergence']})",
-                 f"   import ms {s['import_ms']}  observation ms {s['observation_ms']}"]
+                 f"   import ms {s['import_ms']}  observation ms {s['observation_ms']}  opponent cash age ticks "
+                 f"{s['opponent_cash_age_ticks']}"]
         if self.skipped_towers:
             lines.append(f"   skipped towers: {self.skipped_towers}")
         for k, v in sorted(self.fields.items()):
@@ -295,7 +310,7 @@ class GateReport:
 
 def _documented(path: str) -> bool:
     head = path.split("[")[0]
-    return any(head == k or head.startswith(k + ".") for k in DOCUMENTED)
+    return any(p == k or p.startswith(k + ".") for k in DOCUMENTED for p in (head, path))
 
 
 def run_gate(path: str | Path, *, max_ticks: int | None = None, every: int = 1, players: Sequence[int] = (0, 1),
@@ -391,6 +406,9 @@ def run_gate(path: str | Path, *, max_ticks: int | None = None, every: int = 1, 
             live = build_observation(imp.ms, gd, p, vis, st)
             rep.obs_ms.append(1000 * (time.perf_counter() - t1))
             eng = build_observation(ms, gd, p, vis, st)
+            age = imp.net_age(1 - p)
+            if age is not None:
+                rep.net_ages.append(age)
             since[p] = target
             rep.observations += 1
             diffs = compare_observations(live, eng, tol=tol)
@@ -399,6 +417,7 @@ def run_gate(path: str | Path, *, max_ticks: int | None = None, every: int = 1, 
             for path_, a, b in diffs:
                 fk = rep.fields.setdefault(path_, FieldStat())
                 if (_documented(path_) or (path_ in MIRROR_DOCUMENTED and p != lctx.local_slot)
+                        or (tc.sandbox and path_ in SANDBOX_DOCUMENTED)
                         or (not tr.has_aircraft and path_.startswith(NO_AIRCRAFT_DOCUMENTED))
                         or (path_ == "events.power_activated" and _tracker_only(a, b, tracker_only))):
                     fk.documented += 1
@@ -511,14 +530,14 @@ def fork_check(imp: Any, ms: Any, by_slot: dict[int, Any], ex: Any, names: Any, 
         fork_v = canonical(ff[s], fnames, None)
         sim_v = canonical(sf[s], snames, None)
         d_sim = list(compare(sim_v, fork_v, tol=0.0, sections=FORK_SECTIONS))
-        # explained: the replay itself differs from the trace there (trace.diff), or a mirror's f64 income timer
-        rdiv = {d.generic for d in compare(real_v, canonical(sf[s], snames, sim_xform), tol=tol)}
-        if s != getattr(imp.ctx, "local_slot", -1):
-            rdiv.add("player.income_timer")
         losses = [d for d in d_real if d.generic in FORK_LOSSES]
         d_real = [d for d in d_real if d.generic not in FORK_LOSSES]
-        unexplained = [d for d in d_sim if d.generic not in rdiv and d.generic not in FORK_LOSSES]
-        masked = sorted((rdiv | FORK_LOSSES) & {d.generic for d in d_sim})
+        # explained: where the fork differs from the replay but equals the trace (within the trace diff's tolerance),
+        # the replay is the one off (its own divergence, also below the tolerance: f32 ulps); a fork-vs-replay
+        # difference is unexplained only where the fork also differs from the trace
+        off_trace = {d.path for d in d_real}
+        unexplained = [d for d in d_sim if d.path in off_trace]
+        masked = sorted({d.generic for d in d_sim if d.path not in off_trace})
         out["slots"][s] = {"fork_vs_trace": [str(d) for d in d_real[:12]], "n_fork_vs_trace": len(d_real),
                            "n_fork_losses": len(losses), "fork_losses": [str(d) for d in losses[:3]],
                            "fork_vs_replay": [str(d) for d in d_sim[:12]], "n_fork_vs_replay": len(d_sim),

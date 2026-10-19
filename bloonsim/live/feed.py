@@ -320,6 +320,102 @@ class ReplayFeed(_FeedBase):
         return snap.t_source
 
 
+def newest_trace(root: str | Path) -> Path | None:
+    """The most recently modified ``.btrace`` under ``root`` (the match the recorder is writing)."""
+    files = [p for p in Path(root).rglob("*.btrace") if p.is_file()]
+    return max(files, key=lambda p: p.stat().st_mtime) if files else None
+
+
+def open_live(path: str | Path, *, wait_s: float = 120.0) -> tuple[GrowingTraceReader, Any, int]:
+    """Reader, importer and our slot for a trace the recorder is writing: waits until the setup records of both
+    slots are in the file (``trace.dataset.open_context`` then gives the config), and lets the importer estimate the
+    tick offset live (``importer.TickAligner``)."""
+    from bloonsim.live.importer import Importer, LiveContext
+    from bloonsim.trace import dataset as DS
+
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            tc = DS.open_context(path)
+            if len(tc.trace.setups) >= 2 or time.monotonic() > deadline:
+                break
+        except (ValueError, OSError, KeyError):
+            if time.monotonic() > deadline:
+                raise
+        time.sleep(0.5)
+    ctx = LiveContext.from_trace_context(tc)
+    ctx.offset = None  # live: estimated from the own income timer, then the round-1 alignment
+    slot = ctx.local_slot if ctx.local_slot in (0, 1) else 0
+    return GrowingTraceReader(path), Importer(ctx), slot
+
+
+def watch(path: str | Path, *, seconds: float = 600.0, hz: float = 10.0, log: str | None = None,
+          out: Callable[[str], None] = print) -> dict[str, Any]:
+    """Read-only live session (docs/io/LIVE_MEMORY.md §7): follow the trace the recorder is writing, build our
+    Observation at ``hz`` and print a one-line summary per second plus the latency log (``log``: JSON lines)."""
+    reader, imp, slot = open_live(path)
+    feed = MemoryFeed(reader, imp, slot, freshness=FreshnessLog(path=log, every=0))
+    period = 1.0 / hz
+    t_end = time.monotonic() + seconds
+    last_print = 0.0
+    while time.monotonic() < t_end:
+        try:
+            st = feed.step(timeout=5.0)
+        except TimeoutError:
+            out("no new snapshot for 5 s (match over or recorder dormant?)")
+            break
+        o = st.observation
+        now = time.monotonic()
+        if now - last_print >= 1.0:
+            last_print = now
+            a = st.estimate.ages
+            out(f"tick {o.tick} round {o.round} {o.round_phase} cash {o.me.cash:.0f} income {o.me.income:.0f} "
+                f"lives {o.me.lives} | opp cash {o.opponent.cash} (age {a.opponent_cash_age_ticks} t) lives "
+                f"{o.opponent.lives} | towers {len(o.my_board.towers or ())}/{len(o.opponent_board.towers or ())} "
+                f"bloons {len(o.my_board.bloons or ())}/{len(o.opponent_board.bloons or ())} sends "
+                f"{len(o.own_field_sends)} | age {st.estimate.age_ticks} t, latency {1000 * st.latency_s:.0f} ms")
+        rest = period - (time.monotonic() - now)
+        if rest > 0:
+            time.sleep(rest)
+    feed.freshness.close()
+    return {"steps": feed.seq, "snapshots": feed.snapshots, "latency_ms": feed.freshness.summary(),
+            "skipped_towers": sorted(imp.skipped_towers)}
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``python -m bloonsim.live.feed watch [TRACE | --dir DIR]`` (live, read-only) or ``replay TRACE`` (offline
+    latency measurement)."""
+    import argparse
+    import json
+
+    ap = argparse.ArgumentParser(description="memory feed: watch a live recorder trace or replay a recorded one")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    w = sub.add_parser("watch")
+    w.add_argument("trace", nargs="?")
+    w.add_argument("--dir", default="game_data/traces")
+    w.add_argument("--seconds", type=float, default=600.0)
+    w.add_argument("--log", default=None)
+    r = sub.add_parser("replay")
+    r.add_argument("trace")
+    r.add_argument("--player", type=int, default=0)
+    r.add_argument("--seconds", type=float, default=20.0)
+    r.add_argument("--speed", type=float, default=1.0)
+    r.add_argument("--chunk-s", type=float, default=0.0)
+    r.add_argument("--skip-ticks", type=int, default=0)
+    a = ap.parse_args(argv)
+    if a.cmd == "watch":
+        path = a.trace or newest_trace(a.dir)
+        if path is None:
+            print(f"no .btrace under {a.dir}")
+            return 2
+        print(f"watching {path}")
+        print(json.dumps(watch(path, seconds=a.seconds, log=a.log), indent=1, default=str))
+        return 0
+    print(json.dumps(run_replay(a.trace, a.player, seconds=a.seconds, speed=a.speed, chunk_s=a.chunk_s,
+                                skip_ticks=a.skip_ticks), indent=1, default=str))
+    return 0
+
+
 def run_replay(path: str | Path, player: int, *, seconds: float = 10.0, hz: float = 10.0, speed: float = 1.0,
                chunk_s: float = 0.0, skip_ticks: int = 0) -> dict[str, Any]:
     """Play ``path`` through :class:`ReplayFeed` for ``seconds`` at ``hz`` steps per second and summarise the latency
@@ -359,3 +455,7 @@ def run_replay(path: str | Path, player: int, *, seconds: float = 10.0, hz: floa
     return {"steps": len(ages_t), "snapshots": feed.snapshots, "latency_ms": sm,
             "age_ticks": {"p50": q(0.5), "p90": q(0.9), "max": q(1.0)},
             "reaction_delay_ticks": feed.freshness.reaction_delay_ticks(), "decision_kwargs": feed.decision_kwargs()}
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

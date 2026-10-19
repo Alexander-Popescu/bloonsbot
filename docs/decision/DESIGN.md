@@ -668,6 +668,16 @@ bloons appearing on our track (`sendinfer.py`), not from `SEND_STARTED` events; 
 scrubbed; the opponent's board is read from its authoritative field, not a lagging mirror
 (`UnknownsConfig.network_latency_s` = 0; the belief's `latency_s` hook widens its bound when it is not).
 
+**Live visibility (2026-10-19, `VisibilityConfig.memory()`).** The live bot reads the client's memory
+(`bloonsim/live/`, docs/io/LIVE_MEMORY.md); its Observation is `build_observation` on the state imported from memory,
+under the `memory` preset: our field exact; the opponent's field as the client's mirror holds it (towers, targeting,
+bloons with health, power trackers, loadout: exact up to the network latency of the opponent's commands); the
+opponent's sends queued on our field (our own queue: visible from their arrival, not only from their first bloon);
+opponent cash and income `NET_SYNCED` (the last 2 s net tick; their age in ticks comes beside the Observation,
+`live.memobs.ages`). It becomes the harness default once the decision layer is tuned for it; the belief's
+`latency_s` is then the measured mirror lag and `react_stamp_ticks` the actuation delay (E2: 171 ms = 11 ticks).
+Nothing in `bloonsim/decision/` reads memory: the memory feed builds the Observation (rule B4a unchanged).
+
 **B4a rule (enforced 2026-10-18).** Nothing under `bloonsim/decision/` reads the match or its state except the two
 gateways of `belief.py` (`belief.PRIVILEGED_READERS`): `belief_from_match` (the scrubbed fork state of
 `build_belief`: forks need a whole state; every hidden item is replaced there by an Observation-only estimate) and
