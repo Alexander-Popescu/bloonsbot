@@ -744,6 +744,8 @@ code actually ran. Command: `tools/evaluate.py --bot search --opponent <opp> --a
 |---|---|---|---|---|---|---|---|---|
 | `319989b` (before `dec-react`) | `br` | 40 (games 0-39) | 12-0-28 | 30% [18, 45] | -147 [-263, -32] | 28/40 | 10-40 (mean ~20) | 2425 s |
 | `e698001` (`dec-react` + `dec-bound`) | `meta` | 50 | 22-0-28 | 44% [31, 58] | -42 [-138, +54] | 28/50 | 6-19 (mean ~10) | 1861 s |
+| `e698001` (no ablation) | `br` | 50 | 20-0-30 | 40% [28, 54] | -70 [-167, +27] | 30/50 | 6-114 | 1260 s |
+| `e698001`, games 0-39 only | `br` | 40 | 13-0-27 | 32% [20, 48] | -127 [-240, -14] | 27/40 | | |
 
 | Code | Opponent | variant | variant W-D-L | pairs (better / equal / worse) | pair Elo [95% CI] | mean score diff [95% CI] |
 |---|---|---|---|---|---|---|
@@ -768,6 +770,14 @@ round 19 (11) and round 32 (9); by cell park side 0 0-5, hydro_dam 1-9, shipwrec
 Neither legacy variant is worse: `vuln_finder=0` again leans better (29-0-21, pairs 11 / 4, interval just covers
 zero), `kill_finder=0` is neutral (7 / 7). Compared with the 20-game `b104f9a` run below (10-0-10) the bot is not
 measurably different against `meta`. Wall 1861 s for 50 x 3 games (0.081 games/s).
+
+Before / after `dec-react` + `dec-bound` against `br` (same seed, so game i has the same map, side, seed and jitter
+draws in both runs): on games 0-39, `319989b` 12-0-28 and `e698001` 13-0-27; paired, `e698001` is better on 6, equal
+on 29, worse on 5 games, i.e. **no measurable change** against the best response. Over all 50 `e698001` games:
+20-0-30, Elo -70 [-167, +27], SPRT undecided; `br` predicted a lethal rush in 98 % of games (first predicted kill
+round q10/50/90 17 / 18 / 23 against 18 / 19 / 26 on `319989b`), killed within 60 s of an attempt in 60 %, 3.9
+attempts per game (2.7 before), deaths at rounds 19-23 in 26 of 30; shipwreck 0-10 again. The `vuln_finder=0`
+result above (legacy threat check much better against `br`) was measured on `319989b` and not re-run on `e698001`.
 
 **Current decision player (commit `aa65031` = main `b104f9a` + harness; `search` = `SearchConfig()` defaults:
 kill finder, vulnerability finder with the reaction policy, belief "interval"), 20 games per opponent, seed 1**
