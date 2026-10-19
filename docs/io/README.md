@@ -271,10 +271,13 @@ tracks.
    unknown (attached mid-round, HUD misread): waves of the round's natural types are *uncertain* and never listed.
 3. *Waves.* Sent waves never interleave, so the spawns of one type form a wave while they fit one of its sets' spawn
    grid (`first + offset_k`, the float32 recurrence of `sent_wave_runtime`, 6 ticks of slack, missed bloons
-   allowed, refitted from the earliest bloon as tracks are confirmed out of order). Grouped vs spaced is told by the gaps (a second bloon 3-12 ticks later, or none within two group gaps).
-   The one-bloon pairs (CeramicSpaced1 / CeramicGroup1, MOAB, BFB, ZOMG) differ only in the first-spawn delay,
-   invisible unless queued back to back: the cheaper is listed (a lower bound, as `RushDetector` prices). Two waves
-   of different types that overlap in time (impossible for sends) drop the weaker.
+   allowed, refitted from the earliest bloon as tracks are confirmed out of order). Grouped vs spaced is told by
+   the gaps (a second bloon 3-12 ticks later, or none within two group gaps). A multi-bloon set needs two bloons
+   before it is listed. The one-bloon pairs (CeramicSpaced1 / CeramicGroup1, MOAB, BFB, ZOMG) differ only in the
+   first-spawn delay, invisible unless queued back to back: the cheaper is listed (a lower bound, as `RushDetector`
+   prices). Sends cannot overlap (the next head starts after the previous wave's last spawn, and spawns after its
+   first-spawn delay): two waves of different types that do drop the weaker (blimp first, then more bloons), and a
+   spawn of the same type too soon after its type's last wave is a second track of that wave.
 4. *Listing.* A wave is listed `new` once, at the frame it is identified; `spawned` follows the set's grid from
    `first_tick`, `quantity` is the set's. `OpponentEconomy.spend` / `eco` are called with its plain price and eco.
 
@@ -284,9 +287,10 @@ bloons of `tick - offset_k`. The frame tick is the live loop's: `round((t - star
 time on the game clock (`ObservationPipeline`), the same frame as `Observation.tick`, so the comparisons the decision
 layer makes (`first_tick < tick`, cluster gaps) hold; an offset to the engine's own tick count does not matter.
 Error sources: position error (0.7 units, about 1 tick for a Red, less for faster types); a missed first bloon of a
-spaced set (one step late: 19-81 ticks); Bloon Boost (sent bloons x1.2: the age is overestimated by 17 %; corrected
-when the measured speed is >= 1.12x nominal over 4+ clean frames); on the real client also the capture time vs the game tick (display
-delay, a constant offset) and clock drift (unmeasured).
+spaced set (one step late: 19-81 ticks); Bloon Boost (sent bloons x1.2: the age is overestimated by 17 %;
+corrected when the measured speed is >= 1.12x nominal over 4+ clean frames, which the 2x frames rarely give); on
+the real client also the capture time vs the game tick (display delay, a constant offset) and clock drift
+(unmeasured).
 
 SENDBENCH_TABLE
 
