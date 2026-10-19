@@ -572,6 +572,7 @@ class SendInference:
     #: size order of the bloon types: a pop only gives smaller ones (MOAB -> Ceramic, BFB -> MOAB, ZOMG -> BFB)
     RANK = {"Red": 0, "Blue": 1, "Green": 2, "Yellow": 3, "Pink": 4, "Black": 5, "White": 5, "Zebra": 6, "Lead": 6,
             "Rainbow": 7, "Ceramic": 8, "MOAB": 9, "BFB": 10, "ZOMG": 11}
+    BLIMP_CHILD = {"MOAB": "Ceramic", "BFB": "MOAB", "ZOMG": "BFB"}
 
     def _replaces_confirmed(self, rec: _Track, tick: int, seen_now: set) -> bool:
         """A new track where a confirmed track of a bigger type was until a frame or two ago: a pop into children
@@ -585,6 +586,8 @@ class SendInference:
                 continue
             if self.RANK.get(o.bloon, 0) <= rk:
                 continue
+            if o.bloon in self.BLIMP_CHILD and self.BLIMP_CHILD[o.bloon] != rec.bloon:
+                continue  # a blimp pops into the next blimp / Ceramics only (bloons passing a slow BFB are not its)
             if len(o.obs) < self.confirm_hits or tick - o.last_tick > 2 * self.period + 1:
                 continue
             pred = o.obs[-1][1] + self.v_tick(o.bloon) * (tick - o.last_tick)
@@ -596,8 +599,8 @@ class SendInference:
         """First seen too far along the route for a bloon that just entered: a re-acquired or child track. A
         MOAB-class blimp is found only once a good part of it is on the field: up to two radii later."""
         v = self.v_tick(rec.bloon)
-        lim = self.entry_distance.get(rec.route, 0.0) + self.margin(rec.bloon) + v * self.period * \
-            (self.confirm_hits + 2) + 12.0
+        lim = self.entry_distance.get(rec.route, 0.0) + self.margin(rec.bloon) + \
+            min(v * self.period * (self.confirm_hits + 2), 30.0) + 12.0  # capped: children pop out mid-route
         if self.is_moab(rec.bloon):
             lim += 2.0 * self._radius(rec.bloon)
         d0 = rec.obs[0][1]
@@ -779,6 +782,9 @@ class SendInference:
         sets = self.families.get(s.bloon, [])
         if not sets:
             return  # not a sendable type (a child or a misread)
+        same = next((x for x in reversed(self.waves) if x.bloon == s.bloon and not x.uncertain), None)
+        if same is not None and s.tick < same.spawns[-1].tick + 1 + min(si.first_delay for si in sets) - self.tol:
+            return  # too soon after the last wave of its type for another one: a second track of that wave
         alive = {si.name: [0] for si in sets}
         prev = next((x for x in reversed(self.waves) if x.emitted_tick is not None and x.bloonset), None)
         if prev is not None:
