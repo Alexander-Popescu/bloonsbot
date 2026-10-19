@@ -1345,10 +1345,11 @@ require_native=True)`, forks inside `strict_native()` / `KillFinder(require_nati
   line reacts through its `decision.reactions.ReactionPolicy` (`ReactionConfig.from_script` of the line: Tower
   Boost, Red Hot Spikes with the line's keep-last rules, sell-and-upgrade, targeting, abilities), plus the line's
   own next open steps offered as emergency buys (`reaction_buys`: prefixes of the next build steps the cash it holds
-  pays for; that is how cash kept in reserve counts). Budget 32 forks per checkpoint. Held = the finder's report is
-  safe: every plan held by the armed reaction set with at most 10 % of our lives lost (`SearchConfig.vuln_tolerance_frac`)
-  plus the no-rush baseline's natural leaks. A Python tick is a `PlanError`. A checkpoint not reached because the
-  line died is broken.
+  pays for; that is how cash kept in reserve counts). Budget `EvalConfig.vuln_forks` = 128 forks per checkpoint
+  (32 until 2026-10-19: too small for a complete report, §9.5). Held = the finder's report is safe and complete:
+  every enumerated plan judged, and every plan held by the armed reaction set within the round's leak tolerance
+  (§9.3; 10 % of our lives before 2026-10-19) plus the no-rush baseline's natural leaks. A Python tick is a
+  `PlanError`. A checkpoint not reached because the line died is broken.
 
 **R(t)** (`EvalConfig.respect_reserve`, default on): the line under evaluation is played by a `SearchPlayer` with
 its threat / kill thinks off and `checkpoint_reserve` on (`planner.line_player`): eco keeps
@@ -1412,7 +1413,10 @@ reserve (`Checkpoint.unheld`). The worst case stays selectable (`cash_preset` / 
 Cost: an evaluation is 3 matches to round 30 plus up to 216 checkpoint forks. Measured on 8 workers with the
 machine at load 40-50 of 16 cores (other agents running): 6.6 lines per minute with the plain line (98 lines in
 886 s; after the b104f9a merge 8.1 and 9.4 per minute in the two searches of 8.3), about 1.2 per minute with R(t) (its reserve schedule forks every 10 s in all three trajectories: ~140 s
-per trajectory). Idle-machine numbers: one plain evaluation is ~25-35 CPU-s.
+per trajectory). Idle-machine numbers: one plain evaluation is ~25-35 CPU-s. With the complete judge (`vuln_forks`
+128, 2026-10-19, machine at load ~20 of 16 cores): a checkpoint takes 11-79 forks, an evaluation 180-390 forks; one
+evaluation is 22-33 worker-seconds with the plain line and 97-148 with R(t); the searches ran at 15 (plain) and 3.4-4.1
+(R(t)) lines per minute on 8 workers (§9.5).
 
 ### 8.3 Search (`planner.search_lines`)
 
@@ -1478,7 +1482,8 @@ the breaks from round 12 on need more defence than any eco cadence near meta buy
 two lines are the stored `decision/plans/park.json` / `the_rift.json`.
 
 (Earlier runs on 2026-10-18, before the kill finder and the vulnerability finder landed or before the b104f9a
-merge, are superseded.)
+merge, are superseded. Steps 1 and 2 are the 2026-10-18 rules and budget; the stored lines now come from the
+re-search of §9.5: lenient cash model, leak table, complete judge with `vuln_forks` 128, R(t) on.)
 
 ### 8.4 In-match use (`Planner`, `SearchConfig.planner`, preset `planner`)
 
