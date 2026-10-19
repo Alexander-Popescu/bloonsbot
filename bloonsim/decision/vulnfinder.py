@@ -1178,16 +1178,31 @@ def power_avail_from_belief(belief: Any, tick: int, mode: str = "earliest") -> A
 
 def opponent_plans(state: "MatchState", me: int, gd: "GameData", *, cash: float, income: float | None = None,
                    belief: Any = None, spacing_options: str = "allout", max_plans: int = 12, max_variants: int = 6,
-                   max_pairs: int = 4, horizon_s: float = 6.0, boost: str = "earliest") -> list[RushPlan]:
+                   max_pairs: int = 4, horizon_s: float = 6.0, boost: str = "earliest",
+                   minimal: bool = False) -> list[RushPlan]:
     """The opponent's candidate rushes: :func:`.rushes.enumerate_for_state` for their side with ``cash`` (the
     cash model's estimate, :mod:`.bounds`; the belief's upper bound with ``SearchConfig.cash_bound="worst_case"``)
-    and the belief's Bloon Boost window (``boost``: see :func:`power_avail_from_belief`)."""
-    from bloonsim.decision.rushes import enumerate_for_state
+    and the belief's Bloon Boost window (``boost``: see :func:`power_avail_from_belief`).
 
-    return enumerate_for_state(state, 1 - me, gd, cash=cash, income=income,
-                               powers=power_avail_from_belief(belief, int(state.tick), boost),
-                               spacing_options=spacing_options, max_plans=max_plans, max_variants=max_variants,
-                               max_pairs=max_pairs, horizon_s=horizon_s)
+    ``minimal`` (the live player; DESIGN "Lattice coverage", DIAG_BR fix 8): the minimal single-MOAB, single-BFB
+    and single-ZOMG plans with and without Bloon Boost (``rushes.Lattice.minimal_plans``: from the round each
+    unlocks, when the cash estimate plus the payouts in ``horizon_s`` pays it) are always in the list, whatever
+    ``max_plans`` cuts: added to the ``max_plans`` lattice plans (not replacing them), after its first third. Off
+    for the planner's checkpoint judge (its stored lines were searched without them)."""
+    from bloonsim.decision.rushes import lattice_for_state
+
+    lat = lattice_for_state(state, 1 - me, gd, cash=cash, income=income,
+                            powers=power_avail_from_belief(belief, int(state.tick), boost),
+                            spacing_options=spacing_options, max_variants=max_variants, max_pairs=max_pairs,
+                            horizon_s=horizon_s)
+    plans = lat.plans(max_plans)
+    if minimal:
+        have = {p.key for p in plans}
+        extra = [p for p in lat.minimal_plans() if p.key not in have]
+        if extra:
+            pos = min(len(plans), max(1, int(max_plans) // 3))
+            plans = plans[:pos] + extra + plans[pos:]
+    return plans
 
 
 def checkpoint_judge(gd: "GameData", me: int, policy: ReactionPolicy, *, belief: Any = None, max_forks: int = 8,
