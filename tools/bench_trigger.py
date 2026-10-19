@@ -5,7 +5,8 @@ Scenarios:
 
 * ``forks``: the B3 boards (``base``: 16 x PinkGroup1 boosted vs Tower Boost, ``rhs``: 6 x WhiteSpaced1+r vs Red Hot
   Spikes at 0.7 of the route, ``farms``: 18 x BlackSpaced1 boosted vs sell-and-upgrade) and the cheap-rush board
-  (``cheap``: meta vs meta at round 6, 4 x PinkSpaced1 vs Tower Boost), each forked with the board's reaction set
+  (``cheap``: meta vs meta at round 6 with one attack tower sold, 6 x PinkSpaced1 vs Tower Boost:
+  ``test_trigger.cheap_board``), each forked with the board's reaction set
   armed under every trigger kind (RBE gate = half the plan's RBE, as one judged plan gives it) and played with the
   same policy live: the first reaction tick after the rush's first spawn, lives lost, fork == play;
 * ``boards``: the SearchPlayer (``--before`` / ``--after`` presets) on the same boards, the rush starting 4 s after

@@ -2,8 +2,9 @@
 ``dec-trigger``).
 
 Boards: the B3 boards of ``test_vulnfinder`` (meta vs meta on Park at round 10, defender player 1) and a cheap-rush
-board: the same match at round 6 (a weak board), the opponent sending 4 x PinkSpaced1 (60 RBE, under the RBE gate of
-any lattice that judges a real rush).
+board: the same match at round 6 with one of its three attack towers sold (a weak board), the opponent sending
+6 x PinkSpaced1 (90 RBE, under the RBE gate of a lattice that judges a 240-RBE rush): 4 lives lost without a
+reaction, held when Tower Boost goes out on the first pink wave.
 
 Checked:
 
@@ -37,7 +38,9 @@ _BOARDS: dict[str, object] = {}
 # ------------------------------------------------------------------------------------------------------------------
 
 def cheap_board(gd):
-    """meta vs meta on Park, snapshotted at round 6 (the defender is player 1)."""
+    """meta vs meta on Park, snapshotted at round 6 (the defender is player 1), weakened: its newest attack tower
+    (the second Monkey Apprentice) sold and no cash left, so 6 x PinkSpaced1 breaks it (4 lives) unless Tower Boost
+    goes out on the first pink wave."""
     from bloonsim.match.snapshot import clone_state
 
     if "cheap" not in _BOARDS:
@@ -55,11 +58,22 @@ def cheap_board(gd):
         while m.result is None and m.state.round.current < 6:
             drive(m, slots, 60)
         assert m.result is None
-        _BOARDS["cheap"] = clone_state(m.state, drop_events=True)
+        from bloonsim.match.actions import SellTower
+
+        ms = clone_state(m.state, drop_events=True)
+        attack = sorted((t for t in ms.sides[ME].towers.values() if t.kind == "tower" and t.type_name != "BananaFarm"),
+                        key=lambda t: t.id)
+        assert len(attack) >= 2, [t.type_name for t in attack]
+        m2 = Match.from_state(ms, gd)
+        m2.submit(ME, [SellTower(attack[-1].id)])
+        m2.step(1)
+        ms = clone_state(m2.state, drop_events=True)
+        ms.players[ME].cash = 0.0
+        _BOARDS["cheap"] = ms
     return clone_state(_BOARDS["cheap"], drop_events=True)
 
 
-def cheap_plan(gd, ms, *, count: int = 4, bloonset: str = "PinkSpaced1", spacing: str = "allout",
+def cheap_plan(gd, ms, *, count: int = 6, bloonset: str = "PinkSpaced1", spacing: str = "allout",
                cash: float = 1000.0):
     """``count`` x ``bloonset`` (plain) for the attacker (player 0) on ``ms`` as a ``RushPlan``."""
     from bloonsim.decision.rushes import SpacingOption, lattice_for_state
@@ -210,12 +224,14 @@ def test_cheap_rush_reacts_on_first_spawn(gd):
     o_cls, *_ = fork_and_play(gd, ms, plan, rs, make_trigger("class", 120.0, classes={"Pink"}), cfg)
     t_cls = o_cls.reactions[0][0]
     t_rbe = o_rbe.reactions[0][0] if o_rbe.reactions else None
-    print(f"cheap rush 4xPinkSpaced1 r6: first spawn t{plan.first_spawn_tick}; class reacts t{t_cls}, "
+    print(f"cheap rush {plan.key} r6: first spawn t{plan.first_spawn_tick}; class reacts t{t_cls}, "
           f"rbe {'t' + str(t_rbe) if t_rbe is not None else 'never'}; lives lost rbe {o_rbe.lives_lost} "
           f"class {o_cls.lives_lost}")
     assert t_cls <= plan.first_spawn_tick + PERIOD + 1
     assert t_rbe is None or t_rbe > t_cls
-    assert o_cls.lives_lost <= o_rbe.lives_lost
+    # lethal for this board under the RBE gate (90 RBE < 120: nothing fires before the leak), held with the class
+    assert not o_rbe.held and o_rbe.lives_lost > 0
+    assert o_cls.held and o_cls.lives_lost == 0
 
 
 def test_fork_equals_play_class_trigger_b3_boost_board(gd):
