@@ -701,7 +701,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         cfg = self.scfg
         kinds = {k.strip() for k in cfg.react_kinds.split(",") if k.strip()}
         rc = ReactionConfig.from_script(
-            self.cfg, delay_ticks=int(round(cfg.react_delay_s / self._dt())), min_rbe=float(cfg.react_min_rbe),
+            self.cfg, live_policy=True,  # bounds.json power_policy: power scarcity, eco stream in the forks
+            delay_ticks=int(round(cfg.react_delay_s / self._dt())), min_rbe=float(cfg.react_min_rbe),
             window_s=float(cfg.react_window_s), on_leak=bool(cfg.react_on_leak), powers="powers" in kinds,
             sell_buy="sell_buy" in kinds, buys="buys" in kinds, targeting="targeting" in kinds,
             abilities="abilities" in kinds, eco_types=tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",))

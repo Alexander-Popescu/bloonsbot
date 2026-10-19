@@ -209,6 +209,21 @@ class ReactionConfig:
     buys: bool = True
     targeting: bool = True
     abilities: bool = True
+    # ---- power scarcity (DESIGN "Power scarcity"; ``bounds.json`` ``power_policy``, read by :meth:`from_script`;
+    # the defaults here are off, so a bare ReactionConfig() keeps the rules before 2026-10-19 branch dec-powers) ----
+    #: power reactions fire only on the judged rush: the finder sets ``Trigger.power_price`` / ``power_classes``
+    power_gate: bool = False
+    power_min_price: float = 250.0  # power trigger: the window's plain price reaches at least this ...
+    power_price_frac: float = 0.5  # ... and this fraction of the judged plan's cost
+    #: added to a power reaction's price: a set spending a power use is chosen only when no set without one holds
+    power_scarcity: float = 0.0
+    #: before ``reserve_round`` the last ``reserve_uses`` uses of every power are offered only against a lethal plan
+    reserve_round: int = 0
+    reserve_uses: int = 0
+    # ---- the opponent's eco stream in the vulnerability forks (DESIGN "Eco stream in forks") ----
+    eco_forks: bool = False
+    eco_window_s: float = 12.0  # the last this-many seconds of eco waves seen on our track, replayed periodically
+    eco_min_ratio: float = 0.035  # an eco send: income per dollar of the plain bloonset (bounds eco_send_min_ratio)
 
     def reserve(self, power: str) -> PowerReserve:
         for name, r in self.reserves:
@@ -217,15 +232,43 @@ class ReactionConfig:
         return PowerReserve()
 
     @classmethod
-    def from_script(cls, script_cfg: Any, **kw: Any) -> "ReactionConfig":
+    def from_script(cls, script_cfg: Any, *, live_policy: bool = False, **kw: Any) -> "ReactionConfig":
         """The keep-last rules of a scripted strategy's ``tower_boost`` / ``red_hot_spikes`` policies (one boost
-        policy for the fork and the reflex layer: B3)."""
+        policy for the fork and the reflex layer: B3). ``live_policy`` (the live SearchPlayer): plus the power
+        scarcity and eco-fork rules of ``bounds.json`` ``power_policy`` (:func:`power_policy`; ``kw`` overrides).
+        The planner's checkpoint judge keeps the rules off (its stored lines were searched without them)."""
         names = script_cfg.power_names
         res = []
         for name, pol in ((names.tower_boost, script_cfg.tower_boost), (names.red_hot_spikes, script_cfg.red_hot_spikes)):
             if pol.keep_one_until_round or pol.emergency_lives:
                 res.append((name, PowerReserve(int(pol.keep_one_until_round), int(pol.emergency_lives))))
-        return cls(reserves=tuple(res), track_fraction=float(script_cfg.red_hot_spikes.path_fraction), **kw)
+        args = {**(power_policy() if live_policy else {}), **kw}
+        return cls(reserves=tuple(res), track_fraction=float(script_cfg.red_hot_spikes.path_fraction), **args)
+
+
+#: ``bounds.json`` ``power_policy`` key -> ReactionConfig field
+_POWER_POLICY_FIELDS: tuple[tuple[str, str, type], ...] = (
+    ("power_gate", "power_gate", bool), ("power_min_price", "power_min_price", float),
+    ("power_price_frac", "power_price_frac", float), ("power_scarcity_price", "power_scarcity", float),
+    ("power_reserve_round", "reserve_round", int), ("power_reserve_uses", "reserve_uses", int),
+    ("eco_forks", "eco_forks", bool), ("eco_window_s", "eco_window_s", float))
+
+
+def power_policy(path: Any = None) -> dict[str, Any]:
+    """The ReactionConfig fields of ``bounds.json`` ``power_policy`` (our policy, opponent-independent; missing
+    keys keep the dataclass defaults) and the eco-send ratio of the lenient cash preset."""
+    from bloonsim.decision.bounds import load_bounds
+
+    d = load_bounds(path)
+    pp = d.get("power_policy") or {}
+    out: dict[str, Any] = {}
+    for key, fld, typ in _POWER_POLICY_FIELDS:
+        if key in pp and pp[key] is not None:
+            out[fld] = typ(pp[key])
+    ratio = (d.get("presets", {}).get("lenient", {}) or {}).get("eco_send_min_ratio")
+    if ratio is not None:
+        out["eco_min_ratio"] = float(ratio)
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,6 +282,9 @@ class Reaction:
     power: str | None = None
     cost: float = 0.0  # cash spent (buy / sell_buy upgrades), sell value given up included in ``note``
     note: str = ""
+    #: a power use the scarcity reserve keeps (``ReactionConfig.reserve_round`` / ``reserve_uses``): the finder offers
+    #: it only against a plan that kills us without reactions
+    reserved: bool = False
 
 
 def reaction_set_key(rs: Sequence[Reaction]) -> str:
@@ -290,8 +336,11 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
             else:  # TargetTower: none among the defensive powers
                 continue
             rank = 0.0 if t.power == TOWER_BOOST else 1.0 if t.power == RED_HOT_SPIKES else 2.0
-            out.append(Reaction(key=t.power.split("_", 1)[-1], kind="power", actions=(act,), price=10.0 + rank,
-                                power=t.power))
+            left = int(t.max_uses - t.uses)
+            reserved = rnd < int(cfg.reserve_round) and left <= int(cfg.reserve_uses)
+            out.append(Reaction(key=t.power.split("_", 1)[-1], kind="power", actions=(act,),
+                                price=10.0 + rank + float(cfg.power_scarcity), power=t.power, reserved=reserved,
+                                note=f"{left} uses left" + (", reserved" if reserved else "")))
     towers = _towers(ms, gd, side)
     eco = {t for t in cfg.eco_types if t in gd.towers}
     attack = [t for t in towers if t.type_name not in eco]
@@ -359,24 +408,45 @@ class Trigger:
       within the window: the first spawn of a wave of a judged plan's bloon class (the classes the opponent sent as
       eco recently are left out by the finder's caller, so an eco stream does not fire the reactions);
     * ``price``: the plain price of the window's waves (``prices``: the send catalogue at the think's round, a lower
-      bound: camo / regrow cost more) reaches ``price`` (the rush detector's threshold, ``RushDetector``)."""
+      bound: camo / regrow cost more) reaches ``price`` (the rush detector's threshold, ``RushDetector``).
+
+    **Power gate** (``power_price`` > 0 or ``power_classes``; set by the finder with ``ReactionConfig.power_gate``,
+    DESIGN "Power scarcity"): the set's *power* reactions fire only on the judged rush: when a window wave's bloon
+    type is in ``power_classes`` (the judged plans' rush classes: their MOAB-class bloons, else the class carrying
+    most of their RBE, minus the opponent's eco classes) or the window's plain price reaches ``power_price`` (at
+    least ``power_min_price`` and ``power_price_frac`` x the judged plan's cost). The other reactions keep the
+    trigger above; the powers wait (no longer than the arming) and a power condition alone also triggers."""
 
     kind: str = "rbe"
     rbe: float = 0.0
     classes: frozenset[str] = frozenset()
     price: float = 0.0
     prices: Mapping[str, float] = field(default_factory=dict, compare=False, hash=False)
+    power_price: float = 0.0
+    power_classes: frozenset[str] = frozenset()
+
+    @property
+    def powers_gated(self) -> bool:
+        return self.power_price > 0.0 or bool(self.power_classes)
 
     def describe(self) -> str:
         if self.kind == "class":
-            return f"class:{','.join(sorted(self.classes))}|rbe>={self.rbe:.0f}"
-        if self.kind == "price":
-            return f"price>={self.price:.0f}|rbe>={self.rbe:.0f}"
-        return f"rbe>={self.rbe:.0f}"
+            out = f"class:{','.join(sorted(self.classes))}|rbe>={self.rbe:.0f}"
+        elif self.kind == "price":
+            out = f"price>={self.price:.0f}|rbe>={self.rbe:.0f}"
+        else:
+            out = f"rbe>={self.rbe:.0f}"
+        if self.powers_gated:
+            out += (f"|powers:price>={self.power_price:.0f}"
+                    + (f",class:{','.join(sorted(self.power_classes))}" if self.power_classes else ""))
+        return out
 
     def as_dict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "rbe": round(self.rbe, 2), "classes": sorted(self.classes),
-                "price": round(self.price, 2)}
+        out = {"kind": self.kind, "rbe": round(self.rbe, 2), "classes": sorted(self.classes),
+               "price": round(self.price, 2)}
+        if self.powers_gated:
+            out.update(power_price=round(self.power_price, 2), power_classes=sorted(self.power_classes))
+        return out
 
 
 def plan_classes(gd: "GameData", plans: Iterable[Any]) -> frozenset[str]:
@@ -389,6 +459,28 @@ def plan_classes(gd: "GameData", plans: Iterable[Any]) -> frozenset[str]:
             except KeyError:
                 continue
     return frozenset(out)
+
+
+def rush_classes(gd: "GameData", plan: Any) -> frozenset[str]:
+    """The bloon types that make ``plan`` (``rushes.RushPlan``) a rush, the power gate's classes: its MOAB-class
+    bloons when it has any, else the type carrying most of its RBE (ties: the type name)."""
+    rbe: dict[str, int] = {}
+    moab: set[str] = set()
+    for s in getattr(plan, "sends", ()):
+        try:
+            d = gd.send(s.bloonset)
+        except KeyError:
+            continue
+        b = str(d.bloon)
+        bd = gd.bloons.get(b)
+        rbe[b] = rbe.get(b, 0) + int(d.quantity) * int(bd.rbe if bd is not None else 1)
+        if bd is not None and bool(getattr(bd, "is_moab_class", False)):
+            moab.add(b)
+    if moab:
+        return frozenset(moab)
+    if not rbe:
+        return frozenset()
+    return frozenset({min(rbe, key=lambda b: (-rbe[b], b))})
 
 
 def make_trigger(kind: str, rbe: float, *, classes: Iterable[str] = (), exclude: Iterable[str] = (),
@@ -456,6 +548,11 @@ class ReactionPolicy:
         #: keys of the reactions whose actions went out in the current response (a re-arming during the response
         #: does not issue them again: :meth:`arm`)
         self.fired_keys: frozenset[str] = frozenset()
+        #: the armed power reactions held back by the trigger's power gate (fired when the judged rush shows)
+        self.power_wait: tuple[Reaction, ...] = ()
+        #: live: (first spawn tick, bloonset) of every opponent wave seen on our track in the last
+        #: ``ECO_MEMORY_TICKS`` (the eco stream the vulnerability forks replay: ``vulnfinder.eco_stream``)
+        self.stream: list[tuple[int, str]] = []
         self.queue: list[_Issued] = []  # to issue at the next decision (retries)
         self.waiting: list[_Issued] = []  # issued, result not seen yet
         self.log: list[PolicyLog] = []
@@ -494,7 +591,8 @@ class ReactionPolicy:
         return Trigger("rbe", max(floor, float(gate or 0.0)))
 
     def _fires(self) -> tuple[bool, str]:
-        """Whether the window holds the arming's trigger (the RBE gate, or the class / price condition)."""
+        """Whether the window holds the arming's trigger (the RBE gate, or the class / price condition, or the
+        power gate's condition)."""
         trig = self.trigger
         rbe = sum(w[1] for w in self.window)
         if rbe >= trig.rbe:
@@ -508,7 +606,28 @@ class ReactionPolicy:
             cost = sum(float(trig.prices.get(name, 0.0)) for _, _, name in self.window)
             if cost >= trig.price:
                 return True, f"price={cost:.0f} rbe={rbe}"
+        if trig.powers_gated:
+            ok, why = self._power_fires()
+            if ok:
+                return True, f"{why} rbe={rbe}"
         return False, f"rbe={rbe}"
+
+    def _power_fires(self) -> tuple[bool, str]:
+        """The power gate (:class:`Trigger`): a window wave of a rush class, or the window's plain price at the power
+        threshold. Always true without a gate."""
+        trig = self.trigger
+        if not trig.powers_gated:
+            return True, "ungated"
+        if trig.power_classes:
+            for _, _, name in self.window:
+                b = self.bloon_of(name) if name else ""
+                if b and b in trig.power_classes:
+                    return True, f"power class={b}"
+        if trig.power_price > 0.0:
+            cost = sum(float(trig.prices.get(name, 0.0)) for _, _, name in self.window)
+            if cost >= trig.power_price:
+                return True, f"power price={cost:.0f}"
+        return False, ""
 
     # ---- arming ----
     def arm(self, reactions: Sequence[Reaction], from_tick: int, gate_rbe: "float | Trigger | None" = None) -> None:
@@ -532,6 +651,7 @@ class ReactionPolicy:
         self._next_arm = None
         gate = (f"gate {self.gate_rbe:.0f}" if self.trigger.kind == "rbe"
                 else f"gate {self.gate_rbe:.0f} trigger {self.trigger.describe()}")
+        self.power_wait = ()  # recomputed when the new set fires
         if carry:
             self.fired = False  # the new set's reactions not fired yet go out at the next decision
             self.log.append(PolicyLog(t, f"arm {reaction_set_key(self.armed)} {gate} (response "
@@ -557,6 +677,8 @@ class ReactionPolicy:
         p._cls = self._cls
         p.last_lives = self.last_lives
         p.triggered_at, p.fired, p.fired_keys = self.triggered_at, self.fired, self.fired_keys
+        p.power_wait = self.power_wait
+        p.stream = []  # the eco stream is read from the live policy only (vulnfinder.eco_stream)
         p.queue = [_Issued(i.action, i.retries) for i in self.queue]
         p.waiting = [_Issued(i.action, i.retries) for i in self.waiting]
         p.log = []
@@ -573,7 +695,7 @@ class ReactionPolicy:
         scheduled with a non-empty set."""
         if self._next_arm is not None and self._next_arm[0]:
             return False
-        return (not self.armed or self.fired) and not self.queue and not self.waiting
+        return (not self.armed or (self.fired and not self.power_wait)) and not self.queue and not self.waiting
 
     @property
     def responding(self) -> bool:
@@ -581,10 +703,13 @@ class ReactionPolicy:
         return self.triggered_at is not None and bool(self.armed)
 
     def responding_at(self, tick: int) -> bool:
-        """The policy triggered on a rush within the last ``window_s`` (or still has actions to issue)."""
+        """The policy triggered on a rush within the last ``window_s`` (or still has actions to issue; powers held
+        back by the power gate do not count: they may wait for a rush that never comes)."""
         if self.triggered_at is None or not self.armed:
             return False
-        return not self.idle or int(tick) - self.triggered_at <= int(round(self.cfg.window_s * 60.0))
+        busy = (not self.fired or bool(self.queue) or bool(self.waiting)
+                or (self._next_arm is not None and bool(self._next_arm[0])))
+        return busy or int(tick) - self.triggered_at <= int(round(self.cfg.window_s * 60.0))
 
     # ---- the decision ----
     def decide(self, view: ReactionView) -> list[Any]:
@@ -622,12 +747,30 @@ class ReactionPolicy:
             return []
         if not self.fired:
             self.fired = True
+            # the power gate (Trigger.power_*): powers wait for the judged rush, the other reactions go out now
+            gated = self.trigger.powers_gated and not self._power_fires()[0]
+            wait = []
             for r in self.armed:
                 if r.key in self.fired_keys:
                     continue  # already issued in this response (re-armed during it)
+                if gated and r.kind == "power":
+                    wait.append(r)
+                    continue
                 for a in r.actions:
                     self.queue.append(_Issued(a, cfg.retries))
-            self.fired_keys = self.fired_keys | {r.key for r in self.armed}
+            self.power_wait = tuple(wait)
+            self.fired_keys = self.fired_keys | {r.key for r in self.armed if r not in self.power_wait}
+            if wait:
+                self.log.append(PolicyLog(t, f"powers wait {reaction_set_key(wait)}"))
+        elif self.power_wait:
+            ok, why = self._power_fires()
+            if ok:
+                for r in self.power_wait:
+                    for a in r.actions:
+                        self.queue.append(_Issued(a, cfg.retries))
+                self.fired_keys = self.fired_keys | {r.key for r in self.power_wait}
+                self.log.append(PolicyLog(t, f"powers {reaction_set_key(self.power_wait)} on {why}"))
+                self.power_wait = ()
         if not self.queue:
             return []
         out = [i.action for i in self.queue]
@@ -654,8 +797,11 @@ class ReactionPolicy:
                     self._rbe[name] = send_rbe(self.gd, name)
                 self._pending.append((self._rbe[name], name))
                 self.seen.append((t, str(e[2]) if e[2] else self.bloon_of(name)))
+                self.stream.append((int(e[0]), str(name)))
         if self.seen and t - self.seen[0][0] > ECO_MEMORY_TICKS:
             self.seen = [s for s in self.seen if t - s[0] <= ECO_MEMORY_TICKS]
+        if self.stream and t - self.stream[0][0] > ECO_MEMORY_TICKS:
+            self.stream = [s for s in self.stream if t - s[0] <= ECO_MEMORY_TICKS]
 
     def live_view(self, obs: "Observation") -> ReactionView:
         """The view from the Observation alone: the waves seen since the previous decision, our lives and the
@@ -829,5 +975,6 @@ def with_delay(cfg: ReactionConfig, delay_ticks: int) -> ReactionConfig:
 
 __all__ = ["ECO_TOWERS", "RED_HOT_SPIKES", "RHS_FRACTION", "TRIGGER_KINDS", "PolicyLog", "PowerReserve", "Reaction",
            "ReactionConfig", "ReactionPolicy", "ReactionView", "RushDetector", "RushEvent", "Trigger", "action_key",
-           "make_trigger", "plan_classes", "power_allowed", "power_ready_tick", "reaction_catalogue",
-           "reaction_set_key", "rhs_point", "sell_buy_actions", "sell_values", "send_rbe", "track_point"]
+           "make_trigger", "plan_classes", "power_allowed", "power_policy", "power_ready_tick", "reaction_catalogue",
+           "reaction_set_key", "rhs_point", "rush_classes", "sell_buy_actions", "sell_values", "send_rbe",
+           "track_point"]

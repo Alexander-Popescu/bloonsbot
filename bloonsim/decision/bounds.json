@@ -63,6 +63,15 @@
   "max": 1000,
   "note": "lives a rush may take at a checkpoint round (\"from_round:lives,...\", the format of SearchConfig.leak_tolerance_lives; the last entry with from_round <= round applies; never lives - 1); natural leaks of the no-rush baseline come on top. Read by the planner's checkpoint judge and the live vulnerability finder (SearchConfig.leak_tolerance = table). Leaks pay only through eco: the planner ranks eco advantage above lives lost within the tolerance"
  },
+ "power_policy": {
+  "power_gate": true,
+  "power_min_price": 250,
+  "power_price_frac": 0.5,
+  "power_scarcity_price": 35,
+  "power_reserve_round": 17,
+  "power_reserve_uses": 2,
+  "note": "OUR power policy, opponent-independent (never fitted from matches; DESIGN 'Power scarcity', reactions.power_policy -> ReactionConfig via from_script). Tower Boost / Red Hot Spikes have 3 uses per match. power_gate: an armed set's power reactions fire only on the judged rush (a wave of the plan's rush class, MOAB-class first, minus the opponent's eco classes, or the trigger window's plain price >= max(power_min_price, power_price_frac x the plan's cost)), not on an eco stream. power_scarcity_price: added to a power reaction's preference price (Tower Boost 10, Red Hot Spikes 11, buys 20 + cost/100, sell_buy 50 + sells): every set without a power use (except selling the eco) is tried first, a power set is armed only when none of those holds. power_reserve_*: before that round the last power_reserve_uses uses of each power are offered only against a plan that kills us without reactions (fork verdict dead), never for a loss merely above the leak tolerance"
+ },
  "fit": {
   "source": "defaults (no recorded Assault / Boosts Only match yet)"
  }
