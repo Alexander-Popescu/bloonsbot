@@ -1,0 +1,891 @@
+"""Import the client's memory snapshot into an engine ``MatchState``.  [IO]
+
+One importer serves the Observation and the finders: :func:`bloonsim.live.memobs.build_observation_from_snapshot`
+runs the engine's own ``match.observation.build_observation`` on the imported state, and :meth:`Importer.fork` hands
+the finders a clone of the same state (the live fork base).
+
+* :func:`state_from_frame` imports one snapshot into a fresh state (no history).
+* :class:`Importer` imports a stream of snapshots into one persistent state (updated in place; towers are created
+  once and upgraded as their tiers rise) and keeps what a single frame does not hold:
+
+  - **tick numbering**: ``ms.tick = frame.tick - offset + 1`` (the engine's numbering: belief payouts,
+    ``next_income_in`` and ``own_field_sends`` ticks line up with the headless engine); ``LiveContext.offset`` from
+    the round-1 alignment of ``trace.diff`` for a recorded trace, else estimated live (:class:`TickAligner`);
+  - **events**: the engine events a player would see, synthesised from the deltas between consecutive frames (see
+    :meth:`Importer._events`); in particular **SEND_STARTED** for ``Observation.own_field_sends``: a sent wave
+    (CRoundManager+0x48 queue, identified by its wave id) that becomes the queue head. Its ``starts_tick`` comes from
+    its timer state: ``n`` = timer increments since the fresh ``-step`` (``observation._head_ticks`` / the fresh
+    recurrence); ``n == 0`` (promoted, not ticked yet) -> ``starts_tick = T``, event tick ``T - 1`` (the step in
+    which the previous head spawned its last bloon); ``n >= 1`` -> ``starts_tick = T - n``, event tick
+    ``starts_tick`` for a wave that arrived into an empty queue, ``starts_tick - 1`` for one seen queued behind a
+    head before. ``T`` = the frame's engine tick. SEND_QUEUED when a new wave id appears in a queue, TOWER_PLACED /
+    UPGRADED / SOLD, TARGETING_CHANGED, POWER_ACTIVATED (tracker ``uses`` rising), ROUND_STARTED (round number
+    rising), LIVES_LOST (own lives falling). Event tick = ``T - 1``, the step that produced the frame;
+  - **upgrade order**: tiers rise one at a time between frames, so the purchase sequence is known (path 0 first for
+    a tower first seen with tiers on both paths);
+  - **send identity**: a wave's bloonset from its bloon type, its count when first seen and its spacing
+    (``trace.inputs._find_send``);
+  - **natural / sent bloons** and the round's completion (approximation until the recorder gap is closed,
+    ``memstate.RECORDER_GAPS``).
+
+Everything the recorder does not capture is listed in ``memstate.FIELD_TABLE`` / ``RECORDER_GAPS``; the fork drops
+projectiles, statuses other than Camo / Regen, and collectables.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Callable, Iterable
+
+from bloonsim.constants import BLOON_TYPE_FLAGS, DT, STATUS_FLAGS, TARGET_MODE_FLAGS
+from bloonsim.f32 import f32
+from bloonsim.trace import format as F
+
+if TYPE_CHECKING:
+    from bloonsim.data.gamedata import GameData
+    from bloonsim.live.memstate import LiveSnapshot
+    from bloonsim.match.config import MatchConfig
+    from bloonsim.match.state import MatchState
+    from bloonsim.trace.reader import Frame
+    from bloonsim.trace.view import Names
+
+_BLOON_BY_FLAG = {v: k for k, v in BLOON_TYPE_FLAGS.items()}
+_MODE_BY_FLAG = {v: k for k, v in TARGET_MODE_FLAGS.items()}
+_CAMO = STATUS_FLAGS["Camo"]
+_REGEN = STATUS_FLAGS["Regen"]
+#: distance along the route under which a new bloon counts as freshly spawned (natural or sent), not a child
+SPAWN_DISTANCE = 30.0
+
+
+def _nan(v: Any) -> bool:
+    return v is None or (isinstance(v, float) and v != v)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# context
+# ------------------------------------------------------------------------------------------------------------------
+@dataclass
+class LiveContext:
+    """What stays fixed during a match: game data, the engine config (map, sides, loadouts, mode, ruleset), which
+    slot is ours, the name tables and the coordinate transform of the recorder, and the tick offset.
+
+    ``local_slot``: our slot (``match.local_slot``); -1 for a spectator (both fields mirrors). ``offset``: frame tick
+    ``t`` -> engine tick ``t - offset + 1`` (None: estimated by :class:`TickAligner`). ``rects``: the CMap rects
+    ``(x0, x1, y0, y1)`` per slot (None or degenerate: coordinates are already side-local, e.g. a sim export).
+    ``path_index_is_route``: the frames' ``bloon.path_index`` is the route's start node (sim exports) rather than the
+    recorder's order of first sight (real traces)."""
+
+    gd: "GameData"
+    config: "MatchConfig"
+    names: "Names"
+    local_slot: int = -1
+    offset: int | None = None
+    rects: list[tuple[float, float, float, float]] | None = None
+    path_index_is_route: bool = False
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def spectator(self) -> bool:
+        return bool(self.config.spectator)
+
+    def xy(self, slot: int, x: float, y: float) -> tuple[float, float]:
+        """Recorder (screen) -> side-local, float32 (exact for the 1:1 rects of a 512x384 client)."""
+        if self.rects is None:
+            return f32(x), f32(y)
+        a, b, c, d = self.rects[slot]
+        if not (b > a and d > c):
+            return f32(x), f32(y)
+        sx, sy = 240.0 / (b - a), 320.0 / (d - c)
+        lx = f32(f32(x) - f32(a)) if sx == 1.0 else f32((x - a) * sx)
+        ly = f32(f32(y) - f32(c)) if sy == 1.0 else f32((y - c) * sy)
+        return lx, ly
+
+    @classmethod
+    def from_trace_context(cls, tc: Any, *, local_slot: int | None = None) -> "LiveContext":
+        """From :func:`bloonsim.trace.dataset.open_context` (the configuration ``trace.diff`` uses for the trace)."""
+        from bloonsim.trace import diff as D
+        from bloonsim.trace.view import Names
+
+        tr = tc.trace
+        m = tr.match or {}
+        rects = D._rects(m) if D.rect_usable(m) else None
+        ls = int(m.get("local_slot", -1)) if local_slot is None else int(local_slot)
+        src = str((tr.header.get("match") or {}).get("source", ""))
+        return cls(gd=tc.gd, config=tc.config, names=Names.of_trace(tr), local_slot=ls, offset=int(tc.offset),
+                   rects=rects, path_index_is_route=(src == "bloonsim"), notes=list(tc.notes))
+
+
+class TickAligner:
+    """Live tick offset (engine tick = frame tick - offset + 1) when no recorded alignment exists.
+
+    Before round 1 the local slot's income timer (``CPlayerGameController+0x10``, f32 sum of dt since the match
+    started; the first payout comes at about the round-1 start, ES §2.3) counts the ticks run: ``offset = t -
+    round(timer / DT) + 1`` (``trace.diff.sandbox_offset``). Once round 1 is seen at frame ``t1``, the offset is
+    ``t1 - s1`` with ``s1`` the engine's round-1 frame for the config (``trace.diff.sim_round_start_tick``), the
+    alignment ``trace.diff`` uses; it is final from then on."""
+
+    def __init__(self, config: "MatchConfig", gd: "GameData", local_slot: int) -> None:
+        self.config, self.gd, self.local_slot = config, gd, local_slot
+        self.offset: int | None = None
+        self.final = False
+        self._s1: int | None = None
+
+    def feed(self, snap: "LiveSnapshot") -> int | None:
+        if self.final:
+            return self.offset
+        slot = self.local_slot if self.local_slot in (0, 1) else 0
+        fr = snap.frames.get(slot)
+        if fr is None:
+            return self.offset
+        if fr.round is not None and int(fr.round.get("round", 0)) >= 1:
+            if self._s1 is None:
+                import dataclasses
+
+                from bloonsim.trace.diff import sim_round_start_tick
+
+                self._s1 = sim_round_start_tick(dataclasses.replace(self.config, spectator=False), self.gd)
+            if self._s1 is not None:
+                self.offset = int(fr.tick) - int(self._s1)
+                self.final = True
+                return self.offset
+        it = (fr.player or {}).get("income_timer")
+        if self.offset is None and not _nan(it):
+            self.offset = int(fr.tick - round(float(it) / float(DT)) + 1)
+        return self.offset
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# routes
+# ------------------------------------------------------------------------------------------------------------------
+class RouteResolver:
+    """Recorder ``path_index`` -> the side's route key (start node). The recorder numbers path objects in the order
+    it first sees them, so a real trace's index is resolved by geometry: the route whose point at the bloon's
+    distance is nearest to its position (kept once unique among the routes within 0.05 px)."""
+
+    def __init__(self, ctx: LiveContext) -> None:
+        from bloonsim.engine.paths import side_routes
+
+        unk = ctx.config.unknowns
+        self.routes = [side_routes(ctx.gd, ctx.config.map_name, ctx.config.map_sides[s], unk.link_flag_underground_bit,
+                                   underground_span=unk.underground_span) for s in (0, 1)]
+        self.direct = ctx.path_index_is_route
+        self.cache: dict[tuple[int, int], int] = {}
+        self.cands: dict[tuple[int, int], set[int]] = {}
+
+    def resolve(self, slot: int, path_index: int, distance: float, x: float, y: float) -> int:
+        rs = self.routes[slot]
+        if self.direct and int(path_index) in rs:
+            return int(path_index)
+        key = (slot, int(path_index))
+        hit = self.cache.get(key)
+        if hit is not None:
+            return hit
+        errs = {}
+        for k, r in rs.items():
+            if distance > r.length + 1e-3:
+                continue
+            px, py = r.position_at(float(distance))
+            errs[k] = math.hypot(px - x, py - y)
+        if not errs:
+            return next(iter(rs)) if rs else 0
+        best = min(errs, key=lambda k: errs[k])
+        near = {k for k, e in errs.items() if e <= errs[best] + 0.05}
+        prev = self.cands.get(key)
+        near = near & prev if prev else near
+        if not near:
+            near = {best}
+        self.cands[key] = near
+        if len(near) == 1:
+            self.cache[key] = next(iter(near))
+            return self.cache[key]
+        return best if best in near else min(near)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# send waves
+# ------------------------------------------------------------------------------------------------------------------
+@dataclass
+class _WaveTrack:
+    key: tuple[str, int]
+    bloonset: str
+    quantity: int
+    first_seen: int  # engine tick of the first frame holding it
+    queued_tick: int
+    was_behind: bool = False  # seen queued behind another wave
+    started: bool = False
+
+
+def wave_key(w: dict[str, Any]) -> tuple[str, int]:
+    """[spec-waves] the wave id (the game reuses a finished wave's memory: the pointer is no identity)."""
+    return ("id", int(w["id"])) if w.get("id") else ("ptr", int(w.get("ptr") or 0))
+
+
+def fresh_increments(step: float, quantity: int, remaining: int, timer: float, raw_interval: float | None = None,
+                     limit: int = 200_000, eps: float = 2e-6) -> int | None:
+    """Timer increments since a fresh sent wave (the ``CBloonWave::Process`` recurrence without interval modifiers:
+    ``timer += dt``; ``timer >= step`` spawns one bloon and subtracts ``step``); None when ``(remaining, timer)`` is
+    not on it. The game starts the timer at ``-Interval`` (the raw SWaveInfo value, ES §8.3: -0.06 for 0.06) and the
+    engine at ``-step`` (``step = (q x Interval) / q``, a float32 ulp away), so both starts are tried and the timer
+    matches within ``eps``."""
+    starts = [f32(-step)]
+    if raw_interval is not None and f32(-raw_interval) != starts[0]:
+        starts.insert(0, f32(-raw_interval))
+    for t0 in starts:
+        t, rem = t0, int(quantity)
+        for k in range(limit):
+            if rem == int(remaining) and abs(t - timer) <= eps:
+                return k
+            if rem < int(remaining) or rem <= 0:
+                break
+            t = f32(t + DT)
+            if t >= step:
+                t = f32(t - step)
+                rem -= 1
+    return None
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the importer
+# ------------------------------------------------------------------------------------------------------------------
+class Importer:
+    """Incremental import of a snapshot stream into one persistent ``MatchState`` (see the module docstring).
+
+    ``update(snap)`` returns the state (the same object, updated in place); ``fork()`` a clone for the finders.
+    ``action_results`` (own results from the live executor) are appended with :meth:`note_results`."""
+
+    def __init__(self, ctx: LiveContext, *, events: bool = True) -> None:
+        from bloonsim.match.match import new_state
+
+        self.ctx = ctx
+        self.gd = ctx.gd
+        self.ms = new_state(ctx.config, ctx.gd)
+        self.ms.events.events.clear()
+        self.synth_events = events
+        self.routes = RouteResolver(ctx)
+        self.aligner = None if ctx.offset is not None else TickAligner(ctx.config, ctx.gd, ctx.local_slot)
+        self.tower_ids: list[dict[int, int]] = [{}, {}]  # game tower id -> engine tower id
+        self.removed_ids: list[dict[int, int]] = [{}, {}]  # towers removed by the current frame (game -> engine id)
+        self.waves: list[dict[tuple[str, int], _WaveTrack]] = [{}, {}]
+        self.head: list[tuple[str, int] | None] = [None, None]
+        self.prev: dict[int, "Frame"] = {}
+        self.sent_ids: list[set[int]] = [set(), set()]
+        self.natural_ids: list[dict[int, int]] = [{}, {}]  # natural top-level bloon id -> type flag at spawn
+        self.round_start_tick: dict[int, int] = {}
+        self.completed: list[int] = [-1, -1]  # round whose completion was seen, per field
+        self.net_seen: list[int | None] = [None, None]  # engine tick of the last detected net tick, per mirror slot
+        self.skipped_towers: set[str] = set()
+        self.n = 0
+        self.tick: int | None = None
+
+    # ---- public -------------------------------------------------------------------------------------------------
+    @property
+    def offset(self) -> int | None:
+        return self.ctx.offset if self.ctx.offset is not None else (self.aligner.offset if self.aligner else None)
+
+    def engine_tick(self, frame_tick: int) -> int:
+        off = self.offset
+        return int(frame_tick) - (0 if off is None else int(off)) + 1
+
+    def note_results(self, results: Iterable[Any]) -> None:
+        self.ms.action_results.extend(results)
+
+    def update(self, snap: "LiveSnapshot") -> "MatchState":
+        from bloonsim.engine.phases import StepContext
+
+        if self.aligner is not None:
+            self.aligner.feed(snap)
+        ms = self.ms
+        T = self.engine_tick(snap.tick)
+        ms.tick = T
+        ctx = StepContext(ms=ms, gd=self.gd, tick=T - 1)
+        frames = snap.frames
+        for s in (0, 1):
+            fr = frames.get(s)
+            if fr is None:
+                continue
+            self._player(s, fr)
+        self._round(frames, T)
+        for s in (0, 1):
+            fr = frames.get(s)
+            if fr is None:
+                continue
+            self._bloons(s, fr, T)  # first: the weapons' targets are this frame's bloons
+            self._towers(s, fr, ctx, T)
+            self._queue(s, fr, ctx, T)
+            self._round_completion(s, fr)
+        self._synced()
+        if self.synth_events:
+            self._events(frames, T)
+        self._drop_transient_tasks()
+        for s in (0, 1):
+            if s in frames:
+                self.prev[s] = frames[s]
+        self.n += 1
+        self.tick = T
+        return ms
+
+    def fork(self, *, drop_events: bool = True) -> "MatchState":
+        """A clone of the imported state for the finders (the live fork base). ``drop_events``: the history never
+        changes the future (``snapshot.clone_state``)."""
+        from bloonsim.engine.phases import StepContext
+        from bloonsim.engine.spawning import fast_forward_natural_waves, load_round
+        from bloonsim.match.rounds import round_def
+        from bloonsim.match.snapshot import clone_state
+
+        fork = clone_state(self.ms, drop_events=drop_events)
+        # natural waves of the current round (not recorded): rebuilt from the round file and advanced by the exact
+        # recurrence for the ticks since the round started (unknown after a cold start mid-round: left empty)
+        ctx = StepContext(ms=fork, gd=self.gd, tick=fork.tick - 1)
+        for side in fork.sides:
+            sr = side.round
+            c = self.round_start_tick.get(sr.round)
+            if sr.round < 1 or c is None:
+                continue
+            try:
+                window = sr.spawn_window
+                load_round(side, self.gd, ctx, round_def(fork, self.gd, sr.round))
+                sr.spawn_window = window  # the recorded value stays authoritative
+                fast_forward_natural_waves(side, self.gd, ctx, (fork.tick - c) * float(DT))
+            except Exception as e:  # noqa: BLE001 - freeplay rounds need the round seed (recorder gap)
+                side.spawner.natural_waves = []
+                self.ctx.notes.append(f"fork: natural waves of round {sr.round} not rebuilt ({type(e).__name__})")
+        return fork
+
+    # ---- players --------------------------------------------------------------------------------------------------
+    def _player(self, s: int, fr: "Frame") -> None:
+        p = self.ms.players[s]
+        pl = fr.player or {}
+        if not pl:
+            return
+        self._net_tick(s, fr, pl)
+        p.cash = float(pl["cash"])
+        p.income = float(pl["income"])
+        p.income_multiplier = float(f32(pl["income_mult"]))
+        p.lives = int(pl["lives"])
+        it = pl.get("income_timer")
+        if _nan(it):
+            it = pl.get("net_income_timer")
+        if not _nan(it):
+            p.income_timer = f32(float(it))
+        p.global_power_lock = f32(float(pl.get("global_cd", 0.0) or 0.0))
+        clock = fr.frame.get("clock")
+        if not _nan(clock):
+            p.game_time = float(clock)
+        p.game_over = bool(fr.frame.get("over1") or fr.frame.get("over2"))
+        names = self.ctx.names
+        by_name = {t.power: t for t in p.powers}
+        for rec in fr.powers:
+            t = by_name.get(names.power(int(rec["key"])))
+            if t is not None:
+                t.elapsed = f32(float(rec["elapsed"]))
+                t.uses = int(rec["uses"])
+
+    def _net_tick(self, s: int, fr: "Frame", pl: dict[str, Any]) -> None:
+        """Mirror slot: a CGameNetTickMessage overwrote cash / income since the previous frame when income changed,
+        or cash changed by anything but the mirror's own payout (its net income timer wrapping: + income x mult).
+        A net tick that carries the values the mirror already holds is invisible (recorder gap 'net-tick
+        arrival'), so the age is an upper bound."""
+        if s == self.ctx.local_slot:
+            return
+        pv = self.prev.get(s)
+        pp = (pv.player or {}) if pv is not None else {}
+        if not pp:
+            return
+        dc = float(pl["cash"]) - float(pp["cash"])
+        di = float(pl["income"]) - float(pp["income"])
+        if di != 0.0:
+            self.net_seen[s] = self.engine_tick(fr.tick) - 1
+            return
+        if dc == 0.0:
+            return
+        t0, t1 = pp.get("net_income_timer"), pl.get("net_income_timer")
+        wrapped = not _nan(t0) and not _nan(t1) and float(t1) < float(t0)
+        payout = float(pp["income"]) * float(f32(pp["income_mult"]))
+        if not (wrapped and abs(dc - payout) < 1e-6):
+            self.net_seen[s] = self.engine_tick(fr.tick) - 1
+
+    def net_age(self, slot: int) -> int | None:
+        """Ticks since the last detected net tick on mirror ``slot`` (None: none seen yet)."""
+        seen = self.net_seen[slot]
+        return None if seen is None or self.tick is None else int(self.tick) - 1 - int(seen)
+
+    def _synced(self) -> None:
+        """What each player's mirror of the other holds (memory: the mirror slot's profile)."""
+        for me in (0, 1):
+            op = self.ms.players[1 - me]
+            mp = self.ms.players[me]
+            mp.synced_opponent_cash = float(op.cash)
+            mp.synced_opponent_income = float(op.income)
+            mp.synced_opponent_lives = int(op.lives)
+
+    # ---- round ----------------------------------------------------------------------------------------------------
+    def _round(self, frames: dict[int, "Frame"], T: int) -> None:
+        from bloonsim.match.state import RoundTimer
+        from bloonsim.rng import MinStdRand
+
+        ms = self.ms
+        cur = ms.round.current
+        for s in (0, 1):
+            fr = frames.get(s)
+            if fr is None or fr.round is None:
+                continue
+            r = fr.round
+            sr = ms.sides[s].round
+            rnd = int(r["round"])
+            if rnd != sr.round:
+                sr.completed_at = None
+                self.completed[s] = -1
+            sr.round = rnd
+            sr.active = bool(r["active"])
+            sr.spawn_window = f32(float(r["window"]))
+            cur = max(cur, rnd)
+            if s == 0 or ms.round.round_rng is None:
+                ms.round.round_rng = MinStdRand(state=int(r["rf_rng"]) or 1)
+        if cur != ms.round.current:
+            self.round_start_tick[cur] = T - 1
+            ms.round.round_started_at = ms.time
+        ms.round.current = cur
+        f0 = frames.get(0)
+        if f0 is not None:
+            ms.round.timers = [RoundTimer(threshold=f32(float(t["threshold"])), elapsed=f32(float(t["elapsed"])),
+                                          round=int(t["round"]), reason="recorded") for t in f0.timers]
+
+    def _round_completion(self, s: int, fr: "Frame") -> None:
+        """Approximation of CGame+0xe17 (recorder gap): the round completed once its natural spawning is done
+        (``round.spawning`` 0) and no natural top-level bloon is left; it stays completed until the next round."""
+        sr = self.ms.sides[s].round
+        sr.natural_alive = len(self.natural_ids[s])
+        if sr.round <= 0 or not sr.active:
+            return
+        if self.completed[s] == sr.round:
+            return
+        spawning = bool((fr.round or {}).get("spawning", 0))
+        if not spawning and not self.natural_ids[s] and self.round_start_tick.get(sr.round, -10) < self.ms.tick - 2:
+            self.completed[s] = sr.round
+            sr.completed_at = self.ms.time
+
+    # ---- towers ---------------------------------------------------------------------------------------------------
+    def _towers(self, s: int, fr: "Frame", ctx: Any, T: int) -> None:
+        from bloonsim.engine import towers as TW
+
+        gd, side = self.gd, self.ms.sides[s]
+        names = self.ctx.names
+        ids = self.tower_ids[s]
+        live = [t for t in fr.towers if not t["removed"]]
+        present = {int(t["id"]) for t in live}
+        self.removed_ids[s] = {}
+        for gid in [g for g in ids if g not in present]:
+            sid = ids.pop(gid)
+            self.removed_ids[s][gid] = sid
+            if sid in side.towers:
+                TW.remove_tower(side, ctx, sid)
+        order: list[int] = []
+        for rec in live:
+            gid = int(rec["id"])
+            tname = names.tower(int(rec["type"]))
+            ul = (int(rec["ul0"]), int(rec["ul1"]))
+            t = side.towers.get(ids.get(gid, -1))
+            if t is None:
+                if tname not in gd.towers:
+                    self.skipped_towers.add(tname)
+                    continue
+                x, y = self.ctx.xy(s, float(rec["x"]), float(rec["y"]))
+                try:
+                    if self._is_subtower(tname, rec):
+                        t = self._create_subtower(side, ctx, tname, x, y, s, ul)
+                    else:
+                        t = TW.create_tower(side, gd, ctx, tname, x, y, owner=s, price_paid=0.0)
+                except Exception as e:  # noqa: BLE001 - a type the engine cannot build: reported, skipped
+                    self.skipped_towers.add(f"{tname}: {type(e).__name__}")
+                    continue
+                t.placed_tick = T - 1
+                ids[gid] = t.id
+            if t.kind != "subtower":
+                self._upgrade_to(side, ctx, t, ul)
+            self._tower_runtime(s, t, rec)
+            order.append(t.id)
+        # CTowerManager order (the game's draw-sorted vector); aircraft keep their slots (draw_sort_towers)
+        items = list(side.towers.values())
+        listed = [t for t in items if t.kind != "aircraft" and t.id in set(order)]
+        if len(listed) == len(order):
+            it = iter(side.towers[i] for i in order)
+            new = [next(it) if (t.kind != "aircraft" and t.id in set(order)) else t for t in items]
+            if [t.id for t in new] != [t.id for t in items]:
+                side.towers.clear()
+                for t in new:
+                    side.towers[t.id] = t
+        if fr.aircraft:
+            self._aircraft(s, fr)
+
+    def _is_subtower(self, tname: str, rec: dict[str, Any]) -> bool:
+        """A tower made by a CreateTower task (Engineer sentry, ...), not placed (``trace.inputs._created_by_tower``)."""
+        from bloonsim.trace.inputs import _created_by_tower
+
+        return _created_by_tower(tname, rec, self.gd)
+
+    def _create_subtower(self, side: Any, ctx: Any, tname: str, x: float, y: float, s: int,
+                         ul: tuple[int, int]) -> Any:
+        """``CCreateTowerTask``: kind ``subtower``, the parent's tiers (UseParentTowerUpgradeLevel); the parent is the
+        nearest placed tower whose tiers match (else the nearest placed tower)."""
+        from bloonsim.engine import towers as TW
+
+        placed = [t for t in side.towers.values() if t.kind == "tower"]
+        if not placed:
+            return TW.create_tower(side, self.gd, ctx, tname, x, y, owner=s, price_paid=0.0, kind="subtower",
+                                   upgrade_seq=(0,) * ul[0] + (1,) * ul[1])
+
+        def d2(t: Any) -> float:
+            return (float(t.x) - x) ** 2 + (float(t.y) - y) ** 2
+
+        match = [t for t in placed if (t.p1, t.p2) == ul] or placed
+        par = min(match, key=d2)
+        seq = par.upgrade_seq if (par.p1, par.p2) == ul else (0,) * ul[0] + (1,) * ul[1]
+        t = TW.create_tower(side, self.gd, ctx, tname, x, y, owner=s, price_paid=0.0, kind="subtower",
+                            parent_id=par.id, upgrade_seq=seq)
+        if t.id in par.children:  # [tv2-engineer] CreateTower sub-towers are not in the +0x128 list
+            par.children.remove(t.id)
+        return t
+
+    def _upgrade_to(self, side: Any, ctx: Any, t: Any, ul: tuple[int, int]) -> None:
+        from bloonsim.engine import towers as TW
+
+        for path in (0, 1):
+            while t.upgrade_seq.count(path) < ul[path]:
+                tier = t.upgrade_seq.count(path) + 1
+                tdef = self.gd.towers[t.type_name]
+                if tier > len(tdef.upgrade_prices[path]):
+                    return
+                try:
+                    TW.apply_upgrade(side, self.gd, ctx, t, path, 0.0, mirror=True, mirror_rng=None)
+                except Exception as e:  # noqa: BLE001 - an illegal combination in our data: reported
+                    self.skipped_towers.add(f"{t.type_name} upgrade {path}->{tier}: {type(e).__name__}")
+                    return
+
+    def _tower_runtime(self, s: int, t: Any, rec: dict[str, Any]) -> None:
+        from bloonsim.engine.towers import WeaponPhase
+
+        side = self.ms.sides[s]
+        t.total_spent = float(rec["spent"])
+        mode = _MODE_BY_FLAG.get(int(rec["target_mode"]))
+        if mode is not None:
+            t.targeting = mode
+        t.rng_state = int(rec["rng"]) or 1
+        for cid in t.children:
+            c = side.towers.get(cid)
+            if c is not None and c.kind != "subtower":
+                c.rng_state = t.rng_state
+        mx, my = rec.get("manual_x"), rec.get("manual_y")
+        if not _nan(mx) and not _nan(my) and t.aim_point is not None:
+            t.aim_point = self.ctx.xy(s, float(mx), float(my))
+        ang = rec.get("angle")
+        if not _nan(ang):
+            # the game's +0xbc (RadToDeg(atan2 in [0, 2pi)) + 90) and the simulator heading (0 = up, clockwise) it
+            # equals mod 360 (engine.weapons: rotation_deg / rot_game are set from the same direction)
+            t.flags["rot_game"] = f32(float(ang))
+            if float(ang) != 0.0 or "rotation_deg" in t.flags:
+                t.flags["rotation_deg"] = f32(float(ang) % 360.0)
+        bl = side.bloons
+        alive_ids = set(bl.id[: bl.n].tolist()) if bl.n else set()
+        for w in rec.get("weapons", ()):
+            slot = int(w["slot"])
+            if slot >= len(t.weapons) or t.weapons[slot] is None:
+                continue
+            ws = t.weapons[slot]
+            st = int(w["state"])
+            if st in (0, 1, 2):
+                ws.phase = WeaponPhase(st)
+            ws.timer = f32(float(w["timer"]))
+            tid = int(w["target_id"])
+            ws.target = tid if tid and tid in alive_ids else None
+            ws.enabled = bool(w["enabled"])
+            if ws.ammo is not None and int(w["ammo_left"]) >= 0:
+                ws.ammo = int(w["ammo_left"])
+            ws.shots_this_round = int(w["shots"])
+
+    def _aircraft(self, s: int, fr: "Frame") -> None:
+        """v4: position and facing of the sim-created aircraft, matched by (parent, child index)."""
+        side = self.ms.sides[s]
+        ids = self.tower_ids[s]
+        for a in fr.aircraft or ():
+            if a["removed"]:
+                continue
+            par = side.towers.get(ids.get(int(a["parent_id"]), -1))
+            ci = int(a["child_index"])
+            if par is None or not (0 <= ci < len(par.children)):
+                continue
+            c = side.towers.get(par.children[ci])
+            if c is None or c.kind != "aircraft":
+                continue
+            c.x, c.y = self.ctx.xy(s, float(a["x"]), float(a["y"]))
+            if not _nan(a.get("angle")):
+                c.flags["rotation_deg"] = f32(float(a["angle"]))
+
+    # ---- bloons ---------------------------------------------------------------------------------------------------
+    def _bloons(self, s: int, fr: "Frame", T: int) -> None:
+        import numpy as np
+
+        from bloonsim.engine.bloons import BloonTable
+
+        gd = self.gd
+        side = self.ms.sides[s]
+        order = gd.bloon_order
+        index = {n: i for i, n in enumerate(order)}
+        prev_ids = {int(b["id"]) for b in self.prev[s].bloons} if s in self.prev else set()
+        head_spawned = self._head_spawned(s, fr)
+        rows = []
+        routes = self.routes.routes[s]
+        nat = self.natural_ids[s]
+        alive_now: set[int] = set()
+        spawning = bool((fr.round or {}).get("spawning", 0))
+        for b in fr.bloons:
+            if b["removed"]:
+                continue
+            name = _BLOON_BY_FLAG.get(int(b["type"]))
+            if name is None or name not in index:
+                continue
+            bid = int(b["id"])
+            alive_now.add(bid)
+            x, y = self.ctx.xy(s, float(b["x"]), float(b["y"]))
+            dist = f32(float(b["distance"]))
+            route = self.routes.resolve(s, int(b["path_index"]), float(dist), x, y)
+            if bid not in prev_ids and self.n > 0 and float(dist) <= SPAWN_DISTANCE:
+                if head_spawned and head_spawned[0] == name and head_spawned[1] > 0:
+                    self.sent_ids[s].add(bid)
+                    head_spawned = (name, head_spawned[1] - 1)
+                elif spawning:
+                    nat[bid] = int(b["type"])
+            mask = int(b["status_mask"])
+            r = routes.get(route)
+            ug = bool(r.underground_mask(np.array([dist], dtype=np.float32))[0]) if (r is not None and r.underground) \
+                else False
+            rows.append({"id": bid, "alive": True, "popped": bool(b["flags"][F.BLOON_FLAG_POPPED_BYTE]),
+                         "type_idx": index[name], "spawned_type_idx": index[name], "health": f32(float(b["health"])),
+                         "max_health": f32(float(b["max_health"])), "route": route, "distance": dist, "x": x, "y": y,
+                         "camo": bool(mask & _CAMO), "regrow": bool(mask & _REGEN), "sent": bid in self.sent_ids[s],
+                         "natural": bid in nat, "underground": ug, "spawn_round": side.round.round,
+                         "freeplay": bool(mask & STATUS_FLAGS["Freeplay"])})
+        # a natural top-level bloon leaves the natural list when it is popped (its type changes) or gone
+        for bid in list(nat):
+            if bid not in alive_now:
+                del nat[bid]
+        for b in fr.bloons:
+            bid = int(b["id"])
+            if bid in nat and int(b["type"]) != nat[bid]:
+                del nat[bid]
+        self.sent_ids[s] &= alive_now
+        tb = BloonTable()
+        tb.append_rows(rows)
+        side.bloons = tb
+        if alive_now:  # engine-created bloons (a fork's next spawns) must sort after the client's ids
+            self.ms.ids.next_id = max(self.ms.ids.next_id, max(alive_now) + 1)
+
+    def _head_spawned(self, s: int, fr: "Frame") -> tuple[str, int] | None:
+        """(bloon type, bloons) the sent head spawned since the previous frame of this field, or None."""
+        prev = self.prev.get(s)
+        if prev is None:
+            return None
+        ph = [w for w in prev.waves if w["queue"] == 0]
+        if not ph:
+            return None
+        ph.sort(key=lambda w: w["index"])
+        h = ph[0]
+        k = wave_key(h)
+        now = {wave_key(w): w for w in fr.waves if w["queue"] == 0}
+        name = _BLOON_BY_FLAG.get(int(h["bloon_type"]), "")
+        if k in now:
+            d = int(h["count"]) - int(now[k]["count"])
+        else:
+            d = int(h["count"])
+        return (name, d) if d > 0 else None
+
+    # ---- the sent queue -------------------------------------------------------------------------------------------
+    def _queue(self, s: int, fr: "Frame", ctx: Any, T: int) -> None:
+        from bloonsim.engine.spawning import WaveRuntime, sent_wave_runtime
+        from bloonsim.trace.inputs import _find_send
+
+        gd = self.gd
+        side = self.ms.sides[s]
+        tracks = self.waves[s]
+        q = sorted((w for w in fr.waves if w["queue"] == 0), key=lambda w: w["index"])
+        out = []
+        for i, w in enumerate(q):
+            k = wave_key(w)
+            tr = tracks.get(k)
+            bname = _BLOON_BY_FLAG.get(int(w["bloon_type"]), "?")
+            if tr is None:
+                qty = int(w["count"])
+                bs = _find_send(gd, bname, qty, float(w["interval"]))
+                if bs.startswith("?"):  # first seen mid-wave: the closest send of that bloon and spacing
+                    bs = _closest_send(gd, bname, qty, float(w["interval"]))
+                    qty = int(gd.send(bs).quantity) if not bs.startswith("?") else qty
+                tr = _WaveTrack(k, bs, qty, T, T - 1)
+                tracks[k] = tr
+            if i > 0:
+                tr.was_behind = True
+            if tr.bloonset.startswith("?"):
+                rt = WaveRuntime(bloon=bname, remaining_count=int(w["count"]), interval=f32(float(w["interval"])),
+                                 timer=f32(float(w["timer"])), camo=bool(w["camo"]), regrow=bool(w["regen"]),
+                                 sent=True, bloonset=tr.bloonset, sender=1 - s)
+            else:
+                rt = sent_wave_runtime(gd, tr.bloonset, camo=bool(w["camo"]), regrow=bool(w["regen"]), sender=1 - s)
+                rt.remaining_count = int(w["count"])
+                rt.timer = f32(float(w["timer"]))
+            rt.queued_tick = tr.queued_tick
+            out.append(rt)
+        side.spawner.send_queue = out
+        present = {wave_key(w) for w in q}
+        for k in [k for k in tracks if k not in present and tracks[k].first_seen < T - 1800]:
+            del tracks[k]
+
+    # ---- events ---------------------------------------------------------------------------------------------------
+    def _emit(self, kind: str, tick: int, player: int | None, side: int | None, data: dict[str, Any]) -> None:
+        from bloonsim.match.events import Event, EventKind
+
+        self.ms.events.append(Event(kind=EventKind(kind), tick=int(tick), player=player, side=side, data=data))
+
+    def _events(self, frames: dict[int, "Frame"], T: int) -> None:
+        """Engine events from the frame deltas (event tick = T - 1, the step that produced the frame)."""
+        gd, names = self.gd, self.ctx.names
+        et = T - 1
+        first = self.n == 0
+        nfile = len(getattr(gd, "rounds", ()) or ())
+        # a match-level round start (both fields, CGameScreen::StartRound); [sandbox] per field (the HUD button)
+        for s in ((0, 1) if self.ctx.config.sandbox else (0,)):
+            fp = self.prev.get(s)
+            if first or fp is None or fp.round is None or s not in frames or frames[s].round is None:
+                continue
+            r0, r1 = int(fp.round["round"]), int(frames[s].round["round"])
+            if r1 > r0:
+                data = {"round": r1, "generated": bool(nfile and r1 > nfile)}
+                if self.ctx.config.sandbox:
+                    self._emit("round_started", et, s, s, {**data, "sandbox": True})
+                else:
+                    self._emit("round_started", et, None, None, data)
+        for s in (0, 1):
+            fr = frames.get(s)
+            pv = self.prev.get(s)
+            if fr is None:
+                continue
+            ids = self.tower_ids[s]
+            if pv is not None and not first:
+                old = {int(t["id"]): t for t in pv.towers if not t["removed"]}
+                new = {int(t["id"]): t for t in fr.towers if not t["removed"]}
+                for gid, t in new.items():
+                    sid = ids.get(gid)
+                    if sid is None:
+                        continue
+                    tname = names.tower(int(t["type"]))
+                    o = old.get(gid)
+                    if o is None:
+                        x, y = self.ctx.xy(s, float(t["x"]), float(t["y"]))
+                        self._emit("tower_placed", et, s, s, {"tower_id": sid, "type": tname, "x": x, "y": y,
+                                                              "cost": float(t["spent"])})
+                        continue
+                    tw = self.ms.sides[s].towers.get(sid)
+                    for path, key in ((0, "ul0"), (1, "ul1")):
+                        if int(t[key]) > int(o[key]):
+                            self._emit("tower_upgraded", et, s, s, {
+                                "tower_id": sid, "path": path, "tier": int(t[key]),
+                                "cost": float(int(t["spent"]) - int(o["spent"])),
+                                "upgrade_seq": tuple(tw.upgrade_seq) if tw is not None else ()})
+                    if int(t["target_mode"]) != int(o["target_mode"]) and int(t["ul0"]) == int(o["ul0"]) \
+                            and int(t["ul1"]) == int(o["ul1"]):
+                        self._emit("targeting_changed", et, s, s, {"tower_id": sid,
+                                                                   "mode": _MODE_BY_FLAG.get(int(t["target_mode"]))})
+                for gid, o in old.items():
+                    if gid not in new and gid in self.removed_ids[s]:
+                        value = int(math.trunc(f32(f32(float(o["spent"])) * f32(float(gd.rules.sell_price_modifier)))))
+                        self._emit("tower_sold", et, s, s, {"tower_id": self.removed_ids[s][gid],
+                                                            "type": names.tower(int(o["type"])), "value": value})
+                pu = {int(p["key"]): int(p["uses"]) for p in pv.powers}
+                for p in fr.powers:
+                    k = int(p["key"])
+                    if k in pu and int(p["uses"]) > pu[k]:
+                        pname = names.power(k)
+                        pd = gd.powers.get(pname)
+                        cat = getattr(pd, "category", "")
+                        target = 1 - s if cat == "Bloon" else s
+                        self._emit("power_activated", et, s, target, {"power": pname, "category": cat,
+                                                                      "uses": int(p["uses"]), "x": None, "y": None})
+                lp, ln = (pv.player or {}).get("lives"), (fr.player or {}).get("lives")
+                # a spectator's lives come from SetLives (event 9): the engine emits no LIVES_LOST on a mirror pair
+                if not self.ctx.spectator and lp is not None and ln is not None and int(ln) < int(lp):
+                    self._emit("lives_lost", et, s, s, {"amount": int(lp) - int(ln), "lives": int(ln)})
+            self._send_events(s, fr, T)
+
+    def _send_events(self, s: int, fr: "Frame", T: int) -> None:
+        tracks = self.waves[s]
+        q = sorted((w for w in fr.waves if w["queue"] == 0), key=lambda w: w["index"])
+        sender = 1 - s
+        for w in q:
+            tr = tracks.get(wave_key(w))
+            if tr is not None and tr.first_seen == T and self.n > 0:
+                self._emit("send_queued", T - 1, sender, s, {"bloonset": tr.bloonset, "camo": bool(w["camo"]),
+                                                             "regrow": bool(w["regen"]), "accepted": True,
+                                                             "posted_tick": -1})
+        if not q:
+            self.head[s] = None
+            return
+        h = q[0]
+        k = wave_key(h)
+        if self.head[s] == k:
+            return
+        self.head[s] = k
+        tr = tracks.get(k)
+        if tr is None or tr.started:
+            return
+        tr.started = True
+        if self.n == 0 and int(h["count"]) < tr.quantity:
+            pass  # cold start mid-wave: its start is still derived below
+        step = float(f32(float(h["interval"])))
+        raw = None
+        if not tr.bloonset.startswith("?"):
+            raw = float(f32(float(self.gd.send(tr.bloonset).interval)))
+        n = fresh_increments(step, tr.quantity, int(h["count"]), f32(float(h["timer"])), raw)
+        if n is None:
+            n = 0 if tr.first_seen == T else 1  # interval modifier: the start is the tick it was first seen as head
+        if n == 0:
+            starts, etick = T, T - 1
+        else:
+            starts = T - n
+            etick = starts - 1 if tr.was_behind else starts
+        self._emit("send_started", etick, sender, s, {"bloonset": tr.bloonset, "starts_tick": starts})
+
+    # ---- tasks ----------------------------------------------------------------------------------------------------
+    def _drop_transient_tasks(self) -> None:
+        """Tasks the importer's tower creation fired (placement sequences) are not the client's: drop all but the
+        persistent tower-modifier auras (``TowerModifier`` without duration, re-applied every tick by the engine)."""
+        for side in self.ms.sides:
+            if side.tasks:
+                keep = {k: v for k, v in side.tasks.items()
+                        if getattr(v, "kind", None) == "tower_modifier" and getattr(v, "duration", None) in (None, 0)}
+                side.tasks = keep
+            side.pending_tasks = []
+
+
+def _closest_send(gd: "GameData", bloon: str, count: int, interval: float) -> str:
+    best, err = None, 1e9
+    sends = gd.sends.values() if isinstance(gd.sends, dict) else gd.sends
+    for sd in sends:
+        if sd.bloon == bloon and int(sd.quantity) >= int(count):
+            e = abs(float(sd.interval) - float(interval)) * 1000 + (int(sd.quantity) - int(count))
+            if e < err:
+                best, err = sd.name, e
+    return best if best is not None else f"?{bloon}x{count}@{interval:g}"
+
+
+def state_from_frame(snap: "LiveSnapshot", ctx: LiveContext) -> "MatchState":
+    """Import one snapshot into a fresh ``MatchState`` (no history: no events, path-0-first upgrade order, sends
+    identified from their current count). The fork base when only one snapshot is available."""
+    return Importer(ctx, events=False).update(snap)
+
+
+def snapshots_of(frames: Iterable["Frame"], *, slots: tuple[int, ...] = (0, 1),
+                 clock: Callable[[], float] | None = None) -> Iterable["LiveSnapshot"]:
+    """Group a frame stream (file order) into per-tick snapshots (``trace.diff.group_ticks``)."""
+    from bloonsim.live.memstate import LiveSnapshot
+    from bloonsim.trace.diff import group_ticks
+
+    for i, (t, by_slot) in enumerate(group_ticks(frames, slots=slots)):
+        yield LiveSnapshot(tick=int(t), frames=dict(by_slot), t_read=clock() if clock else math.nan, seq=i)

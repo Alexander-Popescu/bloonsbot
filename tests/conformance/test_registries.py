@@ -294,7 +294,10 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/app.py", "ui/__main__.py", "ui/huma
 # the evaluation harness (bloonsim/eval) is outside the simulation too: it stamps reports with the date and commit,
 # reports wall time, and draws every game's jitter from `numpy.random.SeedSequence([seed, i])` (deterministic given
 # the seed); nothing in the simulator or the decision layer imports it
-NONDETERMINISM_EXEMPT_DIRS = ("screen/", "eval/")
+# the memory feed (bloonsim/live) is outside the simulation like screen/: it stamps snapshots and Observations with
+# wall-clock times (latency, freshness log) and paces the replay feed in real time; the MatchState it imports and the
+# Observation it builds are the engine's own (match.observation.build_observation), never clock-dependent
+NONDETERMINISM_EXEMPT_DIRS = ("screen/", "eval/", "live/")
 
 
 def _py_files():
