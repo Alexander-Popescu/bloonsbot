@@ -369,7 +369,8 @@ class Diag:
                 cv = self._cash_view(inner)
                 self._last_sample = int(obs.tick)
             for th in new_thinks:
-                row = {**base, "kind": f"think-{th.kind}", "text": th.outcome, "forks": th.forks, **(cv or {})}
+                row = {**base, "kind": f"think-{th.kind}", "text": th.outcome, "forks": th.forks,
+                       "cash_regime": getattr(th, "cash_regime", None), **(cv or {})}
                 if th.kind == "threat":
                     row["vuln"] = _vuln_summary([v for v in new_vuln if v.get("tick") == th.tick]) or None
                     vr = next((x for x in reversed(self.vuln_reports) if x["tick"] == th.tick), None)

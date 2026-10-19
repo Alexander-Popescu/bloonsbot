@@ -63,6 +63,11 @@
   "max": 1000,
   "note": "lives a rush may take at a checkpoint round (\"from_round:lives,...\", the format of SearchConfig.leak_tolerance_lives; the last entry with from_round <= round applies; never lives - 1); natural leaks of the no-rush baseline come on top. Read by the planner's checkpoint judge and the live vulnerability finder (SearchConfig.leak_tolerance = table). Leaks pay only through eco: the planner ranks eco advantage above lives lost within the tolerance"
  },
+ "spend_policy": {
+  "early_defence_round": 15,
+  "counter_rush_race_margin_ticks": 60,
+  "note": "our spending policy, not the opponent (SearchConfig.early_defence_round / counter_rush_race_margin_ticks; None there = these values). early_defence_round: before it a fix is bought only for a plan beyond the leak tolerance that the opponent's cash estimate affords now plus one payout (DIAG_BR fix 5). counter_rush_race_margin_ticks: a pending counter-rush goes out when its fork kills the opponent this many ticks before the survive re-check's death tick (fix 6)"
+ },
  "fit": {
   "source": "defaults (no recorded Assault / Boosts Only match yet)"
  }

@@ -109,6 +109,7 @@ def classify(s: dict[str, Any]) -> dict[str, Any]:
     if last is not None:
         out.update(last_think=last["tick"], planned=last.get("planned"), lenient=last.get("lenient"),
                    true_cash_at_think=last.get("true_cash"), belief_cash=last.get("belief_cash"),
+                   cash_regime_at_think=last.get("cash_regime"),
                    last_text=str(last.get("text"))[:160])
     if lastj is not None:
         out.update(last_exhausted=lastj["exhausted"], last_evaluated=f"{lastj['evaluated']}/{lastj['plans_total']}",
