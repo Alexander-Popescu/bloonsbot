@@ -30,7 +30,7 @@ vulnerabilities, as an always-on instant-win condition next to optimal play. Con
 Observation (incl. own_field_sends: the opponent's waves on our track)
   -> belief            cash interval, eco, banks, powers + cooldowns, queued sends, view latency
   -> kill finder       enumerate_sends(our cash, our powers)      forked vs their board, their reactions
-  -> vuln finder       enumerate_sends(their cash bound, powers)  forked vs our board, our reactions
+  -> vuln finder       enumerate_sends(their cash estimate, powers) forked vs our board, our reactions (§9)
   -> reserve schedule  R(t) per checkpoint
   -> planner           next step of the searched line, no unheld hole now or at a checkpoint
   => robust kill: send it now  |  hole: close it (reaction, buy, or drop the line step)  |  else: line step
@@ -46,6 +46,7 @@ Observation (incl. own_field_sends: the opponent's waves on our track)
 | `vulnfinder.py` | The opponent's affordable rushes (from `enumerate_sends` over the belief's cash upper bound and their powers) forked against our board with our reactions; verdict held / not held, and for held the reaction that holds. Replaces the 30 % lives tolerance (`config.py` `threat_tolerance_frac`): a leak is acceptable only if the planner's line still holds against best response. Shares the fork budget with the kill finder. | `vulnfinder.py` on branch `dec-vuln` (B3; also judges checkpoints, B9); tolerance `vuln_tolerance_frac` 10 % + the no-rush baseline's leaks until the planner exists |
 | `belief.py` | Opponent cash as an interval from the exact income model (payouts, eco, farms, banks and interest, discounts), tightened by observed spending and inferred sends; eco; banks; powers and cooldowns from activations; queued sends kept and paid; the opponent field seen with a view latency. Invariant, tested: the interval contains the true cash at every income tick. | in flight on branch `dec-belief` (B4b) |
 | `checkpoints.py` `reserve_schedule` | R(t) per checkpoint: what we must hold (cash or defence) at t so that the rush the opponent can afford by banking until calendar round r is held; built on `analysis/eco.py` `max_cash_at` / `latest_safe_buy`. Consumed by the vulnerability finder and the planner. | in flight on branch `dec-belief` (B2) |
+| `bounds.py`, `bounds.json` | The opponent cash model (user decision 2026-10-19: a reasonable estimate with named, tunable slack instead of the worst case, because the bot reacts in real time) and the per-round leak tolerance; one JSON for every tunable, fitted from the real-match dataset. Consumed by the planner's judge, the checkpoint schedule, both finders. | branch `dec-bound` (§9) |
 | `lines.py`, `planner.py` | A line = the eco/build sequence (eco sends, buys, upgrades, sells, power uses, with timing) as a searched object; the `meta` script is its initial point. Hard constraint: no hole against a best-response opponent now or at any checkpoint; objective: income and board strength against the opponent's best line. Re-planned in the match when the belief or the board changes. | in flight on branch `dec-plan` (B10, B11) |
 | `bloonsim/eval/`, `tools/evaluate.py` | Opponents: best-response searchers and exploiters; scripted pool only as a smoke test. Randomisation (map, side, seed, jitter, reaction delay, belief noise); Wilson / Elo CIs, SPRT, an exploitability summary. Replaces the §5 tables. | harness on branch `dec-eval` (B5): `br` (kill finder aimed at the bot), exploiter pool, jitter, Wilson / Elo / SPRT, exploitability summary, ablation mode; no belief noise yet (§5) |
 
@@ -828,12 +829,21 @@ require_native=True)`, forks inside `strict_native()` / `KillFinder(require_nati
 
 **Checkpoint best response** (`checkpoint_check`):
 
-* *Cash* (`EvalConfig.cash_source`): `"belief"` (default) = our `decision.belief.OpponentBelief`, fed with our own
+* *Cash* (`EvalConfig.cash_source`): `"model"` (default since 2026-10-19, §9) = the opponent cash model
+  `decision.bounds.OpponentCashModel` of `EvalConfig.cash_preset` (default `lenient`: a reasonable estimate with
+  named slack, judged at the checkpoint itself; `worst_case` = exactly `"belief"` with `bank_rounds` 2; `exact_now`
+  = exactly `"belief"` with `bank_rounds` 0). `"belief"` = our `decision.belief.OpponentBelief`, fed with our own
   Observations during the trajectory, projected to the checkpoint with `decision.checkpoints.opponent_bound_at`
   (`analysis.eco.max_cash_bound`: the belief's cash and income upper bounds, eco at the best eco per dollar, visible
   farms and banks, latest round start). With `bank_rounds` = k > 0 the projection starts k rounds before the
   checkpoint ("they bank from round r - k"); with 0 it is the belief's bound at the checkpoint. `"true"` = exact
-  `analysis.eco.max_cash_at` on the true state from the bank round (diagnostic).
+  `analysis.eco.max_cash_at` on the true state from the bank round (diagnostic). Harness fix (2026-10-19): the
+  line's Observation of the checkpoint tick now feeds the belief before the checkpoint is judged; before, the belief
+  was one decision stale (still in the previous round), so "the bound at the checkpoint" was a projection across
+  the round gap to the latest round start (park r8: 1090 instead of the belief's 177; real cash 12). All numbers
+  below that predate it carry that inflation.
+* *Tolerance* (`EvalConfig.leak_tolerance`): `"table"` (default since 2026-10-19) = the per-round lives table of
+  `decision/bounds.json` (§9), `"frac"` = `tolerance_frac` x lives (10 %).
 * *Verdict*: the vulnerability finder (agent dec-vuln; `decision.vulnfinder.find_vulnerabilities`, the same call
   the live player's threat think makes). Candidates: `vulnfinder.opponent_plans` (the rush lattice of
   `decision.rushes` for the opponent: complementary pairs, camo / regrow, `allout` / `spaced:2`, Bloon Boost at its
@@ -857,8 +867,10 @@ which only runs with the thinks on: preset `planner` in the match). Off: the pla
 Score (`LineEval.key`, lexicographic): broken checkpoints; their violation (lives lost beyond the tolerance, at
 least 1 per broken checkpoint, a death = lives + 1; the finder stops a fork at the break, so a break short of death
 counts its overshoot only); eco advantage (`cash + 20 x income` of the line minus the opponent's at rounds 13/22/30,
-mean over the adversary and eco trajectories); win rate over the three trajectories (a lives lead at the round limit
-counts as a win).
+mean over the adversary and eco trajectories); since 2026-10-19 the lives lost within the tolerance (sum over the
+held checkpoints of the worst plan's loss, `LineEval.lives_within`: "more eco is generally preferable, it's ok to
+leak some bloons early game to set up better later", so eco ranks above them); win rate over the three trajectories
+(a lives lead at the round limit counts as a win).
 
 **How hard is the constraint?** The meta line (without its rushes), plain, 9 checkpoints, vulnerability-finder
 verdicts (lives lost / tolerance incl. natural leaks; "dead" = 150):
@@ -894,6 +906,15 @@ trajectories):
 3. *R(t) when nothing holds*: when not even the whole plan holds the checkpoint (`needs = len(plan) + 1`) the
    reserve is the cost of the whole plan, so eco stops for good. A reserve that cannot buy a hold should not stop
    eco (or should be capped at what changes the verdict).
+
+**Resolved 2026-10-19 (branch `dec-bound`, §9).** The user's decision: the cash can be more lenient, because the bot
+reacts in real time to a rush (upgrade, build towers, counter rush); reasonable bounds, tuned through real matches.
+(1) The judge and the schedule use the opponent cash model's estimate (`lenient`: at most 4 payouts of the estimated
+income ahead or now, x 1.15) instead of the projected upper bound; (2) eco sends seen on our track cap the estimate
+(an opponent still sending eco is not banking), the stale-belief artifact is fixed; (3) the reserve is capped at
+half the plan's cost and one round of our income, and a checkpoint that not even the whole plan holds keeps no
+reserve (`Checkpoint.unheld`). The worst case stays selectable (`cash_preset` / `SearchConfig.cash_bound`
+`"worst_case"`). The tables above are the pre-2026-10-19 rules; the new numbers are in §9.
 
 Cost: an evaluation is 3 matches to round 30 plus up to 216 checkpoint forks. Measured on 8 workers with the
 machine at load 40-50 of 16 cores (other agents running): 6.6 lines per minute with the plain line (98 lines in

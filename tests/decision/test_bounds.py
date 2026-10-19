@@ -93,6 +93,14 @@ def test_presets_and_config_defaults():
     assert OpponentCashModel.preset("exact_now").mode == "now"
     with pytest.raises(KeyError):
         OpponentCashModel.preset("nope")
+    # tuning overrides in the preset name (SearchConfig.cash_bound / EvalConfig.cash_preset)
+    from bloonsim.decision.bounds import model_for
+
+    tuned = model_for("lenient:slack_frac=0.3:reserve_cap_rounds=none:sends_seen_lower=0")
+    assert tuned.slack_frac == pytest.approx(0.3) and tuned.reserve_cap_rounds is None
+    assert not tuned.sends_seen_lower and tuned.name.startswith("lenient:") and tuned.bank_frac == lenient.bank_frac
+    with pytest.raises(KeyError):
+        model_for("lenient:nope=1")
     # SearchConfig: the default is lenient with the per-round table; the legacy presets keep the old rules
     assert preset("default").cash_bound == "lenient" and preset("default").leak_tolerance == "table"
     for name in ("legacy_kill", "legacy_threat", "worst_case"):

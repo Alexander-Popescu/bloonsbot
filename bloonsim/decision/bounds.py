@@ -251,8 +251,30 @@ def _eco_cap(belief: "OpponentBelief", income: float) -> float | None:
 # ------------------------------------------------------------------------------------------------------------------
 
 def model_for(name: str | None) -> OpponentCashModel:
-    """The model of a preset name (``SearchConfig.cash_bound`` / ``EvalConfig.cash_preset``)."""
-    return OpponentCashModel.preset(name)
+    """The model of a preset name (``SearchConfig.cash_bound`` / ``EvalConfig.cash_preset``), optionally with
+    overrides for tuning runs: ``"lenient:slack_frac=0.3:reserve_cap_rounds=none"`` (``none`` = no cap)."""
+    if not name or ":" not in name:
+        return OpponentCashModel.preset(name)
+    base, *over = name.split(":")
+    m = OpponentCashModel.preset(base)
+    types = {f.name: f.type for f in fields(OpponentCashModel)}
+    kw: dict[str, Any] = {}
+    for item in over:
+        k, v = item.split("=", 1)
+        if k not in types or k == "name":
+            raise KeyError(f"no cash model parameter {k!r}")
+        t = str(types[k])
+        if v.lower() in ("none", "null"):
+            kw[k] = None
+        elif t.startswith("bool"):
+            kw[k] = v.lower() in ("1", "true", "yes", "on")
+        elif t.startswith("int"):
+            kw[k] = int(v)
+        elif t.startswith("float"):
+            kw[k] = float(v)
+        else:
+            kw[k] = v
+    return replace(m, name=name, **kw)
 
 
 def live_cash(model: Any, cfg: Any) -> float:
