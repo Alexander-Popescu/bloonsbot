@@ -13,9 +13,12 @@ and strategy design that follows from it. Every game number cites its source; no
    the match is decided by evaluation and reaction time, not by bluffing. Nash mixing has little value here.
 2. "Unbeatable" cannot mean 100 % against everything: a MOAB-class leak is a loss (616 lives > 150), and a sufficiently
    banked rush beats any eco line (every line near meta breaks 8-9 checkpoints under the worst-case bound, DESIGN §8.2).
-   The right target is **bounded exploitability**: no best-response searcher with k times the bot's fork budget, and no
-   recorded human policy, wins more than X % (proposed X = 5 % with a Wilson 95 % upper bound, k = 10), while the bot
-   out-ecoes every non-best-response opponent.
+   The end state (user, 2026-10-19) is **live ranked play against real players**: the target is a live win rate whose
+   95 % lower bound stays above 95 % against the top of the ladder, with no death to a rush the sim judged held. Until
+   live games exist, the interim yardstick is **bounded exploitability**: no best-response searcher with 10x the bot's
+   fork budget, and no human-feasible policy, wins more than 5 % (Wilson 95 % upper bound), while the bot out-ecoes
+   every non-best-response opponent. Strength and live play are one goal: a verdict the live loop cannot act on in
+   time is not strength.
 3. Matches are decided in four windows: round 4 (pinks), rounds 12-13 (camo / the boosted regrow all-out), rounds
    18-23 (MOAB and BFB, where the current bot dies: 28 of 40 losses to `br` at rounds 19-23) and round 22-24 (ZOMG,
    the first send whose cost exceeds one round of income for most lines).
@@ -29,9 +32,12 @@ and strategy design that follows from it. Every game number cites its source; no
    opponent's cash and income to our client every 2 s and every sent wave on purchase (engine_semantics §1.3). If
    those may be read, the hidden-cash problem disappears; that is a question for the user (end of this file).
 7. The operational order: close the round-18-23 hole, then widen the kill search (saving, sells), then the
-   opponent-line matrix and power pricing, then the in-match opponent model; perception verification runs in parallel.
+   opponent-line matrix and power pricing, then the in-match opponent model; the live loop's guarantees (§2.1:
+   end-to-end reaction under 0.5 s p95 for fast sends, perception confidence gates before any kill is sent) are built
+   in parallel and gate online play, not the search work. Recordings refine priors later; nothing waits for them.
 8. Evidence for the claim: exploitability against white-box best-response searchers per map and side, falling over
-   league generations on held-out maps, plus recorded human matches; never scripted mirrors.
+   league generations on held-out maps, then live ranked matches with every death replayed in the sim; never
+   scripted mirrors.
 
 ## 1. The target: what "unbeatable" can mean here
 
@@ -50,14 +56,20 @@ whole matches, 6-9 k$ only against a bank user by round 22).
 |---|---|---|
 | (a) beats every scripted line in the catalogue | Yes, already close (95 % vs `checkpoint_banker`, `results/ablation_vs_checkpoint_banker.md`) | Necessary smoke test, not a target: scripts do not adapt |
 | (b) beats the best response found by search in the bot's own action space | Measurable now (`br` harness) and currently false (12-0-28, Elo -147 [-263, -32], `results/baseline_319989b_vs_br.md`) | The core of the target, with the exploiter's budget stated |
-| (c) no human-feasible policy wins more than X % | The real goal; "human-feasible" = reaction delay median 4.9 s, p10 1.2 s (DESIGN §7), one input stream, no simulation | Target: X = 5 %, shown by (b) with a human reaction model plus recorded matches |
+| (c) no human-feasible policy wins more than X % | The real goal; "human-feasible" = reaction delay median 4.9 s, p10 1.2 s (DESIGN §7), one input stream, no simulation | Target: X = 5 %, shown by (b) with a human reaction model, then by the live ranked record (the end state) |
 | (d) a Nash mixture over openings | Of little value: boards are visible from the first placement, so an opening cannot be hidden; only cash timing is private | Use a small mixture over eco cadences only to defeat a prepared bank timing (§3.1) |
 
-**Chosen target.** Bounded exploitability under stated budgets: (1) against a white-box best-response searcher with
-10x the bot's fork budget and the human reaction model, the bot's loss rate per map and side has a Wilson 95 % upper
-bound <= 5 %; (2) against every exploiter the league produces (ROADMAP D3), the same; (3) against every scripted and
-recorded human line, the bot wins with an eco lead at every probe round (13 / 22 / 30). A MOAB-class leak is a loss,
-so (1) and (2) are survival statements first and eco statements second.
+**Chosen target.** End state (user decision 2026-10-19, authoritative): the bot plays online ranked matches against
+real players, and that is where "unbeatable" is measured: over its live ranked record against opponents at the top of
+the ladder, the win rate's Wilson 95 % lower bound is above 95 %, no game is lost to a rush the simulator judged held
+on the perceived board (such a loss is a calibration or perception bug and stops online play until replayed and
+fixed), and every loss is explained by a replay. Interim yardstick, until live games exist and alongside them: bounded
+exploitability under stated budgets: (1) against a white-box best-response searcher with 10x the bot's fork budget and
+the human reaction model, the bot's loss rate per map and side has a Wilson 95 % upper bound <= 5 %; (2) against every
+exploiter the league produces (ROADMAP D3), the same; (3) against every scripted line, the bot wins with an eco lead at
+every probe round (13 / 22 / 30). A MOAB-class leak is a loss, so (1) and (2) are survival statements first and eco
+statements second. Strength and live play are one goal: every verdict in this file carries a time budget the live loop
+must meet (§2.1), and a verdict that cannot be executed inside its window counts as "not held".
 
 **What information asymmetry does to it.** Hidden cash only matters when the opponent stops eco-ing: with the eco
 stream visible on our track, `sends_seen_lower` caps their cash at about one payout of income (DESIGN §9.1); once they
@@ -101,6 +113,32 @@ income 250 per 6 s from $650 and 150 lives (`research/economy_and_rules.md` §2)
 | 20 | MOABGroup -56, BFBSpaced $2500 -100, 3164 RBE | Attacker with 2.5 k$ vs a board without BFB DPS; 77-87 s crossing gives the defender time to sell and buy | Kill vs their best time-feasible reaction (sells + buys over 80 s); hold the same | Buy BFB damage from farm sells when the BFB spawns, not before (the fork decides) | The sell-and-buy response as a searched plan, not the fixed cheapest-upgrade policy |
 | 22-24 | BFBGroup -140, ZOMGSpaced $9000 -400, ZOMGGroup $10000 -450 (income floor 0, farms keep paying) | Whoever reaches 9 k$ first with a board that holds the mirror threat; farm players send MOAB-class without losing farm income (rushes.md §2.9) | Kill / hold over 100-113 s with the opponent's whole liquidation (sells) as reaction cash | Hold ZOMG at round 22 start or keep cash to buy it on the spawn; leak tolerance 0 from 22 (`bounds.json`) | Liquidation value of their board; our own "cash to ZOMG" time |
 | 27-30 | Natural MOABs from 27; sent MOAB-class at full HP from round 30 | Attacker at round 30: the same send is twice as strong as at 29 | Re-judge every held verdict at round 30 | Scale DPS before 30, not just cover | Round-30 hold tables |
+
+### 2.1 What the live loop must guarantee in each window
+
+The sim's verdicts assume a reaction decided within one decision (6 ticks) and applied 12 ticks later (DESIGN "Rush
+events": event 1-6 ticks after the first spawn, verdicts 13-18 ticks after it). Live, the chain is capture -> perceive
+-> decide -> click -> verify. Measured so far only on synthetic frames: observation latency 108-144 ms mean, p90
+135-192 ms (ROADMAP E6); click-to-screen 43 ms mean, p95 109 ms; click-to-verified 171 ms mean, p95 234 ms (E2);
+bloon recall 0.956, precision 0.928, type 0.993, with weak spots (White on the white path 0.65 recall, bloons under
+30 % visible 0.54, E0); the real client's HUD layout and tower identification on real frames are unmeasured (E1).
+Crossing times below use Park's 1046 px sent route at the engine speeds (DESIGN §1: red 47.25 px/s; bloon speed
+ratios from `research/strategy/rushes.md` §1.2).
+
+| Window | Fastest decisive send and its crossing on Park | Guarantee the live loop needs | Perception confidence gate |
+|---|---|---|---|
+| Round 4 | PinkSpaced, x3.5: about 6 s from spawn to exit; 1.5 s spawn span | Reaction (Tower Boost / Red Hot Spikes) on screen <= 0.5 s p95 after the first pink is perceived; a buy that is the fix must be pre-placed (R(t)), never bought on the spawn | Pink count and type at >= 0.95 recall in the first 0.5 s; a miscount of 3 pinks is 15 lives, so the trigger uses the send's price class, not the exact count |
+| Rounds 8-13 | ZebraGroup / RainbowGroup +regrow, x1.8-2.2: 10-12 s; Bloon Boost +20 % -> 8-10 s | Same 0.5 s p95; the sell-and-upgrade reaction (2 clicks + an upgrade) verified within 1.5 s; the Tower Boost window (12 s) must cover the densest 12 s, so the boost fires on the perceived first wave, not on the OCR'd lives drop | Regrow flag read from the bloon sprite is not required (the fork assumes regrow on any zebra plan of the lattice); camo detection status of our own towers is booked, not perceived |
+| Round 18 | MOABSpaced x1.0: 22 s; its 4 ceramics x2.5: the children have 8.8 s of track each from where the MOAB pops | A fix bought on the spawn (sell farms + upgrade) verified within 3 s; Red Hot Spikes placed at the exit within 1 s of the first ceramic child | MOAB-class detection must be near-certain (drawn above other bloons, pursuit detector): a missed MOAB is a loss; the opponent's MOAB-DPS towers identified by majority vote before any kill is sent |
+| Rounds 20-24 | BFBSpaced 77-87 s, ZOMGSpaced 101-113 s | Time is not the constraint; cash OCR is: our own cash must be exact to the dollar before a 9000 $ send (the action check allows one payout of slack, docs/io/README.md: tighten it to the predicted value) | Opponent tower tiers (chipper 3/x vs 4/x, $4000 vs $6000) decide kill vs held: an unidentified tier is assumed the stronger one (conservative for kills, pessimistic for holds) |
+
+Rules that follow: (1) the reaction policy's live trigger reads the perceived wave at the price class, with the fork
+modelling the same latency distribution (the `reaction_delay_ticks` hook, E6) instead of a constant; (2) a kill is sent
+only when every opponent tower in the fork is identified with confidence above a threshold or assumed at its strongest
+sprite-sharing tier (`readers/towers.py` returns the set of tiers that share a sprite); (3) a hold verdict that rests on
+a reaction the loop cannot verify within the window's budget is "not held" and becomes a pre-placed fix; (4) the
+end-to-end latency is logged every match and the budgets above are regression-tested against the log; a p95 above the
+budget on a map disables online play on that map. These are the E-track items (E1, E3, E6, E7) stated as guarantees.
 
 **Farm vs defence timing.** A 2/0 farm ($3000) returns 420 per round, payback 7.1 rounds (`banana_farm.md`); an eco
 send returns its cost in 150 s, about 3.5 rounds at 7 payouts per round, but eco is throughput-capped (24 eco per
@@ -300,8 +338,9 @@ thinks-off lines about 32 games/s pooled (ROADMAP D6). 100 decision-player games
 6. **Counter-rush timing and the in-match opponent model** (§3.4, §4). Decision: when the counter-rush leaves. Compute:
    the kill finder's defender takes a reaction-delay distribution (population prior, then the observed posterior) and
    the plan's `delay:D` is searched over their refill gap; same plan count. Evidence: counter-rush kills per game vs
-   `meta` and vs an exploiter that rushes then defends late; D9 positions (human rushes) once recorded. Depends on:
-   D5 recordings for the prior; works with a hand-set prior before.
+   `meta` and vs an exploiter that rushes then defends late. Depends on: nothing; the prior is hand-set from DESIGN §7
+   (median 4.9 s, p10 1.2 s) and later the bot's own live matches replace it (the live loop logs every opponent
+   reaction it sees).
 7. **Sell-and-rebuild on both sides** (§3.6). Decision: our farm-to-defence transition; their best sell response in the
    kill fork. Compute: `sell` line steps and sell-funded plans; the defender's top-3 fix search in fragile re-checks
    (3x those forks). Evidence: `planner gate` on all five maps feasible under the lenient preset with eco advantage
@@ -310,23 +349,32 @@ thinks-off lines about 32 games/s pooled (ROADMAP D6). 100 decision-player games
    signature with incremental invalidation on events; a think continues across ticks within a per-cycle budget
    (`CycleBudget` exists). Evidence: event-think p90 under the 12-tick modelled latency on round-22 boards on 16 workers
    (today 225-305 ms p90 on 8 workers); identical verdicts on 0 / 16 workers. Depends on: steps 1-7 fixing the scope.
-9. **Perception verification on the real client (user)**: the four checks of §5, E1/E6; then decide the cash question
-   below. Depends on: the user's recordings. Independent of steps 1-8.
-10. **Real-match dataset**: about 10 Assault / Boosts Only matches per competitive map against strong players
-    (ROADMAP D5 need), `bounds fit --write`, the D9 position set. Depends on: the user; feeds steps 4 and 6.
+9. **The live loop's guarantees** (§2.1), in parallel with steps 1-8 and gating online play: E1 calibration and the
+   four checks of §5 (user: a handful of stills and clips, not match recordings); E6 real latency distribution fed to
+   the forks; the perception confidence gates and the price-class trigger; the tightened cash check; E7 dry run on
+   the real client with verdicts compared to the sim on the same positions; E4 offline inputs; E5 one private match.
+   Evidence: per map, end-to-end p95 under the window budgets of §2.1 and dry-run verdict agreement >= 99 %. Depends on:
+   the user's live sessions, not on match recordings.
+10. **Online ranked play, instrumented.** Every match is recorded by the live loop itself (frames, perceived state,
+    decisions, latency); every loss is replayed in the sim; a loss to a rush judged held halts online play on that map
+    until fixed. The matches are also the real-match dataset (D5, `bounds fit --write`, the D9 position set): the data
+    comes from playing, not before it. Depends on: step 9.
 11. **The league** (D3): exploiters searched against the champion (lines, send timing, power use), exploitability per
-    generation on held-out maps. Depends on: B11 and step 8.
+    generation on held-out maps; the live opponents' lines (from step 10) join the exploiter pool. Depends on: B11
+    and step 8.
 
 **The "unbeatable" proof at the end.** The claim is justified when all of the following hold, per map and side:
-(1) against a white-box best-response searcher with 10x the bot's fork budget and the human reaction model, >= 400
-games, the bot's loss rate has a Wilson 95 % upper bound <= 5 % and no loss is a death before round 22; (2) league
-exploitability (the best exploiter's score) falls over >= 5 generations and ends under 10 % on held-out maps; (3)
-against the recorded human positions (D9), every rush that killed a human is judged "not held" for that board and
-every hold agrees; (4) >= 30 recorded matches against strong humans with the live stack, win-rate lower bound > 80 %
-and no death to a rush the sim judged held (such a death is a calibration bug, `docs/strategy/08` §6); (5) the engine
-economy items A2-A10 are verified so (1)-(3) are statements about the game, not the Python spec. Deterministic
-mirror tables are not evidence (DESIGN §5 caveat). "Unbeatable" then means: no policy anyone has found, with more
-compute than the bot and the bot's own code in hand, beats it more than one game in twenty.
+(1) interim: against a white-box best-response searcher with 10x the bot's fork budget and the human reaction model,
+>= 400 games, the bot's loss rate has a Wilson 95 % upper bound <= 5 % and no loss is a death before round 22; (2)
+interim: league exploitability (the best exploiter's score) falls over >= 5 generations and ends under 10 % on
+held-out maps; (3) live: the loop meets the §2.1 budgets (p95 end-to-end latency per window, perception gates) on
+every map it plays online, logged per match; (4) live, the end state: over >= 100 ranked matches against opponents at
+the top of the ladder, the win rate's Wilson 95 % lower bound is above 95 %, every loss is replayed in the sim and
+explained, and none is a death to a rush the sim judged held on the perceived board (such a death is a calibration or
+perception bug, `docs/strategy/08` §6, and halts online play until fixed); (5) the engine economy items A2-A10 are
+verified so (1)-(2) are statements about the game, not the Python spec. Deterministic mirror tables are not evidence
+(DESIGN §5 caveat). "Unbeatable" then means: on the live ladder nobody beats it more than one game in twenty, and no
+policy anyone has found, with more compute than the bot and the bot's own code in hand, does better in the simulator.
 
 ## 7. Questions for the user (only those that change the target)
 
@@ -334,10 +382,9 @@ compute than the bot and the bot's own code in hand, beats it more than one game
    lldb ground-truth tooling does), or must it play from the screen only? With it the game is perfect information up to
    latency and the whole bound machinery becomes a check; without it the target keeps the interval model and bank users
    stay the hard case.
-2. **Which "unbeatable" comes first: unexploitable by search (safety against banks up to the worst case, less eco) or
-   dominant against humans (lenient bounds, more eco)?** The plan assumes: survival judged against the conditional
-   model (lenient while they eco, worst case once they visibly bank), exploitation only on the eco margin. If the
-   answer is "unexploitable by search", the lenient preset is wrong for the gate and the stored lines must be searched
-   against the bank detector's worst case instead.
+2. **How much eco may the bot give up for safety against banks beyond the lenient cap?** The plan assumes a
+   conditional model (lenient while they visibly eco, worst case once they visibly bank) and exploitation only on the
+   eco margin. If online losses to over-cap banks are unacceptable even at an eco cost, the stored lines must be
+   searched against the bank detector's worst case instead of the lenient preset.
 3. **The exploiter's budget in the claim**: 10x the bot's forks and white-box access, as proposed, or equal compute?
    Equal compute is a weaker and cheaper claim; 10x is what "no human-feasible policy" needs, since humans do not search.
