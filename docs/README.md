@@ -11,6 +11,7 @@ facts, but its plan or framing gives way to the ROADMAP.
 |---|---|
 | [ROADMAP.md](ROADMAP.md) | Authoritative plan: the 2026-10-18 goal (always-on kill and vulnerability checks, no scripted play), phases A (ground truth for the Battles layer), B (decision layer), C (exact and fast C++ engine), D (learning), E (live play), hygiene, decisions log |
 | [README.md](README.md) | This index |
+| [AGENT_RULES.md](AGENT_RULES.md) | **Read before doing any work as an agent.** Compute budget (unit tests only; no per-fix match evaluations; the coordinator runs one evaluation per wave), what a report must contain, command and repo rules |
 | [backlog/FEATURE_QUEUE.md](backlog/FEATURE_QUEUE.md) | User feature requests (live cursor overlay, opponent visibility, analysis table); read at session start |
 | [decision/DESIGN.md](decision/DESIGN.md) | Decision layer `bloonsim/decision/`: "Design of record (2026-10-18)" at the top (rushes, kill finder, reactions policy, vulnerability finder, belief, checkpoints, lines / planner, eval: contracts and owner branches); §1-6 describe the current `SearchPlayer` |
 | [ground_truth/RUNBOOK.md](ground_truth/RUNBOOK.md) | How to record the real game (trace recorder, lldb checks, replay capture), diff it with the sim, and the Phase A checklist |
