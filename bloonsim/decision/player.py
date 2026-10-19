@@ -1871,7 +1871,20 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             p_rush = None
             if self.priors is not None:
                 p_rush = self.priors.p_rush(int(obs.round), income=oinc, cash=ocash)
-            cur = (key, order_threats(lat.plans(cfg.vuln_plans), gd, p_rush))
+            plans = list(lat.plans(cfg.vuln_plans))
+            # the cheap kills a lattice scaled to the cash drops, as opponent_plans(minimal=True) adds them
+            # (DIAG_BR fixes 3 and 8; getattr: cheap_plans arrives with dec-bank)
+            have = {p.key for p in plans}
+            extra = list(lat.minimal_plans())
+            if hasattr(lat, "cheap_plans"):
+                from bloonsim.decision.bounds import load_bounds
+
+                extra += lat.cheap_plans(int((load_bounds().get("lattice_policy") or {}).get("cheap_kills", 4)))
+            for p in extra:
+                if p.key not in have:
+                    have.add(p.key)
+                    plans.append(p)
+            cur = (key, order_threats(plans, gd, p_rush))
             self._vc_lists["threat"] = cur
         return lat, cur[1]
 

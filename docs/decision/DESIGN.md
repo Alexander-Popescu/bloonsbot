@@ -87,7 +87,12 @@ is unchanged) and the planner's line under evaluation. Removed with it (legacy t
 `search.threat_check` / `fix_search` / `kill_check`, the `vuln_finder=False` / `kill_finder=False` legacy branches
 (now: no threat / kill thinks), `br:legacy`, presets `legacy_kill` / `legacy_threat`, `DefenceOrder`,
 `Planner.on_unsafe`, and the fields `base_rushes`, `planner_replan`, `kill_save_horizon_s`, `kill_variants`,
-`kill_boosted`, `kill_lives_margin`, `kill_refine`, `threat_variants`, `threat_boosted`. Tests:
+`kill_boosted`, `kill_lives_margin`, `kill_refine`, `threat_variants`, `threat_boosted`. **The `vuln_finder=0`
+ablation changed meaning:** before this branch it was the legacy threat check plus the base script's power reflexes
+(the rows "`vuln_finder=0`" in the ablation tables below and in `DIAG_BR_2026-10-19.md`); now it is no threat thinks,
+no reaction policy (the policy is built only with the vulnerability finder) and no powers at all (the spend decision
+has no scripted reflexes; only `ScriptedBasePlayer` keeps them). Old and new `vuln_finder=0` numbers are not
+comparable. Tests:
 `tests/decision/test_spend.py` (planted round-18 BFB: the fix money held to `needed_by - 12`, then bought; dropped
 by a later safe report; planted curve: one-payout kill held, released, dropped without a survival verdict) and
 `test_search_player_without_match_is_the_base_strategy` (unbound: exactly the line, i.e. meta with rushes, power
