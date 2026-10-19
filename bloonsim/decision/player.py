@@ -640,6 +640,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             st["ran_sell"] += 1
         return res_gate
 
+    def _offset_budget(self) -> float:
+        """The threat budgets' multiplier: ``threat_offset_budget`` when the start offsets go beyond 0, else 1."""
+        from bloonsim.decision.vulnfinder import parse_offsets
+
+        cfg = self.scfg
+        return float(cfg.threat_offset_budget) if len(parse_offsets(cfg.threat_start_offsets)) > 1 else 1.0
+
     def _defender_model(self, obs: "Observation") -> dict[str, Any]:
         """The kill finder's defender model (DESIGN.md "Defender model"): its reaction delay (the dataset's
         ``kill_defender_delay_q`` quantile, else the hand-set one), placements and lookahead budget, and its loadout
@@ -954,7 +961,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         common = dict(gd=gd, opp_cash=opp_cash, sim_s=sim_s, armed_from=obs.tick + latency,
                       next_decision=obs.tick + period, period=period, stamp_delay=cfg.react_stamp_ticks,
                       strip_attacker=cfg.strip_other)
-        forks, ticks = self._cycle.grant(max(1, cfg.vuln_forks), cfg.vuln_ticks if cfg.vuln_ticks > 0 else None)
+        mult = self._offset_budget()
+        forks, ticks = self._cycle.grant(max(1, int(round(cfg.vuln_forks * mult))),
+                                         int(round(cfg.vuln_ticks * mult)) if cfg.vuln_ticks > 0 else None)
         bud = VulnBudget(max_forks=forks, max_ticks=ticks, max_pairs=cfg.vuln_reaction_pairs,
                          baseline=event is None)
         if event is not None:
@@ -1874,7 +1883,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 from bloonsim.decision.vulnfinder import checkpoint_judge
 
                 judge = checkpoint_judge(self._gd_(), obs.player, self.reactions, belief=self.model,
-                                         max_forks=cfg.checkpoint_vuln_forks, tolerance_frac=cfg.vuln_tolerance_frac,
+                                         max_forks=max(1, int(round(cfg.checkpoint_vuln_forks * self._offset_budget()))),
+                                         tolerance_frac=cfg.vuln_tolerance_frac,
                                          sim_s=cfg.threat_sim_s, period=max(1, int(self._dec_period)),
                                          spacing_options=cfg.vuln_spacings,
                                          default_armed=tuple(k for k in cfg.react_default.split(",") if k),

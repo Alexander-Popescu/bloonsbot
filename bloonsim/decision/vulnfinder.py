@@ -561,7 +561,7 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
                          trigger_classes: Iterable[str] | None = None, trigger_exclude: Iterable[str] = (),
                          trigger_price: tuple[float, Any] | None = None, live_armed: bool = False,
                          baseline_leaks: Sequence[tuple[int, int]] | None = None,
-                         start_offsets: "Sequence[int] | str | None" = DEFAULT_START_OFFSETS) -> VulnReport:
+                         start_offsets: "Sequence[int] | str | None" = (0,)) -> VulnReport:
     """Judge the opponent's ``plans`` against our field ``me`` with our reaction policy (module docstring).
 
     ``start_offsets`` (DESIGN.md "Start offsets"): the opponent chooses when a rush starts, so a fork that holds is
@@ -569,7 +569,9 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
     if every offset holds, and the worst offset's outcome (lives lost, leak tick, ``ForkOutcome.offset``) is the
     plan's. A broken offset-0 fork runs no offset fork; a broken offset ends the plan's offsets. Each offset fork is
     one job (escalated on its own). Offsets the budget leaves unforked make the plan unjudged (``key [offsets]`` in
-    ``VulnReport.unjudged``). ``(0,)`` = the rule before (one start tick).
+    ``VulnReport.unjudged``). The default ``(0,)`` (one start tick: the rule before) keeps direct callers as they
+    were (the planner's ``checkpoint_check``, whose stored lines were searched with it); the SearchPlayer passes
+    ``SearchConfig.threat_start_offsets`` (default :data:`DEFAULT_START_OFFSETS`), as does :func:`checkpoint_judge`.
 
     ``live_armed`` (the counter-rush survive re-check, I1): every plan is forked once with a copy of the live policy
     exactly as it is armed now (its set and trigger, no re-arming, no catalogue, no candidate sets), because the
@@ -777,6 +779,10 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
         todo = list(o.unjudged_offsets)
         while todo:
             if not left() or vf.forks + 1 + owed[0] > bud.max_forks:
+                break
+            # the later plans' offset-0 forks also need simulated ticks: keep the mean fork's ticks for each
+            if owed[0] and bud.max_ticks is not None and \
+                    vf.ticks + (1 + owed[0]) * (vf.ticks // max(1, vf.forks)) > bud.max_ticks:
                 break
             k = todo.pop(0)
             r = vf.fork(offset_job(job0, k))

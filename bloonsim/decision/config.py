@@ -143,6 +143,10 @@ class SearchConfig:
     #: offsets"; the opponent chooses when a rush starts): 6 = the decision cadence, 18 / 36 = the measured start-tick
     #: sensitivity range. Offset forks run only after the offset-0 fork held; "0" = one start tick (the rule before)
     threat_start_offsets: str = "0,6,18,36"
+    #: the threat think's budgets (``vuln_forks`` / ``vuln_ticks``, ``checkpoint_vuln_forks``) x this when the offsets
+    #: go beyond 0: a held plan costs one more fork per offset, so 24 forks left 9 of 12 plans unjudged on the B3
+    #: boards and the counter-rush survive check never completed (DESIGN.md "Start offsets"); 1 = the same budget
+    threat_offset_budget: float = 2.5
     #: a rush is held if we lose at most this fraction of our lives (plus the no-rush baseline's natural leaks);
     #: only when ``leak_tolerance_lives`` is empty
     vuln_tolerance_frac: float = 0.10

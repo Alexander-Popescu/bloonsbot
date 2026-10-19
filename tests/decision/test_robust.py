@@ -17,13 +17,23 @@ from __future__ import annotations
 
 import pytest
 
-from bloonsim.decision.vulnfinder import VulnBudget, find_vulnerabilities, parse_offsets, shift_plan
+from bloonsim.decision.vulnfinder import (DEFAULT_START_OFFSETS, VulnBudget, find_vulnerabilities, parse_offsets,
+                                          shift_plan)
 
 from tests.decision import test_vulnfinder as tv
 
 pytestmark = pytest.mark.needs_game_data
 
 ME = tv.ME
+#: the SearchPlayer's offsets (``SearchConfig.threat_start_offsets``); ``find_vulnerabilities`` defaults to (0,)
+OFFS = DEFAULT_START_OFFSETS
+
+
+def test_defaults():
+    from bloonsim.decision.config import SearchConfig
+
+    assert parse_offsets(SearchConfig().threat_start_offsets) == OFFS == (0, 6, 18, 36)
+    assert SearchConfig().kill_defender_forks == 2 and SearchConfig().kill_defender_delay_q == 0.1
 
 
 def _strip(d):
@@ -89,7 +99,7 @@ def test_broken_plan_gets_no_offset_fork(gd):
     plan, _ = tv.plan_named(gd, ms, 1100.0, "6xWhiteSpaced1+r|allout")  # broken without reactions at offset 0
     rep = find_vulnerabilities(ms, ME, [plan], pol, VulnBudget(max_forks=20, max_ticks=None, baseline=False),
                                gd=gd, opp_cash=1100.0, tolerance=0, next_decision=ms.tick, period=tv.PERIOD,
-                               gate_frac=0.0, live_armed=True)  # the policy is not armed: no reaction
+                               gate_frac=0.0, live_armed=True, start_offsets=OFFS)  # not armed: no reaction
     assert rep.forks == 1 and [t["offset"] for t in rep.trace] == [0], rep.trace
     assert rep.vulns[0].verdict == "broken" and rep.vulns[0].outcome.offsets == ()
 
@@ -104,7 +114,7 @@ def _held_everywhere(gd):
     plans = [p for p in opponent_plans(ms, ME, gd, cash=200.0, income=500.0, max_plans=4)
              if p.key == "16xPinkSpaced1|allout|boost:first"]
     assert plans
-    kw = dict(gd=gd, opp_cash=200.0, tolerance=15, live_armed=True)
+    kw = dict(gd=gd, opp_cash=200.0, tolerance=15, live_armed=True, start_offsets=OFFS)
     return ms, pol, plans, kw
 
 
@@ -129,7 +139,7 @@ def test_offset_forks_wait_for_later_plans_offset_zero(gd):
     pol = ReactionPolicy(gd, ME, ReactionConfig())
     plans = opponent_plans(ms, ME, gd, cash=200.0, income=500.0, max_plans=4)
     rep = find_vulnerabilities(ms, ME, plans, pol, VulnBudget(max_forks=len(plans), max_ticks=None, baseline=False),
-                               gd=gd, opp_cash=200.0, tolerance=15)
+                               gd=gd, opp_cash=200.0, tolerance=15, start_offsets=OFFS)
     assert len(rep.vulns) == len(plans)
     assert sorted(t["plan"] for t in rep.trace if t["offset"] == 0) == sorted(p.key for p in plans), rep.trace
     assert not rep.complete and all(u.endswith("[offsets]") for u in rep.unjudged)
@@ -147,7 +157,7 @@ def test_offsets_deterministic_across_workers(gd):
         for ex in (InProcessExecutor(), pool):
             pol = ReactionPolicy(gd, ME, ReactionConfig())
             rep = find_vulnerabilities(ms, ME, plans, pol, VulnBudget(max_forks=24), gd=gd, opp_cash=1500.0,
-                                       tolerance=15, executor=ex)
+                                       tolerance=15, executor=ex, start_offsets=OFFS)
             out.append(_strip(rep.as_dict()) | {"trace": _strip(rep.trace)})
     assert out[0] == out[1]
     assert any(t["offset"] > 0 for t in out[0]["trace"])

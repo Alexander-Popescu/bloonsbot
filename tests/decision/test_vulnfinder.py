@@ -199,8 +199,11 @@ def test_held_only_with_red_hot_spikes(gd):
     assert rep.safe
     # over the default start offsets (DESIGN.md "Start offsets") the hold is not robust: started 6-24 ticks later the
     # same rush breaks with Red Hot Spikes (tests/decision/test_robust.py)
+    from bloonsim.decision.vulnfinder import DEFAULT_START_OFFSETS
+
     rep = find_vulnerabilities(ms, ME, [plan], pol, VulnBudget(max_forks=50, max_ticks=None, baseline=False), gd=gd,
-                               opp_cash=1100.0, tolerance=0, next_decision=ms.tick, period=PERIOD, gate_frac=0.0)
+                               opp_cash=1100.0, tolerance=0, next_decision=ms.tick, period=PERIOD, gate_frac=0.0,
+                               start_offsets=DEFAULT_START_OFFSETS)
     assert not rep.safe and rep.vulns[0].tried["RedHotSpikes"] != "held", rep.as_dict()
 
 
@@ -352,14 +355,11 @@ def test_exhausted_report_is_not_safe(gd):
                                    tolerance=15)
         assert rep.exhausted and not rep.complete and not rep.safe, (n, rep.as_dict())
         assert rep.status in ("unresolved", "unsafe")
-        # plans without a verdict: never forked (bare key), or forked but not finished ([armed] / [offsets])
-        assert len(rep.vulns) + sum(1 for u in rep.unjudged if not u.endswith(("[armed]", "[offsets]"))) \
-            == len(plans)
+        assert len(rep.vulns) + sum(1 for u in rep.unjudged if not u.endswith("[armed]")) == len(plans)
     rep = find_vulnerabilities(ms, ME, plans, pol, VulnBudget(max_forks=1 + len(plans), max_ticks=None), gd=gd,
                                opp_cash=6000.0, tolerance=15)
     assert len(rep.vulns) == len(plans)  # phase 1: every plan has its own fork or a pruning inference
-    # offset-0 forks come first: a plan held at offset 0 waits for its other start offsets (phase 1b, budget)
-    assert not [u for u in rep.unjudged if not u.endswith(("[armed]", "[offsets]"))]
+    assert not [u for u in rep.unjudged if not u.endswith("[armed]")]
     full = find_vulnerabilities(ms, ME, plans, pol, VulnBudget(max_forks=200, max_ticks=None), gd=gd,
                                 opp_cash=6000.0, tolerance=15)
     assert full.complete and not full.safe and full.status == "unsafe" and full.failing
