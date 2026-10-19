@@ -24,8 +24,10 @@ Verdict of one fork (our field):
 
 Search (:func:`find_vulnerabilities`), in the lattice's prior order (strongest first), within a fork budget:
 
-1. the plan without reactions (the armed set stays what the player has armed until the think's result applies);
-2. if it is not held: every *monotone* reaction together (``all``: powers, abilities, sell-and-upgrade; assumed
+1. every plan without reactions first (the armed set stays what the player has armed until the think's result
+   applies), so a budget cut never skips whole plans: plans the budget still leaves without a verdict are listed in
+   ``VulnReport.unjudged`` and the report is not ``complete`` (never ``safe``; ``status`` "unresolved");
+2. then, plan by plan, if it is not held: every *monotone* reaction together (``all``: powers, abilities, sell-and-upgrade; assumed
    never to hurt, :data:`MONOTONE_KINDS`);
 3. if ``all`` holds: the single reactions, cheapest first, then pairs, until one holds (the plan's ``held_by``); if
    it does not: the *rescue* sets, each targeting change and each emergency buy alone and with ``all`` (targeting
@@ -151,6 +153,9 @@ class VulnReport:
     baseline_lost: int = 0  # natural leaks without a rush (the allowance on top of the tolerance)
     already: bool = False  # we die without any rush
     trace: list[dict[str, Any]] = field(default_factory=list)  # one record per fork
+    #: plans the budget left without a verdict: no fork and no inference (key), or held without reactions while
+    #: the armed set's targeting change (which can hurt) was not forked on them (``key [armed]``)
+    unjudged: list[str] = field(default_factory=list)
 
     @property
     def armed_key(self) -> str:
@@ -161,13 +166,30 @@ class VulnReport:
         return [v for v in self.vulns if v.verdict in NOT_HELD]
 
     @property
+    def complete(self) -> bool:
+        """Every enumerated plan has a verdict (its own fork or a pruning inference): a budget cut skipped none."""
+        return not self.unjudged and len(self.vulns) >= self.plans_total
+
+    @property
     def safe(self) -> bool:
-        return not self.failing
+        """No judged plan fails **and** every plan was judged (an exhausted report is never safe)."""
+        return not self.failing and self.complete
+
+    @property
+    def status(self) -> str:
+        """"safe", "unsafe" (a judged plan fails) or "unresolved" (none fails, but the budget left plans unjudged:
+        consumers neither clear a danger nor act on a hold)."""
+        if self.failing:
+            return "unsafe"
+        return "safe" if self.complete else "unresolved"
 
     def as_dict(self) -> dict[str, Any]:
         return {"tick": self.tick, "me": self.me, "tolerance": self.tolerance, "armed": self.armed_key,
-                "safe": self.safe, "baseline_lost": self.baseline_lost, "already": self.already, "forks": self.forks, "ticks": self.ticks, "wall_s": round(self.wall_s, 4),
-                "exhausted": self.exhausted, "plans_total": self.plans_total, "catalogue": list(self.catalogue),
+                "safe": self.safe, "status": self.status, "complete": self.complete,
+                "baseline_lost": self.baseline_lost, "already": self.already, "forks": self.forks,
+                "ticks": self.ticks, "wall_s": round(self.wall_s, 4),
+                "exhausted": self.exhausted, "plans_total": self.plans_total, "evaluated": len(self.vulns),
+                "unjudged": list(self.unjudged), "catalogue": list(self.catalogue),
                 "vulns": [v.as_dict() for v in self.vulns]}
 
 
@@ -514,8 +536,11 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
             return False
         return bud.max_ticks is None or vf.ticks < bud.max_ticks
 
+    owed = [0]  # no-reaction forks still owed to later plans (phase 1): an escalation may not spend them
+
     def room(forks: int, ticks: int) -> bool:  # escalation: the re-run must fit the budget entirely
-        return vf.forks + forks <= bud.max_forks and (bud.max_ticks is None or vf.ticks + ticks <= bud.max_ticks)
+        return (vf.forks + forks + owed[0] <= bud.max_forks
+                and (bud.max_ticks is None or vf.ticks + ticks <= bud.max_ticks))
 
     def mk(plan: RushPlan, rs: tuple[Reaction, ...], allowance: int | None = None) -> Any:
         return vf.vuln_job(plan, policy.fork_copy(rs, at, gate), set_key=reaction_set_key(rs), allowance=allowance)
@@ -549,10 +574,10 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
     hopeless: list[RushVuln] = []  # broke even with every reaction (superset pruning)
     outcomes: dict[tuple[str, str], ForkOutcome] = {}
 
-    def inferred(p: RushPlan) -> str:
+    def inferred(p: RushPlan, held: bool = True) -> str:
         if not bud.prune:
             return ""
-        for q in held_free:
+        for q in (held_free if held else ()):
             if (q.plan.family[:1] == p.family[:1] and q.plan.spacing == p.spacing and _boost_le(p, q.plan)
                     and p.counts_le(q.plan)):
                 return f"held:subset of {q.plan.key}"
@@ -589,9 +614,12 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
             rep.already = True
         vf.allowance = b.lives_lost
 
+    # phase 1: every plan's no-reaction fork (or its pruning inference) before any fork goes to reaction sets, so a
+    # budget cut never skips whole plans; plans the budget still leaves out are listed in ``rep.unjudged``
     for i, p in enumerate(plans):
         if not left():
             rep.exhausted = True
+            rep.unjudged.extend(q.key for q in plans[i:])
             break
         if vf.lookahead:
             ahead(i)
@@ -604,13 +632,27 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
             rep.vulns.append(v)
             continue
         rep.vulns.append(v)
+        owed[0] = len(plans) - i - 1
         v.base = fork(v, ())
+        owed[0] = 0
         outcomes[(p.key, "none")] = v.base
         if v.base.held:
             v.held_by = "none"
             held_free.append(v)
+
+    # phase 2: the reaction sets of the plans not held without reactions, in plan order
+    for v in list(rep.vulns):
+        p = v.plan
+        if v.inferred or v.base is None or v.base.held:
             continue
-        if not cat or not left():
+        why = inferred(p, held=False)  # a superset of a plan nothing held (found after its no-reaction fork)
+        if why:
+            v.inferred, v.held_by, v.outcome, v.verdict = why, None, v.base, v.base.verdict
+            continue
+        if not cat:
+            continue
+        if not left():
+            rep.exhausted = True
             continue
         if joint:
             oj = fork(v, joint)
@@ -619,6 +661,7 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
                 v.held_by = reaction_set_key(joint)
                 for rs in sets:  # the cheapest set that holds
                     if not left():
+                        rep.exhausted = True
                         break
                     if _keys(rs) == _keys(joint):
                         continue
@@ -630,6 +673,7 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
                 continue
         for rs in rescue:  # the monotone reactions together failed (or there are none): targeting changes, buys
             if not left():
+                rep.exhausted = True
                 break
             o = fork(v, rs)
             outcomes[(p.key, reaction_set_key(rs))] = o
@@ -684,6 +728,8 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
                 v.outcome, v.verdict = o, o.verdict
             elif risky:
                 v.inferred = f"held without reactions; {akey} not forked (budget)"
+                rep.unjudged.append(f"{v.plan.key} [armed]")  # the armed set can hurt it: no verdict
+                rep.exhausted = rep.exhausted or bud.verify_armed
             continue
         o = outcomes.get((v.plan.key, akey))
         if o is None and v.held_by is not None and armed and bud.verify_armed and left():
@@ -841,8 +887,11 @@ def checkpoint_judge(gd: "GameData", me: int, policy: ReactionPolicy, *, belief:
         finally:
             vf.close()
         worst = rep.failing[0] if rep.failing else None
-        return rep.safe, (f"cp{cp.round}:k{len(steps)}:{'held' if rep.safe else 'NOT held'} armed={rep.armed_key} "
-                          f"forks={rep.forks}" + (f" worst={worst.plan.key}:{worst.verdict}" if worst else ""))
+        # an incomplete report is not a hold: the budget left plans unjudged (B1, REVIEW_CORRECTNESS_2026-10-19)
+        verdict = "held" if rep.safe else "NOT held" if rep.failing else "NOT held (unresolved)"
+        return rep.safe, (f"cp{cp.round}:k{len(steps)}:{verdict} armed={rep.armed_key} "
+                          f"forks={rep.forks} judged={len(rep.vulns)}/{rep.plans_total}"
+                          + (f" worst={worst.plan.key}:{worst.verdict}" if worst else ""))
 
     return judge
 

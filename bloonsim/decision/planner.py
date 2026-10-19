@@ -164,6 +164,11 @@ class CheckpointResult:
     #: without its own armed fork is not counted)
     max_lost: int = 0
     cash_preset: str = ""  # the cash model preset of the bound ("" = cash_source belief / true)
+    #: the finder judged every enumerated plan (``VulnReport.complete``); an incomplete report is never held
+    complete: bool = True
+    evaluated: int = 0  # plans with a verdict (own fork or pruning inference)
+    plans_total: int = 0  # plans enumerated
+    exhausted: bool = False  # the finder's budget ran out somewhere (``VulnReport.exhausted``)
 
     def within_lost(self) -> int:
         """Lives the worst plan of a held checkpoint takes (within the tolerance; 0 when broken: that is counted in
@@ -274,7 +279,9 @@ class LineEval:
                           for c in self.checkpoints],
                 "checkpoints": [{"round": c.round, "lives": c.lives, "max_lost": c.max_lost,
                                  "tolerance": c.tolerance, "cash": round(c.cash_bound), "opp_cash": round(c.opp_cash),
-                                 "preset": c.cash_preset} for c in self.checkpoints],
+                                 "preset": c.cash_preset, "complete": c.complete,
+                                 "judged": f"{c.evaluated}/{c.plans_total}", "exhausted": c.exhausted,
+                                 "forks": c.forks} for c in self.checkpoints],
                 "trajs": {t.kind: {"winner": t.winner, "end_round": t.end_round, "lives": list(t.lives),
                                    "eco_adv": round(t.eco_adv(), 1)} for t in self.trajs},
                 "forks": sum(t.forks for t in self.trajs), "wall_s": round(sum(t.wall_s for t in self.trajs), 2)}
@@ -452,15 +459,22 @@ def checkpoint_check(state: "MatchState", me: int, gd: "GameData", ecfg: EvalCon
                     if (o := (v.outcome or (v.base if (not v.held or v.held_by == "none") else None))) is not None),
                    default=0)
     worst = rep.failing[0] if rep.failing else (rep.vulns[0] if rep.vulns else None)
+    # held = rep.safe: no judged plan fails and every plan was judged (B1: an exhausted report is not a hold)
+    judged = dict(complete=rep.complete, evaluated=len(rep.vulns), plans_total=rep.plans_total,
+                  exhausted=rep.exhausted)
     if worst is None:
-        return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, rep.safe, "", 0, False, False, tol + allow,
-                                rep.forks, rep.ticks, len(reaction), max_lost, preset)
+        return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, rep.safe,
+                                "" if rep.complete else "[unjudged]", 0, False, not rep.complete, tol + allow,
+                                rep.forks, rep.ticks, len(reaction), max_lost, preset, **judged)
     o = worst.outcome or worst.base
     lost = int(o.lives_lost) if o is not None else 0
     key = worst.plan.key + (f" [armed {rep.armed_key}]" if rep.armed else "")
+    if not rep.failing and not rep.complete:
+        key += f" [unjudged {len(rep.unjudged)}]"
     return CheckpointResult(rnd, state.tick, lives, opp_cash, bound, rep.safe, key, lost, worst.verdict == "dead",
-                            worst.verdict == "unresolved", tol + allow, rep.forks, rep.ticks,
-                            len(reaction), max_lost, preset)
+                            worst.verdict == "unresolved" or (not rep.failing and not rep.complete), tol + allow,
+                            rep.forks, rep.ticks,
+                            len(reaction), max_lost, preset, **judged)
 
 
 def default_policy(gd: "GameData", me: int, script_cfg: Any, *, delay_ticks: int = 15) -> Any:

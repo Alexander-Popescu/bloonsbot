@@ -770,7 +770,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             rep.baseline_lost = self._last_baseline_lost
         self._cycle.spend("threat", rep.forks, rep.ticks)
         fix = None
-        if not rep.safe and cands and not survive:
+        if rep.failing and cands and not survive:
             fix_forks, _ = self._cycle.grant(cfg.vuln_fix_forks, None)
             fix = fix_with_reactions(belief, me, rep, self.reactions, cands, threats=cfg.fix_threats,
                                      plan_discount=cfg.fix_plan_discount, max_forks=fix_forks,
@@ -791,6 +791,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         lives_left = min(((v.outcome or v.base).lives_before - (v.outcome or v.base).lives_lost
                           for v in rep.vulns if (v.outcome or v.base) is not None), default=int(obs.me.lives or 0))
         outcome = (f"armed {rep.armed_key}; " + ("safe" if rep.safe else
+                   f"unresolved ({len(rep.unjudged)} of {rep.plans_total} plans unjudged: budget)"
+                   if worst is None else
                    f"break:{worst.plan.key}:{worst.verdict} ({len(rep.failing)} failing) -> "
                    + (f"fix {fix.choice.label} ${fix.choice.cost:.0f} held={fix.held_all}"
                       if fix is not None and fix.choice is not None else "no fix"))
@@ -902,6 +904,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 rep, fix = d.payload
                 if rep.safe:
                     self._danger_until = -1
+                    continue
+                if getattr(rep, "status", None) == "unresolved":
+                    # no plan failed but the budget left some unjudged (B1): neither a hold (the danger pause is
+                    # not cleared) nor a break (no fix, no re-plan); _threat_safe is off: the next periodic think is
+                    # not skipped (_skip_threat) and the cycle counts as at risk
                     continue
                 if self.line_planner is not None and self.line_planner.on_unsafe(self, obs, rep, fix):
                     continue  # handled by a line change (logged in self.orders)

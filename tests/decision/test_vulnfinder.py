@@ -294,6 +294,32 @@ def test_budget_is_respected(gd):
     rep = find_vulnerabilities(ms, ME, plans, pol, VulnBudget(max_forks=5), gd=gd, opp_cash=1500.0, tolerance=15)
     assert rep.forks <= 5 + 1  # the armed-set verification may not exceed it either (checked before each fork)
     assert rep.exhausted
+    assert not rep.safe and not rep.complete and rep.unjudged  # 12 plans, 5 forks: some plans have no verdict
+
+
+def test_exhausted_report_is_not_safe(gd):
+    """B1 (REVIEW_CORRECTNESS_2026-10-19): a report the budget cut before every plan was judged is never safe (it was
+    ``safe=True`` with 0 plans judged at ``max_forks=1``), and every plan's no-reaction fork comes before any
+    reaction set, so a budget of baseline + one fork per plan judges (or infers) every plan."""
+    from bloonsim.decision.rushes import lattice_for_state
+
+    ms = board(gd, "base")
+    pol = ReactionPolicy(gd, ME, ReactionConfig())
+    plans = lattice_for_state(ms, 1 - ME, gd, cash=6000.0, max_variants=6, max_pairs=2,
+                              spacing_options="allout").plans(12)
+    for n in (1, 2, 3):
+        rep = find_vulnerabilities(ms, ME, plans, pol, VulnBudget(max_forks=n), gd=gd, opp_cash=6000.0,
+                                   tolerance=15)
+        assert rep.exhausted and not rep.complete and not rep.safe, (n, rep.as_dict())
+        assert rep.status in ("unresolved", "unsafe")
+        assert len(rep.vulns) + sum(1 for u in rep.unjudged if not u.endswith("[armed]")) == len(plans)
+    rep = find_vulnerabilities(ms, ME, plans, pol, VulnBudget(max_forks=1 + len(plans), max_ticks=None), gd=gd,
+                               opp_cash=6000.0, tolerance=15)
+    assert len(rep.vulns) == len(plans)  # phase 1: every plan has its own fork or a pruning inference
+    assert not [u for u in rep.unjudged if not u.endswith("[armed]")]
+    full = find_vulnerabilities(ms, ME, plans, pol, VulnBudget(max_forks=200, max_ticks=None), gd=gd,
+                                opp_cash=6000.0, tolerance=15)
+    assert full.complete and not full.safe and full.status == "unsafe" and full.failing
 
 
 # ------------------------------------------------------------------------------------------------------------------
