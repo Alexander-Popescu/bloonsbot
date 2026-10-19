@@ -47,12 +47,13 @@ class SearchConfig:
     fix_cash_payouts: int = 2  # candidates may cost up to cash + this many income payouts
     defence_order_s: float = 20.0  # an unfulfilled defence order expires after this
     #: opponent cash upper bound = estimate x (1 + margin) + abs (covers unseen sends' timing, farms, discounts);
-    #: used by the worst_case cash bound only
+    #: used by the worst_case cash bound and by the kill finder's defender (always: I4, belief.build_belief "kill")
     opp_cash_margin: float = 0.10
     opp_cash_abs: float = 100.0
     #: the opponent cash model preset (decision/bounds.py, bounds.json; DESIGN.md "Opponent cash model"): the cash
-    #: the vulnerability finder's opponent plans, the kill finder's defender (sell-and-upgrade) and the checkpoint
-    #: schedule use. "lenient" = a reasonable estimate with named slack (the bot reacts to a rush in real time);
+    #: the vulnerability finder's opponent plans and the checkpoint schedule use (the kill finder's defender takes
+    #: the upper bound whatever the preset: the estimate is the optimistic side for a kill, REVIEW_CORRECTNESS I4).
+    #: "lenient" = a reasonable estimate with named slack (the bot reacts to a rush in real time);
     #: "worst_case" = the belief's upper bound x (1 + opp_cash_margin) + opp_cash_abs (before 2026-10-19);
     #: "exact_now" = the belief's upper bound now, no margin
     cash_bound: str = "lenient"

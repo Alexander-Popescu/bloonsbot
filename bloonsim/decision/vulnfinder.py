@@ -91,6 +91,8 @@ class ForkOutcome:
     note: str = ""
     #: the fork was unresolved and re-run with a longer horizon ("" = not escalated; ``KillFinder.fork``)
     escalated: str = ""
+    #: the no-rush baseline only: (ticks after the fork point, lives lost so far) at every leak (M1)
+    leaks: tuple[tuple[int, int], ...] = ()
 
     @property
     def held(self) -> bool:
@@ -153,6 +155,9 @@ class VulnReport:
     #: the arming's trigger used by every fork of this think; the live player arms the result with it
     trigger: Trigger | None = None
     baseline_lost: int = 0  # natural leaks without a rush (the allowance on top of the tolerance)
+    #: (ticks after the fork point, lives lost so far) at every leak of the baseline (M1: a plan's allowance is the
+    #: baseline's loss before the plan's horizon ends)
+    baseline_leaks: tuple[tuple[int, int], ...] = ()
     already: bool = False  # we die without any rush
     trace: list[dict[str, Any]] = field(default_factory=list)  # one record per fork
     #: plans the budget left without a verdict: no fork and no inference (key), or held without reactions while
@@ -318,6 +323,7 @@ class VulnForker(KillFinder):
         reacted: list[tuple[int, str]] = []
         pol_results: list[tuple[Any, bool, str | None]] = []
         leak = death = None
+        leaks: list[tuple[int, int]] = []  # baseline only: (ticks after the fork point, lives lost so far)
         stop: Any = StopWhen(lives_below=(None, lives0) if d == 1 else (lives0, None))
         broken_at = lives0 - tol  # lives below this: broken
         verdict = "unresolved"
@@ -425,10 +431,13 @@ class VulnForker(KillFinder):
                 if r.stopped is not None and r.stopped.startswith("lives"):
                     if leak is None:
                         leak = r.tick - 1
+                    if plan is None:  # the no-rush baseline records every leak (M1: per-plan allowance)
+                        leaks.append((r.tick - 1 - start, lives0 - r.lives(d)))
                     if r.lives(d) < broken_at:
                         verdict = "broken"
                         break
-                    stop = StopWhen(lives_below=(None, broken_at) if d == 1 else (broken_at, None))
+                    nxt_stop = r.lives(d) if plan is None else broken_at
+                    stop = StopWhen(lives_below=(None, nxt_stop) if d == 1 else (nxt_stop, None))
                 if r.over or r.game_over(d):
                     death = r.tick - 1
                     verdict = "dead"
@@ -440,6 +449,10 @@ class VulnForker(KillFinder):
                 verdict = HELD
             if verdict == HELD and lives0 - r.lives(d) > tol:
                 verdict = "broken"
+            if verdict == HELD and rejected:
+                # M2: a send refused for good (not a full queue) means a weaker rush than the plan: never a hold
+                verdict = "unresolved"
+                note = (note + "; " if note else "") + f"send rejected: {','.join(rejected)}"
         except NativeRequired as e:
             verdict, note = "error", f"NativeRequired: {e}"
         lives_end = r.lives(d)
@@ -448,7 +461,7 @@ class VulnForker(KillFinder):
         return ForkOutcome(verdict=verdict, set_key=set_key, lives_before=lives0,
                            lives_lost=max(0, lives0 - lives_end), leak_tick=leak, death_tick=death, end_tick=r.tick,
                            ticks=r.tick - start, bought=bought, rejected=tuple(rejected), reactions=tuple(reacted),
-                           note=note)
+                           note=note, leaks=tuple(leaks))
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -506,13 +519,18 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
                          default_armed: Sequence[str] = (), gate_frac: float = 0.5, executor: Any = None,
                          escalate: float = 0.0, trigger: str | Trigger = "rbe",
                          trigger_classes: Iterable[str] | None = None, trigger_exclude: Iterable[str] = (),
-                         trigger_price: tuple[float, Any] | None = None, live_armed: bool = False) -> VulnReport:
+                         trigger_price: tuple[float, Any] | None = None, live_armed: bool = False,
+                         baseline_leaks: Sequence[tuple[int, int]] | None = None) -> VulnReport:
     """Judge the opponent's ``plans`` against our field ``me`` with our reaction policy (module docstring).
 
     ``live_armed`` (the counter-rush survive re-check, I1): every plan is forked once with a copy of the live policy
     exactly as it is armed now (its set and trigger, no re-arming, no catalogue, no candidate sets), because the
     verdict only clears a counter-rush and never arms anything: "safe" then means the reactions the live player
     will really execute hold every plan.
+
+    ``baseline_leaks`` (M1): an earlier baseline's leaks ``(ticks after its fork point, lives lost so far)`` used
+    when this think runs no baseline fork (the rush-event re-check): each plan's allowance is the loss before its
+    horizon ends (else the forker's flat ``allowance``). With its own baseline the think does the same with it.
     ``policy``: the live player's policy (only copied); ``armed_from``: the tick the result applies live (default:
     the state's tick); ``candidates``: emergency purchases offered to the reaction catalogue; ``default_armed``:
     reaction keys armed when no plan needs a reaction (monotone ones only). ``executor`` / ``escalate``: fork
@@ -554,7 +572,7 @@ def find_vulnerabilities(state: "MatchState", me: int, plans: Sequence[RushPlan]
             trig.base = frozenset(b for b in base if b)
     try:
         return _find_vulnerabilities(vf, state, me, plans, policy, bud, gd, opp_cash, armed_from, candidates,
-                                     default_armed, trig, t0, live_armed)
+                                     default_armed, trig, t0, live_armed, baseline_leaks)
     finally:
         if own:
             vf.close()
@@ -614,7 +632,8 @@ class _Triggers:
 def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: Sequence[RushPlan],
                           policy: ReactionPolicy, bud: VulnBudget, gd: "GameData", opp_cash: float | None,
                           armed_from: int | None, candidates: Sequence[Any], default_armed: Sequence[str],
-                          trig: _Triggers, t0: float, live_armed: bool = False) -> VulnReport:
+                          trig: _Triggers, t0: float, live_armed: bool = False,
+                          baseline_leaks: Sequence[tuple[int, int]] | None = None) -> VulnReport:
     at = int(state.tick if armed_from is None else armed_from)
     cat = [] if live_armed else reaction_catalogue(vf._ms, gd, me, policy.cfg, candidates=candidates)
     sets, joint, rescue = reaction_sets(cat, bud.max_pairs)
@@ -637,7 +656,19 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
         return (vf.forks + forks + owed[0] <= bud.max_forks
                 and (bud.max_ticks is None or vf.ticks + ticks <= bud.max_ticks))
 
+    leaks_rel: list[Sequence[tuple[int, int]] | None] = [baseline_leaks]  # M1: per-plan allowance source
+
+    def allow_for(plan: RushPlan) -> int | None:
+        """The baseline's lives lost before ``plan``'s horizon ends (None: the forker's flat allowance)."""
+        lk = leaks_rel[0]
+        if lk is None:
+            return None
+        cut = vf.horizon_end(plan) - int(state.tick)
+        return max((int(n) for t, n in lk if int(t) < cut), default=0)
+
     def mk(plan: RushPlan, rs: tuple[Reaction, ...], allowance: int | None = None) -> Any:
+        if allowance is None:
+            allowance = allow_for(plan)
         if live_armed:
             return vf.vuln_job(plan, policy.fork_copy(), set_key=live_key, allowance=allowance)
         return vf.vuln_job(plan, policy.fork_copy(rs, at, trig.for_plan(plan)), set_key=reaction_set_key(rs),
@@ -714,6 +745,8 @@ def _find_vulnerabilities(vf: VulnForker, state: "MatchState", me: int, plans: S
         if b.verdict == "dead":
             rep.already = True
         vf.allowance = b.lives_lost
+        rep.baseline_leaks = tuple(b.leaks)
+        leaks_rel[0] = rep.baseline_leaks  # M1: each plan is allowed the natural leaks before its horizon ends
 
     # phase 1: every plan's no-reaction fork (or its pruning inference) before any fork goes to reaction sets, so a
     # budget cut never skips whole plans; plans the budget still leaves out are listed in ``rep.unjudged``
@@ -907,9 +940,15 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
         vf.allowance = report.baseline_lost
         for a in c.actions:  # bought at the fork point, before any rush
             vf.base.submit(me, a)
+        def allow(v: RushVuln) -> int | None:  # M1: the report's natural leaks before the plan's horizon ends
+            if not report.baseline_leaks:
+                return None
+            cut = vf.horizon_end(v.plan) - int(state.tick)
+            return max((int(n) for t, n in report.baseline_leaks if int(t) < cut), default=0)
+
         jobs = [vf.vuln_job(v.plan, policy.fork_copy(report.armed, at, report.trigger if report.trigger is not None
                                                      else report.gate_rbe),
-                            set_key=report.armed_key + "|" + c.label) for v in worst]
+                            set_key=report.armed_key + "|" + c.label, allowance=allow(v)) for v in worst]
         if vf.lookahead:
             vf.session().prefetch_all(jobs)
         grid.append((vf, jobs))

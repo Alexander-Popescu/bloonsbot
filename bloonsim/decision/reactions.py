@@ -645,6 +645,9 @@ class ReactionPolicy:
             return
         self._obs_tick = t = int(obs.tick)
         for e in obs.own_field_sends:
+            # M6 (REVIEW_CORRECTNESS_2026-10-19): a head listed with first tick -1 (an interval spawn modifier; none in
+            # Boosts Only) is never flagged new, so neither this policy nor the rush detector would see the wave
+            assert int(e[0]) >= 0, f"own_field_sends head with an unknown first tick: {e!r} (interval spawn modifier)"
             if e[5]:
                 name = e[1]
                 if name not in self._rbe:

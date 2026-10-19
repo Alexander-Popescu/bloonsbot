@@ -211,6 +211,21 @@ def test_held_only_with_farm_sell_and_upgrades(gd):
     assert rep.vulns[0].held_by == "sell_buy" and rep.armed_key == "sell_buy" and rep.safe, rep.as_dict()
 
 
+def test_rejected_send_is_never_a_hold_and_baseline_leaks(gd):
+    """M2: a send refused for good (here: the attacker cannot pay) makes a weaker rush than the plan: the fork is
+    unresolved, never held. M1: the baseline records its leaks (each plan is allowed those before its horizon)."""
+    ms, pol, vf0, cat = setup(gd, "base", 1500.0)
+    plan, plans = plan_named(gd, ms, 1500.0, "16xPinkGroup1|allout|boost:first")
+    poor = VulnForker(ms, ME, gd, attacker_cash=10.0, tolerance=1000, next_decision=ms.tick, period=PERIOD)
+    o = poor.run_vuln(plan, pol.fork_copy((), ms.tick))
+    assert o.rejected and o.verdict == "unresolved" and "send rejected" in o.note, o.as_dict()
+    rep = find_vulnerabilities(ms, ME, plans[:4], pol, VulnBudget(max_forks=40, max_ticks=None), gd=gd,
+                               opp_cash=1500.0, tolerance=15)
+    if rep.baseline_lost:
+        assert rep.baseline_leaks and rep.baseline_leaks[-1][1] <= rep.baseline_lost
+    assert all(a[0] <= b[0] and a[1] <= b[1] for a, b in zip(rep.baseline_leaks, rep.baseline_leaks[1:]))
+
+
 def test_survive_mode_judges_only_the_live_armed_set(gd):
     """I1 (REVIEW_CORRECTNESS_2026-10-19): the counter-rush survive re-check forks the live policy as it is armed
     (``live_armed``: no catalogue, no candidate sets, no re-arming), because its verdict only clears a counter-rush
@@ -300,7 +315,7 @@ def test_finder_native_report_and_timing(gd):
     print(f"park r10: {len(plans)} plans, {rep.forks} forks ({rep.ticks} ticks) in {wall:.2f} s: "
           f"{per_tenth:.1f} rush x reaction forks per 0.1 s, {rep.ticks / wall:.0f} ticks/s; armed {rep.armed_key}; "
           f"{len(rep.failing)} failing")
-    assert per_tenth >= 0.5  # loose floor (one busy core); the measured rate is printed
+    # the measured rate is printed only (M4: a wall-time floor is flaky on a loaded machine; bench_forkpool times it)
 
 
 def test_budget_is_respected(gd):

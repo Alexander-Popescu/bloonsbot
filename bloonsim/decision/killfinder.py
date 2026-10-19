@@ -28,7 +28,9 @@ trackers: the belief derives them from the activations seen; ``assume_ready`` ma
 * ``red_hot_spikes``: Red Hot Spikes on the defender's sent route at 85 % of its length, timed to meet the first
   leak of the no-reaction fork (lead = the leaker's travel time over the last 15 %);
 * ``sell_buy``: at the first spawn the defender sells its eco towers (``ECO_TOWERS``) and spends that plus its cash
-  (the belief's upper bound) on upgrades of its attack towers, cheapest legal upgrade first.
+  (the belief's upper bound) on upgrades of its attack towers, cheapest legal upgrade first;
+* ``income`` (opt-in, :data:`KNOWN_REACTIONS`; on in ``SearchConfig.kill_finder_reactions``): from the first spawn
+  on, every ``INCOME_TICKS`` the defender spends its cash (income and pops included) on its cheapest legal upgrades.
 
 Search (:func:`find_kill`): plans in the given order (the cheap prior of :func:`.rushes.enumerate_sends`), one
 no-reaction fork each; a kill there is re-checked against all reactions together (one fork); if it survives, the

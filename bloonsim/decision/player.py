@@ -174,6 +174,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self._pre_wave: tuple[int, float, int] | None = None  # (tick, opp cash bound, payouts due) before a new wave
         self._event_rec: dict[str, Any] | None = None  # the record of the event being thought about
         self._last_baseline_lost = 0  # natural leaks of the last periodic vulnerability think's baseline
+        #: (its tick, its leaks (ticks after it, lives lost so far)): the event re-check's per-plan allowance (M1)
+        self._last_baseline: tuple[int, tuple[tuple[int, int], ...]] | None = None
         #: the field verdict of the latest event re-check: (event tick, held, tick it applied, worst lives left)
         self._field_verdict: tuple[int, bool, int, int] | None = None
         #: a kill found by an event's kill think, waiting for the defence verdict (counter-rush)
@@ -280,7 +282,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         react_costs: list[float] = []
         if self.searching:
             try:
-                self._apply_due(obs)
+                self._apply_due(obs, skip="kill")  # M3: kill dues after the event detection (they may be gated)
                 # order on a rush event (DESIGN.md "Rush events and reaction cadence"): 1. the armed reactions fire
                 # on this decision (the policy saw the wave: no think is waited for); 2. the vulnerability re-check
                 # against the wave on the field; 3. the kill think on the opponent's lowered cash
@@ -302,6 +304,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 event = self._rush_event(obs)
                 if event is not None:
                     self._event_rec["react_wall_ms"] = round((time.perf_counter() - self._act_t0) * 1000.0, 2)
+                if event is None or not (self.scfg.attack and self.scfg.kill_finder):
+                    # M3: a periodic kill due on the decision that detects a new rush is not sent ungated: with an
+                    # event the event's kill think supersedes it (_think drops it and routes the kill through the
+                    # counter-rush gate)
+                    self._apply_due(obs, only="kill")
                 self._think(obs, event)
                 self._counter_step(obs)
                 self._kill_pending_step(obs)
@@ -920,16 +927,24 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                                 strip_attacker=cfg.strip_other, executor=self._forks, escalate=cfg.fork_escalate)
             forker.allowance = 0 if survive else self._last_baseline_lost
         default =tuple(k.strip() for k in cfg.react_default.split(",") if k.strip())
+        leaks = None
+        if event is not None and not survive and self._last_baseline is not None:
+            # M1: the last periodic baseline's natural leaks from now on, relative to this think (each plan is
+            # allowed those before its horizon ends; the flat allowance stays the fallback)
+            t0, lk = self._last_baseline
+            before = max((n for t, n in lk if t0 + t < obs.tick), default=0)
+            leaks = tuple((t0 + t - obs.tick, n - before) for t, n in lk if t0 + t >= obs.tick)
         try:
             rep = find_vulnerabilities(belief, me, plans, self.reactions, bud, tolerance=tol, candidates=cands,
                                        default_armed=default, gate_frac=cfg.react_gate_frac, executor=self._forks,
                                        escalate=cfg.fork_escalate, forker=forker, live_armed=survive,
-                                       **self._trigger_args(obs, event, plans), **common)
+                                       baseline_leaks=leaks, **self._trigger_args(obs, event, plans), **common)
         finally:
             if forker is not None:
                 forker.close()
         if event is None:
             self._last_baseline_lost = rep.baseline_lost
+            self._last_baseline = (int(obs.tick), tuple(rep.baseline_leaks))
         elif not survive:
             rep.baseline_lost = self._last_baseline_lost
         self._cycle.spend("threat", rep.forks, rep.ticks)
@@ -1043,11 +1058,17 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             sig += (len(self.model.activations), int(math.log(max(ocash, 1.0)) / math.log(1.25)))
         return sig
 
-    def _apply_due(self, obs: "Observation") -> None:
-        due = [d for d in self._due if d.ready <= obs.tick]
+    def _apply_due(self, obs: "Observation", *, skip: str | None = None, only: str | None = None) -> None:
+        """Apply the think results due by now (``skip`` / ``only``: leave out / take only one kind: the kill dues
+        apply after the rush-event detection, M3)."""
+
+        def take(d: _Due) -> bool:
+            return d.ready <= obs.tick and (skip is None or d.kind != skip) and (only is None or d.kind == only)
+
+        due = [d for d in self._due if take(d)]
         if not due:
             return
-        self._due = [d for d in self._due if d.ready > obs.tick]
+        self._due = [d for d in self._due if not take(d)]
         dt = self._dt()
         for d in due:
             if d.kind == "survive":
