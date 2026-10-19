@@ -242,6 +242,54 @@ The benchmark test (`tests/screen/test_screen_bench.py`, slow) asserts:
 * detection CPU < 150 ms;
 * wall time < 150 ms × max(1, load per core).
 
+## Send inference
+
+`sends.py` (`SendInference`, called by `StateEstimator.update` every frame) fills `Observation.own_field_sends`
+(the opponent's waves on our track) in the engine layout of `match/observation.py` (docs/decision/DESIGN.md §3:
+`(first_tick, bloonset, bloon, spawned, quantity, new)`, finished waves listed once `new`, the wave spawning now
+re-listed with `new` false), so `reactions.RushDetector` and `ReactionPolicy.observe` run on the live Observation as
+they do in the simulator. The screen sees bloons, not the send queue, so the field is rebuilt from the own side's
+tracks.
+
+**Method** (details in the module docstring):
+
+1. *Fresh spawns.* A track is a new bloon at our entrance when it lies on the send route (positions within 8 units
+   of it are put on it), was first seen within about three frames of travel of the point where the route becomes
+   visible (`entry_distance`: 28 units on the_rift, 50 on park: the entrances are off-field), got 10 units past that
+   point, and moves like its type over at least three frames (slope 0.7-1.45 of the nominal speed, straight, every
+   step forward). This rejects the three false-spawn sources the synthetic runs showed: pieces of a half-visible
+   blimp read as small bloons (they crawl at the blimp's speed, or sit inside the body of a blimp of their speed),
+   natural bloons leaving through the send entrance (park's natural route ends there: they move backwards), and
+   tracks hopping between the bloons of a dense stream (they zigzag). A blimp's broken tracks are merged; a bloon
+   sent behind a slow blimp, hidden under it, counts when it appears just ahead of the blimp's nose.
+2. *Natural bloons out.* The natural schedule is exact relative to the round start (the float32 recurrence of
+   `natural_wave_runtime`). The start lies between the last frame that read round r-1 on the HUD and the first that
+   reads r, and is refined by fitting the schedule to the spawns seen (synthetic: within 2 ticks of the engine's).
+   Separate natural entrance (park, most two-entrance maps): spawns there are natural. Shared entrance (the_rift):
+   a spawn matching an unused natural expectation of its type within 4 ticks is natural; one within 12 ticks of a
+   natural spawn of its type is *near natural* (its wave needs 3 bloons, sets of fewer are never listed). Round start
+   unknown (attached mid-round, HUD misread): waves of the round's natural types are *uncertain* and never listed.
+3. *Waves.* Sent waves never interleave, so the spawns of one type form a wave while they fit one of its sets' spawn
+   grid (`first + offset_k`, the float32 recurrence of `sent_wave_runtime`, 6 ticks of slack, missed bloons
+   allowed, refitted from the earliest bloon as tracks are confirmed out of order). Grouped vs spaced is told by the gaps (a second bloon 3-12 ticks later, or none within two group gaps).
+   The one-bloon pairs (CeramicSpaced1 / CeramicGroup1, MOAB, BFB, ZOMG) differ only in the first-spawn delay,
+   invisible unless queued back to back: the cheaper is listed (a lower bound, as `RushDetector` prices). Two waves
+   of different types that overlap in time (impossible for sends) drop the weaker.
+4. *Listing.* A wave is listed `new` once, at the frame it is identified; `spawned` follows the set's grid from
+   `first_tick`, `quantity` is the set's. `OpponentEconomy.spend` / `eco` are called with its plain price and eco.
+
+**`first_tick`** = `frame tick - 1 - distance / (speed x dt)` averaged over the track's frames past the entrance
+edge (a new bloon does not move in its spawn tick; `bloon_speed` at the HUD round), then the median over the wave's
+bloons of `tick - offset_k`. The frame tick is the live loop's: `round((t - start_t) x 60)` with `t` the capture
+time on the game clock (`ObservationPipeline`), the same frame as `Observation.tick`, so the comparisons the decision
+layer makes (`first_tick < tick`, cluster gaps) hold; an offset to the engine's own tick count does not matter.
+Error sources: position error (0.7 units, about 1 tick for a Red, less for faster types); a missed first bloon of a
+spaced set (one step late: 19-81 ticks); Bloon Boost (sent bloons x1.2: the age is overestimated by 17 %; corrected
+when the measured speed is >= 1.1x nominal); on the real client also the capture time vs the game tick (display
+delay, a constant offset) and clock drift (unmeasured).
+
+SENDBENCH_NUMBERS
+
 ## Real-time loop (synthetic)
 
 `tests/screen/test_screen_live.py::test_estimator_keeps_10hz_while_20_actions_execute` runs a `RealtimeSimGame` on

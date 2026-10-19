@@ -198,6 +198,7 @@ class InferredSend:
     quantity: int = 0
     emitted_tick: int | None = None  # observation tick at which it was listed ``new``
     created_tick: int = 0
+    excluded: set = field(default_factory=set)  # sets ruled out for good (back to back: first-spawn delay too long)
 
     @property
     def count(self) -> int:
@@ -231,7 +232,7 @@ class SendInference:
     BOOST_SPEED = 1.2
 
     def __init__(self, gd: Any, side_model: Any, map_name: str, map_side: str, *, confirm_hits: int = 2,
-                 tol: int = 4, nat_tol: int = 4, amb_ticks: int = 12, dup_ticks: int = 2,
+                 tol: int = 6, nat_tol: int = 4, amb_ticks: int = 12, dup_ticks: int = 2,
                  established_units: float = 10.0, conflict_tol: int = 10, boost_correction: bool = True,
                  boost_ratio_min: float = 1.1,
                  on_emit: Callable[[InferredSend], None] | None = None) -> None:
@@ -495,7 +496,7 @@ class SendInference:
                 route, d = self._route_dist(tr)
                 rec = _Track(tr.id, str(tr.type_name), route, bool(tr.camo), bool(tr.regrow), [(tick, d)], tick)
                 self.tracks[tr.id] = rec
-                self._merge_blimp(rec, tick, seen_now)
+                self._merge_broken(rec, tick, seen_now)
                 if rec.status == "new" and len(rec.obs) == 1 and self._replaces_confirmed(rec, tick, seen_now):
                     rec.status = "child"
             elif rec.last_tick != tick:
@@ -543,22 +544,24 @@ class SendInference:
                 return route, float(p[route][0])
         return (int(tr.route) if route is None else int(route)), float(tr.distance)
 
-    def _merge_blimp(self, rec: _Track, tick: int, seen_now: set) -> None:
-        """A blimp's track breaks often (its position jitters while it enters, the detector misses a frame): a new
-        MOAB-class track that continues a recent one of the same type (position at the blimp's speed, +-15 units)
-        takes over its frames and status, so the blimp is counted once and its speed measured over all of them."""
-        if not self.is_moab(rec.bloon):
-            return
+    def _merge_broken(self, rec: _Track, tick: int, seen_now: set) -> None:
+        """Tracks break (a blimp's position jitters while it enters, a fast bloon's type read flickers, the detector
+        misses a frame): a new track that continues a recent one of the same type that was not seen in this frame
+        (its position at the type's speed, +-15 units for a blimp within 1.5 s, else +-max(6, half a frame of travel)
+        within two frames) takes over its frames and status, so the bloon is counted once and its motion is judged
+        over all of them."""
         d = rec.obs[0][1]
         v = self.v_tick(rec.bloon)
+        blimp = self.is_moab(rec.bloon)
+        gate, age = (15.0, 90) if blimp else (max(6.0, 0.5 * v * self.period), 2 * self.period + 1)
         best = None
         for o in self.tracks.values():
             if o.id == rec.id or o.id in seen_now or o.bloon != rec.bloon or o.route != rec.route:
                 continue
-            if tick - o.last_tick > 90 or o.status == "merged":
+            if tick - o.last_tick > age or o.status in ("merged", "child"):
                 continue
             err = abs(o.obs[-1][1] + v * (tick - o.last_tick) - d)
-            if err <= 15.0 and (best is None or err < best[0]):
+            if err <= gate and (best is None or err < best[0]):
                 best = (err, o)
         if best is not None:
             o = best[1]
@@ -571,15 +574,16 @@ class SendInference:
             "Rainbow": 7, "Ceramic": 8, "MOAB": 9, "BFB": 10, "ZOMG": 11}
 
     def _replaces_confirmed(self, rec: _Track, tick: int, seen_now: set) -> bool:
-        """A new track where a confirmed track of another type was until a frame or two ago (a pop, a type flip).
-        Never for a blimp after a smaller bloon (blimps do not come out of bloons; pieces of a blimp precede it)."""
+        """A new track where a confirmed track of a bigger type was until a frame or two ago: a pop into children
+        (a detector type flip is left to the wave conflict rule: on a shared entrance a sent bloon often appears where
+        a natural one of another type just was)."""
         v = self.v_tick(rec.bloon)
         d = rec.obs[0][1]
         rk = self.RANK.get(rec.bloon, 0)
         for o in self.tracks.values():
             if o.id == rec.id or o.id in seen_now or o.bloon == rec.bloon or o.route != rec.route:
                 continue
-            if self.is_moab(rec.bloon) and rk > self.RANK.get(o.bloon, 0):
+            if self.RANK.get(o.bloon, 0) <= rk:
                 continue
             if len(o.obs) < self.confirm_hits or tick - o.last_tick > 2 * self.period + 1:
                 continue
@@ -715,28 +719,39 @@ class SendInference:
         return s
 
     # ---------------------------------------------------------------- waves
-    def _fits(self, w: InferredSend, s: Spawn) -> tuple[dict[str, list[int]], bool]:
-        """Candidates that admit ``s`` as a new grid index (their updated index lists), and whether ``s`` is a
-        duplicate track of the wave's latest bloon."""
-        out: dict[str, list[int]] = {}
-        sets = {si.name: si for si in self.families.get(w.bloon, ())}
-        last = w.spawns[-1].tick
-        for name, idx in w.alive.items():
-            si = sets[name]
-            anchor = self._anchor(w, si, idx)
-            k0 = idx[-1] + 1
+    def _assign(self, si: SetInfo, ticks: list[int]) -> list[int] | None:
+        """Grid index of each spawn tick (sorted) under set ``si``, the earliest as index 0: each next one takes the
+        closest later index within ``tol`` (missed bloons skip indices). None: they do not fit."""
+        anchor = ticks[0]
+        out = [0]
+        for t in ticks[1:]:
             best = None
-            for k in range(k0, si.quantity):
-                e = anchor + si.rel[k] - s.tick
-                if abs(e) <= self.tol and (best is None or abs(e) < abs(anchor + si.rel[best] - s.tick)):
+            for k in range(out[-1] + 1, si.quantity):
+                e = anchor + si.rel[k] - t
+                if abs(e) <= self.tol and (best is None or abs(e) < abs(anchor + si.rel[best] - t)):
                     best = k
-                if anchor + si.rel[k] - s.tick > self.tol:
+                if e > self.tol:
                     break
-            if best is not None:
-                out[name] = idx + [best]
-        # within ``dup_ticks`` of the previous bloon: a second track of it (the closest within-set gap is 3 ticks)
-        dup = abs(s.tick - last) <= self.dup_ticks
-        return ({} if dup else out), dup
+            if best is None:
+                return None
+            out.append(best)
+        return out
+
+    def _fits(self, w: InferredSend, s: Spawn) -> tuple[dict[str, list[int]], bool]:
+        """The sets (not excluded for this wave) whose grid fits the wave's spawns plus ``s``, refitted from the
+        earliest (tracks are confirmed out of order), with the index lists aligned to the sorted spawns; and whether
+        ``s`` is a duplicate track of a bloon already seen (within ``dup_ticks``; the closest within-set gap is 3)."""
+        if any(abs(s.tick - sp.tick) <= self.dup_ticks for sp in w.spawns):
+            return {}, True
+        ticks = sorted([sp.tick for sp in w.spawns] + [s.tick])
+        out: dict[str, list[int]] = {}
+        for si in self.families.get(w.bloon, ()):
+            if si.name in w.excluded:
+                continue
+            idx = self._assign(si, ticks)
+            if idx is not None:
+                out[si.name] = idx
+        return out, False
 
     @staticmethod
     def _anchor(w: InferredSend, si: SetInfo, idx: list[int]) -> int:
@@ -750,7 +765,7 @@ class SendInference:
         if w is not None:
             fits, dup = self._fits(w, s)
             if fits:
-                w.spawns.append(s)
+                w.spawns = sorted(w.spawns + [s], key=lambda sp: (sp.tick, sp.track_id))
                 w.alive = fits
                 w.near_natural = w.near_natural or s.near_natural
                 return
@@ -770,7 +785,8 @@ class SendInference:
                     if s.tick >= last + 1 + next(si.first_delay for si in sets if si.name == n) - self.tol}
             if keep:
                 alive = keep
-        w = InferredSend(len(self.waves), s.bloon, [s], alive, near_natural=s.near_natural, created_tick=tick)
+        w = InferredSend(len(self.waves), s.bloon, [s], alive, near_natural=s.near_natural, created_tick=tick,
+                         excluded={si.name for si in sets if si.name not in alive})
         self.waves.append(w)
         self._open[s.bloon] = w
 
@@ -870,6 +886,8 @@ class SendInference:
         if not resolved:
             return False
         si = self._choose(w)
+        if si.quantity >= 2 and w.count < 2:
+            return False  # a lone bloon of a multi-bloon set: wait for a second one (a child or a misread otherwise)
         w.bloonset = si.name
         w.quantity = si.quantity
         w.first_tick = self._anchor(w, si, w.alive[si.name])
@@ -882,7 +900,11 @@ class SendInference:
 
     def _entries(self, tick: int, new: list[InferredSend]) -> tuple[Entry, ...]:
         late, self._late = self._late, []
-        listed = sorted({id(w): w for w in new + late}.values(), key=lambda w: (w.first_tick, w.id))
+        uniq: list[InferredSend] = []
+        for w in new + late:
+            if all(w is not u for u in uniq):
+                uniq.append(w)
+        listed = sorted(uniq, key=lambda w: (w.first_tick, w.id))
         out: list[Entry] = []
         sets = {si.name: si for fam in self.families.values() for si in fam}
         for w in listed:
