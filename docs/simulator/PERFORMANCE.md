@@ -1790,6 +1790,35 @@ Rushes and fields (ticks/s; clone ms):
 
 **Digest check:** 77 windows compared across py, cpp and cpp_full, 0 mismatches.
 
+**Rerun on a lighter machine (2026-10-18, main 319989b = the table above + `cpp-perf2` §10.13, ABI 17).**
+`tools/bench_sim.py suite --cache-dir scratch/bench_cache_fresh` (new, empty cache), suite wall 441 s, load average
+4.0–6.9 during the run (mean 4.9; a slow native sweep and two other agents still running, 16 cores). Digest check: 77
+windows, 0 mismatches. Both columns are medians over the maps that reach the round (ticks/s, clone in ms); the right
+column differs from the left by the load **and** by the C4b engine changes, so only py / cpp compare load alone.
+
+| Round | step py | | step cpp | | step cpp_full | | players cpp_full | | rollout cpp_full | | clone cpp_full | |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| | load ~40 | load ~5 | load ~40 | load ~5 | load ~40 | load ~5 | load ~40 | load ~5 | load ~40 | load ~5 | load ~40 | load ~5 |
+| 5 | 846 | 1,360 | 1,628 | 2,977 | 302k | **394k** (303k–481k) | 1,863 | 3,276 | 194k | 270k | 0.010 | 0.009 |
+| 12 | 637 | 994 | 1,089 | 2,019 | 211k | **307k** (290k–346k) | 1,549 | 2,963 | 222k | 284k | 0.016 | 0.014 |
+| 20 | 479 | 567 | 746 | 1,279 | 78k | **130k** (124k–142k) | 1,153 | 2,245 | 145k | 199k | 0.014 | 0.013 |
+| 30 | 230 | 295 | 425 | 798 | 32k | **53.2k** (50.5k–55.0k) | 769 | 1,473 | 50k | 70.6k | 0.027 | 0.017 |
+
+Overall medians at load ~5: step 910 / 1,954 / 302k, players 819 / 1,528 / 2,752, rollout 888 / 1,764 / 216k,
+clone 0.337 / 0.336 / 0.012 ms (py / cpp / cpp_full). The `players` column is still the Python observation builder on
+a `Match` (see above); the pool's native observations run ~62k ticks/s per r30 match (train_smoke below).
+
+| Scenario | py (load ~40 / ~5) | cpp (load ~40 / ~5) | cpp_full (load ~40 / ~5) |
+|---|---|---|---|
+| rush r13 (6 maps) | 226–512 / 480–591 | 581–724 / 1,029–1,382 | 36.2k–80.6k / **79.4k–111k** |
+| rush r22 (5 maps) | 167–339 / 347–395 | 404–699 / 858–1,065 | 27.6k–54.1k / **63.2k–82.7k** |
+| dense (park r28) | 279 / 424 | 772 / 1,234 | 19.8k / **83.8k**; clone 0.004 ms |
+| zoo (r25) | 462 / 692 | 1,445 / 2,138 | 67.4k / **86.9k**; clone 0.004 ms |
+| idle (r28) | 5,060 / 7,783 | 28,697 / 30,791 | 950k / **1.13M**; clone 0.002 ms |
+
+Against the 100k-per-round target at load ~5: met at rounds 5, 12 and 20 (every map at r20: 124k–142k), missed at
+round 30 (50.5k–55.0k, about 1.9× short) and on `dense` (83.8k) and the zoo (86.9k); r13 rushes reach 79k–111k.
+
 **Against the baseline and the target.** The §10.3 / §10.4 Python baseline ran 300–1,400 ticks/s on these boards
 (1,389 at round 5, 302 at round 30). Every meta, rush and field window now runs natively: even on the loaded machine
 cpp_full is 140–360× this run's py medians (round 5: 302k vs 846; round 30: 32k vs 230) and 107–217× the quiet
@@ -1799,9 +1828,22 @@ to 86k / 98k under load), reached at round 20 only on park (103k; median 78k her
 next work for the late boards is §10.9's list (cheaper eligibility walk, compaction folded into the grid build,
 pooled row vectors for the children).
 
-**train_smoke:** not measured (machine loaded). The command for the next quiet run:
-`tools/train_smoke.py --matches 24 --workers 8 --maps hydro_dam,park,mine,interchange,swamp,the_rift --rounds 30
---seed 7 --check-digests --tower-powers --obs both` (strict pool, must exit 0 with no `PoolError`).
+**train_smoke** (2026-10-18, main 319989b, ABI 17; 16 cores, load average 6–9 during the runs, a slow native sweep
+and two other agents running). Gate run: `tools/train_smoke.py --matches 24 --workers 8 --maps
+hydro_dam,park,mine,interchange,swamp,the_rift --rounds 30 --seed 7 --check-digests --tower-powers --obs both`:
+**exit 0, no `PoolError`**, every match strict native (the pool fails on any Python tick), outcomes (end tick, end
+round, lives, winner, `state_hash`) identical between the native and the Python observation builder on all 24
+matches, and the 2 Python-engine digest re-runs matched. The same command without `--check-digests` gives the
+throughput (the digest re-runs on the Python engine dominate the gate run's native row: 52.1 s wall, 0.46 matches/s):
+
+| observations | workers | wall | matches/s | ticks/s (sum of match ticks / wall) | per match (mean 37,235 ticks) |
+|---|---|---|---|---|---|
+| native (`Rollout.observe`) | 8 | 2.55 s | **9.43** | **351k** | 0.60 s |
+| Python builder (C5 path) | 8 | 18.25 s | 1.31 | 49.0k | 5.19 s |
+
+The native observation path makes a round-30 meta-vs-meta match about 8.6× cheaper than the Python builder (0.60 s
+vs 5.19 s per match in a worker), i.e. ~62k ticks/s inside a match including both scripted players' decisions every
+6 ticks (44k per worker over the wall time); 24 matches are only 3 per worker, so start-up and the longest match weigh on the wall time.
 
 ### 10.12 Native observation path (2026-10-18, branch `cpp-obs`)
 
@@ -1944,10 +1986,15 @@ are used; the ratios are reproducible to a few percent across runs, the absolute
 equal on both sides. For reference, `bench_sim.py training` wall-clock numbers of main at the start of C4b (same
 machine, also loaded): r20 hydro_dam / interchange / mine / park / the_rift 98.8k / 90.7k / 97.7k / 102.8k / 90.1k;
 r30 interchange / mine / park / the_rift 37.0k / 39.2k / 33.3k / 39.1k; dense 57.3k; zoo 78.9k; idle 1.02M; fork +
-rollout r20 166k / 140k / 145k / 168k / 133k, r30 45.3k / 70.0k / 52.2k / 49.5k. A full `bench_sim` run of the branch
-(r20, idle and fork + rollout after) is still to be taken on a quiet machine; the r20 boards were not part of the
-alternating A/B, and their share of TOWERS and the scan memo is similar to r30's, so a similar ratio is expected but
-not measured.
+rollout r20 166k / 140k / 145k / 168k / 133k, r30 45.3k / 70.0k / 52.2k / 49.5k.
+
+**Full `bench_sim` suite after the merge** (main 319989b, fresh cache, load average 4.0–6.9, wall clock; full table
+in §10.11): step r20 hydro_dam / interchange / mine / park / the_rift 129.8k / 126.4k / 133.1k / 141.6k / 124.0k
+(1.31–1.39× the start-of-C4b numbers above); r30 interchange / mine / park / the_rift 51.5k / 54.8k / 50.5k / 55.0k
+(1.39 / 1.40 / 1.52 / 1.41×, in line with the CPU-time A/B); dense 83.8k (1.46×); zoo 86.9k (1.10×); idle 1.13M;
+fork + rollout r20 210.5k / 198.8k / 196.2k / 216.2k / 172.9k, r30 61.8k / 96.7k / 72.9k / 68.3k. The start-of-C4b
+numbers were taken under heavier load, so part of each ratio is the machine; the r20 gain is of the same order as
+r30's, as expected.
 
 **Per-kernel profile, park r30.** "Before" is §10.9's profile build of main (scope timers, µs per tick, the timers
 add ~20 ns per scope); "after" is the SIGPROF sample of cpp-perf2 (3,245 samples over 200 × 1,171 ticks) scaled to

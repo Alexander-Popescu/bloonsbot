@@ -303,38 +303,24 @@ def tolerance_table(path: str | Path | None = None) -> dict[str, Any]:
     return dict(load_bounds(path)["leak_tolerance"])
 
 
-def parse_lives_table(spec: str) -> list[tuple[int, int]]:
-    """``"0:35,10:15,13:5,22:0"`` -> [(from_round, lives), ...] sorted by round."""
-    out = []
-    for item in str(spec).split(","):
-        item = item.strip()
-        if item:
-            r0, n = item.split(":", 1)
-            out.append((int(r0), int(n)))
-    if not out:
-        raise ValueError(f"empty leak tolerance table {spec!r}")
-    return sorted(out)
-
-
 def leak_tolerance(rnd: int, lives: int, *, table: str | None = None, path: str | Path | None = None) -> int:
-    """Lives a rush may take at round ``rnd``: ``table`` (a ``"from_round:lives,..."`` string, e.g. a config
-    override) else ``bounds.json`` ``leak_tolerance.lives``; the last entry whose from-round is <= ``rnd``, never
-    more than ``max`` nor than ``lives - 1`` (a death is never tolerated)."""
+    """Lives a rush may take at round ``rnd``: ``table`` (a ``"from_round:lives,..."`` string, e.g.
+    ``SearchConfig.leak_tolerance_lives``) else ``bounds.json`` ``leak_tolerance.lives``, parsed by the one parser
+    ``config.leak_tolerance``; never more than ``max`` nor than ``lives - 1`` (a death is never tolerated)."""
+    from bloonsim.decision.config import leak_tolerance as parse
+
     t = tolerance_table(path)
-    rows = parse_lives_table(table if table is not None else t["lives"])
-    tol = rows[0][1]
-    for r0, n in rows:
-        if int(rnd) >= r0:
-            tol = n
+    tol = parse(table if table is not None else str(t["lives"]), int(rnd))
     return max(0, min(int(t.get("max", 1000)), tol, int(lives) - 1))
 
 
 def vuln_tolerance(cfg: Any, rnd: int, lives: int) -> int:
-    """The live vulnerability finder's tolerance (``SearchConfig.leak_tolerance``): ``"table"`` = :func:`leak_tolerance`
-    (the planner's table: both agree), ``"frac"`` = ``vuln_tolerance_frac`` x lives (the behaviour before
-    2026-10-19)."""
-    if getattr(cfg, "leak_tolerance", "frac") == "table":
-        return min(int(cfg.threat_tolerance_max), leak_tolerance(rnd, lives))
+    """The live vulnerability finder's tolerance (``SearchConfig.leak_tolerance_lives``): None = the bounds.json
+    table (the planner's judge reads the same one), a string = that table, ``""`` = ``vuln_tolerance_frac`` x lives
+    (the behaviour before 2026-10-19); capped by ``threat_tolerance_max`` and lives - 1."""
+    table = getattr(cfg, "leak_tolerance_lives", "")
+    if table is None or str(table).strip():
+        return min(int(cfg.threat_tolerance_max), leak_tolerance(rnd, lives, table=table))
     return max(0, min(int(cfg.threat_tolerance_max), int(int(lives) * float(cfg.vuln_tolerance_frac))))
 
 

@@ -1,7 +1,8 @@
 # Decision layer (`bloonsim/decision/`)
 
 Status: first version, 2026-10-14; horizon/unresolved/visibility fixes 2026-10-17 (strategic review 2 §2.1, §2.3);
-kill finder 2026-10-18 (§1 "Kill finder": replaces the kill check below when `kill_finder` is on, the default).
+kill finder 2026-10-18 (§1 "Kill finder": replaces the kill check below when `kill_finder` is on, the default);
+rush events 2026-10-19 (§1 "Rush events and reaction cadence": a rush on our track starts the thinks at once).
 Scope: BTD Battles 1, Assault, Boosts Only, the simulator as world model.
 
 ## Design of record (2026-10-18)
@@ -318,14 +319,19 @@ scripted reflexes (`ScriptedPlayer._powers`) are off when the finder is on.
   of `react_window_s` (8 s); the policy triggers at the first decision where the window reaches the arming's gate, or our lives dropped
   since the previous decision (`react_on_leak`). The gate is `max(react_min_rbe, react_gate_frac x RBE of the
   smallest judged rush)` (60 RBE floor, half the smallest rush), set per arming, so eco sends do not fire reactions;
-* *delay*: actions go out `react_delay_s` (0.25 s) after the trigger, at the decision cadence, stamped like the
-  runner stamps any player action (`react_stamp_ticks`, the runner's reaction delay, 0 by default);
+* *delay*: actions go out `react_delay_s` after the trigger (0 since 2026-10-19: on the decision that sees the
+  wave; it was 0.25 s), at the decision cadence, stamped like the runner stamps any player action
+  (`react_stamp_ticks`, the runner's reaction delay, 0 by default);
 * *actions*: every armed reaction's actions once, in order; an action refused as not possible yet
   (`power_not_ready`, `power_locked`, `insufficient_cash`, `ability_not_ready`) is re-issued at the next decision,
   up to `retries` (30) times;
 * *arming*: the think's armed set applies at the first decision after `latency_ticks`; a fork copy
   (`fork_copy(set, from_tick, gate)`) carries the live memory (window, last lives, pending retries) and keeps the
-  currently armed set until that tick, exactly as the live player does.
+  currently armed set until that tick, exactly as the live player does. An arming during a response (the previous
+  set triggered within the window: a think on the rush itself) keeps the trigger, so the new set's reactions go out
+  at the next decision, and never re-issues a reaction already fired in that response (before 2026-10-19 a
+  re-arming reset the trigger and re-fired every action of the new set: a second Tower Boost, an upgrade bought
+  twice).
 
 While the policy responds (triggered within the window, or actions pending) the SearchPlayer pauses eco, builds and
 scheduled rushes: the forks assume we spend on nothing else during the rush.
@@ -343,7 +349,8 @@ point counts as already seen when its first bloon is out (`_first_spawned`), as 
 Verdict: `dead`, `broken` (more than `tolerance + allowance` lives lost: the fork stops there), `held` (rush gone with
 at most that), `unresolved`, `error` (a tick needed Python). `allowance` is the no-rush baseline fork's natural leaks
 over the longest plan horizon (`VulnReport.baseline_lost`; a baseline death is `already`). Tolerance in the player:
-`vuln_tolerance_frac` (10 %) of our lives, capped by `threat_tolerance_max`.
+`leak_tolerance_lives` by round bucket since 2026-10-19 ("Rush events and reaction cadence"; before:
+`vuln_tolerance_frac`, 10 % of our lives, still used when the table is empty), capped by `threat_tolerance_max`.
 
 **Search per think** (`find_vulnerabilities`, plans in the lattice's prior order, strongest first): no-reaction fork;
 if broken, every *monotone* reaction together (`all` = powers, abilities, sell-and-upgrade: assumed never to hurt);
@@ -505,6 +512,117 @@ one. **What the pool buys:** at the current budgets (24 + 24 forks per think eve
 0.13-0.26 s typical instead of 0.3-0.6 s, and 6-9 forks per 0.1 s are available instead of ~1; the design-of-record
 cadence (both finders every 0.1 s) is still out of reach for full thinks (11-24 dependent forks), so the next levers are
 raising the per-think budgets at the same latency, or an anytime search that reuses verdicts across decision ticks.
+
+### Rush events and reaction cadence (2026-10-19, branch `dec-react`)
+
+**Why.** User, 2026-10-19: "The bot should react in real time to a rush and upgrade / build towers / counter rush
+faster", "make sure the bot can react in real time in case a rush does occur", "it's ok to leak some bloons early
+game to set up better later". Before, a rush was answered by whatever reaction set the last periodic threat think
+(every 4 s) had armed, 0.25 s after the trigger, and the next threat / kill thinks waited for their timers.
+
+**Rush event** (`reactions.RushDetector`, `SearchConfig.rush_trigger`). From `Observation.own_field_sends` (entries
+flagged `new`, every observation): a wave joins the current cluster when its first spawn is at most
+`rush_gap_ticks` (180) after the previous wave's last spawn (first spawn + (count - 1) x step: back-to-back waves
+are queued); a cluster is a rush once its plain price (the catalogue price at the round; camo / regrow cost more, so
+a lower bound) reaches `max(rush_min_cost, rush_income_mult x the belief's income lower bound)` = max(250, income):
+the replay dataset's definition (`trace/dataset_tables.py` `RUSH_*`, a test keeps them equal). The event fires at
+the decision that sees the crossing wave, and again each time the cluster adds the threshold's worth (a stream of
+eco sends is one long cluster: it fires about once per payout). A decision where the reaction policy triggered
+(its RBE gate or a leak) before the cluster reached the price is an event too (once per cluster). `"any"`: every
+decision with a new wave; `"off"`: the timers only.
+
+**Order of operations** (`SearchPlayer._act`; decision tick t = the first decision after the wave's first spawn,
+at most one decision period, 6 ticks, later):
+
+1. every observation: the belief (`OpponentBelief.update`: send inference sees the wave; its price comes off the cash
+   bound at once through the open wave), the policy's wave memory and the detector read it;
+2. results due at t apply (an earlier event's arming, defence order, counter-rush);
+3. **the reaction**: `ReactionPolicy.live` decides; the armed set fires on t when the window reaches the arming's
+   gate (`react_delay_s` = 0 now; the forks model the same value). With `SearchPlayer.early_submit` set (a live
+   runner's hook) these actions leave here, before any think spends wall time; in the simulator the match waits for
+   `act`, so they apply at t either way. No think is waited for;
+4. **the event** (`_rush_event`): its record opens in `SearchPlayer.rush_events`; pending results of the same finders
+   are dropped (the event's supersede them) and both timers restart from t;
+5. **the vulnerability re-check** (`_vuln_think(obs, event)`, first in the cycle: `forkpool.think_order(...,
+   rush_event=True)`): the first plan is the field itself (no further send; the waves seen are in the belief state,
+   the head once its first bloon is out; horizon = the seen waves' crossing tail + the head's spawn span), then the
+   opponent's lattice on the cash after the wave (`bounds.live_cash`, §9); no baseline fork (it would count the rush as natural leaks: the last
+   periodic baseline's allowance is kept); the reaction catalogue's `buy` (with eco sells) and `sell_buy` reactions
+   plus defence candidates the cash we hold now pays (pulled-forward plan steps, single upgrades, a new tower); a
+   failing report runs `fix_with_reactions` on those. Result (arming, defence order or line change, the field
+   verdict) after `rush_latency_ticks` = 12 ticks;
+6. **the kill think** on the same decision with the opponent's cash after the send (`build_belief` takes
+   `bounds.live_cash`: the lenient estimate by default since the `dec-bound` merge, `cash_hi` with
+   `cash_bound="worst_case"`; the record keeps the upper bound before the wave, after it, and the cash the plans were
+   enumerated against); result after 12 ticks;
+7. counter-rush step, then the base plan's orders (defence order first, eco and builds paused while the policy
+   responds).
+
+**Re-arming during a response** (`ReactionPolicy.arm`): the event's armed set applies while the rush is on the
+field; the trigger is kept, its new reactions go out on the decision it applies, and a reaction already fired in
+that response is not issued again (fork copies follow the same rule).
+
+**Counter-rush** (`counter_rush`, default on). A kill found by an event's kill think (robust: `KillResult.kill`;
+fragile kills within `dec-bound`'s slack when it lands) is held until a verdict for that event says we
+**survive**: either the event's re-check is held (`VulnReport.safe`: the field plan and the opponent's remaining
+lattice, within the leak tolerance), or a **survival re-check** (coordinator, 2026-10-19: leaking is acceptable when
+it sets up a win) is: the same forks with the tolerance at our lives - `counter_rush_min_lives` (20) and no
+natural-leak allowance, so every judged plan must leave at least 20 lives; a death or an unresolved fork (a leak
+past the horizon) still fails it. It runs at once when the kill arrives without a held verdict, then at most every
+`latency_ticks`, and neither arms nor buys anything. The kill is sent on the next decision after that verdict
+applied, never before, and logged `kill <plan> counter-rush after opponent send at tick T (defence held|survives,
+worst case L lives left, margin 20)` (T = the cluster's first spawn; L = the fewest lives any judged fork leaves). It
+is dropped after `counter_rush_wait_s` (3 s). A kill found by a periodic think while the last event's verdict is not
+held (within `react_window_s`) waits the same way.
+
+**Leak tolerance** (`leak_tolerance_lives`, "from_round:lives"; since the `dec-bound` merge the default None reads
+`decision/bounds.json`, §9.3: 35 lives before round 10, 15 from 10, 5 from 13, 0 from 22; this section's
+measurements used the earlier local default 25 / 10 / 4 / 0), plus the no-rush baseline's natural leaks, capped by
+lives - 1. The vulnerability finder arms the
+cheapest set that keeps the loss within it, so a fix is bought only for a loss beyond it; a plan held with a loss is
+logged once per round and plan (`accept-leak <plan> -L lives within tolerance T+B: no defence bought for it`).
+`dec-bound`'s `bounds.json` table replaces this local default when it lands.
+
+**Measured** (`tools/bench_rush.py boards match --workers 0 8 --max-round 23`, results in
+`docs/decision/results/rush_latency.json`; 8 workers instead of the `pool` preset's 15: another sweep was running on
+the machine). Ticks are simulated (1/60 s) and identical on 0 and 8 workers (same events, verdicts, orders);
+wall ms are the deciding process's. "Detect" = event decision - first spawn of the wave that made it an event;
+verdicts are given as the tick they apply, from the same first spawn ("trigger" events: from the event decision).
+
+| scenario | events | detect ticks | first reaction | re-check / kill verdict applies | re-check think ms, in-process / 8 workers | event `act` ms, in-process / 8 workers |
+|---|---|---|---|---|---|---|
+| board `base` (16 x PinkGroup1 boosted) | 2 rush | 6, 6 | Tower Boost 12 ticks after the event (18 after the first spawn): 3 pink waves stay under the pre-armed set's gate, the re-check's arming fires as it applies | 18 / 18 | 856-867 / 375-475 | 1192-1347 / 473-533 |
+| board `rhs` (6 x WhiteSpaced1+r) | 1 rush | 6 | none needed (the field held with no reaction, 0 lives lost) | 18 / 18 | 828 / 497 | 1168 / 606 |
+| board `farms` (18 x BlackSpaced1 boosted) | 1 rush | 6 | sell-and-upgrade + targeting 12 ticks after the event (18 after the first spawn) | 18 / - (cash under `kill_min_cash`) | 647 / 215 | 647 / 215 |
+| match, rush events | 16 | 1 / 5 / 6 / 6 | 11 none needed (held within the tolerance), 3 already reacting before the event, 2 later (12 ticks: the re-check's arming; 270: a later leak) | 13 / 17 / 18 / 18; kill 18 (n = 1) | 43 / 159 / 577 / 758 vs 24 / 44 / 225 / 361 | 44 / 159 / 581 / 788 vs 24 / 44 / 230 / 387 |
+| match, trigger events | 4 | - | 3 on the event decision, 1 before it | 12 after the event | 300 / 555 / 683 / 683 vs 70 / 169 / 252 / 252 | 300 / 683 / 823 / 823 vs 70 / 169 / 305 / 305 |
+
+(min / p50 / p90 / max where four numbers.) The reaction is decided 0-7 ms after `act` starts on every event, before
+either think (that is what `early_submit` hands a live runner). The match (`search:default` vs `meta`, Park, seed 1,
+to the round-24 limit, lives 129-150): the round-13 zebra rush (4 x ZebraGroup1+r boosted) reaches our track in
+round 14: the policy's gate fires on the second wave (a trigger event 29 ticks after the first zebra) and Tower Boost
+goes out on that decision, nothing leaks; the round-18 MOAB: event 6 ticks after its first spawn, field verdict
+broken (12 lives > tolerance 4), a fix bought (an upgrade), no reaction available; the round-22 BFB + 2 x MOAB push
+(round 23): event 5 ticks after its first spawn, the field held (0 lives). Kill thinks ran on only 2 of 20 events
+(the meta base plan spends its cash: under `kill_min_cash` 300 at the others) and found no kill, so the match has no
+counter-rush; the counter-rush path is covered by `test_rush_reactions.py` (round-6 boards: the kill goes out one
+decision after the held or survival verdict applies, including a field over a zero leak tolerance that leaves
+far more than 20 lives; with 8 lives and no defence it is never sent; these numbers predate the survival rule,
+which changes no tick of the match above since it ran no counter-rush). Modelled event latency 12 ticks = 200 ms:
+above the 8-worker p50 of the event's thinks (44-169 ms), below their p90 (225-305 ms) and below in-process (p50
+159-683 ms).
+
+**Still timer-driven:** the threat and kill thinks between events (4 s / 3 s, skip signatures), the checkpoint
+evaluation (10 s), the arming between events. The reaction trigger is still the arming's RBE gate (half the
+smallest judged rush, at least 60 RBE), not the rush's price: a rush below the gate fires nothing until the event
+think's arming applies (12 ticks later), which then triggers at once on the window. **Follow-up** (needs
+`vulnfinder.py`, owned by `dec-bound`): trigger on the rush's price too, with the forker's policy view carrying the
+waves' prices so forks and play stay identical.
+
+**Limits.** The modelled event latency (12 ticks = 0.2 s) is below the in-process wall time of an event's two
+thinks on later boards (see the table): in-process play is optimistic there, the pool is not. The survival
+re-check judges the opponent's remaining lattice too, so on an undefended board it fails even when the field wave
+alone leaves enough lives. An eco stream fires an event about once per payout.
 
 ## 2. Modules
 
@@ -1083,7 +1201,7 @@ Two rounds ahead the worst case reaches 3460 / 6431 / 12066 / 18444 at r4 / 8 / 
 | checkpoint schedule (`checkpoints.reserve_schedule`, `reserve_at`) | `opponent_bound_at`, uncapped reserve, a plan that cannot hold reserves its whole cost | `cash_model=` the player's `SearchConfig.cash_bound` model: estimate, capped reserve, unheld checkpoints keep none |
 | vulnerability finder, live (`player._vuln_think`, `vulnfinder.opponent_plans`, `checkpoint_judge`) | `cash_hi(margin, abs)`, Bloon Boost at the earliest ready time, 10 % lives | `bounds.live_cash(model, cfg)` (the preset's estimate now), `boost=` the preset's rule, tolerance from the lives table (`bounds.vuln_tolerance`: the planner and the live player agree) |
 | kill finder's defender (`belief.build_belief`: the opponent's cash in the belief state, which sell-and-upgrade spends) | `cash_hi(margin, abs)` | `live_cash`: "fragile" now means a reaction saves them with the estimate plus slack, not with the upper bound |
-| `SearchConfig` | -- | `cash_bound` (preset name, default `lenient`; `worst_case` / `legacy_*` presets keep the bound), `leak_tolerance` (`table` / `frac`) |
+| `SearchConfig` | -- | `cash_bound` (preset name, default `lenient`; `worst_case` / `legacy_*` presets keep the bound); `leak_tolerance_lives` (dec-react's field: None = the bounds.json table, a string overrides it, `""` = the 10 % rule of the legacy presets) |
 
 A preset name may carry overrides for tuning runs: `lenient:slack_frac=0.3:reserve_cap_rounds=none` (in
 `SearchConfig.cash_bound`, `EvalConfig.cash_preset`, `planner ... --cash-preset`). The decision code still reads only
@@ -1091,12 +1209,17 @@ the Observation and the belief (the B4a audits pass); no engine change, goldens 
 
 ### 9.3 Leak tolerance and the score
 
-`bounds.json` `leak_tolerance.lives` = `[[0, 35], [10, 15], [13, 5], [22, 0]]`: lives a rush may take at a checkpoint
-of that round (the last entry with from-round <= round; never `lives - 1`), the no-rush baseline's natural leaks on
-top. Generous before round 10 (an early leak that buys eco is fine), a few lives from round 13, nothing from round
-22 (a leak there is MOAB-class). The planner's judge (`EvalConfig.leak_tolerance="table"`) and the live
-vulnerability finder (`SearchConfig.leak_tolerance="table"`, `bounds.vuln_tolerance`) read the same table; `"frac"`
-keeps the old 10 % of lives.
+`bounds.json` `leak_tolerance.lives` = `"0:35,10:15,13:5,22:0"` (the `"from_round:lives,..."` format of
+`SearchConfig.leak_tolerance_lives`, branch `dec-react`): lives a rush may take at a checkpoint of that round (the last
+entry with from-round <= round; never `lives - 1`), the no-rush baseline's natural leaks on top. Generous before
+round 10 (an early leak that buys eco is fine), a few lives from round 13, nothing from round 22 (a leak there is
+MOAB-class). **One table, one parser:** `bounds.json` is the single source; `config.leak_tolerance(table, round)` is
+the only parser (None = the bounds.json table); the planner's judge (`EvalConfig.leak_tolerance="table"`,
+`bounds.leak_tolerance`), the live vulnerability finder and the rush-event re-check (`SearchPlayer._tolerance` ->
+`bounds.vuln_tolerance`) and the checkpoint judge all go through it. `SearchConfig.leak_tolerance_lives` None = the
+table, a string overrides it (tuning, tests), `""` = the old 10 % of lives (legacy presets); `EvalConfig.leak_tolerance
+="frac"` does the same for the planner. (dec-react's local default before the merge was 25 / 10 / 4 / 0; the
+planner searches of §9.5 used 35 / 15 / 5 / 0.)
 
 Score order (`LineEval.key`): broken checkpoints (a death or a loss beyond the table), their violation, **eco
 advantage at r13 / r22 / r30, then lives lost within the tolerance** (`lives_within`), then win rate. The
@@ -1178,6 +1301,9 @@ the projected ZOMG / BFB rush at round 22 kills.) Against the old two-round bank
 checkpoints and dies at round 22: that bound is what made the constraint infeasible. The eco advantage is the
 deterministic mean over the adversary and eco trajectories (one seed): the stored lines buy their holds with eco
 against the eco-greedy opponent (park -1958 there, the_rift -1710) while gaining against meta (+428, +2244).
+`planner gate park,the_rift --cash-preset worst_case` (the stored lines, the worst-case preset with the new leak
+table): park 9 broken / violation 187, the_rift 8 / 173, both dead at round 22 (bounds there 16445 / 20329 vs real
+cash 304 / 24). The gate stays green after the `dec-react` merge (the stored evaluations reproduce exactly).
 
 **Eco cost of R(t) with the cap** (meta line played with the checkpoint reserve, `EvalConfig(respect_reserve=True)`,
 against the eco-greedy opponent; the line's income at rounds 13 / 22; `lenient uncapped` =

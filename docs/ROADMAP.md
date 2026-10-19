@@ -277,12 +277,24 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   base transfer 40-53 KB, ~2 ms each way; a SearchPlayer-vs-meta match to round 20 is identical with the pool on and
   off, threat think p50 0.31 -> 0.13 s, p95 2.58 -> 0.78 s. Open for B8 / B9: the design-of-record cadence (every 0.1 s)
   needs an anytime search that reuses verdicts across ticks; the shared cycle budget is off by default (no cap).
+  Status 2026-10-19 (`dec-react`, user: "react in real time to a rush"): rush events (DESIGN.md "Rush events and
+  reaction cadence"). A rush on our track (the replay dataset's definition, or the policy's trigger) is an event:
+  the armed reactions fire on that decision (`react_delay_s` 0; `early_submit` lets a live runner send them before
+  any think), the vulnerability re-check runs at once against the wave on the field (no baseline; candidates the
+  cash now pays; result after `rush_latency_ticks` = 12), the timers restart from it; the live verdict uses a
+  per-round leak tolerance (`leak_tolerance_lives`: 25 lives before round 10, 10, 4 from 13, 0 from 22; a held loss
+  is logged `accept-leak`, no fix bought). Measured (B3 boards, a search-vs-meta match to round 24): event 1-6 ticks
+  after the wave's first spawn, the reaction decided 0-7 ms into that decision when the armed set's gate is
+  reached, else 12 ticks later when the re-check's arming applies; verdicts 13-18 ticks after the first spawn;
+  event thinks 44-169 ms p50 on 8 workers, 159-683 ms in-process (tables in DESIGN). Open: the tolerance table moves to
+  `dec-bound`'s `bounds.json`; the reaction trigger is still the arming's RBE gate (not the rush's cost).
   Status 2026-10-19 (`dec-bound`, user decision: lenient, tunable bounds because the bot reacts in real time): the
   opponent's plans are enumerated against the cash model's estimate (`bounds.live_cash`, preset `lenient`; Bloon
-  Boost only once surely off cooldown) instead of the upper bound x 1.1 + 100, and the tolerance is the per-round
-  lives table of `decision/bounds.json` (35 lives before round 10, 15 to 12, 5 to 21, 0 from 22; `SearchConfig.
-  leak_tolerance="table"`), the same table the planner's judge reads. The 10 % rule stays as `leak_tolerance="frac"`
-  (legacy presets). Tuning from real matches: FEATURE_QUEUE §4.
+  Boost only once surely off cooldown) instead of the upper bound x 1.1 + 100, and the leak tolerance table moved to
+  `decision/bounds.json` (`leak_tolerance.lives` = "0:35,10:15,13:5,22:0", the single source;
+  `SearchConfig.leak_tolerance_lives` None = that table, a string overrides it, "" = the 10 % rule of the legacy
+  presets; one parser, `config.leak_tolerance`), the same table the planner's judge reads. Tuning from real
+  matches: FEATURE_QUEUE §4.
 - [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)
@@ -333,6 +345,14 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   today). The scripted reflex layer leaves the decision path. Done when: the player no longer takes decisions from
   `ScriptedPlayer`, every tick logs which of the three fired and why, and the FEATURE_QUEUE §3 analysis table can
   show its outputs without extra simulation. Depends on: B8, B9, B10.
+  Status 2026-10-19 (`dec-react`): event-driven part of the cadence. An opponent rush seen on our track starts both
+  thinks on that decision instead of the 3-4 s timers (vulnerability re-check first, then the kill think on the cash
+  bound lowered by the send; `fork_priority="auto"` rush rule); a kill found then is a counter-rush, sent on a later
+  decision once the field verdict is held or a survival re-check leaves at least `counter_rush_min_lives` (20) on
+  every judged plan (never while we would die or a fork is unresolved; also for a periodic kill found in that
+  window), logged "counter-rush after opponent send at tick T (... lives left, margin 20)"; every event is recorded in
+  `SearchPlayer.rush_events` (ticks, cash bound before / after, think wall ms; `tools/bench_rush.py`). Still
+  timer-driven: the thinks between events, the checkpoints; still scripted: eco and builds between thinks.
 - [ ] **B5 Evaluation against best response** (subject changed: was stochastic evaluation of scripted
   configurations; branch `dec-eval`; `bloonsim/eval/`, `tools/evaluate.py`). Opponents: best-response searchers (the
   B8-B10 machinery aimed at the evaluated player), exploiters (D3); the scripted pool only as a smoke test.

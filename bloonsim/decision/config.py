@@ -56,9 +56,6 @@ class SearchConfig:
     #: "worst_case" = the belief's upper bound x (1 + opp_cash_margin) + opp_cash_abs (before 2026-10-19);
     #: "exact_now" = the belief's upper bound now, no margin
     cash_bound: str = "lenient"
-    #: lives a rush may take before the threat check fails: "table" = the per-round table of bounds.json (the
-    #: planner's judge reads the same one), "frac" = vuln_tolerance_frac x lives (before 2026-10-19)
-    leak_tolerance: str = "table"
 
     # ---- attack: is there a lethal rush we can afford now? ----
     attack: bool = True
@@ -120,11 +117,24 @@ class SearchConfig:
     vuln_pairs: int = 4
     vuln_spacings: str = "allout"
     vuln_reaction_pairs: int = 3  # two-reaction sets tried per plan after the singles
-    #: a rush is held if we lose at most this fraction of our lives (plus the no-rush baseline's natural leaks)
+    #: a rush is held if we lose at most this fraction of our lives (plus the no-rush baseline's natural leaks);
+    #: only when ``leak_tolerance_lives`` is empty
     vuln_tolerance_frac: float = 0.10
+    #: lives a rush may cost and still count as held, by round bucket ``"from_round:lives,..."`` (plus the no-rush
+    #: baseline's natural leaks; capped by our lives - 1 and ``threat_tolerance_max``). User, 2026-10-19: "it's ok to
+    #: leak some bloons early game to set up better later": generous before round 10, a few lives from 13, none
+    #: from 22. The cheapest reaction set that keeps the loss within it is armed, and no defence is bought for a
+    #: loss within it (logged as ``accept-leak``). None (default) = the table of ``decision/bounds.json``
+    #: (``leak_tolerance.lives``, the single source: the planner's judge reads the same one, DESIGN.md §9.3); a
+    #: string overrides it (tuning runs, tests); ``""`` = ``vuln_tolerance_frac`` (the rule before 2026-10-19)
+    leak_tolerance_lives: str | None = None
     vuln_fix_forks: int = 14  # forks of the defence-purchase search after a failing think
     vuln_trace_max: int = 4000  # fork records kept in SearchPlayer.vuln_trace
-    react_delay_s: float = 0.25  # the bot sees the rush, then reacts
+    #: seconds from the trigger (the decision that sees the rush) to the armed actions. 0 (2026-10-19, real-time
+    #: reaction): the armed set fires on the decision that sees the wave; perception and actuation latency are the
+    #: runner's reaction delay (``react_stamp_ticks``) and the live layer's (Phase E), not a policy pause. The forks
+    #: model the same value (one policy), so the B3 identity holds at any delay.
+    react_delay_s: float = 0.0
     react_min_rbe: float = 60.0  # RBE of opponent sends started on our field within react_window_s = a rush
     react_window_s: float = 8.0
     react_on_leak: bool = True
@@ -155,6 +165,28 @@ class SearchConfig:
     fork_cycle_forks: int = 0
     fork_cycle_ticks: int = 0
 
+    # ---- rush events (DESIGN.md "Rush events and reaction cadence") ----
+    #: which waves seen on our track (``Observation.own_field_sends`` entries flagged new) start the thinks at once
+    #: instead of on the timers: "rush" (a cluster of waves, gaps <= ``rush_gap_ticks`` between first spawns, whose
+    #: plain price reaches max(``rush_min_cost``, ``rush_income_mult`` x the opponent's income estimate): the replay
+    #: dataset's rush, ``trace/dataset_tables.py`` ``RUSH_*``), "any" (every new wave), "off" (timers only)
+    rush_trigger: str = "rush"
+    rush_min_cost: float = 250.0  # = dataset_tables.RUSH_MIN_COST
+    rush_income_mult: float = 1.0  # = dataset_tables.RUSH_INCOME_MULT
+    rush_gap_ticks: int = 180  # = dataset_tables.RUSH_GAP_TICKS
+    #: modelled latency of an event think (its result applies this many ticks after the event decision); the
+    #: periodic thinks keep ``latency_ticks``. 12 ticks = 0.2 s: the event thinks measured on the 15-worker pool
+    #: (DESIGN.md "Rush events and reaction cadence"); never a wall-clock wait
+    rush_latency_ticks: int = 12
+    #: a kill the event's kill think finds is sent as a counter-rush once our defence against the wave on the field
+    #: is verified held (never before); it waits at most ``counter_rush_wait_s`` for that verdict
+    counter_rush: bool = True
+    counter_rush_wait_s: float = 3.0
+    #: a counter-rush also goes out when the field is not held within the leak tolerance but a survival re-check
+    #: (tolerance = our lives - this) says every judged plan leaves us at least this many lives (a death or an
+    #: unresolved fork still blocks it). Coordinator, 2026-10-19: leaking is acceptable when it sets up a win
+    counter_rush_min_lives: int = 20
+
     # ---- planner: the eco/build line between threats (decision/planner.py) ----
     #: play the map's searched line (decision/plans/<map>.json; else the base strategy as a line) through
     #: ``planner.Planner``; False = the scripted base plan (the old path)
@@ -173,14 +205,35 @@ PRESETS: dict[str, SearchConfig] = {
     "attack_only": SearchConfig(name="attack_only", defence=False),
     "off": SearchConfig(name="off", defence=False, attack=False),
     "fast": SearchConfig(name="fast", strip_other=True),
-    "legacy_kill": SearchConfig(name="legacy_kill", kill_finder=False, cash_bound="worst_case", leak_tolerance="frac"),
+    "legacy_kill": SearchConfig(name="legacy_kill", kill_finder=False, cash_bound="worst_case",
+                                leak_tolerance_lives=""),
     "legacy_threat": SearchConfig(name="legacy_threat", vuln_finder=False, cash_bound="worst_case",
-                                  leak_tolerance="frac"),
+                                  leak_tolerance_lives=""),
     #: the default with the decision rules before 2026-10-19 (worst-case cash, 10 % lives tolerance): comparisons
-    "worst_case": SearchConfig(name="worst_case", cash_bound="worst_case", leak_tolerance="frac"),
+    "worst_case": SearchConfig(name="worst_case", cash_bound="worst_case", leak_tolerance_lives=""),
     "pool": SearchConfig(name="pool", fork_workers=15),  # the finders' forks on 15 spawn workers
     "planner": SearchConfig(name="planner", planner=True, base_rushes=False, checkpoint_reserve=True),
 }
+
+
+def leak_tolerance(table: str | None, round_: int) -> int:
+    """Lives tolerated at ``round_`` from a ``"from_round:lives,..."`` table (``SearchConfig.leak_tolerance_lives``;
+    None = the table of ``decision/bounds.json``): the entry with the largest ``from_round`` <= ``round_`` (0 before
+    the first entry). The one parser of the table (``bounds.leak_tolerance`` and the planner's judge call it)."""
+    if table is None:
+        from bloonsim.decision.bounds import tolerance_table
+
+        table = str(tolerance_table()["lives"])
+    best: tuple[int, int] | None = None
+    for part in table.replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        r, lives = part.split(":", 1)
+        r_i, l_i = int(r), int(lives)
+        if r_i <= int(round_) and (best is None or r_i >= best[0]):
+            best = (r_i, l_i)
+    return best[1] if best is not None else 0
 
 
 def preset(name: str) -> SearchConfig:
