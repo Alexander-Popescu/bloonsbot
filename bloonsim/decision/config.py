@@ -187,6 +187,25 @@ class SearchConfig:
     #: unresolved fork still blocks it). Coordinator, 2026-10-19: leaking is acceptable when it sets up a win
     counter_rush_min_lives: int = 20
 
+    # ---- verdict cache and the anytime loop (decision/verdicts.py; DESIGN.md "Verdict cache and the anytime loop")
+    #: keep every kill / threat verdict across decision ticks with a dependency signature (Observation and belief
+    #: only) and spend ``tick_forks`` forks per decision tick re-validating and filling them; the periodic thinks
+    #: stay as the fallback that refreshes everything
+    verdict_cache: bool = False
+    tick_forks: int = 2  # forks per decision tick of the anytime loop (a started task completes its verdict)
+    tick_ticks: int = 12000  # simulated ticks per decision tick (0 = no tick budget)
+    #: a loop fork's verdict is usable this many ticks after the state it ran on (virtual latency: one decision)
+    tick_latency_ticks: int = 6
+    #: signature buckets (log steps: 1.25 = 25 % bands) of our cash (threats), the opponent's cash estimate (both)
+    #: and income (threats), and the readiness slack of the powers (ready now / within this many seconds)
+    verdict_own_cash_step: float = 1.25
+    verdict_opp_cash_step: float = 1.25
+    verdict_opp_income_step: float = 1.25
+    verdict_ready_slack_s: float = 5.0
+    #: a new opponent wave on our track drops the threat verdicts when its RBE reaches this (0 = every wave; the
+    #: smaller ones are left to the re-validation like the natural round's bloons)
+    verdict_wave_min_rbe: float = 0.0
+
     # ---- planner: the eco/build line between threats (decision/planner.py) ----
     #: play the map's searched line (decision/plans/<map>.json; else the base strategy as a line) through
     #: ``planner.Planner``; False = the scripted base plan (the old path)
@@ -213,6 +232,8 @@ PRESETS: dict[str, SearchConfig] = {
     "worst_case": SearchConfig(name="worst_case", cash_bound="worst_case", leak_tolerance_lives=""),
     "pool": SearchConfig(name="pool", fork_workers=15),  # the finders' forks on 15 spawn workers
     "planner": SearchConfig(name="planner", planner=True, base_rushes=False, checkpoint_reserve=True),
+    #: the verdict cache and the anytime loop on (decision/verdicts.py): a kill and a threat verdict every tick
+    "anytime": SearchConfig(name="anytime", verdict_cache=True),
 }
 
 
