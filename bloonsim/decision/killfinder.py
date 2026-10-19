@@ -73,8 +73,8 @@ REACTIONS: tuple[str, ...] = ("tower_boost", "red_hot_spikes", "sell_buy")
 CHECK_TICKS = 30
 #: retries of a reaction refused because its power is not ready yet (float32 cooldown edge)
 _POWER_RETRIES = 3
-__all__ = ["ECO_TOWERS", "RED_HOT_SPIKES", "RHS_FRACTION", "REACTIONS", "KillBudget", "KillFinder", "KillResult",
-           "PlanVerdict", "find_kill", "finder_stats", "rhs_point"]
+__all__ = ["ECO_TOWERS", "GATE_SKIPS", "RED_HOT_SPIKES", "RHS_FRACTION", "REACTIONS", "GateCheck", "KillBudget",
+           "KillFinder", "KillGate", "KillResult", "PlanVerdict", "find_kill", "finder_stats", "rhs_point"]
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -139,6 +139,10 @@ class KillResult:
     fragile: PlanVerdict | None = None
     unresolved: int = 0
     plans_total: int = 0
+    #: how the plans were funded (the kill gate's :class:`GateCheck`, set by the caller): "avail_now" (cash + the
+    #: payouts within the normal horizon), "avail_payout" (... up to the next payout), "sells" ((tower id, value)
+    #: of the eco towers a plan beyond that would sell, cheapest first), "payout_tick"
+    funding: dict[str, Any] = field(default_factory=dict)
 
     @property
     def kill(self) -> bool:
@@ -654,6 +658,111 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
     if res.fragile is not None:
         return finish("fragile")
     return finish("none")
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the kill gate: when a due kill think runs (SearchConfig.kill_gate "cheapest"; DESIGN.md "Kill gate")
+# ------------------------------------------------------------------------------------------------------------------
+
+#: skip reasons of the kill gate (per-match counts: ``SearchPlayer.kill_gate_stats``)
+GATE_SKIPS: tuple[str, ...] = ("no_plan", "known_fail", "pending", "cash", "signature")
+
+
+@dataclass(slots=True)
+class GateCheck:
+    """The kill gate's answer for one due kill think. ``run``: fork ``plans`` (the lattice's plans not known to fail,
+    prior order) with the attacker's cash ``attacker_cash`` (None = the state's: no sells needed); otherwise
+    ``reason`` says why it is skipped. ``cheapest``: the cost of the cheapest plan not known to fail (None = none);
+    ``bound``: the cash that plan was compared with (cash + payouts in the horizon + the sell value when counted)."""
+
+    run: bool
+    reason: str
+    plans: list[RushPlan] = field(default_factory=list)
+    lattice: Any = None
+    attacker_cash: float | None = None
+    cheapest: float | None = None
+    bound: float = 0.0
+    known: int = 0  # lattice plans dropped as known failures
+    funding: dict[str, Any] = field(default_factory=dict)
+
+
+class KillGate:
+    """The cheapest-possible-kill lower bound and the reuse of "not a kill" verdicts (``SearchConfig.kill_gate``
+    "cheapest"). A due kill think runs when the rush lattice for our cash (plus the payouts up to the next one, and
+    when that alone has nothing new, plus the sell value of our eco towers) holds a plan that is not already known
+    to fail against this opponent: a plan a previous think forked without a robust kill (held, unresolved, a fragile
+    kill, pruned), or one of the same family with every count <= such a plan that took less than ``(1 -
+    prune_margin)`` of the defender's lives (the finder's own subset pruning; ``prune_margin`` None: exact plans
+    only). The verdicts are dropped when the opponent signature (board, lives, powers used, cash bound bucket,
+    round: the caller's) changes. Reads only what the caller passes (the Observation and the belief)."""
+
+    def __init__(self, prune_margin: float | None = 0.25) -> None:
+        self.prune_margin = prune_margin
+        self.sig: Any = None
+        self.failed: dict[str, int] = {}  # plan key -> lives taken
+        self.failures: list[tuple[RushPlan, int]] = []
+        self.lives0 = 0
+
+    def observe(self, sig: Any) -> bool:
+        """Set the opponent signature; True (and the verdicts dropped) when it changed."""
+        if sig == self.sig:
+            return False
+        self.sig = sig
+        self.failed.clear()
+        self.failures.clear()
+        return True
+
+    def known_fail(self, p: RushPlan) -> str:
+        if p.key in self.failed:
+            return f"failed {p.key}"
+        if self.prune_margin is None or self.lives0 <= 0:
+            return ""
+        gate = (1.0 - float(self.prune_margin)) * self.lives0
+        for q, taken in self.failures:
+            if (q.family[:1] == p.family[:1] and q.spacing == p.spacing and _boost_le(p, q) and p.counts_le(q)
+                    and taken < gate):
+                return f"subset of {q.key}"
+        return ""
+
+    def record(self, res: KillResult) -> None:
+        """Keep the plans ``res`` decided as not a kill (a robust kill, an error or an unforked plan is not kept)."""
+        self.lives0 = int(res.lives)
+        for v in res.evaluated:
+            if v.verdict in ("held", "unresolved", "pruned") or (v.verdict == "kill" and v.robust is False):
+                if v.plan.key not in self.failed:
+                    self.failed[v.plan.key] = int(v.lives_taken)
+                    if v.verdict != "pruned":
+                        self.failures.append((v.plan, int(v.lives_taken)))
+
+    def check(self, lattice_for: Callable[[float], Any], cash: float, sells: Sequence[tuple[int, float]] = (), *,
+              max_plans: int = 256) -> GateCheck:
+        """``lattice_for(cash)``: the rush lattice (``rushes.Lattice``) our side affords with ``cash``; ``sells``:
+        (tower id, sell value) of the eco towers a kill may sell. Plans that need the sells are only offered when
+        the lattice without them has nothing new."""
+        lat = lattice_for(float(cash))
+        plans = lat.plans(max_plans)
+        fresh = [p for p in plans if not self.known_fail(p)]
+        funding: dict[str, Any] = {"avail_payout": float(lat.avail), "sells": []}
+        if fresh:
+            return GateCheck(True, "run", fresh, lat, None, min(p.cost for p in fresh), float(lat.avail),
+                             len(plans) - len(fresh), funding)
+        sell_total = float(sum(v for _, v in sells))
+        known = len(plans)
+        if sell_total > 0:
+            lat2 = lattice_for(float(cash) + sell_total)
+            plans2 = lat2.plans(max_plans)
+            fresh2 = [p for p in plans2 if not self.known_fail(p)]
+            known += len(plans2) - len(fresh2)
+            if fresh2:
+                funding["sells"] = sorted(sells, key=lambda s: (s[1], s[0]))
+                return GateCheck(True, "run_sell", fresh2, lat2, float(cash) + sell_total,
+                                 min(p.cost for p in fresh2), float(lat2.avail), known, funding)
+            if plans2:
+                plans = plans2
+        bound = float(lat.avail) + sell_total
+        if not plans:
+            return GateCheck(False, "no_plan", bound=bound, funding=funding)
+        return GateCheck(False, "known_fail", bound=bound, known=known, funding=funding)
 
 
 def finder_stats(results: Sequence[KillResult]) -> Mapping[str, float]:

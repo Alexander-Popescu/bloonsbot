@@ -1,0 +1,75 @@
+{
+ "date": "2026-10-18",
+ "before": "default,react_trigger=rbe,kill_gate=cash,kill_pending_reserve=0",
+ "after": "default",
+ "match": [
+  {
+   "scenario": "match:park:r22",
+   "preset": "default",
+   "wall_s": 106.9,
+   "result": {
+    "winner": null,
+    "reason": "limit",
+    "round": 23,
+    "lives": [
+     150,
+     150
+    ]
+   },
+   "kill_gate": {
+    "due": 144,
+    "ran": 139,
+    "ran_event": 18,
+    "ran_sell": 0,
+    "skipped": {
+     "known_fail": 3,
+     "pending": 2
+    },
+    "found": 3,
+    "sent": 3,
+    "sent_sell": 0,
+    "pending": 1,
+    "pending_sent": 1,
+    "pending_dropped": 0,
+    "issued_all": 2
+   },
+   "kill_thinks": 139,
+   "kill_thinks_on_events": 18,
+   "kill_verdicts": {
+    "lethal": 3,
+    "none": 121,
+    "fragile": 7,
+    "already": 8
+   },
+   "kill_forks": 2349,
+   "kill_wall_s": 46.3,
+   "rush_events": 20,
+   "reactions_issued": 64,
+   "triggers": {
+    "class": 3,
+    "rbe": 7
+   },
+   "kill_orders": [
+    "t23136 r20 kill 1xBFBSpaced1|allout|boost:first $2500",
+    "t23136 r20 kill issued 1xBFBSpaced1|allout|boost:first: all 1 sends",
+    "t23316 r20 kill 6xZebraSpaced1|allout $750",
+    "t23880 r20 kill issued 6xZebraSpaced1|allout: all 6 sends",
+    "t25536 r21 kill_pending 40xLeadSpaced1|allout|boost:first $3600 short $334 until the payout at t25919: eco keeps $751",
+    "t25920 r21 kill 40xLeadSpaced1|allout|boost:first $3600 (kill_pending from t25536: cash there)"
+   ],
+   "react_orders": [
+    "t3978 r4 react trigger class=Blue rbe=76 leak=False",
+    "t6852 r6 react trigger class=Green rbe=47 leak=False",
+    "t9024 r7 react trigger rbe=120 leak=False",
+    "t9774 r8 react trigger rbe=75 leak=False",
+    "t10500 r8 react trigger rbe=188 leak=False",
+    "t12840 r11 react trigger rbe=105 leak=False",
+    "t13482 r12 react trigger rbe=105 leak=False",
+    "t15678 r14 react trigger class=Zebra rbe=69 leak=False",
+    "t15894 r14 react trigger rbe=276 leak=False",
+    "t20766 r18 react trigger rbe=616 leak=False"
+   ],
+   "label": "after"
+  }
+ ]
+}

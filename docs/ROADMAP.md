@@ -232,6 +232,17 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   estimate (`decision/bounds.py`, `SearchConfig.cash_bound`, default `lenient`; DESIGN §9), not the belief's upper
   bound: "fragile" = a reaction saves them with the estimate plus slack. `cash_bound="worst_case"` keeps the old
   bound (tests run under both).
+  Status 2026-10-19 (`dec-trigger`, user: "the kill check is constant"): the `kill_min_cash` gate is replaced by
+  the kill gate (`SearchConfig.kill_gate="cheapest"`, `killfinder.KillGate`; DESIGN.md "Reaction triggers and the
+  kill gate"): a due kill think runs whenever the lattice for our cash + the next payout (+ eco sell value) holds a
+  plan not already known to fail against this opponent (earlier "not a kill" verdicts and their subsets, dropped
+  when the opponent's board, lives, powers, cash bucket or the round change); a kill one payout away is a
+  `kill_pending` (eco keeps its cost through the capped checkpoint reserve); a sell-funded kill sells eco towers
+  first; per-match counts in `SearchPlayer.kill_gate_stats`. Measured (Park, search vs meta to round 22): kill
+  thinks run 56 of 143 due -> 139 of 144, on rush events 2 of 15 -> 18 of 20, kill forks 869 -> 2349; kills sent
+  4 -> 3 (one through `kill_pending`, sent at the payout).
+  Open: the kill thinks still follow the 3 s period between events; the kills the finder found in that match did
+  not kill the real opponent (fork vs real disagreement, not investigated here).
 - [ ] **B4b Belief rewrite** (subject widened; branch `dec-belief`; `belief.py`). Opponent cash as an interval from
   the exact income model (payout ticks, eco, farms, banks and interest, village discounts), tightened by observed
   spending (towers, upgrades, sells) and inferred sends (bloons appearing on our track); powers and cooldowns from
@@ -295,6 +306,18 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   `SearchConfig.leak_tolerance_lives` None = that table, a string overrides it, "" = the 10 % rule of the legacy
   presets; one parser, `config.leak_tolerance`), the same table the planner's judge reads. Tuning from real
   matches: FEATURE_QUEUE §4.
+  Status 2026-10-19 (`dec-trigger`): the reaction trigger is chosen per arming by the finder
+  (`reactions.Trigger`, `SearchConfig.react_trigger`: `class` default, `price`, `rbe`; recorded in
+  `VulnReport.trigger` and armed live with the result, so fork and play fire on the same tick by construction;
+  B3 acceptance unchanged, `tests/decision/test_trigger.py` checks every kind). `class`: the first spawn of a wave
+  whose bloon type is in a plan judged with a reaction set, minus the opponent's eco classes of the last 120 s.
+  Measured first reaction after the rush's first spawn (forks = play; gate = half the plan's RBE): base board 89 ->
+  5 ticks, rhs 305 -> 5 (broken -> held), farms never -> 5 (broken -> held), a cheap 6 x PinkSpaced1 rush on a weak
+  round-6 board never -> 3 (broken -> held). Open: an eco wave of a class that a judged plan shares fires the
+  armed set (first appearances of a new eco class); the forks cannot see that cost. In the search-vs-meta match
+  to round 22: 3 class triggers (2 on new eco classes at rounds 4 / 6, the round-13 zebra rush), lives 150 either
+  way; on the planted boards the live SearchPlayer's reaction ticks are unchanged (its periodic think had armed no
+  set for those plans; the event re-check's RBE gate fired).
 - [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)
