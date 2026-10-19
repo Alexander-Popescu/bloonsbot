@@ -26,6 +26,8 @@ for the first live steps.
 | `readers/pursuit.py` | The pursuit detector (section "Bloon perception" below): route-constrained template pursuit with a shared explanation of the foreground. |
 | `readers/towers.py` | Tower identification. Ring colour signatures (independent of rotation) narrow the candidates, then masked NCC over rotations picks the match. Gives type plus the set of upgrade combinations that share the sprite. |
 | `estimator.py` | `StateEstimator` fuses the readers with the simulator (details below). |
+| `sends.py` | `SendInference`: the opponent's waves entering our track, from the tracked bloons, as `Observation.own_field_sends` in the engine layout (section "Send inference"). |
+| `sendbench.py` | The send-inference validation: a headless match with known sends drawn as frames, read by the estimator, compared with the engine's own field (`python -m bloonsim.screen.sendbench`). |
 | `workers.py` | Runs field detection in two worker processes. The readers are bound by the GIL, so threads give little speedup. |
 | `actuator.py` | `ActionPlanner` turns an action into steps (move, click, key, wait, verify). `AsyncExecutor` (live) queues actions and runs them on its own thread, verified by the frames the loop publishes; it never blocks the estimator. `Executor` (offline, turn-based) runs the steps synchronously, verifies with fresh reads, retries once and books the action into the estimator. `DryRunBackend` only logs. |
 | `live.py` | The live loop: `ThreadedCapture`, `ObservationPipeline` (timestamped `StampedObservation`s), `FreshnessLog` (observation latency, the `reaction_delay_ticks` hook), `LiveLoop` (10 Hz, books finished actions on the loop thread). |
@@ -71,7 +73,11 @@ from the layout, given relative to the screen-left field's origin or to an ancho
   asynchronously (at most 2 identifications per frame), with a majority vote over the opponent's loadout once it is
   known. Each new opponent tower is booked as a purchase.
 * **Opponent economy:** nothing of it is displayed. `OpponentEconomy` keeps interval bounds: start cash plus
-  payouts, minus the purchases we saw, plus the eco from sends we infer.
+  payouts, minus the purchases we saw, plus the eco from sends we infer. Each wave the send inference emits calls
+  `spend` with its plain menu price (a lower bound: camo / regrow cost more) and `eco` with its income change
+  (`StateEstimator._book_send`); before that branch `eco()` was never called.
+* **Opponent sends on our track:** `Observation.own_field_sends`, filled by `screen.sends.SendInference` from the
+  own side's tracks every frame (section "Send inference"); `send_inference=False` leaves it empty.
 * **Parallelism:** `parallel="process"` runs the two field detectors in worker processes, threads run tower
   identification, and the HUD is read in the main thread. `timings_ms["detect_cpu"]` is the CPU time of the
   slower side's detection.

@@ -135,6 +135,30 @@ def test_duplicate_and_child_tracks_are_not_waves(gd):
     assert [e[1] for e in _new(out)] == ["PinkSpaced1"]
 
 
+def test_tracks_that_do_not_move_like_their_type_are_not_spawns(gd):
+    """Pieces of a half-visible blimp read as small bloons crawl at the blimp's speed; a bloon leaving through the
+    send entrance (park) moves backwards along the send route; a track hopping between bloons zigzags."""
+    inf = _inference(gd)
+    f = Feeder(gd, inf, 9, inf.send_node)
+    f.send(1000, "CeramicSpaced1")  # the one real wave
+    entry = inf.entry_distance[inf.send_node]
+    out = []
+    for k, tick in enumerate(range(950, 1400, 6)):
+        trs = f.tracks(tick)
+        n = tick - 950
+        fake = [  # crawling "Red" (BFB speed), a "Blue" moving backwards, a zigzagging "Pink"
+            SimpleNamespace(id=900, type_name="Red", route=inf.send_node, distance=entry + 2 + 0.225 * n,
+                            camo=False, regrow=False, misses=0),
+            SimpleNamespace(id=901, type_name="Blue", route=inf.send_node, distance=entry + 40 - 1.0875 * n,
+                            camo=False, regrow=False, misses=0),
+            SimpleNamespace(id=902, type_name="Pink", route=inf.send_node,
+                            distance=entry + 12 + 2.66 * n + (9.0 if k % 2 else -9.0), camo=False, regrow=False,
+                            misses=0),
+        ]
+        out.append((tick, inf.update(tick, 9, trs + [t for t in fake if t.distance > entry - 5], f.speed)))
+    assert [e[1] for e in _new(out)] == ["CeramicSpaced1"]
+
+
 def test_natural_bloons_are_excluded_with_a_known_round_start(gd):
     from bloonsim.screen.sends import natural_schedule
 

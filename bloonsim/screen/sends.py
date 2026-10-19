@@ -7,13 +7,21 @@ tracked bloons on our own side (``estimator.BloonTracker``), so the decision lay
 
 Per estimator frame (:meth:`SendInference.update`):
 
-1. **Fresh spawns.** A track counts as a new bloon at our entrance when it has been seen in ``confirm_hits`` frames,
-   lies on the send route or a natural spawn route, and its first distance along the route is at most the distance
-   at which that route becomes visible (``entry_distance``: the entrance is often off-field, 28-49 units on the
-   competitive maps) plus ``confirm_hits + 1`` frames of travel plus a margin. A track that replaces a confirmed
-   track of another type at the same spot (a pop into children, a detector type flip) is not a spawn. Its spawn
-   tick is ``frame tick - 1 - distance / (speed x dt)`` (a new bloon does not move in its spawn tick; the speed is
-   ``engine.bloons.bloon_speed`` at the read round), averaged over the track's frames that are past the entrance.
+1. **Fresh spawns.** A track counts as a new bloon at our entrance when (a) it lies on the send route (a position
+   within 8 units of it is put on it: where routes overlap the tracker's route is arbitrary) or a natural route;
+   (b) it was first seen at most ``confirm_hits + 1`` frames of travel (+12 units) past the point where the route
+   becomes visible (``entry_distance``: the entrance is off-field on most maps, 28 units on the_rift, 50 on park),
+   two radii later for a blimp (found only once a good part is inside), or just ahead of the nose of a slow blimp
+   that covered the entrance (sent behind it and hidden under it until it overtook it); (c) it reached
+   ``established_units`` (10) past that point (pieces of a half-visible blimp stay at the edge); (d) it moves like
+   its type over at least three frames: slope 0.7-1.45 of its nominal speed, straight (rms <= 2.5 units), every step
+   forward (pieces crawl at the blimp's speed, bloons leaving through the send entrance move backwards, a track
+   hopping in a dense stream zigzags); (e) it is not inside the body of a blimp of about its speed (a piece), nor a
+   new track replacing a confirmed track of another type at the same spot (a pop, a type flip). A blimp's broken
+   tracks are merged. Its spawn tick is ``frame tick - 1 - distance / (speed x dt)`` (a new bloon does not move in
+   its spawn tick; the speed is ``engine.bloons.bloon_speed`` at the read round), averaged over the frames past the
+   entrance edge; when the measured speed is >= 1.1x the nominal one (an opponent Bloon Boost: sent bloons x1.2) the
+   send estimate uses 1.2x (the natural matching keeps the plain speed).
 2. **Natural bloons out.** The natural schedule of the round is exact relative to the round start tick
    (``engine.spawning.natural_wave_runtime``, the float32 recurrence of ``tick_wave``). The round start lies between
    the last frame that read round ``r - 1`` and the first that reads ``r``; it is refined by fitting the schedule
@@ -32,7 +40,9 @@ Per estimator frame (:meth:`SendInference.update`):
    once one set is left, or every set left has one bloon (Ceramic, MOAB, BFB, ZOMG: Group and Spaced differ only in
    the first-spawn delay, invisible unless queued back to back: the cheaper one, a lower bound), or at the wave's
    end (the best fit). A near-natural wave needs three bloons (a set of fewer is never emitted); a wave whose type is
-   natural this round while the round start is unknown is never emitted (``uncertain``).
+   natural this round while the round start is unknown is never emitted (``uncertain``). Sent waves cannot overlap
+   (the next head starts after the previous wave's last spawn, first spawn after its delay): of two waves of
+   different types that do, the weaker one (blimp first, then more bloons) is dropped (``conflict``).
 
 ``first_tick`` is in the estimator's tick frame: ``round((t - start_t) x 60)`` with ``t`` the frame's capture time
 on the game clock (``live.ObservationPipeline``). Observation ticks use the same frame, so the decision layer's
@@ -485,7 +495,8 @@ class SendInference:
                 route, d = self._route_dist(tr)
                 rec = _Track(tr.id, str(tr.type_name), route, bool(tr.camo), bool(tr.regrow), [(tick, d)], tick)
                 self.tracks[tr.id] = rec
-                if self._replaces_confirmed(rec, tick, seen_now):
+                self._merge_blimp(rec, tick, seen_now)
+                if rec.status == "new" and len(rec.obs) == 1 and self._replaces_confirmed(rec, tick, seen_now):
                     rec.status = "child"
             elif rec.last_tick != tick:
                 _r, d = self._route_dist(tr, rec.route)
@@ -499,7 +510,10 @@ class SendInference:
                     d < self.entry_distance[rec.route] + self.margin(rec.bloon) and not self._too_far(rec):
                 continue  # not past the entrance edge yet
             ok = self._speed_ok(rec)
-            patience = 6 if self.is_moab(rec.bloon) else (4 if ok is None else 1)  # a half-visible blimp jitters
+            if self.is_moab(rec.bloon):  # a half-visible blimp jitters at the edge: judge it once it is inside
+                patience = 10 ** 6 if ok is None else 6
+            else:
+                patience = 4 if ok is None else 1
             if not ok and len(rec.obs) < self.confirm_hits + patience:
                 continue  # wait for a (better) speed measurement
             if not ok or self._in_blimp_shadow(rec):
@@ -529,12 +543,43 @@ class SendInference:
                 return route, float(p[route][0])
         return (int(tr.route) if route is None else int(route)), float(tr.distance)
 
+    def _merge_blimp(self, rec: _Track, tick: int, seen_now: set) -> None:
+        """A blimp's track breaks often (its position jitters while it enters, the detector misses a frame): a new
+        MOAB-class track that continues a recent one of the same type (position at the blimp's speed, +-15 units)
+        takes over its frames and status, so the blimp is counted once and its speed measured over all of them."""
+        if not self.is_moab(rec.bloon):
+            return
+        d = rec.obs[0][1]
+        v = self.v_tick(rec.bloon)
+        best = None
+        for o in self.tracks.values():
+            if o.id == rec.id or o.id in seen_now or o.bloon != rec.bloon or o.route != rec.route:
+                continue
+            if tick - o.last_tick > 90 or o.status == "merged":
+                continue
+            err = abs(o.obs[-1][1] + v * (tick - o.last_tick) - d)
+            if err <= 15.0 and (best is None or err < best[0]):
+                best = (err, o)
+        if best is not None:
+            o = best[1]
+            rec.obs = o.obs + rec.obs
+            rec.status = "spawn" if o.status == "spawn" else "new"  # re-judged on all its frames
+            o.status = "merged"
+
+    #: size order of the bloon types: a pop only gives smaller ones (MOAB -> Ceramic, BFB -> MOAB, ZOMG -> BFB)
+    RANK = {"Red": 0, "Blue": 1, "Green": 2, "Yellow": 3, "Pink": 4, "Black": 5, "White": 5, "Zebra": 6, "Lead": 6,
+            "Rainbow": 7, "Ceramic": 8, "MOAB": 9, "BFB": 10, "ZOMG": 11}
+
     def _replaces_confirmed(self, rec: _Track, tick: int, seen_now: set) -> bool:
-        """A new track where a confirmed track of another type was until a frame or two ago (a pop, a type flip)."""
+        """A new track where a confirmed track of another type was until a frame or two ago (a pop, a type flip).
+        Never for a blimp after a smaller bloon (blimps do not come out of bloons; pieces of a blimp precede it)."""
         v = self.v_tick(rec.bloon)
         d = rec.obs[0][1]
+        rk = self.RANK.get(rec.bloon, 0)
         for o in self.tracks.values():
             if o.id == rec.id or o.id in seen_now or o.bloon == rec.bloon or o.route != rec.route:
+                continue
+            if self.is_moab(rec.bloon) and rk > self.RANK.get(o.bloon, 0):
                 continue
             if len(o.obs) < self.confirm_hits or tick - o.last_tick > 2 * self.period + 1:
                 continue
@@ -587,7 +632,7 @@ class SendInference:
             if dm is None:
                 continue
             half = self._half_length(m.bloon)
-            if dm - half <= entry and abs(d0 - (dm + half)) <= 25.0:
+            if dm - half <= entry and abs(d0 - (dm + half)) <= 40.0:
                 return True
         return False
 
