@@ -732,7 +732,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         cfg = self.scfg
         kinds = {k.strip() for k in cfg.react_kinds.split(",") if k.strip()}
         rc = ReactionConfig.from_script(
-            self.cfg, delay_ticks=int(round(cfg.react_delay_s / self._dt())), min_rbe=float(cfg.react_min_rbe),
+            self.cfg, live_policy=True,  # bounds.json power_policy: power scarcity, eco stream in the forks
+            delay_ticks=int(round(cfg.react_delay_s / self._dt())), min_rbe=float(cfg.react_min_rbe),
             window_s=float(cfg.react_window_s), on_leak=bool(cfg.react_on_leak), powers="powers" in kinds,
             sell_buy="sell_buy" in kinds, buys="buys" in kinds, targeting="targeting" in kinds,
             abilities="abilities" in kinds, eco_types=tuple(self.cfg.defence.economy_towers) + ("MonkeyBank",))
@@ -1173,7 +1174,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         plans = opponent_plans(belief, me, gd, cash=opp_cash, income=self.model.income_hi(belief), belief=self.model,
                                spacing_options=cfg.vuln_spacings, max_plans=cfg.vuln_plans,
                                max_variants=cfg.vuln_variants, max_pairs=cfg.vuln_pairs,
-                               horizon_s=cfg.threat_horizon_s, boost=boost_mode(cfg))
+                               horizon_s=cfg.threat_horizon_s, boost=boost_mode(cfg),
+                               minimal=True)  # the single MOAB / BFB / ZOMG plans always (DIAG_BR fix 8)
         cands = self._defence_candidates(obs, belief)
         tol = self._tolerance(obs)  # the leak table (bounds.json unless SearchConfig.leak_tolerance_lives is set)
         if survive:

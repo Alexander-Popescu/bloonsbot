@@ -550,13 +550,20 @@ class Diag:
 # summary and output
 # ----------------------------------------------------------------------------------------------------------------
 
+def is_kill_order(parts: list[str]) -> bool:
+    """An order-log line (split) that places a kill order: ``t<T> r<R> kill <plan key> ...``. Since main's order
+    executor (``live-sends``) the log also has ``kill issued <key>: ...`` / ``kill dropped ...`` follow-ups, which
+    are not orders: a plan key always contains "|"."""
+    return len(parts) >= 4 and parts[2] == "kill" and "|" in parts[3]
+
+
 def attempts_of(d: Diag) -> list[dict[str, Any]]:
     """br's kill orders (from its order log) with the actions it submitted for each."""
     inner = _inner(d.slots[d.o])
     out = []
     for o in inner.orders:
         parts = o.split()
-        if len(parts) >= 4 and parts[2] == "kill":
+        if is_kill_order(parts):
             T = int(parts[0][1:])
             cost = float(parts[4].lstrip("$")) if len(parts) > 4 and parts[4].startswith("$") else None
             out.append({"tick": T, "round": int(parts[1][1:]), "label": parts[3], "cost": cost, "actions": []})
@@ -575,7 +582,7 @@ def decomp_targets_of(d: Diag, args: argparse.Namespace, res: dict[str, Any]) ->
         orders = []
         for o in inner.orders:
             p = o.split()
-            if len(p) >= 4 and p[2] == "kill":
+            if is_kill_order(p):
                 orders.append((int(p[0][1:]), int(p[1][1:]), p[3]))
         for j, (T, rnd, label) in enumerate(orders):
             if rnd < args.from_round:
@@ -669,7 +676,7 @@ def summarize(d: Diag, res: dict[str, Any], meta: Any, bot_spec: str) -> dict[st
     bot_kill_res = []
     for o in bot.orders:
         p = o.split()
-        if len(p) >= 4 and p[2] == "kill":
+        if is_kill_order(p):
             t0 = int(p[0][1:])
             bot_kill_res.append({"tick": t0, "round": int(p[1][1:]), "label": p[3],
                               "br_lives_lost_60s": sum(n for (t, _r, n) in br_leaks if t0 <= t <= t0 + 60 * TPS)})
@@ -682,7 +689,7 @@ def summarize(d: Diag, res: dict[str, Any], meta: Any, bot_spec: str) -> dict[st
         killer["judged_before"] = judged_before(d.vuln_reports, killer, window_s=60.0)
     first_br_lethal = next((k for k in kthinks if k[2].startswith("lethal")), None)
     bot_kills = [(t.tick, t.round, t.outcome) for t in bot.thinks if t.kind == "kill" and t.outcome.startswith("lethal")]
-    bot_kill_orders = [o for o in bot.orders if " kill " in o]
+    bot_kill_orders = [o for o in bot.orders if is_kill_order(o.split())]
     leaks = d.lives_hist
     first_leak_after = None
     if killer is not None:

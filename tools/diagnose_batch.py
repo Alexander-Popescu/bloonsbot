@@ -92,6 +92,19 @@ def classify(s: dict[str, Any]) -> dict[str, Any]:
         out["class"] = "win" if s["bot_won"] else "limit"
         return out
     k = s.get("killer")
+    if k is not None and "|" not in str(k.get("label", "")):
+        # files written before diagnose_game.is_kill_order: main's "kill issued <key>: ..." follow-up line was read as
+        # an order; the order itself is the last attempt with a plan key at or before it (same 60 s window)
+        end = s["result"]["end_tick"]
+        cands = [a for a in s.get("attempts", []) if "|" in str(a.get("label", "")) and a["tick"] <= k["tick"]
+                 and end - a["tick"] <= 60 * TPS]
+        if cands:
+            k = dict(cands[-1])
+            k["br_cash_at"] = next((r.get("br_cash") for r in s.get("rows", []) if r.get("who") == "br"
+                                    and r.get("tick") == k["tick"] and r.get("kind") == "br-order"), None)
+            k.setdefault("judged_before", [])
+        else:
+            k = None
     flags: list[str] = []
     if k is None:
         out["class"] = "other"
@@ -116,7 +129,7 @@ def classify(s: dict[str, Any]) -> dict[str, Any]:
                    last_safe=lastj["safe"], killer_in_last=lastj["killer_exact"])
     # (g) a kill of its own before br's order, not taken
     own_lethal = [t for t in s.get("bot_lethal_thinks", []) if t[0] < T]
-    own_orders = [o for o in s.get("bot_kill_orders", [])]
+    own_orders = [o for o in s.get("bot_kill_orders", []) if len(o.split()) >= 4 and "|" in o.split()[3]]
     if own_lethal:
         flags.append(f"bot lethal think(s) before br's order: {[t[0] for t in own_lethal][:4]}, bot kill orders "
                      f"{len(own_orders)}")
@@ -176,6 +189,7 @@ def classify(s: dict[str, Any]) -> dict[str, Any]:
                 t0 = int(p[0][1:])
                 kres.append({"tick": t0, "br_lives_lost_60s": sum(n for (t, _r, n) in s.get("br_leaks", [])
                                                                    if t0 <= t <= t0 + 60 * TPS)})
+    kres = [k2 for k2 in kres if "|" in str(k2.get("label", "|"))]  # not the "kill issued ..." follow-up lines
     failed_kills = [k2 for k2 in kres if k2["tick"] < T and k2["br_lives_lost_60s"] == 0]
     if kres:
         out["bot_kills"] = [(k2["tick"], k2["br_lives_lost_60s"]) for k2 in kres if k2["tick"] < T]

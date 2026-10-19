@@ -160,6 +160,27 @@ def test_stored_lines_pass_the_regression_gate(gd):
     for m in maps:
         rec = stored_line(m).meta["eval"]["best"]
         assert evs[m].broken == rec["broken"] and round(evs[m].eco_adv, 1) == rec["eco_adv"]  # deterministic
+        # B1: every checkpoint judged completely under the recorded budget (an exhausted report is never held)
+        cut = [(c.round, c.evaluated, c.plans_total) for c in evs[m].checkpoints if not c.complete]
+        assert not cut, (m, cut)
+        assert [c.round for c in evs[m].checkpoints if c.held] == \
+               [int(w[0]) for w in rec["worst"] if w[3] == "held"], m
+
+
+def test_stored_lines_record_the_default_budget():
+    """The stored lines were evaluated with the planner's default vulnerability-finder budget, and their recorded
+    evaluation is complete at every checkpoint (DESIGN §9.5: 128 forks complete every checkpoint, 32 did not)."""
+    from bloonsim.decision.lines import PLANS_DIR
+    from bloonsim.decision.planner import eval_config_from_dict
+
+    maps = sorted(p.stem for p in PLANS_DIR.glob("*.json"))
+    if not maps:
+        pytest.skip("no stored lines")
+    for m in maps:
+        meta = stored_line(m).meta
+        assert eval_config_from_dict(meta["eval_config"]).vuln_forks == EvalConfig().vuln_forks, m
+        cps = meta["eval"]["best"]["checkpoints"]
+        assert cps and all(c.get("complete") is True for c in cps), (m, cps)
 
 
 @pytest.mark.needs_game_data
