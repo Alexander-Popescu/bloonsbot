@@ -22,7 +22,12 @@ worst case honestly:
     interest ``min(balance, MaxMoney) x (InterestMultiplier - 1)`` at each round start. Cash = ledger + withdrawn
     <= ledger + sum ``X_hi``: the bank is in ``hi``, never in ``lo``. The bank's IncomeChange (+30 / +80 per round
     start) goes into the income interval (``lo`` only after the bank has seen one round start);
-  - cash or income shown by the HUD (``VisibilityConfig`` EXACT) replace the interval.
+  - cash or income shown by the HUD or the memory reader (``VisibilityConfig`` EXACT) replace the interval; the cash
+    is aged by the ticks since it was shown plus ``latency_s`` (:meth:`OpponentBelief.measured_cash`).
+
+* **eco rule** (for :mod:`.bounds`): the waves seen are also grouped by ``reactions.RushDetector`` (the replay
+  dataset's gap rule); :meth:`OpponentBelief.eco_rule` gives the latest eco send that does not spend a bank and
+  :meth:`OpponentBelief.payouts_since_eco_send` the banking statistic.
 
 * **income** ``[lo, hi]``: start income, the eco of the inferred sends, bank IncomeChange, clamped like the engine.
 * **powers**: the loadout (Boosts Only: ``RulesInfo.forced_powers``; free choice: the powers seen so far plus unknown
