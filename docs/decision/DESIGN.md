@@ -809,6 +809,53 @@ fires the armed set on the first appearance of a new eco class that a judged pla
 plan, so they cannot price that); the eco memory only removes classes already seen. The kill gate runs a think per
 due period whenever the cash grew (new plan keys), about 2.5 x the kill forks of the cash gate.
 
+### Spending rules: early defence and the counter-rush race (2026-10-19, branch `dec-spend`)
+
+From the loss diagnosis against the best-response rusher (`docs/decision/DIAG_BR_2026-10-19.md` §3 and §5 fixes 5,
+6). Both are our policy, not the opponent model: `decision/bounds.json` `spend_policy` holds the defaults
+(`early_defence_round` 15, `counter_rush_race_margin_ticks` 60), `SearchConfig` fields of the same names override
+them (None = the file); every decision goes to `SearchPlayer.orders` and the counts to `SearchPlayer.spend_stats`
+(`report()["spend"]`).
+
+**Early defence rule** (`SearchPlayer._early_defence`, `_prefer_plan_step`; user, 2026-10-19: "more eco is
+preferable", early leaks within tolerance are fine). The diagnosis found the bot over-defending in rounds 10-14
+(+$2274 of towers, -$686 of eco sends against `vuln_finder=0`) and arriving at rounds 18-21 without the cash the fixes
+needed. Before round `early_defence_round` a failing threat think (periodic or a rush event's re-check) buys a fix
+only for the failing plans that are
+
+* beyond the leak tolerance: verdict `dead` or `broken` (an `unresolved` / `error` fork shows no loss beyond it), and
+* affordable to the opponent's **cash estimate** (`bounds.live_estimate`, the lenient preset when the player plans
+  with `worst_case`), never the worst-case bound: plan cost <= estimate + its income x min(1, payouts before the
+  plan's last purchase), i.e. never more than what they hold now plus one payout.
+
+The rush already on our field (the event re-check's `seen` plan) is paid for and real: it always qualifies. The fix
+search (`fix_with_reactions`) runs on the report restricted to the qualifying plans; when a base-plan prefix held
+every tested plan it is chosen over a cheaper catalogue purchase (logged `early-defence prefer plan:...`). A report
+whose every failing plan was skipped buys nothing **and pauses no eco** (the "no fix -> danger" pause is for a hole we
+cannot close, not for one we choose to leave open); the outcome reads `early-defence accept`. Each skipped plan is
+logged once per round: `early-defence skip <plan>: <reason>: no fix bought for it`. From the round on, or with
+`early_defence_round=0`, everything is as before (the 40-game baseline below runs that way).
+
+**Counter-rush race** (`SearchPlayer._race_deaths`, `_race_verdict`, `_counter_step`). Before, a counter-rush waited
+for a held or survive verdict; when the survive re-check said we die, waiting could not help (diagnosis games 10,
+17, 37: 11 / 16 / 8 kills found, none sent). Now, when the survive re-check fails, the race compares two ticks: K =
+the opponent's death tick in the kill's fork (`KillResult.best.death_tick`) shifted by the delay from the kill think
+to the send, and D = our earliest death among the failing survive plans. A survive fork stops when we drop under
+`counter_rush_min_lives`, before any death; its break tick is a lower bound of D_p and settles the plan when it is
+already >= K + margin; otherwise the plan is re-forked with the live policy as armed, no tolerance and the horizon cut
+at K + margin, earliest break first (`counter_rush_race_forks` 16 at most; a death there loses the race and stops the
+search, no death means D_p >= K + margin). If K < D - `counter_rush_race_margin_ticks` the kill is verified (mode
+`race`) and goes out on the next decision, logged `kill <plan> $C counter-rush after opponent send at tick T
+(counter-rush race: they die at K, we die at D[ at the earliest], margin 60)`; at the send K is recomputed from the
+real send tick and a slipped race is dropped (`counter-rush race lost`). K >= D - margin is logged `counter-rush
+race lost ...: not sent`; an incomplete survive report, an unresolved / error fork, no kill death tick or too many
+re-forks are `counter-rush race unresolved ...: not sent` (the old rule). A resolved race runs once per pending
+counter-rush; the affordability rule (I3) still applies at the send. Planted board (`test_rush_reactions.py`
+`test_counter_rush_race_sends_when_the_kill_lands_first`): 150 undefended lives vs 15 x BlackSpaced1 every 10 s,
+opponent at 2 lives: the first kill (5 x BlackSpaced1 boosted) loses its race (K 1734 vs D 1787, margin 60), the
+second (10 x BlackSpaced1 boosted) wins it (K 1931 vs D >= 2009) and is sent; with 8 or 40 lives the race is lost
+(D 1154-1259 < K) and nothing is sent.
+
 ### Verdict cache and the anytime loop (2026-10-19, branch `dec-reuse`, roadmap B11)
 
 **Why.** The design of record wants the kill and the vulnerability check on every decision tick (0.1 s); a full

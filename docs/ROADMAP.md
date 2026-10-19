@@ -361,6 +361,12 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   partial sample of 15 games (before the dec-robust merge) 5 -> 3 wins (pair Elo -47, interval across zero), the
   never-looked losses now judged and unaffordable (class c). Open: class c remains the loss mode (over-defence
   before r15, counter-rush race: DIAG_BR fixes 5, 6); the bot still dies at r19-22 with power uses left.
+  Status 2026-10-19 (`dec-spend`, DIAG_BR fix 5, DESIGN.md "Spending rules"): early defence rule. Before round
+  `early_defence_round` (15, `bounds.json` `spend_policy`) a failing think buys a fix only for plans beyond the leak
+  tolerance that the opponent's cash estimate affords now plus one payout (the field rush always qualifies); a held
+  base-plan step is preferred; a report with every failing plan skipped buys nothing and pauses no eco; each skip is
+  logged. Unit-tested only (no match evaluation: user rule 2026-10-19). Open: in the `banking` regime the estimate
+  ramps to the worst case (DIAG_BR fix 3 status: 24 of 24 losses plan with 1.3-25x br's true cash), which blunts it.
 - [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)
@@ -461,6 +467,11 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   threat over a few start offsets (the opponent picks the tick) to make verdicts stable across decisions; the
   per-decision overhead (belief clone, lattices: ~20 ms in Python) before 2 forks per 0.1 s fit real time; off by
   default (`verdict_cache`) until B5 compares it.
+  Status 2026-10-19 (`dec-spend`, DIAG_BR fix 6): counter-rush race. A pending counter-rush whose survive re-check
+  fails is sent when the kill's fork kills the opponent at K < D - 60 ticks (D: our earliest death in the survive
+  forks; break ticks as lower bounds, re-forks without tolerance cut at K + margin, at most 16, once per counter-rush),
+  logged "counter-rush race: they die at K, we die at D"; K >= D - margin or anything unresolved keeps the no-send
+  rule. Planted boards: sent at 150 undefended lives (K 1931 vs D >= 2009), not sent at 8-60 lives (D < K).
 - [ ] **B5 Evaluation against best response** (subject changed: was stochastic evaluation of scripted
   configurations; branch `dec-eval`; `bloonsim/eval/`, `tools/evaluate.py`). Opponents: best-response searchers (the
   B8-B10 machinery aimed at the evaluated player), exploiters (D3); the scripted pool only as a smoke test.
