@@ -114,16 +114,17 @@ def sell_values(ms: "MatchState", gd: "GameData", side: int, types: Iterable[str
 
 
 def sell_buy_actions(ms: "MatchState", gd: "GameData", side: int, *, eco_types: Iterable[str] = ECO_TOWERS,
-                     cash: float | None = None) -> tuple[list[Any], list[Any]]:
+                     cash: float | None = None, sell: bool = True) -> tuple[list[Any], list[Any]]:
     """(sells, upgrades): the eco towers' SellTower actions and the upgrades ``side`` can then afford (its cash, or
-    ``cash``, plus the sell values), cheapest legal upgrade first (repeatedly, over every attack tower)."""
+    ``cash``, plus the sell values), cheapest legal upgrade first (repeatedly, over every attack tower).
+    ``sell=False``: no sells, the upgrades the cash alone buys (the kill finder's ``income`` reaction)."""
     from bloonsim.data.upgrades import is_legal_combo, tiers_of
     from bloonsim.match.actions import SellTower, UpgradeTower
 
     eco = {t for t in eco_types if t in gd.towers}
     total = float(ms.players[side].cash) if cash is None else float(cash)
     sells = []
-    for tid, v in sell_values(ms, gd, side, eco):
+    for tid, v in (sell_values(ms, gd, side, eco) if sell else ()):
         sells.append(SellTower(tid))
         total += v
     towers = _towers(ms, gd, side)
@@ -644,6 +645,9 @@ class ReactionPolicy:
             return
         self._obs_tick = t = int(obs.tick)
         for e in obs.own_field_sends:
+            # M6 (REVIEW_CORRECTNESS_2026-10-19): a head listed with first tick -1 (an interval spawn modifier; none in
+            # Boosts Only) is never flagged new, so neither this policy nor the rush detector would see the wave
+            assert int(e[0]) >= 0, f"own_field_sends head with an unknown first tick: {e!r} (interval spawn modifier)"
             if e[5]:
                 name = e[1]
                 if name not in self._rbe:

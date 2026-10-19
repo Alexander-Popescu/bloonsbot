@@ -55,7 +55,7 @@ import bisect
 import math
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Sequence
 
 from bloonsim.constants import DT
 from bloonsim.f32 import f32
@@ -785,18 +785,29 @@ class _Scaled:
 # the scrubbed belief state
 # ------------------------------------------------------------------------------------------------------------------
 
-def build_belief(ms: "MatchState", gd: "GameData", me: int, model: Any, cfg: "SearchConfig") -> "MatchState":
+def build_belief(ms: "MatchState", gd: "GameData", me: int, model: Any, cfg: "SearchConfig",
+                 own_pending: Sequence[tuple[int, Any]] = (), consumer: str = "vuln") -> "MatchState":
     """A private, scrubbed clone of ``ms`` for player ``me`` (events dropped). ``model``: an
-    :class:`OpponentBelief` (or the old ``OpponentModel``)."""
+    :class:`OpponentBelief` (or the old ``OpponentModel``). ``own_pending``: ``(tick, action)`` of ours decided at
+    this decision but not yet handed to the match (the reaction policy's actions, returned by ``act`` after the
+    thinks): stamped into the clone as the runner will stamp them, so every fork starts with them pending exactly
+    as with a live runner's early submission (I2, REVIEW_CORRECTNESS_2026-10-19).
+
+    ``consumer`` (I4): the opponent's cash in the clone is per consumer, each in its conservative direction:
+    "vuln" (default: the vulnerability finder, the checkpoints; their forks override the attacker's cash with
+    the plans' bound anyway) gets the cash model's estimate (``bounds.live_cash``: lower = lenient for a threat);
+    "kill" (the kill finder, where the opponent is the *defender* whose sell-and-upgrade / income reactions spend
+    it) gets the upper bound ``model.cash_hi(opp_cash_margin, opp_cash_abs)`` whatever the preset or regime."""
     from bloonsim.decision.bounds import live_cash
     from bloonsim.match.snapshot import clone_state
 
     opp = 1 - me
     b = clone_state(ms, drop_events=True)
     p = b.players[opp]
-    # the cash model of SearchConfig.cash_bound (decision/bounds.py): what the kill finder's defender spends on
-    # sell-and-upgrade and what the opponent pays with in a fork (the upper bound only with "worst_case")
-    p.cash = live_cash(model, cfg)
+    if consumer == "kill":
+        p.cash = float(model.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs))
+    else:
+        p.cash = live_cash(model, cfg)
     p.income = model.income_hi(b) if isinstance(model, OpponentBelief) else model.income_est
     p.stats = {}
     # lives: what the HUD showed (never the true field value)
@@ -832,6 +843,13 @@ def build_belief(ms: "MatchState", gd: "GameData", me: int, model: Any, cfg: "Se
     else:
         b.network = [m for m in b.network if not (m.sender == opp and m.kind == "bloon_boost")]
     b.pending_actions = [a for a in b.pending_actions if a.player == me]
+    if own_pending:
+        from bloonsim.match.actions import StampedAction
+
+        for tick, act in own_pending:  # Match.submit's stamping (seq order = submit order)
+            sa = StampedAction(tick=max(int(tick), int(b.tick)), player=me, seq=b.action_seq, action=act)
+            b.action_seq += 1
+            bisect.insort(b.pending_actions, sa, key=lambda s: (s.tick, s.player, s.seq))
     b.action_results = []
     return b
 
@@ -841,10 +859,12 @@ def build_belief(ms: "MatchState", gd: "GameData", me: int, model: Any, cfg: "Se
 PRIVILEGED_READERS: tuple[str, ...] = ("belief_from_match", "audit_from_match")
 
 
-def belief_from_match(match: Any, gd: "GameData", me: int, model: Any, cfg: "SearchConfig") -> "MatchState":
+def belief_from_match(match: Any, gd: "GameData", me: int, model: Any, cfg: "SearchConfig",
+                      own_pending: Sequence[tuple[int, Any]] = (), consumer: str = "vuln") -> "MatchState":
     """B4a gateway: the scrubbed belief state (:func:`build_belief`) of the bound match. The fork machinery needs a
-    whole state; what a player cannot see is replaced by the model's Observation-only estimates there."""
-    return build_belief(match.state, gd, me, model, cfg)
+    whole state; what a player cannot see is replaced by the model's Observation-only estimates there.
+    ``own_pending``: our actions of this decision not yet in the match (:func:`build_belief`)."""
+    return build_belief(match.state, gd, me, model, cfg, own_pending, consumer)
 
 
 def audit_from_match(model: Any, match: Any) -> None:

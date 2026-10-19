@@ -16,6 +16,24 @@ the decision tests. Two findings were confirmed by running code (scratch scripts
 - Verified sound: determinism across worker counts, B4a, the 1800-tick lookback, bounds clipping, budget accounting,
   the counter-rush event matching (details at the end).
 
+## Status (branch `dec-fixes`, 2026-10-19)
+
+| Finding | Status |
+|---|---|
+| B1 exhausted report reads as safe | fixed in a15bc0e (`VulnReport.complete` / `status`, no-reaction forks first; player, checkpoint judge, planner treat incomplete as not held); the_rift is **not** feasible: r10 broken with a complete judge (DESIGN §9.5) |
+| I1 survive verdicts on reactions never armed | fixed in 83d05dd (`find_vulnerabilities(live_armed=True)`: the live armed set only) |
+| I2 event-tick forks without the tick's reaction | fixed in 867a8bc (reaction stamped into the belief state; results delivered in the fork; simulator == early path) |
+| I3 kill / counter-rush orders not re-checked | fixed in 6c45b26 (funding less spend since the think, boost check, drop and re-think; reaction purchases out of the kill think's cash and budget) |
+| I4 kill finder's defender on the lenient estimate | fixed in 9f286a8 (`build_belief(consumer="kill")`: `cash_hi`) |
+| M1 allowance horizon | fixed in 0ec1e87 (per-plan allowance from the baseline's leak ticks; event re-check from the last baseline) |
+| M2 rejected sends counted as in | fixed in 0ec1e87 for the vulnerability finder (`unresolved`, never `held`); kill finder: n/a (a refused send only weakens the attacker: conservative for a kill) |
+| M3 kill due before the event | fixed in 0ec1e87 (kill dues apply after the rush-event detection) |
+| M4 wall-time assertion | fixed in 0ec1e87 (printed only) |
+| M5 test excuses the divergence | fixed in 867a8bc (the early run compares the full orders and vuln trace) |
+| M6 head `-1` entry | n/a for Boosts Only (no interval spawn modifier); assertion added in 0ec1e87 (`ReactionPolicy.observe`) |
+| B1 / I3 / I4 in the verdict cache (`dec-reuse`) | fixed in the dec-reuse merge commit: `VerdictCache.threat_status` (no "safe" from an exhausted think), "verdict-kill" orders through the affordability check, the loop's kill defender on `cash_hi`; open: no frozen-defender cap in the loop's kill forks |
+| (coordinator) park search-vs-meta kills that never killed | fixed in 6589e61: the frozen defender (no-rush cap at the first leak, `income` reaction), not I3 / I4 |
+
 ## Findings
 
 ### B1 (blocker). An exhausted vulnerability report is "safe"

@@ -28,7 +28,9 @@ trackers: the belief derives them from the activations seen; ``assume_ready`` ma
 * ``red_hot_spikes``: Red Hot Spikes on the defender's sent route at 85 % of its length, timed to meet the first
   leak of the no-reaction fork (lead = the leaker's travel time over the last 15 %);
 * ``sell_buy``: at the first spawn the defender sells its eco towers (``ECO_TOWERS``) and spends that plus its cash
-  (the belief's upper bound) on upgrades of its attack towers, cheapest legal upgrade first.
+  (the belief's upper bound) on upgrades of its attack towers, cheapest legal upgrade first;
+* ``income`` (opt-in, :data:`KNOWN_REACTIONS`; on in ``SearchConfig.kill_finder_reactions``): from the first spawn
+  on, every ``INCOME_TICKS`` the defender spends its cash (income and pops included) on its cheapest legal upgrades.
 
 Search (:func:`find_kill`): plans in the given order (the cheap prior of :func:`.rushes.enumerate_sends`), one
 no-reaction fork each; a kill there is re-checked against all reactions together (one fork); if it survives, the
@@ -49,6 +51,16 @@ Pruning, and what is sound:
   failed by far. ``prune_margin=None`` turns it off;
 * **a superset of a kill is not pruned as "lethal"**: the extra sends can change round timing and targeting, so a
   more expensive plan is not assumed to kill (it is simply never needed, see cost pruning).
+
+**Frozen defender cap (2026-10-19, branch ``dec-fixes``).** In a fork the defender buys nothing (its board is frozen
+at the fork point; its income piles up as cash its ``sell_buy`` reaction may spend), while the real opponent keeps
+building. A rush's horizon reaches far into the next natural rounds (a BFB crosses Park's sent route in ~80 s), so a
+frozen late-game board can die to the natural waves, not to the rush: measured on Park, search vs meta, rounds 20-21,
+a single ``1xZebraSpaced1`` ($125) was a robust "kill" taking 150/150 lives on the true state, and meta finished on
+150 lives. With ``KillBudget.baseline`` the no-rush fork therefore runs to the longest plan horizon: a death within
+``sim_s`` is ``already`` (as before); otherwise its first natural leak tick (``KillResult.natural_leak``) caps every
+fork: a kill whose death comes at or after it is reported ``unresolved`` (the frozen-board model is not trusted past
+the first natural leak).
 """
 
 from __future__ import annotations
@@ -69,8 +81,12 @@ if TYPE_CHECKING:
     from bloonsim.match.state import MatchState
 
 REACTIONS: tuple[str, ...] = ("tower_boost", "red_hot_spikes", "sell_buy")
+#: every reaction the forks know (``income``: opt-in, on in ``SearchConfig.kill_finder_reactions``)
+KNOWN_REACTIONS: tuple[str, ...] = REACTIONS + ("income",)
 #: ticks between "rush gone" checks once every send is bought
 CHECK_TICKS = 30
+#: the ``income`` reaction: ticks between the defender's checks for an affordable upgrade from the first spawn on
+INCOME_TICKS = 60
 #: retries of a reaction refused because its power is not ready yet (float32 cooldown edge)
 _POWER_RETRIES = 3
 __all__ = ["ECO_TOWERS", "GATE_SKIPS", "RED_HOT_SPIKES", "RHS_FRACTION", "REACTIONS", "GateCheck", "KillBudget",
@@ -143,6 +159,9 @@ class KillResult:
     #: payouts within the normal horizon), "avail_payout" (... up to the next payout), "sells" ((tower id, value)
     #: of the eco towers a plan beyond that would sell, cheapest first), "payout_tick"
     funding: dict[str, Any] = field(default_factory=dict)
+    #: first leak tick of the no-rush fork over the longest plan horizon (the frozen defender cap; None = no
+    #: natural leak, or no baseline)
+    natural_leak: int | None = None
 
     @property
     def kill(self) -> bool:
@@ -241,7 +260,7 @@ class KillFinder:
         self.lives0 = int(pl.lives)
         self._ms = ms  # read-only template: the base Rollout adopts it but is never stepped (only cloned)
         self.base = Rollout(ms, gd, copy=False, require_native=require_native)
-        self.reactions = tuple(r for r in reactions if r in REACTIONS and self._available(ms, r))
+        self.reactions = tuple(r for r in reactions if r in KNOWN_REACTIONS and self._available(ms, r))
         self.forks = 0
         self.ticks = 0
         self._route_len: float | None = None
@@ -260,6 +279,8 @@ class KillFinder:
             return t is not None and t.uses < t.max_uses and rhs_point(self.gd, sd.map_name, sd.map_side) is not None
         if reaction == "sell_buy":
             return bool(self._sell_buy_actions(ms)[1])
+        if reaction == "income":  # any attack tower with a legal upgrade left
+            return _cheapest_upgrade(ms, self.gd, self.side) is not None
         return False
 
     def _ready_tick(self, power: str) -> int:
@@ -391,6 +412,11 @@ class KillFinder:
                         ev.append((first + 1, k, d, u, ("react", 0)))
                         k += 1
                 k += 1
+        # ``income``: from the first spawn on, every INCOME_TICKS the defender spends its cash (income and pops
+        # included) on its cheapest legal upgrades, as a real opponent keeps building while a slow rush crosses (the
+        # frozen board died to a lone BFB that meta held without a leak: DESIGN.md "Frozen defender")
+        inc_next = (max(plan.first_spawn_tick, start) + 2) if plan is not None and "income" in reactions else None
+        inc_min: list[float | None] = [None]  # cheapest upgrade price at the last check (prices only rise)
         ev.sort(key=lambda e: (e[0], e[1]))
         sent_total = len(plan.sends) if plan is not None else 0
         out_seq: dict[int, tuple[int, int, Any, Any]] = {}  # seq -> (order, player, action, kind)
@@ -420,7 +446,20 @@ class KillFinder:
                     sa = r.submit(p, act)
                     out_seq[sa.seq] = (order, p, act, kind)
                     ei += 1
+                if inc_next is not None and now >= inc_next:
+                    inc_next = now + INCOME_TICKS
+                    if inc_min[0] is None or r.cash(d) >= inc_min[0]:
+                        st = r.state
+                        _, ups = sell_buy_actions(st, self.gd, d, sell=False)
+                        for u in ups:
+                            sa = r.submit(d, u)
+                            out_seq[sa.seq] = (-1, d, u, ("react", 0))
+                        inc_min[0] = _cheapest_upgrade(st, self.gd, d, after=ups)
+                        if inc_min[0] is None:
+                            inc_next = None  # nothing left to upgrade
                 nxt = ev[ei][0] if ei < len(ev) else end
+                if inc_next is not None:
+                    nxt = min(nxt, inc_next)
                 all_in = sends_in()
                 n = min(nxt, end) - now
                 if all_in:
@@ -464,6 +503,35 @@ class KillFinder:
         return _Fork(verdict=verdict, lives_before=lives0, lives_taken=max(0, lives0 - lives_end), leak_tick=leak,
                      death_tick=death, end_tick=r.tick, ticks=r.tick - start, bought=bought,
                      rejected=tuple(rejected), note=note)
+
+
+def _cheapest_upgrade(ms: "MatchState", gd: "GameData", side: int, after: Sequence[Any] = ()) -> float | None:
+    """Price of ``side``'s cheapest legal next upgrade on a non-eco tower (after the upgrades ``after`` are bought),
+    None when every tower is maxed: the ``income`` reaction's gate (no export while the cash is below it)."""
+    from bloonsim.data.upgrades import is_legal_combo, tiers_of
+
+    pm = float(gd.rules.price_modifier)
+    bought: dict[int, list[int]] = {}
+    for u in after:
+        bought.setdefault(int(u.tower_id), [0, 0])[int(u.path)] += 1
+    best: float | None = None
+    for t in ms.sides[side].towers.values():
+        if t.kind != "tower" or t.type_name not in gd.towers or t.type_name in ECO_TOWERS:
+            continue
+        p = list(tiers_of(tuple(t.upgrade_seq)))
+        extra = bought.get(int(t.id), [0, 0])
+        p = [p[0] + extra[0], p[1] + extra[1]]
+        td = gd.towers[t.type_name]
+        for path in (0, 1):
+            prices = td.upgrade_prices[path] if path < len(td.upgrade_prices) else ()
+            n = [p[0], p[1]]
+            n[path] += 1
+            if p[path] >= len(prices) or not is_legal_combo(gd, t.type_name, n[0], n[1]):
+                continue
+            c = float(prices[p[path]]) * pm
+            if best is None or c < best:
+                best = c
+    return best
 
 
 def _verdict(plan: RushPlan, f: _Fork) -> PlanVerdict:
@@ -564,12 +632,26 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
                     return f"subset of {q.key}" + (f" ({how})" if how else "")
         return ""
 
+    natural: list[int | None] = [None]  # the frozen defender cap: first natural leak of the no-rush fork
+
+    def capped(f: Any) -> Any:
+        """A kill whose death comes at or after the no-rush fork's first natural leak is not the rush's: the frozen
+        board model is not trusted past it (module docstring) -> ``unresolved``."""
+        nat = natural[0]
+        if f.verdict == "kill" and nat is not None and f.death_tick is not None and f.death_tick >= nat:
+            from dataclasses import replace as _replace
+
+            return _replace(f, verdict="unresolved",
+                            note=(f.note + "; " if f.note else "") + f"death at {f.death_tick} after the no-rush "
+                                 f"fork's first natural leak at {nat} (frozen defender)")
+        return f
+
     def robust(v: PlanVerdict) -> bool:
         """Re-check a kill against the reactions; sets ``v.robust`` / ``v.reactions``."""
         if not bud.robust or not kf.reactions:
             v.robust = True if bud.robust else None
             return True
-        f = kf.fork(kf.kill_job(v.plan, kf.reactions, leak_hint=v.leak_tick))
+        f = capped(kf.fork(kf.kill_job(v.plan, kf.reactions, leak_hint=v.leak_tick)))
         v.reactions["all"] = f.verdict
         if f.escalated:
             v.note = (v.note + "; " if v.note else "") + f"reactions fork {f.escalated}"
@@ -587,11 +669,11 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
             for r in kf.reactions:
                 if not left():
                     break
-                v.reactions[r] = kf.fork(kf.kill_job(v.plan, (r,), leak_hint=v.leak_tick)).verdict
+                v.reactions[r] = capped(kf.fork(kf.kill_job(v.plan, (r,), leak_hint=v.leak_tick))).verdict
         return False
 
     def evaluate(p: RushPlan) -> PlanVerdict:
-        v = _verdict(p, kf.fork(kf.kill_job(p)))
+        v = _verdict(p, capped(kf.fork(kf.kill_job(p))))
         done.add(p.key)
         res.evaluated.append(v)
         if v.kill:
@@ -626,12 +708,17 @@ def find_kill(state: "MatchState", side: int, plans: Sequence[RushPlan], budget:
                 lo = mid + 1
 
     if bud.baseline and left():
+        # the no-rush fork over the longest plan horizon: a death within sim_s is "already"; otherwise its first
+        # natural leak caps every fork (the frozen defender cap)
+        hz = max((kf.horizon_end(p) for p in plans), default=kf.horizon_end(None))
+        bjob = kf.kill_job(None, end_tick=max(hz, kf.horizon_end(None)))
         if kf.lookahead:
-            kf.prefetch([kf.kill_job(None)])
+            kf.prefetch([bjob])
             ahead(0)
-        b = kf.fork(kf.kill_job(None))
-        if b.verdict == "kill":
+        b = kf.fork(bjob)
+        if b.verdict == "kill" and b.death_tick is not None and b.death_tick < kf.horizon_end(None):
             return finish("already")
+        natural[0] = res.natural_leak = b.leak_tick
 
     for i, p in enumerate(plans):
         if p.key in done:

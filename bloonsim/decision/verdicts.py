@@ -668,6 +668,18 @@ class VerdictCache:
         cls = [v for v in vs if THREAT_RANK.get(v.verdict, 9) == worst]
         return min(cls, key=lambda v: (-v.tick, threat_severity(v)))
 
+    def threat_status(self, plan_keys: Iterable[str], set_key: str, gate: int, monotone: bool,
+                      now: int | None = None) -> str:
+        """The cache's answer for the opponent plans ``plan_keys`` under the armed set, with the vulnerability
+        finder's semantics (B1, REVIEW_CORRECTNESS_2026-10-19): "unsafe" when a valid verdict fails, "safe" only when
+        **every** plan has a valid held verdict, else "unresolved" (a plan without a verdict, e.g. one an exhausted
+        think never forked, is never read as held). A "held" ``threat_head`` alone is not "safe"."""
+        keys = list(plan_keys)
+        vs = [self.threat_for(k, set_key, gate, monotone, now) for k in keys]
+        if any(v is not None and v.verdict != "held" for v in vs):
+            return "unsafe"
+        return "safe" if keys and all(v is not None for v in vs) else "unresolved"
+
     def kill_head(self, now: int | None = None) -> Verdict | None:
         """The cheapest valid robust kill, else fragile, else unchecked kill; else the most recently computed kill
         verdict (the latest evidence that there is none)."""

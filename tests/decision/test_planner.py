@@ -128,6 +128,22 @@ def test_adversary_finds_the_weakness_of_a_bad_line(gd):
     assert good.key() < bad.key()
 
 
+@pytest.mark.needs_game_data
+def test_incomplete_checkpoint_is_not_held(gd):
+    """B1 (REVIEW_CORRECTNESS_2026-10-19): a checkpoint whose vulnerability report did not judge every enumerated
+    plan (``evaluated < plans_total``: the finder's budget ran out) is not held, whatever the judged plans say."""
+    _native()
+    tight = EARLY_NOW.with_(vuln_forks=2)
+    (ev,) = evaluate_lines([(strategy_line("meta", rushes=False), "park")], tight, workers=0, gd=gd)
+    cut = [c for c in ev.checkpoints if c.plans_total and c.evaluated < c.plans_total]
+    assert cut, ev.summary()
+    for c in ev.checkpoints:
+        if c.evaluated < c.plans_total:
+            assert not c.held and not c.complete, c
+        if c.held:
+            assert c.complete, c
+
+
 @pytest.mark.slow
 @pytest.mark.needs_game_data
 def test_stored_lines_pass_the_regression_gate(gd):

@@ -241,6 +241,35 @@ def _loop(gd, ms, params, klat, tlat, executor, ticks=8):
 
 
 @pytest.mark.needs_game_data
+def test_exhausted_report_seeds_no_safe_answer(gd):
+    """B1 (REVIEW_CORRECTNESS_2026-10-19) through the cache: the verdicts of an exhausted think (park r10 board, 12
+    plans, 3 forks) are seeded per forked plan only, and the cache's answer for the whole lattice is not "safe"
+    (plans without a verdict are unresolved, never held)."""
+    from test_vulnfinder import ME as VME, board
+
+    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
+    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.decision.vulnfinder import VulnBudget, find_vulnerabilities
+
+    ms = board(gd, "base")
+    pol = ReactionPolicy(gd, VME, ReactionConfig())
+    plans = lattice_for_state(ms, 1 - VME, gd, cash=6000.0, max_variants=6, max_pairs=2,
+                              spacing_options="allout").plans(12)
+    rep = find_vulnerabilities(ms, VME, plans, pol, VulnBudget(max_forks=3), gd=gd, opp_cash=6000.0, tolerance=15)
+    assert not rep.complete and not rep.safe
+    vc = VerdictCache(gd, latency=6)
+    vc.seed_threat(rep, sig=Signature((("board", 1),)), tick=int(ms.tick), ready=int(ms.tick))
+    gate = int(round(float(rep.gate_rbe)))
+    keys = [p.key for p in plans]
+    assert vc.threat_status(keys, rep.armed_key, gate, True, int(ms.tick)) != "safe"
+    forked = {v.plan.key for v in rep.vulns if v.base is not None}
+    assert {v.plan_key for v in vc.entries.values()} <= forked  # nothing seeded for an unjudged plan
+    if all(vc.threat_for(k, rep.armed_key, gate, True, int(ms.tick)) is not None and
+           vc.threat_for(k, rep.armed_key, gate, True, int(ms.tick)).verdict == "held" for k in forked):
+        assert vc.threat_status(sorted(forked), rep.armed_key, gate, True, int(ms.tick)) == "safe"
+
+
+@pytest.mark.needs_game_data
 def test_cached_equals_fresh_and_full_coverage_on_a_static_board(gd):
     ms, params, klat, tlat = _setup(gd)
     vc, cov = _loop(gd, ms, params, klat, tlat, None)

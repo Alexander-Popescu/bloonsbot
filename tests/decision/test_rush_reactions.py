@@ -289,13 +289,14 @@ def test_reaction_does_not_wait_for_a_slow_think(gd):
     # simulated time: the same ticks whatever the think's wall time
     assert b["reaction_tick"] == b["tick"] == a["tick"] == a["reaction_tick"]
     assert b["vuln"][0]["wall_ms"] > a["vuln"][0]["wall_ms"] + 20.0 * max(1, b["vuln"][0]["forks"]) * 0.9
-    # the decisions do not depend on wall time: the slow executor alone gives the same orders. (With the early
-    # hook the reaction's actions are already pending in the match when the thinks build their belief state, so
-    # the forks start from a different base; under the lenient cash model of dec-bound that changes a later
-    # accept-leak log line, so the early run is compared on the event ticks only.)
+    # the decisions do not depend on wall time: the slow executor alone gives the same orders, and so does the live
+    # runner's early hook: the forks of the event decision start with the decision's reaction pending in both paths
+    # (I2, REVIEW_CORRECTNESS_2026-10-19: the simulator stamps it into the belief state as the runner will)
     slow_plain, _ = _play(gd, ms, plan, preset(_REACT), seconds=4.0, executor=_SlowExecutor())
     assert fast.orders == slow_plain.orders
-    assert [o for o in fast.orders if "react issue" in o] == [o for o in slow.orders if "react issue" in o]
+    assert fast.orders == slow.orders
+    assert [{k: v for k, v in x.items() if k != "wall_s"} for x in fast.vuln_trace] == \
+        [{k: v for k, v in x.items() if k != "wall_s"} for x in slow.vuln_trace]
     # wall time: with a live runner's hook the reaction leaves before any think of the event decision ran
     at_event = [e for e in early if e[0] == b["tick"]]
     assert at_event and at_event[0][1] == 0, early
@@ -317,16 +318,20 @@ def _counter_run(gd, executor=None, opp_board="chip+wiz", opp_lives=10, seconds=
 def test_kill_think_plans_on_the_cash_lowered_by_the_send(gd, cash_bound):
     """The kill think on the event decision plans against the opponent cash after the belief saw the wave. With the
     worst-case bound (the expectation before dec-bound) that is the upper bound, lowered by the wave's price x the
-    search margin; with the default lenient cash model (decision/bounds.py) the defender's cash in the belief state
-    is the model's estimate, never above that bound."""
+    search margin. I4 (REVIEW_CORRECTNESS_2026-10-19): the kill finder's defender is funded with that upper bound
+    under every cash preset (the lenient estimate is the optimistic direction for a kill); the vulnerability
+    finder keeps the preset's estimate."""
     # one Bloonchipper: the belief's cash bound for that board stays above zero, so the drop is visible
     p, plan = _counter_run(gd, opp_board="chip", opp_lives=20, seconds=1.0, extra=f",cash_bound={cash_bound}")
     rec = _first_event(p, plan)
     margin = p.scfg.opp_cash_margin
     assert rec.get("kill_think_tick") == rec["tick"], rec  # the kill think ran on the event decision
     assert rec["payouts_between"] == 0 and len(rec["waves"]) == 1, rec
+    assert rec["opp_cash_kill"] == pytest.approx(rec["opp_cash_hi_now"], abs=0.01), rec  # I4: the upper bound
     if cash_bound == "lenient":
-        assert 0.0 <= rec["opp_cash_kill"] <= rec["opp_cash_hi_now"] + 1e-6, rec
+        # the vulnerability finder's opponent plans use the lenient estimate (<= the bound)
+        vt = [t for t in p.vuln_trace if t.get("rush_event") == rec["tick"]]
+        assert vt and all(t["opp_cash"] <= rec["opp_cash_hi_now"] + 1e-6 for t in vt), vt[:2]
         return
     # the plans were enumerated against the bound after the belief saw the wave: lower by the wave's price (x the
     # search margin), less the eco the send may already have paid back (at most one payout here)
@@ -349,6 +354,47 @@ def test_counter_rush_waits_for_the_verdict(gd):
         held = [v for v in recs[0].get("vuln", []) if v["safe"] and v.get("applied") is not None]
         assert held and min(v["applied"] for v in held) < tick, recs[0]
         assert recs[0]["kill_ready"] <= tick
+
+
+@pytest.mark.needs_game_data
+def test_kill_orders_rechecked_for_affordability(gd):
+    """I3 (REVIEW_CORRECTNESS_2026-10-19): the kill think's cash leaves this decision's reaction purchases out (a
+    buy reaction issued in the same act is not pending yet), and a verified counter-rush whose funding a purchase
+    issued since its think took (the event's fix) is dropped and re-thought, never sent as a trickle."""
+    from types import SimpleNamespace
+
+    from bloonsim.decision.forkpool import CycleBudget
+    from bloonsim.decision.killfinder import GateCheck
+    from bloonsim.match.observation import build_observation
+
+    p, plan = _counter_run(gd, seconds=1.0)
+    ms = p._match.state
+    obs = build_observation(ms, gd, ME, ms.config.visibility[ME], ms.tick)
+    seen: list = []
+    p._kill_gate_check = lambda o, b, cash: (seen.append(cash), GateCheck(False, "cash"))[1]
+    p._cycle = CycleBudget()
+    p._kill, p._kill_busy, p._next_kill, p._pending, p._counter = None, False, 0, [], None
+    p._react_spend = 200.0
+    p._kill_step(obs)
+    assert seen and seen[0] == pytest.approx(float(obs.me.cash) - 200.0)
+
+    assert plan.boost_index() is None
+    res = SimpleNamespace(tick=obs.tick - 30, best=SimpleNamespace(plan=plan, cost=plan.cost), kill=True,
+                          funding={"avail_now": plan.cost + 50.0, "cash": plan.cost + 50.0})
+
+    def counter():
+        return {"res": res, "event": SimpleNamespace(first_tick=obs.tick - 60, tick=obs.tick - 30), "rec": None,
+                "expires": obs.tick + 600, "verified": True, "verified_at": obs.tick - 6, "mode": "held",
+                "lives_left": 100}
+
+    p._spend_log = [(obs.tick - 12, 300.0, "upgrade")]  # a fix bought after the kill think
+    p._kill, p._counter = None, counter()
+    p._counter_step(obs)
+    assert p._kill is None and p._counter is None and "kill dropped" in p.orders[-1], p.orders[-3:]
+    p._spend_log = []
+    p._counter = counter()
+    p._counter_step(obs)
+    assert p._kill is not None and p._kill.label == plan.key, p.orders[-3:]
 
 
 def _no_tolerance(gd, my_lives, defended):
@@ -375,6 +421,9 @@ def test_counter_rush_over_tolerance_but_surviving(gd):
     assert surv and surv[0]["applied"] < tick and surv[0]["lives_left"] >= 20, rec
     assert not [v for v in rec["vuln"] if v["mode"] == "hold" and v["safe"]]  # it never became "held"
     assert rec["counter_tick"] == tick and rec["counter_mode"] == "survives"
+    # I1: the survive forks run the live policy as armed (no catalogue, no candidate sets)
+    st = [t for t in p.vuln_trace if t.get("mode") == "survive"]
+    assert st and all(t["set"] == "live:" + t["armed"] for t in st), st[:3]
 
 
 @pytest.mark.needs_game_data

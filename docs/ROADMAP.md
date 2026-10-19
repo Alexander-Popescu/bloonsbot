@@ -292,6 +292,13 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   base transfer 40-53 KB, ~2 ms each way; a SearchPlayer-vs-meta match to round 20 is identical with the pool on and
   off, threat think p50 0.31 -> 0.13 s, p95 2.58 -> 0.78 s. Open for B8 / B9: the design-of-record cadence (every 0.1 s)
   needs an anytime search that reuses verdicts across ticks; the shared cycle budget is off by default (no cap).
+  Status 2026-10-19 (`dec-fixes`, docs/decision/REVIEW_CORRECTNESS_2026-10-19.md): verdict semantics fixed (DESIGN.md
+  "Verdict semantics after the correctness review"): an exhausted report is never safe (`VulnReport.complete` /
+  `status`; every plan's no-reaction fork before any reaction set); event-tick forks start with the decision's
+  reaction pending (simulator == live `early_submit`); the counter-rush survive check forks the live armed set only;
+  kill / counter-rush orders are re-checked for affordability; the kill finder's defender gets the cash upper bound;
+  the kill finder caps forks at the no-rush fork's first leak and models the defender spending its income (`income`
+  reaction): the park search-vs-meta kills that never killed were the frozen defender, not I3 / I4.
   Status 2026-10-19 (`dec-react`, user: "react in real time to a rush"): rush events (DESIGN.md "Rush events and
   reaction cadence"). A rush on our track (the replay dataset's definition, or the policy's trigger) is an event:
   the armed reactions fire on that decision (`react_delay_s` 0; `early_submit` lets a live runner send them before
@@ -376,6 +383,15 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   under the new rules: park 4 broken, the_rift 6. Against the old two-round worst case every line still breaks 8-9
   (DESIGN §9.5). Open: park feasible; B5 comparison with the meta script; R(t) in the search (the lines are searched
   plain); bounds tuned from recorded Assault matches (FEATURE_QUEUE §4).
+  Status 2026-10-19 (`dec-fixes`, REVIEW_CORRECTNESS B1): **the_rift is not feasible.** Its "0 broken" rested on
+  three checkpoints whose vulnerability report ran out of budget (9-15 of 16 plans judged) and read as held. With
+  complete reports (every plan's no-reaction fork first; an incomplete report is never held) the stored lines judge:
+  under the recorded `vuln_forks` 32 park 3 broken, the_rift 6 (4 of them unresolved: risky armed set not forked);
+  with a budget large enough to finish every checkpoint (128 forks; 256 gives the same) park 2 broken (r13, r20: as
+  recorded) and the_rift **1 broken (r10: 19 lives against a tolerance of 18, `7xLeadSpaced1+r` boosted, armed
+  Boost + Strong)**, DESIGN §9.5. With every fix and the merged `dec-trigger` / `dec-cashfix` (0ec1e87, 128
+  forks, complete) park breaks 3 (r13, r18, r20) and the_rift 4 (r10, r18, r20, r22). Open: re-search both lines
+  with complete reports (`vuln_forks` 128); the gate's regression check fails until then.
 - [ ] **B11 The always-on decision player** (integration; branches `dec-kill` for the kill-check wiring and
   `dec-plan` for in-match re-planning). Every decision tick runs belief, kill finder, vulnerability finder and the
   planner step, in that priority (kill, then close a hole, then the line); budgets counted in forks; results apply

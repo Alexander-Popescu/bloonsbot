@@ -211,6 +211,40 @@ def test_held_only_with_farm_sell_and_upgrades(gd):
     assert rep.vulns[0].held_by == "sell_buy" and rep.armed_key == "sell_buy" and rep.safe, rep.as_dict()
 
 
+def test_rejected_send_is_never_a_hold_and_baseline_leaks(gd):
+    """M2: a send refused for good (here: the attacker cannot pay) makes a weaker rush than the plan: the fork is
+    unresolved, never held. M1: the baseline records its leaks (each plan is allowed those before its horizon)."""
+    ms, pol, vf0, cat = setup(gd, "base", 1500.0)
+    plan, plans = plan_named(gd, ms, 1500.0, "16xPinkGroup1|allout|boost:first")
+    poor = VulnForker(ms, ME, gd, attacker_cash=10.0, tolerance=1000, next_decision=ms.tick, period=PERIOD)
+    o = poor.run_vuln(plan, pol.fork_copy((), ms.tick))
+    assert o.rejected and o.verdict == "unresolved" and "send rejected" in o.note, o.as_dict()
+    rep = find_vulnerabilities(ms, ME, plans[:4], pol, VulnBudget(max_forks=40, max_ticks=None), gd=gd,
+                               opp_cash=1500.0, tolerance=15)
+    if rep.baseline_lost:
+        assert rep.baseline_leaks and rep.baseline_leaks[-1][1] <= rep.baseline_lost
+    assert all(a[0] <= b[0] and a[1] <= b[1] for a, b in zip(rep.baseline_leaks, rep.baseline_leaks[1:]))
+
+
+def test_survive_mode_judges_only_the_live_armed_set(gd):
+    """I1 (REVIEW_CORRECTNESS_2026-10-19): the counter-rush survive re-check forks the live policy as it is armed
+    (``live_armed``: no catalogue, no candidate sets, no re-arming), because its verdict only clears a counter-rush
+    and never arms anything. A rush only ``sell_buy`` holds is "safe" for the ordinary search but not for a live
+    policy armed with a targeting change only."""
+    ms, pol, vf, cat = setup(gd, "farms", 1100.0)
+    plan, _ = plan_named(gd, ms, 1100.0, "18xBlackSpaced1|allout|boost:first")
+    kw = dict(gd=gd, opp_cash=1100.0, tolerance=0, next_decision=ms.tick, period=PERIOD, gate_frac=0.0)
+    bud = VulnBudget(max_forks=50, max_ticks=None, baseline=False)
+    assert find_vulnerabilities(ms, ME, [plan], pol, bud, **kw).safe  # the ordinary search: sell_buy holds it
+    pol.arm((cat["target:Strong"],), ms.tick)
+    rep = find_vulnerabilities(ms, ME, [plan], pol, bud, live_armed=True, **kw)
+    assert not rep.safe and rep.armed_key == "target:Strong" and rep.catalogue == (), rep.as_dict()
+    assert all(t["set"] == "live:target:Strong" for t in rep.trace), rep.trace
+    pol.arm((cat["sell_buy"],), ms.tick)
+    rep = find_vulnerabilities(ms, ME, [plan], pol, bud, live_armed=True, **kw)
+    assert rep.safe and rep.armed_key == "sell_buy", rep.as_dict()
+
+
 def test_not_held_at_all(gd):
     ms, pol, vf, cat = setup(gd, "farms", 1100.0)
     plan, _ = plan_named(gd, ms, 1100.0, "6xLeadSpaced1+r|allout")
@@ -281,7 +315,7 @@ def test_finder_native_report_and_timing(gd):
     print(f"park r10: {len(plans)} plans, {rep.forks} forks ({rep.ticks} ticks) in {wall:.2f} s: "
           f"{per_tenth:.1f} rush x reaction forks per 0.1 s, {rep.ticks / wall:.0f} ticks/s; armed {rep.armed_key}; "
           f"{len(rep.failing)} failing")
-    assert per_tenth >= 0.5  # loose floor (one busy core); the measured rate is printed
+    # the measured rate is printed only (M4: a wall-time floor is flaky on a loaded machine; bench_forkpool times it)
 
 
 def test_budget_is_respected(gd):
@@ -294,6 +328,32 @@ def test_budget_is_respected(gd):
     rep = find_vulnerabilities(ms, ME, plans, pol, VulnBudget(max_forks=5), gd=gd, opp_cash=1500.0, tolerance=15)
     assert rep.forks <= 5 + 1  # the armed-set verification may not exceed it either (checked before each fork)
     assert rep.exhausted
+    assert not rep.safe and not rep.complete and rep.unjudged  # 12 plans, 5 forks: some plans have no verdict
+
+
+def test_exhausted_report_is_not_safe(gd):
+    """B1 (REVIEW_CORRECTNESS_2026-10-19): a report the budget cut before every plan was judged is never safe (it was
+    ``safe=True`` with 0 plans judged at ``max_forks=1``), and every plan's no-reaction fork comes before any
+    reaction set, so a budget of baseline + one fork per plan judges (or infers) every plan."""
+    from bloonsim.decision.rushes import lattice_for_state
+
+    ms = board(gd, "base")
+    pol = ReactionPolicy(gd, ME, ReactionConfig())
+    plans = lattice_for_state(ms, 1 - ME, gd, cash=6000.0, max_variants=6, max_pairs=2,
+                              spacing_options="allout").plans(12)
+    for n in (1, 2, 3):
+        rep = find_vulnerabilities(ms, ME, plans, pol, VulnBudget(max_forks=n), gd=gd, opp_cash=6000.0,
+                                   tolerance=15)
+        assert rep.exhausted and not rep.complete and not rep.safe, (n, rep.as_dict())
+        assert rep.status in ("unresolved", "unsafe")
+        assert len(rep.vulns) + sum(1 for u in rep.unjudged if not u.endswith("[armed]")) == len(plans)
+    rep = find_vulnerabilities(ms, ME, plans, pol, VulnBudget(max_forks=1 + len(plans), max_ticks=None), gd=gd,
+                               opp_cash=6000.0, tolerance=15)
+    assert len(rep.vulns) == len(plans)  # phase 1: every plan has its own fork or a pruning inference
+    assert not [u for u in rep.unjudged if not u.endswith("[armed]")]
+    full = find_vulnerabilities(ms, ME, plans, pol, VulnBudget(max_forks=200, max_ticks=None), gd=gd,
+                                opp_cash=6000.0, tolerance=15)
+    assert full.complete and not full.safe and full.status == "unsafe" and full.failing
 
 
 # ------------------------------------------------------------------------------------------------------------------
