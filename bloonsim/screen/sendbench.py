@@ -130,11 +130,13 @@ def equivalent_sets(gd: Any) -> dict[str, str]:
 def run_send_bench(gd: Any, map_name: str = "the_rift", *, start_round: int = 6, frames: int = 600,
                    ticks_per_frame: int = 6, seed: int = 11, scale: float = 1.3, noise: float = 4.0,
                    jitter_s: float = 0.004, parallel: bool | str = False, mean_gap_s: float = 5.0,
-                   progress: Any = None, on_frame: Any = None, boosts: int = 0) -> dict:
+                   progress: Any = None, on_frame: Any = None, boosts: int = 0,
+                   schedule: list[tuple[int, str, bool, bool]] | None = None) -> dict:
     """Run the comparison; returns the summary plus the per-wave rows. ``on_frame(engine_obs, estimate,
     estimator)`` is called after every frame (the live Observation is ``estimate.observation``). ``boosts``: the
     opponent activates Bloon Boost this many times, evenly spread (sent bloons x1.2 speed for 12 s); waves that spawn
-    under it are scored apart (``boosted``)."""
+    under it are scored apart (``boosted``). ``schedule``: ``(tick offset, bloonset, camo, regrow)`` sends instead of
+    the random ``send_schedule``."""
     from bloonsim.match.events import EventKind
     from bloonsim.screen.calibrate import calibrate
     from bloonsim.screen.estimator import StateEstimator
@@ -147,7 +149,8 @@ def run_send_bench(gd: Any, map_name: str = "the_rift", *, start_round: int = 6,
     rng = np.random.default_rng(seed + 1)
     tick0 = int(m.state.tick)
     round0 = int(m.state.round.current)
-    sched = send_schedule(frames * ticks_per_frame, seed, mean_gap_s=mean_gap_s)
+    sched = sorted(schedule) if schedule is not None else send_schedule(frames * ticks_per_frame, seed,
+                                                                         mean_gap_s=mean_gap_s)
     from bloonsim.match.actions import SendBloons
 
     def frame(i: int, obs: Any) -> np.ndarray:

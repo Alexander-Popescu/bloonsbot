@@ -267,7 +267,11 @@ def test_end_to_end_against_the_engine_field(spg, gd):
         if ev is not None:
             events.append(ev)
 
-    res = run_send_bench(gd, MAP, start_round=9, frames=260, ticks_per_frame=6, seed=21, mean_gap_s=4.0,
+    # round 9 starts 150 ticks in (yellows), round 10 later (greens, yellows, pinks): sends of other types
+    sends = [(240, "CeramicGroup1", False, False), (430, "BlackSpaced1", False, False),
+             (640, "RainbowGroup1", False, False), (840, "MOABGroup1", False, False),
+             (1040, "ZebraSpaced1", False, False), (1240, "WhiteGroup1", False, False)]
+    res = run_send_bench(gd, MAP, start_round=9, frames=260, ticks_per_frame=6, seed=21, schedule=sends,
                          on_frame=on_frame)
     assert not res["layout_errors"], res["layout_errors"]
     assert len(rbe) == res["emitted_waves"] and all(r > 0 for r in rbe)
