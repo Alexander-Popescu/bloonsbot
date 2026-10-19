@@ -1124,16 +1124,19 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             lives = m.lives
         cash = self._own_cash(obs)
         b = self.verdicts.buckets
+        # the opponent cash model's regime without its payout count (eco / banking): a switch drops both kinds, as it
+        # drops the kill gate's known failures and the threat skip
+        regime = self._regime_kind() if m is not None else ""
         return {KILL: kill_signature(obs, opp_lives=lives, opp_activations=acts, opp_cash=ocash, own_cash=cash,
                                      bloon_boost=self.cfg.power_names.bloon_boost, buckets=b,
-                                     opp_ready=opp_powers_key(m, obs.tick, b.ready_slack_s)),
+                                     opp_ready=opp_powers_key(m, obs.tick, b.ready_slack_s), regime=regime),
                 THREAT: threat_signature(obs, opp_activations=acts, opp_cash=ocash, opp_income=oinc, own_cash=cash,
                                          waves_seen=self.verdicts.waves_seen,
                                          policy_state=policy_key(self.reactions, obs.tick),
                                          tolerance=self._tolerance(obs), allowance=self._last_baseline_lost,
                                          buckets=b, need=cash_need(self.reactions, obs),
                                          opp_boost=opp_boost_key(m, obs.tick, self.cfg.power_names.bloon_boost,
-                                                                 b.ready_slack_s))}
+                                                                 b.ready_slack_s), regime=regime)}
 
     def _fork_params(self, obs: "Observation") -> Any:
         """The forks of this decision, built exactly as the thinks build theirs (``_kill_finder_think``,

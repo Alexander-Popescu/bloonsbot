@@ -152,7 +152,7 @@ def queue_key(sends: Iterable[Any] | None) -> tuple | None:
 
 def kill_signature(obs: "Observation", *, opp_lives: int | None, opp_activations: Sequence[tuple[int, str]],
                    opp_cash: float, own_cash: float, bloon_boost: str, buckets: Buckets,
-                   opp_ready: tuple | None = None) -> Signature:
+                   opp_ready: tuple | None = None, regime: str = "") -> Signature:
     """The dependency signature of a kill verdict (module docstring). ``opp_lives``: the HUD value (the belief's last
     seen one when hidden); ``opp_activations``: the opponent's power activations seen; ``opp_ready``: their powers'
     readiness (:func:`opp_powers_key`); ``opp_cash``: the cash model's estimate (``bounds.live_cash``, the defender's
@@ -161,6 +161,7 @@ def kill_signature(obs: "Observation", *, opp_lives: int | None, opp_activations
     hard = (("round", int(obs.round)), ("phase", str(obs.round_phase)),
             ("opp_board", board_key(obs.opponent_board.towers)), ("opp_lives", opp_lives),
             ("opp_powers", tuple((int(t), str(p)) for t, p in opp_activations)), ("opp_ready", opp_ready),
+            ("regime", str(regime)),
             ("opp_cash", log_bucket(opp_cash, buckets.opp_cash)),
             ("own_powers", powers_key(obs.me.powers, buckets.ready_slack_s, only_ready=(bloon_boost,))),
             ("opp_queue", queue_key(obs.opponent_board.incoming_sends)))
@@ -203,7 +204,7 @@ def opp_boost_key(belief: Any, tick: int, power: str, slack_s: float) -> tuple |
 def threat_signature(obs: "Observation", *, opp_activations: Sequence[tuple[int, str]], opp_cash: float,
                      opp_income: float, own_cash: float, waves_seen: int, policy_state: tuple, tolerance: int,
                      allowance: int, buckets: Buckets, need: float | None = None,
-                     opp_boost: tuple | None = None) -> Signature:
+                     opp_boost: tuple | None = None, regime: str = "") -> Signature:
     """The dependency signature of a threat verdict (module docstring). ``waves_seen``: opponent waves seen on our
     track so far (:meth:`VerdictCache.observe`); ``policy_state``: :func:`policy_key` of our reaction policy;
     ``need``: :func:`cash_need` of the armed set; ``opp_boost``: :func:`opp_boost_key`."""
@@ -211,7 +212,7 @@ def threat_signature(obs: "Observation", *, opp_activations: Sequence[tuple[int,
             ("own_board", board_key(obs.my_board.towers)), ("own_lives", obs.me.lives),
             ("own_powers", powers_key(obs.me.powers, buckets.ready_slack_s)),
             ("opp_powers", tuple((int(t), str(p)) for t, p in opp_activations)),
-            ("opp_boost", opp_boost),
+            ("opp_boost", opp_boost), ("regime", str(regime)),
             ("own_cash", own_cash_field(own_cash, need, buckets.own_cash)),
             ("waves", int(waves_seen)), ("own_queue", queue_key(obs.my_board.incoming_sends)),
             ("policy", tuple(policy_state)), ("tolerance", int(tolerance)), ("allowance", int(allowance)))

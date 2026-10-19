@@ -56,13 +56,13 @@ class _Cache:
     def __init__(self):
         self.vc = VerdictCache(gd=None, buckets=Buckets(), latency=6)
 
-    def sigs(self, obs, *, opp_cash=2000.0, acts=(), need=None, policy=()):
+    def sigs(self, obs, *, opp_cash=2000.0, acts=(), need=None, policy=(), regime="eco"):
         b = self.vc.buckets
         return {KILL: kill_signature(obs, opp_lives=obs.opponent.lives, opp_activations=acts, opp_cash=opp_cash,
-                                     own_cash=obs.me.cash, bloon_boost=BB, buckets=b),
+                                     own_cash=obs.me.cash, bloon_boost=BB, buckets=b, regime=regime),
                 THREAT: threat_signature(obs, opp_activations=acts, opp_cash=opp_cash, opp_income=500.0,
                                          own_cash=obs.me.cash, waves_seen=self.vc.waves_seen, policy_state=policy,
-                                         tolerance=5, allowance=0, buckets=b, need=need)}
+                                         tolerance=5, allowance=0, buckets=b, need=need, regime=regime)}
 
 
 def _plan(key, cost=500.0):
@@ -158,6 +158,15 @@ def test_power_use_drops_both():
     _fill(c, c.sigs(_obs()))
     c.vc.invalidate(c.sigs(_obs(), acts=((590, "TowerPower_TowerBoost"),)))  # theirs (a banner)
     assert _kinds(c) == []
+
+
+def test_cash_regime_switch_drops_both():
+    c = _Cache()
+    _fill(c, c.sigs(_obs(), regime="eco"))
+    assert c.vc.invalidate(c.sigs(_obs(tick=660), regime="eco")) == 0
+    c.vc.invalidate(c.sigs(_obs(tick=666), regime="banking"))  # the opponent stopped eco sends: banking
+    assert _kinds(c) == []
+    assert c.vc.stats["drops"][KILL] == {"regime": 2} and c.vc.stats["drops"][THREAT] == {"regime": 2}
 
 
 def test_defender_cash_matters_to_kills_only():
