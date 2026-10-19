@@ -53,3 +53,4 @@ See `research/README.md`.
 | [08_self_training.md](08_self_training.md) | Simulation practice environment, self-play, tuning, calibration |
 | [09_validation_and_milestones.md](09_validation_and_milestones.md) | Metrics and build order of the project |
 | [10_open_questions.md](10_open_questions.md) | Unknowns that block or shape the design |
+| [PLACEMENT_SIMSCORE_2026-10-19.md](PLACEMENT_SIMSCORE_2026-10-19.md) | Simulated-damage spot scorer v1 vs the opening book (ROADMAP D10) |
