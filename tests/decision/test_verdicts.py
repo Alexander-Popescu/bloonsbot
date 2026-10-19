@@ -317,7 +317,12 @@ def test_rush_event_preempts_the_loop(gd):
     assert any(t.tick == ev and t.kind == "threat" for t in p.thinks)
     assert sum(r.forks for r in p.verdicts.records if not r.event) > 0  # the loop runs on the other decisions
     loop = [s for _t, spent in p.cycle_log for s in spent if s[0] == "verdicts"]
-    assert loop and all(f <= p.scfg.tick_forks + 1 for _k, f, _x in loop)  # the budget (+ one completing fork)
+    # the budget, plus the rest of the last started task: a threat verdict over every start offset (DESIGN.md "Start
+    # offsets"), a kill verdict's no-reaction fork and its two robustness forks ("Defender model")
+    from bloonsim.decision.vulnfinder import parse_offsets
+
+    task = max(len(parse_offsets(p.scfg.threat_start_offsets)), 3)
+    assert loop and all(f <= p.scfg.tick_forks - 1 + task for _k, f, _x in loop), loop
 
 
 @pytest.mark.needs_game_data

@@ -229,9 +229,10 @@ arrived. Fixes: (a) the no-rush baseline runs to the longest plan horizon (a dea
 `find_kill`): from the first spawn on, every second, the defender spends its cash (income and pops included) on its
 cheapest legal upgrades (`reactions.sell_buy_actions(sell=False)`; exported state only when the cash reaches the
 cheapest upgrade). After the fixes no kill is sent in that match (`test_sent_kills_match_the_played_outcome`, slow:
-every sent robust kill must kill in the play when the match lasts past the fork's death tick). Open: the income
-model buys upgrades only (meta also places towers); the kill finder's verdicts against a building opponent need the
-replay check of D6.
+every sent robust kill must kill in the play when the match lasts past the fork's death tick). The income model
+now also places towers and buys the dearest upgrades, chosen by lookahead, after the dataset's p10 reaction delay
+("Verdicts robust to what the opponent controls", branch `dec-robust`); the kill finder's verdicts against a
+building opponent still need the replay check of D6.
 
 **Defender cash (I4).** The kill finder's defender is funded with the opponent's cash upper bound
 (`build_belief(consumer="kill")`: `model.cash_hi(opp_cash_margin, opp_cash_abs)` under every preset and regime);
@@ -949,9 +950,9 @@ than the fresh fork asks about. Measured from one state per B3 board (`sensitivi
 delays 6-36 ticks, no reaction, tolerance 15; `docs/decision/results/verdict_sensitivity.json`): 10 / 72, 10 / 72 and
 24 / 72 (plan, delay) verdicts differ from the delay-0 verdict on `base`, `rhs`, `farms`; at a 6-tick delay 0, 0 and
 4 of 12 plans. No signature short of the tick itself removes this; the loop bounds it by re-validating the verdicts
-the player reads every decision. The rule this suggests (not implemented here): judge a threat over a few start
-offsets (the opponent chooses the tick), so that "held" means held at every nearby start and the verdict becomes
-stable across decisions.
+the player reads every decision. The rule this suggests, judging a threat over a few start offsets (the opponent
+chooses the tick) so that "held" means held at every nearby start, is implemented in branch `dec-robust` ("Start
+offsets" below: the threat mismatch rate on the boards falls from 10-27 % to 0-11 %).
 
 **Measured** (`tools/bench_verdicts.py`, preset `anytime`; results in `docs/decision/results/verdict_cache_boards.json`
 and `verdict_cache_match.json`). Age = ticks from the state a verdict was computed or re-validated on to the decision
@@ -987,6 +988,112 @@ decisions). The fallback think found no robust kill the cache did not have; it f
 had not seen (the cache's verdicts were held or missing at those thinks: a new wave had just dropped them). Wall
 time of an `act` (reporting only): p50 51-85 ms, p90 220-405 ms on the boards, about the same on 8 workers (the
 per-decision overhead, belief clone, lattices and the periodic thinks, dominates two forks).
+
+### Verdicts robust to what the opponent controls (2026-10-19, branch `dec-robust`, roadmap B8 / B9)
+
+Two choices that belong to the opponent were fixed in the forks: when a rush starts (threat side: the verdict was a
+function of the start tick, "Cached vs fresh: the timing floor" above) and how the defender builds while our rush
+crosses (kill side: the frozen defender, and 40 of 52 bot kill orders in DIAG_BR_2026-10-19 cost br no life).
+
+**Start offsets** (`vulnfinder.find_vulnerabilities(start_offsets=)`, `SearchConfig.threat_start_offsets` = "0,6,18,36":
+the decision cadence and the measured sensitivity range). A fork that holds is re-forked with the plan started each
+offset later (`vulnfinder.shift_plan`: every absolute tick of the schedule moved, same key and cost; same reaction set,
+same policy copy, the allowance of the shifted horizon); the plan holds under that set only if every offset holds,
+and the worst run (a failing offset, else the hold losing the most lives) is its outcome (`ForkOutcome.offset`,
+`.offsets` = (offset, verdict, lives) per run). Budget rule: no offset fork after a break at offset 0, and the first
+failing offset ends the plan's offsets; each offset is one job (escalated on its own; on the pool the offsets of a
+hold are prefetched when its offset-0 record arrives). Phase 1 still gives every plan its offset-0 fork first: a
+plan's offsets run in phase 1 only when the forks and the mean fork's ticks owed to the later plans' offset-0 forks
+remain, else in phase 1b. Offsets the budget leaves unforked make the plan unjudged (`key [offsets]` in
+`VulnReport.unjudged`, `tried[...] = "held?"`), so the report is incomplete (status "unresolved", never safe); such
+an outcome is not seeded into the verdict cache. The fix search forks each failing plan at its worst offset. The
+event think's field plan (no sends: the waves are on the field) has no offsets. The verdict cache judges a threat
+task over the same offsets (`ForkParams.offsets`, a started task completes every offset) and the threat signature
+carries the offsets (hard field). `find_vulnerabilities` itself defaults to one start tick (`(0,)`): the planner's
+`checkpoint_check` calls it directly and its stored lines were searched with one tick (`test_bounds`'
+regression gate breaks at checkpoints 4 / 8 of Park with offsets); the SearchPlayer and `checkpoint_judge` pass the
+config. B3 is unchanged: the played match plays the plan at its own schedule, so the acceptance test compares the
+offset-0 fork, and the offset-18 fork equals a match whose sender starts 18 ticks later (`test_robust`).
+
+Budget cost (`tools/bench_robust.py boards`, one threat think, the attacker's 12-plan lattice at 1500 $, tolerance
+15; `docs/decision/results/robust_offsets.json`):
+
+| board | 24 forks / 60 000 ticks: one tick vs offsets | exhaustive: forks one tick vs offsets | verdicts changed (exhaustive) |
+|---|---|---|---|
+| base (r10) | safe (19 forks) vs unsafe, 9 unjudged (16 forks, ticks spent) | 19 vs 138 (86 offset forks) | 8 plans held -> broken |
+| rhs | unsafe (1 failing) vs unsafe, 9 unjudged | 19 vs 90 (50) | 2 held -> broken |
+| farms | unsafe (1) vs unresolved, 9 unjudged | 31 vs 92 (56) | 3 held -> broken |
+
+Holds at one start tick are often luck: on `base` 8 of the 12 plans held at offset 0 break at a later start (the
+`rhs` board's Red Hot Spikes hold of `6 x White+r`: held at 0, broken at 6-24, held at 36). An exhaustive offset think
+costs 3-7x the forks. At the old 24 forks most plans stay unjudged, and the counter-rush survive check never
+completed (`test_rush_reactions` counter tests), so the threat think's budgets are multiplied by
+`threat_offset_budget` (2.5: 60 forks / 150 000 ticks, and `checkpoint_vuln_forks` 8 -> 20) when offsets are on.
+
+Match (`tools/bench_robust.py match --workers 8`: search vs meta, Park, seed 1, to round 22; same file):
+
+| preset | result | threat thinks | forks / think mean (max) | think latency p50 / p95 / max | kill thinks: fragile / none, sent |
+|---|---|---|---|---|---|
+| one start tick, defender model off | **dead at round 19** | 100 | 13.9 (24) | 0.16 / 0.81 / 1.16 s | 8 / 116, 0 |
+| one start tick, defender model on | **dead at round 19** | 100 | 13.9 (24) | 0.12 / 0.55 / 0.73 s | 8 / 116, 0 |
+| default (offsets + defender model) | **150 lives at round 22** | 121 | 41.5 (60) | 0.65 / 2.05 / 2.46 s | 13 / 139, 0 |
+
+One match, so no win-rate claim; but with one start tick meta's round-19 rush kills a board the finder had judged
+held, and with the offsets the same seed reaches round 22 untouched. The cost is 3x the forks per threat think and
+4x its latency on 8 workers (p95 2 s): an offset think is no longer a 0.1 s decision; the anytime loop (and a larger
+pool) carries the per-tick reads. (The think latency of event thinks was mis-reported before this branch: a reused
+local `t0` made their `wall_s` a tick count; fixed in `player._vuln_think`.)
+
+Cache mismatch rate (`tools/bench_verdicts.py boards`, preset `anytime` vs `anytime,threat_start_offsets=0`, same
+code, in-process; `docs/decision/results/robust_verdict_cache.json`): threat verdicts that differ from a fresh fork
+13 / 122, 4 / 61, 0 / 35 on `base`, `rhs`, `farms` (11 %, 7 %, 0 %) against 19 / 88, 24 / 89, 7 / 71 with one start
+tick (22 %, 27 %, 10 %); all checked verdicts 9.8 / 3.1 / 0 % against 13.3 / 16.6 / 9.5 %. Re-validations at age 6
+flip 2 / 223, 5 / 235, 0 / 229 (one tick: 3 / 267, 10 / 236, 5 / 235). The loop's forks per decision rise from 2.0
+to 2.4-3.1 (max 5: a started task completes its offsets / robustness forks).
+
+**Defender model** (kill side; `killfinder.KillFinder(reaction_delay=, places=, defender_forks=,
+defender_towers=)`, `SearchConfig.kill_defender_places` / `kill_defender_forks` / `kill_defender_delay_q`):
+
+* *Income with placements.* From the defender's first reaction on, every second (`INCOME_TICKS`) its options are
+  "up" (the affordable upgrades, cheapest first: the rule before), "big" (the same cash on the dearest affordable
+  upgrades first: one big upgrade instead of many cheap tiers, DIAG_BR fix 4) and "place" (the cheapest useful tower
+  of its loadout, i.e. not eco and with a targeting range, at the first free book spot of that type, else the free
+  spot of best path coverage: `reactions.placement_candidates`, the "new tower at the best coverage spot" defence
+  candidate built from a state for either side; the rest of the cash on cheap upgrades). With two or more options the
+  defender chooses by a lookahead of one sub-fork per option (a clone of the fork, the option bought, the rest played
+  with the cheaper rule and no further lookahead): the option it survives with the fewest lives lost wins (ties: up,
+  big, place). The sub-forks are capped by `kill_defender_forks` (3 = one three-way choice) per reaction fork and
+  counted in the think's budget (`_Fork.subforks` / `sub_ticks`); later choices take the cheaper of an upgrade and a
+  placement. (The cap is per fork, not per think: forks run on parallel workers, a shared counter would depend on
+  completion order; a think runs one or two reaction forks per kill candidate.) A refused placement ends placements
+  in that fork.
+* *Robust* = the kill survives every robustness set (`KillFinder.robust_sets`): every available reaction together
+  (Tower Boost, Red Hot Spikes, sell-and-upgrade funded with the cash upper bound, the income model) **and** the income
+  model without the eco sell (the defender keeps its farms and builds from cash and income; the joint set's
+  sell-and-upgrade spends the cash on cheap tiers at the first reaction, so it does not dominate building). The
+  verdict cache's kill task runs the same sets.
+* *Fastest reaction delay.* The defender's reactions start `reaction_delay` ticks after the first rush spawn: the
+  replay dataset's `OpponentPriors.reaction_delay(kill_defender_delay_q)` (q = 0.1, the fastest plausible human),
+  else the hand-set quantiles of §7 (p10 72 ticks = 1.2 s, median 297, p90 905): `killfinder.defender_delay`. The
+  delay used is in every verdict record (`PlanVerdict.reaction_delay`, `kill_trace`), with the defender's placements
+  and lookahead choices (`PlanVerdict.defender`). Our own rush timing is ours: no offsets on the kill side. A direct
+  `find_kill` reacts at the first spawn (delay 0, stricter) unless told otherwise.
+* The defender's loadout comes from the Observation (its loadout when visible, else the tower types seen on its
+  board: `SearchPlayer._defender_model`). The model off (`kill_defender_places=0, kill_defender_forks=0,
+  kill_defender_delay_q=-1`) is exactly the rule before (one joint robustness set).
+
+Planted board (`test_robust`: Park r22 meta board, the defender with $3000 and a Super Monkey as its cheapest useful
+tower, a lone boosted BFB): robust with the model before and with placements but no lookahead (the cheaper rule never
+places a $1700 tower); **fragile** with the default model: the joint set still dies, the income set holds (lookahead
+`up` dies, `big` holds with 113 lives lost, `place` holds with 96 -> the Super Monkey is placed). Sent kills against
+the real defender (DIAG_BR fix 4; `tools/bench_robust.py`-style replays of the diag games on the current code with
+the model off, each robust kill think re-judged with the model on the same belief): games 0, 3, 5, 9, 12, 14, 25,
+32, 35 to round ~22-24 hold 7 robust kill thinks and 3 sent kills (games 3 and 12; br lost 0 lives within 60 s after
+each); the model calls all 7 thinks and all 3 sent kills **fragile** (the joint set itself now holds them: the
+reaction delay plus placements of the loadout's cheapest tower). The diag's game-3 tick-19075 state is not reached
+on the current code (the dec-fixes income reaction changed the bot's earlier play; the same plan is held there
+without reactions), so `test_diag_br_repro` is inverted on the replay's first sent robust kill instead. Park search
+vs meta to r22 (`test_sent_kills_match_the_played_outcome`): no kill sent, as before.
 
 ## 2. Modules
 
