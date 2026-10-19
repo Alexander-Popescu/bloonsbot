@@ -1023,3 +1023,115 @@ between threats), `search:off,planner=1` (the stored line alone), `search:defaul
 * One seed, player 0 only; deterministic matches, so per-line scores have no variance estimate (B5).
 * The ROADMAP gate on tuning applies: the economy (A2-A10) is unverified, so stored lines are provisional and must
   be searched again after A2-A10.
+
+## 9. Opponent cash model (2026-10-19, branch `dec-bound`)
+
+**Decision (user, 2026-10-19, authoritative).** "The cash thing can be more lenient, because the bot reacts in real
+time to a rush (upgrade / build towers / counter rush). Reasonable bounds that can be tuned through real matches
+against players." And: "more eco is generally preferable", "it's ok to leak some bloons early game to set up better
+later". So the planner, the checkpoint schedule and both finders stop judging against the opponent's worst case
+(the belief's upper bound projected two rounds ahead, 8.2) and use a reasonable estimate with explicit, named slack;
+a checkpoint breaks only on a death or a loss beyond a per-round lives table; and the planner's score ranks eco
+above lives lost within that table. Code: `decision/bounds.py`, parameters `decision/bounds.json` (loaded once, no
+`hash()`), tests `tests/decision/test_bounds.py`.
+
+### 9.1 The model (`bounds.OpponentCashModel`)
+
+`estimate(belief, end_tick=None, starts=None)` -> `CashEstimate(cash, income, lo, hi, preset, tick, parts)`: the
+cash the opponent is assumed to spend on a rush at `end_tick` (default: now), `lo` = the belief's lower bound now,
+`hi` = the worst case at `end_tick`, and the preset that produced it (recorded in every `Checkpoint.cash_model` and
+`CheckpointResult.cash_preset`). Presets in `bounds.json`:
+
+| Preset | Mode | What it returns | Used by |
+|---|---|---|---|
+| `worst_case` | `bound` | the belief's cash upper bound now; ahead: `checkpoints.opponent_bound_at` (`max_cash_bound`, eco at the best ratio, latest round start); live: x (1 + `opp_cash_margin`) + `opp_cash_abs` | the behaviour before 2026-10-19; presets `worst_case`, `legacy_kill`, `legacy_threat` |
+| `lenient` | `estimate` | see below | the default everywhere |
+| `exact_now` | `now` | the belief's cash upper bound now, never projected, no margin | what the 2026-10-18 lines were searched against (`bank_rounds` 0) |
+
+`lenient` (parameters and defaults; every one is a field of the preset):
+
+| Parameter | Default | Meaning | Why this default |
+|---|---|---|---|
+| `income_pos` | 0.5 | income estimate `i = income_lo + income_pos x (income_hi - income_lo)` | the income interval drifts both ways late (lo -> 0 from natural bloons seen as eco, hi 2x the truth on the_rift r25+); the midpoint is within 2x of the truth on every sampled board |
+| `rush_income_mult` | 4.0 | a banking opponent holds at most this many payouts of `i` (now and at any horizon) | the real-match prior (two Arena matches, 28 rushes): rush cost median 2.4x the sender's income; meta banks 2.0x for its r13 rush and 6.2x for r18; 4.0 is between the median and meta's largest bank until the user's recordings give a p75 (`from_priors`) |
+| `sends_seen_lower` | on | an eco send seen on our track caps the cash now at `i x (payouts since its earliest purchase + 1)` | an opponent still sending eco spends its income (park rounds 5-12: real cash 1-70 while the bound is 100-334) |
+| `bank_frac` | 0.6 | ahead of a checkpoint: plus `bank_frac x (i x payouts + visible bananas)` until then (the total again <= `rush_income_mult x i`) | the user's default; the prior's fit is median rush / payouts per round (2.4 / 7 = 0.34) |
+| `slack_frac` | 0.15 | x (1 + slack) on the estimate, then clipped to [cash_lo, worst case] | margin for a bank larger than the cap; never above the old bound |
+| `horizon_rounds` | 0 | the planner's adversary is judged at the checkpoint from the belief there (no bank window) | the bot sees a bank build up and reacts (the user's argument); 2 = the old default |
+| `powers` | `certain` | Bloon Boost counts from the latest ready time (surely off cooldown, uses left) instead of the earliest | the opponent's tracker is only known to a window; the bot sees the boost and reacts |
+| `reserve_cap_frac` | 0.5 | R(t) per checkpoint <= half the whole plan's cost | a reserve is for buying the next steps, not a bank |
+| `reserve_cap_rounds` | 1.0 | R(t) per checkpoint <= one round of our income (the round before the checkpoint, in payouts) | R(t) rises by one income per payout inside the window, so eco freezes for at most about one round |
+
+With a capped model the checkpoint schedule (`reserve_schedule(cash_model=)`) also keeps **no reserve for a checkpoint
+that not even the whole plan holds** (`Checkpoint.unheld`, status "unheld"; the player logs it and buys nothing for
+it): a reserve that cannot buy the hold only stops eco. Without a model (`cash_model=None`, `reserve_at` without
+one) everything is as before.
+
+Estimates on a played board (park, the stored line vs meta, `test_lenient_inside_the_interval_and_below_the_worst_case`
+prints them; meta vs meta in brackets from the diagnostic run): the estimate equals the belief's upper bound while
+that bound is small (r4 512, true 411) and cuts it when it is not (r18 vs meta: 3051 vs the bound 4628, true 3953 --
+meta's r18 bank is above the cap, the bot meets it with its reactions; the_rift r25, meta vs meta, from the
+interval: 4 x 676 x 1.15 = 3110 vs the bound 15819, true 330).
+Two rounds ahead the worst case reaches 3460 / 6431 / 12066 / 18444 at r4 / 8 / 13 / 18, the lenient model 1345 /
+2174 / 2937 / 3329.
+
+### 9.2 Where it is wired
+
+| Consumer | Before | Now |
+|---|---|---|
+| planner judge (`planner.checkpoint_check`, `play_trajectory`) | `cash_source="belief"`, `bank_rounds` 2 | `cash_source="model"`, `cash_preset="lenient"` (the bound of `estimate_at_round`; `worst_case` reproduces the old cash exactly, test); opponent plans with the preset's Bloon Boost rule |
+| checkpoint schedule (`checkpoints.reserve_schedule`, `reserve_at`) | `opponent_bound_at`, uncapped reserve, a plan that cannot hold reserves its whole cost | `cash_model=` the player's `SearchConfig.cash_bound` model: estimate, capped reserve, unheld checkpoints keep none |
+| vulnerability finder, live (`player._vuln_think`, `vulnfinder.opponent_plans`, `checkpoint_judge`) | `cash_hi(margin, abs)`, Bloon Boost at the earliest ready time, 10 % lives | `bounds.live_cash(model, cfg)` (the preset's estimate now), `boost=` the preset's rule, tolerance from the lives table (`bounds.vuln_tolerance`: the planner and the live player agree) |
+| kill finder's defender (`belief.build_belief`: the opponent's cash in the belief state, which sell-and-upgrade spends) | `cash_hi(margin, abs)` | `live_cash`: "fragile" now means a reaction saves them with the estimate plus slack, not with the upper bound |
+| `SearchConfig` | -- | `cash_bound` (preset name, default `lenient`; `worst_case` / `legacy_*` presets keep the bound), `leak_tolerance` (`table` / `frac`) |
+
+A preset name may carry overrides for tuning runs: `lenient:slack_frac=0.3:reserve_cap_rounds=none` (in
+`SearchConfig.cash_bound`, `EvalConfig.cash_preset`, `planner ... --cash-preset`). The decision code still reads only
+the Observation and the belief (the B4a audits pass); no engine change, goldens unchanged.
+
+### 9.3 Leak tolerance and the score
+
+`bounds.json` `leak_tolerance.lives` = `[[0, 35], [10, 15], [13, 5], [22, 0]]`: lives a rush may take at a checkpoint
+of that round (the last entry with from-round <= round; never `lives - 1`), the no-rush baseline's natural leaks on
+top. Generous before round 10 (an early leak that buys eco is fine), a few lives from round 13, nothing from round
+22 (a leak there is MOAB-class). The planner's judge (`EvalConfig.leak_tolerance="table"`) and the live
+vulnerability finder (`SearchConfig.leak_tolerance="table"`, `bounds.vuln_tolerance`) read the same table; `"frac"`
+keeps the old 10 % of lives.
+
+Score order (`LineEval.key`): broken checkpoints (a death or a loss beyond the table), their violation, **eco
+advantage at r13 / r22 / r30, then lives lost within the tolerance** (`lives_within`), then win rate. The
+coordinator's note asked for the generous early tolerance only "if the eco payoff is positive". A post-hoc re-check
+against a stricter tolerance is not exact: the vulnerability finder's armed reaction set depends on the tolerance
+(measured on park r4: with 35 lives it arms Tower Boost alone and loses 35, with 15 it arms Boost + Red Hot Spikes
+and loses 12), so the condition is carried by the score instead: a leak only pays when it buys eco, because eco
+ranks above `lives_within` and a line that leaks without an eco gain loses to one that does not.
+
+A side effect worth knowing: with a generous tolerance the live player arms fewer reactions (it accepts the leak and
+keeps the power for later).
+
+### 9.4 Fitting from real matches
+
+The model is tuned from the real-match dataset (section 7), not from the simulator's meta script:
+
+1. Record Assault / Boosts Only matches (`docs/ground_truth/RUNBOOK.md` §10), build the dataset
+   (`python tools/build_dataset.py`; output `game_data/datasets/real_matches/priors.json`).
+2. `python -m bloonsim.decision.bounds fit [--dataset DIR] [--group G]` prints the fit, `--write` stores it:
+   table `priors.json` -> group (default: the first `Assault/*` group) -> `rush_size.cost_over_income` (rush cost
+   over the sender's income at the rush, `dataset_tables.build_priors`). `rush_income_mult` = its p75 (a strong
+   rush), `bank_frac` = its median / `fit.round_payouts_ref` (7 payouts per round: the share of a round's income that
+   builds the median rush in one round), clipped to [0.1, 1]. `OpponentCashModel.from_priors(priors)` is the same in
+   code; `fit.source` records the dataset.
+3. `slack_frac` (manual until the dataset has enough rushes): the fraction of recorded rushes whose cost exceeds
+   `rush_income_mult x income_before x (1 + slack_frac)` (the `rushes` table has `cost`, `income_before`,
+   `cash_before`); aim for about 10 %.
+4. The lives table: the `rushes` table's lives before / after for rushes the defender survived (`held`) by round
+   bucket; the table should not be tighter than what strong humans accept.
+5. After a refit: re-run the planner search (8.3, same seeds) and B5.
+
+No dataset is built in this checkout yet (the three Arena traces are not Assault), so the defaults stand
+(`fit.source` says so); `test_from_priors_sets_the_parameters` runs on the dataset when present, else on a synthetic
+priors group of the documented shape.
+
+### 9.5 Planner results with the lenient default
+
+RESULTS_PLACEHOLDER

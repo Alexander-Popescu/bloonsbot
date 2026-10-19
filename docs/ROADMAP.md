@@ -228,6 +228,10 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   budget, recorded in `kill_trace`), and forks per decision and wall time per decision on the pool are recorded
   (DESIGN.md "Fork executor and budgets": kill think 0.19-0.46 s on 16 workers vs 0.53-1.96 s in-process on the four
   test boards). Shares the executor and the per-cycle budget with B9 (see B9's status).
+  Status 2026-10-19 (`dec-bound`): the opponent's sell-and-upgrade reaction spends the opponent cash model's
+  estimate (`decision/bounds.py`, `SearchConfig.cash_bound`, default `lenient`; DESIGN §9), not the belief's upper
+  bound: "fragile" = a reaction saves them with the estimate plus slack. `cash_bound="worst_case"` keeps the old
+  bound (tests run under both).
 - [ ] **B4b Belief rewrite** (subject widened; branch `dec-belief`; `belief.py`). Opponent cash as an interval from
   the exact income model (payout ticks, eco, farms, banks and interest, village discounts), tightened by observed
   spending (towers, upgrades, sells) and inferred sends (bloons appearing on our track); powers and cooldowns from
@@ -273,6 +277,12 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   base transfer 40-53 KB, ~2 ms each way; a SearchPlayer-vs-meta match to round 20 is identical with the pool on and
   off, threat think p50 0.31 -> 0.13 s, p95 2.58 -> 0.78 s. Open for B8 / B9: the design-of-record cadence (every 0.1 s)
   needs an anytime search that reuses verdicts across ticks; the shared cycle budget is off by default (no cap).
+  Status 2026-10-19 (`dec-bound`, user decision: lenient, tunable bounds because the bot reacts in real time): the
+  opponent's plans are enumerated against the cash model's estimate (`bounds.live_cash`, preset `lenient`; Bloon
+  Boost only once surely off cooldown) instead of the upper bound x 1.1 + 100, and the tolerance is the per-round
+  lives table of `decision/bounds.json` (35 lives before round 10, 15 to 12, 5 to 21, 0 from 22; `SearchConfig.
+  leak_tolerance="table"`), the same table the planner's judge reads. The 10 % rule stays as `leak_tolerance="frac"`
+  (legacy presets). Tuning from real matches: FEATURE_QUEUE §4.
 - [ ] **B2 Reserve schedule per checkpoint** (subject widened; branch `dec-belief`; `checkpoints.py`
   `reserve_schedule`). The opponent can bank until calendar round r; R(t) is the cash (or defence) the bot must have
   at t so that each checkpoint's best affordable rush is held. Built on `analysis/eco.py` `max_cash_at` (line 369)

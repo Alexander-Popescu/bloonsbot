@@ -62,3 +62,19 @@ A small, always-on status table in a screen corner showing the bot's live analys
 - Show it in the simulator UI and in the live-play overlay. Keep it small and readable; colour rows by urgency.
 - Data should come from what the bot actually computed (no extra simulation just for the table), with timestamps
   so stale analysis is visible.
+
+## 4. Tune bounds.json from real matches (user recordings)
+
+User decision 2026-10-19: the opponent cash bound is a reasonable estimate with named slack, "tuned through real
+matches against players" (`docs/decision/DESIGN.md` §9 "Opponent cash model"). Every tunable is in
+`bloonsim/decision/bounds.json`: the `lenient` preset (`rush_income_mult`, `bank_frac`, `slack_frac`, `income_pos`,
+`sends_seen_lower`, `powers`, `reserve_cap_frac`, `reserve_cap_rounds`) and the per-round `leak_tolerance` table.
+
+- Record Assault / Boosts Only matches against strong players (`docs/ground_truth/RUNBOOK.md` §10), build the
+  dataset (`python tools/build_dataset.py`), then `python -m bloonsim.decision.bounds fit` (prints the fit) and
+  `... fit --write` (writes `rush_income_mult` = p75 and `bank_frac` = median / 7 of the rushes' cost over the
+  sender's income into `bounds.json`; `fit.source` records the dataset).
+- With more matches: check `slack_frac` against how often a recorded rush cost more than the model's estimate at the
+  rush's round start (DESIGN §9 "Fitting"), and the leak table against the lives humans lose to rushes they survive.
+- After a refit: re-run the planner search (DESIGN §8.3) and the B5 evaluation; the stored lines are only as good as
+  these numbers.
