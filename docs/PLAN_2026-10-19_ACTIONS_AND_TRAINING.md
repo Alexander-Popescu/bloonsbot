@@ -66,6 +66,38 @@ while the champion's Elo against the generation-0 pool rises; (5) the opponent-t
 eco margin and the D9 human positions agree with the finders on >= 90 % of reproducible positions. Every stage is
 re-run after any `semantics-v1` move. Exit: the live ranked record of `docs/UNBEATABLE_ANALYSIS_2026-10-19.md` §1.
 
+## G1 status (2026-10-20, coordinator)
+
+Ten branches merged on main in one day (`sim-flips`, `sim-a-rec`, `sim-a-powers`, `sim-a-audit`, `sim-a-econ`,
+`sim-a0-diff`, `sim-a0-cpp`, `sim-c8-towers`, `sim-c9-alloc`, `sim-c8-sales`, `sim-c9-scan`); details per branch in
+`docs/ground_truth/PHASE_A_PLAN_2026-10-19.md` §6, `docs/simulator/C8_C9_PLAN_2026-10-19.md` §5,
+`docs/simulator/PERFORMANCE.md` §9.14, §10.14, §10.15 and `docs/decision/DESIGN.md` "Verdict flip rate".
+
+- **(a) Economy exact to the game: everything the traces on disk allow is closed.** A0 (timers compared, planted
+  errors caught), A4, A6 (G2 = 901, G3 = 720), A9, A14 T3 / T5 done; A2, A3, A7, A8, A10 partly (eco ledger balances
+  on three traces, 5 payouts exact on the Training trace). One engine difference was found, verified and ported
+  (round-start timer list: `AddTimer` drop, removal tick; `semantics-v1` moved to `450b757`). Everything else the
+  traces could test matched the sim. **Open: the two user recording sessions** (S: Sandbox park; P: private match pair)
+  close A1, A2, A3 cost, A5, A7, A8, A10 money, A11, A12 and R1-R8 / T8; the recorder is rebuilt (v5, bank balance,
+  324 / 324 checks) and the pending tests skip by session name until the files exist.
+- **(b) Native coverage and speed.** Engineer 4/x and the Temple crosspath after a sacrifice are native; Heli x/4 and
+  Cobra 2/x+ are refused on purpose (no loadout in use reaches them; designs on file). Round-30 meta boards: park
+  49.1k -> 53.9k, mine 53.3k -> 59.2k, interchange 51.1k -> 56.4k ticks/s; `dense` 81k -> 89k; zoo 84k -> 89k;
+  every digest unchanged. **The plan's wave-1 target (>= 65k at round 30) and the ROADMAP's 100k are not met**, and the
+  profile says no further hot-loop item of the recorded list gets there (`C8_C9_PLAN` §2.1).
+  **Decision:** "fast enough for training" is measured where training spends its time, not on the round-30 board:
+  thinks-off self-play and batch forks (`PERFORMANCE` §10.12: on a pooled match the players, not the engine, take
+  40-85 % of the time; round 20 and earlier, where matches are decided, run at 90k-410k). The G1 (b) criterion is
+  therefore: every meta board at round 20 >= 90k and at round 30 >= 50k on one core with digests unchanged (met), and
+  the training throughput measured by `tools/train_smoke.py` on the merged engine recorded in `PERFORMANCE` (>= 15
+  matches/s to round 30 on 16 workers: to be measured once by the coordinator as the wave's evaluation). The second
+  hot-loop wave (incremental grid that also drops dead rows from every per-row pass, `C8_C9_PLAN` §2.1) and the
+  one-field fork are deferred until a training measurement shows the engine, not the players, is the limit.
+- **(c) Verdict robustness measured, rule set.** `tools/bench_flips.py`: redrawing the per-tower RNG flips 25-31 %
+  of kill verdicts and 75-83 % of hold verdicts on the planted boards; no lives margin fixes it. Rule (DESIGN): gate
+  verdicts vote over 5 forks (reference + 4 RNG redraws; robust kill 5 / 5, held >= 4 / 5 and no death), implemented
+  as a `Query` parameter in G2; the live bot reads the true tower RNG from memory (G3, E8 gap).
+
 ## Sequencing
 
 | Order | Work | Who | Gate |

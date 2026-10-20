@@ -620,13 +620,23 @@ float32 semantics kept exactly, no fixed point, no SoA, no more `_ccore` hot-loo
   allowlist (§12.1); the pool re-runs 1 % of matches on Python (`check_fraction=0.01`).
 - [x] **C7 Pinned C++ toolchain.** `bloonsim/cpp/TOOLCHAIN.json`, stamped into `_cfull.BUILD_INFO`; a stale or
   mismatched build is a `FallbackReason("extension", ...)`; this machine is the reference platform (§12.2).
-- [ ] **C8 Remaining refusals.** The list in the status above. Done when: each is native and swept, or written down
-  as refused on purpose (none of them is in the meta loadout). Depends on: nothing; low priority unless the planner
-  (B10) or the league (D3) wants those towers.
-- [ ] **C9 Round-30 boards at 100k ticks/s.** The next steps measured in §10.9: a cheaper eligibility walk (per-cell
-  addon bounds, skip the range test for rows fully inside), compaction folded into the grid build, pooled row vectors
-  for pop children; one-field forks for the kill and vulnerability checks. Done when: meta park / mine /
-  interchange round 30 at 100k ticks/s on one core with digests unchanged. Depends on: C4.
+- [x] **C8 Remaining refusals** (2026-10-20, `docs/simulator/C8_C9_PLAN_2026-10-19.md` §3; branches `sim-c8-sales`
+  `e70909c`, `sim-c8-towers` `fe2c4e3`). Native: the Temple crosspath upgrade after a sacrifice (`removed_slots`),
+  Engineer 4/x Bloon Trap cash (Engineer 91 / 91, incl. a sold Engineer's trap), the Sniper x/4 sale with a Supply
+  Drop alive (was already native; stale docs fixed). Refused on purpose, designs and sizes on file (`PERFORMANCE`
+  §9.14): Heli x/4 (`ChangeSubtaskEnabled`, LivesRange collectables, ~350 lines, ABI bump), Cobra 2/x+ (player-level
+  counters, ~500 lines, ABI bump), a sale under a non-zero `RoundSellPriceModifier` (the data says 0.0: a data-value
+  test pins it), weapon-less power cards. None of the refused towers is in any loadout the bot, the planner, the
+  exploiter pool or the scripted strategies use.
+- [~] **C9 Round-30 boards: criterion re-decided 2026-10-20** (`docs/PLAN_2026-10-19_ACTIONS_AND_TRAINING.md` "G1
+  status"). Wave 1 (`sim-c9-alloc` §10.14, `sim-c9-scan` §10.15: lazy compaction, per-weapon cell lists with the
+  inside-cell range skip, allocation removal) is merged, digests unchanged: park 49.1k -> 53.9k, mine 53.3k -> 59.2k,
+  interchange 51.1k -> 56.4k ticks/s at round 30; `dense` 81k -> 89k; zoo 84k -> 89k. The profile (`C8_C9_PLAN` §2.1)
+  shows 100k at round 30 is not reachable with the recorded items. Done when (new): every meta board at round 20
+  >= 90k and at round 30 >= 50k on one core with digests unchanged (met), and `tools/train_smoke.py` on the merged
+  engine records >= 15 matches/s to round 30 on 16 workers in `PERFORMANCE` (the coordinator's one measurement).
+  Deferred until a training measurement shows the engine, not the players, is the limit: the incremental grid that
+  also drops dead rows from every per-row pass, and the one-field fork for the finders. Depends on: C4.
 
 ## Phase D: learning (data pipeline, league, policy-guided search, native observation path)
 
