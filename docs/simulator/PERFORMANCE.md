@@ -616,7 +616,13 @@ upgrade-set target mode on a tower with TowerModifier tasks); an upgrade to such
 (Super 4/x Temple, Village 4/x, ...); an upgrade naming an unknown id after a
 placement in the same tick; a sale under RoundSellPriceModifier, whose GoneTower a status / status-applying projectile
 reads (a sale of a tower with pending RandomFire tasks is native since package 3: `ColTask::user_tower`, §9.8); an
-upgrade of a tower with `removed_slots` (package 3); non-int / non-str arguments. SetCursor, the Sandbox / spectator
+upgrade of a tower with `removed_slots` (package 3; **native since C8-1**, branch `sim-c8-sales`: `apply_upgrade`
+keeps the listed slots None as `towers._sync_weapons` does, zoo `temple_crosspath`); non-int / non-str arguments.
+**Refused on purpose (C8-3):** a sale under a non-zero RoundSellPriceModifier: `engine/towers.py:sell_value` raises
+`NotImplementedError` for it, so `tower_actions_precheck` sends the tick to Python to let the reference raise. The game
+data has `rules.round_sell_price_modifier = 0.0` (`sell_price_modifier` 0.8), so the branch is dead under the data the
+bot plays; `tests/fast/test_actions_native.py::test_round_sell_price_modifier_is_zero_in_the_data` fails if a data
+update changes it. (The GoneTower part of this sentence is native since package 6+, §9.13.) SetCursor, the Sandbox / spectator
 actions, Overclock (tap / pick, package 7) and flight commands (package 6) stay on Python. [pkg6] SetCursor, the
 flight commands and the placement, upgrade and sale of Ace / Heli are native since package 6 (9.6).
 
@@ -892,7 +898,7 @@ modelled), the Cobra tasks BloonAdjustment / BoostReducer / PlayerDamage (player
 and the PlayerDamage network message: Cobra compiles 5 / 91), TransferGame / RedeployTower (`binary_only`), Engineer
 4/x (the Bloon Trap's RBEProjectile > Collectable rbe_money: package 5 / 2), a BloonSpawnedEvent child other than a
 StatusEffect (none in the data), an upgrade of a tower with `removed_slots` (a Temple's crosspath after the
-sacrifice) and an upgrade to a Temple near status towers (above) run their tick on Python. A sold Spike Factory's spikes (GoneTower on status projectiles) stay on Python
+sacrifice; native since C8-1, §9.5) and an upgrade to a Temple near status towers (above) run their tick on Python. A sold Spike Factory's spikes (GoneTower on status projectiles) stay on Python
 until they expire (package 1's support check).
 
 **Verification.** `tools/diff_engines.py --strict --every 1 --native-towers all`: zoos `tasks_timers` (Tack 2/4,
@@ -1209,11 +1215,18 @@ B-25, B-161, B-162, B-165 marked `[pkg6+]` in `cpp_resync_b.md`; `_cfull` ABI 21
 `6+` (LaunchAircraft, aircraft RedeployTower) are gone.
 
 **Still on Python / refused.** Apprentice ChainTasks 71, Heli x/4 `aircraft: task:ChangeSubtaskEnabled` 21 (then its
-LivesRange collectables), Ace aircraft TimerFire 86: package 3. A pending RandomFire that would take a removed tower or
-plane as its `user_tower` is not carried natively, so that tick runs on Python: the sale of a RandomFire tower or one
-with a live RandomFire (`tower_actions_precheck`; CI label "SellTower (RoundSellPriceModifier, or a pending RandomFire
-of the tower or its aircraft)"), a Sniper x/4 sale with its Supply Drop alive (`air_action_native`), and a Supply Drop
-that may be removed this tick with a RandomFire pending or a weapon winding up (`air_tick_native`).
+LivesRange collectables), Ace aircraft TimerFire 86: package 3. [C8-2, 2026-10-19: the rest of this paragraph as first
+written is stale.] At the merge a pending RandomFire that would take a removed tower or plane as its `user_tower` was
+not carried natively; since the package 3 / `cpp-air2` merges it is (`ColTask::user_tower`, one shared `Tower` copy,
+and the shared `Bloons::gone` entry in `fs_actions.cpp remove_tower`; `cpp_resync_b.md` B-11 records the drop of
+`air_tick_native` and of the RandomFire part of `air_action_native`). The sale of a RandomFire tower or one with a live
+RandomFire, a Sniper x/4 sale with its Supply Drop alive, and a Supply Drop removed with a RandomFire pending are all
+native: `tests/fast/test_aircraft_launched.py::test_supply_drop_sale_with_pending_randomfire` (300 ticks after the
+sale, digest-equal every tick, zero Python ticks, the plane observed as `user_tower`) and `test_tasks_native.py` (farm
+sales with pending RandomFires). What is left of the sale refusal: a non-zero RoundSellPriceModifier (refused on
+purpose, dead under the data, §9.5) and `air_action_native`'s / `bridge.due_action_reason`'s residual test for a child
+that is neither a flying list aircraft nor a sub-tower (no data produces one; kept because it names a real gap if the
+data changes). CI label: "SellTower (RoundSellPriceModifier, or a child the C++ engine does not carry)".
 
 **Verification.** `tools/diff_engines.py --strict --every 1`, all ticks native, no divergence: zoos `phoenix` 1800,
 `supply_drop` 1200, `carrier` 1800, `air_sale` 900. `tests/fast/test_aircraft_launched.py` (11 fast, 3 slow: each

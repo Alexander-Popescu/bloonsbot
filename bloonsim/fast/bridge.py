@@ -715,10 +715,9 @@ def due_action_reason(ms: "MatchState", gd: "GameData") -> FallbackReason:
                     return FallbackReason("action", "UpgradeTower of an unknown tower id in a tick with a placement on "
                                                     "that field (it may name the tower placed first)")
                 continue  # [sweep] rejected natively (no_such_tower)
-            if "removed_slots" in t.flags:
-                return FallbackReason("action", "UpgradeTower of a Temple whose sacrifice removed weapon slots")
             if not _upgrade_refused(gd, t, sa.action.path):
-                # [package 6+] a Temple's sacrifice of status-applying towers is native (shared GoneTower)
+                # [package 6+] a Temple's sacrifice of status-applying towers is native (shared GoneTower); [C8-1] so is
+                # the upgrade of a Temple whose sacrifice removed weapon slots (flags["removed_slots"] kept None)
                 continue  # [sweep] a legal upgrade to a native spec, or an illegal one (rejected natively)
             return FallbackReason("action", "UpgradeTower (the upgraded spec does not compile or its lifecycle is not "
                                             "native)")
