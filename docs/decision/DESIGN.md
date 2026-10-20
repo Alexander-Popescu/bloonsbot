@@ -1316,6 +1316,27 @@ Open questions:
 * Only planted Park boards (r8-r22); other maps and the late game (r25+) are not measured. 12-16 plans per board,
   8 seeds: the flip rates have wide intervals (one plan = 6-8 points).
 
+**Coordinator decision (2026-10-19, goal G1 (c) of `docs/PLAN_2026-10-19_ACTIONS_AND_TRAINING.md`).** The rule that
+follows from these numbers:
+
+1. A **gate verdict** (a robust kill that is sent, a hold that is accepted, a fix that is bought because it holds) is
+   a vote over K = 5 forks of the same question: the reference fork plus 4 RNG redraws (`perturb_rng`), run as
+   parallel jobs like the start offsets and counted in the budget on consumption. *Robust kill* = kill in 5 of 5 (a
+   kill that fails in any sample is fragile). *Held* = within the tolerance in at least 4 of 5 and no death in any.
+   Anything else is *unresolved* and escalates as today. Verdicts that only order or prune (lattice order, the verdict
+   cache's soft re-validation, the planner's mutation screening) keep the single reference fork.
+2. The vote costs K - 1 extra forks only for candidates that passed the reference fork, so the kill side pays it on
+   the few kills found and the hold side on the armed set. It is implemented in the G2 action layer as a `Query`
+   parameter (`rng_samples`, default 1 until the wave's one evaluation measures the latency; the pool preset sets 5),
+   not in the G1 wave; the B3 acceptance (fork == played match) keeps holding because the played match is the reference
+   sample.
+3. **Live play reads the true RNG.** The memory observer is to export each tower's `rng_state` and the match-level
+   `MatchState.rng` fields from the client (the recorder layout knows the tower objects), so the live fork starts from
+   the game's own draws; with that, the seed side of the vote covers only the draws the model misses (opponent
+   actions, latency ticks). Added to the E8 recorder gaps (goal G3). Until then, the live player runs the vote.
+4. `tools/bench_flips.py` is the regression metric for this rule: its two result files are the baseline; a finder
+   change that moves the majority share on the B3 boards is reported with its numbers (`docs/AGENT_RULES.md` §2).
+
 ### Per-decision overhead (2026-10-19, branch `dec-overhead`)
 
 Where a decision's wall goes (`tools/bench_verdicts.py` boards, preset `anytime`, in-process; (a) Python outside
