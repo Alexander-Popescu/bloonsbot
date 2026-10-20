@@ -13,6 +13,7 @@ def test_is_spectating_reads_the_match_record():
     assert not D.is_spectating(SimpleNamespace(match=None))
 
 
-def test_spectator_ignore_is_only_the_power_lock():
-    assert D.SPECTATOR_IGNORE == ("player.global_cd",)
+def test_spectator_ignore_is_the_power_lock_and_the_timers():
+    # [a0] a mirror's round-start timers are the host's messages converted by latency (diff.SPECTATOR_IGNORE)
+    assert D.SPECTATOR_IGNORE == ("player.global_cd", "timers")
     assert "player.global_cd" not in D.SANDBOX_IGNORE

@@ -25,7 +25,10 @@ How it works
 4. The first frame with a difference is reported with every differing field of that frame (up to ``--show``),
    plus sim-rejected actions and unimplemented features reached before it (often the real cause).
 5. Not compared by default: in Sandbox ``SANDBOX_IGNORE``; in a spectating trace (``match.spectating``, both fields
-   mirrors) ``SPECTATOR_IGNORE`` (``player.global_cd``; ``--keep-spectator-fields`` compares it). Both are noted.
+   mirrors) ``SPECTATOR_IGNORE`` (``player.global_cd``, ``timers``; ``--keep-spectator-fields`` compares them). Both
+   are noted. [a0] Every report notes which Battles-layer paths were compared (:func:`battles_layer_note`: cash,
+   income, income timer, lives, round, round-start ``timers``, power trackers, sent queue); the sim runs with
+   ``UnknownsConfig.round_timer_list = "game"`` so its timer list is the game's (``match.rounds``).
 6. [spectator] A spectating trace runs with ``MatchConfig.spectator`` (``--no-spectator`` turns it off): round
    starts, tower reseeds and lives are inputs derived from the trace (``HostStartRound``, ``HostRoundScheduled``,
    ``SetLives``; :func:`bloonsim.trace.inputs.derive_actions`) instead of the host scheduler, the round-start reseed
@@ -38,6 +41,8 @@ How it works
    plus ``heli_gap_plan`` instead); the report notes whether aircraft are compared (:func:`aircraft_note`).
 7. ``--ignore-label 'LABELGLOB::PATHGLOB'`` drops a field only on entities whose label matches; ``--scan`` runs to the
    end and lists the first occurrence of every distinct (slot, field, entity types) difference.
+8. [a0] ``--ignore 's1:player.*'`` (``s<N>:<glob>``) ignores a path on slot N only (:func:`split_ignore`), e.g. the CPU
+   side of a Training/Practice trace, whose controller and rounds the sim does not model.
 Exit code: 0 = no divergence, 1 = divergence, 2 = usage / input error.
 """
 
@@ -282,12 +287,70 @@ def sim_round_start_tick(config: "MatchConfig", gd: "GameData", limit: int = 60 
     return None
 
 
-#: [sandbox] paths not compared in a Sandbox diff (see ``MatchConfig.sandbox``)
-SANDBOX_IGNORE: tuple[str, ...] = ("player.cash", "player.income", "powers")
+#: [sandbox] paths not compared in a Sandbox diff (see ``MatchConfig.sandbox``). [a0] ``timers``: an offline Sandbox
+#: game never calls StartGame (no ``CGameScreen`` round timers are recorded) while the sim's HUD start
+#: (``match.rounds.sandbox_start_round``) and any recorded timer input would list one
+SANDBOX_IGNORE: tuple[str, ...] = ("player.cash", "player.income", "powers", "timers")
 #: paths not compared by default when the trace was recorded spectating (both fields are mirrors): a mirror never
 #: sets the global power lock (profile+0x240/+0x248 is set by ``CPowerButton::UsePower`` on the user's own profile
-#: only), so the real value stays 0.0 through every power use (Battles TV trace btdb_20261017_164552, tick 182)
-SPECTATOR_IGNORE: tuple[str, ...] = ("player.global_cd",)
+#: only), so the real value stays 0.0 through every power use (Battles TV trace btdb_20261017_164552, tick 182).
+#: [a0] ``timers``: a spectator's timers are the host's ``SHostStartingARound`` messages converted by latency
+#: (``max(0.0001, hostTime - myGameTime)``, ES §2.4; mine trace: 22.525 for 22.675, 4.4 for 4.5), while the spectator
+#: config has no scheduler (its ``HostStartRound`` adds a ``recorded`` timer that fires at once,
+#: ``match.rounds.spectator_round_timer``)
+SPECTATOR_IGNORE: tuple[str, ...] = ("player.global_cd", "timers")
+
+#: [a0] ``UnknownsConfig.round_timer_list`` of the configs :func:`main` builds: the game's timer list
+GAME_TIMER_LIST = "game"
+
+#: [a0] the Battles-layer (economy and round flow) paths of the canonical view, as :func:`battles_layer_note` lists
+#: them (ROADMAP A0: the diff says which of them it compared)
+BATTLES_LAYER: tuple[str, ...] = ("player.cash", "player.income", "player.income_mult", "player.income_timer",
+                                  "player.lives", "player.global_cd", "round.round", "round.active", "round.window",
+                                  "timers", "powers", "sent_queue")
+
+#: [a0] a slot-qualified ``--ignore`` pattern: ``s1:player.cash`` ignores ``player.cash`` on slot 1 only
+_SLOT_PATTERN = re.compile(r"^s(\d+):(.+)$")
+
+
+def split_ignore(ignore: Sequence[str]) -> tuple[list[str], dict[int, list[str]]]:
+    """[a0] ``(global patterns, {slot: patterns})``: ``s<N>:<glob>`` applies to slot N only (``--ignore
+    's1:player.*'`` for the CPU side of a Practice trace); every other pattern applies to both slots."""
+    glob: list[str] = []
+    per: dict[int, list[str]] = {}
+    for p in ignore:
+        m = _SLOT_PATTERN.match(p)
+        if m:
+            per.setdefault(int(m.group(1)), []).append(m.group(2))
+        else:
+            glob.append(p)
+    return glob, per
+
+
+def ignore_for_slot(ignore: Sequence[str], slot: int) -> list[str]:
+    """[a0] The patterns that apply to ``slot``: the global ones plus its slot-qualified ones (prefix removed)."""
+    glob, per = split_ignore(ignore)
+    return glob + per.get(slot, [])
+
+
+def battles_layer_note(ignore: Sequence[str]) -> str:
+    """[a0] Which Battles-layer paths (:data:`BATTLES_LAYER`) a diff with ``ignore`` compares, e.g. ``battles layer
+    compared: player.cash ... timers powers sent_queue; not compared: ...; slot 1 not compared: ...``. A path counts
+    as not compared when an ignore pattern covers it or one of its parents (``trace.view.ignored``); a pattern on a
+    sub-field (``timers.*.elapsed``) leaves the path listed as compared."""
+    from bloonsim.trace.view import ignored
+
+    glob, per = split_ignore(ignore)
+    compared = [p for p in BATTLES_LAYER if not ignored(p, glob)]
+    skipped = [p for p in BATTLES_LAYER if ignored(p, glob)]
+    out = "battles layer compared: " + (" ".join(compared) if compared else "none")
+    if skipped:
+        out += "; not compared: " + " ".join(skipped)
+    for s in sorted(per):
+        only = [p for p in compared if ignored(p, per[s])]
+        if only:
+            out += f"; slot {s} not compared: " + " ".join(only)
+    return out
 
 
 #: [spectator] printed when a spectating trace runs with ``MatchConfig.spectator`` (the default for such traces)
@@ -400,7 +463,8 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
     match, rr = _new_match(config, gd, tower_ref, [a for a in actions if a.late], [a for a in actions if a.rng_after])
     ms = match.state
     ex = SimExporter(gd, dead=match.phase_overrides[Phase.CLEAN_TARGETS])
-    rep = DiffReport(diverged=False, offset=offset, notes=list(notes))
+    rep = DiffReport(diverged=False, offset=offset, notes=list(notes) + [battles_layer_note(ignore)])
+    slot_ignore = {s: ignore_for_slot(ignore, s) for s in (0, 1)}  # [a0] ``s<N>:`` patterns apply to slot N only
     queue = sorted((a for a in actions if not a.late), key=lambda a: a.tick)
     qi = 0
     seen_towers: list[set[int]] = [set(), set()]
@@ -446,7 +510,9 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
             real_v = canonical(by_slot[s], nm, xform)
             sim_v = canonical(sims[s], simnames, sim_xform)
             rep.frames_compared += 1
-            diffs = [d for d in compare(real_v, sim_v, tol=tol, ignore=ignore)
+            if s not in slot_ignore:
+                slot_ignore[s] = ignore_for_slot(ignore, s)
+            diffs = [d for d in compare(real_v, sim_v, tol=tol, ignore=slot_ignore[s])
                      if not any(fnmatch.fnmatchcase(d.label or "", lg) and fnmatch.fnmatchcase(d.generic, pg)
                                 for lg, pg in label_ignore)]
             if diffs and not rep.diverged:
@@ -476,7 +542,7 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
 def diff_traces(a: Trace, b: Trace, *, offset: int = 0, tol: float = 0.0, ignore: Sequence[str] = (),
                 xform: Xform | None = None) -> DiffReport:
     """Trace vs trace: frame tick t of ``a`` against tick ``t - offset`` of ``b``."""
-    rep = DiffReport(diverged=False, offset=offset, notes=[aircraft_note(a, b)])
+    rep = DiffReport(diverged=False, offset=offset, notes=[aircraft_note(a, b), battles_layer_note(ignore)])
     bi = group_ticks(b.frames())
     buf: dict[int, dict[int, Frame]] = {}
     for t, by_slot in group_ticks(a.frames()):
@@ -498,7 +564,7 @@ def diff_traces(a: Trace, b: Trace, *, offset: int = 0, tol: float = 0.0, ignore
         rep.last_tick = t
         for s in sorted(set(by_slot) & set(other)):
             diffs = list(compare(canonical(by_slot[s], Names.of_trace(a), xform),
-                                 canonical(other[s], Names.of_trace(b)), tol=tol, ignore=ignore))
+                                 canonical(other[s], Names.of_trace(b)), tol=tol, ignore=ignore_for_slot(ignore, s)))
             rep.frames_compared += 1
             if diffs:
                 rep.diverged, rep.tick, rep.sim_tick, rep.slot, rep.differences = True, t, want, s, diffs
@@ -614,6 +680,20 @@ def _split(s: str | None) -> list[str] | None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """The command line (module docstring). Exit code 0 = no divergence, 1 = divergence, 2 = usage / input error."""
+    return _main(argv)[0]
+
+
+def run(argv: Sequence[str]) -> DiffReport:
+    """[a0] :func:`main` for tests: the same arguments, the report printed as by the command line and returned
+    (``--info`` / ``--derive-only`` / usage errors raise ``ValueError``)."""
+    code, rep = _main(argv)
+    if rep is None:
+        raise ValueError(f"bloonsim.trace.diff {list(argv)!r}: no report (exit code {code})")
+    return rep
+
+
+def _main(argv: Sequence[str] | None = None) -> tuple[int, DiffReport | None]:
     ap = argparse.ArgumentParser(prog="bloonsim.trace.diff", description=__doc__.split("\n")[0])
     ap.add_argument("trace")
     ap.add_argument("--against", help="compare with a second trace instead of the simulator")
@@ -632,7 +712,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--send-latency-ticks", type=int, default=1)
     ap.add_argument("--tick-offset", default="auto")
     ap.add_argument("--tol", type=float, default=1e-5, help="relative tolerance for floats (0 = exact)")
-    ap.add_argument("--ignore", action="append", default=[], help="glob on generic paths, e.g. 'bloons.*.popped'")
+    ap.add_argument("--ignore", action="append", default=[],
+                    help="glob on generic paths, e.g. 'bloons.*.popped'; 's1:player.cash' = slot 1 only")
     ap.add_argument("--ignore-label", action="append", default=[], metavar="LABELGLOB::PATHGLOB",
                     help="ignore a field only on entities whose label matches, e.g. "
                          "'tower #* (BananaFarm*::towers.*.rng'")
@@ -645,7 +726,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="auto (default): rect when the trace has both field rects, else raw")
     ap.add_argument("--no-sync-rng", action="store_true")
     ap.add_argument("--keep-spectator-fields", action="store_true",
-                    help="compare SPECTATOR_IGNORE (player.global_cd) even in a spectating trace")
+                    help="compare SPECTATOR_IGNORE (player.global_cd, timers) even in a spectating trace")
     ap.add_argument("--no-spectator", action="store_true",
                     help="run a spectating trace with authoritative fields (the sim's own round scheduler, reseeds "
                          "and lives) instead of MatchConfig.spectator")
@@ -667,18 +748,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         except Exception as e:  # game data missing: print what the trace itself says
             print(f"(game data not loaded: {e})")
             gd_info = None
-        return print_info(tr, gd_info)
+        return print_info(tr, gd_info), None
     first = next(iter(tr.records()), None)
     if first is None:
         print("empty trace")
-        return 2
+        return 2, None
     use_rect = a.coords == "rect" or (a.coords == "auto" and rect_usable(tr.match))
     xform = rect_xform(tr.match) if (use_rect and tr.match) else None
     if a.against:
         off = 0 if a.tick_offset == "auto" else int(a.tick_offset)
         rep = diff_traces(tr, Trace.open(a.against), offset=off, tol=a.tol, ignore=a.ignore, xform=xform)
         print(rep.format(a.show))
-        return 1 if rep.diverged else 0
+        return (1 if rep.diverged else 0), rep
 
     from bloonsim.constants import DEFAULT_MODE, DEFAULT_RULESET
     from bloonsim.data.gamedata import load_game_data
@@ -691,7 +772,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("no map recorded and none could be fitted from bloon positions: pass --map")
         for line in describe(st):
             print("setup:", line)
-        return 2
+        return 2, None
     mode = a.mode or st.mode or DEFAULT_MODE
     ruleset = a.ruleset or st.ruleset or DEFAULT_RULESET
     gd = load_game_data(None, mode, ruleset)
@@ -710,9 +791,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     lottery = st.lottery_tower if not (a.loadout0 or a.loadout1) else any(
         len(lo.towers) > gd.rules.selectable_tower_count for lo in loadouts)
     spectator = st.spectating and not a.no_spectator
+    from bloonsim.unknowns import UnknownsConfig
+
+    # [a0] the game's round-start timer list (AddTimer drop, erase in the next pass): the trace's timers are compared
     config = MatchConfig(map_name=map_name, loadouts=(loadouts[0], loadouts[1]), seed=a.seed,
                          map_sides=sides, mode=mode, ruleset=ruleset, sandbox=sandbox, lottery_tower=lottery,
-                         spectator=spectator)
+                         spectator=spectator, unknowns=UnknownsConfig(round_timer_list=GAME_TIMER_LIST))
     ignore = list(a.ignore)
     if sandbox:
         # [sandbox] MatchConfig.sandbox does not model the Sandbox HUD's cash top-up (CSandboxHud::Process
@@ -728,7 +812,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if is_spectating(tr) and not a.keep_spectator_fields:
         ignore += [p for p in SPECTATOR_IGNORE if p not in ignore]
         notes.append(f"spectating trace (both fields are mirrors): not compared {', '.join(SPECTATOR_IGNORE)} "
-                     "(a mirror never sets the global power lock; --keep-spectator-fields compares it)")
+                     "(a mirror never sets the global power lock; its round-start timers are the host's messages "
+                     "converted by latency; --keep-spectator-fields compares them)")
     notes.append(aircraft_note(tr))
     if spectator:
         notes.append(SPECTATOR_NOTE)
@@ -761,13 +846,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if a.derive_only:
             I.save(a.derive_only, actions, ref, dnotes)
             print(f"wrote {len(actions)} actions to {a.derive_only}")
-            return 0
+            return 0, None
     notes.append(f"{len(actions)} input actions ({ref})")
     label_ignore = []
     for spec in a.ignore_label:
         if "::" not in spec:
             print(f"--ignore-label {spec!r}: expected LABELGLOB::PATHGLOB")
-            return 2
+            return 2, None
         lg, pg = spec.split("::", 1)
         label_ignore.append((lg, pg))
     rep = run_diff(tr.frames(), lambda: Names.of_trace(tr), gd, config, actions, tower_ref=ref, offset=offset,
@@ -775,7 +860,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                    notes=notes, sim_xform=rect_inverse_xform(tr.match) if xform else None,
                    label_ignore=label_ignore, scan=a.scan)
     print(rep.format(a.show))
-    return 1 if rep.diverged else 0
+    return (1 if rep.diverged else 0), rep
 
 
 if __name__ == "__main__":
