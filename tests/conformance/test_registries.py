@@ -37,7 +37,7 @@ ES_UNKNOWNS = {
     9: "knob:failsafe_uses_spawn_window",
     10: "gap:profile_0x240_timer",
     11: "knob:track_power_limited_amount_cap knob:track_power_uses_placement_radius knob:track_power_seed",
-    12: "gap:first_boost_tick",
+    # 12 (first boost tick): RESOLVED by trace ([sim-a-powers], CONFIRMED "ES#13" = 901), no open choice left
     13: "knob:host_slot const:SLOT_ORDER",
     14: "knob:bloon_boost_child_copy",
 }
@@ -73,8 +73,7 @@ def test_es_unknowns_all_have_a_home():
 def test_known_gaps_are_still_gaps(gap):
     """When a knob/PROVISIONAL constant is added for a gap, move it out of KNOWN_GAPS (and ES_UNKNOWNS)."""
     knobs = {f.name for f in dataclasses.fields(UnknownsConfig)}
-    candidates = {"profile_0x240_timer": ("profile_timer", "global_power_lock"),
-                  "first_boost_tick": ("first_boost_tick", "power_initial_tick", "power_first_tick")}.get(gap, ())
+    candidates = {"profile_0x240_timer": ("profile_timer", "global_power_lock")}.get(gap, ())
     assert not any(c in k for k in knobs for c in candidates), f"{gap} now has a knob; update KNOWN_GAPS"
 
 

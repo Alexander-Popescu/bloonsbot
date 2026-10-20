@@ -65,8 +65,9 @@ def test_boost_first_ready_on_tick_901(gd, power):
     assert _first_accepted(m, 0, ActivatePower(power), 950) == O.tracker_ready_tick(30.0) == 901
 
 
-@pending("ES#13", "gap:first_boost_tick", reason="ES expects ~900 (15 s after StartGame); float32 gives 901")
 def test_boost_first_ready_game_confirmed(gd):
+    """[sim-a-powers] G2 closed by trace 7 (mine): ready after 901 tracker updates (frame 901), the earliest use in
+    tick index 901 (tests/trace_real/test_boost_ready_tick_mine.py)."""
     m = new_match(gd)
     run(m, 880)
     assert_confirmed("ES#13", _first_accepted(m, 0, ActivatePower(TB), 950))
@@ -152,12 +153,14 @@ def test_tower_boost_lasts_12s(gd):
     assert n in (O.ticks_until(12.0) - 1, O.ticks_until(12.0))
 
 
-@pending("ES#12", "gap:timed_modifier_first_tick", reason="the boost modifier is removed after exactly 721 ticks")
-def test_tower_boost_lasts_exactly_721(gd):
+def test_tower_boost_boosts_exactly_720_tower_phases(gd):
+    """[sim-a-powers] G3 closed by trace 7 (mine, frames 10817-11537): the modifier task is updated 721 times
+    (activation tick included) and removed in its 721st update, in TASKS before TOWERS, so 720 TOWERS phases are
+    boosted (the activation tick's included) (tests/trace_real/test_tower_boost_window_mine.py)."""
     m, side, (dart,) = _dart_vs_zomg(gd)
     assert submit_and_step(m, 0, ActivatePower(TB)).accepted
     n = 1 + _boosted_ticks(m, dart, 800)
-    assert n == 721
+    assert n == O.ticks_until(12.0) - 1 == 720
     assert_confirmed("ES#12", n)
 
 

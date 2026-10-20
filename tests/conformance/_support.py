@@ -75,8 +75,18 @@ DYNAMIC_CHECKS: dict[str, str] = {
     "OQ:banana_farm#2": "bank order: deposit, interest, cap",
 }
 
-#: Results that have landed (key -> value the game showed). Empty until the user runs the lldb plan.
-CONFIRMED: dict[str, Any] = {}
+#: Results that have landed (key -> value the game showed), from the lldb plan or a real trace.
+CONFIRMED: dict[str, Any] = {
+    # [sim-a-powers] trace battles_tv/btdb_20261017_163720_mine_Arena_m1 frames 898-903 (ROADMAP A6, gap G2): the
+    # boost trackers hold 15 + t float32 dt in frame t, first >= 30 in frame 901 (901 updates); a use precedes the
+    # tick's tracker update (frame 10817), so the earliest accepted use is tick index 901 (frame 902, offset 1).
+    # tests/trace_real/test_boost_ready_tick_mine.py
+    "ES#13": 901,
+    # [sim-a-powers] same trace, frames 10817-11537 (gap G3): the Tower Boost CApplyTowerModifierTask is alive in 720
+    # frames and dies in frame 11537 (its 721st update) before the towers run: 720 boosted TOWERS phases.
+    # tests/trace_real/test_tower_boost_window_mine.py
+    "ES#12": 720,
+}
 
 
 def assert_confirmed(key: str, observed: Any) -> None:
@@ -98,11 +108,10 @@ def _rules_fields() -> set[str]:
 #: Behaviours that ES/research leave open but that have NO UnknownsConfig knob or PROVISIONAL constant yet. A
 #: pending test that depends on one names it as ``gap:<key>``; docs/simulator/CONFORMANCE.md lists them as gaps.
 KNOWN_GAPS: dict[str, str] = {
-    "first_boost_tick": "ES UNKNOWN 12 (first boost tick 900 vs float32 901): neither knob nor PROVISIONAL",
     "profile_0x240_timer": "ES UNKNOWN 10 (CGameProfile+0x240 timer meaning): no knob",
-    "timed_modifier_first_tick": "whether a timed tower modifier created by a power counts its activation tick "
-                                 "(Tower Boost active for 720 vs 721 TOWERS phases): sim convention, no knob",
 }
+# Closed by a real trace ([sim-a-powers], ROADMAP A6; CONFIRMED "ES#13" / "ES#12" above): "first_boost_tick" (G2,
+# 901 tracker updates) and "timed_modifier_first_tick" (G3, Tower Boost active for 720 TOWERS phases).
 
 
 #: Knobs that later workstreams add (WS1 upgrade resolution, WS4 powers). On a checkout where they have not landed
