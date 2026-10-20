@@ -2360,8 +2360,9 @@ it and `--preset slow` run once on main after the merge.
 Merged in this wave: `sim-c8-sales`, `sim-c8-towers`, `sim-c9-alloc` (§10.14), `sim-c9-scan` (§10.15), `sim-a0-cpp`
 (round-start timer list, `semantics-v1` moved to `450b757`). Gate on the merged main, plain build: `tests/fast` +
 `tests/ci` non-slow 386 passed; `tools/diff_streams.py --preset slow` exit 0 (18 streams equal, 100 % native; the only
-fallbacks are the known Cobra spec entries); trace / conformance / verify suites green (section "G1 status" of
-`docs/PLAN_2026-10-19_ACTIONS_AND_TRAINING.md`).
+fallbacks are the known Cobra spec entries); `tests/trace tests/trace_real tests/conformance tests/verify
+tests/decision` non-slow 1753 passed, 13 skipped (the pending recording sessions), 21 xfailed (section "G1 status"
+of `docs/PLAN_2026-10-19_ACTIONS_AND_TRAINING.md`).
 
 Speed, one core, `Rollout(r30).step(1800)`, best of 3-5, load 2.6 (§10.15 table, merged column): park r30 53.9k,
 mine r30 59.2k, interchange r30 56.4k, `dense` 88.8k, zoo 88.6k ticks/s (from 49.1k / 53.3k / 51.1k / 81.4k / 84.4k
