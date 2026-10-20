@@ -680,6 +680,21 @@ struct Stats {
     void map_add(int key, i64 sub, const Val& amount);  // d = setdefault(key, {}); d[sub] = d.get(sub, 0) + amount
 };
 
+// [C9-2] a weapon slot's range window (fs_targeting.cpp win_build): a tower does not move, so the cells a First / Last
+// scan from (x, y) with range r visits, and which of them lie wholly inside the range, depend only on (x, y, r, the
+// field origin) and the bloon table's static hit-addon bounds. Per grid column cx, keep[cx] / in[cx] hold a run of
+// cell rows as (lo << 4) | hi (empty when lo > hi): keep = the cells that survive the circle pruning, in = the cells
+// every point of which is in range by a proven margin (never a border cell). Inline: a clone copies it with the
+// weapon, no allocation. Not state, not exported; the import starts it empty (its bounds are the sim's Data's)
+struct WinCache {
+    double x = 0, y = 0, r = 0;
+    float gox = 0, goy = 0;
+    bool valid = false;
+    bool prune = false;  // keep[] applies (else every window cell is walked, as without pruning)
+    uint8_t wx0 = 0, wx1 = 0, wy0 = 0, wy1 = 0;
+    uint8_t keep[24] = {}, in[24] = {};  // GRID_COLS columns of GRID_ROWS (16) rows (fs_decl.h; static_assert there)
+};
+
 // engine.towers.WeaponState
 enum WeaponPhase : int { WP_WINDUP = 0, WP_COOLDOWN = 1, WP_IDLE = 2 };
 struct WeaponSt {
@@ -716,6 +731,7 @@ struct WeaponSt {
     // flags["rot_game"] where weapon_sprite_draw last found them, used only after checking the key at that index (a
     // dict never holds a key twice, so the checked slot is the one dget / dset_fl would find)
     int sr_idx = -1, rg_idx = -1;
+    WinCache win;  // [C9-2] this slot's own First / Last scan window (fs_weapons.cpp find_weapon_target)
 };
 
 // engine.towers.TowerState (stage 2a: kind "tower", no modifiers / bank / store / lifetimes)

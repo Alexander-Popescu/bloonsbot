@@ -173,7 +173,7 @@ static void enter_cooldown(WeaponSt& ws) {
 
 // CBaseTower::ProcessWeapon steps 1-3 + spotting (engine.weapons.find_weapon_target)
 static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const TowerSpec& ts, const WeaponSpec& w,
-                              const WeaponSt& ws, TowerReads* tr) {
+                              WeaponSt& ws, TowerReads* tr) {
     int mode = w.self_target_mode >= 0 ? w.self_target_mode
                                        : (t.targeting >= 0 && !str_of(t.targeting).empty() ? t.targeting : K2::First);
     if (is_no_target_mode(mode)) return -1;
@@ -191,7 +191,8 @@ static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const TowerSpec& ts,
         px = world_add_w(t.x, f32(f32(lx - t.x) * TENTH_F), wox);
         py = world_add_w(t.y, f32(f32(ly - t.y) * TENTH_F), woy);
     }
-    i64 tgt = select_target(c, side, px, py, r, camo, ug, w.filter, mode, px, py, facing, w.targeting_arc);
+    // [C9-2] the slot's own scan keeps its range window in ws.win (fs_targeting.cpp WinCache); spotter scans do not
+    i64 tgt = select_target(c, side, px, py, r, camo, ug, w.filter, mode, px, py, facing, w.targeting_arc, &ws.win);
     if (tgt < 0 && w.can_spot) {
         struct Sp { double d2; i64 id; };
         std::vector<Sp> spotters;

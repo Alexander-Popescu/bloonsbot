@@ -410,6 +410,184 @@ i64 find_target(Ctx& c, Side& side, const std::vector<i64>& rows, int mode, doub
     return -1;
 }
 
+// ------------------------------------------------------------------------------------------------------------
+// [C9-2] per-weapon range windows (WinCache, fs.h)
+// ------------------------------------------------------------------------------------------------------------
+
+static_assert(GRID_COLS <= 24 && GRID_ROWS <= 16, "WinCache (fs.h) holds 24 columns of 16 cell rows");
+
+// engine.targeting.grid_window: the cells [wx0, wx1] x [wy0, wy1] a range scan from (x, y) walks, float32 as the
+// reference (one function for scan_grid_impl and win_build, so a cached window is the computed one)
+static inline void grid_window(const Side& side, double x, double y, double r, i64* wx0, i64* wx1, i64* wy0,
+                               i64* wy1) {
+    float gox, goy;
+    field_origin(side, &gox, &goy);
+    const float fx = (float)x + gox, fy = (float)y + goy, fr = (float)r;
+    auto edge = [&](float p, float sign, float cell, i64 hi) -> i64 {
+        float q = (p + sign * fr) / cell;
+        float v = std::floor(q) + sign;
+        if (v != v) return 0;
+        double dv = std::min(std::max((double)v, 0.0), (double)hi);
+        return (i64)dv;
+    };
+    *wx0 = edge(fx, -1.0f, CELL_W, GRID_COLS - 1);
+    *wx1 = edge(fx, 1.0f, CELL_W, GRID_COLS - 1);
+    *wy0 = edge(fy, -1.0f, CELL_H, GRID_ROWS - 1);
+    *wy1 = edge(fy, 1.0f, CELL_H, GRID_ROWS - 1);
+}
+
+// a run of cell rows lo..hi as (lo << 4) | hi; RUN_EMPTY (lo > hi) is the empty run
+static const uint8_t RUN_EMPTY = 0xF0;
+static inline uint32_t run_mask(uint8_t v) {
+    const uint32_t lo = v >> 4, hi = v & 15u;
+    return lo > hi ? 0u : (((2u << hi) - 1u) & ~((1u << lo) - 1u));
+}
+static inline uint8_t run_span(uint32_t m) {  // the smallest run holding every set bit (a superset: for keep)
+    if (!m) return RUN_EMPTY;
+    const uint32_t lo = (uint32_t)__builtin_ctz(m), hi = 31u - (uint32_t)__builtin_clz(m);
+    return (uint8_t)((lo << 4) | hi);
+}
+static inline uint8_t run_first(uint32_t m) {  // the lowest run of set bits (a subset: for in)
+    if (!m) return RUN_EMPTY;
+    const uint32_t lo = (uint32_t)__builtin_ctz(m);
+    uint32_t hi = lo;
+    while (hi + 1 < 16 && ((m >> (hi + 1)) & 1u)) hi++;
+    return (uint8_t)((lo << 4) | hi);
+}
+
+// the hit addons a grid cell's rows can have: the bloon types with radius <= min(CELL_W, CELL_H) (build_grid sends
+// the others to the overflow list). max |addon| as build_grid's g.max_addon takes it over the rows (NaN skipped, an
+// infinite one = no margin), so it bounds every build's value; min addon (a NaN or -inf one: no inside cell)
+static void cell_addon_bounds(const Data& d, float* max_abs, float* min_add, bool* min_ok) {
+    const float cmin = std::min(CELL_W, CELL_H);
+    float ma = 0.0f, mn = 0.0f;
+    bool fin = true, ok = true, any = false;
+    for (const BloonType& bt : d.bloons) {
+        if (bt.radius > cmin) continue;
+        const float a = std::fabs(bt.hit_addon);
+        if (std::isinf(a)) fin = false;
+        else if (a > ma) ma = a;
+        if (std::isnan(bt.hit_addon) || bt.hit_addon == -std::numeric_limits<float>::infinity()) ok = false;
+        else if (!any || bt.hit_addon < mn) {
+            mn = bt.hit_addon;
+            any = true;
+        }
+    }
+    *max_abs = fin ? ma : std::numeric_limits<float>::infinity();
+    *min_add = mn;
+    *min_ok = ok;
+}
+
+// [C9-2] test hook: BLOONSIM_SCAN_CHECK=<file> (read once) makes every cached First / Last scan run again uncached,
+// plus random variants (tests/fast/test_scan_cache.py); the counts are written to <file> at exit. "inject:<file>"
+// plants a wrong inside mask (every interior window cell) so the test can show that the comparison catches it
+struct ScanCheck {
+    bool on = false, inject = false;
+    std::string path;
+    std::atomic<unsigned long long> real{0}, cases{0}, mismatches{0}, rng{0x9E3779B97F4A7C15ull};
+};
+static ScanCheck& scan_check_state() {
+    static ScanCheck* s = [] {
+        ScanCheck* p = new ScanCheck();
+        const char* e = std::getenv("BLOONSIM_SCAN_CHECK");
+        if (e && *e) {
+            std::string v(e);
+            if (v.rfind("inject:", 0) == 0) {
+                p->inject = true;
+                v = v.substr(7);
+            }
+            p->path = v;
+            p->on = true;
+            std::atexit([] {
+                ScanCheck& q = scan_check_state();
+                if (FILE* f = std::fopen(q.path.c_str(), "w")) {
+                    std::fprintf(f, "%llu %llu %llu\n", q.real.load(), q.cases.load(), q.mismatches.load());
+                    std::fclose(f);
+                }
+            });
+        }
+        return p;
+    }();
+    return *s;
+}
+static inline bool scan_check_on() {
+    static const bool on = scan_check_state().on;
+    return on;
+}
+
+// the window of a scan from (x, y) with range r, which of its cells the circle pruning keeps, and which lie wholly
+// inside the range (scan_grid_impl says how they are used and why that is exact)
+static void win_build(WinCache& wc, const Data& d, const Side& side, double x, double y, double r) {
+    i64 wx0, wx1, wy0, wy1;
+    grid_window(side, x, y, r, &wx0, &wx1, &wy0, &wy1);
+    float gox, goy;
+    field_origin(side, &gox, &goy);
+    wc.x = x;
+    wc.y = y;
+    wc.r = r;
+    wc.gox = gox;
+    wc.goy = goy;
+    wc.wx0 = (uint8_t)wx0;
+    wc.wx1 = (uint8_t)wx1;
+    wc.wy0 = (uint8_t)wy0;
+    wc.wy1 = (uint8_t)wy1;
+    float max_abs, min_add;
+    bool min_ok;
+    cell_addon_bounds(d, &max_abs, &min_add, &min_ok);
+    // the pruning circle of scan_grid_impl's uncached walk, with the static addon bound (>= the build's
+    // g.max_addon: the same cells kept, or more)
+    const float fr = (float)r;
+    const double pwx = (double)(float)x + (double)gox, pwy = (double)(float)y + (double)goy;
+    const double R = (double)fr + (double)max_abs;
+    double Rs = -1.0;
+    if (fr >= 0.0f && std::isfinite(R) && std::isfinite(pwx) && std::isfinite(pwy)) Rs = R * (1.0 + 1e-5) + 1.0;
+    wc.prune = Rs >= 0.0;
+    // inside: the cell rectangle widened by M lies within thr of the world point (the proof is at scan_grid_impl)
+    double thr = -1.0;
+    if (min_ok && std::isfinite(pwx) && std::isfinite(pwy)) {
+        const double t = ((double)fr + (double)min_add) * (1.0 - 1e-5) - 1.0;
+        if (std::isfinite(t) && t > 0.0) thr = t;
+    }
+    const bool inject = scan_check_on() && scan_check_state().inject;
+    const double CW = (double)CELL_W, CH = (double)CELL_H, M = 1e-2;
+    for (i64 cx = wx0; cx <= wx1; cx++) {
+        uint32_t km = 0, im = 0;
+        const double lo = cx == 0 ? -INFINITY : (double)cx * CW;
+        const double hi = cx == GRID_COLS - 1 ? INFINITY : (double)(cx + 1) * CW;
+        const double ddx = pwx < lo ? lo - pwx : (pwx > hi ? pwx - hi : 0.0);
+        const double rem = Rs * Rs - ddx * ddx;
+        const bool col_out = Rs >= 0.0 && ddx > Rs;
+        const bool col_inner = cx >= 1 && cx <= GRID_COLS - 2;
+        const double ax = std::max(std::fabs((double)cx * CW - M - pwx), std::fabs((double)(cx + 1) * CW + M - pwx));
+        for (i64 cy = wy0; cy <= wy1; cy++) {
+            const double ylo = cy == 0 ? -INFINITY : (double)cy * CH;
+            const double yup = cy == GRID_ROWS - 1 ? INFINITY : (double)(cy + 1) * CH;
+            const double ddy = pwy < ylo ? ylo - pwy : (pwy > yup ? pwy - yup : 0.0);
+            if (Rs >= 0.0 && !col_out && !(rem < 0.0 || ddy * ddy > rem)) km |= 1u << cy;
+            if (col_inner && cy >= 1 && cy <= GRID_ROWS - 2) {
+                const double ay =
+                    std::max(std::fabs((double)cy * CH - M - pwy), std::fabs((double)(cy + 1) * CH + M - pwy));
+                if (inject || (thr > 0.0 && ax * ax + ay * ay <= thr * thr)) im |= 1u << cy;
+            }
+        }
+        wc.keep[cx] = run_span(km);
+        wc.in[cx] = run_first(im);
+    }
+    wc.valid = true;
+}
+
+// a weapon slot's window for a scan from (x, y) with range r (built, or rebuilt when the key changed); nullptr when
+// the scan cannot use one (infinite / negative / NaN range or a non-finite point: the uncached walk handles those)
+static const WinCache* win_for(WinCache& wc, const Data& d, const Side& side, double x, double y, double r) {
+    const float fr = (float)r;
+    if (!(fr >= 0.0f) || std::isinf(fr) || !std::isfinite(x) || !std::isfinite(y)) return nullptr;
+    float gox, goy;
+    field_origin(side, &gox, &goy);
+    if (!(wc.valid && wc.x == x && wc.y == y && wc.r == r && wc.gox == gox && wc.goy == goy))
+        win_build(wc, d, side, x, y, r);
+    return &wc;
+}
+
 // [fix-weapons2] engine.targeting.grid_window / scan_distance_grid: CBloonManager::GetFirstBloon(pos, r)
 // @0x10010781c, GetFirstBloon() @0x10010837a (glob), GetLastBloon(pos, r) @0x100107be2. Cell lists in rebuild order,
 // live BloonCompare_DistanceThenStrength @0x100109397 before the eligibility tests. Returns a bloon id or -1.
@@ -418,9 +596,23 @@ i64 find_target(Ctx& c, Side& side, const std::vector<i64>& rows, int mode, doub
 // [C4a] prune_r >= 0: `ok` includes the range test (dx^2 + dy^2 <= (f32(r) + hit_addon)^2 from (x, y)), so a cell
 // whose rectangle lies farther than f32(r) + max |hit_addon| holds no eligible row and is skipped (the walk over the
 // other cells, and so the pick, is unchanged). Only while no bloon moved since the build (rows sit in their cells).
-template <class OK>
-FS_INLINE static inline i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, bool last, bool glob, double x, double y, double r,
-                          double prune_r = -1.0) {
+// [C9-2] `win` (a weapon slot's WinCache for this x, y, r; prune_r == r): the window, the kept cells and the inside
+// cells come from it instead of being computed per scan. Kept cells: the same circle test (with an addon bound >= the
+// build's), a column's run of kept rows widened to a span, so the walk visits the same cells or a few more, each of
+// which the reference walks anyway; dirty cells are walked as before. Inside cells: a clean cell (no moved row) whose
+// rectangle widened by M = 0.01 lies within thr = (f32(r) + min addon) * (1 - 1e-5) - 1 of the world point; `ok_in`
+// (ok without the range test) decides its rows. Why every such row passes the range test dd <= rr2: the row's build
+// position B = (rec.x, rec.y) put it in the cell, and an interior cell is not clipped, so qx = f32(f32(B.x + gox) /
+// CELL_W) has floor cx; then B.x + gox lies in [cx CELL_W, (cx + 1) CELL_W] up to 2 float32 roundings, i.e. within
+// 2.4e-4 of it on this 504 x 384 grid (well inside M), and likewise in y. So the exact distance D from (f32(x),
+// f32(y)) to B is <= thr < (f32(r) + a)(1 - 1e-5) for the row's addon a >= min addon. The float32 test computes
+// dd <= D^2 (1 + 2^-24)^4 and rr2 >= (f32(r) + a)^2 (1 - 2^-24)^3, and (1 - 1e-5)^2 (1 + 2^-24)^4 < (1 - 2^-24)^3,
+// so dd <= rr2. NaN / infinite positions clip to a border cell (never inside); a NaN or -inf addon in the bloon
+// table disables inside cells (cell_addon_bounds)
+template <class OK, class OKIN>
+FS_INLINE static inline i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, const OKIN& ok_in, bool last, bool glob,
+                                           double x, double y, double r, double prune_r = -1.0,
+                                           const WinCache* win = nullptr) {
     Grid& g = get_grid(c.d, side);
     const Bloons& b = side.bloons;
     const Data& d = c.d;
@@ -449,20 +641,14 @@ FS_INLINE static inline i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, boo
     };
     i64 wx0 = 0, wx1 = 0, wy0 = 0, wy1 = 0;
     if (!glob) {
-        float gox, goy;
-        field_origin(side, &gox, &goy);
-        float fx = (float)x + gox, fy = (float)y + goy, fr = (float)r;
-        auto edge = [&](float p, float sign, float cell, i64 hi) -> i64 {
-            float q = (p + sign * fr) / cell;
-            float v = std::floor(q) + sign;
-            if (v != v) return 0;
-            double dv = std::min(std::max((double)v, 0.0), (double)hi);
-            return (i64)dv;
-        };
-        wx0 = edge(fx, -1.0f, CELL_W, GRID_COLS - 1);
-        wx1 = edge(fx, 1.0f, CELL_W, GRID_COLS - 1);
-        wy0 = edge(fy, -1.0f, CELL_H, GRID_ROWS - 1);
-        wy1 = edge(fy, 1.0f, CELL_H, GRID_ROWS - 1);
+        if (win) {
+            wx0 = win->wx0;
+            wx1 = win->wx1;
+            wy0 = win->wy0;
+            wy1 = win->wy1;
+        } else {
+            grid_window(side, x, y, r, &wx0, &wx1, &wy0, &wy1);
+        }
     }
     const i64 ovk = GRID_COLS * GRID_ROWS;
     size_t ng = g.rows.size();
@@ -472,7 +658,7 @@ FS_INLINE static inline i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, boo
                          : (size_t)(std::lower_bound(g.keys.begin(), g.keys.end(), ovk) - g.keys.begin());
     i64 best = -1;
     // one cell's list (grid order), as the reference's walk over the cells in key order
-    auto cell = [&](size_t lo, size_t hi, i64 k) FS_INLINE {
+    auto cell = [&](size_t lo, size_t hi, i64 k, bool inside) FS_INLINE {
         FS_COUNT(PR_CNT_CELLS, 1);
         if (cell_clean(k)) {
             // [C4b] a cell's rows are sorted by the keys of beats, so once a row fails to beat the best every later
@@ -489,7 +675,7 @@ FS_INLINE static inline i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, boo
                         break;
                     }
                 }
-                if (ok(pos, rw.row)) {
+                if (inside ? ok_in(pos, rw.row) : ok(pos, rw.row)) {  // [C9-2] a clean inside cell: no range test
                     best = rw.row;
                     best_dd = rw.d2e;
                     best_rb = rw.rbe;
@@ -521,7 +707,8 @@ FS_INLINE static inline i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, boo
             while (hi < ncell && g.keys[hi] == g.keys[lo]) hi++;
             i64 k = g.keys[lo];
             i64 cx = k / GRID_ROWS, cy = k % GRID_ROWS;  // x_major
-            if (glob || (cx >= wx0 && cx <= wx1 && cy >= wy0 && cy <= wy1)) cell(lo, hi, k);
+            if (glob || (cx >= wx0 && cx <= wx1 && cy >= wy0 && cy <= wy1))
+                cell(lo, hi, k, win && !glob && ((run_mask(win->in[cx]) >> cy) & 1u));
             lo = hi;
         }
     } else if (glob) {
@@ -529,8 +716,34 @@ FS_INLINE static inline i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, boo
         for (size_t pos = 0; pos < ncell;) {
             const i64 k = g.keys[pos];
             size_t hi = (size_t)cs[k + 1];
-            cell(pos, hi, k);
+            cell(pos, hi, k, false);
             pos = hi;
+        }
+    } else if (win) {
+        // [C9-2] the slot's cached window: per column, the kept cells (dirty cells always walked, as below) and the
+        // inside cells, in the same key order
+        const bool prune = win->prune && has_rec && (!any_moved || marks);
+        const i64* gkeys = g.keys.data();
+        const u8* colm = marks ? g.col_moved.data() : nullptr;
+        for (i64 cx = wx0; cx <= wx1; cx++) {
+            const i64 kb = cx * GRID_ROWS;  // x_major
+            size_t pos = (size_t)cs[kb + wy0], end = (size_t)cs[kb + wy1 + 1];
+            if (pos >= end) continue;
+            const uint32_t km = prune ? run_mask(win->keep[cx]) : 0xFFFFu;
+            const uint32_t im = run_mask(win->in[cx]);
+            const bool col_dirty = prune && any_moved && colm[cx];
+            if (km == 0 && !col_dirty) continue;
+            while (pos < end) {
+                const i64 k = gkeys[pos];
+                const size_t hi = (size_t)cs[k + 1];
+                const i64 cy = k - kb;
+                if (!((km >> cy) & 1u) && !(col_dirty && cmoved[k])) {
+                    pos = hi;
+                    continue;
+                }
+                cell(pos, hi, k, ((im >> cy) & 1u) != 0);
+                pos = hi;
+            }
         }
     } else {
         // [C4a] the circle of radius Rs around the world point: a conservative bound (1e-5 relative + 1 unit against
@@ -576,7 +789,7 @@ FS_INLINE static inline i64 scan_grid_impl(Ctx& c, Side& side, const OK& ok, boo
                         continue;
                     }
                 }
-                cell(pos, hi, k);
+                cell(pos, hi, k, false);
                 pos = hi;
             }
         }
@@ -606,24 +819,27 @@ i64 scan_distance_grid(Ctx& c, Side& side, const std::vector<i64>& elig, bool la
     ok.assign((size_t)g.n, 0);
     for (i64 i : elig) ok[(size_t)i] = 1;
     const Bloons& b = side.bloons;
-    return scan_grid_impl(c, side, [&](size_t, i64 j) { return b.alive[j] && ok[(size_t)j] != 0; }, last, glob, x, y,
-                          r);
+    auto okf = [&](size_t, i64 j) { return b.alive[j] && ok[(size_t)j] != 0; };
+    return scan_grid_impl(c, side, okf, okf, last, glob, x, y, r);
 }
 
 // engine.targeting.select_target (rows_in_range + apply_filter + find_target)
 static i64 select_target_impl(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok,
-                              const Filter& flt, int mode, double ox, double oy, double facing, double arc);
+                              const Filter& flt, int mode, double ox, double oy, double facing, double arc,
+                              WinCache* wc);
 
 // [C4b] the TOWERS phase scans each weapon slot every tick, and a tower's slots often ask the same question in a row
 // (same point, range, camo / underground, mode, no filter). select_target is a pure function of the bloons, the grid
 // and its arguments, and inside process_towers the bloons change only through run_task / remove_tower (both bump
 // c.task_epoch), so the previous answer stands while the epoch, the grid build and the tick are the same. Unknown
-// modes (which report) are never memoised
+// modes (which report) are never memoised. [C9-2] `wc`: the asking weapon slot's window cache (fs_weapons.cpp), or
+// nullptr; a cached and an uncached scan give the same answer, so the memo ignores it
 i64 select_target(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok, const Filter& flt,
-                  int mode, double ox, double oy, double facing, double arc) {
+                  int mode, double ox, double oy, double facing, double arc, WinCache* wc) {
     const bool known = mode == K2::First || mode == K2::Last || is_global_mode(mode) || mode == K2::Strong ||
                        mode == K2::Close || mode == K2::AnyInRange || mode == K2::Arc || is_no_target_mode(mode);
-    if (!c.scan_memo_on || !known) return select_target_impl(c, side, x, y, r, camo_ok, ug_ok, flt, mode, ox, oy, facing, arc);
+    if (!c.scan_memo_on || !known)
+        return select_target_impl(c, side, x, y, r, camo_ok, ug_ok, flt, mode, ox, oy, facing, arc, wc);
     const void* fk = flt.active ? (const void*)&flt : nullptr;
     const u64 build = side.grid.valid ? side.grid.build_id : 0;
     ScanMemo& m = c.memo;
@@ -631,7 +847,7 @@ i64 select_target(Ctx& c, Side& side, double x, double y, double r, bool camo_ok
         m.flt == fk && m.x == x && m.y == y && m.r == r && m.ox == ox && m.oy == oy && m.facing == facing &&
         m.arc == arc && m.camo == camo_ok && m.ug == ug_ok && m.mode == mode)
         return m.result;
-    const i64 res = select_target_impl(c, side, x, y, r, camo_ok, ug_ok, flt, mode, ox, oy, facing, arc);
+    const i64 res = select_target_impl(c, side, x, y, r, camo_ok, ug_ok, flt, mode, ox, oy, facing, arc, wc);
     m.valid = side.grid.valid;
     m.side = &side;
     m.flt = fk;
@@ -644,14 +860,18 @@ i64 select_target(Ctx& c, Side& side, double x, double y, double r, bool camo_ok
     return res;
 }
 
-static i64 select_target_impl(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok,
-                              const Filter& flt, int mode, double ox, double oy, double facing, double arc) {
-    FS_PROF(PR_SELECT);
+i64 select_target(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok, const Filter& flt,
+                  int mode, double ox, double oy, double facing, double arc) {
+    return select_target(c, side, x, y, r, camo_ok, ug_ok, flt, mode, ox, oy, facing, arc, nullptr);
+}
+
+// [C4a] the grid scan tests a row's eligibility (rows_in_range's tests + apply_filter) when it reaches the row, instead
+// of building the eligible list first: the same predicate on the same state, so the same pick; an empty eligible list
+// makes the scan find nothing (-1), as the reference's early return. [C9-2] `win`: the slot's window, or nullptr
+static i64 scan_first_last(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok,
+                           const Filter& flt, int mode, bool glob, const WinCache* win) {
     const Bloons& b = side.bloons;
-    if ((mode == K2::First || mode == K2::Last || is_global_mode(mode)) && ox == x && oy == y) {
-        // [C4a] the grid scan tests a row's eligibility (rows_in_range's tests + apply_filter) when it reaches the row,
-        // instead of building the eligible list first: the same predicate on the same state, so the same pick; an
-        // empty eligible list makes the scan find nothing (-1), as the reference's early return
+    {
         const Data& d = c.d;
         const float fx = (float)x, fy = (float)y;
         const bool no_range = std::isinf(r);
@@ -704,9 +924,72 @@ static i64 select_target_impl(Ctx& c, Side& side, double x, double y, double r, 
             if (flt.active && !filter_accepts(b, i, flt)) return false;
             return true;
         };
-        bool glob = is_global_mode(mode) || (mode == K2::First && std::isinf(r));
+        // [C9-2] a row of a clean inside cell: the same tests without the range test, which every such row passes
+        // (scan_grid_impl); only called with a window, which needs a finite range
+        auto elig_in = [&](size_t, i64 i) FS_INLINE -> bool {
+            FS_COUNT(PR_CNT_ELIG, 1);
+            if (!b.alive[i] || b.popped[i]) return false;
+            if (!camo_ok && b.camo[i]) return false;
+            if (!ug_ok && b.underground[i]) return false;
+            if (untouchable(b, i)) return false;
+            if (excl && contains(side.target_exclude_types, (int)b.type_idx[i])) return false;
+            if (flt.active && !filter_accepts(b, i, flt)) return false;
+            return true;
+        };
         FS_PROF(PR_SCAN);
-        return scan_grid_impl(c, side, elig, mode == K2::Last, glob, x, y, r, no_range ? -1.0 : r);
+        return scan_grid_impl(c, side, elig, elig_in, mode == K2::Last, glob, x, y, r, no_range ? -1.0 : r, win);
+    }
+}
+
+// [C9-2] BLOONSIM_SCAN_CHECK: the cached scan against the uncached one, then three random variants around it (point
+// moved up to 40 units, range 0 / 1 / 300 or scaled 0.1x-3x, First or Last, camo / underground flipped), each with a
+// fresh window and without one. Pure scans: nothing in the state changes
+static void scan_check_case(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok,
+                            const Filter& flt, int mode, i64 res) {
+    ScanCheck& s = scan_check_state();
+    s.real++;
+    s.cases++;
+    if (scan_first_last(c, side, x, y, r, camo_ok, ug_ok, flt, mode, false, nullptr) != res) s.mismatches++;
+    auto next = [&]() {  // splitmix64
+        unsigned long long z = (s.rng += 0x9E3779B97F4A7C15ull);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return z ^ (z >> 31);
+    };
+    auto unit = [&]() { return (double)(next() >> 11) * (1.0 / 9007199254740992.0); };
+    for (int v = 0; v < 3; v++) {
+        const unsigned long long z = next();
+        const double x2 = x + (unit() * 80.0 - 40.0), y2 = y + (unit() * 80.0 - 40.0);
+        double r2;
+        switch ((z >> 8) % 8) {
+            case 0: r2 = 0.0; break;
+            case 1: r2 = 1.0; break;
+            case 2: r2 = 300.0; break;
+            default: r2 = r * (0.1 + 2.9 * unit());
+        }
+        const int m2 = (z & 1) ? K2::Last : K2::First;
+        const bool camo2 = ((z >> 1) & 1) ? !camo_ok : camo_ok, ug2 = ((z >> 2) & 1) ? !ug_ok : ug_ok;
+        WinCache tmp;
+        const WinCache* w2 = win_for(tmp, c.d, side, x2, y2, r2);
+        if (!w2) continue;
+        s.cases++;
+        if (scan_first_last(c, side, x2, y2, r2, camo2, ug2, flt, m2, false, w2) !=
+            scan_first_last(c, side, x2, y2, r2, camo2, ug2, flt, m2, false, nullptr))
+            s.mismatches++;
+    }
+}
+
+static i64 select_target_impl(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok,
+                              const Filter& flt, int mode, double ox, double oy, double facing, double arc,
+                              WinCache* wc) {
+    FS_PROF(PR_SELECT);
+    const Bloons& b = side.bloons;
+    if ((mode == K2::First || mode == K2::Last || is_global_mode(mode)) && ox == x && oy == y) {
+        const bool glob = is_global_mode(mode) || (mode == K2::First && std::isinf(r));
+        const WinCache* win = (wc && !glob) ? win_for(*wc, c.d, side, x, y, r) : nullptr;  // [C9-2]
+        const i64 res = scan_first_last(c, side, x, y, r, camo_ok, ug_ok, flt, mode, glob, win);
+        if (win && scan_check_on()) scan_check_case(c, side, x, y, r, camo_ok, ug_ok, flt, mode, res);
+        return res;
     }
     Scratch<i64> rows_s;
     std::vector<i64>& rows = *rows_s;
