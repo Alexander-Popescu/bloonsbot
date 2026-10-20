@@ -1190,10 +1190,12 @@ static bool tower_from(const Data& d, PyObject* o, Tower& t) {
         Val pv;
         if (!val_from_py_deep(q[10], &pv) || pv.t != Val::DICT) { PyErr_SetString(PyExc_TypeError, "weapon private"); return false; }
         w.priv = std::move(pv.d);
+        w.sr_idx = w.rg_idx = -1, w.win.valid = false;  // [C9-2] [C9-3] internal caches start empty
     }
     Val fv;
     if (!val_from_py_deep(s[17], &fv) || fv.t != Val::DICT) { PyErr_SetString(PyExc_TypeError, "tower flags"); return false; }
     t.flags = std::move(fv.d);
+    t.flag_spotter = dget(t.flags, K2::spotter) != nullptr, t.flag_seq_groups = dget(t.flags, K2::seq_groups) != nullptr;  // [C9-3]
     return true;
 }
 

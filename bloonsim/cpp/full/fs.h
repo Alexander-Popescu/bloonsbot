@@ -687,6 +687,21 @@ struct Stats {
     void map_add(int key, i64 sub, const Val& amount);  // d = setdefault(key, {}); d[sub] = d.get(sub, 0) + amount
 };
 
+// [C9-2] a weapon slot's range window (fs_targeting.cpp win_build): a tower does not move, so the cells a First / Last
+// scan from (x, y) with range r visits, and which of them lie wholly inside the range, depend only on (x, y, r, the
+// field origin) and the bloon table's static hit-addon bounds. Per grid column cx, keep[cx] / in[cx] hold a run of
+// cell rows as (lo << 4) | hi (empty when lo > hi): keep = the cells that survive the circle pruning, in = the cells
+// every point of which is in range by a proven margin (never a border cell). Inline: a clone copies it with the
+// weapon, no allocation. Not state, not exported; the import starts it empty (its bounds are the sim's Data's)
+struct WinCache {
+    double x = 0, y = 0, r = 0;
+    float gox = 0, goy = 0;
+    bool valid = false;
+    bool prune = false;  // keep[] applies (else every window cell is walked, as without pruning)
+    uint8_t wx0 = 0, wx1 = 0, wy0 = 0, wy1 = 0;
+    uint8_t keep[24] = {}, in[24] = {};  // GRID_COLS columns of GRID_ROWS (16) rows (fs_decl.h; static_assert there)
+};
+
 // engine.towers.WeaponState
 enum WeaponPhase : int { WP_WINDUP = 0, WP_COOLDOWN = 1, WP_IDLE = 2 };
 struct WeaponSt {
@@ -719,6 +734,11 @@ struct WeaponSt {
     double cd_override = 0.0;
     i64 sequence_pos = 0;
     Dict priv;  // WeaponState.private (stage 2a: rounds_since_shot only)
+    // [C9-3] dict slot shortcuts (internal, not exported): the index of priv["sprite_rot"] and of the tower's
+    // flags["rot_game"] where weapon_sprite_draw last found them, used only after checking the key at that index (a
+    // dict never holds a key twice, so the checked slot is the one dget / dset_fl would find)
+    int sr_idx = -1, rg_idx = -1;
+    WinCache win;  // [C9-2] this slot's own First / Last scan window (fs_weapons.cpp find_weapon_target)
 };
 
 // engine.towers.TowerState (stage 2a: kind "tower", no modifiers / bank / store / lifetimes)
@@ -746,6 +766,10 @@ struct Tower {
     BankSt bank;    // TowerState.bank (fs_collectables.h)
     AirSt air;      // TowerState.flags["air"] (fs_aircraft.h; the flags entry holds a None placeholder)
     SubSt sub;      // TowerState.lifetime_left / round_lifetime_left (fs_subtowers.h)
+    // [C9-3] flags["spotter"] / flags["seq_groups"] may be present (internal, not exported): set wherever the key is
+    // written (fs_weapons.cpp find_weapon_target, fs_towers.cpp runnable_slots_into, the import), cleared where it is
+    // popped; false guarantees the key is absent, so the per-slot / per-tower pops skip the dict scan
+    bool flag_spotter = false, flag_seq_groups = false;
 };
 
 // engine.projectiles.ProjectileState (stage 2a: Forward / no movement)

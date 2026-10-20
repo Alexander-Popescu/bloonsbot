@@ -88,7 +88,10 @@ void runnable_slots_into(Tower& t, const TowerSpec& ts, std::vector<i64>& res) {
     if (!ts.fires_in_sequence) {
         for (auto& ws : t.weapons)
             if (ws.present) res.push_back(ws.slot);
-        dpop(t.flags, K2::seq_groups);
+        if (t.flag_seq_groups) {  // [C9-3] the dict scan only while the key may be present
+            dpop(t.flags, K2::seq_groups);
+            t.flag_seq_groups = false;
+        }
         return;
     }
     std::vector<i64> slots;
@@ -109,6 +112,7 @@ void runnable_slots_into(Tower& t, const TowerSpec& ts, std::vector<i64>& res) {
         Val gv = Val::list(groups);
         if (!cur || !val_eq(*cur, gv)) {
             dset(t.flags, K2::seq_groups, gv);
+            t.flag_seq_groups = true;  // [C9-3]
             std::vector<Val> z(groups.size(), Val::in(0));
             dset(t.flags, K2::seq_pos, Val::list(std::move(z)));
         }
@@ -142,12 +146,14 @@ static void process_tower(Ctx& c, Side& side, Tower& t) {
     const TowerSpec& ts = spec_of(c.s, t);
     Scratch<i64> slots_s;  // [C4a]
     runnable_slots_into(t, ts, *slots_s);
+    TowerReads tr;  // [C9-3] flags["facing"] once per tower (fs_weapons.cpp TowerReads: no slot writes it)
+    tr.facing = val_num(dget(t.flags, K2::facing), 0.0);
     for (i64 slot : *slots_s) {
         if (slot < 0 || slot >= (i64)t.weapons.size()) continue;
         WeaponSt& ws = t.weapons[(size_t)slot];
         const WeaponSpec* w = ts.weapon(slot);
         if (!ws.present || !w) continue;
-        process_weapon(c, side, t, ws, *w);
+        process_weapon(c, side, t, ws, *w, &tr);
     }
 }
 

@@ -2277,6 +2277,84 @@ purged-row overhead suggests that an incremental grid (§2.1 candidate 1) should
 grid that patches moved / dead rows instead of re-binning every row would let the dead rows stay out of every
 per-row pass.
 
+### 10.15 C9 wave 1: weapon scan (2026-10-19/20, branch `sim-c9-scan`)
+
+Items C9-2 and C9-3 of `docs/simulator/C8_C9_PLAN_2026-10-19.md` §2 on base main 42fae5e, then main merged (with
+`sim-c9-alloc`, `sim-c8-towers`). Internal state only: no pack change, ABI 17, no new flags, FMA scan clean.
+
+**C9-3 weapon-slot overhead outside the scan** (729a541). `Tower::flag_spotter / flag_seq_groups`: set wherever the
+key is written (`find_weapon_target`, `runnable_slots_into`, the import), cleared at the pop; false guarantees the key
+is absent, so `process_weapon`'s per-slot `dpop(spotter)` and `runnable_slots_into`'s per-tower `dpop(seq_groups)` no
+longer scan the flags (10-15 entries of ~96 bytes) when the key is absent. `process_tower` reads `flags["facing"]` once
+per tower and `flags["can_target_camo"]` at the first slot that needs it (`TowerReads`, fs_weapons.cpp): on a ground
+tower only the import writes them (the fs_aircraft.cpp writers act on aircraft, which `process_tower` never runs);
+aircraft keep the per-slot reads. `weapon_sprite_draw` reads `rot_game` and writes `sprite_rot` through slot indices
+kept in `WeaponSt` and checked against the key before use (a dict never holds a key twice). Not done: caching
+`effective_fire_delay / cooldown` (needs an invalidation on every modifier change).
+
+**C9-2 per-weapon range windows and the inside-cell range skip** (a7dfe0d). `WeaponSt::win` (`WinCache`, fs.h,
+inline 88 bytes, so a clone copies it without allocating) holds the slot's own First / Last scan window keyed by
+(x, y, r, field origin): the window cells (`grid_window`, now one function shared with the uncached walk), the cells
+the circle pruning keeps per column (the same test with a static addon bound over the cell-sized bloon types, which is
+>= every build's `g.max_addon`; a column's kept run is widened to a span, so the walk visits the same cells or a few
+more, each of which the reference walks anyway; dirty cells are walked as before), and the inside cells. A clean
+inside cell's rows skip the float32 range test (`elig_in`). **Inside** = an interior (never border) cell whose
+rectangle widened by 0.01 lies within `(f32(r) + min addon)(1 - 1e-5) - 1` of the world point. Proof (also at
+`scan_grid_impl`): an unmoved row sits in its build cell, and an interior cell is not clipped, so the row's world
+position lies in the cell rectangle up to two float32 roundings (< 2.4e-4 on this 504 × 384 grid); its exact distance
+D to `(f32(x), f32(y))` is then <= thr < (f32(r) + a)(1 - 1e-5) for its addon a >= min addon; the test computes
+`dd <= D² (1 + 2^-24)^4` and `rr2 >= (f32(r) + a)² (1 - 2^-24)^3`, and `(1 - 1e-5)² (1 + 2^-24)^4 < (1 - 2^-24)^3`.
+NaN / infinite positions clip to border cells; a NaN or -inf addon disables inside cells. Only the slot's own scan
+uses the cache (spotter scans and other callers do not); the scan memo is unchanged. The bloon table's cell-sized
+types all have `hit_addon` 0 (MOAB / BFB / ZOMG go to the overflow list), so the static bounds equal the per-build
+ones in practice.
+
+**Scan equivalence test** (`tests/fast/test_scan_cache.py`). Test hook `BLOONSIM_SCAN_CHECK=<file>` (fs_targeting.cpp,
+read once): every cached First / Last scan is run again uncached, plus three random variants (point moved up to 40
+units, range 0 / 1 / 300 or scaled 0.1x-3x, First or Last, camo / underground flipped) each with a fresh window and
+without one; the counts are written at exit. 16 random boards (6 maps, rounds 6-34, 2-10 towers per field of every
+native tower type with random crosspaths / positions / targeting, 0-5 queued sends), 420 ticks each: **74,945 cached
+scans, 299,780 cases, 0 mismatches** (before and after the merge of main). `inject:<file>` plants a wrong inside mask
+(every interior window cell): 1,426 mismatches in 44,428 cases, so the comparison is not vacuous.
+
+**Throughput** (ticks/s, `Rollout(snapshot).step(1800)` best of 5 / 3, wall = thread CPU here; same cache
+`scratch/bench_cache_sim-c9-scan`; digests equal to the gates in every window: park `a26dc0b7b4e25879`, mine
+`487d7d1cfa79b59a`, interchange `e8fb3f5f095591dc`, dense `da425c7344df6b67`, zoo `1fba55a1e67cf784`; 0 Python ticks).
+
+| board | 42fae5e (load 8) | + C9-3 (load 8) | + C9-2 (load 9) | merged main + scan (load 2.6) | sim-c9-alloc end, §10.14 (CPU, load 7-9) |
+|---|---|---|---|---|---|
+| meta r30 park | 49,139 | 49,837 | 51,517 | **53,914** | 52,234 |
+| meta r30 mine | 53,313 | 54,112 | 54,379 | **59,151** | 56,921 |
+| meta r30 interchange | 51,107 | 52,415 | 55,099 | **56,433** | 54,585 |
+| dense (park r28) | 81,414 | 82,976 | 83,379 | **88,813** | 85,314 |
+| zoo (r25) | 84,443 | 85,301 | 88,331 | **88,574** | 85,822 |
+
+On the base: C9-3 +1-3 %, C9-2 a further +0.5-5 % (park +3.4 %, interchange +5.1 %, zoo +3.6 %), ~×1.05 together
+(mine / dense ×1.02, close to noise at that load). Over the merged wave: 1.10 / 1.11 / 1.10 / 1.09 / 1.05 × the
+42fae5e numbers, with the load difference inflating the last column somewhat; the scan part is ~3-4 % above the
+c9-alloc end. `Rollout.clone` (ms): before 0.0118 / 0.0224 / 0.0121 / 0.0036 / 0.0033, after the merge 0.0119 /
+0.0217 / 0.0125 / 0.0036 / 0.0032 (unchanged; the 88-byte window is copied inline). Profile before (park,
+`--profile`): `process_weapon` 141 ns per slot over 54 slots, `find_weapon_target` 89 ns, `select_target` 240 ns over
+14.8 real scans, 189 cells / 311 rows / 201 eligibility tests per tick (81 fail the range test). The AFTER profile
+build was not run (time); the wave's §5 #4 target (65k at r30) is not reached: ~54-59k.
+
+**Gates.** Per item on the base: 66 of the 67 named zoos strict every tick, 1,800 ticks, every tick native (`group1`
+stops at tick 0 on the CobraMonkey spec refusal, as on main); `tests/fast` 323 (C9-3) / 325 (C9-2) passed. At the
+branch end: `tests/conformance -m "not slow"` 1,193 passed, 23 xfailed; `tests/ci` 12 passed (fast preset);
+`tools/diff_streams.py --preset fast` all 8 streams equal, every fallback known, `known_fallbacks.json` unchanged. After
+the merge of main: rebuilt, scan test as above, `tests/fast -m "not slow"` 333 passed, the five digests equal. The slow
+all-tower sweep (`test_sweep_native.py -m slow`) was stopped at the coordinator's request after 10 passing towers;
+it and `--preset slow` run once on main after the merge.
+
+**Exactness traps.**
+
+- A `WinCache` is geometry only: valid for any grid build, but only for its own (x, y, r, origin) and its Data's
+  bloon table (the import resets it). A new caller must pass a cache that belongs to the scan's point, or nullptr.
+- The inside skip needs the row's *build* position in an *interior* cell and a clean cell; never use it on a dirty
+  cell, the overflow list or a border cell.
+- `TowerReads` relies on no slot writing `facing` / `can_target_camo` of a ground tower; a new writer of those keys
+  on towers must drop it (or update the struct).
+
 ## 11. Bridge (wave 1: native set, no silent fallback, engine diff)
 
 **Per-tower native set (C2).** `bloonsim/fast/bridge.py` has `NATIVE_TOWER_TYPES: frozenset[str]` (empty until a
