@@ -144,13 +144,27 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
 - [ ] **A5 Round-start rule and host slot** (ES#7, UNKNOWN 13). Done when: round starts match tick-exact for
   rounds 1-15 in a private match, with which client is host (slot 0) recorded for both accounts. Depends on: A0, A1
   (private match).
-- [ ] **A6 Boost ready tick (G2) and Tower Boost first active tick (G3).** Done when: first-ready tick (900 vs 901)
-  and the boosted-tick count (720 vs 721) are read from a trace and the sim matches; G2 and G3 closed in
-  `CONFORMANCE.md`. Depends on: A0, A1 (a mode with powers).
+- [x] **A6 Boost ready tick (G2) and Tower Boost first active tick (G3).** (`9f3c04a`, branch `sim-a-powers`, no
+  engine change: the sim already matched. Mine Battles TV trace: the trackers are first ready after **901** float32
+  updates, in frame 901, and the earliest use is the next tick. Tower Boost boosts **720** TOWERS phases with **721**
+  modifier updates: the task is listed alive in frames 10817-11536 and dies in 11537. Tests
+  `tests/trace_real/test_boost_ready_tick_mine.py`, `test_tower_boost_window_mine.py`; CONFORMANCE G2 / G3 closed,
+  `_support.CONFIRMED` "ES#13" = 901, "ES#12" = 720. Caveat: seen on a mirror; P1 confirms that a local press also
+  comes before the tracker update.) Done when: first-ready tick (900 vs 901) and the boosted-tick count (720 vs 721)
+  are read from a trace and the sim matches; G2 and G3 closed in `CONFORMANCE.md`. Depends on: A0, A1 (a mode with
+  powers).
 - [ ] **A7 All three Boosts Only powers.** Tower Boost (scope, duration, cooldown), Bloon Boost (spawn window,
   children), Red Hot Spikes (placement, spread seed, persistence, ES#30; camo now applied, R1 confirms). Done when: a
   trace that uses each power at least twice diffs clean through the power's effect window. Depends on: A6 (and a
   match type that allows the Boosts Only powers; find out which in A1).
+  **Partial (`9f3c04a`):**
+  - Red Hot Spikes, 9 uses clean: swamp 182, 657, 982, 346, 627, 935 to tick 2972, and mine 5433, 8204, 8836 to 11560. This covers placement, spread seed 0 and persistence across round starts.
+  - Bloon Boost, 2 windows clean: swamp 1348 and 1438.
+  - Tower Boost, 1 full window clean (mine 10817-11537), plus 111 ticks of swamp 2861.
+  - Swamp's clean region ends at tick 2973 itself, on a Heli dart position, because v3 records no aircraft; the plan said "through 2973".
+
+  Missing: a second full Tower Boost window and Red Hot Spikes on camo bloons. Both wait for recording P1 (or S
+  step 2 for camo): `tests/trace_real/test_private_park_powers.py` is pending on `_traces.py` key `private_park_P1`.
 - [ ] **A8 Camo and regrow unlock offset.** Done when: the first round each modifier is purchasable matches the
   sim (`BloonUnlockRoundOffset`). Depends on: A1.
 - [ ] **A9 Sent-MOAB half health.** Done when: a sent MOAB before round 30 shows half top-layer health in the trace
