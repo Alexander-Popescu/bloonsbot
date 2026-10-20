@@ -735,7 +735,7 @@ Monkey Ace 5 / 91 (3/0 Neva-Miss added; the rest TimerFire) and Heli Pilot 70 / 
 RedeployTower), digest-equal in `test_aircraft_native.py::test_native_every_upgrade_sequence` and the `air_target`
 zoo. Still refused by other packages: Ninja (CreateTower, BloonSpawnedEvent), Spike Factory (RandomFire
 OnlyTargetPathLocations), Engineer (Effect with sub-tasks), Bomb x/4 (TimerFire). MoveToTouch stays refused (no 6.24 data); RBEProjectile with a Collectable child
-(Engineer 4/x, `rbe_money`) is refused.
+(Engineer 4/x, `rbe_money`) is refused ([C8-4] native since `sim-c8-towers`, §9.14).
 
 **Tests.** `tools/diff_engines.py --strict --every 1 --native-towers all`, no divergence and every tick native:
 `tower:BoomerangThrower` tiers 2 / 4 park, 4 mine (3600), 3 interchange; `tower:MonkeySub` 2 park, 3 mine, 3
@@ -941,7 +941,8 @@ the last entry of every package-3 live tuple (`bridge._live_pack` / `fast/powers
 of a `("weapon", ...)` reference (Pineapples' TimerFire, Glue Storm's AoE, the bolts' chains) import too. Shield's
 exit points are `powers_track.shield_points`, computed by `static.ensure_map` (add_map's optional 8th argument).
 
-A Mega Boost pass that reaches a non-native upgrade spec (e.g. Engineer 4/0), an upgrade of a sub-tower, or that shares
+A Mega Boost pass that reaches a non-native upgrade spec (e.g. Cobra 1/1 -> 2/1 or 1/2; the Engineer 4/0 of the
+first test is native since C8-4), an upgrade of a sub-tower, or that shares
 its tick with a tower action of the caster runs that tick on Python (`fast/powers.py:mega_reason` names it). The C++
 fix of B-141: a second speed spawn modifier no longer replaces the first (Python and the game keep the first), and
 `pop_one` no longer reads `back()` of an empty Regen history (an upgraded regrow bloon).
@@ -1223,6 +1224,59 @@ reason).
 
 **Speed** (best of 3, `Rollout` vs `Match.step`, this machine): `phoenix` 405 -> 31,200 ticks/s (x77), `supply_drop`
 816 -> 45,300 (x56), `carrier` 117 -> 9,200 (x78; two Aircraft Carrier towers with up to 3 planes each, round 25).
+
+### 9.14 C8 towers: Engineer 4/x native; Heli x/4 and Cobra 2/x+ refused on purpose (2026-10-19, branch `sim-c8-towers`)
+
+Design: `docs/simulator/C8_C9_PLAN_2026-10-19.md` §3 C8-4 / C8-5 / C8-6. ABI 17 unchanged (no pack, key or network
+change: the new context field is internal), no new flag, FMA check clean.
+
+**Native: Engineer 4/x Bloon Trap cash** (`RBEProjectile > Collectable`, the 21 refused sequences; rows B-93, B-103,
+B-136 of `cpp_resync_b.md`):
+
+- `fs_decl.h TCtx` += `has_rbe_money / rbe_money` (appended). `fs_projectiles.cpp terminate`, RBE branch
+  (`CRBELimitedProjectile::Terminate` @0x10038e23c, `projectiles.py:terminate:532-540`): the terminate children get
+  `extra["rbe_money"] = float(private["rbe_cur"])`, read from the typed mirror `mv.rbe_cur` and passed through
+  `run_proj_children` (two trailing parameters; every other caller keeps the defaults).
+- `fs_collectables.cpp fire_collectable` (`collectables._values_at_fire:139-148`): with `rbe_money` set,
+  `lo = hi = f32(rbe_money)`, then MoneyRangeIncreasePerRound and the two tower-RNG draws exactly as before.
+- `static._c_projectile`: the `RBEProjectile>Collectable (rbe_money)` refusal is removed (and its `WAVE2_TASK_TYPES`
+  entry).
+- **A sold Engineer's trap** (`fs_tasks.cpp do_trap`): the reference keeps trapping with the projectile's
+  `private["gone_tower"]` when the user tower is gone (`special.py:trap_bloon:320-326`, real trace wattle_resorts tick
+  33125); `do_trap` returned on a missing tower. It now reads the shared `Bloons::gone` index that `remove_tower`
+  writes and bumps only that GoneTower's `pops_by_tower` (a GoneTower has no `parent_id`). A trap that fills after its
+  Engineer's sale pays a pickup without a tower (no RNG draws, the `Collectable without tower` report, as Python).
+  `static.STATUS_SPECS` has no reader; the old "a sold tower's trap stays on Python" notes were stale.
+
+The Mega Boost refusal example of §9.10 (`test_mega_boost_pass`) moved from Engineer 3/0 -> 4/0 to Cobra 1/1 -> 2/1 or
+1/2.
+
+**Verification.** Zoo `engineer_trap` (`MonkeyEngineer@4/0`, `@4/2`, `@2/4`, `DartMonkey@2/2`, round 27, park,
+`camo_regrow` prelude): `tools/diff_engines.py --zoo engineer_trap --strict --every 1 --ticks 1800`, all 1800 ticks
+native, no divergence (three traps fill and pay 331 / 309 / 252, rbe_cur past MaxRBE 250).
+`tests/fast/test_collect_native.py`: `test_engineer_trap_compiles` (91 / 91), `test_engineer_trap_cash_native` (2100
+ticks every tick: player 0 clicks its first pickup with CollectAt, the others pay on expiry), and
+`test_engineer_trap_sold_engineer_native` (Engineers sold with a part-filled trap at +90 and just before a fill at
++1100; pops of the sold id 8 -> >100 through the GoneTower; a tower-less pickup; with `do_trap`'s gone path disabled
+it diverges at tick 109). `tools/sweep_towers.py --towers MonkeyEngineer`: 91 / 91 `eq` (32 chunks, 1200 ticks every
+tick, park + the rotating map, 0 Python ticks); `--write-verdicts`: Engineer 70 -> 91 (the 21
+`spec: RBEProjectile>Collectable (rbe_money)` entries move to `ok`), nothing else changed. Every `FIXED` zoo plus
+`meta` and groups 0 / 5 / 7 (63, a superset of the 53 of §10.9) strict every tick for 1800 ticks: all native, no
+divergence. `tests/fast -m "not slow"` 327 passed / 37 skipped (326 + the verdict test after the regenerated table), `tests/conformance tests/ci -m "not
+slow"` 1205 passed / 23 xfailed, `tools/diff_streams.py --preset fast` 8 / 8 equal (exit 0, allowlist unchanged).
+Board digests unchanged: park r30 `a26dc0b7b4e25879`, mine r30 `487d7d1cfa79b59a`, interchange r30
+`e8fb3f5f095591dc`, dense `da425c7344df6b67`.
+
+**Refused on purpose** (no loadout the bot, the planner, the exploiter pool or the scripted strategies use reaches
+them; plan §3 "usage evidence"; schedule them when a recorded human line (D5 / D9) or an exploiter loadout needs them):
+
+| tower tiers | sequences | refusal | what a port needs | size | ABI |
+|---|---|---|---|---|---|
+| HeliPilot x/4 (Support Chinook) | 21 (Heli 70 / 91) | `aircraft: task:ChangeSubtaskEnabled`, then `Collectable.LivesRange` | `WeaponSt` runtime `disabled_tasks` mirrored to `ws.private` (read by `fire` / `fire_from_bloon`), a `TT_CHANGE_SUBTASK` node and run case, `economy.give_lives` in `fs_match.cpp` (LimitHealth, `>= 1001 -> -2`, LIVES_GAINED, the lives network post) and the lives collect path (rows B-135, A-89, B-176) | ~350 lines, 2 agent-days | bump (`ws.private` key) |
+| CobraMonkey 2/x+ | 86 (Cobra 5 / 91) | `task:BoostReducer` 72, `task:PlayerDamage` 10, `task:BloonAdjustment` 4 | the opponent's natural spawns reading the owner's `bloon_adjustment` (MINSTD per spawn counter), power cooldown reducers and `send_unlock_reducers`, the `player_damage` network message + handler with a lives collectable (needs the Heli's `give_lives`), the tower flag keys, x/4 TransferGame (`binary_only`) (rows B-137, A-53, A-56, A-89, A-90) | ~500 lines, 3 agent-days | bump (tower flags, network kind) |
+
+`tests/ci/known_fallbacks.json` keeps the Cobra spec entries for that reason; the Engineer was in no stream loadout,
+so the allowlist is unchanged.
 
 ## 10. Benchmarks and baseline 2026-10-17
 

@@ -993,18 +993,30 @@ void on_bloon_spawned(Ctx& c, Side& side, i64 bid) {
     }
 }
 
-// CTrapBloonTask::FireAt @0x10037e742 (a sold tower's trap: its projectile carries the GoneTower, which the bridge
-// keeps on Python for status trees)
+// CTrapBloonTask::FireAt @0x10037e742 (engine.tasks.special.trap_bloon). [C8-4] A sold Engineer's trap: the user
+// tower pointer stays set (@0x10037e754), the reference falls back to the projectile's private["gone_tower"] (a
+// Bloons::gone index natively, written by fs_actions.cpp remove_tower); a GoneTower has no parent_id, so only its
+// own pops_by_tower entry is bumped.
 static void do_trap(Ctx& c, const TaskNode& n, TCtx& t) {
     Tower* tw = tctx_tower(t);
-    if (!t.has_row || !tw || !n.x.removes_bloon) return;
+    int gidx = -1;
+    if (!tw && t.proj_priv) {
+        const Val* g = dget(*t.proj_priv, K2::gone_tower);
+        if (g && g->t == Val::INT && g->i >= 0 && g->i < (i64)t.side->bloons.gone.size()) gidx = (int)g->i;
+    }
+    if (!t.has_row || (!tw && gidx < 0) || !n.x.removes_bloon) return;
     Side& side = *t.side;
     Bloons& b = side.bloons;
     i64 row = t.hit_row;
     if (!b.alive[row]) return;
     i64 rbe = c.d.bloons[b.type_idx[row]].rbe;
-    if (tw->has_parent && side.tower(tw->parent_id)) side.stats.map_add(K2::pops_by_tower, tw->parent_id, Val::in(rbe));
-    side.stats.map_add(K2::pops_by_tower, tw->id, Val::in(rbe));
+    if (tw) {
+        if (tw->has_parent && side.tower(tw->parent_id))
+            side.stats.map_add(K2::pops_by_tower, tw->parent_id, Val::in(rbe));
+        side.stats.map_add(K2::pops_by_tower, tw->id, Val::in(rbe));
+    } else {
+        side.stats.map_add(K2::pops_by_tower, b.gone[(size_t)gidx].id, Val::in(rbe));
+    }
     set_bloon_flags(b, row, BF_LOCKED, 0);
     static int k_plasma = intern("Plasma");
     apply_damage(c, side, row, f2i(F(F((float)rbe) * 2000.0f)), k_plasma, true, false, 0);

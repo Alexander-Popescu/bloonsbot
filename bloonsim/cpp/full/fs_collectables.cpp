@@ -332,6 +332,7 @@ static void fire_collectable(Ctx& c, const TaskNode& n, TCtx& t) {
     Side& side = *t.side;
     // _values_at_fire: two tower-RNG draws always
     double lo = cn.money_lo, hi = cn.money_hi;
+    if (t.has_rbe_money) lo = hi = f32(t.rbe_money);  // [C8-4] RBE terminate: MoneyRange = (cur, cur)
     if (cn.has_inc) {
         double r = f32((double)side.round.round);
         lo = f32(f32(r * cn.inc_lo) + lo);

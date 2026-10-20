@@ -37,7 +37,8 @@ static void set_payload_fired(Projectile& p) {
 }
 
 static void run_proj_children(Ctx& c, Side& side, Projectile& p, const std::vector<int>& indices, bool has_row,
-                              i64 hit_row, double atx, double aty, bool has_inform = false, i64 inform = 0) {
+                              i64 hit_row, double atx, double aty, bool has_inform = false, i64 inform = 0,
+                              bool has_rbe_money = false, double rbe_money = 0) {
     const TaskNode& task = *p.node;
     Tower* tw = p.owner_tower ? side.tower(p.owner_tower) : nullptr;
     bool has_tb = has_row || p.has_target;
@@ -69,6 +70,8 @@ static void run_proj_children(Ctx& c, Side& side, Projectile& p, const std::vect
         t.has_inform = has_inform;
         t.inform_amount = inform;
         t.proj_priv = &p.priv;  // [package 6+] tctx.projectile (gone_tower: fs_status.cpp do_status_task)
+        t.has_rbe_money = has_rbe_money;  // [C8-4] extra.update({"rbe_money": ...}) (RBE terminate only)
+        t.rbe_money = rbe_money;
         run_task(c, task.children[i], t);
     }
 }
@@ -79,8 +82,10 @@ static void terminate(Ctx& c, Side& side, Projectile& p, Task& task, bool run_ta
     const TaskNode& n = *p.node;
     if (n.rbe) {
         // [WS9] CRBELimitedProjectile::Terminate @0x10038e23c: every terminate task at the projectile (no pierce /
-        // payload tests). extra["rbe_money"] only feeds a Collectable child, which the spec compiler refuses.
-        if (run_tasks && !n.on_term.empty()) run_proj_children(c, side, p, n.on_term, false, 0, p.x, p.y);
+        // payload tests), with extra["rbe_money"] = float(private["rbe_cur"]) (mv.rbe_cur: the typed mirror, always
+        // current): a Collectable child gets MoneyRange = (cur, cur) (fs_collectables.cpp fire_collectable) [C8-4]
+        if (run_tasks && !n.on_term.empty())
+            run_proj_children(c, side, p, n.on_term, false, 0, p.x, p.y, false, 0, true, (double)p.mv.rbe_cur);
         return;
     }
     if (!run_tasks || p.payload_fired) return;

@@ -259,6 +259,12 @@ FIXED: dict[str, Zoo] = {
     "tasks_spawn": Zoo(("NinjaMonkey@2/4", "SpikeFactory@2/4", "MortarTower@2/4", "SpikeFactory@4/2"), 0, 25, "park",
                        loadout=("NinjaMonkey", "SpikeFactory", "MortarTower"), prelude=("begin_abilities",),
                        ticks=1200),
+    # [C8-4] Engineer 4/x Bloon Trap: RBEProjectile fills to MaxRBE (MultiLayerDamage Kill + TrapBloon), terminates
+    # into a Collectable worth rbe_cur (TCtx.rbe_money); ClickOnly, GivesCashWhenExpired after 15 s; the camo /
+    # regrow Ceramics fill it
+    "engineer_trap": Zoo(("MonkeyEngineer@4/0", "MonkeyEngineer@4/2", "MonkeyEngineer@2/4", "DartMonkey@2/2"), 0, 27,
+                         "park", loadout=("MonkeyEngineer", "DartMonkey", "TackTower"), prelude=("camo_regrow",),
+                         ticks=1800),
 }
 
 
