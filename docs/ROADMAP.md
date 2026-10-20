@@ -173,6 +173,12 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
   has a verdict in the audit doc, and every "probably wrong" item that a recording confirms is fixed with a trace
   regression test, its own golden commit (H4) and a `semantics-v1` move. Depends on: A1 (recorder per match type);
   the user plays R1-R8.
+  Status 2026-10-19 (branch `sim-a-audit`): **T3 done, matches the game** (`tests/verify/test_ninja_sabotage_swamp.py`:
+  swamp field 1 ticks 11700-11960, Ninja 911 slots 0-2 and RNG equal on all 261 ticks, Sabotage statuses on 5033
+  bloon-ticks; the 11896 miss was a replay artefact; no engine change). **T5 done, no tie case** (`tools/trace/
+  scan_strong_ties.py`: 21685 Strong-mode evaluations, 254 shots, park Glue Gunners; E5 stays unobserved, no port).
+  **R4 not closable under Boosts Only** (needs an opponent Knock Out / Team Tower Stun). R1, R2, R3, R5, R6, R7, R8,
+  T8: tests ready in `tests/trace_real/test_sandbox_audit_session.py`, pending session S.
 
 ## Phase B: the decision layer (kill finder, vulnerability finder, belief, planner, evaluation)
 
