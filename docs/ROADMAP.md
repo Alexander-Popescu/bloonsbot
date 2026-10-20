@@ -628,8 +628,9 @@ float32 semantics kept exactly, no fixed point, no SoA, no more `_ccore` hot-loo
   counters, ~500 lines, ABI bump), a sale under a non-zero `RoundSellPriceModifier` (the data says 0.0: a data-value
   test pins it), weapon-less power cards. None of the refused towers is in any loadout the bot, the planner, the
   exploiter pool or the scripted strategies use.
-- [~] **C9 Round-30 boards: criterion re-decided 2026-10-20** (`docs/PLAN_2026-10-19_ACTIONS_AND_TRAINING.md` "G1
-  status"). Wave 1 (`sim-c9-alloc` §10.14, `sim-c9-scan` §10.15: lazy compaction, per-weapon cell lists with the
+- [x] **C9 Round-30 boards: closed 2026-10-20 at the re-decided criterion** (user: "you might need to improve it later
+  but it's good enough"; `docs/PLAN_2026-10-19_ACTIONS_AND_TRAINING.md` "G1 status"; a later speed wave is opened only
+  if a training measurement shows the engine is the limit). Wave 1 (`sim-c9-alloc` §10.14, `sim-c9-scan` §10.15: lazy compaction, per-weapon cell lists with the
   inside-cell range skip, allocation removal) is merged, digests unchanged: park 49.1k -> 53.9k, mine 53.3k -> 59.2k,
   interchange 51.1k -> 56.4k ticks/s at round 30; `dense` 81k -> 89k; zoo 84k -> 89k. The profile (`C8_C9_PLAN` §2.1)
   shows 100k at round 30 is not reachable with the recorded items. Done when (new): every meta board at round 20

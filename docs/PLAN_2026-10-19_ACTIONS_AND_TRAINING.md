@@ -93,6 +93,8 @@ Ten branches merged on main in one day (`sim-flips`, `sim-a-rec`, `sim-a-powers`
   matches/s to round 30 on 16 workers: to be measured once by the coordinator as the wave's evaluation). The second
   hot-loop wave (incremental grid that also drops dead rows from every per-row pass, `C8_C9_PLAN` §2.1) and the
   one-field fork are deferred until a training measurement shows the engine, not the players, is the limit.
+  **User decision 2026-10-20: accepted** ("you might need to improve it later but it's good enough"); ROADMAP C9
+  ticked at this criterion; measured 22.0 matches/s to round 30 on 16 workers (`PERFORMANCE` §10.16).
 - **(c) Verdict robustness measured, rule set.** `tools/bench_flips.py`: redrawing the per-tower RNG flips 25-31 %
   of kill verdicts and 75-83 % of hold verdicts on the planted boards; no lives margin fixes it. Rule (DESIGN): gate
   verdicts vote over 5 forks (reference + 4 RNG redraws; robust kill 5 / 5, held >= 4 / 5 and no death), implemented
