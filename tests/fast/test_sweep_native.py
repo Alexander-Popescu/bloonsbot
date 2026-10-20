@@ -121,10 +121,11 @@ def test_precheck_refusal_names_the_refused_action(gd, cfull, monkeypatch):
     assert len(labels) == 1 and labels[0].startswith("action: UpgradeTower (the upgraded spec"), labels
 
 
-#: [package 3] action ticks the C++ engine knowingly leaves to Python (one tick each, digests still compared every
-#: tick): the upgrade of a Temple whose sacrifice removed weapon slots. [package 6+] A Temple sacrifice of
-#: status-applying towers is native (one shared GoneTower per removal), so no follow-on ticks are accepted
-KNOWN_ACTION_TICKS = ("action: UpgradeTower of a Temple whose sacrifice removed weapon slots",)
+#: action ticks the C++ engine knowingly leaves to Python (one tick each, digests still compared every tick). Empty
+#: since C8-1 (`sim-c8-sales`, 2026-10-20): the upgrade of a Temple whose sacrifice removed weapon slots is native
+#: (`fs_actions.cpp` `apply_upgrade` honours ``flags["removed_slots"]``); [package 6+] a Temple sacrifice of
+#: status-applying towers is native too (one shared GoneTower per removal)
+KNOWN_ACTION_TICKS: tuple[str, ...] = ()
 
 
 @pytest.mark.slow

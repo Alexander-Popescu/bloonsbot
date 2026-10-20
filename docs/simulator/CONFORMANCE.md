@@ -108,7 +108,7 @@ float32 model (`_oracle.ticks_until`): a float32 timer `t += f32(1/60)` reaches 
 | test_engine_bloons::test_bloon_speed_formula[70], test_red_speed_is_73_5_up_to_round_31 (pending) | base x mult x (1 + SpeedModifier) ramps from round 31; Red 73.5 | ES §3.1 |
 | test_engine_bloons::test_late_speed_factor | 1.0 to r85, x(r-85)/115 x 6.6 later (2.009 at 120) | ES §3.1 |
 | test_engine_bloons::test_move_is_one_euler_step, test_zomg_floor_half_base_speed | d += f32(speed x dt); ZOMG >= 0.5 base | ES §3.1 |
-| test_engine_bloons::test_initial_health[*], test_sent_bfb_children_full_health, test_freeplay_ceramic | MOAB 200 (+ramp), sent MOAB-class x0.5, children full; freeplay Ceramic 38 | ES §3.6, §8.3 |
+| test_engine_bloons::test_initial_health[*], test_sent_bfb_children_full_health, test_freeplay_ceramic; trace_real/test_sent_moab_health (traces 4, 7, 8, 9) | MOAB 200 (+ramp), sent MOAB-class x0.5, children full; freeplay Ceramic 38 | ES §3.6, §8.3 "Verified" |
 | test_engine_bloons::test_pop_resolves_next_tick_after_one_more_move, test_marked_bloon_at_path_end_leaks_first | marked -> pops next tick; leak wins | ES §3.4 |
 | test_engine_bloons::test_children_positions_with_explicit_spacing, test_children_inherit_hit_memory | spacing offsets; hit ring and MOAB ancestors copied | ES §3.3 |
 | test_engine_bloons::test_regrow_three_seconds, test_regrow_glued_takes_twice_as_long, test_regrow_paused_while_frozen, test_regrow_never_above_spawned_type | 181 ticks (+-1), x2 glued, paused frozen, capped at spawned type | ES §3.5 |
@@ -147,10 +147,10 @@ float32 model (`_oracle.ticks_until`): a float32 timer `t += f32(1/60)` reaches 
 | test_engine_special::test_bank_deposits_675_per_round, test_bank_income_change_at_round_completion, test_bank_cap_and_withdraw | 45 x $15; +30 income; cap 5000, x1.1 | banana_farm.md |
 | test_engine_special::test_two_villages_do_not_stack | same-stat auras don't stack | ES §6.2 |
 | test_engine_special::test_moab_class_ignore_glue_and_stun, test_white_zebra_ignore_ice, test_glue_reapply_without_override_is_discarded, test_statuses_process_in_ascending_bit_order | status rules | ES §5.7 |
-| test_engine_powers::test_trackers_start_half_charged, test_boost_first_ready_on_tick_901 | 15 s elapsed at start; boosts ready at 901 | ES §9.1 |
+| test_engine_powers::test_trackers_start_half_charged, test_boost_first_ready_on_tick_901, test_boost_first_ready_game_confirmed | 15 s elapsed at start; boosts ready at 901 (trace-confirmed, G2) | ES §9.1 |
 | test_engine_powers::test_boost_cooldown_is_raw_30s, test_power_cooldown_multiplier_unused | 30 s; multiplier unused | ES §9.1 |
 | test_engine_powers::test_rhs_ready_on_tick_0_and_three_uses, test_both_boosts_same_tick | RHS ready at 0, 3 uses; no global cooldown | ES §9.1, §9.4 |
-| test_engine_powers::test_tower_boost_dart_interval_33, test_tower_boost_shortens_running_cooldown, test_tower_boost_lasts_12s, test_tower_placed_during_boost_is_not_boosted, test_projectile_keeps_fire_time_snapshot | 33 ticks (26 + 7); 12 s; scope; snapshot | ES §9.2 |
+| test_engine_powers::test_tower_boost_dart_interval_33, test_tower_boost_shortens_running_cooldown, test_tower_boost_lasts_12s, test_tower_boost_boosts_exactly_720_tower_phases, test_tower_placed_during_boost_is_not_boosted, test_projectile_keeps_fire_time_snapshot | 33 ticks (26 + 7); 12 s = 720 boosted TOWERS phases, 721 modifier updates (trace-confirmed, G3); scope; snapshot | ES §9.2 |
 | test_engine_powers::test_bloon_boost_* | arrives 1 tick (latency 0) / 15-16 ticks (0.25 s); only sends spawning in the window; remaining duration | ES §9.3, §8.2 |
 | test_engine_powers::test_rhs_* | path pixels only; pierce 20; 25 reds -> 20 pop, 5 leak; Continual ceramic -1/tick; survives round change | ES §9.4, powers.md |
 
@@ -186,22 +186,22 @@ float32 model (`_oracle.ticks_until`): a float32 timer `t += f32(1/60)` reaches 
 | test_engine_bloons::test_regrow_exact_181 | ES#22 | const:REGROW_INTERVAL_S | first regrow tick after a pop |
 | test_round_flow::test_both_cleared_round2_start_exact | ES#7 | knob:host_slot | which round timer wins, exact tick |
 | test_engine_towers::test_dart_interval_game_confirmed | ES#10 | const:DT | dart interval (58) |
-| test_engine_special::test_farm_shot_ticks_game_confirmed | ES#29 | knob:farm_between_rounds | banana shot ticks; farm placed between rounds |
-| test_engine_special::test_bank_interest_after_first_round | OQ:banana_farm#2 | knob:bank_interest_order | deposit / interest / cap order |
-| test_engine_powers::test_boost_first_ready_game_confirmed | ES#13 | gap:first_boost_tick | first boost tick (900 vs 901) |
-| test_engine_powers::test_tower_boost_lasts_exactly_721 | ES#12 | gap:timed_modifier_first_tick | boosted TOWERS phases (720 vs 721) |
+| test_engine_special::test_farm_shot_ticks_game_confirmed | ES#29 | knob:farm_between_rounds | banana shot ticks; farm placed between rounds. Shot timing is inside the clean mirror regions (ES §6.4); farm **cash** per round: trace_real/test_sandbox_farm_table (pending session S) and test_private_park_economy::test_p1_local_economy_diffs_clean_through_round_15 (pending P1) |
+| test_engine_special::test_bank_interest_after_first_round | OQ:banana_farm#2 | knob:bank_interest_order | deposit / interest / cap order. Bank IncomeChange per round start verified on park / swamp (trace_real/test_send_eco_ledger, ES §6.4); the balance is recorded by recorder v5 (merged from `sim-a-rec`; the withdrawal derivation, route (b), is not written: untestable on a mirror): test_private_park_economy (P1), test_sandbox_farm_table::test_s1_withdrawal_equals_the_recorded_balance (S) |
+| trace_real/test_unlock_round_bounds (bounds: regrow <= 8 on mine, camo <= 14 on swamp; excludes True under offset 2) | ROADMAP A8 | knob:camo_regrow_unlock_offset_applies | exact unlock round: a camo and a regrow send in the first round the button lights up (test_private_park_economy::test_p1_camo_and_regrow_bought_in_their_unlock_round, pending P1) |
 | test_engine_powers::test_rhs_game_confirmed | ES#30 | knob:track_power_seed, knob:track_power_limited_amount_cap | RHS spread seed, persistence, LimitedAmount |
 
 ## Gaps (the simulator can differ from the game; no knob or workstream covers it)
 
-Refreshed 2026-10-17 (G11, G12) against main `36e50b4`; G4 closed 2026-10-17 (A4). G2, G3 and G10 are Phase A
-targets in `docs/ROADMAP.md` (A6, B4b).
+Refreshed 2026-10-17 (G11, G12) against main `36e50b4`; G4 closed 2026-10-17 (A4); G2 and G3 closed 2026-10-19 (A6,
+branch `sim-a-powers`, from a real trace; `_support.CONFIRMED` "ES#13" / "ES#12"). G10 is a Phase B target in
+`docs/ROADMAP.md` (B4b).
 
 | # | Gap | Where it matters |
 |---|---|---|
 | G1 | ES UNKNOWN 10 (`CGameProfile+0x240` timer): no knob (`gap:profile_0x240_timer`) | unknown; possibly a global power lock |
-| G2 | ES UNKNOWN 12, first boost tick 900 (ES text) vs 901 (float32 model): no knob or PROVISIONAL (`gap:first_boost_tick`) | first Tower/Bloon Boost of a match |
-| G3 | Timed modifier first tick (Tower Boost active 720 vs 721 TOWERS phases): sim convention (`gap:timed_modifier_first_tick`) | one tick of boosted fire |
+| ~~G2~~ | CLOSED 2026-10-19 (ROADMAP A6): the first boost is ready after **901** float32 tracker updates. Evidence: Battles TV trace `btdb_20261017_163720_mine_Arena_m1`, slot 0, Tower Boost and Bloon Boost `elapsed` = 29.96644 (frame 898), 29.98310 (899), 29.99977 (900), 30.01644 (901), then frozen. Frame t holds 15 + t float32 dt, so the first update is in frame 1 and `IsReady` first holds in frame 901. The sim has the same float32 values in the same frames (standard offset 1) and accepts the first use in tick index 901 (frame 902): a use precedes the tick's tracker update (the mirror's use at frame 10817 shows `elapsed` = dt). Tests `tests/trace_real/test_boost_ready_tick_mine.py`, `test_engine_powers::test_boost_first_ready_game_confirmed` (CONFIRMED "ES#13" = 901). Caveat: seen on a mirror; that a local button press also comes before the tracker update is for P1 to confirm | first Tower/Bloon Boost of a match |
+| ~~G3~~ | CLOSED 2026-10-19 (ROADMAP A6): Tower Boost boosts **720** TOWERS phases, its modifier is updated **721** times. Evidence: same trace, slot 0, use in frame 10817; the `CApplyTowerModifierTask` is listed alive in frames 10817-11536 (720) and with dead = 1 in frame 11537, whose update takes `elapsed` from 11.999989 to 12.016655. Tasks run before towers (ES §2.1), so the towers of frame 11537 are not boosted, and those of frame 10817 are: the Apprentice's three weapons fire there on the boosted cooldowns. The sim creates the modifier in tick index 10816 (frame 10817) and removes it in the TASKS phase of tick index 11536 (frame 11537), and `diff --ignore player.cash --ignore player.income --max-ticks 11560` is clean. Tests `tests/trace_real/test_tower_boost_window_mine.py`, `test_engine_powers::test_tower_boost_boosts_exactly_720_tower_phases` (CONFIRMED "ES#12" = 720; the old pending test expected 721 boosted phases, which was wrong) | one tick of boosted fire |
 | ~~G4~~ | CLOSED 2026-10-17 (ROADMAP A4): a sent wave arriving in an empty queue **ticks in its arrival tick**. Evidence: Battles TV trace `btdb_20261017_164552_swamp_Arena_m1`, field 1 frames 38 and 1239: the wave is first seen with timer −Interval + dt (−0.0833333 for Interval 0.1) and the frame before has no wave, while waves queued behind a head are first seen at −Interval. Implemented in `engine/spawning.py` and `cpp/full/fs_round.cpp` (`head_starts_next_tick` and `gap:sent_head_first_tick` deleted); test `test_engine_spawning::test_sent_wave_head_ticks_in_its_arrival_tick`. Caveat: observed on mirrors; the private-match trace (A5) should confirm it on an authoritative receiver | every send's spawn tick |
 | G5 | `.map` `PathPointDistanceFromEnd` / `SentPathPointDistanceFromEnd`: purpose UNKNOWN, no knob | leak distance / send spawn point |
 | G6 | Untyped rule keys with gameplay meaning (TowerBoost*, BloonBoost*, LoseLives*, MaxNumberOf*, ...): neutral in Assault/Boosts Only, guarded only by test_rules | other rulesets |

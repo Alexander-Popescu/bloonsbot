@@ -616,7 +616,13 @@ upgrade-set target mode on a tower with TowerModifier tasks); an upgrade to such
 (Super 4/x Temple, Village 4/x, ...); an upgrade naming an unknown id after a
 placement in the same tick; a sale under RoundSellPriceModifier, whose GoneTower a status / status-applying projectile
 reads (a sale of a tower with pending RandomFire tasks is native since package 3: `ColTask::user_tower`, §9.8); an
-upgrade of a tower with `removed_slots` (package 3); non-int / non-str arguments. SetCursor, the Sandbox / spectator
+upgrade of a tower with `removed_slots` (package 3; **native since C8-1**, branch `sim-c8-sales`: `apply_upgrade`
+keeps the listed slots None as `towers._sync_weapons` does, zoo `temple_crosspath`); non-int / non-str arguments.
+**Refused on purpose (C8-3):** a sale under a non-zero RoundSellPriceModifier: `engine/towers.py:sell_value` raises
+`NotImplementedError` for it, so `tower_actions_precheck` sends the tick to Python to let the reference raise. The game
+data has `rules.round_sell_price_modifier = 0.0` (`sell_price_modifier` 0.8), so the branch is dead under the data the
+bot plays; `tests/fast/test_actions_native.py::test_round_sell_price_modifier_is_zero_in_the_data` fails if a data
+update changes it. (The GoneTower part of this sentence is native since package 6+, §9.13.) SetCursor, the Sandbox / spectator
 actions, Overclock (tap / pick, package 7) and flight commands (package 6) stay on Python. [pkg6] SetCursor, the
 flight commands and the placement, upgrade and sale of Ace / Heli are native since package 6 (9.6).
 
@@ -735,7 +741,7 @@ Monkey Ace 5 / 91 (3/0 Neva-Miss added; the rest TimerFire) and Heli Pilot 70 / 
 RedeployTower), digest-equal in `test_aircraft_native.py::test_native_every_upgrade_sequence` and the `air_target`
 zoo. Still refused by other packages: Ninja (CreateTower, BloonSpawnedEvent), Spike Factory (RandomFire
 OnlyTargetPathLocations), Engineer (Effect with sub-tasks), Bomb x/4 (TimerFire). MoveToTouch stays refused (no 6.24 data); RBEProjectile with a Collectable child
-(Engineer 4/x, `rbe_money`) is refused.
+(Engineer 4/x, `rbe_money`) is refused ([C8-4] native since `sim-c8-towers`, §9.14).
 
 **Tests.** `tools/diff_engines.py --strict --every 1 --native-towers all`, no divergence and every tick native:
 `tower:BoomerangThrower` tiers 2 / 4 park, 4 mine (3600), 3 interchange; `tower:MonkeySub` 2 park, 3 mine, 3
@@ -892,7 +898,7 @@ modelled), the Cobra tasks BloonAdjustment / BoostReducer / PlayerDamage (player
 and the PlayerDamage network message: Cobra compiles 5 / 91), TransferGame / RedeployTower (`binary_only`), Engineer
 4/x (the Bloon Trap's RBEProjectile > Collectable rbe_money: package 5 / 2), a BloonSpawnedEvent child other than a
 StatusEffect (none in the data), an upgrade of a tower with `removed_slots` (a Temple's crosspath after the
-sacrifice) and an upgrade to a Temple near status towers (above) run their tick on Python. A sold Spike Factory's spikes (GoneTower on status projectiles) stay on Python
+sacrifice; native since C8-1, §9.5) and an upgrade to a Temple near status towers (above) run their tick on Python. A sold Spike Factory's spikes (GoneTower on status projectiles) stay on Python
 until they expire (package 1's support check).
 
 **Verification.** `tools/diff_engines.py --strict --every 1 --native-towers all`: zoos `tasks_timers` (Tack 2/4,
@@ -941,7 +947,8 @@ the last entry of every package-3 live tuple (`bridge._live_pack` / `fast/powers
 of a `("weapon", ...)` reference (Pineapples' TimerFire, Glue Storm's AoE, the bolts' chains) import too. Shield's
 exit points are `powers_track.shield_points`, computed by `static.ensure_map` (add_map's optional 8th argument).
 
-A Mega Boost pass that reaches a non-native upgrade spec (e.g. Engineer 4/0), an upgrade of a sub-tower, or that shares
+A Mega Boost pass that reaches a non-native upgrade spec (e.g. Cobra 1/1 -> 2/1 or 1/2; the Engineer 4/0 of the
+first test is native since C8-4), an upgrade of a sub-tower, or that shares
 its tick with a tower action of the caster runs that tick on Python (`fast/powers.py:mega_reason` names it). The C++
 fix of B-141: a second speed spawn modifier no longer replaces the first (Python and the game keep the first), and
 `pop_one` no longer reads `back()` of an empty Regen history (an upgraded regrow bloon).
@@ -1209,11 +1216,18 @@ B-25, B-161, B-162, B-165 marked `[pkg6+]` in `cpp_resync_b.md`; `_cfull` ABI 21
 `6+` (LaunchAircraft, aircraft RedeployTower) are gone.
 
 **Still on Python / refused.** Apprentice ChainTasks 71, Heli x/4 `aircraft: task:ChangeSubtaskEnabled` 21 (then its
-LivesRange collectables), Ace aircraft TimerFire 86: package 3. A pending RandomFire that would take a removed tower or
-plane as its `user_tower` is not carried natively, so that tick runs on Python: the sale of a RandomFire tower or one
-with a live RandomFire (`tower_actions_precheck`; CI label "SellTower (RoundSellPriceModifier, or a pending RandomFire
-of the tower or its aircraft)"), a Sniper x/4 sale with its Supply Drop alive (`air_action_native`), and a Supply Drop
-that may be removed this tick with a RandomFire pending or a weapon winding up (`air_tick_native`).
+LivesRange collectables), Ace aircraft TimerFire 86: package 3. [C8-2, 2026-10-19: the rest of this paragraph as first
+written is stale.] At the merge a pending RandomFire that would take a removed tower or plane as its `user_tower` was
+not carried natively; since the package 3 / `cpp-air2` merges it is (`ColTask::user_tower`, one shared `Tower` copy,
+and the shared `Bloons::gone` entry in `fs_actions.cpp remove_tower`; `cpp_resync_b.md` B-11 records the drop of
+`air_tick_native` and of the RandomFire part of `air_action_native`). The sale of a RandomFire tower or one with a live
+RandomFire, a Sniper x/4 sale with its Supply Drop alive, and a Supply Drop removed with a RandomFire pending are all
+native: `tests/fast/test_aircraft_launched.py::test_supply_drop_sale_with_pending_randomfire` (300 ticks after the
+sale, digest-equal every tick, zero Python ticks, the plane observed as `user_tower`) and `test_tasks_native.py` (farm
+sales with pending RandomFires). What is left of the sale refusal: a non-zero RoundSellPriceModifier (refused on
+purpose, dead under the data, §9.5) and `air_action_native`'s / `bridge.due_action_reason`'s residual test for a child
+that is neither a flying list aircraft nor a sub-tower (no data produces one; kept because it names a real gap if the
+data changes). CI label: "SellTower (RoundSellPriceModifier, or a child the C++ engine does not carry)".
 
 **Verification.** `tools/diff_engines.py --strict --every 1`, all ticks native, no divergence: zoos `phoenix` 1800,
 `supply_drop` 1200, `carrier` 1800, `air_sale` 900. `tests/fast/test_aircraft_launched.py` (11 fast, 3 slow: each
@@ -1223,6 +1237,59 @@ reason).
 
 **Speed** (best of 3, `Rollout` vs `Match.step`, this machine): `phoenix` 405 -> 31,200 ticks/s (x77), `supply_drop`
 816 -> 45,300 (x56), `carrier` 117 -> 9,200 (x78; two Aircraft Carrier towers with up to 3 planes each, round 25).
+
+### 9.14 C8 towers: Engineer 4/x native; Heli x/4 and Cobra 2/x+ refused on purpose (2026-10-19, branch `sim-c8-towers`)
+
+Design: `docs/simulator/C8_C9_PLAN_2026-10-19.md` §3 C8-4 / C8-5 / C8-6. ABI 17 unchanged (no pack, key or network
+change: the new context field is internal), no new flag, FMA check clean.
+
+**Native: Engineer 4/x Bloon Trap cash** (`RBEProjectile > Collectable`, the 21 refused sequences; rows B-93, B-103,
+B-136 of `cpp_resync_b.md`):
+
+- `fs_decl.h TCtx` += `has_rbe_money / rbe_money` (appended). `fs_projectiles.cpp terminate`, RBE branch
+  (`CRBELimitedProjectile::Terminate` @0x10038e23c, `projectiles.py:terminate:532-540`): the terminate children get
+  `extra["rbe_money"] = float(private["rbe_cur"])`, read from the typed mirror `mv.rbe_cur` and passed through
+  `run_proj_children` (two trailing parameters; every other caller keeps the defaults).
+- `fs_collectables.cpp fire_collectable` (`collectables._values_at_fire:139-148`): with `rbe_money` set,
+  `lo = hi = f32(rbe_money)`, then MoneyRangeIncreasePerRound and the two tower-RNG draws exactly as before.
+- `static._c_projectile`: the `RBEProjectile>Collectable (rbe_money)` refusal is removed (and its `WAVE2_TASK_TYPES`
+  entry).
+- **A sold Engineer's trap** (`fs_tasks.cpp do_trap`): the reference keeps trapping with the projectile's
+  `private["gone_tower"]` when the user tower is gone (`special.py:trap_bloon:320-326`, real trace wattle_resorts tick
+  33125); `do_trap` returned on a missing tower. It now reads the shared `Bloons::gone` index that `remove_tower`
+  writes and bumps only that GoneTower's `pops_by_tower` (a GoneTower has no `parent_id`). A trap that fills after its
+  Engineer's sale pays a pickup without a tower (no RNG draws, the `Collectable without tower` report, as Python).
+  `static.STATUS_SPECS` has no reader; the old "a sold tower's trap stays on Python" notes were stale.
+
+The Mega Boost refusal example of §9.10 (`test_mega_boost_pass`) moved from Engineer 3/0 -> 4/0 to Cobra 1/1 -> 2/1 or
+1/2.
+
+**Verification.** Zoo `engineer_trap` (`MonkeyEngineer@4/0`, `@4/2`, `@2/4`, `DartMonkey@2/2`, round 27, park,
+`camo_regrow` prelude): `tools/diff_engines.py --zoo engineer_trap --strict --every 1 --ticks 1800`, all 1800 ticks
+native, no divergence (three traps fill and pay 331 / 309 / 252, rbe_cur past MaxRBE 250).
+`tests/fast/test_collect_native.py`: `test_engineer_trap_compiles` (91 / 91), `test_engineer_trap_cash_native` (2100
+ticks every tick: player 0 clicks its first pickup with CollectAt, the others pay on expiry), and
+`test_engineer_trap_sold_engineer_native` (Engineers sold with a part-filled trap at +90 and just before a fill at
++1100; pops of the sold id 8 -> >100 through the GoneTower; a tower-less pickup; with `do_trap`'s gone path disabled
+it diverges at tick 109). `tools/sweep_towers.py --towers MonkeyEngineer`: 91 / 91 `eq` (32 chunks, 1200 ticks every
+tick, park + the rotating map, 0 Python ticks); `--write-verdicts`: Engineer 70 -> 91 (the 21
+`spec: RBEProjectile>Collectable (rbe_money)` entries move to `ok`), nothing else changed. Every `FIXED` zoo plus
+`meta` and groups 0 / 5 / 7 (63, a superset of the 53 of §10.9) strict every tick for 1800 ticks: all native, no
+divergence. `tests/fast -m "not slow"` 327 passed / 37 skipped (326 + the verdict test after the regenerated table), `tests/conformance tests/ci -m "not
+slow"` 1205 passed / 23 xfailed, `tools/diff_streams.py --preset fast` 8 / 8 equal (exit 0, allowlist unchanged).
+Board digests unchanged: park r30 `a26dc0b7b4e25879`, mine r30 `487d7d1cfa79b59a`, interchange r30
+`e8fb3f5f095591dc`, dense `da425c7344df6b67`.
+
+**Refused on purpose** (no loadout the bot, the planner, the exploiter pool or the scripted strategies use reaches
+them; plan §3 "usage evidence"; schedule them when a recorded human line (D5 / D9) or an exploiter loadout needs them):
+
+| tower tiers | sequences | refusal | what a port needs | size | ABI |
+|---|---|---|---|---|---|
+| HeliPilot x/4 (Support Chinook) | 21 (Heli 70 / 91) | `aircraft: task:ChangeSubtaskEnabled`, then `Collectable.LivesRange` | `WeaponSt` runtime `disabled_tasks` mirrored to `ws.private` (read by `fire` / `fire_from_bloon`), a `TT_CHANGE_SUBTASK` node and run case, `economy.give_lives` in `fs_match.cpp` (LimitHealth, `>= 1001 -> -2`, LIVES_GAINED, the lives network post) and the lives collect path (rows B-135, A-89, B-176) | ~350 lines, 2 agent-days | bump (`ws.private` key) |
+| CobraMonkey 2/x+ | 86 (Cobra 5 / 91) | `task:BoostReducer` 72, `task:PlayerDamage` 10, `task:BloonAdjustment` 4 | the opponent's natural spawns reading the owner's `bloon_adjustment` (MINSTD per spawn counter), power cooldown reducers and `send_unlock_reducers`, the `player_damage` network message + handler with a lives collectable (needs the Heli's `give_lives`), the tower flag keys, x/4 TransferGame (`binary_only`) (rows B-137, A-53, A-56, A-89, A-90) | ~500 lines, 3 agent-days | bump (tower flags, network kind) |
+
+`tests/ci/known_fallbacks.json` keeps the Cobra spec entries for that reason; the Engineer was in no stream loadout,
+so the allowlist is unchanged.
 
 ## 10. Benchmarks and baseline 2026-10-17
 
@@ -2093,6 +2160,112 @@ order of value:
    a small inline vector for `TCtx::path` and splitting cold fields would cut the memset / memmove under `emplace_back`.
 6. The per-bloon move (route point lookup and status speed) is at ~1.8 µs; a SIMD-friendly layout of the status speed
    multipliers would be the next step there.
+
+### 10.14 C9 wave 1: allocation and compaction (2026-10-19/20, branch `sim-c9-alloc`)
+
+Items C9-1, C9-4 … C9-8 of `docs/simulator/C8_C9_PLAN_2026-10-19.md` §2 on base main 42fae5e, plus
+`tools/prof_boards.py`. Internal layout only: no pack change, ABI 17, no new flags, FMA scan clean.
+
+**How it was measured.** The machine ran other agents' jobs throughout (load average 5–12 on 16 cores), so builds
+are compared by **thread CPU time, alternating** (§10.13's method): each build is a copied `_cfull` module, loaded in
+its own subprocess, 1,800 ticks per board, best of 3 windows per run, 4 alternating runs. Wall-clock
+`bench_sim.py training` numbers (one window, fresh cache `scratch/bench_cache_sim-c9-alloc`) are given for the
+record; they move by several percent with the load. Profiles: `tools/build_core.py --only full --profile`, main
+and branch profile builds run back to back on the same board (`tools/prof_boards.py` prints the same table for one
+build).
+
+**Throughput, thread CPU time (ticks/s, one core; same run, alternating; load 7–9).**
+
+| board | main 42fae5e | + C9-1 | + C9-4 / 5 / 6 | + C9-7 / 8 (branch end) | × |
+|---|---|---|---|---|---|
+| meta r30 park | 49,585 | 51,079 | 52,337 | 52,234 | 1.05 |
+| meta r30 mine | 54,012 | 55,149 | 56,836 | 56,921 | 1.05 |
+| meta r30 interchange | 51,900 | 53,700 | 54,660 | 54,585 | 1.05 |
+| dense (park r28) | 82,369 | 83,849 | 85,689 | 85,314 | 1.04 |
+| zoo (r25) | 84,860 | 84,904 | 86,245 | 85,822 | 1.01 |
+
+Digests equal in every window of every build: park r30 `a26dc0b7b4e25879`, mine r30 `487d7d1cfa79b59a`,
+interchange r30 `e8fb3f5f095591dc`, dense `da425c7344df6b67`, zoo `1fba55a1e67cf784`; 0 Python ticks.
+`Rollout.clone` unchanged (park 0.0116 → 0.0117 ms, mine 0.0219 → 0.0221, dense 0.0035 → 0.0035).
+
+**Wall clock, `bench_sim.py training --kinds meta,fields --snap-rounds 30`** (step without players, one window):
+before (load ~7) park 49,096 / mine 53,352 / interchange 51,151, dense 80,678, zoo 83,827; after (load ~5) 51,504 /
+56,503 / 54,763, dense 85,244, zoo 85,019; fork + rollout r30 70.6k / 93.4k / 58.1k → 73.1k / 99.6k / 65.5k. Best of 3
+with `tools/prof_boards.py --fields`: before (load 7.2) 51.3k / 56.6k / 53.1k / 85.7k / 83.8k, after (load 5.1)
+51.8k / 57.2k / 54.8k / 85.4k / 85.4k.
+
+**Profile, park r30 (profile builds back to back, load ~5, µs per tick | operator new per tick).**
+
+| row | main | branch |
+|---|---|---|
+| tick (thread CPU, best window) | 24.84 | 23.82 |
+| BLOONS | 11.08 \| 20.2 | 10.03 \| 9.3 |
+| · bloon compaction | 1.94 | 0.51 |
+| · build_grid | 3.07 | 3.30 |
+| · bloon move | 1.81 | 1.97 |
+| · pops / leaks / regrows | 1.60 \| 9.2 | 1.59 \| 9.2 |
+| · tick_statuses | 0.80 \| 10.9 | 0.65 \| 0.0 |
+| TASKS | 4.17 \| 19.6 | 4.11 \| 14.4 |
+| · projectile collide | 1.86 \| 13.3 | 1.82 \| 9.9 |
+| TOWERS (untouched) | 8.77 | 8.85 |
+| operator new per tick | 44.6 | 28.4 |
+
+**Per item.**
+
+- **C9-1 lazy compaction** (`fs_bloons.cpp purge_dead`, `Bloons::purged / n_purged`). At the point where
+  `BloonTable.compact` runs, the dead rows not yet purged are marked and lose their sparse entries; the column move
+  (`compact`) runs only past a quarter of the table or 64 purged rows. Readers that stand for the reference's table
+  skip purged rows: `row_of` (a purged id is absent, as after the reference's compaction), `build_grid` (bins the kept
+  rows through a branch-free kept-row list), `bloons_to` (gathers the kept rows), `bloons_from` (no purged rows after
+  an import), `Sim.n_bloons`; `bloon_views`, the status loops, `status_refs_tower` and `sparse_to` already skip them
+  (dead, no sparse entries). `compact`'s non-trivial sparse move no longer builds a default list for an already
+  empty slot. Gain ~0.7 µs at park (1.02–1.035×), not the 1.5 µs estimated: compaction fell by 1.4 µs, but the purged
+  rows (on average ~10 % of the rows) cost ~0.7 µs in the per-row passes (grid build +0.2, move +0.15, the BLOONS
+  passes +0.3; scattered dead rows also cost branch mispredictions). Tried and dropped: compacting every tick with
+  the cheaper sparse move (equal to main), a threshold of 16 rows (between main and 64) or of half the table / 128
+  rows (no better than 64), and a branch-free swap-based sparse move (slower than move-or-clear). Pinned by
+  `tests/fast/test_lazy_compaction.py` (purged rows present and the real compaction run on both fields, `n_bloons`
+  equal to the reference table's length every 20 ticks, digests equal; a clone with purged rows and an export /
+  re-import step on equal), through `Sim.bloon_rows(side)` (test accessor).
+- **C9-5 status allocations.** `st_sorted_bits` and `dr_process`'s timer keys use a stack list (16 inline u64);
+  the DiminishingReturns keys were the 10.9 allocations per tick of `tick_statuses` at park (now 0, −0.15 µs).
+- **C9-4 collision.** `ring_add` reserves `HIT_MEMORY_RING + 1` once; `Grid::Rec` gets the type's `radius`
+  (appended) and `collide_rows` reads the position and radius of an unmoved row from its record (the per-row moved
+  marks, as the scans). Collide allocations 13.3 → 9.9 per tick (with C9-6), time −0.05 µs.
+- **C9-6 pop rows.** The child's ring copy reserves the ring's final capacity (its later hits no longer regrow
+  it). The planned arena for the `NewRow` payloads is not done: each child row owns its lists (the reference's new
+  rows own theirs, and the dead parent's lists stay exported until the next compaction, so they cannot be moved),
+  so an arena only moves the allocation from the copy to `fill_row`; pops stay at 9.2 allocations per tick.
+- **C9-7 pass fusion.** Leak / active, the status row list and `any_regrow` in one pre-move pass (`any_regrow`
+  before the status pass is a superset of the post-move value and only gates a per-row test). Gain within noise.
+- **C9-8 grid housekeeping.** `rmoved / cell_moved / col_moved` are cleared only when the previous build set a
+  mark (`g.moved`), else only resized. The plan's "records inside the placement loop" is not done: the records
+  follow the order after the per-cell sort. Gain within noise.
+
+**Gates.** All 67 named zoos of `tools/diff_engines.py --list-zoos` with `--strict --every 1 --ticks 1800`: 66
+equal with every tick native; `group1` stops at tick 0 on the Cobra spec refusal (`task:BoostReducer`, refused on
+purpose, C8-6; the same on main). `tests/fast` 325 passed (264 slow skipped); `tests/conformance -m "not slow"` 1,193
+passed, 23 xfailed; `tests/ci` 12 passed (fast preset), `known_fallbacks.json` unchanged;
+`test_sweep_native.py -m slow` Bloonchipper, MonkeyApprentice, BananaFarm passed; `tools/sweep_towers.py --towers
+IceTower` 91 / 91 equal, 0 Python ticks; `test_observation_native.py` + `test_lazy_compaction.py` 71 passed.
+
+**Exactness traps (in addition to §10.13's).**
+
+- A purged row is *not* a dead row: the reference holds this tick's dead rows (grid, export, `row_of`, sparse
+  entries) and none of the older ones. Any new reader that walks the rows or looks an id up must skip `purged`
+  (or go through `row_of`, the grid or `live_rows()`); a reader that only tests `alive` is right for the row walks
+  but not for counts, ids or exports.
+- The real compaction must remove every dead row at once (fresh and purged), at the reference's compaction point,
+  and reset the marks; a partial compaction would leave a purged row that the reference still holds as dead.
+- Do not edit `bloonsim/cpp/full` while a gate runs: the stale-build check makes every later strict zoo refuse the
+  build (it looks like 50 zoo failures in 0.2 s each).
+
+**Where wave 1 leaves the r30 boards.** ~52k / 57k / 55k ticks/s thread time (×1.05), far from the 65k of the
+plan's §5 #4 and from 100k: the allocation and compaction items are worth ~1 µs of a ~19 µs tick at park. TOWERS
+(scans, weapon-slot overhead: `sim-c9-scan`) and the grid build (3.3 µs) are now the largest remaining kernels. The
+purged-row overhead suggests that an incremental grid (§2.1 candidate 1) should carry the compaction with it: a
+grid that patches moved / dead rows instead of re-binning every row would let the dead rows stay out of every
+per-row pass.
 
 ## 11. Bridge (wave 1: native set, no silent fallback, engine diff)
 

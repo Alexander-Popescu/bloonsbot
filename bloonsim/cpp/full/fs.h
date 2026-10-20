@@ -597,6 +597,12 @@ struct Bloons {
     Sparse<i64> engine_flags;
     Sparse<std::vector<i64>> regrow_history;  // tuple
     std::vector<GoneTower> gone;  // removed towers still referenced by statuses (StatusInst::gone), fs_status.cpp
+    // [C9-1] lazy compaction (fs_bloons.cpp purge_dead): a purged row is a dead row the reference's BloonTable.compact
+    // has already dropped; it stays in the columns (alive 0, no sparse entries) until the real compaction runs
+    // (n_purged above a threshold). Every reader that stands for the reference's table skips it: row_of, the grid
+    // build, the export, the observation, the counts. Per row, n entries; all 0 after an import or a compaction
+    std::vector<u8> purged;
+    i64 n_purged = 0;
 
     void resize(i64 m);
     i64 row_of(i64 bid) const {  // ids ascending. [C4b] branchless lower bound (the same row)
@@ -610,8 +616,9 @@ struct Bloons {
             len -= half;
         }
         const i64 r = (base - p0) + (*base < bid ? 1 : 0);
-        return (r < n && p0[r] == bid) ? r : -1;
+        return (r < n && p0[r] == bid && !purged[(size_t)r]) ? r : -1;  // [C9-1] a purged id is not in the table
     }
+    i64 live_rows() const { return n - n_purged; }  // [C9-1] len(BloonTable): the rows the reference holds
 };
 
 struct WaveModifier {
@@ -863,6 +870,7 @@ struct Grid {
     struct Rec {
         float d2e, x, y, addon;
         i64 rbe, row;
+        float radius;  // [C9-4] the type's radius (the collision test of fs_projectiles.cpp collide_rows)
     };
     std::vector<Rec> rec;
     bool moved = false;

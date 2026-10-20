@@ -9,7 +9,7 @@
 //   manager), each tower's manual target point / facing angle / launch offset and the local cursor (CInput touch 0,
 //   format version 3), and every aircraft of CAircraftManager with its flight state (position, rotation, flight mode,
 //   movement target = the cursor of a FollowPlayer aircraft, path / patrol / pursuit state) and weapons (format
-//   version 4). Once per slot it also writes the match setup (map name, field side, game mode, rule names, tower and
+//   version 4), and the banked balance of a bank weapon (CWeapon+0x174, format version 5). Once per slot it also writes the match setup (map name, field side, game mode, rule names, tower and
 //   power loadout), so a trace is self-describing.
 //   Format: docs/ground_truth/RUNBOOK.md and bloonsim/trace/format.py (the header carries the schema).
 //
@@ -133,9 +133,10 @@ const Schema kSchemas[] = {
      "id type x y ul0 ul1 spent target_mode rng shots removed hand n_slots pad vtable n_children manual_x manual_y "
      "angle launch_x launch_y launch_rot manual_dirty  (v3: +0x264/+0x268 manual target point, +0xbc angle in "
      "degrees, +0x2d8/+0x2dc launch offset, +0x2e0 launch angle offset in radians, +0x108 point-changed flag)"},
-    {R_WEAPON, "weapon", "<IBBBBIfIfffiiIIQ",
+    {R_WEAPON, "weapon", "<IBBBBIfIfffiiIIQf",
      "tower_id slot slot_enabled enabled manual state timer target_id fire_delay cooldown range ammo_cap ammo_left "
-     "max_shots shots vtable"},
+     "max_shots shots vtable balance  (v5: balance = banked money, CWeapon+0x174 CCryptVar<uint> (AddFunds "
+     "@0x10036e1d8, GivePlayerBankedMoney @0x10036e23c), as float; NaN when MaxMoney +0x16c is 0 (not a bank))"},
     {R_TASK, "task", "<QIBBHIffffiIIffIQ",
      "vtable owner_tower_id dead is_projectile pad id x y px py pierce hits target_id elapsed lifetime collision "
      "ptr"},
@@ -393,7 +394,7 @@ bool out_open(const std::string& path, const std::string& extra_json) {
     std::lock_guard<std::mutex> fl(g_out.fmu);
     g_out.f = fopen(path.c_str(), "wb");
     if (!g_out.f) return false;
-    std::string js = "{\"format\":\"btdb-trace\",\"version\":4,\"game\":\"BTDB-Steam 6.24\",\"uuid\":\"";
+    std::string js = "{\"format\":\"btdb-trace\",\"version\":5,\"game\":\"BTDB-Steam 6.24\",\"uuid\":\"";
     char u[40];
     snprintf(u, sizeof u, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X", kUUID[0], kUUID[1],
              kUUID[2], kUUID[3], kUUID[4], kUUID[5], kUUID[6], kUUID[7], kUUID[8], kUUID[9], kUUID[10], kUUID[11],
@@ -761,6 +762,8 @@ void snapshot(int slot, uintptr_t ctrl, uintptr_t game) {
             q.u32(crypt_u32(w + WEAPON_MAX_SHOTS));
             q.u32(rd<uint32_t>(w, WEAPON_SHOTS));
             q.u64(unslid(wvt));
+            // v5: bank balance (uint, exact in a float below 2^24); only a weapon with MaxMoney is a bank
+            q.f32(rd<uint32_t>(w, WEAPON_MAX_MONEY) ? static_cast<float>(crypt_u32(w + WEAPON_BALANCE)) : NAN);
             emit(R_WEAPON, q);
         }, 64);
     };

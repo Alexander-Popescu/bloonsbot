@@ -94,7 +94,7 @@ Uses / cooldowns from the `.power` files; values from the `.weapon` files. "Task
 |---|---|
 | Uses / MaxCooldown / MinCooldown | 3 / 30 / 15 |
 | Tasks | TowerModifier (D 12, Cooldown/FireDelay x0.55556) + visual Effect |
-| Effect | attack rate x1.8 for 721 ticks on towers existing at the cast |
+| Effect | attack rate x1.8 on towers existing at the cast: 720 boosted TOWERS phases (721 modifier updates; the modifier dies in the frame its timer reaches 12.0, before the towers run). Verified on the mine trace, window 10817-11537 (ROADMAP A6, `tests/trace_real/test_tower_boost_window_mine.py`) |
 
 ### 2.2 Range Boost (`TowerPower_RangeBoost`): implemented, CONFIRMED
 

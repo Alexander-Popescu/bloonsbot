@@ -122,7 +122,11 @@ draw sort at 24+ towers (N3, T8). See A14.
 Recording policy decided 2026-10-17: every match type is recorded with the read-only recorder. How to record and
 what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklist".
 
-- [ ] **A0 Diff covers the Battles layer.** Outside Sandbox the diff already compares `player.cash`, `income`,
+- [x] **A0 Diff covers the Battles layer.** (`a09cebd`, timer list `2daeb01`: `canonical` has a `timers` section,
+  compared outside Sandbox / spectating traces; `tests/trace/test_diff_battles_layer.py` plants cash, income-timer,
+  tracker, round-timer, sent-wave and round errors; every report prints `battles layer compared: ...`; slot-qualified
+  `--ignore s1:...`; the sim runs `UnknownsConfig.round_timer_list = "game"`, Python-only until `fs_round.cpp` is
+  ported; first real evidence `tests/trace_real/test_training_park_economy.py`.) Outside Sandbox the diff already compares `player.cash`, `income`,
   `income_mult`, `lives`, `income_timer`, `global_cd`, the power trackers (`elapsed`, `uses`), `round.round/active/
   window` and the sent queue (`trace/view.py` `canonical`; `diff.py` drops cash, income and powers only when the
   mode is Sandbox, `SANDBOX_IGNORE`). Missing: the round-start timers (recorded as `timer` records and exported by
@@ -136,7 +140,11 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
 - [ ] **A2 Income timer carry** (ES §2.3). Done when: income payouts match tick-exact over at least 5 rounds in a
   Tutorial or private-match trace. Depends on: A0, A1.
 - [ ] **A3 Send cost and eco.** Done when: cash and income after every send in a trace match, for at least 10
-  distinct send types including camo and regrow variants. Depends on: A0, A1.
+  distinct send types including camo and regrow variants. Depends on: A0, A1. **Partial (`sim-a-econ`, 2026-10-19):
+  eco done**: the income ledger of all six players of the three Battles TV traces balances (635 sends, 27 distinct
+  (set, camo, regrow) incl. regrow and camo + regrow, Bananza x2, Dual Eco Boost and bank IncomeChange;
+  `tests/trace_real/test_send_eco_ledger.py`, ES §8.1 / §2.3). Remaining: **cost** per send on an authoritative client
+  (P1, `test_private_park_economy.py::test_p1_cash_per_send`).
 - [x] **A4 Queue head tick (G4).** (`e07945b`, goldens `02d7afa`, `semantics-v1` moved there; head ticks in its
   arrival tick, observed on Battles TV mirrors, A5 to confirm on an authoritative receiver.) Done when: the first
   spawn tick of a send into an empty queue matches (knob `gap:sent_head_first_tick` resolved and removed). Depends
@@ -144,16 +152,35 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
 - [ ] **A5 Round-start rule and host slot** (ES#7, UNKNOWN 13). Done when: round starts match tick-exact for
   rounds 1-15 in a private match, with which client is host (slot 0) recorded for both accounts. Depends on: A0, A1
   (private match).
-- [ ] **A6 Boost ready tick (G2) and Tower Boost first active tick (G3).** Done when: first-ready tick (900 vs 901)
-  and the boosted-tick count (720 vs 721) are read from a trace and the sim matches; G2 and G3 closed in
-  `CONFORMANCE.md`. Depends on: A0, A1 (a mode with powers).
+- [x] **A6 Boost ready tick (G2) and Tower Boost first active tick (G3).** (`9f3c04a`, branch `sim-a-powers`, no
+  engine change: the sim already matched. Mine Battles TV trace: the trackers are first ready after **901** float32
+  updates, in frame 901, and the earliest use is the next tick. Tower Boost boosts **720** TOWERS phases with **721**
+  modifier updates: the task is listed alive in frames 10817-11536 and dies in 11537. Tests
+  `tests/trace_real/test_boost_ready_tick_mine.py`, `test_tower_boost_window_mine.py`; CONFORMANCE G2 / G3 closed,
+  `_support.CONFIRMED` "ES#13" = 901, "ES#12" = 720. Caveat: seen on a mirror; P1 confirms that a local press also
+  comes before the tracker update.) Done when: first-ready tick (900 vs 901) and the boosted-tick count (720 vs 721)
+  are read from a trace and the sim matches; G2 and G3 closed in `CONFORMANCE.md`. Depends on: A0, A1 (a mode with
+  powers).
 - [ ] **A7 All three Boosts Only powers.** Tower Boost (scope, duration, cooldown), Bloon Boost (spawn window,
   children), Red Hot Spikes (placement, spread seed, persistence, ES#30; camo now applied, R1 confirms). Done when: a
   trace that uses each power at least twice diffs clean through the power's effect window. Depends on: A6 (and a
   match type that allows the Boosts Only powers; find out which in A1).
+  **Partial (`9f3c04a`):**
+  - Red Hot Spikes, 9 uses clean: swamp 182, 657, 982, 346, 627, 935 to tick 2972, and mine 5433, 8204, 8836 to 11560. This covers placement, spread seed 0 and persistence across round starts.
+  - Bloon Boost, 2 windows clean: swamp 1348 and 1438.
+  - Tower Boost, 1 full window clean (mine 10817-11537), plus 111 ticks of swamp 2861.
+  - Swamp's clean region ends at tick 2973 itself, on a Heli dart position, because v3 records no aircraft; the plan said "through 2973".
+
+  Missing: a second full Tower Boost window and Red Hot Spikes on camo bloons. Both wait for recording P1 (or S
+  step 2 for camo): `tests/trace_real/test_private_park_powers.py` is pending on `_traces.py` key `private_park_P1`.
 - [ ] **A8 Camo and regrow unlock offset.** Done when: the first round each modifier is purchasable matches the
-  sim (`BloonUnlockRoundOffset`). Depends on: A1.
-- [ ] **A9 Sent-MOAB half health.** Done when: a sent MOAB before round 30 shows half top-layer health in the trace
+  sim (`BloonUnlockRoundOffset`). Depends on: A1. **Partial (`sim-a-econ`, 2026-10-19): bounds**: regrow bought in
+  round 8 on mine, camo in round 14 on swamp, both allowed by the raw rounds; the mine bound excludes
+  `camo_regrow_unlock_offset_applies = True` under offset 2 (`tests/trace_real/test_unlock_round_bounds.py`, ES §8.1).
+  Remaining: the exact round from a purchase in the unlock round (P1,
+  `test_private_park_economy.py::test_p1_camo_and_regrow_bought_in_their_unlock_round`).
+- [x] **A9 Sent-MOAB half health.** (`c472554`; traces 4 / 7 / 8 / 9, `tests/trace_real/test_sent_moab_health.py`, ES
+  §8.3 "Verified"; no engine change.) Done when: a sent MOAB before round 30 shows half top-layer health in the trace
   and children at full health, as the sim does (ES §8.3). Depends on: A1 (rounds 18+; Sandbox is enough for the
   health, a real match for the round rule).
 - [ ] **A10 Farm and bank payouts.** Payout per shot, shot spread, bank deposits, interest at the next round start,
@@ -173,6 +200,12 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
   has a verdict in the audit doc, and every "probably wrong" item that a recording confirms is fixed with a trace
   regression test, its own golden commit (H4) and a `semantics-v1` move. Depends on: A1 (recorder per match type);
   the user plays R1-R8.
+  Status 2026-10-19 (branch `sim-a-audit`): **T3 done, matches the game** (`tests/verify/test_ninja_sabotage_swamp.py`:
+  swamp field 1 ticks 11700-11960, Ninja 911 slots 0-2 and RNG equal on all 261 ticks, Sabotage statuses on 5033
+  bloon-ticks; the 11896 miss was a replay artefact; no engine change). **T5 done, no tie case** (`tools/trace/
+  scan_strong_ties.py`: 21685 Strong-mode evaluations, 254 shots, park Glue Gunners; E5 stays unobserved, no port).
+  **R4 not closable under Boosts Only** (needs an opponent Knock Out / Team Tower Stun). R1, R2, R3, R5, R6, R7, R8,
+  T8: tests ready in `tests/trace_real/test_sandbox_audit_session.py`, pending session S.
 
 ## Phase B: the decision layer (kill finder, vulnerability finder, belief, planner, evaluation)
 

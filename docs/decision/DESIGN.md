@@ -1228,6 +1228,115 @@ on the current code (the dec-fixes income reaction changed the bot's earlier pla
 without reactions), so `test_diag_br_repro` is inverted on the replay's first sent robust kill instead. Park search
 vs meta to r22 (`test_sent_kills_match_the_played_outcome`): no kill sent, as before.
 
+### Verdict flip rate across seeds and start offsets (2026-10-19, branch `sim-flips`)
+
+PLAN_2026-10-19 G1 (c), REVIEW_PLAN_2026-10-19 item 8. A fork is one sample of the engine's randomness: the game's
+tower RNG at the fork point is not what the fork assumes (cosmetic and unseen draws advance it), so the same question
+can get another verdict. Measured with `tools/bench_flips.py` (unit test `tests/decision/test_flips.py`); results
+`docs/decision/results/flips_c0bfc21.{md,json}` (knob redraw) and `flips_b97c442_advance.{md,json}` (knob advance).
+No finder rule changed in this branch.
+
+**Method.** Per board, the finder runs once on the unperturbed state (exhaustive budget, no pruning, offset 0 only)
+and the plan's final question is taken from it unchanged: hold side, the plan's last fork job as the finder built it
+(captured from its own executor session: the plan, the reaction set of its final verdict, the policy fork copy with
+the think's trigger), with the allowance recomputed from each sample's own no-rush baseline; kill side, the
+no-reaction fork, then every robustness set (`KillFinder.robust_sets`, Red Hot Spikes timed from the sample's own
+leak) for a kill, and the frozen-defender cap from the sample's own baseline. That question is then forked again on two axes:
+
+* **seeds**: the reference state plus N = 8 perturbed copies. Knob `perturb_rng(state, seed)` (default, "redraw"):
+  every tower object of both fields gets a fresh MINSTD `rng_state` drawn from a SplitMix64 stream of the seed;
+  `MatchState.rng` (the non-game streams: `side<i>.clock_seed` of a tower placed mid-round, `side<i>.libc_rand`,
+  `host.round_seed`, `player<i>.mega_boost_seed`) is replaced by `RngStreams(seed)`, and the held round seed is
+  redrawn. Every input (towers, bloons, cash, queue, timers, plan, policy) stays the same. `MatchConfig.seed` alone is not the
+  knob: at a fork point it only feeds those streams, and every round start reseeds the towers from the fixed Lehmer
+  sequence (`rng.tower_reseed_states`), so the tower RNG inside a fork never depended on it. Knob "advance"
+  (`advance_rng`, `--knob advance`): each tower's state advanced N MINSTD steps (seed N = 1..8), streams unchanged,
+  i.e. the smallest perturbation (N draws the fork does not know of);
+* **offsets**: the reference state with the plan shifted 0 / 6 / 18 / 36 ticks (`vulnfinder.shift_plan`);
+* **both**: 9 states x 4 offsets = 36 samples.
+
+Boards: hold side the B3 boards (Park r10, defender player 1, the attacker's 12-plan lattice at 1500 $, tolerance 15,
+the `bench_robust` settings); kill side the `test_killfinder` Park boards r8 (900 $), r13 and r22 (4000 $), the
+16-plan lattice, the player's defender model (all four reactions, placements, 3 lookahead sub-forks, delay 72 ticks).
+The reference sample reproduced the finder's verdict on every plan of every board (`ref_mismatch` 0). Wall: 40 s for
+all six boards on 8 workers (the slowest board, park_r13, 15 s), boards built outside the timing.
+
+**Flip rate** (share of plans whose verdict is not unanimous; redraw / advance knob for the seed column):
+
+| side | board | plans (reference verdicts) | seeds: redraw / advance | offsets | both (redraw) |
+|---|---|---|---|---|---|
+| hold | base | 12 (held 12) | 83 % / 42 % | 67 % | 83 % |
+| hold | rhs | 12 (held 11, broken 1) | 83 % / 42 % | 67 % | 83 % |
+| hold | farms | 12 (held 8, broken 4) | 75 % / 92 % | 42 % | 92 % |
+| kill | park_r8 | 16 (held 15, fragile 1) | 25 % / 25 % | 6 % | 25 % |
+| kill | park_r13 | 16 (fragile 12, unresolved 3, held 1) | 31 % / 31 % | 25 % | 31 % |
+| kill | park_r22 | 16 (kill 4, held 12) | 25 % / 25 % | 12 % | 25 % |
+
+* The seed side is as large as the timing side or larger, and the smallest perturbation (one to eight unseen draws
+  per tower) flips almost as much as a full redraw: the fork is chaotic in the tower RNG, so a single fork's verdict
+  near the boundary is a coin flip, not a property of the board.
+* Hold side: on `base` 10 of the 12 reference holds break in at least one of the 36 samples; holds that lost 3 lives
+  in the reference fork lose up to 19-22 lives in another sample (median 7-10). The flipped plans are mostly
+  "held in 28-34 of 36, broken in 2-8". On `farms` three of the four reference breaks are held in 2-23 of 36 samples
+  (`16xPinkGroup1|boost:first`: held 23 / broken 13 although the reference broke it).
+* Kill side: all four robust kills on r22 (the lone BFB) turn fragile in 1-3 of 9 seed samples (the unboosted
+  ones fragile in 12 and held in 1 of 36 with offsets); on r8, plans the reference held are fragile kills in up to 10 of 36 samples;
+  on r13 the long Pink rushes flip between held and unresolved (frozen-defender cap) and one reference "fragile"
+  (`10xZebra+30xPink`) is unresolved in 2-3 samples.
+* First-leak spread (leak tick relative to the plan's first spawn, axis both): 200-700 ticks on the Pink / White
+  rushes and up to ~2000 ticks on the Black / Lead mixes of the hold boards (the first leak can be a natural bloon,
+  which does not shift with the offset).
+
+**Margins** (`margins` in the JSON). *Lives margin* ("a hold counts only if the reference fork lost at most
+`tolerance - m` lives"): no `m` works on the hold side; the smallest `m` without a flip is 11-16, more than the
+tolerance itself. That would keep 0 holds on all three boards, because reference holds with 0-3 lives lost break
+elsewhere. Kill side ("a non-kill counts only if the reference left the defender `m` lives"): `m` = 50 on r8 (keeps 12 of 15 non-kills),
+53 on r13 (keeps 0 of 4), 0 on r22; and a reference kill would need to survive 141 extra lives (79 with the advance
+knob) to cover its non-kill samples, i.e. a lives margin cannot certify a kill either. *Agreement share* (axis both,
+36 samples): every plan's majority verdict has at least 58-78 % of the samples (min share: base 0.78, rhs 0.78,
+farms 0.61, r8 0.64, r13 0.58, r22 0.64); unanimous plans: base 2 / 12, rhs 2 / 12, farms 1 / 12, r8 12 / 16, r13
+11 / 16, r22 12 / 16; at a 75 % share: base 12, rhs 12, farms 7, r8 14, r13 13, r22 14.
+
+So the margin that makes the majority verdict unanimous is not a lives margin. It is a sample count: a verdict is a
+vote over several perturbed forks of the same question. The rule itself is the coordinator's decision, from these
+numbers.
+
+Open questions:
+
+* The rule and its cost: K perturbed forks per question (seed samples are independent jobs, so they parallelise like
+  offsets) and the vote (all K agree for a hold / a robust kill, or a share). From the numbers above, "all of K hold"
+  with K = 4-8 would turn most of today's B3 holds into "not established"; whether that is right or too
+  conservative needs the wave's evaluation, not this bench.
+* Whether the live player can read the true tower RNG (the memory observer, `project_memory_read_decision`): with
+  exact RNG states a fork is no longer a sample of the unknown part, but the chaos means any draw the model misses
+  (a cosmetic draw not modelled, a tick of latency) has the same effect; the fork-vs-game trace checks would tell.
+* Not perturbed: the Lehmer state of RandomFire tasks already running (`WeaponState.private`) and in-flight
+  projectile state; the effect of the perturbation lasts until the next round start (tower reseed), but the board
+  has diverged by then.
+* Only planted Park boards (r8-r22); other maps and the late game (r25+) are not measured. 12-16 plans per board,
+  8 seeds: the flip rates have wide intervals (one plan = 6-8 points).
+
+**Coordinator decision (2026-10-19, goal G1 (c) of `docs/PLAN_2026-10-19_ACTIONS_AND_TRAINING.md`).** The rule that
+follows from these numbers:
+
+1. A **gate verdict** (a robust kill that is sent, a hold that is accepted, a fix that is bought because it holds) is
+   a vote over K = 5 forks of the same question: the reference fork plus 4 RNG redraws (`perturb_rng`), run as
+   parallel jobs like the start offsets and counted in the budget on consumption. *Robust kill* = kill in 5 of 5 (a
+   kill that fails in any sample is fragile). *Held* = within the tolerance in at least 4 of 5 and no death in any.
+   Anything else is *unresolved* and escalates as today. Verdicts that only order or prune (lattice order, the verdict
+   cache's soft re-validation, the planner's mutation screening) keep the single reference fork.
+2. The vote costs K - 1 extra forks only for candidates that passed the reference fork, so the kill side pays it on
+   the few kills found and the hold side on the armed set. It is implemented in the G2 action layer as a `Query`
+   parameter (`rng_samples`, default 1 until the wave's one evaluation measures the latency; the pool preset sets 5),
+   not in the G1 wave; the B3 acceptance (fork == played match) keeps holding because the played match is the reference
+   sample.
+3. **Live play reads the true RNG.** The memory observer is to export each tower's `rng_state` and the match-level
+   `MatchState.rng` fields from the client (the recorder layout knows the tower objects), so the live fork starts from
+   the game's own draws; with that, the seed side of the vote covers only the draws the model misses (opponent
+   actions, latency ticks). Added to the E8 recorder gaps (goal G3). Until then, the live player runs the vote.
+4. `tools/bench_flips.py` is the regression metric for this rule: its two result files are the baseline; a finder
+   change that moves the majority share on the B3 boards is reported with its numbers (`docs/AGENT_RULES.md` §2).
+
 ### Per-decision overhead (2026-10-19, branch `dec-overhead`)
 
 Where a decision's wall goes (`tools/bench_verdicts.py` boards, preset `anytime`, in-process; (a) Python outside

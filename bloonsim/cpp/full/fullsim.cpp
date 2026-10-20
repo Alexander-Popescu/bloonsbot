@@ -591,7 +591,13 @@ static PyObject* sim_sent_alive(PySim* self, PyObject* a) {
 }
 static PyObject* sim_n_bloons(PySim* self, PyObject* a) {
     SIM_GUARD(self, nullptr);
-    return PyLong_FromLongLong(self->s->sides[PyLong_AsLong(a) & 1].bloons.n);
+    return PyLong_FromLongLong(self->s->sides[PyLong_AsLong(a) & 1].bloons.live_rows());  // [C9-1] len(BloonTable)
+}
+// [C9-1] (rows held in the columns, purged rows among them) of a side's bloon table: tests of the lazy compaction
+static PyObject* sim_bloon_rows(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
+    const Bloons& b = self->s->sides[PyLong_AsLong(a) & 1].bloons;
+    return Py_BuildValue("(LL)", b.n, b.n_purged);
 }
 static PyObject* sim_result(PySim* self, PyObject*) {
     SIM_GUARD(self, nullptr);
@@ -693,6 +699,7 @@ static PyMethodDef SIM_METHODS[] = {
     {"queued_against", (PyCFunction)sim_queued_against, METH_O, "match.sends.queued_against (the sender's mirror)."},
     {"sent_alive", (PyCFunction)sim_sent_alive, METH_O, ""},
     {"n_bloons", (PyCFunction)sim_n_bloons, METH_O, ""},
+    {"bloon_rows", (PyCFunction)sim_bloon_rows, METH_O, "[C9-1] (rows in the columns, purged rows) of a side (tests)"},
     {"result", (PyCFunction)sim_result, METH_NOARGS, ""},
     {"results_since", (PyCFunction)sim_results_since, METH_O, ""},
     {"apply_status", (PyCFunction)sim_apply_status, METH_VARARGS, "engine.status.apply_status (tests)."},

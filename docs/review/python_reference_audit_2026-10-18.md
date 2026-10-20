@@ -5,6 +5,10 @@ reference notes", cpp_resync_b rows), plus the open items left by the trace roun
 powers/track.md §4). For each one this report gives the Python code, what the binary says, what the existing traces show,
 a verdict and an action. Report only: no engine, test, golden or other doc was changed.
 
+Updates 2026-10-19 (branch `sim-a-audit`, ROADMAP A14): E3 closed by T3 (matches the game), E5 scanned by T5 (no case
+observed), N2 / R4 marked not closable under Boosts Only, the session-S recordings (R1-R3, R5-R8, T8) have pending
+tests ready.
+
 Evidence used:
 - `docs/simulator/engine_semantics.md` (ES), `cpp_resync_b.md`, `research/maps/placement.md`, `docs/simulator/powers/track.md`;
 - new disassembly of `game_data/bin/BTDB-Steam` (6.24, read-only `objdump`), quoted below where it settles a point;
@@ -34,14 +38,14 @@ Verdict scale: **matches game** (binary and/or trace agree with Python on everyt
 | 14 | Overclock Range 12.5 vs "Range 20" | matches game (file 20 x 0.625) | doc fix (B-130) |
 | E1 | Red Hot Spikes camo | probably wrong (known, kept for goldens) | fix + goldens; recording R1 (**applied** 2026-10-18) |
 | E2 | Lightning Bolts first-bolt target | unverifiable | lldb read or recording R5 |
-| E3 | Ninja Sabotage timer one tick (swamp 11896) | unverifiable | forced-bloon replay test T3 |
+| E3 | Ninja Sabotage timer one tick (swamp 11896) | **matches game** (T3, 2026-10-19: swamp field 1 ticks 11700-11960, every tick equal; the miss is a replay artefact) | none (`tests/verify/test_ninja_sabotage_swamp.py`) |
 | E4 | leak-path DeleteBloon Remove | matches game for 6.24 data | none |
-| E5 | Strong-mode grid scan ties | probably wrong (rare ties) | port the strength-grid scan; trace scan T5 |
+| E5 | Strong-mode grid scan ties | probably wrong (rare ties); **unobserved** (T5, 2026-10-19: no tie case in 3 traces, 21685 Strong-mode target evaluations) | port only when a real case shows (`tools/trace/scan_strong_ties.py`) |
 | E6 | Juggerlanche out-of-range shuffle slot | unverifiable | recording R6 |
 | E7 | Dart placeable on park track pixels | matches the binary rule | recording R7 to confirm |
 | E8 | `draw_sort_towers` CanBeOverlapped tie | matches game (tie unreachable); see N3 | none for the tie |
 | N1 | new: an expiring tower skips its weapons in Python | probably wrong | recording R2 |
-| N2 | new: TowerLifetime runs while the tower is disabled | unverifiable / probably wrong | recording R4 |
+| N2 | new: TowerLifetime runs while the tower is disabled | unverifiable / probably wrong; **not closable under Boosts Only** | recording R4 needs an opponent stun power (FreePowerups private match only) |
 | N3 | new: tower draw sort is not stable at 24+ towers | unverifiable | port libc++ sort or test T8 |
 
 ---
@@ -399,11 +403,27 @@ in the real record. Slots 0 and 1 alternate as a firing sequence (slot 1 WINDUP 
 miss is on the sim side, but the stock diff stops at tick 2973 on this trace (Heli recording gap), so it cannot be
 reproduced from the docs.
 
-**Verdict.** Unverifiable with current notes.
+**Verdict.** ~~Unverifiable with current notes.~~ **Matches the game** (T3, 2026-10-19, branch `sim-a-audit`).
 
-**Action.** Test T3: a forced-bloon replay of swamp field 1, ticks 11800-11960, in the style of
-`verify/test_dartling_park_empty_field.py`. It compares tower 911's slots 0-2 `state / timer / shots` tick by tick and
-records the first mismatch (ManuallyFired gate vs. FiringSequence advance vs. UseAbility timing).
+**Action.** ~~Test T3: a forced-bloon replay of swamp field 1, ticks 11800-11960.~~ Done:
+`tests/verify/test_ninja_sabotage_swamp.py`, a forced-bloon replay of swamp field 1 from tick 11700 (the ability is
+used at 11711: slot 2 IDLE -> COOLDOWN, shots 1; its `CBloonSpawnedEventWeaponTask` lives 11711-12612) to 11960, with
+the sim's own `UseAbility`, status ticking, pop copies (`on_pop`), the regrow copy (`on_regrow`, 5361 -> 5469) and the
+spawned bloons added in ROUND_SPAWNING through `on_bloon_spawned`. Evidence, every tick 11700-11960 (261 ticks):
+
+- tower 911 slots 0, 1 and 2 `state / shots` equal and `timer` within 1e-5 (the sabotage cooldown runs 0 -> 4.15 s;
+  3.08333 at 11896 in both), the `[[0, 0, 0, 1]]` firing sequence (slot 1's flash bomb at 11893), and the tower RNG
+  (two mirror reseeds copied, 11812 and 11932);
+- the Sabotage status remaining on all 5033 compared bloon-ticks: the AoE at 11711, every bloon spawned in the window
+  (duration = the task's remaining after this tick's TASKS, e.g. Lead 5360 spawned at 11892 with 11.98338, no
+  countdown in its spawn tick), the 11895 children of the flash-bombed Leads (remaining 11.93338 kept,
+  AllowTimeRemainingOverride) and the regrow;
+- the flash bomb's Stun on every bloon-tick but two (5135 / 5137 at 11746, popped earlier in that tick's task list by
+  another tower's projectile, so the game's AoE skips them; the replay simulates only 911).
+
+No sim-side miss at 11896. The one-tick miss reappears only as a replay artefact: a bloon popped within the tick by a
+tower the replay does not simulate (5072 at 11706, health 0 in the frame) left alive makes slot 0 wind up at 11706,
+one tick before the game (control test). The 2026-10-17 note was most likely that kind of artefact. No engine change.
 
 ### E4. Leak-path DeleteBloon status Remove
 
@@ -431,12 +451,19 @@ the global maximum when two equal-RBE bloons in one cell changed distance order 
 Distraction, children appended this tick, different speeds within a tick). Equal RBE is common (same type). The
 aircraft getter already has this port (`targeting.scan_strength_grid`, real trace 3771 / 3772); tower Strong does not.
 
-**Traces.** No test pins tower Strong ties.
+**Traces.** T5 (2026-10-19, branch `sim-a-audit`): `tools/trace/scan_strong_ties.py` rebuilds every Strong-mode
+FindTarget of the three Battles TV traces from the frame (range + HitAddon, the weapon's TargetingFilter, camo,
+in-tick spawns and pops) and compares the recorded weapon target with the sim's global maximum. Only park field 1 has
+Strong-mode towers (Glue Gunners 734 at 2/3 and 740 at 2/2; mine and swamp have none): **21685 target evaluations
+(254 shots), 5498 of them with an equal-RBE competitor in the pick's grid cell, all 21685 equal to the sim's pick; no
+tie case** (`tests/analysis/test_strong_mode_ties_scan.py`, `@slow`, about 1 min).
 
-**Verdict.** Probably wrong, in rare ticks.
+**Verdict.** Probably wrong, in rare ticks; **unobserved** in 3 traces (no tie case, 21685 Strong-mode evaluations
+scanned).
 
-**Action.** Port: tower Strong through the strength-grid scan with the range window (as `scan_distance_grid` does for
-First), plus an ES §4.2 update. Trace scan T5 first, to find a real case.
+**Action.** Port tower Strong through the strength-grid scan with the range window (as `scan_distance_grid` does for
+First), plus an ES §4.2 update, only when a real case shows: rerun the scanner on every new trace with Strong-mode
+towers (session T, the dataset); one `tie_same_cell` row becomes a `tests/verify/` replay and the port.
 
 ### E6. Juggerlanche out-of-range shuffle slot
 
@@ -510,9 +537,13 @@ follows).
 all of Process to 0x1002b2cfb) and after a system flag test (`[sys+0x1d0]+0x220`, 0x1002b26b1). So a disabled tower's
 TowerLifetime does not run. Which effects feed `CalculateIsEnabled` (Knock Out, Team Tower Stun) is not pinned here.
 
-**Verdict.** Unverifiable (probably wrong if Knock Out reaches sentries).
+**Verdict.** Unverifiable (probably wrong if Knock Out reaches sentries). **Not closable under Boosts Only**
+(2026-10-19): the disabling effects are opponent Sabotage powers (Knock Out, Team Tower Stun), which the target rules
+(Assault with Boosts Only: Tower Boost, Bloon Boost, Red Hot Spikes) never offer. So the bot's matches cannot reach
+this case either.
 
-**Action.** Recording R4.
+**Action.** Recording R4 only from a FreePowerups private match (the user's choice); otherwise left open as
+unreachable under the target rules.
 
 ### N3. The draw sort is not stable for 24 or more towers
 
@@ -552,6 +583,7 @@ a match once round 1 has started, except where noted.
   sale frame).
 - **R4 (N2, lifetime while disabled).** Private match, opponent uses Knock Out (or Team Tower Stun) on a field with a
   fresh sentry. In the trace: the sentry's lifetime (its removal tick versus placement + 25 s plus the stun duration).
+  **Not closable under Boosts Only** (2026-10-19): only a FreePowerups private match offers those powers; see N2.
 - **R5 (E2, Lightning Bolts).** Any recorded match with Lightning Bolts used on a field with bloons. In the trace: the
   first ChainTasks bolt at the activation tick (which bloon loses health first). Run `trace.diff` twice, with the
   current context and with a one-line patch giving the first bolt no bloon, and keep the one that matches.
@@ -563,10 +595,16 @@ a match once round 1 has started, except where noted.
 - **R8 (item 1, regrow).** Sandbox, Heli Pilot with Pursuit chasing regrow bloons that regrow while pursued. In the
   trace (scan as in this audit: pursuit id and step per tick): a target change with a non-zero step to the regrown
   bloon would confirm the `CBloonUpgradedEvent` redirect. A zero step would confirm Python.
-- **T3 (E3).** Forced-bloon replay test, swamp trace field 1, ticks 11800-11960, Ninja 911 slots 0-2.
+- **T3 (E3).** Forced-bloon replay test, swamp trace field 1, ticks 11800-11960, Ninja 911 slots 0-2. **Done
+  2026-10-19**: `tests/verify/test_ninja_sabotage_swamp.py` (11700-11960), matches the game, see E3.
 - **T5 (E5).** Scan the three Battles TV traces: every tick where a Strong-mode tower's recorded weapon target differs
   from the global maximum among bloons in range but equals the strength-grid scan result. One hit becomes a
-  forced-bloon replay regression test.
+  forced-bloon replay regression test. **Done 2026-10-19**: `tools/trace/scan_strong_ties.py`, no tie case in 21685
+  Strong-mode evaluations, see E5.
+- **Session S tests.** R1, R2, R3, R5, R6, R7, R8 and T8 are written against the pending registry key
+  `sandbox_park_S` in `tests/trace_real/test_sandbox_audit_session.py` (session S in
+  `docs/ground_truth/PHASE_A_PLAN_2026-10-19.md` §0); each fails with its observation on the first run against the
+  recorded trace, which is then written in as the verdict.
 - **T8 (N3).** Sandbox, 24+ towers on one field including two same-type towers at exactly the same y (and two
   different-type towers at equal y). Compare the recorded tower vector order after each placement with Python's
   `draw_sort_towers`.
@@ -579,7 +617,7 @@ a match once round 1 has started, except where noted.
    it**, with R1 as confirmation (the binary is already clear).
 2. **E5 Strong-mode tie scan.** Strong is a common mode. A divergence needs equal-RBE bloons in one grid cell whose
    live distance order changed within the tick. Rare ticks, but each one changes which bloon a tower shoots. Port after
-   T5 finds a real case.
+   T5 finds a real case (2026-10-19: none in 21685 Strong-mode evaluations of the three Battles TV traces).
 3. **N1 last weapon pass of an expiring sentry.** At most one extra sentry volley per sentry life, about one expiry in
    40 lining up with a shot (CooldownTime 0.66 s). Small. Confirm with R2, then fix with the next semantics move.
 4. **Item 11 sentry on Engineer sale.** One extra sentry Process when an Engineer with live sentries is sold. Rare and

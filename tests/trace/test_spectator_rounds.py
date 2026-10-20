@@ -113,7 +113,12 @@ def test_spectating_trace_with_the_real_scheduler_diverges_at_the_timer(gd, spec
     tr = Trace.open(path)
     acts, _ = I.derive_actions(tr.frames(), lambda: Names.of_trace(tr), gd)
     assert not [a for a in acts if isinstance(a.action, (A.HostStartRound, A.HostRoundScheduled, A.SetLives))]
-    rep = run_diff(tr.frames(), lambda: Names.of_trace(tr), gd, _config(False), acts, tol=0.0)
+    # [a0] the spectator export lists no scheduler timer while the authoritative config has its round-1 timer from
+    # tick 0: compare as diff.main does a spectating trace (SPECTATOR_IGNORE includes the round-start timers)
+    from bloonsim.trace.diff import SPECTATOR_IGNORE
+
+    rep = run_diff(tr.frames(), lambda: Names.of_trace(tr), gd, _config(False), acts, tol=0.0,
+                   ignore=SPECTATOR_IGNORE)
     assert rep.diverged and rep.tick == SCHED
     assert "round.round" in [d.path for d in rep.differences]
 

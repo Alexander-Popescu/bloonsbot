@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import struct
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from bloonsim.trace import format as F
+from tests.conftest import needs_trace, trace_path
 from bloonsim.trace.diff import group_ticks
 from bloonsim.trace.reader import Frame, Trace, TraceFormatError, flag_name
 from bloonsim.trace.view import Names, canonical, compare
@@ -197,3 +199,126 @@ def test_header_schema_is_self_describing(tmp_path):
     for t, s in F.SCHEMAS.items():
         assert tr.schemas[t].fmt == s.fmt and tr.schemas[t].fields == s.fields
         assert struct.calcsize(s.fmt) == s.size
+
+
+# ---- version 5: weapon ``balance`` (bank) ---------------------------------------------------------------------------
+LAYOUT_JSON = ROOT / "tools" / "trace" / "btdb_layout.json"
+LAYOUT_H = ROOT / "tools" / "trace" / "btdb_layout.h"
+#: the v4 trace on disk (Sandbox, one Heli; PHASE_A_PLAN_2026-10-19 section 1 row 6)
+V4_TRACE = "validation/btdb_20261017_213437_bloon_circles_Sandbox_m1.btrace"
+
+
+def test_v5_weapon_balance_schema_version_and_layout_in_sync():
+    """``balance`` is appended to ``weapon`` (so v1-v4 headers still decode), the recorder writes version 5, and the
+    offsets it reads (WEAPON_MAX_MONEY +0x16c, WEAPON_BALANCE +0x174) are in the statically verified layout with their
+    evidence (gen_layout.py EVIDENCE: CWeapon::AddFunds @0x10036e1d8, GivePlayerBankedMoney @0x10036e23c)."""
+    s = F.SCHEMAS[F.R_WEAPON]
+    assert s.fields[-1] == "balance" and s.fmt == "<IBBBBIfIfffiiIIQf"
+    assert F.VERSION == 5 and F.SUPPORTED_VERSIONS == (1, 2, 3, 4, 5)
+    assert math.isnan(F.FIELD_DEFAULTS[F.R_WEAPON]["balance"])
+    src = RECORDER.read_text(encoding="utf-8")
+    m = re.search(r'\\"version\\":(\d+)', src)
+    assert m is not None and int(m.group(1)) == F.VERSION
+    assert "WEAPON_MAX_MONEY" in src and "crypt_u32(w + WEAPON_BALANCE)" in src
+    lay = json.loads(LAYOUT_JSON.read_text(encoding="utf-8"))
+    assert lay["layout"]["WEAPON"]["BALANCE"] == 0x174 and lay["layout"]["WEAPON"]["MAX_MONEY"] == 0x16C
+    ev = {e["name"]: e for e in lay["evidence"]}
+    assert ev["weapon.balance_add"]["address"] == "0x10036e1eb"  # AddFunds: lea r14, [rdi + 0x174]
+    assert ev["weapon.balance_pay"]["address"] == "0x10036e24e"  # GivePlayerBankedMoney: lea r14, [rdi + 0x174]
+    assert ev["weapon.max_money"]["address"] == "0x1000ad67a"  # CWeaponFactory::Create: "MaxMoney" -> +0x16c
+    assert lay["functions"]["CWeapon::AddFunds(unsigned int)"] == 0x10036E1D8
+    assert lay["functions"]["CWeapon::GivePlayerBankedMoney()"] == 0x10036E23C
+    hdr = LAYOUT_H.read_text(encoding="utf-8")
+    assert "WEAPON_BALANCE = 0x174;" in hdr and "WEAPON_MAX_MONEY = 0x16c;" in hdr
+
+
+def _weapon_v5(balance: float) -> dict:
+    return {"tower_id": 7, "slot": 2, "slot_enabled": 1, "enabled": 1, "state": 2, "timer": 0.0, "target_id": 0,
+            "fire_delay": 0.0, "cooldown": 1.0, "range": 0.0, "ammo_cap": -1, "ammo_left": 0, "max_shots": 0,
+            "shots": 0, "balance": balance}
+
+
+def _tower_frame(weapon: dict, tick: int = 0) -> list[tuple[int, dict]]:
+    return [(F.R_FRAME, {"slot": 0, "tick": tick, "recorded_every": 1, "n_towers": 1}),
+            (F.R_TOWER, {"id": 7, "type": 1, "x": 60.0, "y": 90.0, "ul1": 3, "target_mode": 0x1, "n_slots": 3}),
+            (F.R_WEAPON, weapon), (F.R_FRAME_END, {"slot": 0, "tick": tick})]
+
+
+def _write_v4(path: Path) -> None:
+    """A trace as the version-4 recorder wrote it: the header's ``weapon`` schema has no ``balance``."""
+    import zlib
+
+    cur = F.SCHEMAS[F.R_WEAPON]
+    old_w = F.Schema(F.R_WEAPON, "weapon", cur.fmt[:-1], cur.fields[:-1])
+    schemas = {**F.SCHEMAS, F.R_WEAPON: old_w}
+    hdr = {"format": F.FORMAT_NAME, "version": 4,
+           "records": [{"type": s.type, "name": s.name, "fmt": s.fmt, "fields": " ".join(s.fields)}
+                       for s in schemas.values()]}
+    raw = b""
+    for t, vals in _tower_frame(_weapon_v5(0.0)):
+        s = schemas[t]
+        payload = struct.pack(s.fmt, *[vals.get(f, 0) for f in s.fields])
+        raw += struct.pack("<HHI", t, 0, len(payload)) + payload
+    js = json.dumps(hdr).encode()
+    comp = zlib.compress(raw)
+    path.write_bytes(F.MAGIC + struct.pack("<I", len(js)) + js + F.CHUNK_MAGIC
+                     + struct.pack("<II", len(raw), len(comp)) + comp)
+
+
+def test_v5_balance_round_trip_view_and_compare(tmp_path):
+    p = tmp_path / "v5.btrace"
+    with TraceWriter(p) as w:
+        w.record(F.R_TYPENAMES, {"category": F.CAT_TOWERS, "names": ["BananaFarm"]})
+        w.records(_tower_frame(_weapon_v5(1234.0), 0))
+        w.records(_tower_frame(_weapon_v5(1249.0), 1))
+        w.records(_tower_frame({**_weapon_v5(0.0), "balance": math.nan}, 2))
+        rec = _weapon_v5(0.0)
+        del rec["balance"]  # writer default: NaN = not a bank
+        w.records(_tower_frame(rec, 3))
+    tr = Trace.open(p)
+    assert tr.version == 5
+    frs = list(tr.frames())
+    assert [f.towers[0]["weapons"][0]["balance"] for f in frs[:2]] == [1234.0, 1249.0]
+    assert all(math.isnan(f.towers[0]["weapons"][0]["balance"]) for f in frs[2:])
+    names = Names.of_trace(tr)
+    views = [canonical(f, names) for f in frs]
+    assert views[0]["towers"][0]["weapons"][0]["balance"] == 1234.0
+    d = list(compare(views[0], views[1]))
+    assert [x.path for x in d] == ["towers[0].weapons[0].balance"] and d[0].generic == "towers.*.weapons.*.balance"
+    assert "weapon slot #0" in d[0].label
+    assert list(compare(views[0], views[2])) == [] and list(compare(views[3], views[1])) == []  # NaN: not recorded
+
+
+def test_v4_header_decodes_without_balance(tmp_path):
+    """A v4 trace (header schema without ``balance``) still decodes; its weapons have no ``balance`` key, the view
+    reads NaN, and comparing it with a v5 frame that records a balance reports nothing for that field."""
+    p = tmp_path / "v4.btrace"
+    _write_v4(p)
+    tr = Trace.open(p)
+    assert tr.version == 4 and "balance" not in tr.schemas[F.R_WEAPON].fields
+    (fr,) = list(tr.frames())
+    w = fr.towers[0]["weapons"][0]
+    assert "balance" not in w and (w["slot"], w["cooldown"]) == (2, 1.0)
+    names = Names(["BananaFarm"], [])
+    v4 = canonical(fr, names)
+    assert math.isnan(v4["towers"][0]["weapons"][0]["balance"])
+    v5 = Frame(slot=0, tick=0, frame={}, towers=[{**fr.towers[0], "weapons": [{**w, "balance": 1234.0}]}])
+    assert list(compare(v4, canonical(v5, names))) == []
+
+
+@needs_trace(trace_path(V4_TRACE))
+def test_real_v4_trace_weapons_read_balance_as_nan():
+    tr = Trace.open(trace_path(V4_TRACE))
+    assert tr.version == 4 and "balance" not in tr.schemas[F.R_WEAPON].fields
+    names = Names.of_trace(tr)
+    n = 0
+    for fr in tr.frames():
+        recs = [w for t in fr.towers for w in t["weapons"]] + [w for a in fr.aircraft or () for w in a["weapons"]]
+        assert all("balance" not in w for w in recs)
+        v = canonical(fr, names)
+        ws = [w for t in v["towers"] for w in t["weapons"]] + [w for a in v["aircraft"] or () for w in a["weapons"]]
+        assert len(ws) == len(recs) and all(math.isnan(w["balance"]) for w in ws)
+        n += len(ws)
+        if n >= 500:
+            break
+    assert n > 0

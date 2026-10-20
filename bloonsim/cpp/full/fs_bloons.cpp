@@ -31,6 +31,7 @@ void Bloons::resize(i64 m) {
     underground.resize(m); spawn_round.resize(m); freeplay.resize(m);
     sp_resize(statuses, m); sp_resize(hit_ring, m); sp_resize(moab_ancestors, m); sp_resize(overflow, m);
     sp_resize(last_damage_type, m); sp_resize(engine_flags, m); sp_resize(regrow_history, m);
+    purged.resize(m, 0);
 }
 
 template <class T>
@@ -47,7 +48,7 @@ FS_SPLIT static void compact(Bloons& b) {
     for (i64 i = 0; i < b.n; i++)
         if (!b.alive[i]) { first = i; break; }
     if (first < 0) return;
-    FS_PROF(PR_COMPACT);
+    // [C9-1] timed by the caller (purge_dead), which runs it when the purged rows pass the threshold
     // [C4a] column by column: row first + k takes the k-th live row after `first` (the same moves as a row-by-row
     // pass, every column independent; sources always lie at or after their destination)
     Scratch<i64> src_s, run_s;
@@ -87,7 +88,17 @@ FS_SPLIT static void compact(Bloons& b) {
         if (!s.any) {  // nothing present: the stamps are all 0 and the values default (sp_move would keep them so)
             return;
         }
-        for (size_t k = 0; k < m; k++) sp_move(s, first + (i64)k, sp[k]);
+        // [C9-1] sp_move, without building and destroying a default list for a slot that is already empty (the
+        // usual case: an absent entry holds an empty list); the values are the same
+        u64* st = s.st.data();
+        auto* v = s.v.data();
+        for (size_t k = 0; k < m; k++) {
+            const i64 to = first + (i64)k, from = sp[k];
+            const u64 sf = st[from];
+            st[to] = sf;
+            if (sf) v[to] = std::move(v[from]);
+            else if (!v[to].empty()) v[to].clear();
+        }
     };
     // [C4b] trivially copyable sparse columns: the stamps and values moved as dense columns, then the absent entries
     // reset to the default value (sp_move's reset)
@@ -104,6 +115,68 @@ FS_SPLIT static void compact(Bloons& b) {
     i64 w = first + (i64)m;
     b.resize(w);
     b.n = w;
+    // [C9-1] every dead row is gone: the purge marks with them
+    if (w > 0) std::memset(b.purged.data(), 0, (size_t)w);
+    b.n_purged = 0;
+}
+
+// [C9-1] drop a dead row's sparse entries as BloonTable.compact does (the dicts lose the dead ids); the value reset
+// to the default as sp_move leaves an absent entry
+template <class T>
+FS_INLINE static inline void sp_drop(Sparse<T>& s, i64 i) {
+    if (s.st[i]) {
+        s.st[i] = 0;
+        s.v[i] = T();
+    }
+}
+
+// [C9-1] lazy compaction, at the point where BloonTable.compact runs (the start of the side's BLOONS phase). The
+// dead rows not yet purged are marked purged and lose their sparse entries: from here on no reader sees them (row_of,
+// the grid build, the export, the observation, the counts), which is the reference's table after its compaction.
+// The column move (compact above) runs only when the purged rows reach a quarter of the table or 64 rows. Why the
+// digest cannot change: the reference's compaction is a stable filter, and every C++ comparison between rows is
+// relative (the grid's row tie-break, append order, row_of by ascending id), never on an absolute index
+FS_SPLIT static void purge_dead(Bloons& b) {
+    const i64 n = b.n;
+    if (n == 0) return;
+    const u8* alv = b.alive.data();
+    u8* pg = b.purged.data();
+    // the dead rows not yet purged (alive | purged == 0), 8 rows per step: alive and purged are 0 / 1 bytes, so a
+    // word of (alive | purged) equal to 0x0101.. holds none
+    Scratch<i64> fresh_s;
+    std::vector<i64>& fresh = *fresh_s;
+    i64 i0 = 0;
+    for (; i0 + 8 <= n; i0 += 8) {
+        u64 wa, wp;
+        std::memcpy(&wa, alv + i0, 8);
+        std::memcpy(&wp, pg + i0, 8);
+        if ((wa | wp) == 0x0101010101010101ull) continue;
+        for (i64 i = i0; i < i0 + 8; i++)
+            if ((alv[i] | pg[i]) == 0) fresh.push_back(i);
+    }
+    for (i64 i = i0; i < n; i++)
+        if ((alv[i] | pg[i]) == 0) fresh.push_back(i);
+    if (fresh.empty()) return;
+    FS_PROF(PR_COMPACT);
+    const i64 np = b.n_purged + (i64)fresh.size();
+    if (np * 4 > n || np > 64) {
+        compact(b);
+        return;
+    }
+    const bool st_any = b.statuses.any, hr_any = b.hit_ring.any, ma_any = b.moab_ancestors.any;
+    const bool ov_any = b.overflow.any, ld_any = b.last_damage_type.any, ef_any = b.engine_flags.any;
+    const bool rh_any = b.regrow_history.any;
+    for (i64 i : fresh) {
+        pg[i] = 1;
+        if (st_any) sp_drop(b.statuses, i);
+        if (hr_any) sp_drop(b.hit_ring, i);
+        if (ma_any) sp_drop(b.moab_ancestors, i);
+        if (ov_any) sp_drop(b.overflow, i);
+        if (ld_any) sp_drop(b.last_damage_type, i);
+        if (ef_any) sp_drop(b.engine_flags, i);
+        if (rh_any) sp_drop(b.regrow_history, i);
+    }
+    b.n_purged = np;
 }
 
 // A row to append (BloonTable.append_rows), with its sparse entries (already stamped when the Python reference
@@ -539,7 +612,12 @@ static bool pop_one(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending, b
         nr.camo = camo; nr.regrow = rg; nr.regrow_timer = (rg && i == 0) ? b.regrow_timer[row] : 0.0f;
         nr.sent = b.sent[row]; nr.natural = false; nr.underground = ct.can_ug && ug_here; nr.spawn_round = rnd;
         nr.freeplay = child_fp;
-        if (has_ring) { nr.st_ring = stamp(); nr.ring = ring; }
+        if (has_ring) {
+            nr.st_ring = stamp();
+            // [C9-6] the copy at ring_add's final capacity: the child's later hits do not regrow it (the same values)
+            nr.ring.reserve((size_t)HIT_MEMORY_RING + 1);
+            nr.ring.assign(ring.begin(), ring.end());
+        }
         if (!anc.empty()) { nr.st_anc = stamp(); nr.anc = anc; }
         if (rg && has_hist) {
             nr.st_hist = stamp();
@@ -703,7 +781,7 @@ void process_bloons(Ctx& c) {
     Side& side = c.s.sides[c.slot];
     Bloons& b = side.bloons;
     upkeep_spawn_modifiers(side);
-    compact(b);
+    purge_dead(b);  // [C9-1] BloonTable.compact (lazy: purge marks, the column move only past a threshold)
     i64 n0 = b.n;
     if (n0) {
         const Data& d = c.d;
@@ -728,11 +806,36 @@ void process_bloons(Ctx& c) {
         factor.assign((size_t)n0, 1.0f);
         rate.assign((size_t)n0, 1.0f);
         s_over.assign((size_t)n0, 0.0f);
-        for (i64 i = 0; i < n0; i++) {
-            i64 node = b.route[i];
-            float L = (node >= 0 && node < (i64)ms.lut.size()) ? ms.lut[node] : std::numeric_limits<float>::quiet_NaN();
-            leak[i] = b.alive[i] && (b.distance[i] >= L);
-            active[i] = b.alive[i] && !leak[i];
+        // [C9-7] one pre-move pass: leak / active (defined on the pre-move distance), the status row list
+        // (status.iter_status_ids: rows with a statuses entry or engine flags, in vector order) and any_regrow. A row's
+        // regrow flag is only ever cleared after this point (new rows sit at n0 and beyond), so any_regrow taken here
+        // holds whenever the post-move value would; it only gates the per-row test, which reads the flag itself
+        const bool stat_pass = b.statuses.any || b.engine_flags.any;
+        Scratch<i64> rows_s;  // [C4a] reused buffer (a lease: tick_statuses may lease its own)
+        std::vector<i64>& rows = *rows_s;
+        bool any_regrow = false;
+        {
+            const i64* rtp = b.route.data();
+            const u8* alp = b.alive.data();
+            const float* dsp = b.distance.data();
+            const u8* rgp = b.regrow.data();
+            const float* lut = ms.lut.data();
+            const i64 nl = (i64)ms.lut.size();
+            const u64* sst = b.statuses.st.data();
+            const u64* est = b.engine_flags.st.data();
+            u8* lkp = leak.data();
+            u8* acp = active.data();
+            u8 anyr = 0;
+            for (i64 i = 0; i < n0; i++) {
+                const i64 node = rtp[i];
+                const float L = (node >= 0 && node < nl) ? lut[node] : std::numeric_limits<float>::quiet_NaN();
+                const u8 lk = alp[i] && (dsp[i] >= L);
+                lkp[i] = lk;
+                acp[i] = alp[i] && !lk;
+                anyr |= rgp[i];
+                if (stat_pass && (sst[i] | est[i])) rows.push_back(i);
+            }
+            any_regrow = anyr != 0;
         }
         const std::vector<float>& stab = d.speed_table(rnd);
         float late = F(late_speed_factor(rnd));
@@ -778,16 +881,12 @@ void process_bloons(Ctx& c) {
             }
         };
         i64 front = 0;
-        if (b.statuses.any || b.engine_flags.any) {
+        if (stat_pass) {
             // [tv2-ice] a ViralFrost anywhere: moves and status ticks alternate by vector position (status.needs_interleave)
             bool interleave = needs_interleave(b);
-            // status.iter_status_ids: rows with a statuses entry or engine flags in vector order; [pkg1+] a ViralFrost
+            // status.iter_status_ids (`rows`, built in the pre-move pass above); [pkg1+] a ViralFrost
             // spread gives a later row its first status in this pass, which is then processed too (only a ViralFrost
             // fire adds statuses to another bloon during the pass, so the key count runs with `interleave` only)
-            Scratch<i64> rows_s;  // [C4a] reused buffer (a lease: tick_statuses may lease its own)
-            std::vector<i64>& rows = *rows_s;
-            for (i64 i = 0; i < n0; i++)
-                if (b.statuses.st[i] || b.engine_flags.st[i]) rows.push_back(i);
             auto n_keys = [&]() {
                 i64 n = 0;
                 for (i64 j = 0; j < b.n; j++) n += b.statuses.st[j] ? 1 : 0;
@@ -833,8 +932,7 @@ void process_bloons(Ctx& c) {
             }
         }
         move(front, n0);
-        bool any_regrow = false;
-        for (i64 i = 0; i < n0; i++) any_regrow = any_regrow || b.regrow[i];
+        // (any_regrow: the pre-move pass, C9-7) the regrow timers and the todo order are defined after the move
         Scratch<i64> todo_s;
         std::vector<i64>& todo = *todo_s;
         for (i64 i = 0; i < n0; i++) {

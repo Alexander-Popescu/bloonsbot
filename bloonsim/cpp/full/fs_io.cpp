@@ -1070,6 +1070,8 @@ static bool bloons_from(PyObject* o, Bloons& b, std::vector<std::pair<PyObject*,
               buf_copy(t[19], &b.freeplay, n, "freeplay");
     if (!ok) return false;
     b.resize(n);
+    b.purged.assign((size_t)n, 0);  // [C9-1] an imported table holds no purged rows
+    b.n_purged = 0;
     b.gone.clear();  // gone_memo: GoneTower identity -> Bloons::gone index (shared with the side's projectiles)
     ok = sparse_from(t[20], b, b.statuses, [&b, &gone_memo](PyObject* v, std::vector<StatusInst>* out) {
              Seq s(v);
@@ -1092,7 +1094,9 @@ static bool bloons_from(PyObject* o, Bloons& b, std::vector<std::pair<PyObject*,
 }
 
 static PyObject* bloons_to(const Bloons& b, std::vector<PyObject*>& gone_cache) {
-    i64 n = b.n;  // gone_cache: one GoneTower object per Bloons::gone entry in this export (shared with projectiles)
+    // gone_cache: one GoneTower object per Bloons::gone entry in this export (shared with projectiles).
+    // [C9-1] purged rows are not in the reference's table and hold no sparse entries (the sparse lists below are
+    // unchanged by them); the dense columns of the kept rows are exported through a gather when any is present
     PyObject* sts = sparse_to(b, b.statuses, [&b, &gone_cache](const std::vector<StatusInst>& v) {
         PyObject* l = PyList_New((Py_ssize_t)v.size());
         for (size_t i = 0; i < v.size(); i++) PyList_SET_ITEM(l, i, status_to_py(v[i], b, gone_cache));
@@ -1104,6 +1108,24 @@ static PyObject* bloons_to(const Bloons& b, std::vector<PyObject*>& gone_cache) 
     PyObject* ldt = sparse_to(b, b.last_damage_type, [](int v) { PyObject* o = pystr(v); Py_INCREF(o); return o; });
     PyObject* ef = sparse_to(b, b.engine_flags, [](i64 v) { return PyLong_FromLongLong(v); });
     PyObject* hist = sparse_to(b, b.regrow_history, [](const std::vector<i64>& v) { return ints_to_tuple(v); });
+    if (b.n_purged > 0) {  // [C9-1] the kept rows in row order (export only)
+        std::vector<i64> keep;
+        keep.reserve((size_t)b.live_rows());
+        for (i64 i = 0; i < b.n; i++)
+            if (!b.purged[(size_t)i]) keep.push_back(i);
+        const i64 m = (i64)keep.size();
+        auto g = [&](const auto& v) {
+            using T = typename std::decay<decltype(v[0])>::type;
+            std::vector<T> out((size_t)m);
+            for (i64 k = 0; k < m; k++) out[(size_t)k] = v[(size_t)keep[(size_t)k]];
+            return to_bytes(out, m);
+        };
+        return Py_BuildValue("(LNNNNNNNNNNNNNNNNNNNNNNNNNN)", m, g(b.id), g(b.alive), g(b.popped), g(b.type_idx),
+                             g(b.spawned_type_idx), g(b.health), g(b.max_health), g(b.route), g(b.distance), g(b.x),
+                             g(b.y), g(b.camo), g(b.regrow), g(b.regrow_timer), g(b.sent), g(b.natural),
+                             g(b.underground), g(b.spawn_round), g(b.freeplay), sts, ring, anc, ovf, ldt, ef, hist);
+    }
+    i64 n = b.n;
     return Py_BuildValue("(LNNNNNNNNNNNNNNNNNNNNNNNNNN)", n, to_bytes(b.id, n), to_bytes(b.alive, n), to_bytes(b.popped, n),
                          to_bytes(b.type_idx, n), to_bytes(b.spawned_type_idx, n), to_bytes(b.health, n),
                          to_bytes(b.max_health, n), to_bytes(b.route, n), to_bytes(b.distance, n), to_bytes(b.x, n),
