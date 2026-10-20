@@ -8,6 +8,7 @@ Sections, in comparison order::
 
     player       cash income income_mult lives income_timer global_cd
     round        round active window
+    timers       [{round threshold elapsed}]   (CGameScreen+0x1148 round-start timers; slot 0 frames only, sorted)
     powers       {power name: {elapsed, uses}}
     sent_queue   [{bloon count timer interval camo regen}]          (CRoundManager+0x48 queue)
     bloons       [{type x y distance health max_health popped statuses}]   (alive, vector order)
@@ -19,6 +20,13 @@ Sections, in comparison order::
 not found). ``aircraft`` is None for a frame that does not record aircraft (trace v1-v3): it is then not compared
 (:func:`aircraft_compared`). ``target_x/y`` is the movement target (CAircraft+0x380, the cursor in FollowPlayer);
 ``pursuit`` is set in Pursuit mode only.
+
+``timers`` [a0, ROADMAP A0]: the round-start timers ``{threshold, elapsed, round}`` the recorder writes in slot 0
+frames only (``recorder.cpp`` ``if (slot == 0 && gs)``; ``sim_export`` likewise), so a slot 1 view compares two empty
+lists. Sorted by (round, threshold): the game's vector order after ``AddTimer`` need not match the sim's list order
+(``match.rounds`` keeps the game's order, but the comparison does not depend on it). Not compared in Sandbox (no
+``CGameScreen`` timers) nor on a spectator (the host's messages converted by latency): ``diff.SANDBOX_IGNORE`` /
+``diff.SPECTATOR_IGNORE``.
 """
 
 from __future__ import annotations
@@ -37,7 +45,7 @@ MODE_BY_FLAG = {v: k for k, v in TARGET_MODE_FLAGS.items()}
 _STATUS_BY_FLAG = {v: k for k, v in STATUS_FLAGS.items()}
 
 #: compared by default; anything else in the view is informational
-SECTIONS = ("player", "round", "powers", "sent_queue", "bloons", "towers", "aircraft", "projectiles")
+SECTIONS = ("player", "round", "timers", "powers", "sent_queue", "bloons", "towers", "aircraft", "projectiles")
 
 Xform = Callable[[int, float, float], tuple[float, float]]
 
@@ -83,6 +91,9 @@ def canonical(fr: Frame, names: Names, xform: Xform | None = None) -> dict[str, 
         "player": {"cash": p.get("cash"), "income": p.get("income"), "income_mult": p.get("income_mult"),
                    "lives": p.get("lives"), "income_timer": p.get("income_timer"), "global_cd": p.get("global_cd")},
         "round": {"round": r.get("round"), "active": r.get("active"), "window": r.get("window")},
+        "timers": sorted(({"round": int(t["round"]), "threshold": float(t["threshold"]),
+                           "elapsed": float(t["elapsed"])} for t in fr.timers),
+                         key=lambda t: (t["round"], t["threshold"])),
         "powers": {names.power(w["key"]): {"elapsed": w["elapsed"], "uses": w["uses"]}
                    for w in fr.powers},
         "sent_queue": [{"bloon": bloon_name(w["bloon_type"]), "count": w["count"], "timer": w["timer"],
@@ -228,8 +239,10 @@ def close(a: Any, b: Any, tol: float, abs_tol: float = 0.0) -> bool:
 
 def _label(section: str, i: int, a: dict[str, Any], b: dict[str, Any]) -> str:
     kind = {"bloons": "bloon", "towers": "tower", "projectiles": "projectile", "sent_queue": "sent wave",
-            "weapons": "weapon slot", "aircraft": "aircraft"}.get(section, section)
+            "weapons": "weapon slot", "aircraft": "aircraft", "timers": "round timer"}.get(section, section)
     what = a.get("type") or a.get("bloon") or a.get("_owner_type") or ""  # (projectiles: the owner's type)
+    if section == "timers":
+        what = f"round {a.get('round')}"
     ids = f"real id {a.get('_id')} / sim id {b.get('_id')}" if "_id" in a else ""
     inner = ", ".join(x for x in (str(what) if what else "", ids) if x)
     return f"{kind} #{i}" + (f" ({inner})" if inner else "")

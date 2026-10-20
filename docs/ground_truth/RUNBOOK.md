@@ -133,7 +133,15 @@ Sandbox exclusions: when the mode is Sandbox (recorded, or `--mode Sandbox`), th
 not model the Sandbox HUD's cash top-up or its power trackers, and prints `sandbox: not compared ...`. In every other
 mode they are compared by default; there is no flag to turn the exclusion on or off (use `--ignore` to drop fields by
 hand). Lives, income timer, income multiplier, global power cooldown, round number/active/window and the sent queue
-are compared in all modes. The round-start timers are recorded (`timer` records) but not yet compared (ROADMAP A0).
+are compared in all modes. The round-start timers (`timer` records, slot 0 frames only: `{round, threshold,
+elapsed}`, sorted) are compared as the `timers` section outside Sandbox and outside spectating traces (ROADMAP A0;
+`SANDBOX_IGNORE` and `SPECTATOR_IGNORE` include `timers`: Sandbox has no `CGameScreen` round timers, and a mirror's
+timers are the host's messages converted by latency). The sim runs with `UnknownsConfig.round_timer_list = "game"`,
+the game's list (`AddTimer` drops a timer with more time left than an existing one for its round; a round start
+leaves a non-due timer for that round listed for one more frame; `match/rounds.py`). Every report prints a `battles
+layer compared: ...` note naming the Battles-layer paths it compared and the ones an ignore removed. A slot-qualified
+`--ignore 's1:player.*'` drops a path on slot 1 only (e.g. the CPU side of a Training/Practice trace, whose controller
+and rounds the sim does not model: `--ignore s1:player --ignore s1:round --ignore s1:bloons`).
 
 Spectating traces (Battles TV, match record `spectating = 1`, both fields mirrors): the diff runs the sim with
 `MatchConfig.spectator` and prints `note: spectator mode (MatchConfig.spectator): ...`. A spectator computes neither
@@ -429,8 +437,14 @@ far is confirmed only by reading the binary. Record at least one v3 trace per ma
 **Diff rule for non-Sandbox modes:** cash, income, lives, the power trackers and the round timers must be part of
 the comparison. The diff already compares cash, income, income multiplier, lives, income timer, global power
 cooldown and the power trackers outside Sandbox (only Sandbox drops cash, income and powers, see section 4), so do
-**not** pass `--ignore` for any of them. Round-start timers are not compared yet: ROADMAP A0 adds them; until then
-read the round start ticks from `round.active` and the `timer` records with `--info`.
+**not** pass `--ignore` for any of them. The round-start timers are compared too (the `timers` section, ROADMAP A0),
+so a round-start difference shows as the first timer that differs, before the round itself; check the `battles layer
+compared:` note of the report. Ignore one side only with a slot-qualified pattern (`s1:...`), never the whole field.
+First evidence: Training trace `validation/btdb_20261017_163257_park_Training_m1` (Practice): slot 0's cash, income,
+income timer and lives match on every compared frame (5 payouts) and its timers match up to frame 2069; the
+Practice-only `(2, 2.0)` timer at 2070 is the first divergence (`tests/trace_real/test_training_park_economy.py`).
+Real traces used by tests are named in `tests/trace_real/_traces.py`; the recordings still to make are `PENDING`
+entries named after sessions S, P1 and P2 (`docs/ground_truth/PHASE_A_PLAN_2026-10-19.md` §0).
 
 | Match type | What to record | Mechanics to compare (ROADMAP item) | Notes |
 |---|---|---|---|
