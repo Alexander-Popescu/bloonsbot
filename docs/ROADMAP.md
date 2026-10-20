@@ -122,7 +122,11 @@ draw sort at 24+ towers (N3, T8). See A14.
 Recording policy decided 2026-10-17: every match type is recorded with the read-only recorder. How to record and
 what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklist".
 
-- [ ] **A0 Diff covers the Battles layer.** Outside Sandbox the diff already compares `player.cash`, `income`,
+- [x] **A0 Diff covers the Battles layer.** (`a09cebd`, timer list `2daeb01`: `canonical` has a `timers` section,
+  compared outside Sandbox / spectating traces; `tests/trace/test_diff_battles_layer.py` plants cash, income-timer,
+  tracker, round-timer, sent-wave and round errors; every report prints `battles layer compared: ...`; slot-qualified
+  `--ignore s1:...`; the sim runs `UnknownsConfig.round_timer_list = "game"`, Python-only until `fs_round.cpp` is
+  ported; first real evidence `tests/trace_real/test_training_park_economy.py`.) Outside Sandbox the diff already compares `player.cash`, `income`,
   `income_mult`, `lives`, `income_timer`, `global_cd`, the power trackers (`elapsed`, `uses`), `round.round/active/
   window` and the sent queue (`trace/view.py` `canonical`; `diff.py` drops cash, income and powers only when the
   mode is Sandbox, `SANDBOX_IGNORE`). Missing: the round-start timers (recorded as `timer` records and exported by
