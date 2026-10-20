@@ -1,0 +1,6426 @@
+{
+ "date": "2026-10-19",
+ "commit": "c0bfc21",
+ "seeds": 8,
+ "offsets": [
+  0,
+  6,
+  18,
+  36
+ ],
+ "workers": 8,
+ "wall_s": 40.2,
+ "boards": [
+  {
+   "side": "hold",
+   "board": "base",
+   "plans": 12,
+   "samples": {
+    "seeds": 9,
+    "offsets": 4,
+    "both": 36
+   },
+   "states": [
+    "ref",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5",
+    "s6",
+    "s7",
+    "s8"
+   ],
+   "offsets": [
+    0,
+    6,
+    18,
+    36
+   ],
+   "wall_s": 1.3,
+   "lives0": 150,
+   "threshold": 15,
+   "ref_verdicts": {
+    "held": 12
+   },
+   "ref_mismatch": [],
+   "flip_rate": {
+    "seeds": 0.833,
+    "offsets": 0.667,
+    "both": 0.833
+   },
+   "flips": {
+    "seeds": 10,
+    "offsets": 8,
+    "both": 10
+   },
+   "margins": {
+    "seeds": {
+     "agreement_share_min": 0.667,
+     "agreement_share_hist": {
+      ">=1.0": 2,
+      ">=0.9": 2,
+      ">=0.75": 11,
+      ">=0.6": 12,
+      ">=0.5": 12
+     },
+     "lives_margin": {
+      "applies_to": "held",
+      "plans": 12,
+      "flipped": 10,
+      "m_needed": 16,
+      "kept_at_m": 0,
+      "flipped_dist": [
+       -1,
+       8,
+       8,
+       11,
+       12,
+       12,
+       12,
+       12,
+       12,
+       15
+      ]
+     }
+    },
+    "offsets": {
+     "agreement_share_min": 0.75,
+     "agreement_share_hist": {
+      ">=1.0": 4,
+      ">=0.9": 4,
+      ">=0.75": 12,
+      ">=0.6": 12,
+      ">=0.5": 12
+     },
+     "lives_margin": {
+      "applies_to": "held",
+      "plans": 12,
+      "flipped": 8,
+      "m_needed": 13,
+      "kept_at_m": 1,
+      "flipped_dist": [
+       -1,
+       8,
+       8,
+       12,
+       12,
+       12,
+       12,
+       12
+      ]
+     }
+    },
+    "both": {
+     "agreement_share_min": 0.778,
+     "agreement_share_hist": {
+      ">=1.0": 2,
+      ">=0.9": 6,
+      ">=0.75": 12,
+      ">=0.6": 12,
+      ">=0.5": 12
+     },
+     "lives_margin": {
+      "applies_to": "held",
+      "plans": 12,
+      "flipped": 10,
+      "m_needed": 16,
+      "kept_at_m": 0,
+      "flipped_dist": [
+       -1,
+       8,
+       8,
+       11,
+       12,
+       12,
+       12,
+       12,
+       12,
+       15
+      ]
+     }
+    }
+   },
+   "per_plan": {
+    "16xPinkGroup1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 7,
+       "broken": 2
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.778,
+      "lives": [
+       0,
+       9,
+       17
+      ],
+      "leak_rel": [
+       553,
+       691,
+       138
+      ],
+      "leaked": "8/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       4,
+       8.5,
+       10
+      ],
+      "leak_rel": [
+       569,
+       618,
+       49
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 28,
+       "broken": 8
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.778,
+      "lives": [
+       0,
+       9.0,
+       19
+      ],
+      "leak_rel": [
+       490,
+       691,
+       201
+      ],
+      "leaked": "34/36"
+     },
+     "ref": [
+      "held",
+      4,
+      618
+     ]
+    },
+    "9xWhiteSpaced1+r|allout": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 8,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       0,
+       10,
+       19
+      ],
+      "leak_rel": [
+       1328,
+       1739,
+       411
+      ],
+      "leaked": "5/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       9,
+       13.0,
+       20
+      ],
+      "leak_rel": [
+       1414,
+       1561,
+       147
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 30,
+       "broken": 6
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.833,
+      "lives": [
+       0,
+       6.5,
+       20
+      ],
+      "leak_rel": [
+       1328,
+       2002,
+       674
+      ],
+      "leaked": "25/36"
+     },
+     "ref": [
+      "held",
+      16,
+      1561
+     ]
+    },
+    "6xBlackSpaced1+12xLeadSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       3,
+       17
+      ],
+      "leak_rel": [
+       771,
+       2624,
+       1853
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       5.0,
+       9
+      ],
+      "leak_rel": [
+       611,
+       2622,
+       2011
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       3.0,
+       17
+      ],
+      "leak_rel": [
+       611,
+       2643,
+       2032
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      3,
+      2504
+     ]
+    },
+    "12xBlackSpaced1+8xLeadSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 8,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       3,
+       10,
+       19
+      ],
+      "leak_rel": [
+       771,
+       2653,
+       1882
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       3,
+       9.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 32,
+       "broken": 4
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       3,
+       8.5,
+       22
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      7,
+      2653
+     ]
+    },
+    "18xBlackSpaced1+4xLeadSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 8,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       3,
+       10,
+       19
+      ],
+      "leak_rel": [
+       771,
+       2653,
+       1882
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       3,
+       9.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 33,
+       "broken": 3
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.917,
+      "lives": [
+       3,
+       9.0,
+       20
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      7,
+      2653
+     ]
+    },
+    "35xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       3,
+       7
+      ],
+      "leak_rel": [
+       2516,
+       2668,
+       152
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       5.0,
+       7
+      ],
+      "leak_rel": [
+       2622,
+       2665,
+       43
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       3.0,
+       11
+      ],
+      "leak_rel": [
+       780,
+       2668,
+       1888
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      7,
+      2665
+     ]
+    },
+    "12xBlackSpaced1+4xLeadSpaced1+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 6,
+       "broken": 3
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.667,
+      "lives": [
+       3,
+       11,
+       22
+      ],
+      "leak_rel": [
+       771,
+       2653,
+       1882
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       3,
+       9.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 30,
+       "broken": 6
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.833,
+      "lives": [
+       3,
+       9.5,
+       22
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      3,
+      2653
+     ]
+    },
+    "18xBlackSpaced1+2xLeadSpaced1+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 8,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       3,
+       10,
+       19
+      ],
+      "leak_rel": [
+       771,
+       2653,
+       1882
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       3,
+       7.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 34,
+       "broken": 2
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.944,
+      "lives": [
+       3,
+       10.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      3,
+      2653
+     ]
+    },
+    "18xBlackSpaced1+8xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 8,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       3,
+       10,
+       19
+      ],
+      "leak_rel": [
+       771,
+       2653,
+       1882
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       3,
+       7.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 34,
+       "broken": 2
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.944,
+      "lives": [
+       3,
+       8.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      3,
+      2653
+     ]
+    },
+    "12xBlackSpaced1+17xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 8,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       3,
+       10,
+       19
+      ],
+      "leak_rel": [
+       771,
+       2653,
+       1882
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       3,
+       7.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 34,
+       "broken": 2
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.944,
+      "lives": [
+       3,
+       8.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      3,
+      2653
+     ]
+    },
+    "25xBlackSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 8,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       3,
+       10,
+       19
+      ],
+      "leak_rel": [
+       771,
+       2653,
+       1882
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       3,
+       10.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 30,
+       "broken": 6
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.833,
+      "lives": [
+       3,
+       10.5,
+       20
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      3,
+      2653
+     ]
+    },
+    "9xWhiteSpaced1+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 8,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       0,
+       8,
+       20
+      ],
+      "leak_rel": [
+       1512,
+       1835,
+       323
+      ],
+      "leaked": "6/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       1.5,
+       4
+      ],
+      "leak_rel": [
+       1674,
+       1692,
+       18
+      ],
+      "leaked": "2/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 32,
+       "broken": 4
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       0,
+       4.0,
+       20
+      ],
+      "leak_rel": [
+       1457,
+       1835,
+       378
+      ],
+      "leaked": "24/36"
+     },
+     "ref": [
+      "held",
+      0,
+      null
+     ]
+    }
+   },
+   "armed": "Boost",
+   "finder_forks": 19
+  },
+  {
+   "side": "hold",
+   "board": "rhs",
+   "plans": 12,
+   "samples": {
+    "seeds": 9,
+    "offsets": 4,
+    "both": 36
+   },
+   "states": [
+    "ref",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5",
+    "s6",
+    "s7",
+    "s8"
+   ],
+   "offsets": [
+    0,
+    6,
+    18,
+    36
+   ],
+   "wall_s": 1.3,
+   "lives0": 150,
+   "threshold": 15,
+   "ref_verdicts": {
+    "broken": 1,
+    "held": 11
+   },
+   "ref_mismatch": [],
+   "flip_rate": {
+    "seeds": 0.833,
+    "offsets": 0.667,
+    "both": 0.833
+   },
+   "flips": {
+    "seeds": 10,
+    "offsets": 8,
+    "both": 10
+   },
+   "margins": {
+    "seeds": {
+     "agreement_share_min": 0.667,
+     "agreement_share_hist": {
+      ">=1.0": 2,
+      ">=0.9": 2,
+      ">=0.75": 11,
+      ">=0.6": 12,
+      ">=0.5": 12
+     },
+     "lives_margin": {
+      "applies_to": "held",
+      "plans": 11,
+      "flipped": 9,
+      "m_needed": 13,
+      "kept_at_m": 0,
+      "flipped_dist": [
+       1,
+       8,
+       8,
+       11,
+       12,
+       12,
+       12,
+       12,
+       12
+      ]
+     }
+    },
+    "offsets": {
+     "agreement_share_min": 0.5,
+     "agreement_share_hist": {
+      ">=1.0": 4,
+      ">=0.9": 4,
+      ">=0.75": 11,
+      ">=0.6": 11,
+      ">=0.5": 12
+     },
+     "lives_margin": {
+      "applies_to": "held",
+      "plans": 11,
+      "flipped": 8,
+      "m_needed": 13,
+      "kept_at_m": 0,
+      "flipped_dist": [
+       1,
+       8,
+       8,
+       12,
+       12,
+       12,
+       12,
+       12
+      ]
+     }
+    },
+    "both": {
+     "agreement_share_min": 0.778,
+     "agreement_share_hist": {
+      ">=1.0": 2,
+      ">=0.9": 8,
+      ">=0.75": 12,
+      ">=0.6": 12,
+      ">=0.5": 12
+     },
+     "lives_margin": {
+      "applies_to": "held",
+      "plans": 11,
+      "flipped": 9,
+      "m_needed": 13,
+      "kept_at_m": 0,
+      "flipped_dist": [
+       1,
+       8,
+       8,
+       11,
+       12,
+       12,
+       12,
+       12,
+       12
+      ]
+     }
+    }
+   },
+   "per_plan": {
+    "9xWhiteSpaced1+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 1,
+       "broken": 8
+      },
+      "unanimous": false,
+      "majority": "broken",
+      "majority_share": 0.889,
+      "lives": [
+       12,
+       20,
+       23
+      ],
+      "leak_rel": [
+       761,
+       1670,
+       909
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "broken": 4
+      },
+      "unanimous": true,
+      "majority": "broken",
+      "majority_share": 1.0,
+      "lives": [
+       21,
+       22.0,
+       23
+      ],
+      "leak_rel": [
+       1167,
+       1569,
+       402
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 1,
+       "broken": 35
+      },
+      "unanimous": false,
+      "majority": "broken",
+      "majority_share": 0.972,
+      "lives": [
+       12,
+       20.0,
+       23
+      ],
+      "leak_rel": [
+       742,
+       1670,
+       928
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "broken",
+      23,
+      1383
+     ]
+    },
+    "16xPinkGroup1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 7,
+       "broken": 2
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.778,
+      "lives": [
+       0,
+       9,
+       17
+      ],
+      "leak_rel": [
+       553,
+       691,
+       138
+      ],
+      "leaked": "8/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       4,
+       8.5,
+       10
+      ],
+      "leak_rel": [
+       569,
+       618,
+       49
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 28,
+       "broken": 8
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.778,
+      "lives": [
+       0,
+       9.0,
+       19
+      ],
+      "leak_rel": [
+       490,
+       691,
+       201
+      ],
+      "leaked": "34/36"
+     },
+     "ref": [
+      "held",
+      4,
+      618
+     ]
+    },
+    "9xWhiteSpaced1+r|allout": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 1,
+       "broken": 8
+      },
+      "unanimous": false,
+      "majority": "broken",
+      "majority_share": 0.889,
+      "lives": [
+       14,
+       20,
+       29
+      ],
+      "leak_rel": [
+       919,
+       1633,
+       714
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 2,
+       "broken": 2
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.5,
+      "lives": [
+       14,
+       16.5,
+       21
+      ],
+      "leak_rel": [
+       1438,
+       1633,
+       195
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 2,
+       "broken": 34
+      },
+      "unanimous": false,
+      "majority": "broken",
+      "majority_share": 0.944,
+      "lives": [
+       14,
+       20.0,
+       29
+      ],
+      "leak_rel": [
+       860,
+       1677,
+       817
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      14,
+      1633
+     ]
+    },
+    "6xBlackSpaced1+12xLeadSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       3,
+       17
+      ],
+      "leak_rel": [
+       771,
+       2624,
+       1853
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       5.0,
+       9
+      ],
+      "leak_rel": [
+       611,
+       2622,
+       2011
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       3.0,
+       17
+      ],
+      "leak_rel": [
+       611,
+       2643,
+       2032
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      3,
+      2504
+     ]
+    },
+    "12xBlackSpaced1+8xLeadSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 8,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       3,
+       10,
+       19
+      ],
+      "leak_rel": [
+       771,
+       2653,
+       1882
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       3,
+       9.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 32,
+       "broken": 4
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       3,
+       8.5,
+       22
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      7,
+      2653
+     ]
+    },
+    "18xBlackSpaced1+4xLeadSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 8,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       3,
+       10,
+       19
+      ],
+      "leak_rel": [
+       771,
+       2653,
+       1882
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       3,
+       9.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 33,
+       "broken": 3
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.917,
+      "lives": [
+       3,
+       9.0,
+       20
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      7,
+      2653
+     ]
+    },
+    "35xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       3,
+       7
+      ],
+      "leak_rel": [
+       2516,
+       2668,
+       152
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       5.0,
+       7
+      ],
+      "leak_rel": [
+       2622,
+       2665,
+       43
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       3.0,
+       11
+      ],
+      "leak_rel": [
+       780,
+       2668,
+       1888
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      7,
+      2665
+     ]
+    },
+    "12xBlackSpaced1+4xLeadSpaced1+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 6,
+       "broken": 3
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.667,
+      "lives": [
+       3,
+       11,
+       22
+      ],
+      "leak_rel": [
+       771,
+       2653,
+       1882
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       3,
+       9.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 30,
+       "broken": 6
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.833,
+      "lives": [
+       3,
+       9.5,
+       22
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      3,
+      2653
+     ]
+    },
+    "18xBlackSpaced1+2xLeadSpaced1+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 8,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       3,
+       10,
+       19
+      ],
+      "leak_rel": [
+       771,
+       2653,
+       1882
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       3,
+       7.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 34,
+       "broken": 2
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.944,
+      "lives": [
+       3,
+       10.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      3,
+      2653
+     ]
+    },
+    "18xBlackSpaced1+8xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 8,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       3,
+       10,
+       19
+      ],
+      "leak_rel": [
+       771,
+       2653,
+       1882
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       3,
+       7.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 34,
+       "broken": 2
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.944,
+      "lives": [
+       3,
+       8.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      3,
+      2653
+     ]
+    },
+    "12xBlackSpaced1+17xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 8,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       3,
+       10,
+       19
+      ],
+      "leak_rel": [
+       771,
+       2653,
+       1882
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       3,
+       7.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 34,
+       "broken": 2
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.944,
+      "lives": [
+       3,
+       8.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      3,
+      2653
+     ]
+    },
+    "25xBlackSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 8,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       3,
+       10,
+       19
+      ],
+      "leak_rel": [
+       771,
+       2653,
+       1882
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       3,
+       10.0,
+       19
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 30,
+       "broken": 6
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.833,
+      "lives": [
+       3,
+       10.5,
+       20
+      ],
+      "leak_rel": [
+       611,
+       2653,
+       2042
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      3,
+      2653
+     ]
+    }
+   },
+   "armed": "RedHotSpikes",
+   "finder_forks": 19
+  },
+  {
+   "side": "hold",
+   "board": "farms",
+   "plans": 12,
+   "samples": {
+    "seeds": 9,
+    "offsets": 4,
+    "both": 36
+   },
+   "states": [
+    "ref",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5",
+    "s6",
+    "s7",
+    "s8"
+   ],
+   "offsets": [
+    0,
+    6,
+    18,
+    36
+   ],
+   "wall_s": 1.7,
+   "lives0": 150,
+   "threshold": 15,
+   "ref_verdicts": {
+    "broken": 4,
+    "held": 8
+   },
+   "ref_mismatch": [],
+   "flip_rate": {
+    "seeds": 0.75,
+    "offsets": 0.417,
+    "both": 0.917
+   },
+   "flips": {
+    "seeds": 9,
+    "offsets": 5,
+    "both": 11
+   },
+   "margins": {
+    "seeds": {
+     "agreement_share_min": 0.556,
+     "agreement_share_hist": {
+      ">=1.0": 3,
+      ">=0.9": 3,
+      ">=0.75": 7,
+      ">=0.6": 9,
+      ">=0.5": 12
+     },
+     "lives_margin": {
+      "applies_to": "held",
+      "plans": 8,
+      "flipped": 7,
+      "m_needed": 11,
+      "kept_at_m": 0,
+      "flipped_dist": [
+       5,
+       5,
+       7,
+       7,
+       9,
+       9,
+       10
+      ]
+     }
+    },
+    "offsets": {
+     "agreement_share_min": 0.5,
+     "agreement_share_hist": {
+      ">=1.0": 7,
+      ">=0.9": 7,
+      ">=0.75": 10,
+      ">=0.6": 10,
+      ">=0.5": 12
+     },
+     "lives_margin": {
+      "applies_to": "held",
+      "plans": 8,
+      "flipped": 3,
+      "m_needed": 8,
+      "kept_at_m": 3,
+      "flipped_dist": [
+       5,
+       5,
+       7
+      ]
+     }
+    },
+    "both": {
+     "agreement_share_min": 0.611,
+     "agreement_share_hist": {
+      ">=1.0": 1,
+      ">=0.9": 3,
+      ">=0.75": 7,
+      ">=0.6": 12,
+      ">=0.5": 12
+     },
+     "lives_margin": {
+      "applies_to": "held",
+      "plans": 8,
+      "flipped": 8,
+      "m_needed": 11,
+      "kept_at_m": 0,
+      "flipped_dist": [
+       3,
+       5,
+       5,
+       7,
+       7,
+       9,
+       9,
+       10
+      ]
+     }
+    }
+   },
+   "per_plan": {
+    "16xPinkGroup1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 5,
+       "broken": 4
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.556,
+      "lives": [
+       4,
+       13,
+       17
+      ],
+      "leak_rel": [
+       401,
+       591,
+       190
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 2,
+       "broken": 2
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.5,
+      "lives": [
+       2,
+       14.0,
+       17
+      ],
+      "leak_rel": [
+       401,
+       583,
+       182
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 23,
+       "broken": 13
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.639,
+      "lives": [
+       0,
+       11.0,
+       18
+      ],
+      "leak_rel": [
+       364,
+       740,
+       376
+      ],
+      "leaked": "35/36"
+     },
+     "ref": [
+      "broken",
+      17,
+      401
+     ]
+    },
+    "9xWhiteSpaced1+r|allout": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "broken": 9
+      },
+      "unanimous": true,
+      "majority": "broken",
+      "majority_share": 1.0,
+      "lives": [
+       19,
+       20,
+       22
+      ],
+      "leak_rel": [
+       613,
+       804,
+       191
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "broken": 4
+      },
+      "unanimous": true,
+      "majority": "broken",
+      "majority_share": 1.0,
+      "lives": [
+       19,
+       19.0,
+       20
+      ],
+      "leak_rel": [
+       591,
+       711,
+       120
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "broken": 36
+      },
+      "unanimous": true,
+      "majority": "broken",
+      "majority_share": 1.0,
+      "lives": [
+       19,
+       21.0,
+       24
+      ],
+      "leak_rel": [
+       554,
+       1151,
+       597
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "broken",
+      19,
+      640
+     ]
+    },
+    "25xBlackSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 2,
+       "broken": 7
+      },
+      "unanimous": false,
+      "majority": "broken",
+      "majority_share": 0.778,
+      "lives": [
+       8,
+       19,
+       21
+      ],
+      "leak_rel": [
+       740,
+       1034,
+       294
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 2,
+       "broken": 2
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.5,
+      "lives": [
+       10,
+       17.5,
+       21
+      ],
+      "leak_rel": [
+       781,
+       3341,
+       2560
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 13,
+       "broken": 23
+      },
+      "unanimous": false,
+      "majority": "broken",
+      "majority_share": 0.639,
+      "lives": [
+       4,
+       19.0,
+       22
+      ],
+      "leak_rel": [
+       639,
+       3341,
+       2702
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "broken",
+      21,
+      781
+     ]
+    },
+    "9xWhiteSpaced1+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "broken": 9
+      },
+      "unanimous": true,
+      "majority": "broken",
+      "majority_share": 1.0,
+      "lives": [
+       19,
+       20,
+       28
+      ],
+      "leak_rel": [
+       876,
+       1641,
+       765
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "broken": 4
+      },
+      "unanimous": true,
+      "majority": "broken",
+      "majority_share": 1.0,
+      "lives": [
+       19,
+       21.5,
+       23
+      ],
+      "leak_rel": [
+       596,
+       876,
+       280
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 2,
+       "broken": 34
+      },
+      "unanimous": false,
+      "majority": "broken",
+      "majority_share": 0.944,
+      "lives": [
+       15,
+       20.0,
+       28
+      ],
+      "leak_rel": [
+       596,
+       1641,
+       1045
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "broken",
+      23,
+      876
+     ]
+    },
+    "12xBlackSpaced1+8xLeadSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 6,
+       "broken": 3
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.667,
+      "lives": [
+       6,
+       11,
+       22
+      ],
+      "leak_rel": [
+       740,
+       1034,
+       294
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       2,
+       12.0,
+       20
+      ],
+      "leak_rel": [
+       781,
+       3280,
+       2499
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 28,
+       "broken": 8
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.778,
+      "lives": [
+       2,
+       12.5,
+       22
+      ],
+      "leak_rel": [
+       639,
+       3280,
+       2641
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      10,
+      781
+     ]
+    },
+    "18xBlackSpaced1+4xLeadSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 5,
+       "broken": 4
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.556,
+      "lives": [
+       10,
+       18,
+       20
+      ],
+      "leak_rel": [
+       740,
+       1034,
+       294
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       3,
+       10.0,
+       19
+      ],
+      "leak_rel": [
+       781,
+       3489,
+       2708
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 23,
+       "broken": 13
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.639,
+      "lives": [
+       3,
+       15.0,
+       22
+      ],
+      "leak_rel": [
+       639,
+       3489,
+       2850
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      10,
+      781
+     ]
+    },
+    "18xBlackSpaced1+2xLeadSpaced1+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 4,
+       "broken": 5
+      },
+      "unanimous": false,
+      "majority": "broken",
+      "majority_share": 0.556,
+      "lives": [
+       1,
+       19,
+       20
+      ],
+      "leak_rel": [
+       740,
+       1034,
+       294
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       8.5,
+       14
+      ],
+      "leak_rel": [
+       781,
+       1126,
+       345
+      ],
+      "leaked": "3/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 23,
+       "broken": 13
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.639,
+      "lives": [
+       0,
+       16.5,
+       22
+      ],
+      "leak_rel": [
+       639,
+       1792,
+       1153
+      ],
+      "leaked": "35/36"
+     },
+     "ref": [
+      "held",
+      8,
+      781
+     ]
+    },
+    "18xBlackSpaced1+8xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 3,
+       "broken": 6
+      },
+      "unanimous": false,
+      "majority": "broken",
+      "majority_share": 0.667,
+      "lives": [
+       6,
+       19,
+       21
+      ],
+      "leak_rel": [
+       740,
+       1034,
+       294
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       8,
+       16.5,
+       19
+      ],
+      "leak_rel": [
+       781,
+       3189,
+       2408
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 14,
+       "broken": 22
+      },
+      "unanimous": false,
+      "majority": "broken",
+      "majority_share": 0.611,
+      "lives": [
+       6,
+       19.0,
+       21
+      ],
+      "leak_rel": [
+       639,
+       3189,
+       2550
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      8,
+      781
+     ]
+    },
+    "12xBlackSpaced1+4xLeadSpaced1+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 7,
+       "broken": 2
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.778,
+      "lives": [
+       6,
+       15,
+       20
+      ],
+      "leak_rel": [
+       740,
+       1034,
+       294
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       6,
+       10.5,
+       16
+      ],
+      "leak_rel": [
+       781,
+       3181,
+       2400
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 30,
+       "broken": 6
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.833,
+      "lives": [
+       2,
+       14.0,
+       22
+      ],
+      "leak_rel": [
+       639,
+       3181,
+       2542
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      6,
+      781
+     ]
+    },
+    "12xBlackSpaced1+17xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 7,
+       "broken": 2
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.778,
+      "lives": [
+       5,
+       12,
+       20
+      ],
+      "leak_rel": [
+       740,
+       1034,
+       294
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       6,
+       10.0,
+       17
+      ],
+      "leak_rel": [
+       781,
+       3591,
+       2810
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 31,
+       "broken": 5
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.861,
+      "lives": [
+       1,
+       10.5,
+       21
+      ],
+      "leak_rel": [
+       639,
+       3591,
+       2952
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      6,
+      781
+     ]
+    },
+    "6xBlackSpaced1+12xLeadSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 8,
+       "broken": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       2,
+       10,
+       19
+      ],
+      "leak_rel": [
+       740,
+       1034,
+       294
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       7.0,
+       9
+      ],
+      "leak_rel": [
+       781,
+       1255,
+       474
+      ],
+      "leaked": "3/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 32,
+       "broken": 4
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       0,
+       9.0,
+       19
+      ],
+      "leak_rel": [
+       639,
+       3323,
+       2684
+      ],
+      "leaked": "35/36"
+     },
+     "ref": [
+      "held",
+      5,
+      781
+     ]
+    },
+    "35xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       5,
+       15
+      ],
+      "leak_rel": [
+       1872,
+       2645,
+       773
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       5,
+       9.5,
+       12
+      ],
+      "leak_rel": [
+       2460,
+       2627,
+       167
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 34,
+       "broken": 2
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.944,
+      "lives": [
+       3,
+       6.0,
+       20
+      ],
+      "leak_rel": [
+       1687,
+       2645,
+       958
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      12,
+      2483
+     ]
+    }
+   },
+   "armed": "target:Strong+sell_buy",
+   "finder_forks": 31
+  },
+  {
+   "side": "kill",
+   "board": "park_r8",
+   "plans": 16,
+   "samples": {
+    "seeds": 9,
+    "offsets": 4,
+    "both": 36
+   },
+   "states": [
+    "ref",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5",
+    "s6",
+    "s7",
+    "s8"
+   ],
+   "offsets": [
+    0,
+    6,
+    18,
+    36
+   ],
+   "wall_s": 1.8,
+   "lives0": 150,
+   "threshold": 0,
+   "ref_verdicts": {
+    "held": 15,
+    "fragile": 1
+   },
+   "ref_mismatch": [],
+   "flip_rate": {
+    "seeds": 0.25,
+    "offsets": 0.062,
+    "both": 0.25
+   },
+   "flips": {
+    "seeds": 4,
+    "offsets": 1,
+    "both": 4
+   },
+   "margins": {
+    "seeds": {
+     "agreement_share_min": 0.556,
+     "agreement_share_hist": {
+      ">=1.0": 12,
+      ">=0.9": 12,
+      ">=0.75": 15,
+      ">=0.6": 15,
+      ">=0.5": 16
+     },
+     "lives_margin": {
+      "applies_to": "non-kill",
+      "plans": 15,
+      "flipped": 3,
+      "m_needed": 50,
+      "kept_at_m": 12,
+      "flipped_dist": [
+       23,
+       28,
+       49
+      ]
+     },
+     "kill_lives_needed": {
+      "flipped_kills": 0,
+      "max": 0,
+      "max_frac": 0.0
+     }
+    },
+    "offsets": {
+     "agreement_share_min": 0.75,
+     "agreement_share_hist": {
+      ">=1.0": 15,
+      ">=0.9": 15,
+      ">=0.75": 16,
+      ">=0.6": 16,
+      ">=0.5": 16
+     },
+     "lives_margin": {
+      "applies_to": "non-kill",
+      "plans": 15,
+      "flipped": 0,
+      "m_needed": 0,
+      "kept_at_m": 15,
+      "flipped_dist": []
+     },
+     "kill_lives_needed": {
+      "flipped_kills": 0,
+      "max": 0,
+      "max_frac": 0.0
+     }
+    },
+    "both": {
+     "agreement_share_min": 0.639,
+     "agreement_share_hist": {
+      ">=1.0": 12,
+      ">=0.9": 13,
+      ">=0.75": 14,
+      ">=0.6": 16,
+      ">=0.5": 16
+     },
+     "lives_margin": {
+      "applies_to": "non-kill",
+      "plans": 15,
+      "flipped": 3,
+      "m_needed": 50,
+      "kept_at_m": 12,
+      "flipped_dist": [
+       23,
+       28,
+       49
+      ]
+     },
+     "kill_lives_needed": {
+      "flipped_kills": 0,
+      "max": 0,
+      "max_frac": 0.0
+     }
+    }
+   },
+   "per_plan": {
+    "22xBlackSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 1,
+       "held": 8
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.889,
+      "lives": [
+       42,
+       122,
+       137
+      ],
+      "leak_rel": [
+       830,
+       2028,
+       1198
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       61,
+       77.5,
+       122
+      ],
+      "leak_rel": [
+       1279,
+       2028,
+       749
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 1,
+       "held": 35
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.972,
+      "lives": [
+       42,
+       115.0,
+       139
+      ],
+      "leak_rel": [
+       784,
+       2048,
+       1264
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      122,
+      2028
+     ]
+    },
+    "32xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       9,
+       21,
+       35
+      ],
+      "leak_rel": [
+       2103,
+       4031,
+       1928
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       9,
+       29.0,
+       43
+      ],
+      "leak_rel": [
+       2227,
+       3983,
+       1756
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       7,
+       21.0,
+       44
+      ],
+      "leak_rel": [
+       2103,
+       4031,
+       1928
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      22,
+      2227
+     ]
+    },
+    "12xBlackSpaced1+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 4,
+       "held": 5
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.556,
+      "lives": [
+       0,
+       118,
+       131
+      ],
+      "leak_rel": [
+       839,
+       1330,
+       491
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       95,
+       112.0,
+       141
+      ],
+      "leak_rel": [
+       839,
+       1665,
+       826
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 10,
+       "held": 26
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.722,
+      "lives": [
+       0,
+       99.5,
+       149
+      ],
+      "leak_rel": [
+       784,
+       1835,
+       1051
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      127,
+      839
+     ]
+    },
+    "16xBlackSpaced1+8xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       67,
+       84,
+       129
+      ],
+      "leak_rel": [
+       830,
+       2028,
+       1198
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       55,
+       72.5,
+       90
+      ],
+      "leak_rel": [
+       1279,
+       2028,
+       749
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       42,
+       82.0,
+       129
+      ],
+      "leak_rel": [
+       784,
+       2048,
+       1264
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      90,
+      2028
+     ]
+    },
+    "17xYellowGroup1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       18,
+       25,
+       44
+      ],
+      "leak_rel": [
+       585,
+       654,
+       69
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       4,
+       15.0,
+       21
+      ],
+      "leak_rel": [
+       585,
+       854,
+       269
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       4,
+       16.0,
+       44
+      ],
+      "leak_rel": [
+       585,
+       854,
+       269
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      21,
+      585
+     ]
+    },
+    "12xBlackSpaced1+r|allout|boost:mid": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 7,
+       "held": 2
+      },
+      "unanimous": false,
+      "majority": "fragile",
+      "majority_share": 0.778,
+      "lives": [
+       21,
+       73,
+       124
+      ],
+      "leak_rel": [
+       827,
+       1202,
+       375
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "fragile": 1,
+       "held": 3
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       38,
+       78.5,
+       116
+      ],
+      "leak_rel": [
+       996,
+       1202,
+       206
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 13,
+       "held": 23
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.639,
+      "lives": [
+       21,
+       105.0,
+       148
+      ],
+      "leak_rel": [
+       827,
+       1413,
+       586
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "fragile",
+      38,
+      1202
+     ]
+    },
+    "11xBlackSpaced1+16xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       44,
+       66,
+       81
+      ],
+      "leak_rel": [
+       830,
+       2028,
+       1198
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       37,
+       54.0,
+       74
+      ],
+      "leak_rel": [
+       1279,
+       2028,
+       749
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       37,
+       66.5,
+       91
+      ],
+      "leak_rel": [
+       784,
+       2028,
+       1244
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      44,
+      2028
+     ]
+    },
+    "32xPinkSpaced1|allout|boost:mid": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       10,
+       25,
+       31
+      ],
+      "leak_rel": [
+       2151,
+       3928,
+       1777
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       10,
+       43.0,
+       53
+      ],
+      "leak_rel": [
+       1981,
+       3928,
+       1947
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       22.0,
+       53
+      ],
+      "leak_rel": [
+       1977,
+       4746,
+       2769
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      10,
+      3928
+     ]
+    },
+    "12xBlackSpaced1+r|allout": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 2,
+       "held": 7
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.778,
+      "lives": [
+       27,
+       124,
+       143
+      ],
+      "leak_rel": [
+       830,
+       1580,
+       750
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       67,
+       115.5,
+       132
+      ],
+      "leak_rel": [
+       1137,
+       1580,
+       443
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 8,
+       "held": 28
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.778,
+      "lives": [
+       27,
+       113.0,
+       148
+      ],
+      "leak_rel": [
+       830,
+       1767,
+       937
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      101,
+      1580
+     ]
+    },
+    "16xBlackSpaced1+4xYellowGroup1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       54,
+       80,
+       131
+      ],
+      "leak_rel": [
+       830,
+       2028,
+       1198
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       61,
+       65.0,
+       82
+      ],
+      "leak_rel": [
+       1279,
+       2028,
+       749
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       34,
+       77.5,
+       131
+      ],
+      "leak_rel": [
+       784,
+       2048,
+       1264
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      82,
+      2028
+     ]
+    },
+    "17xYellowGroup1|allout|boost:mid": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       4,
+       17,
+       31
+      ],
+      "leak_rel": [
+       644,
+       850,
+       206
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       20.0,
+       25
+      ],
+      "leak_rel": [
+       629,
+       647,
+       18
+      ],
+      "leaked": "3/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       13.0,
+       31
+      ],
+      "leak_rel": [
+       629,
+       1037,
+       408
+      ],
+      "leaked": "35/36"
+     },
+     "ref": [
+      "held",
+      21,
+      647
+     ]
+    },
+    "5xBlackSpaced1+24xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       13,
+       23,
+       47
+      ],
+      "leak_rel": [
+       830,
+       3769,
+       2939
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       20.5,
+       38
+      ],
+      "leak_rel": [
+       1270,
+       4060,
+       2790
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       1,
+       22.0,
+       48
+      ],
+      "leak_rel": [
+       784,
+       4167,
+       3383
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      13,
+      3769
+     ]
+    },
+    "32xPinkSpaced1|allout": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       8,
+       25,
+       47
+      ],
+      "leak_rel": [
+       1893,
+       3961,
+       2068
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       6,
+       17.5,
+       32
+      ],
+      "leak_rel": [
+       2083,
+       4015,
+       1932
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       3,
+       19.5,
+       59
+      ],
+      "leak_rel": [
+       1893,
+       4772,
+       2879
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      32,
+      2083
+     ]
+    },
+    "11xBlackSpaced1+8xYellowGroup1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       35,
+       57,
+       75
+      ],
+      "leak_rel": [
+       830,
+       1943,
+       1113
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       23,
+       42.5,
+       67
+      ],
+      "leak_rel": [
+       1279,
+       1980,
+       701
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       23,
+       58.5,
+       91
+      ],
+      "leak_rel": [
+       784,
+       2000,
+       1216
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      35,
+      1943
+     ]
+    },
+    "17xYellowGroup1|allout": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       4,
+       9
+      ],
+      "leak_rel": [
+       873,
+       1243,
+       370
+      ],
+      "leaked": "8/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       6.0,
+       13
+      ],
+      "leak_rel": [
+       796,
+       903,
+       107
+      ],
+      "leaked": "3/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       5.0,
+       13
+      ],
+      "leak_rel": [
+       796,
+       1243,
+       447
+      ],
+      "leaked": "30/36"
+     },
+     "ref": [
+      "held",
+      4,
+      903
+     ]
+    },
+    "5xBlackSpaced1+13xYellowGroup1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       4,
+       24,
+       34
+      ],
+      "leak_rel": [
+       830,
+       1318,
+       488
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       18,
+       23.5,
+       25
+      ],
+      "leak_rel": [
+       1233,
+       1324,
+       91
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       4,
+       26.5,
+       61
+      ],
+      "leak_rel": [
+       784,
+       1357,
+       573
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      23,
+      1233
+     ]
+    }
+   },
+   "finder_forks": 20,
+   "reaction_delay": 72
+  },
+  {
+   "side": "kill",
+   "board": "park_r13",
+   "plans": 16,
+   "samples": {
+    "seeds": 9,
+    "offsets": 4,
+    "both": 36
+   },
+   "states": [
+    "ref",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5",
+    "s6",
+    "s7",
+    "s8"
+   ],
+   "offsets": [
+    0,
+    6,
+    18,
+    36
+   ],
+   "wall_s": 14.8,
+   "lives0": 150,
+   "threshold": 0,
+   "ref_verdicts": {
+    "fragile": 12,
+    "unresolved": 3,
+    "held": 1
+   },
+   "ref_mismatch": [],
+   "flip_rate": {
+    "seeds": 0.312,
+    "offsets": 0.25,
+    "both": 0.312
+   },
+   "flips": {
+    "seeds": 5,
+    "offsets": 4,
+    "both": 5
+   },
+   "margins": {
+    "seeds": {
+     "agreement_share_min": 0.556,
+     "agreement_share_hist": {
+      ">=1.0": 11,
+      ">=0.9": 11,
+      ">=0.75": 13,
+      ">=0.6": 15,
+      ">=0.5": 16
+     },
+     "lives_margin": {
+      "applies_to": "non-kill",
+      "plans": 4,
+      "flipped": 4,
+      "m_needed": 53,
+      "kept_at_m": 0,
+      "flipped_dist": [
+       0,
+       0,
+       0,
+       52
+      ]
+     },
+     "kill_lives_needed": {
+      "flipped_kills": 0,
+      "max": 0,
+      "max_frac": 0.0
+     }
+    },
+    "offsets": {
+     "agreement_share_min": 0.75,
+     "agreement_share_hist": {
+      ">=1.0": 12,
+      ">=0.9": 12,
+      ">=0.75": 16,
+      ">=0.6": 16,
+      ">=0.5": 16
+     },
+     "lives_margin": {
+      "applies_to": "non-kill",
+      "plans": 4,
+      "flipped": 3,
+      "m_needed": 53,
+      "kept_at_m": 0,
+      "flipped_dist": [
+       0,
+       0,
+       52
+      ]
+     },
+     "kill_lives_needed": {
+      "flipped_kills": 0,
+      "max": 0,
+      "max_frac": 0.0
+     }
+    },
+    "both": {
+     "agreement_share_min": 0.583,
+     "agreement_share_hist": {
+      ">=1.0": 11,
+      ">=0.9": 13,
+      ">=0.75": 13,
+      ">=0.6": 15,
+      ">=0.5": 16
+     },
+     "lives_margin": {
+      "applies_to": "non-kill",
+      "plans": 4,
+      "flipped": 4,
+      "m_needed": 53,
+      "kept_at_m": 0,
+      "flipped_dist": [
+       0,
+       0,
+       0,
+       52
+      ]
+     },
+     "kill_lives_needed": {
+      "flipped_kills": 0,
+      "max": 0,
+      "max_frac": 0.0
+     }
+    }
+   },
+   "per_plan": {
+    "36xZebraSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 9
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       15
+      ],
+      "leak_rel": [
+       818,
+       1362,
+       544
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "fragile": 4
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       10,
+       11.5,
+       15
+      ],
+      "leak_rel": [
+       809,
+       1362,
+       553
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 36
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       1.0,
+       15
+      ],
+      "leak_rel": [
+       809,
+       1362,
+       553
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "fragile",
+      15,
+      1362
+     ]
+    },
+    "27xZebraSpaced1+3xLeadSpaced1+c+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 9
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       15
+      ],
+      "leak_rel": [
+       818,
+       1362,
+       544
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "fragile": 4
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       10,
+       11.5,
+       15
+      ],
+      "leak_rel": [
+       809,
+       1362,
+       553
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 36
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       1.0,
+       15
+      ],
+      "leak_rel": [
+       809,
+       1362,
+       553
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "fragile",
+      15,
+      1362
+     ]
+    },
+    "40xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 3,
+       "unresolved": 6
+      },
+      "unanimous": false,
+      "majority": "unresolved",
+      "majority_share": 0.667,
+      "lives": [
+       122,
+       150,
+       150
+      ],
+      "leak_rel": [
+       4403,
+       4584,
+       181
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 1,
+       "unresolved": 3
+      },
+      "unanimous": false,
+      "majority": "unresolved",
+      "majority_share": 0.75,
+      "lives": [
+       134,
+       150.0,
+       150
+      ],
+      "leak_rel": [
+       4456,
+       4547,
+       91
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 1,
+       "held": 10,
+       "unresolved": 25
+      },
+      "unanimous": false,
+      "majority": "unresolved",
+      "majority_share": 0.694,
+      "lives": [
+       0,
+       150.0,
+       150
+      ],
+      "leak_rel": [
+       4359,
+       4604,
+       245
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "unresolved",
+      150,
+      4456
+     ]
+    },
+    "12xLeadSpaced1+c+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 9
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       0
+      ],
+      "leak_rel": [
+       1156,
+       1394,
+       238
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "fragile": 4
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": [
+       1229,
+       1298,
+       69
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 36
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": [
+       1118,
+       1529,
+       411
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "fragile",
+      0,
+      1292
+     ]
+    },
+    "20xZebraSpaced1+20xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 9
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       13
+      ],
+      "leak_rel": [
+       818,
+       1362,
+       544
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "fragile": 4
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       9.0,
+       15
+      ],
+      "leak_rel": [
+       809,
+       1362,
+       553
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 36
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       15
+      ],
+      "leak_rel": [
+       809,
+       1362,
+       553
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "fragile",
+      8,
+      1362
+     ]
+    },
+    "18xZebraSpaced1+6xLeadSpaced1+c+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 9
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       15
+      ],
+      "leak_rel": [
+       818,
+       1362,
+       544
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "fragile": 4
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       10,
+       11.5,
+       15
+      ],
+      "leak_rel": [
+       809,
+       1362,
+       553
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 36
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       1.0,
+       15
+      ],
+      "leak_rel": [
+       809,
+       1362,
+       553
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "fragile",
+      15,
+      1362
+     ]
+    },
+    "40xPinkSpaced1|allout|boost:mid": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 4,
+       "unresolved": 5
+      },
+      "unanimous": false,
+      "majority": "unresolved",
+      "majority_share": 0.556,
+      "lives": [
+       98,
+       150,
+       150
+      ],
+      "leak_rel": [
+       4361,
+       4704,
+       343
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 3,
+       "unresolved": 1
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.75,
+      "lives": [
+       98,
+       138.0,
+       150
+      ],
+      "leak_rel": [
+       4580,
+       4688,
+       108
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 13,
+       "unresolved": 23
+      },
+      "unanimous": false,
+      "majority": "unresolved",
+      "majority_share": 0.639,
+      "lives": [
+       91,
+       150.0,
+       150
+      ],
+      "leak_rel": [
+       4326,
+       4704,
+       378
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "held",
+      98,
+      4626
+     ]
+    },
+    "12xLeadSpaced1+c+r|allout|boost:mid": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 9
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       0
+      ],
+      "leak_rel": [
+       1210,
+       1362,
+       152
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "fragile": 4
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": [
+       1196,
+       1366,
+       170
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 36
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": [
+       1184,
+       1461,
+       277
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "fragile",
+      0,
+      1320
+     ]
+    },
+    "10xZebraSpaced1+30xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 8,
+       "unresolved": 1
+      },
+      "unanimous": false,
+      "majority": "fragile",
+      "majority_share": 0.889,
+      "lives": [
+       0,
+       0,
+       150
+      ],
+      "leak_rel": [
+       818,
+       1362,
+       544
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "fragile": 3,
+       "unresolved": 1
+      },
+      "unanimous": false,
+      "majority": "fragile",
+      "majority_share": 0.75,
+      "lives": [
+       0,
+       2.0,
+       150
+      ],
+      "leak_rel": [
+       809,
+       1362,
+       553
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 34,
+       "unresolved": 2
+      },
+      "unanimous": false,
+      "majority": "fragile",
+      "majority_share": 0.944,
+      "lives": [
+       0,
+       0.0,
+       150
+      ],
+      "leak_rel": [
+       809,
+       1362,
+       553
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "fragile",
+      4,
+      1362
+     ]
+    },
+    "40xPinkSpaced1|allout": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 6,
+       "unresolved": 3
+      },
+      "unanimous": false,
+      "majority": "held",
+      "majority_share": 0.667,
+      "lives": [
+       70,
+       137,
+       150
+      ],
+      "leak_rel": [
+       4487,
+       4714,
+       227
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 1,
+       "unresolved": 3
+      },
+      "unanimous": false,
+      "majority": "unresolved",
+      "majority_share": 0.75,
+      "lives": [
+       143,
+       150.0,
+       150
+      ],
+      "leak_rel": [
+       4401,
+       4558,
+       157
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 15,
+       "unresolved": 21
+      },
+      "unanimous": false,
+      "majority": "unresolved",
+      "majority_share": 0.583,
+      "lives": [
+       70,
+       150.0,
+       150
+      ],
+      "leak_rel": [
+       4329,
+       4714,
+       385
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "unresolved",
+      150,
+      4507
+     ]
+    },
+    "9xZebraSpaced1+9xLeadSpaced1+c+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 9
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       0
+      ],
+      "leak_rel": [
+       818,
+       1362,
+       544
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "fragile": 4
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": [
+       809,
+       1362,
+       553
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 36
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": [
+       809,
+       1362,
+       553
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "fragile",
+      0,
+      1362
+     ]
+    },
+    "12xLeadSpaced1+c+r|allout": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 9
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       0
+      ],
+      "leak_rel": [
+       1287,
+       1383,
+       96
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "fragile": 4
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": [
+       1238,
+       1456,
+       218
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 36
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": [
+       1213,
+       1558,
+       345
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "fragile",
+      0,
+      1359
+     ]
+    },
+    "27xZebraSpaced1+3xLeadSpaced1+c+r|allout|boost:mid": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 9
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       1,
+       17,
+       48
+      ],
+      "leak_rel": [
+       989,
+       1395,
+       406
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "fragile": 4
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       7,
+       12.5,
+       16
+      ],
+      "leak_rel": [
+       981,
+       1395,
+       414
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 36
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       22.0,
+       64
+      ],
+      "leak_rel": [
+       981,
+       1488,
+       507
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "fragile",
+      11,
+      1395
+     ]
+    },
+    "4xZebraSpaced1+36xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 1,
+       "unresolved": 8
+      },
+      "unanimous": false,
+      "majority": "unresolved",
+      "majority_share": 0.889,
+      "lives": [
+       138,
+       150,
+       150
+      ],
+      "leak_rel": [
+       818,
+       4587,
+       3769
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "unresolved": 4
+      },
+      "unanimous": true,
+      "majority": "unresolved",
+      "majority_share": 1.0,
+      "lives": [
+       150,
+       150.0,
+       150
+      ],
+      "leak_rel": [
+       809,
+       4587,
+       3778
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 2,
+       "unresolved": 34
+      },
+      "unanimous": false,
+      "majority": "unresolved",
+      "majority_share": 0.944,
+      "lives": [
+       138,
+       150.0,
+       150
+      ],
+      "leak_rel": [
+       809,
+       4587,
+       3778
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "unresolved",
+      150,
+      4587
+     ]
+    },
+    "18xZebraSpaced1+6xLeadSpaced1+c+r|allout|boost:mid": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 9
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       26,
+       36,
+       58
+      ],
+      "leak_rel": [
+       989,
+       1395,
+       406
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "fragile": 4
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       8,
+       15.0,
+       39
+      ],
+      "leak_rel": [
+       981,
+       1395,
+       414
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 36
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       29.0,
+       66
+      ],
+      "leak_rel": [
+       981,
+       1488,
+       507
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "fragile",
+      39,
+      1395
+     ]
+    },
+    "8xRainbowGroup1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "fragile": 9
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       22,
+       49,
+       66
+      ],
+      "leak_rel": [
+       543,
+       582,
+       39
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "fragile": 4
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       22,
+       52.5,
+       80
+      ],
+      "leak_rel": [
+       535,
+       580,
+       45
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "fragile": 36
+      },
+      "unanimous": true,
+      "majority": "fragile",
+      "majority_share": 1.0,
+      "lives": [
+       22,
+       45.5,
+       80
+      ],
+      "leak_rel": [
+       519,
+       583,
+       64
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "fragile",
+      22,
+      555
+     ]
+    }
+   },
+   "finder_forks": 57,
+   "reaction_delay": 72
+  },
+  {
+   "side": "kill",
+   "board": "park_r22",
+   "plans": 16,
+   "samples": {
+    "seeds": 9,
+    "offsets": 4,
+    "both": 36
+   },
+   "states": [
+    "ref",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5",
+    "s6",
+    "s7",
+    "s8"
+   ],
+   "offsets": [
+    0,
+    6,
+    18,
+    36
+   ],
+   "wall_s": 6.1,
+   "lives0": 150,
+   "threshold": 0,
+   "ref_verdicts": {
+    "kill": 4,
+    "held": 12
+   },
+   "ref_mismatch": [],
+   "flip_rate": {
+    "seeds": 0.25,
+    "offsets": 0.125,
+    "both": 0.25
+   },
+   "flips": {
+    "seeds": 4,
+    "offsets": 2,
+    "both": 4
+   },
+   "margins": {
+    "seeds": {
+     "agreement_share_min": 0.778,
+     "agreement_share_hist": {
+      ">=1.0": 12,
+      ">=0.9": 12,
+      ">=0.75": 16,
+      ">=0.6": 16,
+      ">=0.5": 16
+     },
+     "lives_margin": {
+      "applies_to": "non-kill",
+      "plans": 12,
+      "flipped": 0,
+      "m_needed": 0,
+      "kept_at_m": 12,
+      "flipped_dist": []
+     },
+     "kill_lives_needed": {
+      "flipped_kills": 4,
+      "max": 30,
+      "max_frac": 0.2
+     }
+    },
+    "offsets": {
+     "agreement_share_min": 0.75,
+     "agreement_share_hist": {
+      ">=1.0": 14,
+      ">=0.9": 14,
+      ">=0.75": 16,
+      ">=0.6": 16,
+      ">=0.5": 16
+     },
+     "lives_margin": {
+      "applies_to": "non-kill",
+      "plans": 12,
+      "flipped": 0,
+      "m_needed": 0,
+      "kept_at_m": 12,
+      "flipped_dist": []
+     },
+     "kill_lives_needed": {
+      "flipped_kills": 2,
+      "max": 67,
+      "max_frac": 0.447
+     }
+    },
+    "both": {
+     "agreement_share_min": 0.639,
+     "agreement_share_hist": {
+      ">=1.0": 12,
+      ">=0.9": 14,
+      ">=0.75": 14,
+      ">=0.6": 16,
+      ">=0.5": 16
+     },
+     "lives_margin": {
+      "applies_to": "non-kill",
+      "plans": 12,
+      "flipped": 0,
+      "m_needed": 0,
+      "kept_at_m": 12,
+      "flipped_dist": []
+     },
+     "kill_lives_needed": {
+      "flipped_kills": 4,
+      "max": 141,
+      "max_frac": 0.94
+     }
+    }
+   },
+   "per_plan": {
+    "1xBFBGroup1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "kill": 8,
+       "fragile": 1
+      },
+      "unanimous": false,
+      "majority": "kill",
+      "majority_share": 0.889,
+      "lives": [
+       148,
+       150,
+       150
+      ],
+      "leak_rel": [
+       1280,
+       1519,
+       239
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "kill": 4
+      },
+      "unanimous": true,
+      "majority": "kill",
+      "majority_share": 1.0,
+      "lives": [
+       150,
+       150.0,
+       150
+      ],
+      "leak_rel": [
+       1393,
+       1475,
+       82
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "kill": 35,
+       "fragile": 1
+      },
+      "unanimous": false,
+      "majority": "kill",
+      "majority_share": 0.972,
+      "lives": [
+       148,
+       150.0,
+       150
+      ],
+      "leak_rel": [
+       1217,
+       1588,
+       371
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "kill",
+      150,
+      1393
+     ]
+    },
+    "40xPinkSpaced1|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       4
+      ],
+      "leak_rel": [
+       5008,
+       6507,
+       1499
+      ],
+      "leaked": "2/36"
+     },
+     "ref": [
+      "held",
+      0,
+      null
+     ]
+    },
+    "3xCeramicSpaced1+c+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/36"
+     },
+     "ref": [
+      "held",
+      0,
+      null
+     ]
+    },
+    "1xBFBGroup1|allout": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "kill": 7,
+       "fragile": 2
+      },
+      "unanimous": false,
+      "majority": "kill",
+      "majority_share": 0.778,
+      "lives": [
+       120,
+       150,
+       150
+      ],
+      "leak_rel": [
+       1403,
+       1623,
+       220
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "kill": 3,
+       "fragile": 1
+      },
+      "unanimous": false,
+      "majority": "kill",
+      "majority_share": 0.75,
+      "lives": [
+       83,
+       150.0,
+       150
+      ],
+      "leak_rel": [
+       1476,
+       1530,
+       54
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "kill": 23,
+       "fragile": 12,
+       "held": 1
+      },
+      "unanimous": false,
+      "majority": "kill",
+      "majority_share": 0.639,
+      "lives": [
+       9,
+       150.0,
+       150
+      ],
+      "leak_rel": [
+       1403,
+       1641,
+       238
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "kill",
+      150,
+      1496
+     ]
+    },
+    "40xPinkSpaced1|allout|boost:mid": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       4
+      ],
+      "leak_rel": [
+       6513,
+       6513,
+       0
+      ],
+      "leaked": "1/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       4
+      ],
+      "leak_rel": [
+       6513,
+       6513,
+       0
+      ],
+      "leaked": "1/36"
+     },
+     "ref": [
+      "held",
+      0,
+      null
+     ]
+    },
+    "3xCeramicSpaced1+c+r|allout": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/36"
+     },
+     "ref": [
+      "held",
+      0,
+      null
+     ]
+    },
+    "40xPinkSpaced1|allout": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       9
+      ],
+      "leak_rel": [
+       4889,
+       6513,
+       1624
+      ],
+      "leaked": "2/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       9
+      ],
+      "leak_rel": [
+       4889,
+       6513,
+       1624
+      ],
+      "leaked": "2/36"
+     },
+     "ref": [
+      "held",
+      0,
+      null
+     ]
+    },
+    "1xBFBGroup1|spaced:2|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "kill": 8,
+       "fragile": 1
+      },
+      "unanimous": false,
+      "majority": "kill",
+      "majority_share": 0.889,
+      "lives": [
+       148,
+       150,
+       150
+      ],
+      "leak_rel": [
+       1280,
+       1519,
+       239
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "kill": 4
+      },
+      "unanimous": true,
+      "majority": "kill",
+      "majority_share": 1.0,
+      "lives": [
+       150,
+       150.0,
+       150
+      ],
+      "leak_rel": [
+       1393,
+       1475,
+       82
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "kill": 35,
+       "fragile": 1
+      },
+      "unanimous": false,
+      "majority": "kill",
+      "majority_share": 0.972,
+      "lives": [
+       148,
+       150.0,
+       150
+      ],
+      "leak_rel": [
+       1217,
+       1588,
+       371
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "kill",
+      150,
+      1393
+     ]
+    },
+    "40xPinkSpaced1|spaced:2|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       4
+      ],
+      "leak_rel": [
+       5008,
+       6507,
+       1499
+      ],
+      "leaked": "2/36"
+     },
+     "ref": [
+      "held",
+      0,
+      null
+     ]
+    },
+    "3xCeramicSpaced1+c+r|spaced:2|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/36"
+     },
+     "ref": [
+      "held",
+      0,
+      null
+     ]
+    },
+    "1xBFBGroup1|spaced:2": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "kill": 7,
+       "fragile": 2
+      },
+      "unanimous": false,
+      "majority": "kill",
+      "majority_share": 0.778,
+      "lives": [
+       120,
+       150,
+       150
+      ],
+      "leak_rel": [
+       1403,
+       1623,
+       220
+      ],
+      "leaked": "9/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "kill": 3,
+       "fragile": 1
+      },
+      "unanimous": false,
+      "majority": "kill",
+      "majority_share": 0.75,
+      "lives": [
+       83,
+       150.0,
+       150
+      ],
+      "leak_rel": [
+       1476,
+       1530,
+       54
+      ],
+      "leaked": "4/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "kill": 23,
+       "fragile": 12,
+       "held": 1
+      },
+      "unanimous": false,
+      "majority": "kill",
+      "majority_share": 0.639,
+      "lives": [
+       9,
+       150.0,
+       150
+      ],
+      "leak_rel": [
+       1403,
+       1641,
+       238
+      ],
+      "leaked": "36/36"
+     },
+     "ref": [
+      "kill",
+      150,
+      1496
+     ]
+    },
+    "40xPinkSpaced1|spaced:2|boost:mid": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/36"
+     },
+     "ref": [
+      "held",
+      0,
+      null
+     ]
+    },
+    "2xCeramicSpaced1+c+r|allout|boost:first": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/36"
+     },
+     "ref": [
+      "held",
+      0,
+      null
+     ]
+    },
+    "40xPinkSpaced1|spaced:2": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       9
+      ],
+      "leak_rel": [
+       4889,
+       6513,
+       1624
+      ],
+      "leaked": "2/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       9
+      ],
+      "leak_rel": [
+       4889,
+       6513,
+       1624
+      ],
+      "leaked": "2/36"
+     },
+     "ref": [
+      "held",
+      0,
+      null
+     ]
+    },
+    "3xCeramicSpaced1+c+r|spaced:2|boost:mid": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/36"
+     },
+     "ref": [
+      "held",
+      0,
+      null
+     ]
+    },
+    "2xCeramicSpaced1+c+r|allout": {
+     "seeds": {
+      "n": 9,
+      "counts": {
+       "held": 9
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/9"
+     },
+     "offsets": {
+      "n": 4,
+      "counts": {
+       "held": 4
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/4"
+     },
+     "both": {
+      "n": 36,
+      "counts": {
+       "held": 36
+      },
+      "unanimous": true,
+      "majority": "held",
+      "majority_share": 1.0,
+      "lives": [
+       0,
+       0.0,
+       0
+      ],
+      "leak_rel": null,
+      "leaked": "0/36"
+     },
+     "ref": [
+      "held",
+      0,
+      null
+     ]
+    }
+   },
+   "finder_forks": 45,
+   "reaction_delay": 72
+  }
+ ]
+}
