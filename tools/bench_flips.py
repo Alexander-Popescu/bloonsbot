@@ -86,6 +86,32 @@ KILL_VERDICTS = ("kill", "fragile", "held", "unresolved", "error")
 # the seed knob
 # ------------------------------------------------------------------------------------------------------------------
 
+#: the seed knob in use (``--knob``): "redraw" (``perturb_rng``) or "advance" (``advance_rng``)
+KNOB = "redraw"
+
+
+def advance_rng(state: Any, seed: int) -> Any:
+    """The smallest perturbation (``--knob advance``): a copy of ``state`` where every tower object's ``rng_state`` is
+    advanced ``seed`` MINSTD steps (as if each tower had made ``seed`` draws the fork does not know of, e.g. cosmetic
+    ones); the streams are unchanged."""
+    from bloonsim.match.snapshot import clone_state
+    from bloonsim.rng import minstd_next
+
+    st = clone_state(state, drop_events=True)
+    for side in st.sides:
+        for tid in sorted(side.towers):
+            t = side.towers[tid]
+            x = int(t.rng_state) or 1
+            for _ in range(int(seed)):
+                x = minstd_next(x)
+            t.rng_state = x
+    return st
+
+
+def _perturb(state: Any, seed: int) -> Any:
+    return advance_rng(state, seed) if KNOB == "advance" else perturb_rng(state, seed)
+
+
 def perturb_rng(state: Any, seed: int) -> Any:
     """A copy of ``state`` with the engine's randomness re-drawn from ``seed`` and every input identical (module
     docstring "Seed axis"): each tower object's ``rng_state`` (both fields, in (field, id) order), ``MatchState.rng``
@@ -238,7 +264,7 @@ def hold_flips(gd: Any, ms: Any, plans: Sequence[Any], *, seeds: Sequence[int], 
     rep, final, base_job = hold_questions(gd, ms, plans, ex, me=me, cash=cash, tolerance=tolerance, policy=pol)
     eco = tuple(eco_stream(pol, ms, me, gd))
     ref_verdict = {v.plan.key: v.verdict for v in rep.vulns}
-    states = [("ref", ms)] + [(f"s{s}", perturb_rng(ms, s)) for s in seeds]
+    states = [("ref", ms)] + [(f"s{s}", _perturb(ms, s)) for s in seeds]
     samples: dict[str, dict[tuple[str, int], tuple]] = {k: {} for k in final}
     for name, st in states:
         res = _hold_samples(gd, st, final, base_job, ex, me=me, cash=cash, tolerance=tolerance, eco=eco,
@@ -334,7 +360,7 @@ def kill_flips(gd: Any, ms: Any, plans: Sequence[Any], *, seeds: Sequence[int], 
         forks = res.forks
         for v in res.evaluated:
             ref_verdict[v.plan.key] = ("kill" if v.robust else "fragile") if v.verdict == "kill" else v.verdict
-    states = [("ref", ms)] + [(f"s{s}", perturb_rng(ms, s)) for s in seeds]
+    states = [("ref", ms)] + [(f"s{s}", _perturb(ms, s)) for s in seeds]
     samples: dict[str, dict[tuple[str, int], tuple]] = {p.key: {} for p in plans}
     for name, st in states:
         res2 = _kill_samples(gd, st, plans, ex, side=side, cash=cash, reactions=reactions, delay=d, offsets=offsets)
@@ -452,8 +478,10 @@ def markdown(res: dict) -> str:
     L = [f"# Verdict flip rate across seeds and start offsets ({res['date']}, commit {res['commit']})", "",
          f"Tool: `tools/bench_flips.py`; seeds {res['seeds']} (perturbed states, plus the reference), offsets "
          f"{res['offsets']}, {res['workers']} workers, total wall {res['wall_s']} s. Seed knob: "
-         "`perturb_rng` (every tower's `rng_state` and the `MatchState.rng` streams re-drawn; DESIGN.md \"Verdict flip "
-         "rate across seeds and start offsets\").", "",
+         + ("`advance_rng` (each tower's `rng_state` advanced N MINSTD steps for seed N; streams unchanged)"
+            if res.get("knob") == "advance" else
+            "`perturb_rng` (every tower's `rng_state` and the `MatchState.rng` streams re-drawn)")
+         + "; DESIGN.md \"Verdict flip rate across seeds and start offsets\".", "",
          "| side | board | plans | ref verdicts | flip seeds | flip offsets | flip both | lives margin m (seeds / "
          "offsets / both) | kept at m (both) | kill lives needed (both) | ref mismatch | wall s |",
          "|---|---|---|---|---|---|---|---|---|---|---|---|"]
@@ -538,7 +566,11 @@ def main() -> None:
     ap.add_argument("--kill", default=",".join(KILL_BOARDS), help="kill boards ('' = none)")
     ap.add_argument("--out", default="", help="path prefix: writes <prefix>.json and <prefix>.md")
     ap.add_argument("--commit", default="")
+    ap.add_argument("--knob", choices=("redraw", "advance"), default="redraw",
+                    help="seed knob: redraw every RNG state (perturb_rng) or advance each tower's by N steps")
     a = ap.parse_args()
+    global KNOB
+    KNOB = a.knob
     from bloonsim.data.gamedata import load_game_data
     from bloonsim.decision.vulnfinder import parse_offsets
 
@@ -554,7 +586,7 @@ def main() -> None:
     for name in [k for k in a.kill.split(",") if k]:
         ms, plans, cash = kill_board(gd, name)
         boards.append(kill_flips(gd, ms, plans, seeds=seeds, offsets=offs, executor=ex, cash=cash, label=name))
-    res = {"date": time.strftime("%Y-%m-%d"), "commit": a.commit or _commit(), "seeds": len(seeds),
+    res = {"date": time.strftime("%Y-%m-%d"), "commit": a.commit or _commit(), "knob": KNOB, "seeds": len(seeds),
            "offsets": list(offs), "workers": a.workers, "wall_s": round(time.perf_counter() - t0, 1),
            "boards": boards}
     md = markdown(res)
