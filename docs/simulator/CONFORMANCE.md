@@ -108,7 +108,7 @@ float32 model (`_oracle.ticks_until`): a float32 timer `t += f32(1/60)` reaches 
 | test_engine_bloons::test_bloon_speed_formula[70], test_red_speed_is_73_5_up_to_round_31 (pending) | base x mult x (1 + SpeedModifier) ramps from round 31; Red 73.5 | ES §3.1 |
 | test_engine_bloons::test_late_speed_factor | 1.0 to r85, x(r-85)/115 x 6.6 later (2.009 at 120) | ES §3.1 |
 | test_engine_bloons::test_move_is_one_euler_step, test_zomg_floor_half_base_speed | d += f32(speed x dt); ZOMG >= 0.5 base | ES §3.1 |
-| test_engine_bloons::test_initial_health[*], test_sent_bfb_children_full_health, test_freeplay_ceramic | MOAB 200 (+ramp), sent MOAB-class x0.5, children full; freeplay Ceramic 38 | ES §3.6, §8.3 |
+| test_engine_bloons::test_initial_health[*], test_sent_bfb_children_full_health, test_freeplay_ceramic; trace_real/test_sent_moab_health (traces 4, 7, 8, 9) | MOAB 200 (+ramp), sent MOAB-class x0.5, children full; freeplay Ceramic 38 | ES §3.6, §8.3 "Verified" |
 | test_engine_bloons::test_pop_resolves_next_tick_after_one_more_move, test_marked_bloon_at_path_end_leaks_first | marked -> pops next tick; leak wins | ES §3.4 |
 | test_engine_bloons::test_children_positions_with_explicit_spacing, test_children_inherit_hit_memory | spacing offsets; hit ring and MOAB ancestors copied | ES §3.3 |
 | test_engine_bloons::test_regrow_three_seconds, test_regrow_glued_takes_twice_as_long, test_regrow_paused_while_frozen, test_regrow_never_above_spawned_type | 181 ticks (+-1), x2 glued, paused frozen, capped at spawned type | ES §3.5 |
@@ -186,8 +186,9 @@ float32 model (`_oracle.ticks_until`): a float32 timer `t += f32(1/60)` reaches 
 | test_engine_bloons::test_regrow_exact_181 | ES#22 | const:REGROW_INTERVAL_S | first regrow tick after a pop |
 | test_round_flow::test_both_cleared_round2_start_exact | ES#7 | knob:host_slot | which round timer wins, exact tick |
 | test_engine_towers::test_dart_interval_game_confirmed | ES#10 | const:DT | dart interval (58) |
-| test_engine_special::test_farm_shot_ticks_game_confirmed | ES#29 | knob:farm_between_rounds | banana shot ticks; farm placed between rounds |
-| test_engine_special::test_bank_interest_after_first_round | OQ:banana_farm#2 | knob:bank_interest_order | deposit / interest / cap order |
+| test_engine_special::test_farm_shot_ticks_game_confirmed | ES#29 | knob:farm_between_rounds | banana shot ticks; farm placed between rounds. Shot timing is inside the clean mirror regions (ES §6.4); farm **cash** per round: trace_real/test_sandbox_farm_table (pending session S) and test_private_park_economy::test_p1_local_economy_diffs_clean_through_round_15 (pending P1) |
+| test_engine_special::test_bank_interest_after_first_round | OQ:banana_farm#2 | knob:bank_interest_order | deposit / interest / cap order. Bank IncomeChange per round start verified on park / swamp (trace_real/test_send_eco_ledger, ES §6.4); the balance needs recorder v5 (`sim-a-rec`) or the withdrawal derivation (route (b), not written: untestable on a mirror): test_private_park_economy (P1), test_sandbox_farm_table::test_s1_withdrawal_equals_the_recorded_balance (S) |
+| trace_real/test_unlock_round_bounds (bounds: regrow <= 8 on mine, camo <= 14 on swamp; excludes True under offset 2) | ROADMAP A8 | knob:camo_regrow_unlock_offset_applies | exact unlock round: a camo and a regrow send in the first round the button lights up (test_private_park_economy::test_p1_camo_and_regrow_bought_in_their_unlock_round, pending P1) |
 | test_engine_powers::test_boost_first_ready_game_confirmed | ES#13 | gap:first_boost_tick | first boost tick (900 vs 901) |
 | test_engine_powers::test_tower_boost_lasts_exactly_721 | ES#12 | gap:timed_modifier_first_tick | boosted TOWERS phases (720 vs 721) |
 | test_engine_powers::test_rhs_game_confirmed | ES#30 | knob:track_power_seed, knob:track_power_limited_amount_cap | RHS spread seed, persistence, LimitedAmount |
