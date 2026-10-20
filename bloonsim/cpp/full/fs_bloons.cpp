@@ -612,7 +612,12 @@ static bool pop_one(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending, b
         nr.camo = camo; nr.regrow = rg; nr.regrow_timer = (rg && i == 0) ? b.regrow_timer[row] : 0.0f;
         nr.sent = b.sent[row]; nr.natural = false; nr.underground = ct.can_ug && ug_here; nr.spawn_round = rnd;
         nr.freeplay = child_fp;
-        if (has_ring) { nr.st_ring = stamp(); nr.ring = ring; }
+        if (has_ring) {
+            nr.st_ring = stamp();
+            // [C9-6] the copy at ring_add's final capacity: the child's later hits do not regrow it (the same values)
+            nr.ring.reserve((size_t)HIT_MEMORY_RING + 1);
+            nr.ring.assign(ring.begin(), ring.end());
+        }
         if (!anc.empty()) { nr.st_anc = stamp(); nr.anc = anc; }
         if (rg && has_hist) {
             nr.st_hist = stamp();
@@ -801,11 +806,36 @@ void process_bloons(Ctx& c) {
         factor.assign((size_t)n0, 1.0f);
         rate.assign((size_t)n0, 1.0f);
         s_over.assign((size_t)n0, 0.0f);
-        for (i64 i = 0; i < n0; i++) {
-            i64 node = b.route[i];
-            float L = (node >= 0 && node < (i64)ms.lut.size()) ? ms.lut[node] : std::numeric_limits<float>::quiet_NaN();
-            leak[i] = b.alive[i] && (b.distance[i] >= L);
-            active[i] = b.alive[i] && !leak[i];
+        // [C9-7] one pre-move pass: leak / active (defined on the pre-move distance), the status row list
+        // (status.iter_status_ids: rows with a statuses entry or engine flags, in vector order) and any_regrow. A row's
+        // regrow flag is only ever cleared after this point (new rows sit at n0 and beyond), so any_regrow taken here
+        // holds whenever the post-move value would; it only gates the per-row test, which reads the flag itself
+        const bool stat_pass = b.statuses.any || b.engine_flags.any;
+        Scratch<i64> rows_s;  // [C4a] reused buffer (a lease: tick_statuses may lease its own)
+        std::vector<i64>& rows = *rows_s;
+        bool any_regrow = false;
+        {
+            const i64* rtp = b.route.data();
+            const u8* alp = b.alive.data();
+            const float* dsp = b.distance.data();
+            const u8* rgp = b.regrow.data();
+            const float* lut = ms.lut.data();
+            const i64 nl = (i64)ms.lut.size();
+            const u64* sst = b.statuses.st.data();
+            const u64* est = b.engine_flags.st.data();
+            u8* lkp = leak.data();
+            u8* acp = active.data();
+            u8 anyr = 0;
+            for (i64 i = 0; i < n0; i++) {
+                const i64 node = rtp[i];
+                const float L = (node >= 0 && node < nl) ? lut[node] : std::numeric_limits<float>::quiet_NaN();
+                const u8 lk = alp[i] && (dsp[i] >= L);
+                lkp[i] = lk;
+                acp[i] = alp[i] && !lk;
+                anyr |= rgp[i];
+                if (stat_pass && (sst[i] | est[i])) rows.push_back(i);
+            }
+            any_regrow = anyr != 0;
         }
         const std::vector<float>& stab = d.speed_table(rnd);
         float late = F(late_speed_factor(rnd));
@@ -851,16 +881,12 @@ void process_bloons(Ctx& c) {
             }
         };
         i64 front = 0;
-        if (b.statuses.any || b.engine_flags.any) {
+        if (stat_pass) {
             // [tv2-ice] a ViralFrost anywhere: moves and status ticks alternate by vector position (status.needs_interleave)
             bool interleave = needs_interleave(b);
-            // status.iter_status_ids: rows with a statuses entry or engine flags in vector order; [pkg1+] a ViralFrost
+            // status.iter_status_ids (`rows`, built in the pre-move pass above); [pkg1+] a ViralFrost
             // spread gives a later row its first status in this pass, which is then processed too (only a ViralFrost
             // fire adds statuses to another bloon during the pass, so the key count runs with `interleave` only)
-            Scratch<i64> rows_s;  // [C4a] reused buffer (a lease: tick_statuses may lease its own)
-            std::vector<i64>& rows = *rows_s;
-            for (i64 i = 0; i < n0; i++)
-                if (b.statuses.st[i] || b.engine_flags.st[i]) rows.push_back(i);
             auto n_keys = [&]() {
                 i64 n = 0;
                 for (i64 j = 0; j < b.n; j++) n += b.statuses.st[j] ? 1 : 0;
@@ -906,8 +932,7 @@ void process_bloons(Ctx& c) {
             }
         }
         move(front, n0);
-        bool any_regrow = false;
-        for (i64 i = 0; i < n0; i++) any_regrow = any_regrow || b.regrow[i];
+        // (any_regrow: the pre-move pass, C9-7) the regrow timers and the todo order are defined after the move
         Scratch<i64> todo_s;
         std::vector<i64>& todo = *todo_s;
         for (i64 i = 0; i < n0; i++) {
