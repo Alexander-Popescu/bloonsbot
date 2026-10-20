@@ -37,12 +37,31 @@ static void st_erase(Bloons& b, i64 row, u64 bit) {
     for (size_t k = 0; k < v.size(); k++)
         if (v[k].bit == bit) { v.erase(v.begin() + (long)k); return; }
 }
-static std::vector<u64> st_sorted_bits(const Bloons& b, i64 row, u64 mask = ~0ull) {
-    std::vector<u64> out;
+// [C9-5] a short sorted list of u64 keys on the stack (a row's statuses are keyed by distinct bits, at most 64; the
+// DiminishingReturns timers by status bits), spilling to the heap past the inline size; was a std::vector per call
+struct SortedKeys {
+    u64 buf[16];
+    size_t n = 0;
+    std::vector<u64> heap;  // every element once n > 16
+    void push_back(u64 x) {
+        if (n < 16) {
+            buf[n++] = x;
+            return;
+        }
+        if (n == 16) heap.assign(buf, buf + 16);
+        heap.push_back(x);
+        n++;
+    }
+    u64* begin() { return n <= 16 ? buf : heap.data(); }
+    u64* end() { return begin() + n; }
+    void sort() { std::sort(begin(), end()); }
+};
+static SortedKeys st_sorted_bits(const Bloons& b, i64 row, u64 mask = ~0ull) {
+    SortedKeys out;
     if (!b.statuses.st[row]) return out;
     for (auto& s : b.statuses.v[row])
         if (s.bit & mask) out.push_back(s.bit);
-    std::sort(out.begin(), out.end());
+    out.sort();
     return out;
 }
 static inline bool st_nonempty(const Bloons& b, i64 row) { return b.statuses.st[row] && !b.statuses.v[row].empty(); }
@@ -823,9 +842,9 @@ static void wse_remove(Ctx& c, Side& side, i64 row, u64 bit) {
 
 static bool dr_process(Side& side, i64 row) {
     StatusInst* st = st_find(side.bloons, row, ST_DR);
-    std::vector<u64> keys;
+    SortedKeys keys;  // [C9-5] on the stack (was a std::vector per DiminishingReturns status per tick)
     for (auto& kv : st->dr_timers) keys.push_back(kv.first);
-    std::sort(keys.begin(), keys.end());
+    keys.sort();
     for (u64 t : keys) {
         for (size_t k = 0; k < st->dr_timers.size(); k++) {
             if (st->dr_timers[k].first != t) continue;

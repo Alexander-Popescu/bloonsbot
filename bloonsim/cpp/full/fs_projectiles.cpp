@@ -10,6 +10,9 @@ void ring_add(Bloons& b, i64 row, i64 hid) {
         b.hit_ring.any = true;
     }
     auto& ring = b.hit_ring.v[row];
+    // [C9-4] the ring's largest size at once (push, then trim past HIT_MEMORY_RING): one allocation per bloon instead
+    // of a regrowth at 1, 2, 4, 8, 16 entries (a reservation changes no value)
+    if (ring.capacity() < (size_t)HIT_MEMORY_RING + 1) ring.reserve((size_t)HIT_MEMORY_RING + 1);
     ring.push_back(hid);
     if ((i64)ring.size() > HIT_MEMORY_RING) ring.erase(ring.begin());
 }
@@ -175,13 +178,30 @@ FS_SPLIT static void collide_rows(const Data& d, Side& side, const Projectile& p
     const bool camo_ok = p.can_hit_camo;
     const bool ef_any = b.engine_flags.any;
     const i64* grow = g.rows.data();
-    auto test = [&](i64 i) FS_INLINE {
+    // [C9-4] the position and radius of a row that has not moved since the build come from its grid record (the same
+    // values: the per-row moved marks, as the scans use them, PERFORMANCE 10.13); a moved row reads the columns
+    const bool has_rec = g.rec.size() == g.rows.size();
+    const bool any_moved = g.moved;
+    const u8* rmv = g.rkey.empty() ? nullptr : g.rmoved.data();
+    const Grid::Rec* rec = g.rec.data();
+    auto test = [&](i64 j) FS_INLINE {
+        const i64 i = grow[j];
         if (!b.alive[i] || b.popped[i]) return;
         if (b.underground[i]) return;
         if (!camo_ok && b.camo[i]) return;
         if (ef_any && untouchable(b, i)) return;
-        float rb = bt[b.type_idx[i]].radius;
-        float ex = b.x[i] - fpx, ey = b.y[i] - fpy;
+        float rb, bxi, byi;
+        if (has_rec && (!any_moved || (rmv && !rmv[i]))) {
+            const Grid::Rec& rw = rec[j];
+            rb = rw.radius;
+            bxi = rw.x;
+            byi = rw.y;
+        } else {
+            rb = bt[b.type_idx[i]].radius;
+            bxi = b.x[i];
+            byi = b.y[i];
+        }
+        float ex = bxi - fpx, ey = byi - fpy;
         float rr = rb + fpr;
         float exx = ex * ex, eyy = ey * ey;
         float d2 = exx + eyy;
@@ -190,8 +210,8 @@ FS_SPLIT static void collide_rows(const Data& d, Side& side, const Projectile& p
             out->push_back(i);
             return;
         }
-        float fx = sx - b.x[i];
-        float fy = sy - b.y[i];
+        float fx = sx - bxi;
+        float fy = sy - byi;
         float dfx = dx * fx, dfy = dy * fy;
         float bq = dfx + dfy;
         bq = bq + bq;
@@ -225,10 +245,10 @@ FS_SPLIT static void collide_rows(const Data& d, Side& side, const Projectile& p
     for (i64 cx = x0; cx <= x1; cx++) {
         i64 lo = cs ? cs[cx * GRID_ROWS + y0] : std::lower_bound(gk, gk + ng, cx * GRID_ROWS + y0) - gk;
         i64 hi = cs ? cs[cx * GRID_ROWS + y1 + 1] : std::upper_bound(gk, gk + ng, cx * GRID_ROWS + y1) - gk;
-        for (i64 j = lo; j < hi; j++) test(grow[j]);
+        for (i64 j = lo; j < hi; j++) test(j);
     }
     i64 lo = cs ? cs[GRID_COLS * GRID_ROWS] : std::lower_bound(gk, gk + ng, GRID_COLS * GRID_ROWS) - gk;
-    for (i64 j = lo; j < ng; j++) test(grow[j]);
+    for (i64 j = lo; j < ng; j++) test(j);
 }
 
 FS_SPLIT static void collide(Ctx& c, Side& side, Projectile& p, Task& task) {
