@@ -218,15 +218,31 @@ class SimExporter:
         out.append((F.R_FRAME_END, {"slot": slot, "tick": ms.tick - 1}))
         return out
 
-    @staticmethod
-    def _weapon_rows(t: Any) -> Records:
+    def _weapon_rows(self, t: Any) -> Records:
+        bank_slots = self._bank_slots(t)
+        bal = float(t.bank.balance) if getattr(t, "bank", None) is not None else 0.0
         return [(F.R_WEAPON, {"tower_id": t.id, "slot": w.slot, "slot_enabled": 1,
                               "enabled": int(w.enabled), "state": int(w.phase), "timer": w.timer,
                               "target_id": w.target or 0, "fire_delay": NAN,
                               "cooldown": NAN if w.cooldown_override is None else w.cooldown_override,
                               "range": NAN, "ammo_cap": -1,
                               "ammo_left": -1 if w.ammo is None else w.ammo,
-                              "shots": w.shots_this_round}) for w in t.weapons if w is not None]
+                              "shots": w.shots_this_round,
+                              "balance": bal if w.slot in bank_slots else NAN})
+                for w in t.weapons if w is not None]
+
+    def _bank_slots(self, t: Any) -> frozenset[int]:
+        """v5 ``balance``: weapon slots whose resolved params carry a non-zero ``MaxMoney`` (the recorder writes NaN
+        when CWeapon+0x16c is 0). The sim keeps one balance per tower (``TowerState.bank``,
+        ``engine.collectables.BankState``; None until the first deposit or interest step = the game's ctor 0)."""
+        from bloonsim.engine.towers import spec as tower_spec
+
+        try:
+            rt = tower_spec(self.gd, t)
+        except Exception:  # noqa: BLE001 - test doubles of GameData / TowerState
+            return frozenset()
+        return frozenset(i for i, w in enumerate(rt.weapons)
+                         if w is not None and float(w.params.get("MaxMoney", 0) or 0) > 0)
 
     def _aircraft_row(self, side: Any, a: Any) -> dict[str, Any]:
         """The ``aircraft`` record of a sim aircraft (``engine.aircraft.AirState``; fields the sim does not keep stay

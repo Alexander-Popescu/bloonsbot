@@ -83,7 +83,7 @@ def test_aircraft_record_round_trip_and_view(tmp_path):
     p = tmp_path / "v4.btrace"
     _write_v4(p, [_frame_records(0, 3)])
     tr = Trace.open(p)
-    assert tr.version == F.VERSION == 4 and tr.has_aircraft
+    assert tr.version == F.VERSION == 5 and tr.has_aircraft
     (fr,) = list(tr.frames())
     (a,) = fr.aircraft
     for k in ("id", "parent_id", "child_index", "x", "y", "angle", "mode", "target_x", "target_y", "speed",
@@ -91,7 +91,10 @@ def test_aircraft_record_round_trip_and_view(tmp_path):
         assert a[k] == AIR[k], k
     assert [w["timer"] for w in a["weapons"]] == [0.25] and fr.towers[0]["weapons"] == []  # weapons by tower_id
     v = canonical(fr, Names.of_trace(tr))
-    assert v["aircraft"] == [{"_id": 12, "type": "HeliPilotAircraft", "parent": 0, "x": 130.5, "y": 77.25,
+    assert math.isnan(v["aircraft"][0]["weapons"][0]["balance"])  # v5 field: NaN = not a bank
+    nobal = [{**a, "weapons": [{k: x for k, x in w.items() if k != "balance"} for w in a["weapons"]]}
+             for a in v["aircraft"]]
+    assert nobal == [{"_id": 12, "type": "HeliPilotAircraft", "parent": 0, "x": 130.5, "y": 77.25,
                               "angle": 211.5, "mode": "FollowPlayer", "target_x": 140.0, "target_y": 60.5,
                               "pursuit": -1, "weapons": [{"slot": 0, "state": 1, "timer": 0.25, "target": 0,
                                                           "shots": 5}]}]
@@ -285,7 +288,7 @@ def heli_trace(gd, tmp_path_factory):
 def test_sim_export_writes_aircraft(heli_trace):
     path, _ = heli_trace
     tr = Trace.open(path)
-    assert tr.version == 4 and tr.has_aircraft
+    assert tr.version == F.VERSION == 5 and tr.has_aircraft
     n = 0
     for fr in tr.frames():
         assert fr.aircraft is not None

@@ -30,6 +30,12 @@ target ``target_x/y`` (+0x380: in FollowPlayer the cursor the owner's client app
 @0x100101ebc; on a mirror the value of network event 27), path / patrol / pursuit / curve state, ``radius`` and
 ``speed``, the parent tower (``parent_id``, +0x428) and the aircraft's position in its +0x128 list. A trace whose
 header declares no ``aircraft`` record (v1-v3) recorded none: :attr:`reader.Frame.aircraft` is None for it.
+5 = appends ``balance`` to ``weapon``: the banked money of a bank weapon, ``CWeapon+0x174`` (a
+``CCryptVar<unsigned int>`` named "W_M": ``CWeapon::AddFunds`` @0x10036e1d8 adds to it and caps it at ``MaxMoney``
++0x16c, ``CWeapon::GivePlayerBankedMoney`` @0x10036e23c pays it out and zeroes it, the round-start handler
+@0x10036c9b4 applies ``InterestMultiplier`` +0x170), written as a float (exact: the value is an integer below 2^24);
+NaN for a weapon whose ``MaxMoney`` is 0 (not a bank). A v1-v4 weapon record has no ``balance`` key (decoded through
+its header schema); :func:`view.canonical` reads it as NaN = not recorded.
 Readers accept every version in :data:`SUPPORTED_VERSIONS`.
 """
 
@@ -41,8 +47,8 @@ from dataclasses import dataclass
 MAGIC = b"BTDBTRC1"
 CHUNK_MAGIC = b"CHNK"
 FORMAT_NAME = "btdb-trace"
-VERSION = 4
-SUPPORTED_VERSIONS = (1, 2, 3, 4)
+VERSION = 5
+SUPPORTED_VERSIONS = (1, 2, 3, 4, 5)
 
 R_MATCH = 1
 R_TYPENAMES = 2
@@ -111,9 +117,9 @@ SCHEMAS: dict[int, Schema] = {s.type: s for s in (
     _s(R_TOWER, "tower", "<IQffIIIIIIBBBBQIffffffB",
        "id type x y ul0 ul1 spent target_mode rng shots removed hand n_slots pad vtable n_children manual_x manual_y "
        "angle launch_x launch_y launch_rot manual_dirty"),
-    _s(R_WEAPON, "weapon", "<IBBBBIfIfffiiIIQ",
+    _s(R_WEAPON, "weapon", "<IBBBBIfIfffiiIIQf",
        "tower_id slot slot_enabled enabled manual state timer target_id fire_delay cooldown range ammo_cap ammo_left "
-       "max_shots shots vtable"),
+       "max_shots shots vtable balance"),
     _s(R_TASK, "task", "<QIBBHIffffiIIffIQ",
        "vtable owner_tower_id dead is_projectile pad id x y px py pierce hits target_id elapsed lifetime collision "
        "ptr"),
@@ -135,10 +141,12 @@ LEGACY_V2: dict[int, Schema] = {s.type: s for s in (
 )}
 
 _NAN = float("nan")
-#: :func:`writer.encode_record` defaults other than 0: the version-3 fields are NaN unless given ("not recorded")
+#: :func:`writer.encode_record` defaults other than 0: the version-3 fields are NaN unless given ("not recorded"),
+#: as is the version-5 weapon ``balance`` (NaN = not a bank)
 FIELD_DEFAULTS: dict[int, dict[str, float]] = {
     R_PLAYER: {k: _NAN for k in ("touch0_x", "touch0_y", "cursor_x", "cursor_y", "touch2_x", "touch2_y")},
     R_TOWER: {k: _NAN for k in ("manual_x", "manual_y", "angle", "launch_x", "launch_y", "launch_rot")},
+    R_WEAPON: {"balance": _NAN},
     R_AIRCRAFT: {"child_index": -1, **{k: _NAN for k in (
         "angle", "target_x", "target_y", "dist", "vel_x", "vel_y", "centre_x", "centre_y", "radius", "speed",
         "patrol_ax", "patrol_ay", "patrol_bx", "patrol_by", "join_x", "join_y", "join_dx", "join_dy")}},

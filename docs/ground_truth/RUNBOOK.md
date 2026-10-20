@@ -56,7 +56,8 @@ python3 -I tools/venv_run.py . tools/trace/build.py --regen
 
 This command:
 1. Re-verifies every offset and address against the binary copy `game_data/bin/BTDB-Steam`. It expects
-   `310/310 static checks passed`; UUID `6F1F6F1D-B5F9-3757-842F-A9EBAF662F59` is identical to the installed app.
+   `324/324 static checks passed` (310 before recorder v5, which added 14 for the bank balance); UUID
+   `6F1F6F1D-B5F9-3757-842F-A9EBAF662F59` is identical to the installed app.
 2. Writes `tools/trace/btdb_layout.h` and `btdb_layout.json`.
 3. Builds `tools/trace/build/btdb_recorder.dylib` (x86_64).
 
@@ -65,6 +66,17 @@ says disabled, either approve the macOS prompt on the first attach or run `sudo 
 game binary is unsigned and has no hardened runtime, so SIP does not need to change.
 
 ## 3. Record a trace (about 5 to 20 minutes, the length of the match)
+
+**Rebuild after a recorder change.** The recorder is format **v5** (weapon `balance`, the bank's banked money;
+section 7). The dylib is not rebuilt automatically, so after pulling a recorder change, and in particular **before
+Phase A session P** (`docs/ground_truth/PHASE_A_PLAN_2026-10-19.md` section 0), rebuild once:
+```
+python3 -I tools/venv_run.py . tools/trace/build.py --regen
+```
+Expect `324/324 static checks passed`: the 310 earlier checks plus the 14 new bank checks (9 `weapon.max_money*` /
+`weapon.balance*` evidence rows, the strings `MaxMoney` and `W_M`, the symbols `CWeapon::AddFunds`,
+`CWeapon::GivePlayerBankedMoney` and `CWeapon::HandleEvent(CRoundStartedEvent*, bool&)`), then `OK
+.../btdb_recorder.dylib`. A new trace's header then says `"version":5`; `--info` reads it as before.
 
 1. Make sure Steam is running.
 2. Launch the game with the recorder:
@@ -343,6 +355,12 @@ Common problems:
   patrol / pursuit state, radius / speed and its parent tower, each followed by its weapons. The diff compares them
   as the `aircraft` section (position, rotation, mode, target, pursuit target, weapons) when the trace is v4 and says
   `aircraft: NOT compared` for v1-v3 traces.
+  Format v5 appends `balance` to the `weapon` record: the banked money of a bank weapon, `CWeapon+0x174` (a
+  `CCryptVar<unsigned int>` named `W_M`; `CWeapon::AddFunds` @0x10036e1d8 adds to it and caps it at `MaxMoney`
+  +0x16c, `CWeapon::GivePlayerBankedMoney` @0x10036e23c pays it out and zeroes it, the round-start handler
+  @0x10036c9b4 multiplies it by `InterestMultiplier` +0x170), written as a float, NaN when the weapon's `MaxMoney` is
+  0 (not a bank). The diff compares it as `towers.*.weapons.*.balance` (ignore pattern); NaN on either side (v1-v4
+  traces, non-bank weapons) counts as not recorded.
 * Every address and offset, with the instruction that proves it: `tools/trace/gen_layout.py` (`EVIDENCE`).
 
 ## 8. Replay capture (Battles TV)
