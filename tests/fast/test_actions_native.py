@@ -235,30 +235,58 @@ def test_upgrade_sell_target_rejections(gd, cfull, wave1):
     assert r.python_ticks == 0
 
 
-def test_unsupported_upgrade_falls_back_one_tick(gd, cfull, wave1):
-    """[package 3] The Temple upgrade (Super 3/0 -> 4/0: Sacrifice) is native; an upgrade of a tower whose sacrifice
-    removed weapon slots (``flags["removed_slots"]``, the 4/0 -> 4/1 crosspath) runs that tick on Python (a strict
-    Rollout raises NativeRequired at that tick)."""
-    from bloonsim.fast import NativeRequired, Rollout
-    from bloonsim.match.actions import PlaceTower, UpgradeTower
+def test_temple_crosspath_upgrade_native(gd, cfull, wave1):
+    """[package 3] The Temple upgrade (Super 3/0 -> 4/0: Sacrifice) is native; [C8-1] so is the crosspath upgrade of a
+    Temple whose sacrifice removed weapon slots (``flags["removed_slots"]``, 4/0 -> 4/1 -> 4/2): the removed slots stay
+    None (towers._sync_weapons, fs_actions.cpp apply_upgrade). Zoo ``temple_crosspath`` (three Dart 2/2 victims in
+    range, round 30, interchange) on a strict Rollout, digest-equal every tick, zero Python ticks."""
+    from bloonsim.fast import Rollout
+    from bloonsim.match.match import Match
 
-    m, r = _pair(gd, wave1, strict=False, cash=500000.0)
-    a0, = _spots(gd, m, 0, 1)
-    _run(m, r, {1: [(0, PlaceTower("SuperMonkey", *a0))]}, 3)
-    d1, = m.state.sides[0].towers
-    _run(m, r, {1: [(0, UpgradeTower(d1, 0))] * 3}, 3)  # three in one tick: the precheck's sequence overlay
-    assert r.python_ticks == 0 and m.state.sides[0].towers[d1].upgrade_seq == (0, 0, 0)
-    _run(m, r, {1: [(0, UpgradeTower(d1, 0))]}, 150)  # the Temple, then its sacrifice animation (1.5 s)
-    assert r.python_ticks == 0 and m.state.sides[0].towers[d1].flags.get("removed_slots")
-    strict = Rollout(m.state, gd, require_native=True)
-    plan = {1: [(0, UpgradeTower(d1, 1))]}
-    t0 = strict.tick
-    strict.submit(0, UpgradeTower(d1, 1), at_tick=t0 + 4)
-    with pytest.raises(NativeRequired) as ei:
-        strict.step(10)
-    assert ei.value.reason.kind == "action" and "UpgradeTower" in ei.value.reason and strict.tick == t0 + 4
-    _run(m, r, plan, 6)
-    assert r.python_ticks > 0 and m.state.sides[0].towers[d1].upgrade_seq == (0, 0, 0, 0, 1)
+    from .zoos import get_zoo, zoo_actions, zoo_state
+
+    zoo = get_zoo(gd, "temple_crosspath")
+    st = zoo_state(gd, zoo)
+    m = Match.from_state(st, gd)
+    r = Rollout(st, gd, require_native=True)
+    supers = {p: [t.id for t in st.sides[p].towers.values() if t.type_name == "SuperMonkey"] for p in (0, 1)}
+    n_towers = {p: len(st.sides[p].towers) for p in (0, 1)}
+    n0 = len(m.state.action_results)
+    removed_after_temple = {}
+    for at, sa in zoo_actions(zoo, m.tick, gd):
+        m.submit(sa.player, [sa.action], at_tick=at)
+        r.submit(sa.player, sa.action, at_tick=at)
+    t0 = m.tick
+    while m.tick < t0 + zoo.ticks:
+        m.step(1)
+        r.step(1)
+        assert r.digest() == m.digest(), m.tick
+        if m.tick == t0 + 149:  # the sacrifice animation is over, the crosspath upgrades are still due
+            removed_after_temple = {p: tuple(m.state.sides[p].towers[supers[p][0]].flags.get("removed_slots") or ())
+                                    for p in (0, 1)}
+    assert r.python_ticks == 0 and r.is_native
+    res = m.state.action_results[n0:]
+    assert [(type(a.action).__name__, a.accepted) for a in res] == [("UpgradeTower", True)] * 6, res
+    for p in (0, 1):
+        s = m.state.sides[p]
+        tid, = supers[p]
+        t = s.towers[tid]
+        removed = tuple(t.flags.get("removed_slots") or ())
+        assert tuple(t.upgrade_seq) == (0, 0, 0, 0, 1, 1)
+        assert removed and removed == removed_after_temple[p] and min(removed) >= 9, removed
+        assert all(t.weapons[i] is None for i in removed if i < len(t.weapons))
+        assert t.weapons[7] is not None and t.weapons[7].private.get("fire_modifiers")
+        assert len(s.towers) < n_towers[p]  # victims sacrificed
+        ct = r.state.sides[p].towers[tid]
+        assert all(ct.weapons[i] is None for i in removed if i < len(ct.weapons))
+
+
+def test_round_sell_price_modifier_is_zero_in_the_data(gd):
+    """[C8-3] A sale under a non-zero RoundSellPriceModifier is refused on purpose: engine.towers.sell_value raises
+    NotImplementedError for it and fs_actions.cpp tower_actions_precheck sends such a tick to Python. The game data has
+    0.0, so the branch is dead; a data update that changes it must fail here, not fall back silently."""
+    assert float(gd.rules.round_sell_price_modifier) == 0.0
+    assert float(gd.rules.sell_price_modifier) == 0.8
 
 
 def test_use_ability_begin_path(gd, cfull, wave1):

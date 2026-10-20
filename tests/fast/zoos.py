@@ -15,6 +15,8 @@ Boost for ``boost`` zoos). Names:
   x/3 Crow's Nest), ``dart_fanclub`` (Super Monkey Fan Club used).
 * package 7 (sub-towers): ``ninja`` / ``ninja_mix`` with the ``begin_shadow`` prelude (every inactive ability slot,
   the Ninja's Shadow Double, wound up in the state: no Python tick; its first TOWERS phase builds the shadows).
+* C8-1: ``temple_crosspath`` (``layout="cluster"`` + ``upgrades``): the Temple sacrifice by UpgradeTower, then the
+  crosspath upgrades of the Temple whose sacrifice removed weapon slots.
 
 A tower entry ``Type@a/b`` places that crosspath (``a`` tiers on path 1, ``b`` on path 2, the higher path bought
 first) instead of the ``tiers`` combo. A zoo's ``prelude`` runs one tick on the Python engine before the zoo starts
@@ -53,10 +55,19 @@ class Zoo:
     # "r" regrow); ``cash`` is each player's start cash
     sends: tuple[str, ...] = ()
     cash: float = 0.0
+    # [C8-1] "route" = each entry placed twice per field along the first route (the default); "cluster" = each entry
+    # placed once per field, the first at 35 % of the first route (+30 px x) and the others at fixed offsets around it
+    # (the Temple victims of tests/fast/test_tasks_native.py _temple_state)
+    layout: str = "route"
+    # [C8-1] "Type@offset@path": UpgradeTower(path) by both players, at the zoo's tick + offset, of every tower of that
+    # type on their field (ids read from the zoo's start state)
+    upgrades: tuple[str, ...] = ()
 
 
 TOWER_BOOST = "TowerPower_Boost"
 _MODS_LOADOUT = ("MonkeyVillage", "DartMonkey", "TackTower")
+#: [C8-1] the ``cluster`` layout's offsets of the second and later entries from the first (px)
+_CLUSTER_OFFS = ((24.0, 0.0), (-24.0, 0.0), (0.0, 26.0), (0.0, -26.0), (18.0, 18.0), (-18.0, -18.0))
 
 FIXED: dict[str, Zoo] = {
     "idle": Zoo((), loadout=("DartMonkey", "TackTower", "BombTower"), round=28, ticks=3000),
@@ -265,6 +276,13 @@ FIXED: dict[str, Zoo] = {
     "engineer_trap": Zoo(("MonkeyEngineer@4/0", "MonkeyEngineer@4/2", "MonkeyEngineer@2/4", "DartMonkey@2/2"), 0, 27,
                          "park", loadout=("MonkeyEngineer", "DartMonkey", "TackTower"), prelude=("camo_regrow",),
                          ticks=1800),
+    # [C8-1] the Temple crosspath after a sacrifice: Super 3/0 -> 4/0 (Sacrifice of the three Dart 2/2 victims in
+    # range; the unused bonus slots 9+ are removed, flags["removed_slots"]), then 4/1 and 4/2 after the 1.5 s
+    # animation: the removed slots stay None through both upgrades (towers._sync_weapons, fs_actions.cpp apply_upgrade)
+    "temple_crosspath": Zoo(("SuperMonkey@3/0", "DartMonkey@2/2", "DartMonkey@2/2", "DartMonkey@2/2"), 0, 30,
+                            "interchange", loadout=("SuperMonkey", "DartMonkey", "TackTower"), ticks=900,
+                            cash=300000.0, layout="cluster",
+                            upgrades=("SuperMonkey@5@0", "SuperMonkey@150@1", "SuperMonkey@300@1")),
 }
 
 
@@ -323,12 +341,24 @@ def zoo_state(gd: Any, zoo: Zoo, core: str = "py", seed: int = 5) -> Any:
     lo = Loadout(tuple(dict.fromkeys(x.split("@")[0] for x in (zoo.loadout or zoo.towers))))
     cfg = MatchConfig(map_name=zoo.map, loadouts=(lo, lo), seed=seed, core=core)
     placed = zoo.towers + zoo.towers if len(zoo.towers) > 1 else zoo.towers * 4
+    if zoo.layout not in ("route", "cluster"):
+        raise ValueError(f"unknown zoo layout {zoo.layout!r}")
     specs = []
     for side in cfg.map_sides:
         routes = side_routes(gd, zoo.map, side, UnknownsConfig().link_flag_underground_bit)
         r = routes[min(routes)]
         n = len(r.xs)
         out = []
+        if zoo.layout == "cluster":
+            j = int(0.35 * (n - 1))
+            cx = min(max(float(r.xs[j]) + 30.0, 30.0), 210.0)
+            cy = min(max(float(r.ys[j]), 30.0), 290.0)
+            for k, name in enumerate(zoo.towers):
+                dx, dy = (0.0, 0.0) if k == 0 else _CLUSTER_OFFS[(k - 1) % len(_CLUSTER_OFFS)]
+                tname, seq = seq_of(name, k, len(zoo.towers))
+                out.append(TowerSpec(tname, cx + dx, cy + dy, seq))
+            specs.append(tuple(out))
+            continue
         for k, name in enumerate(placed):
             j = int((k + 1) * (n - 1) / (len(placed) + 1))
             j2 = min(j + 1, n - 1)
@@ -531,9 +561,25 @@ def run_prelude(gd: Any, state: Any, prelude: tuple[str, ...]) -> Any:
     return m.state
 
 
+def upgrade_actions(gd: Any, zoo: Zoo, tick: int) -> list[tuple[int, Any]]:
+    """[C8-1] ``(submit tick, StampedAction)`` of the zoo's ``upgrades`` entries (both players; the tower ids of the
+    named type in the zoo's start state, in id order)."""
+    from bloonsim.match.actions import StampedAction, UpgradeTower
+
+    st = zoo_state(gd, zoo)
+    out = []
+    for e in zoo.upgrades:
+        name, off, path = e.split("@")
+        for p in (0, 1):
+            for tid in sorted(t.id for t in st.sides[p].towers.values() if t.type_name == name):
+                at = tick + int(off)
+                out.append((at, StampedAction(tick=at, player=p, seq=-1, action=UpgradeTower(tid, int(path)))))
+    return out
+
+
 def zoo_actions(zoo: Zoo, tick: int, gd: Any = None) -> list[tuple[int, Any]]:
     """``(submit tick, StampedAction)`` of the zoo's opening actions (Bloon Boost on both fields; [package 8] the
-    ``powers`` entries, which need ``gd``)."""
+    ``powers`` entries, which need ``gd``; [C8-1] the ``upgrades`` entries, which need ``gd``)."""
     from bloonsim.match.actions import ActivatePower, StampedAction
 
     out = []
@@ -543,4 +589,6 @@ def zoo_actions(zoo: Zoo, tick: int, gd: Any = None) -> list[tuple[int, Any]]:
         out = sorted(out + power_actions(gd, zoo, tick), key=lambda a: a[0])
     if zoo.sends:
         out = sorted(out + send_actions(zoo, tick), key=lambda a: a[0])
+    if zoo.upgrades:
+        out = sorted(out + upgrade_actions(gd, zoo, tick), key=lambda a: a[0])
     return out

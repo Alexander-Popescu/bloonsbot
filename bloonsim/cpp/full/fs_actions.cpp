@@ -747,10 +747,16 @@ static void apply_upgrade(Ctx& c, Side& side, Tower& t, i64 path, double price, 
     // _sync_weapons (UnknownsConfig.weapon_on_swap "new_weapon_idle")
     std::vector<WeaponSt> out(nw.weapons.size());
     std::vector<i64> replaced, fresh;
+    // [C8-1] [WS9] a slot emptied by CWeaponSlot::RemoveWeapon (Temple sacrifice, flags["removed_slots"], written by
+    // fs_tasks.cpp sacrifice_enable_weapons) stays empty through the upgrade, like a slot the new spec leaves None
+    static const int k_rs = intern("removed_slots");
+    std::vector<i64> removed;
+    if (const Val* r = dget(t.flags, k_rs))
+        for (auto& v : r->l) removed.push_back(v.i);
     for (size_t slot = 0; slot < nw.weapons.size(); slot++) {
         const WeaponSpec* w = nw.weapon((i64)slot);
         bool has_cur = slot < t.weapons.size() && t.weapons[slot].present;
-        if (!w) {
+        if (!w || contains_l(removed, (i64)slot)) {
             out[slot].present = false;
             if (has_cur) replaced.push_back((i64)slot);
             continue;
@@ -1216,11 +1222,8 @@ bool tower_actions_precheck(const State& s) {
                     break;
                 }
                 if (a.has_rng) break;
-                {  // [package 3] a Temple whose sacrifice removed weapon slots: towers._rebuild_weapons keeps them
-                    // None (flags["removed_slots"]), which fs_actions' upgrade does not model -> Python
-                    static const int k_rs = intern("removed_slots");
-                    if (dget(t->flags, k_rs)) return false;
-                }
+                // [C8-1] a Temple whose sacrifice removed weapon slots (flags["removed_slots"]): native, apply_upgrade
+                // keeps the listed slots None as towers._sync_weapons does
                 Ov* o = nullptr;
                 for (auto& e : ov)
                     if (e.player == p && e.id == t->id) o = &e;
