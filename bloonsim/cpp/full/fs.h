@@ -846,6 +846,7 @@ struct Grid {
     struct Rec {
         float d2e, x, y, addon;
         i64 rbe, row;
+        float radius;  // [C9-4] the type's radius (the collision test of fs_projectiles.cpp collide_rows)
     };
     std::vector<Rec> rec;
     bool moved = false;

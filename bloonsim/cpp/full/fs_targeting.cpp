@@ -79,6 +79,9 @@ void build_grid(const Data& d, Side& side) {
     Grid& g = side.grid;
     g.valid = true;
     g.n = b.n;
+    // [C9-8] the moved marks (rmoved / cell_moved / col_moved) are written only by grid_mark_moved, which also sets
+    // g.moved, and only this build clears g.moved: when it is still false no mark was written since the last clear
+    const bool had_marks = g.moved;
     g.moved = false;
     g.build_id++;
     g.cell_start.clear();
@@ -170,9 +173,11 @@ void build_grid(const Data& d, Side& side) {
             rc[j].d2e = d2e[i];
             rc[j].x = b.x[i];
             rc[j].y = b.y[i];
-            rc[j].addon = d.bloons[b.type_idx[i]].hit_addon;
+            const BloonType& bt = d.bloons[b.type_idx[i]];
+            rc[j].addon = bt.hit_addon;
             rc[j].rbe = -rk[i];
             rc[j].row = i;
+            rc[j].radius = bt.radius;  // [C9-4]
         }
     };
     if (m < GRID_TABLE_MIN) {  // small fields: one sort, no cell table (the queries walk every row)
@@ -201,9 +206,15 @@ void build_grid(const Data& d, Side& side) {
     // [C4b] per-row cell keys and cleared moved marks (grid_mark_moved)
     g.rkey.resize((size_t)n);
     for (i64 i = 0; i < n; i++) g.rkey[(size_t)i] = (int)keys[i];
-    g.rmoved.assign((size_t)n, 0);
-    g.cell_moved.assign((size_t)overflow_key + 1, 0);
-    g.col_moved.assign((size_t)GRID_COLS, 0);
+    if (had_marks) {
+        g.rmoved.assign((size_t)n, 0);
+        g.cell_moved.assign((size_t)overflow_key + 1, 0);
+        g.col_moved.assign((size_t)GRID_COLS, 0);
+    } else {  // [C9-8] every entry is already 0: only the sizes (the new rows' entries are 0)
+        g.rmoved.resize((size_t)n, 0);
+        g.cell_moved.resize((size_t)overflow_key + 1, 0);
+        g.col_moved.resize((size_t)GRID_COLS, 0);
+    }
     i64* cs = g.cell_start.data();
     std::vector<i64>& cur = *cur_s;
     // [C9-1] the purged rows take no place in the cell lists
