@@ -29,8 +29,22 @@ Engine rules (ES §2.4; they correct research/economy_and_rules.md §6), CONFIRM
 WS2 notes:
 * Every timer is a float32 accumulator ``{threshold, elapsed, round}``. A timer added during tick t is first
   advanced in the ROUND_START_TIMERS phase of tick t (if added in PRE before it) or t+1 (if added later in t).
-  Several timers for one round are all kept; the first to fire starts the round and the rest are discarded, which
-  is the same as "the earliest wins".
+* [a0] With ``UnknownsConfig.round_timer_list`` "game" (what ``trace.diff`` runs) the timer list is the game's
+  ``CGameScreen+0x1148`` vector, entry for entry (the trace's ``timer`` records, compared since ROADMAP A0). The default
+  "legacy" appends every timer and drops all timers of a round when it starts: the C++ engine's model
+  (``cpp/full/fs_round.cpp``, not yet ported), with the same round start ticks. CONFIRMED game rules:
+  * ``AddTimer`` @0x1004d2ade (every add: StartGame's round 1, the fail-safe, the scheduling timers, a spectator's
+    recorded start) **drops** the new timer when an existing timer for the same round has less time left:
+    ``f32(new.threshold - new.elapsed) > f32(old.threshold - old.elapsed)`` (``ucomiss; ja`` 0x1004d2b49-0x1004d2b4c,
+    strict: a tie is added); otherwise it is appended (:func:`add_timer`). The dropped timer could only have fired
+    after the kept one, so round starts do not change.
+  * ``UpdateRoundStartTimer`` @0x1004cc506 walks the vector once: ``elapsed += dt``; a due timer (``elapsed >=
+    threshold``) for a round above the current one is erased in that pass and marks the round as fired; a timer for
+    a round at or below the current one is erased (after its increment); ``StartRound`` runs after the loop
+    (tail call 0x1004cc64b). So a non-due timer for the round that just started (typically the fail-safe after a
+    completion timer fired) stays listed, advanced, in the round-start frame and is erased in the next tick's pass
+    (Training trace btdb_20261017_163257 frames 2191 / 2192: ``(2, 22.675)`` listed at 2191 beside the new
+    ``(3, 21.136, 0.0)``, gone at 2192). ``StartRound`` touches the vector only through ``AddTimer`` (0x1004d2d3d).
 * Call order inside ``StartRound`` follows the addresses in ES §2.4 / §7.2: StartNextRound on both fields (slot
   order; each field's ROUND_START_HOOKS run right after its own load, the events being synchronous), then the
   fail-safe timer, then the round seed, then ReSeedTowers.
@@ -68,7 +82,7 @@ if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
     from bloonsim.data.rounds import RoundDef
     from bloonsim.engine.phases import StepContext
-    from bloonsim.match.state import MatchState, NetMessage
+    from bloonsim.match.state import MatchState, NetMessage, RoundTimer
 
 
 def round_def(ms: "MatchState", gd: "GameData", round_index: int) -> "RoundDef":
@@ -84,14 +98,35 @@ def _host(ms: "MatchState") -> int:
     return int(ms.config.unknowns.host_slot)
 
 
+def game_timer_list(ms: "MatchState") -> bool:
+    """[a0] ``UnknownsConfig.round_timer_list == "game"``: the game's timer list (AddTimer drop, erase in the next
+    pass); "legacy" keeps the list the C++ engine reproduces (module notes)."""
+    return ms.config.unknowns.round_timer_list == "game"
+
+
+def add_timer(ms: "MatchState", timer: "RoundTimer") -> bool:
+    """[a0] ``CGameScreen::AddTimer`` @0x1004d2ade: append ``timer`` unless an existing timer for the same round has
+    less time left (``f32(new.threshold - new.elapsed) > f32(old.threshold - old.elapsed)``, strict; a NaN compares
+    false and the timer is added). Returns whether it was added. With ``round_timer_list`` "legacy" every timer is
+    appended."""
+    if game_timer_list(ms):
+        left = f32(f32(timer.threshold) - f32(timer.elapsed))
+        for t in ms.round.timers:
+            if t.round == timer.round and left > f32(f32(t.threshold) - f32(t.elapsed)):
+                return False
+    ms.round.timers.append(timer)
+    return True
+
+
 def schedule(ms: "MatchState", ctx: "StepContext", round_index: int, delay: float, reason: str) -> None:
-    """Add a round-start timer (host side) and post ``host_start_round`` to the guest."""
+    """Add a round-start timer (host side, through :func:`add_timer`) and post ``host_start_round`` to the guest
+    (the message and the event do not depend on whether ``AddTimer`` kept the timer)."""
     from bloonsim.match import network
     from bloonsim.match.events import Event, EventKind
     from bloonsim.match.state import RoundTimer
 
     thr = f32(delay)
-    ms.round.timers.append(RoundTimer(threshold=thr, elapsed=0.0, round=round_index, reason=reason))
+    add_timer(ms, RoundTimer(threshold=thr, elapsed=0.0, round=round_index, reason=reason))
     ctx.emit(Event(kind=EventKind.ROUND_SCHEDULED, tick=ctx.tick, player=_host(ms),
                    data={"round": round_index, "delay": thr, "reason": reason}))
     network.post(ms, ctx, _host(ms), "host_start_round",
@@ -148,7 +183,13 @@ def start_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", round_inde
     rs.round_started_at = ms.time
     rs.host_completed_at = None
     rs.guest_completed_at = None
-    rs.timers = [t for t in rs.timers if t.round > round_index]
+    if game_timer_list(ms):
+        # [a0] the game's StartRound does not touch the timer list (only AddTimer below): a non-due timer for this
+        # round stays until the next ROUND_START_TIMERS pass erases it. In the timer flow the list holds no earlier
+        # round here; a direct call (scenario, tests) jumping rounds drops those
+        rs.timers = [t for t in rs.timers if t.round >= round_index]
+    else:
+        rs.timers = [t for t in rs.timers if t.round > round_index]
     # the round is generated from the seed currently held by both round factories
     if ctx.unknowns.round_seed_source == "constant" and not rs.round_seed:
         rs.round_seed = _next_round_seed(ms, ctx)  # [RE-BLOONS] the app-session constant exists from the start
@@ -227,20 +268,40 @@ def process_round_start_timers(ms: "MatchState", gd: "GameData", ctx: "StepConte
     if (ctx.tick == 0 and rs.current == 0 and not ms.config.sandbox and not _spectator(ms)
             and not any(t.round == 1 for t in rs.timers)):
         thr = f32(gd.rules.initial_round_delay)
-        rs.timers.append(RoundTimer(threshold=thr, elapsed=0.0, round=1, reason="initial"))
+        add_timer(ms, RoundTimer(threshold=thr, elapsed=0.0, round=1, reason="initial"))
         ctx.emit(Event(kind=EventKind.ROUND_SCHEDULED, tick=ctx.tick,
                        data={"round": 1, "delay": thr, "reason": "initial"}))
     if not rs.timers:
         return
     dt = ctx.dt
+    if not game_timer_list(ms):
+        # "legacy": the list the C++ engine (fs_round.cpp process_round_start_timers) reproduces
+        fire_l: int | None = None
+        for t in rs.timers:
+            t.elapsed = f32(t.elapsed + dt)
+            if fire_l is None and t.elapsed >= t.threshold and t.round > rs.current:
+                fire_l = t.round
+        if fire_l is not None:
+            start_round(ms, gd, ctx, fire_l, host=not _spectator(ms))
+        rs.timers = [t for t in rs.timers if t.round > rs.current]
+        return
+    # [a0] UpdateRoundStartTimer @0x1004cc506 (module notes): one pass; due timers above the current round are erased
+    # and mark the start, timers at or below it are erased after their increment, StartRound runs after the loop
+    current = rs.current
     fire: int | None = None
+    keep = []
     for t in rs.timers:
         t.elapsed = f32(t.elapsed + dt)
-        if fire is None and t.elapsed >= t.threshold and t.round > rs.current:
-            fire = t.round
+        if t.round <= current:
+            continue
+        if t.elapsed >= t.threshold:
+            if fire is None:
+                fire = t.round
+            continue
+        keep.append(t)
+    rs.timers = keep
     if fire is not None:
         start_round(ms, gd, ctx, fire, host=not _spectator(ms))
-    rs.timers = [t for t in rs.timers if t.round > rs.current]
 
 
 def spectator_round_timer(ms: "MatchState", ctx: "StepContext", round_index: int) -> None:
@@ -251,7 +312,7 @@ def spectator_round_timer(ms: "MatchState", ctx: "StepContext", round_index: int
     from bloonsim.match.events import Event, EventKind
     from bloonsim.match.state import RoundTimer
 
-    ms.round.timers.append(RoundTimer(threshold=0.0, elapsed=0.0, round=int(round_index), reason="recorded"))
+    add_timer(ms, RoundTimer(threshold=0.0, elapsed=0.0, round=int(round_index), reason="recorded"))
     ctx.emit(Event(kind=EventKind.ROUND_SCHEDULED, tick=ctx.tick,
                    data={"round": int(round_index), "delay": 0.0, "reason": "recorded"}))
 

@@ -546,6 +546,18 @@ class UnknownsConfig:
     #: (``*(float**)($rbx+0x200)``) before the shuffle. Digested only when changed (state digests stay as before).
     screen_wipe_oob_slot_value: float = field(default=0.0, metadata={"digest": "unless_default"})  # [pw-track]
 
+    # ---- [a0] round-start timer list (match.rounds, ES §2.4) ----
+    #: Which round-start timers the sim keeps listed (``RoundState.timers``, the trace's ``timer`` records). Round
+    #: start ticks are the same either way; only the list differs. "game" (CONFIRMED from the binary and the Training
+    #: trace btdb_20261017_163257 frames 2070 / 2191 / 2192): ``AddTimer`` @0x1004d2ade drops a timer that has more time
+    #: left than an existing one for its round, and ``UpdateRoundStartTimer`` @0x1004cc506 erases a non-due timer for
+    #: the round that just started in the next tick's pass. "legacy" (default): every timer is appended and a round
+    #: start removes every timer for that round at once, the model the C++ engine (``cpp/full/fs_round.cpp``) still
+    #: runs; "game" is Python-only until fs_round.cpp is ported (a non-default UnknownsConfig makes
+    #: ``fast.bridge.config_reason`` fall back to Python), so the default keeps Python and C++ digest-equal.
+    #: ``trace.diff`` runs with "game" (the trace's timers are compared since ROADMAP A0). Digested only when changed.
+    round_timer_list: str = field(default="legacy", metadata={"digest": "unless_default"})
+
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:
     """Return ``value``. If it is ``None``: raise in strict mode, return None in lenient mode.
