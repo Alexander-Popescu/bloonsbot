@@ -2094,6 +2094,112 @@ order of value:
 6. The per-bloon move (route point lookup and status speed) is at ~1.8 µs; a SIMD-friendly layout of the status speed
    multipliers would be the next step there.
 
+### 10.14 C9 wave 1: allocation and compaction (2026-10-19/20, branch `sim-c9-alloc`)
+
+Items C9-1, C9-4 … C9-8 of `docs/simulator/C8_C9_PLAN_2026-10-19.md` §2 on base main 42fae5e, plus
+`tools/prof_boards.py`. Internal layout only: no pack change, ABI 17, no new flags, FMA scan clean.
+
+**How it was measured.** The machine ran other agents' jobs throughout (load average 5–12 on 16 cores), so builds
+are compared by **thread CPU time, alternating** (§10.13's method): each build is a copied `_cfull` module, loaded in
+its own subprocess, 1,800 ticks per board, best of 3 windows per run, 4 alternating runs. Wall-clock
+`bench_sim.py training` numbers (one window, fresh cache `scratch/bench_cache_sim-c9-alloc`) are given for the
+record; they move by several percent with the load. Profiles: `tools/build_core.py --only full --profile`, main
+and branch profile builds run back to back on the same board (`tools/prof_boards.py` prints the same table for one
+build).
+
+**Throughput, thread CPU time (ticks/s, one core; same run, alternating; load 7–9).**
+
+| board | main 42fae5e | + C9-1 | + C9-4 / 5 / 6 | + C9-7 / 8 (branch end) | × |
+|---|---|---|---|---|---|
+| meta r30 park | 49,585 | 51,079 | 52,337 | 52,234 | 1.05 |
+| meta r30 mine | 54,012 | 55,149 | 56,836 | 56,921 | 1.05 |
+| meta r30 interchange | 51,900 | 53,700 | 54,660 | 54,585 | 1.05 |
+| dense (park r28) | 82,369 | 83,849 | 85,689 | 85,314 | 1.04 |
+| zoo (r25) | 84,860 | 84,904 | 86,245 | 85,822 | 1.01 |
+
+Digests equal in every window of every build: park r30 `a26dc0b7b4e25879`, mine r30 `487d7d1cfa79b59a`,
+interchange r30 `e8fb3f5f095591dc`, dense `da425c7344df6b67`, zoo `1fba55a1e67cf784`; 0 Python ticks.
+`Rollout.clone` unchanged (park 0.0116 → 0.0117 ms, mine 0.0219 → 0.0221, dense 0.0035 → 0.0035).
+
+**Wall clock, `bench_sim.py training --kinds meta,fields --snap-rounds 30`** (step without players, one window):
+before (load ~7) park 49,096 / mine 53,352 / interchange 51,151, dense 80,678, zoo 83,827; after (load ~5) 51,504 /
+56,503 / 54,763, dense 85,244, zoo 85,019; fork + rollout r30 70.6k / 93.4k / 58.1k → 73.1k / 99.6k / 65.5k. Best of 3
+with `tools/prof_boards.py --fields`: before (load 7.2) 51.3k / 56.6k / 53.1k / 85.7k / 83.8k, after (load 5.1)
+51.8k / 57.2k / 54.8k / 85.4k / 85.4k.
+
+**Profile, park r30 (profile builds back to back, load ~5, µs per tick | operator new per tick).**
+
+| row | main | branch |
+|---|---|---|
+| tick (thread CPU, best window) | 24.84 | 23.82 |
+| BLOONS | 11.08 \| 20.2 | 10.03 \| 9.3 |
+| · bloon compaction | 1.94 | 0.51 |
+| · build_grid | 3.07 | 3.30 |
+| · bloon move | 1.81 | 1.97 |
+| · pops / leaks / regrows | 1.60 \| 9.2 | 1.59 \| 9.2 |
+| · tick_statuses | 0.80 \| 10.9 | 0.65 \| 0.0 |
+| TASKS | 4.17 \| 19.6 | 4.11 \| 14.4 |
+| · projectile collide | 1.86 \| 13.3 | 1.82 \| 9.9 |
+| TOWERS (untouched) | 8.77 | 8.85 |
+| operator new per tick | 44.6 | 28.4 |
+
+**Per item.**
+
+- **C9-1 lazy compaction** (`fs_bloons.cpp purge_dead`, `Bloons::purged / n_purged`). At the point where
+  `BloonTable.compact` runs, the dead rows not yet purged are marked and lose their sparse entries; the column move
+  (`compact`) runs only past a quarter of the table or 64 purged rows. Readers that stand for the reference's table
+  skip purged rows: `row_of` (a purged id is absent, as after the reference's compaction), `build_grid` (bins the kept
+  rows through a branch-free kept-row list), `bloons_to` (gathers the kept rows), `bloons_from` (no purged rows after
+  an import), `Sim.n_bloons`; `bloon_views`, the status loops, `status_refs_tower` and `sparse_to` already skip them
+  (dead, no sparse entries). `compact`'s non-trivial sparse move no longer builds a default list for an already
+  empty slot. Gain ~0.7 µs at park (1.02–1.035×), not the 1.5 µs estimated: compaction fell by 1.4 µs, but the purged
+  rows (on average ~10 % of the rows) cost ~0.7 µs in the per-row passes (grid build +0.2, move +0.15, the BLOONS
+  passes +0.3; scattered dead rows also cost branch mispredictions). Tried and dropped: compacting every tick with
+  the cheaper sparse move (equal to main), a threshold of 16 rows (between main and 64) or of half the table / 128
+  rows (no better than 64), and a branch-free swap-based sparse move (slower than move-or-clear). Pinned by
+  `tests/fast/test_lazy_compaction.py` (purged rows present and the real compaction run on both fields, `n_bloons`
+  equal to the reference table's length every 20 ticks, digests equal; a clone with purged rows and an export /
+  re-import step on equal), through `Sim.bloon_rows(side)` (test accessor).
+- **C9-5 status allocations.** `st_sorted_bits` and `dr_process`'s timer keys use a stack list (16 inline u64);
+  the DiminishingReturns keys were the 10.9 allocations per tick of `tick_statuses` at park (now 0, −0.15 µs).
+- **C9-4 collision.** `ring_add` reserves `HIT_MEMORY_RING + 1` once; `Grid::Rec` gets the type's `radius`
+  (appended) and `collide_rows` reads the position and radius of an unmoved row from its record (the per-row moved
+  marks, as the scans). Collide allocations 13.3 → 9.9 per tick (with C9-6), time −0.05 µs.
+- **C9-6 pop rows.** The child's ring copy reserves the ring's final capacity (its later hits no longer regrow
+  it). The planned arena for the `NewRow` payloads is not done: each child row owns its lists (the reference's new
+  rows own theirs, and the dead parent's lists stay exported until the next compaction, so they cannot be moved),
+  so an arena only moves the allocation from the copy to `fill_row`; pops stay at 9.2 allocations per tick.
+- **C9-7 pass fusion.** Leak / active, the status row list and `any_regrow` in one pre-move pass (`any_regrow`
+  before the status pass is a superset of the post-move value and only gates a per-row test). Gain within noise.
+- **C9-8 grid housekeeping.** `rmoved / cell_moved / col_moved` are cleared only when the previous build set a
+  mark (`g.moved`), else only resized. The plan's "records inside the placement loop" is not done: the records
+  follow the order after the per-cell sort. Gain within noise.
+
+**Gates.** All 67 named zoos of `tools/diff_engines.py --list-zoos` with `--strict --every 1 --ticks 1800`: 66
+equal with every tick native; `group1` stops at tick 0 on the Cobra spec refusal (`task:BoostReducer`, refused on
+purpose, C8-6; the same on main). `tests/fast` 325 passed (264 slow skipped); `tests/conformance -m "not slow"` 1,193
+passed, 23 xfailed; `tests/ci` 12 passed (fast preset), `known_fallbacks.json` unchanged;
+`test_sweep_native.py -m slow` Bloonchipper, MonkeyApprentice, BananaFarm passed; `tools/sweep_towers.py --towers
+IceTower` 91 / 91 equal, 0 Python ticks; `test_observation_native.py` + `test_lazy_compaction.py` 71 passed.
+
+**Exactness traps (in addition to §10.13's).**
+
+- A purged row is *not* a dead row: the reference holds this tick's dead rows (grid, export, `row_of`, sparse
+  entries) and none of the older ones. Any new reader that walks the rows or looks an id up must skip `purged`
+  (or go through `row_of`, the grid or `live_rows()`); a reader that only tests `alive` is right for the row walks
+  but not for counts, ids or exports.
+- The real compaction must remove every dead row at once (fresh and purged), at the reference's compaction point,
+  and reset the marks; a partial compaction would leave a purged row that the reference still holds as dead.
+- Do not edit `bloonsim/cpp/full` while a gate runs: the stale-build check makes every later strict zoo refuse the
+  build (it looks like 50 zoo failures in 0.2 s each).
+
+**Where wave 1 leaves the r30 boards.** ~52k / 57k / 55k ticks/s thread time (×1.05), far from the 65k of the
+plan's §5 #4 and from 100k: the allocation and compaction items are worth ~1 µs of a ~19 µs tick at park. TOWERS
+(scans, weapon-slot overhead: `sim-c9-scan`) and the grid build (3.3 µs) are now the largest remaining kernels. The
+purged-row overhead suggests that an incremental grid (§2.1 candidate 1) should carry the compaction with it: a
+grid that patches moved / dead rows instead of re-binning every row would let the dead rows stay out of every
+per-row pass.
+
 ## 11. Bridge (wave 1: native set, no silent fallback, engine diff)
 
 **Per-tower native set (C2).** `bloonsim/fast/bridge.py` has `NATIVE_TOWER_TYPES: frozenset[str]` (empty until a
