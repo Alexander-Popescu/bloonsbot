@@ -2355,6 +2355,32 @@ it and `--preset slow` run once on main after the merge.
 - `TowerReads` relies on no slot writing `facing` / `can_target_camo` of a ground tower; a new writer of those keys
   on towers must drop it (or update the struct).
 
+### 10.16 G1 wave result (2026-10-20, coordinator; main after the `sim-c9-scan` merge, ABI 17)
+
+Merged in this wave: `sim-c8-sales`, `sim-c8-towers`, `sim-c9-alloc` (§10.14), `sim-c9-scan` (§10.15), `sim-a0-cpp`
+(round-start timer list, `semantics-v1` moved to `450b757`). Gate on the merged main, plain build: `tests/fast` +
+`tests/ci` non-slow 386 passed; `tools/diff_streams.py --preset slow` exit 0 (18 streams equal, 100 % native; the only
+fallbacks are the known Cobra spec entries); trace / conformance / verify suites green (section "G1 status" of
+`docs/PLAN_2026-10-19_ACTIONS_AND_TRAINING.md`).
+
+Speed, one core, `Rollout(r30).step(1800)`, best of 3-5, load 2.6 (§10.15 table, merged column): park r30 53.9k,
+mine r30 59.2k, interchange r30 56.4k, `dense` 88.8k, zoo 88.6k ticks/s (from 49.1k / 53.3k / 51.1k / 81.4k / 84.4k
+at the wave's base `42fae5e`). Round-20 meta boards stay at 91k-105k (§10.11), round 5-12 at 229k-415k.
+
+**Training throughput (the wave's one measurement, the G1 (b) criterion):** `tools/train_smoke.py --matches 128
+--workers 16 --rounds 30` (meta vs meta, park / mine / hydro_dam / interchange, decisions every 6 ticks, native
+observations, spawn start method), measured with one single-process test suite running alongside:
+
+```
+players  workers= 16  wall=   5.82s    22.00 matches/s      672719 ticks/s  mean   30579 ticks /  0.59s per match
+```
+
+22.0 matches/s to round 30 on 16 workers (criterion >= 15 met; the players' own `act` remains the larger share of a
+pooled match, §10.12). The 100k-at-round-30 target is not met and is deferred (ROADMAP C9, re-decided criterion):
+the next engine items are the incremental grid that also drops dead rows from every per-row pass and the one-field
+fork for the finders (`C8_C9_PLAN_2026-10-19.md` §2.1), taken up only when a training measurement shows the engine,
+not the players, is the limit.
+
 ## 11. Bridge (wave 1: native set, no silent fallback, engine diff)
 
 **Per-tower native set (C2).** `bloonsim/fast/bridge.py` has `NATIVE_TOWER_TYPES: frozenset[str]` (empty until a
