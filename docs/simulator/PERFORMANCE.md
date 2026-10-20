@@ -362,7 +362,7 @@ for towers or projectiles (counts are tens), no more work on the `_ccore` hot-lo
      round-start shot (`8f63002`) and First/Last target scans walk the grid in rebuild order and stop a cell at the
      first non-beating node (`2c345fb`, `_ccore` ABI 5, `fs_towers.cpp` mirrored); goldens unchanged;
      `tools/ci_local.py` 1628 passed.
-   - Next move (pending the coordinator) → the engine commit of branch `sim-a0-cpp`: round-start timer list
+   - 2026-10-20 → `450b757` (branch `sim-a0-cpp`, moved by the coordinator at merge): round-start timer list
      (ROADMAP A0, ES §2.4): `AddTimer` drops a timer with more time left than an existing one for its round, and
      `UpdateRoundStartTimer` erases a non-due timer for the round that starts in the next tick's pass. Trace-verified
      on the Training trace `btdb_20261017_163257` (`tests/trace_real/test_training_park_economy.py`); ported to
