@@ -125,8 +125,10 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
 - [x] **A0 Diff covers the Battles layer.** (`a09cebd`, timer list `2daeb01`: `canonical` has a `timers` section,
   compared outside Sandbox / spectating traces; `tests/trace/test_diff_battles_layer.py` plants cash, income-timer,
   tracker, round-timer, sent-wave and round errors; every report prints `battles layer compared: ...`; slot-qualified
-  `--ignore s1:...`; the sim runs `UnknownsConfig.round_timer_list = "game"`, Python-only until `fs_round.cpp` is
-  ported; first real evidence `tests/trace_real/test_training_park_economy.py`.) Outside Sandbox the diff already compares `player.cash`, `income`,
+  `--ignore s1:...`; the sim runs `UnknownsConfig.round_timer_list = "game"`, the default since branch `sim-a0-cpp`,
+  which ported it to `fs_round.cpp` (native, `tests/fast` digest-equal; goldens unchanged, no 600-tick sample falls
+  where the lists differ; `semantics-v1` move pending the coordinator; `"legacy"` stays selectable on the Python fallback); first real
+  evidence `tests/trace_real/test_training_park_economy.py`.) Outside Sandbox the diff already compares `player.cash`, `income`,
   `income_mult`, `lives`, `income_timer`, `global_cd`, the power trackers (`elapsed`, `uses`), `round.round/active/
   window` and the sent queue (`trace/view.py` `canonical`; `diff.py` drops cash, income and powers only when the
   mode is Sandbox, `SANDBOX_IGNORE`). Missing: the round-start timers (recorded as `timer` records and exported by

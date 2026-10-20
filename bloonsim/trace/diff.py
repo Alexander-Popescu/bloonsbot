@@ -28,7 +28,8 @@ How it works
    mirrors) ``SPECTATOR_IGNORE`` (``player.global_cd``, ``timers``; ``--keep-spectator-fields`` compares them). Both
    are noted. [a0] Every report notes which Battles-layer paths were compared (:func:`battles_layer_note`: cash,
    income, income timer, lives, round, round-start ``timers``, power trackers, sent queue); the sim runs with
-   ``UnknownsConfig.round_timer_list = "game"`` so its timer list is the game's (``match.rounds``).
+   ``UnknownsConfig.round_timer_list = "game"`` (the default since sim-a0-cpp) so its timer list is the game's
+   (``match.rounds``).
 6. [spectator] A spectating trace runs with ``MatchConfig.spectator`` (``--no-spectator`` turns it off): round
    starts, tower reseeds and lives are inputs derived from the trace (``HostStartRound``, ``HostRoundScheduled``,
    ``SetLives``; :func:`bloonsim.trace.inputs.derive_actions`) instead of the host scheduler, the round-start reseed

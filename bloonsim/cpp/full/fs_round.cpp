@@ -236,9 +236,20 @@ static std::vector<WaveRuntime> freeplay_round(const Data& d, i64 r, i64* rng, d
 
 static i64 host(const State& s) { return s.host_slot; }
 
+// [a0] match.rounds.add_timer, CGameScreen::AddTimer @0x1004d2ade (ES §2.4, UnknownsConfig.round_timer_list "game",
+// the only mode the bridge runs natively): the new timer is dropped when an existing timer for the same round has less
+// time left, f32(new.threshold - new.elapsed) > f32(old.threshold - old.elapsed) (strict: a tie is appended; NaN
+// compares false and appends)
+static void add_timer(RoundState& rs, const RoundTimer& t) {
+    double left = f32(f32(t.threshold) - f32(t.elapsed));
+    for (auto& o : rs.timers)
+        if (o.round == t.round && left > f32(f32(o.threshold) - f32(o.elapsed))) return;
+    rs.timers.push_back(t);
+}
+
 static void schedule(Ctx& c, i64 round_index, double delay, int reason) {
     double thr = f32(delay);
-    c.s.round.timers.push_back(RoundTimer{thr, 0.0, round_index, reason});
+    add_timer(c.s.round, RoundTimer{thr, 0.0, round_index, reason});
     Dict data;
     data.push_back(KV{K::round, Val::in(round_index)});
     data.push_back(KV{K::delay, Val::fl(thr)});
@@ -269,10 +280,12 @@ static void start_round(Ctx& c, i64 r) {
     rs.has_host_completed = false;
     rs.has_guest_completed = false;
     {
-        std::vector<RoundTimer> keep;
-        for (auto& t : rs.timers)
-            if (t.round > r) keep.push_back(t);
-        rs.timers.swap(keep);
+        // [a0] StartRound does not touch the list (only AddTimer below): a non-due timer for round r stays until the
+        // next ROUND_START_TIMERS pass erases it; earlier rounds go (match.rounds.start_round, "game")
+        size_t n = 0;
+        for (size_t i = 0; i < rs.timers.size(); i++)
+            if (rs.timers[i].round >= r) rs.timers[n++] = rs.timers[i];
+        rs.timers.resize(n);
     }
     if (!rs.round_seed) rs.round_seed = next_round_seed(c);
     rs.round_rng = minstd_seeded(rs.round_seed);
@@ -326,7 +339,7 @@ void process_round_start_timers(Ctx& c) {
         for (auto& t : rs.timers) any1 = any1 || t.round == 1;
         if (!any1) {
             double thr = f32(c.d.rules.initial_round_delay);
-            rs.timers.push_back(RoundTimer{thr, 0.0, 1, K::initial});
+            add_timer(rs, RoundTimer{thr, 0.0, 1, K::initial});
             Dict data;
             data.push_back(KV{K::round, Val::in(1)});
             data.push_back(KV{K::delay, Val::fl(thr)});
@@ -335,17 +348,26 @@ void process_round_start_timers(Ctx& c) {
         }
     }
     if (rs.timers.empty()) return;
+    // [a0] UpdateRoundStartTimer @0x1004cc506 (match.rounds, "game"): one pass, elapsed += dt on every timer; a timer
+    // for a round at or below the current one is erased after its increment, a due timer above it is erased and marks
+    // the start (the first one wins); StartRound runs after the loop, so a non-due timer for the round that starts
+    // stays listed (advanced) this tick and goes in the next pass
+    const i64 current = rs.current;
     bool have = false;
     i64 fire = 0;
-    for (auto& t : rs.timers) {
+    size_t n = 0;
+    for (size_t i = 0; i < rs.timers.size(); i++) {
+        RoundTimer& t = rs.timers[i];
         t.elapsed = f32(t.elapsed + DT);
-        if (!have && t.elapsed >= t.threshold && t.round > rs.current) { fire = t.round; have = true; }
+        if (t.round <= current) continue;
+        if (t.elapsed >= t.threshold) {
+            if (!have) { fire = t.round; have = true; }
+            continue;
+        }
+        rs.timers[n++] = t;
     }
+    rs.timers.resize(n);
     if (have) start_round(c, fire);
-    std::vector<RoundTimer> keep;
-    for (auto& t : rs.timers)
-        if (t.round > rs.current) keep.push_back(t);
-    rs.timers.swap(keep);
 }
 
 static void complete_round(Ctx& c, int slot) {

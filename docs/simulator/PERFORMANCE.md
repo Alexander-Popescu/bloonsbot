@@ -362,6 +362,16 @@ for towers or projectiles (counts are tens), no more work on the `_ccore` hot-lo
      round-start shot (`8f63002`) and First/Last target scans walk the grid in rebuild order and stop a cell at the
      first non-beating node (`2c345fb`, `_ccore` ABI 5, `fs_towers.cpp` mirrored); goldens unchanged;
      `tools/ci_local.py` 1628 passed.
+   - Next move (pending the coordinator) → the engine commit of branch `sim-a0-cpp`: round-start timer list
+     (ROADMAP A0, ES §2.4): `AddTimer` drops a timer with more time left than an existing one for its round, and
+     `UpdateRoundStartTimer` erases a non-due timer for the round that starts in the next tick's pass. Trace-verified
+     on the Training trace `btdb_20261017_163257` (`tests/trace_real/test_training_park_economy.py`); ported to
+     `fs_round.cpp` (`add_timer`, `process_round_start_timers`, `start_round`) in the engine commit, `_cfull` ABI 17
+     unchanged, `tests/fast` digest-equal; `UnknownsConfig.round_timer_list` default `"game"` (`"legacy"` selectable,
+     Python fallback). Round-start ticks unchanged. Goldens unchanged (no golden commit): `state_digest` includes
+     the timer list, and the lists do differ from the pre-A0 model in the golden matches (easy_vs_meta 88 ticks,
+     meta_vs_idle 2, meta_vs_meta 123: dropped `host_complete` / `both_host_last` timers, one-tick stale fail-safes),
+     but none of those ticks is a 600-tick golden sample; the stored digests pass as they are.
 2. **C2 Per-tower native set** instead of the global `NATIVE_TOWERS` flag. Re-sync `fs_towers.cpp` once against
    the snapshot. Port in order of bot usage: meta loadout towers, Banana Farm and bank, Village, Bomb, the three
    Boosts Only powers. Training loadouts may not use unported towers (rather than porting Heli, the Bloonchipper

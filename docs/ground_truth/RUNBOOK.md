@@ -148,8 +148,8 @@ hand). Lives, income timer, income multiplier, global power cooldown, round numb
 are compared in all modes. The round-start timers (`timer` records, slot 0 frames only: `{round, threshold,
 elapsed}`, sorted) are compared as the `timers` section outside Sandbox and outside spectating traces (ROADMAP A0;
 `SANDBOX_IGNORE` and `SPECTATOR_IGNORE` include `timers`: Sandbox has no `CGameScreen` round timers, and a mirror's
-timers are the host's messages converted by latency). The sim runs with `UnknownsConfig.round_timer_list = "game"`,
-the game's list (`AddTimer` drops a timer with more time left than an existing one for its round; a round start
+timers are the host's messages converted by latency). The sim runs with `UnknownsConfig.round_timer_list = "game"`
+(the default, native in the C++ engine since `sim-a0-cpp`), the game's list (`AddTimer` drops a timer with more time left than an existing one for its round; a round start
 leaves a non-due timer for that round listed for one more frame; `match/rounds.py`). Every report prints a `battles
 layer compared: ...` note naming the Battles-layer paths it compared and the ones an ignore removed. A slot-qualified
 `--ignore 's1:player.*'` drops a path on slot 1 only (e.g. the CPU side of a Training/Practice trace, whose controller

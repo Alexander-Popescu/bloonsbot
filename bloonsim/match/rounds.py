@@ -29,10 +29,10 @@ Engine rules (ES §2.4; they correct research/economy_and_rules.md §6), CONFIRM
 WS2 notes:
 * Every timer is a float32 accumulator ``{threshold, elapsed, round}``. A timer added during tick t is first
   advanced in the ROUND_START_TIMERS phase of tick t (if added in PRE before it) or t+1 (if added later in t).
-* [a0] With ``UnknownsConfig.round_timer_list`` "game" (what ``trace.diff`` runs) the timer list is the game's
-  ``CGameScreen+0x1148`` vector, entry for entry (the trace's ``timer`` records, compared since ROADMAP A0). The default
-  "legacy" appends every timer and drops all timers of a round when it starts: the C++ engine's model
-  (``cpp/full/fs_round.cpp``, not yet ported), with the same round start ticks. CONFIRMED game rules:
+* [a0] With ``UnknownsConfig.round_timer_list`` "game" (the default, what ``trace.diff`` runs, and what the C++ engine
+  ``cpp/full/fs_round.cpp`` runs natively since sim-a0-cpp) the timer list is the game's ``CGameScreen+0x1148`` vector,
+  entry for entry (the trace's ``timer`` records, compared since ROADMAP A0). "legacy" (selectable, Python-only) appends
+  every timer and drops all timers of a round when it starts, with the same round start ticks. CONFIRMED game rules:
   * ``AddTimer`` @0x1004d2ade (every add: StartGame's round 1, the fail-safe, the scheduling timers, a spectator's
     recorded start) **drops** the new timer when an existing timer for the same round has less time left:
     ``f32(new.threshold - new.elapsed) > f32(old.threshold - old.elapsed)`` (``ucomiss; ja`` 0x1004d2b49-0x1004d2b4c,
@@ -100,7 +100,7 @@ def _host(ms: "MatchState") -> int:
 
 def game_timer_list(ms: "MatchState") -> bool:
     """[a0] ``UnknownsConfig.round_timer_list == "game"``: the game's timer list (AddTimer drop, erase in the next
-    pass); "legacy" keeps the list the C++ engine reproduces (module notes)."""
+    pass; the default, ported to the C++ engine); "legacy" keeps the pre-A0 list (module notes)."""
     return ms.config.unknowns.round_timer_list == "game"
 
 
@@ -275,7 +275,7 @@ def process_round_start_timers(ms: "MatchState", gd: "GameData", ctx: "StepConte
         return
     dt = ctx.dt
     if not game_timer_list(ms):
-        # "legacy": the list the C++ engine (fs_round.cpp process_round_start_timers) reproduces
+        # "legacy": the pre-A0 list (Python-only since the C++ engine runs "game", fs_round.cpp)
         fire_l: int | None = None
         for t in rs.timers:
             t.elapsed = f32(t.elapsed + dt)
