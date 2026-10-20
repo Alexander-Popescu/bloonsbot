@@ -216,6 +216,85 @@ def test_collect_actions_on_python_then_native_again(gd, cfull, native):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# [C8-4] Engineer 4/x Bloon Trap cash: RBEProjectile > Collectable (TCtx.rbe_money, fs_collectables.cpp)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _trap_lockstep(gd, ticks, plan, collect_first=False):
+    """The ``engineer_trap`` zoo on a Python Match and a require_native Rollout, digests every tick. ``plan``:
+    {tick offset: [(player, action)]}; ``collect_first``: player 0 clicks (CollectAt) its first pickup the tick after
+    it appears. Returns (match, {collectable id: (side, owner tower, value)}, trap MaxRBE)."""
+    from bloonsim.fast import Rollout
+    from bloonsim.match.actions import CollectAt
+    from bloonsim.match.snapshot import clone_state
+
+    from .zoos import get_zoo, zoo_state
+
+    ms = zoo_state(gd, get_zoo(gd, "engineer_trap"))
+    m = Match.from_state(clone_state(ms), gd)
+    r = Rollout(clone_state(ms), gd, require_native=True)
+    assert r.is_native, r.fallback_reason
+    t0 = m.tick
+    for at, acts in plan.items():
+        for p, a in acts:
+            m.submit(p, [a], at_tick=t0 + at)
+            r.submit(p, a, at_tick=t0 + at)
+    cols: dict[int, tuple[int, int, float]] = {}
+    click, clicked = None, False
+    for _ in range(ticks):
+        if click is not None and not clicked:
+            m.submit(0, [click], at_tick=m.tick)
+            r.submit(0, click, at_tick=m.tick)
+            clicked = True
+        m.step()
+        r.step()
+        assert r.digest() == m.digest(), m.tick
+        for s in m.state.sides:
+            for t in s.tasks.values():
+                if t.kind == "collectable" and t.id not in cols:
+                    cols[t.id] = (s.index, t.owner_tower, t.value)
+                    if collect_first and click is None and s.index == 0:
+                        click = CollectAt(float(t.x), float(t.y))
+    assert r.python_ticks == 0
+    max_rbe = gd.resolved("MonkeyEngineer", (0, 0, 0, 0)).weapons[3].tasks[0].children[0].children[0].params["MaxRBE"]
+    return m, cols, int(max_rbe)
+
+
+def test_engineer_trap_compiles(gd, cfull):
+    """Every Engineer sequence compiles (91 / 91): the 4/x RBEProjectile > Collectable is no longer refused."""
+    from bloonsim.fast.static import compile_spec
+
+    seqs = _seqs(gd.towers["MonkeyEngineer"])
+    assert len(seqs) == 91
+    for seq in seqs:
+        compile_spec(gd, "MonkeyEngineer", seq)
+
+
+def test_engineer_trap_cash_native(gd, cfull):
+    """[C8-4] Traps fill (MultiLayerDamage Kill + TrapBloon), terminate into a pickup worth rbe_cur (MoneyRange =
+    (cur, cur), >= MaxRBE), player 0 clicks its first one (ClickOnly, manual bonus, RestoreAmmo child), the others
+    pay on expiry (GivesCashWhenExpired, 15 s): digest-equal every tick, never on Python."""
+    m, cols, max_rbe = _trap_lockstep(gd, 2100, {}, collect_first=True)
+    traps = [v for v in cols.values() if v[2] >= max_rbe]
+    assert len(traps) >= 3 and {s for s, _, _ in traps} == {0, 1}, cols
+    for p in (0, 1):
+        assert m.state.players[p].stats.get("cash_collectable", 0) > 0
+
+
+def test_engineer_trap_sold_engineer_native(gd, cfull):
+    """[C8-4] An Engineer sold with a live, part-filled trap: the trap keeps trapping with the projectile's GoneTower
+    (do_trap's gone path: pops_by_tower of the sold id) and a trap filling after its Engineer's sale pays a pickup
+    without a tower (no RNG draws); SellTower native, digest-equal every tick."""
+    from bloonsim.match.actions import SellTower
+
+    m, cols, max_rbe = _trap_lockstep(gd, 1400, {90: [(0, SellTower(1))], 1100: [(0, SellTower(6))]})
+    pops = m.state.sides[0].stats.get("pops_by_tower") or {}
+    assert 1 not in m.state.sides[0].towers and 6 not in m.state.sides[0].towers
+    assert pops.get(1, 0) > 100, pops  # 8 at the sale; the GoneTower trap kills afterwards
+    assert any(s == 0 and owner == 0 and v >= max_rbe for s, owner, v in cols.values()), cols
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # slow: every tick, at least three round starts
 # ---------------------------------------------------------------------------------------------------------------
 

@@ -180,6 +180,10 @@ struct TCtx {
     const std::shared_ptr<Tower>* psp = nullptr;
     bool mirror = false;  // extra["mirror"] (match.powers._fire_mirror_tasks: GiveCashForLeaks' paying copy)
     double wtr = HUGE_VAL;  // extra["weapon_target_range"] (powers_tower.fire_tower_power_tasks; inf = absent)
+    // [C8-4] extra["rbe_money"] = float(rbe_cur) (CRBELimitedProjectile::Terminate @0x10038e23c: a Collectable child
+    // gets MoneyRange = (cur, cur) before FireAt; collectables._values_at_fire)
+    bool has_rbe_money = false;
+    double rbe_money = 0;
 };
 
 // engine.projectiles.fire_direction: extra["dir"] while its heading is the context's heading, else the float32 unit

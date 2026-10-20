@@ -255,14 +255,12 @@ def _eng_zoo(g, towers, rnd=26, map_="park"):
 
 
 def test_engineer_compiles_on_patched_data(gd, egd, cfull):
-    from bloonsim.fast.static import SpecUnsupported, compile_spec
+    from bloonsim.fast.static import compile_spec
 
-    # [package 3] Effect with sub-tasks and TrapBloon compile on the real data; 4/x Bloon Trap's cash pickup
-    # (RBEProjectile > Collectable) is still refused
-    for seq in [(), (0,), (0, 0, 0), (1, 1, 1, 1), (0, 0, 0, 1, 1)]:
+    # [package 3] Effect with sub-tasks and TrapBloon compile on the real data; [C8-4] so does the 4/x Bloon Trap's
+    # cash pickup (RBEProjectile > Collectable, MoneyRange = rbe_cur)
+    for seq in [(), (0,), (0, 0, 0), (1, 1, 1, 1), (0, 0, 0, 1, 1), (0, 0, 0, 0), (0, 0, 0, 0, 1, 1)]:
         compile_spec(gd, "MonkeyEngineer", seq)
-    with pytest.raises(SpecUnsupported, match="rbe_money"):
-        compile_spec(gd, "MonkeyEngineer", (0, 0, 0, 0))
     for seq in [(), (0,), (0, 0, 1, 1), (1, 1, 1, 1), (0, 1, 1, 1, 1)]:
         compile_spec(egd, "MonkeyEngineer", seq)
 
@@ -482,8 +480,8 @@ def test_native_every_upgrade_sequence(gd, egd, cfull, subset, tower):
     g = gd if tower == "NinjaMonkey" or real else egd
     ok = compiling_sequences(g, tower)
     # Ninja 91 / 91 ([package 3] x/4: BloonSpawnedEvent), patched Engineer 55 / 91 (3/x foam: Effect with sub-tasks),
-    # real Engineer 70 / 91 (4/x: the Bloon Trap's RBEProjectile > Collectable)
-    want = {"NinjaMonkey": 91, "MonkeyEngineer": 70 if real else 55}[tower]
+    # real Engineer 91 / 91 ([C8-4] 4/x: the Bloon Trap's RBEProjectile > Collectable native)
+    want = {"NinjaMonkey": 91, "MonkeyEngineer": 91 if real else 55}[tower]
     assert len(ok) >= want, len(ok)
     maps = ("park", "mine", "interchange", "the_rift", "hydro_dam")
     for ci in range(0, len(ok), 6):

@@ -286,7 +286,8 @@ NATIVE_WEAPON_PRIVATE: frozenset[str] = frozenset({"rounds_since_shot", "sprite_
 #: CreateTower sub-tower is gated by its parent's type; the Overclock target waits in flags["ability_target"]
 #: Ninja: every sequence (91 / 91; [package 3] x/4 BloonSpawnedEvent) digest-equal with its Shadow Doubles created
 #: natively (tests/fast/test_subtowers_native.py). [package 3] The Engineer and its sentry types: every compiling real
-#: sequence (70 / 91: Effect with sub-tasks, TrapBloon; 4/x Bloon Trap cash refused) digest-equal.
+#: sequence (70 / 91: Effect with sub-tasks, TrapBloon) digest-equal; [C8-4] 91 / 91 with the 4/x Bloon Trap cash
+#: (RBEProjectile > Collectable: MoneyRange = rbe_cur) native.
 PACKAGE7_TOWER_TYPES: frozenset[str] = frozenset({"NinjaMonkey", "MonkeyEngineer", "MonkeyEngineerSentry",
                                                   "MonkeyEngineerSentryTier4"})
 #: [sweep] ("package 9": tools/sweep_towers.py, PERFORMANCE.md §9.11) tower types no package claimed whose every
@@ -329,7 +330,7 @@ WAVE2_TASK_TYPES: dict[str, str] = {
     "TowerModifier.Area / RoundDuration": "fs_modifiers.cpp",
     "Collectable.LivesRange": "fs_collectables.cpp",
     "IncomeChange (Economy powers)": "fs_powers.cpp",
-    "RBEProjectile > Collectable (rbe_money)": "fs_collectables.cpp", "Movement MoveToTouch": "fs_projectiles.cpp",
+    "Movement MoveToTouch": "fs_projectiles.cpp",
     # [package 3] still refused, owner file fs_tasks.cpp; each waits on another package's state (cpp_resync_b.md B7):
     # ChangeSubtaskEnabled (runtime disabled_tasks: Heli x/4 aircraft), the Cobra tasks BloonAdjustment /
     # BoostReducer / PlayerDamage (player-level counters and the PlayerDamage network message)
@@ -618,10 +619,10 @@ def _c_projectile(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...],
     mvs = _move_spec(mtype, mv)
     rbe = None
     if task.type == "RBEProjectile":
-        # [WS9] CRBELimitedProjectile: MaxRBE (uint), MinRequiredPathTraversal (f32), its own TargetingFilter
-        if any(c.type == "Collectable" for c in task.children):
-            raise SpecUnsupported("RBEProjectile>Collectable (rbe_money)")  # Engineer 4/x pickup amount
-        rbe = (int(p.get("MaxRBE", 0)) & 0xFFFFFFFF, f32(float(p.get("MinRequiredPathTraversal", 0.0))),
+        # [WS9] CRBELimitedProjectile: MaxRBE (uint), MinRequiredPathTraversal (f32), its own TargetingFilter.
+        # [C8-4] a Collectable terminate child (Engineer 4/x Bloon Trap cash) gets MoneyRange = (rbe_cur, rbe_cur)
+        # natively (fs_projectiles.cpp terminate -> TCtx.rbe_money -> fs_collectables.cpp fire_collectable)
+        rbe =(int(p.get("MaxRBE", 0)) & 0xFFFFFFFF, f32(float(p.get("MinRequiredPathTraversal", 0.0))),
                compile_filter(gd, p.get("TargetingFilter")), p.get("TargetingFilter"))
     on_hit, on_term = _child_lists(task)
     radius = p.get("Radius")
