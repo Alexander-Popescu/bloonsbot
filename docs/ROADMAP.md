@@ -136,7 +136,11 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
 - [ ] **A2 Income timer carry** (ES §2.3). Done when: income payouts match tick-exact over at least 5 rounds in a
   Tutorial or private-match trace. Depends on: A0, A1.
 - [ ] **A3 Send cost and eco.** Done when: cash and income after every send in a trace match, for at least 10
-  distinct send types including camo and regrow variants. Depends on: A0, A1.
+  distinct send types including camo and regrow variants. Depends on: A0, A1. **Partial (`sim-a-econ`, 2026-10-19):
+  eco done**: the income ledger of all six players of the three Battles TV traces balances (635 sends, 27 distinct
+  (set, camo, regrow) incl. regrow and camo + regrow, Bananza x2, Dual Eco Boost and bank IncomeChange;
+  `tests/trace_real/test_send_eco_ledger.py`, ES §8.1 / §2.3). Remaining: **cost** per send on an authoritative client
+  (P1, `test_private_park_economy.py::test_p1_cash_per_send`).
 - [x] **A4 Queue head tick (G4).** (`e07945b`, goldens `02d7afa`, `semantics-v1` moved there; head ticks in its
   arrival tick, observed on Battles TV mirrors, A5 to confirm on an authoritative receiver.) Done when: the first
   spawn tick of a send into an empty queue matches (knob `gap:sent_head_first_tick` resolved and removed). Depends
@@ -166,8 +170,13 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
   Missing: a second full Tower Boost window and Red Hot Spikes on camo bloons. Both wait for recording P1 (or S
   step 2 for camo): `tests/trace_real/test_private_park_powers.py` is pending on `_traces.py` key `private_park_P1`.
 - [ ] **A8 Camo and regrow unlock offset.** Done when: the first round each modifier is purchasable matches the
-  sim (`BloonUnlockRoundOffset`). Depends on: A1.
-- [ ] **A9 Sent-MOAB half health.** Done when: a sent MOAB before round 30 shows half top-layer health in the trace
+  sim (`BloonUnlockRoundOffset`). Depends on: A1. **Partial (`sim-a-econ`, 2026-10-19): bounds**: regrow bought in
+  round 8 on mine, camo in round 14 on swamp, both allowed by the raw rounds; the mine bound excludes
+  `camo_regrow_unlock_offset_applies = True` under offset 2 (`tests/trace_real/test_unlock_round_bounds.py`, ES §8.1).
+  Remaining: the exact round from a purchase in the unlock round (P1,
+  `test_private_park_economy.py::test_p1_camo_and_regrow_bought_in_their_unlock_round`).
+- [x] **A9 Sent-MOAB half health.** (`c472554`; traces 4 / 7 / 8 / 9, `tests/trace_real/test_sent_moab_health.py`, ES
+  §8.3 "Verified"; no engine change.) Done when: a sent MOAB before round 30 shows half top-layer health in the trace
   and children at full health, as the sim does (ES §8.3). Depends on: A1 (rounds 18+; Sandbox is enough for the
   health, a real match for the round rule).
 - [ ] **A10 Farm and bank payouts.** Payout per shot, shot spread, bank deposits, interest at the next round start,
