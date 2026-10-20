@@ -7,10 +7,27 @@ namespace fs {
 // Sandbox matches are refused by the support check
 static bool round_active(const Side& side) { return side.round.active; }
 
-static bool weapon_camo(const Tower& t, const TowerSpec& ts, const WeaponSpec& w) {
+// [C9-3] reads of a tower's flags shared by the weapon slots of one process_tower call (fs_towers.cpp, included after
+// this file): flags["facing"] and flags["can_target_camo"] of a ground tower are written only by the import (the
+// writers in fs_aircraft.cpp set them on aircraft, which process_tower never runs), so one read per tower per tick
+// equals the per-slot reads. `camo` is read at the first slot that needs it (-1: not yet), so the truthiness test
+// runs only when a slot would have run it
+struct TowerReads {
+    double facing = 0.0;
+    int camo = -1;
+};
+
+static bool weapon_camo(const Tower& t, const TowerSpec& ts, const WeaponSpec& w, TowerReads* tr = nullptr) {
     if (w.has_self_camo) return w.self_camo;
-    const Val* v = dget(t.flags, K2::can_target_camo);
-    return mod_flag(t.mods, KM::CanTargetCamo, ts.can_target_camo || (v && v->truthy()));  // Mod.CanTargetCamo
+    if (ts.can_target_camo) return mod_flag(t.mods, KM::CanTargetCamo, true);
+    bool fl;
+    if (tr && tr->camo >= 0) fl = tr->camo != 0;
+    else {
+        const Val* v = dget(t.flags, K2::can_target_camo);
+        fl = v && v->truthy();
+        if (tr) tr->camo = fl ? 1 : 0;
+    }
+    return mod_flag(t.mods, KM::CanTargetCamo, fl);  // Mod.CanTargetCamo
 }
 
 // weapons.weapon_range / effective_fire_delay / effective_cooldown: the base values through the tower's stack
@@ -111,9 +128,30 @@ static void weapon_sprite_draw(Side& side, Tower& t, WeaponSt& ws, const WeaponS
         }
         rot = angle_from_dir(f32(dx), f32(dy));
     } else {
-        rot = f32(val_num(dget(t.flags, K2::rot_game), 0.0));
+        // [C9-3] flags["rot_game"] through the slot index found last time (checked: the key at that index)
+        const Dict& fl = t.flags;
+        const Val* rg;
+        if (ws.rg_idx >= 0 && (size_t)ws.rg_idx < fl.size() && fl[(size_t)ws.rg_idx].k == K2::rot_game) {
+            rg = &fl[(size_t)ws.rg_idx].v;
+        } else {
+            rg = nullptr;
+            ws.rg_idx = -1;
+            for (size_t j = 0; j < fl.size(); j++)
+                if (fl[j].k == K2::rot_game) { rg = &fl[j].v; ws.rg_idx = (int)j; break; }
+        }
+        rot = f32(val_num(rg, 0.0));
     }
-    dset_fl(ws.priv, K2::sprite_rot, rot);
+    // [C9-3] priv["sprite_rot"] = rot (dset_fl) through the slot index found last time
+    Dict& pv = ws.priv;
+    if (ws.sr_idx >= 0 && (size_t)ws.sr_idx < pv.size() && pv[(size_t)ws.sr_idx].k == K2::sprite_rot) {
+        Val& v = pv[(size_t)ws.sr_idx].v;
+        if (v.t == Val::FLT) v.f = rot;
+        else v = Val::fl(rot);
+        return;
+    }
+    dset_fl(pv, K2::sprite_rot, rot);
+    for (size_t j = 0; j < pv.size(); j++)
+        if (pv[j].k == K2::sprite_rot) { ws.sr_idx = (int)j; break; }
 }
 
 bool begin_firing(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
@@ -135,14 +173,14 @@ static void enter_cooldown(WeaponSt& ws) {
 
 // CBaseTower::ProcessWeapon steps 1-3 + spotting (engine.weapons.find_weapon_target)
 static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const TowerSpec& ts, const WeaponSpec& w,
-                              const WeaponSt& ws) {
+                              const WeaponSt& ws, TowerReads* tr) {
     int mode = w.self_target_mode >= 0 ? w.self_target_mode
                                        : (t.targeting >= 0 && !str_of(t.targeting).empty() ? t.targeting : K2::First);
     if (is_no_target_mode(mode)) return -1;
-    bool camo = weapon_camo(t, ts, w);
+    bool camo = weapon_camo(t, ts, w, tr);
     bool ug = w.can_target_underground;
     double r = is_global_mode(mode) ? std::numeric_limits<double>::infinity() : weapon_range(t, w);
-    double facing = val_num(dget(t.flags, K2::facing), 0.0);
+    double facing = tr ? tr->facing : val_num(dget(t.flags, K2::facing), 0.0);  // [C9-3]
     double px = t.x, py = t.y;
     if (w.targets_independently && w.has_wfp) {
         // [tv-super] CBaseTower::ProcessWeapon 0x1002b2f48-0x1002b2f84: search from tower + 0.1 * (weapon launch
@@ -180,6 +218,7 @@ static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const TowerSpec& ts,
                                 facing, w.targeting_arc);
             if (tgt >= 0) {
                 dset(t.flags, K2::spotter, Val::in(o->id));
+                t.flag_spotter = true;  // [C9-3]
                 break;
             }
         }
@@ -374,7 +413,7 @@ bool fire_from_bloon(Ctx& c, Side& side, Tower& t, i64 slot, i64 row, u64 src_st
 // the state machine (engine.weapons.process_weapon / _process_weapon)
 // ------------------------------------------------------------------------------------------------------------
 
-static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
+static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w, TowerReads* tr) {
     const TowerSpec& ts = spec_of(c.s, t);
     // [fix-weapons2] FiresOnRoundEnd (+0x160) weapons run the same machine but are begun only by the round-start
     // event: IDLE never begins firing (0x10036d0ab), a cooldown end goes IDLE even after BeginFiring (0x10036d1d7)
@@ -385,7 +424,7 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
     i64 tgt;
     {
         FS_PROF(PR_FINDW);
-        tgt = find_weapon_target(c, side, t, ts, w, ws);
+        tgt = find_weapon_target(c, side, t, ts, w, ws, tr);
     }
     ws.has_target = tgt >= 0;
     ws.target = tgt >= 0 ? tgt : 0;
@@ -437,10 +476,19 @@ static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, con
     begin_firing(side, t, ws, w);
 }
 
-void process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
+// [C9-3] `tr`: the per-tower reads of process_tower (nullptr: read per slot, e.g. for an aircraft); the spotter pop
+// scans the flags only while the mirror says the key may be present
+static inline void process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w, TowerReads* tr) {
     FS_PROF(PR_WEAPON);
-    process_weapon_inner(c, side, t, ws, w);
-    dpop(t.flags, K2::spotter);
+    process_weapon_inner(c, side, t, ws, w, tr);
+    if (t.flag_spotter) {
+        dpop(t.flags, K2::spotter);
+        t.flag_spotter = false;
+    }
+}
+
+void process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
+    process_weapon(c, side, t, ws, w, nullptr);
 }
 
 // ------------------------------------------------------------------------------------------------------------

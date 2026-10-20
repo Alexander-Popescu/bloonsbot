@@ -712,6 +712,10 @@ struct WeaponSt {
     double cd_override = 0.0;
     i64 sequence_pos = 0;
     Dict priv;  // WeaponState.private (stage 2a: rounds_since_shot only)
+    // [C9-3] dict slot shortcuts (internal, not exported): the index of priv["sprite_rot"] and of the tower's
+    // flags["rot_game"] where weapon_sprite_draw last found them, used only after checking the key at that index (a
+    // dict never holds a key twice, so the checked slot is the one dget / dset_fl would find)
+    int sr_idx = -1, rg_idx = -1;
 };
 
 // engine.towers.TowerState (stage 2a: kind "tower", no modifiers / bank / store / lifetimes)
@@ -739,6 +743,10 @@ struct Tower {
     BankSt bank;    // TowerState.bank (fs_collectables.h)
     AirSt air;      // TowerState.flags["air"] (fs_aircraft.h; the flags entry holds a None placeholder)
     SubSt sub;      // TowerState.lifetime_left / round_lifetime_left (fs_subtowers.h)
+    // [C9-3] flags["spotter"] / flags["seq_groups"] may be present (internal, not exported): set wherever the key is
+    // written (fs_weapons.cpp find_weapon_target, fs_towers.cpp runnable_slots_into, the import), cleared where it is
+    // popped; false guarantees the key is absent, so the per-slot / per-tower pops skip the dict scan
+    bool flag_spotter = false, flag_seq_groups = false;
 };
 
 // engine.projectiles.ProjectileState (stage 2a: Forward / no movement)
