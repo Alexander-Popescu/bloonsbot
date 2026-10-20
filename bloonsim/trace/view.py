@@ -11,14 +11,15 @@ Sections, in comparison order::
     powers       {power name: {elapsed, uses}}
     sent_queue   [{bloon count timer interval camo regen}]          (CRoundManager+0x48 queue)
     bloons       [{type x y distance health max_health popped statuses}]   (alive, vector order)
-    towers       [{type x y ul0 ul1 target_mode rng weapons: [{slot state timer target shots}]}]
+    towers       [{type x y ul0 ul1 target_mode rng weapons: [{slot state timer target shots balance}]}]
     aircraft     [{type parent x y angle mode target_x target_y pursuit weapons: [...]}]   (v4, manager order)
     projectiles  [{x y px py pierce hits owner target}]             (live CProjectile-derived tasks)
 
 ``target``/``owner``/``parent``/``pursuit`` are positions in ``bloons``/``towers`` of the same frame (-1 = none or
 not found). ``aircraft`` is None for a frame that does not record aircraft (trace v1-v3): it is then not compared
 (:func:`aircraft_compared`). ``target_x/y`` is the movement target (CAircraft+0x380, the cursor in FollowPlayer);
-``pursuit`` is set in Pursuit mode only.
+``pursuit`` is set in Pursuit mode only. ``balance`` is a bank weapon's banked money (trace v5); NaN = not a bank or
+not recorded (v1-v4), which :func:`close` treats as "not recorded on one side".
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from bloonsim.trace.reader import Frame, flag_name
 _BLOON_BY_FLAG = {v: k for k, v in BLOON_TYPE_FLAGS.items()}
 MODE_BY_FLAG = {v: k for k, v in TARGET_MODE_FLAGS.items()}
 _STATUS_BY_FLAG = {v: k for k, v in STATUS_FLAGS.items()}
+_NAN = math.nan
 
 #: compared by default; anything else in the view is informational
 SECTIONS = ("player", "round", "powers", "sent_queue", "bloons", "towers", "aircraft", "projectiles")
@@ -110,13 +112,13 @@ def canonical(fr: Frame, names: Names, xform: Xform | None = None) -> dict[str, 
                    "rng": t["rng"],
                    "weapons": [{"slot": w["slot"], "state": w["state"], "timer": w["timer"],
                                 "target": bindex.get(w["target_id"], -1) if w["target_id"] else -1,
-                                "shots": w["shots"]} for w in t["weapons"]]})
+                                "shots": w["shots"], "balance": w.get("balance", _NAN)} for w in t["weapons"]]})
     view["towers"] = vt
 
     def weapons(t: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"slot": w["slot"], "state": w["state"], "timer": w["timer"],
                  "target": bindex.get(w["target_id"], -1) if w["target_id"] else -1,
-                 "shots": w["shots"]} for w in t["weapons"]]
+                 "shots": w["shots"], "balance": w.get("balance", _NAN)} for w in t["weapons"]]
 
     va: list[dict[str, Any]] | None = None
     if fr.aircraft is not None:

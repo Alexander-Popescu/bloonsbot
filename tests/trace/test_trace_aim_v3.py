@@ -35,7 +35,7 @@ def test_v3_round_trip(tmp_path):
            {"has_input": 1, "touch_state": 6, "touch0_x": 1.0, "touch0_y": 2.0, "cursor_x": 200.25,
             "cursor_y": 150.5, "touch2_x": 3.0, "touch2_y": 4.0})
     tr = Trace.open(p)
-    assert tr.version == F.VERSION == 4  # the v3 fields are still written by the v4 writer
+    assert tr.version == F.VERSION == 5  # the v3 fields are still written by the v5 writer
     (fr,) = list(tr.frames())
     tw = fr.towers[0]
     assert (tw["manual_x"], tw["manual_y"], tw["angle"], tw["manual_dirty"]) == (120.5, 33.25, 135.0, 1)

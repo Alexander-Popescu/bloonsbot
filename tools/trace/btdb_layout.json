@@ -651,6 +651,60 @@
    "pattern": "add\\s+rsi, 0x18c"
   },
   {
+   "address": "0x1000ad667",
+   "meaning": "CWeaponFactory::Create: \"MaxMoney\" key string",
+   "name": "weapon.max_money_key",
+   "pattern": "0x100b581ba"
+  },
+  {
+   "address": "0x1000ad67a",
+   "meaning": "CWeaponFactory::Create: ReadIfExists<unsigned int>(\"MaxMoney\") -> CWeapon+0x16c (ctor zeroes +0x164..+0x173 @0x10036c71b)",
+   "name": "weapon.max_money",
+   "pattern": "lea\\s+rsi, \\[r12 \\+ 0x16c\\]"
+  },
+  {
+   "address": "0x10036c714",
+   "meaning": "CWeapon ctor: +0x174 = CCryptVar<unsigned int>(0, \"W_M\")",
+   "name": "weapon.balance_ctor",
+   "pattern": "lea\\s+rdi, \\[rbx \\+ 0x174\\]"
+  },
+  {
+   "address": "0x10036c729",
+   "meaning": "CWeapon ctor: the +0x174 CCryptVar's name \"W_M\"",
+   "name": "weapon.balance_ctor_name",
+   "pattern": "0x100b73893"
+  },
+  {
+   "address": "0x10036e1eb",
+   "meaning": "CWeapon::AddFunds: +0x174 banked balance CCryptVar<uint> += n",
+   "name": "weapon.balance_add",
+   "pattern": "lea\\s+r14, \\[rdi \\+ 0x174\\]"
+  },
+  {
+   "address": "0x10036e205",
+   "meaning": "CWeapon::AddFunds: balance > MaxMoney (+0x16c, unsigned) -> MaxMoney",
+   "name": "weapon.balance_cap",
+   "pattern": "cmp\\s+eax, dword ptr \\[rbx \\+ 0x16c\\]"
+  },
+  {
+   "address": "0x10036e21f",
+   "meaning": "CWeapon::AddFunds: second store of the +0x174 CCryptVar at +0x17c",
+   "name": "weapon.balance_enc1",
+   "pattern": "add\\s+rbx, 0x17c"
+  },
+  {
+   "address": "0x10036e24e",
+   "meaning": "CWeapon::GivePlayerBankedMoney: CGiveMoneyEvent(+0x174) when non-zero, then +0x174 = 0",
+   "name": "weapon.balance_pay",
+   "pattern": "lea\\s+r14, \\[rdi \\+ 0x174\\]"
+  },
+  {
+   "address": "0x10036c9d3",
+   "meaning": "CWeapon::HandleEvent(CRoundStartedEvent): +0x174 = trunc(f32(+0x174) * +0x170), capped at +0x16c",
+   "name": "weapon.balance_interest",
+   "pattern": "lea\\s+r14, \\[rdi \\+ 0x174\\]"
+  },
+  {
    "address": "0x100355791",
    "meaning": "CBloonStore ctor: BloonStoreCap default 10",
    "name": "bloonstore.cap_default",
@@ -1417,6 +1471,9 @@
   "CRayIntersectionTask::FireAt(CBloon*, CVec2, CVec2)": 4299350574,
   "CRayIntersectionTask::Intersects(CVec2, CVec2, CVec2, float)": 4299351646,
   "CTowerManager::UpgradeTower(CBaseTower*, unsigned int, bool, bool, bool)": 4296468238,
+  "CWeapon::AddFunds(unsigned int)": 4298564056,
+  "CWeapon::GivePlayerBankedMoney()": 4298564156,
+  "CWeapon::HandleEvent(CRoundStartedEvent*, bool&)": 4298557876,
   "CWeapon::Process(SGameTime const&)": 4298559448,
   "PowerUseTracker::GetCooldownDuration() const": 4297354124,
   "PowerUseTracker::IsReady()": 4297353886,
@@ -1643,10 +1700,12 @@
   "WEAPON": {
    "AMMO_CAP": 252,
    "AMMO_LEFT": 268,
+   "BALANCE": 372,
    "COOLDOWN": 404,
    "ENABLED": 72,
    "FIRE_DELAY": 400,
    "MANUAL": 247,
+   "MAX_MONEY": 364,
    "MAX_SHOTS": 304,
    "RANGE": 396,
    "SHOTS": 320,
@@ -1679,9 +1738,11 @@
   }
  },
  "strings": {
+  "0x100b581ba": "MaxMoney",
   "0x100b62c6a": "left",
   "0x100b62c6f": "right",
-  "0x100b6799c": "Assets/JSON/LevelDefinitions/"
+  "0x100b6799c": "Assets/JSON/LevelDefinitions/",
+  "0x100b73893": "W_M"
  },
  "vtable_hooks": [
   {

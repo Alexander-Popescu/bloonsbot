@@ -166,6 +166,17 @@ EVIDENCE: list[tuple[str, int, str, str]] = [
     ("weapon.shots", 0x10036DBCF, r"mov\s+r15d, dword ptr \[r14 \+ 0x140\]", "CWeapon+0x140 shots this round"),
     ("weapon.manual", 0x10036D008, r"mov\s+cl, byte ptr \[r14 \+ 0xf7\]", "CWeapon+0xf7 ManuallyFired"),
     ("weapon.range", 0x10042E27B, r"add\s+rsi, 0x18c", "CWeapon+0x18c TargetRange"),
+    # bank (weapon record, version 5): MaxMoney +0x16c (plain uint), InterestMultiplier +0x170 (float), banked balance
+    # +0x174 CCryptVar<unsigned int> "W_M" (enc0 +0x174 / key +0x178, enc1 +0x17c / key +0x180)
+    ("weapon.max_money_key", 0x1000AD667, r"0x100b581ba", "CWeaponFactory::Create: \"MaxMoney\" key string"),
+    ("weapon.max_money", 0x1000AD67A, r"lea\s+rsi, \[r12 \+ 0x16c\]", "CWeaponFactory::Create: ReadIfExists<unsigned int>(\"MaxMoney\") -> CWeapon+0x16c (ctor zeroes +0x164..+0x173 @0x10036c71b)"),
+    ("weapon.balance_ctor", 0x10036C714, r"lea\s+rdi, \[rbx \+ 0x174\]", "CWeapon ctor: +0x174 = CCryptVar<unsigned int>(0, \"W_M\")"),
+    ("weapon.balance_ctor_name", 0x10036C729, r"0x100b73893", "CWeapon ctor: the +0x174 CCryptVar's name \"W_M\""),
+    ("weapon.balance_add", 0x10036E1EB, r"lea\s+r14, \[rdi \+ 0x174\]", "CWeapon::AddFunds: +0x174 banked balance CCryptVar<uint> += n"),
+    ("weapon.balance_cap", 0x10036E205, r"cmp\s+eax, dword ptr \[rbx \+ 0x16c\]", "CWeapon::AddFunds: balance > MaxMoney (+0x16c, unsigned) -> MaxMoney"),
+    ("weapon.balance_enc1", 0x10036E21F, r"add\s+rbx, 0x17c", "CWeapon::AddFunds: second store of the +0x174 CCryptVar at +0x17c"),
+    ("weapon.balance_pay", 0x10036E24E, r"lea\s+r14, \[rdi \+ 0x174\]", "CWeapon::GivePlayerBankedMoney: CGiveMoneyEvent(+0x174) when non-zero, then +0x174 = 0"),
+    ("weapon.balance_interest", 0x10036C9D3, r"lea\s+r14, \[rdi \+ 0x174\]", "CWeapon::HandleEvent(CRoundStartedEvent): +0x174 = trunc(f32(+0x174) * +0x170), capped at +0x16c"),
     ("bloonstore.cap_default", 0x100355791, r"mov\s+dword ptr \[rbx \+ 0x1f8\], 0xa", "CBloonStore ctor: BloonStoreCap default 10"),
     ("bloonstore.cap_read", 0x1000BBC92, r"add\s+rbx, 0x1f8", "CWeaponFactory::ApplyUpgrade reads BloonStoreCap into +0x1f8"),
     # tasks / projectiles
@@ -300,6 +311,8 @@ STRINGS: dict[int, str] = {
     0x100B6799C: "Assets/JSON/LevelDefinitions/",
     0x100B62C6A: "left",
     0x100B62C6F: "right",
+    0x100B581BA: "MaxMoney",
+    0x100B73893: "W_M",
 }
 
 # Pointer tables of strings: name -> (address, expected strings in index order)
@@ -352,6 +365,9 @@ FUNCTIONS: dict[str, int] = {
     "CRayIntersectionTask::Intersects(CVec2, CVec2, CVec2, float)": 0x10042E65E,
     "CBloonStore::CanFire()": 0x100356196,
     "CWeapon::Process(SGameTime const&)": 0x10036CFD8,
+    "CWeapon::AddFunds(unsigned int)": 0x10036E1D8,
+    "CWeapon::GivePlayerBankedMoney()": 0x10036E23C,
+    "CWeapon::HandleEvent(CRoundStartedEvent*, bool&)": 0x10036C9B4,
     "CGame::Init(SGameScreenPacket*)": 0x10021381E,
     "CGame::ResetGame()": 0x100214944,
     "CGame::LoadRules(SGameScreenPacket*)": 0x100214CDA,
@@ -454,7 +470,7 @@ LAYOUT: dict[str, dict[str, int]] = {
     "SLOT": {"WEAPON": 0x8, "ENABLED": 0x10},
     "WEAPON": {"ENABLED": 0x48, "TOWER": 0x58, "STATE": 0x60, "TIMER": 0x68, "TARGET": 0xC8, "MANUAL": 0xF7,
                "AMMO_CAP": 0xFC, "AMMO_LEFT": 0x10C, "MAX_SHOTS": 0x130, "SHOTS": 0x140, "RANGE": 0x18C,
-               "FIRE_DELAY": 0x190, "COOLDOWN": 0x194, "STORE_CAP": 0x1F8},
+               "FIRE_DELAY": 0x190, "COOLDOWN": 0x194, "STORE_CAP": 0x1F8, "MAX_MONEY": 0x16C, "BALANCE": 0x174},
     "WTM": {"TASKS": 0x8},
     "TASK": {"WEAPON": 0xD8, "DEAD": 0xF0, "GSP": 0x170},
     "PROJ": {"POS": 0xB0, "ID": 0x208, "HITS": 0x210, "PIERCE": 0x278, "COLLISION": 0x288, "LIFETIME": 0x2C0,
