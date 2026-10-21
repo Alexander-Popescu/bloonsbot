@@ -291,7 +291,10 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/app.py", "ui/__main__.py", "ui/huma
                       "decision/declog.py",
                       # [C5] the training pool reports match wall time and enforces a run timeout; outcomes never
                       # depend on the clock
-                      "match/pool.py"}
+                      "match/pool.py",
+                      # the batch forker (act-batch) reports forks/s and per-unit wall times; its records are the
+                      # finders' verdicts, equal inline and on the pool (tests/decision/test_batch_forks.py)
+                      "match/forks.py"}
 # the screen I/O layer (bloonsim/screen) is outside the simulation: it times captures and input on the wall clock
 # and seeds numpy RNGs for synthetic test noise; nothing in the simulator imports it
 # the evaluation harness (bloonsim/eval) is outside the simulation too: it stamps reports with the date and commit,

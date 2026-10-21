@@ -16,8 +16,8 @@ engine up to the tick rebuilds the state exactly (the stream replays are digest-
 
 **Sampler** (:func:`sample_positions`): per stream, one replay finds the first tick of every round (``round_starts``,
 stepped in ``step`` ticks); for every *round bucket* ``r`` the stream reaches, ``per_bucket`` ticks are drawn from
-``[start_r, start_{r+1})`` by a ``random.Random(seed, match, r)`` draw (rounded to a decision tick, a multiple of
-6), one position per requested side. Deterministic for a (streams, buckets, seed) triple, independent of workers.
+``[start_r, start_{r+1})`` by a seeded ``numpy.random.SeedSequence([seed, match, r, k])`` draw (rounded to a
+decision tick, a multiple of 6), one position per requested side. Deterministic for a (streams, buckets, seed) triple, independent of workers.
 
 **Replay-to-tick** (:func:`replay_to_tick`): a strict ``Rollout`` over ``new_state(config)``; the stream's actions
 stamped *before* the tick are submitted (an action stamped at the tick is a decision taken at that tick: the
@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import dataclasses
 import pickle
-import random
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Sequence
@@ -243,8 +242,13 @@ def position_id(pos: PositionRecord) -> str:
     return f"{pos.name}:p{pos.side}" + (f":t{pos.tick}" if pos.tick is not None else "")
 
 
-def _draw(seed: int, match: int, rnd: int, k: int) -> random.Random:
-    return random.Random(f"{int(seed)}:{int(match)}:{int(rnd)}:{int(k)}")
+def _draw(seed: int, match: int, rnd: int, k: int, slots: int) -> int:
+    """One integer in ``[0, slots)`` from the seeded sequence ``(seed, match, round, k)``: the same draw in every
+    process and on every worker count (the harness seeds its jitter the same way; the `random` module is not used in
+    simulation code, `tests/conformance/test_registries.py`)."""
+    from numpy.random import PCG64, Generator, SeedSequence
+
+    return int(Generator(PCG64(SeedSequence([int(seed), int(match), int(rnd), int(k)]))).integers(int(slots)))
 
 
 def sample_positions(streams: Sequence[Stream], *, buckets: Iterable[int] = range(5, 31), per_bucket: int = 1,
@@ -279,7 +283,7 @@ def sample_positions(streams: Sequence[Stream], *, buckets: Iterable[int] = rang
                 lo = start
             slots = max(1, (hi - lo) // DECISION_TICKS + 1)
             for k in range(max(1, int(per_bucket))):
-                t = lo + _draw(seed, i, rnd, k).randrange(slots) * DECISION_TICKS
+                t = lo + _draw(seed, i, rnd, k, slots) * DECISION_TICKS
                 t = min(max(lo, t), hi)
                 for side in sides:
                     out.append(PositionRecord(kind="match", map=s.map_name, side=int(side),
