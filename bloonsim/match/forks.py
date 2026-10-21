@@ -31,9 +31,13 @@ trigger, the reaction catalogue's sets ``none`` / ``joint`` (the monotone reacti
 ``singles``; phase 1 the no-rush baseline, phase 2 every (plan, set) job with the baseline's M1 allowance (the
 natural leaks before the plan's horizon ends), as ``find_vulnerabilities`` builds them, at start offset 0.
 
-**Scheduling.** Units are consumed in order; ``window`` units (default 2 x workers) are opened ahead of the consumer
-and their phase-1 batches queued at the back of the pool's queue, so the workers stay busy while the consumer waits
-on the head unit; a later phase goes to the front. Every batch carries one base; workers keep the last 6 bases.
+**Scheduling.** An event loop keeps ``window`` units (default 2 x workers) with work in flight: a unit's first phase
+is queued at the back of the pool's queue when it is opened, any unit whose phase has arrived is advanced at once
+and its next phase queued at the front (so the later phases of older units run ahead of the first phases of younger
+ones, and the phases of many units overlap on the workers), records are emitted in unit order from the head, and
+the loop blocks only when nothing can move. (A first version advanced only the head unit and reached 9 % worker
+utilisation: one phase-2 batch at a time on one worker; DESIGN "Batch forker and positions".) Every batch carries
+one base; workers keep the last 6 bases.
 """
 
 from __future__ import annotations
@@ -609,14 +613,28 @@ def iter_forks(pairs: Iterable[tuple[PositionRecord, Any]], specs: Sequence[Any]
         u.sess = u.forker.session()
         submit(u, front=False)
 
+    def ready(u: _Unit) -> bool:
+        """Every job of the unit's current phase has a record (an in-process session computes on demand)."""
+        done = getattr(u.sess, "done", None)
+        return done is None or all(j.key in done for j in u.jobs)
+
+    def advance(u: _Unit) -> None:
+        """Consume the phase's records and queue the next phase (ahead of the younger units' first phases)."""
+        recs = [u.sess.result(j) for j in u.jobs]
+        st.forks += len(recs)
+        st.ticks += sum(int(r.ticks) + int(getattr(r, "sub_ticks", 0)) for r in recs)
+        u.jobs = u.step(recs)
+        if u.jobs:
+            submit(u, front=True)
+
+    def wait() -> None:
+        pump = getattr(executor, "_pump", None)
+        if pump is not None:
+            pump(block=True)
+
     def finish(u: _Unit) -> tuple[_Unit, list[ForkRecord]]:
-        while u.jobs:
-            recs = [u.sess.result(j) for j in u.jobs]
-            st.forks += len(recs)
-            st.ticks += sum(int(r.ticks) + int(getattr(r, "sub_ticks", 0)) for r in recs)
-            u.jobs = u.step(recs)
-            if u.jobs:
-                submit(u, front=True)
+        while u.jobs:  # (an in-process unit: synchronous)
+            advance(u)
         if state_hash is not None:
             k = id(u.ms)
             if k not in hashes:
@@ -641,13 +659,30 @@ def iter_forks(pairs: Iterable[tuple[PositionRecord, Any]], specs: Sequence[Any]
             st.by_round[r] = st.by_round.get(r, 0) + 1
         return u, recs_out
 
-    for u in _units(_count(pairs, st), specs, gd, executor):
-        open_unit(u)
-        inflight.append(u)
-        while len(inflight) > win:
+    # the event loop: keep ``win`` units with work in flight, advance any unit whose phase has arrived (so the phases
+    # of different units overlap on the workers), emit in order from the head; block only when nothing can move
+    units = _units(_count(pairs, st), specs, gd, executor)
+    exhausted = False
+    while True:
+        while not exhausted and sum(1 for u in inflight if u.jobs) < win and len(inflight) < 4 * win:
+            u = next(units, None)
+            if u is None:
+                exhausted = True
+                break
+            open_unit(u)
+            inflight.append(u)
+        if not inflight:
+            break
+        moved = False
+        for u in list(inflight):
+            if u.jobs and ready(u):
+                advance(u)
+                moved = True
+        while inflight and not inflight[0].jobs:
             yield finish(inflight.popleft())
-    while inflight:
-        yield finish(inflight.popleft())
+            moved = True
+        if not moved:
+            wait()
     st.wall_s = time.perf_counter() - t0
 
 
