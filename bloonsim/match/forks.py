@@ -161,13 +161,14 @@ class _Unit:
     kind = ""
 
     def __init__(self, pos: PositionRecord, ms: "MatchState", spec: Any, level: Any, gd: "GameData",
-                 executor: Any) -> None:
+                 executor: Any, behaviour: Any) -> None:
         self.pos = pos
         self.ms = ms
         self.spec = spec
         self.level = level
         self.gd = gd
         self.executor = executor
+        self.behaviour = behaviour  # the Behaviour whose plan_prior orders the lattices and whose hash is stamped
         self.me = int(pos.side)
         self.items: list[_Item] = []
         self.pending: list[_Item] = []  # the items whose records the next ``step`` receives, in job order
@@ -240,7 +241,8 @@ class _KillUnit(_Unit):
                         executor=self.executor, reaction_delay=int(spec.reaction_delay), places=bool(spec.places),
                         defender_forks=dforks)
         self.forker = kf
-        lat = lattice_for_state(ms, me, self.gd, cash=self.cash, **dict(spec.lattice))
+        lat = lattice_for_state(ms, me, self.gd, cash=self.cash, prior=self.behaviour.plan_prior,
+                                **dict(spec.lattice))
         self.plans = list(lat.plans(int(spec.max_plans)))
         new: list[_Item] = []
         if spec.baseline:
@@ -387,7 +389,7 @@ class _VulnUnit(_Unit):
         vf.set_eco_stream(eco_stream(pol, ms, me, gd))
         self.forker = vf
         self.plans = list(opponent_plans(ms, me, gd, cash=self.cash, max_plans=int(spec.max_plans),
-                                         **dict(spec.opponent)))
+                                         prior=self.behaviour.plan_prior, **dict(spec.opponent)))
         cat_all = reaction_catalogue(vf._ms, gd, me, pol.cfg)
         self.catalogue = [r for r in cat_all if not r.reserved]
         vf.lethal_check = len(self.catalogue) < len(cat_all)
@@ -529,14 +531,14 @@ class _VulnUnit(_Unit):
 
 
 def _units(pairs: Iterable[tuple[PositionRecord, Any]], specs: Sequence[Any], gd: "GameData",
-           executor: Any) -> Iterator[_Unit]:
+           executor: Any, behaviour: Any) -> Iterator[_Unit]:
     for pos, ms in pairs:
         if ms is None:
             continue
         for spec in specs:
             cls = _KillUnit if spec.kind == "kill" else _VulnUnit
             for level in spec.levels:
-                yield cls(pos, ms, spec, level, gd, executor)
+                yield cls(pos, ms, spec, level, gd, executor, behaviour)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -573,10 +575,20 @@ class BatchStats:
         return d
 
 
-def _versions(specs: Sequence[Any], behaviour_hash: str | None) -> dict[str, Any]:
-    return {"behaviour_hash": behaviour_hash, "compute_hash": sha([spec_dict(s) for s in specs]),
-            "opponent_model_hash": opponent_model_hash(), "engine": engine_stamp(),
-            "code_commit": git_ref("HEAD", short=True), "schema": SCHEMA}
+def _behaviour(behaviour: Any) -> Any:
+    """The ``Behaviour`` the run labels with: None = the default file, a name / path, or the object (as the in-match
+    player resolves its own; ``decision.behaviour.behaviour_source``)."""
+    from bloonsim.decision.behaviour import behaviour_source
+
+    return behaviour_source(behaviour)
+
+
+def _versions(specs: Sequence[Any], behaviour: Any) -> dict[str, Any]:
+    """The version group of every record: the behaviour's hash as the in-match finders stamp it
+    (``declog.versions(behaviour=)``), the specs' hash as ``compute_hash``, the opponent model, engine, commit."""
+    return {"behaviour_hash": str(behaviour.hash), "behaviour": str(behaviour.name),
+            "compute_hash": sha([spec_dict(s) for s in specs]), "opponent_model_hash": opponent_model_hash(),
+            "engine": engine_stamp(), "code_commit": git_ref("HEAD", short=True), "schema": SCHEMA}
 
 
 def _loadavg() -> tuple[float, float, float]:
@@ -588,13 +600,15 @@ def _loadavg() -> tuple[float, float, float]:
 
 def iter_forks(pairs: Iterable[tuple[PositionRecord, Any]], specs: Sequence[Any], *, executor: Any, gd: "GameData",
                batch: int = BATCH_MAX, window: int | None = None, stats: BatchStats | None = None,
-               behaviour_hash: str | None = None) -> Iterator[tuple[_Unit, list[ForkRecord]]]:
+               behaviour: Any = None) -> Iterator[tuple[_Unit, list[ForkRecord]]]:
     """The units of ``pairs`` x ``specs`` labelled on ``executor`` (module docstring "Scheduling"), yielding each
-    unit with its records as it completes, in order."""
+    unit with its records as it completes, in order. ``behaviour``: None = the default behaviour (its ``plan_prior``
+    orders the lattices, its ``hash`` is stamped), a name / path or a ``Behaviour``."""
     st = stats if stats is not None else BatchStats()
     workers = int(getattr(executor, "workers", 0) or 0)
     win = max(1, int(window if window is not None else max(1, 2 * workers)))
-    versions = _versions(specs, behaviour_hash)
+    b = _behaviour(behaviour)
+    versions = _versions(specs, b)
     try:
         from bloonsim.fast import state_hash
     except Exception:  # noqa: BLE001
@@ -661,7 +675,7 @@ def iter_forks(pairs: Iterable[tuple[PositionRecord, Any]], specs: Sequence[Any]
 
     # the event loop: keep ``win`` units with work in flight, advance any unit whose phase has arrived (so the phases
     # of different units overlap on the workers), emit in order from the head; block only when nothing can move
-    units = _units(_count(pairs, st), specs, gd, executor)
+    units = _units(_count(pairs, st), specs, gd, executor, b)
     exhausted = False
     while True:
         while not exhausted and sum(1 for u in inflight if u.jobs) < win and len(inflight) < 4 * win:
@@ -698,14 +712,16 @@ def run_forks(positions: Sequence[PositionRecord], specs: Sequence[Any], workers
               gd: "GameData | None" = None, streams: Sequence[Any] | None = None,
               states: Iterable[tuple[PositionRecord, Any]] | None = None, out: str | Path | None = None,
               sink: Any = None, executor: Any = None, window: int | None = None, replay_workers: int | None = None,
-              behaviour_hash: str | None = None, progress: Any = None) -> BatchStats:
+              behaviour: Any = None, progress: Any = None) -> BatchStats:
     """Label ``positions`` with ``specs`` on ``workers`` fork workers (0 = in-process) in batches of ``batch`` jobs,
     writing ``ForkRecord`` JSONL to ``out`` (``.gz`` compressed) or to ``sink`` (a ``declog`` sink; e.g.
     ``MemorySink``). The states come from ``states`` (``(position, MatchState)`` pairs, e.g. planted boards) or are
     replayed from ``streams`` (:func:`bloonsim.decision.positions.replay_positions`, on ``replay_workers`` processes,
     default = ``workers``). ``executor``: a ready executor (else a ``ForkPool`` / ``InProcessExecutor`` is made and
     closed here). The file starts with a ``header`` (versions, specs, counts) and ends with a ``summary`` (the
-    :class:`BatchStats`). ``progress``: ``fn(stats)`` after every unit."""
+    :class:`BatchStats`). ``behaviour``: the ``Behaviour`` (None = the default file; a name / path; the object) whose
+    ``plan_prior`` orders every lattice and whose ``hash`` every record carries, as the in-match finders'
+    records do. ``progress``: ``fn(stats)`` after every unit."""
     from bloonsim.analysis._core import get_gd
     from bloonsim.decision.forkpool import ForkPool, InProcessExecutor
     from bloonsim.decision.positions import replay_positions
@@ -727,14 +743,16 @@ def run_forks(positions: Sequence[PositionRecord], specs: Sequence[Any], workers
         pairs = states
     if sink is None:
         sink = JsonlWriter(out) if out is not None else MemorySink()
-    versions = _versions(specs, behaviour_hash)
+    b = _behaviour(behaviour)
+    versions = _versions(specs, b)
     sink.write({"type": "header", "schema": SCHEMA, "versions": versions, "volatile": True,
+                "behaviour": b.describe(),
                 "batch": {"specs": [spec_dict(s) for s in specs], "workers": int(workers), "batch": int(batch),
                           "positions": len(positions)}})
     t0 = time.perf_counter()
     try:
         for _u, recs in iter_forks(pairs, specs, executor=ex, gd=gd, batch=batch, window=window, stats=st,
-                                   behaviour_hash=behaviour_hash):
+                                   behaviour=b):
             for fr in recs:
                 sink.write(fr.to_dict())
             if progress is not None:

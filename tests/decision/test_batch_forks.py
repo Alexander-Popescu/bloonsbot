@@ -167,9 +167,15 @@ def test_two_positions_four_plans_two_sets_inline_equals_pool_equals_finders(gd,
     assert st0.forks == st3.forks == len(a) and st0.units == st3.units == 4 and st0.skipped == 0
     print(f"batch forker: {st0.forks} forks, inline {w0:.2f} s ({st0.forks / w0:.1f} forks/s), 3 workers "
           f"{w3:.2f} s ({st3.forks / w3:.1f} forks/s), batch 5")
-    # the file form: header, forks, summary; every record validates against declog
+    # the file form: header, forks, summary; every record validates against declog and carries the behaviour hash
+    # the in-match finders stamp (the default behaviour when none is given)
+    from bloonsim.decision.behaviour import load_behaviour
+
+    bh = load_behaviour("default").hash
     types = [r["type"] for r in inline.records]
     assert types[0] == "header" and types[-1] == "summary" and set(types[1:-1]) == {"fork"}
+    assert inline.records[0]["versions"]["behaviour_hash"] == bh and inline.records[0]["behaviour"]["hash"] == bh
+    assert all(r["versions"]["behaviour_hash"] == bh for r in inline.by_type("fork"))
     for r in inline.by_type("fork"):
         fr = ForkRecord.from_dict(r)
         assert fr.to_dict() == r and canonical_json(r)

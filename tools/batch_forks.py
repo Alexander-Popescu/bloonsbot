@@ -151,7 +151,7 @@ def cmd_label(a: argparse.Namespace) -> int:
 
     t0 = time.perf_counter()
     st = run_forks(positions, specs, workers=a.workers, batch=a.batch, gd=gd, streams=streams, out=a.out,
-                   window=a.window, progress=progress)
+                   window=a.window, progress=progress, behaviour=a.behaviour)
     d = st.as_dict()
     print(f"  {st.forks} forks on {st.units} units of {st.positions} positions in {st.wall_s:.1f} s = "
           f"{st.forks_per_s:.1f} forks/s ({st.ticks / max(1e-9, st.wall_s):.0f} sim ticks/s); first record after "
@@ -186,7 +186,7 @@ def cmd_bench(a: argparse.Namespace) -> int:
     specs = _specs(a)
     t0 = time.perf_counter()
     st = run_forks(pos, specs, workers=a.workers, batch=a.batch, gd=gd, streams=streams, out=a.out,
-                   window=a.window)
+                   window=a.window, behaviour=a.behaviour)
     print(f"  {st.forks} forks in {st.wall_s:.1f} s = {st.forks_per_s:.1f} forks/s (first record after "
           f"{st.first_fork_s:.1f} s; {st.ticks / max(1e-9, st.wall_s):.0f} sim ticks/s); pool {st.pool}; load "
           f"{st.loadavg_before} -> {st.loadavg_after}; verdicts {st.by_verdict}", flush=True)
@@ -211,6 +211,7 @@ def _common_label(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--summary", default=None)
     ap.add_argument("--n", type=int, default=0)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--behaviour", default=None, help="behaviour name / path (default: decision/behaviours/default)")
 
 
 def _common_sample(ap: argparse.ArgumentParser) -> None:
