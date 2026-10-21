@@ -45,10 +45,10 @@ class PENDING:
         return f"pending recording: {self.session} (see {PLAN})"
 
 
-_S = PENDING(
-    "session S (Sandbox, park: farm / bank rounds with one withdrawal, RHS on camo, Lightning Bolts / Juggerlanche, "
-    "Engineer sentries + sell, Heli pursuit on regrow, track placement, 24+ towers; audit items R1-R8, T8)"
-)
+# session S recorded 2026-10-21 (recorder v5, 16 381 ticks, rounds started by hand up to 4, farms, Engineer sentries
+# + sell, Heli, Dart; Lightning Bolts x2, Juggerlanche x2, Glue Storm, camo and regrow bloons; Sandbox keeps every
+# power's `uses` at 0, so activations are read from the cooldown timers, not the counter)
+_S = "validation/btdb_20261021_120854_park_Sandbox_m1.btrace"
 
 TRACES: dict[str, str | PENDING] = {
     # Training (offline). 1: Training + Assault + Tutorial, aborted before round 1; 2: Training + Defense/Practice
