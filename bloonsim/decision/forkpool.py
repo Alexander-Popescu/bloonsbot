@@ -38,6 +38,13 @@ finders' thinks launched in one ``act``; the order follows ``SearchConfig.fork_p
 Transfer: the base is the forker's state (``Rollout.state``, i.e. the prepared fork template plus anything submitted
 to the base) and its scalar attributes, pickled once per think (GameData replaced by a persistent id) and sent to a
 worker with its first job of that think; workers keep the last :data:`BASES_KEPT` bases.
+
+**Batched messages** (:class:`ForkBatch`; the batch forker of ``bloonsim/match/forks.py``, branch ``act-batch``):
+``session.prefetch_batches(jobs, batch=48)`` / ``session.results_batched(jobs)`` send up to 48 jobs of one base in
+one ``("batch", seq, key, blob)`` message; the worker runs each through :func:`run_job` and answers
+``("batch", seq, [("ok", rec, fork_s) | ("fail", kind, message, detail), ...])``; the parent files every record under
+its job's key, so ``result(job)`` reads it as a single job's. Batches are never speculative, never followed up and
+never consumed by the finders' thinks, whose per-job path is unchanged.
 """
 
 from __future__ import annotations
@@ -102,6 +109,25 @@ class ForkJob:
         pk = None if p is None else (p.key, p.purchase_ticks, p.boost_tick)
         return (self.kind, pk, self.reactions, self.leak_hint, self.set_key, self.end_tick, self.allowance,
                 self.escalation)
+
+
+#: jobs per batched worker message (``ForkBatch``; the batch forker's default, ``match/forks.py``)
+BATCH_MAX = 48
+
+
+@dataclass(frozen=True, slots=True)
+class ForkBatch:
+    """Up to :data:`BATCH_MAX` jobs of one base in one worker message (the batch forker, ``bloonsim/match/forks.py``;
+    DESIGN "Batch forker and positions"): amortises the base transfer and the pipe round trip over the batch. The
+    worker runs every job through :func:`run_job`, exactly as a single job, and answers with one record per job;
+    the parent files each record under its job's key, so ``session.result(job)`` reads it as it reads a single
+    one. Batches are never speculative and never followed up."""
+
+    jobs: tuple[ForkJob, ...]
+
+    @property
+    def key(self) -> tuple:
+        return ("batch",) + tuple(j.key for j in self.jobs)
 
 
 def escalated_job(job: ForkJob, forker: Any, factor: float) -> ForkJob:
@@ -256,6 +282,13 @@ class _InProcessSession:
     def results(self, jobs: Sequence[ForkJob]) -> list[Any]:
         return [self.result(j) for j in jobs]
 
+    def prefetch_batches(self, jobs: Sequence[ForkJob], batch: int = BATCH_MAX, *,
+                         front: bool = False) -> None:  # noqa: ARG002 - nothing to overlap with
+        return None
+
+    def results_batched(self, jobs: Sequence[ForkJob], batch: int = BATCH_MAX) -> list[Any]:  # noqa: ARG002
+        return self.results(jobs)
+
     def close(self) -> None:
         return None
 
@@ -323,17 +356,40 @@ def _worker_main(conn: Any, fingerprint: str | None) -> None:
             _, seq, key, jblob = msg
             t0 = time.perf_counter()
             try:
-                f = bases.get(key)
-                if f is None:
-                    raise RuntimeError(f"worker has no base {key}")
-                if isinstance(f, tuple):
-                    raise RuntimeError(f"base {key} failed to load: {f[1]}\n{f[2]}")
+                f = _base_of(bases, key)
                 job = loads(jblob, gd)
                 rec = run_job(f, job)
                 out: tuple = ("ok", seq, rec, time.perf_counter() - t0)
             except BaseException as e:  # noqa: BLE001 - every failure goes back to the parent
                 out = ("fail", seq, "error", f"{type(e).__name__}: {e}", traceback.format_exc())
             conn.send(out)
+            continue
+        if tag == "batch":  # a ForkBatch: one record per job, each through run_job as a single job would be
+            _, seq, key, bblob = msg
+            try:
+                f = _base_of(bases, key)
+                jobs = loads(bblob, gd)
+            except BaseException as e:  # noqa: BLE001 - the whole batch fails
+                conn.send(("fail", seq, "error", f"{type(e).__name__}: {e}", traceback.format_exc()))
+                continue
+            results: list[tuple] = []
+            for job in jobs:
+                t0 = time.perf_counter()
+                try:
+                    rec = run_job(f, job)
+                    results.append(("ok", rec, time.perf_counter() - t0))
+                except BaseException as e:  # noqa: BLE001 - this job fails, the rest of the batch runs
+                    results.append(("fail", "error", f"{type(e).__name__}: {e}", traceback.format_exc()))
+            conn.send(("batch", seq, results))
+
+
+def _base_of(bases: "OrderedDict[int, Any]", key: int) -> Any:
+    f = bases.get(key)
+    if f is None:
+        raise RuntimeError(f"worker has no base {key}")
+    if isinstance(f, tuple):
+        raise RuntimeError(f"base {key} failed to load: {f[1]}\n{f[2]}")
+    return f
 
 
 @dataclass(slots=True)
@@ -356,6 +412,7 @@ class _PoolSession:
         self.lookahead = pool.lookahead
         self._blob: bytes | None = None
         self.done: dict[tuple, tuple] = {}  # job key -> ("ok", rec) | ("fail", kind, message, detail)
+        self.walls: dict[tuple, float] = {}  # job key -> the fork's wall seconds inside the worker (reporting)
         self.wanted: set[tuple] = set()  # every key queued, running or done
         self.spec_open = 0  # speculative jobs queued or running
         self.consumed: set[tuple] = set()
@@ -409,6 +466,28 @@ class _PoolSession:
         for j in jobs:
             self.pool._enqueue(self, j, speculative=False, front=False)
         self.pool._pump(block=False)
+
+    def prefetch_batches(self, jobs: Sequence[ForkJob], batch: int = BATCH_MAX, *, front: bool = False) -> None:
+        """Queue ``jobs`` as :class:`ForkBatch` messages of up to ``batch`` jobs each (jobs already queued, running
+        or done are left out), at the back of the queue (``front``: ahead of everything queued). Nothing is waited
+        for: ``result(job)`` reads each record when it is needed."""
+        n = max(1, int(batch))
+        fresh: list[ForkJob] = []
+        seen: set[tuple] = set()
+        for j in jobs:
+            k = j.key
+            if k in self.wanted or k in seen:
+                continue
+            seen.add(k)
+            fresh.append(j)
+        for i in range(0, len(fresh), n):
+            self.pool._enqueue_batch(self, ForkBatch(tuple(fresh[i:i + n])), front=front)
+        self.pool._pump(block=False)
+
+    def results_batched(self, jobs: Sequence[ForkJob], batch: int = BATCH_MAX) -> list[Any]:
+        """Records of ``jobs`` run as batched messages, in the given order (the batch forker's blocking call)."""
+        self.prefetch_batches(jobs, batch)
+        return [self.result(j) for j in jobs]
 
     def close(self) -> None:
         if not self.closed:
@@ -523,6 +602,17 @@ class ForkPool:
         else:
             self._queue.append((s, job, False))
 
+    def _enqueue_batch(self, s: _PoolSession, b: ForkBatch, *, front: bool) -> None:
+        """Queue a batch (never speculative); every job of it counts as wanted."""
+        if not b.jobs:
+            return
+        for j in b.jobs:
+            s.wanted.add(j.key)
+        if front:
+            self._queue.appendleft((s, b, False))
+        else:
+            self._queue.append((s, b, False))
+
     def _dispatch(self) -> None:
         idle = [w for w in self._w if w.busy is None]
         while idle and self._queue:
@@ -544,11 +634,14 @@ class ForkPool:
                 else:
                     w.bases.move_to_end(s.key)
                 self._seq += 1
-                w.conn.send(("job", self._seq, s.key, dumps(job, self.gd)))
+                if isinstance(job, ForkBatch):
+                    w.conn.send(("batch", self._seq, s.key, dumps(job.jobs, self.gd)))
+                else:
+                    w.conn.send(("job", self._seq, s.key, dumps(job, self.gd)))
             except (OSError, ValueError) as e:
                 self._crash(f"worker {w.pid} unreachable ({type(e).__name__}: {e})")
             w.busy = (self._seq, s, job, spec)
-            self.stats.jobs += 1
+            self.stats.jobs += len(job.jobs) if isinstance(job, ForkBatch) else 1
 
     def _pump(self, block: bool) -> None:
         """Dispatch queued jobs to idle workers and collect finished ones (waits for one when ``block``)."""
@@ -580,15 +673,28 @@ class ForkPool:
                     s.spec_open -= 1
                 if s.closed:
                     self.stats.speculative_wasted += 1
-                if msg[0] == "ok":
+                if msg[0] == "batch":  # one result per job of the batch, in the batch's order
+                    for j, r in zip(job.jobs, msg[2]):
+                        if r[0] == "ok":
+                            self.stats.ticks += int(r[1].ticks)
+                            self.stats.fork_s += float(r[2])
+                            if not s.closed:
+                                s.done[j.key] = ("ok", r[1])
+                                s.walls[j.key] = float(r[2])
+                        elif not s.closed:
+                            s.done[j.key] = ("fail", r[1], r[2], r[3])
+                elif msg[0] == "ok":
                     rec, fork_s = msg[2], msg[3]
                     self.stats.ticks += int(rec.ticks)
                     self.stats.fork_s += float(fork_s)
                     if not s.closed:
                         s.done[job.key] = ("ok", rec)
+                        s.walls[job.key] = float(fork_s)
                         self._follow(s, job, rec)
                 elif not s.closed:
-                    s.done[job.key] = ("fail", msg[2], msg[3], msg[4])
+                    fail = ("fail", msg[2], msg[3], msg[4])
+                    for j in (job.jobs if isinstance(job, ForkBatch) else (job,)):
+                        s.done[j.key] = fail
         self._dispatch()
 
     def _follow(self, s: _PoolSession, job: ForkJob, rec: Any) -> None:
@@ -785,6 +891,7 @@ def think_order(priority: str, *, kill_hot: bool, at_risk: bool, rush_event: boo
     return ("threat", "kill")
 
 
-__all__ = ["BASES_KEPT", "CycleBudget", "ERROR_KINDS", "ForkJob", "ForkPool", "ForkPoolError", "InProcessExecutor",
-           "PRIORITIES", "PoolStats", "escalated_job", "executor_for", "forker_from_spec", "forker_spec",
-           "resolve_executor", "run_job", "set_default", "shared_pool", "think_order"]
+__all__ = ["BASES_KEPT", "BATCH_MAX", "CycleBudget", "ERROR_KINDS", "ForkBatch", "ForkJob", "ForkPool",
+           "ForkPoolError", "InProcessExecutor", "PRIORITIES", "PoolStats", "escalated_job", "executor_for",
+           "forker_from_spec", "forker_spec", "resolve_executor", "run_job", "set_default", "shared_pool",
+           "think_order"]

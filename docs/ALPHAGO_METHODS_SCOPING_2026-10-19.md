@@ -366,8 +366,8 @@ branch in its own worktree; Fable designs and reviews.
 |---|---|---|---|---|
 | Decision log (option rows with gating verdict, outcome at termination, JSONL per game via `MatchOutcome.reports`) | no (in-memory `spend_trace`, `kill_trace` capped at 4 000) | 0 | 300-400 / 2 | `train-log` |
 | Fork-log format `ForkRecord` (position id, role, plan key, reaction set, verdict, lives, leak tick, pruned / escalated flags, model version) | no | 0, 2 | 300-400 / 2 | `train-log` |
-| Position dataset (map, side, `MatchJob` action stream, tick; replay-to-tick on the pool; sampler by round bucket) | partly (`MatchJob.record_actions`, `replay_job`) | 0 | 250-350 / 2 | `train-positions` |
-| Pool-level batch forker `run_forks(positions, lattice spec, reaction sets)` with the exhaustive option | no (`ForkPool` is per think) | 0, 2 | 300-400 / 2-3 | `train-positions` |
+| Position dataset (map, side, `MatchJob` action stream, tick; replay-to-tick on the pool; sampler by round bucket) | **done 2026-10-21** (branch `act-batch`: `bloonsim/decision/positions.py`, `tools/batch_forks.py record / sample`; DESIGN "Batch forker and positions") | 0 | 250-350 / 2 | `act-batch` (was `train-positions`) |
+| Pool-level batch forker `run_forks(positions, lattice spec, reaction sets)` with the exhaustive option | **done 2026-10-21** (branch `act-batch`: `bloonsim/match/forks.py` `run_forks` with `KillSpec` / `VulnSpec`, `forkpool.ForkBatch`, `tools/batch_forks.py label --exhaustive`; records == the in-match finders' on planted positions, TBD_ALPHAGO) | 0, 2 | 300-400 / 2-3 | `act-batch` (was `train-positions`) |
 | Champion registry `champions.json` (id -> commit, presets, hashes of plans / bounds / tables / weights) | no | 0, 4 | 150-200 / 1 | `train-registry` |
 | Banking / trigger / 10x `br`; decision opponents in `planner.play_trajectory`; exploiter search runner | partly (`br`, `exploiters.json`, `mutate`) | 1 | 500-700 / 3-4 | `train-exploiters` |
 | Counter table builder, format, lookup, three consumer hooks | no | 2 | 400-500 / 3 | `train-counter` |

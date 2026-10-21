@@ -1589,6 +1589,85 @@ is measured on a repeated observation with every cache warm, so it is the floor 
 on these boards (with both players' cash raised to 2000 the kill gate always found a plan not known to fail); its
 cost is a KILL with `kill_curve_forks` 4 forks.
 
+### Batch forker and positions (2026-10-21, branch `act-batch`)
+
+`docs/ACTION_SPACE_SCOPING_2026-10-19.md` §3 "Batch forker" / §4 `act-batch` / §5 fifth goal;
+`docs/ALPHAGO_METHODS_SCOPING_2026-10-19.md` §2 data rates, §4 "Position dataset" and "Pool-level batch forker"
+(training stage 0). Stored positions are labelled at pool scale with the same forks, the same `declog.ForkRecord`
+schema and the same verdict semantics as play. Three modules:
+
+**Protocol** (`decision/forkpool.py`, `ForkBatch`): a session gains `prefetch_batches(jobs, batch=48, front=False)`
+and `results_batched(jobs, batch=48)`. Up to `batch` jobs of one base go to a worker in one `("batch", seq, key,
+blob)` message; the worker runs each through `run_job` (the one code path of every fork) and answers `("batch", seq,
+[("ok", record, fork_s) | ("fail", kind, message, detail), ...])`; the parent files every record under its job's key,
+so `result(job)` reads it exactly as a single job's record (a failing job inside a batch raises `ForkPoolError` when
+that job is consumed; the other jobs of the batch answer). Batches are never speculative, never followed up and
+queue at the back (or the front, for a unit's later phase); the per-job path of the finders' thinks is untouched
+(same messages, same consumption counting, same determinism on any worker count; `tests/decision/test_forkpool.py`
+unchanged). What the batch amortises: the base transfer (40-53 KB, 1.5-2 ms each way) and the pipe round trip, once
+per 48 forks instead of once per fork; what it does not change: a record is a pure function of (base, job).
+
+**Positions** (`decision/positions.py`): a position is a `PositionRecord(kind="match")` = a recorded match (the
+`MatchJob` config and the action stream `pool.run_matches` records with `record_actions=True`) plus a tick; the
+records are JSONL (`<set>.positions.jsonl`), the streams a pickle next to them (`<set>.streams.pkl`; the `Action`
+dataclasses as they are). `record_streams(jobs, workers)` plays the matches on the match pool; `sample_positions`
+(the sampler by round bucket) replays each stream once per `ROUND_STEP` 30 ticks to find every round's first tick,
+then draws `per_bucket` decision ticks (multiples of 6) per (stream, round) from a `random.Random(seed, match,
+round, k)` draw inside `[start_r, start_{r+1} - step)`, one record per requested side: deterministic for (streams,
+buckets, seed), independent of workers; the round a match ended in has positions only when it lasted at least one
+step. `replay_to_tick` rebuilds the state: a strict `Rollout` over `new_state(config)`, the stream's actions stamped
+*before* the tick submitted (an action stamped at the tick is a decision taken at it: the position is the state
+before anyone acts at it), stepped to the tick, exported once (`clone_state(drop_events=True)`); a stream that ended
+earlier gives None (the position is skipped and counted). `replay_positions` does it on a spawn pool (the match
+pool's worker initialiser), one job per match exporting every wanted tick of it, a window of matches ahead of the
+consumer; the pooled states hash-equal the inline ones (tested).
+
+**Forker** (`match/forks.py`, `run_forks(positions, specs, workers=16, batch=48, streams= | states=, out= | sink=)`):
+every (position, spec, cash level) is a *unit* that builds the in-match finder's forker and jobs and runs them in
+phases on the executor. `KillSpec` (the position's side attacks): per level (`"cash"` = the attacker's cash in the
+position, or fixed cash such as 1 000 / 2 000 / 4 000) the lattice's first `max_plans` plans at that cash and a
+`KillFinder` on the opponent's field with `attacker_cash` at the level (`find_kill`'s direct defender model:
+`REACTIONS` without `income`, delay 0); phase 1 = the no-rush baseline plus every no-reaction fork; phase 2 = the
+reaction sets `joint` (every `robust_sets` entry: "all", then the income model without the eco sell when it applies),
+`single` (the first available reaction) or `singles` (each), each with the no-reaction fork's leak tick as the Red
+Hot Spikes hint, for the plans phase 1 judged a kill (`sets_when="kill"`, the finder's rule) or for all
+(`"always"`); the frozen-defender cap applies (a kill whose death comes at or after the baseline's first natural leak
+is recorded `unresolved`, `answer.raw_verdict` keeps the fork's verdict). `VulnSpec` (the opponent attacks the side):
+`opponent_plans` at the level (their cash in the position or fixed), a `VulnForker` with the opponent's eco stream
+and the finder's trigger (RBE gate = `max(min_rbe, gate_frac x smallest plan RBE)`, the power gate when the policy
+has it), the catalogue's sets `none` / `joint` (the monotone reactions together) / `single` / `singles`; phase 1 the
+no-rush baseline, phase 2 every (plan, set) job with the baseline's M1 allowance (natural leaks before the plan's
+horizon ends), as `find_vulnerabilities` builds them, at start offset 0 (`sets_when="broken"` forks the sets only
+where the no-reaction fork does not hold). Units are consumed in order; `window` units (default 2 x workers) are
+opened ahead, their phase-1 batches at the back of the queue, a later phase at the front, so the workers stay busy
+while the consumer waits on the head unit. Output: a `header` (versions: `compute_hash` = the specs' hash,
+`opponent_model_hash`, engine, commit; the specs), one `ForkRecord` per fork (`ids.role` "batch", `position_id`
+`match:<i>:<round>:p<side>:t<tick>`, `query_id` `batch:<kind>:<level>@<position_id>`; `question` with the plan
+fields, `reaction_set` / `set_name`, `level`, `leak_hint` / `allowance`, `end_tick`, the defender model; `answer` with
+the fork's fields, `raw_verdict`, `source` "batch"; `KILL_MAP` / `VULN_MAP` complete, so `to_trace()` gives the
+finder's legacy row; `versions.base_state_hash` = the position's native hash), then a `summary` (`BatchStats`).
+`tools/batch_forks.py record | sample | label | bench` drives it (`--exhaustive`: the kill lattice at the attacker's
+cash plus 1 000 / 2 000 / 4 000 with every set for every plan, and the vulnerability lattice with none / joint /
+singles).
+
+**Equality** (`tests/decision/test_batch_forks.py`): two positions (meta-vs-meta Park streams recorded inline to
+round 14, round bucket 13, player 1) x 4 plans x 2 reaction sets (none, joint) for both lattices: the records
+inline == on 3 workers in batches of 5 (36 forks, field by field outside the volatile ones) == the in-match
+finders' verdicts on the same positions (`find_kill` with an exhaustive budget: every evaluated plan's no-reaction
+verdict, lives taken, leak / death tick and ticks, every reaction-set verdict it forked, its `natural_leak`;
+`find_vulnerabilities` with `prune=False`: every trace row at offset 0, the baseline's `lives_lost`); every record
+round-trips through `declog.ForkRecord`, its legacy key set equals `KILL_MAP` / `VULN_MAP`, the version stamps are
+present. Also: `results_batched` on the pool == in-process `results` (three messages of 3 / 3 / 2 jobs), a
+re-prefetch sends nothing, a planted Python tick fails hard inside a batch; the sampler covers every round of two
+recorded streams, is deterministic per seed, replays to the tick and the round, round-trips its files, and the
+pooled replay hash-equals the inline one.
+
+**Measured** (this machine, 16 cores; the one throughput run of the branch, AGENT_RULES §1): TBD_THROUGHPUT
+
+### Position set `meta256` (2026-10-21)
+
+TBD_POSITIONS
+
 ## 2. Modules
 
 | Module | Role |

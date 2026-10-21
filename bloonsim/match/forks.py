@@ -1,0 +1,719 @@
+"""Pool-level batch forker (branch ``act-batch``; ``docs/ACTION_SPACE_SCOPING_2026-10-19.md`` §3 "Batch forker", §4
+``act-batch``, §5 fifth goal; ``docs/ALPHAGO_METHODS_SCOPING_2026-10-19.md`` §2 data generation, §4 "Pool-level batch
+forker"; DESIGN "Batch forker and positions"): label stored positions with the same forks, the same records and the
+same verdict semantics as play, at pool scale.
+
+    stats = run_forks(positions, [KillSpec(), VulnSpec()], workers=16, batch=48, streams=streams, out="forks.jsonl.gz")
+
+Every position (:class:`~bloonsim.decision.declog.PositionRecord` + its state, replayed from its stream by
+:mod:`bloonsim.decision.positions`) becomes one *unit* per (spec, cash level); a unit builds the finder's forker and
+the fork jobs exactly as the in-match finder does, runs them in phases on the executor as :class:`~.forkpool.ForkBatch`
+messages of up to ``batch`` jobs, and writes one ``declog.ForkRecord`` per fork (``ids.role = "batch"``,
+``answer.source = "batch"``, ``KILL_MAP`` / ``VULN_MAP`` complete). The one code path rule holds: a fork is
+``forkpool.run_job(forker, job)`` in a worker or in-process, so a record is a pure function of (position, spec), the
+same inline and on any worker count, and equal to the in-match finder's record of the same (plan, reaction set)
+(``tests/decision/test_batch_forks.py``).
+
+**Kill lattice** (:class:`KillSpec`; the position's player ``side`` attacks the opponent): per cash level (``"cash"``
+= the attacker's cash in the position, or fixed levels such as 1 000 / 2 000 / 4 000) the lattice's first
+``max_plans`` plans at that cash, a ``KillFinder`` on the opponent's field with ``attacker_cash`` at the level, and
+per plan the reaction sets ``none`` (the no-reaction fork), ``joint`` (every robustness set of
+``KillFinder.robust_sets``: "all", then the income model without the eco sell when it applies), ``single`` (the first
+available reaction alone) or ``singles`` (each alone), each with the no-reaction fork's leak tick as the Red Hot
+Spikes hint, as ``find_kill`` builds them. Phase 1 is the no-rush baseline (``KillBudget.baseline``) plus every
+no-reaction fork; phase 2 the reaction sets of the plans phase 1 judged a kill (``sets_when="kill"``, ``find_kill``'s
+rule) or of every plan (``"always"``). The frozen-defender cap of ``find_kill`` applies: a kill whose death comes at
+or after the baseline's first natural leak is recorded ``unresolved`` (``answer.raw_verdict`` keeps the fork's).
+
+**Vulnerability lattice** (:class:`VulnSpec`; the opponent attacks ``side``): ``opponent_plans`` at the level (the
+opponent's cash in the position or a fixed one), a ``VulnForker`` with the opponent's eco stream and the finder's
+trigger, the reaction catalogue's sets ``none`` / ``joint`` (the monotone reactions together) / ``single`` /
+``singles``; phase 1 the no-rush baseline, phase 2 every (plan, set) job with the baseline's M1 allowance (the
+natural leaks before the plan's horizon ends), as ``find_vulnerabilities`` builds them, at start offset 0.
+
+**Scheduling.** Units are consumed in order; ``window`` units (default 2 x workers) are opened ahead of the consumer
+and their phase-1 batches queued at the back of the pool's queue, so the workers stay busy while the consumer waits
+on the head unit; a later phase goes to the front. Every batch carries one base; workers keep the last 6 bases.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import time
+from collections import deque
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Iterable, Iterator, Sequence
+
+from bloonsim.decision.declog import (SCHEMA, ForkRecord, JsonlWriter, MemorySink, PositionRecord, engine_stamp,
+                                      git_ref, opponent_model_hash, sha)
+from bloonsim.decision.forkpool import BATCH_MAX
+
+if TYPE_CHECKING:
+    from bloonsim.data.gamedata import GameData
+    from bloonsim.match.state import MatchState
+
+SET_NAMES = ("none", "joint", "single", "singles")
+LEVEL_CASH = "cash"
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# specs
+# ------------------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class KillSpec:
+    """The kill lattice of a position (module docstring). ``levels``: ``"cash"`` and / or fixed attacker cash;
+    ``reactions`` / ``reaction_delay`` / ``places`` / ``defender_forks``: the ``KillFinder`` defender model
+    (defaults = ``find_kill``'s direct defaults: ``killfinder.REACTIONS``, delay 0); ``lattice``: extra
+    ``rushes.lattice_for_state`` arguments (``spacing_options``, ``max_variants``, ``max_pairs``, ``horizon_s``)."""
+
+    levels: tuple[Any, ...] = (LEVEL_CASH,)
+    max_plans: int = 8
+    sets: tuple[str, ...] = ("none", "joint", "single")
+    sets_when: str = "kill"  # "kill": reaction sets for the plans whose no-reaction fork killed; "always": all
+    baseline: bool = True
+    sim_s: float = 30.0
+    reactions: tuple[str, ...] | None = None  # None = killfinder.REACTIONS
+    reaction_delay: int = 0
+    places: bool = True
+    defender_forks: int | None = None  # None = killfinder.DEFENDER_FORKS
+    lattice: dict[str, Any] = field(default_factory=dict)
+
+    kind = "kill"
+
+    def __post_init__(self) -> None:
+        _check_sets(self.sets)
+        if self.sets_when not in ("kill", "always"):
+            raise ValueError("sets_when must be 'kill' or 'always'")
+
+
+@dataclass(frozen=True)
+class VulnSpec:
+    """The vulnerability lattice of a position (module docstring). ``levels``: the opponent's cash the plans are
+    built for (``"cash"`` = their cash in the position); ``tolerance`` (lives) or ``tolerance_frac`` of the
+    defender's lives; ``reaction_config``: the policy's ``ReactionConfig`` (None = defaults); ``opponent``: extra
+    ``vulnfinder.opponent_plans`` arguments."""
+
+    levels: tuple[Any, ...] = (LEVEL_CASH,)
+    max_plans: int = 8
+    sets: tuple[str, ...] = ("none", "joint", "single")
+    sets_when: str = "always"  # "always" | "broken": reaction sets only for plans not held without reactions
+    baseline: bool = True
+    sim_s: float = 15.0
+    tolerance: int | None = None
+    tolerance_frac: float = 0.10
+    period: int = 6
+    stamp_delay: int = 0
+    gate_frac: float = 0.5
+    trigger: str = "rbe"
+    max_pairs: int = 3
+    reaction_config: Any = None
+    opponent: dict[str, Any] = field(default_factory=dict)
+
+    kind = "vuln"
+
+    def __post_init__(self) -> None:
+        _check_sets(self.sets)
+        if self.sets_when not in ("always", "broken"):
+            raise ValueError("sets_when must be 'always' or 'broken'")
+
+
+def _check_sets(sets: Sequence[str]) -> None:
+    bad = [s for s in sets if s not in SET_NAMES]
+    if bad:
+        raise ValueError(f"unknown reaction set names {bad}; one of {SET_NAMES}")
+
+
+def spec_dict(spec: Any) -> dict[str, Any]:
+    d = dataclasses.asdict(spec)
+    d["kind"] = spec.kind
+    rc = d.get("reaction_config")
+    if rc is not None and not isinstance(rc, dict):
+        d["reaction_config"] = dataclasses.asdict(rc) if dataclasses.is_dataclass(rc) else repr(rc)
+    return d
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# units: one (position, spec, level)
+# ------------------------------------------------------------------------------------------------------------------
+
+@dataclass(slots=True)
+class _Item:
+    """One fork of a unit: the plan, the reaction set name, the set key, the job and (later) its record."""
+
+    plan: Any
+    set_name: str
+    set_key: str
+    job: Any
+    rec: Any = None
+    verdict: str = ""  # the recorded verdict (after the kill lattice's frozen-defender cap)
+    note: str = ""
+    wall_ms: float | None = None  # the fork's wall inside the worker (volatile; None in-process)
+
+
+class _Unit:
+    kind = ""
+
+    def __init__(self, pos: PositionRecord, ms: "MatchState", spec: Any, level: Any, gd: "GameData",
+                 executor: Any) -> None:
+        self.pos = pos
+        self.ms = ms
+        self.spec = spec
+        self.level = level
+        self.gd = gd
+        self.executor = executor
+        self.me = int(pos.side)
+        self.items: list[_Item] = []
+        self.pending: list[_Item] = []  # the items whose records the next ``step`` receives, in job order
+        self.phase = ""
+        self.jobs: list[Any] = []
+        self.sess: Any = None
+        self.forker: Any = None
+        self.plans: list[Any] = []
+        self.cash = 0.0
+        self.baseline: _Item | None = None
+
+    # ---- phases ----
+    def start(self) -> list[Any]:
+        raise NotImplementedError
+
+    def step(self, recs: Sequence[Any]) -> list[Any]:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        if self.forker is not None:
+            self.forker.close()
+
+    def records(self, fork_id0: int, versions: dict[str, Any]) -> list[ForkRecord]:
+        raise NotImplementedError
+
+    # ---- helpers ----
+    @property
+    def level_key(self) -> str:
+        return LEVEL_CASH if self.level == LEVEL_CASH else f"{float(self.level):g}"
+
+    @property
+    def query_id(self) -> str:
+        from bloonsim.decision.positions import position_id
+
+        return f"batch:{self.kind}:{self.level_key}@{position_id(self.pos)}"
+
+    def _attach(self, items: Sequence[_Item], recs: Sequence[Any]) -> None:
+        walls = getattr(self.sess, "walls", None) or {}
+        for it, r in zip(items, recs):
+            it.rec = r
+            it.verdict = str(r.verdict)
+            w = walls.get(it.job.key)
+            it.wall_ms = None if w is None else round(float(w) * 1000.0, 3)
+
+    def _ids(self, fork_id: int) -> dict[str, Any]:
+        from bloonsim.decision.positions import position_id
+
+        return {"fork_id": fork_id, "query_id": self.query_id, "decision_id": None,
+                "position_id": position_id(self.pos), "role": "batch",
+                "match_id": self.pos.source.get("tag") if self.pos.source else None}
+
+
+def _plan_or_none_key(p: Any) -> str:
+    return str(p.key) if p is not None else "baseline"
+
+
+class _KillUnit(_Unit):
+    kind = "kill"
+
+    def start(self) -> list[Any]:
+        from bloonsim.decision import killfinder
+        from bloonsim.decision.killfinder import KillFinder
+        from bloonsim.decision.rushes import lattice_for_state
+
+        ms, me, spec = self.ms, self.me, self.spec
+        self.cash = float(ms.players[me].cash) if self.level == LEVEL_CASH else float(self.level)
+        reactions = killfinder.REACTIONS if spec.reactions is None else tuple(spec.reactions)
+        dforks = killfinder.DEFENDER_FORKS if spec.defender_forks is None else int(spec.defender_forks)
+        kf = KillFinder(ms, 1 - me, self.gd, sim_s=float(spec.sim_s), reactions=reactions, attacker_cash=self.cash,
+                        executor=self.executor, reaction_delay=int(spec.reaction_delay), places=bool(spec.places),
+                        defender_forks=dforks)
+        self.forker = kf
+        lat = lattice_for_state(ms, me, self.gd, cash=self.cash, **dict(spec.lattice))
+        self.plans = list(lat.plans(int(spec.max_plans)))
+        new: list[_Item] = []
+        if spec.baseline:
+            hz = max((kf.horizon_end(p) for p in self.plans), default=kf.horizon_end(None))
+            bjob = kf.kill_job(None, end_tick=max(hz, kf.horizon_end(None)))
+            self.baseline = _Item(None, "baseline", "baseline", bjob)
+            new.append(self.baseline)
+        new.extend(_Item(p, "none", "none", kf.kill_job(p)) for p in self.plans)
+        self.phase = "none"
+        return self._queue(new)
+
+    def _queue(self, new: list[_Item]) -> list[Any]:
+        self.items.extend(new)
+        self.pending = new
+        return [it.job for it in new]
+
+    def _sets(self) -> list[tuple[str, tuple[str, ...], str]]:
+        """(set name, reaction names, record key) per reaction set of the spec, deduplicated by key."""
+        kf = self.forker
+        out: list[tuple[str, tuple[str, ...], str]] = []
+        seen: set[str] = set()
+        for name in self.spec.sets:
+            cands: list[tuple[tuple[str, ...], str]] = []
+            if name == "joint":
+                for i, rs in enumerate(kf.robust_sets()):
+                    cands.append((tuple(rs), "all" if i == 0 else "+".join(rs)))
+            elif name == "single" and kf.reactions:
+                cands.append(((kf.reactions[0],), kf.reactions[0]))
+            elif name == "singles":
+                cands.extend(((r,), r) for r in kf.reactions)
+            for rs, key in cands:
+                if rs and key not in seen:
+                    seen.add(key)
+                    out.append((name, rs, key))
+        return out
+
+    def step(self, recs: Sequence[Any]) -> list[Any]:
+        self._attach(self.pending, recs)
+        natural = self.baseline.rec.leak_tick if self.baseline is not None else None
+        for it in self.pending:
+            if it is not self.baseline:
+                it.verdict, it.note = _capped(it.rec, natural)
+        if self.phase == "none":  # the reaction sets of the plans phase 1 judged a kill (or of every plan)
+            kf = self.forker
+            sets = self._sets()
+            new = [_Item(it.plan, name, key, kf.kill_job(it.plan, rs, leak_hint=it.rec.leak_tick))
+                   for it in self.pending if it.plan is not None
+                   and (self.spec.sets_when == "always" or it.verdict == "kill")
+                   for name, rs, key in sets]
+            self.phase = "sets"
+            return self._queue(new)
+        self.phase = "done"
+        self.pending = []
+        return []
+
+    def records(self, fork_id0: int, versions: dict[str, Any]) -> list[ForkRecord]:
+        kf = self.forker
+        ms = self.ms
+        rnd = int(ms.round.current)
+        opp_lives = int(ms.players[1 - self.me].lives)
+        out: list[ForkRecord] = []
+        first_by_plan = {str(it.plan.key): it for it in self.items if it.set_name == "none"}
+        for n, it in enumerate(self.items):
+            r = it.rec
+            p = it.plan
+            legacy = {
+                "tick": int(ms.tick), "round": rnd, "think": "batch", "opp_lives": opp_lives,
+                "plans_total": len(self.plans), "cash_regime": f"batch:{self.level_key}",
+                "cash": round(self.cash, 2), "plan": _plan_or_none_key(p),
+                "cost": round(float(p.cost), 2) if p is not None else 0.0,
+                "rbe": int(p.rbe) if p is not None else 0, "level": int(p.level) if p is not None else 0,
+                "sends": len(p.sends) if p is not None else 0, "escalated": str(getattr(r, "escalated", "") or ""),
+                "reaction_delay": int(getattr(r, "delay", kf.reaction_delay)), "verdict": it.verdict,
+                "lives_before": int(r.lives_before), "lives_taken": int(r.lives_taken), "leak_tick": r.leak_tick,
+                "death_tick": r.death_tick, "ticks": int(r.ticks), "bought": int(r.bought),
+                "rejected": list(r.rejected), "reactions": {it.set_key: it.verdict} if it.set_key != "none" else {},
+                "robust": None, "note": _join(r.note, it.note),
+                "defender": [list(x) for x in getattr(r, "choices", ())],
+            }
+            fr = ForkRecord.from_trace("kill", legacy, ids=self._ids(fork_id0 + n), versions=dict(versions), plan=p,
+                                       order={"prior_rank": self.plans.index(p) if p is not None else None,
+                                              "prior_score": float(getattr(p, "prior", 0.0)) if p is not None
+                                              else None, "model_hash": None})
+            q = fr.question
+            q["side"] = self.me
+            q["reaction_set"] = it.set_key
+            q["set_name"] = it.set_name
+            q["leak_hint"] = it.job.leak_hint
+            q["start_offset"] = 0
+            q["tolerance"] = None
+            q["allowance"] = None
+            q["end_tick"] = it.job.end_tick
+            q["level"] = self.level_key
+            q["defender_model"] = {"delay": int(kf.reaction_delay), "places": bool(kf.places),
+                                   "forks": int(kf.defender_forks), "reactions": list(kf.reactions)}
+            a = fr.answer
+            a["raw_verdict"] = str(r.verdict)
+            a["end_tick"] = int(r.end_tick)
+            a["subforks"] = int(getattr(r, "subforks", 0))
+            a["sub_ticks"] = int(getattr(r, "sub_ticks", 0))
+            a["resolved"] = it.verdict not in ("unresolved", "error", "")
+            a["pruned"] = False
+            a["source"] = "batch"
+            a["wall_ms"] = it.wall_ms
+            a["worker"] = None
+            if p is not None and it.set_key != "none":
+                a["no_reaction_verdict"] = first_by_plan[str(p.key)].verdict
+            fr.context["baseline_leak"] = self.baseline.rec.leak_tick if self.baseline is not None else None
+            fr.context["already"] = bool(self.baseline is not None and self.baseline.rec.verdict == "kill"
+                                         and self.baseline.rec.death_tick is not None
+                                         and self.baseline.rec.death_tick < kf.horizon_end(None))
+            out.append(fr)
+        return out
+
+
+def _capped(rec: Any, natural: int | None) -> tuple[str, str]:
+    """``find_kill``'s frozen-defender cap: (verdict, note)."""
+    if rec.verdict == "kill" and natural is not None and rec.death_tick is not None and rec.death_tick >= natural:
+        return "unresolved", (f"death at {rec.death_tick} after the no-rush fork's first natural leak at {natural} "
+                              f"(frozen defender)")
+    return str(rec.verdict), ""
+
+
+def _join(a: str, b: str) -> str:
+    return (a + "; " + b) if a and b else (a or b)
+
+
+class _VulnUnit(_Unit):
+    kind = "vuln"
+
+    def start(self) -> list[Any]:
+        from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy, reaction_catalogue
+        from bloonsim.decision.vulnfinder import (VulnForker, _Triggers, eco_stream, opponent_plans, plain_prices,
+                                                  reaction_sets)
+
+        ms, me, spec, gd = self.ms, self.me, self.spec, self.gd
+        self.cash = float(ms.players[1 - me].cash) if self.level == LEVEL_CASH else float(self.level)
+        pol = ReactionPolicy(gd, me, spec.reaction_config if spec.reaction_config is not None else ReactionConfig())
+        self.policy = pol
+        tol = int(spec.tolerance) if spec.tolerance is not None else int(int(ms.players[me].lives)
+                                                                         * float(spec.tolerance_frac))
+        vf = VulnForker(ms, me, gd, sim_s=float(spec.sim_s), attacker_cash=self.cash, tolerance=tol,
+                        period=int(spec.period), stamp_delay=int(spec.stamp_delay), executor=self.executor)
+        vf.set_eco_stream(eco_stream(pol, ms, me, gd))
+        self.forker = vf
+        self.plans = list(opponent_plans(ms, me, gd, cash=self.cash, max_plans=int(spec.max_plans),
+                                         **dict(spec.opponent)))
+        cat_all = reaction_catalogue(vf._ms, gd, me, pol.cfg)
+        self.catalogue = [r for r in cat_all if not r.reserved]
+        vf.lethal_check = len(self.catalogue) < len(cat_all)
+        _, self.joint, _ = reaction_sets(self.catalogue, int(spec.max_pairs),
+                                         power_last=float(pol.cfg.power_scarcity) > 0.0)
+        # the finder's trigger for every fork (find_vulnerabilities): the RBE gate from the smallest plan
+        rbe_gate = max(float(pol.cfg.min_rbe), float(spec.gate_frac) * min((p.rbe for p in self.plans), default=0))
+        trig = _Triggers(gd, None, kind=str(spec.trigger), rbe=rbe_gate)
+        if spec.trigger == "class":
+            base = {pol.bloon_of(w[2]) for w in pol.window if len(w) > 2 and w[2]}
+            base |= {pol.bloon_of(n) for _, n in vf._pre if n}
+            trig.base = frozenset(b for b in base if b)
+        if pol.cfg.power_gate:
+            trig.gate_powers(plain_prices(ms, 1 - me, gd), float(pol.cfg.power_min_price),
+                             float(pol.cfg.power_price_frac), min((p.cost for p in self.plans), default=0.0))
+        self.trig = trig
+        self.at = int(ms.tick)
+        self.leaks: tuple[tuple[int, int], ...] | None = None
+        if spec.baseline and self.plans:
+            hz = max(vf.horizon_end(p) for p in self.plans)
+            bjob = vf.vuln_job(None, pol.fork_copy((), self.at, trig.for_plan(None)), set_key="baseline",
+                               end_tick=hz, allowance=0)
+            self.baseline = _Item(None, "baseline", "baseline", bjob)
+            self.phase = "baseline"
+            return self._queue([self.baseline])
+        return self._after_baseline()
+
+    def _queue(self, new: list[_Item]) -> list[Any]:
+        self.items.extend(new)
+        self.pending = new
+        return [it.job for it in new]
+
+    def _sets(self) -> list[tuple[str, tuple[Any, ...], str]]:
+        from bloonsim.decision.reactions import reaction_set_key
+
+        cat, joint = self.catalogue, self.joint
+        out: list[tuple[str, tuple[Any, ...], str]] = []
+        seen: set[str] = set()
+        for name in self.spec.sets:
+            cands: list[tuple[Any, ...]] = []
+            if name == "none":
+                cands.append(())
+            elif name == "joint" and joint:
+                cands.append(tuple(joint))
+            elif name == "single" and cat:
+                cands.append((cat[0],))
+            elif name == "singles":
+                cands.extend((r,) for r in cat)
+            for rs in cands:
+                key = reaction_set_key(rs)
+                if key not in seen:
+                    seen.add(key)
+                    out.append((name, rs, key))
+        return out
+
+    def _allowance(self, plan: Any) -> int:
+        """M1: the baseline's lives lost before the plan's horizon ends (``find_vulnerabilities.allow_for``)."""
+        if self.leaks is None:
+            return 0
+        cut = self.forker.horizon_end(plan) - int(self.forker.tick0)
+        return max((int(n) for t, n in self.leaks if int(t) < cut), default=0)
+
+    def _item(self, p: Any, name: str, rs: tuple[Any, ...], key: str) -> _Item:
+        pol = self.policy.fork_copy(rs, self.at, self.trig.for_plan(p))
+        return _Item(p, name, key, self.forker.vuln_job(p, pol, set_key=key, allowance=self._allowance(p)))
+
+    def _after_baseline(self) -> list[Any]:
+        """The plan x set jobs (``sets_when="always"``), or the no-reaction forks first (``"broken"``)."""
+        sets = self._sets()
+        if self.spec.sets_when == "broken" and any(key != "none" for _, _, key in sets):
+            self.phase = "none"
+            return self._queue([self._item(p, "none", (), "none") for p in self.plans])
+        self.phase = "sets"
+        return self._queue([self._item(p, name, rs, key) for p in self.plans for name, rs, key in sets])
+
+    def step(self, recs: Sequence[Any]) -> list[Any]:
+        from bloonsim.decision.vulnfinder import HELD
+
+        self._attach(self.pending, recs)
+        if self.phase == "baseline":
+            self.leaks = tuple(self.baseline.rec.leaks)  # type: ignore[union-attr]
+            return self._after_baseline()
+        if self.phase == "none":  # "broken": the reaction sets only where the no-reaction fork did not hold
+            broken = {str(it.plan.key) for it in self.pending if it.rec.verdict != HELD}
+            self.phase = "sets"
+            return self._queue([self._item(p, name, rs, key) for p in self.plans if str(p.key) in broken
+                                for name, rs, key in self._sets() if key != "none"])
+        self.phase = "done"
+        self.pending = []
+        return []
+
+    def records(self, fork_id0: int, versions: dict[str, Any]) -> list[ForkRecord]:
+        vf = self.forker
+        ms = self.ms
+        rnd = int(ms.round.current)
+        base_lost = int(self.baseline.rec.lives_lost) if self.baseline is not None else 0
+        out: list[ForkRecord] = []
+        for n, it in enumerate(self.items):
+            r = it.rec
+            p = it.plan
+            legacy = {
+                "tick": int(ms.tick), "round": rnd, "armed": it.set_key, "safe": None, "baseline_lost": base_lost,
+                "cash_regime": f"batch:{self.level_key}", "mode": "batch", "rush_event": None,
+                "opp_cash": round(self.cash, 2), "tolerance": int(vf.tolerance), "plan": _plan_or_none_key(p),
+                "cost": round(float(p.cost), 2) if p is not None else 0.0, "rbe": int(p.rbe) if p is not None else 0,
+                "set": it.set_key, "offset": int(getattr(r, "offset", 0)),
+                "escalated": str(getattr(r, "escalated", "") or ""), "verdict": str(r.verdict),
+                "lives_lost": int(r.lives_lost), "leak_tick": r.leak_tick, "death_tick": r.death_tick,
+                "ticks": int(r.ticks), "bought": int(r.bought), "rejected": list(r.rejected),
+                "reactions": [list(x) for x in r.reactions], "note": str(r.note), "eco": int(r.eco),
+                "offsets": [list(x) for x in r.offsets], "unjudged_offsets": list(r.unjudged_offsets),
+            }
+            fr = ForkRecord.from_trace("vuln", legacy, ids=self._ids(fork_id0 + n), versions=dict(versions), plan=p,
+                                       order={"prior_rank": self.plans.index(p) if p is not None else None,
+                                              "prior_score": float(getattr(p, "prior", 0.0)) if p is not None
+                                              else None, "model_hash": None})
+            q = fr.question
+            q["side"] = self.me
+            q["reaction_set"] = it.set_key
+            q["set_name"] = it.set_name
+            q["start_offset"] = 0
+            q["allowance"] = int(it.job.allowance)
+            q["end_tick"] = it.job.end_tick
+            q["level"] = self.level_key
+            q["defender_model"] = None
+            a = fr.answer
+            a["raw_verdict"] = str(r.verdict)
+            a["end_tick"] = int(r.end_tick)
+            a["lives_before"] = int(r.lives_before)
+            a["leaks"] = [list(x) for x in r.leaks]
+            a["resolved"] = str(r.verdict) not in ("unresolved", "error", "")
+            a["pruned"] = False
+            a["source"] = "batch"
+            a["wall_ms"] = it.wall_ms
+            a["worker"] = None
+            fr.context["catalogue"] = [x.key for x in self.catalogue]
+            out.append(fr)
+        return out
+
+
+def _units(pairs: Iterable[tuple[PositionRecord, Any]], specs: Sequence[Any], gd: "GameData",
+           executor: Any) -> Iterator[_Unit]:
+    for pos, ms in pairs:
+        if ms is None:
+            continue
+        for spec in specs:
+            cls = _KillUnit if spec.kind == "kill" else _VulnUnit
+            for level in spec.levels:
+                yield cls(pos, ms, spec, level, gd, executor)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the run
+# ------------------------------------------------------------------------------------------------------------------
+
+@dataclass(slots=True)
+class BatchStats:
+    positions: int = 0
+    skipped: int = 0  # positions whose stream ended before their tick
+    units: int = 0
+    forks: int = 0
+    ticks: int = 0
+    records: int = 0
+    wall_s: float = 0.0
+    first_fork_s: float = 0.0  # wall until the first record arrived (replay lead-in)
+    workers: int = 0
+    batch: int = 0
+    loadavg_before: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    loadavg_after: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    pool: dict[str, Any] = field(default_factory=dict)
+    by_verdict: dict[str, int] = field(default_factory=dict)
+    by_round: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def forks_per_s(self) -> float:
+        return self.forks / self.wall_s if self.wall_s > 0 else 0.0
+
+    def as_dict(self) -> dict[str, Any]:
+        d = {k: getattr(self, k) for k in self.__slots__}  # type: ignore[attr-defined]
+        d["forks_per_s"] = round(self.forks_per_s, 2)
+        d["wall_s"] = round(self.wall_s, 3)
+        d["first_fork_s"] = round(self.first_fork_s, 3)
+        return d
+
+
+def _versions(specs: Sequence[Any], behaviour_hash: str | None) -> dict[str, Any]:
+    return {"behaviour_hash": behaviour_hash, "compute_hash": sha([spec_dict(s) for s in specs]),
+            "opponent_model_hash": opponent_model_hash(), "engine": engine_stamp(),
+            "code_commit": git_ref("HEAD", short=True), "schema": SCHEMA}
+
+
+def _loadavg() -> tuple[float, float, float]:
+    try:
+        return tuple(round(x, 2) for x in os.getloadavg())  # type: ignore[return-value]
+    except (OSError, AttributeError):
+        return (0.0, 0.0, 0.0)
+
+
+def iter_forks(pairs: Iterable[tuple[PositionRecord, Any]], specs: Sequence[Any], *, executor: Any, gd: "GameData",
+               batch: int = BATCH_MAX, window: int | None = None, stats: BatchStats | None = None,
+               behaviour_hash: str | None = None) -> Iterator[tuple[_Unit, list[ForkRecord]]]:
+    """The units of ``pairs`` x ``specs`` labelled on ``executor`` (module docstring "Scheduling"), yielding each
+    unit with its records as it completes, in order."""
+    st = stats if stats is not None else BatchStats()
+    workers = int(getattr(executor, "workers", 0) or 0)
+    win = max(1, int(window if window is not None else max(1, 2 * workers)))
+    versions = _versions(specs, behaviour_hash)
+    try:
+        from bloonsim.fast import state_hash
+    except Exception:  # noqa: BLE001
+        state_hash = None  # type: ignore[assignment]
+    hashes: dict[int, int | None] = {}
+    inflight: deque[_Unit] = deque()
+    fork_id = [0]
+    t0 = time.perf_counter()
+
+    def submit(u: _Unit, front: bool) -> None:
+        if u.jobs:
+            u.sess.prefetch_batches(u.jobs, batch, front=front)
+
+    def open_unit(u: _Unit) -> None:
+        u.jobs = u.start()
+        u.sess = u.forker.session()
+        submit(u, front=False)
+
+    def finish(u: _Unit) -> tuple[_Unit, list[ForkRecord]]:
+        while u.jobs:
+            recs = [u.sess.result(j) for j in u.jobs]
+            st.forks += len(recs)
+            st.ticks += sum(int(r.ticks) + int(getattr(r, "sub_ticks", 0)) for r in recs)
+            u.jobs = u.step(recs)
+            if u.jobs:
+                submit(u, front=True)
+        if state_hash is not None:
+            k = id(u.ms)
+            if k not in hashes:
+                try:
+                    hashes[k] = int(state_hash(u.ms, gd))
+                except Exception:  # noqa: BLE001
+                    hashes[k] = None
+            ver = {**versions, "base_state_hash": hashes[k]}
+        else:
+            ver = {**versions, "base_state_hash": None}
+        recs_out = u.records(fork_id[0] + 1, ver)
+        fork_id[0] += len(recs_out)
+        u.close()
+        st.units += 1
+        st.records += len(recs_out)
+        if st.first_fork_s == 0.0:
+            st.first_fork_s = time.perf_counter() - t0
+        for fr in recs_out:
+            v = str(fr.answer.get("verdict"))
+            st.by_verdict[v] = st.by_verdict.get(v, 0) + 1
+            r = str(fr.context.get("round"))
+            st.by_round[r] = st.by_round.get(r, 0) + 1
+        return u, recs_out
+
+    for u in _units(_count(pairs, st), specs, gd, executor):
+        open_unit(u)
+        inflight.append(u)
+        while len(inflight) > win:
+            yield finish(inflight.popleft())
+    while inflight:
+        yield finish(inflight.popleft())
+    st.wall_s = time.perf_counter() - t0
+
+
+def _count(pairs: Iterable[tuple[PositionRecord, Any]], st: BatchStats) -> Iterator[tuple]:
+    for pos, ms in pairs:
+        st.positions += 1
+        if ms is None:
+            st.skipped += 1
+        yield pos, ms
+
+
+def run_forks(positions: Sequence[PositionRecord], specs: Sequence[Any], workers: int = 16, batch: int = BATCH_MAX, *,
+              gd: "GameData | None" = None, streams: Sequence[Any] | None = None,
+              states: Iterable[tuple[PositionRecord, Any]] | None = None, out: str | Path | None = None,
+              sink: Any = None, executor: Any = None, window: int | None = None, replay_workers: int | None = None,
+              behaviour_hash: str | None = None, progress: Any = None) -> BatchStats:
+    """Label ``positions`` with ``specs`` on ``workers`` fork workers (0 = in-process) in batches of ``batch`` jobs,
+    writing ``ForkRecord`` JSONL to ``out`` (``.gz`` compressed) or to ``sink`` (a ``declog`` sink; e.g.
+    ``MemorySink``). The states come from ``states`` (``(position, MatchState)`` pairs, e.g. planted boards) or are
+    replayed from ``streams`` (:func:`bloonsim.decision.positions.replay_positions`, on ``replay_workers`` processes,
+    default = ``workers``). ``executor``: a ready executor (else a ``ForkPool`` / ``InProcessExecutor`` is made and
+    closed here). The file starts with a ``header`` (versions, specs, counts) and ends with a ``summary`` (the
+    :class:`BatchStats`). ``progress``: ``fn(stats)`` after every unit."""
+    from bloonsim.analysis._core import get_gd
+    from bloonsim.decision.forkpool import ForkPool, InProcessExecutor
+    from bloonsim.decision.positions import replay_positions
+
+    gd = get_gd(gd)
+    specs = list(specs)
+    if not specs:
+        raise ValueError("no specs")
+    st = BatchStats(workers=int(workers), batch=int(batch), loadavg_before=_loadavg())
+    own = executor is None
+    ex = executor if executor is not None else (InProcessExecutor(strict=True) if int(workers) <= 0
+                                                 else ForkPool(gd, int(workers)))
+    if states is None:
+        if streams is None:
+            raise ValueError("run_forks needs states or streams")
+        pairs: Iterable[tuple[PositionRecord, Any]] = replay_positions(
+            positions, streams, workers=int(replay_workers if replay_workers is not None else workers), gd=gd)
+    else:
+        pairs = states
+    if sink is None:
+        sink = JsonlWriter(out) if out is not None else MemorySink()
+    versions = _versions(specs, behaviour_hash)
+    sink.write({"type": "header", "schema": SCHEMA, "versions": versions, "volatile": True,
+                "batch": {"specs": [spec_dict(s) for s in specs], "workers": int(workers), "batch": int(batch),
+                          "positions": len(positions)}})
+    t0 = time.perf_counter()
+    try:
+        for _u, recs in iter_forks(pairs, specs, executor=ex, gd=gd, batch=batch, window=window, stats=st,
+                                   behaviour_hash=behaviour_hash):
+            for fr in recs:
+                sink.write(fr.to_dict())
+            if progress is not None:
+                progress(st)
+    finally:
+        st.wall_s = time.perf_counter() - t0
+        st.loadavg_after = _loadavg()
+        pst = getattr(ex, "stats", None)
+        st.pool = pst.as_dict() if pst is not None else {}
+        if own:
+            ex.close()
+        sink.write({"type": "summary", "batch": st.as_dict()})
+        sink.close()
+    return st
+
+
+__all__ = ["BatchStats", "KillSpec", "LEVEL_CASH", "SET_NAMES", "VulnSpec", "iter_forks", "run_forks", "spec_dict"]
