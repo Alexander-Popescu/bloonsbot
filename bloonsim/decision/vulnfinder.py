@@ -1395,7 +1395,7 @@ def power_avail_from_belief(belief: Any, tick: int, mode: str = "earliest") -> A
 def opponent_plans(state: "MatchState", me: int, gd: "GameData", *, cash: float, income: float | None = None,
                    belief: Any = None, spacing_options: str = "allout", max_plans: int = 12, max_variants: int = 6,
                    max_pairs: int = 4, horizon_s: float = 6.0, boost: str = "earliest",
-                   minimal: bool = False, cheap: int | None = None) -> list[RushPlan]:
+                   minimal: bool = False, cheap: int | None = None, prior: Any = None) -> list[RushPlan]:
     """The opponent's candidate rushes: :func:`.rushes.enumerate_for_state` for their side with ``cash`` (the
     cash model's estimate, :mod:`.bounds`; the belief's upper bound with ``SearchConfig.cash_bound="worst_case"``)
     and the belief's Bloon Boost window (``boost``: see :func:`power_avail_from_belief`).
@@ -1407,13 +1407,14 @@ def opponent_plans(state: "MatchState", me: int, gd: "GameData", *, cash: float,
     for the planner's checkpoint judge (its stored lines were searched without them). With ``minimal`` also the
     ``cheap`` cheapest single-class plans (``rushes.Lattice.cheap_plans``; None = ``bounds.json``
     ``lattice_policy.cheap_kills``, 4): the $125 1xZebraSpaced1 / $250 2xZebraSpaced1 kills a lattice scaled to a
-    large cash drops."""
+    large cash drops. ``prior``: a behaviour's ``PlanPrior`` (the ``plan_prior`` hook; None = the default order)."""
     from bloonsim.decision.rushes import lattice_for_state
 
+    extra_kw = {"prior": prior} if prior is not None else {}
     lat = lattice_for_state(state, 1 - me, gd, cash=cash, income=income,
                             powers=power_avail_from_belief(belief, int(state.tick), boost),
                             spacing_options=spacing_options, max_variants=max_variants, max_pairs=max_pairs,
-                            horizon_s=horizon_s)
+                            horizon_s=horizon_s, **extra_kw)
     plans = lat.plans(max_plans)
     if minimal:
         if cheap is None:

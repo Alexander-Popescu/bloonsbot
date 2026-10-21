@@ -666,6 +666,8 @@ class ScriptedPlayer:
         self._knowledge_override = knowledge
         self._book = book  # None = the packaged opening book (maps_ai/book.json)
         self._book_spots: dict[str, Point] = {}
+        self._book_targeting: dict[str, str] = {}
+        self._book_targeted: set[str] = set()
         self.knowledge: GameKnowledge | None = knowledge
         self.planner: SpotPlanner | None = None
         self.info: "MatchInfo | None" = None
@@ -742,12 +744,19 @@ class ScriptedPlayer:
         self.planner = SpotPlanner(geom, self.cfg.grid_step) if geom is not None else None
         self._fine_planner: SpotPlanner | None = None  # half-step grid, built on the first failed search
         self._book_spots = {}
+        #: ref -> targeting mode of the book's simulated pick (``book_sim.json``; the ``spot_rank.targeting``
+        #: behaviour switch of the decision player): set once the tower stands (:meth:`_book_targeting_pending`)
+        self._book_targeting: dict[str, str] = {}
+        self._book_targeted: set[str] = set()
         if self.cfg.opening_book and self._knowledge_override is None and geom is not None:
             # the book is real-map geometry: only used when the knowledge comes from the game data
-            from bloonsim.maps_ai.book import assign_refs, load_book
+            from bloonsim.maps_ai.book import assign_refs, assign_targeting, load_book
 
             book = self._book if self._book is not None else load_book()
             self._book_spots = assign_refs(book, info.map_name, info.my_map_side, self.cfg.build)
+            b = getattr(self, "behaviour", None)
+            if b is not None and b.hooks.book_targeting():
+                self._book_targeting = assign_targeting(book, info.map_name, info.my_map_side, self.cfg.build)
 
     # ------------------------------------------------------------------ main entry
     def act(self, obs: "Observation") -> Sequence["Action"]:
@@ -1106,22 +1115,16 @@ class ScriptedPlayer:
         cap = self._queue_capacity(obs)
         if cap <= 0:
             return
-        options = [o for o in obs.send_menu if o.unlocked and o.cost > 0 and o.income_change > 0
-                   and o.income_change / o.cost >= pol.min_eco_per_dollar]
-        if pol.choice == "list":
-            rank = {name: i for i, name in enumerate(pol.prefer)}
-            options = sorted((o for o in options if o.bloonset in rank), key=lambda o: rank[o.bloonset])
-        else:
-            k = self.knowledge
-            menu_pos = {o.bloonset: i for i, o in enumerate(obs.send_menu)}
+        # the ranking (decision/behaviour.py ``rank_eco_options``, the ``eco_choice`` hook): the policy's filter and
+        # order; a decision player's behaviour (``self.behaviour``) may override the choice / ratio / per-decision
+        # limit, a plain scripted player has none and ranks exactly by its policy
+        from bloonsim.decision.behaviour import eco_sends_limit, rank_eco_options
 
-            def throughput(o: "SendOption") -> float:
-                occ = k.send_occupancy_s.get(o.bloonset, 1.0) if k is not None else 1.0
-                return o.income_change / max(occ, 1e-6)
-
-            options = sorted(options, key=lambda o: (-throughput(o), menu_pos[o.bloonset]))
+        b = getattr(self, "behaviour", None)
+        options = rank_eco_options(obs, pol, self.knowledge, behaviour=b)
+        limit = eco_sends_limit(pol, b)
         sent = 0
-        while cap > 0 and sent < pol.max_sends_per_decision:
+        while cap > 0 and sent < limit:
             spare = budget.free - self.cfg.eco_reserve
             pick = next((o for o in options if o.cost <= spare), None)
             if pick is None:
@@ -1238,21 +1241,32 @@ class ScriptedPlayer:
         return occ
 
     def _choose_spot(self, obs: "Observation", s: BuildStep) -> Point | None:
+        """The spot of a place step: the legal candidates in order (the step's explicit position, else its book
+        spot: ``maps_ai/book.json``, or ``book_sim.json`` when the decision player's behaviour says
+        ``spot_rank.book = "simscore"``) go through the ``spot_rank`` hook (decision/behaviour.py; the default takes
+        the first, i.e. the rule of main); none legal: the ``SpotPlanner``'s coverage choice, then a finer grid."""
         planner = self.planner
         if planner is None:
             return s.position
         occupied = self._occupied(obs)
         black = self._blacklist.get(s.tower, [])
+
+        def legal(p: Point) -> bool:
+            return bool(self.knowledge.geometry.allows(s.tower, p[0], p[1]) and planner.is_free(s.tower, p, occupied)
+                        and not any(math.hypot(p[0] - b[0], p[1] - b[1]) < SAME_SPOT_PX for b in black))
+
+        cands: list[tuple[str, Point]] = []
         if s.position is not None:
             p = (float(s.position[0]), float(s.position[1]))
-            ok = self.knowledge.geometry.allows(s.tower, p[0], p[1]) and planner.is_free(s.tower, p, occupied)
-            if ok and not any(math.hypot(p[0] - b[0], p[1] - b[1]) < SAME_SPOT_PX for b in black):
-                return p
-        p = self._book_spots.get(s.ref) if s.position is None else None
-        if p is not None:
-            ok = self.knowledge.geometry.allows(s.tower, p[0], p[1]) and planner.is_free(s.tower, p, occupied)
-            if ok and not any(math.hypot(p[0] - b[0], p[1] - b[1]) < SAME_SPOT_PX for b in black):
-                return p
+            if legal(p):
+                cands.append(("explicit", p))
+        else:
+            p = self._book_spots.get(s.ref)
+            if p is not None and legal(p):
+                cands.append(("book", p))
+        if cands:
+            b = getattr(self, "behaviour", None)
+            return b.hooks.spot_rank(s, cands) if b is not None else cands[0][1]
         anchor = None
         same = [t for t in self._my_towers(obs) if t.type_name == s.tower]
         if same:
@@ -1264,6 +1278,23 @@ class ScriptedPlayer:
                 self._fine_planner = SpotPlanner(planner.geom, self.cfg.grid_step / 2.0)
             p = self._fine_planner.choose(s.tower, s.spot, rng, occupied, black, anchor)
         return p
+
+    def _book_targeting_pending(self, obs: "Observation") -> list[_Pending]:
+        """The targeting changes of the book's simulated picks (:attr:`_book_targeting`) whose tower stands and is
+        not yet in that mode: one ``SetTargeting`` per ref, issued once (no cash; a refused mode is not retried).
+        Empty for every player without the behaviour switch."""
+        out: list[_Pending] = []
+        for ref, mode in self._book_targeting.items():
+            if ref in self._book_targeted or not mode:
+                continue
+            tv = self._tower_view(obs, ref)
+            if tv is None:
+                continue
+            self._book_targeted.add(ref)
+            if tv.targeting == mode or any(p.kind == "target" and p.ref == ref for p in self._pending):
+                continue
+            out.append(_Pending(SetTargeting(tv.id, mode), obs.tick, "target", ref=ref))
+        return out
 
     def _build(self, obs: "Observation", budget: _Budget, out: list[_Pending]) -> None:
         i = self._next_step(obs)

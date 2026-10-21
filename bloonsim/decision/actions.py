@@ -659,11 +659,15 @@ class CollectAction(MacroAction):
 # candidates and the arbiter
 # =====================================================================================================
 
-def eco_options(obs: "Observation", pol: Any, knowledge: Any) -> tuple[bool, tuple[str, ...]]:
+def eco_options(obs: "Observation", pol: Any, knowledge: Any, behaviour: Any = None) -> tuple[bool, tuple[str, ...]]:
     """The eco policy's ranked send options on this Observation, as ``ScriptedPlayer._eco_sends`` ranks them
-    (``income_change / cost >= min_eco_per_dollar``; ``list``: the ``prefer`` order; else throughput
-    ``income_change / occupancy`` then menu position). ``(open, bloonsets)``: ``open`` is False when the policy does
-    not run at this round / income (the queue capacity is a budget-time check, not part of the initiation set)."""
+    (``behaviour.rank_eco_options``, the ``eco_choice`` hook: ``income_change / cost >= min_eco_per_dollar``;
+    ``list``: the ``prefer`` order; else throughput ``income_change / occupancy`` then menu position; a behaviour's
+    ``eco_choice`` params / score function when given). ``(open, bloonsets)``: ``open`` is False when the policy
+    does not run at this round / income (the queue capacity is a budget-time check, not part of the initiation
+    set)."""
+    from bloonsim.decision.behaviour import rank_eco_options
+
     if not pol.enabled or obs.round < pol.start_round:
         return False, ()
     if pol.stop_round is not None and obs.round >= pol.stop_round:
@@ -671,19 +675,7 @@ def eco_options(obs: "Observation", pol: Any, knowledge: Any) -> tuple[bool, tup
     income = obs.me.income
     if pol.max_income is not None and income is not None and income >= pol.max_income:
         return False, ()
-    options = [o for o in obs.send_menu if o.unlocked and o.cost > 0 and o.income_change > 0
-               and o.income_change / o.cost >= pol.min_eco_per_dollar]
-    if pol.choice == "list":
-        rank = {name: i for i, name in enumerate(pol.prefer)}
-        options = sorted((o for o in options if o.bloonset in rank), key=lambda o: rank[o.bloonset])
-    else:
-        menu_pos = {o.bloonset: i for i, o in enumerate(obs.send_menu)}
-
-        def throughput(o: Any) -> float:
-            occ = knowledge.send_occupancy_s.get(o.bloonset, 1.0) if knowledge is not None else 1.0
-            return o.income_change / max(occ, 1e-6)
-
-        options = sorted(options, key=lambda o: (-throughput(o), menu_pos[o.bloonset]))
+    options = rank_eco_options(obs, pol, knowledge, behaviour=behaviour)
     return True, tuple(o.bloonset for o in options)
 
 

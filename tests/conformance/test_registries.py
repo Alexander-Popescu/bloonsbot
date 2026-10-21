@@ -309,10 +309,12 @@ def _py_files():
 
 def test_no_nondeterministic_imports():
     bad = []
+    scanned = set()
     for p in _py_files():
         rel = p.relative_to(PKG).as_posix()
         if rel.startswith(NONDETERMINISM_EXEMPT_DIRS):
             continue
+        scanned.add(rel)
         tree = ast.parse(p.read_text())
         for node in ast.walk(tree):
             names = []
@@ -327,6 +329,9 @@ def test_no_nondeterministic_imports():
                     and node.value.id in ("np", "numpy"):
                 bad.append(f"{rel}: numpy.random")
     assert bad == []
+    # the behaviour code (act-behaviour: the learnable parameter vector and its numpy score functions) is under the
+    # rule like the rest of the decision layer, not exempt and not wall-clock allowed
+    assert "decision/behaviour.py" in scanned and "decision/behaviour.py" not in WALL_CLOCK_ALLOWED
 
 
 def _calls_name(node: ast.AST, names: tuple[str, ...]) -> bool:

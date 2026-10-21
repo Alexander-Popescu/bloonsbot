@@ -1437,9 +1437,11 @@ expired / dropped: *why*; kill order: issued / expired; hold: released / dropped
 counter-rush: sent / dropped) and the order lines of that decision. The spend group (`act-actions`) will emit the rows
 from the `MacroAction` objects themselves; the schema stays.
 
-**Version stamps** in every record: `behaviour_hash` (placeholder until `act-behaviour`: sha256 of the `SearchConfig`
+**Version stamps** in every record: `behaviour_hash` (since `act-behaviour` the player's `Behaviour.hash`, DESIGN
+"Behaviour"; for a bare `SearchConfig` with no behaviour object the placeholder stays: sha256 of the `SearchConfig`
 behaviour fields, `declog.BEHAVIOUR_FIELDS`, plus the `spend_policy` / `power_policy` / `lattice_policy` /
-`leak_tolerance` blocks of `bounds.json`), `compute_hash` (the whole `SearchConfig`), `opponent_model_hash`
+`leak_tolerance` blocks `bounds.load_bounds` serves from the default behaviour), `compute_hash` (the whole
+`SearchConfig`), `opponent_model_hash`
 (`bounds.json` presets + fit + the `OpponentPriors` data when set), `engine` (`fast.build_info()` + the `semantics-v1`
 commit), `code_commit` (HEAD), `schema` 1. A compute-only override changes `compute_hash` only; a behaviour field
 changes both.
@@ -1588,6 +1590,81 @@ is measured on a repeated observation with every cache warm, so it is the floor 
 `dec-overhead` numbers, 1.6-1.9 ms, include the observation / belief work of a moving match). KILL_CURVE did not run
 on these boards (with both players' cash raised to 2000 the kill gate always found a plan not known to fail); its
 cost is a KILL with `kill_curve_forks` 4 forks.
+
+### Behaviour (2026-10-21, branch `act-behaviour`)
+
+`docs/ACTION_SPACE_SCOPING_2026-10-19.md` §1.3, §2.1, §2.3, §2.4, wave 3; `ALPHAGO_METHODS_SCOPING` §2b (a behaviour
+is the option policy's parameter vector). The behaviour of the decision player is **one versioned data object per
+match**, `decision/behaviour.py` `Behaviour(name, version, params, fns, lines, hash)`, loaded from
+`decision/behaviours/<name>.json` (+ `<name>.npz` weights when present; `hash` = sha256 of the canonical JSON with
+`doc` / `note` keys dropped + the float32 weight bytes; `lines` = map -> hash of `decision/plans/<map>.json`, stamped
+but not in the hash). `params` is the file's blocks flattened to dotted keys (`plan_prior.speed_w`); `fns` are numpy
+float32 `ScoreFn`s per hook (`LinearScoreFn` from `<hook>.w` / `<hook>.b`, each with a `model_hash`). **The default
+behaviour `default.json` is today's decisions exactly** (hash `d67d84f9a3677718eea0cbe8299d9dcdb61f5db0be40f42047767eeae0555989`,
+pinned by `tests/decision/test_behaviour.py`): every existing test, the `actions_digests.json` headless matches and the
+`act-log` replay fixtures are unchanged under it. Set `SearchConfig.behaviour` (`search:default,behaviour=test_alt`)
+to play another file; `SearchPlayer.behaviour` is the object, `behaviour.hooks` (`CheapPrior`) the nine hooks.
+
+**Where today's sources went.** The behaviour-class fields of `SearchConfig` (`kill_save_payouts`,
+`kill_curve_plans`, `kill_pending_reserve`, `kill_order_s`, `fix_candidates` / `fix_plan_discount` /
+`fix_max_plan_steps` / `fix_cash_payouts` / `fix_lead_ticks`, `defence_order_s`, `counter_rush*`,
+`early_defence_round`, `kill_defender_delay_q`, `react_gate_frac` / `react_min_rbe` / `react_window_s` /
+`react_on_leak` / `react_kinds` / `react_default` / `react_trigger` / `react_eco_lookback_s`, `leak_tolerance_lives`) are
+**pass-through aliases** (`behaviour.ALIASES`): `behaviour_for(scfg)` loads the file and overlays every alias field
+whose value differs from the dataclass default plus the `b:<param>=<value>` overrides of `preset()`, so
+`preset("default,kill_save_payouts=0")`, `--ablate kill_save_payouts=0` and `preset("default,b:plan_prior.speed_w=0.5")`
+all produce a derived behaviour (new hash, name `default+spend.kill_save_payouts=0`); `apply_behaviour` writes the
+values back into the fields, so every `cfg.<field>` read in the player sees the behaviour. `config.py`'s docstring now
+splits compute (budgets, periods, caps, executor, `rng_samples`) from behaviour. The four policy blocks of
+`bounds.json` (`leak_tolerance`, `spend_policy`, `power_policy`, `lattice_policy`) moved into the behaviour file;
+`bounds.json` (version 3) keeps the opponent model only (`presets`, `fit`, `default_preset`) and `bounds.load_bounds()`
+still serves the four keys from the default behaviour (`tolerance_table`, the planner's judge, `power_policy()` with no
+argument, `test_lattice_coverage` read as before). The literals of §1.3 became params with their current values:
+`plan_prior.speed_w` 0.25 / `boost_mult` 1.15 (`rushes._score`), the reaction prices `reaction_price.power` 10 + rank
+(`power_rank` 0 / 1 / 2) + `power_policy.power_scarcity_price` 35, `target` 1, `ability` 2, `sell_buy` 50 + 1 x sells,
+`buy` 20 + cost / 100 + 10 x sells, `target_modes` "Strong,First" (now `ReactionConfig.price_*` fields, the dataclass
+defaults = main, a behaviour's through `power_policy(behaviour)` -> `from_script(live_policy=True, behaviour=)`),
+`lattice_policy.cheap_kills` 4, `hold_value.*` (the rung order as numbers), `fix_rank.kind` "cost", `eco_choice.*`
+(null = the line's `EcoPolicy`: meta's throughput / 0.035 / 5), `spot_rank.book` "book", `line_proposal.ops`
+(`OPS_SMALL`), `arbiter.kind` "priority". Also landed here: `SearchConfig.rng_samples` (compute; the `pool` preset
+sets 5, the coordinator's decision under "Verdict flip rate"), `SearchPlayer.rng_samples` is set from it.
+
+**Hooks** (default = today's rule, so the default changes no decision):
+
+| Hook | Read by | Default (`CheapPrior`) | A behaviour changes it through |
+|---|---|---|---|
+| `plan_prior` | `rushes.Lattice(prior=)`: every lattice of the player (`_query("LATTICE")` injects `behaviour.plan_prior`; the kill gate's two horizons, kill / curve thinks, the threat think's `opponent_plans(prior=)`, the anytime loop's lists, `warm_up`); the lattice memo keys on it | `PlanPrior(0.25, 1.15)` = `_score` of main | `plan_prior.speed_w` / `boost_mult`, or `plan_prior.w` / `.b` weights over `plan_features` (RBE/$, speed, sqrt RBE, boosted, cost/1000, sends, camo, regrow); `order_plans`' coverage floor (level, tag sets, compositions) stays above it |
+| `threat_prior` | `player._vc_threat_lattice` (anytime loop) | `verdicts.order_threats` (p_rush, then cost) | `threat_prior.kind` "cheapest", or `threat_prior.w` over `threat_features` |
+| `reaction_price` | `reactions.reaction_catalogue` through `ReactionConfig.price_*` | the literals of main | `reaction_price.*`; `target_modes` |
+| `fix_rank` | `player._defence_candidates` (before the `fix_candidates` cut and the fix search) | (cost, label) | `fix_rank.kind` "plan_first" |
+| `eco_choice` | `scripted._eco_sends` and `actions.eco_options` (`behaviour.rank_eco_options`, `eco_sends_limit`) | the line's `EcoPolicy` (throughput / list) | `eco_choice.choice` "cheapest" / "income" / "list" / "throughput", `min_eco_per_dollar`, `max_sends_per_decision`, or `eco_choice.w` over `eco_features` |
+| `hold_value` | declared; `PriorityArbiter` *is* this order and reads nothing else (a later arbiter reads it) | the rung numbers | `hold_value.*` |
+| `power_value` | `reactions.power_price` (the catalogue's power price) | `price_power` + rank + scarcity | the same params; keep-last / reserve stay gates |
+| `spot_rank` | `scripted._choose_spot`: the legal candidates (explicit position, book spot) in today's order, then the hook; `spot_rank.book` chooses the book file (`book.json` / `book_sim.json`), `spot_rank.targeting` sets the pick's targeting mode once the tower stands (`_book_targeting_pending`, one `SetTargeting`, no cash; `maps_ai.book.assign_targeting`) | the first candidate; the packaged book; no targeting | `spot_rank.book` "simscore", `spot_rank.targeting` true: `book_sim.json`'s placements and targeting modes reach play (FEATURE_QUEUE §5, plan G2 / D10) |
+| `line_proposal` | nobody yet (offline: `planner.mutate`'s ops) | `OPS_SMALL` | `line_proposal.ops` (the planner search is not wired on this branch) |
+| `arbitrate` | `SearchPlayer.arbiter = behaviour.arbiter()` | `actions.ARBITERS["priority"]` | `arbiter.kind` (no other arbiter exists yet) |
+
+**Stamps.** `Query.run(..., behaviour=)` writes `Behaviour.hash` into every `ForkRecord.versions.behaviour_hash`;
+`declog.versions(scfg, priors, behaviour)` / `DecisionLogger(behaviour=)` stamp it in the decision log header and every
+record (the placeholder hash of the `SearchConfig` fields stays for a bare config with no behaviour). The replay
+fixtures compare per-record versions dropped and the header on match + position only, so the stamp change leaves them
+byte-equal (`test_declog.py` unchanged).
+
+**Determinism (§2.3).** The file is read once per path, no `random` / `time` / `hash()` in `behaviour.py`
+(`test_no_nondeterministic_imports` asserts it is scanned), float32 numpy only; the hash, the prices, the eco ranking
+and the prior scores are equal in a second process (`test_same_hash_and_hooks_in_a_second_process`).
+
+**Exact / learnable (§2.4).** A behaviour reorders what a finder tries, reprices what the arbiter prefers, chooses eco
+and placement; it cannot create an ungated action, skip a think, lower a budget or touch a verdict rule; the lattice
+stays complete up to `max_plans` under any prior. `load_behaviour` refuses a file whose leak tolerance from round 22
+is not 0 (the one hard cap of §2.4 inside the behaviour's own file). **Tested with a second behaviour**
+(`behaviours/test_alt.json` + `.npz`: a linear plan prior, cheapest-first threats, other prices, cheapest eco, plan
+prefixes first, `book_sim.json` spots with targeting): on the Park r22 kill board the plan list and the fork order
+change and the kill verdict does not; on the B3 `base` board with a complete threat report every plan's verdict and
+the safe flag are equal under both orders; the reaction catalogue has the same keys with other prices; the planted
+round-18 BFB threat of `test_spend.py` holds the same fix money and buys the same fix at the same tick; the chipper's
+spot moves from the book's to the simulated pick and its targeting mode is set once the tower stands. Not measured in
+matches (AGENT_RULES §1).
 
 ## 2. Modules
 
