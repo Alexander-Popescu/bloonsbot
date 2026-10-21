@@ -1392,6 +1392,116 @@ remain; a forker adopting the belief would save one of them but the kill and the
 opposite sides of it and the offline check reuses it. Think decisions keep 12-16 ms of Python (the finders' own logic,
 the kill gate's lattices at two horizons, the reaction catalogue). Tests: `tests/decision/test_overhead.py`.
 
+### Queries (2026-10-21, branch `act-queries`)
+
+`docs/ACTION_SPACE_SCOPING_2026-10-19.md` §2.1-§2.3, wave 2. Every fork question of the decision player is one
+interface, `decision/queries.py`: `Query.run(state, QuerySpec(kind, params, Budget(forks, ticks), rng_samples=1,
+anytime=False), executor=, should_stop=, behaviour=) -> QueryResult(answer, complete, forks, ticks, wall_s,
+applies_at, fork_records, stopped_by_deadline, summary, vote)`. The wrappers call today's functions with today's
+arguments (the module lookup is at call time, so a planted `killfinder.find_kill` is still planted), and the think
+group of `SearchPlayer` (`_kill_gate_check`, `_kill_finder_think`, `_kill_curve_step`, `_vuln_think`, `_race_deaths`,
+`_checkpoint_think`, `_verdict_step`) forks through them and nowhere else. **The refactor changes no decision**: with
+`rng_samples=1` every verdict, budget, trace (`kill_trace`, `vuln_trace`, `thinks`, `cycle_log`, orders) is what it
+was (the module tests `test_spend`, `test_vulnfinder`, `test_killfinder`, `test_trigger`, `test_verdicts`,
+`test_rush_reactions`, `test_forkpool` run unchanged; `test_queries.py` checks each wrapper's answer against the direct
+function on the planted boards). The replay fixtures of branch `act-log` are the equality oracle once that branch is
+merged (not available at this commit).
+
+| kind | wraps | called from |
+|---|---|---|
+| `LATTICE` | `rushes.lattice_for_state`, `vulnfinder.opponent_plans` (pure, 0 forks) | the kill gate (both horizons), the kill think's fallback lattice, the kill curve's levels, the threat think's opponent plans |
+| `CASH_PROJECTION` | `bounds.live_cash` / `live_regime` / `live_estimate`, the belief's `income_hi` | the threat think |
+| `KILL` / `KILL_CURVE` | `killfinder.find_kill` | `_kill_finder_think` / `_kill_curve_step` |
+| `THREAT` / `THREAT_EVENT` / `SURVIVE` | `vulnfinder.find_vulnerabilities` (event: the re-check's own forker and allowance, no baseline; survive: `live_armed`) | `_vuln_think` |
+| `FIX` | `vulnfinder.fix_with_reactions` | `_vuln_think` |
+| `RACE` | the counter-rush race's re-forks (live policy, no tolerance, horizon cut at K + margin) | `_race_deaths` |
+| `CHECKPOINT` | `checkpoints.reserve_schedule` with `vulnfinder.checkpoint_judge` on the finders' executor | `_checkpoint_think` |
+| `ANYTIME` | `verdicts.VerdictCache.run_tasks` (one tick of the anytime loop; `complete` is always False) | `_verdict_step` |
+| `SPOT_SCORE`, `LINE_EVAL` | `maps_ai.simscore.run_probe`, `planner.evaluate_lines` / `checkpoint_check` (offline) | tools only |
+
+(`ANYTIME` is §1.2's "verdict cache / anytime loop" row: one tick's tasks mix kill and threat questions under one
+budget and one consumption order, so folding them into the KILL / THREAT anytime flag would split the budget; the kill
+gate's two lattices are LATTICE queries.) Budgets are granted from `forkpool.CycleBudget` in the player as before and
+passed as `Budget`; the finders count on consumption, so answers are identical on any worker count. `complete` is
+`not exhausted` (KILL), `VulnReport.complete` (THREAT: an incomplete report is never safe), and False whenever the
+live deadline fired (`stopped_by_deadline`: `should_stop` is wrapped, passed through unchanged, and remembered).
+Every fork a question consumed is one `ForkRecord` (`ids`: fork id, query id, role, rng sample; `question`: side,
+plan fields, reaction set, start offset, attacker cash, tolerance, allowance, defender model, end tick, escalation;
+`answer`: the fork record's fields plus `resolved` / `pruned` / `source`; `order`: prior rank and score; `versions`),
+captured by a logging wrapper of the executor's sessions (the finders see the same sessions and the same records;
+nothing about speculation or consumption changes). `SearchPlayer.queries` keeps a light note per query (kind, forks,
+ticks, wall ms, complete, deadline, applies_at, answer summary, vote) and `report()["thinks"]["queries"]` the wall
+p50 / p95 per kind; `latency.measure` reports them. `declog.ForkRecord` (branch `act-log`) replaces the local
+dataclass when it lands (same groups).
+
+**`rng_samples`** (the coordinator decision of "Verdict flip rate across seeds and start offsets", implemented as the
+query parameter; `SearchPlayer.rng_samples`, default 1 = today). With K > 1 a gate verdict is a vote over the
+reference fork plus K - 1 forks of the same question on `queries.perturb_rng(state, s)` copies (the `bench_flips`
+seed knob, now defined here and re-exported by the tool, same seeds), run as parallel jobs like the start offsets
+(each sample's jobs are prefetched together on the pool) and counted in the budget on consumption (added to the
+answer's forks / ticks; a vote may overshoot the granted forks like the robust re-check does). Rules: *robust kill* =
+the kill the search found kills in all K samples (each sample: the no-rush baseline for the frozen-defender cap when
+the search ran one, the no-reaction fork, every robustness set), else the result is `fragile` (the plan in
+`KillResult.fragile` with `robust=False` and the vote in its note: the kill gate's memory keeps it as a failure);
+*held* = the plan's final fork (its final set, the offset of its outcome, as the finder built the job) is within the
+tolerance in >= K - 1 of K samples and dies in none, each sample with its own baseline allowance (M1) when the report
+ran a baseline, else the plan is `unresolved` (the report is not safe, no counter-rush is cleared, the fix search runs
+as for any unresolved plan; a hold inferred from a flipped plan flips with it); *fix* = the chosen candidate's threat
+forks under the same rule, a failing candidate re-ranked as not held with its worst sample's loss and the next choice
+voted in turn. Verdicts that only order or prune keep the reference fork. Deterministic on any worker count (tested
+in-process vs 8 workers on the `base` board at K = 5 and on the Park r22 kill board). Not wired to a preset: a
+`SearchConfig.rng_samples` field is branch `act-behaviour`'s config split (the coordinator's "pool preset sets 5").
+Open: the vote's latency cost in play is the wave's one evaluation, not this branch's.
+
+**Inconsistencies of §1.3** (pinned by `test_queries.py`, behaviour unchanged): (a) `find_kill`'s direct defaults
+(`REACTIONS` without `income`, delay 0) vs the player's (`income`, p10 = 72 ticks); (b) `ReactionConfig()` (power
+gate off, scarcity 0, eco forks off) vs `from_script(live_policy=True)`; (c) `find_vulnerabilities` defaults to one
+start tick, `checkpoint_judge` to the four offsets; (d) `latency.measure` passed `decision.executor.PoolExecutor` as
+`SearchPlayer(executor=)`, the checkpoint schedule's batch executor (no `open`), so its thinks ran in-process whatever
+`workers` said: **verified and fixed** (`latency.make_player` builds `forkpool.executor_for(workers, gd)` and passes
+`fork_executor=`; the earlier latency numbers of this file that cite `decision.latency` were in-process).
+
+**Measured** (`tools/bench_queries.py --workers 0 8 --reps 3`; the default player bound to the B3 boards `base`,
+`rhs`, `farms` and the Park r22 board with both players' cash >= 2000, its think group run as the player runs it
+with a planted rush event for the event and survive re-checks; wall ms p50 / p95 over boards x reps; forks per kind
+identical across worker counts; the §2.2 targets in the last column; no optimisation here: that is branch
+`act-fast`):
+
+| Query | 0 workers p50 / p95 ms (n) | 8 workers p50 / p95 ms (n) | target 8 workers (§2.2) |
+|---|---|---|---|
+| LATTICE | 0.1 / 2.7 (60) | 0.1 / 0.2 (60) | <= 1 / 3 |
+| CASH_PROJECTION | 0.0 / 0.1 (36) | 0.0 / 0.1 (36) | <= 0.1 |
+| KILL (24 forks / 60 000 ticks) | 292.8 / 428.8 (12) | 63.4 / 91.5 (12) | 150 / 400 |
+| KILL_CURVE | - | - | - |
+| THREAT (60 forks / 150 000 ticks, 4 offsets) | 742.0 / 774.1 (12) | 316.7 / 341.4 (12) | 300 / 1000 |
+| THREAT_EVENT (same budget, planted event) | 734.0 / 805.9 (12) | 228.8 / 283.0 (12) | 40 / 150 |
+| SURVIVE | 770.3 / 781.0 (12) | 213.8 / 221.1 (12) | - |
+| FIX (14 forks) | 212.7 / 343.1 (18) | 62.2 / 82.9 (18) | - |
+| CHECKPOINT (1 checkpoint, 20 forks per prefix) | 1443.2 / 1499.4 (12) | 653.0 / 882.9 (12) | - |
+| ANYTIME (2 forks) | 49.1 / 73.2 (12) | 41.6 / 42.8 (12) | - |
+| act: anytime step | 51.4 / 81.3 (36) | 42.6 / 46.2 (36) | <= 50 / 100 |
+| act: no think | 0.1 / 0.2 (36) | 0.1 / 0.2 (36) | <= 5 / 10 |
+
+Per board (p50 ms, 0 / 8 workers): `base` KILL 274 / 55, THREAT 735 / 319, THREAT_EVENT 731 / 217, SURVIVE 770 / 214,
+FIX 209 / 58, CHECKPOINT 1380 / 471; `rhs` 275 / 55, 742 / 280, 734 / 229, 772 / 214, 210 / 44, 1360 / 510; `farms`
+296 / 59, 774 / 336, 795 / 271, 778 / 221, 337 / 68, 1490 / 654; `park_r22` KILL 426 / 91, THREAT 83 / 74, THREAT_EVENT
+66 / 47, SURVIVE 64 / 51, no FIX (the r22 board holds), CHECKPOINT 1445 / 877. Total wall 84 s, commit `80455c9`
+plus this branch (`docs/decision/results/bench_queries.{json,md}`).
+
+Reading: the lattice and the cash projection are already within their targets (the lattice memo of `dec-overhead`
+makes the repeat calls 0.1 ms; the first call of a board 2-3 ms). KILL on 8 workers (63 / 92 ms) is inside its target.
+THREAT (317 / 341 ms) sits at its p50 target with a p95 far under 1 s; it is 97 % engine ticks (60 forks with the four
+start offsets), so the levers are `act-fast`'s and the pool size, not Python. THREAT_EVENT here is the full re-check
+question (the planted event plus the opponent's lattice at the same 60-fork budget), 229 ms on 8 workers against the
+§2.2 target of 40 / 150 ms that was set from the match's small re-checks (44 / 225 ms): the target applies to the
+match's events, whose lattices are mostly known failures; an event re-check that must judge 12 plans at four offsets
+cannot fit 150 ms at 8 workers. CHECKPOINT (0.65-0.9 s on 8 workers, every 10 s with `checkpoint_reserve`) is the
+dearest query and is off by default. The anytime step (42 ms with 2 forks) fits the 0.1 s decision. "act: no think"
+is measured on a repeated observation with every cache warm, so it is the floor of the per-decision Python (the
+`dec-overhead` numbers, 1.6-1.9 ms, include the observation / belief work of a moving match). KILL_CURVE did not run
+on these boards (with both players' cash raised to 2000 the kill gate always found a plan not known to fail); its
+cost is a KILL with `kill_curve_forks` 4 forks.
+
 ## 2. Modules
 
 | Module | Role |

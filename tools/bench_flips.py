@@ -115,19 +115,11 @@ def _perturb(state: Any, seed: int) -> Any:
 def perturb_rng(state: Any, seed: int) -> Any:
     """A copy of ``state`` with the engine's randomness re-drawn from ``seed`` and every input identical (module
     docstring "Seed axis"): each tower object's ``rng_state`` (both fields, in (field, id) order), ``MatchState.rng``
-    (``RngStreams(seed)``) and the held round seed."""
-    from bloonsim.match.snapshot import clone_state
-    from bloonsim.rng import RngStreams, Stream, fnv1a64, splitmix64
+    (``RngStreams(seed)``) and the held round seed. The implementation is ``decision.queries.perturb_rng`` (the
+    ``rng_samples`` vote of the queries uses the same knob and the same seeds, branch ``act-queries``)."""
+    from bloonsim.decision.queries import perturb_rng as _knob
 
-    st = clone_state(state, drop_events=True)
-    g = Stream(state=splitmix64((int(seed) * 0x9E3779B97F4A7C15 ^ fnv1a64("bench_flips")) & ((1 << 64) - 1)))
-    for side in st.sides:
-        for tid in sorted(side.towers):
-            side.towers[tid].rng_state = g.minstd_seed()
-    st.rng = RngStreams(seed=int(g.next_u64() & 0x7FFFFFFFFFFFFFFF))
-    if st.round.round_seed:
-        st.round.round_seed = st.rng.get("host.round_seed").minstd_seed()
-    return st
+    return _knob(state, seed)
 
 
 # ------------------------------------------------------------------------------------------------------------------
