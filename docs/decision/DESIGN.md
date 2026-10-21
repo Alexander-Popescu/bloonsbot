@@ -1478,6 +1478,105 @@ Park r22 in-process; on the B3 boards it needs the finders' own Python (5-6 ms, 
 kill lattice's enumeration (3-4.6 ms, C++ `enumerate_sends`) to move, and on 8 workers the base sends (5-8 ms, the
 recipe), none of which is an exact cache around today's functions.
 
+#### Resident beliefs and recipes (2026-10-21, branch `live-resident`; `docs/live/G3_PLAN_2026-10-21.md` §3.2)
+
+**Why.** Before this branch `_PoolSession.blob` pickled every forker's whole base (`forker_spec`: scalar attributes +
+`Rollout.state`, 40-57 KB, 1.5-2 ms) and sent it to every worker that ran one of its jobs: 16-19 sends per think
+decision on 8 workers, 5-8 ms of parent time. The forkers of one think (kill finder, vulnerability forker, fix
+candidates, RNG samples) are all built from the same belief state with small, known edits.
+
+**Contract** (`decision/forkpool.py`):
+
+* A forker's base is a pure function of its recipe `Recipe(root, derive, cls, ctor_kwargs, post_ops)`, recorded by
+  the constructors: `KillFinder.__init__` (root and derive from `forkpool.root_of(state)`, its keyword arguments;
+  `reactions` is turned into a tuple first, the only body change) and `VulnForker.__init__` (its own `cls` and
+  arguments; the `defender_cash_bonus` edit stays inside the constructor, so the worker runs it too). `post_ops`:
+  `("eco_stream", rows)` (`VulnForker.set_eco_stream`) and `("submit", player, action)` (`KillFinder.submit_base`,
+  which replaces the three direct `vf.base.submit` sites: the fix search, the checkpoint judge, the FIX vote).
+  `seal_recipe` closes a constructor; `recipe_op` (a context manager around each recorded edit) appends the op.
+* **Fallback detection.** `KillFinder._recipe_ok` plus a fingerprint of the native base taken after the constructor
+  and after every recorded op: the C++ `Sim` object (`invalidate` replaces it) and its `action_seq` (`submit` advances
+  it). Any other edit of `base` (a direct `base.submit`, an `_ms` edit followed by `invalidate`) changes the fingerprint,
+  clears `_recipe_ok` for good, and the forker ships its full base as before (`PoolStats.recipe_fallbacks`). An edit of
+  `_ms` alone, without `invalidate`, reaches no native fork and is not detected (as before: such an edit never reached
+  the C++ base either). `tests/decision/test_forkpool.py` / `test_batch_forks.py` plant a Python-only action with a
+  direct `base.submit`: those forkers take the fallback and fail `native` exactly as before.
+* **Derived roots.** `queries.perturb_rng(state, seed)` records `(result, state, ("perturb_rng", seed))` in
+  `forkpool._DERIVED` (an LRU of 16 with strong references). Departure from §3.2's `_derived_from` attribute:
+  `MatchState` is a slotted dataclass without `__weakref__`, so neither an attribute nor a weak map is possible; the
+  strong references keep the ids unique while an entry lives.
+* **Messages.** `("belief", bkey, blob)` once per worker per root, lazily before the first recipe that needs it;
+  workers keep `BELIEFS_KEPT = 4` roots, LRU, and the parent mirrors each worker's set (`_Worker.beliefs`). The parent
+  registers roots by identity (`ForkPool._roots`, 4, LRU, strong references) with a cheap guard fingerprint (tick,
+  action counter, pending actions, both players' cash / lives / income): a root edited in place after it was shipped is
+  registered again under a new key (the player never does it: every forker clones its belief). The root is pickled
+  once per registration (`belief_pickles`), without its event log (every recipe consumer clones it with
+  `drop_events=True` first). `("recipe", skey, rblob)` replaces `("base", skey, blob)`: rblob = (class module /
+  qualname, the scalar attributes as `forker_spec` sends them, bkey, derive, ctor_kwargs, post_ops, base hash or None).
+  `forker_from_recipe(rblob, beliefs, gd)` applies `derive` to the root, calls the real constructor (`executor=None`),
+  forces `require_native` (as `forker_from_spec`), applies `post_ops` in order, then `vars(f).update(attrs)`. Batches
+  (`ForkBatch`) use the same per-session path, so `match/forks.py` is unchanged.
+* **Verification.** `ForkPool(..., verify_recipes=False)`; when True the recipe carries the parent base's native
+  `state_hash()` and the worker compares the rebuilt one; a mismatch fails the job with the new `ForkPoolError` kind
+  `"recipe"`. On in every test of `test_resident.py`, off in play. `ForkPool(recipes=False)` keeps the old full-base
+  path (A/B and `test_fast.py`'s pinned prediction).
+* **Worker LRUs.** A worker now moves a forker to the end of its LRU when a job uses it, as the parent's mirror always
+  did (before, the worker evicted by insertion order: a latent mirror mismatch that needed more than 6 live forkers
+  per worker to show).
+* `PoolStats`: `belief_pickles`, `belief_sends`, `belief_bytes`, `belief_pickle_s`, `recipe_sends`, `recipe_bytes`,
+  `recipe_fallbacks`; `bases` / `base_sends` keep their meaning (full bases) and are 0 on the recipe path.
+* `ForkPool.warm(state, ticks=60) -> list[float]`: drains, then every worker builds a strict `Rollout` of `state`,
+  steps `ticks`, drops it and answers with its ms (the map's static tables compiled before the clock). No record, no
+  stat. `live-warm` calls it. `ForkPool.worker_keys()` (tests) asks every worker for its LRU keys.
+* **Optional derive (kill belief from the vuln root): holds, not built.** `belief.build_belief(consumer="kill")`
+  differs from `"vuln"` only by the opponent's cash (`cash_hi(opp_cash_margin, opp_cash_abs)` instead of `live_cash`;
+  `test_kill_belief_is_the_vuln_belief_with_the_cash_bound`, digest-equal after that one field on `base` and
+  `farms`). Building it needs `SearchPlayer._belief` (branch `live-async`'s file) or `belief.py` to hand the vuln
+  root to the kill consumer, outside this branch's files; a decision with both thinks therefore pickles two roots.
+
+**Tests** (`tests/decision/test_resident.py`, every pool `verify_recipes=True`): the three B3 decision fixtures replay
+byte-equal on 8 workers with `base_sends == 0` and no fallback (0 workers: `test_declog.py`); every forker kind (kill,
+its robust sets, vulnerability with an eco stream, a fix candidate with a cash bonus, an eco stream and a `submit`
+op, kill and vulnerability RNG samples) rebuilt from its recipe has the parent's hash, the same attributes and the
+same records, in process and on a 2-worker pool, on the B3 `base` board and on Park r22 (one belief pickle for all
+of them); a tampered recipe fails with kind `recipe`; a planted match on `base` (the default preset, 2 workers) gives
+the in-process traces and digest, `base_sends == 0`, `belief_pickles` = the roots the act used (2 on every act with a
+kill and a threat think), `recipe_sends` = (forker, worker) pairs; an unrecorded edit (a silenced `recipe_op`, a
+direct `_ms` edit + `invalidate`, a direct `base.submit`) falls back and forks the in-process records; five roots evict
+the first on both sides and a forker on it re-ships it; `ForkPool.warm` changes no record and no stat.
+`tests/decision/test_fast.py::test_pool_base_sends_as_predicted` keeps its prediction on `recipes=False` and checks the
+recipe path ships no base with the same traces.
+
+**Measured** (`tools/bench_decision.py --workers 0 8 --reps 1`, the four boards, both presets, 12 s of game per run,
+commit `1aae7b4`, one run as §3.2 allows; load average 7.0 / 7.9 -> 7.7 / 7.6: other agents were running, so the
+wall-time columns are noisy; before = the act-fast 8-worker rows of `results/bench_decision_8w_quiet.md`, best of 3 at
+load 2.4-5.5). Per think decision on 8 workers:
+
+| board | preset | full bases shipped, before -> after | belief pickles (per think) / max per decision | belief sends | recipes | think overhead p50 ms, before -> after (0 w after) | anytime step p50 ms, before -> after |
+|---|---|---|---|---|---|---|---|
+| `base` | default | 16 -> 0 | 1.46 (1.0) / 2 | 11.4 | 15.9 | 21.5 -> 28.9 (13.2) | - |
+| `base` | anytime | 18.3 -> 0 | 1.69 (1.16) / 2 | 12.2 | 18.3 | 23.2 -> 30.3 (16.4) | 97.2 -> 97.8 |
+| `rhs` | default | 16 -> 0 | 1.27 (1.0) / 2 | 10.2 | 15.3 | 14.1 -> 18.5 (13.4) | - |
+| `rhs` | anytime | 19.2 -> 0 | 1.55 (1.21) / 2 | 11.2 | 18.2 | 17.7 -> 23.0 (16.9) | 94.3 -> 91.6 |
+| `farms` | default | 15.3 -> 0 | 1.18 (1.0) / 2 | 9.2 | 14.9 | 27.2 -> 15.2 (13.8) | - |
+| `farms` | anytime | 19.2 -> 0 | 1.55 (1.31) / 2 | 10.7 | 18.7 | 26.9 -> 25.1 (19.1) | 103.3 -> 108.6 |
+| Park r22 | default | 11.7 -> 0 | 1.27 (1.0) / 2 | 9.7 | 11.9 | 9.3 -> 12.4 (7.2) | - |
+| Park r22 | anytime | 15.8 -> 0 | 1.55 (1.21) / 2 | 11.0 | 16.2 | 12.0 -> 11.9 (7.7) | 32.4 -> 36.4 |
+
+No forker fell back (`recipe_fallbacks` 0 on every board). With the default preset every think pickles exactly one
+root (kill belief or vuln belief); with `anytime` the loop's ANYTIME query adds its own (the `kill` belief of a
+decision without a think, 1.16-1.31 per think). The parent's pickling on the first board of the run (`base`,
+default; the pool counters are cumulative across boards): 19 root pickles, 28 KB each, 10.9 ms in all (0.84 ms per
+think decision) against 80 base pickles and 79.6 ms on the same board in the run stored in `results/bench_decision.json` (commit
+`de11a72`, load 9.9 at its start; 7.2 ms per think decision); bytes over the pipes 4.2 MB (148 roots, 207 recipes of 155 bytes) against 9.7 MB (355
+bases). So the transfer the recipe was built to remove is gone (about 6 ms of parent pickling per think decision).
+The think overhead p50 on 8 workers did not fall measurably in this run: it moved by -12 to +7 ms per board against a
+quieter machine's best of 3, with 11-13 think samples per board and the finders' own Python on the pool (non-wait
+parent time: dispatch, record unpickling) at 7-17 ms against 2.5-5.8 ms in process; the `farms` anytime step is
+108.6 ms p50 (target 100, 102.5 before). The coordinator's W1 bench (`--reps 3`, quiet machine, G3 §6.1) is the
+comparable number; the in-process rows are unchanged (13.2-13.8 ms think overhead on the B3 boards, 7.2 at Park r22;
+the constructors' recipe recording is inside the 1.3-2.1 ms set-up column, as before).
+
 ### Decision and fork logs (2026-10-21, branch `act-log`; `docs/ACTION_SPACE_SCOPING_2026-10-19.md` §2.5, G2 wave 1)
 
 Every decision and every fork of the decision player is persisted as versioned JSONL training data

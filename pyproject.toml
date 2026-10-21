@@ -27,6 +27,7 @@ include = ["bloonsim*"]
 [tool.setuptools.package-data]
 "bloonsim.players" = ["strategies/*.json"]
 "bloonsim.decision" = ["plans/*.json", "bounds.json"]
+"bloonsim.live" = ["budgets.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

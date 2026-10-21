@@ -265,8 +265,21 @@ class KillFinder:
                  attacker_cash: float | None = None, executor: Any = None, escalate: float = 0.0,
                  reaction_delay: int = 0, places: bool = True, defender_forks: int = DEFENDER_FORKS,
                  defender_towers: Sequence[str] | None = None) -> None:
+        from bloonsim.decision.forkpool import Recipe, root_of, seal_recipe
         from bloonsim.fast.rollout import Rollout
 
+        reactions = tuple(reactions)  # iterated once below; kept for the recipe
+        # [live-resident] the base is a pure function of this recipe (forkpool "Transfer"): the root state (or the
+        # original of a ``perturb_rng`` sample), this constructor's arguments and the edits recorded after it
+        root, derive = root_of(state)
+        self._recipe = Recipe(root=root, derive=derive, cls=KillFinder, ctor_kwargs=dict(
+            side=side, sim_s=sim_s, lives_margin=lives_margin, reactions=reactions, assume_ready=assume_ready,
+            strip_attacker=strip_attacker, require_native=require_native, attacker_cash=attacker_cash,
+            escalate=escalate, reaction_delay=reaction_delay, places=places, defender_forks=defender_forks,
+            defender_towers=None if defender_towers is None else tuple(defender_towers)))
+        #: the recipe still describes ``base`` (cleared by an edit of ``_ms`` / ``base`` outside a recorded op:
+        #: ``forkpool.recipe_op``; such a forker ships its full base)
+        self._recipe_ok = False
         #: ticks from the first rush spawn to the defender's first reaction (the fastest plausible human: the
         #: dataset's p10, :func:`defender_delay`); 0 = at the first spawn
         self.reaction_delay = max(0, int(reaction_delay))
@@ -316,6 +329,16 @@ class KillFinder:
         self.forks = 0
         self.ticks = 0
         self._route_len: float | None = None
+        seal_recipe(self)
+
+    def submit_base(self, player: int, action: Any) -> Any:
+        """Stamp ``action`` into the base (every fork starts with it pending), recorded in the recipe so a worker
+        rebuilds the same base (``("submit", player, action)``). The only way to edit a base after construction
+        besides ``VulnForker.set_eco_stream``; a direct ``base.submit`` ships the full base."""
+        from bloonsim.decision.forkpool import recipe_op
+
+        with recipe_op(self, ("submit", int(player), action)):
+            return self.base.submit(player, action)
 
     # ---- reaction availability and actions ----
     def _available(self, ms: "MatchState", reaction: str) -> bool:

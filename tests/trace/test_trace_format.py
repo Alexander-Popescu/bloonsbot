@@ -214,7 +214,7 @@ def test_v5_weapon_balance_schema_version_and_layout_in_sync():
     evidence (gen_layout.py EVIDENCE: CWeapon::AddFunds @0x10036e1d8, GivePlayerBankedMoney @0x10036e23c)."""
     s = F.SCHEMAS[F.R_WEAPON]
     assert s.fields[-1] == "balance" and s.fmt == "<IBBBBIfIfffiiIIQf"
-    assert F.VERSION == 5 and F.SUPPORTED_VERSIONS == (1, 2, 3, 4, 5)
+    assert F.VERSION == 6 and F.SUPPORTED_VERSIONS == (1, 2, 3, 4, 5, 6)
     assert math.isnan(F.FIELD_DEFAULTS[F.R_WEAPON]["balance"])
     src = RECORDER.read_text(encoding="utf-8")
     m = re.search(r'\\"version\\":(\d+)', src)
@@ -276,7 +276,7 @@ def test_v5_balance_round_trip_view_and_compare(tmp_path):
         del rec["balance"]  # writer default: NaN = not a bank
         w.records(_tower_frame(rec, 3))
     tr = Trace.open(p)
-    assert tr.version == 5
+    assert tr.version == F.VERSION
     frs = list(tr.frames())
     assert [f.towers[0]["weapons"][0]["balance"] for f in frs[:2]] == [1234.0, 1249.0]
     assert all(math.isnan(f.towers[0]["weapons"][0]["balance"]) for f in frs[2:])
@@ -322,3 +322,188 @@ def test_real_v4_trace_weapons_read_balance_as_nan():
         if n >= 500:
             break
     assert n > 0
+
+
+# ---- version 6: frame ``round_end`` / ``wall_ns`` and the ``nettick`` record (G3 plan section 4.2) -----------------
+#: a v5 trace on disk (session S2, Sandbox; PHASE_A_PLAN_2026-10-19)
+V5_TRACE = "validation/btdb_20261021_135056_park_Sandbox_m1.btrace"
+V5_FRAME = F.Schema(F.R_FRAME, "frame", "<BBBBIdffffIII",
+                    tuple("slot over1 over2 recorded_every tick clock step acc speed procmul n_bloons n_towers "
+                          "n_tasks".split()))
+
+
+def test_v6_schemas_follow_the_plan_and_the_recorder():
+    """Frame v6 appends ``round_end`` (u8) and ``wall_ns`` (u64) to the v5 frame; ``nettick`` (23) is the section 4.2
+    struct; the recorder writes ``"version":6`` and both schemas (``test_python_schemas_match_recorder_cpp`` checks
+    every record)."""
+    fr = F.SCHEMAS[F.R_FRAME]
+    assert fr.fmt == "<BBBBIdffffIIIBQ" and fr.fmt.startswith(V5_FRAME.fmt)
+    assert fr.fields == V5_FRAME.fields + ("round_end", "wall_ns")
+    nt = F.SCHEMAS[F.R_NETTICK]
+    assert F.R_NETTICK == 23 and nt.name == "nettick" and nt.fmt == "<BBHIIQddffd" and nt.size == 52
+    assert nt.fields == tuple("slot source pad local_tick mirror_tick wall_ns cash income process_mul ping "
+                              "opp_game_time".split())
+    assert (F.NETTICK_HOOK, F.NETTICK_DETECTED) == (0, 1)
+    assert F.LEGACY_V5[F.R_FRAME] == V5_FRAME
+    cpp = _cpp_schemas()
+    assert cpp["frame"] == (fr.fmt, fr.fields) and cpp["nettick"] == (nt.fmt, nt.fields)
+    src = RECORDER.read_text(encoding="utf-8")
+    assert re.search(r"R_NETTICK = 23,", src)
+
+
+def _nettick(slot: int, mirror_tick: int, cash: float, **kw) -> tuple[int, dict]:
+    return (F.R_NETTICK, {"slot": slot, "source": F.NETTICK_HOOK, "local_tick": mirror_tick + 1,
+                          "mirror_tick": mirror_tick, "wall_ns": 10**12 + mirror_tick, "cash": cash, "income": 260.0,
+                          "process_mul": 1.0, **kw})
+
+
+def _v6_frame(slot: int, tick: int, round_end: int, wall_ns: int) -> list[tuple[int, dict]]:
+    return [(F.R_FRAME, {"slot": slot, "tick": tick, "recorded_every": 1, "round_end": round_end, "wall_ns": wall_ns}),
+            (F.R_PLAYER, {"cash": 650.0, "lives": 150}), (F.R_FRAME_END, {"slot": slot, "tick": tick})]
+
+
+def test_v6_round_trip_round_end_wall_ns_and_netticks(tmp_path):
+    """``round_end`` / ``wall_ns`` read back exactly (u64 beyond 2^53 too); ``nettick`` records written between frames
+    are attached, in order, to the next frame whatever its slot; one inside a frame joins that frame; unset ``ping`` /
+    ``opp_game_time`` are NaN (the writer's defaults)."""
+    p = tmp_path / "v6.btrace"
+    big = (1 << 63) + 12345
+    with TraceWriter(p) as w:
+        w.records(_v6_frame(0, 0, 0, 111))
+        w.records([_nettick(1, 0, 900.5, ping=0.042, opp_game_time=12.25), _nettick(1, 0, 901.0)])
+        w.records(_v6_frame(1, 0, 1, big))  # the net ticks of mirror slot 1 land on the next frame (slot 1)
+        w.records(_v6_frame(0, 1, 1, 222))
+        w.record(*_nettick(0, 1, 50.0))  # slot-0 net tick, next frame is slot 1's: attached there (any slot)
+        fr1 = _v6_frame(1, 1, 0, 333)
+        w.records([fr1[0], _nettick(1, 1, 77.0), *fr1[1:]])  # inside a frame: joins it, after the earlier one
+    tr = Trace.open(p)
+    assert tr.version == F.VERSION == 6
+    frs = list(tr.frames())
+    assert [(f.slot, f.tick, f.frame["round_end"], f.frame["wall_ns"]) for f in frs] == [
+        (0, 0, 0, 111), (1, 0, 1, big), (0, 1, 1, 222), (1, 1, 0, 333)]
+    assert [[(n["slot"], n["cash"]) for n in f.netticks] for f in frs] == [[], [(1, 900.5), (1, 901.0)], [],
+                                                                          [(0, 50.0), (1, 77.0)]]
+    n0, n1 = frs[1].netticks
+    assert n0["ping"] == pytest.approx(0.042) and n0["opp_game_time"] == 12.25 and n0["source"] == F.NETTICK_HOOK
+    assert (n0["mirror_tick"], n0["local_tick"], n0["wall_ns"], n0["income"]) == (0, 1, 10**12, 260.0)
+    assert math.isnan(n1["ping"]) and math.isnan(n1["opp_game_time"])
+    # the reader's per-slot filter keeps each frame's own list
+    assert [len(f.netticks) for f in tr.frames(slot=1)] == [2, 2]
+
+
+def _write_v5(path: Path, with_schema: bool = True) -> None:
+    """A trace as the version-5 recorder wrote it: the v5 frame layout, no nettick record (``with_schema=False``: a
+    header without the schema list, so the reader falls back to its built-in layouts)."""
+    import zlib
+
+    schemas = {t: s for t, s in F.SCHEMAS.items() if t != F.R_NETTICK}
+    schemas[F.R_FRAME] = V5_FRAME
+    hdr = {"format": F.FORMAT_NAME, "version": 5}
+    if with_schema:
+        hdr["records"] = [{"type": s.type, "name": s.name, "fmt": s.fmt, "fields": " ".join(s.fields)}
+                          for s in schemas.values()]
+    raw = b""
+    for t, vals in _v6_frame(0, 7, 1, 999) + _v6_frame(1, 7, 0, 999):
+        s = schemas[t]
+        payload = struct.pack(s.fmt, *[vals.get(f, 0) for f in s.fields])
+        raw += struct.pack("<HHI", t, 0, len(payload)) + payload
+    js = json.dumps(hdr).encode()
+    comp = zlib.compress(raw)
+    path.write_bytes(F.MAGIC + struct.pack("<I", len(js)) + js + F.CHUNK_MAGIC
+                     + struct.pack("<II", len(raw), len(comp)) + comp)
+
+
+@pytest.mark.parametrize("with_schema", [True, False])
+def test_v5_trace_decodes_unchanged(tmp_path, with_schema):
+    """A v5 trace (header schema, or none: the built-in v5 frame layout) decodes as before: frames without
+    ``round_end`` / ``wall_ns`` keys and with no net ticks."""
+    p = tmp_path / "v5.btrace"
+    _write_v5(p, with_schema)
+    tr = Trace.open(p)
+    assert tr.version == 5 and tr.schemas[F.R_FRAME].fmt == V5_FRAME.fmt
+    frs = list(tr.frames())
+    assert [(f.slot, f.tick) for f in frs] == [(0, 7), (1, 7)]
+    for f in frs:
+        assert "round_end" not in f.frame and "wall_ns" not in f.frame and f.frame.get("round_end") is None
+        assert f.netticks == [] and f.player["cash"] == 650.0 and f.complete
+
+
+@needs_trace(trace_path(V5_TRACE))
+def test_real_v5_trace_has_no_v6_fields():
+    tr = Trace.open(trace_path(V5_TRACE))
+    assert tr.version == 5 and tr.schemas[F.R_FRAME].fmt == V5_FRAME.fmt and F.R_NETTICK not in F.schema_from_header(
+        tr.header)
+    n = 0
+    for fr in tr.frames():
+        assert "round_end" not in fr.frame and "wall_ns" not in fr.frame and fr.netticks == []
+        n += 1
+        if n >= 400:
+            break
+    assert n == 400
+
+
+def test_v6_layout_evidence_and_recorder_in_sync():
+    """The v6 offsets are in the statically verified layout with their evidence rows (gen_layout.py), and the
+    recorder reads exactly them: CGame+0xe17 (round end), the net-tick hook on CGameScreen's INetworkEventDelegate
+    vtable entry 0x100c2fd40 (the thunk 0x1004dc8f8 -> HandleGameNetTick 0x1004dc122), the message's ping +0x64 and
+    sender clock +0x58."""
+    lay = json.loads(LAYOUT_JSON.read_text(encoding="utf-8"))
+    L = lay["layout"]
+    assert L["GAME"]["ROUND_END"] == 0xE17 and L["GS"]["NET_DELEGATE"] == 0x2D8 and L["GS"]["PROCMUL"] == 0x112C
+    assert L["NETTICK"] == {"GAME_TIME": 0x58, "PING": 0x64}
+    ev = {e["name"]: e["address"] for e in lay["evidence"]}
+    assert ev["game.round_end"] == "0x100214828" and ev["game.round_end_set"] == "0x10021795b"
+    assert ev["game.round_end_clear"] == "0x1002178af"
+    assert ev["net.thunk_jump"] == "0x1004dc904" and ev["net.thunk_adjust"] == "0x1004dc8fc"
+    assert ev["net.event_vcall"] == "0x10021dbe0" and ev["net.event_delegate"] == "0x10021dbc3"
+    assert ev["net.delegate_player"] == "0x1004c94a0" and ev["net.delegate_spectate"] == "0x1004c9222"
+    assert ev["net.ping"] == "0x1004dc1e8" and ev["net.game_time"] == "0x1004dc266"
+    hooks = {h["name"]: (h["entry"], h["function"]) for h in lay["vtable_hooks"]}
+    assert hooks["CGameScreen::HandleGameNetTick_thunk"] == (0x100C2FD40, 0x1004DC8F8)
+    assert lay["functions"]["CGameScreen::HandleGameNetTick(int, LegacyNet::CGameNetTickMessage const&)"] == 0x1004DC122
+    assert lay["constants"]["nettick_ping_scale"] == 1000.0 and lay["constants"]["gs_net_delegate_offset_to_top"] == -0x2D8
+    hdr = LAYOUT_H.read_text(encoding="utf-8")
+    assert "GAME_ROUND_END = 0xe17;" in hdr and "NETTICK_PING = 0x64;" in hdr and "GS_NET_DELEGATE = 0x2d8;" in hdr
+    assert "VT_CGameScreen__HandleGameNetTick_thunk = 0x100c2fd40ULL" in hdr
+    src = RECORDER.read_text(encoding="utf-8")
+    assert "rd<uint8_t>(game, GAME_ROUND_END)" in src and "r.u64(wall_ns);" in src
+    assert "rd<uint32_t>(msg, NETTICK_PING)" in src and "rd<double>(msg, NETTICK_GAME_TIME)" in src
+    assert "VT_CGameScreen__HandleGameNetTick_thunk" in src and "delegate - GS_NET_DELEGATE" in src
+    assert "clock_gettime_nsec_np(CLOCK_UPTIME_RAW)" in src
+    # one header JSON for both channels; the online rule is untouched (dormant unless =private)
+    assert src.count("std::string js = header_json(extra);") == 1 and "ring_begin_match(js, g_match.index);" in src
+    assert 'g_allow_online = ao && strcmp(ao, "private") == 0;' in src
+    assert "if (live_online && !g_allow_online) {" in src
+
+
+def test_sim_export_writes_round_end_from_completed_at(gd, tmp_path):
+    """``sim_export`` writes v6 frames: ``round_end`` = the engine's ``completed_at is not None`` (CGame+0xe17) for
+    each slot at every tick, through a round end and the next round start; ``wall_ns`` 0."""
+    from bloonsim.trace.sim_export import SimExporter
+    from tests.conformance._support import scenario_match
+
+    m = scenario_match(gd, round=1)
+    ex = SimExporter(gd)
+    want: dict[tuple[int, int], int] = {}
+    p = tmp_path / "rounds.btrace"
+    started2 = ended2 = None
+    with TraceWriter(p) as w:
+        for _ in range(8000):
+            m.step()
+            for slot in (0, 1):
+                want[(slot, m.state.tick - 1)] = int(m.state.sides[slot].round.completed_at is not None)
+                w.records(ex.frame_records(m.state, slot))
+            if started2 is None and m.state.round.current >= 2:
+                started2 = m.state.tick
+            if started2 is not None and ended2 is None and m.state.sides[0].round.completed_at is not None:
+                ended2 = m.state.tick
+            if ended2 is not None and m.state.tick >= ended2 + 5:
+                break
+    assert started2 is not None and ended2 is not None
+    frs = list(Trace.open(p).frames())
+    got = {(f.slot, f.tick): f.frame["round_end"] for f in frs}
+    assert got == want and all(f.frame["wall_ns"] == 0 and f.netticks == [] for f in frs)
+    seq = [got[(0, t)] for t in sorted(t for s, t in got if s == 0)]
+    pairs = set(zip(seq, seq[1:]))
+    assert (1, 0) in pairs  # the round-2 start clears the flag
+    assert (0, 1) in pairs  # a round end sets it
