@@ -151,21 +151,49 @@ def queue_key(sends: Iterable[Any] | None) -> tuple | None:
     return tuple((str(s.bloonset), bool(s.camo), bool(s.regrow), int(s.queued_tick)) for s in sends)
 
 
+@dataclass(frozen=True, slots=True)
+class ObsKeys:
+    """The Observation-only fields of the two signatures, computed once per decision and shared (act-fast §3:
+    "signatures computed once per decision"): the board keys, our powers (the full key and the Bloon Boost-only
+    one), the queues, the opponent's activations. :meth:`of` builds them exactly as :func:`kill_signature` and
+    :func:`threat_signature` did per call; passing ``keys=`` to those gives the same tuples."""
+
+    opp_board: tuple | None
+    own_board: tuple | None
+    own_powers: tuple
+    own_powers_boost: tuple
+    opp_queue: tuple | None
+    own_queue: tuple | None
+    opp_powers: tuple
+
+    @classmethod
+    def of(cls, obs: "Observation", *, opp_activations: Sequence[tuple[int, str]], bloon_boost: str,
+           buckets: Buckets) -> "ObsKeys":
+        return cls(opp_board=board_key(obs.opponent_board.towers), own_board=board_key(obs.my_board.towers),
+                   own_powers=powers_key(obs.me.powers, buckets.ready_slack_s),
+                   own_powers_boost=powers_key(obs.me.powers, buckets.ready_slack_s, only_ready=(bloon_boost,)),
+                   opp_queue=queue_key(obs.opponent_board.incoming_sends),
+                   own_queue=queue_key(obs.my_board.incoming_sends),
+                   opp_powers=tuple((int(t), str(p)) for t, p in opp_activations))
+
+
 def kill_signature(obs: "Observation", *, opp_lives: int | None, opp_activations: Sequence[tuple[int, str]],
                    opp_cash: float, own_cash: float, bloon_boost: str, buckets: Buckets,
-                   opp_ready: tuple | None = None, regime: str = "") -> Signature:
+                   opp_ready: tuple | None = None, regime: str = "", keys: ObsKeys | None = None) -> Signature:
     """The dependency signature of a kill verdict (module docstring). ``opp_lives``: the HUD value (the belief's last
     seen one when hidden); ``opp_activations``: the opponent's power activations seen; ``opp_ready``: their powers'
     readiness (:func:`opp_powers_key`); ``opp_cash``: the cash model's estimate (``bounds.live_cash``, the defender's
     cash in the fork); ``own_cash``: our cash net of pending purchases (soft: affordability is checked by
-    :func:`replan`)."""
+    :func:`replan`); ``keys``: the Observation fields computed once per decision (:class:`ObsKeys`; None = here)."""
+    if keys is None:
+        keys = ObsKeys.of(obs, opp_activations=opp_activations, bloon_boost=bloon_boost, buckets=buckets)
     hard = (("round", int(obs.round)), ("phase", str(obs.round_phase)),
-            ("opp_board", board_key(obs.opponent_board.towers)), ("opp_lives", opp_lives),
-            ("opp_powers", tuple((int(t), str(p)) for t, p in opp_activations)), ("opp_ready", opp_ready),
+            ("opp_board", keys.opp_board), ("opp_lives", opp_lives),
+            ("opp_powers", keys.opp_powers), ("opp_ready", opp_ready),
             ("regime", str(regime)),
             ("opp_cash", log_bucket(opp_cash, buckets.opp_cash)),
-            ("own_powers", powers_key(obs.me.powers, buckets.ready_slack_s, only_ready=(bloon_boost,))),
-            ("opp_queue", queue_key(obs.opponent_board.incoming_sends)))
+            ("own_powers", keys.own_powers_boost),
+            ("opp_queue", keys.opp_queue))
     soft = (("tick", int(obs.tick)), ("own_cash", round(float(own_cash), 2)), ("opp_cash", round(float(opp_cash), 2)))
     return Signature(hard, soft)
 
@@ -205,21 +233,24 @@ def opp_boost_key(belief: Any, tick: int, power: str, slack_s: float) -> tuple |
 def threat_signature(obs: "Observation", *, opp_activations: Sequence[tuple[int, str]], opp_cash: float,
                      opp_income: float, own_cash: float, waves_seen: int, policy_state: tuple, tolerance: int,
                      allowance: int, buckets: Buckets, need: float | None = None,
-                     opp_boost: tuple | None = None, regime: str = "", offsets: Any = (0,)) -> Signature:
+                     opp_boost: tuple | None = None, regime: str = "", offsets: Any = (0,),
+                     keys: ObsKeys | None = None) -> Signature:
     """The dependency signature of a threat verdict (module docstring). ``waves_seen``: opponent waves seen on our
     track so far (:meth:`VerdictCache.observe`); ``policy_state``: :func:`policy_key` of our reaction policy;
     ``need``: :func:`cash_need` of the armed set; ``opp_boost``: :func:`opp_boost_key`; ``offsets``: the start
     offsets a verdict is judged over (``SearchConfig.threat_start_offsets``; a verdict judged over other offsets
-    answers another question)."""
+    answers another question); ``keys``: the Observation fields computed once per decision (:class:`ObsKeys`)."""
     from bloonsim.decision.vulnfinder import parse_offsets
 
+    if keys is None:
+        keys = ObsKeys.of(obs, opp_activations=opp_activations, bloon_boost="", buckets=buckets)
     hard = (("round", int(obs.round)), ("phase", str(obs.round_phase)),
-            ("own_board", board_key(obs.my_board.towers)), ("own_lives", obs.me.lives),
-            ("own_powers", powers_key(obs.me.powers, buckets.ready_slack_s)),
-            ("opp_powers", tuple((int(t), str(p)) for t, p in opp_activations)),
+            ("own_board", keys.own_board), ("own_lives", obs.me.lives),
+            ("own_powers", keys.own_powers),
+            ("opp_powers", keys.opp_powers),
             ("opp_boost", opp_boost), ("regime", str(regime)),
             ("own_cash", own_cash_field(own_cash, need, buckets.own_cash)),
-            ("waves", int(waves_seen)), ("own_queue", queue_key(obs.my_board.incoming_sends)),
+            ("waves", int(waves_seen)), ("own_queue", keys.own_queue),
             ("policy", tuple(policy_state)), ("tolerance", int(tolerance)), ("allowance", int(allowance)),
             ("offsets", parse_offsets(offsets)))
     soft = (("tick", int(obs.tick)), ("own_cash", round(float(own_cash), 2)), ("opp_cash", round(float(opp_cash), 2)),

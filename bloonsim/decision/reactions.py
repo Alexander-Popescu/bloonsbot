@@ -41,6 +41,7 @@ The kill finder (:mod:`.killfinder`) models the *opponent's* reactions with the 
 from __future__ import annotations
 
 import math
+from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
@@ -455,6 +456,72 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
                                 note=f"{len(sells_needed)} eco sells"))
     out.sort(key=lambda r: (r.price, r.key))
     return out
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the catalogue cache (act-fast §3): exact key only, so a cached catalogue is the one the build would give
+# ------------------------------------------------------------------------------------------------------------------
+
+_CATALOGUES: "OrderedDict[tuple, tuple]" = OrderedDict()  # key -> (gd, cfg, unknowns, reactions tuple)
+_CATALOGUES_SIZE = 16
+#: hits / misses of :func:`reaction_catalogue_cached` (reporting and tests)
+CATALOGUE_STATS: dict[str, int] = {"hits": 0, "misses": 0}
+
+
+def reaction_catalogue_key(ms: "MatchState", gd: "GameData", side: int, cfg: ReactionConfig,
+                           candidates: Sequence[Any] = ()) -> tuple | None:
+    """Everything :func:`reaction_catalogue` reads, as a hashable key (None: not cacheable): the game data and the
+    config (by identity; the entry holds both), the round, ``side``'s lives and cash, its power trackers (uses and
+    elapsed cooldown: the readiness within the slack and the uses left), its map side (track points), its towers
+    (id, kind, type, upgrades, targeting, total spent = the sell value, the boost reducers that shorten a power's
+    cooldown) and the candidates (label, cost, kind, actions). The tick is not read (a power's readiness is relative
+    to it)."""
+    try:
+        pl = ms.players[side]
+        sd = ms.sides[side]
+        powers = tuple((str(t.power), int(t.uses), int(t.max_uses), float(t.elapsed)) for t in pl.powers)
+        towers = tuple(sorted(
+            (int(t.id), str(t.kind), str(t.type_name), tuple(t.upgrade_seq), str(t.targeting or ""),
+             float(t.total_spent), repr((t.flags or {}).get("boost_reducer")) if t.flags else None)
+            for t in sd.towers.values()))
+        cands = tuple((str(c.label), float(c.cost), str(getattr(c, "kind", "")), tuple(repr(a) for a in c.actions))
+                      for c in candidates)
+        key = (id(gd), id(cfg), id(ms.config.unknowns), int(side), int(ms.round.current), int(sd.round.round),
+               int(pl.lives), float(pl.cash), str(sd.map_name), str(sd.map_side), powers, towers, cands)
+        hash(key)
+        return key
+    except (AttributeError, KeyError, IndexError, TypeError):
+        return None
+
+
+def reaction_catalogue_cached(ms: "MatchState", gd: "GameData", side: int, cfg: ReactionConfig, *,
+                              candidates: Sequence[Any] = ()) -> list[Reaction]:
+    """:func:`reaction_catalogue`, cached per :func:`reaction_catalogue_key` (a fresh list of the same frozen
+    reactions on a hit; the key covers every input the build reads, so the catalogue is rebuilt exactly when an
+    input changed: a purchase, a sell, an upgrade, a power use, a round, the cash, the candidates)."""
+    from bloonsim.analysis import _core as acore
+
+    key = reaction_catalogue_key(ms, gd, side, cfg, candidates) if acore.FAST_PATHS else None
+    if key is None:
+        return reaction_catalogue(ms, gd, side, cfg, candidates=candidates)
+    hit = _CATALOGUES.get(key)
+    if hit is not None and hit[0] is gd and hit[1] is cfg and hit[2] is ms.config.unknowns:
+        _CATALOGUES.move_to_end(key)
+        CATALOGUE_STATS["hits"] += 1
+        return list(hit[3])
+    CATALOGUE_STATS["misses"] += 1
+    out = reaction_catalogue(ms, gd, side, cfg, candidates=candidates)
+    _CATALOGUES[key] = (gd, cfg, ms.config.unknowns, tuple(out))
+    while len(_CATALOGUES) > _CATALOGUES_SIZE:
+        _CATALOGUES.popitem(last=False)
+    return out
+
+
+def clear_catalogue_cache() -> None:
+    """Empty the catalogue cache and its counters (tests)."""
+    _CATALOGUES.clear()
+    for k in CATALOGUE_STATS:
+        CATALOGUE_STATS[k] = 0
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -1045,5 +1112,6 @@ def with_delay(cfg: ReactionConfig, delay_ticks: int) -> ReactionConfig:
 __all__ = ["ECO_TOWERS", "RED_HOT_SPIKES", "RHS_FRACTION", "TRIGGER_KINDS", "PolicyLog", "PowerReserve", "Reaction",
            "ReactionConfig", "ReactionPolicy", "ReactionView", "RushDetector", "RushEvent", "Trigger", "action_key",
            "make_trigger", "plan_classes", "power_allowed", "power_policy", "power_ready_tick", "reaction_catalogue",
+           "CATALOGUE_STATS", "clear_catalogue_cache", "reaction_catalogue_cached", "reaction_catalogue_key",
            "reaction_set_key", "rhs_point", "rush_classes", "sell_buy_actions", "sell_values", "send_rbe",
            "track_point"]

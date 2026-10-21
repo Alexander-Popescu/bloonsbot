@@ -452,7 +452,13 @@ def _run_lattice(state: Any, spec: QuerySpec, gd: Any, logex: _LogExecutor, dl: 
         return LatticeAnswer(None, list(plans)), True, 0, 0, f"{len(plans)} opponent plans", None
     from bloonsim.decision.rushes import lattice_for_state
 
-    lat = lattice_for_state(state, int(p["sender"]), gd, **_pick(p, _LATTICE_KW))
+    base = p.get("derive_from")
+    if base is not None:
+        # act-fast §3: the kill gate's second horizon and the kill curve's levels derive from the first lattice
+        # (same view, catalogue, round, powers, spacings: only the cash / horizon differ: ``Lattice.derive``)
+        lat = base.derive(cash=p.get("cash"), horizon_s=p.get("horizon_s"))
+    else:
+        lat = lattice_for_state(state, int(p["sender"]), gd, **_pick(p, _LATTICE_KW))
     n = p.get("max_plans")
     plans = list(lat.plans(int(n))) if n is not None else []
     return LatticeAnswer(lat, plans), True, 0, 0, f"{len(plans)} plans" if n is not None else "lattice", None
