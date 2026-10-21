@@ -98,6 +98,28 @@ by a later safe report; planted curve: one-payout kill held, released, dropped w
 `test_search_player_without_match_is_the_base_strategy` (unbound: exactly the line, i.e. meta with rushes, power
 reflexes and alert off). Not measured in matches (AGENT_RULES): the coordinator's wave evaluation decides.
 
+**As of `act-actions` (2026-10-21): the rungs are the default arbiter over a candidate list.** `_spend` reads
+*candidates -> arbiter -> emit* (`decision/actions.py`, `docs/ACTION_SPACE_SCOPING_2026-10-19.md` §2.1): every
+decision builds a `Candidates` list of typed, costed, gated `MacroAction`s (`ReactionAction` = the policy's actions,
+`FixAction` over the `FixNeed`, `SendPlanAction` over the `KillOrder`, the save-for-kill `HoldAction`, `LineStepAction`
+= the line's next step, the eco-rung reserves R(t) / pending kill as `HoldAction`s, `EcoSendAction` = the window's
+ranked sends, `CollectAction`); `PriorityArbiter` walks the seven rungs above with the same conditions and emits each
+choice through the existing `ScriptedPlayer` helpers (an `Actuation` holding the decision's budget and pending list);
+every hold of cash is a `HoldAction(amount, until, reason, source)` with reasons `fix` / `kill` / `reserve` /
+`pending` / `order` / `step` / `need`. **Order and conditions are unchanged** (the arbiter emits as it walks because
+rung k's condition reads rung k-1's outcome: an order that expires on a decision frees the line step) and the
+`spend_trace` content is unchanged; the headless matches of `tests/decision` are digest-equal to main `80455c9`
+(`tests/decision/test_actions.py`, fixture `tests/decision/fixtures/actions_digests.json`). Gates (`GateRef(kind,
+query_id, verdict)`): a `SendPlanAction` carries the kill think's robust verdict (`kill@t<tick>`; a counter-rush its
+held / survives / race mode; a pending kill its think's), a `FixAction` the report whose fix search held
+(`threat@t` / `event@t`, or the unheld checkpoint), a `ReactionAction` the policy's, a `LineStepAction` the line
+(prior, no verdict), an `EcoSendAction` "no hold applies". Every emitted choice and hold goes to
+`SearchPlayer.spend_records` (the `DecisionRecord.candidates` / `choices` / `holds` rows of §2.5) and every option
+(kill order, fix need, pending kill, save-for-kill hold) writes a start row with its gate and an end row with the
+outcome to `SearchPlayer.option_log` (ALPHAGO §2b). `KillOrder` and `FixNeed` moved to `decision/actions.py` (the
+progress records of the two extended options; re-exported by `player.py`). A later arbiter may reorder only within
+what the gates allow (§2.4); the rungs are no longer the only possible arbiter.
+
 **Module map and contracts** (all under `bloonsim/decision/` unless noted):
 
 | Module | Contract | Status |
