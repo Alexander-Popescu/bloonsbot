@@ -404,6 +404,19 @@ def trace_round_start_tick(frames: Iterable[Frame]) -> int | None:
     return None
 
 
+def recorded_tracker_powers(tr: Trace) -> dict[int, list[str]]:
+    """[s-powers] The power trackers each slot's first frame records, in tracker order. In Sandbox the profile
+    holds every track power (13 trackers in the session S trace), not the three the lobby setup names, so these
+    are the sim's Sandbox loadout."""
+    out: dict[int, list[str]] = {}
+    for fr in tr.frames():
+        if fr.slot in (0, 1) and fr.slot not in out:
+            out[fr.slot] = [tr.power_name(w["key"]) for w in fr.powers]
+        if len(out) == 2:
+            break
+    return out
+
+
 def use_power_tracker(ms: Any, ta: I.TimedAction) -> None:
     """[spec-check] A ``tracker_only`` power use (``inputs.MIRROR_CHECKED_POWER_CATEGORIES``): the tracker counts it
     (``tracker.Use``: uses + 1, elapsed 0, as ``match.powers.activate_power``) and nothing fires. Applied before the
@@ -779,14 +792,21 @@ def _main(argv: Sequence[str] | None = None) -> tuple[int, DiffReport | None]:
     gd = load_game_data(None, mode, ruleset)
     loadouts = []
     adapt_notes: list[str] = []
+    sandbox = mode == "Sandbox"
+    tracked = recorded_tracker_powers(tr) if sandbox else {}
     for i in (0, 1):
         t = _split(getattr(a, f"loadout{i}")) or st.towers[i] or ["DartMonkey"]
         p = _split(getattr(a, f"powers{i}"))
-        if p is None:
+        if p is None and tracked.get(i):
+            # [s-powers] the Sandbox profile's trackers (every track power), not the lobby's three: the sim needs
+            # them in the loadout to accept the uses derived from the frames (inputs._SandboxPowers)
+            p = [x for x in tracked[i] if x in gd.powers]
+            adapt_notes.append(f"slot {i}: Sandbox powers = the {len(p)} recorded trackers (setup named "
+                               f"{list(st.powers[i])})")
+        elif p is None:
             p = _rules_powers(list(st.powers[i]), gd, i, adapt_notes)
         loadouts.append(Loadout(tuple(t), tuple(p)))
     sides = tuple(a.map_sides.split(",")) if a.map_sides else st.map_sides
-    sandbox = mode == "Sandbox"
     # the lobby's random-roll 4th tower: from the recorded setup (trace.setup.lottery_from_loadouts); a CLI loadout
     # longer than SelectableTowerCount asks for it too (validate_config rejects it unless CanRollLottery)
     lottery = st.lottery_tower if not (a.loadout0 or a.loadout1) else any(

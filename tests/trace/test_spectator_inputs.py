@@ -422,6 +422,9 @@ def test_remove_bloon_deletes_the_matching_sim_bloon(gd):
 
 
 def test_track_power_uses_are_late_on_a_mirror(gd):
+    """[s-late] A Track power's use is late on a mirror (the network event after CGame::Process) and on the local
+    field too (session S Sandbox trace: Lightning Bolts' timer and Juggerlanche's first juggernaut one frame after
+    the use); a Tower power's use is not."""
     track = next(n for n, p in gd.powers.items() if p.category == "Track" and p.placement_mode == "Tower")
     tw = {"id": 50, "type": 1, "removed": 0, "x": 100.0, "y": 100.0, "target_mode": 1, "ul0": 0, "ul1": 0,
           "rng": 1, "weapons": []}
@@ -429,6 +432,12 @@ def test_track_power_uses_are_late_on_a_mirror(gd):
     acts, _ = I.derive_actions(frames, _names(track), gd, spectator=True)
     assert [(a.tick, a.late) for a in acts if isinstance(a.action, A.ActivatePower)] == [(2, True)]
     acts, _ = I.derive_actions(frames, _names(track), gd)
+    assert [(a.tick, a.late) for a in acts if isinstance(a.action, A.ActivatePower)] == [(2, True)]
+    boost = "TowerPower_Boost"
+    frames = [Frame(slot=0, tick=1, frame={}, powers=[{"key": 1, "uses": 0, "elapsed": 30.0}]),
+              Frame(slot=0, tick=2, frame={}, powers=[{"key": 1, "uses": 1, "elapsed": 0.0}])]
+    names = lambda: SimpleNamespace(tower=lambda flag: "?", power=lambda key: boost, classes=None)  # noqa: E731
+    acts, _ = I.derive_actions(frames, names, gd)
     assert [(a.tick, a.late) for a in acts if isinstance(a.action, A.ActivatePower)] == [(2, False)]
     js = I.to_json([I.TimedAction(2, 0, A.ActivatePower(track, 1.0, 2.0), late=True)])
     assert js["actions"][0]["late"] is True and I.from_json(js)[0][0].late

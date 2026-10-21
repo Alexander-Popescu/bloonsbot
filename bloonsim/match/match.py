@@ -52,19 +52,20 @@ if TYPE_CHECKING:
 # configuration and initial state
 # --------------------------------------------------------------------------------------------------
 
-def effective_powers(gd: "GameData", loadout: "Loadout") -> tuple[str, ...]:
+def effective_powers(gd: "GameData", loadout: "Loadout", sandbox: bool = False) -> tuple[str, ...]:
     """``match.powers.effective_powers`` (WS4), or the documented rule while WS4 is not merged: forced powers
-    override the loadout; otherwise the loadout minus banned powers, at most ``maximum_powers``."""
+    override the loadout; otherwise the loadout minus banned powers, at most ``maximum_powers`` ([s-powers] no cap
+    in Sandbox)."""
     from bloonsim.match import powers
 
     try:
-        return tuple(powers.effective_powers(gd, loadout))
+        return tuple(powers.effective_powers(gd, loadout, sandbox=sandbox))
     except NotImplementedError:
         r = gd.rules
         if r.forced_powers:
             return tuple(r.forced_powers)
         chosen = tuple(p for p in loadout.powers if p not in r.banned_powers)
-        return chosen[: r.maximum_powers] if r.maximum_powers > 0 else chosen
+        return chosen[: r.maximum_powers] if (r.maximum_powers > 0 and not sandbox) else chosen
 
 
 def initial_trackers(gd: "GameData", names: tuple[str, ...]) -> list["PowerTrackerState"]:
@@ -122,7 +123,8 @@ def validate_config(config: "MatchConfig", gd: "GameData") -> None:
             if lo.powers and set(lo.powers) != set(r.forced_powers):
                 raise ValueError(f"player {i}: powers are forced to {r.forced_powers!r}")
         else:
-            if r.maximum_powers > 0 and len(lo.powers) > r.maximum_powers:
+            # [s-powers] a Sandbox profile holds every track power (13 trackers in the session S trace)
+            if r.maximum_powers > 0 and len(lo.powers) > r.maximum_powers and not config.sandbox:
                 raise ValueError(f"player {i}: more than {r.maximum_powers} powers")
             for p in lo.powers:
                 if p not in gd.powers:
@@ -148,7 +150,7 @@ def new_state(config: "MatchConfig", gd: "GameData") -> "MatchState":
     r = gd.rules
     players = []
     for i, lo in enumerate(config.loadouts):
-        names = effective_powers(gd, lo)
+        names = effective_powers(gd, lo, sandbox=config.sandbox)
         players.append(PlayerState(index=i, loadout=lo, cash=r.initial_cash, income=r.initial_income,
                                    lives=int(r.start_lives), income_multiplier=1.0,
                                    powers=initial_trackers(gd, names)))

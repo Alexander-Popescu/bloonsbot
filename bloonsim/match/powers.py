@@ -56,18 +56,23 @@ if TYPE_CHECKING:
 POWER_MESSAGE_KINDS: tuple[str, ...] = ("bloon_boost", "power_effect")
 
 
-def effective_powers(gd: "GameData", loadout: "Loadout") -> tuple[str, ...]:
-    """Power TypeNames the player actually has (forced powers override the loadout)."""
+def effective_powers(gd: "GameData", loadout: "Loadout", sandbox: bool = False) -> tuple[str, ...]:
+    """Power TypeNames the player actually has (forced powers override the loadout). [s-powers] ``sandbox``: no
+    MaximumPowers cap (the Sandbox profile holds every track power: 13 trackers in the session S trace)."""
     rules = gd.rules
     chosen = tuple(rules.forced_powers) if rules.forced_powers else tuple(loadout.powers)
     banned = set(rules.banned_powers)
     out = [p for p in chosen if p not in banned]
-    if rules.maximum_powers and rules.maximum_powers > 0:
+    if rules.maximum_powers and rules.maximum_powers > 0 and not sandbox:
         out = out[: rules.maximum_powers]
     return tuple(out)
 
 
 def init_trackers(gd: "GameData", powers: tuple[str, ...]) -> list["PowerTrackerState"]:
+    """One tracker per power (module doc). Not modelled, like the Sandbox HUD's cash top-up ([s-powers], session S
+    trace, ``trace.diff`` ignores ``powers`` in Sandbox): the Sandbox profile's trackers start at their full
+    cooldown (frame 1 ``elapsed`` = MaxCooldown for all 13 track powers, no initial half charge) and never count a
+    use (nine activations, every ``uses`` still 0; a use only resets ``elapsed``)."""
     from bloonsim.match.state import PowerTrackerState
 
     out = []

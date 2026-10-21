@@ -131,6 +131,7 @@ class _TowerTrack:
     rng: int | None = None  # tower RNG in the previous frame
     shots: dict[int, int] = dataclasses.field(default_factory=dict)  # non-manual weapon slot -> shot count
     aim: tuple[float, float] | None = None  # [tv2-mortar] target point the sim holds (game coordinates)
+    balance: float | None = None  # [s-bank] the bank weapon's recorded balance in the previous frame (trace v5)
 
 
 def _has_task(tasks: Iterable[Any], name: str) -> bool:
@@ -194,6 +195,18 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
       regrows never move in theirs) -> ``SandboxSpawn(type, camo, regen)`` by player s at ``t``.
     * ``sandbox``: the first frame of an active round (round record ``active`` 0 -> 1 or a new round number) ->
       ``SandboxStartRound(round)`` by player s at ``t`` (a Sandbox game never starts a round by itself).
+    * [s-powers] ``sandbox``: Sandbox never counts a tracker's ``uses`` (session S trace: nine activations, every
+      tracker's ``uses`` 0 throughout), so a power use is read from the frame itself: tasks first seen in frame ``t``
+      whose ``owner_tower_id`` is no tower / aircraft ever listed on the field are the power tower's (FirePowerTasks
+      adds it with +0x33c and removes it after its weapon fired, so it is never listed); the power is the tracker
+      whose ``elapsed`` was reset in that frame, or, for a MaxCooldown 0 power (the piles, the glues, Pineapples:
+      their tracker never moves), the one whose root task classes and pile pierce match the new tasks
+      (:class:`_SandboxPowers`) -> ``ActivatePower(power[, x, y])`` by player s at ``t`` (the drop point = the first
+      positioned new task of that owner for a PlacementMode Tower power).
+    * [s-bank] a bank weapon's recorded ``balance`` (trace v5) dropping from above 0 to 0 while the tower stays
+      listed -> ``WithdrawBank(tower)`` by player s at ``t`` (the bank click, ``CWeapon::GivePlayerBankedMoney``
+      @0x10036e23c; session S trace tick 6328: balance 2162 -> 0, cash +2162). A sale or a round start never zeroes
+      the balance, so the drop is the click.
     * a ManuallyFired weapon whose shot count goes up -> ``UseAbility(tower, slot)`` at ``t`` (the sim applies it at
       APPLY_ACTIONS as the button's BeginFiring and TOWERS fires it: frame ``t`` already shows the weapon in cooldown
       with timer 0 and the new tasks unmoved).
@@ -292,9 +305,13 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         seq += 1
 
     def late_power(pname: str) -> bool:
-        """[spec-power] a mirror applies this power's network event after CGame::Process"""
-        pd = gd.powers.get(pname) if (spectator and gd is not None) else None
-        return pd is not None and pd.category in MIRROR_LATE_POWER_CATEGORIES
+        """[spec-power] a mirror applies this power's network event after CGame::Process; [s-late] the local button
+        too: in the session S Sandbox trace Lightning Bolts' live task first ticks the frame after the use (bolts at
+        8690, 8721, 8751, ...: timer 0.5 reached 31 frames after the use, not 30) and Juggerlanche's first
+        juggernaut leaves one frame after its use (9838 -> 9839, 10324 -> 10325), so a Track power's tasks are
+        created after the tick's phases on every field (LATE_POWER_CATEGORIES)"""
+        pd = gd.powers.get(pname) if gd is not None else None
+        return pd is not None and pd.category in LATE_POWER_CATEGORIES
 
     powers_of: list[set[str]] = [set(), set()]  # [spec-check] power names of each field's trackers
 
@@ -307,6 +324,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     cash_seen: list[tuple[float, float] | None] = [None, None]
     sacrifice_until = [-1, -1]  # [spec-temple] last frame in which a vanished tower counts as sacrificed
     mirror = _MirrorDeriver(gd, xform, add, local_slot, underground) if spectator else None
+    sandbox_powers = _SandboxPowers(gd, xform, add, notes, late_power) if (sandbox and gd is not None) else None
     air = _AircraftCursor(xform, add, local_slot)
     air_cmd = _AircraftCommands(xform, add, local_slot)
 
@@ -437,6 +455,12 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                         ax, ay = xform(s, aim[0], aim[1]) if xform is not None else aim
                         add(t, s, A.SetAimPoint(tr.ref, float(ax), float(ay)))
                         tr.aim = aim
+                # [s-bank] the bank click: the recorded balance (trace v5) drops to 0 while the tower stays
+                bal = _recorded_balance(tw)
+                if bal is not None:
+                    if tr.balance is not None and tr.balance > 0.0 and bal == 0.0:
+                        add(t, s, A.WithdrawBank(tr.ref))
+                    tr.balance = bal
             tr.rng = int(tw["rng"])
         if sacrifice:
             sacrifice_until[s] = t + SACRIFICE_WINDOW
@@ -583,6 +607,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     continue
                 add(t, s, A.ActivatePower(pname), late_power(pname))
                 notes.append(f"tick {t}: power {pname} used by player {s}; target/position not derived")
+        if sandbox_powers is not None:
+            sandbox_powers.feed(fr, s, t, nm, cls_of, prev_ptrs[s])  # [s-powers] uses without a tracker count
         prev_ptrs[s] = {k.get("ptr") for k in fr.tasks}
     if msg_scan is not None:
         msgs = msg_scan.result()
@@ -597,9 +623,12 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         mirror.finish(notes)
         n_late = sum(1 for e in out if e[3].late)
         notes.append(f"spectator: {n_late} late power uses (applied after the tick's phases)")
+    if sandbox_powers is not None:
+        sandbox_powers.finish()
     if every > 1:
         notes.append(f"trace recorded every {every} ticks: action stamps are accurate to {every} ticks only")
-    notes.append("not derived: click collection, bank withdrawal, tower commands (aircraft flight state only from v4 "
+    notes.append("not derived: click collection, bank withdrawal before trace v5 (v5: WithdrawBank from the recorded "
+                 "balance), tower commands (aircraft flight state only from v4 "
                  "aircraft records; Chinook redeploy never), aim points of ManualPassive "
                  "towers, ability tower targets")
     out.sort(key=lambda e: (e[0], e[1], e[2]))
@@ -611,8 +640,11 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
 SACRIFICE_WINDOW = 2
 #: [spec-power] power categories whose use a mirror applies after ``CGame::Process`` (the event arrives between
 #: frames, after the field's step): Battles TV trace btdb_20261017_170603 tick 1965, the Monkey Acid blob listed in
-#: its first frame first collides one tick later (pierce 35 vs 26 and 10 glues when applied before the step)
-MIRROR_LATE_POWER_CATEGORIES: frozenset[str] = frozenset({"Track"})
+#: its first frame first collides one tick later (pierce 35 vs 26 and 10 glues when applied before the step).
+#: [s-late] The local power button behaves the same (session S Sandbox trace: Lightning Bolts' FireOverTime timer
+#: and Juggerlanche's ScreenWipe first tick the frame after the use), so these uses are ``late`` on every field.
+LATE_POWER_CATEGORIES: frozenset[str] = frozenset({"Track"})
+MIRROR_LATE_POWER_CATEGORIES = LATE_POWER_CATEGORIES
 #: [spec-check] power categories whose activation a spectator gates with ``CGameScreen::CheckPlayerHasPower``
 #: @0x1004d3d3c (called first by ActivateTowerBoost @0x1004d44d9 and ActivateBloonBoost @0x1004d4ecc; on failure both
 #: _NKAssert and return, so no task is fired while the tracker already counted the use). For a non-local player the
@@ -1509,6 +1541,171 @@ def _xy(xform: Any, slot: int, tw: dict[str, Any]) -> tuple[float, float]:
     if xform is not None:
         x, y = xform(slot, x, y)
     return float(x), float(y)
+
+
+def _recorded_balance(tw: dict[str, Any]) -> float | None:
+    """[s-bank] The tower's bank balance from its weapon records (trace v5 ``balance``; NaN = not a bank), or None
+    when no weapon records one."""
+    for w in tw.get("weapons") or ():
+        b = w.get("balance")
+        if b is not None and not math.isnan(float(b)):
+            return float(b)
+    return None
+
+
+#: [s-powers] task ``Type`` of a track power's root task -> the C++ class the recorder names for it (``classes``)
+TRACK_TASK_CLASSES: dict[str, str] = {
+    "Projectile": "CProjectile", "Effect": "CEffectTask", "TimerFire": "CTimerFireTask",
+    "FireOverTime": "CFireOverTimeTask", "ScreenWipe": "CScreenWipeTask", "AreaOfEffect": "CAreaOfEffectTask",
+    "MultiFire": "CMultiFireTask", "CreateAtPathPoint": "CCreateAtPathPointTask",
+}
+
+
+def track_power_signature(gd: "GameData", pname: str) -> tuple[frozenset[str], int | None] | None:
+    """[s-powers] (root task classes, root pile pierce) of a track power: what its first frame of tasks shows.
+    None for a power without a weapon or outside the Track category."""
+    pd = gd.powers.get(pname)
+    if pd is None or pd.category != "Track":
+        return None
+    from bloonsim.match.powers import power_weapon
+
+    w = power_weapon(gd, pd)
+    if w is None:
+        return None
+    classes = set()
+    pierce = None
+    for task in w.tasks:
+        c = TRACK_TASK_CLASSES.get(getattr(task, "type", ""))
+        if c:
+            classes.add(c)
+        if getattr(task, "type", "") == "Projectile":
+            pierce = int(task.params.get("NumPersists", 0) or 0)
+    return frozenset(classes), pierce
+
+
+def sandbox_power_uses(frames: Iterable[Frame], names: Names | Any, gd: "GameData", classes: Any,
+                       slot: int | None = None) -> list[tuple[int, int, str, int, float | None, float | None]]:
+    """[s-powers] The power uses of a Sandbox trace as ``(tick, slot, power, owner id, x, y)`` in game coordinates
+    (x, y None for an InstantUse power): :class:`_SandboxPowers` over the frames, without the other inputs."""
+    out: list[tuple[int, int, str, int, float | None, float | None]] = []
+    get_names = names if callable(names) else (lambda: names)
+    get_classes = classes if callable(classes) else (lambda: classes)
+
+    def add(tick: int, player: int, action: A.Action, late: bool = False, **_: Any) -> None:
+        a = action
+        out.append((tick, player, a.power, sp.last_owner, a.x, a.y))
+
+    sp = _SandboxPowers(gd, None, add, [])
+    prev: list[set[Any]] = [set(), set()]
+    for fr in frames:
+        s = fr.slot
+        if s not in (0, 1) or (slot is not None and s != slot):
+            continue
+        c = get_classes() or {}
+        sp.feed(fr, s, fr.tick, get_names(), lambda vt: c.get(vt), prev[s])
+        prev[s] = {k.get("ptr") for k in fr.tasks}
+    return out
+
+
+class _SandboxPowers:
+    """[s-powers] Power uses of a Sandbox field, read from the frames (the trackers' ``uses`` never move there:
+    session S trace, nine activations at 0). A use is the first frame listing tasks of an owner id that is no tower
+    or aircraft ever listed on the field and no earlier power owner (the power tower: added with +0x33c by
+    FirePowerTasks and removed after its weapon fired, never recorded). The power: the tracker whose ``elapsed``
+    was reset in that frame (Lightning Bolts 4 s, Juggerlanche 8 s, Glue Storm 20 s, ...), else the MaxCooldown 0
+    power (Red Hot Spikes, the bundles, the glues, Monkey Acid, Pineapples: their tracker stays at 0) whose root
+    task classes are all among the new tasks and whose pile pierce (NumPersists) matches, the largest such root set
+    first (Monkey Glue = Effect + Projectile 40 over Even Better Bundles = Projectile 40). The drop point of a
+    PlacementMode Tower power is the first positioned new task of the owner (the pile / blob / Pineapple timer /
+    Lightning Bolts' effect at the launch position); InstantUse powers take no position."""
+
+    def __init__(self, gd: "GameData", xform: Any, add: Any, notes: list[str], late: Any = None) -> None:
+        self.gd = gd
+        self.xform = xform
+        self.add = add
+        self.notes = notes
+        self.late = late or (lambda pname: False)
+        self.known: list[set[int]] = [set(), set()]
+        self.owners: list[set[int]] = [set(), set()]
+        self.elapsed: list[dict[int, float]] = [{}, {}]
+        self.sigs: dict[str, tuple[frozenset[str], int | None]] = {}
+        self.count = 0
+        self.last_owner = 0
+
+    def _sig(self, pname: str) -> tuple[frozenset[str], int | None] | None:
+        if pname not in self.sigs:
+            s = track_power_signature(self.gd, pname)
+            if s is None:
+                return None
+            self.sigs[pname] = s
+        return self.sigs[pname]
+
+    def feed(self, fr: Frame, s: int, t: int, nm: Any, cls_of: Any, prev_ptrs: set[Any]) -> None:
+        known = self.known[s]
+        known.update(tw["id"] for tw in fr.towers)
+        known.update(a["id"] for a in fr.aircraft or ())
+        new: dict[int, list[dict[str, Any]]] = {}
+        for k in fr.tasks:
+            o = int(k["owner_tower_id"])
+            if o == 0 or o in known or o in self.owners[s] or k.get("ptr") in prev_ptrs:
+                continue
+            new.setdefault(o, []).append(k)
+        resets: list[str] = []
+        el = self.elapsed[s]
+        for pw in fr.powers:
+            prev = el.get(pw["key"])
+            cur = float(pw["elapsed"])
+            if prev is not None and cur < prev - 1e-6:
+                resets.append(nm.power(pw["key"]))
+            el[pw["key"]] = cur
+        if not new:
+            return
+        tracked = [nm.power(pw["key"]) for pw in fr.powers]
+        for o in sorted(new):
+            tasks = new[o]
+            classes = {(cls_of(k["vtable"]) or "") for k in tasks}
+            pierces = {int(k.get("pierce", 0)) for k in tasks if k.get("is_projectile")}
+            cands = []
+            for pname in tracked:
+                sig = self._sig(pname)
+                if sig is None:
+                    continue
+                roots, pierce = sig
+                if not all(any(c.endswith(r) for c in classes) for r in roots):
+                    continue
+                if pierce is not None and pierce not in pierces:
+                    continue
+                cands.append((pname in resets, len(roots), pname))
+            if cands:
+                cands.sort(key=lambda c: (c[0], c[1]), reverse=True)
+                pname = cands[0][2]
+            elif len(resets) == 1:
+                pname = resets[0]
+            else:
+                self.notes.append(f"tick {t}: tasks of unknown owner {o} on field {s} match no track power "
+                                  f"({sorted(classes)}, pierce {sorted(pierces)}); no use derived")
+                continue
+            if pname in resets:
+                resets.remove(pname)
+            self.owners[s].add(o)
+            self.last_owner = o
+            self.count += 1
+            pd = self.gd.powers[pname]
+            if pd.placement_mode == "Tower":
+                pos = next((k for k in tasks if float(k["x"]) != 0.0 or float(k["y"]) != 0.0), None)
+                if pos is None:
+                    self.notes.append(f"tick {t}: power {pname} (owner {o}) on field {s} has no positioned task; "
+                                      "no drop point derived")
+                    self.add(t, s, A.ActivatePower(pname), self.late(pname))
+                    continue
+                px, py = _xy(self.xform, s, pos)
+                self.add(t, s, A.ActivatePower(pname, px, py), self.late(pname))
+            else:
+                self.add(t, s, A.ActivatePower(pname), self.late(pname))
+
+    def finish(self) -> None:
+        self.notes.append(f"sandbox: {self.count} power uses derived from the power towers' tasks (the Sandbox "
+                          "trackers never count uses)")
 
 
 def sandbox_first_step(gd: "GameData", bloon: str) -> float:

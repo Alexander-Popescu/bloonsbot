@@ -178,11 +178,15 @@ def open_context(path: str | Path) -> TraceContext:
     gd = load_game_data(None, mode, ruleset)
     notes = [f"setup: {line}" for line in describe(st)]
     loadouts = []
+    sandbox = mode == "Sandbox"
+    tracked = D.recorded_tracker_powers(tr) if sandbox else {}
     for i in (0, 1):
         t = list(st.towers[i]) or ["DartMonkey"]
-        p = D._rules_powers(list(st.powers[i]), gd, i, notes)
+        if tracked.get(i):  # [s-powers] the Sandbox profile's trackers, as the diff's loadout
+            p = [x for x in tracked[i] if x in gd.powers]
+        else:
+            p = D._rules_powers(list(st.powers[i]), gd, i, notes)
         loadouts.append(Loadout(tuple(t), tuple(p)))
-    sandbox = mode == "Sandbox"
     spectator = bool(st.spectating)
     config = MatchConfig(map_name=st.map_name, loadouts=(loadouts[0], loadouts[1]), seed=0, map_sides=st.map_sides,
                          mode=mode, ruleset=ruleset, sandbox=sandbox, lottery_tower=st.lottery_tower,
