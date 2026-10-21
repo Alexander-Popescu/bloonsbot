@@ -295,7 +295,8 @@ def _summary(records: list[dict[str, Any]]) -> str:
 def _choice_view(d: dict[str, Any]) -> dict[str, Any]:
     ch = d.get("choices") or {}
     return {"emitted": [(e.get("kind"), e.get("key"), tuple(e.get("actions") or ())) for e in ch.get("emitted") or []],
-            "holds": [(h.get("reason"), h.get("key"), h.get("amount"), h.get("until")) for h in ch.get("holds") or []],
+            "holds": [(h.get("reason"), h.get("key") or h.get("source"), h.get("amount"), h.get("until"))
+                      for h in ch.get("holds") or []],
             "eco_held": ch.get("eco_held") or "", "held": list(ch.get("held") or [])}
 
 
@@ -315,10 +316,17 @@ def _think_view(d: dict[str, Any]) -> list[tuple[str, str]]:
     return [(str(t.get("role") or t.get("kind")), str(t.get("answer"))) for t in d.get("thinks") or []]
 
 
-def _cand_view(rows: list[dict[str, Any]]) -> dict[int, list[tuple]]:
-    """``SearchPlayer.spend_records`` -> tick -> the candidate list (kind, key, rank, open)."""
-    return {int(r["tick"]): [(c.get("kind"), c.get("key"), c.get("rank"), c.get("open")) for c in r.get("candidates", [])]
-            for r in rows}
+def _cand_view(records: list[dict[str, Any]], rows: list[dict[str, Any]] | None = None) -> dict[int, list[tuple]]:
+    """tick -> the candidate list (kind, key, rank, open) of every decision record that carries one
+    (``DecisionRecord.candidates``, since ``act-candidates``); ``rows`` (``SearchPlayer.spend_records``) is the
+    fallback for a log recorded before that."""
+    out = {int(r["ids"]["tick"]): [(c.get("kind"), c.get("key"), c.get("rank"), c.get("open"))
+                                   for c in r.get("candidates") or []]
+           for r in records if r.get("type") == "decision" and r.get("candidates")}
+    if not out and rows:
+        out = {int(r["tick"]): [(c.get("kind"), c.get("key"), c.get("rank"), c.get("open"))
+                                for c in r.get("candidates", [])] for r in rows}
+    return out
 
 
 def _fork_view(records: list[dict[str, Any]]) -> dict[str, list[tuple[str, str]]]:
@@ -337,9 +345,10 @@ def _fork_view(records: list[dict[str, Any]]) -> dict[str, list[tuple[str, str]]
 def compare_records(name: str, ra: list[dict[str, Any]], rb: list[dict[str, Any]],
                     cands_a: list[dict[str, Any]] | None = None, cands_b: list[dict[str, Any]] | None = None) \
         -> dict[str, Any]:
-    """The differences between two plays of one position (records of A and B, their players' ``spend_records``):
-    per decision the candidate list, the choices, the status, the think answers and the orders; per query the fork
-    order and the verdicts of the plans both judged."""
+    """The differences between two plays of one position (records of A and B; ``cands_a`` / ``cands_b``: the
+    players' ``spend_records``, read only when the records carry no candidates): per decision the candidate list,
+    the choices, the status, the think answers and the orders; per query the fork order and the verdicts of the
+    plans both judged."""
     da = {r["ids"]["decision_id"]: r for r in ra if r.get("type") == "decision"}
     db = {r["ids"]["decision_id"]: r for r in rb if r.get("type") == "decision"}
     ids = sorted(set(da) | set(db), key=lambda s: int(s[1:]) if s[1:].isdigit() else 0)
@@ -366,11 +375,10 @@ def compare_records(name: str, ra: list[dict[str, Any]], rb: list[dict[str, Any]
             out["thinks"].append(f"{i} thinks: {tx} vs {ty}")
         if (x.get("orders") or []) != (y.get("orders") or []):
             out["orders"].append(f"{i} orders: {x.get('orders')} vs {y.get('orders')}")
-    if cands_a is not None and cands_b is not None:
-        va, vb = _cand_view(cands_a), _cand_view(cands_b)
-        for t in sorted(set(va) | set(vb)):
-            if va.get(t) != vb.get(t):
-                out["candidates"].append(f"t{t} candidates: {va.get(t)} vs {vb.get(t)}")
+    va, vb = _cand_view(ra, cands_a), _cand_view(rb, cands_b)
+    for t in sorted(set(va) | set(vb)):
+        if va.get(t) != vb.get(t):
+            out["candidates"].append(f"t{t} candidates: {va.get(t)} vs {vb.get(t)}")
     div_tick = int(out["diverged_at"][1:]) if out["diverged_at"] else None
     fa, fb = _fork_view(ra), _fork_view(rb)
 

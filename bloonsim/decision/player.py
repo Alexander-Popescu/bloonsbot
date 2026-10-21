@@ -202,6 +202,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         #: options (ALPHAGO §2b): one row per option start and end (a kill order, a fix need, a pending kill, a
         #: save-for-kill hold) with the gating verdict and the outcome at termination; capped at ``spend_trace_max``
         self.option_log: list[dict[str, Any]] = []
+        #: the decision log's uncapped copies (``declog.DecisionLogger._decision`` reads and drains them; branch
+        #: ``act-candidates``): the latest decision's candidate / choice / hold rows with its tick, and the option
+        #: rows written since the last decision record
+        self._arb_rec: dict[str, Any] | None = None
+        self._option_pending: list[dict[str, Any]] = []
         self._next_threat = 0
         self._next_kill = 0
         self._threat_busy = False
@@ -581,26 +586,34 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
     def _record_decision(self, obs: "Observation", cash: float, cands: Candidates, res: Arbitration) -> None:
         """One :attr:`spend_records` row (``DecisionRecord.candidates`` / ``choices`` / ``holds``) for a decision
-        that bought something or held cash (the ``spend_trace`` rule: one record per trace record)."""
+        that bought something or held cash (the ``spend_trace`` rule: one record per trace record). With a decision
+        log the row of every decision is also kept in ``_arb_rec`` (uncapped; the log reads it for the decision of
+        this tick)."""
         bought = [c for c in res.choices if c.action.kind != "collect"]
-        if not bought and not res.held_text and not res.eco_held:
-            return
-        if len(self.spend_records) >= self.scfg.spend_trace_max:
+        keep = bool(bought or res.held_text or res.eco_held) and len(self.spend_records) < self.scfg.spend_trace_max
+        if not keep and self.log is None:
             return
         row = {"tick": int(obs.tick), "round": int(obs.round), "cash": round(float(cash), 2),
                "candidates": cands.rows(obs, self.knowledge), "arbiter": getattr(self.arbiter, "name", "?")}
         row.update(res.rows())
-        self.spend_records.append(row)
+        self._arb_rec = row
+        if keep:
+            self.spend_records.append(row)
 
     def _option_row(self, obs: "Observation", event: str, kind: str, key: str, gate: GateRef | None,
-                    outcome: str = "", cost: float | None = None) -> None:
-        """One :attr:`option_log` row (ALPHAGO §2b): an option's start (with its gating verdict) or end (with the
-        outcome at termination)."""
+                    outcome: str = "", cost: float | None = None, params: dict[str, Any] | None = None) -> None:
+        """One :attr:`option_log` row (ALPHAGO §2b): an option's start (with its gating verdict and ``params``, the
+        option's parameters the row should carry) or end (with the outcome at termination); the decision log gets
+        every row (``_option_pending``, uncapped)."""
+        row = {"tick": int(obs.tick), "round": int(obs.round), "event": event, "kind": kind,
+               "key": key, "gate": gate.as_dict() if gate is not None else None,
+               "outcome": outcome, "cost": None if cost is None else round(float(cost), 2),
+               "params": dict(params) if params else None}
+        if self.log is not None:
+            self._option_pending.append(row)
         if len(self.option_log) >= self.scfg.spend_trace_max:
             return
-        self.option_log.append({"tick": int(obs.tick), "round": int(obs.round), "event": event, "kind": kind,
-                                "key": key, "gate": gate.as_dict() if gate is not None else None,
-                                "outcome": outcome, "cost": None if cost is None else round(float(cost), 2)})
+        self.option_log.append(row)
 
     def _trace_spend(self, obs: "Observation", cash: float, out: Sequence[_Pending], held: Sequence[str],
                      why: str) -> None:
@@ -690,7 +703,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         self.orders.append(f"t{now} r{obs.round} fix need {cand.label} ${cand.cost:.0f} by t{needed_by} ({source}: "
                            f"{','.join(plans[:3]) or '-'})")
         self._option_row(obs, "start", "fix", f"fix:{cand.label}", self._need.gate,
-                         f"needed by t{needed_by}: {','.join(plans[:3]) or '-'}", cand.cost)
+                         f"needed by t{needed_by}: {','.join(plans[:3]) or '-'}", cand.cost,
+                         params={"needed_by": int(needed_by), "source": source, "plans": list(plans),
+                                 "created": now, "kind_": cand.kind})
 
     def _drop_need(self, obs: "Observation", why: str) -> None:
         need, self._need = self._need, None

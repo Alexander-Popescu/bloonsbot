@@ -32,7 +32,10 @@ until ``act-behaviour`` hashes the behaviour file; ``compute_hash`` = hash of th
 
 The player side is :class:`DecisionLogger` (``SearchPlayer.log``): the player's trace-append sites call
 :meth:`DecisionLogger.fork_trace`, ``act`` calls :meth:`DecisionLogger.decision`, and a :class:`LogSink`
-(:class:`FileSink`, :class:`MemorySink`) receives the cleaned dict of every record.
+(:class:`FileSink`, :class:`MemorySink`) receives the cleaned dict of every record. The decision's ``candidates`` /
+``choices`` come from the arbiter's rows (``SearchPlayer._record_decision`` keeps the latest decision's row in
+``_arb_rec``, uncapped) and its ``options`` from the player's option rows (``_option_pending``, drained per record):
+the log reads what the spend decision produced, it derives nothing from state transitions (branch ``act-candidates``).
 """
 
 from __future__ import annotations
@@ -347,10 +350,14 @@ def _has_path(root: dict[str, Any], path: Sequence[str]) -> bool:
 
 @dataclass(slots=True)
 class DecisionRecord:
-    """One decision (§2.5). ``spend``: the ``spend_trace`` record of the decision (None when nothing was bought or
-    held); ``events``: the rush-event records opened on it (snapshots; the complete records are in the file's
-    ``summary``); ``options``: option rows (ALPHAGO_METHODS_SCOPING §2b): a macro action's start with the verdict
-    that gated it, and its termination with the outcome."""
+    """One decision (§2.5). ``candidates``: the arbiter's candidate rows (``actions.Candidates.rows``: kind, key,
+    cost, source, gate {kind, query_id, verdict}, score, rank, open; a hold's amount / until / reason);
+    ``choices``: ``emitted`` (``actions.Choice.as_dict``: kind, key, cost, actions, gate), ``holds``
+    (``HoldAction``: amount, until, reason, source, gate), ``eco_held``, ``held``; ``spend``: the ``spend_trace``
+    record of the decision (None when nothing was bought or held); ``events``: the rush-event records opened on it
+    (snapshots; the complete records are in the file's ``summary``); ``options``: option rows
+    (ALPHAGO_METHODS_SCOPING §2b): a macro action's start with the verdict that gated it, and its termination with
+    the outcome (the player's own rows, ``SearchPlayer._option_row``)."""
 
     ids: dict[str, Any] = field(default_factory=dict)
     versions: dict[str, Any] | None = None
@@ -626,8 +633,7 @@ class DecisionLogger:
         self._n_curve = 0
         self._n_events = 0
         self._n_orders = 0
-        self._options_prev: dict[tuple[str, str], dict[str, Any]] = {}
-        self._stats_prev: dict[str, int] = {}
+        self._options_prev: dict[str, dict[str, Any]] = {}  # the open options' parameters as of the last act
         self._queries: dict[str, int] = {}  # query id -> forks logged (prior_rank)
         self._closed = False
 
@@ -637,9 +643,11 @@ class DecisionLogger:
         t0 = time.perf_counter()
         self._info = info
         self._player = player
-        if player is not None:  # a reused player object: no spend record of an earlier match
+        if player is not None:  # a reused player object: no spend / arbiter / option record of an earlier match
             player._spend_rec = None
             player._spend_tick = None
+            player._arb_rec = None
+            player._option_pending = []
         if self.match_id is None:
             self.match_id = f"{info.map_name}:p{info.player}" + (f":s{self.seed}" if self.seed is not None else "")
         head = {"type": "header", "schema": SCHEMA, "versions": self.versions, "volatile": True,
@@ -740,22 +748,26 @@ class DecisionLogger:
         spend = getattr(p, "_spend_rec", None)
         if spend is not None and spend.get("tick") != now:
             spend = None
-        stats = {**{f"spend.{k}": int(v) for k, v in p.spend_stats.items()},
-                 **{f"gate.{k}": int(v) for k, v in p.kill_gate_stats.items() if isinstance(v, int)}}
-        delta = {k: v - self._stats_prev.get(k, 0) for k, v in stats.items() if v != self._stats_prev.get(k, 0)}
-        self._stats_prev = stats
-        options = self._options(p, now, orders, delta, thinks)
+        # the arbiter's rows of this decision (candidates / choices / holds; ``SearchPlayer._record_decision``):
+        # None for a player without the candidate list (``ScriptedBasePlayer``) or when no decision ran
+        arb = getattr(p, "_arb_rec", None)
+        if arb is not None and arb.get("tick") != now:
+            arb = None
+        pending = getattr(p, "_option_pending", None)
+        options = self._options(p, orders, list(pending or ()))
         worth = bool(thinks or spend or events or options or (decided and any(getattr(x, "kind", "") != "collect"
                                                                              for x in out)))
         if not decided or (not worth and not (self.sample_every and self.n_acts % self.sample_every == 0)):
             return
+        if pending:
+            pending.clear()  # drained into this record (rows of a skipped act wait for the next record)
         rec = DecisionRecord(ids={"match_id": self.match_id, "decision_id": f"t{now}", "tick": now,
                                   "player": getattr(p, "name", None), "side": int(obs.player),
                                   "map": getattr(self._info, "map_name", None), "seed": self.seed},
                              versions=dict(self.versions), state=self._state(p, obs),
                              thinks=[self._think(t, curve) for t in thinks],
-                             candidates=[],  # act-actions fills the gated MacroAction candidates
-                             choices=self._choices(p, obs, out, spend), options=options,
+                             candidates=[dict(c) for c in arb["candidates"]] if arb is not None else [],
+                             choices=self._choices(p, obs, out, spend, arb), options=options,
                              status=self._status(p, obs), latency={"act_wall_ms": round(dt * 1000.0, 3)},
                              spend=dict(spend) if spend is not None else None, events=events, orders=orders)
         self.n_decisions += 1
@@ -811,9 +823,18 @@ class DecisionLogger:
         return d
 
     @staticmethod
-    def _choices(p: Any, obs: Any, out: Sequence[Any], spend: dict[str, Any] | None) -> dict[str, Any]:
+    def _choices(p: Any, obs: Any, out: Sequence[Any], spend: dict[str, Any] | None,
+                 arb: dict[str, Any] | None = None) -> dict[str, Any]:
+        """``emitted`` and ``holds`` from the arbiter's rows of this decision (``Choice.as_dict`` with the action's
+        gate; ``HoldAction`` rows: amount, until, reason, source, gate); without an arbiter row (a player with its
+        own spend path) the legacy derivation: one row per issued match action, the holds from the option state."""
+        if arb is not None:
+            return {"emitted": [dict(c) for c in arb["choices"] if c.get("kind") != "collect"],
+                    "holds": [dict(h) for h in arb["holds"]], "eco_held": spend.get("eco_held") if spend else "",
+                    "held": list(spend.get("held", ())) if spend else []}
         emitted = [{"kind": getattr(x, "kind", None), "key": type(getattr(x, "action", x)).__name__,
-                    "cost": _r(getattr(x, "cost", 0.0)), "actions": [type(getattr(x, "action", x)).__name__]}
+                    "cost": _r(getattr(x, "cost", 0.0)), "actions": [type(getattr(x, "action", x)).__name__],
+                    "gate": None}
                    for x in out if getattr(x, "kind", "") != "collect"]
         holds: list[dict[str, Any]] = []
         need = getattr(p, "_need", None)
@@ -868,126 +889,56 @@ class DecisionLogger:
 
     # ---- option rows (ALPHAGO_METHODS_SCOPING §2b) ----
     @staticmethod
-    def _snapshot(p: Any) -> dict[tuple[str, str], dict[str, Any]]:
-        snap: dict[tuple[str, str], dict[str, Any]] = {}
+    def _snapshot(p: Any) -> dict[str, dict[str, Any]]:
+        """The parameters of the options open on the player now, by option key (the key of the player's option
+        rows: ``fix:<label>``, ``send:<label>``, ``hold:kill:<plan>``, ``pending:<plan>``)."""
+        snap: dict[str, dict[str, Any]] = {}
         need = getattr(p, "_need", None)
         if need is not None:
-            snap[("fix", need.cand.label)] = {"cost": _r(need.cand.cost), "needed_by": int(need.needed_by),
+            snap[f"fix:{need.cand.label}"] = {"cost": _r(need.cand.cost), "needed_by": int(need.needed_by),
                                               "source": need.source, "plans": list(need.plans),
                                               "created": int(need.created), "kind_": need.cand.kind}
         k = getattr(p, "_kill", None)
         if k is not None:
-            snap[("send_plan", k.label)] = {"cost": _r(k.cost), "created": int(k.created), "expires": int(k.expires),
-                                            "boost": bool(k.boost), "sends": k.issued + len(k.sends),
-                                            "sells": len(k.sells)}
+            snap[f"send:{k.label}"] = {"cost": _r(k.cost), "created": int(k.created), "expires": int(k.expires),
+                                       "boost": bool(k.boost), "sends": k.issued + len(k.sends),
+                                       "sells": len(k.sells), "source": k.source}
         h = getattr(p, "_kill_hold", None)
         if h is not None:
-            snap[("save_for_kill", h["key"])] = {"cost": _r(h["cost"]), "level": h["level"], "ready": h["ready"],
-                                                 "created": h["created"]}
+            snap[f"hold:kill:{h['key']}"] = {"cost": _r(h["cost"]), "level": h["level"], "ready": h["ready"],
+                                             "created": h["created"], "source": "curve"}
         kp = getattr(p, "_kill_pending", None)
         if kp is not None:
-            snap[("kill_pending", kp["plan"].key)] = {"cost": _r(kp["cost"]), "payout_tick": kp["payout_tick"],
-                                                      "created": kp["created"]}
-        c = getattr(p, "_counter", None)
-        if c is not None and c.get("res") is not None and c["res"].best is not None:
-            snap[("counter_rush", c["res"].best.plan.key)] = {"cost": _r(c["res"].best.cost),
-                                                               "event_tick": c["event"].tick,
-                                                               "expires": c.get("expires")}
+            snap[f"pending:{kp['plan'].key}"] = {"cost": _r(kp["cost"]), "payout_tick": kp["payout_tick"],
+                                                 "created": kp["created"], "source": "pending"}
         return snap
 
-    _GATE_ROLE = {"fix": ("threat", "event", "survive"), "send_plan": ("kill", "curve"),
-                  "save_for_kill": ("curve",), "kill_pending": ("kill", "curve"), "counter_rush": ("kill",)}
-
-    def _options(self, p: Any, now: int, orders: Sequence[str], delta: dict[str, int],
-                 thinks: Sequence[Any]) -> list[dict[str, Any]]:
+    def _options(self, p: Any, orders: Sequence[str], pending: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The option rows of this decision: the player's own rows (``SearchPlayer._option_row``: written at the
+        exact start / end of a fix need, a kill order, a save-for-kill hold, a pending kill, with the ``GateRef``
+        that licensed the option and the outcome text at termination), each with the option's parameters from the
+        state snapshot (the current one for a start, the previous one for an end; a fix's gate also lists the
+        failing plans) and the order lines of this decision that name it."""
         cur = self._snapshot(p)
         prev = self._options_prev
         self._options_prev = cur
         rows: list[dict[str, Any]] = []
-        for key in prev:
-            if key not in cur:
-                kind, label = key
-                rows.append({"event": "end", "kind": kind, "key": label, "tick": now, "params": prev[key],
-                             "outcome": self._outcome(kind, label, orders, delta),
-                             "orders": [o for o in orders if label in o]})
-        for key in cur:
-            if key not in prev:
-                kind, label = key
-                rows.append({"event": "start", "kind": kind, "key": label, "tick": now, "params": cur[key],
-                             "gate": self._gate(p, kind, label, cur[key], orders),
-                             "orders": [o for o in orders if label in o]})
-        started = {r["kind"] for r in rows if r["event"] == "start"}
-        for r in rows:  # an option that ended without an outcome line while one of its kind started: replaced
-            if r["event"] == "end" and r["outcome"] == "ended" and r["kind"] in started:
-                r["outcome"] = "replaced"
+        for o in pending:
+            key = str(o.get("key"))
+            label = key.split(":", 1)[-1] if o.get("kind") != "hold" else key.split(":", 2)[-1]
+            snap = (cur.get(key) if o.get("event") == "start" else prev.get(key)) or cur.get(key) or prev.get(key)
+            params = {**(snap or {}), **(o.get("params") or {})} or None  # the row's own parameters win
+            gate = dict(o["gate"]) if o.get("gate") else None
+            if params is not None:
+                if gate is not None:
+                    gate.setdefault("source", params.get("source"))
+                    if o.get("kind") == "fix":
+                        gate["plans"] = params.get("plans")
+                params = {k: v for k, v in params.items() if k != "source"}
+            rows.append({"event": o.get("event"), "kind": o.get("kind"), "key": key, "tick": o.get("tick"),
+                         "round": o.get("round"), "params": params, "gate": gate, "outcome": o.get("outcome") or "",
+                         "cost": o.get("cost"), "orders": [x for x in orders if label in x]})
         return rows
-
-    def _gate(self, p: Any, kind: str, label: str, params: dict[str, Any], orders: Sequence[str]) -> dict[str, Any]:
-        """The verdict that licensed the option: the latest think of the gating role, its outcome line, the
-        plans / cash-model regime it judged."""
-        roles = self._GATE_ROLE.get(kind, ())
-        last = None
-        last_role = None
-        for t in reversed(p.thinks):
-            role = self._role(t)
-            if role in roles:
-                last, last_role = t, role
-                break
-        gate: dict[str, Any] = {"kind": kind, "query_id": f"{last_role}@{last.tick}" if last is not None else None,
-                                "verdict": last.outcome if last is not None else None,
-                                "source": params.get("source")}
-        if kind == "fix":
-            gate["plans"] = params.get("plans")
-            gate["verdict_kind"] = "unsafe"
-        elif kind in ("send_plan", "counter_rush", "kill_pending"):
-            gate["verdict_kind"] = "verdict_cache" if any("verdict-kill" in o and label in o for o in orders) \
-                else "robust_kill"
-        elif kind == "save_for_kill":
-            gate["verdict_kind"] = "curve_kill"
-        return gate
-
-    @staticmethod
-    def _outcome(kind: str, label: str, orders: Sequence[str], delta: dict[str, int]) -> str:
-        lines = [o for o in orders if label in o]
-        if kind == "fix":
-            if delta.get("spend.fix_bought"):
-                return "bought"
-            for o in lines:
-                if "fix dropped" in o:
-                    return "expired" if o.endswith(": expired") else "dropped: " + o.split(": ", 1)[-1]
-            return "ended"
-        if kind == "send_plan":
-            for o in lines:
-                if "kill issued" in o:
-                    return "issued"
-                if "kill expired" in o:
-                    return "expired"
-            return "ended"
-        if kind == "save_for_kill":
-            for o in lines:
-                if "save-for-kill dropped" in o:
-                    return "dropped: " + o.split(": ", 1)[-1]
-                if "save-for-kill release" in o:
-                    return "released"
-            return "released" if delta.get("spend.kill_released") else "ended"
-        if kind == "kill_pending":
-            if delta.get("gate.pending_sent"):
-                return "sent"
-            for o in lines:
-                if "kill_pending dropped" in o:
-                    return "dropped: " + o.split(": ", 1)[-1]
-            return "ended"
-        if kind == "counter_rush":
-            for o in lines:
-                if "counter-rush dropped" in o:
-                    return "dropped: " + o.split(": ", 1)[-1]
-                if " counter-rush after opponent send" in o or ("kill " in o and "counter-rush" in o
-                                                                and "dropped" not in o and "found" not in o):
-                    return "sent"
-            if any("kill dropped" in o for o in lines):
-                return "dropped: unaffordable"
-            return "ended"
-        return "ended"
 
 
 __all__ = ["BEHAVIOUR_FIELDS", "DecisionLogger", "DecisionRecord", "FileSink", "ForkRecord", "JsonlWriter",

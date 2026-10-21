@@ -242,12 +242,16 @@ def test_compare_behaviours_on_a_position_set(gd) -> None:
     cmp = rd.compare_behaviours("default", "test_alt", ["spend:fixhold", "spend:dropped"], gd)
     assert cmp["hashes"] == {"a": load_behaviour("default").hash, "b": load_behaviour("test_alt").hash}
     c = cmp["counts"]
-    # test_alt's eco choice ranks the cheapest send first: a candidate diff on every decision, no choice diff (the
-    # eco is held for the fix on all of them), no verdict and no think diff (no fork on the planted boards)
-    assert c["candidates"] == 5 and c["choices"] == 0 and c["verdicts"] == 0 and c["thinks"] == 0
+    # test_alt's eco choice ranks the cheapest send first: a candidate diff on every decision; one choice diff (the
+    # eco is held for the fix on every decision but spend:dropped's last, where the fix is dropped and the eco send
+    # goes out: Pink vs Red; visible since act-candidates names the emitted MacroAction, not just SendBloons), no
+    # verdict and no think diff (no fork on the planted boards)
+    assert c["candidates"] == 5 and c["choices"] == 1 and c["verdicts"] == 0 and c["thinks"] == 0
     assert c["only_a"] == 0 and c["only_b"] == 0 and c["status"] == 0
     assert all("eco:PinkGroup1" in d and "eco:RedGroup1" in d for p in cmp["positions"] for d in p["candidates"])
     assert [p["decisions_a"] for p in cmp["positions"]] == [3, 2]
+    assert [p["diverged_at"] for p in cmp["positions"]] == [None, "t270"]
+    assert "eco:PinkGroup1" in cmp["positions"][1]["choices"][0] and "eco:RedGroup1" in cmp["positions"][1]["choices"][0]
     text = rd.format_comparison(cmp)
     assert "candidates 5" in text and "[candidates] t0 candidates" in text
     same = rd.compare_behaviours("default", "default", ["spend:fixhold"], gd)
