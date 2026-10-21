@@ -35,9 +35,18 @@ escalated job speculatively as soon as an unresolved record arrives.
 **Budgets per decision cycle** (:class:`CycleBudget`, :func:`think_order`): one fork / tick budget across both
 finders' thinks launched in one ``act``; the order follows ``SearchConfig.fork_priority``.
 
-Transfer: the base is the forker's state (``Rollout.state``, i.e. the prepared fork template plus anything submitted
-to the base) and its scalar attributes, pickled once per think (GameData replaced by a persistent id) and sent to a
-worker with its first job of that think; workers keep the last :data:`BASES_KEPT` bases.
+**Transfer: resident beliefs and recipes** (branch ``live-resident``; DESIGN "Resident beliefs and recipes"). The
+forkers of one think are all built from the same belief state with small, known edits, so a forker ships as a
+*recipe* (:class:`Recipe`): the root state (the belief, pickled once per root and sent once per worker:
+``("belief", bkey, blob)``; workers keep :data:`BELIEFS_KEPT` roots, LRU, the parent mirrors it), the ops that derived
+the constructor's state from it (``perturb_rng``), the constructor's keyword arguments and the post-construction
+edits (``set_eco_stream``, ``KillFinder.submit_base``): ``("recipe", skey, rblob)``. The worker runs the real
+constructor (:func:`forker_from_recipe`), so the base is built by the same code as the parent's. With
+``ForkPool(verify_recipes=True)`` (every test) the recipe carries the parent base's native state hash and the worker
+compares the rebuilt one (a mismatch fails the job: kind ``"recipe"``). A forker whose base was edited outside a
+recorded op (its ``_recipe_ok`` cleared, or the base's native state replaced / given an action since the last recorded
+op) ships its full base as before (``("base", skey, blob)``: the scalar attributes and ``Rollout.state``, GameData by a
+persistent id; ``PoolStats.recipe_fallbacks``). Workers keep the last :data:`BASES_KEPT` forkers either way.
 
 **Batched messages** (:class:`ForkBatch`; the batch forker of ``bloonsim/match/forks.py``, branch ``act-batch``):
 ``session.prefetch_batches(jobs, batch=48)`` / ``session.results_batched(jobs)`` send up to 48 jobs of one base in
@@ -56,19 +65,24 @@ import pickle
 import time
 import traceback
 from collections import OrderedDict, deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Sequence
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
     from bloonsim.decision.rushes import RushPlan
 
-#: bases (forker states) a worker keeps; the parent mirrors the same LRU
+#: bases (forkers built from a recipe or shipped whole) a worker keeps; the parent mirrors the same LRU
 BASES_KEPT = 6
+#: belief roots (the states the forkers of a think are built from) a worker keeps; the parent mirrors the same LRU
+BELIEFS_KEPT = 4
+#: derived states (``perturb_rng``) whose origin is remembered for the recipes (strong references, LRU)
+DERIVED_KEPT = 16
 #: attributes of a forker that are not shipped to the workers (rebuilt or coordinator-only)
 _LOCAL_ATTRS = frozenset({"gd", "base", "executor", "_session", "room", "followups", "forks", "ticks",
-                          "_tail_memo", "should_stop"})
-ERROR_KINDS = ("extension", "init", "native", "error", "crash", "timeout", "closed")
+                          "_tail_memo", "should_stop", "_recipe", "_recipe_ok", "_recipe_fp"})
+ERROR_KINDS = ("extension", "init", "native", "error", "crash", "timeout", "closed", "recipe")
 
 
 class ForkPoolError(RuntimeError):
@@ -222,6 +236,209 @@ def forker_from_spec(blob: bytes, gd: "GameData") -> Any:
 
 
 # ------------------------------------------------------------------------------------------------------------------
+# recipes: a forker's base as a pure function of (root state, derive ops, constructor arguments, post ops)
+# ------------------------------------------------------------------------------------------------------------------
+
+@dataclass(slots=True)
+class Recipe:
+    """How a forker's base is built: ``cls(apply(derive, root), gd=gd, executor=None, **ctor_kwargs)``, then
+    ``post_ops`` in order. ``root``: the state object passed to the constructor, or the original state of a derived
+    one (``derive``: the ops that made it from the root, e.g. ``(("perturb_rng", seed),)``). ``ctor_kwargs``: every
+    constructor argument except ``state``, ``gd`` and ``executor``. ``post_ops``: ``("eco_stream", rows)``
+    (``VulnForker.set_eco_stream``) and ``("submit", player, action)`` (``KillFinder.submit_base``)."""
+
+    root: Any
+    derive: tuple[tuple, ...]
+    cls: type
+    ctor_kwargs: dict[str, Any]
+    post_ops: list[tuple] = field(default_factory=list)
+
+
+#: id(derived state) -> (derived state, its origin, op): ``perturb_rng`` tags its results (``MatchState`` is a slotted
+#: dataclass without ``__weakref__``, so the tag lives here, with strong references, LRU)
+_DERIVED: "OrderedDict[int, tuple[Any, Any, tuple]]" = OrderedDict()
+
+
+def note_derived(state: Any, origin: Any, op: tuple) -> None:
+    """Remember that ``state`` is ``op`` applied to ``origin`` (``queries.perturb_rng``)."""
+    _DERIVED[id(state)] = (state, origin, tuple(op))
+    _DERIVED.move_to_end(id(state))
+    while len(_DERIVED) > DERIVED_KEPT:
+        _DERIVED.popitem(last=False)
+
+
+def root_of(state: Any) -> tuple[Any, tuple[tuple, ...]]:
+    """(root, derive ops): the original state ``state`` was derived from (itself if none) and the ops, oldest first."""
+    ops: list[tuple] = []
+    cur = state
+    while True:
+        e = _DERIVED.get(id(cur))
+        if e is None or e[0] is not cur:
+            break
+        ops.append(e[2])
+        cur = e[1]
+    return cur, tuple(reversed(ops))
+
+
+def _derive(state: Any, op: tuple) -> Any:
+    if op[0] == "perturb_rng":
+        from bloonsim.decision.queries import perturb_rng
+
+        return perturb_rng(state, int(op[1]))
+    raise ValueError(f"unknown derive op {op!r}")
+
+
+def base_fingerprint(base: Any) -> tuple | None:
+    """What identifies the native base state between two recorded edits: the C++ Sim object (``invalidate`` replaces
+    it) and its action counter (``submit`` advances it). None: the base is not native (no recipe)."""
+    sim = getattr(base, "_sim", None)
+    if sim is None:
+        return None
+    return (sim, int(sim.action_seq))
+
+
+def seal_recipe(forker: Any) -> None:
+    """End of a forker constructor: the base now equals what its recipe builds."""
+    fp = base_fingerprint(forker.base)
+    forker._recipe_fp = fp
+    forker._recipe_ok = fp is not None and getattr(forker, "_recipe", None) is not None
+
+
+def recipe_intact(forker: Any) -> bool:
+    """True while the forker's base is exactly what its recipe builds (``_recipe_ok`` and no unrecorded edit of the
+    native base since the last recorded op); an unrecorded edit clears ``_recipe_ok`` for good."""
+    if not getattr(forker, "_recipe_ok", False):
+        return False
+    fp, cur = getattr(forker, "_recipe_fp", None), base_fingerprint(forker.base)
+    ok = fp is not None and cur is not None and fp[0] is cur[0] and fp[1] == cur[1]
+    if not ok:
+        forker._recipe_ok = False
+    return ok
+
+
+@contextmanager
+def recipe_op(forker: Any, op: tuple) -> Iterator[None]:
+    """Record ``op`` as a post-construction edit of ``forker``'s base (the edit runs inside the block). An edit on a
+    recipe that no longer describes the base, or one that raises, leaves the forker on the full-base path."""
+    rec = vars(forker).get("_recipe")
+    intact = rec is not None and recipe_intact(forker)
+    try:
+        yield
+    except BaseException:
+        forker._recipe_ok = False
+        raise
+    if intact:
+        rec.post_ops.append(tuple(op))
+        forker._recipe_fp = base_fingerprint(forker.base)
+        forker._recipe_ok = forker._recipe_fp is not None
+
+
+def forker_recipe(forker: Any) -> Recipe | None:
+    """The forker's recipe when it still describes its base (else None: ship the full base)."""
+    rec = vars(forker).get("_recipe")
+    if rec is None or type(forker) is not rec.cls or not recipe_intact(forker):
+        return None
+    return rec
+
+
+def _apply_post(f: Any, op: tuple) -> None:
+    if op[0] == "eco_stream":
+        f.set_eco_stream(op[1])
+    elif op[0] == "submit":
+        f.submit_base(int(op[1]), op[2])
+    else:
+        raise ValueError(f"unknown post op {op[0]!r}")
+
+
+class RecipeMismatch(RuntimeError):
+    """The worker-rebuilt base's native state hash differs from the parent's (``verify_recipes``)."""
+
+
+def _root_blob(root: Any, gd: Any) -> bytes:
+    """The root state pickled for the workers. Its event log is left out: every recipe consumer clones the root with
+    ``drop_events=True`` first (``prepare_fork``, ``perturb_rng``), so history never reaches a base."""
+    ev = getattr(root, "events", None)
+    if ev is None or not getattr(ev, "events", None):
+        return dumps(root, gd)
+    root.events = type(ev)(events=[], keep_all=ev.keep_all)
+    try:
+        return dumps(root, gd)
+    finally:
+        root.events = ev
+
+
+def _root_fp(root: Any) -> tuple:
+    """A cheap guard against a root edited in place after it was shipped (the player never does: every forker clones
+    its belief); a changed fingerprint registers the object again under a new key."""
+    try:
+        return (int(root.tick), int(root.action_seq), len(root.pending_actions),
+                tuple((float(p.cash), int(p.lives), float(p.income)) for p in root.players))
+    except AttributeError:
+        return ()
+
+
+def recipe_blob(forker: Any, rec: Recipe, bkey: int, gd: Any, *, verify: bool = False) -> bytes:
+    """The ``rblob`` of a ``("recipe", skey, rblob)`` message: (class module / qualname, the scalar attributes as
+    :func:`forker_spec` sends them, the root's key, derive, ctor_kwargs, post_ops, the base's native state hash or
+    None)."""
+    attrs = {k: v for k, v in vars(forker).items() if k not in _LOCAL_ATTRS and k != "_ms"}
+    want = int(forker.base.state_hash()) if verify else None
+    return dumps((type(forker).__module__, type(forker).__qualname__, attrs, int(bkey), tuple(rec.derive),
+                  dict(rec.ctor_kwargs), tuple(rec.post_ops), want), gd)
+
+
+def forker_from_recipe(rblob: bytes, beliefs: "OrderedDict[int, Any]", gd: "GameData") -> Any:
+    """A worker-side forker built by the real constructor from its recipe over a resident root: apply ``derive`` to
+    the root, call the constructor with ``ctor_kwargs``, apply ``post_ops`` in order, then ``vars(f).update(attrs)``.
+    With a ``base_hash`` (``verify_recipes``) the rebuilt base must hash as the parent's (:class:`RecipeMismatch`)."""
+    import importlib
+
+    mod, qual, attrs, bkey, derive, kw, ops, want = loads(rblob, gd)
+    root = beliefs.get(bkey)
+    if root is None:
+        raise RuntimeError(f"worker has no belief {bkey}")
+    beliefs.move_to_end(bkey)  # the LRU use the parent mirrors
+    if isinstance(root, _Failed):
+        raise RuntimeError(f"belief {bkey} failed to load: {root.message}\n{root.detail}")
+    state = root
+    for op in derive:
+        state = _derive(state, op)
+    cls = getattr(importlib.import_module(mod), qual)
+    f = cls(state, gd=gd, executor=None, **kw)
+    f.base.require_native = True  # the pool is strict, as ``forker_from_spec``
+    for op in ops:
+        _apply_post(f, op)
+    vars(f).update(attrs)
+    f.executor = None
+    f._session = None
+    f.room = None
+    f.followups = None
+    f.forks = 0
+    f.ticks = 0
+    if want is not None:
+        got = int(f.base.state_hash())
+        if got != int(want):
+            raise RecipeMismatch(f"{qual}: rebuilt base hash {got:#x} != parent's {int(want):#x} "
+                                 f"(derive {derive}, ops {[o[0] for o in ops]})")
+    return f
+
+
+@dataclass(slots=True)
+class _Failed:
+    """A worker-side base or belief that failed to load (reported with the next job that needs it)."""
+
+    kind: str
+    message: str
+    detail: str
+
+
+class _BaseFailure(Exception):
+    def __init__(self, kind: str, message: str, detail: str = "") -> None:
+        super().__init__(message)
+        self.kind, self.message, self.detail = kind, message, detail
+
+
+# ------------------------------------------------------------------------------------------------------------------
 # statistics
 # ------------------------------------------------------------------------------------------------------------------
 
@@ -235,11 +452,18 @@ class PoolStats:
     speculative_wasted: int = 0
     ticks: int = 0
     fork_s: float = 0.0  # sum of the forks' wall time inside the workers
-    bases: int = 0
+    bases: int = 0  # full forker bases pickled (the fallback path; 0 on the recipe path)
     base_bytes: int = 0
     base_pickle_s: float = 0.0
-    base_sends: int = 0
+    base_sends: int = 0  # full forker bases shipped (one per forker and worker; 0 on the recipe path)
     wait_s: float = 0.0  # parent time blocked waiting for a record
+    belief_pickles: int = 0  # root states pickled (once per root while the parent's registry keeps it)
+    belief_sends: int = 0  # root states shipped (once per root and worker while the worker keeps it)
+    belief_bytes: int = 0  # bytes of the root pickles (per pickle)
+    belief_pickle_s: float = 0.0
+    recipe_sends: int = 0  # recipes shipped (one per forker and worker that ran one of its jobs)
+    recipe_bytes: int = 0  # bytes of the recipe pickles (per forker)
+    recipe_fallbacks: int = 0  # forkers shipped whole because their base was edited outside a recorded op
 
     def as_dict(self) -> dict[str, Any]:
         return {k: (round(getattr(self, k), 4) if isinstance(getattr(self, k), float) else getattr(self, k))
@@ -332,6 +556,7 @@ def _worker_main(conn: Any, fingerprint: str | None) -> None:
             pass
         return
     bases: OrderedDict[int, Any] = OrderedDict()
+    beliefs: OrderedDict[int, Any] = OrderedDict()
     while True:
         try:
             msg = conn.recv()
@@ -340,17 +565,47 @@ def _worker_main(conn: Any, fingerprint: str | None) -> None:
         tag = msg[0]
         if tag == "stop":
             return
-        if tag == "base":
+        if tag == "belief":  # a root state the recipes of this worker are built from (LRU, mirrored by the parent)
             _, key, blob = msg
             try:
-                bases[key] = forker_from_spec(blob, gd)
+                beliefs[key] = loads(blob, gd)
+            except BaseException as e:  # noqa: BLE001 - reported with the next recipe of this root
+                beliefs[key] = _Failed("error", f"{type(e).__name__}: {e}", traceback.format_exc())
+            beliefs.move_to_end(key)
+            while len(beliefs) > BELIEFS_KEPT:
+                beliefs.popitem(last=False)
+            continue
+        if tag in ("base", "recipe"):
+            _, key, blob = msg
+            try:
+                bases[key] = forker_from_spec(blob, gd) if tag == "base" else forker_from_recipe(blob, beliefs, gd)
+            except RecipeMismatch as e:  # reported with the next job of this base
+                bases[key] = _Failed("recipe", str(e), "")
             except BaseException as e:  # noqa: BLE001 - reported with the next job of this base
-                bases[key] = ("fail", f"{type(e).__name__}: {e}", traceback.format_exc())
+                bases[key] = _Failed("error", f"base {key} failed to load: {type(e).__name__}: {e}",
+                                     traceback.format_exc())
+            bases.move_to_end(key)
             while len(bases) > BASES_KEPT:
                 bases.popitem(last=False)
             continue
         if tag == "drop":
             bases.pop(msg[1], None)
+            continue
+        if tag == "keys":  # tests: the worker's resident forkers and roots, LRU order (the parent's mirrors)
+            conn.send(("keys", list(bases), list(beliefs)))
+            continue
+        if tag == "warm":  # compile this map's static tables in this worker: a strict Rollout stepped, then dropped
+            t0 = time.perf_counter()
+            try:
+                from bloonsim.fast.rollout import Rollout
+
+                st, n = loads(msg[1], gd)
+                r = Rollout(st, gd, copy=False, require_native=True)
+                r.step(int(n))
+                del r, st
+                conn.send(("warm", 1000.0 * (time.perf_counter() - t0)))
+            except BaseException as e:  # noqa: BLE001 - reported to the caller of ForkPool.warm
+                conn.send(("fail", 0, "error", f"warm: {type(e).__name__}: {e}", traceback.format_exc()))
             continue
         if tag == "job":
             _, seq, key, jblob = msg
@@ -360,6 +615,8 @@ def _worker_main(conn: Any, fingerprint: str | None) -> None:
                 job = loads(jblob, gd)
                 rec = run_job(f, job)
                 out: tuple = ("ok", seq, rec, time.perf_counter() - t0)
+            except _BaseFailure as e:
+                out = ("fail", seq, e.kind, e.message, e.detail)
             except BaseException as e:  # noqa: BLE001 - every failure goes back to the parent
                 out = ("fail", seq, "error", f"{type(e).__name__}: {e}", traceback.format_exc())
             conn.send(out)
@@ -369,6 +626,9 @@ def _worker_main(conn: Any, fingerprint: str | None) -> None:
             try:
                 f = _base_of(bases, key)
                 jobs = loads(bblob, gd)
+            except _BaseFailure as e:  # the whole batch fails
+                conn.send(("fail", seq, e.kind, e.message, e.detail))
+                continue
             except BaseException as e:  # noqa: BLE001 - the whole batch fails
                 conn.send(("fail", seq, "error", f"{type(e).__name__}: {e}", traceback.format_exc()))
                 continue
@@ -387,8 +647,9 @@ def _base_of(bases: "OrderedDict[int, Any]", key: int) -> Any:
     f = bases.get(key)
     if f is None:
         raise RuntimeError(f"worker has no base {key}")
-    if isinstance(f, tuple):
-        raise RuntimeError(f"base {key} failed to load: {f[1]}\n{f[2]}")
+    if isinstance(f, _Failed):
+        raise _BaseFailure(f.kind, f.message, f.detail)
+    bases.move_to_end(key)
     return f
 
 
@@ -399,6 +660,18 @@ class _Worker:
     pid: int = 0
     busy: tuple | None = None  # (seq, session, job)
     bases: OrderedDict = field(default_factory=OrderedDict)
+    beliefs: OrderedDict = field(default_factory=OrderedDict)  # mirror of the worker's resident roots (LRU)
+
+
+@dataclass(slots=True)
+class _Root:
+    """A root state registered with the pool: its key, the object (kept alive so its id stays unique), a guard
+    fingerprint and its pickle (made on the first send)."""
+
+    key: int
+    obj: Any
+    fp: tuple
+    blob: bytes | None = None
 
 
 class _PoolSession:
@@ -411,6 +684,7 @@ class _PoolSession:
         self.key = pool._key
         self.lookahead = pool.lookahead
         self._blob: bytes | None = None
+        self._recipe: Any = None  # None: not built yet; False: full-base path; (root entry, rblob)
         self.done: dict[tuple, tuple] = {}  # job key -> ("ok", rec) | ("fail", kind, message, detail)
         self.walls: dict[tuple, float] = {}  # job key -> the fork's wall seconds inside the worker (reporting)
         self.wanted: set[tuple] = set()  # every key queued, running or done
@@ -428,6 +702,24 @@ class _PoolSession:
             st.base_bytes += len(self._blob)
             st.base_pickle_s += time.perf_counter() - t0
         return self._blob
+
+    def recipe(self) -> "tuple[_Root, bytes] | None":
+        """(root entry, recipe blob) of this session's forker, built once at its first dispatch (as the full base
+        was), or None when the forker ships its full base (:func:`forker_recipe`)."""
+        if self._recipe is None:
+            pool = self.pool
+            rec = forker_recipe(self.forker) if pool.recipes else None
+            if rec is None:
+                self._recipe = False
+                if pool.recipes:
+                    pool.stats.recipe_fallbacks += 1
+            else:
+                f = self.forker
+                ent = pool._root_entry(rec.root)
+                rblob = recipe_blob(f, rec, ent.key, pool.gd, verify=pool.verify_recipes)
+                pool.stats.recipe_bytes += len(rblob)
+                self._recipe = (ent, rblob)
+        return self._recipe or None
 
     def prefetch(self, jobs: Iterable[ForkJob]) -> None:
         for j in jobs:
@@ -498,10 +790,14 @@ class _PoolSession:
 class ForkPool:
     """A persistent pool of ``workers`` spawn processes running fork jobs (module docstring). Create once, reuse for
     every think; ``close()`` (or interpreter exit) stops the workers. ``lookahead``: speculative jobs in flight per
-    session (default: ``workers``). ``strict``: raise on a fork that needed the Python engine (default on)."""
+    session (default: ``workers``). ``strict``: raise on a fork that needed the Python engine (default on).
+    ``recipes``: ship forkers as recipes over resident roots (default on; off = every forker ships its full base, the
+    path before ``live-resident``). ``verify_recipes``: every recipe carries the parent base's native state hash and
+    the worker checks the rebuilt one (kind ``"recipe"`` on a mismatch; on in every test, off in play)."""
 
     def __init__(self, gd: "GameData", workers: int | None = None, *, lookahead: int | None = None,
-                 strict: bool = True, timeout: float | None = None) -> None:
+                 strict: bool = True, timeout: float | None = None, recipes: bool = True,
+                 verify_recipes: bool = False) -> None:
         import multiprocessing as mp
 
         from bloonsim import fast
@@ -514,11 +810,16 @@ class ForkPool:
         self.lookahead = max(0, int(self.workers if lookahead is None else lookahead))
         self.strict = bool(strict)
         self.timeout = timeout
+        self.recipes = bool(recipes)
+        self.verify_recipes = bool(verify_recipes)
         self.stats = PoolStats()
         self.start_s = 0.0
         self.broken: str | None = None
         self._key = 0
         self._seq = 0
+        self._bkey = 0
+        self._roots: OrderedDict[int, _Root] = OrderedDict()  # registered roots (LRU of BELIEFS_KEPT)
+        self._root_ids: dict[int, int] = {}  # id(root) -> its key in ``_roots``
         self._queue: deque[tuple[_PoolSession, ForkJob, bool]] = deque()
         self._sessions: dict[int, _PoolSession] = {}
         self._w: list[_Worker] = []
@@ -613,6 +914,100 @@ class ForkPool:
         else:
             self._queue.append((s, b, False))
 
+    # ---- resident roots and recipes ----
+    def _root_entry(self, root: Any) -> _Root:
+        """The registered entry of ``root`` (by identity; a root whose guard fingerprint changed is registered
+        again under a new key). The registry keeps :data:`BELIEFS_KEPT` roots, LRU."""
+        k = self._root_ids.get(id(root))
+        if k is not None:
+            e = self._roots.get(k)
+            if e is not None and e.obj is root and e.fp == _root_fp(root):
+                self._roots.move_to_end(k)
+                return e
+        self._bkey += 1
+        e = _Root(key=self._bkey, obj=root, fp=_root_fp(root))
+        self._roots[e.key] = e
+        self._root_ids[id(root)] = e.key
+        while len(self._roots) > BELIEFS_KEPT:
+            _, old = self._roots.popitem(last=False)
+            if self._root_ids.get(id(old.obj)) == old.key:
+                del self._root_ids[id(old.obj)]
+        return e
+
+    def _belief_blob(self, e: _Root) -> bytes:
+        if e.blob is None:
+            t0 = time.perf_counter()
+            e.blob = _root_blob(e.obj, self.gd)
+            st = self.stats
+            st.belief_pickles += 1
+            st.belief_bytes += len(e.blob)
+            st.belief_pickle_s += time.perf_counter() - t0
+        return e.blob
+
+    def _ship(self, s: _PoolSession, w: _Worker) -> None:
+        """Give worker ``w`` the forker of session ``s``: its root (when the worker does not hold it) and its recipe,
+        or its full base. The parent's mirrors (``w.beliefs``, ``w.bases``) follow the worker's LRUs exactly."""
+        r = s.recipe()
+        if r is None:
+            w.conn.send(("base", s.key, s.blob))
+            self.stats.base_sends += 1
+        else:
+            ent, rblob = r
+            if ent.key in w.beliefs:
+                w.beliefs.move_to_end(ent.key)
+            else:
+                w.conn.send(("belief", ent.key, self._belief_blob(ent)))
+                self.stats.belief_sends += 1
+                w.beliefs[ent.key] = True
+                while len(w.beliefs) > BELIEFS_KEPT:
+                    w.beliefs.popitem(last=False)
+            w.conn.send(("recipe", s.key, rblob))
+            self.stats.recipe_sends += 1
+        w.bases[s.key] = True
+        while len(w.bases) > BASES_KEPT:
+            w.bases.popitem(last=False)
+
+    def worker_keys(self) -> list[tuple[list[int], list[int]]]:
+        """Tests: each worker's (forker keys, root keys) in LRU order, as the worker reports them (compare with the
+        parent's mirrors ``_w[i].bases`` / ``_w[i].beliefs``). Running forks are drained first."""
+        self.drain()
+        out = []
+        for w in self._w:
+            w.conn.send(("keys",))
+            msg = self._recv(w)
+            out.append((list(msg[1]), list(msg[2])))
+        return out
+
+    def warm(self, state: Any, ticks: int = 60) -> list[float]:
+        """Warm every worker before the clock (``live-warm``): each builds a strict ``Rollout`` of ``state``, steps
+        ``ticks`` and drops it, which compiles the map's static tables in that process (a worker's first fork pays
+        up to 1.3 s otherwise). Returns each worker's ms, in worker order. No record and no stat a verdict reads
+        change; running forks are drained first."""
+        if self.broken is not None:
+            raise ForkPoolError("crash", f"pool unusable: {self.broken}")
+        if not self._w:
+            raise ForkPoolError("closed", "pool closed")
+        from bloonsim.match.snapshot import clone_state
+
+        self.drain()
+        blob = dumps((clone_state(state, drop_events=True), int(ticks)), self.gd)
+        for w in self._w:
+            try:
+                w.conn.send(("warm", blob))
+            except (OSError, ValueError) as e:
+                self._crash(f"worker {w.pid} unreachable ({type(e).__name__}: {e})")
+        out: list[float] = []
+        fail: tuple | None = None
+        for w in self._w:
+            msg = self._recv(w)
+            if msg[0] == "warm":
+                out.append(float(msg[1]))
+            else:
+                fail = fail or msg
+        if fail is not None:
+            raise ForkPoolError("error", fail[3], fail[4])
+        return out
+
     def _dispatch(self) -> None:
         idle = [w for w in self._w if w.busy is None]
         while idle and self._queue:
@@ -626,11 +1021,7 @@ class ForkPool:
                 self._crash(f"worker {w.pid} died (exit code {w.proc.exitcode})")
             try:
                 if s.key not in w.bases:
-                    w.conn.send(("base", s.key, s.blob))
-                    self.stats.base_sends += 1
-                    w.bases[s.key] = True
-                    while len(w.bases) > BASES_KEPT:
-                        w.bases.popitem(last=False)
+                    self._ship(s, w)
                 else:
                     w.bases.move_to_end(s.key)
                 self._seq += 1
@@ -891,7 +1282,8 @@ def think_order(priority: str, *, kill_hot: bool, at_risk: bool, rush_event: boo
     return ("threat", "kill")
 
 
-__all__ = ["BASES_KEPT", "BATCH_MAX", "CycleBudget", "ERROR_KINDS", "ForkBatch", "ForkJob", "ForkPool",
-           "ForkPoolError", "InProcessExecutor", "PRIORITIES", "PoolStats", "escalated_job", "executor_for",
-           "forker_from_spec", "forker_spec", "resolve_executor", "run_job", "set_default", "shared_pool",
-           "think_order"]
+__all__ = ["BASES_KEPT", "BATCH_MAX", "BELIEFS_KEPT", "CycleBudget", "ERROR_KINDS", "ForkBatch", "ForkJob",
+           "ForkPool", "ForkPoolError", "InProcessExecutor", "PRIORITIES", "PoolStats", "Recipe", "RecipeMismatch",
+           "base_fingerprint", "escalated_job", "executor_for", "forker_from_recipe", "forker_from_spec",
+           "forker_recipe", "forker_spec", "note_derived", "recipe_intact", "recipe_op", "resolve_executor", "root_of",
+           "run_job", "seal_recipe", "set_default", "shared_pool", "think_order"]

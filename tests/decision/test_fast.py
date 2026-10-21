@@ -628,16 +628,27 @@ def test_pool_base_sends_as_predicted(gd):
     base (the belief clone after its own edits: attacker cash, keep-alive, a candidate's purchase), not the belief;
     sharing one base needs a worker-side recipe (DESIGN "as of act-fast", open). ``PoolStats.bases`` (one blob per
     forker) is equal per decision; ``base_sends`` (one per forker and worker that ran one of its jobs) depends on
-    which idle worker took a job and is compared in total."""
+    which idle worker took a job and is compared in total. [live-resident] The recipe was built: the prediction is
+    pinned on the full-base path (``ForkPool.recipes = False``); with recipes (the default) no full base is shipped
+    at all and the decisions are the same (``tests/decision/test_resident.py``)."""
+    from bloonsim.decision.forkpool import shared_pool
+
     ms = _boards(gd)[0][1]
     for pl in ms.players:
         pl.cash = max(float(pl.cash), 2000.0)
-    on, per_on = _play(gd, "base", ms, "default", 8, True, seconds=6.0)
-    off, per_off = _play(gd, "base", ms, "default", 8, False, seconds=6.0)
+    pool = shared_pool(8, gd)
+    pool.recipes = False
+    try:
+        on, per_on = _play(gd, "base", ms, "default", 8, True, seconds=6.0)
+        off, per_off = _play(gd, "base", ms, "default", 8, False, seconds=6.0)
+    finally:
+        pool.recipes = True
     assert on == off
     assert [f for _, _, f in per_on] == [f for _, _, f in per_off]
     sends_on, sends_off = sum(b for _, b, _ in per_on), sum(b for _, b, _ in per_off)
     assert sends_on > 0 and abs(sends_on - sends_off) <= 0.1 * max(sends_on, sends_off)
+    rec, per_rec = _play(gd, "base", ms, "default", 8, True, seconds=6.0)
+    assert rec == on and sum(b for _, b, _ in per_rec) == 0 and sum(f for _, _, f in per_rec) == 0
 
 
 # ------------------------------------------------------------------------------------------------------------------
