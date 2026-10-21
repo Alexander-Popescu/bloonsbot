@@ -134,7 +134,8 @@ python3 -I tools/venv_run.py . -m bloonsim.trace.diff game_data/traces/<file>.bt
   `--no-sync-rng` stops copying tower RNG seeds from the game.
 * `--against other.btrace` compares two traces, for example two real runs, or a real run against a sim export.
 
-Not derived from traces (listed in the notes): click collection of bananas, bank withdrawal, tower commands
+Not derived from traces (listed in the notes): click collection of bananas, bank withdrawal before recorder v5 (v5
+records the bank's `balance`; a drop to 0 while the bank stays becomes `WithdrawBank`, session S), tower commands
 (aircraft flight-mode changes are derived from v4 aircraft records only, see below; the Chinook redeploy never) and
 the target of a power that places no tower. Expect the first divergence there when a match uses them. (The final
 notes line printed by `derive_actions` still also lists ManualPassive aim points and ability targets; that line is

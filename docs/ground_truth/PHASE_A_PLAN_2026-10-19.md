@@ -269,12 +269,12 @@ golden commit and, when trace-verified, a `semantics-v1` move.
 | 11 | A8 camo / regrow unlock round | `test_unlock_round_bounds.py` (bounds) + `test_private_park_economy.py` (exact) | 7, 9, P1 |
 | 12 | A9 sent MOAB half health, children full, full above round 30 | `test_sent_moab_health.py` | 4, 7, 8, 9 |
 | 13 | A10 farm shots / spread / bank cycle | `tests/verify/test_farm_upgrade_trace2.py`, `test_bank_income_round_start_trace.py` (exist) | 8, 9 |
-| 14 | A10 farm cash and bank balance over 5 rounds | `test_private_park_economy.py` (+ `balance` field from recorder v5 or the withdrawal derivation) | P1 (+ S) |
+| 14 | A10 farm cash and bank balance over 5 rounds | `test_private_park_economy.py` (+ `balance` field from recorder v5 or the withdrawal derivation). **Sandbox half done 2026-10-21** (S: `test_sandbox_farm_table.py`, balance every tick, withdrawal derived [s-bank], rounds 1, 2, 4); the non-Sandbox half waits for P1 | P1 (+ S done) |
 | 15 | A11 FollowPlayer Heli outside Sandbox | `test_private_park_powers.py` (or a dedicated `test_private_park_heli.py`) | P1 |
-| 16 | A12 farm-vs-eco table in ES "Verified" | `test_sandbox_farm_table.py` + ES table | S |
+| 16 | A12 farm-vs-eco table in ES "Verified" | `test_sandbox_farm_table.py` + ES table. **Farm half done 2026-10-21** (table written into ES §6.4: 7 × 60 per round for 2/0, bank 694 / 763 / 780); the eco half is the §8.1 arithmetic | S (done) |
 | 17 | A13 ES / CONFORMANCE / `semantics-v1` entries for each closed item | doc diff per branch | - |
 | 18 | A14 T3, T5 verdicts | `verify/test_ninja_sabotage_swamp.py`, `analysis/test_strong_mode_ties_scan.py` | 9, 7-9 |
-| 19 | A14 R1-R3, R5-R8, T8 verdicts (R4 marked not closable under Boosts Only) | `test_sandbox_audit_session.py` + audit doc verdicts | S |
+| 19 | A14 R1-R3, R5-R8, T8 verdicts (R4 marked not closable under Boosts Only) | `test_sandbox_audit_session.py` + audit doc verdicts. **Done 2026-10-21 for R1 (confirmed), R3 (confirmed, fixed [s-sentry]), R5 (first bolt no bloon, fixed [s-bolt]), R6 (slot 0.0), T8 (matches, no tie)**; R2, R7, R8 no data in S / S2, the tests skip with the top-up each needs | S + S2 (R2, R7, R8 open) |
 
 ## 7. Open points and risks
 

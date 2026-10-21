@@ -9,6 +9,16 @@ Updates 2026-10-19 (branch `sim-a-audit`, ROADMAP A14): E3 closed by T3 (matches
 observed), N2 / R4 marked not closable under Boosts Only, the session-S recordings (R1-R3, R5-R8, T8) have pending
 tests ready.
 
+Updates 2026-10-21 (branch `sim-s-audit`, session S recorded: `sandbox_park_S` =
+`validation/btdb_20261021_120854_park_Sandbox_m1.btrace`, 16 381 ticks, and the top-up `sandbox_park_S2` =
+`validation/btdb_20261021_135056_park_Sandbox_m1.btrace`, 11 969 ticks; recorder v5, park, local slot 1): **R1
+confirmed** (the pile pops camo bloons), **R3 confirmed** (one more sentry Process, fixed [s-sentry]), **R5 decided**
+(the first bolt gets no bloon, fixed [s-bolt]), **R6 decided** (the out-of-range slot is 0.0, the knob default),
+**T8 observed** (no exact-y tie, order = the stable sort), **R2 / R7 / R8 no data** (what a top-up must contain is in
+the test's skip reasons and below). Both traces diff clean against the sim: S on every compared field through tick
+16351 (then only the local income timer, one dt, a leave-match artefact), S2 on all 11 969 ticks
+(`tests/trace_real/test_sandbox_session_s_diff.py`, `test_sandbox_audit_session.py`).
+
 Evidence used:
 - `docs/simulator/engine_semantics.md` (ES), `cpp_resync_b.md`, `research/maps/placement.md`, `docs/simulator/powers/track.md`;
 - new disassembly of `game_data/bin/BTDB-Steam` (6.24, read-only `objdump`), quoted below where it settles a point;
@@ -22,7 +32,7 @@ Verdict scale: **matches game** (binary and/or trace agree with Python on everyt
 
 | # | Item | Verdict | Action |
 |---|---|---|---|
-| 1 | aircraft `_live_row` dead `first_child` map | matches game (trace: 59 of 59 target losses) | doc fix (ES §6.3a, docstring); regrow case unverified |
+| 1 | aircraft `_live_row` dead `first_child` map | matches game (trace: 59 of 59 target losses); regrow case **unobserved** (R8, 2026-10-21: S has one regrow event, no pursued bloon regrew; S Heli clean on all 70 pursuit changes) | doc fix (ES §6.3a, docstring); R8 top-up for the regrow case |
 | 2 | `_process_flying` without `global_range` | matches game | doc fix (B-165, towers.py docstring) |
 | 3 | `flight_path` before first motion freezes the plane | matches game (binary) | optional match-layer rejection |
 | 4 | off-path flight not clamped | matches game (binary) | none |
@@ -32,21 +42,21 @@ Verdict scale: **matches game** (binary and/or trace agree with Python on everyt
 | 8 | `side.homing` keeps dead projectile ids | matches game (observable behaviour) | none |
 | 9 | CreateTower adds `dir` from RandomFire (2 x offset) | probably wrong, unreachable in 6.24 data | fix when convenient |
 | 10 | sentry weapons synced to the base spec first | matches game for 6.24 data | none |
-| 11 | sentry in `parent.children`, removed with the parent at once | probably wrong (one extra sentry Process) | recording R3 |
+| 11 | sentry in `parent.children`, removed with the parent at once | **was wrong, fixed** (R3, 2026-10-21: S sentry 10630 listed with `removed` = 1 in the Engineer's sale frame 12486, gone 12487; S2 sentries 10611 / 10613 / 10615 flagged at 4176, gone 4177) | [s-sentry] flag + one more Process, Python and C++; `semantics-v1` must move |
 | 12 | orphan sentry draws `clock_seed` | matches game (value is unobservable) | optional cleanup |
 | 13 | `round.active` never cleared after round 1 | matches game (binary + 3 traces) | none |
 | 14 | Overclock Range 12.5 vs "Range 20" | matches game (file 20 x 0.625) | doc fix (B-130) |
-| E1 | Red Hot Spikes camo | probably wrong (known, kept for goldens) | fix + goldens; recording R1 (**applied** 2026-10-18) |
-| E2 | Lightning Bolts first-bolt target | unverifiable | lldb read or recording R5 |
+| E1 | Red Hot Spikes camo | **confirmed by R1** (2026-10-21: S pile 611 at 7100 took 39 hits, 12 of them camo Reds / Blues; S2 pile 19 hits, all camo; both clean in the diff) | applied 2026-10-18; no further change |
+| E2 | Lightning Bolts first-bolt target | **was wrong, fixed** (R5, 2026-10-21: S use 9321 with 13 camo Reds 20-80 px from the drop point: chain target 0, no bloon hurt in the activation frame; 8690 on an empty field) | [s-bolt] first bolt with no bloon, Python and C++; `semantics-v1` must move |
 | E3 | Ninja Sabotage timer one tick (swamp 11896) | **matches game** (T3, 2026-10-19: swamp field 1 ticks 11700-11960, every tick equal; the miss is a replay artefact) | none (`tests/verify/test_ninja_sabotage_swamp.py`) |
 | E4 | leak-path DeleteBloon Remove | matches game for 6.24 data | none |
 | E5 | Strong-mode grid scan ties | probably wrong (rare ties); **unobserved** (T5, 2026-10-19: no tie case in 3 traces, 21685 Strong-mode target evaluations) | port only when a real case shows (`tools/trace/scan_strong_ties.py`) |
-| E6 | Juggerlanche out-of-range shuffle slot | unverifiable | recording R6 |
-| E7 | Dart placeable on park track pixels | matches the binary rule | recording R7 to confirm |
+| E6 | Juggerlanche out-of-range shuffle slot | **matches game** (R6, 2026-10-21: both S uses, 9838 and 10324, replace the x 286 slot by x 256 = start + 0.0; knob default 0.0 right; juggernaut order and speeds clean) | none |
+| E7 | Dart placeable on park track pixels | matches the binary rule; **unobserved** (R7, 2026-10-21: the 38 Darts of S / S2 all stand on mask 0x0 land, 13-23 px from the path) | R7 top-up |
 | E8 | `draw_sort_towers` CanBeOverlapped tie | matches game (tie unreachable); see N3 | none for the tie |
-| N1 | new: an expiring tower skips its weapons in Python | probably wrong | recording R2 |
+| N1 | new: an expiring tower skips its weapons in Python | probably wrong; **unobserved** (R2, 2026-10-21: S2's two natural expiries, frames 3076 / 3677, had an IDLE gun and no bloon in range) | R2 top-up |
 | N2 | new: TowerLifetime runs while the tower is disabled | unverifiable / probably wrong; **not closable under Boosts Only** | recording R4 needs an opponent stun power (FreePowerups private match only) |
-| N3 | new: tower draw sort is not stable at 24+ towers | unverifiable | port libc++ sort or test T8 |
+| N3 | new: tower draw sort is not stable at 24+ towers | unverifiable; **matches on 9 placements at 24-32 towers** (T8, 2026-10-21: S2's recorded order equals the stable sort every time; no exact-y tie occurred, grid y differ by 0.02-0.6 px) | port only when a tie shows (T8 top-up) |
 
 ---
 
@@ -94,6 +104,12 @@ no trace: unverifiable.
 **Action.** No semantics change. Doc fix: ES §6.3a line 1466 and the `_live_row` docstring should say that the trace shows
 no redirect on pops, and the dead scratch lookup can go (a digest-neutral cleanup). Optional recording R8 (end of
 report): a Heli in Pursuit against regrow bloons.
+
+**Status (session S, 2026-10-21): regrow case still unobserved.** S has a Heli in Pursuit over regrow bloons, but only
+one bloon regrew a layer in 16 381 ticks and it was not the pursued one; every one of the Heli's 70 pursuit changes
+is a step-0 re-pick after a pop, and the diff is clean through all of them. Top-up: regrow Blues / Greens spawned in
+numbers (or a 1/0 Heli, which pops slower) so that a pursued bloon survives 3 s after a layer pop and regrows.
+`test_sandbox_audit_session.py::test_r8_heli_pursuit_of_a_regrown_bloon` [S] skips with that reason.
 
 ### 2. `_process_flying` calls `process_weapon` without `global_range`
 
@@ -309,6 +325,17 @@ goes.
 **Action.** Recording R3. If confirmed: flag the children (`remove` flag) instead of removing them, process the flagged
 sentry once in TOWERS and remove it after its Process (ES §6.3 entry, `fs_subtowers.cpp` follows).
 
+**Status (session S, 2026-10-21): confirmed and fixed [s-sentry].** S: Engineer 628 last listed in frame 12485; frame
+12486 lists its sentry 10630 with `removed` = 1 (the +0x184 flag, the sentry precedes the Engineer in the vector) and
+frame 12487 no longer lists it. S2: Engineer 605 sold at 4176, sentries 10611 / 10613 / 10615 flagged there, gone at
+4177. No last shot was observed (all four guns IDLE with no bloon in range), so the "weapons included" part rests on the
+binary. Fix: `towers.remove_tower` sets `flags["sold"]` on sub-tower children and nulls their parent (the C++
+`air_remove_children` in `fs_aircraft.cpp` likewise); `process_towers` runs the flagged sentry once more and removes
+it; `sim_export` writes the flag as `removed` so the diff compares it. Tests: `tests/ws4/test_ws4_abilities_subtowers.py::
+test_sentry_outlives_its_engineer_by_one_process`, `test_sandbox_audit_session.py::test_r3_sentry_on_engineer_sale`
+[S, S2], the S / S2 whole-trace diffs. Goldens unchanged (no golden match sells an Engineer with a live sentry);
+`semantics-v1` must move for this engine change.
+
 ### 12. An orphan sentry (parent already removed) draws `clock_seed`
 
 **Python.** `towers.create_tower` :266-276: `parent = side.towers.get(parent_id)` is None for a sentry built by a sold
@@ -377,6 +404,11 @@ recording R1.
 `easy_vs_meta` golden changed (from tick 3000: the two piles' digested `task_ref` / `can_hit_camo`; no camo bloon
 touches them, bloons and pierce identical). Recording R1 still open.
 
+**Status (session S, 2026-10-21): confirmed by R1.** S pile 611 (use 7100, dropped among camo Reds / Blues spawned from
+the HUD) took 39 hits, 12 on camo bloons, before it was spent; S2's pile 19 hits, all 19 on camo bloons. The diff is
+clean through both piles (bloon health, pierce, pops). `test_sandbox_audit_session.py::
+test_r1_red_hot_spikes_hit_camo_bloons` [S: (2 piles, 39, 12); S2: (1, 19, 19)].
+
 ### E2. Lightning Bolts first-bolt target
 
 **Python.** Track powers' root Projectile / RBEProjectile / Harpoon tasks get no bloon (`powers_track.root_task_context`).
@@ -392,6 +424,15 @@ visible statically.
 **Verdict.** Unverifiable.
 
 **Action.** lldb read (break at 0x10012b9de, read rax with bloons in range) or recording R5.
+
+**Status (session S, 2026-10-21): decided by R5, the first bolt gets no bloon; fixed [s-bolt].** S use 9321: 13 camo
+Reds 20-80 px from the drop point, the activation frame's chain task has target 0 and no bloon loses health; the
+sim (first bolt on the GetFirstBloon bloon) diverged there before the fix. Use 8690 was on an empty field (no
+information). Fix: `powers_track.NO_TARGET_ROOT_TYPES` adds `FireOverTime` (the first bolt fires with no bloon, the
+later bolts keep `GetClosestBloon`); C++ `fs_powers.cpp` clears `has_target` for `TT_PW_FOT` roots. Tests:
+`tests/powers/test_track_powers.py::test_lightning_bolts` (first bolt None, 14 bolts on the near MOAB),
+`test_sandbox_audit_session.py::test_r5_lightning_bolts_first_bolt_target` [S], the S whole-trace diff (both uses,
+15 bolts each). Goldens unchanged (no golden match uses Lightning Bolts); `semantics-v1` must move.
 
 ### E3. Ninja Sabotage ability timer, one-tick miss (swamp tick 11896)
 
@@ -476,6 +517,12 @@ never-written 16th slot of the offsets vector with probability 14/15.
 
 **Action.** Recording R6, or lldb at 0x10060c81c (dump `*(float**)($rbx+0x200)`, 16 floats).
 
+**Status (session S, 2026-10-21): matches the game (knob default 0.0).** Both S uses (9838, 10324) create 15
+juggernauts whose creation x are the grid x 271..481 (local 15..225 plus the field offset 256) with one slot
+replaced: x 286 (offset 2) is missing and x 256 = start + 0.0 appears, in both uses. The sim's shuffle gives the same
+15 positions in the same order with the same speeds (the diff is clean through both wipes).
+`test_sandbox_audit_session.py::test_r6_juggerlanche_out_of_range_slot` [S: ((286.0,), (256.0,)) per use].
+
 ### E7. A Dart Monkey can be placed on parts of park's track
 
 **Python.** `data/mask.py:148-149`: land towers need no WATER and no BLOCK pixel. PATH pixels are allowed.
@@ -487,6 +534,11 @@ open point 7 at line 289), so the game's own rule accepts a land tower there.
 **Verdict.** Matches the binary rule. It has not been tried in the game.
 
 **Action.** Recording R7 (cheap, decisive). No change expected.
+
+**Status (session S, 2026-10-21): no data.** The six Darts of S and the 32 of S2 all stand on mask 0x0 land, 13-23 px
+from the nearest PATH pixel; a refused drop leaves no record, so only an accepted one on a PATH-without-BLOCK pixel
+would show. Top-up: a Dart Monkey dropped with its centre on the park dirt path (a mask 0xA pixel, e.g. local (119,
+23) or (171, 72)). `test_sandbox_audit_session.py::test_r7_dart_placed_on_park_track_pixels` skips with that reason.
 
 ### E8. `draw_sort_towers` CanBeOverlapped tie
 
@@ -529,6 +581,13 @@ with a Duration. Aircraft already follow the game order (`_process_flying` :97-1
 **Action.** Recording R2. If confirmed: remove after the weapon pass, plus an ES §6.3 line (C++ `sub_tick_lifetime`
 follows).
 
+**Status (session S, 2026-10-21): no data.** S's only sentry was sold with its Engineer at 4.4 s old. S2's Engineer
+1/0 had five sentries; two expired naturally (frames 3076, 3677) with an IDLE gun and no bloon in range, so their
+last Process fired nothing either way (the diff is clean through both expiries, which pins the expiry tick itself).
+Top-up: an Engineer 0/0 beside the track with a steady stream of Reds spawned from the HUD for the whole 25 s of each
+sentry, over several sentries, until an expiry frame has a target in range.
+`test_sandbox_audit_session.py::test_r2_expiring_sentry_last_weapon_pass` [S2] skips with that reason.
+
 ### N2. TowerLifetime runs while the tower is disabled
 
 **Python.** `process_tower` :692-706 runs `tick_lifetime` before the `enabled` / `functionally_enabled` checks.
@@ -560,6 +619,13 @@ order than Python's. The tower vector is also the processing order (ES §2.1).
 
 **Action.** Port libc++ 18's `std::sort` exactly (deterministic for a given input order) in Python and C++, or test T8
 (build 24+ towers with two equal-y pairs in Sandbox and read the processing order from the trace's tower vector).
+
+**Status (session S2, 2026-10-21): matches on every observed case, tie unobserved.** S2 has 32 Dart Monkeys; after each
+of the 9 placements made with 24-32 towers on the field the recorded vector order equals Python's stable
+`draw_sort_towers` (0 differ). No two towers had exactly equal float32 y (the "same-row" pairs differ by 0.02-0.6 px),
+so the unstable-partition case was not exercised; the diff over all 11 969 ticks is clean. Port only when a real tie
+shows (top-up: two Darts dropped at the identical y, which needs a pixel-exact drop).
+`test_sandbox_audit_session.py::test_t8_tower_order_at_24_and_more_towers` [S2: (32, 9, 0, 0)].
 
 ## Recordings and trace tests that would settle the open points
 
@@ -601,10 +667,14 @@ a match once round 1 has started, except where noted.
   from the global maximum among bloons in range but equals the strength-grid scan result. One hit becomes a
   forced-bloon replay regression test. **Done 2026-10-19**: `tools/trace/scan_strong_ties.py`, no tie case in 21685
   Strong-mode evaluations, see E5.
-- **Session S tests.** R1, R2, R3, R5, R6, R7, R8 and T8 are written against the pending registry key
-  `sandbox_park_S` in `tests/trace_real/test_sandbox_audit_session.py` (session S in
-  `docs/ground_truth/PHASE_A_PLAN_2026-10-19.md` §0); each fails with its observation on the first run against the
-  recorded trace, which is then written in as the verdict.
+- **Session S tests.** R1, R2, R3, R5, R6, R7, R8 and T8 are written against the registry keys `sandbox_park_S`
+  and `sandbox_park_S2` in `tests/trace_real/test_sandbox_audit_session.py` (session S in
+  `docs/ground_truth/PHASE_A_PLAN_2026-10-19.md` §0). **Recorded 2026-10-21**, verdicts above: R1 confirmed, R3
+  confirmed and fixed, R5 decided and fixed, R6 matches (knob 0.0), T8 matches on 9 cases without a tie; **R2, R7,
+  R8 have no data** and skip with the top-up each needs: R2 an Engineer 0/0 with a steady Red stream through every
+  sentry's 25 s; R7 a Dart accepted with its centre on a park PATH pixel without BLOCK (local (119, 23) or (171, 72));
+  R8 a Heli 2/0 in Pursuit over regrow Blues / Greens that regrow a layer while pursued (3 s after a pop); T8's tie
+  two Darts at the identical float32 y.
 - **T8 (N3).** Sandbox, 24+ towers on one field including two same-type towers at exactly the same y (and two
   different-type towers at equal y). Compare the recorded tower vector order after each placement with Python's
   `draw_sort_towers`.
@@ -619,9 +689,10 @@ a match once round 1 has started, except where noted.
    live distance order changed within the tick. Rare ticks, but each one changes which bloon a tower shoots. Port after
    T5 finds a real case (2026-10-19: none in 21685 Strong-mode evaluations of the three Battles TV traces).
 3. **N1 last weapon pass of an expiring sentry.** At most one extra sentry volley per sentry life, about one expiry in
-   40 lining up with a shot (CooldownTime 0.66 s). Small. Confirm with R2, then fix with the next semantics move.
+   40 lining up with a shot (CooldownTime 0.66 s). Small. Confirm with R2, then fix with the next semantics move
+   (2026-10-21: S2's two expiries had no target; still open).
 4. **Item 11 sentry on Engineer sale.** One extra sentry Process when an Engineer with live sentries is sold. Rare and
-   small. R3.
+   small. R3 (2026-10-21: confirmed by S and S2, fixed [s-sentry]).
 5. **N3 unstable draw sort at 24+ towers** (unverifiable, listed here because it is reachable). A different processing
    order for equal-y towers in late game. Small per tick but chaotic over a match. Port libc++ `std::sort` or run T8.
 6. **N2 lifetime while disabled** (unverifiable). Only with Knock Out / stun on a sentry. Tiny.
@@ -630,4 +701,10 @@ a match once round 1 has started, except where noted.
 
 Only E1 justifies moving `semantics-v1` now. E5 and N1 should wait for their trace evidence (T5, R2). Everything else
 is a doc fix or needs no action: B-100, B-130, B-165, the towers.py docstrings, and ES §6.3a line 1466.
+
+2026-10-21: the session S fixes [s-sentry] (item 11) and [s-bolt] (E2) are engine changes with unchanged goldens (no
+golden match reaches either case); `semantics-v1` must move for them with the next pointer move (not moved on branch
+`sim-s-audit`). The Sandbox input derivations of the same branch ([s-powers] power uses from the power towers' tasks,
+[s-bank] the bank click from the v5 balance, [s-late] a local Track power's tasks created after the tick's phases) are
+trace tooling and match-layer timing, not engine semantics.
 

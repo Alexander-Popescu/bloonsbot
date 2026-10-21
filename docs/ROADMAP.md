@@ -187,12 +187,21 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
   health, a real match for the round rule).
 - [ ] **A10 Farm and bank payouts.** Payout per shot, shot spread, bank deposits, interest at the next round start,
   cap. Done when: farm cash and bank balance diff clean over 5 rounds with a 2/x farm and a bank. Depends on: A0, A1.
+  Status 2026-10-21 (branch `sim-s-audit`): **Sandbox half done.** Session S (`sandbox_park_S`): a 2/0 farm and a 0/3
+  bank over rounds 1, 2 and 4, the bank balance (recorder v5) equal every tick, deposits 694 / 763 / 780 with the
+  truncated interest, the click paid the full 2162 (derived from the balance, `inputs` [s-bank]), both sales; diff
+  clean to tick 7000 (`tests/trace_real/test_sandbox_farm_table.py`). Left: cash on an authoritative non-Sandbox
+  client over 5 rounds (P1, `test_private_park_economy.py`) and the MaxMoney cap.
 - [ ] **A11 Heli under the cursor outside Sandbox.** `SetCursor` (v3 traces) verified in Sandbox; check it in a
   real match. Done when: a non-Sandbox trace with a FollowPlayer Heli diffs clean. Depends on: A1.
 - [ ] **A12 Farm vs eco in Sandbox.** Measure farm income against eco-send income over rounds directly in the game.
   Done when: a table of cash per round for farm-first vs eco-first is in `docs/simulator/engine_semantics.md`
   "Verified" section and says which of `meta.json` and the human sources (`research/strategy/build_orders.md`) is
   right. Depends on: A1 (Sandbox).
+  Status 2026-10-21 (branch `sim-s-audit`): **farm half done.** The A12 table is written into ES §6.4 from session S
+  (`test_sandbox_farm_table.py`): 2/0 farm 7 bananas × 60 = 420 per round, bank 694 / 763 / 780 per round. The eco
+  half cannot be measured in Sandbox (HUD sends carry no eco); it is the §8.1 `IncomeChange` arithmetic verified by the
+  A3 ledger. The farm-first vs eco-first comparison is therefore arithmetic on those two verified tables.
 - [ ] **A13 Record results.** Done when: each of A2-A12 has an entry in `engine_semantics.md` "Verified against real
   trace", the matching gaps and knobs in `CONFORMANCE.md` are closed or deleted, and the `semantics-v1` pointer (C1)
   is moved for every engine change they caused. Depends on: A2-A12.
@@ -208,6 +217,17 @@ what to compare per match type: `docs/ground_truth/RUNBOOK.md` "Phase A checklis
   scan_strong_ties.py`: 21685 Strong-mode evaluations, 254 shots, park Glue Gunners; E5 stays unobserved, no port).
   **R4 not closable under Boosts Only** (needs an opponent Knock Out / Team Tower Stun). R1, R2, R3, R5, R6, R7, R8,
   T8: tests ready in `tests/trace_real/test_sandbox_audit_session.py`, pending session S.
+  Status 2026-10-21 (branch `sim-s-audit`, session S recorded: `sandbox_park_S` + top-up `sandbox_park_S2`): **R1
+  confirmed** (the RHS pile pops camo: 12 camo hits of 39 in S, 19 of 19 in S2); **R3 confirmed and fixed**
+  [s-sentry] (a sold Engineer's sentry is flagged, runs one more Process and leaves the next tick: S 12486 → 12487,
+  S2 4176 → 4177; Python + C++, `test_sentry_outlives_its_engineer_by_one_process`); **R5 decided and fixed**
+  [s-bolt] (Lightning Bolts' first bolt gets no bloon: S 9321, 13 camo Reds in range, no damage; Python + C++,
+  `test_lightning_bolts`); **R6 matches** (the out-of-range shuffle slot is 0.0, both S uses); **T8 matches** on 9
+  placements at 24-32 towers (no exact-y tie occurred, N3's partition case unobserved). **R2, R7, R8: no data**
+  (S2's expiring sentries had no target; every Dart stands on land; no pursued bloon regrew); the tests skip with
+  the top-up each needs. Both traces diff clean (`test_sandbox_session_s_diff.py`: S through 16351, then only the
+  local income timer by one dt at the leave-match transition; S2 all 11 969 ticks). Goldens unchanged by the two
+  engine fixes (no golden match reaches them); **`semantics-v1` must move** for [s-sentry] and [s-bolt].
 
 ## Phase B: the decision layer (kill finder, vulnerability finder, belief, planner, evaluation)
 

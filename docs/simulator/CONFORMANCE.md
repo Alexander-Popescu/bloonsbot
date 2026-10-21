@@ -186,10 +186,33 @@ float32 model (`_oracle.ticks_until`): a float32 timer `t += f32(1/60)` reaches 
 | test_engine_bloons::test_regrow_exact_181 | ES#22 | const:REGROW_INTERVAL_S | first regrow tick after a pop |
 | test_round_flow::test_both_cleared_round2_start_exact | ES#7 | knob:host_slot | which round timer wins, exact tick |
 | test_engine_towers::test_dart_interval_game_confirmed | ES#10 | const:DT | dart interval (58) |
-| test_engine_special::test_farm_shot_ticks_game_confirmed | ES#29 | knob:farm_between_rounds | banana shot ticks; farm placed between rounds. Shot timing is inside the clean mirror regions (ES §6.4); farm **cash** per round: trace_real/test_sandbox_farm_table (pending session S) and test_private_park_economy::test_p1_local_economy_diffs_clean_through_round_15 (pending P1) |
-| test_engine_special::test_bank_interest_after_first_round | OQ:banana_farm#2 | knob:bank_interest_order | deposit / interest / cap order. Bank IncomeChange per round start verified on park / swamp (trace_real/test_send_eco_ledger, ES §6.4); the balance is recorded by recorder v5 (merged from `sim-a-rec`; the withdrawal derivation, route (b), is not written: untestable on a mirror): test_private_park_economy (P1), test_sandbox_farm_table::test_s1_withdrawal_equals_the_recorded_balance (S) |
+| test_engine_special::test_farm_shot_ticks_game_confirmed | ES#29 | knob:farm_between_rounds | banana shot ticks; farm placed between rounds. Shot timing is inside the clean mirror regions (ES §6.4); farm **cash** per round: **done in Sandbox** (session S 2026-10-21, trace_real/test_sandbox_farm_table: 7 × 60 per round for a 2/0 farm, the A12 table in ES §6.4); on an authoritative non-Sandbox client: test_private_park_economy::test_p1_local_economy_diffs_clean_through_round_15 (pending P1) |
+| test_engine_special::test_bank_interest_after_first_round | OQ:banana_farm#2 | knob:bank_interest_order | deposit / interest / cap order. Bank IncomeChange per round start verified on park / swamp (trace_real/test_send_eco_ledger, ES §6.4); **balance verified every tick in Sandbox** (session S 2026-10-21: recorder v5 `balance`, deposits 694 / 763 / 780 per round with the truncated interest at the round start, the click paid the full 2162, test_sandbox_farm_table::test_s1_withdrawal_equals_the_recorded_balance and the slow diff to 7000; the withdrawal is derived from the balance, `inputs` [s-bank]); the cap and a non-Sandbox client: test_private_park_economy (P1) |
 | trace_real/test_unlock_round_bounds (bounds: regrow <= 8 on mine, camo <= 14 on swamp; excludes True under offset 2) | ROADMAP A8 | knob:camo_regrow_unlock_offset_applies | exact unlock round: a camo and a regrow send in the first round the button lights up (test_private_park_economy::test_p1_camo_and_regrow_bought_in_their_unlock_round, pending P1) |
 | test_engine_powers::test_rhs_game_confirmed | ES#30 | knob:track_power_seed, knob:track_power_limited_amount_cap | RHS spread seed, persistence, LimitedAmount |
+
+### Session S (Sandbox park, 2026-10-21; branch `sim-s-audit`)
+
+Traces `sandbox_park_S` (`validation/btdb_20261021_120854_park_Sandbox_m1.btrace`, 16 381 ticks) and `sandbox_park_S2`
+(`validation/btdb_20261021_135056_park_Sandbox_m1.btrace`, 11 969 ticks), recorder v5, local slot 1. ROADMAP A10
+(Sandbox half), A12 (farm half), A14 (R1, R3, R5, R6, T8; R2, R7, R8 no data).
+
+| Test | Expected | Source |
+|---|---|---|
+| trace_real/test_sandbox_session_s_diff::test_s_trace_clean_through_16351, test_s_trace_tail_differs_only_in_the_income_timer (slow) | NO DIVERGENCE through tick 16351; from 16352 only `player.income_timer` (one dt, the leave-match transition) | ES "Sandbox session S" |
+| trace_real/test_sandbox_session_s_diff::test_s2_trace_no_divergence (slow) | NO DIVERGENCE on all 11 969 ticks | same |
+| trace_real/test_sandbox_audit_session::test_power_uses_are_read_from_the_frames [S] | the nine Sandbox uses (RHS 4869 / 7100, Lightning Bolts 8690 / 9321, Glue Storm 9676, Juggerlanche 9838 / 10324, Pineapples 10552, Lots of Glue 10754) from the power towers' tasks; trackers never count | `inputs` [s-powers]; ES §9.1 |
+| trace_real/test_sandbox_audit_session::test_r1_* [S, S2] | the RHS pile pops camo bloons: S (2 piles, 39 hits, 12 camo), S2 (1, 19, 19) | ES §9.4 (R1) |
+| trace_real/test_sandbox_audit_session::test_r3_* [S, S2] | a sold Engineer's sentry is listed with `removed` = 1 in the sale frame and gone the next; no last shot observed | ES §6.3 [s-sentry] |
+| trace_real/test_sandbox_audit_session::test_r5_* [S] | Lightning Bolts' first bolt hurts no bloon (9321: 13 camo Reds in range, chain target 0) | powers/track.md §2 [s-bolt] |
+| trace_real/test_sandbox_audit_session::test_r6_* [S] | Juggerlanche's out-of-range slot = start + 0.0 (x 286 replaced by x 256 in both uses) | powers/track.md §2.2, knob 0.0 |
+| trace_real/test_sandbox_audit_session::test_t8_* [S2] | tower vector order = stable sort after 9 placements at 24-32 towers; no tie observed | audit N3 |
+| trace_real/test_sandbox_audit_session::test_r2_* [S2], test_r7_* [S, S2], test_r8_* [S] | skip: no data (the skip reason names the top-up) | audit N1, E7, item 1 |
+| trace_real/test_sandbox_farm_table (5 tests; the diff one slow) | rounds 1, 2, 4; withdrawal (6328, 2162); sales (6676, 2400), (6795, 6390); banana values in the data range; diff clean to 7000; writes the ES §6.4 table | ES §6.4 A12 |
+| trace/test_sandbox_power_inputs (3), ws4/test_ws4_abilities_subtowers::test_sentry_outlives_its_engineer_by_one_process, powers/test_track_powers::test_lightning_bolts, trace/test_spectator_inputs::test_track_power_uses_are_late_on_a_mirror | the unit side of [s-powers], [s-bank], [s-sentry], [s-bolt], [s-late] | same |
+
+Engine changes with unchanged goldens (no golden match reaches them): [s-sentry], [s-bolt]. `semantics-v1` must move
+for both (not moved on the branch).
 
 ## Gaps (the simulator can differ from the game; no knob or workstream covers it)
 
