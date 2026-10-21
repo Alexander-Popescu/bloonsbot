@@ -1,0 +1,454 @@
+"""Asynchronous thinks: one semantics for the harness and the live player (branch ``live-async``;
+``docs/live/G3_PLAN_2026-10-21.md`` §3.1; docs/decision/DESIGN.md "Asynchronous thinks").
+
+A think of :class:`~bloonsim.decision.player.SearchPlayer` (kind ``threat`` | ``event`` | ``survive`` | ``kill`` |
+``counter`` | ``curve`` | ``loop``) is split in three stages:
+
+* ``SearchPlayer._prep_X(obs, ...)`` (the decider, inside ``act``): reads anything (player state, the Observation, the
+  belief, the LATTICE / CASH_PROJECTION queries, the defence candidates, the cycle's grants, the trigger arguments,
+  the tolerance, the ready tick) and freezes what the run reads into a :class:`ThinkInput`; never forks;
+* ``run_X(inp, stop, ctx)`` (this module; the think thread in ``deferred`` mode, inline otherwise): reads only ``inp``
+  and ``ctx`` (game data, behaviour, the fork executor) and returns a :class:`ThinkOutput`; it never reads or writes
+  the player (``tests/decision/test_thinks.py`` replaces the player's mutable attributes with objects that raise);
+* ``SearchPlayer._finish_X(obs, inp, out)`` (the decider, inside ``act``): every side effect of the think (traces,
+  kill-gate records, verdict-cache seeds, ``_threat_safe``, ``_last_baseline``, ``_kill_hot``, statistics, the
+  ``ThinkRecord``, the ``_Due``), in today's order.
+
+``SearchConfig.think_mode``: ``"inline"`` (default) runs the three stages back to back in the launching act (the code
+path before this branch, byte-equal); ``"deferred"`` submits the run to a :class:`ThinkRunner` and finishes the think
+at the first act with ``tick >= ready_tick`` at which its result is available (the harness: always at that act; live:
+``max(ready_tick, first act after arrival)``, the difference logged as ``late_ticks``).
+
+The runner protocol is clock-free (this module is under ``test_no_nondeterministic_imports``): :class:`InlineRunner`
+(the harness, both modes) runs ``fn(stop)`` at submit; the live ``bloonsim.live.thinker.ThreadRunner`` runs it on a
+think thread.
+"""
+
+from __future__ import annotations
+
+import bisect
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable, Mapping, Protocol, Sequence
+
+__all__ = ["EVENT_KINDS", "InlineRunner", "KINDS", "PERIODIC_KINDS", "PRIORITY", "ROLE", "THINK_MODES",
+           "ThinkContext", "ThinkInput", "ThinkOutput", "ThinkRunner", "ThinkTicket", "ThinkTiming", "early_defence",
+           "pool_delta", "pool_snapshot", "prefer_plan_step", "race_deaths", "race_kill_tick", "run_curve", "run_kill",
+           "run_loop", "run_query", "run_threat", "ticket"]
+
+THINK_MODES = ("inline", "deferred")
+#: think kinds (a ticket's ``kind``)
+KINDS = ("threat", "event", "survive", "kill", "counter", "curve", "loop")
+#: the declog role of a kind (``ThinkTicket.query_id`` = "<role>@<launch tick>", the decision log's query id)
+ROLE = {"threat": "threat", "event": "event", "survive": "survive", "kill": "kill", "counter": "kill",
+        "curve": "curve", "loop": "loop"}
+#: 0 event / survive / counter (and a rush event's kill think), 1 periodic threat / kill / curve, 2 loop
+PRIORITY = {"event": 0, "survive": 0, "counter": 0, "threat": 1, "kill": 1, "curve": 1, "loop": 2}
+#: the kinds a rush event supersedes (``SearchPlayer._think``: queued, running or finished-not-applied tickets)
+PERIODIC_KINDS = frozenset({"threat", "kill", "curve", "loop"})
+EVENT_KINDS = frozenset({"event", "survive", "counter"})
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# tickets, timings, runners
+# ------------------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class ThinkTicket:
+    query_id: str  # "<role>@<launch tick>", the declog query id (role: threat/event/survive/kill/curve/loop)
+    kind: str  # threat | event | survive | kill | counter | curve | loop
+    launch_tick: int
+    ready_tick: int  # launch + latency_ticks | rush_latency_ticks | tick_latency_ticks
+    priority: int  # 0 event / survive / counter, 1 periodic threat / kill / curve, 2 loop
+
+
+def ticket(kind: str, launch_tick: int, ready_tick: int, *, priority: int | None = None) -> ThinkTicket:
+    return ThinkTicket(query_id=f"{ROLE[kind]}@{int(launch_tick)}", kind=kind, launch_tick=int(launch_tick),
+                       ready_tick=int(ready_tick), priority=PRIORITY[kind] if priority is None else int(priority))
+
+
+@dataclass(slots=True)
+class ThinkTiming:  # volatile (declog.VOLATILE) except the tick fields
+    finish_tick: int | None = None
+    late_ticks: int = 0
+    cancelled: bool = False
+    stopped: bool = False  # its stop function fired (partial verdict, true fork counts)
+    run_ms: float | None = None  # wall time on the think thread
+    wait_ms: float | None = None  # submit -> start
+    error: str | None = None
+
+
+class ThinkRunner(Protocol):
+    def submit(self, ticket: ThinkTicket, fn: Callable[[Callable[[], bool] | None], Any]) -> None: ...
+
+    def ready(self, now_tick: int) -> list[tuple[ThinkTicket, Any, ThinkTiming]]: ...  # submit order
+
+    def cancel(self, kinds: set[str]) -> list[ThinkTicket]: ...  # queued, running or finished-not-applied
+
+    def busy(self, kinds: set[str] | None = None) -> bool: ...
+
+    def close(self) -> None: ...
+
+
+class InlineRunner:
+    """The harness runner, both modes: ``fn(stop)`` runs at submit (``stop`` None: the player's own ``should_stop``,
+    None in the simulator); ``ready(now)`` returns the results whose ``ready_tick <= now`` in submit order
+    (``deferred=False``: every result at once, whatever its ready tick). Deferred, an exception of ``fn`` is kept
+    and returned as an ``error`` timing (as the live runner does); inline it propagates (as before this branch)."""
+
+    def __init__(self, deferred: bool) -> None:
+        self.deferred = bool(deferred)
+        self._done: list[tuple[ThinkTicket, Any, ThinkTiming]] = []
+
+    def submit(self, ticket: ThinkTicket, fn: Callable[[Callable[[], bool] | None], Any]) -> None:
+        if not self.deferred:
+            self._done.append((ticket, fn(None), ThinkTiming()))
+            return
+        try:
+            out, tm = fn(None), ThinkTiming()
+        except Exception as e:  # noqa: BLE001 - returned to the player at collection (a ForkPoolError re-raised)
+            out, tm = e, ThinkTiming(error=f"{type(e).__name__}: {e}")
+        self._done.append((ticket, out, tm))
+
+    def ready(self, now_tick: int) -> list[tuple[ThinkTicket, Any, ThinkTiming]]:
+        if not self.deferred:
+            out, self._done = self._done, []
+            return out
+        out = [d for d in self._done if d[0].ready_tick <= int(now_tick)]
+        if out:
+            self._done = [d for d in self._done if d[0].ready_tick > int(now_tick)]
+        return out
+
+    def cancel(self, kinds: set[str]) -> list[ThinkTicket]:
+        gone = [d[0] for d in self._done if d[0].kind in kinds]
+        if gone:
+            self._done = [d for d in self._done if d[0].kind not in kinds]
+        return gone
+
+    def busy(self, kinds: set[str] | None = None) -> bool:
+        return False  # nothing is ever queued or running
+
+    def close(self) -> None:
+        self._done = []
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# inputs, outputs, the query wrapper
+# ------------------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class ThinkContext:
+    """What a run may use besides its input: game data, the behaviour (hash stamps, the plan prior), the finders'
+    fork executor, the gate vote size."""
+
+    gd: Any
+    behaviour: Any
+    forks: Any
+    rng_samples: int = 1
+
+
+@dataclass(frozen=True, slots=True)
+class ThinkInput:
+    """Everything a run stage reads, frozen at prep. ``params``: the main query's keyword arguments; ``budget``: the
+    granted ``queries.Budget``; ``extra``: the kind's other inputs (the FIX / RACE arguments, the early-defence
+    inputs, the inline cycle snapshot, ...). ``fin``: what the finish stage needs from prep (the event record, the
+    counter-rush object, the gate, the head fields); never read by the run."""
+
+    kind: str
+    tick: int
+    round: int
+    state: Any
+    qkind: str
+    params: Mapping[str, Any]
+    budget: Any
+    applies_at: int | None
+    extra: Mapping[str, Any] = field(default_factory=dict)
+    fin: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class ThinkOutput:
+    """A run's result: the main answer, the light query notes (appended to ``SearchPlayer.queries`` at finish), the
+    cycle spends ``(think, forks, ticks)`` in consumption order, the kind's other results, the executor stats
+    delta of the run (``pool``, live reporting)."""
+
+    answer: Any = None
+    notes: list[dict[str, Any]] = field(default_factory=list)
+    spends: list[tuple[str, int, int]] = field(default_factory=list)
+    extra: dict[str, Any] = field(default_factory=dict)
+    pool: dict[str, Any] | None = None
+
+    @property
+    def forks(self) -> int:
+        return sum(int(s[1]) for s in self.spends)
+
+    @property
+    def ticks(self) -> int:
+        return sum(int(s[2]) for s in self.spends)
+
+
+def run_query(ctx: ThinkContext, kind: str, state: Any, params: Mapping[str, Any], budget: Any = None, *, tick: int,
+              applies_at: int | None = None, anytime: bool = False, stop: Any = None,
+              notes: list[dict[str, Any]] | None = None) -> Any:
+    """One query of a think (``SearchPlayer._query`` without the player): ``params`` as the think passes them; the
+    LATTICE kind gets the behaviour's plan prior; the gate kinds take ``ctx.rng_samples``; ``stop`` is the finders'
+    ``should_stop``; the light note goes to ``notes`` (the caller appends it to the player's ``queries``)."""
+    from bloonsim.decision.queries import GATE_KINDS, Budget, Query, QuerySpec
+
+    if kind == "LATTICE" and "prior" not in params:
+        params = {**params, "prior": ctx.behaviour.plan_prior}  # the plan_prior hook orders every lattice
+    spec = QuerySpec(kind, {**params, "applies_at": applies_at}, budget or Budget(),
+                     rng_samples=int(ctx.rng_samples) if kind in GATE_KINDS else 1, anytime=anytime,
+                     query_id=f"{kind}@{int(tick)}")
+    q = Query.run(state, spec, executor=ctx.forks, should_stop=stop, gd=ctx.gd, behaviour=ctx.behaviour)
+    if notes is not None:
+        notes.append({"tick": int(tick), **q.note()})
+    return q
+
+
+def pool_snapshot(executor: Any) -> dict[str, Any] | None:
+    """The executor's ``PoolStats`` as a dict (None without stats)."""
+    st = getattr(executor, "stats", None)
+    if st is None:
+        return None
+    fn = getattr(st, "as_dict", None)
+    try:
+        return dict(fn()) if callable(fn) else None
+    except Exception:  # noqa: BLE001 - reporting only
+        return None
+
+
+def pool_delta(a: dict[str, Any] | None, b: dict[str, Any] | None) -> dict[str, Any] | None:
+    """``b - a`` per numeric field (the work of one run; live reporting, never read by a decision)."""
+    if a is None or b is None:
+        return None
+    out: dict[str, Any] = {}
+    for k, v in b.items():
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and isinstance(a.get(k), (int, float)):
+            d = v - a[k]
+            out[k] = round(d, 4) if isinstance(d, float) else d
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the pure parts of the threat think (formerly SearchPlayer methods; the player keeps thin wrappers)
+# ------------------------------------------------------------------------------------------------------------------
+
+def payouts_between(pays: Sequence[int], a: int, b: int) -> int:
+    """``belief.OpponentBelief._payouts_between`` on a snapshot of its payout schedule: payouts at ticks in [a, b)."""
+    if b <= a:
+        return 0
+    return bisect.bisect_left(pays, b) - bisect.bisect_left(pays, a)
+
+
+def early_defence(rep: Any, *, round_limit: int, round_: int, cash: float, income: float, now: int,
+                  payouts: Sequence[int] | None) -> dict[str, Any] | None:
+    """The early defence rule (DIAG_BR fix 5; DESIGN.md "Early defence rule"; ``SearchPlayer._early_defence``) on
+    inputs frozen at prep: ``round_limit`` = the spend policy's ``early_defence_round``, (``cash``, ``income``) = the
+    opponent cash model's estimate, ``payouts`` = a snapshot of the belief's payout schedule (None: the ledger model,
+    no schedule)."""
+    from bloonsim.decision.vulnfinder import NOT_HELD
+
+    if round_limit <= 0 or int(round_) >= round_limit:
+        return None
+    keep: list[Any] = []
+    skipped: list[tuple[str, str]] = []
+    for v in rep.failing:
+        p = v.plan
+        if p.spacing == "seen":
+            keep.append(v)
+            continue
+        if v.verdict not in ("dead", "broken"):
+            skipped.append((p.key, f"{v.verdict}: no loss beyond the leak tolerance shown"))
+            continue
+        last = max((int(t) for t in p.purchase_ticks), default=now)
+        n = min(1, int(payouts_between(payouts, now, last)) if payouts is not None and last > now else 0)
+        budget = cash + income * n
+        if float(p.cost) > budget + 1e-6:
+            skipped.append((p.key, f"${p.cost:.0f} > the opponent's estimate ${cash:.0f} + {n} payout of "
+                                   f"${income:.0f}"))
+            continue
+        keep.append(v)
+    if not skipped:
+        return {"rep": rep, "skipped": []}
+    kept = {id(v) for v in keep}
+    sub = replace(rep, vulns=[v for v in rep.vulns if v.verdict not in NOT_HELD or id(v) in kept]) if keep else None
+    return {"rep": sub, "skipped": skipped}
+
+
+def prefer_plan_step(fix: Any, cands: Sequence[Any]) -> tuple[Any, bool]:
+    """The early rule's preference: the cheapest base-plan prefix that held every tested plan instead of a
+    catalogue purchase (``fix_with_reactions`` only discounts plan steps). Returns (fix, switched)."""
+    if fix is None:
+        return fix, False
+    by_label = {c.label: c for c in cands}
+    held = sorted((cost, label, lost) for label, cost, ok, lost in fix.table
+                  if ok and getattr(by_label.get(label), "kind", "") == "plan")
+    if not held:
+        return fix, False
+    cost, label, lost = held[0]
+    if fix.choice is not None and fix.choice.label == label:
+        return fix, False
+    return replace(fix, choice=by_label[label], held_all=True, lives_lost=lost), True
+
+
+def race_kill_tick(race: Mapping[str, Any], send_tick: int) -> int:
+    """The opponent's death tick in the kill's fork, shifted by the delay from the kill think to ``send_tick``."""
+    return int(race["K"]) + max(0, int(send_tick) - int(race["res_tick"]))
+
+
+def race_deaths(ctx: ThinkContext, rep: Any, *, counter_res: Any, belief: Any, me: int, tick: int, round_: int,
+                sim_s: float, opp_cash: float, period: int, latency_ticks: int, margin: int, race_forks: int,
+                policy: Any, stamp_delay: int, strip_attacker: bool, stop: Any = None,
+                notes: list[dict[str, Any]] | None = None) -> tuple[dict[str, Any], list[tuple[dict[str, Any], Any]]]:
+    """The counter-rush race's two ticks (DIAG_BR fix 6; ``SearchPlayer._race_deaths``) on inputs frozen at prep:
+    ``counter_res`` = the pending counter-rush's kill result, ``margin`` = the spend policy's race margin. Returns
+    (the race dict, the race re-forks' trace records ``(record, plan)`` for the finish stage, in fork order)."""
+    res = counter_res
+    k = getattr(res.best, "death_tick", None)
+    out: dict[str, Any] = {"K": k, "res_tick": int(res.tick), "D": None, "exact": True, "resolved": False,
+                           "why": "", "forks": 0, "ticks": 0}
+    trace: list[tuple[dict[str, Any], Any]] = []
+    if k is None:
+        out["why"] = "the kill's fork has no death tick"
+        return out, trace
+    if not rep.complete:
+        out["why"] = f"survive check incomplete ({len(rep.unjudged)} of {rep.plans_total} plans unjudged)"
+        return out, trace
+    cut = race_kill_tick(out, tick + latency_ticks + period) + margin  # K at the earliest send
+    deaths: list[tuple[int, bool]] = []
+    refine: list[tuple[int, Any]] = []
+    for v in rep.failing:
+        o = v.outcome or v.base
+        if v.verdict == "dead" and o is not None and o.death_tick is not None:
+            deaths.append((int(o.death_tick), True))
+        elif v.verdict == "broken" and o is not None and int(o.end_tick) >= cut:
+            deaths.append((int(o.end_tick), False))
+        elif v.verdict in ("dead", "broken"):
+            refine.append((int(o.end_tick) if o is not None else int(tick), v))
+        else:
+            out["why"] = f"{v.plan.key} {v.verdict}"
+            return out, trace
+    if deaths and min(deaths)[0] < cut:  # a fork already died before K + margin: lost without re-forks
+        refine = []
+    if len(refine) > max(0, int(race_forks)):
+        out["why"] = f"{len(refine)} plans to re-fork (cap {race_forks})"
+        return out, trace
+    if refine:
+        # the re-forks: one RACE query (the live policy as armed, no tolerance, the horizon cut at K + margin),
+        # earliest break first; it stops at the first death or error, as the loop here did
+        ans = run_query(ctx, "RACE", belief, dict(
+            me=me, plans=[v.plan for _, v in sorted(refine, key=lambda x: (x[0], x[1].plan.key))],
+            policy=policy, cut=cut, sim_s=sim_s, attacker_cash=opp_cash, next_decision=tick + period,
+            period=period, stamp_delay=stamp_delay, strip_attacker=strip_attacker), tick=tick,
+            applies_at=tick + latency_ticks, stop=stop, notes=notes).answer
+        out["forks"], out["ticks"] = ans.forks, ans.ticks
+        for plan, o in ans.outcomes:
+            trace.append(({"tick": tick, "round": round_, "mode": "race", "plan": plan.key,
+                           "cost": round(plan.cost, 2), **o.as_dict()}, plan))
+            if o.verdict == "error":
+                out["why"] = f"{plan.key} race fork error"
+                break
+            if o.verdict == "dead" and o.death_tick is not None:
+                deaths.append((int(o.death_tick), True))
+                break  # dies before K + margin: the race is lost
+            deaths.append((max(int(o.end_tick), cut), False))  # alive at the cut: D >= K + margin
+        if out["why"]:
+            return out, trace
+    out["resolved"] = True
+    if deaths:
+        out["D"], out["exact"] = min(deaths)
+    return out, trace
+
+
+def _cycle_after(snap: tuple[Any, Any, int, int] | None, spends: Sequence[tuple[str, int, int]]) -> Any:
+    """The decision cycle's budget as it stood at prep (``snap`` = max forks, max ticks, forks, ticks) after
+    ``spends``: the inline threat think grants its FIX search from it, exactly as the cycle did before this
+    branch (the spends themselves are applied to the player's cycle at finish)."""
+    from bloonsim.decision.forkpool import CycleBudget
+
+    mf, mt, f, t = snap if snap is not None else (None, None, 0, 0)
+    cb = CycleBudget(max_forks=mf, max_ticks=mt, forks=int(f), ticks=int(t))
+    for s in spends:
+        cb.spend(*s)
+    return cb
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# run stages
+# ------------------------------------------------------------------------------------------------------------------
+
+def run_threat(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
+    """The threat think's run (``threat`` periodic, ``event`` the re-check against the wave on the field,
+    ``survive`` the counter-rush survive re-check): the THREAT / THREAT_EVENT / SURVIVE query, the early defence
+    rule, the FIX search and the counter-rush race, on ``inp`` only."""
+    from bloonsim.decision.queries import Budget
+
+    x = inp.extra
+    out = ThinkOutput()
+    notes = out.notes
+    survive = bool(x["survive"])
+    rep = run_query(ctx, inp.qkind, inp.state, inp.params, inp.budget, tick=inp.tick, applies_at=inp.applies_at,
+                    stop=stop, notes=notes).answer
+    if x["event"] and not survive:
+        rep.baseline_lost = int(x["allowance"])  # the last periodic baseline's allowance (the FIX search reads it)
+    out.spends.append(("threat", int(rep.forks), int(rep.ticks)))
+    fix = None
+    early = None
+    switched = False
+    if rep.failing and not survive:
+        early = early_defence(rep, **x["early"])
+    fix_rep = rep if early is None else early["rep"]  # the early rule: only the plans a fix may be bought for
+    cands = x["cands"]
+    if fix_rep is not None and fix_rep.failing and cands and not survive:
+        fix_forks = x["fix_forks"]
+        if fix_forks is None:  # inline: granted after the threat spend, as before (the cycle as it stood at prep)
+            fix_forks, _ = _cycle_after(x["cycle"], out.spends).grant(int(x["vuln_fix_forks"]), None)
+        fix = run_query(ctx, "FIX", inp.state, dict(me=x["me"], report=fix_rep, policy=x["policy"], candidates=cands,
+                                                   threats=x["fix_threats"], plan_discount=x["plan_discount"],
+                                                   **x["common"]),
+                        Budget(fix_forks, None), tick=inp.tick, applies_at=inp.applies_at, stop=stop,
+                        notes=notes).answer
+        n_worst = min(max(1, int(x["fix_threats"])), sum(1 for v in fix_rep.failing if v.verdict != "error"))
+        out.spends.append(("fix", len(fix.table) * n_worst, 0))
+        if early is not None:
+            fix, switched = prefer_plan_step(fix, cands)
+    race = None
+    race_trace: list[tuple[dict[str, Any], Any]] = []
+    if x["race_ok"] and not rep.safe:
+        race, race_trace = race_deaths(ctx, rep, stop=stop, notes=notes, **x["race"])
+        out.spends.append(("threat", int(race["forks"]), int(race["ticks"])))
+    out.answer = rep
+    out.extra = {"fix": fix, "early": early, "fix_rep": fix_rep, "switched": switched, "race": race,
+                 "race_trace": race_trace}
+    return out
+
+
+def run_kill(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
+    """The kill think's run (``kill`` periodic or a rush event's, ``counter``): the KILL query."""
+    out = ThinkOutput()
+    res = run_query(ctx, "KILL", inp.state, inp.params, inp.budget, tick=inp.tick, applies_at=inp.applies_at,
+                    stop=stop, notes=out.notes).answer
+    out.spends.append(("kill", int(res.forks), int(res.ticks)))
+    out.answer = res
+    return out
+
+
+def run_curve(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
+    """The kill curve's run: the KILL_CURVE query on the plans prep selected."""
+    out = ThinkOutput()
+    res = run_query(ctx, "KILL_CURVE", inp.state, inp.params, inp.budget, tick=inp.tick, applies_at=inp.applies_at,
+                    stop=stop, notes=out.notes).answer
+    out.spends.append(("curve", int(res.forks), int(res.ticks)))
+    out.answer = res
+    return out
+
+
+def run_loop(inp: ThinkInput, stop: Any, ctx: ThinkContext) -> ThinkOutput:
+    """One tick of the anytime loop: the ANYTIME query (its ``cache`` is the player's ``VerdictCache`` inline, a
+    ``verdicts.StagingCache`` deferred, whose writes the finish applies)."""
+    out = ThinkOutput()
+    forks, ticks = run_query(ctx, "ANYTIME", inp.state, inp.params, inp.budget, tick=inp.tick,
+                             applies_at=inp.applies_at, anytime=True, stop=stop, notes=out.notes).answer
+    out.spends.append(("verdicts", int(forks), int(ticks)))
+    out.answer = (forks, ticks)
+    return out

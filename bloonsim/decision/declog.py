@@ -55,7 +55,7 @@ SCHEMA = 1
 
 #: fields whose value depends on wall time or on which worker ran a fork (never compared, nulled in fixtures)
 VOLATILE = frozenset({"wall_ms", "wall_s", "worker", "act_wall_ms", "react_wall_ms", "kill_wall_ms",
-                      "capture_to_issue_ms"})
+                      "capture_to_issue_ms", "run_ms", "wait_ms"})
 
 #: ``SearchConfig`` fields that decide what to do given the verdicts (ACTION_SPACE_SCOPING §2.1 "behaviour fields");
 #: the compute fields (budgets, periods, caps) stay out of the behaviour hash
@@ -371,12 +371,18 @@ class DecisionRecord:
     spend: dict[str, Any] | None = None
     events: list[dict[str, Any]] = field(default_factory=list)
     orders: list[str] = field(default_factory=list)
+    #: ``think_mode="deferred"`` only (branch ``live-async``): the query ids of the thinks this act launched (their
+    #: ``thinks`` entries are in the record of the act that finishes them); None (and absent from the dict) inline
+    thinks_launched: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"type": "decision", "ids": self.ids, "versions": self.versions, "state": self.state,
-                "thinks": self.thinks, "candidates": self.candidates, "choices": self.choices,
-                "options": self.options, "status": self.status, "latency": self.latency, "spend": self.spend,
-                "events": self.events, "orders": self.orders}
+        d = {"type": "decision", "ids": self.ids, "versions": self.versions, "state": self.state,
+             "thinks": self.thinks, "candidates": self.candidates, "choices": self.choices,
+             "options": self.options, "status": self.status, "latency": self.latency, "spend": self.spend,
+             "events": self.events, "orders": self.orders}
+        if self.thinks_launched is not None:
+            d["thinks_launched"] = self.thinks_launched
+        return d
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "DecisionRecord":
@@ -633,6 +639,7 @@ class DecisionLogger:
         self._n_curve = 0
         self._n_events = 0
         self._n_orders = 0
+        self._n_cancelled = 0  # deferred thinks cancelled (``SearchPlayer.think_cancelled``) already logged
         self._options_prev: dict[str, dict[str, Any]] = {}  # the open options' parameters as of the last act
         self._queries: dict[str, int] = {}  # query id -> forks logged (prior_rank)
         self._closed = False
@@ -698,8 +705,10 @@ class DecisionLogger:
             self._base_hash = None
         self.wall_s += time.perf_counter() - t0
 
-    def fork_trace(self, kind: str, rec: dict[str, Any], plan: Any = None) -> None:
-        """One legacy ``kill_trace`` / ``vuln_trace`` record -> a :class:`ForkRecord` to the sink."""
+    def fork_trace(self, kind: str, rec: dict[str, Any], plan: Any = None, base_hash: Any = ...) -> None:
+        """One legacy ``kill_trace`` / ``vuln_trace`` record -> a :class:`ForkRecord` to the sink. ``base_hash``: the
+        ``base_state_hash`` of the belief the think ran on when it is not the last one noted (a deferred think,
+        finished at a later act: the hash its prep noted); omitted = the last :meth:`note_base`."""
         t0 = time.perf_counter()
         role = ForkRecord.role_of(kind, rec)
         tick = rec.get("tick")
@@ -709,7 +718,7 @@ class DecisionLogger:
         self.n_forks += 1
         ids = {"fork_id": self.n_forks, "query_id": qid, "decision_id": f"t{tick}", "position_id": None,
                "role": role, "match_id": self.match_id}
-        ver = {**self.versions, "base_state_hash": self._base_hash}
+        ver = {**self.versions, "base_state_hash": self._base_hash if base_hash is ... else base_hash}
         fr = ForkRecord.from_trace(kind, rec, ids=ids, versions=ver, plan=plan,
                                    order={"prior_rank": rank, "model_hash": None})
         fr.question["side"] = int(self._info.player) if self._info is not None else None
@@ -745,6 +754,11 @@ class DecisionLogger:
         self._n_events = len(p.rush_events)
         orders = list(p.orders[self._n_orders:])
         self._n_orders = len(p.orders)
+        # think_mode="deferred" (branch live-async): the thinks this act launched and those it cancelled
+        launched = list(getattr(p, "act_launched", ()) or ())
+        gone = getattr(p, "think_cancelled", None) or []
+        cancelled = list(gone[self._n_cancelled:])
+        self._n_cancelled = len(gone)
         spend = getattr(p, "_spend_rec", None)
         if spend is not None and spend.get("tick") != now:
             spend = None
@@ -755,8 +769,8 @@ class DecisionLogger:
             arb = None
         pending = getattr(p, "_option_pending", None)
         options = self._options(p, orders, list(pending or ()))
-        worth = bool(thinks or spend or events or options or (decided and any(getattr(x, "kind", "") != "collect"
-                                                                             for x in out)))
+        worth = bool(thinks or spend or events or options or launched or cancelled
+                     or (decided and any(getattr(x, "kind", "") != "collect" for x in out)))
         if not decided or (not worth and not (self.sample_every and self.n_acts % self.sample_every == 0)):
             return
         if pending:
@@ -765,11 +779,12 @@ class DecisionLogger:
                                   "player": getattr(p, "name", None), "side": int(obs.player),
                                   "map": getattr(self._info, "map_name", None), "seed": self.seed},
                              versions=dict(self.versions), state=self._state(p, obs),
-                             thinks=[self._think(t, curve) for t in thinks],
+                             thinks=[self._think(t, curve) for t in thinks] + [self._cancelled(t) for t in cancelled],
                              candidates=[dict(c) for c in arb["candidates"]] if arb is not None else [],
                              choices=self._choices(p, obs, out, spend, arb), options=options,
                              status=self._status(p, obs), latency={"act_wall_ms": round(dt * 1000.0, 3)},
-                             spend=dict(spend) if spend is not None else None, events=events, orders=orders)
+                             spend=dict(spend) if spend is not None else None, events=events, orders=orders,
+                             thinks_launched=[t.query_id for t in launched] if launched else None)
         self.n_decisions += 1
         self.sink.write(rec.to_dict())
 
@@ -820,7 +835,21 @@ class DecisionLogger:
              "stopped_by_deadline": None, "applies_at": None, "answer": t.outcome, "cash_regime": t.cash_regime}
         if kind == "curve":
             d["curve"] = [{k: v for k, v in c.items() if k != "forks"} for c in curve if c.get("tick") == t.tick]
+        if getattr(t, "ready_tick", None) is not None:  # think_mode="deferred": the ticket's ticks (live-async)
+            d.update(query_id=t.query_id or d["query_id"], launch_tick=t.launch_tick, ready_tick=t.ready_tick,
+                     finish_tick=t.finish_tick, late_ticks=t.late_ticks, cancelled=False, run_ms=t.run_ms,
+                     wait_ms=t.wait_ms, applies_at=t.ready_tick)
         return d
+
+    @staticmethod
+    def _cancelled(tk: Any) -> dict[str, Any]:
+        """A deferred think cancelled by a rush event before it was applied (``thinks.ThinkTicket``)."""
+        from bloonsim.decision.thinks import ROLE
+
+        kind = {"event": "threat", "survive": "threat", "counter": "kill"}.get(tk.kind, tk.kind)
+        return {"kind": kind, "role": ROLE.get(tk.kind, tk.kind), "query_id": tk.query_id, "tick": tk.launch_tick,
+                "launch_tick": tk.launch_tick, "ready_tick": tk.ready_tick, "finish_tick": None, "late_ticks": None,
+                "cancelled": True}
 
     @staticmethod
     def _choices(p: Any, obs: Any, out: Sequence[Any], spend: dict[str, Any] | None,

@@ -963,6 +963,20 @@ class VerdictCache:
         self.stats["ticks"] += k
         return f, k
 
+    def apply_staged(self, staging: "StagingCache") -> int:
+        """A deferred anytime-loop tick's results (``think_mode="deferred"``; branch ``live-async``): its verdicts
+        stored in the order the tick computed them (``put`` on the cache as it stands now), its task / fork / tick
+        counts added, its kill verdicts as :attr:`last_kills`. Returns how many verdicts."""
+        for v in staging.staged:
+            self.put(v)
+        n = self.stats["tasks"]
+        for k, c in staging.stats["tasks"].items():
+            n[k] = n.get(k, 0) + c
+        self.stats["forks"] += int(staging.stats["forks"])
+        self.stats["ticks"] += int(staging.stats["ticks"])
+        self.last_kills = list(staging.last_kills)
+        return len(staging.staged)
+
     # ---- seeding from the full thinks ----
     def seed_kill(self, res: Any, *, sig: Signature, tick: int, ready: int) -> int:
         """Store the verdicts of a kill think (``killfinder.KillResult``); returns how many."""
@@ -1018,6 +1032,28 @@ class VerdictCache:
                      if self.threat_for(p.key, st.set_key, st.gate, st.monotone, st.now) is not None
                      ) / len(st.threat_plans)
         return kc, tc
+
+
+class StagingCache:
+    """The anytime loop's cache for a deferred tick (``think_mode="deferred"``; branch ``live-async``,
+    ``docs/live/G3_PLAN_2026-10-21.md`` §3.1). :meth:`VerdictCache.run_tasks` (the same function, bound here) reads
+    from its cache only ``gd``, ``latency`` and, inside ``put``, the entry a new verdict replaces: so the snapshot of
+    the entries the run reads is empty, ``put`` buffers every verdict in :attr:`staged`, the statistics start at zero
+    and the think thread never touches the player's cache. :meth:`VerdictCache.apply_staged` replays the tick at its
+    ready act."""
+
+    def __init__(self, vc: VerdictCache) -> None:
+        self.gd = vc.gd
+        self.latency = int(vc.latency)
+        self.stats: dict[str, Any] = {"tasks": {}, "forks": 0, "ticks": 0}
+        self.staged: list[Verdict] = []
+        self.last_kills: list[tuple[Any, str, int]] = []
+
+    def put(self, v: Verdict) -> Verdict:
+        self.staged.append(v)
+        return v
+
+    run_tasks = VerdictCache.run_tasks
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -1076,6 +1112,7 @@ def age_summary(records: Sequence[TickRecord], warmup_tick: int = 0, limit: int 
             "threat_cov_mean": round(sum(r.threat_cov for r in rs) / len(rs), 4) if rs else 0.0}
 
 
-__all__ = ["Buckets", "ForkParams", "KILL", "LoopState", "Signature", "THREAT", "Task", "TickRecord", "Verdict",
+__all__ = ["Buckets", "ForkParams", "KILL", "LoopState", "Signature", "StagingCache", "THREAT", "Task", "TickRecord",
+           "Verdict",
            "VerdictCache", "age_summary", "board_key", "fresh_verdict", "kill_class", "kill_signature",
            "log_bucket", "order_threats", "plan_family", "policy_key", "powers_key", "replan", "threat_signature"]

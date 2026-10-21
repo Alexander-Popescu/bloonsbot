@@ -494,3 +494,56 @@ worker's job would bound it. (3) The player hooks listed in 10.1. (4) Live use n
 frame" (live frame ages are a lower bound from the anchored game clock) and "net-tick arrival" (the opponent cash age).
 (5) The screen actuator (`AsyncExecutor`) plans some actions from `estimate.hud`, which the memory estimate does not
 have: an adapter is needed before it plugs in.
+
+### 10.4 Asynchronous thinks (2026-10-21, branch `live-async`; G3 plan §3.1; DESIGN.md "Asynchronous thinks")
+
+The loop's default is now `think_mode="deferred"` (`LiveLoop`, `make_search_player`, `run_trace` and the CLI;
+`--think-mode inline` keeps the path of §10.1-§10.3, deadlines and pre-emption included):
+
+```
+loop thread (LiveLoop.run)        decider thread (act: 1-20 ms)             think thread (ThreadRunner)       fork workers
+--------------------------        ------------------------------            ---------------------------       ------------
+frames, Observation, fork base    collect: finished thinks due by the       one run stage at a time, by       the forks
+decider idle and (event or          act's tick -> their finish (traces,       priority (event / survive /
+  period_ticks) -> request          verdicts, the _Due) -> _apply_due         counter, periodic, loop), then
+                                  reactions -> early_submit                   submit order; stop() at cancel
+                                  rush event: cancel the superseded thinks    or tick_time(ready + 30 | 12)
+                                  prep the due thinks -> submit (no fork)
+                                  spend decision -> actions
+```
+
+* `make_search_player(..., think_mode=)` puts `think_mode` into the Decider's compute and installs a
+  `live.thinker.ThreadRunner` (`Decider.build(think_runner=)`); `DeadlineForks` stays around the executor but is never
+  armed (the act never forks: no deadline, no `deadline_hit`, no pre-emption by cancellation). A frame with a new
+  opponent wave dispatches an event decision as soon as the decider is idle; the event act cancels the periodic thinks
+  itself (the player's rush event).
+* `LiveLoop` binds the runner: `lockstep = not realtime` (the `--fast` replay blocks each act until every think due by
+  its tick has finished: the same records as the harness) and `tick_time` (engine tick -> loop clock from the newest
+  stamped frame) for the time stop of a think that is `late_stop_ticks` (30 periodic, 12 event) past its ready tick.
+  `LiveLoop.run` closes the runner at the end (in-flight thinks are cancelled).
+* A late result is applied at the first act after it arrived; `late_ticks` = that act's tick - the first act at or
+  after the ready tick.
+
+**Latency row additions** (`LATENCY_FIELDS`): `think_mode`; `round`; `send_t_source` (event rows: the send frame's
+source time on the loop clock); `thinks_launched` = `[[query_id, kind, launch_tick, ready_tick], ...]`;
+`thinks_finished` = `[[query_id, kind, launch_tick, ready_tick, finish_tick, late_ticks, run_ms, wait_ms, forks,
+ticks, stopped, cancelled], ...]` (a cancelled think: `finish_tick` null, `cancelled` true); `pool` = the fork
+executor's `PoolStats` delta of the act's finished thinks. `think_ms` keeps its meaning (the act's wall time). The
+summary adds `think_run_ms`, `think_wait_ms`, `late_ticks_periodic`, `late_ticks_event`, `thinks_late`,
+`thinks_cancelled`, `pool`.
+
+**Measured** (`tests/live/test_async.py::test_decisions_never_wait_for_thinks`: the synthetic trace in real time,
+every fork 50 ms slower on a 2-worker pool; two runs, commit of the branch): 93 decisions in 539 ticks (one per
+6-tick frame), act wall p50 0.19 ms, p95 2.3 ms, max 94-102 ms (one act); the thinks' run on the think thread p50
+472-477 ms, p95 730-737 ms (threat thinks of 10 forks 720-740 ms); no deadline, no fork on the decider thread. The
+periodic threat thinks finished 18-25 ticks late (a 730 ms run against `latency_ticks` 30 = 500 ms): the live
+lateness the `late_ticks` field and `live-budgets`' `think_late` window measure. Real pool numbers (8 workers, the
+recorded traces) are the coordinator's W1 measurement (G3 plan §6.1).
+
+**Tests** (`tests/live/test_async.py`, `tests/live/test_decider.py`): decisions never wait for thinks (act wall p95 <
+20 ms while the thinks run >= 300 ms, a decision on every 6-tick frame); no fork on the decider thread
+(`_decider_forks_forbidden`); a result released 9 ticks after its ready tick finishes at the first act after its
+arrival with its lateness in the decision record and the latency row; a rush event cancels the periodic threat think
+in flight (no `ThinkRecord`, no fork row, `cancelled` in the row) and its re-check applies at its own ready tick; the
+loop in lockstep and the harness path give equal records in deferred mode (`diff_records` empty, equal
+`decider_hash`). The existing `test_loop.py` tests pass `think_mode="inline"` (they test the inline deadline).

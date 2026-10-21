@@ -2046,6 +2046,128 @@ schedule (periodic and event ticks) rather than the match runner's fixed cadence
 dispatch; a `ReplayFeed`-driven headless match does not exist yet. `act-eval` adds the behaviour to the bot spec and
 the hashes to the summaries (next section).
 
+### Asynchronous thinks (2026-10-21, branch `live-async`; `docs/live/G3_PLAN_2026-10-21.md` §3.1)
+
+**Why.** Inline, a think runs inside `act` on the decider thread: while it runs (60-340 ms on 8 workers, seconds late
+in a match) no decision happens, and the live loop's 100 ms deadline cuts almost every periodic think on 2 workers
+(`docs/io/LIVE_MEMORY.md` §10.3). The harness already models think latency (a think launched at tick t on the belief
+of tick t applies at `t + latency_ticks`, an event think at `t + rush_latency_ticks`, an anytime re-validation at
+`t + tick_latency_ticks`: `_Due.ready`, `_apply_due`); the deferred mode makes the player run that model literally.
+
+**The mode.** `SearchConfig.think_mode` (a compute field: it enters `compute_hash`, not `declog.BEHAVIOUR_FIELDS`):
+
+* `"inline"` (default; harness, tests, training until G3 plan §7 Q4 is decided): every think's three stages run back
+  to back in the launching act, so every append happens in the order it did before this branch. Byte-equal to main:
+  the decision fixtures replay byte-equal, `actions_digests.json` and every decision / conformance digest unchanged;
+* `"deferred"`: a think is prepped in the launching act, its run stage goes to the player's `think_runner`, and
+  **all** of its side effects happen at the first act with `tick >= ready_tick` at which its result is available. In
+  the harness (`thinks.InlineRunner(deferred=True)`, the run at submit) that is exactly the ready act; live
+  (`live.thinker.ThreadRunner`, a `LiveLoop-think` thread) it is the first act after the result arrived; in the
+  lockstep replay (`--fast`) the runner blocks until every think due by the act's tick has finished, so the harness and
+  the live loop give the same records (`tests/live/test_decider.py::test_deferred_loop_equals_deferred_harness`).
+
+The departure from inline is exactly "a think's side effects move from its launch act to its ready act". It is a
+compute change; the coordinator measures it once (G3 plan §6.2 step 5, §7 Q4), it is never silently the default.
+
+**Stages** (`decision/thinks.py`; X = threat | event | survive | kill | counter | curve | loop):
+
+| Stage | Thread | Reads | Must not |
+|---|---|---|---|
+| `SearchPlayer._prep_X` (`_prep_threat`, `_prep_kill`, `_prep_curve`, `_prep_loop`) -> `(ThinkTicket, ThinkInput)` | decider, inside `act` | anything: player state, the Observation, the belief, the LATTICE / CASH_PROJECTION queries, the defence candidates, the cycle's grants, `_trigger_args`, the tolerance, the ready tick | fork |
+| `thinks.run_X(inp, stop, ctx) -> ThinkOutput` (`run_threat`, `run_kill`, `run_curve`, `run_loop`) | think thread (deferred) / inline | only `inp` and `ctx` (`ThinkContext`: game data, behaviour, fork executor, `rng_samples`) | read or write the player |
+| `SearchPlayer._finish_X(obs, inp, out, timing)` | decider, inside `act` | anything | fork |
+
+`ThinkInput` (frozen) holds the run's inputs (`params` of the main query, the granted `Budget`, `extra`: the FIX /
+RACE / early-defence inputs) and `fin` (what only the finish needs: the event record, the counter-rush object, the gate,
+the base state hash). `ThinkOutput` holds the answer, the light query notes (appended to `SearchPlayer.queries` at
+finish), the cycle spends in consumption order and the executor stats delta of the run (`pool`, live reporting). The
+light-note sink of `_query` is the run's (`_query(..., stop=, note_sink=)`; the run stages call
+`thinks.run_query`, the same wrapper without the player).
+
+**Reads moved to prep** (the audit of `_vuln_think`, `_kill_step`, `_kill_finder_think`, `_kill_curve_step`,
+`_race_deaths`, `_verdict_step`; every one now read on the decider before the run):
+
+* the early defence rule (`_early_defence`, now `thinks.early_defence`): `self.model` -> the opponent estimate
+  `_opp_estimate` (cash, income) and a tuple snapshot of the belief's payout schedule (`OpponentBelief.payouts`; the
+  run counts `payouts_between` with the same bisect as `_payouts_between`), `_spend_policy("early_defence_round")`;
+* the THREAT / THREAT_EVENT / SURVIVE / FIX / RACE queries' `policy=self.reactions` -> a *think copy* of the policy
+  taken at prep: `ReactionPolicy.fork_copy()` plus copies of the live policy's `stream` and `seen` (a bare fork copy
+  empties both, and `vulnfinder.eco_stream` reads the eco stream from the policy the finder is given: without them the
+  eco forks would be dropped). The finders fork further copies of it (`fork_copy` of the think copy), which fork
+  identically: the decision fixtures replay byte-equal with the copy in inline mode;
+* the event re-check's allowance `self._last_baseline_lost` (the run writes it into the event report's
+  `baseline_lost` right after the THREAT_EVENT query, before the FIX search reads the report, as before);
+* the counter-rush race (`_race_deaths`, now `thinks.race_deaths`): `self._counter["res"]` (the pending kill),
+  `_spend_policy("counter_rush_race_margin_ticks")`, the race condition (`counter_rush_race`, the counter-rush belongs
+  to this event, not `race_done`); `_race_kill_tick` is a module function (`thinks.race_kill_tick`);
+* `_vuln_think`: the event record the finish appends to (`_event_rec`, else the counter-rush's `rec`), our lives (the
+  `lives_left` default), the counter-rush object (`race_done` is written on it at finish), the cash regime;
+* `_kill_finder_think`: `self._event_rec` (prep reads whether this is the event's think and the opponent's cash in
+  the belief; finish writes `opp_cash_kill`, `kill_think_tick`, `kill_wall_ms`, ...), `_defender_model(obs)`,
+  `live_regime(self.model)` (the defender's cash regime of the records);
+* `_kill_curve_step`: `live_regime(self.model)`, the first lattice's payout ticks (`first.pays`, the hold's ready
+  tick), the hold signature `_kill_pending_sig(obs)`, `_defender_model(obs)`;
+* `_verdict_step`: invalidation, `LoopState`, the two lattices, `select_tasks`, `_fork_params` (a fork copy of the
+  policy) and the signatures. `VerdictCache.run_tasks` reads from the cache only `gd`, `latency` and, inside `put`,
+  the entry a new verdict replaces; so the deferred run takes `verdicts.StagingCache(vc)` (no entries: the snapshot is
+  empty), which buffers every `put` and counts its own statistics, and the finish replays the puts on the cache as it
+  stands then (`VerdictCache.apply_staged`). The anytime loop therefore runs deferred (no `ValueError` needed);
+* the decision cycle's grants (below) and the decision log's `base_state_hash` (taken at prep, written with the fork
+  rows at finish).
+
+**Writes moved to finish**, in the order they had: the light query notes; `_last_baseline_lost` / `_last_baseline`;
+the cycle spends (inline); the verdict-cache seeds; the early-rule log (`spend_stats`, `orders`); the plan-step
+preference; the race re-forks' trace rows, `race_done`, the race statistics; the trace rows (`_trace_append`: the
+in-memory traces and the fork records); `_threat_safe`; the `ThinkRecord`; the event record's `vuln` row / `kill_*`
+fields; the `_Due`; the kill gate's record, `kill_gate_stats["found"]`, `_kill_hot`, `_kill_regime`, `_kill_sig`;
+the kill curve's statistics, levels, trace rows, `ThinkRecord`, save-for-kill hold and `kill_curve` row; the anytime
+loop's staged verdicts, its kill-gate record of `last_kills`, `vc.last`. The launch counters of the kill gate
+(`due`, `ran`, `ran_event`, `skipped`, `ran_sell`) stay where the launch decision is taken (prep: they count launches).
+
+**Player wiring.** `SearchPlayer.think_runner` (None -> `InlineRunner(deferred=think_mode == "deferred")` at
+`reset`; `Decider.build(..., think_runner=)` sets it; the live loop installs a `ThreadRunner`). In deferred mode:
+
+* `_think` preps and submits (`_launch`); `_threat_busy` / `_kill_busy` are set at submit and cleared at apply or
+  cancel, as before;
+* every searching act starts with `_collect(obs)`, before `_apply_due(obs, skip="kill")`: each `(ticket, out,
+  timing)` of `think_runner.ready(obs.tick)` goes to its finish (which appends the `_Due` with `ready =
+  ticket.ready_tick`), so `_apply_due` applies it in the same act;
+* a rush event cancels the queued / running / finished-not-applied tickets of the superseded finders before its own
+  thinks are submitted (priority 0): `threat` and `event` (defence), `kill`, `counter`, `curve` (attack), `loop`
+  (the plan's `{"threat", "kill", "curve", "loop"}` plus the earlier event thinks of the same finder, which the inline
+  event branch drops from `_due` too). A cancelled think applies nothing (inline it had already recorded its traces
+  at launch: documented departure);
+* `late_ticks` = the finish act's tick - the first act at or after `ready_tick` (0 when the result was there at that
+  act; in the harness always 0, also when an event decision moved the 6-tick grid so that `ready_tick` itself is not
+  an act tick);
+* a run that raised: a `ForkPoolError` is re-raised at collection (as inline); any other error is noted (`search
+  failed`, `search_error` order) and the think's busy flag cleared;
+* `checkpoint_reserve=True` with `deferred` raises `ValueError` at construction (the CHECKPOINT query would fork on
+  the decider thread; the `planner` preset is not the live preset; follow-up item, not G3);
+* `CycleBudget` (documented departure for capped configs): deferred, a think's grant (and the threat think's FIX grant)
+  is computed at prep in `think_order` and *reserved* on the cycle there (the cycle's spent list holds the grants, not
+  the consumption); with the default `fork_cycle_forks = 0` this changes nothing. Inline, the FIX grant is taken from
+  the cycle as it stood at prep plus the threat spend (`thinks._cycle_after`), i.e. exactly as before;
+* the verdict-cache seeds of a deferred think (`_seed_kill` / `_seed_threat` at finish) carry the launch tick and the
+  apply act's signatures (the invalidation runs against the current signature first, as inline);
+* debug guard: `SearchPlayer._decider_forks_forbidden` (tests) makes any fork opened on the thread inside `act`
+  raise (`player._ForkGuard` around the executor of every query).
+
+**Records.** Inline records are unchanged. Deferred: `DecisionRecord.thinks[i]` (a finished think, in the record of
+its finish act; `tick` = its launch tick) gains `query_id` (the ticket's), `launch_tick`, `ready_tick`, `finish_tick`,
+`late_ticks`, `cancelled` (False), `run_ms`, `wait_ms`, `applies_at` (= the ready tick); a cancelled think appears once,
+in the record of the cancelling act, as `{kind, role, query_id, tick, launch_tick, ready_tick, finish_tick: null,
+cancelled: true}`; the act that launched thinks carries `thinks_launched: [query_id, ...]` (and is logged for it);
+`ForkRecord.ids.decision_id` is the launch decision's id (`t<launch tick>`: the fork rows still join the decision that
+asked). `declog.VOLATILE` gains `run_ms`, `wait_ms`.
+
+**Tests.** `tests/decision/test_thinks.py`: the deferred harness is deterministic (the B3 `base` board on 0 and 2
+workers, a park round-8 headless match twice on 0 and once on 2 workers: equal records); every applied `_Due` of a
+deferred harness run applies at its ready tick and every think finishes on time; the run stages touch no player state
+(after prep every mutable player attribute is replaced by an object that raises; no input references one; the same
+output); the config validation and the runner protocol. `tests/live/test_async.py` and
+`tests/live/test_decider.py::test_deferred_loop_equals_deferred_harness`: see `docs/io/LIVE_MEMORY.md` §10.4.
+
 ### Harness, registry and analysis table (2026-10-21, branch `act-eval`; `docs/ACTION_SPACE_SCOPING_2026-10-19.md` §4 row `act-eval`, §5 goal 6; `docs/ALPHAGO_METHODS_SCOPING_2026-10-19.md` §4 "Champion registry"; `docs/backlog/FEATURE_QUEUE.md` §3)
 
 The behaviour of `act-behaviour` was selectable only through `preset("default,behaviour=<name>")`; the harness

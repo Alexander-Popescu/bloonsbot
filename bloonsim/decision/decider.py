@@ -173,12 +173,14 @@ class Decider:
     # ---- the player ----
     def build(self, gd: "GameData | None", *, fork_executor: Any = None, log_sink: Any = None,
               match_id: str | None = None, seed: int | None = None, position: Any = None,
-              sample_every: int = 0) -> "SearchPlayer":
+              sample_every: int = 0, think_runner: Any = None) -> "SearchPlayer":
         """The ``SearchPlayer`` of this Decider. ``fork_executor``: the executor object to use instead of
         :meth:`Executor.resolve` (the loop passes its ``DeadlineForks`` wrapper around the resolved one);
         ``log_sink``: this match's sink (None = the Decider's); ``match_id`` / ``seed`` / ``position`` /
         ``sample_every``: the log's ids (``declog.DecisionLogger``). The player carries the Decider as ``decider``
-        and its hashes as ``log_versions`` (merged into every record's ``versions`` at ``reset``)."""
+        and its hashes as ``log_versions`` (merged into every record's ``versions`` at ``reset``). ``think_runner``:
+        the ``thinks.ThinkRunner`` of ``think_mode="deferred"`` (the live loop's ``ThreadRunner``; None = the
+        player's ``InlineRunner`` at ``reset``; branch ``live-async``)."""
         from bloonsim.decision.behaviour import Behaviour
         from bloonsim.decision.player import SearchPlayer
 
@@ -195,4 +197,6 @@ class Decider:
         sp.log_seed = seed
         sp.log_position = position
         sp.log_sample_every = int(sample_every)
+        if think_runner is not None:
+            sp.think_runner = think_runner
         return sp

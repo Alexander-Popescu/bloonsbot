@@ -101,10 +101,10 @@ def _fast_run(gd, export, workers: int, log_path=None):
 
     feed, clock = _feed(gd, export, fast=True)
     lp = make_search_player(gd, 0, match_info(feed.importer.ms, gd, 0), workers=workers, clock=clock,
-                            overrides=dict(SMALL, react_stamp_ticks=11))
+                            overrides=dict(SMALL, react_stamp_ticks=11), think_mode="inline")
     act = DryRunActuator(clock)
     try:
-        loop = LiveLoop(feed, lp, act, clock, realtime=False, log_path=log_path)
+        loop = LiveLoop(feed, lp, act, clock, realtime=False, log_path=log_path, think_mode="inline")
         summary = loop.run()
     finally:
         lp.forks.close()
@@ -180,7 +180,8 @@ def test_send_preempts_a_running_periodic_think(gd, export):
 
     feed, clock = _feed(gd, export, fast=False, speed=4.0)
     p = SlowThinker()
-    loop = LiveLoop(feed, p, DryRunActuator(clock), clock, realtime=True, deadline_s=30.0, event_deadline_s=0.05)
+    loop = LiveLoop(feed, p, DryRunActuator(clock), clock, realtime=True, deadline_s=30.0, event_deadline_s=0.05,
+                    think_mode="inline")
     summary = loop.run(max_ticks=200)
     rows = loop.log.rows
     assert summary["preempted"] >= 1, rows

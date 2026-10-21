@@ -227,6 +227,11 @@ class SearchConfig:
     #: rate"): 1 = the reference fork only; K > 1 = the reference plus K - 1 RNG redraws, voted (compute: more forks,
     #: a stricter verdict; the ``pool`` preset sets 5 per the coordinator's decision of 2026-10-19)
     rng_samples: int = 1
+    #: when a think's side effects happen (``decision/thinks.py``; DESIGN.md "Asynchronous thinks"; compute, not a
+    #: behaviour field): "inline" = every think runs and records inside its launching act (the default: harness,
+    #: tests, training); "deferred" = the act preps and submits it, its run goes to the player's think runner and all
+    #: of its side effects happen at its ready tick (the live loop's mode)
+    think_mode: str = "inline"
 
     # ---- rush events (DESIGN.md "Rush events and reaction cadence") ----
     #: which waves seen on our track (``Observation.own_field_sends`` entries flagged new) start the thinks at once
