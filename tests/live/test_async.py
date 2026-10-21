@@ -115,7 +115,7 @@ def realtime_run(gd, export):
     from bloonsim.match.match import match_info
 
     feed, clock = tl._feed(gd, export, fast=False, speed=1.0)
-    pool = _SlowForks(ForkPool(gd, 2), 0.05)
+    pool = _SlowForks(ForkPool(gd, 2, verify_recipes=True), 0.05)
     lp = make_search_player(gd, 0, match_info(feed.importer.ms, gd, 0), clock=clock, overrides=OVERRIDES, pool=pool,
                             think_mode="deferred")
     assert isinstance(lp.player.think_runner, ThreadRunner) and lp.player.scfg.think_mode == "deferred"
@@ -149,6 +149,13 @@ def test_decisions_never_wait_for_thinks(realtime_run):
     threat = [t for t in fin if t[1] == "threat"]
     assert threat and all(t[6] >= 300.0 for t in threat), [(t[0], t[6], t[8]) for t in fin]
     assert summary["think_run_ms"]["p50"] >= 300.0, summary["think_run_ms"]
+    # live-resident: the deferred thinks' forkers ship as recipes over resident beliefs (verified on the workers),
+    # never as full bases (the prep stage edits no forker base); the rows' pool deltas add up to the pool's stats
+    pool_sum = summary["pool"]
+    print(f"pool over the run: {pool_sum}")
+    assert pool_sum and pool_sum.get("base_sends", 0) == 0 and pool_sum.get("recipe_fallbacks", 0) == 0, pool_sum
+    assert pool_sum.get("recipe_sends", 0) > 0 and pool_sum.get("belief_pickles", 0) > 0, pool_sum
+    assert pool.stats.base_sends == 0 and pool.stats.recipe_fallbacks == 0
     for r in rows:
         assert r["think_mode"] == "deferred" and isinstance(r["round"], int)
         for t in r["thinks_launched"]:
