@@ -75,21 +75,26 @@ def add_cash(ms: "MatchState", ctx: "StepContext", player: int, amount: float, s
     return amount
 
 
-def cash_gated(ms: "MatchState") -> bool:
-    """Whether purchases are refused for insufficient cash. Not in [sandbox] (the HUD tops cash up) nor in
-    [spectator] mode: both fields are mirrors that apply the owner's purchases as they arrive over the network (the
-    owner's client already checked its own cash), and a mirror's cash is a network copy that may be debited before
-    the purchase message arrives (trace btdb_20261017_163720 tick 2182/2183) or long after it (3368/3390); the sim
-    still debits, and ``SetCash`` re-synchronises it from the recording."""
-    return not (ms.config.sandbox or getattr(ms.config, "spectator", False))
+def cash_gated(ms: "MatchState", player: int | None = None) -> bool:
+    """Whether purchases are refused for insufficient cash. Not in [sandbox] (the HUD tops cash up) nor on a mirror
+    field ([spectator]: both fields; [client]: the other field of ``MatchConfig.local_slot``, given ``player``):
+    mirrors apply the owner's purchases as they arrive over the network (the owner's client already checked its own
+    cash), and a mirror's cash is a network copy that may be debited before the purchase message arrives (trace
+    btdb_20261017_163720 tick 2182/2183) or long after it (3368/3390); the sim still debits, and ``SetCash``
+    re-synchronises it from the recording."""
+    from bloonsim.match.client import is_mirror
+
+    if ms.config.sandbox or getattr(ms.config, "spectator", False):
+        return False
+    return player is None or not is_mirror(ms.config, player)
 
 
 def spend(ms: "MatchState", ctx: "StepContext", player: int, amount: float) -> bool:
-    """Deduct ``amount`` if ``amount <= cash``; False otherwise. [sandbox] / [spectator] Always deducts (cash may
-    go negative; :func:`cash_gated`)."""
+    """Deduct ``amount`` if ``amount <= cash``; False otherwise. [sandbox] / [spectator] / a [client] mirror: always
+    deducts (cash may go negative; :func:`cash_gated`)."""
     p = ms.players[player]
     amount = float(amount)
-    if not amount <= p.cash and cash_gated(ms):
+    if not amount <= p.cash and cash_gated(ms, player):
         return False
     p.cash -= amount
     _bump(p.stats, "spent", amount)
@@ -121,10 +126,12 @@ def lose_lives(ms: "MatchState", ctx: "StepContext", player: int, amount: int) -
     over (``game_over``; END_CHECK builds the MatchResult). The new total is posted to the opponent (event 9)."""
     from bloonsim.match.events import Event, EventKind
     from bloonsim.match import network
+    from bloonsim.match.client import is_mirror
 
-    if getattr(ms.config, "spectator", False):
+    if is_mirror(ms.config, player):
         # [spectator] CGame::ApplyPlayerDamage @0x100216e76 returns at once on a mirror (type 1, 0x100216e95): no lives
-        # lost, no game over, no event 9; a spectator's lives come from SetLives (event 9 of the owner's client)
+        # lost, no game over, no event 9; a mirror's lives come from SetLives (event 9 of the owner's client).
+        # [client] session P: the mirror's (slot 0) lives drop only at the owner's events (149 at 14071, ...)
         return
     p = ms.players[player]
     p.lives -= int(amount)
@@ -146,9 +153,10 @@ def give_lives(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int
     (anti-cheat). Then network event 9 with the new total. Returns the lives added."""
     from bloonsim.match.events import Event, EventKind
     from bloonsim.match import network
+    from bloonsim.match.client import is_mirror
 
     p = ms.players[player]
-    if p.game_over or getattr(ms.config, "spectator", False):  # [spectator] both fields are mirrors (+0xe10 != 0, 0x100217df1)
+    if p.game_over or is_mirror(ms.config, player):  # a mirror field (+0xe10 != 0, 0x100217df1)
         return 0
     n = int(amount)
     if limit:

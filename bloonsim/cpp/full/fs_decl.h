@@ -262,6 +262,9 @@ namespace KAIR {  // interned by init_keys_air
 extern int air, rotates_to_target, AircraftSpeed;
 }
 void air_set_rotation(Tower& a, double rot);  // aircraft.set_rotation (rotation_deg + facing)
+// [p-pursuit] aircraft.on_bloon_upgraded: a pursuit target that regrew is replaced by the new bloon (fs_bloons.cpp
+// do_regrow)
+void air_on_bloon_upgraded(Side& side, i64 old_id, i64 new_id);
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_actions.cpp ([C3] native tower actions: match.match._do_place / _do_upgrade / ..., engine.towers lifecycle,

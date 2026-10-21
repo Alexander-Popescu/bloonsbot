@@ -156,6 +156,18 @@ layer compared: ...` note naming the Battles-layer paths it compared and the one
 `--ignore 's1:player.*'` drops a path on slot 1 only (e.g. the CPU side of a Training/Practice trace, whose controller
 and rounds the sim does not model: `--ignore s1:player --ignore s1:round --ignore s1:bloons`).
 
+A trace recorded as a **player in an online match** (match record `spectating = 0`, `local_slot` 0 or 1, the other
+slot's `simtype` 1: a private match, or a public one) runs in **client mode** (`MatchConfig.local_slot`, note
+`client mode (MatchConfig.local_slot N): ...`): the local field is authoritative and compared in full, the other field
+is a mirror of the opponent (SetCash / SetLives / upgrade RNGs / collections from the trace; its `player.cash`,
+`player.income` and `player.global_cd` are the owner's copies and are not compared unless `--keep-spectator-fields`);
+the local player's sends enter the mirror's queue in the purchase tick. When the local slot is not the host (slot 0),
+the guest keeps its own round-1 timer and takes every later round timer from the recorded `SHostStartingARound`
+messages (`HostRoundScheduled(round, threshold)`), with no scheduling of its own. First evidence: session P
+(`validation/btdb_20261021_163615_wattle_resorts_Assault_m1.btrace`, guest, NO DIVERGENCE through the game-over frame,
+`tests/trace_real/test_private_wattle_session_p.py`). A single-client offline trace (Tutorial / Training) is not a
+client match: both fields stay authoritative with the sim's own scheduler.
+
 Spectating traces (Battles TV, match record `spectating = 1`, both fields mirrors): the diff runs the sim with
 `MatchConfig.spectator` and prints `note: spectator mode (MatchConfig.spectator): ...`. A spectator computes neither
 the round schedule nor lives; they arrive from the players' clients. So instead of the host scheduler the sim gets
@@ -463,14 +475,15 @@ First evidence: Training trace `validation/btdb_20261017_163257_park_Training_m1
 income timer and lives match on every compared frame (5 payouts) and its timers match up to frame 2069; the
 Practice-only `(2, 2.0)` timer at 2070 is the first divergence (`tests/trace_real/test_training_park_economy.py`).
 Real traces used by tests are named in `tests/trace_real/_traces.py`; the recordings still to make are `PENDING`
-entries named after sessions S, P1 and P2 (`docs/ground_truth/PHASE_A_PLAN_2026-10-19.md` §0).
+entries named after the sessions of `docs/ground_truth/PHASE_A_PLAN_2026-10-19.md` §0 (S and P1 recorded 2026-10-21:
+`sandbox_park_S` / `sandbox_park_S2`, `private_wattle_P1`; P2 pending).
 
 | Match type | What to record | Mechanics to compare (ROADMAP item) | Notes |
 |---|---|---|---|
 | Tutorial / offline practice | A full match to the end, with at least one farm, some eco sends and every power the mode allows | Income timer carry across rounds (A2); send cost and eco (A3); queue head tick (A4); single-client round-start rule (A5); boost ready tick and Tower Boost first active tick (A6); camo and regrow unlock round (A8); farm payouts (A10) | Safest; the opponent is scripted (`CCommandQueueGameController`), the tower list may be limited |
 | Sandbox | (a) a farm-first vs eco-first run of 15+ rounds on one map; (b) a 2/x farm and a bank over 5 rounds; (c) sent MOABs before round 30; (d) a Heli in FollowPlayer | Farm vs eco cash per round (A12); farm shot timing and bank deposits/interest (A10); sent-MOAB half health and full-health children (A9); queue head tick (A4, the sent queue is compared) | Cash, income and powers are excluded from the diff here (HUD top-up); read cash deltas from the real trace itself while cash stays above 300000 |
 | Battles TV (spectating) | Several replays of real players, ideally ones that use all three boosts and big rushes | Send cost and eco on both fields (A3); camo and regrow unlocks (A8); the three Boosts Only powers as real players use them (A7); real action timing for the opponent model | Both fields are mirrors (spectator stream): expect mirror lag; prefer the private match for exact ticks |
-| Private match vs own second account | Full matches under the Boosts Only rules if the lobby offers them, with farms, banks, eco sends, rushes (including MOAB-class) and every boost; note which account hosted | Host slot and round-start rule with two clients (A5); send arrival latency for the latency model (B4b); boost ready tick and first active tick (A6); all three powers (A7); income carry (A2); send cost/eco and queue head (A3, A4); sent-MOAB half health under the real round rule (A9); farm and bank payouts (A10); Heli under the cursor (A11) | Read-only, `launch_traced.py --allow-private-match`; never lldb; never queue for matchmaking in that session. Record from both clients if both run on this Mac |
+| Private match vs own second account | Full matches under the Boosts Only rules if the lobby offers them, with farms, banks, eco sends, rushes (including MOAB-class) and every boost; note which account hosted | Host slot and round-start rule with two clients (A5); send arrival latency for the latency model (B4b); boost ready tick and first active tick (A6); all three powers (A7); income carry (A2); send cost/eco and queue head (A3, A4); sent-MOAB half health under the real round rule (A9); farm and bank payouts (A10); Heli under the cursor (A11) | Read-only, `launch_traced.py --allow-private-match`; never lldb; never queue for matchmaking in that session. Record from both clients if both run on this Mac. **Recorded 2026-10-21:** `validation/btdb_20261021_163615_wattle_resorts_Assault_m1.btrace` (session P; recorder v5; wattle_resorts; the private lobby offered **ClassicRules + Private**, not Boosts Only: the loadouts' own three powers plus a lottery tower, global power cooldown 4.0; the recording client was the **guest**, slot 1; both slots to round 17, game over at frame 17973; NO DIVERGENCE through 17972 in client mode: A2, A3 cost, A4 on the receiver, A5 guest half, A7 under ClassicRules (Monkey Glue, Improved Bloon Boost), A8 upper bound, A10 money + cap 5000, A11, A14 R8). Still to record: the host-slot swap (P2), a Boosts Only lobby (Tower Boost / Bloon Boost / RHS twice each), a local camo send in the first lit round, a bank click outside Sandbox, a sent MOAB at round 18 |
 
 After each trace: add the result to `docs/simulator/engine_semantics.md` "Verified against real trace", close the
 matching gap or knob in `docs/simulator/CONFORMANCE.md`, and tick the ROADMAP item (A13).

@@ -61,6 +61,13 @@ WS2 notes:
 * [spectator] ``MatchConfig.spectator`` (both fields mirrors, Battles TV): no round-1 timer and no scheduling;
   ``HostStartRound`` inputs add a timer that fires at once (:func:`spectator_round_timer`) and the start skips the
   host part (``start_round(host=False)``); ``HostRoundScheduled`` reseeds the towers (:func:`spectator_reseed`).
+* [client] A guest client (``MatchConfig.local_slot`` != ``host_slot``; ``match.client``): its own round-1 timer
+  (StartGame, ``(1, 6.0)`` from the first frame of the session P trace), no scheduling (its completion only sends
+  SOpponentRoundComplete, 0x1004d7928; the mirror's completion schedules nothing), ``start_round(host=False)``
+  (0x1004d2ca1-0x1004d2cb4: +0x1070 != 0), and every later timer from ``HostRoundScheduled(round, threshold)``:
+  ``HandleHostStartingARound`` @0x1004dbd36 = ReSeedTowers (:func:`spectator_reseed`) + ``AddTimer`` of the
+  converted threshold (:func:`message_timer`). Session P (wattle_resorts, guest): the 17 round starts and all 68
+  timer-list changes are reproduced from the recorded messages (``tests/trace_real/test_private_wattle_rounds.py``).
 * :func:`handle_round_complete` / :func:`handle_host_start_round` are registered at import time with
   ``match.network.register_handler`` (WS5's delivery registry) for ``round_complete`` / ``host_start_round``.
 """
@@ -168,6 +175,14 @@ def _spectator(ms: "MatchState") -> bool:
     return bool(getattr(ms.config, "spectator", False))
 
 
+def _schedules(ms: "MatchState") -> bool:
+    """[client] Whether this sim runs the host scheduler (``match.client.schedules_rounds``): not a spectator, not
+    a guest client."""
+    from bloonsim.match.client import schedules_rounds
+
+    return schedules_rounds(ms.config, _host(ms))
+
+
 def start_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", round_index: int, *,
                 host: bool = True) -> None:
     """``CGameScreen::StartRound`` @0x1004d2c58. ``host=False`` ([spectator], CGameScreen+0x1070 != 0 and +0x1074 == 0:
@@ -265,6 +280,7 @@ def process_round_start_timers(ms: "MatchState", gd: "GameData", ctx: "StepConte
     rs = ms.round
     # [sandbox] CGameScreen::Process never calls StartGame when SandboxGame == 1 (0x1004ce9b5-0x1004ce9c9): no round 1
     # [spectator] every round start (round 1 too) is a HostStartRound input from the recorded round record
+    # [client] a guest sets its own StartGame timer (session P frame 1: (1, 6.0) on the guest, no host message)
     if (ctx.tick == 0 and rs.current == 0 and not ms.config.sandbox and not _spectator(ms)
             and not any(t.round == 1 for t in rs.timers)):
         thr = f32(gd.rules.initial_round_delay)
@@ -282,7 +298,7 @@ def process_round_start_timers(ms: "MatchState", gd: "GameData", ctx: "StepConte
             if fire_l is None and t.elapsed >= t.threshold and t.round > rs.current:
                 fire_l = t.round
         if fire_l is not None:
-            start_round(ms, gd, ctx, fire_l, host=not _spectator(ms))
+            start_round(ms, gd, ctx, fire_l, host=_schedules(ms))
         rs.timers = [t for t in rs.timers if t.round > rs.current]
         return
     # [a0] UpdateRoundStartTimer @0x1004cc506 (module notes): one pass; due timers above the current round are erased
@@ -301,7 +317,7 @@ def process_round_start_timers(ms: "MatchState", gd: "GameData", ctx: "StepConte
         keep.append(t)
     rs.timers = keep
     if fire is not None:
-        start_round(ms, gd, ctx, fire, host=not _spectator(ms))
+        start_round(ms, gd, ctx, fire, host=_schedules(ms))
 
 
 def spectator_round_timer(ms: "MatchState", ctx: "StepContext", round_index: int) -> None:
@@ -327,6 +343,21 @@ def spectator_reseed(ms: "MatchState", ctx: "StepContext") -> None:
             towers.reseed_all_towers(ms)
         except NotImplementedError:
             ctx.report_unimplemented("engine.towers.reseed_all_towers")
+
+
+def message_timer(ms: "MatchState", ctx: "StepContext", round_index: int, threshold: float) -> bool:
+    """[client] ``HostRoundScheduled(round, threshold)`` on a guest: ``HandleHostStartingARound`` @0x1004dbd36 adds the
+    message's timer through ``AddTimer`` @0x1004d2ade with ``threshold = max(0.0001, hostTime - myGameTime)`` (the
+    recorded value) and ``elapsed`` 0; this tick's ROUND_START_TIMERS pass then adds dt (the trace shows the new
+    timer with ``elapsed`` = dt in its arrival frame). Returns whether ``AddTimer`` kept it."""
+    from bloonsim.match.events import Event, EventKind
+    from bloonsim.match.state import RoundTimer
+
+    thr = f32(max(0.0001, float(threshold)))
+    kept = add_timer(ms, RoundTimer(threshold=thr, elapsed=0.0, round=int(round_index), reason="recorded"))
+    ctx.emit(Event(kind=EventKind.ROUND_SCHEDULED, tick=ctx.tick,
+                   data={"round": int(round_index), "delay": thr, "reason": "recorded", "kept": kept}))
+    return kept
 
 
 def complete_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", slot: int) -> None:
@@ -358,6 +389,10 @@ def complete_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", slot: i
         # it, 0x1004d7928), +0x1164 = 1, then returns (+0x1074 == 0 and +0x1070 != 0, 0x1004d79a3): no timer
         return
     if slot == _host(ms):
+        if not _schedules(ms):
+            # [client] a guest's mirror of the host field completes locally (the round-end check is not gated on the
+            # simulation type) but schedules nothing: the host's own client does, and its timers arrive as messages
+            return
         rs.host_completed_at = ms.time
         schedule(ms, ctx, sr.round + 1, NEXT_ROUND_AFTER_HOST_COMPLETE_S, "host_complete")
         if rs.guest_completed_at is not None:
@@ -393,7 +428,7 @@ def handle_round_complete(ms: "MatchState", gd: "GameData", ctx: "StepContext", 
     (``constants.NEXT_ROUND_GUEST_AFTER_HOST_S``) and not modelled."""
     payload: dict[str, Any] = dict(msg.payload)
     r = int(payload.get("round", -1))
-    if r != ms.round.current:
+    if r != ms.round.current or not _schedules(ms):  # [client] a guest has no host to deliver it to
         return  # stale: that round is over
     ms.round.guest_completed_at = ms.time
     schedule(ms, ctx, r + 1, NEXT_ROUND_AFTER_GUEST_COMPLETE_S, "guest_complete")

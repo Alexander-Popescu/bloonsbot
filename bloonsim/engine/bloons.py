@@ -1192,3 +1192,7 @@ def _regrow(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTable
         from bloonsim.engine.projectiles import homing_event
 
         homing_event(side, gd, ctx, "upgraded", old, new)
+    # [p-pursuit] CBloonUpgradedEvent: an aircraft pursuing the old bloon follows the new one (SPursuitInfo @0x1002b07d4)
+    from bloonsim.engine.aircraft import on_bloon_upgraded
+
+    on_bloon_upgraded(side, old, new)

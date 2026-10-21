@@ -52,6 +52,12 @@ _S = "validation/btdb_20261021_120854_park_Sandbox_m1.btrace"
 # session S top-up recorded 2026-10-21 13:50 (3.3 min, 11 969 ticks): Engineer with five sentries, two of them
 # expiring naturally after 25 s (R2); 32 Dart Monkeys with two same-row pairs (T8); camo bloons for Red Hot Spikes (R1)
 _S2 = "validation/btdb_20261021_135056_park_Sandbox_m1.btrace"
+# session P recorded 2026-10-21 16:36 (recorder v5, live online private match, local slot 1 = the guest, host slot 0,
+# 18 168 ticks, both slots to round 17, game over at frame 17973): map wattle_resorts (not park), Assault with
+# ClassicRules + Private (the lobby offered no Boosts Only: each loadout keeps its own three powers, plus a lottery
+# tower); a 1/3 bank (balance recorded), eco sends, Monkey Glue and Improved Boost, a Heli through FollowPlayer /
+# LockInPlace / Pursuit over regrow bloons. The second match (host-slot swap) was not played.
+_P1 = "validation/btdb_20261021_163615_wattle_resorts_Assault_m1.btrace"
 
 TRACES: dict[str, str | PENDING] = {
     # Training (offline). 1: Training + Assault + Tutorial, aborted before round 1; 2: Training + Defense/Practice
@@ -70,10 +76,13 @@ TRACES: dict[str, str | PENDING] = {
     "sandbox_park_S": _S,
     "sandbox_park_session_S": _S,
     "sandbox_park_S2": _S2,
-    "private_park_P1": PENDING(
-        "session P1 (private match, park, Assault / Boosts Only, own account hosts, rounds 15-18, each power twice)"
-    ),
-    "private_park_P2": PENDING("session P2 (private match, park, the second account hosts, 6-8 rounds)"),
+    # session P as played: wattle_resorts under ClassicRules (the plan's park / Boosts Only script was not available
+    # in the private lobby); the park key names the same file so the older references resolve, but map and rules
+    # differ from what those tests were written for (they now read the trace's own setup record)
+    "private_wattle_P1": _P1,
+    "private_park_P1": _P1,
+    "private_park_P2": PENDING("session P2 (private match, the second account hosts, 6-8 rounds): not played on "
+                               "2026-10-21; the host-slot swap (A5 with local_slot = host) is still unrecorded"),
 }
 
 

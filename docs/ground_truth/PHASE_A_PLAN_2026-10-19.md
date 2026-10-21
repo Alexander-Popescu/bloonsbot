@@ -257,24 +257,24 @@ golden commit and, when trace-verified, a `semantics-v1` move.
 | # | Item | Evidence (test file) | Trace |
 |---|---|---|---|
 | 1 | A0 timers in `canonical`, planted errors caught, field list printed | `tests/trace/test_diff_battles_layer.py` | sim export (none) |
-| 2 | A1 one trace per match type, RUNBOOK §9 rows filled | RUNBOOK §9 table + `tests/trace_real/_traces.py` | traces 2, 4-9 + P1 |
-| 3 | A2 income payouts exact over 5+ rounds | `test_training_park_economy.py` (2 rounds) + `test_private_park_economy.py` (15 rounds) | 2 + P1 |
+| 2 | A1 one trace per match type, RUNBOOK §9 rows filled | RUNBOOK §9 table + `tests/trace_real/_traces.py`. **Private row filled 2026-10-21** (session P, `private_wattle_P1`: wattle_resorts, ClassicRules + Private, the guest client) | traces 2, 4-9 + P1 (done) |
+| 3 | A2 income payouts exact over 5+ rounds | `test_training_park_economy.py` (2 rounds) + `test_private_park_economy.py`. **Done 2026-10-21**: 49 payouts over 17 rounds, `income_timer` exact on every frame (session P) | 2 + P1 (done) |
 | 4 | A3 eco per send (12+ types, regrow, camo x Bananza) | `test_send_eco_ledger.py` | 7, 8, 9 |
-| 5 | A3 cost per send incl. camo and regrow | `test_private_park_economy.py` | P1 |
-| 6 | A4 head ticks in its arrival tick, on an authoritative receiver | `test_engine_spawning::test_sent_wave_head_ticks_in_its_arrival_tick` + `test_private_park_economy.py` | 9 + P1 |
-| 7 | A5 round-start rule rounds 1-15, host slot both ways | `test_training_park_economy.py` (single client, +2.0 branch) + `test_private_park_economy.py` (P1, P2) | 2 + P1 + P2 |
+| 5 | A3 cost per send incl. camo and regrow | `test_private_park_economy.py`. **Cost done 2026-10-21** (27 local sends of 9 sets exact, session P); camo / regrow cost: the local player bought none (the opponent's camo regrow sends are seen on the receiver only) | P1 (cost done; camo / regrow cost open) |
+| 6 | A4 head ticks in its arrival tick, on an authoritative receiver | `test_engine_spawning::test_sent_wave_head_ticks_in_its_arrival_tick` + `test_private_park_economy.py`. **Done 2026-10-21** (P heads 1869 / 6387 / 13079 / 13195) | 9 + P1 (done) |
+| 7 | A5 round-start rule rounds 1-15, host slot both ways | `test_training_park_economy.py` (single client, +2.0 branch) + `test_private_park_economy.py` (P1, P2). **Guest half done 2026-10-21** (P: 17 round starts tick-exact on both slots from the host's converted messages, the guest's own `(1, 6.0)`, no fail-safe; `trace/test_client_mode.py`); the host half needs P2 | 2 + P1 (done) + P2 (open) |
 | 8 | A6 G2 = 901 updates | `test_boost_ready_tick_mine.py` | 7 |
 | 9 | A6 G3 boosted window tick count | `test_tower_boost_window_mine.py` | 7 |
-| 10 | A7 RHS x2, Bloon Boost x2, Tower Boost x2 clean through their windows | `test_battles_tv_speed_bananza.py` (to 2973), `test_tower_boost_window_mine.py`, `test_private_park_powers.py` | 9, 7, P1 |
-| 11 | A8 camo / regrow unlock round | `test_unlock_round_bounds.py` (bounds) + `test_private_park_economy.py` (exact) | 7, 9, P1 |
+| 10 | A7 RHS x2, Bloon Boost x2, Tower Boost x2 clean through their windows | `test_battles_tv_speed_bananza.py` (to 2973), `test_tower_boost_window_mine.py`, `test_private_park_powers.py`. **Session P 2026-10-21 does not add to the letter**: the private lobby ran ClassicRules (the loadouts' own powers), the local Monkey Glue and Improved Bloon Boost uses are clean, the opponent pressed nothing; the test skips with that reason | 9, 7; P1 (ClassicRules only) |
+| 11 | A8 camo / regrow unlock round | `test_unlock_round_bounds.py` (bounds) + `test_private_park_economy.py` (exact). **Upper bound tightened 2026-10-21**: the opponent's camo regrow sends arrive in round 12 = the sim's camo unlock round; the exact lower bound still needs a local camo send in the first lit round | 7, 9, P1 (bound) |
 | 12 | A9 sent MOAB half health, children full, full above round 30 | `test_sent_moab_health.py` | 4, 7, 8, 9 |
 | 13 | A10 farm shots / spread / bank cycle | `tests/verify/test_farm_upgrade_trace2.py`, `test_bank_income_round_start_trace.py` (exist) | 8, 9 |
-| 14 | A10 farm cash and bank balance over 5 rounds | `test_private_park_economy.py` (+ `balance` field from recorder v5 or the withdrawal derivation). **Sandbox half done 2026-10-21** (S: `test_sandbox_farm_table.py`, balance every tick, withdrawal derived [s-bank], rounds 1, 2, 4); the non-Sandbox half waits for P1 | P1 (+ S done) |
-| 15 | A11 FollowPlayer Heli outside Sandbox | `test_private_park_powers.py` (or a dedicated `test_private_park_heli.py`) | P1 |
+| 14 | A10 farm cash and bank balance over 5 rounds | `test_private_park_economy.py` (+ `balance` field from recorder v5 or the withdrawal derivation). **Sandbox half done 2026-10-21** (S: `test_sandbox_farm_table.py`, balance every tick, withdrawal derived [s-bank], rounds 1, 2, 4); the non-Sandbox half waits for P1. **Non-Sandbox half done 2026-10-21** (P: the 1/3 bank's balance every frame with cash compared, deposits 15, truncated interest, the MaxMoney cap 5000 reached at 16995 and held; the withdrawal was not clicked in P) | P1 + S (done; withdrawal outside Sandbox open) |
+| 15 | A11 FollowPlayer Heli outside Sandbox | `test_private_park_powers.py`. **Done 2026-10-21** (P: FollowPlayer 10049-13860 on the recorded v4 target, LockInPlace, Pursuit; exact on every frame) | P1 (done) |
 | 16 | A12 farm-vs-eco table in ES "Verified" | `test_sandbox_farm_table.py` + ES table. **Farm half done 2026-10-21** (table written into ES §6.4: 7 × 60 per round for 2/0, bank 694 / 763 / 780); the eco half is the §8.1 arithmetic | S (done) |
 | 17 | A13 ES / CONFORMANCE / `semantics-v1` entries for each closed item | doc diff per branch | - |
 | 18 | A14 T3, T5 verdicts | `verify/test_ninja_sabotage_swamp.py`, `analysis/test_strong_mode_ties_scan.py` | 9, 7-9 |
-| 19 | A14 R1-R3, R5-R8, T8 verdicts (R4 marked not closable under Boosts Only) | `test_sandbox_audit_session.py` + audit doc verdicts. **Done 2026-10-21 for R1 (confirmed), R3 (confirmed, fixed [s-sentry]), R5 (first bolt no bloon, fixed [s-bolt]), R6 (slot 0.0), T8 (matches, no tie)**; R2, R7, R8 no data in S / S2, the tests skip with the top-up each needs | S + S2 (R2, R7, R8 open) |
+| 19 | A14 R1-R3, R5-R8, T8 verdicts (R4 marked not closable under Boosts Only) | `test_sandbox_audit_session.py` + audit doc verdicts. **Done 2026-10-21 for R1 (confirmed), R3 (confirmed, fixed [s-sentry]), R5 (first bolt no bloon, fixed [s-bolt]), R6 (slot 0.0), T8 (matches, no tie)**; R2, R7, R8 no data in S / S2, the tests skip with the top-up each needs. **R8 done 2026-10-21 from session P** (the pursuit follows a regrown bloon: P 16809 / 17039; fixed [p-pursuit] Python + C++, `verify/test_heli_pursuit_regrow.py`, `test_private_park_powers.py`) | S + S2 + P (R2, R7 open) |
 
 ## 7. Open points and risks
 

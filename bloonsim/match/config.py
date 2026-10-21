@@ -146,6 +146,17 @@ class MatchConfig:
     #: Per-field round completion (CRoundEndedEvent, ``CGame::ProcessGame`` 0x1002147de, not gated by the type) stays
     #: local. Off in every normal match (the sim's fields are authoritative).
     spectator: bool = field(default=False, metadata={"digest": "unless_default"})
+    #: [client] One player client's view of an online match (``bloonsim.trace.diff`` on a private-match recording,
+    #: ROADMAP A5): ``local_slot`` is the recording client's own, authoritative field (``eSimulationType`` 0: cash,
+    #: income, lives, sends, powers computed), the other slot its mirror of the opponent (type 1: the opponent's
+    #: network commands, ``SetCash`` / ``SetLives`` copies, upgrade RNGs from event 17, no leaks). When the local
+    #: slot is not the host (``UnknownsConfig.host_slot``, slot 0) the client is the **guest**: it adds its own round-1
+    #: timer (StartGame) but schedules nothing; every later round-start timer is the host's ``SHostStartingARound``
+    #: converted by latency (``HostRoundScheduled(round, threshold)``: ``AddTimer`` + ReSeedTowers), and its
+    #: ``StartRound`` skips the fail-safe, the round seed and ReSeedTowers like a spectator's. Its own sends enter
+    #: the mirror's queue in the purchase tick (``SendBloonWave(sendNet=1)``) and are queue-checked against that
+    #: mirror. None = lockstep (both fields authoritative, the default); exclusive with ``spectator``.
+    local_slot: int | None = field(default=None, metadata={"digest": "unless_default"})
     #: [perf] engine core: "py" (reference) | "cpp" (C++ hot loops) | "cpp_full" (whole ticks in C++ while the state
     #: is supported, ``bloonsim.fast``) | None = BLOONSIM_CORE / cpp when built
     #: (``bloonsim.core``). It never changes results, so it is excluded from equality and from the state digest.

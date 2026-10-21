@@ -540,7 +540,10 @@ def sacrifice(task: "TaskSpec", tctx: TaskContext) -> None:
     if tuple(kinds) != ("tower", "subtower"):
         ctx.report_unknown("sacrifice_candidate_kinds", kinds)
     totals = [0, 0, 0, 0, 0]
-    local = not ctx.ms.config.spectator  # the sim's fields are authoritative unless replaying a spectator
+    from bloonsim.match.client import is_mirror
+
+    # the sim's fields are authoritative unless replaying a spectator or [client] the other field of local_slot
+    local = not is_mirror(ctx.ms.config, int(tctx.owner_player))
     for t in list(side.towers.values()):
         if t.id == tower.id or t.kind not in kinds or t.id not in side.towers or t.flags.get("unsellable"):
             continue

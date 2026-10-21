@@ -110,16 +110,24 @@ def _on_lives(ms: "MatchState", gd: "GameData", ctx: "StepContext", m: "NetMessa
 @register_handler("sent_wave")
 def _on_sent_wave(ms: "MatchState", gd: "GameData", ctx: "StepContext", m: "NetMessage") -> None:
     """``CGameScreen::HandleSentBloonWave``: ``SendBloonWave(..., sendNet=0)`` on the receiver's own field."""
+    deliver_sent_wave(ms, gd, ctx, m.sender, m.payload, posted_tick=m.posted_tick)
+
+
+def deliver_sent_wave(ms: "MatchState", gd: "GameData", ctx: "StepContext", sender: int, payload: dict[str, Any],
+                      *, posted_tick: int) -> bool:
+    """Enqueue a sent wave on ``1 - sender``'s field now (the ``sent_wave`` delivery; [client] also the local
+    player's purchase entering its own mirror of the opponent's queue in the purchase tick, ``match.sends``)."""
     from bloonsim.engine import spawning
     from bloonsim.match.events import Event, EventKind
 
-    receiver = 1 - m.sender
-    p = m.payload
+    receiver = 1 - sender
+    p = payload
     ok = spawning.enqueue_sent_wave(ms.sides[receiver], gd, ctx, p["bloonset"], camo=bool(p["camo"]),
-                                    regrow=bool(p["regrow"]), sender=m.sender)
-    ctx.emit(Event(kind=EventKind.SEND_QUEUED, tick=ctx.tick, player=m.sender, side=receiver,
+                                    regrow=bool(p["regrow"]), sender=sender)
+    ctx.emit(Event(kind=EventKind.SEND_QUEUED, tick=ctx.tick, player=sender, side=receiver,
                    data={"bloonset": p["bloonset"], "camo": bool(p["camo"]), "regrow": bool(p["regrow"]),
-                         "accepted": bool(ok), "posted_tick": m.posted_tick}))
+                         "accepted": bool(ok), "posted_tick": posted_tick}))
+    return bool(ok)
 
 
 @register_handler("bloon_boost")
