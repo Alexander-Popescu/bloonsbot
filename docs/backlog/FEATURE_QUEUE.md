@@ -118,3 +118,9 @@ line of sight, no projectile geometry, no human/pro reference. This is not good 
   towers on the board, natural-wave probe, 8 px grid, targeting search per spot (mode in `book_sim.json`),
   camo / lead probes. Not done yet: a player applying the stored targeting mode, planner position mutations,
   the pro reference.
+- Status 2026-10-21 (branch `act-behaviour`, DESIGN "Behaviour"): `book_sim.json`'s placements **and targeting
+  modes now reach play** through the `spot_rank` hook: a behaviour with `spot_rank.book = "simscore"` places the
+  first line steps on the simulated picks and with `spot_rank.targeting = true` sets each pick's targeting mode once
+  the tower stands (`maps_ai.book.assign_targeting`, `ScriptedPlayer._book_targeting_pending`; tested on
+  `behaviours/test_alt.json`). The default behaviour keeps the book, so nothing changes until a behaviour is chosen
+  for play (the wave's one evaluation, AGENT_RULES §1). Still open: planner position mutations, the pro reference.

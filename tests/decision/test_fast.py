@@ -578,10 +578,12 @@ def _play(gd, name, ms, spec, workers, memo, seconds=8.0, record=None):
         if not memo:
             self._belief_memo = None
         n0, b0 = count[0], int(getattr(stats, "base_sends", 0) or 0)
+        f0 = int(getattr(stats, "bases", 0) or 0)
         try:
             return orig_act(self, obs)
         finally:
-            per_act.append((count[0] - n0, int(getattr(stats, "base_sends", 0) or 0) - b0))
+            per_act.append((count[0] - n0, int(getattr(stats, "base_sends", 0) or 0) - b0,
+                            int(getattr(stats, "bases", 0) or 0) - f0))
 
     bmod.build_belief = build
     pmod.SearchPlayer._act = _act
@@ -611,28 +613,31 @@ def test_one_belief_per_cycle_changes_nothing(gd, spec):
     with_memo, per_on = _play(gd, "base", ms, spec, 0, True)
     without, per_off = _play(gd, "base", ms, spec, 0, False)
     assert with_memo == without
-    assert max(n for n, _ in per_on) <= 2
+    assert max(n for n, _, _ in per_on) <= 2
     if spec == "default":
         # the kill and the threat think of a cycle use different consumers already: nothing to share
-        assert sum(n for n, _ in per_on) == sum(n for n, _ in per_off)
+        assert sum(n for n, _, _ in per_on) == sum(n for n, _, _ in per_off)
     else:
         # the anytime loop and the kill think of a cycle share the "kill" belief, the checkpoints the "vuln" one
-        assert sum(n for n, _ in per_on) < sum(n for n, _ in per_off)
-        assert any(n >= 3 for n, _ in per_off), "the memo-off run built a belief per think"
+        assert sum(n for n, _, _ in per_on) < sum(n for n, _, _ in per_off)
+        assert any(n >= 3 for n, _, _ in per_off), "the memo-off run built a belief per think"
 
 
 def test_pool_base_sends_as_predicted(gd):
-    """The prediction: ``PoolStats.base_sends`` per think decision does not change with the belief memo, because
-    every forker ships its own base (the belief clone after its own edits: attacker cash, keep-alive, a candidate's
-    purchase), not the belief; sharing one base needs a worker-side recipe (DESIGN "as of act-fast", open)."""
+    """The prediction: the bases the pool ships do not fall with the belief memo, because every forker ships its own
+    base (the belief clone after its own edits: attacker cash, keep-alive, a candidate's purchase), not the belief;
+    sharing one base needs a worker-side recipe (DESIGN "as of act-fast", open). ``PoolStats.bases`` (one blob per
+    forker) is equal per decision; ``base_sends`` (one per forker and worker that ran one of its jobs) depends on
+    which idle worker took a job and is compared in total."""
     ms = _boards(gd)[0][1]
     for pl in ms.players:
         pl.cash = max(float(pl.cash), 2000.0)
     on, per_on = _play(gd, "base", ms, "default", 8, True, seconds=6.0)
     off, per_off = _play(gd, "base", ms, "default", 8, False, seconds=6.0)
     assert on == off
-    assert [b for _, b in per_on] == [b for _, b in per_off]
-    assert sum(b for _, b in per_on) > 0
+    assert [f for _, _, f in per_on] == [f for _, _, f in per_off]
+    sends_on, sends_off = sum(b for _, b, _ in per_on), sum(b for _, b, _ in per_off)
+    assert sends_on > 0 and abs(sends_on - sends_off) <= 0.1 * max(sends_on, sends_off)
 
 
 # ------------------------------------------------------------------------------------------------------------------

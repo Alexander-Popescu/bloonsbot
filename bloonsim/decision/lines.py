@@ -406,13 +406,15 @@ class LineMixin:
         """The eco window's sends at this round as a ``decision.actions.EcoSendAction`` (the window applied, as
         :meth:`_line_eco` applies it; the ranked options of the policy as ``_eco_sends`` ranks them)."""
         from bloonsim.decision.actions import EcoSendAction, GateRef, eco_options
+        from bloonsim.decision.behaviour import eco_sends_limit
 
         self._apply_window(obs)
         cfg = self.cfg  # type: ignore[attr-defined]
         pol = cfg.eco
-        open_, options = eco_options(obs, pol, self.knowledge)  # type: ignore[attr-defined]
+        b = getattr(self, "behaviour", None)  # the decision player's behaviour (eco_choice hook); None = the policy
+        open_, options = eco_options(obs, pol, self.knowledge, behaviour=b)  # type: ignore[attr-defined]
         return EcoSendAction(bloonsets=options, choice=pol.choice, reserve=float(cfg.eco_reserve),
-                             max_sends=int(pol.max_sends_per_decision), open=open_,
+                             max_sends=eco_sends_limit(pol, b), open=open_,
                              gate=GateRef("eco", f"window:{self._line_window}", "no_hold"))
 
     def _line_eco(self, obs: "Observation", budget: Any, out: list) -> None:

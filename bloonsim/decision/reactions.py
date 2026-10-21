@@ -290,6 +290,17 @@ class ReactionConfig:
     #: before ``reserve_round`` the last ``reserve_uses`` uses of every power are offered only against a lethal plan
     reserve_round: int = 0
     reserve_uses: int = 0
+    # ---- preference prices (the ``reaction_price`` / ``power_value`` hooks of decision/behaviour.py; the defaults
+    # are the literals of main, a behaviour's come through :func:`power_policy` -> :meth:`from_script`) ----
+    price_power: float = 10.0  # a power reaction: price_power + its rank + power_scarcity
+    price_power_ranks: tuple[float, float, float] = (0.0, 1.0, 2.0)  # Tower Boost, Red Hot Spikes, other
+    price_target: float = 1.0
+    price_ability: float = 2.0
+    price_sell_buy: float = 50.0  # + price_sell_buy_per_sell x sells
+    price_sell_buy_per_sell: float = 1.0
+    price_buy: float = 20.0  # + cost / price_buy_cost_div + price_buy_per_sell x eco sells needed
+    price_buy_cost_div: float = 100.0
+    price_buy_per_sell: float = 10.0
     # ---- the opponent's eco stream in the vulnerability forks (DESIGN "Eco stream in forks") ----
     eco_forks: bool = False
     eco_window_s: float = 12.0  # the last this-many seconds of eco waves seen on our track, replayed periodically
@@ -302,21 +313,23 @@ class ReactionConfig:
         return PowerReserve()
 
     @classmethod
-    def from_script(cls, script_cfg: Any, *, live_policy: bool = False, **kw: Any) -> "ReactionConfig":
+    def from_script(cls, script_cfg: Any, *, live_policy: bool = False, behaviour: Any = None,
+                    **kw: Any) -> "ReactionConfig":
         """The keep-last rules of a scripted strategy's ``tower_boost`` / ``red_hot_spikes`` policies (one boost
         policy for the fork and the reflex layer: B3). ``live_policy`` (the live SearchPlayer): plus the power
-        scarcity and eco-fork rules of ``bounds.json`` ``power_policy`` (:func:`power_policy`; ``kw`` overrides).
+        scarcity and eco-fork rules and the preference prices of the behaviour (``behaviour`` None = the default
+        behaviour file, formerly ``bounds.json`` ``power_policy``; :func:`power_policy`; ``kw`` overrides).
         The planner's checkpoint judge keeps the rules off (its stored lines were searched without them)."""
         names = script_cfg.power_names
         res = []
         for name, pol in ((names.tower_boost, script_cfg.tower_boost), (names.red_hot_spikes, script_cfg.red_hot_spikes)):
             if pol.keep_one_until_round or pol.emergency_lives:
                 res.append((name, PowerReserve(int(pol.keep_one_until_round), int(pol.emergency_lives))))
-        args = {**(power_policy() if live_policy else {}), **kw}
+        args = {**(power_policy(behaviour) if live_policy else {}), **kw}
         return cls(reserves=tuple(res), track_fraction=float(script_cfg.red_hot_spikes.path_fraction), **args)
 
 
-#: ``bounds.json`` ``power_policy`` key -> ReactionConfig field
+#: behaviour ``power_policy`` key -> ReactionConfig field
 _POWER_POLICY_FIELDS: tuple[tuple[str, str, type], ...] = (
     ("power_gate", "power_gate", bool), ("power_min_price", "power_min_price", float),
     ("power_price_frac", "power_price_frac", float), ("power_scarcity_price", "power_scarcity", float),
@@ -324,21 +337,33 @@ _POWER_POLICY_FIELDS: tuple[tuple[str, str, type], ...] = (
     ("eco_forks", "eco_forks", bool), ("eco_window_s", "eco_window_s", float))
 
 
-def power_policy(path: Any = None) -> dict[str, Any]:
-    """The ReactionConfig fields of ``bounds.json`` ``power_policy`` (our policy, opponent-independent; missing
-    keys keep the dataclass defaults) and the eco-send ratio of the lenient cash preset."""
+def power_policy(source: Any = None) -> dict[str, Any]:
+    """The ReactionConfig fields of a behaviour's ``power_policy`` block (our policy, opponent-independent; missing
+    keys keep the dataclass defaults), its ``reaction_price`` block (the preference prices and target modes:
+    ``CheapPrior.reaction_config_fields``) and the eco-send ratio of the lenient cash preset (``bounds.json``, the
+    opponent model). ``source``: None = the default behaviour (``decision/behaviours/default.json``, where the
+    ``bounds.json`` ``power_policy`` block moved), a ``Behaviour``, or a behaviour name / path."""
+    from bloonsim.decision.behaviour import behaviour_source
     from bloonsim.decision.bounds import load_bounds
 
-    d = load_bounds(path)
-    pp = d.get("power_policy") or {}
+    b = behaviour_source(source)
+    pp = b.block("power_policy")
     out: dict[str, Any] = {}
     for key, fld, typ in _POWER_POLICY_FIELDS:
         if key in pp and pp[key] is not None:
             out[fld] = typ(pp[key])
-    ratio = (d.get("presets", {}).get("lenient", {}) or {}).get("eco_send_min_ratio")
+    out.update(b.hooks.reaction_config_fields())
+    ratio = (load_bounds().get("presets", {}).get("lenient", {}) or {}).get("eco_send_min_ratio")
     if ratio is not None:
         out["eco_min_ratio"] = float(ratio)
     return out
+
+
+def power_price(cfg: ReactionConfig, power: str) -> float:
+    """The preference price of a power reaction (the ``power_value`` hook: ``price_power`` + the power's rank +
+    the scarcity price; the keep-last and reserve rules are gates, not prices)."""
+    rank = cfg.price_power_ranks[0 if power == TOWER_BOOST else 1 if power == RED_HOT_SPIKES else 2]
+    return float(cfg.price_power) + float(rank) + float(cfg.power_scarcity)
 
 
 @dataclass(frozen=True, slots=True)
@@ -405,11 +430,10 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
                 act = ActivatePower(t.power)
             else:  # TargetTower: none among the defensive powers
                 continue
-            rank = 0.0 if t.power == TOWER_BOOST else 1.0 if t.power == RED_HOT_SPIKES else 2.0
             left = int(t.max_uses - t.uses)
             reserved = rnd < int(cfg.reserve_round) and left <= int(cfg.reserve_uses)
             out.append(Reaction(key=t.power.split("_", 1)[-1], kind="power", actions=(act,),
-                                price=10.0 + rank + float(cfg.power_scarcity), power=t.power, reserved=reserved,
+                                price=power_price(cfg, t.power), power=t.power, reserved=reserved,
                                 note=f"{left} uses left" + (", reserved" if reserved else "")))
     towers = _towers(ms, gd, side)
     eco = {t for t in cfg.eco_types if t in gd.towers}
@@ -421,7 +445,7 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
             acts = tuple(SetTargeting(t.id, mode) for t in attack
                          if t.targeting != mode and mode in allowed_target_modes(ms, gd, t))
             if acts:
-                out.append(Reaction(key=f"target:{mode}", kind="target", actions=acts, price=1.0))
+                out.append(Reaction(key=f"target:{mode}", kind="target", actions=acts, price=float(cfg.price_target)))
     if cfg.abilities and attack:
         from bloonsim.engine.abilities import tower_ability_slots
 
@@ -430,14 +454,15 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
             for slot in tower_ability_slots(gd, t):
                 acts.append(UseAbility(t.id, slot))
         if acts:
-            out.append(Reaction(key="abilities", kind="ability", actions=tuple(acts), price=2.0))
+            out.append(Reaction(key="abilities", kind="ability", actions=tuple(acts), price=float(cfg.price_ability)))
     sv = sell_values(ms, gd, side, eco)
     cash = float(pl.cash)
     if cfg.sell_buy and sv:
         sells, ups = sell_buy_actions(ms, gd, side, eco_types=eco)
         if ups:
             out.append(Reaction(key="sell_buy", kind="sell_buy", actions=tuple(sells) + tuple(ups),
-                                price=50.0 + len(sells), cost=sum(v for _, v in sv) + cash,
+                                price=float(cfg.price_sell_buy) + float(cfg.price_sell_buy_per_sell) * len(sells),
+                                cost=sum(v for _, v in sv) + cash,
                                 note=f"sell {len(sells)} for {sum(v for _, v in sv):.0f}, {len(ups)} upgrades"))
     if cfg.buys:
         for c in candidates:
@@ -452,7 +477,8 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
             if have < cost:
                 continue
             out.append(Reaction(key=f"buy:{c.label}", kind="buy", actions=tuple(sells_needed) + tuple(c.actions),
-                                price=20.0 + cost / 100.0 + 10.0 * len(sells_needed), cost=cost,
+                                price=float(cfg.price_buy) + cost / float(cfg.price_buy_cost_div)
+                                + float(cfg.price_buy_per_sell) * len(sells_needed), cost=cost,
                                 note=f"{len(sells_needed)} eco sells"))
     out.sort(key=lambda r: (r.price, r.key))
     return out
@@ -1111,7 +1137,8 @@ def with_delay(cfg: ReactionConfig, delay_ticks: int) -> ReactionConfig:
 
 __all__ = ["ECO_TOWERS", "RED_HOT_SPIKES", "RHS_FRACTION", "TRIGGER_KINDS", "PolicyLog", "PowerReserve", "Reaction",
            "ReactionConfig", "ReactionPolicy", "ReactionView", "RushDetector", "RushEvent", "Trigger", "action_key",
-           "make_trigger", "plan_classes", "power_allowed", "power_policy", "power_ready_tick", "reaction_catalogue",
+           "make_trigger", "plan_classes", "power_allowed", "power_policy", "power_price", "power_ready_tick",
+           "reaction_catalogue",
            "CATALOGUE_STATS", "clear_catalogue_cache", "reaction_catalogue_cached", "reaction_catalogue_key",
            "reaction_set_key", "rhs_point", "rush_classes", "sell_buy_actions", "sell_values", "send_rbe",
            "track_point"]

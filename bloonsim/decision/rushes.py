@@ -24,7 +24,10 @@ vulnerability finder's candidate set).
 
 Ordering (the cheap prior, :func:`order_plans`): level (coarse before fine: full-cash plans first); within a level
 round-robin over threat tag sets, then over compositions; then the prior score (RBE per $ x speed x sqrt(RBE),
-boosted plans first), RBE, cost and key; ``max_plans`` truncates the ordered list. The bound before the
+boosted plans first; the ``plan_prior`` hook of :mod:`bloonsim.decision.behaviour`: ``Lattice(prior=)`` /
+``lattice_for_state(prior=)`` take a behaviour's ``PlanPrior`` and the default is this formula), RBE, cost and key;
+``max_plans`` truncates the ordered list. The coverage floor (level, tag sets, compositions) is not the prior's:
+a behaviour reorders inside it, the lattice stays complete up to ``max_plans``. The bound before the
 truncation is ``V x F x S x B`` homogeneous plus ``P x |PAIR_SHARES| x F x S x B`` pair plans (V variants, P pairs,
 F fractions, S spacings, B boost modes): the defaults (V = 8, P = 8, F = 5, S = 2, B <= 3) give at most
 240 + 720 = 960 before ``max_plans`` (default 256) and duplicate removal.
@@ -46,6 +49,7 @@ from bloonsim.analysis import _core as acore
 from bloonsim.analysis._core import BLOON_BOOST, SendOrder, secs_to_ticks, ticks_to_secs
 from bloonsim.analysis.sends import Rush, SendVariant, SenderView, dominant_variants, runtime_ticks
 from bloonsim.constants import DT, SEND_QUEUE_SIZE
+from bloonsim.decision.behaviour import PlanPrior
 from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
@@ -353,12 +357,13 @@ def cash_available(view: SenderView, horizon_s: float, pays: Sequence[int]) -> f
     return float(view.cash) + k * float(view.income) * float(view.income_multiplier)
 
 
+#: the cheap prior's parameters as of main (``behaviour.PlanPrior``: RBE/$ x (1 + speed_w (speed - 1)) x sqrt(RBE),
+#: x boost_mult when boosted); a behaviour passes its own through ``Lattice(prior=)`` (the ``plan_prior`` hook)
+DEFAULT_PRIOR = PlanPrior()
+
+
 def _score(vs: Sequence[tuple[SendVariant, int]], boost: str) -> float:
-    rbe = sum(v.rbe * n for v, n in vs)
-    cost = sum(v.cost * n for v, n in vs)
-    speed = sum(v.speed * v.rbe * n for v, n in vs) / max(1, rbe)
-    s = (rbe / max(cost, 1.0)) * (1.0 + 0.25 * (speed - 1.0)) * math.sqrt(max(rbe, 1))
-    return s * (1.15 if boost != "none" else 1.0)
+    return DEFAULT_PRIOR.score(vs, boost)
 
 
 def _pairs(front: Sequence[SendVariant], max_pairs: int) -> list[tuple[SendVariant, SendVariant]]:
@@ -492,10 +497,13 @@ class Lattice:
                  powers: PowerAvail | None = None,
                  spacing_options: Sequence[SpacingOption | str] | str = DEFAULT_SPACINGS, *, horizon_s: float = 2.0,
                  max_variants: int = 8, max_pairs: int = 8, max_sends: int = 40,
-                 boost_modes: Sequence[str] = BOOST_MODES) -> None:
+                 boost_modes: Sequence[str] = BOOST_MODES, prior: PlanPrior | None = None) -> None:
         from dataclasses import replace as dc_replace
 
         self.view = view = dc_replace(eco_state, cash=float(cash))
+        #: the ``plan_prior`` hook (``behaviour.PlanPrior``): what ``RushPlan.prior`` is and so what
+        #: :func:`order_plans` sorts by under the coverage floor; None = the formula of main
+        self.prior = prior if prior is not None else DEFAULT_PRIOR
         self.powers = powers or PowerAvail()
         self.spacings = parse_spacings(spacing_options)
         self.max_sends = int(max_sends)
@@ -538,9 +546,10 @@ class Lattice:
         if not acore.FAST_PATHS:
             return Lattice(rnd, c, self.view, unlocked, self.powers, self.spacings, horizon_s=h,
                            max_variants=max_variants, max_pairs=max_pairs, max_sends=self.max_sends,
-                           boost_modes=boost_modes)
+                           boost_modes=boost_modes, prior=self.prior)
         lat = Lattice.__new__(Lattice)
         lat.view = self.view if c == self.view.cash else dc_replace(self.view, cash=c)
+        lat.prior = self.prior  # the plan_prior hook (act-behaviour): the same ordering
         lat.powers, lat.spacings, lat.max_sends = self.powers, self.spacings, self.max_sends
         lat.front, lat.by_key, lat.comps = self.front, self.by_key, self.comps
         lat.pays = self.pays
@@ -610,12 +619,13 @@ class Lattice:
                     if rel < self._boost_incl:
                         self._boost_incl = rel  # included by it
                 if common is None:
-                    score = _score(pairs, "none")
+                    prior = self.prior
+                    score = prior.score(pairs, "none")
                     common = dict(sends=tuple(v.order for v in seq), composition=tuple((v.key, c) for v, c in pairs),
                                   cost=sum(v.cost * c for v, c in pairs), eco=sum(v.eco * c for v, c in pairs),
                                   rbe=sum(v.rbe * c for v, c in pairs), tick0=view.tick,
                                   tags=frozenset().union(*(v.tags for v in comp)), score=score,
-                                  boosted=score * 1.15, comp_keys=tuple(v.key for v in comp))
+                                  boosted=prior.score(pairs, "first"), comp_keys=tuple(v.key for v in comp))
                 c = common
                 out.append(RushPlan(
                     sends=c["sends"], purchase_ticks=d.purchase_ticks, wave_starts=d.wave_starts,
@@ -658,7 +668,7 @@ class Lattice:
                     composition=tuple((v.key, c) for v, c in pairs), spacing=sp.name, boost=mode,
                     fraction=float(frac), level=level + sp_i,  # spacing variants: one level finer than all-out
                     cost=sum(v.cost * c for v, c in pairs), eco=sum(v.eco * c for v, c in pairs),
-                    rbe=sum(v.rbe * c for v, c in pairs), prior=_score(pairs, mode), tick0=view.tick,
+                    rbe=sum(v.rbe * c for v, c in pairs), prior=self.prior.score(pairs, mode), tick0=view.tick,
                     family=(tuple(v.key for v in comp), shares, sp.name, mode),
                     tags=frozenset().union(*(v.tags for v in comp))))
         return out
@@ -762,7 +772,7 @@ class Lattice:
         # bisection on the arrival tick, the start after the last pop): earlier pops are left out.
         arrive = v.tick + v.latency_ticks
         return (id(self.comps), grid, v.latency_ticks, tuple(p - v.tick for p in v.queue_pops if p >= arrive),
-                self.spacings, tuple(self.modes), self.max_sends, memo_key)
+                self.spacings, tuple(self.modes), self.max_sends, self.prior, memo_key)
 
     def _end_rel(self) -> int:
         """The dispatch window's end relative to the tick (``dispatch``'s ``end``: the last payout + 1)."""

@@ -39,7 +39,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Sequence
 
 from bloonsim.decision.actions import (Actuation, Arbitration, Candidates, CollectAction, FixAction, FixNeed, GateRef,
-                                       HoldAction, KillOrder, PriorityArbiter, ReactionAction, SendPlanAction)
+                                       HoldAction, KillOrder, ReactionAction, SendPlanAction)
 from bloonsim.decision.config import SearchConfig
 from bloonsim.decision.lines import LineMixin
 from bloonsim.match.actions import PlaceTower, UpgradeTower
@@ -104,12 +104,22 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
     rng_samples: int = 1
 
     def __init__(self, scfg: SearchConfig | None = None, *, gd: "GameData | None" = None, executor: Any = None,
-                 name: str | None = None, fork_executor: Any = None, log_sink: Any = None) -> None:
+                 name: str | None = None, fork_executor: Any = None, log_sink: Any = None,
+                 behaviour: Any = None) -> None:
         from bloonsim.decision.arena import strategy_config
+        from bloonsim.decision.behaviour import Behaviour, apply_behaviour, behaviour_for
 
-        self.scfg = scfg or SearchConfig()
+        scfg = scfg or SearchConfig()
+        #: the versioned behaviour (decision/behaviour.py; ``SearchConfig.behaviour`` + the alias / ``b:`` overrides,
+        #: or the ``Behaviour`` given by the ``Decider``): the hooks and the parameters the spend decision, the
+        #: finders' orderings, the reaction prices, the eco choice and the placements read; its ``hash`` is stamped
+        #: in every decision / fork record
+        self.behaviour = behaviour if isinstance(behaviour, Behaviour) else behaviour_for(scfg)
+        self.scfg = apply_behaviour(scfg, self.behaviour)  # the alias fields read the behaviour's values
         base = replace(strategy_config(self.scfg.base), rushes=(), rush_schedule=())  # no scripted rushes
-        super().__init__(base, gd=gd, name=name or f"search:{self.scfg.name}")
+        suffix = f"@{self.scfg.behaviour}" if self.scfg.behaviour != "default" else ""
+        super().__init__(base, gd=gd, name=name or f"search:{self.scfg.name}{suffix}", book=self.behaviour.book())
+        self.rng_samples = int(self.scfg.rng_samples)
         self._executor = executor
         #: the decision / fork log (decision/declog.py): a ``LogSink`` set before ``reset`` (``eval.players.Recorder``
         #: with ``EvalConfig.log_dir``, the replay tool) makes ``reset`` build the :class:`.declog.DecisionLogger`
@@ -149,8 +159,9 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             from bloonsim.decision.planner import Planner
 
             self.line_planner = Planner(fallback=self.scfg.base)
-        #: the spend decision's arbiter over the candidate list (decision/actions.py; v1: today's seven rungs)
-        self.arbiter: Any = PriorityArbiter()
+        #: the spend decision's arbiter over the candidate list (decision/actions.py; the behaviour's
+        #: ``arbiter.kind``; v1 ``priority``: today's seven rungs)
+        self.arbiter: Any = self.behaviour.arbiter()
         self._init_search_state()
 
     # ------------------------------------------------------------------ lifecycle
@@ -293,7 +304,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
             self.log = DecisionLogger(self.log_sink, self.scfg, priors=self.priors, match_id=self.log_match_id,
                                       seed=self.log_seed, position=self.log_position,
-                                      sample_every=self.log_sample_every, gd=gd)
+                                      sample_every=self.log_sample_every, gd=gd, behaviour=self.behaviour)
             if self.log_versions:
                 self.log.versions.update(self.log_versions)
             self.log.begin(info, self)
@@ -365,8 +376,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 warm_caches(belief, gd)
                 lattice_for_state(belief, obs.player, gd, cash=float(obs.me.cash or 0.0),
                                   income=float(obs.me.income or 0.0), spacing_options=self.scfg.kill_finder_spacings,
-                                  horizon_s=self.scfg.kill_horizon_s,
-                                  max_pairs=self.scfg.kill_finder_pairs).plans(self.scfg.kill_finder_plans)
+                                  horizon_s=self.scfg.kill_horizon_s, max_pairs=self.scfg.kill_finder_pairs,
+                                  prior=self.behaviour.plan_prior).plans(self.scfg.kill_finder_plans)
             except Exception as e:  # noqa: BLE001 - a cache warm-up never stops the match
                 self._note(f"warm_up: {type(e).__name__}: {e}")
 
@@ -476,6 +487,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             except Exception as e:  # noqa: BLE001 - robustness: no reserve rather than no player
                 self._note(f"tick {obs.tick}: checkpoints failed: {type(e).__name__}: {e}")
         out = self._spend(obs, react, react_costs)  # the one purchase path
+        out.extend(self._book_targeting_pending(obs))  # the book picks' targeting modes (behaviour switch; no cash)
         self._pending.extend(out)
         log = self._spend_log
         log.extend((obs.tick, float(p.cost), p.kind) for p in out if p.cost > 0)
@@ -802,10 +814,13 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         light note of every query goes to :attr:`queries` (reporting; the fork records are the result's)."""
         from bloonsim.decision.queries import GATE_KINDS, Budget, Query, QuerySpec
 
+        if kind == "LATTICE" and "prior" not in params:
+            params = {**params, "prior": self.behaviour.plan_prior}  # the plan_prior hook orders every lattice
         spec = QuerySpec(kind, {**params, "applies_at": applies_at}, budget or Budget(),
                          rng_samples=int(self.rng_samples) if kind in GATE_KINDS else 1, anytime=anytime,
                          query_id=f"{kind}@{int(tick)}")
-        q = Query.run(state, spec, executor=self._forks, should_stop=self.should_stop, gd=self._gd_())
+        q = Query.run(state, spec, executor=self._forks, should_stop=self.should_stop, gd=self._gd_(),
+                      behaviour=self.behaviour)
         if len(self.queries) < self.scfg.kill_trace_max:
             self.queries.append({"tick": int(tick), **q.note()})
         return q
@@ -1236,7 +1251,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         cfg = self.scfg
         kinds = {k.strip() for k in cfg.react_kinds.split(",") if k.strip()}
         rc = ReactionConfig.from_script(
-            self.cfg, live_policy=True,  # bounds.json power_policy: power scarcity, eco stream in the forks
+            self.cfg, live_policy=True,  # the behaviour's power_policy (scarcity, eco stream in the forks) and prices
+            behaviour=self.behaviour,
             delay_ticks=int(round(cfg.react_delay_s / self._dt())), min_rbe=float(cfg.react_min_rbe),
             window_s=float(cfg.react_window_s), on_leak=bool(cfg.react_on_leak), powers="powers" in kinds,
             sell_buy="sell_buy" in kinds, buys="buys" in kinds, targeting="targeting" in kinds,
@@ -1411,12 +1427,11 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
 
     # ------------------------------------------------------------------ spending rules (DIAG_BR fixes 5 / 6)
     def _spend_policy(self, key: str) -> int:
-        """A spending-policy value: the ``SearchConfig`` field, None = ``decision/bounds.json`` ``spend_policy``."""
+        """A spending-policy value: the ``SearchConfig`` field (an alias of the behaviour's ``spend.<key>``, filled
+        at construction), None = the behaviour's value (formerly ``decision/bounds.json`` ``spend_policy``)."""
         v = getattr(self.scfg, key)
         if v is None or v == "":
-            from bloonsim.decision.bounds import load_bounds
-
-            v = load_bounds().get("spend_policy", {}).get(key, 0)
+            v = self.behaviour.get(f"spend.{key}", 0)
         return int(v)
 
     def _opp_estimate(self, opp_cash: float) -> tuple[float, float]:
@@ -1612,7 +1627,10 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         judge reads the same table."""
         from bloonsim.decision.bounds import vuln_tolerance
 
-        return vuln_tolerance(self.scfg, int(obs.round), int(obs.me.lives or 0))
+        cfg = self.scfg
+        if cfg.leak_tolerance_lives is None:  # the behaviour's table (the default behaviour's = bounds.tolerance_table)
+            cfg = replace(cfg, leak_tolerance_lives=str(self.behaviour.get("leak_tolerance.lives", "")))
+        return vuln_tolerance(cfg, int(obs.round), int(obs.me.lives or 0))
 
     def _field_plan(self, belief: Any, me: int, event: Any) -> tuple[Any, float]:
         """The rush on the field as a plan of the vulnerability finder: no further send (the waves seen are in the
@@ -1675,7 +1693,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             opponent=True, me=me, cash=opp_cash, income=cp.income_hi, belief=self.model,
             spacing_options=cfg.vuln_spacings, max_plans=cfg.vuln_plans, max_variants=cfg.vuln_variants,
             max_pairs=cfg.vuln_pairs, horizon_s=cfg.threat_horizon_s, boost=boost_mode(cfg),
-            minimal=True), tick=obs.tick).answer.plans  # the single MOAB / BFB / ZOMG plans always (DIAG_BR fix 8)
+            minimal=True, cheap=int(self.behaviour.get("lattice_policy.cheap_kills", 4))),
+            tick=obs.tick).answer.plans  # the single MOAB / BFB / ZOMG plans always (DIAG_BR fix 8)
         cands = self._defence_candidates(obs, belief)
         tol = self._tolerance(obs)  # the leak table (bounds.json unless SearchConfig.leak_tolerance_lives is set)
         if survive:
@@ -2020,7 +2039,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         cfg = self.scfg
         lat = lattice_for_state(belief, obs.player, self._gd_(), cash=cash, income=float(obs.me.income or 0.0),
                                 spacing_options=cfg.kill_finder_spacings, horizon_s=cfg.kill_horizon_s,
-                                max_pairs=cfg.kill_finder_pairs)
+                                max_pairs=cfg.kill_finder_pairs, prior=self.behaviour.plan_prior)
         bb = self.cfg.power_names.bloon_boost
         key = (int(obs.round), log_bucket(cash, 1.05), log_bucket(float(obs.me.income or 0.0), 1.05),
                powers_key(obs.me.powers, self.scfg.verdict_ready_slack_s, only_ready=(bb,)))
@@ -2035,7 +2054,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         (``verdicts.order_threats``: the dataset's ``p_rush`` when ``self.priors`` is set, else cost)."""
         from bloonsim.decision.bounds import boost_mode, live_cash
         from bloonsim.decision.rushes import lattice_for_state
-        from bloonsim.decision.verdicts import log_bucket, order_threats
+        from bloonsim.decision.verdicts import log_bucket
         from bloonsim.decision.vulnfinder import power_avail_from_belief
 
         cfg = self.scfg
@@ -2046,7 +2065,8 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         pw = power_avail_from_belief(self.model, int(belief.tick), boost_mode(cfg))
         lat = lattice_for_state(belief, 1 - me, gd, cash=ocash, income=oinc, powers=pw,
                                 spacing_options=cfg.vuln_spacings, max_variants=cfg.vuln_variants,
-                                max_pairs=cfg.vuln_pairs, horizon_s=cfg.threat_horizon_s)
+                                max_pairs=cfg.vuln_pairs, horizon_s=cfg.threat_horizon_s,
+                                prior=self.behaviour.plan_prior)
         ready = None if pw is None or pw.bloon_boost_ready_in is None else pw.bloon_boost_ready_in <= 0.0
         key = (int(obs.round), log_bucket(ocash, 1.05), log_bucket(oinc, 1.05), ready)
         cur = self._vc_lists.get("threat")
@@ -2060,14 +2080,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
             have = {p.key for p in plans}
             extra = list(lat.minimal_plans())
             if hasattr(lat, "cheap_plans"):
-                from bloonsim.decision.bounds import load_bounds
-
-                extra += lat.cheap_plans(int((load_bounds().get("lattice_policy") or {}).get("cheap_kills", 4)))
+                extra += lat.cheap_plans(int(self.behaviour.get("lattice_policy.cheap_kills", 4)))
             for p in extra:
                 if p.key not in have:
                     have.add(p.key)
                     plans.append(p)
-            cur = (key, order_threats(plans, gd, p_rush))
+            cur = (key, self.behaviour.hooks.threat_prior(plans, gd, p_rush))  # default: order_threats
             self._vc_lists["threat"] = cur
         return lat, cur[1]
 
@@ -2528,7 +2546,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 spot = self.planner.choose(tower, "coverage", rng, occupied, self._blacklist.get(tower, []))
                 if spot is not None:
                     add((PlaceTower(tower, spot[0], spot[1]),), f"new:{tower[:8]}")
-        out.sort(key=lambda c: (c.cost, c.label))
+        out = self.behaviour.hooks.fix_rank(out)  # default: (cost, label)
         plan = [c for c in out if c.kind == "plan"]
         extra = [c for c in out if c.kind != "plan"]
         keep = plan[: cfg.fix_max_plan_steps] + extra
