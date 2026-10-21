@@ -130,15 +130,17 @@ and fork logs", "Queries", "Behaviour", "One Decider for harness and live", "Har
   in-process; B3 boards + park r22; DESIGN "As of act-fast"). Decision without think 0.12-0.18 ms p50 (target <= 5:
   met, 30x margin). Anytime step on 8 workers 32-103 ms p50 (target <= 100: met on three of four boards; `farms`
   103.3 ms in the quiet rerun and 102.5 ms re-measured alone on an idle machine after the merge, commit 3d94dbb: a
-  real 2.5 % miss on that board, not load; it was 104.6 ms before the wave). **Not met as written for `farms`; user
-  decision pending** (coordinator proposal: accept at 2.5 % over on one board, the same levers as the think overhead
-  below close it). Think Python overhead 9-27 ms p50 on 8 workers and 6-20 ms in-process (the scoping doc's
+  real 2.5 % miss on that board, not load; it was 104.6 ms before the wave). The `farms` board is the round-10 park
+  position of `tests/decision/test_vulnfinder.py` with four Banana Farms added on our side, powers used up and cash
+  0: the heaviest of the four because the opponent's rush lattice against a farm-heavy board is the largest, not a
+  late-game board. **Not met as written for `farms`; user decision 2026-10-21: noted and accepted** ("note it and
+  accept it"); the same levers as the think overhead below close it. Think Python overhead 9-27 ms p50 on 8 workers and 6-20 ms in-process (the scoping doc's
   <= 8 ms: met only on park r22 in-process; unchanged by the wave within noise, an A/B with the act-fast paths off
   gave the same figures). The caches landed (derived lattice, cross-decision plan cache, catalogue, shared
   signatures, one belief per cycle) but the kill lattice of an ecoing player never hits its cache and the finders'
   set-up plus the pool round trip dominate; `base_sends` still 16-19 per think (every forker ships its own base).
-  **Coordinator proposal: accept as is for G2; user decision pending** (the think target is the scoping doc's,
-  not the plan's done-when; the farms anytime step above is the plan's). The levers are a worker-side base recipe in
+  **Accepted with the farms item above (user decision 2026-10-21)**; the think target is the scoping doc's, not the
+  plan's done-when. The levers are a worker-side base recipe in
   `forkpool` and a C++ `enumerate_sends` (G3 live-budget item), and fewer thinks per decision (G4 stage 2), measured
   again there.
 - **Batch forker.** `match/forks.py` (`run_forks`, `KillSpec` / `VulnSpec`, phases per unit on an event-loop
