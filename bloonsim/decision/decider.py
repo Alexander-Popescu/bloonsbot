@@ -5,10 +5,11 @@ for harness and live").
 :class:`Decider` ``(behaviour, compute, opponent_model, executor, log_sink)`` is the one description of a decision
 player, immutable for a match:
 
-* ``behaviour``: what decides given the verdicts. The versioned parameter object of branch ``act-behaviour``; opaque
-  here (any object with a ``hash`` attribute, None allowed), so the merge is a type annotation. Until it lands the
-  behaviour hash of the records is ``declog.behaviour_hash`` (the ``SearchConfig`` behaviour fields plus the policy
-  blocks of ``bounds.json``);
+* ``behaviour``: what decides given the verdicts: the :class:`~bloonsim.decision.behaviour.Behaviour` of branch
+  ``act-behaviour`` (DESIGN "Behaviour"). ``None`` resolves to ``behaviour_for(compute)`` (the file named by
+  ``SearchConfig.behaviour`` with the config's alias / ``b:`` overrides), a name or path to that file (``compute``
+  then names it too), a ``Behaviour`` is used as is; any other object with a ``hash`` is kept opaque (tests). The
+  player is built with it and its ``hash`` is the records' ``behaviour_hash``;
 * ``compute``: the budgets, periods and caps, i.e. the :class:`~bloonsim.decision.config.SearchConfig`
   (``preset("default,kill_finder_forks=8")``);
 * ``opponent_model`` (:class:`OpponentModel`): the cash-bound preset of ``decision/bounds.json``
@@ -111,9 +112,19 @@ class Decider:
     name: str | None = None
 
     def __post_init__(self) -> None:
+        from bloonsim.decision.behaviour import Behaviour, behaviour_for
+
         cb = self.opponent_model.cash_bound
         if cb and cb != self.compute.cash_bound:  # the opponent model names the cash preset the finders plan with
             object.__setattr__(self, "compute", replace(self.compute, cash_bound=str(cb)))
+        b = self.behaviour
+        if b is None or isinstance(b, str):  # resolve: the compute names the file, the aliases overlay it
+            if isinstance(b, str) and b != self.compute.behaviour:
+                object.__setattr__(self, "compute", replace(self.compute, behaviour=b))
+            object.__setattr__(self, "behaviour", behaviour_for(self.compute))
+        elif isinstance(b, Behaviour) and self.compute.behaviour == "default" and b.name != "default" \
+                and "+" not in b.name:  # a loaded file given as the object: the compute names it too
+            object.__setattr__(self, "compute", replace(self.compute, behaviour=b.name))
 
     # ---- the one factory ----
     @classmethod
@@ -138,7 +149,7 @@ class Decider:
     @cached_property
     def hashes(self) -> dict[str, str]:
         """The version stamps of every record this Decider's player writes: ``behaviour_hash`` (the behaviour's
-        own ``hash`` when it has one, else ``declog.behaviour_hash(compute)``), ``compute_hash``,
+        own ``hash``; ``declog.behaviour_hash(compute)`` only for an opaque object without one), ``compute_hash``,
         ``opponent_model_hash`` (as ``declog.versions`` computes them) and ``decider_hash`` (sha over the three)."""
         from bloonsim.decision.declog import behaviour_hash, compute_hash, opponent_model_hash, sha
 
@@ -165,15 +176,17 @@ class Decider:
         ``log_sink``: this match's sink (None = the Decider's); ``match_id`` / ``seed`` / ``position`` /
         ``sample_every``: the log's ids (``declog.DecisionLogger``). The player carries the Decider as ``decider``
         and its hashes as ``log_versions`` (merged into every record's ``versions`` at ``reset``)."""
+        from bloonsim.decision.behaviour import Behaviour
         from bloonsim.decision.player import SearchPlayer
 
         forks = fork_executor if fork_executor is not None else self.executor.resolve(gd, self.compute)
         sp = SearchPlayer(self.compute, gd=gd, name=self.name, fork_executor=forks,
-                          log_sink=log_sink if log_sink is not None else self.log_sink)
+                          log_sink=log_sink if log_sink is not None else self.log_sink,
+                          behaviour=self.behaviour if isinstance(self.behaviour, Behaviour) else None)
         sp.decider = self
         sp.priors = self.opponent_model.priors
-        if self.behaviour is not None:
-            sp.behaviour = self.behaviour
+        if self.behaviour is not None and not isinstance(self.behaviour, Behaviour):
+            sp.behaviour = self.behaviour  # an opaque stand-in (tests): stamped, not consulted
         sp.log_versions = dict(self.hashes)
         sp.log_match_id = match_id
         sp.log_seed = seed

@@ -409,9 +409,9 @@ _JUDGE_KW = ("belief", "max_forks", "max_plans", "tolerance_frac", "sim_s", "per
              "default_armed", "tolerance_fn", "boost", "start_offsets")
 _SCHED_KW = ("horizon_rounds", "next_round_in", "evaluate", "max_checkpoints", "rushes_per_checkpoint",
              "tolerance_frac", "sim_s", "cash_model")
-_LATTICE_KW = ("cash", "income", "powers", "spacing_options", "max_variants", "max_pairs", "horizon_s")
+_LATTICE_KW = ("cash", "income", "powers", "spacing_options", "max_variants", "max_pairs", "horizon_s", "prior")
 _OPP_KW = ("cash", "income", "belief", "spacing_options", "max_plans", "max_variants", "max_pairs", "horizon_s",
-           "boost", "minimal", "cheap")
+           "boost", "minimal", "cheap", "prior")
 
 
 class Query:

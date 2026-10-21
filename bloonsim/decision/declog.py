@@ -148,8 +148,9 @@ def git_ref(ref: str, *, short: bool = False) -> str:
 
 
 def behaviour_hash(scfg: Any) -> str:
-    """Placeholder behaviour hash: the behaviour fields of the ``SearchConfig`` + the policy blocks of
-    ``bounds.json`` (``act-behaviour`` replaces it with the behaviour file's hash)."""
+    """Placeholder behaviour hash for a bare ``SearchConfig`` (no :class:`~bloonsim.decision.behaviour.Behaviour`
+    at hand): the behaviour fields of the config + the policy blocks ``bounds.load_bounds`` serves (the default
+    behaviour's). A player stamps its real ``Behaviour.hash`` (:func:`versions` with ``behaviour=``)."""
     from bloonsim.decision.bounds import load_bounds
 
     b = load_bounds()
@@ -187,13 +188,16 @@ def engine_stamp() -> dict[str, Any]:
 _VERSIONS: dict[tuple, dict[str, Any]] = {}
 
 
-def versions(scfg: Any, priors: Any = None) -> dict[str, Any]:
-    """The version group of every record for a player configuration (cached per ``(compute hash, priors id)``)."""
+def versions(scfg: Any, priors: Any = None, behaviour: Any = None) -> dict[str, Any]:
+    """The version group of every record for a player configuration (cached per ``(compute hash, priors id,
+    behaviour hash)``). ``behaviour``: the player's :class:`~bloonsim.decision.behaviour.Behaviour`, whose ``hash``
+    is the ``behaviour_hash``; None (a bare config) keeps the placeholder :func:`behaviour_hash`."""
     ch = compute_hash(scfg)
-    key = (ch, id(priors) if priors is not None else None)
+    bh = getattr(behaviour, "hash", None) if behaviour is not None else None
+    key = (ch, id(priors) if priors is not None else None, bh)
     v = _VERSIONS.get(key)
     if v is None:
-        v = {"behaviour_hash": behaviour_hash(scfg), "compute_hash": ch,
+        v = {"behaviour_hash": str(bh) if bh else behaviour_hash(scfg), "compute_hash": ch,
              "opponent_model_hash": opponent_model_hash(priors), "engine": engine_stamp(),
              "code_commit": git_ref("HEAD", short=True), "schema": SCHEMA}
         _VERSIONS[key] = v
@@ -601,11 +605,12 @@ class DecisionLogger:
 
     def __init__(self, sink: LogSink, scfg: Any, *, priors: Any = None, match_id: str | None = None,
                  seed: int | None = None, position: PositionRecord | None = None, sample_every: int = 0,
-                 gd: Any = None) -> None:
+                 gd: Any = None, behaviour: Any = None) -> None:
         self.sink = sink
         self.scfg = scfg
         self.gd = gd
-        self.versions = versions(scfg, priors)
+        self.behaviour = behaviour
+        self.versions = versions(scfg, priors, behaviour)
         self.match_id = match_id
         self.seed = seed
         self.position = position

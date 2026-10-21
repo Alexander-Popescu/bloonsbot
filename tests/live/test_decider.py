@@ -225,10 +225,18 @@ def test_build_inner_and_make_search_player_use_the_decider(gd):
     assert isinstance(sp, SearchPlayer) and isinstance(sp.decider, Decider)
     assert sp.scfg == preset("default,kill_finder_forks=8") and sp._forks is None  # resolved at reset, as before
     assert sp.name == "search:default" and sp.priors is None
-    v = versions(sp.scfg)
-    assert sp.log_versions["behaviour_hash"] == v["behaviour_hash"]
+    # act-behaviour: the Decider resolves the real Behaviour (SearchConfig.behaviour, "default") and stamps its hash
+    from bloonsim.decision.behaviour import Behaviour, load_behaviour
+
+    assert isinstance(sp.decider.behaviour, Behaviour) and sp.behaviour is sp.decider.behaviour
+    v = versions(sp.scfg, behaviour=sp.behaviour)
+    assert sp.log_versions["behaviour_hash"] == v["behaviour_hash"] == load_behaviour("default").hash
     assert sp.log_versions["compute_hash"] == v["compute_hash"]
     assert sp.log_versions["opponent_model_hash"] == v["opponent_model_hash"]
+    alt = Decider.from_preset("default", behaviour="test_alt").build(gd)
+    assert alt.behaviour.name == "test_alt" and alt.decider.compute.behaviour == "test_alt"
+    assert alt.log_versions["behaviour_hash"] == load_behaviour("test_alt").hash != v["behaviour_hash"]
+    assert Decider.from_preset("default,behaviour=test_alt").hashes == alt.decider.hashes
     # the opponent model names the cash preset; the opaque behaviour's hash replaces the placeholder
     d = Decider(behaviour=SimpleNamespace(hash="beh0123456789abcd", name="x"), compute=preset("default"),
                 opponent_model=OpponentModel(cash_bound="worst_case"), executor=Executor(workers=0))
@@ -238,6 +246,7 @@ def test_build_inner_and_make_search_player_use_the_decider(gd):
     assert p2.behaviour is d.behaviour and p2.scfg.cash_bound == "worst_case"
     assert type(p2._forks).__name__ == "InProcessExecutor"
     assert Decider(compute=preset("default")).hashes["behaviour_hash"] == v["behaviour_hash"]
+    assert Decider(compute=preset("default")).behaviour is load_behaviour("default")
     assert d.describe()["executor"] == {"kind": "inproc", "workers": 0} and d.describe()["behaviour"] == "x"
     # from_preset carries overrides and the given pool object
     pool = SimpleNamespace(workers=3)

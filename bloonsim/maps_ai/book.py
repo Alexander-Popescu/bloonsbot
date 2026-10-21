@@ -224,6 +224,30 @@ def assign_refs(book: Mapping[str, Any], map_name: str, side: str, build: Sequen
     return out
 
 
+def assign_targeting(book: Mapping[str, Any], map_name: str, side: str, build: Sequence[Any]) -> dict[str, str]:
+    """ref -> targeting mode of the book's simulated picks (``book_sim.json`` ``simscore.picks[map][side]``, each
+    pick ``{"ref", "tower", "spot", "targeting", ...}`` in build order): the k-th place step of a tower type (the
+    counting of :func:`assign_refs`) gets the k-th pick of that type. Empty for a book without picks (``book.json``)
+    or a map / side it did not simulate. Read by the decision player when its behaviour says ``spot_rank.targeting``
+    (branch ``act-behaviour``; FEATURE_QUEUE §5 "a player applying the stored targeting mode")."""
+    picks = ((book.get("simscore") or {}).get("picks") or {}).get(map_name, {}).get(side) or ()
+    by_tower: dict[str, list[str]] = {}
+    for p in picks:
+        by_tower.setdefault(str(p.get("tower")), []).append(str(p.get("targeting") or ""))
+    count: dict[str, int] = {}
+    out: dict[str, str] = {}
+    for s in build:
+        if _get(s, "kind") != "place" or _get(s, "position") is not None:
+            continue
+        tower = _get(s, "tower")
+        k = count.get(tower, 0)
+        count[tower] = k + 1
+        modes = by_tower.get(tower, [])
+        if k < len(modes) and modes[k]:
+            out[_get(s, "ref")] = modes[k]
+    return out
+
+
 def validate_book(gd: "GameData", book: Mapping[str, Any]) -> list[str]:
     """Problems (empty = valid): unknown maps/towers, and every spot through ``engine.placement.can_place`` with
     all earlier spots of its side standing (mask, side bounds and own-tower overlap)."""

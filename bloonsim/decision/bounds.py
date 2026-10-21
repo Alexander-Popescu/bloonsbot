@@ -49,8 +49,13 @@ Every :class:`CashEstimate` carries the preset that produced it. Presets live in
 ``bank_frac`` (:data:`FITTED`) from the real-match priors (``bloonsim.trace.dataset_tables.OpponentPriors``), and ``python -m bloonsim.decision.bounds fit``
 writes them into ``bounds.json`` (the fit procedure is in DESIGN section 9).
 
-The leak tolerance (lives a rush may take at a round before a checkpoint counts as broken) is in the same file:
-:func:`leak_tolerance`, read by the planner's judge and the live vulnerability finder alike.
+The leak tolerance (lives a rush may take at a round before a checkpoint counts as broken) is **ours**, not the
+opponent's: since branch ``act-behaviour`` it lives in the behaviour file (``decision/behaviours/default.json``
+``leak_tolerance``, :mod:`bloonsim.decision.behaviour`) with the other policy blocks that used to be in
+``bounds.json`` (``spend_policy``, ``power_policy``, ``lattice_policy``). :func:`load_bounds` keeps serving those four
+keys from the default behaviour, so :func:`leak_tolerance` / :func:`tolerance_table` (the planner's judge, the live
+vulnerability finder) read as before; a non-default behaviour reaches the live player through the
+``SearchConfig.leak_tolerance_lives`` alias, not through this module.
 
 Decision code: reads only the belief (built from the Observation).
 """
@@ -85,12 +90,20 @@ _LOADED: list[tuple[str, dict[str, Any]]] = []  # (path, data): loaded once per 
 
 
 def load_bounds(path: str | Path | None = None) -> dict[str, Any]:
-    """The parsed ``bounds.json`` (cached per path)."""
+    """The parsed ``bounds.json`` (cached per path) plus, for compatibility, the policy blocks that moved to the
+    default behaviour (``behaviour.POLICY_BLOCKS``: ``leak_tolerance``, ``spend_policy``, ``power_policy``,
+    ``lattice_policy``) when the file no longer has them."""
     p = str(Path(path) if path is not None else BOUNDS_PATH)
     for k, d in _LOADED:
         if k == p:
             return d
     d = json.loads(Path(p).read_text(encoding="utf-8"))
+    from bloonsim.decision.behaviour import POLICY_BLOCKS, load_behaviour
+
+    if any(k not in d for k in POLICY_BLOCKS):
+        blocks = load_behaviour("default").policy_blocks()
+        for k in POLICY_BLOCKS:
+            d.setdefault(k, blocks[k])
     _LOADED.append((p, d))
     return d
 
@@ -429,6 +442,7 @@ def boost_mode(cfg: Any) -> str:
 # ------------------------------------------------------------------------------------------------------------------
 
 def tolerance_table(path: str | Path | None = None) -> dict[str, Any]:
+    """The default behaviour's ``leak_tolerance`` block (``lives`` table, ``max``), through :func:`load_bounds`."""
     return dict(load_bounds(path)["leak_tolerance"])
 
 

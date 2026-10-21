@@ -1,9 +1,24 @@
 """SearchPlayer tunables and presets.
 
-Every number here is a decision-layer tuning parameter (work budgets, margins, horizons), not game behaviour; game
-numbers come from ``GameData``. Work budgets are counted in fork rollouts and simulated ticks, never in wall time,
-so a decision depends only on the state and the configuration (reproducible); the wall-clock latency of a think on
-the worker pool is measured by :mod:`bloonsim.decision.latency`.
+Every number here is a decision-layer parameter, not game behaviour; game numbers come from ``GameData``. Two classes
+(``docs/ACTION_SPACE_SCOPING_2026-10-19.md`` §1.3; branch ``act-behaviour``):
+
+* **compute**: work budgets, periods, caps, horizons, the fork executor, the vote size (``rng_samples``), the trace
+  caps. Calibrated, never learned. Work budgets are counted in fork rollouts and simulated ticks, never in wall
+  time, so a decision depends only on the state and the configuration (reproducible); the wall-clock latency of a
+  think on the worker pool is measured by :mod:`bloonsim.decision.latency`.
+* **behaviour**: what to do given the verdicts (the spend arbitration scalars ``kill_save_payouts`` /
+  ``kill_curve_plans`` / ``fix_*`` / ``defence_order_s`` / ``kill_order_s`` / ``kill_pending_reserve``, the early
+  defence and counter-rush rules, ``kill_defender_delay_q``, the ``react_*`` gates and trigger, the leak tolerance
+  table). These fields are **pass-through aliases** of the behaviour file ``decision/behaviours/<behaviour>.json``
+  (:mod:`bloonsim.decision.behaviour`, ``ALIASES``): the player loads ``behaviour`` and overlays every alias field
+  whose value differs from the dataclass default (so ``preset("default,kill_save_payouts=0")`` and ``--ablate``
+  keep working), and reads the result back into these fields. The behaviour is the learnable, versioned part; its
+  hash is stamped in every decision record. ``preset("default,b:plan_prior.speed_w=0.5")`` overrides a behaviour
+  parameter that has no alias.
+
+The opponent model (``decision/bounds.json`` presets + fit) and the exact semantics (engine, verdict rules, gates) are
+neither.
 """
 
 from __future__ import annotations
@@ -17,6 +32,12 @@ class SearchConfig:
     #: the strategy whose build order and eco policy are the line (the prior of the spend decision; its scheduled
     #: rushes are never played: kills are the kill finder's)
     base: str = "meta"
+    #: the behaviour file (``decision/behaviours/<name>.json``, or a path; :mod:`bloonsim.decision.behaviour`): the
+    #: versioned parameter vector of the behaviour-class fields below and of the hooks (plan prior, reaction prices,
+    #: eco choice, placement ...). "default" = today's decisions exactly
+    behaviour: str = "default"
+    #: ``preset("default,b:<param>=<value>")`` overrides of behaviour parameters without an alias field
+    behaviour_overrides: tuple[tuple[str, str], ...] = ()
     #: think results are applied this many ticks after the think started (virtual latency of the async search)
     latency_ticks: int = 30
     #: forks remove the towers of the field not under test (2.4x faster forks, measured; see executor.Rollout.strip).
@@ -202,6 +223,10 @@ class SearchConfig:
     #: each think keeps its own kill_finder_* / vuln_* budget; the fix search counts forks only)
     fork_cycle_forks: int = 0
     fork_cycle_ticks: int = 0
+    #: the vote size of the gate verdicts (``queries.QuerySpec.rng_samples``; DESIGN.md "Queries", "Verdict flip
+    #: rate"): 1 = the reference fork only; K > 1 = the reference plus K - 1 RNG redraws, voted (compute: more forks,
+    #: a stricter verdict; the ``pool`` preset sets 5 per the coordinator's decision of 2026-10-19)
+    rng_samples: int = 1
 
     # ---- rush events (DESIGN.md "Rush events and reaction cadence") ----
     #: which waves seen on our track (``Observation.own_field_sends`` entries flagged new) start the thinks at once
@@ -278,7 +303,8 @@ PRESETS: dict[str, SearchConfig] = {
     "fast": SearchConfig(name="fast", strip_other=True),
     #: the default with the decision rules before 2026-10-19 (worst-case cash, 10 % lives tolerance): comparisons
     "worst_case": SearchConfig(name="worst_case", cash_bound="worst_case", leak_tolerance_lives=""),
-    "pool": SearchConfig(name="pool", fork_workers=15),  # the finders' forks on 15 spawn workers
+    #: the finders' forks on 15 spawn workers, the gate verdicts voted over 5 RNG samples
+    "pool": SearchConfig(name="pool", fork_workers=15, rng_samples=5),
     "planner": SearchConfig(name="planner", planner=True, checkpoint_reserve=True),
     #: the verdict cache and the anytime loop on (decision/verdicts.py): a kill and a threat verdict every tick
     "anytime": SearchConfig(name="anytime", verdict_cache=True),
@@ -306,12 +332,18 @@ def leak_tolerance(table: str | None, round_: int) -> int:
 
 
 def preset(name: str) -> SearchConfig:
-    """A named preset; ``name`` may carry overrides: ``"default,kill_save_payouts=3,attack=0"``."""
+    """A named preset; ``name`` may carry overrides: ``"default,kill_save_payouts=3,attack=0"``; a ``b:`` key
+    overrides a behaviour parameter (``"default,b:plan_prior.speed_w=0.5"``; :mod:`.behaviour`)."""
     parts = name.split(",")
     base = PRESETS[parts[0] or "default"]
     kw: dict[str, object] = {}
+    bo: list[tuple[str, str]] = list(base.behaviour_overrides)
     for p in parts[1:]:
         k, v = p.split("=", 1)
+        if k.startswith("b:"):
+            bo.append((k[2:], v))
+            kw["behaviour_overrides"] = tuple(bo)
+            continue
         cur = getattr(base, k)
         if isinstance(cur, bool):
             kw[k] = v.lower() in ("1", "true", "yes", "on")
