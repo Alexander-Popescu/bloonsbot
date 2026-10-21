@@ -7,17 +7,24 @@ Usage (from the worktree root, through tools/venv_run.py):
                     [--period 4,8] [--delay 0,12] [--no-phase] [--latency 0,0] [--adjudicate lives|draw]
                     [--check-fraction 0] [--kill-window 60] [--json out.json] [--md out.md] [--title T]
                     [--ablate key=value[,key=value]] [--visibility memory|hidden|full]
+                    [--behaviour NAME] [--log-dir DIR]
 
 --visibility: what both players' Observations show (default memory: the live bot's memory feed, the opponent's
 cash / income / send queue exact; hidden = the screen view of the results before 2026-10-19). Stamped in the
 summary (config.visibility).
 
 --ablate (decision-player bots): every game is played twice on identical draws, by the bot and by the bot with
-the SearchConfig overrides (belief=ledger, kill_finder=0, checkpoint_reserve=1, ...); the SPRT decides on the pairs.
+the SearchConfig overrides (belief=ledger, kill_finder=0, checkpoint_reserve=1, ...) or behaviour parameter
+overrides (b:spend.kill_save_payouts=0; an alias field name after b: is accepted); the SPRT decides on the pairs.
 
-Player specs (--bot / --opponent): meta, easy, scripted:<strategy>[,k=v], search[:<preset>],
+--behaviour: the behaviour file (decision/behaviours/<name>.json) of a search bot without its own @<behaviour>.
+--log-dir: every decision player writes its decision / fork log there (<dir>/g<i>_<map>_bot<side>.decisions.jsonl;
+tools/analysis_table.py renders one).
+
+Player specs (--bot / --opponent): meta, easy, scripted:<strategy>[,k=v], search[:<preset>][@<behaviour>],
 br[:killfinder|greedy|external][,k=v] (default killfinder: the exact kill finder; greedy: fallback stub), exploiters[:<name>], replay:<path> (stub), <module>:<function> (a PlayerSpec
-factory). See bloonsim/eval/harness.py.
+factory). See bloonsim/eval/harness.py. Every summary and game record carries the bot's behaviour / compute /
+opponent-model / decider hashes, the engine stamp and the champion id (decision/champions.json).
 
 Prints one progress line per batch and the markdown summary; --json writes the summary with every game record,
 --md the markdown. Exit 2 on a PoolError (unsupported config, a Python tick, a crash).
@@ -64,6 +71,9 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--visibility", default="memory", choices=("memory", "hidden", "full"),
                     help="what both players see: memory (default, the live bot's memory feed: opponent cash, income "
                          "and send queue exact), hidden (the screen view of every result before 2026-10-19), full")
+    ap.add_argument("--behaviour", default=None,
+                    help="behaviour file of the bot (decision/behaviours/<name>.json) when the spec has no @")
+    ap.add_argument("--log-dir", default=None, help="write every decision player's decision / fork log here")
     ap.add_argument("--json", default=None)
     ap.add_argument("--md", default=None)
     ap.add_argument("--title", default=None)
@@ -83,9 +93,10 @@ def main(argv: list[str] | None = None) -> int:
         jitter=Jitter(period=_pair(A.period, int), phase=not A.no_phase, delay=_pair(A.delay, int),
                       latency_s=_pair(A.latency, float)),
         check_fraction=A.check_fraction, kill_window_s=A.kill_window, timeout_s=A.timeout, ablate=A.ablate,
-        visibility=A.visibility)
-    print(f"evaluate: {cfg.bot} vs {cfg.opponent}, maps {','.join(cfg.maps)}, seed {cfg.seed}, max {cfg.max_games} "
-          f"games, batch {cfg.batch}, workers {cfg.workers or 'all'}, visibility {cfg.visibility}", flush=True)
+        visibility=A.visibility, behaviour=A.behaviour, log_dir=A.log_dir)
+    print(f"evaluate: {cfg.bot_spec} vs {cfg.opponent}, maps {','.join(cfg.maps)}, seed {cfg.seed}, max "
+          f"{cfg.max_games} games, batch {cfg.batch}, workers {cfg.workers or 'all'}, visibility {cfg.visibility}",
+          flush=True)
     try:
         s = evaluate(cfg, progress=lambda line: print(line, flush=True))
     except PoolError as e:

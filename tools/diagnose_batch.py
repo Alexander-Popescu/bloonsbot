@@ -275,6 +275,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--maps", default="park,the_rift,offside,shipwreck,hydro_dam")
     ap.add_argument("--oracle", action="store_true")
     ap.add_argument("--variant", default=None)
+    ap.add_argument("--behaviour", default=None, help="behaviour file of the bot (decision/behaviours/<name>.json)")
     ap.add_argument("--visibility", default="memory", choices=("memory", "hidden", "full"),
                     help="both players' view (default memory, the live feed; hidden = the runs before 2026-10-19)")
     ap.add_argument("--tag", default="")
@@ -288,7 +289,8 @@ def main(argv: list[str] | None = None) -> int:
         for i in idx:
             argv_i = ["--index", str(i), "--seed", str(a.seed), "--maps", a.maps, "--visibility", a.visibility] \
                 + (["--oracle"] if a.oracle else []) \
-                + (["--variant", a.variant] if a.variant else []) + (["--tag", a.tag] if a.tag else [])
+                + (["--variant", a.variant] if a.variant else []) \
+                + (["--behaviour", a.behaviour] if a.behaviour else []) + (["--tag", a.tag] if a.tag else [])
             jobs.append(argv_i)
         with ProcessPoolExecutor(max_workers=max(1, a.workers)) as ex:
             futs = [ex.submit(_run, j) for j in jobs]

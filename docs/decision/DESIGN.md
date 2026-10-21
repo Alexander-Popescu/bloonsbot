@@ -1740,7 +1740,103 @@ harness player resolves its executor at `reset` as before, the live one has `InP
 unchanged and passes with the warm-up in the loop. Open: the harness driver of the test replays the loop's decision
 schedule (periodic and event ticks) rather than the match runner's fixed cadence, because the runner has no event
 dispatch; a `ReplayFeed`-driven headless match does not exist yet. `act-eval` adds the behaviour to the bot spec and
-the hashes to the summaries.
+the hashes to the summaries (next section).
+
+### Harness, registry and analysis table (2026-10-21, branch `act-eval`; `docs/ACTION_SPACE_SCOPING_2026-10-19.md` §4 row `act-eval`, §5 goal 6; `docs/ALPHAGO_METHODS_SCOPING_2026-10-19.md` §4 "Champion registry"; `docs/backlog/FEATURE_QUEUE.md` §3)
+
+The behaviour of `act-behaviour` was selectable only through `preset("default,behaviour=<name>")`; the harness
+summaries carried the commit and nothing that said which behaviour, compute config or opponent model played; nothing
+named a champion; and the FEATURE_QUEUE §3 analysis table had no data source. Four additions, no decision changed
+(the `tests/decision` suites, `fixtures/actions_digests.json` and the declog replay fixtures are unchanged):
+
+**Bot spec.** `search[:<preset>][@<behaviour>]`: the text after the last `@` is the behaviour file
+(`decision/behaviours/<name>.json` or a path); `parse_spec` rewrites it into the preset string
+(`search:anytime@test_alt` -> preset `anytime,behaviour=test_alt`, so `build_inner` and the `Decider` are untouched)
+and refuses an unknown name at parse time, not in a match worker. Overrides go before the `@`
+(`search:default,kill_finder_forks=8@test_alt`). `EvalConfig.behaviour` / `tools/evaluate.py --behaviour`,
+`diagnose_game.py --behaviour`, `diagnose_batch.py --behaviour` set it for a bot spec without its own `@`
+(`EvalConfig.bot_spec` is what is played; a spec with a different `@` and `--behaviour` together is an error).
+`tools/evaluate.py --log-dir` exposes `EvalConfig.log_dir`.
+
+**Ablation of a behaviour parameter.** `--ablate "b:spend.kill_save_payouts=0"` goes through `variant_spec` like a
+`SearchConfig` field: the variant spec is `search:<preset>,b:<param>=<v>[@behaviour]`, every game is played by the
+bot and the variant on identical draws and the SPRT decides on the pairs, exactly as before. An alias field name
+after `b:` (`b:kill_save_payouts=0`) resolves to its dotted parameter (`behaviour.ALIASES`); unknown parameters and
+unknown behaviours are refused before the first game. The `b:` form and the alias form (`kill_save_payouts=0`) give
+the same behaviour hash (both overlay the same parameter on the default behaviour; `test_evaluate.py`).
+
+**Version stamps.** `harness.versions_of(cfg)` is the summary's `versions` block: `bot` = `stamp_spec(bot_spec)`
+(`spec`, `preset`, `behaviour` name and version, `behaviour_hash`, `compute_hash`, `opponent_model_hash`,
+`decider_hash`, `champion_id`: `Decider.from_preset(...).hashes`), `opponent` (the same for a `search` opponent;
+`{spec, kind}` for any other single spec; null for `exploiters`), `engine` (`declog.engine_stamp()`: the C++ build
+stamp + the `semantics-v1` commit), `engine_hash` (sha16 of it) and `code_commit`. Every game record carries
+`versions` = the five hashes of the bot *as it played that game*: the jittered reaction delay is written into the
+preset (`react_stamp_ticks`) and is a compute field, so the record's `compute_hash` equals the one in that game's
+decision log while `behaviour_hash` / `champion_id` are the summary's; `decision_log` names the log file when
+`log_dir` is set. The markdown summary prints one `Versions:` line (behaviour, champion, compute, opponent model,
+decider, engine, commit); ablation variants have their own block (`default+spend.kill_save_payouts=0`, champion
+null).
+
+**Champion registry** (`decision/champions.py`, `decision/champions.json`). One entry per behaviour the bot has
+played as a champion: `id`, `date`, `commit`, `note`, `behaviour` (name, version, hash), `weights` (hook -> model
+hash; `{}` without a weights file), `compute_preset`, `bounds` (`default_preset`, sha16 per preset of `bounds.json`,
+sha16 of `fit`: the opponent cash model), `plans` (map -> sha16 of `decision/plans/<map>.json`), `counter_table`
+(null until one exists). Champion 0 = the default behaviour of main `e3d526a` (hash `d67d84f9…5989`, the decisions of
+main `bf0ade2` before the `act-*` refactor; bounds presets `worst_case` / `lenient` / `exact_now`, plans `park` /
+`the_rift`). API: `register(path, behaviour=, note=, commit=)` (next id; a registration equal in behaviour hash +
+bounds + plans + counter table to an existing entry is refused), `lookup(id | hash prefix)`, `current()` (the entry
+whose data is exactly what this checkout plays with the default behaviour: None when the behaviour file, a bounds
+preset or a plan changed since the last registration), `champion_of(behaviour)` (hash + line hashes -> id or None).
+`Decider.hashes` gained `champion_id` = `champion_of(behaviour)`, so every decision / fork record and every summary
+says which champion played (null for an overlaid, ablated or unregistered behaviour). CLI:
+`python -m bloonsim.decision.champions show | current | stamp | register --note ... [--behaviour B] [--commit C]`.
+
+**Analysis table** (`tools/analysis_table.py`; FEATURE_QUEUE §3). Reads a `DecisionRecord` JSONL (a harness log of
+`--log-dir` or a live log of `run_trace --decision-log`) and renders one row per decision from what the bot computed,
+no simulation: `t` (s), `r` (round), **kill head** (the kill order / pending kill / counter-rush, the latest kill
+think's answer with the tick it came from and its age), **threat head** (threat status, armed set, responding,
+danger window, the latest threat / event / survive think with its age), **cash estimate** (the opponent's cash
+interval, income, regime and source from the belief, or the visible cash; our cash, income, lives, pending cost),
+**line step** (what was bought: line steps, fixes, eco sends, reactions; time to the next round), **powers** (uses
+left per power with the cooldown: `TB3(15s) BB3 RHS3`), **decision and why** (bought, eco held and for what, the
+holds with amounts and deadlines, the threat status), **kill curve** (the save-for-kill hold; per payout level the
+plans judged and the first robust kill, from the curve think), **fix need** (the fix, its cost, deadline, held /
+buying, the failing plans). Formats `md` (default), `text`, `json`; `--from-tick / --to-tick / --last / --every /
+--width / --out`. The heads carry the latest think of their role forward, stamped with its tick, so stale analysis
+is visible (the §3 "timestamps" requirement). Rendered over every fixture log in `test_evaluate.py`. The live
+overlay / simulator UI that would show it refreshed is still open (§3's display part); the data source is this.
+
+**Behaviour comparison without matches** (`tools/replay_decisions.py --compare-behaviours A B --positions ...`).
+Every position (`b3:<board>[:preset[:seconds]]`, `spend:<case>`) is played with behaviour A and with B (the player
+is built with `SearchConfig.behaviour = <name>`; the position record names the behaviour and its hash) and the two
+plays are compared per decision: the arbiter's **candidate list** (kind, key, rank, open; from
+`SearchPlayer.spend_records`, since `DecisionRecord.candidates` is still empty in the log, see open items), the
+**choices** (emitted actions, holds, eco held), the status (threat status, armed set, need, kill hold / order /
+pending, counter), the think answers and the orders; per query the **fork order** (the plans judged, in order) and
+the **verdicts** of the plans both behaviours judged. The verdicts before the plays diverge (`diverged_at`: the
+first decision whose emitted actions or holds differ) must not move: a behaviour reorders and reprices, it does not
+change a verdict; after the divergence the plays are on different boards and their verdict diffs are listed apart
+(`verdicts_after_divergence`); a plan pruned (inferred) by one order and forked by the other is an order effect,
+not a verdict diff. `--record POSITION --behaviour B` records one play. Measured with `test_alt` against `default`:
+`spend:fixhold` + `spend:dropped` -> 5 candidate diffs (the eco candidate: `eco:RedGroup1` for test_alt's
+cheapest-first eco choice vs `eco:PinkGroup1`), 0 choice / status / verdict diffs (the eco is held for the fix on
+every decision), 0.4 s; `default` vs `default` -> 0 diffs everywhere; `b3:base` (8 s of play after the bench rush's
+first spawn, in process) -> 79 vs 104 decisions, diverged at t11550 (test_alt's `fix_rank` plan-first order buys the
+line prefix `fix:plan:0+1` where default buys `up:Bloonc#2.1->21`), 114 candidate diffs, 10 choice diffs, 11
+fork-order diffs, **0 verdict diffs before the divergence**, 3 after it (different boards), 30 s.
+`tests/decision/test_evaluate.py` pins the spend positions (the B3 play is the report's number, not a test).
+
+**Tests** (`tests/decision/test_evaluate.py`, 4 new + 1 extended): spec parsing and `b:` variant specs (incl. the
+alias form = the `b:` form hash); stamps and the registry round trip in a scratch file; the analysis table renders
+every fixture decision (row count = decision count, the §3 cells on the fixhold and B3 logs, the CLI); the behaviour
+comparison counts above; the planted 2-game ablation (`search:off` vs `easy`, rounds 6) now with a `b:` variant
+pairing identically, the summary and every record stamped, `search:off@test_alt` and `--behaviour test_alt` giving
+the same games and stamps.
+
+**Open.** `DecisionRecord.candidates` is `[]` in the log: `declog._decision` does not read `SearchPlayer.spend_records`
+(an `act-log` / `act-actions` follow-up; re-recording the five fixtures when it lands). Opponents other than `search`
+specs are stamped by spec only (a `br` opponent's own `SearchConfig` is built inside the player). The §3 table is a
+file renderer; the corner overlay and the live refresh are the live-UI owner's.
 
 ## 2. Modules
 
