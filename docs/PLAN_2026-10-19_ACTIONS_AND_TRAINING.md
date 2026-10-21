@@ -128,14 +128,19 @@ and fork logs", "Queries", "Behaviour", "One Decider for harness and live", "Har
   equal records through both (93 decisions, 0 differences); live latency rows carry the decision id. Done.
 - **Speed** (`docs/decision/results/bench_decision_8w_quiet.md` for the 8-worker rows, `bench_decision.md` for
   in-process; B3 boards + park r22; DESIGN "As of act-fast"). Decision without think 0.12-0.18 ms p50 (target <= 5:
-  met, 30x margin). Anytime step on 8 workers 32-103 ms p50 (target <= 100: met on three of four boards, `farms` 3 %
-  over, as before the wave). Think Python overhead 9-27 ms p50 on 8 workers and 6-20 ms in-process (the scoping doc's
+  met, 30x margin). Anytime step on 8 workers 32-103 ms p50 (target <= 100: met on three of four boards; `farms`
+  103.3 ms in the quiet rerun and 102.5 ms re-measured alone on an idle machine after the merge, commit 3d94dbb: a
+  real 2.5 % miss on that board, not load; it was 104.6 ms before the wave). **Not met as written for `farms`; user
+  decision pending** (coordinator proposal: accept at 2.5 % over on one board, the same levers as the think overhead
+  below close it). Think Python overhead 9-27 ms p50 on 8 workers and 6-20 ms in-process (the scoping doc's
   <= 8 ms: met only on park r22 in-process; unchanged by the wave within noise, an A/B with the act-fast paths off
   gave the same figures). The caches landed (derived lattice, cross-decision plan cache, catalogue, shared
   signatures, one belief per cycle) but the kill lattice of an ecoing player never hits its cache and the finders'
   set-up plus the pool round trip dominate; `base_sends` still 16-19 per think (every forker ships its own base).
-  **Decision: accepted as is for G2.** The levers are a worker-side base recipe in `forkpool` and a C++
-  `enumerate_sends` (G3 live-budget item), and fewer thinks per decision (G4 stage 2), measured again there.
+  **Coordinator proposal: accept as is for G2; user decision pending** (the think target is the scoping doc's,
+  not the plan's done-when; the farms anytime step above is the plan's). The levers are a worker-side base recipe in
+  `forkpool` and a C++ `enumerate_sends` (G3 live-budget item), and fewer thinks per decision (G4 stage 2), measured
+  again there.
 - **Batch forker.** `match/forks.py` (`run_forks`, `KillSpec` / `VulnSpec`, phases per unit on an event-loop
   scheduler, `ForkRecord`s with role `batch` and the behaviour hash), `decision/positions.py` (streams, round-bucket
   sampler, replay-to-tick inline and on the pool), `forkpool` `ForkBatch` message (per-job path unchanged),
