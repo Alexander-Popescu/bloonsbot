@@ -109,6 +109,34 @@ def test_ring_commit_protocol_in_the_source():
     assert "ring_end_match(kRingFlagEnded | kRingFlagDormant);" in src and "ring_end_match(kRingFlagEnded);" in src
 
 
+def test_ring_constants_equal_bloonsim_live_ring():
+    """The C++ writer and the Python reader (``bloonsim.live.ring``, branch live-ring) agree on every constant, both
+    struct formats, the flag bits, the slot kinds, the control-block field offsets and the default name."""
+    from bloonsim.live import ring as R
+
+    cpp = cpp_ring_constants()
+    assert cpp["kRingMagic"] == R.MAGIC and cpp["kRingVersion"] == R.VERSION
+    assert cpp["kRingCtrlSize"] == R.CTRL_SIZE and cpp["kRingHeaderArea"] == R.HEADER_AREA
+    assert cpp["kRingDataOff"] == R.DATA_OFF == R.HEADER_OFF + R.HEADER_AREA and cpp["kRingSlotHdr"] == R.SLOT_HDR
+    assert cpp["kRingDefaultSlots"] == R.DEFAULT_SLOTS
+    assert cpp["kRingDefaultSlotKB"] * 1024 == R.DEFAULT_SLOT_BYTES
+    assert (cpp["kRingFlagRecording"], cpp["kRingFlagEnded"], cpp["kRingFlagDormant"]) == (
+        R.FLAG_RECORDING, R.FLAG_ENDED, R.FLAG_DORMANT)
+    assert (cpp["kRingKindFrame"], cpp["kRingKindOverflow"]) == (R.KIND_FRAME, R.KIND_OVERFLOW)
+    assert cpp_struct_fmt("RingCtrl") == R.CTRL_FMT + "16x" and cpp_struct_fmt("RingSlot") == R.SLOT_FMT
+    src = RECORDER.read_text(encoding="utf-8")
+    for member, off in (("version", R.OFF_VERSION), ("slot_bytes", R.OFF_SLOT_BYTES), ("n_slots", R.OFF_N_SLOTS),
+                        ("header_len", R.OFF_HEADER_LEN), ("match_index", R.OFF_MATCH_INDEX), ("flags", R.OFF_FLAGS),
+                        ("write_seq", R.OFF_WRITE_SEQ), ("wall_ns_open", R.OFF_WALL_NS_OPEN)):
+        assert f"offsetof(RingCtrl, {member}) == {off}" in src, member
+    assert R.OFF_MAGIC == 0
+    # the default segment name: reader, recorder (ring_open) and launch_traced.py
+    assert R.DEFAULT_NAME == _launch().DEFAULT_RING and f'"{R.DEFAULT_NAME}"' in src
+    # the header's match.index is the control block's match_index (both g_match.index), as RingReader.open checks
+    assert '",\\"match\\":{\\"index\\":" + std::to_string(g_match.index)' in src
+    assert "ring_begin_match(js, g_match.index);" in src
+
+
 def _launch():
     spec = importlib.util.spec_from_file_location("launch_traced", LAUNCH)
     mod = importlib.util.module_from_spec(spec)
