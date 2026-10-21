@@ -632,6 +632,9 @@ class DecisionLogger:
         t0 = time.perf_counter()
         self._info = info
         self._player = player
+        if player is not None:  # a reused player object: no spend record of an earlier match
+            player._spend_rec = None
+            player._spend_tick = None
         if self.match_id is None:
             self.match_id = f"{info.map_name}:p{info.player}" + (f":s{self.seed}" if self.seed is not None else "")
         head = {"type": "header", "schema": SCHEMA, "versions": self.versions, "volatile": True,
@@ -783,11 +786,16 @@ class DecisionLogger:
                 "own_field_sends": recent, "waves_recent_classes": sorted({str(e[1]) for e in recent})}
 
     @staticmethod
-    def _think(t: Any, curve: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    def _role(t: Any) -> str:
+        """A ``ThinkRecord``'s fork role: its kind, with a threat think split into threat / event / survive."""
+        if t.kind != "threat":
+            return str(t.kind)
+        return "survive" if "[survive check" in t.outcome else "event" if "[rush event" in t.outcome else "threat"
+
+    @classmethod
+    def _think(cls, t: Any, curve: Sequence[dict[str, Any]]) -> dict[str, Any]:
         kind = t.kind
-        role = kind
-        if kind == "threat":
-            role = "survive" if "[survive check" in t.outcome else "event" if "[rush event" in t.outcome else "threat"
+        role = cls._role(t)
         d = {"kind": kind, "role": role, "query_id": f"{role}@{t.tick}", "tick": t.tick, "round": t.round,
              "forks": t.forks, "ticks": t.ticks, "max_fork_ticks": t.max_fork_ticks,
              "wall_ms": round(t.wall_s * 1000.0, 3), "complete": not ("unresolved (" in t.outcome
@@ -903,6 +911,10 @@ class DecisionLogger:
                 rows.append({"event": "start", "kind": kind, "key": label, "tick": now, "params": cur[key],
                              "gate": self._gate(p, kind, label, cur[key], orders),
                              "orders": [o for o in orders if label in o]})
+        started = {r["kind"] for r in rows if r["event"] == "start"}
+        for r in rows:  # an option that ended without an outcome line while one of its kind started: replaced
+            if r["event"] == "end" and r["outcome"] == "ended" and r["kind"] in started:
+                r["outcome"] = "replaced"
         return rows
 
     def _gate(self, p: Any, kind: str, label: str, params: dict[str, Any], orders: Sequence[str]) -> dict[str, Any]:
@@ -910,16 +922,13 @@ class DecisionLogger:
         plans / cash-model regime it judged."""
         roles = self._GATE_ROLE.get(kind, ())
         last = None
+        last_role = None
         for t in reversed(p.thinks):
-            role = t.kind
-            if role == "threat":
-                role = "survive" if "[survive check" in t.outcome else "event" if "[rush event" in t.outcome \
-                    else "threat"
+            role = self._role(t)
             if role in roles:
-                last = t
+                last, last_role = t, role
                 break
-        gate: dict[str, Any] = {"kind": kind, "query_id": f"{last.kind if last.kind != 'threat' else 'threat'}"
-                                                         f"@{last.tick}" if last is not None else None,
+        gate: dict[str, Any] = {"kind": kind, "query_id": f"{last_role}@{last.tick}" if last is not None else None,
                                 "verdict": last.outcome if last is not None else None,
                                 "source": params.get("source")}
         if kind == "fix":

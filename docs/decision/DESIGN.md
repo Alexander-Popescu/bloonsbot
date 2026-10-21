@@ -1392,6 +1392,71 @@ remain; a forker adopting the belief would save one of them but the kill and the
 opposite sides of it and the offline check reuses it. Think decisions keep 12-16 ms of Python (the finders' own logic,
 the kill gate's lattices at two horizons, the reaction catalogue). Tests: `tests/decision/test_overhead.py`.
 
+### Decision and fork logs (2026-10-21, branch `act-log`; `docs/ACTION_SPACE_SCOPING_2026-10-19.md` §2.5, G2 wave 1)
+
+Every decision and every fork of the decision player is persisted as versioned JSONL training data
+(`bloonsim/decision/declog.py`), one file per game per player (`.gz` optional), without changing a decision: the
+in-memory traces (`kill_trace`, `vuln_trace`, `spend_trace`, `thinks`, `kill_curve`, `rush_events`, `orders`) stay as
+they were and the log is built from them. The file is `header`, then `decision` / `fork` records in the order they
+were produced, then `summary` (the complete rush-event records, `spend_stats`, `kill_gate_stats`, the orders).
+
+| Record | Groups (fields) |
+|---|---|
+| `DecisionRecord` (one per decision that thought, held, bought, changed an option or saw a rush event; cheap decisions sampled with `sample_every`) | `ids` (match_id, decision_id `t<tick>`, tick, player, side, map, seed); `versions`; `state` (tick, round, phase, next_round_in, next_income_in; `me`: cash, pending_cost, income, lives, powers [name, uses, ready_in], board [type, p1, p2, x, y, targeting], queue_len; `them`: cash, income, lives, `cash_est` (cash, lo, hi, income, regime, source, preset), powers, board, queue_len; `own_field_sends` of the last 8 s; `waves_recent_classes`); `thinks` (kind, role, query_id `<role>@<tick>`, forks, ticks, max_fork_ticks, wall_ms, complete, stopped_by_deadline, applies_at, answer = the think's outcome line, cash_regime; the curve think's levels); `candidates` (empty until `act-actions`); `choices` (`emitted` [kind, key, cost, actions], `holds` [amount, until, reason fix / save_for_kill / kill_pending / kill_order_rest, source, key], eco_held, held); `options` (below); `status` (threat_status, threat_safe, kill_hot, responding, armed, danger_until, need, kill_hold, kill_pending, counter, kill_order, next_threat, next_kill); `latency` (act_wall_ms; the live rows come with `act-live`); `spend` (the `spend_trace` record, verbatim); `events` (rush events opened on this decision); `orders` (the order lines of this decision) |
+| `ForkRecord` (one per fork of every finder think: kill finder, kill curve, periodic / event / survive threat thinks, race re-forks) | `ids` (fork_id, query_id, decision_id, position_id, role in kill / curve / threat / event / survive / race / fix / checkpoint / loop / batch / spot / line, match_id); `versions` + `base_state_hash` (`Sim.state_hash` of the belief state the think forked); `question` (side, `plan` {key, cost, rbe, level, sends, composition, spacing, boost, fraction, purchase_ticks, first_spawn_tick, boost_tick, eco, prior, tick0}, reaction_set, start_offset, attacker_cash, tolerance, escalated, `defender_model` {delay}, `rng_sample` 0 / `rng_knob` "reference": the RNG perturbation of the fork, so the K-sample vote of "Verdict flip rate" (the `rng_samples` `Query` parameter) is logged per sample); `answer` (verdict, lives_before, lives_taken / lives_lost, leak_tick, death_tick, ticks, bought, rejected, reactions fired, robust, note, defender, eco, offsets, unjudged_offsets, source think / loop / batch, wall_ms, worker); `order` (prior_rank = position within its think, prior_score = the plan's prior, model_hash); `context` (tick, round, think verdict, opp_lives, plans_total, cash_regime; armed, safe, baseline_lost, mode, rush_event). `KILL_MAP` / `VULN_MAP` map every key of today's `kill_trace` / `vuln_trace` records to one field and `to_trace()` rebuilds them exactly; an unmapped key lands in `extra` (none today; `test_declog.py` pins the key sets) |
+| `PositionRecord` (the batch forker's input, the replay tool's position) | kind (`b3`, `spend`, `match`), map, side, params, config, source, tick, spec_hash (the `forker_spec` blob), behaviour_hash |
+
+**Option rows** (`docs/ALPHAGO_METHODS_SCOPING_2026-10-19.md` §2b): `DecisionRecord.options` has one row per macro
+action start and end, derived from the player's option state between two decisions (fix need, kill order,
+save-for-kill hold, kill pending, counter-rush): `start` carries `gate` = the verdict that licensed it (the latest
+think of the gating role, its query id and outcome line, the failing plans of a fix, `verdict_kind` unsafe /
+robust_kill / verdict_cache / curve_kill) and the option's parameters; `end` carries the `outcome` (fix: bought /
+expired / dropped: *why*; kill order: issued / expired; hold: released / dropped: *why*; pending: sent / dropped;
+counter-rush: sent / dropped) and the order lines of that decision. The spend group (`act-actions`) will emit the rows
+from the `MacroAction` objects themselves; the schema stays.
+
+**Version stamps** in every record: `behaviour_hash` (placeholder until `act-behaviour`: sha256 of the `SearchConfig`
+behaviour fields, `declog.BEHAVIOUR_FIELDS`, plus the `spend_policy` / `power_policy` / `lattice_policy` /
+`leak_tolerance` blocks of `bounds.json`), `compute_hash` (the whole `SearchConfig`), `opponent_model_hash`
+(`bounds.json` presets + fit + the `OpponentPriors` data when set), `engine` (`fast.build_info()` + the `semantics-v1`
+commit), `code_commit` (HEAD), `schema` 1. A compute-only override changes `compute_hash` only; a behaviour field
+changes both.
+
+**Determinism rule** (§2.3): a record depends on (Observation, belief, behaviour hash, ComputeConfig, seed) only. Wall
+times and worker ids are *volatile* (`declog.VOLATILE`: wall_ms, wall_s, worker, act_wall_ms, react_wall_ms,
+kill_wall_ms, capture_to_issue_ms); `strip_volatile` nulls them, the fixtures are written in that form and without
+per-record `versions` (`code_commit` / `engine` move with every commit and build), and `diff_records` compares two logs
+field by field outside them. Nothing in the decision path reads the clock or `random`; `base_state_hash` is the native
+hash of the belief state (the same on any worker count and in any process).
+
+**Wiring.** `SearchPlayer(log_sink=...)` (or `player.log_sink = sink` before `reset`) makes `reset` build a
+`declog.DecisionLogger` in `player.log`; the four trace-append sites (`_kill_finder_think`, `_kill_curve_step`,
+`_vuln_think`, `_race_deaths`) go through `SearchPlayer._trace_append(which, rec, plan)` (the capped in-memory list
+plus the uncapped sink); `act` calls `log.decision(...)` after `_act`; `_belief` stamps the base hash; `_trace_spend`
+keeps the decision's record in `_spend_rec`. `eval.players.Recorder` opens a `FileSink` at
+`<log_dir>/<game>.decisions.jsonl` when the player spec carries `log_dir` / `log_game` / `log_seed`
+(`EvalConfig.log_dir`: `build_jobs` names the games `g<i>_<map>_bot<side>[_v<k>]`, the opponent's file `..._opp`;
+`BestResponsePlayer` logs too) and closes it with the summary when the pool collects `eval_report()`.
+`tools/replay_decisions.py` replays a log's position through `act` and diffs the records (`--record POSITION --out`,
+`--compare A B`, `--workers N`).
+
+**Fixtures** (`tests/decision/fixtures/`, the replay oracle of every later `act-*` branch): `decisions_b3_base.jsonl.gz`
+(the B3 base board of `test_vulnfinder.py` with the bench rush, 8 s after the first spawn: 79 decisions, 318 forks,
+34 KB), `decisions_b3_rhs.jsonl.gz` (6 s: 56 / 260, 27 KB), `decisions_b3_farms.jsonl.gz` (6 s: 114 / 282, 34 KB),
+`decisions_spend_fixhold.jsonl` and `decisions_spend_dropped.jsonl` (the `test_spend.py` boards through `act`: 3 and 2
+decisions, 10 and 9 KB). `tests/decision/test_declog.py`: schema round trip and stamps; every legacy trace key present
+and `to_trace()` equal to the in-memory traces; every fixture replays byte-equal (lines after the header); the same
+records on 0 and 8 fork workers and in a second process; logging changes no decision (orders, traces, stats equal with
+and without a sink); the harness writes the four files of a 2-game `search:off` vs `br:greedy` run with equal outcomes.
+Measured overhead on `b3:base` (in process, file sink, volatile fields kept): 33 ms of 13.3 s = 0.24 % for 79 decisions
+and 318 forks (825 KB uncompressed), of which the belief-state hash is one native import per belief.
+
+Open (for the later branches): `candidates` is empty and `choices.emitted` has no gate until `act-actions`; the fix
+search's forks (`fix_with_reactions`, today only `fix.table`), the checkpoint judge's and the anytime loop's forks have
+no trace site and are not logged (they come through `QueryResult.fork_records` in `act-queries`, which also fills
+`stopped_by_deadline` / `applies_at`); `rng_sample` is always 0 until `rng_samples` exists; the live `LatencyLog` fields
+come with `act-live`.
+
 ## 2. Modules
 
 | Module | Role |
