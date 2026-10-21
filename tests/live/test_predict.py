@@ -11,7 +11,9 @@ decision log on it goes through a ``MemorySink`` into a file. The diff reads the
 * a planted belief interval that excludes the truth lowers containment by one row;
 * an opponent rush no periodic threat fork predicted counts in the coverage; a planted matching fork covers it;
 * a planted issued kill order joins its gate fork; the CLI writes the JSON and the markdown report;
-* ``--guest`` fails with a clear message until ``sim-p-audit`` lands (and aligns a guest recording when it has).
+* ``--guest`` reads the opponent's own client recording (the same frames as local slot 1, slot 0 a mirror) in client
+  mode and aligns it on round 1; a v6 trace's ``nettick`` records (``Frame.netticks``) are the belief's truth at
+  their arrivals; the session P guest recording loads in client mode (slow, when present).
 """
 
 from __future__ import annotations
@@ -74,10 +76,16 @@ class _Sender:
         return [SendBloons(self.sends.pop(t)) for t in due]
 
 
+#: frames before which the v6 trace carries a planted nettick record of the opponent's field (slot 1)
+NETTICKS = (240, 600, 1200)
+
+
 @pytest.fixture(scope="module")
 def run(gd, tmp_path_factory):
-    """(trace path, guest trace path, decision log path, decision records): the match exported every tick (the
-    guest trace: the same frames recorded as slot 1's client) and the harness player's log."""
+    """(trace path, guest trace path, decision log path, decision records, v6 nettick trace path): the match exported
+    every tick; the guest trace = the same frames as the opponent's client recording (local slot 1, slot 0 a mirror:
+    ``trace.diff.client_local_slot`` reads it as a client trace); the v6 trace = the same frames with a ``nettick``
+    record of slot 1 (its exact cash) before the frames of :data:`NETTICKS`; the harness player's log."""
     from bloonsim.decision.config import preset
     from bloonsim.decision.declog import JsonlWriter, MemorySink
     from bloonsim.decision.player import SearchPlayer
@@ -94,29 +102,40 @@ def run(gd, tmp_path_factory):
     slots = (PlayerSlot(player=p, decision_period_ticks=6), PlayerSlot(player=_Sender(SENDS), decision_period_ticks=1))
     start_players(m, slots)
     ex = SimExporter(m.gd, dead=install_dead_task_recorder(m))
-    trace, guest = out / "match.btrace", out / "guest.btrace"
+    trace, guest, v6 = out / "match.btrace", out / "guest.btrace", out / "nettick.btrace"
     head = ex.header_records(m.state)
-    ghead = [(t, {**d, "local_slot": 1}) if t == F.R_MATCH else (t, d) for t, d in head]
+    client = {"local_slot": 1, "simtype0": 1, "simtype1": 0, "online_flag": 1}  # slot 0 is the guest's mirror
+    ghead = [(t, {**d, **client}) if t == F.R_MATCH else (t, d) for t, d in head]
     meta = {"index": 0, "spectating": False, "live_online": False, "source": "bloonsim"}
     with TraceWriter(trace, header_extra={"match": {**meta, "local_slot": 0}}, chunk_bytes=16384) as w, \
-            TraceWriter(guest, header_extra={"match": {**meta, "local_slot": 1}}, chunk_bytes=16384) as wg:
-        w.records(head)
+            TraceWriter(guest, header_extra={"match": {**meta, "local_slot": 1, "live_online": True,
+                                                       "source": "planted guest"}}, chunk_bytes=16384) as wg, \
+            TraceWriter(v6, header_extra={"match": {**meta, "local_slot": 0, "source": "planted v6"}},
+                        chunk_bytes=16384) as wn:
+        for wr in (w, wn):
+            wr.records(head)
         wg.records(ghead)
         for _ in range(TICKS):
             if m.result is not None:
                 break
             drive(m, slots, 1)
+            frame = m.state.tick - 1
+            if frame in NETTICKS:
+                p1 = m.state.players[1]
+                wn.records([(F.R_NETTICK, {"slot": 1, "source": 0, "local_tick": frame, "mirror_tick": frame,
+                                           "wall_ns": 0, "cash": p1.cash, "income": p1.income, "process_mul": 1.0})])
             for slot in (0, 1):
                 recs = ex.frame_records(m.state, slot)
                 w.records(recs)
                 wg.records(recs)
+                wn.records(recs)
     p.log.close()
     assert [r for r in m.state.action_results if r.player == 0] == [], "the defender never acts (no cash)"
     log = out / "decisions.jsonl.gz"
     with JsonlWriter(log) as jw:
         for r in sink.records:
             jw.write(r)
-    return trace, guest, log, sink.records
+    return trace, guest, log, sink.records, v6
 
 
 @pytest.fixture(scope="module")
@@ -248,22 +267,27 @@ def test_belief_rows_and_planted_containment(gd, run, base, frames, tmp_path):
     assert inside.containment - outside.containment == pytest.approx(1 / len(rows))
 
 
-def test_nettick_belief_rows_pair_the_last_decision_before_the_arrival(gd, run):
-    from bloonsim.decision.declog import read_log, typed
-    from bloonsim.live.predict import Recorded, _belief_rows
+def test_v6_nettick_records_are_the_belief_truth(gd, run, frames):
+    """A v6 trace's ``nettick`` records of the opponent's field (``Frame.netticks``) are the exact cash at their
+    arrival; each is paired with the last decision made before it."""
+    from bloonsim.decision.declog import typed
+    from bloonsim.live.predict import Recorded, predict_diff
+    from bloonsim.trace.reader import Trace
 
-    rec = Recorded(run[0], gd)
-    ds = [d for d in typed(read_log(run[2]))["decisions"] if d.state["them"].get("cash_est")]
-    d0, d1 = ds[3], ds[4]
-    arrival = int(d1.ids["tick"]) - 1  # the frame d1 saw: d0 is the last decision before it
-    est = d0.state["them"]["cash_est"]
-    rec.netticks = [{"slot": 1, "source": 0, "local_tick": arrival, "cash": float(est["hi"]) + 1.0, "frame_tick": 0},
-                    {"slot": 0, "source": 0, "local_tick": arrival, "cash": 1.0, "frame_tick": 0}]  # our own: ignored
-    rows, src, _notes = _belief_rows(rec, ds, None)
-    assert src == "nettick" and len(rows) == 1
-    r = rows[0]
-    assert r.decision_id == d0.ids["decision_id"] and r.detail["age_ticks"] == arrival - (int(d0.ids["tick"]) - 1)
-    assert r.recorded == float(est["hi"]) + 1.0 and not r.detail["contained"]
+    v6 = run[4]
+    assert Trace.open(v6).version >= 6
+    rec = Recorded(v6, gd)
+    assert [(n["slot"], n["local_tick"], n["frame_tick"]) for n in rec.netticks] == [(1, t, t) for t in NETTICKS]
+    rep = predict_diff(v6, run[2], gd=gd)
+    assert rep.belief_source == "nettick"
+    rows = rep.of("belief")
+    ticks = sorted(int(d.ids["tick"]) for d in typed(run[3])["decisions"] if d.state["them"].get("cash_est"))
+    assert len(rows) == len(NETTICKS)
+    for r, arrival in zip(rows, NETTICKS):
+        before = max(t for t in ticks if t - 1 < arrival)
+        assert r.decision_id == f"t{before}" and r.detail["age_ticks"] == arrival - (before - 1)
+        assert r.recorded == frames[1][arrival][1]  # the opponent's cash at the arrival
+        assert r.detail["contained"] == (r.detail["lo"] - 1e-6 <= r.recorded <= r.detail["hi"] + 1e-6)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -408,26 +432,59 @@ def test_cli_writes_both_files(run, tmp_path, capsys):
     assert "report ->" in capsys.readouterr().out
 
 
-def test_guest_fails_clearly_until_sim_p_audit(run, tmp_path, capsys):
-    from bloonsim.live.predict import GuestModeUnavailable, guest_mode_available, main, predict_diff
+def test_guest_recording_in_client_mode(gd, run, base, tmp_path, capsys):
+    """``--guest``: the opponent's own client recording (local slot 1, slot 0 its mirror) gives their exact cash,
+    aligned on round 1; the same match recorded from slot 1 gives the export's rows. A recording that is not a client trace of
+    the opponent's field is refused (exit 2)."""
+    from bloonsim.live.predict import client_slot, guest_mode_available, main, predict_diff
+    from bloonsim.trace.reader import Trace
 
-    if guest_mode_available():
-        pytest.skip("sim-p-audit's client mode is on this checkout")
-    with pytest.raises(GuestModeUnavailable, match="sim-p-audit"):
-        predict_diff(run[0], run[2], guest_trace=run[1])
-    code = main([str(run[0]), "--decisions", str(run[2]), "--guest", str(run[1]), "--out", str(tmp_path / "g.json")])
-    assert code == 2 and "sim-p-audit" in capsys.readouterr().err
-    assert not (tmp_path / "g.json").exists()
-
-
-def test_guest_alignment(gd, run, base, monkeypatch):
-    """With the client mode present (patched here), the guest recording's local cash is the belief's truth, aligned on
-    round 1: the same match recorded from slot 1 gives the export's rows."""
-    from bloonsim.live import predict as P
-
-    monkeypatch.setattr(P, "guest_mode_available", lambda: True)
-    rep = P.predict_diff(run[0], run[2], guest_trace=run[1], gd=gd)
+    assert guest_mode_available()
+    assert client_slot(Trace.open(run[1])) == 1 and client_slot(Trace.open(run[0])) is None
+    rep = predict_diff(run[0], run[2], guest_trace=run[1], gd=gd)
     assert rep.belief_source == "guest"
     a = [(r.decision_id, r.recorded, r.detail["contained"]) for r in rep.of("belief")]
     b = [(r.decision_id, r.recorded, r.detail["contained"]) for r in base.of("belief")]
-    assert a == b and any("offset 0" in n for n in rep.notes)
+    assert a == b and len(a) > 10
+    assert any("client mode (local slot 1, the guest client; host slot 0)" in n and "offset 0" in n
+               for n in rep.notes), rep.notes
+    # our own export as the "guest": no mirror field, not a client recording
+    with pytest.raises(ValueError, match="not a client recording"):
+        predict_diff(run[0], run[2], guest_trace=run[0], gd=gd)
+    out = tmp_path / "g.json"
+    code = main([str(run[0]), "--decisions", str(run[2]), "--guest", str(run[0]), "--out", str(out)])
+    assert code == 2 and "not a client recording" in capsys.readouterr().err and not out.exists()
+    code = main([str(run[0]), "--decisions", str(run[2]), "--guest", str(run[1]), "--out", str(out)])
+    assert code == 0 and json.loads(out.read_text())["belief_source"] == "guest"
+
+
+def test_guest_mode_missing_module(run, monkeypatch):
+    """Only a checkout without ``bloonsim.match.client`` refuses ``--guest`` as unavailable."""
+    from bloonsim.live import predict as P
+
+    monkeypatch.setattr(P, "guest_mode_available", lambda: False)
+    with pytest.raises(P.GuestModeUnavailable, match="bloonsim.match.client"):
+        P.predict_diff(run[0], run[2], guest_trace=run[1])
+
+
+@pytest.mark.slow
+def test_guest_loader_on_session_p(gd, run):
+    """The recorded guest trace of session P (``private_wattle_P1``, an online private match, local slot 1, no host
+    trace): read in client mode, its local slot is 1 and its round-1 frame is found, so it aligns. (It is not a guest of
+    our synthetic match: only the loader is checked.)"""
+    from tests.trace_real._traces import path, path_of
+
+    p = path_of("private_wattle_P1")
+    if p is None or not p.exists():
+        pytest.skip(f"trace private_wattle_P1 not present: {path('private_wattle_P1')}")
+    from bloonsim.live.predict import Recorded, _load_guest
+    from bloonsim.trace.reader import Trace
+
+    rec = Recorded(run[0], gd)  # our side: slot 0, so the opponent's field is slot 1 = P's local slot
+    guest, notes = _load_guest(p, rec)
+    assert guest.slot == 1 and guest.cash
+    from bloonsim.trace.diff import trace_round_start_tick
+
+    rg = trace_round_start_tick(Trace.open(p).frames(1))
+    assert guest.offset == rg - trace_round_start_tick(Trace.open(run[0]).frames(0))
+    assert "the guest client; host slot 0" in notes[0]

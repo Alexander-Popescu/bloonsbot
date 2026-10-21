@@ -38,9 +38,10 @@ Row kinds (§3.6 table):
   lives over its window (end moved by the rush's delay). The same contamination flags as ``field``. ``coverage`` =
   matched rushes / rushes; unmatched rushes are listed.
 * ``belief``: ``state.them.cash_est`` (lo, hi, cash) of the decision records against the opponent's actual cash.
-  Sources, first available: ``guest`` (``--guest``: the second account's recording, its local cash at the same engine
-  tick; needs branch ``sim-p-audit``'s client mode); ``nettick`` (v6 ``nettick`` records of the mirror slot: exact at
-  each arrival, paired with the last decision made before it); ``export`` (a bloonsim export, header ``match.source
+  Sources, first available: ``guest`` (``--guest``: the opponent account's own recording read in client mode, its
+  authoritative local cash at the same engine tick, both recordings aligned on round 1); ``nettick`` (v6 ``nettick``
+  records of the mirror slot, ``Frame.netticks``: exact at each arrival, paired with the last decision made before
+  it); ``export`` (a bloonsim export, header ``match.source
   == "bloonsim"``: the opponent's field is the engine's own, exact on every frame). A v5 recording without a guest
   trace has no exact source: no belief rows (noted). Containment = rows with ``lo <= truth <= hi``; the signed error is
   ``cash - truth``.
@@ -60,6 +61,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Iterable, Sequence
 
 #: row kinds in report order
@@ -74,31 +76,31 @@ TICKS_PER_S = 60.0
 
 
 class GuestModeUnavailable(RuntimeError):
-    """``--guest`` needs the client / guest mode of branch ``sim-p-audit`` (``bloonsim.match.client``,
-    ``MatchConfig.local_slot``), not merged on this checkout."""
+    """``--guest`` needs the client mode (``bloonsim.match.client``, branch ``sim-p-audit``), missing from this
+    checkout."""
 
 
 def guest_mode_available() -> bool:
-    """Whether ``sim-p-audit``'s client mode is on this checkout (``bloonsim.match.client`` and the
-    ``MatchConfig.local_slot`` field)."""
+    """Whether the client mode module ``bloonsim.match.client`` is on this checkout."""
     try:
-        if importlib.util.find_spec("bloonsim.match.client") is None:
-            return False
-        import dataclasses
-
-        from bloonsim.match.config import MatchConfig
-
-        return any(f.name == "local_slot" for f in dataclasses.fields(MatchConfig))
-    except (ImportError, TypeError, ValueError):
+        return importlib.util.find_spec("bloonsim.match.client") is not None
+    except (ImportError, ValueError):
         return False
 
 
 def require_guest_mode() -> None:
     if not guest_mode_available():
         raise GuestModeUnavailable(
-            "--guest needs the guest / client mode of branch sim-p-audit (bloonsim.match.client and "
-            "MatchConfig.local_slot), which is not merged on this checkout; run without --guest (belief rows then "
-            "come from v6 nettick records or a bloonsim export only)")
+            "--guest needs the client mode of branch sim-p-audit (bloonsim.match.client), missing from this checkout; "
+            "run without --guest (belief rows then come from v6 nettick records or a bloonsim export only)")
+
+
+def client_slot(tr: Any) -> int | None:
+    """The recording player's own slot when ``tr`` is one client's view of an online match (the other slot a mirror):
+    ``bloonsim.trace.diff.client_local_slot``, the rule the diff uses to run a trace in client mode."""
+    from bloonsim.trace.diff import client_local_slot
+
+    return client_local_slot(tr)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -349,7 +351,7 @@ class Recorded:
             self.over[s][t] = bool(fr.frame.get("over1"))
             for tw in fr.towers:
                 type_flags[s].setdefault(int(tw["id"]), int(tw["type"]))
-            for nt in getattr(fr, "netticks", None) or ():
+            for nt in fr.netticks:  # v6 nettick records (an empty list before v6)
                 self.netticks.append({**nt, "frame_tick": t})
             seen: set[Any] = set()
             for w in fr.waves:
@@ -380,9 +382,15 @@ class Recorded:
         #: a bloonsim export (the live importer maps the game's ids to its own), so only an export resolves them
         self.tower_types: list[dict[int, str]] = [{i: names.tower(f) for i, f in d.items()} for d in type_flags]
         self.ids_are_engine_ids = self.source == "bloonsim"
+        # [client] an online player's recording (the other slot a mirror) is derived in client mode, as the diff does
+        self.client_slot = None if self.spectating else client_slot(tr)
+        from bloonsim.unknowns import UnknownsConfig
+
+        self.host_slot = int(UnknownsConfig().host_slot)
         acts, self.action_notes = derive_actions(
             tr.frames(), lambda: Names.of_trace(tr), gd, tick_offset=0, send_latency_ticks=0, xform=None,
-            classes=lambda: tr.classes, local_slot=self.local_slot, spectator=self.spectating)
+            classes=lambda: tr.classes, local_slot=self.local_slot, spectator=self.spectating,
+            client=self.client_slot is not None, host_slot=self.host_slot)
         self.actions = acts
         # the tower type of each placement ordinal per player (UpgradeTower / SellTower refer to placements)
         self._placed: list[list[str]] = [[], []]
@@ -761,8 +769,6 @@ def _belief_rows(rec: Recorded, decisions: Sequence[Any], guest: "_Guest | None"
             r = _belief_row(d, truth, "guest", frame=t - 1, guest_frame=t - 1 + guest.offset)
             if r is not None:
                 rows.append(r)
-        notes.append(f"belief: guest trace {guest.path.name} (slot {guest.slot}), aligned on round 1 "
-                     f"(offset {guest.offset} frames)")
         return rows, "guest", notes
     nts = [n for n in rec.netticks if int(n.get("slot", -1)) == rec.opp]
     if nts:
@@ -803,22 +809,37 @@ class _Guest:
         return self.cash.get(host_frame + self.offset)
 
 
-def _load_guest(path: str | Path, rec: Recorded) -> _Guest:
-    """The second account's recording: its local slot's cash per frame, aligned on round 1 (the first frame of round 1
-    of each recording's local slot, ``trace.diff.trace_round_start_tick``)."""
+def _load_guest(path: str | Path, rec: Recorded) -> tuple[_Guest, list[str]]:
+    """The opponent account's own recording in client mode (``bloonsim.match.client``; the rule of
+    ``trace.diff.client_local_slot``): its local slot is authoritative, so its cash there is the opponent's exact cash
+    (the other slot, its mirror of us, is not read). It must be a client recording of the opponent's field. Alignment:
+    the diff maps every recording's frames onto the engine's timeline by its first frame of round 1 (``trace.diff``
+    auto offset: round 1 against the scheduler's round-1 tick, guest clients included), so a guest frame is a host
+    frame plus ``round-1 frame (guest) - round-1 frame (host)``. Returns (guest, notes)."""
     require_guest_mode()
+    from bloonsim.match import client as C
     from bloonsim.trace.diff import trace_round_start_tick
     from bloonsim.trace.reader import Trace
 
     g = Trace.open(path)
-    gm = g.match or {}
-    slot = int(gm.get("local_slot", (g.header.get("match") or {}).get("local_slot", rec.opp)) or 0)
+    slot = client_slot(g)
+    if slot is None:
+        raise ValueError(f"--guest {Path(path).name}: not a client recording of an online match (its match record "
+                         f"has no local slot whose other field is a mirror)")
+    if slot != rec.opp:
+        raise ValueError(f"--guest {Path(path).name}: its local slot {slot} is our slot {rec.me}, not the opponent's")
+    cfg = SimpleNamespace(local_slot=slot, spectator=False)
+    role = "guest" if C.is_guest(cfg, rec.host_slot) else "host"
     rh = trace_round_start_tick(rec.trace.frames(rec.local_slot))
     rg = trace_round_start_tick(g.frames(slot))
     if rh is None or rg is None:
         raise ValueError(f"--guest: no round 1 in {'the host' if rh is None else 'the guest'} trace to align on")
     cash = {int(fr.tick): float(fr.player["cash"]) for fr in g.frames(slot) if fr.player is not None}
-    return _Guest(path=Path(path), slot=slot, offset=int(rg) - int(rh), cash=cash)
+    guest = _Guest(path=Path(path), slot=slot, offset=int(rg) - int(rh), cash=cash)
+    notes = [f"belief: opponent recording {guest.path.name} in client mode (local slot {slot}, the {role} client; "
+             f"host slot {rec.host_slot}), aligned on round 1 (offset {guest.offset} frames: round 1 at its frame "
+             f"{rg}, at ours {rh})"]
+    return guest, notes
 
 
 def predict_diff(trace_path: str | Path, decisions_path: str | Path, *, player: int | None = None,
@@ -826,7 +847,8 @@ def predict_diff(trace_path: str | Path, decisions_path: str | Path, *, player: 
                  min_rush_rbe: float = 0.0, tol: float = 0.0) -> PredictReport:
     """The prediction diff of one recorded match and the decision log the bot wrote on it (module docstring).
     ``player``: our slot (default: the log's ``match.side``, else the trace's local slot); ``guest_trace``: the
-    opponent's own recording (needs ``sim-p-audit``: :class:`GuestModeUnavailable` until it lands); ``pad_s``: the
+    opponent's own recording, a client recording of their field (:class:`GuestModeUnavailable` only without
+    ``bloonsim.match.client``; ``ValueError`` for a recording that is not one); ``pad_s``: the
     slack of the rush grouping and of the threat plans' purchase windows; ``gd``: the game data (default
     ``load_game_data()``); ``min_rush_rbe``: the RBE a group of sends needs to count as a rush; ``tol``: the
     misprediction tolerance in lives."""
@@ -852,7 +874,10 @@ def predict_diff(trace_path: str | Path, decisions_path: str | Path, *, player: 
     rows += _kill_rows(rec, decisions, forks)
     t_rows, cov = _threat_rows(rec, forks, _rushes(rec, gd, pad, float(min_rush_rbe)), pad)
     rows += t_rows
-    guest = _load_guest(guest_trace, rec) if guest_trace is not None else None
+    guest = None
+    if guest_trace is not None:
+        guest, g_notes = _load_guest(guest_trace, rec)
+        notes += g_notes
     b_rows, src, b_notes = _belief_rows(rec, decisions, guest)
     rows += b_rows
     notes += b_notes
@@ -874,7 +899,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                  epilog="exit code 0 = report written, 2 = usage / input error")
     ap.add_argument("trace", help="the recorded match (.btrace)")
     ap.add_argument("--decisions", required=True, help="the bot's decision log on it (.jsonl or .jsonl.gz)")
-    ap.add_argument("--guest", help="the opponent account's own recording (needs branch sim-p-audit)")
+    ap.add_argument("--guest", help="the opponent account's own recording (a client recording of their field)")
     ap.add_argument("--out", required=True, help="the JSON report")
     ap.add_argument("--md", help="the markdown report")
     ap.add_argument("--player", type=int, default=None, help="our slot (default: the log's side)")
@@ -918,7 +943,7 @@ def _json_default(o: Any) -> Any:
 
 
 __all__ = ["ECO_TOWERS", "FIELD_ACTIONS", "GuestModeUnavailable", "KINDS", "PredictReport", "PredictRow", "Recorded",
-           "guest_mode_available", "main", "predict_diff", "require_guest_mode"]
+           "client_slot", "guest_mode_available", "main", "predict_diff", "require_guest_mode"]
 
 
 if __name__ == "__main__":
