@@ -58,9 +58,13 @@ POWER_MESSAGE_KINDS: tuple[str, ...] = ("bloon_boost", "power_effect")
 
 def effective_powers(gd: "GameData", loadout: "Loadout", sandbox: bool = False) -> tuple[str, ...]:
     """Power TypeNames the player actually has (forced powers override the loadout). [s-powers] ``sandbox``: no
-    MaximumPowers cap (the Sandbox profile holds every track power: 13 trackers in the session S trace)."""
+    MaximumPowers cap (the Sandbox profile holds every track power: 13 trackers in the session S trace), and a
+    loadout that names powers keeps them: ForcedPowers is a LobbyRules key, and a Sandbox trace with no recorded
+    ruleset composes the Boosts Only fallback (``DEFAULT_RULESET``), whose forced three are not the profile's
+    trackers. [sim-bucc-fix] An empty Sandbox loadout still gets the forced powers."""
     rules = gd.rules
-    chosen = tuple(rules.forced_powers) if rules.forced_powers else tuple(loadout.powers)
+    forced = bool(rules.forced_powers) and not (sandbox and loadout.powers)
+    chosen = tuple(rules.forced_powers) if forced else tuple(loadout.powers)
     banned = set(rules.banned_powers)
     out = [p for p in chosen if p not in banned]
     if rules.maximum_powers and rules.maximum_powers > 0 and not sandbox:
