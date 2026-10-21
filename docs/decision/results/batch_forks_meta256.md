@@ -38,3 +38,24 @@ event loop that advances any in-flight unit whose batch arrived and queues later
 the equality tests (the 36-fork test case on 3 workers: 0.28 s instead of 0.45 s) and a 16-position smoke on 8
 workers: 550 forks in 1.7 s = 332.7 forks/s at round 13, `wait_s` 0. The 1 000-position re-measurement on 16 workers
 was not run on this branch (one run per branch): the coordinator's, with the wave's evaluation.
+
+## Coordinator rerun on the merged main (2026-10-21, event-loop scheduler, main after `77f9d4f`)
+
+Same command on a position set regenerated with the merged sampler (`record --matches 256 --maps
+park,mine,hydro_dam,interchange --rounds 30 --workers 16 --seed 1`: 256 streams in 14.1 s, 12 582 positions in 7.6 s;
+the sampler now draws from `numpy.random.SeedSequence([seed, match, round, k])`, conformance rule), then `label
+--n 1000 --seed 1 --workers 16 --batch 48 --plans 8 --sets none,joint,single --kinds kill,vuln`. Machine otherwise
+idle (load 12.0 at the start from the recording step, 16 cores).
+
+| | |
+|---|---|
+| positions / units / forks | 1 000 / 2 000 / 33 084 |
+| wall | 62.0 s; first record after 1.6 s |
+| **forks/s** | **533.6** (1 303 080 simulated ticks/s) |
+| worker fork seconds | 916.8 of 16 x 62.0 = **92 % busy** |
+| verdicts | held 27 888, broken 3 468, kill 815, unresolved 665, dead 248 |
+
+**Target >= 150 forks/s at r13 on 16 workers: met** over the whole set (rounds 5-30, 3.6x). The scheduler was the
+limit, as the branch's reading said; the forks now take 92 % of the worker time, so the next bound is the per-fork
+cost itself (21 ms mean over rounds 5-30 on this machine). Data files (positions, streams, fork records) are not
+committed; the two commands above regenerate them in about 90 s.

@@ -100,6 +100,67 @@ Ten branches merged on main in one day (`sim-flips`, `sim-a-rec`, `sim-a-powers`
   verdicts vote over 5 forks (reference + 4 RNG redraws; robust kill 5 / 5, held >= 4 / 5 and no death), implemented
   as a `Query` parameter in G2; the live bot reads the true tower RNG from memory (G3, E8 gap).
 
+## G2 status (2026-10-21, coordinator)
+
+Nine branches merged on main in one day, in the four waves of `docs/ACTION_SPACE_SCOPING_2026-10-19.md` §4:
+`act-log`; `act-queries` + `act-actions`; `act-behaviour`; `act-live`, `act-eval`, `act-fast`, `act-batch`, and the
+follow-up `act-candidates`. Details per branch in the scoping doc's §4 rows and `docs/decision/DESIGN.md` ("Decision
+and fork logs", "Queries", "Behaviour", "One Decider for harness and live", "Harness, registry and analysis table",
+"Batch forker", "as of act-fast"); the wave's unit gate on the final main is in the last bullet.
+
+- **Records.** Every decision is a `DecisionRecord` and every fork a `ForkRecord` (`decision/declog.py`, §2.5
+  schemas) with behaviour / compute / opponent-model / decider / engine hashes; `EvalConfig.log_dir` / `--log-dir`
+  write one JSONL per game and player; `tools/replay_decisions.py` replays the fixtures byte-equal on 0 and 8
+  workers; log overhead 0.24 % of match wall. `DecisionRecord.candidates` / choice gates were empty after `act-eval`
+  found the gap and are filled by `act-candidates` (fixtures re-recorded). Done.
+- **Queries and actions.** Twelve query kinds plus the anytime step behind `Query` (`decision/queries.py`), each equal
+  to the direct finder call on the planted boards; the verdict vote of G1 (c) is the `rng_samples` parameter (5 in
+  the `pool` preset, 1 by default). The spend decision chooses among typed `MacroAction` candidates through
+  `PriorityArbiter` (`decision/actions.py`); the five `tests/decision` headless matches (incl. `br` and `planner`) are
+  digest-equal to main before the wave (`tests/decision/fixtures/actions_digests.json`). Done.
+- **Behaviour.** `decision/behaviours/default.json` (hash `d67d84f9...`) reproduces main's decisions through nine
+  hooks; `test_alt.json` changes plan order, prices, eco, fix order, spots and targeting with every verdict and spend
+  gate unchanged; `bounds.json` keeps only the opponent model; `book_sim.json` placements and targeting reach play
+  through `spot_rank` (D10). Selectable per bot spec `search[:preset][@behaviour]`, `--behaviour`, `--ablate b:<p>`;
+  `decision/champions.json` registers champion 0; `tools/analysis_table.py` prints the FEATURE_QUEUE §3 table from a
+  log. Open: `hold_value` / `line_proposal` are declared and read by no decision path yet (G4 stage 3 reads them).
+- **One Decider.** Harness and live loop construct the player through `decision/decider.py`; a recorded feed gives
+  equal records through both (93 decisions, 0 differences); live latency rows carry the decision id. Done.
+- **Speed** (`docs/decision/results/bench_decision_8w_quiet.md` for the 8-worker rows, `bench_decision.md` for
+  in-process; B3 boards + park r22; DESIGN "As of act-fast"). Decision without think 0.12-0.18 ms p50 (target <= 5:
+  met, 30x margin). Anytime step on 8 workers 32-103 ms p50 (target <= 100: met on three of four boards, `farms` 3 %
+  over, as before the wave). Think Python overhead 9-27 ms p50 on 8 workers and 6-20 ms in-process (the scoping doc's
+  <= 8 ms: met only on park r22 in-process; unchanged by the wave within noise, an A/B with the act-fast paths off
+  gave the same figures). The caches landed (derived lattice, cross-decision plan cache, catalogue, shared
+  signatures, one belief per cycle) but the kill lattice of an ecoing player never hits its cache and the finders'
+  set-up plus the pool round trip dominate; `base_sends` still 16-19 per think (every forker ships its own base).
+  **Decision: accepted as is for G2.** The levers are a worker-side base recipe in `forkpool` and a C++
+  `enumerate_sends` (G3 live-budget item), and fewer thinks per decision (G4 stage 2), measured again there.
+- **Batch forker.** `match/forks.py` (`run_forks`, `KillSpec` / `VulnSpec`, phases per unit on an event-loop
+  scheduler, `ForkRecord`s with role `batch` and the behaviour hash), `decision/positions.py` (streams, round-bucket
+  sampler, replay-to-tick inline and on the pool), `forkpool` `ForkBatch` message (per-job path unchanged),
+  `tools/batch_forks.py record | sample | label | bench`. Inline == 3 workers == `find_kill` == `find_vulnerabilities`
+  on 2 positions x 4 plans x 2 sets, both lattices (36 forks). Position set `meta256` (256 meta-vs-meta matches on 4
+  maps to r30, 1,000 positions over buckets 5-30; data files not committed). The branch's one 1,000-position run
+  (`docs/decision/results/batch_forks_meta256.md`): 32,902 forks in 456 s = 72 forks/s with the first scheduler
+  (workers 9 % busy, mean 14.6 ms per fork at r13 = ~1,100 forks/s of worker capacity); the event-loop scheduler that
+  replaced it measured 333 forks/s at r13 on 8 workers in a seconds-long smoke. **Coordinator rerun on the merged
+  main (regenerated set, 1,000 positions, 16 workers): 33,084 forks in 62.0 s = 534 forks/s, workers 92 % busy;
+  target >= 150 met** (same results file, second section).
+- **No-op in play.** `tools/evaluate.py --bot search --opponent br --max-games 24 --workers 8 --seed 1
+  --no-sprt-stop` on main before the wave (`80455c9`) and on the final main (`77f9d4f`): 30 games each, compared game
+  by game on winner, reason, end round, end tick, lives and jitter: **0 of 30 differ** (both 20-0-10, bot deaths 10 /
+  30, wall 3280 -> 3286 s). `docs/decision/results/g2_noop_eval.md`.
+- **Gate on the final main.** `tests/decision tests/conformance tests/live -m "not slow"`: 1460 passed, 21 xfailed,
+  one failure (`test_no_nondeterministic_imports`: the new sampler imported `random`, the batch forker `time`), fixed
+  in the follow-up commit (the sampler draws from `numpy.random.SeedSequence([seed, match, round, k])`; `match/forks.py`
+  joins the wall-clock allow list because it only reports forks/s); `tests/conformance` and `test_batch_forks` green
+  after the fix.
+
+ROADMAP: B11's logging requirement ticked as met (status line under B11); Phase D re-headed as G4 (D1 retired, D3 /
+D4 re-subjected, D11 / D12 added). Next: G3 (live chain) when the user's recordings exist; G1 (a) economy diffs on
+the same recordings.
+
 ## Sequencing
 
 | Order | Work | Who | Gate |

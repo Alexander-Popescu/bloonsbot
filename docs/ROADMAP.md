@@ -524,6 +524,15 @@ planner (B10)         next step of the searched line, subject to: no unheld hole
   Legacy searches, `br:legacy`, legacy presets, `Planner.on_unsafe` removed. Unit tests only (planted boards);
   open: the wave evaluation vs `br` (does save-for-fix move the "fix unaffordable" class), the threat cadence
   (still the 4 s / 3 s timers plus events), `checkpoint_reserve` off by default (R(t) = 0 unless on).
+  Status 2026-10-21 (G2, branches `act-*`, `docs/PLAN_2026-10-19_ACTIONS_AND_TRAINING.md` "G2 status"): the
+  logging half of the "done when" is met. Every decision writes a `DecisionRecord` (which finders ran, the typed
+  `MacroAction` candidates with their gate verdicts, the choice, behaviour / compute / opponent-model / engine hashes)
+  and every fork a `ForkRecord` (`decision/declog.py`, `--log-dir`); `tools/replay_decisions.py` replays a log
+  byte-equal on 0 and 8 workers and `tools/analysis_table.py` prints the FEATURE_QUEUE §3 table from the log with no
+  extra simulation. The spend decision chooses through `decision/actions.py` (`PriorityArbiter`), behaviour is a data
+  object (`decision/behaviours/default.json`), harness and live loop build one `Decider`. Still open for the tick:
+  the think overhead (9-27 ms p50 on the B3 boards with 8 workers, `docs/decision/results/bench_decision_8w_quiet.md`) and the
+  verdict vote (`rng_samples` = 5 in the `pool` preset, 1 by default until the wave evaluation).
 - [ ] **B5 Evaluation against best response** (subject changed: was stochastic evaluation of scripted
   configurations; branch `dec-eval`; `bloonsim/eval/`, `tools/evaluate.py`). Opponents: best-response searchers (the
   B8-B10 machinery aimed at the evaluated player), exploiters (D3); the scripted pool only as a smoke test.
@@ -641,7 +650,13 @@ float32 semantics kept exactly, no fixed point, no SoA, no more `_ccore` hot-loo
 
 ## Phase D: learning (data pipeline, league, policy-guided search, native observation path)
 
-Status: the data pipeline (`data-replays`, D5) and the native observation path (`cpp-obs`, D6) are in; the rest
+Status 2026-10-21: Phase D is goal **G4** of `docs/PLAN_2026-10-19_ACTIONS_AND_TRAINING.md`; its programme (stages
+0-6, validating experiments, stop rules) is `docs/ALPHAGO_METHODS_SCOPING_2026-10-19.md` §3 and the branch list is
+its §4 (`train-*`). Order: G1 (Phase A, C8 / C9) and G3 (Phase E) first, then G4. Dispositions from that doc: D1
+retired (its content is stage 2's ordering surrogate); D3 is stage 4; D4 is stage 3 with a changed subject; D5, D6,
+D9, D10 kept; D11 and D12 added. Stage 0 (instrumentation) landed with G2 (`act-*`): decision and fork logs, the
+position dataset and the pool-level batch forker, the champion registry.
+The data pipeline (`data-replays`, D5) and the native observation path (`cpp-obs`, D6) are in; the rest
 is not started. The runner exists (C5): `run_matches(jobs, workers)` with `MatchJob` = a `MatchConfig` plus two
 `PlayerSpec`s or a recorded action stream, outcomes in job order independent of the worker count, strict C++ with
 `PoolError` on any Python tick, a 1 % Python digest sample, `tools/train_smoke.py` for matches/s (§10.10).
@@ -699,20 +714,43 @@ keeps the Python builder (a `Match` holds its state in Python between steps).
   camo / lead probes. Chip1's book spot is behind on 19/20 rows (mean +0.17 / +0.12; Strong beats First on all
   0-0 rows, +0.075 from the mode alone); wiz1-3 within ~0.02. Open: players applying the targeting mode, planner
   position mutations, the paired B5 evaluation.
-- [ ] **D3 League of exploiters** (subject changed: over the full decision player, not over scripted knobs).
-  Exploiters searched or trained against the current champion (lines, send timing, power use that beat it); the
-  champion re-planned against a mixture of past exploiters; exploitability tracked per generation (B5); held-out maps
-  and opponents. Done when: exploitability is reported per generation with CIs and falls over generations on held-out
-  maps. Depends on: B11, B5, D6.
-- [ ] **D4 Learned policy that guides the search** (subject changed: was a small RL policy that acted on its own). A
-  policy and value network proposes candidate rushes, line steps and reactions; the fork verifies (kill, held)
-  before anything is played; trained on league games (D3) and human data (D5). It orders and prunes, never overrides
-  a fork verdict. Done when: at an equal fork budget the guided player finds kills and holds that unguided search
-  misses (on D9 and league positions), and B5 shows a significant Elo gain on held-out maps. Depends on: D3, D5, D6.
-- [ ] **D1 Hold-table surrogate** (demoted: only if needed). Board features + rush -> lives lost and leak tick,
-  trained on logged forks. Started only if the measured budgets of B8 / B9 show that a decision cannot finish within
-  its 0.1 s tick on the pool after C4 and C9. Done when: its error on held-out forks is measured, full forks run near
-  the margin, and B5 shows no Elo loss at a measured speed-up. Depends on: B8, B9 measurements.
+- [ ] **D3 League of exploiters** (G4 stage 4; subject changed 2026-10-21: a PSRO loop with a search oracle and a
+  distilled champion, over the full decision player). Exploiter oracles searched or trained against the current
+  champion (lines, send timing, power use that beat it); the champion re-planned against the meta-solver's mixture of
+  past exploiters; an acceptance gate per generation; exploitability tracked per generation (B5) on held-out maps and
+  opponents. Preceded by stage 1 (the exploiter class v0: banking / trigger / 10x `br`, searched lines + triggers,
+  `exploiters.json` entries with champion id; the baseline exploitability of champion 0 with intervals). Done when:
+  the best exploiter's upper bound falls over 5 generations on held-out maps and the champion's Elo against the
+  generation-0 pool rises with an interval excluding zero. Depends on: B11, B5, D6, D12.
+- [ ] **D4 Learned policy and value over macro actions** (G4 stage 3; subject changed 2026-10-21: was "orders and
+  prunes, never overrides"). A value head (P(win), lives at +60 s) and a policy head over the enumerated
+  `MacroAction` candidates, trained by thinks-off self-play (semi-MDP over options, sparse event forks, jitter and seed
+  variation) against the stage-1 pool mixture and human data (D5). It proposes and values options on the eco margin
+  only: the fork gates survival (vulnerability verdict after the option) and every kill, and a refused option is
+  logged. Shadow mode first, then acting. Done when: paired B5 Elo vs the planner line with an interval excluding zero
+  on held-out maps, deaths at rounds 19-23 at least halved, no death to a rush the finder judged held. Stop rule: if
+  after two training cycles the value's held-out ranking of options does not beat the planner key, keep the planner
+  and record why. Depends on: D11, D12, D6; D3's stage-1 pool.
+- [ ] **D11 Strategic value and macro-action policy by fast self-play** (added 2026-10-21; G4 stage 3's
+  infrastructure, branches `train-macro`, `train-value`, `train-noise`). The option interface over the action layer
+  (initiation, termination, query binding), the semi-MDP environment stepping the pool between option boundaries, the
+  thinks-off player with sparse event forks, the self-play trainer (torch for training, numpy-only inference; user
+  decision 2026-10-19), the gate in the spend decision, the belief / observation noise hook. Done when: a logged
+  self-play match replays to the same decisions on 0 and 16 workers and in two processes, the gate refuses a planted
+  unsafe option, and the value ranks eco-now vs save-for-kill on planted economy positions as the fork curve does.
+  Depends on: G2 (`act-*`), D6.
+- [ ] **D12 Decision log and champion distillation** (added 2026-10-21; G4 stage 0 and 4). The decision log, fork
+  log, position dataset, batch forker and champion registry are **done with G2** (`decision/declog.py`,
+  `decision/positions.py`, `match/forks.py`, `decision/champions.py`; `docs/decision/DESIGN.md` "Decision and fork
+  logs", "Batch forker", "Harness, registry and analysis table"). Open: champion distillation (behaviour cloning of
+  the champion's log into a fast policy with an agreement metric, branch `train-distil`) and the stage-2 counter table
+  / ordering surrogate on the fork logs (`train-counter`, `train-prior`: `plan_prior` hook with the coverage floor,
+  numpy inference, determinism test). Done when: the distilled policy agrees with the champion on >= 95 % of logged
+  decisions on held-out games, and the counter table covers >= 95 % of positions sampled from stage-1 games with no
+  verdict change. Depends on: G2; D3's stage-1 games.
+- **D1 Hold-table surrogate: retired 2026-10-21.** Its content (a learned ordering of plans and reactions that saves
+  forks) is the stage-2 ordering surrogate under D12; a hold table that replaces forks is not built (the decision
+  overhead measured in G2 is Python set-up, not fork count: `docs/decision/results/bench_decision.md`).
 - **D2 Per-map opening and eco plans by search over the scripted plan's parameters: retired 2026-10-18.** Replaced by
   B10 (the line itself is searched, with the best-response vulnerability as the hard constraint) and the D5 opening
   books.

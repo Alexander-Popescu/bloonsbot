@@ -1777,7 +1777,9 @@ workers** (8.3 worker-seconds of forks in 1.7 s wall including the 0.5 s replay 
 72.2 before the change; the earlier smoke of the first scheduler on 4 workers and 8 positions gave 160 forks/s. The
 1 000-position re-measurement on 16 workers (expected 3-5 minutes at the per-round capacities above, the parent's
 Python per unit, ~50 ms for 16 forks, being the next bound at ~300 forks/s) is the coordinator's, batched with the
-wave's evaluation. Scaling note for the counter-table budget (ALPHAGO §2c): at 21 ms per fork, 16 workers give at
+wave's evaluation. **Coordinator rerun on the merged main (2026-10-21, `results/batch_forks_meta256.md` second
+section): 33 084 forks on 1 000 regenerated positions in 62.0 s = 533.6 forks/s on 16 workers, workers 92 % busy,
+1.30 M simulated ticks/s; the >= 150 forks/s target is met 3.6x and the per-fork cost is now the bound.** Scaling note for the counter-table budget (ALPHAGO §2c): at 21 ms per fork, 16 workers give at
 most 2.7 M forks per hour of saturation; the vulnerability lattice's forks are 2/3 of the work at these specs
 (24 of 33 forks per position: 8 plans x 3 sets after the baseline, against 1 + 8 + 2 x kills for the kill lattice).
 
