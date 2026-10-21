@@ -49,6 +49,9 @@ class PENDING:
 # + sell, Heli, Dart; Lightning Bolts x2, Juggerlanche x2, Glue Storm, camo and regrow bloons; Sandbox keeps every
 # power's `uses` at 0, so activations are read from the cooldown timers, not the counter)
 _S = "validation/btdb_20261021_120854_park_Sandbox_m1.btrace"
+# session S top-up recorded 2026-10-21 13:50 (3.3 min, 11 969 ticks): Engineer with five sentries, two of them
+# expiring naturally after 25 s (R2); 32 Dart Monkeys with two same-row pairs (T8); camo bloons for Red Hot Spikes (R1)
+_S2 = "validation/btdb_20261021_135056_park_Sandbox_m1.btrace"
 
 TRACES: dict[str, str | PENDING] = {
     # Training (offline). 1: Training + Assault + Tutorial, aborted before round 1; 2: Training + Defense/Practice
@@ -66,6 +69,7 @@ TRACES: dict[str, str | PENDING] = {
     # to be recorded (plan §0); the two S keys name the same recording
     "sandbox_park_S": _S,
     "sandbox_park_session_S": _S,
+    "sandbox_park_S2": _S2,
     "private_park_P1": PENDING(
         "session P1 (private match, park, Assault / Boosts Only, own account hosts, rounds 15-18, each power twice)"
     ),
