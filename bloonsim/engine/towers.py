@@ -534,13 +534,28 @@ def _fire_on_upgrade_target_mode(side: "SideState", gd: "GameData", ctx: "StepCo
 
 
 def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerState:
-    """Remove a tower and its dependants (children, and live tasks with TerminateOnTowerRemoved)."""
+    """Remove a tower and its dependants (children, and live tasks with TerminateOnTowerRemoved).
+
+    [s-sentry] A CreateTower sub-tower (Engineer sentry) is not removed with its parent: ``CBaseTower::SetParentTower``
+    @0x1002b2070 subscribes it to CTowerRemovedEvent and ``HandleEvent(CTowerRemovedEvent)`` @0x1002b2098 only nulls
+    +0x320 and sets the remove flag +0x184, which ``CTowerManager::Process`` @0x10016de4c tests after each tower's
+    Process (0x10016dede). So the sentry runs one more Process (weapons included) before it leaves: in the parent's
+    removal tick when it follows the parent in the vector, else in the next tick. Session S trace (Sandbox park,
+    recorder v5): Engineer 628 sold in tick 12486 (last listed 12485); its sentry 10630, ahead of it in the vector,
+    is listed in frame 12486 with ``removed`` = 1 and gone in 12487. Modelled with ``flags["sold"]`` (+0x184), which
+    ``process_towers`` removes after the tower's own Process (audit item 11 / R3)."""
     t = side.towers.pop(tower_id)
     if t.flags.get("bloon_round_reducer") and getattr(ctx, "ms", None) is not None:
         # [WS9] CBoostReducerTask::Terminate @0x10034829c -> RemoveBloonRoundReducer @0x10024f37a
         ctx.ms.players[t.owner].send_unlock_reducers -= 1
     for cid in list(t.children):
-        if cid in side.towers:
+        ch = side.towers.get(cid)
+        if ch is None:
+            continue
+        if ch.kind == "subtower":
+            ch.flags["sold"] = True  # +0x184: removed after its next Process (process_towers)
+            ch.parent_id = None  # +0x320 nulled
+        else:
             remove_tower(side, ctx, cid)
     if t.parent_id is not None and t.parent_id in side.towers:
         par = side.towers[t.parent_id]

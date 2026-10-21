@@ -716,10 +716,21 @@ bool air_action_native(const State& s, const PendingAction& a) {
 }
 
 // engine.towers.remove_tower: the children are removed (recursively) right after the tower leaves the vector, then
-// the tower is unlinked from its parent (fs_actions.cpp remove_tower hook)
+// the tower is unlinked from its parent (fs_actions.cpp remove_tower hook). [s-sentry] a CreateTower sub-tower
+// (kind "subtower") is only flagged (flags["sold"] = +0x184, parent nulled): CBaseTower::HandleEvent(CTowerRemovedEvent)
+// @0x1002b2098; process_towers removes it after its next Process (session S trace 12486 / 12487)
 void air_remove_children(Ctx& c, Side& side, const Tower& t) {
-    for (i64 cid : t.children)
-        if (side.tower(cid)) remove_tower(c, side, cid);
+    for (i64 cid : t.children) {
+        Tower* ch = side.tower(cid);
+        if (!ch) continue;
+        if (ch->kind == K2::k_subtower) {
+            dset(ch->flags, K2::sold, Val::bo(true));
+            ch->has_parent = false;
+            ch->parent_id = 0;
+        } else {
+            remove_tower(c, side, cid);
+        }
+    }
     if (t.has_parent) {
         Tower* par = side.tower(t.parent_id);
         if (par) {

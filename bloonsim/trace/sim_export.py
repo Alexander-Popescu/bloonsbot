@@ -185,12 +185,15 @@ class SimExporter:
             if getattr(t, "kind", "tower") == "aircraft":
                 continue  # tower records: CTowerManager's towers only (aircraft live in CAircraftManager, below)
             ul0 = sum(1 for x in t.upgrade_seq if x == 0)
+            # [s-sentry] flags["sold"] is the game's remove flag +0x184 (the recorder's `removed`): a tower flagged
+            # after its Process this tick (a sentry whose Engineer left, a sacrifice victim) is listed with it set
+            # and leaves after its next Process, as in the game's vector (session S trace frame 12486)
             out.append((F.R_TOWER, {"id": t.id, "type": self.tower_flag(t.type_name), "x": t.x, "y": t.y,
                                     "ul0": ul0, "ul1": len(t.upgrade_seq) - ul0,
                                     "spent": int(round(t.total_spent)),
                                     "target_mode": TARGET_MODE_FLAGS.get(t.targeting, 0),
-                                    "rng": t.rng_state & 0xFFFFFFFF, "n_slots": len(t.weapons),
-                                    "n_children": len(t.children)}))
+                                    "rng": t.rng_state & 0xFFFFFFFF, "removed": 1 if t.flags.get("sold") else 0,
+                                    "n_slots": len(t.weapons), "n_children": len(t.children)}))
             out.extend(self._weapon_rows(t))
         # v4: aircraft (CAircraftManager order = the sim's insertion order), each followed by its weapons
         for a in side.towers.values():

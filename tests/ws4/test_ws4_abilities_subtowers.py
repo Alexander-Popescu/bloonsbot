@@ -137,6 +137,29 @@ def test_launch_and_create_subtowers(fgd, monkeypatch):
     assert [side.towers[c].kind for c in heli.children] == ["aircraft"]
 
 
+def test_sentry_outlives_its_engineer_by_one_process(fgd, monkeypatch):
+    """[s-sentry] Removing the Engineer only flags its sentries (+0x184 via HandleEvent(CTowerRemovedEvent)) and
+    nulls their parent; the next ``process_towers`` runs each flagged sentry's Process and removes it after. An
+    aircraft child goes with its parent at once. Session S: Engineer 628 sold in tick 12486, sentry 10630 listed
+    there with removed = 1, gone in 12487; S2: three sentries flagged at the sale 4176, gone 4177."""
+    ms = make_state(fgd)
+    side = ms.sides[0]
+    eng = add_tower(side, 1, "MonkeyEngineer", 100, 100, seq=(1, 0, 0, 0))
+    s1 = add_tower(side, 2, "MonkeyEngineerSentry", 120, 100, kind="subtower")
+    s2 = add_tower(side, 3, "MonkeyEngineerSentry", 140, 100, kind="subtower")
+    plane = add_tower(side, 4, "HeliPilotAircraft", 100, 100, kind="aircraft")
+    for ch in (s1, s2, plane):
+        ch.parent_id = eng.id
+        eng.children.append(ch.id)
+    towers_mod.remove_tower(side, ctx_for(ms, fgd), eng.id)
+    assert sorted(side.towers) == [2, 3]
+    assert all(side.towers[i].flags.get("sold") and side.towers[i].parent_id is None for i in (2, 3))
+    processed = []
+    monkeypatch.setattr(towers_mod, "process_tower", lambda s, g, c, t: processed.append(t.id))
+    towers_mod.process_towers(ms, fgd, ctx_for(ms, fgd))
+    assert processed == [2, 3] and side.towers == {}
+
+
 def test_tower_command_unsupported(fgd):
     ms = make_state(fgd)
     add_tower(ms.sides[0], 1, "HeliPilot", 60, 60)
