@@ -31,9 +31,10 @@ def trace_config(path: str | Path) -> tuple[Any, Any, int]:
     loadouts = tuple(Loadout(tuple(st.towers[i]), tuple(diff._rules_powers(list(st.powers[i]), gd, i, notes)))
                      for i in (0, 1))
     cfg = MatchConfig(map_name=st.map_name, loadouts=loadouts, seed=0, map_sides=st.map_sides, mode=st.mode,
-                      ruleset=st.ruleset, lottery_tower=st.lottery_tower, spectator=st.spectating)
+                      ruleset=st.ruleset, lottery_tower=st.lottery_tower, spectator=st.spectating,
+                      local_slot=None if st.spectating else diff.client_local_slot(tr, st.mode == "Sandbox"))
     rt = diff.trace_round_start_tick(tr.frames(0))
-    sst = diff.sim_round_start_tick(dataclasses.replace(cfg, spectator=False), gd)
+    sst = diff.sim_round_start_tick(dataclasses.replace(cfg, spectator=False, local_slot=None), gd)
     assert rt is not None and sst is not None, "no round 1 in the trace or the sim"
     return cfg, gd, rt - sst
 

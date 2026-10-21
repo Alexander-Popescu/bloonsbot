@@ -426,9 +426,12 @@ double own_sent_step(i64 q, double interval) {
     return q > 0 ? f32(dur / (double)q) : 0.0;
 }
 
-// observation.sent_first_delay
-i64 own_first_delay(double step) {
-    double t = f32(-step);
+// observation.sent_start ([p-wave]: the fresh sent wave's timer is the raw -Interval)
+double own_sent_start(double interval) { return f32(-f32(interval)); }
+
+// observation.sent_first_delay(step, start)
+i64 own_first_delay(double step, double start) {
+    double t = f32(start);
     for (i64 k = 0; k < 1000000; k++) {
         t = f32(t + DT);
         if (t >= step) return k;
@@ -437,8 +440,8 @@ i64 own_first_delay(double step) {
 }
 
 // observation._head_ticks lookup: ticks the head has been head, or -1
-i64 own_head_ticks(double step, i64 q, i64 rem_now, double timer_now) {
-    double t = f32(-step);
+i64 own_head_ticks(double step, double start, i64 q, i64 rem_now, double timer_now) {
+    double t = f32(start);
     i64 rem = q, n = 0;
     while (rem > 0 && n < 10000000) {
         n++;
@@ -508,7 +511,7 @@ PyObject* own_field_sends(const State& s, int player, i64 since, PyObject* pre) 
         auto it = d.send_index.find(bs);
         if (it == d.send_index.end()) continue;
         const SendDef& sd = d.sends[(size_t)it->second];
-        i64 f = st + own_first_delay(own_sent_step(sd.quantity, sd.interval));
+        i64 f = st + own_first_delay(own_sent_step(sd.quantity, sd.interval), own_sent_start(sd.interval));
         if (since <= f && f < s.tick) out.push_back(own_entry(f, bs, sd.bloon, sd.quantity, sd.quantity, true));
     }
     if (has_head) {
@@ -518,8 +521,9 @@ PyObject* own_field_sends(const State& s, int player, i64 since, PyObject* pre) 
             const SendDef& sd = d.sends[(size_t)it->second];
             i64 spawned = sd.quantity - w.remaining_count;
             if (spawned >= 1) {
-                i64 n = own_head_ticks(w.interval, sd.quantity, w.remaining_count, w.timer);
-                i64 f = n >= 0 ? s.tick - n + own_first_delay(w.interval) : -1;
+                double st0 = own_sent_start(sd.interval);
+                i64 n = own_head_ticks(w.interval, st0, sd.quantity, w.remaining_count, w.timer);
+                i64 f = n >= 0 ? s.tick - n + own_first_delay(w.interval, st0) : -1;
                 out.push_back(own_entry(f, w.bloonset, sd.bloon, spawned, sd.quantity, f >= since && f >= 0));
             }
         }

@@ -292,7 +292,7 @@ def eco_stream(policy: ReactionPolicy, state: "MatchState", me: int, gd: "GameDa
         return []
     from bloonsim.analysis._core import secs_to_ticks
     from bloonsim.analysis.sends import catalogue, sender_view
-    from bloonsim.match.observation import sent_first_delay, sent_step
+    from bloonsim.match.observation import sent_first_delay, sent_start, sent_step
 
     T = int(state.tick)
     W = max(6, secs_to_ticks(float(cfg.eco_window_s)))
@@ -317,7 +317,8 @@ def eco_stream(policy: ReactionPolicy, state: "MatchState", me: int, gd: "GameDa
         return []
     lat = int(sender_view(state, opp, gd).latency_ticks)
     end = T + secs_to_ticks(float(horizon_s))
-    delay = {b: sent_first_delay(sent_step(int(cat[b].quantity), float(cat[b].interval))) for _, b in rows}
+    delay = {b: sent_first_delay(sent_step(int(cat[b].quantity), float(cat[b].interval)),
+                                 sent_start(float(cat[b].interval))) for _, b in rows}
     out: list[tuple[int, str]] = []
     j = k
     while rows[0][0] + j * W < end:
@@ -366,9 +367,16 @@ class VulnForker(KillFinder):
                  attacker_cash: float | None = None, tolerance: int = 0, next_decision: int | None = None,
                  period: int = 6, stamp_delay: int = 0, strip_attacker: bool = False, require_native: bool = True,
                  defender_cash_bonus: float = 0.0, executor: Any = None, escalate: float = 0.0) -> None:
+        from bloonsim.decision.forkpool import seal_recipe
+
         super().__init__(state, me, gd, sim_s=sim_s, reactions=(), strip_attacker=strip_attacker,
                          require_native=require_native, attacker_cash=attacker_cash, executor=executor,
                          escalate=escalate)
+        # [live-resident] this constructor's recipe (the root and derive ops found by KillFinder.__init__)
+        self._recipe = replace(self._recipe, cls=VulnForker, ctor_kwargs=dict(
+            me=me, sim_s=sim_s, attacker_cash=attacker_cash, tolerance=tolerance, next_decision=next_decision,
+            period=period, stamp_delay=stamp_delay, strip_attacker=strip_attacker, require_native=require_native,
+            defender_cash_bonus=defender_cash_bonus, escalate=escalate), post_ops=[])
         if defender_cash_bonus:
             self._ms.players[me].cash = float(self._ms.players[me].cash) + float(defender_cash_bonus)
             self.base.invalidate()
@@ -397,27 +405,32 @@ class VulnForker(KillFinder):
         #: this decision (stamped into the belief state, I2). Their results reach the fork's policy at its next
         #: decision, as ``Observation.action_results`` reach the live one (its ``waiting`` clears, refusals retry)
         self._own_pending = [(int(sa.seq), sa.action) for sa in self._ms.pending_actions if sa.player == d]
+        seal_recipe(self)
 
     def set_eco_stream(self, rows: Iterable[tuple[int, str]]) -> None:
         """The opponent's eco sends every fork buys alongside its plan (``rows``: absolute purchase tick, bloonset;
         :func:`eco_stream`): until the plan's last purchase (the no-rush baseline: to its horizon), a ``queue_full``
         refusal retried on the next tick. The attacker gets their plain price as extra cash (eco is paid from income,
-        not from the cash the plans were built for). Call it before the first fork (the pool ships the forker then)."""
+        not from the cash the plans were built for). Call it before the first fork (the pool ships the forker then).
+        Recorded in the recipe (``("eco_stream", rows)``): a worker replays it on the rebuilt forker."""
+        from bloonsim.decision.forkpool import recipe_op
+
         assert self._session is None, "set_eco_stream before the first fork"
         rows = tuple(sorted((int(t), str(b)) for t, b in rows))
-        self._eco = rows
-        self._eco_occ: dict[str, int] = {}
-        if rows:
-            from bloonsim.analysis.sends import catalogue
+        with recipe_op(self, ("eco_stream", rows)):
+            self._eco = rows
+            self._eco_occ: dict[str, int] = {}
+            if rows:
+                from bloonsim.analysis.sends import catalogue
 
-            cat = {v.bloonset: v for v in catalogue(self._ms, self.attacker, self.gd, include_locked=True,
-                                                     modifiers=((False, False),))}
-            self._eco_occ = {b: int(cat[b].occupancy_ticks) if b in cat else 0 for _, b in rows}
-            bonus = sum(float(cat[b].cost) if b in cat else 0.0 for _, b in rows)
-            if bonus > 0:
-                pl = self._ms.players[self.attacker]
-                pl.cash = float(pl.cash) + bonus
-                self.base.invalidate()
+                cat = {v.bloonset: v for v in catalogue(self._ms, self.attacker, self.gd, include_locked=True,
+                                                         modifiers=((False, False),))}
+                self._eco_occ = {b: int(cat[b].occupancy_ticks) if b in cat else 0 for _, b in rows}
+                bonus = sum(float(cat[b].cost) if b in cat else 0.0 for _, b in rows)
+                if bonus > 0:
+                    pl = self._ms.players[self.attacker]
+                    pl.cash = float(pl.cash) + bonus
+                    self.base.invalidate()
 
     def horizon_end(self, plan: RushPlan | None) -> int:
         """The B1 horizon, plus the queue time of the eco waves bought before the plan's last purchase (they take
@@ -1333,7 +1346,7 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
         vf.set_eco_stream(eco_rows)
         vf.allowance = report.baseline_lost
         for a in c.actions:  # bought at the fork point, before any rush
-            vf.base.submit(me, a)
+            vf.submit_base(me, a)
         def allow(p: RushPlan) -> int | None:  # M1: the report's natural leaks before the plan's horizon ends
             if not report.baseline_leaks:
                 return None
@@ -1459,7 +1472,7 @@ def checkpoint_judge(gd: "GameData", me: int, policy: ReactionPolicy, *, belief:
                         period=period, defender_cash_bonus=cost, executor=executor)
         for s in steps:
             for a in s.actions:
-                vf.base.submit(me, a)
+                vf.submit_base(me, a)
         try:
             rep = find_vulnerabilities(state, me, plans, policy, VulnBudget(max_forks=max_forks), gd=gd,
                                        forker=vf, default_armed=default_armed, start_offsets=start_offsets)

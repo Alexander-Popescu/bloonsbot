@@ -747,6 +747,8 @@ static void do_regrow(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending)
     side.stats.bump_int(K::regrows, 1);
     // [WS9] CBloonUpgradedEvent: a homing projectile follows the new bloon (@0x100411686)
     if (!side.homing.empty()) homing_event(c, side, HE_UPGRADED, b.id[row], true, nid);
+    // [p-pursuit] CBloonUpgradedEvent: an aircraft pursuing the old bloon follows the new one (SPursuitInfo @0x1002b07d4)
+    air_on_bloon_upgraded(side, b.id[row], nid);
 }
 
 // ------------------------------------------------------------------------------------------------------------

@@ -334,14 +334,15 @@ _FIRST_SPAWN: dict[tuple[int, float], int] = {}
 
 
 def first_spawn_ticks(v: SendVariant) -> int:
-    """Ticks from a fresh wave becoming head to its first spawn (``spawning.tick_wave``: timer from -step).
+    """Ticks from a fresh wave becoming head to its first spawn (``spawning.tick_wave``: timer from -Interval,
+    [p-wave]).
     [perf] A pure function of (quantity, interval): memoised (one float32 recurrence per distinct wave shape)."""
     k = (int(v.quantity), float(v.interval))
     out = _FIRST_SPAWN.get(k)
     if out is None:
         iv = f32(v.interval)
         step = f32(f32(float(v.quantity) * iv) / float(v.quantity)) if v.quantity > 0 else f32(0.0)
-        out = _FIRST_SPAWN[k] = runtime_ticks(step, f32(-step), 1)
+        out = _FIRST_SPAWN[k] = runtime_ticks(step, f32(-iv), 1)
     return out
 
 

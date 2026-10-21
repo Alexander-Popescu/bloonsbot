@@ -158,6 +158,8 @@ class TraceContext:
     xform: Any
     ignore: list[str]
     notes: list[str] = field(default_factory=list)
+    #: [client] the recording player's slot of an online player's trace (``MatchConfig.local_slot``), else None
+    local_slot: int | None = None
 
 
 def open_context(path: str | Path) -> TraceContext:
@@ -188,9 +190,13 @@ def open_context(path: str | Path) -> TraceContext:
             p = D._rules_powers(list(st.powers[i]), gd, i, notes)
         loadouts.append(Loadout(tuple(t), tuple(p)))
     spectator = bool(st.spectating)
+    client_slot = D.client_local_slot(tr, sandbox) if not spectator else None  # [client]
+    from bloonsim.unknowns import UnknownsConfig
+
     config = MatchConfig(map_name=st.map_name, loadouts=(loadouts[0], loadouts[1]), seed=0, map_sides=st.map_sides,
                          mode=mode, ruleset=ruleset, sandbox=sandbox, lottery_tower=st.lottery_tower,
-                         spectator=spectator)
+                         spectator=spectator, local_slot=client_slot,
+                         unknowns=UnknownsConfig(round_timer_list=D.GAME_TIMER_LIST))
     use_rect = D.rect_usable(tr.match)
     xform = D.rect_xform(tr.match) if (use_rect and tr.match) else None
     ignore: list[str] = []
@@ -198,16 +204,18 @@ def open_context(path: str | Path) -> TraceContext:
         ignore += list(D.SANDBOX_IGNORE)
     if D.is_spectating(tr):
         ignore += [p for p in D.SPECTATOR_IGNORE if p not in ignore]
+    if client_slot is not None:
+        ignore += [p for p in D.client_ignore(client_slot) if p not in ignore]
     if sandbox:
         offset = D.sandbox_offset(tr.frames())
     else:
         rt = D.trace_round_start_tick(tr.frames(0))
-        sst = D.sim_round_start_tick(dataclasses.replace(config, spectator=False), gd)
+        sst = D.sim_round_start_tick(dataclasses.replace(config, spectator=False, local_slot=None), gd)
         offset = (rt - sst) if (rt is not None and sst is not None) else 0
     rules = list((tr.setup(0) or {}).get("rules", []))
     return TraceContext(path, tr, gd, config, st.map_name, tuple(st.map_sides), mode, ruleset, rules,
                         (loadouts[0].towers, loadouts[1].towers), (loadouts[0].powers, loadouts[1].powers),
-                        spectator, sandbox, offset, xform, ignore, notes)
+                        spectator, sandbox, offset, xform, ignore, notes, client_slot)
 
 
 def derive(ctx: TraceContext, frames: Iterable[Frame] | None = None) -> tuple[list[I.TimedAction], list[str]]:
@@ -219,7 +227,8 @@ def derive(ctx: TraceContext, frames: Iterable[Frame] | None = None) -> tuple[li
         tr.frames() if frames is None else frames, lambda: Names.of_trace(tr), ctx.gd, tick_offset=ctx.offset,
         send_latency_ticks=1, loadouts=ctx.towers, sandbox=ctx.sandbox, xform=ctx.xform,
         classes=lambda: tr.classes, local_slot=(tr.match or {}).get("local_slot"), spectator=ctx.spectator,
-        underground=D.underground_test(ctx.gd, ctx.map_name, ctx.sides) if ctx.spectator else None)
+        underground=D.underground_test(ctx.gd, ctx.map_name, ctx.sides) if ctx.spectator else None,
+        client=ctx.local_slot is not None, host_slot=int(ctx.config.unknowns.host_slot))
 
 
 def replay(ctx: TraceContext, actions: Sequence[I.TimedAction], *, max_ticks: int | None = None,

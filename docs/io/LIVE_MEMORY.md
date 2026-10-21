@@ -12,9 +12,14 @@ input to the client. Section 7 is what the user runs.
 ## 1. Pipeline
 
 ```
-client memory --(read-only recorder dylib, tools/trace/recorder.cpp)--> .btrace chunks (file channel)
-   --> GrowingTraceReader (complete chunks, frames grouped per tick)          bloonsim/live/feed.py
-   --> LiveSnapshot (both slots' frames of one tick)                           bloonsim/live/memstate.py
+client memory --(read-only recorder dylib, tools/trace/recorder.cpp)--+--> .btrace chunks (file channel)
+                                                                      +--> shared-memory ring /btdb_live (per commit)
+   --> RingReader (one slot per committed frame)                     bloonsim/live/ring.py
+       FallbackReader: on an overrun / oversized frame -> GrowingTraceReader on the same match's file
+       GrowingTraceReader (complete zlib chunks)                     bloonsim/live/feed.py
+       both decode with RecordStream (records -> FrameAssembler -> TickGrouper: frames grouped per tick)
+   --> LiveSnapshot (both slots' frames of one tick; t_source = the client's wall clock when stamped)
+                                                                       bloonsim/live/memstate.py
    --> Importer.update: the engine MatchState, updated in place                bloonsim/live/importer.py
          + synthesised events (SEND_STARTED, ...), tick renumbering, upgrade order, send identity
    --> match.observation.build_observation(ms, gd, player, VisibilityConfig.memory(), since_tick)   (memobs.py)
@@ -25,6 +30,24 @@ client memory --(read-only recorder dylib, tools/trace/recorder.cpp)--> .btrace 
 There is **one importer and no second Observation builder**: the Observation is the engine's own
 `build_observation` on the imported state, the dataclass unchanged. `state_from_frame(snapshot, ctx)` imports a
 single snapshot (no history); `Importer` imports a stream (the history a frame does not hold, below).
+
+**Channels (branch `live-ring`, G3 §3.3; layout G3 §4.1).** The recorder writes every `commit_frame` buffer (one
+slot's frame and the metadata records before it: the bytes the file compresses) twice: into the file's zlib chunks
+and into a POSIX shared-memory ring (`/btdb_live`, 64 slots of 1 MiB by default; the writer is `live-recorder`'s).
+`ring.RingReader` maps the segment read-only and copies commit `j` from slot `j mod n_slots`, accepting it only when
+the slot's `seq` reads `2j + 2` before and after the copy and the crc32 matches (anything else is torn and retried on
+the next poll). `RingGap` kinds: `overrun` (the writer lapped the reader: `write_seq - j > n_slots`, or the slot
+already holds a later commit), `overflow` (a frame larger than a slot: a marker slot with no payload), `match` (a
+new match index). `feed.FallbackReader` switches to a `GrowingTraceReader` on the same match's file on the first two
+and resumes after the last tick it delivered (frames up to it are not decoded; whole recorder chunks before it are
+only decompressed), so no tick is lost or repeated; a `match` gap goes to the caller (a new match is a new
+importer). `open_live(path=None, channel="auto"|"ring"|"file")` picks the channel: `auto` = the ring when its header
+records the trace's match (equal `match.index` and recorder `pid`), else the file. The importer's context (setup
+records of both slots) comes from the file in every case; while `open_live` waits for it, a thread drains the ring
+into the reader's backlog (the ring holds about 0.5 s of commits). Source time: a ring slot's `wall_ns` (and a v6
+frame's own, `live-recorder`) is `CLOCK_UPTIME_RAW`; `ring.uptime_to_monotonic()` converts it to the reader's
+`time.monotonic()` (the same clock on macOS), and `MemoryFeed` then stamps `source_kind = "wall"` (exact) instead
+of `"anchored"` (the game clock anchored to the best-delivered tick) on every `MemEstimate`, beside `channel`.
 
 ## 2. What memory gives: sources, cadences, latencies
 
@@ -277,8 +300,33 @@ bound, since a net tick that carries the values the mirror already holds (its ow
 invisible without the net-tick hook.
 
 `decision_kwargs()` gives the decision layer `react_stamp_ticks` = 11 (E2's 171 ms click-to-verified) and the
-belief's `latency_s` (the mirror lag: 0 until the net-tick hook's ping is recorded; the value given to the feed
-otherwise).
+belief's `latency_s`: `importer.mirror_latency_s()` when the importer has it and it returns a value (`live-hooks`,
+from the net-tick record), else the value given to the feed.
+
+**The ring channel (branch `live-ring`, offline: Python writer, recorded commits; the C++ writer and the live ages
+are the user's E8 session).** Reader cost per tick, `tests/live/test_ring.py` and a late window of mine, a poll
+every 6 ticks:
+
+| commits | ticks | raw bytes per commit p50 / max | ring per tick (copy + crc + decode) | file per tick (zlib + decode) |
+|---|---|---|---|---|
+| park Training 163257 (whole) | 2369 | 299 / 3427 | 0.026 ms | 0.031 ms |
+| mine 163720, first 34 chunks | 2006 | ~720 mean | 0.049 ms | 0.036 ms |
+| mine 163720, ticks 12000-13200 (rounds 12-13) | 1200 | 2271 / 12778 | 0.156 ms | 0.174 ms |
+
+The copy and crc of a slot are about 1 us per tick; the record decode (the same `RecordStream` on both channels) is
+the cost, well under a tick. The ring removes the file channel's 0.5-1.5 s delivery delay: a tick is readable as soon
+as it is committed, so the age at the Observation is the per-tick row above (0-2 ticks), with an exact source time
+(`source_kind` `wall`). A switch to the file after a gap costs one decompression of the file so far (mine at tick
+1500: 15 of 34 chunks skipped without decoding, 28 ms) and then the file channel's delay for the rest of the match.
+
+Operating notes (E8): the ring holds `n_slots` commits, about 0.5 s at 120 commits per second (two slots at 60 Hz)
+with the default 64 slots; a reader must poll at least that often (the feed polls on every step; `open_live` drains
+it on a thread while it waits for the setup records). A watcher started after the ring lapped the match's first
+commit falls back to the file at once (the importer needs the whole history): **start `watch --channel ring` before
+the match starts**. The per-second `watch` line says `ring` / `file` / `ring>file` (degraded) and `wall` /
+`anchored`; the summary lists the gaps. `python -m bloonsim.live.ring info` prints the control block (flags, the
+newest commit and its age on the uptime clock); `python -m bloonsim.live.ring replay TRACE --speed 10 --slots 2048
+--slot-kb 16` replays a recording into a ring for an offline `watch --channel ring`.
 
 ## 10. Real-time loop (`bloonsim/live/loop.py`, branch `live-loop`)
 

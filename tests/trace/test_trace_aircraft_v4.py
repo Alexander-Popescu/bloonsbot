@@ -83,7 +83,7 @@ def test_aircraft_record_round_trip_and_view(tmp_path):
     p = tmp_path / "v4.btrace"
     _write_v4(p, [_frame_records(0, 3)])
     tr = Trace.open(p)
-    assert tr.version == F.VERSION == 5 and tr.has_aircraft
+    assert tr.version == F.VERSION == 6 and tr.has_aircraft
     (fr,) = list(tr.frames())
     (a,) = fr.aircraft
     for k in ("id", "parent_id", "child_index", "x", "y", "angle", "mode", "target_x", "target_y", "speed",
@@ -288,7 +288,7 @@ def heli_trace(gd, tmp_path_factory):
 def test_sim_export_writes_aircraft(heli_trace):
     path, _ = heli_trace
     tr = Trace.open(path)
-    assert tr.version == F.VERSION == 5 and tr.has_aircraft
+    assert tr.version == F.VERSION == 6 and tr.has_aircraft
     n = 0
     for fr in tr.frames():
         assert fr.aircraft is not None

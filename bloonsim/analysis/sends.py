@@ -105,13 +105,13 @@ def runtime_ticks(step: float, timer: float, left: int) -> int:
 @lru_cache(maxsize=None)
 def wave_ticks(quantity: int, interval: float) -> int:
     """Ticks a fresh sent wave holds the queue head (``engine.spawning.sent_wave_runtime``: ``step =
-    (quantity x Interval) / quantity`` in float32, ``timer = -step``)."""
+    (quantity x Interval) / quantity`` in float32, ``timer = -Interval``, [p-wave])."""
     if quantity <= 0:
         return 0
     iv = f32(interval)
     dur = f32(float(quantity) * iv)
     step = f32(dur / float(quantity))
-    return runtime_ticks(step, f32(-step), int(quantity))
+    return runtime_ticks(step, f32(-iv), int(quantity))
 
 
 def _bloon_tree(gd: "GameData", name: str) -> list[str]:

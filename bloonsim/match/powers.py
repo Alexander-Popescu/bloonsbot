@@ -254,7 +254,13 @@ def _limited_amount_reached(ms: "MatchState", ctx: "StepContext", player: int) -
 
 
 def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, action: "ActivatePower",
-                   seq: int) -> "ActionResult":
+                   seq: int, *, stage: str = "all") -> "ActionResult":
+    """``CPowerButton::ButtonPressed`` + ``UsePower`` + ``FirePower``. ``stage``: ``"all"`` (a normal match);
+    ``"use"`` = the button press only (the checks, ``tracker.Use``, the global lock: before the tick, as the HUD
+    input is) and ``"fire"`` = the power's tasks only (``FirePowerTasks``), for a replayed local Track power whose
+    tasks the game creates after the tick ([s-late], ``trace.diff._LateActions``): session P frame 9298, the Monkey
+    Glue press shows ``global_cd`` = 4.0 - dt (the lock set before CGameProfile::Process's decrement) while the
+    blob's tasks first run in 9299. A ``"fire"`` call repeats no check and counts no use."""
     from bloonsim.match.actions import RejectReason
     from bloonsim.match.events import Event, EventKind
 
@@ -263,21 +269,22 @@ def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player:
         return _result(ctx, player, seq, action, False, RejectReason.NOT_IN_LOADOUT)
     from bloonsim.engine.tasks import powers_sabotage as sab  # [pw-sabotage]
 
-    if sab.ui_feature_disabled(ms, player, sab.FEATURE_POWERS):
-        # [pw-sabotage] Power Lock: CPowerButton::Process @0x100464e5b disables every power button while the profile
-        # counter +0x364 > 0; ButtonPressed ignores a disabled button (0x100464f8a)
-        return _result(ctx, player, seq, action, False, RejectReason.POWER_LOCKED)
-    if t.uses >= t.max_uses:
-        return _result(ctx, player, seq, action, False, RejectReason.POWER_NO_USES)
-    p = ms.players[player]
-    if p.global_power_lock > 0.0:
-        return _result(ctx, player, seq, action, False, RejectReason.POWER_LOCKED)
-    if t.elapsed < cooldown_of(ms, gd, player, action.power):
-        return _result(ctx, player, seq, action, False, RejectReason.POWER_NOT_READY)
     pd = gd.powers[action.power]
     placed = pd.placement_mode == "Tower"
     x, y = action.x, action.y
     target_tower_id = None
+    p = ms.players[player]
+    if stage != "fire":
+        if sab.ui_feature_disabled(ms, player, sab.FEATURE_POWERS):
+            # [pw-sabotage] Power Lock: CPowerButton::Process @0x100464e5b disables every power button while the
+            # profile counter +0x364 > 0; ButtonPressed ignores a disabled button (0x100464f8a)
+            return _result(ctx, player, seq, action, False, RejectReason.POWER_LOCKED)
+        if t.uses >= t.max_uses:
+            return _result(ctx, player, seq, action, False, RejectReason.POWER_NO_USES)
+        if p.global_power_lock > 0.0:
+            return _result(ctx, player, seq, action, False, RejectReason.POWER_LOCKED)
+        if t.elapsed < cooldown_of(ms, gd, player, action.power):
+            return _result(ctx, player, seq, action, False, RejectReason.POWER_NOT_READY)
     if pd.placement_mode == "TargetTower":
         # [pw-sabotage] Knock Out: the picked tower's position (CPowerButton::HandleEvent(CPickedTowerTargetEvent))
         side_of = ms.opponent(player) if pd.targeting_side == "Opponent" else player
@@ -288,16 +295,20 @@ def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player:
     if placed:
         if pd.placement_position is not None and (x is None or y is None):
             x, y = pd.placement_position
-        if x is None or y is None or not _track_power_placement_ok(ms, gd, ctx, player, pd, x, y):
-            return _result(ctx, player, seq, action, False, RejectReason.POWER_INVALID_TARGET)
-        if _limited_amount_reached(ms, ctx, player):
-            return _result(ctx, player, seq, action, False, RejectReason.POWER_INVALID_TARGET)
-    # CPowerButton::UsePower: energy, CPowerPlayedEvent, tracker.Use, global lock.
-    if float(gd.rules.power_energy_cost) > 0.0:
-        ctx.report_unimplemented("PowerEnergyCost")
-    t.uses += 1
-    t.elapsed = 0.0
-    p.global_power_lock = f32(float(gd.rules.power_global_cooldown))
+        if stage != "fire":
+            if x is None or y is None or not _track_power_placement_ok(ms, gd, ctx, player, pd, x, y):
+                return _result(ctx, player, seq, action, False, RejectReason.POWER_INVALID_TARGET)
+            if _limited_amount_reached(ms, ctx, player):
+                return _result(ctx, player, seq, action, False, RejectReason.POWER_INVALID_TARGET)
+    if stage != "fire":
+        # CPowerButton::UsePower: energy, CPowerPlayedEvent, tracker.Use, global lock.
+        if float(gd.rules.power_energy_cost) > 0.0:
+            ctx.report_unimplemented("PowerEnergyCost")
+        t.uses += 1
+        t.elapsed = 0.0
+        p.global_power_lock = f32(float(gd.rules.power_global_cooldown))
+    if stage == "use":
+        return _result(ctx, player, seq, action, True, None, power=pd.type_name, uses=t.uses, stage="use")
     opponent = ms.opponent(player)
     if pd.category == POWER_CATEGORY_TOWER:
         from bloonsim.engine.tasks.powers_tower import activate_tower_power
@@ -308,7 +319,10 @@ def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player:
         # [pw-bloon] ActivateBloonBoost @0x1004d4eaa fires TargetingSide Self powers (Camo Regrow Efficiency) on the
         # caster's own field (0x1004d51a5): they take the generic branch below, at once, like Tower Boost
         payload = {"power": pd.type_name, "source": pd.type_name, "caster": player, "target": opponent}
-        if getattr(ms.config, "spectator", False):
+        if getattr(ms.config, "spectator", False) or getattr(ms.config, "local_slot", None) is not None:
+            # [client] the same on one client: its own cast fires on its mirror of the opponent at once, the
+            # opponent's cast arrives as event 33 and fires on the local field in the tracker's frame (session P
+            # 17461: Improved Boost by the local player, the next sent Rainbows spawn boosted on the mirror)
             # [spectator] a spectator learns of the boost from one message, handled between frames before the tick
             # whose frame first shows the caster's new use: HandleActivatedBloonBoost @0x1004db6aa ->
             # ActivateBloonBoost @0x1004d4e46 fires the power tasks on the target mirror at once (FirePowerTasks

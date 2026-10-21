@@ -1,12 +1,16 @@
 """Launch the real game with the trace recorder injected (DYLD_INSERT_LIBRARIES). The app itself is never modified.
 
-    python3 tools/trace/launch_traced.py [--every N] [--dir DIR] [--no-recorder] [--wait]
+    python3 tools/trace/launch_traced.py [--every N] [--dir DIR] [--ring NAME|off] [--no-recorder] [--wait]
 
 * Builds nothing: run ``tools/trace/build.py`` first (it checks the dylib).
-* Environment passed to the game: DYLD_INSERT_LIBRARIES, BTDB_TRACE_DIR, BTDB_TRACE_EVERY, SteamAppId /
-  SteamGameId = 444640 (so the Steam API initialises without relaunching through Steam; Steam must be running).
-* The recorder writes ``<dir>/btdb_<time>_p<pid>_m<n>.btrace`` per match and ``<dir>/recorder.log``. It goes
+* Environment passed to the game: DYLD_INSERT_LIBRARIES, BTDB_TRACE_DIR, BTDB_TRACE_EVERY, BTDB_TRACE_RING,
+  SteamAppId / SteamGameId = 444640 (so the Steam API initialises without relaunching through Steam; Steam must be
+  running).
+* The recorder writes ``<dir>/{battles_tv|validation}/btdb_*.btrace`` per match and ``<dir>/recorder.log``. It goes
   dormant (restores every hooked pointer, records nothing) when it detects a live online match.
+* ``--ring`` (default ``btdb_live``): the shared-memory ring the recorder also writes every frame into (the live
+  feed's low-latency channel, ``bloonsim.live.ring``); ``off`` = file channel only. ``recorder.log`` says
+  ``ring <name> armed (<slots> x <kb> KiB)``.
 * ``--wait`` waits for the game to exit and lists the traces written during the session.
 """
 
@@ -46,18 +50,39 @@ def repo_game_data(rel: str) -> str:
 #: $BLOONSIM_TRACES overrides the repo's game_data/traces
 DEFAULT_DIR = os.environ.get("BLOONSIM_TRACES") or repo_game_data("traces")
 STEAM_APP_ID = "444640"
+#: the recorder's default shared-memory ring (recorder.cpp ring_open; bloonsim.live.ring.DEFAULT_NAME)
+DEFAULT_RING = "btdb_live"
+
+
+def ring_env(value: str) -> str:
+    """The BTDB_TRACE_RING value for ``--ring``: ``off`` or a segment name of 1-30 characters without '/' (a leading
+    '/' is dropped, as the recorder does). Raises ValueError otherwise."""
+    v = value.strip()
+    if v == "off":
+        return v
+    v = v[1:] if v.startswith("/") else v
+    if not v or len(v) > 30 or "/" in v:
+        raise ValueError(f"--ring {value!r}: a name of 1-30 characters without '/', or 'off'")
+    return v
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--dir", default=DEFAULT_DIR, help="trace output directory")
     ap.add_argument("--every", type=int, default=1, help="record every N-th tick")
+    ap.add_argument("--ring", default=DEFAULT_RING,
+                    help="shared-memory ring name for the live feed (default btdb_live), or 'off' for the file only")
     ap.add_argument("--no-recorder", action="store_true", help="launch without the recorder (e.g. lldb checks only)")
     ap.add_argument("--wait", action="store_true", help="wait for the game to exit, then list new traces")
     ap.add_argument("--allow-private-match", action="store_true",
                     help="record (read-only) a live PRIVATE match against your own second account; never use it "
                          "for matchmaking / competitive games")
     a = ap.parse_args(argv)
+    try:
+        ring = ring_env(a.ring)
+    except ValueError as e:
+        print(e)
+        return 2
 
     if not os.path.exists(APP_BIN):
         print(f"game binary not found: {APP_BIN}")
@@ -73,6 +98,7 @@ def main(argv: list[str] | None = None) -> int:
         env["DYLD_INSERT_LIBRARIES"] = DYLIB
         env["BTDB_TRACE_DIR"] = a.dir
         env["BTDB_TRACE_EVERY"] = str(max(1, a.every))
+        env["BTDB_TRACE_RING"] = ring
         env.pop("BTDB_TRACE_ALLOW_ONLINE", None)  # never inherited; only the explicit flag below sets it
         if a.allow_private_match:
             env["BTDB_TRACE_ALLOW_ONLINE"] = "private"
@@ -92,6 +118,9 @@ def main(argv: list[str] | None = None) -> int:
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     print(f"launched pid {p.pid}" + ("" if a.no_recorder else f" with the recorder; traces -> {a.dir}"))
     print(f"recorder log: {os.path.join(a.dir, 'recorder.log')}")
+    if not a.no_recorder:
+        print("ring: off (file channel only)" if ring == "off" else
+              f"ring: {ring} (shared memory /{ring}; read it with python -m bloonsim.live.feed watch --channel ring)")
     print(f"lldb checks can attach with: python3 tools/trace/lldb_checks.py --pid {p.pid}")
     if not a.wait:
         return 0

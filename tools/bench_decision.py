@@ -18,7 +18,9 @@ Per decision the §3 items are timed through wrappers (exclusive of nothing: the
 belief states built (``belief.build_belief``), lattice enumerations (``rushes.Lattice.plans`` misses of the per-lattice
 memo, plus ``minimal_plans`` / ``cheap_plans`` / ``siblings``), reaction catalogues built (``reactions.reaction_catalogue``),
 signatures (``_kill_gate_sig``, ``_skip_threat``, ``_kill_signature``, ``_verdict_sigs``), defence candidates, and on
-the pool the base states shipped to workers (``PoolStats.base_sends``) per think decision. Measurement only: no
+the pool the transfer per think decision (branch ``live-resident``): ``bases`` (full forker bases shipped,
+``PoolStats.base_sends``; 0 on the recipe path), ``belief_pickles`` / ``belief_sends`` (root states pickled / shipped)
+and ``recipes`` (forker recipes shipped, ``PoolStats.recipe_sends``). Measurement only: no
 evaluation, no match result is read (docs/AGENT_RULES.md §1). Best of ``--reps`` (the rep with the lowest think
 overhead p50) is reported per board, preset and worker count; the load average is printed before and after.
 
@@ -47,6 +49,9 @@ BOARDS = ("base", "rhs", "farms", "park_r22")
 PRESETS = ("default", "anytime")
 ITEMS = ("belief", "lattice", "catalogue", "sigs", "cands", "setup", "finders")
 TARGETS = {"plain": "<= 5 / 10", "think": "<= 8 (p50)", "loop": "<= 100 (p50, 8 workers)"}
+#: per-decision transfer counters: row key -> PoolStats field
+TRANSFER = {"bases": "base_sends", "belief_pickles": "belief_pickles", "belief_sends": "belief_sends",
+            "recipes": "recipe_sends", "recipe_fallbacks": "recipe_fallbacks"}
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -192,7 +197,7 @@ def run_board(gd: Any, name: str, ms: Any, plan: Any, preset_name: str, workers:
         probe.reset()
         nq, nt = len(self.queries), len(self.thinks)
         wait0 = float(getattr(stats, "wait_s", 0.0) or 0.0)
-        bases0 = int(getattr(stats, "base_sends", 0) or 0)
+        tr0 = {k: int(getattr(stats, f, 0) or 0) for k, f in TRANSFER.items()}
         t0 = time.perf_counter()
         out = orig_act(self, obs)
         wall = time.perf_counter() - t0
@@ -200,11 +205,11 @@ def run_board(gd: Any, name: str, ms: Any, plan: Any, preset_name: str, workers:
         thought = len(self.thinks) > nt or bool(set(kinds) - {"LATTICE", "CASH_PROJECTION", "ANYTIME"})
         cls = "think" if thought else "loop" if "ANYTIME" in kinds else "plain"
         inside = probe.s["forks"] if not workers else float(getattr(stats, "wait_s", 0.0) or 0.0) - wait0
-        row = {"tick": int(obs.tick), "cls": cls, "wall": wall, "inside": inside,
+        row = {"tick": int(obs.tick), "cls": cls, "wall": wall, "inside": inside, "n_thinks": len(self.thinks) - nt,
                "overhead": wall - inside - probe.s["setup"],
                # the finders' own Python: their wall minus the forks and the forkers' construction inside them
                "finder_py": max(0.0, probe.s["finders"] - inside - probe.s["setup"]),
-               "bases": int(getattr(stats, "base_sends", 0) or 0) - bases0,
+               **{k: int(getattr(stats, f, 0) or 0) - tr0[k] for k, f in TRANSFER.items()},
                **{f"{k}_n": probe.n[k] for k in ITEMS}, **{f"{k}_s": probe.s[k] for k in ITEMS}}
         rows.append(row)
         if dump and cls != "plain":
@@ -260,7 +265,12 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
                                      "ms": round(1000.0 * statistics.median(r[f"{k}_s"] for r in xs), 2)}
                                  for k in ITEMS}
             out[cls]["finder_py"] = round(1000.0 * statistics.median(r["finder_py"] for r in xs), 2)
-            out[cls]["bases"] = round(statistics.mean(r["bases"] for r in xs), 2)
+            for k in TRANSFER:  # per decision of the class, mean (the transfer of the pool; 0 in-process)
+                out[cls][k] = round(statistics.mean(r[k] for r in xs), 2)
+            out[cls]["belief_pickles_max"] = max(r["belief_pickles"] for r in xs)
+            nth = sum(r["n_thinks"] for r in xs)
+            out[cls]["thinks"] = nth  # ThinkRecords (a think decision may run two thinks)
+            out[cls]["belief_pickles_per_think"] = round(sum(r["belief_pickles"] for r in xs) / nth, 2) if nth else 0
     return out
 
 
@@ -275,8 +285,9 @@ def best_rep(reps: list[dict[str, Any]]) -> dict[str, Any]:
 def table(res: dict[str, Any]) -> str:
     L = ["| board | preset | workers | decisions | plain p50 / p95 ms | anytime step p50 / p95 ms | "
          "think overhead p50 / p95 ms (n) | finders' Python ms | belief n / ms | lattice n / ms | catalogue n / ms | "
-         "sigs ms | cands ms | set-up ms | bases per think |",
-         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+         "sigs ms | cands ms | set-up ms | bases per think | belief pickles / sends per think decision | "
+         "recipes per think decision |",
+         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for b, by_preset in res["boards"].items():
         for pr, by_w in by_preset.items():
             for w, rep in by_w.items():
@@ -289,7 +300,8 @@ def table(res: dict[str, Any]) -> str:
                          f"{it['belief']['n']} / {it['belief']['ms']} | "
                          f"{it['lattice']['n']} / {it['lattice']['ms']} | {it['catalogue']['n']} / "
                          f"{it['catalogue']['ms']} | {it['sigs']['ms']} | {it['cands']['ms']} | {it['setup']['ms']} | "
-                         f"{th.get('bases', 0)} |")
+                         f"{th.get('bases', 0)} | {th.get('belief_pickles', 0)} / {th.get('belief_sends', 0)} | "
+                         f"{th.get('recipes', 0)} |")
     L.append("")
     L.append(f"Targets: plain {TARGETS['plain']}, think {TARGETS['think']}, anytime step {TARGETS['loop']}. "
              f"Best of {res['reps']} reps, {res['seconds']} s of game per run, commit {res['commit']}, {res['date']}, "
@@ -350,6 +362,10 @@ def main() -> None:
                 print(f"{name} {pr} workers={w}: n={s['n']} plain {s['plain']['p50']}/{s['plain']['p95']} ms, "
                       f"loop {s['loop']['p50']}/{s['loop']['p95']} ms, think overhead {s['think']['p50']}/"
                       f"{s['think']['p95']} ms ({s['think']['n']}), bases/think {s['think'].get('bases', 0)}, "
+                      f"belief pickles/sends {s['think'].get('belief_pickles', 0)}/"
+                      f"{s['think'].get('belief_sends', 0)} (max {s['think'].get('belief_pickles_max', 0)}, "
+                      f"{s['think'].get('belief_pickles_per_think', 0)} per think), "
+                      f"recipes {s['think'].get('recipes', 0)}, fallbacks {s['think'].get('recipe_fallbacks', 0)}, "
                       f"thinks {best['thinks_by_kind']}, gate {best['kill_gate']}, lattice {best['lattice_stats']}, "
                       f"wall {best['wall_s']} s" + (f", errors {best['errors']}" if best["errors"] else ""),
                       flush=True)

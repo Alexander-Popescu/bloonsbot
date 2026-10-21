@@ -515,21 +515,33 @@ def _path(st: AirState) -> FlightPath | None:
 # ---- targets -------------------------------------------------------------------------------------------------------------
 
 def _live_row(side: "SideState", ctx: "StepContext", bid: int | None) -> int | None:
-    """The bloon's row, following ``CBloonPoppedEvent``'s first child (``SPursuitInfo::HandleEvent`` @0x1002b07a4,
-    ``PopBloon`` @0x10010b26f); None when it escaped / is gone."""
+    """The bloon's row; None when it is gone (escaped, popped, regrown). A popped pursuit target is dropped, not
+    passed to its first child: ``SPursuitInfo::HandleEvent(CBloonPoppedEvent)`` @0x1002b07a4 would redirect it, but
+    ``CAircraft::Process`` has already cleared the flagged target (audit item 1: 59 of 59 and 70 of 70 pursuit changes
+    in the traces are step-0 re-picks). A regrown target is redirected by :func:`on_bloon_upgraded`."""
     from bloonsim.engine.targeting import row_of
 
     if bid is None:
         return None
     b = side.bloons
-    fc = ctx.scratch.get(("first_child", side.index), {})
     r = row_of(side, bid)
-    while (r is None or not bool(b.alive[r]) or bool(b.popped[r])) and bid in fc:
-        bid = fc[bid]
-        r = row_of(side, bid)
     if r is None or not bool(b.alive[r]) or bool(b.popped[r]):
         return None
     return r
+
+
+def on_bloon_upgraded(side: "SideState", old: int, new: int) -> None:
+    """[p-pursuit] ``SPursuitInfo::HandleEvent(CBloonUpgradedEvent)`` @0x1002b07d4: an aircraft whose pursuit target
+    (+0x408) is the bloon that just regrew follows the new bloon (``CBloonManager::UpgradeBloon`` sends the event
+    with the new bloon at +0x10). Session P tick 16809 (field 1): the pursued regrow Yellow 4359 regrew into Pink 4429
+    in the bloon phase and the Heli's step that tick is toward 4429's new position (0.1136, -1.9968), not a step-0
+    re-pick (the regrown bloon is not flagged popped, so ``CAircraft::Process`` never drops it first)."""
+    for t in side.towers.values():
+        if t.kind != "aircraft":
+            continue
+        st = state(t)
+        if st is not None and st.pursuit == old:
+            st.pursuit = new
 
 
 def find_target_from_parent_mode(side: "SideState", gd: "GameData", ctx: "StepContext",

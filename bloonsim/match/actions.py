@@ -23,7 +23,8 @@ class PlaceTower:
 class UpgradeTower:
     tower_id: int
     path: int  # 0 = path 1, 1 = path 2
-    #: [spectator] ``MatchConfig.spectator`` only: the owner's tower RNG carried by the ``SOpponentUpgradedATower``
+    #: [spectator] A mirror field only (``MatchConfig.spectator``, or [client] the other field of
+    #: ``MatchConfig.local_slot``): the owner's tower RNG carried by the ``SOpponentUpgradedATower``
     #: message (network event 17, +0x14). A mirror does not step its RNG on an upgrade (``CGame::HandleEvent(
     #: CTowerUpgradedEvent)`` @0x100218911 returns on +0xe10 != 0); the event-17 handler sets ``tower+0x330`` to this
     #: value (mod 2^31-1, 0 -> 1) and copies it to the +0x128 sub-objects (0x10021ce6c-0x10021ced9). None = keep.
@@ -156,15 +157,22 @@ class HostRoundScheduled:
     """[spectator] ``MatchConfig.spectator`` only: an ``SHostStartingARound`` (network event 13) arrives.
     ``CGameScreen::HandleHostStartingARound`` @0x1004dbd36 calls ``ReSeedTowers`` (@0x1004dbe0f, every arrival when
     +0x1070 != 0: both fields, one shared sequence, slot 0's towers first, ES §7.2), then adds a round timer
-    (``AddTimer`` @0x1004d2ade keeps it only if it fires before an existing timer for that round). The timer is not
-    modelled here: the round start comes from :class:`HostStartRound`. ``round`` is informational."""
+    (``AddTimer`` @0x1004d2ade keeps it only if it fires before an existing timer for that round). On a spectator the
+    timer is not modelled (``threshold`` None): the round start comes from :class:`HostStartRound` and ``round`` is
+    informational. [client] On a guest client (``MatchConfig.local_slot`` != the host slot) ``threshold`` is the
+    recorded timer's threshold, ``max(0.0001, hostTime - myGameTime)`` as the guest converted it
+    (``HandleHostStartingARound`` @0x1004dbe14): the sim adds that timer (``match.rounds.message_timer``) and the
+    round starts when it fires, so the round-start ticks and the ``timers`` section are reproduced from the messages
+    (session P: every one of the 17 round starts, ROADMAP A5)."""
 
     round: int = 0
+    threshold: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class SetLives:
-    """[spectator] ``MatchConfig.spectator`` only: network event 9 for the acting player's field
+    """[spectator] A mirror field only (``MatchConfig.spectator``, or [client] the other field of
+    ``MatchConfig.local_slot``): network event 9 for the acting player's field
     (``CNetworkGameController::HandleEvent<9>`` @0x10021d242 sets profile+0xbc and +0xc4 to the value; no game-over
     check). A mirror's lives change only this way (``CGame::ApplyPlayerDamage`` returns at 0x100216e95 on type 1)."""
 
@@ -173,8 +181,9 @@ class SetLives:
 
 @dataclass(frozen=True, slots=True)
 class SetCash:
-    """[spectator] ``MatchConfig.spectator`` only: the acting player's (mirror) cash, and income when given, are set to
-    the values a spectating trace recorded. A mirror's profile cash is a network copy: it is not debited when the
+    """[spectator] A mirror field only (``MatchConfig.spectator``, or [client] the other field of
+    ``MatchConfig.local_slot``): the acting player's (mirror) cash, and income when given, are set to
+    the values the trace recorded (a client's mirror: the 2 s ``CGameNetTickMessage`` copies, ES §1.3). A mirror's profile cash is a network copy: it is not debited when the
     owner's purchase arrives (Battles TV trace btdb_20261017_163720: Apprentice upgrade seen at tick 3368, cash
     1220 -> 20 only at 3390; the placement at 591 is debited at 611, the upgrade at 2183 already at 2182), so the
     sim's ledger is re-synchronised from the recording (``trace.inputs.derive_actions``)."""
@@ -185,7 +194,8 @@ class SetCash:
 
 @dataclass(frozen=True, slots=True)
 class RemoveBloon:
-    """[spectator] ``MatchConfig.spectator`` only, MIRROR-ONLY: a bloon of type ``bloon`` at track distance
+    """[spectator] MIRROR-ONLY (``MatchConfig.spectator``, or [client] the other field of ``MatchConfig.local_slot``):
+    a bloon of type ``bloon`` at track distance
     ``distance`` (its value at the start of the tick) on the acting player's field is deleted without popping, no
     children, no leak: ``CGame::HandleDeclaredEmptyRegions`` @0x100218e9e (ES §1.3), the owner telling the mirror
     that a region of its track is empty. Not modelled as regions: a spectating trace shows the bloons that vanished

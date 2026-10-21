@@ -163,16 +163,68 @@ class DiffReport:
 
 # ------------------------------------------------------------------------------------------------------------------
 class _RefResolver:
-    """APPLY_ACTIONS override: resolves placement-ordinal tower refs to sim tower ids, then applies as usual."""
+    """APPLY_ACTIONS override: resolves placement-ordinal tower refs to sim tower ids, then applies as usual.
 
-    def __init__(self, tower_ref: str) -> None:
+    [s-late] ``late_uses``: the ``late`` ``ActivatePower`` inputs (a Track power's tasks are created after the tick's
+    phases). Their button press (``CPowerButton::UsePower``: the checks, ``tracker.Use``, the global lock) still
+    happens before the tick, so it is applied here (``match.powers.activate_power(stage="use")``) and only the
+    ``FirePowerTasks`` part waits for END_CHECK (:class:`_LateActions`, ``stage="fire"``). Session P frame 9298: the
+    Monkey Glue press shows the tracker used and ``global_cd`` = 4.0 - dt in its own frame."""
+
+    def __init__(self, tower_ref: str, late_uses: Sequence[I.TimedAction] = ()) -> None:
         self.ordinal = tower_ref == I.REF_ORDINAL
         self.placed: list[list[int | None]] = [[], []]
+        from bloonsim.match import actions as A
+
+        self.late_uses = sorted((a for a in late_uses if not a.tracker_only and isinstance(a.action, A.ActivatePower)),
+                                key=lambda a: a.tick)
+        self.li = 0
+        self.seq = 1 << 39  # after every submitted action's seq, before _LateActions'
+        #: late uses accepted this tick, to fire in END_CHECK: (TimedAction, resolved action)
+        self.to_fire: list[tuple[I.TimedAction, Any]] = []
+
+    def resolve(self, ta: I.TimedAction, action: Any) -> Any:
+        """``action`` with its placement-ordinal tower refs replaced by sim tower ids."""
+        if not self.ordinal:
+            return action
+        for fld in ("tower_id", "target_tower_id"):
+            tid = getattr(action, fld, None)
+            k = I.ref_ordinal(tid) if isinstance(tid, int) else None
+            if k is not None:
+                lst = self.placed[ta.player]
+                real_id = lst[k] if k < len(lst) and lst[k] is not None else 0
+                action = dataclasses.replace(action, **{fld: real_id})
+        return action
 
     def __call__(self, ms: Any, gd: Any, ctx: Any) -> None:
         from bloonsim.match.match import apply_pending_actions
 
         self._run(ms, gd, ctx, apply_pending_actions)
+        self._late_presses(ms, gd, ctx)
+
+    def _late_presses(self, ms: Any, gd: Any, ctx: Any) -> None:
+        """[s-late] the button presses of this tick's late power uses (after the tick's other actions)."""
+        from bloonsim.match import actions as A
+        from bloonsim.match.actions import StampedAction
+        from bloonsim.match.match import apply_action
+        from bloonsim.match.powers import activate_power
+
+        while self.li < len(self.late_uses) and self.late_uses[self.li].tick <= ctx.tick:
+            ta = self.late_uses[self.li]
+            self.li += 1
+            action = self.resolve(ta, ta.action)
+            assert isinstance(action, A.ActivatePower)
+            if ms.result is not None or ms.players[ta.player].game_over or action.power not in (
+                    t.power for t in ms.players[ta.player].powers):
+                sa = StampedAction(tick=ctx.tick, player=ta.player, seq=self.seq, action=action)
+                self.seq += 1
+                ms.action_results.append(apply_action(ms, gd, ctx, sa))  # the usual rejection
+                continue
+            res = activate_power(ms, gd, ctx, ta.player, action, self.seq, stage="use")
+            self.seq += 1
+            ms.action_results.append(res)
+            if res.accepted:
+                self.to_fire.append((ta, action))
 
     def _run(self, ms: Any, gd: Any, ctx: Any, apply: Callable[[Any, Any, Any], None]) -> None:
         from bloonsim.match import actions as A
@@ -198,8 +250,10 @@ class _RefResolver:
 
 class _LateActions:
     """[spectator] END_CHECK override: the ``late`` timed actions due this tick are applied after every other phase
-    (a mirror handles some network events after ``CGame::Process``: ``inputs.MIRROR_LATE_POWER_CATEGORIES``), then
-    the usual end-of-match check runs."""
+    (a mirror handles some network events after ``CGame::Process``: ``inputs.MIRROR_LATE_POWER_CATEGORIES``; [s-late]
+    a local Track power's tasks too), then the usual end-of-match check runs. A late ``ActivatePower`` whose press
+    :class:`_RefResolver` already applied at tick start (``stage="use"``) only fires its tasks here
+    (``stage="fire"``)."""
 
     def __init__(self, rr: _RefResolver, actions: Sequence[I.TimedAction],
                  rng_after: Sequence[I.TimedAction] = ()) -> None:
@@ -241,20 +295,22 @@ class _LateActions:
     def __call__(self, ms: Any, gd: Any, ctx: Any) -> None:
         from bloonsim.match.actions import StampedAction
         from bloonsim.match.match import apply_action, check_match_end
+        from bloonsim.match.powers import activate_power
 
         self._late_rng(ms, ctx.tick)
+        pressed = {id(ta): action for ta, action in self.rr.to_fire}
+        self.rr.to_fire.clear()
         while self.i < len(self.queue) and self.queue[self.i].tick <= ctx.tick:
             ta = self.queue[self.i]
             self.i += 1
-            action = ta.action
-            if self.rr.ordinal:
-                for fld in ("tower_id", "target_tower_id"):
-                    tid = getattr(action, fld, None)
-                    k = I.ref_ordinal(tid) if isinstance(tid, int) else None
-                    if k is not None:
-                        lst = self.rr.placed[ta.player]
-                        real_id = lst[k] if k < len(lst) and lst[k] is not None else 0
-                        action = dataclasses.replace(action, **{fld: real_id})
+            if id(ta) in pressed:  # [s-late] the press was applied at tick start: FirePowerTasks now
+                action = pressed[id(ta)]
+                activate_power(ms, gd, ctx, ta.player, action, self.seq, stage="fire")
+                self.seq += 1
+                continue
+            if any(x is ta for x in self.rr.late_uses):
+                continue  # its press was rejected at tick start: nothing to fire
+            action = self.rr.resolve(ta, ta.action)
             sa = StampedAction(tick=ctx.tick, player=ta.player, seq=self.seq, action=action)
             self.seq += 1
             ms.action_results.append(apply_action(ms, gd, ctx, sa))
@@ -268,7 +324,11 @@ def _new_match(config: "MatchConfig", gd: "GameData", tower_ref: str,
     from bloonsim.match.match import Match
     from bloonsim.trace.sim_export import DeadTaskRecorder
 
-    rr = _RefResolver(tower_ref)
+    from bloonsim.match.client import is_mirror
+
+    # [s-late] only a local button press (an authoritative field) is split into press-before-the-tick and tasks-after;
+    # a mirror's late power is a network event handled after CGame::Process as a whole (spectator, client mirror)
+    rr = _RefResolver(tower_ref, late_uses=[a for a in late if not is_mirror(config, int(a.player))])
     # DeadTaskRecorder: the frame lists the tasks that died this tick with dead = 1, like the game's recorder
     overrides: dict[Any, Any] = {Phase.APPLY_ACTIONS: rr, Phase.CLEAN_TARGETS: DeadTaskRecorder()}
     if late or rng_after:
@@ -381,6 +441,48 @@ def aircraft_note(tr: Trace, other: Trace | None = None) -> str:
 def is_spectating(tr: Trace) -> bool:
     """Whether the trace's match record says it was recorded spectating (Battles TV)."""
     return bool((tr.match or {}).get("spectating"))
+
+
+def client_local_slot(tr: Trace, sandbox: bool = False) -> int | None:
+    """[client] The recording player's slot when the trace is one client's view of an online match
+    (``MatchConfig.local_slot``): the match record says not spectating, ``local_slot`` 0 or 1, and the other slot is
+    a mirror (``simtype<other>`` 1, ES §1.3; ``online_flag`` when a pre-v5 record has no simtypes). None for an
+    offline (Training: both games local), Sandbox or spectating trace. Session P (``btdb_20261021_163615_wattle_resorts
+    _Assault_m1``): local_slot 1, simtype0 1 / simtype1 0, online_flag 1 -> 1."""
+    m = tr.match or {}
+    if sandbox or m.get("spectating"):
+        return None
+    ls = m.get("local_slot")
+    if ls not in (0, 1):
+        return None
+    st = m.get(f"simtype{1 - int(ls)}")
+    if st is not None:
+        return int(ls) if int(st) == 1 else None
+    return int(ls) if int(m.get("online_flag", 0) or 0) else None
+
+
+#: [client] paths not compared on the mirror field of a client trace by default (``s<mirror>:`` patterns): its cash
+#: and income are the owner's 2 s ``CGameNetTickMessage`` copies (synced by ``SetCash`` at every change, debited by
+#: the sim at the purchase and by the game only with the next copy), and a mirror never sets the global power lock
+#: (``player.global_cd`` stays 0 while the sim's mirror player counts the opponent's use down)
+CLIENT_MIRROR_IGNORE: tuple[str, ...] = ("player.cash", "player.income", "player.global_cd")
+
+
+def client_ignore(local_slot: int) -> list[str]:
+    """[client] :data:`CLIENT_MIRROR_IGNORE` as slot-qualified patterns for the mirror of ``local_slot``."""
+    return [f"s{1 - int(local_slot)}:{p}" for p in CLIENT_MIRROR_IGNORE]
+
+
+#: [client] printed when a client trace runs with ``MatchConfig.local_slot``
+CLIENT_NOTE = ("client mode (MatchConfig.local_slot {ls}): field {ls} is the recording player's authoritative field "
+               "(cash, income, income timer, lives, sends, powers computed and compared), field {ms} its mirror of the "
+               "opponent (SetCash / SetLives / upgrade RNGs / collections / empty regions from the trace, purchases "
+               "never cash-gated, leaks cost nothing); the local player's sends enter the mirror's queue in the "
+               "purchase tick; {role}")
+CLIENT_GUEST = ("guest client (the host is slot {host}): its own round-1 timer, then every round-start timer from the "
+                "recorded SHostStartingARound messages (HostRoundScheduled with the converted threshold; AddTimer + "
+                "ReSeedTowers), no fail-safe / scheduling of its own; the timers section is compared")
+CLIENT_HOST = "host client: the sim's own round scheduler (its timers are the recorded ones)"
 
 
 def sandbox_offset(frames: Iterable[Frame]) -> int:
@@ -812,17 +914,21 @@ def _main(argv: Sequence[str] | None = None) -> tuple[int, DiffReport | None]:
     lottery = st.lottery_tower if not (a.loadout0 or a.loadout1) else any(
         len(lo.towers) > gd.rules.selectable_tower_count for lo in loadouts)
     spectator = st.spectating and not a.no_spectator
+    client_slot = client_local_slot(tr, sandbox) if not spectator else None  # [client]
     from bloonsim.unknowns import UnknownsConfig
 
     # [a0] the game's round-start timer list (AddTimer drop, erase in the next pass): the trace's timers are compared
     config = MatchConfig(map_name=map_name, loadouts=(loadouts[0], loadouts[1]), seed=a.seed,
                          map_sides=sides, mode=mode, ruleset=ruleset, sandbox=sandbox, lottery_tower=lottery,
-                         spectator=spectator, unknowns=UnknownsConfig(round_timer_list=GAME_TIMER_LIST))
+                         spectator=spectator, local_slot=client_slot,
+                         unknowns=UnknownsConfig(round_timer_list=GAME_TIMER_LIST))
     ignore = list(a.ignore)
     if sandbox:
         # [sandbox] MatchConfig.sandbox does not model the Sandbox HUD's cash top-up (CSandboxHud::Process
         # @0x10035a266: +300000 whenever cash < 300000) nor the Sandbox power trackers: not compared
         ignore += [p for p in SANDBOX_IGNORE if p not in ignore]
+    if client_slot is not None and not a.keep_spectator_fields:
+        ignore += [p for p in client_ignore(client_slot) if p not in ignore]
     notes = [f"setup: {line}" for line in describe(st)]
     notes.append(f"using map {map_name} sides {','.join(sides)}, mode {mode}, ruleset {ruleset}, coords "
                  f"{'rect' if xform else 'raw'}")
@@ -841,14 +947,22 @@ def _main(argv: Sequence[str] | None = None) -> tuple[int, DiffReport | None]:
     elif st.spectating:
         notes.append("spectating trace run with authoritative fields (--no-spectator): the sim's own round scheduler, "
                      "tower reseeds and lives")
+    if client_slot is not None:
+        host = int(config.unknowns.host_slot)
+        notes.append(CLIENT_NOTE.format(ls=client_slot, ms=1 - client_slot,
+                                        role=CLIENT_GUEST.format(host=host) if client_slot != host else CLIENT_HOST))
+        if not a.keep_spectator_fields:
+            notes.append(f"client mirror (slot {1 - client_slot}): not compared {', '.join(CLIENT_MIRROR_IGNORE)} "
+                         "(the owner's net-tick copies and a lock a mirror never sets; --keep-spectator-fields "
+                         "compares them)")
     if a.tick_offset == "auto" and sandbox:
         offset = sandbox_offset(tr.frames())
         notes.append(f"auto offset (sandbox, no rounds): from the first frame's income timer -> {offset}")
     elif a.tick_offset == "auto":
         rt = trace_round_start_tick(tr.frames(0))
         # [spectator] a spectator's round 1 is its own StartGame timer (InitialRoundDelay), as on an authoritative
-        # client: align on the scheduler's round 1 (the spectator config has no scheduler)
-        sst = sim_round_start_tick(dataclasses.replace(config, spectator=False), gd)
+        # client: align on the scheduler's round 1 (the spectator config has no scheduler); [client] a guest's too
+        sst = sim_round_start_tick(dataclasses.replace(config, spectator=False, local_slot=None), gd)
         offset = (rt - sst) if (rt is not None and sst is not None) else 0
         notes.append(f"auto offset: trace round 1 at frame {rt}, sim at frame {sst}")
     else:
@@ -861,7 +975,8 @@ def _main(argv: Sequence[str] | None = None) -> tuple[int, DiffReport | None]:
                                            loadouts=(loadouts[0].towers, loadouts[1].towers), sandbox=sandbox,
                                            xform=xform, classes=lambda: tr.classes,
                                            local_slot=(tr.match or {}).get("local_slot"), spectator=spectator,
-                                           underground=underground_test(gd, map_name, sides) if spectator else None)
+                                           underground=underground_test(gd, map_name, sides) if spectator else None,
+                                           client=client_slot is not None, host_slot=int(config.unknowns.host_slot))
         ref = I.REF_ORDINAL
         notes += dnotes
         if a.derive_only:

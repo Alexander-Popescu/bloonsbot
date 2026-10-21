@@ -56,7 +56,7 @@ python3 -I tools/venv_run.py . tools/trace/build.py --regen
 
 This command:
 1. Re-verifies every offset and address against the binary copy `game_data/bin/BTDB-Steam`. It expects
-   `324/324 static checks passed` (310 before recorder v5, which added 14 for the bank balance); UUID
+   `377/377 static checks passed` (324 before recorder v6, 310 before v5; section 3); UUID
    `6F1F6F1D-B5F9-3757-842F-A9EBAF662F59` is identical to the installed app.
 2. Writes `tools/trace/btdb_layout.h` and `btdb_layout.json`.
 3. Builds `tools/trace/build/btdb_recorder.dylib` (x86_64).
@@ -67,24 +67,42 @@ game binary is unsigned and has no hardened runtime, so SIP does not need to cha
 
 ## 3. Record a trace (about 5 to 20 minutes, the length of the match)
 
-**Rebuild after a recorder change.** The recorder is format **v5** (weapon `balance`, the bank's banked money;
-section 7). The dylib is not rebuilt automatically, so after pulling a recorder change, and in particular **before
-Phase A session P** (`docs/ground_truth/PHASE_A_PLAN_2026-10-19.md` section 0), rebuild once:
+**Rebuild after a recorder change.** The recorder is format **v6** (frame `round_end` / `wall_ns`, the `nettick`
+record, the shared-memory ring; section 7). The dylib is not rebuilt automatically, so after pulling a recorder
+change, and in particular **before G3 session E8** (`docs/live/G3_PLAN_2026-10-21.md` section 5.1), rebuild once:
 ```
 python3 -I tools/venv_run.py . tools/trace/build.py --regen
 ```
-Expect `324/324 static checks passed`: the 310 earlier checks plus the 14 new bank checks (9 `weapon.max_money*` /
-`weapon.balance*` evidence rows, the strings `MaxMoney` and `W_M`, the symbols `CWeapon::AddFunds`,
-`CWeapon::GivePlayerBankedMoney` and `CWeapon::HandleEvent(CRoundStartedEvent*, bool&)`), then `OK
-.../btdb_recorder.dylib`. A new trace's header then says `"version":5`; `--info` reads it as before.
+Expect `377/377 static checks passed`: the 324 checks of v5 (310 before the bank rows) plus 53 new v6 checks (34
+evidence rows: 3 `game.round_end*` for CGame+0xe17 and 31 `net.*` for the net-tick route and message fields; the
+hooked vtable entry `CGameScreen::HandleGameNetTick_thunk`; the vtable slot "CGameScreen +0x2d8
+INetworkEventDelegate vtable"; the data symbol `typeinfo for CGameScreen`; 13 function symbols (`CGame::ProcessGame`,
+the two `CGame::HandleEvent` round handlers, `CGameScreen::HandleGameNetTick`, `CGameScreen::ResetGame`, the
+`CNetworkGameController` constructor and event-38 handler, `CGhostGameController`'s event-38 handler,
+`CPlayerGameController::NetworkTick`, the `CGameNetTickMessage` constructor, `GetPlayerPing`, `CGameProfile::SetMoney`
+/ `SetIncome`); 3 constants (`nettick_ping_scale` 1000.0f, `nettick_ping_send_scale` 1000.0,
+`gs_net_delegate_offset_to_top` -0x2d8)), then `OK .../btdb_recorder.dylib`. A new trace's header then says
+`"version":6`; `--info` and every reader read v1-v5 traces as before.
+
+**The ring.** With the v6 recorder every frame is also copied, uncompressed, into a POSIX shared-memory ring
+(default name `btdb_live`, 64 slots of 1 MiB = 64 MiB, about 0.5 s of buffer at 120 commits per second): the live
+feed reads it with a delay of 0-2 ticks instead of the file channel's 0.5-1.5 s. The file is still written (it is
+the record of the match and the fallback). `launch_traced.py --ring NAME` changes the name, `--ring off` disables
+it; `BTDB_TRACE_RING_SLOTS` / `BTDB_TRACE_RING_SLOT_KB` change its size. `recorder.log` says `ring btdb_live armed
+(64 x 1024 KiB)` after `hooks armed`, and each `match N ended` line counts `net_ticks`, `ring_commits` and
+`ring_overflows` (a commit larger than a slot is written as an overflow marker; the reader then falls back to the
+file). The segment is removed when the game exits (and an earlier run's stale one when the recorder starts). The
+ring follows the online rule like everything else: in a live online match the recorder is dormant and the ring
+says so (flag `dormant`).
 
 1. Make sure Steam is running.
 2. Launch the game with the recorder:
    ```
    python3 -I tools/venv_run.py . tools/trace/launch_traced.py --wait
    ```
-   Options: `--every N` records every Nth tick (smaller files; action stamps become approximate), and `--dir DIR`
-   changes the output directory (default `game_data/traces/`, which is git-ignored).
+   Options: `--every N` records every Nth tick (smaller files; action stamps become approximate), `--dir DIR`
+   changes the output directory (default `game_data/traces/`, which is git-ignored), and `--ring NAME|off` the
+   shared-memory ring (default `btdb_live`; see above).
    If the game relaunches itself through Steam and the recorder is missing (no `recorder loaded` line in
    `game_data/traces/recorder.log`), set Steam's launch options for the game to
    `DYLD_INSERT_LIBRARIES="<abs path>/tools/trace/build/btdb_recorder.dylib" %command%`, launch from Steam, and remove
@@ -100,8 +118,9 @@ Expect `324/324 static checks passed`: the 310 earlier checks plus the 14 new ba
    ```
    You should see frames for both slots, increasing ticks and a non-zero round.
 
-`recorder.log` shows what happened: `hooks armed`, `match N detected: local_slot=... online_flag=...`,
-`recording match N to ...`, `match N ended`, or `DORMANT: ...`.
+`recorder.log` shows what happened: `hooks armed`, `ring btdb_live armed (64 x 1024 KiB)` (or `ring off`),
+`match N detected: local_slot=... online_flag=...`, `recording match N to ...`, `match N ended (...): ... net_ticks=...
+ring_commits=... ring_overflows=...`, or `DORMANT: ...`.
 
 ## 4. Compare with the simulator (seconds to a few minutes)
 
@@ -155,6 +174,18 @@ leaves a non-due timer for that round listed for one more frame; `match/rounds.p
 layer compared: ...` note naming the Battles-layer paths it compared and the ones an ignore removed. A slot-qualified
 `--ignore 's1:player.*'` drops a path on slot 1 only (e.g. the CPU side of a Training/Practice trace, whose controller
 and rounds the sim does not model: `--ignore s1:player --ignore s1:round --ignore s1:bloons`).
+
+A trace recorded as a **player in an online match** (match record `spectating = 0`, `local_slot` 0 or 1, the other
+slot's `simtype` 1: a private match, or a public one) runs in **client mode** (`MatchConfig.local_slot`, note
+`client mode (MatchConfig.local_slot N): ...`): the local field is authoritative and compared in full, the other field
+is a mirror of the opponent (SetCash / SetLives / upgrade RNGs / collections from the trace; its `player.cash`,
+`player.income` and `player.global_cd` are the owner's copies and are not compared unless `--keep-spectator-fields`);
+the local player's sends enter the mirror's queue in the purchase tick. When the local slot is not the host (slot 0),
+the guest keeps its own round-1 timer and takes every later round timer from the recorded `SHostStartingARound`
+messages (`HostRoundScheduled(round, threshold)`), with no scheduling of its own. First evidence: session P
+(`validation/btdb_20261021_163615_wattle_resorts_Assault_m1.btrace`, guest, NO DIVERGENCE through the game-over frame,
+`tests/trace_real/test_private_wattle_session_p.py`). A single-client offline trace (Tutorial / Training) is not a
+client match: both fields stay authoritative with the sim's own scheduler.
 
 Spectating traces (Battles TV, match record `spectating = 1`, both fields mirrors): the diff runs the sim with
 `MatchConfig.spectator` and prints `note: spectator mode (MatchConfig.spectator): ...`. A spectator computes neither
@@ -370,6 +401,35 @@ Common problems:
   @0x10036c9b4 multiplies it by `InterestMultiplier` +0x170), written as a float, NaN when the weapon's `MaxMoney` is
   0 (not a bank). The diff compares it as `towers.*.weapons.*.balance` (ignore pattern); NaN on either side (v1-v4
   traces, non-bank weapons) counts as not recorded.
+  Format v6 appends two fields to the `frame` record and adds the `nettick` record (type 23):
+  * `frame.round_end` (u8) = CGame+0xe17, the round-ended flag: `CGame::HandleEvent(CRoundEndedEvent*)` sets it
+    (0x10021795b), `CGame::HandleEvent(CRoundStartedEvent*)` clears it (0x1002178af) and the round-end check of
+    `CGame::ProcessGame` (0x100214828) skips while it is set; the engine's `completed_at is not None`
+    (`process_round_end_check`). `frame.wall_ns` (u64) = `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` taken right after
+    the slot's `FixedProcess` returned (the live reader converts it to its own clock). A sim export writes
+    `round_end` from `completed_at` and `wall_ns = 0`.
+  * `nettick`: `slot source pad local_tick mirror_tick wall_ns cash income process_mul ping opp_game_time`, one per
+    `CGameNetTickMessage` (event 38, every 2 s from the opponent) that reaches `CGameScreen::HandleGameNetTick`
+    (0x1004dc122). Route (hook, `source` 0): `CNetworkGameController::HandleEvent(CGameNetworkEvent<38>*)`
+    (0x10021dbbc; the ghost controller's handler forwards to it) calls its delegate (+0x260, set by the constructor to
+    CGameScreen+0x2d8 in both `ResetGame` paths) at vtbl+0x48 with its slot (+0x250); that entry (0x100c2fd40) holds
+    the non-virtual thunk 0x1004dc8f8 (`add rdi, -0x2d8; jmp 0x1004dc122`). The recorder swaps that data pointer
+    (no code patch), calls the original, then writes the record: `slot` = the mirror slot the message updated,
+    `mirror_tick` / `local_tick` = the recorder's tick counters of that slot / the other slot (the tick the slot's
+    next frame carries), `cash` / `income` = that slot's CGameProfile after `SetMoney(msg+0x70)` /
+    `SetIncome(msg+0x78)` (decrypted), `process_mul` = CGameScreen+0x112c after the handler, `ping` = float(msg+0x64)
+    / 1000 s (the sender's `GetPlayerPing()` in ms), `opp_game_time` = msg+0x58 (the sender's CGameProfile+0x28
+    clock when it sent the message). The record is written between frames; the reader attaches it to the next frame
+    (`Frame.netticks`, any slot). `source` 1 (detected from the state) is reserved: the hook route exists in 6.24.
+    No net ticks in an offline match (Training, Sandbox); a Battles TV or private match has them.
+  v1-v5 traces read as before: their frames have no `round_end` / `wall_ns` keys and `Frame.netticks` is empty.
+* Shared-memory ring (v6 recorder; layout `docs/live/G3_PLAN_2026-10-21.md` section 4.1, reader
+  `bloonsim/live/ring.py`): a 64-byte control block (`BTDBRNG1`, version 1, slot size and count, header length,
+  match index, flags recording / ended / dormant, commit counter, open time), the trace header JSON at offset 64, the
+  slots from offset 65536. Each slot holds the raw records of one frame commit (the same bytes the file channel
+  compresses) with a sequence number (odd while written, even when complete), length, crc32, slot, tick and
+  `wall_ns`. The game thread only copies into it (no lock, no allocation); a slow reader is lapped and falls back to
+  the file.
 * Every address and offset, with the instruction that proves it: `tools/trace/gen_layout.py` (`EVIDENCE`).
 
 ## 8. Replay capture (Battles TV)
@@ -463,14 +523,15 @@ First evidence: Training trace `validation/btdb_20261017_163257_park_Training_m1
 income timer and lives match on every compared frame (5 payouts) and its timers match up to frame 2069; the
 Practice-only `(2, 2.0)` timer at 2070 is the first divergence (`tests/trace_real/test_training_park_economy.py`).
 Real traces used by tests are named in `tests/trace_real/_traces.py`; the recordings still to make are `PENDING`
-entries named after sessions S, P1 and P2 (`docs/ground_truth/PHASE_A_PLAN_2026-10-19.md` §0).
+entries named after the sessions of `docs/ground_truth/PHASE_A_PLAN_2026-10-19.md` §0 (S and P1 recorded 2026-10-21:
+`sandbox_park_S` / `sandbox_park_S2`, `private_wattle_P1`; P2 pending).
 
 | Match type | What to record | Mechanics to compare (ROADMAP item) | Notes |
 |---|---|---|---|
 | Tutorial / offline practice | A full match to the end, with at least one farm, some eco sends and every power the mode allows | Income timer carry across rounds (A2); send cost and eco (A3); queue head tick (A4); single-client round-start rule (A5); boost ready tick and Tower Boost first active tick (A6); camo and regrow unlock round (A8); farm payouts (A10) | Safest; the opponent is scripted (`CCommandQueueGameController`), the tower list may be limited |
 | Sandbox | (a) a farm-first vs eco-first run of 15+ rounds on one map; (b) a 2/x farm and a bank over 5 rounds; (c) sent MOABs before round 30; (d) a Heli in FollowPlayer | Farm vs eco cash per round (A12); farm shot timing and bank deposits/interest (A10); sent-MOAB half health and full-health children (A9); queue head tick (A4, the sent queue is compared) | Cash, income and powers are excluded from the diff here (HUD top-up); read cash deltas from the real trace itself while cash stays above 300000 |
 | Battles TV (spectating) | Several replays of real players, ideally ones that use all three boosts and big rushes | Send cost and eco on both fields (A3); camo and regrow unlocks (A8); the three Boosts Only powers as real players use them (A7); real action timing for the opponent model | Both fields are mirrors (spectator stream): expect mirror lag; prefer the private match for exact ticks |
-| Private match vs own second account | Full matches under the Boosts Only rules if the lobby offers them, with farms, banks, eco sends, rushes (including MOAB-class) and every boost; note which account hosted | Host slot and round-start rule with two clients (A5); send arrival latency for the latency model (B4b); boost ready tick and first active tick (A6); all three powers (A7); income carry (A2); send cost/eco and queue head (A3, A4); sent-MOAB half health under the real round rule (A9); farm and bank payouts (A10); Heli under the cursor (A11) | Read-only, `launch_traced.py --allow-private-match`; never lldb; never queue for matchmaking in that session. Record from both clients if both run on this Mac |
+| Private match vs own second account | Full matches under the Boosts Only rules if the lobby offers them, with farms, banks, eco sends, rushes (including MOAB-class) and every boost; note which account hosted | Host slot and round-start rule with two clients (A5); send arrival latency for the latency model (B4b); boost ready tick and first active tick (A6); all three powers (A7); income carry (A2); send cost/eco and queue head (A3, A4); sent-MOAB half health under the real round rule (A9); farm and bank payouts (A10); Heli under the cursor (A11) | Read-only, `launch_traced.py --allow-private-match`; never lldb; never queue for matchmaking in that session. Record from both clients if both run on this Mac. **Recorded 2026-10-21:** `validation/btdb_20261021_163615_wattle_resorts_Assault_m1.btrace` (session P; recorder v5; wattle_resorts; the private lobby offered **ClassicRules + Private**, not Boosts Only: the loadouts' own three powers plus a lottery tower, global power cooldown 4.0; the recording client was the **guest**, slot 1; both slots to round 17, game over at frame 17973; NO DIVERGENCE through 17972 in client mode: A2, A3 cost, A4 on the receiver, A5 guest half, A7 under ClassicRules (Monkey Glue, Improved Bloon Boost), A8 upper bound, A10 money + cap 5000, A11, A14 R8). Still to record: the host-slot swap (P2), a Boosts Only lobby (Tower Boost / Bloon Boost / RHS twice each), a local camo send in the first lit round, a bank click outside Sandbox, a sent MOAB at round 18 |
 
 After each trace: add the result to `docs/simulator/engine_semantics.md` "Verified against real trace", close the
 matching gap or knob in `docs/simulator/CONFORMANCE.md`, and tick the ROADMAP item (A13).

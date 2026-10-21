@@ -69,7 +69,8 @@ static WaveRuntime sent_wave_runtime(const Data& d, const Side& side, int bloons
     w.interval = q > 0 ? f32(dur / (double)q) : 0.0;
     w.bloon = sd.bloon;
     w.remaining_count = q;
-    w.timer = f32(-w.interval);
+    // [p-wave] the timer starts at the raw -Interval, not -interval (an ulp apart for YellowGroup1; session P 14507)
+    w.timer = f32(-iv);
     w.camo = camo;
     w.regrow = regrow;
     w.sent = true;
