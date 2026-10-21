@@ -304,6 +304,43 @@ EVIDENCE: list[tuple[str, int, str, str]] = [
     ("air.set_angle", 0x10029E568, r"call\s+qword ptr \[rax \+ 0xc8\]", "UpdateMotion curve flight: vtbl+0xc8 SetAngle (+0xbc rotation)"),
     ("pos.setxy", 0x100079EA0, r"movlps\s+qword ptr \[rdi \+ 0xb0\], xmm0", "CBasePositionableObject::SetXY (vtbl+0x58): +0xb0 position"),
     ("pos.getxy", 0x1000F34C8, r"lea\s+rax, \[rdi \+ 0xb0\]", "CBasePositionableObject::GetXY (vtbl+0x108): &+0xb0"),
+    # round-ended flag (frame record, version 6): CGame+0xe17
+    ("game.round_end", 0x100214828, r"cmp\s+byte ptr \[rbx \+ 0xe17\], 0x0", "CGame::ProcessGame round-end check: skipped while CGame+0xe17 (round ended) is set"),
+    ("game.round_end_set", 0x10021795B, r"mov\s+byte ptr \[rdi \+ 0xe17\], 0x1", "CGame::HandleEvent(CRoundEndedEvent*): CGame+0xe17 = 1"),
+    ("game.round_end_clear", 0x1002178AF, r"mov\s+byte ptr \[rdi \+ 0xe17\], 0x0", "CGame::HandleEvent(CRoundStartedEvent*): CGame+0xe17 = 0"),
+    # net-tick arrival (nettick record, version 6): CGameNetTickMessage (event 38) -> CNetworkGameController::HandleEvent
+    # -> its INetworkEventDelegate (CGameScreen+0x2d8) vtbl+0x48 = the non-virtual thunk of CGameScreen::HandleGameNetTick
+    ("net.delegate_spectate", 0x1004C9222, r"lea\s+r14, \[rax \+ 0x2d8\]", "CGameScreen::ResetGame (spectating): both mirrors' CNetworkGameController get delegate CGameScreen+0x2d8"),
+    ("net.delegate_player", 0x1004C94A0, r"lea\s+rdx, \[rbx \+ 0x2d8\]", "CGameScreen::ResetGame (player): the opponent slot's CNetworkGameController(slot, CGameScreen+0x2d8)"),
+    ("net.ctor_slot", 0x10021B460, r"mov\s+dword ptr \[r14 \+ 0x250\], r15d", "CNetworkGameController ctor: +0x250 = slot argument"),
+    ("net.ctor_delegate", 0x10021B46E, r"mov\s+qword ptr \[r14 \+ 0x260\], rbx", "CNetworkGameController ctor: +0x260 = INetworkEventDelegate*"),
+    ("net.event_delegate", 0x10021DBC3, r"mov\s+rdi, qword ptr \[rdi \+ 0x260\]", "CNetworkGameController::HandleEvent(CGameNetworkEvent<38>*): delegate +0x260 (null: return)"),
+    ("net.event_slot", 0x10021DBCF, r"mov\s+eax, dword ptr \[rax \+ 0x250\]", "HandleEvent<38>: first argument = slot +0x250"),
+    ("net.event_msg", 0x10021DBD5, r"mov\s+rdx, qword ptr \[rsi \+ 0x10\]", "HandleEvent<38>: the event's payload +0x10"),
+    ("net.event_msg_off", 0x10021DBD9, r"add\s+rdx, 0x10", "HandleEvent<38>: second argument = payload + 0x10 (CGameNetTickMessage const&)"),
+    ("net.event_vcall", 0x10021DBE0, r"mov\s+rcx, qword ptr \[rcx \+ 0x48\]", "HandleEvent<38>: delegate vtbl+0x48 = HandleGameNetTick"),
+    ("net.event_tailcall", 0x10021DBE7, r"jmp\s+rcx", "HandleEvent<38>: tail call delegate->HandleGameNetTick(slot, msg)"),
+    ("net.ghost_forward", 0x10029AEA7, r"jmp\s+0x10021dbbc", "CGhostGameController::HandleEvent<38> = the CNetworkGameController handler"),
+    ("net.thunk_adjust", 0x1004DC8FC, r"add\s+rdi, -0x2d8", "non-virtual thunk to HandleGameNetTick: this = delegate - 0x2d8 = CGameScreen*"),
+    ("net.thunk_jump", 0x1004DC904, r"jmp\s+0x1004dc122", "the thunk tail-jumps to CGameScreen::HandleGameNetTick @0x1004dc122"),
+    ("net.slot_gsp", 0x1004DC142, r"mov\s+rax, qword ptr \[rdi \+ 8\*r14 \+ 0x1050\]", "HandleGameNetTick: gsp of the slot argument (CGameScreen+0x1050)"),
+    ("net.slot_profile", 0x1004DC14A, r"mov\s+r15, qword ptr \[rax \+ 0x1d0\]", "HandleGameNetTick: that slot's CGameProfile (gsp+0x1d0)"),
+    ("net.cash", 0x1004DC1CC, r"movsd\s+xmm0, qword ptr \[r14 \+ 0x70\]", "HandleGameNetTick: msg+0x70 cash"),
+    ("net.set_money", 0x1004DC1D5, r"call\s+0x10024ed00", "HandleGameNetTick: CGameProfile::SetMoney(msg cash) on the slot's profile"),
+    ("net.income", 0x1004DC1DA, r"movsd\s+xmm0, qword ptr \[r14 \+ 0x78\]", "HandleGameNetTick: msg+0x78 base income"),
+    ("net.set_income", 0x1004DC1E3, r"call\s+0x10024ed42", "HandleGameNetTick: CGameProfile::SetIncome(msg income)"),
+    ("net.ping", 0x1004DC1E8, r"mov\s+eax, dword ptr \[r14 \+ 0x64\]", "HandleGameNetTick: msg+0x64 ping (u32, ms)"),
+    ("net.ping_scale", 0x1004DC1F4, r"divss\s+xmm0, dword ptr \[rip \+ 0x634f98\]", "HandleGameNetTick: float(ping) / 1000.0f (constant nettick_ping_scale @0x100b11194)"),
+    ("net.ping_store", 0x1004DC1FC, r"movss\s+dword ptr \[r15 \+ 0x34\], xmm0", "HandleGameNetTick: slot profile +0x34 = ping in seconds"),
+    ("net.game_time", 0x1004DC266, r"movsd\s+xmm0, qword ptr \[r14 \+ 0x58\]", "HandleGameNetTick: msg+0x58 sender's game clock (vs our clock minus both pings)"),
+    ("net.procmul", 0x1004DC335, r"movss\s+dword ptr \[rbx \+ 0x112c\], xmm0", "HandleGameNetTick writes CGameScreen+0x112c process multiplier (player match)"),
+    ("net.send_clock", 0x100223194, r"movsd\s+xmm0, qword ptr \[r14 \+ 0x28\]", "CPlayerGameController::NetworkTick: arg 0 = own CGameProfile+0x28 match clock"),
+    ("net.send_ping_call", 0x10022319F, r"call\s+0x1000eca95", "NetworkTick: GetPlayerPing()"),
+    ("net.send_ping", 0x1002231A4, r"mulsd\s+xmm0, qword ptr \[rip \+ 0x8f5e9c\]", "NetworkTick: arg 1 = (int)(GetPlayerPing() * 1000.0) (constant nettick_ping_send_scale @0x100b19048)"),
+    ("net.msg_time", 0x100223440, r"movsd\s+qword ptr \[rbx \+ 0x58\], xmm0", "CGameNetTickMessage ctor: +0x58 = arg 0 (sender clock)"),
+    ("net.msg_ping", 0x100223445, r"mov\s+dword ptr \[rbx \+ 0x64\], r15d", "CGameNetTickMessage ctor: +0x64 = arg 1 (ping ms)"),
+    ("net.msg_cash", 0x10022345C, r"movsd\s+qword ptr \[rbx \+ 0x70\], xmm0", "CGameNetTickMessage ctor: +0x70 = arg 4 (cash)"),
+    ("net.msg_income", 0x100223466, r"movsd\s+qword ptr \[rbx \+ 0x78\], xmm0", "CGameNetTickMessage ctor: +0x78 = arg 5 (base income)"),
 ]
 
 # NUL-terminated strings the evidence above refers to (address -> text)
@@ -328,6 +365,10 @@ VTABLE_HOOKS: list[tuple[str, int, int, str]] = [
     ("CCommandQueueGameController::FixedProcess", 0x100C07870, 0x100224EA0, "CCommandQueueGameController::FixedProcess(SGameTime const&)"),
     ("CGhostGameController::FixedProcess", 0x100C0BE98, 0x10029A86C, "CGhostGameController::FixedProcess(SGameTime const&)"),
     ("CGameController::FixedProcess", 0x100C05EE0, 0x10021B0A0, "CGameController::FixedProcess(SGameTime const&)"),
+    # v6 net-tick hook: the INetworkEventDelegate secondary vtable of CGameScreen (address point 0x100c2fcf8, offset to
+    # top -0x2d8) +0x48; the only dispatch to it is CNetworkGameController::HandleEvent<38> (net.event_*)
+    ("CGameScreen::HandleGameNetTick_thunk", 0x100C2FD40, 0x1004DC8F8,
+     "non-virtual thunk to CGameScreen::HandleGameNetTick(int, LegacyNet::CGameNetTickMessage const&)"),
 ]
 
 # Data symbols the tooling reads (name -> address); verified against nm.
@@ -345,6 +386,7 @@ DATA_SYMBOLS: dict[str, int] = {
     "vtable for CAircraft": 0x100C0CA58,
     "typeinfo for CAircraft": 0x100C0CCE8,
     "vtable for CAircraftManager": 0x100BF5230,
+    "typeinfo for CGameScreen": 0x100C2FFF0,
 }
 
 # Functions used as lldb breakpoints (name -> address); verified against nm.
@@ -406,6 +448,21 @@ FUNCTIONS: dict[str, int] = {
     "CNetworkGameController::HandleEvent(CGameNetworkEvent<(eNetworkEventType)27>*)": 0x10021D366,
     "CBasePositionableObject::SetXY(CVec2)": 0x100079E9C,
     "CBasePositionableObject::GetXY() const": 0x1000F34C4,
+    # v6: round-ended flag and net-tick arrival
+    "CGame::ProcessGame(SGameTime const&)": 0x10021414A,
+    "CGame::HandleEvent(CRoundEndedEvent*, bool&)": 0x10021793C,
+    "CGame::HandleEvent(CRoundStartedEvent*, bool&)": 0x1002178A2,
+    "CGameScreen::HandleGameNetTick(int, LegacyNet::CGameNetTickMessage const&)": 0x1004DC122,
+    "CGameScreen::ResetGame()": 0x1004C8EA2,
+    "CNetworkGameController::CNetworkGameController(int, INetworkEventDelegate*)": 0x10021B172,
+    "CNetworkGameController::HandleEvent(CGameNetworkEvent<(eNetworkEventType)38>*)": 0x10021DBBC,
+    "CGhostGameController::HandleEvent(CGameNetworkEvent<(eNetworkEventType)38>*)": 0x10029AEA2,
+    "CPlayerGameController::NetworkTick()": 0x100223066,
+    "LegacyNet::CGameNetTickMessage::CGameNetTickMessage(double, unsigned int, float, unsigned int, double, double)":
+        0x10022340C,
+    "GetPlayerPing()": 0x1000ECA95,
+    "CGameProfile::SetMoney(double)": 0x10024ED00,
+    "CGameProfile::SetIncome(double)": 0x10024ED42,
 }
 
 # Virtual slots the evidence relies on: (name, vtable entry address, expected function address)
@@ -414,6 +471,7 @@ VTABLE_SLOTS: list[tuple[str, int, int]] = [
     ("CAircraft vtbl+0xc8 = CBasePositionableObject::SetAngle", 0x100C0CA58 + 0x10 + 0xC8, 0x100079F24),
     ("CAircraft vtbl+0x58 = CBasePositionableObject::SetXY", 0x100C0CA58 + 0x10 + 0x58, 0x100079E9C),
     ("CAircraft vtbl+0x108 = CBasePositionableObject::GetXY", 0x100C0CA58 + 0x10 + 0x108, 0x1000F34C4),
+    ("CGameScreen +0x2d8 INetworkEventDelegate vtable: typeinfo for CGameScreen", 0x100C2FCF0, 0x100C2FFF0),
 ]
 
 CONSTANTS: dict[str, tuple[int, str, float]] = {
@@ -428,6 +486,11 @@ CONSTANTS: dict[str, tuple[int, str, float]] = {
     "angle_pi": (0x100B1205C, "<f", 3.1415927410125732),
     "angle_180": (0x100B12058, "<f", 180.0),
     "angle_add_90": (0x100B0F0CC, "<f", 90.0),
+    # v6 net tick: the receiver's ping = float(msg+0x64) / 1000.0f s (net.ping_scale); the sender writes
+    # (int)(GetPlayerPing() * 1000.0) (net.send_ping); the delegate vtable's offset to top = -0x2d8 (CGameScreen+0x2d8)
+    "nettick_ping_scale": (0x100B11194, "<f", 1000.0),
+    "nettick_ping_send_scale": (0x100B19048, "<d", 1000.0),
+    "gs_net_delegate_offset_to_top": (0x100C2FCE8, "<q", -0x2D8),
 }
 
 # The JSON/C++ layout (all offsets in bytes). Keys are referenced by recorder.cpp (as BTDB_<GROUP>_<KEY>) and by
@@ -435,9 +498,12 @@ CONSTANTS: dict[str, tuple[int, str, float]] = {
 LAYOUT: dict[str, dict[str, int]] = {
     "GS": {"GAMES": 0x1040, "GSP": 0x1050, "CONTROLLERS": 0x1060, "LOCAL_SLOT": 0x1070, "GHOST": 0x1074,
            "STEP": 0x1120, "ACC": 0x1124, "SPEED": 0x1128, "PROCMUL": 0x112C, "TIMERS": 0x1148,
-           "ONLINE": 0x6C4},
+           "ONLINE": 0x6C4, "NET_DELEGATE": 0x2D8},
     "CTRL": {"GAME": 0x8, "INCOME_TIMER": 0x10, "NET_INCOME_TIMER": 0x268},
-    "GAME": {"GSP": 0xE0, "PACKET": 0xE8, "SIMTYPE": 0xE10, "OVER1": 0xE15, "OVER2": 0xE16, "RULES": 0xE30},
+    "GAME": {"GSP": 0xE0, "PACKET": 0xE8, "SIMTYPE": 0xE10, "OVER1": 0xE15, "OVER2": 0xE16, "ROUND_END": 0xE17,
+             "RULES": 0xE30},
+    # LegacyNet::CGameNetTickMessage (v6 nettick record): +0x58 sender clock (double), +0x64 ping ms (u32)
+    "NETTICK": {"GAME_TIME": 0x58, "PING": 0x64},
     # SGameScreenPacket (the copy at CGame+0xe8): CGame+0xe8+0x350 = CGame+0x438 map name
     "PACKET": {"SIDE": 0x8, "GAME_MODE": 0x54, "RULE_NAMES": 0x320, "MAP_NAME": 0x350},
     "GSP": {"INPUT": 0x18, "BM": 0xE0, "WTM": 0xE8, "TM": 0xF0, "RM": 0xF8, "AIRCRAFT": 0x108, "TF": 0x120, "PF": 0x140,

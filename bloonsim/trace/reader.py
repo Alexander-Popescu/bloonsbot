@@ -9,6 +9,8 @@ Every record becomes a plain dict keyed by the schema field names. Name tables a
 metadata-only scan of the file): ``tr.typenames[0]`` (tower TypeNames, flag ``1 << i``), ``tr.typenames[1]``
 (powers), ``tr.classes`` (vtable -> C++ class name), ``tr.setup(slot)`` (map, mode, loadout; version >= 2).
 Version 4: ``fr.aircraft`` lists the slot's aircraft (each with ``"weapons"``); None for v1-v3 (``tr.has_aircraft``).
+Version 6: ``fr.frame["round_end"]`` / ``["wall_ns"]`` (absent before v6: use ``.get``) and ``fr.netticks``, the
+``nettick`` records written since the previous frame (empty before v6).
 """
 
 from __future__ import annotations
@@ -45,6 +47,9 @@ class Frame:
     complete: bool = False  # frame_end seen
     #: v4: CAircraftManager's aircraft in manager order, each with "weapons": [...]; None = not recorded (v1-v3)
     aircraft: list[dict[str, Any]] | None = None
+    #: v6: the ``nettick`` records written after the previous frame (of any slot) and before this one, in order; each
+    #: carries its own ``slot`` (the mirror the message updated). Empty for v1-v5 traces.
+    netticks: list[dict[str, Any]] = field(default_factory=list)
 
 
 _STRUCTS = {t: struct.Struct(s.fmt) for t, s in F.SCHEMAS.items()}
@@ -87,7 +92,9 @@ def decode_record(t: int, payload: bytes, schema: F.Schema | None = None,
 
 class FrameAssembler:
     """Feed decoded records in order; returns a :class:`Frame` at each ``frame_end``. ``aircraft``: the source
-    records aircraft (format v4; frames then carry a list, possibly empty), else ``Frame.aircraft`` stays None."""
+    records aircraft (format v4; frames then carry a list, possibly empty), else ``Frame.aircraft`` stays None.
+    v6 ``nettick`` records seen outside a frame are kept and attached to the next frame (any slot:
+    :attr:`Frame.netticks`); one inside a frame (not written by the recorder) joins that frame."""
 
     def __init__(self, aircraft: bool = True) -> None:
         self.cur: Frame | None = None
@@ -95,13 +102,20 @@ class FrameAssembler:
         self._last_bloon: dict[str, Any] | None = None
         self._towers: dict[int, dict[str, Any]] = {}
         self._aircraft: dict[int, dict[str, Any]] = {}
+        #: v6 nettick records waiting for the next frame
+        self.pending_netticks: list[dict[str, Any]] = []
 
     def feed(self, t: int, d: dict[str, Any]) -> Frame | None:
         if t == F.R_FRAME:
-            self.cur = Frame(slot=d["slot"], tick=d["tick"], frame=d, aircraft=[] if self.aircraft else None)
+            self.cur = Frame(slot=d["slot"], tick=d["tick"], frame=d, aircraft=[] if self.aircraft else None,
+                             netticks=self.pending_netticks)
+            self.pending_netticks = []
             self._last_bloon = None
             self._towers = {}
             self._aircraft = {}
+            return None
+        if t == F.R_NETTICK:
+            (self.cur.netticks if self.cur is not None else self.pending_netticks).append(d)
             return None
         cur = self.cur
         if cur is None:
@@ -209,6 +223,9 @@ class Trace:
         self.has_aircraft = F.R_AIRCRAFT in self.schemas
         if self.version < 3:  # a type the header does not declare has its old layout
             for t, s in F.LEGACY_V2.items():
+                self.schemas.setdefault(t, s)
+        if self.version < 6:
+            for t, s in F.LEGACY_V5.items():
                 self.schemas.setdefault(t, s)
         for t, s in F.SCHEMAS.items():
             self.schemas.setdefault(t, s)

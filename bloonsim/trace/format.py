@@ -36,6 +36,15 @@ header declares no ``aircraft`` record (v1-v3) recorded none: :attr:`reader.Fram
 @0x10036c9b4 applies ``InterestMultiplier`` +0x170), written as a float (exact: the value is an integer below 2^24);
 NaN for a weapon whose ``MaxMoney`` is 0 (not a bank). A v1-v4 weapon record has no ``balance`` key (decoded through
 its header schema); :func:`view.canonical` reads it as NaN = not recorded.
+6 = appends to ``frame`` the round-ended flag ``round_end`` (CGame+0xe17: set by ``CGame::HandleEvent(CRoundEndedEvent*)``
+@0x10021795b, cleared by ``HandleEvent(CRoundStartedEvent*)`` @0x1002178af, tested by the round-end check of
+``CGame::ProcessGame`` @0x100214828 = the engine's ``completed_at is not None``) and ``wall_ns``
+(``clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`` taken right after the slot's ``FixedProcess`` returned; 0 in a sim
+export), and adds the ``nettick`` record: one per ``CGameNetTickMessage`` handled by ``CGameScreen::HandleGameNetTick``
+@0x1004dc122 (hooked through its ``INetworkEventDelegate`` vtable entry, ``source`` 0; ``source`` 1 = detected from the
+state, reserved). It is written between frames; :class:`reader.FrameAssembler` attaches it to the next frame
+(``Frame.netticks``; the record carries its slot). A v1-v5 frame has no ``round_end`` / ``wall_ns`` key (consumers use
+``.get``) and no ``nettick`` records.
 Readers accept every version in :data:`SUPPORTED_VERSIONS`.
 """
 
@@ -47,8 +56,8 @@ from dataclasses import dataclass
 MAGIC = b"BTDBTRC1"
 CHUNK_MAGIC = b"CHNK"
 FORMAT_NAME = "btdb-trace"
-VERSION = 5
-SUPPORTED_VERSIONS = (1, 2, 3, 4, 5)
+VERSION = 6
+SUPPORTED_VERSIONS = (1, 2, 3, 4, 5, 6)
 
 R_MATCH = 1
 R_TYPENAMES = 2
@@ -67,7 +76,12 @@ R_WEAPON = 19
 R_TASK = 20
 R_FRAME_END = 21
 R_AIRCRAFT = 22
+R_NETTICK = 23
 R_NOTE = 30
+
+#: ``nettick.source``: 0 = the HandleGameNetTick hook, 1 = detected from the mirror state (no hook)
+NETTICK_HOOK = 0
+NETTICK_DETECTED = 1
 
 #: typenames categories (trace-level, not engine categories)
 CAT_TOWERS = 0
@@ -100,8 +114,9 @@ SCHEMAS: dict[int, Schema] = {s.type: s for s in (
     _s(R_CLASS, "class", "<QH", "vtable name_len"),
     _s(R_SETUP, "setup", "<BBHiiiiHHHH",
        "slot pad0 pad1 side game_mode game_type difficulty map_len n_rules n_towers n_powers"),
-    _s(R_FRAME, "frame", "<BBBBIdffffIII",
-       "slot over1 over2 recorded_every tick clock step acc speed procmul n_bloons n_towers n_tasks"),
+    _s(R_FRAME, "frame", "<BBBBIdffffIIIBQ",
+       "slot over1 over2 recorded_every tick clock step acc speed procmul n_bloons n_towers n_tasks round_end "
+       "wall_ns"),
     _s(R_PLAYER, "player", "<ddfifdfBBIffffff",
        "cash income income_mult lives income_timer net_income_timer global_cd clock_started has_input touch_state "
        "touch0_x touch0_y cursor_x cursor_y touch2_x touch2_y"),
@@ -129,6 +144,8 @@ SCHEMAS: dict[int, Schema] = {s.type: s for s in (
        "use_target_path removed rotates_to_target has_path n_slots pad path_index dist vel_x vel_y centre_x centre_y "
        "radius speed patrol_ax patrol_ay patrol_bx patrol_by patrol_idx pursuit_id curve_idx curve_target_id join_x "
        "join_y join_dx join_dy rng shots ptr"),
+    _s(R_NETTICK, "nettick", "<BBHIIQddffd",
+       "slot source pad local_tick mirror_tick wall_ns cash income process_mul ping opp_game_time"),
     _s(R_NOTE, "note", "<H", "len"),
 )}
 
@@ -138,6 +155,12 @@ LEGACY_V2: dict[int, Schema] = {s.type: s for s in (
        "cash income income_mult lives income_timer net_income_timer global_cd clock_started"),
     _s(R_TOWER, "tower", "<IQffIIIIIIBBBBQI",
        "id type x y ul0 ul1 spent target_mode rng shots removed hand n_slots pad vtable n_children"),
+)}
+
+#: version-1..5 layout of the frame record version 6 extended (an old trace whose header carries no schema)
+LEGACY_V5: dict[int, Schema] = {s.type: s for s in (
+    _s(R_FRAME, "frame", "<BBBBIdffffIII",
+       "slot over1 over2 recorded_every tick clock step acc speed procmul n_bloons n_towers n_tasks"),
 )}
 
 _NAN = float("nan")
@@ -150,6 +173,8 @@ FIELD_DEFAULTS: dict[int, dict[str, float]] = {
     R_AIRCRAFT: {"child_index": -1, **{k: _NAN for k in (
         "angle", "target_x", "target_y", "dist", "vel_x", "vel_y", "centre_x", "centre_y", "radius", "speed",
         "patrol_ax", "patrol_ay", "patrol_bx", "patrol_by", "join_x", "join_y", "join_dx", "join_dy")}},
+    # v6: ping / opp_game_time NaN = not known (the recorder's hook always writes both)
+    R_NETTICK: {"ping": _NAN, "opp_game_time": _NAN},
 }
 
 #: CAircraft+0x340 flight modes (CFlagStringConvertor category, CTowerFactory::CTowerFactory 0x100036b94;
