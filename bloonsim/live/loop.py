@@ -35,9 +35,17 @@ which frame a decision sees and where a deadline cuts a think depend on wall tim
 
 **Latency log** (:class:`LatencyLog`, JSON lines, one row per decision; fields :data:`LATENCY_FIELDS`) and a summary
 (``LiveLoop.summary``): frame age at decision, think wall time, action issue delay, send-to-decision and
-send-to-action times.
+send-to-action times. Each row's ``decision_id`` is the ``DecisionRecord`` id of that act in the player's decision log
+(``decision/declog.py``; ``run_trace(decision_log=)``).
+
+**One Decider** (branch ``act-live``, ``decision/decider.py``): :func:`make_search_player` builds the player through
+the same ``Decider`` the evaluation harness uses (``eval.players.build_inner``), adding only :class:`DeadlineForks`
+around its executor and the :class:`LivePlayer` hooks; :meth:`LiveLoop.run` calls the player's ``warm_up`` (exact
+caches, no think) before the clock starts. ``tests/live/test_decider.py`` replays one feed through both paths and
+requires equal records per frame.
 
     python -m bloonsim.live.loop replay TRACE [--workers 2] [--speed 1 | --fast] [--log out.jsonl]
+                                       [--decision-log decisions.jsonl]
 """
 
 from __future__ import annotations
@@ -58,6 +66,10 @@ DEADLINE_MARK = 1_000_000
 #: the latency log's fields (one JSON row per decision); times in ms on the loop's clock
 LATENCY_FIELDS: dict[str, str] = {
     "seq": "decision number (1, 2, ...)",
+    "decision_id": "the DecisionRecord id of this act in the player's decision log (declog.py: 't<tick>'): the join "
+                   "key between this row and the record; the same id the harness writes for the same frame",
+    "decision_logged": "a DecisionRecord was written for this act (the player thought, held, bought, changed an "
+                       "option or saw a rush event); null when the player has no log sink",
     "kind": "'periodic' (every period_ticks) or 'event' (a new opponent send on our track)",
     "tick": "engine tick of the decision's Observation",
     "since": "the Observation's since_tick (the previous decision's tick)",
@@ -332,6 +344,7 @@ class LivePlayer:
         self.index = int(index)
         self.forks = forks
         self.view = _MatchView()
+        self.decider: Any = getattr(player, "decider", None)  # the Decider that built the player (decider.py)
         self.issue: Callable[[Sequence[Any]], None] | None = None  # set by the loop: early actions
         bind = getattr(player, "bind_match", None)
         if bind is not None:
@@ -345,6 +358,20 @@ class LivePlayer:
 
     def reset(self, info: Any) -> None:
         self.player.reset(info)
+
+    def warm_up(self, obs: Any, fork: Any) -> bool:
+        """``SearchPlayer.warm_up`` on ``obs`` with ``fork`` as the match view's state (the importer's state before
+        the loop's clock starts: exact caches only, no think, no order; :meth:`LiveLoop.run` calls it before
+        ``t_start``). False when the player has no ``warm_up``."""
+        w = getattr(self.player, "warm_up", None)
+        if w is None:
+            return False
+        self.view.state = fork
+        try:
+            w(obs)
+        finally:
+            self.view.state = None
+        return True
 
     def _early(self, actions: Sequence[Any]) -> None:
         if self.issue is not None:
@@ -365,11 +392,15 @@ class LivePlayer:
         n_th = len(thinks) if thinks is not None else 0
         n_cy = len(getattr(p, "cycle_log", ()) or ())
         n_ev = len(getattr(p, "rush_events", ()) or ())
+        log = getattr(p, "log", None)
+        n_log = int(getattr(log, "n_decisions", 0)) if log is not None else None
         try:
             out = p.act(req.obs, urgent=True) if urgent else p.act(req.obs)
         finally:
             self.view.state = None
-        info: dict[str, Any] = {"thinks": [], "rush_event": len(getattr(p, "rush_events", ()) or ()) > n_ev}
+        info: dict[str, Any] = {"thinks": [], "rush_event": len(getattr(p, "rush_events", ()) or ()) > n_ev,
+                                "decision_id": f"t{int(req.obs.tick)}",
+                                "decision_logged": None if n_log is None else int(log.n_decisions) > n_log}
         for t in (thinks[n_th:] if thinks is not None else ()):
             stopped = t.forks >= DEADLINE_MARK
             if stopped:
@@ -394,22 +425,23 @@ class LivePlayer:
 
 def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "default", workers: int = 2,
                        clock: Callable[[], float] = time.monotonic, overrides: dict[str, Any] | None = None,
-                       pool: Any = None) -> LivePlayer:
-    """A ``SearchPlayer`` for the loop: ``preset_name`` (+ ``overrides``), forks on ``pool`` (else a ``ForkPool``
-    of ``workers`` spawn workers; 0 = in-process) behind :class:`DeadlineForks` (on ``clock``), reset with ``info``
-    (``match.match.match_info`` of the importer's state)."""
-    from dataclasses import replace
+                       pool: Any = None, decider: Any = None, log_sink: Any = None, match_id: str | None = None,
+                       seed: int | None = None) -> LivePlayer:
+    """A ``SearchPlayer`` for the loop, built by a ``decision.decider.Decider`` (the same object the evaluation
+    harness builds its player with): ``decider`` as given, else ``Decider.from_preset(preset_name, overrides,
+    workers=workers, pool=pool, shared=False)`` (forks on ``pool``, else an owned ``ForkPool`` of ``workers`` spawn
+    workers; 0 = in-process). The resolved executor goes behind :class:`DeadlineForks` (on ``clock``); ``log_sink``
+    (``declog.LogSink``) / ``match_id`` / ``seed`` are the decision log's; the player is reset with ``info``
+    (``match.match.match_info`` of the importer's state). ``LiveLoop.run`` warms the player up before its clock
+    starts."""
+    from bloonsim.decision.decider import Decider
 
-    from bloonsim.decision.config import preset
-    from bloonsim.decision.forkpool import ForkPool, InProcessExecutor
-    from bloonsim.decision.player import SearchPlayer
-
-    scfg = preset(preset_name)
-    if overrides:
-        scfg = replace(scfg, **overrides)
-    inner = pool if pool is not None else (ForkPool(gd, workers) if workers > 0 else InProcessExecutor())
+    if decider is None:
+        decider = Decider.from_preset(preset_name, overrides=overrides, workers=workers, pool=pool, shared=False,
+                                      log_sink=log_sink)
+    inner = decider.executor.resolve(gd, decider.compute, lazy=False)
     forks = DeadlineForks(inner, clock)
-    sp = SearchPlayer(scfg, gd=gd, fork_executor=forks)
+    sp = decider.build(gd, fork_executor=forks, log_sink=log_sink, match_id=match_id, seed=seed)
     lp = LivePlayer(sp, index, forks)
     lp.reset(info)
     return lp
@@ -499,7 +531,8 @@ class LiveLoop:
     def __init__(self, feed: Any, player: Any, actuator: Any = None, clock: Callable[[], float] | None = None, *,
                  period_ticks: int = 6, realtime: bool = True, deadline_s: float | None = None,
                  event_deadline_s: float = 0.4, preempt: bool = True, log_path: str | None = None,
-                 step_timeout: float = 5.0, fork_config: dict[str, Any] | None = None) -> None:
+                 step_timeout: float = 5.0, fork_config: dict[str, Any] | None = None,
+                 warm_up: bool = True) -> None:
         self.feed = feed
         self.player = player
         self.clock = clock or getattr(feed, "clock", time.monotonic)
@@ -510,6 +543,11 @@ class LiveLoop:
         self.event_deadline_s = float(event_deadline_s)
         self.preempt = bool(preempt)
         self.step_timeout = float(step_timeout)
+        #: ``run`` calls the player's ``warm_up`` (``LivePlayer.warm_up``: exact caches, no think) on the importer's
+        #: state before the loop's clock starts; ``warm_up_ms`` / ``warm_up_error`` in the summary
+        self.warm_up = bool(warm_up)
+        self.warm_up_ms: float | None = None
+        self.warm_up_error: str | None = None
         #: ``MatchConfig`` fields replaced on every fork base: a recorded Battles TV / Sandbox trace is replayed as a
         #: participant (``spectator`` / ``sandbox`` False: the native engine refuses both); empty live
         self.fork_config = dict(fork_config or {})
@@ -590,7 +628,9 @@ class LiveLoop:
             self._issue(acts, req, False)
         ms = 1000.0
         row: dict[str, Any] = {
-            "seq": req.seq, "kind": req.kind, "tick": int(req.obs.tick), "since": int(req.since),
+            "seq": req.seq, "decision_id": info.get("decision_id", f"t{int(req.obs.tick)}"),
+            "decision_logged": info.get("decision_logged"),
+            "kind": req.kind, "tick": int(req.obs.tick), "since": int(req.since),
             "frame_age_ms": round(ms * (t0 - req.t_frame_source), 2),
             "frame_age_ticks": int(math.floor((t0 - req.t_frame_source) * TICKS_PER_SECOND * self.speed + 1e-9)),
             "dispatch_ms": round(req.dispatch_ms, 2), "queue_ms": round(ms * (t0 - req.t_dispatch), 2),
@@ -688,9 +728,38 @@ class LiveLoop:
         elif self._next_tick is None or tick >= self._next_tick:
             self._dispatch(st, "periodic")
 
+    def _warm_up(self) -> None:
+        """Before the clock: the player's ``warm_up`` on the importer's current state (an Observation built as a
+        decision's would be, a fork with ``fork_config`` applied). Nothing a decision reads changes (the player's
+        contract); a failure is kept in ``warm_up_error`` and the loop goes on."""
+        imp = getattr(self.feed, "importer", None)
+        w = getattr(self.player, "warm_up", None)
+        if imp is None or w is None:
+            return
+        t0 = time.perf_counter()
+        try:
+            from bloonsim.live.memobs import memory_visibility
+            from bloonsim.match.observation import build_observation
+
+            ms = imp.ms
+            tick = int(ms.tick)
+            obs = build_observation(ms, imp.gd, int(self.feed.player), memory_visibility(), max(0, tick - 1))
+            fork = imp.fork()
+            if self.fork_config:
+                from dataclasses import replace
+
+                fork.config = replace(fork.config, **self.fork_config)
+            w(obs, fork)
+        except Exception as e:  # noqa: BLE001 - a cache warm-up never stops the loop
+            self.warm_up_error = f"{type(e).__name__}: {e}"
+        self.warm_up_ms = round(1000.0 * (time.perf_counter() - t0), 2)
+
     def run(self, *, max_ticks: int | None = None, seconds: float | None = None) -> dict[str, Any]:
         """Run until the feed ends (``ReplayFeed.done``), ``max_ticks`` engine ticks after the first frame or
-        ``seconds`` on the loop's clock; returns :meth:`summary`. The in-flight decision is waited for."""
+        ``seconds`` on the loop's clock; returns :meth:`summary`. The in-flight decision is waited for. With
+        ``warm_up`` the player's caches are warmed before ``t_start`` (:meth:`_warm_up`)."""
+        if self.warm_up:
+            self._warm_up()
         self._start()
         c = self.clock
         feed = self.feed
@@ -737,7 +806,11 @@ class LiveLoop:
         trace_s = ticks / (TICKS_PER_SECOND * self.speed)
         out = {"frames": self.frames, "ticks": ticks, "wall_s": round(wall, 2), "trace_s": round(trace_s, 2),
                "behind_real_time": bool(self.realtime and wall > trace_s + 2.0),
-               "sends_seen": self.sends_seen, "loop_frame_ms": dist(self.frame_ms), **self.log.summary()}
+               "sends_seen": self.sends_seen, "loop_frame_ms": dist(self.frame_ms),
+               "warm_up_ms": self.warm_up_ms, "warm_up_error": self.warm_up_error, **self.log.summary()}
+        dec = getattr(self.player, "decider", None)
+        if dec is not None:
+            out["decider"] = dec.describe()
         fr = getattr(self.feed, "freshness", None)
         if fr is not None and fr.rows:
             sm = fr.summary()
@@ -777,9 +850,13 @@ def replay_feed(path: str, *, player: int | None = None, speed: float = 1.0, fas
 
 def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = False, preset_name: str = "default",
               overrides: dict[str, Any] | None = None, log_path: str | None = None, max_ticks: int | None = None,
-              skip_ticks: int = 0, period_ticks: int = 6, event_deadline_s: float = 0.4) -> dict[str, Any]:
+              skip_ticks: int = 0, period_ticks: int = 6, event_deadline_s: float = 0.4,
+              decision_log: str | None = None, decider: Any = None) -> dict[str, Any]:
     """One pass of the loop over a recorded trace with a dry-run actuator: the summary (latencies, counts) plus the
-    trace's identity and the machine's load."""
+    trace's identity and the machine's load. ``decision_log``: the player's decision / fork log
+    (``declog.FileSink``, ``.jsonl`` or ``.jsonl.gz``; its ``DecisionRecord`` ids are the latency rows'
+    ``decision_id``); ``decider``: the ``Decider`` to build the player with (else from ``preset_name`` /
+    ``overrides`` / ``workers``)."""
     import os
 
     from bloonsim.match.match import match_info
@@ -788,8 +865,14 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
     gd = feed.importer.gd
     feed_kw = feed.decision_kwargs()
     ov = {"react_stamp_ticks": int(feed_kw["react_stamp_ticks"]), **(overrides or {})}
+    sink = None
+    if decision_log:
+        from bloonsim.decision.declog import FileSink
+
+        sink = FileSink(decision_log)
     lp = make_search_player(gd, slot, match_info(feed.importer.ms, gd, slot), preset_name=preset_name,
-                            workers=workers, clock=clock, overrides=ov)
+                            workers=workers, clock=clock, overrides=ov, decider=decider, log_sink=sink,
+                            match_id=os.path.basename(str(path)))
     load0 = os.getloadavg()
     cfg0 = feed.importer.ctx.config
     # a recording is replayed as a participant would see it: the fork base of a Battles TV (both fields mirrors) or
@@ -802,10 +885,12 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
     finally:
         if lp.forks is not None:
             lp.forks.close()
+        if getattr(lp.player, "log", None) is not None:
+            lp.player.log.close()  # the summary record, then the sink
     cfg = feed.importer.ctx.config
     out.update(trace=str(path), map=cfg.map_name, mode=str(cfg.mode), player=slot, workers=workers, speed=speed,
-               fast=fast, preset=preset_name, fork_config=fork_cfg, load_avg_before=[round(x, 2) for x in load0],
-               load_avg_after=[round(x, 2) for x in os.getloadavg()],
+               fast=fast, preset=preset_name, fork_config=fork_cfg, decision_log=decision_log,
+               load_avg_before=[round(x, 2) for x in load0], load_avg_after=[round(x, 2) for x in os.getloadavg()],
                player_report={k: v for k, v in lp.player.report().get("thinks", {}).items()})
     return out
 
@@ -822,6 +907,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--fast", action="store_true", help="the trace's tick clock, lockstep, no deadline")
     r.add_argument("--preset", default="default")
     r.add_argument("--log", default=None, help="latency log (JSON lines)")
+    r.add_argument("--decision-log", default=None, help="the player's decision / fork log (.jsonl[.gz], declog.py)")
     r.add_argument("--summary", default=None, help="write the summary JSON here")
     r.add_argument("--max-ticks", type=int, default=None)
     r.add_argument("--skip-ticks", type=int, default=0)
@@ -830,7 +916,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     out = run_trace(a.trace, workers=a.workers, speed=a.speed, fast=a.fast, preset_name=a.preset, log_path=a.log,
                     max_ticks=a.max_ticks, skip_ticks=a.skip_ticks, period_ticks=a.period,
-                    event_deadline_s=a.event_deadline)
+                    event_deadline_s=a.event_deadline, decision_log=a.decision_log)
     txt = json.dumps(out, indent=1, default=str)
     if a.summary:
         with open(a.summary, "w", encoding="utf-8") as fh:
