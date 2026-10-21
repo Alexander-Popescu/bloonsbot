@@ -1448,6 +1448,34 @@ job pickling and the base sends (16-19 x 40-53 KB per think decision: 5-8 ms), w
 (the recipe above, and a C++ `enumerate_sends` for the kill lattice: scoping §3 named it the step after the cache,
 and the cache's miss rate in play makes it the step).
 
+Final numbers against the scoping §2.2 targets (`tools/bench_decision.py`, best of 3, 10 s of game per run; before =
+main `2843d47` at load 7-8, after = `72e7a5b` (act-fast on main `1e92495`); the in-process rows from
+`docs/decision/results/bench_decision.md`, the 8-worker rows from `bench_decision_8w_quiet.md` (rerun at load 2.4-5.5
+because the first run started at load 9.9); p50 / p95 wall ms; `plain` = a decision without a think, `think` = a
+think decision's Python outside the forks, `step` = the anytime loop's decision with the `anytime` preset):
+
+| board | plain 0 w, before -> after | think 0 w | think 8 w | step 8 w | targets met (plain <= 5 / 10, think <= 8 p50, step <= 100 p50 at 8 w) |
+|---|---|---|---|---|---|
+| `base` | 0.12 / 0.29 -> 0.13 / 0.31 | 10.9 -> 15.7 | 18.8 -> 21.5 | 97.1 / 108.5 -> 97.2 / 106.3 | plain yes; think no; step yes (at the edge) |
+| `rhs` | 0.12 / 0.21 -> 0.13 / 0.21 | 8.6 -> 9.9 | 13.5 -> 14.1 | 95.7 / 109.4 -> 94.3 / 108.5 | plain yes; think no; step yes |
+| `farms` | 0.13 / 0.22 -> 0.14 / 0.21 | 15.7 -> 19.5 | 23.9 -> 27.2 | 104.6 / 156.7 -> 103.3 / 156.2 | plain yes; think no; step no (3 % over) |
+| Park r22 | 0.19 / 0.32 -> 0.17 / 0.27 | 5.3 -> 6.2 | 8.2 -> 9.3 | 33.1 / 41.7 -> 32.4 / 40.9 | plain yes; think yes in-process, no on 8 workers; step yes |
+
+The think p95 (215-250 ms before and after on a quiet machine) is the first think of a match (imports, the first
+lattice of a board, the pool's first base). The think p50 differences are within the run-to-run spread of these 9-11
+think samples per run and of the load (the same code measured 15.7 in one run and 15.5-15.9 vs 15.8 ms in the
+in-process A/B); the honest reading is "unchanged": the four items remove 0.5-1 ms of Python from a think decision
+(the second lattice build, the catalogue, half the signature work, a belief build with the loop) out of 10-20 ms, and
+the pool rows are dominated by the base sends the fourth item could not remove without the worker-side recipe. The
+per-query numbers (`tools/bench_queries.py --workers 0 8 --reps 3`, `docs/decision/results/bench_queries_act_fast.md`
+vs `bench_queries.md`) are equal within noise, every kind being engine ticks (KILL 63.4 -> 63.8 ms, THREAT 316.7 ->
+317.5, THREAT_EVENT 228.8 -> 227.6, anytime step 42.6 -> 43.1, no-think act 0.1 / 0.2 on 8 workers). §2.2 status:
+the no-think decision is 30x inside its target (0.12-0.18 ms p50, 0.2-0.3 ms p95, a moving match); the anytime step
+is inside its 0.1 s on three boards and 3 % over on `farms` (as before); the think decision's 8 ms p50 is met only at
+Park r22 in-process; on the B3 boards it needs the finders' own Python (5-6 ms, `act-queries` territory) and the
+kill lattice's enumeration (3-4.6 ms, C++ `enumerate_sends`) to move, and on 8 workers the base sends (5-8 ms, the
+recipe), none of which is an exact cache around today's functions.
+
 ### Decision and fork logs (2026-10-21, branch `act-log`; `docs/ACTION_SPACE_SCOPING_2026-10-19.md` §2.5, G2 wave 1)
 
 Every decision and every fork of the decision player is persisted as versioned JSONL training data
