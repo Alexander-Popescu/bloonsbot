@@ -168,7 +168,11 @@ def test_local_economy_diffs_clean_through_round_15():
     end = end_of_round(local_slot(), LAST_ROUND)
     assert round_at(local_slot(), end) >= LAST_ROUND
     acts, _ = DS.derive(ctx)
-    rep = DS.replay(ctx, acts, max_ticks=end - ctx.offset, tol=0.0)
+    # tol 1e-12: the economy (cash, income, income timer, lives, bank balance) is compared exactly in effect, while a
+    # position gets the diff's float32 floor (``trace.view.POS_ABS_TOL``, applied only when tol > 0): with tol 0.0 the
+    # Heli's projectiles at 13622 are one float32 ulp off in y (236.37755 vs 236.37756; the sim integrates projectiles
+    # side-local, the game in screen coordinates, [verify1]), which is the documented comparison contract
+    rep = DS.replay(ctx, acts, max_ticks=end - ctx.offset, tol=1e-12)
     assert not rep.diverged, rep.format(20)
 
 

@@ -4,7 +4,8 @@
 * spectator (``MatchConfig.spectator``, Battles TV): both fields mirrors;
 * client (``MatchConfig.local_slot``, a private-match recording): the local field authoritative, the other a mirror;
   the client is the **guest** when its slot is not the host slot (session P: ``local_slot`` 1, the host slot 0's
-  client scheduled every round; ``tests/trace_real/test_private_wattle_rounds.py``).
+  client scheduled every round; ``tests/trace_real/test_private_park_economy.py::
+  test_guest_round_timers_are_the_host_messages``, ``tests/trace/test_client_mode.py``).
 """
 
 from __future__ import annotations

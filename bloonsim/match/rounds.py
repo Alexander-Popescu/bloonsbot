@@ -67,7 +67,8 @@ WS2 notes:
   (0x1004d2ca1-0x1004d2cb4: +0x1070 != 0), and every later timer from ``HostRoundScheduled(round, threshold)``:
   ``HandleHostStartingARound`` @0x1004dbd36 = ReSeedTowers (:func:`spectator_reseed`) + ``AddTimer`` of the
   converted threshold (:func:`message_timer`). Session P (wattle_resorts, guest): the 17 round starts and all 68
-  timer-list changes are reproduced from the recorded messages (``tests/trace_real/test_private_wattle_rounds.py``).
+  timer-list changes are reproduced from the recorded messages (``tests/trace_real/test_private_wattle_session_p.py``,
+  ``test_private_park_economy.py::test_guest_round_timers_are_the_host_messages``).
 * :func:`handle_round_complete` / :func:`handle_host_start_round` are registered at import time with
   ``match.network.register_handler`` (WS5's delivery registry) for ``round_complete`` / ``host_start_round``.
 """

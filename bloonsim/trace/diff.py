@@ -324,7 +324,11 @@ def _new_match(config: "MatchConfig", gd: "GameData", tower_ref: str,
     from bloonsim.match.match import Match
     from bloonsim.trace.sim_export import DeadTaskRecorder
 
-    rr = _RefResolver(tower_ref, late_uses=late)
+    from bloonsim.match.client import is_mirror
+
+    # [s-late] only a local button press (an authoritative field) is split into press-before-the-tick and tasks-after;
+    # a mirror's late power is a network event handled after CGame::Process as a whole (spectator, client mirror)
+    rr = _RefResolver(tower_ref, late_uses=[a for a in late if not is_mirror(config, int(a.player))])
     # DeadTaskRecorder: the frame lists the tasks that died this tick with dead = 1, like the game's recorder
     overrides: dict[Any, Any] = {Phase.APPLY_ACTIONS: rr, Phase.CLEAN_TARGETS: DeadTaskRecorder()}
     if late or rng_after:
