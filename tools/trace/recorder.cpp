@@ -11,7 +11,17 @@
 //   movement target = the cursor of a FollowPlayer aircraft, path / patrol / pursuit state) and weapons (format
 //   version 4), and the banked balance of a bank weapon (CWeapon+0x174, format version 5). Once per slot it also writes the match setup (map name, field side, game mode, rule names, tower and
 //   power loadout), so a trace is self-describing.
+//   Format version 6: every frame carries the round-ended flag (CGame+0xe17) and a wall-clock stamp
+//   (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) right after the slot's FixedProcess returned), and every net-tick message
+//   (CGameNetTickMessage, event 38) that reaches CGameScreen::HandleGameNetTick writes a `nettick` record.
 //   Format: docs/ground_truth/RUNBOOK.md and bloonsim/trace/format.py (the header carries the schema).
+//
+// Channels
+//   * file: <dir>/{battles_tv|validation}/btdb_*.btrace, zlib chunks written by a writer thread (>= 1 s or 1 MiB).
+//   * ring (low latency): one POSIX shared-memory segment (default /btdb_live), one slot per commit_frame holding the
+//     uncompressed records of that commit (the same bytes the file channel compresses), a sequence number per slot and
+//     a commit counter written last (docs/live/G3_PLAN_2026-10-21.md section 4.1 = bloonsim/live/ring.py). The game
+//     thread only copies into it: no lock, no allocation, no wait for a reader.
 //
 // How it hooks (read-only; nothing in the game's behaviour changes)
 //   * vtable slot CGameScreen::Process (vtable entry 0x100c2f6c8, vptr+0x88): records the screen pointer, detects the
@@ -20,6 +30,11 @@
 //     CNetworkGameController, CCommandQueueGameController, CGhostGameController, CGameController). The engine calls
 //     it once per tick per slot, right after CGame::Process(slot) (CGameScreen::Process 0x1004ce8be,
 //     ProcessSpectating 0x1004cbc51). The hook calls the original, then snapshots that slot: "end of tick n".
+//   * (v6) the INetworkEventDelegate vtable of CGameScreen (CGameScreen+0x2d8, entry 0x100c2fd40 = the non-virtual
+//     thunk of CGameScreen::HandleGameNetTick): CNetworkGameController::HandleEvent(CGameNetworkEvent<38>*) calls it
+//     through the controller's delegate (+0x260) with its slot (+0x250). The hook calls the original, then writes a
+//     `nettick` record from the state the handler left (the slot's profile cash / income, CGameScreen+0x112c) and the
+//     message (ping +0x64, sender clock +0x58). Installed and removed together with the FixedProcess hooks.
 //   Only data pointers in __DATA,__const are swapped (no code is patched), so Rosetta 2 translation is untouched.
 //   The layout constants come from btdb_layout.h, generated and statically verified by gen_layout.py.
 //
@@ -36,11 +51,16 @@
 //   BTDB_TRACE_DISABLE    any value: do nothing
 //   BTDB_TRACE_ALLOW_ONLINE=private   record a live online *private* match (read-only)
 //   BTDB_TRACE_ZLEVEL     zlib level 0..9 (default 1)
+//   BTDB_TRACE_RING       shared-memory ring name (default btdb_live, i.e. /btdb_live); "off" = file channel only
+//   BTDB_TRACE_RING_SLOTS ring slot count (default 64)
+//   BTDB_TRACE_RING_SLOT_KB  ring slot size in KiB (default 1024; a larger commit is written as an overflow marker)
 
 #include "btdb_layout.h"
 
+#include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -52,7 +72,9 @@
 #include <cctype>
 #include <condition_variable>
 #include <cmath>
+#include <cerrno>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -93,6 +115,7 @@ enum : uint16_t {
     R_TASK = 20,
     R_FRAME_END = 21,
     R_AIRCRAFT = 22,
+    R_NETTICK = 23,
     R_NOTE = 30,
 };
 
@@ -114,8 +137,11 @@ const Schema kSchemas[] = {
     {R_SETUP, "setup", "<BBHiiiiHHHH",
      "slot pad0 pad1 side game_mode game_type difficulty map_len n_rules n_towers n_powers  (then map_len map bytes, "
      "then n_rules + n_towers + n_powers x [u16 len, bytes]; side 0 left 1 right; game_mode = eGameModes)"},
-    {R_FRAME, "frame", "<BBBBIdffffIII",
-     "slot over1 over2 recorded_every tick clock step acc speed procmul n_bloons n_towers n_tasks"},
+    {R_FRAME, "frame", "<BBBBIdffffIIIBQ",
+     "slot over1 over2 recorded_every tick clock step acc speed procmul n_bloons n_towers n_tasks round_end wall_ns  "
+     "(v6: round_end = CGame+0xe17, set by HandleEvent(CRoundEndedEvent) @0x10021795b, cleared by "
+     "HandleEvent(CRoundStartedEvent) @0x1002178af; wall_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) after the "
+     "slot's FixedProcess returned)"},
     {R_PLAYER, "player", "<ddfifdfBBIffffff",
      "cash income income_mult lives income_timer net_income_timer global_cd clock_started has_input touch_state "
      "touch0_x touch0_y cursor_x cursor_y touch2_x touch2_y  (v3: CInput gsp+0x18 touch 0, state mask and "
@@ -151,6 +177,14 @@ const Schema kSchemas[] = {
      "target: the cursor in FollowPlayer), target_dirty +0x33f, path +0x358..+0x374, radius +0x430, speed +0x434, "
      "patrol +0x3b0..+0x3c0, pursuit +0x408 / curve target +0x458 as bloon ids (0 none, 0xffffffff not a live "
      "bloon), join +0x478/+0x480)"},
+    {R_NETTICK, "nettick", "<BBHIIQddffd",
+     "slot source pad local_tick mirror_tick wall_ns cash income process_mul ping opp_game_time  (v6: one per "
+     "CGameNetTickMessage handled by CGameScreen::HandleGameNetTick @0x1004dc122, written between frames (a reader "
+     "attaches it to the next frame); slot = the mirror slot the message updated; source 0 = hook, 1 = detected; "
+     "mirror_tick / local_tick = the recorder's tick counters of that slot / the other slot at arrival (the tick the "
+     "slot's next frame carries); wall_ns = CLOCK_UPTIME_RAW after the handler; cash / income = that slot's "
+     "CGameProfile after the handler (decrypted); process_mul = CGameScreen+0x112c after; ping = float(msg+0x64) / "
+     "1000 s (the sender's ping); opp_game_time = msg+0x58 (the sender's CGameProfile+0x28 clock at send))"},
     {R_NOTE, "note", "<H", "len  (then bytes)"},
 };
 
@@ -183,6 +217,20 @@ VtHook g_fixed_hooks[] = {
 };
 const int kNumFixedHooks = sizeof(g_fixed_hooks) / sizeof(g_fixed_hooks[0]);
 bool g_gs_hook_installed = false;
+
+// v6 net-tick hook: CGameScreen's INetworkEventDelegate vtable entry (thunk: this = delegate, CGameScreen - 0x2d8)
+typedef void (*fn_nettick_t)(void*, int, const void*);
+struct NetHook {
+    uint64_t entry;     // unslid vtable entry address
+    uint64_t fn;        // unslid original function (the non-virtual thunk)
+    fn_nettick_t orig;  // slid original
+    bool installed;
+} g_net_hook = {VT_CGameScreen__HandleGameNetTick_thunk, FN_CGameScreen__HandleGameNetTick_thunk, nullptr, false};
+pthread_t g_game_thread;        // the thread that runs FixedProcess (set on the first recorded tick)
+bool g_have_game_thread = false;
+uint64_t g_net_off_thread = 0;  // net ticks seen on another thread (not recorded; logged once)
+
+inline uint64_t wall_now_ns() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 void logf(const char* fmt, ...) {
     if (!g_log) return;
@@ -356,7 +404,215 @@ struct Rec {
     void bytes(const void* p, size_t n) { b.append(reinterpret_cast<const char*>(p), n); }
 };
 
-// frame-local buffer, appended to g_out.pending once per snapshot
+// ---------------------------------------------------------------------------------------------------------------
+// shared-memory ring (docs/live/G3_PLAN_2026-10-21.md section 4.1; reader: bloonsim/live/ring.py). All little endian.
+//   [0, 64)              control block RingCtrl (struct "<8sIIIIIIQQ" + 16 pad bytes)
+//   [64, 65536)          the trace header JSON of the current match (header_len bytes; the JSON out_open writes)
+//   65536 + k*slot_bytes slot k mod n_slots: RingSlot (struct "<QIIBBHIQ", 32 bytes) + payload
+// Commit j of a match goes to slot j mod n_slots: seq = 2j+1, header + payload, seq = 2j+2, then write_seq = j+1
+// (release stores). A reader accepts commit j only with seq == 2j+2 before and after its copy and a good crc32;
+// write_seq - j > n_slots means the writer lapped it (overrun). begin_match writes the header, sets match_index,
+// resets write_seq to 0 and sets the recording flag. The payload is the raw records of one commit_frame (g_frame).
+constexpr char kRingMagic[9] = "BTDBRNG1";
+constexpr uint32_t kRingVersion = 1;
+constexpr uint32_t kRingCtrlSize = 64;
+constexpr uint32_t kRingHeaderArea = 65472;
+constexpr uint32_t kRingDataOff = 65536;
+constexpr uint32_t kRingSlotHdr = 32;
+constexpr uint32_t kRingDefaultSlots = 64;
+constexpr uint32_t kRingDefaultSlotKB = 1024;
+constexpr uint32_t kRingFlagRecording = 1u << 0;
+constexpr uint32_t kRingFlagEnded = 1u << 1;
+constexpr uint32_t kRingFlagDormant = 1u << 2;
+constexpr uint8_t kRingKindFrame = 0;
+constexpr uint8_t kRingKindOverflow = 1;  // len = the size that did not fit, no payload, crc32 0
+constexpr uint8_t kRingNoSlot = 0xff;     // game_slot of a commit without a frame (begin_match's match + note)
+
+struct RingCtrl {
+    char magic[8];
+    uint32_t version;
+    uint32_t slot_bytes;
+    uint32_t n_slots;
+    uint32_t header_len;
+    uint32_t match_index;
+    uint32_t flags;          // bit 0 recording, bit 1 match ended, bit 2 dormant
+    uint64_t write_seq;      // commits of this match; written last (release)
+    uint64_t wall_ns_open;   // CLOCK_UPTIME_RAW when the ring was created
+    uint8_t pad[16];
+};
+struct RingSlot {
+    uint64_t seq;            // 2j+1 while commit j is written, 2j+2 when complete
+    uint32_t len;            // payload bytes (overflow: the size that did not fit)
+    uint32_t crc;            // zlib crc32 of the payload
+    uint8_t game_slot;       // the frame's slot (kRingNoSlot: no frame in this commit)
+    uint8_t kind;            // kRingKindFrame / kRingKindOverflow
+    uint16_t pad;
+    uint32_t tick;           // the recorder's slot tick of the frame
+    uint64_t wall_ns;        // the frame's wall_ns (CLOCK_UPTIME_RAW)
+};
+static_assert(sizeof(RingCtrl) == kRingCtrlSize, "ring control block is 64 bytes");
+static_assert(offsetof(RingCtrl, version) == 8 && offsetof(RingCtrl, slot_bytes) == 12 &&
+                  offsetof(RingCtrl, n_slots) == 16 && offsetof(RingCtrl, header_len) == 20 &&
+                  offsetof(RingCtrl, match_index) == 24 && offsetof(RingCtrl, flags) == 28 &&
+                  offsetof(RingCtrl, write_seq) == 32 && offsetof(RingCtrl, wall_ns_open) == 40 &&
+                  offsetof(RingCtrl, pad) == 48,
+              "ring control block layout = struct <8sIIIIIIQQ + 16 pad");
+static_assert(sizeof(RingSlot) == kRingSlotHdr, "ring slot header is 32 bytes");
+static_assert(offsetof(RingSlot, len) == 8 && offsetof(RingSlot, crc) == 12 && offsetof(RingSlot, game_slot) == 16 &&
+                  offsetof(RingSlot, kind) == 17 && offsetof(RingSlot, pad) == 18 && offsetof(RingSlot, tick) == 20 &&
+                  offsetof(RingSlot, wall_ns) == 24,
+              "ring slot header layout = struct <QIIBBHIQ");
+static_assert(kRingCtrlSize + kRingHeaderArea == kRingDataOff, "header area ends where the slots start");
+
+struct Ring {
+    uint8_t* base = nullptr;
+    size_t size = 0;
+    uint32_t slot_bytes = 0;
+    uint32_t n_slots = 0;
+    uint64_t commits = 0;    // commits of the current match (= write_seq)
+    bool recording = false;
+    uint64_t overflows = 0;
+    std::string name;        // without the leading '/'
+} g_ring;
+
+inline RingCtrl* ring_ctrl() { return reinterpret_cast<RingCtrl*>(g_ring.base); }
+inline RingSlot* ring_slot(uint64_t k) {
+    return reinterpret_cast<RingSlot*>(g_ring.base + kRingDataOff + static_cast<size_t>(k) * g_ring.slot_bytes);
+}
+
+uint32_t env_u32(const char* name, uint32_t dflt, uint32_t lo, uint32_t hi) {
+    const char* v = getenv(name);
+    if (!v || !*v) return dflt;
+    long x = atol(v);
+    return static_cast<uint32_t>(std::min<long>(hi, std::max<long>(lo, x)));
+}
+
+// recorder_init: create the segment (an earlier run's stale one is unlinked first). Never fatal: on any failure the
+// recorder runs with the file channel only.
+void ring_open() {
+    const char* e = getenv("BTDB_TRACE_RING");
+    std::string name = (e && *e) ? e : "btdb_live";
+    if (name == "off") {
+        logf("ring off (BTDB_TRACE_RING=off): file channel only");
+        return;
+    }
+    if (name[0] == '/') name.erase(0, 1);
+    if (name.empty() || name.size() > 30 || name.find('/') != std::string::npos) {  // macOS: PSHMNAMLEN 31
+        logf("ring name '%s' invalid (1-30 characters, no '/'): ring off, file channel only", name.c_str());
+        return;
+    }
+    uint32_t n_slots = env_u32("BTDB_TRACE_RING_SLOTS", kRingDefaultSlots, 2, 4096);
+    uint32_t kb = env_u32("BTDB_TRACE_RING_SLOT_KB", kRingDefaultSlotKB, 64, 16384);
+    std::string shm = "/" + name;
+    shm_unlink(shm.c_str());
+    int fd = shm_open(shm.c_str(), O_CREAT | O_RDWR, 0600);
+    if (fd < 0) {
+        logf("ring shm_open(%s) failed (errno %d): ring off, file channel only", shm.c_str(), errno);
+        return;
+    }
+    size_t size = kRingDataOff + static_cast<size_t>(n_slots) * kb * 1024u;
+    if (ftruncate(fd, static_cast<off_t>(size)) != 0) {
+        logf("ring ftruncate(%zu) failed (errno %d): ring off, file channel only", size, errno);
+        close(fd);
+        shm_unlink(shm.c_str());
+        return;
+    }
+    void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) {
+        logf("ring mmap(%zu) failed (errno %d): ring off, file channel only", size, errno);
+        shm_unlink(shm.c_str());
+        return;
+    }
+    g_ring.base = static_cast<uint8_t*>(p);  // a fresh segment is zero-filled
+    g_ring.size = size;
+    g_ring.slot_bytes = kb * 1024u;
+    g_ring.n_slots = n_slots;
+    g_ring.name = name;
+    RingCtrl* c = ring_ctrl();
+    c->version = kRingVersion;
+    c->slot_bytes = g_ring.slot_bytes;
+    c->n_slots = n_slots;
+    c->header_len = 0;
+    c->match_index = 0;
+    c->flags = 0;
+    c->write_seq = 0;
+    c->wall_ns_open = wall_now_ns();
+    uint64_t magic;
+    memcpy(&magic, kRingMagic, 8);
+    __atomic_store_n(reinterpret_cast<uint64_t*>(c->magic), magic, __ATOMIC_RELEASE);  // last: readers wait for it
+    logf("ring %s armed (%u x %u KiB)", name.c_str(), n_slots, kb);
+}
+
+// Order (the reader relies on it): the recording flag is cleared FIRST, then the header is rewritten, then
+// match_index (= the header's match.index) and write_seq = 0 are set, then the flag; a reader therefore never sees a
+// stale write_seq or header with the flag set.
+void ring_begin_match(const std::string& header_json, uint32_t match_index) {
+    if (!g_ring.base) return;
+    RingCtrl* c = ring_ctrl();
+    g_ring.recording = false;
+    __atomic_store_n(&c->flags, 0u, __ATOMIC_RELEASE);
+    for (uint32_t k = 0; k < g_ring.n_slots; ++k) __atomic_store_n(&ring_slot(k)->seq, 0ull, __ATOMIC_RELAXED);
+    g_ring.commits = 0;
+    g_ring.overflows = 0;
+    bool fits = header_json.size() <= kRingHeaderArea;
+    if (fits) memcpy(g_ring.base + kRingCtrlSize, header_json.data(), header_json.size());
+    __atomic_store_n(&c->header_len, fits ? static_cast<uint32_t>(header_json.size()) : 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&c->match_index, match_index, __ATOMIC_RELEASE);
+    __atomic_store_n(&c->write_seq, 0ull, __ATOMIC_RELEASE);
+    if (!fits) {
+        logf("ring: header of match %u is %zu bytes (> %u): this match is recorded to the file only", match_index,
+             header_json.size(), kRingHeaderArea);
+        return;
+    }
+    g_ring.recording = true;
+    __atomic_store_n(&c->flags, kRingFlagRecording, __ATOMIC_RELEASE);
+}
+
+// game thread, from commit_frame: copy + crc only (no lock, no allocation, no wait)
+void ring_commit(const std::string& payload, uint8_t game_slot, uint32_t tick, uint64_t wall_ns) {
+    if (!g_ring.recording) return;
+    uint64_t j = g_ring.commits;
+    RingSlot* s = ring_slot(j % g_ring.n_slots);
+    __atomic_store_n(&s->seq, 2 * j + 1, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    size_t n = payload.size();
+    if (n > g_ring.slot_bytes - kRingSlotHdr) {
+        s->len = static_cast<uint32_t>(n);
+        s->crc = 0;
+        s->kind = kRingKindOverflow;
+        ++g_ring.overflows;
+    } else {
+        memcpy(reinterpret_cast<uint8_t*>(s) + kRingSlotHdr, payload.data(), n);
+        s->len = static_cast<uint32_t>(n);
+        s->crc = static_cast<uint32_t>(crc32(0L, reinterpret_cast<const Bytef*>(payload.data()), static_cast<uInt>(n)));
+        s->kind = kRingKindFrame;
+    }
+    s->game_slot = game_slot;
+    s->pad = 0;
+    s->tick = tick;
+    s->wall_ns = wall_ns;
+    __atomic_store_n(&s->seq, 2 * j + 2, __ATOMIC_RELEASE);
+    g_ring.commits = j + 1;
+    __atomic_store_n(&ring_ctrl()->write_seq, j + 1, __ATOMIC_RELEASE);
+}
+
+// end_match: kRingFlagEnded; go_dormant: kRingFlagEnded | kRingFlagDormant (the recording flag is cleared)
+void ring_end_match(uint32_t flags) {
+    if (!g_ring.base) return;
+    g_ring.recording = false;
+    __atomic_store_n(&ring_ctrl()->flags, flags, __ATOMIC_RELEASE);
+}
+
+// process exit: the name is removed (readers keep their mapping); the mapping itself is never unmapped, so a game
+// thread still committing during exit cannot touch unmapped memory
+void ring_close() {
+    if (!g_ring.base) return;
+    ring_end_match(kRingFlagEnded);
+    shm_unlink(("/" + g_ring.name).c_str());
+}
+
+// frame-local buffer, appended to g_out.pending once per snapshot (and copied into the ring)
 std::string g_frame;
 void emit(uint16_t type, const Rec& r) {
     uint16_t t = type, z = 0;
@@ -366,7 +622,8 @@ void emit(uint16_t type, const Rec& r) {
     g_frame.append(reinterpret_cast<const char*>(&n), 4);
     g_frame.append(r.b);
 }
-void commit_frame() {
+void commit_frame(uint8_t game_slot = kRingNoSlot, uint32_t tick = 0, uint64_t wall_ns = 0) {
+    ring_commit(g_frame, game_slot, tick, wall_ns);
     std::lock_guard<std::mutex> lk(g_out.mu);
     g_out.pending.append(g_frame);
     g_frame.clear();
@@ -390,11 +647,10 @@ std::string json_escape(const std::string& s) {
     return o;
 }
 
-bool out_open(const std::string& path, const std::string& extra_json) {
-    std::lock_guard<std::mutex> fl(g_out.fmu);
-    g_out.f = fopen(path.c_str(), "wb");
-    if (!g_out.f) return false;
-    std::string js = "{\"format\":\"btdb-trace\",\"version\":5,\"game\":\"BTDB-Steam 6.24\",\"uuid\":\"";
+// The trace header JSON: written after "BTDBTRC1" + u32 length by out_open and copied into the ring's header area
+// by ring_begin_match (one string for both channels).
+std::string header_json(const std::string& extra_json) {
+    std::string js = "{\"format\":\"btdb-trace\",\"version\":6,\"game\":\"BTDB-Steam 6.24\",\"uuid\":\"";
     char u[40];
     snprintf(u, sizeof u, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X", kUUID[0], kUUID[1],
              kUUID[2], kUUID[3], kUUID[4], kUUID[5], kUUID[6], kUUID[7], kUUID[8], kUUID[9], kUUID[10], kUUID[11],
@@ -412,6 +668,13 @@ bool out_open(const std::string& path, const std::string& extra_json) {
               "\",\"fields\":\"" + json_escape(s.fields) + "\"}";
     }
     js += "]" + extra_json + "}";
+    return js;
+}
+
+bool out_open(const std::string& path, const std::string& js) {
+    std::lock_guard<std::mutex> fl(g_out.fmu);
+    g_out.f = fopen(path.c_str(), "wb");
+    if (!g_out.f) return false;
     fwrite("BTDBTRC1", 1, 8, g_out.f);
     uint32_t n = static_cast<uint32_t>(js.size());
     fwrite(&n, 4, 1, g_out.f);
@@ -555,7 +818,7 @@ uint32_t tower_id(uintptr_t t) { return t ? rd<uint32_t>(t, TOWER_ID) : 0; }
 
 // ---------------------------------------------------------------------------------------------------------------
 // snapshot of one slot (end of tick)
-void snapshot(int slot, uintptr_t ctrl, uintptr_t game) {
+void snapshot(int slot, uintptr_t ctrl, uintptr_t game, uint64_t wall_ns) {
     uintptr_t gs = g_match.gs;
     uintptr_t gsp = rp(game, GAME_GSP);
     if (!gsp) return;
@@ -583,6 +846,8 @@ void snapshot(int slot, uintptr_t ctrl, uintptr_t game) {
         r.u32(static_cast<uint32_t>(nb));
         r.u32(static_cast<uint32_t>(nt));
         r.u32(static_cast<uint32_t>(nk));
+        r.u8(rd<uint8_t>(game, GAME_ROUND_END));  // v6: CGame+0xe17 round ended (game.round_end*)
+        r.u64(wall_ns);                           // v6: CLOCK_UPTIME_RAW after this slot's FixedProcess
         emit(R_FRAME, r);
     }
     {  // player (profile + controller income timer)
@@ -910,7 +1175,36 @@ void snapshot(int slot, uintptr_t ctrl, uintptr_t game) {
         r.u32(tick);
         emit(R_FRAME_END, r);
     }
-    commit_frame();
+    commit_frame(static_cast<uint8_t>(slot), tick, wall_ns);
+}
+
+// v6 nettick record, from the net-tick hook after CGameScreen::HandleGameNetTick returned (game thread). Emitted into
+// g_frame between frames: it is committed with the next frame (any slot), the reader attaches it to that frame.
+uint32_t g_netticks = 0;  // per match
+void on_nettick(uintptr_t delegate, int slot, uintptr_t msg, uint64_t wall_ns) {
+    if (g_dormant || !g_match.recording) return;
+    if (!g_have_game_thread || !pthread_equal(pthread_self(), g_game_thread)) {
+        if (g_net_off_thread++ == 0) logf("net tick handled off the game thread: not recorded (counted)");
+        return;
+    }
+    uintptr_t gs = delegate - GS_NET_DELEGATE;  // net.thunk_adjust
+    if (gs != g_match.gs || slot < 0 || slot > 1 || !msg) return;
+    uintptr_t gsp = rd<uintptr_t>(gs, GS_GSP + 8u * static_cast<uint32_t>(slot));  // net.slot_gsp
+    uintptr_t prof = rp(gsp, GSP_PROFILE);                                          // net.slot_profile
+    Rec r;
+    r.u8(static_cast<uint8_t>(slot));
+    r.u8(0);  // source 0: the hook
+    r.u16(0);
+    r.u32(g_match.tick[1 - slot]);
+    r.u32(g_match.tick[slot]);
+    r.u64(wall_ns);
+    r.f64(prof ? crypt_f64(prof + PROFILE_CASH) : NAN);    // after SetMoney(msg+0x70)
+    r.f64(prof ? crypt_f64(prof + PROFILE_INCOME) : NAN);  // after SetIncome(msg+0x78)
+    r.f32(rd<float>(gs, GS_PROCMUL));                      // net.procmul
+    r.f32(static_cast<float>(rd<uint32_t>(msg, NETTICK_PING)) / 1000.0f);  // net.ping, nettick_ping_scale
+    r.f64(rd<double>(msg, NETTICK_GAME_TIME));                              // net.game_time
+    emit(R_NETTICK, r);
+    ++g_netticks;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -936,6 +1230,10 @@ void remove_fixed_hooks() {
             g_fixed_hooks[i].installed = false;
         }
     }
+    if (g_net_hook.installed) {
+        write_ptr(g_net_hook.entry, slid(g_net_hook.fn));
+        g_net_hook.installed = false;
+    }
 }
 
 void go_dormant(const char* why) {
@@ -946,16 +1244,22 @@ void go_dormant(const char* why) {
     }
     g_dormant = true;
     g_match.recording = false;
+    g_frame.clear();
+    ring_end_match(kRingFlagEnded | kRingFlagDormant);
     out_close();
     logf("DORMANT: %s. All hooked vtable entries restored; nothing is recorded until the game restarts.", why);
 }
 
 void end_match(const char* why) {
     if (g_match.recording) {
-        logf("match %u ended (%s): ticks slot0=%u slot1=%u", g_match.index, why, g_match.tick[0], g_match.tick[1]);
+        logf("match %u ended (%s): ticks slot0=%u slot1=%u net_ticks=%u ring_commits=%llu ring_overflows=%llu",
+             g_match.index, why, g_match.tick[0], g_match.tick[1], g_netticks, (unsigned long long)g_ring.commits,
+             (unsigned long long)g_ring.overflows);
+        ring_end_match(kRingFlagEnded);
         out_close();
     }
     remove_fixed_hooks();
+    g_frame.clear();  // a net tick emitted after the last frame belongs to no frame of the next match
     g_match = MatchState();
 }
 
@@ -981,6 +1285,8 @@ std::string trace_path(uintptr_t game, bool spectating) {
 
 void begin_match(uintptr_t gs) {
     g_match = MatchState();
+    g_frame.clear();
+    g_netticks = 0;
     g_match.gs = gs;
     g_match.games[0] = rd<uintptr_t>(gs, GS_GAMES);
     g_match.games[1] = rd<uintptr_t>(gs, GS_GAMES + 8);
@@ -1004,10 +1310,12 @@ void begin_match(uintptr_t gs) {
     std::string extra = ",\"match\":{\"index\":" + std::to_string(g_match.index) +
                         ",\"local_slot\":" + std::to_string(local) + ",\"spectating\":" + (spectating ? "true" : "false") +
                         ",\"live_online\":" + (live_online ? "true" : "false") + "}";
-    if (!out_open(path, extra)) {
+    std::string js = header_json(extra);
+    if (!out_open(path, js)) {
         logf("cannot open %s: recording disabled for this match", path.c_str());
         return;
     }
+    ring_begin_match(js, g_match.index);
     g_match.recording = true;
     {
         Rec r;
@@ -1036,7 +1344,7 @@ void begin_match(uintptr_t gs) {
         emit(R_MATCH, r);
         note(live_online ? "live online private match (BTDB_TRACE_ALLOW_ONLINE=private); read-only recording"
                          : (spectating ? "spectating (both fields are mirrors)" : "offline/local match"));
-        commit_frame();
+        commit_frame(kRingNoSlot, 0, wall_now_ns());
     }
     install_fixed_hooks();
     logf("recording match %u to %s", g_match.index, path.c_str());
@@ -1044,6 +1352,10 @@ void begin_match(uintptr_t gs) {
 
 void hk_gs_process(void* self, const void* gt) {
     fn_process_t orig = g_orig_gs_process;
+    if (!g_have_game_thread) {  // CGameScreen::Process runs on the game thread (the net-tick hook checks it)
+        g_game_thread = pthread_self();
+        g_have_game_thread = true;
+    }
     if (!g_dormant) {
         uintptr_t gs = reinterpret_cast<uintptr_t>(self);
         uintptr_t g0 = rd<uintptr_t>(gs, GS_GAMES), g1 = rd<uintptr_t>(gs, GS_GAMES + 8);
@@ -1058,19 +1370,27 @@ void hk_gs_process(void* self, const void* gt) {
 
 void on_fixed(void* ctrl) {
     if (g_dormant || !g_match.recording) return;
+    uint64_t wall_ns = wall_now_ns();  // v6: right after the original FixedProcess returned, before the snapshot
     uintptr_t c = reinterpret_cast<uintptr_t>(ctrl);
     uintptr_t game = rd<uintptr_t>(c, CTRL_GAME);
     int slot = game == g_match.games[0] ? 0 : (game == g_match.games[1] ? 1 : -1);
     if (slot < 0) return;
     uint32_t tick = g_match.tick[slot]++;
     if (g_every > 1 && (tick % static_cast<uint32_t>(g_every)) != 0) return;
-    snapshot(slot, c, game);
+    snapshot(slot, c, game, wall_ns);
 }
 
 template <int I>
 void hk_fixed_n(void* ctrl, const void* gt) {
     g_fixed_hooks[I].orig(ctrl, gt);
     on_fixed(ctrl);
+}
+
+// v6: entered with this = CGameScreen+0x2d8 (the INetworkEventDelegate), from CNetworkGameController::HandleEvent<38>
+void hk_nettick(void* delegate, int slot, const void* msg) {
+    fn_nettick_t orig = g_net_hook.orig ? g_net_hook.orig : reinterpret_cast<fn_nettick_t>(slid(g_net_hook.fn));
+    orig(delegate, slot, msg);
+    on_nettick(reinterpret_cast<uintptr_t>(delegate), slot, reinterpret_cast<uintptr_t>(msg), wall_now_ns());
 }
 
 void install_fixed_hooks() {
@@ -1086,6 +1406,17 @@ void install_fixed_hooks() {
         }
         h.orig = reinterpret_cast<fn_process_t>(slid(h.fn));
         h.installed = write_ptr(h.entry, reinterpret_cast<uintptr_t>(fns[i]));
+    }
+    NetHook& n = g_net_hook;
+    if (!n.installed) {
+        uintptr_t cur = rd<uintptr_t>(slid(n.entry), 0);
+        if (cur != slid(n.fn)) {
+            logf("net-tick vtable entry %#llx holds %#lx, expected %#lx: net-tick hook skipped",
+                 (unsigned long long)n.entry, (unsigned long)unslid(cur), (unsigned long)n.fn);
+        } else {
+            n.orig = reinterpret_cast<fn_nettick_t>(slid(n.fn));
+            n.installed = write_ptr(n.entry, reinterpret_cast<uintptr_t>(&hk_nettick));
+        }
     }
 }
 
@@ -1156,12 +1487,14 @@ void recorder_init() {
     g_out.th.detach();
     logf("hooks armed: slide=%#lx every=%d zlevel=%d allow_online=%d dir=%s", (unsigned long)g_slide, g_every,
          g_zlevel, g_allow_online, g_dir.c_str());
+    ring_open();
 }
 
 __attribute__((destructor)) void recorder_fini() {
     if (!g_ok) return;
     out_close();
-    logf("recorder unloaded");
+    ring_close();
+    logf("recorder unloaded (net ticks off the game thread: %llu)", (unsigned long long)g_net_off_thread);
 }
 
 // Declared last, so C++ initialises it after every other global in this file (in-file declaration order).

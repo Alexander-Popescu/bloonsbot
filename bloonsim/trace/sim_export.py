@@ -133,13 +133,16 @@ class SimExporter:
             out.append((F.R_TYPENAMES, {"category": F.CAT_TOWERS, "mode": 0, "names": self.tower_names}))
             out.append((F.R_TYPENAMES, {"category": F.CAT_POWERS, "mode": 1, "names": self.power_names}))
             self._names_sent = True
+        rs = side.round
+        # v6: round_end = CGame+0xe17 (set by the round-end event, cleared by the next round start) = the engine's
+        # completed_at (match.rounds.process_round_end_check); wall_ns 0 = no wall clock in a sim export
         out.append((F.R_FRAME, {"slot": slot, "over1": int(p.game_over), "recorded_every": 1, "tick": ms.tick - 1,
                                 "clock": p.game_time, "step": DT, "acc": NAN, "speed": 1.0, "procmul": 1.0,
-                                "n_bloons": len(bloon_rows), "n_towers": len(side.towers), "n_tasks": len(tasks)}))
+                                "n_bloons": len(bloon_rows), "n_towers": len(side.towers), "n_tasks": len(tasks),
+                                "round_end": int(rs.completed_at is not None), "wall_ns": 0}))
         out.append((F.R_PLAYER, {"cash": p.cash, "income": p.income, "income_mult": p.income_multiplier,
                                  "lives": p.lives, "income_timer": p.income_timer, "net_income_timer": NAN,
                                  "global_cd": p.global_power_lock, "clock_started": 1}))
-        rs = side.round
         out.append((F.R_ROUND, {"round": rs.round, "active": int(rs.active), "window": rs.spawn_window, "rbe": 0,
                                 "rf_round": ms.round.current, "rf_rng": ms.round.round_rng.state & 0xFFFFFFFF,
                                 "cell_w": NAN, "cell_h": NAN, "n_sent": len(side.spawner.send_queue)}))

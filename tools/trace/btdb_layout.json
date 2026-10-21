@@ -7,6 +7,9 @@
   "angle_two_pi": 6.2831854820251465,
   "child_spacing_cap": 20.0,
   "child_spacing_half": 0.5,
+  "gs_net_delegate_offset_to_top": -728,
+  "nettick_ping_scale": 1000.0,
+  "nettick_ping_send_scale": 1000.0,
   "ray_radius_add_moab": -20.0,
   "ray_radius_add_other": -3.0
  },
@@ -20,6 +23,7 @@
   "CGlobalVariables::pInstance": 4309070344,
   "_g_bSkipGameConnection": 4309064968,
   "typeinfo for CAircraft": 4307602664,
+  "typeinfo for CGameScreen": 4307746800,
   "typeinfo for CProjectile": 4307694584,
   "vtable for CAircraft": 4307602008,
   "vtable for CAircraftManager": 4307505712,
@@ -1423,6 +1427,210 @@
    "meaning": "CBasePositionableObject::GetXY (vtbl+0x108): &+0xb0",
    "name": "pos.getxy",
    "pattern": "lea\\s+rax, \\[rdi \\+ 0xb0\\]"
+  },
+  {
+   "address": "0x100214828",
+   "meaning": "CGame::ProcessGame round-end check: skipped while CGame+0xe17 (round ended) is set",
+   "name": "game.round_end",
+   "pattern": "cmp\\s+byte ptr \\[rbx \\+ 0xe17\\], 0x0"
+  },
+  {
+   "address": "0x10021795b",
+   "meaning": "CGame::HandleEvent(CRoundEndedEvent*): CGame+0xe17 = 1",
+   "name": "game.round_end_set",
+   "pattern": "mov\\s+byte ptr \\[rdi \\+ 0xe17\\], 0x1"
+  },
+  {
+   "address": "0x1002178af",
+   "meaning": "CGame::HandleEvent(CRoundStartedEvent*): CGame+0xe17 = 0",
+   "name": "game.round_end_clear",
+   "pattern": "mov\\s+byte ptr \\[rdi \\+ 0xe17\\], 0x0"
+  },
+  {
+   "address": "0x1004c9222",
+   "meaning": "CGameScreen::ResetGame (spectating): both mirrors' CNetworkGameController get delegate CGameScreen+0x2d8",
+   "name": "net.delegate_spectate",
+   "pattern": "lea\\s+r14, \\[rax \\+ 0x2d8\\]"
+  },
+  {
+   "address": "0x1004c94a0",
+   "meaning": "CGameScreen::ResetGame (player): the opponent slot's CNetworkGameController(slot, CGameScreen+0x2d8)",
+   "name": "net.delegate_player",
+   "pattern": "lea\\s+rdx, \\[rbx \\+ 0x2d8\\]"
+  },
+  {
+   "address": "0x10021b460",
+   "meaning": "CNetworkGameController ctor: +0x250 = slot argument",
+   "name": "net.ctor_slot",
+   "pattern": "mov\\s+dword ptr \\[r14 \\+ 0x250\\], r15d"
+  },
+  {
+   "address": "0x10021b46e",
+   "meaning": "CNetworkGameController ctor: +0x260 = INetworkEventDelegate*",
+   "name": "net.ctor_delegate",
+   "pattern": "mov\\s+qword ptr \\[r14 \\+ 0x260\\], rbx"
+  },
+  {
+   "address": "0x10021dbc3",
+   "meaning": "CNetworkGameController::HandleEvent(CGameNetworkEvent<38>*): delegate +0x260 (null: return)",
+   "name": "net.event_delegate",
+   "pattern": "mov\\s+rdi, qword ptr \\[rdi \\+ 0x260\\]"
+  },
+  {
+   "address": "0x10021dbcf",
+   "meaning": "HandleEvent<38>: first argument = slot +0x250",
+   "name": "net.event_slot",
+   "pattern": "mov\\s+eax, dword ptr \\[rax \\+ 0x250\\]"
+  },
+  {
+   "address": "0x10021dbd5",
+   "meaning": "HandleEvent<38>: the event's payload +0x10",
+   "name": "net.event_msg",
+   "pattern": "mov\\s+rdx, qword ptr \\[rsi \\+ 0x10\\]"
+  },
+  {
+   "address": "0x10021dbd9",
+   "meaning": "HandleEvent<38>: second argument = payload + 0x10 (CGameNetTickMessage const&)",
+   "name": "net.event_msg_off",
+   "pattern": "add\\s+rdx, 0x10"
+  },
+  {
+   "address": "0x10021dbe0",
+   "meaning": "HandleEvent<38>: delegate vtbl+0x48 = HandleGameNetTick",
+   "name": "net.event_vcall",
+   "pattern": "mov\\s+rcx, qword ptr \\[rcx \\+ 0x48\\]"
+  },
+  {
+   "address": "0x10021dbe7",
+   "meaning": "HandleEvent<38>: tail call delegate->HandleGameNetTick(slot, msg)",
+   "name": "net.event_tailcall",
+   "pattern": "jmp\\s+rcx"
+  },
+  {
+   "address": "0x10029aea7",
+   "meaning": "CGhostGameController::HandleEvent<38> = the CNetworkGameController handler",
+   "name": "net.ghost_forward",
+   "pattern": "jmp\\s+0x10021dbbc"
+  },
+  {
+   "address": "0x1004dc8fc",
+   "meaning": "non-virtual thunk to HandleGameNetTick: this = delegate - 0x2d8 = CGameScreen*",
+   "name": "net.thunk_adjust",
+   "pattern": "add\\s+rdi, -0x2d8"
+  },
+  {
+   "address": "0x1004dc904",
+   "meaning": "the thunk tail-jumps to CGameScreen::HandleGameNetTick @0x1004dc122",
+   "name": "net.thunk_jump",
+   "pattern": "jmp\\s+0x1004dc122"
+  },
+  {
+   "address": "0x1004dc142",
+   "meaning": "HandleGameNetTick: gsp of the slot argument (CGameScreen+0x1050)",
+   "name": "net.slot_gsp",
+   "pattern": "mov\\s+rax, qword ptr \\[rdi \\+ 8\\*r14 \\+ 0x1050\\]"
+  },
+  {
+   "address": "0x1004dc14a",
+   "meaning": "HandleGameNetTick: that slot's CGameProfile (gsp+0x1d0)",
+   "name": "net.slot_profile",
+   "pattern": "mov\\s+r15, qword ptr \\[rax \\+ 0x1d0\\]"
+  },
+  {
+   "address": "0x1004dc1cc",
+   "meaning": "HandleGameNetTick: msg+0x70 cash",
+   "name": "net.cash",
+   "pattern": "movsd\\s+xmm0, qword ptr \\[r14 \\+ 0x70\\]"
+  },
+  {
+   "address": "0x1004dc1d5",
+   "meaning": "HandleGameNetTick: CGameProfile::SetMoney(msg cash) on the slot's profile",
+   "name": "net.set_money",
+   "pattern": "call\\s+0x10024ed00"
+  },
+  {
+   "address": "0x1004dc1da",
+   "meaning": "HandleGameNetTick: msg+0x78 base income",
+   "name": "net.income",
+   "pattern": "movsd\\s+xmm0, qword ptr \\[r14 \\+ 0x78\\]"
+  },
+  {
+   "address": "0x1004dc1e3",
+   "meaning": "HandleGameNetTick: CGameProfile::SetIncome(msg income)",
+   "name": "net.set_income",
+   "pattern": "call\\s+0x10024ed42"
+  },
+  {
+   "address": "0x1004dc1e8",
+   "meaning": "HandleGameNetTick: msg+0x64 ping (u32, ms)",
+   "name": "net.ping",
+   "pattern": "mov\\s+eax, dword ptr \\[r14 \\+ 0x64\\]"
+  },
+  {
+   "address": "0x1004dc1f4",
+   "meaning": "HandleGameNetTick: float(ping) / 1000.0f (constant nettick_ping_scale @0x100b11194)",
+   "name": "net.ping_scale",
+   "pattern": "divss\\s+xmm0, dword ptr \\[rip \\+ 0x634f98\\]"
+  },
+  {
+   "address": "0x1004dc1fc",
+   "meaning": "HandleGameNetTick: slot profile +0x34 = ping in seconds",
+   "name": "net.ping_store",
+   "pattern": "movss\\s+dword ptr \\[r15 \\+ 0x34\\], xmm0"
+  },
+  {
+   "address": "0x1004dc266",
+   "meaning": "HandleGameNetTick: msg+0x58 sender's game clock (vs our clock minus both pings)",
+   "name": "net.game_time",
+   "pattern": "movsd\\s+xmm0, qword ptr \\[r14 \\+ 0x58\\]"
+  },
+  {
+   "address": "0x1004dc335",
+   "meaning": "HandleGameNetTick writes CGameScreen+0x112c process multiplier (player match)",
+   "name": "net.procmul",
+   "pattern": "movss\\s+dword ptr \\[rbx \\+ 0x112c\\], xmm0"
+  },
+  {
+   "address": "0x100223194",
+   "meaning": "CPlayerGameController::NetworkTick: arg 0 = own CGameProfile+0x28 match clock",
+   "name": "net.send_clock",
+   "pattern": "movsd\\s+xmm0, qword ptr \\[r14 \\+ 0x28\\]"
+  },
+  {
+   "address": "0x10022319f",
+   "meaning": "NetworkTick: GetPlayerPing()",
+   "name": "net.send_ping_call",
+   "pattern": "call\\s+0x1000eca95"
+  },
+  {
+   "address": "0x1002231a4",
+   "meaning": "NetworkTick: arg 1 = (int)(GetPlayerPing() * 1000.0) (constant nettick_ping_send_scale @0x100b19048)",
+   "name": "net.send_ping",
+   "pattern": "mulsd\\s+xmm0, qword ptr \\[rip \\+ 0x8f5e9c\\]"
+  },
+  {
+   "address": "0x100223440",
+   "meaning": "CGameNetTickMessage ctor: +0x58 = arg 0 (sender clock)",
+   "name": "net.msg_time",
+   "pattern": "movsd\\s+qword ptr \\[rbx \\+ 0x58\\], xmm0"
+  },
+  {
+   "address": "0x100223445",
+   "meaning": "CGameNetTickMessage ctor: +0x64 = arg 1 (ping ms)",
+   "name": "net.msg_ping",
+   "pattern": "mov\\s+dword ptr \\[rbx \\+ 0x64\\], r15d"
+  },
+  {
+   "address": "0x10022345c",
+   "meaning": "CGameNetTickMessage ctor: +0x70 = arg 4 (cash)",
+   "name": "net.msg_cash",
+   "pattern": "movsd\\s+qword ptr \\[rbx \\+ 0x70\\], xmm0"
+  },
+  {
+   "address": "0x100223466",
+   "meaning": "CGameNetTickMessage ctor: +0x78 = arg 5 (base income)",
+   "name": "net.msg_income",
+   "pattern": "movsd\\s+qword ptr \\[rbx \\+ 0x78\\], xmm0"
   }
  ],
  "functions": {
@@ -1452,21 +1660,32 @@
   "CBloonManager::RebuildGrid()": 4296065520,
   "CBloonStore::CanFire()": 4298465686,
   "CCollectableTask::CheckForCollection()": 4298860710,
+  "CGame::HandleEvent(CRoundEndedEvent*, bool&)": 4297161020,
+  "CGame::HandleEvent(CRoundStartedEvent*, bool&)": 4297160866,
   "CGame::Init(SGameScreenPacket*)": 4297144350,
   "CGame::LoadGameProfile(SGameScreenPacket*)": 4297153992,
   "CGame::LoadMap(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, SGameScreenPacket*, bool)": 4297153170,
   "CGame::LoadRules(SGameScreenPacket*)": 4297149658,
   "CGame::LoadSetup(SGameScreenPacket*, bool)": 4297150612,
   "CGame::Process(SGameTime const&)": 4297146208,
+  "CGame::ProcessGame(SGameTime const&)": 4297146698,
   "CGame::ResetGame()": 4297148740,
   "CGameProfile::Process(SGameTime const&)": 4297370206,
+  "CGameProfile::SetIncome(double)": 4297387330,
+  "CGameProfile::SetMoney(double)": 4297387264,
   "CGameProfile::StartGame(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, eGameType, eGameDifficulty, eGameModes, SGameSetup const&)": 4297384192,
+  "CGameScreen::HandleGameNetTick(int, LegacyNet::CGameNetTickMessage const&)": 4300063010,
   "CGameScreen::Process(SGameTime const&)": 4300007166,
+  "CGameScreen::ResetGame()": 4299984546,
   "CGameScreen::StartGame()": 4299996768,
+  "CGhostGameController::HandleEvent(CGameNetworkEvent<(eNetworkEventType)38>*)": 4297698978,
   "CInput::GetPosition(unsigned int, eTouchType)": 4303686290,
   "CInput::IsTouch(unsigned int, eTouchState)": 4303686270,
   "CMap::Load(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, CMap::eLoadFlag, RectStruct const&, CMap::eSide, bool)": 4297226534,
+  "CNetworkGameController::CNetworkGameController(int, INetworkEventDelegate*)": 4297175410,
   "CNetworkGameController::HandleEvent(CGameNetworkEvent<(eNetworkEventType)27>*)": 4297184102,
+  "CNetworkGameController::HandleEvent(CGameNetworkEvent<(eNetworkEventType)38>*)": 4297186236,
+  "CPlayerGameController::NetworkTick()": 4297207910,
   "CProjectile::OnCollision(CBloon*)": 4299270450,
   "CRayIntersectionTask::FireAt(CBloon*, CVec2, CVec2)": 4299350574,
   "CRayIntersectionTask::Intersects(CVec2, CVec2, CVec2, float)": 4299351646,
@@ -1475,6 +1694,8 @@
   "CWeapon::GivePlayerBankedMoney()": 4298564156,
   "CWeapon::HandleEvent(CRoundStartedEvent*, bool&)": 4298557876,
   "CWeapon::Process(SGameTime const&)": 4298559448,
+  "GetPlayerPing()": 4295936661,
+  "LegacyNet::CGameNetTickMessage::CGameNetTickMessage(double, unsigned int, float, unsigned int, double, double)": 4297208844,
   "PowerUseTracker::GetCooldownDuration() const": 4297354124,
   "PowerUseTracker::IsReady()": 4297353886,
   "SGameScreenPacket::operator=(SGameScreenPacket const&)": 4297144988,
@@ -1551,6 +1772,7 @@
    "OVER1": 3605,
    "OVER2": 3606,
    "PACKET": 232,
+   "ROUND_END": 3607,
    "RULES": 3632,
    "SIMTYPE": 3600
   },
@@ -1561,6 +1783,7 @@
    "GHOST": 4212,
    "GSP": 4176,
    "LOCAL_SLOT": 4208,
+   "NET_DELEGATE": 728,
    "ONLINE": 1732,
    "PROCMUL": 4396,
    "SPEED": 4392,
@@ -1588,6 +1811,10 @@
   },
   "MAP": {
    "RECT": 104
+  },
+  "NETTICK": {
+   "GAME_TIME": 88,
+   "PING": 100
   },
   "PACKET": {
    "GAME_MODE": 84,
@@ -1774,6 +2001,11 @@
    "entry": 4307574496,
    "function": 4297175200,
    "name": "CGameController::FixedProcess"
+  },
+  {
+   "entry": 4307746112,
+   "function": 4300065016,
+   "name": "CGameScreen::HandleGameNetTick_thunk"
   }
  ]
 }
